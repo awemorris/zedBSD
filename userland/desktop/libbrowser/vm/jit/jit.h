@@ -234,6 +234,7 @@ struct vm_jit_heap {
 	uint32_t stress_count;		/* the dispatcher's entries under BROWSER_JIT_STRESS_EXIT, from its seed on */
 	uint32_t number;		/* the heap's number in the process, from 0 in the order they are made */
 	uint64_t *step_hist;		/* the exits to the step by opcode, VM_OPCODE_COUNT of them (malloc'd; NULL until the first with config.step_hist) */
+	uint64_t *inside_hist;		/* the instructions the helper ran within the machine code by opcode, as step_hist */
 	struct vm_jit_region region;
 	struct vm_jit_counts counts;
 };

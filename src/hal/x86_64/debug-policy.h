@@ -18,9 +18,14 @@
  * touching hardware, what to do with the status of a debug exception taken
  * in ring 0, what to write back to the control register when control goes
  * back to the user, whether a switch of tasks has to write the debug
- * registers, which flags a copy of a user frame and a frame restored by a
- * signal return take while a tracer steps the task, and whether a debug
- * exception interrupted the debug stack itself.
+ * registers, which flags the program sees in its user frame and which
+ * flags the live frame takes while a tracer steps the task, and whether a
+ * debug exception interrupted the debug stack itself.
+ *
+ * The trap flag of a user task has two owners: the program, which may set
+ * it itself, and a tracer that asked for one step.  The live frame has it
+ * set while either asks for it; every copy or view of the frame shows only
+ * the program's.
  */
 
 #ifndef KERN_HAL_AMD64_DEBUG_POLICY_H
@@ -75,19 +80,19 @@ uint64_t amd64_debug_user_control(unsigned point_count, uint64_t control);
 int amd64_debug_switch_loads(unsigned loaded, unsigned point_count);
 
 /*
- * Gives the flags a copy of a user frame takes: a signal handler's saved
- * frame, or a forked child's.  A step a tracer asked for (single_step
- * nonzero) stays with the live frame, so the copy loses the trap flag;
- * with no step asked for, the trap flag is the program's own and is kept.
+ * Gives the flags the program sees in its user frame: a signal handler's
+ * saved frame, a forked child's, or the registers a debugger reads.  While a
+ * step is asked for (single_step nonzero) and the program did not set the
+ * trap flag itself (program_trap zero), the trap flag is taken out;
+ * otherwise the flags are given as they are.
  */
-uint64_t amd64_debug_step_copy_flags(int single_step, uint64_t flags);
+uint64_t amd64_debug_step_program_flags(int single_step, int program_trap, uint64_t flags);
 
 /*
- * Gives the flags the frame restored by a signal return takes: with a step
- * a tracer asked for, the trap flag is set, so that the step goes on over
- * the return.
+ * Gives the flags the live user frame takes: the trap flag is set when a
+ * step is asked for or the program set it itself, and clear when neither.
  */
-uint64_t amd64_debug_step_return_flags(int single_step, uint64_t flags);
+uint64_t amd64_debug_step_live_flags(int single_step, int program_trap, uint64_t flags);
 
 /*
  * Tells whether a debug exception interrupted the debug stack itself.

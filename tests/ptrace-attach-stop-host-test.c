@@ -30,6 +30,10 @@
  * leave the process stopped; SIGSTOP stops an orphaned group all the same, and
  * only a SIGCONT is counted.
  *
+ * It checks that a SIGCONT ends no stop whose signal came after it: its sender
+ * counts it first and ends the stop in a later step, and a stop begun or
+ * joined between the two stays, until the next SIGCONT.
+ *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
  * printf and abort.  What the two sources name and these paths never call is
@@ -92,6 +96,15 @@ static unsigned untraced_stops;
  * way: no stop may outlast that.
  */
 static int stop_must_end;
+
+/*
+ * Set for a case in which the sender of a SIGCONT comes to end a stop only
+ * when the target sleeps in one that is newer.
+ */
+static int continue_is_late;
+
+/* The number of the signal the last such stop reports. */
+static int late_stop_status;
 
 /* How often a step and the debug points were taken back, and the IRQ state. */
 static unsigned steps_taken_back;
@@ -184,6 +197,17 @@ sched_sleep_locked_notify(uint64_t deadline, struct spinlock *lock,
 	spin_unlock_irqrestore(lock, 0);
 	CHECK(held == 0);
 	notify(argument);
+	if (continue_is_late) {
+		continue_is_late = 0;
+		(void)process_continue(&target, 1);
+		CHECK(target.stop_requested && target.state == PROCESS_STOPPED);
+		CHECK(!target.wait_continued);
+		late_stop_status = target.wait_status;
+
+		/* The next SIGCONT ends it. */
+		CHECK(signal_send_process(&target, SIGCONT) == 0);
+		CHECK(!target.stop_requested && target.wait_continued);
+	}
 	if (stop_must_end)
 		CHECK(!target.stop_requested);
 	if (target.stop_requested && !target.traced)
@@ -236,6 +260,8 @@ world_init(void)
 	stops = 0;
 	untraced_stops = 0;
 	stop_must_end = 0;
+	continue_is_late = 0;
+	late_stop_status = 0;
 	steps_taken_back = 0;
 	points_taken_back = 0;
 	irq_on = 0;
@@ -786,6 +812,83 @@ test_continue_counted(void)
 	CHECK(target.continue_sequence == 2);
 }
 
+/*
+ * A stop signal is sent and taken after a SIGCONT was counted and before its
+ * sender ends what is stopped: the stop is newer, and stays.
+ */
+static void
+test_late_continue(void)
+{
+	int in_call;
+
+	for (in_call = 0; in_call < 2; in_call++) {
+		/* A stop signal of the terminal, and one of a process. */
+		case_name = in_call ? "late, in a call" : "late";
+		world_init();
+		CHECK(signal_send_process(&target, SIGCONT) == 0);
+		CHECK(signal_send_process(&target, SIGTSTP) == 0);
+		continue_is_late = 1;
+		take_signals(in_call);
+		CHECK(stops == 1);
+		CHECK(late_stop_status == ((SIGTSTP << 8) | 0x7f));
+
+		world_init();
+		CHECK(signal_send_process(&target, SIGCONT) == 0);
+		send_stop(SI_USER);
+		continue_is_late = 1;
+		take_signals(in_call);
+		CHECK(stops == 1);
+
+		/*
+		 * It joins a stop that began before the SIGCONT, which has not
+		 * been ended yet: the stop goes on for the newer signal.
+		 */
+		case_name = in_call ? "late, joined, in a call" : "late, joined";
+		world_init();
+		other_thread_stops(SIGTSTP);
+		target.continue_sequence++;
+		send_stop(SI_USER);
+		continue_is_late = 1;
+		take_signals(in_call);
+		CHECK(stops == 1);
+
+		/* The count of the SIGCONTs goes round. */
+		case_name = in_call ? "late, round, in a call" : "late, round";
+		world_init();
+		target.continue_sequence = ~0U;
+		CHECK(signal_send_process(&target, SIGCONT) == 0);
+		CHECK(target.continue_sequence == 0);
+		send_stop(SI_USER);
+		continue_is_late = 1;
+		take_signals(in_call);
+		CHECK(stops == 1);
+	}
+
+	/* A stop signal that is dropped leaves the older stop to the late SIGCONT. */
+	case_name = "late, dropped";
+	world_init();
+	other_thread_stops(SIGTSTP);
+	target.continue_sequence++;
+	CHECK(signal_send_process(&target, SIGTSTP) == 0);
+	target.flags |= PROCESS_PGRP_ORPHANED;
+	signal_deliver_on_user_return();
+	CHECK(target.stop_continue_sequence != target.continue_sequence);
+
+	/* A traced process stops for its tracer to be shown the SIGCONT itself. */
+	case_name = "late, traced";
+	world_init();
+	CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+	target.signal_actions[SIGCONT].handler = (uintptr_t)0x1000U;
+	CHECK(signal_send_process(&target, SIGCONT) == 0);
+	continue_is_late = 1;
+	signal_deliver_on_user_return();
+	CHECK(held == 0);
+
+	/* The SIGCONT that ended the stop is shown in one of its own. */
+	CHECK(stops == 2);
+	CHECK(late_stop_status == ((SIGCONT << 8) | 0x7f));
+}
+
 int
 main(void)
 {
@@ -804,6 +907,7 @@ main(void)
 	test_orphaned_traced();
 	test_orphaned_joins_stop();
 	test_continue_counted();
+	test_late_continue();
 	printf("ptrace-attach-stop-host-test: PASS\n");
 	return 0;
 }

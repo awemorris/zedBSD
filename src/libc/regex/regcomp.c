@@ -84,7 +84,11 @@ typedef struct {
 	int *tags;
 } tre_empty_path_t;
 
-/* The most paths a list can hold: a path that asks for all that an earlier one asks for is left out, so each of the sets of the six assertions is in it once at most. */
+/*
+ * The most paths a list can hold: a path that asks for all that an earlier one
+ * asks for is left out, so each of the sets of the six assertions is in it once
+ * at most.
+ */
 #define TRE_EMPTY_PATHS_MAX 64
 
 /* A generic AST node.  All AST nodes consist of this node on the top
@@ -2033,6 +2037,10 @@ tre_add_tags(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree,
 		num_minimals++;
 	}
 
+	/* The first tag is the start of the match: the leftmost one wins, also where a minimal repetition begins there. */
+	if (!first_pass && num_tags > 0)
+		tnfa->tag_directions[0] = TRE_TAG_MINIMIZE;
+
 	assert(tree->num_tags == num_tags);
 	tnfa->end_tag = num_tags;
 	tnfa->num_tags = num_tags;
@@ -3339,7 +3347,11 @@ tre_compute_nfl(tre_mem_t mem, const tre_tnfa_t *tnfa, tre_stack_t *stack,
 	return REG_OK;
 }
 
-/* Adds a transition from each position in `p1' to each position in `p2'. */
+/*
+ * Adds a transition from each position in `p1' to each position in `p2'.
+ * Without `transitions' it only adds to `counts' how many can leave each
+ * position; with them `counts' tells how many each position has so far.
+ */
 static reg_errcode_t
 tre_make_trans(const tre_tnfa_t *tnfa, tre_pos_and_tags_t *p1,
 	       tre_pos_and_tags_t *p2,
@@ -3368,30 +3380,10 @@ tre_make_trans(const tre_tnfa_t *tnfa, tre_pos_and_tags_t *p1,
 				prev_p2_assertions = p2->assertions;
 				/* Set `trans' to point to the next unused
 				   transition from position `p1->position'. */
-				trans = transitions + offs[p1->position];
-				while (trans->state != NULL) {
-#if 0
-		/* If we find a previous transition from `p1->position' to
-		   `p2->position', it is overwritten.  This can happen only
-		   if there are nested loops in the regexp, like in "((a)*)*".
-		   In POSIX.2 repetition using the outer loop is always
-		   preferred over using the inner loop.	 Therefore the
-		   transition for the inner loop is useless and can be thrown
-		   away. */
-		/* XXX - The same position is used for all nodes in a bracket
-		   expression, so this optimization cannot be used (it will
-		   break bracket expressions) unless I figure out a way to
-		   detect it here. */
-		if (trans->state_id == p2->position)
-		  {
-		    break;
-		  }
-#endif
-					trans++;
-				}
+				trans = transitions + offs[p1->position] + counts[p1->position];
+				counts[p1->position]++;
 
-				if (trans->state == NULL)
-					(trans + 1)->state = NULL;
+				(trans + 1)->state = NULL;
 				/* Use the character ranges, assertions, etc.
 				   from `p1' for the transition from `p1' to
 				   `p2'. */

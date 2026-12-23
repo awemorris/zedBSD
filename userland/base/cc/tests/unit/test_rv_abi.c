@@ -120,43 +120,43 @@ static const struct ir_agg_leaf leaves_union_float[] = { {0, IR_F32, 0} };
  * the front end does beyond 64 bytes.
  */
 
-static const struct ir_agg agg_one_double = { 8, 8, 1, leaves_one_double, 0 };
-static const struct ir_agg agg_one_float = { 4, 4, 1, leaves_one_float, 0 };
-static const struct ir_agg agg_two_floats = { 8, 4, 2, leaves_two_floats, 0 };
-static const struct ir_agg agg_float_int = { 8, 4, 2, leaves_float_int, 0 };
-static const struct ir_agg agg_int_double = { 16, 8, 2, leaves_int_double, 0 };
-static const struct ir_agg agg_double_long = { 16, 8, 2, leaves_double_long, 0 };
-static const struct ir_agg agg_long_double = { 16, 8, 2, leaves_long_double, 0 };
-static const struct ir_agg agg_two_doubles = { 16, 8, 2, leaves_two_doubles, 0 };
-static const struct ir_agg agg_double_float = { 16, 8, 2, leaves_double_float, 0 };
-static const struct ir_agg agg_float_gap_float = { 16, 8, 2, leaves_float_gap_float, 0 };
-static const struct ir_agg agg_double_far_double = { 64, 32, 2, leaves_double_far_double, 0 };
-static const struct ir_agg agg_unordered = { 16, 8, 2, leaves_unordered, 0 };
-static const struct ir_agg agg_complex_double = { 16, 8, 2, leaves_two_doubles, IR_AGG_COMPLEX };
-static const struct ir_agg agg_complex_float = { 8, 4, 2, leaves_two_floats, IR_AGG_COMPLEX };
-static const struct ir_agg agg_three_floats = { 12, 4, 3, leaves_three_floats, 0 };
-static const struct ir_agg agg_two_ints = { 8, 4, 2, leaves_two_ints, 0 };
-static const struct ir_agg agg_three_ints = { 12, 4, 3, leaves_three_ints, 0 };
-static const struct ir_agg agg_one_long = { 8, 8, 1, leaves_one_long, 0 };
-static const struct ir_agg agg_one_long_aligned16 = { 8, 16, 1, leaves_one_long, 0 };
-static const struct ir_agg agg_two_longs = { 16, 8, 2, leaves_two_longs, 0 };
-static const struct ir_agg agg_two_longs_aligned16 = { 16, 16, 2, leaves_two_longs, 0 };
-static const struct ir_agg agg_two_longs_aligned32 = { 16, 32, 2, leaves_two_longs, 0 };
-static const struct ir_agg agg_one_char = { 1, 1, 1, leaves_one_char, 0 };
-static const struct ir_agg agg_one_long_double = { 16, 16, 1, leaves_one_long_double, 0 };
-static const struct ir_agg agg_packed_float_bits24 = { 7, 1, 2, leaves_packed_float_bits24, 0 };
-static const struct ir_agg agg_packed_bits8_float = { 5, 1, 2, leaves_packed_bits8_float, 0 };
-static const struct ir_agg agg_float_long_bits24 = { 8, 8, 2, leaves_float_long_bits24, 0 };
-static const struct ir_agg agg_float_two_bitfields = { 8, 4, 3, leaves_float_two_bitfields, 0 };
-static const struct ir_agg agg_union_float_int = { 4, 4, 2, leaves_union_float_int, IR_AGG_UNION };
-static const struct ir_agg agg_union_float = { 4, 4, 1, leaves_union_float, IR_AGG_UNION };
-static const struct ir_agg agg_overlap_without_flag = { 4, 4, 2, leaves_union_float_int, 0 };
-static const struct ir_agg agg_16_bytes = { 16, 1, 0, NULL, 0 };
-static const struct ir_agg agg_17_bytes = { 17, 1, 0, NULL, 0 };
-static const struct ir_agg agg_24_bytes = { 24, 1, 0, NULL, 0 };
-static const struct ir_agg agg_100_bytes = { 100, 4, 0, NULL, 0 };
-static const struct ir_agg agg_empty = { 0, 1, 0, NULL, 0 };
-static const struct ir_agg agg_no_leaf_count = { 8, 8, 0, leaves_one_double, 0 };
+static const struct ir_agg agg_one_double = { 8, 8, 1, leaves_one_double, 0, 8 };
+static const struct ir_agg agg_one_float = { 4, 4, 1, leaves_one_float, 0, 4 };
+static const struct ir_agg agg_two_floats = { 8, 4, 2, leaves_two_floats, 0, 4 };
+static const struct ir_agg agg_float_int = { 8, 4, 2, leaves_float_int, 0, 4 };
+static const struct ir_agg agg_int_double = { 16, 8, 2, leaves_int_double, 0, 8 };
+static const struct ir_agg agg_double_long = { 16, 8, 2, leaves_double_long, 0, 8 };
+static const struct ir_agg agg_long_double = { 16, 8, 2, leaves_long_double, 0, 8 };
+static const struct ir_agg agg_two_doubles = { 16, 8, 2, leaves_two_doubles, 0, 8 };
+static const struct ir_agg agg_double_float = { 16, 8, 2, leaves_double_float, 0, 8 };
+static const struct ir_agg agg_float_gap_float = { 16, 8, 2, leaves_float_gap_float, 0, 8 };
+static const struct ir_agg agg_double_far_double = { 64, 32, 2, leaves_double_far_double, 0, 32 };
+static const struct ir_agg agg_unordered = { 16, 8, 2, leaves_unordered, 0, 8 };
+static const struct ir_agg agg_complex_double = { 16, 8, 2, leaves_two_doubles, IR_AGG_COMPLEX, 8 };
+static const struct ir_agg agg_complex_float = { 8, 4, 2, leaves_two_floats, IR_AGG_COMPLEX, 4 };
+static const struct ir_agg agg_three_floats = { 12, 4, 3, leaves_three_floats, 0, 4 };
+static const struct ir_agg agg_two_ints = { 8, 4, 2, leaves_two_ints, 0, 4 };
+static const struct ir_agg agg_three_ints = { 12, 4, 3, leaves_three_ints, 0, 4 };
+static const struct ir_agg agg_one_long = { 8, 8, 1, leaves_one_long, 0, 8 };
+static const struct ir_agg agg_one_long_aligned16 = { 8, 16, 1, leaves_one_long, 0, 16 };
+static const struct ir_agg agg_two_longs = { 16, 8, 2, leaves_two_longs, 0, 8 };
+static const struct ir_agg agg_two_longs_aligned16 = { 16, 16, 2, leaves_two_longs, 0, 16 };
+static const struct ir_agg agg_two_longs_aligned32 = { 16, 32, 2, leaves_two_longs, 0, 32 };
+static const struct ir_agg agg_one_char = { 1, 1, 1, leaves_one_char, 0, 1 };
+static const struct ir_agg agg_one_long_double = { 16, 16, 1, leaves_one_long_double, 0, 16 };
+static const struct ir_agg agg_packed_float_bits24 = { 7, 1, 2, leaves_packed_float_bits24, 0, 1 };
+static const struct ir_agg agg_packed_bits8_float = { 5, 1, 2, leaves_packed_bits8_float, 0, 1 };
+static const struct ir_agg agg_float_long_bits24 = { 8, 8, 2, leaves_float_long_bits24, 0, 8 };
+static const struct ir_agg agg_float_two_bitfields = { 8, 4, 3, leaves_float_two_bitfields, 0, 4 };
+static const struct ir_agg agg_union_float_int = { 4, 4, 2, leaves_union_float_int, IR_AGG_UNION, 4 };
+static const struct ir_agg agg_union_float = { 4, 4, 1, leaves_union_float, IR_AGG_UNION, 4 };
+static const struct ir_agg agg_overlap_without_flag = { 4, 4, 2, leaves_union_float_int, 0, 4 };
+static const struct ir_agg agg_16_bytes = { 16, 1, 0, NULL, 0, 1 };
+static const struct ir_agg agg_17_bytes = { 17, 1, 0, NULL, 0, 1 };
+static const struct ir_agg agg_24_bytes = { 24, 1, 0, NULL, 0, 1 };
+static const struct ir_agg agg_100_bytes = { 100, 4, 0, NULL, 0, 4 };
+static const struct ir_agg agg_empty = { 0, 1, 0, NULL, 0, 1 };
+static const struct ir_agg agg_no_leaf_count = { 8, 8, 0, leaves_one_double, 0, 8 };
 
 /* Checks that an unsigned value is the expected one, naming the line of the test that asked. */
 static void
@@ -1146,6 +1146,54 @@ test_rv_variadic_after_stack(void)
 	zc_arena_free(&arena);
 }
 
+/*
+ * A struct whose typedef lowered its alignment to 1 is placed by the alignment
+ * of its tag (abi_align 16), as Clang 19 places it: named, it takes a1 and a2;
+ * variadic, the even pair a2 and a3; and on the stack it starts at a multiple
+ * of 16.
+ */
+static void
+test_rv_lowered_typedef(void)
+{
+	static const struct ir_agg lowered = { 16, 1, 2, leaves_two_longs, 0, 16 };
+	struct zc_arena arena;
+	struct rv_call_layout layout;
+	enum ir_type types[10];
+	const struct ir_agg *aggs[10];
+	unsigned fixed;
+	unsigned index;
+
+	zc_arena_init(&arena, 4096);
+	for (index = 0;
+	     index < 10;
+	     index++) {
+		types[index] = IR_I64;
+		aggs[index] = NULL;
+	}
+
+	/* As a named argument after an int it takes a1 and a2; as a variadic one the even pair a2 and a3. */
+	types[1] = IR_BLK;
+	aggs[1] = &lowered;
+	rv_layout_call(2, types, aggs, NULL, IR_VOID, NULL, &arena, &layout);
+	expect_reg_part(__LINE__, &layout.args[1], 0, A(1), 0, 8, 0, IR_I64);
+	expect_reg_part(__LINE__, &layout.args[1], 1, A(2), 8, 8, 0, IR_I64);
+	fixed = 1;
+	rv_layout_call(2, types, aggs, &fixed, IR_VOID, NULL, &arena, &layout);
+	expect_reg_part(__LINE__, &layout.args[1], 0, A(2), 0, 8, 0, IR_I64);
+	expect_reg_part(__LINE__, &layout.args[1], 1, A(3), 8, 8, 0, IR_I64);
+
+	/* Eight longs take a0 to a7, the ninth is at offset 0, the struct at 16. */
+	types[1] = IR_I64;
+	aggs[1] = NULL;
+	types[9] = IR_BLK;
+	aggs[9] = &lowered;
+	rv_layout_call(10, types, aggs, NULL, IR_VOID, NULL, &arena, &layout);
+	expect_stack_part(__LINE__, &layout.args[9], 0, 16, 0, 8, IR_I64);
+	expect_stack_part(__LINE__, &layout.args[9], 1, 24, 8, 8, IR_I64);
+
+	zc_arena_free(&arena);
+}
+
 /* Checks rv stack alignment. */
 static void
 test_rv_stack_alignment(void)
@@ -1241,6 +1289,7 @@ test_rv_part_types(void)
 	types[0] = IR_BLK;
 	aggs[0] = &sized;
 	sized.align = 1;
+	sized.abi_align = 1;
 	sized.leaf_count = 0;
 	sized.leaves = NULL;
 	sized.flags = 0;
@@ -1342,6 +1391,7 @@ main(void)
 	test_rv_variadic_long_double_even();
 	test_rv_int128();
 	test_rv_variadic_after_stack();
+	test_rv_lowered_typedef();
 	test_rv_stack_alignment();
 	test_rv_part_types();
 	test_rv_counts();

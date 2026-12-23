@@ -23,6 +23,7 @@
  *   get       what get() returns, looked up as in the program
  *   oNAME     opens NAME with dlopen(); "none" when that fails
  *   gN        what get() returns, looked up in the Nth object opened, from 0
+ *   fN        the value of foo, looked up there
  *   cN        closes it
  *
  * The destructors run at the end, as at the end of a process.  An object's
@@ -93,6 +94,7 @@ static uintptr_t test_map_file(const char *path);
 static void test_command(const char *command);
 static void test_list(void);
 static void test_get(void *handle);
+static void test_foo(void *handle);
 static void test_write(const char *text);
 static void test_write_number(int number);
 
@@ -381,6 +383,8 @@ test_command(
 		test_write("bad-command");
 	} else if (command[0] == 'g') {
 		test_get(test_handles[number]);
+	} else if (command[0] == 'f') {
+		test_foo(test_handles[number]);
 	} else if (command[0] == 'c') {
 		if (__rtld_dlclose(test_handles[number]) == 0)
 			test_write("closed");
@@ -425,6 +429,20 @@ test_get(
 		test_write("none");
 	else
 		test_write_number(get());
+}
+
+/* Writes the value of the foo a lookup finds. */
+static void
+test_foo(
+	void *handle)
+{
+	const int *foo;
+
+	foo = __rtld_dlsym(handle, "foo");
+	if (foo == NULL)
+		test_write("none");
+	else
+		test_write_number(*foo);
 }
 
 /* Writes a text to the standard output. */

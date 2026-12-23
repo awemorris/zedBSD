@@ -612,6 +612,9 @@ video_place(
 		video->used = 1;
 		video->sync = 1;
 		video->place = place;
+
+		/* It was shown until now, however long ago a frame placed it: the allowance is kept from here. */
+		video->seen_us = kl_clock_us();
 		return 1;
 	}
 

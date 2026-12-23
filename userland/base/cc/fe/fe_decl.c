@@ -315,6 +315,7 @@ static int parse_attribute_declaration(struct fe_ctx *ctx, const struct fe_attr_
 static int parse_tag_attribute_sequence(struct fe_ctx *ctx, struct fe_attrs *tag_attrs, int *present);
 static void apply_tag_attrs(struct fe_ctx *ctx, struct fe_record *record, const struct fe_attrs *tag_attrs, int is_definition, const struct zc_loc *loc);
 static void reject_function_attrs(struct fe_ctx *ctx, const struct fe_attrs *attrs, const struct zc_loc *loc);
+static enum fe_entity_place declared_place(int is_function, enum fe_linkage linkage, enum fe_storage storage);
 static void clear_function_attrs(struct fe_attrs *attrs);
 static int skip_operand(struct fe_ctx *ctx);
 static int parse_constant_expression(struct fe_ctx *ctx, const char *what, struct fe_expr **expr);
@@ -1712,6 +1713,8 @@ parse_struct_or_union(
 	int is_redefinition;
 	int same;
 	int status;
+	const char *shown;
+	int from_system;
 
 	kind_name = "struct";
 	if (kind == FE_TY_UNION)
@@ -1788,6 +1791,12 @@ parse_struct_or_union(
 
 		/* Enters the member list; the layout attributes must be set before the record is completed. */
 		fe_advance(&ctx->lexer);
+		shown = "<unnamed>";
+		if (tag != NULL)
+			shown = tag;
+
+		from_system = in_system_header(ctx);
+		fe_builtin_check_place(ctx, &tag_loc, &attrs, FE_PLACE_TAG, shown, from_system);
 		has_attrs = attrs_present(&attrs);
 		if (has_attrs != 0)
 			fe_builtin_apply_record_attrs(ctx, record, &attrs);
@@ -1893,6 +1902,7 @@ parse_member_declarations(
 	int has_leading;
 	int status;
 	int failed;
+	const char *shown;
 
 	zc_vec_init(&members, sizeof(struct fe_member));
 	errors_before = ctx->diag->error_count;
@@ -2049,6 +2059,12 @@ parse_member_declarations(
 	if (status != 0)
 		failed = 1;
 
+	shown = "<unnamed>";
+	if (record->tag != NULL)
+		shown = record->tag;
+
+	from_system = in_system_header(ctx);
+	fe_builtin_check_place(ctx, &record->loc, &trailing, FE_PLACE_TAG, shown, from_system);
 	has_attrs = attrs_present(&trailing);
 	if (has_attrs != 0)
 		fe_builtin_apply_record_attrs(ctx, record, &trailing);
@@ -2137,6 +2153,8 @@ parse_enum(
 	int has_tag_seq;
 	int packed;
 	int status;
+	const char *shown;
+	int from_system;
 
 	/* Takes the keyword. */
 	token = fe_peek(&ctx->lexer, 0);
@@ -2166,7 +2184,7 @@ parse_enum(
 		fe_advance(&ctx->lexer);
 	}
 
-	/* A colon and a type after the tag make an enum type specifier (C23 only). */
+	/* A colon and a type after the tag make an enum type specifier. */
 	has_spec = enum_type_specifier_follows(ctx);
 	has_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 
@@ -2202,9 +2220,19 @@ parse_enum(
 		return symbol->record->type;
 	}
 
+	/* Judges what the GNU attributes before the tag ask of the enumeration. */
+	shown = "<unnamed>";
+	if (tag != NULL)
+		shown = tag;
+
+	from_system = in_system_header(ctx);
+	fe_builtin_check_place(ctx, &tag_loc, &attrs, FE_PLACE_TAG, shown, from_system);
+
 	/* An enumeration keeps the alignment of its underlying type. */
 	if (tag_attrs.aligned != 0)
 		zc_warning(ctx->diag, &tag_loc, "'gnu::aligned' attribute is ignored on an enumeration");
+	else if (attrs.aligned != 0 && from_system == 0)
+		zc_warning(ctx->diag, &tag_loc, "'aligned' attribute is ignored on an enumeration");
 
 	/* An enumerator list or an enum type specifier defines or declares the type; packed may stand in either list of attributes after the keyword. */
 	packed = 0;
@@ -2268,6 +2296,7 @@ parse_enum_definition(
 	struct fe_record *old_record;
 	struct fe_record *fresh;
 	struct fe_symbol *symbol;
+	const struct fe_token *token;
 	int c23;
 	int pre_existing;
 	int use_fresh;
@@ -2309,11 +2338,11 @@ parse_enum_definition(
 		if (record->complete == 0) {
 			/* An earlier list of this tag that failed left the record incomplete: this list completes it. */
 			use_fresh = 0;
-		} else if (c23 == 0) {
-			zc_error(ctx->diag, tag_loc, "redefinition of 'enum %s'", tag);
-			use_fresh = 1;
 		} else if (record->enum_fixed != 0) {
 			zc_error(ctx->diag, tag_loc, "'enum %s' has a fixed underlying type, so its definition needs the enum type specifier", tag);
+			use_fresh = 1;
+		} else if (c23 == 0) {
+			zc_error(ctx->diag, tag_loc, "redefinition of 'enum %s'", tag);
 			use_fresh = 1;
 		} else {
 			/* A second definition in the same scope: it is read apart and compared with the first. */
@@ -2333,6 +2362,10 @@ parse_enum_definition(
 
 	/* Reads the enum type specifier: it fixes the underlying type of a new record and is checked against that of an old one. */
 	if (has_spec != 0) {
+		/* Before C23 an enum type specifier is an extension. */
+		token = fe_peek(&ctx->lexer, 0);
+		fe_extension(ctx, &token->loc, token->from_system_header, FE_EXT_ENUM_UNDERLYING, "enum type specifiers");
+
 		parse_enum_type_specifier(ctx, record);
 
 		has_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
@@ -2357,14 +2390,18 @@ parse_enum_definition(
 			fresh->align = record->align;
 			record = fresh;
 		} else if (use_fresh == 0 && pre_existing != 0 && record->member_count != 0) {
-			/* A fixed enumeration that already has its enumerators is defined a second time: the new list is read apart and compared. */
-			old_record = record;
+			/* A fixed enumeration that already has its enumerators is defined a second time: the new list is read apart, and compared from C23 on. */
+			if (c23 != 0)
+				old_record = record;
+			else
+				zc_error(ctx->diag, tag_loc, "redefinition of 'enum %s'", tag);
+
 			fresh = new_tag_record(ctx, FE_TY_ENUM, tag, loc);
-			fresh->enum_underlying = old_record->enum_underlying;
+			fresh->enum_underlying = record->enum_underlying;
 			fresh->enum_fixed = 1;
 			fresh->complete = 1;
-			fresh->size = old_record->size;
-			fresh->align = old_record->align;
+			fresh->size = record->size;
+			fresh->align = record->align;
 			record = fresh;
 		}
 	}
@@ -2418,7 +2455,7 @@ mark_enum_packed(
 }
 
 /*
- * Tells whether the next tokens are a colon and a type, the enum type specifier of C23: 1 or 0.
+ * Tells whether the next tokens are a colon and a type, the enum type specifier of C23, read in every revision: 1 or 0.
  *
  * Procedure referenced: [C23] 6.7.3.3p5 (the longest sequence of tokens that
  * is a specifier-qualifier-list is the enum type specifier); a colon that is
@@ -2432,10 +2469,6 @@ enum_type_specifier_follows(
 	const struct fe_token *token;
 	int is_colon;
 	int starts;
-
-	/* Before C23 a colon after an enumeration tag is always a bit-field's. */
-	if (ctx->options->standard < FE_STD_C23)
-		return 0;
 
 	is_colon = token_is_punct(ctx, 0, FE_P_COLON);
 	if (is_colon == 0)
@@ -2580,7 +2613,9 @@ parse_enum_type_specifier(
  * type, or a larger one of the same sign), p13 and p15 (the compatible type
  * chosen at completion, and the type of the constants after it), p14 (a
  * constant may be declared again with the same value in a second definition
- * of its enumeration).  Before C23 every value has to fit int.
+ * of its enumeration).  Before C23 every value of an enumeration without a
+ * fixed underlying type has to fit int; with one (an extension there) the
+ * rules of C23 hold.
  */
 static int
 parse_enumerators(
@@ -2620,6 +2655,7 @@ parse_enumerators(
 	int is_brace;
 	int from_system;
 	int status;
+	const char *shown;
 
 	c23 = 0;
 	if (ctx->options->standard >= FE_STD_C23)
@@ -2678,6 +2714,7 @@ parse_enumerators(
 			return -1;
 		}
 
+		fe_builtin_check_place(ctx, &name_loc, &gnu, FE_PLACE_ENUMERATOR, name, from_system);
 		merge_marks(&enumerator_attrs, &gnu);
 
 		/* An explicit value is a constant expression; one that cannot be evaluated leaves the implicit value. */
@@ -2714,7 +2751,7 @@ parse_enumerators(
 		}
 
 		/* Checks the value against what the enumeration allows, and gives the constant its type. */
-		if (c23 != 0 && fixed != 0) {
+		if (fixed != 0) {
 			/* A fixed underlying type holds every value; the constant has the enumerated type. */
 			fits = 0;
 			if (overflowed == 0)
@@ -2742,6 +2779,17 @@ parse_enumerators(
 					chosen = enum_expression_type(ctx, &value, &name_loc);
 				} else {
 					chosen = enum_wider_type(ctx, &value, previous.type, &name_loc);
+				}
+			}
+
+			/* An implicit value past the largest signed value takes unsigned long or unsigned long long, as GCC does; only -pedantic reports it. */
+			if (chosen == NULL && overflowed == 0 && has_value == 0) {
+				chosen = enum_wider_type(ctx, &value, ctx->basic[FE_TY_ULONG], &name_loc);
+				if (chosen != NULL && from_system == 0) {
+					if (ctx->options->pedantic_errors != 0)
+						zc_error(ctx->diag, &name_loc, "the value of enumerator '%s' is past the largest signed value", name);
+					else if (ctx->options->pedantic != 0)
+						zc_warning(ctx->diag, &name_loc, "the value of enumerator '%s' is past the largest signed value", name);
 				}
 			}
 
@@ -2808,6 +2856,15 @@ parse_enumerators(
 	/* Attributes after the list are read before the enumeration is completed, since packed changes its size; their marks are the tag's. */
 	memset(&trailing, 0, sizeof(trailing));
 	parse_attributes_if_present(ctx, &trailing);
+	shown = "<unnamed>";
+	if (record->tag != NULL)
+		shown = record->tag;
+
+	from_system = in_system_header(ctx);
+	fe_builtin_check_place(ctx, loc, &trailing, FE_PLACE_TAG, shown, from_system);
+	if (trailing.aligned != 0 && from_system == 0)
+		zc_warning(ctx->diag, loc, "'aligned' attribute is ignored on an enumeration");
+
 	if (trailing.packed != 0)
 		mark_enum_packed(ctx, record, loc);
 
@@ -2829,8 +2886,9 @@ parse_enumerators(
 /*
  * Completes an enumeration once its list is read.
  *
- * Before C23 the enumeration is compatible with int. In C23, one without a
- * fixed underlying type is compatible with int when every value fits, and
+ * One with a fixed underlying type keeps that type in every revision. Before
+ * C23 any other is compatible with int. In C23, one without a fixed
+ * underlying type is compatible with int when every value fits, and
  * otherwise with the first of unsigned int, long, unsigned long, long long
  * and unsigned long long that holds every value; its constants then have the
  * enumerated type. A second definition keeps the constants of the first.
@@ -2904,7 +2962,7 @@ complete_enumeration(
 	}
 
 	/* The enumerators are kept as members: the name, and the value in its type as the offset. */
-	if (c23 != 0 && count != 0) {
+	if ((c23 != 0 || record->enum_fixed != 0) && count != 0) {
 		members = zc_arena_alloc(&ctx->arena, count * sizeof(*members), 8);
 		memset(members, 0, count * sizeof(*members));
 		for (index = 0; index < count; index++) {
@@ -3849,6 +3907,9 @@ parse_parameter_list(
 	int has_star;
 	int failed;
 	int status;
+	struct fe_attrs checked;
+	const char *shown;
+	int from_system;
 
 	info = zc_arena_alloc(&ctx->arena, sizeof(*info), 8);
 	derive->func = info;
@@ -3971,6 +4032,18 @@ parse_parameter_list(
 
 		/* The attributes after the parameter's name are those of the parameter; nodiscard and noreturn are for functions only. */
 		reject_function_attrs(ctx, &declarator->attrs, &loc);
+
+		/* Judges what the attributes of the declaration ask of a parameter. */
+		checked = spec.attrs;
+		fe_decl_merge_attrs(&checked, &declarator->attrs);
+		fe_decl_merge_attrs(&checked, &param_attrs);
+		shown = "<unnamed>";
+		if (declarator->name != NULL)
+			shown = declarator->name;
+
+		from_system = in_system_header(ctx);
+		fe_builtin_check_place(ctx, &loc, &checked, FE_PLACE_PARAMETER, shown, from_system);
+
 		clear_function_attrs(&declarator->attrs);
 		fe_decl_merge_attrs(&param_attrs, &declarator->attrs);
 
@@ -5022,6 +5095,7 @@ declare(
 	int compatible;
 	int from_system;
 	int status;
+	enum fe_entity_place place;
 
 	name = declarator->name;
 	loc = declarator->loc;
@@ -5139,6 +5213,7 @@ declare(
 		 */
 		typedef_attrs = spec->attrs;
 		fe_decl_merge_attrs(&typedef_attrs, &declarator->attrs);
+		fe_builtin_check_place(ctx, &loc, &typedef_attrs, FE_PLACE_TYPEDEF, name, from_system);
 		if (typedef_attrs.aligned != 0 && is_vm == 0 &&
 		    type->kind != FE_TY_FUNCTION && type->kind != FE_TY_VOID)
 			type = fe_type_aligned(ctx, type, typedef_attrs.aligned);
@@ -5170,8 +5245,7 @@ declare(
 		symbol = fe_scope_declare(ctx, name, FE_SYM_TYPEDEF, &loc);
 		symbol->type = type;
 		symbol->storage = FE_SC_TYPEDEF;
-		symbol->attrs = spec->attrs;
-		fe_decl_merge_attrs(&symbol->attrs, &declarator->attrs);
+		symbol->attrs = typedef_attrs;
 		clear_function_attrs(&symbol->attrs);
 
 		/* The sizes of a variably modified typedef are those of this declaration, and its scope begins here. */
@@ -5240,12 +5314,28 @@ declare(
 	symbol->asm_register = register_name;
 	symbol->attrs = spec->attrs;
 	fe_decl_merge_attrs(&symbol->attrs, &declarator->attrs);
+
+	/* Judges the attributes that only some functions and objects take. */
+	place = declared_place(is_function, linkage, storage);
+	fe_builtin_check_place(ctx, &loc, &symbol->attrs, place, name, from_system);
 	if (kind != FE_SYM_FUNCTION)
 		clear_function_attrs(&symbol->attrs);
 
 	/* One declaration gives one visibility. */
 	if (symbol->attrs.visibility_conflict != 0)
 		zc_error(ctx->diag, &loc, "'%s' is declared with two different visibilities", name);
+
+	/* A name with external linkage takes the visibility of #pragma GCC visibility, unless this declaration or an earlier one named one. */
+	if (linkage == FE_LINK_EXTERNAL) {
+		fe_builtin_carry_out_options(ctx);
+		entity = fe_scope_entity(ctx, name);
+		if (ctx->visibility_stack != NULL &&
+		    symbol->attrs.has_visibility == 0 &&
+		    (entity == NULL || entity->attrs.has_visibility == 0)) {
+			symbol->attrs.has_visibility = 1;
+			symbol->attrs.visibility = ctx->visibility_stack->visibility;
+		}
+	}
 
 	/* The options pragmas in force belong to the function, before what its own target attribute says; that of a static function is judged when the unit is complete. */
 	if (kind == FE_SYM_FUNCTION) {
@@ -6969,6 +7059,8 @@ parse_member_declarator(
 	int is_vm;
 	int status;
 	int from_system;
+	struct fe_attrs checked;
+	const char *shown;
 
 	memset(&entry, 0, sizeof(entry));
 	token = fe_peek(&ctx->lexer, 0);
@@ -6986,6 +7078,10 @@ parse_member_declarator(
 	combined = *member_attrs;
 	merge_marks(&combined, spec_attrs);
 
+	/* So are the attributes a member may not take, which are judged once all are read. */
+	checked = *member_attrs;
+	fe_decl_merge_attrs(&checked, spec_attrs);
+
 	/* A declarator with a name, unless the member is an unnamed bit-field. */
 	has_colon = token_is_punct(ctx, 0, FE_P_COLON);
 	if (has_colon == 0) {
@@ -7000,6 +7096,7 @@ parse_member_declarator(
 
 		/* The attributes written after the member's name are kept with those of its declaration; nodiscard and noreturn are for functions only. */
 		reject_function_attrs(ctx, &declarator->attrs, &loc);
+		fe_decl_merge_attrs(&checked, &declarator->attrs);
 		clear_function_attrs(&declarator->attrs);
 		merge_marks(&combined, &declarator->attrs);
 
@@ -7033,6 +7130,7 @@ parse_member_declarator(
 		reject_function_attrs(ctx, &width_attrs, &loc);
 		merge_member_layout_attrs(&entry, &width_attrs);
 		merge_marks(&combined, &width_attrs);
+		fe_decl_merge_attrs(&checked, &width_attrs);
 
 		/* A bit-field has an integer type; C90 6.5.2.1 allows only int, unsigned int and _Bool, and C17 6.7.2.1p5 leaves the others to the implementation, which accepts them and refuses _Atomic. */
 		bad = 0;
@@ -7101,6 +7199,13 @@ parse_member_declarator(
 				zc_warning(ctx->diag, &loc, "'%s' has a type with a flexible array member", entry.name);
 		}
 	}
+
+	/* Judges what the attributes of the declaration ask of a member. */
+	shown = "<unnamed>";
+	if (entry.name != NULL)
+		shown = entry.name;
+
+	fe_builtin_check_place(ctx, &loc, &checked, FE_PLACE_MEMBER, shown, from_system);
 
 	/* A member marked deprecated or maybe unused keeps the marks for its uses. */
 	if (combined.maybe_unused != 0 || combined.deprecated != 0) {
@@ -7845,6 +7950,10 @@ fe_decl_merge_attrs(
 	if (from->gnu_inline != 0)
 		into->gnu_inline = 1;
 
+	/* A function that returns twice stays one. */
+	if (from->returns_twice != 0)
+		into->returns_twice = 1;
+
 	/* A noreturn function stays noreturn. */
 	if (from->noreturn != 0)
 		into->noreturn = 1;
@@ -7952,6 +8061,36 @@ reject_function_attrs(
 		zc_error(ctx->diag, loc, "'noreturn' attribute cannot be applied here: it is for functions");
 }
 
+/* Tells what place a function or an object declaration writes its attributes on. */
+static enum fe_entity_place
+declared_place(
+	int is_function,
+	enum fe_linkage linkage,
+	enum fe_storage storage)
+{
+	/* A function has linkage in every scope. */
+	if (is_function != 0) {
+		if (linkage == FE_LINK_INTERNAL)
+			return FE_PLACE_INTERNAL_FUNCTION;
+
+		return FE_PLACE_EXTERNAL_FUNCTION;
+	}
+
+	/* An object with linkage, at file scope or through extern in a block. */
+	if (linkage == FE_LINK_EXTERNAL)
+		return FE_PLACE_EXTERNAL_OBJECT;
+
+	if (linkage == FE_LINK_INTERNAL)
+		return FE_PLACE_INTERNAL_OBJECT;
+
+	/* An object of a block with none is static or automatic. */
+	if (storage == FE_SC_STATIC)
+		return FE_PLACE_STATIC_LOCAL;
+
+	/* Succeeded: an automatic object. */
+	return FE_PLACE_AUTOMATIC;
+}
+
 /*
  * Takes out the attributes that only a function can have, after they were
  * reported on something that is not one, so the entity is still declared.
@@ -7970,6 +8109,7 @@ clear_function_attrs(
 	attrs->gnu_inline = 0;
 	attrs->constructor = 0;
 	attrs->destructor = 0;
+	attrs->returns_twice = 0;
 	attrs->has_constructor_priority = 0;
 	attrs->constructor_priority = 0;
 	attrs->has_destructor_priority = 0;

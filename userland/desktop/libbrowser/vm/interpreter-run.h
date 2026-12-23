@@ -16,7 +16,7 @@
  * offsets of the fields from this header, never from numbers of their own.
  *
  * The functions of interpreter.c that machine code calls (vm_jit_helper_*)
- * are to be declared here too; machine code calls none of them yet.
+ * are declared here too.
  */
 
 #ifndef KEILAND_BROWSER_VM_INTERPRETER_RUN_H
@@ -53,14 +53,28 @@
 /* What a step reports when the run's entry frame returned. */
 #define INTERPRETER_DONE	(-2)
 
-/* What a helper of interpreter_loop gives for an instruction it leaves to interpreter_step. */
-#define INTERPRETER_SLOW	(-3)
+/*
+ * What a helper of interpreter_loop gives for an instruction it leaves to
+ * interpreter_step.  It differs from every status an instruction ends with
+ * (VM_* and errno), which interpreter_quick passes on as they are.
+ */
+#define INTERPRETER_SLOW	(-4)
 
 /*
  * What machine code reports when it leaves the instruction at run->pc to
  * interpreter_step: the loop runs it there and goes on as after any step.
+ * vm_jit_helper_step reports it too, for an instruction it will not run.
  */
 #define INTERPRETER_STEP	(-5)
+
+/* A status and what a helper gives instead are told apart by their numbers. */
+_Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATED &&
+    INTERPRETER_STEP != VM_THROWN && INTERPRETER_STEP != VM_TERMINATED &&
+    INTERPRETER_DONE != VM_THROWN && INTERPRETER_DONE != VM_TERMINATED &&
+    INTERPRETER_SLOW != INTERPRETER_STEP && INTERPRETER_SLOW != INTERPRETER_DONE &&
+    INTERPRETER_STEP != INTERPRETER_DONE &&
+    INTERPRETER_SLOW < 0 && INTERPRETER_STEP < 0,
+    "the interpreter's own values are no statuses and are each their own");
 
 /*
  * One run of the interpreter: the realm, the base of the run's entry frame
@@ -87,5 +101,13 @@ struct interpreter {
 	struct interpreter *outer;
 	struct interpreter *heap_outer;
 };
+
+/*
+ * Whether the machine code leaves an instruction to the loop's step, and the
+ * helper that runs for it any other instruction it does not finish itself
+ * (interpreter.c).
+ */
+int vm_jit_step_leaves(uint32_t opcode);
+int vm_jit_helper_step(struct interpreter *run);
 
 #endif

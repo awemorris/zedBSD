@@ -40,11 +40,13 @@
 #define DUMP_DEPTH_LIMIT	4096U
 
 /*
- * One case value with the place it was written in, for the search for
- * duplicates.
+ * The values of one case with the place it was written in, for the search for
+ * duplicates.  Both ends are biased by case_bias, so that unsigned
+ * comparisons order them as the controlling type does.
  */
 struct case_key {
-	uint64_t value;
+	uint64_t value;		/* the lower end */
+	uint64_t last;		/* the upper end, value itself for one value */
 	size_t index;		/* position in the case list, so equal values keep source order */
 };
 
@@ -85,7 +87,7 @@ static struct fe_stmt *parse_do(struct fe_ctx *ctx);
 static struct fe_stmt *parse_for(struct fe_ctx *ctx);
 static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
 static struct fe_stmt *parse_labeled(struct fe_ctx *ctx, int *leaves_rest, const struct fe_attr_seq *label_attrs);
-static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int *leaves_rest, int is_named);
+static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int *leaves_rest, const char *label_name);
 static int sequence_is_statement(const struct fe_attr_seq *seq);
 static enum attribute_lists read_attribute_lists(struct fe_ctx *ctx, struct fe_attrs *attrs, int after_label);
 static int label_follows(struct fe_ctx *ctx);
@@ -119,7 +121,9 @@ static struct fe_stmt *parse_loop_body(struct fe_ctx *ctx);
 static void skip_for_header(struct fe_ctx *ctx);
 static struct fe_stmt *parse_return(struct fe_ctx *ctx, const struct zc_loc *loc);
 static int case_value(struct fe_ctx *ctx, struct fe_switch_info *info, struct fe_expr *expr, uint64_t *value);
-static void add_case(struct fe_switch_info *info, struct fe_stmt *stmt, uint64_t value, int is_default);
+static void add_case(struct fe_switch_info *info, struct fe_stmt *stmt, uint64_t value, uint64_t last, int is_default, int is_empty);
+static uint64_t case_bias(struct fe_ctx *ctx, const struct fe_switch_info *info);
+static void record_case(struct fe_ctx *ctx, struct fe_switch_info *info, struct fe_stmt *stmt);
 static void freeze_cases(struct fe_ctx *ctx, struct fe_switch_info *info);
 static int compare_case_keys(const void *left, const void *right);
 static void check_labels_defined(struct fe_ctx *ctx, struct fe_function *function);
@@ -1231,11 +1235,12 @@ parse_labeled(
 	struct fe_function *function;
 	const struct fe_token *token;
 	struct zc_loc loc;
+	struct zc_loc range_loc;
 	const char *name;
-	uint64_t value;
 	unsigned long errors_before;
 	int is_default;
-	int known;
+	int is_range;
+	int range_from_system;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -1261,7 +1266,7 @@ parse_labeled(
 		label->stmt_expr_scope = function->stmt_expr_scope;
 		stmt = fe_stmt_new(ctx, FE_S_LABEL, &loc);
 		stmt->label = label;
-		stmt->body = parse_label_body(ctx, leaves_rest, 1);
+		stmt->body = parse_label_body(ctx, leaves_rest, name);
 		return stmt;
 	}
 
@@ -1275,13 +1280,21 @@ parse_labeled(
 		is_default = 1;
 
 	fe_advance(&ctx->lexer);
-	value = 0;
-	known = 0;
-	expr = NULL;
 	if (is_default == 0) {
 		expr = fe_parse_conditional(ctx);
 		stmt = fe_stmt_new(ctx, FE_S_CASE, &loc);
 		stmt->expr = expr;
+
+		/* A range case LOW ... HIGH (GNU) names every value from one end to the other. */
+		is_range = token_is_punct(ctx, 0, FE_P_ELLIPSIS);
+		if (is_range != 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			range_loc = token->loc;
+			range_from_system = token->from_system_header;
+			fe_advance(&ctx->lexer);
+			stmt->range_last = fe_parse_conditional(ctx);
+			fe_extension(ctx, &range_loc, range_from_system, FE_EXT_CASE_RANGE, "case ranges");
+		}
 	} else {
 		stmt = fe_stmt_new(ctx, FE_S_DEFAULT, &loc);
 	}
@@ -1296,7 +1309,7 @@ parse_labeled(
 		else
 			zc_error(ctx->diag, &loc, "a case label is not inside a switch");
 
-		stmt->body = parse_label_body(ctx, leaves_rest, 0);
+		stmt->body = parse_label_body(ctx, leaves_rest, NULL);
 		return stmt;
 	}
 
@@ -1317,14 +1330,12 @@ parse_labeled(
 			zc_error(ctx->diag, &loc, "a switch has more than one default label");
 
 		info->has_default = 1;
-		add_case(info, stmt, 0, 1);
+		add_case(info, stmt, 0, 0, 1, 0);
 	} else {
-		known = case_value(ctx, info, expr, &value);
-		if (known != 0)
-			add_case(info, stmt, value, 0);
+		record_case(ctx, info, stmt);
 	}
 
-	stmt->body = parse_label_body(ctx, leaves_rest, 0);
+	stmt->body = parse_label_body(ctx, leaves_rest, NULL);
 
 	/* Succeeded: the labeled statement. */
 	return stmt;
@@ -1380,7 +1391,7 @@ static struct fe_stmt *
 parse_label_body(
 	struct fe_ctx *ctx,
 	int *leaves_rest,
-	int is_named)
+	const char *label_name)
 {
 	struct fe_stmt *body;
 	const struct fe_attrs *gnu_ptr;
@@ -1394,6 +1405,7 @@ parse_label_body(
 	int is_label;
 	int is_attribute;
 	int is_pending;
+	int from_system;
 
 	/* The label takes the statement that follows until the block is found to go on with it. */
 	if (leaves_rest != NULL)
@@ -1401,6 +1413,7 @@ parse_label_body(
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
+	from_system = token->from_system_header;
 
 	/* An OpenMP directive after the label is the label's statement in every standard; the rule of a block below would leave it to the block. */
 	is_pending = fe_omp_pending(ctx);
@@ -1411,8 +1424,11 @@ parse_label_body(
 	}
 
 	/* The lists of a named label are read with it, and a semicolon after them is the statement it labels. */
-	if (is_named != 0) {
+	if (label_name != NULL) {
 		lists = read_attribute_lists(ctx, &gnu, 1);
+		if (lists != ATTRIBUTE_LISTS_NONE)
+			fe_builtin_check_place(ctx, &loc, &gnu, FE_PLACE_LABEL, label_name, from_system);
+
 		if (lists == ATTRIBUTE_LISTS_STATEMENT) {
 			body = null_statement(ctx, &loc);
 			return body;
@@ -1542,8 +1558,10 @@ full_expression(
  * Reports the case values that two cases of one switch share (C90 6.6.4.2): 0,
  * or -1 when there are duplicates.
  *
- * The values are sorted, equal values stay in source order, and each case
- * after the first one with a value is reported at its own place.
+ * A case stands for the values from its lower end to its upper end.  The
+ * cases are sorted by lower end, equal ones staying in source order, and one
+ * that starts at or below the highest upper end so far overlaps the case that
+ * reaches it; the later of the two in the source is reported at its own place.
  */
 static int
 check_case_duplicates(
@@ -1556,6 +1574,10 @@ check_case_duplicates(
 	size_t count;
 	size_t used;
 	size_t index;
+	size_t highest;
+	size_t later;
+	size_t earlier;
+	uint64_t bias;
 	int failed;
 
 	count = info->cases.count;
@@ -1565,32 +1587,45 @@ check_case_duplicates(
 	if (count < 2)
 		return 0;
 
-	/* Collects the values of the case labels; default has no value. */
+	/* Collects the values of the case labels; default and empty ranges have none. */
+	bias = case_bias(ctx, info);
 	keys = zc_xmalloc(count * sizeof(*keys));
 	used = 0;
 	for (index = 0; index < count; index++) {
 		entry = zc_vec_at(&info->cases, index);
-		if (entry->is_default != 0)
+		if (entry->is_default != 0 || entry->is_empty != 0)
 			continue;
 
-		keys[used].value = entry->value;
+		keys[used].value = entry->value ^ bias;
+		keys[used].last = entry->last ^ bias;
 		keys[used].index = index;
 		used++;
 	}
 
-	/* Sorts by value, so equal values are neighbors. */
+	/* Sorts by lower end, so overlapping cases follow each other. */
 	qsort(keys, used, sizeof(*keys), compare_case_keys);
 
-	/* A value equal to its neighbor in the order is a duplicate of the earlier case. */
+	/* A case that starts within the values seen so far repeats the one that reaches highest. */
+	highest = 0;
 	for (index = 1; index < used; index++) {
-		if (keys[index].value != keys[index - 1].value)
-			continue;
+		if (keys[index].value <= keys[highest].last) {
+			later = keys[index].index;
+			earlier = keys[highest].index;
+			if (later < earlier) {
+				later = keys[highest].index;
+				earlier = keys[index].index;
+			}
 
-		entry = zc_vec_at(&info->cases, keys[index].index);
-		first = zc_vec_at(&info->cases, keys[index - 1].index);
-		zc_error(ctx->diag, &entry->stmt->loc, "duplicate case value");
-		zc_note(ctx->diag, &first->stmt->loc, "the value is first used here");
-		failed = 1;
+			entry = zc_vec_at(&info->cases, later);
+			first = zc_vec_at(&info->cases, earlier);
+			zc_error(ctx->diag, &entry->stmt->loc, "duplicate case value");
+			zc_note(ctx->diag, &first->stmt->loc, "the value is first used here");
+			failed = 1;
+		}
+
+		/* The case reaching highest is the one later cases are compared with; of equal ones the latest. */
+		if (keys[index].last >= keys[highest].last)
+			highest = index;
 	}
 
 	free(keys);
@@ -1819,8 +1854,17 @@ dump_stmt(
 		zc_buf_putc(out, ')');
 		break;
 	case FE_S_CASE:
-		zc_buf_puts(out, "(case ");
+		if (stmt->range_last != NULL)
+			zc_buf_puts(out, "(case-range ");
+		else
+			zc_buf_puts(out, "(case ");
+
 		fe_expr_dump(stmt->expr, out);
+		if (stmt->range_last != NULL) {
+			zc_buf_putc(out, ' ');
+			fe_expr_dump(stmt->range_last, out);
+		}
+
 		zc_buf_putc(out, ' ');
 		dump_stmt(stmt->body, depth + 1, out);
 		zc_buf_putc(out, ')');
@@ -2704,16 +2748,85 @@ add_case(
 	struct fe_switch_info *info,
 	struct fe_stmt *stmt,
 	uint64_t value,
-	int is_default)
+	uint64_t last,
+	int is_default,
+	int is_empty)
 {
 	struct fe_case *entry;
 
 	/* The entry remembers its statement, which the code generator turns into a block. */
 	entry = zc_vec_push(&info->cases);
 	entry->value = value;
+	entry->last = last;
 	entry->is_default = is_default;
+	entry->is_empty = is_empty;
 	entry->stmt = stmt;
 	stmt->case_entry = entry;
+}
+
+/*
+ * The bias that makes unsigned comparisons of case values order them as the
+ * controlling type does: the top bit for a signed type, whose values are
+ * sign-extended to 64 bits, and nothing for an unsigned one.
+ */
+static uint64_t
+case_bias(
+	struct fe_ctx *ctx,
+	const struct fe_switch_info *info)
+{
+	int is_signed;
+
+	/* The syntax-only mode does not type the controlling expression, and it knows only literals, which are not negative. */
+	if (ctx->options->syntax_only != 0)
+		return 0;
+
+	/* An unsigned type already orders as unsigned values do. */
+	is_signed = fe_type_is_signed(ctx, info->control_type);
+	if (is_signed == 0)
+		return 0;
+
+	/* Succeeded: the sign bit, which swaps the negative values below the others. */
+	return (uint64_t)1 << 63;
+}
+
+/*
+ * Adds the values of a case label to the case list of its switch: one value,
+ * or the values of a range case LOW ... HIGH (GNU).
+ */
+static void
+record_case(
+	struct fe_ctx *ctx,
+	struct fe_switch_info *info,
+	struct fe_stmt *stmt)
+{
+	uint64_t value;
+	uint64_t last;
+	uint64_t bias;
+	int known;
+	int known_last;
+	int is_empty;
+
+	/* The lower end is the value of a case of one value. */
+	value = 0;
+	known = case_value(ctx, info, stmt->expr, &value);
+	last = value;
+	known_last = known;
+	if (stmt->range_last != NULL)
+		known_last = case_value(ctx, info, stmt->range_last, &last);
+
+	/* A label without usable values joins no list. */
+	if (known == 0 || known_last == 0)
+		return;
+
+	/* A range whose upper end is below its lower end holds no value. */
+	bias = case_bias(ctx, info);
+	is_empty = 0;
+	if ((last ^ bias) < (value ^ bias)) {
+		zc_warning(ctx->diag, &stmt->loc, "empty case range");
+		is_empty = 1;
+	}
+
+	add_case(info, stmt, value, last, 0, is_empty);
 }
 
 /*

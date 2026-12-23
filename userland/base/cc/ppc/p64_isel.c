@@ -2762,7 +2762,7 @@ p64_lower_vaarg(
 	}
 
 	/* An aggregate aligned to 16 bytes starts on an even doubleword. */
-	if (!homogeneous && agg->align >= 16) {
+	if (!homogeneous && agg->abi_align >= 16) {
 		advanced = p64_new_gpr(isel);
 		p64_add_immediate(isel, advanced, pointer, 15);
 		pointer = p64_new_gpr(isel);

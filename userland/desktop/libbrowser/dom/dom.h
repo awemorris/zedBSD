@@ -609,6 +609,11 @@ struct dom_element {
 	/* The form-action rules the navigation carries, which its redirects are asked of (allocated; NULL: none). */
 	char *child_rules;
 	/*
+	 * What a form posted to the frame (the embedder's struct bind_post, one block that free() releases), until the load
+	 * of that navigation sends it; NULL for a navigation that posts nothing.
+	 */
+	void *child_post;
+	/*
 	 * The session history of the frame: its entries (each with the origin of the document that made it) and the
 	 * navigation its document left for, kept by the embedder; NULL for none.  A document sees only the entries of
 	 * its own origin.

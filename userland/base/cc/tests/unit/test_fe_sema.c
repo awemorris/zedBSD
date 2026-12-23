@@ -1362,6 +1362,27 @@ test_sema_calls(void)
 		fe_test_close(&unit);
 	}
 
+	/* So does the returns_twice attribute on a name of the program's own, written on the first declaration or on a later one; a name without it does not. */
+	status = open_source(&unit, "x86_64", "int save(int *) __attribute__((returns_twice));\nint later(int *);\nint later(int *) __attribute__((returns_twice));\nint other(int *);\nint g(void) { save(0); return 0; }\nint h(void) { later(0); return 0; }\nint k(void) { other(0); return 0; }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.error_count, 0);
+	symbol = fe_scope_lookup(&unit.ctx, "g");
+	CHECK(symbol != NULL && symbol->function != NULL);
+	if (symbol != NULL && symbol->function != NULL)
+		CHECK_U64(symbol->function->calls_returns_twice, 1);
+
+	symbol = fe_scope_lookup(&unit.ctx, "h");
+	CHECK(symbol != NULL && symbol->function != NULL);
+	if (symbol != NULL && symbol->function != NULL)
+		CHECK_U64(symbol->function->calls_returns_twice, 1);
+
+	symbol = fe_scope_lookup(&unit.ctx, "k");
+	CHECK(symbol != NULL && symbol->function != NULL);
+	if (symbol != NULL && symbol->function != NULL)
+		CHECK_U64(symbol->function->calls_returns_twice, 0);
+
+	fe_test_close(&unit);
+
 	/* The calls of <setjmp.h> as the compiler reads them (it does not define __GNUC__, so the macros name the versioned entry points) mark the function on every target. */
 	for (index = 0; index < 3; index++) {
 		status = open_source(&unit, setjmp_targets[index], "#include <setjmp.h>\njmp_buf b;\nsigjmp_buf sb;\nint g(void) { return setjmp(b); }\nint h(void) { return sigsetjmp(sb, 1); }\nint k(void) { return 0; }\n", FE_TEST_NO_CODEGEN);
