@@ -241,6 +241,7 @@ sk_key_retry(
 
 /*
  * Tells whether the key's last command has ended; its answer may then be read.
+ * An end other than busy ends the stretch of busy answers.
  */
 int
 sk_key_done(
@@ -258,6 +259,10 @@ sk_key_done(
 		done = 1;
 
 	(void)pthread_mutex_unlock(&operation->lock);
+
+	/* The key answered something else than busy. */
+	if (done && key->error != EBUSY)
+		key->busy_ms = 0U;
 
 	/* Succeeded: whether. */
 	return done;

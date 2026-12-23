@@ -878,7 +878,10 @@ sk_race_done(
 	int needed;
 	int outcome;
 
-	/* The person chose by a touch: a key that comes now does not join. */
+	/*
+	 * The keys held when the person chose do not join again; one plugged in later joins while the touch of the
+	 * operation is waited for.
+	 */
 	for (index = 0U;
 	     index < SK_KEYS_MAX;
 	     index++)
