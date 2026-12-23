@@ -387,6 +387,7 @@ static void computed_blockify(struct bind_window *window, struct dom_element *el
 static int computed_length(const struct css_length *length, struct wb_units *out);
 static int computed_pixels(double value, struct wb_units *out);
 static int computed_number(double value, struct wb_units *out);
+static int computed_integer(int value, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
 static int computed_keyed_color(uint32_t color, int current, struct wb_units *out);
 static int computed_paint(const struct vm_string *url, int fallback, int kind, uint32_t color, uint32_t current, struct wb_units *out);
@@ -4228,7 +4229,7 @@ computed_write_keyword(
 		if (style->z_index_auto) {
 			error = computed_ascii("auto", out);
 		} else {
-			error = computed_number(style->z_index, out);
+			error = computed_integer(style->z_index, out);
 		}
 
 		break;
@@ -4350,13 +4351,13 @@ computed_write_keyword(
 		if (style->multicol_count <= 0)
 			error = computed_ascii("auto", out);
 		else
-			error = computed_number((float)style->multicol_count, out);
+			error = computed_integer(style->multicol_count, out);
 		break;
 	case COMPUTED_ORPHANS:
-		error = computed_number((double)style->orphans, out);
+		error = computed_integer(style->orphans, out);
 		break;
 	case COMPUTED_WIDOWS:
-		error = computed_number((double)style->widows, out);
+		error = computed_integer(style->widows, out);
 		break;
 	case COMPUTED_TAB_SIZE:
 		error = computed_length(&style->tab_size, out);
@@ -7029,9 +7030,10 @@ computed_pixels(
 }
 
 /*
- * Writes a number as other browsers write the ones of CSS: a whole number
- * without a point, anything else with at most six significant digits and
- * no trailing zeros.
+ * Writes a number as other browsers write the ones of CSS: at most six
+ * significant digits and no trailing zeros, so a whole number below a
+ * million has no point and a larger or a smaller one takes an exponent
+ * ("1e+06", "3.40282e+38", "1e-07").
  */
 static int
 computed_number(
@@ -7039,21 +7041,28 @@ computed_number(
 	struct wb_units *out)
 {
 	char text[64];
-	double whole;
-	double size;
 
 	/* Negative zero, or a number that is not one, is 0. */
 	if (value == 0.0 || value != value)
 		value = 0.0;
 
-	/* A whole or a large number without a point, any other with six significant digits. */
-	whole = floor(value);
-	size = fabs(value);
-	if (whole == value || size >= 1e6) {
-		snprintf(text, sizeof(text), "%.0f", value);
-	} else {
-		snprintf(text, sizeof(text), "%.6g", value);
-	}
+	/* Six significant digits. */
+	snprintf(text, sizeof(text), "%.6g", value);
+
+	/* Succeeded: the text. */
+	return computed_ascii(text, out);
+}
+
+/* Writes an integer with all of its digits ("2147483647"). */
+static int
+computed_integer(
+	int value,
+	struct wb_units *out)
+{
+	char text[16];
+
+	/* The digits. */
+	snprintf(text, sizeof(text), "%d", value);
 
 	/* Succeeded: the text. */
 	return computed_ascii(text, out);
