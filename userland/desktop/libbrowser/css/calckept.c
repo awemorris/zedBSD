@@ -24,6 +24,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -65,6 +66,12 @@ static uint32_t *calc_kept_slots;
 
 /* How many slots calc_kept_slots has (a power of two), or 0 before the first entry; it is used under the lock only. */
 static uint32_t calc_kept_slot_count;
+
+/*
+ * Whether the full table was reported on stderr: it is reported once, the first time an entry is refused for want of room,
+ * since from then on every calculation with a percentage is measured against the viewport's width.  It is used under the lock.
+ */
+static int calc_kept_full_reported;
 
 /* The forward declarations of the static functions. */
 static const struct css_calc_kept *calc_kept_find(uint32_t entry);
@@ -142,6 +149,11 @@ css_calc_keep(
 
 	/* A full table keeps nothing more. */
 	if (count >= CALC_KEPT_ENTRIES) {
+		if (!calc_kept_full_reported) {
+			calc_kept_full_reported = 1;
+			fprintf(stderr, "css: the table of kept calculations is full (%u entries): min(), max() and clamp() with a percentage are approximated\n",
+			    (unsigned int)CALC_KEPT_ENTRIES);
+		}
 		wb_static_mutex_unlock(&calc_kept_mutex);
 		return 0;
 	}

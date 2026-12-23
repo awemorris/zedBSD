@@ -36,6 +36,9 @@
  */
 #define CASCADE_BASIS_LAYOUT		(-2.0f)
 
+/* The same for a property that cannot be negative: the kept calculation is made not below zero from the start. */
+#define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
+
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
 
@@ -1027,7 +1030,7 @@ static float cascade_calc_percent_scale(struct css_engine *engine, float basis);
 static float cascade_calc_sum_pixels(struct css_engine *engine, const struct css_calc_sum *sum, float font_size);
 static int cascade_calc_layout_percent(const struct css_calc *calc);
 static int cascade_calc_nested_percent(const struct css_calc *calc);
-static uint32_t cascade_calc_keep(struct css_engine *engine, const struct css_calc *calc, float font_size);
+static uint32_t cascade_calc_keep(struct css_engine *engine, const struct css_calc *calc, float font_size, int nonnegative);
 static struct css_length cascade_kept_length(uint32_t entry);
 static struct css_length cascade_calc_top(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static void cascade_container(struct css_engine *engine, float *width, float *height);
@@ -9856,7 +9859,8 @@ static uint32_t
 cascade_calc_keep(
 	struct css_engine *engine,
 	const struct css_calc *calc,
-	float font_size)
+	float font_size,
+	int nonnegative)
 {
 	struct css_calc_kept kept;
 	uint32_t nested;
@@ -9874,6 +9878,7 @@ cascade_calc_keep(
 	if (calc->operation == CSS_CALC_CLAMP)
 		kept.operation = CSS_CALC_KEPT_CLAMP;
 	kept.count = (int)calc->count;
+	kept.nonnegative = nonnegative;
 
 	/* Each argument: its pixels, its percentage, and the calculation nested in it. */
 	for (index = 0; index < calc->count; index++) {
@@ -9885,7 +9890,7 @@ cascade_calc_keep(
 		/* A nested calculation with a percentage is kept first, so that its number is the lesser. */
 		has_percent = cascade_calc_nested_percent(calc->sums[index].nested);
 		if (has_percent) {
-			nested = cascade_calc_keep(engine, calc->sums[index].nested, font_size);
+			nested = cascade_calc_keep(engine, calc->sums[index].nested, font_size, 0);
 			if (nested == 0)
 				return 0;
 			kept.nested[index] = nested;
@@ -15267,22 +15272,22 @@ cascade_apply(
 		style->visibility = value->keyword;
 		break;
 	case CSS_PROP_WIDTH:
-		style->width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT));
+		style->width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_HEIGHT:
-		style->height = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT));
+		style->height = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MIN_WIDTH:
-		style->min_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT));
+		style->min_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MAX_WIDTH:
-		style->max_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT));
+		style->max_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MIN_HEIGHT:
-		style->min_height = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT));
+		style->min_height = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MAX_HEIGHT:
-		style->max_height = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT));
+		style->max_height = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MARGIN_TOP:
 	case CSS_PROP_MARGIN_RIGHT:
@@ -15294,7 +15299,7 @@ cascade_apply(
 	case CSS_PROP_PADDING_RIGHT:
 	case CSS_PROP_PADDING_BOTTOM:
 	case CSS_PROP_PADDING_LEFT:
-		style->padding[property - CSS_PROP_PADDING_TOP] = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT));
+		style->padding[property - CSS_PROP_PADDING_TOP] = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_TOP:
 	case CSS_PROP_RIGHT:
@@ -15794,14 +15799,14 @@ cascade_apply(
 		cascade_align(style, 0x100u, &style->justify_self, value->keyword);
 		break;
 	case CSS_PROP_ROW_GAP:
-		style->row_gap = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT));
+		style->row_gap = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PX && value->number < 0.0f) {
 			style->row_gap.unit = CSS_UNIT_NORMAL;
 			style->row_gap.value = 0;
 		}
 		break;
 	case CSS_PROP_COLUMN_GAP:
-		style->column_gap = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT));
+		style->column_gap = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PX && value->number < 0.0f) {
 			style->column_gap.unit = CSS_UNIT_NORMAL;
 			style->column_gap.value = 0;
@@ -22501,7 +22506,7 @@ cascade_flex_basis(
 	struct css_length basis;
 
 	/* Resolves absolute units while retaining the calc percentage type. */
-	basis = cascade_length_on(engine, value, font_size, CASCADE_BASIS_LAYOUT);
+	basis = cascade_length_on(engine, value, font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE);
 
 	/* A kept calculation holds its own nonnegative range for the layout. */
 	if (basis.unit == CSS_UNIT_CALC)
@@ -22645,8 +22650,8 @@ cascade_length_resolve(
 	/* A calculation. */
 	if (value->unit == CSS_DUNIT_CALC && value->calc != NULL) {
 		/* One with a percentage the layout measures is kept for it; when the table cannot, the approximation below stands. */
-		if (basis == CASCADE_BASIS_LAYOUT && cascade_calc_layout_percent(value->calc)) {
-			entry = cascade_calc_keep(engine, value->calc, font_size);
+		if ((basis == CASCADE_BASIS_LAYOUT || basis == CASCADE_BASIS_LAYOUT_NONNEGATIVE) && cascade_calc_layout_percent(value->calc)) {
+			entry = cascade_calc_keep(engine, value->calc, font_size, basis == CASCADE_BASIS_LAYOUT_NONNEGATIVE);
 			if (entry != 0)
 				return cascade_kept_length(entry);
 		}
