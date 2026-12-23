@@ -1697,12 +1697,18 @@ overlay_trace(
 {
 	static int known;
 	static const char *asked;
+	int quiet;
 
 	/* The environment, read once by the event loop's thread. */
 	if (!known)
 		asked = getenv("KWL_VIDEO_TRACE");
 	known = 1;
 	if (asked == NULL)
+		return;
+
+	/* A secret is being typed, whose presses the frames' times would tell. */
+	quiet = kwl_log_quiet(server);
+	if (quiet)
 		return;
 
 	/* The line. */
