@@ -1407,9 +1407,21 @@ kwl_netdisp_poll(
 				int32_t gy = head->y + (int32_t)((ly * 120U) /
 					(head->scale120 != 0U ? head->scale120 : 120U));
 				uint16_t down = (arg1 & 0x8000U) != 0U ? 1U : 0U;
-				/* A far viewer reaches nothing under the security key's dialog, and its input is not the person's hand here. */
+				/*
+				 * A far viewer reaches nothing under the security key's dialog but the release of what it holds,
+				 * and its input is not the person's hand here.
+				 */
 				asking = kwl_key_ask_showing();
-				if (!asking) {
+				if (asking && down == 0U) {
+					server->input_lent = 1U;
+					if ((arg1 & 0x1000U) != 0U)
+						kwl_seat_button(server, now_ms, 0x110U, 0U);
+					if ((arg1 & 0x2000U) != 0U)
+						kwl_seat_button(server, now_ms, 0x111U, 0U);
+					if ((arg1 & 0x4000U) != 0U)
+						kwl_seat_button(server, now_ms, 0x112U, 0U);
+					server->input_lent = 0U;
+				} else if (!asking) {
 					server->input_lent = 1U;
 					kwl_pointer_warp_to(server, gx, gy);
 					kwl_seat_motion(server, now_ms);
@@ -1426,7 +1438,7 @@ kwl_netdisp_poll(
 				uint32_t state = (arg2 & 0x8001U) != 0U ? 0U : 1U;
 
 				asking = kwl_key_ask_showing();
-				if (key != 0U && !asking) {
+				if (key != 0U && (!asking || state == 0U)) {
 					server->input_lent = 1U;
 					kwl_seat_key(server, now_ms, key, state);
 					server->input_lent = 0U;

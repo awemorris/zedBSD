@@ -31,6 +31,7 @@
 #include "userland/desktop/wayland/key-ask-secret.h"
 #include "userland/desktop/wayland/key-rules.h"
 #include "userland/desktop/wayland/key-states.h"
+#include "userland/desktop/wayland/key-text.h"
 
 #include <keiland/keiland.h>
 
@@ -163,6 +164,8 @@ kwl_key_ask_start(
 	struct kwl_client *client;
 	const char *program;
 	const char *operation;
+	char program_line[KWL_KEY_ASK_PROGRAM_SIZE + 4U];
+	size_t program_length;
 	uint64_t now;
 	unsigned busy;
 	int browser;
@@ -184,7 +187,11 @@ kwl_key_ask_start(
 	operation = "get";
 	if (request->operation == KL_SECURITY_KEY_WIRE_OPERATION_CREATE)
 		operation = "create";
-	printf("KWL KEYASK ask client=%llu op=%s browser=%d program=%s\n", (unsigned long long)client->number, operation, browser, program);
+	/* The path as a line of the log holds it: control characters in it cannot write a line of their own. */
+	program_length = strlen(program);
+	(void)kwl_key_text_clean(program_line, sizeof(program_line), program, program_length, KWL_KEY_ASK_PROGRAM_SIZE);
+	printf("KWL KEYASK ask client=%llu op=%s browser=%d program=%s\n", (unsigned long long)client->number, operation, browser,
+	    program_line);
 
 	/* A copy that could not be made. */
 	if (request->no_memory) {
@@ -477,10 +484,14 @@ kwl_key_ask_client_gone(
 	for (request = key_ask_state.requests; request != NULL; request = request->next) {
 		if (request->object->client != client)
 			continue;
-		if (request->stage == KEY_ASK_DESCRIBED)
+		if (request->stage == KEY_ASK_DESCRIBED) {
 			request->stage = KEY_ASK_ENDED;
-		else if (request->stage != KEY_ASK_ENDED)
+		} else if (request->stage != KEY_ASK_ENDED) {
+			/* The client's windows go with it. */
+			request->surface = NULL;
+			request->surface_gone = 1U;
 			key_ask_cancel(client->server, request, KWL_KEY_CLOSE_CLIENT_GONE, "client");
+		}
 	}
 	key_ask_wake(client->server);
 }
@@ -831,13 +842,18 @@ key_ask_checked(
 		return;
 	}
 
-	/* The dialog opens, and the client hears that it is asked. */
+	/*
+	 * The dialog opens, and the client hears that it is asked.  It counts as
+	 * shown from before it opens, so that the keyboard leaves the window as it
+	 * does.
+	 */
+	request->stage = KEY_ASK_SHOWN;
 	error = kwl_key_view_open(server, request);
 	if (error != 0) {
+		request->stage = KEY_ASK_CHECKING;
 		key_ask_end(server, request, KWL_KEY_END_FAILED, "keys");
 		return;
 	}
-	request->stage = KEY_ASK_SHOWN;
 	printf("KWL KEYASK shown\n");
 	kwl_key_ask_emit_asking(request);
 }
@@ -1081,9 +1097,17 @@ key_ask_end(
 	if (end == KWL_KEY_END_RESULT && request->operation_engine != NULL)
 		result = kl_backend_security_key_result(request->operation_engine);
 
-	/* The dialog closes first. */
-	if (current)
+	/*
+	 * The dialog closes first.  Its place is given up before, so that the
+	 * keyboard goes back to the window as it closes; not while the window or
+	 * its client is going, whose surface is still the front one then: the next
+	 * frame gives the keyboard where it belongs.
+	 */
+	if (current) {
+		if (!request->surface_gone)
+			key_ask_state.current = NULL;
 		kwl_key_view_close(server);
+	}
 
 	/* The client is answered. */
 	client = request->object->client;

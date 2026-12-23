@@ -16,6 +16,9 @@
 #define TYPED_SHIFT		0x1U
 #define TYPED_CAPS		0x2U
 
+/* The first of the keypad's codes (its 7); the digits are typed as printed, whatever Num Lock says. */
+#define TYPED_PAD_FIRST		71U
+
 /* The characters each key types, without and with Shift (US layout); 0 for none. */
 static const char typed_plain[TYPED_KEYS] = {
 	0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 0, 0,
@@ -30,6 +33,9 @@ static const char typed_shifted[TYPED_KEYS] = {
 	'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0, 0, 0, ' '
 };
 
+/* The digits of the keypad from its 7 to its 0; 0 for its minus and plus. */
+static const char typed_pad[] = { '7', '8', '9', 0, '4', '5', '6', 0, '1', '2', '3', '0' };
+
 /* Gives the character of a key: Shift turns it, and Caps Lock turns the letters the other way. */
 char
 kwl_typed_character(
@@ -39,6 +45,10 @@ kwl_typed_character(
 {
 	char character;
 	int shift;
+
+	/* The keypad's digits, which no modifier changes. */
+	if (key >= TYPED_PAD_FIRST && key - TYPED_PAD_FIRST < sizeof(typed_pad))
+		return typed_pad[key - TYPED_PAD_FIRST];
 
 	/* Keys beyond the tables type nothing. */
 	if (key >= TYPED_KEYS)

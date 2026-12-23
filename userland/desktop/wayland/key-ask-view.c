@@ -184,7 +184,8 @@ kwl_key_view_state(
 	key_view.notice = notice;
 	key_view.too_short = 0U;
 	key_view.account_page = 0U;
-	key_view.pressed = KEY_VIEW_NONE;
+	if (key_view.pressed != KEY_VIEW_CANCEL)
+		key_view.pressed = KEY_VIEW_NONE;
 	key_view.hover = KEY_VIEW_NONE;
 	key_view.state_ms = 0U;
 	key_view.armed_drawn = 0U;
@@ -336,6 +337,10 @@ kwl_key_ask_button(
 	/* Only while it shows; the lock screen has the buttons once the screen is locked. */
 	if (!key_view.open || server->locked)
 		return 0;
+
+	/* Lent input is no one's hand: it neither presses nor takes anything. */
+	if (server->input_lent)
+		return 1;
 
 	/* Only the left button (a finger's tap and a pen's touch are one) acts. */
 	if (button != KWL_BUTTON_LEFT)

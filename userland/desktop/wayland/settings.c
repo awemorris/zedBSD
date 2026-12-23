@@ -342,7 +342,7 @@ kwl_settings_number(
 /*
  * Tells whether a client sees a global of the system extension, the sound's
  * streams or the security keys: only a session (not the login screen) shows
- * them, and only to a client of the compositor's own user (WS131 D5).  The
+ * them, and only to a client of the compositor's own user.  The
  * security keys are not offered without a screen to ask on.  Every other
  * global is everyone's.
  */
