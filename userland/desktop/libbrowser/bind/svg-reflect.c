@@ -116,6 +116,8 @@ static const struct svg_reflect_default svg_reflect_defaults[] = {
 	{ "SVGFilterElement", "height", 120, SVG_REFLECT_UNIT_PERCENTAGE },
 	{ "SVGMarkerElement", "markerWidth", 3, SVG_REFLECT_UNIT_NUMBER },
 	{ "SVGMarkerElement", "markerHeight", 3, SVG_REFLECT_UNIT_NUMBER },
+	{ "SVGFEDropShadowElement", "dx", 2, SVG_REFLECT_UNIT_NUMBER },
+	{ "SVGFEDropShadowElement", "dy", 2, SVG_REFLECT_UNIT_NUMBER },
 	{ NULL, "surfaceScale", 1, SVG_REFLECT_UNIT_NUMBER },
 	{ NULL, "diffuseConstant", 1, SVG_REFLECT_UNIT_NUMBER },
 	{ NULL, "specularConstant", 1, SVG_REFLECT_UNIT_NUMBER },
@@ -1721,16 +1723,18 @@ svg_reflect_scan(
 		end++;
 	}
 
-	/* The digits after the point. */
+	/* The digits after the point, of which there is at least one. */
 	if (*end == '.') {
 		end++;
+		if (*end < '0' || *end > '9')
+			return NULL;
 		while (*end >= '0' && *end <= '9') {
 			digits++;
 			end++;
 		}
 	}
 
-	/* A number has a digit on one side of the point. */
+	/* A number has a digit. */
 	if (digits == 0)
 		return NULL;
 

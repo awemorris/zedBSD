@@ -102,7 +102,7 @@ check('other-namespace', Object.getPrototypeOf(document.createElementNS('urn:oth
 // element has already stays: the event handlers and the style the SVGElement gives, the text methods of text.
 var circle = made.circle;
 check('no-fake-members', !('getBBox' in circle) && !('createSVGNumber' in made.svg) && !('currentScale' in made.svg) && !('href' in made.mpath) &&
-      !('values' in made.feColorMatrix) && !('orientType' in made.marker) && !('consolidate' in made.clipPath.transform.baseVal),
+      !('values' in made.feColorMatrix) && !('orientType' in made.marker) && !('transform' in made.clipPath),
       'a member is there that nothing implements');
 check('inherited', 'onclick' in circle && circle.onclick === null && typeof circle.style === 'object' && typeof circle.getAttribute === 'function', 'what SVGElement gives is missing');
 check('text-methods', typeof document.createElementNS(SVG, 'text').getNumberOfChars === 'function', 'the text methods are gone');

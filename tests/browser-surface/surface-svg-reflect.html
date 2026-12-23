@@ -5,11 +5,12 @@
 <!--
   The members of the SVG elements that reflect a content attribute (SVG 2, Filter Effects):
   SVGAnimatedLength and SVGLength, SVGAnimatedNumber, Integer, Enumeration and Boolean, the
-  SVGRect of viewBox, preserveAspectRatio and the transform lists.  A missing or invalid
-  attribute reads as the value the specification gives it, a write changes the attribute,
-  animVal cannot be written, and a member used on a receiver of another interface is a
-  TypeError.  A length in a relative unit keeps its unit and number and reads as 0 user
-  units.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+  SVGRect of viewBox and preserveAspectRatio.  A missing or invalid attribute reads as the
+  value the specification gives it, a write changes the attribute, animVal cannot be
+  written, and a member used on a receiver of another interface is a TypeError.  A length
+  in a unit SVGLength does not name has the unit type 0 and keeps its unit when its number
+  is written.  A length in a relative unit reads as 0 user units.  The transform lists are
+  not there.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
 -->
 <html><body>
 <svg id="s">
@@ -19,7 +20,7 @@
     <filter id="f">
       <feBlend id="blend"/><feComposite id="composite"/><feColorMatrix id="matrix"/><feConvolveMatrix id="convolve"/>
       <feMorphology id="morphology"/><feTurbulence id="turbulence"/><feDisplacementMap id="displace"/><feOffset id="offset"/>
-      <feSpecularLighting id="specular"/><feComponentTransfer><feFuncA id="func"/></feComponentTransfer>
+      <feSpecularLighting id="specular"/><feDropShadow id="shadow"/><feComponentTransfer><feFuncA id="func"/></feComponentTransfer>
     </filter>
     <linearGradient><stop id="stop"/></linearGradient>
   </defs>
@@ -163,6 +164,7 @@ throws('number-nan', function () { stop.offset.baseVal = Infinity; }, 'TypeError
 same('number-defaults', [$('composite').k1, $('specular').specularExponent, $('specular').surfaceScale, $('specular').specularConstant, $('func').slope,
      $('func').amplitude, $('func').exponent, $('func').intercept, $('func').offset, $('convolve').divisor, $('turbulence').seed, $('offset').dx]
      .map(function (a) { return a.baseVal; }), [0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0]);
+same('drop-shadow-offset', [$('shadow').dx.baseVal, $('shadow').dy.baseVal], [2, 2]);
 same('integer-default', [$('turbulence').numOctaves.baseVal, $('convolve').targetX.baseVal], [1, 0]);
 $('turbulence').setAttribute('numOctaves', '2.5');
 same('integer-invalid', $('turbulence').numOctaves.baseVal, 1);
@@ -211,15 +213,57 @@ throws('aspect-write-unknown', function () { aspect.baseVal.align = 0; }, 'NotSu
 throws('aspect-write-too-large', function () { aspect.baseVal.meetOrSlice = 3; }, 'NotSupportedError');
 throws('aspect-animval-readonly', function () { aspect.animVal.align = 2; }, 'NoModificationAllowedError');
 
-// Transform lists: how many transforms the attribute lists.
-var cp = $('cp');
-function count(text) { cp.setAttribute('transform', text); return cp.transform.baseVal.numberOfItems; }
-check('transform-class', cp.transform instanceof SVGAnimatedTransformList && cp.transform.baseVal instanceof SVGTransformList && cp.transform === cp.transform, 'classes');
-same('transform-none', [cp.transform.baseVal.length, lg.gradientTransform.animVal.length, $('p').patternTransform.baseVal.length], [0, 0, 0]);
-same('transform-three', [count('translate(1,2) rotate(30) scale(2)'), cp.transform.animVal.length], [3, 3]);
-same('transform-forms', [count('matrix(1 0 0 1 2 3)'), count('translate (1)rotate(1,2,3), skewX(-4e1) skewY( 2 )'), count('scale(1-2)')], [1, 4, 1]);
-same('transform-invalid', [count('translate(1) bogus(3)'), count('matrix(1 2 3)'), count('translate(1),,rotate(1)'), count('rotate(1,2)'), count('translate(1,)'), count('scale(2),')],
-     [0, 0, 0, 0, 0, 0]);
+// The transform lists are not there: nothing gives their transforms.
+check('transform-absent', !('transform' in $('cp')) && !('gradientTransform' in lg) && !('patternTransform' in $('p')), 'a list without its transforms');
+
+// Units SVGLength does not name, and functions.  101.6Q is 96px.
+c.setAttribute('cx', '2rem');
+same('length-rem', [c.cx.baseVal.unitType, c.cx.baseVal.valueInSpecifiedUnits, c.cx.baseVal.valueAsString], [0, 2, '2rem']);
+c.cx.baseVal.valueInSpecifiedUnits = 3;
+same('length-rem-specified-write', c.getAttribute('cx'), '3rem');
+c.setAttribute('cx', '1vw');
+c.cx.baseVal.valueInSpecifiedUnits = 3;
+same('length-vw-specified-write', [c.getAttribute('cx'), c.cx.baseVal.unitType, c.cx.baseVal.value], ['3vw', 0, 0]);
+throws('length-vw-to-px', function () { c.cx.baseVal.convertToSpecifiedUnits(5); }, 'NotSupportedError');
+c.setAttribute('cx', '101.6Q');
+same('length-q', [c.cx.baseVal.unitType, c.cx.baseVal.valueAsString, c.cx.baseVal.value], [0, '101.6q', 96]);
+c.cx.baseVal.convertToSpecifiedUnits(5);
+same('length-q-to-px', c.getAttribute('cx'), '96px');
+c.setAttribute('cx', ' calc(1px + 2px) ');
+same('length-calc', length(c.cx), [0, 0, 'calc(1px + 2px)', 0]);
+throws('length-calc-to-px', function () { c.cx.baseVal.convertToSpecifiedUnits(5); }, 'NotSupportedError');
+c.cx.baseVal.valueInSpecifiedUnits = 4;
+same('length-calc-specified-write', c.getAttribute('cx'), '4');
+c.cx.baseVal.valueAsString = '2rem';
+same('length-rem-string-write', c.getAttribute('cx'), '2rem');
+c.setAttribute('cx', '10foo');
+same('length-unknown-word', length(c.cx), [1, 0, '0', 0]);
+
+// The number grammar: a point needs a digit after it.  A length too large is the largest float.
+c.setAttribute('cx', '5.');
+s.setAttribute('viewBox', '0 0 5. 5');
+stop.offset.baseVal = 0.5;
+stop.setAttribute('offset', '1.');
+same('point-without-digit', [length(c.cx), box(s.viewBox.baseVal), stop.offset.baseVal], [[1, 0, '0', 0], [0, 0, 0, 0], 0]);
+c.setAttribute('cx', '.5');
+same('point-first', c.cx.baseVal.value, 0.5);
+c.setAttribute('cx', '1e400');
+var large = c.cx.baseVal.valueInSpecifiedUnits;
+c.setAttribute('cx', '-1e400');
+same('length-clamped', [large, c.cx.baseVal.valueInSpecifiedUnits], [3.4028234663852886e+38, -3.4028234663852886e+38]);
+
+// A write is seen by a mutation observer and by the next layout.
+var observer = new MutationObserver(function () {});
+observer.observe(r, { attributes: true });
+r.width.baseVal.value = 12;
+same('write-observed', observer.takeRecords().map(function (m) { return m.attributeName; }), ['width']);
+observer.disconnect();
+s.removeAttribute('viewBox');
+s.width.baseVal.value = 120;
+var wide = s.getBoundingClientRect().width;
+s.width.baseVal.value = 90;
+same('write-laid-out', [wide, s.getBoundingClientRect().width], [120, 90]);
+s.removeAttribute('width');
 
 // A wrapper keeps its element and takes the realm of its element's window.
 var kept = (function () {

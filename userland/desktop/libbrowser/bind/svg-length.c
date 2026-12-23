@@ -11,9 +11,10 @@
  * elements.  The records they hold are svg-reflect.c's.
  *
  * A length is read from its content attribute each time and written back to
- * it.  A length in a relative unit (a percentage, em or ex) keeps its unit
- * and number, but what it is in user units is not computed here (that needs
- * the viewport and the font), so its value is 0.
+ * it.  A length in a unit SVGLength does not name (rem, vw, calc() and the
+ * like) has the unit type 0.  A length in a relative unit keeps its unit and
+ * number, but what it is in user units is not computed here (that needs the
+ * viewport and the font), so its value is 0.
  */
 
 #include "bind/internal.h"
@@ -25,9 +26,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* The last unit of SVGLength. */
 #define SVG_LENGTH_UNIT_LAST		10
+
+/* The place of Q in the units SVGLength does not name (it is absolute), and the code of a value that is a function. */
+#define SVG_LENGTH_UNIT_Q		(SVG_LENGTH_UNIT_LAST + 1)
+#define SVG_LENGTH_UNIT_FUNCTION	(-1)
 
 /* What svg_length_read and svg_length_write are asked for. */
 #define SVG_LENGTH_UNIT			0
@@ -129,9 +135,20 @@ static const struct bind_constant svg_length_constants[] = {
 	{ NULL, 0 }
 };
 
-/* The suffix each unit is written with, by its number. */
+/*
+ * The suffix each unit is written with, by its number: SVGLength's ten, then
+ * the other length units of CSS, which SVGLength gives the unit type 0
+ * (SVG_LENGTH_UNIT_Q is the first of them), and NULL.
+ */
 static const char *const svg_length_suffixes[] = {
-	NULL, "", "%", "em", "ex", "px", "cm", "mm", "in", "pt", "pc"
+	NULL, "", "%", "em", "ex", "px", "cm", "mm", "in", "pt", "pc",
+	"q", "rem", "ch", "cap", "ic", "lh", "rex", "rch", "rcap", "ric", "rlh",
+	"vw", "vh", "vi", "vb", "vmin", "vmax",
+	"svw", "svh", "svi", "svb", "svmin", "svmax",
+	"lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax",
+	"dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax",
+	"cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
+	NULL
 };
 
 /* SVGGeometryElement, between SVGGraphicsElement and the shapes. */
@@ -163,6 +180,8 @@ static int svg_length_parse(const struct vm_string *text, double *number, int *u
 static int svg_length_format(double number, int unit, char *text, size_t capacity);
 static int svg_length_factor(int unit, double *factor);
 static int svg_length_publish(struct svg_reflect *state, double number, int unit);
+static int svg_length_is_function(const char *text);
+static int svg_length_function_text(struct vm_realm *realm, const struct svg_reflect *state, vm_value *result);
 static int svg_length_unit_argument(struct vm_realm *realm, vm_value value, int *unit);
 static int svg_length_float_argument(struct vm_realm *realm, vm_value value, double *number);
 
@@ -447,7 +466,7 @@ svg_use_height_get(
 	return 0;
 }
 
-/* The getter of the x of a image element. */
+/* The getter of the x of an image element. */
 static int
 svg_image_x_get(
 	struct vm_realm *realm,
@@ -470,7 +489,7 @@ svg_image_x_get(
 	return 0;
 }
 
-/* The getter of the y of a image element. */
+/* The getter of the y of an image element. */
 static int
 svg_image_y_get(
 	struct vm_realm *realm,
@@ -493,7 +512,7 @@ svg_image_y_get(
 	return 0;
 }
 
-/* The getter of the width of a image element. */
+/* The getter of the width of an image element. */
 static int
 svg_image_width_get(
 	struct vm_realm *realm,
@@ -516,7 +535,7 @@ svg_image_width_get(
 	return 0;
 }
 
-/* The getter of the height of a image element. */
+/* The getter of the height of an image element. */
 static int
 svg_image_height_get(
 	struct vm_realm *realm,
@@ -618,7 +637,7 @@ svg_unit_get(
 	return 0;
 }
 
-/* value: the length in user units (0 for a relative unit). */
+/* value: the length in user units (0 for a relative unit or a function). */
 static int
 svg_value_get(
 	struct vm_realm *realm,
@@ -946,7 +965,7 @@ svg_length_read(
 	if (error != 0)
 		return error;
 
-	/* A relative unit has no size in user units here, so its value is 0. */
+	/* A relative unit or a function has no size in user units here, so its value is 0. */
 	error = svg_length_current(state, &number, &unit);
 	if (error == 0 && mode == SVG_LENGTH_VALUE) {
 		factor = 0;
@@ -956,13 +975,19 @@ svg_length_read(
 			factor = 0;
 		}
 
-		number *= factor;
+		/* A WebIDL float. */
+		number = (float)(number * factor);
 	}
 
 	/* The part asked for. */
 	if (error == 0) {
 		if (mode == SVG_LENGTH_UNIT) {
+			/* A unit SVGLength does not name, and a function, are of the unknown type. */
+			if (unit < 1 || unit > SVG_LENGTH_UNIT_LAST)
+				unit = 0;
 			*result = vm_value_int32(unit);
+		} else if (mode == SVG_LENGTH_STRING && unit == SVG_LENGTH_UNIT_FUNCTION) {
+			error = svg_length_function_text(realm, state, result);
 		} else if (mode == SVG_LENGTH_STRING) {
 			error = svg_length_format(number, unit, text, sizeof(text));
 			if (error == 0) {
@@ -1029,16 +1054,21 @@ svg_length_write(
 	if (error == 0 && object == state->animation)
 		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG length is read-only.");
 
+	/* A string is one number with its unit; a function is not written this way. */
 	if (error == 0 && mode == SVG_LENGTH_STRING) {
 		error = svg_length_parse(string, &number, &unit);
+		if (error == 0 && unit == SVG_LENGTH_UNIT_FUNCTION)
+			error = EINVAL;
 		if (error == EINVAL)
 			error = bind_throw_dom(realm, "SyntaxError", "Invalid scalar SVG length.");
 	}
 
-	/* valueInSpecifiedUnits keeps the unit the attribute has after the conversion. */
+	/* valueInSpecifiedUnits keeps the unit the attribute has after the conversion; a function has none to keep. */
 	if (error == 0 && mode == SVG_LENGTH_SPECIFIED) {
 		previous = 0;
 		error = svg_length_current(state, &previous, &unit);
+		if (unit == SVG_LENGTH_UNIT_FUNCTION)
+			unit = 1;
 	}
 
 	if (error == 0)
@@ -1079,6 +1109,91 @@ svg_length_current(
 	return 0;
 }
 
+/* Tells whether a value, its leading white space passed, is written as a calc() or a var(). */
+static int
+svg_length_is_function(
+	const char *text)
+{
+	const char *open;
+	const char *space;
+	size_t length;
+	size_t after;
+	int same;
+
+	/* Its name and its opening bracket, without regard to the case. */
+	same = strncasecmp(text, "calc(", 5);
+	if (same == 0) {
+		open = text + 5;
+	} else {
+		same = strncasecmp(text, "var(", 4);
+		if (same != 0)
+			return 0;
+		open = text + 4;
+	}
+
+	/* The last character that is not white space closes it. */
+	length = strlen(open);
+	for (after = length; after > 0; after--) {
+		/* Stops at the first one from the end that is not white space. */
+		space = strchr(" \t\r\n\f", open[after - 1]);
+		if (space == NULL)
+			break;
+	}
+	if (after == 0 || open[after - 1] != ')')
+		return 0;
+
+	/* Succeeded: it is a function. */
+	return 1;
+}
+
+/* Gives a function's text as the attribute has it, without the white space around it. */
+static int
+svg_length_function_text(
+	struct vm_realm *realm,
+	const struct svg_reflect *state,
+	vm_value *result)
+{
+	const struct vm_string *attribute;
+	struct vm_string *string;
+	const char *space;
+	char *bytes;
+	size_t first;
+	size_t last;
+	size_t index;
+
+	/* The attribute, which was read as a function: it is ASCII. */
+	attribute = dom_attribute_ascii(state->owner, state->attribute);
+	if (attribute == NULL)
+		return EINVAL;
+	bytes = malloc((size_t)attribute->length + 1U);
+	if (bytes == NULL)
+		return ENOMEM;
+
+	/* Its bytes. */
+	for (index = 0; index < attribute->length; index++)
+		bytes[index] = (char)vm_string_at(attribute, index);
+	bytes[attribute->length] = '\0';
+
+	/* The part between the white space. */
+	first = strspn(bytes, " \t\r\n\f");
+	for (last = attribute->length; last > first; last--) {
+		/* Stops at the last one that is not white space. */
+		space = strchr(" \t\r\n\f", bytes[last - 1]);
+		if (space == NULL)
+			break;
+	}
+
+	/* The string of that part. */
+	string = vm_string_from_utf8(realm->heap, bytes + first, last - first);
+	free(bytes);
+	if (string == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the function's text. */
+	*result = vm_value_cell(string);
+	return 0;
+}
+
 /* Parses the bounded scalar profile with an explicit decimal grammar before using the host converter. */
 static int
 svg_length_parse(
@@ -1095,7 +1210,7 @@ svg_length_parse(
 	unsigned digits;
 	unsigned exponent_digits;
 	int candidate;
-	int finite;
+	int function;
 	int error;
 
 	/* Missing attributes and strings without a complete numeric token use the caller's initial value. */
@@ -1141,6 +1256,15 @@ svg_length_parse(
 	       *end == '\f')
 		end++;
 
+	/* A calc() or var() is a length whose number is not known here. */
+	function = svg_length_is_function(end);
+	if (function) {
+		free(bytes);
+		*number = 0;
+		*unit = SVG_LENGTH_UNIT_FUNCTION;
+		return 0;
+	}
+
 	/* A leading sign belongs to the numeric token rather than its unit suffix. */
 	if (*end == '+' || *end == '-')
 		end++;
@@ -1152,15 +1276,17 @@ svg_length_parse(
 		end++;
 	}
 
-	/* Fractional digits may supply the token's first or remaining decimal digits. */
+	/* Fractional digits may supply the token's first or remaining decimal digits; a point needs one after it. */
 	if (*end == '.') {
 		end++;
+		if (*end < '0' || *end > '9')
+			digits = 0;
+		else
+			digits++;
 
 		/* Consume all fractional digits before deciding whether an exponent follows. */
-		while (*end >= '0' && *end <= '9') {
-			digits++;
+		while (*end >= '0' && *end <= '9')
 			end++;
-		}
 	}
 
 	/* An exponent is numeric only when its optional sign is followed by at least one digit. */
@@ -1188,15 +1314,16 @@ svg_length_parse(
 
 	/* Host strtod cannot admit hexadecimal, infinity, junk or a unit separated from its number. */
 	*number = strtod(bytes, &tail);
-	finite = isfinite(*number);
-	if (digits == 0 ||
-	    tail != end ||
-	    !finite ||
-	    *number > FLT_MAX ||
-	    *number < -FLT_MAX) {
+	if (digits == 0 || tail != end) {
 		free(bytes);
 		return EINVAL;
 	}
+
+	/* A number too large for a float is the largest float of its sign. */
+	if (*number > FLT_MAX)
+		*number = FLT_MAX;
+	if (*number < -FLT_MAX)
+		*number = -FLT_MAX;
 
 	/* Trailing CSS whitespace is permitted after the exact native unit token. */
 	tail = bytes + length;
@@ -1220,7 +1347,7 @@ svg_length_parse(
 
 	/* Match one exact recognized unit rather than accepting a partial suffix. */
 	*unit = 0;
-	for (candidate = 1; candidate <= 10; candidate++) {
+	for (candidate = 1; svg_length_suffixes[candidate] != NULL; candidate++) {
 		error = strcmp(end, svg_length_suffixes[candidate]);
 		if (error == 0) {
 			*unit = candidate;
@@ -1250,10 +1377,12 @@ svg_length_format(
 {
 	char scalar[32];
 	int length;
+	int last;
 	int error;
 
-	/* A private unit outside this supported profile cannot index the serialization table. */
-	if (unit < 1 || unit > 10)
+	/* A private unit outside this supported profile cannot index the serialization table (a function has no suffix). */
+	last = (int)(sizeof(svg_length_suffixes) / sizeof(svg_length_suffixes[0])) - 2;
+	if (unit < 1 || unit > last)
 		return EINVAL;
 
 	/* The number as the shortest float text. */
@@ -1276,10 +1405,6 @@ svg_length_factor(
 	int unit,
 	double *factor)
 {
-	/* Relative geometry is not guessed from unrelated Page pixels or half an em. */
-	if (unit >= 2 && unit <= 4)
-		return ENOTSUP;
-
 	/* Each absolute length has a real conversion factor at 96 CSS pixels per inch. */
 	switch (unit) {
 	case 1:
@@ -1301,8 +1426,12 @@ svg_length_factor(
 	case 10:
 		*factor = 16;
 		break;
+	case SVG_LENGTH_UNIT_Q:
+		*factor = 96.0 / 101.6;
+		break;
 	default:
-		return EINVAL;
+		/* A relative unit or a function: its size is not known here. */
+		return ENOTSUP;
 	}
 
 	/* Succeeded: this scalar uses an implemented actual absolute scale. */

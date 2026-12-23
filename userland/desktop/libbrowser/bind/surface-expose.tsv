@@ -438,7 +438,7 @@ M	SVGPolygonElement	points	absent
 M	SVGPolygonElement	animatedPoints	absent
 M	SVGPatternElement	patternUnits	native:bind_svg_reflect_enumeration
 M	SVGPatternElement	patternContentUnits	native:bind_svg_reflect_enumeration
-M	SVGPatternElement	patternTransform	native:bind_svg_reflect_transforms
+M	SVGPatternElement	patternTransform	absent
 M	SVGPatternElement	x	native:bind_svg_reflect_length
 M	SVGPatternElement	y	native:bind_svg_reflect_length
 M	SVGPatternElement	width	native:bind_svg_reflect_length
@@ -477,7 +477,7 @@ M	SVGLineElement	y1	native:bind_svg_reflect_length
 M	SVGLineElement	x2	native:bind_svg_reflect_length
 M	SVGLineElement	y2	native:bind_svg_reflect_length
 M	SVGGradientElement	gradientUnits	native:bind_svg_reflect_enumeration
-M	SVGGradientElement	gradientTransform	native:bind_svg_reflect_transforms
+M	SVGGradientElement	gradientTransform	absent
 M	SVGGradientElement	spreadMethod	native:bind_svg_reflect_enumeration
 M	SVGGradientElement	href	absent
 M	SVGForeignObjectElement	x	native:bind_svg_reflect_length
@@ -670,7 +670,7 @@ M	SVGComponentTransferFunctionElement	amplitude	native:bind_svg_reflect_number
 M	SVGComponentTransferFunctionElement	exponent	native:bind_svg_reflect_number
 M	SVGComponentTransferFunctionElement	offset	native:bind_svg_reflect_number
 M	SVGClipPathElement	clipPathUnits	native:bind_svg_reflect_enumeration
-M	SVGClipPathElement	transform	native:bind_svg_reflect_transforms
+M	SVGClipPathElement	transform	absent
 M	SVGCircleElement	cx	native:bind_svg_reflect_length
 M	SVGCircleElement	cy	native:bind_svg_reflect_length
 M	SVGCircleElement	r	native:bind_svg_reflect_length
