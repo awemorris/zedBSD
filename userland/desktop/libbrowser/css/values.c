@@ -132,7 +132,9 @@ enum values_shorthand {
 	SHORT_SCROLL_MARGIN_INLINE,
 	SHORT_SCROLL_MARGIN_BLOCK,
 	SHORT_SCROLL_PADDING_INLINE,
-	SHORT_SCROLL_PADDING_BLOCK
+	SHORT_SCROLL_PADDING_BLOCK,
+	SHORT_COLUMN_RULE,
+	SHORT_CONTAIN_INTRINSIC_SIZE
 };
 
 /*
@@ -555,6 +557,20 @@ static const struct values_name values_names[] = {
 	{ "scroll-padding-inline-end", CSS_PROP_SCROLL_PADDING_INLINE_END },
 	{ "scroll-padding-block-start", CSS_PROP_SCROLL_PADDING_BLOCK_START },
 	{ "scroll-padding-block-end", CSS_PROP_SCROLL_PADDING_BLOCK_END },
+	{ "column-rule-width", CSS_PROP_COLUMN_RULE_WIDTH },
+	{ "column-rule-style", CSS_PROP_COLUMN_RULE_STYLE },
+	{ "column-rule-color", CSS_PROP_COLUMN_RULE_COLOR },
+	{ "contain-intrinsic-width", CSS_PROP_CONTAIN_INTRINSIC_WIDTH },
+	{ "contain-intrinsic-height", CSS_PROP_CONTAIN_INTRINSIC_HEIGHT },
+	{ "contain-intrinsic-inline-size", CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE },
+	{ "contain-intrinsic-block-size", CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE },
+	{ "x", CSS_PROP_SVG_X },
+	{ "y", CSS_PROP_SVG_Y },
+	{ "cx", CSS_PROP_SVG_CX },
+	{ "cy", CSS_PROP_SVG_CY },
+	{ "r", CSS_PROP_SVG_R },
+	{ "rx", CSS_PROP_SVG_RX },
+	{ "ry", CSS_PROP_SVG_RY },
 	{ "border-inline-start-width", CSS_PROP_BORDER_INLINE_START_WIDTH },
 	{ "border-inline-end-width", CSS_PROP_BORDER_INLINE_END_WIDTH },
 	{ "border-block-start-width", CSS_PROP_BORDER_BLOCK_START_WIDTH },
@@ -592,6 +608,8 @@ static const struct values_name values_names[] = {
 	{ "scroll-margin-block", SHORT_SCROLL_MARGIN_BLOCK },
 	{ "scroll-padding-inline", SHORT_SCROLL_PADDING_INLINE },
 	{ "scroll-padding-block", SHORT_SCROLL_PADDING_BLOCK },
+	{ "column-rule", SHORT_COLUMN_RULE },
+	{ "contain-intrinsic-size", SHORT_CONTAIN_INTRINSIC_SIZE },
 	{ NULL, 0 }
 };
 
@@ -1692,7 +1710,12 @@ static int values_corner_radius(struct css_parse *parse, int corner, const struc
 static int values_radii(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *radii);
 static int values_shadows(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value, int text);
 static int values_one_shadow(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_shadow *shadow);
+/* The properties of the outline shorthand and of the column rule's: the width, the style and the color. */
+static const int values_outline_properties[3] = { CSS_PROP_OUTLINE_WIDTH, CSS_PROP_OUTLINE_STYLE, CSS_PROP_OUTLINE_COLOR };
+static const int values_column_rule_properties[3] = { CSS_PROP_COLUMN_RULE_WIDTH, CSS_PROP_COLUMN_RULE_STYLE, CSS_PROP_COLUMN_RULE_COLOR };
 static int values_outline(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_line(struct css_parse *parse, const int *properties, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_intrinsic_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_clip_path(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_shape_outside(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_shape_basic(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_shape *shape);
@@ -2154,6 +2177,10 @@ css_parse_property(
 		return values_corner_radius(parse, 4 + (property - SHORT_RADIUS_START_START), tokens, count, out, out_count);
 	case SHORT_OUTLINE:
 		return values_outline(parse, tokens, count, out, out_count);
+	case SHORT_COLUMN_RULE:
+		return values_line(parse, values_column_rule_properties, tokens, count, out, out_count);
+	case SHORT_CONTAIN_INTRINSIC_SIZE:
+		return values_intrinsic_size(parse, tokens, count, out, out_count);
 	case SHORT_TEXT_STROKE:
 		return values_text_stroke(parse, tokens, count, out, out_count);
 	case SHORT_GRID_COLUMN:
@@ -5547,6 +5574,8 @@ values_physical_grammar(
 		return CSS_PROP_SCROLL_MARGIN_TOP;
 	if (property >= CSS_PROP_SCROLL_PADDING_INLINE_START && property <= CSS_PROP_SCROLL_PADDING_BLOCK_END)
 		return CSS_PROP_SCROLL_PADDING_TOP;
+	if (property == CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE || property == CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE)
+		return CSS_PROP_CONTAIN_INTRINSIC_WIDTH;
 	if (property >= CSS_PROP_BORDER_INLINE_START_WIDTH && property <= CSS_PROP_BORDER_BLOCK_END_WIDTH)
 		return CSS_PROP_BORDER_TOP_WIDTH;
 	if (property >= CSS_PROP_BORDER_INLINE_START_STYLE && property <= CSS_PROP_BORDER_BLOCK_END_STYLE)
@@ -6653,6 +6682,24 @@ values_single(
 		return 0;
 	}
 
+	/* The column rule's width, style and color are a border's (its style may be hidden). */
+	if (property == CSS_PROP_COLUMN_RULE_WIDTH || property == CSS_PROP_COLUMN_RULE_STYLE ||
+	    property == CSS_PROP_COLUMN_RULE_COLOR) {
+		/* Parse the selected component with its established native grammar. */
+		error = values_single(parse, property == CSS_PROP_COLUMN_RULE_WIDTH ? CSS_PROP_BORDER_TOP_WIDTH :
+		    property == CSS_PROP_COLUMN_RULE_STYLE ? CSS_PROP_BORDER_TOP_STYLE : CSS_PROP_BORDER_TOP_COLOR, tokens, count, value);
+		if (error != 0)
+			return error;
+
+		/* The width is a length: no percentage, and no calculation of one. */
+		if (property == CSS_PROP_COLUMN_RULE_WIDTH && value->kind == CSS_VALUE_LENGTH &&
+		    (value->unit == CSS_DUNIT_PERCENT || (value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))))
+			return EINVAL;
+
+		/* Succeeded: the selected native scalar component was parsed. */
+		return 0;
+	}
+
 	/* Its color is a border's, and invert the current color. */
 	if (property == CSS_PROP_OUTLINE_COLOR) {
 		is_auto = css_ident_equal(&tokens[0], "invert");
@@ -6748,6 +6795,7 @@ values_single(
 			 */
 			if ((property == CSS_PROP_OUTLINE_OFFSET || property == CSS_PROP_COLUMN_WIDTH ||
 			     property == CSS_PROP_BORDER_SPACING_X || property == CSS_PROP_BORDER_SPACING_Y ||
+			     property == CSS_PROP_CONTAIN_INTRINSIC_WIDTH || property == CSS_PROP_CONTAIN_INTRINSIC_HEIGHT ||
 			     (property >= CSS_PROP_SCROLL_MARGIN_TOP && property <= CSS_PROP_SCROLL_MARGIN_LEFT)) &&
 			    value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
 				return EINVAL;
@@ -6772,6 +6820,72 @@ values_single(
 		if (error != 0)
 			return error;
 		if (property <= CSS_PROP_SCROLL_MARGIN_LEFT && value->unit == CSS_DUNIT_PERCENT)
+			return EINVAL;
+		return 0;
+	}
+
+	/*
+	 * contain-intrinsic-width and -height: none or a length (not negative, no percentage), each of them after auto; the
+	 * auto is kept in the value's integer.
+	 */
+	if (property == CSS_PROP_CONTAIN_INTRINSIC_WIDTH || property == CSS_PROP_CONTAIN_INTRINSIC_HEIGHT) {
+		first = 0;
+		is_auto = 0;
+		if (tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "auto")) {
+			is_auto = 1;
+			first = 1;
+			while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+				first++;
+			if (first >= count)
+				return EINVAL;
+		}
+		if (count - first == 1U && tokens[first].type == CSS_TOKEN_IDENT) {
+			if (!css_ident_equal(&tokens[first], "none"))
+				return EINVAL;
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_UNIT_NONE;
+		} else if (tokens[first].type == CSS_TOKEN_FUNCTION) {
+			if (values_function_length(tokens + first, count - first) != count - first)
+				return EINVAL;
+			error = values_calc(parse, property, tokens + first, count - first, value);
+			if (error != 0)
+				return error;
+			if (value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
+				return EINVAL;
+		} else {
+			if (count - first != 1U || tokens[first].type == CSS_TOKEN_PERCENTAGE)
+				return EINVAL;
+			error = values_length(&tokens[first], 0, value);
+			if (error != 0)
+				return error;
+			if (value->number < 0)
+				return EINVAL;
+		}
+		value->integer = is_auto;
+		return 0;
+	}
+
+	/* x, y, cx and cy: a length or percentage; r, rx and ry are not negative (rx and ry may be auto); a bare number is pixels. */
+	if (property >= CSS_PROP_SVG_X && property <= CSS_PROP_SVG_RY) {
+		if (count != 1U)
+			return EINVAL;
+		if ((property == CSS_PROP_SVG_RX || property == CSS_PROP_SVG_RY) && tokens[0].type == CSS_TOKEN_IDENT) {
+			if (!css_ident_equal(&tokens[0], "auto"))
+				return EINVAL;
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = CSS_UNIT_AUTO;
+			return 0;
+		}
+		if (tokens[0].type == CSS_TOKEN_NUMBER) {
+			value->kind = CSS_VALUE_LENGTH;
+			value->number = (float)tokens[0].number;
+			value->unit = CSS_DUNIT_PX;
+		} else {
+			error = values_length(&tokens[0], 0, value);
+			if (error != 0)
+				return error;
+		}
+		if (property >= CSS_PROP_SVG_R && value->number < 0)
 			return EINVAL;
 		return 0;
 	}
@@ -8717,6 +8831,16 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_TRANSITION_DELAY, value);
 		values_add(out, made, CSS_PROP_TRANSITION_TIMING_FUNCTION, value);
 		values_add(out, made, CSS_PROP_TRANSITION_BEHAVIOR, value);
+		return;
+	case SHORT_COLUMN_RULE:
+		/* The column rule's width, style and color. */
+		values_add(out, made, CSS_PROP_COLUMN_RULE_WIDTH, value);
+		values_add(out, made, CSS_PROP_COLUMN_RULE_STYLE, value);
+		values_add(out, made, CSS_PROP_COLUMN_RULE_COLOR, value);
+		return;
+	case SHORT_CONTAIN_INTRINSIC_SIZE:
+		values_add(out, made, CSS_PROP_CONTAIN_INTRINSIC_WIDTH, value);
+		values_add(out, made, CSS_PROP_CONTAIN_INTRINSIC_HEIGHT, value);
 		return;
 	case SHORT_OUTLINE:
 		/* The outline's width, style and color. */
@@ -11153,6 +11277,12 @@ values_nonnegative(
 		return 1;
 	switch (property) {
 	case CSS_PROP_OUTLINE_WIDTH:
+	case CSS_PROP_COLUMN_RULE_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
+	case CSS_PROP_SVG_R:
+	case CSS_PROP_SVG_RX:
+	case CSS_PROP_SVG_RY:
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 	case CSS_PROP_BORDER_SPACING_X:
 	case CSS_PROP_BORDER_SPACING_Y:
@@ -11208,6 +11338,15 @@ values_takes_length(
 	case CSS_PROP_SCROLL_PADDING_RIGHT:
 	case CSS_PROP_SCROLL_PADDING_BOTTOM:
 	case CSS_PROP_SCROLL_PADDING_LEFT:
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
+	case CSS_PROP_SVG_X:
+	case CSS_PROP_SVG_Y:
+	case CSS_PROP_SVG_CX:
+	case CSS_PROP_SVG_CY:
+	case CSS_PROP_SVG_R:
+	case CSS_PROP_SVG_RX:
+	case CSS_PROP_SVG_RY:
 	case CSS_PROP_BORDER_TOP_WIDTH:
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
 	case CSS_PROP_BORDER_BOTTOM_WIDTH:
@@ -11877,7 +12016,7 @@ values_columns(
 	have_count = 0;
 	autos = 0;
 	for (index = 0; index < components; index++) {
-		if (lengths[index] == 1U && css_ident_equal(&tokens[starts[index]], "auto")) {
+		if (lengths[index] == 1U && tokens[starts[index]].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[starts[index]], "auto")) {
 			autos++;
 			continue;
 		}
@@ -14450,6 +14589,22 @@ values_outline(
 	struct css_declaration *out,
 	size_t *made)
 {
+	return values_line(parse, values_outline_properties, tokens, count, out, made);
+}
+
+/*
+ * Parses a shorthand of a line's width, style and color in any order (medium, none and currentcolor when missing);
+ * properties names the width, style and color longhands.
+ */
+static int
+values_line(
+	struct css_parse *parse,
+	const int *properties,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
 	struct css_value width;
 	struct css_value style;
 	struct css_value color;
@@ -14477,21 +14632,21 @@ values_outline(
 	if (components == 0 || components > 3)
 		return EINVAL;
 	for (index = 0; index < components; index++) {
-		error = values_single(parse, CSS_PROP_OUTLINE_STYLE, tokens + starts[index], lengths[index], &candidate);
+		error = values_single(parse, properties[1], tokens + starts[index], lengths[index], &candidate);
 		if (error == 0) {
 			style = candidate;
 			continue;
 		}
 
 		/* Or a width. */
-		error = values_single(parse, CSS_PROP_OUTLINE_WIDTH, tokens + starts[index], lengths[index], &candidate);
+		error = values_single(parse, properties[0], tokens + starts[index], lengths[index], &candidate);
 		if (error == 0) {
 			width = candidate;
 			continue;
 		}
 
 		/* Or a color. */
-		error = values_single(parse, CSS_PROP_OUTLINE_COLOR, tokens + starts[index], lengths[index], &candidate);
+		error = values_single(parse, properties[2], tokens + starts[index], lengths[index], &candidate);
 		if (error == 0) {
 			color = candidate;
 			continue;
@@ -14502,11 +14657,61 @@ values_outline(
 	}
 
 	/* The three longhands. */
-	values_add(out, made, CSS_PROP_OUTLINE_WIDTH, &width);
-	values_add(out, made, CSS_PROP_OUTLINE_STYLE, &style);
-	values_add(out, made, CSS_PROP_OUTLINE_COLOR, &color);
+	values_add(out, made, properties[0], &width);
+	values_add(out, made, properties[1], &style);
+	values_add(out, made, properties[2], &color);
 
 	/* Succeeded: the longhands are declared. */
+	return 0;
+}
+
+/* Parses contain-intrinsic-size: one or two of none, a length or auto with one of them; one is both of the sizes. */
+static int
+values_intrinsic_size(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value values[2];
+	size_t starts[6];
+	size_t lengths[6];
+	size_t components;
+	size_t index;
+	size_t groups;
+	size_t last;
+	int error;
+
+	/* Each size is a component, or auto and the component after it. */
+	components = values_components(tokens, count, starts, lengths, 6);
+	if (components == 0 || components > 4)
+		return EINVAL;
+	groups = 0;
+	for (index = 0; index < components; index++) {
+		if (groups >= 2U)
+			return EINVAL;
+		last = index;
+		if (lengths[index] == 1U && tokens[starts[index]].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[starts[index]], "auto")) {
+			if (index + 1U >= components)
+				return EINVAL;
+			last = index + 1U;
+		}
+		error = values_single(parse, CSS_PROP_CONTAIN_INTRINSIC_WIDTH, tokens + starts[index],
+		    starts[last] + lengths[last] - starts[index], &values[groups]);
+		if (error != 0)
+			return error;
+		groups++;
+		index = last;
+	}
+
+	/* One size is both. */
+	if (groups < 2U)
+		values[1] = values[0];
+	values_add(out, made, CSS_PROP_CONTAIN_INTRINSIC_WIDTH, &values[0]);
+	values_add(out, made, CSS_PROP_CONTAIN_INTRINSIC_HEIGHT, &values[1]);
+
+	/* Succeeded: two longhands. */
 	return 0;
 }
 

@@ -547,6 +547,23 @@ enum css_property {
 	CSS_PROP_SCROLL_PADDING_INLINE_END,
 	CSS_PROP_SCROLL_PADDING_BLOCK_START,
 	CSS_PROP_SCROLL_PADDING_BLOCK_END,
+	/* column-rule: its width, style and colour. */
+	CSS_PROP_COLUMN_RULE_WIDTH,
+	CSS_PROP_COLUMN_RULE_STYLE,
+	CSS_PROP_COLUMN_RULE_COLOR,
+	/* contain-intrinsic-size: the physical width and height, then the logical inline and block size. */
+	CSS_PROP_CONTAIN_INTRINSIC_WIDTH,
+	CSS_PROP_CONTAIN_INTRINSIC_HEIGHT,
+	CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE,
+	CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE,
+	/* The SVG geometry properties x, y, cx, cy, r, rx and ry. */
+	CSS_PROP_SVG_X,
+	CSS_PROP_SVG_Y,
+	CSS_PROP_SVG_CX,
+	CSS_PROP_SVG_CY,
+	CSS_PROP_SVG_R,
+	CSS_PROP_SVG_RX,
+	CSS_PROP_SVG_RY,
 	CSS_PROP_COUNT
 };
 
