@@ -131,6 +131,50 @@ console.log('@@ html stays = ' + d.innerHTML + '|' + d.outerHTML);
 };
 </script>
 PAGE
+cat > "$work/page5.html" <<'PAGE'
+<!doctype html><body>
+<script>
+onload=function(){
+var S=new XMLSerializer(),s=function(n){return S.serializeToString(n);},D=document,P=new DOMParser(),N='http://www.w3.org/2000/xmlns/',H='http://www.w3.org/1999/xhtml',E=function(u,q){return D.createElementNS(u,q);};
+function T(n,f){var r;try{r=f();}catch(e){r='!'+e;}console.log('@@ '+n+' = '+JSON.stringify(r));}
+function X(n,attrs,child){return function(){var e=E(n[0],n[1]);attrs.forEach(a=>a.length==2?e.setAttribute(a[0],a[1]):e.setAttributeNS(a[0],a[1],a[2]));if(child){var c=E(child[0],child[1]);(child[2]||[]).forEach(a=>a.length==2?c.setAttribute(a[0],a[1]):c.setAttributeNS(a[0],a[1],a[2]));e.append(c);}return s(e);};}
+T('same',X(['u1','a'],[['xmlns','u1']]));
+T('diff',X(['u1','a'],[['xmlns','u2']]));
+T('empty',X(['u1','a'],[['xmlns','']]));
+T('none none',X([null,'a'],[['xmlns','']]));
+T('none u1',X([null,'a'],[['xmlns','u1']]));
+T('child same',X(['u1','a'],[],['u1','b',[['xmlns','u1']]]));
+T('child diff',X(['u1','a'],[],['u1','b',[['xmlns','u2']]]));
+T('child other',X(['u1','a'],[],['u2','b',[['xmlns','u2']]]));
+T('prefixed same',X(['u1','p:a'],[['xmlns','u1']]));
+T('prefixed diff',X(['u1','p:a'],[['xmlns','u2']],['u2','b']));
+T('prefixed plain xmlns:p',X(['u1','p:a'],[['xmlns:p','u1']]));
+T('prefixed plain xmlns:p diff',X(['u1','p:a'],[['xmlns:p','u2']]));
+T('plain xmlns:q then attr',X(['u1','a'],[['xmlns:q','u2'],['u2','q:x','1']]));
+T('attr then plain',X(['u1','a'],[['u2','q:x','1'],['xmlns:q','u2']]));
+T('plain xmlns:q child',X(['u1','a'],[['xmlns:q','u2']],['u2','q:b']));
+T('plain and ns',X(['u1','a'],[['xmlns','u1'],[N,'xmlns','u1']]));
+T('plain and ns diff',X(['u1','a'],[['xmlns','u1'],[N,'xmlns','u2']]));
+T('plain and ns diff2',X(['u1','a'],[['xmlns','u2'],[N,'xmlns','u1']]));
+T('svg in html',function(){var d=D.createElement('div');d.innerHTML='<p xmlns="http://www.w3.org/1999/xhtml"><svg><g xmlns="http://www.w3.org/2000/svg"/></svg></p>';return s(d);});
+T('svg xlink set',function(){var r=E('http://www.w3.org/2000/svg','svg');r.setAttribute('xmlns:xlink','http://www.w3.org/1999/xlink');var u=E('http://www.w3.org/2000/svg','use');u.setAttributeNS('http://www.w3.org/1999/xlink','xlink:href','#');r.append(u);return s(r);});
+T('svg xlink set own',function(){var r=E('http://www.w3.org/2000/svg','svg');r.setAttribute('xmlns:xlink','http://www.w3.org/1999/xlink');r.setAttributeNS('http://www.w3.org/1999/xlink','xlink:href','#');return s(r);});
+T('svg href noprefix',function(){var r=E('http://www.w3.org/2000/svg','svg');r.setAttributeNS('http://www.w3.org/1999/xlink','href','#');return s(r);});
+};</script>
+PAGE
+cat > "$work/page6.html" <<'PAGE'
+<!doctype html><script>onload=function(){
+function T(n,f){var r;try{r=f();}catch(e){r='!'+e;}console.log('@@ '+n+' = '+r);}
+var s=n=>new XMLSerializer().serializeToString(n),V='http://www.w3.org/2000/svg';
+var P=(t,m)=>new DOMParser().parseFromString(t,m||'image/svg+xml');
+T('inkscape',()=>s(P('<svg xmlns="'+V+'" xmlns:svg="'+V+'"><g/></svg>')));
+T('inkscape outer',()=>P('<svg xmlns="'+V+'" xmlns:svg="'+V+'"><g/></svg>').documentElement.outerHTML);
+T('export idiom',()=>{var e=document.createElementNS(V,'svg');e.setAttribute('xmlns',V);var t=s(e);return t+' reparse root='+P(t).documentElement.localName;});
+var D=document,c=(p,y)=>s(D.implementation.createDocumentType('',p,y));
+T('doctype noname',()=>s(new DOMParser().parseFromString('<!doctype>','text/html').childNodes[0])+'|'+c('p','s'));
+T('html xmlns parsed',()=>s(P('<html xmlns="http://www.w3.org/1999/xhtml"><p>a','text/html')));
+};</script>
+PAGE
 cat > "$work/expected" <<'EXPECTED'
 @@ div = "<div xmlns=\"http://www.w3.org/1999/xhtml\" id=\"d\" class=\"a&quot;b&lt;c&gt;&amp;'&#9;&#10;\u00a0\">t &lt; &gt; &amp; \"\u00a0<br /><img src=\"x\" /><script>if(a&lt;b&amp;&amp;c){}</script><style>a&gt;b{}</style><p></p><!--c--><template><i>t</i></template><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"#q\"><path/><g/><foreignObject><b xmlns=\"http://www.w3.org/1999/xhtml\">x</b></foreignObject></svg><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>x</mi></math><input disabled=\"\" /></div>"
 @@ brs = "<div xmlns=\"http://www.w3.org/1999/xhtml\"><br /><hr /><p></p><a></a><textarea></textarea><script></script><iframe></iframe></div>"
@@ -213,11 +257,38 @@ cat > "$work/expected" <<'EXPECTED'
 @@ html in xml doc = <html xmlns="http://www.w3.org/1999/xhtml"><br /></html>|<br xmlns="http://www.w3.org/1999/xhtml" />
 @@ shadow of xml = <div xmlns="http://www.w3.org/1999/xhtml"></div>
 @@ html stays = <br><p></p><a x="&lt;&nbsp;">&amp;</a>|<div><br><p></p><a x="&lt;&nbsp;">&amp;</a></div>
+@@ same = "<a xmlns=\"u1\"/>"
+@@ diff = "<a xmlns=\"u1\" xmlns=\"u2\"/>"
+@@ empty = "<a xmlns=\"u1\" xmlns=\"\"/>"
+@@ none none = "<a xmlns=\"\"/>"
+@@ none u1 = "<a xmlns=\"u1\"/>"
+@@ child same = "<a xmlns=\"u1\"><b xmlns=\"u1\"/></a>"
+@@ child diff = "<a xmlns=\"u1\"><b xmlns=\"u2\"/></a>"
+@@ child other = "<a xmlns=\"u1\"><b xmlns=\"u2\"/></a>"
+@@ prefixed same = "<p:a xmlns:p=\"u1\" xmlns=\"u1\"/>"
+@@ prefixed diff = "<p:a xmlns:p=\"u1\" xmlns=\"u2\"><b/></p:a>"
+@@ prefixed plain xmlns:p = "<ns1:a xmlns:ns1=\"u1\" xmlns:p=\"u1\"/>"
+@@ prefixed plain xmlns:p diff = "<ns1:a xmlns:ns1=\"u1\" xmlns:p=\"u2\"/>"
+@@ plain xmlns:q then attr = "<a xmlns=\"u1\" xmlns:q=\"u2\" xmlns:q=\"u2\" q:x=\"1\"/>"
+@@ attr then plain = "<a xmlns=\"u1\" xmlns:q=\"u2\" q:x=\"1\" xmlns:q=\"u2\"/>"
+@@ plain xmlns:q child = "<a xmlns=\"u1\" xmlns:q=\"u2\"><q:b xmlns:q=\"u2\"/></a>"
+@@ plain and ns = "<a xmlns=\"u1\" xmlns=\"u1\"/>"
+@@ plain and ns diff = "<a xmlns=\"u1\" xmlns=\"u1\"/>"
+@@ plain and ns diff2 = "<a xmlns=\"u2\" xmlns=\"u1\"/>"
+@@ svg in html = "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p xmlns=\"http://www.w3.org/1999/xhtml\"><svg xmlns=\"http://www.w3.org/2000/svg\"><g xmlns=\"http://www.w3.org/2000/svg\"/></svg></p></div>"
+@@ svg xlink set = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><use xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"#\"/></svg>"
+@@ svg xlink set own = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"#\"/>"
+@@ svg href noprefix = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:ns1=\"http://www.w3.org/1999/xlink\" ns1:href=\"#\"/>"
+@@ inkscape = <svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg"><g/></svg>
+@@ inkscape outer = <svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg"><g/></svg>
+@@ export idiom = <svg xmlns="http://www.w3.org/2000/svg"/> reparse root=svg
+@@ doctype noname = |
+@@ html xmlns parsed = <html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>a</p></body></html>
 EXPECTED
 
 # The lines the pages log.
 : > "$work/out"
-for page in 1 2 3 4; do
+for page in 1 2 3 4 5 6; do
 	timeout 100 "$browser" --run "file://$work/page$page.html" > "$work/page$page.log" 2>&1
 	grep '^@@' "$work/page$page.log" >> "$work/out"
 done

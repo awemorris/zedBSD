@@ -72,7 +72,8 @@ static const struct dom_node *xml_content(const struct dom_node *node);
 static int xml_element(struct xml_writer *writer, const struct dom_element *element, const struct xml_space *inherited);
 static int xml_start_tag(struct xml_writer *writer, const struct dom_element *element, const struct xml_space *space, const struct xml_space *inherited, const struct xml_default *declared, struct xml_prefix *prefix, struct xml_space *child, int *drop_default);
 static int xml_declarations(struct xml_writer *writer, const struct dom_element *element, struct xml_default *declared);
-static int xml_element_declares(const struct dom_element *element, const struct xml_prefix *prefix);
+static int xml_element_declares(const struct dom_element *element, const struct vm_string *prefix);
+static int xml_plain_declares(const struct vm_string *name, const struct vm_string *prefix);
 static int xml_attributes(struct xml_writer *writer, const struct dom_element *element, int drop_default);
 static int xml_attribute(struct xml_writer *writer, const struct dom_attribute *attribute, int drop_default);
 static int xml_attribute_prefix(struct xml_writer *writer, const struct dom_attribute *attribute, const struct xml_space *space, struct xml_prefix *prefix);
@@ -481,6 +482,22 @@ xml_start_tag(
 		return 0;
 	}
 
+	/* Whether the element's own xmlns attribute already says its namespace. */
+	same = 0;
+	if (declared->present)
+		same = xml_space_equal(&declared->space, space);
+
+	/* It then serves an element without a prefix before any prefix in scope does. */
+	if (same && element->prefix == NULL) {
+		*child = *space;
+		error = xml_name(writer, prefix, element->local_name);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the name is written, and the attribute declares its namespace. */
+		return 0;
+	}
+
 	/* A prefix already in scope for the namespace serves the element. */
 	found = xml_prefix_for(writer, space, element->prefix, prefix);
 	if (found) {
@@ -500,7 +517,7 @@ xml_start_tag(
 	/* A prefixed element declares its prefix, a new one if it declares that prefix for something else. */
 	if (element->prefix != NULL) {
 		xml_prefix_string(&own, element->prefix);
-		redeclared = xml_element_declares(element, &own);
+		redeclared = xml_element_declares(element, element->prefix);
 		if (redeclared) {
 			xml_prefix_make(writer, prefix);
 		} else {
@@ -536,13 +553,6 @@ xml_start_tag(
 	if (error != 0)
 		return error;
 
-	/* Its own xmlns attribute may already say this namespace. */
-	same = 0;
-	if (declared->present)
-		same = xml_space_equal(&declared->space, space);
-	if (same)
-		return 0;
-
 	/* Declares the default namespace after the name, in place of any attribute. */
 	error = xml_declaration(writer, prefix, space);
 	if (error != 0)
@@ -567,6 +577,7 @@ xml_declarations(
 	struct xml_space value;
 	struct xml_prefix prefix;
 	size_t index;
+	int is_default;
 	int error;
 
 	/* No default is declared until an attribute says one. */
@@ -579,19 +590,22 @@ xml_declarations(
 		attribute = &element->attributes[index];
 		xml_attribute_space(attribute, &space);
 
-		/* Only the XMLNS namespace holds declarations. */
-		if (space.ns != DOM_NS_XMLNS)
-			continue;
-
 		/* The value is the namespace declared. */
 		xml_value_space(attribute->value, &value);
 
-		/* Without a prefix it is the default namespace. */
-		if (attribute->prefix == NULL) {
+		/* An xmlns attribute declares the default one, in no namespace too, as HTML documents have it. */
+		is_default = 0;
+		if (attribute->prefix == NULL)
+			is_default = vm_string_equal_ascii(attribute->name, "xmlns");
+		if (is_default) {
 			declared->present = 1;
 			declared->space = value;
 			continue;
 		}
+
+		/* Only the XMLNS namespace holds declarations of prefixes. */
+		if (space.ns != DOM_NS_XMLNS)
+			continue;
 
 		/* A prefix is put in scope, even with an empty value. */
 		xml_prefix_string(&prefix, attribute->name);
@@ -604,36 +618,73 @@ xml_declarations(
 	return 0;
 }
 
-/* Tells whether one of an element's own attributes declares a prefix. */
+/* Tells whether one of an element's own attributes declares a prefix, or reads as its declaration. */
 static int
 xml_element_declares(
 	const struct dom_element *element,
-	const struct xml_prefix *prefix)
+	const struct vm_string *prefix)
 {
 	const struct dom_attribute *attribute;
 	struct xml_space space;
-	struct xml_prefix declared;
 	size_t index;
 	int same;
 
-	/* Each declaration of a prefix. */
+	/* Each attribute that may be written as a declaration. */
 	for (index = 0; index < element->attribute_count; index++) {
 		attribute = &element->attributes[index];
 		xml_attribute_space(attribute, &space);
 
-		/* Another attribute declares no prefix. */
-		if (space.ns != DOM_NS_XMLNS || attribute->prefix == NULL)
-			continue;
+		/* A declaration's prefix is its local name; an attribute of no namespace may be named like one. */
+		same = 0;
+		if (space.ns == DOM_NS_XMLNS && attribute->prefix != NULL) {
+			same = vm_string_equal(attribute->name, prefix);
+		} else if (space.ns == DOM_NS_NONE) {
+			same = xml_plain_declares(attribute->name, prefix);
+		}
 
-		/* The declared prefix is the attribute's local name. */
-		xml_prefix_string(&declared, attribute->name);
-		same = xml_prefix_equal(&declared, prefix);
+		/* The prefix is taken on this element. */
 		if (same)
 			return 1;
 	}
 
 	/* None declares it. */
 	return 0;
+}
+
+/* Tells whether a whole name is "xmlns:" and a prefix. */
+static int
+xml_plain_declares(
+	const struct vm_string *name,
+	const struct vm_string *prefix)
+{
+	static const char start[] = "xmlns:";
+	size_t length;
+	size_t index;
+	uint16_t unit;
+	uint16_t expected;
+
+	/* The name is as long as both parts. */
+	length = sizeof(start) - 1U;
+	if (name->length != length + prefix->length)
+		return 0;
+
+	/* Compares the fixed part. */
+	for (index = 0; index < length; index++) {
+		unit = vm_string_at(name, index);
+		if (unit != (uint16_t)start[index])
+			return 0;
+	}
+
+	/* Compares the prefix. */
+	for (index = 0; index < prefix->length; index++) {
+		unit = vm_string_at(name, length + index);
+		expected = vm_string_at(prefix, index);
+		if (unit != expected)
+			return 0;
+	}
+
+	/* Both parts match. */
+	return 1;
 }
 
 /* Writes each attribute of an element. */
@@ -766,6 +817,10 @@ xml_doctype(
 	const struct dom_doctype *doctype)
 {
 	int error;
+
+	/* A DOCTYPE without a name is not written. */
+	if (doctype->name->length == 0)
+		return 0;
 
 	/* Opens the declaration. */
 	error = xml_ascii(writer, "<!DOCTYPE ");
@@ -916,6 +971,7 @@ xml_prefix_for(
 	size_t index;
 	size_t inner;
 	int same;
+	int preferable;
 	int shadowed;
 	int found;
 
@@ -932,6 +988,13 @@ xml_prefix_for(
 		if (!same)
 			continue;
 
+		/* The preferred prefix is the only one that can take the place of one found. */
+		preferable = 0;
+		if (preferred != NULL)
+			preferable = xml_prefix_equal(&binding->prefix, &wanted);
+		if (found && !preferable)
+			continue;
+
 		/* A prefix declared again inside names something else there. */
 		shadowed = 0;
 		for (inner = index; inner < writer->bindings.count; inner++) {
@@ -945,20 +1008,11 @@ xml_prefix_for(
 		if (shadowed)
 			continue;
 
-		/* The preferred prefix settles it. */
-		same = 0;
-		if (preferred != NULL)
-			same = xml_prefix_equal(&binding->prefix, &wanted);
-		if (same) {
-			*prefix = binding->prefix;
+		/* The preferred prefix settles it, and so does the innermost one without a preference. */
+		*prefix = binding->prefix;
+		found = 1;
+		if (preferable || preferred == NULL)
 			return 1;
-		}
-
-		/* Otherwise the innermost one found stays. */
-		if (!found) {
-			*prefix = binding->prefix;
-			found = 1;
-		}
 	}
 
 	/* Reports whether one was found. */
