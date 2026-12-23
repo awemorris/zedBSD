@@ -44,6 +44,8 @@ struct cached_regex {
 static struct cached_regex regex_cache[REGEX_CACHE_SIZE];
 static size_t regex_cache_next;
 
+static char *regex_pattern(const char *text, size_t length);
+static size_t regex_bracket_end(const char *text, size_t length, size_t open);
 static void string_argument(struct node *argument, struct value *value);
 static double number_argument(struct node *argument);
 static void builtin_length(struct node *call, struct value *value);
@@ -288,7 +290,7 @@ regex_compile(
 	}
 
 	/* The ERE; an empty one matches everywhere. */
-	pattern = awk_copy(text, length);
+	pattern = regex_pattern(text, length);
 	if (length == 0) {
 		free(pattern);
 		pattern = awk_copy("()", 2);
@@ -308,6 +310,96 @@ regex_compile(
 
 	/* Succeeded. */
 	return regex;
+}
+
+/*
+ * Copies an ERE of awk as regcomp takes it: gawk's \y, the edge of a word, is
+ * \b there (which awk reads as a backspace).  Bracket expressions stay as
+ * they are.
+ */
+static char *
+regex_pattern(
+	const char *text,
+	size_t length)
+{
+	char *pattern;
+	size_t index;
+
+	/* The copy, whose length the change does not alter. */
+	pattern = awk_copy(text, length);
+
+	/* Turns each \y outside brackets into \b. */
+	for (index = 0; index < length; index++) {
+		/* A bracket expression is passed over whole. */
+		if (text[index] == '[') {
+			index = regex_bracket_end(text, length, index);
+			continue;
+		}
+
+		/* Only a backslash with a character after it begins an escape. */
+		if (text[index] != '\\' || index + 1U >= length)
+			continue;
+
+		/* The escaped character goes with the backslash, and y becomes b. */
+		index++;
+		if (text[index] == 'y')
+			pattern[index] = 'b';
+	}
+
+	/* Succeeded. */
+	return pattern;
+}
+
+/*
+ * Returns where the bracket expression that opens at open is closed by its ],
+ * or length when the pattern ends first.  A ] first in it, or right after its
+ * ^, is a character, and a class, a collating symbol or an equivalence class
+ * ends at its own mark.
+ */
+static size_t
+regex_bracket_end(
+	const char *text,
+	size_t length,
+	size_t open)
+{
+	size_t index;
+	size_t first;
+	char mark;
+
+	/* Where a ] is still a character of the list. */
+	first = open + 1U;
+	if (first < length && text[first] == '^')
+		first++;
+
+	/* Looks for the closing ], passing over the inner brackets. */
+	mark = '\0';
+	for (index = open + 1U; index < length; index++) {
+		/* Inside [: [. or [=, only the same mark before a ] ends it. */
+		if (mark != '\0') {
+			if (text[index] == mark && index + 1U < length && text[index + 1U] == ']') {
+				mark = '\0';
+				index++;
+			}
+			continue;
+		}
+
+		/* The [ of a class, a collating symbol or an equivalence class. */
+		if (text[index] == '[' && index + 1U < length &&
+		    (text[index + 1U] == ':' ||
+		     text[index + 1U] == '.' ||
+		     text[index + 1U] == '=')) {
+			index++;
+			mark = text[index];
+			continue;
+		}
+
+		/* The end of the brackets. */
+		if (text[index] == ']' && index != first)
+			return index;
+	}
+
+	/* The pattern ends inside the brackets, which regcomp refuses. */
+	return length;
 }
 
 /*

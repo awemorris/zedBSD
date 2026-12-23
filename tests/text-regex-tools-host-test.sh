@@ -65,6 +65,16 @@ printf 'a\nb\n' >f1
 check grep-first a "$(run grep a f1)"
 check grep-stdin x "$(printf 'x\n' | run grep x)"
 
+# awk takes gawk's \y, the edge of a word, outside brackets only.
+check y-each-edge 'XabX XyyX XcdX' "$(echo 'ab yy cd' | run awk '{gsub(/\y/,"X");print}')"
+check y-before-word 'ab yy Xd' "$(echo 'ab yy cd' | run awk '{gsub(/\yc/,"X");print}')"
+check y-in-string 'XabX' "$(echo 'ab' | run awk '{gsub("\\y","X");print}')"
+check y-escaped-backslash 'abX' "$(printf 'ab\\y\n' | run awk '{gsub(/\\y/,"X");print}')"
+check y-in-brackets 'aX' "$(echo 'ay' | run awk '{gsub(/[y]/,"X");print}')"
+check y-after-bracket 'aX' "$(echo 'a]y' | run awk '{gsub(/[]]\yy/,"X");print}')"
+check y-not-edge 'Xb' "$(echo 'ayb' | run awk '{gsub(/[[:alpha:]]\By*\B/,"X");print}')"
+check y-backslash-in-brackets 'aX' "$(echo 'ay' | run awk '{gsub(/[]\\y]/,"X");print}')"
+
 # A sanitizer report on any program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
 
