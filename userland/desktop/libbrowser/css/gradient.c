@@ -17,6 +17,9 @@
  * one names the side or corner it starts from and measures its angle from the
  * right counterclockwise, and a radial one has its center, then its shape and
  * size, as arguments of their own; their stops have no transition hints.
+ * -webkit-gradient(linear, ...), older still, runs between two points and
+ * has its stops as from(), color-stop() and to(); it is made into the
+ * linear gradient that paints the same.
  */
 
 #include "css/internal.h"
@@ -56,6 +59,7 @@ static const struct gradient_name gradient_names[] = {
 	{ "-webkit-repeating-linear-gradient", CSS_GRADIENT_LINEAR, 1, 1 },
 	{ "-webkit-radial-gradient", CSS_GRADIENT_RADIAL, 0, 1 },
 	{ "-webkit-repeating-radial-gradient", CSS_GRADIENT_RADIAL, 1, 1 },
+	{ "-webkit-gradient", CSS_GRADIENT_LINEAR, 0, 1 },
 	{ NULL, 0, 0, 0 }
 };
 
@@ -82,6 +86,10 @@ static int gradient_legacy_direction(const struct css_token *tokens, size_t coun
 static int gradient_legacy_shape(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_legacy_radial(const struct css_token *tokens, size_t count, struct css_gradient *made, int *first);
 static int gradient_geometry(const struct css_token *tokens, size_t count, struct css_gradient *made);
+static int gradient_points(const struct css_token *tokens, size_t count, struct css_gradient *made);
+static int gradient_point(const struct css_token *tokens, size_t count, struct css_gradient_length *place);
+static int gradient_points_stop(const struct css_token *tokens, size_t count, struct css_gradient *made);
+static int gradient_points_line(const struct css_gradient_length *from, const struct css_gradient_length *to, struct css_gradient *made);
 
 /*
  * Tells whether a token is the function token of one of the gradient functions.
@@ -139,6 +147,14 @@ css_gradient_parse(
 	made->kind = name->kind;
 	made->repeating = name->repeating;
 	made->legacy = name->legacy;
+
+	/* The form with two points has a grammar of its own. */
+	if (css_ident_equal(&tokens[0], "-webkit-gradient")) {
+		error = gradient_points(tokens + 1U, count - 2U, made);
+		if (error == 0)
+			*gradient = made;
+		return error;
+	}
 
 	/* A linear gradient points to the bottom unless told otherwise. */
 	if (made->kind == CSS_GRADIENT_LINEAR)
@@ -1371,5 +1387,236 @@ gradient_entry(
 	}
 
 	/* Succeeded: the stop is added. */
+	return 0;
+}
+
+/*
+ * Reads the arguments of -webkit-gradient(): the word linear, the points
+ * its line runs from and to, and its color stops.  A radial one, and a line
+ * no linear gradient has in a box of any size, are not read.
+ */
+static int
+gradient_points(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_gradient *made)
+{
+	struct css_gradient_length place[2][2];
+	size_t start;
+	size_t end;
+	size_t first;
+	size_t last;
+	unsigned argument;
+	int error;
+
+	/* Each argument, up to a comma outside any nested function. */
+	argument = 0;
+	for (start = 0; start <= count; start = end + 1U) {
+		end = start;
+		while (end < count && tokens[end].type != CSS_TOKEN_COMMA)
+			end += gradient_component(tokens + end, count - end);
+
+		/* Whitespace around it is not part of it, and an empty one is not an argument. */
+		last = end - start;
+		gradient_trim(tokens + start, &first, &last);
+		first += start;
+		last += start;
+		if (first == last)
+			return EINVAL;
+
+		/* The word, the two points, then the stops. */
+		error = 0;
+		if (argument == 0) {
+			if (last - first != 1U || tokens[first].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[first], "linear"))
+				error = EINVAL;
+		} else if (argument <= 2U) {
+			error = gradient_point(tokens + first, last - first, place[argument - 1U]);
+		} else {
+			error = gradient_points_stop(tokens + first, last - first, made);
+		}
+		if (error != 0)
+			return error;
+		argument++;
+	}
+	if (argument < 3U)
+		return EINVAL;
+
+	/* Without stops there is nothing to see. */
+	if (made->count == 0)
+		made->count = 1;
+
+	/* Succeeded when the line between the points can be one of a linear gradient. */
+	return gradient_points_line(place[0], place[1], made);
+}
+
+/* Reads a point of -webkit-gradient(): left, center, right, a percentage or a number of pixels, then top, center, bottom or another. */
+static int
+gradient_point(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_gradient_length *place)
+{
+	const struct css_token *words[GRADIENT_WORDS];
+	size_t found;
+	size_t axis;
+	int keyword;
+	int error;
+
+	/* Two words, the horizontal one first. */
+	error = gradient_words(tokens, count, words, &found);
+	if (error != 0)
+		return error;
+	if (found != 2U)
+		return EINVAL;
+	for (axis = 0; axis < 2U; axis++) {
+		memset(&place[axis], 0, sizeof(place[axis]));
+		keyword = gradient_keyword(words[axis]);
+		if (keyword == 'c' || (axis == 0 && (keyword == 'l' || keyword == 'r')) || (axis == 1U && (keyword == 't' || keyword == 'b')))
+			gradient_edge(keyword, &place[axis]);
+		else if (words[axis]->type == CSS_TOKEN_PERCENTAGE)
+			place[axis].percent = (float)words[axis]->number;
+		else if (words[axis]->type == CSS_TOKEN_NUMBER)
+			place[axis].pixels = (float)words[axis]->number;
+		else
+			return EINVAL;
+	}
+
+	/* Succeeded: both coordinates. */
+	return 0;
+}
+
+/*
+ * Reads a stop of -webkit-gradient(): from(color), to(color) or
+ * color-stop(place, color), the place a number (1 is the end) or a
+ * percentage.  It goes after the stops that are not past it, with its place
+ * as a percentage.
+ */
+static int
+gradient_points_stop(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_gradient *made)
+{
+	struct css_gradient_stop stop;
+	size_t index;
+	size_t end;
+	unsigned at;
+	int error;
+
+	/* One function, with something in it. */
+	if (tokens[0].type != CSS_TOKEN_FUNCTION || gradient_component(tokens, count) != count ||
+	    tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+	memset(&stop, 0, sizeof(stop));
+	stop.unit = CSS_GRADIENT_AT_PERCENT;
+	index = 1;
+	while (index < count - 1U && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+
+	/* Where it is: at an end, or at a place before a comma. */
+	if (css_ident_equal(&tokens[0], "to")) {
+		stop.position = 100.0f;
+	} else if (css_ident_equal(&tokens[0], "color-stop")) {
+		if (tokens[index].type != CSS_TOKEN_NUMBER && tokens[index].type != CSS_TOKEN_PERCENTAGE)
+			return EINVAL;
+		stop.position = (float)tokens[index].number;
+		if (tokens[index].type == CSS_TOKEN_NUMBER)
+			stop.position *= 100.0f;
+		index++;
+		while (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (tokens[index].type != CSS_TOKEN_COMMA)
+			return EINVAL;
+		index++;
+	} else if (!css_ident_equal(&tokens[0], "from")) {
+		return EINVAL;
+	}
+
+	/* Its color, which cannot be currentcolor. */
+	end = count - 1U - index;
+	tokens += index;
+	gradient_trim(tokens, &index, &end);
+	if (index >= end)
+		return EINVAL;
+	error = css_parse_color(tokens + index, end - index, &stop.color);
+	if (error != 0 || stop.color == CSS_CURRENT_COLOR)
+		return EINVAL;
+
+	/* In order of their places, those at one place as they are written. */
+	if (made->count >= CSS_GRADIENT_STOPS)
+		return EINVAL;
+	for (at = made->count; at > 0 && made->stops[at - 1U].position > stop.position; at--)
+		made->stops[at] = made->stops[at - 1U];
+	made->stops[at] = stop;
+	made->count++;
+	return 0;
+}
+
+/*
+ * Makes the direction and the places of the stops from the two points: a
+ * line along one axis goes to the right or the bottom with the stops where
+ * they fall on it, and one from a corner to the corner across is a -webkit-
+ * linear gradient's.  Any other line is EINVAL.
+ */
+static int
+gradient_points_line(
+	const struct css_gradient_length *from,
+	const struct css_gradient_length *to,
+	struct css_gradient *made)
+{
+	struct css_gradient_stop stop;
+	float start;
+	float length;
+	unsigned index;
+	unsigned axis;
+	int along[2];
+	int corner[2];
+	int pixels;
+
+	/* On which axes the points differ, and whether they are at the two ends of them. */
+	for (axis = 0; axis < 2U; axis++) {
+		along[axis] = from[axis].percent != to[axis].percent || from[axis].pixels != to[axis].pixels;
+		corner[axis] = from[axis].pixels == 0.0f && to[axis].pixels == 0.0f &&
+		    ((from[axis].percent == 0.0f && to[axis].percent == 100.0f) ||
+		    (from[axis].percent == 100.0f && to[axis].percent == 0.0f));
+	}
+
+	/* From a corner to the one across: the places are as they are. */
+	if (along[0] && along[1]) {
+		if (!corner[0] || !corner[1])
+			return EINVAL;
+		made->corner = (to[0].percent == 0.0f ? CSS_GRADIENT_LEFT : CSS_GRADIENT_RIGHT) |
+		    (to[1].percent == 0.0f ? CSS_GRADIENT_TOP : CSS_GRADIENT_BOTTOM);
+		return 0;
+	}
+
+	/* No line at all is past its last stop everywhere. */
+	made->corner = CSS_GRADIENT_BOTTOM;
+	if (!along[0] && !along[1]) {
+		made->stops[0] = made->stops[made->count - 1U];
+		made->count = 1;
+		return 0;
+	}
+
+	/* Along one axis, whose two ends are both percentages or both pixels. */
+	axis = along[0] ? 0U : 1U;
+	if (axis == 0)
+		made->corner = CSS_GRADIENT_RIGHT;
+	pixels = from[axis].pixels != 0.0f || to[axis].pixels != 0.0f;
+	if (pixels && (from[axis].percent != 0.0f || to[axis].percent != 0.0f))
+		return EINVAL;
+	start = pixels ? from[axis].pixels : from[axis].percent;
+	length = (pixels ? to[axis].pixels : to[axis].percent) - start;
+	for (index = 0; index < made->count; index++) {
+		made->stops[index].position = start + length * made->stops[index].position / 100.0f;
+		made->stops[index].unit = pixels ? CSS_GRADIENT_AT_PX : CSS_GRADIENT_AT_PERCENT;
+	}
+
+	/* A line to the left or the top has its stops from the other end. */
+	for (index = 0; length < 0.0f && index < made->count / 2U; index++) {
+		stop = made->stops[index];
+		made->stops[index] = made->stops[made->count - 1U - index];
+		made->stops[made->count - 1U - index] = stop;
+	}
 	return 0;
 }
