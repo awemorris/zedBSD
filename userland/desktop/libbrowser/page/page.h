@@ -1240,6 +1240,10 @@ unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
+/* Tells whether a response that forbids sniffing is refused, for its declared type, to a classic script or a style sheet (frame-policy.c). */
+int page_nosniff_refuses(int kind, const char *type, size_t type_length, const char *headers, size_t headers_length);
+/* The same, saying on a window's console why one is refused (frame-policy.c). */
+int page_nosniff_judge(struct bind_window *window, int kind, const char *url, const char *type, size_t type_length, const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
 /* Reads an HTTP date of the preferred form into seconds since 1970; 0 for another form (media.c). */
 int page_http_date(const char *text, size_t length, int64_t *seconds);
@@ -2143,6 +2147,10 @@ int page_script_cors_fill(const char *origin, int cors, const char *location, st
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
+/* Finds the essence of a declared Content-Type within it; EINVAL when it names no type (resource.c). */
+int page_mime_essence(const char *mime, size_t length, size_t *start, size_t *end);
+/* Tells whether a MIME essence is one of the JavaScript types, in any case (script.c). */
+int page_script_mime_javascript(const char *essence, size_t length);
 /* The most bytes of a type's name page_document_choose gives back, its NUL included. */
 #define PAGE_DOCUMENT_TYPE_MAX	64
 

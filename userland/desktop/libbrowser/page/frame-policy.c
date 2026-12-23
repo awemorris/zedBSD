@@ -566,6 +566,98 @@ page_policy_nosniff(
 }
 
 /*
+ * Tells whether a response that forbids sniffing its type (X-Content-Type-Options: nosniff) is refused to a classic
+ * script or a style sheet: one whose declared type is not a JavaScript one, or not CSS, or is none that can be read.
+ * A request of another kind (a NET_FETCH_*) is never refused.  type is the whole Content-Type (type_length 0 when
+ * there is none) and headers the response's header lines.  Returns 1 for a refused response, else 0.
+ */
+int
+page_nosniff_refuses(
+	int kind,
+	const char *type,
+	size_t type_length,
+	const char *headers,
+	size_t headers_length)
+{
+	size_t start;
+	size_t end;
+	int nosniff;
+	int same;
+	int error;
+
+	/* Only a classic script and a style sheet are judged. */
+	if (kind != NET_FETCH_SCRIPT && kind != NET_FETCH_STYLE)
+		return 0;
+
+	/* A response that allows sniffing is not refused here. */
+	nosniff = page_policy_nosniff(headers, headers_length);
+	if (!nosniff)
+		return 0;
+
+	/* One whose type cannot be read is neither. */
+	error = page_mime_essence(type, type_length, &start, &end);
+	if (error != 0)
+		return 1;
+
+	/* A style sheet has to be CSS, and a script one of the JavaScript types. */
+	if (kind == NET_FETCH_STYLE)
+		same = policy_equal(type + start, end - start, "text/css");
+	else
+		same = page_script_mime_javascript(type + start, end - start);
+	if (same)
+		return 0;
+
+	/* Succeeded: the type is another one. */
+	return 1;
+}
+
+/*
+ * Judges a response as page_nosniff_refuses does, and says on a window's console why one is refused.  url is the one
+ * the message names; a NULL window says nothing.  Returns 1 for a refused response, else 0.
+ */
+int
+page_nosniff_judge(
+	struct bind_window *window,
+	int kind,
+	const char *url,
+	const char *type,
+	size_t type_length,
+	const char *headers,
+	size_t headers_length)
+{
+	static const char script_line[] = "Refused to execute script from '%s' because its MIME type ('%.*s') is not executable, and strict MIME type checking is enabled.";
+	static const char style_line[] = "Refused to apply style from '%s' because its MIME type ('%.*s') is not a supported stylesheet MIME type, and strict MIME checking is enabled.";
+	struct wb_buffer line;
+	const char *format;
+	const char *declared;
+	int refused;
+	int error;
+
+	/* Judges. */
+	refused = page_nosniff_refuses(kind, type, type_length, headers, headers_length);
+	if (!refused || window == NULL)
+		return refused;
+
+	/* The message of the kind, with the type as it was declared. */
+	format = script_line;
+	if (kind == NET_FETCH_STYLE)
+		format = style_line;
+	declared = "";
+	if (type_length != 0)
+		declared = type;
+
+	/* The console's line; one there is no memory for is left out. */
+	wb_buffer_init(&line);
+	error = wb_buffer_printf(&line, format, url, (int)type_length, declared);
+	if (error == 0)
+		bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
+	wb_buffer_release(&line);
+
+	/* Succeeded: the response is refused. */
+	return 1;
+}
+
+/*
  * Gives a document's window the Content-Security-Policies its response's headers carry, the referrer policy its
  * Referrer-Policy headers give (the last known token of all of them), what its Permissions-Policy headers declare,
  * whether they forbid sniffing its type, and the declarative refresh of its first Refresh header.

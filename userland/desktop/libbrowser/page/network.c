@@ -27,6 +27,7 @@
 /* The loader's client of the calling thread when it is not the loader's own (page_set_thread_client): NULL on the thread that made the loader. */
 static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
 
+static int network_script_nosniff(struct page *page, struct bind_window *window, int kind, struct net_response *response);
 static void page_resource_describe(struct bind_resource_timing *resource, char *type, size_t type_size, const char *location, int status, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing);
 
 /*
@@ -123,6 +124,8 @@ page_window_fetch_now(
 				}
 				if (error == 0 && status != NULL)
 					*status = response.status;
+				if (error == 0)
+					error = network_script_nosniff(page, window, kind, &response);
 				net_response_release(&response);
 			}
 		} else if (error == 0) {
@@ -175,6 +178,8 @@ page_window_fetch_now(
 	}
 	if (error == 0 && status != NULL)
 		*status = response.status;
+	if (error == 0)
+		error = network_script_nosniff(page, window, kind, &response);
 
 	/* Gives the response back. */
 	net_response_release(&response);
@@ -1194,4 +1199,33 @@ page_resource_timing_sync(
 	timing.finished_us = wb_stats_now_us();
 	timing.protocol = 1;
 	page_resource_timing(page, initiator, location, final_url, status, headers, headers_length, mime, mime_length, body_length, &timing, blocking);
+}
+
+/*
+ * Refuses (EACCES, said on the console) an ok response of a classic script that forbids sniffing its type and is not a
+ * JavaScript one; any other response passes.  window is the document's that asks (NULL: the page's own).
+ */
+static int
+network_script_nosniff(
+	struct page *page,
+	struct bind_window *window,
+	int kind,
+	struct net_response *response)
+{
+	int refused;
+
+	/* Only an ok response of a classic script is judged. */
+	if (kind != NET_FETCH_SCRIPT || response->status < 200 || response->status > 299)
+		return 0;
+
+	/* The console of the asking document says why. */
+	if (window == NULL)
+		window = page->window;
+	refused = page_nosniff_judge(window, kind, wb_buffer_string(&response->url), wb_buffer_string(&response->content_type),
+	    response->content_type.length, (const char *)response->headers.data, response->headers.length);
+	if (refused)
+		return EACCES;
+
+	/* Succeeded: the response may run. */
+	return 0;
 }

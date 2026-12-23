@@ -1411,6 +1411,7 @@ script_prefetched_prepare(
 	struct page_prefetched *entry)
 {
 	int encoding;
+	int refused;
 
 	/* Only a script whose response is one a script runs. */
 	if (entry->kind != NET_FETCH_SCRIPT || entry->error != 0 || entry->status < 200 || entry->status > 299)
@@ -1420,6 +1421,11 @@ script_prefetched_prepare(
 	if (entry->bytes.length < SCRIPT_PREPARE_MIN || entry->cors != PAGE_CORS_NONE)
 		return;
 	if (entry->waiter != NULL || entry->page->script_jobs_ended || entry->script_job != NULL)
+		return;
+
+	/* Nor one whose type a response that forbids sniffing does not allow to run. */
+	refused = page_nosniff_refuses(NET_FETCH_SCRIPT, wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length);
+	if (refused)
 		return;
 
 	/* Begun with the encoding known so far; without it the script is parsed where it runs. */
@@ -3271,6 +3277,7 @@ page_script_fetch_cors_now(
 	struct wb_buffer header;
 	struct wb_buffer rules;
 	int policy;
+	int refused;
 	int failed;
 	int error;
 
@@ -3308,6 +3315,14 @@ page_script_fetch_cors_now(
 	*status = error == 0 ? response.status : 0;
 	if (error == 0 && response.status >= 200 && response.status <= 299)
 		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location, (const char *)response.headers.data, response.headers.length);
+
+	/* An ok response that forbids sniffing runs only as a JavaScript one. */
+	if (error == 0 && response.status >= 200 && response.status <= 299) {
+		refused = page_nosniff_judge(window, NET_FETCH_SCRIPT, response.url.length != 0 ? wb_buffer_string(&response.url) : location,
+		    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length);
+		if (refused)
+			error = EACCES;
+	}
 	if (error == 0)
 		error = wb_buffer_append(bytes, response.body.data, response.body.length);
 	if (error == 0) {
@@ -5239,6 +5254,10 @@ script_take_ahead(
 	    (const char *)ahead->headers.data, ahead->headers.length) != 0) {
 		entry->failed = 1;
 		entry->fail_error = EACCES;
+	} else if (page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, ahead->final_url != NULL ? ahead->final_url : entry->location,
+	    wb_buffer_string(&ahead->mime), ahead->mime.length, (const char *)ahead->headers.data, ahead->headers.length)) {
+		entry->failed = 1;
+		entry->fail_error = EACCES;
 	} else {
 		/* The script prepared from the bytes, or one begun from them now, else their text. */
 		entry->prepared = script_prefetched_prepared(ahead, entry->element);
@@ -6039,6 +6058,7 @@ script_arrived(
 	const char *reached;
 	char *location;
 	int refused;
+	int sniffed;
 	int judged;
 	int begun;
 	int error;
@@ -6069,6 +6089,14 @@ script_arrived(
 	/* A crossorigin script is read only when its response lets its origin read it. */
 	if (error == 0 && entry->cors != PAGE_CORS_NONE)
 		error = script_cors_check(entry->page, entry->cors, entry->cors_origin, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location, (const char *)response->headers.data, response->headers.length);
+
+	/* A response that forbids sniffing its type runs only as a JavaScript one. */
+	if (error == 0) {
+		sniffed = page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
+		    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length);
+		if (sniffed)
+			error = EACCES;
+	}
 	if (error == 0) {
 		location = strdup(wb_buffer_string(&response->url));
 		if (location == NULL) {
@@ -7434,6 +7462,30 @@ script_kind(
 	return SCRIPT_KIND_NONE;
 }
 
+/*
+ * Tells whether a MIME essence is one of the JavaScript types, whatever its case.
+ */
+int
+page_script_mime_javascript(
+	const char *essence,
+	size_t length)
+{
+	size_t index;
+	int same;
+
+	/* Each of the types a classic script may have. */
+	for (index = 0; script_types[index] != NULL; index++) {
+		if (strlen(script_types[index]) != length)
+			continue;
+		same = script_scan_starts((const unsigned char *)essence, length, 0, script_types[index]);
+		if (same)
+			return 1;
+	}
+
+	/* Another type. */
+	return 0;
+}
+
 /* Tells whether a script asks for the module path. */
 int
 page_script_module(
@@ -7703,6 +7755,7 @@ script_fetch_file(
 	int status;
 	int given;
 	int cors;
+	int refused;
 	int error;
 
 	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead, and what was fetched ahead in its mode. */
@@ -7751,6 +7804,12 @@ script_fetch_file(
 			return entry->error;
 		if (entry->status < 200 || entry->status > 299)
 			return EINVAL;
+
+		/* A response that forbids sniffing its type runs only as a JavaScript one. */
+		refused = page_nosniff_judge(page->window, NET_FETCH_SCRIPT, entry->final_url != NULL ? entry->final_url : entry->location,
+		    wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length);
+		if (refused)
+			return EACCES;
 
 		/* The script prepared from its bytes, or the bytes, copied for the caller, and their Content-Type. */
 		*prepared = script_prefetched_prepared(entry, element);

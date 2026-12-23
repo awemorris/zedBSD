@@ -1079,6 +1079,7 @@ sheets_external(
 	char header[BIND_ORIGIN_TEXT_MAX + 16];
 	int64_t begun;
 	int remote;
+	int refused;
 	int error;
 
 	/* A location loaded before in the same mode for the same origin, well or not, is not fetched again. */
@@ -1161,6 +1162,12 @@ sheets_external(
 			error = EINVAL;
 		if (error == 0)
 			error = sheets_cors_check(page, entry);
+		if (error == 0) {
+			refused = page_nosniff_judge(page->window, NET_FETCH_STYLE, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location,
+			    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length);
+			if (refused)
+				error = EINVAL;
+		}
 		if (error == 0)
 			error = sheets_parse(page, entry, response.body.data, response.body.length);
 		net_response_release(&response);
@@ -1542,6 +1549,7 @@ sheets_arrived(
 {
 	const struct net_response *response;
 	struct page_sheet *entry;
+	int refused;
 	int error;
 
 	/* The sheet, which waits no longer. */
@@ -1563,6 +1571,14 @@ sheets_arrived(
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_cors_check(entry->page, entry);
+
+	/* A response that forbids sniffing its type is a style sheet only as CSS. */
+	if (error == 0) {
+		refused = page_nosniff_judge(entry->page->window, NET_FETCH_STYLE, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
+		    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length);
+		if (refused)
+			error = EINVAL;
+	}
 	if (error == 0 && entry->page->document->content == DOM_CONTENT_HTML &&
 	    entry->page->document->quirks != DOM_QUIRKS &&
 	    response->content_type.length != 0 &&
@@ -1641,6 +1657,7 @@ sheets_take_ahead(
 	struct page_sheet *entry,
 	const struct page_prefetched *ahead)
 {
+	int refused;
 	int error;
 
 	/* Where it came from, and its response's headers. */
@@ -1653,6 +1670,14 @@ sheets_take_ahead(
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_cors_check(page, entry);
+
+	/* A response that forbids sniffing its type is a style sheet only as CSS. */
+	if (error == 0) {
+		refused = page_nosniff_judge(page->window, NET_FETCH_STYLE, ahead->final_url != NULL ? ahead->final_url : entry->location,
+		    wb_buffer_string(&ahead->mime), ahead->mime.length, (const char *)ahead->headers.data, ahead->headers.length);
+		if (refused)
+			error = EINVAL;
+	}
 	if (error == 0 && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
 	    ahead->mime.length != 0 && !sheets_css_mime(&ahead->mime))
 		error = EINVAL;
