@@ -2004,9 +2004,17 @@ net_http_parse_response(
 	size_t body_length;
 	int error;
 
-	/* The status line: HTTP/1.x, a space, the three digits. */
+	/* Nothing is left of a response parsed into it before (a redirect's): neither its body nor what its headers said. */
+	wb_buffer_clear(&response->content_type);
+	wb_buffer_clear(&response->body);
+	wb_buffer_clear(&response->etag);
 	wb_buffer_clear(&response->headers);
+	response->max_age = -1;
+	response->no_store = 0;
+	response->no_cache = 0;
 	response->undecoded = 0;
+
+	/* The status line: HTTP/1.x, a space, the three digits. */
 	text = (const char *)raw->data;
 	error = http_status_line(text, raw->length, &response->status, &line);
 	if (error != 0)
