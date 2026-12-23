@@ -18,6 +18,7 @@
  */
 
 #include "page/page.h"
+#include "bind/internal.h"
 #include "net/net.h"
 
 #include <errno.h>
@@ -567,7 +568,7 @@ page_policy_nosniff(
 /*
  * Gives a document's window the Content-Security-Policies its response's headers carry, the referrer policy its
  * Referrer-Policy headers give (the last known token of all of them), what its Permissions-Policy headers declare,
- * and the declarative refresh of its first Refresh header.
+ * whether they forbid sniffing its type, and the declarative refresh of its first Refresh header.
  *
  * Every Content-Security-Policy header is enforced and every Content-Security-Policy-Report-Only header only reports;
  * self is the response's URL, which 'self' stands for.  It is called before the document's first script runs.
@@ -605,6 +606,9 @@ page_policy_install(
 	/* A response with no header has no policy. */
 	if (headers == NULL || headers_length == 0)
 		return 0;
+
+	/* Whether the parser may be chosen by the bytes. */
+	window->nosniff = page_policy_nosniff(headers, headers_length);
 
 	/* Goes header by header. */
 	referrer = 0;

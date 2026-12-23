@@ -881,10 +881,18 @@ page_parse_text(
 		return 0;
 
 	/* Markup is parsed as such (whether the type is shown at all was decided before). */
-	(void)page_response_shown(mime, mime_length, 0, bytes, length, type);
+	(void)page_response_shown(mime, mime_length, page->window->nosniff, bytes, length, type);
 	error = page_document_content(type, strlen(type), &content);
 	if (error == 0)
 		return 0;
+
+	/* The type decided is the document's contentType. */
+	page->document->resource_mime = vm_string_from_utf8(page->heap, type, strlen(type));
+	if (page->document->resource_mime == NULL)
+		return ENOMEM;
+	dom_node_barrier(&page->document->node, page->document->resource_mime);
+
+	/* Its text goes into one element. */
 	return html_parser_begin_text(page->parser);
 }
 
