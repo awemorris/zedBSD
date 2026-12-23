@@ -3752,6 +3752,13 @@ test_no_werror_end_to_end(void)
 	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
 	CHECK_I64(extra_exists("nw.o"), 1);
 
+	/* -Wno-error read from a response file counts at the place of the file's name. */
+	write_file_in_run("extra/nw-args", "-Wno-error\n");
+	status = run_in_extra(host_bin, "cc", "-Werror @nw-args -c nw.c -o na.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
+	CHECK_I64(extra_exists("na.o"), 1);
+
 	/* The warning about -flto is one of the warnings -Wno-error leaves alone. */
 	status = run_in_extra(host_bin, "cc", "-Werror -Wno-error -flto -c nt.c -o nt.o");
 	CHECK_I64(status, 0);
@@ -4111,7 +4118,7 @@ test_static_search_end_to_end(void)
 	}
 	make_directory_in_run("extra");
 
-	/* sf and sg have a shared object and an archive; so has a shared object alone. */
+	/* sf and sg have a shared object and an archive each; the library named `so' has only a shared object. */
 	for (index = 0; index < ZC_COUNTOF(sources); index++) {
 		snprintf(name, sizeof(name), "extra/%s.c", sources[index]);
 		snprintf(text, sizeof(text), "int %s_value(void) { return 1; }\n", sources[index]);
@@ -4175,6 +4182,27 @@ test_static_search_end_to_end(void)
 	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
 	CHECK_I64(extra_has("dynamic.txt", "libsg.so"), 0);
 	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libc.so\""), 1);
+
+	/* -Xlinker says it as -Wl does. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Xlinker -Bstatic -lsf -Xlinker -Bdynamic -lsg", "p7");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsg.so\""), 1);
+	CHECK_I64(extra_has("err.txt", " -Bstatic libsf.a -Bdynamic libsg.so "), 1);
+
+	/* A static link stays one under the linker's own word, and its line makes the same output. */
+	status = link_dynamic(host_bin, sysroot, "-static sm.o -L. -Wl,-Bstatic -lsf -lsg", "p8");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED"), 0);
+	snprintf(command, sizeof(command), "mv p8 first.out && line=$(grep '^ld ' err.txt) && '%s'/$line && cmp p8 first.out", host_bin);
+	status = run_command_in_extra(command);
+	CHECK_I64(status, 0);
+
+	/* Without the default libraries nothing follows the operands, so the choice is not taken back. */
+	status = link_dynamic(host_bin, sysroot, "-nostdlib -shared sm.o -L. -Wl,-Bstatic -lsf", "p9.so");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", " -Bstatic libsf.a "), 1);
+	CHECK_I64(extra_has("err.txt", "-Bdynamic"), 0);
 
 	/* A library that is a shared object alone is not found under -Bstatic. */
 	status = link_dynamic(host_bin, sysroot, "sm.o -L. -lsf -lsg -Wl,-Bstatic -lso", "p6");

@@ -64,8 +64,8 @@ it. The driver looks up `-l` names itself, so it asks the linker's code, at each
 `--pop-state`) leave only an archive. Those words are about the libraries of
 the command: when `-Bstatic` is still in force after the last operand, the
 driver puts a `-Bdynamic` of its own in the link before the OpenMP runtime and
-the default libraries. Only an object that was compiled in the same command has no file to name;
-it is written `<memory:name>`.
+the default libraries. Only an object that was compiled in the same command has
+no file to name; it is written `<memory:name>`.
 
 ## Structure
 
