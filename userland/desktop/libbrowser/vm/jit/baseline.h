@@ -41,6 +41,7 @@
 #ifndef KEILAND_BROWSER_VM_JIT_BASELINE_H
 #define KEILAND_BROWSER_VM_JIT_BASELINE_H
 
+#include "vm/bytecode.h"
 #include "vm/jit/jit.h"
 #include "vm/jit/masm.h"
 #include "vm/interpreter-run.h"
@@ -67,20 +68,20 @@
 #define VM_JIT_K_ONE_D		7U	/* 1.0's bits */
 #define VM_JIT_K_CONSTANTS	8U	/* code->constants (malloc'd, never replaced once the unit is no stub) */
 
-/* The helpers' addresses, each 0 until a template calls it. */
-#define VM_JIT_K_H_STEP		9U	/* vm_jit_helper_step, or vm_jit_observe_step_inside */
-#define VM_JIT_K_H_TRUTH	10U
-#define VM_JIT_K_H_STRICT_EQ	11U
-#define VM_JIT_K_H_BARRIER	12U
+/* The unit's feedback slots (0 while there is no feedback). */
+#define VM_JIT_K_FEEDBACK	9U
 
-/* The unit's feedback slots (0 while there is no feedback); the rest up to VM_JIT_K_UNIT is free. */
-#define VM_JIT_K_FEEDBACK	14U
+/* The first of the unit's own entries. */
+#define VM_JIT_K_UNIT		10U
 
-/*
- * The first of the unit's own entries.  Every entry below is one a short
- * call of x86_64 reaches (a displacement of a byte).
- */
-#define VM_JIT_K_UNIT		16U
+/* The C functions machine code calls, by number: an opcode's own function is its opcode, the helpers follow. */
+#define VM_JIT_C_STEP		(VM_OPCODE_COUNT + 0U)	/* vm_jit_helper_step (step_hist: vm_jit_observe_step_inside) */
+#define VM_JIT_C_TRUTH		(VM_OPCODE_COUNT + 1U)	/* vm_to_boolean */
+#define VM_JIT_C_STRICT_EQ	(VM_OPCODE_COUNT + 2U)	/* vm_strict_equals */
+#define VM_JIT_C_BARRIER	(VM_OPCODE_COUNT + 3U)	/* a cell's write barrier */
+#define VM_JIT_C_ENTER		(VM_OPCODE_COUNT + 4U)	/* a unit's entry */
+#define VM_JIT_C_TALLY		(VM_OPCODE_COUNT + 5U)	/* the counts of the tests */
+#define VM_JIT_C_COUNT		(VM_OPCODE_COUNT + 6U)
 
 /* What a template did with an instruction. */
 #define VM_JIT_BL_DONE		0	/* emitted: it falls through to the next instruction or jumps */
@@ -121,6 +122,9 @@ struct vm_jit_baseline {
 	uint32_t const_count;
 	uint8_t sealed;			/* the dispatcher saw the code sealed (it stays so for the unit's generation) */
 	uint32_t islands;		/* the cold paths' islands among the instructions (the tests read it) */
+	struct vm_masm_site *sites;	/* the calls to link when the code is placed, then NULL */
+	uint32_t site_count;
+	uint32_t far_calls;		/* and the calls emitted with their function's address */
 };
 
 /* A cold path a template asked for and the driver has not written yet. */
