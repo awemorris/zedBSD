@@ -1592,10 +1592,13 @@ static int values_calc_has_percent(const struct css_calc *calc);
 #define VALUES_FIXED_PERCENT 1
 #define VALUES_FIXED_ANGLE 2
 #define VALUES_FIXED_TIME 3
-/* The value of such a calculation: its type, and its number (a percentage as its percent, an angle in degrees, a time in seconds). */
+/*
+ * The value of such a calculation: its type, and its number (a percentage as its percent, an angle in degrees, a time in
+ * seconds).  The number is a double, so that an integer above 2^24 (a z-index or an order) is not rounded.
+ */
 struct values_fixed {
 	int type;
-	float value;
+	double value;
 };
 static int values_fixed_calc(const struct css_token *tokens, size_t count, struct values_fixed *out);
 static int values_fixed_arguments(const struct css_token *tokens, size_t count, int operation, struct values_fixed *out);
@@ -3218,7 +3221,7 @@ values_single(
 			return EINVAL;
 		if (property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
 		    property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS)
-			fixed.value = floorf(fixed.value + 0.5f);
+			fixed.value = floor(fixed.value + 0.5);
 		if ((property == CSS_PROP_COLUMN_COUNT || property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) && fixed.value < 1.0f)
 			fixed.value = 1.0f;
 		if (property == CSS_PROP_COLUMN_COUNT && fixed.value > 65535.0f)
@@ -3232,7 +3235,7 @@ values_single(
 		number_token = tokens[0];
 		number_token.type = CSS_TOKEN_NUMBER;
 		number_token.number = fixed.value;
-		number_token.integer = fixed.value == floorf(fixed.value);
+		number_token.integer = fixed.value == floor(fixed.value);
 		tokens = &number_token;
 		count = 1;
 	}
@@ -9054,11 +9057,16 @@ values_fixed_calc(
 	if (error != 0)
 		return error;
 
-	/* At the top level a NaN reads as zero and an infinity as the greatest finite value of its sign. */
+	/*
+	 * At the top level a NaN reads as zero, and an infinity or a number past a float's range as the greatest finite
+	 * float of its sign (the callers keep the value in a float).
+	 */
 	if (isnan(out->value))
-		out->value = 0.0f;
-	else if (isinf(out->value))
-		out->value = out->value < 0.0f ? -FLT_MAX : FLT_MAX;
+		out->value = 0.0;
+	else if (out->value > FLT_MAX)
+		out->value = FLT_MAX;
+	else if (out->value < -FLT_MAX)
+		out->value = -FLT_MAX;
 	return 0;
 }
 
@@ -9078,7 +9086,7 @@ values_fixed_arguments(
 	size_t index;
 	size_t made;
 	size_t each;
-	float result;
+	double result;
 
 	/* Each argument in turn. */
 	index = 0;
@@ -9150,7 +9158,7 @@ values_fixed_sum(
 	struct values_fixed *out)
 {
 	struct values_fixed right;
-	float sign;
+	double sign;
 	int error;
 
 	/* The first product. */
@@ -9165,9 +9173,9 @@ values_fixed_sum(
 			break;
 		if (tokens[*index].delim != '+' && tokens[*index].delim != '-')
 			break;
-		sign = 1.0f;
+		sign = 1.0;
 		if (tokens[*index].delim == '-')
-			sign = -1.0f;
+			sign = -1.0;
 		(*index)++;
 		error = values_fixed_product(tokens, count, index, &right);
 		if (error != 0)
@@ -9253,6 +9261,7 @@ values_fixed_value(
 {
 	const struct css_token *token;
 	size_t used;
+	float number;
 	int operation;
 	int named;
 	int error;
@@ -9266,7 +9275,7 @@ values_fixed_value(
 	/* A plain number. */
 	if (token->type == CSS_TOKEN_NUMBER) {
 		out->type = VALUES_FIXED_NUMBER;
-		out->value = (float)token->number;
+		out->value = token->number;
 		(*index)++;
 		return 0;
 	}
@@ -9274,22 +9283,24 @@ values_fixed_value(
 	/* A percentage. */
 	if (token->type == CSS_TOKEN_PERCENTAGE) {
 		out->type = VALUES_FIXED_PERCENT;
-		out->value = (float)token->number;
+		out->value = token->number;
 		(*index)++;
 		return 0;
 	}
 
 	/* An angle or a time; any other unit spoils the calculation. */
 	if (token->type == CSS_TOKEN_DIMENSION) {
-		if (values_time_token(token, &out->value)) {
+		if (values_time_token(token, &number)) {
 			out->type = VALUES_FIXED_TIME;
+			out->value = number;
 			(*index)++;
 			return 0;
 		}
-		error = values_angle(token, &out->value);
+		error = values_angle(token, &number);
 		if (error != 0)
 			return error;
 		out->type = VALUES_FIXED_ANGLE;
+		out->value = number;
 		(*index)++;
 		return 0;
 	}
@@ -14583,7 +14594,7 @@ values_computed_token(
 	token->length = length;
 }
 
-/* Rounds a number to six significant digits, as many as a computed value keeps (the calculations are made in single precision). */
+/* Rounds a number to six significant digits, as many as a computed value keeps (a property keeps its number in single precision). */
 static double
 values_computed_round(
 	double value)
@@ -14854,8 +14865,8 @@ values_computed_fixed(
 	if (fixed.type != type)
 		return 0;
 	if (syntax == CSS_SYNTAX_INTEGER) {
-		/* One number is taken at its own precision, so that a large integer is not changed by the float of the calculation. */
-		values_computed_token(&out[0], CSS_TOKEN_NUMBER, count == 1U ? floor(in[0].number + 0.5) : floor((double)fixed.value + 0.5), NULL, 0);
+		/* One number is taken as it is written, and a calculation at its double precision, so that a large integer is not rounded. */
+		values_computed_token(&out[0], CSS_TOKEN_NUMBER, count == 1U ? floor(in[0].number + 0.5) : floor(fixed.value + 0.5), NULL, 0);
 		out[0].integer = 1;
 	} else if (syntax == CSS_SYNTAX_NUMBER) {
 		/* An integer written as one is kept as it is; another number is rounded to six significant digits. */
