@@ -1824,7 +1824,8 @@ position_place_once(
 	saved_max_height = own->max_height;
 	width_converted = 0;
 	height_converted = 0;
-	if (own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !box->replaced &&
+	if (own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom &&
+	    (!box->replaced || box->control != DOM_CONTROL_NONE) &&
 	    !((own->writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB) &&
 	    layout_logical_wanted(tree, box))) {
 		height_converted = 1;
@@ -1895,6 +1896,19 @@ position_place_once(
 		}
 	}
 
+	/* A form control fills the room between a left and a right too, though it is sized as a picture is. */
+	if (box->control != DOM_CONTROL_NONE && own->width.unit == CSS_UNIT_AUTO && has_left && has_right) {
+		layout_box_model(box, area_width);
+		content = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT];
+		if (own->box_sizing != CSS_BOX_SIZING_BORDER)
+			content -= position_frame(box);
+		if (content < 0)
+			content = 0;
+		own->width.unit = CSS_UNIT_PX;
+		own->width.value = layout_to_px(content);
+		own->width.offset = 0;
+	}
+
 	/* A width set, or both sides set, lays the box out in that room; otherwise it shrinks to fit. */
 	if (own->width.unit != CSS_UNIT_AUTO || (has_left && has_right)) {
 		/* A percentage width is of the containing block, not of the room between the offsets. */
@@ -1925,7 +1939,8 @@ position_place_once(
 		return error;
 
 	/* A height left auto between a top and a bottom fills the room between them. */
-	if (own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !height_converted) {
+	if (own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !height_converted &&
+	    (!box->replaced || box->control != DOM_CONTROL_NONE)) {
 		height = area_height - top - bottom - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] -
 		    box->border[CSS_TOP] - box->padding[CSS_TOP] - box->padding[CSS_BOTTOM] - box->border[CSS_BOTTOM];
 		if (height < 0)
@@ -2012,7 +2027,8 @@ placed_x:
 	}
 
 	/* Auto margins down take the room between both insets for a box of a height (centering it when both are auto). */
-	if (has_top && has_bottom && (own->height.unit != CSS_UNIT_AUTO || height_converted) && !position_aligned(own->align_self) &&
+	if (has_top && has_bottom && (own->height.unit != CSS_UNIT_AUTO || height_converted ||
+	    (box->replaced && box->control == DOM_CONTROL_NONE)) && !position_aligned(own->align_self) &&
 	    (own->margin[CSS_TOP].unit == CSS_UNIT_AUTO || own->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)) {
 		layout_unit free_room;
 		int auto_top;
