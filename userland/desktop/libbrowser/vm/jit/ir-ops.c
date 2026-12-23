@@ -181,14 +181,14 @@ const struct vm_jit_ir_opcode vm_jit_ir_opcodes[] = {
 	{ VM_OP_PRIVATE_IN, VM_JIT_IR_GENERIC, VM_JIT_FLOW_STEP, IR_OP2 | IR_OP3, 0, 1, 0, IR_ANY, IR_ALL, IR_ALL },
 	{ VM_OP_FOR_OF_NEXT, VM_JIT_IR_NEXT, VM_JIT_FLOW_NEXT, IR_OP2, 0, 1, 0, IR_ANY, IR_ALL, IR_ALL },
 	{ VM_OP_ITER_CLOSE, VM_JIT_IR_GENERIC, VM_JIT_FLOW_STEP, IR_OP1, 0, 0, 0, IR_ANY, IR_ALL, IR_ALL },
-	{ VM_OP_SUSPEND, VM_JIT_IR_NOTHING, VM_JIT_FLOW_STEP, IR_OP1, 0, 2, 3, IR_ANY | VM_JIT_IR_REFUSED, IR_ALL, IR_ALL },
+	{ VM_OP_SUSPEND, VM_JIT_IR_NOTHING, VM_JIT_FLOW_STEP, IR_OP1, 0, 3, 2, IR_ANY | VM_JIT_IR_REFUSED, IR_ALL, IR_ALL },
 	{ VM_OP_DELEGATE_START, VM_JIT_IR_GENERIC, VM_JIT_FLOW_STEP, IR_OP2, 0, 1, 0, IR_ANY, IR_ALL, IR_ALL },
 	{ VM_OP_DELEGATE_STEP, VM_JIT_IR_GENERIC, VM_JIT_FLOW_STEP, IR_OP2 | IR_OP3 | IR_OP4, 0, 1, 5, IR_ANY, IR_ALL, IR_ALL },
-	{ VM_OP_SUSPEND_RESULT, VM_JIT_IR_NOTHING, VM_JIT_FLOW_STEP, IR_OP1, 0, 2, 3, IR_ANY | VM_JIT_IR_REFUSED, IR_ALL, IR_ALL },
+	{ VM_OP_SUSPEND_RESULT, VM_JIT_IR_NOTHING, VM_JIT_FLOW_STEP, IR_OP1, 0, 3, 2, IR_ANY | VM_JIT_IR_REFUSED, IR_ALL, IR_ALL },
 	{ VM_OP_ASYNC_ITER_START, VM_JIT_IR_GENERIC, VM_JIT_FLOW_STEP, IR_OP3, 0, 1, 2, IR_ANY, IR_ALL, IR_ALL },
 	{ VM_OP_CHECK_OBJECT, VM_JIT_IR_GENERIC, VM_JIT_FLOW_STEP, IR_OP1, 0, 0, 0, VM_JIT_IR_THROW | VM_JIT_IR_STOP | VM_JIT_IR_SAME, 0, 0 },
 	{ VM_OP_SET_FUNCTION_NAME, VM_JIT_IR_GENERIC, VM_JIT_FLOW_STEP, IR_OP1 | IR_OP2, 0, 0, 0, IR_ANY, IR_ALL, IR_ALL },
-	{ VM_OP_AWAIT, VM_JIT_IR_NOTHING, VM_JIT_FLOW_STEP, IR_OP1, 0, 2, 3, IR_ANY | VM_JIT_IR_REFUSED, IR_ALL, IR_ALL },
+	{ VM_OP_AWAIT, VM_JIT_IR_NOTHING, VM_JIT_FLOW_STEP, IR_OP1, 0, 3, 2, IR_ANY | VM_JIT_IR_REFUSED, IR_ALL, IR_ALL },
 	{ VM_OP_ASYNC_DELEGATE_START, VM_JIT_IR_GENERIC, VM_JIT_FLOW_STEP, IR_OP2, 0, 1, 0, IR_ANY, IR_ALL, IR_ALL },
 	{ VM_OP_ASYNC_DELEGATE_CALL, VM_JIT_IR_GENERIC, VM_JIT_FLOW_STEP, IR_OP2 | IR_OP3 | IR_OP4, 0, 1, 5, IR_ANY, IR_ALL, IR_ALL },
 	{ VM_OP_ITER_RESULT, VM_JIT_IR_GENERIC, VM_JIT_FLOW_STEP, IR_OP3, 0, 1, 2, IR_ANY, IR_ALL, IR_ALL },
@@ -278,7 +278,12 @@ vm_jit_ir_refusal(
 	return 0;
 }
 
-/* Tells what a node may do: an instruction's node by its opcode's row, any other by the nodes' table. */
+/*
+ * Tells what a node may do: an instruction's node by its opcode's row, any
+ * other by the nodes' table.  The caller makes sure that the node's op and
+ * opcode are ones of the tables (also for vm_jit_ir_mem_reads and
+ * vm_jit_ir_mem_writes).
+ */
 uint32_t
 vm_jit_ir_marks(
 	const struct vm_jit_ir_node *node)

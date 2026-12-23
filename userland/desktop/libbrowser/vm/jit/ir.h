@@ -79,7 +79,7 @@ struct vm_code;
 #define VM_JIT_IR_REFUSE_OPCODE		6U	/* one of its instructions is marked VM_JIT_IR_REFUSED */
 
 /* The limits of a flow and a graph: a unit that passes one is not optimized. */
-#define VM_JIT_FLOW_BITS_MAX	(1U << 21)	/* the words of all the sets of a flow together */
+#define VM_JIT_FLOW_BITS_MAX	(1U << 21)	/* the words of all the sets of a flow together, and of one block's rows */
 #define VM_JIT_IR_NODES_MAX	(1U << 20)
 #define VM_JIT_IR_ARGS_MAX	(1U << 22)
 #define VM_JIT_IR_ENTRIES_MAX	(1U << 20)	/* the entries of all the states, and of the builder's sets of exits */
@@ -220,7 +220,7 @@ struct vm_jit_flow {
 	uint32_t *live_out;
 	uint32_t *order;			/* the reached blocks, from the first */
 	uint32_t order_count;
-	uint32_t insns_most;			/* the most instructions of a block */
+	uint32_t insns_most;			/* the most instructions of a block; insns_most * words stays within the limit, so no rows overflow */
 	uint32_t rounds;			/* the passes the sets took */
 	uint32_t *stack;			/* room for a walk over the blocks: 2 * block_count */
 	uint8_t *seen;

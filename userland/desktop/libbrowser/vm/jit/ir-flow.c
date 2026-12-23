@@ -69,8 +69,10 @@ static uint32_t flow_writes(const struct vm_code *code, uint32_t pc, uint32_t *r
 /*
  * Makes the flow of a code unit.  Returns 0, ENOMEM, E2BIG when the sets
  * would take too much room, or EINVAL for a unit with no instruction, an
- * unknown opcode or a jump, a handler or a register out of the code.  On a
- * failure the flow is left empty and need not be released.
+ * unknown opcode, a jump or a handler's target that is no instruction, or a
+ * register outside the frame (a handler's exception register too).  A
+ * handler's range is not checked: what of it lies past the code covers no
+ * instruction.  On a failure the flow is left empty and need not be released.
  */
 int
 vm_jit_flow_make(
@@ -82,11 +84,13 @@ vm_jit_flow_make(
 	/* An empty flow, whose arena every table comes from. */
 	memset(flow, 0, sizeof(*flow));
 	wb_arena_init(&flow->arena, 0);
-	flow->code = code;
 
 	/* A unit with no instruction has no flow. */
 	if (code->word_count == 0)
 		return EINVAL;
+
+	/* The unit the flow is of. */
+	flow->code = code;
 
 	/* The blocks, the order and the live registers. */
 	error = flow_build(flow);
@@ -113,7 +117,8 @@ vm_jit_flow_release(
  * Writes into rows the registers alive before each instruction of a block:
  * the k-th set of rows is that of the block's k-th instruction.  rows has
  * room for insns * words words.  For a block that nothing reaches the same
- * equations are applied to empty sets; the answer means nothing.
+ * equations are applied to empty sets; the answer means nothing.  The caller
+ * makes sure that block is the number of one of the flow's blocks.
  */
 void
 vm_jit_flow_before(
@@ -173,7 +178,8 @@ vm_jit_flow_before(
  * Writes into order the blocks reached from root in reverse postorder and
  * gives their number.  handlers says whether the edges to the handlers are
  * followed.  The successor that goes on comes first.  order has room for
- * every block; the flow's stack and marks are used.
+ * every block; the flow's stack and marks are used.  The caller makes sure
+ * that root is the number of one of the flow's blocks.
  */
 uint32_t
 vm_jit_flow_order(
@@ -661,6 +667,11 @@ flow_room(
 
 	/* The two sets of every block together. */
 	total = (uint64_t)flow->block_count * flow->words * 2U;
+	if (total > VM_JIT_FLOW_BITS_MAX)
+		return E2BIG;
+
+	/* The sets before every instruction of the longest block, which a caller takes room for. */
+	total = (uint64_t)flow->insns_most * flow->words;
 	if (total > VM_JIT_FLOW_BITS_MAX)
 		return E2BIG;
 
