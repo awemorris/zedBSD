@@ -1155,6 +1155,7 @@ static int cascade_presentational(struct css_engine *engine, struct dom_element 
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
+static int cascade_svg_transform_has_units(const char *text);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -8608,7 +8609,8 @@ cascade_hint_value(
 /*
  * Appends the transform declaration an SVG transform attribute gives: the
  * matrix its functions make (its numbers need no unit, and rotate() takes a
- * center).  An attribute that is empty or not wholly valid gives none.
+ * center).  An attribute that is empty or not wholly valid gives none, and
+ * so does one with a unit or a percentage, which browsers do not read.
  */
 static int
 cascade_hint_svg_transform(
@@ -8621,6 +8623,7 @@ cascade_hint_svg_transform(
 	float values[6];
 	const char *cursor;
 	int index;
+	int has_units;
 	int error;
 
 	/* The attribute as text; white space alone gives nothing. */
@@ -8633,6 +8636,11 @@ cascade_hint_svg_transform(
 	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r' || *cursor == '\f')
 		cursor++;
 	if (*cursor == '\0')
+		goto done;
+
+	/* A unit or a percentage is not read in the attribute, as browsers do (CSS Transforms 1 would allow units). */
+	has_units = cascade_svg_transform_has_units(cursor);
+	if (has_units)
 		goto done;
 
 	/* The matrix of its functions; a value that is not one is ignored. */
@@ -8660,6 +8668,57 @@ done:
 	wb_buffer_release(&number);
 	wb_buffer_release(&text);
 	return error;
+}
+
+/*
+ * Tells whether the text of an SVG transform attribute has a percent sign or a unit: a run of letters that is neither a
+ * function's name (followed by its parenthesis) nor the e of a number's exponent.
+ */
+static int
+cascade_svg_transform_has_units(
+	const char *text)
+{
+	const char *at;
+	const char *end;
+	const char *after;
+	int exponent;
+
+	/* Looks at each run of letters. */
+	for (at = text; *at != '\0'; at++) {
+		/* A percent sign is a unit. */
+		if (*at == '%')
+			return 1;
+
+		/* Only letters make a unit or a name. */
+		if (!((*at >= 'a' && *at <= 'z') || (*at >= 'A' && *at <= 'Z')))
+			continue;
+
+		/* Where the run ends, and what follows it after white space. */
+		for (end = at; (*end >= 'a' && *end <= 'z') || (*end >= 'A' && *end <= 'Z'); end++)
+			continue;
+		for (after = end; *after == ' ' || *after == '\t' || *after == '\n' || *after == '\r' || *after == '\f'; after++)
+			continue;
+
+		/* A function's name. */
+		if (*after == '(') {
+			at = end - 1;
+			continue;
+		}
+
+		/* An exponent: a lone e after a digit or a dot, then digits with or without a sign. */
+		exponent = 0;
+		if (end == at + 1 && (*at == 'e' || *at == 'E') && at > text && ((at[-1] >= '0' && at[-1] <= '9') || at[-1] == '.')) {
+			if (*end >= '0' && *end <= '9')
+				exponent = 1;
+			else if ((*end == '+' || *end == '-') && end[1] >= '0' && end[1] <= '9')
+				exponent = 1;
+		}
+		if (!exponent)
+			return 1;
+	}
+
+	/* Succeeded: no unit. */
+	return 0;
 }
 
 /* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
