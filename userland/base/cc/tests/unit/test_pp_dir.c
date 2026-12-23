@@ -1449,6 +1449,30 @@ test_line_directive(void)
 	expect_text(&result, "x", 0, 1);
 	CHECK_U64(result.tokens[0].line, 5);
 
+	/* A fault is reported at the word that has it, a missing number at the end of the line. */
+	run_default("#line\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:6: error: #line requires a line number") != NULL);
+	run_default("#line   abc\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:9: error: \"abc\" after #line is not a positive integer") != NULL);
+	run_default("  #  line 5x\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:11: error: \"5x\" after #line is not a positive integer") != NULL);
+	run_default("#line  0\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:8: error: line number out of range") != NULL);
+	run_default("#line 5  foo\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:10: error: invalid file name \"foo\" in #line") != NULL);
+	run_default("#line 5 \"a.c\"  extra more\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:16: warning: extra tokens at end of #line directive") != NULL);
+	run_default("# 7 foo\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:5: error: invalid file name \"foo\" in #line") != NULL);
+	run_config_init(&config, "#line  40000\nx\n");
+	config.pedantic = 1;
+	run_text(&config, &result);
+	CHECK(strstr(result.messages, "t.c:1:8: warning: line number out of range for C90") != NULL);
+
+	/* A word a macro made is at the macro's name. */
+	run_default("#define N abc\n#line  N\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:2:8: error: \"abc\" after #line is not a positive integer") != NULL);
+
 	/* __FILE__ follows the name. */
 	run_default("#line 1 \"renamed.c\"\n__FILE__\n", &result);
 	expect_text(&result, "\"renamed.c\"", 0, 0);
@@ -1586,6 +1610,13 @@ test_extra_tokens(void)
 	run_text(&config, &result);
 	expect_text(&result, "x", 2, 0);
 	CHECK(strstr(result.messages, "t.c:1:17: error: extra tokens at end of line marker") != NULL);
+
+	/* After a name that a macro made, the text is at the macro's name. */
+	run_config_init(&config, "#define H \"empty.h\" extra\n#include  H\nx\n");
+	config.name = main_c;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 1);
+	CHECK(strstr(result.messages, "main.c:2:11: warning: extra tokens at end of #include directive") != NULL);
 
 	/* The same text in a system header is the system's own business. */
 	run_config_init(&config, "#include <extra.h>\n");

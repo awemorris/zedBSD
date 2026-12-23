@@ -583,7 +583,7 @@ static void directive_if(struct pp_state *pp, const struct zc_loc *loc, int kind
 static void directive_elif(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_else(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_endif(struct pp_state *pp, const struct zc_loc *loc);
-static void directive_line(struct pp_state *pp, const struct zc_loc *loc, int from_marker);
+static void directive_line(struct pp_state *pp, int from_marker);
 static void directive_error(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_pragma(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_ident(struct pp_state *pp, const struct zc_loc *loc, const char *name, int expand);
@@ -1522,7 +1522,7 @@ read_directive(
 		if (name.kind == PP_TOKEN_PP_NUMBER) {
 			/* A line marker "# 12 "file" 1": read again from its number. */
 			source->position = saved_position;
-			directive_line(pp, &loc, 1);
+			directive_line(pp, 1);
 		} else if (kind == DIRECTIVE_PRAGMA) {
 			directive_pragma(pp, &loc);
 		} else if (kind == DIRECTIVE_IDENT) {
@@ -1562,7 +1562,7 @@ read_directive(
 
 		note_directive(source, DIRECTIVE_LINE);
 		source->position = saved_position;
-		directive_line(pp, &loc, 1);
+		directive_line(pp, 1);
 		return 0;
 	}
 
@@ -1624,7 +1624,7 @@ read_directive(
 		directive_endif(pp, &loc);
 		break;
 	case DIRECTIVE_LINE:
-		directive_line(pp, &loc, 0);
+		directive_line(pp, 0);
 		break;
 	case DIRECTIVE_ERROR:
 		directive_error(pp, &loc);
@@ -2003,7 +2003,6 @@ directive_endif(
 static void
 directive_line(
 	struct pp_state *pp,
-	const struct zc_loc *loc,
 	int from_marker)
 {
 	struct pp_source *source;
@@ -2011,6 +2010,7 @@ directive_line(
 	struct zc_vec line;
 	struct zc_vec expanded;
 	struct zc_loc next;
+	struct zc_loc line_end;
 	const struct pp_token *tokens;
 	const char *spelling;
 	char *name;
@@ -2054,12 +2054,13 @@ directive_line(
 		count = expanded.count;
 	}
 
-	/* The first token is the line number: decimal digits only (C90 6.8.4). */
+	/* The first token is the line number: decimal digits only (C90 6.8.4).  A missing one is reported at the end of the line, where it should stand. */
 	valid = 0;
 	if (count == 0) {
-		zc_error(pp->diag, loc, "#line requires a line number");
+		line_end = pp_source_loc(source, source->position - 1);
+		zc_error(pp->diag, &line_end, "#line requires a line number");
 	} else if (tokens[0].kind != PP_TOKEN_PP_NUMBER) {
-		zc_error(pp->diag, loc, "\"%s\" after #line is not a positive integer", tokens[0].spelling);
+		zc_error(pp->diag, &tokens[0].loc, "\"%s\" after #line is not a positive integer", tokens[0].spelling);
 	} else {
 		valid = 1;
 		spelling = tokens[0].spelling;
@@ -2069,7 +2070,7 @@ directive_line(
 		}
 
 		if (valid == 0)
-			zc_error(pp->diag, loc, "\"%s\" after #line is not a positive integer", spelling);
+			zc_error(pp->diag, &tokens[0].loc, "\"%s\" after #line is not a positive integer", spelling);
 	}
 
 	/* The number must be positive and fit what a later reader keeps. */
@@ -2077,19 +2078,19 @@ directive_line(
 	if (valid != 0) {
 		status = zc_int_parse(tokens[0].spelling, tokens[0].length, 10, &number);
 		if (status != 0 || number > 2147483647UL || (number == 0 && from_marker == 0)) {
-			zc_error(pp->diag, loc, "line number out of range");
+			zc_error(pp->diag, &tokens[0].loc, "line number out of range");
 			valid = 0;
 		} else if (number > 32767UL &&
 		           pp->options->pedantic != 0 &&
 		           pp->options->standard == PP_STD_C89) {
-			zc_warning(pp->diag, loc, "line number out of range for C90");
+			zc_warning(pp->diag, &tokens[0].loc, "line number out of range for C90");
 		}
 	}
 
 	/* An optional string literal names the file; only \\ and \" are escapes in it. */
 	if (valid != 0 && count > 1) {
 		if (tokens[1].kind != PP_TOKEN_STRING_LITERAL || tokens[1].spelling[0] != '"') {
-			zc_error(pp->diag, loc, "invalid file name \"%s\" in #line", tokens[1].spelling);
+			zc_error(pp->diag, &tokens[1].loc, "invalid file name \"%s\" in #line", tokens[1].spelling);
 			valid = 0;
 		} else {
 			name = zc_xmalloc(tokens[1].length);
@@ -2108,7 +2109,7 @@ directive_line(
 
 	/* A #line directive with more after the file name is questionable; a marker has its flags there. */
 	if (valid != 0 && from_marker == 0 && count > 2)
-		report_extra_tokens(pp, loc, source->system, "line");
+		report_extra_tokens(pp, &tokens[2].loc, source->system, "line");
 
 	/* Reads the marker's flags: 1 or 2, then 3, then 4 after 3; the first that breaks the order is an error, and what follows it is extra. */
 	index = 2;
@@ -3781,7 +3782,7 @@ include_name_from_tokens(
 
 	/* Warns about text after the name. */
 	if (extra < tokens->count)
-		report_extra_tokens(pp, loc, pp->source->system, "include");
+		report_extra_tokens(pp, &items[extra].loc, pp->source->system, "include");
 
 	/* Succeeded: the name and the kind of search are known. */
 	return 0;
