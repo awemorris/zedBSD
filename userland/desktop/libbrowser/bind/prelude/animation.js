@@ -1310,7 +1310,7 @@
     }
     // Whether an item of transition-property names a property the prelude moves: its own name, all, or a shorthand that stands for it.
     var TRANSITION_SHORTHANDS = {
-      __proto__: null, 'background-color': ['background'], 'grid-template-columns': ['grid-template', 'grid'], 'grid-template-rows': ['grid-template', 'grid']
+      __proto__: null, 'background-color': ['background'], 'backdrop-filter': ['-webkit-backdrop-filter'], 'grid-template-columns': ['grid-template', 'grid'], 'grid-template-rows': ['grid-template', 'grid']
     };
     function transitionNames(item, prop) {
       var list = TRANSITION_SHORTHANDS[prop], i;
