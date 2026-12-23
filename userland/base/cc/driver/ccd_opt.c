@@ -72,6 +72,7 @@ enum flag_action {
 	FLAG_NO_TRIGRAPHS,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
+	FLAG_SYNTAX_ONLY,
 	FLAG_NO_DEBUG,
 	FLAG_ACCEPTED
 };
@@ -153,7 +154,6 @@ enum meaning_group {
 	MG_LEADING_UNDERSCORE,
 	MG_STRUCT_RETURN,
 	MG_SINGLE_PRECISION_CONSTANT,
-	MG_SYNTAX_ONLY,
 	MG_TRAPV,
 	MG_SANITIZE,
 	MG_INSTRUMENT,
@@ -179,6 +179,7 @@ struct parse_state {
 	int no_pie;
 	int fpic;			/* 1 after -fPIC or -fpic, 0 after the last -fno-pic or -fno-PIC or when none was given */
 	int shared_output;		/* 1 once -shared or -G was given */
+	int syntax_only;		/* 1 once -fsyntax-only was given: the mode it chooses is settled after the whole line, since -c and -S give way to it and it gives way to -E */
 	int in_default;			/* 1 while the platform's default flags are being read */
 	const struct zc_target *default_target;	/* the target those flags chose, or NULL */
 	struct zc_vec abis;		/* const char *, the values of -mabi= */
@@ -310,7 +311,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-ftrigraphs", FLAG_TRIGRAPHS },
 	{ "-fno-trigraphs", FLAG_NO_TRIGRAPHS },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
-	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS }
+	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS },
+	{ "-fsyntax-only", FLAG_SYNTAX_ONLY }
 };
 
 /*
@@ -524,6 +526,10 @@ ccd_parse_options(
 	if (state.fpic != 0 || state.shared_output != 0)
 		options->shared_code = 1;
 
+	/* -fsyntax-only stops after the front end, in place of -c or -S; -E (and -M, -MM) still preprocess only, as other compilers do. */
+	if (state.syntax_only != 0 && options->mode != CCD_MODE_PREPROCESS)
+		options->mode = CCD_MODE_SYNTAX;
+
 	/* -no-pie is only meaningful for a static link, which can come later on the line. */
 	if (state.no_pie != 0 && options->link_kind != CCD_LINK_STATIC)
 		zc_error(diag, NULL, "-no-pie is not supported: a dynamic program is always position independent (use -static for a fixed address)");
@@ -636,8 +642,8 @@ ccd_finish_options(
 			zc_error(diag, NULL, "no input files");
 	}
 
-	/* One output name cannot stand for several outputs, and the old file would be overwritten. */
-	if (options->mode != CCD_MODE_LINK && options->output != NULL && file_count > 1)
+	/* One output name cannot stand for several outputs, and the old file would be overwritten; -fsyntax-only writes none. */
+	if (options->mode != CCD_MODE_LINK && options->mode != CCD_MODE_SYNTAX && options->output != NULL && file_count > 1)
 		zc_error(diag, NULL, "-o cannot be used with -c, -S or -E and more than one input file");
 
 	/* A shared object has no default name. */
@@ -1113,7 +1119,6 @@ static const struct meaning_entry meaning_table[] = {
 	{ "-freg-struct-return", 0, MG_STRUCT_RETURN, 2 },
 	{ "-fsingle-precision-constant", 0, MG_SINGLE_PRECISION_CONSTANT, 1 },
 	{ "-fno-single-precision-constant", 0, MG_SINGLE_PRECISION_CONSTANT, 2 },
-	{ "-fsyntax-only", 0, MG_SYNTAX_ONLY, 1 },
 	{ "-ftrapv", 0, MG_TRAPV, 1 },
 	{ "-fno-trapv", 0, MG_TRAPV, 2 },
 	{ "-fwrapv", 0, MG_TRAPV, 2 },
@@ -1261,8 +1266,6 @@ check_meaning_words(
 	}
 	if (state->meaning[MG_SINGLE_PRECISION_CONSTANT] == 1)
 		zc_error(diag, NULL, "`%s' is not supported: floating constants have type double", state->meaning_word[MG_SINGLE_PRECISION_CONSTANT]);
-	if (state->meaning[MG_SYNTAX_ONLY] == 1)
-		zc_error(diag, NULL, "`%s' is not supported: (use -S -o /dev/null to check one file)", state->meaning_word[MG_SYNTAX_ONLY]);
 
 	/* The options that ask for instrumented code. */
 	if (state->meaning[MG_TRAPV] == 1)
@@ -1688,6 +1691,9 @@ apply_flag(
 		break;
 	case FLAG_NO_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 0;
+		break;
+	case FLAG_SYNTAX_ONLY:
+		state->syntax_only = 1;
 		break;
 	}
 

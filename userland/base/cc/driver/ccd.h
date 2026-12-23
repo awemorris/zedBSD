@@ -41,7 +41,8 @@ enum ccd_mode {
 	CCD_MODE_LINK,			/* default: produce an executable or shared object */
 	CCD_MODE_COMPILE,		/* -c: stop at objects */
 	CCD_MODE_ASSEMBLY,		/* -S: stop at assembly text */
-	CCD_MODE_PREPROCESS		/* -E: preprocessed text to the output */
+	CCD_MODE_PREPROCESS,		/* -E: preprocessed text to the output */
+	CCD_MODE_SYNTAX			/* -fsyntax-only without -E: diagnostics only, no output but the dependencies */
 };
 
 /*
