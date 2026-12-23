@@ -25,6 +25,7 @@
 #include "css/internal.h"
 
 #include <errno.h>
+#include <float.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -88,6 +89,7 @@ static int gradient_legacy_radial(const struct css_token *tokens, size_t count, 
 static int gradient_geometry(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_points(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_point(const struct css_token *tokens, size_t count, struct css_gradient_length *place);
+static float gradient_number(const struct css_token *token);
 static int gradient_points_stop(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_points_line(const struct css_gradient_length *from, const struct css_gradient_length *to, struct css_gradient *made);
 
@@ -1407,11 +1409,13 @@ gradient_points(
 	size_t first;
 	size_t last;
 	unsigned argument;
+	int linear;
 	int error;
 
-	/* Each argument, up to a comma outside any nested function. */
+	/* Reads each argument, up to a comma outside any nested function. */
 	argument = 0;
 	for (start = 0; start <= count; start = end + 1U) {
+		/* Finds the comma, or the end. */
 		end = start;
 		while (end < count && tokens[end].type != CSS_TOKEN_COMMA)
 			end += gradient_component(tokens + end, count - end);
@@ -1425,28 +1429,42 @@ gradient_points(
 			return EINVAL;
 
 		/* The word, the two points, then the stops. */
-		error = 0;
 		if (argument == 0) {
-			if (last - first != 1U || tokens[first].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[first], "linear"))
-				error = EINVAL;
+			error = EINVAL;
+			linear = css_ident_equal(&tokens[first], "linear");
+			if (linear &&
+			    last - first == 1U &&
+			    tokens[first].type == CSS_TOKEN_IDENT)
+				error = 0;
 		} else if (argument <= 2U) {
 			error = gradient_point(tokens + first, last - first, place[argument - 1U]);
 		} else {
 			error = gradient_points_stop(tokens + first, last - first, made);
 		}
+
+		/* Refuses the function for one argument that cannot be read. */
 		if (error != 0)
 			return error;
+
+		/* The next argument has the next meaning. */
 		argument++;
 	}
+
+	/* Refuses a line without both its points. */
 	if (argument < 3U)
 		return EINVAL;
 
-	/* Without stops there is nothing to see. */
+	/* Without stops there is nothing to see: one transparent stop. */
 	if (made->count == 0)
 		made->count = 1;
 
-	/* Succeeded when the line between the points can be one of a linear gradient. */
-	return gradient_points_line(place[0], place[1], made);
+	/* Makes the line between the points, when it can be one of a linear gradient. */
+	error = gradient_points_line(place[0], place[1], made);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the gradient has its direction and its stops. */
+	return 0;
 }
 
 /* Reads a point of -webkit-gradient(): left, center, right, a percentage or a number of pixels, then top, center, bottom or another. */
@@ -1462,27 +1480,56 @@ gradient_point(
 	int keyword;
 	int error;
 
-	/* Two words, the horizontal one first. */
+	/* Collects the words, which are two. */
 	error = gradient_words(tokens, count, words, &found);
 	if (error != 0)
 		return error;
 	if (found != 2U)
 		return EINVAL;
+
+	/* Reads the horizontal word, then the vertical one. */
 	for (axis = 0; axis < 2U; axis++) {
 		memset(&place[axis], 0, sizeof(place[axis]));
+
+		/* Refuses a keyword of the other axis. */
 		keyword = gradient_keyword(words[axis]);
-		if (keyword == 'c' || (axis == 0 && (keyword == 'l' || keyword == 'r')) || (axis == 1U && (keyword == 't' || keyword == 'b')))
-			gradient_edge(keyword, &place[axis]);
-		else if (words[axis]->type == CSS_TOKEN_PERCENTAGE)
-			place[axis].percent = (float)words[axis]->number;
-		else if (words[axis]->type == CSS_TOKEN_NUMBER)
-			place[axis].pixels = (float)words[axis]->number;
-		else
+		if (axis == 0 && (keyword == 't' || keyword == 'b'))
 			return EINVAL;
+		if (axis == 1U && (keyword == 'l' || keyword == 'r'))
+			return EINVAL;
+
+		/* A keyword is a place in the box, and a bare number is in pixels. */
+		if (keyword != 0) {
+			gradient_edge(keyword, &place[axis]);
+		} else if (words[axis]->type == CSS_TOKEN_PERCENTAGE) {
+			place[axis].percent = gradient_number(words[axis]);
+		} else if (words[axis]->type == CSS_TOKEN_NUMBER) {
+			place[axis].pixels = gradient_number(words[axis]);
+		} else {
+			return EINVAL;
+		}
 	}
 
 	/* Succeeded: both coordinates. */
 	return 0;
+}
+
+/* Gives a token's number as a float, the largest one for a number past it, so that no infinity is computed with. */
+static float
+gradient_number(
+	const struct css_token *token)
+{
+	double number;
+
+	/* Holds the number in the range of a float. */
+	number = token->number;
+	if (number > (double)FLT_MAX)
+		number = (double)FLT_MAX;
+	if (number < -(double)FLT_MAX)
+		number = -(double)FLT_MAX;
+
+	/* Reports the number in range. */
+	return (float)number;
 }
 
 /*
@@ -1498,57 +1545,92 @@ gradient_points_stop(
 	struct css_gradient *made)
 {
 	struct css_gradient_stop stop;
+	size_t span;
 	size_t index;
 	size_t end;
 	unsigned at;
+	int from;
+	int to;
+	int between;
 	int error;
 
-	/* One function, with something in it. */
-	if (tokens[0].type != CSS_TOKEN_FUNCTION || gradient_component(tokens, count) != count ||
+	/* Refuses anything but one function with its closing parenthesis. */
+	span = gradient_component(tokens, count);
+	if (span != count ||
+	    tokens[0].type != CSS_TOKEN_FUNCTION ||
 	    tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 		return EINVAL;
+
+	/* Finds which of the three it is. */
+	from = css_ident_equal(&tokens[0], "from");
+	to = css_ident_equal(&tokens[0], "to");
+	between = css_ident_equal(&tokens[0], "color-stop");
+	if (!from && !to && !between)
+		return EINVAL;
+
+	/* The stop is at the start unless the function says otherwise. */
 	memset(&stop, 0, sizeof(stop));
 	stop.unit = CSS_GRADIENT_AT_PERCENT;
+	if (to)
+		stop.position = 100.0f;
+
+	/* Skips the whitespace before what is in the parentheses. */
 	index = 1;
 	while (index < count - 1U && tokens[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
 
-	/* Where it is: at an end, or at a place before a comma. */
-	if (css_ident_equal(&tokens[0], "to")) {
-		stop.position = 100.0f;
-	} else if (css_ident_equal(&tokens[0], "color-stop")) {
+	/* A color-stop() has its place first. */
+	if (between) {
+		/* Reads the place, where 1 is as far as 100%. */
 		if (tokens[index].type != CSS_TOKEN_NUMBER && tokens[index].type != CSS_TOKEN_PERCENTAGE)
 			return EINVAL;
-		stop.position = (float)tokens[index].number;
+		stop.position = gradient_number(&tokens[index]);
 		if (tokens[index].type == CSS_TOKEN_NUMBER)
 			stop.position *= 100.0f;
+
+		/* Skips the whitespace before the comma, which the parenthesis stops at the latest. */
 		index++;
 		while (tokens[index].type == CSS_TOKEN_WHITESPACE)
 			index++;
+
+		/* Refuses a place that no color follows. */
 		if (tokens[index].type != CSS_TOKEN_COMMA)
 			return EINVAL;
+
+		/* The color is after the comma. */
 		index++;
-	} else if (!css_ident_equal(&tokens[0], "from")) {
-		return EINVAL;
 	}
 
-	/* Its color, which cannot be currentcolor. */
+	/* Finds the color between the whitespace around it. */
 	end = count - 1U - index;
 	tokens += index;
 	gradient_trim(tokens, &index, &end);
 	if (index >= end)
 		return EINVAL;
+
+	/* Reads the color, which cannot be currentcolor. */
 	error = css_parse_color(tokens + index, end - index, &stop.color);
-	if (error != 0 || stop.color == CSS_CURRENT_COLOR)
+	if (error != 0)
+		return EINVAL;
+	if (stop.color == CSS_CURRENT_COLOR)
 		return EINVAL;
 
-	/* In order of their places, those at one place as they are written. */
+	/* Refuses more stops than the list holds. */
 	if (made->count >= CSS_GRADIENT_STOPS)
 		return EINVAL;
-	for (at = made->count; at > 0 && made->stops[at - 1U].position > stop.position; at--)
+
+	/* Makes room after the stops that are not past it, so that those at one place stay as they are written. */
+	at = made->count;
+	while (at > 0 && made->stops[at - 1U].position > stop.position) {
 		made->stops[at] = made->stops[at - 1U];
+		at--;
+	}
+
+	/* Puts the stop in its place. */
 	made->stops[at] = stop;
 	made->count++;
+
+	/* Succeeded: the stop is in the list. */
 	return 0;
 }
 
@@ -1565,58 +1647,114 @@ gradient_points_line(
 	struct css_gradient *made)
 {
 	struct css_gradient_stop stop;
-	float start;
-	float length;
+	double start;
+	double length;
+	double place;
 	unsigned index;
+	unsigned other;
 	unsigned axis;
 	int along[2];
 	int corner[2];
 	int pixels;
 
-	/* On which axes the points differ, and whether they are at the two ends of them. */
-	for (axis = 0; axis < 2U; axis++) {
-		along[axis] = from[axis].percent != to[axis].percent || from[axis].pixels != to[axis].pixels;
-		corner[axis] = from[axis].pixels == 0.0f && to[axis].pixels == 0.0f &&
-		    ((from[axis].percent == 0.0f && to[axis].percent == 100.0f) ||
-		    (from[axis].percent == 100.0f && to[axis].percent == 0.0f));
+	/* Holds each stop that is off the line at the end it is past.  They are sorted already, by the places they were given. */
+	for (index = 0; index < made->count; index++) {
+		if (made->stops[index].position < 0.0f)
+			made->stops[index].position = 0.0f;
+		if (made->stops[index].position > 100.0f)
+			made->stops[index].position = 100.0f;
 	}
 
-	/* From a corner to the one across: the places are as they are. */
+	/* Finds on which axes the points differ, and on which they are at the two edges of the box. */
+	for (axis = 0; axis < 2U; axis++) {
+		/* The points differ in either part of the coordinate. */
+		along[axis] = 0;
+		if (from[axis].percent != to[axis].percent)
+			along[axis] = 1;
+		if (from[axis].pixels != to[axis].pixels)
+			along[axis] = 1;
+
+		/* An edge is a percentage alone, and the two are across from each other. */
+		corner[axis] = 0;
+		if (from[axis].pixels == 0.0f && to[axis].pixels == 0.0f) {
+			if (from[axis].percent == 0.0f && to[axis].percent == 100.0f)
+				corner[axis] = 1;
+			if (from[axis].percent == 100.0f && to[axis].percent == 0.0f)
+				corner[axis] = 1;
+		}
+	}
+
+	/* A line along both axes is one from a corner to the corner across. */
 	if (along[0] && along[1]) {
+		/* Refuses any other, whose angle would change with the box. */
 		if (!corner[0] || !corner[1])
 			return EINVAL;
-		made->corner = (to[0].percent == 0.0f ? CSS_GRADIENT_LEFT : CSS_GRADIENT_RIGHT) |
-		    (to[1].percent == 0.0f ? CSS_GRADIENT_TOP : CSS_GRADIENT_BOTTOM);
+
+		/* The corner it runs to, with the stops where they are. */
+		made->corner = CSS_GRADIENT_RIGHT;
+		if (to[0].percent == 0.0f)
+			made->corner = CSS_GRADIENT_LEFT;
+		if (to[1].percent == 0.0f) {
+			made->corner |= CSS_GRADIENT_TOP;
+		} else {
+			made->corner |= CSS_GRADIENT_BOTTOM;
+		}
+
+		/* Succeeded: a line from corner to corner. */
 		return 0;
 	}
 
-	/* No line at all is past its last stop everywhere. */
+	/* Without a line, everywhere is past the last stop. */
 	made->corner = CSS_GRADIENT_BOTTOM;
 	if (!along[0] && !along[1]) {
 		made->stops[0] = made->stops[made->count - 1U];
 		made->count = 1;
+
+		/* Succeeded: the last stop's color alone. */
 		return 0;
 	}
 
-	/* Along one axis, whose two ends are both percentages or both pixels. */
-	axis = along[0] ? 0U : 1U;
-	if (axis == 0)
+	/* The axis the line is along. */
+	axis = 1;
+	if (along[0]) {
+		axis = 0;
 		made->corner = CSS_GRADIENT_RIGHT;
-	pixels = from[axis].pixels != 0.0f || to[axis].pixels != 0.0f;
+	}
+
+	/* The two ends are both in pixels or both percentages, and zero is either. */
+	pixels = 0;
+	if (from[axis].pixels != 0.0f || to[axis].pixels != 0.0f)
+		pixels = 1;
 	if (pixels && (from[axis].percent != 0.0f || to[axis].percent != 0.0f))
 		return EINVAL;
-	start = pixels ? from[axis].pixels : from[axis].percent;
-	length = (pixels ? to[axis].pixels : to[axis].percent) - start;
+
+	/* Where the line starts and how far it runs, in more range than the two ends have. */
+	if (pixels) {
+		start = (double)from[axis].pixels;
+		length = (double)to[axis].pixels - start;
+	} else {
+		start = (double)from[axis].percent;
+		length = (double)to[axis].percent - start;
+	}
+
+	/* Moves each stop from its place on the line to its place in the box. */
 	for (index = 0; index < made->count; index++) {
-		made->stops[index].position = start + length * made->stops[index].position / 100.0f;
-		made->stops[index].unit = pixels ? CSS_GRADIENT_AT_PX : CSS_GRADIENT_AT_PERCENT;
+		place = start + length * (double)made->stops[index].position / 100.0;
+		made->stops[index].position = (float)place;
+		if (pixels)
+			made->stops[index].unit = CSS_GRADIENT_AT_PX;
 	}
 
 	/* A line to the left or the top has its stops from the other end. */
-	for (index = 0; length < 0.0f && index < made->count / 2U; index++) {
-		stop = made->stops[index];
-		made->stops[index] = made->stops[made->count - 1U - index];
-		made->stops[made->count - 1U - index] = stop;
+	if (length < 0.0) {
+		for (index = 0; index < made->count / 2U; index++) {
+			other = made->count - 1U - index;
+			stop = made->stops[index];
+			made->stops[index] = made->stops[other];
+			made->stops[other] = stop;
+		}
 	}
+
+	/* Succeeded: a line along one axis. */
 	return 0;
 }
