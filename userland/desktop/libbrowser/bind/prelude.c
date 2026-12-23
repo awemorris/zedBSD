@@ -109,6 +109,7 @@ static int prelude_element_target(struct vm_realm *realm, vm_value this_value, c
 static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_image_wanted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_user_edited(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2763,6 +2764,32 @@ prelude_control_disabled(
 	/* Succeeded: whether it is disabled. */
 	disabled = dom_element_disabled((const struct dom_element *)node);
 	*result = vm_value_boolean(disabled);
+	return 0;
+}
+
+/* imageWanted(value): whether the value is an HTML <img>; one that waits to come near the viewport (loading=lazy) does not wait any more. */
+static int
+prelude_image_wanted(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Anything else is none. */
+	*result = VM_VALUE_FALSE;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_IMG))
+		return 0;
+
+	/* Succeeded: the next look at its state starts its load. */
+	((struct dom_element *)node)->image_lazy_released = 1;
+	*result = VM_VALUE_TRUE;
 	return 0;
 }
 
@@ -9055,6 +9082,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "imageWanted", 1, prelude_image_wanted, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "imageWanted", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlText", 1, prelude_control_text, NULL, &function);
 	if (status == 0)
