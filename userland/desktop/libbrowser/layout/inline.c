@@ -404,6 +404,9 @@ layout_inline(
 	int vertical;
 	int error;
 
+	/* The lines laid in the box, with its width, are part of its trace. */
+	layout_trace_operation(tree, box, LAYOUT_TRACE_INLINE, box->width, 0);
+
 	/* Bounded text-only vertical blocks map logical lines to physical axes. */
 	rl_non_grid = box->style->width.unit == CSS_UNIT_PX &&
 	    box->style->height.unit == CSS_UNIT_PX &&
@@ -2378,8 +2381,9 @@ inline_build_lines(
 			}
 		}
 
-		/* A word that does not fit beside the floats at a line's start moves the line below the next one to end. */
-		if (wrap_lines && index == start && inline_run_width(pieces, index, count, line_width) > line_width && line_room < box->width &&
+		/* A word that does not fit beside the floats at a line's start moves the line below the next one to end (a forced break fits anywhere). */
+		if (wrap_lines && index == start && !pieces[index].forced_break &&
+		    inline_run_width(pieces, index, count, line_width) > line_width && line_room < box->width &&
 		    !inline_run_splits(tree, pieces, index, count, line_width)) {
 			below = layout_below_float(tree, cursor);
 			if (below > cursor) {

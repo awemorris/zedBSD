@@ -54,7 +54,7 @@
 #define VIEW_WARNING_EDGE	KL_RGB(0xf6c9cb)
 
 /* The ground of an item still without a picture, and the dark chip of a video's mark. */
-#define VIEW_EMPTY_GROUND	kl_theme_choose(KL_RGB(0xe9edf2), KL_RGB(0x343a45))
+#define VIEW_EMPTY_GROUND	kl_theme_follow(KL_RGB(0xe9edf2), KL_RGB(0x343a45))
 #define VIEW_VIDEO_GROUND	KL_RGBA(0x000000, 150)
 #define VIEW_WHITE		KL_RGB(0xffffff)
 

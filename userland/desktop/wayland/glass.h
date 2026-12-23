@@ -44,16 +44,6 @@
 #define GLASS_DARK_SATURATION	0.25f
 
 /*
- * The dark glass of the system bar: its bluish black and how much of the
- * scene it covers.  The dark appearance's windows, title bars and popups
- * stand on the same glass (glass.c), so that the desktop has one black.
- */
-#define GLASS_BAR_RED		0.07f
-#define GLASS_BAR_GREEN		0.094f
-#define GLASS_BAR_BLUE		0.14f
-#define GLASS_BAR_ALPHA		0.64f
-
-/*
  * The grey (0x383e4a) of what stands out from the dark appearance's ground:
  * the on-screen keyboard's acting keys and a corner's disc off its diagonal.
  * The light appearance's pale grey turned over would be the ground's black.

@@ -2573,6 +2573,10 @@ gpu_stage_layer(
 	clip = paint_clips_top(&parent->clips);
 	*outcome = GPU_LAYER_SKIP;
 
+	/* A group that holds nothing draws nothing: it takes no picture from the groups that do. */
+	if (group->width <= 0 || group->height <= 0)
+		return 0;
+
 	/* The map about its origin, as the CPU renderer reads it (a group that only filters does not move what it holds); one that turns the group to a line draws nothing. */
 	map[0] = 1.0f;
 	map[1] = 0.0f;
