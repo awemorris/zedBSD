@@ -704,6 +704,10 @@ layout_box_model(
 		return;
 	}
 
+	/* A percentage of the room a max-content width is measured in counts as zero. */
+	if (containing_width >= LAYOUT_MEASURE_ROOM)
+		containing_width = 0;
+
 	/* Every side: percentages of the containing width, a padding below zero none, borders only where they are drawn. */
 	for (side = 0; side < 4; side++) {
 		box->margin[side] = block_resolve(&box->style->margin[side], containing_width);
@@ -993,6 +997,10 @@ block_width(
 	layout_unit room;
 	layout_unit width;
 	layout_unit sizing;
+	int cyclic;
+
+	/* A percentage of the room a max-content width is measured in has no basis: the width is auto, and there are no limits. */
+	cyclic = containing_width >= LAYOUT_MEASURE_ROOM;
 
 	/* The borders and paddings around the content. */
 	frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
@@ -1008,21 +1016,21 @@ block_width(
 	/* An auto width fills the containing block, unless an aspect-ratio makes it from a pixel height. */
 	if (box->style->width.unit == CSS_UNIT_AUTO && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX) {
 		width = (layout_unit)((float)layout_from_px(box->style->height.value) * box->style->aspect_ratio) - sizing;
-	} else if (box->style->width.unit == CSS_UNIT_AUTO) {
+	} else if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width))) {
 		width = containing_width - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame;
 	} else {
 		width = block_resolve(&box->style->width, containing_width) - sizing;
 	}
 
 	/* min-width and max-width. */
-	if (!unlimited && (box->style->max_width.unit == CSS_UNIT_PX || css_length_relative(&box->style->max_width))) {
+	if (!unlimited && (box->style->max_width.unit == CSS_UNIT_PX || (css_length_relative(&box->style->max_width) && !cyclic))) {
 		room = block_resolve(&box->style->max_width, containing_width) - sizing;
 		if (width > room)
 			width = room;
 	}
 
 	/* min-width wins over max-width, and no width is negative. */
-	room = block_resolve(&box->style->min_width, containing_width) - sizing;
+	room = block_resolve(&box->style->min_width, cyclic ? 0 : containing_width) - sizing;
 	if (width < room)
 		width = room;
 	if (width < 0)

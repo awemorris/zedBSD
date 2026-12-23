@@ -739,6 +739,7 @@ layout_min_content(
 		struct layout_box *item;
 		layout_unit sum;
 		layout_unit least;
+		layout_unit given;
 		layout_unit frame;
 		layout_unit gap;
 		int items;
@@ -756,9 +757,13 @@ layout_min_content(
 				if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 					least -= frame;
 			} else if (item->style->width.unit == CSS_UNIT_AUTO) {
-				error = layout_min_content(tree, item, &least);
+				/* A picture is as wide as it naturally is, or as this layout made it to keep its ratio. */
+				given = item->replaced ? item->width : 0;
+				error = item->replaced ? layout_max_content(tree, item, &least) : layout_min_content(tree, item, &least);
 				if (error != 0)
 					return error;
+				if (least < given)
+					least = given;
 			} else {
 				return 0;
 			}
@@ -977,7 +982,8 @@ layout_content_width(
 			return box->width;
 		if (box->image != NULL)
 			return layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff / layout_image_density(box));
-		return box->natural_width;
+		if (box->natural_width > 0)
+			return box->natural_width;
 	}
 
 	/* Any other replaced box. */
