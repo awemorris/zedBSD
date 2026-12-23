@@ -66,23 +66,10 @@ struct layout_lane_cache {
 	struct text_glyph_l1 glyphs;
 };
 
-/* The fields of a tree that hold while a part of it is laid out and are as they were when it ends. */
-struct fork_frame {
-	const struct wb_vector *floats;
-	const struct layout_box *max_content_root;
+/* A tree as it was before a loop's items, and how many floats its context had then (the checks of a tree that traces). */
+struct fork_before {
+	struct layout_tree tree;
 	size_t float_count;
-	layout_unit containing_height;
-	layout_unit origin_x;
-	layout_unit origin_y;
-	int measuring;
-	int narrowest;
-	int narrowest_level;
-	int max_content_level;
-	int containing_height_definite;
-	int logical_mode;
-	int replay_lead;
-	int replay_off;
-	int in_columns;
 };
 
 /* One group of tasks, on the stack of the caller that forked it: what its tasks are given, and what they counted. */
@@ -94,8 +81,8 @@ struct fork_group {
 	/* The indices of the items in the group, and where each chunk of them ends. */
 	const uint32_t *items;
 	const uint32_t *ends;
-	/* The closed fields of the tree when the group was forked (kept for the checks of a tree that traces). */
-	struct fork_frame frame;
+	/* The tree before the items (NULL for a tree that does not trace). */
+	struct fork_before *before;
 	/* What the tasks counted (atomic), and whether one of them ended what the containers above the root remember. */
 	uint64_t memo_live;
 	uint64_t memo_same;
@@ -119,9 +106,8 @@ static uint32_t fork_weight(const struct layout_tree *tree, const struct layout_
 static uint32_t fork_add(uint32_t left, size_t right);
 static uint64_t fork_mix(uint64_t seed, uint64_t key);
 static void fork_spin(const struct layout_par *par, uint64_t key);
-static void fork_frame_take(struct fork_frame *frame, const struct layout_tree *tree);
-static void fork_frame_check(const struct fork_frame *want, const struct layout_tree *have);
-static void fork_field_check(const char *name, long long want, long long have);
+static struct fork_before *fork_before_take(const struct layout_tree *tree);
+static void fork_tree_check(const struct fork_before *before, const struct layout_tree *tree);
 static void fork_memo_check(const struct layout_tree *tree, const struct layout_box *container);
 
 /*
@@ -309,24 +295,20 @@ fork_loop(
 	struct layout_tree *tree,
 	const struct layout_loop *loop)
 {
-	struct fork_frame want;
+	struct fork_before *before;
 	size_t index;
 	int error;
 
-	/* A tree that traces is checked: each item leaves the closed fields of the tree as it found them. */
-	memset(&want, 0, sizeof(want));
-	if (tree->trace)
-		fork_frame_take(&want, tree);
-	for (index = 0; index < loop->count; index++) {
+	/* A tree that traces is checked: each item leaves the tree as it found it. */
+	before = fork_before_take(tree);
+	error = 0;
+	for (index = 0; index < loop->count && error == 0; index++) {
 		error = loop->run(tree, loop->context, index);
-		if (error != 0)
-			return error;
-		if (tree->trace)
-			fork_frame_check(&want, tree);
+		if (error == 0)
+			fork_tree_check(before, tree);
 	}
-
-	/* Succeeded. */
-	return 0;
+	free(before);
+	return error;
 }
 
 /*
@@ -481,9 +463,9 @@ fork_group(
 	group.loop = loop;
 	group.items = items;
 	group.ends = ends;
+	group.before = fork_before_take(tree);
 	spares = 0;
 	if (tree->trace) {
-		fork_frame_take(&group.frame, tree);
 		fork_memo_check(tree, loop->container);
 		spares = layout_reuse_spares_left(tree, loop->container);
 	}
@@ -512,9 +494,13 @@ fork_group(
 	for (index = 0; index < count && error == 0; index++) {
 		box = loop->box_of(loop->context, index);
 		fits = fork_fits(box);
-		if (!fits)
+		if (!fits) {
 			error = loop->run(tree, loop->context, index);
+			if (error == 0)
+				fork_tree_check(group.before, tree);
+		}
 	}
+	free(group.before);
 	free(memory);
 	return error;
 }
@@ -651,13 +637,8 @@ fork_task(
 		if (error != 0)
 			break;
 
-		/* A tree that traces is checked: the item left the closed fields as they were, and placed nothing. */
-		if (copy.trace) {
-			fork_frame_check(&group->frame, &copy);
-			assert(copy.document_height == group->tree->document_height);
-			assert(copy.try_pending == group->tree->try_pending);
-			assert(copy.position_pass == group->tree->position_pass);
-		}
+		/* A tree that traces is checked: the item left the copy as it found the tree. */
+		fork_tree_check(group->before, &copy);
 	}
 
 	/* The thread as it was before the task (a task run by a thread of the pool leaves no mark on it). */
@@ -812,68 +793,63 @@ fork_spin(
 		now = wb_os_monotonic_ns();
 }
 
-/* Keeps the closed fields of a tree. */
-static void
-fork_frame_take(
-	struct fork_frame *frame,
+/* Keeps a tree that traces as it is, for the checks after its items (NULL: none, or no memory for it). */
+static struct fork_before *
+fork_before_take(
 	const struct layout_tree *tree)
 {
-	frame->floats = tree->floats;
-	frame->float_count = 0;
+	struct fork_before *before;
+
+	if (!tree->trace)
+		return NULL;
+	before = malloc(sizeof(*before));
+	if (before == NULL)
+		return NULL;
+	memcpy(&before->tree, tree, sizeof(before->tree));
+	before->float_count = 0;
 	if (tree->floats != NULL)
-		frame->float_count = tree->floats->count;
-	frame->max_content_root = tree->max_content_root;
-	frame->containing_height = tree->containing_height;
-	frame->origin_x = tree->origin_x;
-	frame->origin_y = tree->origin_y;
-	frame->measuring = tree->measuring;
-	frame->narrowest = tree->narrowest;
-	frame->narrowest_level = tree->narrowest_level;
-	frame->max_content_level = tree->max_content_level;
-	frame->containing_height_definite = tree->containing_height_definite;
-	frame->logical_mode = tree->logical_mode;
-	frame->replay_lead = tree->replay_lead;
-	frame->replay_off = tree->replay_off;
-	frame->in_columns = tree->in_columns;
+		before->float_count = tree->floats->count;
+	return before;
 }
 
-/* Stops the process when an item left a closed field of the tree other than it found it. */
+/*
+ * Stops the process when an item left the tree other than it found it.  A task's copy has an arena, fonts and a task
+ * of its own, and an item counts and allocates; every other byte holds, so that a field the layout comes to write is
+ * found before a task's write to it is lost.
+ */
 static void
-fork_frame_check(
-	const struct fork_frame *want,
-	const struct layout_tree *have)
+fork_tree_check(
+	const struct fork_before *before,
+	const struct layout_tree *tree)
 {
-	struct fork_frame now;
+	struct layout_tree have;
+	const unsigned char *a;
+	const unsigned char *b;
+	size_t at;
 
-	fork_frame_take(&now, have);
-	fork_field_check("floats", (long long)(uintptr_t)want->floats, (long long)(uintptr_t)now.floats);
-	fork_field_check("float count", (long long)want->float_count, (long long)now.float_count);
-	fork_field_check("max_content_root", (long long)(uintptr_t)want->max_content_root, (long long)(uintptr_t)now.max_content_root);
-	fork_field_check("containing_height", want->containing_height, now.containing_height);
-	fork_field_check("origin_x", want->origin_x, now.origin_x);
-	fork_field_check("origin_y", want->origin_y, now.origin_y);
-	fork_field_check("measuring", want->measuring, now.measuring);
-	fork_field_check("narrowest", want->narrowest, now.narrowest);
-	fork_field_check("narrowest_level", want->narrowest_level, now.narrowest_level);
-	fork_field_check("max_content_level", want->max_content_level, now.max_content_level);
-	fork_field_check("containing_height_definite", want->containing_height_definite, now.containing_height_definite);
-	fork_field_check("logical_mode", want->logical_mode, now.logical_mode);
-	fork_field_check("replay_lead", want->replay_lead, now.replay_lead);
-	fork_field_check("replay_off", want->replay_off, now.replay_off);
-	fork_field_check("in_columns", want->in_columns, now.in_columns);
-}
-
-/* Stops the process when a field is not what it was. */
-static void
-fork_field_check(
-	const char *name,
-	long long want,
-	long long have)
-{
-	if (want == have)
+	if (before == NULL)
 		return;
-	fprintf(stderr, "layout-fork: %s is %lld after an item, %lld before\n", name, have, want);
-	abort();
+	memcpy(&have, tree, sizeof(have));
+	have.arena = before->tree.arena;
+	have.font_memo = before->tree.font_memo;
+	have.task = before->tree.task;
+	have.memo_live = before->tree.memo_live;
+	have.memo_same = before->tree.memo_same;
+	have.memo_measured = before->tree.memo_measured;
+	have.memo_stretch = before->tree.memo_stretch;
+	have.reuse_grafts = before->tree.reuse_grafts;
+	a = (const unsigned char *)&before->tree;
+	b = (const unsigned char *)&have;
+	for (at = 0; at < sizeof(have); at++) {
+		if (a[at] != b[at]) {
+			fprintf(stderr, "layout-fork: an item changed the tree (byte %zu of struct layout_tree)\n", at);
+			abort();
+		}
+	}
+	if (tree->floats != NULL && tree->floats->count != before->float_count) {
+		fprintf(stderr, "layout-fork: an item left the floats of its context changed\n");
+		abort();
+	}
 }
 
 /*
