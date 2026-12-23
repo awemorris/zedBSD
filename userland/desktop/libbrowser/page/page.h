@@ -548,6 +548,12 @@ struct page {
 	uint32_t images_list_shape;
 	unsigned long images_list_base_generation;
 	int images_list_valid;
+	/*
+	 * The SVG documents the <use> elements of the page's document name by URL (struct page_svg_resource *): the href's
+	 * text before the fragment, the base it was resolved against (the document's url_epoch) and the image of the
+	 * table that holds the document (images.c).
+	 */
+	struct wb_vector svg_resources;
 	/* Whether an <img> chose its picture by the window's size (a srcset with widths, a <picture>): a change of the viewport makes the choices anew. */
 	int images_responsive;
 	/* The count of <img> elements with loading=lazy that wait to come near the viewport, as the last load pass found it. */
@@ -1352,6 +1358,8 @@ struct page_svg_paint {
 	int font_weight;
 	int monospace;
 	struct text_system *text;
+	/* The page whose SVG documents a <use> may name by URL (page_svg_resource; NULL: a use names an element of its own tree only). */
+	struct page *page;
 };
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
@@ -1481,6 +1489,9 @@ struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_no
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 const struct dom_element *page_area_image(const struct dom_element *area);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
+int page_svg_parse(struct page *page, const unsigned char *bytes, size_t length, struct vm_cell **root);
+const char *page_svg_href(const struct dom_element *element, struct wb_buffer *buffer);
+const struct dom_document *page_svg_resource(struct page *page, const struct dom_element *use, const char *href, size_t length);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
 int page_image_svg_pixels(struct page *page, const struct layout_box *box);
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
