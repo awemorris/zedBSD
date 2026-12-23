@@ -2581,9 +2581,8 @@ frame_load_activate(
 	int waiting;
 	int told;
 	int nosniff;
-	int shown;
 	enum dom_document_content content;
-	char type[PAGE_DOCUMENT_TYPE_MAX];
+	struct page_document_choice choice;
 	const char *decided;
 	int error;
 
@@ -2696,9 +2695,9 @@ frame_load_activate(
 				if (foreign) {
 					/* A response that is not shown as a document goes to no agent: the frame keeps the one it has. */
 					nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
-					shown = page_response_shown(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, type);
-					if (!shown) {
-						frame_load_unshown(load, type);
+					page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
+					if (!choice.shown) {
+						frame_load_unshown(load, choice.type);
 						frame_load_drop_handover(load);
 						return 0;
 					}
@@ -2778,9 +2777,9 @@ frame_load_activate(
 			if (error == ENOTSUP || error == EINVAL) {
 				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
 				nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
-				(void)page_response_shown(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, type);
+				page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
 				error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
-				decided = type;
+				decided = choice.type;
 				if (error == EINVAL)
 					decided = NULL;
 				frame_load_unshown(load, decided);

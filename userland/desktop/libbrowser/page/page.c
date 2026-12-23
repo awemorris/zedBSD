@@ -226,18 +226,19 @@ static void page_turn_measure_begin(struct page *page, int alone, int64_t spent)
 static void page_turn_measure_check(struct page *page);
 static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
-static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, enum dom_document_content content);
+static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
-static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
-static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
-static int page_parse_text(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
+static int page_parse_text(struct page *page, const struct page_document_choice *choice);
+static int page_json_type(const char *type);
 static int page_encoding_pieces(int encoding);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
 
-static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static int page_load_html_typed(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
 static int page_link_visited(void *context, struct dom_element *element);
@@ -752,23 +753,33 @@ page_load_html(
 	const unsigned char *bytes,
 	size_t length)
 {
-	/* A document with no Content-Type of its own. */
-	return page_load_html_typed(page, bytes, length, NULL, 0);
+	struct page_document_choice choice;
+	int error;
+
+	/* A document with no response of its own is HTML. */
+	page_document_choose(NULL, 0, 0, bytes, length, &choice);
+
+	/* The parse, the styles. */
+	error = page_load_html_typed(page, bytes, length, &choice);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page holds the document and its styles. */
+	return 0;
 }
 
-/* Loads an HTML document whose Content-Type may name its encoding, and gathers its style sheets. */
+/* Loads an HTML document, or a text shown as one, as its response was decided to be, and gathers its style sheets. */
 static int
 page_load_html_typed(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const char *mime,
-	size_t mime_length)
+	const struct page_document_choice *choice)
 {
 	int error;
 
 	/* The parse, then what follows it once the sheets came. */
-	error = page_parse_html(page, bytes, length, mime, mime_length);
+	error = page_parse_html(page, bytes, length, choice);
 	if (error != 0)
 		return error;
 	error = page_finish_html(page, 0);
@@ -785,14 +796,13 @@ page_parse_html(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const char *mime,
-	size_t mime_length)
+	const struct page_document_choice *choice)
 {
 	int pieces;
 	int error;
 
 	/* The parse in one piece: it starts, takes all the bytes and ends. */
-	error = page_parse_start(page, bytes, length, mime, mime_length, &pieces);
+	error = page_parse_start(page, bytes, length, choice, &pieces);
 	if (error == 0)
 		error = page_parse_end(page, bytes, length);
 	if (error != 0)
@@ -816,21 +826,32 @@ page_parse_start(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const char *mime,
-	size_t mime_length,
+	const struct page_document_choice *choice,
 	int *pieces)
 {
 	struct html_parser *parser;
 	size_t skip;
 	int encoding;
+	int charset;
 	int marked;
+	int json;
 	int error;
 
 	/* The document's bytes are in hand, which a document read at once reports as its first bytes. */
 	page->fetched_us = wb_stats_now_us();
 
-	/* The encoding the document is in; a byte order mark wins (the decoder drops it). */
-	encoding = html_encoding_determine(bytes, length, mime, mime_length, WB_ENCODING_NONE);
+	/* The encoding the document is in: a text reads no meta element, and a JSON one that declares none is UTF-8. */
+	if (choice->kind == PAGE_DOCUMENT_TEXT) {
+		encoding = html_encoding_determine_text(bytes, length, choice->declared, choice->declared_length);
+		charset = wb_encoding_from_content_type(choice->declared, choice->declared_length);
+		json = page_json_type(choice->type);
+		if (json && charset == WB_ENCODING_NONE)
+			encoding = WB_ENCODING_UTF_8;
+	} else {
+		encoding = html_encoding_determine(bytes, length, choice->declared, choice->declared_length, WB_ENCODING_NONE);
+	}
+
+	/* A byte order mark wins (the decoder drops it). */
 	marked = wb_encoding_bom(bytes, length, &skip);
 	if (marked != WB_ENCODING_NONE)
 		encoding = marked;
@@ -855,7 +876,7 @@ page_parse_start(
 	page->parser = parser;
 
 	/* No tag is read in a response that is not markup. */
-	error = page_parse_text(page, bytes, length, mime, mime_length);
+	error = page_parse_text(page, choice);
 	if (error != 0)
 		return error;
 
@@ -863,37 +884,59 @@ page_parse_start(
 	return 0;
 }
 
-/* Makes the document about to be parsed a plain text one when its response has a type (mime is not NULL) that is neither HTML nor XML. */
+/* Makes the document about to be parsed a plain text one when its response was decided to be a text. */
 static int
 page_parse_text(
 	struct page *page,
-	const unsigned char *bytes,
-	size_t length,
-	const char *mime,
-	size_t mime_length)
+	const struct page_document_choice *choice)
 {
-	enum dom_document_content content;
-	char type[PAGE_DOCUMENT_TYPE_MAX];
 	int error;
 
-	/* A document with no response is HTML. */
-	if (mime == NULL)
-		return 0;
-
-	/* Markup is parsed as such (whether the type is shown at all was decided before). */
-	(void)page_response_shown(mime, mime_length, page->window->nosniff, bytes, length, type);
-	error = page_document_content(type, strlen(type), &content);
-	if (error == 0)
+	/* Markup is parsed as such. */
+	if (choice->kind != PAGE_DOCUMENT_TEXT)
 		return 0;
 
 	/* The type decided is the document's contentType. */
-	page->document->resource_mime = vm_string_from_utf8(page->heap, type, strlen(type));
+	page->document->resource_mime = vm_string_from_utf8(page->heap, choice->type, strlen(choice->type));
 	if (page->document->resource_mime == NULL)
 		return ENOMEM;
 	dom_node_barrier(&page->document->node, page->document->resource_mime);
 
 	/* Its text goes into one element. */
-	return html_parser_begin_text(page->parser);
+	error = html_parser_begin_text(page->parser);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the parser takes the text as it comes. */
+	return 0;
+}
+
+/* Tells whether a type, lowercase and with no parameter, is one of JSON. */
+static int
+page_json_type(
+	const char *type)
+{
+	size_t length;
+	int differs;
+
+	/* The two names of JSON itself. */
+	differs = strcmp(type, "application/json");
+	if (differs == 0)
+		return 1;
+	differs = strcmp(type, "text/json");
+	if (differs == 0)
+		return 1;
+
+	/* A type with the JSON suffix. */
+	length = strlen(type);
+	if (length < 5)
+		return 0;
+	differs = strcmp(type + length - 5, "+json");
+	if (differs == 0)
+		return 1;
+
+	/* Succeeded: it is not JSON. */
+	return 0;
 }
 
 /*
@@ -1033,16 +1076,14 @@ page_load_start(
 	size_t mime_length,
 	int *pieces)
 {
-	enum dom_document_content content;
+	struct page_document_choice choice;
 	int error;
 
 	/* An XML document is loaded whole. */
 	*pieces = 0;
-	if (mime != NULL) {
-		error = page_document_content(mime, mime_length, &content);
-		if (error == 0 && content != DOM_CONTENT_HTML)
-			return EINVAL;
-	}
+	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
+	if (choice.kind == PAGE_DOCUMENT_XML)
+		return EINVAL;
 
 	/* The location. */
 	error = page_note_location(page, location);
@@ -1050,7 +1091,7 @@ page_load_start(
 		return error;
 
 	/* The parser, and the bytes it will be given from. */
-	error = page_parse_start(page, bytes, length, mime, mime_length, pieces);
+	error = page_parse_start(page, bytes, length, &choice, pieces);
 	if (error != 0)
 		return error;
 	error = wb_buffer_append(&page->parse_source, bytes, length);
@@ -1356,7 +1397,7 @@ page_load_begin(
 	size_t mime_length,
 	int *finish)
 {
-	enum dom_document_content content;
+	struct page_document_choice choice;
 	int error;
 
 	/* The location. */
@@ -1366,14 +1407,18 @@ page_load_begin(
 		return error;
 
 	/* An XML document is loaded at once. */
-	if (mime != NULL) {
-		error = page_document_content(mime, mime_length, &content);
-		if (error == 0 && content != DOM_CONTENT_HTML)
-			return page_load_xml(page, bytes, length, mime, mime_length, content);
+	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
+	if (choice.kind == PAGE_DOCUMENT_XML) {
+		error = page_load_xml(page, bytes, length, &choice);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the document is loaded. */
+		return 0;
 	}
 
 	/* An HTML document is parsed, and the sheets it links so far start loading; the rest waits for them. */
-	error = page_parse_html(page, bytes, length, mime, mime_length);
+	error = page_parse_html(page, bytes, length, &choice);
 	if (error == 0)
 		error = page_update_styles(page);
 	if (error != 0)
@@ -1395,6 +1440,8 @@ page_load_file(
 	struct wb_buffer buffer;
 	struct wb_buffer full;
 	struct net_timing timing;
+	struct page_document_choice choice;
+	int xhtml;
 	int error;
 
 	/* The page's scripts and images find their files from the page's, by its absolute path. */
@@ -1432,10 +1479,13 @@ page_load_file(
 	page_navigation_timing(page->window, page->base, 200, "text/html", strlen("text/html"), buffer.length, &timing, page->navigation_type);
 
 	/* Loads its bytes. */
-	if (page_file_xhtml(path))
-		error = page_load_xml(page, buffer.data, buffer.length, NULL, 0, DOM_CONTENT_XHTML);
-	else
+	xhtml = page_file_xhtml(path);
+	if (xhtml) {
+		page_document_choose("application/xhtml+xml", strlen("application/xhtml+xml"), 0, buffer.data, buffer.length, &choice);
+		error = page_load_xml(page, buffer.data, buffer.length, &choice);
+	} else {
 		error = page_load_html(page, buffer.data, buffer.length);
+	}
 	wb_buffer_release(&buffer);
 	if (error != 0)
 		return error;
@@ -8102,7 +8152,7 @@ page_record_visited(
 }
 
 /*
- * Parses a complete XML resource (content says which kind, and mime may name its encoding) before adding any of its
+ * Parses a complete XML resource (choice says which kind, and its declared type may name its encoding) before adding any of its
  * nodes to the active Document.  One that is not well-formed is shown as the document that says so, with none of its
  * nodes, as in a frame; one that the parser has no support for, or is too large for it, is shown as the text it is.
  */
@@ -8111,9 +8161,7 @@ page_load_xml(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const char *mime,
-	size_t mime_length,
-	enum dom_document_content content)
+	const struct page_document_choice *choice)
 {
 	struct xml_document *model;
 	struct dom_document *parsed;
@@ -8122,13 +8170,16 @@ page_load_xml(
 	struct xml_error failure;
 	struct wb_units units;
 	struct wb_buffer text;
+	struct page_document_choice source;
+	enum dom_document_content content;
 	int encoding;
 	int error;
 
-	/* The text, in the encoding that is told as an HTML document's is. */
+	/* The text, in the encoding that the response or the XML declaration names. */
+	content = choice->content;
 	wb_units_init(&units);
 	wb_buffer_init(&text);
-	encoding = html_encoding_determine(bytes, length, mime, mime_length, WB_ENCODING_NONE);
+	encoding = html_encoding_determine_xml(bytes, length, choice->declared, choice->declared_length);
 	error = wb_encoding_decode(encoding, bytes, length, &units, &page->document->character_set);
 	if (error == 0)
 		error = wb_units_to_utf8(units.data, units.length, &text);
@@ -8143,9 +8194,18 @@ page_load_xml(
 	if (error == ENOMEM)
 		return error;
 
-	/* What the parser cannot read may be well-formed: its source is shown. */
-	if (error == ENOTSUP || error == EOVERFLOW)
-		return page_load_html_typed(page, bytes, length, "text/plain", strlen("text/plain"));
+	/* What the parser cannot read may be well-formed: its source is shown, in the encoding and type it declares. */
+	if (error == ENOTSUP || error == EOVERFLOW) {
+		source = *choice;
+		source.kind = PAGE_DOCUMENT_TEXT;
+		source.content = DOM_CONTENT_HTML;
+		error = page_load_html_typed(page, bytes, length, &source);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the source is what the page shows. */
+		return 0;
+	}
 
 	/* The existing XML projection retains all namespaces and self-closing tags. */
 	parsed = NULL;
@@ -8387,7 +8447,7 @@ page_xhtml_eligible(
 	return 1;
 }
 
-/* Selects the actual declared top-level XML resource without body sniffing. */
+/* Loads the top-level document of a response, as its type and first bytes decide. */
 static int
 page_load_document(
 	struct page *page,
@@ -8396,15 +8456,20 @@ page_load_document(
 	const char *mime,
 	size_t mime_length)
 {
-	enum dom_document_content content;
+	struct page_document_choice choice;
 	int error;
 
-	if (mime != NULL) {
-		error = page_document_content(mime, mime_length, &content);
-		if (error == 0 && content != DOM_CONTENT_HTML)
-			return page_load_xml(page, bytes, length, mime, mime_length, content);
-	}
-	return page_load_html_typed(page, bytes, length, mime, mime_length);
+	/* Picks the parser and loads the document with it. */
+	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
+	if (choice.kind == PAGE_DOCUMENT_XML)
+		error = page_load_xml(page, bytes, length, &choice);
+	else
+		error = page_load_html_typed(page, bytes, length, &choice);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document is loaded. */
+	return 0;
 }
 
 /* Local top-level XHTML has extension-derived MIME just as file URL fetches do. */
