@@ -1827,8 +1827,8 @@ input_in_document(
 
 /*
  * Tells whether the focused element is pressed by Space: a button, a
- * checkbox, a radio button or the summary of a details (Space scrolls the
- * page otherwise).
+ * checkbox, a radio button, a color or a file input or the summary of a
+ * details (Space scrolls the page otherwise).
  */
 int
 page_focus_pressable(
@@ -1854,6 +1854,10 @@ page_focus_pressable(
 	default:
 		break;
 	}
+
+	/* A color or a file input is pressed to show its picker. */
+	if (input_picker(element))
+		return 1;
 
 	/* A summary, or an element in one, opens or closes its details. */
 	if (kind == DOM_CONTROL_NONE && input_summary_of(&element->node) != NULL)
@@ -2184,8 +2188,8 @@ input_activate_control(
 		return error;
 	}
 
-	/* Only the pressable controls are activated by the keyboard, and a color or a file input by Enter; a textarea or a select is not. */
-	pressable = page_focus_pressable(page) || (picker && !space);
+	/* Only the pressable controls are activated by the keyboard (a color or a file input is one); a textarea or a select is not. */
+	pressable = page_focus_pressable(page);
 	if (!pressable)
 		return 0;
 
