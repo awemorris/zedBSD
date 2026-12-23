@@ -972,7 +972,44 @@ enum css_shape_kind {
 	CSS_SHAPE_ELLIPSE,
 	CSS_SHAPE_INSET,
 	CSS_SHAPE_POLYGON,
-	CSS_SHAPE_GRADIENT
+	CSS_SHAPE_GRADIENT,
+	CSS_SHAPE_PATH
+};
+
+/* The commands of shape(). */
+enum css_shape_command_kind {
+	CSS_SHAPE_MOVE = 1,
+	CSS_SHAPE_LINE,
+	CSS_SHAPE_HLINE,
+	CSS_SHAPE_VLINE,
+	CSS_SHAPE_CURVE,
+	CSS_SHAPE_SMOOTH,
+	CSS_SHAPE_ARC,
+	CSS_SHAPE_CLOSE
+};
+
+/* What a control point of shape() is relative to. */
+#define CSS_SHAPE_FROM_START	1
+#define CSS_SHAPE_FROM_END	2
+#define CSS_SHAPE_FROM_ORIGIN	3
+
+/* One command of a computed shape(), zeroed before it is filled (kept copies are compared by their bytes). */
+struct css_shape_command {
+	int kind;
+	/* Relative (by) rather than absolute (to). */
+	int by;
+	/* The end point; hline and vline use the first length alone. */
+	struct css_length point[2];
+	/* The control points of a curve (one or two) or a smooth (none or one), and what each is relative to. */
+	unsigned controls;
+	struct css_length control[2][2];
+	int anchor[2];
+	/* An arc: how many radii were written (one or two), their lengths, the direction, the size and the rotation in degrees. */
+	unsigned radii;
+	struct css_length radius[2];
+	int sweep;
+	int large;
+	float rotate;
 };
 
 /*
@@ -1012,6 +1049,11 @@ struct css_shape {
 	unsigned point_count;
 	/* A gradient (image): its transparency decides the shape. */
 	const struct css_gradient *gradient;
+	/* shape(): the fill rule, the starting point (x then y) and the commands (command_count of them), kept as the engine keeps the shape. */
+	int evenodd;
+	struct css_length from[2];
+	const struct css_shape_command *commands;
+	unsigned command_count;
 };
 
 /* What an offset-path other than none is. */

@@ -382,6 +382,7 @@ static int computed_control(const struct dom_element *element);
 static int computed_clip(const struct css_style *style, struct wb_units *out);
 static int computed_shape_circle(const struct css_shape *shape, struct wb_units *out);
 static int computed_shape_polygon(const struct css_shape *shape, struct wb_units *out);
+static int computed_shape_path(const struct css_shape *shape, struct wb_units *out);
 static int computed_shape_inset(const struct css_shape *shape, struct wb_units *out);
 static int computed_shape_radius(const struct css_shape *shape, int axis, struct wb_units *out);
 static void computed_shape_center(const struct css_shape *shape, int axis, struct css_length *center);
@@ -5571,6 +5572,8 @@ computed_shape_outside(
 		error = computed_shape_circle(shape, out);
 	} else if (shape->kind == CSS_SHAPE_INSET) {
 		error = computed_shape_inset(shape, out);
+	} else if (shape->kind == CSS_SHAPE_PATH) {
+		error = computed_shape_path(shape, out);
 	} else {
 		error = computed_shape_polygon(shape, out);
 	}
@@ -5770,6 +5773,99 @@ computed_shape_polygon(
 
 	/* Succeeded: the function is closed. */
 	return computed_ascii(")", out);
+}
+
+/*
+ * Writes shape(): the fill rule when it is evenodd, "from" and the start, then the commands.  A control point names what
+ * it is from unless that is the default of its command ("origin" after "to", "start" after "by"); an arc's rotation
+ * is in degrees and left out when it is zero.
+ */
+static int
+computed_shape_path(
+	const struct css_shape *shape,
+	struct wb_units *out)
+{
+	static const char *const names[] = {
+		"", "move", "line", "hline", "vline", "curve", "smooth", "arc", "close"
+	};
+	static const char *const anchors[] = {
+		"", "start", "end", "origin"
+	};
+	const struct css_shape_command *command;
+	unsigned index;
+	unsigned control;
+	int standard;
+	int error;
+
+	/* The start. */
+	error = computed_ascii("shape(", out);
+	if (error == 0 && shape->evenodd)
+		error = computed_ascii("evenodd ", out);
+	if (error == 0)
+		error = computed_ascii("from ", out);
+	if (error == 0)
+		error = computed_write_pair(shape->from, out);
+
+	/* Each command after a comma. */
+	for (index = 0; error == 0 && index < shape->command_count; index++) {
+		command = &shape->commands[index];
+		error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_ascii(names[command->kind], out);
+		if (error != 0 || command->kind == CSS_SHAPE_CLOSE)
+			continue;
+
+		/* "to" or "by", then the end point (one length for hline and vline). */
+		error = computed_ascii(command->by ? " by " : " to ", out);
+		if (error == 0 && (command->kind == CSS_SHAPE_HLINE || command->kind == CSS_SHAPE_VLINE))
+			error = computed_length(&command->point[0], out);
+		else if (error == 0)
+			error = computed_write_pair(command->point, out);
+
+		/* The control points of a curve or a smooth, after "with", apart by slashes. */
+		if (error == 0 && command->controls > 0U)
+			error = computed_ascii(" with ", out);
+		standard = command->by ? CSS_SHAPE_FROM_START : CSS_SHAPE_FROM_ORIGIN;
+		for (control = 0; error == 0 && control < command->controls; control++) {
+			if (control > 0U)
+				error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = computed_write_pair(command->control[control], out);
+			if (error == 0 && command->anchor[control] != standard) {
+				error = computed_ascii(" from ", out);
+				if (error == 0)
+					error = computed_ascii(anchors[command->anchor[control]], out);
+			}
+		}
+
+		/* An arc: the radii, then the direction, the size and the rotation when they are not the defaults. */
+		if (error == 0 && command->kind == CSS_SHAPE_ARC) {
+			error = computed_ascii(" of ", out);
+			if (error == 0)
+				error = computed_length(&command->radius[0], out);
+			if (error == 0 && command->radii == 2U) {
+				error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_length(&command->radius[1], out);
+			}
+			if (error == 0 && command->sweep)
+				error = computed_ascii(" cw", out);
+			if (error == 0 && command->large)
+				error = computed_ascii(" large", out);
+			if (error == 0 && command->rotate != 0.0f) {
+				error = computed_ascii(" rotate ", out);
+				if (error == 0)
+					error = computed_number(command->rotate, out);
+				if (error == 0)
+					error = computed_ascii("deg", out);
+			}
+		}
+	}
+
+	/* The function is closed. */
+	if (error == 0)
+		error = computed_ascii(")", out);
+	return error;
 }
 
 /* Writes circle() or ellipse(): the radii unless both are closest-side, then "at" and the center when the value wrote one. */

@@ -21333,6 +21333,58 @@ cascade_shape_edges(
 	}
 }
 
+/* Computes the lengths of a declared shape()'s commands and keeps them in the engine's arena; NULL when they cannot be kept. */
+static const struct css_shape_command *
+cascade_shape_commands(
+	struct css_engine *engine,
+	const struct css_declared_shape *declared,
+	float font_size)
+{
+	const struct css_declared_shape_command *from;
+	struct css_shape_command *commands;
+	struct css_shape_command *to;
+	const struct css_shape_command *kept;
+	unsigned index;
+	unsigned control;
+	unsigned axis;
+
+	/* The commands, zeroed (the padding too, for the comparison of kept copies). */
+	commands = calloc(declared->command_count, sizeof(*commands));
+	if (commands == NULL)
+		return NULL;
+	for (index = 0; index < declared->command_count; index++) {
+		from = &declared->commands[index];
+		to = &commands[index];
+		to->kind = from->kind;
+		to->by = from->by;
+		to->controls = from->controls;
+		to->radii = from->radii;
+		to->sweep = from->sweep;
+		to->large = from->large;
+		to->rotate = from->rotate;
+
+		/* The end point (hline and vline use the first length alone). */
+		if (from->kind != CSS_SHAPE_CLOSE)
+			to->point[0] = cascade_length(engine, &from->point[0], font_size);
+		if (from->kind != CSS_SHAPE_CLOSE && from->kind != CSS_SHAPE_HLINE && from->kind != CSS_SHAPE_VLINE)
+			to->point[1] = cascade_length(engine, &from->point[1], font_size);
+
+		/* The control points and where each is from. */
+		for (control = 0; control < from->controls; control++) {
+			to->anchor[control] = from->anchor[control];
+			for (axis = 0; axis < 2U; axis++)
+				to->control[control][axis] = cascade_length(engine, &from->control[control][axis], font_size);
+		}
+
+		/* The radii of an arc. */
+		for (axis = 0; axis < from->radii; axis++)
+			to->radius[axis] = cascade_length(engine, &from->radius[axis], font_size);
+	}
+	kept = cascade_keep(engine, commands, declared->command_count * sizeof(*commands));
+	free(commands);
+	return kept;
+}
+
 /* Keeps a declared shape in the engine's arena with its lengths computed; the engine keeps one copy of each different shape. */
 static const struct css_shape *
 cascade_shape(
@@ -21390,6 +21442,17 @@ cascade_shape(
 		made->points = cascade_keep(engine, points, declared->point_count * sizeof(*points));
 		free(points);
 		if (made->points == NULL)
+			return NULL;
+	}
+
+	/* The path of shape(): its start and its commands, kept apart from the shape (a shape that cannot keep them is none). */
+	if (declared->kind == CSS_SHAPE_PATH) {
+		made->evenodd = declared->evenodd;
+		made->from[0] = cascade_length(engine, &declared->from[0], font_size);
+		made->from[1] = cascade_length(engine, &declared->from[1], font_size);
+		made->command_count = declared->command_count;
+		made->commands = cascade_shape_commands(engine, declared, font_size);
+		if (made->commands == NULL)
 			return NULL;
 	}
 

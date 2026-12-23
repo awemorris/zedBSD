@@ -774,6 +774,21 @@ struct css_track_list {
 #define CSS_SHAPE_EDGES_XYWH	1
 #define CSS_SHAPE_EDGES_RECT	2
 
+/* One command of a declared shape(): as css_shape_command has it, with declared lengths. */
+struct css_declared_shape_command {
+	int kind;
+	int by;
+	struct css_value point[2];
+	unsigned controls;
+	struct css_value control[2][2];
+	int anchor[2];
+	unsigned radii;
+	struct css_value radius[2];
+	int sweep;
+	int large;
+	float rotate;
+};
+
 /* A declared shape-outside: the shape as css_shape has it, with declared lengths. */
 struct css_declared_shape {
 	int kind;
@@ -791,6 +806,11 @@ struct css_declared_shape {
 	struct css_value (*points)[2];
 	unsigned point_count;
 	const struct css_gradient *gradient;
+	/* shape(): the fill rule, the starting point and the commands (in the parse's arena). */
+	int evenodd;
+	struct css_value from[2];
+	struct css_declared_shape_command *commands;
+	unsigned command_count;
 };
 
 /*
