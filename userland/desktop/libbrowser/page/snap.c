@@ -9,8 +9,9 @@
  * When a scroll container that snaps is put on one of its snap positions (layout/snap.c finds them).  A script's
  * scroll is aimed there.  The person's scroll moves as it is made: a run of inputs (struct page_snap) starts
  * where the container was, is held within the positions it may not pass (scroll-snap-stop), and settles at a
- * position when the inputs stop (200 ms without one, or the end of a gesture).  A key goes to the next position
- * at once.  The moves that take time are page/scroll-motion.c's.  Only the elements of the page's own document
+ * position when the inputs stop (200 ms without one, or the end of a gesture).  Fingers that lift at a velocity
+ * end the run at the position that a glide of that velocity would come to.  A key goes to the next position at
+ * once.  The moves that take time are page/scroll-motion.c's.  Only the elements of the page's own document
  * snap; frames and the page's own scroll do not yet.
  */
 
@@ -25,10 +26,21 @@
 /* How far (the layout's pixels, so a notch of the wheel counts the same at any zoom) a run moves an axis to go on to the next position. */
 #define SNAP_FLICK	50.0
 
+/*
+ * The glide that fingers lifting at a velocity start, as the program's scroller coasts (libkeiland's): the velocity
+ * decays over SNAP_GLIDE_TAU seconds and a friction (pixels a second squared) on it; below SNAP_GLIDE_MIN there is
+ * none, and none is faster than SNAP_GLIDE_MAX (pixels a second).
+ */
+#define SNAP_GLIDE_TAU		0.45
+#define SNAP_GLIDE_FRICTION	300.0
+#define SNAP_GLIDE_MIN		300.0
+#define SNAP_GLIDE_MAX		8000.0
+
 static const struct layout_box *snap_scroller_box(struct page *page, const struct dom_node *node);
 static int snap_begin(struct page *page, struct dom_node *scroller);
 static void snap_end(struct page *page);
 static int snap_hold(double at, double *next, double low, double high);
+static double snap_glide(double velocity, double speed);
 static int snap_move(struct page *page, struct dom_element *element, double zoom, const struct layout_snap_answer *answer, int kind, double input_at);
 
 /*
@@ -61,8 +73,11 @@ page_snap_limit(
 	return held_x || held_y;
 }
 
-/* Narrows the range a gesture's program is told for a scroller to the positions the run may not pass. */
-void
+/*
+ * Narrows the range a gesture's program is told for a scroller to the positions the run may not pass.  Returns whether
+ * the scroller snaps.
+ */
+int
 page_snap_range(
 	struct page *page,
 	struct dom_node *scroller,
@@ -73,7 +88,7 @@ page_snap_range(
 	/* A scroller that snaps. */
 	begun = snap_begin(page, scroller);
 	if (!begun)
-		return;
+		return 0;
 
 	/* The range stops at a stop, and still holds where the scroller is. */
 	if (page->snap.low_x > state->low_x)
@@ -84,6 +99,107 @@ page_snap_range(
 		state->low_y = page->snap.low_y < state->y ? page->snap.low_y : state->y;
 	if (page->snap.high_y < state->high_y)
 		state->high_y = page->snap.high_y > state->y ? page->snap.high_y : state->y;
+
+	/* Succeeded: it snaps. */
+	return 1;
+}
+
+/*
+ * Ends the run of a scroller whose fingers lifted at a velocity (the layout's pixels a second, positive down and
+ * right): it settles on the snap position that a glide from here at that velocity would come to, and not past one it
+ * may not pass.  Where nothing snaps along an axis, it goes where the glide would.  Returns whether it starts to move.
+ */
+int
+page_snap_release(
+	struct page *page,
+	struct dom_node *scroller,
+	double vx,
+	double vy)
+{
+	struct page_scroll_state state;
+	struct page_snap run;
+	struct layout_snap_query query;
+	struct layout_snap_answer answer;
+	const struct layout_box *box;
+	struct dom_element *element;
+	double zoom;
+	double speed;
+	double scale;
+	double next_x;
+	double next_y;
+	int flung;
+	int ranged;
+
+	/* The run under way of that scroller. */
+	if (page->snap.scroller == NULL || page->snap.scroller != scroller)
+		return 0;
+	run = page->snap;
+	snap_end(page);
+
+	/* The scroller on the page as it is now. */
+	(void)page_layout_current(page);
+	box = snap_scroller_box(page, scroller);
+	if (box == NULL)
+		return 0;
+	element = (struct dom_element *)scroller;
+	ranged = page_user_scroll_range(&page->layout, element, &state);
+	if (!ranged)
+		return 0;
+	zoom = box->style->zoom_base > 0.0f ? (double)box->style->zoom_base : 1.0;
+
+	/* The glide's velocity, no faster than the fastest. */
+	speed = hypot(vx, vy);
+	if (speed > SNAP_GLIDE_MAX) {
+		scale = SNAP_GLIDE_MAX / speed;
+		vx *= scale;
+		vy *= scale;
+		speed = SNAP_GLIDE_MAX;
+	}
+	flung = speed >= SNAP_GLIDE_MIN;
+
+	/* Where the glide would come to rest, held within the stops and the scroll's range. */
+	memset(&query, 0, sizeof(query));
+	query.x = state.x;
+	query.y = state.y;
+	if (flung) {
+		query.x += snap_glide(vx, speed);
+		query.y += snap_glide(vy, speed);
+	}
+	(void)snap_hold(state.x, &query.x, run.low_x, run.high_x);
+	(void)snap_hold(state.y, &query.y, run.low_y, run.high_y);
+	page_scroll_clamp(&query.x, state.low_x, state.high_x);
+	page_scroll_clamp(&query.y, state.low_y, state.high_y);
+
+	/*
+	 * A glide goes on to a position the way it goes; fingers that rested take the nearest.  An axis that the run and
+	 * the glide together hardly move goes to the nearest too.
+	 */
+	query.from_x = state.x;
+	query.from_y = state.y;
+	if (fabs(query.x - run.from_x) < SNAP_FLICK)
+		query.from_x = query.x;
+	if (fabs(query.y - run.from_y) < SNAP_FLICK)
+		query.from_y = query.y;
+	query.axes = 3U;
+	query.way = flung ? LAYOUT_SNAP_AHEAD : LAYOUT_SNAP_END;
+	(void)layout_snap_find(box, &query, &answer);
+
+	/* The position (where the glide would rest on an axis that did not snap), not past a stop. */
+	next_x = answer.x;
+	next_y = answer.y;
+	page_scroll_clamp(&next_x, run.low_x < state.x ? run.low_x : state.x, run.high_x > state.x ? run.high_x : state.x);
+	page_scroll_clamp(&next_y, run.low_y < state.y ? run.low_y : state.y, run.high_y > state.y ? run.high_y : state.y);
+	next_x /= zoom;
+	next_y /= zoom;
+	if (next_x == element->scroll_x && next_y == element->scroll_y)
+		return 0;
+
+	/* It settles there, starting with the fingers' velocity. */
+	page_scroll_motion_to(page, element, next_x, next_y, PAGE_MOTION_SETTLE, 0.0);
+	page_scroll_motion_velocity(page, vx / zoom, vy / zoom);
+
+	/* Succeeded: it moves. */
+	return 1;
 }
 
 /*
@@ -373,6 +489,27 @@ snap_hold(
 
 	/* Succeeded: it was held. */
 	return 1;
+}
+
+/* How far a glide at speed goes along the axis of one part of its velocity (the friction is shared by the axes). */
+static double
+snap_glide(
+	double velocity,
+	double speed)
+{
+	double friction;
+	double distance;
+
+	/* An axis with no velocity does not move. */
+	if (velocity == 0.0)
+		return 0.0;
+
+	/* The velocity decays over tau and by the friction until it stops. */
+	friction = SNAP_GLIDE_FRICTION * fabs(velocity) / speed;
+	distance = SNAP_GLIDE_TAU * (fabs(velocity) - friction * SNAP_GLIDE_TAU * log(1.0 + fabs(velocity) / (friction * SNAP_GLIDE_TAU)));
+
+	/* Succeeded: the way of the velocity. */
+	return velocity > 0.0 ? distance : -distance;
 }
 
 /* Lets a scroller move to the position found, on the axes that snapped; returns whether it starts to move. */

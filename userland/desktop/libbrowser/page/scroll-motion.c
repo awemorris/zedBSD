@@ -34,6 +34,7 @@
 
 static struct dom_element *motion_element(struct page *page);
 static int motion_at(const struct page_scroll_motion *motion, double elapsed, double *x, double *y);
+static double motion_spring(double from, double to, double velocity, double elapsed);
 static void motion_write(struct page *page, struct dom_element *element, double x, double y, int user);
 static void motion_finish(struct page *page);
 
@@ -65,10 +66,31 @@ page_scroll_motion_to(
 	motion->to_y = y;
 	motion->start = page->now;
 	motion->input_at = input_at;
+	motion->velocity_x = 0.0;
+	motion->velocity_y = 0.0;
 	motion->kind = kind;
 
 	/* A rendering update takes its first step. */
 	bind_scroll_motion_begin(&element->node);
+}
+
+/*
+ * Gives the spring just started the velocity of the fingers that lifted (the element's pixels a second), on each axis
+ * where it goes toward the place.
+ */
+void
+page_scroll_motion_velocity(
+	struct page *page,
+	double vx,
+	double vy)
+{
+	struct page_scroll_motion *motion;
+
+	motion = &page->motion;
+	if (vx * (motion->to_x - motion->from_x) > 0.0)
+		motion->velocity_x = vx;
+	if (vy * (motion->to_y - motion->from_y) > 0.0)
+		motion->velocity_y = vy;
 }
 
 /*
@@ -236,8 +258,8 @@ motion_at(
 {
 	double duration;
 	double progress;
-	double decay;
-	double left;
+	double left_x;
+	double left_y;
 
 	*x = motion->to_x;
 	*y = motion->to_y;
@@ -253,18 +275,49 @@ motion_at(
 		return 0;
 	}
 
-	/* The spring, which starts at rest: the part of the way left is (1 + w t) e^(-w t). */
-	decay = exp(-MOTION_OMEGA * elapsed);
-	left = (1.0 + MOTION_OMEGA * elapsed) * decay;
+	/* The spring, until what is left of both axes is too small to see. */
+	left_x = motion_spring(motion->from_x, motion->to_x, motion->velocity_x, elapsed);
+	left_y = motion_spring(motion->from_y, motion->to_y, motion->velocity_y, elapsed);
 	if (elapsed >= MOTION_LONGEST)
 		return 1;
-	if (fabs(motion->to_x - motion->from_x) * left < MOTION_NEAR && fabs(motion->to_y - motion->from_y) * left < MOTION_NEAR)
+	if (fabs(left_x) < MOTION_NEAR && fabs(left_y) < MOTION_NEAR)
 		return 1;
-	*x = motion->to_x - (motion->to_x - motion->from_x) * left;
-	*y = motion->to_y - (motion->to_y - motion->from_y) * left;
+	*x = motion->to_x + left_x;
+	*y = motion->to_y + left_y;
 
 	/* Succeeded: still on the way. */
 	return 0;
+}
+
+/*
+ * The part of one axis's way left (where it is less its place) after a time (seconds) of a critically damped spring,
+ * which starts with a velocity toward the place (0: at rest).  A velocity too high for the spring's rate to stop there
+ * raises the rate so that it arrives without passing it.
+ */
+static double
+motion_spring(
+	double from,
+	double to,
+	double velocity,
+	double elapsed)
+{
+	double distance;
+	double omega;
+	double left;
+
+	/* No way to go. */
+	distance = from - to;
+	if (distance == 0.0)
+		return 0.0;
+
+	/* The rate. */
+	omega = MOTION_OMEGA;
+	if (fabs(velocity) > omega * fabs(distance))
+		omega = fabs(velocity) / fabs(distance);
+
+	/* Succeeded: (d + (v + w d) t) e^(-w t). */
+	left = (distance + (velocity + omega * distance) * elapsed) * exp(-omega * elapsed);
+	return left;
 }
 
 /* Writes an element's place with its events (user: as bind_note_scroll's). */

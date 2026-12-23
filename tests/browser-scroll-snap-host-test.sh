@@ -313,6 +313,18 @@ addEventListener('keydown', function (e) {
 </script>
 PAGE
 
+# A proximity list with one position, at its top.
+cat > "$work/pages/glide.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden}
+#feed{width:400px;height:300px;overflow:auto;scrollbar-width:none;scroll-snap-type:y proximity}</style>
+<body><div id="feed"><div style="height:100px;scroll-snap-align:start"></div><div style="height:3000px"></div></div><script>
+addEventListener('keydown', function (e) {
+	if (e.key === 'q')
+		console.log('AT ' + Math.round(document.getElementById('feed').scrollTop));
+});
+</script>
+PAGE
+
 # The server, on a port of the system's choice (a port a run before left is taken away first).
 : > "$work/port"
 /usr/bin/python3 -I - "$work/pages" > "$work/port" 2> "$work/server.log" <<'PY' &
@@ -410,6 +422,28 @@ expect drag200 "AT 576"
 run drag1500 feed.html --drag=200,300,500,500,500 --key=q
 expect drag1500 "AT 576"
 
+# A finger that lets go: the column goes to where a glide at its speed would come to rest, and there to a card
+# (the nearest one for a finger that rested); no card is passed, however hard the flick.
+run fling-rest200 feed.html --fling=200,300,0,200 --key=q
+expect fling-rest200 "AT 0"
+run fling-rest320 feed.html --fling=200,300,0,320 --key=q
+expect fling-rest320 "AT 576"
+run fling-flick feed.html --fling=200,300,1000,60 --key=q
+expect fling-flick "AT 576"
+run fling-hard feed.html --fling=200,300,6000,60 --key=q
+expect fling-hard "AT 576"
+run fling-back "feed.html?from=576" --fling=200,300,-1000,-60 --key=q
+expect fling-back "AT 0"
+run fling-scale feed.html --device-scale=3 --fling=600,900,3000,180 --key=q
+expect fling-scale "AT 576"
+run fling-events "feed.html?events" --fling=200,300,1000,60 --key=q
+expect fling-events "EV scrolls true scrollend 1 last e between true" "AT 576"
+
+# Where a proximity container has no position near the end of the glide, it goes where the glide would: from 60
+# at 1000 px/s, 0.45 (1000 - 135 ln(1 + 1000/135)) = 320.7 further.
+run fling-glide glide.html --fling=100,100,1000,60 --key=q
+expect fling-glide "AT 381"
+
 # The same from a view whose input runs on the page's own threads.
 run threads-wheel feed.html --threads --wheel=200,300,100,100,100 --key=q
 expect threads-wheel "AT 576"
@@ -417,6 +451,10 @@ run threads-drag feed.html --threads --drag=200,300,200 --key=q
 expect threads-drag "AT 576"
 run threads-drag20 feed.html --threads --drag=200,300,20 --key=q
 expect threads-drag20 "AT 0"
+run threads-fling feed.html --threads --fling=200,300,1000,60 --key=q
+expect threads-fling "AT 576"
+run threads-fling-rest feed.html --threads --fling=200,300,0,20 --key=q
+expect threads-fling-rest "AT 0"
 
 # The keys: an arrow or a page key goes to the next card, End and Home past every one.  The column is in a
 # frame of another origin, where keys scroll a box (a key of the document itself scrolls the page only).

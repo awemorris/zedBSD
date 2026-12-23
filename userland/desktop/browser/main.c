@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]] [--key=K[,K...]] [--no-fullscreen] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]] [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--no-fullscreen] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
@@ -77,8 +77,9 @@
  * --wheel=X,Y,DY[,DY...] (--run) turns the wheel at a place of the view by
  * each distance in turn, 50 ms apart; --drag=X,Y,DY[,DY...] takes a scroll
  * gesture there (a finger on the screen), moving by each distance 50 ms apart
- * and then letting go.  Each is carried out in the order given, after the
- * --click, with the page settling after each.
+ * and then letting go; --fling=X,Y,VY,DY[,DY...] is a --drag whose finger lets
+ * go while it moves the scroll at VY pixels a second.  Each is carried out in
+ * the order given, after the --click, with the page settling after each.
  *
  * --key=K[,K...] (--run) presses and lets go of each key in turn at the
  * focused element (after the --click), the page settling after each: a
@@ -131,9 +132,14 @@
 /* How many times a headless mode answers a page's requests for full screen after one settle. */
 #define MAIN_FULLSCREEN_ANSWERS	8U
 
-/* The most --wheel and --drag a run takes, and the time between the steps of one, in milliseconds. */
+/* The most --wheel, --drag and --fling a run takes, and the time between the steps of one, in milliseconds. */
 #define MAIN_GESTURES		8U
 #define MAIN_GESTURE_STEP_MS	50L
+
+/* What one of them is. */
+#define MAIN_GESTURE_WHEEL	0
+#define MAIN_GESTURE_DRAG	1
+#define MAIN_GESTURE_FLING	2
 
 /*
  * What the program was asked to do.
@@ -184,7 +190,7 @@ struct main_options {
 	float click_y;
 	const char *keys;
 	const char *gestures[MAIN_GESTURES];
-	int gesture_drag[MAIN_GESTURES];
+	int gesture_kind[MAIN_GESTURES];
 	unsigned gesture_count;
 };
 
@@ -270,7 +276,7 @@ static int main_render(const struct main_options *options);
 static int main_run_page(const struct main_options *options);
 static int main_rescale(struct main_page *page);
 static int main_keys(struct main_page *page, const char *list);
-static int main_gesture(struct main_page *page, const char *text, int drag, uint32_t number);
+static int main_gesture(struct main_page *page, const char *text, int kind, uint32_t number);
 static void main_pause(struct main_page *page);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
 static int main_settle(struct main_page *page, unsigned flags);
@@ -596,9 +602,9 @@ main_run_page(
 		}
 	}
 
-	/* The wheel turns and gestures --wheel and --drag named, the page settled after each. */
+	/* The wheel turns and gestures --wheel, --drag and --fling named, the page settled after each. */
 	for (index = 0U; index < options->gesture_count; index++) {
-		status = main_gesture(&page, options->gestures[index], options->gesture_drag[index], index + 1U);
+		status = main_gesture(&page, options->gestures[index], options->gesture_kind[index], index + 1U);
 		if (status != 0) {
 			main_close(&page);
 			return 1;
@@ -714,15 +720,15 @@ main_keys(
 }
 
 /*
- * Carries out a --wheel (drag 0) or --drag (drag 1, gesture number number) of X,Y,DY[,DY...] and lets the page
- * settle, or with page NULL only checks it.  Reports 0, EINVAL for a list it cannot read (after saying so), or
+ * Carries out a --wheel, --drag or --fling (MAIN_GESTURE_*; a gesture's number: number) of X,Y[,VY],DY[,DY...]
+ * and lets the page settle, or with page NULL only checks it.  Reports 0, EINVAL for a list it cannot read (after saying so), or
  * 1 when a settle failed.
  */
 static int
 main_gesture(
 	struct main_page *page,
 	const char *text,
-	int drag,
+	int kind,
 	uint32_t number)
 {
 	const char *at;
@@ -730,10 +736,13 @@ main_gesture(
 	double value;
 	double x;
 	double y;
+	double velocity;
+	unsigned first;
 	unsigned count;
 	unsigned index;
+	int gesture;
 
-	/* The place, then each distance: every word a number, with a comma between. */
+	/* The place (and a fling's velocity), then each distance: every word a number, with a comma between. */
 	at = text;
 	x = 0.0;
 	y = 0.0;
@@ -742,7 +751,7 @@ main_gesture(
 		errno = 0;
 		value = strtod(at, &end);
 		if (errno != 0 || end == at || (*end != ',' && *end != '\0') || !(value >= -65536.0 && value <= 65536.0)) {
-			fprintf(stderr, "browser: %s is not a wheel or a drag\n", text);
+			fprintf(stderr, "browser: %s is not a wheel, a drag or a fling\n", text);
 			return EINVAL;
 		}
 		count++;
@@ -750,7 +759,8 @@ main_gesture(
 			break;
 		at = end + 1;
 	}
-	if (count < 3U) {
+	first = kind == MAIN_GESTURE_FLING ? 3U : 2U;
+	if (count <= first) {
 		fprintf(stderr, "browser: %s has no distance\n", text);
 		return EINVAL;
 	}
@@ -759,6 +769,8 @@ main_gesture(
 
 	/* The words again, turning the wheel or moving the gesture as each distance is read. */
 	at = text;
+	gesture = kind != MAIN_GESTURE_WHEEL;
+	velocity = 0.0;
 	for (index = 0U; index < count; index++) {
 		value = strtod(at, &end);
 		at = end + 1;
@@ -770,9 +782,13 @@ main_gesture(
 			y = value;
 			continue;
 		}
-		if (drag && index == 2U)
+		if (index < first) {
+			velocity = value;
+			continue;
+		}
+		if (gesture && index == first)
 			(void)browser_view_scroll_begin(page->view, number, (float)x, (float)y, 0.0f, (float)value);
-		if (drag)
+		if (gesture)
 			(void)browser_view_scroll_by(page->view, number, 0.0f, (float)value);
 		else
 			(void)browser_view_wheel(page->view, (float)x, (float)y, 0.0f, (float)value, 0U);
@@ -780,8 +796,10 @@ main_gesture(
 	}
 
 	/* The finger is let go. */
-	if (drag)
+	if (kind == MAIN_GESTURE_DRAG)
 		(void)browser_view_scroll_end(page->view, number);
+	if (kind == MAIN_GESTURE_FLING)
+		(void)browser_view_scroll_release(page->view, number, 0.0f, (float)velocity);
 	if (main_settle(page, 0U) != 0)
 		return 1;
 
@@ -1676,7 +1694,7 @@ main_parse(
 	const char *value;
 	int differs;
 	int index;
-	int drag;
+	int kind;
 	int dump;
 	int error;
 
@@ -1970,22 +1988,26 @@ main_parse(
 
 		/* A turn of the wheel or a scroll gesture (--run), checked now and carried out in the order given. */
 		value = main_value(argv[index], "--wheel=");
-		drag = 0;
+		kind = MAIN_GESTURE_WHEEL;
 		if (value == NULL) {
 			value = main_value(argv[index], "--drag=");
-			drag = 1;
+			kind = MAIN_GESTURE_DRAG;
+		}
+		if (value == NULL) {
+			value = main_value(argv[index], "--fling=");
+			kind = MAIN_GESTURE_FLING;
 		}
 		if (value != NULL) {
-			error = main_gesture(NULL, value, drag, 0U);
+			error = main_gesture(NULL, value, kind, 0U);
 			if (error != 0)
 				return error;
 			if (options->gesture_count == MAIN_GESTURES) {
-				fprintf(stderr, "browser: too many --wheel and --drag\n");
+				fprintf(stderr, "browser: too many --wheel, --drag and --fling\n");
 				return EINVAL;
 			}
 
 			options->gestures[options->gesture_count] = value;
-			options->gesture_drag[options->gesture_count] = drag;
+			options->gesture_kind[options->gesture_count] = kind;
 			options->gesture_count++;
 			continue;
 		}
@@ -2237,7 +2259,7 @@ main_usage(
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark]\n"
 		"                        [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]]\n"
-		"                        [--key=K[,K...]] [--no-fullscreen] FILE\n"
+		"                        [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--no-fullscreen] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"

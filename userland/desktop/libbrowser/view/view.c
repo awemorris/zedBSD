@@ -728,6 +728,7 @@ static const struct paint_item *view_route_frame_item(const struct paint_list *l
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
 static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held, uint32_t contact);
 static int view_scroll_choose(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy, int framed);
+static int view_scroll_finish(struct browser_view *view, uint32_t gesture, int released, float vx, float vy);
 static void view_scroll_answer_keep(struct browser_view *view, uint32_t gesture, const struct browser_scroll_target *target);
 static int view_scroll_frame_begin(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
 static void view_scroll_frame_forget(struct browser_view *view);
@@ -3075,11 +3076,13 @@ view_scroll_choose(
 	int offset_y;
 	int blank;
 	int held;
+	int snaps;
 	int error;
 
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
 	held = 0;
+	snaps = 0;
 	memset(&state, 0, sizeof(state));
 	error = 0;
 	if (view->page != NULL) {
@@ -3111,7 +3114,7 @@ view_scroll_choose(
 		/* A finger stops a scroll under way; a scroller that snaps takes the gesture as a run, which may not go past its stops. */
 		if (scroller != NULL && scroller->type == DOM_ELEMENT) {
 			page_scroll_motion_stop(view->page, scroller);
-			page_snap_range(view->page, scroller, &state);
+			snaps = page_snap_range(view->page, scroller, &state);
 		}
 	}
 
@@ -3130,6 +3133,7 @@ view_scroll_choose(
 		answer.high_y = state.high_y;
 		answer.width = state.width;
 		answer.height = state.height;
+		answer.snaps = snaps;
 	}
 	view_scroll_answer_keep(view, gesture, &answer);
 	return error;
@@ -3365,8 +3369,38 @@ browser_view_scroll_end(
 	struct browser_view *view,
 	uint32_t gesture)
 {
+	int error;
+
+	error = view_scroll_finish(view, gesture, 0, 0.0f, 0.0f);
+	return error;
+}
+
+/* Ends the program's scroll gesture as the fingers lift at a velocity: a scroller that snaps goes on to where it comes to rest. */
+int
+browser_view_scroll_release(
+	struct browser_view *view,
+	uint32_t gesture,
+	float vx,
+	float vy)
+{
+	int error;
+
+	error = view_scroll_finish(view, gesture, 1, vx, vy);
+	return error;
+}
+
+/* Ends the program's scroll gesture (released: with the velocity of the fingers' lift). */
+static int
+view_scroll_finish(
+	struct browser_view *view,
+	uint32_t gesture,
+	int released,
+	float vx,
+	float vy)
+{
 	struct dom_node *scroller;
 	int moved;
+	int step;
 
 	if (gesture == 0U)
 		return EINVAL;
@@ -3374,8 +3408,10 @@ browser_view_scroll_end(
 	/* A frame of another agent has the gesture, or is asked whether it does. */
 	if (view->front != NULL && view_remotes_scroll_step(view_scroll_remotes(view), gesture, 1, 0.0, 0.0))
 		return 0;
-	if (view_front_window(view))
-		return view_front_scroll_gesture(view, 2, gesture, 0.0f, 0.0f, 0.0f, 0.0f);
+	if (view_front_window(view)) {
+		step = released ? 3 : 2;
+		return view_front_scroll_gesture(view, step, gesture, 0.0f, 0.0f, vx, vy);
+	}
 	if (view->scroll_frame != 0 && view->scroll_frame_gesture == gesture) {
 		view_scroll_frame_forget(view);
 		return 0;
@@ -3388,7 +3424,10 @@ browser_view_scroll_end(
 		/* A scroller that snaps comes to rest now that the gesture is over. */
 		if (scroller != NULL) {
 			view_page_time_sync(view);
-			moved = page_snap_rest(view->page, scroller);
+			if (released)
+				moved = page_snap_release(view->page, scroller, (double)vx, (double)vy);
+			else
+				moved = page_snap_rest(view->page, scroller);
 			if (moved)
 				view_changed(view);
 		}

@@ -50,6 +50,8 @@ static void touch_guess_expire(struct shell_touch *touch, uint64_t now);
 static void touch_guess_take_back(struct shell_touch *touch);
 static void touch_use_target(struct shell_touch *touch);
 static void touch_leave_inner(struct shell_touch *touch);
+static int touch_snapping(const struct shell_touch *touch);
+static void touch_release_inner(struct shell_touch *touch, uint64_t now, double vx, double vy);
 static int touch_tick_fingers(struct shell_touch *touch, uint64_t now);
 static void touch_wheel_run(struct shell_touch *touch, uint64_t now);
 static int touch_wheel_open(const struct shell_touch *touch);
@@ -823,8 +825,10 @@ touch_gestures(
 			touch_begin(touch, now);
 			break;
 		case KL_GESTURE_DRAG_END:
-			/* The page glides on at the fingers' velocity. */
-			if (touch->dragging) {
+			/* The page glides on at the fingers' velocity (the view takes an inner scroller that snaps to its rest). */
+			if (touch->dragging && touch_snapping(touch)) {
+				touch_release_inner(touch, now, -gesture.vx, -gesture.vy);
+			} else if (touch->dragging) {
 				flung = kl_scroller_release(touch->scroller, now, gesture.vx, gesture.vy);
 				printf("ZBROWSER TOUCH release vy=%.0f scroll=%.0f\n", gesture.vy, touch->scroll);
 				if (flung)
@@ -1085,11 +1089,15 @@ touch_lift_carry(
 
 	touch->lifted = 0;
 	kl_scroller_drag(touch->scroller, touch->lift_x - touch->base_x, touch->lift_y - touch->base_y);
-	flung = kl_scroller_release(touch->scroller, now, touch->lift_vx, touch->lift_vy);
-	printf("ZBROWSER TOUCH release vy=%.0f scroll=%.0f lifted\n", touch->lift_vy, touch->scroll);
-	if (flung)
-		printf("ZBROWSER KINETIC fling source=touch vy=%.0f\n", touch->lift_vy);
-	fflush(stdout);
+	if (touch_snapping(touch)) {
+		touch_release_inner(touch, now, -touch->lift_vx, -touch->lift_vy);
+	} else {
+		flung = kl_scroller_release(touch->scroller, now, touch->lift_vx, touch->lift_vy);
+		printf("ZBROWSER TOUCH release vy=%.0f scroll=%.0f lifted\n", touch->lift_vy, touch->scroll);
+		if (flung)
+			printf("ZBROWSER KINETIC fling source=touch vy=%.0f\n", touch->lift_vy);
+		fflush(stdout);
+	}
 	touch->pressed = 0;
 	touch->dragging = 0;
 	touch->owner = SHELL_TOUCH_OWNER_NONE;
@@ -1426,8 +1434,12 @@ touch_pad_stop(
 		touch_pad_replay(touch, event->arrival);
 	}
 
-	/* The scroller throws the page the fingers held. */
+	/* The scroller throws the page the fingers held (the view takes an inner scroller that snaps to its rest instead). */
 	flung = kl_scroller_axis_stop(touch->scroller, time, event->arrival, &vx, &vy);
+	if (touch_snapping(touch)) {
+		touch_release_inner(touch, event->arrival, vx, vy);
+		return;
+	}
 	if (flung) {
 		printf("ZBROWSER KINETIC fling source=finger vy=%.0f\n", vy);
 		fflush(stdout);
@@ -1489,6 +1501,10 @@ touch_pad_carry(
 	touch->pad_down = 0;
 	flung = kl_scroller_axis_stop(touch->scroller, touch->pad_stop_us, now, &vx, &vy);
 	printf("ZBROWSER TOUCH pad-carry vy=%.0f\n", vy);
+	if (touch_snapping(touch)) {
+		touch_release_inner(touch, now, vx, vy);
+		return;
+	}
 	if (flung)
 		printf("ZBROWSER KINETIC fling source=finger vy=%.0f\n", vy);
 	fflush(stdout);
@@ -1597,11 +1613,44 @@ shell_touch_target(
 	touch->inner_height = height < 1.0 ? 1.0 : height;
 	touch->inner_dx = 0.0;
 	touch->inner_dy = 0.0;
+	touch->inner_snaps = 0;
 	touch->inner_gesture = gesture;
 	printf("ZBROWSER TOUCH target=inner gesture=%u y=%.0f range=%.0f..%.0f\n", (unsigned)gesture, y, low_y, high_y);
 	fflush(stdout);
 	if (touch->guessed)
 		touch_guess_take_back(touch);
+}
+
+/* Takes that the inner scroller of a gesture's answer (shell_touch_target) snaps: it is released to the view, not glided. */
+void
+shell_touch_snaps(
+	struct shell_touch *touch,
+	uint32_t gesture)
+{
+	if (touch->target != SHELL_TOUCH_TARGET_INNER || gesture != touch->scroll_gesture)
+		return;
+	touch->inner_snaps = 1;
+}
+
+/*
+ * Tells whether a gesture that ended (shell_touch_ended) is to be released to the view, and takes the velocity of its
+ * scroll (pixels a second, positive scrolls down and right).  Returns 1 with one, 0 when the gesture just ends.
+ */
+int
+shell_touch_released(
+	struct shell_touch *touch,
+	uint32_t gesture,
+	double *vx,
+	double *vy)
+{
+	if (gesture == 0U || touch->released != gesture)
+		return 0;
+	touch->released = 0U;
+	*vx = touch->released_vx;
+	*vy = touch->released_vy;
+
+	/* Succeeded: a release. */
+	return 1;
 }
 
 /* The gesture whose inner scroller glides on with no finger on it (0: none). */
@@ -1871,6 +1920,45 @@ touch_use_target(
 		touch->bounds_largest = -1.0;
 		touch_own_page(touch);
 	}
+}
+
+/* Tells whether the gesture moves an inner scroller that snaps, which the view brings to rest. */
+static int
+touch_snapping(
+	const struct shell_touch *touch)
+{
+	return touch->target == SHELL_TOUCH_TARGET_INNER && touch->inner_bounds && touch->inner_snaps;
+}
+
+/*
+ * The fingers lifted from an inner scroller that snaps at a velocity of its scroll: what they moved it goes to the view
+ * with the gesture's end and the velocity, and nothing glides here.
+ */
+static void
+touch_release_inner(
+	struct shell_touch *touch,
+	uint64_t now,
+	double vx,
+	double vy)
+{
+	double x;
+	double y;
+
+	/* Where the fingers left it. */
+	(void)kl_scroller_step(touch->scroller, now, &x, &y);
+	touch_place(touch, x, y);
+	kl_scroller_cancel(touch->scroller, now);
+
+	/* The gesture ends here. */
+	touch->released = touch->scroll_gesture;
+	touch->released_vx = vx;
+	touch->released_vy = vy;
+	printf("ZBROWSER TOUCH snap-release gesture=%u vy=%.0f\n", (unsigned)touch->scroll_gesture, vy);
+	fflush(stdout);
+	touch->pressed = 0;
+	touch->dragging = 0;
+	touch->moving = 0;
+	touch_leave_inner(touch);
 }
 
 /* The gesture on an inner scroller is over: the view is told, and the scroller is the page's again where the page is. */
