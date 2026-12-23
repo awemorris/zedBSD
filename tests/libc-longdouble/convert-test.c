@@ -16,6 +16,8 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "tests/libc-longdouble/testlib.h"
 #include "src/libc/float-parse.h"
@@ -35,6 +37,12 @@
 
 /* The nines put after a digit that was lowered by one. */
 #define NINES 50U
+
+/* How many random numbers around the word division each format and direction reads. */
+#define WORD_ROUNDS 3000
+
+/* The room of the longest input, more than 2^16 digits. */
+#define LONG_SIZE 131072U
 
 /* The library's functions that a program calls, under the names of the test. */
 float zed_strtof(const char *string, char **end);
@@ -73,6 +81,8 @@ static const struct syntax_row syntax_rows[] = {
 	{ "1e+", 1, MEANING_NUMBER, "1", 0 },
 	{ "1e-x", 1, MEANING_NUMBER, "1", 0 },
 	{ "1.e2", 4, MEANING_NUMBER, "100", 0 },
+	{ "1E5", 3, MEANING_NUMBER, "100000", 0 },
+	{ "5E-1", 4, MEANING_NUMBER, "0.5", 0 },
 	{ ".5", 2, MEANING_NUMBER, "0.5", 0 },
 	{ "-.5", 3, MEANING_NUMBER, "-0.5", 0 },
 	{ "1..2", 2, MEANING_NUMBER, "1", 0 },
@@ -101,6 +111,8 @@ static const struct syntax_row syntax_rows[] = {
 	{ "-.e5", 0, MEANING_NOTHING, NULL, 0 },
 	{ "in", 0, MEANING_NOTHING, NULL, 0 },
 	{ "na", 0, MEANING_NOTHING, NULL, 0 },
+	{ "\b1", 0, MEANING_NOTHING, NULL, 0 },
+	{ "\x0e" "1", 0, MEANING_NOTHING, NULL, 0 },
 	{ "inf", 3, MEANING_INFINITY, NULL, 0 },
 	{ "-inf", 4, MEANING_INFINITY, NULL, 1 },
 	{ "infinit", 3, MEANING_INFINITY, NULL, 0 },
@@ -110,6 +122,7 @@ static const struct syntax_row syntax_rows[] = {
 	{ "-nan", 4, MEANING_NAN, NULL, 1 },
 	{ "NaN()", 5, MEANING_NAN, NULL, 0 },
 	{ "nan(12_a)", 9, MEANING_NAN, NULL, 0 },
+	{ "nan(AZ)", 7, MEANING_NAN, NULL, 0 },
 	{ "nan(12", 3, MEANING_NAN, NULL, 0 },
 	{ "nan(1-2)", 3, MEANING_NAN, NULL, 0 }
 };
@@ -141,6 +154,40 @@ static const struct range_row range_rows[] = {
 	{ "1e-400", 0, 1 }
 };
 
+/*
+ * Numbers whose integers have 63 and 64 bits after they are aligned, on both
+ * sides of the division on words, with and without a power of five.
+ */
+static const char *const word_texts[] = {
+	"9223372036854775807",
+	"9223372036854775808",
+	"18446744073709551615",
+	"18446744073709551616",
+	"1844674407370955161e1",
+	"1844674407370955162e1",
+	"9223372036854775807e-1",
+	"9223372036854775808e-1",
+	"1e-27",
+	"1e-28",
+	"3e-27",
+	"123456789e-27",
+	"9223372036854775807e-27",
+	"9223372036854775808e-27",
+	"18446744073709551615e-27",
+	"9007199254740993",
+	"0.3",
+	"3.141592653589793"
+};
+
+/*
+ * Two formats that no type of C has, so that the division takes 64 and 65 steps
+ * (P + 5): the four formats of the library take 29, 58, 69 and 118.  They fit
+ * in the low half of an encoding.  The conversion reads their decimal numbers
+ * with the limits of binary128.
+ */
+static const struct zfp_format step_64_format = { 59U, 5U, -14, 15, 0 };
+static const struct zfp_format step_65_format = { 60U, 4U, -6, 7, 0 };
+
 /* The workspaces, of exactly the size the two kinds of precision ask for. */
 static uint32_t workspace_double[2U * FLOAT_PARSE_LIMBS_DOUBLE];
 static uint32_t workspace_long[2U * FLOAT_PARSE_LIMBS_LONG_DOUBLE];
@@ -164,6 +211,8 @@ static void check_range_row(const struct zfp_format *format, const struct range_
 static void check_range(const struct zfp_format *format);
 static void check_errno(const struct zfp_format *format);
 static void check_syntax(const struct zfp_format *format);
+static void check_page_end(const struct zfp_format *format);
+static void check_word_division(const struct zfp_format *format);
 static void check_long_inputs(const struct zfp_format *format);
 static void check_famous(void);
 static void check_public(void);
@@ -188,7 +237,13 @@ main(void)
 		check_errno(all_formats[index]);
 		check_syntax(all_formats[index]);
 		check_long_inputs(all_formats[index]);
+		check_page_end(all_formats[index]);
+		check_word_division(all_formats[index]);
 	}
+
+	/* The two step counts at the border of the division on words. */
+	check_word_division(&step_64_format);
+	check_word_division(&step_65_format);
 
 	/* The values with a history, and the functions a program calls. */
 	check_famous();
@@ -938,7 +993,7 @@ static void
 check_long_inputs(
 	const struct zfp_format *format)
 {
-	static char text[32768];
+	static char text[LONG_SIZE];
 	char *next;
 
 	/* Zeros before the number. */
@@ -986,6 +1041,120 @@ check_long_inputs(
 	memset(text + 3, '0', 2000U);
 	(void)strcpy(text + 2003, "8p8001");
 	expect_oracle_all(format, text);
+
+	/* Places past 2^16: after the point, and before it. */
+	(void)strcpy(text, "0.");
+	memset(text + 2, '0', 70000U);
+	(void)strcpy(text + 70002, "1e70001");
+	expect_oracle_all(format, text);
+	text[0] = '1';
+	memset(text + 1, '0', 70000U);
+	(void)strcpy(text + 70001, "e-70000");
+	expect_oracle_all(format, text);
+
+	/* The same for the nibbles. */
+	(void)strcpy(text, "0x0.");
+	memset(text + 4, '0', 70000U);
+	(void)strcpy(text + 70004, "1p280004");
+	expect_oracle_all(format, text);
+	(void)strcpy(text, "0x1");
+	memset(text + 3, '0', 70000U);
+	(void)strcpy(text + 70003, "p-280000");
+	expect_oracle_all(format, text);
+}
+
+/*
+ * The rows of the syntax table placed at the end of a page that no byte can be
+ * read after, so that a conversion that reads past the NUL faults.
+ */
+static void
+check_page_end(
+	const struct zfp_format *format)
+{
+	const struct syntax_row *row;
+	struct oracle_value number;
+	struct zfp_bits want;
+	char *pages;
+	char *text;
+	size_t page;
+	size_t length;
+	size_t index;
+	int mode;
+	int error;
+
+	/* Two pages, of which the second is closed. */
+	page = (size_t)sysconf(_SC_PAGESIZE);
+	pages = mmap(NULL, 2U * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (pages == MAP_FAILED)
+		abort();
+	error = mprotect(pages + page, page, PROT_NONE);
+	if (error != 0)
+		abort();
+
+	/* Every row, ending at the last byte of the open page. */
+	for (index = 0U; index < sizeof(syntax_rows) / sizeof(syntax_rows[0]); index++) {
+		row = &syntax_rows[index];
+		length = strlen(row->text);
+		text = pages + page - length - 1U;
+		memcpy(text, row->text, length + 1U);
+		for (mode = 0; mode < ZFP_MODES; mode++) {
+			/* What the row stands for. */
+			want = make_zero(format, 0U);
+			if (row->meaning == MEANING_NUMBER) {
+				number = oracle_text(format, mode, row->same);
+				want = number.bits;
+			} else if (row->meaning == MEANING_INFINITY) {
+				want = make_infinity(format, row->sign);
+			} else if (row->meaning == MEANING_NAN) {
+				want = make_nan(format, row->sign, 1, 0U);
+			}
+			expect(format, mode, text, row->end, want, 0U);
+		}
+	}
+
+	/* Releases the pages. */
+	(void)munmap(pages, 2U * page);
+}
+
+/*
+ * The numbers at the border of the division on words, and random ones around
+ * it, against MPFR in the four directions.  The names printed for the two
+ * made-up formats are that of binary128.
+ */
+static void
+check_word_division(
+	const struct zfp_format *format)
+{
+	char text[TEXT_SIZE];
+	uint64_t significand;
+	unsigned int round;
+	size_t index;
+	size_t digits;
+	long exponent;
+	int mode;
+
+	/* The chosen numbers, with both signs. */
+	for (index = 0U; index < sizeof(word_texts) / sizeof(word_texts[0]); index++) {
+		expect_oracle_all(format, word_texts[index]);
+		(void)snprintf(text, sizeof(text), "-%s", word_texts[index]);
+		expect_oracle_all(format, text);
+	}
+
+	/*
+	 * Random integers of up to 64 bits, scaled either by a power of ten down
+	 * to 10^-30 or to a value near 1, which the made-up formats hold.
+	 */
+	for (mode = 0; mode < ZFP_MODES; mode++) {
+		for (round = 0U; round < WORD_ROUNDS; round++) {
+			significand = random_64() >> random_below(20U);
+			digits = (size_t)snprintf(text, sizeof(text), "%llu", (unsigned long long)significand);
+			exponent = 2 - (long)random_below(33U);
+			if (random_below(2U) == 0U)
+				exponent = (long)random_below(3U) - (long)digits;
+			(void)snprintf(text + digits, sizeof(text) - digits, "e%ld", exponent);
+			expect_oracle(format, mode, text);
+		}
+	}
 }
 
 /* Numbers that conversions have got wrong before, and the largest long doubles. */

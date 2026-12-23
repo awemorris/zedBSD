@@ -34,6 +34,14 @@
 #define FLOAT_PARSE_FIVE_SCALE 1220703125U
 
 /*
+ * The longest integers and the longest quotient that the division on 64-bit
+ * words takes: one bit is left free for the doubling of what is left, and the
+ * quotient has to fit in one word.
+ */
+#define FLOAT_PARSE_WORD_LENGTH 63
+#define FLOAT_PARSE_WORD_STEPS 64U
+
+/*
  * The limits of the decimal numbers of one precision.
  *
  * Every instance is a constant of this file.
@@ -102,6 +110,8 @@ static const char *float_parse_hexadecimal(const struct zfp_format *format, cons
 static const char *float_parse_decimal(const struct zfp_format *format, const char *cursor, struct float_parse_value *value, uint32_t *workspace, size_t limbs);
 static const struct float_parse_limits *float_parse_limits_of(const struct zfp_format *format);
 static void float_parse_quotient(const struct zfp_format *format, const char *first, size_t count, int64_t exponent, struct float_parse_value *value, uint32_t *workspace, size_t limbs);
+static void float_parse_divide_words(const struct float_parse_integer *numerator, const struct float_parse_integer *denominator, unsigned int steps, struct float_parse_value *value);
+static void float_parse_divide_limbs(struct float_parse_integer *numerator, const struct float_parse_integer *denominator, unsigned int steps, struct float_parse_value *value);
 static void float_parse_multiply_add(struct float_parse_integer *number, uint32_t factor, uint32_t addend);
 static void float_parse_multiply_five(struct float_parse_integer *number, int64_t power);
 static int64_t float_parse_bit_length(const struct float_parse_integer *number);
@@ -687,7 +697,8 @@ float_parse_limits_of(
  *
  * The value is N * 5^exponent * 2^exponent, so it is the quotient of two
  * integers times a power of two.  The two are aligned to the same length and a
- * binary long division takes P + 5 bits.
+ * binary long division takes P + 5 bits, on 64-bit words when the integers and
+ * the quotient fit in them, and on the limbs otherwise.
  */
 static void
 float_parse_quotient(
@@ -703,12 +714,11 @@ float_parse_quotient(
 	struct float_parse_integer denominator;
 	const char *cursor;
 	int64_t distance;
+	int64_t length;
 	uint32_t chunk;
 	uint32_t chunk_scale;
 	unsigned int steps;
-	unsigned int step;
 	size_t taken;
-	int order;
 
 	/* The first half of the workspace holds the dividend. */
 	numerator.limb = workspace;
@@ -764,30 +774,111 @@ float_parse_quotient(
 		float_parse_shift_left(&numerator, (size_t)-distance);
 	}
 
+	/*
+	 * Takes P + 5 bits of the quotient of the aligned integers, which have the
+	 * same length.  Short numbers of binary32 and binary64 take the division on
+	 * words, which is much faster than the one on limbs.
+	 */
+	steps = format->precision + 5U;
+	length = float_parse_bit_length(&denominator);
+	if (length <= FLOAT_PARSE_WORD_LENGTH && steps <= FLOAT_PARSE_WORD_STEPS) {
+		float_parse_divide_words(&numerator, &denominator, steps, value);
+	} else {
+		float_parse_divide_limbs(&numerator, &denominator, steps, value);
+	}
+
+	/* The last bit of the quotient weighs what the alignment and the powers leave. */
+	value->scale = distance - (int64_t)(steps - 1U) + exponent;
+}
+
+/*
+ * Divides two aligned integers of at most 63 bits into a quotient of at most 64
+ * bits, one bit at a step, and notes whether anything is left.
+ *
+ * What is left stays below the divisor after the subtraction of a step, so its
+ * double fits in a word.
+ */
+static void
+float_parse_divide_words(
+	const struct float_parse_integer *numerator,
+	const struct float_parse_integer *denominator,
+	unsigned int steps,
+	struct float_parse_value *value)
+{
+	uint64_t rest;
+	uint64_t divisor;
+	uint64_t quotient;
+	unsigned int step;
+
+	/* Joins the one or two limbs of the dividend; it is not 0. */
+	rest = numerator->limb[0];
+	if (numerator->used > 1U)
+		rest |= (uint64_t)numerator->limb[1] << 32;
+
+	/* Joins the one or two limbs of the divisor. */
+	divisor = denominator->limb[0];
+	if (denominator->used > 1U)
+		divisor |= (uint64_t)denominator->limb[1] << 32;
+
+	/* Takes one bit of the quotient at each step, the integer bit first. */
+	quotient = 0U;
+	for (step = 0U; step < steps; step++) {
+		quotient <<= 1;
+
+		/* The bit is 1 when the divisor still goes into what is left. */
+		if (rest >= divisor) {
+			rest -= divisor;
+			quotient |= 1U;
+		}
+
+		/* Moves to the next lower bit. */
+		rest <<= 1;
+	}
+
+	/* The quotient is the low word of the exact value. */
+	zfp_limbs_clear(value->wide.limb, ZFP_WIDE_LIMBS);
+	value->wide.limb[0] = quotient;
+
+	/* Anything left of the dividend lies below the last bit of the quotient. */
+	value->sticky = 0;
+	if (rest != 0U)
+		value->sticky = 1;
+}
+
+/*
+ * Divides two aligned integers of any length, one bit of the quotient at a
+ * step, and notes whether anything is left.  The dividend is overwritten.
+ */
+static void
+float_parse_divide_limbs(
+	struct float_parse_integer *numerator,
+	const struct float_parse_integer *denominator,
+	unsigned int steps,
+	struct float_parse_value *value)
+{
+	unsigned int step;
+	int order;
+
 	/* Takes one bit of the quotient at each step, the integer bit first. */
 	zfp_limbs_clear(value->wide.limb, ZFP_WIDE_LIMBS);
-	steps = format->precision + 5U;
 	for (step = 0U; step < steps; step++) {
 		zfp_limbs_shift_left(value->wide.limb, ZFP_WIDE_LIMBS, 1U);
 
 		/* The bit is 1 when the divisor still goes into what is left. */
-		order = float_parse_compare(&numerator, &denominator);
+		order = float_parse_compare(numerator, denominator);
 		if (order >= 0) {
-			float_parse_subtract(&numerator, &denominator);
+			float_parse_subtract(numerator, denominator);
 			value->wide.limb[0] |= 1U;
 		}
 
 		/* Moves to the next lower bit. */
-		float_parse_shift_left(&numerator, 1U);
+		float_parse_shift_left(numerator, 1U);
 	}
 
 	/* Anything left of the dividend lies below the last bit of the quotient. */
 	value->sticky = 0;
-	if (numerator.used != 0U)
+	if (numerator->used != 0U)
 		value->sticky = 1;
-
-	/* The last bit of the quotient weighs what the alignment and the powers leave. */
-	value->scale = distance - (int64_t)(steps - 1U) + exponent;
 }
 
 /*
