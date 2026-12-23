@@ -117,8 +117,8 @@ layout_multicol_geometry(
 
 	if (box->style->column_gap.unit == CSS_UNIT_PX)
 		*gap = layout_from_px(box->style->column_gap.value);
-	else if (box->style->column_gap.unit == CSS_UNIT_PERCENT)
-		*gap = layout_percent(width, box->style->column_gap.value, box->style->column_gap.offset);
+	else if (css_length_relative(&box->style->column_gap))
+		*gap = layout_length_percent(width, &box->style->column_gap);
 	else
 		*gap = layout_from_px(box->style->font_size);
 	if (*gap < 0)

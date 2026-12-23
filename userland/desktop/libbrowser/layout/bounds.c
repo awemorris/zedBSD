@@ -439,7 +439,7 @@ bounds_hang_pulled(
 
 	pulled = 0;
 	for (item = 0; item < line->fragment_count; item++) {
-		if (line->fragments[item].level == 1)
+		if ((line->fragments[item].level & 1) != 0)
 			pulled += line->fragments[item].hang;
 	}
 	return pulled;
@@ -457,7 +457,7 @@ bounds_hang_step(
 	layout_unit *pushed,
 	layout_unit *pulled)
 {
-	if (fragment->level == 1)
+	if ((fragment->level & 1) != 0)
 		*pulled -= fragment->hang;
 	else
 		*pushed += fragment->hang;
@@ -769,7 +769,7 @@ bounds_empty_place(
 				at = after;
 				end = 0;
 			}
-			right = end != (at->edge != 0 ? at->box->style->direction == CSS_DIRECTION_RTL : at->level == 1);
+			right = end != (at->edge != 0 ? at->box->style->direction == CSS_DIRECTION_RTL : (at->level & 1) != 0);
 		}
 		start = bounds_hang_x(at_line, at);
 	}

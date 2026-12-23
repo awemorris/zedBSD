@@ -1639,11 +1639,11 @@ test_predefines(void)
 	run_text(&config, &result);
 	expect_text(&result, "1 __ZEDBSD__ __x86_64__", 0, 0);
 
-	/* C90 has no __STDC_VERSION__. */
+	/* C90 has no __STDC_VERSION__, but says it is hosted. */
 	run_config_init(&config, "__STDC_VERSION__ __STDC_HOSTED__\n");
 	config.target = &zc_target_x86_64;
 	run_text(&config, &result);
-	expect_text(&result, "__STDC_VERSION__ __STDC_HOSTED__", 0, 0);
+	expect_text(&result, "__STDC_VERSION__ 1", 0, 0);
 
 	/* A name given to -U and to -D stays undefined whatever the order (POSIX c99's -D and -U). */
 	run_config_init(&config, "foo\n");

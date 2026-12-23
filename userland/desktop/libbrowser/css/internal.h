@@ -19,9 +19,6 @@
 /* How many families a declared font-family keeps. */
 #define CSS_DECLARED_FAMILIES CSS_FAMILIES_MAX
 
-/* The most arguments a min(), max() or clamp() keeps. */
-#define CSS_CALC_ARGUMENTS 3
-
 /* The most items a content value keeps. */
 #define VALUES_CONTENT_ITEMS	16
 
@@ -143,6 +140,7 @@ enum css_pseudo_class {
 	CSS_PSEUDO_SCOPE_NEST,
 	CSS_PSEUDO_TARGET,
 	CSS_PSEUDO_POPOVER_OPEN,
+	CSS_PSEUDO_MODAL,
 	CSS_PSEUDO_HOST,
 	CSS_PSEUDO_HOST_FN,
 	CSS_PSEUDO_HOST_CONTEXT
@@ -527,6 +525,8 @@ enum css_property {
 	/* offset-anchor: auto or a position (x then y). */
 	CSS_PROP_OFFSET_ANCHOR_X,
 	CSS_PROP_OFFSET_ANCHOR_Y,
+	/* unicode-bidi: how an inline box takes part in the bidirectional reordering. */
+	CSS_PROP_UNICODE_BIDI,
 	CSS_PROP_COUNT
 };
 

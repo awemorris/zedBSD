@@ -505,7 +505,7 @@ offset_canonical_path(
 	struct wb_units body;
 	const struct css_token *function;
 	char text[32];
-	char data[512];
+	char *data;
 	size_t index;
 	size_t used;
 	size_t box;
@@ -573,6 +573,7 @@ offset_canonical_path(
 		return 0;
 
 	wb_units_init(&body);
+	data = NULL;
 	error = 0;
 	if (function->type == CSS_TOKEN_URL || css_ident_equal(function, "url")) {
 		/* The reference as written (the color and address step quotes it). */
@@ -592,7 +593,12 @@ offset_canonical_path(
 			}
 			string = scan;
 		}
-		if (known && string != count && tokens[string].length + 1U <= sizeof(data)) {
+		if (known && string != count) {
+			data = malloc(tokens[string].length + 1U);
+			if (data == NULL) {
+				wb_units_release(&body);
+				return ENOMEM;
+			}
 			for (scan = 0; scan < tokens[string].length; scan++) {
 				if (tokens[string].text[scan] == 0 || tokens[string].text[scan] >= 0x80U) {
 					known = 0;
@@ -629,6 +635,7 @@ offset_canonical_path(
 		if (error == 0)
 			*handled = 1;
 	}
+	free(data);
 	wb_units_release(&body);
 	return error;
 }

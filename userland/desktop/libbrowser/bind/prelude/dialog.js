@@ -34,7 +34,7 @@
       if (!this.isConnected) throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The element is not in a document.", 'InvalidStateError');
       this.setAttribute('open', '');
       hidden(this, '__zedModal', true);
-      native.setPopover(this, true);
+      native.setPopover(this, true, true);
       native.focus(this, 4);
     });
     def(P, 'close', function close(returnValue = undefined) {

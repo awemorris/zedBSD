@@ -201,7 +201,7 @@ caret_turn(
 	const struct layout_fragment *fragment,
 	layout_unit advance)
 {
-	if (fragment->level != 1)
+	if ((fragment->level & 1) == 0)
 		return advance;
 	return fragment->width - advance;
 }
@@ -518,7 +518,7 @@ caret_atom_rect(
 				if (fragment->box != box || fragment->edge != 0)
 					continue;
 				rect->x = left + line->left + fragment->x + box->margin[CSS_LEFT];
-				if (after != (fragment->level == 1))
+				if (after != ((fragment->level & 1) != 0))
 					rect->x += fragment->width - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT];
 				rect->y = top + line->y + line->baseline + fragment->shift - fragment->ascent + box->margin[CSS_TOP];
 				rect->width = 0;
@@ -741,12 +741,12 @@ layout_text_rects(
 		pushed = 0;
 		pulled = 0;
 		for (item = 0; item < line->fragment_count; item++) {
-			if (line->fragments[item].level == 1)
+			if ((line->fragments[item].level & 1) != 0)
 				pulled += line->fragments[item].hang;
 		}
 		for (item = 0; item < line->fragment_count; item++) {
 			fragment = &line->fragments[item];
-			if (fragment->level == 1)
+			if ((fragment->level & 1) != 0)
 				pulled -= fragment->hang;
 			else
 				pushed += fragment->hang;
@@ -766,7 +766,7 @@ layout_text_rects(
 			}
 
 			/* At a right-to-left level the part runs from the right, from the hanging white space's left on. */
-			if (fragment->level == 1) {
+			if ((fragment->level & 1) != 0) {
 				turned = fragment->hang + caret_turn(fragment, to);
 				to = fragment->hang + caret_turn(fragment, from);
 				from = turned;
@@ -1026,7 +1026,7 @@ caret_pick(
 			return 0;
 		*node = atom->parent;
 		*offset = caret_index(atom);
-		if ((x >= last->x + last->width / 2) != (last->level == 1))
+		if ((x >= last->x + last->width / 2) != ((last->level & 1) != 0))
 			(*offset)++;
 		return 1;
 	}

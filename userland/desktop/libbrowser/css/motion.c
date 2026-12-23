@@ -520,6 +520,8 @@ struct motion_scripted {
  */
 struct motion_record {
 	struct dom_element *element;
+	/* The pseudo-element the record is of (CSS_PSEUDO_ELEMENT_BEFORE, _AFTER or _BACKDROP), or CSS_PSEUDO_ELEMENT_NONE for the element. */
+	int pseudo;
 	uint32_t born;
 	float zoom;
 	struct motion_channel *channel;
@@ -554,6 +556,8 @@ struct css_motions {
 	uint32_t epoch;
 	uint32_t serial;
 	uint32_t cancels;
+	/* How many records are of pseudo-elements. */
+	size_t pseudo_count;
 };
 
 /* The transition a style asks of a property: the item of its lists that belongs to it, and whether it allows the discrete values. */
@@ -2347,28 +2351,30 @@ motion_items(
 	}
 }
 
-/* The hash of an element's address, in the slots of a table. */
+/* The hash of an element's address and one of its pseudo-elements, in the slots of a table. */
 static size_t
 motion_slot_of(
 	const struct dom_element *element,
+	int pseudo,
 	size_t capacity)
 {
 	uint64_t hash;
 
-	hash = (uint64_t)((uintptr_t)element >> 4) * 0x9e3779b97f4a7c15ULL;
+	hash = ((uint64_t)((uintptr_t)element >> 4) + (uint64_t)pseudo) * 0x9e3779b97f4a7c15ULL;
 	return (size_t)(hash >> 32) & (capacity - 1U);
 }
 
-/* Finds the slot of an element's record (the slot of the first free one when it has none). */
+/* Finds the slot of the record of an element or of one of its pseudo-elements (the slot of the first free one when it has none). */
 static size_t
 motion_find_slot(
 	const struct css_motions *motions,
-	const struct dom_element *element)
+	const struct dom_element *element,
+	int pseudo)
 {
 	size_t slot;
 
-	slot = motion_slot_of(element, motions->capacity);
-	while (motions->slots[slot] != NULL && motions->slots[slot]->element != element)
+	slot = motion_slot_of(element, pseudo, motions->capacity);
+	while (motions->slots[slot] != NULL && (motions->slots[slot]->element != element || motions->slots[slot]->pseudo != pseudo))
 		slot = (slot + 1U) & (motions->capacity - 1U);
 	return slot;
 }
@@ -2395,7 +2401,7 @@ motion_grow(
 		record = motions->slots[index];
 		if (record == NULL)
 			continue;
-		slot = motion_slot_of(record->element, capacity);
+		slot = motion_slot_of(record->element, record->pseudo, capacity);
 		while (grown[slot] != NULL)
 			slot = (slot + 1U) & (capacity - 1U);
 		grown[slot] = record;
@@ -2406,22 +2412,33 @@ motion_grow(
 	return 0;
 }
 
+/* Finds the record of an element or of one of its pseudo-elements (NULL: none). */
+static struct motion_record *
+motion_find_pseudo(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int pseudo)
+{
+	if (motions->count == 0U)
+		return NULL;
+	return motions->slots[motion_find_slot(motions, element, pseudo)];
+}
+
 /* Finds an element's record (NULL: none). */
 static struct motion_record *
 motion_find(
 	const struct css_motions *motions,
 	const struct dom_element *element)
 {
-	if (motions->count == 0U)
-		return NULL;
-	return motions->slots[motion_find_slot(motions, element)];
+	return motion_find_pseudo(motions, element, CSS_PSEUDO_ELEMENT_NONE);
 }
 
-/* Makes the record of an element (it has none); NULL when it cannot. */
+/* Makes the record of an element or of one of its pseudo-elements (it has none); NULL when it cannot. */
 static struct motion_record *
 motion_add(
 	struct css_motions *motions,
-	struct dom_element *element)
+	struct dom_element *element,
+	int pseudo)
 {
 	struct motion_record *record;
 
@@ -2431,9 +2448,12 @@ motion_add(
 	if (record == NULL)
 		return NULL;
 	record->element = element;
+	record->pseudo = pseudo;
 	record->born = motions->epoch;
-	motions->slots[motion_find_slot(motions, element)] = record;
+	motions->slots[motion_find_slot(motions, element, pseudo)] = record;
 	motions->count++;
+	if (pseudo != CSS_PSEUDO_ELEMENT_NONE)
+		motions->pseudo_count++;
 	return record;
 }
 
@@ -2449,6 +2469,8 @@ motion_remove_slot(
 	int between;
 
 	mask = motions->capacity - 1U;
+	if (motions->slots[slot]->pseudo != CSS_PSEUDO_ELEMENT_NONE)
+		motions->pseudo_count--;
 	motion_record_free(motions->slots[slot]);
 	motions->slots[slot] = NULL;
 	motions->count--;
@@ -2457,7 +2479,7 @@ motion_remove_slot(
 		next = (next + 1U) & mask;
 		if (motions->slots[next] == NULL)
 			break;
-		home = motion_slot_of(motions->slots[next]->element, motions->capacity);
+		home = motion_slot_of(motions->slots[next]->element, motions->slots[next]->pseudo, motions->capacity);
 		between = slot <= next ? (slot < home && home <= next) : (slot < home || home <= next);
 		if (between)
 			continue;
@@ -3113,6 +3135,7 @@ css_motions_apply(
 	struct css_motions *motions,
 	struct css_intern *intern,
 	struct dom_element *element,
+	int pseudo,
 	const struct css_style *before,
 	struct css_style *style,
 	int ticked)
@@ -3129,7 +3152,7 @@ css_motions_apply(
 	int kind;
 	int error;
 
-	record = motion_find(motions, element);
+	record = motion_find_pseudo(motions, element, pseudo);
 	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
 		return 0;
 	now = motion_now(motions);
@@ -3140,7 +3163,7 @@ css_motions_apply(
 	if (record == NULL) {
 		if (!any)
 			return 0;
-		record = motion_add(motions, element);
+		record = motion_add(motions, element, pseudo);
 		if (record == NULL)
 			return ENOMEM;
 	}
@@ -3149,7 +3172,15 @@ css_motions_apply(
 	if (record->idle && before != NULL)
 		motion_channels_free(record);
 	record->idle = 0;
-	if (record->channel == NULL) {
+	if (record->channel == NULL && pseudo != CSS_PSEUDO_ELEMENT_NONE && any) {
+		/*
+		 * A pseudo-element keeps no style of its own to change from: its channels stay, holding the values of its last
+		 * computation (the first one only takes them).
+		 */
+		record->channel = calloc(MOTION_CHANNELS_ALL, sizeof(*record->channel));
+		if (record->channel == NULL)
+			return ENOMEM;
+	} else if (record->channel == NULL) {
 		error = motion_channels_take(motions, record, before, style, items, ticked);
 		if (error != 0)
 			return error;
@@ -3224,7 +3255,7 @@ css_motions_apply(
 	}
 	if (!any && !record->anim_seen) {
 		if ((record->channel == NULL || idle) && !motion_script_live(record, now))
-			motion_remove_slot(motions, motion_find_slot(motions, element));
+			motion_remove_slot(motions, motion_find_slot(motions, element, pseudo));
 	} else {
 		record->anim_seen = 0;
 	}
@@ -3304,7 +3335,7 @@ css_motions_drop_tree(
 	struct css_motions *motions,
 	const struct dom_node *node)
 {
-	struct dom_element **found;
+	struct motion_record **found;
 	size_t index;
 	size_t count;
 
@@ -3318,10 +3349,10 @@ css_motions_drop_tree(
 		if (motions->slots[index] == NULL)
 			continue;
 		if (motion_moved(motions->slots[index]) || dom_is_host_including_inclusive_ancestor(node, &motions->slots[index]->element->node))
-			found[count++] = motions->slots[index]->element;
+			found[count++] = motions->slots[index];
 	}
 	for (index = 0; index < count; index++)
-		motion_drop_slot(motions, motion_find_slot(motions, found[index]));
+		motion_drop_slot(motions, motion_find_slot(motions, found[index]->element, found[index]->pseudo));
 	free(found);
 }
 
@@ -3424,6 +3455,10 @@ css_motions_mark(
 		}
 		if (touched)
 			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+
+		/* A pseudo-element's style is computed as its element's boxes are made: the element is laid out again. */
+		if (touched && record->pseudo != CSS_PSEUDO_ELEMENT_NONE)
+			dom_changes_mark_layout(&record->element->node);
 	}
 	if (turning && step)
 		motions->turn_at = now + MOTION_TURN_STEP;
@@ -3469,6 +3504,22 @@ css_motions_turn_rest(
 	return unseen ? -1 : 0;
 }
 
+/* Forgets the record of a pseudo-element of an element that has no box (the layout made none): what ran of it ends. */
+void
+css_motions_forget_pseudo(
+	struct css_motions *motions,
+	const struct dom_element *element,
+	int pseudo)
+{
+	size_t slot;
+
+	if (motions == NULL || motions->pseudo_count == 0U || pseudo == CSS_PSEUDO_ELEMENT_NONE)
+		return;
+	slot = motion_find_slot(motions, element, pseudo);
+	if (motions->slots[slot] != NULL)
+		motion_remove_slot(motions, slot);
+}
+
 /* A layout begins: the records made from now on are of its epoch. */
 void
 css_motions_layout_begin(
@@ -3482,7 +3533,7 @@ void
 css_motions_layout_retry(
 	struct css_motions *motions)
 {
-	struct dom_element **found;
+	struct motion_record **found;
 	size_t index;
 	size_t count;
 
@@ -3494,10 +3545,10 @@ css_motions_layout_retry(
 	count = 0;
 	for (index = 0; index < motions->capacity; index++) {
 		if (motions->slots[index] != NULL && motions->slots[index]->born == motions->epoch)
-			found[count++] = motions->slots[index]->element;
+			found[count++] = motions->slots[index];
 	}
 	for (index = 0; index < count; index++)
-		motion_remove_slot(motions, motion_find_slot(motions, found[index]));
+		motion_remove_slot(motions, motion_find_slot(motions, found[index]->element, found[index]->pseudo));
 	free(found);
 }
 
@@ -3861,7 +3912,7 @@ css_motions_forget_unshown(
 	int (*shown)(void *context, const struct dom_element *element),
 	void *context)
 {
-	struct dom_element **found;
+	struct motion_record **found;
 	size_t index;
 	size_t count;
 
@@ -3875,12 +3926,12 @@ css_motions_forget_unshown(
 		if (motions->slots[index] == NULL)
 			continue;
 		if (motion_moved(motions->slots[index]) || (motions->slots[index]->scripted_count == 0 && !shown(context, motions->slots[index]->element)))
-			found[count++] = motions->slots[index]->element;
+			found[count++] = motions->slots[index];
 	}
 	for (index = 0; index < count; index++) {
 		size_t slot;
 
-		slot = motion_find_slot(motions, found[index]);
+		slot = motion_find_slot(motions, found[index]->element, found[index]->pseudo);
 		if (motion_moved(motions->slots[slot]))
 			motion_forget_moved(motions, slot);
 		else
@@ -3916,6 +3967,7 @@ int
 css_motions_animation_names(
 	struct css_motions *motions,
 	struct dom_element *element,
+	int pseudo,
 	const struct vm_string *const *names,
 	int count)
 {
@@ -3929,9 +3981,9 @@ css_motions_animation_names(
 	int old;
 	int at;
 
-	record = motion_find(motions, element);
+	record = motion_find_pseudo(motions, element, pseudo);
 	if (record == NULL) {
-		record = motion_add(motions, element);
+		record = motion_add(motions, element, pseudo);
 		if (record == NULL)
 			return ENOMEM;
 	}
@@ -3990,6 +4042,7 @@ int
 css_motions_animation_progress(
 	struct css_motions *motions,
 	struct dom_element *element,
+	int pseudo,
 	int index,
 	const struct css_animation *animation,
 	float *progress)
@@ -4008,7 +4061,7 @@ css_motions_animation_progress(
 	int ended;
 	int reverse;
 
-	record = motion_find(motions, element);
+	record = motion_find_pseudo(motions, element, pseudo);
 	clock = motion_clock_at(record, index);
 	if (clock == NULL)
 		return 0;
@@ -4127,7 +4180,7 @@ css_motions_script_change(
 		memcpy(copy, from, length * sizeof(*copy));
 	record = motion_find(motions, element);
 	if (record == NULL) {
-		record = motion_add(motions, element);
+		record = motion_add(motions, element, CSS_PSEUDO_ELEMENT_NONE);
 		if (record == NULL) {
 			free(copy);
 			return ENOMEM;
@@ -4212,6 +4265,7 @@ void
 css_motions_animation_apply(
 	struct css_motions *motions,
 	const struct dom_element *element,
+	int pseudo,
 	int index,
 	const struct css_motion_mask *mask,
 	int moves)
@@ -4219,7 +4273,7 @@ css_motions_animation_apply(
 	struct motion_record *record;
 	struct motion_clock *clock;
 
-	record = motion_find(motions, element);
+	record = motion_find_pseudo(motions, element, pseudo);
 	clock = motion_clock_at(record, index);
 	if (clock == NULL)
 		return;
@@ -4336,7 +4390,7 @@ css_motions_scripted_set(
 	record = motion_find(motions, element);
 	made = record == NULL;
 	if (made) {
-		record = motion_add(motions, element);
+		record = motion_add(motions, element, CSS_PSEUDO_ELEMENT_NONE);
 		if (record == NULL) {
 			css_sheet_destroy(sheet);
 			return ENOMEM;
@@ -4355,7 +4409,7 @@ css_motions_scripted_set(
 			/* A record made for it alone keeps nothing (the element may be out of the document, where none would free it). */
 			css_sheet_destroy(sheet);
 			if (made)
-				motion_remove_slot(motions, motion_find_slot(motions, element));
+				motion_remove_slot(motions, motion_find_slot(motions, element, CSS_PSEUDO_ELEMENT_NONE));
 			return ENOMEM;
 		}
 		record->scripted = grown;
@@ -4415,7 +4469,7 @@ css_motions_scripted_remove(
 		element->animation_scripted = 0;
 	dom_note_change(&element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 	if (record->scripted_count == 0 && (!dom_is_connected(&element->node) || element->node.document != record->document))
-		motion_remove_slot(motions, motion_find_slot(motions, element));
+		motion_remove_slot(motions, motion_find_slot(motions, element, CSS_PSEUDO_ELEMENT_NONE));
 	return 1;
 }
 

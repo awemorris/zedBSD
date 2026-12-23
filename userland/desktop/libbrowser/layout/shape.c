@@ -92,8 +92,8 @@ shape_length(
 	const struct css_length *length,
 	float reference)
 {
-	if (length->unit == CSS_UNIT_PERCENT)
-		return length->value * reference / 100.0f + length->offset;
+	if (css_length_relative(length))
+		return css_length_at(length, reference);
 	return length->value + length->offset;
 }
 

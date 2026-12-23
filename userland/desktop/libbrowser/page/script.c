@@ -5419,6 +5419,7 @@ page_set_time(
 
 	/* The spares of the canvases no longer drawn go. */
 	canvas_spares_sweep(&page->canvas_spares, page->now);
+	page_child_tree_settle(page);
 
 	/* The web fonts read while a script ran come before the timers. */
 	page_fonts_release_held(page);

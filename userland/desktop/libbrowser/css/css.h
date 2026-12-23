@@ -111,6 +111,8 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_FIRST_LINE 11
 /* A list item's marker, whose style only scripts ask for (it makes no box of its own here). */
 #define CSS_PSEUDO_ELEMENT_MARKER 12
+/* The box drawn behind an element in the top layer (a modal dialog, an open popover), over the rest of the page. */
+#define CSS_PSEUDO_ELEMENT_BACKDROP 13
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -133,7 +135,12 @@ enum css_unit {
 	CSS_UNIT_FIT_CONTENT,
 	CSS_UNIT_CONTENT,
 	/* A sum with anchor functions, in the style's anchor slot of the property (css_style.anchor). */
-	CSS_UNIT_ANCHOR
+	CSS_UNIT_ANCHOR,
+	/*
+	 * A min(), max() or clamp() with a percentage, kept for the layout to measure: value is the number of its entry in the
+	 * table of kept calculations, and offset what it is with the percentage taken as zero (its value where the whole is not known).
+	 */
+	CSS_UNIT_CALC
 };
 
 /* The most anchor functions in one value, and names in one anchor-name or anchor-scope. */
@@ -485,6 +492,16 @@ enum css_direction {
 	CSS_DIRECTION_RTL
 };
 
+/* The values of unicode-bidi (embed and bidi-override are kept as written, laid out as normal). */
+enum css_unicode_bidi {
+	CSS_UNICODE_BIDI_NORMAL,
+	CSS_UNICODE_BIDI_EMBED,
+	CSS_UNICODE_BIDI_ISOLATE,
+	CSS_UNICODE_BIDI_BIDI_OVERRIDE,
+	CSS_UNICODE_BIDI_ISOLATE_OVERRIDE,
+	CSS_UNICODE_BIDI_PLAINTEXT
+};
+
 /* Physical direction of the inline axis. Other vertical modes are not yet laid out. */
 enum css_writing_mode {
 	CSS_WRITING_HORIZONTAL_TB,
@@ -831,6 +848,46 @@ struct css_length {
 	int unit;
 	float offset;
 };
+
+/* The most arguments a min(), max() or clamp() keeps. */
+#define CSS_CALC_ARGUMENTS 3
+
+/* What a kept calculation does with its arguments. */
+enum css_calc_kept_operation {
+	CSS_CALC_KEPT_SUM,
+	CSS_CALC_KEPT_MIN,
+	CSS_CALC_KEPT_MAX,
+	CSS_CALC_KEPT_CLAMP
+};
+
+/*
+ * A min(), max() or clamp() with a percentage, kept for the layout to measure against the containing block (calckept.c).
+ * Its arguments are sums of pixels, a percentage and a nested kept calculation times a factor; for CSS_CALC_KEPT_SUM the
+ * arguments are added.  nonnegative says a negative result is zero (a property that cannot be negative).
+ * nested is the number of an entry kept before this one, or 0 for none.
+ */
+struct css_calc_kept {
+	int operation;
+	int count;
+	int nonnegative;
+	float px[CSS_CALC_ARGUMENTS];
+	float percent[CSS_CALC_ARGUMENTS];
+	uint32_t nested[CSS_CALC_ARGUMENTS];
+	float factor[CSS_CALC_ARGUMENTS];
+};
+
+/* The kept calculations (calckept.c): the process's table, shared by all engines, an entry never changed once made. */
+uint32_t css_calc_keep(const struct css_calc_kept *calc);
+int css_calc_kept_get(uint32_t entry, struct css_calc_kept *out);
+
+/* Tells whether a length is measured against a whole the layout knows: a percentage, or a kept calculation. */
+int css_length_relative(const struct css_length *length);
+
+/* Gives a length in pixels against a whole of basis pixels: a length in pixels as it is, 0 for the units that are not lengths. */
+float css_length_at(const struct css_length *length, float basis_px);
+
+/* Gives the pixels a kept calculation (CSS_UNIT_CALC, by its entry) comes to against a whole of basis pixels; 0 for an entry there is none of. */
+float css_calc_kept_at(uint32_t entry, float basis_px);
 
 /* How many functions one transform may hold (more makes the declaration invalid). */
 #define CSS_TRANSFORMS 32
@@ -1712,6 +1769,8 @@ struct css_style {
 	/* The distance between tab stops: CSS_UNIT_NUMBER (times a space with its spacing) or CSS_UNIT_PX (not negative; inherited). */
 	struct css_length tab_size;
 	int direction;
+	/* unicode-bidi (enum css_unicode_bidi; not inherited). */
+	int unicode_bidi;
 	int writing_mode;
 	/* sideways-lr (1) or sideways-rl (2), reported as written; writing_mode is then vertical-lr or vertical-rl. */
 	int writing_sideways;
@@ -1750,6 +1809,8 @@ struct css_style {
 	int cursor;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
 	int pointer_events;
+	/* Whether the element is inert (the inert attribute on it or above it, or a display a transition holds after the cascade gave none): no box of it is the target of the pointer. */
+	int inert;
 	/* image-rendering: 0 auto (and -webkit-optimize-contrast, which Chrome smooths like it), 1 pixelated, 2 crisp-edges (an image is scaled by its nearest texels), 3 -webkit-optimize-contrast (named apart only for the computed value). */
 	int image_rendering;
 	/* The lines of text decoration its text draws (CSS_DECORATION_UNDERLINE, _OVERLINE and _LINE_THROUGH): those its text-decoration-line sets, and those its parent carries on to it (the cascade decides where they stop). */
@@ -2165,8 +2226,10 @@ void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *conte
  * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)
  * giving the values a first change starts from; gives ENOMEM when it cannot.
  */
-int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, const struct css_style *before,
-    struct css_style *style, int ticked);
+int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, int pseudo,
+    const struct css_style *before, struct css_style *style, int ticked);
+/* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
+void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*
@@ -2204,9 +2267,9 @@ int css_motions_cascade_style(const struct css_motions *motions, const struct do
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
 void css_motions_forget_unshown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
 /* Gives an element the clocks of the animations its style asks for (the names of its animation-name in order; NULL for one with no animation to run). */
-int css_motions_animation_names(struct css_motions *motions, struct dom_element *element, const struct vm_string *const *names, int count);
+int css_motions_animation_names(struct css_motions *motions, struct dom_element *element, int pseudo, const struct vm_string *const *names, int count);
 /* The progress (0 to 1) an element's animation (the index of its name) has by the clock; 0 when it has no effect now. */
-int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, int index, const struct css_animation *animation, float *progress);
+int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, int pseudo, int index, const struct css_animation *animation, float *progress);
 /* The time an element's animation (the index of its name) has run by the clock, in seconds; 0 when the element has no clock there. */
 int css_motions_animation_elapsed(const struct css_motions *motions, const struct dom_element *element, int index, double *elapsed);
 /* How many properties the page's script moves have their changes kept by the motions (numbered by the caller, from 0). */
@@ -2218,7 +2281,7 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 /* Ends the changes kept of the properties of a mask (a bit each) of an element, so that their transitions stop (the properties left its transition list). */
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
-void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, const struct css_motion_mask *mask, int moves);
+void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int pseudo, int index, const struct css_motion_mask *mask, int moves);
 /*
  * The animations a script gave an element (Element.animate), at most CSS_SCRIPTED of them in the order of their numbers.  Their clocks
  * are numbered after the animations of the style's names: CSS_ANIMATIONS + the index here.
@@ -2486,6 +2549,8 @@ struct css_cascade_times *css_engine_times(const struct css_engine *engine);
  */
 int css_engine_compute_copy(struct css_engine *engine, struct dom_element *element, const struct dom_element *root, const struct css_style *parent, struct css_style *style);
 int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *element_style, struct css_style *style);
+/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end. */
+void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);

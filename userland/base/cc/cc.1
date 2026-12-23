@@ -194,7 +194,16 @@ file named by
 replaced by
 .B .s
 in the current directory.
-An operand that is already assembly source is left alone with a warning.
+An assembly source with the suffix
+.B .S
+is preprocessed, as with
+.BR \-E :
+its text goes to the standard output, or to the file named by
+.B \-o
+when there is exactly one file operand.
+An assembly source with the suffix
+.B .s
+is left alone with a warning.
 .TP
 .B \-E
 Stop after preprocessing, and write the preprocessed text, with line markers
@@ -399,14 +408,20 @@ The option has none on an assembly source of suffix
 .BR .s .
 The name of the dependency file is the one given with
 .BR \-MF ,
-or else the name of the object file the source makes (the one named by
+or else the name of the file the source makes with the suffix replaced by
+.B .d
+(or with
+.B .d
+appended when the name has no suffix).
+That file is the one named by
 .B \-o
-with
+when the command has one source operand (the object file with
 .BR \-c ,
-or else the source name with its suffix replaced by
+the assembly text with
+.BR \-S ,
+or the output of the link), or else the source name with its suffix replaced by
 .B .o
-in the current directory) with the suffix replaced by
-.BR .d .
+in the current directory.
 With
 .BR \-E ,
 the file is named by
@@ -423,7 +438,7 @@ The targets of the rule are those given with
 .B \-MT
 and
 .BR \-MQ ,
-or else the object file name.
+or else the name of the file the source makes.
 .TP
 .B \-MMD
 Like
@@ -1424,7 +1439,7 @@ The compiler does not decide what an interactive device is: the streams
 and
 .I stderr
 belong to the C library.
-Every revision except C89 defines
+Every revision defines
 .B __STDC_HOSTED__
 as 1.
 .SS Identifiers
@@ -2164,7 +2179,7 @@ the differences between them are only in the name that the diagnostics give to
 the revision).
 The implementation is a hosted one:
 .B __STDC_HOSTED__
-is 1 from C99 on.
+is 1 in every revision, C89 included.
 .SS Extensions
 The compiler accepts a number of constructs of later revisions of the language, and
 a few of its own, when it reads an earlier revision, because the headers of the
@@ -2795,6 +2810,7 @@ accepts are
 .BR noinline ,
 .BR ms_abi ,
 .BR sysv_abi ,
+.BR regparm ,
 .B constructor
 and
 .BR destructor ,
@@ -2903,6 +2919,35 @@ to
 .BR xmm15 ;
 the floating arguments of the variable part of a call are also in the integer
 register of their slot.
+.PP
+.B regparm(n)
+names the calling convention of a function type on an i386 target: the first
+.I n
+integer arguments, 0 to 3, are passed in
+.BR eax ,
+.B edx
+and
+.B ecx
+in that order instead of on the stack; 0 is the ordinary convention and a larger number is an error.
+A
+.B long long
+takes two registers, the low word first.
+A
+.B float
+or
+.B double
+stays on the stack and uses no register, and once an argument does not fit in the registers left,
+that argument and every later one are on the stack.
+The address of a result that is written to memory is the first register argument, and the
+callee does not pop it.
+A function that takes a variable argument list ignores the attribute.
+An aggregate passed in a register is an error.
+The attribute goes where
+.B ms_abi
+goes, a declaration that names none has the one an earlier declaration of the function named,
+and two function types of different numbers are not compatible.
+Naming two different numbers for one function type is an error.
+On the other targets the attribute gives a warning and is skipped, whatever its number.
 The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
 read; they give a warning.
 Any other attribute written as \fB[[gnu::name]]\fP or \fB[[__gnu__::name]]\fP means what

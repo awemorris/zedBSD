@@ -497,6 +497,7 @@ tests/unit/test_fe_omp_sema.c
 tests/unit/test_fe_omp_split.c
 tests/unit/test_fe_omp_tok.c
 tests/unit/test_fe_parse.c
+tests/unit/test_fe_regparm.c
 tests/unit/test_fe_scope.c
 tests/unit/test_fe_sema.c
 tests/unit/test_fe_tls.c

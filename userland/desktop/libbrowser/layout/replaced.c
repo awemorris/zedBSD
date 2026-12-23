@@ -122,26 +122,26 @@ layout_replaced_size(
 	width_given = replaced_length(&box->style->width, containing_width, &width);
 
 	/* A percentage width has no basis while the content is measured in a very wide room: it is auto there. */
-	if (containing_width >= REPLACED_MEASURE_ROOM && box->style->width.unit == CSS_UNIT_PERCENT)
+	if (containing_width >= REPLACED_MEASURE_ROOM && css_length_relative(&box->style->width))
 		width_given = 0;
 	if (width_given)
 		width = replaced_content_size(box, width, CSS_LEFT, CSS_RIGHT);
 
 	/* Only an svg's unresolved width falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
-	if (!width_given && box->style->width.unit != CSS_UNIT_PERCENT && replaced_is_svg(box))
+	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box))
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
 
 	/* The height: the style's (a percentage only with a definite containing height), or the attribute's. */
 	height = 0;
 	height_given = 0;
 	if (box->style->height.unit == CSS_UNIT_PX ||
-	    (box->style->height.unit == CSS_UNIT_PERCENT && height_definite))
+	    (css_length_relative(&box->style->height) && height_definite))
 		height_given = replaced_length(&box->style->height, containing_height, &height);
 	if (height_given)
 		height = replaced_content_size(box, height, CSS_TOP, CSS_BOTTOM);
 
 	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
-	if (!height_given && box->style->height.unit != CSS_UNIT_PERCENT && replaced_is_svg(box))
+	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box))
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
 
 	/*
@@ -212,18 +212,18 @@ layout_replaced_size(
 
 	/* A percentage width limit has no basis while the content is measured in a very wide room: it is no limit. */
 	if (containing_width >= REPLACED_MEASURE_ROOM) {
-		if (box->style->min_width.unit == CSS_UNIT_PERCENT)
+		if (css_length_relative(&box->style->min_width))
 			min_width = 0;
-		if (box->style->max_width.unit == CSS_UNIT_PERCENT)
+		if (css_length_relative(&box->style->max_width))
 			max_width = -1;
 	}
 	if (box->style->min_height.unit == CSS_UNIT_PX ||
-	    (box->style->min_height.unit == CSS_UNIT_PERCENT && height_definite)) {
+	    (css_length_relative(&box->style->min_height) && height_definite)) {
 		if (!replaced_length(&box->style->min_height, containing_height, &min_height))
 			min_height = 0;
 	}
 	if (box->style->max_height.unit == CSS_UNIT_PX ||
-	    (box->style->max_height.unit == CSS_UNIT_PERCENT && height_definite)) {
+	    (css_length_relative(&box->style->max_height) && height_definite)) {
 		if (!replaced_length(&box->style->max_height, containing_height, &max_height))
 			max_height = -1;
 	}
@@ -524,8 +524,8 @@ replaced_length(
 	}
 
 	/* A definite containing size can be exactly zero; height definiteness is checked by the caller. */
-	if (length->unit == CSS_UNIT_PERCENT && containing >= 0) {
-		*value = layout_percent(containing, length->value, length->offset);
+	if (css_length_relative(length) && containing >= 0) {
+		*value = layout_length_percent(containing, length);
 		return 1;
 	}
 

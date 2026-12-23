@@ -110,6 +110,7 @@ struct parse_state {
 	int inline_mode_word;		/* the attribute words just read named an inline mode: an enum ir_inline_mode, IR_INLINE_DEFAULT when none */
 	int returns_twice;		/* the attribute words just read held returnstwice */
 	int msabi;			/* the attribute words just read held msabi */
+	unsigned regparm;		/* the attribute words just read held regparm1 to regparm3: that number, else 0 */
 };
 
 static int parse_line(struct parse_state *state);
@@ -615,6 +616,7 @@ parse_object(
 	state->inline_mode_word = IR_INLINE_DEFAULT;
 	state->returns_twice = 0;
 	state->msabi = 0;
+	state->regparm = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
@@ -800,6 +802,7 @@ parse_declare(
 	state->inline_mode_word = IR_INLINE_DEFAULT;
 	state->returns_twice = 0;
 	state->msabi = 0;
+	state->regparm = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
@@ -865,6 +868,7 @@ parse_func_head(
 	state->inline_mode_word = IR_INLINE_DEFAULT;
 	state->returns_twice = 0;
 	state->msabi = 0;
+	state->regparm = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
@@ -981,6 +985,8 @@ parse_func_head(
 	func->calls_returns_twice = state->returns_twice;
 	if (state->msabi)
 		func->call_conv = IR_CC_MS_X64;
+	else if (state->regparm != 0)
+		func->call_conv = (enum ir_call_conv)(IR_CC_REGPARM1 + state->regparm - 1U);
 
 	zc_vec_truncate(&state->slot_state, 0);
 	for (position = 0;
@@ -2120,6 +2126,7 @@ parse_call(
 	int variadic;
 	int unprototyped;
 	int msabi;
+	unsigned regparm;
 	int has_fixed;
 	int status;
 
@@ -2184,6 +2191,7 @@ parse_call(
 	variadic = 0;
 	unprototyped = 0;
 	msabi = 0;
+	regparm = 0;
 	has_fixed = 0;
 	fixed = args.count;
 	ret_agg = NULL;
@@ -2208,6 +2216,15 @@ parse_call(
 		} else if (at_word(state, "msabi")) {
 			expect_word(state, "msabi");
 			msabi = 1;
+		} else if (at_word(state, "regparm1")) {
+			expect_word(state, "regparm1");
+			regparm = 1;
+		} else if (at_word(state, "regparm2")) {
+			expect_word(state, "regparm2");
+			regparm = 2;
+		} else if (at_word(state, "regparm3")) {
+			expect_word(state, "regparm3");
+			regparm = 3;
 		} else if (at_word(state, "ret")) {
 			expect_word(state, "ret");
 			status = parse_agg_ref(state, &ret_agg);
@@ -2254,6 +2271,8 @@ parse_call(
 	call->unprototyped = unprototyped;
 	if (msabi)
 		call->call_conv = IR_CC_MS_X64;
+	else if (regparm != 0)
+		call->call_conv = (enum ir_call_conv)(IR_CC_REGPARM1 + regparm - 1U);
 
 	call->ret_type = draft->type;
 	call->ret_agg = ret_agg;
@@ -3553,7 +3572,7 @@ parse_agg_ref(
 	return 0;
 }
 
-/* Refuses the inline, returnstwice and msabi words on a symbol that has no function body. */
+/* Refuses the inline, returnstwice, msabi and regparm words on a symbol that has no function body. */
 static int
 reject_inline_words(
 	struct parse_state *state)
@@ -3580,6 +3599,11 @@ reject_inline_words(
 
 	if (state->msabi) {
 		parse_error(state, "msabi belongs to a function with a body");
+		return -1;
+	}
+
+	if (state->regparm != 0) {
+		parse_error(state, "regparm belongs to a function with a body");
 		return -1;
 	}
 
@@ -3639,6 +3663,15 @@ parse_attrs(
 		} else if (at_word(state, "msabi")) {
 			expect_word(state, "msabi");
 			state->msabi = 1;
+		} else if (at_word(state, "regparm1")) {
+			expect_word(state, "regparm1");
+			state->regparm = 1;
+		} else if (at_word(state, "regparm2")) {
+			expect_word(state, "regparm2");
+			state->regparm = 2;
+		} else if (at_word(state, "regparm3")) {
+			expect_word(state, "regparm3");
+			state->regparm = 3;
 		} else if (at_word(state, "discardable")) {
 			expect_word(state, "discardable");
 			symbol->discardable = 1;

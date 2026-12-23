@@ -1272,7 +1272,7 @@ test_lower_globals(void)
 		"1: LEA v0.4, [s0+0].4",
 		"1: MOV [v0+0].4, $5",
 		"1: MOV [%esp+0].4, v0.4",
-		"1: CALL $g+0 call, {stack=16}",
+		"1: CALL $g+0 pcrel, {stack=16}",
 		"1: MOV %eax.4, $0",
 		"1: RET mask=1",
 		NULL
@@ -1324,13 +1324,13 @@ test_lower_calls(void)
 		"0: MOV v0.4, [%ebp+8].4",
 		"0: JMP b1",
 		"1: MOV [%esp+0].4, v0.4",
-		"1: CALL $g+0 call, {stack=16}",
+		"1: CALL $g+0 pcrel, {stack=16}",
 		"1: MOV v1.4, %eax.4",
 		"1: MOV [%esp+0].4, v1.4",
 		"1: MOV [%esp+4].4, $5",
 		"1: CALL v0.4, {stack=16}",
 		"1: MOV v2.4, %eax.4",
-		"1: CALL $g+0 call, {stack=0}",
+		"1: CALL $g+0 pcrel, {stack=0}",
 		"1: MOV %eax.4, v2.4",
 		"1: RET mask=1",
 		NULL
@@ -1351,7 +1351,7 @@ test_lower_calls(void)
 		"1: MOV [%esp+0].4, v0.4",
 		"1: MOV [%esp+4].4, v1.4",
 		"1: MOV [%esp+8].4, $3",
-		"1: CALL $g+0 call, {stack=16}",
+		"1: CALL $g+0 pcrel, {stack=16}",
 		"1: MOV v2.4, %eax.4",
 		"1: MOV %eax.4, v2.4",
 		"1: RET mask=1",
@@ -1371,7 +1371,7 @@ test_lower_calls(void)
 		"0: JMP b1",
 		"1: MOV [%esp+0].4, v0.4",
 		"1: MOV [%esp+4].4, $7",
-		"1: CALL $g+0 call, {stack=16}",
+		"1: CALL $g+0 pcrel, {stack=16}",
 		"1: MOV v1.4, %eax.4",
 		"1: MOV %eax.4, v1.4",
 		"1: RET mask=1",
@@ -1403,6 +1403,17 @@ test_lower_calls(void)
 	};
 	static const char *const call_targets_expected[] = {
 		"0: JMP b1",
+		"1: CALL $ext+0 pcrel, {stack=0}",
+		"1: CALL $local_one+0 pcrel, {stack=0}",
+		"1: CALL $exported+0 pcrel, {stack=0}",
+		"1: CALL $hidden_one+0 pcrel, {stack=0}",
+		"1: RET mask=0",
+		NULL
+	};
+	/* Position-independent code calls a symbol that may be bound elsewhere through the PLT; other code never does. */
+	static const char *const call_targets_pic_expected[] = {
+		"0: GOT_BASE %ebx.4",
+		"0: JMP b1",
 		"1: CALL $ext+0 call, {stack=0}",
 		"1: CALL $local_one+0 pcrel, {stack=0}",
 		"1: CALL $exported+0 call, {stack=0}",
@@ -1415,6 +1426,9 @@ test_lower_calls(void)
 	expect_function_with("narrow arguments without extension", narrow_arguments_without_extension_ir, "f", 0, 0, narrow_arguments_without_extension_expected);
 	expect_function_with("variadic", variadic_ir, "f", 0, 0, variadic_expected);
 	expect_function_with("call targets", call_targets_ir, "f", 0, 0, call_targets_expected);
+	fixture_pic = 1;
+	expect_function_with("call targets pic", call_targets_ir, "f", 0, 0, call_targets_pic_expected);
+	fixture_pic = 0;
 }
 
 /* Checks lower integer pair arithmetic: a 64-bit add, subtract and negate: the carry chain over the two halves, with the halves of the IR registers numbered first. */
@@ -1915,12 +1929,12 @@ test_lower_integer_pair_call(void)
 		"1: MOV [%esp+8].4, v6.4",
 		"1: MOV [%esp+12].4, $7",
 		"1: MOV [%esp+16].4, $0",
-		"1: CALL $g+0 call, {stack=32}",
+		"1: CALL $g+0 pcrel, {stack=32}",
 		"1: MOV v2.4, %eax.4",
 		"1: MOV v3.4, %edx.4",
 		"1: MOV [%esp+0].4, v2.4",
 		"1: MOV [%esp+4].4, v3.4",
-		"1: CALL $g+0 call, {stack=16}",
+		"1: CALL $g+0 pcrel, {stack=16}",
 		"1: MOV v4.4, %eax.4",
 		"1: MOV v5.4, %edx.4",
 		"1: MOV %eax.4, v4.4",
@@ -2170,7 +2184,7 @@ test_lower_struct_arguments(void)
 		"1: MOV v3.4, [v1+36].4",
 		"1: MOV [%esp+48].4, v3.4",
 		"1: MOV [%esp+52].4, $7",
-		"1: CALL $g+0 call, {stack=64}",
+		"1: CALL $g+0 pcrel, {stack=64}",
 		"1: RET mask=0",
 		NULL
 	};
@@ -2245,7 +2259,7 @@ test_lower_struct_result(void)
 		"0: JMP b1",
 		"1: LEA v0.4, [s0+0].4",
 		"1: MOV [%esp+0].4, v0.4",
-		"1: CALL $g+0 call, {stack=16}",
+		"1: CALL $g+0 pcrel, {stack=16}",
 		"1: SP_ADJUST $-4",
 		"1: MOV %eax.4, $0",
 		"1: RET mask=1",
@@ -2268,13 +2282,13 @@ test_lower_struct_result(void)
 		"0: MOV [%esp+0].4, v2.4",
 		"0: MOV [%esp+4].4, v3.4",
 		"0: MOV [%esp+8].4, $40",
-		"0: CALL $memcpy+0 call, {stack=16}",
+		"0: CALL $memcpy+0 pcrel, {stack=16}",
 		"0: JMP b1",
 		"1: LEA v0.4, [s0+0].4",
 		"1: MOV [%esp+0].4, v1.4",
 		"1: MOV [%esp+4].4, v0.4",
 		"1: MOV [%esp+8].4, $40",
-		"1: CALL $memcpy+0 call, {stack=16}",
+		"1: CALL $memcpy+0 pcrel, {stack=16}",
 		"1: MOV %eax.4, v1.4",
 		"1: RET_POP $4",
 		NULL
@@ -2326,7 +2340,7 @@ test_complex_float_return_isel(void)
 	static const char *const ignored_expected[] = {
 		"0: JMP b1",
 		"1: LEA v0.4, [s0+0].4",
-		"1: CALL $g+0 call, {stack=0}",
+		"1: CALL $g+0 pcrel, {stack=0}",
 		"1: MOV [v0+0].4, %eax.4",
 		"1: MOV [v0+4].4, %edx.4",
 		"1: MOV %eax.4, $0",
@@ -2350,7 +2364,7 @@ test_complex_float_return_isel(void)
 		"0: JMP b1",
 		"1: LEA v0.4, [s0+0].4",
 		"1: MOV [%esp+0].4, $5",
-		"1: CALL $g+0 call, {stack=16}",
+		"1: CALL $g+0 pcrel, {stack=16}",
 		"1: MOV [v0+0].4, %eax.4",
 		"1: MOV [v0+4].4, %edx.4",
 		"1: MOV v1.4, [v0+4].4",
@@ -2373,7 +2387,7 @@ test_complex_float_return_isel(void)
 	static const char *const forward_expected[] = {
 		"0: JMP b1",
 		"1: LEA v0.4, [s0+0].4",
-		"1: CALL $g+0 call, {stack=0}",
+		"1: CALL $g+0 pcrel, {stack=0}",
 		"1: MOV [v0+0].4, %eax.4",
 		"1: MOV [v0+4].4, %edx.4",
 		"1: MOV %eax.4, [v0+0].4",
@@ -2423,7 +2437,7 @@ test_complex_float_return_isel(void)
 		"0: JMP b1",
 		"1: LEA v0.4, [s0+0].4",
 		"1: MOV [%esp+0].4, v0.4",
-		"1: CALL $g+0 call, {stack=16}",
+		"1: CALL $g+0 pcrel, {stack=16}",
 		"1: SP_ADJUST $-4",
 		"1: MOV %eax.4, $0",
 		"1: RET mask=1",
@@ -2478,7 +2492,7 @@ test_lower_block_memory(void)
 		"1: MOV [%esp+0].4, v0.4",
 		"1: MOV [%esp+4].4, v1.4",
 		"1: MOV [%esp+8].4, $200",
-		"1: CALL $memcpy+0 call, {stack=16}",
+		"1: CALL $memcpy+0 pcrel, {stack=16}",
 		"1: MOV [v0+0].4, $16843009",
 		"1: MOV [v0+4].1, $1",
 		"1: MOV v4.4, v2.4",
@@ -2491,11 +2505,11 @@ test_lower_block_memory(void)
 		"1: MOV [%esp+0].4, v0.4",
 		"1: MOV [%esp+4].4, $0",
 		"1: MOV [%esp+8].4, $256",
-		"1: CALL $memset+0 call, {stack=16}",
+		"1: CALL $memset+0 pcrel, {stack=16}",
 		"1: MOV [%esp+0].4, v0.4",
 		"1: MOV [%esp+4].4, v2.4",
 		"1: MOV [%esp+8].4, $100",
-		"1: CALL $memset+0 call, {stack=16}",
+		"1: CALL $memset+0 pcrel, {stack=16}",
 		"1: RET mask=0",
 		NULL
 	};
@@ -2565,7 +2579,7 @@ test_lower_block_memory(void)
 		"1: MOV [%esp+0].4, v0.4",
 		"1: MOV [%esp+4].4, v1.4",
 		"1: MOV [%esp+8].4, $33",
-		"1: CALL $memcpy+0 call, {stack=16}",
+		"1: CALL $memcpy+0 pcrel, {stack=16}",
 		"1: MOV [v0+0].4, $-1",
 		"1: MOV [v0+0].2, $-32640",
 		"1: MOV [v0+2].1, $-128",
@@ -2603,7 +2617,7 @@ test_lower_block_memory(void)
 		"1: MOV [%esp+0].4, v0.4",
 		"1: MOV [%esp+4].4, v2.4",
 		"1: MOV [%esp+8].4, $33",
-		"1: CALL $memset+0 call, {stack=16}",
+		"1: CALL $memset+0 pcrel, {stack=16}",
 		"1: RET mask=0",
 		NULL
 	};
@@ -2777,15 +2791,15 @@ test_lower_hard_float_moves(void)
 		"1: MOV [%esp+4].4, v9.4",
 		"1: MOV v10.4, [s0+0].4",
 		"1: MOV [%esp+8].4, v10.4",
-		"1: CALL $h+0 call, {stack=16}",
+		"1: CALL $h+0 pcrel, {stack=16}",
 		"1: FSTP [s6+0].8, $8",
-		"1: CALL $g+0 call, {stack=0}",
+		"1: CALL $g+0 pcrel, {stack=0}",
 		"1: FPOP",
 		"1: MOV v11.4, [s1+0].4",
 		"1: MOV [%esp+0].4, v11.4",
 		"1: MOV v12.4, [s1+4].4",
 		"1: MOV [%esp+4].4, v12.4",
-		"1: CALL $h+0 call, {stack=16}",
+		"1: CALL $h+0 pcrel, {stack=16}",
 		"1: FLD [s6+0].8, $8",
 		"1: RET mask=0",
 		NULL
@@ -2846,10 +2860,10 @@ test_lower_soft_float_moves(void)
 		"1: MOV [%esp+0].4, v4.4",
 		"1: MOV [%esp+4].4, v5.4",
 		"1: MOV [%esp+8].4, v8.4",
-		"1: CALL $h+0 call, {stack=16}",
+		"1: CALL $h+0 pcrel, {stack=16}",
 		"1: MOV v6.4, %eax.4",
 		"1: MOV v7.4, %edx.4",
-		"1: CALL $g+0 call, {stack=0}",
+		"1: CALL $g+0 pcrel, {stack=0}",
 		"1: MOV v11.4, %eax.4",
 		"1: MOV %eax.4, v6.4",
 		"1: MOV %edx.4, v7.4",
@@ -2902,28 +2916,28 @@ test_lower_runtime_calls(void)
 		"1: MOV [%esp+4].4, v1.4",
 		"1: MOV [%esp+8].4, v2.4",
 		"1: MOV [%esp+12].4, v3.4",
-		"1: CALL $__divdi3+0 call, {stack=16}",
+		"1: CALL $__divdi3+0 pcrel, {stack=16}",
 		"1: MOV v4.4, %eax.4",
 		"1: MOV v5.4, %edx.4",
 		"1: MOV [%esp+0].4, v4.4",
 		"1: MOV [%esp+4].4, v5.4",
 		"1: MOV [%esp+8].4, v2.4",
 		"1: MOV [%esp+12].4, v3.4",
-		"1: CALL $__muldi3+0 call, {stack=16}",
+		"1: CALL $__muldi3+0 pcrel, {stack=16}",
 		"1: MOV v6.4, %eax.4",
 		"1: MOV v7.4, %edx.4",
 		"1: MOV v12.4, v2.4",
 		"1: MOV [%esp+0].4, v6.4",
 		"1: MOV [%esp+4].4, v7.4",
 		"1: MOV [%esp+8].4, v12.4",
-		"1: CALL $__ashldi3+0 call, {stack=16}",
+		"1: CALL $__ashldi3+0 pcrel, {stack=16}",
 		"1: MOV v8.4, %eax.4",
 		"1: MOV v9.4, %edx.4",
 		"1: MOV [%esp+0].4, v8.4",
 		"1: MOV [%esp+4].4, v9.4",
 		"1: MOV [%esp+8].4, $10",
 		"1: MOV [%esp+12].4, $0",
-		"1: CALL $__udivdi3+0 call, {stack=16}",
+		"1: CALL $__udivdi3+0 pcrel, {stack=16}",
 		"1: MOV v10.4, %eax.4",
 		"1: MOV v11.4, %edx.4",
 		"1: MOV %eax.4, v10.4",
@@ -2949,7 +2963,7 @@ test_lower_runtime_calls(void)
 		"1: MOV [%esp+4].4, v1.4",
 		"1: MOV [%esp+8].4, v2.4",
 		"1: MOV [%esp+12].4, v3.4",
-		"1: CALL $__adddf3+0 call, {stack=16}",
+		"1: CALL $__adddf3+0 pcrel, {stack=16}",
 		"1: MOV v4.4, %eax.4",
 		"1: MOV v5.4, %edx.4",
 		"1: MOV %eax.4, v4.4",
@@ -3065,7 +3079,7 @@ test_lower_narrow_extensions(void)
 		"1: MOV [%esp+8].4, v6.4",
 		"1: MOV v7.4, $200",
 		"1: MOV [%esp+12].4, v7.4",
-		"1: CALL $g+0 call, {stack=16}",
+		"1: CALL $g+0 pcrel, {stack=16}",
 		"1: MOV v3.4, %eax.4",
 		"1: MOV v8.4, v3.4",
 		"1: SHL v8.4, $24",
@@ -3424,6 +3438,208 @@ test_tls_general_dynamic(void)
 	CHECK_U64(info.implicit_uses != NULL ? info.implicit_uses[1] : 0, CG_REG_NONE);
 	CHECK_U64(info.clobbers[0], I386_EAX);
 	call.op[0] = cg_opd_sym(1, 0, CG_REF_CALL);
+	i386_operand_info(&call, &info);
+	CHECK(info.implicit_uses == NULL);
+}
+
+/*
+ * Checks regparm: what arrives in eax, edx and ecx is moved out first, before a load from the stack; a call moves its register arguments in just before the call, which names how many registers carry them; a result in memory has its address in eax and is returned with a plain ret; an aggregate in a register is refused.
+ */
+static void
+test_lower_regparm(void)
+{
+	static const char *const entry_ir[] = {
+		"func $f global regparm2 (i32 v1, i32 v2, i32 v3) -> i32 {",
+		"b0:",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const entry_expected[] = {
+		"0: MOV v0.4, %eax.4",
+		"0: MOV v1.4, %edx.4",
+		"0: MOV v2.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: MOV %eax.4, v2.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const entry_pair_ir[] = {
+		"func $f global regparm3 (i8 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	/* The halves of the long long are v0 and v1, numbered before the char: the char is in eax, the long long in edx:ecx. */
+	static const char *const entry_pair_expected[] = {
+		"0: MOV v2.4, %eax.4",
+		"0: MOV v0.4, %edx.4",
+		"0: MOV v1.4, %ecx.4",
+		"0: JMP b1",
+		"1: MOV %eax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const entry_result_ir[] = {
+		"agg A0 size 12 align 4",
+		"func $f global regparm2 (i32 v1, i32 v2) -> blk A0 {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v3 = slotaddr s0",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	/* The address of the result is in eax and the first int in edx; the second int is the first word on the stack; the return is a plain ret. */
+	static const char *const entry_result_expected[] = {
+		"0: MOV v3.4, %eax.4",
+		"0: MOV v0.4, %edx.4",
+		"0: MOV v1.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: LEA v2.4, [s0+0].4",
+		"1: MOV v4.4, [v2+0].4",
+		"1: MOV [v3+0].4, v4.4",
+		"1: MOV v4.4, [v2+4].4",
+		"1: MOV [v3+4].4, v4.4",
+		"1: MOV v4.4, [v2+8].4",
+		"1: MOV [v3+8].4, v4.4",
+		"1: MOV %eax.4, v3.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const call_ir[] = {
+		"declare func $g",
+		"func $f global (i32 v1, i32 v2, i32 v3) -> i32 {",
+		"b0:",
+		"  v4 = call.i32 $g(i32 v1, i32 v2, i32 v3) regparm2",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	/* The third int is stored first; the two registers are loaded together before the call, which names 2 registers. */
+	static const char *const call_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: MOV v1.4, [%ebp+12].4",
+		"0: MOV v2.4, [%ebp+16].4",
+		"0: JMP b1",
+		"1: MOV [%esp+0].4, v2.4",
+		"1: MOV %eax.4, v0.4",
+		"1: MOV %edx.4, v1.4",
+		"1: CALL $g+0 pcrel, {stack=16}, {stack=2}",
+		"1: MOV v3.4, %eax.4",
+		"1: MOV %eax.4, v3.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const call_result_ir[] = {
+		"agg A0 size 12 align 4",
+		"declare func $g",
+		"func $f global () -> i32 {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.blk $g(i32 7) regparm2 ret A0 [v1]",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	/* The address of the result is in eax, the 7 in edx, nothing is on the stack and nothing is popped after the call. */
+	static const char *const call_result_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV %eax.4, v0.4",
+		"1: MOV %edx.4, $7",
+		"1: CALL $g+0 pcrel, {stack=0}, {stack=2}",
+		"1: MOV %eax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const call_pair_ir[] = {
+		"declare func $g",
+		"func $f global (i64 v1, i8 v2) -> i64 {",
+		"b0:",
+		"  v3 = call.i64 $g(i64 v1, i8 v2) regparm3",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	/* The long long is in eax:edx and the char in ecx, all three registers. */
+	static const char *const call_pair_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: MOV v1.4, [%ebp+12].4",
+		"0: MOVZX v4.4, [%ebp+16].1",
+		"0: JMP b1",
+		"1: MOV %eax.4, v0.4",
+		"1: MOV %edx.4, v1.4",
+		"1: MOV %ecx.4, v4.4",
+		"1: CALL $g+0 pcrel, {stack=0}, {stack=3}",
+		"1: MOV v2.4, %eax.4",
+		"1: MOV v3.4, %edx.4",
+		"1: MOV %eax.4, v2.4",
+		"1: MOV %edx.4, v3.4",
+		"1: RET mask=3",
+		NULL
+	};
+	static const char *const call_aggregate_ir[] = {
+		"agg A0 size 4 align 4",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1) regparm1",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const entry_aggregate_ir[] = {
+		"agg A0 size 4 align 4",
+		"func $f global regparm1 (blk A0 s0) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	struct cg_inst call;
+	struct cg_operand_info info;
+
+	expect_function_with("regparm entry", entry_ir, "f", 0, 0, entry_expected);
+	expect_function_with("regparm entry with a long long", entry_pair_ir, "f", 0, 0, entry_pair_expected);
+	expect_function_with("regparm entry with a result in memory", entry_result_ir, "f", 0, 0, entry_result_expected);
+	expect_function_with("regparm call", call_ir, "f", 0, 0, call_expected);
+	expect_function_with("regparm call with a result in memory", call_result_ir, "f", 0, 0, call_result_expected);
+	expect_function_with("regparm call with a long long and a char", call_pair_ir, "f", 0, 0, call_pair_expected);
+
+	/* An aggregate that would go in a register is refused, the call naming its place and the entry the function. */
+	expect_refusal("aggregate argument", call_aggregate_ir, "f", 0, "an aggregate argument of a function with the regparm attribute is not supported");
+	expect_refusal("aggregate parameter", entry_aggregate_ir, "f", 0, "f: an aggregate parameter of a function with the regparm attribute is not supported");
+
+	/* The call reads the registers that carry arguments: none when it names none, the first one, two or three otherwise. */
+	memset(&call, 0, sizeof(call));
+	call.opcode = I386_CALL;
+	call.operand_count = 3;
+	call.op[0] = cg_opd_sym(1, 0, CG_REF_CALL);
+	call.op[1] = cg_opd_imm(0, 4);
+	call.op[2] = cg_opd_imm(1, 4);
+	i386_operand_info(&call, &info);
+	CHECK(info.is_call);
+	CHECK(info.implicit_uses != NULL);
+	CHECK_U64(info.implicit_uses[0], I386_EAX);
+	CHECK_U64(info.implicit_uses[1], CG_REG_NONE);
+	call.op[2] = cg_opd_imm(2, 4);
+	i386_operand_info(&call, &info);
+	CHECK_U64(info.implicit_uses[0], I386_EAX);
+	CHECK_U64(info.implicit_uses[1], I386_EDX);
+	CHECK_U64(info.implicit_uses[2], CG_REG_NONE);
+	call.op[2] = cg_opd_imm(3, 4);
+	i386_operand_info(&call, &info);
+	CHECK_U64(info.implicit_uses[0], I386_EAX);
+	CHECK_U64(info.implicit_uses[1], I386_EDX);
+	CHECK_U64(info.implicit_uses[2], I386_ECX);
+	CHECK_U64(info.implicit_uses[3], CG_REG_NONE);
+	call.operand_count = 2;
 	i386_operand_info(&call, &info);
 	CHECK(info.implicit_uses == NULL);
 }
@@ -10442,6 +10658,7 @@ main(void)
 	test_lower_switch_chain();
 	test_lower_struct_arguments();
 	test_lower_struct_result();
+	test_lower_regparm();
 	test_complex_float_return_isel();
 	test_lower_block_memory();
 	test_lower_alloca_and_stack();

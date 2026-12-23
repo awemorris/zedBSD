@@ -50,7 +50,8 @@
  * GOT_BASE, which the emitter writes as a call to the next instruction, a pop
  * of its address into ebx and the addition of the distance to the table;
  * ebx is saved and restored like any callee-saved register.  A function that
- * does not reach the table does not set ebx up.
+ * does not reach the table does not set ebx up.  Code that is not position
+ * independent calls every symbol directly (R_386_PC32), as it never sets ebx up.
  */
 
 #include <string.h>
@@ -174,6 +175,19 @@ static const cg_reg i386_pop_return_uses[] = {
  */
 static const cg_reg i386_tls_call_uses[] = {
 	I386_EAX, CG_REG_NONE
+};
+
+/* The registers regparm passes arguments in, in order. */
+static const cg_reg i386_regparm_registers[3] = {
+	I386_EAX, I386_EDX, I386_ECX
+};
+
+/* The registers a call of regparm reads, by how many carry arguments, each terminated. */
+static const cg_reg i386_regparm_uses[4][4] = {
+	{ CG_REG_NONE, CG_REG_NONE, CG_REG_NONE, CG_REG_NONE },
+	{ I386_EAX, CG_REG_NONE, CG_REG_NONE, CG_REG_NONE },
+	{ I386_EAX, I386_EDX, CG_REG_NONE, CG_REG_NONE },
+	{ I386_EAX, I386_EDX, I386_ECX, CG_REG_NONE }
 };
 
 /*
@@ -314,6 +328,7 @@ static void i386_lower_runtime_call(struct i386_isel *isel, const char *name, co
 static void i386_lower_call(struct i386_isel *isel, const struct ir_inst *inst);
 static void i386_store_argument(struct i386_isel *isel, const struct ir_call_arg *arg, const struct i386_arg_loc *loc);
 static void i386_take_call_result(struct i386_isel *isel, const struct ir_inst *inst);
+static void i386_regparm_sources(struct i386_isel *isel, const struct ir_inst *inst, const struct ir_call_arg *arg, const struct i386_arg_loc *loc, struct cg_operand *sources);
 static void i386_lower_return(struct i386_isel *isel, const struct ir_inst *inst);
 static void i386_lower_branch(struct i386_isel *isel, const struct ir_inst *inst);
 static void i386_lower_switch(struct i386_isel *isel, const struct ir_inst *inst);
@@ -567,6 +582,8 @@ i386_operand_info(
 		/* The call that finds a thread-local block takes its argument in eax. */
 		if (i386_is_tls_call_target(&inst->op[0]))
 			info->implicit_uses = i386_tls_call_uses;
+		else if (inst->operand_count > 2 && inst->op[2].kind == CG_OPD_IMM)
+			info->implicit_uses = i386_regparm_uses[(unsigned)inst->op[2].u.imm & 3U];
 		break;
 
 	case I386_RET:
@@ -992,6 +1009,7 @@ i386_lower_entry(
 	struct cg_operand object;
 	unsigned count;
 	unsigned number;
+	unsigned word;
 
 	func = isel->func;
 	count = (unsigned)func->params.count;
@@ -999,8 +1017,33 @@ i386_lower_entry(
 	/* Lays out the parameters as a caller would have placed them. */
 	i386_layout_params(isel->module, func, isel->arena, &isel->params);
 
+	/* First what arrives in registers by regparm is moved out of them, before anything else can use them. */
+	if (isel->params.hidden_in_register) {
+		isel->hidden_return = i386_new_register(isel);
+		i386_emit2(isel, I386_MOV, cg_opd_reg(isel->hidden_return, 4), cg_opd_reg(I386_EAX, 4));
+	}
+
+	for (number = 0;
+	     number < count;
+	     number++) {
+		param = ir_param_at(func, number);
+		loc = &isel->params.args[number];
+		if (loc->reg_count == 0)
+			continue;
+
+		if (param->type == IR_BLK) {
+			zc_error(isel->diag, NULL, "%s: an aggregate parameter of a function with the regparm attribute is not supported", isel->out->name);
+			continue;
+		}
+
+		for (word = 0;
+		     word < loc->reg_count;
+		     word++)
+			i386_move_word(isel, i386_result_word(isel, param->vreg, word), cg_opd_reg(i386_regparm_registers[loc->reg_index + word], 4));
+	}
+
 	/* A result in memory comes with its address as the first word of the arguments; keep it for the return. */
-	if (isel->params.ret.by_hidden_pointer) {
+	if (isel->params.ret.by_hidden_pointer && !isel->params.hidden_in_register) {
 		isel->hidden_return = i386_new_register(isel);
 		source = cg_opd_mem(I386_EBP, CG_REG_NONE, 1, I386_ARGUMENT_OFFSET, 4);
 		i386_emit2(isel, I386_MOV, cg_opd_reg(isel->hidden_return, 4), source);
@@ -1012,6 +1055,8 @@ i386_lower_entry(
 	     number++) {
 		param = ir_param_at(func, number);
 		loc = &isel->params.args[number];
+		if (loc->reg_count != 0)
+			continue;
 		source = cg_opd_mem(I386_EBP, CG_REG_NONE, 1, I386_ARGUMENT_OFFSET + (int64_t)loc->stack_offset, 4);
 
 		/* An aggregate parameter is rebuilt in its slot; the caller's copy is not ours to keep. */
@@ -2595,9 +2640,13 @@ i386_call_target(
 	struct cg_operand target;
 	int local;
 
-	/* A symbol bound in this module is called directly. */
+	/*
+	 * A symbol bound in this module is called directly, and so is every symbol in code that is not position independent:
+	 * that code does not put the table's start in ebx, which a PLT entry of a position-independent output jumps through, so
+	 * the call is R_386_PC32 and a link that would need such an entry refuses it instead of making a call that goes astray.
+	 */
 	local = i386_symbol_is_local(isel->module, symbol);
-	if (local)
+	if (local || !isel->pic)
 		target = cg_opd_sym(symbol + 1, 0, CG_REF_PCREL);
 	else
 		target = cg_opd_sym(symbol + 1, 0, CG_REF_CALL);
@@ -3539,6 +3588,39 @@ i386_store_argument(
 	i386_store_value(isel, arg->type, &destination, &arg->value);
 }
 
+/* Makes the words of one argument that regparm passes in registers, as registers or immediates in sources by register. */
+static void
+i386_regparm_sources(
+	struct i386_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_call_arg *arg,
+	const struct i386_arg_loc *loc,
+	struct cg_operand *sources)
+{
+	cg_reg widened;
+	unsigned word;
+
+	if (loc->reg_count == 0)
+		return;
+
+	if (arg->type == IR_BLK) {
+		zc_error(isel->diag, &inst->loc, "an aggregate argument of a function with the regparm attribute is not supported");
+		sources[loc->reg_index] = cg_opd_imm(0, 4);
+		return;
+	}
+
+	if ((arg->type == IR_I8 || arg->type == IR_I16) && arg->ext != IR_EXT_NONE) {
+		widened = i386_widen(isel, &arg->value, arg->type, arg->ext == IR_EXT_SIGN);
+		sources[loc->reg_index] = cg_opd_reg(widened, 4);
+		return;
+	}
+
+	for (word = 0;
+	     word < loc->reg_count;
+	     word++)
+		sources[loc->reg_index + word] = i386_source_word(isel, &arg->value, arg->type, word);
+}
+
 /* Takes the result of a call from the registers or the x87 stack it comes back in. */
 static void
 i386_take_call_result(
@@ -3593,8 +3675,10 @@ i386_lower_call(
 	enum ir_type *types;
 	const struct ir_agg **aggs;
 	cg_reg hidden_address;
+	struct cg_operand sources[3];
 	unsigned count;
 	unsigned number;
+	unsigned word;
 	int in_registers;
 
 	call = inst->call;
@@ -3612,6 +3696,8 @@ i386_lower_call(
 
 	/* Places the arguments and the result by the calling convention. */
 	i386_layout_call(count, types, (const struct ir_agg *const *)aggs, call->ret_type, call->ret_agg, isel->soft_float, isel->arena, &layout);
+	if (IR_CC_REGPARM_COUNT(call->call_conv) != 0 && !call->variadic)
+		i386_layout_regparm(&layout, types, (const struct ir_agg *const *)aggs, IR_CC_REGPARM_COUNT(call->call_conv));
 	if (layout.stack_bytes > isel->max_call_stack)
 		isel->max_call_stack = layout.stack_bytes;
 
@@ -3622,10 +3708,12 @@ i386_lower_call(
 		target = i386_register_value(isel, &call->callee, IR_I32);
 
 	/* The address of a result in memory is the first word of the arguments. */
+	hidden_address = CG_REG_NONE;
 	if (layout.ret.by_hidden_pointer) {
 		result_memory = i386_address(isel, &call->ret_address, 0, I386_WORD);
 		hidden_address = i386_memory_address(isel, &result_memory);
-		i386_emit2(isel, I386_MOV, cg_opd_mem(I386_ESP, CG_REG_NONE, 1, 0, 4), cg_opd_reg(hidden_address, 4));
+		if (!layout.hidden_in_register)
+			i386_emit2(isel, I386_MOV, cg_opd_mem(I386_ESP, CG_REG_NONE, 1, 0, 4), cg_opd_reg(hidden_address, 4));
 	}
 
 	/* A _Complex float comes back in registers; its address is made before the call, which keeps eax and edx for the stores. */
@@ -3633,16 +3721,34 @@ i386_lower_call(
 	if (in_registers)
 		result_memory = i386_address(isel, &call->ret_address, 0, I386_WORD);
 
-	/* Stores the arguments. */
+	/* Stores the arguments that go on the stack. */
 	for (number = 0;
 	     number < count;
-	     number++)
-		i386_store_argument(isel, &call->args[number], &layout.args[number]);
+	     number++) {
+		if (layout.args[number].reg_count == 0)
+			i386_store_argument(isel, &call->args[number], &layout.args[number]);
+	}
 
-	/* The call names the size of the argument area, which the frame must hold. */
-	call_inst = i386_append(isel, I386_CALL, 2);
+	/* The words regparm puts in registers are made first, then moved in together just before the call. */
+	if (layout.regs_used != 0) {
+		if (layout.hidden_in_register)
+			sources[0] = cg_opd_reg(hidden_address, 4);
+		for (number = 0;
+		     number < count;
+		     number++)
+			i386_regparm_sources(isel, inst, &call->args[number], &layout.args[number], sources);
+		for (word = 0;
+		     word < layout.regs_used;
+		     word++)
+			i386_emit2(isel, I386_MOV, cg_opd_reg(i386_regparm_registers[word], 4), sources[word]);
+	}
+
+	/* The call names the size of the argument area, which the frame must hold, and how many registers carry arguments. */
+	call_inst = i386_append(isel, I386_CALL, layout.regs_used != 0 ? 3 : 2);
 	call_inst->op[0] = target;
 	call_inst->op[1] = cg_opd_imm((int64_t)layout.stack_bytes, 4);
+	if (layout.regs_used != 0)
+		call_inst->op[2] = cg_opd_imm((int64_t)layout.regs_used, 4);
 	isel->out->has_calls = 1;
 
 	/* The callee popped the hidden pointer, which lowered the stack pointer below the argument area; puts it back. */
@@ -3700,7 +3806,10 @@ i386_lower_return(
 		destination = cg_opd_mem(isel->hidden_return, CG_REG_NONE, 1, 0, 4);
 		i386_copy_memory(isel, &destination, &object, isel->func->ret_agg->size);
 		i386_emit2(isel, I386_MOV, cg_opd_reg(I386_EAX, 4), cg_opd_reg(isel->hidden_return, 4));
-		i386_emit1(isel, I386_RET_POP, cg_opd_imm(4, 4));
+		if (isel->params.hidden_in_register)
+			i386_emit1(isel, I386_RET, cg_opd_imm(1, 4));
+		else
+			i386_emit1(isel, I386_RET_POP, cg_opd_imm(4, 4));
 		return;
 	}
 

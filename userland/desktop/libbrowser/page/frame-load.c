@@ -56,7 +56,41 @@ struct frame_load {
 };
 
 /*
- * The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held.  The page's
+ * What the painting of a frame's document is made of: the document and its generation (any change of its tree, of
+ * an element's state or scroll, or of its own scroll grows it), its frames' generations, the sheets the page has, the
+ * size and zoom the frame is painted at and the viewport its window has, the page's images, faces, visited links and
+ * focus, and the frame's view transition.  It is compared whole (frame_paint_key_read zeroes it first).
+ */
+struct frame_paint_key {
+	const struct dom_document *document;
+	uint64_t frames;
+	uint32_t generation;
+	uint32_t sheets;
+	uint32_t images;
+	uint32_t images_whole;
+	uint32_t fonts;
+	uint32_t fonts_hidden;
+	uint32_t visits;
+	uint32_t focus;
+	unsigned transition;
+	unsigned sandbox;
+	int window_focused;
+	int dark;
+	int viewport_width;
+	int viewport_height;
+	int screen_width;
+	int screen_height;
+	layout_unit width;
+	layout_unit height;
+	float zoom;
+	double device_scale;
+	double scroll_x;
+	double scroll_y;
+};
+
+/*
+ * The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held and for a
+ * painting of the page while nothing the frame was painted of moved (key).  The page's
  * cache holds each entry by pointer: an entry stays where it is while the cache grows (a tree being built and a
  * caller on the stack point into it), and goes only when page_frames_prune or page_frames_release frees it.
  */
@@ -80,6 +114,9 @@ struct frame_cache_entry {
 	uint64_t repainted_at;
 	/* The epoch of the context the element showed when the entry was last made current (a document that replaced it makes the entry start again). */
 	uint64_t epoch;
+	/* What the frame kept was painted of, when a painting of the page made it (painting it again gives the same list while it stays). */
+	struct frame_paint_key key;
+	int keyed;
 };
 
 /* An iframe element of the page's own document, and how deep it is in it (the depth the walk of the generations counts from). */
@@ -99,6 +136,7 @@ frame_cache_at(
 
 static void frame_cache_settle(struct page *page, struct dom_document *document);
 static struct layout_tree *frame_cache_tree(const struct frame_cache_entry *entry, const struct dom_element *element);
+static uint64_t frame_document_sum(struct dom_document *document, int depth, size_t *iframes);
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
 static int frame_load_drain(struct page *page, int error);
@@ -3936,6 +3974,7 @@ frame_make_held(
 		portable_atomic_fetch_add(&frame->refs, 1U, PORTABLE_RELAXED);
 		paint_frame_release(entry->frame);
 		entry->frame = frame;
+		entry->keyed = 0;
 		*old = entry->document;
 		entry->document = document;
 		entry->stamp = stamp;
@@ -3983,6 +4022,74 @@ frame_make(
 	return status;
 }
 
+/* Marks as asked for the frames a kept frame's list holds, and theirs, as painting it again would have (page_frames_prune keeps them). */
+static void
+frame_cache_see(
+	struct page *page,
+	const struct paint_frame *frame,
+	int depth)
+{
+	const struct paint_frame *held;
+	struct frame_cache_entry *entry;
+	size_t index;
+	size_t at;
+
+	if (depth > 64)
+		return;
+	for (index = 0; index < frame->list.frames.count; index++) {
+		held = *(struct paint_frame *const *)wb_vector_at(&frame->list.frames, index);
+		for (at = 0; at < page->frame_cache.count; at++) {
+			entry = frame_cache_at(page, at);
+			if (entry->frame == held) {
+				entry->seen = 1;
+				frame_cache_see(page, held, depth + 1);
+				break;
+			}
+		}
+	}
+}
+
+/* Reads what the painting of the document a frame's window shows is made of now, at a size and zoom. */
+static void
+frame_paint_key_read(
+	const struct page *page,
+	const struct frame_cache_entry *entry,
+	struct bind_window *window,
+	layout_unit width,
+	layout_unit height,
+	float zoom,
+	struct frame_paint_key *key)
+{
+	size_t iframes;
+
+	memset(key, 0, sizeof(*key));
+	key->document = window->document;
+	iframes = 0;
+	key->frames = frame_document_sum(window->document, 0, &iframes);
+	key->generation = window->document->generation;
+	key->sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
+	key->images = page->images_generation;
+	key->images_whole = page->images_whole_generation;
+	key->fonts = page->fonts_generation;
+	key->fonts_hidden = page->fonts_hidden_generation;
+	key->visits = page->visits_generation;
+	key->focus = page->focus_generation;
+	key->transition = entry->generation;
+	key->sandbox = window->sandbox;
+	key->window_focused = page->window_focused;
+	key->dark = window->dark;
+	key->viewport_width = window->viewport_width;
+	key->viewport_height = window->viewport_height;
+	key->screen_width = window->screen_width;
+	key->screen_height = window->screen_height;
+	key->width = width;
+	key->height = height;
+	key->zoom = zoom;
+	key->device_scale = window->device_scale;
+	key->scroll_x = window->document->scroll_x;
+	key->scroll_y = window->document->scroll_y;
+}
+
 /*
  * Gives the painted document an <iframe> element shows, for the painting of the page (a reference the caller
  * releases; NULL when the frame has no document or no cascade yet).  While the frame's document holds its
@@ -4000,6 +4107,7 @@ page_frame_paint(
 	struct page *page;
 	struct bind_window *window;
 	struct frame_cache_entry *entry;
+	struct frame_paint_key key;
 	int status;
 	int own;
 
@@ -4017,6 +4125,23 @@ page_frame_paint(
 		*out = entry->frame;
 		return 0;
 	}
+
+	/*
+	 * The frame kept, when nothing it was painted of moved since: not in a view transition, and no video of a frame's
+	 * document (its pictures and controls are drawn into the list).
+	 */
+	memset(&key, 0, sizeof(key));
+	if (entry != NULL && !entry->on && !page_media_in_frames(page)) {
+		frame_paint_key_read(page, entry, window, width, height, zoom, &key);
+		if (entry->keyed && frame_cache_tree(entry, element) != NULL && memcmp(&key, &entry->key, sizeof(key)) == 0) {
+			entry->seen = 1;
+			frame_cache_see(page, entry->frame, 0);
+			portable_atomic_fetch_add(&entry->frame->refs, 1U, PORTABLE_RELAXED);
+			*out = entry->frame;
+			return 0;
+		}
+	}
+
 	/* A frame's list is not the page's: its pictures are drawn as it is made. */
 	own = page->images_svg_list;
 	page->images_svg_list = 0;
@@ -4025,6 +4150,15 @@ page_frame_paint(
 	entry = frame_cache_find(page, element);
 	if (entry != NULL)
 		entry->seen = 1;
+
+	/* What it was painted of, its scroll as the layout kept it inside the document, when nothing moved while it was made. */
+	if (status == 0 && *out != NULL && entry != NULL && entry->frame == *out && key.document != NULL && window == bind_frame_child(&element->node) &&
+	    !window->detached && window->document == key.document && window->document->generation == key.generation) {
+		key.scroll_x = window->document->scroll_x;
+		key.scroll_y = window->document->scroll_y;
+		memcpy(&entry->key, &key, sizeof(key));
+		entry->keyed = 1;
+	}
 	return status;
 }
 

@@ -149,6 +149,7 @@ enum computed_property {
 	COMPUTED_TEXT_DECORATION_COLOR,
 	COMPUTED_WRITING_MODE,
 	COMPUTED_TEXT_ORIENTATION,
+	COMPUTED_UNICODE_BIDI,
 	COMPUTED_GRID_TEMPLATE_ROWS,
 	COMPUTED_GRID_AUTO_FLOW,
 	COMPUTED_GRID_AUTO_COLUMNS,
@@ -386,6 +387,10 @@ static int computed_gradient_edge(const struct css_gradient_length *length, cons
 static int computed_gradient_stop(const struct css_gradient *gradient, unsigned index, struct wb_units *out);
 static int computed_needs_quotes(const struct vm_string *family);
 static int computed_write_percent(const struct css_length *length, struct wb_units *out);
+static int computed_write_calc(uint32_t entry, struct wb_units *out);
+static int computed_calc_function(const struct css_calc_kept *calc, struct wb_units *out);
+static int computed_calc_argument(const struct css_calc_kept *calc, int index, struct wb_units *out);
+static int computed_calc_term(int first, double coefficient, struct wb_units *out);
 static int computed_write_url_quoted(const struct vm_string *text, struct wb_units *out);
 static int computed_write_offset(const struct css_style *style, int side, struct wb_units *out);
 static int computed_write_font_family(const struct css_style *style, struct wb_units *out);
@@ -436,7 +441,6 @@ struct computed_fallback {
 
 static const struct computed_fallback computed_fallbacks[] = {
 	{ "line-break", "auto" },
-	{ "unicode-bidi", "normal" },
 	{ "text-align-last", "auto" },
 	{ "white-space-collapse", "collapse" },
 	{ "-webkit-line-clamp", "none" },
@@ -631,6 +635,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "direction", COMPUTED_DIRECTION },
 	{ "writing-mode", COMPUTED_WRITING_MODE },
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
+	{ "unicode-bidi", COMPUTED_UNICODE_BIDI },
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
@@ -822,6 +827,9 @@ static const char *const computed_text_aligns[] = { "start", "left", "right", "c
 /* The names of direction, by enum css_direction. */
 static const char *const computed_directions[] = { "ltr", "rtl" };
 
+/* The names of unicode-bidi, by enum css_unicode_bidi. */
+static const char *const computed_unicode_bidis[] = { "normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext" };
+
 /* The writing mode names, by enum css_writing_mode. */
 static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical-lr", "vertical-rl" };
 
@@ -1003,6 +1011,8 @@ computed_pseudo_of(
 		return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
 	if (strcmp(word, "marker") == 0)
 		return CSS_PSEUDO_ELEMENT_MARKER;
+	if (strcmp(word, "backdrop") == 0)
+		return CSS_PSEUDO_ELEMENT_BACKDROP;
 	if (strncmp(word, "view-transition", 15) != 0)
 		return 0;
 	pseudo = 0;
@@ -3770,7 +3780,7 @@ bind_computed_smooth(
 		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN }, { COMPUTED_DIRECTION, COMPUTED_IMAGE_RENDERING },
 		{ COMPUTED_LIST_STYLE_TYPE, COMPUTED_TABLE_LAYOUT }, { COMPUTED_COLUMN_FILL, COMPUTED_FLEX_WRAP },
 		{ COMPUTED_JUSTIFY_CONTENT, COMPUTED_ALIGN_CONTENT }, { COMPUTED_TEXT_TRANSFORM, COMPUTED_TEXT_TRANSFORM },
-		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_TEXT_ORIENTATION },
+		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_UNICODE_BIDI },
 		{ COMPUTED_GRID_AUTO_FLOW, COMPUTED_GRID_AREA }, { COMPUTED_FLEX_FLOW, COMPUTED_MIX_BLEND_MODE },
 		{ COMPUTED_CONTENT, COMPUTED_TOUCH_ACTION }, { COMPUTED_BACKGROUND_REPEAT, COMPUTED_BACKGROUND_CLIP },
 		{ COMPUTED_MASK_REPEAT, COMPUTED_MASK_REPEAT }
@@ -3801,7 +3811,7 @@ bind_computed_smooth(
 	else
 		length = NULL;
 	if (length != NULL)
-		return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT;
+		return length->unit == CSS_UNIT_PX || css_length_relative(length);
 
 	/* The ones whose value decides. */
 	switch (property) {
@@ -4389,6 +4399,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_ORIENTATION:
 		error = computed_name(computed_text_orientations, 3, style->text_orientation, out);
+		break;
+	case COMPUTED_UNICODE_BIDI:
+		error = computed_name(computed_unicode_bidis, 6, style->unicode_bidi, out);
 		break;
 	case COMPUTED_CURSOR:
 		error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
@@ -6501,6 +6514,185 @@ computed_write_percent(
 	return error;
 }
 
+/*
+ * Writes a kept calculation (min(), max() or clamp() with a percentage) as the style sheet wrote it, with the percentages
+ * as they are and the pixels as the computed value has them: min(10%, 100px), or calc(min(10%, 100px) + 1px) for a sum.
+ */
+static int
+computed_write_calc(
+	uint32_t entry,
+	struct wb_units *out)
+{
+	struct css_calc_kept calc;
+	int found;
+	int error;
+	int index;
+
+	/* An entry that is not in the table is written as the keyword the other units fall to. */
+	found = css_calc_kept_get(entry, &calc);
+	if (!found)
+		return computed_ascii("fit-content", out);
+
+	/* A function stands alone. */
+	if (calc.operation != CSS_CALC_KEPT_SUM)
+		return computed_calc_function(&calc, out);
+
+	/* A sum is a calc() of its arguments added. */
+	error = computed_ascii("calc(", out);
+	if (error != 0)
+		return error;
+	for (index = 0; index < calc.count; index++) {
+		if (index != 0) {
+			error = computed_ascii(" + ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_calc_argument(&calc, index, out);
+		if (error != 0)
+			return error;
+	}
+	error = computed_ascii(")", out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sum is written. */
+	return 0;
+}
+
+/* Writes min(a, b), max(a, b) or clamp(a, b, c) of a kept calculation (a sum nested in another is written in parentheses). */
+static int
+computed_calc_function(
+	const struct css_calc_kept *calc,
+	struct wb_units *out)
+{
+	const char *open;
+	const char *separator;
+	int error;
+	int index;
+
+	/* The function's name and what separates its arguments. */
+	open = "(";
+	separator = " + ";
+	if (calc->operation == CSS_CALC_KEPT_MIN)
+		open = "min(";
+	if (calc->operation == CSS_CALC_KEPT_MAX)
+		open = "max(";
+	if (calc->operation == CSS_CALC_KEPT_CLAMP)
+		open = "clamp(";
+	if (calc->operation != CSS_CALC_KEPT_SUM)
+		separator = ", ";
+
+	/* The arguments in order. */
+	error = computed_ascii(open, out);
+	if (error != 0)
+		return error;
+	for (index = 0; index < calc->count; index++) {
+		if (index != 0) {
+			error = computed_ascii(separator, out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_calc_argument(calc, index, out);
+		if (error != 0)
+			return error;
+	}
+	error = computed_ascii(")", out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the function is written. */
+	return 0;
+}
+
+/* Writes one argument of a kept calculation: its calculation nested in it, then its percentage and its pixels, added. */
+static int
+computed_calc_argument(
+	const struct css_calc_kept *calc,
+	int index,
+	struct wb_units *out)
+{
+	struct css_calc_kept inner;
+	double factor;
+	int first;
+	int found;
+	int error;
+
+	/* An argument with nothing in it is zero pixels. */
+	first = 1;
+	if (calc->nested[index] == 0 && calc->percent[index] == 0.0f && calc->px[index] == 0.0f)
+		return computed_ascii("0px", out);
+
+	/* The calculation nested in it, times its factor. */
+	if (calc->nested[index] != 0) {
+		found = css_calc_kept_get(calc->nested[index], &inner);
+		if (!found)
+			return computed_ascii("0px", out);
+		factor = (double)calc->factor[index];
+		error = computed_calc_term(first, factor, out);
+		if (error != 0)
+			return error;
+		error = computed_calc_function(&inner, out);
+		if (error != 0)
+			return error;
+		if (factor != 1.0 && factor != -1.0) {
+			error = computed_ascii(" * ", out);
+			if (error != 0)
+				return error;
+			error = computed_number(factor < 0.0 ? -factor : factor, out);
+			if (error != 0)
+				return error;
+		}
+		first = 0;
+	}
+
+	/* Its percentage. */
+	if (calc->percent[index] != 0.0f) {
+		error = computed_calc_term(first, (double)calc->percent[index], out);
+		if (error != 0)
+			return error;
+		error = computed_number(calc->percent[index] < 0.0f ? -(double)calc->percent[index] : (double)calc->percent[index], out);
+		if (error != 0)
+			return error;
+		error = computed_ascii("%", out);
+		if (error != 0)
+			return error;
+		first = 0;
+	}
+
+	/* Its pixels. */
+	if (calc->px[index] != 0.0f) {
+		error = computed_calc_term(first, (double)calc->px[index], out);
+		if (error != 0)
+			return error;
+		error = computed_pixels(calc->px[index] < 0.0f ? -(double)calc->px[index] : (double)calc->px[index], out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the argument is written. */
+	return 0;
+}
+
+/* Writes what stands before a term of a sum: nothing, a minus for a first term below zero, or the sign between it and the one before. */
+static int
+computed_calc_term(
+	int first,
+	double coefficient,
+	struct wb_units *out)
+{
+	/* The first term carries its own minus. */
+	if (first) {
+		if (coefficient < 0.0)
+			return computed_ascii("-", out);
+		return 0;
+	}
+
+	/* Another is joined by its sign. */
+	if (coefficient < 0.0)
+		return computed_ascii(" - ", out);
+	return computed_ascii(" + ", out);
+}
+
 /* Writes a flex alignment keyword; start and end keep the spelling they were written in. */
 static int
 computed_align(
@@ -6939,6 +7131,9 @@ computed_length(
 		break;
 	case CSS_UNIT_PERCENT:
 		error = computed_write_percent(length, out);
+		break;
+	case CSS_UNIT_CALC:
+		error = computed_write_calc((uint32_t)length->value, out);
 		break;
 	case CSS_UNIT_AUTO:
 		error = computed_ascii("auto", out);

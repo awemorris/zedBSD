@@ -29,6 +29,16 @@
 #include <stdio.h>
 #include <string.h>
 
+/*
+ * The basis of a property whose percentages are measured by the layout against the containing block: a calculation of
+ * min(), max() or clamp() with a percentage is kept for the layout (css_calc_keep) and, when it cannot be, is approximated
+ * as a negative basis is, against the viewport's width.
+ */
+#define CASCADE_BASIS_LAYOUT		(-2.0f)
+
+/* The same for a property that cannot be negative: the kept calculation is made not below zero from the start. */
+#define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
+
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
 
@@ -1017,6 +1027,11 @@ static int cascade_resolve_pending(struct css_engine *engine, const struct css_s
 static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static float cascade_calc_pixels(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static float cascade_calc_percent_scale(struct css_engine *engine, float basis);
+static float cascade_calc_sum_pixels(struct css_engine *engine, const struct css_calc_sum *sum, float font_size);
+static int cascade_calc_layout_percent(const struct css_calc *calc);
+static int cascade_calc_nested_percent(const struct css_calc *calc);
+static uint32_t cascade_calc_keep(struct css_engine *engine, const struct css_calc *calc, float font_size, int nonnegative);
+static struct css_length cascade_kept_length(uint32_t entry);
 static struct css_length cascade_calc_top(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static void cascade_container(struct css_engine *engine, float *width, float *height);
 static int cascade_container_holds(struct css_engine *engine, const struct css_media *conditions);
@@ -1024,6 +1039,7 @@ static int cascade_candidate_matches(struct css_engine *engine, struct dom_eleme
 static int cascade_style_same_but_custom(const struct css_style *kept, const struct css_style *style);
 static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
+static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root);
@@ -2655,17 +2671,15 @@ cascade_font_shown(
 }
 
 /*
- * Shows an element that a transition of overlay keeps in the top layer as the user agent's sheet shows one there: above the page
- * (the z-index the sheet gives the top layer), and a modal dialog fixed in the viewport, with the offsets and the overflow of one,
- * where the author's style left the dialog's own.
+ * Shows an element that a transition of overlay keeps in the top layer as the user agent's sheet shows one there: a modal dialog
+ * fixed in the viewport, with the offsets and the overflow of one, where the author's style left the dialog's own.  (The layout
+ * stacks it above the page for its overlay.)
  */
 static void
 cascade_top_layer_held(
 	const struct dom_element *element,
 	struct css_style *style)
 {
-	style->z_index = INT_MAX;
-	style->z_index_auto = 0;
 	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIALOG) || style->position != CSS_POSITION_ABSOLUTE)
 		return;
 	style->position = CSS_POSITION_FIXED;
@@ -2703,11 +2717,13 @@ css_engine_commit(
 	int ticked;
 	int same;
 	int error;
+	int hidden;
 	size_t at;
 
 	/* Only the thread that holds the lend computes styles. */
 	assert(!cascade_compute_forbidden);
 	assert(record->stop == CSS_STOP_NONE);
+	hidden = style->display == CSS_DISPLAY_NONE;
 
 	/* Whether the kept style was retired only because animations or transitions moved (a new style is not). */
 	cached = engine->style_capacity != 0 && !cascade_animation_suppressed ? cascade_style_slot(engine, element) : NULL;
@@ -2744,7 +2760,7 @@ css_engine_commit(
 		/* An inherited size shows what the parent shows (the cascade's goes to what the parent goes to, which a transition compares). */
 		if (record->font_inherited > 0.0f)
 			style->font_size = record->font_inherited;
-		error = css_motions_apply(engine->motions, engine->intern, element, before, style, ticked);
+		error = css_motions_apply(engine->motions, engine->intern, element, CSS_PSEUDO_ELEMENT_NONE, before, style, ticked);
 		if (error != 0)
 			return error;
 
@@ -2756,6 +2772,10 @@ css_engine_commit(
 		}
 	}
 	engine->work.root_kept = NULL;
+
+	/* One whose display a transition holds after the cascade gave none is inert, with what is below it. */
+	if (hidden && style->display != CSS_DISPLAY_NONE)
+		style->inert = 1;
 
 	/* One a transition of overlay keeps in the top layer after it left it is shown as it was there. */
 	if (style->overlay != 0 && element->popover_open == 0)
@@ -3748,6 +3768,20 @@ cascade_pseudo_boxes(
 }
 
 /*
+ * Tells whether the page's motions run the transitions and animations of a pseudo-element: a ::before, an ::after or a ::backdrop,
+ * whose box the layout makes, while animations are not suppressed (a view transition's run by its own clock).
+ */
+static int
+cascade_pseudo_moves(
+	const struct css_engine *engine,
+	int pseudo)
+{
+	if (engine->motions == NULL || cascade_animation_suppressed || engine->work.vt_names)
+		return 0;
+	return pseudo == CSS_PSEUDO_ELEMENT_BEFORE || pseudo == CSS_PSEUDO_ELEMENT_AFTER || pseudo == CSS_PSEUDO_ELEMENT_BACKDROP;
+}
+
+/*
  * Tells whether an element is drawn in the picture of an inline svg, which
  * has no box of its own: one under an SVG element (the picture is drawn of
  * the styles of all inside it, whatever they are), but a foreignObject and what is
@@ -4054,8 +4088,34 @@ css_engine_compute_pseudo(
 	if (error != 0)
 		return error;
 
+	/*
+	 * A ::before's, an ::after's or a ::backdrop's running transitions show their values now in place of the cascade's.  One that
+	 * makes no box (no content, or not in the top layer) has none: it has no style to change from when it makes one again.
+	 */
+	if (cascade_pseudo_moves(engine, pseudo)) {
+		if (pseudo == CSS_PSEUDO_ELEMENT_BACKDROP ? element->popover_open == 0 && element_style->overlay == 0 :
+		    style->content_kind == CSS_CONTENT_NONE) {
+			css_motions_forget_pseudo(engine->motions, element, pseudo);
+		} else {
+			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0);
+			if (error != 0)
+				return error;
+		}
+	}
+
 	/* Succeeded: the pseudo-element's style is computed. */
 	return 0;
+}
+
+/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end. */
+void
+css_engine_forget_pseudo(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	int pseudo)
+{
+	if (engine->motions != NULL)
+		css_motions_forget_pseudo(engine->motions, element, pseudo);
 }
 
 /*
@@ -4271,6 +4331,11 @@ cascade_compute_painted(
 	/* overlay is the user agent's: auto in the top layer, none elsewhere (only a transition holds auto after the element left it). */
 	if (error == 0)
 		style->overlay = pseudo == CSS_PSEUDO_ELEMENT_NONE && element->popover_open != 0;
+
+	/* Inert below an inert element, and from an HTML element's own inert attribute. */
+	if (error == 0)
+		style->inert = (parent != NULL && parent->inert != 0) ||
+		    (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML && dom_attribute_ascii(element, "inert") != NULL);
 
 	/* The color it paints with, from the same custom properties of the animations as the style. */
 	if (error == 0)
@@ -9641,13 +9706,8 @@ cascade_calc(
 	struct css_length length;
 	float values[CSS_CALC_ARGUMENTS];
 	float percents[CSS_CALC_ARGUMENTS];
-	float container_width;
-	float container_height;
 	float least;
 	float nested_pixels;
-	float viewport;
-	float vmin;
-	float vmax;
 	size_t index;
 	int any_percent;
 
@@ -9655,38 +9715,11 @@ cascade_calc(
 	memset(values, 0, sizeof(values));
 	memset(percents, 0, sizeof(percents));
 
-	/* Chooses viewport axes for the relative length components. */
-	vmin = engine->viewport_width;
-	if (engine->viewport_height < vmin)
-		vmin = engine->viewport_height;
-
-	/* Chooses the larger viewport axis independently. */
-	vmax = engine->viewport_width;
-	if (engine->viewport_height > vmax)
-		vmax = engine->viewport_height;
-
 	/* Computes each argument before choosing the outer operation. */
 	any_percent = 0;
 	for (index = 0; index < calc->count; index++) {
-		/* A unit the sum lacks adds nothing, even where its scale is not finite. */
-		viewport = cascade_calc_term(calc->sums[index].vw, engine->viewport_width / 100.0f) +
-			   cascade_calc_term(calc->sums[index].vh, engine->viewport_height / 100.0f) +
-			   cascade_calc_term(calc->sums[index].vmin, vmin / 100.0f) +
-			   cascade_calc_term(calc->sums[index].vmax, vmax / 100.0f);
-		values[index] = cascade_calc_term(calc->sums[index].px, engine->work.zoom_eff) +
-				cascade_calc_term(calc->sums[index].em, font_size) +
-				cascade_calc_term(calc->sums[index].ex, font_size * 0.5f) +
-				cascade_calc_term(calc->sums[index].rem, engine->root_font_size / engine->root_zoom * engine->work.zoom_eff) +
-				cascade_calc_term(calc->sums[index].lh, engine->work.line_px) +
-				cascade_calc_term(calc->sums[index].rlh, engine->root_line_px / engine->root_zoom * engine->work.zoom_eff) +
-				cascade_calc_term(viewport, engine->work.zoom_eff);
-
-		/* Resolves container-relative terms only when the expression needs them. */
-		if (calc->sums[index].cqw != 0 || calc->sums[index].cqh != 0) {
-			cascade_container(engine, &container_width, &container_height);
-			values[index] += cascade_calc_term(calc->sums[index].cqw, container_width / 100.0f) +
-					 cascade_calc_term(calc->sums[index].cqh, container_height / 100.0f);
-		}
+		/* The argument's lengths other than a percentage and a nested calculation, in pixels. */
+		values[index] = cascade_calc_sum_pixels(engine, &calc->sums[index], font_size);
 
 		/* A min(), max() or clamp() inside the sum. */
 		if (calc->sums[index].nested != NULL) {
@@ -9766,6 +9799,189 @@ cascade_calc(
 
 	/* Succeeded: the nonlinear expression resolves to its existing pixel approximation. */
 	length.value = least;
+	return length;
+}
+
+/*
+ * Computes the lengths of one sum of a calculation in pixels, as the cascade knows them: the absolute and font-relative
+ * units, the viewport's and the query container's.  Its percentage and its nested calculation are not in it.
+ */
+static float
+cascade_calc_sum_pixels(
+	struct css_engine *engine,
+	const struct css_calc_sum *sum,
+	float font_size)
+{
+	float container_width;
+	float container_height;
+	float viewport;
+	float vmin;
+	float vmax;
+	float pixels;
+
+	/* Chooses viewport axes for the relative length components. */
+	vmin = engine->viewport_width;
+	if (engine->viewport_height < vmin)
+		vmin = engine->viewport_height;
+
+	/* Chooses the larger viewport axis independently. */
+	vmax = engine->viewport_width;
+	if (engine->viewport_height > vmax)
+		vmax = engine->viewport_height;
+
+	/* A unit the sum lacks adds nothing, even where its scale is not finite. */
+	viewport = cascade_calc_term(sum->vw, engine->viewport_width / 100.0f) +
+		   cascade_calc_term(sum->vh, engine->viewport_height / 100.0f) +
+		   cascade_calc_term(sum->vmin, vmin / 100.0f) +
+		   cascade_calc_term(sum->vmax, vmax / 100.0f);
+	pixels = cascade_calc_term(sum->px, engine->work.zoom_eff) +
+		 cascade_calc_term(sum->em, font_size) +
+		 cascade_calc_term(sum->ex, font_size * 0.5f) +
+		 cascade_calc_term(sum->rem, engine->root_font_size / engine->root_zoom * engine->work.zoom_eff) +
+		 cascade_calc_term(sum->lh, engine->work.line_px) +
+		 cascade_calc_term(sum->rlh, engine->root_line_px / engine->root_zoom * engine->work.zoom_eff) +
+		 cascade_calc_term(viewport, engine->work.zoom_eff);
+
+	/* Resolves container-relative terms only when the expression needs them. */
+	if (sum->cqw != 0 || sum->cqh != 0) {
+		cascade_container(engine, &container_width, &container_height);
+		pixels += cascade_calc_term(sum->cqw, container_width / 100.0f) +
+			  cascade_calc_term(sum->cqh, container_height / 100.0f);
+	}
+
+	/* The pixels of the sum without its percentage and its nested calculation. */
+	return pixels;
+}
+
+/*
+ * Tells whether a min(), max() or clamp() has a percentage that only the layout can measure: one of its own arguments
+ * has it, or one of the calculations nested in them does (a nested one is always a min(), max() or clamp(), whose
+ * percentage is not a linear one).  A linear sum's percentage the layout handles as a percentage and an offset.
+ */
+static int
+cascade_calc_layout_percent(
+	const struct css_calc *calc)
+{
+	size_t index;
+	int nested;
+
+	/* The arguments of a function that is not a sum: any percentage of them is not a linear one. */
+	for (index = 0; index < calc->count && calc->operation != CSS_CALC_SUM; index++) {
+		if (calc->sums[index].percent != 0 || calc->sums[index].has_percent)
+			return 1;
+	}
+
+	/* The calculations nested in the arguments, whose percentages are not linear ones. */
+	for (index = 0; index < calc->count; index++) {
+		if (calc->sums[index].nested == NULL)
+			continue;
+		nested = cascade_calc_nested_percent(calc->sums[index].nested);
+		if (nested)
+			return 1;
+	}
+
+	/* The percentages of the arguments are linear or there are none. */
+	return 0;
+}
+
+/* Tells whether a calculation nested in a sum has a percentage anywhere in it: the sum compares it as pixels, so all of them are the layout's. */
+static int
+cascade_calc_nested_percent(
+	const struct css_calc *calc)
+{
+	size_t index;
+	int nested;
+
+	/* Any percentage of an argument. */
+	for (index = 0; index < calc->count; index++) {
+		if (calc->sums[index].percent != 0 || calc->sums[index].has_percent)
+			return 1;
+	}
+
+	/* Or of a calculation nested deeper. */
+	for (index = 0; index < calc->count; index++) {
+		if (calc->sums[index].nested == NULL)
+			continue;
+		nested = cascade_calc_nested_percent(calc->sums[index].nested);
+		if (nested)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Keeps a calculation for the layout to measure and gives its entry (0 when the table cannot keep it).
+ *
+ * The arguments' lengths other than percentages become pixels here, and a nested calculation with a percentage becomes an
+ * entry of its own that the argument refers to; one without a percentage is pixels as well.
+ */
+static uint32_t
+cascade_calc_keep(
+	struct css_engine *engine,
+	const struct css_calc *calc,
+	float font_size,
+	int nonnegative)
+{
+	struct css_calc_kept kept;
+	uint32_t nested;
+	float nested_pixels;
+	size_t index;
+	int has_percent;
+
+	/* The operation and the number of arguments are the calculation's. */
+	memset(&kept, 0, sizeof(kept));
+	kept.operation = CSS_CALC_KEPT_SUM;
+	if (calc->operation == CSS_CALC_MIN)
+		kept.operation = CSS_CALC_KEPT_MIN;
+	if (calc->operation == CSS_CALC_MAX)
+		kept.operation = CSS_CALC_KEPT_MAX;
+	if (calc->operation == CSS_CALC_CLAMP)
+		kept.operation = CSS_CALC_KEPT_CLAMP;
+	kept.count = (int)calc->count;
+	kept.nonnegative = nonnegative;
+
+	/* Each argument: its pixels, its percentage, and the calculation nested in it. */
+	for (index = 0; index < calc->count; index++) {
+		kept.px[index] = cascade_calc_sum_pixels(engine, &calc->sums[index], font_size);
+		kept.percent[index] = calc->sums[index].percent;
+		if (calc->sums[index].nested == NULL)
+			continue;
+
+		/* A nested calculation with a percentage is kept first, so that its number is the lesser. */
+		has_percent = cascade_calc_nested_percent(calc->sums[index].nested);
+		if (has_percent) {
+			nested = cascade_calc_keep(engine, calc->sums[index].nested, font_size, 0);
+			if (nested == 0)
+				return 0;
+			kept.nested[index] = nested;
+			kept.factor[index] = calc->sums[index].nested_factor;
+			continue;
+		}
+
+		/* One with no percentage to measure is pixels, as the cascade computes it. */
+		nested_pixels = cascade_calc_pixels(engine, calc->sums[index].nested, font_size, -1.0f);
+		kept.px[index] += calc->sums[index].nested_factor * nested_pixels;
+	}
+
+	/* The entry. */
+	return css_calc_keep(&kept);
+}
+
+/* Gives the computed length that stands for a kept calculation: its entry, and the pixels it is where the percentage is zero. */
+static struct css_length
+cascade_kept_length(
+	uint32_t entry)
+{
+	struct css_length length;
+
+	/* The entry's number is exact in a float: the table has fewer than 65536 entries. */
+	length.value = (float)entry;
+	length.unit = CSS_UNIT_CALC;
+	length.offset = css_calc_kept_at(entry, 0.0f);
+
+	/* The length. */
 	return length;
 }
 
@@ -10743,11 +10959,9 @@ cascade_pseudo_class(
 			return attribute != NULL;
 		return attribute == NULL;
 	case CSS_PSEUDO_CHECKED:
-		/* A checked checkbox or radio button, or a selected option. */
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OPTION) {
-			attribute = dom_attribute_ascii(element, "selected");
-			return attribute != NULL;
-		}
+		/* A checked checkbox or radio button, or an option by its selectedness (what script and the person gave it, not the attribute). */
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OPTION)
+			return element->option_selected != 0;
 
 		/* Otherwise only a checkbox or a radio button can be checked. */
 		kind = dom_control_kind(element);
@@ -10793,8 +11007,11 @@ cascade_pseudo_class(
 		/* The element the document's URL fragment names. */
 		return element->node.document->target == &element->node;
 	case CSS_PSEUDO_POPOVER_OPEN:
-		/* A popover that is showing. */
-		return element->popover_open;
+		/* A popover that is showing (a modal dialog is in the top layer too, but is no popover). */
+		return element->popover_open != 0 && !element->dialog_modal;
+	case CSS_PSEUDO_MODAL:
+		/* A dialog shown as a modal one. */
+		return element->popover_open != 0 && element->dialog_modal;
 	default:
 		return 0;
 	}
@@ -13699,7 +13916,8 @@ cascade_share_begin(
 		if (attribute->ns == DOM_NS_NONE) {
 			if (vm_string_equal(attribute->name, engine->atom_class) || vm_string_equal(attribute->name, engine->atom_id))
 				continue;
-			if (!cascade_share_read(engine, attribute->name) && !cascade_share_hint_named(element, attribute))
+			if (!cascade_share_read(engine, attribute->name) && !cascade_share_hint_named(element, attribute) &&
+			    (element->ns != DOM_NS_HTML || !vm_string_equal_ascii(attribute->name, "inert")))
 				continue;
 		}
 		if (named == CASCADE_SHARE_ATTRIBUTES) {
@@ -15115,40 +15333,40 @@ cascade_apply(
 		style->visibility = value->keyword;
 		break;
 	case CSS_PROP_WIDTH:
-		style->width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_HEIGHT:
-		style->height = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->height = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MIN_WIDTH:
-		style->min_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->min_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MAX_WIDTH:
-		style->max_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->max_width = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MIN_HEIGHT:
-		style->min_height = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->min_height = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MAX_HEIGHT:
-		style->max_height = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->max_height = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MARGIN_TOP:
 	case CSS_PROP_MARGIN_RIGHT:
 	case CSS_PROP_MARGIN_BOTTOM:
 	case CSS_PROP_MARGIN_LEFT:
-		style->margin[property - CSS_PROP_MARGIN_TOP] = cascade_length(engine, value, style->font_size);
+		style->margin[property - CSS_PROP_MARGIN_TOP] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_PADDING_TOP:
 	case CSS_PROP_PADDING_RIGHT:
 	case CSS_PROP_PADDING_BOTTOM:
 	case CSS_PROP_PADDING_LEFT:
-		style->padding[property - CSS_PROP_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->padding[property - CSS_PROP_PADDING_TOP] = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_TOP:
 	case CSS_PROP_RIGHT:
 	case CSS_PROP_BOTTOM:
 	case CSS_PROP_LEFT:
-		style->offset[property - CSS_PROP_TOP] = cascade_length(engine, value, style->font_size);
+		style->offset[property - CSS_PROP_TOP] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_Z_INDEX:
 		style->z_index_auto = 1;
@@ -15340,6 +15558,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_DIRECTION:
 		style->direction = value->keyword;
+		break;
+	case CSS_PROP_UNICODE_BIDI:
+		style->unicode_bidi = value->keyword;
 		break;
 	case CSS_PROP_WRITING_MODE:
 		style->writing_sideways = 0;
@@ -15642,14 +15863,14 @@ cascade_apply(
 		cascade_align(style, 0x100u, &style->justify_self, value->keyword);
 		break;
 	case CSS_PROP_ROW_GAP:
-		style->row_gap = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->row_gap = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PX && value->number < 0.0f) {
 			style->row_gap.unit = CSS_UNIT_NORMAL;
 			style->row_gap.value = 0;
 		}
 		break;
 	case CSS_PROP_COLUMN_GAP:
-		style->column_gap = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->column_gap = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PX && value->number < 0.0f) {
 			style->column_gap.unit = CSS_UNIT_NORMAL;
 			style->column_gap.value = 0;
@@ -15846,6 +16067,7 @@ cascade_apply(
 		/* normal and auto are keywords of both axes; a position has a length on each. */
 		if (value->kind == CSS_VALUE_KEYWORD) {
 			style->offset_position_kind = value->keyword;
+			memset(style->offset_position, 0, sizeof(style->offset_position));
 		} else {
 			style->offset_position_kind = 2;
 			style->offset_position[property - CSS_PROP_OFFSET_POSITION_X] = cascade_length(engine, value, style->font_size);
@@ -15855,6 +16077,7 @@ cascade_apply(
 	case CSS_PROP_OFFSET_ANCHOR_Y:
 		if (value->kind == CSS_VALUE_KEYWORD) {
 			style->offset_anchor_set = 0;
+			memset(style->offset_anchor, 0, sizeof(style->offset_anchor));
 		} else {
 			style->offset_anchor_set = 1;
 			style->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X] = cascade_length(engine, value, style->font_size);
@@ -16457,6 +16680,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_DIRECTION:
 		style->direction = parent->direction;
+		break;
+	case CSS_PROP_UNICODE_BIDI:
+		style->unicode_bidi = parent->unicode_bidi;
 		break;
 	case CSS_PROP_WRITING_MODE:
 		style->writing_mode = parent->writing_mode;
@@ -17909,6 +18135,7 @@ static int
 cascade_animation_clocked(
 	struct css_engine *engine,
 	struct dom_element *element,
+	int pseudo,
 	struct css_style *style,
 	const struct css_style *parent,
 	const struct css_keyframes_rule *rule,
@@ -17931,7 +18158,7 @@ cascade_animation_clocked(
 	work = malloc(3U * sizeof(*work));
 	if (work == NULL)
 		return 0;
-	*got = css_motions_animation_progress(engine->motions, element, index, animation, progress);
+	*got = css_motions_animation_progress(engine->motions, element, pseudo, index, animation, progress);
 
 	/* Whether the opacity moves is read from the style before the keyframes change it. */
 	(void)cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, -1, 0, 0.0f, &moves);
@@ -17946,7 +18173,7 @@ cascade_animation_clocked(
 		css_motion_mask_add(&mask, CSS_MOTION_OPACITY_CHANNEL);
 	if (*got)
 		cascade_animation_given_mask(engine, style, rule, &mask);
-	css_motions_animation_apply(engine->motions, element, index, &mask, (moves & 1) != 0 ? 1 : moves);
+	css_motions_animation_apply(engine->motions, element, pseudo, index, &mask, (moves & 1) != 0 ? 1 : moves);
 	free(work);
 	return 1;
 }
@@ -18106,6 +18333,7 @@ cascade_animation_group(
 	case CSS_PROP_COUNTER_INCREMENT:
 	case CSS_PROP_COUNTER_SET:
 	case CSS_PROP_TEXT_ORIENTATION:
+	case CSS_PROP_UNICODE_BIDI:
 	case CSS_PROP_ZOOM:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
 	case CSS_PROP_VIEW_TRANSITION_CLASS:
@@ -19457,6 +19685,7 @@ static int
 cascade_animation_one(
 	struct css_engine *engine,
 	struct dom_element *element,
+	int pseudo,
 	struct css_style *style,
 	const struct css_style *parent,
 	const struct css_animation *animation,
@@ -19507,7 +19736,7 @@ cascade_animation_one(
 		return 0;
 	got = 0;
 	progress = 0.0f;
-	clocked = clocks && cascade_animation_clocked(engine, element, style, parent, rule, animation, index_of, scratch, &progress, &got);
+	clocked = clocks && cascade_animation_clocked(engine, element, pseudo, style, parent, rule, animation, index_of, scratch, &progress, &got);
 	if (!clocked && engine->work.vt_names && engine->work.vt_elapsed >= 0.0f) {
 		/* A view transition's pseudo-element runs by the transition's clock (the group's UA transform is not yet known, so it is left). */
 		got = cascade_animation_timed(animation, engine->work.vt_elapsed, &progress);
@@ -20197,14 +20426,14 @@ cascade_animation(
 	for (index = count; index < total; index++)
 		given[index] = rules[index];
 
-	/* The clocks the element has for the names. */
-	clocks = pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && engine->motions != NULL;
+	/* The clocks the element (or its ::before, ::after or ::backdrop) has for the names. */
+	clocks = (pseudo == CSS_PSEUDO_ELEMENT_NONE || cascade_pseudo_moves(engine, pseudo)) && element != NULL && engine->motions != NULL;
 	if (clocks && engine->work.ahead) {
 		/* The page's clocks are the motions' to read and write: a lane gives the style up and goes on without them. */
 		cascade_stop(engine, CSS_STOP_CLOCK);
 		clocks = 0;
 	}
-	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, names, count) != 0)
+	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, pseudo, names, count) != 0)
 		clocks = 0;
 
 	/* The animations mix the widths of the borders and the outline as the cascade gave them. */
@@ -20218,7 +20447,7 @@ cascade_animation(
 		/* A script's animation has no effect without its clock. */
 		if (index >= count && !clocks)
 			continue;
-		got[index] = cascade_animation_one(engine, element, style, parent, &animations[index], clock_of[index], rules[index], clocks, &progress[index]);
+		got[index] = cascade_animation_one(engine, element, pseudo, style, parent, &animations[index], clock_of[index], rules[index], clocks, &progress[index]);
 	}
 
 	/* The custom properties they show, which the cascade is computed again with (not in the pass of a link's visited color, which keeps the ordinary ones). */
@@ -22429,7 +22658,11 @@ cascade_flex_basis(
 	struct css_length basis;
 
 	/* Resolves absolute units while retaining the calc percentage type. */
-	basis = cascade_length(engine, value, font_size);
+	basis = cascade_length_on(engine, value, font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE);
+
+	/* A kept calculation holds its own nonnegative range for the layout. */
+	if (basis.unit == CSS_UNIT_CALC)
+		basis = cascade_nonnegative(basis);
 
 	/* Absolute math results obey the nonnegative computed range. */
 	if (basis.unit == CSS_UNIT_PX) {
@@ -22469,6 +22702,24 @@ static struct css_length
 cascade_nonnegative(
 	struct css_length length)
 {
+	struct css_calc_kept kept;
+	uint32_t entry;
+	int found;
+
+	/* A kept calculation is kept again as one that is not negative (it stays as it was when the table cannot keep that). */
+	if (length.unit == CSS_UNIT_CALC) {
+		found = css_calc_kept_get((uint32_t)length.value, &kept);
+		if (!found)
+			return length;
+		kept.nonnegative = 1;
+		entry = css_calc_keep(&kept);
+		if (entry != 0)
+			length = cascade_kept_length(entry);
+
+		/* The length of the range-held calculation. */
+		return length;
+	}
+
 	if (length.unit == CSS_UNIT_PX && length.value < 0.0f)
 		length.value = 0.0f;
 	return length;
@@ -22537,6 +22788,7 @@ cascade_length_resolve(
 	struct css_length length;
 	float container_width;
 	float container_height;
+	uint32_t entry;
 
 	/* Keywords keep their unit. */
 	length.value = 0;
@@ -22549,6 +22801,13 @@ cascade_length_resolve(
 
 	/* A calculation. */
 	if (value->unit == CSS_DUNIT_CALC && value->calc != NULL) {
+		/* One with a percentage the layout measures is kept for it; when the table cannot, the approximation below stands. */
+		if ((basis == CASCADE_BASIS_LAYOUT || basis == CASCADE_BASIS_LAYOUT_NONNEGATIVE) && cascade_calc_layout_percent(value->calc)) {
+			entry = cascade_calc_keep(engine, value->calc, font_size, basis == CASCADE_BASIS_LAYOUT_NONNEGATIVE);
+			if (entry != 0)
+				return cascade_kept_length(entry);
+		}
+
 		length = cascade_calc_top(engine, value->calc, font_size, basis);
 		return length;
 	}
@@ -23668,7 +23927,7 @@ cascade_attribute_reaches(
 	const struct vm_string *attribute)
 {
 	if (vm_string_equal_ascii(attribute, "lang") || vm_string_equal_ascii(attribute, "contenteditable") ||
-	    vm_string_equal_ascii(attribute, "slot") || vm_string_equal_ascii(attribute, "exportparts"))
+	    vm_string_equal_ascii(attribute, "inert") || vm_string_equal_ascii(attribute, "slot") || vm_string_equal_ascii(attribute, "exportparts"))
 		return 1;
 	if (element->ns != DOM_NS_HTML)
 		return 0;

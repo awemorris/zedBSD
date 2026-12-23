@@ -108,6 +108,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "scope", CSS_PSEUDO_SCOPE },
 	{ "target", CSS_PSEUDO_TARGET },
 	{ "popover-open", CSS_PSEUDO_POPOVER_OPEN },
+	{ "modal", CSS_PSEUDO_MODAL },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
 	{ NULL, 0 }
@@ -3524,6 +3525,11 @@ parser_pseudo_element(
 	if (css_ident_equal(token, "marker"))
 		return;
 
+	/* The box behind an element in the top layer. */
+	simple->pseudo = CSS_PSEUDO_ELEMENT_BACKDROP;
+	if (css_ident_equal(token, "backdrop"))
+		return;
+
 	/* Any other (::placeholder, ::-webkit-scrollbar ...) is not drawn. */
 	simple->pseudo = CSS_PSEUDO_ELEMENT_OTHER;
 }
@@ -5167,6 +5173,43 @@ css_unit_known(
 }
 
 /*
+ * Tells whether a value is a color that has currentcolor where the color parser takes only a color known now (the origin of
+ * a relative color, a color of color-mix()): it is read again with each currentcolor as another color, which a color
+ * takes in the same places.
+ */
+static int
+parser_color_with_current(
+	const struct css_token *tokens,
+	size_t count)
+{
+	static const uint16_t black[] = { 'b', 'l', 'a', 'c', 'k' };
+	struct css_token *copy;
+	uint32_t color;
+	size_t index;
+	int found;
+	int matched;
+
+	found = 0;
+	for (index = 0; index < count && !found; index++)
+		found = tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "currentcolor");
+	if (!found)
+		return 0;
+	copy = malloc(count * sizeof(*copy));
+	if (copy == NULL)
+		return 0;
+	memcpy(copy, tokens, count * sizeof(*copy));
+	for (index = 0; index < count; index++) {
+		if (copy[index].type == CSS_TOKEN_IDENT && css_ident_equal(&copy[index], "currentcolor")) {
+			copy[index].text = black;
+			copy[index].length = sizeof(black) / sizeof(black[0]);
+		}
+	}
+	matched = css_parse_color(copy, count, &color) == 0;
+	free(copy);
+	return matched;
+}
+
+/*
  * Tells whether a value (whitespace around it allowed) is one of the kind a registered custom property's syntax takes (CSS_SYNTAX_*).
  * A math function stands for a value of any kind, and a syntax this does not tell apart (the universal one and CSS_SYNTAX_OTHER)
  * takes any value.
@@ -5191,7 +5234,7 @@ css_syntax_matches(
 	if (count == 0)
 		return 0;
 	if (syntax == CSS_SYNTAX_COLOR)
-		return css_parse_color(tokens, count, &color) == 0 || tokens[0].type == CSS_TOKEN_FUNCTION;
+		return css_parse_color(tokens, count, &color) == 0 || parser_color_with_current(tokens, count);
 
 	/* The other kinds are one value, or a math function. */
 	token = &tokens[0];
