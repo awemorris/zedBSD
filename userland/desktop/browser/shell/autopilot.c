@@ -16,6 +16,7 @@
  *   settle MS | move T | down T [button] | up T [button] | click T | dblclick T | rclick T
  *   drag T1 T2 | wheel T DX DY | key NAME [shift] [ctrl] [alt] [meta] | type TEXT | tab [shift] | escape
  *   leave | shot NAME | load URL | wait-load MS | mark NAME | stats | interactive T MS | pad DY | quit
+ *   ime-preedit [TEXT] | ime-commit TEXT | ime-state
  *   window N | close | wait-window N MS
  *   wait-quiet MS LIMIT [#id] | wait-play LIMIT
  *   touch-down ID T | touch-move ID T | touch-up ID | touch-cancel
@@ -36,6 +37,11 @@
  * screen's; a wait (settle) between them gives the time a finger takes.
  * "key" gives the view its key directly; "escape" queues Esc in the window's
  * input as the keyboard's arrives, so that the shell's own shortcuts see it.
+ * "ime-preedit" and "ime-commit" queue the input method's composed or committed
+ * text (the rest of the line, as UTF-8) in the window's input, as the window
+ * queues the screen's; the text composed has its cursor at its end, and no
+ * text ends the composing.  "ime-state" writes "ZBROWSER AUTOPILOT ime target=N
+ * caret=X,Y,W,H", what takes an input method's text now and where its caret is.
  *
  * Each command is written as "ZBROWSER AUTOPILOT >> <line>" before it runs.
  * A command that waits (settle, wait-load, interactive) does not hold the
@@ -233,6 +239,8 @@ static void autopilot_command(struct shell_autopilot *autopilot, struct shell_wi
 static void autopilot_touch(struct shell_autopilot *autopilot, struct shell_window *window, char **words, unsigned count);
 static void autopilot_touch_push(struct shell_window *window, unsigned type, int32_t id, float x, float y);
 static void autopilot_escape(struct shell_window *window);
+static void autopilot_ime_text(struct shell_autopilot *autopilot, struct shell_window *window, int type, const char *text);
+static void autopilot_ime_state(struct browser_view *view);
 static void autopilot_pointer(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, char **words, unsigned count);
 static void autopilot_interactive(struct shell_autopilot *autopilot, struct browser_view *view, char **words, uint64_t now_us);
 static void autopilot_mark(struct shell_autopilot *autopilot, struct browser_view *view, const char *name);
@@ -895,6 +903,35 @@ autopilot_command(
 		return;
 	}
 
+	/* Composes the rest of the line in the input method's preedit, which the loop takes before the next command. */
+	differs = strcmp(words[0], "ime-preedit");
+	if (differs == 0) {
+		text = copy + 11;
+		if (*text == ' ')
+			text++;
+		autopilot->turn++;
+		autopilot_ime_text(autopilot, window, SHELL_EVENT_TEXT_PREEDIT, text);
+		return;
+	}
+
+	/* Commits the rest of the line as the input method's text, which the loop takes before the next command. */
+	differs = strcmp(words[0], "ime-commit");
+	if (differs == 0 && count >= 2U) {
+		text = copy + 10;
+		if (*text == ' ')
+			text++;
+		autopilot->turn++;
+		autopilot_ime_text(autopilot, window, SHELL_EVENT_TEXT_COMMIT, text);
+		return;
+	}
+
+	/* Writes what takes an input method's text and where its caret is. */
+	differs = strcmp(words[0], "ime-state");
+	if (differs == 0 && count == 1U) {
+		autopilot_ime_state(view);
+		return;
+	}
+
 	/* Presses and lets go of Esc through the window's own input, which the loop takes before the next command. */
 	differs = strcmp(words[0], "escape");
 	if (differs == 0 && count == 1U) {
@@ -1127,6 +1164,64 @@ autopilot_escape(
 		event->pressed = pressed;
 		event->modifiers = window->modifiers;
 	}
+}
+
+/*
+ * Queues an input method's composed or committed text in the window's queue of
+ * inputs, as the window queues the screen's (a full queue drops it); a text
+ * too long for an input is no command.
+ */
+static void
+autopilot_ime_text(
+	struct shell_autopilot *autopilot,
+	struct shell_window *window,
+	int type,
+	const char *text)
+{
+	struct shell_event *event;
+	size_t length;
+	unsigned slot;
+
+	/* A text that does not fit an input is refused. */
+	length = strlen(text);
+	if (length >= sizeof(window->events[0].text)) {
+		autopilot_bad(autopilot);
+		return;
+	}
+
+	/* A full queue drops the input. */
+	if (window->event_count == SHELL_WINDOW_EVENTS)
+		return;
+
+	/* The input, after the ones before it, with the cursor of a composed text at its end. */
+	slot = (window->event_first + window->event_count) % SHELL_WINDOW_EVENTS;
+	window->event_count++;
+	event = &window->events[slot];
+	memset(event, 0, sizeof(*event));
+	event->type = type;
+	event->modifiers = window->modifiers;
+	memcpy(event->text, text, length);
+	if (type == SHELL_EVENT_TEXT_PREEDIT) {
+		event->begin = (int32_t)length;
+		event->end = (int32_t)length;
+	}
+
+	/* The loop takes it before the next command. */
+	autopilot->retarget = 1;
+}
+
+/* Writes what takes an input method's text now and where its caret is (none: target=0). */
+static void
+autopilot_ime_state(
+	struct browser_view *view)
+{
+	float caret[4];
+	int target;
+
+	/* What the shell asks of the view for its text input. */
+	target = browser_view_text_target(view, caret);
+	printf("ZBROWSER AUTOPILOT ime target=%d caret=%.0f,%.0f,%.0f,%.0f\n", target, caret[0], caret[1], caret[2], caret[3]);
+	fflush(stdout);
 }
 
 /* Queues one touch input of a finger in the window's queue (a full queue drops it, as the window's). */
