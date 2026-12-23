@@ -2525,6 +2525,7 @@ box_details_summary(
 	if (error != 0)
 		return error;
 	box_marker(summary, 0);
+	summary->made_summary = 1;
 
 	/* It goes first, after the ::before box. */
 	summary->parent = box;
