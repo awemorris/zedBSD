@@ -1318,6 +1318,9 @@ geometry_reveal(
 	int pinned;
 	int skip;
 
+	/* The content it is in is shown where content-visibility auto skips it. */
+	if (window->host.scroll_reveal != NULL)
+		window->host.scroll_reveal(window->host.context, &element->node);
 	anchor = element;
 	part = NULL;
 	for (depth = 0; depth < GEOMETRY_FRAME_DEPTH; depth++) {
@@ -2763,6 +2766,26 @@ bind_note_scroll(
 
 	/* Succeeded: the events wait, and the next update fires them. */
 	return 0;
+}
+
+/*
+ * Notes that the page moved a document's scroll itself, to keep the content it shows in its place.  Its scrollend is due
+ * at once, unless a scroll of the user's has not settled yet: that one goes on, and has the one scrollend of both.
+ */
+int
+bind_note_scroll_kept(
+	struct dom_node *target)
+{
+	const struct bind_window *window;
+	size_t index;
+	int user;
+
+	/* Tells whether the user's scroll is under way. */
+	window = ((const struct dom_document *)target)->view;
+	user = window != NULL && geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index);
+
+	/* Noted as a part of that scroll, or as one of its own. */
+	return bind_note_scroll(target, user);
 }
 
 /* The user's scrolls that settled get their scrollend in the next rendering update. */

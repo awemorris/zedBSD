@@ -86,6 +86,7 @@ struct view_commit {
 	layout_unit document_height;	/* the document's height the scroll was kept inside (the page's layout) */
 	uint64_t place_done;		/* the number of the program's last placement (a scroll or a shift) the view's thread had run */
 	double scale;			/* the device pixels in a CSS pixel the frame was made at */
+	double scroll_held;		/* how far the scroll had moved with the content by then (browser_view_scroll_held) */
 	unsigned width;
 	unsigned height;
 	uint64_t serial;
@@ -97,7 +98,7 @@ struct view_commit {
 /*
  * What the program placed last for the drawing (front.c, under the front's
  * lock): the scroll (y, in pixels, as browser_view_scroll_to got it) and its
- * placement's number (y_place, 0 for none) and the scale its pixels count (y_scale), the shift past an end (over, in
+ * placement's number (y_place, 0 for none), the scale its pixels count (y_scale) and the page's browser_view_scroll_held the program knew then (y_held), the shift past an end (over, in
  * pixels) and its number (over_place, 0 for none); y_place_us is when the scroll was placed (microseconds of
  * wb_stats_now_us).  A placement whose number
  * is above a committed frame's place_done is one the frame does not show yet.
@@ -107,17 +108,20 @@ struct view_draw {
 	int64_t y_place_us;
 	double y;
 	double y_scale;
+	double y_held;
 	uint64_t over_place;
 	double over;
 };
 
 /*
  * Where view_commit_scene left the page: the scroll it is drawn at, the
- * scroll and the shift it is made of, and the document's height.
+ * scroll and the shift it is made of, how far the scroll moved with the
+ * content, and the document's height.
  */
 struct view_place {
 	layout_unit scroll_y;
 	layout_unit layout_scroll;
+	double scroll_held;
 	layout_unit overscroll;
 	layout_unit document_height;
 	int user_fixed;			/* 1 when the page's overflow keeps the person from scrolling it */
@@ -127,7 +131,8 @@ struct view_place {
  * The state of a view the script thread publishes for the program's
  * getters: the page's location and title (NULL before the first page; the
  * title is the location when the page has none), the history's step shown
- * and its length, the load's progress, the scroll, the document's height and
+ * and its length, the load's progress, the scroll and how far it moved with
+ * the content (scroll_held, CSS pixels), the document's height and
  * how far it scrolls (range_error is the range's error, ENOENT without a
  * page; the scroll, the height and the range are in device pixels at the
  * scale, the device pixels in a CSS pixel the view had then), the view's
@@ -148,6 +153,7 @@ struct view_snapshot {
 	size_t history_count;
 	int progress;
 	double scroll_y;
+	double scroll_held;
 	double document_height;
 	double largest_x;
 	double largest_y;

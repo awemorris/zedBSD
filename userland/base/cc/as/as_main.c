@@ -39,6 +39,8 @@ struct as_options {
 	struct zc_vec inputs;		/* const char * */
 	int warnings_suppressed;
 	int fatal_warnings;
+	int verbose;			/* -v: write the version line, then assemble */
+	int identity;			/* --version: print the name, the version and the target, and stop */
 };
 
 static int as_parse_arguments(int argc, char **argv, struct as_options *options, struct zc_diag *diag);
@@ -73,6 +75,17 @@ as_main(
 		zc_vec_free(&options.inputs);
 		return 2;
 	}
+
+	/* --version prints and stops: no input is read and no object is written. */
+	if (options.identity != 0) {
+		zc_print_identity(stdout, zc_path_basename(argv[0]), options.target);
+		zc_vec_free(&options.inputs);
+		return 0;
+	}
+
+	/* The version line comes before any message about the text. */
+	if (options.verbose != 0)
+		zc_print_version_line(stderr, zc_path_basename(argv[0]), options.target);
 
 	/* Reads every input into one text; an unreadable input ends the run before anything is assembled. */
 	zc_buf_init(&text);
@@ -153,6 +166,8 @@ as_parse_arguments(
 	zc_vec_init(&options->inputs, sizeof(const char *));
 	options->warnings_suppressed = 0;
 	options->fatal_warnings = 0;
+	options->verbose = 0;
+	options->identity = 0;
 	accepts_64 = 0;
 	failed = 0;
 
@@ -209,7 +224,7 @@ as_parse_arguments(
 			continue;
 		}
 
-		/* The switches: no warnings, warnings as errors, and the two traditional ones that are accepted and ignored. */
+		/* The switches: no warnings, warnings as errors, the version line, the version alone, and the two traditional ones that are accepted and ignored. */
 		comparison = strcmp(word, "-W");
 		if (comparison == 0) {
 			options->warnings_suppressed = 1;
@@ -218,6 +233,16 @@ as_parse_arguments(
 		comparison = strcmp(word, "--fatal-warnings");
 		if (comparison == 0) {
 			options->fatal_warnings = 1;
+			continue;
+		}
+		comparison = strcmp(word, "-v");
+		if (comparison == 0) {
+			options->verbose = 1;
+			continue;
+		}
+		comparison = strcmp(word, "--version");
+		if (comparison == 0) {
+			options->identity = 1;
 			continue;
 		}
 		comparison = strcmp(word, "-g");
@@ -234,14 +259,14 @@ as_parse_arguments(
 		failed = 1;
 	}
 
-	/* The target must be known: the host's may not have an assembler. */
-	if (failed == 0 && options->target == NULL) {
+	/* The target must be known, except for --version: the host's may not have an assembler. */
+	if (failed == 0 && options->target == NULL && options->identity == 0) {
 		zc_error(diag, NULL, "no default target; name one with --target=");
 		failed = 1;
 	}
 
 	/* --64 only says what x86_64 already is, so it is refused for any other target. */
-	if (failed == 0 && accepts_64 != 0 && options->target->arch != ZC_ARCH_X86_64) {
+	if (failed == 0 && accepts_64 != 0 && options->target != NULL && options->target->arch != ZC_ARCH_X86_64) {
 		zc_error(diag, NULL, "option --64 needs the x86_64 target");
 		failed = 1;
 	}
@@ -386,5 +411,5 @@ as_usage(
 	FILE *stream)
 {
 	/* Writes the synopsis. */
-	fputs("usage: as [-o output] [--target=name] [-W] [--fatal-warnings] [-g] [--64] [file ...]\n", stream);
+	fputs("usage: as [-o output] [--target=name] [-W] [--fatal-warnings] [-g] [--64] [-v] [--version] [file ...]\n", stream);
 }

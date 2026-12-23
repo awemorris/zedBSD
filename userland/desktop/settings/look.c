@@ -100,6 +100,7 @@ static void look_load_start(struct se_app *app);
 static void look_load_run(void *argument);
 static void look_load_take(struct se_app *app);
 static void look_load_stop(struct se_app *app);
+static void look_shown_name(char *shown, size_t size, const char *file, size_t stem);
 static unsigned look_found_add(struct look_found *found, unsigned count, const char *name);
 static int look_thumbnail(const char *path, struct kl_image *image);
 static int look_compare_names(const void *left, const void *right);
@@ -347,7 +348,7 @@ se_look_set_wallpaper(
  * Finds the pictures the Wallpaper page offers (once, when the page is
  * first shown): the default first, then the folder's, by name.  Their
  * small copies are read by a thread of their own and fill the tiles as
- * they are ready (BUG-152).
+ * they are ready.
  */
 void
 se_look_scan(
@@ -373,7 +374,7 @@ se_look_scan(
 	look->has_default = 1;
 
 	/*
-	 * The folder's pictures (PNG and JPEG files, ws138), at most as many as
+	 * The folder's pictures (PNG and JPEG files), at most as many as
 	 * fit after the default; of two files with the same name but the
 	 * ending, one is listed.
 	 */
@@ -392,11 +393,11 @@ se_look_scan(
 	if (folder != NULL)
 		(void)closedir(folder);
 
-	/* By name, each with its small copy; the tile shows the name without its ending. */
+	/* By file name, each with its small copy and the name its tile shows. */
 	qsort(found, count, sizeof(found[0]), look_compare_names);
 	for (index = 0; index < count; index++) {
 		(void)snprintf(path, sizeof(path), "%s/%.63s", LOOK_PICTURES, found[index].name);
-		(void)snprintf(name, sizeof(name), "%.*s", (int)found[index].stem, found[index].name);
+		look_shown_name(name, sizeof(name), found[index].name, found[index].stem);
 		look_add_picture(app, path, name);
 	}
 
@@ -422,34 +423,50 @@ se_look_volumes(
 
 /*
  * Names the picture chosen for Home's tile: the default's name, or the
- * chosen file's name.
+ * chosen file's name as the Wallpaper page's tiles show it.
  */
-const char *
+void
 se_look_wallpaper_name(
-	const struct se_app *app)
+	const struct se_app *app,
+	char *name,
+	size_t size)
 {
+	const char *file;
+	const char *ending;
 	const char *slash;
+	size_t stem;
 	unsigned index;
 	int differs;
 
 	/* No key: the default. */
-	if (app->look.wallpaper[0] == '\0')
-		return "Dawn (default)";
+	if (app->look.wallpaper[0] == '\0') {
+		(void)snprintf(name, size, "%s", "Dawn (default)");
+		return;
+	}
 
 	/* A picture the page found has its name. */
 	for (index = 0; index < app->look.wallpaper_count; index++) {
 		differs = strcmp(app->look.wallpapers[index].path, app->look.wallpaper);
-		if (differs == 0)
-			return app->look.wallpapers[index].name;
+		if (differs == 0) {
+			(void)snprintf(name, size, "%s", app->look.wallpapers[index].name);
+			return;
+		}
 	}
 
-	/* Else the file's name. */
-	slash = strrchr(app->look.wallpaper, '/');
-	if (slash == NULL)
-		return app->look.wallpaper;
+	/* Else the file's name, the part after the last slash. */
+	file = app->look.wallpaper;
+	slash = strrchr(file, '/');
+	if (slash != NULL)
+		file = slash + 1;
 
-	/* Succeeded: the part after the last slash. */
-	return slash + 1;
+	/* Without its ending, whichever it is; a name that only starts with a dot is kept whole. */
+	stem = strlen(file);
+	ending = strrchr(file, '.');
+	if (ending != NULL && ending != file)
+		stem = (size_t)(ending - file);
+
+	/* Succeeded: the name as a tile shows it. */
+	look_shown_name(name, size, file, stem);
 }
 
 /* Reads the look's keys from the settings (the compositor's values, its defaults included). */
@@ -847,6 +864,28 @@ look_load_stop(
 	for (index = 0; index < loader->count; index++) {
 		if (loader->done[index] != 0 && loader->taken[index] == 0)
 			kl_image_release(&loader->images[index]);
+	}
+}
+
+/* Writes the name a picture is shown by: the first stem bytes of its file's name, a space for each hyphen. */
+static void
+look_shown_name(
+	char *shown,
+	size_t size,
+	const char *file,
+	size_t stem)
+{
+	char *hyphen;
+
+	/* The name without its ending, cut to the room given. */
+	(void)snprintf(shown, size, "%.*s", (int)stem, file);
+
+	/* Each hyphen, which stands for a space in a file's name, becomes one. */
+	for (;;) {
+		hyphen = strchr(shown, '-');
+		if (hyphen == NULL)
+			break;
+		*hyphen = ' ';
 	}
 }
 

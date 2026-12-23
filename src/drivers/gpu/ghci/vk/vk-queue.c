@@ -1934,7 +1934,6 @@ create_query_pool(
 		object->as.query_pool.block = block;
 		object->as.query_pool.offset = offset;
 		object->as.query_pool.va = block->mapping->va + offset;
-		object->as.query_pool.bus = block->allocation->bus + offset;
 		object->as.query_pool.view = block->allocation->view + offset;
 		kern_memset(object->as.query_pool.view, 0, bytes);
 	}

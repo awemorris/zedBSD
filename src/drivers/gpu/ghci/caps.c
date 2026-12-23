@@ -62,7 +62,7 @@ static const struct caps_mirror caps_mirrors[MIRROR_PAIRS] = {
 static uint32_t window_word(const uint32_t *window, uint32_t offset);
 static uint64_t window_quad(const uint32_t *window, uint32_t offset);
 static int width_known(uint32_t va_encoding, uint32_t pa_encoding);
-static void decode_memory(const uint32_t *window, struct ghci_caps *caps);
+static int decode_memory(const uint32_t *window, struct ghci_caps *caps);
 static void decode_boot_display(const uint32_t *window, struct ghci_caps *caps);
 static int block_layout(const uint32_t *words, uint32_t dwords, uint32_t *first, uint32_t *count);
 static void decode_words(const uint32_t *words, struct ghci_caps *caps);
@@ -101,9 +101,10 @@ ghci_caps_identify(
  * BOOT_CAPS and the MEM window.
  *
  * The record is cleared first, so that the words of the capability block
- * read as absent until ghci_caps_block() fills them.  Returns 0, ENODEV
- * for a window that is not GHCI 1.0, or ENODEV for address widths whose
- * encoding is reserved.
+ * read as absent until ghci_caps_block() fills them.  Returns 0, or
+ * ENODEV for a window that is not GHCI 1.0, for address widths whose
+ * encoding is reserved, and for local memory or a firmware reservation
+ * whose end does not fit in 64 bits.
  */
 int
 ghci_caps_boot(
@@ -140,8 +141,10 @@ ghci_caps_boot(
 	caps->va_bits = GHCI_BOOT_VA_BITS_BASE + va_encoding;
 	caps->pa_bits = GHCI_BOOT_PA_BITS_BASE + pa_encoding;
 
-	/* Reads the memory configuration of the MEM window. */
-	decode_memory(window, caps);
+	/* Reads the memory configuration of the MEM window; ranges no address can hold fail the attach. */
+	error = decode_memory(window, caps);
+	if (error != 0)
+		return error;
 
 	/* Reads the boot display the firmware may have left running. */
 	decode_boot_display(window, caps);
@@ -525,21 +528,24 @@ width_known(
  * Reads the MEM window, when BOOT_CAPS says it is there: the local
  * memory, the firmware's part of it, the local window and HOST_LIMIT.
  * A GPU without it is unified, reaches all host addresses and has no
- * local window.
+ * local window.  Returns 0, or ENODEV when the end of the local memory or
+ * of the firmware's part does not fit in 64 bits: a later comparison with
+ * that end would take the range for an empty one, and hand out memory the
+ * firmware keeps.
  *
  * Values referenced: lumiere-gpu 78d1b6b7 ghci.md (section 3.2.0,
  * CAP_BOOT_MEM; section 11.3, the MEM window's 64-bit MEM_VRAM_BASE,
  * MEM_VRAM_SIZE, MEM_FW_VRAM_BASE, MEM_FW_VRAM_SIZE, MEM_HOST_LIMIT (0 for
  * the whole of PA_BITS) and MEM_WINDOW_SIZE).
  */
-static void
+static int
 decode_memory(
 	const uint32_t *window,
 	struct ghci_caps *caps)
 {
 	/* A GPU without MEM is unified. */
 	if ((caps->boot_caps & GHCI_BOOT_MEM) == 0U)
-		return;
+		return 0;
 
 	/* The local memory, the firmware's run of it, the window onto it and the host addresses the GPU reaches. */
 	caps->local_base = window_quad(window, GHCI_REG_MEM_VRAM_BASE);
@@ -552,6 +558,17 @@ decode_memory(
 		caps->fw_bytes = 0U;
 		caps->window_bytes = 0U;
 	}
+
+	/* The end of the local memory must be an address. */
+	if (caps->local_bytes > UINT64_MAX - caps->local_base)
+		return ENODEV;
+
+	/* So must the end of the firmware's part of it. */
+	if (caps->fw_bytes > UINT64_MAX - caps->fw_base)
+		return ENODEV;
+
+	/* Succeeded: the memory configuration is in the record. */
+	return 0;
 }
 
 /*

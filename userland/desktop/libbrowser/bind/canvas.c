@@ -1651,6 +1651,7 @@ canvas_font_set(
 	context->surface.state.font.italic = parsed->italic;
 	context->surface.state.font.monospace = parsed->monospace;
 	context->surface.state.font.family_count = parsed->family_count;
+	context->surface.state.font.family_generics = parsed->family_generics;
 	for (index = 0; index < CANVAS_FAMILIES_MAX; index++) {
 		context->surface.state.font.family_length[index] = parsed->family_length[index];
 		memcpy(context->surface.state.font.family[index], parsed->family[index], sizeof(context->surface.state.font.family[index]));
@@ -2446,7 +2447,7 @@ canvas_text_font(
 		if (family == NULL)
 			return ENOMEM;
 		families[count] = family;
-		if (css_family_generic(family))
+		if (((state->font.family_generics >> index) & 1U) != 0)
 			families[count] = NULL;
 		count++;
 	}

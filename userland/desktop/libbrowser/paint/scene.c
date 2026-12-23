@@ -71,10 +71,12 @@ static uint64_t scene_next_lineage = 1U;
 #define SCENE_SPAN_ITEMS	64U
 #define SCENE_SPAN_DEPTH	16
 
-static int scene_images(struct paint_scene *scene, size_t first, size_t end);
+static int scene_images(struct paint_scene *scene, size_t first, size_t end, int grouped);
 static int scene_damage_reframed(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
 static int scene_damage_part(const struct paint_scene *scene, const struct paint_scroll *scroll, int left, int top, int right, int bottom, struct paint_clip *damage);
 static int scene_items_apart(const struct paint_item *items, size_t count);
+static int scene_live_moved(const struct paint_scene_live *live, const struct paint_item *item);
+static int scene_live_keep(struct paint_scene *scene, const struct paint_scene *old, size_t *next, size_t end, size_t old_at, size_t new_at);
 static void scene_items_copy(struct wb_vector *items, const struct wb_vector *from, size_t first, size_t end);
 static void scene_spans(struct paint_list *list);
 static int scene_clip_far(const struct paint_list *list, size_t index);
@@ -129,7 +131,7 @@ paint_scene_make(
 	scene->partial = 1;
 
 	/* The images its items draw, held and copied. */
-	error = scene_images(scene, 0, scene->list.items.count);
+	error = scene_images(scene, 0, scene->list.items.count, 0);
 	if (error != 0) {
 		paint_scene_release(scene);
 		return error;
@@ -347,8 +349,10 @@ paint_scene_renew(
 	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
 	scene->renewable = 1;
 	scene->partial = old->partial;
+	scene->step = old->step;
+	scene->pictured = old->pictured;
 	scene->backdrops = old->backdrops;
-	scene->base = old->base != NULL ? old->base : (struct paint_scene *)old;
+	scene->base = old->base != NULL && !old->reframed ? old->base : (struct paint_scene *)old;
 	portable_atomic_fetch_add(&scene->base->refs, 1U, PORTABLE_RELAXED);
 	scene->list.canvas_color = old->list.canvas_color;
 	scene->list.width = old->list.width;
@@ -357,6 +361,14 @@ paint_scene_renew(
 	scene->list.pin_flags = old->list.pin_flags;
 	scene->list.pins = old->list.pins;
 	scene->list.pin_count = old->list.pin_count;
+	/* Where the frames are in the items, the same as old's (the scene shared holds the frames). */
+	for (index = 0; index < old->list.slots.count; index++) {
+		if (wb_vector_push(&scene->list.slots, wb_vector_at(&old->list.slots, index)) != 0) {
+			free(table);
+			paint_scene_release(scene);
+			return ENOMEM;
+		}
+	}
 	scene->list.spans = old->list.spans;
 	scene->list.span_count = old->list.span_count;
 	scene->list.lineage = old->list.lineage;
@@ -496,9 +508,9 @@ paint_scene_damage(
 	/* The same list, drawn in part, on the same faces. */
 	if (!scene->partial || !drawn->partial)
 		return 0;
-	if (scene->reframed || drawn->reframed)
+	if (scene->reframed || (drawn->reframed && scene->base != drawn))
 		return scene_damage_reframed(drawn, scene, scroll, width, height, damage);
-	if ((drawn->base != NULL ? drawn->base : drawn) != (scene->base != NULL ? scene->base : scene))
+	if ((drawn->base != NULL && !drawn->reframed ? drawn->base : drawn) != (scene->base != NULL ? scene->base : scene))
 		return 0;
 	if (drawn->list.items.count != scene->list.items.count || drawn->live.count < scene->live.count)
 		return 0;
@@ -533,7 +545,8 @@ paint_scene_damage(
 /*
  * paint_scene_damage for scenes of a list and those made of it with their frames painted anew, one after another
  * (paint_scene_reframe, always of the view's latest scene, so that a step later is made of the scene of the step
- * before): the content boxes of the slots whose frames were painted anew since drawn, or 0 when one is in a group.
+ * before): the content boxes of the slots whose frames were painted anew since drawn, or 0 when one is in a group, or
+ * when what is around the frames differs (the pictures of live items, or the maps of groups: the scene's pictured).
  */
 static int
 scene_damage_reframed(
@@ -555,7 +568,7 @@ scene_damage_reframed(
 
 	/* scene made of drawn, or of a scene made of it, or the same: not a renewed one. */
 	if (!scene->reframed || scene->base != (drawn->base != NULL ? drawn->base : drawn) || (drawn->base != NULL && !drawn->reframed) ||
-	    drawn->step > scene->step || drawn->list.slots.count != scene->list.slots.count)
+	    drawn->step > scene->step || scene->pictured > drawn->step || drawn->list.slots.count != scene->list.slots.count)
 		return 0;
 	for (face = 0; face < TEXT_FACES; face++) {
 		if (drawn->faces[face] != scene->faces[face])
@@ -792,37 +805,44 @@ scene_damage_meets(
 }
 
 /*
- * Makes a scene of old with other paintings of the frames painted into it: frames holds, for each of old's slots in
- * order, the frame the page paints there now (the same as the slot's when it did not change).  The items of each
- * plain slot are made of its frame again (its pictures the new scene's own), those of the others are old's, and so
- * are all the items around them, which point into the scene old shares or is (the new one holds it).  The scene
- * holds the frames itself.  Called on the thread of the page, whose layout the slots were painted of still stands.
- * Reports 0, EAGAIN when a frame that changed is not in a plain slot, or it or the items it leaves show a frame
- * committed apart or a video's layer, or a view transition is shown (the page paints its list again), or ENOMEM.
+ * Makes a scene of old with other paintings of the frames painted into it, and the maps of the groups of boxes whose
+ * transforms alone changed since old was made (paint_list_remap; none when box_count is 0): frames holds, for each of
+ * old's slots in order, the frame the page paints there now (the same as the slot's when it did not change).  The items
+ * of each plain slot are made of its frame again (its pictures the new scene's own), those of the others are old's, and so
+ * are all the items around them, which point into the scene made of the list (the new one holds it).  The scene
+ * holds the frames itself, and copies of the records of old's live items elsewhere, as the page has them now (old may
+ * be renewed or made again itself).  Called on the thread of the page, whose layout the slots were painted of still
+ * stands.  Reports 0, EAGAIN when a frame that changed is not in a plain slot, or it or the items it leaves show a frame
+ * committed apart or a video's layer, a view transition is shown, a map cannot be given, or a live picture is no longer
+ * of the shape the list has (the page paints its list again), or ENOMEM.
  */
 int
 paint_scene_reframe(
 	const struct paint_scene *old,
 	const struct text_system *text,
 	struct paint_frame *const *frames,
+	const struct layout_box *const *boxes,
+	size_t box_count,
 	struct paint_scene **out)
 {
 	const struct paint_frame_slot *slot;
+	const struct paint_scene_live *live;
+	const struct paint_scene *root;
+	struct paint_frame_slot *made_slot;
 	struct paint_frame_slot made;
 	struct paint_scene *scene;
 	struct paint_frame *frame;
 	size_t cursor;
 	size_t index;
 	size_t total;
+	size_t next;
+	size_t end;
 	int face;
 	int error;
 
-	/*
-	 * Only a scene made of a list or made so before (a renewed one holds pictures its base does not), and frames that changed
-	 * in plain slots, nothing in them or in the frames' lists that a drawing resolves or a layer shows.
-	 */
+	/* Only frames that changed in plain slots, nothing in them or in the frames' lists that a drawing resolves or a layer shows. */
 	*out = NULL;
-	if (old->list.slots.count == 0 || (old->list.pin_flags & PAINT_PIN_TRANSITION) != 0U || (old->base != NULL && !old->reframed))
+	if ((old->list.slots.count == 0 && box_count == 0) || (old->list.pin_flags & PAINT_PIN_TRANSITION) != 0U)
 		return EAGAIN;
 	cursor = 0;
 	for (index = 0; index < old->list.slots.count; index++) {
@@ -840,7 +860,7 @@ paint_scene_reframe(
 			return EAGAIN;
 	}
 
-	/* The scene, sharing the scene old was made of (or old itself) for the items around the frames. */
+	/* The scene, sharing the scene made of the list for the items around the frames (renewals may be made of it in turn). */
 	scene = calloc(1, sizeof(*scene));
 	if (scene == NULL)
 		return ENOMEM;
@@ -851,13 +871,17 @@ paint_scene_reframe(
 	wb_vector_init(&scene->live_holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
 	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
-	scene->renewable = 0;
+	scene->renewable = old->renewable;
 	scene->partial = old->partial;
 	scene->reframed = 1;
 	scene->step = old->step + 1U;
+	scene->pictured = box_count != 0 || (old->base != NULL && !old->reframed) ? scene->step : old->pictured;
 	scene->backdrops = old->backdrops;
 	scene->framed = old->framed;
-	scene->base = old->base != NULL ? old->base : (struct paint_scene *)old;
+	root = old;
+	while (root->base != NULL)
+		root = root->base;
+	scene->base = (struct paint_scene *)root;
 	portable_atomic_fetch_add(&scene->base->refs, 1U, PORTABLE_RELAXED);
 	scene->list.canvas_color = old->list.canvas_color;
 	scene->list.width = old->list.width;
@@ -929,16 +953,52 @@ paint_scene_reframe(
 	scene->list.stats_bytes = scene->list.items.capacity * scene->list.items.item_size;
 	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)scene->list.stats_bytes);
 
-	/* The pictures of the items made again, held and copied by the scene (those around them are the shared scene's). */
-	for (index = 0; index < scene->list.slots.count && error == 0; index++) {
-		slot = wb_vector_at(&scene->list.slots, index);
-		if (slot->plain)
-			error = scene_images(scene, slot->first, slot->first + slot->count);
+	/* The maps of the groups of the boxes that turned, and the groups around them. */
+	if (box_count != 0) {
+		error = paint_list_remap(&scene->list, boxes, box_count);
+		if (error != 0) {
+			paint_scene_release(scene);
+			return error;
+		}
 	}
+
+	/*
+	 * The pictures, in the order of the items: those of the items made again held and copied by the scene, and so the
+	 * live ones old has elsewhere (its own copies, or those of the scene made of the list, may go before this one does);
+	 * the pictures that stopped waiting are shared, and the rest are those of the scene made of the list.
+	 */
+	error = scene_pictures_take(scene, old);
+	next = 0;
+	cursor = 0;
+	end = 0;
+	for (index = 0; index < scene->list.slots.count && error == 0; index++) {
+		slot = wb_vector_at(&old->list.slots, index);
+		made_slot = wb_vector_at(&scene->list.slots, index);
+		error = scene_live_keep(scene, old, &next, slot->first, slot->first, made_slot->first);
+		if (error == 0 && made_slot->plain) {
+			/* A frame that is the same but for the pixels of its live pictures (a canvas drawn on) is drawn anew too. */
+			for (; next < old->live.count; next++) {
+				live = wb_vector_at(&old->live, next);
+				if (live->index >= slot->first + slot->count)
+					break;
+				if (made_slot->frame == slot->frame && scene_live_moved(live, wb_vector_at(&old->list.items, live->index)))
+					made_slot->changed = scene->step;
+			}
+			error = scene_images(scene, made_slot->first, made_slot->first + made_slot->count, made_slot->grouped != 0);
+		} else if (error == 0) {
+			error = scene_live_keep(scene, old, &next, slot->first + slot->count, slot->first, made_slot->first);
+		}
+		cursor = slot->first + slot->count;
+		end = made_slot->first + made_slot->count;
+	}
+	if (error == 0)
+		error = scene_live_keep(scene, old, &next, old->list.items.count, cursor, end);
 	if (error != 0) {
 		paint_scene_release(scene);
 		return error;
 	}
+	if (scene->renewable)
+		scene->list.lineage = portable_atomic_fetch_add(&scene_next_lineage, 1U, PORTABLE_RELAXED);
 
 	/* The runs of its items a drawing may pass over, in its own arena. */
 	scene_spans(&scene->list);
@@ -947,6 +1007,75 @@ paint_scene_reframe(
 
 	/* Succeeded. */
 	*out = scene;
+	return 0;
+}
+
+/* Tells whether the record of a live item has other pixels now than the picture the item shows. */
+static int
+scene_live_moved(
+	const struct paint_scene_live *live,
+	const struct paint_item *item)
+{
+	return live->source->serial != item->image->serial || live->source->pixels != item->image->pixels || live->source->waiting != item->image->waiting;
+}
+
+/*
+ * Copies into a scene made again of old the records of old's live items from *next up to the item end, which went to
+ * the scene's items from old_at on at new_at on, each held once more (they are as the page has them still): the scene
+ * draws them while old and the scene old shares go.  Pixels that changed since old took a record are taken, and noted in
+ * pictured.  Reports 0, EAGAIN when a record has another size or layer, got or lost its pixels, or is of a picture that
+ * was waiting for its pixels and moved on, or ENOMEM.
+ */
+static int
+scene_live_keep(
+	struct paint_scene *scene,
+	const struct paint_scene *old,
+	size_t *next,
+	size_t end,
+	size_t old_at,
+	size_t new_at)
+{
+	const struct paint_scene_live *live;
+	const struct img_bitmap *source;
+	struct paint_scene_live kept;
+	struct paint_item *item;
+	struct img_bitmap *copy;
+	struct img_hold *hold;
+	int error;
+
+	for (; *next < old->live.count; (*next)++) {
+		live = wb_vector_at(&old->live, *next);
+		if (live->index >= end)
+			break;
+		kept = *live;
+		kept.index = live->index - old_at + new_at;
+		item = wb_vector_at(&scene->list.items, kept.index);
+		source = live->source;
+		if (source->width != item->image->width || source->height != item->image->height || source->layer != item->image->layer)
+			return EAGAIN;
+		if (live->pending ? source->waiting != item->image->waiting || source->pixels != item->image->pixels :
+		    (source->pixels == NULL) != (item->image->pixels == NULL))
+			return EAGAIN;
+		if (scene_live_moved(live, item))
+			scene->pictured = scene->step;
+		copy = wb_arena_alloc(&scene->list.arena, sizeof(*copy));
+		if (copy == NULL)
+			return ENOMEM;
+		hold = img_hold_retain(source);
+		if (hold != NULL) {
+			error = wb_vector_push(&scene->live_holds, &hold);
+			if (error != 0) {
+				img_hold_release(hold);
+				return error;
+			}
+		}
+		*copy = *source;
+		copy->hold = NULL;
+		item->image = copy;
+		error = wb_vector_push(&scene->live, &kept);
+		if (error != 0)
+			return error;
+	}
 	return 0;
 }
 
@@ -985,13 +1114,17 @@ scene_items_apart(
 /*
  * Makes the scene's items point at copies of the records of the images
  * the page keeps (in the list's arena), whose pixels it holds; an image
- * of an arena (a gradient's) already lives as long as the list.
+ * of an arena (a gradient's) already lives as long as the list.  grouped
+ * tells that the items from first on are in a group begun before them (the
+ * slot of a frame inside one): what changes of their live pictures shows
+ * beyond their rectangles too.
  */
 static int
 scene_images(
 	struct paint_scene *scene,
 	size_t first,
-	size_t end)
+	size_t end,
+	int grouped)
 {
 	struct scene_image *table;
 	struct scene_image *slot;
@@ -1015,7 +1148,7 @@ scene_images(
 
 	/* Each image item, its bitmap copied once. */
 	error = 0;
-	groups = 0;
+	groups = grouped ? 1U : 0U;
 	for (index = first; index < end; index++) {
 		item = wb_vector_at(&scene->list.items, index);
 		if (item->kind == PAINT_FRAME)

@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <string.h>
 
 static void sanitize_lines(struct wb_units *units);
 static int sanitize_round(double number, double *out);
@@ -71,6 +72,44 @@ dom_input_sanitize(
 
 	/* Succeeded: no other type changes its value. */
 	return 0;
+}
+
+/*
+ * Reads text typed into a number field as a number, as the field shows it:
+ * without exponent, a leading plus and a trailing decimal point go
+ * ("+1" and "1." are 1), when the rest is only digits and decimal points.
+ */
+void
+dom_input_number_typed(
+	struct wb_units *units)
+{
+	size_t start;
+	size_t index;
+
+	/* Nothing typed and a number with an exponent are read as typed. */
+	if (units->length == 0)
+		return;
+	for (index = 0; index < units->length; index++) {
+		if (units->data[index] == 'e' || units->data[index] == 'E')
+			return;
+	}
+
+	/* The digits after the sign, which are all that may follow it. */
+	start = units->data[0] == '-';
+	if (units->length >= 2 && units->data[0] == '+')
+		start = 1;
+	for (index = start; index < units->length; index++) {
+		if (units->data[index] != '.' && (units->data[index] < '0' || units->data[index] > '9'))
+			return;
+	}
+
+	/* Drop the plus, then a trailing decimal point after something. */
+	if (units->data[0] == '+') {
+		memmove(units->data, units->data + 1, (units->length - 1) * sizeof(units->data[0]));
+		units->length--;
+	}
+	if (units->length >= 2 && units->data[units->length - 1] == '.')
+		units->length--;
 }
 
 /* Drops the line breaks of a value. */

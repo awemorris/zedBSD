@@ -169,7 +169,8 @@ static const struct keyword_entry keyword_table[] = {
 	{ "__real", FE_KW_REAL, KW_LEVEL_ALL },
 	{ "__imag__", FE_KW_IMAG, KW_LEVEL_ALL },
 	{ "__imag", FE_KW_IMAG, KW_LEVEL_ALL },
-	{ "__label__", FE_KW_LABEL, KW_LEVEL_ALL }
+	{ "__label__", FE_KW_LABEL, KW_LEVEL_ALL },
+	{ "__int128", FE_KW_INT128, KW_LEVEL_ALL }
 };
 
 /*

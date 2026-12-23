@@ -15,6 +15,7 @@
 
 #include "page/page.h"
 #include "net/net.h"
+#include "base/os-file.h"
 #include "base/stats.h"
 #include "storage/instance.h"
 #include "userland/desktop/portable.h"
@@ -25,6 +26,8 @@
 
 /* The loader's client of the calling thread when it is not the loader's own (page_set_thread_client): NULL on the thread that made the loader. */
 static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
+
+static void page_resource_describe(struct bind_resource_timing *resource, char *type, size_t type_size, const char *location, int status, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing);
 
 /*
  * Fetches a resource a page needs at once (a parser-blocking script the
@@ -921,6 +924,64 @@ page_timing_allowed_by(
 }
 
 /*
+ * Fills what the window's performance buffer is told of a fetch, but for who
+ * asked and what may be seen: the content type's essence goes to type, which
+ * the description points at.
+ */
+static void
+page_resource_describe(
+	struct bind_resource_timing *resource,
+	char *type,
+	size_t type_size,
+	const char *location,
+	int status,
+	const char *mime,
+	size_t mime_length,
+	size_t body_length,
+	const struct net_timing *timing)
+{
+	size_t length;
+	size_t index;
+
+	/* What the fetch was. */
+	memset(resource, 0, sizeof(*resource));
+	resource->name = location;
+	resource->status = status;
+	resource->body_size = (uint64_t)body_length;
+	resource->protocol = timing->protocol;
+	resource->begun_us = timing->begun_us;
+	resource->resolved_us = timing->resolved_us;
+	resource->connected_us = timing->connected_us;
+	resource->secured_us = timing->secured_us;
+	resource->sent_us = timing->sent_us;
+	resource->first_byte_us = timing->first_byte_us;
+	resource->finished_us = timing->finished_us;
+
+	/* The content type is the essence only: what is before the first semicolon, trimmed, in lower case. */
+	type[0] = '\0';
+	if (mime == NULL || mime_length == 0U)
+		return;
+	length = 0U;
+	while (length < mime_length && mime[length] != ';')
+		length++;
+	while (length > 0U && (mime[length - 1U] == ' ' || mime[length - 1U] == '\t'))
+		length--;
+	index = 0U;
+	while (index < length && (mime[index] == ' ' || mime[index] == '\t'))
+		index++;
+	length -= index;
+	if (length >= type_size)
+		length = type_size - 1U;
+	memcpy(type, mime + index, length);
+	type[length] = '\0';
+	for (index = 0; index < length; index++) {
+		if (type[index] >= 'A' && type[index] <= 'Z')
+			type[index] = (char)(type[index] + ('a' - 'A'));
+	}
+	resource->content_type = type;
+}
+
+/*
  * Records a fetch of the page's own document in its window's resource timeline: initiator is the kind of
  * element or script that asked ("link", "script", "img", "css", "fetch", ...), location the URL asked for,
  * final_url the one the response came from, headers the response's header lines, mime its content type, and
@@ -944,28 +1005,15 @@ page_resource_timing(
 {
 	struct bind_resource_timing resource;
 	char type[128];
-	size_t length;
-	size_t index;
 
 	/* A page with no window, or a fetch with no location, has no timeline to record in. */
 	if (page == NULL || page->window == NULL || location == NULL || timing == NULL)
 		return;
 
 	/* What the fetch was. */
-	memset(&resource, 0, sizeof(resource));
-	resource.name = location;
+	page_resource_describe(&resource, type, sizeof(type), location, status, mime, mime_length, body_length, timing);
 	resource.initiator = initiator;
-	resource.status = status;
-	resource.body_size = (uint64_t)body_length;
-	resource.protocol = timing->protocol;
 	resource.render_blocking = blocking;
-	resource.begun_us = timing->begun_us;
-	resource.resolved_us = timing->resolved_us;
-	resource.connected_us = timing->connected_us;
-	resource.secured_us = timing->secured_us;
-	resource.sent_us = timing->sent_us;
-	resource.first_byte_us = timing->first_byte_us;
-	resource.finished_us = timing->finished_us;
 
 	/* The page's own origin sees all; another's only what its response lets it. */
 	resource.timing_allowed = page_url_own_origin(page, location);
@@ -974,31 +1022,57 @@ page_resource_timing(
 	if (!resource.timing_allowed)
 		resource.timing_allowed = page_timing_allowed_by(page, headers, headers_length);
 
-	/* The content type is the essence only: what is before the first semicolon, trimmed, in lower case. */
-	type[0] = '\0';
-	if (mime != NULL && mime_length != 0U) {
-		length = 0U;
-		while (length < mime_length && mime[length] != ';')
-			length++;
-		while (length > 0U && (mime[length - 1U] == ' ' || mime[length - 1U] == '\t'))
-			length--;
-		index = 0U;
-		while (index < length && (mime[index] == ' ' || mime[index] == '\t'))
-			index++;
-		length -= index;
-		if (length >= sizeof(type))
-			length = sizeof(type) - 1U;
-		memcpy(type, mime + index, length);
-		type[length] = '\0';
-		for (index = 0; index < length; index++) {
-			if (type[index] >= 'A' && type[index] <= 'Z')
-				type[index] = (char)(type[index] + ('a' - 'A'));
-		}
-		resource.content_type = type;
-	}
-
 	/* Succeeded: the window's buffer takes it (or not, when it is full or gone). */
 	(void)bind_performance_resource(page->window, &resource);
+}
+
+/*
+ * Records the fetch of a window's own document, before its first script
+ * runs, for its navigation entry: location is where it came from (a path or
+ * a URL), mime its content type, timing when the loader's steps happened,
+ * and type how it was reached (NULL: "navigate").  The document's origin
+ * sees all of its own fetch.
+ */
+void
+page_navigation_timing(
+	struct bind_window *window,
+	const char *location,
+	int status,
+	const char *mime,
+	size_t mime_length,
+	size_t body_length,
+	const struct net_timing *timing,
+	const char *type)
+{
+	struct bind_resource_timing resource;
+	struct wb_buffer url;
+	const char *name;
+	char content_type[128];
+	int local;
+	int error;
+
+	/* A window or a location that is not there records nothing. */
+	if (window == NULL || location == NULL || timing == NULL)
+		return;
+
+	/* A file's path is named by its file: URL, as the document's location reads it. */
+	wb_buffer_init(&url);
+	name = location;
+	local = wb_os_path_is_absolute(location);
+	if (local) {
+		error = net_url_from_file_path(location, &url);
+		if (error == 0)
+			name = wb_buffer_string(&url);
+	}
+
+	/* What the fetch was. */
+	page_resource_describe(&resource, content_type, sizeof(content_type), name, status, mime, mime_length, body_length, timing);
+	resource.initiator = "navigation";
+	resource.timing_allowed = 1;
+
+	/* Without memory the entry reports the document as one no fetch told of. */
+	(void)bind_performance_navigation(window, &resource, type);
+	wb_buffer_release(&url);
 }
 
 /*

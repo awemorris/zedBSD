@@ -986,7 +986,8 @@ bounds_same_font(
 	if (a == b)
 		return 1;
 	if (a->font_size != b->font_size || a->generic_family != b->generic_family || a->font_weight != b->font_weight ||
-	    a->font_italic != b->font_italic || a->language != b->language || a->family_count != b->family_count)
+	    a->font_italic != b->font_italic || a->language != b->language || a->family_count != b->family_count ||
+	    a->family_generics != b->family_generics)
 		return 0;
 	for (index = 0; index < a->family_count; index++) {
 		if (a->families[index] != b->families[index])

@@ -78,9 +78,9 @@ $(foreach t,$(ZCC_HOST_TOOLS),$(eval $(call ZCC_HOST_TOOL_RULE,$(t))))
 .PHONY: toolchain-zcc
 toolchain-zcc: $(ZCC_DIR)/.cc-stamp $(addprefix $(ZCC_BIN)/,$(ZCC_HOST_TOOLS))
 
-# The userland's commands, chosen by USERLAND_TOOLCHAIN.  Only these
-# variables change; the commands that build the sysroot and the kernel
-# stay LLVM's.
+# The userland's commands, chosen by USERLAND_TOOLCHAIN.  The commands that
+# build libc and the sysroot follow it too (sysroot.mk beside this file);
+# the ones that build the kernel stay LLVM's.
 USERLAND_AR_ARG :=
 ifeq ($(USERLAND_TOOLCHAIN),zcc)
 USERLAND_CC      := $(ZCC_CC)
