@@ -429,6 +429,7 @@ process_line(
 	int found;
 	int used;
 	int is_word;
+	int export;
 
 	/* A tab after a rule starts a recipe line, kept as it is. */
 	used = is_used(reader);
@@ -495,10 +496,15 @@ process_line(
 	/* override, before define or an assignment. */
 	is_word = word_is(text, "override", &rest);
 	if (is_word) {
+		/* export may come after it as well as before it. */
+		export = word_is(rest, "export", &text);
+		if (export)
+			rest = text;
+
 		/* override define, or override and an assignment. */
 		is_word = word_is(rest, "define", &text);
 		if (is_word) {
-			read_define(reader, text, ORIGIN_OVERRIDE, 0);
+			read_define(reader, text, ORIGIN_OVERRIDE, export);
 			return;
 		}
 
@@ -506,7 +512,7 @@ process_line(
 		found = find_separator(rest, &separator, &kind, &operator_length);
 		if (found != 1)
 			make_file_fatal(reader->file, reader->line, "missing separator");
-		process_assignment(reader, rest, separator, kind, operator_length, ORIGIN_OVERRIDE, 0);
+		process_assignment(reader, rest, separator, kind, operator_length, ORIGIN_OVERRIDE, export);
 		return;
 	}
 
@@ -1355,6 +1361,7 @@ process_export(
 	struct variable *variable;
 	const char *separator;
 	enum assign_kind kind;
+	enum variable_origin origin;
 	size_t operator_length;
 	char **words;
 	char *names;
@@ -1370,17 +1377,28 @@ process_export(
 		return;
 	}
 
+	/* override after export, before a define or an assignment; elsewhere it is a name. */
+	origin = file_origin(reader);
+	found = find_separator(rest, &separator, &kind, &operator_length);
+	is_word = word_is(rest, "override", &names);
+	if (is_word && export > 0) {
+		is_word = word_is(names, "define", NULL);
+		if (is_word || found == 1) {
+			rest = names;
+			origin = ORIGIN_OVERRIDE;
+		}
+	}
+
 	/* export define NAME ... endef. */
 	is_word = word_is(rest, "define", &names);
 	if (is_word && export > 0) {
-		read_define(reader, names, file_origin(reader), 1);
+		read_define(reader, names, origin, 1);
 		return;
 	}
 
 	/* export NAME = value: the assignment, then the export. */
-	found = find_separator(rest, &separator, &kind, &operator_length);
 	if (found == 1 && export > 0) {
-		process_assignment(reader, rest, separator, kind, operator_length, file_origin(reader), 1);
+		process_assignment(reader, rest, separator, kind, operator_length, origin, 1);
 		return;
 	}
 
@@ -1476,6 +1494,8 @@ find_separator(
 			cursor++;
 			continue;
 		}
+
+		/* The first character after a blank: +, ? and ! are an operator only with the = after them. */
 		if (after_blank) {
 			operator = strchr(":=+?!", *cursor);
 			if (operator == NULL)
@@ -1483,6 +1503,8 @@ find_separator(
 			if (operator != NULL && *cursor != ':' && *cursor != '=' && cursor[1] != '=')
 				words = 1;
 		}
+
+		/* The blank is passed. */
 		after_blank = 0;
 
 		/* A reference. */
@@ -1950,6 +1972,8 @@ expand_names(
 	for (;;) {
 		while (*read == ' ' || *read == '\t' || *read == '\n')
 			read++;
+
+		/* The end of the text. */
 		if (*read == '\0')
 			break;
 
@@ -1979,6 +2003,8 @@ expand_names(
 			capacity = capacity * 2U + 8U;
 			names = make_realloc(names, capacity * sizeof(*names));
 		}
+
+		/* The name, without a ./ before it. */
 		plain = make_plain_name(name.text);
 		names[*count] = make_strdup(plain);
 		(*count)++;
@@ -2035,7 +2061,7 @@ process_target_variable(
 	int found;
 	int is_word;
 
-	/* export and override before the name. */
+	/* export and override before the name, in either order. */
 	text = skip_blanks(text);
 	origin = file_origin(reader);
 	is_word = word_is(text, "export", &rest);
@@ -2045,6 +2071,9 @@ process_target_variable(
 	if (is_word) {
 		text = rest;
 		origin = ORIGIN_OVERRIDE;
+		is_word = word_is(text, "export", &rest);
+		if (is_word)
+			text = rest;
 	}
 
 	/* The name, expanded, and the value after the operator. */
@@ -2059,6 +2088,10 @@ process_target_variable(
 	make_trim_trailing(name);
 	expanded = expand(&context, name);
 	make_trim_trailing(expanded);
+
+	/* a b := 1 is read as a rule for a and b too, with nothing before its =. */
+	if (expanded[0] == '\0')
+		make_file_fatal(reader->file, reader->line, "empty variable name");
 
 	/* Each target gets it. */
 	rule_define_variable(targets, target_count, skip_blanks(expanded), skip_blanks((char *)separator + operator_length), kind, origin, &context);

@@ -296,6 +296,68 @@ t\%2.c: ;
 $(info [$(patsubst a\%%,r\%%,a%1 a%2)] [$(filter a\%%,$(P))] [$(filter-out a\%%,$(P)) $(patsubst %x,p\%%x\\,x)])
 EOF
 
+# Of two backslashes before a | one goes, and the | starts the order-only
+# prerequisites.
+check "escape: two backslashes before |" "[a\\] [b]" <<'EOF'
+all: a\\|b ; $(info [$^] [$|]) @:
+a\\ b: ;
+%: ;
+EOF
+
+# A % is quoted among the order-only prerequisites of a pattern rule and in
+# the target of a variable too; the prerequisites of another rule keep the
+# backslash.
+check "escape: % in order-only prerequisites" "<p%x.d>
+[p%x.d]
+<q%y.d>
+[q%y.d]" -r <<'EOF'
+all: x.o y.a
+%.o: | p\%%.d ; $(info [$|]) @:
+y.a: %.a: | q\%%.d ; $(info [$|]) @:
+p\%x.d q\%y.d: ; $(info <$@>) @:
+EOF
+check "escape: % in the target of a variable" "[1]" <<'EOF'
+all: a%b
+a\%b: V = 1
+a\%b: ; $(info [$(V)]) @:
+EOF
+check "escape: % in a prerequisite" \
+"make: *** No rule to make target 'a\\%b', needed by 'all'.  Stop." <<'EOF'
+all: a\%b
+a\%b: ; @:
+EOF
+
+# A name among both kinds of prerequisites is in both lists, once in each.
+check "names: both kinds of prerequisites" "[b a] [c b] [b a b]" <<'EOF'
+all: b a b | c b c ; $(info [$^] [$|] [$+]) @:
+a b c: ;
+EOF
+
+# The environment of a recipe is made once, for its first command, and not
+# at all for a recipe that runs nothing.
+check "environment: made once" "made
+v
+v" <<'EOF'
+export V = $(info made)v
+all: a b
+	@echo "$$V"
+	@echo "$$V"
+a b: ;
+EOF
+
+# The targets read first are found again after the table has grown for
+# those of the lines after them.
+{
+	printf 'all: first last ; @echo $(words $^)\nfirst: ; @echo $@\n'
+	awk 'BEGIN { for (i = 0; i < 5000; i++) printf "t%d: ;\n", i }'
+	printf 'last: first'
+	awk 'BEGIN { for (i = 0; i < 5000; i++) printf " t%d", i }'
+	printf ' ; @echo $(words $^)\n'
+} >"$WORK/many.mk"
+check "many targets" "first
+5001
+2" <"$WORK/many.mk"
+
 # A line with two words before its = is no assignment: here it is a rule
 # whose recipe is A=1, or not make at all.
 check "assignment: two words" "1
@@ -315,6 +377,54 @@ check "assignment: two words and no rule" \
 "Makefile:1: *** missing separator.  Stop." <<'EOF'
 a b = 1
 all: ; @:
+EOF
+
+# Two words before a := make it a rule for them with an assignment that has
+# no name, which is an error and not a line without effect.
+check "assignment: two words and :=" \
+"Makefile:1: *** empty variable name.  Stop." <<'EOF'
+FOO BAR := 1
+all: ; @:
+EOF
+check "assignment: two words and ::=" \
+"Makefile:1: *** empty variable name.  Stop." <<'EOF'
+FOO BAR ::= 1
+all: ; @:
+EOF
+check "assignment: two words of a variable and :=" \
+"Makefile:2: *** empty variable name.  Stop." <<'EOF'
+N = a b
+$(eval $(N)_X := 5)
+all: ; @:
+EOF
+
+# export and override come before a name in either order, also before define
+# and in the assignment of a target; without an assignment they are names.
+check "assignment: export and override" \
+"[override override override override]
+1 2 c d
+[3 4 5 6]
+exported too" A=0 B=0 C=0 D=0 V=0 W=0 X=0 <<'EOF'
+override export A = 1
+export override B = 2
+override export define C
+c
+endef
+export override define D
+d
+endef
+export override Y
+Y = exported
+N = override
+$(N) = too
+$(info [$(origin A) $(origin B) $(origin C) $(origin D)])
+all: override V = 3
+all: export override W = 4
+all: override export X = 5
+all: export Z = 6
+all:
+	@echo "$$A $$B $$C $$D"; echo '[$(V) $(W) $(X) $(Z)]'
+	@echo "$$Y $$override"
 EOF
 
 # A pattern rule replaces the one before it with the same patterns, at its
@@ -342,6 +452,30 @@ check "pattern rule: a built-in one canceled" \
 "make: *** No rule to make target 'x.o', needed by 'all'.  Stop." \
     VPATH="$WORK" <<'EOF'
 all: x.o
+%.o: %.c
+EOF
+
+# A rule with several target patterns is replaced and canceled whole, by one
+# with the same patterns.
+check "pattern rule: several patterns replaced" "two x.a
+two y.b" -r VPATH="$WORK" x.a y.b <<'EOF'
+%.a %.b: %.c ; @echo one $(filter x.a y.b,$@); touch x.a x.b y.a y.b
+%.a %.b: %.c ; @echo two $(filter x.a y.b,$@); touch x.a x.b y.a y.b
+y.c: ;
+EOF
+check "pattern rule: several patterns canceled" \
+"make: *** No rule to make target 'x.b'.  Stop." \
+    -r VPATH="$WORK" x.b <<'EOF'
+%.a %.b: %.c ; @echo one $@
+%.a %.b: %.c
+EOF
+
+# Of the suffix rules only a built-in one goes with the pattern rule that
+# says the same.
+check "pattern rule: a suffix rule of the makefile stays" "own x.o" \
+    VPATH="$WORK" <<'EOF'
+all: x.o
+.c.o: ; @echo own $@
 %.o: %.c
 EOF
 
@@ -392,6 +526,18 @@ check "crlf: line ends" "[c
 d]
 0
 e" <"$WORK/crlf.mk"
+
+# In the text of $(eval) a CR is a character, also at the end of a line.
+check "crlf: eval" "[x<CR>] [y]" <<'EOF'
+CR := $(shell printf '\r')
+define NEWLINE
+
+
+endef
+$(eval A := x$(CR)$(NEWLINE)B := y)
+$(info [$(subst $(CR),<CR>,$(A))] [$(B)])
+all: ; @:
+EOF
 
 # Of the blanks around the two sides of ifeq (a,b) only those after b are
 # part of what is compared.

@@ -143,7 +143,7 @@ most() {
 	dir=$2
 	want=$3
 	shift 3
-	mkdir -p "$dir/run"
+	mkdir -p "$dir/run" "$dir/done"
 	: >"$dir/count"
 	log=$(cd "$dir" && "$MAKE" "$@" 2>&1)
 	got=$(sort -n "$dir/count" | tail -n 1)
@@ -161,7 +161,7 @@ parallel() {
 	cat >"$D/par.mk" <<'EOF'
 all: 1 2 3 4 5 6
 1 2 3 4 5 6:
-	@mkdir run/$(S)$@; ls run | wc -l | tr -d ' ' >>count; sleep 0.4; rmdir run/$(S)$@
+	@mkdir run/$(S)$@; ls run | wc -l | tr -d ' ' >>count; sleep 0.4; mv run/$(S)$@ done/$(S)$@.$$$$
 EOF
 }
 
@@ -190,6 +190,21 @@ EOF
 parallel
 most "-j: shared by recursive makes" "$D" 3
 most "-j: shared, with a variable on the command line" "$D" 3 A=1
+
+# A recursive make gets the number of -j as it was given, and so does the
+# one it runs; it is not a number of jobs for each of them.
+makefile number <<'EOF'
+all: ; @$(MAKE) -f sub.mk
+EOF
+parallel
+printf 'all: ; @echo "$(filter -j%%,$(MAKEFLAGS))"; $(MAKE) -f sub2.mk\n' \
+    >"$D/sub.mk"
+printf 'all: ; @echo "$(filter -j%%,$(MAKEFLAGS))"; $(MAKE) -f par.mk\n' \
+    >"$D/sub2.mk"
+mkdir -p "$D/run" "$D/done"
+expect "-j: the number in recursive makes" "$D" "-j5
+-j5" --no-print-directory -j5
+most "-j: the number holds for them together" "$D" 4 --no-print-directory -j4
 
 # A wrong count, an option without its value, and a -C and a -f are
 # skipped, here and in a recursive make.
