@@ -55,6 +55,7 @@ enum flag_action {
 	FLAG_VERBOSE,
 	FLAG_PRINT_MACHINE,
 	FLAG_PRINT_VERSION,
+	FLAG_PRINT_IDENTITY,
 	FLAG_DEPENDENCIES_ALL,
 	FLAG_DEPENDENCIES_USER,
 	FLAG_DEPENDENCIES_PHONY,
@@ -298,6 +299,7 @@ static const struct flag_entry flag_table[] = {
 	{ "-dumpmachine", FLAG_PRINT_MACHINE },
 	{ "-dumpversion", FLAG_PRINT_VERSION },
 	{ "-dumpfullversion", FLAG_PRINT_VERSION },
+	{ "--version", FLAG_PRINT_IDENTITY },
 	{ "-MD", FLAG_DEPENDENCIES_ALL },
 	{ "-MMD", FLAG_DEPENDENCIES_USER },
 	{ "-MP", FLAG_DEPENDENCIES_PHONY },
@@ -1680,6 +1682,10 @@ apply_flag(
 	case FLAG_PRINT_VERSION:
 		if (options->print == CCD_PRINT_NONE)
 			options->print = CCD_PRINT_VERSION;
+		break;
+	case FLAG_PRINT_IDENTITY:
+		if (options->print == CCD_PRINT_NONE)
+			options->print = CCD_PRINT_IDENTITY;
 		break;
 	case FLAG_DEPENDENCIES_ALL:
 		options->dependencies = CCD_DEPS_ALL;
