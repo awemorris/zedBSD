@@ -6898,15 +6898,14 @@ list_range_theme(
 	/* The track's ends are a pixel inside the border box; its frame is a pixel at its zoom, cut to whole pixels. */
 	zoom = box->style->zoom_eff;
 	thick = layout_from_px((float)LIST_RANGE_TRACK * zoom);
-	inside = range->vertical ? range->thumb.height / 2 : range->thumb.width / 2;
 
-	/* One with rules for its parts may show what the plain one's disc hides: the value ends half the track's thickness inside the thumb, and the track is no thicker than the slider. */
-	if (box->range_track != NULL || box->range_thumb != NULL) {
-		inside = thick / 2;
-		across = range->vertical ? width : height;
-		if (thick > across)
-			thick = across;
-	}
+	/* The value ends half the track's thickness inside the thumb, which shows where the thumb does not hide it (a translucent slider). */
+	inside = thick / 2;
+
+	/* The track is no thicker than the slider. */
+	across = range->vertical ? width : height;
+	if (thick > across)
+		thick = across;
 
 	/* The frame's line. */
 	line = zoom >= 1.0f ? (layout_unit)(int)zoom * LAYOUT_UNIT : LAYOUT_UNIT;
