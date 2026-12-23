@@ -53,6 +53,8 @@ enum flag_action {
 	FLAG_WARN_ALL,
 	FLAG_WARNINGS_ARE_ERRORS,
 	FLAG_VERBOSE,
+	FLAG_PRINT_MACHINE,
+	FLAG_PRINT_VERSION,
 	FLAG_DEPENDENCIES_ALL,
 	FLAG_DEPENDENCIES_USER,
 	FLAG_DEPENDENCIES_PHONY,
@@ -293,6 +295,9 @@ static const struct flag_entry flag_table[] = {
 	{ "-Wall", FLAG_WARN_ALL },
 	{ "-Werror", FLAG_WARNINGS_ARE_ERRORS },
 	{ "-v", FLAG_VERBOSE },
+	{ "-dumpmachine", FLAG_PRINT_MACHINE },
+	{ "-dumpversion", FLAG_PRINT_VERSION },
+	{ "-dumpfullversion", FLAG_PRINT_VERSION },
 	{ "-MD", FLAG_DEPENDENCIES_ALL },
 	{ "-MMD", FLAG_DEPENDENCIES_USER },
 	{ "-MP", FLAG_DEPENDENCIES_PHONY },
@@ -773,6 +778,9 @@ parse_standard(
 		}
 		options->standard = names[index].standard;
 		options->strict_ansi = names[index].strict;
+
+		/* As in gcc and clang, a later -std= takes back an earlier -trigraphs, -ftrigraphs or -fno-trigraphs. */
+		options->trigraphs = -1;
 		return 0;
 	}
 
@@ -1641,6 +1649,9 @@ apply_flag(
 
 		options->standard = PP_STD_C89;
 		options->strict_ansi = 1;
+
+		/* -ansi is -std=c89, and takes back an earlier -trigraphs, -ftrigraphs or -fno-trigraphs as it does. */
+		options->trigraphs = -1;
 		break;
 	case FLAG_PEDANTIC:
 		options->pedantic = 1;
@@ -1660,6 +1671,15 @@ apply_flag(
 		break;
 	case FLAG_VERBOSE:
 		options->verbose = 1;
+		break;
+	case FLAG_PRINT_MACHINE:
+		/* The first of the printing options counts, as with other compilers. */
+		if (options->print == CCD_PRINT_NONE)
+			options->print = CCD_PRINT_MACHINE;
+		break;
+	case FLAG_PRINT_VERSION:
+		if (options->print == CCD_PRINT_NONE)
+			options->print = CCD_PRINT_VERSION;
 		break;
 	case FLAG_DEPENDENCIES_ALL:
 		options->dependencies = CCD_DEPS_ALL;

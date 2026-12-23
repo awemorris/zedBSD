@@ -86,6 +86,15 @@ struct ccd_operand {
 };
 
 /*
+ * What the command prints in place of any work (-dumpmachine, -dumpversion).
+ */
+enum ccd_print {
+	CCD_PRINT_NONE,			/* the default: process the operands */
+	CCD_PRINT_MACHINE,		/* -dumpmachine: the target triple */
+	CCD_PRINT_VERSION		/* -dumpversion, -dumpfullversion: the version */
+};
+
+/*
  * Dependency output (-MD, -MMD).
  */
 enum ccd_dependencies {
@@ -125,7 +134,7 @@ struct ccd_options {
 	int no_warnings;		/* -w */
 	int optimize;			/* 0 (-O0) or 1 (default, -O, -O1 and every other level) */
 	int freestanding;		/* 1 after the last of -ffreestanding and -fhosted was -ffreestanding: __STDC_HOSTED__ is 0; 0 by default */
-	int trigraphs;			/* 1 after the last of -trigraphs, -ftrigraphs and -fno-trigraphs was one of the first two, 0 after -fno-trigraphs; -1 by default: then trigraphs are replaced only in ISO C as named (strict_ansi) before C23 */
+	int trigraphs;			/* 1 after the last of -trigraphs, -ftrigraphs and -fno-trigraphs was one of the first two, 0 after -fno-trigraphs; -1 by default and after a later -std= or -ansi: then trigraphs are replaced only in ISO C as named (strict_ansi) before C23 */
 	unsigned default_visibility;	/* the last -fvisibility=: the ZC_STV_* of the definitions with external linkage that name no visibility; ZC_STV_DEFAULT by default */
 	int no_inline;			/* -fno-inline last (not cancelled by a later -finline): no function body is copied into a caller; 0 by default */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
@@ -137,6 +146,7 @@ struct ccd_options {
 	int allow_bool;			/* _Bool accepted as an extension in C89 mode; 1 by default */
 	int shared_code;		/* -fPIC or -fpic last (not cancelled by a later -fno-pic or -fno-PIC), or -G or -shared: the objects may go into a shared object, so a _Thread_local access uses the general-dynamic model (ir_module.may_be_shared); 0 by default */
 	int verbose;			/* -v */
+	enum ccd_print print;		/* the first of -dumpmachine, -dumpversion and -dumpfullversion: print it and do nothing else */
 	enum ccd_dependencies dependencies;
 	int dependency_phony;		/* -MP */
 	const char *dependency_file;	/* -MF, or NULL */
