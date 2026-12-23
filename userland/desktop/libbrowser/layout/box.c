@@ -240,7 +240,7 @@ box_build_tree(
 	box_tree_open(tree, previous, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, unskip);
 
 	/* The styles may be computed ahead of the walk that builds the boxes; without memory for it the walk computes them itself. */
-	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, &tree->ahead);
+	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, unskip, &tree->ahead);
 	if (error != 0)
 		tree->ahead = NULL;
 	layout_profile_construct_note(tree->serial, (int)layout_ahead_mode_of(tree->ahead));

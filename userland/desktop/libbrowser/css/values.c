@@ -1395,10 +1395,30 @@ static const struct values_keyword values_relative_size[] = {
 	{ NULL, 0 }
 };
 
-/* The words of the font shorthand this pass reads past. */
-static const struct values_keyword values_font_ignored[] = {
-	{ "normal", 0 },
-	{ "small-caps", 0 },
+/* The widths of a face the font shorthand names (each face has one width, so they choose nothing). */
+static const struct values_keyword values_font_stretch[] = {
+	{ "ultra-condensed", 0 },
+	{ "extra-condensed", 0 },
+	{ "condensed", 0 },
+	{ "semi-condensed", 0 },
+	{ "semi-expanded", 0 },
+	{ "expanded", 0 },
+	{ "extra-expanded", 0 },
+	{ "ultra-expanded", 0 },
+	{ NULL, 0 }
+};
+
+/* The system fonts the font shorthand names, with whether each is the smaller font of a control. */
+static const struct values_keyword values_font_system[] = {
+	{ "caption", 0 },
+	{ "icon", 0 },
+	{ "menu", 0 },
+	{ "message-box", 0 },
+	{ "small-caption", 0 },
+	{ "status-bar", 0 },
+	{ "-webkit-control", 1 },
+	{ "-webkit-small-control", 1 },
+	{ "-webkit-mini-control", 1 },
 	{ NULL, 0 }
 };
 
@@ -2280,7 +2300,64 @@ css_parse_value_as(
 }
 
 /*
- * Parses the font shorthand: [style] [weight] size[/line-height] family.
+ * Declares the longhands of a system font: the default sans face the
+ * desktop draws its own text with, upright and of the normal weight, at
+ * 16px, or at the size of a form control's text.
+ */
+static int
+values_system_font(
+	struct css_parse *parse,
+	int control,
+	struct css_declaration *out,
+	size_t *out_count)
+{
+	struct css_value value;
+	struct vm_string **families;
+
+	/* The one family. */
+	families = wb_arena_alloc(parse->arena, sizeof(*families));
+	if (families == NULL)
+		return ENOMEM;
+	families[0] = css_atom_from_ascii(parse->heap, "sans-serif");
+	if (families[0] == NULL)
+		return ENOMEM;
+
+	/* The style and the weight. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = CSS_FONT_STYLE_NORMAL;
+	values_add(out, out_count, CSS_PROP_FONT_STYLE, &value);
+	value.keyword = 400;
+	values_add(out, out_count, CSS_PROP_FONT_WEIGHT, &value);
+
+	/* The size and the line height. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_LENGTH;
+	value.number = control ? 13.333333f : 16.0f;
+	value.unit = CSS_DUNIT_PX;
+	values_add(out, out_count, CSS_PROP_FONT_SIZE, &value);
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_INITIAL;
+	values_add(out, out_count, CSS_PROP_LINE_HEIGHT, &value);
+
+	/* The family. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_FAMILIES;
+	value.families = families;
+	value.family_count = 1;
+	values_add(out, out_count, CSS_PROP_FONT_FAMILY, &value);
+
+	/* Succeeded: the longhands are declared. */
+	return 0;
+}
+
+/*
+ * Parses the font shorthand: [style] [variant] [weight] [stretch]
+ * size[/line-height] family, or the name of a system font alone.
+ *
+ * Up to four words come before the size, each longhand's at most once, in
+ * any order; normal stands for any of them.  A longhand no word gives is
+ * reset to normal.
  */
 int
 css_parse_font(
@@ -2296,20 +2373,36 @@ css_parse_font(
 	size_t end;
 	size_t length;
 	int keyword;
+	int styled;
+	int weighted;
+	int varied;
+	int stretched;
+	int words;
 	int found;
 	int error;
 
-	/* Style and weight keywords come before the size. */
-	index = 0;
-	for (;;) {
-		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
-			index++;
-		if (index >= count)
-			return EINVAL;
+	/* A system font stands alone. */
+	found = values_keyword(values_font_system, &tokens[0], &keyword);
+	if (count == 1U && found)
+		return values_system_font(parse, keyword, out, out_count);
+
+	/* The words before the size. */
+	styled = 0;
+	weighted = 0;
+	varied = 0;
+	stretched = 0;
+	index = values_skip_space(tokens, count, 0);
+	for (words = 0; words < 4 && index < count; words++) {
+		/* normal takes a place and says nothing else. */
+		if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "normal")) {
+			index = values_skip_space(tokens, count, index + 1U);
+			continue;
+		}
+
+		/* A style; oblique may have its angle after it. */
 		memset(&value, 0, sizeof(value));
 		found = values_keyword(values_font_style, &tokens[index], &keyword);
-		if (found && keyword != 0) {
-			/* oblique may have its angle after it. */
+		if (found && !styled) {
 			index++;
 			if (css_ident_equal(&tokens[index - 1U], "oblique")) {
 				first = values_skip_space(tokens, count, index);
@@ -2320,45 +2413,48 @@ css_parse_font(
 			value.kind = CSS_VALUE_KEYWORD;
 			value.keyword = keyword;
 			values_add(out, out_count, CSS_PROP_FONT_STYLE, &value);
+			styled = 1;
+			index = values_skip_space(tokens, count, index);
 			continue;
 		}
 
-		/* A weight: a keyword or a number from 1 to 1000, which keeps its fraction. */
-		found = values_keyword(values_font_weight, &tokens[index], &keyword);
-		if (found) {
-			value.kind = CSS_VALUE_KEYWORD;
-			value.keyword = keyword;
-		} else if (tokens[index].type == CSS_TOKEN_NUMBER && tokens[index].number >= 1 && tokens[index].number <= 1000) {
-			found = 1;
-			value.kind = CSS_VALUE_NUMBER;
-			value.number = (float)tokens[index].number;
-		}
-
-		/* The weight is declared. */
-		if (found) {
-			values_add(out, out_count, CSS_PROP_FONT_WEIGHT, &value);
-			index++;
+		/* A weight: a keyword, a number or a calculation of one (a calculation that is not a number is left for the size). */
+		length = values_function_length(tokens + index, count - index);
+		if (!weighted && css_parse_value_as(parse, CSS_PROP_FONT_WEIGHT, &tokens[index], length, out, out_count) == 0) {
+			weighted = 1;
+			index = values_skip_space(tokens, count, index + length);
 			continue;
 		}
 
-		/* A calculation is the weight when it is a number, and is left for the size when it is not. */
-		if (tokens[index].type == CSS_TOKEN_FUNCTION) {
-			length = values_function_length(tokens + index, count - index);
-			if (css_parse_value_as(parse, CSS_PROP_FONT_WEIGHT, &tokens[index], length, out, out_count) == 0) {
-				index += length;
-				continue;
-			}
+		/* The variant and the stretch, which are not drawn, are read past. */
+		if (!varied && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "small-caps")) {
+			varied = 1;
+			index = values_skip_space(tokens, count, index + 1U);
+			continue;
 		}
-
-		/* The variants this pass does not draw are read past. */
-		found = values_keyword(values_font_ignored, &tokens[index], &keyword);
-		if (found) {
-			index++;
+		found = values_keyword(values_font_stretch, &tokens[index], &keyword);
+		if (found && !stretched) {
+			stretched = 1;
+			index = values_skip_space(tokens, count, index + 1U);
 			continue;
 		}
 
 		/* Anything else is the size. */
 		break;
+	}
+	if (index >= count)
+		return EINVAL;
+
+	/* The style and the weight no word gives are normal. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	if (!styled) {
+		value.keyword = CSS_FONT_STYLE_NORMAL;
+		values_add(out, out_count, CSS_PROP_FONT_STYLE, &value);
+	}
+	if (!weighted) {
+		value.keyword = 400;
+		values_add(out, out_count, CSS_PROP_FONT_WEIGHT, &value);
 	}
 
 	/*

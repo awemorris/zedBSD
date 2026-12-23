@@ -390,6 +390,9 @@ struct dom_attr {
 struct dom_control {
 	struct wb_units value;
 	int dirty;
+	/* The user edited the value since change was last told of (or not needed), and the value it had before the first such edit. */
+	int edited;
+	struct wb_units unedited;
 	size_t caret;
 	size_t anchor;
 	int backward;
@@ -1277,6 +1280,7 @@ int dom_control_value(struct dom_element *element, struct wb_units *out);
 int dom_input_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
+int dom_control_take_edit(struct dom_element *element, struct wb_units *before);
 void dom_control_select(struct dom_control *control, size_t start, size_t end, int backward);
 void dom_control_collapse(struct dom_control *control, size_t offset);
 void dom_control_clamp(struct dom_control *control, size_t length);

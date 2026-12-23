@@ -3679,6 +3679,16 @@ test_extra_options_end_to_end(void)
 	CHECK_I64((long)plain.length, 0);
 	zc_buf_free(&plain);
 
+	/* The flag 3 of a line marker in a preprocessed source makes what follows it a system header: -pedantic says nothing of it. */
+	write_file_in_run("extra/sm.i", "# 1 \"sm.c\"\n# 1 \"h.h\" 1 3\nlong long big;\n# 2 \"sm.c\" 2\nint sm(void) { return 1; }\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -std=c89 -pedantic -c sm.i -o sub/sm.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/err.txt", path);
+	read_text(command, &plain);
+	CHECK_I64((long)plain.length, 0);
+	zc_buf_free(&plain);
+
 	/* -fsyntax-only reports the errors of the language and writes no object, no assembly and no program, but still the rule of -MD. */
 	write_file_in_run("extra/sy.c", "#include \"h.h\"\nint sy(void) { return X; }\n");
 	write_file_in_run("extra/sb.c", "int sb(void) { return undeclared_name; }\n");
@@ -4202,12 +4212,13 @@ check_printed(
 	zc_buf_free(&output);
 }
 
-/* Checks -dumpmachine, -dumpversion and -dumpfullversion: the first counts, and the command prints it and stops. */
+/* Checks -dumpmachine, -dumpversion, -dumpfullversion and --version: the first counts, and the command prints it and stops. */
 static void
 test_print_information(void)
 {
 	struct session session;
 	const char *host_bin;
+	char command[PATH_MAX_TEST];
 	int status;
 
 	/* The parse records the first of them. */
@@ -4220,6 +4231,16 @@ test_print_information(void)
 	status = session_parse(&session, "-dumpmachine -dumpfullversion");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.print, CCD_PRINT_MACHINE);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--version -dumpmachine");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.print, CCD_PRINT_IDENTITY);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-dumpversion --version");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.print, CCD_PRINT_VERSION);
 	session_stop(&session);
 
 	/* Without the tools there is nothing to run. */
@@ -4240,6 +4261,16 @@ test_print_information(void)
 	check_printed(host_bin, "-dumpversion", "0.1\n");
 	check_printed(host_bin, "-dumpfullversion -c nonexistent.c", "0.1\n");
 	check_printed(host_bin, "--target i386 -dumpversion -dumpmachine", "0.1\n");
+
+	/* --version names the command and the version, then the target; the operands and the sysroot are not read. */
+	check_printed(host_bin, "--target x86_64 --version", "zedBSD cc 0.1\nTarget: x86_64-unknown-zedbsd\n");
+	check_printed(host_bin, "--target aarch64 --version nonexistent.c", "zedBSD cc 0.1\nTarget: aarch64-unknown-zedbsd\n");
+	check_printed(host_bin, "--target x86_64 --version -dumpmachine --sysroot /nonexistent", "zedBSD cc 0.1\nTarget: x86_64-unknown-zedbsd\n");
+
+	/* A usage error on the same line still ends the command with status 2. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --version -bogus > out.txt 2> err.txt", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 2);
 }
 
 /*
