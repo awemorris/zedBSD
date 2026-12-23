@@ -16,7 +16,8 @@
  * encoder hands its 64-bit code (.code64) here, and then a field left to the
  * linker takes the i386 relocation that patches it in the same way.
  *
- * An instruction is written in this order: a repeat prefix, a segment override,
+ * An instruction is written in this order: the prefix words data16, addr32 and
+ * a segment register as they were written, a repeat prefix, a segment override,
  * the address-size prefix, the operand-size prefix, the mandatory prefix of an
  * SSE instruction, the REX prefix, the opcode, the ModRM byte, the SIB byte, the
  * displacement and the immediate.  The LOCK prefix is before all of them or just
@@ -73,6 +74,10 @@
 #define X64_PREFIX_SEGMENT_GS	0x65
 #define X64_PREFIX_ADDRESS_SIZE	0x67
 #define X64_PREFIX_OPERAND_SIZE	0x66
+#define X64_PREFIX_REX_W	0x48	/* the REX prefix with the W bit alone */
+
+/* The most prefix words one statement has: data16, addr32, a segment, rex64, and lock or a repeat prefix. */
+#define X64_PREFIX_WORDS	5
 
 /*
  * The bits of the REX prefix an instruction needs (SDM Vol. 2, 2.2.1, Table 2-4),
@@ -137,6 +142,19 @@
  */
 #define X64_DR_BASE		(X64_SREG_BASE + 8U)
 #define X64_DR7			(X64_DR_BASE + 7U)
+
+/*
+ * The ids of the high byte registers %ah, %ch, %dh and %bh, after those of the
+ * debug registers.  The hardware numbers are 4 to 7, which are %spl, %bpl, %sil
+ * and %dil in an instruction that has a REX prefix, so a high byte register is
+ * refused there.
+ */
+#define X64_HIGH_BYTE_BASE	(X64_DR_BASE + 8U)
+#define X64_AH			(X64_HIGH_BYTE_BASE + 0U)
+#define X64_CH			(X64_HIGH_BYTE_BASE + 1U)
+#define X64_DH			(X64_HIGH_BYTE_BASE + 2U)
+#define X64_BH			(X64_HIGH_BYTE_BASE + 3U)
+#define X64_HIGH_BYTE_NUMBER	4U
 
 /* The size an x87 register operand carries in x64_asm_operand.size. */
 #define X64_SIZE_X87		10
@@ -217,7 +235,7 @@ enum x64_size_rule {
 	X64_SIZE_ANY,			/* the last general register among the operands */
 	X64_SIZE_DESTINATION,		/* the last operand: a shift count does not tell the size */
 	X64_SIZE_IN,			/* the accumulator, the second operand */
-	X64_SIZE_OUT			/* the accumulator, the first operand */
+	X64_SIZE_OUT			/* the first of two operands: the accumulator of out, the source of crc32 */
 };
 
 /*
@@ -1018,6 +1036,79 @@ static const struct x64_form x64_forms[] = {
 	{ "movl", 2, { X64F_SREG, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x8C, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "movq", 2, { X64F_SREG, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x8C, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 
+	/*
+	 * Values referenced: [SDM2] Vol.2 POPCNT, TZCNT and LZCNT instruction pages, Opcode tables (F3 0F B8 /r, F3 0F BC /r and
+	 * F3 0F BD /r; the F3 stands between 66 and REX).
+	 */
+	{ "popcntw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0xF3, 0, 2, { 0x0F, 0xB8, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "popcntl", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0xB8, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "popcntq", 2, { X64F_RM64, X64F_R64, X64F_NONE }, 0, 0xF3, 1, 2, { 0x0F, 0xB8, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "tzcntw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0xF3, 0, 2, { 0x0F, 0xBC, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "tzcntl", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0xBC, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "tzcntq", 2, { X64F_RM64, X64F_R64, X64F_NONE }, 0, 0xF3, 1, 2, { 0x0F, 0xBC, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "lzcntw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0xF3, 0, 2, { 0x0F, 0xBD, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "lzcntl", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0xBD, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "lzcntq", 2, { X64F_RM64, X64F_R64, X64F_NONE }, 0, 0xF3, 1, 2, { 0x0F, 0xBD, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+
+	/*
+	 * Values referenced: [SDM2] Vol.2 PREFETCHh, PREFETCHW and CLFLUSHOPT instruction pages, Opcode tables (0F 18 /0 to /3,
+	 * 0F 0D /1, 66 0F AE /7), and [AMD3] Vol.3 PREFETCH page (0F 0D /0); 0F 0D /2 is PREFETCHWT1.
+	 */
+	{ "prefetchnta", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x18, 0x00 }, 0, -1, 0, -1 },
+	{ "prefetcht0", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x18, 0x00 }, 1, -1, 0, -1 },
+	{ "prefetcht1", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x18, 0x00 }, 2, -1, 0, -1 },
+	{ "prefetcht2", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x18, 0x00 }, 3, -1, 0, -1 },
+	{ "prefetch", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x0D, 0x00 }, 0, -1, 0, -1 },
+	{ "prefetchw", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x0D, 0x00 }, 1, -1, 0, -1 },
+	{ "prefetchwt1", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x0D, 0x00 }, 2, -1, 0, -1 },
+	{ "clflushopt", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0xAE, 0x00 }, 7, -1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 CRC32 instruction page, Opcode table (F2 0F 38 F0 /r, F2 0F 38 F1 /r; the letter is the size of the source, and the sum is in 32 or 64 bits). */
+	{ "crc32b", 2, { X64F_RM8, X64F_R32, X64F_NONE }, 0, 0xF2, 0, 3, { 0x0F, 0x38, 0xF0 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "crc32b", 2, { X64F_RM8, X64F_R64, X64F_NONE }, 0, 0xF2, 1, 3, { 0x0F, 0x38, 0xF0 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "crc32w", 2, { X64F_RM16, X64F_R32, X64F_NONE }, 2, 0xF2, 0, 3, { 0x0F, 0x38, 0xF1 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "crc32l", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0xF2, 0, 3, { 0x0F, 0x38, 0xF1 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "crc32q", 2, { X64F_RM64, X64F_R64, X64F_NONE }, 0, 0xF2, 1, 3, { 0x0F, 0x38, 0xF1 }, X64_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 MOVBE instruction page, Opcode table (0F 38 F0 /r, 0F 38 F1 /r; one operand is memory). */
+	{ "movbew", 2, { X64F_M16, X64F_R16, X64F_NONE }, 2, 0x00, 0, 3, { 0x0F, 0x38, 0xF0 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movbew", 2, { X64F_R16, X64F_M16, X64F_NONE }, 2, 0x00, 0, 3, { 0x0F, 0x38, 0xF1 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movbel", 2, { X64F_M32, X64F_R32, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0x38, 0xF0 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movbel", 2, { X64F_R32, X64F_M32, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0x38, 0xF1 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movbeq", 2, { X64F_M64, X64F_R64, X64F_NONE }, 0, 0x00, 1, 3, { 0x0F, 0x38, 0xF0 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movbeq", 2, { X64F_R64, X64F_M64, X64F_NONE }, 0, 0x00, 1, 3, { 0x0F, 0x38, 0xF1 }, X64_MODRM_REG, 0, 1, -1 },
+
+	/*
+	 * Values referenced: [SDM2] Vol.2 LAR, LSL, VERR and VERW instruction pages, Opcode tables (0F 02 /r, 0F 03 /r, 0F 00 /4,
+	 * 0F 00 /5).  The selector is 16 bits wide, and a register that holds it may be written in the size of the other.
+	 */
+	{ "larw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0x00, 0, 2, { 0x0F, 0x02, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "larl", 2, { X64F_RM16, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x02, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "larl", 2, { X64F_R32, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x02, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "larq", 2, { X64F_RM16, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0x02, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "larq", 2, { X64F_R64, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0x02, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "lslw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0x00, 0, 2, { 0x0F, 0x03, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "lsll", 2, { X64F_RM16, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x03, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "lsll", 2, { X64F_R32, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x03, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "lslq", 2, { X64F_RM16, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0x03, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "lslq", 2, { X64F_R64, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0x03, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "verr", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x00, 0x00 }, 4, -1, 0, -1 },
+	{ "verw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x00, 0x00 }, 5, -1, 0, -1 },
+
+	/*
+	 * Values referenced: [SDM2] Vol.2 ENDBR64, ENDBR32, RDTSCP, LAHF, SAHF, XLAT, EMMS, INVD and WAIT instruction pages, Opcode
+	 * tables (F3 0F 1E FA, F3 0F 1E FB, 0F 01 F9, 9F, 9E, D7, 0F 77, 0F 08, 9B).
+	 */
+	{ "endbr64", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0xF3, 0, 3, { 0x0F, 0x1E, 0xFA }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "endbr32", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0xF3, 0, 3, { 0x0F, 0x1E, 0xFB }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "rdtscp", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0x01, 0xF9 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lahf", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x9F, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "sahf", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x9E, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "xlat", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD7, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "emms", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x77, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "invd", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x08, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "fwait", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x9B, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+
 	/* Values referenced: [SDM2] Vol.2 INC and DEC instruction pages, Opcode tables (FE /0, FF /0, FE /1, FF /1). */
 	{ "incb", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFE, 0x00, 0x00 }, 0, -1, 0, -1 },
 	{ "incw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 0, -1, 0, -1 },
@@ -1301,6 +1392,10 @@ static const struct x64_mnemonic_alias x64_mnemonic_aliases[] = {
 	{ "fldcww", "fldcw" },
 	{ "fnstcww", "fnstcw" },
 	{ "fnstsww", "fnstsw" },
+	{ "xlatb", "xlat" },
+	{ "wait", "fwait" },
+	{ "verrw", "verr" },
+	{ "verww", "verw" },
 
 	/* The terminating row. */
 	{ NULL, NULL }
@@ -1427,6 +1522,12 @@ static const struct x64_register_name x64_register_names[] = {
 	{ "r13b", X64_R13, 1, 0 },
 	{ "r14b", X64_R14, 1, 0 },
 	{ "r15b", X64_R15, 1, 0 },
+
+	/* The second bytes of the first four registers, which an instruction with a REX prefix cannot name. */
+	{ "ah", X64_AH, 1, 0 },
+	{ "ch", X64_CH, 1, 0 },
+	{ "dh", X64_DH, 1, 0 },
+	{ "bh", X64_BH, 1, 0 },
 
 	/* The XMM registers. */
 	{ "xmm0", X64_XMM0, 16, 0 },
@@ -1596,6 +1697,13 @@ static const struct x64_sized_instruction x64_sized_instructions[] = {
 	{ "shrd", X64_SIZE_ANY, '\0' },
 	{ "in", X64_SIZE_IN, '\0' },
 	{ "out", X64_SIZE_OUT, '\0' },
+	{ "popcnt", X64_SIZE_ANY, '\0' },
+	{ "tzcnt", X64_SIZE_ANY, '\0' },
+	{ "lzcnt", X64_SIZE_ANY, '\0' },
+	{ "movbe", X64_SIZE_ANY, '\0' },
+	{ "lar", X64_SIZE_ANY, '\0' },
+	{ "lsl", X64_SIZE_ANY, '\0' },
+	{ "crc32", X64_SIZE_OUT, '\0' },
 
 	/* The terminating row. */
 	{ NULL, 0, '\0' }
@@ -1606,13 +1714,6 @@ static const struct x64_sized_instruction x64_sized_instructions[] = {
  */
 static const char *const x64_plain_jumps[] = {
 	"jmp", "jrcxz", "jecxz", NULL
-};
-
-/*
- * The high byte registers, which cannot be named in an instruction that has a REX prefix and are not used.
- */
-static const char *const x64_high_byte_names[] = {
-	"ah", "ch", "dh", "bh", NULL
 };
 
 /*
@@ -1641,7 +1742,9 @@ static int x64_is_symbolic(const struct as_expr *expr);
 static int x64_mnemonic_known(const char *mnemonic);
 static int x64_lock_allowed(const struct x64_form *form, const struct x64_asm_inst *inst);
 static int x64_lock_first(const struct x64_form *form, const struct x64_asm_inst *inst, int takes_short);
-static int x64_repeat_allowed(const struct x64_form *form, unsigned rep);
+static int x64_repeat_allowed(const struct x64_form *form);
+static const char *x64_note_prefix(struct x64_asm_inst *inst, unsigned prefix);
+static const char *x64_check_prefixes(const struct x64_form *form, const struct x64_asm_inst *inst, unsigned segment_prefix, int is_vex, int *address_prefix);
 static const struct x64_string_instruction *x64_string_lookup(const char *mnemonic, char *letter);
 static int x64_imply_string_operands(struct x64_asm_inst *inst, char *base, unsigned *segment_prefix, int *address_prefix, const char **message);
 static const char *x64_check_string_operand(const struct x64_asm_operand *operand, unsigned role);
@@ -1709,6 +1812,7 @@ x64_encode(
 	unsigned opcode_start;
 	char letter;
 	int takes_short;
+	int has_high_byte;
 	int lock_first;
 	int is_condition;
 	int is_vex;
@@ -1806,21 +1910,22 @@ x64_encode(
 		}
 	}
 
-	/* Refuses a repeat prefix on an instruction that is neither a string instruction nor a return. */
+	/* Refuses a repeat prefix on an instruction it means nothing to. */
 	if (inst->rep != 0) {
-		status = x64_repeat_allowed(form, inst->rep);
+		status = x64_repeat_allowed(form);
 		if (!status) {
-			*message = "repeat prefix needs a string instruction or, for rep, a near return";
+			*message = "repeat prefix needs a string instruction, a near return, nop, bsf or bsr";
 			return -1;
 		}
 	}
 
-	/* The W bit comes from the form. */
+	/* The W bit comes from the form, or from rex64. */
 	rex = 0;
-	if (form->rex_w)
+	if (form->rex_w || inst->rex64)
 		rex |= X64_REX_W;
 
 	/* Asks for a REX prefix when an operand is the spl, bpl, sil or dil byte register, and notes the prefixes of an address. */
+	has_high_byte = 0;
 	for (operand_index = 0;
 	     operand_index < inst->operand_count;
 	     operand_index++) {
@@ -1829,8 +1934,11 @@ x64_encode(
 			is_general = x64_is_gpr(operand->reg);
 			if (is_general) {
 				hardware = x64_hw_number(operand->reg);
-				if (hardware >= 4 && hardware <= 7)
+				if (operand->reg >= X64_AH && operand->reg <= X64_BH) {
+					has_high_byte = 1;
+				} else if (hardware >= 4 && hardware <= 7) {
 					rex |= X64_REX_FORCED;
+				}
 			}
 		}
 		if (operand->segment != 0)
@@ -1838,6 +1946,11 @@ x64_encode(
 		if (operand->kind == X64_OPD_MEM && operand->address_size == 4)
 			address_prefix = 1;
 	}
+
+	/* Refuses the prefix words that the instruction has no place for, or that would change how it is read. */
+	*message = x64_check_prefixes(form, inst, segment_prefix, is_vex, &address_prefix);
+	if (*message != NULL)
+		return -1;
 
 	/* Takes the reg field, and the register added to the opcode, from the form. */
 	reg_field = 0;
@@ -1880,10 +1993,22 @@ x64_encode(
 		}
 	}
 
+	/* The number of a high byte register names another register behind a REX prefix. */
+	if (has_high_byte && rex != 0) {
+		*message = "%ah, %ch, %dh and %bh cannot be used in an instruction that needs a REX prefix";
+		return -1;
+	}
+
 	/* Finds which end of the legacy prefixes LOCK stands at. */
 	lock_first = 0;
 	if (inst->lock)
 		lock_first = x64_lock_first(form, inst, takes_short);
+
+	/* Writes the prefix words first, as they were written. */
+	for (operand_index = 0;
+	     operand_index < inst->prefix_count;
+	     operand_index++)
+		x64_put_bytes(out, inst->prefixes[operand_index], 1);
 
 	/* Writes the prefixes in a fixed order: repeat, segment, address size, operand size, mandatory prefix, with LOCK at an end. */
 	if (lock_first)
@@ -1926,8 +2051,10 @@ x64_encode(
 
 	/* Appends the ModRM, SIB, displacement and immediate behind the opcode. */
 	header_length = out->length;
-	if (header_length + body.length > X64_MAX_INSTRUCTION)
-		zc_internal_error(__FILE__, __LINE__, "instruction longer than 15 bytes");
+	if (header_length + body.length > X64_MAX_INSTRUCTION) {
+		*message = "the instruction is longer than 15 bytes with its prefixes";
+		return -1;
+	}
 	memcpy(out->bytes + header_length, body.bytes, body.length);
 	out->length = header_length + body.length;
 
@@ -2057,7 +2184,9 @@ x64_parse_operand(
 /*
  * Parses, encodes and emits one instruction line.
  *
- * A leading "lock" is a prefix word: the real mnemonic follows it.
+ * A leading "lock", repeat prefix, "data16", "addr32", "rex64" or segment
+ * register is a prefix word: the real mnemonic follows it.  Prefix words with
+ * nothing after them are their bytes alone, which the next statement follows.
  */
 static int
 x64_as_instruction(
@@ -2071,6 +2200,7 @@ x64_as_instruction(
 	struct as_token token;
 	char name[X64_MNEMONIC_SIZE];
 	const char *message;
+	const char *prefix_word;
 	uint64_t start;
 	unsigned fixup_index;
 	int at_end;
@@ -2078,7 +2208,8 @@ x64_as_instruction(
 	int uses_got;
 	int status;
 	unsigned prefix;
-	unsigned char byte;
+	unsigned written_count;
+	unsigned char written[X64_PREFIX_WORDS];
 	int64_t mode;
 
 	/* The 16-bit and 32-bit code (.code16, .code16gcc, .code32) is the i386 encoder's. */
@@ -2089,25 +2220,34 @@ x64_as_instruction(
 	/* Starts from an instruction with no operands. */
 	memset(&inst, 0, sizeof(inst));
 
-	/* A lock or repeat prefix is written as its own word before the mnemonic of the instruction it applies to. */
-	prefix = x64_prefix_word(mnemonic);
-	if (prefix != 0) {
-		/* A repeat prefix alone in its statement ("rep; movsb") is its byte, as GNU as writes it; a lone lock stays an error. */
+	/* A prefix is written as its own word before the mnemonic of the instruction it applies to; nothing stands between lock or a repeat prefix and the mnemonic. */
+	written_count = 0;
+	while (!inst.lock && inst.rep == 0) {
+		prefix_word = mnemonic;
+		prefix = x64_prefix_word(prefix_word);
+		if (prefix == 0)
+			break;
+		message = x64_note_prefix(&inst, prefix);
+		if (message != NULL) {
+			zc_error(as_diag(ctx), as_location(ctx), "%s: '%s'", message, prefix_word);
+			return -1;
+		}
+		written[written_count] = (unsigned char)prefix;
+		written_count++;
+
+		/* Prefix words that end the statement ("rep; movsb", "lock; cmpxchgl %ecx, (%rdx)") are their bytes, as GNU as writes them. */
 		at_end = as_lex_at_end(lex);
-		if (at_end && prefix != X64_PREFIX_LOCK) {
-			byte = (unsigned char)prefix;
-			as_emit_bytes(ctx, &byte, 1);
+		if (at_end) {
+			as_emit_bytes(ctx, written, written_count);
 			return 0;
 		}
-		if (prefix == X64_PREFIX_LOCK)
-			inst.lock = 1;
-		else
-			inst.rep = (unsigned char)prefix;
+
+		/* Reads the word that follows. */
 		status = as_lex_next(lex, &token);
 		if (status != 0)
 			return -1;
 		if (token.kind != AS_TOK_NAME || token.length >= sizeof(name)) {
-			zc_error(as_diag(ctx), as_location(ctx), "expected an instruction after '%s'", mnemonic);
+			zc_error(as_diag(ctx), as_location(ctx), "expected an instruction after '%s'", prefix_word);
 			return -1;
 		}
 		memcpy(name, token.text, token.length);
@@ -2717,28 +2857,27 @@ x64_put_vex(
 /*
  * Tells whether an instruction may carry a repeat prefix: 1 or 0.
  *
- * A string instruction takes any of them.  A near return takes rep, whose byte
- * the processor ignores there: "rep ret" is a return of two bytes, which the
- * branch prediction of some processors wants.
+ * A string instruction takes any of them.  The others are written with a
+ * repeat prefix for what the byte does there: "rep ret" is a return of two
+ * bytes, which the branch prediction of some processors wants, "repne ret" one
+ * that keeps the bounds registers, "rep nop" is pause, and "rep bsf" and "rep
+ * bsr" are tzcnt and lzcnt, which an older processor runs as bsf and bsr.
  */
 static int
 x64_repeat_allowed(
-	const struct x64_form *form,
-	unsigned rep)
+	const struct x64_form *form)
 {
+	static const char *const names[] = {
+		"ret", "retw", "nop", "bsfw", "bsfl", "bsfq", "bsrw", "bsrl", "bsrq", NULL
+	};
 	const struct x64_string_instruction *string;
 	char letter;
-	int different;
+	int is_listed;
 
-	/* A near return, of either size, takes rep only. */
-	if (rep == X64_PREFIX_REP) {
-		different = strcmp(form->mnemonic, "ret");
-		if (different == 0)
-			return 1;
-		different = strcmp(form->mnemonic, "retw");
-		if (different == 0)
-			return 1;
-	}
+	/* The instructions that are not string instructions. */
+	is_listed = x64_name_listed(form->mnemonic, names);
+	if (is_listed)
+		return 1;
 
 	/* The forms of the string instructions have no operand; movsb and the like with operands are the extending moves. */
 	if (form->operand_count != 0)
@@ -3093,7 +3232,137 @@ x64_is_port(
 	return 1;
 }
 
-/* Returns the prefix byte a prefix word stands for (lock, rep, repe, repz, repne, repnz), or 0 for any other word. */
+/*
+ * Adds a prefix word to an instruction: NULL, or the message when one of its kind is there already.
+ */
+static const char *
+x64_note_prefix(
+	struct x64_asm_inst *inst,
+	unsigned prefix)
+{
+	unsigned index;
+	int is_size;
+
+	/* The prefixes with a field of their own; lock and the repeat prefixes are the last word before the mnemonic. */
+	if (prefix == X64_PREFIX_LOCK) {
+		inst->lock = 1;
+		return NULL;
+	}
+	if (prefix == X64_PREFIX_REP || prefix == X64_PREFIX_REPNE) {
+		inst->rep = (unsigned char)prefix;
+		return NULL;
+	}
+	if (prefix == X64_PREFIX_REX_W) {
+		if (inst->rex64)
+			return "the prefix is written twice";
+		inst->rex64 = 1;
+		return NULL;
+	}
+
+	/* Of the operand size, the address size and the segments, one each. */
+	is_size = 0;
+	if (prefix == X64_PREFIX_OPERAND_SIZE || prefix == X64_PREFIX_ADDRESS_SIZE)
+		is_size = 1;
+	for (index = 0;
+	     index < inst->prefix_count;
+	     index++) {
+		if (inst->prefixes[index] == prefix)
+			return "the prefix is written twice";
+		if (!is_size &&
+		    inst->prefixes[index] != X64_PREFIX_OPERAND_SIZE &&
+		    inst->prefixes[index] != X64_PREFIX_ADDRESS_SIZE)
+			return "only one segment prefix can be written";
+	}
+
+	/* Succeeded: the byte goes after those before it. */
+	inst->prefixes[inst->prefix_count] = (unsigned char)prefix;
+	inst->prefix_count++;
+	return NULL;
+}
+
+/*
+ * Checks the prefix words data16, addr32, rex64 and the segment registers against the instruction: NULL, or the message.
+ *
+ * A prefix the instruction already has is refused, and so is a size that would
+ * make the processor read fewer or more bytes of an immediate or a
+ * displacement than the form writes.  addr32 is the prefix of an address of
+ * 32-bit registers, so *address_prefix is cleared: the byte is written once.
+ *
+ * Values referenced: [SDM2] Vol.2 2.1.1 Instruction Prefixes, 2.2.1.2 (REX.W makes 66 mean nothing) and 2.2.1.5
+ * (Immediates: only B8+r has a 64-bit immediate with REX.W).
+ */
+static const char *
+x64_check_prefixes(
+	const struct x64_form *form,
+	const struct x64_asm_inst *inst,
+	unsigned segment_prefix,
+	int is_vex,
+	int *address_prefix)
+{
+	const struct x64_asm_operand *operand;
+	unsigned immediate_size;
+	unsigned index;
+	int is_memory;
+
+	/* rex64 is the W bit of an instruction that has not set it; the form B8+r would read an immediate of 64 bits. */
+	immediate_size = 0;
+	if (form->imm_operand >= 0)
+		immediate_size = x64_immediate_size(form->operands[form->imm_operand]);
+	if (inst->rex64) {
+		if (form->rex_w || is_vex)
+			return "the instruction cannot have the prefix rex64";
+		if (form->modrm == X64_PLUS_R && immediate_size == 4)
+			return "the prefix rex64 changes the size of the immediate";
+	}
+
+	/* Checks each prefix word against the form. */
+	for (index = 0;
+	     index < inst->prefix_count;
+	     index++) {
+		switch (inst->prefixes[index]) {
+		case X64_PREFIX_OPERAND_SIZE:
+			/* The prefix of a word operation, and one that belongs to the opcode of an instruction of the 0F map. */
+			if (form->operand_size == 2 || is_vex)
+				return "the instruction cannot have the prefix data16";
+			if (form->mandatory_prefix != 0 && form->opcode[0] == 0x0F)
+				return "the instruction cannot have the prefix data16";
+			if (immediate_size == 4 && !form->rex_w && !inst->rex64)
+				return "the prefix data16 changes the size of the immediate or the displacement";
+			break;
+
+		case X64_PREFIX_ADDRESS_SIZE:
+			/* jecxz has the prefix already, and an address must have the size it says. */
+			if (form->mandatory_prefix == X64_PREFIX_ADDRESS_SIZE)
+				return "the instruction cannot have the prefix addr32";
+			is_memory = 0;
+			operand = NULL;
+			if (form->rm_operand >= 0) {
+				operand = &inst->op[form->rm_operand];
+				is_memory = x64_is_memory(operand);
+			}
+			if (is_memory && operand->address_size != 4)
+				return "the prefix addr32 needs an address of 32-bit registers";
+			*address_prefix = 0;
+			break;
+
+		default:
+			/* A segment register. */
+			if (segment_prefix != 0)
+				return "only one segment prefix can be written";
+			break;
+		}
+	}
+
+	/* Succeeded: every prefix word has its place. */
+	return NULL;
+}
+
+/*
+ * Returns the prefix byte a prefix word stands for, or 0 for any other word.
+ *
+ * The words are lock, rep and its other names, data16, addr32, the segment
+ * registers, and rex64, whose byte is a REX prefix with the W bit alone.
+ */
 static unsigned
 x64_prefix_word(
 	const char *word)
@@ -3108,6 +3377,15 @@ x64_prefix_word(
 		{ "repz", X64_PREFIX_REP },
 		{ "repne", X64_PREFIX_REPNE },
 		{ "repnz", X64_PREFIX_REPNE },
+		{ "data16", X64_PREFIX_OPERAND_SIZE },
+		{ "addr32", X64_PREFIX_ADDRESS_SIZE },
+		{ "rex64", X64_PREFIX_REX_W },
+		{ "es", X64_PREFIX_SEGMENT_ES },
+		{ "cs", X64_PREFIX_SEGMENT_CS },
+		{ "ss", X64_PREFIX_SEGMENT_SS },
+		{ "ds", X64_PREFIX_SEGMENT_DS },
+		{ "fs", X64_PREFIX_SEGMENT_FS },
+		{ "gs", X64_PREFIX_SEGMENT_GS },
 		{ NULL, 0 }
 	};
 	unsigned index;
@@ -3415,6 +3693,10 @@ x64_hw_number(
 	is_vector = x64_is_xmm(reg);
 	if (is_vector)
 		return reg - X64_XMM0;
+
+	/* The high byte registers have the numbers after those of the low bytes of the same registers. */
+	if (reg >= X64_AH && reg <= X64_BH)
+		return reg - X64_HIGH_BYTE_BASE + X64_HIGH_BYTE_NUMBER;
 
 	/* A general register's number is its place among the general registers. */
 	is_general = x64_is_gpr(reg);
@@ -3795,6 +4077,10 @@ x64_is_gpr(
 {
 	/* The general registers are numbered from rax to r15. */
 	if (reg >= X64_RAX && reg <= X64_R15)
+		return 1;
+
+	/* The high bytes are parts of four of them, with numbers of their own. */
+	if (reg >= X64_AH && reg <= X64_BH)
 		return 1;
 
 	/* Anything else, the XMM registers and the instruction pointer included, is not one. */
@@ -4426,15 +4712,7 @@ x64_parse_register(
 	size_t length;
 	int different;
 	int accepted;
-	int is_high_byte;
 	int status;
-
-	/* The high byte registers cannot be addressed with a REX prefix and are not used. */
-	is_high_byte = x64_name_listed(name, x64_high_byte_names);
-	if (is_high_byte) {
-		zc_error(as_diag(ctx), as_location(ctx), "the high byte register %%%s is not supported", name);
-		return -1;
-	}
 
 	/* An x87 register is st or st(i). */
 	different = strcmp(name, "st");
