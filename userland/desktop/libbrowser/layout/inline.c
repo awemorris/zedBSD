@@ -897,6 +897,7 @@ inline_collect(
 		inline_add_piece(cutter, NULL, 0, 0, 0, 1);
 		inline_add_lone(cutter, box, 1);
 		cutter->after_space = 1;
+		cutter->previous = 0;
 		cutter->previous_box = NULL;
 		cutter->space_box = NULL;
 		cutter->soft_break = 0;
@@ -909,6 +910,7 @@ inline_collect(
 	if (inline_is_wbr(box)) {
 		inline_flush_word(cutter);
 		cutter->soft_break = 1;
+		cutter->previous = 0;
 		cutter->open_edge = SIZE_MAX;
 		/* A break opportunity given by the element ends the cluster. */
 		memset(&cutter->cluster, 0, sizeof(cutter->cluster));
@@ -1715,7 +1717,7 @@ inline_cut_text(
 
 		/* The next character follows a character that is not collapsed whitespace. */
 		cutter->after_space = 0;
-		cutter->previous = code_point;
+		cutter->previous = text_break_previous(cutter->previous, code_point);
 		offset += used;
 
 		/* A tab ends its piece. */

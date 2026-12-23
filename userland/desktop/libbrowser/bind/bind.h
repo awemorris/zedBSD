@@ -1376,6 +1376,23 @@ int bind_open_request_fill(struct bind_window *requester, struct bind_open_reque
 /* Sets (on) or clears whether the window is running the listeners of its beforeunload event, in which it may open no windows. */
 void bind_window_dismissal(struct bind_window *window, int on);
 int bind_navigation_pending(const struct bind_window *window);
+/*
+ * A top-level window's session history, whose other documents the program keeps.  The program gives the number of
+ * entries before and after the window's document (set), reads the document's own entries (own), takes whether the
+ * document pushed one since (pushed: the steps after it are dropped) and the steps to another document its
+ * history.go() asked for (go: 0 for none, and none while a navigation is asked for, which wins), asks how many
+ * entries the document would keep if it were left for a new step now, up to its current one (kept: 0 when it cannot
+ * tell), has a document it leaves for a new step drop the entries after that one (leave), and, when it shows the document again at one
+ * of its earlier or later entries, has it go there (land: the entry's number among the document's own, from 0; one
+ * the document does not have is ignored).
+ */
+void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
+uint32_t bind_window_history_own(const struct bind_window *window);
+int bind_take_history_pushed(struct bind_window *window);
+int bind_take_history_go(struct bind_window *window);
+int bind_window_history_land(struct bind_window *window, uint32_t entry);
+int bind_window_history_leave(struct bind_window *window);
+uint32_t bind_window_history_kept(struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
