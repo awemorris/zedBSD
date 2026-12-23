@@ -34,7 +34,8 @@
  * threads, a non-blocking connect
  * to each address in turn, the TLS handshake for https, the request sent,
  * and the response read until its framing (its length, its last chunk, or
- * the end of the connection) says it is complete.  The response is parsed
+ * the end of the connection) says it is complete, its interim responses
+ * taken out.  The response is parsed
  * as the synchronous fetch parses it (http.c); a redirect starts the
  * request again at its Location.  A request that makes no progress for
  * LOADER_TIMEOUT fails with ETIMEDOUT; a connection that stays silent for
@@ -144,6 +145,7 @@ static int loader_connected(struct net_request *request);
 static int loader_handshake(struct net_request *request);
 static int loader_send(struct net_request *request);
 static int loader_receive(struct net_request *request);
+static int loader_frame(struct net_request *request);
 static void loader_close(struct net_request *request);
 static void loader_watch(const struct net_request *request, int error);
 static void loader_retire(struct net_request *request);
@@ -2336,8 +2338,11 @@ loader_replay(
 	if (error != 0)
 		return error;
 
-	/* The request has no connection of its own, and the response is whole. */
+	/* The recording goes through the framing as a received response does: one recorded cut short is cut short. */
 	net_http_framing_init(&request->framing);
+	error = loader_frame(request);
+	if (error != 0)
+		return error;
 	request->timing.first_byte_us = request->timing.begun_us;
 
 	/* The response is finished as one read from a connection; a redirect has been answered by its own replay. */
@@ -2887,7 +2892,6 @@ loader_receive(
 	unsigned char chunk[LOADER_CHUNK];
 	size_t received;
 	int headed;
-	int differs;
 	int error;
 
 	/* Over TLS, or the socket. */
@@ -2909,7 +2913,7 @@ loader_receive(
 	}
 
 	/* A kept connection closed before anything of the response came is replaced once. */
-	if (received == 0 && request->reused && request->raw.length == 0) {
+	if (received == 0 && request->reused && request->raw.length == 0 && request->interim_bytes == 0) {
 		error = loader_retry(request);
 		return error;
 	}
@@ -2936,21 +2940,17 @@ loader_receive(
 	/* A response its framing says is complete, or cannot be, ends here, its connection kept when it may be. */
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
 	headed = request->framing.headers_done;
-	net_http_framing_update(&request->framing, request->raw.data, request->raw.length);
+	error = loader_frame(request);
+	if (error != 0)
+		return error;
 
-	/* An answer to HEAD ends with its header lines, whatever length or chunks they tell of. */
-	differs = 1;
-	if (request->method != NULL)
-		differs = strcmp(request->method, "HEAD");
-	if (differs == 0 && request->framing.headers_done) {
-		request->framing.body_end = request->framing.body_start;
-		request->framing.done = 1;
-	}
-
-	/* The header lines, once whole, tell those waiting for the answer whether they may take it. */
-	if (!headed && request->framing.headers_done)
+	/*
+	 * The header lines, once whole, tell those waiting for the answer whether they may take it; lines that contradict
+	 * each other say nothing, and their cookies are not kept.
+	 */
+	if (!headed && request->framing.headers_done && !request->framing.conflict)
 		loader_heard(request, request->raw.data, request->framing.body_start);
-	if (request->framing.done || request->framing.chunks.state == NET_HTTP_CHUNK_MALFORMED) {
+	if (request->framing.done || request->framing.conflict || request->framing.chunks.state == NET_HTTP_CHUNK_MALFORMED) {
 		error = loader_finish(request);
 		return error;
 	}
@@ -2970,14 +2970,41 @@ loader_receive(
 	return 0;
 }
 
+/* Walks what has come of a request's response (net_http_frame), an answer to HEAD ending with its header lines. */
+static int
+loader_frame(
+	struct net_request *request)
+{
+	int headless;
+	int differs;
+	int error;
+
+	/* The request's method says whether the answer has a body. */
+	headless = 0;
+	if (request->method != NULL) {
+		differs = strcmp(request->method, "HEAD");
+		if (differs == 0)
+			headless = 1;
+	}
+
+	/* The interim responses go, and the framing walks the rest. */
+	error = net_http_frame(&request->framing, &request->raw, &request->interim_bytes, headless);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the framing says how far the response goes. */
+	return 0;
+}
+
 /*
  * Finishes a response read to its end: parsed, it either ends the request
  * or, as a redirect with a Location, starts it again there.
  *
  * A response whose connection ended before the last byte its length or its
- * chunks tell of ends the request with ECONNABORTED, but for a document and
- * for media, which are shown and played as far as they came.  Neither is
- * kept.
+ * chunks tell of, or whose chunks are malformed, ends the request with
+ * ECONNABORTED, but for a document and for media, which are shown and played
+ * as far as they came.  One whose header lines never ended or contradict each
+ * other ends it with EPROTO, unparsed.  None of these is kept.
  */
 int
 loader_finish(
@@ -3002,16 +3029,14 @@ loader_finish(
 	int is_web;
 	int post;
 	int cache_control;
-	int cut_short;
+	int ended;
 	int error;
 
-	/* Whether the connection ended before the body its header lines told of (a stream of HTTP/2 has no framing here, and ends with its own error). */
-	cut_short = 0;
-	if (request->framing.headers_done && !request->framing.until_close && !request->framing.done)
-		cut_short = 1;
+	/* Whether it came whole, was cut short, or cannot be believed (a stream of HTTP/2 has no framing here, and ends with its own error). */
+	ended = net_http_framing_ended(&request->framing);
 
-	/* The connection goes back to the pool when the response left it open, else it is closed. */
-	if (request->framing.done && request->framing.keep_alive)
+	/* The connection goes back to the pool when a whole response left it open, else it is closed (a replay has none). */
+	if (ended == NET_HTTP_ENDED_WHOLE && request->framing.done && request->framing.keep_alive && request->socket != WB_OS_SOCKET_NONE)
 		loader_keep(request);
 	loader_close(request);
 
@@ -3033,6 +3058,14 @@ loader_finish(
 		error = net_url_serialize(&request->url, 0, &url_text);
 		if (error == 0)
 			number = net_record_exchange(request->method, wb_buffer_string(&url_text), request->body, request->body_length, &request->raw);
+	}
+
+	/* A response that cannot be believed is not parsed, and no cookie of it is kept. */
+	if (ended == NET_HTTP_ENDED_REFUSED) {
+		wb_buffer_clear(&request->raw);
+		wb_buffer_release(&url_text);
+		wb_buffer_release(&location);
+		return EPROTO;
 	}
 
 	/* The response, parsed from its bytes (its cookies kept, unless they were as its header lines came). */
@@ -3116,7 +3149,7 @@ loader_finish(
 		loader_cache_invalidate(request);
 
 		/* A body that is not whole is not kept, and only a document or media is of use without its end. */
-		if (cut_short) {
+		if (ended == NET_HTTP_ENDED_SHORT) {
 			if (request->kind != NET_FETCH_DOCUMENT && request->kind != NET_FETCH_MEDIA)
 				error = ECONNABORTED;
 			loader_end(request, error);
@@ -3829,6 +3862,7 @@ loader_prepare(
 	request->sent = 0;
 	wb_buffer_clear(&request->raw);
 	net_http_framing_init(&request->framing);
+	request->interim_bytes = 0;
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
 
 	/* Succeeded: the request can go out. */

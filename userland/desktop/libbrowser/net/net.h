@@ -251,17 +251,27 @@ struct net_http_chunks {
 	int blank;
 };
 
+/* How a response ended (net_http_framing_ended). */
+#define NET_HTTP_ENDED_WHOLE	0	/* all of it came, or nothing tells that it did not */
+#define NET_HTTP_ENDED_SHORT	1	/* its body was cut short, or its chunks are malformed */
+#define NET_HTTP_ENDED_REFUSED	2	/* its header lines never ended, or they contradict each other */
+
 /*
  * How far the bytes of a response read so far go (net_http_framing_update):
  * whether the headers are complete and where the body starts, how the body
  * ends (its length, its chunks, or the end of the connection), the walk
  * through the chunks and the next byte it reads (position), whether its
  * header lines give lengths that differ (conflict), how far the empty line
- * that ends them has been looked for (scanned), whether the connection may carry another request
- * after it, and whether the response is complete.
+ * that ends them has been looked for (scanned), whether any byte was walked
+ * (walked: an HTTP/2 response's is not, and nothing is checked of it),
+ * whether the header lines are of an interim response (interim: body_start
+ * is their end), whether the connection may carry another request after it,
+ * and whether the response is complete.
  */
 struct net_http_framing {
+	int walked;
 	int headers_done;
+	int interim;
 	size_t body_start;
 	int chunked;
 	int until_close;
@@ -437,6 +447,9 @@ void net_response_init(struct net_response *response);
 int net_http_parse_head(const struct net_url *url, const unsigned char *raw, size_t length, struct net_http_head *head, struct wb_buffer *headers);
 void net_http_framing_init(struct net_http_framing *framing);
 void net_http_framing_update(struct net_http_framing *framing, const unsigned char *raw, size_t length);
+void net_http_framing_headless(struct net_http_framing *framing);
+int net_http_framing_ended(const struct net_http_framing *framing);
+int net_http_frame(struct net_http_framing *framing, struct wb_buffer *raw, size_t *interim_bytes, int headless);
 void net_http_chunks_init(struct net_http_chunks *chunks);
 int net_http_chunks_walk(struct net_http_chunks *chunks, const unsigned char *raw, size_t length, size_t *at, struct wb_buffer *out);
 int net_http_peek_caching(const unsigned char *raw, size_t length, struct net_http_caching *caching);

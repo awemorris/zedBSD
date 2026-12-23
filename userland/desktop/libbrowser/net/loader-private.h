@@ -457,6 +457,8 @@ struct net_request {
 	size_t sent;
 	struct wb_buffer raw;
 	struct net_http_framing framing;
+	/* The bytes of interim responses taken out of raw so far. */
+	size_t interim_bytes;
 	struct loader_entry *validating;
 	int revalidated;
 	uint64_t deadline;

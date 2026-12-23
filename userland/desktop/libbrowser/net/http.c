@@ -1211,7 +1211,8 @@ net_http_framing_init(
  * is never done here (the end of the connection completes it), and its
  * connection is not kept.  Headers that grow past NET_HTTP_MAX_HEADERS
  * without their end are done too, with the connection not kept: the parse
- * refuses them.
+ * refuses them.  The header lines of an interim response (1xx but 101) set
+ * interim and nothing more (net_http_frame drops them and walks on).
  */
 void
 net_http_framing_update(
@@ -1227,6 +1228,11 @@ net_http_framing_update(
 	size_t line_length;
 	int status;
 	int found;
+
+	/* A byte of the response has been looked at; an interim response goes no further. */
+	framing->walked = 1;
+	if (framing->interim)
+		return;
 
 	/* The headers, once the empty line after them has come. */
 	if (!framing->headers_done) {
@@ -1253,10 +1259,16 @@ net_http_framing_update(
 			http_frame_line(line, line_length, &headers);
 		}
 
-		/* HTTP/1.1 keeps the connection unless it says close; 1.0 does not keep it. */
+		/* An answer before the final one is not the response; 101 ends the exchange in its place. */
 		status = 0;
 		if (length >= 12U)
 			status = (raw[9] - '0') * 100 + (raw[10] - '0') * 10 + (raw[11] - '0');
+		if (status >= 100 && status < 200 && status != 101) {
+			framing->interim = 1;
+			return;
+		}
+
+		/* HTTP/1.1 keeps the connection unless it says close; 1.0 does not keep it. */
 		framing->keep_alive = 0;
 		if (length >= 8U && raw[7] == '1' && !headers.close)
 			framing->keep_alive = 1;
@@ -1265,8 +1277,12 @@ net_http_framing_update(
 		if (headers.conflict && !headers.chunked)
 			framing->conflict = 1;
 
+		/* A connection that changed its protocol carries no more requests. */
+		if (status == 101)
+			framing->keep_alive = 0;
+
 		/* A status without a body. */
-		if (status == 204 || status == 304 || (status >= 100 && status < 200)) {
+		if (status == 101 || status == 204 || status == 304) {
 			framing->body_end = framing->body_start;
 			framing->done = 1;
 			return;
@@ -1306,6 +1322,108 @@ net_http_framing_update(
 	/* Bytes that are no chunked body leave a connection that cannot carry another request. */
 	if (framing->chunks.state == NET_HTTP_CHUNK_MALFORMED)
 		framing->keep_alive = 0;
+}
+
+/*
+ * Ends an answer to HEAD with its header lines, whatever length or chunks they
+ * tell of; does nothing while the header lines are not whole.
+ */
+void
+net_http_framing_headless(
+	struct net_http_framing *framing)
+{
+	/* Only header lines that are whole say which answer this is. */
+	if (!framing->headers_done)
+		return;
+
+	/* No body follows: nothing of the length or the chunks counts. */
+	framing->chunked = 0;
+	framing->until_close = 0;
+	net_http_chunks_init(&framing->chunks);
+	framing->body_end = framing->body_start;
+	framing->done = 1;
+}
+
+/*
+ * Says how a response ended, when its connection did or its walk stopped:
+ * NET_HTTP_ENDED_WHOLE, _SHORT or _REFUSED.  A response no byte of which was
+ * walked (HTTP/2, whose stream ends with its own error) is whole.
+ */
+int
+net_http_framing_ended(
+	const struct net_http_framing *framing)
+{
+	/* Nothing was walked, so nothing is known against it. */
+	if (!framing->walked)
+		return NET_HTTP_ENDED_WHOLE;
+
+	/* Lengths that differ, or header lines that never ended, cannot be believed. */
+	if (framing->conflict)
+		return NET_HTTP_ENDED_REFUSED;
+	if (!framing->headers_done && !framing->done)
+		return NET_HTTP_ENDED_REFUSED;
+
+	/* Bytes that are no chunked body cut the body where they are. */
+	if (framing->chunks.state == NET_HTTP_CHUNK_MALFORMED)
+		return NET_HTTP_ENDED_SHORT;
+
+	/* All of it came, or only the end of the connection says where it ends. */
+	if (framing->done || framing->until_close)
+		return NET_HTTP_ENDED_WHOLE;
+
+	/* The connection ended before the body did. */
+	return NET_HTTP_ENDED_SHORT;
+}
+
+/*
+ * Walks the bytes of a response read so far (raw, from its first byte) with
+ * net_http_framing_update: the interim responses at its front are taken out
+ * of raw, and an answer to HEAD (headless) ends with its header lines.
+ * *interim_bytes counts what was taken out, across calls; more than the
+ * largest header section of it is refused.  Returns 0 or EPROTO.
+ */
+int
+net_http_frame(
+	struct net_http_framing *framing,
+	struct wb_buffer *raw,
+	size_t *interim_bytes,
+	int headless)
+{
+	const unsigned char *bytes;
+	size_t dropped;
+
+	/* A response no byte of which has come is not walked. */
+	if (raw->length == 0)
+		return 0;
+
+	/* Past each interim response; they are taken out of raw at once, afterwards. */
+	dropped = 0;
+	for (;;) {
+		bytes = raw->data;
+		if (dropped != 0)
+			bytes = raw->data + dropped;
+		net_http_framing_update(framing, bytes, raw->length - dropped);
+		if (!framing->interim)
+			break;
+		dropped += framing->body_start;
+		if (*interim_bytes + dropped > NET_HTTP_MAX_HEADERS)
+			return EPROTO;
+		net_http_framing_init(framing);
+	}
+
+	/* The final response moves to the front (with the NUL after it). */
+	if (dropped != 0) {
+		memmove(raw->data, raw->data + dropped, raw->length - dropped + 1U);
+		raw->length -= dropped;
+		*interim_bytes += dropped;
+	}
+
+	/* An answer to HEAD has no body. */
+	if (headless)
+		net_http_framing_headless(framing);
+
+	/* Succeeded: the framing says how far the response goes. */
+	return 0;
 }
 
 /*
@@ -1476,13 +1594,19 @@ http_request(
 	struct wb_buffer *location)
 {
 	struct http_connection connection;
+	struct net_http_framing framing;
 	struct wb_buffer request;
 	struct wb_buffer raw;
 	struct wb_buffer url_text;
 	const char *method;
 	const unsigned char *body;
 	size_t body_length;
+	size_t interim_bytes;
 	long number;
+	int kind;
+	int headless;
+	int differs;
+	int ended;
 	int recording;
 	int replaying;
 	int is_https;
@@ -1492,7 +1616,10 @@ http_request(
 	wb_buffer_init(&request);
 	wb_buffer_init(&raw);
 	wb_buffer_init(&url_text);
-	error = net_http_request_text_send(jar, url, &request, 0, NULL, send != NULL ? NET_FETCH_SCRIPT_API : http_fetch_kind, send);
+	kind = http_fetch_kind;
+	if (send != NULL)
+		kind = NET_FETCH_SCRIPT_API;
+	error = net_http_request_text_send(jar, url, &request, 0, NULL, kind, send);
 	if (error != 0) {
 		wb_buffer_release(&request);
 		return error;
@@ -1552,9 +1679,26 @@ http_request(
 	/* The request was sent. */
 	wb_buffer_release(&request);
 
+	/* The response walked as the loader walks it: interim answers dropped, an answer to HEAD ended with its header lines. */
+	headless = 0;
+	if (method != NULL) {
+		differs = strcmp(method, "HEAD");
+		if (differs == 0)
+			headless = 1;
+	}
+	net_http_framing_init(&framing);
+	interim_bytes = 0;
+	if (error == 0)
+		error = net_http_frame(&framing, &raw, &interim_bytes, headless);
+
 	/* The bytes of the response, kept before they are parsed. */
 	if (error == 0 && recording)
 		number = net_record_exchange(method, wb_buffer_string(&url_text), body, body_length, &raw);
+
+	/* A response that cannot be believed is not parsed. */
+	ended = net_http_framing_ended(&framing);
+	if (error == 0 && ended == NET_HTTP_ENDED_REFUSED)
+		error = EPROTO;
 
 	/* The response. */
 	if (error == 0)
@@ -1570,6 +1714,10 @@ http_request(
 		net_record_body(number, wb_buffer_string(&url_text), response);
 	wb_buffer_release(&url_text);
 	wb_stats_add(WB_STAT_NET_BODY_BYTES, (int64_t)response->body.length);
+
+	/* A body that is not whole is of use only for a document or media, shown and played as far as it came. */
+	if (ended == NET_HTTP_ENDED_SHORT && kind != NET_FETCH_DOCUMENT && kind != NET_FETCH_MEDIA)
+		return ECONNABORTED;
 
 	/* Succeeded: the response is read. */
 	return 0;
