@@ -82,4 +82,7 @@ double view_page_time(const struct browser_view *view, const struct page *page);
 /* Moves the page's clock to the view's clock now, without running a timer (view.c); the agent is held. */
 void view_page_time_sync(struct browser_view *view);
 
+/* Tells the frames of other agents of a view which of them has the focus (view_remotes_focus), and reports the one a key goes to (0: the page). */
+uint64_t view_focus_settle(struct browser_view *view);
+
 #endif

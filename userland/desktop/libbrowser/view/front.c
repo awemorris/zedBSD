@@ -2262,6 +2262,9 @@ front_loop(
 		/* The view's round (the news, the timers, the images): no task as a whole, its units of work are the tasks. */
 		browser_view_process(front->view);
 
+		/* The frame of another agent that has the focus after all that. */
+		(void)view_focus_settle(front->view);
+
 		/* What the program sees, with what the microtasks the rendering update left changed, and the calls of the round answered with it (a settle when the page is at rest). */
 		front_publish(front);
 		changed = view_rendering_checkpoint(front->view);

@@ -398,8 +398,6 @@ struct browser_view {
 	struct paint_scene *cpu_kept_scene;
 	layout_unit cpu_kept_scroll_y;
 	layout_unit cpu_kept_pin_scroll;
-	/* The frame of another agent the pointer's press went into, which the keys go to (0: the page). */
-	uint64_t input_frame;
 	/* The frame of another agent the mouse's press went into, which has the mouse while a button is held (0: the page has it). */
 	uint64_t press_frame;
 	/* The frame of another agent the mouse's last input went to (0: the page), which is told when the mouse leaves it. */
@@ -2288,7 +2286,8 @@ view_pointer_button_run(
 	if (pressed)
 		held = (before & ~bit) != 0U;
 	if (pressed && !held) {
-		view->input_frame = 0;
+		if (view->front != NULL)
+			view_remotes_pressed(view_frames_remotes(view_front_frames(view->front)), 0);
 		view->press_frame = 0;
 	}
 	type = "mouseup";
@@ -3081,7 +3080,7 @@ browser_view_key(
 {
 	struct bind_key event;
 	struct bind_key typed;
-	struct view_frames *frames;
+	uint64_t frame;
 	const char *type;
 	int canceled;
 	int handled;
@@ -3101,16 +3100,16 @@ browser_view_key(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* A frame of another agent pressed last takes the keys while it lasts. */
-	if (view->input_frame != 0 && view->front != NULL) {
+	/* The frame of another agent that has the focus takes the keys, and the page hears nothing of them. */
+	frame = view_focus_settle(view);
+	if (frame != 0) {
 		type = "keyup";
 		if (pressed)
 			type = "keydown";
-		frames = view_front_frames(view->front);
-		error = view_remotes_key(view_frames_remotes(frames), view->input_frame, type, key, code, repeat, view_bind_modifiers(modifiers));
+		error = view_remotes_key(view_frames_remotes(view_front_frames(view->front)), frame, type, key, code, text, repeat,
+		    view_bind_modifiers(modifiers), view_history_of_key(key != NULL ? key : "", modifiers));
 		if (error != ENOENT)
 			return 0;
-		view->input_frame = 0;
 	}
 
 	/* The key as the page sees it (a missing name is empty). */
@@ -3223,14 +3222,26 @@ browser_view_focus(
 	if (view->page == NULL)
 		return 0;
 
-	/* The page's. */
+	/* The page's, and the frame's of another agent that has the page's focus. */
 	error = page_window_focus(view->page, focused);
 	if (error != 0)
 		return error;
+	(void)view_focus_settle(view);
 	view_changed(view);
 
 	/* Succeeded: the focus is told. */
 	return 0;
+}
+
+/* Tells the frames of other agents which of them has the focus of the page, and reports the one a key goes to (0: the page). */
+uint64_t
+view_focus_settle(
+	struct browser_view *view)
+{
+	/* Only a view of its own threads has frames of other agents. */
+	if (view->front == NULL)
+		return 0;
+	return view_remotes_focus(view_frames_remotes(view_front_frames(view->front)), view->page, view->has_focus);
 }
 
 /*
@@ -4986,9 +4997,9 @@ view_route_pointer(
 		return 0;
 	}
 
-	/* A press makes the frame the keys' and the held mouse's too. */
+	/* A press makes the frame the keys' (until it said whether it took the focus) and the held mouse's too. */
 	if (order == 0) {
-		view->input_frame = frame;
+		view_remotes_pressed(view_frames_remotes(frames), frame);
 		view->press_frame = frame;
 	}
 
@@ -9192,6 +9203,7 @@ view_key_default(
 	int ctrl;
 	int meta;
 	int shift;
+	int action;
 	int pressable;
 	int handled;
 	int error;
@@ -9235,34 +9247,11 @@ view_key_default(
 		}
 	}
 
-	/* The history, reloading and stopping, with or without a page (a failure goes to the load callback). */
-	switch (named) {
-	case VIEW_KEY_BACK:
-		(void)browser_view_go(view, -1);
+	/* The history, reloading and stopping, with or without a page. */
+	action = view_history_of_key(key, modifiers);
+	if (action != VIEW_HISTORY_NONE) {
+		view_history_do(view, action);
 		return 0;
-	case VIEW_KEY_FORWARD:
-		(void)browser_view_go(view, 1);
-		return 0;
-	case VIEW_KEY_LEFT:
-		if (alt)
-			(void)browser_view_go(view, -1);
-		return 0;
-	case VIEW_KEY_RIGHT:
-		if (alt)
-			(void)browser_view_go(view, 1);
-		return 0;
-	case VIEW_KEY_REFRESH:
-		(void)browser_view_go(view, 0);
-		return 0;
-	case VIEW_KEY_R:
-		if (ctrl)
-			(void)browser_view_go(view, 0);
-		return 0;
-	case VIEW_KEY_STOP:
-		view_stop_load(view, 1);
-		return 0;
-	default:
-		break;
 	}
 
 	/* The rest need a page, and neither Alt nor Meta. */
@@ -9322,6 +9311,55 @@ view_key_default(
 	return 0;
 }
 
+/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading and stopping (VIEW_HISTORY_NONE for every other). */
+int
+view_history_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	switch (view_key_named(key)) {
+	case VIEW_KEY_BACK:
+		return VIEW_HISTORY_BACK;
+	case VIEW_KEY_FORWARD:
+		return VIEW_HISTORY_FORWARD;
+	case VIEW_KEY_LEFT:
+		if ((modifiers & BROWSER_MOD_ALT) != 0U)
+			return VIEW_HISTORY_BACK;
+		return VIEW_HISTORY_NONE;
+	case VIEW_KEY_RIGHT:
+		if ((modifiers & BROWSER_MOD_ALT) != 0U)
+			return VIEW_HISTORY_FORWARD;
+		return VIEW_HISTORY_NONE;
+	case VIEW_KEY_REFRESH:
+		return VIEW_HISTORY_RELOAD;
+	case VIEW_KEY_R:
+		if ((modifiers & BROWSER_MOD_CTRL) != 0U)
+			return VIEW_HISTORY_RELOAD;
+		return VIEW_HISTORY_NONE;
+	case VIEW_KEY_STOP:
+		return VIEW_HISTORY_STOP;
+	default:
+		return VIEW_HISTORY_NONE;
+	}
+}
+
+/* Does one of the view's own actions of a key (a failure goes to the load callback). */
+void
+view_history_do(
+	struct browser_view *view,
+	int action)
+{
+	/* A step of the history, the page again, or the load stopped. */
+	if (action == VIEW_HISTORY_BACK)
+		(void)browser_view_go(view, -1);
+	else if (action == VIEW_HISTORY_FORWARD)
+		(void)browser_view_go(view, 1);
+	else if (action == VIEW_HISTORY_RELOAD)
+		(void)browser_view_go(view, 0);
+	else if (action == VIEW_HISTORY_STOP)
+		view_stop_load(view, 1);
+}
+
 /* Finds which of the keys with a default action a DOM key name is (VIEW_KEY_OTHER for the rest). */
 static int
 view_key_named(
@@ -9347,6 +9385,7 @@ view_move_focus(
 	struct browser_view *view,
 	int backward)
 {
+	int left;
 	int error;
 
 	/* The order of the elements is the page's as it is laid out now. */
@@ -9355,7 +9394,7 @@ view_move_focus(
 		return error;
 
 	/* The move. */
-	error = page_focus_move(view->page, backward);
+	error = page_focus_move(view->page, backward, &left);
 	if (error != 0)
 		return error;
 	view_changed(view);

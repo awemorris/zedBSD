@@ -84,7 +84,27 @@ int view_remotes_pointer(struct view_remotes *remotes, uint64_t frame, const cha
 #define VIEW_REMOTE_TAP_PRESS 4
 #define VIEW_REMOTE_TAP_RELEASE 5
 int view_remotes_touch(struct view_remotes *remotes, uint64_t frame, int what, uint32_t contact, const struct page_pointer *pointer);
-int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *type, const char *key, const char *code, int repeat, unsigned modifiers);
+
+/*
+ * Hands a key's input to a frame, on the page's own thread, which does with
+ * it what the view does with a key of the page: text is what the key types
+ * (NULL or empty for none), and history the view's own action of the key (a
+ * VIEW_HISTORY_), which the frame asks the view for when its page left the key
+ * alone.  Reports 0, or ENOENT when the frame has ended.
+ */
+int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *type, const char *key, const char *code, const char *text, int repeat, unsigned modifiers, int history);
+
+/*
+ * Tells the frames which of them has the keys, on the page's own thread: the
+ * one the page's focused iframe shows, while window_focused says the view has
+ * its program's focus.  The ones that got or lost the focus hear of it.
+ * Reports the number of the frame a key goes to now (0: the page): the frame
+ * a press went into counts until it said whether it took the focus.
+ */
+uint64_t view_remotes_focus(struct view_remotes *remotes, struct page *page, int window_focused);
+
+/* A press went into a frame (0: into the page), on the page's own thread: the keys go to it until it said whether it took the focus. */
+void view_remotes_pressed(struct view_remotes *remotes, uint64_t frame);
 
 /* The calls a page gives its iframes of other origins through (frames.c's table holds them). */
 int view_remotes_load(void *context, struct page *page, struct dom_element *element, const struct page_remote_response *response);
@@ -117,6 +137,19 @@ int view_remotes_working(struct view_remotes *remotes, uint64_t by_ns);
 
 /* Counts a present of the view's drawing (its thread): the frames whose animation frames wait for one wake. */
 void view_remotes_presented(struct view_remotes *remotes);
+
+/*
+ * The actions of the keys that are the view's own, not a page's (the history,
+ * reloading and stopping): which one a key asks for with the modifiers held
+ * (BROWSER_MOD_), and doing it, on the page's own thread (view.c).
+ */
+#define VIEW_HISTORY_NONE 0
+#define VIEW_HISTORY_BACK 1
+#define VIEW_HISTORY_FORWARD 2
+#define VIEW_HISTORY_RELOAD 3
+#define VIEW_HISTORY_STOP 4
+int view_history_of_key(const char *key, uint32_t modifiers);
+void view_history_do(struct browser_view *view, int action);
 
 /* Makes a frame's page on its thread (view.c): the view's fonts, console, loader and instance, the size it is laid out at, its heap's stack to here. */
 int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, float zoom, int dark, int screen_width, int screen_height, struct page_heap *shared, struct page **page);

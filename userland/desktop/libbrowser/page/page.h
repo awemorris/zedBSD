@@ -202,7 +202,14 @@ struct page_cache_counts {
  * the focus (NULL for the page's own; else one its iframes of the same
  * agent show, at any depth), and focused the element of it the keys go to
  * (NULL for none: its body gets them), both roots of the heap; an iframe
- * on the way to focus_document is its document's active element.
+ * on the way to focus_document is its document's active element.  An iframe
+ * that shows a frame of another agent is focused itself while the focus is in
+ * that frame, which has the keys: focus_quiet says that it hears no focus
+ * events of its own for it (the frame took the focus, or Tab went into it, no
+ * script called its focus()), focus_enter that Tab went into it (1 forward, -1
+ * backward), which the view takes.  In a frame of another agent, focus_claim
+ * is called before the focus moves to something in the page, for the frame to
+ * take the focus from the other frames.
  * focus_visible says the
  * keyboard moved it there, so its ring is drawn while window_focused says
  * the view has the focus of its program.  focus_generation counts the
@@ -830,6 +837,10 @@ struct page {
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
 	int space_armed;
 	int window_focused;
+	int focus_quiet;
+	int focus_enter;
+	void (*focus_claim)(void *context);
+	void *focus_claim_context;
 	uint32_t focus_generation;
 	uint32_t painted_focus;
 	/* The media (media.c): struct page_media *, the pictures that came, and their count when painted. */
@@ -1241,9 +1252,13 @@ int page_range_press(struct page *page, const struct page_pointer *pointer);
 int page_range_drag(struct page *page, const struct page_pointer *pointer);
 int page_range_release(struct page *page);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
-int page_focus_move(struct page *page, int backward);
+int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
+int page_focus_frame(struct page *page, struct dom_element *element);
+int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
+void page_focus_frame_gone(struct page *page, const struct dom_element *element);
+int page_frame_focus(struct page *page, int held, int focused);
 int page_focus_fixup(struct page *page, int *moved);
 void page_autofocus_init(struct page *page);
 void page_autofocus_release(struct page *page);
