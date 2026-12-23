@@ -603,6 +603,8 @@ struct kwl_object {
 	unsigned char scanout_desc[KL_BACKEND_GPU_SCANOUT_MAX];
 	size_t scanout_size;
 	uint64_t overlay_handle;
+	/* When the buffer was handed to the overlay plane (kwl_cycles), 0 once released to its client. */
+	uint64_t overlay_handed_cycles;
 	/*
 	 * The video overlay (overlay.c): what is remembered of this surface,
 	 * its name for the choice of the video (0 until it was looked at), and
@@ -1149,6 +1151,9 @@ struct kwl_perf_parts {
 	uint64_t draw_cycles;
 };
 
+/* The seconds of a report window of the performance lines. */
+#define KWL_PERF_SECONDS	5U
+
 /* Cycle counts of the event loop, reported every few seconds (KWL PERF). */
 struct kwl_perf {
 	uint64_t window_start_ms;
@@ -1198,6 +1203,13 @@ struct kwl_perf {
 	uint64_t overlay_not_ready_cycles;
 	uint32_t overlay_replaced;
 	uint64_t overlay_import_max_cycles;
+	/*
+	 * Of each second of the window: the longest from a buffer handed to the
+	 * overlay plane to its release to the client, and the most buffers
+	 * waiting for the plane to stop reading them (sampled at each pass).
+	 */
+	uint64_t overlay_return_max_cycles[KWL_PERF_SECONDS];
+	uint32_t overlay_waiting_max[KWL_PERF_SECONDS];
 	/*
 	 * The event loop's parts (ws213-p001 M0): the ticks before the poll,
 	 * then, of the work after it, the input devices, the clients' requests,
@@ -2878,6 +2890,7 @@ void kwl_overlay_frame_done(struct kwl_server *server, struct kwl_frame_slot *sl
 void kwl_overlay_frame_shown(struct kwl_server *server, uint64_t number, unsigned judged);
 void kwl_overlay_replaced(struct kwl_server *server, struct kwl_object *surface, const struct kwl_object *previous);
 void kwl_overlay_lost(struct kwl_server *server);
+void kwl_overlay_buffer_returned(struct kwl_server *server, struct kwl_object *buffer);
 int kwl_overlay_quiesce(struct kwl_server *server, enum kwl_overlay_why why, uint64_t now_ms);
 void kwl_overlay_caps_bind(struct kwl_server *server, struct kwl_object *factory);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);

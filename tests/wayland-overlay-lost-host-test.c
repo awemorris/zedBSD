@@ -111,6 +111,7 @@ static void case_first_frame_refused(void);
 static void case_accept_waits_for_its_job(void);
 static void case_block_reasons(void);
 static void case_opaque_window_above(void);
+static void case_buffers_way_back_measured(void);
 static void case_other_video_refusal(void);
 static void case_full_waiting_list(void);
 static void case_quiesce_waits_for_hide(void);
@@ -144,6 +145,7 @@ main(
 	case_accept_waits_for_its_job();
 	case_block_reasons();
 	case_opaque_window_above();
+	case_buffers_way_back_measured();
 	case_other_video_refusal();
 	case_full_waiting_list();
 	case_quiesce_waits_for_hide();
@@ -856,6 +858,49 @@ case_opaque_window_above(
 			check(server->overlay_active == 1U && server->overlay_below == 1U, "blocked: below a window seen through");
 		}
 	}
+}
+
+/* The way back of a buffer handed to the plane, and the buffers waiting, are kept by the second of the window. */
+static void
+case_buffers_way_back_measured(
+	void)
+{
+	struct kwl_client client;
+
+	/* On the plane, a window begun; the next picture keeps the first one waiting. */
+	test_reset();
+	server->perf.window_start_ms = clock_ms;
+	test_shown_video();
+	check(buffer_a.overlay_handed_cycles != 0U, "way back: stamped when handed");
+	surface.current = &buffer_b;
+	busy[11] = 1000U;
+	test_picture();
+	server->dirty = 1;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_waiting_count == 1U, "way back: one waits");
+	check(server->perf.overlay_waiting_max[(clock_ms - server->perf.window_start_ms) / 1000U] == 1U, "way back: counted in its second");
+
+	/* Back two seconds later: its time, in that second. */
+	memset(&client, 0, sizeof(client));
+	buffer_a.client = &client;
+	buffer_a.busy = 1U;
+	clock_ms = server->perf.window_start_ms + 2500U;
+	kwl_overlay_buffer_returned(server, &buffer_a);
+	check(buffer_a.overlay_handed_cycles == 0U, "way back: forgotten once back");
+	check(server->perf.overlay_return_max_cycles[2] != 0U && server->perf.overlay_return_max_cycles[0] == 0U, "way back: in the third second");
+
+	/* A destroyed buffer tells nothing; one long past the window counts in its last second. */
+	buffer_b.client = &client;
+	buffer_b.busy = 1U;
+	buffer_b.dead = 1U;
+	kwl_overlay_buffer_returned(server, &buffer_b);
+	check(server->perf.overlay_return_max_cycles[4] == 0U && buffer_b.overlay_handed_cycles == 0U, "way back: none for a destroyed one");
+	buffer_c.client = &client;
+	buffer_c.busy = 1U;
+	buffer_c.overlay_handed_cycles = clock_ms;
+	clock_ms += 60000U;
+	kwl_overlay_buffer_returned(server, &buffer_c);
+	check(server->perf.overlay_return_max_cycles[4] == 60000U, "way back: the last second");
 }
 
 /*

@@ -108,6 +108,8 @@ struct overlay_candidates {
 };
 
 static void overlay_reap_waiting(struct kwl_server *server);
+static unsigned overlay_perf_second(const struct kwl_server *server);
+static void overlay_perf_waiting(struct kwl_server *server);
 static int overlay_can_hold(struct kwl_server *server, const struct kwl_object *buffer);
 static void overlay_hold_buffer(struct kwl_server *server, struct kwl_object *buffer);
 static void overlay_release_held(struct kwl_server *server);
@@ -191,6 +193,37 @@ overlay_reap_waiting(
 	if (keep < server->overlay_waiting_count)
 		server->overlay_waiting_since_ms = kwl_milliseconds();
 	server->overlay_waiting_count = keep;
+}
+
+/* The second of the report window now falls in; a window running long counts in its last one. */
+static unsigned
+overlay_perf_second(
+	const struct kwl_server *server)
+{
+	uint64_t second;
+
+	/* Before the first window nothing is reported, so the first second will do. */
+	if (server->perf.window_start_ms == 0U)
+		return 0U;
+
+	second = (kwl_milliseconds() - server->perf.window_start_ms) / 1000U;
+	if (second >= KWL_PERF_SECONDS)
+		second = KWL_PERF_SECONDS - 1U;
+
+	/* Succeeded: the second. */
+	return (unsigned)second;
+}
+
+/* Keeps the most buffers that waited for the plane in this second (KWL PERF overlay). */
+static void
+overlay_perf_waiting(
+	struct kwl_server *server)
+{
+	unsigned second;
+
+	second = overlay_perf_second(server);
+	if (server->overlay_waiting_count > server->perf.overlay_waiting_max[second])
+		server->perf.overlay_waiting_max[second] = server->overlay_waiting_count;
 }
 
 /*
@@ -296,9 +329,12 @@ overlay_hold_buffer(
 	if (buffer != NULL) {
 		buffer->holds++;
 		server->overlay_held_buffer = buffer;
+		if (buffer->overlay_handed_cycles == 0U)
+			buffer->overlay_handed_cycles = kwl_cycles();
 	}
 
 	/* The buffer replaced is asked again until it comes back. */
+	overlay_perf_waiting(server);
 	overlay_waiting_watch(server);
 }
 
@@ -351,6 +387,7 @@ overlay_release_held(
 	}
 
 	/* What the plane still reads is asked again. */
+	overlay_perf_waiting(server);
 	overlay_waiting_watch(server);
 }
 
@@ -1292,6 +1329,7 @@ kwl_overlay_pass(
 	server->perf.overlay_pass_cycles += spent;
 	if (spent > server->perf.overlay_pass_max_cycles)
 		server->perf.overlay_pass_max_cycles = spent;
+	overlay_perf_waiting(server);
 
 	/* Reports whether the overlay took the frame. */
 	return handled;
@@ -1333,6 +1371,30 @@ kwl_overlay_replaced(
 		return;
 
 	server->perf.overlay_replaced++;
+}
+
+/*
+ * A buffer handed to the overlay plane lost its last hold: the time from the
+ * handing to the release its client gets now is measured (KWL PERF overlay).
+ * A buffer with no release to give, destroyed or with its client failed, is
+ * only forgotten.
+ */
+void
+kwl_overlay_buffer_returned(
+	struct kwl_server *server,
+	struct kwl_object *buffer)
+{
+	uint64_t spent;
+	unsigned second;
+
+	spent = kwl_cycles() - buffer->overlay_handed_cycles;
+	buffer->overlay_handed_cycles = 0U;
+	if (!buffer->busy || buffer->dead || buffer->client->fatal)
+		return;
+
+	second = overlay_perf_second(server);
+	if (spent > server->perf.overlay_return_max_cycles[second])
+		server->perf.overlay_return_max_cycles[second] = spent;
 }
 
 /*
