@@ -3808,6 +3808,15 @@ bind_computed_smooth(
 		return style->line_height.unit == CSS_UNIT_NUMBER ? 2 : 1;
 	case COMPUTED_VERTICAL_ALIGN:
 		return style->vertical_align == CSS_VALIGN_LENGTH;
+	case COMPUTED_CLIP:
+		/* auto is moved to nothing, and a rect only to one whose auto edges are the same. */
+		if (!style->clip_rect)
+			return 0;
+		for (at = 0, kind = 1U; at < 4; at++) {
+			if (style->clip_edges[at].unit == CSS_UNIT_AUTO)
+				kind |= 2U << at;
+		}
+		return kind;
 	case COMPUTED_COLUMN_COUNT:
 		return style->multicol_count > 0;
 	case COMPUTED_COLUMN_WIDTH:
