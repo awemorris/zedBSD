@@ -511,6 +511,28 @@ struct paint_scroll {
 	uint32_t pin_count;
 };
 
+/* The most boxes a box's drawing over a list is opened in (paint_around_begin): its clipping boxes, its own, and the boxes that transform it. */
+#define PAINT_AROUND_DEPTH	(PAINT_CLIP_DEPTH + 1 + 16)
+
+/*
+ * What is opened around a box's drawing over a list (paint_around_begin):
+ * for each box, the outermost first, where its items start, its group's item
+ * (one that turns what is in it) and whether it clips or scales.
+ */
+struct paint_around_box {
+	const struct layout_box *box;
+	size_t start;
+	size_t group;
+	unsigned char grouped;
+	unsigned char clipped;
+	unsigned char scaled;
+};
+
+struct paint_around {
+	struct paint_around_box boxes[PAINT_AROUND_DEPTH];
+	int count;
+};
+
 /* The one axis a linear gradient's color changes along (paint_gradient_axis; its bitmap may be one pixel across the other), 0 for both. */
 #define PAINT_GRADIENT_ALONG_X	1
 #define PAINT_GRADIENT_ALONG_Y	2
@@ -537,6 +559,8 @@ int paint_add_rect(struct paint_list *list, layout_unit x, layout_unit y, layout
 int paint_add_round_rect(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit radius, uint32_t color);
 int paint_add_box_clip(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box);
 int paint_add_unclip(struct paint_list *list, uint32_t pin);
+int paint_around_begin(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box, int own, struct paint_around *around);
+int paint_around_end(struct paint_list *list, struct paint_around *around, uint32_t pin);
 int paint_gradient_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
 int paint_gradient_axis(const struct css_gradient *gradient);
 int paint_dump(const struct paint_list *list, struct wb_buffer *out);

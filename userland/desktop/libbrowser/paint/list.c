@@ -883,6 +883,142 @@ paint_add_unclip(
 }
 
 /*
+ * Opens what a box's drawing over a list after everything painted so far
+ * (box NULL: nothing) is drawn in, as the box's content is in the walk: the
+ * box and each ancestor, the outermost first, turn it in a group or scale
+ * it (paint_around_end), and cut it when it is a clipping box around the box
+ * that the box does not get out of, or the box itself when own and it clips.
+ */
+int
+paint_around_begin(
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	int own,
+	struct paint_around *around)
+{
+	const struct layout_box *clips[LAYOUT_CLIP_DEPTH];
+	const struct layout_box *chain[PAINT_AROUND_DEPTH];
+	unsigned char cuts[PAINT_AROUND_DEPTH];
+	struct paint_around_box *level;
+	struct layout_paint_map map;
+	const struct layout_box *up;
+	struct paint_item item;
+	int count;
+	int clip;
+	int maps;
+	int cut;
+	int mapped;
+	int error;
+
+	/* The box and its ancestors that cut or map it, the nearest first. */
+	around->count = 0;
+	if (box == NULL)
+		return 0;
+	count = layout_layer_clips(box, clips, LAYOUT_CLIP_DEPTH);
+	clip = 0;
+	maps = 0;
+	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = up->parent) {
+		cut = up == box ? own && layout_clips(up) : clip < count && clips[clip] == up;
+		if (up != box && cut)
+			clip++;
+		mapped = maps < 16 && layout_paint_map(up, &map);
+		if (!cut && !mapped)
+			continue;
+		maps += mapped;
+		chain[around->count] = up;
+		cuts[around->count++] = (unsigned char)cut;
+	}
+
+	/* Each, the outermost first: its group or its scale, then its clip inside. */
+	for (count = 0; count < around->count; count++) {
+		up = chain[around->count - 1 - count];
+		level = &around->boxes[count];
+		memset(level, 0, sizeof(*level));
+		level->box = up;
+		level->start = list->items.count;
+		if (layout_paint_map(up, &map)) {
+			level->scaled = (unsigned char)layout_paint_map_plain(&map);
+			if (!level->scaled) {
+				memset(&item, 0, sizeof(item));
+				item.kind = PAINT_GROUP;
+				item.x = up->x;
+				item.y = up->y;
+				item.width = up->border[CSS_LEFT] + up->padding[CSS_LEFT] + up->width + up->padding[CSS_RIGHT] + up->border[CSS_RIGHT];
+				item.height = up->border[CSS_TOP] + up->padding[CSS_TOP] + up->height + up->padding[CSS_BOTTOM] + up->border[CSS_BOTTOM];
+				item.transformed = 1;
+				item.map[0] = map.a;
+				item.map[1] = map.b;
+				item.map[2] = map.c;
+				item.map[3] = map.d;
+				item.map_x = map.origin_x;
+				item.map_y = map.origin_y;
+				item.pin = layout_pin_of(tree, up);
+				level->group = list->items.count;
+				error = wb_vector_push(&list->items, &item);
+				if (error != 0)
+					return error;
+				level->grouped = 1;
+			}
+		}
+		if (cuts[around->count - 1 - count]) {
+			error = paint_add_box_clip(list, tree, up);
+			if (error != 0)
+				return error;
+			level->clipped = 1;
+		}
+	}
+
+	/* Succeeded: the drawing goes in. */
+	return 0;
+}
+
+/*
+ * Ends what paint_around_begin opened, the innermost first, with the pin of
+ * what was drawn inside: each clip ends, each group is fitted to what it
+ * holds and ends, and each scale is done to what was added for its box.
+ */
+int
+paint_around_end(
+	struct paint_list *list,
+	struct paint_around *around,
+	uint32_t pin)
+{
+	struct paint_around_box *level;
+	struct list_walk walk;
+	struct paint_item item;
+	int error;
+
+	memset(&walk, 0, sizeof(walk));
+	walk.list = list;
+	while (around->count > 0) {
+		level = &around->boxes[--around->count];
+		if (level->clipped) {
+			error = paint_add_unclip(list, pin);
+			if (error != 0)
+				return error;
+		}
+		if (level->grouped) {
+			list_group_fit(&walk, level->group, list->items.count);
+			memset(&item, 0, sizeof(item));
+			item.kind = PAINT_GROUP_END;
+			item.pin = pin;
+			error = wb_vector_push(&list->items, &item);
+			if (error != 0)
+				return error;
+		}
+		if (level->scaled) {
+			list_scale(&walk, level->start, level->box);
+			if (walk.error != 0)
+				return walk.error;
+		}
+	}
+
+	/* Succeeded: everything opened is ended. */
+	return 0;
+}
+
+/*
  * Adds a filled rectangle with the same rounded corners on top of everything
  * painted so far (the place of a scroller).
  */

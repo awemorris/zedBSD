@@ -2197,74 +2197,6 @@ input_scroll_thumb(
 }
 
 /*
- * Starts the clips that cut what is drawn over a display list for a box of a
- * tree (NULL for none) as its content is cut: by the clipping boxes around
- * it that it does not get out of, the outermost first, each moved as its box
- * is, and with own by its own padding box when it clips.  Reports how many
- * it started in count (page_paint_unclip_around ends them).
- */
-int
-page_paint_clip_around(
-	struct paint_list *list,
-	const struct layout_tree *tree,
-	const struct layout_box *box,
-	int own,
-	int *count)
-{
-	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
-	int clips;
-	int index;
-	int error;
-
-	/* The clipping boxes around it, nearest first. */
-	*count = 0;
-	if (box == NULL)
-		return 0;
-	clips = layout_layer_clips(box, around, LAYOUT_CLIP_DEPTH);
-
-	/* Each, the outermost first, then its own. */
-	for (index = clips; index > 0; index--) {
-		error = paint_add_box_clip(list, tree, around[index - 1]);
-		if (error != 0)
-			return error;
-		(*count)++;
-	}
-	if (own && layout_clips(box)) {
-		error = paint_add_box_clip(list, tree, box);
-		if (error != 0)
-			return error;
-		(*count)++;
-	}
-
-	/* Succeeded: the clips are started. */
-	return 0;
-}
-
-/*
- * Ends as many clips started by page_paint_clip_around, with the pin of what
- * was drawn inside them.
- */
-int
-page_paint_unclip_around(
-	struct paint_list *list,
-	int count,
-	uint32_t pin)
-{
-	int index;
-	int error;
-
-	/* Each clip, one end. */
-	for (index = 0; index < count; index++) {
-		error = paint_add_unclip(list, pin);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: the clips are ended. */
-	return 0;
-}
-
-/*
  * Adds the place of the scroller the person moved last over a display list,
  * as a thumb along each axis it scrolls on, at the edges of its padding box
  * (an element) or of the viewport (an iframe's document), when the scroller
@@ -2294,7 +2226,7 @@ page_paint_scroll_shown(
 	uint32_t pin;
 	int user_x;
 	int user_y;
-	int clips;
+	struct paint_around around;
 	int across;
 	int down;
 	int error;
@@ -2340,7 +2272,7 @@ page_paint_scroll_shown(
 	}
 
 	/* An element's thumbs are cut as its content is: by the clipping boxes around it and its own padding box. */
-	error = page_paint_clip_around(list, tree, box, 1, &clips);
+	error = paint_around_begin(list, tree, box, 1, &around);
 	if (error != 0)
 		return error;
 
@@ -2365,7 +2297,7 @@ page_paint_scroll_shown(
 	/* The thumbs move as the box of the scroller does, and the clips end. */
 	paint_pin_items(list, first, pin);
 	if (error == 0)
-		error = page_paint_unclip_around(list, clips, pin);
+		error = paint_around_end(list, &around, pin);
 	if (error != 0)
 		return error;
 
@@ -2392,7 +2324,7 @@ input_paint_ring(
 	size_t first;
 	uint32_t pin;
 	int found;
-	int clips;
+	struct paint_around around;
 	int error;
 
 	/* A ring only for a focus the keyboard moved, while the view has the focus. */
@@ -2415,7 +2347,7 @@ input_paint_ring(
 		return 0;
 
 	/* Cut as the element is by the clipping boxes around it (not by its own, which the ring is outside of). */
-	error = page_paint_clip_around(list, tree, box, 0, &clips);
+	error = paint_around_begin(list, tree, box, 0, &around);
 	if (error != 0)
 		return error;
 
@@ -2440,7 +2372,7 @@ input_paint_ring(
 	paint_pin_items(list, first, pin);
 
 	/* The clips end. */
-	error = page_paint_unclip_around(list, clips, pin);
+	error = paint_around_end(list, &around, pin);
 	if (error != 0)
 		return error;
 

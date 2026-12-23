@@ -1117,8 +1117,6 @@ int page_paint_frame_focus(struct page *page, struct paint_list *list, const str
 void page_scroll_shown_note(struct page *page, struct dom_node *scroller);
 void page_scroll_shown_expire(struct page *page);
 int page_paint_scroll_shown(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
-int page_paint_clip_around(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box, int own, int *count);
-int page_paint_unclip_around(struct paint_list *list, int count, uint32_t pin);
 struct dom_element *page_compose_element(struct page *page);
 int page_compose(struct page *page, const char *text, int begin, int cursor);
 

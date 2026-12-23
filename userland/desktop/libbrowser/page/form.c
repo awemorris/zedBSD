@@ -509,7 +509,7 @@ page_paint_caret_in(
 	const struct layout_box *box;
 	size_t first;
 	uint32_t pin;
-	int clips;
+	struct paint_around around;
 	int error;
 
 	/* A caret only in a focused text control of the document, while the view has the focus. */
@@ -529,7 +529,7 @@ page_paint_caret_in(
 
 	/* Cut as the control's content is: by the clipping boxes around it and its own padding box. */
 	box = layout_box_of(tree, &element->node);
-	error = page_paint_clip_around(list, tree, box, 1, &clips);
+	error = paint_around_begin(list, tree, box, 1, &around);
 	if (error != 0)
 		return error;
 
@@ -544,7 +544,7 @@ page_paint_caret_in(
 	if (box != NULL)
 		pin = layout_pin_of(tree, box);
 	paint_pin_items(list, first, pin);
-	error = page_paint_unclip_around(list, clips, pin);
+	error = paint_around_end(list, &around, pin);
 	if (error != 0)
 		return error;
 
