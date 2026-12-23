@@ -165,6 +165,7 @@ static int geometry_anchor_find(const struct layout_box *box, const double view[
 static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
+static int geometry_auto_top(struct dom_node *node, int depth);
 static int geometry_own_place(const struct layout_box *box);
 static const struct layout_box *geometry_turn_nearest(struct page *page, const struct dom_element *element, const struct layout_box *first);
 static const struct layout_box *geometry_turn_around(const struct layout_box *nearest);
@@ -1597,8 +1598,8 @@ geometry_scroll_place(
 }
 
 /*
- * Judges which elements with content-visibility auto are near the viewport (css-contain-2, "relevant to the user"), in the
- * layout as it is; new_only leaves the ones judged before as they are.  Returns 1 when the page is to be laid out again.
+ * Judges which elements with content-visibility auto are near the viewport (css-contain-2, "relevant to the user": the
+ * focus or an element of the top layer in one counts too), in the layout as it is; new_only leaves the ones judged before as they are.  Returns 1 when the page is to be laid out again.
  */
 int
 page_auto_judge(
@@ -1662,13 +1663,19 @@ page_auto_judge(
 			count = 0;
 	}
 
-	/* Shows each that is near the viewport or holds the focus, skips the rest. */
+	/* Shows each that is near the viewport or holds the focus or an element of the top layer, skips the rest. */
 	before = page->auto_generation;
 	for (index = 0; index < count; index++) {
 		element = (struct dom_element *)items[index].target;
 
 		/* Tells whether the focus is in it. */
 		held = geometry_auto_held(page, element);
+
+		/* Or an element of the top layer (what opens in skipped content has it shown, page_auto_reveal: one skipped has none). */
+		if (!held &&
+		    element->auto_state != DOM_AUTO_SKIPPED &&
+		    (!items[index].found || !items[index].intersects))
+			held = geometry_auto_top(&element->node, 0);
 
 		/* Marks it where its state changed. */
 		state = DOM_AUTO_SKIPPED;
@@ -1761,7 +1768,7 @@ page_auto_shown(
 }
 
 /*
- * Has the content a node is in shown where content-visibility auto skips it (the focus goes there).
+ * Has the content a node is in shown where content-visibility auto skips it (the focus goes there, or the node enters the top layer).
  *
  * The elements between the node and its nearest ancestor with a box are all marked as shown, whatever their
  * content-visibility is (they have no boxes, so which of them skip content is not known); only one with content-visibility
@@ -4116,6 +4123,41 @@ geometry_auto_held(
 
 	/* The focus is not in it. */
 	return 0;
+}
+
+/* Tells whether a node is an element of the top layer, or has one in it (in the flat tree, to a depth past which there are no boxes). */
+static int
+geometry_auto_top(
+	struct dom_node *node,
+	int depth)
+{
+	struct dom_element *element;
+	struct dom_node *child;
+	int found;
+
+	/* Only an element is in the top layer or has anything in it. */
+	if (node->type != DOM_ELEMENT || depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	element = (struct dom_element *)node;
+	if (element->popover_open != 0)
+		return 1;
+
+	/* The nodes a slot was given stand in the slot. */
+	found = 0;
+	child = NULL;
+	if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT))
+		child = dom_slot_next_assigned(element, NULL);
+	if (child != NULL) {
+		for (; child != NULL && !found; child = dom_slot_next_assigned(element, child))
+			found = geometry_auto_top(child, depth + 1);
+		return found;
+	}
+
+	/* Otherwise its shadow tree's nodes, or its children. */
+	child = element->shadow_root != NULL ? element->shadow_root->first_child : node->first_child;
+	for (; child != NULL && !found; child = child->next)
+		found = geometry_auto_top(child, depth + 1);
+	return found;
 }
 
 /*
