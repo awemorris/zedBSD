@@ -584,6 +584,7 @@ page_image_of(
 	float *density)
 {
 	struct page *page;
+	const struct vm_string *url;
 	const struct img_bitmap *bitmap;
 
 	/* A <video>'s picture is its media's (ws121-p004). */
@@ -599,6 +600,11 @@ page_image_of(
 	/* An inline <svg> is drawn once into a bitmap the table keeps (ws074-p228). */
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 		return images_svg(page, css, element, style);
+
+	/* An element whose style's content is a picture shows that one. */
+	url = layout_content_url(element, style);
+	if (url != NULL)
+		return page_image_by_url(page, url);
 
 	/* The image of the element's selected source or data, when it was decoded (not while it is fetched). */
 	if (images_picture(page, element, NULL, NULL, &bitmap, density) != 0)
