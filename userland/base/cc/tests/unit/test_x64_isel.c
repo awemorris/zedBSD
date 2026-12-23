@@ -4306,6 +4306,40 @@ expect_asm_function(
 	fixture_close(&fx);
 }
 
+/* Lowers one function of IR text and checks the register of every operand of its inline assembly statement (places ends with CG_REG_NONE). */
+static void
+expect_asm_places(
+	const char *const *ir_lines,
+	const char *function,
+	const cg_reg *places)
+{
+	struct fixture fx;
+	const struct cg_inst *inst;
+	unsigned number;
+
+	fixture_parse(&fx, ir_lines);
+	if (fx.parsed)
+		fixture_lower(&fx, function);
+
+	/* The function lowers, and each operand is where it is expected. */
+	CHECK(fx.lowered);
+	if (fx.lowered) {
+		inst = find_instruction(&fx.func, X64_ASM, 0);
+		CHECK(inst != NULL);
+		for (number = 0;
+		     inst != NULL && places[number] != CG_REG_NONE;
+		     number++) {
+			CHECK(number < inst->inline_asm->operand_count);
+			if (number >= inst->inline_asm->operand_count)
+				break;
+
+			CHECK_U64(inst->inline_asm->operands[number].reg, places[number]);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /* Lowers function name of ir_lines and checks that the lowering refuses it with a diagnostic that holds needle. */
 static void
 expect_asm_refused(
@@ -4605,6 +4639,51 @@ test_lower_asm(void)
 	static const cg_reg high_matched_uses[] = { X64_RBX, CG_REG_NONE };
 	static const cg_reg high_matched_defs[] = { X64_RBX, CG_REG_NONE };
 	static const cg_reg high_matched_clobbers[] = { X64_RAX, X64_RCX, X64_RDX, CG_REG_NONE };
+	static const char *const high_last_ir[] = {
+		"func $hl global () -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"  slot s2 size 4 align 4 taken",
+		"  slot s3 size 4 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  v2 = slotaddr s1",
+		"  v3 = slotaddr s2",
+		"  v4 = slotaddr s3",
+		"  asm \"T %h3\" (out r.i32 [v1], out r.i32 [v2], out r.i32 [v3], out r.i32 [v4]) clobber(\"rbx\")",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg high_last_places[] = { X64_RAX, X64_RCX, X64_RSI, X64_RDX, CG_REG_NONE };
+	static const char *const high_inputs_ir[] = {
+		"func $hi global (i32 v1, i32 v2) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"b0:",
+		"  v3 = slotaddr s0",
+		"  v4 = slotaddr s1",
+		"  asm \"T %h2 %h3\" (out& r.i32 [v3], out& r.i32 [v4], in r.i32 v1, in r.i32 v2) clobber(\"rcx\")",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg high_inputs_places[] = { X64_RAX, X64_RSI, X64_RBX, X64_RDX, CG_REG_NONE };
+	static const char *const high_first_ir[] = {
+		"func $hf global (i32 v1) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"  slot s2 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  v3 = slotaddr s1",
+		"  v4 = slotaddr s2",
+		"  asm \"T %h3\" (out r.i32 [v2], out r.i32 [v3], out r.i32 [v4], in r.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg high_first_places[] = { X64_RAX, X64_RCX, X64_RDX, X64_RBX, CG_REG_NONE };
 	struct fixture fx;
 	const struct cg_inst *inst;
 	struct cg_operand_info info;
@@ -4646,6 +4725,11 @@ test_lower_asm(void)
 
 	/* A register written with %h is rax, rbx, rcx or rdx: the output of a matching input written with it goes there. */
 	expect_asm_function("asm high byte of a matching input", high_matched_ir, "hm", high_matched_mir, 2, high_matched_operands, high_matched_uses, high_matched_defs, high_matched_clobbers, (uint64_t)1 << X64_RBX);
+
+	/* An operand written with %h finds a register whatever comes before it, and takes rbx first, so that the others keep rax, rcx and rdx. */
+	expect_asm_places(high_last_ir, "hl", high_last_places);
+	expect_asm_places(high_inputs_ir, "hi", high_inputs_places);
+	expect_asm_places(high_first_ir, "hf", high_first_places);
 
 	/* rsi has no high byte, and clobbers of the four registers that have one leave none for an r operand. */
 	expect_asm_refused(high_source_ir, "hs", "hs: asm operand 0 is written with the modifier h, but rsi has no high byte");
