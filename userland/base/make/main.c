@@ -124,6 +124,7 @@ static char *program_path(const char *argv0);
 static void define_command_line(const struct request *request);
 static void define_defaults(const char *make_path, const struct request *request);
 static void define_makeflags(const struct request *request);
+static void add_escaped(struct buffer *flags, const char *word);
 static void read_makefiles(const struct request *request);
 static void directory_message(const char *verb);
 static int make_goals(const struct request *request);
@@ -888,8 +889,8 @@ define_defaults(
 
 /*
  * Defines MAKEFLAGS (and MFLAGS) for a recursive make: the letters of the
- * options without a dash, then " -- " and the command line's variables,
- * their blanks and backslashes escaped.
+ * options without a dash, then the other options, then " -- " and the
+ * command line's variables, with blanks and backslashes escaped.
  */
 static void
 define_makeflags(
@@ -898,7 +899,7 @@ define_makeflags(
 	struct buffer flags;
 	struct buffer letters;
 	struct variable *variable;
-	const char *cursor;
+	const char *directory;
 	const char *jobs;
 	size_t index;
 
@@ -922,8 +923,10 @@ define_makeflags(
 		buffer_add_char(&letters, 's');
 	if (make_options.touch)
 		buffer_add_char(&letters, 't');
+	if (make_options.print_directory > 0)
+		buffer_add_char(&letters, 'w');
 
-	/* MAKEFLAGS: the letters, the jobs, then the variables after --. */
+	/* MAKEFLAGS: the letters, the jobs, the other options, then the variables after --. */
 	memset(&flags, 0, sizeof(flags));
 	buffer_add_string(&flags, buffer_text(&letters));
 	jobs = job_server_flags();
@@ -932,16 +935,25 @@ define_makeflags(
 		buffer_add_string(&flags, jobs);
 	}
 
-	/* The variables, each with its blanks and backslashes escaped. */
+	/* The directories of -I, in their order. */
+	for (index = 0; ; index++) {
+		directory = read_include_directory(index);
+		if (directory == NULL)
+			break;
+		buffer_add_string(&flags, " -I");
+		add_escaped(&flags, directory);
+	}
+
+	/* --no-print-directory, which has no letter. */
+	if (make_options.print_directory == 0)
+		buffer_add_string(&flags, " --no-print-directory");
+
+	/* The variables. */
 	if (request->variable_count > 0)
 		buffer_add_string(&flags, " --");
 	for (index = 0; index < request->variable_count; index++) {
 		buffer_add_char(&flags, ' ');
-		for (cursor = request->variables[index]; *cursor != '\0'; cursor++) {
-			if (*cursor == ' ' || *cursor == '\t' || *cursor == '\\')
-				buffer_add_char(&flags, '\\');
-			buffer_add_char(&flags, *cursor);
-		}
+		add_escaped(&flags, request->variables[index]);
 	}
 
 	/* MAKEFLAGS goes to every recipe's environment. */
@@ -964,6 +976,22 @@ define_makeflags(
 	variable_set_value(&make_global_variables, "MFLAGS", buffer_text(&flags), FLAVOR_SIMPLE, ORIGIN_FILE);
 	free(flags.text);
 	free(letters.text);
+}
+
+/* Adds a word of MAKEFLAGS with a backslash before each blank and backslash of it. */
+static void
+add_escaped(
+	struct buffer *flags,
+	const char *word)
+{
+	const char *cursor;
+
+	/* Each character, as split_makeflags() reads it back. */
+	for (cursor = word; *cursor != '\0'; cursor++) {
+		if (*cursor == ' ' || *cursor == '\t' || *cursor == '\\')
+			buffer_add_char(flags, '\\');
+		buffer_add_char(flags, *cursor);
+	}
 }
 
 /* Reads the makefiles -f named, or makefile, or else Makefile. */

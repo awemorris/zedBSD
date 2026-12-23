@@ -241,16 +241,44 @@ read_makefile_count(
 }
 
 /*
- * Adds a directory (-I) to those searched for an include file.
+ * Adds a directory (-I) to those searched for an include file.  One that
+ * is there already stays where it is: the same -I may come from MAKEFLAGS
+ * and from the command line.
  */
 void
 read_add_include_directory(
 	const char *directory)
 {
+	size_t index;
+	int compare;
+
+	/* A directory is searched once. */
+	for (index = 0; index < include_directory_count; index++) {
+		compare = strcmp(include_directories[index], directory);
+		if (compare == 0)
+			return;
+	}
+
 	/* One more entry in the list. */
 	include_directories = make_realloc(include_directories, (include_directory_count + 1U) * sizeof(*include_directories));
 	include_directories[include_directory_count] = make_strdup(directory);
 	include_directory_count++;
+}
+
+/*
+ * Returns a directory of -I by its place in the order they are searched,
+ * or NULL after the last.
+ */
+const char *
+read_include_directory(
+	size_t index)
+{
+	/* Past the last. */
+	if (index >= include_directory_count)
+		return NULL;
+
+	/* Succeeded: the directory as it was given. */
+	return include_directories[index];
 }
 
 /* Reads and handles every logical line of a makefile, then checks that nothing is left open. */

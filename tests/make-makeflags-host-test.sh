@@ -1,6 +1,7 @@
 #!/bin/sh
 # Host test of the options a makefile adds to MAKEFLAGS (MAKEFLAGS += -r),
-# which work in the make that reads it too.
+# which work in the make that reads it too, and of those of the command line
+# that a recursive make inherits through it.
 #
 #   sh tests/make-makeflags-host-test.sh [WORKDIR]
 #
@@ -145,6 +146,27 @@ EOF
 printf 'all: ; @echo "sub [$(B)]"\n' >"$D/sub.mk"
 expect "options make does not have" "$D" "[]
 sub [2]"
+
+# -I, -w and --no-print-directory reach a recursive make, also one more
+# level down.
+makefile inherit <<'EOF'
+all: ; @$(MAKE) -f sub.mk
+EOF
+mkdir -p "$D/in c" "$D/other"
+printf 'include found.mk\nall: ; @$(MAKE) -f sub2.mk\n' >"$D/sub.mk"
+printf 'include found.mk other.mk\nall: ; @echo "$(F) $(O) [$(MAKEFLAGS)]"\n' \
+    >"$D/sub2.mk"
+echo 'F = found' >"$D/in c/found.mk"
+echo 'O = other' >"$D/other/other.mk"
+expect "inherited: -I and --no-print-directory" "$D" \
+"found other [ -Iin\\ c -Iother --no-print-directory -- A=1]" \
+    --no-print-directory -I "in c" -Iother -Iother A=1
+makefile inheritw <<'EOF'
+all: ; @echo "$(MAKEFLAGS)"
+EOF
+expect "inherited: -w" "$D" "make: Entering directory '$(cd "$D" && pwd -P)'
+kw
+make: Leaving directory '$(cd "$D" && pwd -P)'" -w -k
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL

@@ -338,6 +338,7 @@ void read_eval(const char *text, const char *file, long line);
 void read_remake_list(char ***names, int **must_exist, size_t *count);
 size_t read_makefile_count(void);
 void read_add_include_directory(const char *directory);
+const char *read_include_directory(size_t index);
 
 /* rule.c */
 struct target *target_lookup(const char *name);
