@@ -60,8 +60,12 @@
  * before the next mark.
  *
  * In a block of the young pool used is the index from which the next free
- * cell is looked for, and unswept_next chains the blocks with free cells of
- * a size class.
+ * cell is looked for, unswept_next chains the blocks with free cells of
+ * a size class, and next chains the free blocks, or the ones in use.
+ *
+ * finalizes tells whether a cell of the block may have a type with a
+ * finalizer (always for an old block), and dirty_next chains the old blocks
+ * with a dirty card (those whose clean byte is 0).
  */
 #define VM_BLOCK_SWEPT		0U
 #define VM_BLOCK_UNSWEPT	1U
@@ -100,9 +104,11 @@ struct vm_block {
 	uint32_t state;
 	uint32_t cell_recip;
 	uint32_t role;
+	uint32_t finalizes;
 	uint8_t *ages;
 	uint8_t *pinned;
 	struct vm_block *unswept_next;
+	struct vm_block *dirty_next;
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
 };
@@ -198,12 +204,14 @@ vm_block_card_cells(
  *
  * The header comes first and the cell follows at an aligned offset; the
  * large cells are kept sorted by address so a stack word can be looked up.
+ * The ones with a dirty card are chained by dirty_next.
  */
 struct vm_large {
 	size_t size;
 	int marked;
 	uint8_t card;
 	uint8_t reserved[3];
+	struct vm_large *dirty_next;
 };
 
 /*
@@ -316,6 +324,10 @@ struct vm_heap {
 	size_t large_count;
 	size_t large_capacity;
 
+	/* The old blocks and the large cells with a dirty card, which a collection of the young cells looks at. */
+	struct vm_block *dirty_blocks;
+	struct vm_large *dirty_large;
+
 	/* The lowest and highest address of any cell, for rejecting stack words quickly. */
 	uintptr_t lowest;
 	uintptr_t highest;
@@ -401,7 +413,8 @@ struct vm_heap {
 	 * The young cells: the pool's blocks (young_base and young_size are its
 	 * range; it is taken at the first young cell), how many it has, the
 	 * blocks Eden may fill and those kept for the survivors, how many are
-	 * free, whether the heap makes no young cells for now (it found no
+	 * free, the free ones (the last one freed first, which the caches may
+	 * still hold) and the ones in use, whether the heap makes no young cells for now (it found no
 	 * memory for the pool, or was told to choose) and whether it never
 	 * does, the block of each size class that new cells are put in and the
 	 * ones with free cells to take after it, the TO block of each size
@@ -412,7 +425,8 @@ struct vm_heap {
 	uint32_t eden_budget;
 	uint32_t survivor_budget;
 	uint32_t free_count;
-	uint32_t free_cursor;
+	struct vm_block *pool_free;
+	struct vm_block *pool_used;
 	int young_off;
 	int young_none;
 	struct vm_block *eden_current[VM_SIZE_CLASSES];
