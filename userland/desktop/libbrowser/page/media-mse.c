@@ -21,6 +21,7 @@
 #include "page/media-private.h"
 #include "base/media-type.h"
 #include "base/stats.h"
+#include "base/watch.h"
 
 #include <errno.h>
 #include <math.h>
@@ -454,6 +455,8 @@ mse_append(
 	struct page_media *media;
 	struct mse_append stored;
 	struct media_status now;
+	int64_t began_us;
+	int watched;
 	double highest;
 	int slot;
 	int ready;
@@ -482,7 +485,15 @@ mse_append(
 	stored.timestamp_offset = append->timestamp_offset;
 	stored.window_start = append->window_start;
 	stored.window_end = append->window_end;
+	watched = wb_watch_on();
+	began_us = 0;
+	if (watched)
+		began_us = wb_stats_now_us();
 	error = mse_buffer_append(entry->buffer, bytes, length, &stored);
+	if (watched) {
+		wb_watch_line("append from=%lld to=%lld bytes=%lu init=%d width=%d error=%d",
+			      (long long)began_us, (long long)wb_stats_now_us(), (unsigned long)length, (stored.flags & MSE_APPEND_INIT) != 0U, stored.width, error);
+	}
 	if (error != 0) {
 		/* The parser may be left in its error state, also after a failure of memory. */
 		mse_buffer_reset(entry->buffer);
