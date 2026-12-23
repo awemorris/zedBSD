@@ -1181,9 +1181,19 @@ The start file and the default libraries are left out by
 and
 .BR \-nostdlib .
 .PP
-The standard input is not an input file: the operand
+The operand
 .B \-
-is an error.
+is the standard input.
+It has no suffix, so it is read as C source under
+.BR \-E ,
+and needs
+.B \-x
+otherwise; without either it is an error.
+An output named after it is
+.B \-.o
+or
+.BR \-.s ,
+and its make rule lists only the headers.
 A command line with no file operand is an error, except
 .B \-v
 alone.

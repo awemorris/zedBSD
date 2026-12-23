@@ -227,6 +227,10 @@ operand_language(
 	if (operand->language != CCD_LANG_BY_SUFFIX)
 		return operand->language;
 
+	/* The standard input without -x comes only with -E, which reads it as C. */
+	if (strcmp(operand->text, "-") == 0)
+		return CCD_LANG_C;
+
 	/* The suffixes of the sources; every other file goes to the linker. */
 	suffix = zc_path_suffix(operand->text);
 	if (strcmp(suffix, ".c") == 0)
@@ -574,7 +578,9 @@ make_dependencies(
 		pp_append_make_name(&target, object_path);
 	zc_buf_putc(&target, '\0');
 
-	/* The rule: the source and its headers (-MMD leaves out the system ones), and an empty rule for each with -MP. */
+	/* The rule: the source (not the standard input, which make cannot check) and its headers (-MMD leaves out the system ones), and an empty rule for each with -MP. */
+	if (strcmp(source, "-") == 0)
+		source = NULL;
 	pp_write_dependencies(pp, (const char *)target.data, source, options->dependencies == CCD_DEPS_USER, options->dependency_phony, text);
 	zc_buf_free(&target);
 }
