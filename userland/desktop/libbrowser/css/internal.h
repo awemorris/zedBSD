@@ -513,6 +513,8 @@ enum css_property {
 	CSS_PROP_OFFSET_ROTATE,
 	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
 	CSS_PROP_TEXT_UNDERLINE_OFFSET,
+	/* unicode-bidi: how an inline box takes part in the bidirectional reordering. */
+	CSS_PROP_UNICODE_BIDI,
 	CSS_PROP_COUNT
 };
 

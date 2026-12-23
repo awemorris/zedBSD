@@ -149,6 +149,7 @@ enum computed_property {
 	COMPUTED_TEXT_DECORATION_COLOR,
 	COMPUTED_WRITING_MODE,
 	COMPUTED_TEXT_ORIENTATION,
+	COMPUTED_UNICODE_BIDI,
 	COMPUTED_GRID_TEMPLATE_ROWS,
 	COMPUTED_GRID_AUTO_FLOW,
 	COMPUTED_GRID_AUTO_COLUMNS,
@@ -433,7 +434,6 @@ struct computed_fallback {
 
 static const struct computed_fallback computed_fallbacks[] = {
 	{ "line-break", "auto" },
-	{ "unicode-bidi", "normal" },
 	{ "text-align-last", "auto" },
 	{ "white-space-collapse", "collapse" },
 	{ "-webkit-line-clamp", "none" },
@@ -628,6 +628,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "direction", COMPUTED_DIRECTION },
 	{ "writing-mode", COMPUTED_WRITING_MODE },
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
+	{ "unicode-bidi", COMPUTED_UNICODE_BIDI },
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
@@ -814,6 +815,9 @@ static const char *const computed_text_aligns[] = { "start", "left", "right", "c
 
 /* The names of direction, by enum css_direction. */
 static const char *const computed_directions[] = { "ltr", "rtl" };
+
+/* The names of unicode-bidi, by enum css_unicode_bidi. */
+static const char *const computed_unicode_bidis[] = { "normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext" };
 
 /* The writing mode names, by enum css_writing_mode. */
 static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical-lr", "vertical-rl" };
@@ -3764,7 +3768,7 @@ bind_computed_smooth(
 		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN }, { COMPUTED_DIRECTION, COMPUTED_IMAGE_RENDERING },
 		{ COMPUTED_LIST_STYLE_TYPE, COMPUTED_TABLE_LAYOUT }, { COMPUTED_COLUMN_FILL, COMPUTED_FLEX_WRAP },
 		{ COMPUTED_JUSTIFY_CONTENT, COMPUTED_ALIGN_CONTENT }, { COMPUTED_TEXT_TRANSFORM, COMPUTED_TEXT_TRANSFORM },
-		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_TEXT_ORIENTATION },
+		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_UNICODE_BIDI },
 		{ COMPUTED_GRID_AUTO_FLOW, COMPUTED_GRID_AREA }, { COMPUTED_FLEX_FLOW, COMPUTED_MIX_BLEND_MODE },
 		{ COMPUTED_CONTENT, COMPUTED_TOUCH_ACTION }, { COMPUTED_BACKGROUND_REPEAT, COMPUTED_BACKGROUND_CLIP },
 		{ COMPUTED_MASK_REPEAT, COMPUTED_MASK_REPEAT }
@@ -4342,6 +4346,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_ORIENTATION:
 		error = computed_name(computed_text_orientations, 3, style->text_orientation, out);
+		break;
+	case COMPUTED_UNICODE_BIDI:
+		error = computed_name(computed_unicode_bidis, 6, style->unicode_bidi, out);
 		break;
 	case COMPUTED_CURSOR:
 		error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);

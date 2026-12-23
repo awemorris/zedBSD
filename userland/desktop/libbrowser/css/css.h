@@ -492,6 +492,16 @@ enum css_direction {
 	CSS_DIRECTION_RTL
 };
 
+/* The values of unicode-bidi (embed and bidi-override are kept as written, laid out as normal). */
+enum css_unicode_bidi {
+	CSS_UNICODE_BIDI_NORMAL,
+	CSS_UNICODE_BIDI_EMBED,
+	CSS_UNICODE_BIDI_ISOLATE,
+	CSS_UNICODE_BIDI_BIDI_OVERRIDE,
+	CSS_UNICODE_BIDI_ISOLATE_OVERRIDE,
+	CSS_UNICODE_BIDI_PLAINTEXT
+};
+
 /* Physical direction of the inline axis. Other vertical modes are not yet laid out. */
 enum css_writing_mode {
 	CSS_WRITING_HORIZONTAL_TB,
@@ -1711,6 +1721,8 @@ struct css_style {
 	/* The distance between tab stops: CSS_UNIT_NUMBER (times a space with its spacing) or CSS_UNIT_PX (not negative; inherited). */
 	struct css_length tab_size;
 	int direction;
+	/* unicode-bidi (enum css_unicode_bidi; not inherited). */
+	int unicode_bidi;
 	int writing_mode;
 	/* sideways-lr (1) or sideways-rl (2), reported as written; writing_mode is then vertical-lr or vertical-rl. */
 	int writing_sideways;

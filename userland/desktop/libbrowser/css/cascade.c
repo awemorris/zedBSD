@@ -15494,6 +15494,9 @@ cascade_apply(
 	case CSS_PROP_DIRECTION:
 		style->direction = value->keyword;
 		break;
+	case CSS_PROP_UNICODE_BIDI:
+		style->unicode_bidi = value->keyword;
+		break;
 	case CSS_PROP_WRITING_MODE:
 		style->writing_sideways = 0;
 		style->writing_mode = value->keyword;
@@ -16566,6 +16569,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_DIRECTION:
 		style->direction = parent->direction;
+		break;
+	case CSS_PROP_UNICODE_BIDI:
+		style->unicode_bidi = parent->unicode_bidi;
 		break;
 	case CSS_PROP_WRITING_MODE:
 		style->writing_mode = parent->writing_mode;
@@ -18215,6 +18221,7 @@ cascade_animation_group(
 	case CSS_PROP_COUNTER_INCREMENT:
 	case CSS_PROP_COUNTER_SET:
 	case CSS_PROP_TEXT_ORIENTATION:
+	case CSS_PROP_UNICODE_BIDI:
 	case CSS_PROP_ZOOM:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
 	case CSS_PROP_VIEW_TRANSITION_CLASS:

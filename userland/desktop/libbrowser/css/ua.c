@@ -94,6 +94,8 @@ const char css_user_agent_sheet[] =
 	"center { text-align: center; }\n"
 	"[dir=rtl i] { direction: rtl; }\n"
 	"[dir=ltr i] { direction: ltr; }\n"
+	"bdi, output, [dir] { unicode-bidi: isolate; }\n"
+	"bdo, bdo[dir] { unicode-bidi: isolate-override; }\n"
 	"[contenteditable] { overflow-wrap: break-word; }\n"
 	"hr { border: 1px inset gray; margin-block-start: 0.5em; margin-block-end: 0.5em; }\n"
 	"td, th { padding: 1px; }\n"
