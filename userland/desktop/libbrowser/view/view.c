@@ -139,6 +139,15 @@
 #define VIEW_SCROLL_TOP		0
 #define VIEW_SCROLL_BOTTOM	1
 
+/* How the document being fetched is read: no head yet, a head whose document may be read as it comes, being parsed as it comes, or read whole at its end. */
+#define VIEW_ARRIVAL_AWAITED	0
+#define VIEW_ARRIVAL_HEAD	1
+#define VIEW_ARRIVAL_PARSING	2
+#define VIEW_ARRIVAL_WHOLE	3
+
+/* How many bytes of a document tell whether it starts with a byte order mark. */
+#define VIEW_ARRIVAL_DECIDE	3U
+
 /* How a page is reached: a new step of the history, a step already in it, or a new page in place of the step shown (location.replace). */
 enum view_step {
 	VIEW_STEP_NEW,
@@ -218,6 +227,8 @@ struct view_prefetch_script {
 	char *location;
 	char *final_url;
 	struct net_request *request;
+	/* Its place in the lists of the scan that named it (view->scan). */
+	size_t entry;
 	/* Where its tag starts in the document, whether only the end of the parse needs it (a deferred script), and whether it ended. */
 	size_t offset;
 	int late;
@@ -359,6 +370,25 @@ struct browser_view {
 	struct page *parsing;
 	char *parsing_url;
 	int parsing_pieces;
+	/*
+	 * How the document being fetched is read as it comes (a VIEW_ARRIVAL_*):
+	 * its bytes until its page is made (arriving), with the Content-Type and
+	 * URL of its head; the scan of what came, whose resources are fetched as
+	 * it names them (scanning while it holds anything, scan_taken its entries
+	 * taken so far); whether the parsing page has the whole document
+	 * (source_complete); and else the last "<" the scan has read, where the
+	 * feed may be cut (arrival_cut), looked for up to arrival_cut_to.
+	 */
+	int arrival;
+	struct wb_buffer arriving;
+	struct wb_buffer arriving_mime;
+	char *arriving_url;
+	struct page_scan scan;
+	int scanning;
+	size_t scan_taken;
+	int source_complete;
+	size_t arrival_cut;
+	size_t arrival_cut_to;
 	struct page *parsing_feeding;
 	struct page *parsing_dead;
 	struct wb_vector prefetches;
@@ -558,9 +588,23 @@ static int view_show_page(struct browser_view *view, struct page *page, const ch
 static void view_page_adopt(struct browser_view *view, struct page *page);
 static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
 static void view_document_arrived(void *context, struct net_request *request);
+static void view_document_progress(void *context, struct net_request *request);
+static void view_arrival_head(struct browser_view *view, const struct net_progress *progress);
+static void view_arrival_start(struct browser_view *view);
+static void view_arrival_grow(struct browser_view *view, const unsigned char *bytes, size_t length);
+static void view_arrival_finish(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
+static void view_arrival_cut_short(struct browser_view *view);
+static void view_arrival_scan(struct browser_view *view, int final);
+static void view_arrival_mark_cut(struct browser_view *view);
+static void view_arrival_reset(struct browser_view *view);
+static void view_navigation_timing(struct browser_view *view, struct page *page, const char *url, const char *mime, size_t mime_length, size_t length);
 static void view_stop_load(struct browser_view *view, int report);
 static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static size_t view_prefetch_pass(int late, int kind);
+static int view_prefetch_send(struct browser_view *view, const char *url);
+static void view_prefetch_promote(struct browser_view *view, struct view_prefetch_script *script, int late, size_t offset);
+static int view_prefetch_page(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
+static void view_prefetch_join(struct browser_view *view, struct page *page, size_t from);
 static void view_prefetch_arrived(void *context, struct net_request *request);
 static void view_prefetch_hand(struct page *page, struct view_prefetch_script *script);
 static void view_prefetch_record(struct page *page, const struct view_prefetch_script *script);
@@ -569,7 +613,9 @@ static int view_prefetch_unkeep(struct browser_view *view, struct view_prefetch_
 static void view_prefetch_free(struct wb_vector *scripts);
 static void view_prefetch_free_one(struct view_prefetch_script *script);
 static void view_preloads_free(struct browser_view *view, int all);
+static int view_prefetch_waiting(const struct browser_view *view);
 static size_t view_parse_cut(const struct browser_view *view, int *complete);
+static size_t view_parse_piece(const struct browser_view *view, size_t cut);
 static int view_parse_due(const struct browser_view *view);
 static void view_parse_advance(struct browser_view *view);
 static void view_parse_discard(struct browser_view *view);
@@ -1249,6 +1295,9 @@ browser_view_load_progress(
 
 	/* A document that arrived and is parsed as the scripts and sheets it names come: halfway, and on as they come. */
 	if (view->parsing != NULL) {
+		/* While it still comes, more resources may be named: the count would move back. */
+		if (view->pending != NULL)
+			return 500;
 		total = view->prefetches.count;
 		if (total == 0)
 			return 500;
@@ -3091,7 +3140,7 @@ browser_view_wheel_notify(
 	view_page_time_sync(view);
 
 	/* Over a frame of another agent, the frame's wheel. */
-	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0, 0U);
+	routed = view_route_pointer(view, x, y, "wheeltold", 0, modifiers, delta_x, delta_y, 0, 0U);
 	if (routed)
 		return 0;
 
@@ -4427,6 +4476,8 @@ browser_view_stats(
 	int64_t now;
 	int64_t value;
 	int64_t samples;
+	int64_t still_ms;
+	int64_t play_ms;
 	int64_t effects;
 	unsigned script_count;
 	struct view_video_counts video_counts;
@@ -4548,6 +4599,16 @@ browser_view_stats(
 	view_stats_put(stats, "media.wait.video.count", (int64_t)media_counts.wait_video);
 	view_stats_put(stats, "media.wait.ms", (int64_t)media_counts.wait_ms);
 
+	/* How long the visible part of the page has stood still and the player has played, when the lines of these times are asked for. */
+	still_ms = -1;
+	play_ms = -1;
+	if (view->front != NULL)
+		view_front_watched(view, &still_ms, &play_ms);
+	if (still_ms >= 0)
+		view_stats_put(stats, "watch.still.ms", still_ms);
+	if (play_ms >= 0)
+		view_stats_put(stats, "watch.play.ms", play_ms);
+
 	/* The scripts that ran longest, copied under the lock their writer holds. */
 	lock = (struct wb_mutex *)&view->stats_lock;
 	wb_mutex_lock(lock);
@@ -4563,6 +4624,30 @@ browser_view_stats(
 
 	/* Succeeded: the table is filled. */
 	return 0;
+}
+
+/* Gives the page shown to front.c (NULL: none), whose elements the lines of the times of its loading tell of. */
+struct page *
+view_page_shown(
+	struct browser_view *view)
+{
+	/* The view's page. */
+	return view->page;
+}
+
+/*
+ * Tells front.c whether another document is on its way to be shown (1: it is
+ * fetched, parsed or finished), and the number of the page shown now, which
+ * changes with each page.
+ */
+int
+view_page_loading(
+	const struct browser_view *view,
+	uint32_t *serial)
+{
+	/* The page shown, and any of the steps of a load. */
+	*serial = view->page_serial;
+	return view->pending != NULL || view->parsing != NULL || view->finishing != NULL;
 }
 
 /* Gives the view's diagnostic counters to front.c, which counts the mailbox and the frames. */
@@ -6653,7 +6738,7 @@ view_start_request(
 		}
 	}
 	if (error == 0)
-		error = page_net_fetch_send(view->loader, path, NET_FETCH_DOCUMENT, &send, view_document_arrived, view, &view->pending);
+		error = page_net_fetch_send_progress(view->loader, path, NET_FETCH_DOCUMENT, &send, view_document_arrived, view_document_progress, view, &view->pending);
 	wb_buffer_release(&headers);
 	if (error != 0) {
 		free(view->pending_referrer);
@@ -6701,10 +6786,29 @@ view_document_arrived(
 	/* The document's request is over. */
 	view = context;
 	view->pending = NULL;
+	error = page_net_result(request, &bytes, &length, &url);
+
+	/* A body parsed as it came that could not be decoded further shows what came of it, as other browsers do. */
+	if (error == EILSEQ && view->parsing != NULL) {
+		view_arrival_cut_short(view);
+		return;
+	}
+
+	/* What was kept of it as it came goes. */
+	view_arrival_reset(view);
 
 	/* A request that failed leaves the page shown. */
-	error = page_net_result(request, &bytes, &length, &url);
 	if (error != 0) {
+		/* What was parsed of it as it came goes too; the page shown stays. */
+		if (view->parsing != NULL) {
+			view_prefetch_clear(view);
+			view_parse_discard(view);
+			free(view->arrived_headers);
+			view->arrived_headers = NULL;
+			view->arrived_headers_length = 0;
+			free(view->pending_referrer);
+			view->pending_referrer = NULL;
+		}
 		path = view->pending_path;
 		view->pending_path = NULL;
 		view_failed(view, path, error, page_net_reason(request));
@@ -6752,6 +6856,8 @@ view_document_arrived(
 	if (response->headers.length != 0) {
 		view->arrived_headers = malloc(response->headers.length);
 		if (view->arrived_headers == NULL) {
+			view_prefetch_clear(view);
+			view_parse_discard(view);
 			path = view->pending_path;
 			view->pending_path = NULL;
 			view_failed(view, path, ENOMEM, "");
@@ -6760,6 +6866,12 @@ view_document_arrived(
 		}
 		memcpy(view->arrived_headers, response->headers.data, response->headers.length);
 		view->arrived_headers_length = response->headers.length;
+	}
+
+	/* A document parsed as it came has the rest of it parsed. */
+	if (view->parsing != NULL) {
+		view_arrival_finish(view, bytes, length, url, mime, mime_length);
+		return;
 	}
 
 	/* A strict XHTML document has no HTML parser-blocking script prefetch in this scope. */
@@ -6780,6 +6892,338 @@ view_document_arrived(
 	/* Nothing to wait for (or no memory to wait with: the parser reads them at once): the page now. */
 	view_prefetch_clear(view);
 	view_commit_document(view, bytes, length, url, mime, mime_length);
+}
+
+/*
+ * The loader's callback while the page being fetched is still coming: an
+ * HTML document of status 200, whose encoding its head or byte order mark
+ * tells, is scanned, its resources fetched and its parse begun as it comes
+ * (view_document_arrived ends it); any other is read whole when it ends.
+ */
+static void
+view_document_progress(
+	void *context,
+	struct net_request *request)
+{
+	struct net_progress progress;
+	struct browser_view *view;
+	int error;
+
+	/* What came since the last call. */
+	view = context;
+	net_progress_init(&progress);
+	net_request_take_progress(request, &progress);
+
+	/* The head decides whether it may be read as it comes. */
+	if (progress.head && view->arrival == VIEW_ARRIVAL_AWAITED)
+		view_arrival_head(view, &progress);
+
+	/* Its bytes wait until the first three tell the encoding, then go to the page that parses them. */
+	if (view->arrival == VIEW_ARRIVAL_HEAD && progress.bytes.length != 0) {
+		error = wb_buffer_append(&view->arriving, progress.bytes.data, progress.bytes.length);
+		if (error != 0)
+			view->arrival = VIEW_ARRIVAL_WHOLE;
+		if (view->arrival == VIEW_ARRIVAL_HEAD && view->arriving.length >= VIEW_ARRIVAL_DECIDE)
+			view_arrival_start(view);
+	} else if (view->arrival == VIEW_ARRIVAL_PARSING && progress.bytes.length != 0) {
+		view_arrival_grow(view, progress.bytes.data, progress.bytes.length);
+	}
+
+	/* The progress has been taken. */
+	net_progress_release(&progress);
+}
+
+/*
+ * Keeps what the head of the document's response says, when the document may
+ * be read as it comes: an HTML one of status 200 that is shown (not saved as
+ * an attachment).  Any other is read whole.
+ */
+static void
+view_arrival_head(
+	struct browser_view *view,
+	const struct net_progress *progress)
+{
+	enum dom_document_content content;
+	const char *headers;
+	size_t length;
+	int no_store;
+	int attachment;
+	int error;
+
+	/* Read whole unless all of what follows holds. */
+	view->arrival = VIEW_ARRIVAL_WHOLE;
+	if (progress->status != 200)
+		return;
+
+	/* An HTML document to be shown. */
+	headers = (const char *)progress->headers.data;
+	length = progress->headers.length;
+	error = net_http_header_facts(headers, length, &view->arriving_mime, &no_store);
+	attachment = page_policy_attachment(headers, length);
+	if (error != 0 || attachment || view->arriving_mime.length == 0)
+		return;
+	error = page_document_content(wb_buffer_string(&view->arriving_mime), view->arriving_mime.length, &content);
+	if (error != 0 || content != DOM_CONTENT_HTML)
+		return;
+
+	/* The facts of the response, kept as view_document_arrived keeps them. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	if (length != 0) {
+		view->arrived_headers = malloc(length);
+		if (view->arrived_headers == NULL)
+			return;
+		memcpy(view->arrived_headers, headers, length);
+		view->arrived_headers_length = length;
+	}
+	view->arriving_url = strdup(wb_buffer_string(&progress->url));
+	if (view->arriving_url == NULL)
+		return;
+	view->arrived_timing = progress->timing;
+	view->arrived_no_store = no_store;
+	view->arrived_status = progress->status;
+	view->arrived_sandbox = page_policy_sandbox(headers, length);
+
+	/* The bytes that follow tell the rest. */
+	view->arrival = VIEW_ARRIVAL_HEAD;
+}
+
+/*
+ * Begins to parse the document that is coming, from the bytes that came: the
+ * resources they name are fetched and its page is made.  A document that
+ * cannot be read as it comes is left to its end.
+ */
+static void
+view_arrival_start(
+	struct browser_view *view)
+{
+	const char *mime;
+	size_t mime_length;
+	int pieces;
+	int error;
+
+	/* The encoding must be told by what came. */
+	view->arrival = VIEW_ARRIVAL_WHOLE;
+	mime = wb_buffer_string(&view->arriving_mime);
+	mime_length = view->arriving_mime.length;
+	pieces = page_load_pieces(view->arriving.data, view->arriving.length, mime, mime_length);
+	if (!pieces)
+		return;
+
+	/* The document's first bytes are in. */
+	view_stats_mark(&view->stats, VIEW_MARK_FIRST_BYTE, view->arrived_timing.first_byte_us != 0 ? view->arrived_timing.first_byte_us : wb_stats_now_us());
+
+	/* The scan of what came, and a fetch for each resource it names. */
+	view_prefetch_clear(view);
+	view->source_complete = 0;
+	view->arrival_cut = 0;
+	view->arrival_cut_to = 0;
+	page_scan_init(&view->scan);
+	view->scanning = 1;
+	error = page_scan_feed(&view->scan, view->arriving_url, view->arriving.data, view->arriving.length, 0);
+	if (error == 0)
+		error = view_prefetch_send(view, view->arriving_url);
+
+	/* The page it is parsed into, even when nothing is named yet. */
+	if (error == 0)
+		error = view_prefetch_page(view, view->arriving.data, view->arriving.length, view->arriving_url, mime, mime_length);
+	if (error != 0) {
+		view_prefetch_clear(view);
+		return;
+	}
+
+	/* Succeeded: the page holds the bytes now. */
+	view->arrival = VIEW_ARRIVAL_PARSING;
+	wb_buffer_release(&view->arriving);
+	view_arrival_mark_cut(view);
+}
+
+/* Gives the parsing page more of its document, and fetches what the scan of it names now. */
+static void
+view_arrival_grow(
+	struct browser_view *view,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct page *page;
+	int error;
+
+	/* Without the page or the memory the document is taken up again when it ends. */
+	page = view->parsing;
+	if (page == NULL)
+		return;
+	error = page_load_append(page, bytes, length);
+	if (error != 0) {
+		view->arrival = VIEW_ARRIVAL_WHOLE;
+		return;
+	}
+
+	/* The scan of the new bytes, and how far the parse may be fed now. */
+	view_arrival_scan(view, 0);
+	view_arrival_mark_cut(view);
+}
+
+/*
+ * Ends the reading of a document parsed as it came: the rest of its bytes
+ * go to the page, its last resources are fetched, and the parse goes on to
+ * its end.
+ */
+static void
+view_arrival_finish(
+	struct browser_view *view,
+	const unsigned char *bytes,
+	size_t length,
+	const char *url,
+	const char *mime,
+	size_t mime_length)
+{
+	struct page *page;
+	char *path;
+	int error;
+
+	/* What the callback of the end gives has all that came before, and the rest. */
+	page = view->parsing;
+	error = 0;
+	if (length > page->parse_source.length)
+		error = page_load_append(page, bytes + page->parse_source.length, length - page->parse_source.length);
+	if (error != 0) {
+		view_prefetch_clear(view);
+		view_parse_discard(view);
+		path = view->pending_path;
+		view->pending_path = NULL;
+		view_failed(view, url, error, "");
+		free(path);
+		return;
+	}
+
+	/* The last of the resources it names. */
+	view_arrival_scan(view, 1);
+	view->source_complete = 1;
+
+	/* The navigation entry has the whole response's length and times now. */
+	view_navigation_timing(view, page, url, mime, mime_length, length);
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
+
+	/* The parse goes on as far as what came allows. */
+	view_finish_check(view);
+}
+
+/*
+ * Ends the document parsed as it came with what came of it, when the rest of
+ * its body could not be decoded.
+ */
+static void
+view_arrival_cut_short(
+	struct browser_view *view)
+{
+	struct wb_buffer mime;
+	struct page *page;
+
+	/* Its type outlives the rest of what was kept of it. */
+	mime = view->arriving_mime;
+	wb_buffer_init(&view->arriving_mime);
+	view_arrival_reset(view);
+
+	/* The end of what came is the end of the document. */
+	page = view->parsing;
+	view_arrival_finish(view, page->parse_source.data, page->parse_source.length, view->parsing_url, wb_buffer_string(&mime), mime.length);
+	wb_buffer_release(&mime);
+}
+
+/*
+ * Scans what came of the document the page parses, and fetches what it names
+ * now.  Without memory the scan stops here: what it has not named, the parser
+ * reads at once where the document names it.
+ */
+static void
+view_arrival_scan(
+	struct browser_view *view,
+	int final)
+{
+	struct page *page;
+	int error;
+
+	/* No scan, or one that stopped before. */
+	if (!view->scanning)
+		return;
+
+	/* The new bytes, and a fetch for each resource they name. */
+	page = view->parsing;
+	error = page_scan_feed(&view->scan, view->parsing_url, page->parse_source.data, page->parse_source.length, final);
+	if (error == 0)
+		error = view_prefetch_send(view, view->parsing_url);
+
+	/* The requests sent stay; only the scan goes. */
+	if (error != 0) {
+		page_scan_release(&view->scan);
+		view->scanning = 0;
+		view->scan_taken = 0;
+	}
+}
+
+/*
+ * Moves the place the feed of the document still coming may be cut at: the
+ * last "<" of what came that the scan has read (a piece cut there reads as
+ * the whole does, and nothing before it names a resource not yet fetched).
+ * Only the bytes past where it was looked for before are read, so that a
+ * long run without one is read once.
+ */
+static void
+view_arrival_mark_cut(
+	struct browser_view *view)
+{
+	const unsigned char *bytes;
+	size_t limit;
+
+	/* As far as the scan has read (all of what came without a scan). */
+	bytes = view->parsing->parse_source.data;
+	limit = view->parsing->parse_source.length;
+	if (view->scanning && view->scan.at < limit)
+		limit = view->scan.at + 1U;
+
+	/* The last "<" among the new bytes. */
+	for (; view->arrival_cut_to < limit; view->arrival_cut_to++) {
+		if (bytes[view->arrival_cut_to] == '<')
+			view->arrival_cut = view->arrival_cut_to;
+	}
+}
+
+/* Forgets what was kept of the document that was coming. */
+static void
+view_arrival_reset(
+	struct browser_view *view)
+{
+	/* The bytes, the facts of its head and the way it was read. */
+	wb_buffer_release(&view->arriving);
+	wb_buffer_release(&view->arriving_mime);
+	free(view->arriving_url);
+	view->arriving_url = NULL;
+	view->arrival = VIEW_ARRIVAL_AWAITED;
+}
+
+/* Records the navigation entry of the document that came, its end the time now while it is still coming. */
+static void
+view_navigation_timing(
+	struct browser_view *view,
+	struct page *page,
+	const char *url,
+	const char *mime,
+	size_t mime_length,
+	size_t length)
+{
+	struct net_timing timing;
+
+	/* A response still coming has not ended: its end is taken as now. */
+	timing = view->arrived_timing;
+	if (timing.finished_us == 0)
+		timing.finished_us = wb_stats_now_us();
+	page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &timing,
+	    view_navigation_type(view, view->pending_step, view->pending_index));
 }
 
 /*
@@ -7133,28 +7577,89 @@ view_prefetch_start(
 	const char *mime,
 	size_t mime_length)
 {
-	struct net_send send;
-	struct view_prefetch_script *script;
-	struct wb_vector locations;
-	struct wb_vector kinds;
-	struct wb_vector offsets;
-	struct wb_vector late;
-	struct wb_vector policies;
-	struct wb_vector modes;
-	struct wb_buffer header;
-	struct bind_origin origin;
-	struct net_url parsed;
-	struct page *page;
-	char *location;
-	char *copy;
-	size_t index;
-	size_t step;
-	int policy;
-	int pieces;
 	int error;
 
 	/* Nothing waits yet. */
 	view_prefetch_clear(view);
+
+	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
+	page_scan_init(&view->scan);
+	view->scanning = 1;
+	error = page_scan_feed(&view->scan, url, bytes, length, 1);
+
+	/* None: the document need not wait. */
+	if (error != 0 || view->scan.locations.count == 0) {
+		view_prefetch_clear(view);
+		return error;
+	}
+
+	/* A fetch for each one, before the page is made (its requests need not wait for the realm). */
+	error = view_prefetch_send(view, url);
+
+	/* The page the document is parsed into, which has all of it. */
+	view->source_complete = 1;
+	if (error == 0)
+		error = view_prefetch_page(view, bytes, length, url, mime, mime_length);
+
+	/* Without memory or a page the requests go, and the parser reads what it needs at once. */
+	if (error != 0) {
+		view_prefetch_clear(view);
+		return error;
+	}
+
+	/* The page has what it was made with. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
+
+	/* Succeeded: the document is parsed as they come. */
+	return 0;
+}
+
+/*
+ * Fetches the resources the scan of the document at url named since the last
+ * call, and takes up the ones a later tag changed (a preload a script tag
+ * names).  A page that parses already is told of the new ones.  Returns 0, or
+ * ENOMEM (the caller lets them all go).
+ */
+static int
+view_prefetch_send(
+	struct browser_view *view,
+	const char *url)
+{
+	struct net_send send;
+	struct view_prefetch_script *script;
+	struct wb_buffer header;
+	struct bind_origin origin;
+	struct net_url parsed;
+	const char *named;
+	char *location;
+	size_t first;
+	size_t taken;
+	size_t count;
+	size_t index;
+	size_t step;
+	size_t offset;
+	int late;
+	int policy;
+	int error;
+
+	/* The ones named before whose tag or need a later tag changed. */
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		late = *(const int *)wb_vector_at(&view->scan.late, script->entry);
+		offset = *(const size_t *)wb_vector_at(&view->scan.offsets, script->entry);
+		if (late != script->late)
+			view_prefetch_promote(view, script, late, offset);
+	}
+
+	/* Nothing new. */
+	taken = view->scan_taken;
+	count = view->scan.locations.count;
+	if (taken == count)
+		return 0;
 
 	/* The origin the document's requests are made from, as its page will have it (one its headers sandbox is opaque). */
 	memset(&parsed, 0, sizeof(parsed));
@@ -7164,65 +7669,38 @@ view_prefetch_start(
 		(void)bind_origin_of_url(&parsed, &origin);
 	net_url_release(&parsed);
 
-	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
-	wb_vector_init(&locations, sizeof(char *));
-	wb_vector_init(&kinds, sizeof(int));
-	wb_vector_init(&offsets, sizeof(size_t));
-	wb_vector_init(&late, sizeof(int));
-	wb_vector_init(&policies, sizeof(int));
-	wb_vector_init(&modes, sizeof(int));
-	error = page_scan_scripts(url, bytes, length, &locations, &kinds, &offsets, &late, &policies, &modes);
-
-	/* None: the document need not wait. */
-	if (error != 0 || locations.count == 0) {
-		for (index = 0; index < locations.count; index++) {
-			location = *(char **)wb_vector_at(&locations, index);
-			free(location);
-		}
-
-		/* Releases the vectors. */
-		wb_vector_release(&locations);
-		wb_vector_release(&kinds);
-		wb_vector_release(&offsets);
-		wb_vector_release(&late);
-		wb_vector_release(&policies);
-		wb_vector_release(&modes);
-		return error;
-	}
-
 	/*
-	 * A fetch for each one, before the page is made (its requests need not wait for the realm); one that cannot start is left to the parser.
+	 * A fetch for each new one; one that cannot start is left to the parser.
 	 * The loader serves its requests in the order they come, so they go in the passes view_prefetch_pass tells, each of which walks the
-	 * locations once.
+	 * new ones once.
 	 */
+	first = view->prefetches.count;
 	error = 0;
-	for (step = 0; step < 3U * locations.count; step++) {
-		index = step % locations.count;
-		if (view_prefetch_pass(*(const int *)wb_vector_at(&late, index), *(const int *)wb_vector_at(&kinds, index)) != step / locations.count)
+	for (step = 0; step < 3U * (count - taken); step++) {
+		index = taken + step % (count - taken);
+		if (view_prefetch_pass(*(const int *)wb_vector_at(&view->scan.late, index), *(const int *)wb_vector_at(&view->scan.kinds, index)) !=
+		    step / (count - taken))
 			continue;
-		location = *(char **)wb_vector_at(&locations, index);
 
-		/* Without memory the locations only go. */
-		if (error != 0) {
-			free(location);
-			continue;
-		}
-
-		/* The entry, which owns its location from here. */
+		/* The entry, which owns a copy of its location; without memory none more go. */
+		named = *(const char *const *)wb_vector_at(&view->scan.locations, index);
 		script = calloc(1, sizeof(*script));
-		if (script == NULL) {
+		location = strdup(named);
+		if (script == NULL || location == NULL) {
+			free(script);
 			free(location);
 			error = ENOMEM;
-			continue;
+			break;
 		}
 
 		/* Initializes the entry with view and location, and where its tag is. */
 		script->view = view;
 		script->location = location;
-		script->offset = *(const size_t *)wb_vector_at(&offsets, index);
-		script->late = *(const int *)wb_vector_at(&late, index);
-		script->cors = *(const int *)wb_vector_at(&modes, index);
-		script->kind = *(const int *)wb_vector_at(&kinds, index);
+		script->entry = index;
+		script->offset = *(const size_t *)wb_vector_at(&view->scan.offsets, index);
+		script->late = *(const int *)wb_vector_at(&view->scan.late, index);
+		script->cors = *(const int *)wb_vector_at(&view->scan.modes, index);
+		script->kind = *(const int *)wb_vector_at(&view->scan.kinds, index);
 		wb_buffer_init(&script->mime);
 		wb_buffer_init(&script->headers);
 		wb_buffer_init(&script->bytes);
@@ -7232,11 +7710,11 @@ view_prefetch_start(
 		if (error != 0) {
 			free(location);
 			free(script);
-			continue;
+			break;
 		}
 
 		/* Its request; one that does not start leaves the parser to read it (the entry is dropped). */
-		policy = *(const int *)wb_vector_at(&policies, index);
+		policy = *(const int *)wb_vector_at(&view->scan.policies, index);
 		if (policy == 0)
 			policy = net_http_referrer_policy_header(view->arrived_headers, view->arrived_headers_length);
 		memset(&send, 0, sizeof(send));
@@ -7274,22 +7752,75 @@ view_prefetch_start(
 		if (script->late != PAGE_SCAN_PRELOAD)
 			view->prefetch_waiting++;
 	}
-
-	/* Releases the vectors. */
-	wb_vector_release(&locations);
-	wb_vector_release(&kinds);
-	wb_vector_release(&offsets);
-	wb_vector_release(&late);
-	wb_vector_release(&policies);
-	wb_vector_release(&modes);
-
-	/* Without memory the waiting ends: the requests started are cancelled and the parser reads what it needs at once. */
-	if (error != 0) {
-		view_prefetch_clear(view);
+	/* A page that parses already hears of the new ones, those sent before a failure too. */
+	if (view->parsing != NULL)
+		view_prefetch_join(view, view->parsing, first);
+	if (error != 0)
 		return error;
+	view->scan_taken = count;
+
+	/* Succeeded: they are on their way. */
+	return 0;
+}
+
+/*
+ * Takes up a resource whose need or tag a later tag of the document changed:
+ * a deferred script a parser script names too is needed by the parser, and a
+ * preload a tag names is one the parse waits for and the page reads.
+ */
+static void
+view_prefetch_promote(
+	struct browser_view *view,
+	struct view_prefetch_script *script,
+	int late,
+	size_t offset)
+{
+	int was;
+
+	/* The new need and place. */
+	was = script->late;
+	script->late = late;
+	script->offset = offset;
+
+	/* One the parse waits for already, deferred or not. */
+	if (was != PAGE_SCAN_PRELOAD)
+		return;
+
+	/* A preload on its way is now waited for, and no longer waits behind the others for its place. */
+	if (!script->arrived) {
+		view->prefetch_waiting++;
+		net_request_urge(script->request);
 	}
 
-	/* The page the document is parsed into, in the sandbox its headers set, and its parse that waits for the first text. */
+	/* The page's place for the preload becomes a resource fetched ahead. */
+	if (view->parsing == NULL)
+		return;
+	page_prefetched_require(view->parsing, script->location, script->kind, script->cors);
+	if (!script->arrived && script->pending == NULL && script->kind == NET_FETCH_SCRIPT && script->cors != PAGE_CORS_NONE)
+		(void)page_add_prefetch_coming(view->parsing, script->location);
+}
+
+/*
+ * Makes the page the document is parsed into, in the sandbox its headers set,
+ * with its policies, referrer and navigation entry, its parse waiting for the
+ * first text; it hears of the resources fetched ahead.  Returns 0 with
+ * view->parsing, or an errno value.
+ */
+static int
+view_prefetch_page(
+	struct browser_view *view,
+	const unsigned char *bytes,
+	size_t length,
+	const char *url,
+	const char *mime,
+	size_t mime_length)
+{
+	struct page *page;
+	char *copy;
+	int pieces;
+	int error;
+
+	/* The page, and its parse. */
 	page = NULL;
 	copy = NULL;
 	pieces = 0;
@@ -7301,10 +7832,8 @@ view_prefetch_start(
 
 		/* The Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
 		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
-		if (error == 0) {
-			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
-			    view_navigation_type(view, view->pending_step, view->pending_index));
-		}
+		if (error == 0)
+			view_navigation_timing(view, page, url, mime, mime_length, length);
 		if (error == 0)
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
 		if (error == 0)
@@ -7319,18 +7848,31 @@ view_prefetch_start(
 			error = ENOMEM;
 		}
 	}
-
-	/* A page that could not be made: the requests go, and the parser reads what it needs at once (the headers and the referrer are still wanted). */
-	if (error != 0) {
-		view_prefetch_clear(view);
+	if (error != 0)
 		return error;
-	}
 	view->parsing = page;
 	view->parsing_url = copy;
 	view->parsing_pieces = pieces;
 
 	/* What came before the page was made goes to it now (the rest goes as it comes). */
-	for (index = 0; index < view->prefetches.count; index++) {
+	view_prefetch_join(view, page, 0);
+
+	/* Succeeded: the page waits for its text. */
+	return 0;
+}
+
+/* Tells the parsing page of the view's resources fetched ahead from the one at from on: what came, and what it waits for. */
+static void
+view_prefetch_join(
+	struct browser_view *view,
+	struct page *page,
+	size_t from)
+{
+	struct view_prefetch_script *script;
+	size_t index;
+
+	/* Each one, in the order they were sent. */
+	for (index = from; index < view->prefetches.count; index++) {
 		script = *(struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
 		if (script->arrived)
 			view_prefetch_hand(page, script);
@@ -7339,16 +7881,6 @@ view_prefetch_start(
 		else if (script->kind == NET_FETCH_SCRIPT && script->cors != PAGE_CORS_NONE)
 			(void)page_add_prefetch_coming(page, script->location);
 	}
-
-	/* The page has what it was made with. */
-	free(view->arrived_headers);
-	view->arrived_headers = NULL;
-	view->arrived_headers_length = 0;
-	free(view->pending_referrer);
-	view->pending_referrer = NULL;
-
-	/* Succeeded: the document is parsed as they come. */
-	return 0;
 }
 
 /*
@@ -7475,6 +8007,33 @@ view_prefetch_hand(
 }
 
 /*
+ * Tells whether a resource fetched ahead for the document that is parsed has
+ * come and waits for its callback (view_prefetch_arrived), which a round that
+ * ran out of its time left to the next one.
+ */
+static int
+view_prefetch_waiting(
+	const struct browser_view *view)
+{
+	const struct view_prefetch_script *script;
+	size_t index;
+	int ended;
+
+	/* Any whose request ended and that the page does not have. */
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(const struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (script->arrived || script->request == NULL)
+			continue;
+		ended = net_request_ended(script->request);
+		if (ended)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
  * Tells how far the parse of the document that arrived can go with what came:
  * the offset of the first tag of a script or a sheet the parser needs when it
  * reaches it that has not come (the document's length when none is missing).
@@ -7490,9 +8049,13 @@ view_parse_cut(
 	size_t cut;
 	size_t index;
 
-	/* The whole document, until a resource that has not come. */
+	/* The whole document, or as far as what came is read, until a resource that has not come. */
 	cut = view->parsing->parse_source.length;
 	*complete = 1;
+	if (!view->source_complete) {
+		*complete = 0;
+		cut = view->arrival_cut;
+	}
 	for (index = 0; index < view->prefetches.count; index++) {
 		script = *(const struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
 		if (script->arrived || script->late == PAGE_SCAN_PRELOAD)
@@ -7506,6 +8069,44 @@ view_parse_cut(
 	if (!view->parsing_pieces && !*complete)
 		cut = 0;
 	return cut;
+}
+
+/*
+ * Tells how much of the document that can be fed (up to cut) is fed at once:
+ * while a resource fetched ahead has not come, up to the tag of the next one,
+ * so that what comes during the feed is handed over soon; else all of it.
+ */
+static size_t
+view_parse_piece(
+	const struct browser_view *view,
+	size_t cut)
+{
+	const struct view_prefetch_script *script;
+	size_t piece;
+	size_t index;
+	int coming;
+
+	/* Text that is read only as a whole. */
+	if (!view->parsing_pieces)
+		return cut;
+
+	/* The first tag after what was fed, and whether anything is to come. */
+	piece = cut;
+	coming = 0;
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(const struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (!script->arrived && script->request != NULL)
+			coming = 1;
+		if (script->offset > view->parsing->parse_fed && script->offset < piece)
+			piece = script->offset;
+	}
+
+	/* Everything came: nothing would be handed over between the pieces. */
+	if (!coming)
+		return cut;
+
+	/* Succeeded: up to that tag. */
+	return piece;
 }
 
 /* Tells whether the parse of the document that arrived has something to do now: more of it to feed, or its end. */
@@ -7546,12 +8147,22 @@ view_parse_advance(
 	char *url;
 	size_t cut;
 	int complete;
+	int waiting;
 	int error;
 
 	/* Nothing parses; or a feed is under way, whose scripts reached here again (the feed goes on by itself, and a page that arrived meanwhile waits for the next call). */
 	if (view->parsing == NULL || view->parsing_feeding != NULL)
 		return;
 	page = view->parsing;
+
+	/*
+	 * What came for it is handed over first, by the rounds after this one: a
+	 * large script or a sheet is parsed on another thread meanwhile, which
+	 * would only begin after a feed that may run to the document's end.
+	 */
+	waiting = view_prefetch_waiting(view);
+	if (waiting && !page->parse_aborted)
+		return;
 	view->parsing_feeding = page;
 	error = 0;
 
@@ -7560,15 +8171,26 @@ view_parse_advance(
 
 	/* Feeds what can be fed (what came during a feed may allow more). */
 	for (;;) {
-		/* A stop aborted the parse: it ends at once, without waiting for the resources fetched ahead. */
+		/* A stop aborted the parse: it ends at once, without waiting for the resources fetched ahead or the rest of the document. */
 		if (page->parse_aborted) {
+			if (view->pending != NULL) {
+				page_net_cancel(view->pending);
+				view->pending = NULL;
+				view_arrival_reset(view);
+			}
+			view->source_complete = 1;
 			error = page_load_end(page);
 			break;
 		}
 		cut = view_parse_cut(view, &complete);
 		if (cut > page->parse_fed) {
-			error = page_load_feed(page, cut);
+			error = page_load_feed(page, view_parse_piece(view, cut));
 			if (error != 0 || view->parsing != page)
+				break;
+
+			/* What came during the feed is handed over before it goes on. */
+			waiting = view_prefetch_waiting(view);
+			if (waiting && !page->parse_aborted)
 				break;
 			continue;
 		}
@@ -7596,6 +8218,11 @@ view_parse_advance(
 		view->parsing = NULL;
 		path = view->pending_path;
 		view->pending_path = NULL;
+		if (view->pending != NULL) {
+			page_net_cancel(view->pending);
+			view->pending = NULL;
+			view_arrival_reset(view);
+		}
 		page_destroy(page);
 		view_prefetch_clear(view);
 		view_failed(view, url, error, "");
@@ -7781,6 +8408,12 @@ view_prefetch_clear(
 		}
 	}
 
+	/* The scan that named them goes. */
+	if (view->scanning)
+		page_scan_release(&view->scan);
+	view->scanning = 0;
+	view->scan_taken = 0;
+
 	/* The list is empty for the next load. */
 	wb_vector_release(&view->prefetches);
 	wb_vector_init(&view->prefetches, sizeof(struct view_prefetch_script *));
@@ -7877,10 +8510,11 @@ view_stop_load(
 	struct browser_view *view,
 	int report)
 {
-	/* The headers of a document that arrived are no longer wanted. */
+	/* The headers of a document that arrived are no longer wanted, nor what came of one still coming. */
 	free(view->arrived_headers);
 	view->arrived_headers = NULL;
 	view->arrived_headers_length = 0;
+	view_arrival_reset(view);
 
 	/* Nothing loads: no request runs and no document is parsed or waits for its sheets. */
 	if (view->pending == NULL && view->parsing == NULL && view->finishing == NULL)
@@ -9602,6 +10236,10 @@ view_key_default(
 	if (alt || meta)
 		return 0;
 
+	/* The keys that scroll are the editing's where they edit. */
+	if (named != VIEW_KEY_TAB && named != VIEW_KEY_ENTER && page_key_edits(view->page, key, shift))
+		return 0;
+
 	/* The focus, the activation and scrolling. */
 	error = 0;
 	switch (named) {
@@ -9701,6 +10339,49 @@ view_history_do(
 		(void)browser_view_go(view, 0);
 	else if (action == VIEW_HISTORY_STOP)
 		view_stop_load(view, 1);
+}
+
+/* Scrolls what is around the iframe of a frame of another agent by a wheel or a key's step the frame did not use. */
+void
+view_scroll_around(
+	struct browser_view *view,
+	struct dom_element *element,
+	int step,
+	double delta_x,
+	double delta_y)
+{
+	int moved;
+	int error;
+
+	/* The page as it is laid out now. */
+	if (view->page == NULL)
+		return;
+	error = view_update(view);
+	if (error != 0)
+		return;
+
+	/* The innermost scroller around the iframe that can move. */
+	if (step != PAGE_SCROLL_NONE)
+		moved = page_scroll_step(view->page, &element->node, step);
+	else
+		moved = page_scroll_chain_by(view->page, &element->node, delta_x, delta_y);
+	if (moved) {
+		view_changed(view);
+		return;
+	}
+
+	/* The page, by the vertical distance (it does not scroll sideways yet). */
+	if (step == PAGE_SCROLL_TOP) {
+		view_scroll_to(view, VIEW_SCROLL_TOP);
+		return;
+	}
+	if (step == PAGE_SCROLL_BOTTOM) {
+		view_scroll_to(view, VIEW_SCROLL_BOTTOM);
+		return;
+	}
+	if (step != PAGE_SCROLL_NONE)
+		page_scroll_step_distance(step, (double)view->height, &delta_x, &delta_y);
+	view_user_scroll(view, layout_from_px((float)delta_y));
 }
 
 /* Finds which of the keys with a default action a DOM key name is (VIEW_KEY_OTHER for the rest). */

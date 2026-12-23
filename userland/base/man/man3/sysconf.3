@@ -39,6 +39,16 @@ The number of processors that are online, from the
 .B hw.ncpuonline
 sysctl.
 .TP
+.B _SC_PHYS_PAGES
+The number of pages of physical memory the machine has, from the
+.B hw.memory.stats
+sysctl: the memory that the firmware reports as usable, or the memory that
+the kernel manages if the firmware gave no table.
+Multiply it by the value of
+.B _SC_PAGESIZE
+for the number of bytes.
+This name is an extension.
+.TP
 .B _SC_ARG_MAX
 .B ARG_MAX
 of
@@ -124,7 +134,8 @@ is not one of the names above.
 If
 .BR getrlimit (2)
 or the sysctl fails for
-.B _SC_OPEN_MAX
+.BR _SC_OPEN_MAX ,
+.B _SC_PHYS_PAGES
 or one of the
 .B _SC_NPROCESSORS
 names, \-1 is returned and
@@ -134,7 +145,7 @@ keeps the value that the lower call set.
 POSIX.1-2008.
 .SH NOTES
 Only the names above are known; for example
-.B _SC_PHYS_PAGES
+.B _SC_AVPHYS_PAGES
 fails with
 .BR EINVAL .
 Most of the limits are fixed values in the library and need not be equal to

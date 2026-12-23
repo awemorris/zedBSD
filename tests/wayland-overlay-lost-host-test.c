@@ -29,14 +29,32 @@
  * A buffer the plane still reads is asked again by a timer until it comes
  * back, and pictures replaced while the output is busy are never held.
  *
+ * And that the sum line (KWL OVERLAY sum) is said once in ten seconds with
+ * the time on the plane and the counts of the state lines, and not at all
+ * for ten seconds without a video.
+ *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland tests/wayland-overlay-lost-host-test.c -o <out> && <out>
  */
 
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+/* The compositor's lines pass through here, so that the sum lines are kept. */
+static int test_printf(const char *format, ...) __attribute__((format(printf, 1, 2)));
+
+#define printf(...)	test_printf(__VA_ARGS__)
 #include "userland/desktop/wayland/overlay.c"
 #include "userland/desktop/wayland/overlay-state.c"
+#undef printf
 
 #include <stdlib.h>
+
+/* The sum lines said, the last one, and whether it is still being written. */
+static unsigned sum_lines;
+static char sum_line[1024];
+static int sum_writing;
 
 /* The simulated overlay plane's counts: schedules seen through commits, and the overlay commits. */
 static unsigned commits;
@@ -112,6 +130,7 @@ static void case_accept_waits_for_its_job(void);
 static void case_block_reasons(void);
 static void case_opaque_window_above(void);
 static void case_buffers_way_back_measured(void);
+static void case_unpresented_state_waited_for(void);
 static void case_other_video_refusal(void);
 static void case_full_waiting_list(void);
 static void case_quiesce_waits_for_hide(void);
@@ -119,6 +138,7 @@ static void case_quiesce_gives_up(void);
 static void case_quiesce_buffers_back(void);
 static void case_waiting_buffer_asked_again(void);
 static void case_busy_pictures_replaced(void);
+static void case_sum_once_in_ten_seconds(void);
 static void test_fire(void);
 
 /*
@@ -146,11 +166,13 @@ main(
 	case_block_reasons();
 	case_opaque_window_above();
 	case_buffers_way_back_measured();
+	case_unpresented_state_waited_for();
 	case_other_video_refusal();
 	case_full_waiting_list();
 	case_quiesce_waits_for_hide();
 	case_quiesce_gives_up();
 	case_quiesce_buffers_back();
+	case_sum_once_in_ten_seconds();
 
 	/* Reports the tally. */
 	printf("wayland-overlay-lost-host-test: %u checks, %u failures\n", checks, failures);
@@ -904,6 +926,56 @@ case_buffers_way_back_measured(
 }
 
 /*
+ * A newer picture that comes while the frame carrying the video is not
+ * presented yet waits, so that it is never shown before that frame's older
+ * one; the retry commits it once the present is made, or once the frame's job
+ * is over without one.
+ */
+static void
+case_unpresented_state_waited_for(
+	void)
+{
+	unsigned ended;
+	unsigned before;
+	int fast;
+
+	for (ended = 0U; ended < 2U; ended++) {
+		/* A frame with the second picture given to the render thread. */
+		test_reset();
+		test_shown_video();
+		surface.current = &buffer_b;
+		test_picture();
+		server->dirty = 1;
+		(void)kwl_overlay_pass(server, &surface, 0U);
+		compose->ready.number = ++job_number;
+		kwl_overlay_frame_take(server, &compose->slots[0]);
+		compose->slots[0].flying = 1U;
+		server->dirty = 0U;
+
+		/* The third picture: waited for, a retry armed, nothing committed. */
+		surface.current = &buffer_c;
+		test_picture();
+		before = commits;
+		server->overlay_retry_timer.place = 0U;
+		fast = kwl_overlay_pass(server, &surface, 0U);
+		check(fast == 1 && commits == before, "unpresented: the newer picture waits");
+		check(server->perf.overlay_held == 1U, "unpresented: the wait counted");
+		check(server->overlay_retry_timer.place != 0U, "unpresented: asked again");
+
+		/* The present made (or the job over without it), the retry commits the newest, the video paused or not. */
+		if (ended == 0U) {
+			compose->slots[0].overlay_presented = 1U;
+		} else {
+			compose->slots[0].flying = 0U;
+		}
+		server->overlay_retry_timer.place = 0U;
+		(void)kwl_overlay_pass(server, &surface, 0U);
+		check(commits == before + 1U && commit_handle == 13U, ended == 0U ? "unpresented: committed once presented" : "unpresented: committed once the job ended");
+		check(server->overlay_last_handle == 13U, "unpresented: the newest is the one shown");
+	}
+}
+
+/*
  * The output tells a refusal once and with no job number: one read with an
  * earlier job's notice is the watched video's, one read while the last states
  * were another video's is left out.
@@ -1256,6 +1328,10 @@ test_reset(
 	job_number = 0U;
 	menu_open = 0;
 	shot_waiting = 0;
+	memset(&overlay_sum, 0, sizeof(overlay_sum));
+	sum_lines = 0U;
+	sum_line[0] = '\0';
+	sum_writing = 0;
 }
 
 /* Makes a 1080p NV12 buffer already imported for the overlay. */
@@ -1716,4 +1792,88 @@ kwl_client_fail(
 	struct kwl_client *client)
 {
 	(void)client;
+}
+
+/* Ten seconds of a video give one sum line; ten seconds without one, none. */
+static void
+case_sum_once_in_ten_seconds(
+	void)
+{
+	char wanted[32];
+	uint64_t planed;
+
+	/* A surface with no picture is no video. */
+	test_reset();
+	surface.current = NULL;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	clock_ms = 12000U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	clock_ms = 25000U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(sum_lines == 0U, "sum: no video, no line");
+
+	/* A video that reaches the plane at planed, from 1000. */
+	test_reset();
+	test_shown_video();
+	check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "sum: on the plane");
+	planed = clock_ms;
+	clock_ms = 10999U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(sum_lines == 0U, "sum: not before ten seconds");
+
+	/* One line at ten seconds, with the share of them on the plane. */
+	clock_ms = 11000U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	clock_ms = 11001U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(sum_lines == 1U, "sum: once");
+	snprintf(wanted, sizeof(wanted), " plane_pct=%u ", (unsigned)((11000U - planed) * 100U / 10000U));
+	check(strstr(sum_line, "t=11000") != NULL && strstr(sum_line, wanted) != NULL, "sum: the share on the plane");
+	check(strstr(sum_line, " entering=1 refused=0 ") != NULL, "sum: entered once");
+	check(strstr(sum_line, " why.ready=1") != NULL && strstr(sum_line, " why.stable=1") != NULL && strstr(sum_line, " why.accepted=1") != NULL, "sum: the reasons");
+
+	/* The next ten seconds stay on the plane: nothing else to count. */
+	clock_ms = 21000U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(sum_lines == 2U, "sum: the next ten seconds");
+	check(strcmp(sum_line, "KWL OVERLAY sum t=21000 plane_pct=100 entering=0 refused=0\n") == 0, "sum: kept on the plane");
+
+	/* A refused first frame: no time on the plane, one refusal. */
+	test_reset();
+	test_entering();
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	kwl_overlay_frame_shown(server, job_number, 1U);
+	clock_ms = 11000U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(sum_lines == 1U, "sum: refused, one line");
+	check(strstr(sum_line, " plane_pct=0 entering=1 refused=1 ") != NULL && strstr(sum_line, " why.refused=1") != NULL, "sum: the refusal");
+}
+
+/* Writes what the compositor prints, keeping the sum lines. */
+static int
+test_printf(
+	const char *format,
+	...)
+{
+	char text_line[512];
+	va_list arguments;
+
+	va_start(arguments, format);
+	(void)vsnprintf(text_line, sizeof(text_line), format, arguments);
+	va_end(arguments);
+
+	/* A sum line starts, goes on, and ends at its newline. */
+	if (strncmp(text_line, "KWL OVERLAY sum ", 16U) == 0) {
+		sum_lines++;
+		sum_line[0] = '\0';
+		sum_writing = 1;
+	}
+	if (sum_writing) {
+		strncat(sum_line, text_line, sizeof(sum_line) - strlen(sum_line) - 1U);
+		if (strchr(text_line, '\n') != NULL)
+			sum_writing = 0;
+	}
+
+	/* Passed on. */
+	return fputs(text_line, stdout);
 }

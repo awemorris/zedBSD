@@ -311,6 +311,11 @@ import_image(
 	if (status != VK_SUCCESS)
 		return status;
 
+	/* What its view for drawing it opaque is made from, when it is. */
+	status = kwl_compose_opaque_prepare(import, format, compose->sampler);
+	if (status != VK_SUCCESS)
+		return status;
+
 	/*
 	 * The image goes to the layout it is sampled in, once: in the next
 	 * frame's commands, or in a task ahead of it when too many images wait.
@@ -504,6 +509,9 @@ import_release(
 	/* Returns the spare descriptor for linear sampling. */
 	if (import->linear_set != VK_NULL_HANDLE)
 		kwl_compose_set_put(compose, import->linear_set);
+
+	/* The view and sets it was drawn opaque with, if any. */
+	kwl_compose_opaque_release(compose, import);
 
 	/* Destroys the views before their image. */
 	if (import->view_uv != VK_NULL_HANDLE)

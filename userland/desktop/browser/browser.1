@@ -65,8 +65,17 @@ Write the usage.
 \fBBROWSER_STATS\fR
 If set and not empty, the window writes the counters of the view to standard output as it runs: a \fBZBROWSER MARK\fR line when a navigation reaches a mark, a \fBZBROWSER STATS\fR line with every counter once a second, and one \fBZBROWSER STATS final\fR line when the window closes. The \fBshell.\fR counters of the window's drawing follow those of the view.
 .TP
+\fBBROWSER_STATS_MS\fR
+How many milliseconds pass between two \fBZBROWSER STATS\fR lines (100 to 10000), 1000 when it is not set.
+.TP
+\fBBROWSER_WATCH\fR
+If set and not empty, the engine writes a \fBZBROWSER WATCH\fR line to standard error for each frame that changed what the view shows, its first present, each resource received, each picture decoded, each video that plays and each wait of the scripts' thread, with times in microseconds of one clock. The elements of the page are looked at only while it is laid out as it stands, so that no layout is run for the lines. The commands \fBwait\-quiet\fR and \fBwait\-play\fR of \fBBROWSER_AUTOPILOT\fR need it.
+.TP
+\fBBROWSER_WATCH_OUT\fR, \fBBROWSER_WATCH_LINK\fR, \fBBROWSER_WATCH_AVOID\fR, \fBBROWSER_WATCH_AD\fR
+For \fBBROWSER_WATCH\fR: the ids of the elements whose inside does not count as a change (the first is the player's), separated by spaces; a part of the address of the links one of which is reported with a \fB@@RECT watch\-link\fR console line once the view stands still; parts of the names of the elements such a link must not be in; and parts of the class the player has while it shows an advertisement.
+.TP
 \fBBROWSER_AUTOPILOT\fR
-The path of a file of commands that the window carries out as input to the page, one command a line, after it has opened (a line beginning with \fB#\fR is a comment): \fBsettle\fR \fIms\fR, \fBmove\fR, \fBdown\fR, \fBup\fR, \fBclick\fR, \fBdblclick\fR, \fBrclick\fR \fItarget\fR, \fBdrag\fR \fItarget target\fR, \fBwheel\fR \fItarget dx dy\fR, \fBkey\fR \fIname\fR, \fBtype\fR \fItext\fR, \fBtab\fR, \fBleave\fR, \fBload\fR \fIurl\fR, \fBwait\-load\fR \fIms\fR, \fBmark\fR \fIname\fR, \fBshot\fR \fIname\fR, \fBstats\fR, \fBinteractive\fR \fItarget ms\fR and \fBquit\fR. A target is \fIx\fR,\fIy\fR in the view, or \fB#\fR\fIid\fR of an element the page reported with a console line \fB@@RECT\fR \fIid x y w h\fR. Each command is written as \fBZBROWSER AUTOPILOT >>\fR before it runs.
+The path of a file of commands that the window carries out as input to the page, one command a line, after it has opened (a line beginning with \fB#\fR is a comment): \fBsettle\fR \fIms\fR, \fBmove\fR, \fBdown\fR, \fBup\fR, \fBclick\fR, \fBdblclick\fR, \fBrclick\fR \fItarget\fR, \fBdrag\fR \fItarget target\fR, \fBwheel\fR \fItarget dx dy\fR, \fBkey\fR \fIname\fR, \fBtype\fR \fItext\fR, \fBtab\fR, \fBleave\fR, \fBload\fR \fIurl\fR, \fBwait\-load\fR \fIms\fR, \fBmark\fR \fIname\fR, \fBshot\fR \fIname\fR, \fBstats\fR, \fBwait\-quiet\fR \fIms limit\fR [\fB#\fR\fIid\fR], \fBwait\-play\fR \fIlimit\fR, \fBinteractive\fR \fItarget ms\fR and \fBquit\fR. A target is \fIx\fR,\fIy\fR in the view, or \fB#\fR\fIid\fR of an element the page reported with a console line \fB@@RECT\fR \fIid x y w h\fR. \fBwait\-quiet\fR counts the stillness from the last load, press or key of a command at the earliest, and takes only a rectangle of \fIid\fR that was reported since then and by the page now shown. Each command is written as \fBZBROWSER AUTOPILOT >>\fR before it runs.
 .TP
 \fBBROWSER_AUTOPILOT_SHOTS\fR
 The directory the command \fBshot\fR of \fBBROWSER_AUTOPILOT\fR writes its picture into, as \fIname\fR\fB.png\fR: the frame the window shows when the CPU draws it, or the page's latest frame drawn again with the CPU when the GPU draws the window. Without it nothing is written.

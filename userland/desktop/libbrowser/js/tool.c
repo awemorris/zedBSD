@@ -52,7 +52,6 @@ static int tool_hook_move(struct vm_realm *realm, vm_value this_value, const vm_
 static int tool_hook_minor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_tenure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_number(struct vm_realm *realm, const vm_value *args, unsigned count, double most, size_t *number);
-static int tool_hook_survivor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_minor_every(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_pin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_fail_promote(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -416,11 +415,10 @@ tool_define_hook(
  * gcverify(mode) checks the write barrier at each collection, gcmove(on)
  * has every collection move what it may, gcminorgc() runs a minor
  * collection, and gctenure(max) sets the oldest age of a young cell.  The
- * tests of the young cells use gcsurvivor(blocks), which sets the pool's
- * survivor spaces before the first young cell (and turns the young cells
- * on), gcminor(n), a minor collection every n young cells, gcpin(permille),
- * so many young blocks of a thousand taken as pinned, and
- * gcfailpromote(n), every copy to the old cells failing from the nth.  The
+ * tests of the young cells use gcminor(n), a minor collection every n young
+ * cells, gcpin(permille), so many young blocks of a thousand taken as
+ * pinned, and gcfailpromote(n), every copy to the old cells failing from the
+ * nth (VM_GC_YOUNG sets the size of the pool).  The
  * tests of the just-in-time compilers' code memory use jitselftest(mode),
  * which runs a mode of its self-test, jitdetail(), what that mode counted,
  * and jitmode(), the compilers' mode in effect.
@@ -445,8 +443,6 @@ tool_define_hooks(
 		error = tool_define_hook(realm, "gcminorgc", 0, tool_hook_minor);
 	if (error == 0)
 		error = tool_define_hook(realm, "gctenure", 1, tool_hook_tenure);
-	if (error == 0)
-		error = tool_define_hook(realm, "gcsurvivor", 1, tool_hook_survivor);
 	if (error == 0)
 		error = tool_define_hook(realm, "gcminor", 1, tool_hook_minor_every);
 	if (error == 0)
@@ -654,32 +650,6 @@ tool_hook_number(
 	*number = (size_t)value;
 
 	/* Succeeded: the number is read. */
-	return 0;
-}
-
-/* gcsurvivor(blocks): each survivor space of the young pool has so many blocks, and Eden four times as many; the heap makes young cells from now on (only before the first one). */
-static int
-tool_hook_survivor(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	size_t blocks;
-	int status;
-
-	UNUSED_PARAMETER(this_value);
-
-	/* The number, and the pool. */
-	status = tool_hook_number(realm, args, count, 1024, &blocks);
-	if (status != 0)
-		return status;
-	if (blocks == 0U)
-		blocks = 1U;
-	vm_heap_set_young(realm->heap, (unsigned)blocks * 4U, (unsigned)blocks);
-	vm_heap_start_young(realm->heap);
-	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
 

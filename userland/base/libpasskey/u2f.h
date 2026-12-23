@@ -14,8 +14,9 @@
  * The caller gives the 32-byte challenge parameter (the SHA-256 of the
  * client data) and application parameter (the SHA-256 of the application
  * ID); the answers are the key's, as it gave them: the signature is DER,
- * and the caller makes of it what WebAuthn wants (an authenticator data
- * made of the application's hash, the flags and the counter).
+ * and pk_u2f_credential() and pk_u2f_assertion() make of the answers what a
+ * CTAP2 key would have given (CTAP 2.1 sections 10.2 and 10.3), without
+ * touching a device.
  *
  * A key that answers "test of user presence required" (0x6985) is asked
  * again, every PK_U2F_POLL_MS, until the user touches it, the wait's time
@@ -120,5 +121,9 @@ int pk_u2f_register(struct pk_hid *hid, const uint8_t *challenge, const uint8_t 
 int pk_u2f_authenticate(struct pk_hid *hid, unsigned control, const uint8_t *challenge, const uint8_t *application,
     const uint8_t *key_handle, size_t key_handle_size, const struct pk_u2f_wait *wait,
     struct pk_u2f_authentication *authentication);
+int pk_u2f_credential(const uint8_t *application, const struct pk_u2f_registration *registration,
+    struct pk_made_credential *credential);
+int pk_u2f_assertion(const uint8_t *application, const uint8_t *key_handle, size_t key_handle_size,
+    const struct pk_u2f_authentication *authentication, struct pk_assertion_reply *reply);
 
 #endif

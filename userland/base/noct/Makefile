@@ -65,6 +65,11 @@ NOCT_LOCALE_DATA := $(foreach mo,$(sort $(wildcard $(NOCT_SRC)/locale/*/LC_MESSA
 
 $(eval $(call USERLAND_PACKAGE,noct,noct,*,n,package,,y,base,base/noct,desktop/libegl desktop/libglesv2,0755,custom,$(NOCT_LOCALE_DATA)))
 
+# The program and its page, which the rules below put in the build directory.
+STANDALONE_ROOT_FILES += \
+	/usr/bin/noct:0755:usr/bin/noct \
+	/share/man/man1/noct.1:0644:share/man/man1/noct.1
+
 PACKAGE_INPUTS += $(NOCT_BIN) $(NOCT_MAN)
 PACKAGE_FILES += \
 	--file /usr/bin/noct=$(NOCT_BIN) \

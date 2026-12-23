@@ -30,8 +30,8 @@
  * (the phases of struct vm_heap_head).  The test of moving
  * (vm_heap_set_move_stress) moves every such cell at every collection.
  *
- * Cells that may move are made young: in Eden, the blocks of a pool taken
- * at the first young cell (VM_ROLE_*).  When Eden has no block left, a
+ * Cells that may move are made young, in every heap: in Eden, the blocks of
+ * a pool taken at the first young cell (VM_ROLE_*).  When Eden has no block left, a
  * minor collection marks the young cells the roots, every tracer, the
  * cells traced whole and the old cells in dirty cards (the write barrier's)
  * reach, copies the live ones into the survivor space (aging them) or among
@@ -40,9 +40,11 @@
  * does not move: it stays young where it is, the rest of its block is
  * emptied, and new cells are made in the room around it.  A major
  * collection first makes every young cell old that may move, and frees the
- * others when they are dead.
+ * others when they are dead.  A heap that finds no memory for the pool makes
+ * every cell old, and tries again at the first major collection after a
+ * while (longer after each failure).
  *
- * A heap told to choose (young_from) makes young cells only while they pay:
+ * A heap told to choose (young_from, VM_GC_YOUNG only) makes young cells only while they pay:
  * it starts at a major collection that leaves enough live bytes, and after
  * every few minor collections compares the time they took with the time the
  * major collections would have taken for the bytes that did not become old.
@@ -121,7 +123,7 @@
 /* The share of a survivor space the young cells that stay young may fill before the younger ages are made old (per cent). */
 #define HEAP_SURVIVOR_TARGET	50U
 
-/* The minor collections after which a heap judges whether its young cells pay, and how long it waits after the first failed trial and at most (each waits twice as long as the last), in microseconds. */
+/* The minor collections after which a heap told to choose judges whether its young cells pay, and how long a heap waits after the first failed trial, or the first pool it finds no memory for, and at most (each waits twice as long as the last), in microseconds. */
 #define HEAP_TRIAL_MINORS	4U
 #define HEAP_TRIAL_WAIT		(1000 * 1000)
 #define HEAP_TRIAL_WAIT_MAX	(64 * 1000 * 1000)
@@ -277,7 +279,6 @@ vm_heap_create(
 	wb_vector_init(&created->weak, sizeof(struct vm_weak_entry));
 	wb_vector_init(&created->moved, sizeof(struct vm_cell *));
 	wb_vector_init(&created->promoted, sizeof(struct vm_cell *));
-	created->young_off = 1;
 	created->eden_budget = VM_YOUNG_EDEN_SMALL;
 	created->survivor_budget = VM_YOUNG_SURVIVOR_SMALL;
 	created->tenure_max = VM_AGE_MAX;
@@ -328,7 +329,7 @@ vm_heap_create(
 		vm_heap_set_move_stress(created, 1, every);
 	}
 
-	/* The young cells only as the environment asks (none for now): none (0), or the blocks of Eden and of each survivor space ("eden,survivor"). */
+	/* The young cells as the environment asks, over what the embedder sets (vm_heap_set_young): none (0), or the blocks of Eden and of each survivor space ("eden,survivor"). */
 	verify = getenv("VM_GC_YOUNG");
 	if (verify != NULL && verify[0] != '\0')
 		heap_parse_young(created, verify);
@@ -4317,12 +4318,12 @@ heap_parse_young(
 	/* The blocks of Eden; none means no young cells. */
 	eden = strtoul(text, &end, 10);
 	if (eden == 0UL) {
+		heap->young_none = 1;
 		heap->young_off = 1;
 		return;
 	}
 
 	/* The blocks of each survivor space, after a comma (a quarter of Eden's, at least one, when left out). */
-	heap->young_off = 0;
 	survivor = eden / 4UL;
 	if (*end == ',')
 		survivor = strtoul(end + 1, &end, 10);
@@ -4368,21 +4369,23 @@ heap_barrier_range(
 }
 
 /*
- * Starts making young cells after a major collection, when the live cells it
- * left are enough for the marks of the next ones to cost more than the minor
- * collections, and the wait a failed trial set is over.  While they are off
- * there is no minor collection, so the barrier rests (its ranges are empty);
- * the cards are then as the marks of this collection left them.
+ * Starts making young cells after a major collection, where the heap makes
+ * none for now: in one that found no memory for the pool, and in one told to
+ * choose when the live cells the collection left are enough for the marks of
+ * the next ones to cost more than the minor collections; in both once the
+ * wait the failure set is over.  While they are off there is no minor
+ * collection, so the barrier rests (its ranges are empty); the cards are then
+ * as the marks of this collection left them.
  */
 static void
 heap_young_start(
 	struct vm_heap *heap)
 {
 	/* They are made already, never, or not in a heap this small. */
-	if (!heap->young_off || heap->young_from == 0U || heap->live_bytes < heap->young_from)
+	if (!heap->young_off || heap->young_none || heap->live_bytes < heap->young_from)
 		return;
 
-	/* Nor while the wait of a failed trial lasts. */
+	/* Nor while the wait after a failure lasts. */
 	if (wb_stats_now_us() < heap->young_retry)
 		return;
 
@@ -4403,7 +4406,7 @@ static void
 heap_young_stop(
 	struct vm_heap *heap)
 {
-	/* No young cells, and the time from which they may start again (heap_young_start, only in a heap that chooses). */
+	/* No young cells, and the time from which they may start again (heap_young_start). */
 	wb_stats_add(WB_STAT_JS_GC_YOUNG_STOPS, 1);
 	heap->young_off = 1;
 	heap->young_retry = wb_stats_now_us() + heap->young_wait;
@@ -4479,6 +4482,7 @@ vm_heap_set_young(
 
 	/* No young cells, or the pool's blocks. */
 	if (eden_blocks == 0U) {
+		heap->young_none = 1;
 		heap->young_off = 1;
 		return;
 	}
@@ -4486,20 +4490,6 @@ vm_heap_set_young(
 		survivor_blocks = 1U;
 	heap->eden_budget = eden_blocks;
 	heap->survivor_budget = survivor_blocks;
-}
-
-/* Makes young cells from now on, whatever the size of the heap (the tests; only before the first young cell). */
-void
-vm_heap_start_young(
-	struct vm_heap *heap)
-{
-	/* The pool is taken already, or the environment chose for the tests. */
-	if (heap->pool_count != 0U || getenv("VM_GC_YOUNG") != NULL)
-		return;
-
-	/* On for good. */
-	heap->young_from = 0;
-	heap->young_off = 0;
 }
 
 /* The test of the minor collections: one runs every so many young cells (0: when Eden is full). */
@@ -4594,7 +4584,8 @@ vm_heap_minor_collect(
 /*
  * Takes the young pool: one aligned region of eden + 2 survivor blocks, all
  * free, in the range of the write barrier.  Reports ENOMEM, after which the
- * heap makes no young cells.
+ * heap makes its cells old until a major collection tries again
+ * (heap_young_start).
  */
 static int
 heap_pool_create(

@@ -1859,6 +1859,64 @@ net_http_parse_head(
 }
 
 /*
+ * Reads from a response's header lines (one "Name: value" and LF each, as
+ * net_response keeps them) the type of its body (appended to content_type,
+ * the last Content-Type header winning; nothing when there is none) and
+ * whether a Cache-Control header says no-store, as the parse of the whole
+ * response reads them.  Returns 0, or ENOMEM.
+ */
+int
+net_http_header_facts(
+	const char *headers,
+	size_t length,
+	struct wb_buffer *content_type,
+	int *no_store)
+{
+	struct net_response control;
+	const char *line;
+	const char *end;
+	const char *newline;
+	const char *value;
+	size_t line_length;
+	size_t value_length;
+	int found;
+	int error;
+
+	/* Nothing is said yet. */
+	net_response_init(&control);
+	wb_buffer_clear(content_type);
+	error = 0;
+
+	/* Each line. */
+	line = headers;
+	end = headers + length;
+	while (error == 0 && line < end) {
+		newline = memchr(line, '\n', (size_t)(end - line));
+		if (newline == NULL)
+			newline = end;
+		line_length = (size_t)(newline - line);
+
+		/* The type, the last one winning. */
+		found = http_header_value(line, line_length, "content-type", &value, &value_length);
+		if (found) {
+			wb_buffer_clear(content_type);
+			error = wb_buffer_append(content_type, value, value_length);
+		}
+
+		/* What caching the response may do. */
+		found = http_header_value(line, line_length, "cache-control", &value, &value_length);
+		if (found)
+			http_cache_control(value, value_length, &control);
+		line = newline + 1;
+	}
+
+	/* Succeeded or out of memory: the no-store directive as found. */
+	*no_store = control.no_store;
+	net_response_release(&control);
+	return error;
+}
+
+/*
  * Reads the status line of a response (HTTP/1.x, a space, three digits) from
  * the first length bytes of text: the status, and where the header lines
  * begin.  Returns 0 or EINVAL.

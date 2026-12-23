@@ -99,6 +99,7 @@
 #include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/stats.h"
+#include "base/watch.h"
 #include "base/thread.h"
 #include "storage/records.h"
 
@@ -144,6 +145,7 @@ static int loader_handshake(struct net_request *request);
 static int loader_send(struct net_request *request);
 static int loader_receive(struct net_request *request);
 static void loader_close(struct net_request *request);
+static void loader_watch(const struct net_request *request, int error);
 static void loader_retire(struct net_request *request);
 static int loader_shareable(const struct net_request *request);
 static struct net_request *loader_leader(struct net_request *request);
@@ -616,6 +618,33 @@ net_request_cancelled(
 {
 	/* The client thread's own mark. */
 	return request->dropped;
+}
+
+/*
+ * Tells whether a request has ended and waits for the dispatch that calls its
+ * callback, for its client's thread.
+ */
+int
+net_request_ended(
+	const struct net_request *request)
+{
+	struct net_loader *loader;
+	int ended;
+
+	/* One called back already, or one whose callback is never called. */
+	if (request->delivered || request->dropped)
+		return 0;
+
+	/* The network thread says that it ended under the lock. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	ended = request->finished;
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* Whether its callback is to come. */
+	return ended;
 }
 
 /*
@@ -3196,6 +3225,63 @@ loader_count_timing(
 }
 
 /*
+ * Writes the line of a request that ended for the lines of the times of a
+ * page's loading (base/watch.h): its steps, how much came, over which
+ * protocol, from which host and of which type (never its URL).
+ */
+static void
+loader_watch(
+	const struct net_request *request,
+	int error)
+{
+	const struct net_timing *timing;
+	const char *method;
+	const char *host;
+	char type[64];
+	int watched;
+
+	/* Nothing unless asked for. */
+	watched = wb_watch_on();
+	if (!watched)
+		return;
+
+	/* The type without its parameters, which a space would part. */
+	type[0] = '-';
+	type[1] = '\0';
+	if (request->response.content_type.length != 0)
+		(void)snprintf(type, sizeof(type), "%s", wb_buffer_string(&request->response.content_type));
+	type[strcspn(type, "; \t\r\n")] = '\0';
+
+	/* The method and the host. */
+	method = request->method;
+	if (method == NULL)
+		method = "GET";
+	host = request->url.host;
+	if (host == NULL)
+		host = "-";
+
+	/* The line. */
+	timing = &request->timing;
+	wb_watch_line("net begun=%lld resolved=%lld connected=%lld secured=%lld sent=%lld first=%lld end=%lld bytes=%lu status=%d protocol=%d waited=%d kind=%d method=%s host=%s type=%s error=%d",
+		      (long long)timing->begun_us,
+		      (long long)timing->resolved_us,
+		      (long long)timing->connected_us,
+		      (long long)timing->secured_us,
+		      (long long)timing->sent_us,
+		      (long long)timing->first_byte_us,
+		      (long long)timing->finished_us,
+		      (unsigned long)request->response.body.length,
+		      request->response.status,
+		      timing->protocol,
+		      timing->waited_for_host,
+		      request->kind,
+		      method,
+		      host,
+		      type,
+		      error);
+}
+
+/*
  * Ends a request with an outcome: its connection closed, the TLS reason of
  * an https failure kept, its place given up, and the request goes back to
  * the caller (whose thread calls its callback).
@@ -3234,6 +3320,7 @@ loader_end(
 	/* When the request ended, and how long its steps took. */
 	request->timing.finished_us = wb_stats_now_us();
 	loader_count_timing(&request->timing);
+	loader_watch(request, error);
 
 	/* The reason an https request's connection failed, kept before the connection closes (a failure of its start is kept already). */
 	if (error != 0 && request->tls != NULL) {
