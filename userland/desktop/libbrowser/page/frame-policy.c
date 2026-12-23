@@ -579,6 +579,72 @@ page_policy_install(
 	return 0;
 }
 
+/*
+ * Gives a scan of a document the Content-Security-Policies its response's headers enforce, before the page that will
+ * check them is made, and what 'self' stands for in a <meta> one.
+ *
+ * url is the response's URL and opaque whether its headers sandbox it into an opaque origin; headers is its header
+ * lines.  'self' is decided as the document's own policies decide it.  Returns 0, or ENOMEM.
+ */
+int
+page_scan_policy(
+	struct page_scan *scan,
+	const char *headers,
+	size_t headers_length,
+	const char *url,
+	int opaque)
+{
+	struct bind_origin origin;
+	struct net_url parsed;
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	const char *self;
+	size_t name_length;
+	size_t value_length;
+	int same;
+	int error;
+
+	/* 'self' of a meta policy: the document's origin, the URL of a local file, none for an opaque origin. */
+	memset(&parsed, 0, sizeof(parsed));
+	self = NULL;
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error == 0 && !opaque)
+		error = bind_origin_of_url(&parsed, &origin);
+	net_url_release(&parsed);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error == 0 && !opaque) {
+		if (origin.kind == BIND_ORIGIN_TUPLE)
+			self = origin.text;
+		else if (origin.kind == BIND_ORIGIN_FILE)
+			self = url;
+	}
+	if (self != NULL) {
+		scan->csp_self = strdup(self);
+		if (scan->csp_self == NULL)
+			return ENOMEM;
+	}
+
+	/* Every header that enforces. */
+	if (headers == NULL || headers_length == 0)
+		return 0;
+	cursor = headers;
+	end = headers + headers_length;
+	while (policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
+		same = policy_equal(name, name_length, "content-security-policy");
+		if (!same)
+			continue;
+		error = bind_csp_set_add(&scan->csp, value, value_length, 0, url);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the scan is under the response's policies. */
+	return 0;
+}
+
 /* Reads the values of every X-Frame-Options header into a set. */
 static int
 policy_xfo_scan(

@@ -1169,6 +1169,11 @@ struct bind_csp_request {
 
 struct net_url;
 int bind_csp_add(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self);
+/* Policies read ahead of the document they govern (for what is fetched before it): they tell nothing of what they refuse. */
+struct bind_csp_set;
+int bind_csp_set_add(struct bind_csp_set **set, const char *text, size_t length, int from_meta, const char *self);
+int bind_csp_set_script(const struct bind_csp_set *set, const char *url, const char *nonce, size_t nonce_length, int *allowed);
+void bind_csp_set_free(struct bind_csp_set *set);
 int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
 int bind_csp_check_script(struct bind_window *window, struct dom_element *element, const char *url, const uint16_t *text, size_t text_length, int redirected, int *allowed, int *trusted);
 int bind_csp_inherit(struct bind_window *to, const struct bind_window *from, size_t count);

@@ -7503,7 +7503,10 @@ view_arrival_start(
 	view->arrival_cut_to = 0;
 	page_scan_init(&view->scan);
 	view->scanning = 1;
-	error = page_scan_feed(&view->scan, view->arriving_url, view->arriving.data, view->arriving.length, 0);
+	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, view->arriving_url,
+	    (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0U);
+	if (error == 0)
+		error = page_scan_feed(&view->scan, view->arriving_url, view->arriving.data, view->arriving.length, 0);
 	if (error == 0)
 		error = view_prefetch_send(view, view->arriving_url);
 
@@ -8070,7 +8073,9 @@ view_prefetch_start(
 	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
 	page_scan_init(&view->scan);
 	view->scanning = 1;
-	error = page_scan_feed(&view->scan, url, bytes, length, 1);
+	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, url, (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0U);
+	if (error == 0)
+		error = page_scan_feed(&view->scan, url, bytes, length, 1);
 
 	/* None: the document need not wait. */
 	if (error != 0 || view->scan.locations.count == 0) {
@@ -8165,6 +8170,10 @@ view_prefetch_send(
 		index = taken + step % (count - taken);
 		if (view_prefetch_pass(*(const int *)wb_vector_at(&view->scan.late, index), *(const int *)wb_vector_at(&view->scan.kinds, index)) !=
 		    step / (count - taken))
+			continue;
+
+		/* One the document's policy refuses is left to the parser, which tells of it at its tag. */
+		if (*(const int *)wb_vector_at(&view->scan.refused, index) != 0)
 			continue;
 
 		/* The entry, which owns a copy of its location; without memory none more go. */
