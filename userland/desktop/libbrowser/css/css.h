@@ -2333,8 +2333,11 @@ uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
 /* Tells whether a style makes its box a stacking context without an integer z-index; contained: layout and paint containment apply to the box. */
 int css_style_makes_context(const struct css_style *style, int contained);
-/* Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is made of); root: the element is the document's root. */
-int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root);
+/*
+ * Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is
+ * made of); root: the element is the document's root; pseudo_takes: a pseudo-element of it took a value by an explicit inherit.
+ */
+int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
 /* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
 void css_style_svg_paint_take(struct css_style *style, const struct css_style *from);
 /* Tells whether two styles have the same values of all that css_style_svg_paint_take gives. */
