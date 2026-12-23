@@ -311,6 +311,12 @@ except at an end of an operand of
 .BR ## ,
 where it is dropped as white space so that the join is the same as without
 .BR \-C .
+An argument of comments alone is still empty, as without
+.BR \-C ,
+for the
+.B ()
+of a macro with no parameters and for
+.BR __VA_OPT__ .
 A
 .B //
 comment in the arguments of a call is written as a
@@ -574,6 +580,8 @@ Replace trigraphs whatever the edition and dialect.
 Leave trigraphs as they are whatever the edition.
 The last of the three options wins, and a later
 .B \-std=
+or
+.B \-ansi
 takes back the choice: trigraphs are then replaced or not as that edition
 and dialect say.
 .TP
@@ -870,6 +878,23 @@ not defined for C90.
 .TP
 .B __BITINT_MAXWIDTH__
 64, for C23.
+.PP
+.B __STRICT_ANSI__
+is 1 when the last of
+.B \-std=
+and
+.B \-ansi
+names ISO C: a value of
+.B \-std=
+without
+.BR gnu ,
+or
+.BR \-ansi .
+It is not defined without either option, after a
+.B gnu
+value, or with
+.BR \-undef .
+The C library headers then show only the names of the edition asked for.
 .PP
 .B __ASSEMBLER__
 is 1 for assembler text.
