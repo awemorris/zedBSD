@@ -1053,6 +1053,7 @@ int page_canvas_timeout(const struct page *page);
 int page_settle(struct page *page, double budget);
 double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
+int page_needs_layout_boxes(struct page *page);
 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);

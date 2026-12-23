@@ -135,6 +135,8 @@ static void geometry_textarea_size(const struct layout_tree *tree, const struct 
 static void geometry_list_box_size(const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_lines_overflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static int geometry_layout(struct page *page);
+static int geometry_layout_whole(struct page *page);
+static int geometry_layout_as(struct page *page, int frames_too);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
 static int geometry_own_place(const struct layout_box *box);
 static void geometry_edges(const struct layout_box *box, layout_unit margin[4], layout_unit padding[4]);
@@ -1257,7 +1259,7 @@ page_rendering(
 	page->rendering = 1;
 	if (page->laid_out && page->layout.try_pending)
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
-	geometry_layout(page);
+	geometry_layout_whole(page);
 	page->rendering = 0;
 
 	/*
@@ -1283,7 +1285,7 @@ int
 page_layout_current(
 	struct page *page)
 {
-	return geometry_layout(page);
+	return geometry_layout_whole(page);
 }
 
 /*
@@ -1541,7 +1543,7 @@ page_cascaded_style(
 		return ENOENT;
 
 	/* A page laid out as it is now, or one showing a view transition, takes its boxes' styles. */
-	changed = page_needs_layout(page);
+	changed = page_needs_layout_boxes(page);
 	if (!changed || page->transition_on) {
 		error = geometry_computed_style(page, element, style);
 		return error;
@@ -2937,10 +2939,30 @@ geometry_child_size(
 	return 1;
 }
 
-/* Lays the primary Page out with its real fonts before synchronous geometry queries. */
+/*
+ * Lays the primary Page out with its real fonts before synchronous geometry queries, when its own document changed:
+ * a change of a frame's document alone leaves the boxes of the page as they are (the next rendering lays it out).
+ */
 static int
 geometry_layout(
 	struct page *page)
+{
+	return geometry_layout_as(page, 0);
+}
+
+/* The same, also when only the document of a frame changed (the rendering, and what is done for it). */
+static int
+geometry_layout_whole(
+	struct page *page)
+{
+	return geometry_layout_as(page, 1);
+}
+
+/* Lays the page out when it changed (with frames_too, when the document of one of its frames did). */
+static int
+geometry_layout_as(
+	struct page *page,
+	int frames_too)
 {
 	int changed;
 	int error;
@@ -2950,7 +2972,7 @@ geometry_layout(
 		return page->laid_out;
 
 	/* A page laid out as it is now. */
-	changed = page_needs_layout(page);
+	changed = frames_too ? page_needs_layout(page) : page_needs_layout_boxes(page);
 	if (!changed)
 		return 1;
 
@@ -3374,7 +3396,7 @@ geometry_hidden(
 	/* Only a page whose layout is out of date, with no tree being read and no view transition shown. */
 	if (!page->laid_out || page->gate_verifying || page->painting != 0 || page->laying_out || page->transition_on)
 		return 0;
-	if (!page_needs_layout(page))
+	if (!page_needs_layout_boxes(page))
 		return 0;
 
 	/* The element the node's box would be made for. */
@@ -3753,7 +3775,7 @@ page_paint_candidates(
 		return -1;
 
 	/* A page with no layout paints nothing. */
-	if (!geometry_layout(page) || page->layout.root == NULL)
+	if (!geometry_layout_whole(page) || page->layout.root == NULL)
 		return 0;
 
 	/* The walk. */
