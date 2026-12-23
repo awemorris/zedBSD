@@ -1938,29 +1938,33 @@ int
 page_sheets_fire_links(
 	struct page *page)
 {
-	struct page_link_event *list;
+	struct page_link_event *events;
+	struct page_link_event event;
 	size_t count;
-	size_t index;
 	int canceled;
 	int error;
 
-	/* The events are taken out of the page first: a handler may style the page again. */
+	/* None waits, or this is not the time for a handler. */
 	count = page->link_events.count;
 	if (count == 0)
 		return 0;
 	if (page->laying_out || vm_script_depth(page->heap) != 0)
 		return 0;
-	list = malloc(count * sizeof(*list));
-	if (list == NULL)
-		return ENOMEM;
-	memcpy(list, page->link_events.items, count * sizeof(*list));
-	page->link_events.count = 0;
 
-	/* Each element's event. */
+	/*
+	 * The events that wait now, each taken out of the page just before it is fired: the ones after it stay there, where
+	 * the page keeps their elements alive (a handler may take them out of the document), and the ones a handler's
+	 * styling adds go behind them, for the next time.
+	 */
 	error = 0;
-	for (index = 0; index < count && error == 0; index++)
-		error = bind_fire_event(page->window, &list[index].element->node, list[index].failed ? "error" : "load", 0, &canceled);
-	free(list);
+	while (count > 0 && page->link_events.count > 0 && error == 0) {
+		events = page->link_events.items;
+		event = events[0];
+		page->link_events.count--;
+		memmove(events, events + 1, page->link_events.count * sizeof(*events));
+		count--;
+		error = bind_fire_event(page->window, &event.element->node, event.failed ? "error" : "load", 0, &canceled);
+	}
 	return error;
 }
 

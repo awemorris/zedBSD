@@ -13,6 +13,7 @@
 #include "css/internal.h"
 #include "base/thread.h"
 #include "svg/svg-pathdata.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <float.h>
@@ -33,6 +34,14 @@
 
 /* The largest border image component: the largest length in pixels a page lays out (as browsers clamp it). */
 #define VALUES_BORDER_IMAGE_LARGEST	33554428.0
+
+/*
+ * The deepest nesting of functions and parentheses in a value that is
+ * parsed, and the deepest in a calculation counted from its outermost math
+ * function.  The parsers follow the nesting by recursion, so it is bounded.
+ */
+#define VALUES_NEST_MAX		128U
+#define VALUES_MATH_NEST_MAX	100U
 
 /*
  * Where the areas form of grid-template is in a row: before it, after its
@@ -1725,6 +1734,7 @@ static double values_fixed_round(int strategy, double value, double step);
 static int values_fixed_length(const struct css_token *token, double *pixels);
 static int values_math_extended(const struct css_token *token);
 static int values_math_function(const struct css_token *token);
+static int values_nests_too_deeply(const struct css_token *tokens, size_t count);
 static int values_math_fold(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token **folded, size_t *folded_count);
 static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, struct css_token *out, size_t made);
 static int values_math_needs(const struct css_token *tokens, size_t count);
@@ -2047,6 +2057,7 @@ css_parse_property(
 	int first;
 	int position;
 	int wide;
+	int too_deep;
 
 	/* Nothing is no value. */
 	*out_count = 0;
@@ -2057,6 +2068,11 @@ css_parse_property(
 	while (count > 0 && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
 		count--;
 	if (count == 0)
+		return EINVAL;
+
+	/* A value whose functions nest too deeply is none (each level is a recursion of its parser). */
+	too_deep = values_nests_too_deeply(tokens, count);
+	if (too_deep)
 		return EINVAL;
 
 	/* The math functions whose arguments are all known now become the calc() of their result. */
@@ -2072,7 +2088,7 @@ css_parse_property(
 		if (value.kind == CSS_VALUE_UNSET && css_ident_equal(&tokens[0], "revert"))
 			value.keyword = 1;
 
-		/* revert-layer is computed as unset, and told apart for what asks only whether the page gave a value. */
+		/* revert-layer by another: it takes the value of the layers below (the cascade looks it up too). */
 		if (value.kind == CSS_VALUE_UNSET && css_ident_equal(&tokens[0], "revert-layer"))
 			value.keyword = 2;
 		values_wide_keyword(property, &value, out, out_count);
@@ -3441,9 +3457,11 @@ values_color_relative(
  * up to its closing parenthesis: each name of the space's channels, and
  * alpha, stands for the origin's value of it, and the arguments are then read
  * as the function's own.  At most VALUES_RELATIVE_TOKENS tokens are read.
+ * It is kept out of line: its copy of the tokens makes a frame of several
+ * KiB, which each level of a nested relative color must not pay.
  */
 #define VALUES_RELATIVE_TOKENS 128
-static int
+static PORTABLE_NOINLINE int
 values_relative_arguments(
 	const struct css_token *tokens,
 	size_t count,
@@ -3626,8 +3644,15 @@ css_parse_color(
 	uint32_t *color)
 {
 	struct css_color value;
+	int too_deep;
 	int error;
 
+	/* A color whose functions nest too deeply is none. */
+	too_deep = values_nests_too_deeply(tokens, count);
+	if (too_deep)
+		return EINVAL;
+
+	/* The color's channels. */
 	error = css_parse_color_value(tokens, count, &value);
 	if (error != 0)
 		return error;
@@ -14347,6 +14372,58 @@ values_math_put(
 		out[made++] = token;
 	}
 	return made;
+}
+
+/*
+ * Tells whether a value's functions and parentheses nest deeper than its
+ * parsers follow, which is by recursion: a calculation may nest
+ * VALUES_MATH_NEST_MAX deep, as in Chromium, and a value VALUES_NEST_MAX.
+ */
+static int
+values_nests_too_deeply(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	size_t depth;
+	size_t math;
+	int calculation;
+
+	/* math is the depth of the outermost math function open (0 for none). */
+	depth = 0;
+	math = 0;
+	for (index = 0; index < count; index++) {
+		/* A function or a parenthesis opens a level. */
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN) {
+			depth++;
+
+			/* The outermost math function open starts the calculation's count. */
+			if (math == 0) {
+				calculation = values_math_function(&tokens[index]);
+				if (calculation)
+					math = depth;
+			}
+
+			/* Too deep a value. */
+			if (depth > VALUES_NEST_MAX)
+				return 1;
+
+			/* Too deep a calculation. */
+			if (math != 0 && depth - math >= VALUES_MATH_NEST_MAX)
+				return 1;
+			continue;
+		}
+
+		/* A closing parenthesis ends a level, and the calculation when it closes that. */
+		if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN && depth != 0) {
+			if (depth == math)
+				math = 0;
+			depth--;
+		}
+	}
+
+	/* It does not. */
+	return 0;
 }
 
 /*

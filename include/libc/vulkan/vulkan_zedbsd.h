@@ -105,7 +105,10 @@ typedef struct VkOverlayCapsZEDBSD {
  * One overlay state.  acquireFenceFd is -1, or a fence fd that becomes
  * readable when the buffer's writes are done; the call only looks at it
  * (VK_NOT_READY while it is not readable) and never closes it, so the
- * caller keeps it and asks again.
+ * caller keeps it and asks again.  vkCommitOverlayZEDBSD also reports
+ * VK_NOT_READY, changing nothing, while the output cannot take a state at
+ * once: one scheduled earlier has not been presented, or the last one is
+ * not on the screen yet.  The caller keeps the buffer and asks again.
  */
 typedef struct VkOverlayPresentZEDBSD {
     uint64_t bufferHandle;
@@ -123,6 +126,12 @@ typedef struct VkOverlayPresentZEDBSD {
 } VkOverlayPresentZEDBSD;
 
 struct gpu_image_descriptor;
+
+/*
+ * Reports the overlay's capabilities.  A scheduled state the output refused
+ * is reported here once, as VK_ERROR_OUT_OF_DATE_KHR, and VK_NOT_READY says
+ * that a scheduled state has not been decided yet; both leave pCaps zeroed.
+ */
 VkResult vkQueryOverlayCapsZEDBSD(VkSwapchainKHR swapchain, VkOverlayCapsZEDBSD *pCaps);
 VkResult vkImportOverlayBufferZEDBSD(VkDevice device, VkSwapchainKHR swapchain, int fd, const struct gpu_image_descriptor *pDescriptor, uint64_t *pHandle);
 void vkDestroyOverlayBufferZEDBSD(VkSwapchainKHR swapchain, uint64_t handle);

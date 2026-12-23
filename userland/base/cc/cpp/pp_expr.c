@@ -188,7 +188,6 @@ static const char *const gnu_attributes[] = {
 	"sentinel",
 	"may_alias",
 	"artificial",
-	"gnu_inline",
 	"leaf",
 	"nothrow",
 	"flatten",

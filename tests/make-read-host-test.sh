@@ -1,7 +1,8 @@
 #!/bin/sh
 # Host test of how make reads the lines of a makefile: what a # starts, which
 # blanks a value keeps, which characters a backslash escapes in a rule, what
-# a directive says of text after it, and how long a very long line takes.
+# a directive says of text after it, when its word is a name, what undefine
+# and an assignment inside a value do, and how long a very long line takes.
 #
 #   sh tests/make-read-host-test.sh [WORKDIR]
 #
@@ -26,9 +27,16 @@ ASAN_OPTIONS=detect_leaks=0
 export ASAN_OPTIONS
 unset MAKEFLAGS MFLAGS MAKELEVEL
 
+# A compiler without the sanitizers builds make as it is.
+SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
+echo 'int main(void) { return 0; }' >"$WORK/probe.c"
+$CC $SANITIZE "$WORK/probe.c" -o "$WORK/probe" >"$WORK/probe.log" 2>&1 &&
+    "$WORK/probe" >>"$WORK/probe.log" 2>&1 || {
+	echo "NOTE: $CC has no ASan and UBSan here: make is built without them"
+	SANITIZE=
+}
 $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
-    -Wno-incompatible-pointer-types \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Wno-incompatible-pointer-types $SANITIZE \
     "$ROOT"/userland/base/make/*.c -o "$WORK/make" >"$WORK/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	cat "$WORK/build.log"
@@ -234,6 +242,178 @@ ifeq (a,a)
 endif foo # comment
 endif# comment
 all: ; @echo yes
+EOF
+
+# So is text after else, where the branch is that of an else, and after the
+# two sides of a condition, define and endef.  A comment is no text.
+check "directives: text after them" \
+"Makefile:1: extraneous text after 'ifeq' directive
+Makefile:3: extraneous text after 'else' directive
+Makefile:6: extraneous text after 'ifneq' directive
+Makefile:10: extraneous text after 'else' directive
+Makefile:13: extraneous text after 'define' directive
+Makefile:15: extraneous text after 'endef' directive
+[2] [1] [d] [e]" <<'EOF'
+ifeq (a,b) x y
+A = 1
+else foo # comment
+A = 2
+endif # comment
+ifneq "a" "a" z
+endif
+ifeq (a,a) # comment
+B = 1
+else bar
+B = 2
+endif
+define D := q
+d
+endef z
+define E
+e
+endef # comment
+$(info [$(A)] [$(B)] [$(D)] [$(E)])
+all: ; @:
+EOF
+
+# ifdef takes one name, which may have a blank inside a reference.
+check "ifdef: one name" "[one] [none]" <<'EOF'
+one = 1
+ifdef $(or one,no such) # comment
+A = one
+endif
+ifndef $(if ,a b)
+B = none
+endif
+$(info [$(A)] [$(B)])
+all: ; @:
+EOF
+check "ifdef: two names" "Makefile:1: *** invalid syntax in conditional.  Stop." <<'EOF'
+ifdef A B
+endif
+EOF
+check "ifndef: two names" "Makefile:1: *** invalid syntax in conditional.  Stop." <<'EOF'
+ifndef $(A) B
+endif
+EOF
+
+# The word of a directive is a name when an operator or a : is after it.
+check "names: words of directives" "1b 2b 3 4 5 6 7 8 9 10 11 12 13
+export
+private
+override
+include
+7" <<'EOF'
+export = 1
+override := 2
+unexport += 3
+define ?= 4
+include = 5
+ifeq = 6
+ifdef := 7
+else = 8
+endif = 9
+vpath != echo 10
+private = 11
+undefine ::= 12
+sinclude = 13
+export export = 1b
+override override = 2b
+$(info $(export) $(override) $(unexport) $(define) $(include) $(ifeq) \
+    $(ifdef) $(else) $(endif) $(vpath) $(private) $(undefine) $(sinclude))
+all: export override include
+	@echo "$$export"
+export : ; @echo $@
+override : private ; @echo $@
+include : ; @echo $@
+private: ; @echo $@
+all: export = 7
+EOF
+
+# After undefine a variable is as if it was never set, a built-in one too; one
+# of the command line takes override undefine.  Its name may have a blank.
+check "undefine" "[] [] undefined undefined [x]
+[] [1] [] [5]" O=1 P=2 <<'EOF'
+undefine CC
+A = 1
+undefine  A # comment
+define a b
+x
+endef
+$(info [$(CC)] [$(A)] $(origin A) $(flavor CC) [$(a b)])
+N = a b
+undefine $(N)
+undefine O
+override undefine P
+undefine nothing
+A ?= 5
+$(info [$(a b)] [$(O)] [$(P)] [$(A)])
+all: ; @:
+EOF
+check "undefine: no name" "Makefile:1: *** empty variable name.  Stop." <<'EOF'
+undefine $(X)
+EOF
+
+# Bb and CA have the same hash, as Cb and DA do: one of a pair goes and the
+# other stays, whichever was set first.
+check "undefine: names with the same hash" "[undefined] [2] [3] [undefined]" <<'EOF'
+Bb = 1
+CA = 2
+Cb = 3
+DA = 4
+undefine Bb
+undefine DA
+$(info [$(origin Bb)] [$(CA)] [$(Cb)] [$(origin DA)])
+all: ; @:
+EOF
+
+# A value may assign to its own variable, or undefine it, when it is
+# expanded, so that it is made only once.
+check "eval: a variable in its own value" \
+"[abc] abc <abc> longer than it was before, to move it
+first 1 again, and longer than it was before 2 [] []
+hi
+hello" <<'EOF'
+X = $(eval X := abc)[$(X)]
+Y = $(eval Y = longer than it was before, to move it)<$(X)>
+f = $(eval f = again, and longer than it was before $$1)first $1
+U = $(eval undefine U)[$(U)]
+SHELL = $(eval SHELL := /bin/sh)$(SHELL)
+$(info $(X) $(X) $(Y) $(Y))
+$(info $(call f,1) $(call f,2) $(U) [$(U)])
+$(info $(shell echo hi))
+all: ; @echo hello
+EOF
+mkdir -p "$WORK/$((COUNT + 1))/d"
+: >"$WORK/$((COUNT + 1))/d/x.c"
+check "eval: VPATH in its own value" "d/x.c" <<'EOF'
+VPATH = $(eval VPATH := d and longer than it was before, to move it)d
+all: x.c ; @echo $^
+EOF
+check "eval: MAKEFILE_LIST while the makefiles are made" "Makefile
+two.mk
+all" <<'EOF'
+MAKEFILE_LIST += two.mk
+all: ; @echo all
+Makefile two.mk: now ; $(info $@) $(eval MAKEFILE_LIST := longer than before) @:
+now: ;
+EOF
+
+# A variable that reaches itself through what a target's += adds to is told.
+check "eval: a loop through a target's +=" \
+"make: *** Recursive variable 'V' references itself (eventually).  Stop." <<'EOF'
+V = $(W)
+W = $(V)x
+all: V += y
+all: ; @echo '$(V)'
+EOF
+
+# A SHELL that a command finds is found by /bin/sh.
+check "SHELL: from \$(shell)" "hi
+hello" <<'EOF'
+export SHELL = $(shell command -v sh)
+$(info $(shell echo hi))
+all: ; @echo hello
 EOF
 
 # Only the brackets a reference is written with hide the commas of its
@@ -488,7 +668,7 @@ a \\
 echo 'c \\
 	d'
 c \\
-	d" SHELL=/bin/bash <<'EOF'
+	d" SHELL=/bin/sh <<'EOF'
 define F
 echo 'a \
 		b'
@@ -517,11 +697,11 @@ EOF
 
 # The lines of a file may end with CR LF: a directive, a value, a define, a
 # recipe and a line that goes on have no CR.  One elsewhere stays.
+CR=$(printf '\r')
 printf '%s\r\n' 'A = x' 'ifeq ($(A),x)' 'B = y' 'else' 'endif' 'define C' 'c' \
-    'd' 'endef' '' 'D = a \' '  b' 'E = $(words 1' 'all: b' \
-    '	@echo "[$(A)] [$(B)] [$(D)]" | od -c | grep -c "\\r"; \' \
-    '	echo e' 'b: ; $(info [$(C)]) @:' | sed 's/words 1/words \r1)/' \
-    >"$WORK/crlf.mk"
+    'd' 'endef' '' 'D = a \' '  b' "E = \$(words ${CR}1)" 'all: b' \
+    '	@echo "[$(A)] [$(B)] [$(D)]" | tr -cd "\r" | wc -c | tr -d " "; \' \
+    '	echo e' 'b: ; $(info [$(C)]) @:' >"$WORK/crlf.mk"
 check "crlf: line ends" "[c
 d]
 0

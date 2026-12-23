@@ -73,10 +73,6 @@
  */
 #define FRONT_TICKS_MAX		60U
 
-/* The stack of the script thread: the interpreter's recursion and the collector's scan of it. */
-#define FRONT_STACK_64		(8U * 1024U * 1024U)
-#define FRONT_STACK_32		(2U * 1024U * 1024U)
-
 /* How far away the next timer must be for a collection that is due soon to run while the script thread waits, in milliseconds. */
 #define FRONT_IDLE_COLLECT_MS	30
 
@@ -462,9 +458,9 @@ view_front_create(
 	}
 
 	/* The script thread, with a stack for deep scripts (smaller where the address space is). */
-	stack = FRONT_STACK_64;
+	stack = WB_SCRIPT_STACK_64;
 	if (sizeof(void *) < 8U)
-		stack = FRONT_STACK_32;
+		stack = WB_SCRIPT_STACK_32;
 	error = wb_thread_start("browser-script", stack, front_run, front, &front->thread);
 	if (error != 0) {
 		wb_cond_destroy(&front->answered);
