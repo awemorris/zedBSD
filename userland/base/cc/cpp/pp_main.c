@@ -1246,6 +1246,7 @@ apply_command_line(
 	options->no_library_includes = command->no_library_includes;
 	options->pedantic = command->pedantic;
 	options->pedantic_errors = command->pedantic_errors;
+	options->strict_iso = command->strict_ansi;
 	options->warn_newline_eof = command->warn_newline_eof;
 	options->no_system_predefines = command->no_system_predefines;
 	options->keep_comments = command->keep_comments;
