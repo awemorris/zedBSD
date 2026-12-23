@@ -21,7 +21,13 @@ The child inherits the umask, the nice value, the resource limits, the
 credentials, the working directory, the process group, the session and the
 controlling terminal.
 It also inherits the signal actions, the signal mask and the alternate
-signal stack.
+signal stack; while another thread is in
+.BR system (3),
+the child gets the actions of
+.B SIGINT
+and
+.B SIGQUIT
+from before that call, unless the program has set others since.
 Pending signals are not inherited.
 Interval timers are not inherited.
 .PP
