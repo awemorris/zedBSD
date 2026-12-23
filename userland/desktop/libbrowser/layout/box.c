@@ -1261,6 +1261,36 @@ layout_fixed_to_viewport(
 }
 
 /*
+ * Tells whether a box out of the flow placed in the initial containing block is wholly before the side a horizontal
+ * document scrolls from: nothing scrolls to it, so it makes the document no taller.
+ */
+int
+layout_before_scroll_start(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_box *containing;
+	layout_unit reach;
+
+	/* One in another box counts with what else that box holds, and a vertical document's sides are left as they are. */
+	containing = layout_containing_box(box);
+	if (containing != NULL)
+		return 0;
+	if (tree->root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* How far the box reaches past the side scrolled from (a right-to-left document's is the viewport's right one). */
+	reach = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	if (tree->root->style->direction == CSS_DIRECTION_RTL)
+		reach = tree->viewport_width - box->x;
+	if (reach <= 0)
+		return 1;
+
+	/* Succeeded: some of it can be scrolled to. */
+	return 0;
+}
+
+/*
  * Tells whether a box is in the top layer (an open popover, a modal dialog, one a transition of overlay keeps there, or the
  * ::backdrop of one): it is stacked above everything in the page, whatever its z-index.
  * https://drafts.csswg.org/css-position-4/#top-layer

@@ -140,6 +140,20 @@ setTimeout(function () {
 </script>
 PAGE
 
+# A box of the initial containing block wholly left of the page makes it no taller; one partly in view does.
+cat > "$work/pages/offpage.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>html,body{margin:0}div{position:absolute;top:5000px;width:50px;height:20px}</style>
+<body><div style="left:-9999px"></div><script>
+var root = document.documentElement;
+setTimeout(function () {
+	var first = root.scrollHeight, seen = document.createElement('div');
+	seen.style.left = '-10px';
+	document.body.appendChild(seen);
+	console.log('OFFPAGE ' + first + ' then ' + root.scrollHeight);
+}, 300);
+</script>
+PAGE
+
 # A frame of the same site: its document's scroll and an element's, read after the frame grew and they shrank.
 cat > "$work/pages/frame.html" <<'PAGE'
 <!DOCTYPE html><meta charset="utf-8"><body><iframe id="f" style="width:100px;height:100px;border:0"
@@ -290,6 +304,7 @@ EL open-off-left 0,0 of 100x100
 EL textarea 500
 EL events 200,700 scroll 1 scrollend 1
 PAGE at the end scroll 1
+OFFPAGE 600 then 5020
 FRAME at the end element 200,700 scroll 1
 SKIP far 300,800 hidden 300,800
 LARGE still firing 0
@@ -298,9 +313,9 @@ LINES
 
 # Each page, run by the browser, and its lines in the order printed.
 : > "$work/got"
-for page in elements page frame skipped large paint; do
+for page in elements page offpage frame skipped large paint; do
 	timeout 60 "$browser" --run --threads --settle-ms=4000 --width=800 --height=600 "http://127.0.0.1:$port/$page.html" > "$work/$page.out" 2>&1
-	grep -o '\(EL\|PAGE\|FRAME\|SKIP\|LARGE\|PAINT\) .*' "$work/$page.out" >> "$work/got"
+	grep -o '\(EL\|PAGE\|OFFPAGE\|FRAME\|SKIP\|LARGE\|PAINT\) .*' "$work/$page.out" >> "$work/got"
 done
 
 if diff "$work/expected" "$work/got"; then

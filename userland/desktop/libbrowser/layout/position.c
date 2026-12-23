@@ -56,6 +56,7 @@ position_frozen_extent(
 {
 	const struct layout_box *child;
 	layout_unit bottom_edge;
+	int before;
 
 	/* Placing writes the document's height and what elements remember: never a task's. */
 	assert(tree->task == NULL);
@@ -65,7 +66,8 @@ position_frozen_extent(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {
 			bottom_edge = child->y + position_outer_height(child) + child->margin[CSS_BOTTOM];
-			if (bottom_edge > tree->document_height)
+			before = layout_before_scroll_start(tree, child);
+			if (!before && bottom_edge > tree->document_height)
 				tree->document_height = bottom_edge;
 		}
 		if ((child->kind == LAYOUT_BLOCK || child->kind == LAYOUT_ANONYMOUS_BLOCK) && child->reuse_recorded && !child->out_of_flow && !child->reuse_oof)
@@ -3538,6 +3540,7 @@ position_place_once(
 	int aligned_x;
 	int aligned_y;
 	int fills_y;
+	int before;
 	int error;
 
 	own = layout_style_w(tree, box);
@@ -4046,7 +4049,8 @@ placed_x:
 
 	/* A box that scrolls with the document (not a fixed one in the viewport) makes it tall enough to hold it. */
 	bottom_edge = box->y + position_outer_height(box) + box->margin[CSS_BOTTOM];
-	if (!layout_fixed_to_viewport(box) && bottom_edge > tree->document_height)
+	before = layout_before_scroll_start(tree, box);
+	if (!before && !layout_fixed_to_viewport(box) && bottom_edge > tree->document_height)
 		tree->document_height = bottom_edge;
 
 	/* Succeeded: the box is placed. */
