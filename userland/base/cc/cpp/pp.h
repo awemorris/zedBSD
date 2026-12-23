@@ -365,6 +365,7 @@ struct pp_context {
 	struct pp_context *next;	/* older context below it */
 	struct zc_vec tokens;		/* struct pp_token */
 	size_t position;
+	size_t changes_after;		/* how many of file_changes were recorded after its tokens were first read */
 };
 
 /*
@@ -460,6 +461,7 @@ struct pp_state {
 	int stopped;			/* a fatal error happened: pp_next returns 0 from now on */
 	struct zc_vec file_changes;	/* struct pp_file_change: changes of file not yet written by pp_write_text */
 	size_t file_changes_before;	/* how many of file_changes came before the token pp_next last returned; the rest a lookahead past it met */
+	size_t raw_changes_after;	/* changes_after of the context pp_read_raw last read a token from; 0 for a token of a file */
 	int keep_file_changes;		/* pp_write_text is reading with line markers: open_include and pop_source record file_changes */
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
@@ -543,6 +545,11 @@ int pp_read_raw(struct pp_state *pp, struct pp_token *token);
  * Pushes tokens to be read again first.
  */
 void pp_unread(struct pp_state *pp, const struct pp_token *tokens, size_t count);
+
+/*
+ * Pushes tokens read before the last changes_after of file_changes, to be read again first.
+ */
+void pp_unread_after(struct pp_state *pp, const struct pp_token *tokens, size_t count, size_t changes_after);
 
 /*
  * NULL when not defined.

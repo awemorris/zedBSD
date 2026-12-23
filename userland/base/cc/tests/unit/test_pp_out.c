@@ -485,6 +485,18 @@ test_line_markers(void)
 	sprintf(expected, "# 2 \"main.c\"\nF\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 4 \"main.c\" 2\nint w;\n", root_a, root_a);
 	expect_output(&test, expected);
 
+	/* A #pragma line between the name and the #include: the line is put back with the look, but is written before the header is entered once. */
+	case_init(&test, "#define F(x) x\nF\n#pragma foo\n#include \"a.h\"\nint w;\n");
+	test.include_dir = tree_root;
+	sprintf(expected, "# 2 \"main.c\"\nF\n#pragma foo\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 5 \"main.c\" 2\nint w;\n", root_a, root_a);
+	expect_output(&test, expected);
+
+	/* #pragma lines on both sides of a header with no token: the header is entered and left between them. */
+	case_init(&test, "#define F(x) x\nF\n#pragma foo\n#include \"e.h\"\n#pragma bar\nint w;\n");
+	test.include_dir = tree_root;
+	sprintf(expected, "# 2 \"main.c\"\nF\n#pragma foo\n# 1 \"%s\" 1\n# 1 \"%s\"\n# 5 \"main.c\" 2\n#pragma bar\nint w;\n", root_e, root_e);
+	expect_output(&test, expected);
+
 	/* The same name last in a header: the look leaves the header, but the name is written in it and the header left once. */
 	tree_path(root_tail, sizeof(root_tail), "tail.h");
 	case_init(&test, "#define F(x) x\n#include \"tail.h\"\nint w;\n");

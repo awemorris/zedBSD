@@ -893,8 +893,10 @@ pp_next(
 	for (;;) {
 		found = pp_read_raw(pp, token);
 
-		/* The changes of file met so far come before this token; a lookahead for a macro's parenthesis may meet more after it. */
-		pp->file_changes_before = pp->file_changes.count;
+		/* The changes of file met so far come before this token, but those a lookahead met after a token it put back; a lookahead for a macro's parenthesis may meet more after it. */
+		pp->file_changes_before = 0;
+		if (pp->raw_changes_after < pp->file_changes.count)
+			pp->file_changes_before = pp->file_changes.count - pp->raw_changes_after;
 
 		/* Reports an error that stopped the run while the token was read. */
 		if (pp->stopped)
@@ -1093,6 +1095,9 @@ pp_read_raw(
 	int hash;
 	int found;
 
+	/* A token of a file comes after every change of file met so far. */
+	pp->raw_changes_after = 0;
+
 	for (;;) {
 		/* Reads pushed tokens first, dropping each context once it is used up. */
 		while (pp->contexts != NULL) {
@@ -1101,6 +1106,7 @@ pp_read_raw(
 				pushed = zc_vec_at(&context->tokens, context->position);
 				*token = *pushed;
 				context->position++;
+				pp->raw_changes_after = context->changes_after;
 				return 1;
 			}
 
@@ -1199,6 +1205,20 @@ pp_unread(
 	const struct pp_token *tokens,
 	size_t count)
 {
+	pp_unread_after(pp, tokens, count, 0);
+}
+
+/*
+ * Pushes tokens to be read again before anything else, which were read
+ * before the last changes_after changes of file that are still to be written.
+ */
+void
+pp_unread_after(
+	struct pp_state *pp,
+	const struct pp_token *tokens,
+	size_t count,
+	size_t changes_after)
+{
 	struct pp_context *context;
 	struct pp_token *copy;
 	size_t index;
@@ -1207,6 +1227,7 @@ pp_unread(
 	context = zc_xmalloc(sizeof(*context));
 	zc_vec_init(&context->tokens, sizeof(struct pp_token));
 	context->position = 0;
+	context->changes_after = changes_after;
 	for (index = 0; index < count; index++) {
 		copy = zc_vec_push(&context->tokens);
 		*copy = tokens[index];
