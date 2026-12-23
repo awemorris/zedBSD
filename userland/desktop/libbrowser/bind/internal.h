@@ -331,9 +331,15 @@ struct bind_scroll_pending {
  */
 struct bind_window {
 	struct vm_realm *realm;
-	/* Owned windows are finalized with their realm; detached windows run no tasks. */
+	/*
+	 * An owned window is an embedding element's (or was a page's that is gone): its document's URL is the document's
+	 * own record, and its realm finalizes it.  A detached window runs no tasks.
+	 */
 	int owned;
 	int detached;
+	/* The neighbours on the host's list of its windows (bind_host.windows), while on it. */
+	struct bind_window *list_next;
+	struct bind_window **list_link;
 	/* Error dispatch and extraction are separately bounded across reentrant reporting. */
 	int reporting_error;
 	unsigned exception_reports;

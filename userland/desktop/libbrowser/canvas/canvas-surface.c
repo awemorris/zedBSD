@@ -27,6 +27,7 @@ static int canvas_own(struct canvas_surface *surface, int left, int top, int rig
 static int canvas_take(struct canvas_surface *surface, int whole);
 static void canvas_spare_listed(struct canvas_surface *surface);
 static void canvas_grow(int *rect, int left, int top, int right, int bottom);
+static void canvas_spares_release(struct canvas_spares *spares);
 static void canvas_spare_drop(struct canvas_surface *surface);
 
 /*
@@ -110,6 +111,8 @@ canvas_surface_release(
 	/* The bitmap lets go of its pixels, and the spare of its. */
 	img_bitmap_release(&surface->bitmap);
 	canvas_spare_drop(surface);
+	canvas_spares_release(surface->spares);
+	surface->spares = NULL;
 	surface->width = 0;
 	surface->height = 0;
 }
@@ -468,23 +471,23 @@ static void
 canvas_spare_listed(
 	struct canvas_surface *surface)
 {
-	struct canvas_surface **spares;
+	struct canvas_spares *spares;
 
 	/* One take more. */
 	surface->spare_takes++;
 
-	/* No list, or on it already. */
+	/* No list, one whose page is gone, or on it already. */
 	spares = surface->spares;
-	if (spares == NULL || surface->spare_previous != NULL || *spares == surface)
+	if (spares == NULL || spares->closed || surface->spare_previous != NULL || spares->first == surface)
 		return;
 
 	/* At the head of the list, with a count the sweep has not seen. */
 	surface->spare_seen = surface->spare_takes - 1U;
 	surface->spare_previous = NULL;
-	surface->spare_next = *spares;
-	if (*spares != NULL)
-		(*spares)->spare_previous = surface;
-	*spares = surface;
+	surface->spare_next = spares->first;
+	if (spares->first != NULL)
+		spares->first->spare_previous = surface;
+	spares->first = surface;
 }
 
 /* Lets go of a surface's spare (a frame that still holds the pixels keeps them), and takes the surface off its list. */
@@ -496,16 +499,85 @@ canvas_spare_drop(
 	img_bitmap_release(&surface->spare);
 
 	/* Off the list, when on it. */
-	if (surface->spares == NULL || (surface->spare_previous == NULL && *surface->spares != surface))
+	if (surface->spares == NULL || (surface->spare_previous == NULL && surface->spares->first != surface))
 		return;
 	if (surface->spare_previous != NULL)
 		surface->spare_previous->spare_next = surface->spare_next;
 	else
-		*surface->spares = surface->spare_next;
+		surface->spares->first = surface->spare_next;
 	if (surface->spare_next != NULL)
 		surface->spare_next->spare_previous = surface->spare_previous;
 	surface->spare_previous = NULL;
 	surface->spare_next = NULL;
+}
+
+/* Makes a page's list of the surfaces that have a spare, empty and held once by the page (canvas_spares_close). */
+int
+canvas_spares_create(
+	struct canvas_spares **spares)
+{
+	struct canvas_spares *made;
+
+	/* An empty list. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->holds = 1;
+
+	/* Succeeded: the page holds the list. */
+	*spares = made;
+	return 0;
+}
+
+/*
+ * Ends a page's list (NULL: none): the surfaces on it let go of their
+ * spares, and one that outlives the page is put on it no more.
+ */
+void
+canvas_spares_close(
+	struct canvas_spares *spares)
+{
+	/* A page that got no list has none to end. */
+	if (spares == NULL)
+		return;
+
+	/* Every surface on it, each taken off as its spare goes. */
+	while (spares->first != NULL)
+		canvas_spare_drop(spares->first);
+	spares->closed = 1;
+
+	/* The page's hold. */
+	canvas_spares_release(spares);
+}
+
+/* Gives a new surface the list it is put on while it has a spare (NULL: none), which it holds until it is released. */
+void
+canvas_spares_join(
+	struct canvas_surface *surface,
+	struct canvas_spares *spares)
+{
+	/* A window whose page is gone has no list. */
+	if (spares == NULL)
+		return;
+
+	/* The surface's hold. */
+	spares->holds++;
+	surface->spares = spares;
+}
+
+/* Lets go of one hold of a list (NULL: none); the last frees it. */
+static void
+canvas_spares_release(
+	struct canvas_spares *spares)
+{
+	/* No list. */
+	if (spares == NULL)
+		return;
+
+	/* The last hold's end is the list's. */
+	spares->holds--;
+	if (spares->holds == 0)
+		free(spares);
 }
 
 /*
@@ -516,14 +588,14 @@ canvas_spare_drop(
  */
 void
 canvas_spares_sweep(
-	struct canvas_surface **spares,
+	struct canvas_spares *spares,
 	double now)
 {
 	struct canvas_surface *surface;
 	struct canvas_surface *next;
 
 	/* Each surface on the list. */
-	for (surface = *spares; surface != NULL; surface = next) {
+	for (surface = spares->first; surface != NULL; surface = next) {
 		next = surface->spare_next;
 
 		/* Taken since the last sweep: kept, from now. */

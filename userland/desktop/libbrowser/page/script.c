@@ -243,6 +243,7 @@ static const char *const script_types[] = {
 	NULL
 };
 
+static void script_share_symbols(struct page *page);
 static int script_settle_network(struct page *page, double wait, double *elapsed);
 static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
@@ -1291,10 +1292,20 @@ page_start_scripts(
 	struct bind_host host;
 	int error;
 
-	/* The realm and the language's built-in objects. */
-	error = vm_realm_create(page->heap, &page->realm);
-	if (error != 0)
-		return error;
+	/* The realm: in a heap shared with other pages, one their scripts may keep after this page, which goes with its last reference. */
+	if (page->shared != NULL) {
+		error = vm_realm_create_managed(page->heap, &page->realm);
+		if (error != 0)
+			return error;
+		page->realm_cell = &page->realm->cell;
+		script_share_symbols(page);
+	} else {
+		error = vm_realm_create(page->heap, &page->realm);
+		if (error != 0)
+			return error;
+	}
+
+	/* The language's built-in objects. */
 	error = js_install_builtins(page->realm);
 	if (error != 0)
 		return error;
@@ -1302,6 +1313,7 @@ page_start_scripts(
 	/* The window, whose console goes to the page's, and whose location and cookies are the page's URL's. */
 	memset(&host, 0, sizeof(host));
 	host.context = page;
+	host.windows = &page->windows;
 	host.console = script_console;
 	host.user_agent = net_user_agent();
 	host.location = script_location;
@@ -1363,7 +1375,7 @@ page_start_scripts(
 	host.image = page_image_host;
 	host.image_current = page_image_current;
 	host.canvas_changed = page_canvas_changed;
-	host.canvas_spares = &page->canvas_spares;
+	host.canvas_spares = page->canvas_spares;
 	host.element_bitmap = page_element_bitmap;
 	host.text_system = page_text_system;
 	host.vt_pseudo_style = page_vt_pseudo_style;
@@ -1392,6 +1404,24 @@ page_start_scripts(
 
 	/* Succeeded: the page can run scripts. */
 	return 0;
+}
+
+/* Gives a page's new realm the well-known symbols of the pages that share its heap: an agent has one of each. */
+static void
+script_share_symbols(
+	struct page *page)
+{
+	struct page *other;
+	unsigned symbol;
+
+	/* The first page of the heap makes its own. */
+	if (page->shared->pages.count == 0)
+		return;
+
+	/* Any page there has them all. */
+	other = *(struct page **)wb_vector_at(&page->shared->pages, 0);
+	for (symbol = 0; symbol < VM_SYMBOLS; symbol++)
+		page->realm->symbols[symbol] = other->realm->symbols[symbol];
 }
 
 /* Waits one bounded actual loader step while recording monotonic elapsed waiting time. */
@@ -3741,7 +3771,7 @@ script_node_inserted(
 	int error;
 
 	/* A subtree that went into a template's contents is of their inert document until it moves out again. */
-	page = context;
+	page = page_of_document(context, node->document);
 	if (node->parent != NULL) {
 		inert = script_inert(node->parent);
 		if (inert != ((node->flags & DOM_NODE_TEMPLATE_INERT) != 0))
@@ -5426,7 +5456,7 @@ page_set_time(
 	bind_window_set_time(page->window, page->now);
 
 	/* The spares of the canvases no longer drawn go. */
-	canvas_spares_sweep(&page->canvas_spares, page->now);
+	canvas_spares_sweep(page->canvas_spares, page->now);
 	page_child_tree_settle(page);
 
 	/* The web fonts read while a script ran come before the timers. */
@@ -5493,7 +5523,7 @@ page_canvas_timeout(
 	const struct page *page)
 {
 	/* The sweep after the next lets a spare not taken since go. */
-	if (page->canvas_spares == NULL)
+	if (page->canvas_spares->first == NULL)
 		return -1;
 	return (int)CANVAS_SPARE_KEEP_MS;
 }

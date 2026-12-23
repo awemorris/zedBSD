@@ -3493,7 +3493,7 @@ page_canvas_changed(
 	struct page *page;
 
 	/* Only a document the page shows: its own, or that of one of its iframes. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (!page_document_shown(page, element->node.document))
 		return;
 
@@ -3548,7 +3548,7 @@ page_image_host(
 	int error;
 
 	/* Nothing is known of an element of a document the page does not show (its own, or that of one of its frames). */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (state != NULL)
 		memset(state, 0, sizeof(*state));
 	if (!page_document_shown(page, element->node.document))
@@ -3657,7 +3657,7 @@ page_image_current(
 	int found;
 	int error;
 
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || !page_document_shown(page, element->node.document))
 		return 0;
 	wb_buffer_init(&chosen);
@@ -4401,7 +4401,7 @@ page_element_bitmap(
 	int error;
 
 	/* A <video> gives the frame its element holds. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	*flags = 0;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_picture(page, element, flags);

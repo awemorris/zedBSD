@@ -18,11 +18,13 @@
 #include "base/stats.h"
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
+#include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -127,6 +129,12 @@ struct page_style_pass {
 };
 
 static void page_choose_young(struct vm_heap *heap);
+static int page_make_heap(struct vm_heap **heap, const void *stack_base);
+static void page_heap_pressure(void *context);
+static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
+static void page_trace(struct vm_heap *heap, void *context);
+static void page_record_url(struct page *page);
+static void page_leave_heap(struct page *page);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
@@ -231,6 +239,85 @@ page_choose_young(
 }
 
 /*
+ * Makes the heap several pages of one agent live in (page_create_in), whose
+ * C stack ends at stack_base; it has the limit of one page's.
+ */
+int
+page_heap_create(
+	struct page_heap **shared,
+	const void *stack_base)
+{
+	struct page_heap *made;
+	int error;
+
+	/* The heap, with no page yet. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	wb_vector_init(&made->pages, sizeof(struct page *));
+	error = page_make_heap(&made->heap, stack_base);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
+
+	/* What the pages keep only to save work goes when it is full. */
+	vm_heap_set_pressure(made->heap, page_heap_pressure, made);
+
+	/* Succeeded: pages may be made in it. */
+	*shared = made;
+	return 0;
+}
+
+/* Destroys a heap of several pages (NULL: none), which hold it no more: each was destroyed before. */
+void
+page_heap_destroy(
+	struct page_heap *shared)
+{
+	/* No heap. */
+	if (shared == NULL)
+		return;
+	assert(shared->pages.count == 0);
+
+	/* Every cell the pages left goes with it. */
+	vm_heap_set_pressure(shared->heap, NULL, NULL);
+	vm_heap_destroy(shared->heap);
+	wb_vector_release(&shared->pages);
+	free(shared);
+}
+
+/* Has each page of a full heap let go of what it keeps only to save work. */
+static void
+page_heap_pressure(
+	void *context)
+{
+	struct page_heap *shared;
+	size_t index;
+
+	shared = context;
+	for (index = 0; index < shared->pages.count; index++)
+		page_frames_make_room(*(struct page **)wb_vector_at(&shared->pages, index));
+}
+
+/* Makes a heap with a page's limit and young space, whose C stack ends at stack_base. */
+static int
+page_make_heap(
+	struct vm_heap **heap,
+	const void *stack_base)
+{
+	int error;
+
+	error = vm_heap_create(heap, PAGE_HEAP_LIMIT);
+	if (error != 0)
+		return error;
+	page_choose_young(*heap);
+	vm_heap_set_stack_base(*heap, stack_base);
+
+	/* Succeeded: the heap is empty. */
+	return 0;
+}
+
+/*
  * Makes an empty page: a heap whose C stack ends at stack_base, and an
  * empty document.
  */
@@ -239,28 +326,48 @@ page_create(
 	struct page **page,
 	const void *stack_base)
 {
+	/* A heap of its own. */
+	return page_create_in(page, stack_base, NULL);
+}
+
+/*
+ * Makes an empty page in the heap shared with the other pages of its agent
+ * (NULL: in one of its own, whose C stack ends at stack_base).  The page
+ * ends alone (page_destroy) and leaves the shared heap: what the scripts of
+ * the other pages still hold of its documents stays, retired as a removed
+ * frame's document is.
+ */
+int
+page_create_in(
+	struct page **page,
+	const void *stack_base,
+	struct page_heap *shared)
+{
 	struct page *created;
-	size_t index;
-	size_t chain;
 	int error;
 
 	/* How the layout may use threads is read (and with it whether the trees trace their boxes) before any tree is built. */
 	(void)page_parallel_mode();
 
-	/* Allocates the page and its heap. */
+	/* Allocates the page. */
 	created = calloc(1, sizeof(*created));
 	if (created == NULL)
 		return ENOMEM;
 	created->device_scale = 1.0;
-	error = vm_heap_create(&created->heap, PAGE_HEAP_LIMIT);
+	created->shared = shared;
+
+	/* Its heap: the shared one, or one of its own. */
+	error = 0;
+	if (shared != NULL)
+		created->heap = shared->heap;
+	else
+		error = page_make_heap(&created->heap, stack_base);
 	if (error != 0) {
 		free(created);
 		return error;
 	}
-	page_choose_young(created->heap);
 
-	/* Its stack ends where the caller says, and it has no images yet. */
-	vm_heap_set_stack_base(created->heap, stack_base);
+	/* It has no images, scripts or frames yet. */
 	page_images_init(created);
 	page_media_init(created);
 	page_sheets_init(created);
@@ -271,11 +378,19 @@ page_create(
 	wb_vector_init(&created->visited_urls, sizeof(char *));
 	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
 
-	/* Makes the document and keeps it alive as a root. */
+	/* Keeps the cells the page's own fields refer to alive (none yet). */
+	error = vm_heap_add_tracer(created->heap, page_trace, created);
+	if (error != 0) {
+		if (shared == NULL)
+			vm_heap_destroy(created->heap);
+		free(created);
+		return error;
+	}
+
+	/* Makes the document. */
 	created->document = dom_document_create(created->heap);
 	if (created->document == NULL) {
-		vm_heap_destroy(created->heap);
-		free(created);
+		page_destroy(created);
 		return ENOMEM;
 	}
 
@@ -283,78 +398,25 @@ page_create(
 	created->document->attribute_styled = page_attribute_styled;
 	created->document->attribute_styled_context = created;
 
-	/* Keeps the document alive as a root. */
-	error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->document);
-	if (error != 0) {
-		vm_heap_destroy(created->heap);
-		free(created);
-		return error;
-	}
-
-	/* Keeps the focused element and its document alive as roots (none yet). */
-	error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focused);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focus_document);
-	if (error != 0) {
-		vm_heap_destroy(created->heap);
-		free(created);
-		return error;
-	}
-
-	/* Keeps the pointers' elements alive as roots (none yet), and the mouse is the first pointer. */
-	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].over);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].capture);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].pending);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].pressed);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].down);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].click);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].link);
-		for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX && error == 0; chain++)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].over_chain[chain]);
-		if (error != 0) {
-			vm_heap_destroy(created->heap);
-			free(created);
-			return error;
-		}
-	}
+	/* The mouse is the first pointer. */
 	created->pointers[0].used = 1;
 	created->pointers[0].id = 1;
 	created->pointers[0].type = BIND_POINTER_MOUSE;
 	created->pointers[0].primary = 1;
 	created->next_pointer_id = 2;
 
-	/* Keeps the autofocus candidates alive as roots (none yet), and watches the document's insertions for them. */
-	error = page_autofocus_init(created);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_latch);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_shown);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_pressed);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
-	for (index = 0; error == 0 && index < PAGE_CHILD_TREES; index++)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->child_trees[index].document);
-	if (error != 0) {
-		vm_heap_destroy(created->heap);
-		free(created);
-		return error;
-	}
+	/* Watches the document's insertions for the autofocus candidates. */
+	page_autofocus_init(created);
 
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
 	created->window_focused = 1;
 
+	/* The tally of its frames, and the list of its canvases that have a spare picture. */
 	error = bind_frame_tally_create(&created->frame_tally);
+	if (error == 0)
+		error = canvas_spares_create(&created->canvas_spares);
 	if (error != 0) {
-		vm_heap_destroy(created->heap);
-		free(created);
+		page_destroy(created);
 		return error;
 	}
 
@@ -365,6 +427,15 @@ page_create(
 		return error;
 	}
 
+	/* The page is one of the shared heap's from now on. */
+	if (shared != NULL) {
+		error = wb_vector_push(&shared->pages, &created);
+		if (error != 0) {
+			page_destroy(created);
+			return error;
+		}
+	}
+
 	/* An empty page has an origin of its own until a document is loaded. */
 	created->origin = *bind_window_origin(created->window);
 
@@ -373,8 +444,87 @@ page_create(
 	return 0;
 }
 
+/* Visits a cell field of a page, when it refers to a cell. */
+static void
+page_trace_slot(
+	struct vm_heap *heap,
+	struct vm_cell **slot)
+{
+	if (*slot != NULL)
+		vm_heap_visit(heap, slot);
+}
+
+/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates and the frames' documents laid out. */
+static void
+page_trace(
+	struct vm_heap *heap,
+	void *context)
+{
+	struct page_pointer_state *pointer;
+	struct page *page;
+	size_t index;
+	size_t chain;
+
+	/* The document, its realm in a shared heap, and the focus. */
+	page = context;
+	page_trace_slot(heap, (struct vm_cell **)&page->document);
+	page_trace_slot(heap, &page->realm_cell);
+	page_trace_slot(heap, (struct vm_cell **)&page->focused);
+	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
+
+	/* What the input scrolls and presses. */
+	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
+	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
+	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
+
+	/* Each pointer's elements. */
+	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
+		pointer = &page->pointers[index];
+		page_trace_slot(heap, (struct vm_cell **)&pointer->over);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->capture);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->pending);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->pressed);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->down);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->click);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->link);
+		for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
+			page_trace_slot(heap, (struct vm_cell **)&pointer->over_chain[chain]);
+	}
+
+	/* The autofocus candidates, and the documents of the kept layouts of frames. */
+	for (index = 0; index < PAGE_AUTOFOCUS_MAX; index++)
+		page_trace_slot(heap, (struct vm_cell **)&page->autofocus[index]);
+	for (index = 0; index < PAGE_CHILD_TREES; index++)
+		page_trace_slot(heap, (struct vm_cell **)&page->child_trees[index].document);
+}
+
 /*
- * Destroys a page, its styles and its heap.
+ * Finds the page a document is shown by, for a native of one page's window
+ * that was given a node of another page of its agent: the page of the
+ * document's window, or page when the document has none that lives.
+ */
+struct page *
+page_of_document(
+	struct page *page,
+	const struct dom_document *document)
+{
+	const struct bind_window *window;
+
+	/* A page whose heap is its own is the only one there; a node of no document is asked of the caller's. */
+	if (page->shared == NULL || document == NULL)
+		return page;
+
+	/* The document's window, which a retired one's host left. */
+	window = document->view;
+	if (window == NULL || window->detached || window->host.context == NULL)
+		return page;
+	return window->host.context;
+}
+
+/*
+ * Destroys a page, its styles and its heap (one it shares stays, with what
+ * other pages' scripts still hold of this one's documents).
  */
 void
 page_destroy(
@@ -386,6 +536,10 @@ page_destroy(
 	/* A NULL page is nothing to destroy. */
 	if (page == NULL)
 		return;
+
+	/* A document that stays in a shared heap keeps its URL as its own record. */
+	if (page->shared != NULL)
+		page_record_url(page);
 
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
@@ -433,14 +587,91 @@ page_destroy(
 	page_modules_cancel(page);
 	page_scripts_release(page);
 	page_modules_release(page);
-	bind_window_destroy(page->window);
-	vm_realm_destroy(page->realm);
-	vm_heap_destroy(page->heap);
+
+	/* Its windows, and its heap when it is the page's own. */
+	if (page->shared != NULL) {
+		page_leave_heap(page);
+	} else {
+		bind_window_destroy(page->window);
+		vm_realm_destroy(page->realm);
+		vm_heap_destroy(page->heap);
+	}
+
+	/* The surfaces of canvases that stay hold the list on. */
+	canvas_spares_close(page->canvas_spares);
 	bind_frame_tally_release(page->frame_tally);
 	free(page->base);
 	free(page->base_url);
 	free(page->base_url_location);
 	free(page);
+}
+
+/* Writes the page's URL into its document's own record, which a window without a page reads (nothing when memory runs out). */
+static void
+page_record_url(
+	struct page *page)
+{
+	struct wb_buffer text;
+	struct vm_string *url;
+	int error;
+
+	/* A page that got no window has no location, and a document that has a URL of its own keeps it. */
+	if (page->window == NULL || page->window->host.location == NULL || page->document->resource_url != NULL)
+		return;
+
+	/* The location as the window's scripts read it. */
+	wb_buffer_init(&text);
+	error = page->window->host.location(page, BIND_LOCATION_HREF, &text);
+	if (error == 0) {
+		url = vm_string_from_utf8(page->heap, wb_buffer_string(&text), text.length);
+		if (url != NULL) {
+			page->document->resource_url = url;
+			dom_node_barrier(&page->document->node, url);
+		}
+	}
+	wb_buffer_release(&text);
+}
+
+/*
+ * Takes a page out of the heap it shares: its windows are left as retired
+ * ones, its document stops calling the page, and nothing of the page's is
+ * kept alive for it any more.
+ */
+static void
+page_leave_heap(
+	struct page *page)
+{
+	struct page **slot;
+	struct page *last;
+	size_t index;
+
+	/* The windows of its documents (a page that failed to be made may have none). */
+	if (page->window != NULL)
+		bind_windows_retire(page->window, &page->windows);
+
+	/* What its document called of the page. */
+	if (page->document != NULL) {
+		page->document->attribute_styled = NULL;
+		page->document->attribute_styled_context = NULL;
+		page->document->change_scope = NULL;
+		page->document->change_scope_context = NULL;
+		page->document->change_removed = NULL;
+		dom_keep_removed(page->document, 0);
+	}
+
+	/* The cells its fields refer to. */
+	vm_heap_remove_tracer(page->heap, page_trace, page);
+
+	/* Its place among the heap's pages, which the last takes (none when it failed to be made). */
+	for (index = 0; index < page->shared->pages.count; index++) {
+		slot = wb_vector_at(&page->shared->pages, index);
+		if (*slot != page)
+			continue;
+		last = *(struct page **)wb_vector_at(&page->shared->pages, page->shared->pages.count - 1U);
+		*slot = last;
+		wb_vector_pop(&page->shared->pages);
+		break;
+	}
 }
 
 /*
@@ -4484,7 +4715,7 @@ page_transition_change(
 	struct page *page;
 	int index;
 
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (page->motions == NULL || page->document == NULL)
 		return -1;
 	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
@@ -4510,7 +4741,7 @@ page_animation_elapsed(
 {
 	struct page *page;
 
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (page->motions == NULL)
 		return 0;
 	return css_motions_animation_elapsed(page->motions, element, index, elapsed);
@@ -4541,7 +4772,7 @@ page_script_animation(
 	size_t index;
 	int error;
 
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (page->motions == NULL || page->document == NULL)
 		return 0;
 	if (state == 0) {

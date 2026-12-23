@@ -276,6 +276,8 @@ struct view_remote {
 	int screen_width;
 	int screen_height;
 	struct page *own;
+	/* The heap of the frame's page, made with it and gone with it (the frame's thread's). */
+	struct page_heap *heap;
 	int told;
 	uint64_t epoch_ns;
 	int laid_width;
@@ -394,6 +396,7 @@ static void remote_notify(void *context);
 static void remote_run(void *argument);
 static void remote_round(struct view_remote *remote, struct wb_vector *taken);
 static void remote_unload(struct view_remote *remote);
+static void remote_destroy_page(struct view_remote *remote, struct page *page);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
 static void remote_click(struct view_remote *remote, const struct page_pointer *pointer);
@@ -3393,9 +3396,20 @@ remote_run(
 		remote_unload(remote);
 		remote_forget_page(remote);
 		remote_set_agent(remote, NULL);
-		page_destroy(remote->own);
+		remote_destroy_page(remote, remote->own);
 		remote->own = NULL;
 	}
+}
+
+/* Destroys a page of a frame, and the heap made for it (on the frame's thread). */
+static void
+remote_destroy_page(
+	struct view_remote *remote,
+	struct page *page)
+{
+	page_destroy(page);
+	page_heap_destroy(remote->heap);
+	remote->heap = NULL;
 }
 
 /*
@@ -3665,7 +3679,7 @@ remote_show(
 		vm_agent_task_end(agent);
 		remote_forget_page(remote);
 		remote_set_agent(remote, NULL);
-		page_destroy(remote->own);
+		remote_destroy_page(remote, remote->own);
 		remote->own = NULL;
 	}
 
@@ -3683,9 +3697,15 @@ remote_show(
 	wb_mutex_unlock(&remotes->lock);
 
 	/* The new page, its heap's stack this thread's. */
-	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, zoom, remote->dark, screen_width, screen_height, &made);
+	error = page_heap_create(&remote->heap, PORTABLE_FRAME_ADDRESS());
 	if (error != 0)
 		return;
+	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, zoom, remote->dark, screen_width, screen_height, remote->heap, &made);
+	if (error != 0) {
+		page_heap_destroy(remote->heap);
+		remote->heap = NULL;
+		return;
+	}
 
 	/* Its rounds of timers end early when an entry waits in its inbox (an input, a message), or for its animation frames and its changes. */
 	page_set_yield(made, remote_yield, remote);
@@ -3704,14 +3724,14 @@ remote_show(
 	if (entry->ancestor_urls_length != 0) {
 		error = wb_buffer_append(&made->embedder_urls, entry->ancestor_urls, entry->ancestor_urls_length);
 		if (error != 0) {
-			page_destroy(made);
+			remote_destroy_page(remote, made);
 			return;
 		}
 	}
 	if (entry->ancestor_origins_length != 0) {
 		error = wb_buffer_append(&made->embedder_origins, entry->ancestor_origins, entry->ancestor_origins_length);
 		if (error != 0) {
-			page_destroy(made);
+			remote_destroy_page(remote, made);
 			return;
 		}
 	}
@@ -3720,7 +3740,7 @@ remote_show(
 	bind_window_set_remote(made->window, &remote_child_calls, remote, 1, parent_is_top);
 	error = bind_window_set_embedder_origins(made->window, (const char *)made->embedder_origins.data, made->embedder_origins.length);
 	if (error != 0) {
-		page_destroy(made);
+		remote_destroy_page(remote, made);
 		return;
 	}
 	remote_seen_give(remote, made, 0);

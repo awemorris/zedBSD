@@ -1079,7 +1079,7 @@ page_focused_host(
 	int depth;
 
 	/* From the focused element and its document up the iframes, to the document asked about. */
-	page = context;
+	page = page_of_document(context, document);
 	active = input_focused(page);
 	walk = input_focus_document(page);
 	for (depth = 0; walk != document && depth < INPUT_DEPTH; depth++) {
@@ -1164,7 +1164,7 @@ page_focus_host(
 	int error;
 
 	/* Whether the scroll stays (preventScroll), apart from what is asked. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	keep = (how & BIND_FOCUS_KEEP_SCROLL) != 0;
 	how &= ~BIND_FOCUS_KEEP_SCROLL;
 
@@ -1262,30 +1262,17 @@ page_focus_host(
 }
 
 /*
- * Starts the page's autofocus: the candidates' slots are roots of the heap
- * (none yet), and the document tells of each node inserted into it
+ * Starts the page's autofocus, with no candidate yet (page_trace keeps them
+ * alive): the document tells of each node inserted into it
  * (input_autofocus_inserted).
  */
-int
+void
 page_autofocus_init(
 	struct page *page)
 {
-	size_t index;
-	int error;
-
-	/* The slots. */
-	for (index = 0; index < PAGE_AUTOFOCUS_MAX; index++) {
-		error = vm_heap_add_root(page->heap, (struct vm_cell **)&page->autofocus[index]);
-		if (error != 0)
-			return error;
-	}
-
 	/* The insertions. */
 	page->document->inserted = input_autofocus_inserted;
 	page->document->inserted_context = page;
-
-	/* Succeeded: the page takes the candidates its document is given. */
-	return 0;
 }
 
 /* Ends the page's autofocus: the document no longer tells the page of its insertions. */

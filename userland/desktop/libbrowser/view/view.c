@@ -5970,8 +5970,9 @@ view_make_page(
 }
 
 /*
- * Makes the page of a frame of another agent on its thread: its own heap
- * and agent (no frame calls: its iframes keep its agent and its thread),
+ * Makes the page of a frame of another agent on its thread: in the heap
+ * shared with the frames of its agent (no frame calls: its iframes keep its
+ * agent and its thread),
  * the size its parent lays it out at, the view's fonts, its console
  * through the view, the view's loader (its requests go through the
  * calling thread's client), instance and board of videos.
@@ -5986,6 +5987,7 @@ view_make_remote_page(
 	int dark,
 	int screen_width,
 	int screen_height,
+	struct page_heap *shared,
 	struct page **page)
 {
 	struct page *made;
@@ -5993,7 +5995,7 @@ view_make_remote_page(
 
 	/* The page. */
 	*page = NULL;
-	error = page_create(&made, stack_base);
+	error = page_create_in(&made, stack_base, shared);
 	if (error != 0)
 		return error;
 

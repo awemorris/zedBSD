@@ -38,6 +38,7 @@
 struct view_remotes;
 struct view_frames;
 struct page;
+struct page_heap;
 struct page_pointer;
 struct page_remote_response;
 struct dom_element;
@@ -117,6 +118,6 @@ int view_remotes_working(struct view_remotes *remotes, uint64_t by_ns);
 void view_remotes_presented(struct view_remotes *remotes);
 
 /* Makes a frame's page on its thread (view.c): the view's fonts, console, loader and instance, the size it is laid out at, its heap's stack to here. */
-int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, float zoom, int dark, int screen_width, int screen_height, struct page **page);
+int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, float zoom, int dark, int screen_width, int screen_height, struct page_heap *shared, struct page **page);
 
 #endif

@@ -479,6 +479,7 @@ bind_frame_install(
 		host.yield = parent->host.yield;
 		host.frame_removed = parent->host.frame_removed;
 		host.frame = element;
+		host.windows = parent->host.windows;
 		host.frame_tally = parent->host.frame_tally;
 		host.authenticator = parent->host.authenticator;
 		host.window_opener = parent->host.window_opener;

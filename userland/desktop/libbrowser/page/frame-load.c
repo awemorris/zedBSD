@@ -680,7 +680,8 @@ page_frames_release(
 		free(frame_cache_at(page, index));
 	}
 	wb_vector_release(&page->frame_cache);
-	vm_heap_set_pressure(page->heap, NULL, NULL);
+	if (page->shared == NULL)
+		vm_heap_set_pressure(page->heap, NULL, NULL);
 
 	/* The iframe elements it found in its document. */
 	wb_vector_release(&page->frame_elements);
@@ -3748,19 +3749,25 @@ frame_cache_settle(
 		dom_kept_release(document, oldest);
 }
 
-/*
- * Lets every document the page keeps frames of go of what it kept for them, when the page's heap is full (the frames
- * are then not read until painted again: frame_cache_tree).
- */
+/* Has the page whose own heap is full let go of what it keeps for its frames. */
 static void
 frame_cache_pressure(
 	void *context)
 {
-	struct page *page;
+	page_frames_make_room(context);
+}
+
+/*
+ * Lets every document the page keeps frames of go of what it kept for them, when the page's heap is full (the frames
+ * are then not read until painted again: frame_cache_tree).
+ */
+void
+page_frames_make_room(
+	struct page *page)
+{
 	struct frame_cache_entry *entry;
 	size_t index;
 
-	page = context;
 	for (index = 0; index < page->frame_cache.count; index++) {
 		entry = frame_cache_at(page, index);
 		if (entry->document != NULL && entry->document->keep_removed)
@@ -3793,7 +3800,10 @@ frame_cache_get(
 		free(entry);
 		return NULL;
 	}
-	vm_heap_set_pressure(page->heap, frame_cache_pressure, page);
+
+	/* The page's own heap asks it for room when it is full (one it shares asks each of its pages). */
+	if (page->shared == NULL)
+		vm_heap_set_pressure(page->heap, frame_cache_pressure, page);
 	return entry;
 }
 

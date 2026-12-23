@@ -88,7 +88,7 @@ enum bind_location_part_index {
 	BIND_LOCATION_HASH
 };
 
-struct canvas_surface;
+struct canvas_spares;
 struct css_animation;
 struct css_canvas_font;
 struct css_engine;
@@ -834,7 +834,7 @@ struct bind_host {
 	/* A canvas's picture changed: resized 1 when its bitmap came, went or changed size (the page is laid out again), 0 when it was only drawn on (painted again; may be NULL). */
 	void (*canvas_changed)(void *context, struct dom_element *element, int resized);
 	/* The list a canvas is put on while it keeps a spare picture, which the page sweeps (NULL: none). */
-	struct canvas_surface **canvas_spares;
+	struct canvas_spares *canvas_spares;
 	/*
 	 * The picture an element gives a canvas to draw (an <img>): its decoded bitmap, or NULL when it has none to draw now
 	 * (not loaded yet, or no source).  *flags is set to BIND_PICTURE_BROKEN for an image that failed to load, and
@@ -904,6 +904,11 @@ struct bind_host {
 	int (*focus)(void *context, struct dom_element *element, int how);
 	/* The frame element of a child window, known from its creation (its scripts may read it at once). */
 	struct dom_element *frame;
+	/*
+	 * The list the window is put on until it is freed (NULL: none), which its frames' windows are put on too: a host
+	 * that goes while the heap stays ends them all with it (bind_windows_retire).
+	 */
+	struct bind_window **windows;
 	/*
 	 * Gives an iframe's browsing context a thread of its own, before its
 	 * first document (0, or why not: it then has none, and its parent goes
@@ -1038,6 +1043,8 @@ int bind_document_fonts_settle(struct dom_document *document);
 void bind_window_destroy(struct bind_window *window);
 /* Cancels detached context tasks while saved script references remain valid. */
 void bind_window_detach(struct bind_window *window);
+/* Ends a host's own window and every other on its list (bind_host.windows), as it goes before their heap: they stay as detached windows that ask no host. */
+void bind_windows_retire(struct bind_window *own, struct bind_window **windows);
 /* Adds sandboxing flags (those a document's response sets) to a window's, before its document's first script runs. */
 void bind_window_sandbox_add(struct bind_window *window, unsigned flags);
 
