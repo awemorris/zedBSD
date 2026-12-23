@@ -192,6 +192,48 @@ bind_style_context_engine(
 }
 
 /*
+ * Obtains the current child Document's engine for the selectors of its
+ * scripts (querySelector, matches, closest).
+ *
+ * Matching a selector reads the tree and the element states only, so the
+ * engine holds no sheets and is not told the viewport: a query neither
+ * lays the embedding page out nor gathers the child's sheets again after
+ * each change of the tree, as a page's own engine for queries does not.
+ */
+int
+bind_style_context_query_engine(
+	struct bind_window *window,
+	struct css_engine **engine)
+{
+	int error;
+
+	/* Primary hosts and retired child Documents have no fallback engine. */
+	*engine = NULL;
+	if (!window->owned ||
+	    window->context_depth == 0 ||
+	    window->detached)
+		return 0;
+
+	/* The engine made before, or a new one. */
+	if (window->query_css == NULL) {
+		error = css_engine_create(&window->query_css, window->realm->heap);
+		if (error != 0) {
+			window->query_css = NULL;
+			return error;
+		}
+	}
+
+	/* What a selector may ask of the window, as the cascade is told it. */
+	css_engine_set_color_scheme(window->query_css, window->dark);
+	css_engine_set_screen(window->query_css, (float)window->screen_width, (float)window->screen_height);
+	css_engine_set_base_zoom(window->query_css, (float)window->device_scale);
+	*engine = window->query_css;
+
+	/* Succeeded: the caller can match the child's selectors. */
+	return 0;
+}
+
+/*
  * Computes a connected child's style with its actual ancestor inheritance.
  */
 int
@@ -314,6 +356,8 @@ bind_style_context_release(
 	/* No permanent VM roots are registered by the C context. */
 	style_context_destroy(window->style_context);
 	window->style_context = NULL;
+	css_engine_destroy(window->query_css);
+	window->query_css = NULL;
 
 	/* Succeeded: the Window no longer owns CSS engine storage. */
 	return;
