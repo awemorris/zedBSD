@@ -3696,6 +3696,69 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(extra_exists("lw.o"), 1);
 }
 
+/* Checks -Wno-error in cc and cpp: it takes back an earlier -Werror, and leaves the errors of -pedantic-errors. */
+static void
+test_no_werror_end_to_end(void)
+{
+	static const struct {
+		const char *words;
+		const char *source;
+		int expected;
+	} cases[] = {
+		{ "-Werror -Wno-error", "nw.c", 0 },
+		{ "-Wno-error -Werror", "nw.c", 1 },
+		{ "-Werror -Wno-error -Werror", "nw.c", 1 },
+		{ "-pedantic-errors -Wno-error", "nw.c", 1 },
+		{ "-Wno-error -pedantic-errors", "nw.c", 1 },
+		{ "-pedantic-errors -Wno-error", "pe.c", 1 },
+		{ "-Wno-error -pedantic-errors", "pe.c", 1 }
+	};
+	static const char *const tools[] = { "cc -E", "cpp" };
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t tool;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_no_werror_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/nw.c", "#warning note\nint nw;\n");
+	write_file_in_run("extra/pe.c", "#if 0b1\n#endif\nint pe;\n");
+	write_file_in_run("extra/nt.c", "int nt;\n");
+
+	/* Each line of words, in the compiler driver and in the preprocessor. */
+	for (tool = 0; tool < ZC_COUNTOF(tools); tool++) {
+		for (index = 0; index < ZC_COUNTOF(cases); index++) {
+			snprintf(command, sizeof(command), "'%s'/%s --target=x86_64 -nostdinc %s %s > out.txt 2> err.txt", host_bin, tools[tool], cases[index].words, cases[index].source);
+			status = run_command_in_extra(command);
+			if (status != cases[index].expected)
+				printf("  %s %s %s\n", tools[tool], cases[index].words, cases[index].source);
+			CHECK_I64(status, cases[index].expected);
+
+			/* A command that goes on still writes its warning. */
+			if (cases[index].expected == 0)
+				CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
+		}
+	}
+
+	/* The object is made once the warning is a warning again. */
+	status = run_in_extra(host_bin, "cc", "-Werror -Wno-error -c nw.c -o nw.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
+	CHECK_I64(extra_exists("nw.o"), 1);
+
+	/* The warning about -flto is one of the warnings -Wno-error leaves alone. */
+	status = run_in_extra(host_bin, "cc", "-Werror -Wno-error -flto -c nt.c -o nt.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: option `-flto' is not supported"), 1);
+	CHECK_I64(extra_exists("nt.o"), 1);
+}
+
 /* Checks the options about a missing new-line in cc and cpp: which of them make a warning (1) or an error (2) of it, and which nothing (0). */
 static void
 test_newline_eof_end_to_end(void)
@@ -3726,6 +3789,7 @@ test_newline_eof_end_to_end(void)
 		{ "-Werror=newline-eof -Wno-newline-eof nl.c", 0 },
 		{ "-Wno-newline-eof -Werror=newline-eof nl.c", 2 },
 		{ "-Werror=newline-eof -Wno-error=newline-eof nl.c", 1 },
+		{ "-Werror=newline-eof -Wno-error nl.c", 2 },
 		{ "-pedantic-errors -Werror=newline-eof -Wno-error=newline-eof nl.c", 1 },
 		{ "-Wno-error=newline-eof nl.c", 0 },
 		{ "-Werror=newline-eof -w nl.c", 0 }
@@ -5462,6 +5526,7 @@ main(void)
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();
 	test_warnings_as_errors_end_to_end();
+	test_no_werror_end_to_end();
 	test_link_words_end_to_end();
 	test_lto_end_to_end();
 	test_newline_eof_end_to_end();

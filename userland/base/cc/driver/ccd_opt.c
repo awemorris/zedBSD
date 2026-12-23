@@ -54,6 +54,7 @@ enum flag_action {
 	FLAG_NO_WARNINGS,
 	FLAG_WARN_ALL,
 	FLAG_WARNINGS_ARE_ERRORS,
+	FLAG_WARNINGS_ARE_NOT_ERRORS,
 	FLAG_VERBOSE,
 	FLAG_SHOW_INCLUDE_DIRS,
 	FLAG_PRINT_MACHINE,
@@ -330,6 +331,7 @@ static const struct flag_entry flag_table[] = {
 	{ "-w", FLAG_NO_WARNINGS },
 	{ "-Wall", FLAG_WARN_ALL },
 	{ "-Werror", FLAG_WARNINGS_ARE_ERRORS },
+	{ "-Wno-error", FLAG_WARNINGS_ARE_NOT_ERRORS },
 	{ "-v", FLAG_VERBOSE },
 	{ "-dumpmachine", FLAG_PRINT_MACHINE },
 	{ "-dumpversion", FLAG_PRINT_VERSION },
@@ -1783,6 +1785,10 @@ apply_flag(
 		break;
 	case FLAG_WARNINGS_ARE_ERRORS:
 		options->warnings_are_errors = 1;
+		break;
+	case FLAG_WARNINGS_ARE_NOT_ERRORS:
+		/* The last of -Werror and -Wno-error wins; the errors of -pedantic-errors and of -Werror=newline-eof stay. */
+		options->warnings_are_errors = 0;
 		break;
 	case FLAG_VERBOSE:
 		options->verbose = 1;

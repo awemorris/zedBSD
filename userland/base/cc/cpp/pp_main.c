@@ -80,6 +80,7 @@ enum option_kind {
 	OPTION_NO_TRIGRAPHS,
 	OPTION_ANSI,
 	OPTION_WARNINGS_ARE_ERRORS,
+	OPTION_WARNINGS_ARE_NOT_ERRORS,
 	OPTION_TRADITIONAL,
 	OPTION_VERBOSE,
 	OPTION_IDENTITY,
@@ -226,6 +227,7 @@ static const struct option_entry option_table[] = {
 	{ "-fno-trigraphs", 0, OPTION_NO_TRIGRAPHS },
 	{ "-ansi", 0, OPTION_ANSI },
 	{ "-Werror", 0, OPTION_WARNINGS_ARE_ERRORS },
+	{ "-Wno-error", 0, OPTION_WARNINGS_ARE_NOT_ERRORS },
 	{ "-Wnewline-eof", 0, OPTION_WARN_NEWLINE_EOF },
 	{ "-Wno-newline-eof", 0, OPTION_NO_WARN_NEWLINE_EOF },
 	{ "-Werror=newline-eof", 0, OPTION_NEWLINE_EOF_IS_ERROR },
@@ -790,6 +792,11 @@ read_option(
 		diag->warnings_are_errors = 1;
 		break;
 
+	case OPTION_WARNINGS_ARE_NOT_ERRORS:
+		/* The last of -Werror and -Wno-error wins; the errors of -pedantic-errors and of -Werror=newline-eof stay. */
+		diag->warnings_are_errors = 0;
+		break;
+
 	case OPTION_TRADITIONAL:
 		command->traditional = 1;
 		break;
@@ -1308,7 +1315,7 @@ usage(void)
 	      "           [-std=standard]\n", stderr);
 	fputs("           [-ansi] [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
 	      "           [-trigraphs | -fno-trigraphs] [-pedantic] [-pedantic-errors]\n"
-	      "           [-Wpedantic | -Wno-pedantic] [-w] [-Werror]\n"
+	      "           [-Wpedantic | -Wno-pedantic] [-w] [-Werror | -Wno-error]\n"
 	      "           [-Wnewline-eof | -Wno-newline-eof]\n"
 	      "           [-Werror=newline-eof | -Wno-error=newline-eof]\n"
 	      "           [-v] [--version]\n"
