@@ -68,7 +68,8 @@ enum option_kind {
 	OPTION_KEEP_ALL_COMMENTS,
 	OPTION_DUMP,
 	OPTION_FREESTANDING,
-	OPTION_HOSTED
+	OPTION_HOSTED,
+	OPTION_TRADITIONAL
 };
 
 /*
@@ -140,6 +141,7 @@ struct command_line {
 	enum pp_dump dump;		/* -dD, -dN, -dU */
 	int dump_includes;		/* -dI */
 	int freestanding;		/* -ffreestanding, until a later -fhosted */
+	int traditional;		/* -traditional, -traditional-cpp */
 	int gnu_dialect;		/* the last -std= named a GNU dialect */
 	const struct zc_target *target;
 	enum pp_standard standard;
@@ -194,7 +196,9 @@ static const struct option_entry option_table[] = {
 	{ "-CC", 0, OPTION_KEEP_ALL_COMMENTS },
 	{ "-d", 1, OPTION_DUMP },
 	{ "-ffreestanding", 0, OPTION_FREESTANDING },
-	{ "-fhosted", 0, OPTION_HOSTED }
+	{ "-fhosted", 0, OPTION_HOSTED },
+	{ "-traditional", 0, OPTION_TRADITIONAL },
+	{ "-traditional-cpp", 0, OPTION_TRADITIONAL }
 };
 
 /*
@@ -675,6 +679,10 @@ read_option(
 		/* The last of -ffreestanding and -fhosted wins. */
 		command->freestanding = (entry->kind == OPTION_FREESTANDING);
 		break;
+
+	case OPTION_TRADITIONAL:
+		command->traditional = 1;
+		break;
 	}
 
 	/* Succeeded: the option is recorded. */
@@ -1047,7 +1055,8 @@ apply_command_line(
 	options->dump_directives = command->dump;
 	options->dump_includes = command->dump_includes;
 	options->freestanding = command->freestanding;
-	options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23);
+	options->traditional = command->traditional;
+	options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23 || command->traditional != 0);
 
 	/* Copies the -D and -U options, in the order they were given. */
 	for (index = 0; index < command->defines.count; index++) {
@@ -1124,9 +1133,9 @@ usage(void)
 	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
 	      "           [-nostdinc] [-nostdlibinc] [-P] [-C | -CC]\n"
-	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n"
-	      "           [-ffreestanding] [-fhosted] [-pedantic] [-pedantic-errors] [-w]\n"
-	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
+	      "           [-dM | -dD | -dN | -dU] [-dI] [-traditional] [-target cpu]\n"
+	      "           [-std=standard] [-ffreestanding] [-fhosted] [-pedantic] [-pedantic-errors] [-w]\n", stderr);
+	fputs("           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }
 

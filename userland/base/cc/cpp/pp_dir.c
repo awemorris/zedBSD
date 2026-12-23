@@ -1095,6 +1095,7 @@ pp_read_raw(
 {
 	struct pp_context *context;
 	struct pp_token *pushed;
+	struct pp_token directive_hash;
 	struct pp_source *source;
 	size_t end;
 	int at_end;
@@ -1143,6 +1144,31 @@ pp_read_raw(
 				at_end = 1;
 			else
 				skip_group_line(pp, source);
+		} else if (pp->options->traditional != 0 && pp->options->preprocessed == 0) {
+			/* The traditional mode reads a text line as text; only a '#' in the first column begins a directive. */
+			if (source->position >= source->length) {
+				at_end = 1;
+			} else if (source->text[source->position] == '#') {
+				memset(&directive_hash, 0, sizeof(directive_hash));
+				directive_hash.kind = PP_TOKEN_PUNCTUATOR;
+				directive_hash.spelling = pp_intern(pp, "#", 1);
+				directive_hash.length = 1;
+				directive_hash.loc = pp_source_loc(source, source->position);
+				directive_hash.flags = PP_TOKEN_LINE_START;
+				directive_hash.depth = source->depth;
+				source->position++;
+				source->at_line_start = 0;
+				read_directive(pp, &directive_hash);
+			} else {
+				lexed = pp_trad_read_line(pp, source, token);
+				if (lexed > 0) {
+					if (source->guard_state == GUARD_UNDECIDED || source->guard_state == GUARD_CLOSED)
+						source->guard_state = GUARD_NONE;
+					return 1;
+				}
+				if (lexed < 0)
+					at_end = 1;
+			}
 		} else {
 			lexed = pp_lex_text_token(pp, source, token);
 			if (lexed > 0) {
@@ -3225,6 +3251,10 @@ install_predefines(
 		/* -undef keeps only __STDC__, which C90 6.8.8 requires; the target's macros are left out. */
 		if (pp->options->no_system_predefines != 0 && strcmp(define->text, "__STDC__=1") != 0)
 			continue;
+
+		/* The traditional mode is not ISO C, so __STDC__ is left out. */
+		if (pp->options->traditional != 0 && strcmp(define->text, "__STDC__=1") == 0)
+			continue;
 		pp_define_option(pp, define->text, define->undefine);
 		if (define->undefine == 0) {
 			length = strcspn(define->text, "=");
@@ -3403,6 +3433,13 @@ skip_group_line(
 	length = source->length;
 	position = source->position;
 	found_hash = 0;
+
+	/* The traditional mode knows a directive only by a '#' in the first column. */
+	if (pp->options->traditional != 0 && pp->options->preprocessed == 0) {
+		if (position < length && text[position] == '#')
+			found_hash = 1;
+		position = length;
+	}
 
 	/* Looks past white space and comments for the first character of the line. */
 	while (position < length) {

@@ -35,7 +35,8 @@ static int is_punctuator(const struct pp_token *token, const char *text);
 static int reserved_name(const struct pp_state *pp, const char *name);
 static void free_arguments(struct zc_vec *arguments);
 static uint32_t hide_set_combine(struct pp_state *pp, uint32_t left, uint32_t right, int intersect);
-static int define_from_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_vec *line);
+static int define_from_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_vec *line, const struct zc_vec *ends, size_t line_end);
+static void set_traditional_text(struct pp_state *pp, struct pp_macro *macro, const struct zc_vec *line, size_t body_start, const struct zc_vec *ends, size_t line_end);
 static void drop_definition_comments(struct zc_vec *line);
 static int expand_tokens(struct pp_state *pp, const struct pp_token *tokens, size_t count, int operators, struct zc_vec *expanded);
 static void restore_contexts(struct pp_state *pp, struct pp_context *saved);
@@ -75,18 +76,26 @@ pp_define_macro(
 	const struct zc_loc *loc)
 {
 	struct zc_vec line;
+	struct zc_vec ends;
 	struct pp_token token;
 	struct pp_token *slot;
 	const struct pp_token *name;
+	size_t *end_slot;
+	size_t line_end;
+	int keep_comments;
 	int status;
 
-	/* Starts an empty list for the tokens of the directive line. */
+	/* Starts an empty list for the tokens of the directive line, and one for where each token ends. */
 	zc_vec_init(&line, sizeof(struct pp_token));
+	zc_vec_init(&ends, sizeof(size_t));
+
+	/* The traditional mode keeps the comments of a replacement list as text, so its tokens are read without them. */
+	keep_comments = (pp->options->keep_comments > 1 && pp->options->traditional == 0);
 
 	/* Reads the tokens up to the end of the line or of the file; -CC keeps the comments too. */
 	pp->reading_definition = 1;
 	for (;;) {
-		if (pp->options->keep_comments > 1)
+		if (keep_comments != 0)
 			status = pp_lex_text_token(pp, pp->source, &token);
 		else
 			status = pp_lex_token(pp, pp->source, 0, &token);
@@ -95,17 +104,25 @@ pp_define_macro(
 
 		slot = zc_vec_push(&line);
 		*slot = token;
+		end_slot = zc_vec_push(&ends);
+		*end_slot = pp->source->position;
 	}
 	pp->reading_definition = 0;
-	if (pp->options->keep_comments > 1)
+	if (keep_comments != 0)
 		drop_definition_comments(&line);
 
+	/* The line ends at its new-line, which is not part of the replacement text. */
+	line_end = pp->source->position;
+	if (status == 0 && line_end > 0)
+		line_end--;
+
 	/* Defines the macro the line describes, and records its line for -dD and -dN. */
-	status = define_from_line(pp, loc, &line);
+	status = define_from_line(pp, loc, &line, &ends, line_end);
 	if (status == 0) {
 		name = zc_vec_at(&line, 0);
 		pp_echo_definition(pp, loc, name->spelling, pp_macro_find(pp, name->spelling));
 	}
+	zc_vec_free(&ends);
 	zc_vec_free(&line);
 }
 
@@ -202,7 +219,7 @@ pp_define_option(
 	}
 
 	/* Defines the macro. */
-	status = define_from_line(pp, &loc, &line);
+	status = define_from_line(pp, &loc, &line, NULL, 0);
 	zc_vec_free(&line);
 	free(lexed);
 	zc_buf_free(&definition);
@@ -709,7 +726,9 @@ static int
 define_from_line(
 	struct pp_state *pp,
 	const struct zc_loc *loc,
-	struct zc_vec *line)
+	struct zc_vec *line,
+	const struct zc_vec *ends,
+	size_t line_end)
 {
 	const struct pp_token *tokens;
 	const struct pp_token *token;
@@ -782,7 +801,8 @@ define_from_line(
 	/* The later standards require white space between an object-like macro's name and its replacement list (C99 6.10.3 paragraph 3). */
 	if (function_like == 0 &&
 	    count > 1 &&
-	    pp->options->standard != PP_STD_C89) {
+	    pp->options->standard != PP_STD_C89 &&
+	    pp->options->traditional == 0) {
 		if ((tokens[1].flags & PP_TOKEN_LEADING_SPACE) == 0) {
 			if (pp->options->pedantic_errors != 0)
 				zc_error(pp->diag, loc, "ISO C99 requires white space after the macro name \"%s\"", macro->name);
@@ -844,6 +864,9 @@ define_from_line(
 					if (pp->options->standard == PP_STD_C89) {
 						zc_error(pp->diag, loc, "variadic macros need C99 or later");
 						failed = 1;
+					} else if (pp->options->traditional != 0) {
+						zc_error(pp->diag, loc, "the traditional mode has no variadic macros");
+						failed = 1;
 					} else {
 						/* Hands the parameters read so far to the macro, so that the "..." can be added to them. */
 						macro->params = params;
@@ -892,8 +915,8 @@ define_from_line(
 	body_start = index;
 	body_count = count - body_start;
 
-	/* ## may not begin or end the list (C90 6.8.3.3). */
-	if (body_count > 0) {
+	/* ## may not begin or end the list (C90 6.8.3.3); the traditional mode has no such operator. */
+	if (body_count > 0 && pp->options->traditional == 0) {
 		is_paste = is_punctuator(&tokens[body_start], "##");
 		if (is_paste != 0) {
 			zc_error(pp->diag, loc, "## cannot begin the replacement list of \"%s\"", macro->name);
@@ -907,8 +930,8 @@ define_from_line(
 		}
 	}
 
-	/* In a function-like macro, # must be followed by a parameter name (C90 6.8.3.2). */
-	if (function_like != 0) {
+	/* In a function-like macro, # must be followed by a parameter name (C90 6.8.3.2); the traditional mode has no such operator. */
+	if (function_like != 0 && pp->options->traditional == 0) {
 		for (other = body_start; other < count; other++) {
 			is_hash = is_punctuator(&tokens[other], "#");
 			if (is_hash == 0)
@@ -965,6 +988,10 @@ define_from_line(
 	}
 
 	macro->body_count = (unsigned)body_count;
+
+	/* The traditional mode replaces a name by the text of the list, as written. */
+	if (pp->options->traditional != 0)
+		set_traditional_text(pp, macro, line, body_start, ends, line_end);
 
 	/* From C23 on, __VA_OPT__ must be used as the standard says. */
 	if (pp->options->standard >= PP_STD_C23) {
@@ -1677,7 +1704,7 @@ substitute_list(
 		/* A # in a function-like macro makes the string of the parameter after it (C90 6.8.3.2). */
 		is_hash = 0;
 		next_param = -1;
-		if (macro->function_like != 0)
+		if (macro->function_like != 0 && pp->options->traditional == 0)
 			is_hash = is_punctuator(body_token, "#");
 		if (is_hash != 0 && index + 1 < end) {
 			next_token = &macro->body[index + 1];
@@ -1765,9 +1792,9 @@ substitute_list(
 			/* An operand of ## is not expanded first (C90 6.8.3.3), an empty one becomes a placeholder. */
 			paste_before = 0;
 			paste_after = 0;
-			if (index > 0)
+			if (index > 0 && pp->options->traditional == 0)
 				paste_before = is_punctuator(&macro->body[index - 1], "##");
-			if (index + 1 < macro->body_count)
+			if (index + 1 < macro->body_count && pp->options->traditional == 0)
 				paste_after = is_punctuator(&macro->body[index + 1], "##");
 
 			source_tokens = zc_vec_at(arguments, (size_t)param);
@@ -1815,7 +1842,7 @@ substitute_list(
 		*slot = *body_token;
 		slot->flags &= PP_TOKEN_LEADING_SPACE;
 		is_paste = is_punctuator(body_token, "##");
-		if (is_paste != 0)
+		if (is_paste != 0 && pp->options->traditional == 0)
 			slot->flags |= PP_TOKEN_PASTE_OP;
 		if (macro->system != 0)
 			slot->flags |= PP_TOKEN_SYSTEM_HEADER;
@@ -1840,52 +1867,17 @@ expand_builtin(
 	struct zc_vec result;
 	struct zc_buf text;
 	struct pp_token *token;
-	const char *file;
-	char number[32];
 
 	/* Makes the text and the kind of the replacement token. */
 	zc_buf_init(&text);
 	zc_vec_init(&result, sizeof(struct pp_token));
 	token = zc_vec_push(&result);
 
-	/* Each built-in macro is a different computed token. */
-	switch (macro->builtin) {
-	case PP_BUILTIN_FILE:
-		/* The presumed name of the file, as a string literal. */
-		file = name->loc.file;
-		if (file == NULL)
-			file = "";
-		zc_buf_putc(&text, '"');
-		append_escaped(&text, file, 1);
-		zc_buf_putc(&text, '"');
-		token->kind = PP_TOKEN_STRING_LITERAL;
-		break;
-	case PP_BUILTIN_LINE:
-		/* The presumed line of the invocation, as a number. */
-		sprintf(number, "%lu", name->loc.line);
-		zc_buf_puts(&text, number);
+	/* Each built-in macro is a different computed token: __LINE__ a number, the others a string literal. */
+	pp_builtin_text(pp, macro->builtin, &name->loc, &text);
+	token->kind = PP_TOKEN_STRING_LITERAL;
+	if (macro->builtin == PP_BUILTIN_LINE)
 		token->kind = PP_TOKEN_PP_NUMBER;
-		break;
-	case PP_BUILTIN_DATE:
-		/* The date of the translation; the epoch if it was never set. */
-		if (pp->date_text[0] != '\0')
-			zc_buf_puts(&text, pp->date_text);
-		else
-			zc_buf_puts(&text, "\"Jan  1 1970\"");
-		token->kind = PP_TOKEN_STRING_LITERAL;
-		break;
-	case PP_BUILTIN_TIME:
-		/* The time of the translation; midnight if it was never set. */
-		if (pp->time_text[0] != '\0')
-			zc_buf_puts(&text, pp->time_text);
-		else
-			zc_buf_puts(&text, "\"00:00:00\"");
-		token->kind = PP_TOKEN_STRING_LITERAL;
-		break;
-	default:
-		zc_internal_error(__FILE__, __LINE__, "unknown built-in macro");
-		break;
-	}
 
 	/* Fills in the token at the invocation's place. */
 	token->spelling = pp_intern(pp, (const char *)text.data, text.length);
@@ -2388,4 +2380,137 @@ substitute_va_opt(
 
 	/* Succeeded: the replacement is appended. */
 	return 0;
+}
+
+/*
+ * Appends the text of a built-in macro (PP_BUILTIN_*) used at loc.
+ */
+void
+pp_builtin_text(
+	struct pp_state *pp,
+	int builtin,
+	const struct zc_loc *loc,
+	struct zc_buf *out)
+{
+	const char *file;
+	char number[32];
+
+	switch (builtin) {
+	case PP_BUILTIN_FILE:
+		/* The presumed name of the file, as a string literal. */
+		file = loc->file;
+		if (file == NULL)
+			file = "";
+		zc_buf_putc(out, '"');
+		append_escaped(out, file, 1);
+		zc_buf_putc(out, '"');
+		break;
+	case PP_BUILTIN_LINE:
+		/* The presumed line of the invocation, as a number. */
+		sprintf(number, "%lu", loc->line);
+		zc_buf_puts(out, number);
+		break;
+	case PP_BUILTIN_DATE:
+		/* The date of the translation; the epoch if it was never set. */
+		if (pp->date_text[0] != '\0')
+			zc_buf_puts(out, pp->date_text);
+		else
+			zc_buf_puts(out, "\"Jan  1 1970\"");
+		break;
+	case PP_BUILTIN_TIME:
+		/* The time of the translation; midnight if it was never set. */
+		if (pp->time_text[0] != '\0')
+			zc_buf_puts(out, pp->time_text);
+		else
+			zc_buf_puts(out, "\"00:00:00\"");
+		break;
+	default:
+		zc_internal_error(__FILE__, __LINE__, "unknown built-in macro");
+		break;
+	}
+}
+
+/*
+ * Keeps the replacement list of a macro defined in the traditional mode as
+ * text: from a #define line, the clean text after the name or parameter
+ * list up to the end of the line, comments kept and the outer white space
+ * trimmed; from -D, the tokens with one space where white space was.
+ */
+static void
+set_traditional_text(
+	struct pp_state *pp,
+	struct pp_macro *macro,
+	const struct zc_vec *line,
+	size_t body_start,
+	const struct zc_vec *ends,
+	size_t line_end)
+{
+	const struct pp_token *tokens;
+	const size_t *from_slot;
+	struct zc_buf text;
+	const char *clean;
+	size_t from;
+	size_t to;
+	size_t first;
+	size_t index;
+	int character;
+	int quote;
+
+	tokens = line->items;
+	if (ends != NULL && pp->source != NULL) {
+		/* A #define line: the text right after the last token of the name or parameters. */
+		clean = pp->source->text;
+		from_slot = zc_vec_at(ends, body_start - 1);
+		from = *from_slot;
+		to = from;
+		first = line_end;
+		quote = 0;
+		index = from;
+		while (index < line_end) {
+			character = (unsigned char)clean[index];
+			if (quote == 0 && character == '/' && index + 1 < line_end && clean[index + 1] == '*') {
+				index += 2;
+				while (index + 1 < line_end && (clean[index] != '*' || clean[index + 1] != '/'))
+					index++;
+				index += 2;
+				if (index > line_end)
+					index = line_end;
+				continue;
+			}
+			if (quote == 0 && (character == ' ' || character == '\t' || character == '\v' || character == '\f' || character == '\n')) {
+				index++;
+				continue;
+			}
+			if (quote != 0 && character == '\\' && index + 1 < line_end) {
+				index += 2;
+				to = index;
+				continue;
+			}
+			if (quote != 0 && character == quote)
+				quote = 0;
+			else if (quote == 0 && (character == '\'' || character == '"'))
+				quote = character;
+			if (first == line_end)
+				first = index;
+			index++;
+			to = index;
+		}
+		if (first == line_end)
+			first = to;
+		from = first;
+		macro->text = zc_arena_strndup(&pp->arena, clean + from, to - from);
+		macro->text_length = to - from;
+		return;
+	}
+
+	/* A command-line definition: the tokens, one space for white space. */
+	zc_buf_init(&text);
+	for (index = body_start; index < line->count; index++) {
+		if (index > body_start && (tokens[index].flags & PP_TOKEN_LEADING_SPACE) != 0)
+			zc_buf_putc(&text, ' ');
+		zc_buf_append(&text, tokens[index].spelling, tokens[index].length);
+	}
+	macro->text = zc_arena_strndup(&pp->arena, text.length != 0 ? (const char *)text.data : "", text.length);
+	macro->text_length = text.length;
+	zc_buf_free(&text);
 }

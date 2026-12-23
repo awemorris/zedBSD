@@ -91,6 +91,7 @@ static void check_program_rules(void);
 static void check_text_file(const char *relative, const char *expected);
 static void check_program_assembler(void);
 static void check_program_errors(void);
+static void check_program_traditional(void);
 
 /*
  * Fills a case with the defaults: text named main.c, no options, no
@@ -1454,6 +1455,84 @@ check_program_errors(void)
 }
 
 /*
+ * Checks the traditional mode of the cpp program: text lines read as text, and macros that replace inside quotes.
+ */
+static void
+check_program_traditional(void)
+{
+	/* White space stays as written, tabs too. */
+	tree_write("in_tr1.c", "Does cpp preserve   \"whitespace\"?\na\ttab\n");
+	expect_program("", "-P -traditional in_tr1.c out_t1.i", 0, "out_t1.i", "Does cpp preserve   \"whitespace\"?\na\ttab\n");
+	expect_program("", "-P -traditional-cpp in_tr1.c out_t1b.i", 0, "out_t1b.i", "Does cpp preserve   \"whitespace\"?\na\ttab\n");
+
+	/* A comment goes with nothing in its place, so it joins what it stands between. */
+	tree_write("in_tr2.c", "#define cat(a,b) a/**/b\ncat(ab,cd) x/**/y\n");
+	expect_program("", "-P -traditional in_tr2.c out_t2.i", 0, "out_t2.i", "abcd xy\n");
+
+	/* A parameter is replaced inside quotes, and the comment of an argument is gone. */
+	tree_write("in_tr3.c", "#define str(x) \"x\"\nstr(/* c */some text )\n");
+	expect_program("", "-P -traditional in_tr3.c out_t3.i", 0, "out_t3.i", "\"some text \"\n");
+
+	/* A quote not closed on its line is no error. */
+	tree_write("in_tr4.c", "don't\nnext\n");
+	expect_program("", "-P -traditional in_tr4.c out_t4.i", 0, "out_t4.i", "don't\nnext\n");
+
+	/* # and ## are not operators. */
+	tree_write("in_tr5.c", "#define st(x) #x\n#define pa(a,b) a##b\nst(q) pa(x,y)\n");
+	expect_program("", "-P -traditional in_tr5.c out_t5.i", 0, "out_t5.i", "#q x##y\n");
+
+	/* Only a '#' in the first column begins a directive, in a taken group and in a skipped one. */
+	tree_write("in_tr6.c", "  #define IND 1\nIND\n");
+	expect_program("", "-P -traditional in_tr6.c out_t6.i", 0, "out_t6.i", "  #define IND 1\nIND\n");
+	tree_write("in_tr7.c", "#if 0\n  #endif\n#endif\nz\n");
+	expect_program("", "-P -traditional in_tr7.c out_t7.i", 0, "out_t7.i", "z\n");
+
+	/* __STDC__ is not defined, and the other predefined macros are the same. */
+	tree_write("in_tr8.c", "__STDC__\n");
+	expect_program("", "-P -traditional in_tr8.c out_t8.i", 0, "out_t8.i", "__STDC__\n");
+	tree_write("in_tr9.c", "\n");
+	expect_program("", "-undef -traditional -dM in_tr9.c out_t9.i", 0, "out_t9.i", "#define __STDC_HOSTED__ 1\n");
+
+	/* // is no comment, whatever the standard. */
+	tree_write("in_tr10.c", "x // y\n");
+	expect_program("", "-P -std=c99 -traditional in_tr10.c out_t10.i", 0, "out_t10.i", "x // y\n");
+
+	/* A replacement that ends in an open quote goes on into the text after it. */
+	tree_write("in_tr11.c", "#define A 1\n#define open \"u\nopen here\" A\n");
+	expect_program("", "-P -traditional in_tr11.c out_t11.i", 0, "out_t11.i", "\"u here\" 1\n");
+
+	/* The arguments of a call keep their white space, a new-line is a space, a quote hides its comma, and the parenthesis may be on the next line. */
+	tree_write("in_tr12.c", "#define h(x) [x]\nh( a\n  b )  after\n");
+	expect_program("", "-P -traditional in_tr12.c out_t12.i", 0, "out_t12.i", "[ a   b ]  after\n");
+	tree_write("in_tr13.c", "#define two(a,b) <a|b>\ntwo('x,y', z)\n");
+	expect_program("", "-P -traditional in_tr13.c out_t13.i", 0, "out_t13.i", "<'x,y'| z>\n");
+	tree_write("in_tr14.c", "#define h(x) [x]\nh\n(z)\n");
+	expect_program("", "-P -traditional in_tr14.c out_t14.i", 0, "out_t14.i", "[z]\n");
+
+	/* The comments outside a replacement list are not part of it. */
+	tree_write("in_tr15.c", "#define X 1 /* x */\nX|\n");
+	expect_program("", "-P -traditional in_tr15.c out_t15.i", 0, "out_t15.i", "1|\n");
+
+	/* A variadic macro is an error; a macro that names itself is left as it stands. */
+	tree_write("in_tr16.c", "#define V(x,...) x\n");
+	expect_program("", "-P -std=c99 -traditional in_tr16.c out_t16.i", 1, NULL, NULL);
+	tree_write("in_tr17.c", "#define self self+1\nself\n");
+	expect_program("", "-P -traditional in_tr17.c out_t17.i", 0, "out_t17.i", "self+1\n");
+
+	/* A trigraph is not replaced. */
+	tree_write("in_tr18.c", "a ?\?= b\n");
+	expect_program("", "-P -traditional in_tr18.c out_t18.i", 0, "out_t18.i", "a ?\?= b\n");
+
+	/* In assembler text the number sign line is a comment, and the tab stays. */
+	tree_write("in_tr19.S", "# comment\n\tmovq %rsp, %r12\n");
+	expect_program("", "-P -x assembler-with-cpp -traditional in_tr19.S out_t19.i", 0, "out_t19.i", "\tmovq %rsp, %r12\n");
+
+	/* -dM writes the replacement list as it was written. */
+	tree_write("in_tr20.c", "#define F(a,b) a/**/b\n");
+	expect_program("", "-undef -traditional -dM in_tr20.c out_t20.i", 0, "out_t20.i", "#define __STDC_HOSTED__ 1\n#define F(a,b) a/**/b\n");
+}
+
+/*
  * Checks the cpp program through the host executable, in its files, options and exit statuses.
  */
 static void
@@ -1467,6 +1546,7 @@ test_cpp_program(void)
 	check_program_rules();
 	check_program_assembler();
 	check_program_errors();
+	check_program_traditional();
 }
 
 /*

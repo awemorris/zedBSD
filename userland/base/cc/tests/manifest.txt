@@ -37,6 +37,7 @@ cpp/pp_lex.c
 cpp/pp_macro.c
 cpp/pp_main.c
 cpp/pp_out.c
+cpp/pp_trad.c
 driver/ccd.h
 driver/ccd_c11.c
 driver/ccd_c17.c

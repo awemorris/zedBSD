@@ -784,6 +784,12 @@ pp_append_definition(
 
 	/* The replacement list after one space. */
 	zc_buf_putc(out, ' ');
+
+	/* A macro of the traditional mode keeps its list as it was written. */
+	if (macro->text != NULL) {
+		zc_buf_append(out, macro->text, macro->text_length);
+		return;
+	}
 	for (item = 0; item < macro->body_count; item++) {
 		if (item != 0 && (macro->body[item].flags & PP_TOKEN_LEADING_SPACE) != 0)
 			zc_buf_putc(out, ' ');
