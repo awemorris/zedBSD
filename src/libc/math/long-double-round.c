@@ -120,6 +120,7 @@ __libm_ld_to_int64(
 	 * cut below the unit and rounded.
 	 */
 	if (unpacked.exponent >= (int)format->precision - 1) {
+		/* Only the x87 exponent 63, which is P - 1, gets here (binary128 has P - 1 = 112): the distance is 0. */
 		distance = (unsigned int)(unpacked.exponent - ((int)format->precision - 1));
 		whole[0] = unpacked.significand[0];
 		whole[1] = unpacked.significand[1];

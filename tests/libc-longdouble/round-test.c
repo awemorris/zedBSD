@@ -654,6 +654,8 @@ check_exact_values(
 	const struct zfp_format *format)
 {
 	static const int64_t integers[] = { 1, -1, 7, -12345, (int64_t)1 << 40, -((int64_t)1 << 62) };
+	static const int past_exponents[] = { 64, 127, 128 };
+	struct zfp_bits power;
 	struct zfp_bits x;
 	struct zfp_bits large;
 	struct zfp_bits largest;
@@ -682,6 +684,12 @@ check_exact_values(
 			check_int64(format, mode, large, 1, 0, 0, 0);
 			check_integral(format, mode, largest, 1, largest, 0U, 0);
 			check_int64(format, mode, largest, 1, 0, 0, 0);
+
+			/* Nor has a power of two at or past 2^64, whose low 64 bits can all be 0. */
+			for (index = 0U; index < sizeof(past_exponents) / sizeof(past_exponents[0]); index++) {
+				power = power_value(format, sign, past_exponents[index], 0U);
+				check_int64(format, mode, power, 1, 0, 0, 0);
+			}
 		}
 	}
 }
