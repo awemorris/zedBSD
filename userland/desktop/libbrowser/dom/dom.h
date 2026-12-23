@@ -686,8 +686,21 @@ struct dom_shadow_root {
 	int slot_manual;
 	/* The binding's SameObject styleSheets list. */
 	struct vm_object *style_sheets;
-	/* A fragment whose children are the style elements of the constructed sheets adopted by the root. */
-	struct dom_node *adopted;
+	/* The constructed sheets the root adopted (NULL: none). */
+	struct dom_adopted *adopted;
+};
+
+/*
+ * The constructed sheets a document or shadow root adopted, as the style
+ * elements that hold them, in the order they apply in.  Any number of roots
+ * may have the same element, and a root may have it more than once; the
+ * elements are in no tree.  A list is never changed: a root that adopts
+ * other sheets is given another list.
+ */
+struct dom_adopted {
+	struct vm_cell cell;
+	size_t count;
+	struct dom_element *elements[];
 };
 
 /*
@@ -775,8 +788,8 @@ struct dom_document {
 	struct vm_object *all_collection;
 	/* The current native inline stylesheet query retains its SameObject wrapper. */
 	struct vm_object *style_sheets;
-	/* A fragment of the style elements of the constructed sheets the document adopted. */
-	struct dom_node *adopted;
+	/* The constructed sheets the document adopted (NULL: none). */
+	struct dom_adopted *adopted;
 	/* Initial FontFaceSet.ready and its SameObject wrapper survive GC with this Document. */
 	struct vm_object *font_set;
 	struct vm_cell *font_ready;
@@ -1207,8 +1220,8 @@ int dom_shadow_including_ancestor(const struct dom_node *a, const struct dom_nod
 struct dom_node *dom_retarget(struct dom_node *a, const struct dom_node *b);
 int dom_is_connected(const struct dom_node *node);
 struct dom_node *dom_shadow_following(const struct dom_node *node, const struct dom_node *root);
-struct dom_node *dom_adopted_sheets(struct dom_node *root, int create);
-void dom_adopted_set(struct dom_node *root, struct dom_node **nodes, size_t count);
+const struct dom_adopted *dom_adopted_sheets(const struct dom_node *root);
+int dom_adopted_set(struct dom_node *root, struct dom_element *const *elements, size_t count);
 int dom_assigned_to(const struct dom_element *slot, const struct dom_node *node);
 struct dom_node *dom_slot_next_assigned(const struct dom_element *slot, const struct dom_node *after);
 void dom_slots_inserted(struct dom_node *parent, struct dom_node *child);

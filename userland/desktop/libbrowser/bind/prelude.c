@@ -5925,10 +5925,11 @@ prelude_sheet_adopt(
 	vm_value *result)
 {
 	struct dom_node *root;
-	struct dom_node *nodes[64];
 	struct dom_node *node;
+	struct dom_element **elements;
 	size_t made;
 	unsigned index;
+	int status;
 
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
@@ -5936,14 +5937,18 @@ prelude_sheet_adopt(
 	root = bind_node_of(js_argument(args, count, 0));
 	if (root == NULL)
 		return 0;
+	elements = calloc(count, sizeof(*elements));
+	if (elements == NULL)
+		return ENOMEM;
 	made = 0;
-	for (index = 1; index < count && made < 64U; index++) {
+	for (index = 1; index < count; index++) {
 		node = bind_node_of(args[index]);
 		if (node != NULL && node->type == DOM_ELEMENT)
-			nodes[made++] = node;
+			elements[made++] = (struct dom_element *)node;
 	}
-	dom_adopted_set(root, nodes, made);
-	return 0;
+	status = dom_adopted_set(root, elements, made);
+	free(elements);
+	return status;
 }
 
 /*

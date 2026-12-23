@@ -226,6 +226,9 @@ struct cascade_registration {
 	size_t sheet;
 };
 
+/* The trees whose sheets can reach an element: its own and the eight around it that ::part() goes out to, the one it is the host of, and the one of its slot. */
+#define CASCADE_SHEET_TREES 11U
+
 /* How many places the memo of custom property lookups has (a power of two). */
 #define CASCADE_CUSTOM_MEMO 2048U
 
@@ -1189,6 +1192,7 @@ static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
+static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
 static void cascade_sheet_leave(struct css_engine *engine);
 static int cascade_share_hint_named(const struct dom_element *element, const struct dom_attribute *attribute);
@@ -5887,6 +5891,9 @@ cascade_collect(
 	size_t declaration_count;
 	size_t sheet;
 	size_t index;
+	const struct dom_node *trees[CASCADE_SHEET_TREES];
+	size_t tree_count;
+	size_t tree;
 	struct css_media_env env;
 	uint64_t mark;
 	int holds;
@@ -5915,7 +5922,17 @@ cascade_collect(
 
 	/* The rules of every sheet whose media hold and whose selectors match, in the order of the sheets. */
 	sheets = engine->sheets.items;
+	tree_count = engine->shadow_scopes ? cascade_sheet_trees(element, trees) : 0;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		/* An author's sheet of a tree whose selectors cannot reach the element has none to try (a page has as many as its shadow trees). */
+		if (engine->shadow_scopes && sheets[sheet].sheet->origin == CSS_ORIGIN_AUTHOR) {
+			for (tree = 0; tree < tree_count && trees[tree] != sheets[sheet].scope; tree++)
+				;
+			if (tree == tree_count)
+				continue;
+		}
+
+		/* Its media lists. */
 		holds = 1;
 		cascade_media_env(engine, &env);
 		for (index = 0; index < sheets[sheet].media_count && holds; index++)
@@ -5982,6 +5999,34 @@ cascade_collect(
 
 	/* Succeeded: every applying declaration is gathered. */
 	return 0;
+}
+
+/*
+ * Finds the trees whose sheets can have a selector that matches an element (a shadow root, or NULL for the document's): its
+ * own, the one it is the host of (:host), the one of the slot it may be in (::slotted()), and those of the hosts around it
+ * (::part(), which cascade_part_host follows for as many hosts).  Returns how many of CASCADE_SHEET_TREES it found.
+ */
+static size_t
+cascade_sheet_trees(
+	struct dom_element *element,
+	const struct dom_node **trees)
+{
+	const struct dom_element *host;
+	const struct dom_node *parent;
+	size_t count;
+
+	/* The tree it is the host of, and the one its parent is the host of. */
+	count = 0;
+	if (element->shadow_root != NULL)
+		trees[count++] = element->shadow_root;
+	parent = element->node.parent;
+	if (parent != NULL && parent->type == DOM_ELEMENT && ((const struct dom_element *)parent)->shadow_root != NULL)
+		trees[count++] = ((const struct dom_element *)parent)->shadow_root;
+
+	/* Its own, and outward from host to host as far as the document's. */
+	for (host = element; host != NULL && count < CASCADE_SHEET_TREES; host = trees[count - 1U] != NULL ? dom_shadow_host(trees[count - 1U]) : NULL)
+		trees[count++] = cascade_tree_scope(host);
+	return count;
 }
 
 /* Makes the engine match the selectors of one of its sheets: the element whose sheet it is, and the tree its selectors stay in. */
@@ -12342,9 +12387,8 @@ cascade_nth(
 	else if (element->node.parent != NULL)
 		cascade_children_note_parent(engine, element->node.parent, DOM_NODE_PLACE_FROM_END);
 
-	/* A root, or an element without an element parent, is not counted among siblings. */
-	other = cascade_parent_element(element);
-	if (other == NULL)
+	/* The root element, or an element in no tree, is not counted among siblings; one at the top of a shadow tree or of a fragment is. */
+	if (element->node.parent == NULL || element->node.parent->type == DOM_DOCUMENT)
 		return 0;
 
 	/* An "of" selector list counts only the elements it matches, and the element must be one of them. */
@@ -13455,9 +13499,18 @@ cascade_counted_mark(
 	struct dom_element *element,
 	unsigned features)
 {
-	if ((features & CASCADE_FEATURE_NTH_OF) != 0U && element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT &&
-	    (element->node.parent->flags & DOM_NODE_PLACE_OF) != 0U)
-		dom_changes_mark_style(element->node.parent, DOM_CHANGED_STYLE_SUBTREE);
+	struct dom_node *parent;
+
+	/* Only where the siblings were counted so. */
+	parent = element->node.parent;
+	if ((features & CASCADE_FEATURE_NTH_OF) == 0U || parent == NULL || (parent->flags & DOM_NODE_PLACE_OF) == 0U)
+		return;
+
+	/* The siblings at the top of a shadow tree are marked through its host. */
+	if (dom_shadow_host(parent) != NULL)
+		parent = &dom_shadow_host(parent)->node;
+	if (parent->type == DOM_ELEMENT)
+		dom_changes_mark_style(parent, DOM_CHANGED_STYLE_SUBTREE);
 }
 
 /*
@@ -15858,9 +15911,12 @@ cascade_share_begin(
 	if (!share->refused && parent->font_size != parent->font_size_target)
 		share->refused = 1;
 
-	/* The parent: its token while it stands for something, else its address. */
+	/*
+	 * The parent: its token while it stands for something, else its address.  A host of a shadow tree is always told by its
+	 * address: the sheets of its tree reach its children (::slotted()), and two hosts of one token have trees of their own.
+	 */
 	slot = cascade_style_slot(engine, above);
-	if (slot->element == above && !slot->stale && slot->share_epoch == engine->share_epoch)
+	if (above->shadow_root == NULL && slot->element == above && !slot->stale && slot->share_epoch == engine->share_epoch)
 		ok = cascade_share_put(&share->key, slot->share_token);
 	else
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)above | ((uint64_t)1 << 63));
