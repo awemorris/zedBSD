@@ -488,7 +488,8 @@ net_tls_read_some(
 
 /*
  * Writes what TLS can take without waiting: *sent bytes, EAGAIN when it
- * must wait for the socket (*wants says for what), or an error.
+ * must wait for the socket (*wants says for what), or an error (ECONNRESET
+ * when the server reset or closed the connection).
  */
 int
 net_tls_write_some(
@@ -501,6 +502,7 @@ net_tls_write_some(
 	int count;
 	int result;
 	int reason;
+	int broken;
 
 	/* One write. */
 	*sent = 0;
@@ -527,8 +529,15 @@ net_tls_write_some(
 		return EAGAIN;
 	}
 
-	/* Anything else ends the request. */
+	/* A connection the server reset or closed says so (its error is read before the reason is made), as a read of it does; the reason is kept too. */
+	broken = 0;
+	if (reason == SSL_ERROR_SYSCALL)
+		broken = wb_os_socket_last_error();
 	tls_fail(tls->reason, "write", tls->ssl, result);
+	if (broken == ECONNRESET || broken == EPIPE)
+		return ECONNRESET;
+
+	/* Anything else is a failure of TLS. */
 	return EPROTO;
 }
 

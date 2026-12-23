@@ -2922,28 +2922,28 @@ loader_send(
 	length = request->request.length - request->sent;
 	sent = 0;
 
-	/* Over TLS, or the socket. */
+	/* Over TLS (which says what it waits for), or the socket. */
 	if (request->tls != NULL) {
 		error = net_tls_write_some(request->tls, bytes, length, &sent, &request->wants);
-		if (error != 0)
-			return error;
 	} else {
 		error = wb_os_socket_send(request->socket, bytes, length, &sent);
-		if (error == EAGAIN) {
+		if (error == EAGAIN)
 			request->wants = WB_OS_POLL_WRITABLE;
-			return EAGAIN;
-		}
-
-		/* A kept connection the server closed is replaced once. */
-		if (error != 0 && request->reused) {
-			error = loader_retry(request);
-			return error;
-		}
-
-		/* Any other failure ends the request. */
-		if (error != 0)
-			return error;
 	}
+
+	/* The connection takes nothing now. */
+	if (error == EAGAIN)
+		return EAGAIN;
+
+	/* A kept connection the server closed is replaced once: the request did not reach the server whole. */
+	if (error != 0 && request->reused) {
+		error = loader_retry(request);
+		return error;
+	}
+
+	/* Any other failure ends the request. */
+	if (error != 0)
+		return error;
 
 	/* The bytes went; all of them means the response comes next. */
 	request->sent += sent;
@@ -2973,32 +2973,37 @@ loader_receive(
 {
 	unsigned char chunk[LOADER_CHUNK];
 	size_t received;
+	int unanswered;
 	int headed;
 	int error;
 
-	/* Over TLS, or the socket. */
+	/* Over TLS (which says what it waits for), or the socket. */
 	received = 0;
 	if (request->tls != NULL) {
 		error = net_tls_read_some(request->tls, chunk, sizeof(chunk), &received, &request->wants);
-		if (error != 0)
-			return error;
 	} else {
 		error = wb_os_socket_receive(request->socket, chunk, sizeof(chunk), &received);
-		if (error == EAGAIN) {
+		if (error == EAGAIN)
 			request->wants = WB_OS_POLL_READABLE;
-			return EAGAIN;
-		}
-
-		/* Any other failure ends the request. */
-		if (error != 0)
-			return error;
 	}
 
-	/* A kept connection closed before anything of the response came is replaced once. */
-	if (received == 0 && request->reused && request->raw.length == 0 && request->interim_bytes == 0) {
+	/* Nothing has come yet. */
+	if (error == EAGAIN)
+		return EAGAIN;
+
+	/*
+	 * A kept connection closed before anything of the response came is replaced once.  One that was reset is too, for a
+	 * request without a body: the server may have done what one with a body asked, and that one is not sent twice.
+	 */
+	unanswered = request->reused && request->raw.length == 0 && request->interim_bytes == 0;
+	if (unanswered && ((error == 0 && received == 0) || (error == ECONNRESET && !request->has_body))) {
 		error = loader_retry(request);
 		return error;
 	}
+
+	/* Any other failure ends the request. */
+	if (error != 0)
+		return error;
 
 	/* The end of the connection is the end of the response. */
 	if (received == 0) {

@@ -38,8 +38,9 @@
  * refuses (not HTTP/2, or a first SETTINGS that breaks the rules) makes its
  * place an HTTP/1.1 one from then on, and its requests go again over it.  A
  * connection that merely fails (closed, reset, silent) under a request that
- * has had no byte of a response is tried once more, when the request may be
- * sent twice: its method is idempotent, or the link had answered before.  A
+ * has had no byte of a response is sent again when it may be sent twice:
+ * twice at most when its method is idempotent (the connection made for it
+ * may fail as well), once when the link had answered before.  A
  * link that is silent is found by a PING, sent when a request goes over a
  * link that was idle for a while and when a stream's time out finds the link
  * silent.  When the connection a place's first request opens fails, the
@@ -57,6 +58,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* How many times an idempotent request whose connection failed before it was answered is sent again. */
+#define LOADER_H2_LOST_RETRIES	2
 
 static int loader_link_field(void *context, void *stream, int section, const struct hpack_field *field);
 static int loader_link_section_end(void *context, void *stream, int section, int end_stream);
@@ -1286,11 +1290,11 @@ loader_link_settle(
  * the calls of the session found):
  *  - complete: finished as a response read from a connection;
  *  - a connection that failed under it (the link is dead: the stream was
- *    lost with it, not ended): sent again once when no byte of a response
- *    came and the request may be sent twice (the link had answered before,
- *    or its method is idempotent), and always when the session refused the
- *    server's first bytes (the place does not speak HTTP/2); else ended
- *    with the error;
+ *    lost with it, not ended): sent again when no byte of a response came
+ *    and the request may be sent twice (once when the link had answered
+ *    before, LOADER_H2_LOST_RETRIES times when its method is idempotent),
+ *    and always when the session refused the server's first bytes (the
+ *    place does not speak HTTP/2); else ended with the error;
  *  - the server did not process it (retry: its GOAWAY left the stream out,
  *    or it refused the stream): sent again, within the limits of refused
  *    streams and of all the HTTP/2 reasons together;
@@ -1304,7 +1308,7 @@ loader_link_outcome(
 	struct net_request *request)
 {
 	const struct h2_end *end;
-	int again;
+	int limit;
 	int lost;
 	int error;
 
@@ -1332,15 +1336,20 @@ loader_link_outcome(
 	lost = request->lost || (end->error == EPROTO && end->by_peer);
 	if (link->dead && lost) {
 		/*
-		 * Sent again over HTTP/1.1 (the place does not speak HTTP/2), or once more when no byte of a response came and
+		 * Sent again over HTTP/1.1 (the place does not speak HTTP/2), or when no byte of a response came and
 		 * the request may be sent twice: the link had answered before (it may have been closed by the server while the
-		 * request was on its way), or the method is idempotent (RFC 9110 9.2.2).  A POST on a new link is not, and one
-		 * that must reach the server at most once is never.
+		 * request was on its way), or the method is idempotent (RFC 9110 9.2.2).  An idempotent one goes a second time:
+		 * the requests a link carried go together over the next one, which one of them, or the same road, may break too.
+		 * A POST on a new link does not go again, and one that must reach the server at most once never does.
 		 */
-		again = !request->once && (request->reused || loader_link_idempotent(request));
-		if (link->preface_failed || (again && !request->final_seen && !request->retried)) {
+		limit = 0;
+		if (!request->once && request->reused)
+			limit = 1;
+		if (!request->once && loader_link_idempotent(request))
+			limit = LOADER_H2_LOST_RETRIES;
+		if (link->preface_failed || (!request->final_seen && request->retried < limit)) {
 			if (!link->preface_failed)
-				request->retried = 1;
+				request->retried++;
 			if (request->h2_retries < LOADER_H2_RETRIES_MAX) {
 				request->h2_retries++;
 				loader_link_again(request);
@@ -1428,6 +1437,7 @@ loader_link_again(
 	request->final_seen = 0;
 	request->error_seen = 0;
 	request->lost = 0;
+	request->reason[0] = '\0';
 	request->timing.first_byte_us = 0;
 	memset(&request->end, 0, sizeof(request->end));
 
