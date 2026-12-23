@@ -904,6 +904,11 @@ test_pragma_passthrough(void)
 	test.assembler = 1;
 	expect_output(&test, "# 1 \"main.c\"\n#pragma x\ny\n");
 
+	/* #ident and #sccs are written as #ident and the string, which a macro may give. */
+	case_init(&test, "#define S \"s\"\n#ident \"a b\"\n#sccs S\nint x;\n");
+	test.line_markers = 0;
+	expect_output(&test, "#ident \"a b\"\n#ident \"s\"\nint x;\n");
+
 	/* #pragma once is understood by the preprocessor and still copied into the output. */
 	case_init(&test, "#pragma once\nint x;\n");
 	test.line_markers = 0;

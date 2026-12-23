@@ -1073,6 +1073,18 @@ macro-expanded.
 The only pragma the preprocessor acts on is
 .BR "#pragma once" ,
 which makes it read the file that holds it once.
+.TP
+.BI "#ident " string
+.TQ
+.BI "#sccs " string
+An extension, which
+.B \-pedantic
+warns about.
+The text of the line is macro-expanded first, and must be a string literal
+without a prefix.
+The line is copied to the output as
+.B #ident
+and the string.
 .PP
 Any other name after
 .B #
