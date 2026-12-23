@@ -515,6 +515,14 @@ load_object_bytes(
 		return 0;
 	}
 
+	/* The archives named before this shared object give the names wanted so far, so that the object does not take them first. */
+	status = lk_search_archives(ctx);
+	if (status != 0) {
+		zc_obj_free(object);
+		free(object);
+		return -1;
+	}
+
 	/* Adds the shared object, which keeps its symbols in the table; under --as-needed the names that are used decide later whether it is needed. */
 	file = add_file(ctx, LK_FILE_SHARED, object, path, 1);
 	ctx->has_shared = 1;
@@ -633,6 +641,9 @@ open_archive(
 	zc_hash_init(&archive->index);
 	slot = zc_vec_push(&ctx->archives);
 	*slot = archive;
+
+	/* The new archive may hold a name that is wanted, so the archives have to be searched again. */
+	ctx->archives_searched = 0;
 
 	/* Reads each ELF member into an object and indexes the names it defines. */
 	for (index = 0; index < raw_members.count; index++) {
