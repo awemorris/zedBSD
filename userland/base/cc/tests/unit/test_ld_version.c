@@ -183,6 +183,54 @@ load_text(
 	return status;
 }
 
+/* Counts the patterns a script has on one side: 0 for "global:", 1 for "local:". */
+static unsigned
+pattern_count(
+	const struct lk_version_script *script,
+	int local)
+{
+	const struct lk_version_pattern *pattern;
+	unsigned count;
+	size_t index;
+
+	/* Each pattern knows its side. */
+	count = 0;
+	for (index = 0; index < script->patterns.count; index++) {
+		pattern = zc_vec_at(&script->patterns, index);
+		if (pattern->local == local)
+			count++;
+	}
+
+	/* The number. */
+	return count;
+}
+
+/* Returns the text of the pattern of an index on one side, or an empty text. */
+static const char *
+pattern_text(
+	const struct lk_version_script *script,
+	int local,
+	unsigned wanted)
+{
+	const struct lk_version_pattern *pattern;
+	unsigned count;
+	size_t index;
+
+	/* Counts the patterns of the side up to the wanted one. */
+	count = 0;
+	for (index = 0; index < script->patterns.count; index++) {
+		pattern = zc_vec_at(&script->patterns, index);
+		if (pattern->local != local)
+			continue;
+		if (count == wanted)
+			return pattern->text;
+		count++;
+	}
+
+	/* There are not so many. */
+	return "";
+}
+
 /* Assembles a text for x86_64; the text must be accepted. */
 static struct zc_obj *
 assemble(
@@ -408,30 +456,30 @@ test_grammar(void)
 	/* The patterns go to their lists in the order written. */
 	status = load_text("{ global: a; b_*; local: *; };", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 2);
-	CHECK_U64(script.local_patterns.count, 1);
-	CHECK_STR(*(const char **)zc_vec_at(&script.global_patterns, 0), "a");
-	CHECK_STR(*(const char **)zc_vec_at(&script.global_patterns, 1), "b_*");
-	CHECK_STR(*(const char **)zc_vec_at(&script.local_patterns, 0), "*");
+	CHECK_U64(pattern_count(&script, 0), 2);
+	CHECK_U64(pattern_count(&script, 1), 1);
+	CHECK_STR(pattern_text(&script, 0, 0), "a");
+	CHECK_STR(pattern_text(&script, 0, 1), "b_*");
+	CHECK_STR(pattern_text(&script, 1, 0), "*");
 	lk_version_free(&script);
 
 	/* Local first, then global, newlines between the words, and brackets in a pattern. */
 	status = load_text("{\n\tlocal:\n\t\tx[0-9]?;\n\tglobal:\n\t\ty;\n};\n", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 1);
-	CHECK_U64(script.local_patterns.count, 1);
-	CHECK_STR(*(const char **)zc_vec_at(&script.local_patterns, 0), "x[0-9]?");
+	CHECK_U64(pattern_count(&script, 0), 1);
+	CHECK_U64(pattern_count(&script, 1), 1);
+	CHECK_STR(pattern_text(&script, 1, 0), "x[0-9]?");
 	lk_version_free(&script);
 
 	/* Patterns before any label are global, and an empty node is accepted. */
 	status = load_text("{ p; q; };", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 2);
-	CHECK_U64(script.local_patterns.count, 0);
+	CHECK_U64(pattern_count(&script, 0), 2);
+	CHECK_U64(pattern_count(&script, 1), 0);
 	lk_version_free(&script);
 	status = load_text("{ };", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 0);
+	CHECK_U64(pattern_count(&script, 0), 0);
 	lk_version_free(&script);
 }
 
@@ -446,16 +494,16 @@ test_comment(void)
 	/* Comments before the node, inside it and after the labels. */
 	status = load_text("/* x */ { global: /* y */ a; /* two\nlines */ };", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 1);
-	CHECK_STR(*(const char **)zc_vec_at(&script.global_patterns, 0), "a");
+	CHECK_U64(pattern_count(&script, 0), 1);
+	CHECK_STR(pattern_text(&script, 0, 0), "a");
 	lk_version_free(&script);
 
 	/* A "#" comment runs to the end of its line, before, inside and after the node, and at the end of the file. */
 	status = load_text("# head\n{ global: a; # tail; b;\n\tlocal: *; #\n};\n# end", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 1);
-	CHECK_U64(script.local_patterns.count, 1);
-	CHECK_STR(*(const char **)zc_vec_at(&script.global_patterns, 0), "a");
+	CHECK_U64(pattern_count(&script, 0), 1);
+	CHECK_U64(pattern_count(&script, 1), 1);
+	CHECK_STR(pattern_text(&script, 0, 0), "a");
 	lk_version_free(&script);
 
 	/* The line of a mistake after a "#" comment is counted. */
@@ -471,7 +519,7 @@ test_comment(void)
 	lk_version_free(&script);
 }
 
-/* A named node, an extern block and other shapes are errors with a message. */
+/* A named node, a broken extern block and other shapes are errors with a message. */
 static void
 test_refusals(void)
 {
@@ -485,16 +533,36 @@ test_refusals(void)
 	CHECK(contains(message, "named version nodes are not supported"));
 	lk_version_free(&script);
 
-	/* An extern block. */
-	status = load_text("{ global: extern \"C++\" { x; }; };", &script, message, sizeof(message));
+	/* An extern block of another language, of none, without its brace, with a label inside, and without its semicolon. */
+	status = load_text("{ global: extern \"Java\" { x; }; };", &script, message, sizeof(message));
 	CHECK_I64(status, -1);
-	CHECK(contains(message, "extern"));
+	CHECK(contains(message, "neither \"C\" nor \"C++\""));
+	lk_version_free(&script);
+	status = load_text("{ global: extern { x; }; };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
+	CHECK(contains(message, "expected a language"));
+	lk_version_free(&script);
+	status = load_text("{ global: extern \"C\" x; };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
+	CHECK(contains(message, "expected `{'"));
+	lk_version_free(&script);
+	status = load_text("{ extern \"C\" { local: x; }; };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
+	CHECK(contains(message, "in an extern block"));
+	lk_version_free(&script);
+	status = load_text("{ extern \"C\" { x; } };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
+	CHECK(contains(message, "after an extern block"));
 	lk_version_free(&script);
 
-	/* A name in double quotes. */
-	status = load_text("{ global: \"api_x\"; };", &script, message, sizeof(message));
+	/* A string that does not end on its line, and a string where a label goes. */
+	status = load_text("{ global: \"api_x\n; };", &script, message, sizeof(message));
 	CHECK_I64(status, -1);
-	CHECK(contains(message, "names in double quotes"));
+	CHECK(contains(message, ":1:"));
+	CHECK(contains(message, "unterminated string"));
+	lk_version_free(&script);
+	status = load_text("{ \"global\": a; };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
 	lk_version_free(&script);
 
 	/* A second node after the first. */
@@ -533,6 +601,93 @@ test_refusals(void)
 	}
 }
 
+/* Names in double quotes, and the patterns of extern blocks, go to the side of the label before them. */
+static void
+test_strings_and_extern(void)
+{
+	struct lk_version_script script;
+	char message[TEXT_MAX];
+	int status;
+
+	/* A string is the text between its quotes, a word of the grammar among them. */
+	status = load_text("{ global: \"a b\"; \"extern\"; local: \"x*\"; };", &script, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_STR(message, "");
+	CHECK_U64(pattern_count(&script, 0), 2);
+	CHECK_STR(pattern_text(&script, 0, 0), "a b");
+	CHECK_STR(pattern_text(&script, 0, 1), "extern");
+	CHECK_STR(pattern_text(&script, 1, 0), "x*");
+	lk_version_free(&script);
+
+	/* The last pattern of a block may go without its semicolon; a block may be empty. */
+	status = load_text("{ extern \"C\" { a; b }; c; local: extern \"C++\" { ns::d*; ns::~e; \"f(int, char)\"; }; extern \"C\" { }; g; };", &script, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_STR(message, "");
+	CHECK_U64(pattern_count(&script, 0), 3);
+	CHECK_STR(pattern_text(&script, 0, 0), "a");
+	CHECK_STR(pattern_text(&script, 0, 1), "b");
+	CHECK_STR(pattern_text(&script, 0, 2), "c");
+	CHECK_U64(pattern_count(&script, 1), 4);
+	CHECK_STR(pattern_text(&script, 1, 0), "ns::d*");
+	CHECK_STR(pattern_text(&script, 1, 1), "ns::~e");
+	CHECK_STR(pattern_text(&script, 1, 2), "f(int, char)");
+	CHECK_STR(pattern_text(&script, 1, 3), "g");
+	lk_version_free(&script);
+}
+
+/* A string is never a wildcard; an extern "C++" pattern matches the names that are not mangled, and a mangled name it could mean is an error. */
+static void
+test_strings_and_extern_link(void)
+{
+	struct linked result;
+	struct table_view dynsym;
+
+	/* The same characters, in quotes and not. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: \"api_*\"; \"api_y\"; local: *; };", NULL, THREE_FUNCTIONS);
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL) {
+		read_table(&result, ".dynsym", &dynsym);
+		CHECK_U64(dynsym.count, 2);
+		CHECK(view_find(&dynsym, "api_y") != 0);
+	}
+	release(&result);
+
+	/* A name and a wildcard of extern blocks. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: extern \"C++\" { api_*; }; extern \"C\" { internal_z }; local: *; extern \"C++\" { api_x; }; };", NULL, THREE_FUNCTIONS);
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL) {
+		read_table(&result, ".dynsym", &dynsym);
+		CHECK_U64(dynsym.count, 3);
+		CHECK(view_find(&dynsym, "api_y") != 0);
+		CHECK(view_find(&dynsym, "internal_z") != 0);
+	}
+	release(&result);
+
+	/* A mangled name the script has no way to tell from a C++ pattern. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: extern \"C++\" { f*; }; local: *; };", NULL, THREE_FUNCTIONS "\t.globl _Z1fv\n_Z1fv:\tret\n");
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "`_Z1fv'"));
+	release(&result);
+
+	/* The mangled name written out, and the lone "*" of a C++ block, are clear. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: extern \"C++\" { f*; }; _Z1fv; local: *; };", NULL, THREE_FUNCTIONS "\t.globl _Z1fv\n_Z1fv:\tret\n");
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL) {
+		read_table(&result, ".dynsym", &dynsym);
+		CHECK_U64(dynsym.count, 2);
+		CHECK(view_find(&dynsym, "_Z1fv") != 0);
+	}
+	release(&result);
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: api_x; local: extern \"C++\" { *; }; };", NULL, THREE_FUNCTIONS "\t.globl _Z1fv\n_Z1fv:\tret\n");
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL) {
+		read_table(&result, ".dynsym", &dynsym);
+		CHECK_U64(dynsym.count, 2);
+		CHECK(view_find(&dynsym, "api_x") != 0);
+	}
+	release(&result);
+}
+
 /* The exports.map files of the desktop libraries are read with no error. */
 static void
 test_real_scripts(void)
@@ -562,9 +717,9 @@ test_real_scripts(void)
 		fclose(log);
 		CHECK_I64(status, 0);
 		CHECK_U64(diag.error_count, 0);
-		CHECK(script.global_patterns.count >= 1);
-		CHECK_U64(script.local_patterns.count, 1);
-		CHECK_STR(*(const char **)zc_vec_at(&script.local_patterns, 0), "*");
+		CHECK(pattern_count(&script, 0) >= 1);
+		CHECK_U64(pattern_count(&script, 1), 1);
+		CHECK_STR(pattern_text(&script, 1, 0), "*");
 		lk_version_free(&script);
 	}
 }
@@ -879,6 +1034,8 @@ main(void)
 	test_grammar();
 	test_comment();
 	test_refusals();
+	test_strings_and_extern();
+	test_strings_and_extern_link();
 	test_real_scripts();
 	test_shared_link();
 	test_precedence();

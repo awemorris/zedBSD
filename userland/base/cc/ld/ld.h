@@ -692,22 +692,31 @@ void lk_symbols_settle_needed(struct lk_ctx *ctx);
 int lk_symbols_check_undefined(struct lk_ctx *ctx);
 
 /*
- * One version script: the patterns of its anonymous node.
+ * One pattern of a version script.
  */
-struct lk_version_script {
-	struct zc_vec global_patterns;	/* const char *, pointing into text */
-	struct zc_vec local_patterns;	/* const char *, pointing into text */
-	char *text;			/* the file's bytes with each pattern ended by a NUL; patterns point into it */
+struct lk_version_pattern {
+	const char *text;		/* ended by a NUL, in the script's text */
+	int local;			/* 1 after "local:", 0 for a name to export */
+	int literal;			/* written in double quotes: a name, whatever characters it has */
+	int cplusplus;			/* written in an extern "C++" block */
 };
 
 /*
- * Reads the version script at path: 0, or -1 after a diagnostic (unreadable, syntax error, a named node, extern "C++").
+ * One version script: the patterns of its anonymous node.
+ */
+struct lk_version_script {
+	struct zc_vec patterns;		/* struct lk_version_pattern, in the order of the file */
+	char *text;			/* the names of the script, each ended by a NUL; patterns point into it */
+};
+
+/*
+ * Reads the version script at path: 0, or -1 after a diagnostic (unreadable, syntax error, a named node).
  * The script is freed with lk_version_free even after a failure.
  */
 int lk_version_load(const char *path, struct lk_version_script *script, struct zc_diag *diag);
 
 /*
- * Sets version_local on each defined global or weak symbol of default or protected visibility that the script makes local: 0, or -1 when an exact name is both global and local.
+ * Sets version_local on each defined global or weak symbol of default or protected visibility that the script makes local: 0, or -1 after a diagnostic (an exact name is both global and local, or an extern "C++" pattern meets a mangled name).
  */
 int lk_version_apply(struct lk_ctx *ctx, const struct lk_version_script *script);
 

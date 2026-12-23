@@ -625,9 +625,24 @@ and
 .BR [ ]
 (see
 .BR fnmatch (3)).
-A name in double quotes, a named version node and an
-.B extern
-block are errors.
+A name in double quotes is taken as it is, whatever characters it has.
+A named version node is an error.
+.IP
+Patterns may also stand in a block
+.RB `` "extern \(dqC\(dq { " "pattern" "; ... };" ''
+or
+.RB `` "extern \(dqC++\(dq { " "pattern" "; ... };" ''.
+The first is the same as the patterns alone.
+The patterns of the second are meant for C++ names as a program writes them,
+such as
+.BR ns::name .
+.B ld
+does not read mangled names: such a pattern matches the names that are not
+mangled, and it is an error when the shared object defines a mangled name that
+no pattern writes out in full.
+The pattern
+.B *
+alone in the block is every name.
 .IP
 Only the defined global and weak names of default or protected visibility are
 looked at; undefined names, hidden names and the symbols that the linker
@@ -995,8 +1010,7 @@ The unwind tables of the inputs are dropped, and so are notes.
 Symbols of the indirect function type are an error.
 .IP \(bu 2
 A version script can only be the one anonymous node of patterns; named
-versions, version references and
-.B extern
-blocks are errors.
+versions and version references are errors, and the C++ patterns do not match
+mangled names.
 .IP \(bu 2
 Binding is never lazy, and there is no GNU hash table.

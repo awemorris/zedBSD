@@ -539,7 +539,7 @@ test_weak_reference(void)
 	unsigned info;
 	unsigned section;
 
-	/* The object is dropped; the name is weak (binding 2) and undefined (section 0). */
+	/* The object is dropped; the name is weak (binding 2) and undefined (st_shndx is 0). */
 	run(&result, LK_OUTPUT_PIE, "weak.o --as-needed libw.so");
 	CHECK_I64(result.status, 0);
 	CHECK_STR(result.needed, "");
