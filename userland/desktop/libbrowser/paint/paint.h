@@ -319,6 +319,8 @@ struct paint_frame {
 	struct paint_list list;
 	/* The lists and the page's cache that hold it; it is freed when the last lets go (changed atomically: a scene lets go on the drawing thread). */
 	unsigned refs;
+	/* Whether a box of tree has a touch-action other than auto or is a slider's (told once, as the frame is made: its boxes do not change). */
+	int touch_actions;
 };
 
 /* Lets go of a reference to a frame (the last frees it). */

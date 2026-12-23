@@ -1834,6 +1834,22 @@ page_pointer_slid(
 	return lifted->slid;
 }
 
+/*
+ * Lets go of every finger that is down, as the page is put away for going back: the rest of their input goes to the
+ * page shown next, so this one would never see them lifted, and would keep them, and the sliders they have, when it is
+ * shown again.  No event is fired: the page runs nothing any longer.
+ */
+void
+page_pointer_put_away(
+	struct page *page)
+{
+	size_t index;
+
+	/* Each pointer but the mouse's, which stays. */
+	for (index = 1; index < PAGE_POINTERS_MAX; index++)
+		pointer_touch_free(&page->pointers[index]);
+}
+
 /* Finds what the page keeps of the finger that was lifted last with a number, or NULL. */
 static const struct page_touch_prevent *
 pointer_touch_lifted(

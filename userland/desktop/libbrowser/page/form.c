@@ -50,7 +50,7 @@
 /* How near the top or the bottom of a list box the pointer of a drag scrolls it, and how far past the pointer it shows (pixels). */
 #define FORM_LIST_BELT 20
 
-/* How far a finger on a slider goes before its way is known and the value follows it (CSS pixels, as far as the gestures' own slop), and how far apart the points are that tell how a slider lies on the screen (pixels). */
+/* How far a finger on a slider goes before its way is known and the value follows it (pixels of the view, the gestures' own slop), and how far apart the points are that tell how a slider lies on the screen (pixels). */
 #define FORM_RANGE_SLOP 8
 #define FORM_RANGE_PROBE 64
 
@@ -3354,8 +3354,12 @@ page_range_touch_down(
 	int ready;
 	int error;
 
-	/* An enabled slider, as the listeners left it. */
+	/* The listeners may have let the finger go. */
 	element = state->slider;
+	if (element == NULL)
+		return 0;
+
+	/* An enabled slider, as the listeners left it. */
 	ready = element->node.type == DOM_ELEMENT;
 	if (ready)
 		ready = form_range_ready(page, element);

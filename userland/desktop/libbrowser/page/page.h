@@ -1237,6 +1237,7 @@ int page_pointer_touch(struct page *page, int what, uint32_t contact, const stru
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
 void page_pointer_drag(struct page *page, struct dom_element *slider);
 int page_pointer_slid(const struct page *page, uint32_t contact);
+void page_pointer_put_away(struct page *page);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
 int page_touch_actions_find(const struct layout_tree *tree);

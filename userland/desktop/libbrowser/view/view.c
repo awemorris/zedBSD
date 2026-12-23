@@ -6731,9 +6731,10 @@ view_keep(
 
 	/*
 	 * A page put away runs nothing: its iframes' threads end (they are made again when it is shown again), and what its
-	 * requests bring is held until then.
+	 * requests bring is held until then.  The fingers that are down are no longer its.
 	 */
 	page_frames_suspend(page);
+	page_pointer_put_away(page);
 	page->put_away = 1;
 
 	/* Room, made by letting the oldest go, and a page kept before for the same step goes too. */
