@@ -596,7 +596,7 @@ finish_translation_unit(
 	if (failed == 0)
 		resolve_aliases(ctx, 1);
 
-	/* The definitions that name no visibility get the one the options chose. */
+	/* The symbols get the visibility the declarations named, and definitions that name none the one the options chose. */
 	if (failed == 0)
 		apply_default_visibility(ctx);
 
@@ -696,8 +696,13 @@ resolve_aliases(
 }
 
 /*
- * Gives the default visibility of the options to each definition with
- * external linkage whose declarations name no visibility.
+ * Gives each module symbol the visibility its declarations named, then the
+ * default visibility of the options to each definition with external linkage
+ * whose declarations name no visibility.
+ *
+ * A declaration after the symbol was made (a later redeclaration, or one
+ * under #pragma GCC visibility) may name the visibility, so it is copied here
+ * once more for every name.
  *
  * A definition is a function with a body, an object with a definition (a
  * tentative one included) and an alias, as with GCC's -fvisibility.  A name
@@ -711,6 +716,22 @@ apply_default_visibility(
 	struct fe_symbol *entity;
 	struct ir_symbol *target;
 	size_t index;
+
+	/* Copies the visibility a declaration named to the symbol of the name. */
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind != FE_SYM_FUNCTION && entity->kind != FE_SYM_OBJECT)
+			continue;
+
+		/* Only a name that was given a visibility and reached the module has one to copy. */
+		if (entity->attrs.has_visibility == 0 || entity->ir_symbol == 0)
+			continue;
+
+		target = ir_symbol_at(ctx->module, entity->ir_symbol - 1);
+		target->visibility = entity->attrs.visibility;
+	}
 
 	/* The default visibility changes nothing. */
 	if (ctx->options->default_visibility == ZC_STV_DEFAULT)

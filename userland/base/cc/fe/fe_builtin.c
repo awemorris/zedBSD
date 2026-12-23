@@ -737,6 +737,7 @@ static void read_target_words(struct fe_ctx *ctx, const char *text, struct fe_ta
 static void read_x86_word(const struct fe_ctx *ctx, const char *word, size_t length, struct fe_target *target);
 static void read_arm64_word(const char *word, size_t length, struct fe_target *target);
 static void carry_out_options_pragma(struct fe_ctx *ctx, const struct fe_pragma *pragma);
+static void carry_out_visibility_pragma(struct fe_ctx *ctx, const struct fe_pragma *pragma);
 static void target_ask(struct fe_target *target, unsigned lost, unsigned restored);
 static const char *target_lost_word(const struct fe_target *target);
 static int target_word_in(const char *word, size_t length, const char *const *names, size_t count);
@@ -2785,6 +2786,7 @@ target_lost_word(
  * The strings of target add to the words in force, in parentheses or not.
  * push_options saves the words, pop_options goes back to the ones saved last,
  * and reset_options to the ones of the command line, which are none.
+ * visibility pushes and pops the visibility of the declarations after it.
  *
  * Values referenced: the GCC user documentation of the function specific
  * option pragmas.
@@ -2825,6 +2827,13 @@ carry_out_options_pragma(
 		return;
 	}
 
+	/* visibility keeps its own stack. */
+	different = strcmp(name, "visibility");
+	if (different == 0) {
+		carry_out_visibility_pragma(ctx, pragma);
+		return;
+	}
+
 	/* reset_options forgets them and leaves the stack. */
 	different = strcmp(name, "reset_options");
 	if (different == 0) {
@@ -2840,6 +2849,121 @@ carry_out_options_pragma(
 
 	ctx->pragma_target = ctx->target_stack->target;
 	ctx->target_stack = ctx->target_stack->next;
+}
+
+/*
+ * Carries out "#pragma GCC visibility push(NAME)" or "pop".
+ *
+ * The words of the line are compared by their spelling, not as tokens of the
+ * front end, where "default" is a keyword.  A line that is not one of the two
+ * forms is ignored with a warning; tokens after a form are warned about and
+ * the form still takes effect.
+ *
+ * Values referenced: the GCC user documentation of the visibility pragma.
+ */
+static void
+carry_out_visibility_pragma(
+	struct fe_ctx *ctx,
+	const struct fe_pragma *pragma)
+{
+	struct fe_visibility_saved *saved;
+	const struct pp_token *tokens;
+	const char *word;
+	size_t count;
+	size_t index;
+	unsigned used;
+	unsigned value;
+	int different;
+	int found;
+
+	tokens = pragma->tokens;
+
+	/* The word after "visibility" says which of the two forms the line is. */
+	word = "";
+	if (pragma->token_count >= 2)
+		word = tokens[1].spelling;
+
+	/* pop takes the visibility pushed last off the stack. */
+	different = strcmp(word, "pop");
+	if (different == 0) {
+		if (ctx->visibility_stack == NULL) {
+			zc_warning(ctx->diag, &pragma->loc, "'#pragma GCC visibility pop' without a push ignored");
+			return;
+		}
+
+		ctx->visibility_stack = ctx->visibility_stack->next;
+
+		/* The rest of the line is not part of the form. */
+		if (pragma->token_count > 2)
+			zc_warning(ctx->diag, &pragma->loc, "junk at the end of '#pragma GCC visibility pop'");
+
+		return;
+	}
+
+	/* Every other form is push(NAME). */
+	different = strcmp(word, "push");
+	if (different != 0) {
+		zc_warning(ctx->diag, &pragma->loc, "'#pragma GCC visibility' needs push or pop; ignored");
+		return;
+	}
+
+	/* The name stands between two parentheses. */
+	used = 2;
+	found = 0;
+	if (pragma->token_count > used) {
+		different = strcmp(tokens[used].spelling, "(");
+		if (different == 0)
+			found = 1;
+	}
+
+	if (found == 0) {
+		zc_warning(ctx->diag, &pragma->loc, "'#pragma GCC visibility push' needs '(' and a visibility; ignored");
+		return;
+	}
+
+	used++;
+	value = ZC_STV_DEFAULT;
+	found = 0;
+	if (pragma->token_count > used) {
+		count = sizeof(visibility_table) / sizeof(visibility_table[0]);
+		for (index = 0; index < count; index++) {
+			different = strcmp(tokens[used].spelling, visibility_table[index].name);
+			if (different == 0) {
+				value = visibility_table[index].value;
+				found = 1;
+			}
+		}
+	}
+
+	if (found == 0) {
+		zc_warning(ctx->diag, &pragma->loc, "'#pragma GCC visibility push' needs default, hidden, protected or internal; ignored");
+		return;
+	}
+
+	used++;
+	found = 0;
+	if (pragma->token_count > used) {
+		different = strcmp(tokens[used].spelling, ")");
+		if (different == 0)
+			found = 1;
+	}
+
+	if (found == 0) {
+		zc_warning(ctx->diag, &pragma->loc, "'#pragma GCC visibility push' needs ')'; ignored");
+		return;
+	}
+
+	used++;
+
+	/* The rest of the line is not part of the form. */
+	if (pragma->token_count > used)
+		zc_warning(ctx->diag, &pragma->loc, "junk at the end of '#pragma GCC visibility push'");
+
+	/* Puts the visibility in force on top of the stack. */
+	saved = zc_arena_alloc(&ctx->arena, sizeof(*saved), 8);
+	saved->visibility = value;
+	saved->next = ctx->visibility_stack;
+	ctx->visibility_stack = saved;
 }
 
 /*

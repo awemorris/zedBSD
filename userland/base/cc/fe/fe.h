@@ -267,7 +267,7 @@ enum fe_char_kind {
 enum fe_pragma_kind {
 	FE_PRAGMA_OMP,		/* #pragma omp and _Pragma("omp ..."), with fe_options.openmp */
 	FE_PRAGMA_LOOP,		/* ivdep, vector, novector, simd, GCC ivdep|unroll|novector, with pp_options.loop_pragmas */
-	FE_PRAGMA_OPTIONS	/* GCC target|push_options|pop_options|reset_options */
+	FE_PRAGMA_OPTIONS	/* GCC target|push_options|pop_options|reset_options|visibility */
 };
 
 /*
@@ -281,7 +281,8 @@ enum fe_pragma_kind {
  * (an OpenMP directive is an error, a loop pragma a warning), so every
  * pragma is diagnosed at most once.  An options pragma may stand before any
  * token: fe_advance claims it and puts it in fe_lexer.options_first, where it
- * waits for the next declaration of a function.  Lookahead counts ordinary tokens
+ * waits for the next declaration of a function or of a name with external
+ * linkage.  Lookahead counts ordinary tokens
  * only, so how far the parser has peeked does not change where a pragma
  * is attached.
  */
@@ -1015,6 +1016,15 @@ struct fe_target {
 struct fe_target_saved {
 	struct fe_target target;
 	struct fe_target_saved *next;	/* the one saved before; NULL at the first */
+};
+
+/*
+ * One visibility saved by #pragma GCC visibility push (arena); the latest one
+ * is in force until its pop.
+ */
+struct fe_visibility_saved {
+	unsigned visibility;			/* ZC_STV_* */
+	struct fe_visibility_saved *next;	/* the one pushed before; NULL at the first */
 };
 
 /*
@@ -1765,6 +1775,7 @@ struct fe_ctx {
 	int omp_statement_place;	/* enum fe_omp_place: where the next fe_parse_statement stands, set by the caller just before the call and read and reset to FE_OMP_AS_SUBSTATEMENT (0) by fe_parse_statement on entry; a caller that sets nothing (if, while and the other substatements) gives 0 */
 	struct fe_target pragma_target;	/* what the options pragmas carried out so far ask of the next function */
 	struct fe_target_saved *target_stack;	/* what #pragma GCC push_options saved, the latest first; NULL for none */
+	struct fe_visibility_saved *visibility_stack;	/* what #pragma GCC visibility push gave, the one in force first; NULL for none */
 	unsigned nesting;		/* the nesting levels open now (FE_NESTING_MAX at most), counted by fe_nest_enter and fe_nest_enter_at; the IR generator counts its own recursion in it, which is 0 when the parse ends */
 };
 

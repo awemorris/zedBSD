@@ -400,9 +400,12 @@ written for GCC and clang often use:
   `gnu_inline` is an error only on a function that is not `static`, and `target`
   only with a word that takes the floating-point registers away from the one
   function (`general-regs-only`, `no-sse`, `+nofp`) and that no later word
-  takes back. `#pragma GCC target`, `push_options`, `pop_options` and
-  `reset_options` go from the preprocessor to the front end, which reads their
-  words with the same function and refuses the definition of a function under
+  takes back. `#pragma GCC target`, `push_options`, `pop_options`,
+  `reset_options` and `visibility` go from the preprocessor to the front end.
+  `visibility push(...)` and `pop` keep a stack of their own, whose top gives
+  the visibility to each name with external linkage declared after it for which
+  no declaration named one (the attribute comes first). The front end reads the
+  words of the other four with the same function and refuses the definition of a function under
   such a word. Both are judged for a `static` function when the unit is
   complete, and only when something reaches it (`mark_reached` in `fe_main.c`
   follows the references of the function bodies), so a header may hold such

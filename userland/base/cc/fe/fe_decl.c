@@ -5247,6 +5247,18 @@ declare(
 	if (symbol->attrs.visibility_conflict != 0)
 		zc_error(ctx->diag, &loc, "'%s' is declared with two different visibilities", name);
 
+	/* A name with external linkage takes the visibility of #pragma GCC visibility, unless this declaration or an earlier one named one. */
+	if (linkage == FE_LINK_EXTERNAL) {
+		fe_builtin_carry_out_options(ctx);
+		entity = fe_scope_entity(ctx, name);
+		if (ctx->visibility_stack != NULL &&
+		    symbol->attrs.has_visibility == 0 &&
+		    (entity == NULL || entity->attrs.has_visibility == 0)) {
+			symbol->attrs.has_visibility = 1;
+			symbol->attrs.visibility = ctx->visibility_stack->visibility;
+		}
+	}
+
 	/* The options pragmas in force belong to the function, before what its own target attribute says; that of a static function is judged when the unit is complete. */
 	if (kind == FE_SYM_FUNCTION) {
 		if (linkage != FE_LINK_INTERNAL)

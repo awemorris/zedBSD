@@ -543,10 +543,11 @@ struct pp_state {
 	const char *name_novector;	/* interned "novector" */
 	const char *name_simd;		/* interned "simd" */
 	const char *name_unroll;	/* interned "unroll" */
-	const char *name_target;	/* interned "target": options pragmas "GCC target", "GCC push_options", "GCC pop_options", "GCC reset_options" */
+	const char *name_target;	/* interned "target": options pragmas "GCC target", "GCC push_options", "GCC pop_options", "GCC reset_options", "GCC visibility" */
 	const char *name_push_options;	/* interned "push_options" */
 	const char *name_pop_options;	/* interned "pop_options" */
 	const char *name_reset_options;	/* interned "reset_options" */
+	const char *name_visibility;	/* interned "visibility" */
 };
 
 /*

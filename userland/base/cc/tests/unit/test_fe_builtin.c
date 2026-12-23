@@ -2437,6 +2437,192 @@ test_visibility_conflict(void)
 	CHECK_U64(errors_of("x86_64", "__attribute__((visibility(\"hidden\"))) int a __attribute__((visibility(\"hidden\")));\n", FE_TEST_SYNTAX_ONLY), 0);
 }
 
+/*
+ * Checks #pragma GCC visibility: the visibility on top of its stack goes to
+ * each name with external linkage declared under it for which no declaration
+ * named one, and malformed lines are warned about.
+ *
+ * Expectations: GCC's treatment of the visibility pragma; a name declared
+ * without one before and again under it takes it (clang keeps the default).
+ */
+static void
+test_visibility_pragma(void)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	size_t index;
+	int status;
+	static const struct {
+		const char *name;
+		unsigned visibility;
+	} inside[] = {
+		{ "used_extern", ZC_STV_HIDDEN },
+		{ "tent", ZC_STV_HIDDEN },
+		{ "init", ZC_STV_HIDDEN },
+		{ "fn", ZC_STV_HIDDEN },
+		{ "al", ZC_STV_HIDDEN },
+		{ "block", ZC_STV_HIDDEN },
+		{ "stat", ZC_STV_DEFAULT },
+		{ "attr_in", ZC_STV_DEFAULT },
+		{ "outside", ZC_STV_DEFAULT }
+	}, nested[] = {
+		{ "nest_default", ZC_STV_DEFAULT },
+		{ "nest_after", ZC_STV_HIDDEN },
+		{ "prot", ZC_STV_PROTECTED },
+		{ "inter", ZC_STV_INTERNAL }
+	}, redeclared[] = {
+		{ "again", ZC_STV_HIDDEN },
+		{ "attr_first", ZC_STV_DEFAULT },
+		{ "plain_first", ZC_STV_HIDDEN },
+		{ "plain_fn", ZC_STV_HIDDEN },
+		{ "pragma_first", ZC_STV_HIDDEN },
+		{ "late", ZC_STV_HIDDEN }
+	};
+
+	/* The names declared under the pragma take it; static ones and ones with an attribute do not. */
+	status = open_unit(&unit, "x86_64",
+	                   "#pragma GCC visibility push(hidden)\n"
+	                   "extern int used_extern;\n"
+	                   "int tent;\n"
+	                   "int init = 1;\n"
+	                   "void fn(void) { }\n"
+	                   "void al(void) __attribute__((alias(\"fn\")));\n"
+	                   "static int stat = 1;\n"
+	                   "extern int attr_in __attribute__((visibility(\"default\")));\n"
+	                   "int attr_in = 1;\n"
+	                   "#pragma GCC visibility pop\n"
+	                   "int outside = 1;\n"
+	                   "int use(void) {\n"
+	                   "#pragma GCC visibility push(hidden)\n"
+	                   "\textern int block;\n"
+	                   "#pragma GCC visibility pop\n"
+	                   "\treturn used_extern + block + stat;\n"
+	                   "}\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.warning_count, 0);
+	for (index = 0; index < sizeof(inside) / sizeof(inside[0]); index++) {
+		symbol = find_object(&unit, inside[index].name);
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->visibility, inside[index].visibility);
+	}
+
+	fe_test_close(&unit);
+
+	/* The pragmas nest; pop goes back to the visibility pushed before. */
+	status = open_unit(&unit, "x86_64",
+	                   "#pragma GCC visibility push(hidden)\n"
+	                   "#pragma GCC visibility push(default)\n"
+	                   "int nest_default = 1;\n"
+	                   "#pragma GCC visibility pop\n"
+	                   "int nest_after = 1;\n"
+	                   "#pragma GCC visibility push(protected)\n"
+	                   "int prot = 1;\n"
+	                   "#pragma GCC visibility push(internal)\n"
+	                   "int inter = 1;\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.warning_count, 0);
+	for (index = 0; index < sizeof(nested) / sizeof(nested[0]); index++) {
+		symbol = find_object(&unit, nested[index].name);
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->visibility, nested[index].visibility);
+	}
+
+	fe_test_close(&unit);
+
+	/* Declarations before and after; only the redeclaration with another visibility warns. */
+	status = open_unit(&unit, "x86_64",
+	                   "int plain_first = 1;\n"
+	                   "void plain_fn(void) { }\n"
+	                   "extern int again;\n"
+	                   "extern int attr_first __attribute__((visibility(\"default\")));\n"
+	                   "#pragma GCC visibility push(hidden)\n"
+	                   "extern int again;\n"
+	                   "extern int attr_first;\n"
+	                   "extern int plain_first;\n"
+	                   "void plain_fn(void);\n"
+	                   "extern int pragma_first;\n"
+	                   "#pragma GCC visibility pop\n"
+	                   "int again = 1;\n"
+	                   "int attr_first = 1;\n"
+	                   "extern int pragma_first __attribute__((visibility(\"default\")));\n"
+	                   "int pragma_first = 1;\n"
+	                   "int late = 4;\n"
+	                   "extern int late __attribute__((visibility(\"hidden\")));\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.warning_count, 1);
+	CHECK(fe_test_diag_contains(&unit, "'pragma_first' is redeclared with a different visibility"));
+	for (index = 0; index < sizeof(redeclared) / sizeof(redeclared[0]); index++) {
+		symbol = find_object(&unit, redeclared[index].name);
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->visibility, redeclared[index].visibility);
+	}
+
+	fe_test_close(&unit);
+
+	/* push(default) wins over -fvisibility=hidden. */
+	status = open_unit(&unit, "x86_64",
+	                   "#pragma GCC visibility push(default)\n"
+	                   "int kept = 1;\n"
+	                   "#pragma GCC visibility pop\n"
+	                   "int chosen = 1;\n",
+	                   0);
+	CHECK_I64(status, 0);
+	unit.options.default_visibility = ZC_STV_HIDDEN;
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	symbol = find_object(&unit, "kept");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_U64(symbol->visibility, ZC_STV_DEFAULT);
+
+	symbol = find_object(&unit, "chosen");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_U64(symbol->visibility, ZC_STV_HIDDEN);
+
+	fe_test_close(&unit);
+
+	/* The words of the lines are not expanded as macros. */
+	status = open_unit(&unit, "x86_64",
+	                   "#define hidden default\n"
+	                   "#pragma GCC visibility push(hidden)\n"
+	                   "int raw = 1;\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.warning_count, 0);
+	symbol = find_object(&unit, "raw");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_U64(symbol->visibility, ZC_STV_HIDDEN);
+
+	fe_test_close(&unit);
+
+	/* A line that is not push(NAME) or pop warns, also an unmatched pop at the end of the file. */
+	CHECK_U64(warnings_of("x86_64", "#pragma GCC visibility push(H)\nint a;\n", 0), 1);
+	CHECK_U64(warnings_of("x86_64", "#pragma GCC visibility push(\"hidden\")\nint a;\n", 0), 1);
+	CHECK_U64(warnings_of("x86_64", "#pragma GCC visibility push hidden\nint a;\n", 0), 1);
+	CHECK_U64(warnings_of("x86_64", "#pragma GCC visibility push(hidden\nint a;\n", 0), 1);
+	CHECK_U64(warnings_of("x86_64", "#pragma GCC visibility hidden\nint a;\n", 0), 1);
+	CHECK_U64(warnings_of("x86_64", "#pragma GCC visibility\nint a;\n", 0), 1);
+	CHECK_U64(warnings_of("x86_64", "int a;\n#pragma GCC visibility pop\n", 0), 1);
+	CHECK_U64(warnings_of("x86_64", "#pragma GCC visibility push(hidden) x\nint a;\n#pragma GCC visibility pop y\n", 0), 2);
+	CHECK_U64(warnings_of("x86_64", "#pragma GCC visibility push(hidden)\nint a;\n#pragma GCC visibility pop\n", 0), 0);
+}
+
 /* Checks that the cpp's list of attributes for __has_attribute agrees with the front end's table of attributes. */
 static void
 test_has_attribute_list(void)
@@ -2959,6 +3145,7 @@ main(void)
 	test_alias_attribute();
 	test_default_visibility();
 	test_visibility_conflict();
+	test_visibility_pragma();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_builtin");

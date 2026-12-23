@@ -1097,13 +1097,20 @@ name no visibility of their own with the
 .B visibility
 attribute.
 A name the unit only refers to keeps the default visibility, unless a
-declaration of it, at file scope or in a block, has the attribute; the
-reference then carries that visibility.
+declaration of it, at file scope or in a block, has the attribute or is
+under
+.BR "#pragma GCC visibility" ;
+the reference then carries that visibility.
 The default is
 .BR default ;
 the last of these options wins, and any other value is an error.
 .B #pragma GCC visibility
-is not carried out.
+.BI push( visibility )
+makes the named visibility apply to the declarations after it, until the
+matching
+.BR "#pragma GCC visibility pop" :
+see the pragmas in
+.BR "Preprocessing directives" .
 .SS Assembling
 .TP
 .BI \-Wa, list
@@ -2817,9 +2824,10 @@ which is not written to the output of
 and which draws a warning in the main file, and on
 .BR "#pragma GCC target" ,
 .BR push_options ,
-.B pop_options
+.BR pop_options ,
+.B reset_options
 and
-.BR reset_options .
+.BR "#pragma GCC visibility" .
 The strings of
 .BR "#pragma GCC target" ,
 in parentheses or not, add to the words of the
@@ -2837,6 +2845,29 @@ force, at the definition or at another declaration of the function, before or
 after it, is an error, for a
 .B static
 function under the same condition as with the attribute.
+.BI "#pragma GCC visibility push(" visibility )
+puts
+.BR default ,
+.BR hidden ,
+.B protected
+or
+.B internal
+on a stack of its own, and
+.B #pragma GCC visibility pop
+takes the last one off.
+The visibility on top applies to every function and object with external
+linkage that is declared after it and for which neither that declaration nor
+an earlier one names a visibility with the
+.B visibility
+attribute or an earlier pragma; a
+.B static
+name takes none.
+A line that is not one of the two forms, and a
+.B pop
+without its
+.BR push ,
+draws a warning and is ignored; words after a form draw a warning and the
+form still takes effect.
 The names in these lines are not expanded as macros.
 A
 .B pop_options
