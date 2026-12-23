@@ -16,6 +16,8 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <malloc.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,6 +68,16 @@ struct exit_handler_list {
 };
 
 /*
+ * What one call of system() has to undo: the shell it started and the
+ * signal mask its thread had.  It lives on the caller's stack, where the
+ * cancellation handler finds it.
+ */
+struct system_call_state {
+	pid_t child;
+	sigset_t mask;
+};
+
+/*
  * The first blocks of the two lists.
  *
  * They are the lists' storage until the first doubling, and stay unused
@@ -105,10 +117,35 @@ static struct exit_handler_list quick_handlers = {
  */
 static volatile uint32_t handler_lock;
 
+/*
+ * The lock over the three variables of system() below.  It is held only
+ * while the count and the actions of SIGINT and SIGQUIT change.  Zero means
+ * nobody holds it.
+ */
+static volatile uint32_t system_lock;
+
+/*
+ * How many calls of system() are running a command.  SIGINT and SIGQUIT are
+ * ignored while it is not zero: the first call ignores them and the last one
+ * puts them back.
+ */
+static unsigned system_running;
+
+/*
+ * The actions SIGINT and SIGQUIT had before the first running system()
+ * ignored them.  They are written only while the count is zero, so a call
+ * that is counted may read them without the lock.
+ */
+static struct sigaction system_interrupt;
+static struct sigaction system_quit;
+
 static void *exit_handler_owner(const void *address);
 static int exit_handler_add(struct exit_handler_list *list, const struct exit_handler *handler);
 static int exit_handler_take(struct exit_handler_list *list, void *owner, struct exit_handler *handler);
 static void exit_handler_run(const struct exit_handler *handler);
+static void system_signals_enter(sigset_t *mask);
+static void system_signals_leave(const sigset_t *mask);
+static void system_cancelled(void *state);
 
 static void lock_handlers(void)
 { while (__atomic_exchange_n(&handler_lock, 1U, __ATOMIC_ACQUIRE) != 0) ; }
@@ -726,13 +763,200 @@ uint32_t arc4random_uniform(uint32_t upper)
 { if (upper < 2) return 0; uint32_t minimum = (uint32_t)(-upper) % upper, value; do value = arc4random(); while (value < minimum); return value % upper; }
 void srandomdev(void) { srand(arc4random()); }
 
-int system(const char *command)
+/*
+ * Runs a command with /bin/sh and waits for it to end, as C and POSIX
+ * system() does.
+ *
+ * While the command runs the process ignores SIGINT and SIGQUIT and the
+ * calling thread blocks SIGCHLD.  A cancellation of the thread is taken
+ * when the shell ends, once the signals are back.  One that is pending when
+ * a caught signal interrupts the wait is taken there: the shell is killed
+ * and the signals are put back.
+ */
+int
+system(
+	const char *command)
 {
-	if (command == NULL) return access("/bin/sh", X_OK) == 0;
-	pid_t child = fork(); if (child < 0) return -1;
-	if (child == 0) { execl("/bin/sh", "sh", "-c", command, (char *)NULL); _Exit(127); }
-	int status; while (waitpid(child, &status, 0) < 0) if (errno != EINTR) return -1;
+	struct system_call_state state;
+	struct sigaction action;
+	pid_t waited;
+	int cancel_state;
+	int executable;
+	int status;
+	int error;
+
+	/* A null command only asks whether there is a shell to run one. */
+	if (command == NULL) {
+		/* Asks whether the shell can be executed. */
+		executable = access("/bin/sh", X_OK);
+		if (executable != 0)
+			return 0;
+
+		/* Succeeded: there is a shell. */
+		return 1;
+	}
+
+	/* No cancellation may take the thread while the signals are changed. */
+	(void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
+	system_signals_enter(&state.mask);
+
+	/* Starts the process of the shell. */
+	state.child = fork();
+	if (state.child < 0) {
+		system_signals_leave(&state.mask);
+		(void)pthread_setcancelstate(cancel_state, NULL);
+		return -1;
+	}
+
+	/* The child becomes the shell; it leaves the lock and the count alone. */
+	if (state.child == 0) {
+		/* SIGINT stays ignored if the caller ignored it; a handler of the caller never runs here. */
+		memset(&action, 0, sizeof(action));
+		action.sa_handler = SIG_DFL;
+		if (system_interrupt.sa_handler == SIG_IGN)
+			action.sa_handler = SIG_IGN;
+		(void)sigaction(SIGINT, &action, NULL);
+
+		/* SIGQUIT is treated the same way. */
+		action.sa_handler = SIG_DFL;
+		if (system_quit.sa_handler == SIG_IGN)
+			action.sa_handler = SIG_IGN;
+		(void)sigaction(SIGQUIT, &action, NULL);
+
+		/* The shell starts with the caller's mask. */
+		(void)pthread_sigmask(SIG_SETMASK, &state.mask, NULL);
+		execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+
+		/* The shell could not be executed. */
+		_Exit(127);
+	}
+
+	/* Waits for the shell; a cancellation taken here kills it first. */
+	pthread_cleanup_push(system_cancelled, &state);
+	for (;;) {
+		/* Stops waiting once the shell has been reaped. */
+		error = 0;
+		waited = waitpid(state.child, &status, 0);
+		if (waited >= 0)
+			break;
+
+		/* Only an interrupted wait is retried. */
+		error = errno;
+		if (error != EINTR)
+			break;
+
+		/* Lets a pending cancellation be taken before waiting again. */
+		(void)pthread_setcancelstate(cancel_state, NULL);
+		pthread_testcancel();
+		(void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
+	}
+	pthread_cleanup_pop(0);
+
+	/* Puts the signals back, then lets the thread be cancelled again. */
+	system_signals_leave(&state.mask);
+	(void)pthread_setcancelstate(cancel_state, NULL);
+
+	/* Takes a cancellation sent while the shell ran, which did not interrupt the wait. */
+	pthread_testcancel();
+
+	/* Reports a shell whose status could not be had. */
+	if (error != 0) {
+		errno = error;
+		return -1;
+	}
+
+	/* Succeeded: reports the wait status of the shell. */
 	return status;
+}
+
+/* Blocks SIGCHLD in the thread and, for the first running command, ignores SIGINT and SIGQUIT. */
+static void
+system_signals_enter(
+	sigset_t *mask)
+{
+	struct sigaction ignore;
+	sigset_t child_signal;
+
+	/* Blocks SIGCHLD, so that a handler of the caller does not reap the shell. */
+	(void)sigemptyset(&child_signal);
+	(void)sigaddset(&child_signal, SIGCHLD);
+	(void)pthread_sigmask(SIG_BLOCK, &child_signal, mask);
+
+	/* Counts this command, ignoring the two signals when it is the only one. */
+	while (__atomic_exchange_n(&system_lock, 1U, __ATOMIC_ACQUIRE) != 0)
+		;
+
+	/* The first command keeps the actions it replaces. */
+	if (system_running == 0) {
+		memset(&ignore, 0, sizeof(ignore));
+		ignore.sa_handler = SIG_IGN;
+		(void)sigemptyset(&ignore.sa_mask);
+		(void)sigaction(SIGINT, &ignore, &system_interrupt);
+		(void)sigaction(SIGQUIT, &ignore, &system_quit);
+	}
+	system_running++;
+
+	__atomic_store_n(&system_lock, 0U, __ATOMIC_RELEASE);
+}
+
+/* Undoes system_signals_enter(), leaving errno as it was. */
+static void
+system_signals_leave(
+	const sigset_t *mask)
+{
+	int saved_errno;
+
+	/* The caller may be reporting an error. */
+	saved_errno = errno;
+
+	/* Counts this command out, restoring the two signals after the last one. */
+	while (__atomic_exchange_n(&system_lock, 1U, __ATOMIC_ACQUIRE) != 0)
+		;
+
+	/* No command is left that wants them ignored. */
+	system_running--;
+	if (system_running == 0) {
+		(void)sigaction(SIGINT, &system_interrupt, NULL);
+		(void)sigaction(SIGQUIT, &system_quit, NULL);
+	}
+
+	__atomic_store_n(&system_lock, 0U, __ATOMIC_RELEASE);
+
+	/* Gives the thread its own mask back; a held SIGCHLD arrives now. */
+	(void)pthread_sigmask(SIG_SETMASK, mask, NULL);
+	errno = saved_errno;
+}
+
+/* Cancellation handler of system(): kills and reaps the shell, then puts the signals back. */
+static void
+system_cancelled(
+	void *state)
+{
+	struct system_call_state *call_state;
+	pid_t waited;
+	int error;
+
+	/* A second request must not cut the cleanup short. */
+	(void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
+	call_state = state;
+
+	/* Ends the shell, whose status nobody is going to read. */
+	(void)kill(call_state->child, SIGKILL);
+
+	/* Reaps it, however often the wait is interrupted. */
+	for (;;) {
+		waited = waitpid(call_state->child, NULL, 0);
+		if (waited >= 0)
+			break;
+
+		/* Any other failure means that there is nothing left to reap. */
+		error = errno;
+		if (error != EINTR)
+			break;
+	}
+
+	/* The signals are as they were before this call of system(). */
+	system_signals_leave(&call_state->mask);
 }
 
 /*
