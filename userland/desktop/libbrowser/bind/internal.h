@@ -1235,6 +1235,7 @@ int bind_reflection_ulong_set(struct vm_realm *realm, vm_value receiver, int tag
 int bind_reflection_store(struct vm_realm *realm, struct dom_element *element, const char *name, const char *text);
 int bind_reflection_parse_integer(const struct vm_string *text, int *negative, uint32_t *magnitude);
 int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_object_window(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_svg_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 void bind_frames_attach(struct bind_window *window);
 void bind_frames_detach(struct bind_window *window);
@@ -1598,6 +1599,7 @@ int bind_get_client_rects(struct vm_realm *realm, vm_value this_value, const vm_
 int bind_rect_list_create(struct vm_realm *realm, const vm_value *rects, uint32_t count, vm_value *result);
 int bind_client_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 void bind_geometry_content_size(struct bind_window *window, struct dom_element *element, double *width, double *height);
+double bind_geometry_document_position(struct dom_element *element, int top);
 int bind_client_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_left(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

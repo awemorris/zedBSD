@@ -369,6 +369,55 @@ accessorShape(HTMLInputElement.prototype, 'valueAsNumber', true);
 operationShape(HTMLInputElement.prototype, 'stepUp', 0);
 operationShape(HTMLInputElement.prototype, 'stepDown', 0);
 
+// cellIndex, title.text, an image's x and y, and an object's window.
+same('cellIndex', function () {
+  var row = document.createElement('tr'), outside = document.createElement('div').appendChild(document.createElement('td'));
+  row.innerHTML = '<td></td><th></th>';
+  row.insertBefore(document.createElement('span'), row.children[1]);
+  return [document.getElementById('th').cellIndex, document.createElement('td').cellIndex, row.children[0].cellIndex, row.children[2].cellIndex, outside.cellIndex];
+}, [1, -1, 0, 1, -1]);
+same('title text', function () {
+  var title = document.createElement('title');
+  title.innerHTML = 'a';
+  title.append('b');
+  var child = title.appendChild(document.createElement('i'));
+  child.textContent = 'c';
+  title.appendChild(document.createComment('d'));
+  var before = title.text;
+  title.text = 'q';
+  return before + title.childNodes.length + title.text;
+}, 'ab1q');
+same('title text set to other values', function () {
+  var title = document.createElement('title');
+  title.text = null;
+  var first = title.text;
+  title.text = '';
+  return [first, title.childNodes.length];
+}, ['null', 0]);
+same('image x and y outside the document', function () {
+  var image = new Image();
+  image.width = 3;
+  return [image.x, image.y];
+}, [0, 0]);
+same('image x and y', function () {
+  var image = document.body.appendChild(new Image());
+  image.style.cssText = 'position:absolute;left:10px;top:20.6px';
+  var result = [image.x, image.y];
+  image.style.display = 'none';
+  result.push(image.x, image.y);
+  image.remove();
+  return result;
+}, [10, 20, 0, 0]);
+same('object window without a document', function () {
+  var loose = document.createElement('object'), empty = document.getElementById('ob');
+  return [loose.contentWindow, empty.contentWindow];
+}, [null, null]);
+accessorShape(HTMLTableCellElement.prototype, 'cellIndex', false);
+accessorShape(HTMLTitleElement.prototype, 'text', true);
+accessorShape(HTMLImageElement.prototype, 'x', false);
+accessorShape(HTMLImageElement.prototype, 'y', false);
+accessorShape(HTMLObjectElement.prototype, 'contentWindow', false);
+
 console.log('SURFACE DONE ' + passed + ' ' + failed);
 </script>
 </body></html>

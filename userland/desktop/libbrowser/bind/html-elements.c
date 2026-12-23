@@ -17,6 +17,20 @@
 
 static int html_fieldset_type_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int html_element_this(struct vm_realm *realm, vm_value receiver, int tag, struct dom_element **out);
+static int html_cell_index_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int html_title_text_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int html_title_text_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+
+/* The members of HTMLTableCellElement and HTMLTitleElement.  Constant for the program's life. */
+static const struct bind_attribute table_cell_attributes[] = {
+	{ "cellIndex", html_cell_index_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
+static const struct bind_attribute title_attributes[] = {
+	{ "text", html_title_text_get, html_title_text_set },
+	{ NULL, NULL, NULL }
+};
 
 /*
  * The interfaces, in the order of enum bind_interface_index.  Each table is
@@ -185,7 +199,7 @@ const struct bind_interface bind_html_span_element_interface = {
 };
 
 const struct bind_interface bind_html_table_cell_element_interface = {
-	"HTMLTableCellElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLTableCellElement", BIND_HTML_ELEMENT, 0, NULL, table_cell_attributes, NULL, NULL
 };
 
 const struct bind_interface bind_html_table_col_element_interface = {
@@ -197,7 +211,7 @@ const struct bind_interface bind_html_time_element_interface = {
 };
 
 const struct bind_interface bind_html_title_element_interface = {
-	"HTMLTitleElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLTitleElement", BIND_HTML_ELEMENT, 0, NULL, title_attributes, NULL, NULL
 };
 
 const struct bind_interface bind_html_track_element_interface = {
@@ -409,6 +423,127 @@ html_fieldset_type_get(
 
 	/* Succeeded: the type. */
 	*result = vm_value_cell(type);
+	return 0;
+}
+
+/* cellIndex: the cell's place among its row's cells, or -1 outside a row. */
+static int
+html_cell_index_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_node *walk;
+	struct dom_element *element;
+	int32_t index;
+	int cell;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a td or a th of HTML is a cell. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	element = node->type == DOM_ELEMENT ? (struct dom_element *)node : NULL;
+	if (element == NULL || element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_TD && element->tag != DOM_TAG_TH)) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* A cell outside a row has no index. */
+	index = -1;
+	if (node->parent != NULL && dom_element_is(node->parent, DOM_NS_HTML, DOM_TAG_TR)) {
+		/* Count the cells before it. */
+		index = 0;
+		for (walk = node->previous; walk != NULL; walk = walk->previous) {
+			cell = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_TD) || dom_element_is(walk, DOM_NS_HTML, DOM_TAG_TH);
+			if (cell)
+				index++;
+		}
+	}
+
+	/* Succeeded: the index. */
+	*result = vm_value_int32(index);
+	return 0;
+}
+
+/* title.text: the data of the element's child Text nodes. */
+static int
+html_title_text_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct wb_units units;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The title element. */
+	status = html_element_this(realm, receiver, DOM_TAG_TITLE, &element);
+	if (status != 0)
+		return status;
+
+	/* Its child text, not that of child elements. */
+	wb_units_init(&units);
+	status = bind_child_text_content(&element->node, &units);
+	if (status == 0)
+		status = bind_units(realm, units.data, units.length, result);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the text. */
+	return 0;
+}
+
+/* title.text's setter: one Text node replaces the children, as textContent does. */
+static int
+html_title_text_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *text;
+	struct wb_units units;
+	size_t index;
+	uint16_t unit;
+	int status;
+
+	/* The title element, then the string. */
+	*result = VM_VALUE_UNDEFINED;
+	status = html_element_this(realm, receiver, DOM_TAG_TITLE, &element);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &text);
+	if (status != 0)
+		return status;
+
+	/* Its units, copied before the change allocates. */
+	wb_units_init(&units);
+	for (index = 0; index < text->length && status == 0; index++) {
+		unit = vm_string_at(text, index);
+		status = wb_units_append(&units, &unit, 1);
+	}
+	if (status == 0)
+		status = bind_replace_all_text(realm, &element->node, units.data, units.length);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the text is in place. */
 	return 0;
 }
 

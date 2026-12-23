@@ -103,6 +103,9 @@ static int image_state(struct vm_realm *realm, struct dom_element *element, stru
 static int image_natural_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_natural_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_dimension(struct vm_realm *realm, vm_value this_value, const char *name, vm_value *result);
+static int image_x_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int image_y_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int image_position(struct vm_realm *realm, vm_value this_value, int top, vm_value *result);
 static int script_src_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int script_src_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int script_type_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -319,6 +322,8 @@ static const struct bind_attribute image_attributes[] = {
 	{ "complete", image_complete, NULL },
 	{ "naturalWidth", image_natural_width, NULL },
 	{ "naturalHeight", image_natural_height, NULL },
+	{ "x", image_x_get, NULL },
+	{ "y", image_y_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -3369,5 +3374,78 @@ element_reflect_set(
 		return status;
 
 	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* x: how far the image's border box is from the left of the document. */
+static int
+image_x_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The distance across. */
+	status = image_position(realm, this_value, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the distance. */
+	return 0;
+}
+
+/* y: how far the image's border box is from the top of the document. */
+static int
+image_y_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The distance down. */
+	status = image_position(realm, this_value, 1, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the distance. */
+	return 0;
+}
+
+/* Reports the x or y of an img's box, whole CSS pixels from the document's top left; 0 without a box. */
+static int
+image_position(
+	struct vm_realm *realm,
+	vm_value this_value,
+	int top,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int same;
+	int status;
+
+	/* Only an HTML img has them. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	same = vm_string_equal_ascii(element->local_name, "img");
+	if (element->ns != DOM_NS_HTML || !same) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the place of its box. */
+	*result = vm_value_int32((int32_t)bind_geometry_document_position(element, top));
 	return 0;
 }

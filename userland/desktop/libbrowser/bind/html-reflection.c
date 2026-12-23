@@ -187,6 +187,7 @@ static const struct bind_attribute object_attributes[] = {
 	{ "vspace", object_vspace_get, object_vspace_set },
 	{ "standby", object_standby_get, object_standby_set },
 	{ "contentDocument", bind_object_document, NULL },
+	{ "contentWindow", bind_object_window, NULL },
 	{ "form", bind_object_form_get, NULL },
 	{ NULL, NULL, NULL }
 };
