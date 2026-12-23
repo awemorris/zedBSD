@@ -83,25 +83,6 @@ static int object_named_scan(const struct vm_object *object, int *has_index, int
 static int object_array_key_compare(const void *left, const void *right);
 static void object_array_keys_trace(struct vm_heap *heap, void *context);
 
-/*
- * Marks the cell a value refers to, if it refers to one.
- */
-void
-vm_heap_mark_value(
-	struct vm_heap *heap,
-	vm_value value)
-{
-	int is_cell;
-
-	/* Numbers and constants refer to nothing. */
-	is_cell = vm_value_is_cell(value);
-	if (!is_cell)
-		return;
-
-	/* The cell. */
-	vm_heap_mark(heap, vm_value_as_cell(value));
-}
-
 /* Marks by value the values a C array keeps (struct vm_value_list, a tracer's context). */
 void
 vm_value_list_trace(

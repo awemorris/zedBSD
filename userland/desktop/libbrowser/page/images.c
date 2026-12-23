@@ -3273,6 +3273,9 @@ images_svg(
 		}
 		img_bitmap_release(&image->bitmap);
 		image->bitmap = drawn;
+
+		/* The picture at the same address shows otherwise: it takes a new serial, which a map-only repaint looks at. */
+		img_bitmap_renew(&image->bitmap);
 		image->failed = 0;
 		image->blank = page_svg_draws_nothing(element);
 		image->base_wait.pending = 0;
@@ -3517,7 +3520,7 @@ page_canvas_changed(
 	struct page *page;
 
 	/* Only a document the page shows: its own, or that of one of its iframes. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (!page_document_shown(page, element->node.document))
 		return;
 
@@ -3572,7 +3575,7 @@ page_image_host(
 	int error;
 
 	/* Nothing is known of an element of a document the page does not show (its own, or that of one of its frames). */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (state != NULL)
 		memset(state, 0, sizeof(*state));
 	if (!page_document_shown(page, element->node.document))
@@ -3681,7 +3684,7 @@ page_image_current(
 	int found;
 	int error;
 
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || !page_document_shown(page, element->node.document))
 		return 0;
 	wb_buffer_init(&chosen);
@@ -4425,7 +4428,7 @@ page_element_bitmap(
 	int error;
 
 	/* A <video> gives the frame its element holds. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	*flags = 0;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_picture(page, element, flags);

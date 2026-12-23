@@ -1313,3 +1313,44 @@ handler_lower_unit(
 		return (uint16_t)(unit - 'A' + 'a');
 	return unit;
 }
+
+/*
+ * Tells whether a window of a host's list that is live has something that
+ * hears its beforeunload: a listener or a handler of its own, or the
+ * attribute of its body, which no listener may stand for yet.
+ */
+int
+bind_windows_hear_unload(
+	struct bind_window *windows)
+{
+	const struct bind_listeners *listeners;
+	const struct dom_element *body;
+	const struct vm_string *source;
+	struct bind_window *window;
+	size_t index;
+	int heard;
+
+	for (window = windows; window != NULL; window = window->list_next) {
+		if (window->detached || window->document == NULL)
+			continue;
+
+		/* The window's listeners. */
+		listeners = (const struct bind_listeners *)window->listeners;
+		for (index = 0; listeners != NULL && index < listeners->count; index++) {
+			heard = vm_string_equal_ascii(listeners->items[index].type, "beforeunload");
+			if (heard)
+				return 1;
+		}
+
+		/* The body's attribute. */
+		body = handler_body(window);
+		source = NULL;
+		if (body != NULL)
+			source = dom_attribute_ascii(body, "onbeforeunload");
+		if (source != NULL)
+			return 1;
+	}
+
+	/* None hears it. */
+	return 0;
+}

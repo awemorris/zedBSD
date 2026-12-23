@@ -506,8 +506,8 @@ struct dom_element {
 	struct vm_object *inline_style_cache;
 	/* Inline CSS state is traced opaquely; only binding state finalizes its C source model. */
 	struct vm_cell *style_sheet;
-	/* The binding owns a traced SameObject scalar SVG rect width graph. */
-	struct vm_cell *svg_width;
+	/* The binding's records of the SVG attributes scripts have asked for (a list), or NULL. */
+	struct vm_cell *svg_reflect;
 	/* A canvas keeps the 2D context object a script made for it (SameObject), which owns the picture. */
 	struct vm_object *canvas_context;
 	/* A form retains the SameObject wrapper for its live associated controls. */
@@ -1123,6 +1123,8 @@ enum dom_change_kind {
 	DOM_CHANGE_ATTRIBUTE,
 	/* The element's state that is not an attribute (a control's value or checkedness, a popover's opening) changed. */
 	DOM_CHANGE_STATE,
+	/* A custom element's definition changed whether the element is :defined, which only its style (and that of others) reads. */
+	DOM_CHANGE_DEFINED,
 	/* Whether a control is valid changed (:valid, :invalid), which only styles read: a state that no box is made of. */
 	DOM_CHANGE_VALIDITY,
 	/* The element's scroll position changed. */

@@ -966,7 +966,8 @@ bind_frame_find(
 /*
  * Gives the proxy through which a window of the agent of a frame of another agent (asker) sees that frame's parent, or
  * with top set its top (root is the frame's top-level window): the root's own for the root, and the asker's own for
- * another window of the agent, so that the messages and navigations through it are the asker's.
+ * another window of the agent (inside the frame, or of another frame of the agent), so that the messages and
+ * navigations through it are the asker's.
  */
 static int
 frame_remote_relative(
@@ -987,7 +988,7 @@ frame_remote_relative(
 	/* Another window of the agent: its own proxy, one for the top and for the root's parent when that is the top. */
 	if (top || root->remote_parent_is_top)
 		return bind_remote_relative(asker, BIND_REMOTE_TOP, result);
-	return bind_remote_relative(asker, BIND_REMOTE_PARENT, result);
+	return bind_remote_parent_of(asker, root, result);
 }
 
 /*

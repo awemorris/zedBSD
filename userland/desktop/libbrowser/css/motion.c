@@ -516,8 +516,10 @@ struct motion_scripted {
  * values the cascade gave last, and moved tells what the last computation found changed (a bit each; known when moved_known).
  * looked is 1 once a computation looked at the element (that style is then taken as it is); idle that the last one showed the
  * cascade's values in every channel (the next one gives the channels back).  runs has the channels a transition may run on: every
- * one that has a run is in it, and one whose run ended may still be.  document is the document the element was in when a
- * script last gave it an animation.
+ * one that has a run is in it, and one whose run ended may still be.  given is a copy of the style the cascade gave the last
+ * computation that had channels (its bytes are compared, what it points to is not read; NULL when there was no memory), and
+ * settled has the channels that computation left with nothing to do again for the same style (motion_note).  document is the
+ * document the element was in when a script last gave it an animation.
  */
 struct motion_record {
 	struct dom_element *element;
@@ -527,6 +529,8 @@ struct motion_record {
 	float zoom;
 	struct motion_channel *channel;
 	struct css_motion_mask runs;
+	struct css_style *given;
+	struct css_motion_mask settled;
 	struct css_motion_mask moved;
 	int moved_known;
 	int looked;
@@ -534,6 +538,8 @@ struct motion_record {
 	struct motion_clock anim[CSS_ANIMATIONS];
 	int anim_count;
 	struct css_motion_mask anim_mask;
+	/* Set while an animation of a pseudo-element gives a value of another property than its transform or its opacity (cleared with anim_mask). */
+	int anim_unfollowed;
 	int anim_seen;
 	struct motion_script script[CSS_MOTION_SCRIPTS];
 	struct motion_scripted *scripted;
@@ -774,18 +780,48 @@ motion_channels_free(
 	free(record->channel);
 	record->channel = NULL;
 	memset(&record->runs, 0, sizeof(record->runs));
+	free(record->given);
+	record->given = NULL;
+	memset(&record->settled, 0, sizeof(record->settled));
 }
 
-/* Notes in a record's set of running transitions what a computation left on a channel. */
+/*
+ * Notes in a record's sets what a computation left on a channel: whether a transition runs, and whether the channel is settled.
+ * It is when it has the cascade's value, which was no change, and no transition or animation: the same value changes nothing in
+ * it, nor in the style.  One with a list never is, as the bytes of a style tell only where its list is.
+ */
 static void
-motion_runs_note(
+motion_note(
 	struct motion_record *record,
-	int channel)
+	int kind)
 {
-	if (record->channel[channel].run != NULL)
-		css_motion_mask_add(&record->runs, channel);
-	else
-		record->runs.word[channel / 64] &= ~((uint64_t)1 << (channel % 64));
+	const struct motion_channel *channel;
+	uint64_t bit;
+
+	channel = &record->channel[kind];
+	bit = (uint64_t)1 << (kind % 64);
+	record->runs.word[kind / 64] &= ~bit;
+	record->settled.word[kind / 64] &= ~bit;
+	if (channel->run != NULL)
+		record->runs.word[kind / 64] |= bit;
+	else if (!channel->animated && channel->has_last && channel->moved == 0 &&
+	    channel->last.count <= 0 && channel->last.track_count <= 0 && channel->last.item_count <= 0)
+		record->settled.word[kind / 64] |= bit;
+}
+
+/* Takes the style the cascade gave a record with channels: no channel is settled any more when it is another than the last one. */
+static void
+motion_given(
+	struct motion_record *record,
+	const struct css_style *style)
+{
+	if (record->given != NULL && memcmp(record->given, style, sizeof(*style)) == 0)
+		return;
+	memset(&record->settled, 0, sizeof(record->settled));
+	if (record->given == NULL)
+		record->given = malloc(sizeof(*record->given));
+	if (record->given != NULL)
+		memcpy(record->given, style, sizeof(*style));
 }
 
 /* Frees a record. */
@@ -2422,6 +2458,7 @@ motion_items(
 	char timings[MOTION_ITEMS][MOTION_TEXT];
 	char behaviors[MOTION_ITEMS][MOTION_TEXT];
 	char physical[MOTION_ITEMS][CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME];
+	struct motion_item made[MOTION_ITEMS];
 	int physical_count[MOTION_ITEMS];
 	int property_count;
 	int duration_count;
@@ -2445,6 +2482,15 @@ motion_items(
 	behavior_count = motion_split(style->transition_behavior, behaviors);
 	for (index = 0; index < property_count; index++)
 		physical_count[index] = css_transition_physical(style, properties[index], physical[index]);
+
+	/* The item of each property of the list (one for every property, without a list). */
+	for (index = 0; index < (style->transition_property == NULL ? 1 : property_count); index++) {
+		made[index].found = 1;
+		made[index].duration = duration_count != 0 ? motion_time(durations[index % duration_count]) : 0.0;
+		made[index].delay = delay_count != 0 ? motion_time(delays[index % delay_count]) : 0.0;
+		made[index].discrete = behavior_count != 0 && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
+		snprintf(made[index].timing, sizeof(made[index].timing), "%s", timing_count != 0 ? timings[index % timing_count] : "ease");
+	}
 	for (channel = 0; channel < MOTION_CHANNELS_ALL; channel++) {
 		match = -1;
 		if (style->transition_property == NULL) {
@@ -2459,13 +2505,8 @@ motion_items(
 				}
 			}
 		}
-		if (match < 0)
-			continue;
-		items[channel].found = 1;
-		items[channel].duration = duration_count != 0 ? motion_time(durations[match % duration_count]) : 0.0;
-		items[channel].delay = delay_count != 0 ? motion_time(delays[match % delay_count]) : 0.0;
-		items[channel].discrete = behavior_count != 0 && strcmp(behaviors[match % behavior_count], "allow-discrete") == 0;
-		snprintf(items[channel].timing, sizeof(items[channel].timing), "%s", timing_count != 0 ? timings[match % timing_count] : "ease");
+		if (match >= 0)
+			items[channel] = made[match];
 	}
 }
 
@@ -3230,6 +3271,7 @@ motion_forget(
 	struct motion_channel *channel;
 	int kind;
 
+	memset(&record->settled, 0, sizeof(record->settled));
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		channel = &record->channel[kind];
 		if (channel->animated)
@@ -3417,12 +3459,13 @@ css_motions_apply(
 	 * going back to the value it holds changes no box, and the count is what tells the page to cancel its events.
 	 */
 	if (record->channel != NULL) {
+		motion_given(record, style);
 		eligible = items[MOTION_DISPLAY].found && items[MOTION_DISPLAY].duration + items[MOTION_DISPLAY].delay > 0.0;
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, MOTION_DISPLAY);
 		run = record->channel[MOTION_DISPLAY].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
 		error = motion_channel_apply(&record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
-		motion_runs_note(record, MOTION_DISPLAY);
+		motion_note(record, MOTION_DISPLAY);
 		if (error != 0)
 			return error;
 		if (live && record->channel[MOTION_DISPLAY].run == NULL)
@@ -3447,12 +3490,16 @@ css_motions_apply(
 				idle = 0;
 			continue;
 		}
-		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, kind);
+
+		/* The same value again: the channel stays as it is (most of them do in each frame of the few that run). */
+		if (!animated && motion_mask_has(&record->settled, kind))
+			continue;
+		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
 		run = record->channel[kind].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
 		error = motion_channel_apply(&record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now);
-		motion_runs_note(record, kind);
+		motion_note(record, kind);
 		if (error != 0)
 			return error;
 		if (live && record->channel[kind].run == NULL)
@@ -3479,6 +3526,7 @@ css_motions_apply(
 		memset(record->anim, 0, sizeof(record->anim));
 		record->anim_count = 0;
 		memset(&record->anim_mask, 0, sizeof(record->anim_mask));
+		record->anim_unfollowed = 0;
 	}
 	if (!any && !record->anim_seen) {
 		if ((record->channel == NULL || idle) && !motion_script_live(record, now))
@@ -3547,6 +3595,7 @@ motion_drop_slot(
 	memset(record->anim, 0, sizeof(record->anim));
 	record->anim_count = 0;
 	memset(&record->anim_mask, 0, sizeof(record->anim_mask));
+	record->anim_unfollowed = 0;
 	record->anim_seen = 0;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
 		free(record->script[index].from);
@@ -3583,6 +3632,73 @@ css_motions_drop_tree(
 	free(found);
 }
 
+/*
+ * Tells whether what a record of a ::before or an ::after moves is its transform and its opacity alone: the pseudo-element's box in
+ * the tree that stands can take such values without a new layout.  No script's animation, one channel or more, each of them a
+ * transform's or the opacity, and no animation that gives a value of another property.
+ */
+static int
+motion_moves_only(
+	const struct motion_record *record)
+{
+	int runs;
+	int given;
+	int any;
+	int kind;
+
+	/* Only a ::before or an ::after has a box of its element's to take them. */
+	if (record->pseudo != CSS_PSEUDO_ELEMENT_BEFORE && record->pseudo != CSS_PSEUDO_ELEMENT_AFTER)
+		return 0;
+
+	/* A script's animation may give any property. */
+	if (record->scripted_count != 0 || record->anim_unfollowed)
+		return 0;
+
+	/* Each channel a transition or an animation moves. */
+	any = 0;
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		runs = motion_mask_has(&record->runs, kind);
+		given = motion_mask_has(&record->anim_mask, kind);
+		if (!runs && !given)
+			continue;
+		any = 1;
+		if (kind != CSS_MOTION_TRANSFORM && kind != CSS_MOTION_TRANSLATE && kind != CSS_MOTION_SCALE && kind != MOTION_OPACITY)
+			return 0;
+	}
+
+	/* One that moves nothing does not move them alone. */
+	return any;
+}
+
+/*
+ * Tells what the table has of a pseudo-element: 0 when it has no record of it, 1 when the record moves its transform and its
+ * opacity alone (motion_moves_only), -1 otherwise.
+ */
+int
+css_motions_pseudo_moves(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int pseudo)
+{
+	const struct motion_record *record;
+	int moves;
+
+	/* The pseudo-element's record. */
+	if (motions == NULL)
+		return 0;
+	record = motion_find_pseudo(motions, element, pseudo);
+	if (record == NULL)
+		return 0;
+
+	/* What it moves. */
+	moves = motion_moves_only(record);
+	if (moves)
+		return 1;
+
+	/* Something its box cannot take without a layout. */
+	return -1;
+}
+
 /* Whether an animation's values only turn and its time runs (it takes the steps of css_motions_mark). */
 static int
 motion_turning(
@@ -3615,6 +3731,7 @@ css_motions_mark(
 	int shown;
 	int step;
 	int kind;
+	int moves;
 
 	now = motion_now(motions);
 	running = 0;
@@ -3683,9 +3800,17 @@ css_motions_mark(
 		if (touched)
 			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 
-		/* A pseudo-element's style is computed as its element's boxes are made: the element is laid out again. */
-		if (touched && record->pseudo != CSS_PSEUDO_ELEMENT_NONE)
-			dom_changes_mark_layout(&record->element->node);
+		/*
+		 * A pseudo-element's style is computed as its element's boxes are made: the element is laid out again, but when its
+		 * transform and its opacity alone move, which its box takes as the element's is painted again.
+		 */
+		if (touched && record->pseudo != CSS_PSEUDO_ELEMENT_NONE) {
+			moves = motion_moves_only(record);
+			if (moves)
+				dom_changes_mark_paint(&record->element->node);
+			else
+				dom_changes_mark_layout(&record->element->node);
+		}
 	}
 	if (turning && step)
 		motions->turn_at = now + MOTION_TURN_STEP;
@@ -4258,6 +4383,7 @@ css_motions_animation_names(
 	record->anim_count = count;
 	record->anim_seen = 1;
 	memset(&record->anim_mask, 0, sizeof(record->anim_mask));
+	record->anim_unfollowed = 0;
 	return 0;
 }
 
@@ -4528,6 +4654,24 @@ css_motions_animation_apply(
 
 	/* The channels the element's animations give. */
 	css_motion_mask_join(&record->anim_mask, mask);
+}
+
+/*
+ * Tells the table that an animation of a pseudo-element gives a value of another property than its transform or its opacity: its
+ * element is laid out again at each step of it (css_motions_pseudo_moves).
+ */
+void
+css_motions_animation_unfollowed(
+	struct css_motions *motions,
+	const struct dom_element *element,
+	int pseudo)
+{
+	struct motion_record *record;
+
+	/* The record the animation's clock is in. */
+	record = motion_find_pseudo(motions, element, pseudo);
+	if (record != NULL)
+		record->anim_unfollowed = 1;
 }
 
 /*
