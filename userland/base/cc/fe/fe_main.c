@@ -996,7 +996,7 @@ emit_functions(
 		    entity->attrs.destructor == 0)
 			continue;
 
-		/* A static function that is reached cannot be made without the floating-point registers; one that only unreached functions refer to never runs. */
+		/* A static function that is reached cannot be made without the floating-point registers, and neither can an external one that a declaration after its definition asks it of; no call in the unit leads to the others. */
 		if (entity->is_reached != 0)
 			fe_builtin_refuse_target(ctx, &entity->attrs.target, entity->function->symbol);
 

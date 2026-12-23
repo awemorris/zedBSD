@@ -2361,8 +2361,10 @@ test_sync_run(void)
 	expect_run_everywhere("int main(void) { long long y = 1LL << 40; if (__sync_val_compare_and_swap(&y, 1LL << 40, 3) != 1LL << 40 || y != 3) return 5; unsigned char c = 200; if (!__sync_bool_compare_and_swap(&c, 200, 300) || c != 44) return 6; _Bool g = 0; if (__sync_val_compare_and_swap(&g, 0, 1) != 0 || g != 1) return 7; return 42; }", 42);
 	expect_run_everywhere("int main(void) { int a = 0, b = 0; int *p = &a; if (!__sync_bool_compare_and_swap(&p, &a, &b) || p != &b) return 8; int x = 11; if (__sync_lock_test_and_set(&x, 3) != 11 || x != 3) return 9; __sync_lock_release(&x); __sync_synchronize(); if (x != 0) return 10; return 42; }", 42);
 
-	/* A name with a size takes that many bytes: 0x1ff + 1 in its low byte is 0x100, the byte 0; a short -1 + 1 leaves the next short. */
+	/* A type less aligned than its size takes the same way: 5 becomes 7, the second swap finds no 5, and ~(7 & 3) is -4. */
 	expect_run_everywhere("typedef long long __attribute__((aligned(4))) l4; int main(void) { long long y = 5; l4 *p = (l4 *)&y; if (__sync_val_compare_and_swap(p, 5, 7) != 5 || __sync_bool_compare_and_swap(p, 5, 9) || __sync_fetch_and_nand(p, 3) != 7) return 1; return y == -4 ? 42 : 2; }", 42);
+
+	/* A name with a size takes that many bytes: 0x1ff + 1 in its low byte is 0x100, the byte 0; a short -1 + 1 leaves the next short. */
 	expect_run_everywhere("int main(void) { int x = 0x1ff; if (__sync_add_and_fetch_1(&x, 1) != 0 || x != 0x100) return 1; short s[2] = { -1, 5 }; if (__sync_fetch_and_add_2(&s[0], 1) != 0xffff || s[0] != 0 || s[1] != 5) return 2; long long q = 0; __sync_fetch_and_add_8(&q, 1LL << 40); if (q != 1LL << 40) return 3; return 42; }", 42);
 
 	/* The arguments beyond the ones taken are not evaluated: x is 1, 2 and then released, and n stays 0. */

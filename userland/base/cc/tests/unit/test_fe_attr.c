@@ -1664,13 +1664,17 @@ test_target_static(void)
 	} units[] = {
 		{ "int h(int a) { return a; }\n", 0 },
 		{ "static int h(int a) { return g(a); }\n", 0 },
+		{ "static int h(int a) { return a ? h(a - 1) : f(a); }\n", 0 },
+		{ "static int u(int a); int h(int a) { return u(a); }\n", 0 },
 		{ "static int h(int a); static int k(int a) { return h(a); } static int h(int a) { return a ? k(a) : f(a); }\n", 0 },
 		{ "int h(int a) { return f(a); }\n", 1 },
 		{ "int h(int a) { return g(a); }\n", 2 },
 		{ "static int k(int a) { return g(a); } int h(int a) { return k(a); }\n", 2 },
+		{ "static int k(int a) { return a; } int h(int a) { return f(a) + k(a); }\n", 1 },
 		{ "int (*p)(int) = f;\n", 1 },
 		{ "int (*h(void))(int) { return &g; }\n", 2 },
 		{ "int h(void) { static int (*const p)(int) = f; return p(1); }\n", 1 },
+		{ "void h(void) { __asm__ volatile (\"\" : : \"r\" (f)); }\n", 1 },
 		{ "__attribute__((used)) static int h(int a) { return f(a); }\n", 1 },
 		{ "__attribute__((constructor)) static void h(void) { g(1); }\n", 2 },
 		{ "__attribute__((destructor)) static void h(void) { g(1); }\n", 2 },
@@ -1712,6 +1716,15 @@ test_target_static(void)
 	check_target("x86_64", "__attribute__((target(\"no-sse\"))) int f(int a) { return a; }\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
 	check_target("x86_64", "__attribute__((target(\"no-sse\"))) inline int f(int a) { return a; }\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
 	check_target("x86_64", "__attribute__((target(\"no-sse\"))) int f(int a);\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+
+	/* A static function that refers only to itself is not reached. */
+	check_target("x86_64", "#pragma GCC target(\"no-sse\")\nstatic int f(int a) { return a ? f(a - 1) : 0; }\n", 1, 0, 0, NULL);
+
+	/* A declaration after the definition counts too, as in GCC: at the function when the unit is complete for the pragma, and where it stands for the attribute of an external one. */
+	check_target("x86_64", "int f(int a) { return a; }\n#pragma GCC target(\"no-sse\")\nint f(int a);\n", 1, 1, 0, "for the function 'f'");
+	check_target("x86_64", "int f(int a) { return a; }\n__attribute__((target(\"no-sse\"))) int f(int a);\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+	check_target("x86_64", "static int f(int a) { return a; }\nint h(int a) { return f(a); }\n#pragma GCC target(\"no-sse\")\nstatic int f(int a);\n", 1, 1, 0, "for the function 'f'");
+	check_target("x86_64", "static int f(int a) { return a; }\n#pragma GCC target(\"no-sse\")\nstatic int f(int a);\n", 1, 0, 0, NULL);
 
 	/* The attributes before and after the declarator are one string, and the word means nothing on an object. */
 	check_target("x86_64", "__attribute__((target(\"no-sse\"))) int f(int a) __attribute__((target(\"sse2\")));\n", 1, 0, 0, NULL);

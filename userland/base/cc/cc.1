@@ -2703,7 +2703,8 @@ goes back to them, and
 .B reset_options
 forgets them.
 The definition of a function for which a word that the attribute refuses is in
-force, at the definition or at a declaration before it, is an error, for a
+force, at the definition or at another declaration of the function, before or
+after it, is an error, for a
 .B static
 function under the same condition as with the attribute.
 The names in these lines are not expanded as macros.
@@ -3706,7 +3707,8 @@ and
 refers to it or keeps it.
 With
 .B \-fsyntax\-only
-such functions are not looked at.
+such functions are not looked at, and neither are the pragmas at a declaration
+that comes after the definition.
 The compiler keeps a whole unit out of the floating-point registers,
 with the option
 .BR \-mgeneral-regs-only ,
