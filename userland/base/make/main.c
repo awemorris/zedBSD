@@ -111,8 +111,10 @@ struct request {
 
 static void add_string(char ***list, size_t *count, const char *text);
 static void read_makeflags(struct request *request, const char *flags);
-static void reread_makeflags(void);
-static void take_makefile_jobs(struct variable *flags, int jobs);
+static void reread_makeflags(struct request *request);
+static void take_makefile_variables(struct request *request, const struct request *added);
+static size_t variable_name_length(const char *assignment);
+static void take_makefile_jobs(int jobs);
 static void forget_builtin_variables(void);
 static char **split_makeflags(const char *text, size_t *count);
 static void parse_arguments(int argc, char **argv, struct request *request);
@@ -126,6 +128,8 @@ static char *program_path(const char *argv0);
 static void define_command_line(const struct request *request);
 static void define_defaults(const char *make_path, const struct request *request);
 static void define_makeflags(const struct request *request);
+static struct variable *write_makeflags(const struct request *request);
+static void add_option_letters(struct buffer *letters);
 static void add_escaped(struct buffer *flags, const char *word);
 static void read_makefiles(const struct request *request);
 static void directory_message(const char *verb);
@@ -197,7 +201,7 @@ main(
 	if (!make_options.no_builtin_rules)
 		read_builtin(builtin_rules);
 	read_makefiles(&request);
-	reread_makeflags();
+	reread_makeflags(&request);
 	rule_finish_reading();
 
 	/* The makefiles themselves, and the missing includes, may have rules that remake them. */
@@ -319,22 +323,24 @@ read_makeflags(
 
 /*
  * Reads MAKEFLAGS again after the makefiles, which may have added options
- * to it (MAKEFLAGS += -r): they work in this make too, from here on.  Its
- * variables are not taken, as in GNU make; what is gathered of them stays
- * allocated, as this is done once.
+ * to it (MAKEFLAGS += -r) or replaced it: they work in this make too, from
+ * here on, unless the command line said otherwise.  Its variables are only
+ * for recursive makes.  It is then written anew, so that what make was
+ * started with stays in it whatever the makefiles put there.  What is
+ * gathered of it stays allocated, as this is done once.
  */
 static void
 reread_makeflags(
-	void)
+	struct request *request)
 {
-	struct request request;
+	struct request added;
 	struct make_options before;
 	struct expansion context;
 	struct variable *variable;
 	const char *flags;
 	char *expanded;
 
-	/* Its value now, which holds the options make was started with too. */
+	/* Its value now, which may hold the options make was started with too. */
 	variable = variable_lookup(&make_global_scope, "MAKEFLAGS", 9);
 	if (variable == NULL)
 		return;
@@ -354,15 +360,27 @@ reread_makeflags(
 		flags = expanded;
 	}
 
-	/* The options; the variables go nowhere. */
+	/* The options and the variables. */
 	before = make_options;
-	memset(&request, 0, sizeof(request));
-	read_makeflags(&request, flags);
+	memset(&added, 0, sizeof(added));
+	read_makeflags(&added, flags);
 	free(expanded);
+
+	/* -S does not take away a -k that make was started with. */
+	if (before.keep_going)
+		make_options.keep_going = 1;
+
+	/* Nor does the makefile change whether the directory is written, when that was said. */
+	if (before.print_directory >= 0)
+		make_options.print_directory = before.print_directory;
 
 	/* The number of jobs, which the jobserver has to follow. */
 	if (make_options.jobs != before.jobs)
-		take_makefile_jobs(variable, before.jobs);
+		take_makefile_jobs(before.jobs);
+
+	/* All of it for a recursive make, unless the command line or an override set MAKEFLAGS. */
+	take_makefile_variables(request, &added);
+	write_makeflags(request);
 
 	/* The built-in rules were read before the makefiles: a new -r takes them away. */
 	if (make_options.no_builtin_rules && !before.no_builtin_rules)
@@ -374,32 +392,77 @@ reread_makeflags(
 }
 
 /*
+ * Adds the variables that a makefile put into MAKEFLAGS to those make was
+ * started with, for a recursive make.  One of the same name as one of
+ * those is that one, or yields to it.
+ */
+static void
+take_makefile_variables(
+	struct request *request,
+	const struct request *added)
+{
+	const char *assignment;
+	size_t started;
+	size_t index;
+	size_t other;
+	size_t length;
+	size_t other_length;
+	int compare;
+	int known;
+
+	/* Each one, against those make was started with. */
+	started = request->variable_count;
+	for (index = 0; index < added->variable_count; index++) {
+		assignment = added->variables[index];
+		length = variable_name_length(assignment);
+		known = 0;
+		for (other = 0; other < started; other++) {
+			other_length = variable_name_length(request->variables[other]);
+			if (other_length != length)
+				continue;
+			compare = strncmp(assignment, request->variables[other], length);
+			if (compare == 0)
+				known = 1;
+		}
+
+		/* A new name joins them. */
+		if (!known)
+			add_string(&request->variables, &request->variable_count, assignment);
+	}
+}
+
+/* Returns the length of the name in name=value or name:=value. */
+static size_t
+variable_name_length(
+	const char *assignment)
+{
+	size_t length;
+
+	/* The name ends at the operator. */
+	length = strcspn(assignment, "=");
+	if (length > 0 && assignment[length - 1U] == ':')
+		length--;
+
+	/* Succeeded. */
+	return length;
+}
+
+/*
  * Takes a -j that a makefile put into MAKEFLAGS.  jobs is the number
  * before it, which stays when the command line or the make above gave it.
  */
 static void
 take_makefile_jobs(
-	struct variable *flags,
 	int jobs)
 {
-	struct buffer value;
-
 	/* A number that was given before wins. */
 	if (jobs != 1 || jobs_on_command_line) {
 		make_options.jobs = jobs;
 		return;
 	}
 
-	/* A jobserver, for more than one job. */
+	/* A jobserver, for more than one job; recursive makes find it through MAKEFLAGS. */
 	job_server_start(NULL, 0);
-
-	/* Recursive makes find it through MAKEFLAGS. */
-	memset(&value, 0, sizeof(value));
-	buffer_add_string(&value, flags->value);
-	buffer_add_char(&value, ' ');
-	buffer_add_string(&value, job_server_flags());
-	variable_set_value(&make_global_variables, "MAKEFLAGS", value.text, flags->flavor, flags->origin);
-	free(value.text);
 }
 
 /*
@@ -945,47 +1008,79 @@ define_defaults(
 }
 
 /*
- * Defines MAKEFLAGS (and MFLAGS) for a recursive make: the letters of the
- * options without a dash, then the other options, then " -- " and the
- * command line's variables, with blanks and backslashes escaped.
+ * Defines MAKEFLAGS for a recursive make, and MFLAGS: the letters with a
+ * dash, for old makefiles.
  */
 static void
 define_makeflags(
 	const struct request *request)
 {
 	struct buffer flags;
-	struct buffer letters;
+	struct variable *variable;
+
+	/* MAKEFLAGS goes to every recipe's environment. */
+	variable = write_makeflags(request);
+	variable->export_state = 1;
+
+	/* The letters after a dash, when there are any. */
+	memset(&flags, 0, sizeof(flags));
+	buffer_add_char(&flags, '-');
+	add_option_letters(&flags);
+	if (flags.length == 1U)
+		flags.text[0] = '\0';
+
+	/* MFLAGS stays in make. */
+	variable_set_value(&make_global_variables, "MFLAGS", flags.text, FLAVOR_SIMPLE, ORIGIN_FILE);
+	free(flags.text);
+}
+
+/* Adds the letters of the options that a recursive make should share. */
+static void
+add_option_letters(
+	struct buffer *letters)
+{
+	/* Each option that is set, in the order of the letters. */
+	if (make_options.environment_overrides)
+		buffer_add_char(letters, 'e');
+	if (make_options.ignore_errors)
+		buffer_add_char(letters, 'i');
+	if (make_options.keep_going)
+		buffer_add_char(letters, 'k');
+	if (make_options.dry_run)
+		buffer_add_char(letters, 'n');
+	if (make_options.question)
+		buffer_add_char(letters, 'q');
+	if (make_options.no_builtin_rules)
+		buffer_add_char(letters, 'r');
+	if (make_options.no_builtin_variables)
+		buffer_add_char(letters, 'R');
+	if (make_options.silent)
+		buffer_add_char(letters, 's');
+	if (make_options.touch)
+		buffer_add_char(letters, 't');
+	if (make_options.print_directory > 0)
+		buffer_add_char(letters, 'w');
+}
+
+/*
+ * Writes MAKEFLAGS from the options as they are now: the letters without a
+ * dash, then the other options, then " -- " and the variables, with blanks
+ * and backslashes escaped.  Returns the variable, which keeps its value if
+ * the command line, an override or -e set it.
+ */
+static struct variable *
+write_makeflags(
+	const struct request *request)
+{
+	struct buffer flags;
 	struct variable *variable;
 	const char *directory;
 	const char *jobs;
 	size_t index;
 
-	/* The letters of the options that a recursive make should share. */
-	memset(&letters, 0, sizeof(letters));
-	if (make_options.environment_overrides)
-		buffer_add_char(&letters, 'e');
-	if (make_options.ignore_errors)
-		buffer_add_char(&letters, 'i');
-	if (make_options.keep_going)
-		buffer_add_char(&letters, 'k');
-	if (make_options.dry_run)
-		buffer_add_char(&letters, 'n');
-	if (make_options.question)
-		buffer_add_char(&letters, 'q');
-	if (make_options.no_builtin_rules)
-		buffer_add_char(&letters, 'r');
-	if (make_options.no_builtin_variables)
-		buffer_add_char(&letters, 'R');
-	if (make_options.silent)
-		buffer_add_char(&letters, 's');
-	if (make_options.touch)
-		buffer_add_char(&letters, 't');
-	if (make_options.print_directory > 0)
-		buffer_add_char(&letters, 'w');
-
-	/* MAKEFLAGS: the letters, the jobs, the other options, then the variables after --. */
+	/* The letters, then the jobs. */
 	memset(&flags, 0, sizeof(flags));
-	buffer_add_string(&flags, buffer_text(&letters));
+	add_option_letters(&flags);
 	jobs = job_server_flags();
 	if (jobs[0] != '\0') {
 		buffer_add_char(&flags, ' ');
@@ -1013,26 +1108,16 @@ define_makeflags(
 		add_escaped(&flags, request->variables[index]);
 	}
 
-	/* MAKEFLAGS goes to every recipe's environment. */
+	/* The value, as a makefile would set it. */
 	variable = variable_set_value(&make_global_variables,
 				      "MAKEFLAGS",
 				      buffer_text(&flags),
 				      FLAVOR_SIMPLE,
 				      ORIGIN_FILE);
-	variable->export_state = 1;
 	free(flags.text);
 
-	/* MFLAGS: the letters with a dash, for old makefiles. */
-	memset(&flags, 0, sizeof(flags));
-	if (letters.length > 0) {
-		buffer_add_char(&flags, '-');
-		buffer_add_string(&flags, letters.text);
-	}
-
-	/* MFLAGS stays in make. */
-	variable_set_value(&make_global_variables, "MFLAGS", buffer_text(&flags), FLAVOR_SIMPLE, ORIGIN_FILE);
-	free(flags.text);
-	free(letters.text);
+	/* Succeeded. */
+	return variable;
 }
 
 /* Adds a word of MAKEFLAGS with a backslash before each blank and backslash of it. */
