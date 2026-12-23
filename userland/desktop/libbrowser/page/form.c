@@ -153,6 +153,7 @@ static int form_blocks_submission(const struct dom_element *element);
 static int form_blocking_fields(struct dom_element *form);
 static int form_disabled(const struct dom_element *element);
 static int form_toggle(struct page *page, struct dom_element *element);
+static int form_mode_purpose(const struct dom_element *element, int *purpose);
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_delete_around(struct dom_element *element, uint32_t before, uint32_t after, int *changed);
@@ -909,8 +910,6 @@ page_compose_context(
 	int *purpose,
 	unsigned *hints)
 {
-	static const char *const modes[] = { "numeric", "decimal", "tel", "email", "url" };
-	static const int mode_purposes[] = { PAGE_PURPOSE_DIGITS, PAGE_PURPOSE_NUMBER, PAGE_PURPOSE_PHONE, PAGE_PURPOSE_EMAIL, PAGE_PURPOSE_URL };
 	static const char *const types[] = { "number", "tel", "email", "url" };
 	static const int type_purposes[] = { PAGE_PURPOSE_NUMBER, PAGE_PURPOSE_PHONE, PAGE_PURPOSE_EMAIL, PAGE_PURPOSE_URL };
 	struct dom_element *element;
@@ -929,8 +928,15 @@ page_compose_context(
 	*purpose = PAGE_PURPOSE_NORMAL;
 	*hints = 0U;
 	element = page_text_element(page);
-	if (element == NULL)
-		return 0;
+	if (element == NULL) {
+		/* An editing host: its text is not told; its inputmode is, and it may have several lines. */
+		element = page_editing_host(page);
+		if (element == NULL)
+			return 0;
+		(void)form_mode_purpose(element, purpose);
+		*hints = PAGE_HINT_MULTILINE;
+		return 1;
+	}
 	control = element->control;
 	if (control == NULL)
 		return 0;
@@ -978,16 +984,9 @@ page_compose_context(
 		*hints |= PAGE_HINT_MULTILINE;
 
 	/* Its inputmode, which says it best. */
-	mode = dom_attribute_ascii(element, "inputmode");
-	if (mode != NULL) {
-		for (index = 0; index < sizeof(modes) / sizeof(modes[0]); index++) {
-			same = form_equal_folded(mode, modes[index]);
-			if (same) {
-				*purpose = mode_purposes[index];
-				return 1;
-			}
-		}
-	}
+	same = form_mode_purpose(element, purpose);
+	if (same)
+		return 1;
 
 	/* Else its type. */
 	type = dom_attribute_ascii(element, "type");
@@ -1029,10 +1028,14 @@ page_compose(
 	if (error != 0)
 		return error;
 
-	/* Only a control an input method composes in shows it. */
+	/* A control an input method composes in shows it; without one an editing host may hear of it (editing.c). */
 	element = page_compose_element(page);
-	if (element == NULL)
+	if (element == NULL) {
+		error = page_editing_compose(page, text);
+		if (error != 0)
+			return error;
 		return 0;
+	}
 
 	/* The text, while the element is kept alive across the page's listeners. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
@@ -1070,10 +1073,18 @@ page_commit_text(
 	if (error != 0)
 		return error;
 
-	/* Only a control that takes an input method's text takes it. */
+	/* A control that takes an input method's text takes it; without one an editing host may hear of it. */
 	element = page_text_element(page);
-	if (element == NULL)
+	if (element == NULL) {
+		/* Nothing is deleted around a host's caret; no text and nothing to delete ends the composing. */
+		if (text[0] != '\0')
+			error = page_editing_commit(page, text);
+		else if (before == 0U && after == 0U)
+			error = page_editing_compose(page, "");
+		if (error != 0)
+			return error;
 		return 0;
+	}
 
 	/* The text, while the element is kept alive across the page's listeners. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
@@ -1100,7 +1111,19 @@ page_compose_settle(
 {
 	struct dom_element *element;
 	struct dom_element *composes;
+	struct dom_element *host;
 	int error;
+
+	/* A composition in an editing host goes on while the host still takes it. */
+	if (page->editing.composing) {
+		host = page_editing_host(page);
+		if (host != page->editing.host) {
+			error = page_editing_end(page, PAGE_EDITING_END);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
 
 	/* The focused control the page was told of a composition in. */
 	element = page_focused_element(page);
@@ -1127,6 +1150,12 @@ page_compose_end(
 	struct page *page,
 	struct dom_element *element)
 {
+	/* An editing host's composition ends without events. */
+	if (element != NULL && element == page->editing.host) {
+		(void)page_editing_end(page, PAGE_EDITING_DROP);
+		return;
+	}
+
 	/* A control that was not composing has nothing to end; an element that left the page hears nothing. */
 	if (element == NULL || element->control == NULL)
 		return;
@@ -1154,6 +1183,11 @@ page_compose_commit(
 	struct dom_element *element)
 {
 	int error;
+
+	/* What an input method composes in an editing host ends with the focus, even when no element had it. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
 
 	/* No control has nothing to commit. */
 	if (element == NULL)
@@ -2633,6 +2667,36 @@ form_changed(
 		return error;
 
 	/* Succeeded: the page heard of it. */
+	return 0;
+}
+
+/* Gives the purpose an element's inputmode says, when it says one; returns 0 and leaves *purpose otherwise. */
+static int
+form_mode_purpose(
+	const struct dom_element *element,
+	int *purpose)
+{
+	static const char *const modes[] = { "numeric", "decimal", "tel", "email", "url" };
+	static const int mode_purposes[] = { PAGE_PURPOSE_DIGITS, PAGE_PURPOSE_NUMBER, PAGE_PURPOSE_PHONE, PAGE_PURPOSE_EMAIL, PAGE_PURPOSE_URL };
+	struct vm_string *mode;
+	size_t index;
+	int same;
+
+	/* No inputmode says nothing. */
+	mode = dom_attribute_ascii(element, "inputmode");
+	if (mode == NULL)
+		return 0;
+
+	/* The purpose of the mode it names. */
+	for (index = 0; index < sizeof(modes) / sizeof(modes[0]); index++) {
+		same = form_equal_folded(mode, modes[index]);
+		if (same) {
+			*purpose = mode_purposes[index];
+			return 1;
+		}
+	}
+
+	/* Another mode says no purpose. */
 	return 0;
 }
 

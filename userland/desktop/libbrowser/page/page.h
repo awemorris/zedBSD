@@ -594,6 +594,22 @@ struct page_heap {
 	int leaving;
 };
 
+/* How a composition in an editing host ends (page_editing_end): by the input method itself, by the page (which the input method hears of), or without events. */
+#define PAGE_EDITING_OVER	0
+#define PAGE_EDITING_END	1
+#define PAGE_EDITING_DROP	2
+
+/*
+ * What an input method composes in an editing host (editing.c): the host, set
+ * while composing is (the page was told compositionstart and is owed the
+ * end), and the text last told.
+ */
+struct page_editing {
+	struct dom_element *host;
+	int composing;
+	struct wb_units composed;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -972,6 +988,8 @@ struct page {
 	struct dom_element *focused;
 	/* The element page_focus_drop took the focus from, which hears of it later (a root of the heap; NULL: none). */
 	struct dom_element *focus_dropped;
+	/* What an input method composes in an editing host (its host a root of the heap). */
+	struct page_editing editing;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -1547,6 +1565,13 @@ void page_compose_end(struct page *page, struct dom_element *element);
 int page_compose_commit(struct page *page, struct dom_element *element);
 int page_edit_commit(struct page *page, struct dom_element *element);
 int page_compose_settle(struct page *page);
+
+/* An input method in an editing host (editing.c). */
+struct dom_element *page_editing_host(struct page *page);
+int page_editing_compose(struct page *page, const char *text);
+int page_editing_commit(struct page *page, const char *text);
+int page_editing_end(struct page *page, int how);
+int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
 
 /* The words of a text, for the keys that edit by words (word.c). */
 size_t page_word_after(const struct wb_units *units, size_t offset);

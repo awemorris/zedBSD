@@ -425,6 +425,7 @@ page_create_in(
 	wb_vector_init(&created->visited_urls, sizeof(char *));
 	wb_vector_init(&created->containers, sizeof(struct css_container_size));
 	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
+	wb_units_init(&created->editing.composed);
 
 	/* Keeps the cells the page's own fields refer to alive (none yet). */
 	error = vm_heap_add_tracer(created->heap, page_trace, created);
@@ -524,6 +525,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
+	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
@@ -630,6 +632,7 @@ page_destroy(
 	page_images_release(page);
 	page_base_release(page);
 	wb_vector_release(&page->base_marks);
+	wb_units_release(&page->editing.composed);
 	page_icon_cancel(page);
 	page_transition_cache_release(page);
 	page_cache_report(page);
