@@ -251,6 +251,13 @@
 #define RESPONSE_DROPPED_BITS 8U
 
 /*
+ * The bits of the highest response word that belong to a long response,
+ * which has 120 bits.  The eight bits above keep what the register held
+ * before, such as a part of the answer to an automatic CMD12.
+ */
+#define RESPONSE_HIGH_WORD_MASK 0x00ffffffU
+
+/*
  * The fields of the CSD that give the card's size, as the CSD's own bit
  * positions and widths: the structure version (0 for a standard-capacity
  * card, 1 for a high-capacity one); for version 1 the read block length,
@@ -307,8 +314,8 @@ struct sdhci_unit {
 
 	/*
 	 * The identity (CID) of the card the attach brought up, as the four
-	 * response words.  A card initialized again after an error must have
-	 * the same one.
+	 * response words without the bits above the answer.  A card
+	 * initialized again after an error must have the same one.
 	 */
 	uint32_t cid[RESPONSE_WORDS];
 
@@ -908,11 +915,14 @@ controller_init(
 		return error;
 	}
 
+	/* Reads the card's identity, without the bits that are not the answer's. */
+	read_long_response(unit, cid);
+	cid[RESPONSE_WORDS - 1U] &= RESPONSE_HIGH_WORD_MASK;
+
 	/*
 	 * Refuses another card than the one the disk was published for: the
 	 * disk's requests would write the first card's data onto it.
 	 */
-	read_long_response(unit, cid);
 	different = kern_memcmp(unit->cid, cid, sizeof(cid));
 	if (unit->disk != NULL && different != 0) {
 		kern_logf("sdhci: another card is in the slot of %s\n", unit->disk->d_name);

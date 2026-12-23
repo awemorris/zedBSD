@@ -141,13 +141,24 @@ static uint32_t card_state;
 static int card_app_command;
 
 /*
- * The card in the slot: whether there is one, the serial number in its
- * identity, and its address, 0 until CMD3 gives it one.  A card put into
- * the slot starts without an address and answers no command that needs one.
+ * The card in the slot: whether there is one, the serial number and the
+ * maker (the lowest and the highest word) in its identity, and its address,
+ * 0 until CMD3 gives it one.  A card put into the slot starts without an
+ * address and answers no command that needs one.
  */
 static int card_inserted = 1;
 static uint32_t card_serial = 1U;
+static uint32_t card_maker = 3U;
 static uint32_t card_address;
+
+/*
+ * What the highest byte of the response registers holds: a long response
+ * does not reach it, so an earlier answer stays there.
+ */
+static uint32_t response_leftover;
+
+/* The request the driver is serving, or NULL. */
+static struct bio *served_bio;
 
 /* How many times the driver said that the disk's card is gone. */
 static unsigned gone_count;
@@ -203,7 +214,7 @@ uint32_t kern_mmio_read32(const volatile void *address);
 void kern_mmio_write32(volatile void *address, uint32_t value);
 static void fake_command(uint32_t index, uint32_t argument);
 static int card_answers(uint32_t index, uint32_t argument);
-static void insert_card(uint32_t serial);
+static void insert_card(uint32_t serial, uint32_t maker);
 static void leave_card_working(void);
 static void fake_next_block(void);
 static void fake_block_done(void);
@@ -224,7 +235,10 @@ static void test_persistent_fault(void);
 static void test_version_2_divisor(void);
 static void test_csd_sizes(void);
 static void test_same_card(void);
+static void test_leftover_bits(void);
 static void test_other_card(void);
+static void test_other_maker(void);
+static void check_refused_card(uint32_t serial, uint32_t maker);
 static void test_no_card(void);
 static void pack_csd(const uint8_t csd[CSD_BYTES], uint32_t response[CSD_WORDS]);
 static void make_csd_v1(uint32_t device_size, uint32_t multiplier, uint32_t block_length, uint32_t response[CSD_WORDS]);
@@ -298,7 +312,9 @@ main(
 
 	/* Runs the tests of a card taken out of the slot. */
 	test_same_card();
+	test_leftover_bits();
 	test_other_card();
+	test_other_maker();
 	test_no_card();
 
 	/* Reports the failed checks. */
@@ -373,6 +389,7 @@ disk_media_gone(
 {
 	check(disk == &fake_disk, "the disk told as gone is the card's");
 	check(sdhci_units[0].lock.held == 0, "the disk is told as gone without the unit lock");
+	check(served_bio != NULL && !served_bio->completed, "the disk is told as gone before the request is completed");
 	gone_count++;
 }
 
@@ -593,7 +610,7 @@ fake_command(
 		/* CMD2: the identity fills all four response words. */
 		fake_registers[REG_RESPONSE0 / 4U + 1U] = 0x53553034U;
 		fake_registers[REG_RESPONSE0 / 4U + 2U] = 0x03534400U;
-		fake_registers[REG_RESPONSE0 / 4U + 3U] = 0x00000003U;
+		fake_registers[REG_RESPONSE0 / 4U + 3U] = (response_leftover << 24) | card_maker;
 		response = card_serial;
 		break;
 	case 3U:
@@ -681,13 +698,15 @@ card_answers(
 	return 1;
 }
 
-/* Puts a card with the given serial number into the slot; it has just been powered up. */
+/* Puts a card with the given serial number and maker into the slot; it has just been powered up. */
 static void
 insert_card(
-	uint32_t serial)
+	uint32_t serial,
+	uint32_t maker)
 {
 	card_inserted = 1;
 	card_serial = serial;
+	card_maker = maker;
 	card_address = 0;
 	card_state = 0;
 	card_app_command = 0;
@@ -702,7 +721,7 @@ leave_card_working(
 	int error;
 
 	/* Puts the card back and initializes it again. */
-	insert_card(1U);
+	insert_card(1U, 3U);
 	sdhci_units[0].failed = 0;
 	error = controller_init(&sdhci_units[0]);
 	check(error == 0, "the card the attach brought up is initialized again");
@@ -879,7 +898,9 @@ submit(
 	bio->b_mapped_block = block;
 
 	/* Hands it to the driver, which completes it before returning. */
+	served_bio = bio;
 	(void)fake_disk.d_ops->submit(&fake_disk, bio);
+	served_bio = NULL;
 	check(bio->completed == 1, "the request is completed");
 
 	/* Reports the request's own outcome. */
@@ -1157,7 +1178,7 @@ test_same_card(
 
 	/* Takes the card's address away, and writes 4 blocks at block 700. */
 	gone_count = 0;
-	insert_card(1U);
+	insert_card(1U, 3U);
 	fill_pattern(data, 4U, 6U);
 	reset_log();
 	error = submit(BIO_WRITE, 700U, 4U, data, &bio);
@@ -1169,12 +1190,56 @@ test_same_card(
 }
 
 /*
+ * The same card is known again when the highest byte of the response
+ * registers, which is not a part of its identity, holds something else
+ * than at the attach.
+ */
+static void
+test_leftover_bits(
+	void)
+{
+	static uint8_t data[512U];
+	struct bio bio;
+	int error;
+
+	/* Leaves an earlier answer's bits in the register, and reads one block. */
+	gone_count = 0;
+	insert_card(1U, 3U);
+	response_leftover = 0x0bU;
+	reset_log();
+	error = submit(BIO_READ, 700U, 1U, data, &bio);
+	response_leftover = 0;
+	check(error == 0, "leftover bits: the read succeeds after the card is initialized again");
+	check(gone_count == 0, "leftover bits: the disk is not told as gone");
+
+	/* Leaves the unit working. */
+	leave_card_working();
+}
+
+/* A card that differs in the lowest word of the identity is another card. */
+static void
+test_other_card(
+	void)
+{
+	check_refused_card(2U, 3U);
+}
+
+/* A card that differs only in the highest word of the identity is another card. */
+static void
+test_other_maker(
+	void)
+{
+	check_refused_card(1U, 4U);
+}
+
+/*
  * Another card in the slot gets none of the first card's writes: the
  * request fails, the disk is told as gone, and later requests send nothing.
  */
 static void
-test_other_card(
-	void)
+check_refused_card(
+	uint32_t serial,
+	uint32_t maker)
 {
 	static uint8_t data[4U * 512U];
 	static uint8_t before[4U * 512U];
@@ -1184,7 +1249,7 @@ test_other_card(
 
 	/* Puts another card into the slot, and writes 4 blocks at block 700. */
 	gone_count = 0;
-	insert_card(2U);
+	insert_card(serial, maker);
 	memcpy(before, card_data + 700U * 512U, sizeof(before));
 	fill_pattern(data, 4U, 7U);
 	reset_log();
