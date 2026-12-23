@@ -422,8 +422,8 @@ case_shapes(void)
  * glass covers the rest with the solid look's dark grey (0.15, 0.16, 0.18):
  * at 1 that is 0.07 * 0.64 + 0.15 * 0.36 = 0.0988, 0.11776 and 0.1544, the
  * bar of the solid look.  The light appearance, a shape kept light, colours
- * kept as they are, a glass that asks to be dark and a glass of another
- * colour do not take it.
+ * kept as they are, a glass that asks to be dark, the wash of a whole screen
+ * and a glass of another colour do not take it.
  */
 static void
 case_dark_ground(void)
@@ -456,6 +456,12 @@ case_dark_ground(void)
 	taken = glass_ground_dark(server, &shape);
 	check_int(taken, 0, "S3 dark glass does not");
 	shape.dark_glass = 0U;
+
+	/* Nor the wash of a whole screen, which the cards on it stand out from. */
+	shape.wash = 1U;
+	taken = glass_ground_dark(server, &shape);
+	check_int(taken, 0, "S3 a whole screen's wash does not");
+	shape.wash = 0U;
 
 	/* Nor a solid colour. */
 	shape.mode = MODE_SOLID;

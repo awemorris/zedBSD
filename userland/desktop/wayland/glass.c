@@ -6422,8 +6422,8 @@ glass_dark_color(
  * Tells whether a shape as asked for is white glass that the dark
  * appearance draws dark: the ground of a window, a title bar or a popup.
  * Glass of another colour (the gaps between a window's cards, which only
- * blur), glass drawn light, and glass that asks for the bar's colours itself
- * are not.
+ * blur), glass drawn light, glass that asks for the bar's colours itself and
+ * the wash of a whole screen, which its cards must stand out from, are not.
  */
 static int
 glass_ground_dark(
@@ -6436,6 +6436,10 @@ glass_ground_dark(
 
 	/* Only glass, and not the glass that is dark already. */
 	if (shape->mode != MODE_GLASS || shape->dark_glass != 0U)
+		return 0;
+
+	/* Not the wash of a whole screen. */
+	if (shape->wash != 0U)
 		return 0;
 
 	/* White in every channel, as the shader's rule for the glass it lifts is. */
