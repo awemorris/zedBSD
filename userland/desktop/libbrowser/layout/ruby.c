@@ -451,7 +451,7 @@ ruby_face_em(
 	/* Where the em box's top is above the baseline. */
 	upright = text_upright_top(tree->text, &of, face);
 	top = (layout_unit)upright;
-	size = layout_from_px(font->size);
+	size = layout_from_px(text_face_size(tree->text, face, font));
 
 	/* The em box, to whole pixels outwards. */
 	*over = (top + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;

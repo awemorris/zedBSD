@@ -566,6 +566,12 @@ struct bind_window {
 	struct vm_cell *violation_hook;
 	/* The prelude's function that carries out a declarative refresh from its content (NULL until the prelude sets it). */
 	struct vm_cell *refresh_hook;
+	/*
+	 * Whether a refresh's content was queued for the hook, and whether the document no longer refreshes (never cleared:
+	 * one brought back from the history does not refresh either).
+	 */
+	int refresh_queued;
+	int refresh_dropped;
 	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */
 	int response_status;
 	/* The prelude's function that fires a storage event another window of the origin queued here (NULL until the prelude sets it). */
@@ -626,6 +632,17 @@ struct bind_window {
 	char *form_rules_url;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
+	/*
+	 * A top-level window's session history beyond its own document, which the program's history keeps: the entries
+	 * before this document and after it (the program sets them), this document's entries, its frames' steps among
+	 * them (0 reads as 1), whether an entry was pushed (the steps after the document's are dropped), and the steps
+	 * to another document history.go() asks for (0: none).
+	 */
+	uint32_t history_before;
+	uint32_t history_after;
+	uint32_t history_own;
+	int history_pushed;
+	int history_go;
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
 	struct bind_post *top_navigation_post;
 	int top_navigation_replace;
@@ -1093,6 +1110,17 @@ int bind_svg_node_interface(const struct dom_element *element);
 int bind_html_interface_of(const struct dom_element *element);
 int bind_create_range(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_select_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_textarea_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_select_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_button_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_output_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_progress_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_meter_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_select_selected_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_fieldset_elements(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_datalist_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_rendered_dimension(struct vm_realm *realm, struct dom_element *element, const char *name, int *available, vm_value *result);
 
 /* A select's list operations, which its options collection shares (select.c). */
 int bind_select_add(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -1100,6 +1128,9 @@ int bind_select_remove(struct vm_realm *realm, vm_value receiver, const vm_value
 int bind_select_index_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_select_index_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_select_length_set(struct vm_realm *realm, struct dom_node *select, vm_value value);
+/* A select's length and option of an index, read through its options collection (collection.c). */
+int bind_select_length(struct vm_realm *realm, struct dom_element *select, vm_value *result);
+int bind_select_option(struct vm_realm *realm, struct dom_element *select, uint32_t index, struct dom_node **out);
 int bind_select_option_set(struct vm_realm *realm, struct dom_node *select, uint32_t index, vm_value value);
 
 /* SameObject live Document links (collection.c). */
@@ -1191,7 +1222,7 @@ void bind_session_release(struct bind_session *session);
 int bind_session_attach(struct bind_window *window, struct bind_session *session);
 int bind_joint_record_frame(struct bind_window *top, struct dom_element *element, uint32_t prev, uint32_t key);
 int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
-int bind_joint_go_own(struct bind_window *top, int32_t delta);
+int bind_joint_go_own(struct bind_window *top, int32_t delta, int held);
 void bind_session_drop_pending(struct dom_element *element);
 void bind_session_ask(struct dom_element *element, int replace);
 int bind_session_pending(const struct dom_element *element);
@@ -1226,6 +1257,7 @@ int bind_reflection_ulong_set(struct vm_realm *realm, vm_value receiver, int tag
 int bind_reflection_store(struct vm_realm *realm, struct dom_element *element, const char *name, const char *text);
 int bind_reflection_parse_integer(const struct vm_string *text, int *negative, uint32_t *magnitude);
 int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_object_window(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_svg_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 void bind_frames_attach(struct bind_window *window);
 void bind_frames_detach(struct bind_window *window);
@@ -1589,6 +1621,7 @@ int bind_get_client_rects(struct vm_realm *realm, vm_value this_value, const vm_
 int bind_rect_list_create(struct vm_realm *realm, const vm_value *rects, uint32_t count, vm_value *result);
 int bind_client_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 void bind_geometry_content_size(struct bind_window *window, struct dom_element *element, double *width, double *height);
+double bind_geometry_document_position(struct dom_element *element, int top);
 int bind_client_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_left(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1722,6 +1755,7 @@ int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const 
 int bind_legacy_index_key(vm_value key, uint32_t *index);
 int bind_legacy_name_visible(struct vm_object *object, vm_value key);
 extern const struct vm_native_operations bind_form_native;
+extern const struct vm_native_operations bind_select_native;
 extern const struct vm_native_operations bind_document_named_native;
 int bind_document_implementation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 

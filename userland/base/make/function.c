@@ -9,7 +9,7 @@
 
 /*
  * The functions of make: $(name arguments), GNU make's text, file-name,
- * conditional, looping, call and eval, variable-inquiry, shell and
+ * conditional, looping, call and eval, variable-inquiry, shell, file and
  * message functions.
  *
  * A reference is a function when its first word, followed by a blank,
@@ -23,6 +23,7 @@
 
 #include "make.h"
 
+#include <errno.h>
 #include <glob.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -84,6 +85,10 @@ static void run_value(const struct expansion *context, char **arguments, size_t 
 static void run_origin(const struct expansion *context, char **arguments, size_t count, struct buffer *out);
 static void run_flavor(const struct expansion *context, char **arguments, size_t count, struct buffer *out);
 static void run_shell(const struct expansion *context, char **arguments, size_t count, struct buffer *out);
+static void run_file(const struct expansion *context, char **arguments, size_t count, struct buffer *out);
+static void write_file(const struct expansion *context, const char *name, const char *mode, const char *text);
+static void read_file(const struct expansion *context, const char *name, struct buffer *out);
+static void file_failed(const struct expansion *context, const char *operation, const char *name);
 static void run_info(const struct expansion *context, char **arguments, size_t count, struct buffer *out);
 static void run_warning(const struct expansion *context, char **arguments, size_t count, struct buffer *out);
 static void run_error(const struct expansion *context, char **arguments, size_t count, struct buffer *out);
@@ -122,6 +127,7 @@ static const struct function functions[] = {
 	{"origin", 1, 1, 1, run_origin},
 	{"flavor", 1, 1, 1, run_flavor},
 	{"shell", 1, 1, 1, run_shell},
+	{"file", 1, 2, 1, run_file},
 	{"info", 1, 1, 1, run_info},
 	{"warning", 1, 1, 1, run_warning},
 	{"error", 1, 1, 1, run_error}
@@ -1603,6 +1609,207 @@ run_shell(
 	/* The output, less its trailing newlines. */
 	buffer_add(out, output, length);
 	free(output);
+}
+
+/*
+ * $(file operation name[,text]): >name writes the text to a file and
+ * >>name appends it to one; <name is what the file holds.
+ */
+static void
+run_file(
+	const struct expansion *context,
+	char **arguments,
+	size_t count,
+	struct buffer *out)
+{
+	struct buffer message;
+	const char *name;
+	const char *mode;
+	const char *text;
+
+	/* The operator at the start says what is done with the file. */
+	memset(&message, 0, sizeof(message));
+	name = arguments[0];
+	mode = NULL;
+	if (name[0] == '>' && name[1] == '>') {
+		mode = "a";
+		name += 2;
+	} else if (name[0] == '>') {
+		mode = "w";
+		name++;
+	} else if (name[0] == '<') {
+		mode = "r";
+		name++;
+	}
+
+	/* Refuses a first argument without an operator. */
+	if (mode == NULL) {
+		buffer_add_string(&message, "file: invalid file operation: ");
+		buffer_add_string(&message, arguments[0]);
+		run_error(context, &message.text, 1, out);
+		return;
+	}
+
+	/* The file's name follows the operator and its blanks. */
+	while (*name == ' ' || *name == '\t')
+		name++;
+
+	/* Refuses an operator without a name. */
+	if (*name == '\0') {
+		buffer_add_string(&message, "file: missing filename");
+		run_error(context, &message.text, 1, out);
+		return;
+	}
+
+	/* Reading takes no text. */
+	if (mode[0] == 'r') {
+		/* Refuses a text given to a read. */
+		if (count > 1) {
+			buffer_add_string(&message, "file: too many arguments");
+			run_error(context, &message.text, 1, out);
+			return;
+		}
+
+		/* The value of the call is what the file holds. */
+		read_file(context, name, out);
+		return;
+	}
+
+	/* Writing and appending take the text, when there is one. */
+	text = NULL;
+	if (count > 1)
+		text = arguments[1];
+	write_file(context, name, mode, text);
+}
+
+/* Writes or appends a text, which NULL leaves out, to a file for $(file). */
+static void
+write_file(
+	const struct expansion *context,
+	const char *name,
+	const char *mode,
+	const char *text)
+{
+	FILE *stream;
+	size_t length;
+	int ended;
+	int broken;
+	int error;
+	int closed;
+
+	/* Opening creates the file, and > empties it. */
+	stream = fopen(name, mode);
+	if (stream == NULL) {
+		file_failed(context, "open", name);
+		return;
+	}
+
+	/* The text, with a newline when it does not end in one. */
+	if (text != NULL) {
+		fputs(text, stream);
+
+		/* Notes whether the text brought its own newline. */
+		length = strlen(text);
+		ended = 0;
+		if (length > 0 && text[length - 1U] == '\n')
+			ended = 1;
+
+		/* Adds the newline that is missing. */
+		if (!ended)
+			fputc('\n', stream);
+	}
+
+	/* A failed write may show only at the close, as on a full disk, so both are asked. */
+	broken = ferror(stream);
+	error = errno;
+	closed = fclose(stream);
+	if (broken != 0) {
+		errno = error;
+		file_failed(context, "write", name);
+		return;
+	}
+
+	/* The last of the text did not go out. */
+	if (closed != 0) {
+		file_failed(context, "write", name);
+		return;
+	}
+
+	/* The file may be new, so $(wildcard) reads directories again. */
+	dircache_flush();
+}
+
+/*
+ * Appends what a file holds, less one newline at its end, for $(file); a
+ * missing file gives nothing.
+ */
+static void
+read_file(
+	const struct expansion *context,
+	const char *name,
+	struct buffer *out)
+{
+	FILE *stream;
+	char chunk[4096];
+	size_t start;
+	size_t got;
+	int broken;
+
+	/* A file that is not there reads as empty; other failures stop make. */
+	stream = fopen(name, "r");
+	if (stream == NULL) {
+		if (errno != ENOENT)
+			file_failed(context, "open", name);
+		return;
+	}
+
+	/* The whole file, after what the buffer already holds. */
+	start = out->length;
+	for (;;) {
+		got = fread(chunk, 1U, sizeof(chunk), stream);
+		if (got == 0)
+			break;
+		buffer_add(out, chunk, got);
+	}
+
+	/* A directory, for one, opens but cannot be read. */
+	broken = ferror(stream);
+	if (broken != 0) {
+		file_failed(context, "read", name);
+		return;
+	}
+
+	/* The file is done with. */
+	fclose(stream);
+
+	/* The newline at the end of the file goes, never one that was there before it. */
+	if (out->length > start && out->text[out->length - 1U] == '\n') {
+		out->length--;
+		out->text[out->length] = '\0';
+	}
+}
+
+/* Stops make for a file of $(file) that could not be used, with errno's reason. */
+static void
+file_failed(
+	const struct expansion *context,
+	const char *operation,
+	const char *name)
+{
+	struct buffer message;
+	const char *reason;
+
+	/* The reason, taken before another call can change errno. */
+	reason = strerror(errno);
+
+	/* The operation, the name and the reason, reported as $(error) does. */
+	memset(&message, 0, sizeof(message));
+	buffer_add_string(&message, operation);
+	buffer_add_string(&message, ": ");
+	buffer_add_string(&message, name);
+	buffer_add_string(&message, ": ");
+	buffer_add_string(&message, reason);
+	run_error(context, &message.text, 1, NULL);
 }
 
 /* $(info text): the text on standard output. */

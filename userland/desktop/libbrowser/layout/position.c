@@ -195,6 +195,7 @@ static layout_unit position_columns_width(const struct layout_box *box, int dept
 static layout_unit position_block_width(const struct layout_box *child, int narrow, const struct position_floats *before, int depth);
 static layout_unit position_limited_width(const struct layout_box *box, layout_unit width);
 static layout_unit position_fixed_frame(const struct layout_box *box);
+static layout_unit position_upright_frame(const struct layout_box *box, int fixed);
 static layout_unit position_multicol_width(const struct layout_box *box, int narrow, layout_unit flow, layout_unit spanning);
 static layout_unit position_sum(layout_unit first, layout_unit second);
 static int position_floats_only(const struct layout_box *box);
@@ -211,8 +212,8 @@ static int position_bare_wanted(const struct layout_tree *tree, const struct lay
 static int position_measure_bare(struct layout_tree *tree, struct layout_box *box, int narrowest, layout_unit *width);
 static void position_widths_save(const struct layout_box *box, struct position_widths *saved);
 static void position_widths_restore(struct layout_box *box, struct css_style *own, const struct position_widths *saved);
-static layout_unit position_carry(const struct layout_box *box, layout_unit frame, layout_unit height);
-static layout_unit position_carried_limits(const struct layout_box *box, layout_unit frame, layout_unit width);
+static layout_unit position_carry(const struct layout_box *box, layout_unit frame, layout_unit upright, layout_unit height);
+static layout_unit position_carried_limits(const struct layout_box *box, layout_unit frame, layout_unit upright, layout_unit basis, layout_unit width);
 static void position_edges_save(const struct layout_box *box, struct position_edges *edges);
 static void position_edges_restore(struct layout_box *box, const struct position_edges *edges);
 static int position_row_width(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
@@ -646,7 +647,7 @@ layout_shrink_to_fit(
 		outside = position_frame(box);
 		carried = layout_carried_width(tree, box, &content);
 		if (!carried && own->height.unit == CSS_UNIT_PX) {
-			content = position_carry(box, outside, layout_from_px(own->height.value));
+			content = position_carry(box, outside, position_upright_frame(box, 0), layout_from_px(own->height.value));
 			carried = 1;
 		}
 		if (carried) {
@@ -707,25 +708,8 @@ layout_shrink_to_fit(
 			content = most;
 	}
 
-	/* An aspect-ratio carries a pixel minimum (or maximum) height over to the width. */
-	if (!box->replaced && own->aspect_ratio > 0.0f && own->height.unit == CSS_UNIT_AUTO) {
-		layout_unit transferred;
-		layout_unit frame_y;
-
-		frame_y = 0;
-		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
-			frame_y = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-		if (own->min_height.unit == CSS_UNIT_PX) {
-			transferred = (layout_unit)((float)(layout_from_px(own->min_height.value) - frame_y) * own->aspect_ratio);
-			if (content < transferred)
-				content = transferred;
-		}
-		if (own->max_height.unit == CSS_UNIT_PX) {
-			transferred = (layout_unit)((float)(layout_from_px(own->max_height.value) - frame_y) * own->aspect_ratio);
-			if (content > transferred)
-				content = transferred;
-		}
-	}
+	/* An aspect-ratio carries a minimum (or maximum) height over to the width. */
+	content = position_carried_limits(box, position_frame(box), position_upright_frame(box, 0), tree->containing_height_definite ? tree->containing_height : -1, content);
 
 	/* Under box-sizing: border-box the width given is the border box's. */
 	if (own->box_sizing == CSS_BOX_SIZING_BORDER)
@@ -1082,6 +1066,7 @@ layout_content_widths(
 	struct position_widths saved;
 	struct css_style *own;
 	layout_unit frame;
+	layout_unit upright;
 	int carried;
 	int error;
 
@@ -1098,6 +1083,7 @@ layout_content_widths(
 	if (own == NULL)
 		return ENOMEM;
 	frame = position_frame(box);
+	upright = position_upright_frame(box, 0);
 	position_widths_save(box, &saved);
 
 	/* The width, the ratio and the limits set aside: a maximum in pixels is marked, so that the measurement is kept apart from others. */
@@ -1123,9 +1109,9 @@ layout_content_widths(
 		return error;
 
 	/* The ratio carries over a minimum and a maximum height too. */
-	*most = position_carried_limits(box, frame, *most);
+	*most = position_carried_limits(box, frame, upright, tree->containing_height_definite ? tree->containing_height : -1, *most);
 	if (least != NULL)
-		*least = position_carried_limits(box, frame, *least);
+		*least = position_carried_limits(box, frame, upright, tree->containing_height_definite ? tree->containing_height : -1, *least);
 
 	/* Succeeded: the widths are found. */
 	return 0;
@@ -1160,33 +1146,44 @@ layout_carried_width(
 
 	/* The width it gives. */
 	frame = position_frame(box);
-	*width = position_carry(box, frame, height);
+	*width = position_carry(box, frame, position_upright_frame(box, 0), height);
 	return 1;
 }
 
-/* Finds the content width that a height gives through the ratio, both of the box that box-sizing names; frame is the width of the borders and paddings. */
+/* Finds the content width that a height gives through the ratio, both of the box that box-sizing names; frame and upright are the width and the height of the borders and paddings. */
 static layout_unit
 position_carry(
 	const struct layout_box *box,
 	layout_unit frame,
+	layout_unit upright,
 	layout_unit height)
 {
 	layout_unit width;
+	int border;
 
-	/* The width, less the frame in a border box, and not below zero. */
+	/* A border box is no lower than its frame, and a ratio after auto is the content box's whatever box-sizing says. */
+	border = box->style->box_sizing == CSS_BOX_SIZING_BORDER;
+	if (border && height < upright)
+		height = upright;
+	if (border && box->style->aspect_auto)
+		height -= upright;
+
+	/* The width, less the frame when the ratio is the border box's, and not below zero. */
 	width = (layout_unit)((float)height * box->style->aspect_ratio);
-	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
+	if (border && !box->style->aspect_auto)
 		width -= frame;
 	if (width < 0)
 		width = 0;
 	return width;
 }
 
-/* Holds a content width within what the ratio carries over from the pixel limits of an automatic height. */
+/* Holds a content width within what the ratio carries over from the limits of an automatic height; basis is the containing block's definite height, or -1. */
 static layout_unit
 position_carried_limits(
 	const struct layout_box *box,
 	layout_unit frame,
+	layout_unit upright,
+	layout_unit basis,
 	layout_unit width)
 {
 	const struct css_style *style;
@@ -1199,15 +1196,15 @@ position_carried_limits(
 		return width;
 
 	/* The maximum, then the minimum, which wins. */
-	if (style->max_height.unit == CSS_UNIT_PX) {
-		height = layout_from_px(style->max_height.value);
-		limit = position_carry(box, frame, height);
+	height = position_height(&style->max_height, basis);
+	if (height >= 0) {
+		limit = position_carry(box, frame, upright, height);
 		if (width > limit)
 			width = limit;
 	}
-	if (style->min_height.unit == CSS_UNIT_PX) {
-		height = layout_from_px(style->min_height.value);
-		limit = position_carry(box, frame, height);
+	height = position_height(&style->min_height, basis);
+	if (height >= 0) {
+		limit = position_carry(box, frame, upright, height);
 		if (width < limit)
 			width = limit;
 	}
@@ -1543,7 +1540,7 @@ position_row_item(
 				return error;
 		}
 		if (least < 0) {
-			error = layout_min_content(tree, item, &least);
+			error = layout_flex_item_width(tree, box, item, layout_min_content, &least);
 			if (error != 0)
 				return error;
 		}
@@ -2234,9 +2231,12 @@ position_measured_width(
 		if (columns && child->style->multicol_span == 1) {
 			if (width > spanning)
 				spanning = width;
-		} else if (width > widest) {
-			widest = width;
+
+			/* The floats before it and after it are on the same row of the columns. */
+			continue;
 		}
+		if (width > widest)
+			widest = width;
 
 		/* The floats after it start a row of their own. */
 		floats_left = 0;
@@ -2445,7 +2445,7 @@ position_block_width(
 		carried = position_height_carried(child, &width);
 		if (!carried) {
 			width = position_measured_width(child, narrow, before, depth + 1);
-			width = position_carried_limits(child, position_fixed_frame(child), width);
+			width = position_carried_limits(child, position_fixed_frame(child), position_upright_frame(child, 1), child->parent != NULL ? position_content_height(child->parent, -1) : -1, width);
 		}
 		width = position_limited_width(child, width);
 	}
@@ -2489,7 +2489,7 @@ position_height_carried(
 		return 0;
 
 	/* The width it gives. */
-	*width = position_carry(child, position_fixed_frame(child), height);
+	*width = position_carry(child, position_fixed_frame(child), position_upright_frame(child, 1), height);
 	floors = layout_ratio_floors(child);
 	if (floors && child->min_content_known && *width < child->min_content)
 		*width = child->min_content;
@@ -2550,6 +2550,23 @@ position_fixed_frame(
 		frame -= box->padding[CSS_RIGHT] - position_fixed_padding(&box->style->padding[CSS_RIGHT]);
 
 	/* The frame's width. */
+	return frame;
+}
+
+/* Adds up a box's borders and paddings along its height; fixed counts only the fixed part of a percentage padding, as above. */
+static layout_unit
+position_upright_frame(
+	const struct layout_box *box,
+	int fixed)
+{
+	layout_unit frame;
+
+	/* The four heights, then each percentage padding replaced. */
+	frame = position_outer_height(box) - box->height;
+	if (fixed && css_length_relative(&box->style->padding[CSS_TOP]))
+		frame -= box->padding[CSS_TOP] - position_fixed_padding(&box->style->padding[CSS_TOP]);
+	if (fixed && css_length_relative(&box->style->padding[CSS_BOTTOM]))
+		frame -= box->padding[CSS_BOTTOM] - position_fixed_padding(&box->style->padding[CSS_BOTTOM]);
 	return frame;
 }
 

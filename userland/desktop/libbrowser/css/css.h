@@ -240,6 +240,8 @@ struct css_anchor_expr {
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqmin;
+	float cqmax;
 	float percent;
 	int has_percent;
 	int count;
@@ -1208,7 +1210,10 @@ enum css_font_display {
  * range of weights it covers, whether it is italic (or oblique), its
  * unicode-range (sorted, with the touching ranges joined, in the sheet's
  * arena; none for every code point), its font-display (a
- * css_font_display), and its
+ * css_font_display), the measures it overrides (ascent-override,
+ * descent-override and line-gap-override as a share of the font size, 1.0
+ * for 100%, below zero for normal or none given) and the share its glyphs
+ * are scaled by (size-adjust, 1.0 for none), and its
  * sources in order of preference (URLs as atoms, resolved against the
  * sheet once the page resolves the sheet's URLs, each with its format;
  * local() sources are not kept).
@@ -1221,6 +1226,10 @@ struct css_font_face {
 	const struct css_unicode_range *ranges;
 	size_t range_count;
 	int display;
+	float ascent_override;
+	float descent_override;
+	float line_gap_override;
+	float size_adjust;
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
