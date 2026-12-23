@@ -17,8 +17,8 @@
 #ifndef KEILAND_BROWSER_PAGE_H
 #define KEILAND_BROWSER_PAGE_H
 
-/* The most boxes whose transforms alone may change before the scene of the page's list is made again of their maps. */
-#define PAGE_TURNED_MAX		64U
+/* The most boxes that may change before the scene of the page's list is made again of them. */
+#define PAGE_MOVED_MAX		64U
 
 #include "bind/bind.h"
 #include "css/css.h"
@@ -29,6 +29,16 @@
 #include "net/net.h"
 #include "paint/paint.h"
 #include "text/text.h"
+
+/*
+ * A box of the page's layout that changed since the page's list was made:
+ * whether its transform's map alone did (turned, the box standing where it
+ * was), or it is painted again.
+ */
+struct page_paint_moved {
+	const struct layout_box *box;
+	int turned;
+};
 
 /* The deepest chain of iframes the page goes through. */
 #define PAGE_FRAME_DEPTH	16
@@ -484,9 +494,9 @@ struct page {
 	int paint_taken;
 	/* Whether the documents of frames painted into the list taken into a scene changed since, and nothing else: the scene stands but for them (page_paint_reframe). */
 	int paint_frames_stale;
-	/* The boxes of the page's layout whose transforms alone changed since that list was made, and nothing else: the scene stands but for the maps of their groups (page_paint_reframe; none: paint_turned_count 0). */
-	const struct layout_box *paint_turned[PAGE_TURNED_MAX];
-	size_t paint_turned_count;
+	/* The boxes of the page's layout that changed since that list was made, and nothing else: the scene stands but for their maps and the runs around them (page_paint_reframe; none: paint_moved_count 0). */
+	struct page_paint_moved paint_moved[PAGE_MOVED_MAX];
+	size_t paint_moved_count;
 	/* Whether the last layout was the previous one again (the gate let it stand), so the display list made of it is still its own. */
 	int layout_gated;
 	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
@@ -1700,6 +1710,10 @@ int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 int page_paint_pixels_only(const struct page *page);
 int page_paint_reframable(const struct page *page);
+int page_paint_moves(const struct page *page);
+int page_paint_moved_note(struct page *page, const struct layout_box *box, int turned);
+void page_paint_moved_clear(struct page *page);
+void page_paint_drop(struct page *page);
 int page_paint_reframe(struct page *page, const struct paint_scene *old, struct paint_scene **out);
 void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);

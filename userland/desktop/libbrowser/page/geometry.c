@@ -1500,9 +1500,7 @@ geometry_scroll_place(
 	/* The boxes that stay with the viewport (fixed ones) move with the scroll now, and the display list is built again. */
 	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)) && page->painted) {
 		/* The list the boxes were painted into goes (a list a scene took holds nothing here). */
-		paint_release(&page->paint);
-		page->painted = 0;
-		page->paint_turned_count = 0;
+		page_paint_drop(page);
 	}
 
 	/* The view takes it. */

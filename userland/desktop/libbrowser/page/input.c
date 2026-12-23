@@ -1978,8 +1978,8 @@ int
 page_needs_paint(
 	const struct page *page)
 {
-	/* A page not painted needs it, as does one whose frames' documents changed since, or whose boxes turned. */
-	if (!page->painted || page->paint_frames_stale || page->paint_turned_count != 0)
+	/* A page not painted needs it, as does one whose frames' documents changed since, or whose boxes changed. */
+	if (!page->painted || page->paint_frames_stale || page_paint_moves(page))
 		return 1;
 
 	/* A change of the focus since. */
@@ -2020,7 +2020,7 @@ page_paint_pixels_only(
 	const struct page *page)
 {
 	/* Only a list painted and taken into a scene, whose frames and boxes stand. */
-	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page->paint_turned_count != 0)
+	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page_paint_moves(page))
 		return 0;
 
 	/* Nothing else moved since. */
@@ -2062,16 +2062,17 @@ page_paint_pixels_follow(
 /*
  * Tells whether the only change since the display list was made, the list
  * having gone into a scene, is in the documents of the frames painted into
- * it, or in the transforms of boxes that stand where they were: the scene is
- * made again with the frames painted anew and the maps of the boxes' groups
- * (page_paint_reframe) in place of painting the list again.
+ * it, or in the boxes the page noted (page_paint_moved_note): the scene is
+ * made again with the frames painted anew, the maps of the groups of the
+ * boxes that turned and the runs around the others (page_paint_reframe) in
+ * place of painting the list again.
  */
 int
 page_paint_reframable(
 	const struct page *page)
 {
 	/* Only a list painted and taken into a scene, whose frames or boxes moved on. */
-	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && page->paint_turned_count == 0))
+	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && !page_paint_moves(page)))
 		return 0;
 
 	/* Nothing else moved since but the pixels of canvases and pictures, which the scene made again takes as they are now. */
