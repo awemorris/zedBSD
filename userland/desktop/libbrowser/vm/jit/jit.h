@@ -30,6 +30,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct interpreter;
 struct vm_heap;
 struct vm_realm;
 struct vm_code;
@@ -274,6 +275,15 @@ void vm_jit_note_unsealed(struct vm_heap *heap);
 void vm_jit_disable(struct vm_heap *heap);
 void vm_jit_tick(struct vm_heap *heap);
 void vm_jit_idle(struct vm_heap *heap);
+
+/*
+ * The dispatcher, which interpreter_loop asks at a frame whose unit has a
+ * state: 1 when machine code ran the frame from run->pc on, with what it
+ * reported in *status (INTERPRETER_STEP with run->pc at the instruction for
+ * the step, or the status of a call it made), and 0, with *status and the run
+ * as they were, when the interpreter is to run the frame (baseline.c).
+ */
+int vm_jit_run(struct interpreter *run, int *status);
 
 /* The self-test of the code memory: 0 passed, a positive stage that failed, -1 not supported (jit-region.c). */
 int vm_jit_selftest(struct vm_heap *heap, unsigned mode, int64_t *detail);

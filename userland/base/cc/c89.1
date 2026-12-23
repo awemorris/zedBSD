@@ -261,13 +261,14 @@ The same as
 .TP
 .B \-pedantic
 Warn about each use of an extension of the language that is not in a system
-header.
+header, and about a source or a header (not a system header) whose last line
+does not end in a newline.
 It is on without the option.
 .TP
 .B \-pedantic-errors
 Like
 .BR \-pedantic ,
-but report them as errors.
+but report the extensions as errors.
 .SS Other options
 Every other option of
 .BR cc (1)
@@ -304,7 +305,9 @@ C source that is already preprocessed.
 .B .s
 .TQ
 .B .S
-Assembly source (the second kind goes through the preprocessor first).
+.TQ
+.B .sx
+Assembly source (the last two kinds go through the preprocessor first).
 .PP
 Any other file is an input of the link: an object
 .RB ( .o ),

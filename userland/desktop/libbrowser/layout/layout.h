@@ -1060,6 +1060,8 @@ struct layout_tree {
 	int stack_kept;
 	/* The focused element while the view has its program's focus (NULL: none), which the painting shows (a list box's chosen rows); the page sets it before each painting. */
 	const struct dom_element *focused;
+	/* The slider the main button is held on (NULL: none), which the painting shows pressed; set with focused. */
+	const struct dom_element *range_pressed;
 };
 
 /*
@@ -1307,6 +1309,8 @@ layout_box_skips(
 
 /* Tells whether the build skips the content of an element of a style, before its box is made. */
 int layout_element_skips(const struct dom_element *element, const struct css_style *style, const struct css_style *parent_style);
+/* Tells whether an element of a style is a closed details that has boxes for its first summary alone; 0 or the error of the computation. */
+int layout_details_closed(struct css_engine *css, struct dom_element *element, const struct css_style *style, int *closed);
 int layout_contains_fixed(const struct layout_box *box);
 /* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */
 int layout_fixed_to_viewport(const struct layout_box *box);
@@ -1647,12 +1651,16 @@ int layout_shown_transform(int kind, const uint16_t *text, size_t length, struct
 size_t layout_shown_unit(const struct layout_shown *shown, size_t source);
 size_t layout_shown_source(const struct layout_shown *shown, size_t unit);
 
+/* The side of the square a slider's thumb is drawn in (CSS pixels), which its value moves along the content box. */
+#define LAYOUT_RANGE_THUMB	16
+
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(struct text_system *text, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
+int layout_range_reversed(const struct css_style *style);
 int layout_control_list_row(struct text_system *text, const struct css_style *style, layout_unit *row);
 int layout_list_rows_build(struct layout_tree *tree, struct css_engine *css, struct dom_element *select, const struct css_style *style, struct layout_box *box);
 const struct layout_list_row *layout_list_row_find(const struct layout_list_rows *rows, const struct dom_node *node);

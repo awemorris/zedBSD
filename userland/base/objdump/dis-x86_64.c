@@ -504,8 +504,14 @@ x64_read_instruction(
 	/* Decides the operand size when the instruction depends on it. */
 	uses_size = x64_uses_size(row);
 	if ((row->flags & DIS_X64_FIXED_Q) != 0) {
-		/* The size is 64 bits whatever the prefixes say, so REX.W and 66 have nothing to change. */
+		/* The size is 64 bits with no REX.W, which has nothing to change; push and pop have a 16-bit form that 66 chooses. */
 		instruction->operand_size = 8;
+		if ((row->flags & DIS_X64_OR_16) != 0 &&
+		    instruction->operand_prefix &&
+		    (instruction->rex & 0x08) == 0) {
+			instruction->used_operand = 1;
+			instruction->operand_size = 2;
+		}
 	} else if ((row->flags & DIS_X64_WSIZE) != 0) {
 		/* REX.W chooses 64 bits instead of 32; the operand-size prefix is not an operand size here. */
 		instruction->operand_size = 4;
@@ -1313,9 +1319,6 @@ x64_read_value(
 			if (instruction->operand_size == 8)
 				is_signed = 1;
 		}
-	} else if (kind == DIS_X64_OP_Ids) {
-		count = 4;
-		is_signed = 1;
 	} else if (kind == DIS_X64_OP_Iv) {
 		count = (size_t)instruction->operand_size;
 	} else if (kind == DIS_X64_OP_Jb) {
@@ -1613,7 +1616,7 @@ x64_write_operand(
 		size = 2;
 	else if (kind == DIS_X64_OP_Ed)
 		size = 4;
-	else if (kind == DIS_X64_OP_Eq || kind == DIS_X64_OP_Zq)
+	else if (kind == DIS_X64_OP_Eq)
 		size = 8;
 
 	/* A register or memory operand of the ModRM byte. */
@@ -1651,7 +1654,7 @@ x64_write_operand(
 	}
 
 	/* The register in the low bits of the opcode. */
-	if (kind == DIS_X64_OP_Zb || kind == DIS_X64_OP_Zv || kind == DIS_X64_OP_Zq) {
+	if (kind == DIS_X64_OP_Zb || kind == DIS_X64_OP_Zv) {
 		instruction->used_rex |= 1;
 		x64_text_register(text, x64_register_name(instruction, size, instruction->opcode_register));
 		return;
@@ -1691,7 +1694,7 @@ x64_write_operand(
 
 	/* An immediate is written after a dollar sign, signed when the processor extends it with its sign. */
 	if (kind == DIS_X64_OP_Ib || kind == DIS_X64_OP_Ibs || kind == DIS_X64_OP_Iw ||
-	    kind == DIS_X64_OP_Iz || kind == DIS_X64_OP_Ids || kind == DIS_X64_OP_Iv) {
+	    kind == DIS_X64_OP_Iz || kind == DIS_X64_OP_Iv) {
 		x64_text_char(text, '$');
 		if (instruction->value_signed[index])
 			x64_text_signed_hex(text, instruction->value[index]);

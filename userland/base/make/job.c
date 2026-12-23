@@ -1062,8 +1062,9 @@ shell_of(
 		return shell;
 	}
 
-	/* Expands the value, which may name other variables. */
+	/* Expands the value, which may name other variables and end with blanks. */
 	shell = expand(context, variable->value);
+	make_trim_trailing(shell);
 
 	/* An empty SHELL is /bin/sh too. */
 	if (shell[0] == '\0') {

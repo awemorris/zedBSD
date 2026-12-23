@@ -1,7 +1,7 @@
 #!/bin/sh
 # Host test of the options a makefile adds to MAKEFLAGS (MAKEFLAGS += -r),
 # which work in the make that reads it too, and of those of the command line
-# that a recursive make inherits through it.
+# that a recursive make inherits through it, whatever the makefile sets it to.
 #
 #   sh tests/make-makeflags-host-test.sh [WORKDIR]
 #
@@ -283,6 +283,45 @@ EOF
 expect "inherited: -w" "$D" "make: Entering directory '$(cd "$D" && pwd -P)'
 kw
 make: Leaving directory '$(cd "$D" && pwd -P)'" -w -k
+
+# What the command line said stays for a recursive make when a makefile sets
+# MAKEFLAGS: the options, -I, the jobs and the variables; what the makefile
+# put there comes with it, but a variable of the same name does not.
+printf 'all: ; @echo "[$(MAKEFLAGS)] $(A) $(B)"\n' >"$WORK/show.mk"
+replaced() {
+	makefile "$1"
+	cp "$WORK/show.mk" "$D/sub.mk"
+}
+replaced replaced <<'EOF'
+MAKEFLAGS =
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "replaced: empty" "$D" "[k --no-print-directory -- A=1] 1 " \
+    --no-print-directory -k A=1
+expect "replaced: a value with a blank" "$D" \
+"[ -Iin\\ c --no-print-directory -- A=1\\ 2] 1 2 " \
+    --no-print-directory -I "in c" "A=1 2"
+replaced replacedmore <<'EOF'
+MAKEFLAGS := -r A=3 B=2 -S -w
+all: ; @$(MAKE) -f sub.mk
+EOF
+expect "replaced: with other options and variables" "$D" \
+"[kr --no-print-directory -- A=1 B=2] 1 2" \
+    --no-print-directory -k A=1
+replaced replacedjobs <<'EOF'
+MAKEFLAGS =
+all: ; +@echo "$(filter -j%,$(MAKEFLAGS))"; $(MAKE) -f sub.mk | sed 's/-j.*auth=.*--/jobserver --/'
+EOF
+expect "replaced: with -j" "$D" "-j3
+[k jobserver -- A=1] 1 " --no-print-directory -k -j3 A=1
+
+# An override, and a MAKEFLAGS of the command line, are taken as they are.
+replaced replacedoverride <<'EOF'
+override MAKEFLAGS =
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+expect "replaced: by an override" "$D" "[ --no-print-directory] 1 " \
+    --no-print-directory -k A=1
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL

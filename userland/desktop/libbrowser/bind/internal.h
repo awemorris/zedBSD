@@ -337,9 +337,15 @@ struct bind_scroll_pending {
  */
 struct bind_window {
 	struct vm_realm *realm;
-	/* Owned windows are finalized with their realm; detached windows run no tasks. */
+	/*
+	 * An owned window is an embedding element's (or was a page's that is gone): its document's URL is the document's
+	 * own record, and its realm finalizes it.  A detached window runs no tasks.
+	 */
 	int owned;
 	int detached;
+	/* The neighbours on the host's list of its windows (bind_host.windows), while on it. */
+	struct bind_window *list_next;
+	struct bind_window **list_link;
 	/* Error dispatch and extraction are separately bounded across reentrant reporting. */
 	int reporting_error;
 	unsigned exception_reports;
@@ -850,6 +856,9 @@ extern const struct bind_interface bind_svg_text_path_element_interface;
 extern const struct bind_interface bind_svg_a_element_interface;
 extern const struct bind_interface bind_svg_use_element_interface;
 extern const struct bind_interface bind_svg_image_element_interface;
+/* The length attributes of the use and image elements (svg-length.c). */
+extern const struct bind_attribute bind_svg_use_attributes[];
+extern const struct bind_attribute bind_svg_image_attributes[];
 extern const struct bind_interface bind_svg_style_element_interface;
 
 /* Scoped branded HTML reflected attributes (html-reflection.c). */
@@ -1112,6 +1121,7 @@ int bind_window_frame_view(struct vm_realm *realm, struct bind_window *viewer, s
 struct dom_element *bind_window_frame_named(struct bind_window *window, const struct vm_string *name);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
+int bind_remote_parent_of(struct bind_window *asker, struct bind_window *root, vm_value *result);
 /* The proxy of the window of another agent a number names, as the window sees it (via: the BIND_REMOTE_PARENT or _TOP proxy whose frames it is one of). */
 int bind_remote_lookup(struct bind_window *window, uint64_t number, int via, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
@@ -1407,6 +1417,8 @@ int bind_style_install(struct bind_window *window);
 /* The computed style (computed.c). */
 int bind_get_computed_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_element(vm_value value, struct dom_element **element);
+int bind_computed_font_size(struct bind_window *window, struct dom_element *element, double *size);
+int bind_computed_rendered(struct bind_window *window, struct dom_element *element, int *rendered);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 int bind_check_visibility(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
@@ -1467,6 +1479,7 @@ int bind_get_bounding_client_rect(struct vm_realm *realm, vm_value this_value, c
 int bind_get_client_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_rect_list_create(struct vm_realm *realm, const vm_value *rects, uint32_t count, vm_value *result);
 int bind_client_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+void bind_geometry_content_size(struct bind_window *window, struct dom_element *element, double *width, double *height);
 int bind_client_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_left(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
