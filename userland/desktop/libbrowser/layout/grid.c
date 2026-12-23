@@ -119,6 +119,7 @@ static int grid_relay_item(struct layout_tree *tree, struct layout_box *item, la
 static layout_unit grid_clamp_height(const struct layout_box *item, layout_unit content, layout_unit area, layout_unit frame);
 static layout_unit grid_clamp_height(const struct layout_box *item, layout_unit content, layout_unit area, layout_unit frame);
 static layout_unit grid_outer_height(const struct layout_box *item);
+static layout_unit grid_percent_limit(layout_unit whole, const struct css_length *length);
 static int grid_row_baseline(const struct layout_box *box, const struct grid_item *item, layout_unit *above);
 static void grid_row_baselines(const struct layout_box *box, const struct grid_state *grid, int row, layout_unit *first_above, layout_unit *first_below, layout_unit *last_above, layout_unit *last_below);
 static void grid_subgrid_baselines(const struct layout_box *sub, int first, int row, layout_unit *first_above, layout_unit *first_below, layout_unit *last_above, layout_unit *last_below);
@@ -291,14 +292,14 @@ grid_expand_repeats(
 	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PX)
 		available = layout_from_px(box->style->max_width.value);
 	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PERCENT && box->parent != NULL)
-		available = layout_percent(box->parent->width, box->style->max_width.value, 0.0f);
+		available = grid_percent_limit(box->parent->width, &box->style->max_width);
 
 	/* A minimum larger than the maximum (or alone) is the size the repeats fill. */
 	minimum = -1;
 	if (box->style->min_width.unit == CSS_UNIT_PX)
 		minimum = layout_from_px(box->style->min_width.value);
 	if (box->style->min_width.unit == CSS_UNIT_PERCENT && box->parent != NULL)
-		minimum = layout_percent(box->parent->width, box->style->min_width.value, 0.0f);
+		minimum = grid_percent_limit(box->parent->width, &box->style->min_width);
 
 	/* An aspect-ratio carries a pixel minimum height over to a minimum width. */
 	if (!definite_width && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_AUTO &&
@@ -332,12 +333,12 @@ grid_expand_repeats(
 	if (box->style->max_height.unit == CSS_UNIT_PX)
 		maximum = layout_from_px(box->style->max_height.value);
 	else if (box->style->max_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
-		maximum = layout_percent(basis, box->style->max_height.value, 0.0f);
+		maximum = grid_percent_limit(basis, &box->style->max_height);
 	minimum = -1;
 	if (box->style->min_height.unit == CSS_UNIT_PX)
 		minimum = layout_from_px(box->style->min_height.value);
 	else if (box->style->min_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
-		minimum = layout_percent(basis, box->style->min_height.value, 0.0f);
+		minimum = grid_percent_limit(basis, &box->style->min_height);
 
 	/* A pixel height is held within them; without one the maximum, or the minimum when it is larger or alone, is the room. */
 	if (box->style->height.unit == CSS_UNIT_PX) {
@@ -360,6 +361,20 @@ grid_expand_repeats(
 	grid_expand_axis(box->own_rows, &style->row_count, &style->row_repeat,
 	    available, gap, at_least);
 	return 0;
+}
+
+/* Resolves a percentage max- or min-size of a whole with the pixels a calculation adds; none is negative. */
+static layout_unit
+grid_percent_limit(
+	layout_unit whole,
+	const struct css_length *length)
+{
+	layout_unit size;
+
+	size = layout_percent(whole, length->value, length->offset);
+	if (size < 0)
+		size = 0;
+	return size;
 }
 
 /* Finds the height a percentage height of a grid is of: its parent's, when that is a length (the tree's when the parent's is not one). */
@@ -4397,12 +4412,12 @@ grid_row_space(
 	if (box->style->max_height.unit == CSS_UNIT_PX)
 		*maximum = layout_from_px(box->style->max_height.value) - frame;
 	else if (box->style->max_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
-		*maximum = layout_percent(basis, box->style->max_height.value, 0.0f) - frame;
+		*maximum = grid_percent_limit(basis, &box->style->max_height) - frame;
 	*minimum = -1;
 	if (box->style->min_height.unit == CSS_UNIT_PX)
 		*minimum = layout_from_px(box->style->min_height.value) - frame;
 	else if (box->style->min_height.unit == CSS_UNIT_PERCENT && grid_parent_height(tree, box, &basis))
-		*minimum = layout_percent(basis, box->style->min_height.value, 0.0f) - frame;
+		*minimum = grid_percent_limit(basis, &box->style->min_height) - frame;
 	if (*maximum >= 0 && *maximum < *minimum)
 		*maximum = *minimum;
 	if (*maximum < -1)
