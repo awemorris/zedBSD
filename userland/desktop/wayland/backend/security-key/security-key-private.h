@@ -46,15 +46,18 @@
 /*
  * The times: how often the keys are listed again, how often a read looks at
  * the stop, how long an answer to CANCEL is waited for, a silent question, a
- * key's INIT, the longest one command waits for a touch, and how long a node
- * without permission is waited for before it is told.
+ * key's INIT, the rest before a command is sent again (the channel busy, or a
+ * failure), how long a key that answered busy is shown as busy, and how long
+ * a node without permission is waited for before it is told.  A command that
+ * waits for a touch is given the operation's time left.
  */
 #define SK_SCAN_MS		500U
 #define SK_SLICE_MS		100U
 #define SK_CANCEL_MS		300U
 #define SK_PROBE_MS		5000U
 #define SK_INIT_MS		2000U
-#define SK_TOUCH_MS		30000U
+#define SK_BUSY_MS		100U
+#define SK_BUSY_SHOWN_MS	250U
 #define SK_BLOCKED_MS		2000U
 
 /* A key's failures after which it is left alone, and the times the key's own verification may fail. */
@@ -110,7 +113,7 @@ struct sk_secret {
 
 /*
  * One key the operation holds open, in a slot.  The mailbox (command to
- * u2f_status) is under the operation's lock; stop_ms and resync are the
+ * u2f_status) is under the operation's lock; stop_ms, resync and lost are the
  * key's thread's; the command's inputs are written by the worker only while
  * the key is idle, and its outputs read by the worker only after it is done.
  */
@@ -139,15 +142,30 @@ struct sk_key {
 	uint8_t status;
 	uint16_t u2f_status;
 
-	/* The key's thread's own: when CANCEL was sent, and whether the channel is to be taken again. */
+	/* The key's thread's own: when CANCEL was sent, whether the channel is to be taken again, and whether the node is gone. */
 	uint64_t stop_ms;
 	int resync;
+	int lost;
+
+	/* The node's descriptor, for the worker's look at whether it is still there. */
+	int poll_fd;
+
+	/*
+	 * The credentials of the list this key is asked about (those it can hold
+	 * and one message can name), made once it has said what it is; whether
+	 * they take more than one message.
+	 */
+	const uint8_t *list_ids[KL_BACKEND_SECURITY_KEY_CREDENTIALS_MAX];
+	size_t list_sizes[KL_BACKEND_SECURITY_KEY_CREDENTIALS_MAX];
+	size_t list_count;
+	int list_long;
 
 	/* What the next command is to do. */
 	int probe_token;
 
 	/* What a command found. */
 	int probe_found;
+	int probe_sure;
 	int probe_appid;
 	size_t match_first;
 	size_t match_count;
@@ -156,6 +174,11 @@ struct sk_key {
 	size_t reply_count;
 	struct pk_made_credential *made;
 	int sent_resident;
+
+	/* The worker's: the command given, when to give it again, and when the key last answered busy. */
+	enum sk_command issued;
+	uint64_t retry_ms;
+	uint64_t busy_ms;
 
 	/* The worker's: what it makes of the key. */
 	unsigned stage;
@@ -174,6 +197,10 @@ struct sk_key {
 	int token_held;
 	int token_retried;
 	int race_refused;
+	int seen;
+	int uv_forced;
+	int exclude_asked;
+	unsigned required_count;
 };
 
 /* What a listing of the keys found. */
@@ -268,7 +295,7 @@ void sk_signal_locked(struct kl_backend_security_key *operation);
 void sk_wait(struct kl_backend_security_key *operation, unsigned *seen, unsigned milliseconds);
 void sk_event_push(struct kl_backend_security_key *operation, const struct kl_backend_security_key_event *event);
 void sk_state_push(struct kl_backend_security_key *operation, unsigned state, unsigned keys, unsigned retries, int wrong, unsigned accounts);
-void sk_node_opening(struct kl_backend_security_key *operation);
+int sk_node_opening(struct kl_backend_security_key *operation);
 void sk_node_closed(struct kl_backend_security_key *operation);
 void sk_live_ended(void);
 void sk_release(struct kl_backend_security_key *operation);
@@ -278,6 +305,9 @@ void sk_keys_scan(struct kl_backend_security_key *operation);
 void sk_keys_reap(struct kl_backend_security_key *operation);
 void sk_keys_end(struct kl_backend_security_key *operation);
 void sk_key_issue(struct sk_key *key, enum sk_command command);
+void sk_key_later(struct sk_key *key);
+void sk_key_busy(struct sk_key *key);
+int sk_key_retry(struct sk_key *key);
 int sk_key_done(struct sk_key *key);
 int sk_key_idle(struct sk_key *key);
 void sk_key_stop(struct sk_key *key);
@@ -288,6 +318,7 @@ void sk_key_io(struct sk_key *key, struct pk_hid_io *io);
 /* security-key-command.c: on the key's thread. */
 int sk_command_run(struct sk_key *key, enum sk_command command);
 void sk_command_forget(struct sk_key *key);
+int sk_command_next_batch(struct sk_key *key);
 
 /* security-key-result.c: the answer's shape; application is the SHA-256 of the rp_id, or of the appid when it was used. */
 int sk_result_from_get(struct sk_result *result, const struct pk_assertion_reply *reply,

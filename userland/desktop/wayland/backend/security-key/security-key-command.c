@@ -14,18 +14,32 @@
  * The request of the operation is never written after the start; what the
  * worker found about the key (the batch of credentials, the appid, the
  * token) was written while the key was idle.
+ *
+ * A command that runs out of time is still under way on the key, so it is
+ * cancelled, its late answer dropped and the channel taken again.
  */
 
 #include "userland/desktop/wayland/backend/security-key/security-key-private.h"
 
+#include "userland/base/libpasskey/ctap2-private.h"
+
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-/* The bytes a silent question is kept within when the key names none, the most libpasskey writes, and what one credential adds. */
+/*
+ * The bytes a request is kept within when the key names none, the most
+ * libpasskey writes, what the parts that are not the list take (the hash, the
+ * options, the PIN token's MAC and the headers), what a registration's user
+ * takes besides its texts, what each algorithm takes, and what one
+ * credential adds besides its ID.
+ */
 #define SK_MESSAGE_DEFAULT	1024U
 #define SK_MESSAGE_LIBRARY	2048U
 #define SK_MESSAGE_FIXED	128U
+#define SK_MESSAGE_USER		40U
+#define SK_MESSAGE_ALGORITHM	28U
 #define SK_MESSAGE_ENTRY	24U
 
 /* The challenge and application of the registration that only asks for a touch of an excluded U2F key. */
@@ -33,12 +47,17 @@
 #define SK_DUMMY_APPLICATION	0x42
 
 static int sk_channel_open(struct sk_key *key);
+static void sk_channel_give_up(struct sk_key *key);
+static void sk_channel_drain(struct sk_key *key);
+static unsigned sk_touch_ms(const struct sk_key *key);
+static void sk_list_build(struct sk_key *key);
+static size_t sk_room(const struct sk_key *key);
 static int sk_identify(struct sk_key *key);
 static int sk_probe(struct sk_key *key);
 static int sk_probe_list(struct sk_key *key, int use_appid, int *found);
 static int sk_probe_ctap2(struct sk_key *key, const char *rp_id, size_t first, size_t count, int *found);
 static int sk_probe_u2f(struct sk_key *key, const uint8_t *application, size_t index, int *found);
-static size_t sk_batch(const struct sk_key *key, const char *rp_id, size_t start);
+static size_t sk_batch(const struct sk_key *key, size_t start);
 static int sk_pin_state(struct sk_key *key);
 static int sk_pin_token(struct sk_key *key);
 static void sk_pin_used(struct kl_backend_security_key *operation);
@@ -104,8 +123,49 @@ sk_command_run(
 		break;
 	}
 
+	/* A command out of time is still under way on the key. */
+	if (error == ETIMEDOUT)
+		sk_channel_give_up(key);
+
 	/* Succeeded or not: the errno value. */
 	return error;
+}
+
+/*
+ * Moves a sign-in to the next batch of the list, then to the appid's, when
+ * the silent question could not tell which batch holds the key's credential:
+ * 1, or 0 when every batch was asked.  The key is idle.
+ */
+int
+sk_command_next_batch(
+	struct sk_key *key)
+{
+	const struct kl_backend_security_key *operation;
+	size_t first;
+	size_t count;
+
+	/* The batch asked last (the first, when none was named). */
+	if (key->list_count == 0U)
+		return 0;
+	operation = key->operation;
+	first = key->match_first;
+	count = key->match_count;
+	if (count == 0U)
+		count = sk_batch(key, first);
+
+	/* The next one, or the appid's first. */
+	first += count;
+	if (first >= key->list_count) {
+		if (operation->appid == NULL || key->probe_appid)
+			return 0;
+		key->probe_appid = 1;
+		first = 0U;
+	}
+	key->match_first = first;
+	key->match_count = sk_batch(key, first);
+
+	/* Succeeded: a batch not asked yet. */
+	return 1;
 }
 
 /*
@@ -150,6 +210,71 @@ sk_channel_open(
 	return 0;
 }
 
+/* Cancels the command a key is still at, drops its answer, and has the channel taken again before the next. */
+static void
+sk_channel_give_up(
+	struct sk_key *key)
+{
+	/* A key of U2F has nothing to cancel; before INIT there is nothing to drop. */
+	if (key->ctap2 && key->hid.channel != 0U) {
+		(void)pk_hid_cancel(&key->hid);
+		sk_channel_drain(key);
+	}
+
+	/* A new channel, so a late answer is never read as the next command's. */
+	key->resync = 1;
+}
+
+/* Reads the channel's reports until the cancelled command's answer, or a while. */
+static void
+sk_channel_drain(
+	struct sk_key *key)
+{
+	uint8_t report[PK_HID_REPORT];
+	uint32_t channel;
+	uint64_t now;
+	uint64_t end;
+	int error;
+
+	/* The node's own reads: the channel is being given up. */
+	now = sk_now_ms();
+	end = now + SK_CANCEL_MS;
+	for (;;) {
+		now = sk_now_ms();
+		if (now >= end)
+			break;
+		error = key->node.read(key->node.context, report, sizeof(report), (unsigned)(end - now));
+		if (error == ETIMEDOUT)
+			continue;
+		if (error != 0) {
+			if (error == ENODEV || error == EIO)
+				key->lost = 1;
+			break;
+		}
+		channel = ((uint32_t)report[0] << 24) | ((uint32_t)report[1] << 16) | ((uint32_t)report[2] << 8) | report[3];
+		if (channel == key->hid.channel && (report[4] & 0x80U) != 0U && report[4] != PK_HID_KEEPALIVE)
+			break;
+	}
+}
+
+/* The time a command that waits for a touch may take: what the operation has left (at least SK_CANCEL_MS). */
+static unsigned
+sk_touch_ms(
+	const struct sk_key *key)
+{
+	uint64_t now;
+	uint64_t deadline;
+
+	/* Up to the deadline, after which the stop ends the command. */
+	now = sk_now_ms();
+	deadline = key->operation->deadline_ms;
+	if (deadline <= now + SK_CANCEL_MS)
+		return SK_CANCEL_MS;
+
+	/* Succeeded: the time left. */
+	return (unsigned)(deadline - now);
+}
+
 /* Takes the key's channel and asks what it speaks. */
 static int
 sk_identify(
@@ -183,6 +308,9 @@ sk_identify(
 	if (!key->ctap2 && !key->u2f)
 		return ENOTSUP;
 
+	/* The list it is to be asked about. */
+	sk_list_build(key);
+
 	/* Succeeded: known. */
 	return 0;
 }
@@ -199,6 +327,7 @@ sk_probe(
 	/* Nothing found yet. */
 	operation = key->operation;
 	key->probe_found = 0;
+	key->probe_sure = 0;
 	key->probe_appid = 0;
 	key->match_first = 0U;
 	key->match_count = 0U;
@@ -250,9 +379,9 @@ sk_probe_list(
 	/* Each batch. */
 	*found = 0;
 	for (start = 0U;
-	     start < operation->credential_count;
+	     start < key->list_count;
 	     start += take) {
-		take = sk_batch(key, rp_id, start);
+		take = sk_batch(key, start);
 		if (key->ctap2)
 			error = sk_probe_ctap2(key, rp_id, start, take, found);
 		else
@@ -283,6 +412,7 @@ sk_probe_ctap2(
 	struct pk_assertion_request request;
 	struct pk_assertion_reply *reply;
 	const struct sk_secret *secret;
+	unsigned failure;
 	int error;
 
 	/* The answer's record. */
@@ -297,8 +427,8 @@ sk_probe_ctap2(
 	request.rp_id = rp_id;
 	request.presence = 0;
 	memcpy(request.client_data_hash, operation->client_data_hash, sizeof(request.client_data_hash));
-	request.allow_ids = &operation->credential_ids[first];
-	request.allow_sizes = &operation->credential_sizes[first];
+	request.allow_ids = &key->list_ids[first];
+	request.allow_sizes = &key->list_sizes[first];
 	request.allow_count = count;
 	if (key->probe_token) {
 		secret = operation->secret;
@@ -313,6 +443,7 @@ sk_probe_ctap2(
 	/* The key holds one. */
 	if (error == 0) {
 		*found = 1;
+		key->probe_sure = 1;
 		return 0;
 	}
 
@@ -320,12 +451,21 @@ sk_probe_ctap2(
 	if (error == EPROTO && key->device.last_status == PK_CTAP2_NO_CREDENTIALS)
 		return 0;
 
-	/* Without a token, another refusal of a sign-in leaves it to the touch to tell; of a registration, none found. */
+	/*
+	 * Without a token, a key that wants the PIN first shows nothing (it is
+	 * asked again with the token); another refusal of a sign-in leaves it to
+	 * the touch to tell which batch, of a registration finds none.
+	 */
 	if (error == EPROTO && !key->probe_token && key->device.last_status != PK_CTAP2_OK) {
-		if (operation->operation == KL_BACKEND_SECURITY_KEY_GET)
+		if (operation->operation == KL_BACKEND_SECURITY_KEY_GET && key->device.last_status != PK_CTAP2_PIN_REQUIRED)
 			*found = 1;
 		return 0;
 	}
+
+	/* With the token, a registration only has the token's own refusal to act on; the rest finds none. */
+	failure = pk_ctap2_failure(&key->device, error);
+	if (operation->operation == KL_BACKEND_SECURITY_KEY_CREATE && error == EPROTO && failure != PK_FAILURE_PIN_TOKEN)
+		return 0;
 
 	/* Succeeded or not: the error (with the token, the status says what is wrong). */
 	return error;
@@ -344,23 +484,20 @@ sk_probe_u2f(
 	struct pk_u2f_wait wait;
 	int error;
 
-	/* A key handle of U2F is at most 255 bytes; a longer one is not the key's. */
+	/* The check-only question, answered at once. */
 	*found = 0;
 	operation = key->operation;
-	if (operation->credential_sizes[index] > PK_U2F_KEY_HANDLE_MAX)
-		return 0;
-
-	/* The check-only question, answered at once. */
 	sk_wait_u2f(key, SK_PROBE_MS, &wait);
 	memset(&authentication, 0, sizeof(authentication));
 	error = pk_u2f_authenticate(&key->hid, PK_U2F_CHECK_ONLY, operation->client_data_hash, application,
-	    operation->credential_ids[index], operation->credential_sizes[index], &wait, &authentication);
+	    key->list_ids[index], key->list_sizes[index], &wait, &authentication);
 	key->u2f_status = authentication.status;
 	pk_crypto_wipe(&authentication, sizeof(authentication));
 
 	/* The key knows the handle, or does not. */
 	if (error == 0) {
 		*found = 1;
+		key->probe_sure = 1;
 		return 0;
 	}
 	if (error == EPROTO)
@@ -370,51 +507,115 @@ sk_probe_u2f(
 	return error;
 }
 
-/* How many credentials from start one question names: the key's count and message limits, at least one. */
-static size_t
-sk_batch(
-	const struct sk_key *key,
-	const char *rp_id,
-	size_t start)
+/*
+ * Keeps the credentials of the list the key is asked about: none longer than
+ * its IDs, than one message can name, or (U2F) than a key handle.
+ */
+static void
+sk_list_build(
+	struct sk_key *key)
 {
 	const struct kl_backend_security_key *operation;
-	size_t limit;
-	size_t message;
-	size_t budget;
-	size_t used;
-	size_t cost;
-	size_t take;
-	size_t overhead;
+	size_t index;
+	size_t size;
+	size_t room;
+	size_t batch;
 
-	/* A U2F key takes one handle at a time. */
+	/* Each credential that fits. */
 	operation = key->operation;
-	limit = 1U;
-	if (key->ctap2 && key->info.max_credential_count > 1U)
-		limit = key->info.max_credential_count;
+	room = sk_room(key);
+	key->list_count = 0U;
+	for (index = 0U;
+	     index < operation->credential_count;
+	     index++) {
+		size = operation->credential_sizes[index];
+		if (!key->ctap2 && size > PK_U2F_KEY_HANDLE_MAX)
+			continue;
+		if (key->ctap2 && key->info.max_credential_id_length != 0U && size > key->info.max_credential_id_length)
+			continue;
+		if (key->ctap2 && size + SK_MESSAGE_ENTRY > room)
+			continue;
+		key->list_ids[key->list_count] = operation->credential_ids[index];
+		key->list_sizes[key->list_count] = size;
+		key->list_count++;
+	}
 
-	/* The bytes the list may take of one message. */
+	/* Whether they take more than one message. */
+	batch = sk_batch(key, 0U);
+	key->list_long = 0;
+	if (batch < key->list_count)
+		key->list_long = 1;
+}
+
+/* The bytes one message of the request leaves the list. */
+static size_t
+sk_room(
+	const struct sk_key *key)
+{
+	const struct kl_backend_security_key *operation;
+	size_t message;
+	size_t overhead;
+	size_t appid;
+
+	/* The key's largest message, as far as libpasskey writes. */
+	operation = key->operation;
 	message = SK_MESSAGE_DEFAULT;
 	if (key->ctap2 && key->info.max_message != 0U)
 		message = key->info.max_message;
 	if (message > SK_MESSAGE_LIBRARY)
 		message = SK_MESSAGE_LIBRARY;
-	overhead = SK_MESSAGE_FIXED + strlen(rp_id);
-	budget = 0U;
-	if (message > overhead)
-		budget = message - overhead;
 
-	/* The credentials that fit. */
+	/* The relying party's name (the longer of the two), and for a registration the user and the algorithms. */
+	overhead = strlen(operation->rp_id);
+	if (operation->appid != NULL) {
+		appid = strlen(operation->appid);
+		if (appid > overhead)
+			overhead = appid;
+	}
+	overhead += SK_MESSAGE_FIXED;
+	if (operation->operation == KL_BACKEND_SECURITY_KEY_CREATE) {
+		overhead += SK_MESSAGE_USER + operation->user_id_size + strlen(operation->user_name);
+		if (operation->user_display_name != NULL)
+			overhead += strlen(operation->user_display_name);
+		overhead += operation->algorithm_count * SK_MESSAGE_ALGORITHM;
+	}
+	if (message <= overhead)
+		return 0U;
+
+	/* Succeeded: what is left. */
+	return message - overhead;
+}
+
+/* How many of the key's list from start one question names: the key's count and message limits, at least one. */
+static size_t
+sk_batch(
+	const struct sk_key *key,
+	size_t start)
+{
+	size_t limit;
+	size_t room;
+	size_t used;
+	size_t cost;
+	size_t take;
+
+	/* A U2F key takes one handle at a time. */
+	limit = 1U;
+	if (key->ctap2 && key->info.max_credential_count > 1U)
+		limit = key->info.max_credential_count;
+
+	/* The credentials that fit (each fits alone: the list keeps no other). */
+	room = sk_room(key);
 	used = 0U;
 	for (take = 0U;
-	     take < limit && start + take < operation->credential_count;
+	     take < limit && start + take < key->list_count;
 	     take++) {
-		cost = operation->credential_sizes[start + take] + SK_MESSAGE_ENTRY;
-		if (take != 0U && used + cost > budget)
+		cost = key->list_sizes[start + take] + SK_MESSAGE_ENTRY;
+		if (take != 0U && used + cost > room)
 			break;
 		used += cost;
 	}
 
-	/* Succeeded: at least one. */
+	/* Succeeded: how many. */
 	return take;
 }
 
@@ -442,16 +643,25 @@ sk_pin_token(
 {
 	const struct kl_backend_security_key *operation;
 	struct sk_secret *secret;
+	struct timespec pause;
 	const char *rp_id;
 	unsigned protocol;
 	unsigned permissions;
+	int stopped;
 	int error;
 
-	/* What the token is for: this operation, and the relying party it names. */
+	/*
+	 * What the token is for: this operation, and the relying party it names.
+	 * A registration whose list takes several messages also asks, with the
+	 * token, which the key holds.
+	 */
 	operation = key->operation;
 	permissions = PK_PERMISSION_GET_ASSERTION;
-	if (operation->operation == KL_BACKEND_SECURITY_KEY_CREATE)
+	if (operation->operation == KL_BACKEND_SECURITY_KEY_CREATE) {
 		permissions = PK_PERMISSION_MAKE_CREDENTIAL;
+		if (key->list_long)
+			permissions |= PK_PERMISSION_GET_ASSERTION;
+	}
 	rp_id = sk_rp_id(key, key->probe_appid);
 	protocol = pk_ctap2_choose_protocol(&key->info);
 
@@ -459,8 +669,20 @@ sk_pin_token(
 	secret = operation->secret;
 	secret->token_size[key->index] = 0U;
 	key->device.timeout_ms = SK_PROBE_MS;
-	error = pk_ctap2_pin_token(&key->device, &key->info, protocol, secret->pin, permissions, rp_id, secret->token[key->index],
-	    &secret->token_size[key->index]);
+	for (;;) {
+		error = pk_ctap2_pin_token(&key->device, &key->info, protocol, secret->pin, permissions, rp_id,
+		    secret->token[key->index], &secret->token_size[key->index]);
+		if (error != EBUSY)
+			break;
+
+		/* A busy channel is tried again while the PIN is still held. */
+		stopped = sk_key_stopped(key);
+		if (stopped)
+			break;
+		pause.tv_sec = 0;
+		pause.tv_nsec = (long)SK_BUSY_MS * 1000000L;
+		(void)nanosleep(&pause, NULL);
+	}
 	sk_pin_used(key->operation);
 
 	/* Succeeded or not: the errno value. */
@@ -482,16 +704,33 @@ sk_pin_used(
 	(void)pthread_mutex_unlock(&operation->lock);
 }
 
-/* Waits for the touch that chooses this key among several (CTAP 2.1). */
+/* Waits for the touch that chooses this key among several. */
 static int
 sk_select(
 	struct sk_key *key)
 {
+	unsigned protocol;
+	uint8_t status;
 	int error;
 
-	/* authenticatorSelection. */
-	key->device.timeout_ms = SK_TOUCH_MS;
-	error = pk_ctap2_selection(&key->device);
+	/* CTAP 2.1 has a command for the touch alone. */
+	key->device.timeout_ms = sk_touch_ms(key);
+	if ((key->info.versions & PK_INFO_FIDO_2_1) != 0U) {
+		error = pk_ctap2_selection(&key->device);
+		return error;
+	}
+
+	/* Before it, a registration with a PIN MAC of no bytes waits for the touch and says only that the PIN is wrong. */
+	protocol = pk_ctap2_choose_protocol(&key->info);
+	if (protocol == 0U)
+		protocol = 1U;
+	error = pk_ctap2_select_by_pin(&key->device, protocol);
+	status = key->device.last_status;
+	if (error == EPROTO && (status == PK_CTAP2_PIN_INVALID || status == PK_CTAP2_PIN_AUTH_INVALID ||
+	    status == PK_CTAP2_PIN_NOT_SET)) {
+		key->device.last_status = PK_CTAP2_OK;
+		return 0;
+	}
 
 	/* Succeeded or not: the errno value. */
 	return error;
@@ -508,7 +747,7 @@ sk_final(
 	/* No answer of an earlier attempt is kept. */
 	sk_command_forget(key);
 	operation = key->operation;
-	key->device.timeout_ms = SK_TOUCH_MS;
+	key->device.timeout_ms = sk_touch_ms(key);
 
 	/* A sign-in or a registration, in the key's protocol. */
 	if (operation->operation == KL_BACKEND_SECURITY_KEY_GET && key->ctap2)
@@ -544,14 +783,14 @@ sk_get(
 	memcpy(request.client_data_hash, operation->client_data_hash, sizeof(request.client_data_hash));
 	if (operation->credential_count != 0U) {
 		/* A credential hidden until the key's own verification was not found: the first batch is asked. */
+		if (key->match_count == 0U) {
+			key->match_first = 0U;
+			key->match_count = sk_batch(key, 0U);
+		}
 		first = key->match_first;
 		count = key->match_count;
-		if (count == 0U) {
-			first = 0U;
-			count = sk_batch(key, request.rp_id, 0U);
-		}
-		request.allow_ids = &operation->credential_ids[first];
-		request.allow_sizes = &operation->credential_sizes[first];
+		request.allow_ids = &key->list_ids[first];
+		request.allow_sizes = &key->list_sizes[first];
 		request.allow_count = count;
 	}
 
@@ -562,7 +801,7 @@ sk_get(
 		request.pin_token_size = secret->token_size[key->index];
 		request.pin_protocol = pk_ctap2_choose_protocol(&key->info);
 	} else if ((key->info.options & PK_OPTION_UV) != 0U && (key->info.options & PK_OPTION_CLIENT_PIN_SET) == 0U &&
-	    (operation->user_verification != KL_BACKEND_SECURITY_KEY_DISCOURAGED || key->maybe)) {
+	    (operation->user_verification != KL_BACKEND_SECURITY_KEY_DISCOURAGED || key->maybe || key->uv_forced)) {
 		request.uv = PK_REQ_TRUE;
 	}
 
@@ -631,6 +870,7 @@ sk_get_u2f(
 	struct pk_u2f_authentication authentication;
 	struct pk_u2f_wait wait;
 	const uint8_t *application;
+	unsigned timeout;
 	int valid;
 	int error;
 
@@ -641,10 +881,11 @@ sk_get_u2f(
 		application = operation->appid_hash;
 
 	/* The key handle the probe found, signed for with a touch. */
-	sk_wait_u2f(key, SK_TOUCH_MS, &wait);
+	timeout = sk_touch_ms(key);
+	sk_wait_u2f(key, timeout, &wait);
 	memset(&authentication, 0, sizeof(authentication));
 	error = pk_u2f_authenticate(&key->hid, PK_U2F_ENFORCE, operation->client_data_hash, application,
-	    operation->credential_ids[key->match_first], operation->credential_sizes[key->match_first], &wait, &authentication);
+	    key->list_ids[key->match_first], key->list_sizes[key->match_first], &wait, &authentication);
 	key->u2f_status = authentication.status;
 	if (error != 0)
 		return error;
@@ -659,8 +900,8 @@ sk_get_u2f(
 	if (key->replies == NULL)
 		return ENOMEM;
 	key->reply_count = 1U;
-	error = pk_u2f_assertion(application, operation->credential_ids[key->match_first],
-	    operation->credential_sizes[key->match_first], &authentication, &key->replies[0]);
+	error = pk_u2f_assertion(application, key->list_ids[key->match_first],
+	    key->list_sizes[key->match_first], &authentication, &key->replies[0]);
 	pk_crypto_wipe(&authentication, sizeof(authentication));
 
 	/* Succeeded or not: the errno value. */
@@ -672,18 +913,16 @@ static int
 sk_create(
 	struct sk_key *key)
 {
-	const struct kl_backend_security_key *operation;
 	struct pk_make_request request;
 	size_t exclude;
 	int error;
 
 	/* The request; the excluded credentials named are the first batch (the rest were asked for silently). */
-	operation = key->operation;
 	sk_make_request(key, &request);
-	if (operation->credential_count != 0U) {
-		exclude = sk_batch(key, operation->rp_id, 0U);
-		request.exclude_ids = operation->credential_ids;
-		request.exclude_sizes = operation->credential_sizes;
+	if (key->list_count != 0U) {
+		exclude = sk_batch(key, 0U);
+		request.exclude_ids = key->list_ids;
+		request.exclude_sizes = key->list_sizes;
 		request.exclude_count = exclude;
 	}
 	key->sent_resident = 0;
@@ -708,6 +947,7 @@ sk_create_u2f(
 	const struct kl_backend_security_key *operation;
 	struct pk_u2f_registration *registration;
 	struct pk_u2f_wait wait;
+	unsigned timeout;
 	int error;
 
 	/* The records. */
@@ -723,7 +963,8 @@ sk_create_u2f(
 	}
 
 	/* The registration, with a touch, then checked and converted. */
-	sk_wait_u2f(key, SK_TOUCH_MS, &wait);
+	timeout = sk_touch_ms(key);
+	sk_wait_u2f(key, timeout, &wait);
 	error = pk_u2f_register(&key->hid, operation->client_data_hash, operation->rp_hash, &wait, registration);
 	key->u2f_status = registration->status;
 	if (error == 0)
@@ -745,25 +986,25 @@ static int
 sk_excluded(
 	struct sk_key *key)
 {
-	const struct kl_backend_security_key *operation;
 	struct pk_make_request request;
 	struct pk_made_credential *made;
 	struct pk_u2f_registration *registration;
 	struct pk_u2f_wait wait;
 	uint8_t challenge[PK_U2F_PARAMETER_SIZE];
 	uint8_t application[PK_U2F_PARAMETER_SIZE];
+	unsigned timeout;
 	int error;
 
 	/* A U2F key: a registration of nothing, only for the touch. */
-	operation = key->operation;
-	key->device.timeout_ms = SK_TOUCH_MS;
+	timeout = sk_touch_ms(key);
+	key->device.timeout_ms = timeout;
 	if (!key->ctap2) {
 		registration = calloc(1U, sizeof(*registration));
 		if (registration == NULL)
 			return ENOMEM;
 		memset(challenge, SK_DUMMY_CHALLENGE, sizeof(challenge));
 		memset(application, SK_DUMMY_APPLICATION, sizeof(application));
-		sk_wait_u2f(key, SK_TOUCH_MS, &wait);
+		sk_wait_u2f(key, timeout, &wait);
 		error = pk_u2f_register(&key->hid, challenge, application, &wait, registration);
 		key->u2f_status = registration->status;
 		pk_crypto_wipe(registration, sizeof(*registration));
@@ -773,8 +1014,8 @@ sk_excluded(
 
 	/* A CTAP2 key: the real request with only the batch it holds excluded. */
 	sk_make_request(key, &request);
-	request.exclude_ids = &operation->credential_ids[key->match_first];
-	request.exclude_sizes = &operation->credential_sizes[key->match_first];
+	request.exclude_ids = &key->list_ids[key->match_first];
+	request.exclude_sizes = &key->list_sizes[key->match_first];
 	request.exclude_count = key->match_count;
 	made = calloc(1U, sizeof(*made));
 	if (made == NULL)
@@ -831,7 +1072,7 @@ sk_make_request(
 		request->pin_token_size = secret->token_size[key->index];
 		request->pin_protocol = pk_ctap2_choose_protocol(&key->info);
 	} else if ((key->info.options & PK_OPTION_UV) != 0U && (key->info.options & PK_OPTION_CLIENT_PIN_SET) == 0U &&
-	    operation->user_verification != KL_BACKEND_SECURITY_KEY_DISCOURAGED) {
+	    (operation->user_verification != KL_BACKEND_SECURITY_KEY_DISCOURAGED || key->uv_forced)) {
 		request->uv = PK_REQ_TRUE;
 	}
 }

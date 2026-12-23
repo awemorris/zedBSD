@@ -13,7 +13,9 @@
  * identified and asked about the credentials, waits for the dialog to allow
  * a touch, lets the user choose among several keys by touching one, asks for
  * the PIN when the key wants it, has the key do the operation, and lets the
- * user choose the account.  Every turn looks for a cancel and the deadline.
+ * user choose the account.  A key whose channel is busy is asked again after a
+ * rest, with the dialog told to wait; a key that comes while another waits for
+ * a touch joins the choice.  Every turn looks for a cancel and the deadline.
  * At the end it ends every key's thread, wipes the secrets, and tells DONE.
  */
 
@@ -51,16 +53,20 @@ static int sk_has_es256(const struct kl_backend_security_key *operation);
 static int sk_choose(struct kl_backend_security_key *operation, struct sk_key **chosen);
 static int sk_candidates(struct kl_backend_security_key *operation, int shown, struct sk_key **candidates, size_t *count,
     unsigned *pending);
+static int sk_newcomer(struct kl_backend_security_key *operation, int maybe);
+static int sk_busy_shown(const struct sk_key *key);
+static int sk_next_batch(struct kl_backend_security_key *operation, struct sk_key *key);
 static void sk_no_key(struct kl_backend_security_key *operation);
 static int sk_race(struct kl_backend_security_key *operation, struct sk_key **candidates, size_t count, struct sk_key **chosen);
 static int sk_race_done(struct kl_backend_security_key *operation, struct sk_key *key, enum sk_command command,
     struct sk_key **chosen);
-static int sk_race_failure(struct sk_key *key, enum sk_command command);
+static int sk_race_failure(struct kl_backend_security_key *operation, struct sk_key *key, enum sk_command command);
 static enum sk_command sk_race_command(const struct sk_key *key);
 static int sk_use(struct kl_backend_security_key *operation, struct sk_key *key);
 static int sk_pin(struct kl_backend_security_key *operation, struct sk_key *key, int *wrong);
 static int sk_hidden(struct kl_backend_security_key *operation, struct sk_key *key, int *wrong);
-static int sk_await(struct kl_backend_security_key *operation, struct sk_key *key);
+static int sk_hidden_exclusion(struct kl_backend_security_key *operation, struct sk_key *key, int *wrong);
+static int sk_await(struct kl_backend_security_key *operation, struct sk_key *key, int touching);
 static int sk_failure(struct kl_backend_security_key *operation, struct sk_key *key, int *wrong);
 static int sk_status_failure(struct sk_key *key);
 static int sk_pin_needed(const struct kl_backend_security_key *operation, const struct sk_key *key);
@@ -243,18 +249,28 @@ sk_advance(
 	struct kl_backend_security_key *operation,
 	struct sk_key *key)
 {
+	int waiting;
 	int done;
 
 	/* Only a key being identified or probed. */
 	if (key->stage != SK_STAGE_IDENTIFY && key->stage != SK_STAGE_PROBE)
+		return;
+	waiting = sk_key_retry(key);
+	if (waiting)
 		return;
 	done = sk_key_done(key);
 	if (!done)
 		return;
 
 	/* A key unplugged under its command. */
-	if (key->error == ENODEV || key->error == EIO) {
+	if (key->lost) {
 		sk_key_leave(key);
+		return;
+	}
+
+	/* A busy channel is no failure: asked again after a rest. */
+	if (key->error == EBUSY) {
+		sk_key_busy(key);
 		return;
 	}
 
@@ -278,7 +294,7 @@ sk_identified(
 			key->stage = SK_STAGE_READY;
 			return;
 		}
-		sk_key_issue(key, SK_IDENTIFY);
+		sk_key_later(key);
 		return;
 	}
 	key->failures = 0U;
@@ -286,6 +302,13 @@ sk_identified(
 	/* Whether it can do what is asked. */
 	key->ineligible = sk_eligible(operation, key);
 	if (key->ineligible != 0U) {
+		key->stage = SK_STAGE_READY;
+		return;
+	}
+
+	/* A sign-in none of whose credentials this key can hold. */
+	if (operation->operation == KL_BACKEND_SECURITY_KEY_GET && operation->credential_count != 0U && key->list_count == 0U) {
+		key->no_credential = 1;
 		key->stage = SK_STAGE_READY;
 		return;
 	}
@@ -323,7 +346,7 @@ sk_probed(
 			key->stage = SK_STAGE_READY;
 			return;
 		}
-		sk_key_issue(key, SK_PROBE);
+		sk_key_later(key);
 		return;
 	}
 	key->failures = 0U;
@@ -446,6 +469,7 @@ sk_choose(
 	uint64_t ready_ms;
 	uint64_t now;
 	size_t count;
+	size_t index;
 	unsigned pending;
 	unsigned seen;
 	int shown;
@@ -496,7 +520,11 @@ sk_choose(
 			continue;
 		}
 
-		/* One key, or the one the user touches. */
+		/* One key, or the one the user touches; a key that comes later is new to the choice. */
+		for (index = 0U;
+		     index < count;
+		     index++)
+			candidates[index]->seen = 1;
 		if (count == 1U) {
 			*chosen = candidates[0];
 			return SK_GO;
@@ -529,6 +557,8 @@ sk_candidates(
 	unsigned reason;
 	size_t maybe_count;
 	size_t index;
+	int shown_busy;
+	int busy;
 	int idle;
 
 	/* Each key held. */
@@ -541,6 +571,7 @@ sk_candidates(
 	none = 0U;
 	reason = 0U;
 	maybe_count = 0U;
+	busy = 0;
 	for (index = 0U;
 	     index < SK_KEYS_MAX;
 	     index++) {
@@ -548,6 +579,9 @@ sk_candidates(
 		if (!key->used || key->leaving)
 			continue;
 		present++;
+		shown_busy = sk_busy_shown(key);
+		if (shown_busy)
+			busy = 1;
 		if (key->bad) {
 			bad++;
 			continue;
@@ -592,8 +626,15 @@ sk_candidates(
 			candidates[index] = maybe[index];
 		*count = maybe_count;
 	}
-	if (*count != 0U || *pending != 0U)
+	if (*count != 0U)
 		return SK_GO;
+
+	/* A key still asked: the dialog waits while its channel is busy. */
+	if (*pending != 0U) {
+		if (busy)
+			sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_WAIT, 0U, 0U, 0, 0U);
+		return SK_GO;
+	}
 
 	/* No key at all. */
 	if (present == 0U) {
@@ -668,10 +709,17 @@ sk_race(
 {
 	enum sk_command commands[SK_KEYS_MAX];
 	struct sk_key *key;
+	struct sk_key *refused;
 	size_t index;
 	size_t other;
 	size_t racing;
+	size_t busy;
+	size_t refusals;
 	unsigned seen;
+	int maybe;
+	int waiting;
+	int shown_busy;
+	int newcomer;
 	int done;
 	int outcome;
 
@@ -681,7 +729,8 @@ sk_race(
 	     index++)
 		operation->keys[index].race_refused = 0;
 
-	/* Each key's own command, at once: a touch alone for CTAP 2.1, the operation itself for the others. */
+	/* Each key's own command, at once: a touch alone where there is one, else the operation itself. */
+	maybe = candidates[0]->maybe;
 	for (index = 0U;
 	     index < count;
 	     index++) {
@@ -709,6 +758,9 @@ sk_race(
 				racing--;
 				continue;
 			}
+			waiting = sk_key_retry(key);
+			if (waiting)
+				continue;
 			done = sk_key_done(key);
 			if (!done)
 				continue;
@@ -725,28 +777,74 @@ sk_race(
 				return outcome;
 			}
 
-			/* A key whose own wait for the touch ended is asked again; any other failure takes it out. */
-			outcome = sk_race_failure(key, commands[index]);
+			/* A busy channel is tried again after a rest. */
+			if (key->error == EBUSY) {
+				sk_key_busy(key);
+				continue;
+			}
+
+			/* A key to be asked again (after a rest), or one out of the race. */
+			outcome = sk_race_failure(operation, key, commands[index]);
 			if (outcome == SK_GO) {
-				sk_pause();
-				sk_key_issue(key, commands[index]);
+				sk_key_later(key);
 				continue;
 			}
 			candidates[index] = NULL;
 			racing--;
 		}
+
+		/* The dialog waits while every key left is busy. */
+		busy = 0U;
+		for (index = 0U;
+		     index < count;
+		     index++) {
+			if (candidates[index] == NULL)
+				continue;
+			shown_busy = sk_busy_shown(candidates[index]);
+			if (shown_busy)
+				busy++;
+		}
+		if (racing != 0U && busy == racing)
+			sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_WAIT, 0U, 0U, 0, 0U);
+		else if (racing != 0U)
+			sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_TOUCH, (unsigned)count, 0U, 0, 0U);
+
+		/* A key that came and can join: every key is asked again together. */
+		newcomer = sk_newcomer(operation, maybe);
+		if (newcomer) {
+			for (index = 0U;
+			     index < count;
+			     index++) {
+				if (candidates[index] != NULL)
+					sk_key_stop(candidates[index]);
+			}
+			return SK_RESTART;
+		}
 		sk_rest(operation, &seen);
 	}
 
-	/* The first key that only wanted its PIN goes on alone. */
+	/* A key that only wanted its PIN, alone of its kind, goes on; several of them have none to give. */
+	refused = NULL;
+	refusals = 0U;
 	for (index = 0U;
 	     index < SK_KEYS_MAX;
 	     index++) {
 		key = &operation->keys[index];
 		if (key->used && !key->leaving && key->race_refused) {
-			*chosen = key;
-			return SK_GO;
+			refused = key;
+			refusals++;
 		}
+	}
+	if (refusals == 1U) {
+		*chosen = refused;
+		return SK_GO;
+	}
+	for (index = 0U;
+	     index < SK_KEYS_MAX;
+	     index++) {
+		key = &operation->keys[index];
+		if (key->used && !key->leaving && key->race_refused)
+			key->ineligible = KL_BACKEND_SECURITY_KEY_END_NO_PIN;
 	}
 
 	/* Succeeded: choose again. */
@@ -784,11 +882,15 @@ sk_race_done(
 /* What a failure in a race means: SK_GO to ask the key again, or SK_RESTART when it leaves the race. */
 static int
 sk_race_failure(
+	struct kl_backend_security_key *operation,
 	struct sk_key *key,
 	enum sk_command command)
 {
+	unsigned builtin;
+	int next;
+
 	/* Unplugged. */
-	if (key->error == ENODEV || key->error == EIO) {
+	if (key->lost) {
 		sk_key_leave(key);
 		return SK_RESTART;
 	}
@@ -800,15 +902,24 @@ sk_race_failure(
 	    key->status == PK_CTAP2_KEEPALIVE_CANCEL || key->status == SK_CTAP2_UP_REQUIRED))
 		return SK_GO;
 
-	/* A key that wants its PIN first refuses at once (or hides the credential): it goes on alone when no other is touched. */
-	if (command != SK_SELECT && (key->failure == PK_FAILURE_PIN_REQUIRED ||
-	    (key->maybe && key->failure == PK_FAILURE_STATUS && key->status == PK_CTAP2_NO_CREDENTIALS))) {
+	/* A key without a PIN that wants the user verified: its own verification once, else it wants a PIN. */
+	if (command != SK_SELECT && key->failure == PK_FAILURE_PIN_REQUIRED) {
+		builtin = key->info.options & PK_OPTION_UV;
+		if (builtin != 0U && !key->uv_forced) {
+			key->uv_forced = 1;
+			return SK_GO;
+		}
 		key->pin_required = 1;
 		key->race_refused = 1;
 		return SK_RESTART;
 	}
 
-	/* No credential after all. */
+	/* No credential in the batch asked: the next, or none at all. */
+	if (command == SK_FINAL && key->failure == PK_FAILURE_STATUS && key->status == PK_CTAP2_NO_CREDENTIALS) {
+		next = sk_next_batch(operation, key);
+		if (next)
+			return SK_GO;
+	}
 	if ((key->failure == PK_FAILURE_STATUS && key->status == PK_CTAP2_NO_CREDENTIALS) ||
 	    (key->error == EPROTO && key->u2f_status == PK_U2F_SW_WRONG_DATA)) {
 		key->no_credential = 1;
@@ -826,13 +937,89 @@ sk_race_failure(
 	return SK_RESTART;
 }
 
+/*
+ * Whether a key that came after the choice can join it (a key that only may
+ * hold the credential does not join one that does).
+ */
+static int
+sk_newcomer(
+	struct kl_backend_security_key *operation,
+	int maybe)
+{
+	struct sk_key *key;
+	size_t index;
+	int idle;
+
+	/* Each key not yet part of a choice. */
+	for (index = 0U;
+	     index < SK_KEYS_MAX;
+	     index++) {
+		key = &operation->keys[index];
+		if (!key->used || key->leaving || key->seen || key->bad || key->stage != SK_STAGE_READY ||
+		    key->ineligible != 0U || key->replug)
+			continue;
+		if (operation->operation == KL_BACKEND_SECURITY_KEY_GET && (key->no_credential || (key->maybe && !maybe)))
+			continue;
+		idle = sk_key_idle(key);
+		if (idle)
+			return 1;
+	}
+
+	/* Succeeded: none. */
+	return 0;
+}
+
+/* Whether the dialog shows the key as busy. */
+static int
+sk_busy_shown(
+	const struct sk_key *key)
+{
+	uint64_t now;
+
+	/* It answered busy a moment ago. */
+	if (key->busy_ms == 0U)
+		return 0;
+	now = sk_now_ms();
+	if (now >= key->busy_ms + SK_BUSY_SHOWN_MS)
+		return 0;
+
+	/* Succeeded: busy. */
+	return 1;
+}
+
+/*
+ * After a sign-in's NO_CREDENTIALS: moves to the next batch when the silent
+ * question did not say which one holds the credential.  1 when there is one.
+ */
+static int
+sk_next_batch(
+	struct kl_backend_security_key *operation,
+	struct sk_key *key)
+{
+	int moved;
+
+	/* Only a list whose holding batch is not known. */
+	if (operation->operation != KL_BACKEND_SECURITY_KEY_GET || operation->credential_count == 0U || !key->ctap2 ||
+	    key->probe_sure)
+		return 0;
+	moved = sk_command_next_batch(key);
+
+	/* Succeeded or not: whether it moved. */
+	return moved;
+}
+
 /* The command a key runs in a race. */
 static enum sk_command
 sk_race_command(
 	const struct sk_key *key)
 {
-	/* A CTAP 2.1 key is asked for its touch alone. */
+	/*
+	 * A CTAP 2.1 key is asked for its touch alone, and so is a key with a
+	 * PIN before 2.1 (which could not do the operation without it).
+	 */
 	if (key->ctap2 && (key->info.versions & PK_INFO_FIDO_2_1) != 0U)
+		return SK_SELECT;
+	if (key->ctap2 && (key->info.options & PK_OPTION_CLIENT_PIN_SET) != 0U)
 		return SK_SELECT;
 	if (key->excluded)
 		return SK_EXCLUDED;
@@ -853,6 +1040,7 @@ sk_use(
 	enum sk_command command;
 	int needed;
 	int wrong;
+	int next;
 	int outcome;
 
 	/* Until the key answers, or its failure ends or restarts the operation. */
@@ -878,13 +1066,22 @@ sk_use(
 				return outcome;
 		}
 
+		/* A registration whose list took several messages: which the key holds, asked with the token. */
+		if (operation->operation == KL_BACKEND_SECURITY_KEY_CREATE && key->token_held && key->list_long &&
+		    !key->excluded && !key->exclude_asked) {
+			outcome = sk_hidden_exclusion(operation, key, &wrong);
+			if (outcome != SK_GO)
+				return outcome;
+			continue;
+		}
+
 		/* The operation, waiting for the touch. */
 		command = SK_FINAL;
 		if (key->excluded)
 			command = SK_EXCLUDED;
 		sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_TOUCH, 1U, 0U, 0, 0U);
 		sk_key_issue(key, command);
-		outcome = sk_await(operation, key);
+		outcome = sk_await(operation, key, 1);
 		if (outcome != SK_GO)
 			return outcome;
 		if (key->error == 0) {
@@ -892,6 +1089,13 @@ sk_use(
 				return KL_BACKEND_SECURITY_KEY_END_EXCLUDED;
 			outcome = sk_answer(operation, key);
 			return outcome;
+		}
+
+		/* No credential in the batch asked: the next batch, asked for a touch again. */
+		if (command == SK_FINAL && key->failure == PK_FAILURE_STATUS && key->status == PK_CTAP2_NO_CREDENTIALS) {
+			next = sk_next_batch(operation, key);
+			if (next)
+				continue;
 		}
 
 		/* What the failure means. */
@@ -909,6 +1113,7 @@ sk_pin(
 	int *wrong)
 {
 	unsigned retries;
+	unsigned failures;
 	unsigned seen;
 	unsigned user;
 	int given;
@@ -921,17 +1126,24 @@ sk_pin(
 	/* Until a token, or a failure that is not a wrong PIN. */
 	seen = 0U;
 	for (;;) {
-		/* How the PIN stands. */
+		/* How the PIN stands; every failure to say counts, so a broken key is not asked for ever. */
 		sk_key_issue(key, SK_PIN_STATE);
-		outcome = sk_await(operation, key);
+		outcome = sk_await(operation, key, 0);
 		if (outcome != SK_GO)
 			return outcome;
 		if (key->error != 0) {
+			failures = key->failures;
 			outcome = sk_failure(operation, key, wrong);
+			if (key->failures == failures)
+				sk_count_failure(key);
+			if (outcome == SK_GO && key->bad)
+				outcome = SK_RESTART;
 			if (outcome != SK_GO)
 				return outcome;
+			sk_pause();
 			continue;
 		}
+		key->failures = 0U;
 		if (key->pin_state.power_cycle) {
 			key->replug = 1;
 			return SK_RESTART;
@@ -996,7 +1208,7 @@ sk_pin(
 		/* The token; the key's thread wipes the PIN. */
 		sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_CHECKING, 0U, 0U, 0, 0U);
 		sk_key_issue(key, SK_PIN_TOKEN);
-		outcome = sk_await(operation, key);
+		outcome = sk_await(operation, key, 0);
 		if (outcome != SK_GO)
 			return outcome;
 		if (key->error == 0) {
@@ -1021,7 +1233,7 @@ sk_hidden(
 	/* The silent question again. */
 	key->probe_token = 1;
 	sk_key_issue(key, SK_PROBE);
-	outcome = sk_await(operation, key);
+	outcome = sk_await(operation, key, 0);
 	if (outcome != SK_GO)
 		return outcome;
 	key->probe_token = 0;
@@ -1044,29 +1256,103 @@ sk_hidden(
 	return SK_RESTART;
 }
 
-/* Waits for the key's command: SK_GO when it ended, SK_RESTART when the key left, or an outcome. */
+/* Asks, with the token, whether the key holds a credential the registration excludes: SK_GO, or an outcome. */
+static int
+sk_hidden_exclusion(
+	struct kl_backend_security_key *operation,
+	struct sk_key *key,
+	int *wrong)
+{
+	int outcome;
+
+	/* The silent question over every batch. */
+	key->probe_token = 1;
+	sk_key_issue(key, SK_PROBE);
+	outcome = sk_await(operation, key, 0);
+	if (outcome != SK_GO)
+		return outcome;
+	key->probe_token = 0;
+
+	/* Its failure (a token to be had again asks the PIN, then this again). */
+	if (key->error != 0) {
+		outcome = sk_failure(operation, key, wrong);
+		return outcome;
+	}
+	key->exclude_asked = 1;
+	key->excluded = key->probe_found;
+
+	/* Succeeded: known. */
+	return SK_GO;
+}
+
+/*
+ * Waits for the key's command: SK_GO when it ended, SK_RESTART when the key
+ * left (or, while it waits for a touch, a new key can join the choice), or an
+ * outcome.  A busy channel is tried again, with the dialog told to wait.
+ */
 static int
 sk_await(
 	struct kl_backend_security_key *operation,
-	struct sk_key *key)
+	struct sk_key *key,
+	int touching)
 {
+	struct kl_backend_security_key_event before;
 	unsigned seen;
+	int told_busy;
+	int shown_busy;
+	int newcomer;
+	int waiting;
 	int done;
 	int outcome;
 
+	/* The state to go back to after a busy channel. */
+	(void)pthread_mutex_lock(&operation->lock);
+
+	before = operation->last_state;
+
+	(void)pthread_mutex_unlock(&operation->lock);
+
 	/* The keys are looked at while it is waited for. */
 	seen = 0U;
+	told_busy = 0;
 	for (;;) {
-		done = sk_key_done(key);
-		if (done)
-			return SK_GO;
+		waiting = sk_key_retry(key);
+		if (!waiting) {
+			done = sk_key_done(key);
+			if (done && key->error != EBUSY)
+				break;
+			if (done)
+				sk_key_busy(key);
+		}
 		outcome = sk_tick(operation);
 		if (outcome != SK_GO)
 			return outcome;
 		if (key->leaving)
 			return SK_RESTART;
+
+		/* The dialog waits while the channel is busy. */
+		shown_busy = sk_busy_shown(key);
+		if (shown_busy && !told_busy) {
+			sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_WAIT, 0U, 0U, 0, 0U);
+			told_busy = 1;
+		} else if (!shown_busy && told_busy) {
+			sk_state_push(operation, before.state, before.keys, before.retries, before.wrong, before.accounts);
+			told_busy = 0;
+		}
+
+		/* A key that came before the touch joins the choice. */
+		if (touching && !shown_busy) {
+			newcomer = sk_newcomer(operation, key->maybe);
+			if (newcomer) {
+				sk_key_stop(key);
+				return SK_RESTART;
+			}
+		}
 		sk_rest(operation, &seen);
 	}
+
+	/* Succeeded: ended. */
+	return SK_GO;
 }
 
 /* What a failure of the one key means: SK_GO to try again, SK_RESTART to choose again, or an end. */
@@ -1077,6 +1363,7 @@ sk_failure(
 	int *wrong)
 {
 	int pin_set;
+	int builtin;
 	int outcome;
 
 	/* Whether the key has a PIN to ask for. */
@@ -1107,8 +1394,23 @@ sk_failure(
 	case PK_FAILURE_PIN_NOT_SET:
 		return KL_BACKEND_SECURITY_KEY_END_NO_PIN;
 	case PK_FAILURE_PIN_REQUIRED:
+		/* Without a PIN, the key's own verification once. */
+		builtin = 0;
+		if (key->ctap2 && (key->info.options & PK_OPTION_UV) != 0U)
+			builtin = 1;
+		if (!pin_set && builtin && !key->uv_forced) {
+			key->uv_forced = 1;
+			return SK_GO;
+		}
 		if (!pin_set)
 			return KL_BACKEND_SECURITY_KEY_END_NO_PIN;
+
+		/* A key that asks again for the PIN it was given ends the operation the second time. */
+		if (key->token_held) {
+			key->required_count++;
+			if (key->required_count >= 2U)
+				return KL_BACKEND_SECURITY_KEY_END_FAILED;
+		}
 		sk_drop_token(operation, key);
 		key->pin_required = 1;
 		return SK_GO;
@@ -1132,7 +1434,7 @@ sk_failure(
 	}
 
 	/* No status from the key: unplugged, out of time, a U2F answer, or no answer. */
-	if (key->error == ENODEV || key->error == EIO) {
+	if (key->lost) {
 		sk_key_leave(key);
 		return SK_RESTART;
 	}

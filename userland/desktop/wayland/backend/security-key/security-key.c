@@ -535,20 +535,29 @@ sk_state_push(
 }
 
 /*
- * Counts a node about to be opened.
+ * Counts a node about to be opened: 0, or ECANCELED once the operation is
+ * closed, which opens no more (released() has told the compositor the keys
+ * are free).
  */
-void
+int
 sk_node_opening(
 	struct kl_backend_security_key *operation)
 {
-	/* Held by a closed operation when the operation was closed already. */
+	int error;
+
+	/* Counted before the node is opened. */
+	error = 0;
 	(void)pthread_mutex_lock(&sk_counts_lock);
 
-	operation->nodes++;
 	if (operation->closed)
-		sk_nodes++;
+		error = ECANCELED;
+	else
+		operation->nodes++;
 
 	(void)pthread_mutex_unlock(&sk_counts_lock);
+
+	/* Succeeded or not: the errno value. */
+	return error;
 }
 
 /*

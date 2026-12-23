@@ -8,7 +8,9 @@
 /*
  * The keys an operation holds: the listing (the nodes have no event a
  * program can wait on), each new node opened and given a thread, the thread
- * that runs one command at a time on the key, and the end of a key that left.
+ * that runs one command at a time on the key, and the end of a key that left
+ * (unlisted, or its node hung up: a key plugged in again under the same name
+ * is a new one).
  *
  * The reports of a key are read and written by its thread only, through
  * sk_io_read and sk_io_write: they look for a stop every SK_SLICE_MS, send
@@ -20,11 +22,13 @@
 #include "userland/desktop/wayland/backend/security-key/security-key-private.h"
 
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <string.h>
 
 static void sk_key_open(struct kl_backend_security_key *operation, const struct pk_os_device *device);
 static struct sk_key *sk_key_find(struct kl_backend_security_key *operation, const char *path);
+static int sk_key_hung_up(const struct sk_key *key);
 static int sk_key_thread_start(struct sk_key *key);
 static void sk_key_join(struct sk_key *key);
 static void *sk_key_main(void *argument);
@@ -44,6 +48,7 @@ sk_keys_scan(
 	size_t index;
 	size_t listed;
 	int compared;
+	int hung_up;
 	int error;
 
 	/* The nodes that are keys now; a listing that failed leaves what is known. */
@@ -66,7 +71,8 @@ sk_keys_scan(
 			if (compared == 0)
 				break;
 		}
-		if (listed == count)
+		hung_up = sk_key_hung_up(key);
+		if (listed == count || hung_up)
 			sk_key_leave(key);
 	}
 
@@ -174,6 +180,56 @@ sk_key_issue(
 	sk_signal_locked(operation);
 
 	(void)pthread_mutex_unlock(&operation->lock);
+	key->issued = command;
+	key->retry_ms = 0U;
+}
+
+/*
+ * Has the key's last command given again after a rest (the worker calls
+ * sk_key_retry at its turns).
+ */
+void
+sk_key_later(
+	struct sk_key *key)
+{
+	uint64_t now;
+
+	/* A rest, so a key that keeps failing does not spin. */
+	now = sk_now_ms();
+	key->retry_ms = now + SK_BUSY_MS;
+}
+
+/*
+ * Notes that the key's channel was busy, and has the command given again after a rest.
+ */
+void
+sk_key_busy(
+	struct sk_key *key)
+{
+	/* Shown as busy for a while, and tried again. */
+	key->busy_ms = sk_now_ms();
+	sk_key_later(key);
+}
+
+/*
+ * Gives a command that rested when its time has come: 1 while the command
+ * is resting (or was just given again), so its old answer is not looked at.
+ */
+int
+sk_key_retry(
+	struct sk_key *key)
+{
+	uint64_t now;
+
+	/* Nothing to give again. */
+	if (key->retry_ms == 0U)
+		return 0;
+	now = sk_now_ms();
+	if (now >= key->retry_ms)
+		sk_key_issue(key, key->issued);
+
+	/* Succeeded: resting or given. */
+	return 1;
 }
 
 /*
@@ -289,6 +345,28 @@ sk_key_stopped(
 	return stopped;
 }
 
+/* Tells whether a held node hung up (its device left, even when another took its name). */
+static int
+sk_key_hung_up(
+	const struct sk_key *key)
+{
+	struct pollfd node;
+	int ready;
+
+	/* The node's state without waiting. */
+	node.fd = key->poll_fd;
+	node.events = 0;
+	node.revents = 0;
+	ready = poll(&node, 1, 0);
+	if (ready <= 0)
+		return 0;
+
+	/* Succeeded: whether it hung up. */
+	if ((node.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
+		return 1;
+	return 0;
+}
+
 /* Finds the slot that holds a node (not one leaving), or NULL. */
 static struct sk_key *
 sk_key_find(
@@ -344,7 +422,9 @@ sk_key_open(
 	key->index = (unsigned)index;
 	key->handle.descriptor = -1;
 	memcpy(key->path, device->path, sizeof(key->path));
-	sk_node_opening(operation);
+	error = sk_node_opening(operation);
+	if (error != 0)
+		return;
 	error = pk_os_open(&key->handle, device->path, 1, &key->node);
 	if (error != 0) {
 		sk_node_closed(operation);
@@ -354,6 +434,7 @@ sk_key_open(
 	}
 
 	/* The key's thread. */
+	key->poll_fd = key->handle.descriptor;
 	key->used = 1;
 	error = sk_key_thread_start(key);
 	if (error != 0) {
@@ -509,8 +590,10 @@ sk_io_write(
 		return ECANCELED;
 	}
 
-	/* Succeeded or not: the node's write. */
+	/* Succeeded or not: the node's write, which tells a node gone. */
 	error = key->node.write(key->node.context, report, size);
+	if (error == ENODEV || error == EIO)
+		key->lost = 1;
 	return error;
 }
 
@@ -565,6 +648,8 @@ sk_io_read(
 
 		/* One slice; after a cancel, the key's answer goes up as any other. */
 		error = key->node.read(key->node.context, report, size, (unsigned)left);
+		if (error == ENODEV || error == EIO)
+			key->lost = 1;
 		if (error != ETIMEDOUT)
 			return error;
 	}
