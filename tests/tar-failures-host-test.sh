@@ -200,6 +200,8 @@ report "--no-recursion: a list" "d d/x l l/v" "$(names --no-recursion -T ../list
 report "a list without it" "d d/x d/x l l/v l/v" "$(names -T ../list)"
 report "--no-recursion: after the last file" "2: tar: --no-recursion must come before the files it is for|" \
     "$(run "$TAR" -c -f late.tar -C src d --no-recursion)"
+report "--no-recursion: only a directory to change to after it" "2: tar: --no-recursion must come before the files it is for|" \
+    "$(run "$TAR" -c -f late.tar -C src d --no-recursion -C l)"
 report "--no-recursion: no archive was made" "no" "$([ -e late.tar ] && echo yes || echo no)"
 (cd src && "$TAR" -c -f ../added.tar a && "$TAR" -r -f ../added.tar --no-recursion d)
 report "-r --no-recursion" "a d" "$(echo $("$TAR" -t -f added.tar))"
