@@ -536,6 +536,11 @@ struct dom_element {
 	/* A details toggle task is queued; it tells of every change since the element was open (1) or closed (0). */
 	int toggle_pending;
 	int toggle_was_open;
+	/*
+	 * The user interacted with the control (it fired change for the user) or tried to submit its form; a reset
+	 * clears it.  :user-valid and :user-invalid read it.
+	 */
+	int user_validity;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
 	/* A form being reset fires no other reset event and resets nothing more until the reset ends. */
@@ -1259,6 +1264,8 @@ struct dom_element *dom_form_past_name_get(struct dom_element *form, const struc
 void dom_form_past_names_prune(struct dom_element *form);
 int dom_form_encoding(const struct dom_element *form);
 int dom_form_reset(struct dom_element *form);
+void dom_control_set_user_validity(struct dom_element *element, int value);
+void dom_form_set_user_validity(struct dom_element *form);
 
 /* Editing hosts, disabling and :read-write (form.c). */
 int dom_element_editable(const struct dom_element *element);
