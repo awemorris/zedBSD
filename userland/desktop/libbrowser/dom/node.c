@@ -1766,6 +1766,8 @@ element_trace(
 	/* The cached current select remains valid during option-owner reconciliation. */
 	if (element->option_select != NULL)
 		vm_heap_mark(heap, &element->option_select->cell);
+	if (element->select_selected != NULL)
+		vm_heap_mark(heap, &element->select_selected->cell);
 
 	/* Native select caches survive while the actual select alone remains reachable. */
 	if (element->options_collection != NULL)
