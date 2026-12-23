@@ -2745,6 +2745,8 @@ shape_number(
 	size_t index;
 	int written;
 
+	if (!isfinite(number))
+		return 0;
 	if (number == 0.0)
 		number = 0.0;
 	written = snprintf(text, size, "%.6g", number);
@@ -2994,6 +2996,11 @@ shape_write_position(
 		first = &items[0];
 		second = &items[1];
 		if (first->kind == SHAPE_VERTICAL || second->kind == SHAPE_HORIZONTAL) {
+			/* A value beside a keyword that must move is read differently by the engine: keep as written. */
+			if (first->kind == SHAPE_VALUE || second->kind == SHAPE_VALUE) {
+				*known = 0;
+				return 0;
+			}
 			first = &items[1];
 			second = &items[0];
 		}
@@ -3343,6 +3350,14 @@ css_shape_canonical(
 		goto done;
 	if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
 		count--;
+
+	/* A substitution function anywhere, even inside a math function, leaves the value as written. */
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+		    css_ident_equal(&tokens[index], "attr")))
+			goto done;
+	}
 
 	/* A shape and a reference box, each at most once, in either order. */
 	known = 1;
