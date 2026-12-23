@@ -63,6 +63,8 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
  * wait for the inode's I/O lock or a transaction (EBUSY instead), and a
  * caller that learns of an earlier failure from the mount's own record (a
  * mount's sync), so that the object need not hold it back for that caller.
+ * The creation of a snapshot drains the mount the same way and does not look
+ * at the record: the mount's next sync still reports the failure.
  */
 #define VM_OBJECT_SYNC_NO_BARRIER	0x10000000
 #define VM_OBJECT_SYNC_TRY		0x20000000
@@ -1714,7 +1716,9 @@ vm_object_sync_range_buffer(
 		 * failure go here, or its mount could never be unmounted; the
 		 * caller finds the failure in the mount's record.
 		 */
-		if (error == EROFS && recorded && given_up)
+		if (error == EROFS &&
+		    recorded &&
+		    given_up)
 			error = 0;
 
 		if (error != 0)
@@ -1765,11 +1769,13 @@ vm_object_sync_range_buffer(
 		}
 
 		/*
-		 * A volume that stopped taking writes (EROFS) takes none until
-		 * it is mounted again, and that forgets this cache.  Trying
-		 * again cannot save the bytes, and a run given up at a time
-		 * would keep the volume from being unmounted for as many syncs
-		 * as there are runs, so every page of the pass is at its last
+		 * EROFS comes from a volume that stopped taking writes, which
+		 * takes none until it is mounted again, and that forgets this
+		 * cache.  A device that refuses writes by itself answers the
+		 * same and is treated the same: its bytes are lost even if it
+		 * takes writes again later.  A run given up at a time would
+		 * keep the volume from being unmounted for as many syncs as
+		 * there are runs, so every page of the pass is at its last
 		 * failure.
 		 */
 		if (first_error == EROFS && (page->flags & VM_OBJECT_PAGE_DIRTY) != 0) {

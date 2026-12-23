@@ -88,6 +88,9 @@ static int last_failure;
 /* Whether the page cache writes the file itself. */
 static int page_io;
 
+/* The page a mapping stores into while another page is taken from its mappings, or NULL. */
+static struct vm_object_page *stored_behind;
+
 /* The locks' balance. */
 static int locks_held;
 static int io_locks_held;
@@ -124,6 +127,7 @@ volume_write(
 	return 0;
 }
 
+/* The barrier of the file the pages are written through. */
 static int
 writer_fsync(
 	struct file *file)
@@ -211,6 +215,20 @@ io_error_record(
 	else
 		unexpected("io_error_record of another record");
 	last_failure = error;
+}
+
+/* Takes a page from its mappings, as another mapping stores into a page the pass went by. */
+int
+vmspace_object_page_revoke(
+	struct vm_object_page *page,
+	uint32_t *observed)
+{
+	CHECK(locks_held == 0);
+	page->mapping_count = 0;
+	*observed = 0;
+	if (stored_behind != NULL)
+		vm_object_page_store_mark(stored_behind);
+	return 0;
 }
 
 /* The index of resident pages, in offset order. */
@@ -464,6 +482,7 @@ setup(
 	mount_failures = 0;
 	last_failure = 0;
 	page_io = cache_writes;
+	stored_behind = NULL;
 }
 
 /* Counts the dirty pages in a range, and checks that no page is left in use. */
@@ -488,6 +507,7 @@ dirty_pages(
 	return count;
 }
 
+/* Syncs the mount, as sync() and an unmount do. */
 static int
 sync_mount(void)
 {
@@ -622,6 +642,40 @@ test_stopped_clean_page(void)
 	CHECK(pages[4].write_failures == 0);
 }
 
+/* A page stored into behind a pass that found nothing to write is not taken for given up. */
+static void
+test_stored_behind(void)
+{
+	unsigned index;
+
+	/* Every page is clean, one of them mapped, and the object carries an old failure. */
+	setup(0);
+	locks_held++;
+	for (index = 0; index < TEST_PAGES; index++)
+		vm_object_clear_page_dirty_locked(&pages[index]);
+	locks_held--;
+	object.store_mapped = 1;
+	object.writeback_error = EROFS;
+	pages[9].mapping_count = 1;
+	write_error = EROFS;
+	barrier_error = EROFS;
+
+	/* The page is dirtied once the pass is past it, and the sync may not succeed over it. */
+	stored_behind = &pages[3];
+	CHECK(sync_mount() == EROFS);
+	CHECK(pages[9].mapping_count == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 1);
+	CHECK((pages[3].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	CHECK(writes == 0);
+
+	/* The next sync takes it, and the one after has nothing left. */
+	stored_behind = NULL;
+	CHECK(sync_mount() == EROFS);
+	CHECK(writes == 1);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(sync_mount() == 0);
+}
+
 /* Any other failure keeps the pages for the tries, and a medium that comes back gets every byte. */
 static void
 test_comes_back(
@@ -728,6 +782,7 @@ main(void)
 	test_stopped_range();
 	test_stopped_background();
 	test_stopped_clean_page();
+	test_stored_behind();
 
 	/* A medium that may still take them. */
 	test_comes_back(EIO);

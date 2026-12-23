@@ -26,7 +26,7 @@ SOURCE = "src/kern/vm/object-sync.c"
 TEST = "tests/vm-object-sync-host-test.c"
 
 GIVE_UP = "if (first_error == EROFS && (page->flags & VM_OBJECT_PAGE_DIRTY) != 0) {"
-SETTLE = "if (error == EROFS && recorded && given_up)"
+SETTLE = "if (error == EROFS &&\n\t\t    recorded &&\n\t\t    given_up)"
 
 # (id, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
@@ -60,6 +60,9 @@ MUTATIONS = [
     ("S10", "error != EINTR && error != EACCES && error != ETIMEDOUT && error != ENXIO &&",
      "error != EINTR && error != EACCES && error != ETIMEDOUT &&",
      "a device that recovers its queues counts as a failure"),
+    ("S11", "if (!selected_write && object->dirty_pages == NULL)",
+     "if (!selected_write)",
+     "a page stored into behind the pass is taken for given up"),
 ]
 
 bad = 0
