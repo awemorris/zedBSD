@@ -22,6 +22,12 @@ is
 to read the standard output of the command from the stream, or
 .B w
 to write to its standard input.
+An
+.B e
+after either letter sets
+.B FD_CLOEXEC
+on the descriptor of the stream, as for
+.BR fopen (3).
 The child connects the pipe to the standard output
 .RB ( r )
 or the standard input
@@ -55,7 +61,10 @@ is a null pointer, or
 is neither
 .B r
 nor
-.BR w .
+.BR w ,
+with or without an
+.B e
+after it.
 .B pclose:
 .I stream
 is a null pointer or was not created by
@@ -71,9 +80,6 @@ are passed through.
 .SH STANDARDS
 POSIX.1-2001.
 .SH NOTES
-The mode letter
-.B e
-(close on exec) is not supported.
 The child does not close the streams of other
 .B popen
 calls that are open in the parent.
