@@ -2056,10 +2056,9 @@ page_paint_frames_only(
 	if (!page->painted || !page->paint_taken || !page->paint_frames_stale)
 		return 0;
 
-	/* Nothing else moved since. */
+	/* Nothing else moved since but the pixels of canvases and pictures, which the scene made again takes as they are now. */
 	return page->painted_focus == page->focus_generation && page->painted_media == page->media_generation &&
-	    page->painted_media_picture == page->media_picture_generation && page->painted_canvas == page->canvas_generation &&
-	    page->painted_images_pixels == page->images_pixels_generation && page->painted_fonts_hidden == page->fonts_hidden_generation;
+	    page->painted_media_picture == page->media_picture_generation && page->painted_fonts_hidden == page->fonts_hidden_generation;
 }
 
 /*

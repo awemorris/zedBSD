@@ -357,10 +357,18 @@ struct paint_scene {
 	int backdrops;
 	/* Whether its list has frame items (PAINT_FRAME) for a drawing to resolve. */
 	int framed;
-	/* Whether it was made of another with its frames painted anew (paint_scene_reframe): its items are not as many as its base's. */
+	/*
+	 * Whether it was made of another with its frames painted anew (paint_scene_reframe): its items are not as many as
+	 * its base's (the scene made of the list), and the scenes renewed from it share it in place of that one.
+	 */
 	int reframed;
 	/* How many scenes made of others with their frames painted anew lead from its base to it (0: made of a list). */
 	unsigned step;
+	/*
+	 * The last of those steps whose scene shows other pictures of its live items than the scene it was made of (made of
+	 * a renewed one, or taking pictures that changed since): a drawing of a step before it is not drawn again in part.
+	 */
+	unsigned pictured;
 	/*
 	 * The records of the pictures that stopped waiting while the scene's list stood (struct paint_scene_picture *,
 	 * held, each with its pixels): the items of a renewed scene, and of the scenes renewed from it, point at them.

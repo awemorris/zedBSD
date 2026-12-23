@@ -7619,12 +7619,12 @@ view_reframe_scene(
 	if (page_paint_reframe(view->page, view->scene, &made) != 0)
 		return 0;
 
-	/* The new scene in place of the old, under the page's new number (none: the old one stands). */
-	if (made != NULL) {
-		paint_scene_release(view->scene);
-		view->scene = made;
-		view->scene_generation = view->page->paint_generation;
-	}
+	/* The new scene in place of the old, under the page's new number (none: the old one stands, renewed when pixels came since). */
+	if (made == NULL)
+		return !page_paint_pixels_only(view->page) || view_renew_scene(view);
+	paint_scene_release(view->scene);
+	view->scene = made;
+	view->scene_generation = view->page->paint_generation;
 	return 1;
 }
 

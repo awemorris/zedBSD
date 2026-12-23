@@ -4721,10 +4721,13 @@ page_paint_reframe(
 	if (error != 0)
 		return error;
 
-	/* The scene shows the frames as they are now, under a new number when it is new. */
+	/* The scene shows the frames, the canvases and the pictures as they are now, under a new number when it is new. */
 	page->paint_frames_stale = 0;
-	if (args.made != NULL)
+	if (args.made != NULL) {
 		page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
+		page->painted_canvas = page->canvas_generation;
+		page->painted_images_pixels = page->images_pixels_generation;
+	}
 	css_engine_sweep_values(page->css);
 	*out = args.made;
 	return 0;
