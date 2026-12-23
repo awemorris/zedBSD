@@ -17,6 +17,7 @@
 #include "base/thread.h"
 #include "base/os-time.h"
 #include "base/unicode.h"
+#include "svg/svg-values.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -1148,6 +1149,7 @@ static int cascade_svg_default(struct css_engine *engine, const struct dom_eleme
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -7734,12 +7736,13 @@ cascade_directionality(
 }
 
 /*
- * Adds the user agent's declaration for an svg that is not the document's
- * root: its overflow is hidden, so it draws nothing outside its viewport,
- * and as a flex or grid item it has no automatic minimum.
+ * Adds the user agent's declarations of an SVG element: an svg element that
+ * is not the root clips to its viewport, and every SVG element but an
+ * outermost svg (one with no SVG element around it, or in a foreignObject)
+ * has its transform-origin at the origin of its user space.
  *
  * The user agent's sheet holds the rules of the HTML namespace only and is
- * not matched with an SVG element, which gets its rule here.
+ * not matched with an SVG element, which gets its rules here.
  * https://www.w3.org/TR/SVG2/styling.html#UAStyleSheet
  */
 static int
@@ -7750,35 +7753,51 @@ cascade_svg_default(
 	struct wb_arena *scratch)
 {
 	const struct css_declaration *declarations;
+	const struct dom_element *parent;
 	struct wb_units units;
 	size_t count;
+	int outermost;
+	int clips;
 	int error;
 
-	/* Only an svg element, and not the root, whose overflow is the viewport's. */
-	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
-		return 0;
-	if (element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT)
+	/* Only an SVG element has these rules. */
+	if (element->ns != DOM_NS_SVG)
 		return 0;
 
-	/* Its declaration, parsed once for the engine. */
+	/* An outermost svg is one no SVG element holds, but a foreignObject's HTML. */
+	parent = NULL;
+	if (element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
+		parent = (const struct dom_element *)element->node.parent;
+	outermost = element->tag == DOM_TAG_SVG && (parent == NULL || parent->ns != DOM_NS_SVG || parent->tag == DOM_TAG_FOREIGNOBJECT);
+
+	/* The root's overflow is the viewport's, so it keeps its own. */
+	clips = element->tag == DOM_TAG_SVG && !cascade_element_root(element);
+	if (outermost && !clips)
+		return 0;
+
+	/* Its declarations, parsed once for the engine. */
 	wb_units_init(&units);
-	error = cascade_hint_ascii(&units, "overflow:hidden;");
+	error = 0;
+	if (clips)
+		error = cascade_hint_ascii(&units, "overflow:hidden;");
+	if (error == 0 && !outermost)
+		error = cascade_hint_ascii(&units, "transform-origin:0 0;");
 	if (error == 0)
 		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_PRESENTATIONAL, units.data, units.length, &declarations, &count);
 	wb_units_release(&units);
 	if (error == ENOMEM)
 		return error;
 
-	/* Without the declaration the svg keeps the initial value, as an element does whose hint does not parse. */
+	/* Without the declarations the element keeps the initial values, as an element does whose hint does not parse. */
 	if (error != 0)
 		return 0;
 
-	/* It ranks with the user agent's sheet, under every rule and attribute of the author's. */
+	/* They rank with the user agent's sheet, under every rule and attribute of the author's. */
 	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL, 1U);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the svg has its default. */
+	/* Succeeded: the element has its defaults. */
 	return 0;
 }
 
@@ -7915,6 +7934,13 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "height");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_svg_length(&units, "height", value);
+	}
+
+	/* The transform attribute is one too, its own syntax written as the transform property's. */
+	if (error == 0 && element->ns == DOM_NS_SVG) {
+		value = dom_attribute_ascii(element, "transform");
+		if (value != NULL)
+			error = cascade_hint_svg_transform(&units, value);
 	}
 
 	/* The geometry attributes of the SVG elements that have them (a bare number is in pixels). */
@@ -8514,6 +8540,63 @@ cascade_hint_value(
 		error = wb_units_append_code_point(units, vm_string_at(value, index));
 	if (error == 0)
 		error = cascade_hint_ascii(units, ";");
+	return error;
+}
+
+/*
+ * Appends the transform declaration an SVG transform attribute gives: the
+ * matrix its functions make (its numbers need no unit, and rotate() takes a
+ * center).  An attribute that is empty or not wholly valid gives none.
+ */
+static int
+cascade_hint_svg_transform(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	struct wb_buffer text;
+	struct wb_buffer number;
+	struct vec_matrix matrix;
+	float values[6];
+	const char *cursor;
+	int index;
+	int error;
+
+	/* The attribute as text; white space alone gives nothing. */
+	wb_buffer_init(&text);
+	wb_buffer_init(&number);
+	error = vm_string_to_utf8(value, &text);
+	if (error != 0)
+		goto done;
+	cursor = wb_buffer_string(&text);
+	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r' || *cursor == '\f')
+		cursor++;
+	if (*cursor == '\0')
+		goto done;
+
+	/* The matrix of its functions; a value that is not one is ignored. */
+	if (svg_parse_transform(cursor, &matrix) != 0)
+		goto done;
+	values[0] = matrix.a;
+	values[1] = matrix.b;
+	values[2] = matrix.c;
+	values[3] = matrix.d;
+	values[4] = matrix.e;
+	values[5] = matrix.f;
+
+	/* The declaration, its numbers written as they round trip, whatever the locale. */
+	error = cascade_hint_ascii(units, "transform:matrix(");
+	for (index = 0; index < 6 && error == 0; index++) {
+		wb_buffer_clear(&number);
+		error = vm_number_to_text((double)values[index], 10, &number);
+		if (error == 0)
+			error = cascade_hint_ascii(units, wb_buffer_string(&number));
+		if (error == 0)
+			error = cascade_hint_ascii(units, index < 5 ? "," : ");");
+	}
+
+done:
+	wb_buffer_release(&number);
+	wb_buffer_release(&text);
 	return error;
 }
 
@@ -17761,6 +17844,8 @@ cascade_share_hint_named(
 			if (vm_string_equal_ascii(attribute->name, geometry[at]))
 				return 1;
 		}
+		if (vm_string_equal_ascii(attribute->name, "transform"))
+			return 1;
 		return cascade_svg_hint_of(attribute->name) >= 0 || (element->tag == DOM_TAG_SVG &&
 		    (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")));
 	}
