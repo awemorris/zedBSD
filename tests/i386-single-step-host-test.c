@@ -8,7 +8,8 @@
 /*
  * Host test of how src/hal/i386/debug.c keeps a tracer's step apart from the
  * trap flag a program sets itself: asking for a step and taking it back, what
- * is reported as asked for, and the flags a debugger reads.
+ * is reported as asked for, the flags a debugger reads, and what writing the
+ * flags leaves of the trap flag.
  *
  * A 32-bit program that includes the real debug.c.  Only hal_memcpy is
  * provided; debug.c calls nothing else.
@@ -33,8 +34,10 @@
 static void expect(int condition, const char *what);
 static void prepare(uint32_t flags);
 static uint32_t shown_flags(void);
+static void write_flags(uint32_t flags);
 static void test_step_taken_back(void);
 static void test_registers_hide_step(void);
+static void test_registers_written(void);
 static void test_single_step_reports_request(void);
 
 /* The task a debugger works on, and its user frame. */
@@ -60,6 +63,7 @@ main(
 	/* Runs the checks. */
 	test_step_taken_back();
 	test_registers_hide_step();
+	test_registers_written();
 	test_single_step_reports_request();
 
 	/* Reports the outcome. */
@@ -150,6 +154,27 @@ shown_flags(
 }
 
 /*
+ * Writes the registers of the stopped task with the given flags, as a debugger
+ * does: all are read, the flags are changed and all are written back.
+ */
+static void
+write_flags(
+	uint32_t flags)
+{
+	struct hal_gpregs registers;
+	int error;
+
+	/* Reads all the registers. */
+	error = hal_task_get_user_gpregs(&stopped, &registers);
+	expect(error == HAL_OK, "the registers are read before writing");
+
+	/* Writes them back with the given flags. */
+	registers.eflags = flags;
+	error = hal_task_set_user_gpregs(&stopped, &registers);
+	expect(error == HAL_OK, "the registers are written");
+}
+
+/*
  * Taking a step back leaves the trap flag the program had, however often the
  * step was asked for, and a flag the program dropped stays dropped.
  */
@@ -193,6 +218,28 @@ test_registers_hide_step(
 		expect(shown == both_flags[index], "a debugger reads the program's own trap flag");
 		expect(user_frame.eflags == FLAGS_TRAP, "reading leaves the step on");
 	}
+}
+
+/*
+ * Writing the registers changes neither a step nor the program's trap flag: the
+ * trap flag written is not taken.
+ */
+static void
+test_registers_written(
+	void)
+{
+	/* Writing the plain flags during a step leaves the step on. */
+	prepare(FLAGS_PLAIN);
+	(void)hal_task_set_single_step(&stopped, 1);
+	write_flags(FLAGS_PLAIN);
+	expect(user_frame.eflags == FLAGS_TRAP, "writing the flags leaves the step on");
+	(void)hal_task_set_single_step(&stopped, 0);
+	expect(user_frame.eflags == FLAGS_PLAIN, "writing the flags adds no trap flag to a step's");
+
+	/* A debugger cannot give a program that is not stepped a trap flag. */
+	prepare(FLAGS_PLAIN);
+	write_flags(FLAGS_TRAP);
+	expect(user_frame.eflags == FLAGS_PLAIN, "a written trap flag is not taken");
 }
 
 /*

@@ -230,7 +230,7 @@ i386_task_program_flags(
 	if (task->single_step != 0 && task->program_trap == 0)
 		return flags & ~(uint32_t)EFLAGS_TF;
 
-	/* Succeeded: the flags are the program's own. */
+	/* Otherwise the flags are the program's own. */
 	return flags;
 }
 

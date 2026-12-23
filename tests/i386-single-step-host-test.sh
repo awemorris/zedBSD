@@ -18,7 +18,7 @@ ulimit -c 0
 
 ${CC:-cc} -m32 -march=i686 -std=gnu11 -O1 -g -Wall -Wextra -Werror -fno-builtin \
     -fno-pic -no-pie \
-    -DHAL_ARCH_I386 -I"$HERE/src" -I"$HERE/include" \
+    -DHAL_ARCH_I386 -I"$HERE/src/hal/i386" -I"$HERE/src" -I"$HERE/include" \
     "$ROOT/tests/i386-single-step-host-test.c" \
     -o "$OUT/test" ||
 	{ echo "FAIL (build)"; exit 2; }

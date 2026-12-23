@@ -1512,7 +1512,7 @@ task_set_program_trap(
 	else
 		task->program_trap = 0;
 
-	/* Gives the live frame the trap flag both owners ask for. */
+	/* Gives the live frame the trap flag while either owner asks for it. */
 	frame->rflags = amd64_debug_step_live_flags(task->single_step, task->program_trap, frame->rflags);
 }
 

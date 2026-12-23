@@ -271,6 +271,7 @@ hal_task_fork_current(
 	resume->eax = (uint32_t)child_result;
 	resume->initial.user.eip = source->eip;
 	resume->initial.user.cs = source->cs;
+
 	/*
 	 * A step a tracer asked of the parent is not asked of the child,
 	 * which would end on the trap with no tracer to take it.  The child
@@ -279,6 +280,7 @@ hal_task_fork_current(
 	resume->initial.user.eflags = i386_task_program_flags(running_task, source->eflags);
 	child->single_step = 0;
 	child->program_trap = 0;
+
 	resume->initial.user.esp = source->user_esp;
 	resume->initial.user.ss = source->user_ss;
 	child->tls = running_task->tls;
