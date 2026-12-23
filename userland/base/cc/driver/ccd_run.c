@@ -856,7 +856,7 @@ preprocess_to_text(
 	return 0;
 }
 
-/* Writes the preprocessed text of an operand (-E) to the output file or the standard output; 0 or -1. */
+/* Writes the preprocessed text of an operand (-E, or -S for a .S) to the output file or the standard output; 0 or -1. */
 static int
 preprocess_operand(
 	const struct ccd_options *options,
@@ -893,7 +893,11 @@ preprocess_operand(
 	status = pp_write_text(pp, options->no_line_markers == 0, &text);
 	if (status != 0 || diag->error_count != errors_before)
 		status = -1;
-	object_path = zc_path_with_suffix(operand->text, ".o");
+	/* The rule's target: the object named by the source, or under -S the output file named by -o. */
+	if (options->mode == CCD_MODE_ASSEMBLY && strcmp(output, "-") != 0)
+		object_path = zc_xstrdup(output);
+	else
+		object_path = zc_path_with_suffix(operand->text, ".o");
 	if (status == 0 && options->dependencies != CCD_DEPS_NONE)
 		make_dependencies(options, pp, operand->text, object_path, &rule);
 
@@ -1021,18 +1025,20 @@ process_assembly_operand(
 	int error;
 	int status;
 
-	/* -S has nothing to do for text that is already assembly. */
-	if (options->mode == CCD_MODE_ASSEMBLY) {
+	/* -S has nothing to do for a plain .s, which is already assembly. */
+	if (options->mode == CCD_MODE_ASSEMBLY && language == CCD_LANG_ASM) {
 		zc_warning(diag, NULL, "%s: the file is already assembly: -S does nothing", operand->text);
 		return 0;
 	}
 
-	/* -E has nothing to do for a plain .s; a .S is preprocessed and written. */
+	/* -E has nothing to do for a plain .s. */
 	if (options->mode == CCD_MODE_PREPROCESS && language == CCD_LANG_ASM) {
 		zc_warning(diag, NULL, "%s: the file is not preprocessed: -E does nothing", operand->text);
 		return 0;
 	}
-	if (options->mode == CCD_MODE_PREPROCESS) {
+
+	/* -E and -S write a .S preprocessed, which is its assembly text, as other compilers do. */
+	if (options->mode == CCD_MODE_PREPROCESS || options->mode == CCD_MODE_ASSEMBLY) {
 		status = preprocess_operand(options, paths, operand, language, single_file, diag);
 		return status;
 	}
