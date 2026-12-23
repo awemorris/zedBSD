@@ -146,6 +146,7 @@ static uid_t process_real_uid(struct process *process);
 static int wait_selector_matches(const struct process *child, pid_t selector, pid_t caller_pgrp);
 static void notify_parent_job_event_tree_locked(struct process *process, int code, int status);
 static void process_exit_notify_locked(struct process *process, struct process *parent);
+static void process_trace_autoreap_locked(struct process *process, struct process *parent);
 static void process_stop_locked(struct process *process, int signo);
 static void process_stop_notify(void *argument);
 static int process_continue_locked(struct process *process, int report_continued);
@@ -3760,6 +3761,45 @@ process_exit_notify_locked(
 	child_waiters_wake(parent);
 }
 
+/*
+ * Marks an ending process to be reaped at once when its parent ignores
+ * SIGCHLD or asked for no zombies; the caller holds the tree lock.  A
+ * process that a tracer took from another parent is left alone: that parent
+ * decides when the process goes back to it.
+ */
+static void
+process_trace_autoreap_locked(
+	struct process *process,
+	struct process *parent)
+{
+	struct signal_action action;
+	unsigned long parent_irq;
+
+	/* Nothing ignores a signal without a parent, nor does the kernel process. */
+	if (parent == NULL || parent == &process0)
+		return;
+
+	/* A process traced away from its parent stays for the tracer, then for that parent. */
+	if (process->traced && process->trace_parent != NULL && process->trace_parent != parent)
+		return;
+
+	/*
+	 * Disposition changes are serialized by parent->lock.  The tree lock
+	 * keeps the parent relationship stable while the snapshot decides
+	 * whether this child will be visible as a zombie.
+	 */
+	parent_irq = spin_lock_irqsave(&parent->lock);
+
+	action = parent->signal_actions[SIGCHLD];
+
+	spin_unlock_irqrestore(&parent->lock, parent_irq);
+
+	/* A parent that wants no zombie has the child reaped for it. */
+	if ((action.flags & SA_NOCLDWAIT) != 0 ||
+	    action.handler == (uintptr_t)SIG_IGN)
+		process->flags |= PROCESS_AUTOREAP;
+}
+
 /* Notifies the parent of a completed stop, from the stopping thread's sleep. */
 static void
 process_stop_notify(
@@ -3936,10 +3976,8 @@ process_exit_cleanup(
 	struct process *parent;
 	struct filedesc *fd;
 	struct cwdinfo *cwdi;
-	unsigned long parent_irq;
 	unsigned long process_irq;
 	unsigned long tree_irq;
-	struct signal_action action;
 	unsigned remaining;
 
 	process = curthread->proc;
@@ -3993,20 +4031,7 @@ process_exit_cleanup(
 	parent = process->parent;
 	if (parent != NULL)
 		process_ref(parent);
-	if (parent != NULL && parent != &process0) {
-		/*
-		 * Disposition changes are serialized by parent->lock.  The
-		 * tree lock keeps the parent relationship stable while the
-		 * snapshot decides whether this child will be visible as a
-		 * zombie.
-		 */
-		parent_irq = spin_lock_irqsave(&parent->lock);
-		action = parent->signal_actions[SIGCHLD];
-		spin_unlock_irqrestore(&parent->lock, parent_irq);
-		if ((action.flags & SA_NOCLDWAIT) != 0 ||
-		    action.handler == (uintptr_t)SIG_IGN)
-			process->flags |= PROCESS_AUTOREAP;
-	}
+	process_trace_autoreap_locked(process, parent);
 
 	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
 
