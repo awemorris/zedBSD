@@ -3869,8 +3869,11 @@ css_motions_mark(
 		for (kind = 0; kind < record->anim_count; kind++) {
 			/* One that only turns takes the table's step. */
 			if (!record->anim[kind].live && motion_turning(&record->anim[kind], now)) {
-				if (shown < 0)
-					shown = seen == NULL || seen(context, record->element);
+				if (shown < 0) {
+					shown = 1;
+					if (seen != NULL)
+						shown = seen(context, record->element);
+				}
 				if (!shown)
 					continue;
 				turning = 1;
