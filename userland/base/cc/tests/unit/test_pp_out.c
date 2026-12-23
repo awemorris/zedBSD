@@ -312,6 +312,12 @@ tree_setup(void)
 	tree_write("force.h", "#define FORCED 7\n");
 	tree_write("in_forced.c", "FORCED\n");
 	tree_write("in_empty.c", "");
+	tree_write("in_keep1.c", "int a; /* c */\n#define X 1 /* d */\nX\n");
+	tree_write("in_keep2.c", "/* a\nb */ x\ny\n");
+	tree_write("in_keep3.c", "/* l */ #define H 3\nH\n");
+	tree_write("in_keep4.c", "#define f(x) [x]\nf(a // c\nb)\n");
+	tree_write("in_keep5.c", "#define D /\nD/*k*/\n");
+	tree_write("in_keep6.c", "#define f(x) [x]\nf /*c*/ (1)\n");
 	tree_write("in_macros.h", "#define MAC 9\ntext_of_macros\n#pragma foo\n#include \"in_nested.h\"\n");
 	tree_write("in_nested.h", "text_of_nested\n#define NEST 4\n");
 	tree_write("in_imacros.c", "MAC NEST end\n");
@@ -1134,7 +1140,7 @@ check_ignored_epoch(
 }
 
 /*
- * Checks -o, -imacros, -undef and -dM.
+ * Checks -o, -imacros, -undef, -dM and -C.
  */
 static void
 check_program_extra_options(void)
@@ -1162,6 +1168,23 @@ check_program_extra_options(void)
 	expect_program("", "-undef -std=c99 -dM in_dump.c out_dm2.i", 0, "out_dm2.i",
 	    "#define __STDC__ 1\n#define __STDC_VERSION__ 199901L\n#define __STDC_HOSTED__ 1\n#define E \n#define F(a,b) a ## b\n#define G(x,...) x\n#define H __FILE__ + 2\n");
 	expect_program("", "-undef -dM -D D1=3 -U D2 in_empty.c out_dm3.i", 0, "out_dm3.i", "#define __STDC__ 1\n#define D1 3\n");
+
+	/* -C keeps the comments of a line of text, and drops the one in a directive. */
+	expect_program("", "-P -C in_keep1.c out_k1.i", 0, "out_k1.i", "int a; /* c */\n\n1\n");
+	expect_program("", "-P in_keep1.c out_k1a.i", 0, "out_k1a.i", "int a;\n\n1\n");
+
+	/* A comment of several lines keeps the line numbers of what follows it. */
+	expect_program("", "-C in_keep2.c out_k2.i", 0, "out_k2.i", "# 1 \"in_keep2.c\"\n/* a\nb */ x\ny\n");
+
+	/* A number sign after a comment at the start of a line is still a directive, and its macro is defined. */
+	expect_program("", "-P -C in_keep3.c out_k3.i", 0, "out_k3.i", "/* l */\n3\n");
+
+	/* A comment in the arguments of a call stays in the argument, a line comment of C99 written as a block comment. */
+	expect_program("", "-P -C -std=c99 in_keep4.c out_k4.i", 0, "out_k4.i", "[a /* c */ b]\n");
+
+	/* A comment does not run into the slash before it, and keeps a name from being a call. */
+	expect_program("", "-P -C in_keep5.c out_k5.i", 0, "out_k5.i", "/ /*k*/\n");
+	expect_program("", "-P -C in_keep6.c out_k6.i", 0, "out_k6.i", "f /*c*/ (1)\n");
 
 	/* The rule takes the place of the macros with -M. */
 	expect_program("", "-P -M -dM in.c out_dm4.i", 0, "out_dm4.i", "in.o: in.c\n");

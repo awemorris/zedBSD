@@ -1109,7 +1109,7 @@ pp_read_raw(
 			else
 				skip_group_line(pp, source);
 		} else {
-			lexed = pp_lex_token(pp, source, 0, token);
+			lexed = pp_lex_text_token(pp, source, token);
 			if (lexed > 0) {
 				/* A '#' that starts a line begins a directive, which leaves no token. */
 				hash = is_hash(token);

@@ -46,6 +46,7 @@
  */
 #define LEX_LOOSE	0x01	/* a skipped group: an unterminated quote is not an error */
 #define LEX_QUIET	0x02	/* no diagnostic at all; only the bad indicator reports an error */
+#define LEX_COMMENTS	0x04	/* a text line read with keep_comments: a comment is a token of its own */
 
 /*
  * What skip_white reports through its saw_space argument.
@@ -112,6 +113,8 @@ static size_t scan_punctuator(const char *text, size_t position, int c23);
 static int is_identifier_start(int character);
 static int is_identifier_char(int character);
 static size_t skip_line_comment(const char *text, size_t position);
+static size_t scan_comment(struct pp_state *pp, struct pp_source *source, size_t position, int mode, int *bad);
+static const char *comment_spelling(struct pp_state *pp, const char *text, size_t length, size_t *spelled_length);
 static size_t scan_digraph(const char *text, size_t position, const char **spelling);
 static size_t scan_ucn(struct pp_state *pp, struct pp_source *source, size_t position, int in_identifier, int mode);
 static size_t scan_encoding_prefix(const char *text, size_t position, enum pp_standard standard);
@@ -248,6 +251,29 @@ pp_lex_token(
 
 	/* Reports the token, the end of the line or the end of the text. */
 	return status;
+}
+
+/*
+ * As pp_lex_token for a token of a text line: with keep_comments a comment
+ * is a PP_TOKEN_COMMENT token of its own.
+ */
+int
+pp_lex_text_token(
+	struct pp_state *pp,
+	struct pp_source *source,
+	struct pp_token *token)
+{
+	int bad;
+	int mode;
+
+	/* Keeps the comments only when the text output asked for them. */
+	mode = 0;
+	if (pp->options->keep_comments != 0)
+		mode = LEX_COMMENTS;
+
+	/* Reads the token; a lexical error was already diagnosed. */
+	bad = 0;
+	return lex_next(pp, source, 0, mode, token, &bad);
 }
 
 /*
@@ -516,6 +542,10 @@ skip_white(
 			continue;
 		}
 		if (character != '/')
+			break;
+
+		/* A comment kept as a token ends the white space in front of it. */
+		if ((loose & LEX_COMMENTS) != 0)
 			break;
 
 		/* A comment is replaced by one space; one that never closes swallows the rest of the text. */
@@ -1340,6 +1370,83 @@ clean_text(
 	return out;
 }
 
+/*
+ * Returns the end of the comment at position, or 0 when none starts there.
+ *
+ * A comment that never closes runs to the end of the text, after a
+ * diagnostic; a // comment (C99 and later, never in assembler input) ends
+ * before its new-line.
+ */
+static size_t
+scan_comment(
+	struct pp_state *pp,
+	struct pp_source *source,
+	size_t position,
+	int mode,
+	int *bad)
+{
+	const char *text;
+	size_t after;
+	struct zc_loc loc;
+
+	text = source->text;
+	if (text[position] != '/')
+		return 0;
+
+	/* A block comment ends after its closing pair, or at the end of the text. */
+	if (text[position + 1] == '*') {
+		after = find_comment_end(text, source->length, position + 2);
+		if (after != 0)
+			return after;
+		*bad = 1;
+		if ((mode & LEX_QUIET) == 0) {
+			loc = pp_source_loc(source, position);
+			zc_error(pp->diag, &loc, "unterminated comment");
+		}
+		return source->length;
+	}
+
+	/* A line comment exists only in the later standards, and never in assembler input. */
+	if (text[position + 1] == '/' && pp->options->standard != PP_STD_C89 && !pp->options->assembler)
+		return skip_line_comment(text, position);
+
+	/* Not a comment. */
+	return 0;
+}
+
+/*
+ * Returns the interned spelling of a kept comment of length bytes at text.
+ *
+ * A // comment read inside the arguments of a macro is spelled as a block
+ * comment, since the arguments may be written on one line with text after
+ * them; its own text is kept, so a star-slash in it ends that comment early.
+ */
+static const char *
+comment_spelling(
+	struct pp_state *pp,
+	const char *text,
+	size_t length,
+	size_t *spelled_length)
+{
+	struct zc_buf block;
+	const char *spelling;
+
+	/* A comment outside the arguments, or a block comment, is kept as written. */
+	*spelled_length = length;
+	if (pp->collecting_arguments == 0 || text[1] != '/')
+		return pp_intern(pp, text, length);
+
+	/* Writes the line comment's text between the pairs of a block comment. */
+	zc_buf_init(&block);
+	zc_buf_puts(&block, "/*");
+	zc_buf_append(&block, text + 2, length - 2);
+	zc_buf_puts(&block, " */");
+	spelling = pp_intern(pp, (const char *)block.data, block.length);
+	*spelled_length = block.length;
+	zc_buf_free(&block);
+	return spelling;
+}
+
 /* Returns the position after the asterisk-slash that closes a comment whose body starts at from, or 0 if it never closes. */
 static size_t
 find_comment_end(
@@ -1595,12 +1702,19 @@ lex_next(
 	if (character == '\n') {
 		source->position = start + 1;
 		source->at_line_start = 1;
+		source->line_led_by_comment = 0;
 		return 0;
 	}
 
-	/* Scans the token and makes sure that progress is made whatever the scanners said. */
+	/* Scans the token, a kept comment first, and makes sure that progress is made whatever the scanners said. */
 	kind = PP_TOKEN_OTHER;
-	end = scan_token(pp, source, start, header_name_allowed, mode, &kind, bad);
+	end = 0;
+	if ((mode & LEX_COMMENTS) != 0)
+		end = scan_comment(pp, source, start, mode, bad);
+	if (end > start)
+		kind = PP_TOKEN_COMMENT;
+	else
+		end = scan_token(pp, source, start, header_name_allowed, mode, &kind, bad);
 	if (end <= start) {
 		end = start + 1;
 		kind = PP_TOKEN_OTHER;
@@ -1610,8 +1724,15 @@ lex_next(
 	flags = 0;
 	if ((white & LEX_WHITE_SEEN) != 0)
 		flags |= PP_TOKEN_LEADING_SPACE;
-	if (source->at_line_start)
+	if (source->at_line_start && source->line_led_by_comment == 0)
 		flags |= PP_TOKEN_LINE_START;
+
+	/* After kept comments that began the line, only a '#' starts it again, so the directive is still one and other text stays on the comments' line. */
+	if (source->at_line_start && source->line_led_by_comment != 0 && kind == PP_TOKEN_PUNCTUATOR) {
+		if ((end - start == 1 && source->text[start] == '#') ||
+		    (end - start == 2 && source->text[start] == '%' && source->text[start + 1] == ':'))
+			flags |= PP_TOKEN_LINE_START;
+	}
 	if (source->system)
 		flags |= PP_TOKEN_SYSTEM_HEADER;
 
@@ -1620,6 +1741,8 @@ lex_next(
 	token->length = end - start;
 	if (kind == PP_TOKEN_IDENTIFIER)
 		token->spelling = intern_identifier(pp, source->text + start, end - start, &token->length);
+	else if (kind == PP_TOKEN_COMMENT)
+		token->spelling = comment_spelling(pp, source->text + start, end - start, &token->length);
 	else
 		token->spelling = pp_intern(pp, source->text + start, end - start);
 	token->loc = pp_source_loc(source, start);
@@ -1627,9 +1750,12 @@ lex_next(
 	token->hide_set = 0;
 	token->depth = source->depth;
 
-	/* Moves past the token. */
+	/* Moves past the token; a kept comment leaves the line at its start, as white space would. */
 	source->position = end;
-	source->at_line_start = 0;
+	if (kind == PP_TOKEN_COMMENT && source->at_line_start)
+		source->line_led_by_comment = 1;
+	else
+		source->at_line_start = 0;
 
 	/* Succeeded: one token was read. */
 	return 1;

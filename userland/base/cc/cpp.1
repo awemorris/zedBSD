@@ -94,7 +94,9 @@ C text.
 .SS Output
 The output has one line for each line of the input that holds a token, with
 the tokens of a line separated by one space where the input had white space
-(a comment counts as white space) and by the one space that keeps two tokens
+(a comment counts as white space unless
+.B \-C
+is given) and by the one space that keeps two tokens
 from running together into a different token.
 A gap of up to 8 lines of the input that hold no token is kept as that many
 empty lines, so that the lines of the output keep their numbers.
@@ -284,6 +286,24 @@ selects (such as
 and
 .B __ASSEMBLER__
 are still defined.
+.TP
+.B \-C
+Keep the comments of the lines of text in the output; a comment in a line of a
+directive is still dropped.
+A comment is then a token of its own: one between the name of a function-like
+macro and its
+.B (
+keeps the name from being a call, and one in the arguments of a call is part of
+the argument (and of its
+.BR # ).
+A
+.B //
+comment in the arguments of a call is written as a
+.B /* */
+comment, since the arguments may end up on one line with text after them.
+A
+.B #
+that follows a comment at the start of a line still begins a directive.
 .TP
 .B \-dM
 Write, in place of the text, a

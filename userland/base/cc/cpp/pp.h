@@ -37,7 +37,8 @@ enum pp_token_kind {
 	PP_TOKEN_OTHER,			/* any other single non-white-space character */
 	PP_TOKEN_HEADER_NAME,		/* <x> or "x", only inside #include; never returned by pp_next */
 	PP_TOKEN_PRAGMA_BEGIN,		/* the start of a pragma line passed to the front end; spelling: the interned name space ("omp", "ivdep", "vector", "novector", "simd", "GCC") */
-	PP_TOKEN_PRAGMA_END		/* the end of that pragma line; spelling: the interned empty string */
+	PP_TOKEN_PRAGMA_END,		/* the end of that pragma line; spelling: the interned empty string */
+	PP_TOKEN_COMMENT		/* a comment of a text line, kept for the text output (keep_comments); never reaches the front end */
 };
 
 /*
@@ -136,6 +137,7 @@ struct pp_options {
 	int openmp;			/* -fopenmp: #pragma omp lines go to the front end as PRAGMA_BEGIN ... PRAGMA_END with their macros expanded, and _OPENMP is predefined as 200505 ([OMP52] 3.1, 3.2); 0 by default */
 	int loop_pragmas;		/* #pragma ivdep, vector, novector, simd and GCC ivdep, unroll, novector go to the front end unexpanded; 0 by default (the Fortran and loop optimization work turns it on) */
 	int no_system_predefines;	/* -undef: of the predefined macros only __STDC__, the standard's own and __ASSEMBLER__ are defined */
+	int keep_comments;		/* -C: the comments of text lines come out of pp_next as PP_TOKEN_COMMENT; for pp_write_text only */
 	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once); 0 by default; never for a line in a system header */
 };
 
@@ -327,6 +329,7 @@ struct pp_source {
 	struct zc_vec conditions;	/* struct pp_condition, innermost last */
 	unsigned depth;
 	int at_line_start;		/* nothing but white space read on this line yet */
+	int line_led_by_comment;	/* keep_comments: a comment token began this line, which is still at its start */
 	int guard_state;		/* include-guard detection: none, candidate after #ifndef X / #define X, closed at a matching last #endif */
 	int system;			/* opened through -isystem or the standard directory: its tokens get PP_TOKEN_SYSTEM_HEADER */
 	int standard;			/* opened from the standard directory, or next to a file opened from it */
@@ -501,6 +504,12 @@ void pp_source_free(struct pp_source *source);
  * Phase 3: next token of the line; 1 token, 0 at end of line (newline consumed), -1 at end of file.
  */
 int pp_lex_token(struct pp_state *pp, struct pp_source *source, int header_name_allowed, struct pp_token *token);
+
+/*
+ * As pp_lex_token for a token of a text line: with keep_comments a comment
+ * is a PP_TOKEN_COMMENT token of its own.
+ */
+int pp_lex_text_token(struct pp_state *pp, struct pp_source *source, struct pp_token *token);
 
 /*
  * Consumes the rest of the line, lexing loosely (skipped groups).

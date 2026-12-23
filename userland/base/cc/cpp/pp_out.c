@@ -49,6 +49,7 @@ static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_
 static void drain_changes(struct pp_state *pp, struct zc_buf *out, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
 static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
+static unsigned long count_newlines(const char *text, size_t length);
 
 /*
  * Writes the run's tokens as text to out (-E and .S), until the end.
@@ -166,6 +167,10 @@ pp_write_text(
 		/* Keeps the farthest source line the output line has reached, which a continued assembler statement moves on. */
 		if (token.loc.line > line)
 			line = token.loc.line;
+
+		/* A kept comment that runs over lines moves the output line on by its new-lines. */
+		if (token.kind == PP_TOKEN_COMMENT)
+			line += count_newlines(token.spelling, token.length);
 	}
 
 	if (result == 0)
@@ -422,6 +427,12 @@ needs_separator(
 	unsigned count;
 	int status;
 
+	/* A kept comment ends where it ends, and starts a new token unless a slash comes right before it. */
+	if (previous->kind == PP_TOKEN_COMMENT)
+		return 0;
+	if (next->kind == PP_TOKEN_COMMENT)
+		return previous->length != 0 && previous->spelling[previous->length - 1] == '/';
+
 	/* A string or character constant is complete: no token continues it. */
 	if (previous->kind == PP_TOKEN_STRING_LITERAL || previous->kind == PP_TOKEN_CHAR_CONSTANT)
 		return 0;
@@ -569,6 +580,28 @@ pp_write_dependencies(
 		pp_append_make_name(out, dependency->path);
 		zc_buf_puts(out, ":\n");
 	}
+}
+
+/*
+ * Returns the number of new-lines in the length bytes at text.
+ */
+static unsigned long
+count_newlines(
+	const char *text,
+	size_t length)
+{
+	unsigned long count;
+	size_t index;
+
+	/* Counts every new-line character. */
+	count = 0;
+	for (index = 0; index < length; index++) {
+		if (text[index] == '\n')
+			count++;
+	}
+
+	/* The count. */
+	return count;
 }
 
 /*

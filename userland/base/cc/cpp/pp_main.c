@@ -63,6 +63,7 @@ enum option_kind {
 	OPTION_OUTPUT,
 	OPTION_MACRO_INCLUDE,
 	OPTION_NO_PREDEFINES,
+	OPTION_KEEP_COMMENTS,
 	OPTION_DUMP_MACROS
 };
 
@@ -130,6 +131,7 @@ struct command_line {
 	struct dependency_request dependencies;
 	const char *output;		/* -o, or NULL */
 	int no_system_predefines;
+	int keep_comments;
 	int dump_macros;
 	const struct zc_target *target;
 	enum pp_standard standard;
@@ -178,6 +180,7 @@ static const struct option_entry option_table[] = {
 	{ "-o", 1, OPTION_OUTPUT },
 	{ "-imacros", 0, OPTION_MACRO_INCLUDE },
 	{ "-undef", 0, OPTION_NO_PREDEFINES },
+	{ "-C", 0, OPTION_KEEP_COMMENTS },
 	{ "-dM", 0, OPTION_DUMP_MACROS }
 };
 
@@ -634,6 +637,10 @@ read_option(
 		command->no_system_predefines = 1;
 		break;
 
+	case OPTION_KEEP_COMMENTS:
+		command->keep_comments = 1;
+		break;
+
 	case OPTION_DUMP_MACROS:
 		command->dump_macros = 1;
 		break;
@@ -950,6 +957,7 @@ apply_command_line(
 	options->pedantic = command->pedantic;
 	options->pedantic_errors = command->pedantic_errors;
 	options->no_system_predefines = command->no_system_predefines;
+	options->keep_comments = command->keep_comments;
 
 	/* Copies the -D and -U options, in the order they were given. */
 	for (index = 0; index < command->defines.count; index++) {
@@ -1025,7 +1033,7 @@ usage(void)
 	/* Writes the synopsis, the words the manual page uses. */
 	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
-	      "           [-nostdinc] [-P] [-dM] [-target cpu] [-std=standard]\n"
+	      "           [-nostdinc] [-P] [-C] [-dM] [-target cpu] [-std=standard]\n"
 	      "           [-pedantic] [-pedantic-errors] [-w]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
