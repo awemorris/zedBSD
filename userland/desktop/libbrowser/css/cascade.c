@@ -24197,15 +24197,16 @@ cascade_families(
 	int index;
 	int face;
 
-	/* Keeps the names; the last one the system has a face for picks the generic family. */
+	/* Keeps the names; the first one the system has a face for picks the generic family. */
 	style->family_count = value->family_count;
 	style->generic_family = CSS_FAMILY_SERIF;
+	face = -1;
 	for (index = 0; index < value->family_count; index++) {
 		family = value->families[index];
 		style->families[index] = value->families[index];
 
-		/* A name longer than any the system has is not one of them. */
-		if (family->length > CASCADE_FAMILY_UNITS)
+		/* A name longer than any the system has is not one of them, and the names after the first it has are not asked. */
+		if (face >= 0 || family->length > CASCADE_FAMILY_UNITS)
 			continue;
 		for (unit = 0; unit < family->length; unit++)
 			units[unit] = vm_string_at(family, unit);

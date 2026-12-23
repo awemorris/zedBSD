@@ -85,8 +85,8 @@ enum canvas_direction {
 /*
  * The font a context measures text with: its size in pixels, its weight
  * and style, the family names (UTF-16, in order) and the text the font
- * attribute reads as.  monospace is set when the last generic family
- * named is monospace.
+ * attribute reads as.  monospace is set when the first family named that
+ * the system has a face for is drawn with the monospace face.
  */
 struct canvas_font {
 	float size;
