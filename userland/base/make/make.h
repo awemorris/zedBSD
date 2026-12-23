@@ -86,6 +86,8 @@ struct variable {
 	int export_state;		/* 1 export, -1 unexport, 0 as the origin says */
 	int expanding;			/* set while its value is being expanded, to catch a loop */
 	int append;			/* a target's += that adds to the global value */
+	int command_line;		/* the command line set it, whatever an override made of it */
+	const char *environment;	/* its value in the environment make was started with, or NULL */
 };
 
 /* A table of variables: the global one, or the one of a target. */
@@ -250,6 +252,7 @@ struct make_options {
 	int question;			/* -q */
 	int touch;			/* -t */
 	int environment_overrides;	/* -e */
+	int always_make;		/* -B */
 	int print_directory;		/* -w (1), --no-print-directory (0), unset (-1) */
 	int no_builtin_rules;		/* -r */
 	int no_builtin_variables;	/* -R */
@@ -328,8 +331,12 @@ struct variable *variable_lookup_outer(const struct variable_scope *scope, const
 void variable_free_set(struct variable_set *set);
 struct variable *variable_set_value(struct variable_set *set, const char *name, const char *value, enum variable_flavor flavor, enum variable_origin origin);
 void variable_assign(struct variable_set *set, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, const struct expansion *context);
+void variable_undefine(const char *name, enum variable_origin origin);
+void variable_set_export(struct variable_set *set, const char *name, int export);
 void variable_import_environment(char **environment);
 char **variable_environment(const struct variable_scope *scope, const struct automatic *automatic);
+char **variable_shell_environment(void);
+int variable_in_shell_environment(void);
 void variable_free_environment(char **environment);
 struct variable_set *variable_new_set(void);
 void variable_export_all(void);
@@ -370,7 +377,7 @@ void rule_finish_reading(void);
 const char *rule_default_goal(void);
 int rule_find_implicit(struct target *target);
 struct recipe *rule_default_recipe(void);
-void rule_define_variable(char **targets, size_t target_count, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, const struct expansion *context);
+void rule_define_variable(char **targets, size_t target_count, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, int export, const struct expansion *context);
 void rule_vpath_set(const char *pattern, char **directories, size_t count);
 char *rule_vpath_search(const char *name);
 
