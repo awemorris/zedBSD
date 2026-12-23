@@ -29,6 +29,7 @@ static int linebreak_no_break_before(uint32_t c);
 static int linebreak_no_break_after(uint32_t c);
 static int linebreak_is_glue(uint32_t c);
 static int linebreak_beside_dash(uint32_t before, uint32_t after);
+static int linebreak_is_quote(uint32_t c);
 
 /*
  * Tells whether a code point is collapsible whitespace (space, tab or line
@@ -327,8 +328,7 @@ linebreak_beside_dash(
 	uint32_t after)
 {
 	/* A quotation mark stays with the text on either side of it, and a space with the text before it. */
-	if (text_is_space(after) || before == '"' || before == '\'' || (before >= 0x2018U && before <= 0x201fU) ||
-	    after == '"' || after == '\'' || (after >= 0x2018U && after <= 0x201fU))
+	if (text_is_space(after) || linebreak_is_quote(before) || linebreak_is_quote(after))
 		return 0;
 
 	/* A hyphen stays with a dollar sign after it, and one that may be a minus sign with a digit. */
@@ -339,4 +339,12 @@ linebreak_beside_dash(
 
 	/* On both sides of an em dash, but not between two. */
 	return (before == 0x2014U) != (after == 0x2014U);
+}
+
+/* Tells whether a character is a quotation mark: a straight, a curly or an angle one. */
+static int
+linebreak_is_quote(
+	uint32_t c)
+{
+	return c == '"' || c == '\'' || c == 0xabU || c == 0xbbU || (c >= 0x2018U && c <= 0x201fU) || c == 0x2039U || c == 0x203aU;
 }
