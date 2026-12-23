@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #include "lib/zc.h"
 #include "lib/zc_elf.h"
@@ -399,11 +401,13 @@ has_shared_operand(
 	unsigned char header[LD_ELF_TYPE_END];
 	const struct lk_input *input;
 	struct zc_vec before;
+	struct stat info;
 	FILE *file;
 	uint64_t type;
 	size_t length;
 	size_t index;
 	int archives_only;
+	int status;
 
 	/* Each file that the words before it allow to be one; the link reports a file that cannot be read. */
 	before = *inputs;
@@ -412,6 +416,11 @@ has_shared_operand(
 		before.count = index;
 		archives_only = lk_inputs_archives_only(&before);
 		if (input->path == NULL || archives_only != 0)
+			continue;
+
+		/* A pipe gives its contents only once, and they are the link's: it counts as no shared object. */
+		status = stat(input->path, &info);
+		if (status != 0 || !S_ISREG(info.st_mode))
 			continue;
 		file = fopen(input->path, "rb");
 		if (file == NULL)

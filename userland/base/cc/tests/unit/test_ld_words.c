@@ -807,23 +807,28 @@ write_archive(
 	free(object);
 }
 
-/* Runs the ld program with the words for an output, keeps what it says in text, and returns its exit status. */
+/* Runs the ld program with the words for an output, keeps what it says in text, and returns its exit status.  A piped file, when not NULL, comes to it through a pipe on its standard input. */
 static int
-run_ld(
+run_ld_piped(
 	const char *binary,
+	const char *piped,
 	const char *arguments,
 	const char *output,
 	char *text)
 {
 	char command[4096];
+	char feed[PATH_MAX_HERE + 16];
 	FILE *pipe_file;
 	size_t length;
 	int status;
 
 	/* The output of an earlier run must not be taken for this one's. */
 	remove(output);
-	CHECK(strlen(binary) + strlen(arguments) + strlen(output) + 64 < sizeof(command));
-	sprintf(command, "'%s/ld' --target=%s %s -o '%s' 2>&1", binary, target->name, arguments, output);
+	feed[0] = '\0';
+	if (piped != NULL)
+		sprintf(feed, "cat '%s' | ", piped);
+	CHECK(strlen(feed) + strlen(binary) + strlen(arguments) + strlen(output) + 64 < sizeof(command));
+	sprintf(command, "%s'%s/ld' --target=%s %s -o '%s' 2>&1", feed, binary, target->name, arguments, output);
 	pipe_file = popen(command, "r");
 	CHECK(pipe_file != NULL);
 	if (pipe_file == NULL)
@@ -834,6 +839,18 @@ run_ld(
 
 	/* The exit status is above the low byte. */
 	return (status >> 8) & 0xff;
+}
+
+/* Runs the ld program as run_ld_piped does, with nothing on its standard input. */
+static int
+run_ld(
+	const char *binary,
+	const char *arguments,
+	const char *output,
+	char *text)
+{
+	/* The way most tests run it. */
+	return run_ld_piped(binary, NULL, arguments, output, text);
 }
 
 /* A shared object cannot stand after -Bstatic, by any of its names, until -Bdynamic or --pop-state. */
@@ -1120,6 +1137,19 @@ test_library_choice(void)
 	sprintf(arguments, "'%s' -L '%s' -Bstatic '%s/libzccx%lu.so' -lzccy%lu", main_path, directory, directory, process, process);
 	CHECK_I64(run_ld(binary, arguments, output, result.message), 1);
 	CHECK(strstr(result.message, "cannot link a shared object into a static executable") != NULL);
+
+	/* An input that comes through a pipe can be read only once, so the choice of the kind leaves it to the link, before -Bstatic and after it. */
+	sprintf(path, "%s/libzccx%lu.a", directory, process);
+	sprintf(arguments, "'%s' /dev/stdin -L '%s' -Bstatic -lzccy%lu", main_path, directory, process);
+	memset(&result, 0, sizeof(result));
+	result.status = run_ld_piped(binary, path, arguments, output, result.message);
+	CHECK_I64(result.status, 0);
+	read_output(&result, output);
+	if (result.bytes != NULL)
+		CHECK_U64(le(result.bytes + 0x10, 2), 2);
+	release(&result);
+	sprintf(arguments, "'%s' -L '%s' -Bstatic /dev/stdin -lzccy%lu", main_path, directory, process);
+	CHECK_I64(run_ld_piped(binary, path, arguments, output, result.message), 0);
 
 	/* A shared object named with a colon is refused in the same place, and a library without an archive is not found. */
 	sprintf(arguments, "'%s' -L '%s' -Bstatic -l:libzccx%lu.so -Bdynamic -lzccy%lu", main_path, directory, process, process);
@@ -1446,6 +1476,17 @@ test_dropped_definition(void)
 	CHECK(strstr(result.message, "lostv.o: undefined reference to `secret'") != NULL);
 	release(&result);
 
+	/* The visibility of a definition that was dropped holds for the name, so a strong reference elsewhere does not reach the shared object either. */
+	check_import("small.o kept.o plain.o libsecret.so", "secret", ZC_STB_GLOBAL);
+	run(&result, LK_OUTPUT_PIE, "small.o kept.o plain.o lostw.o libsecret.so");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "plain.o: undefined reference to `secret'") != NULL);
+	release(&result);
+	run(&result, LK_OUTPUT_SHARED, "kept.o plain.o lostw.o libsecret.so");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "hidden symbol `secret' is not defined") != NULL);
+	release(&result);
+
 	/* A weak name is 0 as before, and a name that no relocation needs is no mistake. */
 	check_import_of(LK_OUTPUT_SHARED, "kept.o lostw.o", "secret", ABSENT);
 	check_import("small.o kept.o lostw.o libsecret.so", "secret", ABSENT);
@@ -1455,6 +1496,93 @@ test_dropped_definition(void)
 	check_import_of(LK_OUTPUT_SHARED, "losth.o kept.o", "secret", ABSENT);
 	check_needed("small.o kept.o losth.o secretdef.o --as-needed libsecret.so", "");
 	check_needed("small.o secretdef.o kept.o losth.o --as-needed libsecret.so", "");
+}
+
+/* Writes the object of a fixture to a file at path. */
+static void
+write_fixture(
+	const char *path,
+	const char *name)
+{
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	size_t index;
+
+	/* The fixture. */
+	index = 0;
+	while (strcmp(fixtures[index].name, name) != 0)
+		index++;
+
+	/* Its object. */
+	object = assemble(fixtures[index].text);
+	zc_diag_init(&diag, "as", stderr);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+	CHECK_I64(zc_file_write(path, image.data, image.length, 0644), 0);
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+}
+
+/* An archive does not give a definition that went with a dropped group; it gives one to a reference that is not weak. */
+static void
+test_dropped_archive(void)
+{
+	static const char *const names[] = { "small.o", "kept.o", "losth.o", "lostv.o", "plain.o" };
+	static const struct {
+		const char *line;	/* the objects by their place in names, and a for the archive */
+		int status;
+	} cases[] = {
+		{ "012a", 1 },
+		{ "0a12", 1 },
+		{ "013a", 1 },
+		{ "0124a", 0 },
+		{ "0134a", 0 }
+	};
+	const char *binary;
+	const char *cursor;
+	char paths[5][PATH_MAX_HERE];
+	char archive_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char name[64];
+	char arguments[2048];
+	char text[TEXT_MAX];
+	size_t index;
+	int status;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* The objects, and an archive with the name that the dropped copy had. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		sprintf(name, "dropped-%s", names[index]);
+		file_name(paths[index], name);
+		write_fixture(paths[index], names[index]);
+	}
+	file_name(archive_path, "dropped.a");
+	file_name(output, "dropped-out");
+	write_archive(archive_path, ".text\n.globl secret\n.type secret,@function\nsecret:\n");
+
+	/* Each line, as a static executable. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		strcpy(arguments, "-static");
+		for (cursor = cases[index].line; *cursor != '\0'; cursor++)
+			sprintf(arguments + strlen(arguments), " '%s'", *cursor == 'a' ? archive_path : paths[*cursor - '0']);
+		status = run_ld(binary, arguments, output, text);
+		CHECK_I64(status, cases[index].status);
+		if (cases[index].status != 0)
+			CHECK(strstr(text, "undefined reference to `secret'") != NULL);
+	}
+
+	/* Removes the files. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++)
+		remove(paths[index]);
+	remove(archive_path);
+	remove(output);
 }
 
 /* A unique name is as strong as a global one, and is written as one. */
@@ -1792,6 +1920,7 @@ main(void)
 		test_invisible_strong();
 		test_invisible_archive();
 		test_dropped_definition();
+		test_dropped_archive();
 		test_unique();
 		test_loader_name();
 		test_no_undefined();

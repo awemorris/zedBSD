@@ -808,6 +808,9 @@ Accepted and ignored; the only hash table that is made is the System V one.
 Accepted and ignored: sections that nothing refers to are kept, no build
 identifier is made, and the shared objects among the inputs may leave names to
 the loader.
+A reference from a section that another linker would leave out with
+.B \-\-gc\-sections
+therefore needs a definition too, and a missing one is an error.
 .TP
 .BI \-O level
 .TQ
