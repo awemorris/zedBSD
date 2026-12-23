@@ -799,6 +799,25 @@ struct page {
 	int settle_based;
 	double settle_base;
 	uint32_t layout_serial;
+	/*
+	 * The last layout geometry made of a frame's document (geometry.c), read again while nothing it was made from
+	 * changed: the document (a root while kept), its generation, the epoch of the engine it was styled with, the size and
+	 * scroll it was laid out at, and the page's images and fonts.  child_tree_readers counts the readers of it on the
+	 * stack: no other is kept while one reads it.
+	 */
+	struct dom_document *child_tree_document;
+	struct layout_tree child_tree;
+	int child_tree_on;
+	unsigned child_tree_readers;
+	uint32_t child_tree_generation;
+	uint64_t child_tree_epoch;
+	int child_tree_width;
+	int child_tree_height;
+	layout_unit child_tree_scroll_x;
+	layout_unit child_tree_scroll_y;
+	uint32_t child_tree_images;
+	uint32_t child_tree_images_whole;
+	uint32_t child_tree_fonts;
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
 	uint32_t box_index_serial;
@@ -1058,6 +1077,7 @@ int page_settle(struct page *page, double budget);
 double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
 int page_needs_layout_boxes(struct page *page);
+void page_child_tree_settle(struct page *page);
 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
