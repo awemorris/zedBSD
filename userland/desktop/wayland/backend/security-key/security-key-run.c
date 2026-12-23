@@ -1536,6 +1536,16 @@ sk_failure(
 	case PK_FAILURE_UV_BLOCKED:
 		if (!pin_set)
 			return KL_BACKEND_SECURITY_KEY_END_UNUSABLE;
+
+		/*
+		 * With the PIN's token already held, the PIN is not the way out:
+		 * the answer is counted as any refusal, so a key that keeps giving
+		 * it is left alone instead of being asked without end.
+		 */
+		if (key->token_held) {
+			sk_count_failure(key);
+			return SK_RESTART;
+		}
 		key->uv_blocked = 1;
 		return SK_GO;
 	case PK_FAILURE_STATUS:
