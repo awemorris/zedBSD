@@ -501,3 +501,72 @@ drain_changes(
 	}
 	pp->file_changes.count = 0;
 }
+
+/*
+ * Appends a file name as make reads it in a rule: a space, a '#' and a '$' are escaped.
+ */
+void
+pp_append_make_name(
+	struct zc_buf *out,
+	const char *name)
+{
+	size_t index;
+
+	/* Copies the name, escaping the characters that make would take for syntax. */
+	for (index = 0; name[index] != '\0'; index++) {
+		if (name[index] == ' ')
+			zc_buf_puts(out, "\\ ");
+		else if (name[index] == '#')
+			zc_buf_puts(out, "\\#");
+		else if (name[index] == '$')
+			zc_buf_puts(out, "$$");
+		else
+			zc_buf_putc(out, name[index]);
+	}
+}
+
+/*
+ * Appends the make rule of the run's dependencies: the targets, the source
+ * and each header on a continued line, then the empty rules of -MP.
+ */
+void
+pp_write_dependencies(
+	const struct pp_state *pp,
+	const char *targets,
+	const char *source,
+	int user_only,
+	int phony,
+	struct zc_buf *out)
+{
+	const struct zc_vec *dependencies;
+	const struct pp_dependency *dependency;
+	size_t index;
+
+	/* The first line: the targets, the source and, each on a continued line, the headers. */
+	dependencies = pp_dependencies(pp);
+	zc_buf_puts(out, targets);
+	zc_buf_puts(out, ":");
+	if (source != NULL) {
+		zc_buf_puts(out, " ");
+		pp_append_make_name(out, source);
+	}
+	for (index = 0; index < dependencies->count; index++) {
+		dependency = zc_vec_at(dependencies, index);
+		if (user_only != 0 && dependency->system != 0)
+			continue;
+		zc_buf_puts(out, " \\\n ");
+		pp_append_make_name(out, dependency->path);
+	}
+	zc_buf_puts(out, "\n");
+
+	/* -MP adds an empty rule for every header, so that deleting a header does not stop make. */
+	if (phony == 0)
+		return;
+	for (index = 0; index < dependencies->count; index++) {
+		dependency = zc_vec_at(dependencies, index);
+		if (user_only != 0 && dependency->system != 0)
+			continue;
+		pp_append_make_name(out, dependency->path);
+		zc_buf_puts(out, ":\n");
+	}
+}

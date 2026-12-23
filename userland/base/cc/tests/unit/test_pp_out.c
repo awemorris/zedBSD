@@ -85,6 +85,8 @@ static void expect_program(const char *environment, const char *arguments, int e
 static void check_ignored_epoch(const char *environment, const char *output_name);
 static void check_program_basics(void);
 static void check_program_options(void);
+static void check_program_rules(void);
+static void check_text_file(const char *relative, const char *expected);
 static void check_program_assembler(void);
 static void check_program_errors(void);
 
@@ -305,6 +307,9 @@ tree_setup(void)
 	tree_write("in_include.c", "#include <a.h>\n");
 	tree_write("in_date.c", "__DATE__ __TIME__\n");
 	tree_write("in_std.c", "__STDC__\n");
+	tree_write("in_stdver.c", "__STDC_VERSION__\n");
+	tree_write("force.h", "#define FORCED 7\n");
+	tree_write("in_forced.c", "FORCED\n");
 	tree_write("-dash.c", "int d;\n");
 	tree_make_dir("inc1");
 	tree_make_dir("inc2");
@@ -970,6 +975,21 @@ expect_program(
 }
 
 /*
+ * Checks that a file of the tree holds exactly the text expected.
+ */
+static void
+check_text_file(
+	const char *relative,
+	const char *expected)
+{
+	char result[OUTPUT_MAX];
+
+	/* Reads the file and compares it whole. */
+	read_text_file(relative, result, sizeof(result));
+	CHECK_STR(result, expected);
+}
+
+/*
  * Checks the cpp program's output files, standard input and output, and the -P switch.
  */
 static void
@@ -1007,7 +1027,7 @@ check_program_basics(void)
 }
 
 /*
- * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -nostdinc, -target, -std and SOURCE_DATE_EPOCH.
+ * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -target, -std and SOURCE_DATE_EPOCH.
  */
 static void
 check_program_options(void)
@@ -1047,6 +1067,12 @@ check_program_options(void)
 	expect_program("", "-P in.c -iquote", 2, NULL, NULL);
 	expect_program("", "-P in.c -idirafter", 2, NULL, NULL);
 
+	/* -include reads the file before the main file, and needs the next word. */
+	expect_program("", "-P -include force.h in_forced.c out_fi1.i", 0, "out_fi1.i", "7\n");
+	expect_program("", "-P -include force.h -D FORCED=3 in_forced.c out_fi2.i", 0, "out_fi2.i", "7\n");
+	expect_program("", "-P in_forced.c -include", 2, NULL, NULL);
+	expect_program("", "-P -include nosuch.h in_forced.c out_fi3.i", 1, NULL, NULL);
+
 	/* The standard directory (/usr/include) is searched unless -nostdinc says not to. */
 	expect_program("", "-P in_standard.c out_n1.i", 0, "out_n1.i", "int h;\n");
 	expect_program("", "-P -nostdinc in_standard.c out_n2.i", 1, NULL, NULL);
@@ -1055,6 +1081,15 @@ check_program_options(void)
 	expect_program("", "-P -std=c89 in_std.c out_s1.i", 0, "out_s1.i", "1\n");
 	expect_program("", "-P -std=iso9899:1990 in_std.c out_s2.i", 0, "out_s2.i", "1\n");
 	expect_program("", "-P -std=ansi in_std.c out_s3.i", 0, "out_s3.i", "1\n");
+
+	/* -std= selects the edition: __STDC_VERSION__ follows it, and the GNU names select the same editions. */
+	expect_program("", "-P -std=c99 in_stdver.c out_s4.i", 0, "out_s4.i", "199901L\n");
+	expect_program("", "-P -std=c11 in_stdver.c out_s5.i", 0, "out_s5.i", "201112L\n");
+	expect_program("", "-P -std=c17 in_stdver.c out_s6.i", 0, "out_s6.i", "201710L\n");
+	expect_program("", "-P -std=c23 in_stdver.c out_s7.i", 0, "out_s7.i", "202311L\n");
+	expect_program("", "-P -std=gnu99 in_stdver.c out_s8.i", 0, "out_s8.i", "199901L\n");
+	expect_program("", "-P -std=gnu17 in_stdver.c out_s9.i", 0, "out_s9.i", "201710L\n");
+	expect_program("", "-P -std=gnu89 in_std.c out_s10.i", 0, "out_s10.i", "1\n");
 
 	/* SOURCE_DATE_EPOCH gives the translation time in UTC: 0 is the first second of 1970, a year of days later is 1971. */
 	expect_program("SOURCE_DATE_EPOCH=0", "-P in_date.c out_e1.i", 0, "out_e1.i", "\"Jan  1 1970\" \"00:00:00\"\n");
@@ -1089,6 +1124,53 @@ check_ignored_epoch(
 	read_text_file(output_name, result, sizeof(result));
 	CHECK(strstr(result, "1970") == NULL);
 	CHECK(strstr(result, "<not written>") == NULL);
+}
+
+/*
+ * Checks the make rules of -M, -MM, -MD, -MMD and their companions, and -Wp,.
+ */
+static void
+check_program_rules(void)
+{
+	/* -MD writes the rule next to the output, the header on a continued line; the text is still written. */
+	expect_program("", "-P -nostdinc -I . -MD in_include.c out_m1.i", 0, "out_m1.i", "int h;\n");
+	check_text_file("out_m1.d", "in_include.o: in_include.c \\\n a.h\n");
+
+	/* With the standard output, the rule goes to the input's name in the current directory. */
+	expect_program("", "-P -nostdinc -I . -MD in_include.c > out_m2.i", 0, "out_m2.i", "int h;\n");
+	check_text_file("in_include.d", "in_include.o: in_include.c \\\n a.h\n");
+
+	/* -MMD leaves the system headers out. */
+	expect_program("", "-P -nostdinc -isystem . -MMD in_include.c out_m3.i", 0, "out_m3.i", "int h;\n");
+	check_text_file("out_m3.d", "in_include.o: in_include.c\n");
+	expect_program("", "-P -nostdinc -isystem . -MD in_include.c out_m3a.i", 0, "out_m3a.i", "int h;\n");
+	check_text_file("out_m3a.d", "in_include.o: in_include.c \\\n a.h\n");
+
+	/* -M writes the rule in place of the text. */
+	expect_program("", "-P -nostdinc -I . -M in_include.c out_m4.i", 0, "out_m4.i", "in_include.o: in_include.c \\\n a.h\n");
+	expect_program("", "-P -nostdinc -isystem . -MM in_include.c out_m4a.i", 0, "out_m4a.i", "in_include.o: in_include.c\n");
+
+	/* -MF names the file of the rule; -MD with -MF - writes the rule after the text on the standard output. */
+	expect_program("", "-P -nostdinc -I . -MD -MF out_m5.dep in_include.c out_m5.i", 0, "out_m5.i", "int h;\n");
+	check_text_file("out_m5.dep", "in_include.o: in_include.c \\\n a.h\n");
+	expect_program("", "-P -nostdinc -I . -MD -MF - in_include.c > out_m5a.i", 0, "out_m5a.i", "int h;\nin_include.o: in_include.c \\\n a.h\n");
+
+	/* -MT is written as it is, -MQ escapes what make reads, and each of them may be repeated. */
+	expect_program("", "-P -nostdinc -M -MT 'a$b' in.c out_m6.i", 0, "out_m6.i", "a$b: in.c\n");
+	expect_program("", "-P -nostdinc -M -MQ 'a$b' in.c out_m7.i", 0, "out_m7.i", "a$$b: in.c\n");
+	expect_program("", "-P -nostdinc -M -MT x -MQ 'y z' -MF out_m8.dep in.c out_m8.i", 0, "out_m8.dep", "x y\\ z: in.c\n");
+
+	/* -MP adds an empty rule for each header. */
+	expect_program("", "-P -nostdinc -I . -M -MP in_include.c out_m9.i", 0, "out_m9.i", "in_include.o: in_include.c \\\n a.h\na.h:\n");
+
+	/* The standard input has no source to list, and its target is "-". */
+	expect_program("", "-P -nostdinc -I . -M < in_include.c > out_m10.i", 0, "out_m10.i", "-: \\\n a.h\n");
+
+	/* -Wp, carries out its words as options; the word after -MD that is not an option names the file. */
+	expect_program("", "-P -target x86_64 -Wp,-MD,out_w1.d,-DX=1 in_define.c out_w1.i", 0, "out_w1.i", "1 1 __aarch64__\n");
+	check_text_file("out_w1.d", "in_define.o: in_define.c\n");
+	expect_program("", "-P -target x86_64 -Wp,-D,X=2 in_define.c out_w2.i", 0, "out_w2.i", "2 1 __aarch64__\n");
+	expect_program("", "-P -Wp, in.c out_w3.i", 0, "out_w3.i", "int x;\n\n5\n");
 }
 
 /*
@@ -1136,10 +1218,16 @@ check_program_errors(void)
 	/* A target the tools do not have. */
 	expect_program("", "-target nosuch in.c out_u.i", 2, NULL, NULL);
 
-	/* The standards the preprocessor cannot follow yet, and one that does not exist. */
-	expect_program("", "-std=c99 in.c out_u.i", 2, NULL, NULL);
-	expect_program("", "-std=c17 in.c out_u.i", 2, NULL, NULL);
-	expect_program("", "-std=gnu89 in.c out_u.i", 2, NULL, NULL);
+	/* A standard that does not exist. */
+	expect_program("", "-std=c2y in.c out_u.i", 2, NULL, NULL);
+	expect_program("", "-std=gnu in.c out_u.i", 2, NULL, NULL);
+
+	/* The options of -M that need an argument and have none, and a -Wp, word that is not an option. */
+	expect_program("", "in.c -MF", 2, NULL, NULL);
+	expect_program("", "in.c -MT", 2, NULL, NULL);
+	expect_program("", "in.c -MQ", 2, NULL, NULL);
+	expect_program("", "-Wp,foo in.c out_u.i", 2, NULL, NULL);
+	expect_program("", "-Wp,-include in.c out_u.i", 2, NULL, NULL);
 
 	/* A language the program does not know. */
 	expect_program("", "-x c++ in.c out_u.i", 2, NULL, NULL);
@@ -1157,6 +1245,7 @@ test_cpp_program(void)
 	/* The tree of inputs is made once, by main; each group of checks runs the program many times. */
 	check_program_basics();
 	check_program_options();
+	check_program_rules();
 	check_program_assembler();
 	check_program_errors();
 }
