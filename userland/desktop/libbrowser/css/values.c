@@ -11367,8 +11367,8 @@ values_text_stroke(
 /*
  * Parses box-shadow, or text-shadow (text set): none, or a comma-separated
  * list of shadows (the first CSS_SHADOWS of them are kept), in the parse's
- * arena.  A text shadow has no inset and no spread (not even a zero one),
- * and every one of its list is checked, kept or not.
+ * arena.  A text shadow has no inset and no spread (not even a zero one).
+ * Every shadow of the list is checked, kept or not.
  */
 static int
 values_shadows(
@@ -11415,16 +11415,14 @@ values_shadows(
 		}
 
 		/* One shadow from start to here, kept while there is room. */
-		if (list->count < CSS_SHADOWS || text) {
-			shadow = list->count < CSS_SHADOWS ? &list->shadows[list->count] : &spare;
-			error = values_one_shadow(parse, tokens + start, index - start, shadow);
-			if (error != 0)
-				return error;
-			if (text && (shadow->inset || shadow->written > 3))
-				return EINVAL;
-			if (list->count < CSS_SHADOWS)
-				list->count++;
-		}
+		shadow = list->count < CSS_SHADOWS ? &list->shadows[list->count] : &spare;
+		error = values_one_shadow(parse, tokens + start, index - start, shadow);
+		if (error != 0)
+			return error;
+		if (text && (shadow->inset || shadow->written > 3))
+			return EINVAL;
+		if (list->count < CSS_SHADOWS)
+			list->count++;
 
 		/* The next shadow starts after the comma. */
 		index++;
@@ -11530,7 +11528,7 @@ values_filters(
 			error = values_one_shadow(NULL, tokens + index + 1U, used - 2U, &filter->shadow);
 			if (error != 0)
 				return error;
-			if (filter->shadow.inset || filter->shadow.lengths[3].number != 0.0f || filter->shadow.lengths[0].unit == CSS_DUNIT_PERCENT ||
+			if (filter->shadow.inset || filter->shadow.written > 3 || filter->shadow.lengths[0].unit == CSS_DUNIT_PERCENT ||
 			    filter->shadow.lengths[1].unit == CSS_DUNIT_PERCENT || filter->shadow.lengths[2].unit == CSS_DUNIT_PERCENT ||
 			    filter->shadow.lengths[2].number < 0)
 				return EINVAL;
@@ -11619,7 +11617,10 @@ values_filter_argument(
 	return EINVAL;
 }
 
-/* Parses one shadow: inset, two to four lengths and a color, the keyword and the color at either end. */
+/*
+ * Parses one shadow: inset, two to four lengths and a color, each at most once and in any order, the lengths written
+ * together (nothing between them).
+ */
 static int
 values_one_shadow(
 	struct css_parse *parse,
@@ -11633,6 +11634,8 @@ values_one_shadow(
 	size_t components;
 	size_t index;
 	size_t lengths_seen;
+	int lengths_closed;
+	int colors_seen;
 	int is_inset;
 	int error;
 
@@ -11649,12 +11652,17 @@ values_one_shadow(
 	if (components < 2 || components > 6)
 		return EINVAL;
 	lengths_seen = 0;
+	lengths_closed = 0;
+	colors_seen = 0;
 	for (index = 0; index < components; index++) {
 		is_inset = 0;
 		if (lengths[index] == 1 && tokens[starts[index]].type == CSS_TOKEN_IDENT)
 			is_inset = css_ident_equal(&tokens[starts[index]], "inset");
 		if (is_inset) {
+			if (shadow->inset)
+				return EINVAL;
 			shadow->inset = 1;
+			lengths_closed = lengths_seen > 0;
 			continue;
 		}
 
@@ -11672,15 +11680,22 @@ values_one_shadow(
 			error = values_calc(parse, CSS_PROP_TEXT_SHADOW, tokens + starts[index], lengths[index], &candidate);
 		}
 		if (error == 0) {
+			/* The lengths run together: none after an inset or a color that follows them. */
+			if (lengths_closed)
+				return EINVAL;
 			shadow->lengths[lengths_seen] = candidate;
 			lengths_seen++;
 			continue;
 		}
 
-		/* Otherwise a color. */
+		/* Otherwise a color, written once. */
+		if (colors_seen)
+			return EINVAL;
 		error = css_parse_color(tokens + starts[index], lengths[index], &shadow->color);
 		if (error != 0)
 			return error;
+		colors_seen = 1;
+		lengths_closed = lengths_seen > 0;
 	}
 
 	/* The two offsets are required, and a blur written out cannot be negative. */
