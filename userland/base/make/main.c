@@ -1292,9 +1292,13 @@ make_goals(
 		return any_failed;
 	}
 
-	/* .DEFAULT_GOAL, then the first target. */
-	name = rule_default_goal();
+	/* .DEFAULT_GOAL, whose value may end with blanks that are not the name's. */
 	variable = variable_lookup(&make_global_scope, ".DEFAULT_GOAL", 13);
+	if (variable != NULL)
+		make_trim_trailing(variable->value);
+
+	/* Without it, the first target. */
+	name = rule_default_goal();
 	if (variable != NULL && variable->value[0] != '\0')
 		name = variable->value;
 	if (name == NULL) {

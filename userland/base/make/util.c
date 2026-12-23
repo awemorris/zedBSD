@@ -300,6 +300,22 @@ make_is_blank(
 }
 
 /*
+ * Removes the blanks at the end of a text.
+ */
+void
+make_trim_trailing(
+	char *text)
+{
+	size_t length;
+
+	/* Back over spaces and tabs. */
+	length = strlen(text);
+	while (length > 0 && (text[length - 1U] == ' ' || text[length - 1U] == '\t'))
+		length--;
+	text[length] = '\0';
+}
+
+/*
  * Returns the next word of a text at *cursor and its length, moving the
  * cursor past it; returns NULL when no word is left.  Words are separated
  * by blanks and newlines.

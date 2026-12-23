@@ -120,6 +120,115 @@ a := $(subst x,#,axb # comment
 all: ; @:
 EOF
 
+# The value of a variable keeps the blanks before a comment and at the end of
+# the line (\040 is one an editor would not drop); those after the = go.
+printf '%s\n' 'a =  x  # comment' 'b := y\040' 'e := # comment' \
+    'd = z' 'd += z  # comment' 'export f = 1  # comment' \
+    'override g = 2  # comment' 'h = i \' '   # comment' \
+    'all: V = v  # comment' '$(eval j = k  )' \
+    '$(info [$(a)] [$(b)] [$(e)] [$(d)] [$(f)] [$(g)] [$(h)] [$(j)])' \
+    'all: ; $(info [$(V)]) @:' | sed 's/\\040/ /' >"$WORK/blanks.mk"
+check "blanks: in a value" \
+"[x  ] [y ] [] [z z  ] [1  ] [2  ] [i ] [k  ]
+[v  ]" <"$WORK/blanks.mk"
+
+# Blanks at the end change nothing else: a directive, a name, the default
+# goal, the shell.
+printf '%s\n' 'ifeq (a,a)  ' 'x = 1' 'else  ' 'x = 2' 'endif  ' 'ifdef x  ' \
+    'define y  ' 'yy' 'endef  ' 'endif  # comment' 'n = v  # comment' \
+    '$(n) = 3' 'SHELL = /bin/sh  # comment' '.DEFAULT_GOAL = goal  # comment' \
+    'export x  ' 'vpath %.c d  ' '$(info [$(x)] [$(y)] [$(v)])  ' \
+    'all: ; @echo all' 'goal: ; @echo goal | cat' >"$WORK/directives.mk"
+check "blanks: after a directive and a name" "[1] [yy] [3]
+goal" <"$WORK/directives.mk"
+
+# After a ; in the value of a target's variable a # starts no comment; before
+# it, it does, and an escaped ; is a ; of the value.
+check "target variable: ; and #" "[a;b # c] [a;b c # d] [e ] [a;b;c # d] [a;b ]" <<'EOF'
+all: V = a;b # c
+all: W := a;b \
+	c # d
+all: X = e # f;g
+all: Y = a\;b;c # d
+all: Z = $(subst x,;,axb) # c
+all: ; $(info [$(V)] [$(W)] [$(X)] [$(Y)] [$(Z)]) @:
+EOF
+
+# \; is a ; of a name, and two backslashes before a ; are one.
+check "escape: ; in a rule" "<a;b>
+<c;d>
+[a;b c;d]" <<'EOF'
+all: a\;b c$(EMPTY)\;d; $(info [$^]) @:
+a\;b c\;d: ; $(info <$@>) @:
+EOF
+check "escape: ; without a recipe on the line" "<a;b>
+[a;b]" <<'EOF'
+all: a\;b # comment; no recipe
+	$(info [$^]) @:
+a\;b:
+	$(info <$@>) @:
+EOF
+check "escape: a backslash before ;" "<a\>
+[a\]" <<'EOF'
+all: a\\;$(info [$^]) @:
+%: ; $(info <$@>) @:
+Makefile: ;
+EOF
+
+# \: is a : of a name, in a target, a prerequisite, a target pattern and the
+# value of a variable; two backslashes before a : are one.
+check "escape: : in a rule" "<x:y z>
+<c>
+[a:b] [x:y c]
+<c:d>
+<e:f.o e.c>
+<e\:g>" <<'EOF'
+T = x\:y
+all: a\:b c\:d e\:f.o e\\\:g
+a\:b: $(T) c ; $(info [$@] [$^]) @:
+$(T): V = z
+x\:y: ; $(info <$@ $(V)>) @:
+c: ; $(info <$@>) @:
+c\:d e\\\:g:: ; $(info <$@>) @:
+e\:f.o: e\:%.o: e.c ; $(info <$@ $<>) @:
+e.c: ;
+EOF
+check "escape: a backslash before :" "[all\] [b]" <<'EOF'
+all\\: b ; $(info [$@] [$^]) @:
+b: ;
+EOF
+check "escape: := is an assignment" "[b] [c]" <<'EOF'
+a\:=b
+a\::=c
+$(info [b] [$(a\)])
+all: ; @:
+EOF
+
+# Brackets outside a reference are characters of a name.
+check "brackets: in a rule" "<(x>
+<{y>
+<)z>
+<\$(w>
+[(x {y )z \$(w]" <<'EOF'
+all: (x {y )z $$(w; $(info [$^]) @:
+(x {y: ; $(info <$@>) @:
+)z $$(w: ; $(info <$@>) @:
+EOF
+
+# Text after endif is said and ignored, also where lines are not used.
+check "endif: text after it" \
+"Makefile:2: extraneous text after 'endif' directive
+Makefile:5: extraneous text after 'endif' directive
+yes" <<'EOF'
+ifeq (a,a)
+endif foo
+ifeq (a,b)
+ifeq (a,a)
+endif foo # comment
+endif# comment
+all: ; @echo yes
+EOF
+
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL
 	exit 1
