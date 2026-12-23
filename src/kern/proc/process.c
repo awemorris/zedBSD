@@ -2052,7 +2052,9 @@ reserve:
  *
  * The exited child's CPU time is charged to the parent's children
  * counters before it is freed.  A process the caller traced away from its
- * parent is not reaped: it goes back to that parent, which reaps it.
+ * parent is not reaped: it goes back to that parent, which reaps it.  A
+ * stop or a continue that the caller picked before a tracer took the process
+ * is still reported.
  */
 PROCESS_EXT int
 process_wait_commit(
@@ -2084,6 +2086,7 @@ process_wait_commit_usage(
 	int error;
 	int reap;
 	int returned;
+	int taken;
 	uint64_t child_ticks;
 	uint64_t child_user_ticks;
 	uint64_t child_system_ticks;
@@ -2105,18 +2108,35 @@ process_wait_commit_usage(
 	irq = spin_lock_irqsave(&process_tree_lock);
 
 	child = event->child;
-	if (child->parent != event->parent ||
-	    child->pid != event->pid ||
-	    child->wait_reserved != event->kind) {
+
+	/*
+	 * A tracer that attached after the caller picked a stop or a continue
+	 * has the process now.  The caller, the parent it was taken from,
+	 * reports what it picked, and nothing of the process is changed: what
+	 * it holds is the tracer's to consume.
+	 */
+	taken = 0;
+	if (event->kind != PROCESS_WAIT_EXITED &&
+	    child->parent != event->parent &&
+	    child->trace_parent == event->parent)
+		taken = 1;
+
+	/* Otherwise the reservation must still be this event's. */
+	if (taken == 0 &&
+	    (child->parent != event->parent ||
+	     child->pid != event->pid ||
+	     child->wait_reserved != event->kind)) {
 		error = ECHILD;
 		goto out;
 	}
 
 	/* A stop or continue is consumed; an exit is reaped below. */
 	if (event->kind == PROCESS_WAIT_STOPPED) {
-		child->wait_stopped = 0;
+		if (taken == 0)
+			child->wait_stopped = 0;
 	} else if (event->kind == PROCESS_WAIT_CONTINUED) {
-		child->wait_continued = 0;
+		if (taken == 0)
+			child->wait_continued = 0;
 	} else {
 		/*
 		 * Detached threads may self-reap immediately after scheduler
@@ -2140,8 +2160,10 @@ process_wait_commit_usage(
 	}
 
 	/* The other waiters of the caller look again, at what they can still wait for. */
-	child->wait_reserved = PROCESS_WAIT_NONE;
-	child_waiters_wake(event->parent);
+	if (taken == 0) {
+		child->wait_reserved = PROCESS_WAIT_NONE;
+		child_waiters_wake(event->parent);
+	}
 
 	/* A child that is not reaped here reports what it spent so far. */
 	child_user_ticks =
@@ -4387,7 +4409,9 @@ process_exit_final(
  * The stop machinery above already reports a stop to the parent and lets
  * the parent wait for it.  Tracing reuses all of that by putting the
  * tracer in the parent's place while it is attached, so that a stop needs
- * no second path to travel and wait() needs no second rule.
+ * no second path to travel.  The parent it was taken from still has a child
+ * to wait for, and gets the process back, with its end, when the tracer has
+ * waited for that end or lets go of the process.
  */
 
 /* Moves a process from one parent's child list to another's. */
@@ -4413,9 +4437,10 @@ trace_reparent_locked(
 	parent->children = process;
 
 	/*
-	 * A wait of the old parent that has picked a stop or a continue but
-	 * not committed it neither commits nor aborts it now, so the event is
-	 * put back for the new parent.  An exit that is being reaped stays
+	 * A stop or a continue that a wait of the old parent has picked but
+	 * not committed is no longer reserved, so the event is there for the
+	 * new parent: the old one's abort does nothing, and its commit
+	 * changes nothing of the process.  An exit that is being reaped stays
 	 * reserved until the process is freed.
 	 */
 	if (process->wait_reserved == PROCESS_WAIT_STOPPED ||

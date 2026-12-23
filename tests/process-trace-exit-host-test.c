@@ -909,8 +909,10 @@ pick_event(
 
 /*
  * The tracee changes its parent between the two halves of a wait, by an
- * attach, a detach or the end of the tracer: the wait fails, and the event is
- * there for the new parent.
+ * attach, a detach or the end of the tracer: the event is there for the new
+ * parent.  After an attach the old parent, which the process was taken from,
+ * still reports what it picked; after a detach or the end of the tracer the
+ * tracer's wait fails.
  */
 static void
 test_wait_across_move(void)
@@ -950,7 +952,7 @@ test_wait_across_move(void)
 
 		/* The new parent's wait is not undone by the old one's end. */
 		pick_event(to, kinds[index % 2], &next);
-		CHECK(process_wait_commit(&event) == ECHILD);
+		CHECK(process_wait_commit(&event) == (way == 0 ? 0 : ECHILD));
 		process_wait_abort(&event);
 		CHECK(tracee_fx.process.wait_reserved == kinds[index % 2]);
 		CHECK(process_wait_commit(&next) == 0);
