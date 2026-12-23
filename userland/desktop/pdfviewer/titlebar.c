@@ -45,7 +45,10 @@
  * The controls, in their order.  The compositor draws a generic control outside a
  * segmented group as a pill with its label, so the zoom, the fits and
  * Annotate are ungrouped generic controls; the modes are the view pair.
- * The page's control is the one whose label changes (titlebar_send).
+ * The page's control is the one whose label changes (titlebar_send).  The
+ * find field carries Find's action so that it is disabled without a
+ * document, as under the password card: a field that takes the keyboard
+ * then would show the password typed into it.
  */
 static const struct kl_control_entry titlebar_controls[] = {
 	{ CONTROL_THUMBNAILS, KL_CONTROL_SIDEBAR, KL_PRIORITY_PRIMARY, 0U, "Page Thumbnails", PV_ACTION_THUMBNAILS },
@@ -59,7 +62,7 @@ static const struct kl_control_entry titlebar_controls[] = {
 	{ CONTROL_FIT_WIDTH, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "Fit Width", PV_ACTION_FIT_WIDTH },
 	{ CONTROL_FIT_PAGE, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "Fit Page", PV_ACTION_FIT_PAGE },
 	{ CONTROL_ANNOTATE, KL_CONTROL_GENERIC, KL_PRIORITY_PRIMARY, 0U, "Annotate in Notes", PV_ACTION_ANNOTATE },
-	{ CONTROL_FIND, KL_CONTROL_SEARCH, KL_PRIORITY_NORMAL, 0U, "Find", PV_ACTION_NONE }
+	{ CONTROL_FIND, KL_CONTROL_SEARCH, KL_PRIORITY_NORMAL, 0U, "Find", PV_ACTION_FIND }
 };
 
 /* The place of the page's control in the table. */
