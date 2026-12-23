@@ -571,8 +571,8 @@ test_parse_operand_order(void)
 	CHECK_I64(operand->kind, CCD_OPERAND_LINKER_ARGUMENT);
 	CHECK_STR(operand->text, "--start-group");
 	operand = session_operand(&session, 4);
-	CHECK_I64(operand->kind, CCD_OPERAND_LINKER_ARGUMENT);
-	CHECK_STR(operand->text, "-lx");
+	CHECK_I64(operand->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(operand->text, "x");
 	operand = session_operand(&session, 5);
 	CHECK_I64(operand->kind, CCD_OPERAND_LIBRARY);
 	CHECK_STR(operand->text, "c");
@@ -593,6 +593,23 @@ test_parse_operand_order(void)
 	CHECK_I64(session_operand(&session, 4)->kind, CCD_OPERAND_LINKER_ARGUMENT);
 	CHECK_STR(session_operand(&session, 5)->text, "a.c");
 	CHECK_I64(session_operand(&session, 5)->kind, CCD_OPERAND_FILE);
+	session_stop(&session);
+
+	/* The linker's -l is a library too, with its name attached or in the next word, and its -static is -Bstatic; the driver's kind of link stays. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "a.c -Wl,-static,-l:q.a -Xlinker -l -Wl,r -Wl,--static -Xlinker -ls");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 6);
+	CHECK_STR(session_operand(&session, 1)->text, "-Bstatic");
+	CHECK_I64(session_operand(&session, 1)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 2)->text, ":q.a");
+	CHECK_I64(session_operand(&session, 2)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 3)->text, "r");
+	CHECK_I64(session_operand(&session, 3)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 4)->text, "-Bstatic");
+	CHECK_STR(session_operand(&session, 5)->text, "s");
+	CHECK_I64(session_operand(&session, 5)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_I64(session.options.link_kind, CCD_LINK_DYNAMIC);
 	session_stop(&session);
 }
 
@@ -4063,6 +4080,12 @@ test_link_words_end_to_end(void)
 	expect_link_reproduced(host_bin, "-r -s lu.o -L. -llf", "lk.o", " -s ");
 	expect_link_reproduced(host_bin, "lu.o -L. -llf -Wl,-r", "ll.o", " lu.o liblf.a -r\n");
 	expect_link_reproduced(host_bin, "-Wl,--relocatable lu.o -L. -llf", "lm.o", " --relocatable lu.o liblf.a\n");
+
+	/* The library and the -static of the linker's words are shown as what they are to the ld program. */
+	expect_link_reproduced(host_bin, "-shared lu.o -L. -Wl,-static,-llf,-Bdynamic -Wl,-llf", "lp.so", " lu.o -Bstatic liblf.a -Bdynamic liblf.so -soname lp.so\n");
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o -L. -Wl,-lnone -o lq.so");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "cannot find -lnone"), 1);
 }
 
 /* Links with cc and the target's sysroot in the run's directory "extra", with -v, and reads the output's dynamic section into dynamic.txt: cc's exit status. */
@@ -4189,6 +4212,16 @@ test_static_search_end_to_end(void)
 	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
 	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsg.so\""), 1);
 	CHECK_I64(extra_has("err.txt", " -Bstatic libsf.a -Bdynamic libsg.so "), 1);
+
+	/* The linker's -static says it too, and a -l among its words is searched for at its place. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Wl,-static,-lsf,-Bdynamic -Wl,-lsg", "p10");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsg.so\""), 1);
+	CHECK_I64(extra_has("err.txt", " -Bstatic libsf.a -Bdynamic libsg.so "), 1);
+	snprintf(command, sizeof(command), "mv p10 first.out && line=$(grep '^ld ' err.txt) && '%s'/$line && cmp p10 first.out", host_bin);
+	status = run_command_in_extra(command);
+	CHECK_I64(status, 0);
 
 	/* A static link stays one under the linker's own word, and its line makes the same output. */
 	status = link_dynamic(host_bin, sysroot, "-static sm.o -L. -Wl,-Bstatic -lsf -lsg", "p8");
