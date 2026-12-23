@@ -239,17 +239,25 @@ vm_atom_find_units(
 }
 
 /*
- * Marks every atom; the collector calls this at the start of a
- * collection.
+ * Marks the atoms in count slots of the table from a slot on (fewer at its
+ * end), for a collection, and reports the slot after them.
  */
-void
+size_t
 vm_atom_table_trace(
-	struct vm_heap *heap)
+	struct vm_heap *heap,
+	size_t from,
+	size_t count)
 {
 	size_t index;
+	size_t end;
+
+	/* The table's end, when it comes first. */
+	end = heap->atoms.capacity;
+	if (end - from > count)
+		end = from + count;
 
 	/* Marks the string in every used slot. */
-	for (index = 0; index < heap->atoms.capacity; index++) {
+	for (index = from; index < end; index++) {
 		/* Empty slots hold nothing. */
 		if (heap->atoms.slots[index] == NULL)
 			continue;
@@ -257,6 +265,9 @@ vm_atom_table_trace(
 		/* The atom is kept. */
 		vm_heap_mark(heap, &heap->atoms.slots[index]->cell);
 	}
+
+	/* Where the next slots start. */
+	return end;
 }
 
 /*
