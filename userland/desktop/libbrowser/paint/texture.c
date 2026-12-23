@@ -448,6 +448,8 @@ texture_fill(
 		texture->written = 1;
 	texture->serial = image->serial;
 	texture->lineage = image->lineage;
+	texture->changed_since = image->changed_since;
+	memcpy(texture->changed, image->changed, sizeof(texture->changed));
 	texture->used = gpu->frame;
 	texture->stamp = now;
 }

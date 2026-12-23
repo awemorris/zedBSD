@@ -3957,6 +3957,7 @@ browser_view_draw(
 	error = view_turn_list(&view->page->paint, view->turn_degrees, &turned, &used);
 	if (error != 0)
 		return error;
+	view->gpu.turned = view->turn_degrees != 0;
 	result = paint_gpu_draw(&view->gpu, used, &view->page->text, view_drawn_scroll(view), framebuffer, extent, wait, signal, NULL);
 	if (used == &turned)
 		wb_vector_release(&turned.items);
@@ -4527,6 +4528,7 @@ view_render_gpu(
 	}
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
+	view->gpu.turned = view->turn_degrees != 0;
 	result = paint_gpu_prepare_at(&view->gpu, list, &view->render_text, &scroll, extent, view->video != NULL ? &video : NULL);
 	if (view->video != NULL)
 		view_video_state_close(view->video, &video, result == VK_SUCCESS);
