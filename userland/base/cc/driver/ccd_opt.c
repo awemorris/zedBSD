@@ -448,6 +448,7 @@ static int parse_optimize(struct ccd_options *options, const char *value, struct
 static int parse_language(struct ccd_options *options, const char *value, enum ccd_language *language, struct zc_diag *diag);
 static void split_list(struct ccd_options *options, const char *list, struct zc_vec *words);
 static void split_linker_words(struct ccd_options *options, const char *list);
+static void add_linker_word(struct ccd_options *options, const char *word);
 static int apply_preprocessor_list(struct ccd_options *options, struct parse_state *state, const char *list, struct zc_diag *diag);
 static int accepted_and_ignored(const char *word);
 static void add_operand(struct ccd_options *options, enum ccd_operand_kind kind, const char *text, enum ccd_language language);
@@ -1026,9 +1027,54 @@ split_linker_words(
 	split_list(options, list, &words);
 	for (index = 0; index < words.count; index++) {
 		word = *(const char *const *)zc_vec_at(&words, index);
-		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, word, CCD_LANG_BY_SUFFIX);
+		add_linker_word(options, word);
 	}
 	zc_vec_free(&words);
+}
+
+/*
+ * Adds one word of -Wl or -Xlinker to the operands.
+ *
+ * A -l (its name attached, or in the next word) is a library operand like the
+ * driver's own -l, so that the same search finds it.  -static is -Bstatic to a
+ * linker, about the libraries after it; it is passed on in that spelling,
+ * since the ld program takes -static for the kind of its output.
+ */
+static void
+add_linker_word(
+	struct ccd_options *options,
+	const char *word)
+{
+	struct ccd_operand *last;
+	int differs;
+
+	/* Gives the word to a -l that stood alone just before, as its name. */
+	if (options->operands.count > 0) {
+		last = zc_vec_at(&options->operands, options->operands.count - 1);
+		differs = strcmp(last->text, "-l");
+		if (last->kind == CCD_OPERAND_LINKER_ARGUMENT && differs == 0) {
+			last->kind = CCD_OPERAND_LIBRARY;
+			last->text = word;
+			return;
+		}
+	}
+
+	/* Takes a -l with its name as a library. */
+	differs = strncmp(word, "-l", 2);
+	if (differs == 0 && word[2] != '\0') {
+		add_operand(options, CCD_OPERAND_LIBRARY, word + 2, CCD_LANG_BY_SUFFIX);
+		return;
+	}
+
+	/* Spells the choice of archives in the way that has no other meaning. */
+	differs = strcmp(word, "-static");
+	if (differs != 0)
+		differs = strcmp(word, "--static");
+	if (differs == 0)
+		word = "-Bstatic";
+
+	/* Any other word is for the linker's own reader. */
+	add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, word, CCD_LANG_BY_SUFFIX);
 }
 
 /*
@@ -1998,7 +2044,7 @@ apply_value(
 		split_list(options, value, &options->assembler_words);
 		break;
 	case VALUE_LINKER_WORD:
-		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, value, CCD_LANG_BY_SUFFIX);
+		add_linker_word(options, value);
 		break;
 	case VALUE_LINKER_LIST:
 		split_linker_words(options, value);
