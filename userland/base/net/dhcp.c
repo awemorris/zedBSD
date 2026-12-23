@@ -567,7 +567,7 @@ dhcp_record_parse(
 /*
  * Puts TEXT in PATH whole (a new file renamed over the old one), after
  * making PARENT and DIRECTORY when they are missing.  Returns 0, or -1 with
- * errno set.
+ * errno set: EPERM when DIRECTORY is not this user's alone to write.
  */
 static int
 record_store(
@@ -577,6 +577,7 @@ record_store(
 	const char *text)
 {
 	char temporary[DHCP_RECORD_PATH_MAX + 24U];
+	struct stat attributes;
 	ssize_t written;
 	size_t offset;
 	int descriptor;
@@ -588,6 +589,17 @@ record_store(
 	/* The directory, which a fresh image does not have. */
 	(void)mkdir(parent, 0755);
 	(void)mkdir(directory, 0755);
+
+	/* One that was there may be a link, or a place where someone else can leave one. */
+	status = lstat(directory, &attributes);
+	if (status != 0)
+		return -1;
+	if (!S_ISDIR(attributes.st_mode) ||
+	    attributes.st_uid != geteuid() ||
+	    (attributes.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+		errno = EPERM;
+		return -1;
+	}
 
 	/* A new file beside the record, named for this process. */
 	length = snprintf(temporary, sizeof(temporary), "%s.%ld", path,

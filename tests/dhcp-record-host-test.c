@@ -49,6 +49,7 @@ static void test_runtime_damaged_is_not_skipped(void);
 static void test_forget_removes_both(void);
 static void test_forget_persistent_only(void);
 static void test_exists(void);
+static void test_foreign_directory_refused(void);
 
 int
 main(int argc, char **argv)
@@ -69,6 +70,7 @@ main(int argc, char **argv)
 	test_forget_removes_both();
 	test_forget_persistent_only();
 	test_exists();
+	test_foreign_directory_refused();
 
 	/* The outcome. */
 	printf("dhcp-record-host-test: %u checks, %u failures\n", checks, failures);
@@ -342,4 +344,34 @@ test_exists(void)
 	CHECK(dhcp_record_exists("ue0") == 1);
 	CHECK(unlink("db/dhcpc/ue0.dhcp4") == 0);
 	CHECK(dhcp_record_exists("ue0") == 0);
+}
+
+/* A record directory that is a link, or that anyone may write, is left alone. */
+static void
+test_foreign_directory_refused(void)
+{
+	struct dhcp_lease lease;
+	int result;
+
+	/* A link in the directory's place leads the record nowhere. */
+	new_case();
+	make_lease(&lease, 0x0a0000a0U);
+	CHECK(mkdir("run", 0755) == 0);
+	CHECK(mkdir("elsewhere", 0755) == 0);
+	CHECK(symlink("../elsewhere", "run/dhcpc") == 0);
+	result = dhcp_record_write("ue0", &lease, 1800000009ULL);
+	CHECK(result == -1);
+	CHECK(errno == EPERM);
+	CHECK(!file_exists("elsewhere/ue0.dhcp4"));
+	CHECK(file_exists("db/dhcpc/ue0.dhcp4"));
+
+	/* Neither does a directory open to everyone take it. */
+	new_case();
+	CHECK(mkdir("run", 0755) == 0);
+	CHECK(mkdir("run/dhcpc", 0755) == 0);
+	CHECK(chmod("run/dhcpc", 01777) == 0);
+	result = dhcp_record_write("ue0", &lease, 1800000010ULL);
+	CHECK(result == -1);
+	CHECK(errno == EPERM);
+	CHECK(!file_exists("run/dhcpc/ue0.dhcp4"));
 }

@@ -190,6 +190,7 @@ static int vfs_disk_range_resolve(struct disk *disk, struct vfs_disk_range *rang
 static int vfs_swap_validate_raw(void *opaque, struct disk *candidate);
 static int vfs_fail(const char *stage, int error);
 static int vfs_ensure_root_directory(const struct path *root, const char *name, mode_t mode);
+static int vfs_mount_run(const struct path *root);
 static void vfs_publish_boot_filesystems(const struct kern_boot_parameters *parameters);
 static void vfs_boot_reference_mark(const char *value, unsigned *referenced);
 static void vfs_publish_boot_slot(unsigned index, struct mount *mountp, struct disk *disk);
@@ -790,7 +791,7 @@ root_ready:
 	if (error != 0 && error != EROFS && error != EOPNOTSUPP)
 		goto out_root;
 	failure_stage = "mount /run";
-	error = mount_at("tmpfs", &root_path, "run", 0, NULL, NULL);
+	error = vfs_mount_run(&root_path);
 	if (error != 0)
 		goto out_root;
 	failure_stage = "mount /dev";
@@ -1060,6 +1061,39 @@ vfs_ensure_root_directory(
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Mounts the memory file system of /run, which only root may write.
+ *
+ * The root of a new tmpfs is for everyone (01777), as /tmp needs.  The
+ * daemons put their sockets, locks and directories in /run under fixed
+ * names, so no one else may make a name there first.  No process runs yet,
+ * so nothing sees /run between the mount and the change of its mode.
+ */
+static int
+vfs_mount_run(
+	const struct path *root)
+{
+	struct mount *run_mount;
+	struct stat attributes;
+	int error;
+
+	/* Mounts an empty tmpfs, whose root belongs to root. */
+	run_mount = NULL;
+	error = mount_at("tmpfs", root, "run", 0, NULL, &run_mount);
+	if (error != 0)
+		return error;
+
+	/* Leaves its root writable by its owner alone. */
+	kern_memset(&attributes, 0, sizeof(attributes));
+	attributes.st_mode = S_IFDIR | 0755U;
+	error = inode_setattr(run_mount->m_root, &attributes, INODE_ATTR_MODE);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: /run is mounted, and only root makes names in it. */
 	return 0;
 }
 
