@@ -164,7 +164,6 @@ UNUSED_STUB(kern_malloc);
 UNUSED_STUB(process_continue);
 UNUSED_STUB(process_trace_attach);
 UNUSED_STUB(process_trace_detach);
-UNUSED_STUB(process_trace_drop_attach_stop);
 UNUSED_STUB(process_trace_self);
 UNUSED_STUB(vmspace_sync_instructions);
 UNUSED_STUB(signal_send_process);

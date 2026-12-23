@@ -924,13 +924,12 @@ kern_ptrace(
 	case PT_DETACH:
 		/*
 		 * A process that is let go runs as though it had never been
-		 * traced.  The detach ends its stop, and the end of the last
+		 * traced.  The detach ends its stop and drops the attach's
+		 * SIGSTOP when it is still pending, and the end of the last
 		 * request withdraws the stepping and the debug points of
 		 * every thread and lets them move.
 		 */
 		error = process_trace_detach(process, caller);
-		if (error == 0)
-			process_trace_drop_attach_stop(process);
 		break;
 
 	case PT_CONTINUE:

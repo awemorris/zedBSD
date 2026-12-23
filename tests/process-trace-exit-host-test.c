@@ -122,6 +122,8 @@ sched_exit_current(void)
 	__builtin_longjmp(exit_buffer, 1);
 }
 
+#define STOP_SET ((sigset_t)1 << ((unsigned)SIGSTOP - 1U))
+
 /* What the stubs saw. */
 static unsigned woken_count;
 static struct thread *woken_thread;
@@ -158,7 +160,9 @@ hal_task_set_debug_points(hal_task_t task, const struct hal_debug_point *points,
 void
 sched_wakeup(struct thread *thread)
 {
-	/* The resume is made outside the tree lock. */
+	/* The process resumed must not find the attach's SIGSTOP pending. */
+	CHECK((thread->proc->signal_unqueued_pending & STOP_SET) == 0 ||
+	    thread->proc->trace_attach_stop == 0);
 	woken_thread = thread;
 	woken_count++;
 }
@@ -205,22 +209,6 @@ void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
 int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
 
-#define STOP_SET ((sigset_t)1 << ((unsigned)SIGSTOP - 1U))
-
-/* The discard of the attach's SIGSTOP, with the resumes made before it. */
-static unsigned discard_count;
-static struct process *discard_process;
-static sigset_t discard_set;
-static unsigned discard_woken;
-
-void
-signal_discard_process(struct process *process, sigset_t set)
-{
-	discard_count++;
-	discard_process = process;
-	discard_set = set;
-	discard_woken = woken_count;
-}
 int signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)
 { (void)process; (void)signo; (void)info; return 0; }
@@ -372,10 +360,15 @@ world_init(void)
 	points_set = 0;
 	woken_count = 0;
 	woken_thread = NULL;
-	discard_count = 0;
-	discard_process = NULL;
-	discard_set = 0;
-	discard_woken = 0;
+}
+
+/* Leaves a SIGSTOP of the kernel pending, as signal.c does. */
+static void
+send_stop(void)
+{
+	tracee_fx.process.signal_pending |= STOP_SET;
+	tracee_fx.process.signal_unqueued_pending |= STOP_SET;
+	tracee_fx.process.signal_info[SIGSTOP].code = SI_KERNEL;
 }
 
 /* The tracer takes the tracee and stops it, as a tracer's attach does. */
@@ -524,53 +517,61 @@ test_original_parent_exit(void)
 	CHECK(tracee_fx.process.parent == &tracer_fx.process);
 }
 
+/* Checks that a pending SIGSTOP of the attach is gone, with its record. */
+static void
+check_stop_dropped(sigset_t left)
+{
+	CHECK(tracee_fx.process.trace_attach_stop == 0);
+	CHECK(tracee_fx.process.signal_pending == left);
+	CHECK(tracee_fx.process.signal_unqueued_pending == 0);
+	CHECK(tracee_fx.process.signal_info[SIGSTOP].code == 0);
+}
+
 /* The tracer ends while the attach's SIGSTOP is still pending: it is dropped before the resume. */
 static void
 test_tracer_exit_attach_stop_pending(void)
 {
 	world_init();
 	attach_and_stop();
+	send_stop();
 	tracee_fx.process.trace_stop_kind = PTRACE_STOP_EXEC;
 	CHECK(tracee_fx.process.trace_attach_stop == 1);
 	run_exit(&tracer_fx);
 	check_let_go();
-	CHECK(discard_count == 1);
-	CHECK(discard_process == &tracee_fx.process);
-	CHECK(discard_set == STOP_SET);
-	CHECK(discard_woken == 0);
-	CHECK(tracee_fx.process.trace_attach_stop == 0);
+	check_stop_dropped(0);
 }
 
-/* The attach's SIGSTOP was taken: nothing is dropped. */
+/* The attach's SIGSTOP was taken: one that came later is not dropped. */
 static void
 test_tracer_exit_attach_stop_taken(void)
 {
 	world_init();
 	attach_and_stop();
 	tracee_fx.process.trace_attach_stop = 0;
+	send_stop();
 	run_exit(&tracer_fx);
-	CHECK(discard_count == 0);
 	check_let_go();
+	CHECK(tracee_fx.process.signal_pending == STOP_SET);
+	CHECK(tracee_fx.process.signal_unqueued_pending == STOP_SET);
 }
 
-/* A detach drops the pending SIGSTOP too, once. */
+/* A detach drops the pending SIGSTOP too, but not one queued by another. */
 static void
 test_detach_attach_stop_pending(void)
 {
-	world_init();
-	attach_and_stop();
-	CHECK(tracee_fx.process.trace_attach_stop == 1);
-	CHECK(process_trace_detach(&tracee_fx.process,
-	    &tracer_fx.process) == 0);
-	process_trace_drop_attach_stop(&tracee_fx.process);
-	CHECK(discard_count == 1);
-	CHECK(discard_process == &tracee_fx.process);
-	CHECK(discard_set == STOP_SET);
-	CHECK(tracee_fx.process.trace_attach_stop == 0);
+	unsigned queued;
 
-	/* A second drop has nothing to drop. */
-	process_trace_drop_attach_stop(&tracee_fx.process);
-	CHECK(discard_count == 1);
+	for (queued = 0; queued < 2; queued++) {
+		world_init();
+		attach_and_stop();
+		send_stop();
+		tracee_fx.process.signal_queue_count = queued;
+		tracee_fx.process.signal_queue[0].signo = SIGSTOP;
+		CHECK(process_trace_detach(&tracee_fx.process,
+		    &tracer_fx.process) == 0);
+		check_stop_dropped(queued ? STOP_SET : 0);
+		CHECK(tracee_fx.process.signal_queue_count == queued);
+	}
 }
 
 /* A process that traces itself was sent no SIGSTOP, so none is dropped. */
@@ -594,7 +595,6 @@ test_traceme_no_attach_stop(void)
 	tracee_fx.thread.state = THREAD_SLEEPING;
 	run_exit(&tracer_fx);
 	CHECK(!tracee_fx.process.traced);
-	CHECK(discard_count == 0);
 }
 
 /*

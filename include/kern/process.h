@@ -551,14 +551,6 @@ process_trace_request_end(
 	struct process *process);
 
 /*
- * Drops the SIGSTOP an attach sent when it is still pending, so a process
- * let go does not stop again for it.  Called before the process is resumed.
- */
-void
-process_trace_drop_attach_stop(
-	struct process *process);
-
-/*
  * Stops the calling process for its tracer and reports why.  Returns the
  * signal the tracer asked to have delivered, which is zero when it asked
  * for none, or -1 when the process is not traced and nothing happened.

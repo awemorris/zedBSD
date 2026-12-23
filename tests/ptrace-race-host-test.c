@@ -77,6 +77,8 @@ static struct vmspace debugger_vm, old_vm, new_vm;
 static struct ucred user_cred, root_cred;
 static __thread struct thread *self;
 
+#define STOP_BIT ((sigset_t)1 << ((unsigned)SIGSTOP - 1U))
+
 /* The turn: 0 is the debugger's side, 1 and 2 are the stopped threads'. */
 static int turn;
 static __thread int side;
@@ -118,7 +120,7 @@ lock_take(const struct spinlock *lock)
 	unsigned index;
 
 	/* What another CPU does just before this lock is taken. */
-	if (lock == &target.lock && held_count == 0 && lock_hook != NULL)
+	if (held_count == 0 && lock_hook != NULL)
 		lock_hook();
 	for (index = 0; index < held_count; index++)
 		CHECK(held_locks[index] != lock);
@@ -252,6 +254,14 @@ signal_send_process(struct process *process, int signo)
 	CHECK(process == &target);
 	if (signo == SIGKILL)
 		kill_pending = 1;
+
+	/* An attach's SIGSTOP waits to be taken, as signal.c would leave it. */
+	if (signo == SIGSTOP) {
+		lock_take(&target.lock);
+		target.signal_pending |= STOP_BIT;
+		target.signal_unqueued_pending |= STOP_BIT;
+		lock_release(&target.lock);
+	}
 	return 0;
 }
 
@@ -363,7 +373,7 @@ OK(filedesc_close_on_exec); OK(fs_getcwd); OK(hal_irq_disable);
 OK(hal_irq_enable); OK(hal_task_exec_current); OK(hal_task_exec_validate);
 OK(hal_task_set_tls); OK(kern_path_buffer_get);
 OK(kern_path_buffer_put); OK(process_timer_cleanup);
-OK(resource_limit_apply_vm); OK(signal_discard_process); OK(signal_exec);
+OK(resource_limit_apply_vm); OK(signal_exec);
 OK(signal_send_process_info); OK(sysv_ipc_exec); OK(vmspace_layout_init);
 OK(vmspace_map_stack); OK(vmspace_put); OK(vmspace_ref);
 OK(vmspace_set_brk_start); OK(waitq_wake_all); OK(vmspace_sync_instructions);
@@ -463,7 +473,7 @@ attach_at(int stage)
 	self = caller;
 }
 
-/* Counts down to one attach, made just before the lock is taken that often. */
+/* Counts down to one attach, made just before a lock is taken that often. */
 static unsigned attach_countdown;
 
 static void
@@ -543,7 +553,7 @@ test_exec(void)
 	CHECK(run_exec("failed", &user_cred, 04755, 3, 1) == ENOMEM);
 	CHECK(attach_error == 0 && target.traced && target.set_id == 0);
 
-	/* The rule holds before each time the exec takes the process's lock. */
+	/* The rule holds before each time the exec takes a lock. */
 	refused = 0;
 	taken = 0;
 	for (at = 1;; at++) {
@@ -765,6 +775,11 @@ test_detach(void)
 		CHECK(task_step[0] == 0 && task_step[1] == 0);
 		CHECK(task_points[1] == 0);
 		CHECK((int)target.traced == attach_again);
+
+		/* The pending SIGSTOP left is that of the attach that holds. */
+		CHECK((target.signal_pending == STOP_BIT) == attach_again);
+		CHECK(target.signal_pending == target.signal_unqueued_pending);
+		CHECK((int)target.trace_attach_stop == attach_again);
 		finish_target(host_threads);
 
 		start_target(attach_again ? "step, detach, attach" :

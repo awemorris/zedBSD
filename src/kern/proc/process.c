@@ -126,6 +126,7 @@ static PROCESS_EXT void process_wait_vm_commit(struct process *process);
 static void process_reaper_notify(void);
 static PROCESS_EXT void reparent_children(struct process *process);
 static void trace_reparent_locked(struct process *process, struct process *parent);
+static void trace_drop_attach_stop_locked(struct process *process);
 static void process_trace_exit(struct process *process);
 static void process_trace_orphan_locked(struct process *process);
 static int process_reap_threads(struct process *process);
@@ -3832,6 +3833,7 @@ process_trace_release_locked(
 	child->trace_stopped = 0;
 	child->trace_signal = -1;
 	child->trace_parent = NULL;
+	trace_drop_attach_stop_locked(child);
 	spin_unlock_irqrestore(&child->lock, process_irq);
 
 	/* Puts the process back, rechecking its group around the move. */
@@ -3873,9 +3875,6 @@ process_trace_exit(
 		/* Reports no more traced children. */
 		if (child == NULL)
 			break;
-
-		/* Drops the attach's SIGSTOP before the resume could take it. */
-		process_trace_drop_attach_stop(child);
 
 		/* Resumes it when it was stopped for this tracer. */
 		(void)process_continue(child, 0);
@@ -4215,6 +4214,38 @@ trace_reparent_locked(
 }
 
 /*
+ * Drops the SIGSTOP an attach sent when it is still pending, so that a process
+ * let go does not stop again for it.  The caller holds the process lock from
+ * the step that ends the trace: a tracer that attaches next sends a SIGSTOP of
+ * its own, which has to stay.
+ */
+static void
+trace_drop_attach_stop_locked(
+	struct process *process)
+{
+	sigset_t stop_bit;
+	unsigned index;
+
+	/* The process took it already, or no attach sent one. */
+	if (!process->trace_attach_stop)
+		return;
+	process->trace_attach_stop = 0;
+
+	/* Forgets the record a signal sent by the kernel is kept in. */
+	stop_bit = (sigset_t)1 << ((unsigned)SIGSTOP - 1U);
+	process->signal_unqueued_pending &= ~stop_bit;
+	kern_memset(&process->signal_info[SIGSTOP], 0,
+	    sizeof(process->signal_info[SIGSTOP]));
+
+	/* A SIGSTOP in the queue is someone else's, and stays pending. */
+	for (index = 0; index < process->signal_queue_count; index++) {
+		if (process->signal_queue[index].signo == SIGSTOP)
+			return;
+	}
+	process->signal_pending &= ~stop_bit;
+}
+
+/*
  * Asks that this process be traced by its own parent.
  */
 int
@@ -4362,6 +4393,7 @@ process_trace_detach(
 		process->trace_stopped = 0;
 		process->trace_signal = -1;
 		process->trace_parent = NULL;
+		trace_drop_attach_stop_locked(process);
 
 		/* Puts the displaced parent back. */
 		if (parent != NULL && parent != tracer)
@@ -4378,31 +4410,6 @@ process_trace_detach(
 
 	/* Reports the outcome. */
 	return error;
-}
-
-/*
- * Drops the SIGSTOP an attach sent when it is still pending.
- */
-void
-process_trace_drop_attach_stop(
-	struct process *process)
-{
-	unsigned long process_irq;
-	unsigned pending;
-
-	/* Ignores a missing process or the kernel process. */
-	if (process == NULL || process == &process0)
-		return;
-
-	process_irq = spin_lock_irqsave(&process->lock);
-	pending = process->trace_attach_stop;
-	process->trace_attach_stop = 0;
-	spin_unlock_irqrestore(&process->lock, process_irq);
-
-	/* The discard runs outside the locks, as its timer completions do. */
-	if (pending)
-		signal_discard_process(process,
-		    (sigset_t)1 << ((unsigned)SIGSTOP - 1U));
 }
 
 /*
