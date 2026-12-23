@@ -165,6 +165,7 @@ int vm_jit_baseline_compile(struct vm_heap *heap, struct vm_code *code, unsigned
 /* What the tests and the tools see of the machine code (jit-observe.c). */
 void vm_jit_observe_placed(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline);
 void vm_jit_observe_step(struct vm_heap *heap, uint32_t opcode);
+int vm_jit_observe_step_inside(struct interpreter *run);
 
 /* What the templates share (baseline.c). */
 vm_masm_label vm_jit_bl_slow(struct vm_jit_bl *bl, uint32_t pc);

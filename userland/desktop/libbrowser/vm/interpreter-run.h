@@ -16,7 +16,7 @@
  * offsets of the fields from this header, never from numbers of their own.
  *
  * The functions of interpreter.c that machine code calls (vm_jit_helper_*)
- * are to be declared here too; machine code calls none of them yet.
+ * are declared here too.
  */
 
 #ifndef KEILAND_BROWSER_VM_INTERPRETER_RUN_H
@@ -99,5 +99,13 @@ struct interpreter {
 	struct interpreter *outer;
 	struct interpreter *heap_outer;
 };
+
+/*
+ * Whether the machine code leaves an instruction to the loop's step, and the
+ * helper that runs for it any other instruction it does not finish itself
+ * (interpreter.c).
+ */
+int vm_jit_step_leaves(uint32_t opcode);
+int vm_jit_helper_step(struct interpreter *run);
 
 #endif
