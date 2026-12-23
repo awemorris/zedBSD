@@ -350,6 +350,8 @@ page_create(
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_pressed);
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->range_pressed);
 	for (index = 0; error == 0 && index < PAGE_CHILD_TREES; index++)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->child_trees[index].document);
 	if (error != 0) {
@@ -4927,6 +4929,7 @@ page_paint_work(
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	page->layout.focused = page->window_focused ? page_focused_element(page) : NULL;
+	page->layout.range_pressed = page->range_pressed;
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
 	if (error != 0)

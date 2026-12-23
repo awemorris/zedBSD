@@ -3838,6 +3838,7 @@ remote_input(
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+				(void)page_range_press(page, &pointer);
 				(void)page_focus_at(page, pointer.x, pointer.y);
 				(void)page_list_box_press(page, &pointer);
 			}
@@ -3845,8 +3846,10 @@ remote_input(
 			return;
 		}
 		(void)page_pointer_compat(page, PAGE_POINTER_RELEASE, entry->contact, &pointer, &canceled);
-		if (pointer.button == BROWSER_BUTTON_PRIMARY)
+		if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_list_box_release(page, canceled);
+			(void)page_range_release(page);
+		}
 		remote_click(remote, &pointer);
 		return;
 	}
@@ -3870,8 +3873,10 @@ remote_input(
 	order = strcmp(entry->type, "mousemove");
 	if (order == 0) {
 		(void)page_pointer_mouse(page, PAGE_POINTER_MOVE, &pointer, &canceled);
-		if (!canceled)
+		if (!canceled) {
 			(void)page_list_box_drag(page, &pointer);
+			(void)page_range_drag(page, &pointer);
+		}
 		return;
 	}
 
@@ -3883,6 +3888,7 @@ remote_input(
 		remote->press_x = pointer.client_x;
 		remote->press_y = pointer.client_y;
 		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+			(void)page_range_press(page, &pointer);
 			(void)page_focus_at(page, pointer.x, pointer.y);
 			(void)page_list_box_press(page, &pointer);
 		}
@@ -3902,8 +3908,10 @@ remote_input(
 
 	/* The release (pointerup and mouseup), then the click, even when mouseup was canceled. */
 	(void)page_pointer_mouse(page, PAGE_POINTER_RELEASE, &pointer, &canceled);
-	if (pointer.button == BROWSER_BUTTON_PRIMARY)
+	if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 		(void)page_list_box_release(page, canceled);
+		(void)page_range_release(page);
+	}
 	if (clicked)
 		remote_click(remote, &pointer);
 }

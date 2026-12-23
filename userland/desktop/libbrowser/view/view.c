@@ -2087,10 +2087,12 @@ browser_view_pointer_move(
 	error = page_pointer_mouse(view->page, PAGE_POINTER_MOVE, &pointer, &canceled);
 	if (error == 0 && !canceled)
 		error = page_list_box_drag(view->page, &pointer);
+	if (error == 0 && !canceled)
+		error = page_range_drag(view->page, &pointer);
 	if (error != 0)
 		return error;
 
-	/* The page as the listeners and a list box's drag left it is drawn again. */
+	/* The page as the listeners and a list box's or a slider's drag left it is drawn again. */
 	view_changed(view);
 
 	/* Succeeded: the place is kept and the page told. */
@@ -2317,6 +2319,16 @@ view_pointer_button_run(
 		error = view_update_page(view);
 		if (error != 0)
 			return error;
+
+		/* A slider takes the value under the press before the focus moves, so its input comes before focus. */
+		error = page_range_press(view->page, &pointer);
+		if (error != 0)
+			return error;
+
+		/* The boxes as the slider's input listeners left them. */
+		error = view_update_page(view);
+		if (error != 0)
+			return error;
 		if (contact == 0U)
 			error = page_focus_pressed(view->page, pointer.x, pointer.y);
 		else
@@ -2330,6 +2342,13 @@ view_pointer_button_run(
 	/* The main button's release after a press that changed a list box's selection fires input and change, unless mouseup was canceled. */
 	if (!pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL) {
 		error = page_list_box_release(view->page, canceled);
+		if (error != 0)
+			return error;
+	}
+
+	/* The release of a slider's press fires change when the value moved (even when mouseup was canceled). */
+	if (!pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL) {
+		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
 	}
@@ -9097,6 +9116,18 @@ view_key_default(
 	if (view->page != NULL) {
 		handled = 0;
 		error = page_select_key(view->page, key, text, view_bind_modifiers(modifiers), &handled);
+		if (error != 0)
+			return error;
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
+	/* A slider at the focus takes the keys that move its value, so they neither scroll nor step through the history. */
+	if (view->page != NULL) {
+		handled = 0;
+		error = page_range_key(view->page, key, view_bind_modifiers(modifiers), &handled);
 		if (error != 0)
 			return error;
 		if (handled) {

@@ -280,6 +280,7 @@ sanitize_range(
 	struct wb_buffer text;
 	double value;
 	double steps;
+	double stepped;
 	size_t index;
 	uint16_t unit;
 	int status;
@@ -311,15 +312,19 @@ sanitize_range(
 		status = sanitize_round((value - range.base) / range.step, &steps);
 		if (status != 0)
 			return status;
-		status = sanitize_round(range.base + round(steps) * range.step, &value);
+		status = sanitize_round(range.base + round(steps) * range.step, &stepped);
 		if (status != 0)
 			return status;
-		if (value > range.maximum)
-			status = sanitize_round(value - range.step, &value);
-		else if (value < range.minimum)
-			status = sanitize_round(value + range.step, &value);
+		if (stepped > range.maximum)
+			status = sanitize_round(stepped - range.step, &stepped);
+		else if (stepped < range.minimum)
+			status = sanitize_round(stepped + range.step, &stepped);
 		if (status != 0)
 			return status;
+
+		/* A distance from the base past the largest number has no step to round to: the clamped value stays. */
+		if (isfinite(stepped))
+			value = stepped;
 	}
 
 	/* The number's shortest decimal text replaces the value. */
