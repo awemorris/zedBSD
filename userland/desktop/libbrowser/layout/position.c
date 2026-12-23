@@ -729,6 +729,7 @@ layout_min_content(
 		layout_unit sum;
 		layout_unit least;
 		layout_unit frame;
+		layout_unit gap;
 		int items;
 
 		sum = 0;
@@ -753,8 +754,14 @@ layout_min_content(
 			sum += least + frame + item->margin[CSS_LEFT] + item->margin[CSS_RIGHT];
 			items++;
 		}
-		if (items > 1 && box->style->column_gap.unit == CSS_UNIT_PX)
-			sum += (layout_unit)(items - 1) * layout_from_px(box->style->column_gap.value);
+		/* A percentage gap is of nothing in a min-content size: what a calculation adds to it remains. */
+		gap = 0;
+		if (box->style->column_gap.unit == CSS_UNIT_PX)
+			gap = layout_from_px(box->style->column_gap.value);
+		if (box->style->column_gap.unit == CSS_UNIT_PERCENT)
+			gap = layout_from_px(box->style->column_gap.offset);
+		if (items > 1 && gap > 0)
+			sum += (layout_unit)(items - 1) * gap;
 		if (sum < *width)
 			*width = sum;
 	}

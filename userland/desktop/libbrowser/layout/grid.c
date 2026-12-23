@@ -131,6 +131,7 @@ static void grid_column_baselines(const struct layout_box *box, const struct gri
 static layout_unit grid_track_length(const struct css_length *length, layout_unit whole, int measuring);
 static void grid_release(struct grid_state *grid);
 static int grid_expand_repeats(struct layout_tree *tree, struct layout_box *box);
+static layout_unit grid_repeat_gap(const struct css_length *length, layout_unit content, int definite);
 static int grid_collapse_tracks(struct layout_box *box, struct grid_state *grid);
 static void grid_distribute(int value, int reversed, layout_unit free_space, int tracks, layout_unit *offset, layout_unit *extra);
 static int grid_live_tracks(const unsigned char *collapsed, int count);
@@ -277,11 +278,6 @@ grid_expand_repeats(
 	measuring = tree->measuring;
 
 	/* The columns: a block-level grid fills its container; others need a width of their own. */
-	gap = 0;
-	if (box->style->column_gap.unit == CSS_UNIT_PX)
-		gap = layout_from_px(box->style->column_gap.value);
-	if (box->style->column_gap.unit == CSS_UNIT_PERCENT)
-		gap = layout_percent(box->width, box->style->column_gap.value, box->style->column_gap.offset);
 	available = -1;
 	definite = box->style->width.unit != CSS_UNIT_AUTO ||
 	    (box->style->display == CSS_DISPLAY_GRID && box->floating == CSS_FLOAT_NONE &&
@@ -289,6 +285,7 @@ grid_expand_repeats(
 	if (definite && !measuring)
 		available = box->width;
 	definite_width = available >= 0;
+	gap = grid_repeat_gap(&box->style->column_gap, box->width, definite_width);
 	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PX)
 		available = layout_from_px(box->style->max_width.value);
 	/* A pixel max-width set aside while the content is measured still bounds the repeats, which make that content. */
@@ -332,11 +329,8 @@ grid_expand_repeats(
 	    available, gap, at_least);
 
 	/* The rows need a definite height. */
-	gap = 0;
 	available = -1;
 	at_least = 0;
-	if (box->style->row_gap.unit == CSS_UNIT_PX)
-		gap = layout_from_px(box->style->row_gap.value);
 	frame = 0;
 	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		frame = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
@@ -362,7 +356,9 @@ grid_expand_repeats(
 		available -= frame;
 		if (available < 0)
 			available = 0;
+		gap = grid_repeat_gap(&box->style->row_gap, available, 1);
 	} else {
+		gap = grid_repeat_gap(&box->style->row_gap, 0, 0);
 		available = maximum;
 		at_least = 0;
 		if (minimum > available) {
@@ -373,6 +369,31 @@ grid_expand_repeats(
 	grid_expand_axis(box->own_rows, &style->row_count, &style->row_repeat,
 	    available, gap, at_least);
 	return 0;
+}
+
+/*
+ * Resolves a gap that the repeats leave between their tracks: a percentage
+ * is of the definite content size, and of nothing when the size is not
+ * definite yet, which leaves the pixels a calculation adds; none is negative.
+ */
+static layout_unit
+grid_repeat_gap(
+	const struct css_length *length,
+	layout_unit content,
+	int definite)
+{
+	layout_unit gap;
+
+	gap = 0;
+	if (length->unit == CSS_UNIT_PX)
+		gap = layout_from_px(length->value);
+	else if (length->unit == CSS_UNIT_PERCENT && definite)
+		gap = layout_percent(content, length->value, length->offset);
+	else if (length->unit == CSS_UNIT_PERCENT)
+		gap = layout_from_px(length->offset);
+	if (gap < 0)
+		gap = 0;
+	return gap;
 }
 
 /* Resolves a percentage max- or min-size of a whole with the pixels a calculation adds; none is negative. */
