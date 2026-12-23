@@ -16,6 +16,10 @@
  * (D1, D2): it takes no signal but a kill, also when the retirement comes
  * while the thread is stopped (D3) or in a stop of the tracer (D4).
  *
+ * Both are run for a process of an orphaned group (O1 to O10): a terminal
+ * stop signal it takes by default is dropped, whoever sent it, and SIGSTOP or
+ * a stop for the tracer is not.
+ *
  * The kernel source src/kern/proc/signal.c is included into this file.  The
  * spin locks are replaced by ones that record which lock is held,
  * process_stop_current() is replaced by a recorder that runs a hook of the
@@ -164,6 +168,20 @@ process_stop_current(int signo)
 		stop_hook();
 }
 
+/* Whether the group of the process is orphaned, and how often that was asked. */
+static int group_orphaned;
+static unsigned orphan_asks;
+
+int
+process_pgrp_is_orphaned(const struct process *asked)
+{
+	/* The kernel takes the process tree lock, which ranks before a process's. */
+	CHECK(held_lock == NULL);
+	CHECK(asked == &process);
+	orphan_asks++;
+	return group_orphaned;
+}
+
 /* What the trace-stop stub saw, and what the test makes happen in it. */
 static unsigned trace_calls;
 static int trace_result;
@@ -219,6 +237,8 @@ reset(void)
 	stop_calls = 0;
 	stop_signo = 0;
 	stop_hook = NULL;
+	group_orphaned = 0;
+	orphan_asks = 0;
 	trace_calls = 0;
 	trace_result = -1;
 	trace_hook = NULL;
@@ -235,9 +255,136 @@ send_process(int signo)
 	process.signal_unqueued_pending |= SIGNAL_BIT(signo);
 }
 
+/* The stop signals of a terminal. */
+static const int terminal_stops[3] = { SIGTSTP, SIGTTIN, SIGTTOU };
+
+/* A terminal stop signal taken by default does not stop an orphaned group. */
+static void
+test_orphaned(int signo)
+{
+	/* O1: at the end of a call it is dropped, and the call goes on. */
+	reset();
+	group_orphaned = 1;
+	send_process(signo);
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(stop_calls == 0);
+	CHECK(orphan_asks == 1);
+	CHECK((process.signal_pending & SIGNAL_BIT(signo)) == 0);
+	CHECK(held_lock == NULL);
+
+	/* O2: a caught signal beside it still interrupts the call. */
+	reset();
+	group_orphaned = 1;
+	send_process(signo);
+	send_process(SIGINT);
+	process.signal_actions[SIGINT].handler = 0x1000U;
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(stop_calls == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(signo)) == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(SIGINT)) != 0);
+
+	/* O3: a caught one is left for its handler. */
+	reset();
+	group_orphaned = 1;
+	send_process(signo);
+	process.signal_actions[signo].handler = 0x1000U;
+	CHECK(signal_stop_before_return(&thread) == SIGNAL_STOP_RETURN_NONE);
+	CHECK(stop_calls == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(signo)) != 0);
+
+	/* O4: a traced process stops for its tracer, which resumes it. */
+	reset();
+	group_orphaned = 1;
+	process.traced = 1;
+	send_process(signo);
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == signo);
+
+	/* O5: on the way to user mode it is dropped, and the mask of a wait is put back. */
+	reset();
+	group_orphaned = 1;
+	send_process(signo);
+	thread.signal_suspended = 1;
+	thread.signal_suspend_mask = SIGNAL_BIT(SIGUSR1);
+	signal_deliver_on_user_return();
+	CHECK(stop_calls == 0);
+	CHECK(exit_calls == 0);
+	CHECK(frame_reads == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(signo)) == 0);
+	CHECK(thread.signal_suspended == 0);
+	CHECK(thread.signal_mask == SIGNAL_BIT(SIGUSR1));
+	CHECK(held_lock == NULL);
+
+	/* O6: the same for one sent to the thread, and the next signal is taken. */
+	reset();
+	group_orphaned = 1;
+	thread.signal_pending = SIGNAL_BIT(signo);
+	send_process(SIGXCPU);
+	if (__builtin_setjmp(exit_jump) == 0)
+		signal_deliver_on_user_return();
+	CHECK(stop_calls == 0);
+	CHECK((thread.signal_pending & SIGNAL_BIT(signo)) == 0);
+	CHECK(exit_calls == 1);
+	CHECK(exit_signo == SIGXCPU);
+
+	/* O7: the tracer sees it, and passing it on does not stop the process again. */
+	reset();
+	group_orphaned = 1;
+	process.traced = 1;
+	send_process(signo);
+	trace_result = signo;
+	signal_deliver_on_user_return();
+	CHECK(trace_calls == 1);
+	CHECK(stop_calls == 0);
+	CHECK(held_lock == NULL);
+
+	/* O8: a blocked one is judged when it is unblocked, not when it is sent. */
+	reset();
+	group_orphaned = 1;
+	send_process(signo);
+	thread.signal_mask = SIGNAL_BIT(signo);
+	signal_deliver_on_user_return();
+	CHECK((process.signal_pending & SIGNAL_BIT(signo)) != 0);
+	group_orphaned = 0;
+	thread.signal_mask = 0;
+	signal_deliver_on_user_return();
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == signo);
+	CHECK(held_lock == NULL);
+}
+
+/* SIGSTOP stops an orphaned group too. */
+static void
+test_orphaned_sigstop(void)
+{
+	/* O9: at the end of a call. */
+	reset();
+	group_orphaned = 1;
+	send_process(SIGSTOP);
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == SIGSTOP);
+
+	/* O10: on the way to user mode. */
+	reset();
+	group_orphaned = 1;
+	send_process(SIGSTOP);
+	signal_deliver_on_user_return();
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == SIGSTOP);
+	CHECK(held_lock == NULL);
+}
+
 int
 main(void)
 {
+	unsigned index;
+
 	/* S-a: a kill for the process wins over a stop; no stop is taken. */
 	reset();
 	send_process(SIGKILL);
@@ -394,6 +541,11 @@ main(void)
 	CHECK(exit_signo == SIGKILL);
 	CHECK(frame_reads == 0);
 	CHECK(held_lock == NULL);
+
+	/* O1 to O10: a process of an orphaned group. */
+	for (index = 0; index < 3; index++)
+		test_orphaned(terminal_stops[index]);
+	test_orphaned_sigstop();
 
 	printf("signal-stop-kill-host-test: PASS\n");
 	return 0;

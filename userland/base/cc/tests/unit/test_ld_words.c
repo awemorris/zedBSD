@@ -1818,7 +1818,8 @@ test_runpath(void)
 	} cases[] = {
 		{ "-rpath /one", "/one" },
 		{ "-rpath /one -R /two", "/one:/two" },
-		{ "-R /one -rpath=/two -rpath /three", "/one:/two:/three" }
+		{ "-R /one -rpath=/two -rpath /three", "/one:/two:/three" },
+		{ "-R/one --rpath /two --rpath=/three -R/four", "/one:/two:/three:/four" }
 	};
 	struct lk_options options;
 	struct zc_vec inputs;

@@ -27,6 +27,7 @@
 
 #include "ime.h"
 #include "kwl.h"
+#include "userland/desktop/typed-log.h"
 
 /* Tells whether a secret is being typed now. */
 int
@@ -224,7 +225,8 @@ kwl_input_key_hidden(
 /*
  * Tells whether the pointer's place stays out of the log: a secret is being
  * typed, the place was set while one was and has not moved since, or it is on
- * a key of the on-screen keyboard that may be of a secret.
+ * a key of the on-screen keyboard, which may be of a secret, or tells what is
+ * typed and the typed texts are not asked for (KL_LOG_TEXT=1).
  */
 int
 kwl_pointer_hidden(
@@ -232,6 +234,8 @@ kwl_pointer_hidden(
 {
 	int secret;
 	int unknown;
+	int on_keys;
+	int shown;
 
 	/* A secret is typed now. */
 	secret = kwl_input_secret(server);
@@ -245,6 +249,12 @@ kwl_pointer_hidden(
 	/* A key of the on-screen keyboard. */
 	unknown = kwl_place_unknown(server, server->pointer_x, server->pointer_y);
 	if (unknown)
+		return 1;
+
+	/* A key's place tells what is typed, said only when the typed texts are asked for. */
+	on_keys = kwl_keyboard_at(server->pointer_x, server->pointer_y);
+	shown = typed_log_shown();
+	if (on_keys && !shown)
 		return 1;
 
 	/* Succeeded: the place may be said. */

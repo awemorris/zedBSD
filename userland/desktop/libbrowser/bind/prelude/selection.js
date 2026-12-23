@@ -14,6 +14,9 @@
     var SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd), RANGE_COLLAPSE = UNCURRY(R.collapse), SELECT_CONTENTS = UNCURRY(R.selectNodeContents),
         RANGE_STRING = UNCURRY(R.toString), COMMON_ANCESTOR = getter(R, 'commonAncestorContainer'), CREATE_RANGE = UNCURRY(g.Document.prototype.createRange), ROOT = UNCURRY(g.Node.prototype.getRootNode),
         ELEMENT_FOCUS = g.HTMLElement ? UNCURRY(g.HTMLElement.prototype.focus) : null;
+    var COMPARE_POINT = UNCURRY(R.comparePoint), INTERSECTS = UNCURRY(R.intersectsNode), DELETE_CONTENTS = UNCURRY(R.deleteContents),
+        NODE_TYPE = getter(g.Node.prototype, 'nodeType'), PARENT_NODE = getter(g.Node.prototype, 'parentNode'),
+        PREVIOUS_SIBLING = getter(g.Node.prototype, 'previousSibling'), DATA_LENGTH = getter(g.CharacterData.prototype, 'length');
     // The state of each window's document: range (null when empty), backward, whether a selectionchange is queued, and the
     // column the last move by lines or paragraphs kept (null, or its x and the selection it left).
     var states = new SAFE_WEAK_MAP();
@@ -77,6 +80,8 @@
       return [f, true];
     }
     function offset(v) { return v === undefined ? 0 : v >>> 0; }
+    // A node of any window (the getter of Node refuses everything else).
+    function isNode(v) { try { NODE_TYPE(v); } catch (e) { return false; } return true; }
     function Selection(token = undefined, doc) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
       WEAK_MAP_SET(states, this, { doc: doc, range: null, backward: false, queued: false, column: null });
@@ -85,13 +90,23 @@
     function accessor(name, f) {
       REFLECT_DEFINE_PROPERTY(Selection.prototype, name, { __proto__: null, get: function () { var st = state(this), r = live(st); return f(st, r); }, configurable: true, enumerable: true });
     }
-    accessor('anchorNode', function (st, r) { return r ? (st.backward ? END_NODE(r) : START_NODE(r)) : null; });
-    accessor('anchorOffset', function (st, r) { return r ? (st.backward ? END_OFFSET(r) : START_OFFSET(r)) : 0; });
-    accessor('focusNode', function (st, r) { return r ? (st.backward ? START_NODE(r) : END_NODE(r)) : null; });
-    accessor('focusOffset', function (st, r) { return r ? (st.backward ? START_OFFSET(r) : END_OFFSET(r)) : 0; });
+    function anchorNode(st, r) { return r ? (st.backward ? END_NODE(r) : START_NODE(r)) : null; }
+    function anchorOffset(st, r) { return r ? (st.backward ? END_OFFSET(r) : START_OFFSET(r)) : 0; }
+    function focusNode(st, r) { return r ? (st.backward ? START_NODE(r) : END_NODE(r)) : null; }
+    function focusOffset(st, r) { return r ? (st.backward ? START_OFFSET(r) : END_OFFSET(r)) : 0; }
+    accessor('anchorNode', anchorNode);
+    accessor('anchorOffset', anchorOffset);
+    accessor('focusNode', focusNode);
+    accessor('focusOffset', focusOffset);
     accessor('isCollapsed', function (st, r) { return !r || COLLAPSED(r); });
     accessor('rangeCount', function (st, r) { return r ? 1 : 0; });
     accessor('type', function (st, r) { return !r ? 'None' : COLLAPSED(r) ? 'Caret' : 'Range'; });
+    // The names older pages use for the anchor and the focus.
+    accessor('baseNode', anchorNode);
+    accessor('baseOffset', anchorOffset);
+    accessor('extentNode', focusNode);
+    accessor('extentOffset', focusOffset);
+    accessor('direction', function (st, r) { return !r || COLLAPSED(r) ? 'none' : st.backward ? 'backward' : 'forward'; });
     def(Selection.prototype, 'getRangeAt', function getRangeAt(index) {
       var r = live(state(this));
       if (!r || (index >>> 0) !== 0) throw new SAFE_DOM_EXCEPTION("Failed to execute 'getRangeAt' on 'Selection': " + (index >>> 0) + ' is not a valid index.', 'IndexSizeError');
@@ -166,6 +181,37 @@
         set(st, b[0], b[1]);
       }
       if ((unit === 'line' || unit === 'paragraph') && st.range) st.column = { x: to.column, ends: ends(st.range, st.backward) };
+    });
+    // containsNode(node, allowPartialContainment): whether the selection holds all of the node (both of its places in its parent lie
+    // within the range, or for character data both ends of its characters do), or with allowPartialContainment any of it.
+    def(Selection.prototype, 'containsNode', function containsNode(node, allowPartialContainment = false) {
+      var st = state(this), r = live(st), type, parent, n, index = 0;
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'containsNode' on 'Selection': 1 argument required, but only 0 present.");
+      if (!isNode(node)) throw new TypeError("Failed to execute 'containsNode' on 'Selection': parameter 1 is not of type 'Node'.");
+      if (!r || ROOT(node) !== st.doc) return false;
+      if (allowPartialContainment) return INTERSECTS(r, node);
+      // Text, CDATA sections, processing instructions and comments: selected from their first character to their last.
+      type = NODE_TYPE(node);
+      if ((type === 3 || type === 4 || type === 7 || type === 8) && COMPARE_POINT(r, node, 0) >= 0 && COMPARE_POINT(r, node, DATA_LENGTH(node)) <= 0) return true;
+      parent = PARENT_NODE(node);
+      if (!parent) return false;
+      for (n = PREVIOUS_SIBLING(node); n; n = PREVIOUS_SIBLING(n)) index++;
+      return COMPARE_POINT(r, parent, index) >= 0 && COMPARE_POINT(r, parent, index + 1) <= 0;
+    });
+    // Empties the selection, for the very Range it holds.
+    def(Selection.prototype, 'removeRange', function removeRange(range) {
+      var st = state(this);
+      if (!(range instanceof SAFE_RANGE)) throw new TypeError("Failed to execute 'removeRange' on 'Selection': parameter 1 is not of type 'Range'.");
+      if (live(st) !== range) throw new SAFE_DOM_EXCEPTION("Failed to execute 'removeRange' on 'Selection': Range not found.", 'NotFoundError');
+      set(st, null, false);
+    });
+    // Deletes what is selected; the range stays, collapsed where the contents were.
+    def(Selection.prototype, 'deleteFromDocument', function deleteFromDocument() {
+      var st = state(this), r = live(st), before;
+      if (!r) return;
+      before = ends(r, false);
+      DELETE_CONTENTS(r);
+      if (!sameEnds(before, ends(r, false))) changed(st);
     });
     def(Selection.prototype, 'toString', function toString() { return rendered(live(state(this))); });
     def(g, 'Selection', Selection);

@@ -14,6 +14,7 @@ Text Editor の title bar に、他の app（Notes・Terminal など）と同じ
 
 ## 準備
 user で `textedit /tmp/aat-work/menu.txt`（新しい file）を開く。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: 窓が出るのを待つ。

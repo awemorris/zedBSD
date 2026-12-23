@@ -38,6 +38,7 @@
 #include "userland/desktop/wayland/greeter.c"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -408,12 +409,23 @@ case_let_go_after_unlock(
 	if (log_size() != before)
 		log_show(before);
 
-	/* The next ordinary press is named again. */
+	/* The next ordinary press is logged again, without its key's code. */
+	(void)unsetenv("KL_LOG_TEXT");
 	before = log_size();
 	kwl_seat_key(&test_server, 9100U, 28U, 1U);
 	kwl_seat_key(&test_server, 9110U, 28U, 0U);
-	check(log_holds(before, "KWL KEY in key=28 state=1"), "an ordinary press is logged");
-	check(log_holds(before, "KWL KEY in key=28 state=0"), "an ordinary release is logged");
+	check(log_holds(before, "KWL KEY in state=1"), "an ordinary press is logged");
+	check(log_holds(before, "KWL KEY in state=0"), "an ordinary release is logged");
+	check(!log_holds(before, "key=28"), "an ordinary key's code is left out");
+
+	/* With the texts asked for, the key is named. */
+	(void)setenv("KL_LOG_TEXT", "1", 1);
+	before = log_size();
+	kwl_seat_key(&test_server, 9120U, 28U, 1U);
+	kwl_seat_key(&test_server, 9130U, 28U, 0U);
+	(void)unsetenv("KL_LOG_TEXT");
+	check(log_holds(before, "KWL KEY in key=28 state=1"), "an asked-for press is named");
+	check(log_holds(before, "KWL KEY in key=28 state=0"), "an asked-for release is named");
 }
 
 /*
