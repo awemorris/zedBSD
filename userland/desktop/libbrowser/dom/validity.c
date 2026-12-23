@@ -7,9 +7,10 @@
 
 /*
  * What the style engine asks of a form control: its input type, whether
- * it takes part in constraint validation, the number its value and its
- * min and max attributes make, whether the value is within its range, and
- * which button of a form is the default one.
+ * it takes part in constraint validation, the flags of that validation,
+ * the number its value and its min and max attributes make, whether the
+ * value is within its range, and which button of a form is the default
+ * one.
  *
  * Every function here only reads the document.  The style engine runs them
  * from the threads it styles on, so none may write to a node, allocate a
@@ -31,6 +32,9 @@
 #define VALIDITY_MONTH_MAX	((VALIDITY_YEAR_MAX - 1970) * 12 + 8)
 #define VALIDITY_MS_MAX		8640000000000000.0
 
+/* The most that maxlength and minlength are read as; no value is longer. */
+#define VALIDITY_LENGTH_MAX	0x7fffffffUL
+
 /* The units of a day, and of a week, in milliseconds. */
 #define VALIDITY_DAY_MS		86400000.0
 #define VALIDITY_WEEK_MS	604800000.0
@@ -38,6 +42,17 @@
 static int validity_equal_folded(const struct vm_string *string, const char *ascii);
 static int validity_read_only_type(int type);
 static int validity_in_datalist(const struct dom_element *element);
+static int validity_mutable(const struct dom_element *element);
+static struct dom_node *validity_next(struct dom_node *node, const struct dom_node *root);
+static int validity_field(const struct dom_element *element, const struct wb_units *value, unsigned *flags, unsigned *unknown);
+static int validity_radio_missing(const struct dom_element *element);
+static int validity_select_missing(const struct dom_element *element);
+static int validity_option_empty(const struct dom_element *option);
+static int validity_number_field(const struct dom_element *element, int type, const struct wb_units *value, unsigned *flags);
+static int validity_email(const uint16_t *units, size_t length);
+static int validity_alnum(uint16_t unit);
+static long validity_length_limit(const struct dom_element *element, const char *name);
+static int validity_space(uint16_t unit);
 static int validity_decimal(const uint16_t *units, size_t length, double *out);
 static int validity_digits(const uint16_t *units, size_t length, size_t *at, size_t least, size_t most, long *out);
 static int validity_date(const uint16_t *units, size_t length, size_t *at, long *year, long *month, long *day);
@@ -342,6 +357,159 @@ dom_control_range(
 }
 
 /*
+ * Writes the value of a control as its validity is checked into cleared
+ * output storage: the value a script reads, an email input's with its line
+ * breaks and the spaces around it taken away.  Returns 0 or ENOMEM.
+ */
+int
+dom_control_validation_value(
+	const struct dom_element *element,
+	struct wb_units *out)
+{
+	size_t index;
+	size_t start;
+	size_t kept;
+	int type;
+	int dirty;
+	int error;
+
+	/* A file input holds no file of the user's: its value is empty. */
+	wb_units_clear(out);
+	type = -1;
+	if (element->tag == DOM_TAG_INPUT)
+		type = dom_input_type(element);
+	if (type == DOM_INPUT_FILE)
+		return 0;
+
+	/* The value the control shows (a clean one came sanitized; a value of its own is sanitized as a script reads it). */
+	error = dom_control_value((struct dom_element *)element, out);
+	if (error != 0)
+		return error;
+	dirty = element->control != NULL && element->control->dirty;
+	if (element->tag != DOM_TAG_INPUT || type == DOM_INPUT_COLOR)
+		return 0;
+	if (dirty && type == DOM_INPUT_NUMBER)
+		dom_input_number_typed(out);
+	if (dirty) {
+		error = dom_input_sanitize(element, out);
+		if (error != 0)
+			return error;
+	}
+
+	/* An email address is checked without its line breaks and the spaces around it. */
+	if (type != DOM_INPUT_EMAIL)
+		return 0;
+	kept = 0;
+	for (index = 0; index < out->length; index++) {
+		if (out->data[index] != '\r' && out->data[index] != '\n')
+			out->data[kept++] = out->data[index];
+	}
+	start = 0;
+	while (start < kept && validity_space(out->data[start]))
+		start++;
+	while (kept > start && validity_space(out->data[kept - 1U]))
+		kept--;
+	memmove(out->data, out->data + start, (kept - start) * sizeof(out->data[0]));
+	out->length = kept - start;
+
+	/* Succeeded: the value to check is written. */
+	return 0;
+}
+
+/*
+ * Walks the values of a control that are checked one by one: each address
+ * of the list an email input with multiple holds (with the spaces around
+ * it taken away), or the whole value of any other.  *at starts at 0;
+ * returns 1 with the next part in *start and *length, or 0 past the last.
+ */
+int
+dom_control_value_item(
+	const struct dom_element *element,
+	const struct wb_units *value,
+	size_t *at,
+	size_t *start,
+	size_t *length)
+{
+	size_t from;
+	size_t end;
+	int multiple;
+
+	/* Past the last part. */
+	if (*at > value->length)
+		return 0;
+
+	/* The whole value, unless it is a list of addresses. */
+	multiple = element->tag == DOM_TAG_INPUT && dom_input_type(element) == DOM_INPUT_EMAIL &&
+	    dom_attribute_ascii(element, "multiple") != NULL;
+	if (!multiple) {
+		*start = 0;
+		*length = value->length;
+		*at = value->length + 1U;
+		return 1;
+	}
+
+	/* The part up to the next comma. */
+	from = *at;
+	end = from;
+	while (end < value->length && value->data[end] != ',')
+		end++;
+	*at = end + 1U;
+	while (from < end && validity_space(value->data[from]))
+		from++;
+	while (end > from && validity_space(value->data[end - 1U]))
+		end--;
+	*start = from;
+	*length = end - from;
+	return 1;
+}
+
+/*
+ * Finds the flags of a control's constraint validation (DOM_VALIDITY_*, the
+ * ones of ValidityState), whether or not it is validated (dom_control_barred
+ * says that).  The pattern and a URL are not judged here: they need a
+ * regular expression and a URL parser, so their bits are set in *unknown
+ * instead, for the page to decide.  Returns 0 or ENOMEM.
+ */
+int
+dom_control_validity(
+	const struct dom_element *element,
+	unsigned *flags,
+	unsigned *unknown)
+{
+	struct wb_units value;
+	int missing;
+	int error;
+
+	/* The message setCustomValidity gave. */
+	*flags = 0U;
+	*unknown = 0U;
+	if (element->control != NULL && element->control->custom_error)
+		*flags |= DOM_VALIDITY_CUSTOM_ERROR;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+
+	/* A select misses a choice. */
+	if (element->tag == DOM_TAG_SELECT) {
+		missing = validity_mutable(element) && validity_select_missing(element);
+		if (missing)
+			*flags |= DOM_VALIDITY_VALUE_MISSING;
+		return 0;
+	}
+
+	/* Only an input and a textarea hold a value that is checked. */
+	if (element->tag != DOM_TAG_INPUT && element->tag != DOM_TAG_TEXTAREA)
+		return 0;
+	wb_units_init(&value);
+	error = dom_control_validation_value(element, &value);
+	if (error == 0)
+		error = validity_field(element, &value, flags, unknown);
+	wb_units_release(&value);
+
+	/* Succeeded or ran out of memory: the flags found are written. */
+	return error;
+}
+
+/*
  * Finds the default button of a form: the first submit button, in tree
  * order, that the form owns.  NULL when it has none.
  */
@@ -448,6 +616,455 @@ validity_in_datalist(
 			return 1;
 	}
 	return 0;
+}
+
+/* Tells whether the user can change a control: not a disabled one, nor a read-only field. */
+static int
+validity_mutable(
+	const struct dom_element *element)
+{
+	int textual;
+
+	if (dom_element_disabled(element))
+		return 0;
+	textual = element->tag == DOM_TAG_TEXTAREA ||
+	    (element->tag == DOM_TAG_INPUT && validity_read_only_type(dom_input_type(element)));
+	if (textual && dom_attribute_ascii(element, "readonly") != NULL)
+		return 0;
+	return 1;
+}
+
+/* The node after one in tree order, within the tree below a root (NULL after the last). */
+static struct dom_node *
+validity_next(
+	struct dom_node *node,
+	const struct dom_node *root)
+{
+	if (node->first_child != NULL)
+		return node->first_child;
+	while (node != root && node->next == NULL) {
+		node = node->parent;
+		if (node == NULL)
+			return NULL;
+	}
+	if (node == root)
+		return NULL;
+	return node->next;
+}
+
+/* Finds the flags of an input or a textarea whose value is given. */
+static int
+validity_field(
+	const struct dom_element *element,
+	const struct wb_units *value,
+	unsigned *flags,
+	unsigned *unknown)
+{
+	struct vm_string *attribute;
+	size_t at;
+	size_t start;
+	size_t length;
+	long limit;
+	int textarea;
+	int type;
+	int required;
+	int missing;
+	int matches;
+	int textual;
+
+	/* The type of an input; a textarea has none. */
+	textarea = element->tag == DOM_TAG_TEXTAREA;
+	type = -1;
+	if (!textarea)
+		type = dom_input_type(element);
+
+	/* A radio button is missing when a button of its group is required and none is checked; another control when it has no value. */
+	missing = 0;
+	if (type == DOM_INPUT_RADIO) {
+		missing = validity_mutable(element) && validity_radio_missing(element);
+	} else {
+		required = dom_attribute_ascii(element, "required") != NULL && validity_mutable(element);
+		if (required && type == DOM_INPUT_CHECKBOX)
+			missing = !dom_control_checked(element);
+		else if (required && (textarea || validity_read_only_type(type) || type == DOM_INPUT_FILE))
+			missing = value->length == 0;
+	}
+	if (missing)
+		*flags |= DOM_VALIDITY_VALUE_MISSING;
+
+	/* A text field: the length the user left, the address, and what the page judges. */
+	textual = textarea || type == DOM_INPUT_TEXT || type == DOM_INPUT_SEARCH || type == DOM_INPUT_URL ||
+	    type == DOM_INPUT_TEL || type == DOM_INPUT_EMAIL || type == DOM_INPUT_PASSWORD;
+	if (textual) {
+		if (element->control != NULL && element->control->user_edited && value->length != 0) {
+			limit = validity_length_limit(element, "maxlength");
+			if (limit >= 0 && value->length > (size_t)limit)
+				*flags |= DOM_VALIDITY_TOO_LONG;
+			limit = validity_length_limit(element, "minlength");
+			if (limit > 0 && value->length < (size_t)limit)
+				*flags |= DOM_VALIDITY_TOO_SHORT;
+		}
+		if (textarea || value->length == 0)
+			return 0;
+		if (type == DOM_INPUT_EMAIL) {
+			at = 0;
+			while (dom_control_value_item(element, value, &at, &start, &length)) {
+				matches = validity_email(value->data + start, length);
+				if (!matches)
+					*flags |= DOM_VALIDITY_TYPE_MISMATCH;
+			}
+		}
+		if (type == DOM_INPUT_URL)
+			*unknown |= DOM_VALIDITY_TYPE_MISMATCH;
+		attribute = dom_attribute_ascii(element, "pattern");
+		if (attribute != NULL)
+			*unknown |= DOM_VALIDITY_PATTERN_MISMATCH;
+		return 0;
+	}
+
+	/* Only the types with a number view are left to check (a slider keeps its value between its ends). */
+	if (type != DOM_INPUT_NUMBER && type != DOM_INPUT_DATE && type != DOM_INPUT_MONTH && type != DOM_INPUT_WEEK &&
+	    type != DOM_INPUT_TIME && type != DOM_INPUT_DATETIME_LOCAL)
+		return 0;
+	return validity_number_field(element, type, value, flags);
+}
+
+/* Tells whether a radio button's group is required and has no button checked. */
+static int
+validity_radio_missing(
+	const struct dom_element *element)
+{
+	struct vm_string *name;
+	struct dom_element *target;
+	struct dom_element *other;
+	struct dom_node *root;
+	struct dom_node *node;
+	int required;
+	int member;
+
+	/* A button without a name is a group of its own. */
+	name = dom_attribute_ascii(element, "name");
+	if (name == NULL || name->length == 0)
+		return dom_attribute_ascii(element, "required") != NULL && !dom_control_checked(element);
+
+	/* The buttons of the group, in the tree the button is in. */
+	target = (struct dom_element *)element;
+	root = &target->node;
+	while (root->parent != NULL)
+		root = root->parent;
+	required = 0;
+	for (node = root; node != NULL; node = validity_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		other = (struct dom_element *)node;
+		member = dom_input_same_radio_group(target, other);
+		if (!member)
+			continue;
+		if (dom_control_checked(other))
+			return 0;
+		if (dom_attribute_ascii(other, "required") != NULL)
+			required = 1;
+	}
+
+	/* Succeeded: none is checked, so it is missing when one is required. */
+	return required;
+}
+
+/* Tells whether a required select has no choice, or only its placeholder option. */
+static int
+validity_select_missing(
+	const struct dom_element *element)
+{
+	struct dom_element *select;
+	struct dom_element *option;
+	struct dom_node *node;
+	struct vm_string *size;
+	size_t chosen;
+	size_t index;
+	uint16_t unit;
+	unsigned long rows;
+	int first_chosen;
+	int first;
+	int digits;
+
+	if (dom_attribute_ascii(element, "required") == NULL)
+		return 0;
+
+	/* The chosen options, and whether the first option is one of them. */
+	select = (struct dom_element *)element;
+	chosen = 0;
+	first_chosen = 0;
+	first = 1;
+	node = dom_select_option_next(&select->node, NULL);
+	while (node != NULL) {
+		option = (struct dom_element *)node;
+		if (option->option_selected) {
+			chosen++;
+			if (first)
+				first_chosen = 1;
+		}
+		first = 0;
+		node = dom_select_option_next(&select->node, node);
+	}
+	if (chosen == 0)
+		return 1;
+
+	/* A list box has no placeholder option: a size above 1 (its leading digits), or multiple. */
+	if (dom_attribute_ascii(element, "multiple") != NULL)
+		return 0;
+	size = dom_attribute_ascii(element, "size");
+	rows = 0;
+	digits = 0;
+	for (index = 0; size != NULL && index < size->length; index++) {
+		unit = vm_string_at(size, index);
+		if (!digits && (validity_space(unit) || unit == '+'))
+			continue;
+		if (unit < '0' || unit > '9')
+			break;
+		digits = 1;
+		if (rows <= 1UL)
+			rows = rows * 10UL + (unsigned long)(unit - '0');
+	}
+	if (rows > 1UL)
+		return 0;
+
+	/* The placeholder: the first option alone, a child of the select, with the empty value. */
+	node = dom_select_option_next(&select->node, NULL);
+	if (chosen != 1 || !first_chosen || node->parent != &select->node)
+		return 0;
+	return validity_option_empty((const struct dom_element *)node);
+}
+
+/* Tells whether an option's value (its value attribute, else its text) is empty. */
+static int
+validity_option_empty(
+	const struct dom_element *option)
+{
+	const struct dom_character_data *text;
+	struct vm_string *attribute;
+	struct dom_node *root;
+	struct dom_node *node;
+	size_t index;
+
+	attribute = dom_attribute_ascii(option, "value");
+	if (attribute != NULL)
+		return attribute->length == 0;
+
+	/* The text, whose value is empty when it is all spaces. */
+	root = (struct dom_node *)&option->node;
+	for (node = root; node != NULL; node = validity_next(node, root)) {
+		if (node->type != DOM_TEXT && node->type != DOM_CDATA_SECTION)
+			continue;
+		text = (const struct dom_character_data *)node;
+		for (index = 0; index < text->data.length; index++) {
+			if (!validity_space(text->data.data[index]))
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/* Finds the flags of a number, a date or a time: a text that is none, and a value outside its ends or between its steps. */
+static int
+validity_number_field(
+	const struct dom_element *element,
+	int type,
+	const struct wb_units *value,
+	unsigned *flags)
+{
+	struct vm_string *step_text;
+	double number;
+	double low;
+	double high;
+	double step;
+	double base;
+	double start;
+	double scale;
+	double steps;
+	int has_low;
+	int has_high;
+	int has_step;
+	int any;
+	int error;
+
+	/* A number field whose typed text is not a number has the empty value and bad input. */
+	if (value->length == 0) {
+		if (type == DOM_INPUT_NUMBER && element->control != NULL && element->control->dirty && element->control->value.length != 0)
+			*flags |= DOM_VALIDITY_BAD_INPUT;
+		return 0;
+	}
+	error = dom_input_number(type, value->data, value->length, &number);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0) {
+		*flags |= DOM_VALIDITY_BAD_INPUT;
+		return 0;
+	}
+
+	/* The ends; a text that is none is no end.  A time whose min is after its max wraps around midnight. */
+	error = dom_input_attribute_number(element, type, "min", &low);
+	if (error == ENOMEM)
+		return error;
+	has_low = error == 0;
+	error = dom_input_attribute_number(element, type, "max", &high);
+	if (error == ENOMEM)
+		return error;
+	has_high = error == 0;
+	if (type == DOM_INPUT_TIME && has_low && has_high && low > high) {
+		if (number < low && number > high)
+			*flags |= DOM_VALIDITY_RANGE_UNDERFLOW | DOM_VALIDITY_RANGE_OVERFLOW;
+	} else {
+		if (has_low && number < low)
+			*flags |= DOM_VALIDITY_RANGE_UNDERFLOW;
+		if (has_high && number > high)
+			*flags |= DOM_VALIDITY_RANGE_OVERFLOW;
+	}
+
+	/* The step, with the type's default and scale; "any" has none. */
+	step_text = dom_attribute_ascii(element, "step");
+	any = step_text != NULL && validity_equal_folded(step_text, "any");
+	if (any)
+		return 0;
+	error = dom_input_attribute_number(element, DOM_INPUT_NUMBER, "step", &step);
+	if (error == ENOMEM)
+		return error;
+	has_step = error == 0 && step > 0.0;
+	scale = 1.0;
+	base = 0.0;
+	switch (type) {
+	case DOM_INPUT_DATE:
+		scale = VALIDITY_DAY_MS;
+		break;
+	case DOM_INPUT_WEEK:
+		scale = VALIDITY_WEEK_MS;
+		base = -259200000.0;
+		break;
+	case DOM_INPUT_TIME:
+	case DOM_INPUT_DATETIME_LOCAL:
+		scale = 1000.0;
+		break;
+	default:
+		break;
+	}
+	if (!has_step)
+		step = type == DOM_INPUT_TIME || type == DOM_INPUT_DATETIME_LOCAL ? 60.0 : 1.0;
+	if (type == DOM_INPUT_MONTH || type == DOM_INPUT_DATE || type == DOM_INPUT_WEEK) {
+		step = floor(step + 0.5);
+		if (step < 1.0)
+			step = 1.0;
+	}
+	step *= scale;
+
+	/* The values are the steps from the min, else from the value attribute, else from the type's base. */
+	if (has_low) {
+		base = low;
+	} else {
+		error = dom_input_attribute_number(element, type, "value", &start);
+		if (error == ENOMEM)
+			return error;
+		if (error == 0)
+			base = start;
+	}
+	steps = (number - base) / step;
+	if (fabs(steps - floor(steps + 0.5)) > 1e-9 * fmax(1.0, fabs(steps)))
+		*flags |= DOM_VALIDITY_STEP_MISMATCH;
+	return 0;
+}
+
+/* Tells whether a text is a valid email address, as the HTML Standard's expression has it. */
+static int
+validity_email(
+	const uint16_t *units,
+	size_t length)
+{
+	static const char local_marks[] = ".!#$%&'*+/=?^_`{|}~-";
+	size_t index;
+	size_t label;
+	uint16_t unit;
+	int alnum;
+
+	/* The local part: one or more of the characters it takes, up to the "@". */
+	for (index = 0; index < length && units[index] != '@'; index++) {
+		unit = units[index];
+		alnum = validity_alnum(unit);
+		if (!alnum && (unit == 0 || unit > 0x7fU || strchr(local_marks, (int)unit) == NULL))
+			return 0;
+	}
+	if (index == 0 || index >= length)
+		return 0;
+	index++;
+
+	/* The labels of the domain: letters, digits and inner hyphens, 63 at most, with a dot between them. */
+	for (;;) {
+		label = 0;
+		if (index >= length || !validity_alnum(units[index]))
+			return 0;
+		while (index < length && units[index] != '.') {
+			unit = units[index];
+			if (!validity_alnum(unit) && unit != '-')
+				return 0;
+			index++;
+			label++;
+		}
+		if (label > 63U || units[index - 1U] == '-')
+			return 0;
+		if (index >= length)
+			return 1;
+		index++;
+	}
+}
+
+/* Tells whether a unit is an ASCII letter or digit. */
+static int
+validity_alnum(
+	uint16_t unit)
+{
+	return (unit >= '0' && unit <= '9') || (unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z');
+}
+
+/* Reads maxlength or minlength: the digits after the spaces and a plus, or -1 when there is none. */
+static long
+validity_length_limit(
+	const struct dom_element *element,
+	const char *name)
+{
+	struct vm_string *attribute;
+	unsigned long number;
+	size_t index;
+	uint16_t unit;
+	int digits;
+
+	attribute = dom_attribute_ascii(element, name);
+	if (attribute == NULL)
+		return -1L;
+	index = 0;
+	while (index < attribute->length && validity_space(vm_string_at(attribute, index)))
+		index++;
+	if (index < attribute->length && vm_string_at(attribute, index) == '+')
+		index++;
+	number = 0;
+	digits = 0;
+	for (; index < attribute->length; index++) {
+		unit = vm_string_at(attribute, index);
+		if (unit < '0' || unit > '9')
+			break;
+		digits = 1;
+		if (number < VALIDITY_LENGTH_MAX / 10UL)
+			number = number * 10UL + (unsigned long)(unit - '0');
+		else
+			number = VALIDITY_LENGTH_MAX;
+	}
+	if (!digits)
+		return -1L;
+	return (long)number;
+}
+
+/* Tells whether a unit is one of the HTML Standard's ASCII whitespace. */
+static int
+validity_space(
+	uint16_t unit)
+{
+	return unit == ' ' || unit == '\t' || unit == '\n' || unit == '\f' || unit == '\r';
 }
 
 /*

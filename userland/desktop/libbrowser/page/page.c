@@ -2424,6 +2424,7 @@ page_engine_fresh(
 	if (error == 0) {
 		if (page->visited_urls.count != 0)
 			css_engine_set_visited_lookup(page->css, page_link_visited, page);
+		css_engine_set_control_check(page->css, bind_control_check, NULL);
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
 		page_update_color_scheme(page);
@@ -6628,6 +6629,7 @@ page_gather_styles(
 	page->cache.engines++;
 	if (page->visited_urls.count != 0)
 		css_engine_set_visited_lookup(page->css, page_link_visited, page);
+	css_engine_set_control_check(page->css, bind_control_check, NULL);
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
 	page_update_color_scheme(page);

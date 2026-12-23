@@ -402,6 +402,13 @@ struct dom_control {
 	int checked_initialized;
 	/* Independent input presentation state, initially false and copied by cloning. */
 	int indeterminate;
+	/* Whether the value was last changed by the user's edit (tooLong and tooShort hold only then); a script's value and a reset clear it. */
+	int user_edited;
+	/* Whether setCustomValidity gave the control a message that is not empty. */
+	int custom_error;
+	/* What the page's validity check keeps of the control (its compiled pattern), and how to free it (NULL: nothing). */
+	void *check_cache;
+	void (*check_cache_free)(void *cache);
 	struct wb_units preedit;
 	size_t preedit_cursor;
 	/* Where the composed text's chosen part (an input method's clause) starts, in units; the part runs to preedit_cursor, none when it is not before it. */
@@ -1270,10 +1277,27 @@ int dom_input_number(int type, const uint16_t *units, size_t length, double *out
 int dom_input_attribute_number(const struct dom_element *element, int type, const char *name, double *out);
 int dom_control_barred(const struct dom_element *element);
 int dom_control_range(const struct dom_element *element);
+
+/* The flags of a control's constraint validation (dom_control_validity), one for each of ValidityState's, in its order. */
+#define DOM_VALIDITY_VALUE_MISSING	0x001U
+#define DOM_VALIDITY_TYPE_MISMATCH	0x002U
+#define DOM_VALIDITY_PATTERN_MISMATCH	0x004U
+#define DOM_VALIDITY_TOO_LONG		0x008U
+#define DOM_VALIDITY_TOO_SHORT		0x010U
+#define DOM_VALIDITY_RANGE_UNDERFLOW	0x020U
+#define DOM_VALIDITY_RANGE_OVERFLOW	0x040U
+#define DOM_VALIDITY_STEP_MISMATCH	0x080U
+#define DOM_VALIDITY_BAD_INPUT		0x100U
+#define DOM_VALIDITY_CUSTOM_ERROR	0x200U
+
+int dom_control_validity(const struct dom_element *element, unsigned *flags, unsigned *unknown);
+int dom_control_validation_value(const struct dom_element *element, struct wb_units *out);
+int dom_control_value_item(const struct dom_element *element, const struct wb_units *value, size_t *at, size_t *start, size_t *length);
 struct dom_element *dom_form_default_button(const struct dom_element *form);
 
 /* The value sanitization of an input by its type, all but that of a color (sanitize.c). */
 int dom_input_sanitize(const struct dom_element *element, struct wb_units *units);
+void dom_input_number_typed(struct wb_units *units);
 
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);
@@ -1285,6 +1309,7 @@ int dom_input_set_value(struct dom_element *element, const uint16_t *units, size
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_control_take_edit(struct dom_element *element, struct wb_units *before);
+int dom_control_set_custom_error(struct dom_element *element, int custom);
 void dom_control_select(struct dom_control *control, size_t start, size_t end, int backward);
 void dom_control_collapse(struct dom_control *control, size_t offset);
 void dom_control_clamp(struct dom_control *control, size_t length);

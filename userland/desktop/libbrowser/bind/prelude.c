@@ -94,6 +94,7 @@ static int prelude_element_target(struct vm_realm *realm, vm_value this_value, c
 static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2304,6 +2305,33 @@ prelude_control_text(
 	if (element->control == NULL || !element->control->dirty)
 		return bind_string(realm, "", result);
 	return bind_units(realm, element->control->value.data, element->control->value.length, result);
+}
+
+/* controlSetCustomError(element, custom): keeps whether setCustomValidity gave the control a message, which :valid and :invalid read. */
+static int
+prelude_control_set_custom_error(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	int custom;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a control. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlSetCustomError: parameter 1 is not an element.");
+
+	/* Succeeded: the control keeps whether it has a message. */
+	custom = vm_to_boolean(js_argument(args, count, 1));
+	status = dom_control_set_custom_error((struct dom_element *)node, custom);
+	*result = VM_VALUE_UNDEFINED;
+	return status;
 }
 
 /* The form a native's argument is (NULL for anything else). */
@@ -7863,6 +7891,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlText", 1, prelude_control_text, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlText", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "controlSetCustomError", 2, prelude_control_set_custom_error, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "controlSetCustomError", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "documentBase", 1, prelude_document_base, NULL, &function);
 	if (status == 0)

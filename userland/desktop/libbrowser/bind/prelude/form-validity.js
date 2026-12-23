@@ -273,7 +273,9 @@
         control(this, 'setCustomValidity');
         if (arguments.length < 1)
           throw new TypeError("Failed to execute 'setCustomValidity' on '" + name + "': 1 argument required, but only 0 present.");
-        WEAK_MAP_SET(CUSTOM, this, String(error));
+        var text = String(error);
+        native.controlSetCustomError(this, text !== '');
+        WEAK_MAP_SET(CUSTOM, this, text);
       });
     });
     // A form checks each of its submittable elements in tree order; reportValidity focuses the first whose invalid was not canceled.

@@ -163,6 +163,7 @@ bind_style_context_engine(
 			return error;
 		}
 		context->heap = window->realm->heap;
+		css_engine_set_control_check(context->engine, bind_control_check, NULL);
 		error = bind_reflection_base(window->document, &context->base);
 		if (error == ENOMEM) {
 			style_context_destroy(context);
@@ -304,6 +305,7 @@ bind_style_context_query_engine(
 			window->query_css = NULL;
 			return error;
 		}
+		css_engine_set_control_check(window->query_css, bind_control_check, NULL);
 	}
 
 	/* What a selector may ask of the window, as the cascade is told it. */
