@@ -2071,6 +2071,8 @@ void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver res
 /* Sets how the URLs of an element's style attribute are made absolute, by the element (it is used in place of the resolver above when set). */
 void css_engine_set_element_url_resolver(struct css_engine *engine, css_element_url_resolver resolve, void *context);
 int css_engine_has_keyframes(const struct css_engine *engine, const struct vm_string *name);
+/* Tells whether any sheet has a rule inside @starting-style. */
+int css_engine_has_starting(const struct css_engine *engine);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
 void css_engine_set_container_lookup(struct css_engine *engine, css_container_lookup lookup, void *context);
@@ -2195,10 +2197,12 @@ void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *co
 void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
 /*
  * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)
- * giving the values a first change starts from; gives ENOMEM when it cannot.
+ * giving the values a first change starts from; gives ENOMEM when it cannot.  starting tells that before is the element's starting
+ * style (@starting-style), which a change starts from whether or not the last layout showed the element.
  */
 int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, int pseudo,
-    const struct css_style *before, struct css_style *style, int ticked);
+    const struct css_style *before, struct css_style *style, int ticked,
+    int starting);
 /* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
 void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */

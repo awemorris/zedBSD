@@ -579,6 +579,8 @@ index_features(
 	features = 0U;
 	for (index = 0; index < sheet->rule_count; index++) {
 		rule = &sheet->rules[index];
+		if (rule->starting)
+			features |= CASCADE_FEATURE_STARTING;
 		for (at = 0; at < rule->selector_count; at++)
 			index_features_selector(&rule->selectors[at], &features);
 		for (scope = rule->scope; scope != NULL; scope = scope->parent) {

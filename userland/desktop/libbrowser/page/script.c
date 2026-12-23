@@ -5625,11 +5625,11 @@ script_settle_rounds(
 		 * A document changed since its layout, whose styles may start an animation or a transition, is laid out in
 		 * the next frame, as the window's frames lay it out: the clock leaps from timer to timer, so without a frame
 		 * of its own what a script set would wait for the next layout a script forces.  One whose last layout had
-		 * neither, with no @keyframes rule, is left to the layouts asked for.  A page whose frames follow the presents
-		 * of a drawing thread has its frames already.
+		 * neither, with no @keyframes rule nor any rule inside @starting-style, is left to the layouts asked for.  A page whose
+		 * frames follow the presents of a drawing thread has its frames already.
 		 */
 		if (!page->frames_presented && page->window != NULL && page->css != NULL && page_needs_layout(page) &&
-		    (!page->motions_none || css_engine_has_keyframes(page->css, NULL))) {
+		    (!page->motions_none || css_engine_has_keyframes(page->css, NULL) || css_engine_has_starting(page->css))) {
 			error = bind_rendering_request(page->window);
 			if (error != 0)
 				return error;
