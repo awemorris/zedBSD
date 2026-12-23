@@ -181,8 +181,8 @@ change_note(
 	int connected;
 	int boxless;
 
-	/* Whether a control is valid is a state as any other to the selectors, but no box is made of it. */
-	boxless = kind == DOM_CHANGE_VALIDITY;
+	/* Whether a control is valid, or a custom element is defined, is a state as any other to the selectors, but no box is made of it. */
+	boxless = kind == DOM_CHANGE_VALIDITY || kind == DOM_CHANGE_DEFINED;
 	if (boxless)
 		kind = DOM_CHANGE_STATE;
 
