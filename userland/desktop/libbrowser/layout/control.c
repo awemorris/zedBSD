@@ -400,6 +400,7 @@ range_measure(
 {
 	struct layout_box *track;
 	struct layout_box *thumb;
+	const struct css_style *flow;
 	layout_unit along;
 	layout_unit across;
 	layout_unit side;
@@ -419,7 +420,11 @@ range_measure(
 	range->vertical = 0;
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		range->vertical = 1;
-	range->reversed = layout_range_reversed(box->style);
+	/* The end it starts from is the track's, which its rules may turn (the arrow keys keep the slider's). */
+	flow = box->style;
+	if (box->range_track != NULL)
+		flow = box->range_track->style;
+	range->reversed = layout_range_reversed(flow);
 	from_right = 0;
 	if (box->style->writing_mode == CSS_WRITING_VERTICAL_RL)
 		from_right = 1;
