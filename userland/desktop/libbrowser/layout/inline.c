@@ -21,9 +21,9 @@
  *
  * The first pass sets every piece on the baseline; inline boxes contribute
  * their style (through the text they hold) but no borders or padding yet.
- * The floats among the content are placed first, at the content's top
- * (not at the line they are on, in this pass), and each line is as wide
- * as the floats beside it leave.
+ * A float among the content goes to its side at the top of the line it
+ * comes on when it fits beside what the line has, and below the line when
+ * it does not; each line is as wide as the floats beside it leave.
  */
 
 #include "layout/layout.h"
@@ -77,6 +77,20 @@ struct inline_lone {
 	struct layout_box *box;
 	size_t at;
 	int brk;
+};
+
+/*
+ * The walk over a block's floats while its lines are made: the first placed
+ * are placed, the first seen are met (those met and not placed wait to go
+ * below the line), and the mark is where the walk was when the line being
+ * made began, which a line made again goes back to.
+ */
+struct inline_float_walk {
+	size_t placed;
+	size_t seen;
+	size_t mark_placed;
+	size_t mark_seen;
+	size_t mark_rects;
 };
 
 /*
@@ -319,7 +333,9 @@ static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, 
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t begin, size_t start, size_t end, unsigned int cuts, const struct wb_vector *lone, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
 static int inline_justify_gap(const struct inline_piece *pieces, size_t index, size_t end);
 static int inline_finish_pieces(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_unseen *unseen, const struct inline_bidi_context *bidi, size_t bidi_start, size_t bidi_end, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int wrapped);
-static int inline_place_floats(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t count, const struct wb_vector *floats, size_t from, size_t *placed, layout_unit top);
+static int inline_place_floats(struct layout_tree *tree, struct layout_box *box, const struct wb_vector *floats, struct inline_float_walk *walk, size_t upto, layout_unit top);
+static int inline_meet_floats(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t index, const struct wb_vector *floats, struct inline_float_walk *walk, layout_unit cursor, layout_unit x, layout_unit line_width, int content, int *moved);
+static void inline_floats_undo(struct layout_tree *tree, struct inline_float_walk *walk);
 static void inline_room(struct layout_tree *tree, struct layout_box *box, layout_unit cursor, layout_unit band, int first, layout_unit *left, layout_unit *width, layout_unit *room);
 static void inline_indent(const struct layout_box *box, layout_unit *left, layout_unit *width);
 static int inline_line_settled(struct layout_tree *tree, const struct layout_box *box, const struct wb_vector *lines, layout_unit before, layout_unit line_left, layout_unit line_width);
@@ -2095,12 +2111,13 @@ inline_build_lines(
 	size_t begin;
 	size_t start;
 	size_t index;
-	size_t placed;
+	struct inline_float_walk walk;
 	unsigned int rest;
 	int opened;
 	int retries;
 	int wrap_lines;
 	int wraps;
+	int moved;
 	int error;
 
 	/* The block's lines are made again from the start of its store; the lines it had are gone. */
@@ -2137,15 +2154,29 @@ inline_build_lines(
 	band = 0;
 	retries = 0;
 
-	/* The floats before the first forced break go to their sides at the top. */
-	placed = 0;
-	error = inline_place_floats(tree, box, pieces, count, floats, 0, &placed, cursor);
+	/* The floats of vertical lines all go to their sides at the top; the others as the lines meet them. */
+	memset(&walk, 0, sizeof(walk));
+	error = box->vertical_inline ? inline_place_floats(tree, box, floats, &walk, floats->count, cursor) : 0;
 	if (error != 0) {
 		wb_vector_release(&lines);
 		return error;
 	}
 	inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 	while (index < count || start < count) {
+		/* The floats before the piece go to their sides, or wait for the line's end; a line made again starts after those at its start. */
+		error = inline_meet_floats(tree, box, pieces, start, index, floats, &walk, cursor, x, line_width, line_content, &moved);
+		if (error != 0) {
+			wb_vector_release(&lines);
+			return error;
+		}
+		if (moved)
+			inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
+		if (index == start) {
+			walk.mark_placed = walk.placed;
+			walk.mark_seen = walk.seen;
+			walk.mark_rects = tree->floats != NULL ? tree->floats->count : 0U;
+		}
+
 		/* The last line, when no piece is left. */
 		if (index >= count) {
 			before = cursor;
@@ -2159,6 +2190,7 @@ inline_build_lines(
 				lines.count--;
 				cursor = before;
 				retries++;
+				inline_floats_undo(tree, &walk);
 				index = start;
 				x = 0;
 				opened = 0;
@@ -2237,6 +2269,7 @@ inline_build_lines(
 					lines.count--;
 					cursor = before;
 					retries++;
+					inline_floats_undo(tree, &walk);
 					index = start;
 					x = 0;
 					opened = 0;
@@ -2245,7 +2278,12 @@ inline_build_lines(
 					continue;
 				}
 
-				/* The rest of the word starts the next line. */
+				/* The floats that waited go below the line; the rest of the word starts the next line. */
+				error = inline_place_floats(tree, box, floats, &walk, walk.seen, cursor);
+				if (error != 0) {
+					wb_vector_release(&lines);
+					return error;
+				}
 				pieces[index].text += units;
 				pieces[index].length -= units;
 				pieces[index].width -= head;
@@ -2299,6 +2337,7 @@ inline_build_lines(
 				lines.count--;
 				cursor = before;
 				retries++;
+				inline_floats_undo(tree, &walk);
 				index = start;
 				x = 0;
 				opened = 0;
@@ -2307,19 +2346,17 @@ inline_build_lines(
 				continue;
 			}
 
-			/* A break that clears floats starts the next line below them. */
+			/* The floats that waited go below the line; a break that clears floats starts the next line below them. */
+			error = inline_place_floats(tree, box, floats, &walk, walk.seen, cursor);
+			if (error != 0) {
+				wb_vector_release(&lines);
+				return error;
+			}
 			if (pieces[index].box != NULL && pieces[index].box->kind == LAYOUT_LINE_BREAK &&
 			    pieces[index].box->style->clear != CSS_FLOAT_NONE) {
 				below = layout_clearance(tree, pieces[index].box->style->clear);
 				if (below > cursor)
 					cursor = below;
-			}
-
-			/* The floats after the break, up to the next one, go to their sides no higher than the next line. */
-			error = inline_place_floats(tree, box, pieces, count, floats, index + 1U, &placed, cursor);
-			if (error != 0) {
-				wb_vector_release(&lines);
-				return error;
 			}
 
 			/* The next line starts after the break. */
@@ -2360,6 +2397,7 @@ inline_build_lines(
 				lines.count--;
 				cursor = before;
 				retries++;
+				inline_floats_undo(tree, &walk);
 				index = start;
 				x = 0;
 				opened = 0;
@@ -2368,7 +2406,12 @@ inline_build_lines(
 				continue;
 			}
 
-			/* The next line starts with the word. */
+			/* The floats that waited go below the line; the next line starts with the word. */
+			error = inline_place_floats(tree, box, floats, &walk, walk.seen, cursor);
+			if (error != 0) {
+				wb_vector_release(&lines);
+				return error;
+			}
 			begin = index;
 			start = index;
 			rest = 0;
@@ -2386,6 +2429,13 @@ inline_build_lines(
 		if (!pieces[index].space && pieces[index].edge == 0)
 			line_content = 1;
 		index++;
+	}
+
+	/* The floats left (those that waited, and those after the last piece) go below the last line. */
+	error = inline_place_floats(tree, box, floats, &walk, floats->count, cursor);
+	if (error != 0) {
+		wb_vector_release(&lines);
+		return error;
 	}
 
 	/* Moves the lines into the arena. */
@@ -4524,51 +4574,128 @@ layout_leading_above(layout_unit leading)
 }
 
 /*
- * Lays out and places the floats among a block's inline content (not inside
- * boxes out of the flow, inline blocks or other floats) that come before the
- * first forced break at or after the piece from (all of them in vertical
- * lines): each goes to its side no higher than top, the top of the line it
- * comes on.  placed counts the floats already placed.
+ * Places the floats among a block's inline content (not inside boxes out of
+ * the flow, inline blocks or other floats) from the first not placed up to
+ * upto, each at its side no higher than top; those not met yet are laid out
+ * (shrunk to fit) first.
  */
 static int
 inline_place_floats(
 	struct layout_tree *tree,
 	struct layout_box *box,
-	const struct inline_piece *pieces,
-	size_t count,
 	const struct wb_vector *floats,
-	size_t from,
-	size_t *placed,
+	struct inline_float_walk *walk,
+	size_t upto,
 	layout_unit top)
 {
 	const struct inline_lone *items;
 	layout_unit origin_x;
 	layout_unit origin_y;
-	size_t end;
 	int error;
 
-	/* Where the next forced break is. */
-	end = from;
-	while (end < count && (box->vertical_inline || !pieces[end].forced_break))
-		end++;
-
-	/* Each float shrinks to fit and goes to its side. */
 	items = floats->items;
 	origin_x = tree->origin_x;
 	origin_y = tree->origin_y;
-	while (*placed < floats->count && (end >= count || items[*placed].at <= end)) {
-		error = layout_shrink_to_fit(tree, items[*placed].box, box->width);
-		tree->origin_x = origin_x;
-		tree->origin_y = origin_y;
+	for (; walk->placed < upto; walk->placed++) {
+		error = 0;
+		if (walk->placed >= walk->seen) {
+			error = layout_shrink_to_fit(tree, items[walk->placed].box, box->width);
+			tree->origin_x = origin_x;
+			tree->origin_y = origin_y;
+		}
 		if (error == 0)
-			error = layout_place_float(tree, items[*placed].box, top, box->width);
+			error = layout_place_float(tree, items[walk->placed].box, top, box->width);
 		if (error != 0)
 			return error;
-		(*placed)++;
 	}
+	if (walk->seen < upto)
+		walk->seen = upto;
 
 	/* Succeeded: those floats are placed. */
 	return 0;
+}
+
+/*
+ * Meets the floats that come before the piece index on the line being made
+ * (from start, at cursor, x wide so far, in line_width): each is laid out
+ * and goes to its side at the line's top when the line has no content yet,
+ * or when it fits beside what the line has (without the spaces at its end),
+ * no float before it waits and nothing holds it below the line's top;
+ * otherwise it waits to go below the line.  moved tells whether a float was
+ * placed, which changes the line's room.
+ */
+static int
+inline_meet_floats(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct inline_piece *pieces,
+	size_t start,
+	size_t index,
+	const struct wb_vector *floats,
+	struct inline_float_walk *walk,
+	layout_unit cursor,
+	layout_unit x,
+	layout_unit line_width,
+	int content,
+	int *moved)
+{
+	const struct inline_lone *items;
+	struct layout_box *side;
+	layout_unit origin_x;
+	layout_unit origin_y;
+	layout_unit outer;
+	size_t back;
+	int error;
+
+	*moved = 0;
+	items = floats->items;
+	origin_x = tree->origin_x;
+	origin_y = tree->origin_y;
+	while (walk->seen < floats->count && items[walk->seen].at <= index) {
+		side = items[walk->seen].box;
+		error = layout_shrink_to_fit(tree, side, box->width);
+		tree->origin_x = origin_x;
+		tree->origin_y = origin_y;
+		if (error != 0)
+			return error;
+		walk->seen++;
+
+		/* A float after one that waits waits too. */
+		if (walk->placed + 1U != walk->seen)
+			continue;
+
+		/* Beside the line's content, without its collapsed spaces at the end, and no lower than the line's top. */
+		if (content) {
+			for (back = index; back > start && (pieces[back - 1U].space || pieces[back - 1U].edge != 0); back--) {
+				if (pieces[back - 1U].space)
+					x -= pieces[back - 1U].width;
+			}
+			outer = side->margin[CSS_LEFT] + side->border[CSS_LEFT] + side->padding[CSS_LEFT] + side->width +
+			    side->padding[CSS_RIGHT] + side->border[CSS_RIGHT] + side->margin[CSS_RIGHT];
+			if (x + outer > line_width || layout_float_floor(tree, side->style->clear) > cursor)
+				continue;
+		}
+		error = layout_place_float(tree, side, cursor, box->width);
+		if (error != 0)
+			return error;
+		walk->placed++;
+		*moved = 1;
+	}
+
+	/* Succeeded: the floats met are placed or wait. */
+	return 0;
+}
+
+/* Takes back the floats placed since the line being made began, which is made again. */
+static void
+inline_floats_undo(
+	struct layout_tree *tree,
+	struct inline_float_walk *walk)
+{
+	walk->placed = walk->mark_placed;
+	walk->seen = walk->mark_seen;
+	if (tree->floats != NULL && tree->floats->count > walk->mark_rects)
+		tree->floats->count = walk->mark_rects;
 }
 
 /*
