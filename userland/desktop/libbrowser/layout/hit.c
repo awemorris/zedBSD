@@ -1904,7 +1904,7 @@ static int
 hit_target(
 	const struct layout_box *box)
 {
-	return box->style->pointer_events == 0 && box->style->visibility == 0;
+	return box->style->pointer_events == 0 && box->style->visibility == 0 && box->style->inert == 0;
 }
 
 /* Tells whether a point is inside the padding boxes, on the axes each clips, of every box that clips a layer's painting. */

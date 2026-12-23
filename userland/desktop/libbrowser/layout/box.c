@@ -5669,6 +5669,7 @@ box_anonymous_style(
 	style->overflow_wrap = parent->overflow_wrap;
 	style->cursor = parent->cursor;
 	style->pointer_events = parent->pointer_events;
+	style->inert = parent->inert;
 	style->image_rendering = parent->image_rendering;
 	style->orphans = parent->orphans;
 	style->widows = parent->widows;
