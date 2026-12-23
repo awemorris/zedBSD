@@ -4,19 +4,19 @@ tar \- create, list and extract tape archives
 .SH SYNOPSIS
 \fBtar\fR {\fBc\fR|\fBr\fR|\fBt\fR|\fBx\fR}[\fBvzOmpo\fR][\fBf\fR \fIarchive\fR] [\fIoption\fR...] [\fIfile\fR | \fIpattern\fR...]
 .br
-\fBtar\fR \fB\-c\fR [\fB\-vz\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-C\fR \fIdirectory\fR] \fIfile\fR...
+\fBtar\fR \fB\-c\fR [\fB\-vz\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-C\fR \fIdirectory\fR] [\fB\-T\fR \fIlist\fR] \fIfile\fR...
 .br
-\fBtar\fR \fB\-r\fR [\fB\-v\fR] \fB\-f\fR \fIarchive\fR [\fB\-C\fR \fIdirectory\fR] \fIfile\fR...
+\fBtar\fR \fB\-r\fR [\fB\-v\fR] \fB\-f\fR \fIarchive\fR [\fB\-C\fR \fIdirectory\fR] [\fB\-T\fR \fIlist\fR] \fIfile\fR...
 .br
-\fBtar\fR \fB\-t\fR [\fB\-vz\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-\-strip\-components\fR \fIn\fR] [\fIpattern\fR...]
+\fBtar\fR \fB\-t\fR [\fB\-vz\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-T\fR \fIlist\fR] [\fB\-\-strip\-components\fR \fIn\fR] [\fIpattern\fR...]
 .br
-\fBtar\fR \fB\-x\fR [\fB\-vzOmpo\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-C\fR \fIdirectory\fR] [\fB\-\-strip\-components\fR \fIn\fR] [\fIpattern\fR...]
+\fBtar\fR \fB\-x\fR [\fB\-vzOmpo\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-C\fR \fIdirectory\fR] [\fB\-T\fR \fIlist\fR] [\fB\-\-strip\-components\fR \fIn\fR] [\fIpattern\fR...]
 .SH DESCRIPTION
 \fBtar\fR writes files into an archive, adds them to one, lists one, or extracts the files it holds.
 It writes the \fBustar\fR format and reads \fBustar\fR, \fBpax\fR extended headers and the long names of GNU \fBtar\fR.
 It is \fBpax\fR(1)'s program run by the name \fBtar\fR, with \fBtar\fR's command line.
 .PP
-The function letter and the other letters may be bundled in the first argument without a dash, the old form (\fBtar xzf archive.tar.gz\fR); the letters that take an argument (\fBf\fR and \fBC\fR) then take the arguments after the bundle, in order.
+The function letter and the other letters may be bundled in the first argument without a dash, the old form (\fBtar xzf archive.tar.gz\fR); the letters that take an argument (\fBf\fR, \fBC\fR and \fBT\fR) then take the arguments after the bundle, in order.
 They may also be given as options with a dash (\fBtar \-x \-z \-f archive.tar.gz\fR, or \fBtar \-xzf archive.tar.gz\fR), and the options may come after the operands.
 \fB\-\-\fR ends the options.
 .PP
@@ -25,12 +25,12 @@ On reading, data compressed by \fBgzip\fR or \fBcompress\fR is recognized by its
 .PP
 When creating or adding, each \fIfile\fR operand is archived, with the files under it when it is a directory.
 A leading \fB/\fR is removed from the names stored.
-When listing or extracting, the \fIpattern\fR operands select the members whose names they match as \fBfnmatch\fR(3) patterns, and the members under a directory they name; with no pattern every member is selected.
+When listing or extracting, the \fIpattern\fR operands select the members whose names they match as \fBfnmatch\fR(3) patterns or are the same as, and the members under a directory they name; with no pattern every member is selected.
 A member whose name is absolute or has a \fB..\fR component is not extracted.
 .SH FUNCTIONS
 .TP
 \fBc\fR, \fB\-c\fR, \fB\-\-create\fR
-Create an archive of the \fIfile\fR operands. An archive of nothing is not created.
+Create an archive of the \fIfile\fR operands. An archive of nothing is not created, unless a \fB\-T\fR list named nothing.
 .TP
 \fBr\fR, \fB\-r\fR, \fB\-\-append\fR
 Add the \fIfile\fR operands to the end of an archive file, which is made if it does not exist. The archive must not be compressed or standard output.
@@ -47,6 +47,21 @@ The archive. \fB\-\fR, which is also the default, is standard input for listing 
 .TP
 \fBC\fR \fIdirectory\fR, \fB\-C\fR \fIdirectory\fR, \fB\-\-directory=\fR\fIdirectory\fR
 Change to \fIdirectory\fR. When creating or adding, the \fIfile\fR operands after it are taken from there, and a later \fB\-C\fR is relative to it. When extracting, the members are extracted there. The archive is opened first, so its name is relative to the directory \fBtar\fR started in.
+.TP
+\fBT\fR \fIlist\fR, \fB\-T\fR \fIlist\fR, \fB\-\-files\-from=\fR\fIlist\fR
+Take operands from the file \fIlist\fR, or from standard input when \fIlist\fR is \fB\-\fR: each line is a \fIfile\fR, or a \fIpattern\fR when listing or extracting, and stands where \fB\-T\fR was given among the other operands and the \fB\-C\fR options.
+An empty line is passed over, the last line needs no newline, and everything else on a line, a carriage return or a backslash too, is a part of the name.
+A line that begins with a \fB\-\fR, after any blanks, is refused, because GNU \fBtar\fR takes it for an option; \fB\-\-verbatim\-files\-from\fR takes it for a name.
+.IP
+\fB\-T\fR may be given more than once.
+The lists are read before the archive is opened, so their names are relative to the directory \fBtar\fR started in, and no archive is made or changed when one cannot be read.
+Creating from an empty list makes an empty archive; listing or extracting with one selects every member, as no \fIpattern\fR does.
+.TP
+\fB\-\-verbatim\-files\-from\fR
+In the \fB\-T\fR lists after it, take a line that begins with a \fB\-\fR for a name.
+.TP
+\fB\-\-null\fR
+In the \fB\-T\fR lists after it, a NUL ends each name instead of a newline, as \fBfind \-print0\fR writes them. It implies \fB\-\-verbatim\-files\-from\fR.
 .TP
 \fBz\fR, \fB\-z\fR, \fB\-\-gzip\fR, \fB\-\-gunzip\fR
 Compress the archive with \fBgzip\fR when creating it; read it through \fBgzip\fR when listing or extracting.
@@ -81,7 +96,7 @@ Success.
 A file could not be archived or a member could not be extracted; the others were handled.
 .TP
 2
-The command could not run: the usage was wrong, the archive could not be opened, it is damaged or cut short, or \fBgzip\fR failed.
+The command could not run: the usage was wrong, a \fB\-T\fR list could not be read, the archive could not be opened, it is damaged or cut short, or \fBgzip\fR failed.
 .SH EXAMPLES
 Extract a release tarball:
 .RS
@@ -111,6 +126,13 @@ tar czf project.tar.gz \-C /home/user project
 .EE
 .RE
 .PP
+Archive the files \fBfind\fR(1) names, whatever their names hold:
+.RS
+.EX
+find src \-name '*.c' \-print0 | tar \-c \-f sources.tar \-\-null \-T \-
+.EE
+.RE
+.PP
 Copy a tree through a pipe:
 .RS
 .EX
@@ -122,6 +144,8 @@ A name that does not fit the \fBustar\fR header (at most 100 bytes after the las
 .PP
 The owner's and the group's names are not stored, only their numbers.
 Records are not padded to 10240 bytes; the archive ends after its two zero blocks.
+.PP
+Unlike GNU \fBtar\fR, a \fB\-T\fR list cannot hold options such as \fB\-C\fR, and a backslash in it begins no escape.
 .SH SEE ALSO
 .BR pax (1),
 .BR gzip (1),
