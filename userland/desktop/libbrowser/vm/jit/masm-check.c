@@ -107,11 +107,11 @@
 #define CHECK_OUT_END		(CHECK_SLOTS + VM_MASM_SCRATCH_SLOTS)
 #define CHECK_OUT_DOUBLES	CHECK_OUT_END
 
-/* The constant table's entries of the functions the code calls: the second one is past a small displacement. */
-#define CHECK_CONST_CALLEE	1U
-#define CHECK_CONST_CALLEE_FAR	20U
-#define CHECK_CONST_NEGATIVE	2U
-#define CHECK_CONST_INNER	3U
+/* The numbers of the functions the code calls, and how many numbers there are (0 is none's). */
+#define CHECK_CALLEE		1U
+#define CHECK_NEGATIVE_CALLEE	2U
+#define CHECK_INNER		3U
+#define CHECK_CALLEES		4U
 
 /* The constant table's entries that are doubles: a near one and one past a small displacement. */
 #define CHECK_CONST_DOUBLE	4U
@@ -135,9 +135,9 @@
 #define CHECK_LABELS		20U
 
 /*
- * The entries of the constant table of its own that the far calls and far
- * doubles use: past what one instruction's displacement reaches on every
- * machine (the loads' offsets of 12 bits, signed or scaled by 8).
+ * The entries of the constant table of its own that the far doubles use: past
+ * what one instruction's displacement reaches on every machine (the loads'
+ * offsets of 12 bits, signed or scaled by 8).
  */
 #define CHECK_FAR_CONSTS	4100U
 
@@ -273,6 +273,7 @@ enum masm_check_op {
 	CHECK_EXIT,		/* a jump to the exit with a status of its own */
 	CHECK_FIND_RESULT,	/* a constant to RET, to see which temporary it is */
 	CHECK_PLACES,		/* a function of two places the entry may go to */
+	CHECK_ENTER_UNIT,	/* machine code that goes on in other machine code (vm_masm_enter_unit) */
 
 	/* The doubles. */
 	CHECK_FMOV_FROM,
@@ -305,7 +306,8 @@ struct masm_check_case {
 	unsigned shift;		/* an index's shift, a scratch slot, or the count of a call's arguments */
 	int64_t value;		/* a constant, a displacement, the entry's place, a padding, or a call's sources as digits of CHECK_SOURCES */
 	int32_t stored;		/* the constant a store writes */
-	uint32_t entry;		/* the constant table's entry a far call uses, else 0 for the near or far one by the case's number */
+	uint32_t entry;		/* the far constant table's entry a double is loaded from, else 0 */
+	int far_call;		/* whether its calls are put in a register: the assembler is given no range */
 	uint32_t number;	/* the detail's last digits */
 	uint32_t inputs;	/* how many times it is run */
 	void *place;		/* its code, whose first byte is the entry */
@@ -614,7 +616,6 @@ static int check_memory_indexed(struct masm_check *check);
 static int check_memory_indexed_far(struct masm_check *check);
 static int check_store_constants(struct masm_check *check);
 static int check_calls(struct masm_check *check);
-static int check_far_calls(struct masm_check *check);
 static int check_nested(struct masm_check *check);
 static int check_doubles(struct masm_check *check);
 static int check_double_moves(struct masm_check *check);
@@ -625,7 +626,10 @@ static void check_case_init(struct masm_check_case *c, enum masm_check_op op, ui
 static int check_add(struct masm_check *check, struct masm_check_case *c);
 static int check_put(struct masm_check *check, struct masm_check_case *c);
 static int check_put_inner(struct masm_check *check);
-static int check_place(struct vm_jit_region *region, struct vm_masm *m, void **place);
+static int check_place(struct masm_check *check, struct vm_jit_region *region, struct vm_masm *m, void **place);
+static void check_callees(const struct masm_check *check, uint64_t *addresses);
+static void check_reach(struct vm_masm *m, const struct vm_jit_region *region);
+static int check_enter_unit(struct masm_check *check);
 static void check_write_inputs(struct vm_masm *m);
 static void check_write_operation(struct masm_check *check, struct vm_masm *m, struct masm_check_case *c, vm_masm_label exit);
 static void check_write_places(struct vm_masm *m, struct masm_check_case *c);
@@ -767,12 +771,12 @@ vm_masm_check(
 		group = CHECK_GROUP_CALLS;
 		failed = check_calls(check);
 	}
-	if (failed == 0)
-		failed = check_far_calls(check);
 	if (failed == 0) {
 		group = CHECK_GROUP_NESTED;
 		failed = check_nested(check);
 	}
+	if (failed == 0)
+		failed = check_enter_unit(check);
 	if (failed == 0) {
 		group = CHECK_GROUP_DOUBLES;
 		failed = check_doubles(check);
@@ -827,7 +831,7 @@ check_put_guard(
 	/* The code, put and sealed alone. */
 	vm_masm_init(&m, CHECK_UNIT_MAX);
 	check_write_guard(&m, check->kept);
-	error = check_place(&check->guard_region, &m, &check->guard);
+	error = check_place(check, &check->guard_region, &m, &check->guard);
 	if (error == 0)
 		error = vm_jit_region_seal(&check->guard_region, 1, CHECK_NOW);
 	if (error != 0)
@@ -1323,6 +1327,90 @@ check_find_result(
 		return check_fail_error(check, error);
 
 	/* Succeeded: the model knows where RET is. */
+	return 0;
+}
+
+/*
+ * Tests vm_masm_enter_unit: the code of one unit goes on in another's, which
+ * finds the REGS and CONSTS put in the scratch slots and leaves through its
+ * own exit to the caller of the first: 0, or 1 with the detail set.
+ */
+static int
+check_enter_unit(
+	struct masm_check *check)
+{
+	struct masm_check_case c;
+	struct vm_masm m;
+	vm_masm_label exit;
+	void *unit;
+	size_t unit_body;
+	uint64_t consts;
+	unsigned lost;
+	int status;
+	int different;
+	int error;
+
+	/* The unit gone on in: a mark at its REGS, its CONSTS after it, and the status. */
+	error = vm_jit_region_reserve(&check->region, CHECK_NOW);
+	if (error != 0)
+		return check_fail_error(check, error);
+	vm_masm_init(&m, CHECK_UNIT_MAX);
+	exit = vm_masm_label_new(&m);
+	vm_masm_prologue(&m);
+	unit_body = vm_masm_offset(&m);
+	vm_masm_mov_imm32(&m, VM_MASM_T0, CHECK_MARK);
+	vm_masm_store64(&m, VM_MASM_T0, VM_MASM_REGS, 0);
+	vm_masm_store64(&m, VM_MASM_CONSTS, VM_MASM_REGS, 8);
+	vm_masm_mov_imm32(&m, VM_MASM_RET, CHECK_STATUS);
+	vm_masm_epilogue(&m, exit);
+	error = check_place(check, &check->region, &m, &unit);
+	if (error != 0)
+		return check_fail_error(check, error);
+
+	/* The unit that goes on in it, with what it sets for it. */
+	check_case_init(&c, CHECK_ENTER_UNIT, 1U);
+	consts = (uint64_t)(uintptr_t)&check->words[CHECK_CONSTS];
+	vm_masm_init(&m, CHECK_UNIT_MAX);
+	exit = vm_masm_label_new(&m);
+	vm_masm_prologue(&m);
+	c.body = vm_masm_offset(&m);
+	vm_masm_mov_imm(&m, VM_MASM_T0, (int64_t)(uintptr_t)&check->words[CHECK_SPARE]);
+	vm_masm_store_scratch(&m, VM_MASM_T0, 0U);
+	vm_masm_mov_imm(&m, VM_MASM_T0, (int64_t)consts);
+	vm_masm_store_scratch(&m, VM_MASM_T0, 1U);
+	vm_masm_mov_imm(&m, VM_MASM_RET, (int64_t)(uintptr_t)((const unsigned char *)unit + unit_body));
+	vm_masm_enter_unit(&m);
+	vm_masm_mov_imm32(&m, VM_MASM_RET, CHECK_STATUS_WRONG);
+	vm_masm_epilogue(&m, exit);
+	error = check_place(check, &check->region, &m, &c.place);
+	if (error == 0)
+		error = vm_jit_region_seal(&check->region, 1, CHECK_NOW);
+	if (error != 0)
+		return check_fail_error(check, error);
+
+	/* The run, and the memory the second unit's code is to have written. */
+	memcpy(check->expected, check->words, sizeof(check->expected));
+	check->expected[CHECK_SPARE] = CHECK_MARK;
+	check->expected[CHECK_SPARE + 1U] = consts;
+	status = check_enter(check, &c);
+	check->runs++;
+
+	/* The registers of C given back, the status and the memory. */
+	lost = check_lost(check);
+	if (lost != CHECK_LOST_NONE)
+		return check_fail_lost(check, &c, 0U, lost);
+	if (status != CHECK_STATUS)
+		return check_fail_case(check, &c, 0U);
+	different = memcmp(check->words, check->expected, sizeof(check->words));
+	if (different != 0)
+		return check_fail_case(check, &c, 0U);
+
+	/* The region empty again. */
+	error = vm_jit_region_flush(&check->region, 1, CHECK_NOW);
+	if (error != 0)
+		return check_fail_error(check, error);
+
+	/* Succeeded: the second unit's code ran in the first's frame. */
 	return 0;
 }
 
@@ -1889,6 +1977,7 @@ check_calls(
 	unsigned a;
 	unsigned slot;
 	unsigned count;
+	int far;
 	int failed;
 
 	/* A slot stored from every register and loaded into every temporary and RET. */
@@ -1907,69 +1996,35 @@ check_calls(
 		}
 	}
 
-	/* The result of a C function of 32 bits, compared. */
-	check_case_init(&c, CHECK_CALL_INT, 4U);
-	failed = check_add(check, &c);
-	if (failed != 0)
-		return failed;
+	/* Every call with its function reached straight, then put in a register. */
+	for (far = 0; far < 2; far++) {
+		/* The result of a C function of 32 bits, compared. */
+		check_case_init(&c, CHECK_CALL_INT, 4U);
+		c.far_call = far;
+		c.b = (enum vm_masm_reg)far;
+		failed = check_add(check, &c);
+		if (failed != 0)
+			return failed;
 
-	/* Every list of no argument to the most: each argument from every source. */
-	number = 0;
-	lists = 1U;
-	for (count = 0; count <= VM_MASM_ARGS_MAX; count++) {
-		for (list = 0; list < lists; list++) {
-			check_case_init(&c, CHECK_CALL, 1U);
-			c.shift = count;
-			c.value = list;
-			c.number = number;
-			number++;
-			failed = check_add(check, &c);
-			if (failed != 0)
-				return failed;
-		}
+		/* Every list of no argument to the most: each argument from every source. */
+		number = 0;
+		lists = 1U;
+		for (count = 0; count <= VM_MASM_ARGS_MAX; count++) {
+			for (list = 0; list < lists; list++) {
+				check_case_init(&c, CHECK_CALL, 1U);
+				c.shift = count;
+				c.value = list;
+				c.far_call = far;
+				c.b = (enum vm_masm_reg)far;
+				c.number = number;
+				number++;
+				failed = check_add(check, &c);
+				if (failed != 0)
+					return failed;
+			}
 
-		/* One more argument. */
-		lists *= CHECK_SOURCES;
-	}
-
-	/* The functions that still wait. */
-	failed = check_run_all(check);
-	return failed;
-}
-
-/*
- * Tests the C call through entries of a far constant table, past what one
- * instruction's displacement reaches, with no argument and with four: 0, or
- * 1 with the detail set.
- */
-static int
-check_far_calls(
-	struct masm_check *check)
-{
-	struct masm_check_case c;
-	uint64_t list;
-	unsigned i;
-	unsigned count;
-	int failed;
-
-	/* T0, a constant, a slot and RUN, each a digit of the list. */
-	list = (uint64_t)VM_MASM_T0 +
-	    (uint64_t)CHECK_SOURCE_IMM * CHECK_SOURCES +
-	    (uint64_t)CHECK_SOURCE_SLOT * CHECK_SOURCES * CHECK_SOURCES +
-	    (uint64_t)VM_MASM_RUN * CHECK_SOURCES * CHECK_SOURCES * CHECK_SOURCES;
-
-	/* Each far entry. */
-	for (i = 0; i < CHECK_COUNT(check_far_entries); i++) {
-		for (count = 0; count <= VM_MASM_ARGS_MAX; count += VM_MASM_ARGS_MAX) {
-			check_case_init(&c, CHECK_CALL, 1U);
-			c.shift = count;
-			if (count != 0U)
-				c.value = (int64_t)list;
-			c.entry = check_far_entries[i];
-			c.number = 10U * i + count;
-			failed = check_add(check, &c);
-			if (failed != 0)
-				return failed;
+			/* One more argument. */
+			lists *= CHECK_SOURCES;
 		}
 	}
 
@@ -1980,7 +2035,7 @@ check_far_calls(
 
 /*
  * Tests that the exit gives back the registers the entry saved, by machine
- * code that calls machine code through its constant table: the inner code
+ * code that calls machine code: the inner code
  * overwrites its scratch slots and every fixed register before it leaves,
  * and the outer one's are to be as they were.  0, or 1 with the detail set.
  */
@@ -1989,6 +2044,7 @@ check_nested(
 	struct masm_check *check)
 {
 	struct masm_check_case c;
+	int far;
 	int failed;
 	int error;
 
@@ -1997,11 +2053,16 @@ check_nested(
 	if (error != 0)
 		return check_fail_error(check, error);
 
-	/* The outer code. */
-	check_case_init(&c, CHECK_NESTED, 4U);
-	failed = check_add(check, &c);
-	if (failed != 0)
-		return failed;
+	/* The outer code, with the inner reached straight and put in a register. */
+	for (far = 0; far < 2; far++) {
+		check_case_init(&c, CHECK_NESTED, 4U);
+		c.far_call = far;
+		c.b = (enum vm_masm_reg)far;
+		c.number = (uint32_t)far;
+		failed = check_add(check, &c);
+		if (failed != 0)
+			return failed;
+	}
 
 	/* Their runs. */
 	failed = check_run_all(check);
@@ -2280,8 +2341,15 @@ check_put(
 	unsigned slot;
 	int error;
 
+	/* The region, so that the calls can be chosen by where the code goes. */
+	error = vm_jit_region_reserve(&check->region, CHECK_NOW);
+	if (error != 0)
+		return error;
+
 	/* The entry, which goes to the code right after it (check_write_places chooses another place). */
 	vm_masm_init(&m, CHECK_UNIT_MAX);
+	if (c->far_call == 0)
+		check_reach(&m, &check->region);
 	exit = vm_masm_label_new(&m);
 	vm_masm_prologue(&m);
 	c->body = vm_masm_offset(&m);
@@ -2319,7 +2387,7 @@ check_put(
 	vm_masm_epilogue(&m, exit);
 
 	/* The code in the region. */
-	error = check_place(&check->region, &m, &c->place);
+	error = check_place(check, &check->region, &m, &c->place);
 	if (error != 0)
 		return error;
 
@@ -2360,7 +2428,7 @@ check_put_inner(
 	vm_masm_epilogue(&m, exit);
 
 	/* The code in the region. */
-	error = check_place(&check->region, &m, &check->inner);
+	error = check_place(check, &check->region, &m, &check->inner);
 	if (error != 0)
 		return error;
 
@@ -2368,19 +2436,61 @@ check_put_inner(
 	return 0;
 }
 
-/* Finishes a function's code, puts it in a region and gives the assembler back: 0, or an errno value. */
+/*
+ * Finishes a function's code, puts it in a region, links its calls and gives
+ * the assembler back: 0, or an errno value.
+ */
 static int
 check_place(
+	struct masm_check *check,
 	struct vm_jit_region *region,
 	struct vm_masm *m,
 	void **place)
 {
+	uint64_t addresses[CHECK_CALLEES];
+	unsigned char *zeros;
+	void *relay;
+	uint64_t at;
+	size_t relay_size;
+	int far;
 	int error;
 
-	/* The labels, then the code after what was put. */
+	/* The labels. */
 	error = vm_masm_finish(m);
+
+	/* The relay the calls of a machine that reaches nothing far go through, put before the code. */
+	relay = NULL;
+	far = 0;
+	relay_size = 0;
+	if (error == 0 && m->site_count != 0U) {
+		check_callees(check, addresses);
+		relay_size = vm_masm_relay_size(CHECK_CALLEES, 0);
+	}
+	if (error == 0 && relay_size != 0U) {
+		/* Far when the code was given no range, or a function is out of the near form's reach from the region's rest. */
+		at = (uint64_t)(uintptr_t)region->base + region->used;
+		far = vm_masm_relay_far(addresses, CHECK_CALLEES, at, (uint64_t)(uintptr_t)region->base + region->reserved);
+		if (m->place_high == 0U)
+			far = 1;
+		relay_size = vm_masm_relay_size(CHECK_CALLEES, far);
+
+		zeros = calloc(1U, relay_size);
+		if (zeros == NULL)
+			error = ENOMEM;
+		if (error == 0)
+			error = vm_jit_region_put(region, zeros, relay_size, CHECK_ALIGN, CHECK_NOW, &relay);
+		free(zeros);
+		if (error == 0)
+			error = vm_masm_relay(relay, (uint64_t)(uintptr_t)relay, addresses, CHECK_CALLEES, far);
+	}
+
+	/* The code after what was put, and its calls. */
 	if (error == 0)
 		error = vm_jit_region_put(region, m->bytes, m->size, CHECK_ALIGN, CHECK_NOW, place);
+	if (error == 0 && m->site_count != 0U) {
+		error = vm_masm_link(m->sites, m->site_count, *place, (uint64_t)(uintptr_t)*place,
+		    (uint64_t)(uintptr_t)relay, far);
+	}
 
 	/* The code is the region's now, or nowhere. */
 	vm_masm_release(m);
@@ -2391,6 +2501,35 @@ check_place(
 
 	/* Succeeded: the code waits for its seal. */
 	return 0;
+}
+
+/* Gives the addresses of the functions the code calls, by their numbers. */
+static void
+check_callees(
+	const struct masm_check *check,
+	uint64_t *addresses)
+{
+	/* None's number, then the two C functions. */
+	addresses[0] = 0;
+	addresses[CHECK_CALLEE] = (uint64_t)(uintptr_t)check_callee;
+	addresses[CHECK_NEGATIVE_CALLEE] = (uint64_t)(uintptr_t)check_callee_negative;
+
+	/* The inner machine code, once it is put. */
+	addresses[CHECK_INNER] = 0;
+	if (check->inner != NULL)
+		addresses[CHECK_INNER] = (uint64_t)(uintptr_t)wb_os_code_entry(check->inner);
+}
+
+/* Tells the assembler that the code may be anywhere in the region, so that near functions are called straight. */
+static void
+check_reach(
+	struct vm_masm *m,
+	const struct vm_jit_region *region)
+{
+	uint64_t low;
+
+	low = (uint64_t)(uintptr_t)region->base;
+	vm_masm_place_range(m, low, low + region->reserved);
 }
 
 /* Writes the loads of the temporaries and RET (which holds what its temporary does, when it is one). */
@@ -2530,7 +2669,7 @@ check_write_branching(
 		break;
 	default:
 		/* CHECK_CALL_INT: the C function's int is in RET's low 32 bits. */
-		vm_masm_call(m, CHECK_CONST_NEGATIVE, 0U, NULL);
+		vm_masm_call(m, CHECK_NEGATIVE_CALLEE, (uint64_t)(uintptr_t)check_callee_negative, 0U, NULL);
 		vm_masm_branch32_imm(m, VM_MASM_EQ, VM_MASM_RET, CHECK_NEGATIVE, taken);
 		break;
 	}
@@ -2699,14 +2838,8 @@ check_write_call(
 		}
 	}
 
-	/* The function by the far entry asked for, else by its near entry of the constant table or its far one, in turn. */
-	if (c->entry != 0U) {
-		vm_masm_call(m, c->entry, c->shift, args);
-	} else if (c->number % 2U == 0U) {
-		vm_masm_call(m, CHECK_CONST_CALLEE, c->shift, args);
-	} else {
-		vm_masm_call(m, CHECK_CONST_CALLEE_FAR, c->shift, args);
-	}
+	/* The function, straight or through a register as the range given says. */
+	vm_masm_call(m, CHECK_CALLEE, (uint64_t)(uintptr_t)check_callee, c->shift, args);
 }
 
 /* Writes a call of the inner machine code as its entry is called from C. */
@@ -2716,6 +2849,7 @@ check_write_nested(
 	struct vm_masm *m)
 {
 	struct vm_masm_arg args[VM_MASM_ARGS_MAX];
+	uint64_t address;
 	unsigned i;
 
 	/* What the slots are to hold still after the call. */
@@ -2730,7 +2864,8 @@ check_write_nested(
 	args[3].value = (int64_t)((uintptr_t)check->inner + check->inner_body);
 
 	/* The call; the status's high half is not said to be anything. */
-	vm_masm_call(m, CHECK_CONST_INNER, VM_MASM_ARGS_MAX, args);
+	address = (uint64_t)(uintptr_t)wb_os_code_entry(check->inner);
+	vm_masm_call(m, CHECK_INNER, address, VM_MASM_ARGS_MAX, args);
 	vm_masm_zext32(m, VM_MASM_RET, VM_MASM_RET);
 }
 
@@ -3098,15 +3233,6 @@ check_set_inputs(
 		}
 	} else if (c->op >= CHECK_LOAD64 && c->op <= CHECK_STORE64_INDEX) {
 		check_set_address(check, c, input);
-	} else if (c->op == CHECK_CALL || c->op == CHECK_CALL_INT || c->op == CHECK_NESTED) {
-		/* The functions in the constant table (the inner machine code only while it is there). */
-		if (c->entry != 0U)
-			consts[c->entry] = (uint64_t)(uintptr_t)check_callee;
-		consts[CHECK_CONST_CALLEE] = (uint64_t)(uintptr_t)check_callee;
-		consts[CHECK_CONST_CALLEE_FAR] = (uint64_t)(uintptr_t)check_callee;
-		consts[CHECK_CONST_NEGATIVE] = (uint64_t)(uintptr_t)check_callee_negative;
-		if (c->op == CHECK_NESTED)
-			consts[CHECK_CONST_INNER] = (uint64_t)(uintptr_t)wb_os_code_entry(check->inner);
 	} else if (c->op >= CHECK_FMOV_FROM) {
 		check_set_doubles(check, c, input);
 	}

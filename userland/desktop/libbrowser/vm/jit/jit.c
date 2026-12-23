@@ -234,6 +234,8 @@ vm_jit_config_parse(
 	jit_parse_choice(value, JIT_SWITCH, &config->step_hist);
 	value = lookup("BROWSER_JIT_TIME", context);
 	jit_parse_choice(value, JIT_SWITCH, &config->time);
+	value = lookup("BROWSER_JIT_CALL_FAR", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->call_far);
 
 	/* When written code is sealed, and how often a full region is flushed. */
 	value = lookup("BROWSER_JIT_SEAL_BYTES", context);

@@ -28,7 +28,7 @@
  * - Before a C function that may throw, collect or run script comes
  *   vm_jit_bl_set_pc.  After it a status that is not 0 leaves through
  *   vm_jit_bl_exit_ret, and the values are read from the frame again.
- * - A C function is called with vm_masm_call only.
+ * - A C function is called with vm_jit_bl_helper_plain only.
  * - It falls through to the next instruction's head, or jumps to a head.
  * - A conditional branch goes to a label of the same instruction, to a head,
  *   or to a cold path's label; never to the exits themselves, which may be
@@ -38,6 +38,7 @@
 #ifndef KEILAND_BROWSER_VM_JIT_BASELINE_H
 #define KEILAND_BROWSER_VM_JIT_BASELINE_H
 
+#include "vm/bytecode.h"
 #include "vm/jit/jit.h"
 #include "vm/jit/masm.h"
 #include "vm/interpreter-run.h"
@@ -68,19 +69,17 @@
 #define VM_JIT_K_CONSTANTS	11U	/* code->constants (malloc'd, never replaced once the unit is no stub) */
 #define VM_JIT_K_FEEDBACK	12U	/* the unit's feedback slots (0 while there is no feedback) */
 
-/* The helpers' addresses, each 0 until a template calls it; the rest up to VM_JIT_K_UNIT is free. */
-#define VM_JIT_K_H_BARRIER	13U
-#define VM_JIT_K_H_STRICT_EQ	14U
-#define VM_JIT_K_H_TRUTH	15U
-#define VM_JIT_K_H_JOIN		16U
-#define VM_JIT_K_H_GET_PROP	17U
-#define VM_JIT_K_H_PUT_PROP	18U
-#define VM_JIT_K_H_GET_GLOBAL	19U
-#define VM_JIT_K_H_PUT_GLOBAL	20U
-#define VM_JIT_K_H_INTRINSIC	21U
-
 /* The first of the unit's own entries. */
-#define VM_JIT_K_UNIT		32U
+#define VM_JIT_K_UNIT		(VM_JIT_K_FEEDBACK + 1U)
+
+/* The C functions machine code calls, by number: an opcode's own function is its opcode, the helpers follow. */
+#define VM_JIT_C_STEP		(VM_OPCODE_COUNT + 0U)	/* interpreter_step */
+#define VM_JIT_C_TRUTH		(VM_OPCODE_COUNT + 1U)	/* vm_to_boolean */
+#define VM_JIT_C_STRICT_EQ	(VM_OPCODE_COUNT + 2U)	/* vm_strict_equals */
+#define VM_JIT_C_BARRIER	(VM_OPCODE_COUNT + 3U)	/* a cell's write barrier */
+#define VM_JIT_C_ENTER		(VM_OPCODE_COUNT + 4U)	/* a unit's entry */
+#define VM_JIT_C_TALLY		(VM_OPCODE_COUNT + 5U)	/* the counts of the tests */
+#define VM_JIT_C_COUNT		(VM_OPCODE_COUNT + 6U)
 
 /* What a template did with an instruction. */
 #define VM_JIT_BL_DONE		0	/* emitted: it falls through to the next instruction or jumps */
@@ -122,6 +121,8 @@ struct vm_jit_baseline {
 	uint32_t const_count;
 	uint8_t sealed;			/* the dispatcher saw the code sealed (it stays so for the unit's generation) */
 	uint32_t islands;		/* the cold paths' islands among the instructions (the tests read it) */
+	struct vm_masm_site *sites;	/* the calls to link when the code is placed, then NULL */
+	uint32_t site_count;
 };
 
 /* A cold path a template asked for and the driver has not written yet. */
@@ -171,6 +172,7 @@ vm_masm_label vm_jit_bl_slow(struct vm_jit_bl *bl, uint32_t pc);
 vm_masm_label vm_jit_bl_exit_ret(struct vm_jit_bl *bl);
 uint32_t vm_jit_bl_const(struct vm_jit_bl *bl, uint64_t value);
 void vm_jit_bl_set_pc(struct vm_jit_bl *bl, uint32_t pc);
+void vm_jit_bl_helper_plain(struct vm_jit_bl *bl, uint32_t index, uint32_t count, const struct vm_masm_arg *args);
 void vm_jit_bl_load(struct vm_jit_bl *bl, enum vm_masm_reg dst, uint32_t index);
 void vm_jit_bl_store(struct vm_jit_bl *bl, enum vm_masm_reg src, uint32_t index);
 void vm_jit_bl_box_int32(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_reg src);

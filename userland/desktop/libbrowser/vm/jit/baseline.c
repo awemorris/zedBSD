@@ -70,6 +70,8 @@ static int jit_bl_heads(struct vm_jit_bl *bl);
 static int jit_bl_targets(const struct vm_jit_bl *bl);
 static int jit_bl_is_head(const struct vm_jit_bl *bl, uint32_t pc);
 static void jit_bl_common_consts(struct vm_jit_bl *bl);
+static void jit_bl_range(struct vm_jit_bl *bl);
+static uint64_t jit_bl_callee(uint32_t number);
 static void jit_bl_emit(struct vm_jit_bl *bl);
 static int jit_bl_instruction(struct vm_jit_bl *bl, uint32_t pc);
 static int jit_bl_template(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
@@ -81,6 +83,7 @@ static void jit_bl_flush_slows(struct vm_jit_bl *bl);
 static vm_masm_label jit_bl_cold(struct vm_jit_bl *bl, uint32_t pc, uint32_t kind);
 static int jit_bl_compile_timed(struct vm_heap *heap, struct vm_code *code, unsigned char **bytes, size_t *size, struct vm_jit_baseline **baseline);
 static int jit_bl_install(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry);
+static void jit_bl_unplaced(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry, int error);
 static int32_t jit_bl_shortage(struct vm_jit_code *state, int32_t retry);
 static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state);
 static int jit_bl_installed(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, unsigned why);
@@ -146,6 +149,13 @@ vm_jit_baseline_compile(
 	made->islands = bl.islands;
 	bl.pcmap = NULL;
 	bl.consts = NULL;
+
+	/* The calls to link when the code is placed. */
+	made->sites = bl.masm.sites;
+	made->site_count = bl.masm.site_count;
+	bl.masm.sites = NULL;
+	bl.masm.site_count = 0;
+	bl.masm.site_capacity = 0;
 
 	/* The code goes to the caller. */
 	*bytes = bl.masm.bytes;
@@ -323,6 +333,25 @@ vm_jit_run(
 	/* What it reported, to the loop. */
 	*status = reported;
 	return 1;
+}
+
+/*
+ * Calls a C function that throws, collects and runs nothing: its result is in
+ * RET, and run->pc is not written for it.  The function is named by its
+ * number (VM_JIT_C_*).
+ */
+void
+vm_jit_bl_helper_plain(
+	struct vm_jit_bl *bl,
+	uint32_t index,
+	uint32_t count,
+	const struct vm_masm_arg *args)
+{
+	uint64_t address;
+
+	/* The call alone, to the function's address. */
+	address = jit_bl_callee(index);
+	vm_masm_call(&bl->masm, index, address, count, args);
 }
 
 /*
@@ -547,6 +576,9 @@ jit_bl_begin(
 	if (bl->island_reach == 0U)
 		bl->island_reach = vm_masm_island_reach();
 
+	/* Where the code will be decides the form of its calls. */
+	jit_bl_range(bl);
+
 	/* The labels and the map, one a word; the constant table with the common entries. */
 	bl->heads = malloc((size_t)bl->word_count * sizeof(*bl->heads));
 	bl->pcmap = calloc(bl->word_count, sizeof(*bl->pcmap));
@@ -700,12 +732,59 @@ jit_bl_common_consts(
 	bl->consts[VM_JIT_K_INT32_MAX_D] = JIT_BL_INT32_MAX_BITS;
 	bl->consts[VM_JIT_K_ONE_D] = JIT_BL_ONE_BITS;
 
-	/* The functions the templates call. */
-	bl->consts[VM_JIT_K_H_STRICT_EQ] = (uint64_t)(uintptr_t)vm_strict_equals;
-	bl->consts[VM_JIT_K_H_TRUTH] = (uint64_t)(uintptr_t)vm_to_boolean;
-
 	/* The unit's constants, read when an instruction runs. */
 	bl->consts[VM_JIT_K_CONSTANTS] = (uint64_t)(uintptr_t)bl->code->constants;
+}
+
+/*
+ * Tells the assembler where the code may be put, which it needs to know to
+ * write a call of a function that is near: the heap's region when it has one,
+ * anywhere for the tests' far calls, and nothing (every call goes through a
+ * register) when there is no region yet.
+ */
+static void
+jit_bl_range(
+	struct vm_jit_bl *bl)
+{
+	const struct vm_jit_heap *jit;
+	uint64_t low;
+
+	/* The tests' far calls: no function is near to every address. */
+	jit = &bl->heap->jit;
+	if (jit->config.call_far != 0U) {
+		vm_masm_place_range(&bl->masm, 0, UINT64_MAX);
+		return;
+	}
+
+	/* The whole of the region the code goes to. */
+	if (jit->region.base == NULL)
+		return;
+	low = (uint64_t)(uintptr_t)jit->region.base;
+	vm_masm_place_range(&bl->masm, low, low + jit->region.reserved);
+}
+
+/* Gives the address of a C function that machine code calls by its number, or 0 for one no template calls yet. */
+static uint64_t
+jit_bl_callee(
+	uint32_t number)
+{
+	uint64_t address;
+
+	/* Each function by its number. */
+	address = 0;
+	switch (number) {
+	case VM_JIT_C_TRUTH:
+		address = (uint64_t)(uintptr_t)vm_to_boolean;
+		break;
+	case VM_JIT_C_STRICT_EQ:
+		address = (uint64_t)(uintptr_t)vm_strict_equals;
+		break;
+	default:
+		break;
+	}
+
+	/* What the call goes to. */
+	return address;
 }
 
 /* Writes the unit's machine code: the entry, every instruction, the cold paths left and the exits. */
@@ -1043,9 +1122,12 @@ jit_bl_install(
 {
 	struct vm_jit_baseline *baseline;
 	struct vm_jit_heap *jit;
+	struct vm_jit_calls calls;
+	uint64_t addresses[VM_JIT_C_COUNT];
 	unsigned char *bytes;
 	void *place;
 	size_t size;
+	uint32_t number;
 	int may;
 	int error;
 
@@ -1056,6 +1138,13 @@ jit_bl_install(
 		code->jit_budget = retry;
 		if (jit->mode == VM_JIT_MODE_OFF)
 			code->jit_budget = INT32_MAX;
+		return 0;
+	}
+
+	/* The region, before the compile: the calls' forms are chosen by where it is. */
+	error = vm_jit_prepare(heap);
+	if (error != 0) {
+		jit_bl_unplaced(heap, code, state, retry, error);
 		return 0;
 	}
 
@@ -1071,22 +1160,26 @@ jit_bl_install(
 		return 0;
 	}
 
-	/* Its place in the region. */
-	error = vm_jit_place(heap, bytes, size, JIT_BL_ALIGN, &place);
+	/* The functions the code calls, and where it was compiled to be. */
+	for (number = 0; number < VM_JIT_C_COUNT; number++)
+		addresses[number] = jit_bl_callee(number);
+	calls.sites = baseline->sites;
+	calls.site_count = baseline->site_count;
+	calls.addresses = addresses;
+	calls.address_count = VM_JIT_C_COUNT;
+	calls.far_call = 0;
+	if (jit->config.call_far != 0U)
+		calls.far_call = 1;
+
+	/* Its place in the region, with the calls linked to it. */
+	error = vm_jit_place(heap, bytes, size, JIT_BL_ALIGN, &calls, &place);
 	free(bytes);
+	free(baseline->sites);
+	baseline->sites = NULL;
+	baseline->site_count = 0;
 	if (error != 0) {
 		vm_jit_baseline_free(baseline);
-		if (jit->mode == VM_JIT_MODE_OFF) {
-			/* The region failed for good and the compilers are off. */
-			code->jit_budget = INT32_MAX;
-		} else if (error == EFBIG || error == EINVAL) {
-			/* Code no region of the limit takes. */
-			jit_bl_refuse(heap, code, state);
-		} else {
-			/* A full or a blocked region. */
-			jit->counts.bl_retry++;
-			code->jit_budget = retry;
-		}
+		jit_bl_unplaced(heap, code, state, retry, error);
 		return 0;
 	}
 
@@ -1111,6 +1204,32 @@ jit_bl_install(
 	jit->counts.bl_words += code->word_count;
 	jit->counts.bl_bytes += size;
 	return 1;
+}
+
+/* Says when a unit whose code got no place in the region is compiled again, by the error that said so. */
+static void
+jit_bl_unplaced(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	struct vm_jit_code *state,
+	int32_t retry,
+	int error)
+{
+	/* The region failed for good and the compilers are off. */
+	if (heap->jit.mode == VM_JIT_MODE_OFF) {
+		code->jit_budget = INT32_MAX;
+		return;
+	}
+
+	/* Code no region of the limit takes. */
+	if (error == EFBIG || error == EINVAL) {
+		jit_bl_refuse(heap, code, state);
+		return;
+	}
+
+	/* A full or a blocked region: tried again later. */
+	heap->jit.counts.bl_retry++;
+	code->jit_budget = retry;
 }
 
 /*
@@ -1261,8 +1380,9 @@ vm_jit_baseline_free(
 	if (baseline == NULL)
 		return;
 
-	/* The map and the constant table, then the record. */
+	/* The map, the constant table and the calls, then the record. */
 	free(baseline->pcmap);
 	free(baseline->consts);
+	free(baseline->sites);
 	free(baseline);
 }

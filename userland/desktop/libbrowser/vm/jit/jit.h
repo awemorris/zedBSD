@@ -35,6 +35,7 @@ struct vm_heap;
 struct vm_realm;
 struct vm_code;
 struct vm_jit_baseline;
+struct vm_masm_site;
 struct vm_jit_feedback;
 struct vm_jit_versions;
 
@@ -130,6 +131,7 @@ struct vm_jit_config {
 	uint32_t seal_misses;		/* BROWSER_JIT_SEAL_MISSES */
 	uint32_t region_fail;		/* BROWSER_JIT_REGION_FAIL (tests): VM_JIT_FAIL_* */
 	uint32_t step_hist;		/* BROWSER_JIT_STEP_HIST */
+	uint32_t call_far;		/* BROWSER_JIT_CALL_FAR (tests): no call of the code goes straight to its function */
 	uint32_t time;			/* BROWSER_JIT_TIME */
 	uint32_t island_reach;		/* how far a cold path may be from its branch, in bytes (tests; no name of the environment; 0: the machine's) */
 	char dump[VM_JIT_DUMP_MAX];	/* BROWSER_JIT_DUMP ("" none) */
@@ -219,6 +221,8 @@ struct vm_jit_region {
 	int blocked;			/* a transient failure: no put, no seal and no flush until a tick lifts it at retry_ns */
 	int failed;			/* a lasting failure's error (EACCES, ENOTSUP); 0 for none */
 	uint32_t fail_test;		/* config.region_fail */
+	unsigned char *relay;		/* the newest relay of the calls (vm_masm_relay), in [base, base + used); NULL for none */
+	int relay_far;			/* and whether it has the far form */
 };
 
 /* The heap's part (struct vm_heap's jit). */
@@ -236,6 +240,19 @@ struct vm_jit_heap {
 	uint64_t *step_hist;		/* the exits to the step by opcode, VM_OPCODE_COUNT of them (malloc'd; NULL until the first with config.step_hist) */
 	struct vm_jit_region region;
 	struct vm_jit_counts counts;
+};
+
+/*
+ * What vm_jit_place links in a unit's code once it has its place: the calls
+ * of C functions that wait for it, and, for a machine whose calls go through
+ * a relay, every function by its number.
+ */
+struct vm_jit_calls {
+	const struct vm_masm_site *sites;
+	uint32_t site_count;
+	const uint64_t *addresses;	/* address_count functions (0 for none) */
+	uint32_t address_count;
+	int far_call;			/* the code was compiled to reach nothing (BROWSER_JIT_CALL_FAR): so is a relay */
 };
 
 /*
@@ -278,6 +295,7 @@ void vm_jit_flush_stats(struct vm_heap *heap);
 void vm_jit_observe_release(struct vm_heap *heap);
 
 /* The code region, which knows neither the heap nor the clock: the time comes in now_ns, 0 when not known (jit-region.c). */
+int vm_jit_region_reserve(struct vm_jit_region *region, uint64_t now_ns);
 int vm_jit_region_put(struct vm_jit_region *region, const void *bytes, size_t size, size_t align, uint64_t now_ns, void **place);
 int vm_jit_region_seal(struct vm_jit_region *region, int whole, uint64_t now_ns);
 int vm_jit_region_sealed(const struct vm_jit_region *region, const void *place, size_t size);
@@ -290,7 +308,8 @@ void vm_jit_region_stamp(struct vm_jit_region *region, uint64_t now_ns);
 
 /* The heap's code region: placing, sealing, the exits' ticks and the idle time (jit-region.c). */
 int vm_jit_may_place(struct vm_heap *heap);
-int vm_jit_place(struct vm_heap *heap, const void *bytes, size_t size, size_t align, void **place);
+int vm_jit_prepare(struct vm_heap *heap);
+int vm_jit_place(struct vm_heap *heap, const void *bytes, size_t size, size_t align, const struct vm_jit_calls *calls, void **place);
 int vm_jit_seal(struct vm_heap *heap, int urgent);
 void vm_jit_note_unsealed(struct vm_heap *heap);
 void vm_jit_disable(struct vm_heap *heap);

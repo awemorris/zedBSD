@@ -47,6 +47,9 @@
 #define ERROR_COMMITMENT_LIMIT	1455L
 #endif
 
+/* The pages a hint for a reservation near an address is a multiple of (a multiple of the allocation granularity). */
+#define OS_CODE_GRANULE_PAGES	64U
+
 /*
  * Allocates memory whose address is a multiple of alignment.
  *
@@ -264,14 +267,72 @@ wb_os_code_page_size(void)
 }
 
 /*
+ * Reserves a code memory block within window of near, trying the addresses on
+ * both sides at steps of step bytes: NULL when none gave one.
+ */
+static void *
+os_code_reserve_near(
+	size_t size,
+	uintptr_t near,
+	uint64_t step,
+	uint64_t window)
+{
+	uint64_t distance;
+	uintptr_t hint;
+	uintptr_t start;
+	uintptr_t end;
+	void *block;
+	unsigned side;
+	unsigned n;
+
+	/* Nearer first, above near and then below it. */
+	for (n = 1U; n <= WB_OS_CODE_NEAR_TRIES; n++) {
+		for (side = 0; side < 2U; side++) {
+			distance = step * n;
+
+			/* An address past the address space is not tried. */
+			if (side == 0U) {
+				if (distance > UINTPTR_MAX - near)
+					continue;
+				hint = near + (uintptr_t)distance;
+			} else {
+				if (distance > near)
+					continue;
+				hint = near - (uintptr_t)distance;
+			}
+
+			/* The system refuses a hint whose range is taken. */
+			block = VirtualAlloc((void *)hint, size, MEM_RESERVE, PAGE_NOACCESS);
+			if (block == NULL)
+				continue;
+
+			/* A block that lies near enough on both sides is taken. */
+			start = (uintptr_t)block;
+			end = start + size;
+			if ((start >= near || near - start <= window) && (end <= near || end - near <= window))
+				return block;
+			(void)VirtualFree(block, 0, MEM_RELEASE);
+		}
+	}
+
+	/* None of them. */
+	return NULL;
+}
+
+/*
  * Reserves address space for code with no access, which carries no commit
  * charge.
  */
 int
 wb_os_code_reserve(
 	size_t size,
+	const void *near,
+	uint64_t reach,
 	void **memory)
 {
+	uint64_t granule;
+	uint64_t step;
+	uintptr_t center;
 	void *block;
 
 	/* Refuses a call that names no place for the block. */
@@ -285,7 +346,22 @@ wb_os_code_reserve(
 	if (size == 0 || (size & (os_page_size() - 1U)) != 0)
 		return EINVAL;
 
-	/* Reserves the range; its base is a multiple of the allocation granularity. */
+	/* First near the address asked for, when one is and a call of the code reaches that far. */
+	if (near != NULL && reach > WB_OS_CODE_NEAR_MARGIN) {
+		granule = (uint64_t)os_page_size() * OS_CODE_GRANULE_PAGES;
+		step = reach / 16U;
+		if (step < size)
+			step = size;
+		step = (step + granule - 1U) / granule * granule;
+		center = (uintptr_t)near - (uintptr_t)near % (uintptr_t)granule;
+		block = os_code_reserve_near(size, center, step, reach - WB_OS_CODE_NEAR_MARGIN);
+		if (block != NULL) {
+			*memory = block;
+			return 0;
+		}
+	}
+
+	/* Reserves the range anywhere; its base is a multiple of the allocation granularity. */
 	block = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
 	if (block == NULL)
 		return ENOMEM;
