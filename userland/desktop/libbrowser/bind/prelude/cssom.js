@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
+  // Makes, once for an owner (a sheet, an @media rule), its MediaList: read() gives the text it lists and write(text) sets it.
+  var mediaListOf = null;
+
   // ---- CSSOM rule objects.  The engine keeps each top-level rule of a sheet as source text (native.ruleInfo, native.ruleReplace);
   // the objects here are parsed from that text, and any change to one is written back as the rule's canonical text.
   if (typeof document !== 'undefined' && typeof g.CSSStyleSheet === 'function' && !g.CSSPositionTryRule) (function () {
@@ -297,7 +300,16 @@
     }
     tag(CSSNestedDeclarations, 'CSSNestedDeclarations');
     class CSSMediaRule extends CSSConditionRule {
-      get media() { var t = this._prelude; return { mediaText: t, length: t === '' ? 0 : t.split(',').length, toString: function () { return t; } }; }
+      get media() {
+        var rule = this;
+        return mediaListOf(rule, function () { return rule._prelude; }, function (v) {
+          var old = rule._prelude, t = collapse(v);
+          // A text that would end the rule's prelude, or that is not closed, is no media query list.
+          rule._prelude = scanTo(t + ';', 0, '{};') === t.length ? t : 'not all';
+          if (!rule._commit()) rule._prelude = old;
+        });
+      }
+      set media(v) { this.media.mediaText = v; }
     }
     tag(CSSMediaRule, 'CSSMediaRule');
     class CSSSupportsRule extends CSSConditionRule { }
@@ -730,7 +742,7 @@
 
   // StyleSheet.media: a MediaList of the sheet's media text (native.sheetMedia, native.sheetMediaSet).
   (function () {
-    var SS = g.StyleSheet, lists = new WeakMap(), ML;
+    var SS = g.StyleSheet, lists = new WeakMap(), sources = new WeakMap(), ML;
     if (typeof SS !== 'function' || !SS.prototype || !native.sheetMedia) return;
     function items(t) {
       var out = [], depth = 0, start = 0, i, c;
@@ -743,29 +755,33 @@
       return out;
     }
     ML = function MediaList() { throw new TypeError('Illegal constructor'); };
-    var P = ML.prototype, sheets = new WeakMap();
-    function sheetOf(l) { var s = sheets.get(l); if (!s) throw new TypeError('Illegal invocation'); return s; }
-    function text(l) { return items(native.sheetMedia(sheetOf(l))).join(', '); }
-    OBJECT_DEFINE_PROPERTY(P, 'mediaText', { get: function () { return text(this); }, set: function (v) { native.sheetMediaSet(sheetOf(this), v === null ? '' : String(v)); }, enumerable: true, configurable: true });
-    OBJECT_DEFINE_PROPERTY(P, 'length', { get: function () { return items(native.sheetMedia(sheetOf(this))).length; }, enumerable: true, configurable: true });
-    def(P, 'item', function item(i) { var l = items(native.sheetMedia(sheetOf(this))); i = i >>> 0; return i < l.length ? l[i] : null; });
-    def(P, 'appendMedium', function appendMedium(m) { var s = sheetOf(this), l = items(native.sheetMedia(s)); m = String(m).replace(/\s+/g, ' ').replace(/^ | $/g, ''); if (m === '' || l.indexOf(m) >= 0) return; l.push(m); native.sheetMediaSet(s, l.join(', ')); });
-    def(P, 'deleteMedium', function deleteMedium(m) { var s = sheetOf(this), l = items(native.sheetMedia(s)), i; m = String(m).replace(/\s+/g, ' ').replace(/^ | $/g, ''); i = l.indexOf(m); if (i < 0) throw new DOMException("Failed to execute 'deleteMedium' on 'MediaList': Failed to delete '" + m + "'.", 'NotFoundError'); l.splice(i, 1); native.sheetMediaSet(s, l.join(', ')); });
+    var P = ML.prototype;
+    function sourceOf(l) { var s = sources.get(l); if (!s) throw new TypeError('Illegal invocation'); return s; }
+    function text(l) { return items(sourceOf(l).read()).join(', '); }
+    OBJECT_DEFINE_PROPERTY(P, 'mediaText', { get: function () { return text(this); }, set: function (v) { sourceOf(this).write(v === null ? '' : String(v)); }, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, 'length', { get: function () { return items(sourceOf(this).read()).length; }, enumerable: true, configurable: true });
+    def(P, 'item', function item(i) { var l = items(sourceOf(this).read()); i = i >>> 0; return i < l.length ? l[i] : null; });
+    def(P, 'appendMedium', function appendMedium(m) { var s = sourceOf(this), l = items(s.read()); m = String(m).replace(/\s+/g, ' ').replace(/^ | $/g, ''); if (m === '' || l.indexOf(m) >= 0) return; l.push(m); s.write(l.join(', ')); });
+    def(P, 'deleteMedium', function deleteMedium(m) { var s = sourceOf(this), l = items(s.read()), i; m = String(m).replace(/\s+/g, ' ').replace(/^ | $/g, ''); i = l.indexOf(m); if (i < 0) throw new DOMException("Failed to execute 'deleteMedium' on 'MediaList': Failed to delete '" + m + "'.", 'NotFoundError'); l.splice(i, 1); s.write(l.join(', ')); });
     def(P, 'toString', function toString() { return text(this); });
     OBJECT_DEFINE_PROPERTY(P, Symbol.toStringTag, { value: 'MediaList', configurable: true });
     def(g, 'MediaList', ML);
+    mediaListOf = function (owner, read, write) {
+      var l = lists.get(owner);
+      if (l) return l;
+      l = new SAFE_PROXY(OBJECT_CREATE(P), {
+        __proto__: null,
+        get: function (t, k, r) { if (typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k)) { var a = items(read()); return +k < a.length ? a[+k] : undefined; } return REFLECT_GET(t, k, l); }
+      });
+      sources.set(l, { read: read, write: write });
+      lists.set(owner, l);
+      return l;
+    };
     OBJECT_DEFINE_PROPERTY(SS.prototype, 'media', {
       get: function () {
-        var l = lists.get(this), self = this;
-        native.sheetMedia(this);
-        if (l) return l;
-        l = new SAFE_PROXY(OBJECT_CREATE(P), {
-          __proto__: null,
-          get: function (t, k, r) { if (typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k)) { var a = items(native.sheetMedia(self)); return +k < a.length ? a[+k] : undefined; } return REFLECT_GET(t, k, l); }
-        });
-        sheets.set(l, this);
-        lists.set(this, l);
-        return l;
+        var sheet = this;
+        native.sheetMedia(sheet);
+        return mediaListOf(sheet, function () { return native.sheetMedia(sheet); }, function (v) { native.sheetMediaSet(sheet, v); });
       },
       set: function (v) { this.media.mediaText = v; },
       enumerable: true, configurable: true
