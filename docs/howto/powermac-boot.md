@@ -28,7 +28,7 @@ overheat.
 When the fan controller is supported, the kernel message shows it:
 
 ```sh
-dmesg | grep mac99-fan
+sudo dmesg | grep mac99-fan
 thermal sensors
 thermal fans
 ```
