@@ -43,7 +43,11 @@ enum wb_memory {
  * number, their time, and the time of each of their phases.  The layout.style.ahead.* counters add up what the
  * passes computed ahead of the walks that keep the styles: the time of the walk that computes them, and the numbers of
  * styles it computed, predicted to be kept, gave up, saw consumed by the walk that keeps them, saw computed again because
- * its prediction was wrong, left unused, never visited, or failed.  The js.jit.* counters are the just-in-time
+ * its prediction was wrong, left unused, never visited, or failed.  The js.prepare.* counters are the scripts parsed
+ * ahead on the parse threads: their number, the time of their parse and scope pass (which js.parse.us and js.compile.us
+ * count too), the time of their decoding, how long the scripts' own thread waited for them (making one there included),
+ * and those let go without being run.  The script's own thread thus spent js.parse.us + js.compile.us - js.prepare.us +
+ * js.prepare.wait.us on making code, when none was let go.  The js.jit.* counters are the just-in-time
  * compilers': the units whose budget ran out, the code memory committed, its seals (and the bytes they gave up at the
  * end of a page), flushes and failures; the js.jit.m.* ones are the measurement's (BROWSER_JIT_MEASURE=1 only): the
  * instructions run, those of raw-number code, those run after each point (N calls of k loop heads each), those the
@@ -81,6 +85,11 @@ enum wb_stat {
 	WB_STAT_JS_REPARSE_US,
 	WB_STAT_JS_REPARSE_BYTES,
 	WB_STAT_JS_COMPILE_US,
+	WB_STAT_JS_PREPARE_COUNT,
+	WB_STAT_JS_PREPARE_US,
+	WB_STAT_JS_PREPARE_DECODE_US,
+	WB_STAT_JS_PREPARE_WAIT_US,
+	WB_STAT_JS_PREPARE_DROP_COUNT,
 	WB_STAT_JS_LAZY_COUNT,
 	WB_STAT_JS_LAZY_US,
 	WB_STAT_JS_LAZY_MAX_US,

@@ -6,11 +6,12 @@
  */
 
 /*
- * Jobs for the engine's parse thread.
+ * Jobs for the engine's parse threads.
  *
  * A job is work that touches nothing but what the job owns (never a heap
- * of a page); the owner queues it, and a thread of the process runs it in
- * the order queued.  The owner later waits for it, which runs a job no thread
+ * of a page); the owner queues it, and the threads of the process that run
+ * jobs begin them in the order queued, so that a long one leaves the next
+ * to another thread.  The owner later waits for it, which runs a job no thread
  * has taken yet on the owner's own thread (never behind other jobs), or
  * drops it.
  *
@@ -23,7 +24,7 @@
 #define KEILAND_BROWSER_BASE_JOB_H
 
 /*
- * A job.  work runs the job's work on the parse thread or on the thread that
+ * A job.  work runs the job's work on a parse thread or on the thread that
  * waits for it; free frees the job (called when a job is dropped).  The links,
  * stage and flag belong to job.c and are touched only under its lock.
  */

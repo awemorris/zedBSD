@@ -6,9 +6,9 @@
  */
 
 /*
- * The queue of jobs and the thread that runs them (base/job.h).
+ * The queue of jobs and the threads that run them (base/job.h).
  *
- * One thread is started the first time a job is queued and runs for the rest
+ * The threads are started the first time a job is queued and run for the rest
  * of the process.  A job is queued, running or done; a job dropped while it
  * runs is freed by the thread that ran it, and its work can see the drop
  * (wb_job_dropped) and end early.
@@ -21,8 +21,12 @@
 #include <errno.h>
 #include <stddef.h>
 
-/* The stack of the parse thread (0 is the system's default). */
-#define JOB_STACK	0U
+/* The threads that run jobs: a script's parse may take one for a long time, and the sheets that come meanwhile go to the other. */
+#define JOB_THREADS	2U
+
+/* The stack of a parse thread, as deep as the script thread's, for a job walks a script's tree as that thread does (smaller where the address space is). */
+#define JOB_STACK_64	(8U * 1024U * 1024U)
+#define JOB_STACK_32	(2U * 1024U * 1024U)
 
 /* Where a job is: waiting for a thread, running, or done. */
 enum job_stage {
@@ -31,7 +35,7 @@ enum job_stage {
 	JOB_DONE
 };
 
-/* The queue (first to last), its lock, the wake of the thread and the wake of the waiters, and whether the thread was started. */
+/* The queue (first to last), its lock, the wake of the threads and the wake of the waiters, and whether a thread was started. */
 static struct wb_static_mutex job_lock = WB_STATIC_MUTEX_INIT;
 static struct wb_cond job_wake;
 static struct wb_cond job_done;
@@ -39,10 +43,11 @@ static struct wb_job *job_first;
 static struct wb_job *job_last;
 static int job_started;
 
+static int job_start_threads(void);
 static void job_thread(void *argument);
 
 /*
- * Queues a job for the parse thread, which is started by the first one.
+ * Queues a job for the parse threads, which are started by the first one.
  * Returns 0 when it is queued, or an error (ENOTSUP without the program's
  * threads) when it is not: its owner then does the work itself.
  */
@@ -50,7 +55,6 @@ int
 wb_job_queue(
 	struct wb_job *job)
 {
-	struct wb_thread thread;
 	int error;
 
 	error = wb_static_mutex_lock(&job_lock);
@@ -60,17 +64,14 @@ wb_job_queue(
 		error = wb_cond_init(&job_wake);
 	if (error == 0 && job_done.handle == NULL)
 		error = wb_cond_init(&job_done);
-	if (error == 0 && !job_started) {
-		error = wb_thread_start("browser-parse", JOB_STACK, job_thread, NULL, &thread);
-		if (error == 0)
-			job_started = 1;
-	}
+	if (error == 0 && !job_started)
+		error = job_start_threads();
 	if (error != 0) {
 		wb_static_mutex_unlock(&job_lock);
 		return error;
 	}
 
-	/* Queued last, and the thread woken. */
+	/* Queued last, and a thread woken. */
 	job->stage = JOB_QUEUED;
 	job->dropped = 0;
 	job->next = NULL;
@@ -82,6 +83,41 @@ wb_job_queue(
 	job_last = job;
 	wb_cond_signal(&job_wake);
 	wb_static_mutex_unlock(&job_lock);
+	return 0;
+}
+
+/*
+ * Starts the parse threads (under the lock).  One is enough to run every
+ * job, so only the failure of the first is an error; fewer threads than
+ * asked for are not tried for again.
+ */
+static int
+job_start_threads(void)
+{
+	struct wb_thread thread;
+	size_t stack;
+	unsigned index;
+	int error;
+
+	/* The stack of each. */
+	stack = JOB_STACK_64;
+	if (sizeof(void *) < 8U)
+		stack = JOB_STACK_32;
+
+	/* The first, without which nothing can be queued. */
+	error = wb_thread_start("browser-parse", stack, job_thread, NULL, &thread);
+	if (error != 0)
+		return error;
+	job_started = 1;
+
+	/* The others, as many as the system gives. */
+	for (index = 1; index < JOB_THREADS; index++) {
+		error = wb_thread_start("browser-parse", stack, job_thread, NULL, &thread);
+		if (error != 0)
+			break;
+	}
+
+	/* Succeeded: at least one thread takes the jobs. */
 	return 0;
 }
 
@@ -162,7 +198,7 @@ wb_job_dropped(
 }
 
 /*
- * The parse thread: takes the queue's jobs in order and runs each outside
+ * A parse thread: takes the queue's jobs in order and runs each outside
  * the lock; a job dropped meanwhile is freed, any other is done and its
  * waiter woken.  Runs for the rest of the process.
  */

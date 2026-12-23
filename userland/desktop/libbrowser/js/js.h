@@ -193,6 +193,10 @@ struct js_node {
 	struct js_scope *scope;
 };
 
+/* The compiler's state, and what its scope pass learned of a function (js/compile.h). */
+struct js_compiler;
+struct js_function_info;
+
 /*
  * A parsed program: its tree and the arena every node and string of it
  * lives in.
@@ -208,6 +212,9 @@ struct js_program {
 	/* The parsed source, borrowed from the caller until the program is compiled. */
 	const uint16_t *source;
 	size_t source_length;
+	/* The compiler and what its scope pass learned of the program, when js_program_prepare made that pass (in the arena; NULL otherwise). */
+	struct js_compiler *compiler;
+	struct js_function_info *info;
 };
 
 /*
@@ -248,6 +255,7 @@ struct js_module_import_info {
 	/* Whether the import binds the module's namespace (import * as): imported is then NULL. */
 	int namespace;
 };
+int js_program_prepare(struct js_program *program, struct js_syntax_error *error);
 int js_compile(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_syntax_error *error);
 
 /*

@@ -25,6 +25,7 @@
 #include "base/os-time.h"
 #include "base/stats.h"
 #include "base/thread.h"
+#include "js/prepare.h"
 #include "net/net.h"
 #include "base/os-error.h"
 
@@ -94,6 +95,9 @@ struct page_script {
 
 	/* The preload this script waits for, which has not ended (NULL for none). */
 	struct page_prefetched *waiting_on;
+
+	/* The script as it was prepared on a parse thread, in place of its source (NULL for none). */
+	struct js_prepared *prepared;
 };
 
 /*
@@ -103,6 +107,9 @@ struct page_script {
  * sends and keeps for it (a NET_CREDENTIALS_*).
  */
 #define SCRIPT_ORIGIN_MAX 512
+
+/* The fewest bytes of a script fetched ahead worth making ready on a parse thread. */
+#define SCRIPT_PREPARE_MIN 16384U
 
 /* The most units of a charset attribute that name an encoding. */
 #define SCRIPT_LABEL_MAX 64U
@@ -270,7 +277,10 @@ static int script_range_equal_folded(const struct vm_string *string, size_t star
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 static void script_request_cancel(void *context, void *handle);
-static int script_fetch_file(struct page *page, const struct dom_element *element, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime);
+static int script_fetch_file(struct page *page, const struct dom_element *element, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, struct js_prepared **prepared);
+static void script_prefetched_prepare(struct page_prefetched *entry);
+static struct js_prepared *script_prefetched_prepared(struct page_prefetched *entry, const struct dom_element *element);
+static int script_encoding(const struct dom_element *element, const char *mime, size_t mime_length);
 static int script_location_url(const char *location, struct wb_buffer *out);
 static int script_csp_allowed(struct bind_window *window, struct dom_element *script, const char *location, int *allowed, int *trusted);
 static int script_scan_starts(const unsigned char *bytes, size_t length, size_t at, const char *lower);
@@ -286,7 +296,7 @@ static int script_scan_add(const char *base, const struct wb_buffer *src, int ki
 static int script_scan_policy(const unsigned char *bytes, size_t length, size_t start, int meta, struct wb_buffer *scratch);
 static int script_scan_value_is(const struct wb_buffer *value, const char *lower);
 static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, int cors, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *modes);
-static const struct page_prefetched *script_prefetched_find(const struct page *page, const char *location, int cors);
+static struct page_prefetched *script_prefetched_find(const struct page *page, const char *location, int cors);
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
@@ -356,7 +366,7 @@ static void script_complete(struct page_script *entry);
 static int script_stop_parser(void *context, struct bind_window *window);
 static void script_arrived(void *context, struct net_request *request);
 static void script_release(struct page_script *entry);
-static int script_take_ahead(struct page_script *entry, const struct page_prefetched *ahead);
+static int script_take_ahead(struct page_script *entry, struct page_prefetched *ahead);
 static void script_waiter_go(struct page_script *waiter, struct page_prefetched *entry);
 static int script_fetch_remote(struct page *page, struct bind_window *window, struct page_script *entry);
 
@@ -404,6 +414,7 @@ page_scripts_release(
 			*prefetched->owner = NULL;
 		}
 		page_sheet_job_drop(prefetched->sheet_job);
+		js_prepare_drop(prefetched->script_job);
 		free(prefetched->location);
 		free(prefetched->final_url);
 		free(prefetched->cors_origin);
@@ -930,6 +941,92 @@ page_sheet_jobs_end(
 	}
 }
 
+/*
+ * Lets go the scripts prepared on a parse thread that nothing took, once the
+ * window's load was fired: one that is used after all is parsed then, from
+ * its bytes, which stay.  A script that comes later is not prepared.
+ */
+void
+page_script_jobs_end(
+	struct page *page)
+{
+	struct page_prefetched *entry;
+	size_t index;
+
+	/* None is begun any more. */
+	page->script_jobs_ended = 1;
+
+	/* Those begun and not taken go, with the trees they hold. */
+	for (index = 0; index < page->prefetched.count; index++) {
+		entry = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+		js_prepare_drop(entry->script_job);
+		entry->script_job = NULL;
+	}
+}
+
+/*
+ * Begins to prepare a script fetched ahead on a parse thread, when it came
+ * well, is not a small one, and is likely to be run some time later: a script
+ * that waits for it runs at once, and one that comes after the window's load
+ * may never.  A CORS one is not begun, for it may be a module.
+ *
+ * The encoding is the one its Content-Type names, or UTF-8; the script that
+ * takes it finds out whether that is its own (script_prefetched_prepared).
+ */
+static void
+script_prefetched_prepare(
+	struct page_prefetched *entry)
+{
+	int encoding;
+
+	/* Only a script whose response is one a script runs. */
+	if (entry->kind != NET_FETCH_SCRIPT || entry->error != 0 || entry->status < 200 || entry->status > 299)
+		return;
+
+	/* Only one large enough, that may be a classic script's and that nothing waits for, before the load. */
+	if (entry->bytes.length < SCRIPT_PREPARE_MIN || entry->cors != PAGE_CORS_NONE)
+		return;
+	if (entry->waiter != NULL || entry->page->script_jobs_ended || entry->script_job != NULL)
+		return;
+
+	/* Begun with the encoding known so far; without it the script is parsed where it runs. */
+	encoding = script_encoding(NULL, wb_buffer_string(&entry->mime), entry->mime.length);
+	(void)js_prepare_start(entry->bytes.data, entry->bytes.length, encoding, &entry->script_job);
+}
+
+/*
+ * Takes the script prepared from a response fetched ahead for the element
+ * that runs it; the caller lets it go.  NULL when there is none, or when the
+ * element (or its document) gives the bytes another encoding than the one
+ * they were decoded in: that one is let go.
+ */
+static struct js_prepared *
+script_prefetched_prepared(
+	struct page_prefetched *entry,
+	const struct dom_element *element)
+{
+	struct js_prepared *prepared;
+	int encoding;
+	int matches;
+
+	/* The entry holds it no longer. */
+	prepared = entry->script_job;
+	entry->script_job = NULL;
+	if (prepared == NULL)
+		return NULL;
+
+	/* The text must be the one the element's encoding gives. */
+	encoding = script_encoding(element, wb_buffer_string(&entry->mime), entry->mime.length);
+	matches = js_prepare_matches(prepared, encoding);
+	if (!matches) {
+		js_prepare_drop(prepared);
+		return NULL;
+	}
+
+	/* Succeeded: the caller's script. */
+	return prepared;
+}
+
 /* Whether another sheet fetched ahead, its parse begun, has the text of entry and its location up to the query. */
 static int
 script_prefetched_same_sheet(
@@ -966,7 +1063,7 @@ script_prefetched_same_sheet(
  * cors is the CORS mode it was fetched in (a PAGE_CORS_*), and cors_origin the
  * origin a CORS one's request was made from (copied; NULL for none).  A style
  * sheet that came before the parse of the document ended has its parse begun
- * on another thread.
+ * on another thread, and so has a script that came before the window's load.
  */
 int
 page_add_prefetched(
@@ -1042,6 +1139,9 @@ page_add_prefetched(
 	if (kind == NET_FETCH_STYLE && !page->sheet_jobs_ended && entry->error == 0 && entry->status >= 200 && entry->status <= 299 &&
 	    !script_prefetched_same_sheet(page, entry))
 		(void)page_sheet_job_start(&entry->mime, entry->bytes.data, entry->bytes.length, &entry->sheet_job);
+
+	/* A script that came well is made ready on a parse thread too, until its turn comes. */
+	script_prefetched_prepare(entry);
 
 	/* A module the parser passed before it came has what it imports start coming (the end of the parse tries again). */
 	if (kind == NET_FETCH_SCRIPT && !preload && cors != PAGE_CORS_NONE)
@@ -1175,6 +1275,9 @@ page_prefetched_fill(
 	*entry->owner = NULL;
 	entry->owner = NULL;
 	entry->request = NULL;
+
+	/* A script no other waits for yet is made ready on a parse thread meanwhile. */
+	script_prefetched_prepare(entry);
 
 	/* A sheet or a font that waited reads it now. */
 	sheet = entry->sheet_waiter;
@@ -4319,13 +4422,14 @@ page_preload_take(
 
 /*
  * Ends a script's wait for what the view fetched ahead as its own fetch
- * ends: its source decoded and its URL the one after the redirects, or why it
- * failed.  Returns 0, or ENOMEM (the entry then has no source).
+ * ends: its source decoded (or the script prepared from it taken) and its URL
+ * the one after the redirects, or why it failed.  Returns 0, or ENOMEM (the
+ * entry then has no source).
  */
 static int
 script_take_ahead(
 	struct page_script *entry,
-	const struct page_prefetched *ahead)
+	struct page_prefetched *ahead)
 {
 	char *location_final;
 	int error;
@@ -4341,7 +4445,10 @@ script_take_ahead(
 		entry->failed = 1;
 		entry->fail_error = EACCES;
 	} else {
-		error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
+		/* The script prepared from the bytes, else their text. */
+		entry->prepared = script_prefetched_prepared(ahead, entry->element);
+		if (entry->prepared == NULL)
+			error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
 		if (error == 0 && ahead->final_url != NULL) {
 			location_final = strdup(ahead->final_url);
 			if (location_final == NULL) {
@@ -4461,7 +4568,7 @@ script_prepare_external(
 	const struct vm_string *src,
 	int parser_async)
 {
-	const struct page_prefetched *ahead;
+	struct page_prefetched *ahead;
 	struct page_prefetched *taken;
 	struct page_script *entry;
 	struct wb_buffer href;
@@ -4744,12 +4851,32 @@ page_script_decode_text(
 	size_t length,
 	struct wb_units *out)
 {
+	int encoding;
+	int used;
+	int error;
+
+	/* The encoding; a byte order mark wins over it and is dropped. */
+	encoding = script_encoding(element, mime, mime_length);
+	error = wb_encoding_decode(encoding, bytes, length, out, &used);
+	return error;
+}
+
+/*
+ * Tells the encoding a classic script's bytes are read in when no byte order
+ * mark says it: the charset of the Content-Type, the charset attribute of
+ * the script element, or the encoding of its document (NULL for no element,
+ * and then none of the two), or UTF-8.
+ */
+static int
+script_encoding(
+	const struct dom_element *element,
+	const char *mime,
+	size_t mime_length)
+{
 	struct vm_string *label;
 	uint16_t token[SCRIPT_LABEL_MAX];
 	size_t index;
 	int encoding;
-	int used;
-	int error;
 
 	/* The charset of the Content-Type. */
 	encoding = wb_encoding_from_content_type(mime, mime_length);
@@ -4768,11 +4895,12 @@ page_script_decode_text(
 	if (encoding == WB_ENCODING_NONE && element != NULL && element->node.document != NULL)
 		encoding = element->node.document->character_set;
 
-	/* UTF-8 when nothing says; a byte order mark wins over all of them and is dropped. */
+	/* UTF-8 when nothing says. */
 	if (encoding == WB_ENCODING_NONE)
 		encoding = WB_ENCODING_UTF_8;
-	error = wb_encoding_decode(encoding, bytes, length, out, &used);
-	return error;
+
+	/* Reports the encoding. */
+	return encoding;
 }
 
 /* Runs every ready external script in insertion order; each runs on the thread of its window's tasks, and the others are woken for theirs. */
@@ -4896,6 +5024,8 @@ script_complete(
 	entry->element = NULL;
 	entry->document = NULL;
 	wb_units_release(&entry->source);
+	js_prepare_drop(entry->prepared);
+	entry->prepared = NULL;
 }
 
 /* Runs a fetched script in its window, fires load or error, and lets its element be collected. */
@@ -4938,7 +5068,11 @@ script_finish(
 			entry->page->ignore_writes++;
 			error = bind_window_enter_script(window, entry->element, &scope);
 			if (error == 0) {
-				error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url), entry->csp_trusted);
+				/* What was prepared from its bytes, else its source. */
+				if (entry->prepared != NULL)
+					error = bind_run_script_prepared(window, entry->prepared, wb_buffer_string(&url), entry->csp_trusted);
+				else
+					error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url), entry->csp_trusted);
 				bind_window_leave_script(window, &scope);
 			}
 			entry->page->ignore_writes--;
@@ -5117,6 +5251,7 @@ script_release(
 	if (entry->document_rooted)
 		vm_heap_remove_root(entry->page->heap, (struct vm_cell **)&entry->document);
 	wb_units_release(&entry->source);
+	js_prepare_drop(entry->prepared);
 	free(entry->location);
 	free(entry->cors_origin);
 	free(entry);
@@ -5461,6 +5596,9 @@ page_fire_load_events(
 		return error;
 	error = bind_fire_window_load(page->window);
 	bind_window_set_load_ended(page->window);
+
+	/* The scripts prepared ahead that nothing took by now are not likely to be. */
+	page_script_jobs_end(page);
 
 	/* The time the window's load was dispatched, for the view's marks. */
 	page->load_us = wb_stats_now_us();
@@ -6336,6 +6474,7 @@ script_run_file(
 	struct wb_buffer line;
 	struct wb_buffer resolved;
 	struct wb_units units;
+	struct js_prepared *prepared;
 	int allowed;
 	int trusted;
 	int blocked;
@@ -6346,6 +6485,7 @@ script_run_file(
 	*failed = 0;
 	blocked = 0;
 	trusted = 0;
+	prepared = NULL;
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
 	wb_buffer_init(&path);
@@ -6377,7 +6517,7 @@ script_run_file(
 		}
 	}
 	if (error == 0 && !blocked)
-		error = script_fetch_file(page, element, wb_buffer_string(&href), &bytes, &location, &mime);
+		error = script_fetch_file(page, element, wb_buffer_string(&href), &bytes, &location, &mime, &prepared);
 
 	/*
 	 * The script is named by the URL its response came from, after the redirects (an empty name when that is
@@ -6388,13 +6528,15 @@ script_run_file(
 	else if (error == 0 && !blocked)
 		error = script_location_url(wb_buffer_string(&location), &path);
 
-	/* The bytes as text, in the encoding they, their Content-Type, the element or the document give them. */
-	if (error == 0 && !blocked)
+	/* The bytes as text, in the encoding they, their Content-Type, the element or the document give them, unless the script was prepared from them ahead. */
+	if (error == 0 && !blocked && prepared == NULL)
 		error = page_script_decode_text(element, wb_buffer_string(&mime), mime.length, bytes.data, bytes.length, &units);
 
 	/* The script runs, or the console says why it could not load (failed tells the caller which). */
 	if (error == 0 && blocked) {
 		/* A script the policy refused has said so already. */
+	} else if (error == 0 && prepared != NULL) {
+		error = bind_run_script_prepared(page->window, prepared, wb_buffer_string(&path), trusted);
 	} else if (error == 0) {
 		error = bind_run_script_external(page->window, units.data, units.length, wb_buffer_string(&path), trusted);
 	} else if (error != ENOMEM) {
@@ -6413,6 +6555,7 @@ script_run_file(
 	wb_buffer_release(&line);
 	wb_buffer_release(&resolved);
 	wb_units_release(&units);
+	js_prepare_drop(prepared);
 	if (error != 0 && getenv("BROWSER_STACK") != NULL)
 		fprintf(stderr, "script: stopped by error %d (%s)\n", error, wb_os_error_text(error));
 	if (error != 0)
@@ -6475,6 +6618,8 @@ script_location_url(
  * Reads a parser-blocking script's bytes: the ones fetched before the document was parsed, or else at once.
  * The URL the response came from after its redirects goes to final_url (left empty when it is not known),
  * and its Content-Type to mime (empty for a local file or a data: URL).
+ * When the script was prepared ahead from the bytes fetched, it goes to prepared (NULL otherwise), which
+ * the caller lets go whatever this returns, and bytes stay empty.
  * A response whose status is not ok is EINVAL.
  */
 static int
@@ -6484,9 +6629,10 @@ script_fetch_file(
 	const char *href,
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url,
-	struct wb_buffer *mime)
+	struct wb_buffer *mime,
+	struct js_prepared **prepared)
 {
-	const struct page_prefetched *entry;
+	struct page_prefetched *entry;
 	struct wb_buffer location;
 	struct wb_buffer origin;
 	int status;
@@ -6495,6 +6641,7 @@ script_fetch_file(
 	int error;
 
 	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead, and what was fetched ahead in its mode. */
+	*prepared = NULL;
 	entry = NULL;
 	wb_buffer_init(&location);
 	wb_buffer_init(&origin);
@@ -6540,10 +6687,13 @@ script_fetch_file(
 		if (entry->status < 200 || entry->status > 299)
 			return EINVAL;
 
-		/* Its bytes, copied for the caller, and their Content-Type. */
-		error = wb_buffer_append(bytes, entry->bytes.data, entry->bytes.length);
-		if (error != 0)
-			return error;
+		/* The script prepared from its bytes, or the bytes, copied for the caller, and their Content-Type. */
+		*prepared = script_prefetched_prepared(entry, element);
+		if (*prepared == NULL) {
+			error = wb_buffer_append(bytes, entry->bytes.data, entry->bytes.length);
+			if (error != 0)
+				return error;
+		}
 		error = wb_buffer_append(mime, entry->mime.data, entry->mime.length);
 		if (error != 0)
 			return error;
@@ -6572,7 +6722,7 @@ script_fetch_file(
 }
 
 /* Finds the script or sheet fetched ahead without CORS from a location; NULL when there is none. */
-const struct page_prefetched *
+struct page_prefetched *
 page_prefetched_find(
 	const struct page *page,
 	const char *location)
@@ -6601,19 +6751,19 @@ page_prefetched_find_cors(
 }
 
 /* Finds the script or sheet fetched ahead in a CORS mode (a PAGE_CORS_*) from a location; NULL when there is none. */
-static const struct page_prefetched *
+static struct page_prefetched *
 script_prefetched_find(
 	const struct page *page,
 	const char *location,
 	int cors)
 {
-	const struct page_prefetched *entry;
+	struct page_prefetched *entry;
 	size_t index;
 	int same;
 
 	/* Each script fetched ahead, by its location and mode. */
 	for (index = 0; index < page->prefetched.count; index++) {
-		entry = *(const struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+		entry = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
 		if (entry->preload || entry->cors != cors)
 			continue;
 		same = strcmp(entry->location, location);
