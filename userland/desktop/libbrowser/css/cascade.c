@@ -4242,7 +4242,7 @@ css_engine_set_visited_lookup(
 
 /*
  * Sets who judges the validity of a control that the DOM alone cannot (a
- * pattern or a URL), for :valid and :invalid.
+ * pattern or a URL), for :valid, :invalid, :user-valid and :user-invalid.
  */
 void
 css_engine_set_control_check(
@@ -4257,11 +4257,11 @@ css_engine_set_control_check(
 }
 
 /*
- * Tells how a control stands to the :valid and :invalid of the engine's
- * sheets: 0 when it is not validated or no selector asks, 1 when it is
- * valid, 2 when it is invalid, and -1 when that could not be found out.
- * It is what a change of the control is compared by, so nothing is checked
- * for a document whose sheets do not ask.
+ * Tells how a control stands to the :valid, :invalid, :user-valid and
+ * :user-invalid of the engine's sheets: 0 when it is not validated or no
+ * selector asks, 1 when it is valid, 2 when it is invalid, and -1 when that
+ * could not be found out.  It is what a change of the control is compared
+ * by, so nothing is checked for a document whose sheets do not ask.
  */
 int
 css_engine_control_validity(
@@ -11803,6 +11803,21 @@ cascade_pseudo_class(
 		/* A control that is validated, or a form or a fieldset by the controls of it. */
 		matches = cascade_validity(engine, element);
 		if (simple->pseudo == CSS_PSEUDO_VALID)
+			return matches == 1;
+		return matches == 2;
+	case CSS_PSEUDO_USER_VALID:
+	case CSS_PSEUDO_USER_INVALID:
+		/* Only an element the user interacted with, or whose form the user tried to submit. */
+		if (element->ns != DOM_NS_HTML || !element->user_validity)
+			return 0;
+
+		/* Only an input, a textarea and a select can match. */
+		if (element->tag != DOM_TAG_INPUT && element->tag != DOM_TAG_TEXTAREA && element->tag != DOM_TAG_SELECT)
+			return 0;
+
+		/* A control that is validated answers by its validity, as :valid and :invalid do. */
+		matches = cascade_validity(engine, element);
+		if (simple->pseudo == CSS_PSEUDO_USER_VALID)
 			return matches == 1;
 		return matches == 2;
 	case CSS_PSEUDO_IN_RANGE:
@@ -25762,7 +25777,8 @@ cascade_state_scope(
 			pseudos |= ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
 			    ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) | ((uint64_t)1 << CSS_PSEUDO_DIR) |
 			    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
-			    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE);
+			    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
+			    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID);
 		if (element->tag == DOM_TAG_OPTION)
 			pseudos |= (uint64_t)1 << CSS_PSEUDO_CHECKED;
 		if (element->tag == DOM_TAG_BUTTON)
@@ -25853,40 +25869,56 @@ cascade_attribute_pseudos(
 		{ "disabled", ((uint64_t)1 << CSS_PSEUDO_DISABLED) | ((uint64_t)1 << CSS_PSEUDO_ENABLED) |
 		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) |
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "selected", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "checked", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "type", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) |
 		    ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) |
 		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) |
 		    ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
 		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) |
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "value", ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "min", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "max", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "step", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
-		{ "pattern", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
-		{ "minlength", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
-		{ "maxlength", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
-		{ "multiple", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
+		{ "pattern", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
+		{ "minlength", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
+		{ "maxlength", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
+		{ "multiple", ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "name", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "form", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) |
 		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) |
-		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) },
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) },
 		{ "open", (uint64_t)1 << CSS_PSEUDO_OPEN }
 	};
 	size_t at;

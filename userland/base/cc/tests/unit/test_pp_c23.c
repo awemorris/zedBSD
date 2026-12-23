@@ -814,6 +814,7 @@ test_has_builtin(void)
 	/* Builtin functions and the keywords that are used like functions give 1. */
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_constant_p)", 1);
 	expect_if(PP_STD_C23, "__has_builtin(__atomic_load_n)", 1);
+	expect_if(PP_STD_C23, "__has_builtin(__sync_synchronize)", 1);
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_offsetof)", 1);
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_va_arg)", 1);
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_trap)", 1);
