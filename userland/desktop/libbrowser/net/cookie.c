@@ -65,6 +65,12 @@
 /* The most cookies a jar keeps, at least the 3000 of RFC 6265 section 6.1 (cookie_least_used is dropped first). */
 #define COOKIE_MAX		3300U
 
+/* The most octets a cookie's name and value have together (RFC 6265bis 5.7): a larger cookie is not kept. */
+#define COOKIE_PAIR_MAX		4096U
+
+/* The most octets the value of an attribute has (RFC 6265bis 5.6): an attribute with a longer one is ignored. */
+#define COOKIE_ATTRIBUTE_MAX	1024U
+
 /* The most collision numbers tried for the key of a cookie's record (storage/records.h). */
 #define COOKIE_COLLISIONS	16U
 
@@ -635,6 +641,12 @@ cookie_store(
 	value_length = (size_t)(pair_end - value);
 	while (value_length > 0 && value[value_length - 1U] == ' ')
 		value_length--;
+
+	/* Too large a cookie is dropped: servers close the connection on a request whose header it would swell. */
+	if (name_length > COOKIE_PAIR_MAX || value_length > COOKIE_PAIR_MAX - name_length)
+		return 0;
+
+	/* Its own copies of them. */
 	cookie.name = cookie_copy(header, name_length);
 	cookie.value = cookie_copy(value, value_length);
 
@@ -1766,6 +1778,10 @@ cookie_attribute(
 		*value = text + index;
 		*value_length = end - index;
 	}
+
+	/* One with too long a value is as if it was not there. */
+	if (*value_length > COOKIE_ATTRIBUTE_MAX)
+		return 0;
 
 	/* The attribute. */
 	return 1;
