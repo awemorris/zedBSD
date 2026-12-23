@@ -1264,9 +1264,13 @@ enum dom_input_type {
 /* What the style engine asks of a control; these only read the document (validity.c). */
 int dom_input_type(const struct dom_element *element);
 int dom_input_number(int type, const uint16_t *units, size_t length, double *out);
+int dom_input_attribute_number(const struct dom_element *element, int type, const char *name, double *out);
 int dom_control_barred(const struct dom_element *element);
 int dom_control_range(const struct dom_element *element);
 struct dom_element *dom_form_default_button(const struct dom_element *form);
+
+/* The value sanitization of an input by its type (sanitize.c). */
+int dom_input_sanitize(const struct dom_element *element, struct wb_units *units);
 
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);

@@ -23,11 +23,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most units of a number or a date that is read; a longer one is not one. */
+/* The most units of a date or a time that is read (a longer one is not one), and of a number that is read without an allocation. */
 #define VALIDITY_TEXT_MAX	64U
 
-/* The latest year a date can hold, as a time value of a script. */
+/* The latest year a date can hold, as a time value of a script: its last day, which is the last time value, is September 13. */
 #define VALIDITY_YEAR_MAX	275760L
+#define VALIDITY_MONTH_MAX	((VALIDITY_YEAR_MAX - 1970) * 12 + 8)
+#define VALIDITY_MS_MAX		8640000000000000.0
 
 /* The units of a day, and of a week, in milliseconds. */
 #define VALIDITY_DAY_MS		86400000.0
@@ -36,7 +38,6 @@
 static int validity_equal_folded(const struct vm_string *string, const char *ascii);
 static int validity_read_only_type(int type);
 static int validity_in_datalist(const struct dom_element *element);
-static int validity_attribute_number(const struct dom_element *element, int type, const char *name, double *out);
 static int validity_decimal(const uint16_t *units, size_t length, double *out);
 static int validity_digits(const uint16_t *units, size_t length, size_t *at, size_t least, size_t most, long *out);
 static int validity_date(const uint16_t *units, size_t length, size_t *at, long *year, long *month, long *day);
@@ -86,8 +87,8 @@ dom_input_type(
  * number: a number or a range as a floating-point number, a date as the
  * milliseconds of its day, a month as the months since 1970, a week as the
  * milliseconds of its Monday, a time as the milliseconds since midnight and
- * a date and a time as their sum.  Returns 0 with *out, or EINVAL when the
- * text is not one.
+ * a date and a time as their sum.  Returns 0 with *out, EINVAL when the
+ * text is not one, or ENOMEM.
  */
 int
 dom_input_number(
@@ -106,8 +107,8 @@ dom_input_number(
 	double days;
 	int error;
 
-	/* An empty text, and one too long to be one, is not a number. */
-	if (length == 0 || length > VALIDITY_TEXT_MAX)
+	/* An empty text, and one too long to be a date or a time, is not one. */
+	if (length == 0 || (length > VALIDITY_TEXT_MAX && type != DOM_INPUT_NUMBER && type != DOM_INPUT_RANGE))
 		return EINVAL;
 
 	/* The text by the grammar of its type. */
@@ -122,21 +123,21 @@ dom_input_number(
 		if (error != 0 || at != length)
 			return EINVAL;
 		*out = validity_days(year, month, day) * VALIDITY_DAY_MS;
-		return 0;
+		return *out > VALIDITY_MS_MAX ? EINVAL : 0;
 	case DOM_INPUT_MONTH:
-		error = validity_digits(units, length, &at, 4U, 9U, &year);
+		error = validity_digits(units, length, &at, 4U, VALIDITY_TEXT_MAX, &year);
 		if (error != 0 || at >= length || units[at] != '-')
 			return EINVAL;
 		at++;
 		error = validity_digits(units, length, &at, 2U, 2U, &month);
 		if (error != 0 || at != length)
 			return EINVAL;
-		if (year < 1 || month < 1 || month > 12)
+		if (year < 1 || year > VALIDITY_YEAR_MAX || month < 1 || month > 12)
 			return EINVAL;
 		*out = (double)((year - 1970) * 12 + month - 1);
-		return 0;
+		return *out > (double)VALIDITY_MONTH_MAX ? EINVAL : 0;
 	case DOM_INPUT_WEEK:
-		error = validity_digits(units, length, &at, 4U, 9U, &year);
+		error = validity_digits(units, length, &at, 4U, VALIDITY_TEXT_MAX, &year);
 		if (error != 0 || at + 1U >= length || units[at] != '-' || units[at + 1U] != 'W')
 			return EINVAL;
 		at += 2U;
@@ -159,7 +160,7 @@ dom_input_number(
 		/* The Monday of week 1 is the one of the week that holds January 4. */
 		day = ((weekday + 6) % 7) - ((weekday >= 1 && weekday <= 4) ? 0 : 7);
 		*out = (days - (double)day) * VALIDITY_DAY_MS + (double)(week - 1) * VALIDITY_WEEK_MS;
-		return 0;
+		return *out > VALIDITY_MS_MAX ? EINVAL : 0;
 	case DOM_INPUT_TIME:
 		error = validity_time(units, length, &at, &time);
 		if (error != 0 || at != length)
@@ -175,13 +176,48 @@ dom_input_number(
 		if (error != 0 || at != length)
 			return EINVAL;
 		*out = validity_days(year, month, day) * VALIDITY_DAY_MS + time;
-		return 0;
+		return *out > VALIDITY_MS_MAX ? EINVAL : 0;
 	default:
 		break;
 	}
 
 	/* Succeeded in saying that no other type has a number view. */
 	return EINVAL;
+}
+
+/*
+ * Reads an attribute of an input (its min, its max, its step or its value)
+ * as a number of a type, as dom_input_number does: EINVAL when it has none
+ * or its text is not one, or ENOMEM.
+ */
+int
+dom_input_attribute_number(
+	const struct dom_element *element,
+	int type,
+	const char *name,
+	double *out)
+{
+	struct vm_string *attribute;
+	uint16_t local[VALIDITY_TEXT_MAX];
+	uint16_t *units;
+	size_t index;
+	int error;
+
+	attribute = dom_attribute_ascii(element, name);
+	if (attribute == NULL)
+		return EINVAL;
+	units = local;
+	if (attribute->length > VALIDITY_TEXT_MAX) {
+		units = malloc(attribute->length * sizeof(*units));
+		if (units == NULL)
+			return ENOMEM;
+	}
+	for (index = 0; index < attribute->length; index++)
+		units[index] = vm_string_at(attribute, index);
+	error = dom_input_number(type, units, attribute->length, out);
+	if (units != local)
+		free(units);
+	return error;
 }
 
 /*
@@ -271,8 +307,8 @@ dom_control_range(
 		return 1;
 
 	/* The ends; a text that is no number is no end. */
-	has_low = validity_attribute_number(element, type, "min", &low) == 0;
-	has_high = validity_attribute_number(element, type, "max", &high) == 0;
+	has_low = dom_input_attribute_number(element, type, "min", &low) == 0;
+	has_high = dom_input_attribute_number(element, type, "max", &high) == 0;
 	if (!has_low && !has_high)
 		return 0;
 
@@ -414,32 +450,10 @@ validity_in_datalist(
 	return 0;
 }
 
-/* Reads an attribute of an element as a number of a type; EINVAL when it has none or the text is not one. */
-static int
-validity_attribute_number(
-	const struct dom_element *element,
-	int type,
-	const char *name,
-	double *out)
-{
-	struct vm_string *attribute;
-	uint16_t units[VALIDITY_TEXT_MAX];
-	size_t index;
-	int error;
-
-	attribute = dom_attribute_ascii(element, name);
-	if (attribute == NULL || attribute->length == 0 || attribute->length > VALIDITY_TEXT_MAX)
-		return EINVAL;
-	for (index = 0; index < attribute->length; index++)
-		units[index] = vm_string_at(attribute, index);
-	error = dom_input_number(type, units, attribute->length, out);
-	return error;
-}
-
 /*
  * Reads a valid floating-point number: an optional minus, digits with an
  * optional fraction (".5" but not "5."), and an optional exponent.
- * EINVAL when the text is not one or is not finite.
+ * EINVAL when the text is not one or is not finite, or ENOMEM.
  */
 static int
 validity_decimal(
@@ -447,7 +461,8 @@ validity_decimal(
 	size_t length,
 	double *out)
 {
-	char text[VALIDITY_TEXT_MAX];
+	char local[VALIDITY_TEXT_MAX];
+	char *text;
 	size_t index;
 	size_t start;
 	size_t whole;
@@ -496,9 +511,17 @@ validity_decimal(
 		return EINVAL;
 
 	/* The checked numeral without its sign, as the nearest double. */
+	text = local;
+	if (length - start > sizeof(local)) {
+		text = malloc(length - start);
+		if (text == NULL)
+			return ENOMEM;
+	}
 	for (index = start; index < length; index++)
 		text[index - start] = (char)units[index];
 	*out = vm_number_parse(text, length - start);
+	if (text != local)
+		free(text);
 	if (!isfinite(*out))
 		return EINVAL;
 	if (negative)
@@ -506,7 +529,7 @@ validity_decimal(
 	return 0;
 }
 
-/* Reads the digits at a place, between the fewest and the most of them, as a number; the place moves past them. */
+/* Reads the digits at a place, between the fewest and the most of them, as a number (which stops growing past the last year); the place moves past them. */
 static int
 validity_digits(
 	const uint16_t *units,
@@ -524,7 +547,8 @@ validity_digits(
 	count = 0;
 	index = *at;
 	while (index < length && count < most && units[index] >= '0' && units[index] <= '9') {
-		value = value * 10 + (long)(units[index] - '0');
+		if (value <= VALIDITY_YEAR_MAX)
+			value = value * 10 + (long)(units[index] - '0');
 		index++;
 		count++;
 	}
@@ -547,7 +571,7 @@ validity_date(
 {
 	int error;
 
-	error = validity_digits(units, length, at, 4U, 9U, year);
+	error = validity_digits(units, length, at, 4U, VALIDITY_TEXT_MAX, year);
 	if (error != 0 || *at >= length || units[*at] != '-')
 		return EINVAL;
 	(*at)++;
