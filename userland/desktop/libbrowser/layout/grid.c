@@ -108,6 +108,7 @@ static const struct css_track *grid_column_track(const struct css_style *style, 
 static const struct css_track *grid_row_track(const struct css_style *style, int row);
 static int grid_size_columns(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit gap);
 static int grid_lay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, int justify);
+static layout_unit grid_ratio_height(const struct layout_tree *tree, struct layout_box *item, layout_unit width);
 static void grid_size_rows(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit gap);
 static int grid_subgrid_axis(const struct layout_box *box, int columns);
 static int grid_percent_below(const struct layout_box *box, int depth);
@@ -4209,6 +4210,7 @@ grid_lay_item(
 	layout_unit frame;
 	layout_unit sizing;
 	layout_unit bound;
+	layout_unit ratio_height;
 	struct css_length saved_height;
 	int left_auto;
 	int right_auto;
@@ -4224,8 +4226,11 @@ grid_lay_item(
 		error = layout_block(tree, item, width);
 		return error;
 	}
+	ratio_height = -1;
+	if (justify != CSS_ALIGN_STRETCH)
+		ratio_height = grid_ratio_height(tree, item, width);
 	intrinsic = 0;
-	if (justify != CSS_ALIGN_STRETCH) {
+	if (justify != CSS_ALIGN_STRETCH && ratio_height < 0) {
 		error = layout_max_content_unlimited(tree, item, &intrinsic);
 		if (error != 0)
 			return error;
@@ -4261,7 +4266,21 @@ grid_lay_item(
 	if (content < 0)
 		content = 0;
 
-	if (justify != CSS_ALIGN_STRETCH && content > intrinsic)
+	if (ratio_height >= 0) {
+		/* The width the ratio gives (relating the border boxes under border-box), whatever the area's width. */
+		frame = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
+		if (saved.box_sizing == CSS_BOX_SIZING_BORDER)
+			content = (layout_unit)((float)(ratio_height + item->border[CSS_TOP] + item->padding[CSS_TOP] +
+			    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM]) * item->style->aspect_ratio) - frame;
+		else
+			content = (layout_unit)((float)ratio_height * item->style->aspect_ratio);
+
+		/* A box that shows its overflow is no narrower than its content's least width (no wider limit than that). */
+		intrinsic = content;
+		if (item->style->overflow_x == CSS_OVERFLOW_VISIBLE && item->style->overflow_y == CSS_OVERFLOW_VISIBLE)
+			intrinsic = INT32_MAX;
+	}
+	if (ratio_height < 0 && justify != CSS_ALIGN_STRETCH && content > intrinsic)
 		content = intrinsic;
 	if (justify != CSS_ALIGN_STRETCH && content < intrinsic) {
 		/* A line that cannot break may be wider than its grid area. */
@@ -4351,6 +4370,45 @@ grid_lay_item(
 
 	/* Succeeded: the item's width follows its self-alignment. */
 	return 0;
+}
+
+/*
+ * Finds the content height that gives an item with an aspect-ratio and an
+ * auto width its width: a pixel height, or a percentage of a definite area,
+ * kept within the item's own maximum and minimum heights; -1 for none.
+ */
+static layout_unit
+grid_ratio_height(
+	const struct layout_tree *tree,
+	struct layout_box *item,
+	layout_unit width)
+{
+	layout_unit height;
+	layout_unit frame;
+
+	/* A box that is not replaced, with a ratio of its own and an auto width. */
+	if (item->replaced || item->style->aspect_ratio <= 0.0f || item->style->width.unit != CSS_UNIT_AUTO)
+		return -1;
+
+	/* The height: a length, or a percentage of an area whose height is known. */
+	if (item->style->height.unit == CSS_UNIT_PX)
+		height = layout_from_px(item->style->height.value);
+	else if (item->style->height.unit == CSS_UNIT_PERCENT && tree->containing_height_definite)
+		height = layout_percent(tree->containing_height, item->style->height.value, item->style->height.offset);
+	else
+		return -1;
+
+	/* The content box's, within the limits (percentages of an area of unknown height are none). */
+	layout_box_model(item, width);
+	frame = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
+	if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		height -= frame;
+	if (height < 0)
+		height = 0;
+	if (tree->containing_height_definite ||
+	    (item->style->max_height.unit != CSS_UNIT_PERCENT && item->style->min_height.unit != CSS_UNIT_PERCENT))
+		height = grid_clamp_height(item, height, tree->containing_height, frame);
+	return height;
 }
 
 /* What the callback of the row sizing needs to answer for an entry. */
