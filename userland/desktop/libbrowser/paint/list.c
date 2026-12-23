@@ -6245,11 +6245,23 @@ list_frame_slots_check(
 	size_t index;
 	size_t at;
 	size_t end;
+	size_t cursor;
+	size_t depth;
 
 	end = 0;
+	cursor = 0;
+	depth = 0;
 	for (index = 0; index < list->slots.count; index++) {
 		slot = wb_vector_at(&list->slots, index);
 		slot->plain = 0;
+		for (; cursor < slot->first && cursor < list->items.count; cursor++) {
+			have = wb_vector_at(&list->items, cursor);
+			if (have->kind == PAINT_GROUP)
+				depth++;
+			else if (have->kind == PAINT_GROUP_END && depth != 0)
+				depth--;
+		}
+		slot->grouped = depth != 0 || cursor != slot->first;
 		if (slot->frame == NULL || slot->count == 0 || slot->first < end || slot->first > list->items.count || slot->count > list->items.count - slot->first)
 			continue;
 		end = slot->first + slot->count;

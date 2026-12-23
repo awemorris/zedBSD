@@ -265,6 +265,10 @@ struct paint_frame_slot {
 	int plain;
 	/* A frame that painted nothing there (frame NULL, no items): the number of the frame committed apart it showed, or 0. */
 	uint64_t remote;
+	/* Whether a group of the list holds the slot (what it draws may then show beyond its content box). */
+	int grouped;
+	/* The step of the scene that painted the slot's frame anew (paint_scene_step; 0: the scene of the list did). */
+	unsigned changed;
 };
 
 /*
@@ -355,6 +359,8 @@ struct paint_scene {
 	int framed;
 	/* Whether it was made of another with its frames painted anew (paint_scene_reframe): its items are not as many as its base's. */
 	int reframed;
+	/* How many scenes made of others with their frames painted anew lead from its base to it (0: made of a list). */
+	unsigned step;
 	/*
 	 * The records of the pictures that stopped waiting while the scene's list stood (struct paint_scene_picture *,
 	 * held, each with its pixels): the items of a renewed scene, and of the scenes renewed from it, point at them.
