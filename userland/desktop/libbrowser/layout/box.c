@@ -728,13 +728,34 @@ layout_contains_absolute(
 	return layout_is_positioned(box) || layout_contains_fixed(box) || box->svg_foreign;
 }
 
+/*
+ * Tells whether layout and paint containment apply to a box: not to an inline box that is not atomic, nor to a table's
+ * row or row group (one that floats, is out of the flow or is a flex or grid item is made a block).
+ * https://drafts.csswg.org/css-contain-2/#containment-layout
+ */
+static int
+box_containment_applies(
+	const struct layout_box *box)
+{
+	int display;
+
+	if (box->kind == LAYOUT_INLINE)
+		return 0;
+	if (box->style->display != CSS_DISPLAY_TABLE_ROW && box->style->display != CSS_DISPLAY_TABLE_ROW_GROUP)
+		return 1;
+	if (box->out_of_flow || box->floating != CSS_FLOAT_NONE || box->parent == NULL)
+		return 1;
+	display = box->parent->style->display;
+	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
+}
+
 /* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed). */
 int
 layout_contains_fixed(
 	const struct layout_box *box)
 {
-	/* A block whose style makes one (the root's filter does not). */
-	return box->kind == LAYOUT_BLOCK && css_style_contains_fixed(box->style, box->parent == NULL);
+	/* A block whose style makes one (the root's filter does not), containment only where it applies. */
+	return box->kind == LAYOUT_BLOCK && css_style_contains_fixed(box->style, box->parent == NULL, box_containment_applies(box));
 }
 
 /* Tells whether a box is fixed to the viewport: a fixed box out of the flow that no ancestor contains (it stays where the viewport is as the page scrolls). */
@@ -985,8 +1006,8 @@ layout_makes_context(
 		    style->position == CSS_POSITION_STICKY || style->mask_image != NULL || style->mask_gradient != NULL;
 	}
 
-	/* What its style makes (the style tells which values do, for the style engine to tell a change of them apart). */
-	return css_style_makes_context(style);
+	/* What its style makes (the style tells which values do, for the style engine to tell a change of them apart), containment only where it applies. */
+	return css_style_makes_context(style, box_containment_applies(box));
 }
 
 /*
@@ -3926,6 +3947,7 @@ layout_box_paint_patchable(
 	const struct css_style *from)
 {
 	struct css_style style;
+	int contained;
 
 	/* The box of a foreignObject is placed and transformed by its svg's layout, not by its element's style. */
 	if (box->svg_fo != NULL)
@@ -3940,7 +3962,8 @@ layout_box_paint_patchable(
 	/* With the new opacity, the box makes a stacking context when it made one before (its other values are the layout's, which the element's style alone does not tell). */
 	memcpy(&style, box->style, sizeof(style));
 	style.opacity = from->opacity;
-	if (css_style_makes_context(&style) != css_style_makes_context(box->style))
+	contained = box_containment_applies(box);
+	if (css_style_makes_context(&style, contained) != css_style_makes_context(box->style, contained))
 		return 0;
 
 	/* A new transform. */
