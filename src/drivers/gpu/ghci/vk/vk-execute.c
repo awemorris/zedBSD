@@ -151,7 +151,8 @@
 
 /*
  * The barrier between the driver's program that copies the bytes at the
- * ends of a buffer copy and the copy of the whole words between them.
+ * ends of a buffer copy and the blitter's copy of the whole words between
+ * them.
  */
 #define COPY_BARRIER_FLAGS		(GHCI_BARRIER_WAIT_IDLE | GHCI_BARRIER_FLUSH_L1_DATA | GHCI_BARRIER_INVAL_L1_DATA)
 
@@ -3598,11 +3599,17 @@ subpass_resolve_depth(
 		skips[1] = 4U;
 	}
 
-	/* The samples the pass wrote reach memory before the copy program reads them. */
+	/*
+	 * The samples the pass wrote reach memory before the copy program reads
+	 * them, through a data cache that keeps none an earlier part of the
+	 * subpass (its resolve before a clear in its middle) left there.
+	 */
 	if (!barrier_placed)
-		put(exec, words, ghci_cmd_barrier(words, GHCI_STAGE_ROP, GHCI_STAGE_CS, GHCI_BARRIER_WAIT_IDLE | GHCI_BARRIER_FLUSH_L1_DATA));
+		put(exec, words, ghci_cmd_barrier(words, GHCI_STAGE_ROP, GHCI_STAGE_CS,
+			GHCI_BARRIER_WAIT_IDLE | GHCI_BARRIER_FLUSH_L1_DATA | GHCI_BARRIER_INVAL_L1_DATA));
 	else
-		put(exec, words, ghci_cmd_barrier(words, GHCI_STAGE_ROP | GHCI_STAGE_BLT | GHCI_STAGE_FS, GHCI_STAGE_CS, GHCI_BARRIER_WAIT_IDLE | GHCI_BARRIER_FLUSH_L1_DATA));
+		put(exec, words, ghci_cmd_barrier(words, GHCI_STAGE_ROP | GHCI_STAGE_BLT | GHCI_STAGE_FS, GHCI_STAGE_CS,
+			GHCI_BARRIER_WAIT_IDLE | GHCI_BARRIER_FLUSH_L1_DATA | GHCI_BARRIER_INVAL_L1_DATA));
 
 	/* Each part: sample 0 of each pixel of the area's rows into the pixel of one sample. */
 	for (part = 0U; part < parts; part++) {
@@ -5099,8 +5106,11 @@ copy_buffer(
  * blitter and the source is on a word too (COPY_BUFFER moves whole words
  * of both), and otherwise the program's (a word at a time, read from
  * the source wherever it lies).  The ends share cache lines with the
- * words between, so a barrier separates them: the data cache keeps no
- * line of one that the other writes.  A copy of whole words has none.
+ * words between, so a barrier separates them when the blitter, which
+ * does not write through the data cache, copies the words: the cache
+ * keeps no line of one that the other writes.  The program's own parts
+ * write words of their own through that cache and need none.  Only the
+ * parts of this copy are ordered, not one copy and the next.
  */
 static void
 copy_bytes(
@@ -5134,14 +5144,16 @@ copy_bytes(
 	source += head;
 	destination += head;
 
-	/* The head's bytes are in memory, and no line of them in the data cache, before the words. */
-	if (head != 0U && middle != 0U)
-		put(exec, words, ghci_cmd_barrier(words, 0U, 0U, COPY_BARRIER_FLAGS));
-	separate = middle != 0U && tail != 0U;
+	/* The words are the blitter's when both sides are on a word, else the program's. */
+	blitter = has_blitter(exec) && (source & 3U) == 0U;
 
-	/* The words: the blitter's when both sides are on a word, else the program's. */
-	blitter = has_blitter(exec);
-	if (blitter && (source & 3U) == 0U) {
+	/* The head's bytes are in memory, and no line of them in the data cache, before the blitter's words. */
+	if (blitter && head != 0U && middle != 0U)
+		put(exec, words, ghci_cmd_barrier(words, 0U, 0U, COPY_BARRIER_FLAGS));
+	separate = blitter && middle != 0U && tail != 0U;
+
+	/* The words. */
+	if (blitter) {
 		while (middle != 0U && exec->error == 0) {
 			piece = middle > TRANSFER_BYTES_MAX ? TRANSFER_BYTES_MAX : middle;
 			put(exec, words, ghci_cmd_copy_buffer(words, source, destination, (uint32_t)piece, 0U, 0U));
@@ -5157,7 +5169,7 @@ copy_bytes(
 		destination += middle;
 	}
 
-	/* The words are in memory before the tail reads its lines. */
+	/* The blitter's words are in memory before the tail's program reads their lines. */
 	if (separate)
 		put(exec, words, ghci_cmd_barrier(words, 0U, 0U, COPY_BARRIER_FLAGS));
 
@@ -7019,7 +7031,7 @@ query(
 			put(exec, words, ghci_cmd_fill_buffer(words, pool->va + (uint64_t)first * QUERY_SLOT_BYTES, count * QUERY_SLOT_BYTES, 0U));
 		}
 
-		/* The zeros are in memory before a query or a fence after writes the slots. */
+		/* The zeros are in memory before a query or a timestamp after writes the slots. */
 		put(exec, words, ghci_cmd_barrier(words, 0U, 0U, QUERY_BARRIER_FLAGS));
 		break;
 	default:
