@@ -656,6 +656,14 @@ and
 .PP
 Branches and calls are always written with a 32-bit displacement: the
 assembler does not choose a shorter form.
+One that is left to the linker may go through the PLT
+.RB ( call ,
+.B jmp
+and the conditional jumps alike), but a branch to a label plus or minus a
+number
+.RB ( "call foo+4" )
+goes to no function and is only relative to its place, unless it has
+.BR @PLT .
 .BR loop ,
 .BR loope ,
 .BR loopne ,
