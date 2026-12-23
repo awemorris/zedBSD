@@ -106,6 +106,16 @@ struct position_entry {
 	int depth;
 };
 
+/* What a measurement of a box's content changes on the box, kept to be put back (position_widths_save). */
+struct position_widths {
+	struct css_length width;
+	struct css_length min_width;
+	struct css_length max_width;
+	float ratio;
+	int hidden;
+	layout_unit aside;
+};
+
 /*
  * The floats that stand before a line while a box is measured: their widths
  * added, and the side of the last (CSS_FLOAT_NONE without one).
@@ -187,8 +197,15 @@ static void position_lines_next(struct position_lines *lines);
 static void position_lines_end(struct position_lines *lines, size_t last);
 static void position_lines_walk(struct position_lines *lines, const struct layout_box *box, int depth);
 static layout_unit position_line_width(const struct layout_box *box, size_t index);
+static int position_bare_wanted(const struct layout_tree *tree, const struct layout_box *box, int narrowest);
+static int position_measure_bare(struct layout_tree *tree, struct layout_box *box, int narrowest, layout_unit *width);
+static void position_widths_save(const struct layout_box *box, struct position_widths *saved);
+static void position_widths_restore(struct layout_box *box, struct css_style *own, const struct position_widths *saved);
+static layout_unit position_carry(const struct layout_box *box, layout_unit frame, layout_unit height);
+static layout_unit position_carried_limits(const struct layout_box *box, layout_unit frame, layout_unit width);
 static int position_row_width(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 static int position_row_item(struct layout_tree *tree, const struct layout_box *box, struct layout_box *item, layout_unit *width, int *known);
+static layout_unit position_sizing_height(const struct layout_tree *tree, const struct layout_box *box);
 static layout_unit position_content_height(const struct layout_tree *tree, const struct layout_box *box);
 static layout_unit position_height(const struct css_length *length, layout_unit basis);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
@@ -612,9 +629,9 @@ layout_shrink_to_fit(
 	if (width.unit == CSS_UNIT_AUTO && !box->replaced && own->aspect_ratio > 0.0f && own->height.unit == CSS_UNIT_PX) {
 		layout_unit target;
 
-		/* The width the ratio gives, though a box that shows its overflow is no narrower than its content's least width. */
+		/* The width the ratio gives, though a box that shows its overflow, and has no minimum of its own, is no narrower than its content's least width. */
 		target = layout_from_px(own->height.value * own->aspect_ratio);
-		if (own->overflow_x == CSS_OVERFLOW_VISIBLE && own->overflow_y == CSS_OVERFLOW_VISIBLE) {
+		if (own->min_width.unit == CSS_UNIT_AUTO && own->overflow_x == CSS_OVERFLOW_VISIBLE && own->overflow_y == CSS_OVERFLOW_VISIBLE) {
 			layout_unit frame;
 
 			frame = 0;
@@ -774,8 +791,16 @@ layout_max_content(
 	uint64_t rest;
 	int saved_level;
 	int saved_narrowest;
+	int bare;
 	int kept;
 	int error;
+
+	/* The box's own keywords stand for widths of its content, which is measured without them. */
+	bare = position_bare_wanted(tree, box, 0);
+	if (bare) {
+		error = position_measure_bare(tree, box, 0, width);
+		return error;
+	}
 
 	/* Whether the box was measured before under the same sizes. */
 	key = position_max_content_key(tree, box, &rest);
@@ -911,6 +936,339 @@ position_keep_max_content(
 }
 
 /*
+ * Tells whether a measurement of a box's content sets the box's own
+ * keywords aside.  They stand for widths of that content, so a percentage
+ * inside would otherwise be resolved twice.  narrowest tells the
+ * min-content measurement, which is made whatever the box's width is; in
+ * the other the keywords of the limits only count for an automatic width.
+ */
+static int
+position_bare_wanted(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	int narrowest)
+{
+	const struct css_style *style;
+	int limited;
+
+	/* Only a horizontal box with content of its own. */
+	style = box->style;
+	if (box->replaced || box->physical_style != NULL || box->grid_orthogonal)
+		return 0;
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB || style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* The keywords of its limits. */
+	limited = layout_length_keyword(&style->min_width) || layout_length_keyword(&style->max_width);
+	if (narrowest)
+		return limited;
+
+	/* The keyword of its width (min-content is another width than the one measured, and is laid out). */
+	if (style->width.unit == CSS_UNIT_MAX_CONTENT || style->width.unit == CSS_UNIT_FIT_CONTENT)
+		return 1;
+	return limited && style->width.unit == CSS_UNIT_AUTO;
+}
+
+/*
+ * Measures a box's content with the box's own keywords set aside, and puts
+ * them back.  A minimum of max-content makes the narrowest width the widest,
+ * and a maximum of min-content makes the widest the narrowest (the latter is
+ * what Chromium does; the specification does not say).
+ */
+static int
+position_measure_bare(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int narrowest,
+	layout_unit *width)
+{
+	struct position_widths saved;
+	struct css_style *own;
+	int most;
+	int error;
+
+	/* The box's own copy of its style. */
+	own = layout_style_w(tree, box);
+	if (own == NULL)
+		return ENOMEM;
+	position_widths_save(box, &saved);
+
+	/* The keywords set aside; a width in pixels stays, and so does a minimum beside it. */
+	if (narrowest || own->width.unit == CSS_UNIT_MAX_CONTENT || own->width.unit == CSS_UNIT_FIT_CONTENT)
+		own->width.unit = CSS_UNIT_AUTO;
+	if (own->width.unit == CSS_UNIT_AUTO && layout_length_keyword(&own->min_width))
+		own->min_width.unit = CSS_UNIT_AUTO;
+	if (layout_length_keyword(&own->max_width))
+		own->max_width.unit = CSS_UNIT_NONE;
+
+	/* Which of the two widths the limits leave. */
+	most = 0;
+	if (saved.min_width.unit == CSS_UNIT_MAX_CONTENT)
+		most = 1;
+	if (!narrowest && saved.max_width.unit != CSS_UNIT_MIN_CONTENT)
+		most = 1;
+
+	/* The content without the keywords. */
+	if (most)
+		error = layout_max_content(tree, box, width);
+	else
+		error = layout_min_content(tree, box, width);
+	position_widths_restore(box, own, &saved);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the content is measured. */
+	return 0;
+}
+
+/* Keeps what a measurement of a box's content changes for its time: the box's width, its limits and its ratio, and the mark of a maximum set aside. */
+static void
+position_widths_save(
+	const struct layout_box *box,
+	struct position_widths *saved)
+{
+	saved->width = box->style->width;
+	saved->min_width = box->style->min_width;
+	saved->max_width = box->style->max_width;
+	saved->ratio = box->style->aspect_ratio;
+	saved->hidden = box->max_width_hidden;
+	saved->aside = box->max_width_aside;
+}
+
+/* Puts back what position_widths_save kept (own is the box's own copy of its style). */
+static void
+position_widths_restore(
+	struct layout_box *box,
+	struct css_style *own,
+	const struct position_widths *saved)
+{
+	own->width = saved->width;
+	own->min_width = saved->min_width;
+	own->max_width = saved->max_width;
+	own->aspect_ratio = saved->ratio;
+	box->max_width_hidden = saved->hidden;
+	box->max_width_aside = saved->aside;
+}
+
+/*
+ * Finds the content widths that the keywords of a box's width and of its
+ * limits stand for, whatever those are: without a limit (most) and as narrow
+ * as it goes (least, which may be NULL when it is not wanted, as it costs a
+ * measurement).  A definite height that a ratio carries over gives both: that
+ * a keyword is that width is what Chromium does, not what the specification
+ * says.  The pixel limits of the box do not limit its content; a percentage
+ * one is left to the measurement.  The caller resolved the box's frame.
+ */
+int
+layout_content_widths(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit *most,
+	layout_unit *least)
+{
+	struct position_widths saved;
+	struct css_style *own;
+	layout_unit frame;
+	int carried;
+	int error;
+
+	/* What the ratio carries over from a definite height. */
+	carried = layout_carried_width(tree, box, most);
+	if (carried) {
+		if (least != NULL)
+			*least = *most;
+		return 0;
+	}
+
+	/* The box's own copy of its style, and its frame before the measurement resolves that against no room. */
+	own = layout_style_w(tree, box);
+	if (own == NULL)
+		return ENOMEM;
+	frame = position_frame(box);
+	position_widths_save(box, &saved);
+
+	/* The width, the ratio and the limits set aside: a maximum in pixels is marked, so that the measurement is kept apart from others. */
+	own->width.unit = CSS_UNIT_AUTO;
+	own->aspect_ratio = 0.0f;
+	if (own->min_width.unit == CSS_UNIT_PX || layout_length_keyword(&own->min_width))
+		own->min_width.unit = CSS_UNIT_AUTO;
+	if (own->max_width.unit == CSS_UNIT_PX) {
+		box->max_width_hidden = 1;
+		box->max_width_aside = layout_from_px(own->max_width.value);
+	}
+	if (own->max_width.unit == CSS_UNIT_PX || layout_length_keyword(&own->max_width))
+		own->max_width.unit = CSS_UNIT_NONE;
+
+	/* The content without a limit, then as narrow as it goes. */
+	error = layout_max_content(tree, box, most);
+	box->max_width_hidden = saved.hidden;
+	box->max_width_aside = saved.aside;
+	if (error == 0 && least != NULL)
+		error = layout_min_content(tree, box, least);
+	position_widths_restore(box, own, &saved);
+	if (error != 0)
+		return error;
+
+	/* The ratio carries over a minimum and a maximum height too. */
+	*most = position_carried_limits(box, frame, *most);
+	if (least != NULL)
+		*least = position_carried_limits(box, frame, *least);
+
+	/* Succeeded: the widths are found. */
+	return 0;
+}
+
+/*
+ * Finds the content width that a box's ratio carries over from a definite
+ * height held within its limits, and returns 1; or returns 0 when it has no
+ * ratio or no such height.  The caller resolved the box's frame.
+ */
+int
+layout_carried_width(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	layout_unit *width)
+{
+	const struct css_style *style;
+	layout_unit height;
+	layout_unit frame;
+
+	/* Only a horizontal box with a ratio, not a picture. */
+	style = box->style;
+	if (box->replaced || style->aspect_ratio <= 0.0f)
+		return 0;
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB || style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* The height of the box that box-sizing names. */
+	height = position_sizing_height(tree, box);
+	if (height < 0)
+		return 0;
+
+	/* The width it gives. */
+	frame = position_frame(box);
+	*width = position_carry(box, frame, height);
+	return 1;
+}
+
+/* Finds the content width that a height gives through the ratio, both of the box that box-sizing names; frame is the width of the borders and paddings. */
+static layout_unit
+position_carry(
+	const struct layout_box *box,
+	layout_unit frame,
+	layout_unit height)
+{
+	layout_unit width;
+
+	/* The width, less the frame in a border box, and not below zero. */
+	width = (layout_unit)((float)height * box->style->aspect_ratio);
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		width -= frame;
+	if (width < 0)
+		width = 0;
+	return width;
+}
+
+/* Holds a content width within what the ratio carries over from the pixel limits of an automatic height. */
+static layout_unit
+position_carried_limits(
+	const struct layout_box *box,
+	layout_unit frame,
+	layout_unit width)
+{
+	const struct css_style *style;
+	layout_unit height;
+	layout_unit limit;
+
+	/* Only for a ratio and an automatic height. */
+	style = box->style;
+	if (box->replaced || style->aspect_ratio <= 0.0f || style->height.unit != CSS_UNIT_AUTO)
+		return width;
+
+	/* The maximum, then the minimum, which wins. */
+	if (style->max_height.unit == CSS_UNIT_PX) {
+		height = layout_from_px(style->max_height.value);
+		limit = position_carry(box, frame, height);
+		if (width > limit)
+			width = limit;
+	}
+	if (style->min_height.unit == CSS_UNIT_PX) {
+		height = layout_from_px(style->min_height.value);
+		limit = position_carry(box, frame, height);
+		if (width < limit)
+			width = limit;
+	}
+
+	/* The width within them. */
+	return width;
+}
+
+/*
+ * Raises a width that a box's ratio gives to the narrowest width of its
+ * content, which is its automatic minimum when it shows its overflow and has
+ * no minimum of its own.  The content is measured without the ratio, but
+ * with the box's height, which the percentages inside are of.
+ */
+int
+layout_ratio_floor(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit *width)
+{
+	struct position_widths saved;
+	struct css_style *own;
+	layout_unit least;
+	int error;
+
+	/* A box with a minimum, or one that scrolls (clip does not make it a scroll container), has no such floor. */
+	if (box->style->min_width.unit != CSS_UNIT_AUTO)
+		return 0;
+	if (box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP)
+		return 0;
+	if (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)
+		return 0;
+
+	/* The content's narrowest width. */
+	own = layout_style_w(tree, box);
+	if (own == NULL)
+		return ENOMEM;
+	position_widths_save(box, &saved);
+	own->aspect_ratio = 0.0f;
+	own->width.unit = CSS_UNIT_AUTO;
+	error = layout_min_content(tree, box, &least);
+	position_widths_restore(box, own, &saved);
+	if (error != 0)
+		return error;
+
+	/* The width is no less. */
+	if (*width < least)
+		*width = least;
+
+	/* Succeeded: the width is held. */
+	return 0;
+}
+
+/* Tells whether a length is a keyword that stands for a width of the content: max-content, min-content or fit-content. */
+int
+layout_length_keyword(
+	const struct css_length *length)
+{
+	/* Any of the three. */
+	return length->unit == CSS_UNIT_MAX_CONTENT || length->unit == CSS_UNIT_MIN_CONTENT || length->unit == CSS_UNIT_FIT_CONTENT;
+}
+
+/* Tells whether the layout now made is the one that measures a width of the content it holds (without a limit, or as narrow as it goes), not one below or beside it. */
+int
+layout_measures_widths(
+	const struct layout_tree *tree)
+{
+	/* No measurement, or the level of one of the two. */
+	if (tree->measuring == 0)
+		return 0;
+	return tree->measuring == tree->max_content_level || tree->measuring == tree->narrowest_level;
+}
+
+/*
  * Measures a box's max-content width with its own pixel max-width set aside:
  * the max-width limits the size the box takes, not its content, which is
  * laid out without it and clamped by the caller.
@@ -956,7 +1314,15 @@ layout_min_content(
 	struct layout_box *box,
 	layout_unit *width)
 {
+	int bare;
 	int error;
+
+	/* The box's own keywords stand for widths of its content, which is measured without them. */
+	bare = position_bare_wanted(tree, box, 1);
+	if (bare) {
+		error = position_measure_bare(tree, box, 1, width);
+		return error;
+	}
 
 	/* The measurement, for the box's trace. */
 	layout_trace_operation(tree, box, LAYOUT_TRACE_MIN_CONTENT, 0, box->replaced);
@@ -1126,6 +1492,27 @@ position_content_height(
 	const struct layout_tree *tree,
 	const struct layout_box *box)
 {
+	layout_unit height;
+
+	/* A border box's height has the frame in it. */
+	height = position_sizing_height(tree, box);
+	if (height < 0)
+		return -1;
+	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		height -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	if (height < 0)
+		height = 0;
+
+	/* The content box's height. */
+	return height;
+}
+
+/* Finds the definite height of the box that box-sizing names, held within its minimum and maximum, or -1. */
+static layout_unit
+position_sizing_height(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
 	layout_unit basis;
 	layout_unit height;
 	layout_unit limit;
@@ -1148,13 +1535,7 @@ position_content_height(
 	if (limit >= 0 && height < limit)
 		height = limit;
 
-	/* A border box's height has the frame in it. */
-	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
-		height -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	if (height < 0)
-		height = 0;
-
-	/* The content box's height. */
+	/* The height within them. */
 	return height;
 }
 
