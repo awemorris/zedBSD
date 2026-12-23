@@ -12,9 +12,10 @@
  *   tests).
  * - webauthnBegin(kind, request, callback): checks a request (0 get, 1 create; request is a record of items,
  *   webauthn-core.h) as the specification asks of the client, makes its client data, and hands it to the host (2: only
- *   checks that the document may use the relying party's ID, and returns no items when it may).  It returns a record: an error (items 10, 11: a DOMException's name and message), or the request's number (1), the
- *   client data's bytes (2) and, when the host answered at once, the answer (3, a record of the same kind the callback
- *   gets).  A request that is not answered yet calls callback(record) later, with an error or the answer's items.
+ *   checks that the document may use the relying party's ID, and returns no items when it may).  It returns a record:
+ *   an error (items 10, 11: a DOMException's name and message), or the request's number (1), the client data's bytes
+ *   (2) and, when the host answered at once, the answer (3, a record of the same kind the callback gets).  A request
+ *   that is not answered yet calls callback(record) later, with an error or the answer's items.
  * - webauthnCancel(id): the page ended the request (abort, timeout, a newer request); the host is told.
  *
  * A document may ask only when its permissions policy gives it the feature (bind_frame_permissions, fixed when the
@@ -129,9 +130,11 @@ static void webauthn_options_release(struct webauthn_options *options);
 static char *webauthn_text(const unsigned char *bytes, size_t length);
 static int webauthn_failure(struct webauthn_bytes *out, const char *name, const char *message);
 static int webauthn_permission(struct bind_window *window, unsigned permission, int *cross_origin, struct wb_buffer *top_origin, const char **refusal);
-static int webauthn_allow_normalize(const char *allow, struct wb_buffer *out);
+static int webauthn_allow_normalize(const char *allow, size_t length, struct wb_buffer *out);
 static int webauthn_frame_source(struct bind_window *parent, struct dom_element *frame, struct wb_buffer *out);
 static void webauthn_sha256(const void *data, size_t length, unsigned char *out);
+static void webauthn_pending_unlink(struct bind_window *window, struct bind_webauthn_pending *pending);
+static void webauthn_pending_release(struct vm_heap *heap, struct bind_webauthn_pending *pending);
 static void webauthn_pending_free(struct bind_window *window, struct bind_webauthn_pending *pending);
 static struct bind_webauthn_pending *webauthn_find(struct bind_window *window, uint64_t id);
 static int webauthn_answer_record(const struct bind_webauthn_pending *pending, const struct browser_authenticator_result *result, struct webauthn_bytes *out);
@@ -261,6 +264,7 @@ webauthn_parse(
 	int step;
 	int inner_step;
 	uint32_t value;
+	const void *nul;
 
 	memset(options, 0, sizeof(*options));
 	options->timeout = WEBAUTHN_TIMEOUT_DEFAULT;
@@ -270,6 +274,10 @@ webauthn_parse(
 		value = size == 4U ? ((uint32_t)content[0] << 24) | ((uint32_t)content[1] << 16) | ((uint32_t)content[2] << 8) | content[3] : 0;
 		switch (tag) {
 		case WA_RP_ID:
+			/* An ID with a NUL names no domain: the empty one, which no origin accepts, stands for it. */
+			nul = memchr(content, '\0', size);
+			if (nul != NULL)
+				size = 0;
 			free(options->rp_id);
 			options->rp_id = webauthn_text(content, size);
 			if (options->rp_id == NULL)
@@ -406,6 +414,7 @@ webauthn_permission(
 	int differs;
 	int opaque;
 	int compared;
+	int broken;
 
 	/* The feature, as the document was given it. */
 	*cross_origin = 0;
@@ -419,10 +428,13 @@ webauthn_permission(
 	compared = strcmp(own, "null");
 	opaque = compared == 0;
 	root = window;
+	broken = 0;
 	while (root->frame != NULL) {
 		parent = root->frame->node.document->view;
-		if (parent == NULL || parent->detached)
+		if (parent == NULL || parent->detached) {
+			broken = 1;
 			break;
+		}
 		differs = strcmp(own, bind_window_origin(parent)->text);
 		if (opaque || differs != 0)
 			*cross_origin = 1;
@@ -449,6 +461,16 @@ webauthn_permission(
 		top_length = size;
 	}
 
+	/* A frame of another agent is embedded by a document, whose origin it has been told. */
+	if (root->remote_framed && root->embedder_origins.length == 0)
+		broken = 1;
+
+	/* A chain that cannot be followed to the top is taken for another origin's, and gives nothing. */
+	if (broken) {
+		*cross_origin = 1;
+		*refusal = "The documents that embed this one cannot be told, so the feature is not enabled in it.";
+	}
+
 	/* The top window's origin, for the client data of a frame of another origin. */
 	if (!*cross_origin)
 		return 0;
@@ -458,46 +480,60 @@ webauthn_permission(
 }
 
 /*
- * Copies an allow attribute with each origin in its allowlists written as origins are (no path, no default port), which
- * the attribute's check compares.  A word that names no origin is copied as it is.  Returns 0, or ENOMEM.
+ * Copies an allow attribute (length bytes) with each origin in its allowlists written as origins are (no path, no
+ * default port), which the attribute's check compares.  A word that names no origin is copied as it is.  Returns 0, or
+ * ENOMEM.
  */
 static int
 webauthn_allow_normalize(
 	const char *allow,
+	size_t length,
 	struct wb_buffer *out)
 {
 	struct wb_buffer origin;
 	struct net_url url;
 	const char *cursor;
+	const char *end;
 	const char *word;
 	const char *scheme_end;
-	size_t length;
+	const void *nul;
+	size_t step;
 	size_t size;
 	int named;
+	int space;
 	int error;
 
 	/* Each word and each separator of the attribute in turn. */
 	wb_buffer_init(&origin);
 	error = 0;
 	named = 0;
-	for (cursor = allow; error == 0 && *cursor != '\0'; cursor += length) {
+	end = allow + length;
+	for (cursor = allow; error == 0 && cursor < end; cursor += step) {
 		/* A semicolon ends a directive; white space parts its words. */
-		length = strcspn(cursor, "; \t\r\n");
-		if (length == 0) {
-			length = 1;
+		space = webauthn_ascii_space(*cursor);
+		if (space || *cursor == ';') {
+			step = 1;
 			if (*cursor == ';')
 				named = 0;
-			error = wb_buffer_append(out, cursor, length);
+			error = wb_buffer_append(out, cursor, step);
 			continue;
 		}
 
-		/* The first word of a directive names the feature; the allowlist's "*" and quoted words stay. */
+		/* The word goes up to the next separator. */
+		for (step = 1; cursor + step < end && cursor[step] != ';'; step++) {
+			space = webauthn_ascii_space(cursor[step]);
+			if (space)
+				break;
+		}
+
+		/* The first word of a directive names the feature; the allowlist's "*", quoted words and a word with a NUL stay. */
 		word = cursor;
-		size = length;
-		if (named && *cursor != '*' && *cursor != '\'') {
+		size = step;
+		nul = memchr(cursor, '\0', step);
+		if (named && nul == NULL && *cursor != '*' && *cursor != '\'') {
 			memset(&url, 0, sizeof(url));
 			wb_buffer_clear(&origin);
-			error = net_url_parse(cursor, length, NULL, &url);
+			error = net_url_parse(cursor, step, NULL, &url);
 			if (error == 0)
 				error = net_url_component(&url, NET_URL_ORIGIN, &origin);
 			scheme_end = NULL;
@@ -629,7 +665,7 @@ bind_frame_permissions(
 	if (attribute != NULL)
 		error = vm_string_to_utf8(attribute, &written);
 	if (error == 0)
-		error = webauthn_allow_normalize(wb_buffer_string(&written), &allow);
+		error = webauthn_allow_normalize(wb_buffer_string(&written), written.length, &allow);
 	if (error == 0)
 		error = webauthn_frame_source(parent, frame, &source);
 
@@ -637,7 +673,7 @@ bind_frame_permissions(
 	for (index = 0; error == 0 && index < sizeof(features) / sizeof(features[0]); index++) {
 		if ((parent->permissions & features[index].permission) == 0)
 			continue;
-		permitted = webauthn_allow_permits(wb_buffer_string(&allow), features[index].feature, origin->text,
+		permitted = webauthn_allow_permits(wb_buffer_string(&allow), allow.length, features[index].feature, origin->text,
 		    wb_buffer_string(&source), parent_origin->text);
 		if (permitted == 1 || (permitted < 0 && same))
 			*permissions |= features[index].permission;
@@ -663,9 +699,9 @@ webauthn_find(
 	return NULL;
 }
 
-/* Takes a request out of its window's list and frees it (its root dropped). */
+/* Takes a request out of its window's list, where nothing finds it any more; its callback stays a root. */
 static void
-webauthn_pending_free(
+webauthn_pending_unlink(
 	struct bind_window *window,
 	struct bind_webauthn_pending *pending)
 {
@@ -676,9 +712,27 @@ webauthn_pending_free(
 		link = &(*link)->next;
 	if (*link == pending)
 		*link = pending->next;
-	vm_heap_remove_root(window->realm->heap, &pending->callback);
+}
+
+/* Drops the root of a request that is out of its list, and frees it. */
+static void
+webauthn_pending_release(
+	struct vm_heap *heap,
+	struct bind_webauthn_pending *pending)
+{
+	vm_heap_remove_root(heap, &pending->callback);
 	webauthn_bytes_release(&pending->answer);
 	free(pending);
+}
+
+/* Takes a request out of its window's list and frees it. */
+static void
+webauthn_pending_free(
+	struct bind_window *window,
+	struct bind_webauthn_pending *pending)
+{
+	webauthn_pending_unlink(window, pending);
+	webauthn_pending_release(window->realm->heap, pending);
 }
 
 /* Ends a window's requests: the program is told they are over when asked, and the records go. */
@@ -690,10 +744,12 @@ bind_webauthn_end(
 	struct bind_webauthn_pending *pending;
 
 	while ((pending = window->webauthn) != NULL) {
+		/* Out of the list first: an answer the host gives while it is told finds no request. */
+		webauthn_pending_unlink(window, pending);
 		if (cancel && !pending->software && !pending->starting && window->host.authenticator != NULL &&
 		    window->host.authenticator->cancel != NULL)
 			window->host.authenticator->cancel(window->host.context, window, pending->id);
-		webauthn_pending_free(window, pending);
+		webauthn_pending_release(window->realm->heap, pending);
 	}
 }
 
@@ -930,7 +986,12 @@ bind_webauthn_complete(
 		return 0;
 	}
 
-	/* Else the script's callback, then the microtasks it queued. */
+	/*
+	 * Else the script's callback, then the microtasks it queued.  The request leaves the list first: the script the
+	 * callback runs may abort it or take its own frame away, which would free a request still listed.  The callback
+	 * stays a root until it returned.
+	 */
+	webauthn_pending_unlink(window, pending);
 	realm = window->realm;
 	callback = vm_value_cell(pending->callback);
 	status = webauthn_record_value(realm, &record, &argument);
@@ -942,7 +1003,7 @@ bind_webauthn_complete(
 		realm->exception = VM_VALUE_UNDEFINED;
 		status = ENOMEM;
 	}
-	webauthn_pending_free(window, pending);
+	webauthn_pending_release(realm->heap, pending);
 	if (status == 0)
 		status = bind_checkpoint(window);
 	return status;
@@ -973,9 +1034,11 @@ webauthn_native_cancel(
 	pending = webauthn_find(window, (uint64_t)number);
 	if (pending == NULL)
 		return 0;
+	/* Out of the list first: an answer the host gives while it is told finds no request. */
+	webauthn_pending_unlink(window, pending);
 	if (!pending->software && !pending->starting && window->host.authenticator != NULL && window->host.authenticator->cancel != NULL)
 		window->host.authenticator->cancel(window->host.context, window, pending->id);
-	webauthn_pending_free(window, pending);
+	webauthn_pending_release(window->realm->heap, pending);
 	return 0;
 }
 
@@ -1061,6 +1124,12 @@ webauthn_native_begin(
 	}
 	if (refusal != NULL && !check) {
 		webauthn_failure(&out, "NotAllowedError", refusal);
+		goto done;
+	}
+
+	/* A conditional registration, which only checks here, is not for a frame of another origin. */
+	if (check && cross_origin) {
+		webauthn_failure(&out, "NotAllowedError", "A conditional registration is not for a frame of another origin.");
 		goto done;
 	}
 
