@@ -233,6 +233,7 @@ enum computed_property {
 	COMPUTED_OFFSET_DISTANCE,
 	COMPUTED_OFFSET_POSITION,
 	COMPUTED_OFFSET_ANCHOR,
+	COMPUTED_OFFSET,
 	COMPUTED_STROKE_WIDTH,
 	COMPUTED_MASK_IMAGE,
 	COMPUTED_MASK_REPEAT,
@@ -1798,7 +1799,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	64U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	17U
+#define COMPUTED_SPECIAL_COUNT	18U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -1825,6 +1826,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "flex", COMPUTED_FLEX },
 	{ "flex-flow", COMPUTED_FLEX_FLOW },
 	{ "position-try", COMPUTED_POSITION_TRY },
+	{ "offset", COMPUTED_OFFSET },
 	{ NULL, 0 }
 };
 
@@ -4153,6 +4155,32 @@ computed_write_keyword(
 			error = computed_ascii("auto", out);
 		else
 			error = computed_write_pair(style->offset_anchor, out);
+		break;
+	case COMPUTED_OFFSET:
+		/* The position unless it is normal, the path, the distance and the rotation, and after a slash the anchor unless it is auto. */
+		error = 0;
+		if (style->offset_position_kind == 1)
+			error = computed_ascii("auto ", out);
+		else if (style->offset_position_kind == 2) {
+			error = computed_write_pair(style->offset_position, out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+		}
+		if (error == 0)
+			error = computed_offset_path(style->offset_path, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_length(&style->offset_distance, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_offset_rotate(style, out);
+		if (error == 0 && style->offset_anchor_set) {
+			error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = computed_write_pair(style->offset_anchor, out);
+		}
 		break;
 	case COMPUTED_PERSPECTIVE:
 		if (style->perspective.unit == CSS_UNIT_NONE)

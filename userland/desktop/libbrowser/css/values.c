@@ -125,7 +125,8 @@ enum values_shorthand {
 	SHORT_MASK_SIZE,
 	SHORT_BORDER_IMAGE,
 	SHORT_OFFSET_POSITION,
-	SHORT_OFFSET_ANCHOR
+	SHORT_OFFSET_ANCHOR,
+	SHORT_OFFSET
 };
 
 /*
@@ -270,6 +271,7 @@ static const struct values_name values_names[] = {
 	{ "offset-distance", CSS_PROP_OFFSET_DISTANCE },
 	{ "offset-position", SHORT_OFFSET_POSITION },
 	{ "offset-anchor", SHORT_OFFSET_ANCHOR },
+	{ "offset", SHORT_OFFSET },
 	{ "scale", SHORT_SCALE },
 	{ "-webkit-transform", SHORT_TRANSFORM },
 	{ "aspect-ratio", SHORT_ASPECT_RATIO },
@@ -1518,6 +1520,7 @@ static int values_rotate(const struct css_token *tokens, size_t count, struct cs
 static int values_offset_rotate(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_offset_position(struct css_parse *parse, const struct css_token *tokens, size_t count, int first_property, int normal, struct css_declaration *out, size_t *made);
 static int values_offset_path(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_offset(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_scale(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_transform_origin(struct css_parse *parse, const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
 static int values_four(struct css_parse *parse, int first, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -2096,6 +2099,8 @@ css_parse_property(
 		return values_offset_position(parse, tokens, count, CSS_PROP_OFFSET_POSITION_X, 1, out, out_count);
 	case SHORT_OFFSET_ANCHOR:
 		return values_offset_position(parse, tokens, count, CSS_PROP_OFFSET_ANCHOR_X, 0, out, out_count);
+	case SHORT_OFFSET:
+		return values_offset(parse, tokens, count, out, out_count);
 	case SHORT_ASPECT_RATIO:
 		return values_aspect_ratio(tokens, count, out, out_count);
 	case SHORT_BORDER_SPACING:
@@ -4226,6 +4231,8 @@ shape_write_polygon(
 	return error;
 }
 
+static int shape_canonical(const char *fallback, const struct vm_string *value, const uint16_t *source, size_t source_length, struct wb_units *out, int *handled);
+
 /*
  * Writes a clip-path or shape-outside value in the canonical form its specified value serializes to: a basic shape
  * (circle(), ellipse(), inset(), polygon()) then a reference box (left out when it is the property's default), the
@@ -4240,6 +4247,36 @@ css_shape_canonical(
 	struct wb_units *out,
 	int *handled)
 {
+	*handled = 0;
+	if (!vm_string_equal_ascii(name, "clip-path") && !vm_string_equal_ascii(name, "-webkit-clip-path") &&
+	    !vm_string_equal_ascii(name, "shape-outside") && !vm_string_equal_ascii(name, "offset-path"))
+		return 0;
+	return shape_canonical(vm_string_equal_ascii(name, "shape-outside") ? "margin-box" : "border-box", value, NULL, 0, out,
+	    handled);
+}
+
+/* Writes an offset-path of a basic shape or a box alone (the characters, not a string) as css_shape_canonical writes a clip-path. */
+int
+css_offset_shape_canonical(
+	const uint16_t *source,
+	size_t source_length,
+	struct wb_units *out,
+	int *handled)
+{
+	*handled = 0;
+	return shape_canonical("border-box", NULL, source, source_length, out, handled);
+}
+
+/* The canonical form of a shape: the value's characters are those of value, or source when value is NULL. */
+static int
+shape_canonical(
+	const char *fallback,
+	const struct vm_string *value,
+	const uint16_t *source,
+	size_t source_length,
+	struct wb_units *out,
+	int *handled)
+{
 	static const char *const boxes[] = {
 		"margin-box", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box",
 	};
@@ -4249,7 +4286,6 @@ css_shape_canonical(
 	struct wb_units shape;
 	struct css_token *tokens;
 	const char *box;
-	const char *fallback;
 	size_t count;
 	size_t index;
 	size_t used;
@@ -4260,16 +4296,15 @@ css_shape_canonical(
 	int error;
 
 	*handled = 0;
-	if (!vm_string_equal_ascii(name, "clip-path") && !vm_string_equal_ascii(name, "-webkit-clip-path") &&
-	    !vm_string_equal_ascii(name, "shape-outside") && !vm_string_equal_ascii(name, "offset-path"))
-		return 0;
-	fallback = vm_string_equal_ascii(name, "shape-outside") ? "margin-box" : "border-box";
 
 	/* The value's tokens. */
 	wb_units_init(&units);
 	wb_units_init(&shape);
 	wb_arena_init(&arena, 0);
-	error = vm_string_append_units(value, &units);
+	if (value != NULL)
+		error = vm_string_append_units(value, &units);
+	else
+		error = wb_units_append(&units, source, source_length);
 	if (error == 0)
 		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
 	if (error != 0)
@@ -8215,6 +8250,15 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_OFFSET_POSITION_Y, value);
 		return;
 	case SHORT_OFFSET_ANCHOR:
+		values_add(out, made, CSS_PROP_OFFSET_ANCHOR_X, value);
+		values_add(out, made, CSS_PROP_OFFSET_ANCHOR_Y, value);
+		return;
+	case SHORT_OFFSET:
+		values_add(out, made, CSS_PROP_OFFSET_POSITION_X, value);
+		values_add(out, made, CSS_PROP_OFFSET_POSITION_Y, value);
+		values_add(out, made, CSS_PROP_OFFSET_PATH, value);
+		values_add(out, made, CSS_PROP_OFFSET_DISTANCE, value);
+		values_add(out, made, CSS_PROP_OFFSET_ROTATE, value);
 		values_add(out, made, CSS_PROP_OFFSET_ANCHOR_X, value);
 		values_add(out, made, CSS_PROP_OFFSET_ANCHOR_Y, value);
 		return;
@@ -18148,6 +18192,263 @@ values_offset_path(
 	}
 	value->kind = CSS_VALUE_OFFSET_PATH;
 	value->offset_path = path;
+	return 0;
+}
+
+/* Tells whether a component can be a part of a position: an edge keyword, a length, a percentage or a calculation. */
+static int
+values_offset_position_like(
+	const struct css_token *tokens,
+	size_t span)
+{
+	struct css_value length;
+
+	if (tokens[0].type == CSS_TOKEN_IDENT)
+		return css_ident_equal(&tokens[0], "left") || css_ident_equal(&tokens[0], "right") ||
+		    css_ident_equal(&tokens[0], "top") || css_ident_equal(&tokens[0], "bottom") ||
+		    css_ident_equal(&tokens[0], "center");
+	if (tokens[0].type == CSS_TOKEN_FUNCTION)
+		return span > 0 && values_position_function(&tokens[0]);
+	return values_length(&tokens[0], 0, &length) == 0;
+}
+
+/* Tells whether a component can be a part of an offset-path (a shape of one kind or a box; none is another matter). */
+static int
+values_offset_path_like(
+	const struct css_token *tokens)
+{
+	static const char *const functions[] = {
+		"path", "ray", "circle", "ellipse", "inset", "polygon", "rect", "xywh", "url",
+	};
+	size_t index;
+
+	if (tokens[0].type == CSS_TOKEN_URL)
+		return 1;
+	if (tokens[0].type == CSS_TOKEN_IDENT)
+		return values_offset_box(&tokens[0]) != 0;
+	if (tokens[0].type != CSS_TOKEN_FUNCTION)
+		return 0;
+	for (index = 0; index < sizeof(functions) / sizeof(functions[0]); index++) {
+		if (css_ident_equal(&tokens[0], functions[index]))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a component can be a part of offset-rotate: auto, reverse or an angle. */
+static int
+values_offset_rotate_like(
+	const struct css_token *tokens,
+	size_t span)
+{
+	struct values_fixed fixed;
+	float degrees;
+
+	if (tokens[0].type == CSS_TOKEN_IDENT)
+		return css_ident_equal(&tokens[0], "auto") || css_ident_equal(&tokens[0], "reverse");
+	if (tokens[0].type == CSS_TOKEN_FUNCTION)
+		return values_fixed_calc(tokens, span, &fixed) == 0 && fixed.type == VALUES_FIXED_ANGLE;
+	return values_angle(&tokens[0], &degrees) == 0;
+}
+
+/*
+ * Finds where the parts of offset are: the position (normal, auto or one to four components), the path (up to a shape and
+ * a box), what follows it (a distance and offset-rotate's components, in either order) and, after a slash, the anchor.
+ */
+int
+css_offset_split(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_offset_ranges *out)
+{
+	struct values_part parts[VALUES_POSITION_PARTS];
+	struct css_value x;
+	struct css_value y;
+	size_t starts[16];
+	size_t lengths[16];
+	size_t slash;
+	size_t after;
+	size_t components;
+	size_t index;
+	size_t run;
+	size_t at;
+	size_t taken;
+	int shape;
+	int box;
+
+	memset(out, 0, sizeof(*out));
+	while (count > 0 && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+	slash = values_split_at(tokens, count, CSS_TOKEN_DELIM, '/');
+	if (slash < count) {
+		after = values_skip_space(tokens, count, slash + 1U);
+		if (after >= count)
+			return EINVAL;
+		out->present[4] = 1;
+		out->start[4] = after;
+		out->end[4] = count;
+	}
+	components = values_components(tokens, slash, starts, lengths, 16);
+	if (components == 0 || components >= 16U)
+		return EINVAL;
+
+	/* The position: normal or auto, or the longest run of components that reads as one. */
+	index = 0;
+	if (tokens[starts[0]].type == CSS_TOKEN_IDENT &&
+	    (css_ident_equal(&tokens[starts[0]], "normal") || css_ident_equal(&tokens[starts[0]], "auto"))) {
+		out->present[0] = 1;
+		out->start[0] = starts[0];
+		out->end[0] = starts[0] + 1U;
+		index = 1;
+	} else {
+		run = 0;
+		while (run < VALUES_POSITION_PARTS && run < components &&
+		    values_offset_position_like(tokens + starts[run], lengths[run]))
+			run++;
+		for (; run > 0; run--) {
+			for (at = 0; at < run; at++) {
+				parts[at].tokens = tokens + starts[at];
+				parts[at].count = lengths[at];
+			}
+			if (values_position_parts(parse, parts, run, 0, &x, &y) == 0)
+				break;
+		}
+		if (run > 0) {
+			out->present[0] = 1;
+			out->start[0] = starts[0];
+			out->end[0] = starts[run - 1U] + lengths[run - 1U];
+			index = run;
+		}
+	}
+
+	/* The path: none alone, or a shape and a box in either order. */
+	if (index < components && tokens[starts[index]].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[starts[index]], "none")) {
+		out->present[1] = 1;
+		out->start[1] = starts[index];
+		out->end[1] = starts[index] + 1U;
+		index++;
+	} else {
+		shape = 0;
+		box = 0;
+		taken = 0;
+		while (taken < 2U && index < components && values_offset_path_like(tokens + starts[index])) {
+			if (tokens[starts[index]].type == CSS_TOKEN_IDENT) {
+				if (box)
+					break;
+				box = 1;
+			} else {
+				if (shape)
+					break;
+				shape = 1;
+			}
+			if (taken == 0)
+				out->start[1] = starts[index];
+			out->end[1] = starts[index] + lengths[index];
+			taken++;
+			index++;
+		}
+		out->present[1] = taken != 0;
+	}
+
+	/* What follows a path: a distance, and offset-rotate's parts, the distance first or last. */
+	if (out->present[1]) {
+		if (index < components && !values_offset_rotate_like(tokens + starts[index], lengths[index]) &&
+		    (tokens[starts[index]].type != CSS_TOKEN_IDENT)) {
+			out->present[2] = 1;
+			out->start[2] = starts[index];
+			out->end[2] = starts[index] + lengths[index];
+			index++;
+		}
+		taken = 0;
+		while (taken < 2U && index < components && values_offset_rotate_like(tokens + starts[index], lengths[index])) {
+			if (taken == 0)
+				out->start[3] = starts[index];
+			out->end[3] = starts[index] + lengths[index];
+			taken++;
+			index++;
+		}
+		out->present[3] = taken != 0;
+		if (!out->present[2] && index < components && tokens[starts[index]].type != CSS_TOKEN_IDENT &&
+		    !values_offset_rotate_like(tokens + starts[index], lengths[index])) {
+			out->present[2] = 1;
+			out->start[2] = starts[index];
+			out->end[2] = starts[index] + lengths[index];
+			index++;
+		}
+	}
+
+	/* Something is left over, or there is neither a position nor a path. */
+	if (index != components || (!out->present[0] && !out->present[1]))
+		return EINVAL;
+	return 0;
+}
+
+/* Parses offset: a position, a path with a distance and a rotation, and after a slash an anchor, each of them optional. */
+static int
+values_offset(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_offset_ranges ranges;
+	struct css_value value;
+	int error;
+
+	error = css_offset_split(parse, tokens, count, &ranges);
+	if (error != 0)
+		return error;
+
+	/* A part that is not written is its initial value. */
+	if (ranges.present[0]) {
+		error = values_offset_position(parse, tokens + ranges.start[0], ranges.end[0] - ranges.start[0],
+		    CSS_PROP_OFFSET_POSITION_X, 1, out, made);
+		if (error != 0)
+			return error;
+	} else {
+		memset(&value, 0, sizeof(value));
+		value.kind = CSS_VALUE_KEYWORD;
+		values_add(out, made, CSS_PROP_OFFSET_POSITION_X, &value);
+		values_add(out, made, CSS_PROP_OFFSET_POSITION_Y, &value);
+	}
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	if (ranges.present[1]) {
+		error = values_single(parse, CSS_PROP_OFFSET_PATH, tokens + ranges.start[1], ranges.end[1] - ranges.start[1], &value);
+		if (error != 0)
+			return error;
+	}
+	values_add(out, made, CSS_PROP_OFFSET_PATH, &value);
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_LENGTH;
+	value.unit = CSS_DUNIT_PX;
+	if (ranges.present[2]) {
+		error = values_single(parse, CSS_PROP_OFFSET_DISTANCE, tokens + ranges.start[2], ranges.end[2] - ranges.start[2], &value);
+		if (error != 0)
+			return error;
+	}
+	values_add(out, made, CSS_PROP_OFFSET_DISTANCE, &value);
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_NUMBER;
+	value.keyword = 1;
+	if (ranges.present[3]) {
+		memset(&value, 0, sizeof(value));
+		error = values_offset_rotate(tokens + ranges.start[3], ranges.end[3] - ranges.start[3], &value);
+		if (error != 0)
+			return error;
+	}
+	values_add(out, made, CSS_PROP_OFFSET_ROTATE, &value);
+	if (ranges.present[4]) {
+		return values_offset_position(parse, tokens + ranges.start[4], ranges.end[4] - ranges.start[4],
+		    CSS_PROP_OFFSET_ANCHOR_X, 0, out, made);
+	}
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = 1;
+	values_add(out, made, CSS_PROP_OFFSET_ANCHOR_X, &value);
+	values_add(out, made, CSS_PROP_OFFSET_ANCHOR_Y, &value);
 	return 0;
 }
 

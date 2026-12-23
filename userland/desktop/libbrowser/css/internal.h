@@ -1236,6 +1236,15 @@ int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const u
 int css_supports_tokens(struct vm_heap *heap, const struct css_token *tokens, size_t count, int *holds);
 void css_sheet_release(struct css_sheet *sheet);
 int css_ident_equal(const struct css_token *token, const char *ascii);
+/* Where the longhands of an offset shorthand are in its tokens (0 position, 1 path, 2 distance, 3 rotate, 4 anchor): token indexes, end excluded. */
+struct css_offset_ranges {
+	int present[5];
+	size_t start[5];
+	size_t end[5];
+};
+struct css_parse;
+int css_offset_split(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_offset_ranges *out);
+int css_offset_shape_canonical(const uint16_t *source, size_t source_length, struct wb_units *out, int *handled);
 int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, struct wb_units *out, int *known);
 
 /* The unicode-range descriptor of @font-face (urange.c). */

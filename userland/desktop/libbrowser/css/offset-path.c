@@ -684,9 +684,8 @@ css_offset_canonical(
 	if (path) {
 		/* A basic shape or a box alone is a clip-path's. */
 		error = offset_canonical_path(units.data, tokens, count, out, handled);
-		if (error == 0 && !*handled) {
-			error = css_shape_canonical(name, value, out, handled);
-		}
+		if (error == 0 && !*handled)
+			error = css_offset_shape_canonical(units.data, units.length, out, handled);
 		goto done;
 	}
 
@@ -718,5 +717,106 @@ css_offset_canonical(
 done:
 	wb_arena_release(&arena);
 	wb_units_release(&units);
+	return error;
+}
+
+/* Appends the source text of the tokens in a range (a component as written, the white space between them too). */
+static int
+offset_put_range(
+	struct wb_units *out,
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t start,
+	size_t end)
+{
+	return offset_put_source(out, units, &tokens[start], &tokens[end - 1U]);
+}
+
+/*
+ * Writes the value a offset declaration gives one of its longhands (found 0 when it does not parse): the longhand's
+ * canonical form when the shorthand wrote it, else its initial value.
+ */
+int
+css_offset_shorthand_part(
+	struct vm_heap *heap,
+	const struct vm_string *value,
+	const char *longhand,
+	struct wb_units *out,
+	int *found)
+{
+	static const char *const names[] = {
+		"offset-position", "offset-path", "offset-distance", "offset-rotate", "offset-anchor",
+	};
+	static const char *const initial[] = { "normal", "none", "0px", "auto", "auto" };
+	struct css_offset_ranges ranges;
+	struct css_parse parse;
+	struct css_token *tokens;
+	struct wb_units text;
+	struct wb_arena arena;
+	char word[32];
+	size_t count;
+	size_t which;
+	int handled;
+	int known;
+	int error;
+
+	*found = 0;
+	wb_units_init(&text);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &text);
+	if (error == 0)
+		error = css_tokenize(&arena, text.data, text.length, &tokens, &count);
+	if (error != 0)
+		goto cleanup;
+	while (count > 0 && (tokens[count - 1U].type == CSS_TOKEN_EOF || tokens[count - 1U].type == CSS_TOKEN_WHITESPACE))
+		count--;
+	parse.heap = heap;
+	parse.arena = &arena;
+	if (css_offset_split(&parse, tokens, count, &ranges) != 0)
+		goto cleanup;
+	for (which = 0; which < 5U; which++) {
+		if (strcmp(names[which], longhand) == 0)
+			break;
+	}
+	if (which == 5U)
+		goto cleanup;
+
+	/* A longhand the value does not write is initial. */
+	if (!ranges.present[which]) {
+		error = offset_put(out, initial[which]);
+		*found = error == 0;
+		goto cleanup;
+	}
+	handled = 0;
+	known = 1;
+	if (which == 0U || which == 4U) {
+		if (ranges.end[which] - ranges.start[which] == 1U &&
+		    offset_ident(&tokens[ranges.start[which]], word, sizeof(word)) &&
+		    (strcmp(word, "auto") == 0 || strcmp(word, "normal") == 0)) {
+			error = offset_put(out, word);
+			handled = 1;
+		} else {
+			error = css_position_canonical(text.data, tokens, ranges.start[which], ranges.end[which], out, &known);
+			handled = known;
+		}
+	} else if (which == 1U) {
+		error = offset_canonical_path(text.data, tokens + ranges.start[which], ranges.end[which] - ranges.start[which], out,
+		    &handled);
+		if (error == 0 && !handled) {
+			size_t first = tokens[ranges.start[which]].source_start;
+			size_t last = tokens[ranges.end[which] - 1U].source_end;
+
+			error = css_offset_shape_canonical(text.data + first, last - first, out, &handled);
+		}
+	}
+	if (error == 0 && !handled) {
+		out->length = 0;
+		error = offset_put_range(out, text.data, tokens, ranges.start[which], ranges.end[which]);
+	}
+	*found = error == 0;
+
+cleanup:
+	wb_arena_release(&arena);
+	wb_units_release(&text);
 	return error;
 }
