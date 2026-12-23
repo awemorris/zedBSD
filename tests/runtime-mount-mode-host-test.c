@@ -18,12 +18,15 @@
  *  - /tmp and /dev/shm are for everyone, with the sticky bit (01777);
  *  - /run is a directory of root's that only root may write (0755);
  *  - a tmpfs mounted later is 01777, whatever data the mount call carries;
- *  - a mount of /run that fails, or one whose mode cannot be set, ends the
- *    step with the error.
+ *  - no root's time of change is altered with its mode;
+ *  - a mount of /run that fails ends the step with the error;
+ *  - a mode of /run that cannot be set leaves it 01777, is an error in the
+ *    log, and does not end the step.
  *
  * The last line is "runtime-mount-mode-host-test: PASS".
  */
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +49,9 @@
 /* The most mounts the step makes. */
 #define MOUNTS_MAX 8U
 
+/* When a new root was last changed, which setting its mode must not alter. */
+#define MADE_TIME 7
+
 /* One mount the step asked for: where it is and what came of it. */
 struct made_mount {
 	char type[16];
@@ -63,6 +69,9 @@ static int refused_setattr;
 
 /* The kernel's boot directories, which the step reads and the stubs ignore. */
 struct cwdinfo kern_cwdinfo;
+
+/* What the step logged. */
+static char logged[1024];
 
 /* How many checks did not hold. */
 static int failures;
@@ -104,6 +113,7 @@ inode_alloc(struct mount *mount, struct inode **result)
 	if (object == NULL)
 		return ENOMEM;
 	object->inode.i_mount = mount;
+	object->inode.i_mtime.tv_sec = MADE_TIME;
 	*result = &object->inode;
 	return 0;
 }
@@ -208,9 +218,24 @@ vfs_ensure_root_directory(const struct path *root, const char *name, mode_t mode
 	return 0;
 }
 
-#include "mount-run.inc"
+static void log_line(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
-#define VFS_LOG(...) ((void)0)
+/* Keeps a line of the kernel log. */
+static void
+log_line(const char *format, ...)
+{
+	va_list arguments;
+	size_t used;
+
+	used = strlen(logged);
+	va_start(arguments, format);
+	(void)vsnprintf(logged + used, sizeof(logged) - used, format, arguments);
+	va_end(arguments);
+}
+
+#define VFS_LOG(...) log_line(__VA_ARGS__)
+
+#include "mount-run.inc"
 
 /* Runs the boot step, and reports its error and the stage it failed in. */
 static int
@@ -224,6 +249,7 @@ run_step(const char **stage)
 	int error;
 
 	made_count = 0;
+	logged[0] = '\0';
 	failure_stage = "none";
 	path_init(&root_path);
 
@@ -278,6 +304,8 @@ check_root(const char *name, mode_t mode)
 	check(root->i_mode == (S_IFDIR | mode), what);
 	(void)snprintf(what, sizeof(what), "%s is root's", name);
 	check(root->i_uid == 0 && root->i_gid == 0, what);
+	(void)snprintf(what, sizeof(what), "%s keeps its time of change", name);
+	check(root->i_mtime.tv_sec == MADE_TIME, what);
 }
 
 /* Frees what the last step allocated. */
@@ -300,12 +328,14 @@ main(void)
 	struct fat_mount_args arguments;
 	struct mount *later;
 	const char *stage;
+	char expected[96];
 	int error;
 
 	/* The boot as it goes. */
 	error = run_step(&stage);
 	check(error == 0, "the step succeeds");
 	check(made_count == 4U, "four file systems are mounted");
+	check(strstr(logged, "failed") == NULL, "no failure is logged");
 	check_root("tmp", 01777);
 	check_root("run", 0755);
 	check_root("shm", 01777);
@@ -330,11 +360,14 @@ main(void)
 	drop();
 	refused_mount = NULL;
 
-	/* A /run whose mode cannot be set is not left open to everyone. */
+	/* A /run whose mode cannot be set: the boot goes on, and the log says so. */
 	refused_setattr = EINTR;
 	error = run_step(&stage);
-	check(error == EINTR, "a mode that cannot be set is reported");
-	check(strcmp(stage, "mount /run") == 0, "the stage of the mode names /run");
+	check(error == 0, "a mode that cannot be set does not end the step");
+	check(made_count == 4U, "the mounts after /run are made");
+	check_root("run", 01777);
+	(void)snprintf(expected, sizeof(expected), "ERROR: set the mode of /run failed (error %d)", EINTR);
+	check(strstr(logged, expected) != NULL, "the log has the error of the mode");
 	drop();
 	refused_setattr = 0;
 

@@ -282,8 +282,14 @@ cb_on_connected(
 		return;
 	}
 	rc = rdpd_hid_open(&ctx->hid, ctx->width, ctx->height);
-	if (rc != 0)
+	if (rc != 0) {
+		/* Without the input device there is no session either. */
+		syslog(LOG_ERR, "no session for %s: cannot open the input device: %s",
+		       ctx->user, strerror(rc));
+		(void)rdp_server_disconnect(ctx->srv, 0U);
+		ctx->running = 0;
 		return;
+	}
 	rc = rdpd_session_start(&ctx->sess, ctx->uid, ctx->gid, ctx->user,
 				ctx->home, ctx->shell,
 				ctx->width, ctx->height, ctx->hid.event_dev);

@@ -35,7 +35,7 @@
 
 /* The user the directories are made for, and someone else. */
 #define USER_UID	1000U
-#define USER_GID	1000U
+#define USER_GID	2000U
 #define OTHER_UID	1001U
 
 /* The most files whose owner the test keeps. */
@@ -213,6 +213,17 @@ is_directory(const char *path, uid_t uid, mode_t mode)
 	return S_ISDIR(status.st_mode) && status.st_uid == uid && (status.st_mode & 07777) == mode;
 }
 
+/* Tells whether a path is of this group. */
+static int
+is_group(const char *path, gid_t gid)
+{
+	struct stat status;
+
+	if (test_lstat(path, &status) != 0)
+		return 0;
+	return status.st_gid == gid;
+}
+
 /* Tells whether a path names nothing. */
 static int
 is_absent(const char *path)
@@ -239,7 +250,9 @@ test_made(void)
 	CHECK(error == 0);
 	CHECK(strcmp(path, expected) == 0);
 	CHECK(is_directory(root, 0, 0755));
+	CHECK(is_group(root, 0));
 	CHECK(is_directory(expected, USER_UID, 0700));
+	CHECK(is_group(expected, USER_GID));
 
 	/* The same directory again, whose mode the user had opened. */
 	CHECK(chmod(expected, 0777) == 0);

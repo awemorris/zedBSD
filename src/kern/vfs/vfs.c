@@ -1071,6 +1071,10 @@ vfs_ensure_root_directory(
  * daemons put their sockets, locks and directories in /run under fixed
  * names, so no one else may make a name there first.  No process runs yet,
  * so nothing sees /run between the mount and the change of its mode.
+ *
+ * Returns the error of the mount.  A mode that cannot be set is logged and
+ * the boot goes on with /run open to everyone: ending the boot here would
+ * leave the machine idle until its power is cycled.
  */
 static int
 vfs_mount_run(
@@ -1091,9 +1095,9 @@ vfs_mount_run(
 	attributes.st_mode = S_IFDIR | 0755U;
 	error = inode_setattr(run_mount->m_root, &attributes, INODE_ATTR_MODE);
 	if (error != 0)
-		return error;
+		VFS_LOG("vfs: ERROR: set the mode of /run failed (error %d); every user may write in it\n", error);
 
-	/* Succeeded: /run is mounted, and only root makes names in it. */
+	/* Succeeded: /run is mounted, and only root makes names in it unless the log says otherwise. */
 	return 0;
 }
 

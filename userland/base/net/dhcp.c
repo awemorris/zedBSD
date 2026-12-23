@@ -578,6 +578,7 @@ record_store(
 {
 	char temporary[DHCP_RECORD_PATH_MAX + 24U];
 	struct stat attributes;
+	uid_t self;
 	ssize_t written;
 	size_t offset;
 	int descriptor;
@@ -594,8 +595,9 @@ record_store(
 	status = lstat(directory, &attributes);
 	if (status != 0)
 		return -1;
+	self = geteuid();
 	if (!S_ISDIR(attributes.st_mode) ||
-	    attributes.st_uid != geteuid() ||
+	    attributes.st_uid != self ||
 	    (attributes.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
 		errno = EPERM;
 		return -1;

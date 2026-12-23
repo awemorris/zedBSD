@@ -10,7 +10,7 @@ rdpd \- remote desktop server
 .SH DESCRIPTION
 \fBrdpd\fR is a server of the Remote Desktop Protocol. It listens on TCP port 3389 (or the port of \fB\-p\fR) on all addresses, and serves each connection in a process of its own. The connection is protected with TLS, and the user is authenticated with NTLM: the user's name and NT hash are looked up in \fB/var/db/rdpd/ntlm.users\fR. The desktop of the user is a headless session of the compositor, started through \fBsessiond\fR and \fBpasskey\fR.
 .PP
-Each session gets a new directory of its own in the user's runtime directory, made as the user. If a directory cannot be made, or the one that is there is a link or belongs to someone else, no session is started, the connection is closed, and the reason is written to the system log.
+Each session gets a new directory of its own in the user's runtime directory, made as the user. If a directory cannot be made, the one that is there is a link or belongs to someone else, or the input device of the session cannot be opened, no session is started, the connection is closed, and the reason is written to the system log.
 .PP
 The certificate and the key are read from \fB/var/db/rdpd/cert.pem\fR and \fB/var/db/rdpd/key.pem\fR unless \fB\-c\fR and \fB\-k\fR name others; if they cannot be read, a self\-signed certificate (named \fBzedbsd\-rdpd\fR) is made and saved there.
 .SH OPTIONS

@@ -374,4 +374,14 @@ test_foreign_directory_refused(void)
 	CHECK(result == -1);
 	CHECK(errno == EPERM);
 	CHECK(!file_exists("run/dhcpc/ue0.dhcp4"));
+
+	/* Nor one that its group may write. */
+	new_case();
+	CHECK(mkdir("run", 0755) == 0);
+	CHECK(mkdir("run/dhcpc", 0755) == 0);
+	CHECK(chmod("run/dhcpc", 0775) == 0);
+	result = dhcp_record_write("ue0", &lease, 1800000011ULL);
+	CHECK(result == -1);
+	CHECK(errno == EPERM);
+	CHECK(!file_exists("run/dhcpc/ue0.dhcp4"));
 }
