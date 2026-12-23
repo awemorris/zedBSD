@@ -105,7 +105,9 @@ the tokens of a line separated by one space where the input had white space
 is given) and by the one space that keeps two tokens
 from running together into a different token.
 A gap of up to 8 lines of the input that hold no token is kept as that many
-empty lines, so that the lines of the output keep their numbers.
+empty lines, so that the lines of the output keep their numbers
+(except with
+.BR \-P ).
 A longer gap, a change of file and a return from an included file are shown
 by a line marker instead:
 .PP
@@ -454,8 +456,10 @@ takes precedence.
 .TP
 .B \-P
 Do not write the line markers.
-The empty lines that keep the numbers of the lines of a short gap are still
-written.
+No line number is kept: the empty lines that keep the numbers of the lines
+of a short gap are not written either, so a line of the input that holds no
+token, such as an empty line, a comment or a directive, leaves nothing in the
+output.
 .TP
 .B \-pedantic
 Warn about what the standard does not allow in C90 but the preprocessor

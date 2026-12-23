@@ -1182,10 +1182,10 @@ test_pragma_operator_output(void)
 	run_text(&config, &result);
 	expect_text(&result, "a\n#pragma\nb\n", 0, 0);
 
-	/* The pragma stands on the line of the operator, so the lines before it are kept as they were. */
+	/* The pragma stands on a line of its own; the blank line before it is not kept, as the text keeps no line numbers. */
 	config.source = "a\n\n_Pragma(\"x\")\nb\n";
 	run_text(&config, &result);
-	expect_text(&result, "a\n\n#pragma x\nb\n", 0, 0);
+	expect_text(&result, "a\n#pragma x\nb\n", 0, 0);
 
 	/* The kept pragma is one token of its own: a line start, of the include depth it was written at. */
 	probe_pragma_token("a _Pragma(\"foo bar\") b\n", NULL, &token, spelling, sizeof(spelling));
