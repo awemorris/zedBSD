@@ -5529,6 +5529,25 @@ cascade_sheet_leave(
 	engine->work.scope_any = 1;
 }
 
+/* Tells whether an element is an option of an optgroup of a list box, which its hint indents below the group's label. */
+static int
+cascade_option_indented(
+	const struct dom_element *element)
+{
+	const struct dom_node *above;
+
+	/* An HTML option whose parent is an optgroup whose parent is a select that shows rows. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OPTION))
+		return 0;
+	above = element->node.parent;
+	if (above == NULL || !dom_element_is(above, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+		return 0;
+	above = above->parent;
+	if (above == NULL || !dom_element_is(above, DOM_NS_HTML, DOM_TAG_SELECT))
+		return 0;
+	return dom_select_list_rows((struct dom_element *)above) > 0;
+}
+
 /*
  * Adds the common HTML presentational hints as author declarations of
  * specificity zero.  They therefore win over the user agent sheet and lose
@@ -5542,7 +5561,6 @@ cascade_presentational(
 	struct wb_arena *scratch)
 {
 	const struct vm_string *value;
-	struct dom_node *above;
 	struct wb_units units;
 	int table;
 	int cell;
@@ -5677,10 +5695,7 @@ cascade_presentational(
 		error = cascade_hint_ascii(&units, "overflow-x:hidden;overflow-y:scroll;vertical-align:text-bottom;white-space:nowrap;");
 
 	/* An option of an optgroup of a list box is drawn indented below the group's label. */
-	above = element->node.parent;
-	if (error == 0 && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OPTION) && above != NULL &&
-	    dom_element_is(above, DOM_NS_HTML, DOM_TAG_OPTGROUP) && above->parent != NULL &&
-	    dom_element_is(above->parent, DOM_NS_HTML, DOM_TAG_SELECT) && dom_select_list_rows((struct dom_element *)above->parent) > 0)
+	if (error == 0 && cascade_option_indented(element))
 		error = cascade_hint_ascii(&units, "padding-inline-start:20px;");
 	if (error != 0) {
 		wb_units_release(&units);
@@ -13499,8 +13514,9 @@ cascade_share_inline(
  * of this key reads of the others: the places of elements, their states and what is below them (the selectors that read them
  * are asked again, cascade_share_find), and what is on the parent's style (compared).  Its style attribute is in the key
  * by the declarations it gives (cascade_share_inline).  The attributes that make its presentational hints are in the key
- * (cascade_share_hint_named).  An element whose style reads more than that is refused: its language, the state of a
- * control, a shadow tree it hosts.
+ * (cascade_share_hint_named), and so is whether its hint indents it as an option of a group of a list box, which is told
+ * two elements above it.  An element whose style reads more than that is refused: its language, the state of a control,
+ * a shadow tree it hosts.
  */
 static void
 cascade_share_begin(
@@ -13556,7 +13572,7 @@ cascade_share_begin(
 	if (element->shadow_root != NULL || element->control != NULL || element->animation_scripted)
 		share->refused = 1;
 	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT ||
-	    element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP))
+	    element->tag == DOM_TAG_BUTTON))
 		share->refused = 1;
 
 	/* Its own language. */
@@ -13586,6 +13602,10 @@ cascade_share_begin(
 		ok = 0;
 	if (ok)
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)id);
+
+	/* Whether it is an option its hint indents below a group of a list box (what tells it is two elements above). */
+	if (ok)
+		ok = cascade_share_put(&share->key, (uint64_t)cascade_option_indented(element));
 
 	/* The declarations of its style attribute, by their count and address (an empty set by its count alone: its address tells nothing). */
 	if (ok)
