@@ -2192,6 +2192,7 @@ browser_view_touch_tap(
 {
 	int error;
 	int windowed;
+	int slid;
 
 	/* A finger has a number. */
 	if (contact == 0U)
@@ -2202,6 +2203,13 @@ browser_view_touch_tap(
 	if (windowed) {
 		error = view_front_touch_tap(view, contact, x, y, button, modifiers);
 		return error;
+	}
+
+	/* The tap of a finger that had a slider was the slider's alone (a long press still asks for the menu). */
+	if (view->page != NULL && button == BROWSER_BUTTON_PRIMARY) {
+		slid = page_pointer_slid(view->page, contact);
+		if (slid)
+			return 0;
 	}
 
 	/* The press, then the release at the same place. */
@@ -6835,9 +6843,10 @@ view_keep(
 
 	/*
 	 * A page put away runs nothing: its iframes' threads end (they are made again when it is shown again), and what its
-	 * requests bring is held until then.
+	 * requests bring is held until then.  The fingers that are down are no longer its.
 	 */
 	page_frames_suspend(page);
+	page_pointer_put_away(page);
 	page->put_away = 1;
 
 	/* Room, made by letting the oldest go, and a page kept before for the same step goes too. */
