@@ -117,7 +117,8 @@ struct geometry_paint_run {
 
 static int geometry_tree_box(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
 static int geometry_tree_box_layout(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
-static int geometry_list_row(struct page *page, struct dom_node *node, struct bind_box *box);
+static struct dom_node *geometry_list_select(struct dom_node *node);
+static int geometry_list_row(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *select, struct dom_node *node, struct bind_box *box);
 static double geometry_page_zoom(const struct page *page);
 static double geometry_box_zoom(const struct layout_box *box);
 static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
@@ -230,6 +231,7 @@ page_node_box(
 {
 	struct page *page;
 	const struct layout_box *first;
+	struct dom_node *select;
 	int laid_out;
 	int found;
 
@@ -262,7 +264,8 @@ page_node_box(
 	first = geometry_first_box(page, node);
 
 	/* An option or optgroup of a list box has no box of its own: the row drawn for it stands for one. */
-	if (first == NULL && geometry_list_row(page, node, box))
+	select = first == NULL ? geometry_list_select(node) : NULL;
+	if (select != NULL && geometry_list_row(&page->layout, geometry_first_box(page, select), select, node, box))
 		return 1;
 
 	/* A successful layout distinguishes absent boxes from unavailable geometry. */
@@ -2189,19 +2192,38 @@ geometry_tree_box_layout(
 	return 1;
 }
 
+/* Finds the select of the list box an option or optgroup is a row of; NULL when it is not such a row. */
+static struct dom_node *
+geometry_list_select(
+	struct dom_node *node)
+{
+	struct dom_node *select;
+	int option;
+
+	option = dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION);
+	if (!option && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+		return NULL;
+	select = node->parent;
+	if (option && select != NULL && dom_element_is(select, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+		select = select->parent;
+	if (select == NULL || !dom_element_is(select, DOM_NS_HTML, DOM_TAG_SELECT) || dom_select_list_rows((struct dom_element *)select) == 0)
+		return NULL;
+	return select;
+}
+
 /*
- * Reports the row a list box draws for an option or optgroup of it, in the CSS pixels of the document: across the select's
- * content box less the room of its scroll bar, an optgroup's with the rows of its options below it, and the paddings the row
- * is drawn with.  Returns 0 when the node is not such a row or the select has no box.
+ * Reports the row a list box draws for an option or optgroup of it, in the CSS pixels of the document, from the select's first
+ * box in a layout of that document: across the select's content box less the room of its scroll bar, an optgroup's with the
+ * rows of its options below it, and the paddings the row is drawn with.  Returns 0 when the select has no box.
  */
 static int
 geometry_list_row(
-	struct page *page,
+	const struct layout_tree *tree,
+	const struct layout_box *first,
+	struct dom_node *select,
 	struct dom_node *node,
 	struct bind_box *box)
 {
-	const struct layout_box *first;
-	struct dom_node *select;
 	struct dom_node *row;
 	struct layout_rect rect;
 	struct bind_box held;
@@ -2217,19 +2239,11 @@ geometry_list_row(
 	int inside;
 	int option;
 
-	/* The select of the list box the node is a row of. */
+	/* The select's box, where its rows start and how tall one is. */
 	option = dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION);
-	if (!option && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+	if (first == NULL || first->control != DOM_CONTROL_SELECT || !page_box_content_origin(tree, first, select, &left, &top))
 		return 0;
-	select = node->parent;
-	if (option && select != NULL && dom_element_is(select, DOM_NS_HTML, DOM_TAG_OPTGROUP))
-		select = select->parent;
-	if (select == NULL || !dom_element_is(select, DOM_NS_HTML, DOM_TAG_SELECT) || dom_select_list_rows((struct dom_element *)select) == 0)
-		return 0;
-	first = geometry_first_box(page, select);
-	if (first == NULL || first->control != DOM_CONTROL_SELECT || !page_box_content_origin(&page->layout, first, select, &left, &top))
-		return 0;
-	if (layout_control_list_row(page->layout.text, first->style, &height) != 0 || height <= 0)
+	if (layout_control_list_row(tree->text, first->style, &height) != 0 || height <= 0)
 		return 0;
 
 	/* The rows before it, and the rows it takes: one, and an optgroup's options too. */
@@ -2252,7 +2266,7 @@ geometry_list_row(
 		return 0;
 
 	/* What it shares with the select: the zoom, the writing mode, the transforms and being fixed to the viewport. */
-	if (!geometry_tree_box(&page->layout, first, select, &held))
+	if (!geometry_tree_box(tree, first, select, &held))
 		return 0;
 	memset(box, 0, sizeof(*box));
 	box->zoom = held.zoom;
@@ -2632,6 +2646,7 @@ geometry_child_box(
 	struct css_engine *engine;
 	struct layout_tree tree;
 	const struct layout_box *first;
+	struct dom_node *select;
 	struct vm_cell *roots[2];
 	unsigned index;
 	double zoom;
@@ -2701,6 +2716,14 @@ geometry_child_box(
 
 		/* Copies actual child bounds before releasing the transient arena. */
 		first = layout_box_of(&tree, node);
+
+		/* An option or optgroup of a list box stands for the row drawn for it, as in the page's own document. */
+		select = first == NULL ? geometry_list_select(node) : NULL;
+		if (select != NULL && geometry_list_row(&tree, layout_box_of(&tree, select), select, node, box)) {
+			layout_release(&tree);
+			found = 1;
+			goto release_roots;
+		}
 
 		/* Retains only a scalar absence proof after this child's arena is released. */
 		if (first == NULL)
