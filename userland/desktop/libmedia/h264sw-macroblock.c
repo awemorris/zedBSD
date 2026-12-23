@@ -147,6 +147,7 @@ h264sw_slice_begin(
 	ctx->prev_skipped = 0;
 	ctx->skip_run = -1;
 	ctx->next_addr = ctx->header->first_mb;
+	ctx->job = NULL;
 
 	/* Succeeded: the first row can be decoded. */
 	return 0;
@@ -195,9 +196,17 @@ h264sw_slice_row(
 		/* Finds the available neighbours of the macroblock. */
 		h264sw_mb_neighbours(picture->mbs, picture->width_mbs, addr, &ctx->n);
 
+		/* Chooses where the macroblock's work is built, before it is parsed. */
+		error = h264sw_recon_place(ctx);
+		if (error != 0) {
+			h264sw_mb_reset(entry, -1);
+			return error;
+		}
+
 		/* Reads the skip indication: mb_skip_run for CAVLC, mb_skip_flag for CABAC, nothing in an I slice. */
 		error = mb_slice_skip(ctx, &skipped);
 		if (error != 0) {
+			ctx->job = NULL;
 			h264sw_mb_reset(entry, -1);
 			return error;
 		}
@@ -205,6 +214,7 @@ h264sw_slice_row(
 		/* Parses the macroblock into ctx->syntax and its entry. */
 		error = h264sw_macroblock_parse(ctx, skipped);
 		if (error != 0) {
+			ctx->job = NULL;
 			h264sw_mb_reset(entry, -1);
 			return error;
 		}

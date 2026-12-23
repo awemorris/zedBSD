@@ -273,6 +273,9 @@ struct h264sw_mb_syntax {
  * syntax: the current macroblock's syntax.
  * next_addr: the address h264sw_slice_row decodes next, first
  * first_mb_in_slice (h264sw_slice_begin).
+ * job: where the current macroblock's work is built (h264sw_recon_place),
+ * NULL between macroblocks.  own_job: that record when the picture has no
+ * ring of work.
  */
 struct h264sw_slice_ctx {
 	struct h264sw_picture_ctx *picture;
@@ -298,6 +301,8 @@ struct h264sw_slice_ctx {
 
 	struct h264sw_mb_syntax syntax;
 	unsigned next_addr;
+	struct h264sw_mb_job *job;
+	struct h264sw_mb_job own_job;
 };
 
 #endif

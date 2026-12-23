@@ -178,16 +178,22 @@ int
 h264sw_recon_mb(
 	struct h264sw_slice_ctx *ctx)
 {
-	struct h264sw_mb_job job;
 	int error;
 
+	/* Refuses a missing context. */
+	if (ctx == NULL)
+		return EINVAL;
+
+	/* The samples are made here and now, so the work goes in the context's own record, not in a ring. */
+	ctx->job = NULL;
+
 	/* Derives the motion and the modes, checks the references and records the work. */
-	error = h264sw_recon_prepare(ctx, &job);
+	error = h264sw_recon_prepare(ctx, &ctx->own_job);
 	if (error != 0)
 		return error;
 
 	/* Writes the samples from the work. */
-	h264sw_recon_samples(ctx->picture, &job);
+	h264sw_recon_samples(ctx->picture, &ctx->own_job);
 
 	/* Succeeded: the macroblock's samples, motion and modes are in place. */
 	return 0;
@@ -254,6 +260,62 @@ h264sw_recon_reset(
 }
 
 /*
+ * Chooses where the current macroblock's work is built.
+ *
+ * The specification is the comment of the declaration in
+ * h264sw-recon.h.
+ */
+int
+h264sw_recon_place(
+	struct h264sw_slice_ctx *ctx)
+{
+	struct h264sw_picture_ctx *picture;
+	struct h264sw_recon_threads *threads;
+	unsigned index;
+
+	/* Nothing can be placed without a context and its picture. */
+	if (ctx == NULL)
+		return EINVAL;
+	picture = ctx->picture;
+	if (picture == NULL)
+		return EINVAL;
+
+	/* Without a ring the work is built in the context's own record. */
+	if (picture->jobs == NULL) {
+		ctx->job = &ctx->own_job;
+
+		/* Succeeded: the place is the context's record. */
+		return 0;
+	}
+
+	/* A ring needs its size and the row counts. */
+	if (picture->job_capacity == 0U)
+		return EINVAL;
+	if (picture->rows_done == NULL)
+		return EINVAL;
+
+	/* With threads an entry is reused only once it has its samples; the caller works beside the threads until then. */
+	threads = picture->threads;
+	if (threads != NULL) {
+		if (threads->written - threads->free_seen >= picture->job_capacity)
+			recon_help(threads, picture, 0);
+		ctx->job = &picture->jobs[threads->written % picture->job_capacity];
+
+		/* Succeeded: the place is the next one of the ring. */
+		return 0;
+	}
+
+	/* Without threads a full ring first has its waiting work reconstructed. */
+	if (picture->job_count >= picture->job_capacity)
+		h264sw_recon_drain(picture);
+	index = (picture->job_head + picture->job_count) % picture->job_capacity;
+	ctx->job = &picture->jobs[index];
+
+	/* Succeeded: the place is the one after the last entry waiting. */
+	return 0;
+}
+
+/*
  * Puts the current macroblock through the stages of its picture.
  *
  * The specification is the comment of the declaration in
@@ -265,7 +327,6 @@ h264sw_recon_queue(
 {
 	struct h264sw_picture_ctx *picture;
 	struct h264sw_mb_job *job;
-	unsigned index;
 	int error;
 
 	/* Refuses a context whose picture has no ring of work. */
@@ -281,6 +342,13 @@ h264sw_recon_queue(
 	if (picture->rows_done == NULL)
 		return EINVAL;
 
+	/* Takes the place of the macroblock's work unless the slice already has it. */
+	if (ctx->job == NULL) {
+		error = h264sw_recon_place(ctx);
+		if (error != 0)
+			return error;
+	}
+
 	/* With threads the parsing only prepares the work and hands it over. */
 	if (picture->threads != NULL) {
 		error = recon_queue_threads(ctx, picture->threads);
@@ -291,13 +359,9 @@ h264sw_recon_queue(
 		return 0;
 	}
 
-	/* Makes room in a full ring by reconstructing what waits. */
-	if (picture->job_count >= picture->job_capacity)
-		h264sw_recon_drain(picture);
-
-	/* Prepares the macroblock into the entry after the last one waiting; an error leaves the ring as it was. */
-	index = (picture->job_head + picture->job_count) % picture->job_capacity;
-	job = &picture->jobs[index];
+	/* Prepares the macroblock into its place; an error leaves the ring as it was. */
+	job = ctx->job;
+	ctx->job = NULL;
 	error = h264sw_recon_prepare(ctx, job);
 	if (error != 0)
 		return error;
@@ -630,9 +694,8 @@ recon_reset_counts(
 /*
  * Prepares the current macroblock into the ring and hands the work over in groups.
  *
- * The place of the ring is reused only once the entry that had it has
- * its samples in place; the parsing thread works beside the threads
- * until then.
+ * The place (h264sw_recon_place) is reused only once the entry that had
+ * it has its samples in place.
  */
 static int
 recon_queue_threads(
@@ -643,13 +706,10 @@ recon_queue_threads(
 	struct h264sw_mb_job *job;
 	int error;
 
-	/* Makes room when the ring is full of entries that may not have their samples yet. */
+	/* Prepares the macroblock into its place; an error leaves the ring as it was. */
 	picture = ctx->picture;
-	if (threads->written - threads->free_seen >= picture->job_capacity)
-		recon_help(threads, picture, 0);
-
-	/* Prepares the macroblock into the next place; an error leaves the ring as it was. */
-	job = &picture->jobs[threads->written % picture->job_capacity];
+	job = ctx->job;
+	ctx->job = NULL;
 	error = h264sw_recon_prepare(ctx, job);
 	if (error != 0)
 		return error;
