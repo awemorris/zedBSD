@@ -145,6 +145,7 @@ static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const 
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_has_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_caret_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_position_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -8184,6 +8185,41 @@ prelude_focus(
 }
 
 /*
+ * hasFocus(document): whether a document, or one of a frame in it, has the
+ * focus of the program's window (what a clipboard write asks too); a document
+ * no window shows has not.
+ */
+static int
+prelude_has_focus(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *home;
+	struct dom_node *node;
+	int focused;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The window that shows the document now. */
+	*result = VM_VALUE_FALSE;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT)
+		return 0;
+	home = node->document->view;
+	if (home == NULL || home->detached || home->document != node->document || home->host.clipboard == NULL)
+		return 0;
+
+	/* Succeeded: the page knows where the focus is. */
+	focused = home->host.clipboard->focused(home->host.context, home);
+	*result = vm_value_boolean(focused);
+	return 0;
+}
+
+/*
  * focused(): the element that has the window's focus, null when none does,
  * or undefined when the window's scripts keep the focus themselves.
  */
@@ -10138,6 +10174,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "focused", 0, prelude_focused, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "focused", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "hasFocus", 1, prelude_has_focus, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "hasFocus", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "caretRect", 2, prelude_caret_rect, NULL, &function);
 	if (status == 0)
