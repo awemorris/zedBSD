@@ -798,7 +798,11 @@ and they do nothing; the text is the same as without them, as with
 .TP
 .B \-v
 Write to the standard error a line with the name the command was called by, the
-version and the target, then preprocess as without the option.
+version and the target, then the list of the directories
+.B #include
+searches, as
+.B cc \-v
+does; then preprocess as without the option.
 .TP
 .B \-\-version
 Write to the standard output a line with the name the command was called by and

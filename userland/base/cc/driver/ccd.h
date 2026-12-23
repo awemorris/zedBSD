@@ -152,6 +152,7 @@ struct ccd_options {
 	int allow_bool;			/* _Bool accepted as an extension in C89 mode; 1 by default */
 	int shared_code;		/* -fPIC or -fpic last (not cancelled by a later -fno-pic or -fno-PIC), or -G or -shared: the objects may go into a shared object, so a _Thread_local access uses the general-dynamic model (ir_module.may_be_shared); 0 by default */
 	int verbose;			/* -v */
+	int show_include_dirs;		/* -Wp,-v: the preprocessor writes the list of the include directories, which -v writes too */
 	enum ccd_print print;		/* the first of -dumpmachine, -dumpversion, -dumpfullversion and --version: print it and do nothing else */
 	enum ccd_dependencies dependencies;
 	int dependency_phony;		/* -MP */

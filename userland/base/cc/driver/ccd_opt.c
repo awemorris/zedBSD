@@ -54,6 +54,7 @@ enum flag_action {
 	FLAG_WARN_ALL,
 	FLAG_WARNINGS_ARE_ERRORS,
 	FLAG_VERBOSE,
+	FLAG_SHOW_INCLUDE_DIRS,
 	FLAG_PRINT_MACHINE,
 	FLAG_PRINT_VERSION,
 	FLAG_PRINT_IDENTITY,
@@ -950,10 +951,10 @@ split_linker_words(
  *
  * Only the options the driver reads itself are taken: -MD and -MMD (a word
  * after them that is not an option names the dependency file, as -MF does),
- * -MF, -MT, -MQ and -MP, -undef, -C, -CC and -d, -D, -U and -I with the argument
- * attached or in the next word, and -imacros with the argument in the next
- * word.  Any other word is a usage error.  Returns 0, or -1 after
- * a usage error.
+ * -MF, -MT, -MQ and -MP, -undef, -C, -CC, -v and -d, -D, -U and -I with the
+ * argument attached or in the next word, and -imacros with the argument in the
+ * next word.  Any other word is a usage error.  Returns 0, or -1 after a usage
+ * error.
  */
 static int
 apply_preprocessor_list(
@@ -977,7 +978,8 @@ apply_preprocessor_list(
 		{ "-MP", FLAG_DEPENDENCIES_PHONY },
 		{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 		{ "-C", FLAG_KEEP_COMMENTS },
-		{ "-CC", FLAG_KEEP_ALL_COMMENTS }
+		{ "-CC", FLAG_KEEP_ALL_COMMENTS },
+		{ "-v", FLAG_SHOW_INCLUDE_DIRS }
 	};
 	struct zc_vec words;
 	const char *word;
@@ -1692,6 +1694,9 @@ apply_flag(
 		break;
 	case FLAG_VERBOSE:
 		options->verbose = 1;
+		break;
+	case FLAG_SHOW_INCLUDE_DIRS:
+		options->show_include_dirs = 1;
 		break;
 	case FLAG_PRINT_MACHINE:
 		/* The first of the printing options counts, as with other compilers. */

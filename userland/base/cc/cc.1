@@ -294,6 +294,34 @@ Write to the standard error a line with the name and version of the compiler
 and the target, then a line for each stage as it starts (the preprocessing and
 the compiling of each source, the assembling of each source, and the link
 command with its inputs).
+The preprocessing of a source is followed by the list of the directories its
+.B #include
+lines search, in the form of other compilers: the lines
+.RS
+.PP
+.nf
+#include "..." search starts here:
+#include <...> search starts here:
+End of search list.
+.fi
+.PP
+.RE
+.IP
+with the directories of
+.B \-iquote
+after the first, and those of
+.BR \-I ,
+.BR \-isystem ,
+the standard directory and
+.B \-idirafter
+after the second, in the order of the search, one to a line after a space.
+A directory that does not exist is named before the list, in a line
+.B "ignoring nonexistent directory"
+with the name, and is left out of it.
+The standard directory is left out with
+.B \-nostdinc
+and
+.BR \-nostdlibinc .
 With no operands,
 .B \-v
 only writes the version line and succeeds.
@@ -662,6 +690,10 @@ Only these words are taken:
 .BR \-undef ,
 .BR \-C ,
 .BR \-CC ,
+.B \-v
+(the list of the include directories that the option
+.B \-v
+writes, without the rest of what that option writes),
 the options of
 .BR \-d ,
 .BR \-imacros ,

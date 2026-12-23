@@ -448,8 +448,10 @@ open_preprocessor(
 		*directory = *(const char *const *)zc_vec_at(&options->forced_includes, index);
 	}
 
-	/* Opens the file; a file that cannot be read was reported. */
+	/* Opens the file, after the trace and the include directories -v asks for; a file that cannot be read was reported. */
 	verbose_line(options, "cpp %s", path);
+	if ((options->verbose != 0 || options->show_include_dirs != 0) && language != CCD_LANG_PREPROCESSED)
+		pp_write_search_list(pp_options, stderr);
 	pp = pp_open(pp_options, path, diag);
 	if (pp == NULL) {
 		pp_options_free(pp_options);

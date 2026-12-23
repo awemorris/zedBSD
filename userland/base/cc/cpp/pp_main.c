@@ -163,7 +163,7 @@ struct command_line {
 	int pedantic;
 	int pedantic_errors;
 	int line_markers;
-	int verbose;			/* -v: write the version line, then preprocess */
+	int verbose;			/* -v: write the version line and the include directories, then preprocess */
 	int identity;			/* --version: print the name, the version and the target, and stop */
 	const char *operands[2];
 	size_t operand_count;
@@ -332,9 +332,11 @@ main(
 		return 0;
 	}
 
-	/* The version line comes before any message about the input. */
-	if (verbose != 0)
+	/* The version line and the directories of the headers come before any message about the input. */
+	if (verbose != 0) {
 		zc_print_version_line(stderr, zc_path_basename(argv[0]), options.target);
+		pp_write_search_list(&options, stderr);
+	}
 
 	/* Takes the translation date from the environment when it is given; a bad value only warns. */
 	read_source_epoch(&options, &diag);

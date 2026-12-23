@@ -3448,6 +3448,107 @@ test_assembler_words_end_to_end(void)
 	CHECK_I64(extra_exists("wv.o"), 1);
 }
 
+/* Checks the list of the include directories that -v writes: the form other tools read, in the order of the search. */
+static void
+test_include_list_end_to_end(void)
+{
+	static const char *const without_list[] = {
+		"-E -nostdinc il.c",
+		"-c -v -nostdinc il.i",
+		"-c -v -nostdinc il.s"
+	};
+	const char *host_bin;
+	char command[PATH_MAX_TEST];
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_include_list_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	make_directory_in_run("extra/iq");
+	make_directory_in_run("extra/i1");
+	make_directory_in_run("extra/i2");
+	make_directory_in_run("extra/is");
+	make_directory_in_run("extra/ia");
+	make_directory_in_run("extra/root");
+	make_directory_in_run("extra/root/usr");
+	make_directory_in_run("extra/root/usr/include");
+	write_file_in_run("extra/il.c", "int il;\n");
+	write_file_in_run("extra/il.i", "int il;\n");
+	write_file_in_run("extra/il.s", "\t.text\n");
+	write_file_in_run("extra/il.S", "\t.text\n");
+
+	/* Each kind of directory in the order it is searched; one that does not exist is named before the list. */
+	status = run_in_extra(host_bin, "cc", "--sysroot root -E -v -idirafter ia -isystem is -I i2 -I nope -I i1 -iquote iq il.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt",
+	    "cpp il.c\n"
+	    "ignoring nonexistent directory \"nope\"\n"
+	    "#include \"...\" search starts here:\n"
+	    " iq\n"
+	    "#include <...> search starts here:\n"
+	    " i2\n"
+	    " i1\n"
+	    " is\n"
+	    " root/usr/include\n"
+	    " ia\n"
+	    "End of search list.\n"), 1);
+	CHECK_I64(extra_has("out.txt", "search"), 0);
+
+	/* A file is not a directory, and neither is the standard directory of a sysroot that is not there. */
+	status = run_in_extra(host_bin, "cc", "-c -v -I il.c il.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt",
+	    "ignoring nonexistent directory \"il.c\"\n"
+	    "ignoring nonexistent directory \"/nonexistent/usr/include\"\n"
+	    "#include \"...\" search starts here:\n"
+	    "#include <...> search starts here:\n"
+	    "End of search list.\n"), 1);
+
+	/* Without the standard directory the list ends with the command's own. */
+	status = run_in_extra(host_bin, "cc", "--sysroot root -E -v -nostdinc -I i1 il.S");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "#include <...> search starts here:\n i1\nEnd of search list.\n"), 1);
+	status = run_in_extra(host_bin, "cc", "--sysroot root -E -v -nostdlibinc -I i1 il.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "#include <...> search starts here:\n i1\nEnd of search list.\n"), 1);
+
+	/* -Wp,-v writes the list alone, without the driver's trace. */
+	status = run_in_extra(host_bin, "cc", "-c -Wp,-v -nostdinc -I i1 il.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "#include <...> search starts here:\n i1\nEnd of search list.\n"), 1);
+	CHECK_I64(extra_has("err.txt", "zedBSD"), 0);
+	CHECK_I64(extra_has("err.txt", "cc1"), 0);
+
+	/* Without -v, and for a source that is not preprocessed, there is no list. */
+	for (index = 0; index < ZC_COUNTOF(without_list); index++) {
+		status = run_in_extra(host_bin, "cc", without_list[index]);
+		CHECK_I64(status, 0);
+		CHECK_I64(extra_has("err.txt", "search"), 0);
+	}
+
+	/* The cpp program writes the same list after its version line. */
+	status = run_in_extra(host_bin, "cpp", "-v -nostdinc -iquote iq -I i1 -P il.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt",
+	    "zedBSD cpp 0.1 (target x86_64)\n"
+	    "#include \"...\" search starts here:\n"
+	    " iq\n"
+	    "#include <...> search starts here:\n"
+	    " i1\n"
+	    "End of search list.\n"), 1);
+
+	/* A shell script that reads the list as build tools do finds the standard directory last. */
+	snprintf(command, sizeof(command), "cd '%s/extra' && '%s/cc' --target x86_64 --sysroot root -v -E -x c /dev/null 2>&1 > out.txt | sed -n '/#include <...> search starts here:/,/End of search list./{/^ /p;}' > err.txt", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", " root/usr/include\n"), 1);
+}
+
 /* Checks that .sx is assembler text for the preprocessor, as .S is. */
 static void
 test_assembler_suffixes(void)
@@ -4681,7 +4782,7 @@ test_tool_versions(void)
 	check_printed(host_bin, "cpp", "--target=x86_64 -v -P version.c", "int version;\n");
 	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
 	read_text(path, &output);
-	CHECK_STR((const char *)output.data, "zedBSD cpp 0.1 (target x86_64)\n");
+	CHECK(strncmp((const char *)output.data, "zedBSD cpp 0.1 (target x86_64)\n", 31) == 0);
 	zc_buf_free(&output);
 	write_file_in_run("version.s", "\tnop\n");
 	check_printed(host_bin, "as", "--target=x86_64 -v -o verbose.o version.s", "");
@@ -4746,6 +4847,7 @@ main(void)
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();
 	test_assembler_suffixes();
+	test_include_list_end_to_end();
 	test_end_to_end();
 
 	/* Prints the summary line the test runner reads. */

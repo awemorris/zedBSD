@@ -30,6 +30,8 @@
 #include <string.h>
 #include <time.h>
 #include <stdint.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #include "lib/zc.h"
 #include "lib/zc_num.h"
@@ -617,6 +619,8 @@ static void warn_extra_tokens(struct pp_state *pp, const char *directive);
 static void append_tokens(struct zc_buf *text, const struct pp_token *tokens, size_t count);
 static int include_name_from_tokens(struct pp_state *pp, const struct zc_vec *tokens, const struct zc_loc *loc, char **name, int *angled);
 static int candidate_readable(const char *path);
+static void write_directories(const struct zc_vec *directories, int exist, FILE *stream);
+static void write_directory(const char *path, int exist, FILE *stream);
 static void record_dependency(struct pp_state *pp, const char *path, int system);
 static void put_digits(char *out, long value, int width);
 static int is_has_operator_name(const struct pp_state *pp, const char *name);
@@ -733,6 +737,43 @@ pp_options_free(
 	zc_vec_free(&options->macro_includes);
 	zc_vec_free(&options->predefines);
 	zc_vec_free(&options->defines);
+}
+
+/*
+ * Writes the directories an #include searches, in the form of other compilers' -v.
+ */
+void
+pp_write_search_list(
+	const struct pp_options *options,
+	FILE *stream)
+{
+	int searched;
+
+	/* The standard directory is searched for every name unless -nostdinc or -nostdlibinc is given. */
+	searched = 1;
+	if (options->no_standard_includes != 0 || options->no_library_includes != 0 || options->standard_dir == NULL)
+		searched = 0;
+
+	/* The directories that do not exist come first, one message each. */
+	write_directories(&options->quote_dirs, 0, stream);
+	write_directories(&options->include_dirs, 0, stream);
+	write_directories(&options->system_dirs, 0, stream);
+	if (searched != 0)
+		write_directory(options->standard_dir, 0, stream);
+	write_directories(&options->after_dirs, 0, stream);
+
+	/* The directories of a "..." name alone. */
+	fputs("#include \"...\" search starts here:\n", stream);
+	write_directories(&options->quote_dirs, 1, stream);
+
+	/* The directories of both kinds of name, in the order search_include tries them. */
+	fputs("#include <...> search starts here:\n", stream);
+	write_directories(&options->include_dirs, 1, stream);
+	write_directories(&options->system_dirs, 1, stream);
+	if (searched != 0)
+		write_directory(options->standard_dir, 1, stream);
+	write_directories(&options->after_dirs, 1, stream);
+	fputs("End of search list.\n", stream);
 }
 
 /*
@@ -3777,6 +3818,47 @@ include_name_from_tokens(
 
 	/* Succeeded: the name and the kind of search are known. */
 	return 0;
+}
+
+/* Writes the lines of one kind of directory: the entries of those that exist (exist 1), or the messages of those that do not (exist 0). */
+static void
+write_directories(
+	const struct zc_vec *directories,
+	int exist,
+	FILE *stream)
+{
+	const char *const *slot;
+	size_t index;
+
+	/* Takes the directories in the order of the command line. */
+	for (index = 0; index < directories->count; index++) {
+		slot = zc_vec_at(directories, index);
+		write_directory(*slot, exist, stream);
+	}
+}
+
+/* Writes the line of one directory: its entry when it exists and exist is 1, its message when it does not and exist is 0, and nothing otherwise. */
+static void
+write_directory(
+	const char *path,
+	int exist,
+	FILE *stream)
+{
+	struct stat information;
+	int found;
+	int status;
+
+	/* A file of another kind has no headers in it, as a missing one. */
+	found = 0;
+	status = stat(path, &information);
+	if (status == 0 && S_ISDIR(information.st_mode))
+		found = 1;
+
+	/* The entry is after one space, by which the tools that read the list know it. */
+	if (found != 0 && exist != 0)
+		fprintf(stream, " %s\n", path);
+	if (found == 0 && exist == 0)
+		fprintf(stream, "ignoring nonexistent directory \"%s\"\n", path);
 }
 
 /* Tells whether the file at path can be read as a file (a directory cannot). */
