@@ -3830,7 +3830,7 @@ style_canonical_filter(
 	return status;
 }
 
-/* Puts a text shadow list in its canonical form (another property's value as it is). */
+/* Puts a text or box shadow list in its canonical form (another property's value as it is). */
 static int
 style_canonical_shadow(
 	struct vm_realm *realm,
@@ -3843,7 +3843,8 @@ style_canonical_shadow(
 	int status;
 
 	*out = value;
-	if (!vm_string_equal_ascii(name, "text-shadow") || style_wide_keyword(value))
+	if ((!vm_string_equal_ascii(name, "text-shadow") && !vm_string_equal_ascii(name, "box-shadow")) ||
+	    style_wide_keyword(value))
 		return 0;
 	wb_units_init(&canonical);
 	status = css_shadow_canonical(name, value, &canonical, &handled);
