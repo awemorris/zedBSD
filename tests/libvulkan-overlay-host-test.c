@@ -59,6 +59,9 @@ struct test_node {
 	int adopt_on_wait;
 	int refuse;
 
+	/* Run once inside the next wait, as another thread would while it lasts. */
+	void (*during_wait)(void);
+
 	/* Whether the overlay mutex was free while the last wait was answered. */
 	int wait_free;
 
@@ -141,6 +144,11 @@ static void case_states_full_and_replaced(void);
 static void case_query_races_refusal(void);
 static void case_stuck_record_is_committed_over(void);
 static void case_stuck_over_and_over_refused(void);
+static void case_waiting_state_takes_the_picture(void);
+static void case_waiting_state_kept(void);
+static void case_taken_after_the_record_before(void);
+static void test_commit_in_wait(void);
+static VkResult test_commit_at(struct wsi_display_image *image, uint32_t x, VkBool32 below);
 static void test_pass_limit(void);
 static void test_spin(unsigned *spins);
 static void *test_query_thread(void *argument);
@@ -178,6 +186,9 @@ main(
 	case_in_use_does_not_wait();
 	case_stuck_record_is_committed_over();
 	case_stuck_over_and_over_refused();
+	case_waiting_state_takes_the_picture();
+	case_waiting_state_kept();
+	case_taken_after_the_record_before();
 
 	/* Reports the tally. */
 	printf("libvulkan-overlay-host-test: %u checks, %u failures\n", checks, failures);
@@ -623,9 +634,9 @@ case_states_keep_their_frames(
 }
 
 /*
- * A commit of the video alone changes nothing while a scheduled state waits
- * for its primary, and goes once that was presented; a second schedule for
- * the same ticket replaces the first.
+ * A commit of the video alone at another place (or a hide) changes nothing
+ * while a scheduled state waits for its primary, and goes once that was
+ * presented.
  */
 static void
 case_commit_waits_for_the_state(
@@ -645,10 +656,10 @@ case_commit_waits_for_the_state(
 	(void)test_schedule(video_a);
 	ticket = display_primary_ticket(&test_lease);
 
-	/* The commit alone, shown or hiding, waits. */
+	/* The commit alone, shown elsewhere or hiding, waits. */
 	commits = node.commits;
-	result = test_commit(video_b);
-	check(result == VK_NOT_READY, "order 5: a shown commit waits");
+	result = test_commit_at(video_b, 8U, VK_TRUE);
+	check(result == VK_NOT_READY, "order 5: a shown commit elsewhere waits");
 	result = vkCommitOverlayZEDBSD(VK_NULL_HANDLE, &(VkOverlayPresentZEDBSD){ .shown = VK_FALSE, .acquireFenceFd = -1 });
 	check(result == VK_NOT_READY, "order 5: a hiding commit waits");
 	check(node.commits == commits, "order 5: no request");
@@ -1285,6 +1296,224 @@ case_stuck_over_and_over_refused(
 }
 
 /*
+ * A newer picture at the waiting state's place is taken into it, with
+ * nothing asked of the output, also while a present holds display_mutex;
+ * the picture it replaces is let go once, and the frames show each the
+ * newest they were given.
+ */
+static void
+case_waiting_state_takes_the_picture(
+	void)
+{
+	struct wsi_display_image *video_a;
+	struct wsi_display_image *video_b;
+	struct wsi_display_image *video_c;
+	uint64_t first;
+	uint64_t second;
+	unsigned commits;
+	VkResult result;
+
+	/* A scheduled hole not presented yet. */
+	test_reset();
+	video_a = test_image(GPU_PIXEL_NV12, 1U);
+	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	video_c = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_schedule(video_a);
+	first = display_primary_ticket(&test_lease);
+
+	/* The newer picture takes its place. */
+	commits = node.commits;
+	result = test_commit(video_b);
+	check(result == VK_SUCCESS && node.commits == commits, "newer: taken without a request");
+	check(test_plane.direct_overlay.queued == 1U && test_staged()->image == video_b, "newer: the state names it");
+	check(video_a->holds == 0U && video_b->holds == 1U, "newer: the replaced one let go once");
+
+	/* A present in flight does not stop it. */
+	pthread_mutex_lock(&display_mutex);
+	alarm(10U);
+	result = test_commit(video_c);
+	alarm(0U);
+	pthread_mutex_unlock(&display_mutex);
+	check(result == VK_SUCCESS && video_b->holds == 0U && video_c->holds == 1U, "newer: during a present");
+
+	/* The same picture again keeps one hold. */
+	result = test_commit(video_c);
+	check(result == VK_SUCCESS && video_c->holds == 1U, "newer: the same one held once");
+
+	/* The frame shows the newest. */
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), first);
+	check(result == VK_SUCCESS && test_named(video_c), "newer: the frame carries it");
+	check(video_c->holds == 1U && test_plane.direct_overlay.queued == 0U, "newer: then the record holds it");
+
+	/* Two frames waiting: the newest state takes it, the earlier frame its own. */
+	(void)test_schedule(video_a);
+	first = display_primary_ticket(&test_lease);
+	(void)test_schedule(video_b);
+	second = display_primary_ticket(&test_lease);
+	result = test_commit(video_c);
+	check(result == VK_SUCCESS && video_b->holds == 0U, "newer: into the later state");
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), first);
+	check(result == VK_SUCCESS && test_named(video_a), "newer: the earlier frame with its own");
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), second);
+	check(result == VK_SUCCESS && test_named(video_c), "newer: the later with the newest");
+	check(video_a->holds == 0U && video_b->holds == 0U && video_c->holds == 1U, "newer: only the shown one held");
+
+	/* A hide for the same frame lets the taken picture go once. */
+	(void)test_schedule(video_a);
+	(void)test_commit(video_b);
+	(void)test_hide();
+	check(video_a->holds == 0U && video_b->holds == 0U && test_plane.direct_overlay.queued == 1U, "newer: a hide after it");
+
+	/* The plane's final release gives it back once. */
+	(void)test_schedule(video_a);
+	(void)test_commit(video_b);
+	test_lease.references = 1U;
+	test_plane.references = 1U;
+	test_connection.references = 1U;
+	display_connections = &test_connection;
+	check(display_release_native(&test_lease) == VK_SUCCESS, "newer: released");
+	check(video_a->holds == 0U && video_b->holds == 0U && video_c->holds == 0U, "newer: every hold back");
+}
+
+/*
+ * The waiting state is left as it is for a picture elsewhere, a fence not
+ * done, a busy overlay, a destroyed buffer, or a refusal or a loss still to
+ * be told.
+ */
+static void
+case_waiting_state_kept(
+	void)
+{
+	struct wsi_display_image *video_a;
+	struct wsi_display_image *video_b;
+	VkOverlayPresentZEDBSD present;
+	uint64_t first;
+	VkResult result;
+
+	/* A scheduled hole not presented yet. */
+	test_reset();
+	video_a = test_image(GPU_PIXEL_NV12, 1U);
+	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_schedule(video_a);
+	(void)display_primary_ticket(&test_lease);
+
+	/* Another destination, side or part of the picture. */
+	result = test_commit_at(video_b, 8U, VK_TRUE);
+	check(result == VK_NOT_READY, "kept state: another place");
+	result = test_commit_at(video_b, 0U, VK_FALSE);
+	check(result == VK_NOT_READY, "kept state: above the primary");
+	memset(&present, 0, sizeof(present));
+	present.bufferHandle = (uint64_t)(uintptr_t)video_b;
+	present.shown = VK_TRUE;
+	present.belowPrimary = VK_TRUE;
+	present.acquireFenceFd = -1;
+	present.srcWidth = 320U;
+	present.srcHeight = 360U;
+	present.dstWidth = 640U;
+	present.dstHeight = 360U;
+	result = vkCommitOverlayZEDBSD(VK_NULL_HANDLE, &present);
+	check(result == VK_NOT_READY, "kept state: another part");
+
+	/* A frame still being written, and a busy overlay. */
+	present.srcWidth = 640U;
+	present.acquireFenceFd = 100;
+	result = vkCommitOverlayZEDBSD(VK_NULL_HANDLE, &present);
+	check(result == VK_NOT_READY, "kept state: the fence not done");
+	pthread_mutex_lock(&display_overlay_mutex);
+	alarm(10U);
+	result = test_commit(video_b);
+	alarm(0U);
+	pthread_mutex_unlock(&display_overlay_mutex);
+	check(result == VK_NOT_READY, "kept state: the overlay busy");
+	check(test_staged()->image == video_a && video_a->holds == 1U && video_b->holds == 0U, "kept state: unchanged");
+
+	/* A destroyed buffer's state is refused with its frame. */
+	vkDestroyOverlayBufferZEDBSD(VK_NULL_HANDLE, (uint64_t)(uintptr_t)video_a);
+	result = test_commit(video_b);
+	check(result == VK_NOT_READY && video_b->holds == 0U, "kept state: a destroyed one");
+
+	/* A lost overlay is told first. */
+	test_reset();
+	video_a = test_image(GPU_PIXEL_NV12, 1U);
+	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_schedule(video_a);
+	node.lost = 1U;
+	result = test_commit(video_b);
+	check(result == VK_NOT_READY && video_b->holds == 0U, "kept state: a loss to tell");
+
+	/* A refusal is told first. */
+	test_reset();
+	video_a = test_image(GPU_PIXEL_NV12, 1U);
+	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_schedule(video_a);
+	first = display_primary_ticket(&test_lease);
+	(void)test_schedule(video_a);
+	(void)display_primary_ticket(&test_lease);
+	node.refuse = ENOSPC;
+	(void)test_present(test_image(GPU_PIXEL_BGRA8888, 0U), first);
+	node.refuse = 0;
+	result = test_commit(video_b);
+	check(result == VK_NOT_READY && video_b->holds == 0U, "kept state: a refusal to tell");
+}
+
+/* The commit the other thread makes while a primary commit waits, and its answer. */
+static struct wsi_display_image *test_late_image;
+static VkResult test_late_result;
+
+/* Commits the video alone from inside a wait of the output. */
+static void
+test_commit_in_wait(
+	void)
+{
+	test_late_result = test_commit(test_late_image);
+}
+
+/*
+ * A primary commit with a scheduled state waits for the record before and
+ * only then takes the state: a picture that comes during that wait is the
+ * one the frame shows.
+ */
+static void
+case_taken_after_the_record_before(
+	void)
+{
+	struct wsi_display_image *video_a;
+	struct wsi_display_image *video_b;
+	struct wsi_display_image *video_c;
+	uint64_t ticket;
+	unsigned commits;
+	VkResult result;
+
+	/* On the plane, then a video-only record not on the screen yet. */
+	test_reset();
+	video_a = test_image(GPU_PIXEL_NV12, 1U);
+	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	video_c = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_placed();
+	node.adopt_on_wait = 0;
+	result = test_commit(video_a);
+	check(result == VK_SUCCESS, "late: the record before");
+
+	/* The next frame's state; a newer picture while the record is waited for. */
+	(void)test_schedule(video_b);
+	ticket = display_primary_ticket(&test_lease);
+	node.adopt_on_wait = 1;
+	test_late_image = video_c;
+	test_late_result = VK_INCOMPLETE;
+	node.during_wait = test_commit_in_wait;
+	commits = node.commits;
+	result = test_present(test_image(GPU_PIXEL_BGRA8888, 0U), ticket);
+	check(result == VK_SUCCESS && test_late_result == VK_SUCCESS, "late: taken during the wait");
+	check(node.commits == commits + 1U && test_named(video_c), "late: the frame carries it");
+	check(video_b->holds == 0U, "late: the replaced one let go");
+}
+
+/*
  * One turn of a busy wait: the processor is given away now and then, so that
  * the other thread runs on a single processor too, without making the waits
  * too seldom to meet the race.
@@ -1468,6 +1697,33 @@ test_commit(
 	return result;
 }
 
+/* Commits the video alone at x, below or above the primary. */
+static VkResult
+test_commit_at(
+	struct wsi_display_image *image,
+	uint32_t x,
+	VkBool32 below)
+{
+	VkOverlayPresentZEDBSD present;
+	VkResult result;
+
+	/* The whole frame, moved right. */
+	memset(&present, 0, sizeof(present));
+	present.bufferHandle = (uint64_t)(uintptr_t)image;
+	present.shown = VK_TRUE;
+	present.belowPrimary = below;
+	present.acquireFenceFd = -1;
+	present.srcWidth = 640U;
+	present.srcHeight = 360U;
+	present.dstX = x;
+	present.dstWidth = 640U;
+	present.dstHeight = 360U;
+	result = vkCommitOverlayZEDBSD(VK_NULL_HANDLE, &present);
+
+	/* Reports the library's answer. */
+	return result;
+}
+
 /* Schedules the video below the primary at x. */
 static VkResult
 test_schedule_at(
@@ -1615,6 +1871,7 @@ ioctl(
 	struct gpu_display_present *present;
 	struct gpu_display_wait *wait;
 	struct gpu_display_events *events;
+	void (*during)(void);
 	uint32_t index;
 	va_list arguments;
 	void *argument;
@@ -1668,6 +1925,12 @@ ioctl(
 		if (pthread_mutex_trylock(&display_overlay_mutex) == 0) {
 			node.wait_free = 1;
 			pthread_mutex_unlock(&display_overlay_mutex);
+		}
+		/* Another thread's turn while the output keeps this one waiting. */
+		if (node.during_wait != NULL) {
+			during = node.during_wait;
+			node.during_wait = NULL;
+			during();
 		}
 		if (node.adopt_on_wait)
 			node.adopted = node.sequence;

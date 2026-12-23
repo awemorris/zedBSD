@@ -228,17 +228,23 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      it; `libvulkan` commits the frame and the picture together with
      `GPU_DISPLAY_COMMIT` (see [the display specification](../specs/gpu-display.md#9-planes-and-commits)).
    - A scheduled state goes with the first primary present asked for after it,
-     whose hole it matches; a commit of the picture alone waits
-     (`VK_NOT_READY`) while such a state is not presented. A state the output
+     whose hole it matches. While such a state is not presented, a commit of the
+     picture alone at the same place (source, destination and side of the
+     primary) puts its picture into the state instead, and the frame carries the
+     newest picture; elsewhere, or over a hide, it waits (`VK_NOT_READY`). The
+     primary commit that takes a state waits for the record before first, so a
+     picture that comes meanwhile is the one shown. The compositor itself holds
+     a new picture back only while a frame carrying the state is not presented
+     yet, where a commit would pass ahead of it. A state the output
      refuses lets that frame be shown alone only where the plane already shows
      the state's place; otherwise the frame is not shown, the screen keeps the
      earlier one, the refusal is reported once, and the compositor composes
      the video and draws the dropped frame again.
    - The compositor's main thread does not wait for the output: a commit of the
-     picture alone and the question whether a buffer is still read answer "not
-     ready" and "in use" while a present or a commit is in flight or the last
-     record is not on the screen yet, and a timer asks again (`KWL PERF
-     overlay` counts them). A record that has not reached the screen 250 ms
+     picture alone (unless a waiting state takes its picture) and the question
+     whether a buffer is still read answer "not ready" and "in use" while a
+     present or a commit is in flight or the last record is not on the screen
+     yet, and a timer asks again (`KWL PERF overlay` counts them). A record that has not reached the screen 250 ms
      after it was made is waited for no longer this way: the next commit goes
      to the kernel, which waits for the latch and judges it (an error composes
      the video). The third such commit in a row, with no record found on the

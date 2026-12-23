@@ -112,6 +112,7 @@ static void case_accept_waits_for_its_job(void);
 static void case_block_reasons(void);
 static void case_opaque_window_above(void);
 static void case_buffers_way_back_measured(void);
+static void case_unpresented_state_waited_for(void);
 static void case_other_video_refusal(void);
 static void case_full_waiting_list(void);
 static void case_quiesce_waits_for_hide(void);
@@ -146,6 +147,7 @@ main(
 	case_block_reasons();
 	case_opaque_window_above();
 	case_buffers_way_back_measured();
+	case_unpresented_state_waited_for();
 	case_other_video_refusal();
 	case_full_waiting_list();
 	case_quiesce_waits_for_hide();
@@ -901,6 +903,55 @@ case_buffers_way_back_measured(
 	clock_ms += 60000U;
 	kwl_overlay_buffer_returned(server, &buffer_c);
 	check(server->perf.overlay_return_max_cycles[4] == 60000U, "way back: the last second");
+}
+
+/*
+ * A newer picture that comes while the frame carrying the video is not
+ * presented yet waits, so that it is never shown before that frame's older
+ * one; the retry commits it once the present is made, or once the frame's job
+ * is over without one.
+ */
+static void
+case_unpresented_state_waited_for(
+	void)
+{
+	unsigned ended;
+	unsigned before;
+	int fast;
+
+	for (ended = 0U; ended < 2U; ended++) {
+		/* A frame with the second picture given to the render thread. */
+		test_reset();
+		test_shown_video();
+		surface.current = &buffer_b;
+		test_picture();
+		server->dirty = 1;
+		(void)kwl_overlay_pass(server, &surface, 0U);
+		compose->ready.number = ++job_number;
+		kwl_overlay_frame_take(server, &compose->slots[0]);
+		compose->slots[0].flying = 1U;
+		server->dirty = 0U;
+
+		/* The third picture: waited for, a retry armed, nothing committed. */
+		surface.current = &buffer_c;
+		test_picture();
+		before = commits;
+		server->overlay_retry_timer.place = 0U;
+		fast = kwl_overlay_pass(server, &surface, 0U);
+		check(fast == 1 && commits == before, "unpresented: the newer picture waits");
+		check(server->overlay_retry_timer.place != 0U, "unpresented: asked again");
+
+		/* The present made (or the job over without it), the retry commits the newest, the video paused or not. */
+		if (ended == 0U) {
+			compose->slots[0].overlay_presented = 1U;
+		} else {
+			compose->slots[0].flying = 0U;
+		}
+		server->overlay_retry_timer.place = 0U;
+		(void)kwl_overlay_pass(server, &surface, 0U);
+		check(commits == before + 1U && commit_handle == 13U, ended == 0U ? "unpresented: committed once presented" : "unpresented: committed once the job ended");
+		check(server->overlay_last_handle == 13U, "unpresented: the newest is the one shown");
+	}
 }
 
 /*

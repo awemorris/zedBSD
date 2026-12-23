@@ -402,6 +402,8 @@ static void display_direct_drop_until_locked(struct wsi_display_plane *plane, ui
 static VkBool32 display_direct_alone_locked(const struct wsi_display_plane *plane, const struct wsi_display_direct_state *state);
 static void display_direct_placed_locked(struct wsi_display_plane *plane, VkBool32 shown, VkBool32 below, const VkRect2D *destination);
 static void display_direct_log_refused(uint64_t ticket, int native_error, VkBool32 alone, const VkRect2D *source, const VkRect2D *destination);
+static VkBool32 display_direct_replace(struct wsi_display_plane *plane, struct wsi_display_image *image, VkBool32 below, const VkRect2D *source, const VkRect2D *destination);
+static void display_primary_wait_previous(struct wsi_display_plane *plane, uint64_t ticket);
 static void display_direct_discard(struct wsi_display_plane *plane, uint64_t ticket);
 static VkResult display_present_primary_route(void *private_lease, void *private_image, VkPresentModeKHR mode, uint64_t *sequence, int wait_fd, uint64_t wait_generation, uint64_t ticket);
 static VkResult display_capabilities(struct vulkan_surface *surface, struct VkPhysicalDevice_T *physical, VkSurfaceCapabilitiesKHR *capabilities);
@@ -2783,6 +2785,77 @@ display_direct_placed_locked(
 }
 
 /*
+ * Gives a newer picture to the newest scheduled state when it shows where
+ * this one would: the state goes with its primary with the new buffer, and
+ * the buffer it named goes back (its hold, once).  VK_FALSE, changing
+ * nothing, when no such state waits, a refusal or a lost overlay is still to
+ * be told, or the overlay's state is busy.  No display lock is held.
+ */
+static VkBool32
+display_direct_replace(
+	struct wsi_display_plane *plane,
+	struct wsi_display_image *image,
+	VkBool32 below,
+	const VkRect2D *source,
+	const VkRect2D *destination)
+{
+	struct wsi_display_direct_state *state;
+	struct wsi_display_direct_state *newest;
+	uint32_t index;
+	VkResult failed;
+	int busy;
+	int differs;
+
+	/* A primary commit holds the mutex while the output takes its states: a state it took is not changed. */
+	busy = pthread_mutex_trylock(&display_overlay_mutex);
+	if (busy != 0)
+		return VK_FALSE;
+
+	/* A refusal or a loss the caller has still to hear of goes with its own answer. */
+	failed = portable_atomic_load(&plane->direct_overlay.failed, PORTABLE_ACQUIRE);
+	if (failed != VK_SUCCESS || plane->direct_overlay.lost_seen != plane->connection->overlay_lost) {
+		pthread_mutex_unlock(&display_overlay_mutex);
+		return VK_FALSE;
+	}
+
+	/* The newest state, which the latest primary takes. */
+	newest = NULL;
+	for (index = 0U; index < DISPLAY_DIRECT_STATES; index++) {
+		state = &plane->direct_overlay.states[index];
+		if (state->used == VK_FALSE)
+			continue;
+		if (newest == NULL || state->min_primary > newest->min_primary)
+			newest = state;
+	}
+
+	/* Only a shown picture, at the same place: a hide, a lost buffer or another place waits for its frame. */
+	differs = 1;
+	if (newest != NULL &&
+	    newest->shown != VK_FALSE &&
+	    newest->dead == VK_FALSE &&
+	    newest->below == below) {
+		differs = memcmp(&newest->source, source, sizeof(*source));
+		if (differs == 0)
+			differs = memcmp(&newest->destination, destination, sizeof(*destination));
+	}
+	if (differs != 0) {
+		pthread_mutex_unlock(&display_overlay_mutex);
+		return VK_FALSE;
+	}
+
+	/* The new buffer is held before the old one is let go, so that the in-use question never sees either free. */
+	portable_atomic_fetch_add(&image->holds, 1U, PORTABLE_RELEASE);
+	if (newest->image != NULL)
+		portable_atomic_fetch_sub(&newest->image->holds, 1U, PORTABLE_RELEASE);
+	newest->image = image;
+
+	pthread_mutex_unlock(&display_overlay_mutex);
+
+	/* Succeeded: the frame the state waits for carries the new picture. */
+	return VK_TRUE;
+}
+
+/*
  * Takes out, as refused, every scheduled state a failed primary present
  * would have taken.  The caller holds no display lock.
  */
@@ -3112,6 +3185,40 @@ display_present_primary_route(
 }
 
 /*
+ * Waits for the record before a primary commit that takes a scheduled
+ * external state, before that state is taken: a commit of the video alone
+ * that comes meanwhile gives it its newer picture (vkCommitOverlayZEDBSD),
+ * and the kernel would wait for the record anyway.  A record that does not
+ * come in DISPLAY_OVERLAY_STUCK_NS, or a failure, is left to the commit.
+ * The caller holds display_mutex.
+ */
+static void
+display_primary_wait_previous(
+	struct wsi_display_plane *plane,
+	uint64_t ticket)
+{
+	struct wsi_display_direct_state *state;
+	uint64_t sequence;
+	uint32_t index;
+
+	/* Only when a state waits for this ticket. */
+	pthread_mutex_lock(&display_overlay_mutex);
+
+	sequence = 0U;
+	for (index = 0U; index < DISPLAY_DIRECT_STATES; index++) {
+		state = &plane->direct_overlay.states[index];
+		if (state->used != VK_FALSE && state->min_primary <= ticket)
+			sequence = plane->recorded_sequence;
+	}
+
+	pthread_mutex_unlock(&display_overlay_mutex);
+
+	/* Succeeded: the record is on the screen, or the commit judges it. */
+	if (sequence != 0U)
+		(void)display_overlay_wait(plane, sequence, DISPLAY_OVERLAY_STUCK_NS);
+}
+
+/*
  * Commits a primary image together with the held overlay changes its ticket
  * takes, then waits for the adoption as a synchronized selection does.
  *
@@ -3187,6 +3294,9 @@ display_primary_commit(
 		pthread_mutex_unlock(&display_mutex);
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
+
+	/* The newest external picture is taken only once the record before is on the screen. */
+	display_primary_wait_previous(plane, ticket);
 
 	/* Primary images of adopted records are no longer scanned. */
 	adopted = display_plane_adopted(plane);
@@ -5246,12 +5356,17 @@ vkScheduleOverlayZEDBSD(
  * Commits an external overlay frame while keeping the current primary
  * image, without waiting for the output to show it.
  *
+ * A shown picture at the same place (source, destination and side of the
+ * primary) as the newest scheduled state takes that state's place in it, and
+ * goes with its frame: VK_SUCCESS, with nothing asked of the output.
+ *
  * The caller's thread never waits for the output: VK_NOT_READY, changing
  * nothing, when the frame's acquire fence is not done yet, a present or a
- * commit is in flight, a scheduled state waits for its primary present, or
- * the last record is not on the screen yet (for DISPLAY_OVERLAY_STUCK_NS
- * after it was made at most; after DISPLAY_OVERLAY_STUCK_LIMIT such waits
- * in a row, VK_ERROR_OUT_OF_DATE_KHR).  Otherwise the kernel records
+ * commit is in flight, a scheduled state elsewhere (or a hide) waits for its
+ * primary present, or the last record is not on the screen yet (for
+ * DISPLAY_OVERLAY_STUCK_NS after it was made at most; after
+ * DISPLAY_OVERLAY_STUCK_LIMIT such waits in a row,
+ * VK_ERROR_OUT_OF_DATE_KHR).  Otherwise the kernel records
  * the state at once and shows it from the next refresh it can; the image it
  * replaced stays in use (vkOverlayBufferInUseZEDBSD) until the record is
  * adopted.  VK_ERROR_OUT_OF_DATE_KHR when the output cannot show the
@@ -5276,6 +5391,8 @@ vkCommitOverlayZEDBSD(
 	uint64_t waited_ns;
 	VkBool32 ready;
 	VkBool32 lost;
+	VkBool32 below;
+	VkBool32 replaced;
 	VkResult failed;
 	VkResult error;
 	int busy;
@@ -5312,6 +5429,16 @@ vkCommitOverlayZEDBSD(
 
 	/* A lost overlay the open has to tell is counted first. */
 	display_overlay_events_take(plane->connection);
+
+	/* A state still waiting for its frame at the same place takes this picture, whatever the frame's present is doing. */
+	if (pPresent->shown != VK_FALSE) {
+		below = VK_FALSE;
+		if (pPresent->belowPrimary != VK_FALSE)
+			below = VK_TRUE;
+		replaced = display_direct_replace(plane, image, below, &src, &dst);
+		if (replaced != VK_FALSE)
+			return VK_SUCCESS;
+	}
 
 	/*
 	 * A present waits for its frame under display_mutex and a primary commit
