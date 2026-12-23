@@ -1049,11 +1049,20 @@ vm_heap_mark_word(
 	struct vm_heap *heap,
 	uintptr_t word)
 {
+	struct vm_block *block;
 	struct vm_cell *cell;
 
-	/* While the slots are fixed, the cell a word pinned stayed where it is; a minor collection looks only at the young pool. */
-	if (heap->head.gc_phase == VM_GC_PHASE_FIX)
+	/* While the slots are fixed, the cell a word pinned stayed where it is; one left young keeps the card of the cell that holds the word dirty. */
+	if (heap->head.gc_phase == VM_GC_PHASE_FIX) {
+		if (!heap->minor)
+			return;
+		block = heap_pool_of(heap, word);
+		if (block != NULL && block->role == VM_ROLE_TO)
+			heap->young_seen = 1;
 		return;
+	}
+
+	/* A minor collection looks only at the young pool. */
 	if (heap->minor && word - heap->young_base >= heap->young_size)
 		return;
 
