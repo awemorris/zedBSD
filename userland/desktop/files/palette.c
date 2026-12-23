@@ -6,13 +6,14 @@
  */
 
 /*
- * The colours of Files in the light appearance and in the dark one
- * (ws089-p017).  The light set is the colours Files always had; the dark
- * set turns the greys over -- a dark ground and panels, light text -- and
- * keeps the accent and the folders' blue.  Its text on its panels keeps a
- * contrast of 4.5 or more (plan/ws089/tests/host-dark.c).  The set in use
- * takes the accent the user chose (ws179-p001) over blue: the accent, the
- * selection, the ink on the accent and the accent as text.
+ * The colours of Files in the light appearance and in the dark one.  The
+ * light set is the colours Files always had; the dark set turns the greys
+ * over -- a dark ground and panels, light text -- and keeps the accent and
+ * the folders' blue.  Its grounds are the system bar's black, as those of
+ * libkeiland's dark theme are (libkeiland/ui/theme.c).  Its text on its
+ * panels keeps a contrast of 4.5 or more.  The set in use takes the accent
+ * the user chose over blue: the accent, the selection, the ink on the
+ * accent and the accent as text.
  */
 
 #include "files.h"
@@ -52,18 +53,18 @@ static const struct fm_palette palette_light = {
 
 /* The dark appearance's colours. */
 static const struct fm_palette palette_dark = {
-	KL_RGB(0x1b1f26),		/* background_top */
-	KL_RGB(0x16191f),		/* background_bottom */
+	KL_RGB(0x1f232b),		/* background_top */
+	KL_RGB(0x1b1f27),		/* background_bottom */
 	KL_RGB(0x23272f),		/* panel */
 	KL_RGB(0x343a45),		/* panel_edge */
 	KL_RGBA(0x3a404b, 170),		/* panel_rim */
-	KL_RGBA(0x1b1f26, 120),		/* sidebar */
-	KL_RGBA(0x000000, 40),		/* glass_sidebar */
-	KL_RGBA(0x000000, 60),		/* glass_content */
+	KL_RGBA(0x1f232b, 120),		/* sidebar */
+	KL_RGBA(0xffffff, 14),		/* glass_sidebar */
+	KL_RGBA(0xffffff, 9),		/* glass_content */
 	KL_RGBA(0x000000, 70),		/* shadow */
 	KL_RGB(0xe9edf3),		/* text */
 	KL_RGB(0xa9b2bf),		/* text_secondary */
-	KL_RGB(0x646d7a),		/* text_faint */
+	KL_RGB(0x747e8c),		/* text_faint */
 	KL_RGB(0xdde3ec),		/* title */
 	KL_RGB(0xc1c9d6),		/* icon */
 	KL_RGB(0x2f7cf6),		/* accent */
@@ -72,13 +73,13 @@ static const struct fm_palette palette_dark = {
 	KL_RGBA(0xffffff, 18),		/* hover */
 	KL_RGB(0x5aa2f5),		/* folder */
 	KL_RGB(0x2e333c),		/* separator */
-	KL_RGB(0x2f3540),		/* button */
-	KL_RGB(0x3a414d),		/* button_lit */
+	KL_RGB(0x383e4a),		/* button */
+	KL_RGB(0x434b58),		/* button_lit */
 	KL_RGB(0x2a2f38),		/* inner */
-	KL_RGBA(0x2a2f38, 150),		/* tile */
+	KL_RGBA(0x363c47, 150),		/* tile */
 	KL_RGB(0x3f4652),		/* rail */
 	KL_RGB(0xffffff),		/* accent_ink */
-	KL_RGB(0x2f7cf6),		/* accent_text */
+	KL_RGB(0x82b5ff),		/* accent_text */
 };
 
 /*

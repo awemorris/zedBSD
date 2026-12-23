@@ -30,6 +30,8 @@
 #include <string.h>
 #include <time.h>
 #include <stdint.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #include "lib/zc.h"
 #include "lib/zc_num.h"
@@ -385,6 +387,7 @@ static const char *const pp_x86_64_predefines[] = {
 	"__WCHAR_TYPE__=int",
 	"__WCHAR_MAX__=2147483647",
 	"__WCHAR_MIN__=(-2147483647-1)",
+	"__SIZEOF_INT128__=16",
 	NULL
 };
 
@@ -437,6 +440,7 @@ static const char *const pp_arm64_predefines[] = {
 	"__WCHAR_TYPE__=unsigned int",
 	"__WCHAR_MAX__=4294967295U",
 	"__WCHAR_MIN__=0U",
+	"__SIZEOF_INT128__=16",
 	NULL
 };
 
@@ -456,6 +460,7 @@ static const char *const pp_riscv64_predefines[] = {
 	"__WCHAR_TYPE__=int",
 	"__WCHAR_MAX__=2147483647",
 	"__WCHAR_MIN__=(-2147483647-1)",
+	"__SIZEOF_INT128__=16",
 	NULL
 };
 
@@ -580,7 +585,8 @@ static void directive_if(struct pp_state *pp, const struct zc_loc *loc, int kind
 static void directive_elif(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_else(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_endif(struct pp_state *pp, const struct zc_loc *loc);
-static void directive_line(struct pp_state *pp, const struct zc_loc *loc, int from_marker);
+static void directive_line(struct pp_state *pp, int from_marker);
+static int leave_marker_file(struct pp_state *pp, struct pp_source *source, const struct zc_loc *loc, const char *name, const char **includer);
 static void directive_error(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_pragma(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_ident(struct pp_state *pp, const struct zc_loc *loc, const char *name, int expand);
@@ -588,6 +594,7 @@ static void keep_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_b
 static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
 static int skipping(const struct pp_state *pp);
 static int open_include(struct pp_state *pp, const char *name, int angled, size_t start, const struct zc_loc *loc);
+static void warn_missing_newline(struct pp_state *pp, const struct pp_source *source);
 static char *search_include(struct pp_state *pp, const char *name, int angled, size_t start, int *system, int *standard, size_t *found_at);
 static int freestanding_header(const char *name);
 static void open_next_forced(struct pp_state *pp);
@@ -613,9 +620,12 @@ static void note_directive(struct pp_source *source, enum directive_kind kind);
 static void check_open_conditions(struct pp_state *pp, struct pp_source *source);
 static void push_condition(struct pp_source *source, enum pp_cond_state state, const struct zc_loc *loc);
 static void warn_extra_tokens(struct pp_state *pp, const char *directive);
+static void report_extra_tokens(struct pp_state *pp, const struct zc_loc *loc, int system, const char *directive);
 static void append_tokens(struct zc_buf *text, const struct pp_token *tokens, size_t count);
 static int include_name_from_tokens(struct pp_state *pp, const struct zc_vec *tokens, const struct zc_loc *loc, char **name, int *angled);
 static int candidate_readable(const char *path);
+static void write_directories(const struct zc_vec *directories, int exist, FILE *stream);
+static void write_directory(const char *path, int exist, FILE *stream);
 static void record_dependency(struct pp_state *pp, const char *path, int system);
 static void put_digits(char *out, long value, int width);
 static int is_has_operator_name(const struct pp_state *pp, const char *name);
@@ -735,6 +745,43 @@ pp_options_free(
 }
 
 /*
+ * Writes the directories an #include searches, in the form of other compilers' -v.
+ */
+void
+pp_write_search_list(
+	const struct pp_options *options,
+	FILE *stream)
+{
+	int searched;
+
+	/* The standard directory is searched for every name unless -nostdinc or -nostdlibinc is given. */
+	searched = 1;
+	if (options->no_standard_includes != 0 || options->no_library_includes != 0 || options->standard_dir == NULL)
+		searched = 0;
+
+	/* The directories that do not exist come first, one message each. */
+	write_directories(&options->quote_dirs, 0, stream);
+	write_directories(&options->include_dirs, 0, stream);
+	write_directories(&options->system_dirs, 0, stream);
+	if (searched != 0)
+		write_directory(options->standard_dir, 0, stream);
+	write_directories(&options->after_dirs, 0, stream);
+
+	/* The directories of a "..." name alone. */
+	fputs("#include \"...\" search starts here:\n", stream);
+	write_directories(&options->quote_dirs, 1, stream);
+
+	/* The directories of both kinds of name, in the order search_include tries them. */
+	fputs("#include <...> search starts here:\n", stream);
+	write_directories(&options->include_dirs, 1, stream);
+	write_directories(&options->system_dirs, 1, stream);
+	if (searched != 0)
+		write_directory(options->standard_dir, 1, stream);
+	write_directories(&options->after_dirs, 1, stream);
+	fputs("End of search list.\n", stream);
+}
+
+/*
  * Opens the file at path ("-" is the standard input) for preprocessing.
  */
 struct pp_state *
@@ -842,6 +889,9 @@ pp_open_memory(
 		pp_close(pp);
 		return NULL;
 	}
+
+	/* Reports a last line without its new-line when the options ask for it. */
+	warn_missing_newline(pp, pp->source);
 
 	/* Fixes the translation date and time that __DATE__ and __TIME__ stand for. */
 	set_date_time(pp);
@@ -1518,7 +1568,7 @@ read_directive(
 		if (name.kind == PP_TOKEN_PP_NUMBER) {
 			/* A line marker "# 12 "file" 1": read again from its number. */
 			source->position = saved_position;
-			directive_line(pp, &loc, 1);
+			directive_line(pp, 1);
 		} else if (kind == DIRECTIVE_PRAGMA) {
 			directive_pragma(pp, &loc);
 		} else if (kind == DIRECTIVE_IDENT) {
@@ -1558,7 +1608,7 @@ read_directive(
 
 		note_directive(source, DIRECTIVE_LINE);
 		source->position = saved_position;
-		directive_line(pp, &loc, 1);
+		directive_line(pp, 1);
 		return 0;
 	}
 
@@ -1620,7 +1670,7 @@ read_directive(
 		directive_endif(pp, &loc);
 		break;
 	case DIRECTIVE_LINE:
-		directive_line(pp, &loc, 0);
+		directive_line(pp, 0);
 		break;
 	case DIRECTIVE_ERROR:
 		directive_error(pp, &loc);
@@ -1994,12 +2044,14 @@ directive_endif(
  * on.  A marker is not macro-expanded, and after its name it may have the
  * flag 1 (a file entered) or 2 (a file returned to), then 3 (a system
  * header), then 4 (taken as 3), in that order; a marker with a name makes
- * the file a system header or not by the flag 3.
+ * the file a system header or not by the flag 3.  A marker with the flag 2
+ * must name the file that the last entry not yet returned from came from, or
+ * give an empty name, which stands for that file; any other is dropped with a
+ * warning.
  */
 static void
 directive_line(
 	struct pp_state *pp,
-	const struct zc_loc *loc,
 	int from_marker)
 {
 	struct pp_source *source;
@@ -2007,8 +2059,12 @@ directive_line(
 	struct zc_vec line;
 	struct zc_vec expanded;
 	struct zc_loc next;
+	struct zc_loc line_end;
 	const struct pp_token *tokens;
 	const char *spelling;
+	const char *from_file;
+	const char *includer;
+	const char **slot;
 	char *name;
 	uint64_t number;
 	long physical;
@@ -2028,6 +2084,7 @@ directive_line(
 	expanded_made = 0;
 	last_flag = 0;
 	entry = 0;
+	includer = NULL;
 	system = source->system;
 
 	/* Collects the rest of the line. */
@@ -2050,12 +2107,13 @@ directive_line(
 		count = expanded.count;
 	}
 
-	/* The first token is the line number: decimal digits only (C90 6.8.4). */
+	/* The first token is the line number: decimal digits only (C90 6.8.4).  A missing one is reported at the end of the line, where it should stand. */
 	valid = 0;
 	if (count == 0) {
-		zc_error(pp->diag, loc, "#line requires a line number");
+		line_end = pp_source_loc(source, source->position - 1);
+		zc_error(pp->diag, &line_end, "#line requires a line number");
 	} else if (tokens[0].kind != PP_TOKEN_PP_NUMBER) {
-		zc_error(pp->diag, loc, "\"%s\" after #line is not a positive integer", tokens[0].spelling);
+		zc_error(pp->diag, &tokens[0].loc, "\"%s\" after #line is not a positive integer", tokens[0].spelling);
 	} else {
 		valid = 1;
 		spelling = tokens[0].spelling;
@@ -2065,7 +2123,7 @@ directive_line(
 		}
 
 		if (valid == 0)
-			zc_error(pp->diag, loc, "\"%s\" after #line is not a positive integer", spelling);
+			zc_error(pp->diag, &tokens[0].loc, "\"%s\" after #line is not a positive integer", spelling);
 	}
 
 	/* The number must be positive and fit what a later reader keeps. */
@@ -2073,19 +2131,19 @@ directive_line(
 	if (valid != 0) {
 		status = zc_int_parse(tokens[0].spelling, tokens[0].length, 10, &number);
 		if (status != 0 || number > 2147483647UL || (number == 0 && from_marker == 0)) {
-			zc_error(pp->diag, loc, "line number out of range");
+			zc_error(pp->diag, &tokens[0].loc, "line number out of range");
 			valid = 0;
 		} else if (number > 32767UL &&
 		           pp->options->pedantic != 0 &&
 		           pp->options->standard == PP_STD_C89) {
-			zc_warning(pp->diag, loc, "line number out of range for C90");
+			zc_warning(pp->diag, &tokens[0].loc, "line number out of range for C90");
 		}
 	}
 
 	/* An optional string literal names the file; only \\ and \" are escapes in it. */
 	if (valid != 0 && count > 1) {
 		if (tokens[1].kind != PP_TOKEN_STRING_LITERAL || tokens[1].spelling[0] != '"') {
-			zc_error(pp->diag, loc, "invalid file name \"%s\" in #line", tokens[1].spelling);
+			zc_error(pp->diag, &tokens[1].loc, "invalid file name \"%s\" in #line", tokens[1].spelling);
 			valid = 0;
 		} else {
 			name = zc_xmalloc(tokens[1].length);
@@ -2104,7 +2162,7 @@ directive_line(
 
 	/* A #line directive with more after the file name is questionable; a marker has its flags there. */
 	if (valid != 0 && from_marker == 0 && count > 2)
-		zc_warning(pp->diag, loc, "extra tokens at end of #line directive");
+		report_extra_tokens(pp, &tokens[2].loc, source->system, "line");
 
 	/* Reads the marker's flags: 1 or 2, then 3, then 4 after 3; the first that breaks the order is an error, and what follows it is extra. */
 	index = 2;
@@ -2132,17 +2190,33 @@ directive_line(
 		}
 
 		if (index < count)
-			zc_warning(pp->diag, &tokens[index].loc, "extra tokens at end of line marker");
+			report_extra_tokens(pp, &tokens[index].loc, source->system, NULL);
+
+		/* A return goes to the file that the innermost entry came from; a marker that would return elsewhere is dropped whole. */
+		if (entry == 2) {
+			status = leave_marker_file(pp, source, &tokens[2].loc, name, &includer);
+			if (status != 0)
+				valid = 0;
+		}
 	}
 
 	/* Makes the next physical line carry the number, and the file the name. */
 	if (valid != 0) {
+		from_file = source->presumed;
 		source->line_offset = 0;
 		next = pp_source_loc(source, source->position);
 		physical = (long)next.line;
 		source->line_offset = (long)number - physical;
-		if (name != NULL)
+		if (entry == 2)
+			source->presumed = includer;
+		else if (name != NULL)
 			source->presumed = pp_intern(pp, name, strlen(name));
+
+		/* An entered file remembers the name to return to. */
+		if (entry == 1) {
+			slot = zc_vec_push(&source->marker_includers);
+			*slot = from_file;
+		}
 
 		/* A marker that enters or leaves a file, or changes whether it is a system header, is a change of file for the text output. */
 		if (from_marker != 0 &&
@@ -2156,10 +2230,13 @@ directive_line(
 			change->system = system;
 
 			/* The pushed item is zero-filled: a flag 1 enters a file, and no flag 1 or 2 neither enters nor returns. */
-			if (entry == 1)
+			if (entry == 1) {
 				change->entered = 1;
-			else if (entry == 0)
+				change->from_file = from_file;
+				change->from_line = tokens[0].loc.line;
+			} else if (entry == 0) {
 				change->plain = 1;
+			}
 		}
 
 		source->system = system;
@@ -2170,6 +2247,50 @@ directive_line(
 	zc_vec_free(&line);
 	if (expanded_made != 0)
 		zc_vec_free(&expanded);
+}
+
+/*
+ * Ends the innermost file that a line marker entered, for a marker with the
+ * flag 2 and the given name.
+ *
+ * The entries belong to the file that holds the markers: a marker returns
+ * neither from a file that #include opened nor to the one before it.  loc is
+ * the flag, for the warning.  Returns 0 with *includer the interned name of
+ * the file returned to, or -1, and nothing is ended, when no file is entered
+ * or the name is not that of the file it was entered from.
+ */
+static int
+leave_marker_file(
+	struct pp_state *pp,
+	struct pp_source *source,
+	const struct zc_loc *loc,
+	const char *name,
+	const char **includer)
+{
+	const char *const *innermost;
+	int nested;
+	int difference;
+
+	/* The name must be that of the file the innermost entry came from; an empty name stands for it. */
+	nested = 0;
+	if (source->marker_includers.count != 0) {
+		innermost = zc_vec_at(&source->marker_includers, source->marker_includers.count - 1);
+		*includer = *innermost;
+		difference = strcmp(name, *innermost);
+		if (difference == 0 || name[0] == '\0')
+			nested = 1;
+	}
+
+	/* A marker that does not nest says nothing that can be relied on; a system header's is not the program's to mend. */
+	if (nested == 0) {
+		if (source->system == 0)
+			zc_warning(pp->diag, loc, "file \"%s\" linemarker ignored due to incorrect nesting", name);
+		return -1;
+	}
+
+	/* Succeeded: the entry is ended. */
+	source->marker_includers.count--;
+	return 0;
 }
 
 /* Carries out #error: an error with the line's text. */
@@ -2235,7 +2356,7 @@ directive_pragma(
 	/* #pragma once: this file is not read again (and is remembered by the name it was opened under); a token after once is warned about and the once still holds. */
 	if (class == PRAGMA_ONCE) {
 		if (line.count > 1)
-			zc_warning(pp->diag, &tokens[1].loc, "extra tokens at end of #pragma once directive");
+			report_extra_tokens(pp, &tokens[1].loc, source->system, "pragma once");
 		if (source->path != NULL)
 			zc_hash_put(&pp->once_paths, source->path, strlen(source->path), &pp_present_marker);
 	}
@@ -2334,7 +2455,7 @@ directive_ident(
 		zc_error(pp->diag, loc, "invalid #%s directive", name);
 	} else {
 		if (count > 1)
-			zc_warning(pp->diag, &tokens[1].loc, "extra tokens at end of #%s directive", name);
+			report_extra_tokens(pp, &tokens[1].loc, pp->source->system, name);
 
 		/* Keeps the line, with only the string, for the preprocessed output. */
 		if (pp->keep_pragmas != 0) {
@@ -2675,6 +2796,9 @@ open_include(
 	child->drop_text = pp->source->drop_text | pp->opening_macro_include;
 	child->standard = standard;
 	child->next_search = found_at;
+
+	/* Reports a last line without its new-line, now that the file is known to be a system header or not. */
+	warn_missing_newline(pp, child);
 	pp->source = child;
 	if (pp->keep_file_changes != 0 && child->drop_text == 0) {
 		struct pp_file_change *change;
@@ -2684,10 +2808,42 @@ open_include(
 		change->depth = depth;
 		change->entered = 1;
 		change->system = child->system;
+		change->from_file = child->parent->presumed;
+		change->from_line = 1;
+		if (loc != NULL)
+			change->from_line = loc->line;
 	}
 
 	/* Succeeded: the next token comes from the included file. */
 	return 0;
+}
+
+/*
+ * Warns under -pedantic about a file that does not end in a new-line.
+ *
+ * The standard asks for the new-line (C90 5.1.1.2) but for no diagnostic,
+ * and the text is read as if it had one, so other compilers say nothing by
+ * default; -pedantic-errors makes no error of it.  A system header is not
+ * the user's to change.
+ */
+static void
+warn_missing_newline(
+	struct pp_state *pp,
+	const struct pp_source *source)
+{
+	struct zc_loc loc;
+
+	/* Most files end in one. */
+	if (source->lacks_newline == 0)
+		return;
+
+	/* Only -pedantic asks, and only about the user's own files. */
+	if (pp->options->pedantic == 0 || source->system != 0)
+		return;
+
+	/* The place is the end of the last line, where the new-line was added. */
+	loc = pp_source_loc(source, source->length - 1);
+	zc_warning(pp->diag, &loc, "no newline at end of file");
 }
 
 /*
@@ -3228,15 +3384,17 @@ apply_pragma_operator_body(
 	/* Tells what the text is. */
 	class = classify_pragma(pp, tokens, count);
 
+	/* The operator is a system header's when its name was spelled there. */
+	system = (name->flags & PP_TOKEN_SYSTEM_HEADER) != 0;
+
 	/* #pragma once: the file this token was read from is not read again; a token after once is warned about at the operator and the once still holds. */
 	if (class == PRAGMA_ONCE) {
 		if (count > 1)
-			zc_warning(pp->diag, &name->loc, "extra tokens at end of #pragma once directive");
+			report_extra_tokens(pp, &name->loc, system, "pragma once");
 		if (pp->source != NULL && pp->source->path != NULL)
 			zc_hash_put(&pp->once_paths, pp->source->path, strlen(pp->source->path), &pp_present_marker);
 	}
 
-	system = (name->flags & PP_TOKEN_SYSTEM_HEADER) != 0;
 	if (class == PRAGMA_ONCE) {
 		/* The operator's once is carried out and not written; in the main file it has nothing to keep from being read again. */
 		if (pp->source != NULL && pp->source->parent == NULL)
@@ -3262,6 +3420,8 @@ apply_pragma_operator_body(
 		pragma.length = text.length;
 		pragma.loc = name->loc;
 		pragma.flags = PP_TOKEN_LINE_START | PP_TOKEN_PRAGMA;
+		if (system != 0)
+			pragma.flags |= PP_TOKEN_SYSTEM_HEADER;
 		pragma.depth = name->depth;
 		pp_unread(pp, &pragma, 1);
 		zc_buf_free(&text);
@@ -3317,11 +3477,12 @@ install_predefines(
 	struct pp_state *pp)
 {
 	const struct pp_define *define;
+	const char *long_long;
 	struct pp_macro *macro;
 	size_t length;
 	size_t index;
 
-	/* Defines the target's macros; they belong to the compiler, so the extensions their text holds (long long in the integer types) are not the program's. */
+	/* Defines the target's macros; they belong to the compiler, so an extension that the text of one holds (long long, or a constant of that type) is not the program's.  The others are no different from the program's own text. */
 	for (index = 0; index < pp->options->predefines.count; index++) {
 		define = zc_vec_at(&pp->options->predefines, index);
 
@@ -3336,7 +3497,10 @@ install_predefines(
 		if (define->undefine == 0) {
 			length = strcspn(define->text, "=");
 			macro = zc_hash_get(&pp->macros, define->text, length);
-			if (macro != NULL && macro != &pp_undefined_marker)
+			long_long = strstr(define->text, "long long");
+			if (long_long == NULL)
+				long_long = strstr(define->text, "LL");
+			if (macro != NULL && macro != &pp_undefined_marker && long_long != NULL)
 				macro->system = 1;
 		}
 	}
@@ -3619,7 +3783,8 @@ push_condition(
  * Reads the rest of a directive line and warns when it holds a token.
  *
  * Text after the directive's operands is a syntax error that a program can
- * live with; a warning says so and the line is used up.
+ * live with; a warning (an error under -pedantic-errors) says so, outside a
+ * system header, and the line is used up.
  */
 static void
 warn_extra_tokens(
@@ -3634,8 +3799,44 @@ warn_extra_tokens(
 	if (status <= 0)
 		return;
 
-	zc_warning(pp->diag, &token.loc, "extra tokens at end of #%s directive", directive);
+	report_extra_tokens(pp, &token.loc, pp->source->system, directive);
 	pp_lex_skip_line(pp, pp->source);
+}
+
+/*
+ * Reports text after the operands of a directive, at loc.
+ *
+ * directive is what follows the '#' of the directive ("endif", "pragma
+ * once"), or NULL for a line marker.  A system header is not the program's
+ * to mend, so nothing is said when system tells that the line is in one.
+ * The syntax of a directive (C90 6.8) ends with its operands, so the text is
+ * an error under -pedantic-errors and a warning otherwise.
+ */
+static void
+report_extra_tokens(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	int system,
+	const char *directive)
+{
+	/* Leaves the text of a system header alone. */
+	if (system != 0)
+		return;
+
+	/* A line marker has no name to give. */
+	if (directive == NULL) {
+		if (pp->options->pedantic_errors != 0)
+			zc_error(pp->diag, loc, "extra tokens at end of line marker");
+		else
+			zc_warning(pp->diag, loc, "extra tokens at end of line marker");
+		return;
+	}
+
+	/* Names the directive. */
+	if (pp->options->pedantic_errors != 0)
+		zc_error(pp->diag, loc, "extra tokens at end of #%s directive", directive);
+	else
+		zc_warning(pp->diag, loc, "extra tokens at end of #%s directive", directive);
 }
 
 /* Appends tokens to text, each after one space where it had white space before it (the first token too). */
@@ -3738,10 +3939,51 @@ include_name_from_tokens(
 
 	/* Warns about text after the name. */
 	if (extra < tokens->count)
-		zc_warning(pp->diag, loc, "extra tokens at end of #include directive");
+		report_extra_tokens(pp, &items[extra].loc, pp->source->system, "include");
 
 	/* Succeeded: the name and the kind of search are known. */
 	return 0;
+}
+
+/* Writes the lines of one kind of directory: the entries of those that exist (exist 1), or the messages of those that do not (exist 0). */
+static void
+write_directories(
+	const struct zc_vec *directories,
+	int exist,
+	FILE *stream)
+{
+	const char *const *slot;
+	size_t index;
+
+	/* Takes the directories in the order of the command line. */
+	for (index = 0; index < directories->count; index++) {
+		slot = zc_vec_at(directories, index);
+		write_directory(*slot, exist, stream);
+	}
+}
+
+/* Writes the line of one directory: its entry when it exists and exist is 1, its message when it does not and exist is 0, and nothing otherwise. */
+static void
+write_directory(
+	const char *path,
+	int exist,
+	FILE *stream)
+{
+	struct stat information;
+	int found;
+	int status;
+
+	/* A file of another kind has no headers in it, as a missing one. */
+	found = 0;
+	status = stat(path, &information);
+	if (status == 0 && S_ISDIR(information.st_mode))
+		found = 1;
+
+	/* The entry is after one space, by which the tools that read the list know it. */
+	if (found != 0 && exist != 0)
+		fprintf(stream, " %s\n", path);
+	if (found == 0 && exist == 0)
+		fprintf(stream, "ignoring nonexistent directory \"%s\"\n", path);
 }
 
 /* Tells whether the file at path can be read as a file (a directory cannot). */

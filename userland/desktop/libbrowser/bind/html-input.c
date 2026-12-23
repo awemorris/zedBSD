@@ -92,7 +92,6 @@ static int input_attribute_set(struct vm_realm *realm, vm_value receiver, const 
 static const char *input_type(const struct dom_element *element);
 static enum input_value_mode input_mode(const char *type);
 static int input_sanitize(const struct dom_element *element, const char *type, struct wb_units *units);
-static void input_number_typed(struct wb_units *units);
 
 /* Reads the input's name content attribute through its native brand. */
 static int
@@ -294,7 +293,7 @@ input_value_get(
 
 	/* Text the user typed into a number field is read as a number first. */
 	if (element->control != NULL && element->control->dirty && strcmp(type, "number") == 0)
-		input_number_typed(&units);
+		dom_input_number_typed(&units);
 
 	/* A clean value came sanitized, but for a color; the step of a range is not applied twice, as its rounding would show. */
 	if ((element->control != NULL && element->control->dirty) || strcmp(type, "color") == 0)
@@ -702,45 +701,6 @@ input_sanitize_color(
 	return wb_units_append(units, text, 7);
 }
 
-/*
- * Reads text typed into a number field as a number, as the field shows it:
- * without exponent, a leading plus and a trailing decimal point go
- * ("+1" and "1." are 1), when the rest is only digits and decimal points.
- */
-static void
-input_number_typed(
-	struct wb_units *units)
-{
-	size_t start;
-	size_t index;
-
-	/* Nothing typed and a number with an exponent are read as typed. */
-	if (units->length == 0)
-		return;
-	for (index = 0; index < units->length; index++) {
-		if (units->data[index] == 'e' || units->data[index] == 'E')
-			return;
-	}
-
-	/* The digits after the sign, which are all that may follow it. */
-	start = units->data[0] == '-';
-	if (units->length >= 2 && units->data[0] == '+')
-		start = 1;
-	for (index = start; index < units->length; index++) {
-		if (units->data[index] != '.' && (units->data[index] < '0' || units->data[index] > '9'))
-			return;
-	}
-
-	/* Drop the plus, then a trailing decimal point after something. */
-	if (units->data[0] == '+') {
-		memmove(units->data, units->data + 1, (units->length - 1) * sizeof(units->data[0]));
-		units->length--;
-	}
-	if (units->length >= 2 && units->data[units->length - 1] == '.')
-		units->length--;
-	return;
-}
-
 /* Applies the value sanitization algorithm of the input's type to a value (a color's reads CSS, the others are the document's). */
 static int
 input_sanitize(
@@ -1117,7 +1077,7 @@ bind_input_sanitize(
 	/* As the value getter reads it. */
 	type = input_type(element);
 	if (strcmp(type, "number") == 0)
-		input_number_typed(units);
+		dom_input_number_typed(units);
 	return input_sanitize(element, type, units);
 }
 

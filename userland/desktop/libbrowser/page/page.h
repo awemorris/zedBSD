@@ -422,11 +422,36 @@ struct page_child_tree {
 /* How many layouts of frames' documents a page keeps (a frame in a frame and its parent, and as many more). */
 #define PAGE_CHILD_TREES	4
 
+/*
+ * The heap of the pages of one agent: the documents of frames of one origin
+ * live in it, so that their scripts reach each other's objects.  A page that
+ * lives in a heap of its own has none of these.  pages lists the pages in it
+ * (struct page *), which the heap asks for room when it is full.  A
+ * script's checkpoint starts what it left ready in its own page only and
+ * sets owed, as the script may have left work in the others too: the agent's
+ * thread clears it and has page_checkpoint start each page's as that page's
+ * own work, which ends with that page and not with the script's.  leaving is
+ * set while a page that leaves the agent for good fires its unload: a
+ * synchronous request of any of the pages, which its listeners reach, fails
+ * at once.
+ */
+struct page_heap {
+	struct vm_heap *heap;
+	struct wb_vector pages;
+	int owed;
+	int leaving;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
 	struct vm_realm *realm;
 	struct bind_window *window;
+	/* The heap the page shares with other pages of its agent (NULL: the heap is the page's own), and its realm as a cell the page keeps alive there (NULL in its own). */
+	struct page_heap *shared;
+	struct vm_cell *realm_cell;
+	/* Every window of the page's documents and of its frames' that is not freed yet (bind_host.windows). */
+	struct bind_window *windows;
 	/* Borrowed while page_load_html owns the live parser; NULL afterward. */
 	struct html_parser *parser;
 	/* The parser is reading text now (a feed or its end is under way), not waiting between feeds for what it is to read next. */
@@ -628,6 +653,10 @@ struct page {
 	struct wb_vector *session_areas;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
+	/* How many times an element with content-visibility auto was judged otherwise, the count the layout was made with, and how many such elements the layout has. */
+	uint32_t auto_generation;
+	uint32_t laid_out_auto;
+	size_t auto_count;
 	/* The images that came that any box may show (not only the boxes of the <img> elements watched for them, which are marked), and the count the layout was made with. */
 	uint32_t images_whole_generation;
 	uint32_t laid_out_images_whole;
@@ -749,6 +778,8 @@ struct page {
 	void *authenticator_context;
 	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
 	int window_opener;
+	/* Whether the program can make its window fullscreen for the page's requests. */
+	int program_fullscreen;
 	page_script_time script_time;
 	void *script_time_context;
 	struct dom_document *focus_document;
@@ -784,6 +815,8 @@ struct page {
 	int list_x;
 	int list_y;
 	double list_scroll_due;
+	/* The slider the main button's press landed on (a root of the heap; NULL: none): a drag moves its value, the release fires change. */
+	struct dom_element *range_pressed;
 	/* The type-ahead of a closed select: the text typed, its length, and when the last character came (the page's time). */
 	uint16_t select_typed[32];
 	size_t select_typed_length;
@@ -815,7 +848,7 @@ struct page {
 	uint32_t canvas_generation;
 	uint32_t painted_canvas;
 	/* The canvases that keep a spare picture, for page_set_time to let those no longer drawn go. */
-	struct canvas_surface *canvas_spares;
+	struct canvas_spares *canvas_spares;
 	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame), and whether a layer may show them (a frame's page: when its parent's list has a hole for it). */
 	struct view_video *video;
 	int video_layers;
@@ -844,6 +877,8 @@ struct page {
 	int frame_seen_any;
 	double frame_seen[4];
 	int scroll_requested;
+	/* How far page_auto_hold moved the scroll with the content since the view last took it (device pixels). */
+	double scroll_held;
 	/* The URL's fragment was scrolled to after the parse, and where that put the scroll: the window's load scrolls to it
 	 * again (what loaded since may have moved it), unless the scroll moved in between. */
 	int fragment_pending;
@@ -967,7 +1002,11 @@ enum page_parallel_order page_parallel_order(uint64_t *seed);
 int page_parallel_deep(void);
 void page_cache_report(struct page *page);
 void page_cache_fold(struct page *page);
+int page_heap_create(struct page_heap **shared, const void *stack_base);
+void page_heap_destroy(struct page_heap *shared);
 int page_create(struct page **page, const void *stack_base);
+int page_create_in(struct page **page, const void *stack_base, struct page_heap *shared);
+struct page *page_of_document(struct page *page, const struct dom_document *document);
 void page_destroy(struct page *page);
 int page_load_html(struct page *page, const unsigned char *bytes, size_t length);
 int page_load_file(struct page *page, const char *path);
@@ -985,6 +1024,7 @@ int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
 int page_load_resources(struct page *page);
 int page_wait_sheets(struct page *page);
+int page_checkpoint(struct page *page);
 int page_load_waiting(const struct page *page);
 int page_paint(struct page *page);
 int page_title(const struct page *page, struct wb_buffer *out);
@@ -1007,6 +1047,7 @@ void page_sandbox_add(struct page *page, unsigned flags);
 /* Child response tasks (frame-load.c). */
 void page_frames_init(struct page *page);
 void page_frames_release(struct page *page);
+void page_frames_make_room(struct page *page);
 int page_frames_checkpoint(struct page *page);
 int page_frames_fonts_settle(struct page *page);
 void page_frames_fonts_unpainted(struct page *page, struct dom_document *document, const struct layout_tree *tree);
@@ -1196,11 +1237,15 @@ struct dom_element *page_select_typeahead(struct page *page, struct dom_element 
 int page_select_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
+int page_range_press(struct page *page, const struct page_pointer *pointer);
+int page_range_drag(struct page *page, const struct page_pointer *pointer);
+int page_range_release(struct page *page);
+int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
 int page_focus_fixup(struct page *page, int *moved);
-int page_autofocus_init(struct page *page);
+void page_autofocus_init(struct page *page);
 void page_autofocus_release(struct page *page);
 int page_autofocus_flush(struct page *page, int *moved);
 void page_set_nested(struct page *page);
@@ -1355,6 +1400,25 @@ void page_observers_note(struct page *page, struct bind_window *from, int what);
 void page_frames_note(void *context, struct bind_window *window, int what);
 /* Tells whether an animation frame of a window below the page's waits for a present. */
 int page_frames_waiting(struct page *page);
+/* The element whose place in the viewport stays as content-visibility auto shows content above it (NULL: none), and its top in the layout it was found in. */
+struct page_anchor {
+	const struct dom_node *node;
+	layout_unit top;
+};
+/* Finds the element that is to stay where it is in the viewport while the page is laid out again as judged. */
+void page_auto_anchor(struct page *page, struct page_anchor *anchor);
+/* Moves the page's scroll by as much as the layout made since moved that element; its scroll event is due. */
+void page_auto_hold(struct page *page, const struct page_anchor *anchor);
+/* Judges which elements with content-visibility auto are near the viewport (only the ones not judged yet when new_only); returns 1 when the page is to be laid out again. */
+int page_auto_judge(struct page *page, int new_only);
+/* Keeps the sizes the elements with content-visibility auto have with their content laid out. */
+void page_auto_remember(struct page *page);
+/* Tells whether a node without a box is in the content that content-visibility auto skips, and is drawn when that is shown. */
+int page_auto_shown(struct page *page, const struct dom_node *node);
+/* Has the content a node is in shown where content-visibility auto skips it. */
+void page_auto_reveal(void *context, struct dom_node *node);
+/* Tells the window how much waits to come near the viewport, so that a scroll asks for a rendering update. */
+void page_publish_waiting(struct page *page);
 /* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
 int page_node_has_box(struct page *page, const struct dom_node *node);
 /* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; a css_motions_mark test). */
@@ -1446,6 +1510,9 @@ void page_set_console(struct page *page, page_console console, void *context);
 
 /* Says whether the program opens new windows for the page's requests (page.c). */
 void page_set_window_opener(struct page *page, int opens);
+
+/* Says whether the program can make its window fullscreen for the page's requests (page.c). */
+void page_set_program_fullscreen(struct page *page, int able);
 
 /* Gives the page's window its name (window.name), for a window the program opened for a page's request (page.c). */
 int page_set_window_name(struct page *page, const char *name);
@@ -1571,6 +1638,8 @@ struct page_svg_picture {
 /* The size an inline svg is drawn at when laid out at none (page_svg_render's with width and height 0), with no pixels. */
 int page_svg_measure(const struct dom_element *svg, const struct page_svg_paint *paint, struct img_bitmap *bitmap);
 int page_svg_measure_at(const struct dom_element *svg, int out_width, int out_height, const struct page_svg_paint *paint, struct img_bitmap *bitmap);
+/* Brings the size a vector picture is shown at within the bounds of a drawing's bitmap, keeping its ratio: 1 when it was larger. */
+int page_svg_shown_size(int *width, int *height);
 
 /* Whether an inline svg's picture is transparent at every size (none of its children is drawn): 1, else 0. */
 int page_svg_draws_nothing(const struct dom_element *svg);

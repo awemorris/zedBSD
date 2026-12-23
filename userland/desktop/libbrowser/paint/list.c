@@ -153,6 +153,31 @@ static const struct list_control_colors list_control_dark = {
 	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
 };
 
+/*
+ * A slider's colors in the light scheme and in the dark one: its track, the
+ * part of it before the thumb (and the thumb), and the track's frame, at
+ * rest, disabled, and with the main button held on it (LIST_RANGE_*).
+ */
+struct list_range_colors {
+	uint32_t track[3];
+	uint32_t value[3];
+	uint32_t frame[3];
+};
+static const struct list_range_colors list_range_light = {
+	{ 0xffefefefU, 0x4defefefU, 0xfff5f5f5U }, { 0xff0075ffU, 0xffcbcbcbU, 0xff3793ffU }, { 0x80767676U, 0x4d767676U, 0x808d8d8dU }
+};
+static const struct list_range_colors list_range_dark = {
+	{ 0xff3b3b3bU, 0xff363636U, 0xff3b3b3bU }, { 0xff99c8ffU, 0xff757575U, 0xff99c8ffU }, { 0xff858585U, 0xff626262U, 0xff858585U }
+};
+
+/* How thick a slider's track is and how wide its thumb, in pixels at its zoom. */
+#define LIST_RANGE_TRACK	8
+
+/* Which of a slider's colors it is drawn in. */
+#define LIST_RANGE_REST		0
+#define LIST_RANGE_DISABLED	1
+#define LIST_RANGE_PRESSED	2
+
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
 
@@ -364,6 +389,7 @@ static int list_border_shape(const struct layout_box *box, struct list_shape *sh
 static int list_clip_shape(const struct layout_box *box, int clip, struct list_shape *shape);
 static int list_inset_shape(const struct list_shape *shape, const layout_unit inset[4], struct list_shape *inner);
 static void list_round_fill(struct list_walk *walk, const struct list_shape *shape, uint32_t color);
+static void list_round_ring(struct list_walk *walk, const struct list_shape *outer, const layout_unit widths[4], const uint32_t colors[4]);
 static void list_round_fill_around(struct list_walk *walk, const struct list_shape *shape, uint32_t color, const struct list_shape *hole);
 static void list_rect_around(struct list_walk *walk, const struct list_area *area, uint32_t color, const struct list_shape *hole);
 static void list_rect_beside(struct list_walk *walk, const struct list_area *area, layout_unit top, layout_unit bottom, layout_unit cut_left, layout_unit cut_right, uint32_t color);
@@ -450,6 +476,7 @@ static layout_unit list_overlay_at(layout_unit origin, layout_unit length, int p
 static void list_control(struct list_walk *walk, const struct layout_box *box);
 static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static void list_range(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color);
 static int list_caret_offset(struct list_walk *walk, const struct text_font *font, const struct layout_box *box, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
@@ -6377,6 +6404,12 @@ list_control(
 		return;
 	}
 
+	/* So is a slider, in place of its own background and borders. */
+	if (box->control == DOM_CONTROL_RANGE && box->style->appearance != CSS_APPEARANCE_NONE) {
+		list_range(walk, box, width, height);
+		return;
+	}
+
 	/* The background color under the border box, rounded as its corners are. */
 	rounded = list_border_shape(box, &shape);
 	if ((box->style->background_color >> 24) != 0) {
@@ -6410,6 +6443,12 @@ list_control(
 		list_rect(walk, box->x + width - pixel, box->y + pixel, pixel, height - 2 * pixel, box->style->border_color[CSS_RIGHT]);
 	} else {
 		list_borders(walk, box);
+	}
+
+	/* A slider without the theme still has its thumb, but no track. */
+	if (box->control == DOM_CONTROL_RANGE) {
+		list_range(walk, box, width, height);
+		return;
 	}
 
 	/* The text in the content box. */
@@ -6485,6 +6524,147 @@ list_check(
 		mark = side / 3;
 		list_rect(walk, x + (side - mark) / 2, y + (side - mark) / 2, mark, mark, colors->mark);
 	}
+}
+
+/*
+ * Draws a slider as Chromium's look: along the middle of its border box a
+ * track with round ends and a thin frame, filled up to the thumb, and the
+ * thumb, a disc that moves between the ends of the content box as the value
+ * does between its ends.  One without the theme has only the thumb.
+ */
+static void
+list_range(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit width,
+	layout_unit height)
+{
+	const struct list_range_colors *colors;
+	struct dom_element *element;
+	struct list_shape track;
+	struct list_shape part;
+	struct list_shape thumb;
+	layout_unit frame[4];
+	uint32_t frame_colors[4];
+	layout_unit thick;
+	layout_unit line;
+	layout_unit side;
+	layout_unit middle;
+	double ratio;
+	float zoom;
+	int vertical;
+	int reversed;
+	int disabled;
+	int state;
+	int corner;
+	int error;
+
+	/* The control's state: how far its value is, along which axis and from which end. */
+	if (walk->error != 0 || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return;
+	element = (struct dom_element *)box->node;
+	error = dom_input_range_ratio(element, &ratio);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	reversed = layout_range_reversed(box->style);
+	if (reversed)
+		ratio = 1.0 - ratio;
+	disabled = dom_element_disabled(element);
+	colors = box->style->scheme_dark ? &list_range_dark : &list_range_light;
+
+	/* A disabled one is drawn faded; one the main button is held on, lighter. */
+	state = LIST_RANGE_REST;
+	if (disabled)
+		state = LIST_RANGE_DISABLED;
+	else if (walk->source != NULL && walk->source->range_pressed == element)
+		state = LIST_RANGE_PRESSED;
+
+	/* The thumb: a disc in the middle of the content box, which it may be larger than. */
+	zoom = box->style->zoom_eff;
+	side = layout_from_px((float)LAYOUT_RANGE_THUMB * zoom);
+	thumb.x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	thumb.y = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+	if (vertical) {
+		thumb.x += (box->width - side) / 2;
+		thumb.y += (layout_unit)((double)(box->height - side) * ratio);
+	} else {
+		thumb.x += (layout_unit)((double)(box->width - side) * ratio);
+		thumb.y += (box->height - side) / 2;
+	}
+
+	/* The disc stays half a pixel inside its square. */
+	thumb.x += LAYOUT_UNIT / 2;
+	thumb.y += LAYOUT_UNIT / 2;
+	side = side > LAYOUT_UNIT ? side - LAYOUT_UNIT : 0;
+	thumb.width = side;
+	thumb.height = side;
+	for (corner = 0; corner < 4; corner++) {
+		thumb.radius[corner][0] = side / 2;
+		thumb.radius[corner][1] = side / 2;
+	}
+
+	/* The track, in the middle of the border box, its ends a pixel inside it; its frame is a pixel at its zoom, cut to whole pixels. */
+	thick = layout_from_px((float)LIST_RANGE_TRACK * zoom);
+	line = zoom >= 1.0f ? (layout_unit)(int)zoom * LAYOUT_UNIT : LAYOUT_UNIT;
+	track.x = box->x + LAYOUT_UNIT;
+	track.y = box->y + LAYOUT_UNIT;
+	track.width = width - 2 * LAYOUT_UNIT;
+	track.height = height - 2 * LAYOUT_UNIT;
+	if (vertical) {
+		track.x = box->x + (width - thick) / 2;
+		track.width = thick;
+	} else {
+		track.y = box->y + (height - thick) / 2;
+		track.height = thick;
+	}
+
+	/* It is drawn by the theme only: its fill, the part of the value over it up to the thumb's middle, and the frame. */
+	if (box->style->appearance != CSS_APPEARANCE_NONE && width > 0 && height > 0 && track.width > 0 && track.height > 0) {
+		for (corner = 0; corner < 4; corner++) {
+			track.radius[corner][0] = (track.width < track.height ? track.width : track.height) / 2;
+			track.radius[corner][1] = track.radius[corner][0];
+		}
+		list_round_fill(walk, &track, colors->track[state]);
+		part = track;
+		if (vertical) {
+			middle = thumb.y + side / 2;
+			if (reversed) {
+				part.height = track.y + track.height - middle;
+				part.y = middle;
+			} else {
+				part.height = middle - track.y;
+			}
+		} else {
+			middle = thumb.x + side / 2;
+			if (reversed) {
+				part.width = track.x + track.width - middle;
+				part.x = middle;
+			} else {
+				part.width = middle - track.x;
+			}
+		}
+
+		/* Its end under the thumb is square. */
+		for (corner = 0; corner < 4; corner++) {
+			if (vertical ? (corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT) != reversed :
+			    (corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT) != reversed)
+				continue;
+			part.radius[corner][0] = 0;
+			part.radius[corner][1] = 0;
+		}
+		list_round_fill(walk, &part, colors->value[state]);
+		for (corner = 0; corner < 4; corner++) {
+			frame[corner] = line;
+			frame_colors[corner] = colors->frame[state];
+		}
+		list_round_ring(walk, &track, frame, frame_colors);
+	}
+
+	/* The thumb over the track. */
+	list_round_fill(walk, &thumb, colors->value[state]);
 }
 
 /*
@@ -10633,30 +10813,33 @@ list_color(
 	wb_buffer_printf(out, "#%08x", (unsigned)color);
 }
 
-/* Makes the start of a clip to a box's padding box, on the axes the box clips. */
+/* Makes the start of a clip to what a box that clips leaves of its content (layout_clip_area), on the axes the box clips. */
 static void
 list_clip_item(
 	const struct layout_box *box,
 	struct paint_item *item)
 {
+	struct layout_clip_area area;
 	unsigned axes;
 
-	/* The padding box: inside the borders. */
+	/* A box that clips no axis has an open clip. */
 	memset(item, 0, sizeof(*item));
 	item->kind = PAINT_CLIP;
-	axes = layout_clip_axes(box);
+	axes = layout_clip_area(box, &area);
 	if ((axes & LAYOUT_CLIP_X) == 0U)
 		item->open |= PAINT_CLIP_OPEN_X;
 	if ((axes & LAYOUT_CLIP_Y) == 0U)
 		item->open |= PAINT_CLIP_OPEN_Y;
-	item->x = box->x + box->border[CSS_LEFT];
-	item->y = box->y + box->border[CSS_TOP];
-	item->width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
-	item->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	if (axes == 0U)
+		return;
 
-	/* Clipped on both axes, the padding box's rounded corners cut too. */
-	if (item->open == 0U && layout_padding_radii(box, item->radius))
-		item->rounded = 1;
+	/* The rectangle, and the rounded corners, which cut where both axes are clipped. */
+	item->x = area.x;
+	item->y = area.y;
+	item->width = area.width;
+	item->height = area.height;
+	item->rounded = area.rounded;
+	memcpy(item->radius, area.radius, sizeof(item->radius));
 }
 
 /* Adds the start of a clip to a box's padding box. */
@@ -11343,6 +11526,7 @@ snapshot_image(
 	own->has_natural = bitmap->has_natural;
 	own->natural_width = bitmap->natural_width;
 	own->natural_height = bitmap->natural_height;
+	own->view_ratio = bitmap->view_ratio;
 	own->vector = bitmap->vector;
 	own->layer = bitmap->layer;
 	return 0;

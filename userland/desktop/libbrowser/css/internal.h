@@ -151,7 +151,10 @@ enum css_pseudo_class {
 	CSS_PSEUDO_VALID,
 	CSS_PSEUDO_INVALID,
 	CSS_PSEUDO_IN_RANGE,
-	CSS_PSEUDO_OUT_OF_RANGE
+	CSS_PSEUDO_OUT_OF_RANGE,
+	CSS_PSEUDO_USER_VALID,
+	CSS_PSEUDO_USER_INVALID,
+	CSS_PSEUDO_FULLSCREEN
 };
 
 /*
@@ -563,6 +566,8 @@ enum css_property {
 	CSS_PROP_CONTAIN_INTRINSIC_HEIGHT,
 	CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE,
 	CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE,
+	/* overflow-clip-margin: a box and a length. */
+	CSS_PROP_OVERFLOW_CLIP_MARGIN,
 	/* The SVG geometry properties x, y, cx, cy, r, rx and ry. */
 	CSS_PROP_SVG_X,
 	CSS_PROP_SVG_Y,
@@ -1140,6 +1145,8 @@ struct css_property_rule {
 #define CASCADE_FEATURE_DIR		0x100U
 /* A selector asks of the form a control is in (:default, :indeterminate, :valid, :invalid): a control or a button that comes in or goes out, or changes its form or type, can change the others. */
 #define CASCADE_FEATURE_FORM		0x200U
+/* A selector asks whether a control, a form or a fieldset is valid (:valid, :invalid, :user-valid, :user-invalid): a change that can answer otherwise restyles the form and the fieldsets around it, with all below them. */
+#define CASCADE_FEATURE_VALIDITY	0x400U
 /* A rule is inside @starting-style. */
 #define CASCADE_FEATURE_STARTING	0x80U
 
@@ -1161,6 +1168,8 @@ struct css_property_rule {
 #define CSS_HAS_ANCHOR_ALONE	0x100U	/* no + or ~ follows the anchor's compound in its selector: the anchor's following siblings match as they did */
 #define CSS_HAS_SIBLING_LEAD	0x200U	/* a relative selector begins with + or ~: the anchor can be a sibling of what it looks at, or of an element above it */
 #define CSS_HAS_CHILD_LEAD	0x400U	/* every relative selector begins with > and joins no siblings: the anchor is the parent of an element its first compound matches */
+#define CSS_HAS_PEERS		0x800U	/* :default or :indeterminate, which the change of another control can alter */
+#define CSS_HAS_COUNTED		0x1000U	/* an :nth-child(of S), which the change of a sibling, before or after, can alter */
 
 /* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
 enum css_has_kind {

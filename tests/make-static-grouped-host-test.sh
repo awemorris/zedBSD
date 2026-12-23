@@ -307,7 +307,9 @@ rm -f "$D/x"
 expect "nothing: -n shows a command" "$D" "echo gen; touch x" -n
 
 # A recipe after ; is kept as it is written: a # in it, escaped or not, goes
-# to the shell, and so does a backslash-newline.  Elsewhere # is a comment.
+# to the shell, and so does a backslash-newline.  In the value of a variable for
+# a target a # after a ; is no comment either.  Elsewhere # is a comment, and the
+# blanks before it are part of the value of a variable.
 D=$WORK/semicolon
 mkdir -p "$D"
 cat >"$D/Makefile" <<'EOF'
@@ -335,7 +337,7 @@ nothing: ; # comment
 EOF
 expect "semicolon: rules" "$D" 'x#y;z
 w#w#1
-w#1 \# a;b a#b
+w#1 \# a;b  a#b
 a b
 c#d
 all one two three'
@@ -343,7 +345,7 @@ expect "semicolon: a static pattern rule" "$D" "x.c # x" x.o
 expect "semicolon: a pattern rule" "$D" "y.p # y.c" y.p
 expect "semicolon: targets from a variable" "$D" "expanded # x.c" expanded
 expect "semicolon: a ; in a reference" "$D" "y;y" "y;y"
-expect "semicolon: a target's variable" "$D" "[c;d] #" target
+expect "semicolon: a target's variable" "$D" "[c;d # comment] #" target
 expect "semicolon: only a comment" "$D" "# comment" nothing
 printf '; @echo no\n' >"$D/none.mk"
 expect "semicolon: no rule" "$D" \

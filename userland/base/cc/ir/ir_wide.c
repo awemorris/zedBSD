@@ -127,6 +127,7 @@ static struct ir_operand emit_helper_call(struct wide_context *context, const ch
 static struct ir_operand store_wide_argument(struct wide_context *context, unsigned slot_index, struct wide_value value);
 static uint32_t argument_slot(struct wide_context *context, unsigned index);
 static uint32_t call_result_slot(struct wide_context *context);
+static ir_vreg high_register(const struct wide_context *context, ir_vreg vreg);
 static void assign_wide(struct wide_context *context, ir_vreg result, struct wide_value value);
 static void split_operand(const struct wide_context *context, const struct ir_operand *operand, struct wide_value *value);
 static int is_wide_vreg(const struct wide_context *context, ir_vreg vreg);
@@ -1118,7 +1119,7 @@ lower_load(
 	/* Each half is loaded on its own; the volatile flag goes to both. */
 	align = half_align(inst->align);
 	emit_load_half(context, inst->result, inst->a[0], inst->offset + context->low_offset, align, inst->flags);
-	emit_load_half(context, context->high[inst->result], inst->a[0], inst->offset + context->high_offset, align, inst->flags);
+	emit_load_half(context, high_register(context, inst->result), inst->a[0], inst->offset + context->high_offset, align, inst->flags);
 }
 
 /* Rewrites a 128-bit store into two 64-bit stores. */
@@ -1221,7 +1222,7 @@ lower_call(
 	/* Loads the halves of a 128-bit result after the call. */
 	if (wide_result) {
 		emit_load_half(context, inst->result, result_address, context->low_offset, 8, 0);
-		emit_load_half(context, context->high[inst->result], result_address, context->high_offset, 8, 0);
+		emit_load_half(context, high_register(context, inst->result), result_address, context->high_offset, 8, 0);
 	}
 }
 
@@ -1264,7 +1265,7 @@ lower_division(
 
 	/* Loads the halves of the result. */
 	emit_load_half(context, inst->result, address, context->low_offset, 8, 0);
-	emit_load_half(context, context->high[inst->result], address, context->high_offset, 8, 0);
+	emit_load_half(context, high_register(context, inst->result), address, context->high_offset, 8, 0);
 }
 
 /* Rewrites a conversion from a 128-bit integer to floating point into a call of the runtime function. */
@@ -1333,7 +1334,7 @@ lower_float_to_int(
 
 	/* Loads the halves of the result. */
 	emit_load_half(context, inst->result, address, context->low_offset, 8, 0);
-	emit_load_half(context, context->high[inst->result], address, context->high_offset, 8, 0);
+	emit_load_half(context, high_register(context, inst->result), address, context->high_offset, 8, 0);
 }
 
 /* Rewrites a va_arg of a 128-bit integer into the fetch of an aggregate into a slot and the load of its halves. */
@@ -1354,7 +1355,7 @@ lower_vaarg(
 
 	/* Loads the halves. */
 	emit_load_half(context, inst->result, address, context->low_offset, 8, 0);
-	emit_load_half(context, context->high[inst->result], address, context->high_offset, 8, 0);
+	emit_load_half(context, high_register(context, inst->result), address, context->high_offset, 8, 0);
 }
 
 /*
@@ -1503,9 +1504,7 @@ assign_wide(
 	int high_reads_low;
 	int low_reads_high;
 
-	high_result = context->high[result];
-	if (high_result == 0)
-		zc_internal_error(__FILE__, __LINE__, "result of a 128-bit instruction is not a 128-bit register");
+	high_result = high_register(context, result);
 
 	/* Which half reads the destination of the other. */
 	high_reads_low = 0;
@@ -1535,6 +1534,23 @@ assign_wide(
 	/* The usual order. */
 	emit_copy_to(context, IR_I64, result, value.low);
 	emit_copy_to(context, IR_I64, high_result, value.high);
+}
+
+/* Returns the register of the high half of a 128-bit result; a result that is not a 128-bit register is an internal error. */
+static ir_vreg
+high_register(
+	const struct wide_context *context,
+	ir_vreg vreg)
+{
+	ir_vreg high;
+
+	/* Register 0 is none: the result was never made a 128-bit register. */
+	high = context->high[vreg];
+	if (high == 0)
+		zc_internal_error(__FILE__, __LINE__, "result of a 128-bit instruction is not a 128-bit register");
+
+	/* Succeeded: the high half's register. */
+	return high;
 }
 
 /* Splits an operand of a 128-bit instruction into its two halves. */

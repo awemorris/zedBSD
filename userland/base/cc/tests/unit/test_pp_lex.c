@@ -356,7 +356,7 @@ test_trigraphs(void)
 	/* Two question marks at the very end of the text have no third character to fold. */
 	lex_buffer("\?\?", 2, 0, 0, &result);
 	CHECK_U64(result.count, 2);
-	CHECK_U64(result.warnings, 1);
+	CHECK_U64(result.warnings, 0);
 
 	/* A trigraph backslash escapes a quote inside a string literal. */
 	lex_string("\"a\?\?/\"b\"\n", 0, 0, &result);
@@ -515,9 +515,9 @@ test_missing_newline(void)
 	FILE *stream;
 	int loaded;
 
-	/* A text without a final new-line is warned about once and still read. */
+	/* A text without a final new-line is read as if it had one, and the loader says nothing of it. */
 	lex_buffer("abc", 3, 0, 0, &result);
-	CHECK_U64(result.warnings, 1);
+	CHECK_U64(result.warnings, 0);
 	CHECK_U64(result.errors, 0);
 	CHECK_U64(result.count, 1);
 	CHECK_U64(result.lines, 1);
@@ -556,6 +556,7 @@ test_missing_newline(void)
 	CHECK_I64(loaded, 0);
 	CHECK_STR(source->text, "abc\n");
 	CHECK_U64(source->length, 4);
+	CHECK_I64(source->lacks_newline, 1);
 	pp_source_free(source);
 	free_lex_state(pp);
 	fclose(stream);
@@ -878,7 +879,7 @@ test_other_chars(void)
 	lex_string("$a @ ` \\", 0, 0, &result);
 	CHECK_U64(result.count, 5);
 	CHECK_U64(result.errors, 0);
-	CHECK_U64(result.warnings, 1);
+	CHECK_U64(result.warnings, 0);
 	expect_token(&result, 0, PP_TOKEN_OTHER, "$");
 	expect_token(&result, 1, PP_TOKEN_IDENTIFIER, "a");
 	expect_token(&result, 2, PP_TOKEN_OTHER, "@");

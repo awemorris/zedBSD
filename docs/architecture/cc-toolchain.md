@@ -114,6 +114,11 @@ has not yet arrived. Its properties are the ones other stages rely on.
   crosses a call as an aggregate described by its scalar leaves (offset and
   type), which is all a calling convention needs to classify it.
 - Stack objects are frame slots; an instruction takes the address of a slot.
+- The front end splits the 128-bit integers of `__int128` into 64-bit halves
+  before any other stage sees the module, so the optimizer and the back ends
+  never see a 128-bit type. In memory and across a call such a value is an
+  aggregate of two 64-bit integers, 16 bytes aligned to 16, and division,
+  remainder and the floating conversions call the run time.
 - The module has a text form for tests and a reference interpreter that
   executes it on the host. Neither is used by `cc` when it compiles.
 
@@ -295,12 +300,21 @@ written for GCC and clang often use:
   `_Static_assert`, unnamed structure and union members, flexible array
   members, a trailing comma in an enumeration, initializers of automatic
   aggregates that are not constant);
+- `__int128` and `unsigned __int128`, with the predeclared type names
+  `__int128_t` and `__uint128_t`, on x86_64, arm64 and riscv64, where
+  `__SIZEOF_INT128__` is 16. A `switch` on a value of these types, a
+  bit-field, an inline assembly operand, an OpenMP loop variable or step, a
+  function with OpenMP constructs that uses them, the underlying type of an
+  enumeration, the overflow builtins and the result of an `ms_abi` function
+  are errors;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
   `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
   ignored; an attribute that the compiler cannot honor (`alias`, `constructor`,
   `destructor`, `cleanup`, `vector_size`, `mode`) is an error rather than being
-  dropped;
+  dropped; `__attribute__((fallthrough));` is a statement in every edition, and
+  other attributes may follow a label or stand alone as a statement without an
+  effect (the standard spelling `[[...]]` is read in C23 only);
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
   `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's
@@ -347,6 +361,21 @@ written for GCC and clang often use:
   where the library cannot be called; `__builtin_types_compatible_p`, an
   integer constant expression, and `__builtin_choose_expr`, which types only
   the argument it chooses;
+- the GNU atomic builtins: `__atomic_load_n`, `store_n`, `exchange_n` and
+  `compare_exchange_n`; the generic `__atomic_load`, `store`, `exchange` and
+  `compare_exchange`, which move the values through pointers;
+  `__atomic_test_and_set` and
+  `__atomic_clear` on one byte; the fetch and op_fetch forms of add, sub,
+  and, or, xor and nand (nand is a compare-exchange loop); the fences and the
+  lock-free queries; and the `__sync_*` operations, with or without a `_1`,
+  `_2`, `_4` or `_8` suffix, on an integer or a pointer of those sizes. The
+  GNU names move a pointer in bytes, without scaling, as GCC does, convert a
+  value of another pointer type or an integer mixed with a pointer with a
+  warning, and take any scalar as the weak argument (one that is not an integer
+  constant selects the strong exchange). Every operation calls the library for
+  an object no instruction accesses: a size other than 1, 2, 4 and 8 bytes, or
+  a structure, union or array less aligned than its size. An undeclared
+  `__sync_` name that is none of them is an ordinary function;
 - the builtins that the library headers use for `<stdatomic.h>`,
   `<complex.h>` and `<stddef.h>`: the `__zcc_atomic_*` operations (load, store, exchange,
   compare-exchange, the fetch operations, the fences and the lock-free
@@ -357,7 +386,8 @@ Each use is an extension only in the revisions whose standard does not have
 the construct. `-pedantic` warns about the first use of each kind, and
 `-pedantic-errors` makes every use an error. A token that comes from a system
 header is never reported, and neither is a word spelled with two leading
-underscores. The complete list, with the revisions it applies to, is in the
+underscores except `__int128`, which names a type that no standard has. The
+complete list, with the revisions it applies to, is in the
 STANDARDS section of `cc(1)`.
 
 ## Libraries and start files
@@ -397,9 +427,11 @@ the arithmetic helpers and of `memcpy` and `memset` are fixed per target, in
 | `__tls_get_addr` | A general-dynamic thread-local access. | The run-time loader |
 | `__addtf3`, `__multf3`, `__fixtfdi` and the rest of the binary128 helpers | `long double` arithmetic, comparison and conversion on arm64 and riscv64. | `libzedbsd-compiler-rt.a` (static link) or `libc.so` (dynamic link) |
 | `__divdi3`, `__muldi3`, `__addsf3`, `__fixdfsi` and their kin | 64-bit integer operations of the 32-bit targets, and floating point where the CPU has none (soft float). | `libzedbsd-compiler-rt.a` |
+| `__divti3`, `__udivti3`, `__modti3`, `__umodti3`, `__floattidf`, `__fixdfti` and the other conversions of 128-bit integers | Division, remainder and floating conversions of `__int128` on the 64-bit targets. | `libzedbsd-builtins.a` |
 
-x86_64 code calls no arithmetic helper: integer division and every
-floating-point operation, `long double` included, are instructions.
+Otherwise x86_64 code calls no arithmetic helper: integer division of up to
+64 bits and every floating-point operation, `long double` included, are
+instructions.
 
 The driver defines the macros that the headers use to see the target (`__STDC__`,
 `__ZEDBSD__`, `__ELF__`, `__LP64__` and the CPU's own name, the type-size and

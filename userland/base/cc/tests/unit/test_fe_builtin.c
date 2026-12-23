@@ -2126,6 +2126,11 @@ test_has_builtin_list(void)
 	const char *name;
 	size_t index;
 	size_t keyword;
+	size_t size;
+	char spelling[64];
+	int different;
+	int sized;
+	static const char *const sizes[] = { "1", "2", "4", "8" };
 	static const char *const keywords[] = {
 		"__builtin_va_start",
 		"__builtin_va_arg",
@@ -2144,6 +2149,31 @@ test_has_builtin_list(void)
 
 		CHECK_I64(pp_builtin_value(name), 1);
 	}
+
+	/* Every operation of the __sync_ family is known, plain and with a size but _16; synchronize takes no size. */
+	CHECK(fe_builtin_sync_name(0) != NULL);
+	for (index = 0; ; index++) {
+		name = fe_builtin_sync_name(index);
+		if (name == NULL)
+			break;
+
+		snprintf(spelling, sizeof(spelling), "__sync_%s", name);
+		CHECK_I64(pp_builtin_value(spelling), 1);
+		different = strcmp(name, "synchronize");
+		sized = 1;
+		if (different == 0)
+			sized = 0;
+
+		for (size = 0; size < sizeof(sizes) / sizeof(sizes[0]); size++) {
+			snprintf(spelling, sizeof(spelling), "__sync_%s_%s", name, sizes[size]);
+			CHECK_I64(pp_builtin_value(spelling), sized);
+		}
+
+		snprintf(spelling, sizeof(spelling), "__sync_%s_16", name);
+		CHECK_I64(pp_builtin_value(spelling), 0);
+	}
+
+	CHECK_I64(pp_builtin_value("__sync_no_such_operation"), 0);
 
 	/* The keywords that are used like functions are known too. */
 	for (keyword = 0; keyword < sizeof(keywords) / sizeof(keywords[0]); keyword++)

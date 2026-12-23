@@ -25,6 +25,7 @@
  */
 
 #include "page/page.h"
+#include "bind/internal.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -47,6 +48,9 @@
 
 /* The visibility: hidden of a style (the keyword the cascade gives). */
 #define GEOMETRY_VISIBILITY_HIDDEN 1
+
+/* The part of the viewport's size around it that content-visibility auto counts as near, on each side. */
+#define GEOMETRY_AUTO_MARGIN 1.5
 
 /*
  * One slot of the page's index of boxes: a node and its first box (an
@@ -144,6 +148,7 @@ static void geometry_child_return(struct page *page, struct geometry_child_lease
 static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
 static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void geometry_overflow_below(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
 static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_list_box_size(const struct layout_box *first, struct dom_element *element, struct bind_box *box);
@@ -152,10 +157,14 @@ static int geometry_layout(struct page *page);
 static int geometry_layout_whole(struct page *page);
 static int geometry_layout_as(struct page *page, int frames_too);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
-static int geometry_skipped(struct page *page, struct dom_node *node, const struct layout_box **holder);
+static int geometry_skipped(struct page *page, const struct dom_node *node, const struct layout_box **holder);
 static const struct layout_tree *geometry_unskipped_tree(struct page *page, const struct layout_box *holder);
 static const struct layout_box *geometry_unskipped_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_unskipped_box(struct page *page, const struct dom_node *node);
+static int geometry_anchor_find(const struct layout_box *box, const double view[4], int depth, const struct dom_node **found);
+static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
+static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
+static int geometry_auto_held(struct page *page, const struct dom_element *element);
 static int geometry_own_place(const struct layout_box *box);
 static void geometry_edges(const struct layout_box *box, layout_unit margin[4], layout_unit padding[4]);
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
@@ -207,6 +216,7 @@ page_selector_engine(
 	}
 
 	/* Succeeded: the engine, told of the active view transition and the color scheme. */
+	css_engine_set_control_check(page->query_css, bind_control_check, NULL);
 	css_engine_set_view_transition(page->query_css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->query_css, page->dark);
 	css_engine_set_screen(page->query_css, (float)page->screen_width, (float)page->screen_height);
@@ -229,7 +239,7 @@ page_pseudo_box(
 	const struct layout_box *first;
 	const struct layout_box *child;
 
-	page = context;
+	page = page_of_document(context, node->document);
 	memset(box, 0, sizeof(*box));
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
@@ -253,7 +263,7 @@ page_node_box(
 	struct dom_node *node,
 	struct bind_box *box)
 {
-	return geometry_node_box(context, node, box, 0);
+	return geometry_node_box(page_of_document(context, node->document), node, box, 0);
 }
 
 /* The same with what a block scrolls over (bind_host.node_scroll_box), which walks the boxes inside it. */
@@ -263,7 +273,7 @@ page_node_scroll_box(
 	struct dom_node *node,
 	struct bind_box *box)
 {
-	return geometry_node_box(context, node, box, 1);
+	return geometry_node_box(page_of_document(context, node->document), node, box, 1);
 }
 
 /* Finds a node's current geometry, with what a block scrolls over when scroll is nonzero. */
@@ -500,6 +510,7 @@ geometry_clip_up(
 	int *reached)
 {
 	const struct layout_box *up;
+	struct layout_clip_area area;
 	struct bind_margins grown;
 	double step[4];
 	unsigned axes;
@@ -522,9 +533,12 @@ geometry_clip_up(
 			*reached = escape == 0;
 			break;
 		}
-		axes = layout_clip_axes(up);
+		axes = layout_clip_area(up, &area);
 		if (escape == 0 && up->kind == LAYOUT_BLOCK && axes != 0U) {
-			geometry_edges_of(up, 1, step);
+			step[0] = layout_to_px(area.x);
+			step[1] = layout_to_px(area.y);
+			step[2] = step[0] + layout_to_px(area.width);
+			step[3] = step[1] + layout_to_px(area.height);
 			if (scroll_margins != NULL) {
 				geometry_margins_scale(scroll_margins, geometry_own_zoom(up), &grown);
 				geometry_edges_grow(step, &grown);
@@ -764,7 +778,7 @@ page_intersections(
 	int ok;
 
 	/* Nothing is found until the layout says. */
-	page = context;
+	page = page_of_document(context, document);
 	memset(root_rect, 0, 4U * sizeof(double));
 	for (index = 0; index < count; index++) {
 		items[index].found = 0;
@@ -994,7 +1008,7 @@ page_node_rects(
 	size_t index;
 
 	/* Only the primary document's inline content is listed by line. */
-	page = context;
+	page = page_of_document(context, node->document);
 	*count = 0;
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
@@ -1051,7 +1065,7 @@ page_caret_rect(
 	struct layout_rect caret;
 	struct layout_finder find;
 
-	page = context;
+	page = page_of_document(context, node->document);
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
 	find.lookup = geometry_box_lookup;
@@ -1119,7 +1133,7 @@ page_text_rects(
 	size_t index;
 
 	/* Only the primary document's text is laid out here. */
-	page = context;
+	page = page_of_document(context, node->document);
 	*count = 0;
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
@@ -1189,7 +1203,7 @@ page_grid_tracks(
 	int error;
 
 	/* Child Documents use transient geometry trees and need a separate owned-copy path. */
-	page = context;
+	page = page_of_document(context, node->document);
 	*found = 0;
 	*leading = 0;
 	*repeats = 0;
@@ -1301,13 +1315,36 @@ page_rendering(
 	void *context)
 {
 	struct page *page;
+	struct page_anchor anchor;
+	int laid_out;
+	int judged;
 	int moved;
 
 	page = context;
 	page->rendering = 1;
 	if (page->laid_out && page->layout.try_pending)
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
-	geometry_layout_whole(page);
+	laid_out = geometry_layout_whole(page);
+
+	/* Keeps the sizes of what is shown (a layout that failed left an older one, whose elements may be gone). */
+	if (laid_out)
+		page_auto_remember(page);
+
+	/* What came near the viewport or went far with content-visibility auto is shown or skipped, and laid out so; where that moved things to is judged in the next update. */
+	anchor.node = NULL;
+	if (laid_out)
+		page_auto_anchor(page, &anchor);
+	judged = page_auto_judge(page, 0);
+	if (judged) {
+		/* Lays it out as judged, keeps the sizes of what is now shown and the scroll where it was in the content, and asks for the next update. */
+		laid_out = geometry_layout_whole(page);
+		if (laid_out) {
+			page_auto_remember(page);
+			page_auto_hold(page, &anchor);
+		}
+		if (page->window != NULL)
+			(void)bind_rendering_request(page->window);
+	}
 	page->rendering = 0;
 
 	/*
@@ -1326,6 +1363,355 @@ page_rendering(
 	/* The autofocus candidates, then the focus leaves an element that can no longer have it (the update's focus fixup; a failure leaves it for the next). */
 	(void)page_autofocus_flush(page, &moved);
 	(void)page_focus_fixup(page, &moved);
+}
+
+/*
+ * Finds the element that is to stay where it is in the viewport while the page is laid out again as judged: what is shown
+ * above it for the first time has another size than it was given, and would move all that the person sees
+ * (css-scroll-anchoring).  A page at its top has none: what is added there comes into view.
+ */
+void
+page_auto_anchor(
+	struct page *page,
+	struct page_anchor *anchor)
+{
+	const struct layout_box *box;
+	double view[4];
+
+	/* None for a page at its top, or one no judgement lays out again. */
+	anchor->node = NULL;
+	anchor->top = 0;
+	if (!page->laid_out || page->auto_count == 0 || !(page->scroll_y > 0.0))
+		return;
+
+	/* What the viewport shows. */
+	view[0] = page->scroll_x;
+	view[1] = page->scroll_y;
+	view[2] = page->scroll_x + page->viewport_width;
+	view[3] = page->scroll_y + page->viewport_height;
+	(void)geometry_anchor_find(page->layout.root, view, 0, &anchor->node);
+	if (anchor->node == NULL)
+		return;
+
+	/* Its top, of the box the next layout is asked for. */
+	box = geometry_first_box(page, anchor->node);
+	if (box == NULL)
+		anchor->node = NULL;
+	else
+		anchor->top = box->y;
+}
+
+/*
+ * Finds the first element in tree order whose box is wholly below the top of the viewport and meets it, or the innermost one
+ * that crosses the top before it, among the boxes below a box.  Reports 1 once one below the top is found.
+ */
+static int
+geometry_anchor_find(
+	const struct layout_box *box,
+	const double view[4],
+	int depth,
+	const struct dom_node **found)
+{
+	const struct layout_box *child;
+	double edges[4];
+	int own;
+	int ended;
+
+	/* A tree deeper than the layout builds to has no more. */
+	if (box == NULL || depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* Each child, but for what stays with the viewport. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->style == NULL || child->style->position == CSS_POSITION_FIXED || child->style->position == CSS_POSITION_STICKY)
+			continue;
+
+		/* An element's own box that meets the viewport is the one unless one inside it is nearer (not one whose content is skipped: its size is a guess). */
+		own = child->node != NULL && !child->auto_skipped && geometry_own_place(child);
+		if (own) {
+			geometry_edges_of(child, 0, edges);
+			if (edges[2] > edges[0] && edges[3] > edges[1] && edges[0] < view[2] && edges[2] > view[0] && edges[1] < view[3] && edges[3] > view[1]) {
+				*found = child->node;
+				if (edges[1] >= view[1])
+					return 1;
+			}
+		}
+
+		/* What a box clips moves with its own scroll, not the page's alone. */
+		if (layout_clip_axes(child) != 0U)
+			continue;
+		ended = geometry_anchor_find(child, view, depth + 1, found);
+		if (ended)
+			return 1;
+	}
+
+	/* None below the top here. */
+	return 0;
+}
+
+/*
+ * Moves the page's scroll by as much as the layout made since page_auto_anchor moved the element it found, so that the
+ * element stays where it was in the viewport.  The scroll event is due: the scripts see another scroll position.
+ */
+void
+page_auto_hold(
+	struct page *page,
+	const struct page_anchor *anchor)
+{
+	const struct layout_box *box;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double y;
+	int moved;
+
+	/* Nothing to hold, or the element lost its box. */
+	if (anchor->node == NULL || !page->laid_out)
+		return;
+	box = geometry_first_box(page, anchor->node);
+	if (box == NULL || box->y == anchor->top)
+		return;
+
+	/* The place it is at now less where it was, on the scroll the view counts, within the document. */
+	y = layout_to_px(layout_from_px((float)page->scroll_y) + box->y - anchor->top);
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	page_scroll_clamp(&y, low_y, high_y);
+
+	/* The scroll to the URL's fragment is told from another one by where it left the page. */
+	page->fragment_y += y - page->scroll_y;
+
+	/* A scroll the person has under way goes on by as much more. */
+	page->scroll_held += y - page->scroll_y;
+	moved = y != page->scroll_y;
+	geometry_scroll_place(page, page->scroll_x, y, 1);
+	if (moved)
+		(void)bind_note_scroll_kept(&page->document->node);
+}
+
+/* Puts the page's scroll at a place (device pixels) for the view to take, with the boxes that stay with the viewport. */
+static void
+geometry_scroll_place(
+	struct page *page,
+	double x,
+	double y,
+	int laid_out)
+{
+	/* The boxes that stay with the viewport (fixed ones) move with the scroll now, and the display list is built again. */
+	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)) && page->painted) {
+		/* The list the boxes were painted into goes (a list a scene took holds nothing here). */
+		paint_release(&page->paint);
+		page->painted = 0;
+		page->paint_turned_count = 0;
+	}
+
+	/* The view takes it. */
+	page->scroll_x = x;
+	page->scroll_y = y;
+	page->scroll_requested = 1;
+}
+
+/*
+ * Judges which elements with content-visibility auto are near the viewport (css-contain-2, "relevant to the user"), in the
+ * layout as it is; new_only leaves the ones judged before as they are.  Returns 1 when the page is to be laid out again.
+ */
+int
+page_auto_judge(
+	struct page *page,
+	int new_only)
+{
+	const struct layout_auto *listed;
+	struct bind_intersection *items;
+	struct bind_margins margins;
+	struct dom_element *element;
+	double root_rect[4];
+	uint32_t before;
+	size_t count;
+	size_t index;
+	unsigned state;
+	int current;
+	int held;
+	int given;
+	int error;
+
+	/* Nothing to judge until the page is laid out. */
+	if (!page->laid_out)
+		return 0;
+
+	/* Has the layout current, whose elements are judged. */
+	current = geometry_layout(page);
+	if (!current)
+		return 0;
+
+	/* Counts the elements the layout lists. */
+	count = 0;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next)
+		count++;
+	if (count == 0)
+		return 0;
+
+	/* Makes a question for each (a failure for memory leaves them as they are). */
+	items = calloc(count, sizeof(*items));
+	if (items == NULL)
+		return 0;
+
+	/* Takes the ones to judge. */
+	count = 0;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
+		element = (struct dom_element *)listed->box->node;
+		if (!new_only || element->auto_state == DOM_AUTO_NEW)
+			items[count++].target = &element->node;
+	}
+
+	/* How they meet the viewport grown on every side, and a scroll container grown by as much. */
+	memset(&margins, 0, sizeof(margins));
+	margins.value[0] = GEOMETRY_AUTO_MARGIN * page->viewport_height / geometry_page_zoom(page);
+	margins.value[1] = GEOMETRY_AUTO_MARGIN * page->viewport_width / geometry_page_zoom(page);
+	margins.value[2] = margins.value[0];
+	margins.value[3] = margins.value[1];
+	given = 0;
+	if (count != 0) {
+		/* Asks which of them meet it; on a failure none is judged. */
+		error = page_intersections(page, page->document, NULL, &margins, &margins, root_rect, &given, items, count);
+		if (error != 0)
+			count = 0;
+	}
+
+	/* Shows each that is near the viewport or holds the focus, skips the rest. */
+	before = page->auto_generation;
+	for (index = 0; index < count; index++) {
+		element = (struct dom_element *)items[index].target;
+
+		/* Tells whether the focus is in it. */
+		held = geometry_auto_held(page, element);
+
+		/* Marks it where its state changed. */
+		state = DOM_AUTO_SKIPPED;
+		if ((items[index].found && items[index].intersects) || held)
+			state = DOM_AUTO_SHOWN;
+		if (state != element->auto_state)
+			geometry_auto_set(page, element, state);
+	}
+	free(items);
+
+	/* Reports whether any is to be laid out otherwise. */
+	return page->auto_generation != before;
+}
+
+/*
+ * Keeps the size each element with content-visibility auto has with its content laid out.
+ *
+ * The element has that size again while its content is skipped (the last remembered size).
+ */
+void
+page_auto_remember(
+	struct page *page)
+{
+	const struct layout_auto *listed;
+	const struct layout_box *box;
+	struct dom_element *element;
+
+	/* Nothing to keep until the page is laid out. */
+	if (!page->laid_out)
+		return;
+
+	/* Takes the size of each whose content is laid out. */
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
+		box = listed->box;
+		if ((layout_containment(box) & 1U) != 0 || box->physical_style != NULL || !(box->style->zoom_eff > 0.0f))
+			continue;
+		element = (struct dom_element *)box->node;
+		element->auto_size[0] = layout_to_px(box->width) / box->style->zoom_eff;
+		element->auto_size[1] = layout_to_px(box->height) / box->style->zoom_eff;
+		element->auto_sized = 3;
+	}
+}
+
+/*
+ * Tells whether a node without a box in the page's layout is in the content that content-visibility auto skips now, and is
+ * drawn (it has a box that visibility does not hide) when that content is shown: it can have the focus then, which shows it.
+ */
+int
+page_auto_shown(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct layout_box *box;
+	const struct layout_box *holder;
+	const struct layout_box *up;
+	const struct layout_tree *tree;
+	int current;
+	int skipped;
+
+	/* Only the page's own document has content skipped so. */
+	if (page->auto_count == 0 || node->document != page->document)
+		return 0;
+
+	/* Has the layout current, which the one with the skipped content made is made from. */
+	current = geometry_layout(page);
+	if (!current)
+		return 0;
+
+	/* Finds the box that skips it; content-visibility hidden keeps its content from being shown. */
+	skipped = geometry_skipped(page, node, &holder);
+	if (!skipped || !holder->auto_skipped)
+		return 0;
+
+	/* Finds its box in the layout that has the content made. */
+	tree = geometry_unskipped_tree(page, holder);
+	if (tree == NULL)
+		return 0;
+	box = geometry_unskipped_box(page, node);
+	if (box == NULL || box->style->visibility != 0)
+		return 0;
+
+	/* That layout has the content of content-visibility hidden inside it (a closed details' too) made as well, which stays skipped. */
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (up->style != NULL && up->style->content_visibility == 2)
+			return 0;
+	}
+
+	/* The node is drawn with the content shown. */
+	return 1;
+}
+
+/*
+ * Has the content a node is in shown where content-visibility auto skips it (the focus goes there).
+ *
+ * The elements between the node and its nearest ancestor with a box are all marked as shown, whatever their
+ * content-visibility is (they have no boxes, so which of them skip content is not known); only one with content-visibility
+ * auto reads the mark, and the next judgement of the page's elements sets it as its place says.
+ */
+void
+page_auto_reveal(
+	void *context,
+	struct dom_node *node)
+{
+	struct page *page;
+	const struct layout_box *box;
+	struct dom_node *walk;
+
+	/* Only the page's own document, laid out, has skipped content. */
+	page = context;
+	if (page->auto_count == 0 || !page->laid_out || node->document != page->document)
+		return;
+
+	/* Walks up to the first element with a box, the one that skips the node if any does. */
+	for (walk = node; walk != NULL; walk = dom_flat_parent(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+
+		/* Finds the element's box. */
+		box = geometry_first_box(page, walk);
+		if (box != NULL) {
+			if (box->auto_skipped)
+				geometry_auto_set(page, (struct dom_element *)walk, DOM_AUTO_SHOWN);
+			return;
+		}
+
+		/* One without a box is marked whether or not it has content-visibility auto: one that has is shown at once when its box is made. */
+		((struct dom_element *)walk)->auto_state = DOM_AUTO_SHOWN;
+	}
 }
 
 /* Lays the page out when it changed, as a script's geometry query does; returns whether it is laid out. */
@@ -1519,7 +1905,7 @@ page_computed_style(
 	struct page *page;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
@@ -1583,7 +1969,7 @@ page_cascaded_style(
 	int error;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
@@ -1636,7 +2022,7 @@ page_custom_style(
 	int error;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
@@ -1689,19 +2075,9 @@ page_scroll_to(
 	page_scroll_clamp(&x, low_x, high_x);
 	page_scroll_clamp(&y, low_y, high_y);
 
-	/* The boxes that stay with the viewport (fixed ones) move with the scroll now, and the display list is built again. */
+	/* The page is there now, and the scroll event is due when it moved. */
 	moved = x != page->scroll_x || y != page->scroll_y;
-	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)) && page->painted) {
-		/* The list the boxes were painted into goes (a list a scene took holds nothing here). */
-		paint_release(&page->paint);
-		page->painted = 0;
-		page->paint_turned_count = 0;
-	}
-
-	/* Succeeded: the view takes it. */
-	page->scroll_x = x;
-	page->scroll_y = y;
-	page->scroll_requested = 1;
+	geometry_scroll_place(page, x, y, laid_out);
 	if (moved)
 		(void)bind_note_scroll(&page->document->node, 0);
 
@@ -2683,9 +3059,63 @@ geometry_overflow(
 			*right = x1;
 		if (y1 > *bottom)
 			*bottom = y1;
-		if (!layout_clips(child))
-			geometry_overflow(child, root, depth + 1, left, top, right, bottom);
+		geometry_overflow_below(child, root, depth + 1, left, top, right, bottom);
 	}
+}
+
+/*
+ * Adds what a box's content reaches past the box to a rectangle, as geometry_overflow does: all of it for a box that does
+ * not clip, what its clip leaves (layout_clip_area) for one of overflow: clip, and nothing for one that scrolls.
+ */
+static void
+geometry_overflow_below(
+	const struct layout_box *box,
+	const struct layout_box *root,
+	int depth,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *right,
+	layout_unit *bottom)
+{
+	struct layout_clip_area area;
+	layout_unit reach[4];
+	unsigned axes;
+
+	/* Nothing cuts it. */
+	axes = layout_clip_area(box, &area);
+	if (axes == 0U) {
+		geometry_overflow(box, root, depth, left, top, right, bottom);
+		return;
+	}
+
+	/* A box that scrolls, or whose clip is within its border box, shows nothing outside it. */
+	if (box->style->overflow_x != CSS_OVERFLOW_CLIP && box->style->overflow_y != CSS_OVERFLOW_CLIP)
+		return;
+	if (axes == (LAYOUT_CLIP_X | LAYOUT_CLIP_Y) && box->style->clip_margin == 0.0f)
+		return;
+
+	/* The reach of the padding box and the content together, cut on each axis that clips (content past the clip on one axis still counts on the other). */
+	reach[CSS_LEFT] = box->x + box->border[CSS_LEFT];
+	reach[CSS_TOP] = box->y + box->border[CSS_TOP];
+	reach[CSS_RIGHT] = reach[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	reach[CSS_BOTTOM] = reach[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	geometry_overflow(box, root, depth, &reach[CSS_LEFT], &reach[CSS_TOP], &reach[CSS_RIGHT], &reach[CSS_BOTTOM]);
+	if ((axes & LAYOUT_CLIP_X) != 0U) {
+		reach[CSS_LEFT] = reach[CSS_LEFT] > area.x ? reach[CSS_LEFT] : area.x;
+		reach[CSS_RIGHT] = reach[CSS_RIGHT] < area.x + area.width ? reach[CSS_RIGHT] : area.x + area.width;
+	}
+	if ((axes & LAYOUT_CLIP_Y) != 0U) {
+		reach[CSS_TOP] = reach[CSS_TOP] > area.y ? reach[CSS_TOP] : area.y;
+		reach[CSS_BOTTOM] = reach[CSS_BOTTOM] < area.y + area.height ? reach[CSS_BOTTOM] : area.y + area.height;
+	}
+
+	/* Content cut to nothing reaches nowhere. */
+	if (reach[CSS_LEFT] >= reach[CSS_RIGHT] || reach[CSS_TOP] >= reach[CSS_BOTTOM])
+		return;
+	*left = reach[CSS_LEFT] < *left ? reach[CSS_LEFT] : *left;
+	*top = reach[CSS_TOP] < *top ? reach[CSS_TOP] : *top;
+	*right = reach[CSS_RIGHT] > *right ? reach[CSS_RIGHT] : *right;
+	*bottom = reach[CSS_BOTTOM] > *bottom ? reach[CSS_BOTTOM] : *bottom;
 }
 
 /*
@@ -3392,6 +3822,56 @@ page_unskipped_release(
 	page->unskipped_index_capacity = 0;
 }
 
+/* Marks an element with content-visibility auto whose content is to be shown or skipped otherwise than the layout has it. */
+static void
+geometry_auto_set(
+	struct page *page,
+	struct dom_element *element,
+	unsigned state)
+{
+	int shown;
+
+	/* From not judged to skipped changes nothing of the layout (the content of both is skipped). */
+	shown = element->auto_state == DOM_AUTO_SHOWN;
+	element->auto_state = (uint8_t)state;
+	if (shown == (state == DOM_AUTO_SHOWN))
+		return;
+
+	/* Has its box made again. */
+	dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+
+	/* Has the styles below it, which went stale while it was skipped, computed again. */
+	if (state == DOM_AUTO_SHOWN)
+		dom_changes_mark_restyle_tree(&element->node);
+
+	/* Tells that the page's layout is not the current one. */
+	page->auto_generation++;
+}
+
+/* Tells whether an element is, or has in it (in the flat tree), the focused element. */
+static int
+geometry_auto_held(
+	struct page *page,
+	const struct dom_element *element)
+{
+	const struct dom_node *walk;
+
+	/* Starts at the focused element, if there is one. */
+	walk = NULL;
+	if (page->focused != NULL)
+		walk = &page->focused->node;
+
+	/* Walks up from it looking for the element. */
+	while (walk != NULL) {
+		if (walk == &element->node)
+			return 1;
+		walk = dom_flat_parent(walk);
+	}
+
+	/* The focus is not in it. */
+	return 0;
+}
+
 /*
  * Tells whether a node has no box because it is in skipped content: its nearest ancestor with a box has content-visibility
  * hidden, or is a details element whose content (the box of its ::details-content, which has no node) is; *holder is
@@ -3401,12 +3881,12 @@ page_unskipped_release(
 static int
 geometry_skipped(
 	struct page *page,
-	struct dom_node *node,
+	const struct dom_node *node,
 	const struct layout_box **holder)
 {
 	const struct layout_box *above;
 	const struct layout_box *child;
-	struct dom_node *walk;
+	const struct dom_node *walk;
 	int depth;
 
 	*holder = NULL;
@@ -3415,7 +3895,7 @@ geometry_skipped(
 		above = geometry_first_box(page, walk);
 		if (above == NULL)
 			continue;
-		if (above->style != NULL && above->style->content_visibility == 2) {
+		if (above->style != NULL && layout_box_skips(above)) {
 			*holder = above;
 			return 1;
 		}

@@ -94,6 +94,7 @@ static void check_output_expr(struct fe_ctx *ctx, const struct ir_asm_target *ta
 static void check_memory_expr(struct fe_ctx *ctx, struct asm_item *item, unsigned number);
 static void check_input_expr(struct fe_ctx *ctx, const struct ir_asm_target *target, struct asm_item *item, const struct asm_item *output, unsigned number);
 static void check_immediate_expr(struct fe_ctx *ctx, struct asm_item *item, unsigned number);
+static int refuse_int128_operand(struct fe_ctx *ctx, const struct fe_expr *expr, unsigned number);
 static int integer_type_fits(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc);
 static int is_float_type(const struct fe_type *type);
 static int is_atomic_object(const struct fe_expr *expr);
@@ -984,6 +985,7 @@ check_output_expr(
 	struct fe_expr *expr;
 	unsigned long errors_before;
 	int fits;
+	int refused;
 
 	errors_before = ctx->diag->error_count;
 	expr = fe_sema_full_expr(ctx, item->operand.expr);
@@ -1002,6 +1004,10 @@ check_output_expr(
 		zc_error(ctx->diag, &expr->loc, "asm operand %u cannot be atomic", number);
 		return;
 	}
+
+	refused = refuse_int128_operand(ctx, expr, number);
+	if (refused != 0)
+		return;
 
 	/* A vector letter holds a float or a double, the others an integer or a pointer of 1, 2, 4 or 8 bytes. */
 	if (letter_is_in(target->vector_letters, item->operand.letter) != 0)
@@ -1026,6 +1032,7 @@ check_memory_expr(
 	struct fe_expr *expr;
 	struct fe_expr *address;
 	unsigned long errors_before;
+	int refused;
 
 	errors_before = ctx->diag->error_count;
 	expr = fe_sema_full_expr(ctx, item->operand.expr);
@@ -1047,6 +1054,10 @@ check_memory_expr(
 		zc_error(ctx->diag, &expr->loc, "asm operand %u cannot be atomic", number);
 		return;
 	}
+
+	refused = refuse_int128_operand(ctx, expr, number);
+	if (refused != 0)
+		return;
 
 	/* The statement gets the address of the object; taking it also keeps the object in memory. */
 	address = fe_expr_new(ctx, FE_E_ADDR, &expr->loc);
@@ -1102,6 +1113,7 @@ check_input_expr(
 	unsigned long errors_before;
 	int is_vector;
 	int fits;
+	int refused;
 
 	errors_before = ctx->diag->error_count;
 	expr = fe_sema_full_expr(ctx, item->operand.expr);
@@ -1118,6 +1130,10 @@ check_input_expr(
 	expr = fe_sema_rvalue(ctx, expr);
 	item->operand.expr = expr;
 	if (ctx->diag->error_count != errors_before)
+		return;
+
+	refused = refuse_int128_operand(ctx, expr, number);
+	if (refused != 0)
 		return;
 
 	/* The register is a vector one for a vector letter, and for an input tied to such an output. */
@@ -1156,11 +1172,16 @@ check_immediate_expr(
 	uint64_t value;
 	int status;
 	int fits;
+	int refused;
 
 	errors_before = ctx->diag->error_count;
 	expr = fe_sema_full_expr(ctx, item->operand.expr);
 	item->operand.expr = expr;
 	if (ctx->diag->error_count != errors_before)
+		return;
+
+	refused = refuse_int128_operand(ctx, expr, number);
+	if (refused != 0)
 		return;
 
 	/* The value is needed now, at compile time. */
@@ -1172,6 +1193,28 @@ check_immediate_expr(
 	fits = integer_type_fits(ctx, expr->type, &expr->loc);
 	if (fits == 0 || expr->type->kind == FE_TY_POINTER)
 		zc_error(ctx->diag, &expr->loc, "the type of asm operand %u does not fit its constraint", number);
+}
+
+/* Refuses an operand of a 128-bit integer type: 1 after the error, else 0. */
+static int
+refuse_int128_operand(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	unsigned number)
+{
+	int is_int128;
+
+	if (expr->type == NULL)
+		return 0;
+
+	is_int128 = fe_type_is_int128(expr->type);
+	if (is_int128 == 0)
+		return 0;
+
+	zc_error(ctx->diag, &expr->loc, "asm operand %u has a 128-bit integer type, which is not supported", number);
+
+	/* The operand is refused. */
+	return 1;
 }
 
 /*

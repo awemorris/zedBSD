@@ -50,6 +50,12 @@
 #define RUN_GUARD	20000
 
 /*
+ * A header with text after the operands of eight directives: a warning for
+ * each when it is a user's header.
+ */
+#define EXTRA_TOKENS_TEXT	"#pragma once extra\n#ifndef EXTRA_H extra\n#endif extra\n#undef EXTRA_H extra\n#if 1\n#else extra\n#endif\n#include \"empty.h\" extra\n#ident \"i\" extra\n#line 90 \"e.h\" extra\nEXTRA\n"
+
+/*
  * One token as a test sees it, copied out of the run so that it outlives
  * the state.
  */
@@ -103,11 +109,13 @@ struct run_config {
 	const char *standard_dir;
 	int no_standard_includes;
 	int no_library_includes;
+	enum pp_standard standard;
 	int assembler;
 	int preprocessed;
 	int pedantic;
 	int pedantic_errors;
 	int keep_pragmas;
+	int keep_last_line;	/* 1 to open the source as it is, 0 to end its last line with a new-line first */
 	int has_source_epoch;
 	long source_epoch;
 };
@@ -194,6 +202,7 @@ harness_open(
 	harness->options.no_library_includes = config->no_library_includes;
 	harness->options.assembler = config->assembler;
 	harness->options.preprocessed = config->preprocessed;
+	harness->options.standard = config->standard;
 	harness->options.pedantic = config->pedantic;
 	harness->options.pedantic_errors = config->pedantic_errors;
 	harness->options.has_source_epoch = config->has_source_epoch;
@@ -239,11 +248,11 @@ harness_open(
 	CHECK(harness->stream != NULL);
 	zc_diag_init(&harness->diag, "test", harness->stream);
 
-	/* Opens the text, ended by a new-line, as a file. */
+	/* Opens the text, ended by a new-line unless the test leaves it out, as a file. */
 	length = strlen(config->source);
 	text = zc_xmalloc(length + 2);
 	memcpy(text, config->source, length);
-	if (length == 0 || text[length - 1] != '\n') {
+	if (config->keep_last_line == 0 && (length == 0 || text[length - 1] != '\n')) {
 		text[length] = '\n';
 		length++;
 	}
@@ -559,7 +568,19 @@ tree_setup(void)
 	tree_write("inc1/incmac.h", "inctok\n");
 	tree_write("sys/sysmac.h", "#define SYSM sysvalue\nsystok\n");
 	tree_write("macro.h", "#define FROM_HEADER 7\n");
+
+	/* Text after the operands of every directive that may have it, for a user's header and a system one. */
+	tree_write("markers.h", "# 30 \"main.c\" 2\nMARKED\n# 1 \"m.c\" 1\n");
+	tree_write("empty.h", "");
+	tree_write("sys/empty.h", "");
+	tree_write("extra.h", EXTRA_TOKENS_TEXT);
+	tree_write("sys/extra.h", EXTRA_TOKENS_TEXT);
+	tree_write("sys/pragmac.h", "#define PRAGOP _Pragma(\"foo\")\n");
+	tree_write("sys/oncemac.h", "#define ONCEOP _Pragma(\"once extra\")\n");
 	tree_write("main_file.c", "#define MAINDEF 5\nMAINDEF here\n");
+
+	/* A header whose last line has no new-line. */
+	tree_write("inc1/nonl.h", "NONL");
 
 	/* The files of the #include_next tests. */
 	tree_write("inc1/n.h", "N1\n#include_next <n.h>\n");
@@ -1371,6 +1392,7 @@ test_line_directive(void)
 {
 	struct run_config config;
 	struct run_result result;
+	char main_c[PATH_MAX_TEST];
 
 	/* The line after #line has the number; the name changes with it. */
 	run_default("#line 100 \"x.c\"\nfoo\n__LINE__\n", &result);
@@ -1433,6 +1455,30 @@ test_line_directive(void)
 	run_default("#line 5 \"a.c\" extra\nx\n", &result);
 	expect_text(&result, "x", 0, 1);
 	CHECK_U64(result.tokens[0].line, 5);
+
+	/* A fault is reported at the word that has it, a missing number at the end of the line. */
+	run_default("#line\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:6: error: #line requires a line number") != NULL);
+	run_default("#line   abc\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:9: error: \"abc\" after #line is not a positive integer") != NULL);
+	run_default("  #  line 5x\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:11: error: \"5x\" after #line is not a positive integer") != NULL);
+	run_default("#line  0\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:8: error: line number out of range") != NULL);
+	run_default("#line 5  foo\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:10: error: invalid file name \"foo\" in #line") != NULL);
+	run_default("#line 5 \"a.c\"  extra more\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:16: warning: extra tokens at end of #line directive") != NULL);
+	run_default("# 7 foo\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:1:5: error: invalid file name \"foo\" in #line") != NULL);
+	run_config_init(&config, "#line  40000\nx\n");
+	config.pedantic = 1;
+	run_text(&config, &result);
+	CHECK(strstr(result.messages, "t.c:1:8: warning: line number out of range for C90") != NULL);
+
+	/* A word a macro made is at the macro's name. */
+	run_default("#define N abc\n#line  N\nx\n", &result);
+	CHECK(strstr(result.messages, "t.c:2:8: error: \"abc\" after #line is not a positive integer") != NULL);
 
 	/* __FILE__ follows the name. */
 	run_default("#line 1 \"renamed.c\"\n__FILE__\n", &result);
@@ -1507,7 +1553,7 @@ test_line_directive(void)
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
 
 	/* The flag 3 makes a system header of what follows and of the macros defined there, until a marker with a name and without it. */
-	run_default("a\n# 5 \"h.h\" 1 3\nb\n#define M m1\nM\n# 9 \"m.c\" 2\nc\nM\n", &result);
+	run_default("a\n# 5 \"h.h\" 1 3\nb\n#define M m1\nM\n# 9 \"t.c\" 2\nc\nM\n", &result);
 	expect_text(&result, "a b m1 c m1", 0, 0);
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
 	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
@@ -1521,11 +1567,168 @@ test_line_directive(void)
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
 	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
 
+	/* A return names the file that the entry came from, by the name it had there, or gives an empty name for it. */
+	run_default("#line 3 \"q.c\"\n# 1 \"h.h\" 1\n# 1 \"i.h\" 1\n#line 20 \"other.h\"\na\n# 6 \"h.h\" 2\nb\n# 7 \"\" 2\nc\n", &result);
+	expect_text(&result, "a b c", 0, 0);
+	CHECK_STR(result.tokens[0].file, "other.h");
+	CHECK_STR(result.tokens[1].file, "h.h");
+	CHECK_U64(result.tokens[1].line, 6);
+	CHECK_STR(result.tokens[2].file, "q.c");
+	CHECK_U64(result.tokens[2].line, 7);
+
+	/* A return with no entry, or to another file, is dropped with a warning: neither the name, the number nor the flag 3 applies. */
+	run_default("# 5 \"h.h\" 2 3\na\n# 5 \"\" 2\nb\n", &result);
+	expect_text(&result, "a b", 0, 2);
+	CHECK(strstr(result.messages, "t.c:1:11: warning: file \"h.h\" linemarker ignored due to incorrect nesting") != NULL);
+	CHECK_STR(result.tokens[0].file, "t.c");
+	CHECK_U64(result.tokens[0].line, 2);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+	CHECK_STR(result.tokens[1].file, "t.c");
+	run_default("# 1 \"h.h\" 1\n# 1 \"i.h\" 1\na\n# 6 \"t.c\" 2\nb\n# 7 \"h.h\" 2\nc\n# 8 \"t.c\" 2\nd\n# 9 \"t.c\" 2\ne\n", &result);
+	expect_text(&result, "a b c d e", 0, 2);
+	CHECK_STR(result.tokens[1].file, "i.h");
+	CHECK_U64(result.tokens[1].line, 3);
+	CHECK_STR(result.tokens[2].file, "h.h");
+	CHECK_STR(result.tokens[3].file, "t.c");
+	CHECK_U64(result.tokens[4].line, 10);
+
+	/* A marker of an included file returns neither from that file nor to the main one, and its entries end with it. */
+	tree_path(main_c, sizeof(main_c), "main.c");
+	run_config_init(&config, "#include \"markers.h\"\nb __LINE__\n# 9 \"m.c\" 2\nc __LINE__\n");
+	config.name = main_c;
+	run_text(&config, &result);
+	expect_text(&result, "MARKED b 2 c 4", 0, 2);
+	CHECK_U64(result.tokens[0].line, 2);
+	CHECK_STR(result.tokens[1].file, main_c);
+
 	/* Under -pedantic a marker inside a system header is not warned about. */
 	run_config_init(&config, "# 5 \"h.h\" 3\n# 9 \"h.h\" 3\nx\n");
 	config.pedantic = 1;
 	run_text(&config, &result);
 	expect_text(&result, "x", 0, 1);
+}
+
+/* Checks that text after the operands of a directive is reported, but not in a system header. */
+static void
+test_extra_tokens(void)
+{
+	struct run_config config;
+	struct run_result result;
+	char sys[PATH_MAX_TEST];
+	char main_c[PATH_MAX_TEST];
+	const char *sys_dirs[1];
+
+	tree_path(sys, sizeof(sys), "sys");
+	tree_path(main_c, sizeof(main_c), "main.c");
+	sys_dirs[0] = sys;
+
+	/* A user's header is warned about at each of its eight directives. */
+	run_config_init(&config, "#include \"extra.h\"\n");
+	config.name = main_c;
+	run_text(&config, &result);
+	expect_text(&result, "EXTRA", 0, 8);
+	CHECK(strstr(result.messages, "extra tokens at end of #pragma once directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #ifndef directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #endif directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #undef directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #else directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #include directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #ident directive") != NULL);
+	CHECK(strstr(result.messages, "extra tokens at end of #line directive") != NULL);
+
+	/* -pedantic-errors makes an error of each; #ident is one more, an extension itself. */
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "EXTRA", 9, 0);
+	CHECK(strstr(result.messages, "error: extra tokens at end of #line directive") != NULL);
+	CHECK(strstr(result.messages, "error: extra tokens at end of #endif directive") != NULL);
+
+	/* So does a line marker's text, besides the marker itself. */
+	run_config_init(&config, "# 5 \"a.c\" 1 3 4 5\nx\n");
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 2, 0);
+	CHECK(strstr(result.messages, "t.c:1:17: error: extra tokens at end of line marker") != NULL);
+
+	/* After a name that a macro made, the text is at the macro's name. */
+	run_config_init(&config, "#define H \"empty.h\" extra\n#include  H\nx\n");
+	config.name = main_c;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 1);
+	CHECK(strstr(result.messages, "main.c:2:11: warning: extra tokens at end of #include directive") != NULL);
+
+	/* The same text in a system header is the system's own business. */
+	run_config_init(&config, "#include <extra.h>\n");
+	config.name = main_c;
+	config.system_dirs = sys_dirs;
+	config.system_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "EXTRA", 0, 0);
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "EXTRA", 0, 0);
+
+	/* A _Pragma operator belongs to the place its name was spelled in. */
+	run_config_init(&config, "#include <oncemac.h>\nx ONCEOP\n_Pragma(\"once extra\")\n");
+	config.name = main_c;
+	config.standard = PP_STD_C99;
+	config.system_dirs = sys_dirs;
+	config.system_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 3);
+	CHECK(strstr(result.messages, "main.c:2:3: warning: extra tokens") == NULL);
+	CHECK(strstr(result.messages, "main.c:3:1: warning: extra tokens at end of #pragma once directive") != NULL);
+
+	/* The flag 3 of a line marker makes a system header too, and the marker without it ends that. */
+	run_default("# 5 \"h.h\" 3\n#undef A extra\n# 9 \"h.h\" 3 4 extra\n# 1 \"t.c\"\n#undef A extra\nx\n", &result);
+	expect_text(&result, "x", 0, 1);
+	CHECK(strstr(result.messages, "t.c:1:10: warning: extra tokens at end of #undef directive") != NULL);
+}
+
+/* Checks a file that does not end in a new-line. */
+static void
+test_file_without_newline(void)
+{
+	const char *include_dirs[1];
+	char include_path[PATH_MAX_TEST];
+	struct run_config config;
+	struct run_result result;
+
+	/* The main file and a header are read as if they ended in one, and nothing is said of it by default. */
+	tree_path(include_path, sizeof(include_path), "inc1");
+	include_dirs[0] = include_path;
+	run_config_init(&config, "#include <nonl.h>\nMAIN");
+	config.include_dirs = include_dirs;
+	config.include_count = 1;
+	config.keep_last_line = 1;
+	run_text(&config, &result);
+	expect_text(&result, "NONL MAIN", 0, 0);
+
+	/* -pedantic warns once for each file, and -pedantic-errors makes no error of it: the standard asks for no diagnostic. */
+	config.pedantic = 1;
+	run_text(&config, &result);
+	expect_text(&result, "NONL MAIN", 0, 2);
+	CHECK(strstr(result.messages, "t.c:2:5: warning: no newline at end of file") != NULL);
+	CHECK(strstr(result.messages, "nonl.h:1:5: warning: no newline at end of file") != NULL);
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "NONL MAIN", 0, 2);
+
+	/* A system header is not warned about. */
+	run_config_init(&config, "#include <nonl.h>\nMAIN\n");
+	config.system_dirs = include_dirs;
+	config.system_count = 1;
+	config.pedantic = 1;
+	run_text(&config, &result);
+	expect_text(&result, "NONL MAIN", 0, 0);
+
+	/* A backslash-newline at the end is warned about without an option. */
+	run_default("a\\\n", &result);
+	expect_text(&result, "a", 0, 1);
+	CHECK(strstr(result.messages, "backslash-newline at end of file") != NULL);
 }
 
 /* Checks error directive. */
@@ -1905,6 +2108,24 @@ static const struct macro_expect common_macros[] = {
 };
 
 /*
+ * The size of __int128, defined by the targets that have the type (x86_64,
+ * arm64, riscv64).
+ */
+static const struct macro_expect int128_macros[] = {
+	{ "__SIZEOF_INT128__", "16" },
+	{ NULL, NULL }
+};
+
+/*
+ * The targets without __int128 leave its size undefined, ppc64 included
+ * though it is LP64.
+ */
+static const struct macro_expect no_int128_macros[] = {
+	{ "__SIZEOF_INT128__", "__SIZEOF_INT128__" },
+	{ NULL, NULL }
+};
+
+/*
  * The macros of the targets whose long and pointers are 64 bits wide.
  */
 static const struct macro_expect lp64_macros[] = {
@@ -2229,6 +2450,13 @@ test_new_target_predefines(void)
 		check_macro_table(lp64_targets[index], lp64_macros);
 	for (index = 0; index < 3; index++)
 		check_macro_table(ilp32_targets[index], ilp32_macros);
+
+	/* __int128 exists on the three 64-bit targets the compiler splits it for. */
+	for (index = 0; index < 3; index++)
+		check_macro_table(all_targets[index], int128_macros);
+	check_macro_table(&zc_target_x86_64_ld64, int128_macros);
+	for (index = 0; index < 4; index++)
+		check_macro_table(new_targets[index], no_int128_macros);
 
 	/* The byte order. */
 	for (index = 0; index < 3; index++)
@@ -2624,7 +2852,27 @@ test_system_header_flag(void)
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
 	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
 
-	/* A macro defined in the main file keeps its replacement tokens unflagged, even when used in a system header's text. */
+	/* A pragma line kept for the text output is the system header's when its macro made the operator, and the user's otherwise. */
+	run_config_init(&config, "#include <pragmac.h>\nPRAGOP\n_Pragma(\"bar\")\nx\n");
+	config.name = main_work;
+	config.standard = PP_STD_C99;
+	config.system_dirs = sys_dirs;
+	config.system_count = 1;
+	config.keep_pragmas = 1;
+	run_text(&config, &result);
+	expect_text(&result, "#pragma foo #pragma bar x", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+
+	/* A predefined macro is the program's own text, except where the text holds long long, an extension that the program did not write. */
+	run_config_init(&config, "__SIZEOF_INT__ __INT64_TYPE__\n");
+	config.target = zc_target_find("i386");
+	run_text(&config, &result);
+	expect_text(&result, "4 long long int", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+
+	/* A macro of the main file has unflagged tokens in the main file, and flagged ones where a system header's text uses it. */
 	run_config_init(&config, "#define MAINM mval\nMAINM\n");
 	config.name = main_work;
 	run_text(&config, &result);
@@ -2746,6 +2994,8 @@ main(void)
 	test_include_errors();
 	test_pragma_once_and_guard();
 	test_line_directive();
+	test_extra_tokens();
+	test_file_without_newline();
 	test_error_directive();
 	test_unknown_directive();
 	test_ident_directive();

@@ -53,8 +53,9 @@ static void remove_feature_macro(struct pp_options *pp_options, const char *name
  * ppc64 and m68k targets.  It follows zc_target_atomic_inline_max: an i386
  * 386 does none of 1, 2, 4 and 8 bytes with its own instructions, a 486 up
  * to 4 and a 586 up to 8; ppc32 and m68k up to 4; ppc64 up to 8.  The GCC
- * names __GCC_ATOMIC_* are not defined: a header that finds them chooses
- * GCC's __atomic_* builtins, which this compiler does not have.
+ * names __GCC_ATOMIC_* and __GCC_HAVE_SYNC_* are not defined, although this
+ * compiler has GCC's __atomic_* and __sync_* builtins: the C library's
+ * headers read the values above.
  */
 struct feature_macro {
 	enum zc_arch arch;
