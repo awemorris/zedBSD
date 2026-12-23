@@ -3792,7 +3792,7 @@ page_transition_report(
 		 * which (while one runs) can hold items the value before lacks, so that the new one cannot be reached from it, or can be
 		 * the new one already.  The value jumps (or stays) then, and the transition that ran is cancelled.
 		 */
-		if (changed && shown && entry->motion >= 0 && entry->duration > 0.0 && pass->page->motions != NULL &&
+		if (changed && shown && entry->motion >= 0 && pass->page->motions != NULL &&
 		    !css_motions_channel_runs(pass->page->motions, element, entry->motion))
 			record->born = pass->number;
 
