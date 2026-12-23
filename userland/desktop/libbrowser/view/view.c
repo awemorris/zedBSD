@@ -7333,9 +7333,9 @@ view_document_arrived(
 		return;
 	}
 
-	/* A strict XHTML document has no HTML parser-blocking script prefetch in this scope. */
+	/* A strict XML document has no HTML parser-blocking script prefetch in this scope. */
 	error = page_document_content(mime, mime_length, &content);
-	if (error == 0 && content == DOM_CONTENT_XHTML) {
+	if (error == 0 && content != DOM_CONTENT_HTML) {
 		view_prefetch_clear(view);
 		view_commit_document(view, bytes, length, url, mime, mime_length);
 		return;

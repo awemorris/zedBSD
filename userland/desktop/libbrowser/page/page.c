@@ -226,7 +226,7 @@ static void page_turn_measure_begin(struct page *page, int alone, int64_t spent)
 static void page_turn_measure_check(struct page *page);
 static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
-static int page_load_xhtml(struct page *page, const unsigned char *bytes, size_t length);
+static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, enum dom_document_content content);
 static int page_xhtml_inline_scripts(struct page *page);
 static int page_xhtml_script_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
@@ -1010,7 +1010,7 @@ page_parse_end(
  * text to the parser as the caller asks (page_load_feed), so that the
  * parse can go as far as the resources it has by now and wait for the
  * others.  The location, the bytes (copied) and the Content-Type are as
- * page_load_begin takes them; an XHTML document is not loaded this way
+ * page_load_begin takes them; an XML document is not loaded this way
  * (EINVAL).  *pieces says whether the bytes may be fed in pieces cut before
  * a "<"; when not, the whole of them is fed at once.  The parse ends with
  * page_load_end; a page destroyed before is aborted.
@@ -1028,11 +1028,11 @@ page_load_start(
 	enum dom_document_content content;
 	int error;
 
-	/* An XHTML document is loaded whole. */
+	/* An XML document is loaded whole. */
 	*pieces = 0;
 	if (mime != NULL) {
 		error = page_document_content(mime, mime_length, &content);
-		if (error == 0 && content == DOM_CONTENT_XHTML)
+		if (error == 0 && content != DOM_CONTENT_HTML)
 			return EINVAL;
 	}
 
@@ -1357,11 +1357,11 @@ page_load_begin(
 	if (error != 0)
 		return error;
 
-	/* An XHTML document is loaded at once. */
+	/* An XML document is loaded at once. */
 	if (mime != NULL) {
 		error = page_document_content(mime, mime_length, &content);
-		if (error == 0 && content == DOM_CONTENT_XHTML)
-			return page_load_xhtml(page, bytes, length);
+		if (error == 0 && content != DOM_CONTENT_HTML)
+			return page_load_xml(page, bytes, length, mime, mime_length, content);
 	}
 
 	/* An HTML document is parsed, and the sheets it links so far start loading; the rest waits for them. */
@@ -1425,7 +1425,7 @@ page_load_file(
 
 	/* Loads its bytes. */
 	if (page_file_xhtml(path))
-		error = page_load_xhtml(page, buffer.data, buffer.length);
+		error = page_load_xml(page, buffer.data, buffer.length, NULL, 0, DOM_CONTENT_XHTML);
 	else
 		error = page_load_html(page, buffer.data, buffer.length);
 	wb_buffer_release(&buffer);
@@ -8088,31 +8088,64 @@ page_record_visited(
 	return 0;
 }
 
-/* Parses a complete XHTML resource before adding any of its nodes to the active Document. */
+/*
+ * Parses a complete XML resource (content says which kind, and mime may name its encoding) before adding any of its
+ * nodes to the active Document.  One that is not well-formed is shown as the document that says so, with none of its
+ * nodes, as in a frame; one that the parser has no support for, or is too large for it, is shown as the text it is.
+ */
 static int
-page_load_xhtml(
+page_load_xml(
 	struct page *page,
 	const unsigned char *bytes,
-	size_t length)
+	size_t length,
+	const char *mime,
+	size_t mime_length,
+	enum dom_document_content content)
 {
 	struct xml_document *model;
 	struct dom_document *parsed;
 	struct dom_node *child;
 	struct vm_cell *root;
 	struct xml_error failure;
+	struct wb_units units;
+	struct wb_buffer text;
+	int encoding;
 	int error;
+
+	/* The text, in the encoding that is told as an HTML document's is. */
+	wb_units_init(&units);
+	wb_buffer_init(&text);
+	encoding = html_encoding_determine(bytes, length, mime, mime_length, WB_ENCODING_NONE);
+	error = wb_encoding_decode(encoding, bytes, length, &units, &page->document->character_set);
+	if (error == 0)
+		error = wb_units_to_utf8(units.data, units.length, &text);
 
 	/* Strict parsing cannot publish a partial source tree. */
 	model = NULL;
 	memset(&failure, 0, sizeof(failure));
-	error = xml_document_parse(&model, bytes, length, &failure);
-	if (error != 0)
+	if (error == 0)
+		error = xml_document_parse_flags(&model, text.data, text.length, XML_PARSE_DECODED, &failure);
+	wb_units_release(&units);
+	wb_buffer_release(&text);
+	if (error == ENOMEM)
 		return error;
+
+	/* What the parser cannot read may be well-formed: its source is shown. */
+	if (error == ENOTSUP || error == EOVERFLOW)
+		return page_load_html_typed(page, bytes, length, "text/plain", strlen("text/plain"));
 
 	/* The existing XML projection retains all namespaces and self-closing tags. */
 	parsed = NULL;
-	error = xml_document_project(page->heap, model, DOM_CONTENT_XHTML, &parsed);
-	xml_document_destroy(model);
+	if (error == 0) {
+		error = xml_document_project(page->heap, model, content, &parsed);
+		xml_document_destroy(model);
+	} else {
+		/* What is wrong with it, in place of what it holds. */
+		content = DOM_CONTENT_XML;
+		error = xml_document_error(page->heap, &failure, "urn:zedbsd:xml-parser-error", content, &parsed);
+	}
+
+	/* Without a tree there is nothing to show. */
 	if (error != 0)
 		return error;
 
@@ -8123,7 +8156,7 @@ page_load_xhtml(
 		return error;
 
 	/* Preserve the original Window and Document identity already installed on this Page. */
-	page->document->content = DOM_CONTENT_XHTML;
+	page->document->content = content;
 	while (parsed->node.first_child != NULL) {
 		child = parsed->node.first_child;
 		error = dom_adopt(page->document, child);
@@ -8156,7 +8189,7 @@ page_load_xhtml(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the validated XHTML graph and supported inline lifecycle are installed. */
+	/* Succeeded: the validated XML graph and supported inline lifecycle are installed. */
 	return 0;
 }
 
@@ -8325,7 +8358,7 @@ page_xhtml_script_eligible(
 	return 1;
 }
 
-/* Selects the actual declared top-level XHTML resource without body sniffing. */
+/* Selects the actual declared top-level XML resource without body sniffing. */
 static int
 page_load_document(
 	struct page *page,
@@ -8339,8 +8372,8 @@ page_load_document(
 
 	if (mime != NULL) {
 		error = page_document_content(mime, mime_length, &content);
-		if (error == 0 && content == DOM_CONTENT_XHTML)
-			return page_load_xhtml(page, bytes, length);
+		if (error == 0 && content != DOM_CONTENT_HTML)
+			return page_load_xml(page, bytes, length, mime, mime_length, content);
 	}
 	return page_load_html_typed(page, bytes, length, mime, mime_length);
 }
