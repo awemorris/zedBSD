@@ -416,8 +416,9 @@ struct loader_decode {
  * decode what the network thread keeps for it.  Under the loader's lock:
  * progress_queued says the request is on its client's progressed list
  * (linked by progress_next), given_head says the head is waiting (1) or was
- * taken (2) with given_status, given_headers and given_url, and
- * given_bytes the body bytes that came since the callback last took them.
+ * taken (2) with given_status, given_headers, given_url and given_timing
+ * (the request's times when the head was handed over), and given_bytes the
+ * body bytes that came since the callback last took them.
  * Of the request's own body that went out: sent_told is how many bytes of it
  * were handed over at the most (the network thread's own; it only grows, a
  * start again does not take it back), and under the lock given_sent is the
@@ -535,6 +536,7 @@ struct net_request {
 	struct wb_buffer given_headers;
 	struct wb_buffer given_url;
 	struct wb_buffer given_bytes;
+	struct net_timing given_timing;
 	size_t sent_told;
 	size_t given_sent;
 	int given_sent_moved;

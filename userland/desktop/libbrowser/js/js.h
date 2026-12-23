@@ -237,6 +237,7 @@ struct js_syntax_error {
 /* Parsing (parser.c). */
 int js_parse(const uint16_t *source, size_t length, unsigned how, struct js_program *program, struct js_syntax_error *error);
 int js_parse_at(const uint16_t *source, size_t length, unsigned how, uint32_t line, uint32_t column, struct js_program *program, struct js_syntax_error *error);
+int js_parse_until(const uint16_t *source, size_t length, unsigned how, int (*stop)(void *context), void *stop_context, struct js_program *program, struct js_syntax_error *error);
 int js_parse_lazy(const uint16_t *units, size_t length, uint32_t origin, uint32_t line, uint32_t column, uint32_t state, struct js_program *program, struct js_syntax_error *error);
 void js_program_release(struct js_program *program);
 int js_syntax_error_kind(const struct js_syntax_error *error);

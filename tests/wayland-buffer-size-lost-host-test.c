@@ -121,6 +121,18 @@ kwl_compose_linear_set(
 	return VK_SUCCESS;
 }
 
+VkResult
+kwl_compose_opaque_prepare(
+	struct kwl_import *import,
+	VkFormat format,
+	VkSampler sampler)
+{
+	(void)import;
+	(void)format;
+	(void)sampler;
+	return VK_SUCCESS;
+}
+
 /*
  * Runs every case and reports the count.
  */

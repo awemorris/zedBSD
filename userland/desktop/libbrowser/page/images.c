@@ -381,6 +381,7 @@ static int images_svg_resource(struct page *page, const struct dom_element *use)
 static void images_svg_document(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_svg_usable(struct page *page, struct page_image *image);
 static void images_unwatch(struct page *page, struct page_image_watch *watch);
+static void images_box_changed(struct page *page, struct dom_element *element);
 
 /*
  * Starts a page's table of images empty.
@@ -3595,8 +3596,23 @@ page_canvas_changed(
 		return;
 	}
 
-	/* A bitmap that came or changed size, of a canvas of the page's own document: its box alone is laid out again, when it had one. */
+	/* A bitmap that came or changed size: the canvas's box is laid out again. */
 	page->canvas_generation++;
+	images_box_changed(page, element);
+}
+
+/*
+ * Lays an element's box out again for another picture: that box alone when
+ * it is of the page's own document (none, when the element had no box in the
+ * last layout: a layout that gives it one makes the box anew, with the
+ * picture it has then).
+ */
+static void
+images_box_changed(
+	struct page *page,
+	struct dom_element *element)
+{
+	/* One of the page's own document: its box alone, when it had one. */
 	if (element->node.document == page->document) {
 		if (page->laid_out && !page->laying_out && !page->gate_verifying && page->painting == 0 && !page_node_has_box(page, &element->node))
 			return;
@@ -3706,11 +3722,14 @@ page_image_host(
 		return error;
 
 	/*
-	 * A new source whose image this call decoded at once (data:, blob:, a page with no loader) shows it: its box is laid out
-	 * again.  The recorder's scope, which ran before, told an image the table had from what the box showed.
+	 * A new source whose image is there shows it now: its box is laid out again, unless it shows that picture already (the
+	 * same source set again).  The recorder's scope, which ran when the source was set, did not see an image that came into
+	 * the table since: this call decoded it (data:, blob:, a page with no loader), or another element or a layout did.  In a
+	 * frame's document only the call that decodes it tells, which has every box laid out again.
 	 */
-	if (restart && !known && !image->failed && !images_on_way(image))
-		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	if (restart && !image->failed && !images_on_way(image) && dom_is_connected(&element->node) &&
+	    (!known || (element->node.document == page->document && !page_node_shows(page, &element->node, &image->bitmap, density))))
+		images_box_changed(page, element);
 
 	/* Succeeded: the state of the image. */
 	if (state != NULL) {

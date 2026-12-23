@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		9
+#define BROWSER_API_VERSION		10
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -630,6 +630,58 @@ struct browser_open_request {
 	int noopener;
 };
 
+/* What the clipboard callback is asked (struct browser_clipboard_request's operation). */
+enum browser_clipboard_operation {
+	/* Put the request's items on the system's clipboard, in place of what is there, and answer whether it is done. */
+	BROWSER_CLIPBOARD_WRITE,
+	/* Read the clipboard for a paste the person made, and answer with what it holds. */
+	BROWSER_CLIPBOARD_READ,
+	/* The read of that number is over without its answer (it took too long, or the page went away); this is not answered. */
+	BROWSER_CLIPBOARD_CANCEL
+	/* A later library may ask more under the same BROWSER_API_VERSION: a program returns ENOTSUP for one it does not know. */
+};
+
+/* A form of what the clipboard holds: its MIME type (text/plain is UTF-8, without a NUL at its end) and its bytes. */
+struct browser_clipboard_item {
+	const char *type;
+	const void *data;
+	size_t length;
+};
+
+/*
+ * What a view asks of the program's clipboard.  Every pointer is valid
+ * during the call only.
+ *
+ * - id: the request's number, which its answer names (never 0).  It is the
+ *   view's own: another view may use the same.  A view has one read out at
+ *   a time.
+ * - items, item_count: what to write, the richest form first (a program
+ *   writes the types it can, and answers ENOTSUP when it can none); for a
+ *   read, the types the engine takes, the one it likes most first, with
+ *   data NULL and length 0 (the program reads no other).
+ * - limit: the longest an item of the answer may be, in bytes; a longer one
+ *   is answered with EFBIG, and never cut (0 but for a read).
+ *
+ * BROWSER_CLIPBOARD_READ comes only for a paste the person asked for (the
+ * keys, or the program's menu), never for a script; BROWSER_CLIPBOARD_WRITE
+ * for the person's copy and cut, and for a script within the person's
+ * activation.  The program must not wait for the clipboard's owner in the
+ * callback: it answers when it knows, from inside the callback or later.
+ * The engine waits two seconds for either's answer, and holds the person's
+ * further input for no longer: a read is then cancelled, and a write taken
+ * as failed without a word (what was being cut stays in its field, and an
+ * answer that comes later is dropped).
+ * The program keeps what is copied and pasted, and how long it is, out of
+ * its logs.
+ */
+struct browser_clipboard_request {
+	uint64_t id;
+	enum browser_clipboard_operation operation;
+	const struct browser_clipboard_item *items;
+	size_t item_count;
+	size_t limit;
+};
+
 /*
  * The program's callbacks (any may be NULL) and the pointer they get back.
  *
@@ -684,6 +736,11 @@ struct browser_open_request {
  *   later, and returns 0, or an errno value when it cannot (the page's
  *   request then fails).  The engine asks only within a page's user
  *   activation.  NULL: the program cannot, and the page sees no full screen.
+ * - clipboard: the person or a page writes the clipboard, or the person
+ *   pastes (see struct browser_clipboard_request); the program returns 0
+ *   and answers the request (browser_view_clipboard_answer), or returns an
+ *   errno value, which is the answer unless it gave one already.  NULL:
+ *   nothing is copied or cut, and a paste finds nothing.
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -705,6 +762,7 @@ struct browser_callbacks {
 	void (*authenticate)(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 	int (*open_window)(void *context, struct browser_view *view, const struct browser_open_request *request);
 	int (*fullscreen)(void *context, struct browser_view *view, int on);
+	int (*clipboard)(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 };
 
 /*
@@ -1054,6 +1112,27 @@ int browser_view_request_image(struct browser_view *view, float x, float y);
  * are unchanged but for the callbacks' new member (BROWSER_API_VERSION 6).
  */
 int browser_view_authenticator_answer(struct browser_view *view, uint64_t id, const struct browser_authenticator_result *result);
+
+/*
+ * Answers a request of the clipboard callback, on the program's thread: id
+ * is the request's number, and error 0 or why it could not be done (ENOENT:
+ * nothing of the types asked for, EFBIG, ETIMEDOUT, EBUSY, ...).
+ *
+ * For a read with error 0, items are what the clipboard holds of the types
+ * asked for, and count how many; they are copied.  An item of another type
+ * is passed over, one longer than the limit makes the answer EFBIG, and none
+ * at all is ENOENT.  For a write, and with an error, items is NULL and
+ * count 0.  The text the person cuts leaves its field once its write is
+ * answered with 0, and a script's writeText is fulfilled then; a script's
+ * execCommand does not wait for the answer.
+ *
+ * Returns 0, EINVAL, or ENOMEM (the request is then over, as if answered
+ * so).  The answer to a request that is over, or that never was, is dropped
+ * and reports 0.  Destroying the view ends its requests without a CANCEL:
+ * none of them is answered.  (BROWSER_API_VERSION 10: the callback and this
+ * call.)
+ */
+int browser_view_clipboard_answer(struct browser_view *view, uint64_t id, int error, const struct browser_clipboard_item *items, size_t count);
 
 /*
  * A page that does not respond (the program's question "this page isn't

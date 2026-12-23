@@ -154,8 +154,9 @@ kl_window_close(
 		}
 	}
 
-	/* What was queued for it. */
+	/* What was queued for it, and its pastes. */
 	window_purge(app, window);
+	android_clipboard_close(window);
 
 	/* The window under it is shown, drawn again, and has the focus. */
 	top = android_window_top(app);

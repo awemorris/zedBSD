@@ -393,6 +393,27 @@ struct layout_svg_fo {
 	struct css_transform_op op;
 };
 
+/*
+ * How many max-content widths a box keeps.  A box is measured in turn with
+ * its maximum width and with that set aside, and with its height automatic,
+ * as it is and flexed, before its parent settles; were fewer kept, each
+ * would measure another's away, at every level of a nest.
+ */
+#define LAYOUT_KEPT_WIDTHS	4
+
+/*
+ * A max-content width a box was measured to have, with a hash of what it was
+ * measured under: the box's own sizes and the containing block's height,
+ * but not the room, which it does not depend on.  rest is the hash without
+ * the heights, which the content of many boxes does not read.
+ */
+struct layout_kept_width {
+	layout_unit width;
+	int known;
+	uint64_t key;
+	uint64_t rest;
+};
+
 struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
@@ -453,6 +474,8 @@ struct layout_box {
 	/* The alignment written safe: an overflowing box starts at the area's start instead. */
 	int static_x_safe;
 	int static_y_safe;
+	/* The static position is aligned in the content box of its Grid or Flex parent, whose final size is known only once the parent is placed. */
+	int static_fills_parent;
 	/* Definite Grid area supplies the containing block for explicit insets. */
 	int static_grid_area;
 	/*
@@ -660,13 +683,8 @@ struct layout_box {
 	const layout_unit *grid_row_hint;
 	int grid_row_hint_count;
 
-	/*
-	 * The width the box's content takes laid out without a limit (its
-	 * max-content width), once it has been measured for shrinking to fit;
-	 * the measurement does not depend on the room, so it is made once.
-	 */
-	layout_unit max_content;
-	int max_content_known;
+	/* The widths the box's content takes laid out without a limit (its max-content width), once measured: the last used first. */
+	struct layout_kept_width max_content[LAYOUT_KEPT_WIDTHS];
 
 	/*
 	 * The width of the box's content laid out in no room (its min-content
@@ -749,6 +767,8 @@ struct layout_box {
 	int logical_root;
 	/* Set while a flex container lays the item out: its main size is not definite for its children's percentages. */
 	int height_indefinite;
+	/* Set while a column measures its width with a picture at the picture's own height: the picture's height limits count, which its flex container applies otherwise. */
+	int own_limits;
 
 	/*
 	 * What a block's layout was last made with (layout_block records it): the containing block's width, the room the
@@ -1600,7 +1620,13 @@ layout_unit layout_clearance(const struct layout_tree *tree, int clear);
 layout_unit layout_float_floor(const struct layout_tree *tree, int clear);
 layout_unit layout_floats_bottom(const struct layout_tree *tree);
 int layout_shrink_to_fit(struct layout_tree *tree, struct layout_box *box, layout_unit room);
+void layout_forget_widths(struct layout_box *box);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
+int layout_content_widths(struct layout_tree *tree, struct layout_box *box, layout_unit *most, layout_unit *least);
+int layout_carried_width(const struct layout_tree *tree, const struct layout_box *box, layout_unit *width);
+int layout_ratio_floor(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
+int layout_length_keyword(const struct css_length *length);
+int layout_measures_widths(const struct layout_tree *tree);
 int layout_max_content_unlimited(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_min_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_narrowest(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
@@ -1684,6 +1710,7 @@ int layout_table(struct layout_tree *tree, struct layout_box *box);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
 layout_unit layout_flex_content_width(const struct layout_box *box);
+int layout_flex_picture_width(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, layout_unit *width);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 void layout_font_language(const struct css_style *style, struct text_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);

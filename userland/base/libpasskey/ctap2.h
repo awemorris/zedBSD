@@ -12,8 +12,9 @@
  *
  * Every function answers 0, or an errno value: EPROTO when the key answered
  * with a CTAP2 status other than success (the status is then in the
- * device's last_status), EBADMSG for an answer that is not well formed, or
- * the transport's error.
+ * device's last_status, and pk_ctap2_failure() says what it means for the
+ * PIN), EBADMSG for an answer that is not well formed, or the transport's
+ * error.
  */
 
 #ifndef LIBPASSKEY_CTAP2_H
@@ -34,7 +35,7 @@
 #define PK_CTAP2_GET_NEXT_ASSERTION	0x08U
 #define PK_CTAP2_SELECTION		0x0bU
 
-/* The statuses the library and its callers act on. */
+/* The statuses the library and its callers act on (CTAP 2.1 section 8.2; 0x36 is PUAT_REQUIRED there). */
 #define PK_CTAP2_OK			0x00U
 #define PK_CTAP2_NOT_ALLOWED		0x30U
 #define PK_CTAP2_CREDENTIAL_EXCLUDED	0x19U
@@ -49,6 +50,38 @@
 #define PK_CTAP2_PIN_REQUIRED		0x36U
 #define PK_CTAP2_PIN_POLICY_VIOLATION	0x37U
 #define PK_CTAP2_USER_ACTION_TIMEOUT	0x2fU
+#define PK_CTAP2_PIN_TOKEN_EXPIRED	0x38U		/* CTAP 2.0's; reserved in CTAP 2.1 */
+#define PK_CTAP2_UV_BLOCKED		0x3cU		/* the key's own user verification is off after failures */
+#define PK_CTAP2_UV_INVALID		0x3fU		/* the key's own user verification failed: it may be tried again */
+
+/*
+ * What a failed function means for the key's PIN and user verification, as
+ * pk_ctap2_failure() gives it: each is another thing for the user to do.
+ *
+ * NONE: no failure.  DEVICE: no status came from the key (the errno value
+ * says what happened).  PIN_WRONG: the PIN is not the key's; a key whose
+ * GetInfo has force_pin_change gives it for the right PIN too.  PIN_TOKEN:
+ * the PIN token was refused or is too old, which says nothing of the PIN: a new token is
+ * to be had.  PIN_REPLUG: no PIN is taken until the key is unplugged and
+ * plugged in again.  PIN_LOCKED: no PIN is taken until the key is reset.
+ * PIN_NOT_SET: the key has no PIN.  PIN_REQUIRED: the command needs a PIN
+ * token.  PIN_POLICY: the key refuses this PIN (too short), or wants a new
+ * one first.  UV_BLOCKED: the key's own user verification is off: the PIN
+ * is the way.  UV_FAILED: it failed, and may be tried again.  STATUS: any
+ * other status, in last_status.
+ */
+#define PK_FAILURE_NONE			0U
+#define PK_FAILURE_DEVICE		1U
+#define PK_FAILURE_PIN_WRONG		2U
+#define PK_FAILURE_PIN_TOKEN		3U
+#define PK_FAILURE_PIN_REPLUG		4U
+#define PK_FAILURE_PIN_LOCKED		5U
+#define PK_FAILURE_PIN_NOT_SET		6U
+#define PK_FAILURE_PIN_REQUIRED		7U
+#define PK_FAILURE_PIN_POLICY		8U
+#define PK_FAILURE_UV_BLOCKED		9U
+#define PK_FAILURE_UV_FAILED		10U
+#define PK_FAILURE_STATUS		11U
 
 /* GetInfo's versions and options, as bits. */
 #define PK_INFO_FIDO_2_0		0x0001U
@@ -68,7 +101,8 @@
  * The longest credential ID kept, the longest COSE key (room for an RSA
  * 2048 key), the longest authenticator data (extensions follow the key), the
  * longest signature, the longest attestation statement and attestation
- * format kept (with the NUL), and the longest user handle (WebAuthn: 64 bytes).
+ * format kept (with the NUL), the longest user handle (WebAuthn: 64 bytes),
+ * and the most bytes kept of a user's name and display name (without the NUL).
  */
 #define PK_CREDENTIAL_ID_MAX		1024U
 #define PK_COSE_KEY_MAX			512U
@@ -77,6 +111,7 @@
 #define PK_ATT_STMT_MAX			4096U
 #define PK_FORMAT_MAX			32U
 #define PK_USER_HANDLE_MAX		64U
+#define PK_USER_NAME_MAX		64U
 
 /* The COSE algorithms WebAuthn asks for most: ES256, EdDSA and RS256. */
 #define PK_COSE_ES256			(-7)
@@ -111,7 +146,8 @@ struct pk_transport {
 
 /*
  * A key: its transport, what it waits for (keepalive), how long a command
- * may take, and the last CTAP2 status it answered.
+ * may take, and the CTAP2 status of its last answer (PK_CTAP2_OK when the
+ * last command had no answer).
  */
 struct pk_device {
 	struct pk_transport transport;
@@ -121,7 +157,10 @@ struct pk_device {
 	uint8_t last_status;
 };
 
-/* What GetInfo says. */
+/*
+ * What GetInfo says.  force_pin_change is 1 when the key gives no PIN token
+ * until its PIN is changed (forcePINChange), 0 when not or not said.
+ */
 struct pk_info {
 	unsigned versions;
 	unsigned options;
@@ -131,6 +170,19 @@ struct pk_info {
 	uint32_t min_pin_length;
 	uint32_t max_credential_count;
 	uint32_t max_credential_id_length;
+	int force_pin_change;
+};
+
+/*
+ * What the key says of its PIN (getPINRetries): how many wrong PINs it still
+ * takes before it locks (retries_given is 0 when it did not say), and
+ * whether it must be unplugged and plugged in again before it takes any
+ * PIN (power_cycle, powerCycleState: 0 when not, or when it did not say).
+ */
+struct pk_pin_state {
+	int retries_given;
+	unsigned retries;
+	int power_cycle;
 };
 
 /*
@@ -208,7 +260,11 @@ struct pk_assertion_request {
 /*
  * The key's answer: the credential it used, the authenticator data and the
  * signature (DER); the user handle of a resident credential (size 0 when
- * the answer has none); and how many assertions the key holds in all
+ * the answer has none), with the user's name and display name, for the user
+ * to choose an account by (each empty when the answer has none, which it
+ * has only after user verification): valid UTF-8, cut between two
+ * characters to PK_USER_NAME_MAX bytes, but any character the key says,
+ * control characters too; and how many assertions the key holds in all
  * (number_of_credentials, only in the first answer, 0 when the answer does
  * not say: one).  The others are read with pk_ctap2_get_next_assertion.
  */
@@ -221,6 +277,8 @@ struct pk_assertion_reply {
 	size_t signature_size;
 	uint8_t user_handle[PK_USER_HANDLE_MAX];
 	size_t user_handle_size;
+	char user_name[PK_USER_NAME_MAX + 1U];
+	char user_display_name[PK_USER_NAME_MAX + 1U];
 	uint32_t number_of_credentials;
 };
 
@@ -235,6 +293,8 @@ void pk_device_init(struct pk_device *device, const struct pk_transport *transpo
 int pk_hid_transport(struct pk_transport *transport, struct pk_hid *hid);
 int pk_ctap2_get_info(struct pk_device *device, struct pk_info *info);
 unsigned pk_ctap2_choose_protocol(const struct pk_info *info);
+unsigned pk_ctap2_failure(const struct pk_device *device, int error);
+int pk_ctap2_pin_state(struct pk_device *device, unsigned protocol, struct pk_pin_state *state);
 int pk_ctap2_pin_retries(struct pk_device *device, unsigned protocol, unsigned *retries);
 int pk_ctap2_set_pin(struct pk_device *device, unsigned protocol, const char *pin);
 int pk_ctap2_change_pin(struct pk_device *device, unsigned protocol, const char *current, const char *pin);
