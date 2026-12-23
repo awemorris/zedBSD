@@ -557,7 +557,8 @@ struct page_child_tree {
 /*
  * The run of the person's input that moves one scroll container that snaps (page/snap.c), from its first move to when it
  * comes to rest on a snap position: where it started, how far it may go on each axis before a position that may not be
- * passed (-HUGE_VAL and HUGE_VAL where there is none), and when its last input came (the page's time).  The positions
+ * passed (-HUGE_VAL and HUGE_VAL where there is none), how much of its way a script took back by putting the scroller
+ * where the run started (page_snap_place), and when its last input came (the page's time).  The positions
  * are the layout's pixels.  The scroller is a root of the heap; NULL: no run is under way.
  */
 struct page_snap {
@@ -568,6 +569,8 @@ struct page_snap {
 	double high_x;
 	double low_y;
 	double high_y;
+	double lost_x;
+	double lost_y;
 	double input_at;
 };
 
@@ -984,6 +987,8 @@ struct page {
 	uint32_t painted_fonts_hidden;
 	/* The last number given to a document's web fonts. */
 	uint32_t font_scopes;
+	/* The last number given to a web font a script declared (document.fonts and FontFace). */
+	uint32_t fonts_script_id;
 	uint32_t laid_out_fonts;
 	/* A web font was read while a script ran and waits for the page's next turn. */
 	int fonts_held;
@@ -1441,6 +1446,9 @@ int page_fonts_loading_scope(const struct page *page, uint32_t scope);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
+int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
 
 /* Scripts, events and time (script.c). */

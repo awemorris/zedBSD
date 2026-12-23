@@ -404,8 +404,10 @@ vm_object_put_release_quiet_locked(
 	quiet = object->writeback_error == 0 &&
 	    object->write_file == NULL &&
 	    !vm_object_has_dirty_pages_locked(object);
-	if (quiet && !needs_room)
+	if (quiet && !needs_room) {
 		object->store_mapped = 0;
+		object->lost_error = 0;
+	}
 	spin_unlock_irqrestore(&object->lock, irq);
 	if (!quiet)
 		return VM_OBJECT_QUIET_TEARDOWN;
@@ -482,6 +484,7 @@ vm_object_put_release_early_locked(
 	    object->write_file == NULL &&
 	    !vm_object_has_dirty_pages_locked(object);
 	object->store_mapped = 0;
+	object->lost_error = 0;
 
 	spin_unlock_irqrestore(&object->lock, irq);
 
@@ -542,6 +545,7 @@ vm_object_put_release_anonymous_locked(
 	/* No mapping can store into a page any more. */
 	irq = spin_lock_irqsave(&object->lock);
 	object->store_mapped = 0;
+	object->lost_error = 0;
 	spin_unlock_irqrestore(&object->lock, irq);
 
 	/* Drops the mapping and refuses new operations while the pins last. */
@@ -697,9 +701,10 @@ retry_mapping:
 	if ((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0)
 		HAL_FATAL("released VM object entered final teardown");
 
-	/* With the last mapping gone, no mapping can store into a page. */
+	/* With the last mapping gone, no mapping can store into a page, and none is left to tell of a loss. */
 	irq = spin_lock_irqsave(&object->lock);
 	object->store_mapped = 0;
+	object->lost_error = 0;
 	spin_unlock_irqrestore(&object->lock, irq);
 
 	/*
