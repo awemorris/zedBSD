@@ -3067,7 +3067,7 @@ browser_view_wheel_notify(
 	view_page_time_sync(view);
 
 	/* Over a frame of another agent, the frame's wheel. */
-	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0, 0U);
+	routed = view_route_pointer(view, x, y, "wheeltold", 0, modifiers, delta_x, delta_y, 0, 0U);
 	if (routed)
 		return 0;
 
@@ -9457,6 +9457,10 @@ view_key_default(
 	if (alt || meta)
 		return 0;
 
+	/* The keys that scroll are the editing's where they edit. */
+	if (named != VIEW_KEY_TAB && named != VIEW_KEY_ENTER && page_key_edits(view->page, key, shift))
+		return 0;
+
 	/* The focus, the activation and scrolling. */
 	error = 0;
 	switch (named) {
@@ -9556,6 +9560,49 @@ view_history_do(
 		(void)browser_view_go(view, 0);
 	else if (action == VIEW_HISTORY_STOP)
 		view_stop_load(view, 1);
+}
+
+/* Scrolls what is around the iframe of a frame of another agent by a wheel or a key's step the frame did not use. */
+void
+view_scroll_around(
+	struct browser_view *view,
+	struct dom_element *element,
+	int step,
+	double delta_x,
+	double delta_y)
+{
+	int moved;
+	int error;
+
+	/* The page as it is laid out now. */
+	if (view->page == NULL)
+		return;
+	error = view_update(view);
+	if (error != 0)
+		return;
+
+	/* The innermost scroller around the iframe that can move. */
+	if (step != PAGE_SCROLL_NONE)
+		moved = page_scroll_step(view->page, &element->node, step);
+	else
+		moved = page_scroll_chain_by(view->page, &element->node, delta_x, delta_y);
+	if (moved) {
+		view_changed(view);
+		return;
+	}
+
+	/* The page, by the vertical distance (it does not scroll sideways yet). */
+	if (step == PAGE_SCROLL_TOP) {
+		view_scroll_to(view, VIEW_SCROLL_TOP);
+		return;
+	}
+	if (step == PAGE_SCROLL_BOTTOM) {
+		view_scroll_to(view, VIEW_SCROLL_BOTTOM);
+		return;
+	}
+	if (step != PAGE_SCROLL_NONE)
+		page_scroll_step_distance(step, (double)view->height, &delta_x, &delta_y);
+	view_user_scroll(view, layout_from_px((float)delta_y));
 }
 
 /* Finds which of the keys with a default action a DOM key name is (VIEW_KEY_OTHER for the rest). */

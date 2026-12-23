@@ -71,7 +71,9 @@ struct paint_scene *view_remotes_scene(void *context, uint64_t frame, layout_uni
 /*
  * Hands a pointer's or a key's input to a frame (its viewport's place for
  * a pointer), on the page's own thread: type is the DOM's event type
- * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup"), or "leave" when the mouse leaves the frame.
+ * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup"), "leave" when the mouse leaves the frame, or "wheeltold"
+ * for a wheel the program has scrolled the page for (the frame hears of it and scrolls nothing).
+ * A wheel the frame's page does not stop scrolls the frame, or what is around it when nothing in it can move.
  * A press (mousedown, or a tap's below) that was handed over makes the frame the
  * keys' until it said whether it took the focus (view_remotes_focus, which runs
  * before a press, so that what the frame hears of the focus is in order).
@@ -182,6 +184,13 @@ void view_remotes_presented(struct view_remotes *remotes);
 #define VIEW_HISTORY_STOP 4
 int view_history_of_key(const char *key, uint32_t modifiers);
 void view_history_do(struct browser_view *view, int action);
+
+/*
+ * Scrolls what is around an iframe whose frame of another agent did not use a wheel or a key, on the page's own thread
+ * (view.c): the innermost scroller around it that can move, or the page, by a key's step (a PAGE_SCROLL_) or, for
+ * PAGE_SCROLL_NONE, by a wheel's distance in pixels.
+ */
+void view_scroll_around(struct browser_view *view, struct dom_element *element, int step, double delta_x, double delta_y);
 
 /* Makes a frame's page on its thread (view.c): the view's fonts, console, loader and instance, the size it is laid out at, its heap's stack to here. */
 int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, float zoom, int dark, int screen_width, int screen_height, struct page_heap *shared, struct page **page);
