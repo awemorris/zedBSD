@@ -117,13 +117,12 @@ struct page_script {
  * while all of them are busy; a smaller one is then parsed on the page's
  * thread, where it came, at once.
  *
- * Decoding, parsing and scoping 64 KiB of a page's minified script takes 6 to
- * 10 ms on a fast desktop processor.  A small in-order one of 1 GHz takes 6 to
- * 8 times as long for a large script, so about 50 ms for this one: near where
- * a person notices that the page does not answer.  What is larger is worth the
- * switch to another thread.
+ * Decoding, parsing and scoping a page's minified script of this size takes 3
+ * to 5 ms on a fast desktop processor, but 40 to 65 ms on a small in-order one
+ * of 1 GHz: about 50 ms, near where a person notices that the page does not
+ * answer.  What is larger is worth the switch to another thread.
  */
-#define SCRIPT_PREPARE_BUSY_MIN 65536U
+#define SCRIPT_PREPARE_BUSY_MIN 32768U
 
 /* The most units of a charset attribute that name an encoding. */
 #define SCRIPT_LABEL_MAX 64U
