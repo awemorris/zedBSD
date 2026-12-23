@@ -1105,15 +1105,20 @@ static const struct cascade_hint_keyword cascade_clear[] = {
 	{ NULL, NULL }
 };
 
-/* An SVG presentation attribute: its name (the property it sets), the name's length, and whether a bare number is in pixels. */
+/* How the bare numbers of an SVG presentation attribute are read: as the CSS parser reads them, as one length in pixels, or as transform-origin's lengths in pixels. */
+#define CASCADE_SVG_VALUE	0
+#define CASCADE_SVG_LENGTH	1
+#define CASCADE_SVG_ORIGIN	2
+
+/* An SVG presentation attribute: its name (the property it sets), the name's length, and how its numbers are read. */
 struct cascade_svg_hint {
 	const char *name;
 	size_t length;
-	int svg_length;
+	int numbers;
 };
 
 /* The SVG presentation attributes, in the order their declarations are made. */
-#define CASCADE_SVG_HINT(name, svg_length) { name, sizeof(name) - 1U, svg_length }
+#define CASCADE_SVG_HINT(name, numbers) { name, sizeof(name) - 1U, numbers }
 static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("fill", 0), CASCADE_SVG_HINT("stroke", 0), CASCADE_SVG_HINT("color", 0), CASCADE_SVG_HINT("opacity", 0),
 	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-family", 0),
@@ -1122,7 +1127,7 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
-	CASCADE_SVG_HINT("overflow", 0)
+	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -1153,6 +1158,9 @@ static int cascade_hint_svg_transform(struct wb_units *units, const struct vm_st
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_origin(struct wb_units *units, const struct vm_string *value);
+static int cascade_hint_white(uint16_t unit);
+static int cascade_hint_bare_number(const struct vm_string *value, size_t start, size_t end);
 static int cascade_svg_hint_of(const struct vm_string *name);
 static int cascade_hint_add(struct css_engine *engine, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
 static int cascade_hint_parse(struct css_engine *engine, struct wb_arena *scratch, enum cascade_hint_kind kind, const uint16_t *text, size_t length, const struct css_declaration **declarations, size_t *count);
@@ -7969,8 +7977,10 @@ cascade_presentational(
 		for (index = 0; error == 0 && index < CASCADE_SVG_HINT_COUNT; index++) {
 			if (svg_values[index] == NULL)
 				continue;
-			if (cascade_svg_hints[index].svg_length)
+			if (cascade_svg_hints[index].numbers == CASCADE_SVG_LENGTH)
 				error = cascade_hint_svg_length(&units, cascade_svg_hints[index].name, svg_values[index]);
+			else if (cascade_svg_hints[index].numbers == CASCADE_SVG_ORIGIN)
+				error = cascade_hint_svg_origin(&units, svg_values[index]);
 			else
 				error = cascade_hint_value(&units, cascade_svg_hints[index].name, svg_values[index]);
 		}
@@ -8702,6 +8712,104 @@ cascade_hint_svg_length(
 	if (error == 0)
 		error = cascade_hint_ascii(units, "px;");
 	return error;
+}
+
+/*
+ * Appends the transform-origin declaration an SVG transform-origin attribute gives: each word that is a bare number is in
+ * pixels, and the rest (keywords, percentages, lengths with units and calculations) is left as it is.  A value that
+ * could end the declaration or start another or a comment, or with unbalanced parentheses, gives none.
+ */
+static int
+cascade_hint_svg_origin(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	size_t index;
+	size_t start;
+	uint16_t unit;
+	int depth;
+	int found;
+	int error;
+
+	/* Only letters, digits and what numbers and calculations are written with are copied. */
+	found = 0;
+	depth = 0;
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (cascade_hint_white(unit))
+			continue;
+		if ((unit < '0' || unit > '9') && (unit < 'a' || unit > 'z') && (unit < 'A' || unit > 'Z') &&
+		    unit != '.' && unit != '+' && unit != '-' && unit != '%' && unit != '(' && unit != ')' && unit != ',' &&
+		    unit != '*' && unit != '/')
+			return 0;
+		if (unit == '/' && index + 1U < value->length && vm_string_at(value, index + 1U) == '*')
+			return 0;
+		if (unit == '(')
+			depth++;
+		if (unit == ')') {
+			depth--;
+			if (depth < 0)
+				return 0;
+		}
+		found = 1;
+	}
+
+	/* White space alone is not a hint. */
+	if (!found || depth != 0)
+		return 0;
+
+	/* The words one by one, a space before each (a function's spaces do not end its word). */
+	error = cascade_hint_ascii(units, "transform-origin:");
+	index = 0;
+	while (index < value->length && error == 0) {
+		if (cascade_hint_white(vm_string_at(value, index))) {
+			index++;
+			continue;
+		}
+		error = cascade_hint_ascii(units, " ");
+		for (start = index; index < value->length && error == 0; index++) {
+			unit = vm_string_at(value, index);
+			if (depth == 0 && cascade_hint_white(unit))
+				break;
+			if (unit == '(')
+				depth++;
+			if (unit == ')')
+				depth--;
+			error = wb_units_append_code_point(units, unit);
+		}
+		if (error == 0 && cascade_hint_bare_number(value, start, index))
+			error = cascade_hint_ascii(units, "px");
+	}
+	if (error == 0)
+		error = cascade_hint_ascii(units, ";");
+	return error;
+}
+
+/* Tells whether a code unit is ASCII white space. */
+static int
+cascade_hint_white(
+	uint16_t unit)
+{
+	return unit == ' ' || unit == '\t' || unit == '\n' || unit == '\r' || unit == '\f';
+}
+
+/* Tells whether a word of a value is a number with no unit (it ends in a digit and has no other letter than an exponent's). */
+static int
+cascade_hint_bare_number(
+	const struct vm_string *value,
+	size_t start,
+	size_t end)
+{
+	size_t index;
+	uint16_t unit;
+
+	for (index = start; index < end; index++) {
+		unit = vm_string_at(value, index);
+		if ((unit < '0' || unit > '9') && unit != '.' && unit != '+' && unit != '-' && unit != 'e' && unit != 'E')
+			return 0;
+	}
+	unit = vm_string_at(value, end - 1U);
+	return unit >= '0' && unit <= '9';
 }
 
 /* Finds the SVG presentation attribute of a name in cascade_svg_hints (-1: the name is none). */
