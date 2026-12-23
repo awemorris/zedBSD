@@ -545,6 +545,7 @@ static const struct i386_form i386_forms[] = {
 	{ "sahf", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0x9E, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
 	{ "leave", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xC9, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
 	{ "nop", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0x90, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "pause", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xF3, 0x90 }, I386_MODRM_NONE, -1, -1, -1 },
 	{ "ret", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_MODE_GCC, 1, { 0xC3, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
 	{ "ret", 1, { I386F_IMM16, I386F_NONE, I386F_NONE }, I386_SZ_MODE_GCC, 1, { 0xC2, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
 	{ "retw", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xC3, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },

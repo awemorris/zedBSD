@@ -775,7 +775,7 @@ test_cross_cutting_errors(void)
 	int status;
 
 	/* Another target has no asm statements yet. */
-	status = open_source(&unit, "i386", "void f(void)\n{ __asm__(\"nop\"); }\n", FE_STD_C89, 0);
+	status = open_source(&unit, "m68k", "void f(void)\n{ __asm__(\"nop\"); }\n", FE_STD_C89, 0);
 	if (status == 0) {
 		status = fe_test_compile(&unit);
 		CHECK_I64(status, -1);
