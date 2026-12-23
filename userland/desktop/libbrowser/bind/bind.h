@@ -88,7 +88,7 @@ enum bind_location_part_index {
 	BIND_LOCATION_HASH
 };
 
-struct canvas_surface;
+struct canvas_spares;
 struct css_animation;
 struct css_canvas_font;
 struct css_engine;
@@ -551,7 +551,10 @@ struct bind_remote_source {
  * a window of another agent named by its number (BIND_REMOTE_WINDOW: the
  * number slot gives for the index-th frame of the parent or of the top; 0
  * for a frame that shows no window, ENOENT when there is none) and, of a
- * window, what it is itself (self).
+ * window, what it is itself (self).  A number may name a window of the
+ * caller's own agent, the top-level one of another frame that shares it:
+ * local gives that window (NULL when it is another agent's), which a script
+ * sees itself, not through a proxy.
  * post takes a message's tape (it is the callee's then, released on either
  * outcome) with the origin it may go to ("*", or one serialized: "null"
  * goes to no window) and the sender's; navigate points the window at a URL (resolved already); name tells
@@ -600,6 +603,7 @@ struct bind_remote_calls {
 	void (*port_forget)(void *context, struct bind_window *window);
 	int (*slot)(void *context, int kind, uint64_t frame, size_t index, uint64_t *number);
 	uint64_t (*self)(void *context, int which);
+	struct bind_window *(*local)(void *context, uint64_t number);
 	int (*history)(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 };
 
@@ -774,6 +778,8 @@ struct bind_host {
 	/* Computes the style the engine keeps for an element, whose custom properties are good until the engine is made anew (ENOENT: not in the document; may be NULL). */
 	int (*custom_style)(void *context, struct dom_element *element, struct css_style *style);
 	void (*scroll_to)(void *context, double x, double y);
+	/* Has the content a node is in shown where content-visibility auto skips it, before a scroll brings the node into view (may be NULL). */
+	void (*scroll_reveal)(void *context, struct dom_node *node);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
 	void (*rendering)(void *context);
 	/* Whether a round of timers should end now, its rest left for the next round (an input waits; may be NULL: never). */
@@ -834,7 +840,7 @@ struct bind_host {
 	/* A canvas's picture changed: resized 1 when its bitmap came, went or changed size (the page is laid out again), 0 when it was only drawn on (painted again; may be NULL). */
 	void (*canvas_changed)(void *context, struct dom_element *element, int resized);
 	/* The list a canvas is put on while it keeps a spare picture, which the page sweeps (NULL: none). */
-	struct canvas_surface **canvas_spares;
+	struct canvas_spares *canvas_spares;
 	/*
 	 * The picture an element gives a canvas to draw (an <img>): its decoded bitmap, or NULL when it has none to draw now
 	 * (not loaded yet, or no source).  *flags is set to BIND_PICTURE_BROKEN for an image that failed to load, and
@@ -904,6 +910,11 @@ struct bind_host {
 	int (*focus)(void *context, struct dom_element *element, int how);
 	/* The frame element of a child window, known from its creation (its scripts may read it at once). */
 	struct dom_element *frame;
+	/*
+	 * The list the window is put on until it is freed (NULL: none), which its frames' windows are put on too: a host
+	 * that goes while the heap stays ends them all with it (bind_windows_retire).
+	 */
+	struct bind_window **windows;
 	/*
 	 * Gives an iframe's browsing context a thread of its own, before its
 	 * first document (0, or why not: it then has none, and its parent goes
@@ -1038,6 +1049,11 @@ int bind_document_fonts_settle(struct dom_document *document);
 void bind_window_destroy(struct bind_window *window);
 /* Cancels detached context tasks while saved script references remain valid. */
 void bind_window_detach(struct bind_window *window);
+/* Ends a host's own window and every other on its list (bind_host.windows), as it goes before their heap: they stay as detached windows that ask no host. */
+void bind_windows_retire(struct bind_window *own, struct bind_window **windows);
+
+/* Whether a live window of a host's list (bind_host.windows) has a listener, a handler or its body's attribute for beforeunload (handler.c). */
+int bind_windows_hear_unload(struct bind_window *windows);
 /* Adds sandboxing flags (those a document's response sets) to a window's, before its document's first script runs. */
 void bind_window_sandbox_add(struct bind_window *window, unsigned flags);
 
@@ -1147,6 +1163,8 @@ struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
 /* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
+/* The page moved a document's scroll itself to keep what it shows in its place: as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
+int bind_note_scroll_kept(struct dom_node *target);
 /* Asks for a rendering update when an IntersectionObserver watches something in the window and none runs (the scroll, the layout or the document changed). 0 or ENOMEM. */
 int bind_intersection_note(struct bind_window *window);
 /* Asks for a rendering update when an IntersectionObserver or a ResizeObserver watches something in the window and none runs (the layout or the document changed). 0 or ENOMEM. */
@@ -1315,6 +1333,8 @@ int bind_click_pre_activate(struct bind_click_state *state, struct dom_element *
 int bind_click_post_activate(struct bind_window *window, struct bind_click_state *state, int canceled);
 int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int user, int *canceled);
 int bind_input_sanitize(const struct dom_element *element, struct wb_units *units);
+/* Judges the pattern and the URL of a control for the style engine's :valid and :invalid (control-check.c; css_engine_set_control_check). */
+int bind_control_check(void *context, struct dom_element *element, unsigned *flags);
 int bind_reset_form(struct bind_window *window, struct dom_element *form, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 
@@ -1374,5 +1394,7 @@ void bind_performance_moment(struct bind_window *window, int moment);
 int bind_performance_navigation(struct bind_window *window, const struct bind_resource_timing *resource, const char *type);
 /* Ends the load event for the navigation entry and tells its observers.  Returns 0 or an errno value. */
 int bind_performance_loaded(struct bind_window *window);
+/* Records a change of the document's visibility, before its event, and tells the observers of it.  Returns 0 or an errno value. */
+int bind_performance_visibility(struct bind_window *window, int hidden);
 
 #endif

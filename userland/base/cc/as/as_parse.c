@@ -106,6 +106,90 @@ as_assemble_with_paths(
 }
 
 /*
+ * Reads one word of the command line as a switch of the assembler: 1, or 0 when it is not one.
+ */
+int
+as_read_switch(
+	struct as_switches *switches,
+	const char *word)
+{
+	int comparison;
+
+	/* No warnings. */
+	comparison = strcmp(word, "-W");
+	if (comparison != 0)
+		comparison = strcmp(word, "--no-warn");
+	if (comparison == 0) {
+		switches->warnings_suppressed = 1;
+		return 1;
+	}
+
+	/* The warnings again, as warnings. */
+	comparison = strcmp(word, "--warn");
+	if (comparison == 0) {
+		switches->warnings_suppressed = 0;
+		switches->fatal_warnings = 0;
+		return 1;
+	}
+
+	/* The warnings again, as errors. */
+	comparison = strcmp(word, "--fatal-warnings");
+	if (comparison == 0) {
+		switches->warnings_suppressed = 0;
+		switches->fatal_warnings = 1;
+		return 1;
+	}
+
+	/* The version line before the work, or the version in place of it. */
+	comparison = strcmp(word, "-v");
+	if (comparison == 0) {
+		switches->verbose = 1;
+		return 1;
+	}
+	comparison = strcmp(word, "--version");
+	if (comparison == 0) {
+		switches->identity = 1;
+		return 1;
+	}
+
+	/* What x86_64 already is; the target is checked when it is known. */
+	comparison = strcmp(word, "--64");
+	if (comparison == 0) {
+		switches->wants_64 = 1;
+		return 1;
+	}
+
+	/* No debugging information is made, and every object says already that its code needs no executable stack. */
+	comparison = strcmp(word, "-g");
+	if (comparison != 0)
+		comparison = strcmp(word, "--noexecstack");
+	if (comparison == 0)
+		return 1;
+
+	/* Any other word is not a switch. */
+	return 0;
+}
+
+/*
+ * Checks the switches against the target: 0, or -1 after a diagnostic.
+ */
+int
+as_check_switches(
+	const struct as_switches *switches,
+	const struct zc_target *target,
+	struct zc_diag *diag)
+{
+	/* --64 only says what x86_64 already is, so it is refused for any other target. */
+	if (switches->wants_64 != 0 && target != NULL && target->arch != ZC_ARCH_X86_64) {
+		zc_error(diag, NULL, "option --64 needs the x86_64 target");
+		return -1;
+	}
+
+	/* Succeeded: the target can have every switch. */
+	return 0;
+}
+
+/*
  * Assembles with an explicit operation table (tests use a toy table).
  */
 int

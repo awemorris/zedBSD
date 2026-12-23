@@ -6,10 +6,21 @@
  */
 
 /*
- * Live scalar SVG rect width handles own a traced native graph and reflect actual content attributes.
+ * SVG lengths: the SVGAnimatedLength and SVGLength objects of the elements'
+ * length attributes, and the length attributes of the rect, use and image
+ * elements.  The records they hold are svg-reflect.c's.
+ *
+ * A length is read from its content attribute each time and written back to
+ * it, in the unit the attribute has (a function, which has none, is written
+ * over with a number).  A length in a unit SVGLength does not name (rem, vw, calc() and the
+ * like) has the unit type 0.  A length in a relative unit (a percentage, em,
+ * ex or rem) is worked out in user units when it is asked for
+ * (svg-viewport.c); the other relative units and calc() and var() are not,
+ * and their value is 0.
  */
 
 #include "bind/internal.h"
+#include "bind/svg-reflect.h"
 
 #include <errno.h>
 #include <float.h>
@@ -17,20 +28,36 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
-/*
- * One collectible cache owns the rect and three stable, distinct native length wrappers.
- * Every wrapper traces this cache, which keeps the complete owner and peer graph alive.
- */
-struct svg_width_state {
-	struct vm_cell cell;
-	struct dom_element *owner;
-	struct vm_object *animated;
-	struct vm_object *base;
-	struct vm_object *animation;
-};
+/* The last unit of SVGLength. */
+#define SVG_LENGTH_UNIT_LAST		10
 
-static int svg_width_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+/* The places of Q (which is absolute) and rem in the units SVGLength does not name, and the code of a value that is a function. */
+#define SVG_LENGTH_UNIT_Q		(SVG_LENGTH_UNIT_LAST + 1)
+#define SVG_LENGTH_UNIT_REM		(SVG_LENGTH_UNIT_LAST + 2)
+#define SVG_LENGTH_UNIT_FUNCTION	(-1)
+
+/* What svg_length_read and svg_length_write are asked for. */
+#define SVG_LENGTH_UNIT			0
+#define SVG_LENGTH_VALUE		1
+#define SVG_LENGTH_SPECIFIED		2
+#define SVG_LENGTH_STRING		3
+
+static int svg_rect_x_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_rect_y_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_rect_width_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_rect_height_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_rect_rx_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_rect_ry_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_use_x_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_use_y_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_use_width_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_use_height_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_image_x_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_image_y_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_image_width_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_image_height_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int svg_base_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int svg_animation_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int svg_unit_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -40,21 +67,46 @@ static int svg_string_get(struct vm_realm *realm, vm_value receiver, const vm_va
 static int svg_value_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int svg_specified_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int svg_string_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_convert_units(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int svg_new_value(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
-/* Immutable process-lifetime rect accessors expose stable native width identity without public storage. */
+/* The lengths of a rect, which live as long as the program. */
 static const struct bind_attribute svg_rect_attributes[] = {
-	{ "width", svg_width_get, NULL },
+	{ "x", svg_rect_x_get, NULL },
+	{ "y", svg_rect_y_get, NULL },
+	{ "width", svg_rect_width_get, NULL },
+	{ "height", svg_rect_height_get, NULL },
+	{ "rx", svg_rect_rx_get, NULL },
+	{ "ry", svg_rect_ry_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
-/* Immutable process-lifetime animated accessors preserve distinct SameObject base and animated handles. */
+/* The lengths of a use element, which svg-text.c's interface lists. */
+const struct bind_attribute bind_svg_use_attributes[] = {
+	{ "x", svg_use_x_get, NULL },
+	{ "y", svg_use_y_get, NULL },
+	{ "width", svg_use_width_get, NULL },
+	{ "height", svg_use_height_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/* The lengths of an image element, which svg-text.c's interface lists. */
+const struct bind_attribute bind_svg_image_attributes[] = {
+	{ "x", svg_image_x_get, NULL },
+	{ "y", svg_image_y_get, NULL },
+	{ "width", svg_image_width_get, NULL },
+	{ "height", svg_image_height_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/* The two lengths of an SVGAnimatedLength. */
 static const struct bind_attribute svg_animated_attributes[] = {
 	{ "baseVal", svg_base_get, NULL },
 	{ "animVal", svg_animation_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
-/* Immutable process-lifetime scalar accessors use live content; unsupported conversion methods are absent. */
+/* The parts of an SVGLength. */
 static const struct bind_attribute svg_length_attributes[] = {
 	{ "unitType", svg_unit_get, NULL },
 	{ "value", svg_value_get, svg_value_set },
@@ -63,7 +115,14 @@ static const struct bind_attribute svg_length_attributes[] = {
 	{ NULL, NULL, NULL }
 };
 
-/* Immutable process-lifetime constants preserve specified SVGLength identities, including relative units. */
+/* The operations of an SVGLength. */
+static const struct bind_operation svg_length_operations[] = {
+	{ "convertToSpecifiedUnits", 1, svg_convert_units },
+	{ "newValueSpecifiedUnits", 2, svg_new_value },
+	{ NULL, 0, NULL }
+};
+
+/* The unit numbers of SVGLength. */
 static const struct bind_constant svg_length_constants[] = {
 	{ "SVG_LENGTHTYPE_UNKNOWN", 0 },
 	{ "SVG_LENGTHTYPE_NUMBER", 1 },
@@ -79,324 +138,431 @@ static const struct bind_constant svg_length_constants[] = {
 	{ NULL, 0 }
 };
 
-/* Immutable process-lifetime suffixes serialize each supported or recognized native unit canonically. */
+/*
+ * The suffix each unit is written with, by its number: SVGLength's ten, then
+ * the other length units of CSS, which SVGLength gives the unit type 0
+ * (SVG_LENGTH_UNIT_Q is the first of them), and NULL.
+ */
 static const char *const svg_length_suffixes[] = {
-	NULL, "", "%", "em", "ex", "px", "cm", "mm", "in", "pt", "pc"
+	NULL, "", "%", "em", "ex", "px", "cm", "mm", "in", "pt", "pc",
+	"q", "rem", "ch", "cap", "ic", "lh", "rex", "rch", "rcap", "ric", "rlh",
+	"vw", "vh", "vi", "vb", "vmin", "vmax",
+	"svw", "svh", "svi", "svb", "svmin", "svmax",
+	"lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax",
+	"dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax",
+	"cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
+	NULL
 };
 
-/* This immutable process-lifetime descriptor retains the actual graphical SVG prototype chain. */
+/* SVGGeometryElement, between SVGGraphicsElement and the shapes. */
 const struct bind_interface bind_svg_geometry_element_interface = {
 	"SVGGeometryElement", BIND_SVG_GRAPHICS_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
-/* This immutable process-lifetime rect descriptor supplies the currently supported live width attribute. */
+/* SVGRectElement, with its lengths. */
 const struct bind_interface bind_svg_rect_element_interface = {
 	"SVGRectElement", BIND_SVG_GEOMETRY_ELEMENT, 0, NULL, svg_rect_attributes, NULL, NULL
 };
 
-/* This immutable process-lifetime descriptor brands animated wrappers and keeps their constructors illegal. */
+/* SVGAnimatedLength, which only the elements make. */
 const struct bind_interface bind_svg_animated_length_interface = {
 	"SVGAnimatedLength", BIND_NO_PARENT, 0, NULL, svg_animated_attributes, NULL, NULL
 };
 
-/* This immutable process-lifetime scalar descriptor preserves identity through public prototype replacement. */
+/* SVGLength. */
 const struct bind_interface bind_svg_length_interface = {
-	"SVGLength", BIND_NO_PARENT, 0, NULL, svg_length_attributes, NULL, svg_length_constants
+	"SVGLength", BIND_NO_PARENT, 0, NULL, svg_length_attributes, svg_length_operations, svg_length_constants
 };
 
-static void svg_width_trace(struct vm_heap *heap, struct vm_cell *cell);
-static const struct vm_cell_type *svg_width_type(void);
-static int svg_width_make(struct dom_element *element, struct svg_width_state **out);
-static int svg_width_wrapper(struct svg_width_state *state, int interface, struct vm_object **out);
-static int svg_width_this(struct vm_realm *realm, vm_value receiver, int animated, struct svg_width_state **out);
+static int svg_shape_get(struct vm_realm *realm, vm_value receiver, const char *element_name, const char *attribute, vm_value *result);
+static int svg_length_this(struct vm_realm *realm, vm_value receiver, int animated, struct svg_reflect **out, struct vm_object **object);
 static int svg_length_read(struct vm_realm *realm, vm_value receiver, int mode, vm_value *result);
 static int svg_length_write(struct vm_realm *realm, vm_value receiver, vm_value argument, int mode, vm_value *result);
-static int svg_length_current(struct svg_width_state *state, double *number, int *unit);
+static int svg_length_current(const struct svg_reflect *state, double *number, int *unit);
 static int svg_length_parse(const struct vm_string *text, double *number, int *unit);
 static int svg_length_format(double number, int unit, char *text, size_t capacity);
-static int svg_length_factor(int unit, double *factor);
-static int svg_length_publish(struct svg_width_state *state, double number, int unit);
+static int svg_length_factor(struct vm_realm *realm, const struct svg_reflect *state, int unit, double *factor);
+static int svg_length_publish(struct svg_reflect *state, double number, int unit);
+static double svg_length_in_unit(double user, double factor);
+static int svg_length_is_function(const char *text);
+static int svg_length_function_text(struct vm_realm *realm, const struct svg_reflect *state, vm_value *result);
+static int svg_length_unit_argument(struct vm_realm *realm, vm_value value, int *unit);
+static int svg_length_float_argument(struct vm_realm *realm, vm_value value, double *number);
 
-/* Traces both the owner and every SameObject handle, including saved-only creator graphs. */
-static void
-svg_width_trace(
-	struct vm_heap *heap,
-	struct vm_cell *cell)
-{
-	struct svg_width_state *state;
-
-	/* The native owner itself traces the actual Document and creator prototype snapshot. */
-	state = (struct svg_width_state *)cell;
-	vm_heap_mark(heap, &state->owner->node.cell);
-
-	/* Construction may collect before the animated wrapper has been allocated. */
-	if (state->animated != NULL)
-		vm_heap_mark(heap, &state->animated->cell);
-
-	/* A failed partial construction has no base handle to keep alive. */
-	if (state->base != NULL)
-		vm_heap_mark(heap, &state->base->cell);
-
-	/* The readonly handle is published only after its allocation succeeds. */
-	if (state->animation != NULL)
-		vm_heap_mark(heap, &state->animation->cell);
-
-	/* Succeeded: a saved scalar handle keeps its complete actual owner graph. */
-	return;
-}
-
-/* Supplies one private native cell identity without a public brand property. */
-static const struct vm_cell_type *
-svg_width_type(
-	void)
-{
-	/* Every width cache uses the same process-lifetime type descriptor for exact native branding. */
-	static const struct vm_cell_type type = { "svg-rect-width", svg_width_trace, NULL, 0 };
-
-	/* Succeeded: native brands compare this descriptor by identity. */
-	return &type;
-}
-
-/* Returns the actual rect's stable native animated width handle. */
+/* Gives the SVGAnimatedLength of a length attribute of an element of one local name. */
 static int
-svg_width_get(
+svg_shape_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const char *element_name,
+	const char *attribute,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	struct svg_reflect_request request;
+	struct svg_reflect *state;
+	int same;
+	int error;
+
+	/* The receiver must be a node. */
+	node = NULL;
+	error = bind_this_node(realm, receiver, &node);
+	if (error != 0)
+		return error;
+	if (node->type != DOM_ELEMENT) {
+		error = bind_throw_illegal(realm);
+		return error;
+	}
+
+	/* An SVG element of the exact name. */
+	element = (struct dom_element *)node;
+	same = vm_string_equal_ascii(element->local_name, element_name);
+	if (element->ns != DOM_NS_SVG || !same) {
+		error = bind_throw_illegal(realm);
+		return error;
+	}
+
+	/* A missing length is 0. */
+	request.attribute = attribute;
+	request.keywords = NULL;
+	request.fallback = 0;
+	request.fallback_unit = 1;
+	request.percentage = 0;
+	request.kind = SVG_REFLECT_LENGTH;
+	state = NULL;
+	error = bind_svg_reflect_state(element, &request, realm, &state);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the same object every time. */
+	*result = vm_value_cell(state->animated);
+	return 0;
+}
+
+/* The getter of the x of a rect element. */
+static int
+svg_rect_x_get(
 	struct vm_realm *realm,
 	vm_value receiver,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
-	struct dom_node *node;
-	struct dom_element *element;
-	struct svg_width_state *state;
-	int same;
 	int error;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* Real native node identity precedes any namespace, name or cache inspection. */
-	node = NULL;
-	error = bind_this_node(realm, receiver, &node);
+	/* The element's x. */
+	error = svg_shape_get(realm, receiver, "rect", "x", result);
 	if (error != 0)
 		return error;
 
-	/* Only native elements can carry the rect width cache. */
-	if (node->type != DOM_ELEMENT) {
-		error = bind_throw_illegal(realm);
-		return error;
-	}
-
-	/* Exact canonical spelling rejects namespace and case lookalikes. */
-	element = (struct dom_element *)node;
-	same = vm_string_equal_ascii(element->local_name, "rect");
-	if (element->ns != DOM_NS_SVG || !same) {
-		error = bind_throw_illegal(realm);
-		return error;
-	}
-
-	/* Publish the cache only after its complete private graph exists. */
-	state = (struct svg_width_state *)element->svg_width;
-	if (state == NULL) {
-		error = svg_width_make(element, &state);
-		if (error != 0)
-			return error;
-
-		/* Publish the cache only when every stable native wrapper is initialized. */
-		element->svg_width = &state->cell;
-		dom_node_barrier(&element->node, state);
-	}
-
-	/* Succeeded: repeated reads expose the identical actual native handle. */
-	*result = vm_value_cell(state->animated);
+	/* Succeeded: its SVGAnimatedLength. */
 	return 0;
 }
 
-/* Builds the complete cache while precise owner and private-state roots span every VM allocation. */
+/* The getter of the y of a rect element. */
 static int
-svg_width_make(
-	struct dom_element *element,
-	struct svg_width_state **out)
-{
-	struct vm_heap *heap;
-	struct svg_width_state *state;
-	struct vm_cell *owner_root;
-	struct vm_cell *state_root;
-	const struct vm_cell_type *type;
-	int error;
-
-	/* Protect the actual native node before allocating its independent state. */
-	*out = NULL;
-	heap = element->node.document->heap;
-	owner_root = &element->node.cell;
-	error = vm_heap_add_root(heap, &owner_root);
-	if (error != 0)
-		return error;
-
-	/* Allocate the branded state while its native rect owner remains precisely rooted. */
-	type = svg_width_type();
-	state = vm_heap_alloc(heap, type, sizeof(*state));
-	if (state == NULL) {
-		vm_heap_remove_root(heap, &owner_root);
-		return ENOMEM;
-	}
-
-	/* Every tracer-visible field is valid before further heap allocation. */
-	state->owner = element;
-	state->animated = NULL;
-	state->base = NULL;
-	state->animation = NULL;
-
-	/* Protect the partial state before subsequent wrapper allocation can collect. */
-	state_root = &state->cell;
-	error = vm_heap_add_root(heap, &state_root);
-	if (error != 0) {
-		vm_heap_remove_root(heap, &owner_root);
-		return error;
-	}
-
-	/* Initialize each stable wrapper individually so a partially built graph remains traceable. */
-	error = svg_width_wrapper(state, BIND_SVG_ANIMATED_LENGTH, &state->animated);
-	vm_heap_barrier(heap, &state->cell, state->animated);
-
-	/* A failed animated handle prevents creation of a partially usable base handle. */
-	if (error == 0) {
-		error = svg_width_wrapper(state, BIND_SVG_LENGTH, &state->base);
-		vm_heap_barrier(heap, &state->cell, state->base);
-	}
-
-	/* The readonly peer requires both preceding native handle allocations to succeed. */
-	if (error == 0) {
-		error = svg_width_wrapper(state, BIND_SVG_LENGTH, &state->animation);
-		vm_heap_barrier(heap, &state->cell, state->animation);
-	}
-
-	/* Complete or failed construction releases both temporary precise roots. */
-	vm_heap_remove_root(heap, &state_root);
-	vm_heap_remove_root(heap, &owner_root);
-
-	/* The caller cannot publish a cache whose native handles are incomplete. */
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the caller may publish this complete cache on its actual owner. */
-	*out = state;
-	return 0;
-}
-
-/* Resolves wrapper prototypes from the actual owner Document rather than the borrowed getter realm. */
-static int
-svg_width_wrapper(
-	struct svg_width_state *state,
-	int interface,
-	struct vm_object **out)
-{
-	struct dom_document *document;
-	struct bind_window *window;
-	struct vm_object *prototype;
-	struct vm_object *object;
-	vm_value snapshot;
-	int valid;
-	int error;
-
-	/* Snapshot-backed XML factory Documents retain their creator identity even without a live view. */
-	document = state->owner->node.document;
-	if (document->binding_prototypes != NULL) {
-		error = vm_object_get(document->binding_prototypes, vm_value_int32(interface), &snapshot);
-		if (error != 0)
-			return error;
-
-		/* A creator snapshot must name a real native prototype object. */
-		valid = vm_value_is_object(snapshot);
-		if (!valid)
-			return EINVAL;
-
-		/* Borrow the prototype retained by the protected actual owner Document. */
-		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
-	} else {
-		/* Ordinary parser Documents use their actual owning view, never the borrowed getter realm. */
-		window = bind_document_window(document);
-		if (window == NULL)
-			return EINVAL;
-
-		/* Use the actual owning view's stable prototype rather than the caller's realm. */
-		prototype = window->prototypes[interface];
-	}
-
-	/* The protected private cache spans native wrapper allocation and any resulting collection. */
-	object = vm_object_create(document->heap, prototype);
-	if (object == NULL)
-		return ENOMEM;
-
-	/* Only these native wrappers receive the actual private typed cache as internal state. */
-	object->kind = VM_KIND_PLATFORM;
-	object->internal = vm_value_cell(state);
-	*out = object;
-
-	/* Succeeded: the protected cache now owns another genuine native wrapper. */
-	return 0;
-}
-
-/* Verifies the native private type and exact wrapper role independently of public prototype mutations. */
-static int
-svg_width_this(
+svg_rect_y_get(
 	struct vm_realm *realm,
 	vm_value receiver,
-	int animated,
-	struct svg_width_state **out)
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
 {
-	struct vm_object *object;
-	struct vm_cell *cell;
-	struct svg_width_state *state;
-	const struct vm_cell_type *type;
-	int valid;
 	int error;
 
-	/* Ordinary objects and platform wrappers without this private cell are illegal receivers. */
-	valid = vm_value_is_object(receiver);
-	if (!valid) {
-		error = bind_throw_illegal(realm);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's y. */
+	error = svg_shape_get(realm, receiver, "rect", "y", result);
+	if (error != 0)
 		return error;
-	}
 
-	/* A forged prototype cannot install the genuine native state. */
-	object = (struct vm_object *)vm_value_as_cell(receiver);
-	valid = vm_value_is_cell(object->internal);
-	if (object->kind != VM_KIND_PLATFORM || !valid) {
-		error = bind_throw_illegal(realm);
-		return error;
-	}
-
-	/* The exact private cell descriptor excludes other native platform states. */
-	cell = vm_value_as_cell(object->internal);
-	type = svg_width_type();
-	if (cell->type != type) {
-		error = bind_throw_illegal(realm);
-		return error;
-	}
-
-	/* Animated-length accessors cannot be borrowed onto either scalar length wrapper. */
-	state = (struct svg_width_state *)cell;
-	if (animated) {
-		/* Only the animated-length wrapper may expose baseVal and animVal. */
-		if (object != state->animated) {
-			error = bind_throw_illegal(realm);
-			return error;
-		}
-	} else {
-		/* Scalar accessors accept the base or animation peer, excluding the animated-length wrapper. */
-		if (object != state->base && object != state->animation) {
-			error = bind_throw_illegal(realm);
-			return error;
-		}
-	}
-
-	/* Succeeded: the actual wrapper role and native owner are available. */
-	*out = state;
+	/* Succeeded: its SVGAnimatedLength. */
 	return 0;
 }
 
-/* Returns the stable writable base scalar of a real animated-length wrapper. */
+/* The getter of the width of a rect element. */
+static int
+svg_rect_width_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's width. */
+	error = svg_shape_get(realm, receiver, "rect", "width", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the height of a rect element. */
+static int
+svg_rect_height_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's height. */
+	error = svg_shape_get(realm, receiver, "rect", "height", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the rx of a rect element. */
+static int
+svg_rect_rx_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's rx. */
+	error = svg_shape_get(realm, receiver, "rect", "rx", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the ry of a rect element. */
+static int
+svg_rect_ry_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's ry. */
+	error = svg_shape_get(realm, receiver, "rect", "ry", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the x of a use element. */
+static int
+svg_use_x_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's x. */
+	error = svg_shape_get(realm, receiver, "use", "x", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the y of a use element. */
+static int
+svg_use_y_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's y. */
+	error = svg_shape_get(realm, receiver, "use", "y", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the width of a use element. */
+static int
+svg_use_width_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's width. */
+	error = svg_shape_get(realm, receiver, "use", "width", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the height of a use element. */
+static int
+svg_use_height_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's height. */
+	error = svg_shape_get(realm, receiver, "use", "height", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the x of an image element. */
+static int
+svg_image_x_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's x. */
+	error = svg_shape_get(realm, receiver, "image", "x", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the y of an image element. */
+static int
+svg_image_y_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's y. */
+	error = svg_shape_get(realm, receiver, "image", "y", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the width of an image element. */
+static int
+svg_image_width_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's width. */
+	error = svg_shape_get(realm, receiver, "image", "width", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* The getter of the height of an image element. */
+static int
+svg_image_height_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element's height. */
+	error = svg_shape_get(realm, receiver, "image", "height", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its SVGAnimatedLength. */
+	return 0;
+}
+
+/* baseVal of an SVGAnimatedLength: the writable length. */
 static int
 svg_base_get(
 	struct vm_realm *realm,
@@ -405,24 +571,26 @@ svg_base_get(
 	unsigned count,
 	vm_value *result)
 {
-	struct svg_width_state *state;
+	struct svg_reflect *state;
+	struct vm_object *object;
 	int error;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* Genuine animated-length branding precedes access to the private SameObject edge. */
+	/* A genuine SVGAnimatedLength. */
 	state = NULL;
-	error = svg_width_this(realm, receiver, 1, &state);
+	object = NULL;
+	error = svg_length_this(realm, receiver, 1, &state, &object);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the writable base scalar has its own stable native identity. */
+	/* Succeeded: the same object every time. */
 	*result = vm_value_cell(state->base);
 	return 0;
 }
 
-/* Returns the distinct readonly nonanimated scalar of a real animated-length wrapper. */
+/* animVal of an SVGAnimatedLength: the read-only length. */
 static int
 svg_animation_get(
 	struct vm_realm *realm,
@@ -431,24 +599,26 @@ svg_animation_get(
 	unsigned count,
 	vm_value *result)
 {
-	struct svg_width_state *state;
+	struct svg_reflect *state;
+	struct vm_object *object;
 	int error;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* Genuine animated-length branding precedes access to the private readonly edge. */
+	/* A genuine SVGAnimatedLength. */
 	state = NULL;
-	error = svg_width_this(realm, receiver, 1, &state);
+	object = NULL;
+	error = svg_length_this(realm, receiver, 1, &state, &object);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the readonly scalar remains distinct from the writable base scalar. */
+	/* Succeeded: an object of its own, which cannot be written. */
 	*result = vm_value_cell(state->animation);
 	return 0;
 }
 
-/* Reads the actual parsed native unit identity. */
+/* unitType: the unit the attribute is written in. */
 static int
 svg_unit_get(
 	struct vm_realm *realm,
@@ -462,16 +632,16 @@ svg_unit_get(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The common live reader selects the native unit without scalar conversion. */
-	error = svg_length_read(realm, receiver, 0, result);
+	/* Reads the unit. */
+	error = svg_length_read(realm, receiver, SVG_LENGTH_UNIT, result);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the actual native unit identity is returned. */
+	/* Succeeded: read from the current attribute. */
 	return 0;
 }
 
-/* Reads a supported native scalar converted into SVG user units. */
+/* value: the length in user units (0 for a relative unit or a function). */
 static int
 svg_value_get(
 	struct vm_realm *realm,
@@ -485,16 +655,16 @@ svg_value_get(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The common live reader converts only units with an implemented actual scale. */
-	error = svg_length_read(realm, receiver, 1, result);
+	/* Reads the length in user units. */
+	error = svg_length_read(realm, receiver, SVG_LENGTH_VALUE, result);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the actual user-unit scalar is returned. */
+	/* Succeeded: read from the current attribute. */
 	return 0;
 }
 
-/* Reads the live native scalar in its specified units. */
+/* valueInSpecifiedUnits: the number as written. */
 static int
 svg_specified_get(
 	struct vm_realm *realm,
@@ -508,16 +678,16 @@ svg_specified_get(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The common live reader preserves the native numeric coefficient. */
-	error = svg_length_read(realm, receiver, 2, result);
+	/* Reads the number of the unit. */
+	error = svg_length_read(realm, receiver, SVG_LENGTH_SPECIFIED, result);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the specified-unit coefficient is returned. */
+	/* Succeeded: read from the current attribute. */
 	return 0;
 }
 
-/* Serializes the actual native scalar and its current specified unit. */
+/* valueAsString: the number with its unit. */
 static int
 svg_string_get(
 	struct vm_realm *realm,
@@ -531,16 +701,16 @@ svg_string_get(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The common live reader roots the owner while allocating its scalar serialization. */
-	error = svg_length_read(realm, receiver, 3, result);
+	/* Serializes the length. */
+	error = svg_length_read(realm, receiver, SVG_LENGTH_STRING, result);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the actual serialized native scalar is returned. */
+	/* Succeeded: read from the current attribute. */
 	return 0;
 }
 
-/* Sets a genuine writable scalar as a unitless SVG user-unit value. */
+/* Sets value: a number of user units, written in the unit the attribute has. */
 static int
 svg_value_set(
 	struct vm_realm *realm,
@@ -551,16 +721,16 @@ svg_value_set(
 {
 	int error;
 
-	/* The common writer performs actual coercion and publishes a unitless native attribute. */
-	error = svg_length_write(realm, receiver, js_argument(args, count, 0), 1, result);
+	/* Converts the value and writes the attribute. */
+	error = svg_length_write(realm, receiver, js_argument(args, count, 0), SVG_LENGTH_VALUE, result);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: live native width now reflects the new user-unit value. */
+	/* Succeeded: the attribute holds the value. */
 	return 0;
 }
 
-/* Sets the coefficient while preserving the current native specified unit after coercion. */
+/* Sets valueInSpecifiedUnits: the number, keeping the attribute's unit. */
 static int
 svg_specified_set(
 	struct vm_realm *realm,
@@ -571,16 +741,16 @@ svg_specified_set(
 {
 	int error;
 
-	/* The common writer rereads live unit identity after any script conversion callback. */
-	error = svg_length_write(realm, receiver, js_argument(args, count, 0), 2, result);
+	/* Converts the value and writes the attribute. */
+	error = svg_length_write(realm, receiver, js_argument(args, count, 0), SVG_LENGTH_SPECIFIED, result);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: live native width keeps its actual specified unit. */
+	/* Succeeded: the attribute holds the value. */
 	return 0;
 }
 
-/* Parses and writes a genuine scalar length string to the actual native attribute. */
+/* Sets valueAsString: a length written out. */
 static int
 svg_string_set(
 	struct vm_realm *realm,
@@ -591,16 +761,185 @@ svg_string_set(
 {
 	int error;
 
-	/* The common writer validates the complete converted native string before publication. */
-	error = svg_length_write(realm, receiver, js_argument(args, count, 0), 3, result);
+	/* Converts the value and writes the attribute. */
+	error = svg_length_write(realm, receiver, js_argument(args, count, 0), SVG_LENGTH_STRING, result);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: live native width contains the serialized parsed scalar. */
+	/* Succeeded: the attribute holds the value. */
 	return 0;
 }
 
-/* Reads live native data while the private graph remains precisely rooted through serialization. */
+/* convertToSpecifiedUnits: rewrites the length in another unit, keeping its size. */
+static int
+svg_convert_units(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct svg_reflect *state;
+	struct vm_object *object;
+	struct vm_cell *root;
+	double number;
+	double from;
+	double to;
+	int current;
+	int unit;
+	int error;
+
+	/* A genuine SVGLength, and the one argument it takes. */
+	*result = VM_VALUE_UNDEFINED;
+	state = NULL;
+	object = NULL;
+	error = svg_length_this(realm, receiver, 0, &state, &object);
+	if (error != 0)
+		return error;
+	if (count < 1U) {
+		error = vm_throw_type_error(realm, "convertToSpecifiedUnits takes 1 argument.");
+		return error;
+	}
+
+	/* The unit, whose conversion may run a page's script, which the record lives through. */
+	root = &state->cell;
+	error = vm_heap_add_root(realm->heap, &root);
+	if (error != 0)
+		return error;
+
+	unit = 0;
+	number = 0;
+	current = 1;
+	error = svg_length_unit_argument(realm, args[0], &unit);
+	if (error == 0 && object == state->animation)
+		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG length is read-only.");
+	if (error == 0 && (unit < 1 || unit > SVG_LENGTH_UNIT_LAST))
+		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length unit is not one that can be set.");
+
+	/* The length as it is now, and the size of one of each unit: a relative one must be one that is worked out. */
+	if (error == 0)
+		error = svg_length_current(state, &number, &current);
+	from = 0;
+	to = 0;
+	if (error == 0)
+		error = svg_length_factor(realm, state, current, &from);
+	if (error == 0)
+		error = svg_length_factor(realm, state, unit, &to);
+	if (error == ENOTSUP)
+		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length cannot be converted.");
+
+	/* The same size in the new unit. */
+	if (error == 0 && current != unit)
+		number = svg_length_in_unit(number * from, to);
+
+	if (error == 0)
+		error = svg_length_publish(state, number, unit);
+
+	vm_heap_remove_root(realm->heap, &root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attribute is written in the unit. */
+	return 0;
+}
+
+/* newValueSpecifiedUnits: writes a number of a unit. */
+static int
+svg_new_value(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct svg_reflect *state;
+	struct vm_object *object;
+	struct vm_cell *root;
+	double number;
+	int unit;
+	int error;
+
+	/* A genuine SVGLength, and the two arguments it takes. */
+	*result = VM_VALUE_UNDEFINED;
+	state = NULL;
+	object = NULL;
+	error = svg_length_this(realm, receiver, 0, &state, &object);
+	if (error != 0)
+		return error;
+	if (count < 2U) {
+		error = vm_throw_type_error(realm, "newValueSpecifiedUnits takes 2 arguments.");
+		return error;
+	}
+
+	/* The conversions, which may run a page's script, which the record lives through. */
+	root = &state->cell;
+	error = vm_heap_add_root(realm->heap, &root);
+	if (error != 0)
+		return error;
+
+	unit = 0;
+	number = 0;
+	error = svg_length_unit_argument(realm, args[0], &unit);
+	if (error == 0)
+		error = svg_length_float_argument(realm, args[1], &number);
+	if (error == 0 && object == state->animation)
+		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG length is read-only.");
+	if (error == 0 && (unit < 1 || unit > SVG_LENGTH_UNIT_LAST))
+		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length unit is not one that can be set.");
+	if (error == 0)
+		error = svg_length_publish(state, number, unit);
+
+	vm_heap_remove_root(realm->heap, &root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attribute holds the length. */
+	return 0;
+}
+
+/* The record of a length wrapper: the SVGAnimatedLength (animated) or one of its two SVGLengths. */
+static int
+svg_length_this(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int animated,
+	struct svg_reflect **out,
+	struct vm_object **object)
+{
+	struct svg_reflect *state;
+	struct vm_object *wrapper;
+	int belongs;
+	int error;
+
+	/* A wrapper of a record. */
+	state = NULL;
+	wrapper = NULL;
+	error = bind_svg_reflect_this(realm, receiver, &state, &wrapper);
+	if (error != 0)
+		return error;
+
+	/* A length's wrapper of the role asked for. */
+	belongs = 0;
+	if (animated) {
+		if (wrapper == state->animated)
+			belongs = 1;
+	} else {
+		if (wrapper == state->base || wrapper == state->animation)
+			belongs = 1;
+	}
+
+	if (state->kind != SVG_REFLECT_LENGTH || !belongs) {
+		error = bind_throw_illegal(realm);
+		return error;
+	}
+
+	/* Succeeded: the record and the wrapper. */
+	*out = state;
+	*object = wrapper;
+	return 0;
+}
+
+/* Reads one part of the length the attribute holds now. */
 static int
 svg_length_read(
 	struct vm_realm *realm,
@@ -608,7 +947,8 @@ svg_length_read(
 	int mode,
 	vm_value *result)
 {
-	struct svg_width_state *state;
+	struct svg_reflect *state;
+	struct vm_object *object;
 	struct vm_cell *root;
 	struct vm_string *string;
 	char text[64];
@@ -617,61 +957,65 @@ svg_length_read(
 	int unit;
 	int error;
 
-	/* Real scalar branding rejects animated handles and ordinary prototype imitations. */
+	/* A genuine SVGLength. */
 	state = NULL;
-	error = svg_width_this(realm, receiver, 0, &state);
+	object = NULL;
+	error = svg_length_this(realm, receiver, 0, &state, &object);
 	if (error != 0)
 		return error;
 
-	/* Keep the genuine owner graph alive through scalar reads and possible string allocation. */
+	/* The record lives while the string is allocated. */
 	root = &state->cell;
 	error = vm_heap_add_root(realm->heap, &root);
 	if (error != 0)
 		return error;
 
-	/* Convert supported absolute units only for a successfully parsed user-unit query. */
+	/* A relative unit is worked out now; a unit that is not, or a function, has the value 0. */
 	error = svg_length_current(state, &number, &unit);
-	if (error == 0 && mode == 1) {
-		/* Relative scales remain explicitly unsupported instead of using guessed viewport or font metrics. */
-		error = svg_length_factor(unit, &factor);
-		if (error != 0) {
-			error = bind_throw_dom(realm, "NotSupportedError", "Relative SVG user-unit conversion is not implemented.");
-		} else {
-			number *= factor;
+	if (error == 0 && mode == SVG_LENGTH_VALUE) {
+		factor = 0;
+		error = svg_length_factor(realm, state, unit, &factor);
+		if (error == ENOTSUP) {
+			error = 0;
+			factor = 0;
 		}
+
+		/* A WebIDL float. */
+		number = (float)(number * factor);
 	}
 
-	/* Allocate string results only after the actual scalar and unit have been read. */
+	/* The part asked for. */
 	if (error == 0) {
-		/* Select the unit identity, specified scalar or serialization requested by this accessor. */
-		if (mode == 0) {
+		if (mode == SVG_LENGTH_UNIT) {
+			/* A unit SVGLength does not name, and a function, are of the unknown type. */
+			if (unit < 1 || unit > SVG_LENGTH_UNIT_LAST)
+				unit = 0;
 			*result = vm_value_int32(unit);
-		} else if (mode == 3) {
+		} else if (mode == SVG_LENGTH_STRING && unit == SVG_LENGTH_UNIT_FUNCTION) {
+			error = svg_length_function_text(realm, state, result);
+		} else if (mode == SVG_LENGTH_STRING) {
 			error = svg_length_format(number, unit, text, sizeof(text));
 			if (error == 0) {
-				/* Build the VM string while the real native owner remains precisely rooted. */
 				string = vm_string_from_utf8(realm->heap, text, strlen(text));
-				if (string == NULL) {
+				if (string == NULL)
 					error = ENOMEM;
-				} else {
+				else
 					*result = vm_value_cell(string);
-				}
 			}
 		} else {
 			*result = vm_value_number(number);
 		}
 	}
 
-	/* No operation adds a permanent root to a saved or retired child owner. */
 	vm_heap_remove_root(realm->heap, &root);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the result derives from the current actual native width. */
+	/* Succeeded: the part of the current length. */
 	return 0;
 }
 
-/* Converts actual arguments with a precise owner root, then performs one validated native mutation. */
+/* Converts a setter's value and writes the length. */
 static int
 svg_length_write(
 	struct vm_realm *realm,
@@ -680,111 +1024,189 @@ svg_length_write(
 	int mode,
 	vm_value *result)
 {
-	struct svg_width_state *state;
+	struct svg_reflect *state;
+	struct vm_object *object;
 	struct vm_cell *root;
 	struct vm_string *string;
 	double number;
 	double previous;
+	double factor;
 	int unit;
-	int finite;
-	int readonly;
-	vm_value animated;
 	int error;
 
-	/* Only genuine native scalar wrappers can enter argument conversion. */
+	/* A genuine SVGLength. */
 	state = NULL;
-	error = svg_width_this(realm, receiver, 0, &state);
+	object = NULL;
+	error = svg_length_this(realm, receiver, 0, &state, &object);
 	if (error != 0)
 		return error;
 
-	/* Protect the private owner graph across script coercion and any resulting collection. */
+	/* The record lives while a page's script converts the value. */
 	root = &state->cell;
 	error = vm_heap_add_root(realm->heap, &root);
 	if (error != 0)
 		return error;
 
-	/* Choose the actual scalar coercion before any native mutation is permitted. */
+	/* A string is parsed after it is converted; a number is a WebIDL float. */
 	number = 0;
 	unit = 1;
-	if (mode == 3) {
-		/* Convert ordinary DOMString inputs before parsing the complete scalar grammar. */
+	string = NULL;
+	if (mode == SVG_LENGTH_STRING)
 		error = bind_to_string(realm, argument, &string);
-	} else {
-		/* WebIDL float inputs must be finite and representable before native mutation. */
-		error = vm_to_number(realm, argument, &number);
-		if (error == 0) {
-			finite = isfinite(number);
-			if (!finite ||
-			    number > FLT_MAX ||
-			    number < -FLT_MAX) {
-				error = vm_throw_type_error(realm, "SVG length requires a finite float.");
-			} else {
-				number = (float)number;
-			}
-		}
-	}
+	else
+		error = svg_length_float_argument(realm, argument, &number);
 
-	/* Readonly animated wrappers cannot publish any native width change after conversion. */
-	animated = vm_value_cell(state->animation);
-	readonly = 0;
-	if (receiver == animated)
-		readonly = 1;
-
-	/* Reject a readonly receiver only after its required argument coercion succeeded. */
-	if (error == 0 && readonly)
+	/* The animVal length is read-only. */
+	if (error == 0 && object == state->animation)
 		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG length is read-only.");
 
-	/* A writable converted string must satisfy the complete native scalar grammar. */
-	if (error == 0 && mode == 3) {
+	/* A string is one number with its unit; a function is not written this way. */
+	if (error == 0 && mode == SVG_LENGTH_STRING) {
 		error = svg_length_parse(string, &number, &unit);
+		if (error == 0 && unit == SVG_LENGTH_UNIT_FUNCTION)
+			error = EINVAL;
 		if (error == EINVAL)
 			error = bind_throw_dom(realm, "SyntaxError", "Invalid scalar SVG length.");
 	}
 
-	/* Specified-unit writes preserve the actual post-conversion native unit. */
-	if (error == 0 && mode == 2) {
-		/* Actual conversion callbacks may have changed the owner attribute or Document. */
+	/* value and valueInSpecifiedUnits keep the unit the attribute has after the conversion; a function has none to keep. */
+	if (error == 0 && mode != SVG_LENGTH_STRING) {
+		previous = 0;
 		error = svg_length_current(state, &previous, &unit);
+		if (unit == SVG_LENGTH_UNIT_FUNCTION)
+			unit = 1;
 	}
 
-	/* Publish one complete actual native scalar, with no stale public-property cache. */
+	/* value is in user units, so it is written as that many of the unit, which must be one that is worked out. */
+	if (error == 0 && mode == SVG_LENGTH_VALUE) {
+		factor = 0;
+		error = svg_length_factor(realm, state, unit, &factor);
+		if (error == ENOTSUP)
+			error = bind_throw_dom(realm, "NotSupportedError", "Could not resolve relative length.");
+		if (error == 0)
+			number = svg_length_in_unit(number, factor);
+	}
+
 	if (error == 0)
 		error = svg_length_publish(state, number, unit);
 
-	/* Remove temporary protection whether conversion, validation or publication failed. */
 	vm_heap_remove_root(realm->heap, &root);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: all saved base and animated handles read the same updated native attribute. */
+	/* Succeeded: every handle of the record reads the new attribute. */
 	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
 
-/* Reads the real unnamespaced attribute, using the initial scalar only for missing or invalid input. */
+/* Gives the number and unit of the attribute; the record's missing value when it is missing or not a length. */
 static int
 svg_length_current(
-	struct svg_width_state *state,
+	const struct svg_reflect *state,
 	double *number,
 	int *unit)
 {
 	struct vm_string *attribute;
 	int error;
 
-	/* Parsing never changes the raw native attribute seen by ordinary DOM accessors. */
-	attribute = dom_attribute_ascii(state->owner, "width");
+	/* Parses the attribute the element has now. */
+	attribute = dom_attribute_ascii(state->owner, state->attribute);
 	error = svg_length_parse(attribute, number, unit);
 	if (error == EINVAL) {
-		*number = 0;
-		*unit = 1;
+		*number = state->fallback;
+		*unit = state->fallback_unit;
 		return 0;
 	}
 
-	/* Allocation failures remain failures rather than becoming a fabricated zero width. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the current actual native scalar and unit are available. */
+	/* Succeeded: the length. */
+	return 0;
+}
+
+/* Tells whether a value, its leading white space passed, is written as a calc() or a var(). */
+static int
+svg_length_is_function(
+	const char *text)
+{
+	const char *open;
+	const char *space;
+	size_t length;
+	size_t after;
+	int same;
+
+	/* Its name and its opening bracket, without regard to the case. */
+	same = strncasecmp(text, "calc(", 5);
+	if (same == 0) {
+		open = text + 5;
+	} else {
+		same = strncasecmp(text, "var(", 4);
+		if (same != 0)
+			return 0;
+		open = text + 4;
+	}
+
+	/* The last character that is not white space closes it. */
+	length = strlen(open);
+	for (after = length; after > 0; after--) {
+		/* Stops at the first one from the end that is not white space. */
+		space = strchr(" \t\r\n\f", open[after - 1]);
+		if (space == NULL)
+			break;
+	}
+	if (after == 0 || open[after - 1] != ')')
+		return 0;
+
+	/* Succeeded: it is a function. */
+	return 1;
+}
+
+/* Gives a function's text as the attribute has it, without the white space around it. */
+static int
+svg_length_function_text(
+	struct vm_realm *realm,
+	const struct svg_reflect *state,
+	vm_value *result)
+{
+	const struct vm_string *attribute;
+	struct vm_string *string;
+	const char *space;
+	char *bytes;
+	size_t first;
+	size_t last;
+	size_t index;
+
+	/* The attribute, which was read as a function: it is ASCII. */
+	attribute = dom_attribute_ascii(state->owner, state->attribute);
+	if (attribute == NULL)
+		return EINVAL;
+	bytes = malloc((size_t)attribute->length + 1U);
+	if (bytes == NULL)
+		return ENOMEM;
+
+	/* Its bytes. */
+	for (index = 0; index < attribute->length; index++)
+		bytes[index] = (char)vm_string_at(attribute, index);
+	bytes[attribute->length] = '\0';
+
+	/* The part between the white space. */
+	first = strspn(bytes, " \t\r\n\f");
+	for (last = attribute->length; last > first; last--) {
+		/* Stops at the last one that is not white space. */
+		space = strchr(" \t\r\n\f", bytes[last - 1]);
+		if (space == NULL)
+			break;
+	}
+
+	/* The string of that part. */
+	string = vm_string_from_utf8(realm->heap, bytes + first, last - first);
+	free(bytes);
+	if (string == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the function's text. */
+	*result = vm_value_cell(string);
 	return 0;
 }
 
@@ -804,7 +1226,7 @@ svg_length_parse(
 	unsigned digits;
 	unsigned exponent_digits;
 	int candidate;
-	int finite;
+	int function;
 	int error;
 
 	/* Missing attributes and strings without a complete numeric token use the caller's initial value. */
@@ -850,6 +1272,15 @@ svg_length_parse(
 	       *end == '\f')
 		end++;
 
+	/* A calc() or var() is a length whose number is not known here. */
+	function = svg_length_is_function(end);
+	if (function) {
+		free(bytes);
+		*number = 0;
+		*unit = SVG_LENGTH_UNIT_FUNCTION;
+		return 0;
+	}
+
 	/* A leading sign belongs to the numeric token rather than its unit suffix. */
 	if (*end == '+' || *end == '-')
 		end++;
@@ -861,15 +1292,17 @@ svg_length_parse(
 		end++;
 	}
 
-	/* Fractional digits may supply the token's first or remaining decimal digits. */
+	/* Fractional digits may supply the token's first or remaining decimal digits; a point needs one after it. */
 	if (*end == '.') {
 		end++;
+		if (*end < '0' || *end > '9')
+			digits = 0;
+		else
+			digits++;
 
 		/* Consume all fractional digits before deciding whether an exponent follows. */
-		while (*end >= '0' && *end <= '9') {
-			digits++;
+		while (*end >= '0' && *end <= '9')
 			end++;
-		}
 	}
 
 	/* An exponent is numeric only when its optional sign is followed by at least one digit. */
@@ -897,15 +1330,16 @@ svg_length_parse(
 
 	/* Host strtod cannot admit hexadecimal, infinity, junk or a unit separated from its number. */
 	*number = strtod(bytes, &tail);
-	finite = isfinite(*number);
-	if (digits == 0 ||
-	    tail != end ||
-	    !finite ||
-	    *number > FLT_MAX ||
-	    *number < -FLT_MAX) {
+	if (digits == 0 || tail != end) {
 		free(bytes);
 		return EINVAL;
 	}
+
+	/* A number too large for a float is the largest float of its sign. */
+	if (*number > FLT_MAX)
+		*number = FLT_MAX;
+	if (*number < -FLT_MAX)
+		*number = -FLT_MAX;
 
 	/* Trailing CSS whitespace is permitted after the exact native unit token. */
 	tail = bytes + length;
@@ -929,7 +1363,7 @@ svg_length_parse(
 
 	/* Match one exact recognized unit rather than accepting a partial suffix. */
 	*unit = 0;
-	for (candidate = 1; candidate <= 10; candidate++) {
+	for (candidate = 1; svg_length_suffixes[candidate] != NULL; candidate++) {
 		error = strcmp(end, svg_length_suffixes[candidate]);
 		if (error == 0) {
 			*unit = candidate;
@@ -957,18 +1391,23 @@ svg_length_format(
 	char *text,
 	size_t capacity)
 {
+	char scalar[32];
 	int length;
+	int last;
+	int error;
 
-	/* A private unit outside this supported profile cannot index the serialization table. */
-	if (unit < 1 || unit > 10)
+	/* A private unit outside this supported profile cannot index the serialization table (a function has no suffix). */
+	last = (int)(sizeof(svg_length_suffixes) / sizeof(svg_length_suffixes[0])) - 2;
+	if (unit < 1 || unit > last)
 		return EINVAL;
 
-	/* Canonical serialization hides a floating-point negative-zero sign. */
-	if (number == 0)
-		number = 0;
+	/* The number as the shortest float text. */
+	error = bind_svg_reflect_format(number, scalar, sizeof(scalar));
+	if (error != 0)
+		return error;
 
 	/* Format the complete canonical scalar and suffix into the caller's bounded buffer. */
-	length = snprintf(text, capacity, "%.9g%s", number, svg_length_suffixes[unit]);
+	length = snprintf(text, capacity, "%s%s", scalar, svg_length_suffixes[unit]);
 	if (length < 0 || (size_t)length >= capacity)
 		return EOVERFLOW;
 
@@ -976,79 +1415,181 @@ svg_length_format(
 	return 0;
 }
 
-/* Converts only numeric and absolute CSS length units with their specified native user-unit scale. */
+/*
+ * Gives how many user units one of a unit is for the record's attribute:
+ * the absolute units' own size at 96 CSS pixels per inch, or what a relative
+ * one is a part of.  ENOTSUP for a unit that is not worked out and for a
+ * function; a relative unit of an element outside a document throws.
+ */
 static int
 svg_length_factor(
+	struct vm_realm *realm,
+	const struct svg_reflect *state,
 	int unit,
 	double *factor)
 {
-	/* Relative geometry is not guessed from unrelated Page pixels or half an em. */
-	if (unit >= 2 && unit <= 4)
-		return ENOTSUP;
+	int basis;
+	int error;
 
-	/* Each absolute length has a real conversion factor at 96 CSS pixels per inch. */
+	/* Each absolute length has its conversion factor; the relative ones name their basis. */
 	switch (unit) {
 	case 1:
 	case 5:
 		*factor = 1;
+		return 0;
+	case 2:
+		basis = SVG_LENGTH_BASIS_VIEWPORT;
+		break;
+	case 3:
+		basis = SVG_LENGTH_BASIS_FONT;
+		break;
+	case 4:
+		basis = SVG_LENGTH_BASIS_HALF_FONT;
 		break;
 	case 6:
 		*factor = 96.0 / 2.54;
-		break;
+		return 0;
 	case 7:
 		*factor = 96.0 / 25.4;
-		break;
+		return 0;
 	case 8:
 		*factor = 96;
-		break;
+		return 0;
 	case 9:
 		*factor = 96.0 / 72.0;
-		break;
+		return 0;
 	case 10:
 		*factor = 16;
+		return 0;
+	case SVG_LENGTH_UNIT_Q:
+		*factor = 96.0 / 101.6;
+		return 0;
+	case SVG_LENGTH_UNIT_REM:
+		basis = SVG_LENGTH_BASIS_ROOT_FONT;
 		break;
+	case SVG_LENGTH_UNIT_FUNCTION:
+		return ENOTSUP;
 	default:
-		return EINVAL;
+		basis = SVG_LENGTH_BASIS_UNKNOWN;
+		break;
 	}
 
-	/* Succeeded: this scalar uses an implemented actual absolute scale. */
+	/* The size the relative unit is a part of now. */
+	error = bind_svg_length_basis(realm, state->owner, state->attribute, basis, factor);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: one of the unit in user units. */
 	return 0;
 }
 
-/* Publishes one serialized value through the existing native attribute mutation and invalidation path. */
+/*
+ * Gives how many of a unit a length in user units is, as a float: 0 for a
+ * unit of no size (a viewport of none), and no more than a float holds.
+ */
+static double
+svg_length_in_unit(
+	double user,
+	double factor)
+{
+	double number;
+
+	/* Nothing is any number of a unit of no size. */
+	if (factor <= 0.0)
+		return 0.0;
+
+	/* Bounded by the float range. */
+	number = user / factor;
+	if (number > FLT_MAX)
+		number = FLT_MAX;
+	if (number < -FLT_MAX)
+		number = -FLT_MAX;
+
+	/* Succeeded: the WebIDL float. */
+	return (float)number;
+}
+
+/* Writes a number of a unit to the attribute. */
 static int
 svg_length_publish(
-	struct svg_width_state *state,
+	struct svg_reflect *state,
 	double number,
 	int unit)
 {
-	struct vm_heap *heap;
-	struct vm_string *name;
-	struct vm_string *string;
 	char text[64];
 	int error;
 
-	/* Scalar serialization is complete before any native content can change. */
+	/* Serializes the length. */
 	error = svg_length_format(number, unit, text, sizeof(text));
 	if (error != 0)
 		return error;
 
-	/* Resolve the native width atom before allocating its new content value. */
-	heap = state->owner->node.document->heap;
-	name = vm_atom_from_ascii(heap, "width");
-	if (name == NULL)
-		return ENOMEM;
-
-	/* Copy the validated scalar serialization into traced native attribute storage. */
-	string = vm_string_from_utf8(heap, text, strlen(text));
-	if (string == NULL)
-		return ENOMEM;
-
-	/* Use ordinary native attribute mutation so every saved handle reads the committed value. */
-	error = dom_element_set_attribute(state->owner, name, string);
+	/* Writes it to the element. */
+	error = bind_svg_reflect_write(state, text);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: ordinary DOM, base and nonanimated handles observe the same actual attribute. */
+	/* Succeeded: the attribute holds the length. */
+	return 0;
+}
+
+/* Converts an argument to an SVGLength unit number (an unsigned short). */
+static int
+svg_length_unit_argument(
+	struct vm_realm *realm,
+	vm_value value,
+	int *unit)
+{
+	double number;
+	double whole;
+	int finite;
+	int error;
+
+	/* The conversion to a number, which may run a page's script. */
+	number = 0;
+	error = vm_to_number(realm, value, &number);
+	if (error != 0)
+		return error;
+
+	/* An unsigned short: not finite is 0, else the whole part modulo 65536. */
+	*unit = 0;
+	finite = isfinite(number);
+	if (finite) {
+		whole = fmod(trunc(number), 65536.0);
+		if (whole < 0)
+			whole += 65536.0;
+		*unit = (int)whole;
+	}
+
+	/* Succeeded: the unit number. */
+	return 0;
+}
+
+/* Converts an argument to a WebIDL float: finite and within a float, or a TypeError. */
+static int
+svg_length_float_argument(
+	struct vm_realm *realm,
+	vm_value value,
+	double *number)
+{
+	double converted;
+	int finite;
+	int error;
+
+	/* The conversion to a number, which may run a page's script. */
+	converted = 0;
+	error = vm_to_number(realm, value, &converted);
+	if (error != 0)
+		return error;
+
+	/* What a float cannot hold is refused. */
+	finite = isfinite(converted);
+	if (!finite || converted > FLT_MAX || converted < -FLT_MAX) {
+		error = vm_throw_type_error(realm, "SVG length requires a finite float.");
+		return error;
+	}
+
+	/* Succeeded: the float. */
+	*number = (float)converted;
 	return 0;
 }

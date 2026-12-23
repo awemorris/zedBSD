@@ -27,6 +27,7 @@
 #include "userland/base/sh/vars.h"
 
 #include <regex.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 

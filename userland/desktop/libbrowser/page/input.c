@@ -105,7 +105,7 @@ static int input_equal_folded(const struct vm_string *string, const char *ascii)
 static int input_picker(const struct dom_element *element);
 static int input_has_token(const struct vm_string *string, const char *token);
 static int input_shown_document(struct page *page, const struct dom_document *document, const struct dom_element *element);
-static int input_rendered(const struct layout_tree *tree, const struct dom_node *node);
+static int input_rendered(struct page *page, const struct layout_tree *tree, const struct dom_node *node);
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
 static int input_is_button(const struct dom_node *node);
@@ -730,7 +730,7 @@ input_scope_gather(
 		/* A stop: an element that can be focused with a tabindex that is not negative, and is drawn. */
 		element = (struct dom_element *)node;
 		focusable = input_focusable(page, element, &order);
-		stop = focusable && order >= 0 && input_rendered(tree, node);
+		stop = focusable && order >= 0 && input_rendered(page, tree, node);
 		owner = input_scope_owner(element);
 
 		/* An owner of a scope takes its tabindex's place, or the first when it has none; a negative one leaves its scope out too. */
@@ -946,7 +946,7 @@ page_focus_field(
 		focusable = input_focusable(page, element, &order);
 		if (!focusable)
 			continue;
-		rendered = page->laid_out && input_rendered(&page->layout, node);
+		rendered = page->laid_out && input_rendered(page, &page->layout, node);
 		if (rendered)
 			break;
 	}
@@ -1083,7 +1083,7 @@ page_focused_host(
 	int depth;
 
 	/* From the focused element and its document up the iframes, to the document asked about. */
-	page = context;
+	page = page_of_document(context, document);
 	active = input_focused(page);
 	walk = input_focus_document(page);
 	for (depth = 0; walk != document && depth < INPUT_DEPTH; depth++) {
@@ -1168,7 +1168,7 @@ page_focus_host(
 	int error;
 
 	/* Whether the scroll stays (preventScroll), apart from what is asked. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	keep = (how & BIND_FOCUS_KEEP_SCROLL) != 0;
 	how &= ~BIND_FOCUS_KEEP_SCROLL;
 
@@ -1266,30 +1266,17 @@ page_focus_host(
 }
 
 /*
- * Starts the page's autofocus: the candidates' slots are roots of the heap
- * (none yet), and the document tells of each node inserted into it
+ * Starts the page's autofocus, with no candidate yet (page_trace keeps them
+ * alive): the document tells of each node inserted into it
  * (input_autofocus_inserted).
  */
-int
+void
 page_autofocus_init(
 	struct page *page)
 {
-	size_t index;
-	int error;
-
-	/* The slots. */
-	for (index = 0; index < PAGE_AUTOFOCUS_MAX; index++) {
-		error = vm_heap_add_root(page->heap, (struct vm_cell **)&page->autofocus[index]);
-		if (error != 0)
-			return error;
-	}
-
 	/* The insertions. */
 	page->document->inserted = input_autofocus_inserted;
 	page->document->inserted_context = page;
-
-	/* Succeeded: the page takes the candidates its document is given. */
-	return 0;
 }
 
 /* Ends the page's autofocus: the document no longer tells the page of its insertions. */
@@ -2446,7 +2433,7 @@ input_activate_control(
 	kind = dom_control_kind(element);
 	picker = input_picker(element);
 	if (((kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD) && !picker) ||
-	    (!space && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))) {
+	    (!space && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO || kind == DOM_CONTROL_RANGE))) {
 		/* Enter commits what was typed first, whether there is a form or not. */
 		error = page_edit_commit(page, element);
 		if (error != 0)
@@ -2869,6 +2856,10 @@ input_set_focus_in(
 		if (!input_shown_document(page, document, element))
 			return 0;
 	}
+
+	/* The content the element is in is shown, if it was skipped. */
+	if (element != NULL)
+		page_auto_reveal(page, &element->node);
 
 	/* The document has the focus now (its body gets the keys while no element of it does). */
 	if (document != old_document) {
@@ -3407,21 +3398,25 @@ input_shown(
 	found = page_frame_tree(page, node->document, &tree, &left, &top);
 	if (!found)
 		return -1;
-	return input_rendered(tree, node);
+	return input_rendered(page, tree, node);
 }
 
 /*
  * Tells whether an element is drawn on the laid out page: it has a box
  * that visibility does not hide (an SVG element is drawn with the picture
- * of its outermost svg, an area with its img, input_box_node).
+ * of its outermost svg, an area with its img, input_box_node).  One in the
+ * content that content-visibility auto skips now is drawn when it would be
+ * with that content shown (page_auto_shown).
  */
 static int
 input_rendered(
+	struct page *page,
 	const struct layout_tree *tree,
 	const struct dom_node *node)
 {
 	const struct layout_box *box;
 	const struct dom_node *drawn;
+	int shown;
 
 	/* The node whose boxes stand for the element's. */
 	drawn = node;
@@ -3430,8 +3425,15 @@ input_rendered(
 
 	/* Its first box (the search ends there). */
 	box = layout_box_of(tree, drawn);
-	if (box == NULL)
-		return 0;
+	if (box == NULL) {
+		/* One without a box is not drawn, unless content-visibility auto skips it (the focus shows it), as it does in the page's own document only. */
+		if (tree != &page->layout)
+			return 0;
+
+		/* Tells whether it is in content skipped so, and drawn when that is shown. */
+		shown = page_auto_shown(page, drawn);
+		return shown;
+	}
 
 	/* visibility: hidden (or collapse) draws a box that cannot be focused. */
 	if (box->style->visibility != 0)

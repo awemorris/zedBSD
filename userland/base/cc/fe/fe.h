@@ -989,6 +989,7 @@ struct fe_attrs {
 	unsigned destructor_priority;	/* the N of destructor(N), 0 to 65535 */
 	unsigned call_conv;		/* __attribute__((ms_abi)) or ((sysv_abi)): FE_CC_*; FE_CC_NONE when neither */
 	int call_conv_conflict;		/* both ms_abi and sysv_abi were merged in: the declaration reports the error */
+	int fallthrough;		/* __attribute__((fallthrough)): means something only in a statement made of attributes, so it is not merged into a declaration */
 };
 
 /*
@@ -1220,6 +1221,16 @@ enum fe_builtin {
 	FE_BUILTIN_COPYSIGN, FE_BUILTIN_COPYSIGNF, FE_BUILTIN_COPYSIGNL,
 	/* __builtin_choose_expr(c, a, b): the one of a and b that the integer constant c selects; the other is not typed */
 	FE_BUILTIN_CHOOSE_EXPR,
+	/* __atomic_fetch_nand and __atomic_nand_fetch (p, v, order): the object becomes ~(old & v) */
+	FE_BUILTIN_ATOMIC_FETCH_NAND, FE_BUILTIN_ATOMIC_NAND_FETCH,
+	/* __atomic_load, _store, _exchange and _compare_exchange: the GNU generic forms, which move the values through pointers */
+	FE_BUILTIN_ATOMIC_LOAD_TO, FE_BUILTIN_ATOMIC_STORE_FROM, FE_BUILTIN_ATOMIC_EXCHANGE_TO, FE_BUILTIN_ATOMIC_CMPXCHG_FROM,
+	/* __atomic_test_and_set(p, order) and __atomic_clear(p, order), which work on one byte */
+	FE_BUILTIN_ATOMIC_TEST_AND_SET, FE_BUILTIN_ATOMIC_CLEAR,
+	/* a __sync_ name as it is looked up; sema turns the call into the operation the name does */
+	FE_BUILTIN_SYNC,
+	/* __sync_bool_compare_and_swap and __sync_val_compare_and_swap (p, old, new) */
+	FE_BUILTIN_SYNC_BOOL_CAS, FE_BUILTIN_SYNC_VAL_CAS,
 	FE_BUILTIN_COUNT
 };
 
@@ -1428,6 +1439,13 @@ struct fe_scope_record {
 };
 
 /*
+ * The spelling of the fallthrough declaration that is pending in a function,
+ * which decides whether a missing label is an error or a warning.
+ */
+#define FE_FALLTHROUGH_STANDARD	1	/* [[fallthrough]]; */
+#define FE_FALLTHROUGH_GNU	2	/* __attribute__((fallthrough)); */
+
+/*
  * One function being parsed, kept with its symbol until the end of the
  * translation unit.
  */
@@ -1458,7 +1476,7 @@ struct fe_function {
 	struct zc_loc static_object_loc;	/* the first such definition */
 	int refers_internal;		/* C99 6.7.4p3: the body refers to an identifier with internal linkage */
 	struct zc_loc internal_ref_loc;	/* the first such reference */
-	int fallthrough_pending;	/* a [[fallthrough]]; was parsed and the next block item in execution order has not been seen yet (C23 6.7.13.6p1): that item must be a case or default label of the innermost switch */
+	int fallthrough_pending;	/* a [[fallthrough]]; (FE_FALLTHROUGH_STANDARD) or an __attribute__((fallthrough)); (FE_FALLTHROUGH_GNU) was parsed and the next block item in execution order has not been seen yet (C23 6.7.13.6p1): that item must be a case or default label of the innermost switch; 0 when none is pending */
 	struct zc_loc fallthrough_loc;	/* the pending [[fallthrough]], for its diagnostic */
 };
 
@@ -1914,6 +1932,12 @@ const char *fe_builtin_table_name(size_t index);
 const char *fe_builtin_libm_name(size_t index);
 
 /*
+ * The name after __sync_ of the index-th operation of the __sync_ family, or
+ * NULL past the last one.
+ */
+const char *fe_builtin_sync_name(size_t index);
+
+/*
  * The name of the index-th attribute of the table that __attribute__ reads,
  * or NULL past the last one; *supported is 0 for an attribute that is an
  * error to use.
@@ -2098,8 +2122,12 @@ void fe_attr_note_use(struct fe_ctx *ctx, const struct fe_attrs *attrs, const ch
  * leading is the sequence at the start of the declaration (C23 6.7.13.2p1),
  * or NULL, and then the sequence is read here.  A sequence of attributes
  * followed by a semicolon is an attribute declaration.
+ *
+ * gnu is what the __attribute__ lists the caller read at the start of the
+ * declaration ask for, or NULL; it adds up with the lists among the
+ * specifiers.
  */
-int fe_parse_block_declaration_after_attrs(struct fe_ctx *ctx, struct zc_vec *locals, const struct fe_attr_seq *leading);
+int fe_parse_block_declaration_after_attrs(struct fe_ctx *ctx, struct zc_vec *locals, const struct fe_attr_seq *leading, const struct fe_attrs *gnu);
 
 /*
  * An expression's result while generating IR.

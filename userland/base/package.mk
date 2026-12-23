@@ -533,9 +533,12 @@ standalone-build-$(1): $$(STANDALONE_OUTPUT_$(1)) $$(STANDALONE_DATA_OUTPUTS_$(1
 	fi
 build: standalone-build-$(1)
 
-# A package or custom type's own target, which its Makefile defines, is built too.
+# A package or custom type's own target, which its Makefile defines, is built
+# too, and before the stamp: a target that fails leaves the package to be
+# made again.
 ifneq ($(filter package custom,$(7)),)
 build: $(1)
+standalone-build-$(1): $(1)
 endif
 
 # Installation under DESTDIR and PREFIX.

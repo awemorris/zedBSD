@@ -983,6 +983,7 @@ collection_create(
 	unsigned slot;
 	vm_value snapshot;
 	int index;
+	int kept;
 	int status;
 
 	/* Native construction owns its root, captured name and unpublished state until wrapper publication. */
@@ -1053,8 +1054,15 @@ collection_create(
 		prototype = window->prototypes[index];
 	}
 
+	/* A list its root keeps for its own life is made among the old cells; one a script asked for by a name is not. */
+	kept = kind != COLLECTION_TAG_NAME && kind != COLLECTION_CLASS_NAME && kind != COLLECTION_ELEMENT_NAME && kind != COLLECTION_EMPTY_NODE_LIST && kind != COLLECTION_STATIC;
+
 	/* Allocate the independent state while its owner and captured name remain rooted. */
+	if (kept)
+		vm_heap_pretenure_begin(document->heap);
 	state = vm_heap_alloc(document->heap, &collection_type, sizeof(*state));
+	if (kept)
+		vm_heap_pretenure_end(document->heap);
 	if (state == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -1067,7 +1075,11 @@ collection_create(
 	roots[2] = &state->cell;
 
 	/* A normal object trace preserves its internal cell and relevant prototype. */
+	if (kept)
+		vm_heap_pretenure_begin(document->heap);
 	wrapper = vm_object_create(document->heap, prototype);
+	if (kept)
+		vm_heap_pretenure_end(document->heap);
 	if (wrapper == NULL) {
 		status = ENOMEM;
 		goto cleanup;

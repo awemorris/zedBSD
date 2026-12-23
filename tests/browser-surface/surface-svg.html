@@ -101,7 +101,8 @@ check('other-namespace', Object.getPrototypeOf(document.createElementNS('urn:oth
 // A member of the interface that the browser does not do is not there (nothing answers for it), and what an SVG
 // element has already stays: the event handlers and the style the SVGElement gives, the text methods of text.
 var circle = made.circle;
-check('no-fake-members', !('cx' in circle) && !('getBBox' in circle) && !('viewBox' in made.svg) && !('createSVGNumber' in made.svg) && !('href' in made.mpath),
+check('no-fake-members', !('getBBox' in circle) && !('createSVGNumber' in made.svg) && !('currentScale' in made.svg) && !('href' in made.mpath) &&
+      !('values' in made.feColorMatrix) && !('orientType' in made.marker) && !('transform' in made.clipPath),
       'a member is there that nothing implements');
 check('inherited', 'onclick' in circle && circle.onclick === null && typeof circle.style === 'object' && typeof circle.getAttribute === 'function', 'what SVGElement gives is missing');
 check('text-methods', typeof document.createElementNS(SVG, 'text').getNumberOfChars === 'function', 'the text methods are gone');

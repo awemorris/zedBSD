@@ -67,7 +67,7 @@ enum pp_token_kind {
 #define PP_TOKEN_PLACEMARKER	0x08U	/* internal: stands for an empty argument next to ## */
 #define PP_TOKEN_PRAGMA		0x10U	/* internal: a whole #pragma line kept for -E output */
 #define PP_TOKEN_PASTE_OP	0x20U	/* internal: a ## that came from a replacement list (an operator) */
-#define PP_TOKEN_SYSTEM_HEADER	0x40U	/* spelled in a system header (found through -isystem or the standard directory, or after a line marker with the flag 3), directly or through a macro defined there */
+#define PP_TOKEN_SYSTEM_HEADER	0x40U	/* spelled in a system header (found through -isystem or the standard directory, or after a line marker with the flag 3), directly or through a macro defined there, or made by any macro its text uses */
 
 /*
  * One preprocessing token. Its spelling stays valid until pp_close.
@@ -185,6 +185,14 @@ void pp_options_init(struct pp_options *options, const struct zc_target *target)
  * caller or to static tables).
  */
 void pp_options_free(struct pp_options *options);
+
+/*
+ * Writes to stream the directories an #include searches, in the order of the
+ * search and in the form other compilers' -v has, which build tools read: the
+ * -iquote directories, then those of <...> up to "End of search list.".  A
+ * directory that does not exist is named before the list and left out of it.
+ */
+void pp_write_search_list(const struct pp_options *options, FILE *stream);
 
 /*
  * Opens the file at path ("-" is the standard input) for preprocessing.
@@ -349,9 +357,11 @@ struct pp_source {
 	long line_offset;		/* presumed line - physical line */
 	char *text;			/* clean text, NUL-terminated (zc_xmalloc) */
 	size_t length;
+	int lacks_newline;		/* the file is not empty and did not end in a new-line, which length then counts all the same */
 	size_t position;		/* next unread character */
 	struct zc_vec line_map;		/* struct pp_line_entry, increasing offset */
 	struct zc_vec conditions;	/* struct pp_condition, innermost last */
+	struct zc_vec marker_includers;	/* const char *, interned: for each file that a line marker entered (flag 1) and none has left (flag 2), the name the text had before it; innermost last */
 	unsigned depth;
 	int at_line_start;		/* nothing but white space read on this line yet */
 	int line_led_by_comment;	/* keep_comments: a comment token began this line, which is still at its start */
@@ -460,6 +470,8 @@ struct pp_file_change {
 	int entered;
 	int plain;			/* a line marker without the flag 1 or 2: no entry and no return */
 	int system;			/* the file the change goes to is a system header: its markers get the flag 3 */
+	const char *from_file;		/* an entry: the name the including file had then, which a #line may have given it with no text after it; NULL for the other changes */
+	unsigned long from_line;	/* an entry: the line of from_file that entered the file */
 	const char *text;		/* not NULL: no change of file but a directive line to write (-dD, -dN, -dU, -dI), at line of file when the output has not passed it */
 	size_t length;			/* the length of text */
 	int after_use;			/* a -dU line: written after the output line of the use, not before it */

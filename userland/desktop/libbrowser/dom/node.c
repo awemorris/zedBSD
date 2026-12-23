@@ -771,6 +771,9 @@ dom_element_add_attribute(
 		element->attribute_capacity = capacity;
 	}
 
+	/* The element keeps the value for long, so an old string serves it. */
+	value = vm_string_tenure(element->node.document->heap, value);
+
 	/* Fills the next place. */
 	attribute = &element->attributes[element->attribute_count];
 	attribute->name = name;
@@ -1082,6 +1085,9 @@ dom_element_change_attribute(
 	struct vm_string *old_value;
 	int ns;
 	int error;
+
+	/* The element keeps the value for long, so an old string serves it. */
+	value = vm_string_tenure(element->node.document->heap, value);
 
 	/* These native value, select-state and generation updates allocate no VM cells. */
 	name = record->name;
@@ -1729,9 +1735,9 @@ element_trace(
 	if (element->style_sheet != NULL)
 		vm_heap_mark(heap, element->style_sheet);
 
-	/* A saved SVG rect retains its binding-owned stable scalar length handles. */
-	if (element->svg_width != NULL)
-		vm_heap_mark(heap, element->svg_width);
+	/* An SVG element retains the binding's records of its reflected attributes. */
+	if (element->svg_reflect != NULL)
+		vm_heap_mark(heap, element->svg_reflect);
 
 	/* A canvas retains its 2D context, which owns its picture. */
 	if (element->canvas_context != NULL)
@@ -2213,6 +2219,9 @@ node_set_attribute(
 	old_value = NULL;
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
 	if (attribute != NULL) {
+		/* The element keeps the value for long, so an old string serves it. */
+		value = vm_string_tenure(element->node.document->heap, value);
+
 		/* These native value, select-state and generation updates allocate no VM cells. */
 		old_value = attribute->value;
 		name = attribute->name;

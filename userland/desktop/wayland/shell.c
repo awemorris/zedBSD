@@ -5113,15 +5113,15 @@ draw_bar_strip(
 		return;
 	}
 
-	/* The dark glass, a little bluish. */
+	/* The dark glass, a little bluish: the one the dark appearance's windows stand on too. */
 	glass_shape_init(&shape, left, top, wide, (float)KWL_GLASS_BAR);
 	shape.mode = MODE_GLASS;
 	shape.dark_glass = 1U;
 	shape.soft = 1.0f;
-	shape.color[0] = 0.07f;
-	shape.color[1] = 0.094f;
-	shape.color[2] = 0.14f;
-	shape.color[3] = 0.64f;
+	shape.color[0] = GLASS_BAR_RED;
+	shape.color[1] = GLASS_BAR_GREEN;
+	shape.color[2] = GLASS_BAR_BLUE;
+	shape.color[3] = GLASS_BAR_ALPHA;
 	glass_shape_draw(server, command, &shape);
 
 	/*
