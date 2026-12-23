@@ -7,17 +7,17 @@
 
 /*
  * Host test of the letters x and e in the modes of fopen, fdopen, freopen
- * and popen, and of popen in a process whose standard input or output is
- * closed.
+ * and popen, of popen in a process whose standard input or output is closed,
+ * and of what a command gets of the streams other calls of popen made.
  *
- * The four functions are cut out of src/libc/posix.c by
+ * The functions are cut out of src/libc/posix.c by
  * fopen-mode-host-test.sh and compiled here over the zedBSD stream structure
- * (src/libc/stdio-internal.h), with the stream registry, fclose and fflush
- * replaced by small stand-ins and the system calls taken from the host.  An
+ * (src/libc/stdio-internal.h), with fclose, fflush and the lock of the
+ * stream registry replaced by small stand-ins and the system calls taken from the host.  An
  * x makes a file and refuses one that is there (ISO C 7.21.5.3), and an e
  * sets FD_CLOEXEC.  It runs in a directory of its own.
  *
- * open, pipe, pipe2, calloc and kill go through functions of this file that
+ * open, pipe, pipe2, calloc, kill, fork and fcntl go through functions of this file that
  * note what is asked for or fail when a check wants them to.
  */
 
@@ -43,6 +43,7 @@
 #define fdopen zed_fdopen
 #define freopen zed_freopen
 #define popen zed_popen
+#define pclose zed_pclose
 #define fclose zed_fclose
 #define fflush zed_fflush
 
@@ -61,10 +62,26 @@ static int pipe_ends[2];
 /* Whether the next calloc fails, as it does when memory has run out. */
 static int calloc_fails;
 
+/* The streams that are open, linked by registry_next. */
+static FILE *stream_registry;
+
+/*
+ * What another thread would do at a moment popen or pclose leaves to it:
+ * at_fork runs before the fork of popen, and at_unregister when a stream has
+ * left the registry and is not closed yet.  Both are NULL but for a check.
+ */
+static void (*at_fork)(void);
+static void (*at_unregister)(void);
+
+/* The descriptor a command of another thread is checked to have not got, and whether it had it. */
+static int hidden_descriptor;
+static int hidden_seen;
+
 FILE *fopen(const char *path, const char *mode);
 FILE *fdopen(int descriptor, const char *mode);
 FILE *freopen(const char *path, const char *mode, FILE *stream);
 FILE *popen(const char *command, const char *mode);
+int pclose(FILE *stream);
 static int fclose(FILE *stream);
 static int fflush(FILE *stream);
 static void stream_register(FILE *stream);
@@ -76,6 +93,7 @@ static int noted_open(const char *path, int flags, ...);
 static int noted_pipe2(int descriptors[2], int flags);
 static void *failing_calloc(size_t count, size_t size);
 static int noisy_kill(pid_t process, int signal_number);
+static pid_t interrupted_fork(void);
 static void check(const char *name, long got, long want);
 static long try_open(const char *path, const char *mode);
 static long marks_of(FILE *stream);
@@ -87,6 +105,10 @@ static void test_popen(void);
 static void test_popen_closed(const char *mode, int input_closed, int output_closed);
 static void check_popen_closed(const char *mode, int input_closed, int output_closed);
 static void test_popen_failure(const char *mode);
+static long command_has(const char *mode, int descriptor);
+static void test_popen_others(void);
+static void look_at_pipe(void);
+static void look_at_hidden(void);
 
 /* The functions under test call the ones of this file. */
 #define open noted_open
@@ -94,6 +116,7 @@ static void test_popen_failure(const char *mode);
 #define pipe(descriptors) noted_pipe2(descriptors, 0)
 #define calloc failing_calloc
 #define kill noisy_kill
+#define fork interrupted_fork
 
 #include FUNCTIONS_INC
 
@@ -102,6 +125,7 @@ static void test_popen_failure(const char *mode);
 #undef pipe
 #undef calloc
 #undef kill
+#undef fork
 
 /*
  * Runs the checks.
@@ -126,6 +150,9 @@ main(void)
 		test_popen_failure(popen_modes[index]);
 	}
 
+	/* What a command gets of the streams of others. */
+	test_popen_others();
+
 	/* Reports a check that failed. */
 	if (failures != 0) {
 		printf("%d checks failed\n", failures);
@@ -141,6 +168,11 @@ static int
 fclose(
 	FILE *stream)
 {
+	stream_unregister_locked(stream);
+
+	/* Another thread may run a command before the descriptor is closed. */
+	if (at_unregister != NULL)
+		at_unregister();
 	(void)close(stream_fd(stream));
 	free(stream);
 	return 0;
@@ -155,12 +187,13 @@ fflush(
 	return 0;
 }
 
-/* Stands in for the stream registry, which this test does not need. */
+/* Puts a stream in the registry. */
 static void
 stream_register(
 	FILE *stream)
 {
-	(void)stream;
+	stream->registry_next = stream_registry;
+	stream_registry = stream;
 }
 
 /* Stands in for the lock of the stream registry. */
@@ -175,12 +208,20 @@ stream_registry_release(void)
 {
 }
 
-/* Stands in for the stream registry. */
+/* Takes a stream out of the registry. */
 static void
 stream_unregister_locked(
 	FILE *stream)
 {
-	(void)stream;
+	FILE **link;
+
+	/* Finds what leads to the stream. */
+	for (link = &stream_registry; *link != NULL; link = &(*link)->registry_next) {
+		if (*link == stream) {
+			*link = stream->registry_next;
+			return;
+		}
+	}
 }
 
 /* Reports the descriptor of a stream. */
@@ -257,6 +298,18 @@ noisy_kill(
 	error = kill(process, signal_number);
 	errno = ESRCH;
 	return error;
+}
+
+/* Forks, after what a check has another thread do first. */
+static pid_t
+interrupted_fork(void)
+{
+	/* The other thread acts. */
+	if (at_fork != NULL)
+		at_fork();
+
+	/* The host forks. */
+	return fork();
 }
 
 /* Records a check that got another value than it wants; standard output may be closed. */
@@ -566,8 +619,8 @@ check_popen_closed(
 	child = stream->child_pid;
 	descriptor = stream_fd(stream);
 
-	/* An e marks the pipe from the start, and nothing else does. */
-	check("the flags of the pipe", pipe_flags, marked ? O_CLOEXEC : 0);
+	/* The pipe is marked from the start, and with an e the stream stays so. */
+	check("the flags of the pipe", pipe_flags, O_CLOEXEC);
 	check("the mark of the stream", fcntl(descriptor, F_GETFD), marked ? FD_CLOEXEC : 0);
 
 	/* The other end is the command's alone. */
@@ -609,4 +662,108 @@ test_popen_failure(
 	check("its read end", fcntl(pipe_ends[0], F_GETFD), -1);
 	check("its write end", fcntl(pipe_ends[1], F_GETFD), -1);
 	check("its command", waitpid(-1, NULL, WNOHANG), -1);
+}
+
+/* Tells whether a command that popen starts has a descriptor: 1 or 0, or -1 when it cannot be told. */
+static long
+command_has(
+	const char *mode,
+	int descriptor)
+{
+	char command[64];
+	FILE *stream;
+	int status;
+
+	/* The command ends with 0 when it has the descriptor. */
+	(void)snprintf(command, sizeof(command), "[ -e /proc/self/fd/%d ]", descriptor);
+	stream = popen(command, mode);
+	if (stream == NULL)
+		return -1;
+	status = pclose(stream);
+	if (!WIFEXITED(status))
+		return -1;
+
+	/* Succeeded: the command could look. */
+	return WEXITSTATUS(status) == 0;
+}
+
+/* Checks what a command has of the streams of other calls of popen, and of other streams. */
+static void
+test_popen_others(void)
+{
+	FILE *first;
+	FILE *second;
+	FILE *plain;
+	int first_descriptor;
+
+	/* The command has a file of the caller, and neither stream of the calls before. */
+	plain = fopen("full", "r");
+	first = popen("cat >first", "w");
+	second = popen("printf Z", "r");
+	check("a stream that popen did not make", command_has("r", stream_fd(plain)), 1);
+	check("the stream of the last call", command_has("r", stream_fd(second)), 0);
+	check("the stream of the call before", command_has("r", stream_fd(first)), 0);
+	check("the same for a w", command_has("w", stream_fd(first)), 0);
+
+	/* The caller still has them, open to a program that it runs in another way. */
+	check("the caller's stream", fcntl(stream_fd(first), F_GETFD), 0);
+
+	/* The first command sees the end of its input though others were started after it. */
+	check("writes to the first", write(stream_fd(first), "yes\n", 4), 4);
+	check("pclose of the first", pclose(first), 0);
+	check("what the first got", size_of("first"), 4);
+	check("pclose of the second", pclose(second), 0);
+	fclose(plain);
+
+	/* A stream whose number is the one the next command's output takes. */
+	first_descriptor = dup(1);
+	close(1);
+	first = popen("printf Z", "r");
+	check("the stream is descriptor 1", stream_fd(first), 1);
+	check("the next command's output", command_has("r", 1), 1);
+	check("the caller's stream stays", fcntl(1, F_GETFD), 0);
+	(void)pclose(first);
+	(void)dup2(first_descriptor, 1);
+	close(first_descriptor);
+
+	/* A program another thread runs while popen makes its stream gets no end of the pipe. */
+	hidden_seen = 0;
+	at_fork = look_at_pipe;
+	first = popen("exit 3", "r");
+	at_fork = NULL;
+	check("the pipe before the fork", hidden_seen, 0);
+	check("its command's status", WEXITSTATUS(pclose(first)), 3);
+
+	/* The same for a stream that pclose is about to close. */
+	first = popen("read word", "w");
+	hidden_descriptor = stream_fd(first);
+	at_unregister = look_at_hidden;
+	(void)pclose(first);
+	check("the stream before the close", hidden_seen, 0);
+}
+
+/* Looks whether a program run now has an end of the last pipe. */
+static void
+look_at_pipe(void)
+{
+	/* Looks for each end. */
+	hidden_descriptor = pipe_ends[0];
+	look_at_hidden();
+	hidden_descriptor = pipe_ends[1];
+	look_at_hidden();
+}
+
+/* Looks whether a program run now has the descriptor to look for. */
+static void
+look_at_hidden(void)
+{
+	char command[64];
+	int status;
+
+	/* The host runs the program, once. */
+	at_unregister = NULL;
+	(void)snprintf(command, sizeof(command), "[ -e /proc/$$/fd/%d ]", hidden_descriptor);
+	status = system(command);
+	if (status == 0)
+		hidden_seen = 1;
 }

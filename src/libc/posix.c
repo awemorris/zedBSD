@@ -6397,9 +6397,11 @@ fdopen(
  * Runs a shell command with a pipe to its standard input (w) or from its
  * standard output (r), and makes a stream of the other end.
  *
- * With an e the pipe is made with FD_CLOEXEC, not marked afterwards: a
- * program that another thread runs meanwhile would keep the end open, and
- * the command would then never see the end of its input.
+ * The pipe is made with FD_CLOEXEC, not marked afterwards: a program that
+ * another thread runs meanwhile would keep the end open, and the command
+ * would then never see the end of its input.  Without an e the mark is taken
+ * off once the stream says it is popen's, by which the child of another popen
+ * knows to close it.
  */
 FILE *
 popen(
@@ -6415,6 +6417,7 @@ popen(
 	int saved;
 	pid_t child;
 	FILE *stream;
+	FILE *earlier;
 	const char *letters;
 
 	/* Handles the command availability. */
@@ -6439,7 +6442,7 @@ popen(
 	}
 
 	/* Makes the pipe. */
-	error = pipe2(descriptors, flags);
+	error = pipe2(descriptors, O_CLOEXEC);
 	if (error != 0)
 		return NULL;
 
@@ -6457,6 +6460,17 @@ popen(
 	child = fork();
 	if (child == 0) {
 		(void)close(parent_end);
+
+		/*
+		 * Closes the streams of earlier calls, whose commands would
+		 * otherwise not see the end of their input while this one
+		 * runs.  No lock is needed: this process has one thread, and
+		 * the list can be followed at any moment of a change.
+		 */
+		for (earlier = stream_registry; earlier != NULL; earlier = earlier->registry_next) {
+			if (earlier->child_pid > 0)
+				(void)close(stream_fd(earlier));
+		}
 
 		/*
 		 * The pipe has the standard number already when the caller had
@@ -6497,8 +6511,12 @@ popen(
 		return NULL;
 	}
 
-	/* pclose waits for the child. */
+	/* pclose waits for the child, and the child of a later popen closes the stream. */
 	stream->child_pid = child;
+
+	/* Only an e keeps the stream from the other programs the process runs. */
+	if (flags == 0)
+		(void)fcntl(parent_end, F_SETFD, 0);
 
 	/* Succeeded: the stream reaches the command. */
 	return stream;
@@ -6522,6 +6540,12 @@ pclose(
 		return -1;
 	}
 	child = stream->child_pid;
+
+	/*
+	 * fclose takes the stream off the list before it closes it; the mark
+	 * keeps it from the command another thread starts in between.
+	 */
+	(void)fcntl(stream_fd(stream), F_SETFD, FD_CLOEXEC);
 
 	/* Handles the end-of-file condition. */
 	if (fclose(stream) == EOF)
