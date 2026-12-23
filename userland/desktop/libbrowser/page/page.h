@@ -17,6 +17,9 @@
 #ifndef KEILAND_BROWSER_PAGE_H
 #define KEILAND_BROWSER_PAGE_H
 
+/* The most boxes whose transforms alone may change before the scene of the page's list is made again of their maps. */
+#define PAGE_TURNED_MAX		64U
+
 #include "bind/bind.h"
 #include "css/css.h"
 #include "dom/dom.h"
@@ -453,6 +456,9 @@ struct page {
 	int paint_taken;
 	/* Whether the documents of frames painted into the list taken into a scene changed since, and nothing else: the scene stands but for them (page_paint_reframe). */
 	int paint_frames_stale;
+	/* The boxes of the page's layout whose transforms alone changed since that list was made, and nothing else: the scene stands but for the maps of their groups (page_paint_reframe; none: paint_turned_count 0). */
+	const struct layout_box *paint_turned[PAGE_TURNED_MAX];
+	size_t paint_turned_count;
 	/* Whether the last layout was the previous one again (the gate let it stand), so the display list made of it is still its own. */
 	int layout_gated;
 	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
@@ -1605,7 +1611,7 @@ int page_images_inserted(struct page *page, struct dom_node *node);
 int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 int page_paint_pixels_only(const struct page *page);
-int page_paint_frames_only(const struct page *page);
+int page_paint_reframable(const struct page *page);
 int page_paint_reframe(struct page *page, const struct paint_scene *old, struct paint_scene **out);
 void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);

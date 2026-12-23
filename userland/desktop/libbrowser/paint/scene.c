@@ -545,7 +545,8 @@ paint_scene_damage(
 /*
  * paint_scene_damage for scenes of a list and those made of it with their frames painted anew, one after another
  * (paint_scene_reframe, always of the view's latest scene, so that a step later is made of the scene of the step
- * before): the content boxes of the slots whose frames were painted anew since drawn, or 0 when one is in a group.
+ * before): the content boxes of the slots whose frames were painted anew since drawn, or 0 when one is in a group, or
+ * when what is around the frames differs (the pictures of live items, or the maps of groups: the scene's pictured).
  */
 static int
 scene_damage_reframed(
@@ -804,21 +805,24 @@ scene_damage_meets(
 }
 
 /*
- * Makes a scene of old with other paintings of the frames painted into it: frames holds, for each of old's slots in
- * order, the frame the page paints there now (the same as the slot's when it did not change).  The items of each
- * plain slot are made of its frame again (its pictures the new scene's own), those of the others are old's, and so
+ * Makes a scene of old with other paintings of the frames painted into it, and the maps of the groups of boxes whose
+ * transforms alone changed since old was made (paint_list_remap; none when box_count is 0): frames holds, for each of
+ * old's slots in order, the frame the page paints there now (the same as the slot's when it did not change).  The items
+ * of each plain slot are made of its frame again (its pictures the new scene's own), those of the others are old's, and so
  * are all the items around them, which point into the scene made of the list (the new one holds it).  The scene
  * holds the frames itself, and copies of the records of old's live items elsewhere, as the page has them now (old may
  * be renewed or made again itself).  Called on the thread of the page, whose layout the slots were painted of still
  * stands.  Reports 0, EAGAIN when a frame that changed is not in a plain slot, or it or the items it leaves show a frame
- * committed apart or a video's layer, a view transition is shown, or a live picture is no longer of the shape the list
- * has (the page paints its list again), or ENOMEM.
+ * committed apart or a video's layer, a view transition is shown, a map cannot be given, or a live picture is no longer
+ * of the shape the list has (the page paints its list again), or ENOMEM.
  */
 int
 paint_scene_reframe(
 	const struct paint_scene *old,
 	const struct text_system *text,
 	struct paint_frame *const *frames,
+	const struct layout_box *const *boxes,
+	size_t box_count,
 	struct paint_scene **out)
 {
 	const struct paint_frame_slot *slot;
@@ -838,7 +842,7 @@ paint_scene_reframe(
 
 	/* Only frames that changed in plain slots, nothing in them or in the frames' lists that a drawing resolves or a layer shows. */
 	*out = NULL;
-	if (old->list.slots.count == 0 || (old->list.pin_flags & PAINT_PIN_TRANSITION) != 0U)
+	if ((old->list.slots.count == 0 && box_count == 0) || (old->list.pin_flags & PAINT_PIN_TRANSITION) != 0U)
 		return EAGAIN;
 	cursor = 0;
 	for (index = 0; index < old->list.slots.count; index++) {
@@ -871,7 +875,7 @@ paint_scene_reframe(
 	scene->partial = old->partial;
 	scene->reframed = 1;
 	scene->step = old->step + 1U;
-	scene->pictured = old->base != NULL && !old->reframed ? scene->step : old->pictured;
+	scene->pictured = box_count != 0 || (old->base != NULL && !old->reframed) ? scene->step : old->pictured;
 	scene->backdrops = old->backdrops;
 	scene->framed = old->framed;
 	root = old;
@@ -948,6 +952,15 @@ paint_scene_reframe(
 	scene->count = scene->list.items.count;
 	scene->list.stats_bytes = scene->list.items.capacity * scene->list.items.item_size;
 	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)scene->list.stats_bytes);
+
+	/* The maps of the groups of the boxes that turned, and the groups around them. */
+	if (box_count != 0) {
+		error = paint_list_remap(&scene->list, boxes, box_count);
+		if (error != 0) {
+			paint_scene_release(scene);
+			return error;
+		}
+	}
 
 	/*
 	 * The pictures, in the order of the items: those of the items made again held and copied by the scene, and so the

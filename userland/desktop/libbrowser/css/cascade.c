@@ -3878,6 +3878,21 @@ css_style_svg_paint_take(
 	style->stroke_url_fallback = from->stroke_url_fallback;
 }
 
+/* Tells whether two styles have the same values of what an svg is drawn of (those css_style_svg_paint_take gives). */
+int
+css_style_svg_paint_same(
+	const struct css_style *style,
+	const struct css_style *from)
+{
+	return style->fill_color == from->fill_color && style->stroke_color == from->stroke_color && style->fill_kind == from->fill_kind &&
+	    style->stroke_kind == from->stroke_kind && style->fill_opacity == from->fill_opacity && style->stroke_opacity == from->stroke_opacity &&
+	    memcmp(&style->stroke_width, &from->stroke_width, sizeof(style->stroke_width)) == 0 && style->stroke_miterlimit == from->stroke_miterlimit &&
+	    style->stroke_linecap == from->stroke_linecap && style->stroke_linejoin == from->stroke_linejoin && style->fill_rule == from->fill_rule &&
+	    style->text_anchor == from->text_anchor && style->dominant_baseline == from->dominant_baseline && style->fill_url == from->fill_url &&
+	    style->stroke_url == from->stroke_url && memcmp(&style->svg_target, &from->svg_target, sizeof(style->svg_target)) == 0 && style->fill_url_fallback == from->fill_url_fallback &&
+	    style->stroke_url_fallback == from->stroke_url_fallback;
+}
+
 /*
  * Tells whether two styles have the same transform: the functions of
  * transform (by what they are: each copy has its own), its origin, and the

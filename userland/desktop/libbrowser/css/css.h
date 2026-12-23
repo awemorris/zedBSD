@@ -2303,6 +2303,7 @@ int css_style_paint_only(const struct css_style *kept, const struct css_style *s
 void css_style_svg_paint_take(struct css_style *style, const struct css_style *from);
 /* Tells whether two styles have the same transform (its functions, its origin and the individual transform properties). */
 int css_style_transform_same(const struct css_style *kept, const struct css_style *style);
+int css_style_svg_paint_same(const struct css_style *style, const struct css_style *from);
 /* Sets the function told, in place of the changed one, of an element whose style came out different only in what is painted of its box (NULL: changed is told). */
 void css_engine_set_painted(struct css_engine *engine, void (*painted)(void *context, struct dom_element *element), void *context);
 /* Sets the function told of an element whose style came out different from the one kept (or had none kept). */
