@@ -402,6 +402,15 @@ struct vm_heap {
 	struct wb_vector moved;
 	size_t moved_cells;
 
+	/*
+	 * What else the test of moving does (heap_parse_move): the collections
+	 * the places of the dead cells are kept poisoned for (0: the dead cells
+	 * are not poisoned), and the kinds of cells the words of the C stack do
+	 * not keep (HEAP_BLIND_*, 0: the stack keeps all).
+	 */
+	size_t move_dead;
+	unsigned move_blind;
+
 	/* The cell or the tracer the collector is tracing now, to name the holder of a reference it must not find. */
 	const struct vm_cell *tracing;
 	vm_tracer tracing_tracer;

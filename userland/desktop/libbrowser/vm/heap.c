@@ -30,6 +30,12 @@
  * (the phases of struct vm_heap_head).  The test of moving
  * (vm_heap_set_move_stress) moves every such cell at every collection.
  *
+ * Two more tests go with it, each asked for on its own (heap_parse_move):
+ * the dead cells' places are poisoned and kept out of use for some
+ * collections (VM_GC_MOVE_DEAD), and the words of the C stack keep no cell of
+ * the kinds named (VM_GC_MOVE_STACK), so that a cell only an unregistered
+ * local refers to dies and the local finds the poison.
+ *
  * A heap makes every cell old unless the environment asks for young cells
  * (VM_GC_YOUNG, see heap_parse_young): then there is no minor collection, the
  * write barrier rests, and what is only about young cells (VM_GC_TENURE,
@@ -123,8 +129,17 @@
 /* The most ephemerons an index holds, so that an index into it fits in 32 bits with room for its chains. */
 #define HEAP_EPHEMERON_MAX	(0x40000000U)
 
-/* The byte the test of moving fills the old places of the cells it moved with. */
+/* The byte the test of moving fills the old places of the cells it moved with, and the one it fills the dead cells with. */
 #define HEAP_POISON		0xDBU
+#define HEAP_POISON_DEAD	0xDDU
+
+/* Set in the type a poisoned place keeps (heap_moved.was) when its cell died there rather than moved. */
+#define HEAP_WAS_DEAD		((uintptr_t)1U)
+
+/* The kinds of cells the words of the C stack do not keep in the test of moving (VM_GC_MOVE_STACK, a sum): those of heap_script_types, the strings, and every other. */
+#define HEAP_BLIND_SCRIPT	0x1U
+#define HEAP_BLIND_OTHER	0x2U
+#define HEAP_BLIND_STRING	0x4U
 
 /* Eight clean cards read as one word. */
 #define HEAP_CARDS_ALL_CLEAN	0xFFFFFFFFFFFFFFFFULL
@@ -160,6 +175,15 @@ static const struct vm_cell_type heap_moved_type = {
 struct heap_moved {
 	struct vm_cell cell;
 	const struct vm_cell_type *was;
+};
+
+/* The names of the types of the script's own cells, which C code is to hold in registered slots only (HEAP_BLIND_SCRIPT). */
+static const char *const heap_script_types[] = {
+	"object", "array", "function", "promise", "proxy", "bigint", "accessor", "environment",
+	"generator", "generator delegate", "async generator request", "async iterator record",
+	"promise job", "promise resolution", "promise combinator", "promise element",
+	"iterator", "iterator state", "for-in", "arguments map", "stack trace",
+	"collection", "weak collection", "typed-view"
 };
 
 /* Whether the calling thread is one heaps are lent to (vm_thread_set_borrower): each thread's own. */
@@ -210,6 +234,13 @@ static struct vm_cell *heap_take_cell(struct vm_heap *heap, unsigned size_class,
 static void heap_fix_roots(struct vm_heap *heap);
 static void heap_fix_live(struct vm_heap *heap);
 static void heap_poison_moved(struct vm_heap *heap);
+static void heap_poison_dead(struct vm_heap *heap);
+static void heap_poison_cell(struct vm_heap *heap, struct vm_cell *cell, size_t size);
+#if HEAP_FAKE_FRAMES
+static void heap_guard_poison(struct vm_heap *heap, int on);
+#endif
+static int heap_stack_blind(struct vm_heap *heap, uintptr_t word);
+static void heap_parse_move(struct vm_heap *heap);
 static int heap_clear_pins(struct vm_heap *heap);
 static int heap_alloc_pins(struct vm_block *block);
 static void heap_free_pins(struct vm_block *block);
@@ -341,6 +372,7 @@ vm_heap_create(
 		if (verify != NULL)
 			every = (size_t)strtoul(verify, NULL, 10);
 		vm_heap_set_move_stress(created, 1, every);
+		heap_parse_move(created);
 	}
 
 	/* The young cells, which only the environment turns on, over the sizes the embedder sets (vm_heap_set_young): none (not set, or 0), or the blocks of Eden and of each survivor space ("eden,survivor"). */
@@ -407,6 +439,12 @@ vm_heap_destroy(
 	/* A NULL heap is nothing to destroy. */
 	if (heap == NULL)
 		return;
+
+#if HEAP_FAKE_FRAMES
+	/* The loops below read the poisoned places. */
+	if (heap->move_dead != 0U)
+		heap_guard_poison(heap, 0);
+#endif
 
 	/* Finalizes and frees the blocks of small cells. */
 	block = heap->blocks;
@@ -757,6 +795,12 @@ vm_heap_collect(
 		return;
 	}
 
+#if HEAP_FAKE_FRAMES
+	/* The collector reads the poisoned places. */
+	if (heap->move_dead != 0U)
+		heap_guard_poison(heap, 0);
+#endif
+
 	/*
 	 * The young cells are made old first (but for the pinned ones, which stay
 	 * young), which checks the barrier too.  While the heap makes none, those
@@ -822,10 +866,18 @@ vm_heap_collect(
 		heap_fix_live(heap);
 		heap->head.gc_phase = VM_GC_PHASE_NONE;
 		heap_poison_moved(heap);
+		if (heap->move_dead != 0U)
+			heap_poison_dead(heap);
 	}
 
 	/* Frees what was not marked, and starts the next cycle of allocations. */
 	heap_collect_end(heap, started);
+
+#if HEAP_FAKE_FRAMES
+	/* The program is not to touch the poisoned places. */
+	if (heap->move_dead != 0U)
+		heap_guard_poison(heap, 1);
+#endif
 }
 
 /*
@@ -1046,6 +1098,13 @@ heap_mark_cell(
 			return;
 		if (large->marked)
 			return;
+
+		/* The place of a dead cell, kept out of use by the test of moving. */
+		if (cell->type == &heap_moved_type) {
+			if ((reach & HEAP_REACH_PRECISE) == 0U)
+				return;
+			heap_report_stale(heap, cell, "a reference to the old place of a moved cell");
+		}
 
 		/* The check of the barrier only reads the slots; a large cell is made old, so it is never a new one. */
 		if (heap->verify_owner != NULL)
@@ -2975,7 +3034,8 @@ heap_scan_range(
 	/* Reads every aligned word and marks the cell it points into. */
 	while (cursor + sizeof(uintptr_t) <= high) {
 		word = *(const uintptr_t *)cursor;
-		vm_heap_mark_word(heap, word);
+		if (heap->move_blind == 0U || !heap_stack_blind(heap, word))
+			vm_heap_mark_word(heap, word);
 #if HEAP_FAKE_FRAMES
 		/* A word that points into a fake frame of a live function leads to the locals kept there. */
 		if (fake_stack != NULL)
@@ -3023,7 +3083,8 @@ heap_scan_fake_frame(
 	cursor = (const unsigned char *)(((uintptr_t)frame_low + sizeof(uintptr_t) - 1U) & ~(uintptr_t)(sizeof(uintptr_t) - 1U));
 	end = (const unsigned char *)frame_high;
 	while (cursor + sizeof(uintptr_t) <= end) {
-		vm_heap_mark_word(heap, *(const uintptr_t *)cursor);
+		if (heap->move_blind == 0U || !heap_stack_blind(heap, *(const uintptr_t *)cursor))
+			vm_heap_mark_word(heap, *(const uintptr_t *)cursor);
 		cursor += sizeof(uintptr_t);
 	}
 }
@@ -3749,6 +3810,8 @@ heap_report_stale(
 {
 	const char *owner;
 	const char *was;
+	const char *dead;
+	uintptr_t type;
 
 	/* The holder: the cell being traced, else a tracer (by its address), else a root slot. */
 	owner = "a root slot or a stack word";
@@ -3757,9 +3820,14 @@ heap_report_stale(
 	else if (heap->tracing != NULL && heap->tracing->type != NULL)
 		owner = heap->tracing->type->name;
 	was = "";
-	if (cell->type == &heap_moved_type && ((const struct heap_moved *)cell)->was != NULL)
-		was = ((const struct heap_moved *)cell)->was->name;
-	fprintf(stderr, "browser: gc: %s %p (%s), held by %s (tracer %p, cell %p)\n", what, (const void *)cell, was, owner,
+	dead = "";
+	if (cell->type == &heap_moved_type && ((const struct heap_moved *)cell)->was != NULL) {
+		type = (uintptr_t)((const struct heap_moved *)cell)->was;
+		if ((type & HEAP_WAS_DEAD) != 0U)
+			dead = ", dead";
+		was = ((const struct vm_cell_type *)(type & ~HEAP_WAS_DEAD))->name;
+	}
+	fprintf(stderr, "browser: gc: %s %p (%s%s), held by %s (tracer %p, cell %p)\n", what, (const void *)cell, was, dead, owner,
 	    (void *)(uintptr_t)heap->tracing_tracer, (const void *)heap->tracing);
 	abort();
 }
@@ -4060,6 +4128,189 @@ heap_poison_moved(
 		block->live++;
 	}
 	wb_vector_clear(&heap->moved);
+}
+
+/*
+ * Poisons the dead cells of the old blocks and the large ones (the test of
+ * moving, VM_GC_MOVE_DEAD=n), before the sweep: each is finalized now, whatever
+ * its kind, and its place is kept marked, so that the sweep leaves it.  Every
+ * nth collection leaves the places poisoned by the ones before it to its
+ * sweep, so a place is out of use for one to n collections.
+ */
+static void
+heap_poison_dead(
+	struct vm_heap *heap)
+{
+	struct vm_block *block;
+	struct vm_cell *cell;
+	uint32_t index;
+	size_t item;
+	int release;
+
+	/* Whether the places poisoned earlier go to the sweep. */
+	release = heap->collections % heap->move_dead == 0U;
+
+	/* The small cells in use and not marked. */
+	for (block = heap->blocks; block != NULL; block = block->next) {
+		for (index = 0; index < block->cell_count; index++) {
+			if (!heap_bit(block->allocated, index) || heap_bit(block->marked, index))
+				continue;
+			cell = (struct vm_cell *)heap_block_cell(block, index);
+			if (cell->type != &heap_moved_type) {
+				heap_poison_cell(heap, cell, block->cell_size);
+			} else if (release) {
+				continue;
+			}
+			heap_set_bit(block->marked, index);
+			block->live++;
+		}
+	}
+
+	/* The large cells not marked. */
+	for (item = 0; item < heap->large_count; item++) {
+		if (heap->large[item]->marked)
+			continue;
+		cell = heap_large_cell(heap->large[item]);
+		if (cell->type != &heap_moved_type) {
+			heap_poison_cell(heap, cell, heap->large[item]->size);
+		} else if (release) {
+			continue;
+		}
+		heap->large[item]->marked = 1;
+	}
+}
+
+/* Finalizes a dead cell and fills its place, which keeps the cell's type for the report of a stale reference. */
+static void
+heap_poison_cell(
+	struct vm_heap *heap,
+	struct vm_cell *cell,
+	size_t size)
+{
+	const struct vm_cell_type *type;
+
+	/* Lets the cell's type free what it owns. */
+	type = cell->type;
+	if (type != NULL && type->finalize != NULL)
+		type->finalize(heap, cell);
+
+	/* The place, as one a cell moved from but for the mark in its type and the byte. */
+	memset(cell, HEAP_POISON_DEAD, size);
+	((struct heap_moved *)cell)->was = type == NULL ? NULL : (const struct vm_cell_type *)((uintptr_t)type | HEAP_WAS_DEAD);
+	cell->type = &heap_moved_type;
+}
+
+#if HEAP_FAKE_FRAMES
+/*
+ * Has the address sanitizer stop the program where it touches a poisoned
+ * place (on, at the end of a collection), or lets the collector read them
+ * (off, at its start and at the heap's end).
+ */
+static void
+heap_guard_poison(
+	struct vm_heap *heap,
+	int on)
+{
+	struct vm_block *block;
+	struct vm_cell *cell;
+	uint32_t index;
+	size_t item;
+
+	/* The small cells: every place of a block is let go of at once. */
+	for (block = heap->blocks; block != NULL; block = block->next) {
+		if (!on) {
+			__asan_unpoison_memory_region(heap_block_cell(block, 0), (size_t)block->cell_count * block->cell_size);
+			continue;
+		}
+		for (index = 0; index < block->cell_count; index++) {
+			if (!heap_bit(block->allocated, index) || !heap_bit(block->marked, index))
+				continue;
+			cell = (struct vm_cell *)heap_block_cell(block, index);
+			if (cell->type == &heap_moved_type)
+				__asan_poison_memory_region(cell, block->cell_size);
+		}
+	}
+
+	/* The large cells. */
+	for (item = 0; item < heap->large_count; item++) {
+		cell = heap_large_cell(heap->large[item]);
+		if (!on) {
+			__asan_unpoison_memory_region(cell, heap->large[item]->size);
+		} else if (cell->type == &heap_moved_type) {
+			__asan_poison_memory_region(cell, heap->large[item]->size);
+		}
+	}
+}
+#endif
+
+/*
+ * Tells whether a word of the C stack is passed over in the test of moving
+ * (VM_GC_MOVE_STACK): it points into a cell of a kind the stack does not keep.
+ */
+static int
+heap_stack_blind(
+	struct vm_heap *heap,
+	uintptr_t word)
+{
+	const struct vm_cell_type *type;
+	struct vm_cell *cell;
+	size_t index;
+
+	/* Only a collection that moves cells poisons what the stack no longer keeps. */
+	if (!heap->move_stress || heap->head.gc_phase != VM_GC_PHASE_MARK)
+		return 0;
+	cell = vm_heap_find_cell(heap, word);
+	if (cell == NULL || cell->type == NULL)
+		return 0;
+
+	/* A string, whose kinds (kept by C code, or the script's) no flag tells apart. */
+	type = cell->type;
+	if (type == &vm_string_type || strcmp(type->name, "string buffer") == 0)
+		return (heap->move_blind & HEAP_BLIND_STRING) != 0U;
+
+	/* A cell of the script's. */
+	for (index = 0; index < sizeof(heap_script_types) / sizeof(heap_script_types[0]); index++) {
+		if (strcmp(type->name, heap_script_types[index]) == 0)
+			return (heap->move_blind & HEAP_BLIND_SCRIPT) != 0U;
+	}
+
+	/* Any other cell. */
+	return (heap->move_blind & HEAP_BLIND_OTHER) != 0U;
+}
+
+/*
+ * Reads what else the test of moving does from the environment: for how many
+ * collections the dead cells' places are kept poisoned (VM_GC_MOVE_DEAD, 0 for
+ * none), what the stack's words do not keep (VM_GC_MOVE_STACK, a sum of
+ * HEAP_BLIND_*, which poisons the dead cells too), and after how many bytes
+ * the first collection comes (VM_GC_MOVE_FIRST), which shifts every later one.
+ */
+static void
+heap_parse_move(
+	struct vm_heap *heap)
+{
+	const char *text;
+	size_t first;
+
+	/* The dead cells. */
+	text = getenv("VM_GC_MOVE_DEAD");
+	if (text != NULL)
+		heap->move_dead = (size_t)strtoul(text, NULL, 10);
+
+	/* The stack; without the poison a cell it no longer keeps would be used again unseen. */
+	text = getenv("VM_GC_MOVE_STACK");
+	if (text != NULL)
+		heap->move_blind = (unsigned)strtoul(text, NULL, 10);
+	if (heap->move_blind != 0U && heap->move_dead == 0U)
+		heap->move_dead = 1U;
+
+	/* The first collection. */
+	text = getenv("VM_GC_MOVE_FIRST");
+	if (text == NULL)
+		return;
+	first = (size_t)strtoul(text, NULL, 10);
+	if (first != 0U)
+		heap_collect_at(heap, first);
 }
 
 /*
