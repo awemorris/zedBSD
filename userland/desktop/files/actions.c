@@ -592,7 +592,7 @@ fm_action_undo(
 	/* The files must still be where the change left them. */
 	possible = actions_undo_possible(&item, redo);
 	if (possible == 0) {
-		fm_ui_message(app, "Can't do that: the items were moved or deleted");
+		fm_ui_message(app, "Can't do that: the items were moved or deleted, or their places are taken");
 		fm_undo_item_free(&item);
 		return;
 	}
@@ -878,7 +878,9 @@ actions_finish(
 	struct fm_task *task)
 {
 	const char *state;
-	char message[FM_PATH_MAX + 96];
+	const char *reason;
+	const char *name;
+	char message[FM_PATH_MAX + 160];
 
 	/* The log line the tests wait for. */
 	state = "done";
@@ -886,9 +888,26 @@ actions_finish(
 		state = "cancelled";
 	fm_log("TASK done id=%u kind=%s state=%s files=%llu bytes=%llu errors=%u", task->id, fm_task_verb(task->kind), state, (unsigned long long)task->files_done, (unsigned long long)task->bytes_done, task->error_count);
 
-	/* A failure is told (the first one). */
+	/*
+	 * A failure is told: what failed first and why, and how many failed; what
+	 * a move could not take stays where it was.  The count and the name come
+	 * first, since the message is short.
+	 */
 	if (task->error != 0) {
-		snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), task->error_path, strerror(task->error));
+		reason = strerror(task->error);
+		if (task->error_changed != 0)
+			reason = "it changed while being copied";
+		name = strrchr(task->error_path, '/');
+		if (name == NULL)
+			name = task->error_path;
+		else
+			name++;
+		if (task->error_count > 1U)
+			snprintf(message, sizeof(message), "Couldn't %s %u items, they stay where they were: first %s: %s", fm_task_verb(task->kind), task->error_count, name, reason);
+		else if (task->error_changed != 0)
+			snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), name, reason);
+		else
+			snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), task->error_path, reason);
 		fm_ui_message(app, message);
 	}
 
@@ -914,6 +933,8 @@ actions_record(
 	size_t index;
 	unsigned kind;
 	int replacing;
+	int done;
+	int stayed;
 
 	/* An undo is not recorded again, nor a delete (it cannot be undone). */
 	if (task->undoing == 1 || task->kind == FM_TASK_DELETE)
@@ -928,14 +949,20 @@ actions_record(
 	else if (task->kind == FM_TASK_RESTORE)
 		kind = FM_UNDO_RESTORE;
 
-	/* The pairs of the sources that succeeded, with where the items they replaced went. */
+	/* The pairs of the sources carried out to their end, with where the items they replaced went. */
 	from = calloc(task->source_count + 1U, sizeof(char *));
 	to = calloc(task->source_count + 1U, sizeof(char *));
 	replaced = calloc(task->source_count + 1U, sizeof(char *));
 	count = 0;
 	replacing = 0;
 	for (index = 0; from != NULL && to != NULL && replaced != NULL && index < task->source_count; index++) {
-		if (task->failed[index] != 0 || task->results[index] == NULL)
+		done = fm_task_done(task, index);
+		if (done == 0 || task->results[index] == NULL)
+			continue;
+
+		/* An item already where it was asked to go changed nothing. */
+		stayed = strcmp(task->sources[index], task->results[index]);
+		if (stayed == 0)
 			continue;
 		from[count] = task->sources[index];
 		to[count] = task->results[index];
@@ -1018,8 +1045,10 @@ actions_undo_item(
 	char parent[FM_PATH_MAX];
 	char *one[1];
 	size_t index;
+	size_t order;
 	int status;
 	int error;
+	int same;
 
 	/* The trash, which several kinds need. */
 	error = fm_trash_path(trash, sizeof(trash));
@@ -1041,21 +1070,39 @@ actions_undo_item(
 			break;
 		}
 
-		/* Each item back (or forward) by a rename. */
-		for (index = 0; index < item->count; index++) {
+		/* Each item back (or forward) by a rename, the newest first going back. */
+		for (order = 0; order < item->count; order++) {
+			index = order;
+			if (redo == 0)
+				index = item->count - 1U - order;
+
+			/* An item that was already where it went stays. */
+			same = strcmp(item->from[index], item->to[index]);
+			if (same == 0)
+				continue;
+
 			/* An item goes back into its folder, made again when a merge removed it (ws035-p115). */
 			if (redo == 0) {
 				actions_parent(item->from[index], parent, sizeof(parent));
 				(void)fm_ops_mkdir_parents(parent);
 			}
 
-			/* The rename. */
+			/* The rename, to a path nothing is at. */
 			if (redo != 0)
-				status = rename(item->from[index], item->to[index]);
+				error = fm_ops_rename_new(item->from[index], item->to[index]);
 			else
-				status = rename(item->to[index], item->from[index]);
-			if (status == 0 || errno != EXDEV)
+				error = fm_ops_rename_new(item->to[index], item->from[index]);
+			if (error == 0)
 				continue;
+
+			/* Any other failure is told; the item stays where it is. */
+			if (error != EXDEV) {
+				if (redo != 0)
+					actions_error(app, "Couldn't redo", error, item->from[index]);
+				else
+					actions_error(app, "Couldn't undo", error, item->to[index]);
+				continue;
+			}
 
 			/* Across file systems a rename cannot do it: a move task. */
 			if (redo != 0) {
@@ -1170,6 +1217,7 @@ actions_undo_possible(
 	struct stat status;
 	size_t index;
 	int missing;
+	int same;
 
 	/* A new folder is redone where nothing is. */
 	if (item->kind == FM_UNDO_NEW_FOLDER && redo != 0) {
@@ -1177,6 +1225,25 @@ actions_undo_possible(
 		if (missing == 0)
 			return 0;
 		return 1;
+	}
+
+	/*
+	 * A move or a rename goes back only to paths nothing is at; a redo of a
+	 * move that replaced items moves them away first.
+	 */
+	if ((item->kind == FM_UNDO_MOVE || item->kind == FM_UNDO_RENAME) &&
+	    (redo == 0 || item->replaced == NULL)) {
+		for (index = 0; index < item->count; index++) {
+			same = strcmp(item->from[index], item->to[index]);
+			if (same == 0)
+				continue;
+			if (redo != 0)
+				missing = lstat(item->to[index], &status);
+			else
+				missing = lstat(item->from[index], &status);
+			if (missing == 0)
+				return 0;
+		}
 	}
 
 	/* Every path the change starts from must be there. */

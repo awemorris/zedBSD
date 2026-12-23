@@ -1657,28 +1657,29 @@ test_target_pragmas(void)
 static void
 test_target_static(void)
 {
-	/* What follows the static functions f and g, of which g calls f, and how many errors there are. */
+	/* What follows the static functions f and g, of which g calls f, and how many errors and warnings there are: h calls a static function that has no definition in one. */
 	static const struct {
 		const char *rest;
 		unsigned long errors;
+		unsigned long warnings;
 	} units[] = {
-		{ "int h(int a) { return a; }\n", 0 },
-		{ "static int h(int a) { return g(a); }\n", 0 },
-		{ "static int h(int a) { return a ? h(a - 1) : f(a); }\n", 0 },
-		{ "static int u(int a); int h(int a) { return u(a); }\n", 0 },
-		{ "static int h(int a); static int k(int a) { return h(a); } static int h(int a) { return a ? k(a) : f(a); }\n", 0 },
-		{ "int h(int a) { return f(a); }\n", 1 },
-		{ "int h(int a) { return g(a); }\n", 2 },
-		{ "static int k(int a) { return g(a); } int h(int a) { return k(a); }\n", 2 },
-		{ "static int k(int a) { return a; } int h(int a) { return f(a) + k(a); }\n", 1 },
-		{ "int (*p)(int) = f;\n", 1 },
-		{ "int (*h(void))(int) { return &g; }\n", 2 },
-		{ "int h(void) { static int (*const p)(int) = f; return p(1); }\n", 1 },
-		{ "void h(void) { __asm__ volatile (\"\" : : \"r\" (f)); }\n", 1 },
-		{ "__attribute__((used)) static int h(int a) { return f(a); }\n", 1 },
-		{ "__attribute__((constructor)) static void h(void) { g(1); }\n", 2 },
-		{ "__attribute__((destructor)) static void h(void) { g(1); }\n", 2 },
-		{ "extern int h(int a) __attribute__((alias(\"f\")));\n", 1 }
+		{ "int h(int a) { return a; }\n", 0, 0 },
+		{ "static int h(int a) { return g(a); }\n", 0, 0 },
+		{ "static int h(int a) { return a ? h(a - 1) : f(a); }\n", 0, 0 },
+		{ "static int u(int a); int h(int a) { return u(a); }\n", 0, 1 },
+		{ "static int h(int a); static int k(int a) { return h(a); } static int h(int a) { return a ? k(a) : f(a); }\n", 0, 0 },
+		{ "int h(int a) { return f(a); }\n", 1, 0 },
+		{ "int h(int a) { return g(a); }\n", 2, 0 },
+		{ "static int k(int a) { return g(a); } int h(int a) { return k(a); }\n", 2, 0 },
+		{ "static int k(int a) { return a; } int h(int a) { return f(a) + k(a); }\n", 1, 0 },
+		{ "int (*p)(int) = f;\n", 1, 0 },
+		{ "int (*h(void))(int) { return &g; }\n", 2, 0 },
+		{ "int h(void) { static int (*const p)(int) = f; return p(1); }\n", 1, 0 },
+		{ "void h(void) { __asm__ volatile (\"\" : : \"r\" (f)); }\n", 1, 0 },
+		{ "__attribute__((used)) static int h(int a) { return f(a); }\n", 1, 0 },
+		{ "__attribute__((constructor)) static void h(void) { g(1); }\n", 2, 0 },
+		{ "__attribute__((destructor)) static void h(void) { g(1); }\n", 2, 0 },
+		{ "extern int h(int a) __attribute__((alias(\"f\")));\n", 1, 0 }
 	};
 	static const char by_pragma[] =
 		"#pragma GCC push_options\n#pragma GCC target(\"general-regs-only\")\n"
@@ -1700,14 +1701,14 @@ test_target_static(void)
 				message = "'#pragma GCC target(\"general-regs-only\")' is not supported for the function 'f'";
 
 			sprintf(source, "%s%s", by_pragma, units[index].rest);
-			check_target(targets[target], source, 1, units[index].errors, 0, message);
+			check_target(targets[target], source, 1, units[index].errors, units[index].warnings, message);
 
 			/* The attribute. */
 			if (units[index].errors != 0)
 				message = "attribute 'target(\"general-regs-only\")' is not supported";
 
 			sprintf(source, "%s%s", by_attribute, units[index].rest);
-			check_target(targets[target], source, 1, units[index].errors, 0, message);
+			check_target(targets[target], source, 1, units[index].errors, units[index].warnings, message);
 		}
 	}
 

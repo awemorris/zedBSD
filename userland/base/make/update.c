@@ -59,6 +59,13 @@ static struct target **made_intermediates;
 static size_t made_intermediate_count;
 
 /*
+ * The empty table of the targets that have no variables of their own, once
+ * a variable is private; made when the first of them is visited, and kept
+ * until make ends.  Nothing is ever put into it.
+ */
+static struct variable_set *no_variables;
+
+/*
  * A set of names, for the lists of prerequisites that hold each name once.
  * It has twice as many slots as names may come, so that each is found in a
  * few steps however many they are.  It only points to the names, and lives
@@ -322,6 +329,8 @@ first_visit(
 	struct target *target,
 	const struct variable_scope *scope)
 {
+	struct variable_set *own;
+	int has_private;
 	int present;
 
 	/* The target is pending from now on. */
@@ -329,9 +338,26 @@ first_visit(
 
 	/* The target's own variables reach its prerequisites and its recipe. */
 	target->scope = scope;
-	if (target->variables != NULL) {
-		target->own_scope.set = target->variables;
+	own = target->variables;
+
+	/*
+	 * A private variable of what needed it is not to be seen here: without
+	 * variables of its own the target needs an empty table first, unless the
+	 * scope starts with one already.
+	 */
+	has_private = variable_has_private();
+	if (own == NULL && has_private) {
+		if (no_variables == NULL)
+			no_variables = variable_new_set();
+		if (scope->set != no_variables)
+			own = no_variables;
+	}
+
+	/* The table in front of those of what needed it. */
+	if (own != NULL) {
+		target->own_scope.set = own;
 		target->own_scope.parent = scope;
+		target->own_scope.of_function = 0;
 		target->scope = &target->own_scope;
 	}
 
@@ -673,7 +699,7 @@ update_group_prerequisites(
 
 	/* The scope the target was looked at in, before its own variables. */
 	outer = target->scope;
-	if (target->variables != NULL)
+	if (outer == &target->own_scope)
 		outer = target->own_scope.parent;
 
 	/* Each other member that is not done, running or on the walk's path. */

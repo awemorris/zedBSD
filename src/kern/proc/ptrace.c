@@ -18,7 +18,8 @@
  * or kill, or a signal from outside, the process moves only when the request
  * is done.  That the caller is the tracer is checked only at the start: a
  * detach takes effect at once, a request already begun still ends as it
- * would have, and the stepping and debug points it set are then withdrawn.
+ * would have, and each thread then takes back the stepping and debug points
+ * set on it before it returns to user mode.
  *
  * The register sets the hardware layer holds are copied field by field
  * into the ones this system publishes, rather than handed outward: what a
@@ -928,8 +929,9 @@ kern_ptrace(
 		 * A process that is let go runs as though it had never been
 		 * traced.  The detach ends its stop and drops the attach's
 		 * SIGSTOP when it is still pending, and the end of the last
-		 * request withdraws the stepping and the debug points of
-		 * every thread and lets them move.
+		 * request marks every thread to take back its stepping and
+		 * debug points before it returns to user mode, and lets them
+		 * move.
 		 */
 		error = process_trace_detach(process, caller);
 		break;

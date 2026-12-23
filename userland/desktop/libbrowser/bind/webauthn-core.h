@@ -72,6 +72,27 @@ int webauthn_ascii_space(char byte);
  */
 int webauthn_allow_permits(const char *allow, size_t allow_length, const char *feature, const char *origin, const char *src_origin, const char *self_origin);
 
+/*
+ * Reads the value of a Permissions-Policy header, a structured field's
+ * dictionary (RFC 9651) of features and allowlists, into the declarations of
+ * the two WebAuthn features it names: "<feature> <word>...;" each, a word
+ * being "*", "'self'", an origin or an origin whose host starts with "*.".  A
+ * feature named again replaces what it said; one not named has no declaration; an item of an
+ * allowlist that is none of those is left out.  read_origin writes the origin
+ * of a URL (0), tells it names none (EINVAL) or reports ENOMEM.  Returns 0,
+ * EINVAL (the value is not a dictionary: nothing is written) or ENOMEM.
+ */
+int webauthn_policy_parse(const char *value, size_t length, int (*read_origin)(const char *text, size_t length, struct webauthn_bytes *out),
+    struct webauthn_bytes *out);
+
+/*
+ * Tells whether such declarations let a document of an origin use a feature:
+ * 1, 0, or -1 (the feature is not declared).  self_origin is the origin of
+ * the document that declared them; an opaque origin ("null") is taken in by
+ * "*" only.
+ */
+int webauthn_policy_permits(const char *policy, size_t length, const char *feature, const char *origin, const char *self_origin);
+
 /* The length of the authenticator data of an assertion made from a U2F answer, and of its parts. */
 #define WEBAUTHN_AUTH_DATA_BASE		37U
 #define WEBAUTHN_FLAG_UP		0x01U

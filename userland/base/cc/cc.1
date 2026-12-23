@@ -870,6 +870,12 @@ without a value in a function that returns a value; the later revisions treat
 these as errors whether or not
 .B \-Wall
 is given.
+.IP
+A static function that is used and has no definition in the source is warned
+about without the option, since the link would not find it; an operand that is
+not evaluated, as that of
+.BR sizeof ,
+does not count.
 .TP
 .B \-Werror
 Count every warning about a source as an error: no output is written for that
@@ -2575,6 +2581,10 @@ Its alignment is its size when the size is 1, 2, 4, 8 or 16 bytes (so an atomic
 is aligned to 4 and an atomic
 .B long double
 to 16), and otherwise the alignment of the type.
+That is so too when a typedef with the
+.B aligned
+attribute had given the type less; a typedef of the atomic type itself gives it
+the alignment it asks for.
 An atomic object of 1, 2, 4 or 8 bytes is lock-free, which means that it is read and
 written with instructions of the target; any other size, the 16 bytes of a
 .B "long double"
@@ -3196,6 +3206,10 @@ The value is the address of the function plus the number of the label in it
 an address in the code itself; a pointer that is not the address of a label of
 the function is not a place the program may jump to.
 A jump out of the scope of a variable length array gives its stack back.
+In a function with a computed goto, a label in an expression that is not
+evaluated (the operand of
+.BR sizeof ,
+for one) has no code to jump to, and taking its address is an error.
 .TP
 .B __asm__
 .TQ
@@ -3683,6 +3697,10 @@ which are accepted and have no effect (but see
 below).
 .B alias
 makes the declaration another name of the symbol it gives.
+When a later declaration of a name gives another
+.B visibility
+than an earlier one, the earlier one is kept, with a warning; two that differ
+in one declaration are an error.
 .PP
 An attribute that changes what a program means and that this compiler does not
 carry out is an error (\(lqnot supported\(rq), so that the program is not

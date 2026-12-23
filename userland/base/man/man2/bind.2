@@ -74,7 +74,8 @@ For an Internet socket, the port is already in use.
 For
 .BR AF_UNIX ,
 the path names something that exists already, whatever its type, a socket file
-left by an earlier program included; or it is
+left by an earlier program included, also when the caller may not write its
+directory or the file system is mounted read-only; or it is
 .B /
 or its last component is
 .B .

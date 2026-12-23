@@ -25,12 +25,13 @@
  * destinations, atomically), --update=none-fail (refuse them), --force,
  * and -T and --no-target-directory (the target is always a pathname).
  *
- * GNU's extensions are taken too (ws045): -v (--verbose) writes each move,
+ * GNU's extensions are taken too: -v (--verbose) writes each move,
  * -t directory (--target-directory) names the directory before the
  * sources, -u (--update, --update=older) keeps a destination that is not
  * older than the source, --update=all replaces as usual,
- * --strip-trailing-slashes is taken, and the long forms of the letters;
- * options may follow operands unless POSIXLY_CORRECT is set.
+ * --strip-trailing-slashes takes the slashes after each source away, so
+ * that a link to a directory is moved itself, and the long forms of the
+ * letters; options may follow operands unless POSIXLY_CORRECT is set.
  */
 
 #include "userland/base/common/command.h"
@@ -48,7 +49,7 @@
 
 /* The codes of the long options that have no letter. */
 #define OPTION_HELP 256
-#define OPTION_IGNORED 257
+#define OPTION_STRIP 257
 #define OPTION_UPDATE 258
 #define OPTION_VERSION 259
 
@@ -62,7 +63,7 @@ static const struct command_long_option mv_long_options[] = {
 	{"interactive", COMMAND_VALUE_NONE, 'i'},
 	{"no-clobber", COMMAND_VALUE_NONE, 'n'},
 	{"no-target-directory", COMMAND_VALUE_NONE, 'T'},
-	{"strip-trailing-slashes", COMMAND_VALUE_NONE, OPTION_IGNORED},
+	{"strip-trailing-slashes", COMMAND_VALUE_NONE, OPTION_STRIP},
 	{"target-directory", COMMAND_VALUE_REQUIRED, 't'},
 	{"update", COMMAND_VALUE_OPTIONAL, OPTION_UPDATE},
 	{"verbose", COMMAND_VALUE_NONE, 'v'},
@@ -75,7 +76,8 @@ static const struct command_long_option mv_long_options[] = {
  *
  * One instance lives for the run.  prompt is 1 for -i, 0 for -f and -1
  * when neither was given; terminal says whether standard input is one.
- * keep_newer is -u; directory is -t's.
+ * keep_newer is -u; strip_slashes is --strip-trailing-slashes; directory
+ * is -t's.
  */
 struct mv_options {
 	int prompt;
@@ -85,12 +87,14 @@ struct mv_options {
 	int literal;
 	int verbose;
 	int terminal;
+	int strip_slashes;
 	const char *directory;
 };
 
 static int read_options(int argc, char **argv, struct mv_options *options);
 static int read_letter(int letter, const char *value, struct mv_options *options);
 static void apply_update(struct mv_options *options, const char *word);
+static void strip_trailing_slashes(char *name);
 static int destination_newer(const struct stat *from, const struct stat *existing);
 static int move_into(const struct mv_options *options, const char *source, const char *directory);
 static int move_operand(const struct mv_options *options, const char *source, const char *destination);
@@ -156,6 +160,8 @@ main(
 	/* Moves each source; a failure is remembered and the rest go on. */
 	failed = 0;
 	for (index = 1; index <= last; index++) {
+		if (options.strip_slashes)
+			strip_trailing_slashes(argv[index]);
 		if (directory)
 			status = move_into(&options, argv[index], target);
 		else
@@ -249,7 +255,8 @@ read_letter(
 	case OPTION_UPDATE:
 		apply_update(options, value);
 		break;
-	case OPTION_IGNORED:
+	case OPTION_STRIP:
+		options->strip_slashes = 1;
 		break;
 	case OPTION_VERSION:
 		printf("mv (" ZEDBSD_OS_NAME ") 1.0\n");
@@ -302,6 +309,19 @@ apply_update(
 		options->no_replace = 1;
 		options->conflict_fails = 1;
 	}
+}
+
+/* Takes the slashes at the end of a name away, but for one that is all of it. */
+static void
+strip_trailing_slashes(
+	char *name)
+{
+	size_t length;
+
+	/* Ends the name before each slash, from the last one back. */
+	length = strlen(name);
+	while (length > 1 && name[length - 1] == '/')
+		name[--length] = '\0';
 }
 
 /* Tells whether a destination is not older than its source (-u keeps it). */

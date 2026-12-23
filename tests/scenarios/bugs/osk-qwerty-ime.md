@@ -25,4 +25,4 @@ AAT の image。入力方式を日本語（method 1）にし（helper、終わ�
 1・2 の全部。send via=ime が無ければ BUG-231 の再現（fail）。
 
 ## 注記
-なし。 helper は `plan/tools/aat/scenarios/helpers_bugs.py`、一覧と読み方は `plan/agents/bug-ui-sweep-20261008.md`（q911）。
+OSK の文字・label・key の番号・場所・候補の行（`text=`・`code=`・`word=`・`reading=`・`crect` など）は、compositor を `--log-frames` で起動した時だけ log に出る。 helper は `plan/tools/aat/scenarios/helpers_bugs.py`、一覧と読み方は `plan/agents/bug-ui-sweep-20261008.md`（q911）。

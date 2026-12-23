@@ -19,7 +19,8 @@
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
- *    tests/wayland-cursor-finish-lost-host-test.c -o <out> -pthread && <out>
+ *    tests/wayland-cursor-finish-lost-host-test.c \
+ *    userland/desktop/wayland/secret-log.c -o <out> -pthread && <out>
  */
 
 #include "userland/desktop/wayland/cursor-thread.c"
