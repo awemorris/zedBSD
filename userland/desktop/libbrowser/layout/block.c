@@ -282,9 +282,9 @@ layout_block(
 	/* A fieldset's first legend sits in its top border: it replaces the border's height instead of adding to the padding box's. */
 	block_fieldset_legend(box);
 
-	/* Size containment lays the box out as if it had no content. */
+	/* Size containment lays the box out as if it had no content, of the height contain-intrinsic-height gives. */
 	if ((layout_containment(box) & 1U) != 0 && !height_definite && !box->replaced)
-		box->height = 0;
+		box->height = layout_contained_size(box, 1);
 
 	/* An explicit height replaces the content's. */
 	content_height = box->height;

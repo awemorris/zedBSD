@@ -489,9 +489,11 @@ test_c11_standard_restriction(void)
 	};
 	static const char *const c23_accepted[] = { "-std=c23", "-std=c2x", "-std=iso9899:2024" };
 	static const char *const c23_refused[] = { "-std=c11", "-std=c17", "-std=iso9899:2018", "-std=c99", "-std=c89" };
-	static const char *const unsupported[] = {
-		"c99", "iso9899:1999", "c11", "c1x", "iso9899:2011", "c17", "c18", "iso9899:2017", "iso9899:2018",
-		"c23", "c2x", "iso9899:2024"
+	static const char *const editions[][2] = {
+		{ "c99", "199901L" }, { "iso9899:1999", "199901L" },
+		{ "c11", "201112L" }, { "c1x", "201112L" }, { "iso9899:2011", "201112L" },
+		{ "c17", "201710L" }, { "c18", "201710L" }, { "iso9899:2017", "201710L" }, { "iso9899:2018", "201710L" },
+		{ "c23", "202311L" }, { "c2x", "202311L" }, { "iso9899:2024", "202311L" }
 	};
 	struct ccd_options options;
 	const char *host_bin;
@@ -606,13 +608,19 @@ test_c11_standard_restriction(void)
 	status = run_tool(host_bin, "cc", "--target x86_64 --sysroot /s -c -std=c23 r.c");
 	CHECK_I64(status, 0);
 
-	/* The preprocessor program knows every name after C90 and says it is not supported yet, not that it is unknown. */
-	for (index = 0; index < sizeof(unsupported) / sizeof(unsupported[0]); index++) {
-		snprintf(arguments, sizeof(arguments), "-nostdinc -std=%s r.c", unsupported[index]);
+	/* The preprocessor program follows every name after C90, as gcc and clang do: __STDC_VERSION__ is the edition's. */
+	write_file_in_run("v.c", "__STDC_VERSION__\n");
+	for (index = 0; index < sizeof(editions) / sizeof(editions[0]); index++) {
+		snprintf(arguments, sizeof(arguments), "-nostdinc -P -std=%s v.c", editions[index][0]);
 		status = run_tool(host_bin, "cpp", arguments);
-		CHECK_I64(status, 2);
-		CHECK_I64(run_file_has("err.txt", "is not supported yet"), 1);
+		CHECK_I64(status, 0);
+		CHECK_I64(run_file_has("out.txt", editions[index][1]), 1);
 	}
+
+	/* A name the preprocessor does not know is a usage error. */
+	status = run_tool(host_bin, "cpp", "-nostdinc -std=c-unknown v.c");
+	CHECK_I64(status, 2);
+	CHECK_I64(run_file_has("err.txt", "unknown standard 'c-unknown'"), 1);
 }
 
 /* Checks the predefined macros of c11 and cc -std=c11. */

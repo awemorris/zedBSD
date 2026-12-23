@@ -642,7 +642,7 @@ bind_window_child_document(
 
 /*
  * Makes a url() of the document's styling absolute against its base URL (an atom of the heap).  A value that is
- * empty or cannot be resolved is left as it is (EINVAL and the like); only ENOMEM stops the caller.
+ * empty, a fragment alone or cannot be resolved is left as it is (EINVAL and the like); only ENOMEM stops the caller.
  */
 static int
 style_context_resolve_url(
@@ -655,6 +655,7 @@ style_context_resolve_url(
 	struct wb_buffer out;
 	struct wb_units units;
 	struct net_url parsed;
+	size_t lead;
 	int error;
 
 	context = argument;
@@ -666,6 +667,15 @@ style_context_resolve_url(
 	error = vm_string_to_utf8(url, &text);
 	if (error == 0 && text.length == 0)
 		error = EINVAL;
+
+	/* A fragment alone always names an element of this document (whatever its base URL is), so it stays as written. */
+	if (error == 0) {
+		lead = 0;
+		while (lead < text.length && (unsigned char)text.data[lead] <= 0x20U)
+			lead++;
+		if (lead < text.length && text.data[lead] == '#')
+			error = EINVAL;
+	}
 	if (error == 0) {
 		error = net_url_parse(wb_buffer_string(&text), text.length, &context->base, &parsed);
 		if (error == 0) {

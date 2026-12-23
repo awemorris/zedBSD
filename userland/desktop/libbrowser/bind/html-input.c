@@ -1036,6 +1036,193 @@ input_number_typed(
 	return;
 }
 
+/* The latest year a date, month, week or datetime-local value may name (its last day is 275760-09-13, as in Chromium). */
+#define INPUT_YEAR_LAST 275760L
+
+/* Reads digits at *at into *value: exactly count of them, or four or more (a year, which stops growing past the last) when count is 0. */
+static int
+input_digits(
+	const struct wb_units *units,
+	size_t *at,
+	size_t count,
+	long *value)
+{
+	size_t start;
+
+	/* Each digit in turn, never more than count of them. */
+	*value = 0;
+	start = *at;
+	while (*at < units->length && units->data[*at] >= '0' && units->data[*at] <= '9' && (count == 0 || *at - start < count)) {
+		if (*value <= INPUT_YEAR_LAST)
+			*value = *value * 10 + (units->data[*at] - '0');
+		(*at)++;
+	}
+	return count == 0 ? *at - start >= 4 : *at - start == count;
+}
+
+/* Steps over the unit at *at when it is c; whether it was. */
+static int
+input_unit(
+	const struct wb_units *units,
+	size_t *at,
+	uint16_t c)
+{
+	if (*at >= units->length || units->data[*at] != c)
+		return 0;
+	(*at)++;
+	return 1;
+}
+
+/* The days of a month of a (proleptic Gregorian) year. */
+static long
+input_month_days(
+	long year,
+	long month)
+{
+	static const unsigned char days[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	int leap;
+
+	leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+	return days[month - 1] + (month == 2 && leap);
+}
+
+/* Reads a month (yyyy-mm), then its day (-dd) unless day is NULL, between year 1 and 275760-09-13; whether they were there. */
+static int
+input_date(
+	const struct wb_units *units,
+	size_t *at,
+	long *year,
+	long *month,
+	long *day)
+{
+	/* The year and the month. */
+	if (!input_digits(units, at, 0, year) || *year < 1 || *year > INPUT_YEAR_LAST || !input_unit(units, at, '-'))
+		return 0;
+	if (!input_digits(units, at, 2, month) || *month < 1 || *month > 12)
+		return 0;
+	if (day == NULL)
+		return *year < INPUT_YEAR_LAST || *month <= 9;
+
+	/* The day, which the month has. */
+	if (!input_unit(units, at, '-') || !input_digits(units, at, 2, day) || *day < 1 || *day > input_month_days(*year, *month))
+		return 0;
+	return *year < INPUT_YEAR_LAST || *month < 9 || (*month == 9 && *day <= 13);
+}
+
+/* Reads a time (hh:mm, then :ss, then a fraction of one to three digits) as milliseconds of the day; whether it was there. */
+static int
+input_time(
+	const struct wb_units *units,
+	size_t *at,
+	long *milliseconds)
+{
+	long hour;
+	long minute;
+	long second;
+	long fraction;
+	size_t start;
+
+	/* The hour and the minute. */
+	second = 0;
+	fraction = 0;
+	if (!input_digits(units, at, 2, &hour) || hour > 23 || !input_unit(units, at, ':'))
+		return 0;
+	if (!input_digits(units, at, 2, &minute) || minute > 59)
+		return 0;
+
+	/* The second, and its fraction as thousandths. */
+	if (input_unit(units, at, ':')) {
+		if (!input_digits(units, at, 2, &second) || second > 59)
+			return 0;
+		if (input_unit(units, at, '.')) {
+			start = *at;
+			while (*at < units->length && *at - start < 3 && units->data[*at] >= '0' && units->data[*at] <= '9') {
+				fraction = fraction * 10 + (units->data[*at] - '0');
+				(*at)++;
+			}
+			if (*at == start)
+				return 0;
+			for (start = *at - start; start < 3; start++)
+				fraction *= 10;
+		}
+	}
+	*milliseconds = ((hour * 60 + minute) * 60 + second) * 1000 + fraction;
+	return 1;
+}
+
+/*
+ * The date, month, week, time and datetime-local states' value
+ * sanitization: a value that is not valid for the state is empty, and a
+ * local date and time is written in its normalized (shortest) form.
+ */
+static int
+input_sanitize_temporal(
+	const char *type,
+	struct wb_units *units)
+{
+	char text[32];
+	long year;
+	long month;
+	long day;
+	long week;
+	long first;
+	long milliseconds;
+	size_t at;
+	size_t index;
+	uint16_t unit;
+	int length;
+	int valid;
+	int status;
+
+	/* The value read as the state's string, which must be all of it. */
+	at = 0;
+	if (strcmp(type, "time") == 0) {
+		valid = input_time(units, &at, &milliseconds);
+	} else if (strcmp(type, "month") == 0) {
+		valid = input_date(units, &at, &year, &month, NULL);
+	} else if (strcmp(type, "week") == 0) {
+		valid = input_digits(units, &at, 0, &year) && year >= 1 && year <= INPUT_YEAR_LAST && input_unit(units, &at, '-') &&
+			input_unit(units, &at, 'W') && input_digits(units, &at, 2, &week);
+		if (valid) {
+			/* A year has 53 weeks when it starts on a Thursday, or on a Wednesday in a leap year. */
+			first = (year - 1 + (year - 1) / 4 - (year - 1) / 100 + (year - 1) / 400 + 1) % 7;
+			valid = week >= 1 && week <= (first == 4 || (first == 3 && input_month_days(year, 2) == 29) ? 53 : 52) &&
+				(year < INPUT_YEAR_LAST || week <= 37);
+		}
+	} else {
+		valid = input_date(units, &at, &year, &month, &day);
+		if (valid && strcmp(type, "datetime-local") == 0) {
+			valid = (input_unit(units, &at, 'T') || input_unit(units, &at, ' ')) && input_time(units, &at, &milliseconds) &&
+				(year < INPUT_YEAR_LAST || month < 9 || day < 13 || milliseconds == 0);
+		}
+	}
+	if (!valid || at != units->length) {
+		wb_units_clear(units);
+		return 0;
+	}
+	if (strcmp(type, "datetime-local") != 0)
+		return 0;
+
+	/* A local date and time: a T between them, no second when it and its fraction are zero, no fraction's trailing zeros. */
+	length = snprintf(text, sizeof(text), "%04ld-%02ld-%02ldT%02ld:%02ld", year, month, day, milliseconds / 3600000, milliseconds / 60000 % 60);
+	if (milliseconds % 60000 != 0) {
+		length += snprintf(text + length, sizeof(text) - (size_t)length, ":%02ld", milliseconds / 1000 % 60);
+		if (milliseconds % 1000 != 0) {
+			length += snprintf(text + length, sizeof(text) - (size_t)length, ".%03ld", milliseconds % 1000);
+			while (text[length - 1] == '0')
+				length--;
+		}
+	}
+	wb_units_clear(units);
+	for (index = 0; index < (size_t)length; index++) {
+		unit = (uint16_t)text[index];
+		status = wb_units_append(units, &unit, 1);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
 /* Applies the value sanitization algorithm of the input's type to a value. */
 static int
 input_sanitize(
@@ -1051,6 +1238,9 @@ input_sanitize(
 		return input_sanitize_range(element, units);
 	if (strcmp(type, "color") == 0)
 		return input_sanitize_color(units);
+	if (strcmp(type, "date") == 0 || strcmp(type, "month") == 0 || strcmp(type, "week") == 0 || strcmp(type, "time") == 0 ||
+	    strcmp(type, "datetime-local") == 0)
+		return input_sanitize_temporal(type, units);
 	if (strcmp(type, "number") == 0) {
 		status = units->length == 0 ? 0 : input_parse_number(units->data, units->length, &number);
 		if (status == EINVAL)

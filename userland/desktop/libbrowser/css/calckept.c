@@ -13,9 +13,12 @@
  * (CSS_UNIT_CALC_MIX), so that a moving share makes no entry; only a transition that is turned to a new end freezes the mix it
  * is at as a sum, and a calculation nests no deeper than CALC_KEPT_DEPTH.
  *
- * The table is the process's, shared by every engine and every lane, and an entry is never changed or removed once made:
- * the same calculation is always the same entry, so the styles that hold it stay equal byte for byte and share.  Entries are
- * added under a lock; they are read without one, after the count that says they are complete.
+ * The table is the process's, shared by every engine and every lane.  Its entries lie in chunks, and what keeps styles with
+ * them (an engine, the table of transitions) holds the chunks of the entries it was given until it goes; an entry is never
+ * changed while its chunk lives, and the same calculation is the same entry then, so the styles that hold it stay equal byte
+ * for byte and share.  When the chunk in use is full, the next chunk nothing holds is taken again for new entries: its tag
+ * moves on, so the numbers of its old entries are none of the table's.  Entries are added under a lock; they are read without
+ * one, after the tag and the count that say they are complete.
  */
 
 #include "css/internal.h"
@@ -35,9 +38,22 @@
 #define CALC_KEPT_CHUNK_SHIFT 10
 #define CALC_KEPT_CHUNK_ENTRIES (1U << CALC_KEPT_CHUNK_SHIFT)
 
-/* How many chunks the table has at most; its entries are numbered from 1, so the table keeps one fewer entry than the chunks hold. */
+/* How many chunks the table has; a holder's chunks are the bits of a uint64_t. */
 #define CALC_KEPT_CHUNKS 64U
-#define CALC_KEPT_ENTRIES (CALC_KEPT_CHUNKS * CALC_KEPT_CHUNK_ENTRIES - 1U)
+
+/*
+ * A number is the chunk's tag above its chunk and its place in the chunk: tag << 16 | chunk << 10 | place.  A chunk taken
+ * again for new entries gets the next tag, so a number of its old entries is none of the table's.  The tags are 1 to 255
+ * (0 is a chunk not in use), and the greatest number is below 2^24, exact in a float.
+ */
+#define CALC_KEPT_TAG_SHIFT 16
+#define CALC_KEPT_TAG_MAX 255U
+
+/* How few chunks may be free (in use by none) before the table is crowded. */
+#define CALC_KEPT_RESERVE 16U
+
+/* How many entries a holder made before a crowded table asks it to be made again. */
+#define CALC_KEPT_RENEW_MADE 4096U
 
 /* How many entries deep a calculation may nest (an entry that nests none is one deep). */
 #define CALC_KEPT_DEPTH 16
@@ -47,26 +63,44 @@
 
 /*
  * The lock the additions to the table take.  It is made the first time it is taken and lives as long as the process; it is
- * held only inside css_calc_keep.  It is a leaf: nothing is locked under it, so it may be taken under another lock.
+ * held only inside the functions of this file.  It is a leaf: nothing is locked under it, so it may be taken under another lock.
  */
 static struct wb_static_mutex calc_kept_mutex = WB_STATIC_MUTEX_INIT;
 
 /*
- * The chunks of entries: chunk n holds the entries numbered n * CALC_KEPT_CHUNK_ENTRIES and after.  A pointer is written under
- * the lock before the count that makes its entries visible is stored, and never changes, so a reader that has seen the count
- * may follow it without the lock.
+ * The chunks of entries.  A pointer is written under the lock before the tag that makes its entries readable is stored, and
+ * never changes (a chunk taken again keeps its memory), so a reader that has seen the tag may follow it without the lock.
  */
 static struct css_calc_kept *calc_kept_chunks[CALC_KEPT_CHUNKS];
 
+/* The tag of each chunk (0: not in use).  Stored with release order under the lock, loaded with acquire order by the readers. */
+static unsigned int calc_kept_tags[CALC_KEPT_CHUNKS];
+
+/* The last tag each chunk was given (0: never), so that the tags go round from 1 whatever became of the chunk in between. */
+static unsigned int calc_kept_last_tags[CALC_KEPT_CHUNKS];
+
+/* How many entries of each chunk are complete.  Stored with release order after an entry is written, loaded with acquire order. */
+static unsigned int calc_kept_filled[CALC_KEPT_CHUNKS];
+
+/* How many holders hold each chunk (css_calc_holder); used under the lock only. */
+static unsigned int calc_kept_pins[CALC_KEPT_CHUNKS];
+
+/* The chunks the entries of each chunk nest (bit n: chunk n), which live while it does; used under the lock only. */
+static uint64_t calc_kept_needs[CALC_KEPT_CHUNKS];
+
 /*
- * How many entries are complete: the numbers 1 to this are readable.  It is stored with release order after an entry is
- * written and loaded with acquire order by the readers; it only ever increases.
+ * The chunk new entries go into, and the one before it, or -1 before they are; used under the lock only.  Neither is taken
+ * again: an entry just made may not be held yet.
  */
-static unsigned int calc_kept_count;
+static int calc_kept_current = -1;
+static int calc_kept_previous = -1;
+
+/* How many entries the chunks in use hold in all; used under the lock only. */
+static unsigned int calc_kept_live;
 
 /*
  * The table that finds the number of an entry from its bytes: open addressing, a slot holds a number or 0 for none.  It is
- * used and grown only under the lock.
+ * used and made again only under the lock.
  */
 static uint32_t *calc_kept_slots;
 
@@ -75,7 +109,7 @@ static uint32_t calc_kept_slot_count;
 
 /*
  * Whether the full table was reported on stderr: it is reported once, the first time an entry is refused for want of room,
- * since from then on every calculation with a percentage is measured against the viewport's width.  It is used under the lock.
+ * since from then on such a calculation is measured against the viewport's width.  It is used under the lock.
  */
 static int calc_kept_full_reported;
 
@@ -84,34 +118,42 @@ static const struct css_calc_kept *calc_kept_find(uint32_t entry);
 static float calc_kept_term(float coefficient, float scale);
 static float calc_kept_raw(const struct css_calc_kept *calc, float basis_px, float share);
 static float calc_kept_top(const struct css_calc_kept *calc, float basis_px, float share);
-static int calc_kept_argument(const struct css_length *length, struct css_calc_kept *calc, int index, int freeze);
+static int calc_kept_argument(const struct css_length *length, struct css_calc_kept *calc, int index, int freeze, struct css_calc_holder *holder);
 static int calc_kept_depth(uint32_t entry, int limit);
 static uint32_t calc_kept_hash(const struct css_calc_kept *calc);
 static uint32_t calc_kept_lookup(const struct css_calc_kept *calc, uint32_t hash);
-static int calc_kept_grow(void);
+static int calc_kept_rehash(uint32_t slot_count, int skip);
+static uint64_t calc_kept_alive(uint64_t extra);
+static unsigned int calc_kept_free(void);
+static int calc_kept_advance(uint64_t protect);
+static void calc_kept_pin(struct css_calc_holder *holder, uint32_t number);
 
 /*
- * Keeps a calculation and gives the number of its entry.
+ * Keeps a calculation and gives the number of its entry; the holder holds the entry's chunk from then on.
  *
- * The same calculation gives the same number again.  Gives 0 when the table is full, memory is lacking, or the calculation
- * is not one that can be kept, and the caller keeps its approximation then.
+ * The same calculation gives the same number again while its chunk lives.  Gives 0 when the table is full, memory is lacking,
+ * or the calculation is not one that can be kept, and the caller keeps its approximation then.
  */
 uint32_t
 css_calc_keep(
-	const struct css_calc_kept *calc)
+	const struct css_calc_kept *calc,
+	struct css_calc_holder *holder)
 {
 	struct css_calc_kept made;
-	struct css_calc_kept *chunk;
+	const struct css_calc_kept *inner;
+	uint64_t protect;
 	uint32_t number;
 	uint32_t hash;
+	uint32_t place;
 	uint32_t mask;
-	unsigned int count;
+	uint32_t nested_chunk;
 	int depth;
-	int inner;
+	int inner_depth;
 	int index;
 	int error;
 
 	assert(calc != NULL);
+	assert(holder != NULL);
 
 	/* Refuses what no calculation is made of. */
 	if (calc->count < 1 || calc->count > CSS_CALC_ARGUMENTS)
@@ -140,18 +182,23 @@ css_calc_keep(
 	if (error != 0)
 		return 0;
 
-	/* The entries kept so far: an argument may nest only an earlier one, so that an evaluation ends. */
-	count = portable_atomic_load(&calc_kept_count, PORTABLE_ACQUIRE);
+	/* An argument may nest only an entry the table has now, so that an evaluation ends. */
+	protect = 0;
 	for (index = 0; index < made.count; index++) {
-		if (made.nested[index] > count) {
+		if (made.nested[index] == 0)
+			continue;
+		inner = calc_kept_find(made.nested[index]);
+		if (inner == NULL) {
 			wb_static_mutex_unlock(&calc_kept_mutex);
 			return 0;
 		}
+
 		/* A mix has its share in the length that refers to it, so no calculation nests one. */
-		if (made.nested[index] != 0 && calc_kept_find(made.nested[index])->operation == CSS_CALC_KEPT_MIX) {
+		if (inner->operation == CSS_CALC_KEPT_MIX) {
 			wb_static_mutex_unlock(&calc_kept_mutex);
 			return 0;
 		}
+		protect |= (uint64_t)1 << ((made.nested[index] >> CALC_KEPT_CHUNK_SHIFT) & (CALC_KEPT_CHUNKS - 1U));
 	}
 
 	/* A calculation nests only so deep, so that an evaluation stays short however a transition is retargeted. */
@@ -159,9 +206,9 @@ css_calc_keep(
 	for (index = 0; index < made.count; index++) {
 		if (made.nested[index] == 0)
 			continue;
-		inner = calc_kept_depth(made.nested[index], CALC_KEPT_DEPTH);
-		if (inner > depth)
-			depth = inner;
+		inner_depth = calc_kept_depth(made.nested[index], CALC_KEPT_DEPTH);
+		if (inner_depth > depth)
+			depth = inner_depth;
 	}
 	if (depth >= CALC_KEPT_DEPTH) {
 		wb_static_mutex_unlock(&calc_kept_mutex);
@@ -169,64 +216,134 @@ css_calc_keep(
 	}
 
 	/* Finds the entry when the calculation was kept before. */
-	hash = 0;
 	if (calc_kept_slot_count != 0) {
-		hash = calc_kept_hash(&made);
-		number = calc_kept_lookup(&made, hash);
+		number = calc_kept_lookup(&made, calc_kept_hash(&made));
 		if (number != 0) {
+			calc_kept_pin(holder, number);
 			wb_static_mutex_unlock(&calc_kept_mutex);
 			return number;
 		}
 	}
 
-	/* A full table keeps nothing more. */
-	if (count >= CALC_KEPT_ENTRIES) {
-		if (!calc_kept_full_reported) {
-			calc_kept_full_reported = 1;
-			fprintf(stderr, "css: the table of kept calculations is full (%u entries): min(), max() and clamp() with a percentage are approximated\n",
-			    (unsigned int)CALC_KEPT_ENTRIES);
+	/* A chunk with room: the one in use, or another one (a full table keeps nothing more). */
+	if (calc_kept_current < 0 || calc_kept_filled[calc_kept_current] >= CALC_KEPT_CHUNK_ENTRIES) {
+		error = calc_kept_advance(protect);
+		if (error != 0) {
+			if (error == ENOSPC && !calc_kept_full_reported) {
+				calc_kept_full_reported = 1;
+				fprintf(stderr, "css: the table of kept calculations is full: min(), max() and clamp() with a percentage are approximated\n");
+			}
+			wb_static_mutex_unlock(&calc_kept_mutex);
+			return 0;
 		}
-		wb_static_mutex_unlock(&calc_kept_mutex);
-		return 0;
 	}
 
 	/* Makes room in the table of numbers: it is kept at most half full. */
-	if (calc_kept_slot_count == 0 || (uint32_t)(count + 1U) * 2U > calc_kept_slot_count) {
-		error = calc_kept_grow();
+	if (calc_kept_slot_count == 0 || (calc_kept_live + 1U) * 2U > calc_kept_slot_count) {
+		error = calc_kept_rehash(calc_kept_slot_count == 0 ? CALC_KEPT_FIRST_SLOTS : calc_kept_slot_count * 2U, -1);
 		if (error != 0) {
 			wb_static_mutex_unlock(&calc_kept_mutex);
 			return 0;
 		}
-		hash = calc_kept_hash(&made);
 	}
 
-	/* The chunk the new entry goes into is made when it is the first of it. */
-	number = count + 1U;
-	chunk = calc_kept_chunks[number >> CALC_KEPT_CHUNK_SHIFT];
-	if (chunk == NULL) {
-		chunk = calloc(CALC_KEPT_CHUNK_ENTRIES, sizeof(*chunk));
-		if (chunk == NULL) {
-			wb_static_mutex_unlock(&calc_kept_mutex);
-			return 0;
-		}
-		calc_kept_chunks[number >> CALC_KEPT_CHUNK_SHIFT] = chunk;
+	/* Writes the entry; the chunks it nests live while its chunk does. */
+	place = calc_kept_filled[calc_kept_current];
+	calc_kept_chunks[calc_kept_current][place] = made;
+	number = (calc_kept_tags[calc_kept_current] << CALC_KEPT_TAG_SHIFT) | ((uint32_t)calc_kept_current << CALC_KEPT_CHUNK_SHIFT) | place;
+	for (index = 0; index < made.count; index++) {
+		if (made.nested[index] == 0)
+			continue;
+		nested_chunk = (made.nested[index] >> CALC_KEPT_CHUNK_SHIFT) & (CALC_KEPT_CHUNKS - 1U);
+		if (nested_chunk != (uint32_t)calc_kept_current)
+			calc_kept_needs[calc_kept_current] |= (uint64_t)1 << nested_chunk;
 	}
 
-	/* Writes the entry and finds its place in the table of numbers. */
-	chunk[number & (CALC_KEPT_CHUNK_ENTRIES - 1U)] = made;
+	/* Its place in the table of numbers. */
 	mask = calc_kept_slot_count - 1U;
-	hash &= mask;
+	hash = calc_kept_hash(&made) & mask;
 	while (calc_kept_slots[hash] != 0)
 		hash = (hash + 1U) & mask;
 	calc_kept_slots[hash] = number;
+	calc_kept_live++;
 
 	/* Publishes the entry: a reader that sees the new count sees it complete. */
-	portable_atomic_store(&calc_kept_count, (unsigned int)number, PORTABLE_RELEASE);
+	portable_atomic_store(&calc_kept_filled[calc_kept_current], place + 1U, PORTABLE_RELEASE);
+	holder->made++;
+	calc_kept_pin(holder, number);
 
 	wb_static_mutex_unlock(&calc_kept_mutex);
 
 	/* Succeeded: the number of the entry just made. */
 	return number;
+}
+
+/*
+ * Makes a holder hold the chunk of an entry it was given by another (a copy of a length kept elsewhere).  An entry that is
+ * none of the table's is passed over.
+ */
+void
+css_calc_kept_hold(
+	uint32_t entry,
+	struct css_calc_holder *holder)
+{
+	int error;
+
+	assert(holder != NULL);
+
+	error = wb_static_mutex_lock(&calc_kept_mutex);
+	if (error != 0)
+		return;
+	if (calc_kept_find(entry) != NULL)
+		calc_kept_pin(holder, entry);
+	wb_static_mutex_unlock(&calc_kept_mutex);
+}
+
+/* Lets go of the chunks a holder holds (an engine or a table of transitions that goes); the holder holds none after. */
+void
+css_calc_kept_release(
+	struct css_calc_holder *holder)
+{
+	unsigned int chunk;
+	int error;
+
+	assert(holder != NULL);
+
+	if (holder->pins != 0) {
+		error = wb_static_mutex_lock(&calc_kept_mutex);
+		if (error != 0)
+			return;
+		for (chunk = 0; chunk < CALC_KEPT_CHUNKS; chunk++) {
+			if ((holder->pins & ((uint64_t)1 << chunk)) != 0 && calc_kept_pins[chunk] != 0)
+				calc_kept_pins[chunk]--;
+		}
+		wb_static_mutex_unlock(&calc_kept_mutex);
+	}
+	holder->pins = 0;
+	holder->made = 0;
+}
+
+/*
+ * Tells whether a holder should be made again: the table has few free chunks, and the holder made many entries (what only
+ * its old values hold goes when it does).
+ */
+int
+css_calc_kept_crowded(
+	const struct css_calc_holder *holder)
+{
+	unsigned int free_chunks;
+	unsigned int made;
+	int error;
+
+	assert(holder != NULL);
+
+	error = wb_static_mutex_lock(&calc_kept_mutex);
+	if (error != 0)
+		return 0;
+	made = holder->made;
+	free_chunks = made >= CALC_KEPT_RENEW_MADE ? calc_kept_free() : CALC_KEPT_CHUNKS;
+	wb_static_mutex_unlock(&calc_kept_mutex);
+	return made >= CALC_KEPT_RENEW_MADE && free_chunks < CALC_KEPT_RESERVE;
 }
 
 /*
@@ -354,7 +471,8 @@ calc_kept_argument(
 	const struct css_length *length,
 	struct css_calc_kept *calc,
 	int index,
-	int freeze)
+	int freeze,
+	struct css_calc_holder *holder)
 {
 	struct css_calc_kept sum;
 	uint32_t entry;
@@ -377,7 +495,7 @@ calc_kept_argument(
 		if (!css_calc_kept_mix_sum((uint32_t)length->value, roundf(length->offset * 256.0f) / 256.0f, &sum))
 			return 0;
 		sum.nonnegative = 0;
-		entry = css_calc_keep(&sum);
+		entry = css_calc_keep(&sum, holder);
 		if (entry == 0)
 			return 0;
 		calc->nested[index] = entry;
@@ -396,6 +514,7 @@ css_length_mix_kept(
 	float share,
 	int nonnegative,
 	int freeze,
+	struct css_calc_holder *holder,
 	struct css_length *out)
 {
 	struct css_calc_kept mix;
@@ -407,9 +526,9 @@ css_length_mix_kept(
 	mix.operation = CSS_CALC_KEPT_MIX;
 	mix.count = 2;
 	mix.nonnegative = nonnegative != 0;
-	if (!calc_kept_argument(a, &mix, 0, freeze) || !calc_kept_argument(b, &mix, 1, freeze))
+	if (!calc_kept_argument(a, &mix, 0, freeze, holder) || !calc_kept_argument(b, &mix, 1, freeze, holder))
 		return 0;
-	entry = css_calc_keep(&mix);
+	entry = css_calc_keep(&mix, holder);
 	if (entry == 0)
 		return 0;
 	out->value = (float)entry;
@@ -423,7 +542,8 @@ int
 css_length_add_kept(
 	const struct css_length *below,
 	struct css_length *length,
-	int freeze)
+	int freeze,
+	struct css_calc_holder *holder)
 {
 	struct css_calc_kept sum;
 	uint32_t entry;
@@ -433,9 +553,9 @@ css_length_add_kept(
 	memset(&sum, 0, sizeof(sum));
 	sum.operation = CSS_CALC_KEPT_SUM;
 	sum.count = 2;
-	if (!calc_kept_argument(below, &sum, 0, freeze) || !calc_kept_argument(length, &sum, 1, freeze))
+	if (!calc_kept_argument(below, &sum, 0, freeze, holder) || !calc_kept_argument(length, &sum, 1, freeze, holder))
 		return 0;
-	entry = css_calc_keep(&sum);
+	entry = css_calc_keep(&sum, holder);
 	if (entry == 0)
 		return 0;
 	length->value = (float)entry;
@@ -509,27 +629,31 @@ css_length_at(
 }
 
 /*
- * Finds an entry from its number without the lock: only an entry the count has published is read.
+ * Finds an entry from its number without the lock: only an entry of the chunk's tag now, that its count has published, is read.
  */
 static const struct css_calc_kept *
 calc_kept_find(
 	uint32_t entry)
 {
-	const struct css_calc_kept *chunk;
-	unsigned int count;
+	uint32_t tag;
+	uint32_t chunk;
+	uint32_t place;
 
-	/* Number 0 is none, and a number past the count is not an entry (a value that was never kept). */
-	count = portable_atomic_load(&calc_kept_count, PORTABLE_ACQUIRE);
-	if (entry == 0 || entry > count)
+	/* A number of no tag is none. */
+	tag = entry >> CALC_KEPT_TAG_SHIFT;
+	if (tag == 0 || tag > CALC_KEPT_TAG_MAX)
 		return NULL;
+	chunk = (entry >> CALC_KEPT_CHUNK_SHIFT) & (CALC_KEPT_CHUNKS - 1U);
+	place = entry & (CALC_KEPT_CHUNK_ENTRIES - 1U);
 
-	/* The chunk was written before the count that covers it. */
-	chunk = calc_kept_chunks[entry >> CALC_KEPT_CHUNK_SHIFT];
-	if (chunk == NULL)
+	/* An entry of a chunk taken again since, or past what the chunk has published, is not an entry (a value that was never kept). */
+	if (portable_atomic_load(&calc_kept_tags[chunk], PORTABLE_ACQUIRE) != tag)
+		return NULL;
+	if (place >= portable_atomic_load(&calc_kept_filled[chunk], PORTABLE_ACQUIRE))
 		return NULL;
 
 	/* Succeeded: the entry. */
-	return &chunk[entry & (CALC_KEPT_CHUNK_ENTRIES - 1U)];
+	return &calc_kept_chunks[chunk][place];
 }
 
 /* One term of a kept calculation: its coefficient times its scale, or zero for a coefficient of zero (zero times infinity is not NaN here). */
@@ -637,18 +761,16 @@ calc_kept_lookup(
 	const struct css_calc_kept *calc,
 	uint32_t hash)
 {
-	const struct css_calc_kept *chunk;
+	const struct css_calc_kept *found;
 	uint32_t mask;
-	uint32_t number;
 
 	/* Follows the probe until a slot of none ends it. */
 	mask = calc_kept_slot_count - 1U;
 	hash &= mask;
 	while (calc_kept_slots[hash] != 0) {
-		number = calc_kept_slots[hash];
-		chunk = calc_kept_chunks[number >> CALC_KEPT_CHUNK_SHIFT];
-		if (memcmp(&chunk[number & (CALC_KEPT_CHUNK_ENTRIES - 1U)], calc, sizeof(*calc)) == 0)
-			return number;
+		found = calc_kept_find(calc_kept_slots[hash]);
+		if (found != NULL && memcmp(found, calc, sizeof(*calc)) == 0)
+			return calc_kept_slots[hash];
 		hash = (hash + 1U) & mask;
 	}
 
@@ -656,35 +778,41 @@ calc_kept_lookup(
 	return 0;
 }
 
-/* Doubles the table of numbers (makes it the first time) and puts the entries in it again; the lock is held.  Reports 0, or ENOMEM. */
+/*
+ * Makes the table of numbers again with slot_count slots, of the entries the chunks in use hold (not those of chunk skip, or
+ * of none for -1); the lock is held.  Reports 0, or ENOMEM, leaving the table as it was.
+ */
 static int
-calc_kept_grow(void)
+calc_kept_rehash(
+	uint32_t slot_count,
+	int skip)
 {
-	const struct css_calc_kept *chunk;
 	uint32_t *slots;
-	uint32_t slot_count;
 	uint32_t mask;
 	uint32_t number;
 	uint32_t hash;
-	unsigned int count;
+	uint32_t chunk;
+	uint32_t place;
+	uint32_t filled;
 
-	/* The new table of numbers, twice as large. */
-	slot_count = CALC_KEPT_FIRST_SLOTS;
-	if (calc_kept_slot_count != 0)
-		slot_count = calc_kept_slot_count * 2U;
+	/* The new table of numbers. */
 	slots = calloc(slot_count, sizeof(*slots));
 	if (slots == NULL)
 		return ENOMEM;
 
-	/* Puts every entry kept so far in it. */
+	/* Puts every entry of the chunks in use in it. */
 	mask = slot_count - 1U;
-	count = portable_atomic_load(&calc_kept_count, PORTABLE_ACQUIRE);
-	for (number = 1; number <= count; number++) {
-		chunk = calc_kept_chunks[number >> CALC_KEPT_CHUNK_SHIFT];
-		hash = calc_kept_hash(&chunk[number & (CALC_KEPT_CHUNK_ENTRIES - 1U)]) & mask;
-		while (slots[hash] != 0)
-			hash = (hash + 1U) & mask;
-		slots[hash] = number;
+	for (chunk = 0; chunk < CALC_KEPT_CHUNKS; chunk++) {
+		if (calc_kept_tags[chunk] == 0 || (int)chunk == skip)
+			continue;
+		filled = calc_kept_filled[chunk];
+		for (place = 0; place < filled; place++) {
+			number = (calc_kept_tags[chunk] << CALC_KEPT_TAG_SHIFT) | (chunk << CALC_KEPT_CHUNK_SHIFT) | place;
+			hash = calc_kept_hash(&calc_kept_chunks[chunk][place]) & mask;
+			while (slots[hash] != 0)
+				hash = (hash + 1U) & mask;
+			slots[hash] = number;
+		}
 	}
 
 	/* The new table replaces the old one. */
@@ -694,4 +822,133 @@ calc_kept_grow(void)
 
 	/* Succeeded: the table of numbers has room. */
 	return 0;
+}
+
+/*
+ * Gives the chunks that live (bit n: chunk n): the one in use and the one before it, those a holder holds, those of extra,
+ * and those their entries nest; the lock is held.
+ */
+static uint64_t
+calc_kept_alive(
+	uint64_t extra)
+{
+	uint64_t alive;
+	uint64_t before;
+	uint32_t chunk;
+
+	alive = extra;
+	if (calc_kept_current >= 0)
+		alive |= (uint64_t)1 << calc_kept_current;
+	if (calc_kept_previous >= 0)
+		alive |= (uint64_t)1 << calc_kept_previous;
+	for (chunk = 0; chunk < CALC_KEPT_CHUNKS; chunk++) {
+		if (calc_kept_pins[chunk] != 0)
+			alive |= (uint64_t)1 << chunk;
+	}
+
+	/* What the living chunks nest lives too, until nothing more is added. */
+	do {
+		before = alive;
+		for (chunk = 0; chunk < CALC_KEPT_CHUNKS; chunk++) {
+			if ((alive & ((uint64_t)1 << chunk)) != 0)
+				alive |= calc_kept_needs[chunk];
+		}
+	} while (alive != before);
+
+	/* The living chunks. */
+	return alive;
+}
+
+/* Counts the chunks that new entries may go into: never used, or used and living no more; the lock is held. */
+static unsigned int
+calc_kept_free(void)
+{
+	uint64_t alive;
+	unsigned int count;
+	uint32_t chunk;
+
+	alive = calc_kept_alive(0);
+	count = 0;
+	for (chunk = 0; chunk < CALC_KEPT_CHUNKS; chunk++) {
+		if ((alive & ((uint64_t)1 << chunk)) == 0)
+			count++;
+	}
+
+	/* How many are free. */
+	return count;
+}
+
+/*
+ * Takes another chunk for the new entries: one never used, or the next after the one in use that lives no more (its old
+ * entries go, and its tag moves on); the chunks of protect are not taken.  The lock is held.  Reports 0, ENOSPC when every
+ * chunk lives, or ENOMEM.
+ */
+static int
+calc_kept_advance(
+	uint64_t protect)
+{
+	struct css_calc_kept *memory;
+	uint64_t alive;
+	uint32_t chunk;
+	uint32_t step;
+	unsigned int tag;
+	int error;
+
+	/* The next chunk after the one in use that lives no more (the oldest are taken first). */
+	alive = calc_kept_alive(protect);
+	chunk = 0;
+	for (step = 1; step <= CALC_KEPT_CHUNKS; step++) {
+		chunk = ((uint32_t)(calc_kept_current + (int)step)) & (CALC_KEPT_CHUNKS - 1U);
+		if ((alive & ((uint64_t)1 << chunk)) == 0)
+			break;
+	}
+	if (step > CALC_KEPT_CHUNKS)
+		return ENOSPC;
+
+	/* Its memory is made the first time. */
+	memory = calc_kept_chunks[chunk];
+	if (memory == NULL) {
+		memory = calloc(CALC_KEPT_CHUNK_ENTRIES, sizeof(*memory));
+		if (memory == NULL)
+			return ENOMEM;
+		calc_kept_chunks[chunk] = memory;
+	}
+
+	/* Its old entries go: the table of numbers forgets them, and none is readable from then on. */
+	if (calc_kept_tags[chunk] != 0) {
+		error = calc_kept_rehash(calc_kept_slot_count, (int)chunk);
+		if (error != 0)
+			return error;
+		calc_kept_live -= calc_kept_filled[chunk];
+		portable_atomic_store(&calc_kept_tags[chunk], 0U, PORTABLE_RELEASE);
+		portable_atomic_store(&calc_kept_filled[chunk], 0U, PORTABLE_RELEASE);
+		calc_kept_needs[chunk] = 0;
+	}
+
+	/* The next tag (they go round from 1), and the chunk is the one in use. */
+	tag = calc_kept_last_tags[chunk] >= CALC_KEPT_TAG_MAX ? 1U : calc_kept_last_tags[chunk] + 1U;
+	calc_kept_last_tags[chunk] = tag;
+	portable_atomic_store(&calc_kept_tags[chunk], tag, PORTABLE_RELEASE);
+	calc_kept_previous = calc_kept_current;
+	calc_kept_current = (int)chunk;
+
+	/* Succeeded: the chunk has room. */
+	return 0;
+}
+
+/* Makes a holder hold the chunk of a number; the lock is held. */
+static void
+calc_kept_pin(
+	struct css_calc_holder *holder,
+	uint32_t number)
+{
+	uint32_t chunk;
+	uint64_t bit;
+
+	chunk = (number >> CALC_KEPT_CHUNK_SHIFT) & (CALC_KEPT_CHUNKS - 1U);
+	bit = (uint64_t)1 << chunk;
+	if ((holder->pins & bit) != 0)
+		return;
+	holder->pins |= bit;
+	calc_kept_pins[chunk]++;
 }

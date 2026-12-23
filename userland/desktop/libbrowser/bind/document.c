@@ -40,6 +40,9 @@ static int document_body(struct vm_realm *realm, vm_value this_value, const vm_v
 static int document_doctype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_title_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_title_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct dom_element *document_html_root(const struct dom_document *document);
+static int document_dir_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_dir_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_ready_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_fonts(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_default_view(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -88,6 +91,7 @@ static const struct bind_attribute document_attributes[] = {
 	{ "body", document_body, NULL },
 	{ "doctype", document_doctype, NULL },
 	{ "title", document_title_get, document_title_set },
+	{ "dir", document_dir_get, document_dir_set },
 	{ "readyState", document_ready_state, NULL },
 	{ "currentScript", document_current_script, NULL },
 	{ "fonts", document_fonts, NULL },
@@ -1542,6 +1546,89 @@ document_title_set(
 		dom_append_child(title, text);
 
 	/* Succeeded: the title is set. */
+	return 0;
+}
+
+/* The document's root element when it is an HTML <html>, or NULL. */
+static struct dom_element *
+document_html_root(
+	const struct dom_document *document)
+{
+	struct dom_element *root;
+
+	/* Another root, or none, is no <html>. */
+	root = bind_first_element_child(&document->node);
+	if (root == NULL || !dom_element_is(&root->node, DOM_NS_HTML, DOM_TAG_HTML))
+		return NULL;
+
+	/* Succeeded: the root is the <html>. */
+	return root;
+}
+
+/* Reports the <html> element's dir keyword, or the empty string without one (dir). */
+static int
+document_dir_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_element *root;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The document and its <html>. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	root = document_html_root(document);
+	if (root == NULL)
+		return bind_string(realm, "", result);
+
+	/* Succeeded: the root's keyword is reported. */
+	return bind_string(realm, bind_element_dir_keyword(root), result);
+}
+
+/* Sets the <html> element's dir attribute to the given text; without an <html>, nothing changes (dir). */
+static int
+document_dir_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_element *root;
+	struct vm_string *value;
+	struct vm_string *name;
+	int status;
+
+	/* The document, the attribute's atom and the value, converted before the root is looked at. */
+	*result = VM_VALUE_UNDEFINED;
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	name = vm_atom_from_ascii(realm->heap, "dir");
+	if (name == NULL)
+		return ENOMEM;
+	status = bind_to_string(realm, js_argument(args, count, 0), &value);
+	if (status != 0)
+		return status;
+
+	/* The <html> takes it; without one, nothing changes. */
+	root = document_html_root(document);
+	if (root == NULL)
+		return 0;
+	status = dom_element_set_attribute(root, name, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the direction is set. */
 	return 0;
 }
 
