@@ -1090,6 +1090,7 @@ static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void cascade_form_mark(struct dom_element *element, int kind, const struct vm_string *attribute);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -11400,6 +11401,7 @@ cascade_pseudo_class(
 	const struct dom_character_data *text;
 	struct vm_string *attribute;
 	struct wb_units value;
+	struct dom_element *form;
 	int kind;
 	int matches;
 	int error;
@@ -11619,6 +11621,40 @@ cascade_pseudo_class(
 		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG))
 			return 0;
 		return dom_attribute_ascii(element, "open") != NULL;
+	case CSS_PSEUDO_DEFAULT:
+		/* A checkbox or a radio button that is checked by its attribute, an option that is selected by its attribute, and the first submit button of a form. */
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		if (element->tag == DOM_TAG_OPTION)
+			return dom_attribute_ascii(element, "selected") != NULL;
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO)
+			return dom_attribute_ascii(element, "checked") != NULL;
+		if (kind != DOM_CONTROL_SUBMIT)
+			return 0;
+		form = dom_form_owner(element);
+		if (form == NULL)
+			return 0;
+		return dom_form_default_button(form) == element;
+	case CSS_PSEUDO_INDETERMINATE:
+		/* A checkbox a script made so, a radio button of a group that has none checked, and a progress bar without a value. */
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		if (element->tag == DOM_TAG_PROGRESS)
+			return dom_attribute_ascii(element, "value") == NULL;
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_CHECKBOX)
+			return element->control != NULL && element->control->indeterminate != 0;
+		if (kind == DOM_CONTROL_RADIO)
+			return dom_input_checked_radio(element) == NULL;
+		return 0;
+	case CSS_PSEUDO_IN_RANGE:
+	case CSS_PSEUDO_OUT_OF_RANGE:
+		/* The value of a control that has a range, being within it or not. */
+		matches = dom_control_range(element);
+		if (simple->pseudo == CSS_PSEUDO_IN_RANGE)
+			return matches == 1;
+		return matches == 2;
 	default:
 		return 0;
 	}
@@ -12719,6 +12755,10 @@ cascade_change_scope(
 	    (element->node.parent->flags & DOM_NODE_PLACE_OF) != 0U)
 		dom_changes_mark_style(element->node.parent, DOM_CHANGED_STYLE_SUBTREE);
 
+	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
+	if ((features & CASCADE_FEATURE_FORM) != 0U)
+		cascade_form_mark(element, kind, attribute);
+
 	/* The elements a :has() is asked of that this change reaches are marked for a new style (more than the budget has: all of them are). */
 	if (engine->has_entry_count != 0 && cascade_has_invalidate(engine, element, kind, attribute, child, old_value) != 0)
 		return CSS_RESTYLE_ALL;
@@ -12783,6 +12823,67 @@ cascade_change_scope(
 	if ((features & CASCADE_FEATURE_SIBLING) != 0U)
 		scope |= CSS_RESTYLE_SIBLINGS;
 	return scope;
+}
+
+/*
+ * Marks for a new style the form that holds what a change can restyle by
+ * selectors that look at the form of a control: a child that came into an
+ * element or went out of it may be the default button of a form or a
+ * button before it, and a submit button or a radio button whose type, name,
+ * form or checkedness changed can change the other controls of its form.
+ * A radio button that has no form marks the topmost element above it.
+ */
+static void
+cascade_form_mark(
+	struct dom_element *element,
+	int kind,
+	const struct vm_string *attribute)
+{
+	struct dom_node *node;
+	struct dom_element *form;
+	int control;
+	int radio;
+
+	/* A child that came or went: the form the element is in, or is. */
+	if (kind == DOM_CHANGE_CHILDREN) {
+		for (node = &element->node; node != NULL; node = node->parent) {
+			if (node->type != DOM_ELEMENT)
+				continue;
+			form = (struct dom_element *)node;
+			if (form->ns == DOM_NS_HTML && form->tag == DOM_TAG_FORM) {
+				dom_changes_mark_style(node, DOM_CHANGED_STYLE_SUBTREE);
+				break;
+			}
+		}
+		return;
+	}
+
+	/* Only a change of a submit button or a radio button's state, and of what decides them. */
+	if ((kind != DOM_CHANGE_ATTRIBUTE && kind != DOM_CHANGE_STATE) || !dom_form_listed(element))
+		return;
+	control = dom_control_kind(element);
+	radio = control == DOM_CONTROL_RADIO;
+	if (control != DOM_CONTROL_SUBMIT && !radio)
+		return;
+	if (kind == DOM_CHANGE_STATE && !radio)
+		return;
+	if (kind == DOM_CHANGE_ATTRIBUTE && attribute != NULL && !vm_string_equal_ascii(attribute, "type") &&
+	    !vm_string_equal_ascii(attribute, "form") && !(radio && (vm_string_equal_ascii(attribute, "name") ||
+	    vm_string_equal_ascii(attribute, "checked"))))
+		return;
+
+	/* The form that owns it; a radio button without one is grouped with those that have none, in the tree. */
+	form = dom_form_owner(element);
+	if (form != NULL) {
+		dom_changes_mark_style(&form->node, DOM_CHANGED_STYLE_SUBTREE);
+		return;
+	}
+	if (!radio)
+		return;
+	form = element;
+	for (node = element->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent)
+		form = (struct dom_element *)node;
+	dom_changes_mark_style(&form->node, DOM_CHANGED_STYLE_SUBTREE);
 }
 
 /*
@@ -24769,15 +24870,26 @@ cascade_attribute_pseudos(
 	} reads[] = {
 		{ "href", ((uint64_t)1 << CSS_PSEUDO_LINK) | ((uint64_t)1 << CSS_PSEUDO_VISITED) | ((uint64_t)1 << CSS_PSEUDO_ANY_LINK) },
 		{ "disabled", ((uint64_t)1 << CSS_PSEUDO_DISABLED) | ((uint64_t)1 << CSS_PSEUDO_ENABLED) |
-		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
-		{ "selected", (uint64_t)1 << CSS_PSEUDO_CHECKED },
-		{ "checked", (uint64_t)1 << CSS_PSEUDO_CHECKED },
+		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "selected", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) },
+		{ "checked", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) },
 		{ "type", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) |
-		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) },
+		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) |
+		    ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
-		{ "value", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
+		{ "value", ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "min", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "max", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "step", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "name", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) },
+		{ "form", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) },
 		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) },
-		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
+		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "open", (uint64_t)1 << CSS_PSEUDO_OPEN }
 	};
 	size_t at;

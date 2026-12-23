@@ -145,7 +145,13 @@ enum css_pseudo_class {
 	CSS_PSEUDO_OPEN,
 	CSS_PSEUDO_HOST,
 	CSS_PSEUDO_HOST_FN,
-	CSS_PSEUDO_HOST_CONTEXT
+	CSS_PSEUDO_HOST_CONTEXT,
+	CSS_PSEUDO_DEFAULT,
+	CSS_PSEUDO_INDETERMINATE,
+	CSS_PSEUDO_VALID,
+	CSS_PSEUDO_INVALID,
+	CSS_PSEUDO_IN_RANGE,
+	CSS_PSEUDO_OUT_OF_RANGE
 };
 
 /*
@@ -1125,6 +1131,8 @@ struct css_property_rule {
 #define CASCADE_FEATURE_NTH_LAST	0x40U
 /* A selector asks for the directionality (:dir()): a dir attribute or the text of a dir=auto element changes it for the elements below. */
 #define CASCADE_FEATURE_DIR		0x100U
+/* A selector asks of the form a control is in (:default, :indeterminate, :valid, :invalid): a control or a button that comes in or goes out, or changes its form or type, can change the others. */
+#define CASCADE_FEATURE_FORM		0x200U
 /* A rule is inside @starting-style. */
 #define CASCADE_FEATURE_STARTING	0x80U
 
