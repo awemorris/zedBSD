@@ -4471,6 +4471,7 @@ cascade_compute(
 		style->list_style_inside = parent->list_style_inside;
 		style->quotes = parent->quotes;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
+		style->text_underline_offset = parent->text_underline_offset;
 		style->text_stroke_width = parent->text_stroke_width;
 		style->text_fill_color = parent->text_fill_color;
 		style->text_fill_set = parent->text_fill_set;
@@ -4556,6 +4557,8 @@ cascade_compute(
 			style->letter_spacing.value *= engine->work.zoom_rel;
 		if (style->word_spacing.unit == CSS_UNIT_PX)
 			style->word_spacing.value *= engine->work.zoom_rel;
+		if (style->text_underline_offset.unit == CSS_UNIT_PX)
+			style->text_underline_offset.value *= engine->work.zoom_rel;
 		if (style->text_target.line_height.unit == CSS_UNIT_PX)
 			style->text_target.line_height.value *= engine->work.zoom_rel;
 		if (style->text_target.text_indent.unit == CSS_UNIT_PX)
@@ -5110,6 +5113,7 @@ css_initial_style(
 	style->min_height.unit = CSS_UNIT_AUTO;
 	style->max_height.unit = CSS_UNIT_NONE;
 	style->perspective.unit = CSS_UNIT_NONE;
+	style->text_underline_offset.unit = CSS_UNIT_AUTO;
 	for (side = 0; side < 4; side++) {
 		style->margin[side].unit = CSS_UNIT_PX;
 		style->padding[side].unit = CSS_UNIT_PX;
@@ -14846,6 +14850,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
 		    property == CSS_PROP_TEXT_STROKE_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
+		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
 		    property == CSS_PROP_IMAGE_RENDERING ||
@@ -15506,6 +15511,14 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_DECORATION_SKIP_INK:
 		style->text_decoration_skip_ink = value->keyword;
+		break;
+	case CSS_PROP_TEXT_UNDERLINE_OFFSET:
+		if (value->kind == CSS_VALUE_LENGTH) {
+			style->text_underline_offset = cascade_length_on(engine, value, style->font_size, style->font_size);
+		} else {
+			memset(&style->text_underline_offset, 0, sizeof(style->text_underline_offset));
+			style->text_underline_offset.unit = CSS_UNIT_AUTO;
+		}
 		break;
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = value->color == CSS_CURRENT_COLOR;
@@ -16523,6 +16536,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_DECORATION_SKIP_INK:
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
+		break;
+	case CSS_PROP_TEXT_UNDERLINE_OFFSET:
+		style->text_underline_offset = parent->text_underline_offset;
 		break;
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = parent->text_decoration_current_color;

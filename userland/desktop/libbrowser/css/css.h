@@ -1691,6 +1691,8 @@ struct css_style {
 	int text_decoration_line;
 	int text_decoration_thickness_kind;
 	struct css_length text_decoration_thickness;
+	/* text-underline-offset: CSS_UNIT_AUTO, or the distance of an underline below the baseline (a percentage is of the font size). */
+	struct css_length text_underline_offset;
 	int text_decoration_style;
 	int text_decoration_skip_ink;
 	uint32_t text_decoration_color;

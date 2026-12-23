@@ -256,6 +256,7 @@ enum computed_property {
 	COMPUTED_STROKE_LINEJOIN,
 	COMPUTED_TEXT_ANCHOR,
 	COMPUTED_TEXT_DECORATION_THICKNESS,
+	COMPUTED_TEXT_UNDERLINE_OFFSET,
 	COMPUTED_WILL_CHANGE,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
@@ -429,7 +430,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "line-break", "auto" },
 	{ "unicode-bidi", "normal" },
 	{ "text-align-last", "auto" },
-	{ "text-underline-offset", "auto" },
 	{ "white-space-collapse", "collapse" },
 	{ "-webkit-line-clamp", "none" },
 	{ "text-size-adjust", "auto" },
@@ -729,6 +729,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "stroke-linejoin", COMPUTED_STROKE_LINEJOIN },
 	{ "text-anchor", COMPUTED_TEXT_ANCHOR },
 	{ "text-decoration-thickness", COMPUTED_TEXT_DECORATION_THICKNESS },
+	{ "text-underline-offset", COMPUTED_TEXT_UNDERLINE_OFFSET },
 	{ "will-change", COMPUTED_WILL_CHANGE },
 	{ NULL, 0 }
 };
@@ -4744,6 +4745,10 @@ computed_write_keyword(
 			error = computed_length(&style->text_decoration_thickness, out);
 		else
 			error = computed_ascii(style->text_decoration_thickness_kind == 1 ? "from-font" : "auto", out);
+		break;
+	case COMPUTED_TEXT_UNDERLINE_OFFSET:
+		/* auto, or a length (a percentage kept as it is). */
+		error = computed_length(&style->text_underline_offset, out);
 		break;
 	case COMPUTED_WILL_CHANGE:
 		if (style->will_change_names == NULL)

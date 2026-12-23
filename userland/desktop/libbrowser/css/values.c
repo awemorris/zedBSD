@@ -246,6 +246,7 @@ static const struct values_name values_names[] = {
 	{ "text-decoration-skip-ink", CSS_PROP_TEXT_DECORATION_SKIP_INK },
 	{ "text-decoration-color", CSS_PROP_TEXT_DECORATION_COLOR },
 	{ "text-decoration-thickness", CSS_PROP_TEXT_DECORATION_THICKNESS },
+	{ "text-underline-offset", CSS_PROP_TEXT_UNDERLINE_OFFSET },
 	{ "list-style-type", CSS_PROP_LIST_STYLE_TYPE },
 	{ "list-style-position", CSS_PROP_LIST_STYLE_POSITION },
 	{ "top", CSS_PROP_TOP },
@@ -4965,6 +4966,20 @@ values_single(
 		}
 
 		/* A remaining thickness component must be a supported length; painting keeps it to a pixel at least. */
+		return values_length(&tokens[0], 0, value);
+	}
+
+	/* The underline's offset: auto, or one length or percentage, a negative one or a calculation too. */
+	if (property == CSS_PROP_TEXT_UNDERLINE_OFFSET) {
+		if (tokens[0].type == CSS_TOKEN_FUNCTION && values_function_length(tokens, count) == count)
+			return values_calc(parse, property, tokens, count, value);
+		if (count != 1U)
+			return EINVAL;
+		if (css_ident_equal(&tokens[0], "auto")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = 0;
+			return 0;
+		}
 		return values_length(&tokens[0], 0, value);
 	}
 
