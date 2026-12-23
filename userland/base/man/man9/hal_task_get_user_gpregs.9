@@ -69,12 +69,11 @@ a system call.
 The floating-point and vector state of the task that runs on the calling
 processor is saved first and, for the set functions, loaded back afterwards.
 .PP
-On x86_64 the
-.I rflags
+On x86_64 and i386 the flags register
 read of a task asked to single-step (see
 .BR hal_task_set_single_step (9))
-holds the trap flag only when the program set it itself, and a trap flag
-written there is the program's own.
+holds the trap flag only when the program set it itself.
+On x86_64 a trap flag written there is the program's own.
 .PP
 The set functions refuse values the processor would fault on when it returns
 to user mode.

@@ -128,7 +128,7 @@ Read or write the general registers, in a
 .I struct reg
 at
 .IR addr .
-On x86_64 the trap flag read is the one the program set itself, never the one
+On x86_64 and i386 the trap flag read is the one the program set itself, never the one
 a single step uses.
 .TP
 .B PT_GETFPREGS, PT_SETFPREGS
