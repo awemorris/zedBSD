@@ -1364,9 +1364,10 @@ struct css_sheet {
 	struct css_has_entry *has_entries;
 	size_t has_entry_count;
 	struct css_name_positions positions;
-	/* The states of the user's doings (DOM_USER_*) the selectors name, and those named inside a :has(), found with the features. */
+	/* The states of the user's doings (DOM_USER_*) the selectors name, those named inside a :has() and those named in the S of an :nth-child(of S), found with the features. */
 	unsigned user_states;
 	unsigned has_user_states;
+	unsigned nth_user_states;
 };
 
 /*
