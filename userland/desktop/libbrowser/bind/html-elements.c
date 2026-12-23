@@ -6,12 +6,17 @@
  */
 
 /*
- * The interfaces of the HTML elements that have no members of the binding's
- * own (they inherit everything from HTMLElement), and the choice of an
+ * The interfaces of the HTML elements that have few members of the binding's
+ * own or none (they inherit the rest from HTMLElement), and the choice of an
  * HTML element's interface from its tag.
  */
 
 #include "bind/internal.h"
+
+#include <errno.h>
+
+static int html_fieldset_type_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int html_element_this(struct vm_realm *realm, vm_value receiver, int tag, struct dom_element **out);
 
 /*
  * The interfaces, in the order of enum bind_interface_index.  Each table is
@@ -30,8 +35,13 @@ const struct bind_interface bind_html_data_element_interface = {
 	"HTMLDataElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
+static const struct bind_attribute data_list_attributes[] = {
+	{ "options", bind_datalist_options, NULL },
+	{ NULL, NULL, NULL }
+};
+
 const struct bind_interface bind_html_data_list_element_interface = {
-	"HTMLDataListElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLDataListElement", BIND_HTML_ELEMENT, 0, NULL, data_list_attributes, NULL, NULL
 };
 
 const struct bind_interface bind_html_directory_element_interface = {
@@ -52,6 +62,8 @@ const struct bind_interface bind_html_embed_element_interface = {
 
 static const struct bind_attribute field_set_attributes[] = {
 	{ "form", bind_fieldset_form_get, NULL },
+	{ "elements", bind_fieldset_elements, NULL },
+	{ "type", html_fieldset_type_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -369,4 +381,70 @@ bind_html_interface_of(
 
 	/* Succeeded: the tag's table. */
 	return html_tag_interface(element->tag);
+}
+
+/* A fieldset's type is "fieldset". */
+static int
+html_fieldset_type_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *type;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver is a fieldset. */
+	status = html_element_this(realm, receiver, DOM_TAG_FIELDSET, &element);
+	if (status != 0)
+		return status;
+	type = vm_atom_from_ascii(realm->heap, "fieldset");
+	if (type == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the type. */
+	*result = vm_value_cell(type);
+	return 0;
+}
+
+/* Finds the HTML element of a tag a getter or a method is called on, or throws an illegal invocation. */
+static int
+html_element_this(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int tag,
+	struct dom_element **out)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	const char *name;
+	int actual;
+	int same;
+	int status;
+
+	/* An HTML element of the tag, by its exact local name. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	actual = 0;
+	element = NULL;
+	if (node->type == DOM_ELEMENT) {
+		element = (struct dom_element *)node;
+		name = dom_tag_name(tag);
+		same = vm_string_equal_ascii(element->local_name, name);
+		actual = element->ns == DOM_NS_HTML && element->tag == tag && same;
+	}
+	if (!actual) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the element. */
+	*out = element;
+	return 0;
 }

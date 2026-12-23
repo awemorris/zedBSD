@@ -42,6 +42,8 @@ enum collection_kind {
 	COLLECTION_APPLETS,
 	COLLECTION_LABELS,
 	COLLECTION_SELECTED_OPTIONS,
+	COLLECTION_FIELDSET,
+	COLLECTION_DATALIST,
 	COLLECTION_STATIC
 };
 
@@ -349,6 +351,7 @@ static int collection_this_document(struct vm_realm *realm, vm_value receiver, s
 static int collection_document_list(struct vm_realm *realm, struct dom_document *document, struct vm_object **cache, enum collection_kind kind, vm_value *result);
 static int collection_labels(struct vm_realm *realm, vm_value receiver, int tag, vm_value *result);
 static int collection_labels_scope(const struct dom_node *root);
+static int collection_element_list(struct vm_realm *realm, struct dom_node *node, struct vm_object **cache, enum collection_kind kind, vm_value *result);
 static int collection_indexed_property(struct collection_state *state, uint32_t index, struct vm_object *holder, struct vm_property *property);
 static int collection_index_keys(struct vm_heap *heap, struct collection_state *state, struct wb_vector *keys);
 static int collection_option_define(struct vm_realm *realm, struct dom_node *select, uint32_t index, const struct vm_descriptor *descriptor, int *done);
@@ -1155,6 +1158,72 @@ bind_select_selected_options(
 	return 0;
 }
 
+/* Reports the listed elements in a fieldset (elements), the same collection each time. */
+int
+bind_fieldset_elements(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int actual;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver is an actual fieldset. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	actual = collection_table_html(node, DOM_TAG_FIELDSET);
+	if (!actual) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the fieldset's live collection. */
+	element = (struct dom_element *)node;
+	status = collection_element_list(realm, node, &element->controls_collection, COLLECTION_FIELDSET, result);
+	return status;
+}
+
+/* Reports the options in a datalist (options), the same collection each time. */
+int
+bind_datalist_options(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int actual;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver is an actual datalist. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	actual = collection_table_html(node, DOM_TAG_DATALIST);
+	if (!actual) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the datalist's live collection. */
+	element = (struct dom_element *)node;
+	status = collection_element_list(realm, node, &element->cells_collection, COLLECTION_DATALIST, result);
+	return status;
+}
+
 /*
  * Creates a genuine immutable-empty NodeList core in the owning Document's realm.
  */
@@ -1934,6 +2003,32 @@ collection_matches(
 
 		/* Succeeded: this current descendant is an actual HTML namespace script element. */
 		return 1;
+	}
+
+	/* A datalist's options, disabled ones and those inside other elements included. */
+	if (state->kind == COLLECTION_DATALIST) {
+		same = collection_table_html(node, DOM_TAG_OPTION);
+		return same;
+	}
+
+	/* A fieldset's listed elements, an image input included, whatever form they belong to. */
+	if (state->kind == COLLECTION_FIELDSET) {
+		element = (struct dom_element *)node;
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		switch (element->tag) {
+		case DOM_TAG_BUTTON:
+		case DOM_TAG_FIELDSET:
+		case DOM_TAG_INPUT:
+		case DOM_TAG_OBJECT:
+		case DOM_TAG_OUTPUT:
+		case DOM_TAG_SELECT:
+		case DOM_TAG_TEXTAREA:
+			same = collection_table_html(node, element->tag);
+			return same;
+		default:
+			return 0;
+		}
 	}
 
 	/* The selected options of a select's list. */
@@ -3540,6 +3635,32 @@ select_delete(
 	return 0;
 }
 
+/* Gives the collection of a kind that an element keeps in one of its slots, making it the first time. */
+static int
+collection_element_list(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	struct vm_object **cache,
+	enum collection_kind kind,
+	vm_value *result)
+{
+	struct vm_object *wrapper;
+	int status;
+
+	/* The element owns its SameObject cache. */
+	if (*cache == NULL) {
+		status = collection_create(realm, node, kind, NULL, &wrapper);
+		if (status != 0)
+			return status;
+		*cache = wrapper;
+		dom_node_barrier(node, wrapper);
+	}
+
+	/* Succeeded: the saved wrapper is reported. */
+	*result = vm_value_cell(*cache);
+	return 0;
+}
+
 /* Uses the same membership as elements while preserving the form getter's brand. */
 static int
 form_length(
@@ -4189,6 +4310,8 @@ collection_cached(
 	case COLLECTION_ROW_CELLS:
 	case COLLECTION_NAMESPACE_NAME:
 	case COLLECTION_EMBEDS:
+	case COLLECTION_FIELDSET:
+	case COLLECTION_DATALIST:
 		generation = document->shape_generation;
 		break;
 	case COLLECTION_EMPTY_NODE_LIST:

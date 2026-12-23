@@ -176,6 +176,32 @@ same('select index set other', function () { s[0] = 5; },
   "TypeError: Failed to set an indexed property [0] on 'HTMLSelectElement': parameter 2 is not of type 'HTMLOptionElement'.");
 s.remove();
 
+// fieldset and datalist.
+accessorShape(HTMLFieldSetElement.prototype, 'elements', false);
+accessorShape(HTMLFieldSetElement.prototype, 'type', false);
+accessorShape(HTMLDataListElement.prototype, 'options', false);
+same('fieldset elements', function () { return ids($('fs').elements); }, 'li,i1,b1,ob,ou,im,se,f2,i3');
+same('fieldset elements collection', function () {
+  var list = $('fs').elements;
+  return [made(list), list.length, list === $('fs').elements, made(list.i1), list.i1.id];
+}, ['[object HTMLCollection]', 9, true, '[object HTMLInputElement]', 'i1']);
+same('fieldset elements are live', function () {
+  var list = $('f2').elements, more = document.createElement('textarea'), result = [list.length];
+  $('f2').append(more);
+  result.push(list.length);
+  more.remove();
+  result.push(list.length);
+  return result;
+}, [1, 2, 1]);
+same('fieldset type', function () { return $('fs').type; }, 'fieldset');
+same('fieldset brand', function () {
+  return Object.getOwnPropertyDescriptor(HTMLFieldSetElement.prototype, 'type').get.call(document.createElement('input'));
+}, 'TypeError: Illegal invocation');
+same('datalist options', function () {
+  var list = $('dl').options;
+  return [list.length, made(list), list[1].value, list === $('dl').options];
+}, [2, '[object HTMLCollection]', '2', true]);
+
 console.log('SURFACE DONE ' + passed + ' ' + failed);
 </script>
 </body></html>
