@@ -1116,7 +1116,8 @@ static const char *const rejected_texts[] = {
 	"movsb (%rdi), (%rsi)", "cmpsb (%rsi), (%rdi)", "movsb (%rax), (%rdi)", "stosb %al, (%rsi)", "movsb 8(%rsi), (%rdi)",
 	"movsb foo(%rsi), (%rdi)", "lodsb (%rsi,%rax), %al", "movsb (%si), (%di)", "movsb (%esi), (%rdi)", "cmpsb (%rdi), (%esi)",
 	"movsb *(%rsi), (%rdi)", "movsb foo, (%rdi)", "stosb %cl, (%rdi)", "stosb %ah, (%rdi)", "insb %cx, (%rdi)", "insb %edx, (%rdi)",
-	"outsb (%rsi), (%rdx)", "outsb (%rsi), $5",
+	"outsb (%rsi), (%rdx)", "outsb (%rsi), $5", "lodsb (%rsi), *%al", "lods %gs:(%esi), *%al", "stosb *%al, (%rdi)",
+	"scasb (%rdi), *%al", "outsb (%rsi), *%dx", "insb *%dx, (%rdi)", "insb *(%dx), (%rdi)",
 
 	/* A string instruction with a size its operands contradict, without a size, or with too few or too many operands. */
 	"stosb %ax, (%rdi)", "lodsq (%rsi), %eax", "scasw (%rdi), %al", "movs (%rsi), (%rdi)", "cmps (%rdi), (%rsi)", "lods (%rsi)",

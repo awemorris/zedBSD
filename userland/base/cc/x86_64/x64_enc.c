@@ -18,15 +18,16 @@
  * An instruction is written in this order: the LOCK prefix, a repeat prefix, a
  * segment override, the address-size prefix, the operand-size prefix, the
  * mandatory prefix of an SSE instruction, the REX prefix, the opcode, the
- * ModRM byte, the SIB byte, the displacement and the immediate.  A form is chosen by trying the forms of
- * the mnemonic in table order and taking the first whose operands accept
- * what was written; the forms of a mnemonic are ordered so that this is the
- * shortest encoding, and register-to-register moves and arithmetic use the
- * form whose ModRM reg field holds the source.  An immediate of an operand
- * of n bits is accepted from -2^(n-1) to 2^n-1 and its low n bits are
- * written; the sign-extended 8-bit form of a wider operation accepts only
- * -128 to 127, and a 64-bit operation takes a 32-bit immediate only from
- * -2^31 to 2^31-1.
+ * ModRM byte, the SIB byte, the displacement and the immediate.
+ *
+ * A form is chosen by trying the forms of the mnemonic in table order and
+ * taking the first whose operands accept what was written; the forms of a
+ * mnemonic are ordered so that this is the shortest encoding, and
+ * register-to-register moves and arithmetic use the form whose ModRM reg
+ * field holds the source.  An immediate of an operand of n bits is accepted
+ * from -2^(n-1) to 2^n-1 and its low n bits are written; the sign-extended
+ * 8-bit form of a wider operation accepts only -128 to 127, and a 64-bit
+ * operation takes a 32-bit immediate only from -2^31 to 2^31-1.
  *
  * A field that holds a symbol is left as zeros with a fixup.  The fixup of a
  * PC-relative field carries the distance from the field to the end of the
@@ -2241,7 +2242,7 @@ x64_check_string_operand(
 
 	/* The accumulator, in any of its sizes. */
 	if (role == X64_STRING_ACCUMULATOR) {
-		if (operand->kind != X64_OPD_REG)
+		if (operand->kind != X64_OPD_REG || operand->indirect)
 			return "operand combination not supported";
 		is_general = x64_is_gpr(operand->reg);
 		if (!is_general || operand->reg != X64_RAX)
@@ -2280,9 +2281,9 @@ x64_check_string_operand(
 /*
  * Refuses the memory operands an instruction that is no string instruction cannot have: NULL, or the message.
  *
- * An override of cs, ds, es or ss means nothing in 64-bit code outside the
- * string instructions, and a base of 32 bits is not supported there; (%dx) is
- * the port of in and out.
+ * The assembler takes an override of cs, ds, es or ss and a base of 32 bits
+ * only with a string instruction, whose prefixes it writes as they were asked
+ * for; (%dx) is the port of in and out.
  */
 static const char *
 x64_check_addresses(
@@ -2316,13 +2317,13 @@ x64_check_addresses(
 }
 
 /*
- * Returns the prefix byte of a segment override, or 0 for none and for %ds, which a string instruction reads without one.
+ * Returns the prefix byte of the segment override that was written, or 0 for none and for %ds, whose prefix is left out.
  */
 static unsigned
 x64_segment_prefix(
 	unsigned segment)
 {
-	/* The segments whose prefix changes what the instruction reads. */
+	/* The segments whose prefix is written as it was asked for. */
 	switch (segment) {
 	case X64_SEGMENT_FS:
 		return X64_PREFIX_SEGMENT_FS;
@@ -2354,6 +2355,10 @@ static int
 x64_is_port(
 	const struct x64_asm_operand *operand)
 {
+	/* A star marks the target of a call or jump, never a port. */
+	if (operand->indirect)
+		return 0;
+
 	/* The 16-bit register itself. */
 	if (operand->kind == X64_OPD_REG) {
 		if (operand->reg == X64_RDX && operand->size == 2)
@@ -2362,7 +2367,7 @@ x64_is_port(
 	}
 
 	/* The register in parentheses, as if it were an address; the parser lets no other 16-bit base through. */
-	if (operand->kind != X64_OPD_MEM || operand->indirect)
+	if (operand->kind != X64_OPD_MEM)
 		return 0;
 	if (operand->address_size != 2 || operand->index != CG_REG_NONE)
 		return 0;
