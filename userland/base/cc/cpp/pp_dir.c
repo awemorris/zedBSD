@@ -2013,6 +2013,7 @@ directive_line(
 	struct zc_loc line_end;
 	const struct pp_token *tokens;
 	const char *spelling;
+	const char *from_file;
 	char *name;
 	uint64_t number;
 	long physical;
@@ -2142,6 +2143,7 @@ directive_line(
 
 	/* Makes the next physical line carry the number, and the file the name. */
 	if (valid != 0) {
+		from_file = source->presumed;
 		source->line_offset = 0;
 		next = pp_source_loc(source, source->position);
 		physical = (long)next.line;
@@ -2161,10 +2163,13 @@ directive_line(
 			change->system = system;
 
 			/* The pushed item is zero-filled: a flag 1 enters a file, and no flag 1 or 2 neither enters nor returns. */
-			if (entry == 1)
+			if (entry == 1) {
 				change->entered = 1;
-			else if (entry == 0)
+				change->from_file = from_file;
+				change->from_line = tokens[0].loc.line;
+			} else if (entry == 0) {
 				change->plain = 1;
+			}
 		}
 
 		source->system = system;
@@ -2689,6 +2694,10 @@ open_include(
 		change->depth = depth;
 		change->entered = 1;
 		change->system = child->system;
+		change->from_file = child->parent->presumed;
+		change->from_line = 1;
+		if (loc != NULL)
+			change->from_line = loc->line;
 	}
 
 	/* Succeeded: the next token comes from the included file. */

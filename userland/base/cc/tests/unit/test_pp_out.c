@@ -60,6 +60,7 @@ struct text_case {
 	const char *include_dir;
 	const char *system_dir;
 	int assembler;
+	int preprocessed;
 	int line_markers;
 };
 
@@ -141,6 +142,7 @@ run_case(
 	pp_options_init(&options, NULL);
 	options.standard_dir = NULL;
 	options.assembler = test->assembler;
+	options.preprocessed = test->preprocessed;
 
 	/* Turns each "-D" or "-U" text into the option that the run applies. */
 	for (index = 0; index < test->option_count; index++) {
@@ -552,6 +554,20 @@ test_line_markers(void)
 	case_init(&test, "# 5 \"h.h\" 1 3\nint y;\n# 9 \"f.c\" 2\nint z;\n");
 	test.name = "f.c";
 	expect_output(&test, "# 1 \"f.c\"\n# 5 \"h.h\" 1 3\n# 5 \"h.h\" 3\nint y;\n# 9 \"f.c\" 2\nint z;\n");
+
+	/* A name given with no text after it is written before the entry from that file, at the start of the output and after text. */
+	case_init(&test, "#line 10 \"m.c\"\n#include \"a.h\"\nint a;\n#line 20 \"n.c\"\n#include \"a.h\"\nint b;\n");
+	test.include_dir = tree_root;
+	sprintf(expected, "# 1 \"main.c\"\n# 10 \"m.c\"\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 11 \"m.c\" 2\nint a;\n# 20 \"n.c\"\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 21 \"n.c\" 2\nint b;\n", root_a, root_a, root_a, root_a);
+	expect_output(&test, expected);
+
+	/* So it is before a marker that enters a file; the output of a preprocessed input starts with the name its first marker gave, not with its own. */
+	case_init(&test, "#line 10 \"m.c\"\n# 1 \"h.h\" 1\nint h;\n# 11 \"m.c\" 2\nint a;\n");
+	expect_output(&test, "# 1 \"main.c\"\n# 10 \"m.c\"\n# 1 \"h.h\" 1\n# 1 \"h.h\"\nint h;\n# 11 \"m.c\" 2\nint a;\n");
+	case_init(&test, "# 1 \"m.c\"\n# 1 \"h.h\" 1\nint h;\n# 2 \"m.c\" 2\nint a;\n");
+	test.name = "m.i";
+	test.preprocessed = 1;
+	expect_output(&test, "# 1 \"m.c\"\n# 1 \"h.h\" 1\n# 1 \"h.h\"\nint h;\n# 2 \"m.c\" 2\nint a;\n");
 
 	/* The markers of a header of an -isystem directory have the flag 3, a jump over blank lines too; the return to the main file does not. */
 	tree_path(root_sys, sizeof(root_sys), "sys/s.h");

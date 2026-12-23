@@ -528,7 +528,8 @@ needs_separator(
  * token, and records the place they leave the output in: a header entered gets the line with the
  * flag 1 and one without it, a return gets the line with the flag 2, and a line marker of the
  * input that neither entered nor returned gets one line with neither. Every line that goes to a
- * system header also has the flag 3. Output that has not begun first names the main file. The
+ * system header also has the flag 3. Output that has not begun first names the main file, and an
+ * entry from a file that was renamed since the last text names that file first. The
  * changes after the first count are kept, in order, for a later call. A -dU line is held, with
  * the changes after it, while next is the token that begins the line of the use, so that it comes
  * after that line; next is NULL when everything is written.
@@ -551,6 +552,7 @@ drain_changes(
 	struct pp_token place;
 	size_t index;
 	int behind;
+	int renamed;
 
 	if (count > pp->file_changes.count)
 		count = pp->file_changes.count;
@@ -587,10 +589,22 @@ drain_changes(
 			continue;
 		}
 
-		if (*written == 0)
+		/* The output may still be under another name than the file that entered this one: a #line or a marker renamed that and no text came after. */
+		renamed = 0;
+		if (change->entered != 0 && change->from_file != NULL && same_name(*file, change->from_file) == 0)
+			renamed = 1;
+
+		/* Output that has not begun names the main file first; a preprocessed input is only a carrier, and the name its first marker gave stands for it. */
+		if (*written == 0 && (renamed == 0 || pp->options->preprocessed == 0))
 			write_marker(out, 1, *file, MARKER_PLAIN, *system);
-		else if (*at_line_start == 0)
+		else if (*written != 0 && *at_line_start == 0)
 			zc_buf_putc(out, '\n');
+
+		/* Names the including file as it was called at the entry, so that the return to it finds that name. */
+		if (renamed != 0)
+			write_marker(out, change->from_line, change->from_file, MARKER_PLAIN, *system);
+
+		/* Writes the change itself. */
 		if (change->plain != 0) {
 			write_marker(out, change->line, change->file, MARKER_PLAIN, change->system);
 		} else if (change->entered != 0) {

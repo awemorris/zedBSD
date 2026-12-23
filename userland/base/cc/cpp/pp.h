@@ -460,6 +460,8 @@ struct pp_file_change {
 	int entered;
 	int plain;			/* a line marker without the flag 1 or 2: no entry and no return */
 	int system;			/* the file the change goes to is a system header: its markers get the flag 3 */
+	const char *from_file;		/* an entry: the name the including file had then, which a #line may have given it with no text after it; NULL for the other changes */
+	unsigned long from_line;	/* an entry: the line of from_file that entered the file */
 	const char *text;		/* not NULL: no change of file but a directive line to write (-dD, -dN, -dU, -dI), at line of file when the output has not passed it */
 	size_t length;			/* the length of text */
 	int after_use;			/* a -dU line: written after the output line of the use, not before it */
