@@ -643,7 +643,7 @@ sk_pin_token(
 {
 	const struct kl_backend_security_key *operation;
 	struct sk_secret *secret;
-	struct timespec pause;
+	struct timespec interval;
 	const char *rp_id;
 	unsigned protocol;
 	unsigned permissions;
@@ -679,9 +679,9 @@ sk_pin_token(
 		stopped = sk_key_stopped(key);
 		if (stopped)
 			break;
-		pause.tv_sec = 0;
-		pause.tv_nsec = (long)SK_BUSY_MS * 1000000L;
-		(void)nanosleep(&pause, NULL);
+		interval.tv_sec = 0;
+		interval.tv_nsec = (long)SK_BUSY_MS * 1000000L;
+		(void)nanosleep(&interval, NULL);
 	}
 	sk_pin_used(key->operation);
 
