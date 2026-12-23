@@ -984,7 +984,13 @@ block_columns(
 	width = box->width;
 	layout_multicol_uncut(box, 0);
 	layout_multicol_geometry(box, width, &columns, &column, &gap);
+
+	/* A share of the room a max-content width is measured in is no width either: the flow is measured in the whole of it. */
 	box->width = column;
+	if (tree->measuring != 0 && width >= LAYOUT_MEASURE_ROOM)
+		box->width = width;
+
+	/* The flow, and then the box's own width again. */
 	tree->in_columns++;
 	if (box->children_inline)
 		error = layout_inline(tree, box);

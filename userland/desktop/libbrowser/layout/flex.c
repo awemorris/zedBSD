@@ -1571,7 +1571,8 @@ flex_layout(
 			items[place].box->item_column = (int)(place - lines[index].start) + 1;
 		}
 		flex_place_line(box, items + lines[index].start, lines[index].end - lines[index].start, row,
-		    tree->measuring != 0 && box->style->width.unit != CSS_UNIT_PX, available, gap_main, cross_cursor, line_cross);
+		    tree->measuring != 0 && (box->style->width.unit != CSS_UNIT_PX || line_cross >= LAYOUT_MEASURE_ROOM),
+		    available, gap_main, cross_cursor, line_cross);
 		cross_cursor += line_cross;
 		content_cross += line_cross;
 	}
@@ -4267,8 +4268,8 @@ flex_relay_column_item(
 	if (flex_align_of(box, child) != CSS_ALIGN_STRETCH || child->style->width.unit != CSS_UNIT_AUTO)
 		return 0;
 
-	/* A picture stays as wide as it naturally is while the container's width is being measured. */
-	if (child->replaced && tree->measuring != 0 && box->style->width.unit != CSS_UNIT_PX)
+	/* A picture stays as wide as it naturally is while the container's width is being measured, also where a line around the container passed the room of the measurement on as a width. */
+	if (child->replaced && tree->measuring != 0 && (box->style->width.unit != CSS_UNIT_PX || line_cross >= LAYOUT_MEASURE_ROOM))
 		return 0;
 
 	/* An auto margin across takes the free room: the item is not stretched. */
