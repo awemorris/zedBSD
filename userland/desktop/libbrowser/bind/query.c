@@ -428,6 +428,33 @@ bind_class_list(
 }
 
 /*
+ * Sets an element's class attribute to a value's string (classList is
+ * PutForwards=value, so assigning to it does not throw in strict code).
+ */
+int
+bind_class_list_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	/* Nothing is returned. */
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The element. */
+	status = query_element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The class attribute takes the string as it is. */
+	return token_list_assign(realm, element, &token_list_kinds[TOKEN_LIST_CLASS], args, count);
+}
+
+/*
  * The getter and setter of a member that is a DOMTokenList over an attribute: the getter makes the list, and the
  * setter forwards the value to the attribute as a string (PutForwards=value).
  */

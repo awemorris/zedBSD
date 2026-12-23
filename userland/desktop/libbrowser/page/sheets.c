@@ -71,6 +71,8 @@ struct page_sheet {
 	int top;
 	/* A frame's document uses it (or a sheet it uses imports it): its arrival makes the frames' cascades again. */
 	int frame;
+	/* A link of the page's own document preloads it: its arrival styles the page again, which fires the link's load event. */
+	int preload;
 	/*
 	 * The CORS mode its link asked for (PAGE_CORS_NONE: a no-cors fetch, as every import's) and, for a CORS one, the
 	 * origin of the document that asked: with the location, what the table finds it by.
@@ -138,6 +140,7 @@ static int sheets_add_adopted(struct page *page, struct dom_node *root);
 static int sheets_walk(struct page *page, struct dom_node *node, int depth);
 static int sheets_add_style(struct page *page, struct dom_element *element);
 static int sheets_add_link(struct page *page, struct dom_element *element);
+static int sheets_is_style_preload(const struct dom_element *element);
 static int sheets_is_stylesheet_link(const struct dom_element *element);
 static int sheets_add_loaded(struct page *page, struct css_engine *engine, struct page_sheet *entry, const struct css_media **chain, size_t depth, struct bind_sheet_waits *waits);
 static void sheets_note_wait(struct bind_sheet_waits *waits, const struct page_sheet *entry);
@@ -648,7 +651,12 @@ sheets_imports_settled(
 	return settled;
 }
 
-/* Adds the sheet a <link rel=stylesheet href> names, fetching it the first time. */
+/*
+ * Adds the sheet a <link rel=stylesheet href> names, fetching it the first
+ * time.  A <link rel=preload as=style href> only fetches its sheet, which
+ * joins no cascade, and has its load or error event when it is in: a page
+ * may wait for that event to make the link a stylesheet one.
+ */
 static int
 sheets_add_link(
 	struct page *page,
@@ -665,11 +673,13 @@ sheets_add_link(
 	int mode;
 	size_t first;
 	int is_sheet;
+	int is_preload;
 	int error;
 
-	/* Only a link to a style sheet counts. */
+	/* Only a link to a style sheet, or the preload of one, counts. */
 	is_sheet = sheets_is_stylesheet_link(element);
-	if (!is_sheet || page->base == NULL)
+	is_preload = !is_sheet && sheets_is_style_preload(element);
+	if ((!is_sheet && !is_preload) || page->base == NULL)
 		return 0;
 
 	/* Its href. */
@@ -704,19 +714,24 @@ sheets_add_link(
 	if (error != 0)
 		return error;
 
-	/* The link's media list; a parser's link whose media hold makes the sheet block the parser's scripts. */
-	error = sheets_element_media(page->css, element, chain);
-	if (error != 0)
-		return error;
-	if ((element->node.flags & DOM_NODE_PARSER_CREATED) != 0U && css_engine_media_holds(page->css, chain[0]))
-		entry->blocking = 1;
+	/* A stylesheet link's sheet joins the cascade; a preload's joins none and blocks no script. */
+	if (is_preload)
+		entry->preload = 1;
+	if (is_sheet) {
+		/* The link's media list; a parser's link whose media hold makes the sheet block the parser's scripts. */
+		error = sheets_element_media(page->css, element, chain);
+		if (error != 0)
+			return error;
+		if ((element->node.flags & DOM_NODE_PARSER_CREATED) != 0U && css_engine_media_holds(page->css, chain[0]))
+			entry->blocking = 1;
 
-	/* The sheet after its imports, once it is there. */
-	first = css_engine_sheet_count(page->css);
-	error = sheets_add_link_sheet(page, page->css, element, entry, chain, NULL);
-	if (error != 0)
-		return error;
-	css_engine_set_owner_from(page->css, first, element);
+		/* The sheet after its imports, once it is there. */
+		first = css_engine_sheet_count(page->css);
+		error = sheets_add_link_sheet(page, page->css, element, entry, chain, NULL);
+		if (error != 0)
+			return error;
+		css_engine_set_owner_from(page->css, first, element);
+	}
 
 	/* A link whose sheet is in (or failed) has its load or error event queued, once. */
 	if ((element->node.flags & DOM_NODE_LINK_LOADED) == 0U && (entry->sheet != NULL || entry->failed)) {
@@ -730,6 +745,24 @@ sheets_add_link(
 
 	/* Succeeded: the link's sheet is in the engine, or on its way. */
 	return 0;
+}
+
+/* Tells whether a <link> preloads a style sheet: its rel has the word preload, and its as is style. */
+static int
+sheets_is_style_preload(
+	const struct dom_element *element)
+{
+	struct vm_string *rel;
+	struct vm_string *as;
+
+	/* The rel attribute must say preload. */
+	rel = dom_attribute_ascii(element, "rel");
+	if (rel == NULL || !page_word_in(rel, "preload"))
+		return 0;
+
+	/* And the destination must be a style sheet. */
+	as = dom_attribute_ascii(element, "as");
+	return as != NULL && page_word_in(as, "style");
 }
 
 /*
@@ -1505,7 +1538,7 @@ sheets_arrived(
 	/* The page is styled and laid out again with it; a sheet a frame uses lays out the frames again. */
 	if (entry->frame)
 		entry->page->frame_sheets_generation++;
-	if (entry->top)
+	if (entry->top || entry->preload)
 		entry->page->sheets_generation++;
 }
 
@@ -1549,7 +1582,7 @@ page_sheets_preload_end(
 	/* The page is styled again with it. */
 	if (entry->frame)
 		page->frame_sheets_generation++;
-	if (entry->top)
+	if (entry->top || entry->preload)
 		page->sheets_generation++;
 }
 
