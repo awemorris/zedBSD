@@ -229,6 +229,7 @@ static int page_xhtml_script_eligible(const struct dom_node *node, const struct 
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_html(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length, int *pieces);
+static int page_encoding_pieces(int encoding);
 static int page_parse_feed(struct page *page, const unsigned char *bytes, size_t end);
 static int page_parse_end(struct page *page, const unsigned char *bytes, size_t length);
 
@@ -514,6 +515,10 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
+
+	/* The elements the mouse's :hover was given to. */
+	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
+		page_trace_slot(heap, (struct vm_cell **)&page->hover.items[chain]);
 
 	/* Each pointer's elements. */
 	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
@@ -819,9 +824,7 @@ page_parse_start(
 
 	/* The scripts the parser runs see the encoding as document.characterSet. */
 	page->document->character_set = encoding;
-	*pieces = encoding == WB_ENCODING_UTF_8 || encoding == WB_ENCODING_X_USER_DEFINED ||
-	    encoding == WB_ENCODING_BIG5 || encoding == WB_ENCODING_EUC_JP || encoding == WB_ENCODING_SHIFT_JIS || encoding == WB_ENCODING_EUC_KR ||
-	    (encoding >= WB_ENCODING_SINGLE_BYTE_FIRST && encoding < WB_ENCODING_SINGLE_BYTE_FIRST + WB_ENCODING_SINGLE_BYTE_COUNT);
+	*pieces = page_encoding_pieces(encoding);
 
 	/* Parses the text into the document, with scripting unless its sandbox forbids scripts: each script runs when the parser reaches its end. */
 	error = html_parser_create(&parser, page->document, (page->window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
@@ -836,6 +839,23 @@ page_parse_start(
 
 	/* Succeeded: the parser waits for the text. */
 	return 0;
+}
+
+/*
+ * Tells whether a document in an encoding may be given to the parser in
+ * pieces cut before a "<" (page_parse_start says which).
+ */
+static int
+page_encoding_pieces(
+	int encoding)
+{
+	/* UTF-8, x-user-defined and the two-byte ones whose second byte is never a "<". */
+	if (encoding == WB_ENCODING_UTF_8 || encoding == WB_ENCODING_X_USER_DEFINED || encoding == WB_ENCODING_BIG5 ||
+	    encoding == WB_ENCODING_EUC_JP || encoding == WB_ENCODING_SHIFT_JIS || encoding == WB_ENCODING_EUC_KR)
+		return 1;
+
+	/* The single-byte ones. */
+	return encoding >= WB_ENCODING_SINGLE_BYTE_FIRST && encoding < WB_ENCODING_SINGLE_BYTE_FIRST + WB_ENCODING_SINGLE_BYTE_COUNT;
 }
 
 /* Aborts the parse of the page's document under way (no event: the window's readiness is the caller's): 1 when there was one. */
@@ -986,6 +1006,59 @@ page_load_start(
 
 	/* Succeeded: no byte was fed yet. */
 	return 0;
+}
+
+/*
+ * Adds more of the document's bytes to a parse begun with page_load_start,
+ * as they come; page_load_feed then feeds them.  Returns 0, EINVAL when no
+ * parse is under way, or ENOMEM.
+ */
+int
+page_load_append(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length)
+{
+	int error;
+
+	/* Only a parse under way keeps its bytes. */
+	if (page->parser == NULL)
+		return EINVAL;
+	error = wb_buffer_append(&page->parse_source, bytes, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: they wait to be fed. */
+	return 0;
+}
+
+/*
+ * Tells whether a document whose first length bytes are bytes can be read as
+ * the rest of it comes: its encoding is decided by a byte order mark (which
+ * the first three bytes hold) or the Content-Type's charset, not by the text
+ * past what came, and it is one that reads the same in pieces.
+ */
+int
+page_load_pieces(
+	const unsigned char *bytes,
+	size_t length,
+	const char *mime,
+	size_t mime_length)
+{
+	size_t skip;
+	int encoding;
+
+	/* The mark wins, as when the parse starts; else the header's charset. */
+	encoding = wb_encoding_bom(bytes, length, &skip);
+	if (encoding == WB_ENCODING_NONE)
+		encoding = wb_encoding_from_content_type(mime, mime_length);
+	if (encoding == WB_ENCODING_NONE)
+		return 0;
+	if (!wb_encoding_decodes(encoding))
+		encoding = WB_ENCODING_UTF_8;
+
+	/* The encodings that read in pieces. */
+	return page_encoding_pieces(encoding);
 }
 
 /*
@@ -3061,6 +3134,7 @@ page_layout_verify(
 		css_engine_set_changed(page->css, page_style_changed, page);
 		css_engine_set_painted(page->css, page_style_painted, page);
 		css_engine_set_marks(page->css, 1);
+		page->document->user_states = css_engine_user_states(page->css);
 		if (replaced != NULL)
 			*replaced = 1;
 	} else {
@@ -6055,6 +6129,9 @@ page_update_styles(
 	int everything;
 	int error;
 
+	/* What left the page loses the states of the user's doings before anything reads them. */
+	page_user_sweep(page);
+
 	/* The base URL the elements' URLs are resolved against, noted before anything reads it. */
 	error = page_base_note(page);
 	if (error != 0)
@@ -7456,6 +7533,10 @@ page_change_removed(
 	struct page *page;
 
 	page = context;
+
+	/* What left with a state of the user's doings loses it (the elements around one have it too, so its root tells). */
+	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->user_state != 0U)
+		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
 	page_transitions_drop_tree(node, 0U);
@@ -7884,6 +7965,9 @@ page_gather_styles(
 	page->document->control_validity = page_control_validity;
 	page->document->control_validity_context = page;
 	page->document->change_scope_context = page;
+
+	/* The states of the user's doings the sheets name, which a change of one is told for. */
+	page->document->user_states = css_engine_user_states(page->css);
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
 		page->document->change_scope = page_change_scope;
 		css_engine_set_changed(page->css, page_style_changed, page);

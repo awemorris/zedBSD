@@ -378,7 +378,7 @@ compile_program(
 	const struct js_eval_site *site,
 	struct js_syntax_error *error)
 {
-	struct js_compiler *compiler;
+	struct js_compiler *volatile compiler;
 	struct js_function_info *info;
 	struct vm_cell *code_root;
 	struct vm_function *made;
@@ -390,7 +390,7 @@ compile_program(
 	int jumped;
 	int status;
 
-	/* The compiler: the one js_program_prepare left (told where this call's error goes and that the arena may have moved with the program), or a new one. */
+	/* The compiler: the one js_program_prepare left (told where this call's error goes and that the arena may have moved with the program), or a new one (volatile, so that a jump back to setjmp finds it whatever register it was in). */
 	*function = NULL;
 	memset(error, 0, sizeof(*error));
 	compiler = program->compiler;

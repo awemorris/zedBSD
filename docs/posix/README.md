@@ -31,7 +31,7 @@ The survey was made at commit `a8a987eb1a`. The interfaces that the tree gained 
 | Area | Rows revised |
 | --- | --- |
 | Formatted input and output | the `printf` family (`%a`, the `L` length for the 64-bit and 113-bit forms of `long double`, `hh`, `h`, `%n`, `%n$`, `*m$`, the `'` flag, `%C`, `%S`), the `scanf` conversions `%C`, `%S`, `m` and `%n$`, `fmemopen`, `open_memstream`, `open_wmemstream` |
-| Numbers and text | `a64l`, `l64a`, `strfmon`, `strfmon_l`, `wordexp`, `wordfree`, the complex functions that the tree defines (`creal`, `cimag`, `conj`, `cproj`, `cabs`, `carg`, `cexp`, `clog`, `cpow`, `csqrt` and their `f` and `l` forms) |
+| Numbers and text | `a64l`, `l64a`, `strfmon`, `strfmon_l`, `wordexp`, `wordfree`, the complex functions that the tree defines (`creal`, `cimag`, `conj`, `cproj`, `cabs`, `carg`, `cexp`, `clog`, `cpow`, `csqrt` and their `f` and `l` forms), `strtod`, `strtold`, `wcstof`, `wcstold`, the `long double` functions of `<math.h>` whose results C17 fixes (`fabsl`, `copysignl`, `modfl`, `nanl`, `nextafterl`, `nexttowardl`, `fminl`, `fmaxl`, `fdiml`, `ilogbl`, `logbl`, `frexpl`, `scalbnl`, `ldexpl`, `scalblnl`, `ceill`, `floorl`, `truncl`, `roundl`, `rintl`, `nearbyintl`, `lrintl`, `llrintl`, `lroundl`, `llroundl`, `fmodl`, `remainderl`, `remquol`, `fmal`, `sqrtl`) |
 | Time and accounting | `strptime`, `getdate`, `getdate_err`, `fmtmsg`, `getutxid`, `pututxline`, `getlogin`, `getlogin_r`, `nftw`, `syslog` |
 | Storage and security | `crypt`, `dbm_open`, `dbm_store`, `shm_open`, `shm_unlink` |
 | Limits and environment | `sysconf`, `pathconf`, `fpathconf`, `confstr`, `<limits.h>`, `getenv`, `setenv`, `unsetenv`, `putenv`, `uselocale`, the POSIX locale (`mbrtowc`, `wcrtomb`, `btowc`, `wctob`, `isw*`, `tow*`, `wcwidth`) |
