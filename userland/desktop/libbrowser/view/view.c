@@ -560,6 +560,8 @@ static int view_renew_scene(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
 static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
+static int view_user_scrolls(struct browser_view *view);
+static void view_user_scroll(struct browser_view *view, layout_unit distance);
 static layout_unit view_scroll_clamped(layout_unit scroll, layout_unit document_height, unsigned height);
 static layout_unit view_overscroll_shift(double dy, unsigned height);
 static void view_update_title(struct browser_view *view);
@@ -1859,6 +1861,10 @@ browser_view_scroll_to(
 	if (error != 0)
 		return error;
 
+	/* Not a page whose overflow keeps the person from scrolling it. */
+	if (!view_user_scrolls(view))
+		return 0;
+
 	/* The new place, within the document. */
 	before = view->scroll_y;
 	view->scroll_y = layout_from_px((float)y);
@@ -1940,6 +1946,8 @@ browser_view_scroll_range(
 
 	/* The document's height less the view's. */
 	limit = view_scroll_limit(view->page->layout.document_height, view->height);
+	if (!view_user_scrolls(view))
+		limit = 0;
 	*largest_y = (double)layout_to_px(limit);
 
 	/* Succeeded: the range is reported. */
@@ -2884,7 +2892,7 @@ browser_view_wheel(
 		return 0;
 
 	/* The scroll, by the vertical distance (the page does not scroll sideways yet). */
-	view_scroll(view, layout_from_px(delta_y));
+	view_user_scroll(view, layout_from_px(delta_y));
 
 	/* Succeeded: the wheel is carried out. */
 	return 0;
@@ -4336,7 +4344,7 @@ view_render_place(
 	scroll->pin_scroll = commit->layout_scroll;
 
 	/* Nothing placed since the frame. */
-	placed_y = draw->y_place > commit->place_done;
+	placed_y = draw->y_place > commit->place_done && !commit->user_fixed;
 	placed_over = draw->over_place > commit->place_done;
 	if (!placed_y && !placed_over)
 		return 0;
@@ -5011,6 +5019,7 @@ view_commit_scene(
 	place->layout_scroll = view->scroll_y;
 	place->overscroll = view->overscroll_y;
 	place->document_height = view->page->layout.document_height;
+	place->user_fixed = !view_user_scrolls(view);
 	return 0;
 }
 
@@ -7874,6 +7883,29 @@ view_scroll(
 		view_redraw(view);
 }
 
+/* Tells whether the person may scroll the page shown (laid out now): not when the root's or the body's overflow keeps them from it. */
+static int
+view_user_scrolls(
+	struct browser_view *view)
+{
+	int user_x;
+	int user_y;
+
+	page_viewport_user_axes(&view->page->layout, &user_x, &user_y);
+	return user_y;
+}
+
+/* Moves the scroll by a distance as the person does (a wheel, a key): only when the page lets the person scroll it. */
+static void
+view_user_scroll(
+	struct browser_view *view,
+	layout_unit distance)
+{
+	if (view->page == NULL || view_update(view) != 0 || !view_user_scrolls(view))
+		return;
+	view_scroll(view, distance);
+}
+
 /* Asks the caller to draw the view again. */
 static void
 view_redraw(
@@ -8939,10 +8971,10 @@ view_key_default(
 		error = view_activate(view, 0);
 		break;
 	case VIEW_KEY_DOWN:
-		view_scroll(view, (layout_unit)VIEW_LINE_SCROLL * LAYOUT_UNIT);
+		view_user_scroll(view, (layout_unit)VIEW_LINE_SCROLL * LAYOUT_UNIT);
 		break;
 	case VIEW_KEY_UP:
-		view_scroll(view, -(layout_unit)VIEW_LINE_SCROLL * LAYOUT_UNIT);
+		view_user_scroll(view, -(layout_unit)VIEW_LINE_SCROLL * LAYOUT_UNIT);
 		break;
 	case VIEW_KEY_PAGE_DOWN:
 		view_scroll_pages(view, 1);
@@ -9103,7 +9135,7 @@ view_scroll_pages(
 
 	/* A page's step. */
 	step = ((layout_unit)view->height - VIEW_PAGE_OVERLAP) * LAYOUT_UNIT;
-	view_scroll(view, step * pages);
+	view_user_scroll(view, step * pages);
 }
 
 /* Scrolls to the document's top or bottom. */
@@ -9125,9 +9157,9 @@ view_scroll_to(
 
 	/* The top, or the bottom (the scroll stops at the last view's worth). */
 	if (place == VIEW_SCROLL_TOP)
-		view_scroll(view, -view->scroll_y);
+		view_user_scroll(view, -view->scroll_y);
 	else
-		view_scroll(view, view->page->layout.document_height);
+		view_user_scroll(view, view->page->layout.document_height);
 }
 
 /* Reports the scroll the page is drawn at: the scroll less the caller's shift past an end (a shift down shows the document from higher up). */
