@@ -129,6 +129,10 @@ struct net_send {
 	const char *cookie_site;
 	const char *cookie_initiator;
 	int cookie_top_level;
+	/* The origin a document's POST is started from, "null" for an opaque one (its Origin line under the referrer policy; NULL: no line). */
+	const char *origin;
+	/* Whether it must reach the server at most once (a document's POST): it takes no kept connection and is not sent again after one is lost. */
+	int once;
 	/* The request's mode, what Sec-Fetch-Mode says (a NET_MODE_*; 0 follows from what it is for). */
 	int mode;
 	/* Whether it loads a document nested in another (an iframe). */
@@ -405,6 +409,7 @@ int net_http_is_redirect(int status);
 int net_http_is_web(const char *scheme);
 int net_http_referer(const char *source, const struct net_url *target, int policy, struct wb_buffer *out);
 int net_referrer_policy_parse(const char *text, size_t length, int form);
+void net_http_drop_body_headers(char *headers);
 int net_http_referrer_policy_header(const char *headers, size_t length);
 void net_response_release(struct net_response *response);
 
@@ -456,6 +461,8 @@ int net_request_cancelled(const struct net_request *request);
 void net_request_urge(struct net_request *request);
 /* Leaves a request out of its client's pending count (one nothing waits for), from its client's thread. */
 void net_request_uncount(struct net_request *request);
+/* Tells whether the request that brought a response was a POST, after its redirects. */
+int net_request_posted(const struct net_request *request);
 /* Copies a request's times; any thread that holds the request may ask. */
 void net_request_timing(const struct net_request *request, struct net_timing *timing);
 int net_request_error(const struct net_request *request);

@@ -546,9 +546,12 @@
     }
     function leaveForDocument(o) {
       var old, made, started, state = null;
-      if (o.formData || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
+      // A submission's entries with no body to post (an address that is not posted to) load nothing, and neither does a frame's POST,
+      // which is not carried to the frame: neither may go as a GET in its place.
+      if ((o.formData && !o.post) || (framed && o.post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
-      if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
+      if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
+          o.post ? o.post.body : undefined, o.post ? o.post.type : undefined);
       old = entries[current];
       leave(old);
       censorEntries();
@@ -758,23 +761,24 @@
       var handling = o.history, now = docURL(), f;
       if (o.sourceElement === undefined && g.__zedSource) { o.sourceElement = g.__zedSource; delete g.__zedSource; }
       if (o.formData === undefined && g.__zedForm) { o.formData = g.__zedForm; delete g.__zedForm; }
+      if (!o.post && g.__zedPost) { o.post = g.__zedPost; delete g.__zedPost; }
       if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
       // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
       // about:blank document is not one, though its parent may be.
       if (/^file:/i.test(url) && !native.navigatorLocal()) return;
-      if (handling === 'auto') handling = url === now ? 'replace' : 'push';
+      if (handling === 'auto') handling = url === now && !o.post ? 'replace' : 'push';
       if (handling === 'reload') {
         fireNavigate({ type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement });
         return;
       }
       f = frag(url);
-      if (f !== null && noFrag(url) === noFrag(now)) {
+      if (f !== null && !o.post && noFrag(url) === noFrag(now)) {
         fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now),
           sourceElement: o.sourceElement, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState); } });
         return;
       }
       fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement,
-        formData: o.formData, downloadRequest: o.downloadRequest, user: o.user });
+        formData: o.formData, post: o.post, downloadRequest: o.downloadRequest, user: o.user });
     }
     // Why a sandboxed window whose script set this window's location may not navigate it (bind/internal.h's BIND_NAVIGATION_REFUSED_*).
     var NAVIGATION_REFUSALS = [null,
@@ -1307,9 +1311,10 @@
       // The element that started it, for the navigate event of the window that is navigated.
       if (source) OBJECT_DEFINE_PROPERTY(w, '__zedSource', { __proto__: null, value: source, writable: true, configurable: true, enumerable: false });
       if (formData) OBJECT_DEFINE_PROPERTY(w, '__zedForm', { __proto__: null, value: formData, writable: true, configurable: true, enumerable: false });
+      if (extra && extra.post) OBJECT_DEFINE_PROPERTY(w, '__zedPost', { __proto__: null, value: extra.post, writable: true, configurable: true, enumerable: false });
       try { w.location.assign(u); } catch (e) {
         // Refused: the target's next navigation is not this one.
-        try { if (source) delete w.__zedSource; if (formData) delete w.__zedForm; } catch (e2) { /* a window that cannot be reached holds neither */ }
+        try { if (source) delete w.__zedSource; if (formData) delete w.__zedForm; delete w.__zedPost; } catch (e2) { /* a window that cannot be reached holds neither */ }
         return false;
       }
       return true;
@@ -1916,7 +1921,18 @@
       function attr(name, own) {
         return submitter && SUBMIT_HAS_ATTRIBUTE(submitter, name) ? SUBMIT_GET_ATTRIBUTE(submitter, name) : SUBMIT_GET_ATTRIBUTE(form, own);
       }
-      var action, method, target, u, data, list, source, handling, post = null, enctype, text, i, e;
+      // The body a POST carries, in the enctype asked.
+      function postBody() {
+        var enctype = SUBMIT_LOWER(SUBMIT_STRING(attr('formenctype', 'enctype') || '')), text, i, e;
+        if (enctype === 'multipart/form-data') return shared.multipartBody(list);
+        if (enctype === 'text/plain') {
+          text = '';
+          for (i = 0; i < list.length; i++) { e = list[i]; text += e[0] + '=' + (typeof e[1] === 'string' ? e[1] : e[1].name) + '\r\n'; }
+          return { body: text, type: 'text/plain' };
+        }
+        return { body: entriesQuery(form, list), type: 'application/x-www-form-urlencoded' };
+      }
+      var action, method, target, u, data, list, source, handling, post = null;
       if (native.entryListBusy(form)) return;
       action = attr('formaction', 'action');
       method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
@@ -1931,23 +1947,16 @@
       list = formEntries(form, submitter);
       if (list === null) return;
       data = null;
-      if (method === 'post') data = shared.formData(list);
-      // A javascript: action runs as it is: the entries are not a query on a script.
-      else if (!/^javascript:/i.test(u)) u = withQuery(u, entriesQuery(form, list));
+      // A POST's entries go in its body, which only an http or https address is sent.  A GET's are the query of the action, but a
+      // javascript: action runs as it is: the entries are not a query on a script.
+      if (method === 'post') {
+        if (/^https?:/i.test(u)) {
+          data = shared.formData(list);
+          post = postBody();
+        }
+      } else if (!/^javascript:/i.test(u)) u = withQuery(u, entriesQuery(form, list));
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
-        if (method === 'post') {
-          enctype = SUBMIT_LOWER(SUBMIT_STRING(attr('formenctype', 'enctype') || ''));
-          if (enctype === 'multipart/form-data') {
-            post = shared.multipartBody(list);
-          } else if (enctype === 'text/plain') {
-            text = '';
-            for (i = 0; i < list.length; i++) { e = list[i]; text += e[0] + '=' + (typeof e[1] === 'string' ? e[1] : e[1].name) + '\r\n'; }
-            post = { body: text, type: 'text/plain' };
-          } else {
-            post = { body: entriesQuery(form, list), type: 'application/x-www-form-urlencoded' };
-          }
-        }
         SUBMIT_SET_TIMEOUT(function () {
           navigateTarget(target, u, submitter || form, data, user === true,
               { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
@@ -1956,7 +1965,7 @@
       }
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
-      SUBMIT_SET_TIMEOUT(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, user: user === true }); }, 0);
+      SUBMIT_SET_TIMEOUT(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true }); }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
     native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });

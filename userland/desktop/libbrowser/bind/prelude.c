@@ -214,6 +214,8 @@ static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned 
 static int prelude_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
+static int prelude_post_argument(struct vm_realm *realm, const vm_value *args, unsigned count, struct bind_post **post, int *refused);
+static int prelude_form_type(const char *type);
 static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
@@ -594,12 +596,13 @@ prelude_has_listeners(
 }
 
 /*
- * navigateTop(url, replace, policy, source): asks the program to load the URL
+ * navigateTop(url, replace, policy, source, body, type): asks the program to load the URL
  * in place of a top-level window's document (a later request replaces an
  * earlier one not yet carried out), with the referrer policy its hyperlink
  * asked for (a token; absent or "" for the document's) and the element that
- * started it (null: none); whether the window is a top-level one (a frame's
- * is not, nor a detached one's).
+ * started it (null: none), and the body and Content-Type a form's POST
+ * carries (absent or undefined: not a POST); whether the window is a
+ * top-level one (a frame's is not, nor a detached one's).
  */
 static int
 prelude_navigate_top(
@@ -615,7 +618,9 @@ prelude_navigate_top(
 	struct wb_buffer location;
 	struct wb_buffer policy;
 	struct wb_buffer referrer;
+	struct bind_post *post;
 	char *copy;
+	int refused;
 	int activation;
 	int present;
 	int status;
@@ -640,11 +645,20 @@ prelude_navigate_top(
 	if (copy == NULL)
 		return ENOMEM;
 
+	/* What it posts, if anything; a body of a type no form sends navigates nothing. */
+	status = prelude_post_argument(realm, args, count, &post, &refused);
+	if (status != 0 || refused) {
+		free(copy);
+		return status;
+	}
+
 	/* The request, which the program takes (bind_take_navigation). */
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "navigate: %.200s\n", copy);
 	free(window->top_navigation);
+	free(window->top_navigation_post);
 	window->top_navigation = copy;
+	window->top_navigation_post = post;
 	window->top_navigation_replace = vm_to_boolean(js_argument(args, count, 1));
 	window->top_navigation_foreign = 0;
 	free(window->top_navigation_referrer);
@@ -682,6 +696,7 @@ prelude_navigate_top(
 		if (status != 0)
 			return status;
 		window->top_navigation_referrer = copy;
+		window->top_navigation_initiator = *bind_window_origin(source);
 		if (window->top_navigation_policy == 0)
 			window->top_navigation_policy = bind_window_referrer_policy(source);
 		if (window->top_navigation_policy == 0)
@@ -692,21 +707,66 @@ prelude_navigate_top(
 }
 
 /*
+ * Makes what a navigation posts, copying its Content-Type and body into one
+ * allocation (free() releases it).  NULL without memory, and for a
+ * Content-Type holding CR or LF, which would add header lines to the request.
+ */
+struct bind_post *
+bind_post_create(
+	const char *content_type,
+	const unsigned char *body,
+	size_t length)
+{
+	struct bind_post *post;
+	const char *broken;
+	char *text;
+	size_t type_length;
+
+	/* A Content-Type is one header line. */
+	broken = strpbrk(content_type, "\r\n");
+	if (broken != NULL)
+		return NULL;
+
+	/* Refuses a body too large to size the block. */
+	type_length = strlen(content_type) + 1U;
+	if (length > SIZE_MAX - sizeof(*post) - type_length)
+		return NULL;
+
+	/* The structure, then the type, then the body. */
+	post = malloc(sizeof(*post) + type_length + length);
+	if (post == NULL)
+		return NULL;
+	text = (char *)(post + 1);
+	memcpy(text, content_type, type_length);
+	if (length != 0)
+		memcpy(text + type_length, body, length);
+	post->content_type = text;
+	post->body = (const unsigned char *)text + type_length;
+	post->length = length;
+
+	/* Succeeded: the caller owns the block. */
+	return post;
+}
+
+/*
  * Takes the navigation a top-level window's script asked for: the URL
  * (the caller frees it), or NULL for none; *replace says whether it takes
- * the place of the current entry of the history, and *policy is the
+ * the place of the current entry of the history, *policy is the
  * referrer policy its hyperlink asked for (a NET_REFERRER_*; 0: the
- * document's).
+ * document's), and *post is what it posts (NULL: not a POST), which the
+ * caller frees.
  */
 char *
 bind_take_navigation(
 	struct bind_window *window,
 	int *replace,
-	int *policy)
+	int *policy,
+	struct bind_post **post)
 {
 	char *location;
 
 	/* Nothing asked. */
+	*post = NULL;
 	*replace = 0;
 	*policy = 0;
 	if (window == NULL || window->top_navigation == NULL)
@@ -716,6 +776,8 @@ bind_take_navigation(
 	location = window->top_navigation;
 	*replace = window->top_navigation_replace;
 	*policy = window->top_navigation_policy;
+	*post = window->top_navigation_post;
+	window->top_navigation_post = NULL;
 	window->top_navigation = NULL;
 	window->top_navigation_replace = 0;
 	window->top_navigation_policy = 0;
@@ -7228,6 +7290,92 @@ prelude_body_argument(
 		return status;
 
 	/* Succeeded: the bytes are copied. */
+	return 0;
+}
+
+/*
+ * Reads what navigateTop's body and type arguments post: *post is NULL when
+ * there is no body.  The pending submission a window hands on is a property a
+ * page can set itself, so only the types a form sends are posted: any other
+ * sets *refused.
+ */
+static int
+prelude_post_argument(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	struct bind_post **post,
+	int *refused)
+{
+	struct wb_buffer body;
+	struct wb_buffer type;
+	int present;
+	int typed;
+	int form;
+	int status;
+
+	/* Nothing is posted until a body is read. */
+	*post = NULL;
+	*refused = 0;
+	wb_buffer_init(&body);
+	wb_buffer_init(&type);
+	status = prelude_body_argument(realm, args, count, 4, &body, &present);
+	if (status != 0 || !present) {
+		wb_buffer_release(&body);
+		return status;
+	}
+
+	/* Its type, one of those a form's enctype names. */
+	status = prelude_utf8_argument(args, count, 5, &type, &typed);
+	form = 0;
+	if (status == 0 && typed)
+		form = prelude_form_type(wb_buffer_string(&type));
+	if (status == 0 && !form)
+		*refused = 1;
+
+	/* The body and type, copied, since the script runs again before the program reads them. */
+	if (status == 0 && form) {
+		*post = bind_post_create(wb_buffer_string(&type), (const unsigned char *)body.data, body.length);
+		if (*post == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&body);
+	wb_buffer_release(&type);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: what is posted is read, or refused. */
+	return 0;
+}
+
+/* Tells whether a Content-Type is one a form's submission sends, with no line break in it. */
+static int
+prelude_form_type(
+	const char *type)
+{
+	static const char multipart[] = "multipart/form-data; boundary=";
+	const char *broken;
+	int differs;
+
+	/* One line. */
+	broken = strpbrk(type, "\r\n");
+	if (broken != NULL)
+		return 0;
+
+	/* The urlencoded and plain text bodies. */
+	differs = strcmp(type, "application/x-www-form-urlencoded");
+	if (differs == 0)
+		return 1;
+	differs = strcmp(type, "text/plain");
+	if (differs == 0)
+		return 1;
+
+	/* A multipart body names its boundary. */
+	differs = strncmp(type, multipart, sizeof(multipart) - 1U);
+	if (differs == 0)
+		return 1;
+
+	/* Another type. */
 	return 0;
 }
 

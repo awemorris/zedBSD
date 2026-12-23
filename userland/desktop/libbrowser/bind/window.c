@@ -4108,6 +4108,7 @@ window_release(
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->top_navigation);
+	free(window->top_navigation_post);
 	free(window->top_navigation_referrer);
 	if (window->open_request != NULL) {
 		bind_open_request_release(window->open_request);

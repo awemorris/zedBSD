@@ -832,6 +832,8 @@ bind_window_request_navigation(
 		return ENOMEM;
 	}
 	free(window->top_navigation);
+	free(window->top_navigation_post);
+	window->top_navigation_post = NULL;
 	free(window->top_navigation_referrer);
 	window->top_navigation = copy;
 	window->top_navigation_referrer = from;

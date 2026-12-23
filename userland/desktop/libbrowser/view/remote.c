@@ -5969,6 +5969,7 @@ remote_script_navigation(
 {
 	struct bind_origin initiator;
 	struct wb_buffer referrer;
+	struct bind_post *post;
 	char *location;
 	int foreign;
 	int given;
@@ -5979,8 +5980,12 @@ remote_script_navigation(
 	foreign = bind_navigation_initiator(remote->own->window, &initiator);
 	wb_buffer_init(&referrer);
 	given = bind_navigation_referrer(remote->own->window, &referrer);
-	location = bind_take_navigation(remote->own->window, &replace, &policy);
-	if (location == NULL) {
+	location = bind_take_navigation(remote->own->window, &replace, &policy, &post);
+
+	/* Nothing asked; a POST is not carried to the other agents, and does not go as a GET in its place. */
+	if (location == NULL || post != NULL) {
+		free(post);
+		free(location);
 		wb_buffer_release(&referrer);
 		return;
 	}
