@@ -427,17 +427,17 @@ struct page_child_tree {
  * live in it, so that their scripts reach each other's objects.  A page that
  * lives in a heap of its own has none of these.  pages lists the pages in it
  * (struct page *), which the heap asks for room when it is full.  A
- * script's checkpoint starts what it left ready in any of the pages, unless
- * held is set (a task with a deadline of one page's runs, which must not end
- * another's script): then owed is set, and the holder has
- * page_heap_checkpoint start it later.  leaving is set while a page that
- * leaves the agent for good fires its unload: a synchronous request of any
- * of the pages, which its listeners reach, fails at once.
+ * script's checkpoint starts what it left ready in its own page only and
+ * sets owed, as the script may have left work in the others too: the agent's
+ * thread clears it and has page_checkpoint start each page's as that page's
+ * own work, which ends with that page and not with the script's.  leaving is
+ * set while a page that leaves the agent for good fires its unload: a
+ * synchronous request of any of the pages, which its listeners reach, fails
+ * at once.
  */
 struct page_heap {
 	struct vm_heap *heap;
 	struct wb_vector pages;
-	int held;
 	int owed;
 	int leaving;
 };
@@ -1000,7 +1000,6 @@ void page_cache_report(struct page *page);
 void page_cache_fold(struct page *page);
 int page_heap_create(struct page_heap **shared, const void *stack_base);
 void page_heap_destroy(struct page_heap *shared);
-int page_heap_checkpoint(struct page_heap *shared);
 int page_create(struct page **page, const void *stack_base);
 int page_create_in(struct page **page, const void *stack_base, struct page_heap *shared);
 struct page *page_of_document(struct page *page, const struct dom_document *document);
@@ -1021,6 +1020,7 @@ int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
 int page_load_resources(struct page *page);
 int page_wait_sheets(struct page *page);
+int page_checkpoint(struct page *page);
 int page_load_waiting(const struct page *page);
 int page_paint(struct page *page);
 int page_title(const struct page *page, struct wb_buffer *out);

@@ -53,7 +53,9 @@
  * navigation its script asked for (to its parent's agent, whose frame-load
  * does it: a document of the parent's origin goes back into the parent's
  * agent), and its page laid out, painted and committed when it changed,
- * which wakes the drawing.
+ * which wakes the drawing.  What a frame's scripts left ready in the pages
+ * of the others (a script or a frame inserted there) is run after each such
+ * turn, as those frames' own work.
  */
 
 #include "view/remote.h"
@@ -3926,6 +3928,7 @@ cluster_run(
 			remote = cluster_turn(cluster, index);
 			if (remote != NULL)
 				remote_round_inbox(remote);
+			cluster_settle_owed(cluster);
 		}
 		cluster_set_current(cluster, NULL, 0);
 		cluster_dispatch(cluster);
@@ -3936,6 +3939,7 @@ cluster_run(
 			remote = cluster_turn(cluster, index);
 			if (remote != NULL)
 				remote_round_page(remote);
+			cluster_settle_owed(cluster);
 		}
 		for (index = 0; index < count; index++) {
 			remote = cluster_turn(cluster, index);
@@ -3944,6 +3948,7 @@ cluster_run(
 			remote_commit(remote);
 			remote->unsettled = cluster_unsettled(remote);
 		}
+		cluster_settle_owed(cluster);
 		cluster_set_current(cluster, NULL, 0);
 
 		/* The cells of the pages that went. */
@@ -4214,23 +4219,59 @@ cluster_note_hears(
 	}
 }
 
-/* Runs, as one task, what a script with a deadline of its own left ready in the other pages of a cluster (on its thread). */
+/*
+ * Runs what the scripts of a member's turn left ready in the pages of a
+ * cluster (on its thread, no task under way): each page's as a turn and a
+ * task of its frame's, so that the end of the frame whose script left it
+ * does not end it, and the end of its own frame does.
+ */
 static void
 cluster_settle_owed(
 	struct view_cluster *cluster)
 {
+	struct view_remote *remote;
 	struct vm_agent *agent;
+	size_t index;
+	int again;
 
 	/* Nothing was left. */
 	if (cluster->heap == NULL || !cluster->heap->owed)
 		return;
 
-	/* The task. */
+	/* The clocks as they are now, for the first of them. */
 	agent = vm_heap_agent(cluster->heap->heap);
-	vm_agent_task_begin(agent);
 	cluster_advance_time(cluster);
-	(void)page_heap_checkpoint(cluster->heap);
-	vm_agent_task_end(agent);
+	again = 0;
+
+	/* Each member's. */
+	for (index = 0;; index++) {
+		remote = cluster_member(cluster, index);
+		if (remote == NULL)
+			break;
+
+		/* One that ended or is to move, or shows no document, runs nothing more. */
+		remote = cluster_turn(cluster, index);
+		if (remote == NULL || remote->own == NULL || remote->own->window == NULL)
+			continue;
+
+		/* The page's work, as a task of its own; a script's end in it sets owed again. */
+		cluster->heap->owed = 0;
+		vm_agent_task_begin(agent);
+		(void)page_checkpoint(remote->own);
+		vm_agent_task_end(agent);
+
+		/* A script ran, which took its time and may have left work in any of the pages in turn. */
+		if (cluster->heap->owed) {
+			cluster_advance_time(cluster);
+			again = 1;
+		}
+	}
+	cluster_set_current(cluster, NULL, 0);
+
+	/* What those left is run in the next round, which begins at once. */
+	cluster->heap->owed = again;
+	if (again)
+		cluster_ring(cluster);
 }
 
 /* Tells whether a frame's page needs a layout or a paint (on its cluster's thread). */
@@ -4464,15 +4505,13 @@ remote_unload(
 		shared->leaving = 1;
 	}
 
-	/* One task, its deadline set inside it (the task's beginning clears one set before), which no other page's script runs in. */
+	/* One task, its deadline set inside it (the task's beginning clears one set before). */
 	agent = vm_heap_agent(remote->own->heap);
 	vm_agent_task_begin(agent);
 	cluster_advance_time(remote->home);
-	shared->held = 1;
 	vm_agent_set_deadline(agent, PAGE_UNLOAD_MS);
 	(void)page_unload(remote->own);
 	vm_agent_clear_deadline(agent);
-	shared->held = 0;
 	vm_agent_task_end(agent);
 
 	/* The pages that stay make their requests again. */
@@ -4869,12 +4908,10 @@ remote_before_unload_run(
 	if (stopped)
 		return;
 
-	/* The deadline is set after the task began, which clears it; no other page's script runs in it. */
-	remote->own->shared->held = 1;
+	/* The deadline is set after the task began, which clears it. */
 	vm_agent_set_deadline(agent, PAGE_UNLOAD_MS);
 	(void)page_before_unload(remote->own);
 	vm_agent_clear_deadline(agent);
-	remote->own->shared->held = 0;
 }
 
 /* Tells the view's agent that a frame answered the beforeunload of that serial. */

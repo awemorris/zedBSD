@@ -333,7 +333,6 @@ static void script_fetch_unlink(struct page_fetch_request *entry);
 static void script_fetch_end(struct page_fetch_request *entry, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_node_inserted(void *context, struct dom_node *node);
 static int script_checkpoint(void *context);
-static int script_checkpoint_page(struct page *page);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_document_open(void *context, int *replace);
 static int script_document_stream_start(void *context, struct html_parser *parser);
@@ -4015,71 +4014,38 @@ page_wait_sheets(
 }
 
 /*
- * Runs what a script left ready as it ended: in its own page, then in the
- * other pages of its agent, whose documents it may have changed too.
+ * Runs what a script left ready in its own page as it ended.  What it left
+ * in the other pages of its agent, whose documents it may have changed too,
+ * is owed: the agent's thread runs it for each page (page_checkpoint).
  */
 static int
 script_checkpoint(
 	void *context)
 {
 	struct page *page;
-	struct page *other;
-	size_t index;
 	int error;
+
+	/* The others' first: a script that is stopped here has changed them all the same. */
+	page = context;
+	if (page->shared != NULL)
+		page->shared->owed = 1;
 
 	/* Its own page's. */
-	page = context;
-	error = script_checkpoint_page(page);
-	if (error != 0 || page->shared == NULL)
+	error = page_checkpoint(page);
+	if (error != 0)
 		return error;
 
-	/* A task of this page's alone leaves the others' for later. */
-	if (page->shared->held) {
-		page->shared->owed = 1;
-		return 0;
-	}
-
-	/* The others' (what one of their scripts leaves is run at its own checkpoint). */
-	for (index = 0; index < page->shared->pages.count; index++) {
-		other = *(struct page **)wb_vector_at(&page->shared->pages, index);
-		if (other == page || other->window == NULL)
-			continue;
-		error = script_checkpoint_page(other);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: no page of the agent has work this script left ready. */
+	/* Succeeded: its page has no work this script left ready. */
 	return 0;
 }
 
-/* Runs what scripts left ready in the pages of a heap while a page held it (as a task of their agent, on its thread): 0, or why it stopped. */
+/*
+ * Runs a page's external scripts whose local bytes became ready at the last
+ * script checkpoint, and its frames' loads (in a task of its agent, on its
+ * thread).  Returns 0, or why it stopped.
+ */
 int
-page_heap_checkpoint(
-	struct page_heap *shared)
-{
-	struct page *page;
-	size_t index;
-	int error;
-
-	/* Each page's. */
-	shared->owed = 0;
-	for (index = 0; index < shared->pages.count; index++) {
-		page = *(struct page **)wb_vector_at(&shared->pages, index);
-		if (page->window == NULL)
-			continue;
-		error = script_checkpoint_page(page);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: nothing is owed. */
-	return 0;
-}
-
-/* Runs a page's external scripts whose local bytes became ready at the last script checkpoint, and its frames' loads. */
-static int
-script_checkpoint_page(
+page_checkpoint(
 	struct page *page)
 {
 	int error;
