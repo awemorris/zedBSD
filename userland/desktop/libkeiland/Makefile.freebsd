@@ -82,6 +82,8 @@ KEILAND_FREEBSD_KEILAND_SOURCES := \
 	userland/desktop/libkeiland/ui/picker-model.c \
 	userland/desktop/libkeiland/ui/picker-view.c \
 	userland/desktop/picture/color-glyph.c \
-	userland/desktop/libkeiland/security-key/security-key-client.c
+	userland/desktop/libkeiland/security-key/security-key-client.c \
+	userland/desktop/libkeiland/security-key/security-key-protocol.c \
+	userland/desktop/libkeiland/security-key/security-key-rules.c
 
 $(eval $(call KEILAND_FREEBSD_LIBRARY,keiland,libkeiland.so,$(KEILAND_FREEBSD_KEILAND_SOURCES),libwayland-client.so libtruetype.so libpng.so libvulkan.so.1,-lm -pthread -lutil,userland/desktop/libkeiland/exports.map))

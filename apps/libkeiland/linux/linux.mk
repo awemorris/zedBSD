@@ -76,7 +76,9 @@ LIBKEILAND_LINUX_WAYLAND_SOURCES := \
 	userland/desktop/libkeiland/platform/thread-posix.c \
 	userland/desktop/libkeiland/platform/socket-posix.c \
 	userland/desktop/libkeiland/audio/audio.c \
-	userland/desktop/libkeiland/security-key/security-key-client.c
+	userland/desktop/libkeiland/security-key/security-key-client.c \
+	userland/desktop/libkeiland/security-key/security-key-protocol.c \
+	userland/desktop/libkeiland/security-key/security-key-rules.c
 
 # This layer's own files.
 LIBKEILAND_LINUX_OWN_SOURCES := \
