@@ -144,6 +144,8 @@ and
 take their argument either attached to the option (\fB\-Idir\fR) or as the
 next word (\fB\-I\fR \fIdir\fR);
 .BR \-isystem ,
+.BR \-iquote ,
+.BR \-idirafter ,
 .BR \-x ,
 .B \-target
 and
@@ -219,13 +221,34 @@ in the order of the options.
 A file found there, and a file found in the standard directory, is a system
 header.
 .TP
+.BI \-iquote " dir"
+Add
+.I dir
+to the directories searched for the files that
+.B #include
+names with double quotes only, after the directory of the including file and
+before those of
+.BR \-I ,
+in the order of the options.
+.TP
+.BI \-idirafter " dir"
+Add
+.I dir
+to the directories searched for the files that
+.B #include
+names in either form, after the standard directory, in the order of the
+options.
+A file found there is a system header.
+.TP
 .B \-nostdinc
 Do not search the standard directory
 .BR /usr/include .
 The directories of
-.B \-I
+.BR \-I ,
+.BR \-isystem ,
+.B \-iquote
 and
-.B \-isystem
+.B \-idirafter
 are still searched.
 .TP
 .B \-P
@@ -660,16 +683,22 @@ for the form with double quotes only, the directory of the file that holds the
 .B #include
 line;
 .IP 2. 3
-the directories of
-.BR \-I ;
+for the form with double quotes only, the directories of
+.BR \-iquote ;
 .IP 3. 3
 the directories of
-.BR \-isystem ;
+.BR \-I ;
 .IP 4. 3
+the directories of
+.BR \-isystem ;
+.IP 5. 3
 .BR /usr/include ,
 unless
 .B \-nostdinc
-was given.
+was given;
+.IP 6. 3
+the directories of
+.BR \-idirafter .
 .RE
 .IP
 A file that is not found is an error.
