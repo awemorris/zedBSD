@@ -1245,7 +1245,7 @@ a2" -j2 left bad
 
 # What is said of a goal that needs nothing run is said of that goal.
 makefile goalsdone <<'EOF'
-slow: ; @sleep 0.2; echo slow
+slow: ; @sleep 0.4; echo slow
 x: ; @echo made
 EOF
 : >"$D/x"
@@ -1263,7 +1263,7 @@ make: Nothing to be done for 'q'." -j4 p q
 expect "goals: a shared prerequisite" "$D" "s
 make: Nothing to be done for 'q'." p q
 makefile goalsgrouped <<'EOF'
-g1 g2 &: ; @sleep 0.2; echo group
+g1 g2 &: ; @sleep 0.4; echo group
 EOF
 expect "goals: a grouped rule runs once" "$D" "group
 make: 'g2' is up to date." -j4 g1 g2

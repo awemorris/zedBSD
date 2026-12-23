@@ -227,8 +227,9 @@ struct target {
 };
 
 /*
- * One goal of an update.  The caller sets the target and clears the rest;
- * update_goals() keeps them while it walks the goals together.
+ * One goal of an update.  The caller owns the array, sets the target and
+ * clears the rest; update_goals() keeps the rest while it walks the goals
+ * together.
  */
 struct goal {
 	struct target *target;
