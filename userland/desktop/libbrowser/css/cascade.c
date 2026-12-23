@@ -15763,6 +15763,8 @@ cascade_has_user_may(
 						return 1;
 				}
 			}
+
+			/* A compound that names none of them asks nothing of the change. */
 			if (!reads)
 				continue;
 
@@ -27431,6 +27433,7 @@ cascade_name_walked_above(
 	need = *subjects;
 	node = &element->node;
 	for (;;) {
+		/* The parent, or else the host of the shadow tree the node is the root of. */
 		if (node->parent != NULL) {
 			node = node->parent;
 		} else {
@@ -27443,6 +27446,8 @@ cascade_name_walked_above(
 			for (key = 0; key < need.count; key++)
 				need.deep[key] = 1U;
 		}
+
+		/* Walks begin at elements only. */
 		if (node->type != DOM_ELEMENT)
 			continue;
 
