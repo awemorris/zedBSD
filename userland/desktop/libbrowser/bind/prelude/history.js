@@ -736,17 +736,27 @@
 
     // A javascript: URL runs the rest of the URL, percent-decoded, as a script of this window in a task of its own
     // (no navigate event).  A string it yields would become the document's content; that is not done here.
+    // The decoded text is always a string, made once and by the built-ins kept before the page's scripts ran, so that what the policy
+    // is asked about is what runs whatever the page puts in their places.
+    var DECODE_URI_COMPONENT = decodeURIComponent, PARSE_INT = parseInt, SAFE_BYTES = Uint8Array, SAFE_DECODER = g.TextDecoder,
+        DECODER_DECODE = UNCURRY(g.TextDecoder.prototype.decode);
+    function percentDecodeRun(m) {
+      var n = m.length / 3, bytes, i;
+      try { return DECODE_URI_COMPONENT(m); } catch (e) { /* bytes that are not UTF-8 are decoded with replacement characters */ }
+      bytes = new SAFE_BYTES(n);
+      for (i = 0; i < n; i++) bytes[i] = PARSE_INT(STRING_SLICE(m, i * 3 + 1, i * 3 + 3), 16);
+      return DECODER_DECODE(new SAFE_DECODER(), bytes);
+    }
     function percentDecode(s) {
-      return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, function (m) {
-        var bytes, i;
-        try { return decodeURIComponent(m); } catch (e) { /* bytes that are not UTF-8 are decoded with replacement characters */ }
-        bytes = new Uint8Array(m.length / 3);
-        for (i = 0; i < bytes.length; i++) bytes[i] = parseInt(m.substr(i * 3 + 1, 2), 16);
-        return new TextDecoder().decode(bytes);
-      });
+      var re = /(?:%[0-9A-Fa-f]{2})+/g, out = '', from = 0, m;
+      while ((m = REGEXP_EXEC(re, s)) !== null) {
+        out += STRING_SLICE(s, from, m.index) + percentDecodeRun(m[0]);
+        from = re.lastIndex;
+      }
+      return out + STRING_SLICE(s, from);
     }
     function runJavascriptURL(url) {
-      var source = percentDecode(url.slice(url.indexOf(':') + 1));
+      var source = percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1));
       // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).
       if (!native.javascriptURLAllowed('javascript:' + source)) return;
       SET_TIMEOUT(function () { native.javascriptURLRun(source); }, 0);
@@ -774,7 +784,7 @@
         console.error("Blocked form submission to '" + url + "' because the window is sandboxed and the 'allow-forms' permission is not set.");
         return;
       }
-      if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
+      if (REGEXP_TEST(/^javascript:/i, url)) { runJavascriptURL(url); return; }
       // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
       // about:blank document is not one, though its parent may be.
       if (/^file:/i.test(url) && !native.navigatorLocal()) return;
