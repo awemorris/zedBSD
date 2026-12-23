@@ -78,8 +78,8 @@ Anything else fails with
 The file system keeps the access time as a date only.
 The modification time of a file is kept in steps of two seconds, and both times
 are written and read as UTC.
-No change time is stored: the later of the creation and modification times is
-shown for it.
+No change time is stored: when a file is read from the volume again, the later
+of its creation and modification times is shown for it.
 .BR stat (2)
 reports the times of a regular file at these resolutions.
 The times of a directory are not updated on the volume when its contents

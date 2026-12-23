@@ -5873,8 +5873,9 @@ fat_file_time_due(
 		return 0;
 
 	/*
-	 * A loop mapping's backing file is written on every flush of the
-	 * loop device; its time is stored once when the mapping is gone.
+	 * A loop mapping's backing file would owe its time on every flush of
+	 * the loop device; it is stored once, by the close after the mapping
+	 * is gone.
 	 */
 	if (file->loop_map != NULL)
 		return 0;
@@ -10846,8 +10847,8 @@ fat_close_file(
 		/*
 		 * A record that could not be written is written later.  A
 		 * close that only owed a time reports its error and frees the
-		 * slot; while the inode stays in core the record is still due
-		 * and a later write-back stores the time.
+		 * slot; the time is stored only if the file is opened again
+		 * while its inode is still in core.
 		 */
 		if (error != 0 && state->directory_dirty &&
 		    file->f_inode != NULL &&

@@ -919,6 +919,7 @@ test_failed_rename(const struct layout *layout)
 	status = stored("doc.txt");
 	check_time("failed rename: stored", status.st_mtime, START);
 	check_number("failed rename: stored size", (uint64_t)status.st_size, 1000);
+	check_time("failed rename: source kept", stored("doc.tmp").st_mtime, START + 100);
 }
 
 /*
