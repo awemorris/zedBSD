@@ -5482,6 +5482,116 @@ position_layer_items(
 }
 
 /*
+ * Appends the horizontal and the vertical part of the position one layer has between two token indexes (with layered,
+ * a layer of a background or a mask) to two texts.  *count is how many components it has: 0, with nothing appended,
+ * for a layer that says no position.  *known is cleared for components that are no position.
+ */
+static int
+position_read_layer(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t start,
+	size_t end,
+	int layered,
+	struct wb_units *x,
+	struct wb_units *y,
+	size_t *count,
+	int *known)
+{
+	struct shape_item items[SHAPE_ITEMS];
+	int error;
+	int read;
+
+	/* The components, which a list of positions has in every layer. */
+	if (layered) {
+		read = position_layer_items(units, tokens, start, end, items, count);
+	} else {
+		read = shape_collect(units, tokens, start, end, 0, items, count);
+		if (*count == 0)
+			read = 0;
+	}
+
+	/* Refuses a layer with a component that is not a position's. */
+	if (!read) {
+		*known = 0;
+		return 0;
+	}
+
+	/* Leaves a layer without a position to the caller. */
+	if (*count == 0)
+		return 0;
+
+	/* Splits them between the axes. */
+	error = position_axes(items, *count, x, y, known);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both parts are in the texts, unless *known is cleared. */
+	return 0;
+}
+
+/*
+ * Appends both parts of the position in each layer of a value to two lists separated by commas: the tokens are a list
+ * of positions, or with layered the layers of a background or a mask, without white space around them, a CSS-wide
+ * keyword or a substitution function.  A layer without a position gives absent in both.  *known is 0, with the lists
+ * of no use, for a value it does not know.
+ */
+int
+css_position_axes(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t count,
+	int layered,
+	const char *absent,
+	struct wb_units *x,
+	struct wb_units *y,
+	int *known)
+{
+	size_t start;
+	size_t end;
+	size_t number;
+	int error;
+
+	/* Each layer, up to its comma (a comma inside a function separates no layers). */
+	*known = 1;
+	start = 0;
+	for (;;) {
+		end = start;
+		while (end < count && tokens[end].type != CSS_TOKEN_COMMA)
+			end += values_function_length(&tokens[end], count - end);
+
+		/* A comma for the layer before it. */
+		error = 0;
+		if (start != 0) {
+			error = shape_put(x, ", ");
+			if (error == 0)
+				error = shape_put(y, ", ");
+		}
+
+		/* Its parts, or what stands for them. */
+		if (error == 0)
+			error = position_read_layer(units, tokens, start, end, layered, x, y, &number, known);
+		if (error == 0 && *known && number == 0) {
+			error = shape_put(x, absent);
+			if (error == 0)
+				error = shape_put(y, absent);
+		}
+
+		/* Reports a text that could not grow. */
+		if (error != 0)
+			return error;
+
+		/* The last layer, or one that is not known, is the end. */
+		if (!*known || end >= count)
+			break;
+		start = end + 1U;
+	}
+
+	/* Succeeded: the lists have every layer, unless *known is cleared. */
+	return 0;
+}
+
+/*
  * Writes the value a background-position, a mask-position, a background or a mask declaration gives one of the
  * longhands or the smaller shorthand of its position (found 0 when it gives none): for each layer, its horizontal
  * part (background-position-x, -webkit-mask-position-x), its vertical part (the -y ones) or both (background-position
@@ -5499,7 +5609,6 @@ css_position_part(
 	int *found)
 {
 	static const char *const wide[] = { "inherit", "initial", "unset", "revert", "revert-layer" };
-	struct shape_item items[SHAPE_ITEMS];
 	struct wb_units text;
 	struct wb_units x;
 	struct wb_units y;
@@ -5609,17 +5718,10 @@ css_position_part(
 	while (known && error == 0) {
 		while (index < count && tokens[index].type != CSS_TOKEN_COMMA)
 			index += values_function_length(&tokens[index], count - index);
-		if (layered) {
-			if (!position_layer_items(text.data, tokens, start, index, items, &number))
-				known = 0;
-		} else if (!shape_collect(text.data, tokens, start, index, 0, items, &number) || number == 0) {
-			known = 0;
-		}
 		layers++;
 		x.length = 0;
 		y.length = 0;
-		if (known && number != 0)
-			error = position_axes(items, number, &x, &y, &known);
+		error = position_read_layer(text.data, tokens, start, index, layered, &x, &y, &number, &known);
 		if (error != 0 || !known)
 			break;
 
