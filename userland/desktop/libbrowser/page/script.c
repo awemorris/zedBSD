@@ -4599,27 +4599,45 @@ page_run_script_element(
 			return error;
 	}
 
+	/* The src is rooted until the script is through with it: a listener that runs in the wait for the sheets may change the attribute. */
+	if (src != NULL) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&src);
+		if (error != 0)
+			return error;
+	}
+
 	/* The style sheets linked before it block a parser-blocking one (a deferred one waits for them after the parse, an async one for none). */
 	if (defer == NULL && async == NULL) {
 		error = page_wait_sheets(page);
-		if (error != 0)
+		if (error != 0) {
+			if (src != NULL)
+				vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
 			return error;
+		}
 	}
 
 	/* A script with a src runs the file. */
 	if (src != NULL) {
 		/* A parser-inserted external classic script with defer (and not async) waits until parsing ends. */
-		if (defer != NULL && async == NULL)
-			return script_defer(page, script, src);
+		if (defer != NULL && async == NULL) {
+			error = script_defer(page, script, src);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+			return error;
+		}
 
 		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
-		if (async != NULL)
-			return script_prepare_external(page, page->window, script, src, 1);
+		if (async != NULL) {
+			error = script_prepare_external(page, page->window, script, src, 1);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+			return error;
+		}
 
 		/* The element hears error when its script could not be fetched, otherwise load after it ran; it is rooted, as the script may remove it. A fatal external-script failure must also stop the parser. */
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
-		if (error != 0)
+		if (error != 0) {
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
 			return error;
+		}
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
 			error = script_run_file(page, script, src, &failed);
@@ -4628,6 +4646,7 @@ page_run_script_element(
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
 		if (error != 0)
 			return error;
 

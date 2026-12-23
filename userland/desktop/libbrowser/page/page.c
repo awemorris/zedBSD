@@ -8532,7 +8532,8 @@ page_xhtml_scripts(
 			if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0 || module)
 				continue;
 
-			/* The script runs as one the HTML parser reached: its file or text, a deferred or async one later. */
+			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
+			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 			error = page_run_script_element(page, (struct dom_element *)*entry, 1U, 1U);
 			if (error != 0)
 				break;

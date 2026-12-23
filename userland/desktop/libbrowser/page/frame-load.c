@@ -3751,6 +3751,10 @@ frame_load_xml_scripts(
 				script = vm_string_equal_ascii(element->local_name, "script");
 				meta = vm_string_equal_ascii(element->local_name, "meta");
 
+				/* One an earlier script inserted or moved here has been started already, and does not run again. */
+				if ((walk->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
+					script = 0;
+
 				/* What a template holds is inert: goes on after its last descendant. */
 				inert = vm_string_equal_ascii(element->local_name, "template");
 				while (inert && walk->last_child != NULL)
@@ -3762,15 +3766,18 @@ frame_load_xml_scripts(
 		walk = bind_following(walk, &window->document->node);
 		if (walk != NULL)
 			root = &walk->cell;
-		/* A script runs as the HTML parser of a frame runs one, its file or its text; a module does not run here. */
+
+		/* A script runs as the HTML parser of a frame runs one (which a policy asks), its file or its text; a module does not run here. */
 		module = 0;
 		if (script)
 			module = page_script_module(element);
 		error = 0;
-		if (script && !module)
+		if (script && !module) {
+			element->node.flags |= DOM_NODE_PARSER_CREATED;
 			error = frame_load_inline(window, element, 1U, 1U);
-		else if (meta)
+		} else if (meta) {
 			error = bind_csp_meta(window, element);
+		}
 		if (error != 0) {
 			vm_heap_remove_root(window->realm->heap, &root);
 			return error;
