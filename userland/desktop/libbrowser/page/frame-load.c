@@ -1529,8 +1529,13 @@ frame_load_start(
 	int permitted;
 	int recursive;
 	int remote;
+	int revalidate;
 	int malformed;
 	int error;
+
+	/* Whether this load is a reload, taken by it alone. */
+	revalidate = element->child_revalidate;
+	element->child_revalidate = 0;
 
 	/* A frame more than the page may have gets no browsing context (an object without data gets none to count). */
 	if (element->tag == DOM_TAG_IFRAME || (source != NULL && !frame_load_blank(source))) {
@@ -1752,6 +1757,8 @@ release_urls:
 				send.referrer_policy = policy;
 		}
 		send.frame = 1;
+		if (revalidate)
+			send.cache = NET_CACHE_NO_CACHE;
 		if (error == 0 && send.referrer != NULL) {
 			load->referrer = strdup(send.referrer);
 			if (load->referrer == NULL)
@@ -2607,6 +2614,7 @@ frame_load_activate(
 		frame_load_drop_handover(load);
 		return frame_load_object_failed(load);
 	}
+
 	if (load->element->tag == DOM_TAG_OBJECT && !load->blank &&
 	    (load->response.status < 200 || load->response.status > 299))
 		return frame_load_object_failed(load);
@@ -2646,6 +2654,12 @@ frame_load_activate(
 			error = bind_csp_form_redirected(load->page->windows, load->rules, wb_buffer_string(&load->response.url), &told);
 			if (error != 0)
 				return error;
+		}
+
+		/* A 204 or 205 response says there is no document to show: a navigated frame keeps the one it has. */
+		if (load->element->tag != DOM_TAG_OBJECT && (load->response.status == 204 || load->response.status == 205)) {
+			frame_load_drop_handover(load);
+			return 0;
 		}
 
 		/* The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent. */
@@ -3154,7 +3168,7 @@ page_remote_loaded(
  * another agent or of its own as its origin says.  The navigation carries the
  * URL of the document that made it (referrer; NULL or empty: none) and the
  * referrer policy it gave (a NET_REFERRER_*; 0: none), and the form-action rules of a form that asked for it (rules;
- * NULL: none).  The page's tasks are held.
+ * NULL: none), and asks the server again when it is a reload (revalidate).  The page's tasks are held.
  */
 int
 page_remote_navigate(
@@ -3164,7 +3178,8 @@ page_remote_navigate(
 	const char *referrer,
 	int referrer_policy,
 	const char *url,
-	const char *rules)
+	const char *rules,
+	int revalidate)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
@@ -3208,6 +3223,7 @@ page_remote_navigate(
 	free(element->child_referrer);
 	element->child_referrer = from;
 	element->child_referrer_policy = referrer_policy;
+	element->child_revalidate = revalidate;
 
 	/* Started at the next checkpoint (this one, unless one runs). */
 	return page_frames_checkpoint(page);

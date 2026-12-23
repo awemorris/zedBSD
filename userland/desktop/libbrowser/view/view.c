@@ -370,7 +370,7 @@ struct browser_view {
 	int pending_referrer_policy;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
-	/* Whether it is one that asks the server again rather than taking the kept response (a refresh of the location itself). */
+	/* Whether it is one that asks the server again rather than taking the kept response (a reload, or a refresh of the location itself). */
 	int navigation_revalidate;
 	int pending_step;
 	/* The history destination is published only when this pending page commits. */
@@ -644,6 +644,7 @@ static void view_arrival_mark_cut(struct browser_view *view);
 static void view_arrival_reset(struct browser_view *view);
 static void view_navigation_timing(struct browser_view *view, struct page *page, const char *url, const char *mime, size_t mime_length, size_t length);
 static void view_stop_load(struct browser_view *view, int report);
+static void view_drop_refresh(struct browser_view *view);
 static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static size_t view_prefetch_pass(int late, int kind);
 static int view_prefetch_send(struct browser_view *view, const char *url);
@@ -1149,6 +1150,7 @@ browser_view_load(
 	error = page_resolve_document(wb_buffer_string(&base), location, &path);
 	wb_buffer_release(&base);
 	if (error == 0) {
+		view_drop_refresh(view);
 		view_before_unload(view);
 		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, NULL, 0, NULL, NULL);
 	}
@@ -1287,6 +1289,7 @@ browser_view_go(
 {
 	static const char resend[] = "The page is the answer to a form that was sent; it is not sent again.";
 	size_t index;
+	size_t slot;
 	int possible;
 	int error;
 	int windowed;
@@ -1322,7 +1325,18 @@ browser_view_go(
 		return 0;
 	}
 
+	/* A step whose page is neither kept nor to be asked for again fails at once: the page shown stays, and its refresh with it. */
+	for (slot = 0; slot < view->kept_count; slot++) {
+		if (view->kept[slot].index == index)
+			break;
+	}
+	if (steps != 0 && view->history_posted[index] && slot == view->kept_count) {
+		view_failed(view, view->history[index], ECANCELED, resend);
+		return ECANCELED;
+	}
+
 	/* The page shown hears beforeunload, which may give its step another URL (replaceState) for the reload to go to. */
+	view_drop_refresh(view);
 	view_before_unload(view);
 	(void)view_update_location(view);
 
@@ -1339,8 +1353,10 @@ browser_view_go(
 		return ECANCELED;
 	}
 
-	/* Loads the destination without publishing its history index before success. */
+	/* Loads the destination without publishing its history index before success; a reload asks the server again. */
+	view->navigation_revalidate = steps == 0;
 	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index, view->history_referrer[index], NET_REFERRER_UNSAFE_URL, NULL, NULL);
+	view->navigation_revalidate = 0;
 	if (error != 0)
 		return error;
 
@@ -9114,6 +9130,16 @@ view_prefetch_free_one(
 	free(script);
 }
 
+/* Drops the declarative refresh of the page shown, for a navigation its user started. */
+static void
+view_drop_refresh(
+	struct browser_view *view)
+{
+	/* A refresh of the page shown does not take the place of the user's navigation. */
+	if (view->page != NULL && view->page->window != NULL)
+		bind_window_drop_refresh(view->page->window);
+}
+
 /* Stops the page being fetched, if any; report tells the load callback. */
 static void
 view_stop_load(
@@ -10390,8 +10416,10 @@ view_click(
 	follow = 0;
 	error = page_click_activate(view->page, &pointer, &href, &follow);
 	view_changed(view);
-	if (error == 0 && follow)
+	if (error == 0 && follow) {
+		view_drop_refresh(view);
 		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL, NULL);
+	}
 	wb_buffer_release(&href);
 	return error;
 }
@@ -11381,8 +11409,10 @@ view_activate(
 	view_changed(view);
 
 	/* The link, when there is one, is followed. */
-	if (found)
+	if (found) {
+		view_drop_refresh(view);
 		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL, NULL);
+	}
 	wb_buffer_release(&href);
 
 	/* Succeeded: the element is activated. */

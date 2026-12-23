@@ -1252,6 +1252,9 @@ int bind_window_update_ready_state(struct bind_window *window, const char *state
 int bind_fire_dom_content_loaded(struct bind_window *window);
 int bind_fire_window_load(struct bind_window *window);
 void bind_window_set_load_ended(struct bind_window *window);
+/* Tells a window's queued refresh that the load has completed; drops the refresh of a document that is left or stopped. */
+int bind_refresh_loaded(struct bind_window *window);
+void bind_window_drop_refresh(struct bind_window *window);
 /* Scrolls to the fragment of the document's URL after its parse (environment.c). */
 int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
 void bind_window_set_unloading(struct bind_window *window);
@@ -1312,7 +1315,7 @@ struct bind_post {
 };
 struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post, char **rules);
-/* The *replace it gives, instead of 1, for a replacement that asks the server again (a declarative refresh of the location itself). */
+/* The *replace it gives, instead of 1, for a replacement that asks the server again (a reload, or a declarative refresh of the location itself). */
 #define BIND_NAVIGATION_REVALIDATE	2
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);

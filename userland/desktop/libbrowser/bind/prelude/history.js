@@ -553,9 +553,11 @@
       // A submission's entries with no body to post (an address that is not posted to) load nothing, and neither does a frame's POST,
       // which is not carried to the frame: neither may go as a GET in its place.
       if ((formData && !post) || (framed && post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
+      // A refresh waiting to run does not outlive a navigation that leaves the document, even one that then brings nothing.
+      native.dropRefresh(refreshAccepted);
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
       if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
-          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates);
+          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates || o.type === 'reload');
       old = entries[current];
       leave(old);
       censorEntries();
@@ -570,7 +572,8 @@
       pendingJoint = made && o.type === 'push' && !remoteFrame ? [old.h, made] : null;
       // The frame's element sets the source: the document loads from the attribute.
       if (o.attribute) return true;
-      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url, linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
+      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url, linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
+          o.type === 'reload');
       if (started) return true;
       native.handoverClear();
       pendingJoint = null;
@@ -829,16 +832,24 @@
 
     // HTML's shared declarative refresh steps, for a meta element's Refresh pragma and a response's Refresh header: the
     // first content that reads well starts a timer, from the end of the document's load, after which the window is
-    // navigated (the history entry is replaced).  The string is read by code of the prelude's own, not by the page's methods.
+    // navigated (the history entry is replaced).  The string is read by code of the prelude's own, not by the page's methods,
+    // and the end of the load is the program's to tell, not an event a page can send or stop.
     // Set while a refresh of the location itself is navigating: the program asks the server again, not only its cache.
-    var refreshAccepted = false, refreshRevalidates = false;
+    var refreshAccepted = false, refreshRevalidates = false, refreshWaiting = null;
     function declarativeRefresh(content) {
-      var i = 0, start, digits, target = null, c, k, quoted, url, end, delay;
+      var i = 0, start, digits, target = null, c, k, quoted, url, end, delay, waiting;
       function at(n) { return STRING_SLICE(content, n, n + 1); }
       function space(x) { return x === ' ' || x === '\t' || x === '\n' || x === '\f' || x === '\r'; }
       function digit(x) { return x >= '0' && x <= '9'; }
       function skipSpace() { while (space(at(i))) i++; }
-      if (refreshAccepted) return;
+      // No content: the document's load has completed, and a refresh read before it starts its time now.
+      if (content === null) {
+        waiting = refreshWaiting;
+        refreshWaiting = null;
+        if (waiting) waiting();
+        return;
+      }
+      if (refreshAccepted || native.refreshDropped()) return;
       // The time: digits, or a "." alone for 0; more digits and "." after it are dropped.
       skipSpace();
       start = i;
@@ -886,12 +897,13 @@
       // The timer is the prelude's own, which the page cannot clear.
       function startTimer() {
         SET_TIMEOUT(function () {
+          if (native.refreshDropped()) return;
           refreshRevalidates = target === docURL() && STRING_INDEX_OF(target, '#') < 0;
           try { locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh'); } finally { refreshRevalidates = false; }
         }, delay);
       }
-      if (document.readyState === 'complete') startTimer();
-      else EVENT_TARGET_ADD(g, 'load', startTimer, { __proto__: null, once: true });
+      if (native.loadEnded()) startTimer();
+      else refreshWaiting = startTimer;
     }
     native.setRefreshHook(declarativeRefresh);
 
@@ -2145,7 +2157,7 @@
       def(g.HTMLFormElement.prototype, 'reset', function reset() { native.resetForm(this); });
 
     // window.stop() aborts the navigation under way, then the loading of the document (its parser).
-    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.stopLoading(); });
+    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.dropRefresh(refreshAccepted); native.stopLoading(); });
 
     // A frame's earlier document leaves its entries on the frame element for the one that replaces it.
     (function () {
