@@ -168,7 +168,7 @@ static int position_place(struct layout_tree *tree, struct layout_box *box, cons
 static int position_place_once(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_height_limit(const struct css_length *limit, layout_unit area_height, layout_unit frame, layout_unit *bound);
 static void position_content_width(struct css_length *length, layout_unit area_width, layout_unit frame);
-static void position_parent_area(struct layout_box *box);
+static void position_parent_area(const struct layout_tree *tree, struct layout_box *box);
 static int position_place_fallbacks(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_restore(struct layout_tree *tree, struct layout_box *box, const struct layout_box *saved);
 static int position_fits(const struct layout_box *box, const struct position_block *containing);
@@ -3318,6 +3318,7 @@ position_content_width(
 /* Gives a box whose static position fills its parent's content box the area from there to the far edges (a fieldset's legend takes the room before it). */
 static void
 position_parent_area(
+	const struct layout_tree *tree,
 	struct layout_box *box)
 {
 	const struct layout_box *parent;
@@ -3328,6 +3329,12 @@ position_parent_area(
 	parent = box->parent;
 	left = parent->x + parent->border[CSS_LEFT] + parent->padding[CSS_LEFT];
 	top = parent->y + parent->border[CSS_TOP] + parent->padding[CSS_TOP];
+
+	/* A box fixed to the viewport has the scroll in its static position already (position_place): its parent's box moves with it. */
+	if (box->static_scrolled) {
+		left += tree->scroll_x;
+		top += tree->scroll_y;
+	}
 
 	/* The static position names the area's left or right edge, and its top. */
 	box->static_x_area_width = left + parent->width - box->static_x;
@@ -3414,7 +3421,7 @@ position_place_once(
 	 * https://drafts.csswg.org/css-flexbox-1/#abspos-items
 	 */
 	if (box->static_fills_parent && box->parent != NULL)
-		position_parent_area(box);
+		position_parent_area(tree, box);
 
 	/* Insets and sizes with anchor functions are finished against the containing block. */
 	if (layout_anchor_wanted(box)) {
