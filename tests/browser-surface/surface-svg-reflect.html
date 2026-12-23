@@ -9,11 +9,14 @@
   value the specification gives it, a write changes the attribute, animVal cannot be
   written, and a member used on a receiver of another interface is a TypeError.  A length
   in a unit SVGLength does not name has the unit type 0 and keeps its unit when its number
-  is written.  A length in a relative unit reads as 0 user units.  The transform lists are
+  is written.  A percentage is of the viewBox or the size of the svg element around (the
+  content box of the outermost one, which is its own viewport), em of the element's font
+  size, ex of half of it, rem of the root's; an element outside the document throws a
+  NotSupportedError, one that has no box reads percentages as 0.  The transform lists are
   not there.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
 -->
 <html><body>
-<svg id="s">
+<svg id="s" style="width:400px;height:100px">
   <circle id="c" r="3"/><ellipse id="e"/><line id="ln"/><rect id="r" width="10"/><use id="u"/><image id="im"/>
   <defs>
     <linearGradient id="lg"/><radialGradient id="rg"/><pattern id="p"/><mask id="m"/><marker id="mk"/><clipPath id="cp"/>
@@ -25,7 +28,22 @@
     <linearGradient><stop id="stop"/></linearGradient>
   </defs>
 </svg>
-<iframe id="frame" srcdoc="<svg><circle id='inner' r='2'/></svg>"></iframe>
+<div style="width:400px">
+  <svg id="padded" width="100%" height="40" style="display:block;padding:5px"><rect id="padded-rect" width="50%" height="50%"/></svg>
+  <span><svg id="inline" style="width:100px;height:50px;padding:5px"><rect id="inline-rect" width="50%" height="50%"/></svg></span>
+  <svg id="ems" width="2em" height="3ex" style="display:block;font-size:30px"><rect id="ems-rect" width="2em" height="1ex" style="font-size:8px"/></svg>
+  <svg id="boxed" viewBox="0 0 200 100" width="400" height="400">
+    <rect id="boxed-rect" x="10%" y="10%" width="50%" height="50%" rx="10%"/><circle id="boxed-circle" r="10%"/>
+    <linearGradient id="boxed-gradient" x1="10%"/>
+    <svg id="nested" width="50%" height="50%"><rect id="nested-rect" width="50%" height="50%"/></svg>
+    <svg viewBox="0 0 30 40"><rect id="nested-boxed-rect" width="50%" height="50%"/></svg>
+  </svg>
+  <svg id="zero" width="0" height="0"><rect id="zero-rect" width="50%"/></svg>
+  <div style="display:none"><svg id="unshown" viewBox="0 0 200 100" width="50%"><rect id="unshown-rect" width="50%" height="2em"/></svg></div>
+  <svg width="200" height="100"><foreignObject width="80" height="60"><svg id="foreign" style="width:40px;height:30px"><rect id="foreign-rect" width="50%"/></svg></foreignObject></svg>
+  <div id="host"></div>
+</div>
+<iframe id="frame" srcdoc="<svg style='width:100px;height:50px'><circle id='inner' r='2'/><rect id='inner-rect' width='50%'/></svg>"></iframe>
 <script>
 var failed = 0, passed = 0;
 function check(name, ok, why) {
@@ -78,8 +96,11 @@ throws('length-new-one-argument', function () { c.cx.baseVal.newValueSpecifiedUn
 throws('length-new-unknown', function () { c.cx.baseVal.newValueSpecifiedUnits(0, 1); }, 'NotSupportedError');
 throws('length-convert-animval', function () { c.cx.animVal.convertToSpecifiedUnits(5); }, 'NoModificationAllowedError');
 c.setAttribute('cx', '50%');
-same('length-percent', length(c.cx), [2, 50, '50%', 0]);
-throws('length-percent-to-px', function () { c.cx.baseVal.convertToSpecifiedUnits(5); }, 'NotSupportedError');
+same('length-percent', length(c.cx), [2, 50, '50%', 200]);
+c.cx.baseVal.convertToSpecifiedUnits(5);
+same('length-percent-to-px', c.getAttribute('cx'), '200px');
+c.cx.baseVal.convertToSpecifiedUnits(2);
+same('length-px-to-percent', c.getAttribute('cx'), '50%');
 c.cx.baseVal.convertToSpecifiedUnits(2);
 same('length-percent-unchanged', c.getAttribute('cx'), '50%');
 c.cx.baseVal.valueInSpecifiedUnits = 25;
@@ -87,7 +108,7 @@ same('length-percent-specified-write', c.getAttribute('cx'), '25%');
 c.cx.baseVal.value = 3;
 same('length-percent-value-write', c.getAttribute('cx'), '3');
 c.setAttribute('cx', '2em');
-same('length-em', length(c.cx), [3, 2, '2em', 0]);
+same('length-em', length(c.cx), [3, 2, '2em', 32]);
 c.cx.baseVal.valueAsString = '5mm';
 same('length-string-write', c.getAttribute('cx'), '5mm');
 throws('length-string-bad', function () { c.cx.baseVal.valueAsString = 'junk'; }, 'SyntaxError');
@@ -95,7 +116,7 @@ c.setAttribute('cx', 'junk');
 same('length-invalid', length(c.cx), [1, 0, '0', 0]);
 
 // Missing values that are not 0, and the other elements' lengths.
-same('default-svg', [length(s.width), length(s.height), length(s.x)], [[2, 100, '100%', 0], [2, 100, '100%', 0], [1, 0, '0', 0]]);
+same('default-svg', [length(s.width), length(s.height), length(s.x)], [[2, 100, '100%', 400], [2, 100, '100%', 100], [1, 0, '0', 0]]);
 same('default-linear', [lg.x1.baseVal.valueAsString, lg.y1.baseVal.valueAsString, lg.x2.baseVal.valueAsString, lg.y2.baseVal.valueAsString],
      ['0%', '0%', '100%', '0%']);
 same('default-radial', ['cx', 'cy', 'r', 'fx', 'fy', 'fr'].map(function (n) { return $('rg')[n].baseVal.valueAsString; }),
@@ -218,7 +239,10 @@ check('transform-absent', !('transform' in $('cp')) && !('gradientTransform' in 
 
 // Units SVGLength does not name, and functions.  101.6Q is 96px.
 c.setAttribute('cx', '2rem');
-same('length-rem', [c.cx.baseVal.unitType, c.cx.baseVal.valueInSpecifiedUnits, c.cx.baseVal.valueAsString], [0, 2, '2rem']);
+same('length-rem', length(c.cx), [0, 2, '2rem', 32]);
+c.cx.baseVal.convertToSpecifiedUnits(5);
+same('length-rem-to-px', c.getAttribute('cx'), '32px');
+c.setAttribute('cx', '2rem');
 c.cx.baseVal.valueInSpecifiedUnits = 3;
 same('length-rem-specified-write', c.getAttribute('cx'), '3rem');
 c.setAttribute('cx', '1vw');
@@ -259,11 +283,61 @@ r.width.baseVal.value = 12;
 same('write-observed', observer.takeRecords().map(function (m) { return m.attributeName; }), ['width']);
 observer.disconnect();
 s.removeAttribute('viewBox');
+s.style.width = '';
 s.width.baseVal.value = 120;
 var wide = s.getBoundingClientRect().width;
 s.width.baseVal.value = 90;
 same('write-laid-out', [wide, s.getBoundingClientRect().width], [120, 90]);
 s.removeAttribute('width');
+
+// Relative lengths: a percentage of the content box of an outermost svg element, padding apart.
+function values(id, names) { return names.map(function (n) { return $(id)[n].baseVal.value; }); }
+same('percent-content-box', [values('padded', ['width', 'height']), values('padded-rect', ['width', 'height'])], [[400, 40], [200, 20]]);
+same('percent-inline-svg', [values('inline', ['width', 'height']), values('inline-rect', ['width', 'height'])], [[100, 50], [50, 25]]);
+$('padded').style.width = '300px';
+same('percent-live', [values('padded', ['width']), values('padded-rect', ['width'])], [[300], [150]]);
+
+// em and ex of the element's own font size.
+same('em-and-ex', [values('ems', ['width', 'height']), values('ems-rect', ['width', 'height'])], [[60, 45], [16, 4]]);
+
+// Percentages in a viewBox: across, down, and the diagonal sqrt((200^2 + 100^2) / 2) for a radius.
+same('percent-view-box', values('boxed-rect', ['x', 'y', 'width', 'height', 'rx']), [20, 10, 100, 50, 20]);
+same('percent-diagonal', $('boxed-circle').r.baseVal.value, Math.fround(Math.sqrt(25000) / 10));
+same('percent-gradient', $('boxed-gradient').x1.baseVal.value, 20);
+same('percent-nested', [values('nested', ['width', 'height']), values('nested-rect', ['width', 'height']), values('nested-boxed-rect', ['width', 'height'])],
+     [[100, 50], [50, 25], [15, 20]]);
+same('percent-foreign-object', [values('foreign', ['width']), values('foreign-rect', ['width'])], [[40], [20]]);
+var br = $('boxed-rect');
+br.setAttribute('width', '5px');
+br.width.baseVal.convertToSpecifiedUnits(2);
+same('convert-to-view-box-percent', br.getAttribute('width'), '2.5%');
+br.width.baseVal.newValueSpecifiedUnits(5, 32);
+br.width.baseVal.convertToSpecifiedUnits(3);
+same('convert-to-em', br.getAttribute('width'), '2em');
+
+// A viewport of no size, and an svg element that is not shown: percentages are 0, the font's units are not.
+same('percent-zero-viewport', [values('zero', ['width']), values('zero-rect', ['width'])], [[0], [0]]);
+$('zero-rect').setAttribute('width', '5px');
+$('zero-rect').width.baseVal.convertToSpecifiedUnits(2);
+same('convert-zero-viewport', $('zero-rect').getAttribute('width'), '0%');
+same('unshown', [values('unshown', ['width']), values('unshown-rect', ['width', 'height'])], [[0], [0, 32]]);
+
+// A shadow tree is in the document.
+var shadow = $('host').attachShadow({ mode: 'open' });
+shadow.innerHTML = '<svg width="200" height="100"><rect width="50%"/></svg>';
+same('percent-shadow', shadow.querySelector('rect').width.baseVal.value, 100);
+
+// Outside the document there is nothing to measure against; the number can still be written.
+var loose = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+['50%', '2em', '2ex', '2rem', '1vw'].forEach(function (text) {
+  loose.setAttribute('width', text);
+  throws('detached-value ' + text, function () { return loose.width.baseVal.value; }, 'NotSupportedError');
+});
+throws('detached-convert', function () { loose.width.baseVal.convertToSpecifiedUnits(5); }, 'NotSupportedError');
+loose.width.baseVal.valueInSpecifiedUnits = 3;
+same('detached-specified-write', loose.getAttribute('width'), '3vw');
+loose.setAttribute('width', '4px');
+same('detached-absolute', loose.width.baseVal.value, 4);
 
 // A wrapper keeps its element and takes the realm of its element's window.
 var kept = (function () {
@@ -283,6 +357,7 @@ function done() {
   done_called = true;
   var w = frame.contentWindow, inner = w.document.getElementById('inner');
   check('frame-realm', inner.r instanceof w.SVGAnimatedLength && inner.r.baseVal instanceof w.SVGLength && !(inner.r instanceof SVGAnimatedLength) && inner.r.baseVal.value === 2, 'the realm');
+  same('frame-percent', w.document.getElementById('inner-rect').width.baseVal.value, 50);
   check('frame-surface-realm', inner.transform === undefined && inner.cx instanceof w.SVGAnimatedLength, 'the realm of the table\'s wrappers');
   var borrowed = Object.getOwnPropertyDescriptor(SVGCircleElement.prototype, 'cy').get.call(inner);
   check('frame-borrowed-getter', borrowed instanceof w.SVGAnimatedLength && borrowed === inner.cy, 'the wrapper is the element window\'s');

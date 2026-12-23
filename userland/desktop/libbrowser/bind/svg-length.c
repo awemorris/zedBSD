@@ -12,9 +12,10 @@
  *
  * A length is read from its content attribute each time and written back to
  * it.  A length in a unit SVGLength does not name (rem, vw, calc() and the
- * like) has the unit type 0.  A length in a relative unit keeps its unit and
- * number, but what it is in user units is not computed here (that needs the
- * viewport and the font), so its value is 0.
+ * like) has the unit type 0.  A length in a relative unit (a percentage, em,
+ * ex or rem) is worked out in user units when it is asked for
+ * (svg-viewport.c); the other relative units and calc() and var() are not,
+ * and their value is 0.
  */
 
 #include "bind/internal.h"
@@ -31,8 +32,9 @@
 /* The last unit of SVGLength. */
 #define SVG_LENGTH_UNIT_LAST		10
 
-/* The place of Q in the units SVGLength does not name (it is absolute), and the code of a value that is a function. */
+/* The places of Q (which is absolute) and rem in the units SVGLength does not name, and the code of a value that is a function. */
 #define SVG_LENGTH_UNIT_Q		(SVG_LENGTH_UNIT_LAST + 1)
+#define SVG_LENGTH_UNIT_REM		(SVG_LENGTH_UNIT_LAST + 2)
 #define SVG_LENGTH_UNIT_FUNCTION	(-1)
 
 /* What svg_length_read and svg_length_write are asked for. */
@@ -178,7 +180,7 @@ static int svg_length_write(struct vm_realm *realm, vm_value receiver, vm_value 
 static int svg_length_current(const struct svg_reflect *state, double *number, int *unit);
 static int svg_length_parse(const struct vm_string *text, double *number, int *unit);
 static int svg_length_format(double number, int unit, char *text, size_t capacity);
-static int svg_length_factor(int unit, double *factor);
+static int svg_length_factor(struct vm_realm *realm, const struct svg_reflect *state, int unit, double *factor);
 static int svg_length_publish(struct svg_reflect *state, double number, int unit);
 static int svg_length_is_function(const char *text);
 static int svg_length_function_text(struct vm_realm *realm, const struct svg_reflect *state, vm_value *result);
@@ -812,19 +814,26 @@ svg_convert_units(
 	if (error == 0 && (unit < 1 || unit > SVG_LENGTH_UNIT_LAST))
 		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length unit is not one that can be set.");
 
-	/* The length as it is now; a relative unit converts only to itself. */
+	/* The length as it is now, and the size of one of each unit: a relative one must be one that is worked out. */
 	if (error == 0)
 		error = svg_length_current(state, &number, &current);
+	from = 0;
+	to = 0;
+	if (error == 0)
+		error = svg_length_factor(realm, state, current, &from);
+	if (error == 0)
+		error = svg_length_factor(realm, state, unit, &to);
+	if (error == ENOTSUP)
+		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length cannot be converted.");
+
+	/* The same size in the new unit; a unit of no size (a viewport of none) gives 0, and a float bounds it. */
 	if (error == 0 && current != unit) {
-		from = 0;
-		to = 0;
-		error = svg_length_factor(current, &from);
-		if (error == 0)
-			error = svg_length_factor(unit, &to);
-		if (error == ENOTSUP)
-			error = bind_throw_dom(realm, "NotSupportedError", "Relative SVG unit conversion is not implemented.");
-		if (error == 0)
-			number = (float)(number * from / to);
+		number = to > 0.0 ? number * from / to : 0.0;
+		if (number > FLT_MAX)
+			number = FLT_MAX;
+		if (number < -FLT_MAX)
+			number = -FLT_MAX;
+		number = (float)number;
 	}
 
 	if (error == 0)
@@ -965,11 +974,11 @@ svg_length_read(
 	if (error != 0)
 		return error;
 
-	/* A relative unit or a function has no size in user units here, so its value is 0. */
+	/* A relative unit is worked out now; a unit that is not, or a function, has the value 0. */
 	error = svg_length_current(state, &number, &unit);
 	if (error == 0 && mode == SVG_LENGTH_VALUE) {
 		factor = 0;
-		error = svg_length_factor(unit, &factor);
+		error = svg_length_factor(realm, state, unit, &factor);
 		if (error == ENOTSUP) {
 			error = 0;
 			factor = 0;
@@ -1399,42 +1408,71 @@ svg_length_format(
 	return 0;
 }
 
-/* Converts only numeric and absolute CSS length units with their specified native user-unit scale. */
+/*
+ * Gives how many user units one of a unit is for the record's attribute:
+ * the absolute units' own size at 96 CSS pixels per inch, or what a relative
+ * one is a part of.  ENOTSUP for a unit that is not worked out and for a
+ * function; a relative unit of an element outside a document throws.
+ */
 static int
 svg_length_factor(
+	struct vm_realm *realm,
+	const struct svg_reflect *state,
 	int unit,
 	double *factor)
 {
-	/* Each absolute length has a real conversion factor at 96 CSS pixels per inch. */
+	int basis;
+	int error;
+
+	/* Each absolute length has its conversion factor; the relative ones name their basis. */
 	switch (unit) {
 	case 1:
 	case 5:
 		*factor = 1;
+		return 0;
+	case 2:
+		basis = SVG_LENGTH_BASIS_VIEWPORT;
+		break;
+	case 3:
+		basis = SVG_LENGTH_BASIS_FONT;
+		break;
+	case 4:
+		basis = SVG_LENGTH_BASIS_HALF_FONT;
 		break;
 	case 6:
 		*factor = 96.0 / 2.54;
-		break;
+		return 0;
 	case 7:
 		*factor = 96.0 / 25.4;
-		break;
+		return 0;
 	case 8:
 		*factor = 96;
-		break;
+		return 0;
 	case 9:
 		*factor = 96.0 / 72.0;
-		break;
+		return 0;
 	case 10:
 		*factor = 16;
-		break;
+		return 0;
 	case SVG_LENGTH_UNIT_Q:
 		*factor = 96.0 / 101.6;
+		return 0;
+	case SVG_LENGTH_UNIT_REM:
+		basis = SVG_LENGTH_BASIS_ROOT_FONT;
 		break;
-	default:
-		/* A relative unit or a function: its size is not known here. */
+	case SVG_LENGTH_UNIT_FUNCTION:
 		return ENOTSUP;
+	default:
+		basis = SVG_LENGTH_BASIS_UNKNOWN;
+		break;
 	}
 
-	/* Succeeded: this scalar uses an implemented actual absolute scale. */
+	/* The size the relative unit is a part of now. */
+	error = bind_svg_length_basis(realm, state->owner, state->attribute, basis, factor);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: one of the unit in user units. */
 	return 0;
 }
 

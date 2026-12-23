@@ -31,6 +31,15 @@ enum svg_reflect_kind {
 	SVG_REFLECT_TRANSFORMS
 };
 
+/* What a relative length is a part of (bind_svg_length_basis). */
+enum svg_length_basis {
+	SVG_LENGTH_BASIS_VIEWPORT,   /* a percentage */
+	SVG_LENGTH_BASIS_FONT,       /* em */
+	SVG_LENGTH_BASIS_HALF_FONT,  /* ex */
+	SVG_LENGTH_BASIS_ROOT_FONT,  /* rem */
+	SVG_LENGTH_BASIS_UNKNOWN     /* a unit that is not worked out (vw, ch and the like) */
+};
+
 /*
  * One attribute of one element that a script has asked for.  The element
  * keeps a list of them, so that every read gives the same objects; each of
@@ -78,6 +87,9 @@ int bind_svg_reflect_this(struct vm_realm *realm, vm_value receiver, struct svg_
 int bind_svg_reflect_format(double number, char *text, size_t capacity);
 /* Writes text to the record's content attribute (svg-reflect.c). */
 int bind_svg_reflect_write(struct svg_reflect *state, const char *text);
+
+/* Gives how many user units one of a relative unit is for an element's attribute (svg-viewport.c). */
+int bind_svg_length_basis(struct vm_realm *realm, struct dom_element *element, const char *attribute, int basis, double *size);
 
 /* The getters of the table's SVG members, one for each kind of attribute (svg-reflect.c). */
 int bind_svg_reflect_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
