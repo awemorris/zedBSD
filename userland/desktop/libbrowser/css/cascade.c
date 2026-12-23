@@ -10781,8 +10781,11 @@ cascade_pseudo_class(
 		/* The element the document's URL fragment names. */
 		return element->node.document->target == &element->node;
 	case CSS_PSEUDO_POPOVER_OPEN:
-		/* A popover that is showing. */
-		return element->popover_open;
+		/* A popover that is showing (a modal dialog is in the top layer too, but is no popover). */
+		return element->popover_open != 0 && !element->dialog_modal;
+	case CSS_PSEUDO_MODAL:
+		/* A dialog shown as a modal one. */
+		return element->popover_open != 0 && element->dialog_modal;
 	default:
 		return 0;
 	}

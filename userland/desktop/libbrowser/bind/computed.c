@@ -992,6 +992,8 @@ computed_pseudo_of(
 		return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
 	if (strcmp(word, "marker") == 0)
 		return CSS_PSEUDO_ELEMENT_MARKER;
+	if (strcmp(word, "backdrop") == 0)
+		return CSS_PSEUDO_ELEMENT_BACKDROP;
 	if (strncmp(word, "view-transition", 15) != 0)
 		return 0;
 	pseudo = 0;

@@ -111,6 +111,8 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_FIRST_LINE 11
 /* A list item's marker, whose style only scripts ask for (it makes no box of its own here). */
 #define CSS_PSEUDO_ELEMENT_MARKER 12
+/* The box drawn behind an element in the top layer (a modal dialog, an open popover), over the rest of the page. */
+#define CSS_PSEUDO_ELEMENT_BACKDROP 13
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1

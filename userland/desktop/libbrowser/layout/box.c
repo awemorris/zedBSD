@@ -21,6 +21,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +76,7 @@ static int box_fonts_inline_level(const struct layout_box *box);
 static int box_positioned_inline(const struct layout_box *box);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
+static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo, int depth);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
@@ -2027,10 +2029,13 @@ box_build_element(
 		box->has_baseline = 0;
 	}
 
-	/* The box goes under its parent, or is the root. */
+	/* The box goes under its parent (after the ::backdrop of an element in the top layer), or is the root. */
 	if (parent == NULL) {
 		tree->root = box;
 	} else {
+		error = box_build_backdrop(tree, css, element, style, parent);
+		if (error != 0)
+			goto done;
 		box_append(parent, box);
 	}
 
@@ -2962,6 +2967,54 @@ box_quote_append(
 	for (index = 0; error == 0 && index < quotes->strings[pair * 2U + (open ? 0U : 1U)]->length; index++)
 		error = wb_units_append_code_point(text, vm_string_at(quotes->strings[pair * 2U + (open ? 0U : 1U)], index));
 	return error;
+}
+
+/*
+ * Builds the ::backdrop box of an element in the top layer (a modal dialog, an open popover, or one a transition keeps
+ * there) when some rule names it: an empty block under the element's parent, just before the element's box, so that it
+ * is drawn under the element and over the rest of the page.  Like the element, it is above every z-index.
+ */
+static int
+box_build_backdrop(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *element_style,
+	struct layout_box *parent)
+{
+	struct css_style *style;
+	struct layout_box *generated;
+	int error;
+
+	/* Only an element in the top layer has one, and only when some rule names it. */
+	if ((element_style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_BACKDROP)) == 0 ||
+	    (element->popover_open == 0 && element_style->overlay == 0))
+		return 0;
+
+	/* Its style, inherited from the element's. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_BACKDROP, element_style, style);
+	if (error != 0 || style->display == CSS_DISPLAY_NONE) {
+		free(style);
+		return error;
+	}
+
+	/* A block out of the flow, in the top layer. */
+	style->display = CSS_DISPLAY_BLOCK;
+	if (style->position != CSS_POSITION_ABSOLUTE)
+		style->position = CSS_POSITION_FIXED;
+	style->z_index = INT_MAX;
+	style->z_index_auto = 0;
+	generated = box_new(tree, LAYOUT_BLOCK, NULL, style, box_writable(style, NULL, parent, 0, 1, CSS_FLOAT_NONE, 0));
+	free(style);
+	if (generated == NULL)
+		return ENOMEM;
+	generated->out_of_flow = 1;
+	generated->pseudo = CSS_PSEUDO_ELEMENT_BACKDROP;
+	box_append(parent, generated);
+	return 0;
 }
 
 /*

@@ -108,6 +108,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "scope", CSS_PSEUDO_SCOPE },
 	{ "target", CSS_PSEUDO_TARGET },
 	{ "popover-open", CSS_PSEUDO_POPOVER_OPEN },
+	{ "modal", CSS_PSEUDO_MODAL },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
 	{ NULL, 0 }
@@ -3510,6 +3511,11 @@ parser_pseudo_element(
 	/* A list item's marker. */
 	simple->pseudo = CSS_PSEUDO_ELEMENT_MARKER;
 	if (css_ident_equal(token, "marker"))
+		return;
+
+	/* The box behind an element in the top layer. */
+	simple->pseudo = CSS_PSEUDO_ELEMENT_BACKDROP;
+	if (css_ident_equal(token, "backdrop"))
 		return;
 
 	/* Any other (::placeholder, ::-webkit-scrollbar ...) is not drawn. */
