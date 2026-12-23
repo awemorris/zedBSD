@@ -937,7 +937,9 @@ page_scan_release(
 
 	/* The policy read ahead. */
 	bind_csp_set_free(scan->csp);
+	scan->csp = NULL;
 	free(scan->csp_self);
+	scan->csp_self = NULL;
 }
 
 /*
