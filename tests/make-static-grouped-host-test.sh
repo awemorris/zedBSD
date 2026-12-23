@@ -1,6 +1,8 @@
 #!/bin/sh
-# Host test of make's static pattern rules (targets: pattern: prerequisites)
-# and grouped targets (targets &: prerequisites).
+# Host test of make's static pattern rules (targets: pattern: prerequisites),
+# grouped targets (targets &: prerequisites), pattern rules with several
+# target patterns, .WAIT in pattern rules, what make says when nothing was to
+# be done, and the recipe after a ;.
 #
 #   sh tests/make-static-grouped-host-test.sh [WORKDIR]
 #
@@ -142,7 +144,7 @@ a b c &: src
 src: ; @touch src
 EOF
 expect "grouped: -j4 runs the recipe once" "$D" "make a" -j4
-expect "grouped: up to date" "$D" ""
+expect "grouped: up to date" "$D" "make: Nothing to be done for 'all'."
 rm -f "$D/b"
 expect "grouped: one missing" "$D" "make a"
 touch "$D/src"
@@ -151,7 +153,7 @@ rm -f "$D/a" "$D/b" "$D/c"
 expect "grouped: -t touches all" "$D" "touch a
 touch b
 touch c" -t
-expect "grouped: after -t" "$D" ""
+expect "grouped: after -t" "$D" "make: Nothing to be done for 'all'."
 
 # The prerequisites another rule gives a member are made before the
 # recipe, and a member that is out of date runs it.
@@ -167,7 +169,7 @@ x:
 EOF
 expect "grouped: a member's own prerequisite" "$D" "x
 gen a"
-expect "grouped: then up to date" "$D" ""
+expect "grouped: then up to date" "$D" "make: Nothing to be done for 'all'."
 rm -f "$D/a"
 expect "grouped: goal b with a missing" "$D" "gen b" b
 
@@ -185,6 +187,167 @@ expect "grouped: &:: is not grouped" "$D" \
 "Makefile:2: warning: &:: is read as ::; its targets are not grouped
 gen a
 gen b"
+
+# A pattern rule with several target patterns runs its recipe once for the
+# targets of one stem, whichever is needed first.
+D=$WORK/pattern
+mkdir -p "$D/sub"
+: >"$D/x.c"
+: >"$D/sub/y.c"
+cat >"$D/Makefile" <<'EOF'
+all: x.a x.b sub/y.b sub/y.a
+%.a %.b: %.c
+	@echo "make $@ from $< stem $*"; touch $*.a $*.b
+x.b: extra
+extra:
+	@echo extra; touch extra
+EOF
+expect "pattern: one run for each stem" "$D" "extra
+make x.a from x.c stem x
+make sub/y.b from sub/y.c stem sub/y"
+expect "pattern: up to date" "$D" "make: Nothing to be done for 'all'."
+sleep 1
+touch "$D/extra"
+expect "pattern: a prerequisite of the other target" "$D" \
+"make x.a from x.c stem x" x.a
+rm -f "$D/x.b"
+expect "pattern: the other missing" "$D" "make: 'x.a' is up to date." x.a
+expect "pattern: the missing one" "$D" "make x.b from x.c stem x"
+touch "$D/x.c" "$D/sub/y.c"
+expect "pattern: -t touches what is needed" "$D" "touch x.a" -t x.a
+
+# With -j the targets needed at the same time do not each start it.
+D=$WORK/patternj
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+all: x.a x.b
+%.a %.b: %.c
+	@echo "make $@"; sleep 0.3; touch $*.a $*.b
+x.c:
+	@sleep 0.2; touch x.c
+EOF
+expect "pattern: -j4 runs the recipe once" "$D" "make x.a" -j4
+
+# A target that the recipe does not make is warned about; one that has a
+# recipe of its own is not made by the pattern rule.
+D=$WORK/patternw
+mkdir -p "$D"
+: >"$D/x.c"
+cat >"$D/Makefile" <<'EOF'
+all: x.a x.b x.d
+%.a %.b %.d: %.c
+	@echo "make $@"; touch $*.a
+x.d:
+	@echo own; touch x.d
+EOF
+expect "pattern: a target that was not made" "$D" "make x.a
+Makefile:3: warning: pattern recipe did not update peer target 'x.b'.
+own"
+
+# .WAIT among the prerequisites of a pattern rule, order-only ones too, is
+# not a prerequisite, does not become $<, and with -j holds the ones after it.
+D=$WORK/wait
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+%.one: .WAIT a .WAIT b | c .WAIT d
+	@echo "$@ [$<] [$^] [$|]"
+%.two: a .WAIT b
+	@echo "$@ [$<] [$^]"
+%.three: | a .WAIT b
+	@echo "$@ [$<] [$^] [$|]"
+%.none: a .WAIT nosuch
+	@echo "$@"
+a b c d:
+	@echo "start $@"; sleep 0.2; echo "end $@"
+EOF
+expect "wait: automatic variables" "$D" "start a
+end a
+start b
+end b
+start c
+end c
+start d
+end d
+x.one [a] [a b] [c d]" x.one
+expect "wait: -j4" "$D" "start a
+end a
+start b
+end b
+x.two [a] [a b]" -j4 x.two
+expect "wait: -j4, order-only" "$D" "start a
+end a
+start b
+end b
+x.three [] [] [a b]" -j4 x.three
+expect "wait: a prerequisite that cannot be made" "$D" \
+"make: *** No rule to make target 'x.none'.  Stop." x.none
+
+# A goal for which no command was started says so, also when it has no
+# recipe of its own; one whose prerequisites were made does not.
+D=$WORK/nothing
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+all: x
+x:
+	@echo gen; touch x
+empty: ;
+blank:
+	$(NOTHING)
+EOF
+expect "nothing: a prerequisite was made" "$D" "gen"
+expect "nothing: all up to date" "$D" "make: Nothing to be done for 'all'."
+expect "nothing: each goal by itself" "$D" "make: Nothing to be done for 'all'.
+make: 'x' is up to date." all x
+expect "nothing: -s" "$D" "" -s
+expect "nothing: -n" "$D" "make: Nothing to be done for 'all'." -n
+expect "nothing: an empty recipe" "$D" "make: 'empty' is up to date." empty
+expect "nothing: a command that expands to nothing" "$D" \
+"make: 'blank' is up to date." blank
+rm -f "$D/x"
+expect "nothing: -n shows a command" "$D" "echo gen; touch x" -n
+
+# A recipe after ; is kept as it is written: a # in it, escaped or not, goes
+# to the shell, and so does a backslash-newline.  Elsewhere # is a comment.
+D=$WORK/semicolon
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+V = a;b # comment; not a recipe
+W = a\#b
+R = expanded:
+all: one two \
+  three # comment ; not a recipe
+	@echo "all $^"
+one: ; @echo "x#y;z" # comment
+two: w\#1 ; @echo '$^ \#' "$(V) $(W)"
+three: ; @echo "a \
+	b"; \
+	echo "c#d"
+w\#1: # comment
+	@echo "w#$@"
+x.o: %.o: %.c ; @echo "$< # $*"
+x.c y.c: ; @:
+%.p: %.c ; @echo "$@ # $<"
+$(R) x.c ; @echo "$@ # $<"
+$(subst x,y,x;x): ; @echo "$@"
+target: T = c;d # comment
+target: ; @echo "[$(T)] #"
+nothing: ; # comment
+EOF
+expect "semicolon: rules" "$D" 'x#y;z
+w#w#1
+w#1 \# a;b a#b
+a b
+c#d
+all one two three'
+expect "semicolon: a static pattern rule" "$D" "x.c # x" x.o
+expect "semicolon: a pattern rule" "$D" "y.p # y.c" y.p
+expect "semicolon: targets from a variable" "$D" "expanded # x.c" expanded
+expect "semicolon: a ; in a reference" "$D" "y;y" "y;y"
+expect "semicolon: a target's variable" "$D" "[c;d] #" target
+expect "semicolon: only a comment" "$D" "# comment" nothing
+printf '; @echo no\n' >"$D/none.mk"
+expect "semicolon: no rule" "$D" \
+"none.mk:1: *** missing rule before recipe.  Stop." -f none.mk
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL
