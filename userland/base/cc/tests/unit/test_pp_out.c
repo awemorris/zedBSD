@@ -498,6 +498,11 @@ test_line_markers(void)
 	check_round_trip("#include \"rec.h\"\nint o;\n");
 	check_round_trip("#define F(x) x\n#include \"e.h\"\nint p;\n");
 
+	/* A '#' that a macro put at the start of a line is written after a space, and read back as text, not as a directive. */
+	case_init(&test, "#define H #\nH define x 1\nH undef x\n");
+	expect_output(&test, "# 2 \"main.c\"\n # define x 1\n # undef x\n");
+	check_round_trip("#define H #\nH define x 1\nH pragma y\nH 5 \"z\"\n");
+
 	/* A #line directive changes the name and the number with no flag. */
 	case_init(&test, "a\n#line 100 \"x.c\"\nb\n");
 	expect_output(&test, "# 1 \"main.c\"\na\n# 100 \"x.c\"\nb\n");

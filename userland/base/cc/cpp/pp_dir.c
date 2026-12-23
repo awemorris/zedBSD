@@ -1135,6 +1135,10 @@ pp_read_raw(
 			if (lexed > 0) {
 				/* A '#' that starts a line begins a directive, which leaves no token. */
 				hash = is_hash(token);
+
+				/* In preprocessed input a '#' after white space is text: the output writes a '#' that a macro made so. */
+				if (pp->options->preprocessed != 0 && (token->flags & PP_TOKEN_LEADING_SPACE) != 0)
+					hash = 0;
 				if (hash && (token->flags & PP_TOKEN_LINE_START) != 0) {
 					read_directive(pp, token);
 				} else {
@@ -1451,7 +1455,7 @@ read_directive(
 	if (status <= 0)
 		return 0;
 
-	/* Preprocessed input has only line markers and #pragma. */
+	/* Preprocessed input has only line markers, #pragma, and the #define and #undef lines that -dD keeps. */
 	if (pp->options->preprocessed != 0 && is_skipped == 0) {
 		kind = find_directive(&name, pp->options->standard);
 		if (name.kind == PP_TOKEN_PP_NUMBER) {
@@ -1460,6 +1464,9 @@ read_directive(
 			directive_line(pp, &loc, 1);
 		} else if (kind == DIRECTIVE_PRAGMA) {
 			directive_pragma(pp, &loc);
+		} else if (kind == DIRECTIVE_DEFINE || kind == DIRECTIVE_UNDEF) {
+			/* No macro is expanded again, so the definition is dropped. */
+			pp_lex_skip_line(pp, source);
 		} else {
 			zc_error(pp->diag, &loc, "preprocessing directive in preprocessed input");
 			pp_lex_skip_line(pp, source);
