@@ -49,6 +49,7 @@ struct outcome {
 	int error;
 	double seconds;
 	size_t peak;
+	const char *reason;
 };
 
 /* Header of every block the counting allocator hands out. */
@@ -89,6 +90,7 @@ static int test_member_decorations(void);
 static int test_nops(void);
 static int test_inline_doubling(void);
 static int test_valid_composites(void);
+static int test_switch_outside_loop(void);
 
 /* The opcodes the modules here use. */
 #define T_OP_EXT_INST_IMPORT 11U
@@ -122,7 +124,9 @@ static int test_valid_composites(void);
 #define T_OP_COMPOSITE_INSERT 82U
 #define T_OP_COPY_OBJECT 83U
 #define T_OP_FADD 129U
+#define T_OP_SELECTION_MERGE 247U
 #define T_OP_LABEL 248U
+#define T_OP_SWITCH 251U
 #define T_OP_RETURN 253U
 #define T_OP_NOP 0U
 
@@ -235,6 +239,8 @@ main(
 		failed |= test_inline_doubling();
 	if (only == 0 || only == 14)
 		failed |= test_valid_composites();
+	if (only == 0 || only == 15)
+		failed |= test_switch_outside_loop();
 
 	/* Any failure fails the test. */
 	if (failed != 0) {
@@ -366,6 +372,7 @@ parse(
 	clock_gettime(CLOCK_MONOTONIC, &end);
 	outcome.seconds = (double)(end.tv_sec - start.tv_sec) + (double)(end.tv_nsec - start.tv_nsec) / 1e9;
 	outcome.peak = peak_bytes;
+	outcome.reason = diagnostic.reason;
 	if (ir != NULL)
 		drv_gpu_shader_ir_free(ir);
 	free(m->word);
@@ -870,4 +877,39 @@ test_valid_composites(void)
 	fragment_epilogue(&m);
 	outcome = parse(&m, 0U);
 	return report("valid composite constants parse", outcome.error == 0, &outcome);
+}
+
+/*
+ * A switch outside every loop whose default is the id 0xFFFFFFFF, which
+ * the parser keeps for "no loop header": the module is refused, but not
+ * as a branch back to a loop's header.
+ */
+static int
+test_switch_outside_loop(void)
+{
+	struct module m;
+	struct outcome outcome;
+	struct fragment f;
+	uint32_t ui;
+	uint32_t selector;
+	uint32_t merge;
+	int back_edge;
+
+	/* A switch on a constant, with no case. */
+	fragment_start(&m, &f);
+	ui = module_id(&m);
+	selector = module_id(&m);
+	module_ins(&m, T_OP_TYPE_INT, 3U, ui, 32U, 0U);
+	module_ins(&m, T_OP_CONSTANT, 3U, ui, selector, 0U);
+	fragment_body(&m, &f);
+	merge = module_id(&m);
+	module_ins(&m, T_OP_SELECTION_MERGE, 2U, merge, 0U);
+	module_ins(&m, T_OP_SWITCH, 2U, selector, 0xFFFFFFFFU);
+	module_ins(&m, T_OP_LABEL, 1U, merge);
+	fragment_epilogue(&m);
+	outcome = parse(&m, 0U);
+
+	/* The reason, where there is one, names no loop. */
+	back_edge = outcome.reason != NULL && strstr(outcome.reason, "loop's header") != NULL;
+	return report("a switch outside a loop is not taken for a back edge", outcome.error != 0 && !back_edge, &outcome);
 }
