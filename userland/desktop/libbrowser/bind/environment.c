@@ -1459,6 +1459,8 @@ bind_scroll_to_fragment(
 
 	/* Reveals the target, then scrolls to it when it is still in the document and has a box. */
 	error = environment_reveal_target(window, target);
+	if (error == 0 && window->host.scroll_reveal != NULL)
+		window->host.scroll_reveal(window->host.context, target);
 	if (error == 0 &&
 	    dom_is_inclusive_ancestor(&window->document->node, target) &&
 	    window->host.node_box != NULL &&
@@ -9160,7 +9162,7 @@ environment_intersection_schedule(
 	task.sequence = window->next_sequence;
 	task.callback = vm_value_cell(window->intersection_notify);
 	task.arguments = VM_VALUE_UNDEFINED;
-	status = wb_vector_push(&window->timers, &task);
+	status = bind_timer_push(window, &task);
 	if (status != 0)
 		return status;
 	window->next_sequence++;
@@ -10210,7 +10212,7 @@ environment_performance_schedule(
 	task.arguments = VM_VALUE_UNDEFINED;
 
 	/* The ordinary timer tracer and retirement path retain and cancel the actual callback. */
-	status = wb_vector_push(&window->timers, &task);
+	status = bind_timer_push(window, &task);
 	if (status != 0)
 		return status;
 

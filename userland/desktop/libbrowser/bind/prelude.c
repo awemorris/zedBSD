@@ -57,6 +57,19 @@ struct prelude_group {
 	size_t count;
 };
 
+/*
+ * What publish asks of one object: which of its names are not members (an
+ * interface object's length, name and prototype, else the prototype's
+ * constructor).  The keys are the heap's atoms.
+ */
+struct prelude_publish {
+	int constructor;
+	vm_value length_key;
+	vm_value name_key;
+	vm_value prototype_key;
+	vm_value constructor_key;
+};
+
 #include "bind/prelude-source.inc"
 #include "bind/prelude-net.inc"
 #include "bind/prelude-intl.inc"
@@ -94,6 +107,8 @@ static int prelude_element_target(struct vm_realm *realm, vm_value this_value, c
 static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_control_user_edited(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -104,6 +119,12 @@ static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratc
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_publish(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static uint32_t prelude_publish_attributes(void *context, vm_value key, uint32_t attributes);
+static int prelude_define(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_name_accessor(struct vm_realm *realm, vm_value accessor, const char *which, const char *prefix, vm_value key);
+static void prelude_trace_descriptor(struct vm_heap *heap, void *context);
+static int prelude_adopt_children(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2124,6 +2145,369 @@ prelude_method(
 	return vm_function_make_method(realm->heap, (struct vm_function *)vm_value_as_cell(f));
 }
 
+/*
+ * publish(object, isConstructor): makes the members of an interface object or
+ * of its prototype enumerable (a class's methods and accessors are not): the
+ * configurable properties with string keys, but not those of the prelude's
+ * own state (a name that starts with _), an interface object's length, name
+ * and prototype, or a prototype's constructor.  A value that is not an object
+ * is left alone.
+ */
+static int
+prelude_publish(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct prelude_publish publish;
+	vm_value object;
+	int is_object;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an object has members to publish. */
+	*result = VM_VALUE_UNDEFINED;
+	object = js_argument(args, count, 0);
+	is_object = vm_value_is_object(object);
+	if (!is_object)
+		return 0;
+
+	/* Which names are not members, by the kind of the object. */
+	publish.constructor = vm_to_boolean(js_argument(args, count, 1));
+	publish.length_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LENGTH);
+	publish.name_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_NAME);
+	publish.prototype_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_PROTOTYPE);
+	publish.constructor_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_CONSTRUCTOR);
+
+	/* All the changes are made at once. */
+	status = vm_object_map_attributes(realm->heap, (struct vm_object *)vm_value_as_cell(object), prelude_publish_attributes, &publish);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the members are enumerable. */
+	return 0;
+}
+
+/* Gives a property's attributes as a published member has them: enumerable, when it is configurable and a member. */
+static uint32_t
+prelude_publish_attributes(
+	void *context,
+	vm_value key,
+	uint32_t attributes)
+{
+	const struct prelude_publish *publish;
+	const struct vm_string *name;
+	int is_string;
+	int is_index;
+
+	/* What is fixed, or enumerable already, stays as it is. */
+	publish = context;
+	if ((attributes & VM_PROPERTY_CONFIGURABLE) == 0U ||
+	    (attributes & VM_PROPERTY_ENUMERABLE) != 0U)
+		return attributes;
+
+	/* A symbol is no member; a string or an index is a string key. */
+	is_string = vm_value_is_string(key);
+	is_index = vm_value_is_int32(key);
+	if (!is_string && !is_index)
+		return attributes;
+
+	/* The prelude's own state starts with _. */
+	if (is_string) {
+		name = (const struct vm_string *)vm_value_as_cell(key);
+		if (name->length != 0U && vm_string_at(name, 0U) == '_')
+			return attributes;
+	}
+
+	/* The names every interface object or prototype has are not members. */
+	if (publish->constructor) {
+		if (key == publish->length_key ||
+		    key == publish->name_key ||
+		    key == publish->prototype_key)
+			return attributes;
+	} else if (key == publish->constructor_key) {
+		return attributes;
+	}
+
+	/* A member: enumerable. */
+	return attributes | VM_PROPERTY_ENUMERABLE;
+}
+
+/*
+ * define(object, key, descriptor): Object.defineProperty(object, key,
+ * descriptor), but the getter and setter of an accessor are methods (they
+ * cannot be constructed) and those with no name of their own are named
+ * "get KEY" and "set KEY", as the browser's own accessors are.
+ */
+static int
+prelude_define(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_descriptor descriptor;
+	struct vm_cell *key_root;
+	vm_value target;
+	vm_value key;
+	int is_object;
+	int is_cell;
+	int done;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The object, then the key. */
+	*result = VM_VALUE_UNDEFINED;
+	target = js_argument(args, count, 0);
+	is_object = vm_value_is_object(target);
+	if (!is_object) {
+		status = vm_throw_type_error(realm, "Object.defineProperty called on non-object");
+		return status;
+	}
+	status = vm_to_key(realm, js_argument(args, count, 1), &key);
+	if (status != 0)
+		return status;
+
+	/* A new key is held while the descriptor's getters run. */
+	key_root = NULL;
+	is_cell = vm_value_is_cell(key);
+	if (is_cell)
+		key_root = vm_value_as_cell(key);
+	status = vm_heap_add_root(realm->heap, &key_root);
+	if (status != 0)
+		return status;
+
+	/* The descriptor, whose values are held while the accessors are named and the property is defined. */
+	status = vm_to_property_descriptor(realm, js_argument(args, count, 2), &descriptor);
+	if (status != 0)
+		goto cleanup;
+	status = vm_heap_add_tracer(realm->heap, prelude_trace_descriptor, &descriptor);
+	if (status != 0)
+		goto cleanup;
+
+	/* The accessors are named before the property takes them. */
+	if ((descriptor.has & VM_HAS_GET) != 0U)
+		status = prelude_name_accessor(realm, descriptor.getter, "get", "get ", key);
+	if (status == 0 && (descriptor.has & VM_HAS_SET) != 0U)
+		status = prelude_name_accessor(realm, descriptor.setter, "set", "set ", key);
+
+	/* The definition, which must be allowed. */
+	done = 0;
+	if (status == 0)
+		status = vm_define_own_property(realm, (struct vm_object *)vm_value_as_cell(target), key, &descriptor, &done);
+	if (status == 0 && !done)
+		status = vm_throw_type_error(realm, "Cannot redefine property");
+	vm_heap_remove_tracer(realm->heap, prelude_trace_descriptor, &descriptor);
+
+cleanup:
+	/* The key no longer crosses a getter. */
+	vm_heap_remove_root(realm->heap, &key_root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object. */
+	*result = target;
+	return 0;
+}
+
+/*
+ * Makes an accessor function a method and gives it the name "PREFIX KEY" when
+ * its name is empty, the key, or the bare which ("get" or "set"), as a
+ * function expression written in a descriptor is.  A value that is no
+ * function, and a symbol key, leave the name.
+ */
+static int
+prelude_name_accessor(
+	struct vm_realm *realm,
+	vm_value accessor,
+	const char *which,
+	const char *prefix,
+	vm_value key)
+{
+	struct vm_function *function;
+	struct vm_object *object;
+	struct vm_string *name;
+	struct vm_string *key_name;
+	struct vm_string *head;
+	struct vm_string *joined;
+	struct vm_property property;
+	vm_value name_key;
+	int callable;
+	int is_string;
+	int is_index;
+	int found;
+	int same;
+	int status;
+
+	/* Only a function object is changed (a callable Proxy is left as it is). */
+	callable = vm_value_is_callable(accessor);
+	if (!callable)
+		return 0;
+	object = (struct vm_object *)vm_value_as_cell(accessor);
+	if (object->kind != VM_KIND_FUNCTION)
+		return 0;
+
+	/* It is a method, as the browser's own accessors are. */
+	function = (struct vm_function *)object;
+	status = vm_function_make_method(realm->heap, function);
+	if (status != 0)
+		return status;
+
+	/* A symbol gives no name. */
+	is_string = vm_value_is_string(key);
+	is_index = vm_value_is_int32(key);
+	if (!is_string && !is_index)
+		return 0;
+	status = vm_to_string(realm, key, &key_name);
+	if (status != 0)
+		return status;
+
+	/* A name of its own (an empty name counts as none) is kept unless it is one of the defaults. */
+	name_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_NAME);
+	found = vm_object_get_own_ordinary(object, name_key, &property);
+	if (found < 0)
+		return -found;
+	if (found > 0) {
+		if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+			return 0;
+		is_string = vm_value_is_string(*property.value);
+		if (!is_string)
+			return 0;
+
+		/* The default names: empty, "get" or "set", or the key. */
+		name = (struct vm_string *)vm_value_as_cell(*property.value);
+		same = vm_string_equal_ascii(name, which);
+		if (name->length != 0U && !same) {
+			same = vm_string_equal(name, key_name);
+			if (!same)
+				return 0;
+		}
+	}
+
+	/* The new name is the prefix and the key. */
+	head = vm_string_from_latin1(realm->heap, (const unsigned char *)prefix, strlen(prefix));
+	if (head == NULL)
+		return ENOMEM;
+	joined = vm_string_concat(realm->heap, head, key_name);
+	if (joined == NULL)
+		return ENOMEM;
+	status = vm_object_define(realm->heap, object, name_key, vm_value_cell(joined), VM_PROPERTY_CONFIGURABLE);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the accessor is named. */
+	return 0;
+}
+
+/* Marks the values of the descriptor define holds. */
+static void
+prelude_trace_descriptor(
+	struct vm_heap *heap,
+	void *context)
+{
+	const struct vm_descriptor *descriptor;
+
+	/* Only the fields present hold values. */
+	descriptor = context;
+	if ((descriptor->has & VM_HAS_VALUE) != 0U)
+		vm_heap_mark_value(heap, descriptor->value);
+	if ((descriptor->has & VM_HAS_GET) != 0U)
+		vm_heap_mark_value(heap, descriptor->getter);
+	if ((descriptor->has & VM_HAS_SET) != 0U)
+		vm_heap_mark_value(heap, descriptor->setter);
+}
+
+/*
+ * adoptChildren(from, to): every function of the global object whose
+ * prototype is from (an interface object made from that one), but not to
+ * itself, takes to as its prototype.
+ */
+static int
+prelude_adopt_children(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *global;
+	struct vm_object *from;
+	struct vm_object *to;
+	struct vm_object *child;
+	vm_value *keys;
+	uint32_t *slots;
+	uint32_t *attributes;
+	vm_value from_value;
+	vm_value to_value;
+	vm_value value;
+	uint32_t properties;
+	uint32_t index;
+	int is_from;
+	int is_to;
+	int callable;
+	int done;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The two interface objects. */
+	*result = VM_VALUE_UNDEFINED;
+	from_value = js_argument(args, count, 0);
+	to_value = js_argument(args, count, 1);
+	is_from = vm_value_is_object(from_value);
+	is_to = vm_value_is_object(to_value);
+	if (!is_from || !is_to)
+		return 0;
+	from = (struct vm_object *)vm_value_as_cell(from_value);
+	to = (struct vm_object *)vm_value_as_cell(to_value);
+
+	/* The global object's properties, listed before any prototype changes (which changes none of them). */
+	global = realm->global;
+	properties = vm_shape_count(global->shape);
+	keys = calloc(properties + 1U, sizeof(*keys));
+	slots = calloc(properties + 1U, sizeof(*slots));
+	attributes = calloc(properties + 1U, sizeof(*attributes));
+	if (keys == NULL ||
+	    slots == NULL ||
+	    attributes == NULL) {
+		free(keys);
+		free(slots);
+		free(attributes);
+		return ENOMEM;
+	}
+	vm_shape_keys(global->shape, keys, slots, attributes);
+
+	/* Each function whose prototype is from takes to instead; a value made later is not yet a function and is passed over. */
+	status = 0;
+	for (index = 0; status == 0 && index < properties; index++) {
+		if ((attributes[index] & VM_PROPERTY_ACCESSOR) != 0U)
+			continue;
+		value = global->slots[slots[index]];
+		callable = vm_value_is_callable(value);
+		if (!callable)
+			continue;
+		child = (struct vm_object *)vm_value_as_cell(value);
+		if (child == to || child->prototype != from)
+			continue;
+		status = vm_set_prototype(realm, child, to, &done);
+	}
+
+	/* The lists are no longer needed. */
+	free(keys);
+	free(slots);
+	free(attributes);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the interface objects made from from inherit from to. */
+	return 0;
+}
+
 /* elementTarget(element, submitter): the target the element's activation names (bind_element_target), or null. */
 static int
 prelude_element_target(
@@ -2304,6 +2688,60 @@ prelude_control_text(
 	if (element->control == NULL || !element->control->dirty)
 		return bind_string(realm, "", result);
 	return bind_units(realm, element->control->value.data, element->control->value.length, result);
+}
+
+/* controlSetCustomError(element, custom): keeps whether setCustomValidity gave the control a message, which :valid and :invalid read. */
+static int
+prelude_control_set_custom_error(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	int custom;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a control. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlSetCustomError: parameter 1 is not an element.");
+
+	/* Succeeded: the control keeps whether it has a message. */
+	custom = vm_to_boolean(js_argument(args, count, 1));
+	status = dom_control_set_custom_error((struct dom_element *)node, custom);
+	*result = VM_VALUE_UNDEFINED;
+	return status;
+}
+
+/* controlUserEdited(element): whether the user's edit made the control's value last (a value a script gave and a reset take that back), as tooLong and tooShort ask. */
+static int
+prelude_control_user_edited(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct dom_element *element;
+	const struct dom_node *node;
+	int edited;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a control. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlUserEdited: parameter 1 is not an element.");
+
+	/* Succeeded: a control that has no state yet was not edited. */
+	element = (const struct dom_element *)node;
+	edited = element->control != NULL && element->control->user_edited;
+	*result = vm_value_boolean(edited);
+	return 0;
 }
 
 /* The form a native's argument is (NULL for anything else). */
@@ -3285,7 +3723,7 @@ prelude_storage_post(
 	task.sequence = target->next_sequence;
 	task.callback = vm_value_cell(target->storage_hook);
 	task.arguments = arguments;
-	error = wb_vector_push(&target->timers, &task);
+	error = bind_timer_push(target, &task);
 	if (error != 0)
 		return error;
 	target->next_sequence++;
@@ -7526,6 +7964,10 @@ bind_submit_form(
 		return status;
 	}
 
+	/* A try to submit counts as the user's interaction with the controls the form owns, unless the form is already submitting or building its entry list. */
+	if (!form->firing_submission_events && !form->constructing_entry_list)
+		dom_form_set_user_validity(form);
+
 	/* The submit event, which a listener may cancel. */
 	status = bind_submit_event(window, form, submitter, canceled);
 
@@ -7864,6 +8306,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlText", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "controlSetCustomError", 2, prelude_control_set_custom_error, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "controlSetCustomError", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "controlUserEdited", 1, prelude_control_user_edited, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "controlUserEdited", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "documentBase", 1, prelude_document_base, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "documentBase", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -7891,6 +8341,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "method", 1, prelude_method, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "method", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "publish", 2, prelude_publish, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "publish", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "define", 3, prelude_define, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "define", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "adoptChildren", 2, prelude_adopt_children, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "adoptChildren", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setHyperlinkFollower", 1, prelude_set_follower, NULL, &function);
 	if (status == 0)

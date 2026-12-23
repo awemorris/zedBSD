@@ -151,7 +151,9 @@ enum css_pseudo_class {
 	CSS_PSEUDO_VALID,
 	CSS_PSEUDO_INVALID,
 	CSS_PSEUDO_IN_RANGE,
-	CSS_PSEUDO_OUT_OF_RANGE
+	CSS_PSEUDO_OUT_OF_RANGE,
+	CSS_PSEUDO_USER_VALID,
+	CSS_PSEUDO_USER_INVALID
 };
 
 /*
@@ -1140,6 +1142,8 @@ struct css_property_rule {
 #define CASCADE_FEATURE_DIR		0x100U
 /* A selector asks of the form a control is in (:default, :indeterminate, :valid, :invalid): a control or a button that comes in or goes out, or changes its form or type, can change the others. */
 #define CASCADE_FEATURE_FORM		0x200U
+/* A selector asks whether a control, a form or a fieldset is valid (:valid, :invalid, :user-valid, :user-invalid): a change that can answer otherwise restyles the form and the fieldsets around it, with all below them. */
+#define CASCADE_FEATURE_VALIDITY	0x400U
 /* A rule is inside @starting-style. */
 #define CASCADE_FEATURE_STARTING	0x80U
 

@@ -13,7 +13,8 @@
  * An __attribute__ list is read where a declaration allows it (among the
  * specifiers, after a declarator, after a tag keyword and after a tag's
  * closing brace) into a struct fe_attrs that the declaration then gives to a
- * symbol or to a tag.  The name of an attribute is looked up with one pair of
+ * symbol or to a tag, and where a statement starts or follows a label, which
+ * reads only fallthrough from it.  The name of an attribute is looked up with one pair of
  * leading and trailing underscores removed.  Attributes that matter are
  * packed, aligned, weak, visibility, section, used and noreturn; others that
  * only describe a function to a warning pass are read and dropped; an
@@ -65,6 +66,7 @@ enum attribute_kind {
 	ATTRIBUTE_MS_ABI,
 	ATTRIBUTE_SYSV_ABI,
 	ATTRIBUTE_REGPARM,
+	ATTRIBUTE_FALLTHROUGH,
 	ATTRIBUTE_IGNORED,
 	ATTRIBUTE_UNSUPPORTED
 };
@@ -128,7 +130,7 @@ static const struct attribute_entry attribute_table[] = {
 	{ "error", ATTRIBUTE_IGNORED },
 	{ "noclone", ATTRIBUTE_IGNORED },
 	{ "no_stack_protector", ATTRIBUTE_IGNORED },
-	{ "fallthrough", ATTRIBUTE_IGNORED },
+	{ "fallthrough", ATTRIBUTE_FALLTHROUGH },
 	{ "alias", ATTRIBUTE_ALIAS },
 	{ "constructor", ATTRIBUTE_CONSTRUCTOR },
 	{ "destructor", ATTRIBUTE_DESTRUCTOR },
@@ -1663,6 +1665,12 @@ fe_builtin_parse_named_attribute(
 		apply_priority(ctx, &loc, name, &attrs->has_destructor_priority, &attrs->destructor_priority);
 		break;
 
+	case ATTRIBUTE_FALLTHROUGH:
+		/* Only a statement made of attributes reads this; anywhere else it has no effect. */
+		attrs->fallthrough = 1;
+		skip_attribute_arguments(ctx);
+		return 0;
+
 	case ATTRIBUTE_IGNORED:
 		skip_attribute_arguments(ctx);
 		return 0;
@@ -2520,7 +2528,7 @@ builtin_expect_probability(
 
 	/* The probability lies from 0.0 to 1.0; a NaN does not. */
 	if (constant.kind == FE_CONST_INT) {
-		in_range = constant.bits <= 1;
+		in_range = constant.bits <= 1 && constant.bits_high == 0;
 	} else {
 		zc_fp_from_int(0, 0, ZC_FP_BINARY128, &zero);
 		zc_fp_from_int(1, 0, ZC_FP_BINARY128, &one);
@@ -2907,11 +2915,19 @@ builtin_overflow(
 	const struct fe_type *target;
 	unsigned index;
 	int is_integer;
+	int is_int128;
 
 	/* The operands are integers that fit 64 bits. */
 	for (index = 0;
 	     index < 2;
 	     index++) {
+		is_int128 = fe_type_is_int128(call->args[index]->type);
+		if (is_int128 != 0) {
+			zc_error(ctx->diag, &call->args[index]->loc, "'%s' does not support 128-bit integers", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
 		is_integer = fe_type_is_integer(call->args[index]->type);
 		if (is_integer == 0 || call->args[index]->type->kind == FE_TY_BITINT || call->args[index]->type->kind == FE_TY_UBITINT) {
 			zc_error(ctx->diag, &call->args[index]->loc, "the argument of '%s' is not an integer", call->name);
@@ -2928,6 +2944,13 @@ builtin_overflow(
 	}
 
 	target = call->args[2]->type->base;
+	is_int128 = fe_type_is_int128(target);
+	if (is_int128 != 0) {
+		zc_error(ctx->diag, &call->args[2]->loc, "'%s' does not support 128-bit integers", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
 	is_integer = fe_type_is_integer(target);
 	if (is_integer == 0 || target->kind == FE_TY_BOOL || target->kind == FE_TY_ENUM || target->kind == FE_TY_BITINT || target->kind == FE_TY_UBITINT) {
 		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' does not point to an integer", call->name);
@@ -4782,7 +4805,7 @@ builtin_choose_expr(
 
 	/* The chosen argument is the node; an lvalue stays an lvalue. */
 	chosen = call->args[2];
-	if (value.bits != 0)
+	if (value.bits != 0 || value.bits_high != 0)
 		chosen = call->args[1];
 
 	node = fe_sema_expr(ctx, chosen);
@@ -5343,7 +5366,7 @@ atomic_value_argument(
 			is_integer = fe_type_is_integer(type);
 			if (is_integer != 0) {
 				status = fe_const_eval(ctx, argument, FE_CONST_INTEGRAL, &constant);
-				if (status == 1 && constant.kind == FE_CONST_INT && constant.bits == 0)
+				if (status == 1 && constant.kind == FE_CONST_INT && constant.bits == 0 && constant.bits_high == 0)
 					is_valid = 1;
 			}
 		}
@@ -5451,7 +5474,7 @@ builtin_atomic_fold_lock_free(
 	call->type = ctx->basic[FE_TY_INT];
 	call->int_type = FE_ICT_INT;
 	call->int_value = 0;
-	if (constant.bits == 1 || constant.bits == 2 || constant.bits == 4 || constant.bits == 8) {
+	if (constant.bits_high == 0 && (constant.bits == 1 || constant.bits == 2 || constant.bits == 4 || constant.bits == 8)) {
 		inline_max = zc_target_atomic_inline_max(ctx->target, ctx->module->features);
 		if (constant.bits <= inline_max)
 			call->int_value = 1;
@@ -5613,7 +5636,7 @@ builtin_atomic_select_cmpxchg(
 
 	/* The flag selects the form, and the two orders move up. */
 	call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_STRONG;
-	if (constant.bits != 0)
+	if (constant.bits != 0 || constant.bits_high != 0)
 		call->builtin = FE_BUILTIN_ATOMIC_CMPXCHG_WEAK;
 
 	call->args[3] = call->args[4];
@@ -6072,7 +6095,7 @@ atomic_order_read(
 	*raw = ATOMIC_ORDER_UNKNOWN;
 	status = fe_const_eval(gen->ctx, expr, FE_CONST_INTEGRAL, &constant);
 	if (status == 1 && constant.kind == FE_CONST_INT) {
-		if (constant.bits <= 5)
+		if (constant.bits <= 5 && constant.bits_high == 0)
 			*raw = (unsigned)constant.bits;
 
 		return 0;

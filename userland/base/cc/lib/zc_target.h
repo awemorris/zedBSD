@@ -69,6 +69,7 @@ struct zc_target {
 	unsigned default_features;	/* ZC_FEAT_* when the driver is given none */
 	unsigned allowed_features;	/* ZC_FEAT_* this target accepts */
 	int atomic_align_to_size;	/* 1 when an atomic type of 1, 2, 4, 8 or 16 bytes is aligned to its size; 0 (m68k) when it keeps the alignment of its type */
+	int has_int128;			/* 1 when the front end offers __int128 and unsigned __int128: x86_64, arm64 and riscv64 */
 };
 
 /*

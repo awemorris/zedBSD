@@ -2613,6 +2613,11 @@ bind_window_install(
 	if (error != 0)
 		return error;
 
+	/* DOMRect inherits from DOMRectReadOnly, which the table made at once. */
+	error = bind_geometry_inherit(window, constructors);
+	if (error != 0)
+		return error;
+
 	/* The crypto object takes the prototype of the interface Crypto, now that the table has made it. */
 	error = bind_subtle_install(window);
 	if (error != 0)
@@ -4022,6 +4027,9 @@ window_trace(
 		vm_heap_mark(heap, &window->status_text->cell);
 	if (window->style_media != NULL)
 		vm_heap_mark(heap, &window->style_media->cell);
+	for (index = 0; index < BIND_BAR_PROPS; index++)
+		VM_HEAP_VISIT_FIELD(heap, window->bar_props[index]);
+	VM_HEAP_VISIT_FIELD(heap, window->external);
 	if (window->current_event != NULL)
 		vm_heap_mark(heap, window->current_event);
 

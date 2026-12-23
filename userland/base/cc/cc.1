@@ -2569,6 +2569,41 @@ with the same rules, accepted in every revision and never reported.
 .BR __builtin_ "... names"
 Accepted in every revision, never reported.
 .TP
+.B __int128
+.TQ
+.B "unsigned __int128"
+Integers of 128 bits, on x86_64, arm64 and riscv64 only, also named by the
+predeclared types
+.B __int128_t
+and
+.BR __uint128_t ;
+.B __SIZEOF_INT128__
+is 16 there.
+They are accepted in every revision, and
+.B \-pedantic
+reports
+.B __int128
+although the word has two leading underscores.
+Their size and alignment are 16, and their rank is above that of
+.BR "long long" .
+A
+.B switch
+on such a value, a bit-field of such a type, an inline assembly operand of one,
+an OpenMP loop variable or loop step of one, a function with OpenMP constructs
+that uses one, such a type as the underlying type of an enumeration, the
+overflow builtins on one and an
+.B ms_abi
+function that returns one are errors (an
+.B ms_abi
+function may take one, which is passed by reference).
+Division, remainder and the conversions to and from floating types call the
+functions of
+.I libzedbsd-builtins.a
+such as
+.BR __divti3 .
+A pointer converted to one of these types is zero-extended, as Clang does it;
+GCC extends its sign.
+.TP
 .B "a statement expression"
 A compound statement in parentheses, used as an expression:
 .RB \(lq "({ " "... " "})" \(rq .
@@ -3093,9 +3128,10 @@ accepts are
 .BR ms_abi ,
 .BR sysv_abi ,
 .BR regparm ,
-.B constructor
+.BR constructor ,
+.B destructor
 and
-.BR destructor ,
+.BR fallthrough ,
 which are carried out, and
 .BR format ,
 .BR format_arg ,
@@ -3123,10 +3159,9 @@ which are carried out, and
 .BR alloc_size ,
 .BR warning ,
 .BR error ,
-.BR noclone ,
-.B no_stack_protector
+.B noclone
 and
-.BR fallthrough ,
+.BR no_stack_protector ,
 which are accepted and have no effect.
 .BR alias ,
 .BR cleanup ,
@@ -3144,6 +3179,29 @@ and an enumeration constant when it is written after the constant's name and its
 .B [[ ]]
 sequence, if any;
 each use of the name then gives a warning.
+.PP
+In every edition
+.B __attribute__((fallthrough));
+is a statement for the end of the code of a
+.B case
+that goes on into the next one.
+It is an error outside a
+.B switch
+and gives a warning when no
+.B case
+or
+.B default
+label follows it, where
+.B [[fallthrough]];
+is an error.
+Any other attribute in a statement made only of attributes is ignored with a
+warning.
+Attributes written after the colon of a label that is not
+.B case
+or
+.B default
+belong to the label and have no effect; a warning is given when a declaration
+follows them.
 .PP
 .B ms_abi
 and

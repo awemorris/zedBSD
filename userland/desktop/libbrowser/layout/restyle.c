@@ -129,6 +129,7 @@ restyle_element(
 	const struct css_style *style;
 	int computed;
 	int contents;
+	int childless;
 	int below;
 	int error;
 
@@ -174,7 +175,12 @@ restyle_element(
 
 	/* An element without boxes for its children but a list box (display: contents lets the root keep its own box, as box_build_element does). */
 	contents = style->display == CSS_DISPLAY_CONTENTS && depth > 0;
-	if (layout_element_restyle_childless(element, contents)) {
+	childless = layout_element_restyle_childless(element, contents);
+	if (!childless) {
+		/* One whose content content-visibility skips has none either. */
+		childless = layout_element_skips(element, style, parent_style);
+	}
+	if (childless) {
 		restyle_leave(walk, element, below);
 		return 0;
 	}
