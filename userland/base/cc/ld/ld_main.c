@@ -31,7 +31,6 @@
 static int parse_arguments(int argc, char **argv, struct lk_options *options, struct zc_vec *inputs, struct zc_vec *library_dirs, struct zc_diag *diag);
 static int find_library(const struct zc_vec *library_dirs, const char *name, int static_only, char **path);
 static int has_shared_operand(const struct zc_vec *inputs);
-static int is_shared_object(const char *path);
 static const struct zc_target *target_from_emulation(const char *emulation);
 static void usage(void);
 static int is_kind_word(const char *word);
@@ -397,64 +396,39 @@ static int
 has_shared_operand(
 	const struct zc_vec *inputs)
 {
+	unsigned char header[LD_ELF_TYPE_END];
 	const struct lk_input *input;
 	struct zc_vec before;
+	FILE *file;
+	uint64_t type;
+	size_t length;
 	size_t index;
 	int archives_only;
-	int shared;
 
-	/* Each file, under the words that stand before it. */
+	/* Each file that the words before it allow to be one; the link reports a file that cannot be read. */
 	before = *inputs;
 	for (index = 0; index < inputs->count; index++) {
 		input = zc_vec_at(inputs, index);
-		if (input->path == NULL)
-			continue;
 		before.count = index;
 		archives_only = lk_inputs_archives_only(&before);
-		if (archives_only != 0)
+		if (input->path == NULL || archives_only != 0)
 			continue;
-		shared = is_shared_object(input->path);
-		if (shared != 0)
+		file = fopen(input->path, "rb");
+		if (file == NULL)
+			continue;
+
+		/* The start of the file has the magic bytes and the type, which is in the file's byte order. */
+		length = fread(header, 1, sizeof(header), file);
+		fclose(file);
+		if (length != sizeof(header))
+			continue;
+		type = zc_get_endian(header + LD_ELF_TYPE_OFFSET, 2, header[ZC_EI_DATA] == ZC_ELFDATA2MSB);
+		if (memcmp(header, "\177ELF", 4) == 0 && type == ZC_ET_DYN)
 			return 1;
 	}
 
 	/* None. */
 	return 0;
-}
-
-/* Tells whether a file is a shared object: 1 or 0 (also for one that cannot be read, which the link reports). */
-static int
-is_shared_object(
-	const char *path)
-{
-	unsigned char header[LD_ELF_TYPE_END];
-	FILE *file;
-	uint64_t type;
-	size_t length;
-
-	/* Reads the start of the file. */
-	file = fopen(path, "rb");
-	if (file == NULL)
-		return 0;
-	length = fread(header, 1, sizeof(header), file);
-	fclose(file);
-	if (length != sizeof(header))
-		return 0;
-
-	/* An ELF file starts with the four magic bytes. */
-	if (header[0] != ZC_ELFMAG0 ||
-	    header[1] != ZC_ELFMAG1 ||
-	    header[2] != ZC_ELFMAG2 ||
-	    header[3] != ZC_ELFMAG3)
-		return 0;
-
-	/* e_type is in the file's byte order. */
-	type = zc_get_endian(header + LD_ELF_TYPE_OFFSET, 2, header[ZC_EI_DATA] == ZC_ELFDATA2MSB);
-	if (type != ZC_ET_DYN)
-		return 0;
-
-	/* The file is one. */
-	return 1;
 }
 
 /* Returns the target of an -m emulation name, or NULL. */
