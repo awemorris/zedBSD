@@ -2684,12 +2684,10 @@ gpu_stage_layer(
 	 */
 	cut = 0;
 	scale = 1U;
-	if (filtered)
-		scale = layer_filter_scale(group->filters, group->filter_count, LAYER_SCALE_SIGMA);
 
 	/*
-	 * Fewer texels than that are for a group whose blur hides them, and for one that would otherwise be drawn unturned
-	 * or, filtered inside a picture, not at all.  Any other group keeps its texels: the CPU renderer draws it sharp.
+	 * Fewer texels are for a group whose blur hides them, and for one that would otherwise be drawn unturned or,
+	 * filtered inside a picture, not at all.  Any other group keeps its texels: the CPU renderer draws it sharp.
 	 */
 	limit = 1U;
 	if (filtered)
@@ -2749,7 +2747,11 @@ retry:
 		width = source_right - source_x;
 		height = source_bottom - source_y;
 
-		/* Still larger than a picture can be: it is drawn with fewer texels, or another way. */
+		/* Still large: a wide blur needs few texels (a group that fits keeps them, as lines thinner than a texel would change their strength). */
+		if (filtered && scale == 1U && (width > (int)PAINT_GPU_LAYER_WHOLE || height > (int)PAINT_GPU_LAYER_WHOLE))
+			scale = layer_filter_scale(group->filters, group->filter_count, LAYER_SCALE_SIGMA);
+
+		/* Larger than a picture can be: it is drawn with fewer texels, or another way. */
 		while (scale < limit && (width > (int)(PAINT_GPU_LAYER_EDGE * scale) || height > (int)(PAINT_GPU_LAYER_EDGE * scale)))
 			scale *= 2U;
 		if (width > (int)(PAINT_GPU_LAYER_EDGE * scale) || height > (int)(PAINT_GPU_LAYER_EDGE * scale)) {
