@@ -255,6 +255,29 @@ mkdir -p link-last
 report "a hard link to a symbolic link is of the link itself" "0: ../outside/s 1" \
     "$(run "$TAR" -x -f made/last.tar -C link-last)$(readlink link-last/hard) $(stat -c %h outside/s)"
 
+# A size no file can have ends the archive, as there is no next member to be
+# found; an empty one is that of the header.
+damaged="tar: corrupt extended header|tar: ../made/SIZE.tar: the archive is damaged or cut short|"
+mkdir -p sizes
+for size in size-max size-sign size-over size-negative size-word; do
+	expected=$(echo "$damaged" | sed "s/SIZE/$size/")
+	report "-t: $size" "2: $expected" "$(cd sizes && run "$TAR" -t -f ../made/$size.tar)$(cat sizes/out)"
+	report "-x: $size" "2: $expected" "$(cd sizes && run "$TAR" -x -f ../made/$size.tar)$(ls sizes | grep -v '^out$\|^err$')"
+done
+for size in size-empty size-good; do
+	report "-t: $size" "0: sized after" "$(run "$TAR" -t -f made/$size.tar)$(echo $(cat out))"
+	report "-x -O: $size" "0: body after" "$(run "$TAR" -x -O -f made/$size.tar)$(echo $(cat out))"
+done
+
+# A member with a long name that cannot be extracted leaves nothing of its
+# extended header to the next one.
+long=$(printf 'l%.0s' $(seq 150))
+for kind in long gnulong; do
+	mkdir -p "after-$kind/$long/kept"
+	report "-x: after a long name, $kind" "2: tar: extract $long: Directory not empty|after 0" \
+	    "$(run "$TAR" -x -f made/$kind.tar -C "after-$kind")$(cat "after-$kind/after") $(stat -c %Y "after-$kind/after")"
+done
+
 # A file that cannot be opened is left out with its extended header: the next
 # member keeps its own name.
 long=$(printf 'n%.0s' $(seq 120))

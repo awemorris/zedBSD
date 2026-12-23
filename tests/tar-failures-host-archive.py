@@ -28,6 +28,18 @@ def member(name, kind=b"0", target="", body=b"", size=None):
     return bytes(header) + body + bytes(-len(body) % 512)
 
 
+def records(*pairs):
+    """Returns an extended header of the records for the member after it."""
+    body = b""
+    for keyword, value in pairs:
+        record = b" %s=%s\n" % (keyword, value)
+        length = len(record) + 1
+        while len(b"%d" % length) + len(record) != length:
+            length += 1
+        body += b"%d" % length + record
+    return member("extended", b"x", body=body)
+
+
 def write(name, *members):
     """Writes the members and the end blocks as an archive."""
     with open(os.path.join(sys.argv[1], name), "wb") as archive:
@@ -39,4 +51,11 @@ write("through.tar", member("d", b"2", "../outside"), member("got", b"1", "d/s")
 write("last.tar", member("last", b"2", "../outside/s"), member("hard", b"1", "last"), after)
 write("missing.tar", member("old", b"1", "nothing"), after)
 write("below.tar", member("f", body=b"f\n"), member("old", b"1", "f/x"), after)
+for label, value in (("max", b"18446744073709551615"), ("sign", b"9223372036854775808"),
+                     ("over", b"99999999999999999999999"), ("negative", b"-5"), ("word", b"five")):
+    write("size-%s.tar" % label, records((b"size", value)), member("sized", body=b"body\n"), after)
+write("size-empty.tar", records((b"size", b"")), member("sized", body=b"body\n"), after)
+write("size-good.tar", records((b"size", b"5")), member("sized", body=b"body\n", size=b"%011o\0" % 0), after)
+write("long.tar", records((b"path", b"l" * 150), (b"mtime", b"77")), member("short", body=b"body\n"), after)
+write("gnulong.tar", member("././@LongLink", b"L", body=b"l" * 150 + b"\0"), member("short", body=b"body\n"), after)
 write("newdir.tar", member("old", b"1", "new/x"), after)

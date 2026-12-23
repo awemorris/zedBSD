@@ -4370,6 +4370,22 @@ take_extension(
 		return -1;
 	}
 
+	/*
+	 * A size record is the true length of a body the octal field cannot
+	 * hold.  Without a length there could be of a file, the next member
+	 * cannot be found; an empty record leaves the field in effect.
+	 */
+	record = find_record(current_records, "size");
+	if (record != NULL && record->value_length != 0) {
+		error = parse_decimal(record->value, record->value_length, &value);
+		if (error != 0 || value > INT64_MAX) {
+			fprintf(stderr, "%s: corrupt extended header\n", program_name);
+			clear_extension(extension);
+			return -1;
+		}
+		*size = value;
+	}
+
 	/* A path record replaces the ustar prefix and name, and the long name of GNU tar. */
 	*raw_name = NULL;
 	record = find_record(current_records, "path");
@@ -4396,14 +4412,6 @@ take_extension(
 		extension->linkpath = NULL;
 	} else {
 		*linkname = header_linkname(header);
-	}
-
-	/* A size record is the true length of a body the octal field cannot hold. */
-	record = find_record(current_records, "size");
-	if (record != NULL) {
-		error = parse_decimal(record->value, record->value_length, &value);
-		if (error == 0)
-			*size = value;
 	}
 
 	/* A time record may carry a fraction; whole seconds are all this reader keeps. */
@@ -5055,9 +5063,9 @@ skip_to(
 	uint64_t total;
 	int broken;
 
-	/* A read error ends the archive, and so does a member too long to have an end. */
+	/* A read error ends the archive. */
 	broken = ferror(archive_file);
-	if (broken || position < archive_bytes_read)
+	if (broken)
 		return -1;
 
 	/* Continue while the operation condition remains true. */
