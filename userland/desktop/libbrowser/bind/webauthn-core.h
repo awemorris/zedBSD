@@ -78,15 +78,21 @@ int webauthn_host_is_domain(const char *host);
 /* Tells whether a scheme and a host make a secure context: https, or http for the machine itself (localhost, its subdomains, 127.x.x.x, [::1]), or a file. */
 int webauthn_secure_context(const char *scheme, const char *host);
 
+/* Tells whether a byte is ASCII white space, which parts the words of an allow attribute. */
+int webauthn_ascii_space(char byte);
+
 /*
  * Tells whether the allow attribute of an iframe gives a feature to the
- * document in it: the attribute is a list of directives separated by
- * semicolons, each a feature and an allowlist ("*", 'src', 'self', 'none'
- * or origins; empty means 'src').  src_origin is the origin of the
- * frame's document (taken for the frame's src) and self_origin the
- * embedding document's.  Returns 1 or 0.
+ * document in it: the attribute (allow_length bytes) is a list of directives
+ * separated by semicolons, each a feature and an allowlist ("*", 'src',
+ * 'self', 'none' or origins; empty means 'src').  The first directive that
+ * names the feature decides.  origin is the origin of the frame's document,
+ * src_origin that of the URL the frame's src or srcdoc names and self_origin
+ * the embedding document's; an origin in the list is written as origins are,
+ * and an opaque origin ("null") is none of them.  Returns 1 (given), 0 (named
+ * and not given) or -1 (no directive names the feature).
  */
-int webauthn_allow_permits(const char *allow, const char *feature, const char *src_origin, const char *self_origin);
+int webauthn_allow_permits(const char *allow, size_t allow_length, const char *feature, const char *origin, const char *src_origin, const char *self_origin);
 
 /* The length of the authenticator data of an assertion made from a U2F answer, and of its parts. */
 #define WEBAUTHN_AUTH_DATA_BASE		37U

@@ -282,6 +282,10 @@ struct page_remote_response {
 	/* The URL of the document the request was sent from (NULL: none) and the referrer policy it was sent under (a NET_REFERRER_*; 0: none), which document.referrer reads. */
 	const char *referrer;
 	int referrer_policy;
+	/* The parent's document is not in a secure context, so the frame's is not either. */
+	int insecure;
+	/* The features the permissions policy gives the frame's document (BIND_PERMISSION_*). */
+	unsigned permissions;
 };
 
 /* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
@@ -333,6 +337,12 @@ struct page_frame_calls {
 
 /* The most autofocus candidates a page keeps (input.c); the ones inserted past them are not taken. */
 #define PAGE_AUTOFOCUS_MAX 16U
+
+/* Which way a finger that went down on a slider went: not far enough to tell, along the slider (its value follows), or across it (its value stays). */
+#define PAGE_SLIDE_NONE 0
+#define PAGE_SLIDE_ALONG 1
+#define PAGE_SLIDE_ACROSS 2
+
 struct page_pointer_state {
 	/* Whether the slot is a pointer now. */
 	int used;
@@ -373,16 +383,22 @@ struct page_pointer_state {
 	int down_drags;
 	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
 	struct dom_node *link;
+	/* The slider a finger went down on, which its moves take along (NULL for none; the mouse's is the page's range_pressed), where it went down, and which way it went (PAGE_SLIDE_*). */
+	struct dom_element *slider;
+	int slider_x;
+	int slider_y;
+	int slider_way;
 	/* Whether that click's activation was done with its dispatch (a checkbox or a radio button, which changes before its listeners), so that nothing else follows it. */
 	int activated;
 };
 
-/* The fingers that were lifted, whose pointerdown's cancelation the tap that follows still asks (touch_prevents). */
+/* The fingers that were lifted, whose pointerdown's cancelation, and whether they had a slider, the tap that follows still asks (touch_prevents). */
 #define PAGE_TOUCH_PREVENTS 8U
 struct page_touch_prevent {
 	uint32_t contact;
 	int32_t id;
 	int prevent;
+	int slid;
 };
 
 /* A link or style element whose sheet arrived (or failed), waiting for its load or error event (a root of the heap while it waits). */
@@ -870,7 +886,7 @@ struct page {
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
 	unsigned touch_prevent_next;
-	/* Whether a box of the page's layout has a touch-action other than auto (set when the layout is built). */
+	/* Whether a box of the page's layout, or of an iframe's it shows, has a touch-action other than auto or is a slider's (set when the layouts are built). */
 	int touch_actions_used;
 	int focus_visible;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
@@ -1258,8 +1274,12 @@ int page_pointer_capture(void *context, struct dom_element *element, int32_t id,
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
 void page_pointer_drag(struct page *page, struct dom_element *slider);
+int page_pointer_slid(const struct page *page, uint32_t contact);
+void page_pointer_put_away(struct page *page);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
+int page_touch_actions_find(const struct layout_tree *tree);
+int page_frames_touch_actions(const struct page *page);
 /* The element under a point (deep: in the document of the iframe it is in); NULL where that document is a blank one whose context is not made yet (nothing in it listens). */
 struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep);
 /*
@@ -1294,6 +1314,10 @@ int page_range_press(struct page *page, const struct page_pointer *pointer);
 int page_range_drag(struct page *page, const struct page_pointer *pointer);
 int page_range_release(struct page *page);
 int page_range_held(struct page *page);
+int page_range_touch_down(struct page *page, struct page_pointer_state *state, const struct page_pointer *pointer);
+int page_range_touch_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *pointer);
+int page_range_touch_up(struct page *page, struct page_pointer_state *state);
+unsigned page_range_pan(struct page *page, const struct dom_element *element, int x, int y);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);

@@ -8780,6 +8780,81 @@ const unsigned char i386_x86_187_bytes[] = {
 };
 const char *const i386_x86_188_lines[] = {
 	".code16",
+	"movsb (%si), (%di)",
+	"movsw (%esi), (%edi)",
+	"movsl (%si), %es:(%di)",
+	"cmpsb (%di), (%si)",
+	"lodsb (%si), %al",
+	"lods (%esi), %eax",
+	"stosw %ax, (%di)",
+	"stos %al, (%edi)",
+	"scasl (%edi), %eax",
+	"rep movsb (%si), (%di)",
+	"insb (%dx), (%di)",
+	"outsw (%esi), (%dx)",
+	"inb (%dx), %al",
+	"inw (%dx), %ax",
+	"outl %eax, (%dx)",
+	"rep movsl",
+	NULL
+};
+const unsigned char i386_x86_188_bytes[] = {
+	0xa4, 0x67, 0xa5, 0x66, 0xa5, 0xa6, 0xac, 0x67, 0x66, 0xad, 0xab, 0x67,
+	0xaa, 0x67, 0x66, 0xaf, 0xf3, 0xa4, 0x6c, 0x67, 0x6f, 0xec, 0xed, 0x66,
+	0xef, 0xf3, 0x66, 0xa5,
+};
+const char *const i386_x86_189_lines[] = {
+	".code16gcc",
+	"movsb (%si), (%di)",
+	"movsw (%esi), (%edi)",
+	"movsl (%si), %es:(%di)",
+	"cmpsb (%di), (%si)",
+	"lodsb (%si), %al",
+	"lods (%esi), %eax",
+	"stosw %ax, (%di)",
+	"stos %al, (%edi)",
+	"scasl (%edi), %eax",
+	"rep movsb (%si), (%di)",
+	"insb (%dx), (%di)",
+	"outsw (%esi), (%dx)",
+	"inb (%dx), %al",
+	"inw (%dx), %ax",
+	"outl %eax, (%dx)",
+	"rep movsl",
+	NULL
+};
+const unsigned char i386_x86_189_bytes[] = {
+	0xa4, 0x67, 0xa5, 0x66, 0xa5, 0xa6, 0xac, 0x67, 0x66, 0xad, 0xab, 0x67,
+	0xaa, 0x67, 0x66, 0xaf, 0xf3, 0xa4, 0x6c, 0x67, 0x6f, 0xec, 0xed, 0x66,
+	0xef, 0xf3, 0x67, 0x66, 0xa5,
+};
+const char *const i386_x86_190_lines[] = {
+	".code32",
+	"movsb (%si), (%di)",
+	"movsw (%esi), (%edi)",
+	"movsl (%si), %es:(%di)",
+	"cmpsb (%di), (%si)",
+	"lodsb (%si), %al",
+	"lods (%esi), %eax",
+	"stosw %ax, (%di)",
+	"stos %al, (%edi)",
+	"scasl (%edi), %eax",
+	"rep movsb (%si), (%di)",
+	"insb (%dx), (%di)",
+	"outsw (%esi), (%dx)",
+	"inb (%dx), %al",
+	"inw (%dx), %ax",
+	"outl %eax, (%dx)",
+	"rep movsl",
+	NULL
+};
+const unsigned char i386_x86_190_bytes[] = {
+	0x67, 0xa4, 0x66, 0xa5, 0x67, 0xa5, 0x67, 0xa6, 0x67, 0xac, 0xad, 0x67,
+	0x66, 0xab, 0xaa, 0xaf, 0xf3, 0x67, 0xa4, 0x67, 0x6c, 0x66, 0x6f, 0xec,
+	0x66, 0xed, 0xef, 0xf3, 0xa5,
+};
+const char *const i386_x86_191_lines[] = {
+	".code16",
 	"calll *%eax",
 	"calll *(%bx)",
 	"calll *16(%ebx)",
@@ -8795,18 +8870,18 @@ const char *const i386_x86_188_lines[] = {
 	"jmpw *tbl",
 	NULL
 };
-const unsigned char i386_x86_188_bytes[] = {
+const unsigned char i386_x86_191_bytes[] = {
 	0x66, 0xff, 0xd0, 0x66, 0xff, 0x17, 0x67, 0x66, 0xff, 0x53, 0x10, 0x66,
 	0xff, 0x16, 0x00, 0x00, 0xff, 0xd0, 0xff, 0x17, 0x67, 0xff, 0x56, 0x04,
 	0x66, 0xff, 0xe0, 0x67, 0x66, 0xff, 0x24, 0x9d, 0x00, 0x00, 0x00, 0x00,
 	0x66, 0xff, 0x20, 0xff, 0xe0, 0xff, 0x27, 0xff, 0x26, 0x00, 0x00,
 };
-const struct i386_x86_reloc i386_x86_188_relocs[] = {
+const struct i386_x86_reloc i386_x86_191_relocs[] = {
 	{ 14, "R_386_16", "tbl", 0L },
 	{ 32, "R_386_32", "tbl", 0L },
 	{ 45, "R_386_16", "tbl", 0L },
 };
-const char *const i386_x86_189_lines[] = {
+const char *const i386_x86_192_lines[] = {
 	".code16gcc",
 	"calll *%eax",
 	"calll *(%bx)",
@@ -8823,18 +8898,18 @@ const char *const i386_x86_189_lines[] = {
 	"jmpw *tbl",
 	NULL
 };
-const unsigned char i386_x86_189_bytes[] = {
+const unsigned char i386_x86_192_bytes[] = {
 	0x66, 0xff, 0xd0, 0x66, 0xff, 0x17, 0x67, 0x66, 0xff, 0x53, 0x10, 0x66,
 	0xff, 0x16, 0x00, 0x00, 0xff, 0xd0, 0xff, 0x17, 0x67, 0xff, 0x56, 0x04,
 	0x66, 0xff, 0xe0, 0x67, 0x66, 0xff, 0x24, 0x9d, 0x00, 0x00, 0x00, 0x00,
 	0x66, 0xff, 0x20, 0xff, 0xe0, 0xff, 0x27, 0xff, 0x26, 0x00, 0x00,
 };
-const struct i386_x86_reloc i386_x86_189_relocs[] = {
+const struct i386_x86_reloc i386_x86_192_relocs[] = {
 	{ 14, "R_386_16", "tbl", 0L },
 	{ 32, "R_386_32", "tbl", 0L },
 	{ 45, "R_386_16", "tbl", 0L },
 };
-const char *const i386_x86_190_lines[] = {
+const char *const i386_x86_193_lines[] = {
 	".code32",
 	"calll *%eax",
 	"calll *(%bx)",
@@ -8851,19 +8926,19 @@ const char *const i386_x86_190_lines[] = {
 	"jmpw *tbl",
 	NULL
 };
-const unsigned char i386_x86_190_bytes[] = {
+const unsigned char i386_x86_193_bytes[] = {
 	0xff, 0xd0, 0x67, 0xff, 0x17, 0xff, 0x53, 0x10, 0xff, 0x15, 0x00, 0x00,
 	0x00, 0x00, 0x66, 0xff, 0xd0, 0x67, 0x66, 0xff, 0x17, 0x66, 0xff, 0x56,
 	0x04, 0xff, 0xe0, 0xff, 0x24, 0x9d, 0x00, 0x00, 0x00, 0x00, 0x67, 0xff,
 	0x20, 0x66, 0xff, 0xe0, 0x67, 0x66, 0xff, 0x27, 0x66, 0xff, 0x25, 0x00,
 	0x00, 0x00, 0x00,
 };
-const struct i386_x86_reloc i386_x86_190_relocs[] = {
+const struct i386_x86_reloc i386_x86_193_relocs[] = {
 	{ 10, "R_386_32", "tbl", 0L },
 	{ 30, "R_386_32", "tbl", 0L },
 	{ 47, "R_386_32", "tbl", 0L },
 };
-const char *const i386_x86_191_lines[] = {
+const char *const i386_x86_194_lines[] = {
 	".code16",
 	"s:",
 	"jo s",
@@ -8928,7 +9003,7 @@ const char *const i386_x86_191_lines[] = {
 	"jnle ext",
 	NULL
 };
-const unsigned char i386_x86_191_bytes[] = {
+const unsigned char i386_x86_194_bytes[] = {
 	0x70, 0xfe, 0x71, 0xfc, 0x72, 0xfa, 0x72, 0xf8, 0x72, 0xf6, 0x73, 0xf4,
 	0x73, 0xf2, 0x73, 0xf0, 0x74, 0xee, 0x74, 0xec, 0x75, 0xea, 0x75, 0xe8,
 	0x76, 0xe6, 0x76, 0xe4, 0x77, 0xe2, 0x77, 0xe0, 0x78, 0xde, 0x79, 0xdc,
@@ -8945,7 +9020,7 @@ const unsigned char i386_x86_191_bytes[] = {
 	0x0f, 0x8d, 0x00, 0x00, 0x0f, 0x8d, 0x00, 0x00, 0x0f, 0x8e, 0x00, 0x00,
 	0x0f, 0x8e, 0x00, 0x00, 0x0f, 0x8f, 0x00, 0x00, 0x0f, 0x8f, 0x00, 0x00,
 };
-const struct i386_x86_reloc i386_x86_191_relocs[] = {
+const struct i386_x86_reloc i386_x86_194_relocs[] = {
 	{ 62, "R_386_PC16", "ext", -2L },
 	{ 66, "R_386_PC16", "ext", -2L },
 	{ 70, "R_386_PC16", "ext", -2L },
@@ -8977,7 +9052,7 @@ const struct i386_x86_reloc i386_x86_191_relocs[] = {
 	{ 174, "R_386_PC16", "ext", -2L },
 	{ 178, "R_386_PC16", "ext", -2L },
 };
-const char *const i386_x86_192_lines[] = {
+const char *const i386_x86_195_lines[] = {
 	".code32",
 	"s:",
 	"jo s",
@@ -9042,7 +9117,7 @@ const char *const i386_x86_192_lines[] = {
 	"jnle ext",
 	NULL
 };
-const unsigned char i386_x86_192_bytes[] = {
+const unsigned char i386_x86_195_bytes[] = {
 	0x70, 0xfe, 0x71, 0xfc, 0x72, 0xfa, 0x72, 0xf8, 0x72, 0xf6, 0x73, 0xf4,
 	0x73, 0xf2, 0x73, 0xf0, 0x74, 0xee, 0x74, 0xec, 0x75, 0xea, 0x75, 0xe8,
 	0x76, 0xe6, 0x76, 0xe4, 0x77, 0xe2, 0x77, 0xe0, 0x78, 0xde, 0x79, 0xdc,
@@ -9064,7 +9139,7 @@ const unsigned char i386_x86_192_bytes[] = {
 	0x0f, 0x8e, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x8e, 0x00, 0x00, 0x00, 0x00,
 	0x0f, 0x8f, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x8f, 0x00, 0x00, 0x00, 0x00,
 };
-const struct i386_x86_reloc i386_x86_192_relocs[] = {
+const struct i386_x86_reloc i386_x86_195_relocs[] = {
 	{ 62, "R_386_PC32", "ext", -4L },
 	{ 68, "R_386_PC32", "ext", -4L },
 	{ 74, "R_386_PC32", "ext", -4L },
@@ -9286,11 +9361,14 @@ const struct i386_x86_vector i386_x86_vectors[] = {
 	{ "string-16", i386_x86_185_lines, i386_x86_185_bytes, 49, NULL, 0 },
 	{ "string-16gcc", i386_x86_186_lines, i386_x86_186_bytes, 79, NULL, 0 },
 	{ "string-32", i386_x86_187_lines, i386_x86_187_bytes, 48, NULL, 0 },
-	{ "indirect-suffix-16", i386_x86_188_lines, i386_x86_188_bytes, 47, i386_x86_188_relocs, 3 },
-	{ "indirect-suffix-16gcc", i386_x86_189_lines, i386_x86_189_bytes, 47, i386_x86_189_relocs, 3 },
-	{ "indirect-suffix-32", i386_x86_190_lines, i386_x86_190_bytes, 51, i386_x86_190_relocs, 3 },
-	{ "jcc-names-16", i386_x86_191_lines, i386_x86_191_bytes, 180, i386_x86_191_relocs, 30 },
-	{ "jcc-names-32", i386_x86_192_lines, i386_x86_192_bytes, 240, i386_x86_192_relocs, 30 },
+	{ "string-operands-16", i386_x86_188_lines, i386_x86_188_bytes, 28, NULL, 0 },
+	{ "string-operands-16gcc", i386_x86_189_lines, i386_x86_189_bytes, 29, NULL, 0 },
+	{ "string-operands-32", i386_x86_190_lines, i386_x86_190_bytes, 29, NULL, 0 },
+	{ "indirect-suffix-16", i386_x86_191_lines, i386_x86_191_bytes, 47, i386_x86_191_relocs, 3 },
+	{ "indirect-suffix-16gcc", i386_x86_192_lines, i386_x86_192_bytes, 47, i386_x86_192_relocs, 3 },
+	{ "indirect-suffix-32", i386_x86_193_lines, i386_x86_193_bytes, 51, i386_x86_193_relocs, 3 },
+	{ "jcc-names-16", i386_x86_194_lines, i386_x86_194_bytes, 180, i386_x86_194_relocs, 30 },
+	{ "jcc-names-32", i386_x86_195_lines, i386_x86_195_bytes, 240, i386_x86_195_relocs, 30 },
 	{ NULL, NULL, NULL, 0, NULL, 0 }
 };
 

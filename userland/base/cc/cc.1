@@ -1088,7 +1088,9 @@ Each directory is searched in turn for
 .BI lib name .so
 and then
 .BI lib name .a
-(only the archive when the link is static): first the
+(only the archive when the link is static or makes a relocatable object with
+.BR \-r ):
+first the
 .B \-L
 directories in the order they are written, then the
 .B usr/lib
@@ -1127,6 +1129,10 @@ A directory with a colon or a dollar sign in its name is an error.
 .TP
 .B \-s
 Strip the symbol table of the output of the link.
+With
+.B \-r
+the output is an input of a later link and keeps the names that link needs: the
+debugging sections and the local symbols that no relocation names are left out.
 .TP
 .B \-static
 Link a static program at a fixed address.

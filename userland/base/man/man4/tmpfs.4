@@ -63,6 +63,10 @@ The file system supports regular files, directories, symbolic links, hard
 links, device nodes, rename, truncation and extended attributes.
 Reading a part of a file that was never written, a hole, gives zeros.
 The root of a new mount is world-writable with the sticky bit set (mode 01777).
+The exception is
+.BR /run ,
+whose root the kernel makes writable by the superuser alone (mode 0755) when it
+mounts it at boot.
 .PP
 The file system has no options of its own.
 .SH FILES
@@ -71,7 +75,7 @@ The file system has no options of its own.
 Mounted at boot.
 .TP
 .B /run
-Mounted at boot.
+Mounted at boot, with mode 0755.
 .TP
 .B /dev/shm
 Mounted at boot, also reached as
