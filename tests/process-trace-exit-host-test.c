@@ -21,8 +21,9 @@
  * debug points (the tracer touches no task), and it is a child of the parent
  * it was taken from, running again when the tracer had stopped it.  Where
  * that parent is gone, or the process is a zombie, init takes it.  The SIGSTOP
- * an attach sent, when it is still pending, is dropped before the resume.  A parent
- * that exits is forgotten as the parent a traced process goes back to.
+ * an attach sent, when it is still pending, is dropped before the resume.  For
+ * a parent that exits, the one that takes its children takes its place as the
+ * parent a traced process goes back to.
  *
  * It checks what a marked thread then does: it takes its settings back before
  * it counts in the next stop, so those the next tracer sets stay; a SIGTRAP
@@ -566,7 +567,7 @@ test_parent_exit_traceme(void)
 	CHECK(woken_count == 1);
 }
 
-/* A parent that exits is forgotten as the parent a traced process goes back to. */
+/* For a parent that exits, init takes its place as the parent a traced process goes back to. */
 static void
 test_original_parent_exit(void)
 {
@@ -577,15 +578,15 @@ test_original_parent_exit(void)
 	/* The tracer is alive and keeps the tracee. */
 	run_exit(&shell_fx);
 	CHECK(tracee_fx.process.traced);
-	CHECK(tracee_fx.process.trace_parent == NULL);
+	CHECK(tracee_fx.process.trace_parent == &init_fx.process);
 	CHECK(tracee_fx.process.parent == &tracer_fx.process);
 	CHECK(has_child(&tracer_fx.process, &tracee_fx.process));
 	CHECK(woken_count == 0);
 
-	/* A detach later has nobody to give it back to. */
+	/* A detach later gives it to init, as the shell's other children are. */
 	CHECK(process_trace_detach(&tracee_fx.process,
 	    &tracer_fx.process) == 0);
-	CHECK(tracee_fx.process.parent == &tracer_fx.process);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
 }
 
 /* Checks that a pending SIGSTOP of the attach is gone, with its record. */

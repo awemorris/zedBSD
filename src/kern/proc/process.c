@@ -3959,20 +3959,27 @@ process_trace_exit(
 }
 
 /*
- * Forgets a dying process as the parent a traced process goes back to; the
- * caller holds the tree lock.  A later detach would otherwise put the
- * process under one that is gone.
+ * Puts the one that takes over a dying parent's children in its place as the
+ * parent a traced process goes back to, so that a detach, the tracer's wait or
+ * the end of the tracer gives the process to it.  Without init the process is
+ * left to the tracer.  The caller holds the tree lock.
  */
 static void
 process_trace_orphan_locked(
 	struct process *process)
 {
 	struct process *other;
+	struct process *adopter;
 
-	/* Process each remaining element. */
+	/* The same one that takes the children; the kernel process takes none back. */
+	adopter = process_adopter_locked(process);
+	if (adopter == &process0)
+		adopter = NULL;
+
+	/* Names the adopter in every process that was taken from the dying parent. */
 	for (other = all_processes; other != NULL; other = other->all_next) {
 		if (other->traced && other->trace_parent == process)
-			other->trace_parent = NULL;
+			other->trace_parent = adopter;
 	}
 }
 
