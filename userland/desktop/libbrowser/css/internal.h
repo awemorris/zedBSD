@@ -799,6 +799,7 @@ struct css_declared_transform {
 	int kind;
 	struct css_value length[3];
 	float number[6];
+	float depth[10];
 };
 
 /* A declared transform: its functions in order, kept in the parse's arena (none is an empty list). */

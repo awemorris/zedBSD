@@ -272,3 +272,147 @@ css_transform_own_matrix(
 	css_transform_list_matrix(style->transform_ops, style->transform_op_count, width, height, &one);
 	css_matrix_multiply(out, &one, out);
 }
+
+/* Sets sixteen numbers (column by column, as matrix3d() has them) to the identity. */
+static void
+transform_identity3d(
+	double *out)
+{
+	int index;
+
+	for (index = 0; index < 16; index++)
+		out[index] = index % 5 == 0 ? 1.0 : 0.0;
+}
+
+/* Sets out to left x right in depth: right applies to a point first (out may be either of them). */
+static void
+transform_multiply3d(
+	const double *left,
+	const double *right,
+	double *out)
+{
+	double product[16];
+	int column;
+	int row;
+
+	for (column = 0; column < 4; column++) {
+		for (row = 0; row < 4; row++) {
+			product[column * 4 + row] = left[row] * right[column * 4] + left[4 + row] * right[column * 4 + 1] +
+			    left[8 + row] * right[column * 4 + 2] + left[12 + row] * right[column * 4 + 3];
+		}
+	}
+	memcpy(out, product, sizeof(product));
+}
+
+/*
+ * Makes the matrix in depth of a rotation about an axis, its numbers as the plane's matrix has them (in single precision); a zero
+ * axis is no rotation, and one about z alone keeps depth as it is.
+ */
+static void
+transform_rotation3d(
+	double x,
+	double y,
+	double z,
+	double degrees,
+	double *out)
+{
+	double length;
+	double sine;
+	double cosine;
+
+	transform_identity3d(out);
+	length = sqrt(x * x + y * y + z * z);
+	if (length == 0.0)
+		return;
+	x /= length;
+	y /= length;
+	z /= length;
+	transform_sincos(degrees, &sine, &cosine);
+	out[0] = (float)(cosine + x * x * (1.0 - cosine));
+	out[1] = (float)(y * x * (1.0 - cosine) + z * sine);
+	out[4] = (float)(x * y * (1.0 - cosine) - z * sine);
+	out[5] = (float)(cosine + y * y * (1.0 - cosine));
+	if (x == 0.0 && y == 0.0)
+		return;
+	out[2] = (float)(x * z * (1.0 - cosine) - y * sine);
+	out[6] = (float)(y * z * (1.0 - cosine) + x * sine);
+	out[8] = (float)(x * z * (1.0 - cosine) + y * sine);
+	out[9] = (float)(y * z * (1.0 - cosine) - x * sine);
+	out[10] = (float)(cosine + z * z * (1.0 - cosine));
+}
+
+/* Makes the matrix in depth of one transform function. */
+static void
+transform_op_matrix3d(
+	const struct css_transform_op *op,
+	float width,
+	float height,
+	double *out)
+{
+	transform_identity3d(out);
+	switch (op->kind) {
+	case CSS_TRANSFORM_TRANSLATE:
+		out[12] = (double)transform_length(&op->length[0], width);
+		out[13] = (double)transform_length(&op->length[1], height);
+		out[14] = (double)op->number[0];
+		break;
+	case CSS_TRANSFORM_SCALE:
+		out[0] = (double)op->number[0];
+		out[5] = (double)op->number[1];
+		out[10] = (double)op->number[2];
+		break;
+	case CSS_TRANSFORM_ROTATE:
+		transform_rotation3d(0.0, 0.0, 1.0, (double)op->number[0], out);
+		break;
+	case CSS_TRANSFORM_ROTATE3D:
+		transform_rotation3d((double)op->number[0], (double)op->number[1], (double)op->number[2], (double)op->number[3], out);
+		break;
+	case CSS_TRANSFORM_SKEW:
+		out[4] = (float)tan((double)op->number[0] * TRANSFORM_PI / 180.0);
+		out[1] = (float)tan((double)op->number[1] * TRANSFORM_PI / 180.0);
+		break;
+	case CSS_TRANSFORM_MATRIX:
+		out[0] = (double)op->number[0];
+		out[1] = (double)op->number[1];
+		out[2] = (double)op->depth[0];
+		out[3] = (double)op->depth[1];
+		out[4] = (double)op->number[2];
+		out[5] = (double)op->number[3];
+		out[6] = (double)op->depth[2];
+		out[7] = (double)op->depth[3];
+		out[8] = (double)op->depth[4];
+		out[9] = (double)op->depth[5];
+		out[10] = 1.0 + (double)op->depth[6];
+		out[11] = (double)op->depth[7];
+		out[12] = (double)op->number[4];
+		out[13] = (double)op->number[5];
+		out[14] = (double)op->depth[8];
+		out[15] = 1.0 + (double)op->depth[9];
+		break;
+	case CSS_TRANSFORM_PERSPECTIVE:
+		if (op->number[0] > 0.0f)
+			out[11] = -1.0 / (double)op->number[0];
+		break;
+	default:
+		break;
+	}
+}
+
+/* Gives the matrix in depth of the transform functions in order (the first applied last to a point), with no projection. */
+void
+css_transform_list_matrix3d(
+	const struct css_transform_op *ops,
+	int count,
+	float width,
+	float height,
+	double *out)
+{
+	double one[16];
+	int index;
+
+	transform_identity3d(out);
+	for (index = 0; ops != NULL && index < count; index++) {
+		transform_op_matrix3d(&ops[index], width, height, one);
+		transform_multiply3d(out, one, out);
+	}
+}
