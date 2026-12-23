@@ -100,7 +100,9 @@ nor an open descriptor.
 .TP
 .B EEXIST
 .I newpath
-is covered by a mounted file system, or ends in a slash and exists.
+exists, whatever its type, or is covered by a mounted file system.
+This is the error also when the caller may not write the parent directory and
+when the file system is mounted read-only.
 .I newpath
 is
 .B /

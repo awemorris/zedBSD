@@ -870,6 +870,12 @@ without a value in a function that returns a value; the later revisions treat
 these as errors whether or not
 .B \-Wall
 is given.
+.IP
+A static function that is used and has no definition in the source is warned
+about without the option, since the link would not find it; an operand that is
+not evaluated, as that of
+.BR sizeof ,
+does not count.
 .TP
 .B \-Werror
 Count every warning about a source as an error: no output is written for that
@@ -881,6 +887,17 @@ The warnings of the assembler and of the linker, and the one about a file that
 is not used because nothing is linked, stay warnings; for the assembler there
 is
 .BR \-Wa,\-\-fatal\-warnings .
+.TP
+.B \-Wno-error
+Take back an earlier
+.BR \-Werror :
+the warnings stay warnings.
+The last of the two options wins.
+The errors of
+.B \-pedantic-errors
+and of
+.B \-Werror=newline-eof
+are not changed.
 .TP
 .B \-Wnewline-eof
 Warn about a file (not a system header) whose last line does not end in a
@@ -1160,7 +1177,13 @@ Each directory is searched in turn for
 and then
 .BI lib name .a
 (only the archive when the link is static or makes a relocatable object with
-.BR \-r ):
+.BR \-r ,
+or after the linker's
+.B \-Bstatic
+in
+.B \-Wl,
+or
+.BR \-Xlinker ):
 first the
 .B \-L
 directories in the order they are written, then the
@@ -1310,6 +1333,25 @@ The words are read by the linker's own option reader, in the order of the
 operands, and a word the linker does not know is an error (see
 .BR ld (1)).
 They have no use when the link is not done, and are left alone then.
+.IP
+The word
+.BI \-l name\fR,
+or
+.B \-l
+with the name in the word after it, is the driver's own
+.B \-l
+at that place.
+The words
+.B \-static
+and
+.B \-\-static
+mean
+.BR \-Bstatic ,
+which makes the
+.B \-l
+operands after it take archives, and not the
+.B \-static
+of the driver.
 .IP
 In a command that links, the word
 .B \-\-version
@@ -1798,6 +1840,18 @@ The start file is put in front, and the default libraries behind them all:
 for a dynamic link the shared C library, and for a static link the archives of
 the mathematics library, the C library and the compiler run-time library, read
 as one group.
+A
+.B \-Wl,\-Bstatic
+is about the
+.B \-l
+operands after it, up to a
+.B \-Wl,\-Bdynamic
+or a
+.B \-Wl,\-\-pop\-state
+that takes it back, and not about the default libraries: when it is still in
+force after the last operand,
+.B \-Bdynamic
+is put in the link before them.
 The start file and the default libraries are left out by
 .BR \-nostartfiles ,
 .B \-nodefaultlibs
@@ -2527,6 +2581,10 @@ Its alignment is its size when the size is 1, 2, 4, 8 or 16 bytes (so an atomic
 is aligned to 4 and an atomic
 .B long double
 to 16), and otherwise the alignment of the type.
+That is so too when a typedef with the
+.B aligned
+attribute had given the type less; a typedef of the atomic type itself gives it
+the alignment it asks for.
 An atomic object of 1, 2, 4 or 8 bytes is lock-free, which means that it is read and
 written with instructions of the target; any other size, the 16 bytes of a
 .B "long double"
@@ -3148,6 +3206,10 @@ The value is the address of the function plus the number of the label in it
 an address in the code itself; a pointer that is not the address of a label of
 the function is not a place the program may jump to.
 A jump out of the scope of a variable length array gives its stack back.
+In a function with a computed goto, a label in an expression that is not
+evaluated (the operand of
+.BR sizeof ,
+for one) has no code to jump to, and taking its address is an error.
 .TP
 .B __asm__
 .TQ
@@ -3635,6 +3697,10 @@ which are accepted and have no effect (but see
 below).
 .B alias
 makes the declaration another name of the symbol it gives.
+When a later declaration of a name gives another
+.B visibility
+than an earlier one, the earlier one is kept, with a warning; two that differ
+in one declaration are an error.
 .PP
 An attribute that changes what a program means and that this compiler does not
 carry out is an error (\(lqnot supported\(rq), so that the program is not

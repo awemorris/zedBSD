@@ -22,6 +22,31 @@ The path of the shell is fixed and the environment variable
 .B PATH
 is not used.
 .PP
+While the command runs, the process ignores
+.B SIGINT
+and
+.BR SIGQUIT ,
+and the calling thread blocks
+.BR SIGCHLD .
+The shell starts with the signal mask of the caller, and with
+.B SIGINT
+and
+.B SIGQUIT
+ignored if the caller ignored them and set to their default actions otherwise.
+When several threads call
+.B system
+at once, the two signals stay ignored until the last call returns, which
+puts back the actions they had before the first one.
+.PP
+A cancellation of the calling thread takes effect when the shell ends,
+or when a signal caught without
+.B SA_RESTART
+interrupts the wait.
+In the second case the shell is killed with
+.B SIGKILL
+and waited for.
+The signals are put back before the thread ends.
+.PP
 If
 .I command
 is a null pointer,
@@ -47,14 +72,6 @@ are left in
 .IR errno .
 .SH STANDARDS
 C89, POSIX.1-2008.
-.SH NOTES
-Unlike the POSIX specification, the function does not ignore
-.B SIGINT
-and
-.B SIGQUIT
-in the caller, and does not block
-.B SIGCHLD
-while the command runs.
 .SH SEE ALSO
 .BR popen (3),
 .BR fork (2),

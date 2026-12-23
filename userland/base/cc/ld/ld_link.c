@@ -63,7 +63,7 @@ lk_options_init(
 }
 
 /*
- * Frees what lk_options_parse_word allocated for the options (the list of --export-dynamic-symbol-list files).
+ * Frees what lk_options_parse_word allocated for the options (the list of --export-dynamic-symbol-list files and the joined -rpath directories).
  */
 void
 lk_options_free(

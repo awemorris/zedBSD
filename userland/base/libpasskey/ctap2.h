@@ -33,6 +33,7 @@
 #define PK_CTAP2_CLIENT_PIN		0x06U
 #define PK_CTAP2_RESET			0x07U
 #define PK_CTAP2_GET_NEXT_ASSERTION	0x08U
+#define PK_CTAP2_CREDENTIAL_MANAGEMENT	0x0aU
 #define PK_CTAP2_SELECTION		0x0bU
 
 /* The statuses the library and its callers act on (CTAP 2.1 section 8.2; 0x36 is PUAT_REQUIRED there). */
@@ -53,6 +54,7 @@
 #define PK_CTAP2_PIN_TOKEN_EXPIRED	0x38U		/* CTAP 2.0's; reserved in CTAP 2.1 */
 #define PK_CTAP2_UV_BLOCKED		0x3cU		/* the key's own user verification is off after failures */
 #define PK_CTAP2_UV_INVALID		0x3fU		/* the key's own user verification failed: it may be tried again */
+#define PK_CTAP2_UNAUTHORIZED_PERMISSION	0x40U		/* the token does not have the permission the command needs */
 
 /*
  * What a failed function means for the key's PIN and user verification, as
@@ -92,6 +94,7 @@
 #define PK_OPTION_PIN_UV_TOKEN		0x0004U		/* getPinUvAuthTokenUsingPinWithPermissions */
 #define PK_OPTION_UV			0x0008U		/* built-in user verification */
 #define PK_OPTION_RK			0x0010U		/* resident credentials */
+#define PK_OPTION_CRED_MGMT		0x0020U		/* authenticatorCredentialManagement (CTAP 2.1) */
 
 /* The PIN/UV protocols, as bits of pin_protocols. */
 #define PK_PIN_PROTOCOL_1		0x0001U
@@ -282,9 +285,14 @@ struct pk_assertion_reply {
 	uint32_t number_of_credentials;
 };
 
-/* GetPinUvAuthTokenUsingPinWithPermissions's permissions. */
+/*
+ * GetPinUvAuthTokenUsingPinWithPermissions's permissions.  pk_ctap2_pin_token()
+ * with a NULL rp_id asks for a token that names no relying party (credential
+ * management).
+ */
 #define PK_PERMISSION_MAKE_CREDENTIAL	0x01U
 #define PK_PERMISSION_GET_ASSERTION	0x02U
+#define PK_PERMISSION_CREDENTIAL_MANAGEMENT	0x04U
 
 /* The longest PIN token. */
 #define PK_PIN_TOKEN_MAX		32U

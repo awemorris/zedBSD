@@ -234,6 +234,62 @@ kwl_text_input_current(
 }
 
 /*
+ * Tells whether the focused surface has an enabled text input whose content
+ * is secret (a password or a PIN, hidden or sensitive text), whatever takes
+ * the keys now: what is typed then stays out of the log (input-secret.c).
+ */
+int
+kwl_text_input_secret(
+	struct kwl_server *server)
+{
+	struct kwl_text_input *input;
+	int secret;
+
+	/* Nothing has the keyboard. */
+	if (server->focus == NULL)
+		return 0;
+
+	/* Any enabled text input there with secret content. */
+	for (input = text_inputs; input != NULL; input = input->next) {
+		if (input->object->dead || input->surface != server->focus || !input->enabled)
+			continue;
+
+		/* One is enough. */
+		secret = input_secret(input);
+		if (secret)
+			return 1;
+	}
+
+	/* Succeeded: no secret field is being typed into. */
+	return 0;
+}
+
+/*
+ * Tells whether the focused surface has an enabled text input, whatever its
+ * content: only then can it be told that what is typed is not a secret
+ * (input-secret.c).
+ */
+int
+kwl_text_input_enabled(
+	struct kwl_server *server)
+{
+	struct kwl_text_input *input;
+
+	/* Nothing has the keyboard. */
+	if (server->focus == NULL)
+		return 0;
+
+	/* Any enabled text input there. */
+	for (input = text_inputs; input != NULL; input = input->next) {
+		if (!input->object->dead && input->surface == server->focus && input->enabled)
+			return 1;
+	}
+
+	/* Succeeded: none is enabled. */
+	return 0;
+}
+
+/*
  * Sends a text input what the input method made, applied together at the
  * done that follows: the preedit (NULL or empty for none) with its cursor,
  * the text to commit (NULL for none), and the text to delete around the

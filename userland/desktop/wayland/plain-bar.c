@@ -375,6 +375,8 @@ void
 kwl_plain_bar_tick(
 	struct kwl_server *server)
 {
+	int logged;
+
 	time_t now;
 	int32_t top;
 	int shown;
@@ -420,7 +422,8 @@ kwl_plain_bar_tick(
 	home = kwl_plain_home_shown(server);
 	if (home)
 		kwl_home_clock_damage(server);
-	if (server->log_frames)
+	logged = kwl_log_frames(server);
+	if (logged)
 		printf("KWL PLAIN clock damage width=%u height=%d home=%d\n", (unsigned)server->width, KWL_PLAIN_BAR_HEIGHT, home);
 }
 

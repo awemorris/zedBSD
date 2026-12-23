@@ -76,6 +76,8 @@ struct parser_state {
 	const struct css_media *container;
 	/* The style rule whose nested at-rule is being read (NULL outside one). */
 	const struct parser_style *style;
+	/* How deep the list of rules right in the block of an @scope nested in a style rule is (rules_depth; 0 outside one). */
+	unsigned scope_depth;
 	/* Nonzero while the block of an @starting-style is read. */
 	int starting;
 	/* How many lists of rules, and nested groups of an @supports condition, are being read around the current one. */
@@ -288,6 +290,12 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ NULL, 0 }
 };
 
+/* The at-rules parser_at_rule acts on, which the at-rule() of an @supports condition holds for. */
+static const char *const parser_at_names[] = {
+	"import", "media", "supports", "layer", "font-face", "scope", "container", "position-try", "keyframes", "-webkit-keyframes",
+	"property", "starting-style", NULL
+};
+
 /*
  * The functional pseudo-classes by their names; :state() never matches, and any other name makes the selector
  * invalid.
@@ -494,6 +502,7 @@ parser_sheet_back(
 	state.imports_state = PARSER_IMPORTS_FIRST;
 	state.starting = 0;
 	state.rules_depth = 0;
+	state.scope_depth = 0;
 	state.supports_depth = 0;
 	wb_vector_init(&state.layers, sizeof(struct css_layer));
 	wb_vector_init(&state.layer_uses, sizeof(struct css_layer_use));
@@ -1767,7 +1776,7 @@ parser_at_rule(
 		return 0;
 	}
 
-	/* The rest that matter have a block: its opening brace. */
+	/* The rest that matter have a block: its opening brace, which one in parentheses before it is not. */
 	is_media = css_ident_equal(&tokens[0], "media");
 	is_supports = css_ident_equal(&tokens[0], "supports");
 	is_layer = css_ident_equal(&tokens[0], "layer");
@@ -1782,8 +1791,12 @@ parser_at_rule(
 	    !is_property && !is_starting)
 		return 0;
 	open = 1;
-	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY)
-		open++;
+	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY) {
+		if (parser_block_closer(tokens[open].type) >= 0)
+			open = parser_skip_block(tokens, count, open);
+		else
+			open++;
+	}
 	if (open >= count) {
 		/* @layer a, b; names the layers, in this order (none in a style rule, which holds only blocks). */
 		if (is_layer && state->style == NULL) {
@@ -1794,8 +1807,8 @@ parser_at_rule(
 		return 0;
 	}
 
-	/* In a style rule only the blocks that group rules count. */
-	if (state->style != NULL && (is_font_face || is_keyframes || is_property || is_try))
+	/* In a style rule, and right in an @scope nested in one, only the blocks that group rules count. */
+	if ((state->style != NULL || state->rules_depth == state->scope_depth) && (is_font_face || is_keyframes || is_property || is_try))
 		return 0;
 
 	/* What is before the block.  An @layer block with a bad name is dropped, as if it were not there: an @import may still follow. */
@@ -2469,7 +2482,8 @@ parser_keep_imports(
 /*
  * Tells whether an @supports condition holds: not, and and or over
  * groups in parentheses, each a declaration this pass reads, a nested
- * condition, or selector() (which holds).
+ * condition, selector() (of a selector list this pass reads) or
+ * at-rule() (of an at-rule it acts on).
  */
 static int
 parser_supports(
@@ -2598,14 +2612,23 @@ parser_supports_group(
 	if (inner_count > 0 && tokens[count - 1U].type == CSS_TOKEN_CLOSE_PAREN)
 		inner_count--;
 
-	/* selector() holds when this pass reads its selector list; other functions do not hold. */
+	/* at-rule() holds when this pass acts on the at-rule it names, selector() when it reads its selector list; other functions do not hold. */
 	if (tokens[0].type == CSS_TOKEN_FUNCTION) {
-		is_selector = css_ident_equal(&tokens[0], "selector");
-		if (!is_selector)
-			return 0;
 		value.tokens = inner;
 		value.count = inner_count;
 		value = parser_trim(value);
+		if (css_ident_equal(&tokens[0], "at-rule")) {
+			if (value.count != 1U || value.tokens[0].type != CSS_TOKEN_AT_KEYWORD)
+				return 0;
+			for (index = 0; parser_at_names[index] != NULL; index++) {
+				if (css_ident_equal(&value.tokens[0], parser_at_names[index]))
+					return 1;
+			}
+			return 0;
+		}
+		is_selector = css_ident_equal(&tokens[0], "selector");
+		if (!is_selector)
+			return 0;
 		if (value.count == 0)
 			return 0;
 		parser_strict = 1;
@@ -2985,8 +3008,12 @@ parser_style_rule(
 			continue;
 		}
 
-		/* A custom property's value may hold braces; everything else is a rule when a block comes before its semicolon. */
-		custom = block.tokens[index].type == CSS_TOKEN_IDENT && block.tokens[index].length >= 2U &&
+		/* A custom property's value (after its colon) may hold braces; everything else is a rule when a block comes before its semicolon. */
+		position = index + 1U;
+		while (position < block.count && block.tokens[position].type == CSS_TOKEN_WHITESPACE)
+			position++;
+		custom = position < block.count && block.tokens[position].type == CSS_TOKEN_COLON &&
+		    block.tokens[index].type == CSS_TOKEN_IDENT && block.tokens[index].length >= 2U &&
 		    block.tokens[index].text[0] == '-' && block.tokens[index].text[1] == '-';
 		position = index;
 		open = block.count;
@@ -3131,6 +3158,7 @@ parser_nested_scope(
 	const struct css_scope *outer;
 	const struct parser_style *style;
 	struct css_scope *around;
+	unsigned scope_depth;
 	size_t index;
 	int error;
 
@@ -3146,6 +3174,8 @@ parser_nested_scope(
 	/* Its block is a list of rules of the scope, no more of the style rule. */
 	style = state->style;
 	state->style = NULL;
+	scope_depth = state->scope_depth;
+	state->scope_depth = state->rules_depth + 1U;
 	index = 0;
 	while (index < prelude.count && prelude.tokens[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
@@ -3153,6 +3183,7 @@ parser_nested_scope(
 		error = parser_rules(state, body.tokens, body.count, media);
 	else
 		error = parser_scope(state, prelude.tokens, prelude.count, body.tokens, body.count, media);
+	state->scope_depth = scope_depth;
 	state->style = style;
 	state->scope = outer;
 	return error;

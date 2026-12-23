@@ -1440,6 +1440,7 @@ kwl_rdp_poll(
 	uint32_t kib;
 	int busy;
 	int err;
+	int secret;
 	rdp = server->rdp;
 	if (rdp == NULL || rdp->fd < 0)
 		return;
@@ -1506,7 +1507,8 @@ kwl_rdp_poll(
 
 	/* The counters, every 5 seconds and only when they moved. */
 	now_ms = (uint32_t)kwl_milliseconds();
-	if (now_ms - rdp->stat_ms >= 5000U) {
+	secret = kwl_input_secret(server);
+	if (now_ms - rdp->stat_ms >= 5000U && !secret) {
 		rdp->stat_ms = now_ms;
 		pthread_mutex_lock(&rdp->out_lock);
 		sent = rdp->stat_sent;
@@ -1529,6 +1531,32 @@ kwl_rdp_poll(
 			server->dirty = 1U;
 		}
 	}
+}
+
+/*
+ * Drops the counts of the frames sent without saying them: what a secret's
+ * typing sent is left out of the log (input-secret.c).
+ */
+void
+kwl_rdp_forget(
+	struct kwl_server *server)
+{
+	struct kwl_rdp *rdp;
+
+	/* Only a headless target counts. */
+	rdp = server->rdp;
+	if (rdp == NULL)
+		return;
+
+	pthread_mutex_lock(&rdp->out_lock);
+
+	rdp->stat_sent = 0U;
+	rdp->stat_dropped = 0U;
+	rdp->stat_kib = 0U;
+	rdp->stat_shown_sent = 0U;
+	rdp->stat_shown_dropped = 0U;
+
+	pthread_mutex_unlock(&rdp->out_lock);
 }
 
 /* Returns ms until the idle high-quality refinement frame, or -1 if none pending. */

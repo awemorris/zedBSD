@@ -128,6 +128,14 @@ kwl_create(
 	return &object;
 }
 
+/* The presses' log is not under test: the option alone decides a frame's line. */
+int
+kwl_log_frames(
+	struct kwl_server *server)
+{
+	return server->log_frames != 0U;
+}
+
 int
 main(void)
 {

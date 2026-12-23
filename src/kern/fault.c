@@ -52,6 +52,7 @@ kernel_user_fault_handler(
 	int signo;
 	int page_fault_error;
 	int send_error;
+	int withdrawn;
 	int result;
 
 	thread = curthread;
@@ -67,6 +68,20 @@ kernel_user_fault_handler(
 	/* Ignores a fault outside any process. */
 	if (thread == NULL || thread->proc == NULL)
 		goto out;
+
+	/*
+	 * A step or a watched point that a tracer armed and then let go of is
+	 * taken back, and its trap makes no signal.  A breakpoint instruction
+	 * is the program's own and goes on.
+	 */
+	if (cause == HAL_TRAP_CAUSE_SINGLE_STEP ||
+	    cause == HAL_TRAP_CAUSE_DEBUG_POINT) {
+		withdrawn = process_trace_withdraw_current();
+		if (withdrawn != 0) {
+			result = HAL_TRAP_RET_SUCCESS;
+			goto out;
+		}
+	}
 
 	/* Offers a page fault to the address space first. */
 	if (cause == HAL_TRAP_CAUSE_PAGE_FAULT && thread->proc->vmspace != NULL) {

@@ -115,8 +115,10 @@ matcher; otherwise a parallel matcher is used.
 The backtracking matcher compares only the first and the last repetition of
 a repeated subexpression, so that when there are three or more the
 subexpressions can be reported at other positions than the rules above give.
-With a back-reference to an empty substring the match can also be shorter
-than the longest one.
+A back-reference matches the last string that its subexpression matched, also
+when a later repetition around the subexpression left it out and it is
+reported as \-1.
+It matches nothing when its subexpression took no part in the match so far.
 .PP
 .B regerror
 converts an error code returned by
