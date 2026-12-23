@@ -72,8 +72,8 @@ struct parser_state {
 	struct wb_vector import_layer_uses;
 	/* What was read that an @import may follow: nothing but @layer statements, @import rules too, or else it may not (PARSER_IMPORTS_*). */
 	int imports_state;
-	/* The @container conditions of the block being read (NULL outside one). */
-	const struct css_media *container;
+	/* The @container preludes of the block being read (NULL outside one). */
+	const struct css_container *container;
 	/* The style rule whose nested at-rule is being read (NULL outside one). */
 	const struct parser_style *style;
 	/* How deep the list of rules right in the block of an @scope nested in a style rule is (rules_depth; 0 outside one). */
@@ -1886,7 +1886,7 @@ parser_at_rule(
 
 	/* An @media block's rules hold under its list and the ones it is nested in. */
 	if (is_media) {
-		error = css_media_parse(&state->sheet->arena, tokens + 1, open - 1U, media, &nested);
+		error = css_media_parse(&state->sheet->arena, tokens + 1, open - 1U, media, CSS_MEDIA_FEATURES_PAGE, &nested);
 		if (error != 0)
 			return error;
 		error = parser_group(state, tokens + open + 1U, body_count, nested);
@@ -2815,7 +2815,7 @@ parser_import(
 	/* The media list after them, when there is one. */
 	media = NULL;
 	if (index < count) {
-		error = css_media_parse(&state->sheet->arena, tokens + index, count - index, NULL, &media);
+		error = css_media_parse(&state->sheet->arena, tokens + index, count - index, NULL, CSS_MEDIA_FEATURES_PAGE, &media);
 		if (error != 0)
 			return error;
 	}
@@ -2880,8 +2880,9 @@ parser_add_rule(
 }
 
 /*
- * Reads an @container block: an optional container name, then the condition (read like a media query list of
- * size features), and the rules under it.
+ * Reads an @container block: its prelude (queries of a container name, a
+ * condition on its size, or both), and the rules under it.  A prelude that
+ * does not read drops the block.
  */
 static int
 parser_container(
@@ -2892,19 +2893,15 @@ parser_container(
 	size_t body_count,
 	const struct css_media *media)
 {
-	struct css_media *condition;
-	const struct css_media *saved;
-	size_t start;
+	struct css_container *condition;
+	const struct css_container *saved;
+	struct css_parse parse;
 	int error;
 
-	/* A leading name (an identifier that is not a condition keyword) is skipped: the nearest container answers. */
-	start = 0;
-	while (start < prelude_count && prelude[start].type == CSS_TOKEN_WHITESPACE)
-		start++;
-	if (start < prelude_count && prelude[start].type == CSS_TOKEN_IDENT && !css_ident_equal(&prelude[start], "not") &&
-	    !css_ident_equal(&prelude[start], "and") && !css_ident_equal(&prelude[start], "or") && !css_ident_equal(&prelude[start], "only"))
-		start++;
-	error = css_media_parse(&state->sheet->arena, prelude + start, prelude_count - start, state->container, &condition);
+	/* The names are the heap's atoms, and the conditions are kept in the sheet's arena. */
+	parse.heap = state->heap;
+	parse.arena = &state->sheet->arena;
+	error = css_container_parse(&parse, prelude, prelude_count, state->container, &condition);
 	if (error == ENOMEM)
 		return error;
 	if (error != 0)

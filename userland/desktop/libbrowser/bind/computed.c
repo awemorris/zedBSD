@@ -262,6 +262,8 @@ enum computed_property {
 	COMPUTED_CLIP_PATH,
 	COMPUTED_CONTAIN,
 	COMPUTED_CONTAINER_TYPE,
+	COMPUTED_CONTAINER_NAME,
+	COMPUTED_CONTAINER,
 	COMPUTED_DOMINANT_BASELINE,
 	COMPUTED_FILL_RULE,
 	COMPUTED_OBJECT_FIT,
@@ -820,6 +822,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
 	{ "contain", COMPUTED_CONTAIN },
+	{ "container-name", COMPUTED_CONTAINER_NAME },
 	{ "container-type", COMPUTED_CONTAINER_TYPE },
 	{ "dominant-baseline", COMPUTED_DOMINANT_BASELINE },
 	{ "fill-rule", COMPUTED_FILL_RULE },
@@ -2080,7 +2083,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	19U
+#define COMPUTED_SPECIAL_COUNT	20U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2109,6 +2112,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "position-try", COMPUTED_POSITION_TRY },
 	{ "offset", COMPUTED_OFFSET },
 	{ "column-rule", COMPUTED_COLUMN_RULE },
+	{ "container", COMPUTED_CONTAINER },
 	{ NULL, 0 }
 };
 
@@ -5206,6 +5210,19 @@ computed_write_keyword(
 		break;
 	case COMPUTED_CONTAINER_TYPE:
 		error = computed_name(computed_container_types, 3, style->container_type, out);
+		break;
+	case COMPUTED_CONTAINER_NAME:
+	case COMPUTED_CONTAINER:
+		/* The names, and for the shorthand the type after a slash unless it is normal. */
+		if (style->container_name == NULL)
+			error = computed_ascii("none", out);
+		else
+			error = vm_string_append_units(style->container_name, out);
+		if (error == 0 && property == COMPUTED_CONTAINER && style->container_type != CSS_CONTAINER_NORMAL) {
+			error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = computed_name(computed_container_types, 3, style->container_type, out);
+		}
 		break;
 	case COMPUTED_DOMINANT_BASELINE:
 		error = computed_name(computed_baselines, 9, style->dominant_baseline, out);

@@ -6,45 +6,75 @@
  */
 
 /*
- * Media queries (ws074-p061): the lists of @media rules, of @import rules
- * and of <link media> read into tests of the viewport, and evaluated when
- * an element is styled (a sheet is parsed once and used at any size).
+ * Media queries and @container preludes: the lists of @media rules, of @import rules and of
+ * <link media> read into conditions on the viewport, and evaluated when an
+ * element is styled (a sheet is parsed once and used at any size).
  *
- * The browser is a screen with a fine pointer that hovers and no wish
- * for reduced motion; the features that depend only on that are decided
- * while parsing, and the width, height, aspect ratio, orientation, the
+ * A list is queries between commas.  A query is a condition, or a media
+ * type (after not or only) with a condition that has no or; condition.c
+ * reads the conditions, and this file reads the features in them.  A query
+ * that does not read is not all; a group that is no known feature, or whose
+ * value the feature does not take, is unknown, and what is unknown at the
+ * top is not true.
+ *
+ * An @container prelude is queries between commas too, each a container's
+ * name, a condition on its size (of the features a container has), or both;
+ * one that does not read drops its rule.
+ *
+ * The browser is a screen with a fine pointer that hovers and no wish for
+ * reduced motion; the features that depend only on that are decided while
+ * parsing, and the width, height, aspect ratio, orientation, the
  * resolution (the document's device pixels per CSS pixel), the device's
- * size, the color scheme (light or dark, as the program set its
- * view's) and scripting (the document's) stay tests.  A feature this pass does not know
- * makes its query false.
+ * size, the color scheme (light or dark, as the program set its view's) and
+ * scripting (the document's) stay tests.  A length is turned into a number
+ * while parsing; one that is measured against the viewport (or, in a
+ * container's query, against its font) keeps its tokens and is measured at
+ * each test.
  */
 
 #include "css/internal.h"
 
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 
-/* The most tests one query keeps (the rest of a longer query are dropped). */
-#define MEDIA_TESTS_MAX 8
+/* Both feature tables, for a name @media and a query container share. */
+#define MEDIA_BOTH (CSS_MEDIA_FEATURES_PAGE | CSS_MEDIA_FEATURES_CONTAINER)
 
-/* The pixels an em is worth in a media query (the initial font size). */
-#define MEDIA_EM_PIXELS 16.0f
+/* How deep a math function may nest. */
+#define MEDIA_CALC_DEPTH 8
 
 /* The features a test measures. */
 enum media_feature {
-	MEDIA_FEATURE_CONSTANT,
 	MEDIA_FEATURE_WIDTH,
 	MEDIA_FEATURE_HEIGHT,
 	MEDIA_FEATURE_ASPECT_RATIO,
 	MEDIA_FEATURE_ORIENTATION,
 	MEDIA_FEATURE_RESOLUTION,
+	MEDIA_FEATURE_PIXEL_RATIO,
 	MEDIA_FEATURE_COLOR,
 	MEDIA_FEATURE_MONOCHROME,
+	MEDIA_FEATURE_COLOR_INDEX,
+	MEDIA_FEATURE_SEGMENTS,
+	MEDIA_FEATURE_GRID,
+	MEDIA_FEATURE_TRANSFORM_3D,
 	MEDIA_FEATURE_COLOR_SCHEME,
 	MEDIA_FEATURE_DEVICE_WIDTH,
 	MEDIA_FEATURE_DEVICE_HEIGHT,
 	MEDIA_FEATURE_DEVICE_ASPECT_RATIO,
-	MEDIA_FEATURE_SCRIPTING
+	MEDIA_FEATURE_SCRIPTING,
+	MEDIA_FEATURE_DISCRETE
+};
+
+/* What kind of value a feature takes; those before MEDIA_VALUE_FLAG may be compared as a range. */
+enum media_value_kind {
+	MEDIA_VALUE_LENGTH,
+	MEDIA_VALUE_RATIO,
+	MEDIA_VALUE_RESOLUTION,
+	MEDIA_VALUE_NUMBER,
+	MEDIA_VALUE_INTEGER,
+	MEDIA_VALUE_FLAG,
+	MEDIA_VALUE_IDENT
 };
 
 /* How a test compares the feature with its value. */
@@ -56,113 +86,204 @@ enum media_comparison {
 	MEDIA_LESS
 };
 
+/* How a feature is written: (name), (name: value), (name op value) or (value op name [op value]). */
+enum media_form {
+	MEDIA_FORM_BOOLEAN,
+	MEDIA_FORM_PLAIN,
+	MEDIA_FORM_NAME_FIRST,
+	MEDIA_FORM_VALUE_FIRST
+};
+
+/* What a math function gives. */
+enum media_calc_kind {
+	MEDIA_CALC_NUMBER,
+	MEDIA_CALC_LENGTH,
+	MEDIA_CALC_RESOLUTION
+};
+
 /*
- * One named feature: its name, what it measures, and the comparison its
- * min- or max- form makes.
+ * One name a feature is written by: what it measures, the comparison its
+ * min- or max- form makes, and the tables that have it.
  */
 struct media_name {
 	const char *name;
 	int feature;
-	int comparison;
+	int prefix;
+	unsigned tables;
 };
 
 /*
- * A discrete feature's value this browser has: the feature, and the
- * values that are true of it (a list ended by NULL; the feature alone,
- * without a value, is true when the first value is not "none").
+ * A discrete feature: the value this browser has and the other values it
+ * knows (NULL ends them).  Alone, the feature is true unless that value is
+ * none or no-preference.
  */
 struct media_discrete {
 	const char *name;
-	const char *values[3];
+	const char *current;
+	const char *others[6];
 };
 
-/* The range features by their names (the -webkit- pixel ratios are resolutions in dppx). */
-static const struct media_name media_names[] = {
-    {"color", MEDIA_FEATURE_COLOR, MEDIA_EQUAL},
-    {"min-color", MEDIA_FEATURE_COLOR, MEDIA_AT_LEAST},
-    {"max-color", MEDIA_FEATURE_COLOR, MEDIA_AT_MOST},
-    {"monochrome", MEDIA_FEATURE_MONOCHROME, MEDIA_EQUAL},
-    {"min-monochrome", MEDIA_FEATURE_MONOCHROME, MEDIA_AT_LEAST},
-    {"max-monochrome", MEDIA_FEATURE_MONOCHROME, MEDIA_AT_MOST},
-    {"inline-size", MEDIA_FEATURE_WIDTH, MEDIA_EQUAL},
-    {"min-inline-size", MEDIA_FEATURE_WIDTH, MEDIA_AT_LEAST},
-    {"max-inline-size", MEDIA_FEATURE_WIDTH, MEDIA_AT_MOST},
-    {"block-size", MEDIA_FEATURE_HEIGHT, MEDIA_EQUAL},
-    {"min-block-size", MEDIA_FEATURE_HEIGHT, MEDIA_AT_LEAST},
-    {"max-block-size", MEDIA_FEATURE_HEIGHT, MEDIA_AT_MOST},
-    {"width", MEDIA_FEATURE_WIDTH, MEDIA_EQUAL},
-    {"min-width", MEDIA_FEATURE_WIDTH, MEDIA_AT_LEAST},
-    {"max-width", MEDIA_FEATURE_WIDTH, MEDIA_AT_MOST},
-    {"height", MEDIA_FEATURE_HEIGHT, MEDIA_EQUAL},
-    {"min-height", MEDIA_FEATURE_HEIGHT, MEDIA_AT_LEAST},
-    {"max-height", MEDIA_FEATURE_HEIGHT, MEDIA_AT_MOST},
-    {"device-width", MEDIA_FEATURE_DEVICE_WIDTH, MEDIA_EQUAL},
-    {"min-device-width", MEDIA_FEATURE_DEVICE_WIDTH, MEDIA_AT_LEAST},
-    {"max-device-width", MEDIA_FEATURE_DEVICE_WIDTH, MEDIA_AT_MOST},
-    {"device-height", MEDIA_FEATURE_DEVICE_HEIGHT, MEDIA_EQUAL},
-    {"min-device-height", MEDIA_FEATURE_DEVICE_HEIGHT, MEDIA_AT_LEAST},
-    {"max-device-height", MEDIA_FEATURE_DEVICE_HEIGHT, MEDIA_AT_MOST},
-    {"device-aspect-ratio", MEDIA_FEATURE_DEVICE_ASPECT_RATIO, MEDIA_EQUAL},
-    {"min-device-aspect-ratio", MEDIA_FEATURE_DEVICE_ASPECT_RATIO, MEDIA_AT_LEAST},
-    {"max-device-aspect-ratio", MEDIA_FEATURE_DEVICE_ASPECT_RATIO, MEDIA_AT_MOST},
-    {"aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_EQUAL},
-    {"min-aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_AT_LEAST},
-    {"max-aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_AT_MOST},
-    {"resolution", MEDIA_FEATURE_RESOLUTION, MEDIA_EQUAL},
-    {"min-resolution", MEDIA_FEATURE_RESOLUTION, MEDIA_AT_LEAST},
-    {"max-resolution", MEDIA_FEATURE_RESOLUTION, MEDIA_AT_MOST},
-    {"-webkit-device-pixel-ratio", MEDIA_FEATURE_RESOLUTION, MEDIA_EQUAL},
-    {"-webkit-min-device-pixel-ratio", MEDIA_FEATURE_RESOLUTION, MEDIA_AT_LEAST},
-    {"-webkit-max-device-pixel-ratio", MEDIA_FEATURE_RESOLUTION, MEDIA_AT_MOST},
-    {NULL, 0, 0}};
+/* One reading of a container's condition: the tables its features are of, and the axes they measure. */
+struct media_container_reading {
+	unsigned features;
+	unsigned axes;
+};
 
 /*
- * The discrete features and the values the browser has
- * (prefers-color-scheme alone is true in either scheme; with a value it is
- * a test, media_scheme).
+ * One feature of a query: its name, the form it is written in, and up to two
+ * comparisons of the feature with a value.  The comparisons are those of
+ * name op value whatever side the value was written on.  A value is a number
+ * decided while parsing, or one that is measured at each test from the
+ * copy of its tokens.
  */
-static const struct media_discrete media_discretes[] = {
-    {"prefers-reduced-motion", {"no-preference", NULL, NULL}},
-    {"prefers-color-scheme", {"light", NULL, NULL}},
-    {"prefers-contrast", {"no-preference", NULL, NULL}},
-    {"prefers-reduced-transparency", {"no-preference", NULL, NULL}},
-    {"forced-colors", {"none", NULL, NULL}},
-    {"inverted-colors", {"none", NULL, NULL}},
-    {"hover", {"hover", NULL, NULL}},
-    {"any-hover", {"hover", NULL, NULL}},
-    {"pointer", {"fine", NULL, NULL}},
-    {"any-pointer", {"fine", NULL, NULL}},
-    {"display-mode", {"browser", NULL, NULL}},
-    {"scan", {"progressive", NULL, NULL}},
-    {"update", {"fast", NULL, NULL}},
-    {"color-gamut", {"srgb", NULL, NULL}},
-    {"dynamic-range", {"standard", NULL, NULL}},
-    {"grid", {"none", NULL, NULL}},
-    {NULL, {NULL, NULL, NULL}}};
+struct css_media_test {
+	int name;
+	int form;
+	int comparisons;
+	int comparison[2];
+	float value[2];
+	int varies[2];
+	const struct css_token *tokens[2];
+	size_t token_count[2];
+};
 
-static int media_query(struct wb_arena *arena, const struct css_token *tokens, size_t count, struct css_media_query *query);
-static int media_condition(const struct css_token *tokens, size_t count, struct css_media_test *test);
-static int media_range(const struct css_token *tokens, size_t count, struct css_media_test *tests, size_t *made);
-static int media_feature_name(const struct css_token *token, int *feature, int *comparison);
-static int media_discrete_true(const struct css_token *name, const struct css_token *value);
-static int media_scheme(const struct css_token *name, const struct css_token *value, struct css_media_test *test);
-static int media_scripting(const struct css_token *name, const struct css_token *value, struct css_media_test *test);
-static int media_value(const struct css_token *tokens, size_t count, int feature, float *value);
+/* The features by the names they are written with. */
+static const struct media_name media_names[] = {
+    {"width", MEDIA_FEATURE_WIDTH, MEDIA_EQUAL, MEDIA_BOTH},
+    {"min-width", MEDIA_FEATURE_WIDTH, MEDIA_AT_LEAST, MEDIA_BOTH},
+    {"max-width", MEDIA_FEATURE_WIDTH, MEDIA_AT_MOST, MEDIA_BOTH},
+    {"height", MEDIA_FEATURE_HEIGHT, MEDIA_EQUAL, MEDIA_BOTH},
+    {"min-height", MEDIA_FEATURE_HEIGHT, MEDIA_AT_LEAST, MEDIA_BOTH},
+    {"max-height", MEDIA_FEATURE_HEIGHT, MEDIA_AT_MOST, MEDIA_BOTH},
+    {"inline-size", MEDIA_FEATURE_WIDTH, MEDIA_EQUAL, CSS_MEDIA_FEATURES_CONTAINER},
+    {"min-inline-size", MEDIA_FEATURE_WIDTH, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_CONTAINER},
+    {"max-inline-size", MEDIA_FEATURE_WIDTH, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_CONTAINER},
+    {"block-size", MEDIA_FEATURE_HEIGHT, MEDIA_EQUAL, CSS_MEDIA_FEATURES_CONTAINER},
+    {"min-block-size", MEDIA_FEATURE_HEIGHT, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_CONTAINER},
+    {"max-block-size", MEDIA_FEATURE_HEIGHT, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_CONTAINER},
+    {"aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_EQUAL, MEDIA_BOTH},
+    {"min-aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_AT_LEAST, MEDIA_BOTH},
+    {"max-aspect-ratio", MEDIA_FEATURE_ASPECT_RATIO, MEDIA_AT_MOST, MEDIA_BOTH},
+    {"orientation", MEDIA_FEATURE_ORIENTATION, MEDIA_EQUAL, MEDIA_BOTH},
+    {"color", MEDIA_FEATURE_COLOR, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"min-color", MEDIA_FEATURE_COLOR, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_PAGE},
+    {"max-color", MEDIA_FEATURE_COLOR, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_PAGE},
+    {"monochrome", MEDIA_FEATURE_MONOCHROME, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"min-monochrome", MEDIA_FEATURE_MONOCHROME, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_PAGE},
+    {"max-monochrome", MEDIA_FEATURE_MONOCHROME, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_PAGE},
+    {"color-index", MEDIA_FEATURE_COLOR_INDEX, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"min-color-index", MEDIA_FEATURE_COLOR_INDEX, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_PAGE},
+    {"max-color-index", MEDIA_FEATURE_COLOR_INDEX, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_PAGE},
+    {"horizontal-viewport-segments", MEDIA_FEATURE_SEGMENTS, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"vertical-viewport-segments", MEDIA_FEATURE_SEGMENTS, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"grid", MEDIA_FEATURE_GRID, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"-webkit-transform-3d", MEDIA_FEATURE_TRANSFORM_3D, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"device-width", MEDIA_FEATURE_DEVICE_WIDTH, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"min-device-width", MEDIA_FEATURE_DEVICE_WIDTH, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_PAGE},
+    {"max-device-width", MEDIA_FEATURE_DEVICE_WIDTH, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_PAGE},
+    {"device-height", MEDIA_FEATURE_DEVICE_HEIGHT, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"min-device-height", MEDIA_FEATURE_DEVICE_HEIGHT, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_PAGE},
+    {"max-device-height", MEDIA_FEATURE_DEVICE_HEIGHT, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_PAGE},
+    {"device-aspect-ratio", MEDIA_FEATURE_DEVICE_ASPECT_RATIO, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"min-device-aspect-ratio", MEDIA_FEATURE_DEVICE_ASPECT_RATIO, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_PAGE},
+    {"max-device-aspect-ratio", MEDIA_FEATURE_DEVICE_ASPECT_RATIO, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_PAGE},
+    {"resolution", MEDIA_FEATURE_RESOLUTION, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"min-resolution", MEDIA_FEATURE_RESOLUTION, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_PAGE},
+    {"max-resolution", MEDIA_FEATURE_RESOLUTION, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_PAGE},
+    {"-webkit-device-pixel-ratio", MEDIA_FEATURE_PIXEL_RATIO, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"-webkit-min-device-pixel-ratio", MEDIA_FEATURE_PIXEL_RATIO, MEDIA_AT_LEAST, CSS_MEDIA_FEATURES_PAGE},
+    {"-webkit-max-device-pixel-ratio", MEDIA_FEATURE_PIXEL_RATIO, MEDIA_AT_MOST, CSS_MEDIA_FEATURES_PAGE},
+    {"prefers-color-scheme", MEDIA_FEATURE_COLOR_SCHEME, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"scripting", MEDIA_FEATURE_SCRIPTING, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"prefers-reduced-motion", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"prefers-contrast", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"prefers-reduced-transparency", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"forced-colors", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"hover", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"any-hover", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"pointer", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"any-pointer", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"display-mode", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"scan", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"update", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"color-gamut", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"dynamic-range", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"overflow-block", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"overflow-inline", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"device-posture", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {NULL, 0, 0, 0}};
+
+/* The values of the discrete features. */
+static const struct media_discrete media_discretes[] = {
+    {"prefers-reduced-motion", "no-preference", {"reduce", NULL}},
+    {"prefers-contrast", "no-preference", {"more", "less", "custom", NULL}},
+    {"prefers-reduced-transparency", "no-preference", {"reduce", NULL}},
+    {"forced-colors", "none", {"active", NULL}},
+    {"hover", "hover", {"none", NULL}},
+    {"any-hover", "hover", {"none", NULL}},
+    {"pointer", "fine", {"coarse", "none", NULL}},
+    {"any-pointer", "fine", {"coarse", "none", NULL}},
+    {"display-mode", "browser", {"standalone", "minimal-ui", "fullscreen", "picture-in-picture", "window-controls-overlay", NULL}},
+    {"scan", "progressive", {"interlace", NULL}},
+    {"update", "fast", {"slow", "none", NULL}},
+    {"color-gamut", "srgb", {"p3", "rec2020", NULL}},
+    {"dynamic-range", "standard", {"high", NULL}},
+    {"overflow-block", "scroll", {"none", "paged", NULL}},
+    {"overflow-inline", "scroll", {"none", NULL}},
+    {"device-posture", "continuous", {"folded", NULL}},
+    {NULL, NULL, {NULL}}};
+
+static int media_query(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_query *query);
+static int media_type_query(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t index, unsigned features, struct css_media_query *query);
+static int media_condition_holds(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media_env *env, int *holds);
+static int media_leaf_read(void *context, struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
+static int media_container_item(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_token **name, const struct css_condition **condition, unsigned *axes);
+static int media_container_leaf_read(void *context, struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
+static unsigned media_feature_axes(int feature);
+static int media_feature_read(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_test *test);
+static int media_value_first_read(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_test *test);
+static int media_value_set(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_test *test, int slot);
+static int media_ident_value(const struct css_token *token, int name, float *value);
+static void media_alone_value(struct css_media_test *test);
+static int media_name_find(const struct css_token *token, unsigned features);
+static int media_kind_of(int feature);
+static int media_font_unit(const struct css_token *token);
+static int media_varies(const struct css_token *tokens, size_t count, unsigned features, int *varies);
+static int media_value(const struct css_token *tokens, size_t count, int kind, const struct css_media_env *env, float *value);
+static int media_ratio(const struct css_token *tokens, size_t count, const struct css_media_env *env, float *value);
+static int media_math(const struct css_token *tokens, size_t count, const struct css_media_env *env, int kind, float *value);
 static int media_operator(const struct css_token *tokens, size_t count, size_t *index, int *comparison);
 static int media_flip(int comparison);
+static int media_same_direction(int first, int second);
+static int media_compare(float actual, int comparison, float bound);
+static int media_leaf_holds(void *context, const void *leaf);
 static int media_test_holds(const struct css_media_test *test, const struct css_media_env *env);
 static int media_query_holds(const struct css_media_query *query, const struct css_media_env *env);
 static size_t media_skip_space(const struct css_token *tokens, size_t count, size_t index);
 static size_t media_close(const struct css_token *tokens, size_t count, size_t open);
-static int media_or_splits(const struct css_token *tokens, size_t count, size_t index, int depth, size_t start);
-static int media_calc_sum(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, float *value, int *is_length);
+static int media_depth_after(int type, int depth);
+static int media_write_query(const struct css_media_query *query, const uint16_t *units, struct wb_units *out);
+static int media_write_condition(const struct css_condition *condition, const uint16_t *units, struct wb_units *out);
+static int media_write_test(const struct css_media_test *test, const uint16_t *units, struct wb_units *out);
+static int media_write_value(const struct css_media_test *test, int slot, const uint16_t *units, struct wb_units *out);
+static int media_write_part(const struct css_token *tokens, size_t count, const uint16_t *units, struct wb_units *out);
+static int media_write_ascii(const char *text, struct wb_units *out);
+static const char *media_operator_text(int comparison);
+static void media_lower(struct wb_units *out, size_t start);
+static int media_calc_atom(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, float *value, int *kind);
+static int media_calc_choice(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, int which, float *value, int *kind);
+static int media_calc_product(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, float *value, int *kind);
+static int media_calc_sum(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, float *value, int *kind);
+static int media_calc_close(const struct css_token *tokens, size_t count, size_t *index);
 static int media_length_unit(const struct css_token *token, const struct css_media_env *env, float *value);
+static int media_resolution_unit(const struct css_token *token, float *value);
 
 /*
  * Reads a media query list into the arena.
  * The tokens come from an @media prelude, @import media or a media attribute.
- * The parent is the enclosing @media list, or NULL at the top; it must hold too.
- * An empty list is true.
+ * The parent is the enclosing @media list, or NULL at the top; it must hold
+ * too.  features picks the table of names.  An empty list is true; an empty
+ * query between commas is not all.  Returns 0, or ENOMEM.
  */
 int
 css_media_parse(
@@ -170,6 +291,7 @@ css_media_parse(
 	const struct css_token *tokens,
 	size_t count,
 	const struct css_media *parent,
+	unsigned features,
 	struct css_media **media)
 {
 	struct css_media *made;
@@ -179,21 +301,13 @@ css_media_parse(
 	int depth;
 	int error;
 
-	/* Counts the queries, which commas outside parentheses separate (and so does an or between conditions). */
+	/* Counts the queries, which commas outside brackets separate. */
 	commas = 0;
 	depth = 0;
-	start = 0;
 	for (index = 0; index < count; index++) {
-		if (tokens[index].type == CSS_TOKEN_OPEN_PAREN || tokens[index].type == CSS_TOKEN_FUNCTION)
-			depth++;
-		if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
-			depth--;
-		if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0) {
+		depth = media_depth_after(tokens[index].type, depth);
+		if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0)
 			commas++;
-			start = index + 1U;
-		} else if (media_or_splits(tokens, count, index, depth, start)) {
-			commas++;
-		}
 	}
 
 	/* The list and its queries. */
@@ -207,32 +321,207 @@ css_media_parse(
 	if (made->queries == NULL)
 		return ENOMEM;
 
-	/* Reads each query between the commas; an all-whitespace list has none. */
+	/* A list of white space alone has no query. */
+	index = media_skip_space(tokens, count, 0);
+	if (index >= count) {
+		*media = made;
+		return 0;
+	}
+
+	/* Reads each query between the commas. */
 	start = 0;
 	depth = 0;
 	for (index = 0; index <= count; index++) {
 		if (index < count) {
-			if (tokens[index].type == CSS_TOKEN_OPEN_PAREN || tokens[index].type == CSS_TOKEN_FUNCTION)
-				depth++;
-			if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
-				depth--;
-			if ((tokens[index].type != CSS_TOKEN_COMMA || depth != 0) &&
-			    !media_or_splits(tokens, count, index, depth, start))
+			depth = media_depth_after(tokens[index].type, depth);
+			if (tokens[index].type != CSS_TOKEN_COMMA || depth != 0)
 				continue;
 		}
 
 		/* The query between start and index. */
-		error = media_query(arena, tokens + start, index - start, &made->queries[made->query_count]);
-		if (error == ENOMEM)
+		error = media_query(arena, tokens + start, index - start, features, &made->queries[made->query_count]);
+		if (error != 0)
 			return error;
-		if (error == 0)
-			made->query_count++;
+		made->query_count++;
 		start = index + 1U;
 	}
 
 	/* Succeeded: the list is read. */
 	*media = made;
 	return 0;
+}
+
+/*
+ * Reads an @container prelude into the parse's arena: queries between
+ * commas, each a container name, a condition on the container's size, or a
+ * name and a condition.  parent is the prelude it is nested in, or NULL.
+ * Returns 0, EINVAL for a prelude that drops its rule, or ENOMEM.
+ */
+int
+css_container_parse(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_container *parent,
+	struct css_container **out)
+{
+	struct css_container *made;
+	struct css_container_query *queries;
+	struct css_container_query *query;
+	const struct css_token *name;
+	size_t start;
+	size_t index;
+	size_t commas;
+	int depth;
+	int error;
+
+	/* Counts the queries, which commas outside brackets separate. */
+	commas = 0;
+	depth = 0;
+	for (index = 0; index < count; index++) {
+		depth = media_depth_after(tokens[index].type, depth);
+		if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0)
+			commas++;
+	}
+
+	/* The prelude and its queries. */
+	made = wb_arena_zalloc(parse->arena, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	queries = wb_arena_zalloc(parse->arena, (commas + 1U) * sizeof(*queries));
+	if (queries == NULL)
+		return ENOMEM;
+	made->parent = parent;
+	made->queries = queries;
+
+	/* Reads each query between the commas. */
+	start = 0;
+	depth = 0;
+	for (index = 0; index <= count; index++) {
+		if (index < count) {
+			depth = media_depth_after(tokens[index].type, depth);
+			if (tokens[index].type != CSS_TOKEN_COMMA || depth != 0)
+				continue;
+		}
+
+		/* The query between start and index. */
+		query = &queries[made->count];
+		error = media_container_item(parse->arena, tokens + start, index - start, &name, &query->condition, &query->axes);
+		if (error != 0)
+			return error;
+
+		/* Its name, kept as an atom. */
+		if (name != NULL) {
+			query->name = css_atom_from_units(parse->heap, name->text, name->length);
+			if (query->name == NULL)
+				return ENOMEM;
+		}
+		made->count++;
+		start = index + 1U;
+	}
+
+	/* Succeeded: the prelude is read. */
+	*out = made;
+	return 0;
+}
+
+/* Tells whether a container query's condition is true of the container the environment describes. */
+int
+css_container_condition_holds(
+	const struct css_condition *condition,
+	const struct css_media_env *env)
+{
+	int value;
+
+	/* Unknown is not true. */
+	value = css_condition_value(condition, media_leaf_holds, (void *)env);
+	return value == 1;
+}
+
+/*
+ * Writes an @container prelude written as text as CSSOM serializes it (see
+ * css.h).  Returns 0, or ENOMEM.
+ */
+int
+css_container_text_canonical(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out,
+	struct wb_vector *ends,
+	int *valid)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	const struct css_token *name;
+	const struct css_condition *condition;
+	unsigned axes;
+	size_t count;
+	size_t start;
+	size_t index;
+	size_t end;
+	int depth;
+	int error;
+
+	/* The tokens and the conditions live in a private arena. */
+	*valid = 0;
+	wb_arena_init(&arena, 1024);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error != 0)
+		goto cleanup;
+
+	/* The end-of-input token is not part of the prelude. */
+	if (count > 0)
+		count--;
+
+	/* Each query between the commas: its name, then its condition. */
+	start = 0;
+	depth = 0;
+	for (index = 0; index <= count; index++) {
+		if (index < count) {
+			depth = media_depth_after(tokens[index].type, depth);
+			if (tokens[index].type != CSS_TOKEN_COMMA || depth != 0)
+				continue;
+		}
+
+		/* A query that does not read drops the rule. */
+		error = media_container_item(&arena, tokens + start, index - start, &name, &condition, &axes);
+		if (error == EINVAL) {
+			error = 0;
+			goto cleanup;
+		}
+		if (error != 0)
+			goto cleanup;
+
+		/* The name as it was written. */
+		if (name != NULL)
+			error = css_serialize_ident_units(name->text, name->length, out);
+		if (error != 0)
+			goto cleanup;
+		end = out->length;
+		error = wb_vector_push(ends, &end);
+		if (error == 0)
+			error = media_write_ascii(", ", out);
+
+		/* The condition. */
+		if (error == 0 && condition != NULL)
+			error = media_write_condition(condition, units, out);
+		if (error != 0)
+			goto cleanup;
+		end = out->length;
+		error = wb_vector_push(ends, &end);
+		if (error == 0)
+			error = media_write_ascii(", ", out);
+		if (error != 0)
+			goto cleanup;
+		start = index + 1U;
+	}
+
+	/* Succeeded: every query read. */
+	*valid = 1;
+
+cleanup:
+	wb_arena_release(&arena);
+	return error;
 }
 
 /*
@@ -274,6 +563,60 @@ css_media_matches(
 }
 
 /*
+ * Writes a media query list written as text as CSSOM serializes it: names,
+ * units and keywords in lower case, one space around and, or and not, numbers
+ * as style values write them, and a general group as it was written.  A query
+ * that does not read is not all, and all in front of a condition is left out.
+ * The queries are joined by ", "; ends (of size_t) gets where each ends in out.
+ * Returns 0, or ENOMEM.
+ */
+int
+css_media_text_canonical(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out,
+	struct wb_vector *ends)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	struct css_media *parsed;
+	size_t count;
+	size_t index;
+	size_t end;
+	int error;
+
+	/* The tokens and the list live in a private arena. */
+	wb_arena_init(&arena, 1024);
+	parsed = NULL;
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error == 0) {
+		/* The end-of-input token is not part of the list. */
+		if (count > 0)
+			count--;
+		error = css_media_parse(&arena, tokens, count, NULL, CSS_MEDIA_FEATURES_PAGE, &parsed);
+	}
+
+	/* Each query, and where it ends. */
+	for (index = 0; error == 0 && index < parsed->query_count; index++) {
+		if (index > 0)
+			error = media_write_ascii(", ", out);
+		if (error == 0)
+			error = media_write_query(&parsed->queries[index], units, out);
+		end = out->length;
+		if (error == 0)
+			error = wb_vector_push(ends, &end);
+	}
+	wb_arena_release(&arena);
+
+	/* Reports why the list could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list is written. */
+	return 0;
+}
+
+/*
  * Tests a media query list written as text (what matchMedia is given)
  * against an environment; *matches is 1 when it holds.
  * An unreadable list is false.  Returns 0, or ENOMEM.
@@ -299,7 +642,7 @@ css_media_text_matches(
 		/* The end-of-input token is not part of the list. */
 		if (count > 0)
 			count--;
-		error = css_media_parse(&arena, tokens, count, NULL, &parsed);
+		error = css_media_parse(&arena, tokens, count, NULL, CSS_MEDIA_FEATURES_PAGE, &parsed);
 	}
 	if (error == 0)
 		*matches = css_media_matches(parsed, env);
@@ -337,7 +680,6 @@ css_sizes_text_width(
 	int found;
 	int holds;
 	float size;
-	struct css_media *parsed;
 
 	/* The default is the viewport. */
 	*width = env->width;
@@ -399,12 +741,12 @@ css_sizes_text_width(
 					is_length = tokens[open].number == 0;
 					size = 0;
 				} else if (tokens[open].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[open], "calc")) {
-					int calc_length;
+					int calc_kind;
 
 					index = open + 1U;
-					calc_length = 0;
-					is_length = media_calc_sum(tokens, last, &index, 0, env, &size, &calc_length) == 0 &&
-					    calc_length &&
+					calc_kind = MEDIA_CALC_NUMBER;
+					is_length = media_calc_sum(tokens, last, &index, 0, env, &size, &calc_kind) == 0 &&
+					    calc_kind == MEDIA_CALC_LENGTH &&
 					    media_skip_space(tokens, last, index) == last - 1U;
 				}
 			}
@@ -420,12 +762,11 @@ css_sizes_text_width(
 				if (index >= media_end) {
 					found = 1;
 				} else {
-					error = css_media_parse(&arena, tokens + start, media_end - start, NULL, &parsed);
-					if (error == ENOMEM) {
+					error = media_condition_holds(&arena, tokens + start, media_end - start, env, &holds);
+					if (error != 0) {
 						wb_arena_release(&arena);
-						return ENOMEM;
+						return error;
 					}
-					holds = error == 0 && css_media_matches(parsed, env);
 					found = holds;
 				}
 				if (found)
@@ -438,290 +779,731 @@ css_sizes_text_width(
 	return 0;
 }
 
+/* Writes one query of a list. */
+static int
+media_write_query(
+	const struct css_media_query *query,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	size_t start;
+	int all;
+	int error;
+
+	/* A query that did not read. */
+	if (query->invalid) {
+		error = media_write_ascii("not all", out);
+		return error;
+	}
+
+	/* The word in front. */
+	error = 0;
+	if (query->restrictor == CSS_MEDIA_NOT)
+		error = media_write_ascii("not ", out);
+	else if (query->restrictor == CSS_MEDIA_ONLY)
+		error = media_write_ascii("only ", out);
+	if (error != 0)
+		return error;
+
+	/* The type, but all in front of a condition is left out when no word goes before it. */
+	if (query->type != NULL) {
+		all = css_ident_equal(query->type, "all");
+		if (!all || query->restrictor != CSS_MEDIA_PLAIN || query->condition == NULL) {
+			start = out->length;
+			error = css_serialize_ident_units(query->type->text, query->type->length, out);
+			if (error != 0)
+				return error;
+			media_lower(out, start);
+			if (query->condition != NULL)
+				error = media_write_ascii(" and ", out);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The condition. */
+	if (query->condition != NULL)
+		error = media_write_condition(query->condition, units, out);
+	return error;
+}
+
+/* Writes a condition with its parentheses as they were grouped. */
+static int
+media_write_condition(
+	const struct css_condition *condition,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	const struct css_condition *child;
+	const char *word;
+	int error;
+
+	/* The node's kind picks what is written. */
+	switch (condition->kind) {
+	case CSS_CONDITION_LEAF:
+		error = media_write_test(condition->leaf, units, out);
+		return error;
+	case CSS_CONDITION_UNKNOWN:
+		error = wb_units_append(out, units + condition->source_start, condition->source_end - condition->source_start);
+		return error;
+	case CSS_CONDITION_NOT:
+		error = media_write_ascii("not ", out);
+		if (error == 0)
+			error = media_write_condition(condition->first, units, out);
+		return error;
+	case CSS_CONDITION_GROUP:
+		error = media_write_ascii("(", out);
+		if (error == 0)
+			error = media_write_condition(condition->first, units, out);
+		if (error == 0)
+			error = media_write_ascii(")", out);
+		return error;
+	default:
+		break;
+	}
+
+	/* An and or an or between its children. */
+	word = " and ";
+	if (condition->kind == CSS_CONDITION_OR)
+		word = " or ";
+	error = 0;
+	for (child = condition->first; error == 0 && child != NULL; child = child->next) {
+		if (child != condition->first)
+			error = media_write_ascii(word, out);
+		if (error == 0)
+			error = media_write_condition(child, units, out);
+	}
+	return error;
+}
+
+/* Writes a feature in its parentheses, in the form it was written in. */
+static int
+media_write_test(
+	const struct css_media_test *test,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	const char *name;
+	int error;
+
+	/* The parenthesis; a value written first comes before the name. */
+	name = media_names[test->name].name;
+	error = media_write_ascii("(", out);
+	if (error == 0 && test->form == MEDIA_FORM_VALUE_FIRST) {
+		error = media_write_value(test, 0, units, out);
+		if (error == 0)
+			error = media_write_ascii(media_operator_text(media_flip(test->comparison[0])), out);
+	}
+
+	/* The name. */
+	if (error == 0)
+		error = media_write_ascii(name, out);
+
+	/* What follows it. */
+	if (error == 0 && test->form == MEDIA_FORM_PLAIN) {
+		error = media_write_ascii(": ", out);
+		if (error == 0)
+			error = media_write_value(test, 0, units, out);
+	}
+	if (error == 0 && test->form == MEDIA_FORM_NAME_FIRST) {
+		error = media_write_ascii(media_operator_text(test->comparison[0]), out);
+		if (error == 0)
+			error = media_write_value(test, 0, units, out);
+	}
+	if (error == 0 && test->form == MEDIA_FORM_VALUE_FIRST && test->comparisons == 2) {
+		error = media_write_ascii(media_operator_text(test->comparison[1]), out);
+		if (error == 0)
+			error = media_write_value(test, 1, units, out);
+	}
+
+	/* The closing parenthesis. */
+	if (error == 0)
+		error = media_write_ascii(")", out);
+	return error;
+}
+
+/* Writes the value of one comparison. */
+static int
+media_write_value(
+	const struct css_media_test *test,
+	int slot,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	const struct css_token *tokens;
+	size_t count;
+	size_t slash;
+	size_t index;
+	size_t before;
+	size_t after;
+	size_t start;
+	int depth;
+	int zero;
+	int kind;
+	int error;
+
+	/* A keyword is its lower-case spelling. */
+	tokens = test->tokens[slot];
+	count = test->token_count[slot];
+	kind = media_kind_of(media_names[test->name].feature);
+	if (kind == MEDIA_VALUE_IDENT) {
+		start = out->length;
+		error = wb_units_append(out, tokens[0].text, tokens[0].length);
+		if (error == 0)
+			media_lower(out, start);
+		return error;
+	}
+
+	/* Anything but a ratio is one value. */
+	if (kind != MEDIA_VALUE_RATIO) {
+		error = media_write_part(tokens, count, units, out);
+		return error;
+	}
+
+	/* A ratio is a part over a part, the second 1 when it is left out. */
+	depth = 0;
+	for (slash = 0; slash < count; slash++) {
+		depth = media_depth_after(tokens[slash].type, depth);
+		if (depth == 0 && tokens[slash].type == CSS_TOKEN_DELIM && tokens[slash].delim == '/')
+			break;
+	}
+
+	/* The parts without the white space around the solidus. */
+	before = slash;
+	while (before > 0 && tokens[before - 1U].type == CSS_TOKEN_WHITESPACE)
+		before--;
+	after = count;
+	if (slash < count)
+		after = media_skip_space(tokens, count, slash + 1U);
+
+	/* 0 / 0 is written as the infinite ratio it is. */
+	zero = 0;
+	if (slash < count && before == 1U && tokens[0].type == CSS_TOKEN_NUMBER && tokens[0].number == 0 &&
+	    after < count && tokens[after].type == CSS_TOKEN_NUMBER && tokens[after].number == 0)
+		zero = 1;
+	if (zero) {
+		error = media_write_ascii("1 / 0", out);
+		return error;
+	}
+
+	/* The numerator, the solidus and the denominator. */
+	error = media_write_part(tokens, before, units, out);
+	if (error == 0)
+		error = media_write_ascii(" / ", out);
+	if (error != 0)
+		return error;
+	if (after < count) {
+		index = after;
+		error = media_write_part(tokens + index, count - index, units, out);
+	} else {
+		error = media_write_ascii("1", out);
+	}
+	return error;
+}
+
+/* Writes a number or a math function as style values do, in lower case. */
+static int
+media_write_part(
+	const struct css_token *tokens,
+	size_t count,
+	const uint16_t *units,
+	struct wb_units *out)
+{
+	const uint16_t *text;
+	struct wb_units numbers;
+	struct wb_units math;
+	size_t length;
+	size_t start;
+	int handled;
+	int error;
+
+	/* The text of the value. */
+	text = units + tokens[0].source_start;
+	length = tokens[count - 1U].source_end - tokens[0].source_start;
+	wb_units_init(&numbers);
+	wb_units_init(&math);
+	start = out->length;
+
+	/* Its numbers as other browsers write them. */
+	handled = 0;
+	error = css_number_serialize(text, length, 0, 0, &numbers, &handled);
+	if (error == 0 && handled) {
+		text = numbers.data;
+		length = numbers.length;
+	}
+
+	/* A math function simplified. */
+	if (error == 0 && tokens[0].type == CSS_TOKEN_FUNCTION) {
+		error = wb_units_append(&math, text, length);
+		handled = 0;
+		if (error == 0)
+			error = css_math_canonical(&math, out, &handled);
+		if (error == 0 && !handled)
+			error = wb_units_append(out, text, length);
+	} else if (error == 0) {
+		error = wb_units_append(out, text, length);
+	}
+
+	/* The units and function names in lower case. */
+	if (error == 0)
+		media_lower(out, start);
+	wb_units_release(&math);
+	wb_units_release(&numbers);
+	return error;
+}
+
+/* Appends ASCII text. */
+static int
+media_write_ascii(
+	const char *text,
+	struct wb_units *out)
+{
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	/* One unit at a time. */
+	error = 0;
+	for (index = 0; error == 0 && text[index] != '\0'; index++) {
+		unit = (uint16_t)(unsigned char)text[index];
+		error = wb_units_append(out, &unit, 1U);
+	}
+	return error;
+}
+
+/* Gives a comparison as it is written, with the space around it. */
+static const char *
+media_operator_text(
+	int comparison)
+{
+	/* The operator of each. */
+	switch (comparison) {
+	case MEDIA_AT_LEAST:
+		return " >= ";
+	case MEDIA_AT_MOST:
+		return " <= ";
+	case MEDIA_MORE:
+		return " > ";
+	case MEDIA_LESS:
+		return " < ";
+	default:
+		return " = ";
+	}
+}
+
+/* Folds the ASCII upper case of what was written from start on. */
+static void
+media_lower(
+	struct wb_units *out,
+	size_t start)
+{
+	size_t index;
+
+	/* Each unit from there. */
+	for (index = start; index < out->length; index++) {
+		if (out->data[index] >= 'A' && out->data[index] <= 'Z')
+			out->data[index] = (uint16_t)(out->data[index] - 'A' + 'a');
+	}
+}
+
 /*
- * Reads one media query: [not|only] [type] [and (condition)]..., or
- * (condition) [and (condition)]....  Returns EINVAL for an empty one
- * (which the list leaves out) and reads anything it does not understand
- * as a query that is false.
+ * Reads one media query into query.  One that does not read is marked invalid
+ * (it is then not all) and keeps nothing.  Returns 0, or ENOMEM.
  */
 static int
 media_query(
 	struct wb_arena *arena,
 	const struct css_token *tokens,
 	size_t count,
+	unsigned features,
 	struct css_media_query *query)
 {
-	struct css_media_test tests[MEDIA_TESTS_MAX];
+	const struct css_condition *condition;
 	size_t index;
-	size_t end;
-	size_t made;
-	size_t range_made;
-	int is_word;
+	size_t next;
+	int typed;
+	int is_not;
+	int is_only;
 	int error;
 
-	/* The query starts true of every type. */
+	/* The query starts with no word, type or condition, and true of every type. */
 	memset(query, 0, sizeof(*query));
+	query->restrictor = CSS_MEDIA_PLAIN;
 	query->type_matches = 1;
 	index = media_skip_space(tokens, count, 0);
-	if (index >= count)
-		return EINVAL;
-
-	/* not and only in front. */
-	if (tokens[index].type == CSS_TOKEN_IDENT) {
-		is_word = css_ident_equal(&tokens[index], "not");
-		if (is_word) {
-			query->negate = 1;
-			index = media_skip_space(tokens, count, index + 1U);
-		} else {
-			is_word = css_ident_equal(&tokens[index], "only");
-			if (is_word)
-				index = media_skip_space(tokens, count, index + 1U);
-		}
-	}
-
-	/* A media type: all and screen are this browser's, any other is not. */
-	made = 0;
-	if (index < count && tokens[index].type == CSS_TOKEN_IDENT) {
-		is_word = css_ident_equal(&tokens[index], "all");
-		if (!is_word)
-			is_word = css_ident_equal(&tokens[index], "screen");
-		query->type_matches = is_word;
-		index = media_skip_space(tokens, count, index + 1U);
-
-		/* After the type, each condition follows and. */
-		if (index < count) {
-			is_word = 0;
-			if (tokens[index].type == CSS_TOKEN_IDENT)
-				is_word = css_ident_equal(&tokens[index], "and");
-			if (!is_word) {
-				query->type_matches = 0;
-				index = count;
-			}
-
-			/* The and is read. */
-			index = media_skip_space(tokens, count, index + 1U);
-		}
-	}
-
-	/* The conditions in parentheses, joined by and. */
-	while (index < count) {
-		if (tokens[index].type != CSS_TOKEN_OPEN_PAREN) {
-			/* Anything but a condition (or, a function) makes the query false. */
-			query->type_matches = 0;
-			break;
-		}
-
-		/* The condition's tokens up to its closing parenthesis (a calc() inside has its own). */
-		end = media_close(tokens, count, index);
-		range_made = 0;
-		if (made + 2U <= MEDIA_TESTS_MAX) {
-			error = media_range(tokens + index + 1U, end - index - 1U, &tests[made], &range_made);
-			if (error != 0) {
-				/* A range form did not read: a name and a value, or a name alone. */
-				error = media_condition(tokens + index + 1U, end - index - 1U, &tests[made]);
-				if (error != 0) {
-					tests[made].feature = MEDIA_FEATURE_CONSTANT;
-					tests[made].value = 0;
-				}
-
-				/* Either recognized syntax or a false constant occupies one test. */
-				range_made = 1;
-			}
-		}
-
-		/* The condition's tests are kept. */
-		made += range_made;
-
-		/* Past the parenthesis, then an and before the next condition. */
-		index = media_skip_space(tokens, count, end + 1U);
-		if (index < count) {
-			is_word = 0;
-			if (tokens[index].type == CSS_TOKEN_IDENT)
-				is_word = css_ident_equal(&tokens[index], "and");
-			if (!is_word) {
-				query->type_matches = 0;
-				break;
-			}
-
-			/* The and is read. */
-			index = media_skip_space(tokens, count, index + 1U);
-		}
-	}
-
-	/* Keeps the tests in the arena. */
-	if (made > MEDIA_TESTS_MAX)
-		made = MEDIA_TESTS_MAX;
-	if (made != 0) {
-		query->tests = wb_arena_alloc(arena, made * sizeof(struct css_media_test));
-		if (query->tests == NULL)
-			return ENOMEM;
-
-		/* Copies complete parsed tests after storage allocation succeeds. */
-		memcpy(query->tests, tests, made * sizeof(struct css_media_test));
-		query->test_count = made;
-	}
-
-	/* Succeeded: the query is read. */
-	return 0;
-}
-
-/*
- * Reads a condition of the form name: value, or name alone, into one
- * test; EINVAL for one it cannot read.
- */
-static int
-media_condition(
-	const struct css_token *tokens,
-	size_t count,
-	struct css_media_test *test)
-{
-	const struct css_token *name;
-	size_t index;
-	size_t end;
-	int feature;
-	int comparison;
-	int known;
-	int holds;
-	int error;
-
-	/* The feature's name. */
-	index = media_skip_space(tokens, count, 0);
-	if (index >= count || tokens[index].type != CSS_TOKEN_IDENT)
-		return EINVAL;
-	name = &tokens[index];
-	index = media_skip_space(tokens, count, index + 1U);
-
-	/* A name alone is a boolean test: a range feature is true, a discrete one unless its value is none. */
 	if (index >= count) {
-		/* scripting alone is the document's: true where scripting is enabled. */
-		if (media_scripting(name, NULL, test))
-			return 0;
-		known = media_feature_name(name, &feature, &comparison);
-		test->feature = MEDIA_FEATURE_CONSTANT;
-		test->value = 1;
-		/* Numeric depth features use their actual zero/nonzero display-model value. */
-		if (known &&
-		    (feature == MEDIA_FEATURE_COLOR || feature == MEDIA_FEATURE_MONOCHROME)) {
-			/* A min/max prefix requires an explicit comparison value. */
-			if (comparison != MEDIA_EQUAL)
-				return EINVAL;
-
-			/* Compare the native depth against zero for the Boolean feature form. */
-			test->feature = feature;
-			test->comparison = MEDIA_MORE;
-			test->value = 0;
-		}
-
-		/* Other existing discrete features keep their established Boolean behavior. */
-		if (!known) {
-			holds = media_discrete_true(name, NULL);
-			test->value = (float)holds;
-		}
-
-		/* The boolean test is read. */
+		query->invalid = 1;
 		return 0;
 	}
 
-	/* Otherwise a colon and a value. */
-	if (tokens[index].type != CSS_TOKEN_COLON)
-		return EINVAL;
-	index = media_skip_space(tokens, count, index + 1U);
-	if (index >= count)
-		return EINVAL;
+	/* A query starts with a word and a type, or is a condition (which may start with not). */
+	typed = tokens[index].type == CSS_TOKEN_IDENT;
+	is_not = typed && css_ident_equal(&tokens[index], "not");
+	is_only = typed && css_ident_equal(&tokens[index], "only");
 
-	/* A range feature compares its value; a discrete one is decided now. */
-	known = media_feature_name(name, &feature, &comparison);
-	if (!known) {
-		/* Discrete values occupy one token, followed only by whitespace. */
-		end = media_skip_space(tokens, count, index + 1U);
-		if (end != count)
-			return EINVAL;
-
-		/* The color scheme is the view's, tested when an element is styled. */
-		known = media_scheme(name, &tokens[index], test);
-		if (known)
-			return 0;
-
-		/* So is scripting, tested when an element is styled. */
-		known = media_scripting(name, &tokens[index], test);
-		if (known)
-			return 0;
-
-		/* The validated discrete token contributes one constant test. */
-		test->feature = MEDIA_FEATURE_CONSTANT;
-		holds = 0;
-		if (tokens[index].type == CSS_TOKEN_IDENT)
-			holds = media_discrete_true(name, &tokens[index]);
-		if (tokens[index].type == CSS_TOKEN_NUMBER)
-			holds = media_discrete_true(name, &tokens[index]);
-		test->value = (float)holds;
-		return 0;
+	/* not before a type, or before a condition. */
+	if (is_not) {
+		next = media_skip_space(tokens, count, index + 1U);
+		if (next < count && tokens[next].type == CSS_TOKEN_IDENT) {
+			query->restrictor = CSS_MEDIA_NOT;
+			index = next;
+		} else {
+			typed = 0;
+		}
 	}
 
-	/* orientation takes portrait or landscape. */
-	test->feature = feature;
-	test->comparison = comparison;
-	error = media_value(tokens + index, count - index, feature, &test->value);
+	/* only goes before a type. */
+	if (is_only) {
+		next = media_skip_space(tokens, count, index + 1U);
+		if (next >= count || tokens[next].type != CSS_TOKEN_IDENT) {
+			query->invalid = 1;
+			return 0;
+		}
+
+		/* The type follows. */
+		query->restrictor = CSS_MEDIA_ONLY;
+		index = next;
+	}
+
+	/* A media type and what follows it. */
+	if (typed) {
+		error = media_type_query(arena, tokens, count, index, features, query);
+		return error;
+	}
+
+	/* A condition alone, which may join with and or or. */
+	error = css_condition_parse(arena, tokens, count, 1, media_leaf_read, &features, &condition);
+	if (error == EINVAL) {
+		query->invalid = 1;
+		return 0;
+	}
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the test is read. */
+	/* Succeeded: the query is its condition. */
+	query->condition = condition;
+	return 0;
+}
+
+/* Reads a media type at index and the condition that and joins to it. */
+static int
+media_type_query(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	size_t index,
+	unsigned features,
+	struct css_media_query *query)
+{
+	static const char *const reserved[] = {"not", "and", "or", "only", "layer"};
+	const struct css_condition *condition;
+	struct css_token *type;
+	size_t word;
+	size_t next;
+	int same;
+	int error;
+
+	/* The words of the grammar are not types. */
+	for (word = 0; word < sizeof(reserved) / sizeof(reserved[0]); word++) {
+		same = css_ident_equal(&tokens[index], reserved[word]);
+		if (same) {
+			query->invalid = 1;
+			return 0;
+		}
+	}
+
+	/* all and screen are this browser's types; any other is not. */
+	type = wb_arena_alloc(arena, sizeof(*type));
+	if (type == NULL)
+		return ENOMEM;
+	*type = tokens[index];
+	query->type = type;
+	same = css_ident_equal(type, "all");
+	if (!same)
+		same = css_ident_equal(type, "screen");
+	query->type_matches = same;
+
+	/* Nothing after the type. */
+	index = media_skip_space(tokens, count, index + 1U);
+	if (index >= count)
+		return 0;
+
+	/* and, then a condition that has no or (and( is a function, not the word). */
+	next = media_skip_space(tokens, count, index + 1U);
+	same = 0;
+	if (tokens[index].type == CSS_TOKEN_IDENT)
+		same = css_ident_equal(&tokens[index], "and");
+	if (!same) {
+		query->invalid = 1;
+		return 0;
+	}
+	error = css_condition_parse(arena, tokens + next, count - next, 0, media_leaf_read, &features, &condition);
+	if (error == EINVAL) {
+		query->invalid = 1;
+		return 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the type and its condition. */
+	query->condition = condition;
 	return 0;
 }
 
 /*
- * Reads a condition of the range form (width >= 600px, 600px < width,
- * 400px <= width <= 800px) into one or two tests; EINVAL when it is not
- * one.
+ * Reads tokens as a condition without a media type (a sizes entry's) and
+ * tells whether it holds; one that does not read does not.  Returns 0, or
+ * ENOMEM.
  */
 static int
-media_range(
+media_condition_holds(
+	struct wb_arena *arena,
 	const struct css_token *tokens,
 	size_t count,
-	struct css_media_test *tests,
-	size_t *made)
+	const struct css_media_env *env,
+	int *holds)
 {
-	size_t index;
-	size_t value_start;
-	size_t value_end;
-	int feature;
-	int comparison;
-	int second;
-	int known;
+	const struct css_condition *condition;
+	unsigned features;
+	int value;
 	int error;
 
-	/* The form that starts with the name: name op value. */
-	*made = 0;
+	/* Reads it with the features of @media. */
+	*holds = 0;
+	features = CSS_MEDIA_FEATURES_PAGE;
+	error = css_condition_parse(arena, tokens, count, 1, media_leaf_read, &features, &condition);
+	if (error == EINVAL)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Only a condition known to be true holds. */
+	value = css_condition_value(condition, media_leaf_holds, (void *)env);
+	if (value == 1)
+		*holds = 1;
+
+	/* Succeeded: the answer. */
+	return 0;
+}
+
+/* Reads a parenthesized feature into a test in the arena; EINVAL for a group that is none. */
+static int
+media_leaf_read(
+	void *context,
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	const void **leaf)
+{
+	struct css_media_test read;
+	struct css_media_test *test;
+	unsigned features;
+	size_t close;
+	int error;
+
+	/* Only a parenthesized group is a feature. */
+	features = *(const unsigned *)context;
+	if (count == 0 || tokens[0].type != CSS_TOKEN_OPEN_PAREN)
+		return EINVAL;
+
+	/* What is between the parentheses (all the rest when it is left open). */
+	close = media_close(tokens, count, 0);
+	memset(&read, 0, sizeof(read));
+	error = media_feature_read(arena, tokens + 1, close - 1U, features, &read);
+	if (error != 0)
+		return error;
+
+	/* A read feature goes into the arena. */
+	test = wb_arena_alloc(arena, sizeof(*test));
+	if (test == NULL)
+		return ENOMEM;
+	*test = read;
+
+	/* Succeeded: the leaf is the test. */
+	*leaf = test;
+	return 0;
+}
+
+/*
+ * Reads one query of an @container prelude: an optional name and then an
+ * optional condition, at least one of them.  Returns 0, EINVAL for a query
+ * that drops its rule, or ENOMEM.
+ */
+static int
+media_container_item(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_token **name,
+	const struct css_condition **condition,
+	unsigned *axes)
+{
+	struct media_container_reading reading;
+	size_t index;
+	int negation;
+	int named;
+	int error;
+
+	/* An empty query is none. */
+	*name = NULL;
+	*condition = NULL;
+	*axes = 0U;
 	index = media_skip_space(tokens, count, 0);
 	if (index >= count)
 		return EINVAL;
+
+	/* A name goes first; not starts a condition. */
 	if (tokens[index].type == CSS_TOKEN_IDENT) {
-		known = media_feature_name(&tokens[index], &feature, &comparison);
-		if (!known || comparison != MEDIA_EQUAL)
+		negation = css_ident_equal(&tokens[index], "not");
+		if (!negation) {
+			named = css_container_name_word(&tokens[index]);
+			if (!named)
+				return EINVAL;
+			*name = &tokens[index];
+			index = media_skip_space(tokens, count, index + 1U);
+		}
+	}
+
+	/* A name alone. */
+	if (index >= count)
+		return 0;
+
+	/* The condition, whose features are a query container's. */
+	reading.features = CSS_MEDIA_FEATURES_CONTAINER;
+	reading.axes = 0U;
+	error = css_condition_parse(arena, tokens + index, count - index, 1, media_container_leaf_read, &reading, condition);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the condition and the axes it measures. */
+	*axes = reading.axes;
+	return 0;
+}
+
+/* Reads a feature of a container's condition, and notes the axes it measures. */
+static int
+media_container_leaf_read(
+	void *context,
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	const void **leaf)
+{
+	struct media_container_reading *reading;
+	const struct css_media_test *test;
+	int error;
+
+	/* The feature as @media reads one, from the container's table. */
+	reading = context;
+	error = media_leaf_read(&reading->features, arena, tokens, count, leaf);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the axes of the feature are the condition's too. */
+	test = *leaf;
+	reading->axes |= media_feature_axes(media_names[test->name].feature);
+	return 0;
+}
+
+/* Tells which axes of a container a feature measures. */
+static unsigned
+media_feature_axes(
+	int feature)
+{
+	/* The width is the inline size, the height the block size; a shape needs both. */
+	switch (feature) {
+	case MEDIA_FEATURE_WIDTH:
+		return CSS_CONTAINER_AXIS_INLINE;
+	case MEDIA_FEATURE_HEIGHT:
+		return CSS_CONTAINER_AXIS_BLOCK;
+	default:
+		return CSS_CONTAINER_AXIS_INLINE | CSS_CONTAINER_AXIS_BLOCK;
+	}
+}
+
+/* Reads what is inside a feature's parentheses in any of its forms. */
+static int
+media_feature_read(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	unsigned features,
+	struct css_media_test *test)
+{
+	size_t index;
+	int prefix;
+	int comparison;
+	int kind;
+	int error;
+
+	/* A feature that starts with a value is a range. */
+	index = media_skip_space(tokens, count, 0);
+	if (index >= count)
+		return EINVAL;
+	if (tokens[index].type != CSS_TOKEN_IDENT) {
+		error = media_value_first_read(arena, tokens + index, count - index, features, test);
+		return error;
+	}
+
+	/* The name. */
+	test->name = media_name_find(&tokens[index], features);
+	if (test->name < 0)
+		return EINVAL;
+	prefix = media_names[test->name].prefix;
+	kind = media_kind_of(media_names[test->name].feature);
+	index = media_skip_space(tokens, count, index + 1U);
+
+	/* The name alone is true unless the feature's value is zero or none; a prefixed name needs a value. */
+	if (index >= count) {
+		if (prefix != MEDIA_EQUAL)
 			return EINVAL;
-		index = media_skip_space(tokens, count, index + 1U);
-		error = media_operator(tokens, count, &index, &comparison);
-		if (error != 0)
-			return error;
-
-		/* The value after the operator. */
-		index = media_skip_space(tokens, count, index);
-		tests[0].feature = feature;
-		tests[0].comparison = comparison;
-		error = media_value(tokens + index, count - index, feature, &tests[0].value);
-		if (error != 0)
-			return error;
-
-		/* One test. */
-		*made = 1;
+		test->form = MEDIA_FORM_BOOLEAN;
+		media_alone_value(test);
 		return 0;
 	}
 
-	/* The form that starts with a value: value op name [op value]. */
-	value_start = index;
-	value_end = index;
-	while (value_end < count && tokens[value_end].type != CSS_TOKEN_IDENT) {
-		/* A comparison's delimiter ends the value. */
+	/* A colon and a value: the prefix says how they compare. */
+	if (tokens[index].type == CSS_TOKEN_COLON) {
+		test->form = MEDIA_FORM_PLAIN;
+		test->comparisons = 1;
+		test->comparison[0] = prefix;
+		error = media_value_set(arena, tokens + index + 1U, count - index - 1U, features, test, 0);
+		return error;
+	}
+
+	/* Otherwise a comparison: only a range feature without a prefix takes one. */
+	error = media_operator(tokens, count, &index, &comparison);
+	if (error != 0)
+		return error;
+	if (prefix != MEDIA_EQUAL || kind >= MEDIA_VALUE_FLAG)
+		return EINVAL;
+	test->form = MEDIA_FORM_NAME_FIRST;
+	test->comparisons = 1;
+	test->comparison[0] = comparison;
+	error = media_value_set(arena, tokens + index, count - index, features, test, 0);
+	return error;
+}
+
+/* Reads a range that starts with a value: value op name [op value]. */
+static int
+media_value_first_read(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	unsigned features,
+	struct css_media_test *test)
+{
+	size_t value_end;
+	size_t index;
+	int comparison;
+	int second;
+	int kind;
+	int same;
+	int error;
+
+	/* The value runs to the comparison. */
+	value_end = 0;
+	while (value_end < count) {
 		if (tokens[value_end].type == CSS_TOKEN_DELIM &&
 		    (tokens[value_end].delim == '<' ||
 		     tokens[value_end].delim == '>' ||
@@ -730,7 +1512,7 @@ media_range(
 		value_end++;
 	}
 
-	/* The operator after the value. */
+	/* The comparison and the name after it. */
 	index = value_end;
 	error = media_operator(tokens, count, &index, &comparison);
 	if (error != 0)
@@ -738,375 +1520,504 @@ media_range(
 	index = media_skip_space(tokens, count, index);
 	if (index >= count || tokens[index].type != CSS_TOKEN_IDENT)
 		return EINVAL;
-	known = media_feature_name(&tokens[index], &feature, &second);
-	if (!known || second != MEDIA_EQUAL)
+	test->name = media_name_find(&tokens[index], features);
+	if (test->name < 0)
+		return EINVAL;
+	kind = media_kind_of(media_names[test->name].feature);
+	if (media_names[test->name].prefix != MEDIA_EQUAL || kind >= MEDIA_VALUE_FLAG)
 		return EINVAL;
 
-	/* value op name is name op' value, with the operator turned round. */
-	tests[0].feature = feature;
-	tests[0].comparison = media_flip(comparison);
-	error = media_value(tokens + value_start, value_end - value_start, feature, &tests[0].value);
+	/* value op name is name op' value, with the comparison turned round. */
+	test->form = MEDIA_FORM_VALUE_FIRST;
+	test->comparisons = 1;
+	test->comparison[0] = media_flip(comparison);
+	error = media_value_set(arena, tokens, value_end, features, test, 0);
 	if (error != 0)
 		return error;
-	*made = 1;
 
-	/* A second operator and value after the name. */
+	/* A second comparison goes the same way as the first: both below or both above. */
 	index = media_skip_space(tokens, count, index + 1U);
 	if (index >= count)
 		return 0;
-	error = media_operator(tokens, count, &index, &comparison);
+	error = media_operator(tokens, count, &index, &second);
 	if (error != 0)
 		return error;
-	index = media_skip_space(tokens, count, index);
-	tests[1].feature = feature;
-	tests[1].comparison = comparison;
-	error = media_value(tokens + index, count - index, feature, &tests[1].value);
+	same = media_same_direction(comparison, second);
+	if (!same)
+		return EINVAL;
+	test->comparisons = 2;
+	test->comparison[1] = second;
+	error = media_value_set(arena, tokens + index, count - index, features, test, 1);
+	return error;
+}
+
+/* Reads the value of a comparison into its slot and keeps a copy of its tokens. */
+static int
+media_value_set(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	unsigned features,
+	struct css_media_test *test,
+	int slot)
+{
+	struct css_media_env probe;
+	struct css_token *copy;
+	size_t start;
+	size_t end;
+	float value;
+	int kind;
+	int varies;
+	int error;
+
+	/* The value without the white space around it. */
+	start = media_skip_space(tokens, count, 0);
+	end = count;
+	while (end > start && tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
+		end--;
+	if (start >= end)
+		return EINVAL;
+	tokens += start;
+	count = end - start;
+
+	/* A keyword feature takes one identifier; any other value may be measured later. */
+	varies = 0;
+	kind = media_kind_of(media_names[test->name].feature);
+	if (kind == MEDIA_VALUE_IDENT) {
+		if (count != 1U)
+			return EINVAL;
+		error = media_ident_value(tokens, test->name, &value);
+	} else {
+		error = media_varies(tokens, count, features, &varies);
+		if (error != 0)
+			return error;
+
+		/* A value measured at the test is checked against a stand-in environment now. */
+		memset(&probe, 0, sizeof(probe));
+		probe.width = 1.0f;
+		probe.height = 1.0f;
+		probe.viewport_width = 1.0f;
+		probe.viewport_height = 1.0f;
+		probe.em = CSS_MEDIA_EM_PIXELS;
+		probe.rem = CSS_MEDIA_EM_PIXELS;
+		error = media_value(tokens, count, kind, varies ? &probe : NULL, &value);
+	}
 	if (error != 0)
 		return error;
 
-	/* Two tests. */
-	*made = 2;
+	/* The copy lives as long as the leaf. */
+	copy = wb_arena_alloc(arena, count * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, tokens, count * sizeof(*copy));
+	test->value[slot] = value;
+	test->varies[slot] = varies;
+	test->tokens[slot] = copy;
+	test->token_count[slot] = count;
+
+	/* Succeeded: the value is kept. */
 	return 0;
 }
 
-/* Looks a range feature's name up; returns 1 with what it measures and how its prefix compares. */
+/* Reads the keyword a feature takes as its number; EINVAL for one it does not know. */
 static int
-media_feature_name(
+media_ident_value(
 	const struct css_token *token,
-	int *feature,
-	int *comparison)
+	int name,
+	float *value)
 {
-	size_t index;
-	int same;
-
-	/* Compares with each range feature's name. */
-	for (index = 0; media_names[index].name != NULL; index++) {
-		same = css_ident_equal(token, media_names[index].name);
-		if (same) {
-			*feature = media_names[index].feature;
-			*comparison = media_names[index].comparison;
-			return 1;
-		}
-	}
-
-	/* orientation is a feature of the viewport too. */
-	same = css_ident_equal(token, "orientation");
-	if (same) {
-		*feature = MEDIA_FEATURE_ORIENTATION;
-		*comparison = MEDIA_EQUAL;
-		return 1;
-	}
-
-	/* Not a range feature. */
-	return 0;
-}
-
-/*
- * Tells whether a discrete feature has a value (NULL: the feature alone,
- * true unless its value is none); an unknown feature is false.
- */
-static int
-media_discrete_true(
-	const struct css_token *name,
-	const struct css_token *value)
-{
+	const struct media_discrete *entry;
+	const char *low;
+	const char *high;
 	size_t index;
 	size_t choice;
 	int same;
 	int differs;
-	int number;
+	int feature;
 
-	/* Finds the feature. */
-	for (index = 0; media_discretes[index].name != NULL; index++) {
-		same = css_ident_equal(name, media_discretes[index].name);
+	/* Only an identifier is a keyword. */
+	if (token->type != CSS_TOKEN_IDENT)
+		return EINVAL;
+	feature = media_names[name].feature;
+
+	/* portrait is 0 and landscape 1; light is 0 and dark 1. */
+	if (feature == MEDIA_FEATURE_ORIENTATION || feature == MEDIA_FEATURE_COLOR_SCHEME) {
+		low = "light";
+		high = "dark";
+		if (feature == MEDIA_FEATURE_ORIENTATION) {
+			low = "portrait";
+			high = "landscape";
+		}
+
+		/* The first keyword. */
+		same = css_ident_equal(token, low);
+		if (same) {
+			*value = 0;
+			return 0;
+		}
+
+		/* The other. */
+		same = css_ident_equal(token, high);
 		if (!same)
+			return EINVAL;
+		*value = 1;
+		return 0;
+	}
+
+	/* enabled is 1, none 0, and initial-only holds nowhere. */
+	if (feature == MEDIA_FEATURE_SCRIPTING) {
+		same = css_ident_equal(token, "enabled");
+		if (same) {
+			*value = 1;
+			return 0;
+		}
+
+		/* Scripting switched off. */
+		same = css_ident_equal(token, "none");
+		if (same) {
+			*value = 0;
+			return 0;
+		}
+
+		/* Only while the page loads, which this browser never is. */
+		same = css_ident_equal(token, "initial-only");
+		if (!same)
+			return EINVAL;
+		*value = -1;
+		return 0;
+	}
+
+	/* A discrete feature is true of the value this browser has and false of the others it knows. */
+	for (index = 0; media_discretes[index].name != NULL; index++) {
+		differs = strcmp(media_discretes[index].name, media_names[name].name);
+		if (differs != 0)
 			continue;
-
-		/* Alone, the feature is true unless its value is none. */
-		if (value == NULL) {
-			differs = strcmp(media_discretes[index].values[0], "none");
-			if (differs == 0)
-				return 0;
-
-			/* The preference features are true alone only for a preference that is set. */
-			differs = strcmp(media_discretes[index].values[0], "no-preference");
-			if (differs == 0)
-				return 0;
-			return 1;
+		entry = &media_discretes[index];
+		same = css_ident_equal(token, entry->current);
+		if (same) {
+			*value = 1;
+			return 0;
 		}
 
-		/* A number is only the eight bits of color. */
-		if (value->type == CSS_TOKEN_NUMBER) {
-			number = (int)value->number;
-			differs = strcmp(media_discretes[index].values[0], "8");
-			if (differs != 0 || number != 8)
+		/* The other values of the feature. */
+		for (choice = 0; choice < 6 && entry->others[choice] != NULL; choice++) {
+			same = css_ident_equal(token, entry->others[choice]);
+			if (same) {
+				*value = 0;
 				return 0;
-			return 1;
+			}
 		}
-
-		/* One of the values the browser has. */
-		for (choice = 0; choice < 3 && media_discretes[index].values[choice] != NULL; choice++) {
-			same = css_ident_equal(value, media_discretes[index].values[choice]);
-			if (same)
-				return 1;
-		}
-
-		/* Another value of the feature. */
-		return 0;
+		break;
 	}
 
-	/* An unknown feature. */
-	return 0;
+	/* A value the feature does not have. */
+	return EINVAL;
 }
 
-/*
- * Reads prefers-color-scheme with a value into a test of the view's
- * scheme: light and dark test it, another value is false.  Returns 1 when
- * the feature is prefers-color-scheme (the test is made), 0 otherwise.
- */
-static int
-media_scheme(
-	const struct css_token *name,
-	const struct css_token *value,
+/* Sets the answer of a discrete feature written alone: true unless its value is none or no-preference. */
+static void
+media_alone_value(
 	struct css_media_test *test)
 {
-	int same;
-
-	/* Only prefers-color-scheme is the view's. */
-	same = css_ident_equal(name, "prefers-color-scheme");
-	if (!same)
-		return 0;
-
-	/* A value that is not light or dark holds in neither scheme. */
-	test->feature = MEDIA_FEATURE_CONSTANT;
-	test->comparison = MEDIA_EQUAL;
-	test->value = 0;
-	if (value->type != CSS_TOKEN_IDENT)
-		return 1;
-
-	/* light is the scheme 0, dark the scheme 1. */
-	same = css_ident_equal(value, "light");
-	if (same) {
-		test->feature = MEDIA_FEATURE_COLOR_SCHEME;
-		test->value = 0;
-		return 1;
-	}
-	same = css_ident_equal(value, "dark");
-	if (same) {
-		test->feature = MEDIA_FEATURE_COLOR_SCHEME;
-		test->value = 1;
-	}
-
-	/* The test is made. */
-	return 1;
-}
-
-/*
- * Reads scripting, alone (NULL value) or with a value, into a test of the
- * document's scripting: alone and enabled hold where it is enabled, none
- * where it is not; initial-only and any other value hold nowhere.
- * Returns 1 when the feature is scripting (the test is made), 0 otherwise.
- */
-static int
-media_scripting(
-	const struct css_token *name,
-	const struct css_token *value,
-	struct css_media_test *test)
-{
-	int same;
-
-	/* Only scripting is the document's. */
-	same = css_ident_equal(name, "scripting");
-	if (!same)
-		return 0;
-
-	/* Alone, it holds where scripting is enabled. */
-	test->feature = MEDIA_FEATURE_SCRIPTING;
-	test->comparison = MEDIA_EQUAL;
-	test->value = 1;
-	if (value == NULL)
-		return 1;
-
-	/* enabled is 1 and none is 0; another value holds nowhere. */
-	if (value->type == CSS_TOKEN_IDENT && css_ident_equal(value, "enabled"))
-		return 1;
-	if (value->type == CSS_TOKEN_IDENT && css_ident_equal(value, "none")) {
-		test->value = 0;
-		return 1;
-	}
-	test->feature = MEDIA_FEATURE_CONSTANT;
-	test->value = 0;
-	return 1;
-}
-
-/* Reads a feature's value: a length in pixels, a ratio, a resolution in dppx, or an orientation. */
-static int
-media_value(
-	const struct css_token *tokens,
-	size_t count,
-	int feature,
-	float *value)
-{
-	const struct css_token *token;
 	size_t index;
-	size_t end;
-	float denominator;
-	int is_word;
+	int differs;
+	int off;
 
-	/* The first token past whitespace. */
-	index = media_skip_space(tokens, count, 0);
-	if (index >= count)
-		return EINVAL;
-	token = &tokens[index];
+	/* The others are measured at the test. */
+	if (media_names[test->name].feature != MEDIA_FEATURE_DISCRETE)
+		return;
 
-	/* A calc() of lengths for a size feature: its group must end the value. */
-	if ((feature == MEDIA_FEATURE_WIDTH || feature == MEDIA_FEATURE_HEIGHT ||
-	     feature == MEDIA_FEATURE_DEVICE_WIDTH || feature == MEDIA_FEATURE_DEVICE_HEIGHT) &&
-	    token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "calc")) {
-		float result;
-		int is_length;
-		int error;
+	/* The value the browser has. */
+	for (index = 0; media_discretes[index].name != NULL; index++) {
+		differs = strcmp(media_discretes[index].name, media_names[test->name].name);
+		if (differs != 0)
+			continue;
+		off = 0;
+		differs = strcmp(media_discretes[index].current, "none");
+		if (differs == 0)
+			off = 1;
+		differs = strcmp(media_discretes[index].current, "no-preference");
+		if (differs == 0)
+			off = 1;
+		if (!off)
+			test->value[0] = 1;
+		return;
+	}
+}
 
-		index++;
-		error = media_calc_sum(tokens, count, &index, 0, NULL, &result, &is_length);
-		if (error != 0 || !is_length)
-			return EINVAL;
-		index = media_skip_space(tokens, count, index);
-		if (index >= count || tokens[index].type != CSS_TOKEN_CLOSE_PAREN)
-			return EINVAL;
-		index = media_skip_space(tokens, count, index + 1U);
-		if (index != count)
-			return EINVAL;
-		*value = result;
-		return 0;
+/* Finds a feature's name in the tables asked for; -1 when it has none. */
+static int
+media_name_find(
+	const struct css_token *token,
+	unsigned features)
+{
+	int index;
+	int same;
+
+	/* Compares with each name of the tables. */
+	for (index = 0; media_names[index].name != NULL; index++) {
+		if ((media_names[index].tables & features) == 0U)
+			continue;
+		same = css_ident_equal(token, media_names[index].name);
+		if (same)
+			return index;
 	}
 
-	/* Ordinary values must consume the complete condition token sequence. */
-	end = media_skip_space(tokens, count, index + 1U);
-	if (feature != MEDIA_FEATURE_ASPECT_RATIO && feature != MEDIA_FEATURE_DEVICE_ASPECT_RATIO && end != count)
-		return EINVAL;
+	/* No such feature. */
+	return -1;
+}
 
-	/* The kind of feature picks the kind of value. */
+/* Tells the kind of value a feature takes. */
+static int
+media_kind_of(
+	int feature)
+{
+	/* The measure of the feature picks it. */
 	switch (feature) {
-	case MEDIA_FEATURE_COLOR:
-	case MEDIA_FEATURE_MONOCHROME:
-		/* Depth comparisons accept one nonnegative integer and trailing whitespace only. */
-		if (token->type != CSS_TOKEN_NUMBER ||
-		    !token->integer ||
-		    token->number < 0)
-			return EINVAL;
-
-		/* Reject extra tokens instead of silently accepting a numeric prefix. */
-		index = media_skip_space(tokens, count, index + 1U);
-		if (index != count)
-			return EINVAL;
-
-		/* The exact parsed threshold is compared to the existing display model. */
-		*value = (float)token->number;
-		return 0;
 	case MEDIA_FEATURE_WIDTH:
 	case MEDIA_FEATURE_HEIGHT:
 	case MEDIA_FEATURE_DEVICE_WIDTH:
 	case MEDIA_FEATURE_DEVICE_HEIGHT:
-		/* A length: zero, px or em (rem) at the initial size. */
+		return MEDIA_VALUE_LENGTH;
+	case MEDIA_FEATURE_ASPECT_RATIO:
+	case MEDIA_FEATURE_DEVICE_ASPECT_RATIO:
+		return MEDIA_VALUE_RATIO;
+	case MEDIA_FEATURE_RESOLUTION:
+		return MEDIA_VALUE_RESOLUTION;
+	case MEDIA_FEATURE_PIXEL_RATIO:
+		return MEDIA_VALUE_NUMBER;
+	case MEDIA_FEATURE_COLOR:
+	case MEDIA_FEATURE_MONOCHROME:
+	case MEDIA_FEATURE_COLOR_INDEX:
+	case MEDIA_FEATURE_SEGMENTS:
+		return MEDIA_VALUE_INTEGER;
+	case MEDIA_FEATURE_GRID:
+	case MEDIA_FEATURE_TRANSFORM_3D:
+		return MEDIA_VALUE_FLAG;
+	default:
+		return MEDIA_VALUE_IDENT;
+	}
+}
+
+/* Tells whether a dimension is measured against a font (em, rem, lh and the like). */
+static int
+media_font_unit(
+	const struct css_token *token)
+{
+	static const char *const units[] = {"em", "rem", "ex", "ch", "rch", "cap", "ic", "lh", "rlh"};
+	size_t index;
+	int same;
+
+	/* Compares with each unit of a font. */
+	for (index = 0; index < sizeof(units) / sizeof(units[0]); index++) {
+		same = css_ident_equal(token, units[index]);
+		if (same)
+			return 1;
+	}
+
+	/* Not one of them. */
+	return 0;
+}
+
+/*
+ * Tells whether a value must be measured at each test: it has a viewport
+ * unit, or, in a container's query, a unit of its font.
+ */
+static int
+media_varies(
+	const struct css_token *tokens,
+	size_t count,
+	unsigned features,
+	int *varies)
+{
+	struct css_media_env probe;
+	float ignored;
+	size_t index;
+	int fixed;
+	int measured;
+	int font;
+
+	/* A stand-in environment tells a viewport unit from an unknown one. */
+	memset(&probe, 0, sizeof(probe));
+	probe.width = 1.0f;
+	probe.height = 1.0f;
+	probe.viewport_width = 1.0f;
+	probe.viewport_height = 1.0f;
+	probe.em = CSS_MEDIA_EM_PIXELS;
+	probe.rem = CSS_MEDIA_EM_PIXELS;
+	*varies = 0;
+
+	/* Looks at each dimension of the value. */
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type != CSS_TOKEN_DIMENSION)
+			continue;
+		fixed = media_length_unit(&tokens[index], NULL, &ignored);
+		measured = media_length_unit(&tokens[index], &probe, &ignored);
+		font = media_font_unit(&tokens[index]);
+
+		/* A viewport unit is one that only the environment gives. */
+		if (fixed != 0 && measured == 0)
+			*varies = 1;
+
+		/* A container's font is known only when it is measured. */
+		if (font && (features & CSS_MEDIA_FEATURES_CONTAINER) != 0U)
+			*varies = 1;
+	}
+
+	/* Succeeded: the answer. */
+	return 0;
+}
+
+/* Reads a numeric value of a kind (env NULL for a value that does not depend on one). */
+static int
+media_value(
+	const struct css_token *tokens,
+	size_t count,
+	int kind,
+	const struct css_media_env *env,
+	float *value)
+{
+	const struct css_token *token;
+	int math;
+	int error;
+
+	/* A ratio is one or two numbers. */
+	token = &tokens[0];
+	if (kind == MEDIA_VALUE_RATIO) {
+		error = media_ratio(tokens, count, env, value);
+		return error;
+	}
+
+	/* A math function of the kind. */
+	math = token->type == CSS_TOKEN_FUNCTION;
+	if (math) {
+		if (kind == MEDIA_VALUE_LENGTH)
+			error = media_math(tokens, count, env, MEDIA_CALC_LENGTH, value);
+		else if (kind == MEDIA_VALUE_RESOLUTION)
+			error = media_math(tokens, count, env, MEDIA_CALC_RESOLUTION, value);
+		else if (kind == MEDIA_VALUE_FLAG)
+			error = EINVAL;
+		else
+			error = media_math(tokens, count, env, MEDIA_CALC_NUMBER, value);
+		return error;
+	}
+
+	/* Otherwise one token. */
+	if (count != 1U)
+		return EINVAL;
+
+	/* The kind picks what the token may be. */
+	switch (kind) {
+	case MEDIA_VALUE_LENGTH:
 		if (token->type == CSS_TOKEN_NUMBER && token->number == 0) {
 			*value = 0;
 			return 0;
 		}
 
-		/* Otherwise a dimension: pixels first. */
+		/* Otherwise a length with a unit. */
 		if (token->type != CSS_TOKEN_DIMENSION)
 			return EINVAL;
-		is_word = css_ident_equal(token, "px");
-		if (is_word) {
-			*value = (float)token->number;
-			return 0;
-		}
-
-		/* Then em and rem. */
-		is_word = css_ident_equal(token, "em");
-		if (!is_word)
-			is_word = css_ident_equal(token, "rem");
-		if (!is_word)
+		error = media_length_unit(token, env, value);
+		return error;
+	case MEDIA_VALUE_RESOLUTION:
+		if (token->type != CSS_TOKEN_DIMENSION)
 			return EINVAL;
-		*value = (float)token->number * MEDIA_EM_PIXELS;
-		return 0;
-	case MEDIA_FEATURE_ASPECT_RATIO:
-	case MEDIA_FEATURE_DEVICE_ASPECT_RATIO:
-		/* A ratio: a number, or a number / a number. */
+		error = media_resolution_unit(token, value);
+		return error;
+	case MEDIA_VALUE_NUMBER:
 		if (token->type != CSS_TOKEN_NUMBER)
 			return EINVAL;
-		*value = (float)token->number;
-		index = media_skip_space(tokens, count, index + 1U);
-		if (index < count &&
-		    tokens[index].type == CSS_TOKEN_DELIM &&
-		    tokens[index].delim == '/') {
-			index = media_skip_space(tokens, count, index + 1U);
-			if (index >= count || tokens[index].type != CSS_TOKEN_NUMBER)
-				return EINVAL;
-			denominator = (float)tokens[index].number;
-			if (denominator <= 0)
-				return EINVAL;
-			*value = *value / denominator;
-			index = media_skip_space(tokens, count, index + 1U);
-		}
-
-		/* A ratio cannot silently ignore an unrelated trailing token. */
-		if (index != count)
+		break;
+	case MEDIA_VALUE_INTEGER:
+		if (token->type != CSS_TOKEN_NUMBER || !token->integer)
 			return EINVAL;
-
-		/* The ratio is read. */
-		return 0;
-	case MEDIA_FEATURE_RESOLUTION:
-		/* A pixel ratio: a number, or dppx, x, dpi or dpcm. */
-		if (token->type == CSS_TOKEN_NUMBER) {
-			*value = (float)token->number;
-			return 0;
-		}
-
-		/* A dimension in dppx or x, or converted from dpi or dpcm. */
-		if (token->type != CSS_TOKEN_DIMENSION)
+		break;
+	case MEDIA_VALUE_FLAG:
+		if (token->type != CSS_TOKEN_NUMBER || !token->integer)
 			return EINVAL;
-		is_word = css_ident_equal(token, "dppx");
-		if (!is_word)
-			is_word = css_ident_equal(token, "x");
-		if (is_word) {
-			*value = (float)token->number;
-			return 0;
-		}
-
-		/* Converts the two physical density units to CSS pixel density. */
-		is_word = css_ident_equal(token, "dpi");
-		if (is_word) {
-			*value = (float)token->number / 96.0f;
-			return 0;
-		}
-
-		/* Unknown dimension units cannot act as dppx. */
-		is_word = css_ident_equal(token, "dpcm");
-		if (!is_word)
+		if (token->number != 0 && token->number != 1)
 			return EINVAL;
-		*value = (float)token->number * 2.54f / 96.0f;
-		return 0;
-	case MEDIA_FEATURE_ORIENTATION:
-		/* portrait is 0 and landscape 1. */
-		if (token->type != CSS_TOKEN_IDENT)
-			return EINVAL;
-		is_word = css_ident_equal(token, "portrait");
-		if (is_word) {
-			*value = 0;
-			return 0;
-		}
-
-		/* Or landscape. */
-		is_word = css_ident_equal(token, "landscape");
-		if (!is_word)
-			return EINVAL;
-		*value = 1;
-		return 0;
+		break;
 	default:
 		return EINVAL;
 	}
+
+	/* Succeeded: the number. */
+	*value = (float)token->number;
+	return 0;
+}
+
+/* Reads a ratio: a number, or a number / a number; dividing by zero is infinite. */
+static int
+media_ratio(
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_media_env *env,
+	float *value)
+{
+	float part[2];
+	size_t index;
+	int side;
+	int kind;
+	int error;
+
+	/* The numerator and, after a solidus, the denominator (1 when there is none). */
+	part[1] = 1.0f;
+	index = 0;
+	for (side = 0; side < 2; side++) {
+		index = media_skip_space(tokens, count, index);
+		if (index >= count ||
+		    (tokens[index].type != CSS_TOKEN_NUMBER && tokens[index].type != CSS_TOKEN_FUNCTION))
+			return EINVAL;
+		error = media_calc_atom(tokens, count, &index, 0, env, &part[side], &kind);
+		if (error != 0)
+			return error;
+		if (kind != MEDIA_CALC_NUMBER || part[side] < 0)
+			return EINVAL;
+
+		/* The end of the value, or the solidus before the denominator. */
+		index = media_skip_space(tokens, count, index);
+		if (index >= count)
+			break;
+		if (side == 1 || tokens[index].type != CSS_TOKEN_DELIM || tokens[index].delim != '/')
+			return EINVAL;
+		index++;
+	}
+
+	/* Anything over zero is infinite. */
+	if (part[1] == 0)
+		*value = (float)HUGE_VAL;
+	else
+		*value = part[0] / part[1];
+
+	/* Succeeded: the ratio is read. */
+	return 0;
+}
+
+/* Reads a math function that takes the whole value and gives a kind. */
+static int
+media_math(
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_media_env *env,
+	int kind,
+	float *value)
+{
+	size_t index;
+	int made;
+	int error;
+
+	/* The function is the whole value. */
+	index = 0;
+	error = media_calc_atom(tokens, count, &index, 0, env, value, &made);
+	if (error != 0)
+		return error;
+	index = media_skip_space(tokens, count, index);
+	if (index != count || made != kind)
+		return EINVAL;
+
+	/* Succeeded: the value is read. */
+	return 0;
 }
 
 /* Reads a comparison operator (<, <=, >, >=, =) at *index and moves past it. */
@@ -1129,7 +2040,8 @@ media_operator(
 
 	/* An = straight after < or > makes it inclusive. */
 	equals = 0;
-	if (*index < count &&
+	if (first != '=' &&
+	    *index < count &&
 	    tokens[*index].type == CSS_TOKEN_DELIM &&
 	    tokens[*index].delim == '=') {
 		equals = 1;
@@ -1176,6 +2088,61 @@ media_flip(
 	}
 }
 
+/* Tells whether two comparisons of a range point the same way (both < or <=, or both > or >=). */
+static int
+media_same_direction(
+	int first,
+	int second)
+{
+	/* Both below. */
+	if ((first == MEDIA_LESS || first == MEDIA_AT_MOST) && (second == MEDIA_LESS || second == MEDIA_AT_MOST))
+		return 1;
+
+	/* Both above. */
+	if ((first == MEDIA_MORE || first == MEDIA_AT_LEAST) && (second == MEDIA_MORE || second == MEDIA_AT_LEAST))
+		return 1;
+
+	/* An = or two ways. */
+	return 0;
+}
+
+/* Compares a feature's value with a bound. */
+static int
+media_compare(
+	float actual,
+	int comparison,
+	float bound)
+{
+	/* The comparison. */
+	switch (comparison) {
+	case MEDIA_AT_LEAST:
+		return actual >= bound;
+	case MEDIA_AT_MOST:
+		return actual <= bound;
+	case MEDIA_MORE:
+		return actual > bound;
+	case MEDIA_LESS:
+		return actual < bound;
+	default:
+		return actual == bound;
+	}
+}
+
+/* Answers a condition's leaf from the environment (1 or 0). */
+static int
+media_leaf_holds(
+	void *context,
+	const void *leaf)
+{
+	int holds;
+
+	/* The leaf is a test of this file. */
+	holds = media_test_holds(leaf, context);
+
+	/* Reports the answer. */
+	return holds;
+}
+
 /* Tells whether one test holds for the viewport. */
 static int
 media_test_holds(
@@ -1187,6 +2154,16 @@ media_test_holds(
 	float device_width;
 	float device_height;
 	float actual;
+	float bound;
+	int feature;
+	int holds;
+	int slot;
+	int error;
+
+	/* A discrete feature was decided when it was read. */
+	feature = media_names[test->name].feature;
+	if (feature == MEDIA_FEATURE_DISCRETE)
+		return test->value[0] != 0;
 
 	/* The viewport, and the screen (the viewport where the screen is not known). */
 	width = env->width;
@@ -1199,9 +2176,8 @@ media_test_holds(
 	}
 
 	/* The feature's value in this viewport. */
-	switch (test->feature) {
-	case MEDIA_FEATURE_CONSTANT:
-		return test->value != 0;
+	actual = 0;
+	switch (feature) {
 	case MEDIA_FEATURE_WIDTH:
 		actual = width;
 		break;
@@ -1209,7 +2185,6 @@ media_test_holds(
 		actual = height;
 		break;
 	case MEDIA_FEATURE_ASPECT_RATIO:
-		actual = 0;
 		if (height > 0)
 			actual = width / height;
 		break;
@@ -1220,12 +2195,10 @@ media_test_holds(
 		actual = device_height;
 		break;
 	case MEDIA_FEATURE_DEVICE_ASPECT_RATIO:
-		actual = 0;
 		if (device_height > 0)
 			actual = device_width / device_height;
 		break;
 	case MEDIA_FEATURE_ORIENTATION:
-		actual = 0;
 		if (width > height)
 			actual = 1;
 		break;
@@ -1233,23 +2206,29 @@ media_test_holds(
 		/* The current color output model has eight bits per component. */
 		actual = 8;
 		break;
+	case MEDIA_FEATURE_SEGMENTS:
+	case MEDIA_FEATURE_TRANSFORM_3D:
+		/* The viewport is one segment, and 3d transforms are drawn. */
+		actual = 1;
+		break;
 	case MEDIA_FEATURE_MONOCHROME:
-		/* Color output has no monochrome bits. */
+	case MEDIA_FEATURE_COLOR_INDEX:
+	case MEDIA_FEATURE_GRID:
+		/* Color output, without a color table, on a screen that is no grid. */
 		actual = 0;
 		break;
 	case MEDIA_FEATURE_RESOLUTION:
+	case MEDIA_FEATURE_PIXEL_RATIO:
 		/* The document's device pixels per CSS pixel. */
 		actual = env->resolution;
 		break;
 	case MEDIA_FEATURE_COLOR_SCHEME:
 		/* The view's scheme: 0 light, 1 dark. */
-		actual = 0;
 		if (env->dark)
 			actual = 1;
 		break;
 	case MEDIA_FEATURE_SCRIPTING:
 		/* The document's scripting: 1 enabled, 0 none. */
-		actual = 0;
 		if (env->scripting)
 			actual = 1;
 		break;
@@ -1257,42 +2236,59 @@ media_test_holds(
 		return 0;
 	}
 
-	/* The comparison. */
-	switch (test->comparison) {
-	case MEDIA_AT_LEAST:
-		return actual >= test->value;
-	case MEDIA_AT_MOST:
-		return actual <= test->value;
-	case MEDIA_MORE:
-		return actual > test->value;
-	case MEDIA_LESS:
-		return actual < test->value;
-	default:
-		return actual == test->value;
+	/* Alone, the feature is true unless it is zero; either orientation and either scheme is something. */
+	if (test->form == MEDIA_FORM_BOOLEAN) {
+		if (feature == MEDIA_FEATURE_ORIENTATION || feature == MEDIA_FEATURE_COLOR_SCHEME)
+			return 1;
+		return actual != 0;
 	}
+
+	/* Every comparison of a range must hold. */
+	for (slot = 0; slot < test->comparisons; slot++) {
+		bound = test->value[slot];
+		if (test->varies[slot]) {
+			error = media_value(test->tokens[slot], test->token_count[slot], media_kind_of(feature), env, &bound);
+			if (error != 0)
+				return 0;
+		}
+
+		/* The comparison with the bound. */
+		holds = media_compare(actual, test->comparison[slot], bound);
+		if (!holds)
+			return 0;
+	}
+
+	/* Every comparison held. */
+	return 1;
 }
 
-/* Tells whether one query holds: its type, every test, then its not. */
+/* Tells whether one query holds: its type, its condition, then its not; unknown does not hold. */
 static int
 media_query_holds(
 	const struct css_media_query *query,
 	const struct css_media_env *env)
 {
-	size_t index;
-	int holds;
+	int value;
 
-	/* The type, then each test. */
-	holds = query->type_matches;
-	for (index = 0; index < query->test_count && holds; index++) {
-		holds = media_test_holds(&query->tests[index], env);
-	}
+	/* A query that did not read is not all. */
+	if (query->invalid)
+		return 0;
 
-	/* not turns the answer round. */
-	if (query->negate)
-		holds = !holds;
+	/* A type that is not this browser's is false whatever its condition says. */
+	value = 1;
+	if (query->type != NULL && !query->type_matches)
+		value = 0;
+	else if (query->condition != NULL)
+		value = css_condition_value(query->condition, media_leaf_holds, (void *)env);
 
-	/* Reports the answer. */
-	return holds;
+	/* not turns a known answer round. */
+	if (query->restrictor == CSS_MEDIA_NOT && value >= 0)
+		value = !value;
+
+	/* Only a true query holds. */
+	if (value != 1)
+		return 0;
+	return 1;
 }
 
 /* Finds the parenthesis that closes the one at open (count when there is none). */
@@ -1321,60 +2317,30 @@ media_close(
 	return count;
 }
 
-/*
- * Tells whether the token at index is an or that separates two queries of a list: one outside parentheses
- * between two conditions, in a query (from start) that begins with a condition and has no and, as
- * (a) or (b).  Any other or leaves its query false.
- */
+/* Gives the bracket depth after a token of a type, which a stray closer does not lower below 0. */
 static int
-media_or_splits(
-	const struct css_token *tokens,
-	size_t count,
-	size_t index,
-	int depth,
-	size_t start)
+media_depth_after(
+	int type,
+	int depth)
 {
-	size_t before;
-	size_t after;
-	size_t walk;
-	int inner;
+	/* Openers go down a level. */
+	if (type == CSS_TOKEN_OPEN_PAREN || type == CSS_TOKEN_FUNCTION ||
+	    type == CSS_TOKEN_OPEN_SQUARE || type == CSS_TOKEN_OPEN_CURLY)
+		return depth + 1;
 
-	/* An or outside parentheses. */
-	if (depth != 0 || tokens[index].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[index], "or"))
-		return 0;
+	/* Closers come back up. */
+	if ((type == CSS_TOKEN_CLOSE_PAREN || type == CSS_TOKEN_CLOSE_SQUARE || type == CSS_TOKEN_CLOSE_CURLY) && depth > 0)
+		return depth - 1;
 
-	/* A condition on each side. */
-	before = index;
-	while (before > start && tokens[before - 1U].type == CSS_TOKEN_WHITESPACE)
-		before--;
-	if (before == start || tokens[before - 1U].type != CSS_TOKEN_CLOSE_PAREN)
-		return 0;
-	after = media_skip_space(tokens, count, index + 1U);
-	if (after >= count || tokens[after].type != CSS_TOKEN_OPEN_PAREN)
-		return 0;
-
-	/* The query starts with a condition and has no and (nor not) outside parentheses. */
-	walk = media_skip_space(tokens, count, start);
-	if (walk >= count || tokens[walk].type != CSS_TOKEN_OPEN_PAREN)
-		return 0;
-	inner = 0;
-	for (walk = start; walk < count; walk++) {
-		if (tokens[walk].type == CSS_TOKEN_OPEN_PAREN || tokens[walk].type == CSS_TOKEN_FUNCTION)
-			inner++;
-		else if (tokens[walk].type == CSS_TOKEN_CLOSE_PAREN)
-			inner--;
-		else if (tokens[walk].type == CSS_TOKEN_COMMA && inner == 0)
-			break;
-		else if (inner == 0 && tokens[walk].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[walk], "and"))
-			return 0;
-	}
-	return 1;
+	/* Anything else is at the same level. */
+	return depth;
 }
 
 /*
- * Reads a dimension token as a length in pixels: the absolute units, em
- * and rem at the initial size, and (with an environment) the viewport
- * units.  Returns EINVAL for any other unit.
+ * Reads a dimension token as a length in pixels: the absolute units, the units
+ * of the environment's font, or of the initial font without one (ex, ch and
+ * rch are half an em, cap 0.66 of an em, ic an em), and, with an environment,
+ * the viewport units.  Returns EINVAL for any other unit.
  */
 static int
 media_length_unit(
@@ -1385,18 +2351,63 @@ media_length_unit(
 	struct css_token rest;
 	float number;
 	float scale;
+	float em;
+	float rem;
+	float line;
+	float root_line;
 
+	/* The font sizes. */
 	number = (float)token->number;
+	em = CSS_MEDIA_EM_PIXELS;
+	rem = CSS_MEDIA_EM_PIXELS;
+	if (env != NULL) {
+		em = env->em;
+		rem = env->rem;
+	}
+
+	/* The line heights: those given, else a normal one of the font (1.2 times its size, as the styles take it). */
+	line = em * 1.2f;
+	root_line = rem * 1.2f;
+	if (env != NULL && env->lh > 0.0f)
+		line = env->lh;
+	if (env != NULL && env->rlh > 0.0f)
+		root_line = env->rlh;
+
+	/* The units of a fixed size or of the font. */
 	if (css_ident_equal(token, "px")) {
 		*value = number;
 		return 0;
 	}
-	if (css_ident_equal(token, "em") || css_ident_equal(token, "rem")) {
-		*value = number * MEDIA_EM_PIXELS;
+	if (css_ident_equal(token, "em")) {
+		*value = number * em;
+		return 0;
+	}
+	if (css_ident_equal(token, "rem")) {
+		*value = number * rem;
 		return 0;
 	}
 	if (css_ident_equal(token, "ex") || css_ident_equal(token, "ch")) {
-		*value = number * MEDIA_EM_PIXELS * 0.5f;
+		*value = number * em * 0.5f;
+		return 0;
+	}
+	if (css_ident_equal(token, "rch")) {
+		*value = number * rem * 0.5f;
+		return 0;
+	}
+	if (css_ident_equal(token, "cap")) {
+		*value = number * em * 0.66f;
+		return 0;
+	}
+	if (css_ident_equal(token, "ic")) {
+		*value = number * em;
+		return 0;
+	}
+	if (css_ident_equal(token, "lh")) {
+		*value = number * line;
+		return 0;
+	}
+	if (css_ident_equal(token, "rlh")) {
+		*value = number * root_line;
 		return 0;
 	}
 	if (css_ident_equal(token, "cm")) {
@@ -1435,21 +2446,48 @@ media_length_unit(
 		rest.text++;
 		rest.length--;
 	}
-	if (css_ident_equal(&rest, "vw"))
-		scale = env->width;
-	else if (css_ident_equal(&rest, "vh"))
-		scale = env->height;
+	if (css_ident_equal(&rest, "vw") || css_ident_equal(&rest, "vi"))
+		scale = env->viewport_width;
+	else if (css_ident_equal(&rest, "vh") || css_ident_equal(&rest, "vb"))
+		scale = env->viewport_height;
 	else if (css_ident_equal(&rest, "vmin"))
-		scale = env->width < env->height ? env->width : env->height;
+		scale = env->viewport_width < env->viewport_height ? env->viewport_width : env->viewport_height;
 	else if (css_ident_equal(&rest, "vmax"))
-		scale = env->width > env->height ? env->width : env->height;
+		scale = env->viewport_width > env->viewport_height ? env->viewport_width : env->viewport_height;
 	else
 		return EINVAL;
 	*value = number * scale / 100.0f;
 	return 0;
 }
 
-/* Reads a calc() term: a number, a length or a parenthesized sum. */
+/* Reads a dimension token as a resolution in dppx. */
+static int
+media_resolution_unit(
+	const struct css_token *token,
+	float *value)
+{
+	float number;
+
+	/* dppx and x are dppx; dpi and dpcm are converted. */
+	number = (float)token->number;
+	if (css_ident_equal(token, "dppx") || css_ident_equal(token, "x")) {
+		*value = number;
+		return 0;
+	}
+	if (css_ident_equal(token, "dpi")) {
+		*value = number / 96.0f;
+		return 0;
+	}
+	if (css_ident_equal(token, "dpcm")) {
+		*value = number * 2.54f / 96.0f;
+		return 0;
+	}
+
+	/* No other unit is a resolution. */
+	return EINVAL;
+}
+
+/* Reads a term of a math function: a number, a dimension, a parenthesized sum, or calc(), min(), max() or clamp(). */
 static int
 media_calc_atom(
 	const struct css_token *tokens,
@@ -1458,31 +2496,36 @@ media_calc_atom(
 	int depth,
 	const struct css_media_env *env,
 	float *value,
-	int *is_length)
+	int *kind)
 {
 	const struct css_token *token;
+	int which;
 	int error;
 
 	/* The token. */
 	*index = media_skip_space(tokens, count, *index);
-	if (*index >= count || depth > 8)
+	if (*index >= count || depth > MEDIA_CALC_DEPTH)
 		return EINVAL;
 	token = &tokens[*index];
 
 	/* A number. */
 	if (token->type == CSS_TOKEN_NUMBER) {
 		*value = (float)token->number;
-		*is_length = 0;
+		*kind = MEDIA_CALC_NUMBER;
 		(*index)++;
 		return 0;
 	}
 
-	/* A length. */
+	/* A length or a resolution. */
 	if (token->type == CSS_TOKEN_DIMENSION) {
+		*kind = MEDIA_CALC_LENGTH;
 		error = media_length_unit(token, env, value);
+		if (error != 0) {
+			*kind = MEDIA_CALC_RESOLUTION;
+			error = media_resolution_unit(token, value);
+		}
 		if (error != 0)
 			return error;
-		*is_length = 1;
 		(*index)++;
 		return 0;
 	}
@@ -1490,21 +2533,114 @@ media_calc_atom(
 	/* A group, or a nested calc(). */
 	if (token->type == CSS_TOKEN_OPEN_PAREN || (token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "calc"))) {
 		(*index)++;
-		error = media_calc_sum(tokens, count, index, depth + 1, env, value, is_length);
+		error = media_calc_sum(tokens, count, index, depth + 1, env, value, kind);
 		if (error != 0)
 			return error;
-		*index = media_skip_space(tokens, count, *index);
-		if (*index >= count || tokens[*index].type != CSS_TOKEN_CLOSE_PAREN)
-			return EINVAL;
-		(*index)++;
-		return 0;
+		error = media_calc_close(tokens, count, index);
+		return error;
 	}
 
-	/* Anything else (a percentage, a variable, another function) is not read. */
-	return EINVAL;
+	/* The functions that choose among their arguments. */
+	which = -1;
+	if (token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "min"))
+		which = 0;
+	else if (token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "max"))
+		which = 1;
+	else if (token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "clamp"))
+		which = 2;
+	if (which < 0)
+		return EINVAL;
+	(*index)++;
+	error = media_calc_choice(tokens, count, index, depth, env, which, value, kind);
+	return error;
 }
 
-/* Reads a calc() product: terms joined by * and / (one factor of a product is a number). */
+/* Reads the arguments of min() (which 0), max() (1) or clamp() (2), all of one kind, and picks the value. */
+static int
+media_calc_choice(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	int depth,
+	const struct css_media_env *env,
+	int which,
+	float *value,
+	int *kind)
+{
+	float bounds[3];
+	float item;
+	float picked;
+	int item_kind;
+	int args;
+	int error;
+
+	/* Reads the arguments between commas. */
+	args = 0;
+	picked = 0;
+	for (;;) {
+		error = media_calc_sum(tokens, count, index, depth + 1, env, &item, &item_kind);
+		if (error != 0)
+			return error;
+		if (args == 0)
+			*kind = item_kind;
+		else if (item_kind != *kind)
+			return EINVAL;
+
+		/* min() keeps the least and max() the greatest; clamp() needs all three. */
+		if (args == 0 || (which == 0 && item < picked) || (which == 1 && item > picked))
+			picked = item;
+		if (args < 3)
+			bounds[args] = item;
+		args++;
+
+		/* A comma brings another argument. */
+		*index = media_skip_space(tokens, count, *index);
+		if (*index >= count || tokens[*index].type != CSS_TOKEN_COMMA)
+			break;
+		(*index)++;
+	}
+
+	/* clamp(low, value, high) is the value held between the other two. */
+	if (which == 2) {
+		if (args != 3)
+			return EINVAL;
+		picked = bounds[1];
+		if (picked > bounds[2])
+			picked = bounds[2];
+		if (picked < bounds[0])
+			picked = bounds[0];
+	}
+
+	/* The closing parenthesis. */
+	error = media_calc_close(tokens, count, index);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the chosen value. */
+	*value = picked;
+	return 0;
+}
+
+/* Moves past a math function's closing parenthesis, which the end of the input may stand for. */
+static int
+media_calc_close(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index)
+{
+	/* The end of the input closes it. */
+	*index = media_skip_space(tokens, count, *index);
+	if (*index >= count)
+		return 0;
+
+	/* Otherwise a parenthesis must. */
+	if (tokens[*index].type != CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+	(*index)++;
+	return 0;
+}
+
+/* Reads a product: terms joined by * and / (one factor of a product is a number). */
 static int
 media_calc_product(
 	const struct css_token *tokens,
@@ -1513,16 +2649,19 @@ media_calc_product(
 	int depth,
 	const struct css_media_env *env,
 	float *value,
-	int *is_length)
+	int *kind)
 {
 	float other;
-	int other_length;
+	int other_kind;
 	int error;
 	uint32_t operator;
 
-	error = media_calc_atom(tokens, count, index, depth, env, value, is_length);
+	/* The first term. */
+	error = media_calc_atom(tokens, count, index, depth, env, value, kind);
 	if (error != 0)
 		return error;
+
+	/* Each further term multiplies or divides. */
 	for (;;) {
 		*index = media_skip_space(tokens, count, *index);
 		if (*index >= count || tokens[*index].type != CSS_TOKEN_DELIM ||
@@ -1530,23 +2669,24 @@ media_calc_product(
 			return 0;
 		operator = tokens[*index].delim;
 		(*index)++;
-		error = media_calc_atom(tokens, count, index, depth, env, &other, &other_length);
+		error = media_calc_atom(tokens, count, index, depth, env, &other, &other_kind);
 		if (error != 0)
 			return error;
 		if (operator == '*') {
-			if (*is_length && other_length)
+			if (*kind != MEDIA_CALC_NUMBER && other_kind != MEDIA_CALC_NUMBER)
 				return EINVAL;
 			*value *= other;
-			*is_length = *is_length || other_length;
+			if (other_kind != MEDIA_CALC_NUMBER)
+				*kind = other_kind;
 		} else {
-			if (other_length || other == 0)
+			if (other_kind != MEDIA_CALC_NUMBER || other == 0)
 				return EINVAL;
 			*value /= other;
 		}
 	}
 }
 
-/* Reads a calc() sum: products joined by + and - (all lengths, or all numbers). */
+/* Reads a sum: products joined by + and - (all of one kind). */
 static int
 media_calc_sum(
 	const struct css_token *tokens,
@@ -1555,16 +2695,19 @@ media_calc_sum(
 	int depth,
 	const struct css_media_env *env,
 	float *value,
-	int *is_length)
+	int *kind)
 {
 	float other;
-	int other_length;
+	int other_kind;
 	int error;
 	uint32_t operator;
 
-	error = media_calc_product(tokens, count, index, depth, env, value, is_length);
+	/* The first product. */
+	error = media_calc_product(tokens, count, index, depth, env, value, kind);
 	if (error != 0)
 		return error;
+
+	/* Each further product is added or taken away. */
 	for (;;) {
 		*index = media_skip_space(tokens, count, *index);
 		if (*index >= count || tokens[*index].type != CSS_TOKEN_DELIM ||
@@ -1572,10 +2715,10 @@ media_calc_sum(
 			return 0;
 		operator = tokens[*index].delim;
 		(*index)++;
-		error = media_calc_product(tokens, count, index, depth, env, &other, &other_length);
+		error = media_calc_product(tokens, count, index, depth, env, &other, &other_kind);
 		if (error != 0)
 			return error;
-		if (other_length != *is_length)
+		if (other_kind != *kind)
 			return EINVAL;
 		if (operator == '+')
 			*value += other;
