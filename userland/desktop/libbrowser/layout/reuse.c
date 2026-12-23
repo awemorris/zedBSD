@@ -954,6 +954,13 @@ layout_reuse_graft(
 	if (box->reuse_width != containing_width || box->reuse_height != tree->containing_height ||
 	    box->reuse_inputs != reuse_inputs(tree, box, own_context, 0))
 		return 0;
+
+	/*
+	 * A measurement since (or what the container made of the auto margins) may have left other margins and paddings: they are
+	 * those of this containing block, as a layout would make them.
+	 */
+	layout_box_model(box, containing_width);
+	layout_auto_margins(box, containing_width);
 	box->reuse_skipped = 1;
 	tree->reuse_grafts++;
 	*grafted = 1;
