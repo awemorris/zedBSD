@@ -527,29 +527,45 @@ vmspace_map_stack(
 }
 
 /*
- * Finds the region that contains a range, for inspection only.
+ * Reports the protection of the region that contains a range, and the most it
+ * may become.
+ *
+ * Both are copied under the locks: a region can be merged or freed as soon as
+ * they are released, so the region itself is not handed out.
  */
-struct vm_region *
-vmspace_find_region(
+int
+vmspace_region_protection(
 	struct vmspace *vm,
 	uintptr_t address,
-	size_t size)
+	size_t size,
+	uint32_t *prot,
+	uint32_t *max_prot)
 {
 	struct vm_region *region;
 
-	/* Looks the region up under the metadata and space locks. */
+	/* The kernel's space has no regions to report. */
 	if (vm == NULL || vm == &kernel_vmspace)
-		return NULL;
+		return EFAULT;
+
+	/* Looks the region up under the metadata and space locks. */
 	vm_metadata_enter();
 	rwlock_wlock(&vm->lock);
 
 	region = vmspace_find_region_locked(vm, address, size);
+	if (region != NULL) {
+		*prot = region->prot;
+		*max_prot = region->max_prot;
+	}
 
 	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
-	/* Compatibility inspection only; callers must not retain the pointer. */
-	return region;
+	/* Reports a range that no one region contains. */
+	if (region == NULL)
+		return EFAULT;
+
+	/* Succeeded: the protections are copied. */
+	return 0;
 }
 
 /*
