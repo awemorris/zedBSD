@@ -4103,7 +4103,11 @@ apply_call_conv(
 	}
 
 	if (conflict != 0) {
-		zc_error(ctx->diag, &declarator->loc, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+		if (ctx->target->arch == ZC_ARCH_I386)
+			zc_error(ctx->diag, &declarator->loc, "conflicting 'regparm' attributes");
+		else
+			zc_error(ctx->diag, &declarator->loc, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+
 		return type;
 	}
 
@@ -4136,15 +4140,21 @@ attach_call_conv(
 	if (reached == NULL) {
 		if (call_conv == FE_CC_MS)
 			zc_warning(ctx->diag, loc, "'ms_abi' attribute only applies to function types; ignored");
-		else
+		else if (call_conv == FE_CC_SYSV)
 			zc_warning(ctx->diag, loc, "'sysv_abi' attribute only applies to function types; ignored");
+		else
+			zc_warning(ctx->diag, loc, "'regparm' attribute only applies to function types; ignored");
 
 		return type;
 	}
 
 	/* A function type that names a convention (through a typedef) keeps it: another one cannot be written over it. */
 	if (reached->func != NULL && reached->func->call_conv != FE_CC_NONE && reached->func->call_conv != call_conv) {
-		zc_error(ctx->diag, loc, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+		if (ctx->target->arch == ZC_ARCH_I386)
+			zc_error(ctx->diag, loc, "conflicting 'regparm' attributes");
+		else
+			zc_error(ctx->diag, loc, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+
 		return type;
 	}
 
@@ -5358,6 +5368,9 @@ redeclare(
 	if (prior->type->kind == FE_TY_FUNCTION && type->kind == FE_TY_FUNCTION &&
 	    FE_FUNC_IS_MS(prior->type->func) && (type->func == NULL || type->func->call_conv == FE_CC_NONE))
 		type = fe_type_with_call_conv(ctx, type, FE_CC_MS);
+	if (prior->type->kind == FE_TY_FUNCTION && type->kind == FE_TY_FUNCTION &&
+	    FE_FUNC_REGPARM(prior->type->func) != 0 && (type->func == NULL || type->func->call_conv == FE_CC_NONE))
+		type = fe_type_with_call_conv(ctx, type, prior->type->func->call_conv);
 
 	/* The types must be compatible (C90 6.1.2.6). */
 	compatible = fe_type_compatible(prior->type, type);
@@ -5809,6 +5822,8 @@ parse_function_definition(
 	/* A definition that does not name a convention has the one an earlier declaration named. */
 	if (FE_FUNC_IS_MS(symbol->type->func) && FE_FUNC_IS_MS(type->func) == 0)
 		type = fe_type_with_call_conv(ctx, type, FE_CC_MS);
+	if (FE_FUNC_REGPARM(symbol->type->func) != 0 && type->func != NULL && type->func->call_conv == FE_CC_NONE)
+		type = fe_type_with_call_conv(ctx, type, symbol->type->func->call_conv);
 
 	/* A function that takes a variable list of arguments by the Microsoft convention is only called. */
 	if (FE_FUNC_IS_MS(type->func) && type->func->variadic != 0) {
@@ -8801,6 +8816,8 @@ types_identical(
 			return 0;
 
 		if (FE_FUNC_IS_MS(left_info) != FE_FUNC_IS_MS(right_info))
+			return 0;
+		if (FE_FUNC_REGPARM(left_info) != FE_FUNC_REGPARM(right_info))
 			return 0;
 
 		if (left_info->param_count != right_info->param_count)

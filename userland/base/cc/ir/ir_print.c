@@ -403,6 +403,11 @@ print_attrs(
 	if (symbol->func != NULL && symbol->func->call_conv == IR_CC_MS_X64)
 		zc_buf_puts(out, " msabi");
 
+	if (symbol->func != NULL && IR_CC_REGPARM_COUNT(symbol->func->call_conv) != 0) {
+		zc_buf_puts(out, " regparm");
+		zc_buf_putc(out, (char)('0' + (int)IR_CC_REGPARM_COUNT(symbol->func->call_conv)));
+	}
+
 	if (symbol->section != NULL) {
 		zc_buf_puts(out, " section ");
 		print_string(symbol->section, out);
@@ -837,6 +842,11 @@ print_call(
 
 	if (call->call_conv == IR_CC_MS_X64)
 		zc_buf_puts(out, " msabi");
+
+	if (IR_CC_REGPARM_COUNT(call->call_conv) != 0) {
+		zc_buf_puts(out, " regparm");
+		zc_buf_putc(out, (char)('0' + (int)IR_CC_REGPARM_COUNT(call->call_conv)));
+	}
 
 	if (call->ret_type == IR_BLK) {
 		zc_buf_puts(out, " ret A");

@@ -108,7 +108,8 @@ enum i386_op {
 struct i386_arg_loc {
 	uint64_t stack_offset;		/* from the first argument word (esp at the call, ebp + 8 in the callee) */
 	uint64_t stack_size;		/* bytes reserved, a multiple of 4 */
-	unsigned reg_count;		/* return value only: 0, 1 (eax) or 2 (edx:eax) */
+	unsigned reg_count;		/* return value: 0, 1 (eax) or 2 (edx:eax); argument: 0 (stack), 1 or 2 registers of regparm */
+	unsigned reg_index;		/* argument in registers: the first, 0 (eax), 1 (edx) or 2 (ecx) */
 	int in_x87;			/* return value only: st(0) */
 	int by_hidden_pointer;		/* return value only: aggregate */
 };
@@ -122,6 +123,8 @@ struct i386_call_layout {
 	struct i386_arg_loc ret;
 	uint64_t stack_bytes;		/* argument area, a multiple of 16 */
 	int callee_pops;		/* 4 when the callee pops the hidden pointer, else 0 */
+	int hidden_in_register;		/* regparm: the hidden pointer is in eax */
+	unsigned regs_used;		/* regparm: eax, edx and ecx in that order, the number that carry arguments */
 };
 
 /*
@@ -309,6 +312,11 @@ void i386_layout_call(unsigned count, const enum ir_type *types, const struct ir
  * Returns the offset from ebp of the first variadic argument.
  */
 uint64_t i386_va_start_offset(const struct i386_call_layout *layout);
+
+/*
+ * Moves the first arguments of a layout into eax, edx and ecx by regparm(count).
+ */
+void i386_layout_regparm(struct i386_call_layout *layout, const enum ir_type *types, const struct ir_agg *const *aggs, unsigned count);
 
 /*
  * Returns the bytes one variadic argument of type takes, rounded up to a

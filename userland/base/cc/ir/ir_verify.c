@@ -9,7 +9,7 @@
  * Checking a module against the IR rules.
  *
  * Every broken rule is reported as one diagnostic that names the rule
- * (V1 to V28) at the instruction's location, or at the symbol's name when
+ * (V1 to V29) at the instruction's location, or at the symbol's name when
  * there is no location, and checking goes on so that one run lists every
  * problem.
  *
@@ -881,6 +881,17 @@ verify_call(
 	/* V26: the Microsoft x64 convention belongs to an x86_64 module. */
 	if (call->call_conv == IR_CC_MS_X64 && module->target->arch != ZC_ARCH_X86_64) {
 		report_format(diag, &inst->loc, "V26", "%s: call of the Microsoft x64 convention in a module for another target", func_name(module, func));
+		problems++;
+	}
+
+	/* V29: regparm belongs to an i386 module and to a call that is not variadic. */
+	if (IR_CC_REGPARM_COUNT(call->call_conv) != 0 && module->target->arch != ZC_ARCH_I386) {
+		report_format(diag, &inst->loc, "V29", "%s: call of the regparm convention in a module for another target", func_name(module, func));
+		problems++;
+	}
+
+	if (IR_CC_REGPARM_COUNT(call->call_conv) != 0 && call->variadic) {
+		report_format(diag, &inst->loc, "V29", "%s: variadic call of the regparm convention", func_name(module, func));
 		problems++;
 	}
 
@@ -1796,6 +1807,17 @@ verify_func_body(
 	/* V26: the Microsoft x64 convention belongs to an x86_64 module. */
 	if (func->call_conv == IR_CC_MS_X64 && module->target->arch != ZC_ARCH_X86_64) {
 		report_format(diag, NULL, "V26", "%s: function of the Microsoft x64 convention in a module for another target", func_name(module, func));
+		problems++;
+	}
+
+	/* V29: regparm belongs to an i386 module and to a function that is not variadic. */
+	if (IR_CC_REGPARM_COUNT(func->call_conv) != 0 && module->target->arch != ZC_ARCH_I386) {
+		report_format(diag, NULL, "V29", "%s: function of the regparm convention in a module for another target", func_name(module, func));
+		problems++;
+	}
+
+	if (IR_CC_REGPARM_COUNT(func->call_conv) != 0 && func->variadic) {
+		report_format(diag, NULL, "V29", "%s: variadic function of the regparm convention", func_name(module, func));
 		problems++;
 	}
 

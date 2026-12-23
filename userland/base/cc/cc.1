@@ -2795,6 +2795,7 @@ accepts are
 .BR noinline ,
 .BR ms_abi ,
 .BR sysv_abi ,
+.BR regparm ,
 .B constructor
 and
 .BR destructor ,
@@ -2903,6 +2904,35 @@ to
 .BR xmm15 ;
 the floating arguments of the variable part of a call are also in the integer
 register of their slot.
+.PP
+.B regparm(n)
+names the calling convention of a function type on an i386 target: the first
+.I n
+integer arguments, 0 to 3, are passed in
+.BR eax ,
+.B edx
+and
+.B ecx
+in that order instead of on the stack; 0 is the ordinary convention and a larger number is an error.
+A
+.B long long
+takes two registers, the low word first.
+A
+.B float
+or
+.B double
+stays on the stack and uses no register, and once an argument does not fit in the registers left,
+that argument and every later one are on the stack.
+The address of a result that is written to memory is the first register argument, and the
+callee does not pop it.
+A function that takes a variable argument list ignores the attribute.
+An aggregate passed in a register is an error.
+The attribute goes where
+.B ms_abi
+goes, a declaration that names none has the one an earlier declaration of the function named,
+and two function types of different numbers are not compatible.
+Naming two different numbers for one function type is an error.
+On the other targets the attribute gives a warning and is skipped, whatever its number.
 The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
 read; they give a warning.
 Any other attribute written as \fB[[gnu::name]]\fP or \fB[[__gnu__::name]]\fP means what

@@ -3428,6 +3428,208 @@ test_tls_general_dynamic(void)
 	CHECK(info.implicit_uses == NULL);
 }
 
+/*
+ * Checks regparm: what arrives in eax, edx and ecx is moved out first, before a load from the stack; a call moves its register arguments in just before the call, which names how many registers carry them; a result in memory has its address in eax and is returned with a plain ret; an aggregate in a register is refused.
+ */
+static void
+test_lower_regparm(void)
+{
+	static const char *const entry_ir[] = {
+		"func $f global regparm2 (i32 v1, i32 v2, i32 v3) -> i32 {",
+		"b0:",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const entry_expected[] = {
+		"0: MOV v0.4, %eax.4",
+		"0: MOV v1.4, %edx.4",
+		"0: MOV v2.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: MOV %eax.4, v2.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const entry_pair_ir[] = {
+		"func $f global regparm3 (i8 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	/* The halves of the long long are v0 and v1, numbered before the char: the char is in eax, the long long in edx:ecx. */
+	static const char *const entry_pair_expected[] = {
+		"0: MOV v2.4, %eax.4",
+		"0: MOV v0.4, %edx.4",
+		"0: MOV v1.4, %ecx.4",
+		"0: JMP b1",
+		"1: MOV %eax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const entry_result_ir[] = {
+		"agg A0 size 12 align 4",
+		"func $f global regparm2 (i32 v1, i32 v2) -> blk A0 {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v3 = slotaddr s0",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	/* The address of the result is in eax and the first int in edx; the second int is the first word on the stack; the return is a plain ret. */
+	static const char *const entry_result_expected[] = {
+		"0: MOV v3.4, %eax.4",
+		"0: MOV v0.4, %edx.4",
+		"0: MOV v1.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: LEA v2.4, [s0+0].4",
+		"1: MOV v4.4, [v2+0].4",
+		"1: MOV [v3+0].4, v4.4",
+		"1: MOV v4.4, [v2+4].4",
+		"1: MOV [v3+4].4, v4.4",
+		"1: MOV v4.4, [v2+8].4",
+		"1: MOV [v3+8].4, v4.4",
+		"1: MOV %eax.4, v3.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const call_ir[] = {
+		"declare func $g",
+		"func $f global (i32 v1, i32 v2, i32 v3) -> i32 {",
+		"b0:",
+		"  v4 = call.i32 $g(i32 v1, i32 v2, i32 v3) regparm2",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	/* The third int is stored first; the two registers are loaded together before the call, which names 2 registers. */
+	static const char *const call_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: MOV v1.4, [%ebp+12].4",
+		"0: MOV v2.4, [%ebp+16].4",
+		"0: JMP b1",
+		"1: MOV [%esp+0].4, v2.4",
+		"1: MOV %eax.4, v0.4",
+		"1: MOV %edx.4, v1.4",
+		"1: CALL $g+0 call, {stack=16}, {stack=2}",
+		"1: MOV v3.4, %eax.4",
+		"1: MOV %eax.4, v3.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const call_result_ir[] = {
+		"agg A0 size 12 align 4",
+		"declare func $g",
+		"func $f global () -> i32 {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.blk $g(i32 7) regparm2 ret A0 [v1]",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	/* The address of the result is in eax, the 7 in edx, nothing is on the stack and nothing is popped after the call. */
+	static const char *const call_result_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV %eax.4, v0.4",
+		"1: MOV %edx.4, $7",
+		"1: CALL $g+0 call, {stack=0}, {stack=2}",
+		"1: MOV %eax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const call_pair_ir[] = {
+		"declare func $g",
+		"func $f global (i64 v1, i8 v2) -> i64 {",
+		"b0:",
+		"  v3 = call.i64 $g(i64 v1, i8 v2) regparm3",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	/* The long long is in eax:edx and the char in ecx, all three registers. */
+	static const char *const call_pair_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: MOV v1.4, [%ebp+12].4",
+		"0: MOVZX v4.4, [%ebp+16].1",
+		"0: JMP b1",
+		"1: MOV %eax.4, v0.4",
+		"1: MOV %edx.4, v1.4",
+		"1: MOV %ecx.4, v4.4",
+		"1: CALL $g+0 call, {stack=0}, {stack=3}",
+		"1: MOV v2.4, %eax.4",
+		"1: MOV v3.4, %edx.4",
+		"1: MOV %eax.4, v2.4",
+		"1: MOV %edx.4, v3.4",
+		"1: RET mask=3",
+		NULL
+	};
+	static const char *const call_aggregate_ir[] = {
+		"agg A0 size 4 align 4",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1) regparm1",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const entry_aggregate_ir[] = {
+		"agg A0 size 4 align 4",
+		"func $f global regparm1 (blk A0 s0) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	struct cg_inst call;
+	struct cg_operand_info info;
+
+	expect_function_with("regparm entry", entry_ir, "f", 0, 0, entry_expected);
+	expect_function_with("regparm entry with a long long", entry_pair_ir, "f", 0, 0, entry_pair_expected);
+	expect_function_with("regparm entry with a result in memory", entry_result_ir, "f", 0, 0, entry_result_expected);
+	expect_function_with("regparm call", call_ir, "f", 0, 0, call_expected);
+	expect_function_with("regparm call with a result in memory", call_result_ir, "f", 0, 0, call_result_expected);
+	expect_function_with("regparm call with a long long and a char", call_pair_ir, "f", 0, 0, call_pair_expected);
+
+	/* An aggregate that would go in a register is refused, the call naming its place and the entry the function. */
+	expect_refusal("aggregate argument", call_aggregate_ir, "f", 0, "an aggregate argument of a function with the regparm attribute is not supported");
+	expect_refusal("aggregate parameter", entry_aggregate_ir, "f", 0, "f: an aggregate parameter of a function with the regparm attribute is not supported");
+
+	/* The call reads the registers that carry arguments: none when it names none, the first one, two or three otherwise. */
+	memset(&call, 0, sizeof(call));
+	call.opcode = I386_CALL;
+	call.operand_count = 3;
+	call.op[0] = cg_opd_sym(1, 0, CG_REF_CALL);
+	call.op[1] = cg_opd_imm(0, 4);
+	call.op[2] = cg_opd_imm(1, 4);
+	i386_operand_info(&call, &info);
+	CHECK(info.is_call);
+	CHECK(info.implicit_uses != NULL);
+	CHECK_U64(info.implicit_uses[0], I386_EAX);
+	CHECK_U64(info.implicit_uses[1], CG_REG_NONE);
+	call.op[2] = cg_opd_imm(2, 4);
+	i386_operand_info(&call, &info);
+	CHECK_U64(info.implicit_uses[0], I386_EAX);
+	CHECK_U64(info.implicit_uses[1], I386_EDX);
+	CHECK_U64(info.implicit_uses[2], CG_REG_NONE);
+	call.op[2] = cg_opd_imm(3, 4);
+	i386_operand_info(&call, &info);
+	CHECK_U64(info.implicit_uses[0], I386_EAX);
+	CHECK_U64(info.implicit_uses[1], I386_EDX);
+	CHECK_U64(info.implicit_uses[2], I386_ECX);
+	CHECK_U64(info.implicit_uses[3], CG_REG_NONE);
+	call.operand_count = 2;
+	i386_operand_info(&call, &info);
+	CHECK(info.implicit_uses == NULL);
+}
+
 /* Checks lower refusals: what this selection does not do is reported, naming the function and the operation, and lowering fails. */
 static void
 test_lower_refusals(void)
@@ -10442,6 +10644,7 @@ main(void)
 	test_lower_switch_chain();
 	test_lower_struct_arguments();
 	test_lower_struct_result();
+	test_lower_regparm();
 	test_complex_float_return_isel();
 	test_lower_block_memory();
 	test_lower_alloca_and_stack();

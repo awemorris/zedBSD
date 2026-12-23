@@ -182,6 +182,7 @@ static const char *const gnu_attributes[] = {
 	"noinline",
 	"ms_abi",
 	"sysv_abi",
+	"regparm",
 	"cold",
 	"hot",
 	"returns_twice",
