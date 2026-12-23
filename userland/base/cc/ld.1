@@ -154,8 +154,10 @@ executable, and in a position-independent executable when no shared object is
 among the inputs.
 Otherwise it is left for the run-time loader as a weak import, which is zero
 when no object of the program defines the name.
-In a position-independent executable a name of hidden or protected visibility
-and a thread-local variable are still zero at the link.
+Such a name of hidden, internal or protected visibility is zero at the link in
+an executable and in a shared object, even when a shared object among the inputs
+defines it, and so is a thread-local variable in a position-independent
+executable.
 .SS "Sections and layout"
 The input sections are put into output sections by their kind, in this order
 in the file and in memory:

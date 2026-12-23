@@ -442,9 +442,9 @@ int lk_symbol_is_preemptible(const struct lk_ctx *ctx, const struct lk_symbol *s
 
 /*
  * Resolved at run time: shared definition, preemptible, or an undefined name
- * the output leaves to the loader (every one of a shared object; of a PIE the
- * strongly referenced ones and, when a shared object is among the inputs, the
- * visible weakly referenced ones that are not thread-local).
+ * the output leaves to the loader (every strongly referenced one; of a shared
+ * object the visible weakly referenced ones too, and of a PIE, when a shared
+ * object is among the inputs, those of them that are not thread-local).
  */
 int lk_symbol_is_dynamic(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
 

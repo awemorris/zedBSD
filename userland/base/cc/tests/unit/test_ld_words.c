@@ -91,6 +91,9 @@ static const struct fixture fixtures[] = {
 	{ "far.o", ".text\n.globl f7\nf7:\n.weak farfn\nCALL farfn\n.data\n.p2align 3\n.weak faraway\n.quad faraway\n" },
 	{ "secret.o", ".text\n.globl f8\nf8:\n.data\n.p2align 3\n.weak secret\n.hidden secret\n.quad secret\n"
 	    ".weak guarded\n.protected guarded\n.quad guarded\n.weak perthread\n.type perthread,@tls_object\n.quad perthread\n" },
+	{ "inside.o", ".text\n.globl f9\nf9:\n.weak secret\n.hidden secret\nCALL secret\n.weak buried\n.internal buried\nCALL buried\n"
+	    ".weak guarded\n.protected guarded\nCALL guarded\n.data\n.p2align 3\n.quad secret\n.quad buried\n.quad guarded\n" },
+	{ "needs.o", ".text\n.globl f10\nf10:\n.hidden secret\nCALL secret\n" },
 	{ "small.o", ".text\n.globl _start\n_start:\n.data\n.globl x\n.type x,@object\n.size x,4\nx:\t.long 1\n" },
 	{ "large.o", ".comm x,16,8\n" },
 	{ "liba.so", ".text\n.globl a\n.type a,@function\na:\n" },
@@ -98,6 +101,8 @@ static const struct fixture fixtures[] = {
 	{ "libd.so", ".text\n.globl d\n.type d,@function\nd:\n" },
 	{ "libw.so", ".text\n.globl w\n.type w,@function\nw:\n" },
 	{ "libk.so", ".text\n.weak k\n.type k,@function\nk:\n" },
+	{ "libsecret.so", ".text\n.globl secret\n.type secret,@function\nsecret:\n.globl buried\n.type buried,@function\nburied:\n"
+	    ".globl guarded\n.type guarded,@function\nguarded:\n" },
 	{ "libuse.so", ".text\n.globl u\n.type u,@function\nu:\nCALL b\n" }
 };
 
@@ -838,9 +843,10 @@ test_weak_reference(void)
 	check_needed("weak.o libw.so", "libw.so ");
 }
 
-/* Links an executable and checks an undefined name of its .dynsym: its binding, or ABSENT when the name must not be there. */
+/* Links an executable or a shared object and checks an undefined name of its .dynsym: its binding, or ABSENT when the name must not be there. */
 static void
-check_import(
+check_import_of(
+	enum lk_output_kind kind,
 	const char *line,
 	const char *name,
 	unsigned binding)
@@ -850,7 +856,7 @@ check_import(
 	unsigned section;
 
 	/* Links. */
-	run(&result, LK_OUTPUT_PIE, line);
+	run(&result, kind, line);
 	CHECK_I64(result.status, 0);
 	if (result.bytes == NULL) {
 		fprintf(stderr, "%s: %s: %s", target->name, line, result.message);
@@ -869,6 +875,17 @@ check_import(
 		CHECK(dynamic_relocations(&result, name) != 0);
 	}
 	release(&result);
+}
+
+/* Checks an undefined name of an executable's .dynsym. */
+static void
+check_import(
+	const char *line,
+	const char *name,
+	unsigned binding)
+{
+	/* The kind of output most tests make. */
+	check_import_of(LK_OUTPUT_PIE, line, name, binding);
 }
 
 /* An import has the binding of the references to it, whatever the binding of the definition. */
@@ -906,6 +923,41 @@ test_undefined_weak(void)
 	check_import("small.o secret.o liba.so", "secret", ABSENT);
 	check_import("small.o secret.o liba.so", "guarded", ABSENT);
 	check_import("small.o secret.o liba.so", "perthread", ABSENT);
+}
+
+/* A weak name that is not visible outside the output is 0 in a shared object and in an executable, even when a shared object among the inputs defines it; a reference that is not weak still needs a definition. */
+static void
+test_invisible_weak(void)
+{
+	static const char *const names[] = { "secret", "buried", "guarded" };
+	struct linked result;
+	size_t index;
+
+	/* The three visibilities: no name for the loader and no relocation against it, with a definition elsewhere or without one. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		check_import_of(LK_OUTPUT_SHARED, "inside.o", names[index], ABSENT);
+		check_import_of(LK_OUTPUT_SHARED, "inside.o liba.so", names[index], ABSENT);
+		check_import_of(LK_OUTPUT_SHARED, "inside.o libsecret.so", names[index], ABSENT);
+		check_import_of(LK_OUTPUT_SHARED, "libsecret.so inside.o", names[index], ABSENT);
+		check_import("small.o inside.o libsecret.so", names[index], ABSENT);
+		check_import("small.o inside.o --as-needed libsecret.so", names[index], ABSENT);
+	}
+
+	/* A shared object leaves a visible weak name to the loader as before. */
+	check_import_of(LK_OUTPUT_SHARED, "far.o", "faraway", ZC_STB_WEAK);
+	check_import_of(LK_OUTPUT_SHARED, "far.o", "farfn", ZC_STB_WEAK);
+
+	/* The definition elsewhere does not make its object needed. */
+	run(&result, LK_OUTPUT_SHARED, "inside.o --as-needed libsecret.so");
+	CHECK_I64(result.status, 0);
+	CHECK_STR(result.needed, "");
+	release(&result);
+
+	/* One reference that is not weak makes the missing definition an error. */
+	run(&result, LK_OUTPUT_SHARED, "inside.o needs.o");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "hidden symbol `secret' is not defined") != NULL);
+	release(&result);
 }
 
 /* The function that finds a thread-local variable is an import of an executable that has a loader, and an error in one that has none. */
@@ -1097,6 +1149,7 @@ main(void)
 		test_weak_reference();
 		test_import_binding();
 		test_undefined_weak();
+		test_invisible_weak();
 		test_loader_name();
 		test_no_undefined();
 		test_fatal_warnings();
