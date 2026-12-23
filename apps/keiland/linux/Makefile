@@ -120,6 +120,7 @@ $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpaper.png,$(KEILAND_LINUX_WAL
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Birch-Lake.png,userland/desktop/wallpapers/Birch-Lake.png))
 # The compositor's own landscape is offered in the catalogue too.
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Lakeside.png,userland/desktop/wallpapers/Lakeside.png))
+$(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Tokyo-Dawn.jpg,userland/desktop/wallpapers/Tokyo-Dawn.jpg))
 KEILAND_LINUX_ALL += $(KEILAND_LINUX_WALLPAPERS)
 KEILAND_LINUX_INSTALL += $(addprefix share/keiland/wallpapers/,$(addsuffix .png,$(filter-out Dawn,$(KEILAND_LINUX_WALLPAPER_NAMES))))
 

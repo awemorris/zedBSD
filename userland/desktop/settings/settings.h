@@ -1159,8 +1159,8 @@ struct se_search {
 	int reveal;
 };
 
-/* How many pictures the Wallpaper page offers besides the default, and the bytes of a path. */
-#define SE_WALLPAPERS		8U
+/* How many pictures the Wallpaper page offers at most, the default included, and the bytes of a path. */
+#define SE_WALLPAPERS		16U
 #define SE_PATH			256U
 
 /* How many file systems the Storage page shows. */
@@ -1168,11 +1168,12 @@ struct se_search {
 
 /*
  * One picture the Wallpaper page offers: its file, the name shown (the
- * file's name without its ending), and a small copy for its tile (empty until
- * the page is first shown, or when the file cannot be read).
+ * file's name without its ending, a space for each hyphen), and a small copy
+ * for its tile (empty until the page is first shown, or when the file cannot
+ * be read).
  *
  * pending is 1 from the moment the page lists the picture until the
- * loader's small copy is taken (BUG-152): the tile shows a quiet
+ * loader's small copy is taken: the tile shows a quiet
  * stand-in meanwhile.  read is 1 once a small copy is in thumbnail.
  */
 struct se_wallpaper {
@@ -1185,7 +1186,7 @@ struct se_wallpaper {
 
 /*
  * The thread that reads the pictures' small copies away from the window's
- * thread (BUG-152: seven pictures of 6 MB each held the first frame of the
+ * thread (seven pictures of 6 MB each held the first frame of the
  * Wallpaper page for about ten seconds on a USB disk).
  *
  * The window's thread fills count and paths before the thread starts and
@@ -1750,7 +1751,7 @@ void se_look_set_wallpaper(struct se_app *app, int index);
 int se_look_set(struct se_app *app, const char *key, const char *value);
 void se_look_scan(struct se_app *app);
 void se_look_volumes(struct se_app *app);
-const char *se_look_wallpaper_name(const struct se_app *app);
+void se_look_wallpaper_name(const struct se_app *app, char *name, size_t size);
 
 /* The look's pages (page-look.c). */
 int se_appearance_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
