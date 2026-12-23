@@ -2538,8 +2538,9 @@ csp_form_uri(
 }
 
 /*
- * Gives what a frame's violation shows of its URL: the whole URL when it is of the document's origin, the origin of a
- * web URL of another (with a slash for the console), and nothing for any other URL (data:, blob:).
+ * Gives what a frame's violation shows of its URL: the whole URL when it is of the document's origin (the event
+ * without its credentials and fragment), the origin of a web URL of another (with a slash for the console), and
+ * nothing for any other URL (data:, blob:).
  */
 static int
 csp_frame_uri(
@@ -2557,12 +2558,17 @@ csp_frame_uri(
 	if (!check->url_valid || !net_http_is_web(check->url.scheme))
 		return 0;
 
-	/* The document's own origin may see the whole URL. */
+	/* The document's own origin may see the whole URL, in the event as a report shows one. */
 	error = bind_origin_of_url(&check->url, &origin);
 	if (error != 0)
 		return error;
-	if (bind_origin_same(bind_window_origin(check->window), &origin))
-		return wb_buffer_append_string(out, check->request->url);
+	if (bind_origin_same(bind_window_origin(check->window), &origin)) {
+		if (console)
+			error = wb_buffer_append_string(out, check->request->url);
+		else
+			error = csp_form_uri(check, out);
+		return error;
+	}
 
 	/* Another origin shows itself only. */
 	error = net_url_component(&check->url, NET_URL_ORIGIN, out);
