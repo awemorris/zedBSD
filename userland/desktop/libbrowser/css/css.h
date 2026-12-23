@@ -2469,13 +2469,21 @@ void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_ele
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*
  * Notes the change of every element with a running transition (its style is to be computed again), and of the ones that only turn at
- * their step, but those a test says are out of sight (NULL: none is); gives how many still run.
+ * their step, but those a test says are out of sight (0; NULL: none is); gives how many still run.  When the test cannot tell of any
+ * that it is in sight (CSS_MOTIONS_SEEN_UNSURE for all that are not out of it), their steps are the slowest.
  */
+#define CSS_MOTIONS_SEEN_UNSURE 2
 int css_motions_mark(struct css_motions *motions, int (*seen)(void *context, const struct dom_element *element), void *context);
 /* Tells what the table has of a pseudo-element: 0 no record, 1 one that moves nothing but its transform and what is only painted of it, -1 any other. */
 int css_motions_pseudo_moves(const struct css_motions *motions, const struct dom_element *element, int pseudo);
 /* The milliseconds until the next step of the animations that only turn (at least 1); 0 when none turns, -1 when the test says all that turn are out of sight. */
 int css_motions_turn_rest(const struct css_motions *motions, int (*seen)(void *context, const struct dom_element *element), void *context);
+/* Whether the next mark takes a step of the animations that only turn, when any is in sight. */
+int css_motions_turn_due(const struct css_motions *motions);
+/* Notes what the page's update for one of those steps took (seconds), alone or with other work in it (0): the time between the next steps follows it. */
+void css_motions_turn_cost(struct css_motions *motions, double cost, int alone);
+/* Whether those steps come at every frame, and not after a rest. */
+int css_motions_turn_every_frame(const struct css_motions *motions);
 /* The animations and transitions that began since the last frame start at this one. */
 void css_motions_start_pending(struct css_motions *motions);
 /* Whether any transition runs. */

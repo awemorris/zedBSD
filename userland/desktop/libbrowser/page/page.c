@@ -211,6 +211,9 @@ static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
 static void page_animations_sync(struct page *page);
 static double page_motion_clock(void *context);
+static void page_turn_measure_begin(struct page *page, int alone, int64_t spent);
+static void page_turn_measure_check(struct page *page);
+static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
 static int page_load_xhtml(struct page *page, const unsigned char *bytes, size_t length);
 static int page_xhtml_inline_scripts(struct page *page);
@@ -1844,14 +1847,20 @@ page_layout(
 	int width,
 	int height)
 {
+	int64_t started;
 	int error;
 
 	/* None inside another (a script the prelude runs asked a geometry question): the tree that stands answers. */
 	if (page->laying_out)
 		return 0;
+
+	/* The layout, whose time counts for the step of the animations that turn when it is made for that alone. */
+	page_turn_measure_check(page);
+	started = wb_stats_now_us();
 	page->laying_out = 1;
 	page->images_epoch++;
 	error = page_layout_run(page, width, height);
+	page->turn_cost_us += wb_stats_now_us() - started;
 
 	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
 	if (error == 0 && !page->layout_gated)
@@ -4715,7 +4724,9 @@ page_motion_clock(
 /*
  * Notes the change of the elements with a running transition, so that the frame that follows computes their styles again; gives how
  * many still run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns; -1:
- * all of them are out of sight, page_turn_seen, and take no step until the page scrolls or is laid out again).
+ * all of them are out of sight, page_turn_seen, and take no step until the page scrolls or is laid out again).  When their steps
+ * come at every frame, they count as running.  The update a step causes is measured, and whether anything else asked for it: the time
+ * between the steps follows it (css_motions_turn_cost).
  */
 int
 page_animation_tick(
@@ -4723,7 +4734,14 @@ page_animation_tick(
 	int *rest)
 {
 	struct page *page;
+	int64_t started;
+	int64_t spent;
 	int running;
+	int changed;
+	int alone;
+	int every;
+	int again;
+	int due;
 
 	page = context;
 	*rest = 0;
@@ -4732,10 +4750,102 @@ page_animation_tick(
 	if (page->motions == NULL)
 		return running;
 	css_motions_start_pending(page->motions);
+
+	/* A step that is due has an update of its own when the page shows all that happened before it. */
+	due = css_motions_turn_due(page->motions);
+	alone = 0;
+	if (due && running == 0) {
+		changed = page_needs_layout(page);
+		if (!changed)
+			changed = page_needs_paint(page);
+		if (!changed)
+			alone = 1;
+	}
+
+	/* The step, with what else runs; the time of the next one moved on when it was taken. */
+	started = wb_stats_now_us();
 	running += css_motions_mark(page->motions, page_turn_seen, page);
-	if (running == 0)
+	spent = wb_stats_now_us() - started;
+	again = css_motions_turn_due(page->motions);
+	if (due && !again) {
+		/* Another animation that runs has the frame too. */
+		if (running != 0)
+			alone = 0;
+		page_turn_measure_begin(page, alone, spent);
+	}
+
+	/* When the next step is, unless something else asks for the next frame. */
+	if (running == 0) {
 		*rest = css_motions_turn_rest(page->motions, page_turn_seen, page);
+		every = css_motions_turn_every_frame(page->motions);
+		if (*rest > 0 && every) {
+			*rest = 0;
+			running = 1;
+		}
+	}
+
 	return running;
+}
+
+/*
+ * Begins the measure of the update a step of the animations that turn causes (its marks took spent microseconds); alone tells whether
+ * nothing else asked for it.
+ */
+static void
+page_turn_measure_begin(
+	struct page *page,
+	int alone,
+	int64_t spent)
+{
+	/* What the update is made for: the document and the scroll as they are now. */
+	page->turn_measured = 1;
+	page->turn_alone = alone;
+	page->turn_generation = page_generation(page);
+	page->turn_scroll_x = page->scroll_x;
+	page->turn_scroll_y = page->scroll_y;
+	page->turn_cost_us = spent;
+}
+
+/* Notes that a step is no longer alone in its update when the document changed or the page scrolled since it. */
+static void
+page_turn_measure_check(
+	struct page *page)
+{
+	uint32_t generation;
+
+	/* No update of a step alone is measured. */
+	if (!page->turn_measured || !page->turn_alone)
+		return;
+
+	/* A script, a load or an input changed the document. */
+	generation = page_generation(page);
+	if (generation != page->turn_generation)
+		page->turn_alone = 0;
+
+	/* The page scrolled. */
+	if (page->scroll_x != page->turn_scroll_x || page->scroll_y != page->turn_scroll_y)
+		page->turn_alone = 0;
+}
+
+/*
+ * Ends the measure of a step's update, whose painting took spent microseconds: the motions are told what the whole took, and whether
+ * it was for the step alone.
+ */
+static void
+page_turn_measure_ends(
+	struct page *page,
+	int64_t spent)
+{
+	/* Only an update that has a step in it. */
+	if (!page->turn_measured)
+		return;
+	page_turn_measure_check(page);
+
+	/* The pace of the steps follows it. */
+	page->turn_measured = 0;
+	page->turn_cost_us += spent;
+	if (page->motions != NULL)
+		css_motions_turn_cost(page->motions, (double)page->turn_cost_us / 1e6, page->turn_alone);
 }
 
 /*
@@ -4953,6 +5063,7 @@ page_paint(
 	struct page *page)
 {
 	int64_t started;
+	int64_t spent;
 	int error;
 
 	/* A page that is not laid out has nothing to paint. */
@@ -4974,6 +5085,10 @@ page_paint(
 	wb_stats_add(WB_STAT_PAINT_US, wb_stats_now_us() - started);
 	if (error != 0)
 		return error;
+
+	/* The end of the update of a step of the animations that turn. */
+	spent = wb_stats_now_us() - started;
+	page_turn_measure_ends(page, spent);
 
 	/* The shared style values no kept style holds any more go (no other copy of one is held here). */
 	css_engine_sweep_values(page->css);
@@ -5014,6 +5129,7 @@ page_paint_reframe(
 	struct page_reframe_args args;
 	uint64_t generation;
 	int64_t started;
+	int64_t spent;
 	int error;
 
 	/* Only a scene of the layout that stands, whose frames and turned boxes alone moved on (the videos of frames' documents are noted by a whole paint). */
@@ -5030,8 +5146,15 @@ page_paint_reframe(
 	error = page_lend(page, page_reframe_work, &args);
 	page->painting--;
 	wb_stats_add(WB_STAT_PAINT_US, wb_stats_now_us() - started);
-	if (error != 0)
+	spent = wb_stats_now_us() - started;
+	if (error != 0) {
+		/* The page is painted again, and what this took is of the same update. */
+		page->turn_cost_us += spent;
 		return error;
+	}
+
+	/* The end of the update of a step of the animations that turn. */
+	page_turn_measure_ends(page, spent);
 
 	/*
 	 * The scene shows the frames, the turned boxes, the canvases and the pictures as they are now, under a new number when it is new.
@@ -5129,6 +5252,9 @@ page_paint_skip(
 {
 	/* The same sweep page_paint ends with. */
 	css_engine_sweep_values(page->css);
+
+	/* A step of the animations that turn which showed nothing new ends here. */
+	page_turn_measure_ends(page, 0);
 }
 
 /*
