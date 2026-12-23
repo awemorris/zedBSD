@@ -1869,13 +1869,17 @@ page_user_scroll_range(
 	double range_y;
 	double zoom;
 	int list;
+	int textarea;
+	int own_x;
+	int own_y;
 
 	memset(state, 0, sizeof(*state));
 	first = layout_box_of(tree, &element->node);
 	if (first == NULL)
 		return 0;
 	list = first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_SELECT;
-	if (!list && (first->kind != LAYOUT_BLOCK || !layout_clips(first)))
+	textarea = (first->kind == LAYOUT_REPLACED || first->kind == LAYOUT_BLOCK) && first->control == DOM_CONTROL_TEXTAREA;
+	if (!list && !textarea && (first->kind != LAYOUT_BLOCK || !layout_clips(first)))
 		return 0;
 	memset(&box, 0, sizeof(box));
 	if (!geometry_tree_box_layout(tree, first, (struct dom_node *)&element->node, &box, 1) || !box.scrolls)
@@ -1883,9 +1887,16 @@ page_user_scroll_range(
 	zoom = geometry_box_zoom(first);
 	range_x = box.scroll_width - (box.width - box.border_left - box.border_right);
 	range_y = box.scroll_height - (box.height - box.border_top - box.border_bottom);
-	if (range_x < 0.0 || list || !geometry_user_axis(first->style->overflow_x, first->style->overflow_y))
+	/* A textarea scrolls whatever its overflow, and its visible is auto (hidden still keeps the person from an axis). */
+	own_x = first->style->overflow_x;
+	own_y = first->style->overflow_y;
+	if (textarea && own_x == CSS_OVERFLOW_VISIBLE)
+		own_x = CSS_OVERFLOW_AUTO;
+	if (textarea && own_y == CSS_OVERFLOW_VISIBLE)
+		own_y = CSS_OVERFLOW_AUTO;
+	if (range_x < 0.0 || list || !geometry_user_axis(own_x, own_y))
 		range_x = 0.0;
-	if (range_y < 0.0 || (!list && !geometry_user_axis(first->style->overflow_y, first->style->overflow_x)))
+	if (range_y < 0.0 || (!list && !geometry_user_axis(own_y, own_x)))
 		range_y = 0.0;
 	if (box.scroll_flip_x)
 		state->low_x = -range_x;
