@@ -1719,7 +1719,7 @@ struct css_style {
 	/*
 	 * The colors that were currentcolor before the cascade put the color in (a transition compares the keyword, not the color,
 	 * and inherit passes on the keyword): bits 0 to 3 the border sides, bit 4 the background color, bit 5 the outline's color,
-	 * bit 6 the stop color, bit 7 the flood color, bit 8 the lighting color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
+	 * bit 6 the stop color, bit 7 the flood color, bit 8 the lighting color, bit 9 the column rule's color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
 	 * backdrop filters' drop shadows).
 	 */
 	unsigned current_colors;
@@ -1801,10 +1801,28 @@ struct css_style {
 
 	/*
 	 * scroll-margin (pixels; no percentage; top, right, bottom, left) and scroll-padding (not negative; pixels, a
-	 * percentage or CSS_UNIT_AUTO, the initial value).
+	 * percentage, CSS_UNIT_CALC or CSS_UNIT_AUTO, the initial value).
 	 */
 	float scroll_margin[4];
 	struct css_length scroll_padding[4];
+
+	/*
+	 * column-rule: the width (pixels with the zoom applied; it stays 3 when the style is none), the style
+	 * (CSS_BORDER_*) and the colour.
+	 */
+	float column_rule_width;
+	int column_rule_style;
+	uint32_t column_rule_color;
+
+	/*
+	 * contain-intrinsic-width and -height (not negative; pixels, CSS_UNIT_CALC or CSS_UNIT_NONE, the initial value)
+	 * and whether auto came with each.
+	 */
+	struct css_length contain_intrinsic[2];
+	uint8_t contain_intrinsic_auto[2];
+
+	/* The SVG geometry properties x, y, cx, cy, r, rx and ry (rx and ry start as CSS_UNIT_AUTO, the others as 0px). */
+	struct css_length svg_geometry[7];
 
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;

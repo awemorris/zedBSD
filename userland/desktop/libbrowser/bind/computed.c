@@ -280,6 +280,24 @@ enum computed_property {
 	COMPUTED_SCROLL_PADDING_BOTTOM,
 	COMPUTED_SCROLL_PADDING_LEFT,
 
+	/* The column rule's width, style and color and the shorthand, the intrinsic sizes (the shorthand and the flow-relative ones too), and the SVG geometry (x, y, cx, cy, r, rx, ry). */
+	COMPUTED_COLUMN_RULE_WIDTH,
+	COMPUTED_COLUMN_RULE_STYLE,
+	COMPUTED_COLUMN_RULE_COLOR,
+	COMPUTED_COLUMN_RULE,
+	COMPUTED_CONTAIN_INTRINSIC_WIDTH,
+	COMPUTED_CONTAIN_INTRINSIC_HEIGHT,
+	COMPUTED_CONTAIN_INTRINSIC_SIZE,
+	COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE,
+	COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE,
+	COMPUTED_SVG_X,
+	COMPUTED_SVG_Y,
+	COMPUTED_SVG_CX,
+	COMPUTED_SVG_CY,
+	COMPUTED_SVG_R,
+	COMPUTED_SVG_RX,
+	COMPUTED_SVG_RY,
+
 	/* The flow-relative properties, eight families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color, scroll-margin and scroll-padding. */
 	COMPUTED_LOGICAL_FIRST,
 	COMPUTED_LOGICAL_LAST = COMPUTED_LOGICAL_FIRST + 31,
@@ -389,6 +407,7 @@ static void computed_shape_center(const struct css_shape *shape, int axis, struc
 static int computed_write_sides(const struct css_length *const *sides, struct wb_units *out);
 static int computed_border_image(const struct css_style *style, int property, struct wb_units *out);
 static int computed_length_same(const struct css_length *one, const struct css_length *other);
+static int computed_intrinsic(const struct css_style *style, int axis, struct wb_units *out);
 static int computed_gradient(const struct css_gradient *gradient, struct wb_units *out);
 static int computed_gradient_geometry(const struct css_gradient *gradient, struct wb_units *out, int *written);
 static int computed_gradient_length(const struct css_gradient_length *length, struct wb_units *out);
@@ -590,6 +609,21 @@ static const struct computed_entry computed_entries[] = {
 	{ "scroll-padding-right", COMPUTED_SCROLL_PADDING_RIGHT },
 	{ "scroll-padding-bottom", COMPUTED_SCROLL_PADDING_BOTTOM },
 	{ "scroll-padding-left", COMPUTED_SCROLL_PADDING_LEFT },
+	{ "column-rule-width", COMPUTED_COLUMN_RULE_WIDTH },
+	{ "column-rule-style", COMPUTED_COLUMN_RULE_STYLE },
+	{ "column-rule-color", COMPUTED_COLUMN_RULE_COLOR },
+	{ "contain-intrinsic-width", COMPUTED_CONTAIN_INTRINSIC_WIDTH },
+	{ "contain-intrinsic-height", COMPUTED_CONTAIN_INTRINSIC_HEIGHT },
+	{ "contain-intrinsic-size", COMPUTED_CONTAIN_INTRINSIC_SIZE },
+	{ "contain-intrinsic-inline-size", COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE },
+	{ "contain-intrinsic-block-size", COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE },
+	{ "x", COMPUTED_SVG_X },
+	{ "y", COMPUTED_SVG_Y },
+	{ "cx", COMPUTED_SVG_CX },
+	{ "cy", COMPUTED_SVG_CY },
+	{ "r", COMPUTED_SVG_R },
+	{ "rx", COMPUTED_SVG_RX },
+	{ "ry", COMPUTED_SVG_RY },
 	{ "display", COMPUTED_DISPLAY },
 	{ "position", COMPUTED_POSITION },
 	{ "float", COMPUTED_FLOAT },
@@ -1852,7 +1886,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	18U
+#define COMPUTED_SPECIAL_COUNT	19U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -1880,6 +1914,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "flex-flow", COMPUTED_FLEX_FLOW },
 	{ "position-try", COMPUTED_POSITION_TRY },
 	{ "offset", COMPUTED_OFFSET },
+	{ "column-rule", COMPUTED_COLUMN_RULE },
 	{ NULL, 0 }
 };
 
@@ -4355,6 +4390,56 @@ computed_write_keyword(
 	case COMPUTED_SCROLL_PADDING_LEFT:
 		error = computed_length(&style->scroll_padding[property - COMPUTED_SCROLL_PADDING_TOP], out);
 		break;
+	case COMPUTED_COLUMN_RULE_WIDTH:
+		error = computed_pixels(style->column_rule_width, out);
+		break;
+	case COMPUTED_COLUMN_RULE_STYLE:
+		error = computed_name(computed_border_styles, 10, style->column_rule_style, out);
+		break;
+	case COMPUTED_COLUMN_RULE_COLOR:
+		error = computed_color(style->column_rule_color, out);
+		break;
+	case COMPUTED_COLUMN_RULE:
+		/* The width and the color, with the style between them unless it is none. */
+		error = computed_pixels(style->column_rule_width, out);
+		if (error == 0 && style->column_rule_style != CSS_BORDER_NONE) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_name(computed_border_styles, 10, style->column_rule_style, out);
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_color(style->column_rule_color, out);
+		break;
+	case COMPUTED_CONTAIN_INTRINSIC_WIDTH:
+	case COMPUTED_CONTAIN_INTRINSIC_HEIGHT:
+		error = computed_intrinsic(style, property - COMPUTED_CONTAIN_INTRINSIC_WIDTH, out);
+		break;
+	case COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE:
+	case COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE:
+		/* The inline size is the width when the lines are horizontal. */
+		error = computed_intrinsic(style, (property == COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE) == (style->writing_mode == CSS_WRITING_HORIZONTAL_TB), out);
+		break;
+	case COMPUTED_CONTAIN_INTRINSIC_SIZE:
+		/* One size when the two are the same, otherwise both. */
+		error = computed_intrinsic(style, 0, out);
+		if (error == 0 && (style->contain_intrinsic_auto[0] != style->contain_intrinsic_auto[1] ||
+		    !computed_length_same(&style->contain_intrinsic[0], &style->contain_intrinsic[1]))) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_intrinsic(style, 1, out);
+		}
+		break;
+	case COMPUTED_SVG_X:
+	case COMPUTED_SVG_Y:
+	case COMPUTED_SVG_CX:
+	case COMPUTED_SVG_CY:
+	case COMPUTED_SVG_R:
+	case COMPUTED_SVG_RX:
+	case COMPUTED_SVG_RY:
+		error = computed_length(&style->svg_geometry[property - COMPUTED_SVG_X], out);
+		break;
 	case COMPUTED_SHAPE_IMAGE_THRESHOLD:
 		error = computed_number(style->shape_threshold, out);
 		break;
@@ -6144,6 +6229,23 @@ computed_length_same(
 	if (one->value != other->value || one->offset != other->offset)
 		return 0;
 	return 1;
+}
+
+/* Writes a contain-intrinsic size of the width (0) or the height (1): auto before it when it came with auto, then the length or none. */
+static int
+computed_intrinsic(
+	const struct css_style *style,
+	int axis,
+	struct wb_units *out)
+{
+	int error;
+
+	error = 0;
+	if (style->contain_intrinsic_auto[axis] != 0U)
+		error = computed_ascii("auto ", out);
+	if (error == 0)
+		error = computed_length(&style->contain_intrinsic[axis], out);
+	return error;
 }
 
 /* Writes a URL as url("...") (background-image); a local file's path, which a local page's URLs resolve to, as its file: URL. */

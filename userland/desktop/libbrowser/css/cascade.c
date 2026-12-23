@@ -951,6 +951,22 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
+/* The SVG elements whose geometry attributes (x, y, cx, cy, r, rx and ry) are presentation attributes, and the ones each has. */
+struct cascade_svg_geometry {
+	const char *element;
+	const char *attributes[4];
+};
+
+static const struct cascade_svg_geometry cascade_svg_geometries[] = {
+	{ "svg", { "x", "y", NULL, NULL } },
+	{ "rect", { "x", "y", "rx", "ry" } },
+	{ "image", { "x", "y", NULL, NULL } },
+	{ "use", { "x", "y", NULL, NULL } },
+	{ "foreignObject", { "x", "y", NULL, NULL } },
+	{ "circle", { "cx", "cy", "r", NULL } },
+	{ "ellipse", { "cx", "cy", "rx", "ry" } }
+};
+
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
 static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
@@ -4765,6 +4781,7 @@ cascade_compute(
 		}
 		style->outline_width = 3.0f * style->zoom_eff;
 		style->outline_width_cascaded = style->outline_width;
+		style->column_rule_width = 3.0f * style->zoom_eff;
 	}
 	if ((engine->work.zoom_rel != 1.0f || engine->base_zoom != 1.0f) && parent == NULL)
 		style->font_size *= engine->work.zoom_rel * engine->base_zoom;
@@ -5067,6 +5084,10 @@ cascade_compute(
 		style->outline_color = style->color;
 		style->current_colors |= 1U << 5;
 	}
+	if (style->column_rule_color == CSS_CURRENT_COLOR) {
+		style->column_rule_color = style->color;
+		style->current_colors |= 1U << 9;
+	}
 
 	/* And in a gradient stop's color and a filter primitive's flood and lighting colors. */
 	if (style->stop_color == CSS_CURRENT_COLOR) {
@@ -5338,6 +5359,12 @@ css_initial_style(
 	style->max_height.unit = CSS_UNIT_NONE;
 	style->perspective.unit = CSS_UNIT_NONE;
 	style->text_underline_offset.unit = CSS_UNIT_AUTO;
+	style->contain_intrinsic[0].unit = CSS_UNIT_NONE;
+	style->contain_intrinsic[1].unit = CSS_UNIT_NONE;
+	for (side = 0; side < 5; side++)
+		style->svg_geometry[side].unit = CSS_UNIT_PX;
+	style->svg_geometry[5].unit = CSS_UNIT_AUTO;
+	style->svg_geometry[6].unit = CSS_UNIT_AUTO;
 	for (side = 0; side < 4; side++) {
 		style->margin[side].unit = CSS_UNIT_PX;
 		style->padding[side].unit = CSS_UNIT_PX;
@@ -5458,6 +5485,9 @@ css_initial_style(
 	style->outline_width_cascaded = 3;
 	style->outline_style = CSS_BORDER_NONE;
 	style->outline_color = CSS_CURRENT_COLOR;
+	style->column_rule_width = 3;
+	style->column_rule_style = CSS_BORDER_NONE;
+	style->column_rule_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
 }
 
@@ -6067,6 +6097,29 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "height");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_svg_length(&units, "height", value);
+	}
+
+	/* The geometry attributes of the SVG elements that have them (a bare number is in pixels). */
+	if (error == 0 && element->ns == DOM_NS_SVG && element->local_name != NULL) {
+		for (index = 0; error == 0 && index < sizeof(cascade_svg_geometries) / sizeof(cascade_svg_geometries[0]); index++) {
+			if (!vm_string_equal_ascii(element->local_name, cascade_svg_geometries[index].element))
+				continue;
+			for (hint = 0; error == 0 && hint < 4 && cascade_svg_geometries[index].attributes[hint] != NULL; hint++) {
+				value = dom_attribute_ascii(element, cascade_svg_geometries[index].attributes[hint]);
+				if (value == NULL)
+					continue;
+
+				/* A radius attribute that is no length (auto too) is zero: the length that follows it replaces the zero when it is one. */
+				if (cascade_svg_geometries[index].attributes[hint][0] == 'r' && cascade_svg_geometries[index].attributes[hint][1] != '\0') {
+					error = cascade_hint_ascii(&units, cascade_svg_geometries[index].attributes[hint]);
+					if (error == 0)
+						error = cascade_hint_ascii(&units, ":0px;");
+					if (error != 0 || cascade_hint_equal(value, "auto"))
+						continue;
+				}
+				error = cascade_hint_svg_length(&units, cascade_svg_geometries[index].attributes[hint], value);
+			}
+		}
 	}
 
 	/* A dir=auto element, or a bdi, takes the direction of its first strong character. */
@@ -14192,14 +14245,21 @@ cascade_share_hint_named(
 	const struct dom_attribute *attribute)
 {
 	static const char *const names[] = { "width", "height", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 
 	/* Only an attribute in no namespace makes a hint. */
 	if (attribute->ns != DOM_NS_NONE)
 		return 0;
-	if (element->ns == DOM_NS_SVG)
+	if (element->ns == DOM_NS_SVG) {
+		/* The geometry attributes are hints too (by name only: a name no element maps only splits the key). */
+		for (at = 0; at < sizeof(geometry) / sizeof(geometry[0]); at++) {
+			if (vm_string_equal_ascii(attribute->name, geometry[at]))
+				return 1;
+		}
 		return cascade_svg_hint_of(attribute->name) >= 0 || (element->tag == DOM_TAG_SVG &&
 		    (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")));
+	}
 	if (element->ns == DOM_NS_MATHML)
 		return vm_string_equal_ascii(attribute->name, "dir");
 	if (element->ns != DOM_NS_HTML)
@@ -15458,6 +15518,10 @@ cascade_margin_property(
 		return vertical ? CSS_PROP_MIN_WIDTH : CSS_PROP_MIN_HEIGHT;
 	if (property == CSS_PROP_MAX_BLOCK_SIZE)
 		return vertical ? CSS_PROP_MAX_WIDTH : CSS_PROP_MAX_HEIGHT;
+	if (property == CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE)
+		return vertical ? CSS_PROP_CONTAIN_INTRINSIC_HEIGHT : CSS_PROP_CONTAIN_INTRINSIC_WIDTH;
+	if (property == CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE)
+		return vertical ? CSS_PROP_CONTAIN_INTRINSIC_WIDTH : CSS_PROP_CONTAIN_INTRINSIC_HEIGHT;
 
 	/* The flow-relative corner radii: the corner the block and inline sides name (the axes swap in a vertical mode). */
 	if (property >= CSS_PROP_RADIUS_START_START_X && property <= CSS_PROP_RADIUS_END_START_Y) {
@@ -15694,6 +15758,8 @@ cascade_apply(
 			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = 3.0f * engine->work.zoom_eff;
 		if (property == CSS_PROP_OUTLINE_WIDTH)
 			style->outline_width = 3.0f * engine->work.zoom_eff;
+		if (property == CSS_PROP_COLUMN_RULE_WIDTH)
+			style->column_rule_width = 3.0f * engine->work.zoom_eff;
 
 		/* The initial family is the UA's default, the serif generic. */
 		if (property == CSS_PROP_FONT_FAMILY) {
@@ -16542,13 +16608,42 @@ cascade_apply(
 	case CSS_PROP_SCROLL_MARGIN_BOTTOM:
 	case CSS_PROP_SCROLL_MARGIN_LEFT:
 		/* Kept as it is written: other browsers do not hold it to the range of a length. */
-		style->scroll_margin[property - CSS_PROP_SCROLL_MARGIN_TOP] = cascade_length_unheld(engine, value, style->font_size).value;
+		length = cascade_length_unheld(engine, value, style->font_size);
+		style->scroll_margin[property - CSS_PROP_SCROLL_MARGIN_TOP] = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 		break;
 	case CSS_PROP_SCROLL_PADDING_TOP:
 	case CSS_PROP_SCROLL_PADDING_RIGHT:
 	case CSS_PROP_SCROLL_PADDING_BOTTOM:
 	case CSS_PROP_SCROLL_PADDING_LEFT:
 		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		break;
+	case CSS_PROP_COLUMN_RULE_WIDTH:
+		/* The width with the zoom applied is held to 65535, as a border's is by other browsers; a none style does not zero it. */
+		style->column_rule_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		if (style->column_rule_width > 65535.0f)
+			style->column_rule_width = 65535.0f;
+		break;
+	case CSS_PROP_COLUMN_RULE_STYLE:
+		style->column_rule_style = value->keyword;
+		break;
+	case CSS_PROP_COLUMN_RULE_COLOR:
+		style->column_rule_color = value->color;
+		break;
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
+		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = (uint8_t)(value->integer != 0);
+		break;
+	case CSS_PROP_SVG_X:
+	case CSS_PROP_SVG_Y:
+	case CSS_PROP_SVG_CX:
+	case CSS_PROP_SVG_CY:
+		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_SVG_R:
+	case CSS_PROP_SVG_RX:
+	case CSS_PROP_SVG_RY:
+		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size));
@@ -16890,6 +16985,29 @@ cascade_inherit(
 	case CSS_PROP_SCROLL_PADDING_BOTTOM:
 	case CSS_PROP_SCROLL_PADDING_LEFT:
 		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = parent->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP];
+		break;
+	case CSS_PROP_COLUMN_RULE_WIDTH:
+		style->column_rule_width = parent->column_rule_width;
+		break;
+	case CSS_PROP_COLUMN_RULE_STYLE:
+		style->column_rule_style = parent->column_rule_style;
+		break;
+	case CSS_PROP_COLUMN_RULE_COLOR:
+		style->column_rule_color = (parent->current_colors & (1U << 9)) != 0U ? CSS_CURRENT_COLOR : parent->column_rule_color;
+		break;
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
+		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
+		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
+		break;
+	case CSS_PROP_SVG_X:
+	case CSS_PROP_SVG_Y:
+	case CSS_PROP_SVG_CX:
+	case CSS_PROP_SVG_CY:
+	case CSS_PROP_SVG_R:
+	case CSS_PROP_SVG_RX:
+	case CSS_PROP_SVG_RY:
+		style->svg_geometry[property - CSS_PROP_SVG_X] = parent->svg_geometry[property - CSS_PROP_SVG_X];
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = parent->perspective;
