@@ -630,8 +630,8 @@ lookup_ids_grow(
 }
 
 /*
- * Makes the table of ids again: one walk, counting the HTML elements that
- * have an id that is not empty.  Reports 0, or ENOMEM (the table is then not
+ * Makes the table of ids again: one walk, counting the elements of any
+ * namespace that have an id that is not empty.  Reports 0, or ENOMEM (the table is then not
  * valid).
  */
 static int
@@ -655,8 +655,6 @@ lookup_ids_make(
 		if (walk->type != DOM_ELEMENT)
 			continue;
 		element = (struct dom_element *)walk;
-		if (element->ns != DOM_NS_HTML)
-			continue;
 		id = dom_attribute_ascii(element, "id");
 		if (id == NULL || id->length == 0U)
 			continue;
@@ -680,7 +678,7 @@ lookup_ids_make(
  * Records that a subtree came into the document (child, whose parent is in
  * the document): the lists are out of date (tree_generation grows), but a
  * table of ids that was as of the tree before counts the ids of the
- * subtree's HTML elements and stays as of the tree.  A subtree that went
+ * subtree's elements and stays as of the tree.  A subtree that went
  * into a shadow tree (which the table does not enter), or memory that runs
  * out, leaves the table to be made again when it is next asked.
  */
@@ -706,13 +704,11 @@ dom_lookup_inserted(
 	if (walk != &document->node)
 		return;
 
-	/* The subtree's HTML elements with an id that is not empty, the child first, as lookup_ids_make counts them. */
+	/* The subtree's elements with an id that is not empty, the child first, as lookup_ids_make counts them. */
 	for (walk = child; walk != NULL; walk = lookup_following(walk, child)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
 		element = (struct dom_element *)walk;
-		if (element->ns != DOM_NS_HTML)
-			continue;
 		id = dom_attribute_ascii(element, "id");
 		if (id == NULL || id->length == 0U)
 			continue;
@@ -728,8 +724,8 @@ dom_lookup_inserted(
 }
 
 /*
- * Finds the HTML element whose id is name (the elements of the document's
- * tree, shadow trees not entered).  *element is that element when exactly
+ * Finds the element of any namespace whose id is name (the elements of the
+ * document's tree, shadow trees not entered).  *element is that element when exactly
  * one has it, and NULL when none or several do.  Reports 0, or ENOMEM (the
  * table could not be made: the caller walks the tree itself).
  */

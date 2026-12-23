@@ -2570,7 +2570,8 @@ bind_window_install(
 
 /*
  * Exposes the index-th frame of the document as a getter that keeps the index (making the frame's window can run the
- * prelude, which this may not), and a unique connected HTML id without hiding an ordinary Window property.
+ * prelude, which this may not), and a unique connected id of an element of any namespace (as browsers do) without hiding
+ * an ordinary Window property.
  */
 static int
 window_named_get_own(
@@ -2661,8 +2662,6 @@ window_named_get_own(
 			if (walk->type != DOM_ELEMENT)
 				continue;
 			element = (struct dom_element *)walk;
-			if (element->ns != DOM_NS_HTML)
-				continue;
 			id = dom_attribute_ascii(element, "id");
 			if (id == NULL || id->length == 0U || !vm_string_equal(id, name))
 				continue;
