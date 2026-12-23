@@ -957,9 +957,12 @@ view_video_source_note(
 
 	source = video_source_find(video, engine);
 	if (source != NULL) {
-		source->events |= event;
-		if (event == VIEW_VIDEO_EVENT_GPU_SHOWN)
+		/* A picture in the CPU's memory from before one the GPU holds does not end the layer: only a later one is told with it. */
+		if (event == VIEW_VIDEO_EVENT_GPU_SHOWN) {
+			source->events &= ~VIEW_VIDEO_EVENT_CPU;
 			source->live = 1;
+		}
+		source->events |= event;
 	}
 
 	wb_mutex_unlock(&video->lock);
