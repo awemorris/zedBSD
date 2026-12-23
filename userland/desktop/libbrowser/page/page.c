@@ -3507,7 +3507,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	85U
+#define PAGE_TRANSITION_ALL	86U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -3637,7 +3637,7 @@ page_transition_cache_of(
 		"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
 		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap", "grid-template-columns", "grid-template-rows",
 		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow",
-		"filter", "text-decoration-color",
+		"filter", "text-decoration-color", "text-emphasis-color",
 		"fill", "stroke", "stroke-width", "stroke-miterlimit", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity",
 		"flood-color", "flood-opacity", "lighting-color", "column-count", "flex-grow", "flex-shrink", "flex-basis", "order", "orphans",
 		"widows", "shape-margin", "clip", "backdrop-filter", "column-width", "display", "float", "clear", "position", "overflow-x",
@@ -3829,6 +3829,7 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "background-position", "background-position-x background-position-y" },
 	{ "font", "font-style font-weight font-size line-height font-family" },
 	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
+	{ "text-emphasis", "text-emphasis-style text-emphasis-color" },
 	{ "-webkit-text-stroke", "-webkit-text-stroke-width -webkit-text-stroke-color" },
 	{ "columns", "column-width column-count" },
 	{ "overflow", "overflow-x overflow-y" },

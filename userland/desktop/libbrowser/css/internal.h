@@ -481,6 +481,9 @@ enum css_property {
 	CSS_PROP_RUBY_POSITION,
 	CSS_PROP_RUBY_ALIGN,
 	CSS_PROP_RUBY_OVERHANG,
+	CSS_PROP_TEXT_EMPHASIS_STYLE,
+	CSS_PROP_TEXT_EMPHASIS_COLOR,
+	CSS_PROP_TEXT_EMPHASIS_POSITION,
 	CSS_PROP_TOUCH_ACTION,
 	CSS_PROP_FILL,
 	CSS_PROP_STROKE,
@@ -703,6 +706,9 @@ struct css_calc {
 
 struct css_value_layers;
 struct css_declared_offset_path;
+
+/* In the keyword of a declared text-emphasis-style: the mark is the open one (the rest is its css_emphasis_mark). */
+#define CSS_EMPHASIS_VALUE_OPEN	0x100
 
 /*
  * A declared value, as parsed: a keyword, a length, a number, a color or

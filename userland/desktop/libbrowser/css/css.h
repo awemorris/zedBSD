@@ -468,6 +468,21 @@ enum css_ruby_position {
 	CSS_RUBY_POSITION_UNDER
 };
 
+/*
+ * The marks of text-emphasis-style (none first).  AUTO is filled or open
+ * with no shape named: a dot in horizontal writing, a sesame in vertical.
+ */
+enum css_emphasis_mark {
+	CSS_EMPHASIS_NONE,
+	CSS_EMPHASIS_AUTO,
+	CSS_EMPHASIS_DOT,
+	CSS_EMPHASIS_CIRCLE,
+	CSS_EMPHASIS_DOUBLE_CIRCLE,
+	CSS_EMPHASIS_TRIANGLE,
+	CSS_EMPHASIS_SESAME,
+	CSS_EMPHASIS_STRING
+};
+
 /* The values of ruby-align: where the shorter of a base and its annotation leaves the room it has. */
 enum css_ruby_align {
 	CSS_RUBY_ALIGN_SPACE_AROUND,
@@ -1997,6 +2012,19 @@ struct css_style {
 	int ruby_position;
 	int ruby_align;
 	int ruby_overhang;
+	/*
+	 * text-emphasis (inherited): the mark (css_emphasis_mark), whether it is
+	 * the open one, the string drawn when the mark is one, the color (or
+	 * currentcolor), and text-emphasis-position: under, and left (else over
+	 * and right).
+	 */
+	int text_emphasis_mark;
+	int text_emphasis_open;
+	struct vm_string *text_emphasis_text;
+	uint32_t text_emphasis_color;
+	int text_emphasis_current_color;
+	int text_emphasis_under;
+	int text_emphasis_left;
 	/* table-layout (css_table_layout; not inherited). */
 	int table_layout;
 	/* Multiple columns: column-count (0 for auto), column-width in pixels (0 for auto), column-fill, column-span, and the breaks (css_break_*). */
