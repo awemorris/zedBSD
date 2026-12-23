@@ -64,6 +64,13 @@ enum task_target {
  */
 #define TASK_BLOCKED		2
 
+/*
+ * The longest name an item keeps in a trash: with a number added twice (by
+ * the task and by the trash) and ".trashinfo" for its record, it fits in the
+ * 255 bytes of a name.
+ */
+#define TASK_TRASH_BASE		231U
+
 /* How many steps a task's table grows by, and how many walks. */
 #define TASK_GROWTH		256U
 #define TASK_WALK_GROWTH	16U
@@ -114,6 +121,7 @@ static int task_same_folder(const char *left, const char *right);
 static int task_inside(const char *folder, const struct stat *item);
 static int task_holds_source(const struct fm_task *task, const char *target, const struct stat *item);
 static int task_mixed(const struct fm_task *task);
+static void task_trash_base(const char *path, char *base, size_t size);
 static int task_unique_name(const struct fm_task *task, const char *folder, const char *name, const char *suffix, char *path, size_t size);
 static int task_taken(const struct fm_task *task, const char *path);
 static int task_taken_under(const struct fm_task *task, const char *path);
@@ -1667,6 +1675,7 @@ task_plan_trash(
 	struct stat trash_status;
 	struct fm_step *step;
 	char name[FM_OPS_PATH_MAX];
+	char base[TASK_TRASH_BASE + 1U];
 	char wanted[FM_OPS_PATH_MAX];
 	char record[2 * FM_OPS_PATH_MAX + 32];
 	char files[FM_OPS_PATH_MAX + 8];
@@ -1684,7 +1693,8 @@ task_plan_trash(
 
 	/* A name in the trash nothing has, nor an earlier source of the task takes. */
 	snprintf(files, sizeof(files), "%s/files", trash);
-	snprintf(wanted, sizeof(wanted), "%s", task_base(source));
+	task_trash_base(source, base, sizeof(base));
+	snprintf(wanted, sizeof(wanted), "%s", base);
 	for (number = 2U; ; number++) {
 		error = fm_trash_name(trash, wanted, name, sizeof(name));
 		if (error != 0)
@@ -1697,7 +1707,7 @@ task_plan_trash(
 		/* The next numbered name to ask for. */
 		if (number == 10000U)
 			return EEXIST;
-		written = snprintf(wanted, sizeof(wanted), "%s.%u", task_base(source), number);
+		written = snprintf(wanted, sizeof(wanted), "%s.%u", base, number);
 		if (written < 0 || (size_t)written >= sizeof(wanted))
 			return ENAMETOOLONG;
 	}
@@ -2777,6 +2787,35 @@ task_mixed(
 
 	/* All from one. */
 	return 0;
+}
+
+/*
+ * Gives an item's name as a trash keeps it: whole, or cut to fit with no
+ * UTF-8 character left in part.  The whole name stays in the record.
+ */
+static void
+task_trash_base(
+	const char *path,
+	char *base,
+	size_t size)
+{
+	const char *name;
+	size_t length;
+
+	/* As much of the name as fits. */
+	name = task_base(path);
+	length = strlen(name);
+	if (length >= size) {
+		length = size - 1U;
+
+		/* Back to the start of the character the cut fell in. */
+		while (length > 0U && ((unsigned char)name[length] & 0xc0U) == 0x80U)
+			length--;
+	}
+
+	/* The name, cut there. */
+	memcpy(base, name, length);
+	base[length] = '\0';
 }
 
 /*

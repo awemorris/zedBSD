@@ -58,6 +58,7 @@ static void check_pair_asked(void);
 static void check_pair_skipped(void);
 static void check_pair_merged(void);
 static void check_pair_in_place(void);
+static void check_long_name(const char *name, const char *piece, size_t count);
 static void check_late_target(void);
 static void check_late_trash(void);
 static void check_source_gone(void);
@@ -115,6 +116,8 @@ main(
 	check_pair_skipped();
 	check_pair_merged();
 	check_pair_in_place();
+	check_long_name("long-name", "n", 250U);
+	check_long_name("long-wide-name", "\xe3\x81\x82", 84U);
 	check_late_target();
 	check_late_trash();
 	check_source_gone();
@@ -319,6 +322,53 @@ check_pair_merged(void)
 	run(task);
 	expect(task->error_count == 0U, "no failure");
 	expect(holds("dst/d/m", "M") && holds("dst/d 2/n", "N"), "both arrive");
+	fm_task_free(task);
+}
+
+/* A name too long for a record still goes to the trash and comes back whole, also when replaced. */
+static void
+check_long_name(
+	const char *name,
+	const char *piece,
+	size_t count)
+{
+	struct fm_task *task;
+	char item[PATH_SIZE];
+	char source[PATH_SIZE];
+	char target[PATH_SIZE];
+	char trashed[PATH_SIZE + 512];
+	size_t at_byte;
+	size_t index;
+
+	/* The name, a piece repeated. */
+	begin(name);
+	at_byte = 0U;
+	for (index = 0; index < count; index++) {
+		snprintf(item + at_byte, sizeof(item) - at_byte, "%s", piece);
+		at_byte += strlen(piece);
+	}
+
+	/* To the trash and back. */
+	snprintf(source, sizeof(source), "a/%s", item);
+	put(source, "long");
+	task = make_task(FM_TASK_TRASH, source, NULL, "home/.local/share/Trash");
+	run(task);
+	expect(task->error_count == 0U && task->results[0] != NULL, "it is trashed");
+	snprintf(trashed, sizeof(trashed), "%s", task->results[0] + strlen(root) + 1U);
+	fm_task_free(task);
+	task = make_task(FM_TASK_RESTORE, trashed, NULL, "home/.local/share/Trash");
+	run(task);
+	expect(task->error_count == 0U && holds(source, "long"), "it comes back under its whole name");
+	fm_task_free(task);
+
+	/* Replaced by another of the name. */
+	snprintf(target, sizeof(target), "dst/%s", item);
+	put(target, "old");
+	task = make_task(FM_TASK_MOVE, source, NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	run(task);
+	expect(task->error_count == 0U && holds(target, "long"), "it replaces");
+	survives("old");
 	fm_task_free(task);
 }
 
