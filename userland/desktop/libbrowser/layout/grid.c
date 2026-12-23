@@ -901,9 +901,7 @@ grid_layout(
 			    grid_fixed_area_height(box, item, row_gap, &known_height)) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 		    (item->box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-		    !item->box->grid_orthogonal) ||
-		    (item->box->replaced && item->box->control == DOM_CONTROL_NONE && (item->box->style->min_width.unit != CSS_UNIT_AUTO ||
-		    item->box->style->max_width.unit != CSS_UNIT_NONE)))
+		    !item->box->grid_orthogonal))
 			justify = CSS_ALIGN_STRETCH;
 		if (item->box->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO ||
 		    item->box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
@@ -1163,7 +1161,6 @@ grid_layout(
 		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		    (child->style->width.unit != CSS_UNIT_AUTO ||
 		    ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
-		    (!child->replaced || child->control != DOM_CONTROL_NONE || (child->style->min_width.unit == CSS_UNIT_AUTO && child->style->max_width.unit == CSS_UNIT_NONE)) &&
 		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO &&
 		    child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO))) {
 			justify = child->style->justify_self;
@@ -3880,8 +3877,8 @@ grid_column_item_contribution(
 		content = layout_from_px(own->width.value);
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
-	} else if (kind == GRID_CONTRIBUTION_MAX_CONTENT || item->control != DOM_CONTROL_NONE) {
-		/* A form control is as wide at the least as it naturally is. */
+	} else if (kind == GRID_CONTRIBUTION_MAX_CONTENT || item->replaced) {
+		/* A picture or a form control is as wide at the least as it naturally is. */
 		error = layout_max_content_unlimited(tree, item, &content);
 		if (error == 0)
 			layout_box_model(item, 0);

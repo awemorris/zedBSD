@@ -1939,7 +1939,8 @@ position_place_once(
 		return error;
 
 	/* A height left auto between a top and a bottom fills the room between them. */
-	if (own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !height_converted) {
+	if (own->height.unit == CSS_UNIT_AUTO && has_top && has_bottom && !height_converted &&
+	    (!box->replaced || box->control != DOM_CONTROL_NONE)) {
 		height = area_height - top - bottom - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM] -
 		    box->border[CSS_TOP] - box->padding[CSS_TOP] - box->padding[CSS_BOTTOM] - box->border[CSS_BOTTOM];
 		if (height < 0)
@@ -2026,7 +2027,8 @@ placed_x:
 	}
 
 	/* Auto margins down take the room between both insets for a box of a height (centering it when both are auto). */
-	if (has_top && has_bottom && (own->height.unit != CSS_UNIT_AUTO || height_converted) && !position_aligned(own->align_self) &&
+	if (has_top && has_bottom && (own->height.unit != CSS_UNIT_AUTO || height_converted ||
+	    (box->replaced && box->control == DOM_CONTROL_NONE)) && !position_aligned(own->align_self) &&
 	    (own->margin[CSS_TOP].unit == CSS_UNIT_AUTO || own->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)) {
 		layout_unit free_room;
 		int auto_top;
