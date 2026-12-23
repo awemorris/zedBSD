@@ -547,8 +547,8 @@ test_null_aggregates(void)
 /* The layouts of float _Complex (two floats, 8 bytes) and double _Complex (two doubles, 16 bytes; long double is binary64 too). */
 static const struct ir_agg_leaf complex_float_leaves[] = { { 0, IR_F32, 0}, { 4, IR_F32, 0} };
 static const struct ir_agg_leaf complex_double_leaves[] = { { 0, IR_F64, 0}, { 8, IR_F64, 0} };
-static const struct ir_agg complex_float = { 8, 4, 2, complex_float_leaves, IR_AGG_COMPLEX };
-static const struct ir_agg complex_double = { 16, 8, 2, complex_double_leaves, IR_AGG_COMPLEX };
+static const struct ir_agg complex_float = { 8, 4, 2, complex_float_leaves, IR_AGG_COMPLEX, 4 };
+static const struct ir_agg complex_double = { 16, 8, 2, complex_double_leaves, IR_AGG_COMPLEX, 8 };
 
 /* The most arguments a complex case passes. */
 #define COMPLEX_MAX_ARGS	10

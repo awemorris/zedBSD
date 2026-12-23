@@ -475,9 +475,9 @@ a64_classify_aggregate(
 	unsigned member_count;
 	int hfa;
 
-	/* Records the size and the alignment of the layout, which already holds any alignment attribute. */
+	/* Records the size and the alignment the calling convention places the value by. */
 	out->size = agg->size;
-	out->align = agg->align;
+	out->align = agg->abi_align;
 
 	/* An empty aggregate occupies nothing. */
 	if (agg->size == 0) {

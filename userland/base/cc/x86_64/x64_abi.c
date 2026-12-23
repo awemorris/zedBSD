@@ -326,7 +326,7 @@ x64_layout_call(
 			agg = aggs[arg_number];
 			x64_classify_agg(agg, &classification);
 			size = agg->size;
-			align = agg->align;
+			align = agg->abi_align;
 		} else {
 			x64_classify_scalar(types[arg_number], &classification);
 			size = ir_type_size(types[arg_number]);

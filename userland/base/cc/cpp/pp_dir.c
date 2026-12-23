@@ -902,6 +902,7 @@ pp_open_memory(
 	pp->name_push_options = pp_intern(pp, "push_options", 12);
 	pp->name_pop_options = pp_intern(pp, "pop_options", 11);
 	pp->name_reset_options = pp_intern(pp, "reset_options", 13);
+	pp->name_visibility = pp_intern(pp, "visibility", 10);
 
 	/* Runs phases 1 and 2 over the text as the main file. */
 	loaded = pp_source_load(pp, name, text, length, 0, &pp->source);
@@ -2497,8 +2498,8 @@ directive_ident(
  * A first token "once" is #pragma once.  With openmp, "omp" makes an OpenMP
  * directive.  With loop_pragmas, ivdep, vector, novector and simd, and GCC
  * followed by ivdep, unroll or novector, make a loop pragma.  GCC followed
- * by target, push_options, pop_options or reset_options makes an options
- * pragma.  Everything else, including omp without openmp and a loop pragma without
+ * by target, push_options, pop_options, reset_options or visibility makes an
+ * options pragma.  Everything else, including omp without openmp and a loop pragma without
  * loop_pragmas, is another line.
  *
  * Procedure referenced: [OMP52] 3.1 (the pragma name omp starts a directive).
@@ -2542,7 +2543,8 @@ classify_pragma(
 	if (first == pp->name_gcc && count >= 2 && tokens[1].kind == PP_TOKEN_IDENTIFIER) {
 		second = tokens[1].spelling;
 		if (second == pp->name_target || second == pp->name_push_options ||
-		    second == pp->name_pop_options || second == pp->name_reset_options)
+		    second == pp->name_pop_options || second == pp->name_reset_options ||
+		    second == pp->name_visibility)
 			return PRAGMA_OPTIONS;
 	}
 

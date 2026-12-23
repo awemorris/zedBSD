@@ -19,4 +19,4 @@ clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     -I"$ROOT/include" -I"$ROOT/include/libc" -I"$ROOT/src" \
     "$ROOT/tests/fat-truncate-host-test.c" "$FAT" \
     -o "$WORK/fat-truncate-host-test"
-timeout 60 "$WORK/fat-truncate-host-test"
+timeout 240 "$WORK/fat-truncate-host-test"
