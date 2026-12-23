@@ -43,7 +43,7 @@
 #define PAINT_GPU_LAYER_DEPTH	8U
 
 /* The largest side of a group's picture in texels (a larger group is cut by its parent's clip). */
-#define PAINT_GPU_LAYER_EDGE	2048U
+#define PAINT_GPU_LAYER_EDGE	4096U
 
 /* The most bytes of group pictures kept: for a machine short of memory, and otherwise. */
 #define PAINT_GPU_LAYER_BUDGET_SMALL	((size_t)32U * 1024U * 1024U)

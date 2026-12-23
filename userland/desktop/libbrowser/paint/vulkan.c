@@ -2836,8 +2836,8 @@ retry:
 			if (job.blend > PAINT_BLEND_PLUS_LIGHTER && stager->depth == 0)
 				layer_give_back(gpu, job.under);
 
-			/* A picture of fewer texels leaves more room for the passes. */
-			if (error == ENOMEM && scale < LAYER_SCALE_MAX) {
+			/* A picture of fewer texels leaves more room for the passes, and its shadow's fits the largest picture. */
+			if ((error == ENOMEM || error == EINVAL) && scale < LAYER_SCALE_MAX) {
 				scale *= 2U;
 				goto retry;
 			}
