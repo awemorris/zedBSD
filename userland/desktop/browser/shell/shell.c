@@ -2813,6 +2813,8 @@ shell_touch_round(
 	uint32_t gesture;
 	double dx;
 	double dy;
+	double vx;
+	double vy;
 	const struct shell_touch_event *input;
 	double largest_x;
 	double largest_y;
@@ -2854,9 +2856,12 @@ shell_touch_round(
 
 	/* Which scroller the gesture moves, when the view has answered. */
 	gesture = shell_touch_asking(&state->touch);
-	if (gesture != 0U && browser_view_scroll_target(state->view, gesture, &target))
+	if (gesture != 0U && browser_view_scroll_target(state->view, gesture, &target)) {
 		shell_touch_target(&state->touch, gesture, target.kind, target.x, target.y, target.low_x,
 		    target.high_x, target.low_y, target.high_y, target.width, target.height);
+		if (target.snaps)
+			shell_touch_snaps(&state->touch, gesture);
+	}
 
 	/* How far the scroller of a glide goes, which the view may only have found on the way. */
 	gesture = shell_touch_gliding(&state->touch);
@@ -2899,8 +2904,12 @@ shell_touch_round(
 	if (shell_touch_inner(&state->touch, &gesture, &dx, &dy))
 		(void)browser_view_scroll_by(state->view, gesture, (float)dx, (float)dy);
 	gesture = shell_touch_ended(&state->touch);
-	if (gesture != 0U)
-		(void)browser_view_scroll_end(state->view, gesture);
+	if (gesture != 0U) {
+		if (shell_touch_released(&state->touch, gesture, &vx, &vy))
+			(void)browser_view_scroll_release(state->view, gesture, (float)vx, (float)vy);
+		else
+			(void)browser_view_scroll_end(state->view, gesture);
+	}
 	if (shell_touch_question(&state->touch, &question)) {
 		if (question.pad) {
 			question.x = (float)state->window.pointer_x;

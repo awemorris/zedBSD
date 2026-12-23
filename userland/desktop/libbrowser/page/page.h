@@ -557,12 +557,9 @@ struct page_child_tree {
 /*
  * The run of the person's input that moves one scroll container that snaps (page/snap.c), from its first move to when it
  * comes to rest on a snap position: where it started, how far it may go on each axis before a position that may not be
- * passed (-HUGE_VAL and HUGE_VAL where there is none), and how it comes to rest (PAGE_SNAP_*).  The positions are the layout's pixels.  The scroller is a root of the
- * heap; NULL: no run is under way.
+ * passed (-HUGE_VAL and HUGE_VAL where there is none), and when its last input came (the page's time).  The positions
+ * are the layout's pixels.  The scroller is a root of the heap; NULL: no run is under way.
  */
-#define PAGE_SNAP_MOVED		0	/* to the next position when it moved far, else to the nearest */
-#define PAGE_SNAP_AHEAD		1	/* to the next position (a key) */
-#define PAGE_SNAP_NEAREST	2	/* to the nearest position, past every one that may not be passed (Home, End) */
 struct page_snap {
 	struct dom_node *scroller;
 	double from_x;
@@ -571,7 +568,30 @@ struct page_snap {
 	double high_x;
 	double low_y;
 	double high_y;
-	int way;
+	double input_at;
+};
+
+/*
+ * The one scroll under way that moves by itself (page/scroll-motion.c): the element (a root of the heap; NULL: none),
+ * where it started and where it goes (the element's pixels), when it started and when the person's input behind it came
+ * (the page's time), the velocity a spring starts with toward its place (the element's pixels a second), and its form
+ * (PAGE_MOTION_*).
+ */
+#define PAGE_MOTION_SETTLE	0	/* a spring that comes to rest, at the end of a person's run */
+#define PAGE_MOTION_SMOOTH	1	/* an eased curve over a time by the distance, a script's smooth scroll or a key */
+struct page_scroll_motion {
+	struct dom_node *scroller;
+	double from_x;
+	double from_y;
+	double to_x;
+	double to_y;
+	double start;
+	/* When a motion that has not stepped yet was asked for. */
+	double began;
+	double input_at;
+	double velocity_x;
+	double velocity_y;
+	int kind;
 };
 
 /*
@@ -983,6 +1003,8 @@ struct page {
 	uint32_t scroll_gesture;
 	/* The person's run on a scroller that snaps (snap.c). */
 	struct page_snap snap;
+	/* The scroll that moves by itself (scroll-motion.c). */
+	struct page_scroll_motion motion;
 	/* The scroller the person moved last (an element or a frame's document, a root of the heap; NULL: none), whose position the painting shows over it until scroll_shown_due (the page's time; 0: none). */
 	struct dom_node *scroll_shown;
 	double scroll_shown_due;
@@ -1760,12 +1782,21 @@ struct page_scroll_state {
 	double height;
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
+int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 /* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, and a script's places put on one. */
 int page_snap_limit(struct page *page, struct dom_node *scroller, const struct page_scroll_state *state, double *next_x, double *next_y);
-void page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
-void page_snap_key(struct page *page, struct dom_node *scroller, int way);
+int page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
+int page_snap_release(struct page *page, struct dom_node *scroller, double vx, double vy);
+int page_snap_key(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, int way);
 int page_snap_rest(void *context, struct dom_node *target);
 int page_snap_place(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
+/* A scroll that moves by itself (scroll-motion.c): started, taken over by a script or the person's input, and stepped each frame. */
+void page_scroll_motion_to(struct page *page, struct dom_element *element, double x, double y, int kind, double input_at);
+void page_scroll_motion_velocity(struct page *page, double vx, double vy);
+int page_scroll_motion_script(void *context, struct dom_element *scroller, double x, double y, int smooth);
+int page_scroll_motion_step(void *context, double now);
+int page_scroll_motion_input(struct page *page, struct dom_node *node, double delta_x, double delta_y, int gesture);
+void page_scroll_motion_stop(struct page *page, struct dom_node *node);
 struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
