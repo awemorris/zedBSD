@@ -323,9 +323,11 @@ struct svg_canvas {
 	float *coverage;
 	int width;
 	int height;
-	/* The rows drawn on so far, [top, bottom); none when top >= bottom. */
+	/* The rows and columns drawn on so far, [top, bottom) by [left, right); none when top >= bottom. */
 	int top;
 	int bottom;
+	int left;
+	int right;
 	struct svg_run *run;
 	/* Where the drawing goes (svg_sink_cpu, or svg_sink_record). */
 	const struct svg_sink *sink;
@@ -432,6 +434,12 @@ struct svg_edge {
 	int direction;
 };
 
+/* An edge the sub-scanline crosses, and where. */
+struct svg_crossing {
+	float x;
+	const struct svg_edge *edge;
+};
+
 /* A named color. */
 struct svg_color {
 	const char *name;
@@ -502,7 +510,7 @@ static int svg_value_references(const struct vm_string *value, int reference);
 static int svg_references_below(const struct dom_node *node, int depth);
 static int svg_references_of(const struct dom_element *element);
 static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha, const struct svg_source *source);
-static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha, const struct svg_source *source);
+static void svg_composite_row(struct svg_canvas *canvas, int row, int left, int right, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
 static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
@@ -524,14 +532,15 @@ static int svg_cpu_join(struct svg_canvas *canvas, const struct svg_canvas *laye
 static int svg_cpu_apart(struct svg_canvas *canvas, const struct svg_canvas *model);
 static void svg_cpu_drop(struct svg_canvas *layer);
 static int svg_cpu_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
-static void svg_cpu_row(void *context, int row, const float *coverage);
+static void svg_cpu_row(void *context, int row, int left, int right, const float *coverage);
 static int svg_record_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
 static int svg_record_apart(struct svg_canvas *layer, const struct svg_canvas *model);
 static int svg_record_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity);
 static void svg_record_drop(struct svg_canvas *layer);
 static void svg_style_start(const struct dom_element *svg, const struct page_svg_paint *paint, int stretch, struct svg_run *run, struct svg_style *style);
-static void svg_coverage_row(void *context, int row, const float *coverage);
-static int svg_scan(int width, int height, float *coverage, const struct svg_shape *shape, enum svg_rule rule, void (*emit)(void *context, int row, const float *coverage), void *context);
+static void svg_coverage_row(void *context, int row, int left, int right, const float *coverage);
+static int svg_scan(int width, int height, float *coverage, const struct svg_shape *shape, enum svg_rule rule, void (*emit)(void *context, int row, int left, int right, const float *coverage), void *context);
+static int svg_edge_order(const void *a, const void *b);
 static int svg_size(const struct dom_element *svg, int out_width, int out_height, int stretch, const struct page_svg_paint *paint, struct svg_frame *frame);
 static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
@@ -1027,6 +1036,8 @@ svg_render(
 	canvas.height = pixel_height;
 	canvas.top = pixel_height;
 	canvas.bottom = 0;
+	canvas.left = pixel_width;
+	canvas.right = 0;
 	canvas.pixels = NULL;
 	canvas.coverage = NULL;
 	canvas.sink = &svg_sink_cpu;
@@ -1073,9 +1084,9 @@ svg_render(
 	bitmap->natural_width = natural_width;
 	bitmap->natural_height = natural_height;
 	bitmap->view_ratio = frame.view_ratio;
-	/* Only the rows drawn on: the others stay as the new bitmap is, transparent. */
+	/* Only the rows and columns drawn on: the others stay as the new bitmap is, transparent. */
 	for (row = canvas.top; row < canvas.bottom; row++) {
-		for (column = 0; column < pixel_width; column++) {
+		for (column = canvas.left; column < canvas.right; column++) {
 			float *pixel;
 			float alpha;
 			uint32_t red;
@@ -4275,20 +4286,39 @@ static void
 svg_cpu_row(
 	void *context,
 	int row,
+	int left,
+	int right,
 	const float *coverage)
 {
 	struct svg_row_context *fill;
 
 	(void)coverage;
 	fill = context;
-	svg_composite_row(fill->canvas, row, fill->color, fill->alpha, fill->source);
-	wb_stats_add(WB_STAT_SVG_RASTER_PIXELS, fill->canvas->width);
+	svg_composite_row(fill->canvas, row, left, right, fill->color, fill->alpha, fill->source);
+	wb_stats_add(WB_STAT_SVG_RASTER_PIXELS, right - left);
+}
+
+/* Orders two edges by their upper ends (qsort). */
+static int
+svg_edge_order(
+	const void *a,
+	const void *b)
+{
+	const struct svg_edge *first;
+	const struct svg_edge *second;
+
+	first = a;
+	second = b;
+	if (first->y0 != second->y0)
+		return first->y0 < second->y0 ? -1 : 1;
+	return 0;
 }
 
 /*
  * Scans a shape (all subpaths together) into rows of coverage of a canvas of
  * width by height pixels: for each row the shape touches, coverage (width + 2
- * floats) holds the row's coverage, and emit is called with it.
+ * floats) holds the row's coverage, and emit is called with it and the columns
+ * [left, right) the shape can cover (coverage outside them is not written).
  *
  * Returns 0, or ENOMEM.
  */
@@ -4299,13 +4329,15 @@ svg_scan(
 	float *coverage,
 	const struct svg_shape *shape,
 	enum svg_rule rule,
-	void (*emit)(void *context, int row, const float *coverage),
+	void (*emit)(void *context, int row, int left, int right, const float *coverage),
 	void *context)
 {
 	struct svg_edge *edges;
-	float *crossings_x;
-	int *crossings_direction;
+	const struct svg_edge *edge;
+	struct svg_crossing *crossings;
+	struct svg_crossing swap;
 	size_t edge_count;
+	size_t edge_next;
 	size_t cross_count;
 	size_t index;
 	size_t inner;
@@ -4313,6 +4345,7 @@ svg_scan(
 	size_t last;
 	size_t next;
 	size_t point;
+	size_t kept;
 	float top;
 	float bottom;
 	float x_min;
@@ -4320,11 +4353,10 @@ svg_scan(
 	float y_min;
 	float y_max;
 	float scan_y;
-	float x;
 	float start;
 	float end;
-	float swap_x;
-	int swap_direction;
+	int left;
+	int right;
 	int row;
 	int row_first;
 	int row_last;
@@ -4357,12 +4389,10 @@ svg_scan(
 
 	/* The edges: every subpath is closed, horizontal edges dropped, the upper end first. */
 	edges = malloc(shape->count * sizeof(*edges));
-	crossings_x = malloc(shape->count * sizeof(float));
-	crossings_direction = malloc(shape->count * sizeof(int));
-	if (edges == NULL || crossings_x == NULL || crossings_direction == NULL) {
+	crossings = malloc(shape->count * sizeof(*crossings));
+	if (edges == NULL || crossings == NULL) {
 		free(edges);
-		free(crossings_x);
-		free(crossings_direction);
+		free(crossings);
 		return ENOMEM;
 	}
 	edge_count = 0;
@@ -4414,49 +4444,72 @@ svg_scan(
 		bottom = (float)height;
 	row_first = (int)floorf(top);
 	row_last = (int)ceilf(bottom);
+
+	/* The columns it can cover, likewise, and one more on each side for what rounding moves a crossing by. */
+	if (x_min >= (float)width || x_max <= 0.0f)
+		row_last = row_first;
+	left = 0;
+	if (x_min > 1.0f && x_min < (float)width)
+		left = (int)floorf(x_min) - 1;
+	right = width;
+	if (x_max > 0.0f && x_max < (float)width - 1.0f)
+		right = (int)ceilf(x_max) + 1;
+
+	/* The edges by their upper ends: those the scan has reached and not yet passed are in crossings, by x. */
+	qsort(edges, edge_count, sizeof(*edges), svg_edge_order);
+	edge_next = 0;
+	cross_count = 0;
 	for (row = row_first; row < row_last; row++) {
 		touched = 0;
-		memset(coverage, 0, ((size_t)width + 2U) * sizeof(float));
+		memset(coverage + left, 0, ((size_t)(right - left) + 2U) * sizeof(float));
 		for (sub = 0; sub < SVG_SUBLINES; sub++) {
 			scan_y = (float)row + ((float)sub + 0.5f) / (float)SVG_SUBLINES;
 
-			/* The edges the sub-scanline crosses, by x. */
-			cross_count = 0;
-			for (index = 0; index < edge_count; index++) {
-				if (scan_y < edges[index].y0 || scan_y >= edges[index].y1)
-					continue;
-				x = edges[index].x0 + (scan_y - edges[index].y0) * (edges[index].x1 - edges[index].x0) / (edges[index].y1 - edges[index].y0);
-				crossings_x[cross_count] = x;
-				crossings_direction[cross_count] = edges[index].direction;
-				cross_count++;
+			/* The edges the sub-scanline crosses: the last one's it has not passed, and those it reaches. */
+			kept = 0;
+			for (index = 0; index < cross_count; index++) {
+				if (scan_y < crossings[index].edge->y1) {
+					crossings[kept].edge = crossings[index].edge;
+					kept++;
+				}
+			}
+			cross_count = kept;
+			for (; edge_next < edge_count && edges[edge_next].y0 <= scan_y; edge_next++) {
+				if (scan_y < edges[edge_next].y1) {
+					crossings[cross_count].edge = &edges[edge_next];
+					cross_count++;
+				}
+			}
+
+			/* Where it crosses them, by x (nearly in order already, from the last sub-scanline). */
+			for (index = 0; index < cross_count; index++) {
+				edge = crossings[index].edge;
+				crossings[index].x = edge->x0 + (scan_y - edge->y0) * (edge->x1 - edge->x0) / (edge->y1 - edge->y0);
 			}
 			for (index = 1; index < cross_count; index++) {
-				for (inner = index; inner > 0U && crossings_x[inner - 1U] > crossings_x[inner]; inner--) {
-					swap_x = crossings_x[inner];
-					crossings_x[inner] = crossings_x[inner - 1U];
-					crossings_x[inner - 1U] = swap_x;
-					swap_direction = crossings_direction[inner];
-					crossings_direction[inner] = crossings_direction[inner - 1U];
-					crossings_direction[inner - 1U] = swap_direction;
+				for (inner = index; inner > 0U && crossings[inner - 1U].x > crossings[inner].x; inner--) {
+					swap = crossings[inner];
+					crossings[inner] = crossings[inner - 1U];
+					crossings[inner - 1U] = swap;
 				}
 			}
 
 			/* The spans inside, by the rule. */
 			winding = 0;
 			for (index = 0; index + 1U < cross_count; index++) {
-				winding += crossings_direction[index];
+				winding += crossings[index].edge->direction;
 				inside = rule == SVG_EVENODD ? ((index & 1U) == 0U) : (winding != 0);
 				if (!inside)
 					continue;
-				start = crossings_x[index];
-				end = crossings_x[index + 1U];
+				start = crossings[index].x;
+				end = crossings[index + 1U].x;
 				/* A crossing that is not a number (an edge's slope can overflow) gives no pixel. */
-				if (!(end > 0.0f) || !(start < (float)width))
+				if (!(end > (float)left) || !(start < (float)right))
 					continue;
-				if (start < 0.0f)
-					start = 0.0f;
-				if (end > (float)width)
-					end = (float)width;
+				if (start < (float)left)
+					start = (float)left;
+				if (end > (float)right)
+					end = (float)right;
 				pixel = (int)start;
 				pixel_end = (int)end;
 				touched = 1;
@@ -4471,21 +4524,22 @@ svg_scan(
 			}
 		}
 		if (touched)
-			emit(context, row, coverage);
+			emit(context, row, left, right, coverage);
 	}
 
 	/* Succeeded: the shape is drawn. */
 	free(edges);
-	free(crossings_x);
-	free(crossings_direction);
+	free(crossings);
 	return 0;
 }
 
-/* Composites a color (or the texels of a source bitmap, or the colors of a gradient) over a row with the row's coverage (premultiplied "over"). */
+/* Composites a color (or the texels of a source bitmap, or the colors of a gradient) over the columns [left, right) of a row with the row's coverage (premultiplied "over"). */
 static void
 svg_composite_row(
 	struct svg_canvas *canvas,
 	int row,
+	int left,
+	int right,
 	uint32_t color,
 	float alpha,
 	const struct svg_source *source)
@@ -4511,7 +4565,11 @@ svg_composite_row(
 		canvas->top = row;
 	if (row + 1 > canvas->bottom)
 		canvas->bottom = row + 1;
-	for (column = 0; column < canvas->width; column++) {
+	if (left < canvas->left)
+		canvas->left = left;
+	if (right > canvas->right)
+		canvas->right = right;
+	for (column = left; column < right; column++) {
 		cover = canvas->coverage[column];
 		if (cover <= 0.0f)
 			continue;
@@ -5969,6 +6027,8 @@ svg_cpu_apart(
 	canvas->frame = model->frame;
 	canvas->top = model->height;
 	canvas->bottom = 0;
+	canvas->left = model->width;
+	canvas->right = 0;
 	canvas->pixels = calloc((size_t)model->width * (size_t)model->height * 4U, sizeof(float));
 	canvas->coverage = calloc((size_t)model->width + 2U, sizeof(float));
 	if (canvas->pixels == NULL || canvas->coverage == NULL) {
@@ -6236,6 +6296,8 @@ svg_record_apart(
 	layer->record = model->record;
 	layer->top = model->height;
 	layer->bottom = 0;
+	layer->left = model->width;
+	layer->right = 0;
 	layer->pixels = NULL;
 	layer->coverage = NULL;
 	layer->frame = -1;
@@ -6403,6 +6465,8 @@ page_svg_record(
 	canvas.height = frame.pixel_height;
 	canvas.top = frame.pixel_height;
 	canvas.bottom = 0;
+	canvas.left = frame.pixel_width;
+	canvas.right = 0;
 	canvas.pixels = NULL;
 	canvas.coverage = NULL;
 	canvas.sink = &svg_sink_record;
@@ -6519,10 +6583,15 @@ static void
 svg_coverage_row(
 	void *context,
 	int row,
+	int left,
+	int right,
 	const float *coverage)
 {
 	struct svg_coverage_context *keep;
 
+	/* The columns outside the scan's are 0 in the line, which is made of zeros for this one shape. */
+	(void)left;
+	(void)right;
 	keep = context;
 	if (row < keep->top || row >= keep->top + keep->height)
 		return;
@@ -6936,7 +7005,10 @@ svg_draw_faded(
 	return svg_draw_target(canvas, element, use, matrix, style, depth);
 }
 
-/* The CPU sink's join: puts a layer onto a canvas (premultiplied "over"), scaled by the mask's alpha (none: 1) and the opacity. */
+/*
+ * The CPU sink's join: puts a layer onto a canvas (premultiplied "over"), scaled by the mask's alpha (none: 1) and the
+ * opacity.  Only where both the layer and the mask were drawn on: elsewhere one of them is transparent.
+ */
 static int
 svg_cpu_join(
 	struct svg_canvas *canvas,
@@ -6944,30 +7016,60 @@ svg_cpu_join(
 	const struct svg_canvas *mask,
 	float opacity)
 {
-	size_t pixel;
-	size_t count;
+	const float *source;
+	float *pixel;
+	size_t offset;
 	float cover;
 	float alpha;
 	int channel;
+	int left;
+	int right;
+	int top;
+	int bottom;
+	int row;
+	int column;
 
-	if (layer->top >= layer->bottom)
+	/* The rows and columns both have. */
+	left = layer->left;
+	right = layer->right;
+	top = layer->top;
+	bottom = layer->bottom;
+	if (mask != NULL) {
+		if (mask->left > left)
+			left = mask->left;
+		if (mask->right < right)
+			right = mask->right;
+		if (mask->top > top)
+			top = mask->top;
+		if (mask->bottom < bottom)
+			bottom = mask->bottom;
+	}
+	if (top >= bottom || left >= right)
 		return 0;
-	if (layer->top < canvas->top)
-		canvas->top = layer->top;
-	if (layer->bottom > canvas->bottom)
-		canvas->bottom = layer->bottom;
-	count = (size_t)layer->bottom * (size_t)canvas->width;
-	for (pixel = (size_t)layer->top * (size_t)canvas->width; pixel < count; pixel++) {
-		cover = mask != NULL ? mask->pixels[pixel * 4U + 3U] : 1.0f;
-		if (cover <= 0.0f)
-			continue;
-		if (cover > 1.0f)
-			cover = 1.0f;
-		cover *= opacity;
-		alpha = layer->pixels[pixel * 4U + 3U];
-		for (channel = 0; channel < 4; channel++)
-			canvas->pixels[pixel * 4U + (size_t)channel] = layer->pixels[pixel * 4U + (size_t)channel] * cover +
-			    canvas->pixels[pixel * 4U + (size_t)channel] * (1.0f - alpha * cover);
+	if (top < canvas->top)
+		canvas->top = top;
+	if (bottom > canvas->bottom)
+		canvas->bottom = bottom;
+	if (left < canvas->left)
+		canvas->left = left;
+	if (right > canvas->right)
+		canvas->right = right;
+
+	for (row = top; row < bottom; row++) {
+		offset = ((size_t)row * (size_t)canvas->width + (size_t)left) * 4U;
+		for (column = left; column < right; column++, offset += 4U) {
+			cover = mask != NULL ? mask->pixels[offset + 3U] : 1.0f;
+			if (cover <= 0.0f)
+				continue;
+			if (cover > 1.0f)
+				cover = 1.0f;
+			cover *= opacity;
+			source = &layer->pixels[offset];
+			pixel = &canvas->pixels[offset];
+			alpha = source[3];
+			for (channel = 0; channel < 4; channel++)
+				pixel[channel] = source[channel] * cover + pixel[channel] * (1.0f - alpha * cover);
+		}
 	}
 	return 0;
 }
