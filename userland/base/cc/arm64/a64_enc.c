@@ -18,7 +18,10 @@
  * or an immediate or memory offset with a :name: modifier) leaves its field
  * clear and becomes the one fixup of the instruction; a branch or address
  * target that is a plain number is the byte offset from the instruction and
- * is written at once.  The assembler's own part is at the end of the file:
+ * is written at once.  The atomic instructions of Armv8.1 (the ld<op> and
+ * st<op> families, swp, cas and casp) have no rows in the table: their forms
+ * are built from the name and the suffixes of the mnemonic with
+ * a64_atomic_ops.  The assembler's own part is at the end of the file:
  * the syntax of the operands, the writing of the word and its fixup, the
  * patching of a fixup that resolved inside the object, and the directives.
  *
@@ -263,6 +266,27 @@ struct a64_sysop_name {
 	const char *mnemonic;
 	const char *name;
 	unsigned value;
+};
+
+/*
+ * The operands of a family of the atomic instructions of Armv8.1.
+ */
+enum a64_atomic_kind {
+	A64AK_LOAD,		/* Rs, Rt, [Xn]: the ld<op> family and swp */
+	A64AK_CAS,		/* Rs, Rt, [Xn]: cas */
+	A64AK_CASP,		/* Rs, Rs+1, Rt, Rt+1, [Xn]: casp */
+	A64AK_STORE		/* Rs, [Xn]: the st<op> family, the ld<op> family with the zero register as Rt */
+};
+
+/*
+ * One family of the atomic instructions of Armv8.1 (FEAT_LSE): the name its
+ * mnemonics start with, and the word of the form of one byte (of the 32-bit
+ * pair for casp) without acquire and release, its registers clear.
+ */
+struct a64_atomic_op {
+	const char *name;
+	uint32_t base;
+	unsigned char kind;		/* enum a64_atomic_kind */
 };
 
 /*
@@ -1800,6 +1824,40 @@ static const struct a64_sysop_name a64_sysop_names[] = {
 };
 
 /*
+ * The families of the atomic instructions of Armv8.1, in the order their
+ * names are tried: a mnemonic is a name, then "a" (acquire), then "l"
+ * (release), then "b" or "h" for a byte or a halfword, each optional; casp
+ * comes before cas because it begins with it.
+ *
+ * Values referenced: [ARMARM] the encoding diagrams of the atomic memory
+ * operations, of swap and of compare and swap (size in bits 31:30; A in bit
+ * 23 and R in bit 22 for the memory operations and swap, L in bit 22 and o0
+ * in bit 15 for compare and swap; Rs in bits 20:16, Rt in bits 4:0).
+ */
+static const struct a64_atomic_op a64_atomic_ops[] = {
+	{ "ldadd", 0x38200000U, A64AK_LOAD },
+	{ "ldclr", 0x38201000U, A64AK_LOAD },
+	{ "ldeor", 0x38202000U, A64AK_LOAD },
+	{ "ldset", 0x38203000U, A64AK_LOAD },
+	{ "ldsmax", 0x38204000U, A64AK_LOAD },
+	{ "ldsmin", 0x38205000U, A64AK_LOAD },
+	{ "ldumax", 0x38206000U, A64AK_LOAD },
+	{ "ldumin", 0x38207000U, A64AK_LOAD },
+	{ "swp", 0x38208000U, A64AK_LOAD },
+	{ "casp", 0x08207C00U, A64AK_CASP },
+	{ "cas", 0x08A07C00U, A64AK_CAS },
+	{ "stadd", 0x3820001FU, A64AK_STORE },
+	{ "stclr", 0x3820101FU, A64AK_STORE },
+	{ "steor", 0x3820201FU, A64AK_STORE },
+	{ "stset", 0x3820301FU, A64AK_STORE },
+	{ "stsmax", 0x3820401FU, A64AK_STORE },
+	{ "stsmin", 0x3820501FU, A64AK_STORE },
+	{ "stumax", 0x3820601FU, A64AK_STORE },
+	{ "stumin", 0x3820701FU, A64AK_STORE },
+	{ NULL, 0, 0 }
+};
+
+/*
  * The names of the shifts that may follow a register, in the order of the shift field (lsl 00, lsr 01, asr 10, ror 11).
  */
 static const char *const a64_shift_names[] = {
@@ -1862,6 +1920,8 @@ static int a64_is_difference(const struct as_expr *expr);
 static int a64_resolve_literal(struct as_ctx *ctx, struct a64_asm_inst *inst);
 static unsigned a64_form_size(const struct a64_form *form);
 static int a64_mnemonic_known(const char *mnemonic);
+static int a64_find_atomic_form(const struct a64_asm_inst *inst, struct a64_form *form, const char **message);
+static const struct a64_atomic_op *a64_split_atomic(const char *mnemonic, int *acquire, int *release, char *width);
 static int a64_condition_lookup(const char *text, size_t length, unsigned *code);
 static const struct a64_register_name *a64_register_lookup(const char *text, size_t length);
 static int a64_reloc_is_pc_relative(uint32_t type);
@@ -1895,6 +1955,7 @@ a64_encode(
 	struct a64_asm_inst work;
 	const struct a64_form *form;
 	const struct a64_asm_operand *operand;
+	struct a64_form atomic;
 	uint32_t word;
 	unsigned condition;
 	unsigned size;
@@ -1916,6 +1977,17 @@ a64_encode(
 	/* Finds the first form of the mnemonic that takes these operands. */
 	condition = 0;
 	form = a64_find_form(&work, work.mnemonic, &condition);
+
+	/* The atomic instructions of Armv8.1 have no rows in the table; their form is built from the parts of the mnemonic. */
+	if (form == NULL) {
+		status = a64_find_atomic_form(&work, &atomic, message);
+		if (status < 0)
+			return -1;
+		if (status == 1)
+			form = &atomic;
+	}
+
+	/* No form takes the instruction. */
 	if (form == NULL) {
 		known = a64_mnemonic_known(work.mnemonic);
 		if (known)
@@ -2921,10 +2993,10 @@ a64_as_modifier(
  * Handles the arm64 directives (.inst, .xword, .dword, .variant_pcs and
  * .arch); 0 for others.
  *
- * .xword and .dword are 64-bit words, the same as .quad.  Only the baseline
- * armv8-a is accepted by .arch, with any extension list after it (+fp+simd
- * and the like) ignored, because the encoder emits no instruction of a later
- * architecture.
+ * .xword and .dword are 64-bit words, the same as .quad.  .arch accepts the
+ * baseline armv8-a and armv8.1-a, with any extension list after them
+ * (+fp+simd and the like) ignored.  It selects nothing: the atomic
+ * instructions of Armv8.1 are assembled whatever .arch says.
  */
 static int
 a64_as_directive(
@@ -2935,6 +3007,7 @@ a64_as_directive(
 	struct as_token token;
 	char value[64];
 	size_t length;
+	size_t name_length;
 	int different;
 	int status;
 
@@ -2986,8 +3059,13 @@ a64_as_directive(
 		value[length] = '\0';
 	}
 
-	/* Only the baseline architecture, with or without extensions after it. */
-	if (length < 7 || memcmp(value, "armv8-a", 7) != 0 || (length > 7 && value[7] != '+')) {
+	/* Only the baseline architecture and Armv8.1, with or without extensions after the name. */
+	name_length = 0;
+	if (length >= 7 && memcmp(value, "armv8-a", 7) == 0)
+		name_length = 7;
+	else if (length >= 9 && memcmp(value, "armv8.1-a", 9) == 0)
+		name_length = 9;
+	if (name_length == 0 || (length > name_length && value[name_length] != '+')) {
 		zc_error(as_diag(ctx), as_location(ctx), "unsupported architecture '%s'", value);
 		return -1;
 	}
@@ -3183,6 +3261,186 @@ a64_find_form(
 	}
 
 	/* No form takes these operands. */
+	return NULL;
+}
+
+/*
+ * Builds the form of an atomic instruction of Armv8.1 from its mnemonic and
+ * operands: 1 with the form, 0 when the mnemonic names none, or -1 with
+ * message set when the operands are not the ones the instruction takes.
+ *
+ * The width comes from the suffix (b or h, which take 32-bit registers), or
+ * else from the first register.  The registers of casp are two pairs, each
+ * an even register and the next one.
+ */
+static int
+a64_find_atomic_form(
+	const struct a64_asm_inst *inst,
+	struct a64_form *form,
+	const char **message)
+{
+	const struct a64_atomic_op *op;
+	unsigned registers;
+	unsigned reg_operand;
+	unsigned acquire_bit;
+	unsigned release_bit;
+	unsigned first;
+	unsigned second;
+	unsigned index;
+	char width;
+	int acquire;
+	int release;
+	int matches;
+
+	/* A mnemonic of none of the families is not this function's. */
+	op = a64_split_atomic(inst->mnemonic, &acquire, &release, &width);
+	if (op == NULL)
+		return 0;
+
+	/* The registers the instruction takes before its memory operand. */
+	registers = 2;
+	if (op->kind == A64AK_CASP)
+		registers = 4;
+	else if (op->kind == A64AK_STORE)
+		registers = 1;
+	if (inst->operand_count != registers + 1) {
+		*message = "operand combination not supported";
+		return -1;
+	}
+
+	/* Starts the form from the family's word. */
+	memset(form, 0, sizeof(*form));
+	form->mnemonic = op->name;
+	form->base = op->base;
+	reg_operand = A64F_W;
+	if (width == '\0' && inst->op[0].size == 8)
+		reg_operand = A64F_X;
+
+	/* The size in bits 31:30; casp has only bit 30, for 64-bit pairs. */
+	if (op->kind == A64AK_CASP) {
+		if (reg_operand == A64F_X)
+			form->base |= 1U << 30;
+	} else if (width == 'h') {
+		form->base |= 1U << 30;
+	} else if (width == '\0') {
+		if (reg_operand == A64F_X)
+			form->base |= 3U << 30;
+		else
+			form->base |= 2U << 30;
+	}
+
+	/* The acquire and release bits, which compare and swap puts elsewhere. */
+	acquire_bit = 23;
+	release_bit = 22;
+	if (op->kind == A64AK_CAS || op->kind == A64AK_CASP) {
+		acquire_bit = 22;
+		release_bit = 15;
+	}
+	if (acquire)
+		form->base |= 1U << acquire_bit;
+	if (release)
+		form->base |= 1U << release_bit;
+
+	/* The registers in Rs (bits 20:16) and Rt (bits 4:0), and the base register; casp's second registers have no field. */
+	form->operand_count = (unsigned char)(registers + 1);
+	for (index = 0;
+	     index < registers;
+	     index++)
+		form->operands[index] = (unsigned char)reg_operand;
+	form->operands[registers] = A64F_MEM_BASE;
+	form->fields[0] = A64FK_RM;
+	if (op->kind == A64AK_CASP)
+		form->fields[2] = A64FK_RD;
+	else if (op->kind != A64AK_STORE)
+		form->fields[1] = A64FK_RD;
+	form->fields[registers] = A64FK_RN;
+
+	/* Every operand must be of the kind the form takes at its position. */
+	for (index = 0;
+	     index < inst->operand_count;
+	     index++) {
+		matches = a64_operand_matches(&inst->op[index], form->operands[index], form->scale_log2);
+		if (!matches) {
+			*message = "operand combination not supported";
+			return -1;
+		}
+	}
+
+	/* Each pair of casp is an even register and the next one (after x30 comes xzr). */
+	if (op->kind == A64AK_CASP) {
+		for (index = 0;
+		     index < 4;
+		     index += 2) {
+			first = a64_hw_number(inst->op[index].reg);
+			second = a64_hw_number(inst->op[index + 1].reg);
+			if (first % 2 != 0 || second != first + 1) {
+				*message = "the registers of casp must be an even register and the next one";
+				return -1;
+			}
+		}
+	}
+
+	/* Succeeded: the form of this instruction. */
+	return 1;
+}
+
+/*
+ * Splits a mnemonic into a family of a64_atomic_ops and the parts after its
+ * name: the family with acquire, release and the width ('b', 'h' or '\0')
+ * set, or NULL when the mnemonic is none of the atomic instructions.
+ */
+static const struct a64_atomic_op *
+a64_split_atomic(
+	const char *mnemonic,
+	int *acquire,
+	int *release,
+	char *width)
+{
+	const struct a64_atomic_op *op;
+	const char *rest;
+	size_t length;
+	int different;
+
+	/* Tries each name at the head of the mnemonic, and the parts after it. */
+	for (op = a64_atomic_ops;
+	     op->name != NULL;
+	     op++) {
+		length = strlen(op->name);
+		different = strncmp(mnemonic, op->name, length);
+		if (different != 0)
+			continue;
+		rest = mnemonic + length;
+
+		/* "a" for acquire, then "l" for release, then "b" or "h". */
+		*acquire = 0;
+		if (*rest == 'a') {
+			*acquire = 1;
+			rest++;
+		}
+		*release = 0;
+		if (*rest == 'l') {
+			*release = 1;
+			rest++;
+		}
+		*width = '\0';
+		if (*rest == 'b' || *rest == 'h') {
+			*width = *rest;
+			rest++;
+		}
+		if (*rest != '\0')
+			continue;
+
+		/* The st<op> family has no acquire form, and casp takes no byte or halfword. */
+		if (op->kind == A64AK_STORE && *acquire)
+			continue;
+		if (op->kind == A64AK_CASP && *width != '\0')
+			continue;
+
+		/* Found: the family of the mnemonic. */
+		return op;
+	}
+
+	/* No family has this mnemonic. */
 	return NULL;
 }
 

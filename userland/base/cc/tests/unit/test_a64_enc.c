@@ -1505,7 +1505,72 @@ static const struct a64_vector atomic_vectors[] = {
 	{ "stxp w4, x1, x2, [x3]", 0xC8240861U, "STXP 64-bit: Rs=4, Rt2=2: 0xC8200000 | 4<<16 | 2<<10 | 3<<5 | 1" },
 	{ "stxp w4, w1, w2, [x3]", 0x88240861U, "STXP 32-bit: 0x88200000 | 4<<16 | 2<<10 | 3<<5 | 1" },
 	{ "stlxp w4, x1, x2, [x3]", 0xC8248861U, "STLXP 64-bit: o0=1: 0xC8208000 | 4<<16 | 2<<10 | 3<<5 | 1" },
-	{ "stlxp w0, w1, w2, [sp]", 0x88208BE1U, "STLXP 32-bit with base sp: 0x88208000 | 0<<16 | 2<<10 | 31<<5 | 1" }
+	{ "stlxp w0, w1, w2, [sp]", 0x88208BE1U, "STLXP 32-bit with base sp: 0x88208000 | 0<<16 | 2<<10 | 31<<5 | 1" },
+
+	/* The atomic memory operations and swap of Armv8.1: size in bits 31:30, A bit 23, R bit 22, Rs 20:16, Rn 9:5, Rt 4:0. */
+	{ "ldaddb w1, w2, [x3]", 0x38210062U, "LDADDB: 0x38200000 | 1<<16 | 3<<5 | 2" },
+	{ "ldaddah w1, w2, [x3]", 0x78A10062U, "LDADDAH: size=01, A: 0x38200000 | 1<<30 | 1<<23 | 1<<16 | 3<<5 | 2" },
+	{ "ldaddl w1, w2, [x3]", 0xB8610062U, "LDADDL 32-bit: size=10, R: 0x38200000 | 2<<30 | 1<<22 | 1<<16 | 3<<5 | 2" },
+	{ "ldaddal x1, x2, [x3]", 0xF8E10062U, "LDADDAL 64-bit: size=11, A and R" },
+	{ "ldadd x0, x1, [x2, #0]", 0xF8200041U, "LDADD with an offset of 0: 0xF8200000 | 0<<16 | 2<<5 | 1" },
+	{ "ldclrb w1, w2, [x3]", 0x38211062U, "LDCLRB: opc 001 in bits 14:12" },
+	{ "ldclrah w1, w2, [x3]", 0x78A11062U, "LDCLRAH" },
+	{ "ldclrl w1, w2, [x3]", 0xB8611062U, "LDCLRL 32-bit" },
+	{ "ldclral x1, x2, [x3]", 0xF8E11062U, "LDCLRAL 64-bit" },
+	{ "ldeorb w1, w2, [x3]", 0x38212062U, "LDEORB: opc 010" },
+	{ "ldeorah w1, w2, [x3]", 0x78A12062U, "LDEORAH" },
+	{ "ldeorl w1, w2, [x3]", 0xB8612062U, "LDEORL 32-bit" },
+	{ "ldeoral x1, x2, [x3]", 0xF8E12062U, "LDEORAL 64-bit" },
+	{ "ldsetb w1, w2, [x3]", 0x38213062U, "LDSETB: opc 011" },
+	{ "ldsetah w1, w2, [x3]", 0x78A13062U, "LDSETAH" },
+	{ "ldsetl w1, w2, [x3]", 0xB8613062U, "LDSETL 32-bit" },
+	{ "ldsetal x1, x2, [x3]", 0xF8E13062U, "LDSETAL 64-bit" },
+	{ "ldsmaxb w1, w2, [x3]", 0x38214062U, "LDSMAXB: opc 100" },
+	{ "ldsmaxah w1, w2, [x3]", 0x78A14062U, "LDSMAXAH" },
+	{ "ldsmaxl w1, w2, [x3]", 0xB8614062U, "LDSMAXL 32-bit" },
+	{ "ldsmaxal x1, x2, [x3]", 0xF8E14062U, "LDSMAXAL 64-bit" },
+	{ "ldsmaxalb w0, w1, [x2]", 0x38E04041U, "LDSMAXALB: 0x38204000 | A | R | 2<<5 | 1" },
+	{ "ldsminb w1, w2, [x3]", 0x38215062U, "LDSMINB: opc 101" },
+	{ "ldsminah w1, w2, [x3]", 0x78A15062U, "LDSMINAH" },
+	{ "ldsminl w1, w2, [x3]", 0xB8615062U, "LDSMINL 32-bit" },
+	{ "ldsminal x1, x2, [x3]", 0xF8E15062U, "LDSMINAL 64-bit" },
+	{ "ldumaxb w1, w2, [x3]", 0x38216062U, "LDUMAXB: opc 110" },
+	{ "ldumaxah w1, w2, [x3]", 0x78A16062U, "LDUMAXAH" },
+	{ "ldumaxl w1, w2, [x3]", 0xB8616062U, "LDUMAXL 32-bit" },
+	{ "ldumaxal x1, x2, [x3]", 0xF8E16062U, "LDUMAXAL 64-bit" },
+	{ "lduminb w1, w2, [x3]", 0x38217062U, "LDUMINB: opc 111" },
+	{ "lduminah w1, w2, [x3]", 0x78A17062U, "LDUMINAH" },
+	{ "lduminl w1, w2, [x3]", 0xB8617062U, "LDUMINL 32-bit" },
+	{ "lduminal x1, x2, [x3]", 0xF8E17062U, "LDUMINAL 64-bit" },
+	{ "ldumin x0, xzr, [sp]", 0xF82073FFU, "LDUMIN with Rt xzr and base sp: 0xF8207000 | 31<<5 | 31" },
+	{ "swpb w1, w2, [x3]", 0x38218062U, "SWPB: o3=1, opc 000" },
+	{ "swpah w1, w2, [x3]", 0x78A18062U, "SWPAH" },
+	{ "swpl w1, w2, [x3]", 0xB8618062U, "SWPL 32-bit" },
+	{ "swpal x0, x0, [x1]", 0xF8E08020U, "SWPAL 64-bit: 0xF8E08000 | 1<<5" },
+
+	/* Compare and swap: L (acquire) bit 22, o0 (release) bit 15. */
+	{ "casb w1, w2, [x3]", 0x08A17C62U, "CASB: 0x08A07C00 | 1<<16 | 3<<5 | 2" },
+	{ "casah w1, w2, [x3]", 0x48E17C62U, "CASAH: size=01, L: 0x48A07C00 | 1<<22" },
+	{ "casl w1, w2, [x3]", 0x88A1FC62U, "CASL 32-bit: size=10, o0: 0x88A07C00 | 1<<15" },
+	{ "casal x1, x2, [x3]", 0xC8E1FC62U, "CASAL 64-bit: size=11, L and o0" },
+	{ "cas w0, w1, [x2]", 0x88A07C41U, "CAS 32-bit: 0x88A07C00 | 2<<5 | 1" },
+	{ "casp w0, w1, w2, w3, [x4]", 0x08207C82U, "CASP 32-bit pair: 0x08207C00 | 4<<5 | 2" },
+	{ "casp x0, x1, x2, x3, [x4]", 0x48207C82U, "CASP 64-bit pair: bit 30" },
+	{ "caspa x0, x1, x2, x3, [x4]", 0x48607C82U, "CASPA: bit 22" },
+	{ "caspl w2, w3, w4, w5, [sp]", 0x0822FFE4U, "CASPL with base sp: 0x08207C00 | 2<<16 | 1<<15 | 31<<5 | 4" },
+	{ "caspal x30, xzr, x4, x5, [x6]", 0x487EFCC4U, "CASPAL with the pair x30, xzr: 0x483E7CC4 | 1<<22 | 1<<15" },
+	{ "casp x30, xzr, x4, x5, [x6]", 0x483E7CC4U, "CASP with the pair x30, xzr: 0x48207C00 | 30<<16 | 6<<5 | 4" },
+
+	/* The st<op> forms: the memory operation with the zero register as Rt, and no acquire. */
+	{ "stadd w1, [x3]", 0xB821007FU, "STADD 32-bit: 0xB8200000 | 1<<16 | 3<<5 | 31" },
+	{ "staddlb w0, [x1]", 0x3860003FU, "STADDLB: 0x38600000 | 1<<5 | 31" },
+	{ "stclrb w1, [x3]", 0x3821107FU, "STCLRB" },
+	{ "steorlh w1, [x3]", 0x7861207FU, "STEORLH: size=01, R" },
+	{ "stsetl x1, [x3]", 0xF861307FU, "STSETL 64-bit" },
+	{ "stsmax x1, [x3]", 0xF821407FU, "STSMAX 64-bit" },
+	{ "stsminlb w1, [x3]", 0x3861507FU, "STSMINLB" },
+	{ "stumaxh w1, [x3]", 0x7821607FU, "STUMAXH" },
+	{ "stuminl w1, [x3]", 0xB861707FU, "STUMINL 32-bit" }
 };
 
 /*
@@ -1846,6 +1911,14 @@ static const char *const rejected_texts[] = {
 
 	/* Directives and sentences for the wrong target. */
 	".arch armv9-a", ".arch armv8.2-a", ".arch armv7-a", ".arch", ".arch x86_64", ".arch armv8-a2", ".arch \"armv8-a\"", ".arch armv8-b",
+	".arch armv8.1", ".arch armv8.1-a2", ".arch armv8.10-a", ".arch armv8.1-b",
+
+	/* The atomic instructions of Armv8.1: names that are none of them, registers of the wrong width, and pairs that are none. */
+	"stadda w1, [x3]", "staddal x1, [x3]", "caspb w0, w1, w2, w3, [x4]", "casph w0, w1, w2, w3, [x4]", "ldaddla x1, x2, [x3]",
+	"ldaddbl x1, x2, [x3]", "ldaddb x1, x2, [x3]", "casah x1, x2, [x3]", "staddh x1, [x3]", "swp x1, w2, [x3]", "ldadd w1, x2, [x3]",
+	"ldadd x1, x2, x3", "ldadd x1, [x3]", "stadd x1, x2, [x3]", "cas sp, x1, [x3]", "ldadd x1, x2, [x3, #8]", "stadd x1, [x3, #8]",
+	"casp x1, x2, x4, x5, [x6]", "casp x0, x2, x4, x5, [x6]", "casp x0, x1, x3, x4, [x6]", "casp x0, x1, x2, x4, [x6]",
+	"casp xzr, x0, x2, x3, [x6]", "casp w0, w1, x2, x3, [x6]", "casp x0, x1, [x6]", "ldadd d1, d2, [x3]",
 	".inst foo", ".inst 0x100000000", ".inst -0x80000001", ".inst 1,", ".inst 1 2", ".inst #1", ".inst.n 1",
 	".variant_pcs", ".variant_pcs foo, bar", ".variant_pcs 5"
 };
@@ -3134,7 +3207,8 @@ check_target_operations(void)
 		{ "tlsgd", 9 }, { "tlsgd_lo12", 10 }, { "plt", 0 }, { "LO12", 0 }, { "", 0 }, { "lo12x", 0 }, { "gotpcrel", 0 }
 	};
 	static const char *const accepted_arch[] = {
-		".arch armv8-a\n\tnop\n", ".arch armv8-a+fp+simd\n\tnop\n", ".arch armv8-a+crc+crypto\n\tnop\n"
+		".arch armv8-a\n\tnop\n", ".arch armv8-a+fp+simd\n\tnop\n", ".arch armv8-a+crc+crypto\n\tnop\n",
+		".arch armv8.1-a\n\tnop\n", ".arch armv8.1-a+lse\n\tnop\n"
 	};
 	struct as_ctx context;
 	struct zc_diag diag;
@@ -3230,7 +3304,7 @@ check_target_operations(void)
 	CHECK_I64(status, 0);
 	as_lex_free(&lexer);
 
-	/* .arch takes the baseline with or without an extension list. */
+	/* .arch takes the baseline or Armv8.1, with or without an extension list. */
 	for (index = 0;
 	     index < sizeof(accepted_arch) / sizeof(accepted_arch[0]);
 	     index++) {

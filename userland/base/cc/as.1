@@ -1089,8 +1089,55 @@ instruction.
 The instructions known are those the compiler writes and the system's
 assembly sources use: integer arithmetic and logic, loads and stores
 (including the exclusive and the acquire and release forms), branches, scalar
-floating-point arithmetic and conversions, barriers and a few system
-instructions:
+floating-point arithmetic and conversions, the atomic instructions of
+Armv8.1, barriers and a few system instructions.
+The atomic instructions are
+.BR ldadd ,
+.BR ldclr ,
+.BR ldeor ,
+.BR ldset ,
+.BR ldsmax ,
+.BR ldsmin ,
+.BR ldumax ,
+.B ldumin
+and
+.B swp
+(as in
+.BR "ldadd x0, x1, [x2]" ),
+.B cas
+and
+.BR casp ,
+each of them optionally followed by
+.B a
+(acquire), then
+.B l
+(release), then
+.B b
+or
+.B h
+for a byte or a halfword (not for
+.BR casp ),
+and the forms that do not keep the old value,
+.BR stadd ,
+.BR stclr ,
+.BR steor ,
+.BR stset ,
+.BR stsmax ,
+.BR stsmin ,
+.B stumax
+and
+.BR stumin ,
+each of them optionally followed by
+.BR l ,
+then
+.B b
+or
+.BR h .
+Each of the two register pairs of
+.B casp
+is an even register and the next one, as in
+.BR "casp x0, x1, x2, x3, [x4]" .
+The system instructions are
 .BR mrs ,
 .BR msr ,
 .BR isb ,
@@ -2044,9 +2091,12 @@ are errors.
 .BI .arch " name"
 (arm64) Accepted when the name is
 .B armv8\-a
+or
+.BR armv8.1\-a ,
 with or without extensions after a plus sign (such as
-.BR armv8\-a+fp+simd );
-the extensions have no effect.
+.BR armv8\-a+fp+simd ).
+Neither the name nor the extensions have an effect: the atomic instructions of
+Armv8.1 are assembled whatever it says.
 Any other architecture is an error.
 .TP
 .BI .inst " value\fR, ..."
