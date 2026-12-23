@@ -2543,6 +2543,59 @@ test_options_words(void)
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	CHECK_U64(diag.error_count, 25);
 
+	/* Switches and -z keywords that would not change the output are accepted, -z lazy is not. */
+	zc_vec_free(&inputs);
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	words[0] = "--enable-new-dtags";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--sort-common";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--eh-frame-hdr";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-eh-frame-hdr";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--no-copy-dt-needed-entries";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--demangle";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--no-keep-memory";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--compress-debug-sections=none";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--warn-common";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	words[0] = "-zcombreloc";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-ztext";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-z";
+	words[1] = "common-page-size=4096";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(index, 2);
+	CHECK_U64(inputs.count, 0);
+	CHECK_U64(diag.error_count, 25);
+	words[0] = "-zlazy";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-zcommon-page-size=8192";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "--compress-debug-sections=zlib";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	CHECK_U64(diag.error_count, 28);
+
+	/* --no-export-dynamic takes back an earlier export of the executable's names; the last word decides. */
+	words[0] = "-E";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--no-export-dynamic";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	CHECK_U64(options.export_dynamic, 0);
+	words[0] = "-no-export-dynamic";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "--export-dynamic";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.export_dynamic, 1);
+
 	/* The messages. */
 	fflush(log);
 	rewind(log);
@@ -2565,6 +2618,9 @@ test_options_words(void)
 	CHECK(contains(text, "unknown linker option `--)'"));
 	CHECK(contains(text, "unknown linker option `---gc-sections'"));
 	CHECK(contains(text, "unknown linker option `-h=x.so'"));
+	CHECK(contains(text, "unknown -z keyword `lazy'"));
+	CHECK(contains(text, "unknown -z keyword `common-page-size=8192'"));
+	CHECK(contains(text, "unknown linker option `--compress-debug-sections=zlib'"));
 	lk_options_free(&options);
 	CHECK(options.runpath == NULL);
 	zc_vec_free(&inputs);

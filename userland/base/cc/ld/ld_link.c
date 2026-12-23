@@ -27,6 +27,7 @@ static int lk_stage_failed(const struct lk_ctx *ctx);
 static int parse_z_word(struct lk_options *options, const char *word, struct zc_diag *diag);
 static int parse_value_word(char **words, size_t count, size_t *index, const char *long_name, const char *short_name, const char **value, struct zc_diag *diag);
 static int is_option_name(const char *word, const char *name);
+static int is_unused_switch(const char *word);
 static int parse_state_word(struct zc_vec *inputs, const char *word);
 static int parse_level_word(char **words, size_t count, size_t *index, struct zc_diag *diag);
 static int is_number(const char *text);
@@ -194,14 +195,8 @@ lk_options_parse_word(
 		return 0;
 	}
 
-	/* Switches that change nothing: unused sections are kept, no build id is made, and unresolved names in shared objects are allowed. */
-	matched = is_option_name(word, "gc-sections");
-	if (matched == 0)
-		matched = is_option_name(word, "no-gc-sections");
-	if (matched == 0)
-		matched = is_option_name(word, "build-id=none");
-	if (matched == 0)
-		matched = is_option_name(word, "allow-shlib-undefined");
+	/* Switches that change nothing in the output. */
+	matched = is_unused_switch(word);
 	if (matched != 0) {
 		*index = position + 1;
 		return 0;
@@ -343,6 +338,14 @@ lk_options_parse_word(
 	matched = is_option_name(word, "Bsymbolic");
 	if (matched != 0) {
 		options->symbolic = 1;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* Takes back an earlier --export-dynamic; the last of the two words decides. */
+	matched = is_option_name(word, "no-export-dynamic");
+	if (matched != 0) {
+		options->export_dynamic = 0;
 		*index = position + 1;
 		return 0;
 	}
@@ -560,13 +563,25 @@ parse_z_word(
 	const char *word,
 	struct zc_diag *diag)
 {
+	static const char *const kept[] = {
+		"now", "relro", "separate-code", "noexecstack", "combreloc", "text", "common-page-size=4096"
+	};
 	uint64_t size;
+	size_t index;
+	int differs;
 	int status;
 
-	/* Keywords that name what the linker does anyway: immediate binding, protection of relocated data, code on pages of its own, a stack that cannot execute. */
-	if (strcmp(word, "now") == 0 || strcmp(word, "relro") == 0 ||
-	    strcmp(word, "separate-code") == 0 || strcmp(word, "noexecstack") == 0)
-		return 0;
+	/*
+	 * Keywords that name what the linker does anyway: immediate binding,
+	 * protection of relocated data, code on pages of its own, a stack that
+	 * cannot execute, the dynamic relocations in one table, no relocation
+	 * of a read-only segment and pages of 4096 bytes.
+	 */
+	for (index = 0; index < sizeof(kept) / sizeof(kept[0]); index++) {
+		differs = strcmp(word, kept[index]);
+		if (differs == 0)
+			return 0;
+	}
 
 	/* Whether a shared object may leave a name to the run-time loader that no input defines; the last of the two words decides. */
 	if (strcmp(word, "defs") == 0) {
@@ -678,6 +693,30 @@ is_option_name(
 		return 1;
 	if (word[1] == '-' && strcmp(word + 2, name) == 0)
 		return 1;
+
+	/* The word is another option. */
+	return 0;
+}
+
+/* Tells whether a word is a switch, after one dash or two, that asks for nothing the output would be different without: 1 or 0. */
+static int
+is_unused_switch(
+	const char *word)
+{
+	static const char *const names[] = {
+		"gc-sections", "no-gc-sections", "build-id=none", "allow-shlib-undefined",
+		"enable-new-dtags", "sort-common", "eh-frame-hdr", "no-copy-dt-needed-entries",
+		"demangle", "no-keep-memory", "compress-debug-sections=none", "warn-common"
+	};
+	size_t index;
+	int matched;
+
+	/* Each name the linker takes without acting on it. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		matched = is_option_name(word, names[index]);
+		if (matched != 0)
+			return 1;
+	}
 
 	/* The word is another option. */
 	return 0;

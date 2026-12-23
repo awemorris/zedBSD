@@ -593,6 +593,8 @@ The words
 .BR \-\-no\-gc\-sections ,
 .BR \-\-build\-id=none ,
 .BR \-\-allow\-shlib\-undefined ,
+the other switches accepted and ignored below,
+.BR \-\-no\-export\-dynamic ,
 .BR \-\-start\-group ,
 .BR \-\-end\-group ,
 .BR \-\-whole\-archive ,
@@ -655,6 +657,11 @@ Accepted and ignored.
 .B \-export\-dynamic
 Put every defined global name of an executable in its dynamic symbol table.
 .TP
+.B \-\-no\-export\-dynamic
+Take back an earlier
+.BR \-\-export\-dynamic ;
+the last of the two words decides.
+.TP
 .B \-Bsymbolic
 Make the names a shared object defines bind inside that shared object,
 so that another object cannot replace them, except the names that
@@ -676,9 +683,12 @@ from 1 to 0x100000, which is also the default).
 The keywords
 .BR now ,
 .BR relro ,
-.B separate\-code
+.BR separate\-code ,
+.BR noexecstack ,
+.BR combreloc ,
+.B text
 and
-.B noexecstack
+.B common\-page\-size=4096
 name what the linker does anyway and have no effect.
 .BI max\-page\-size= number
 names the largest page the output is aligned to (decimal, or hexadecimal with a
@@ -859,6 +869,33 @@ the loader.
 A reference from a section that another linker would leave out with
 .B \-\-gc\-sections
 therefore needs a definition too, and a missing one is an error.
+.TP
+.B \-\-enable\-new\-dtags
+.TQ
+.B \-\-sort\-common
+.TQ
+.B \-\-eh\-frame\-hdr
+.TQ
+.B \-\-no\-copy\-dt\-needed\-entries
+.TQ
+.B \-\-demangle
+.TQ
+.B \-\-no\-keep\-memory
+.TQ
+.B \-\-compress\-debug\-sections=none
+.TQ
+.B \-\-warn\-common
+Accepted and ignored.
+The run-time directories are recorded as
+.B DT_RUNPATH
+in any case, common symbols are not sorted, the needed objects of a shared
+object are not copied into the output, debugging information is not
+compressed, names in messages are written as they are, and no warnings about
+common symbols are written.
+No table of the unwind information is made for
+.BR \-\-eh\-frame\-hdr :
+the unwind tables are dropped (see
+.BR BUGS ).
 .TP
 .BI \-O level
 .TQ
