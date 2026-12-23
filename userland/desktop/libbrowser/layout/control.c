@@ -410,6 +410,7 @@ range_measure(
 	layout_unit thumb_near;
 	double share;
 	int sized;
+	int gone;
 	int near_side;
 	int far_side;
 	int top_side;
@@ -435,12 +436,17 @@ range_measure(
 	top_side = range->vertical ? CSS_LEFT : CSS_TOP;
 	bottom_side = range->vertical ? CSS_RIGHT : CSS_BOTTOM;
 
+	/* A track some rule takes out holds no thumb either and gives the slider no thickness (the theme paints its own). */
+	gone = 0;
+	if (box->range_track != NULL && box->range_track->style->display == CSS_DISPLAY_NONE)
+		gone = 1;
+
 	/* The track starts as nothing, with the edges its rules give it. */
 	track = &range->track;
 	thumb = &range->thumb;
 	memset(track, 0, sizeof(*track));
 	memset(thumb, 0, sizeof(*thumb));
-	if (box->range_track != NULL) {
+	if (box->range_track != NULL && !gone) {
 		*track = *box->range_track;
 		layout_box_model(track, length);
 	}
@@ -453,6 +459,8 @@ range_measure(
 
 	/* A thumb some rule takes out is none; one the slider and its rules leave the theme is the theme's. */
 	range->has_thumb = 1;
+	if (gone)
+		range->has_thumb = 0;
 	range->native_thumb = 1;
 	if (box->range_thumb != NULL) {
 		if (box->range_thumb->style->display == CSS_DISPLAY_NONE)
