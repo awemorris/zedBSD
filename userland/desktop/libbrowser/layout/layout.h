@@ -369,6 +369,8 @@ struct layout_box {
 	unsigned char node_element;
 	/* Whether the box has content-visibility hidden and its content was made anyway (in a tree built to answer a script's question), laid out as a contained box. */
 	unsigned char unskipped;
+	/* Whether the box has content-visibility auto and is one whose content is skipped now (the page judged it far, or not yet). */
+	unsigned char auto_skipped;
 	/* Whether the box is the summary a details with no summary child shows in its place, which opens and closes it when clicked. */
 	unsigned char made_summary;
 	struct dom_node *node;
@@ -894,6 +896,7 @@ struct layout_font_memo {
 	uint64_t serial;
 	const struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
+	uint32_t family_generics;
 	int weight;
 	int italic;
 	int default_face;
@@ -911,6 +914,12 @@ struct layout_counter {
 	int depth;
 	int reversed;
 	int list;
+};
+
+/* A box with content-visibility auto in the list of its tree. */
+struct layout_auto {
+	struct layout_auto *next;
+	struct layout_box *box;
 };
 
 struct layout_tree {
@@ -1000,6 +1009,9 @@ struct layout_tree {
 	int cached;
 	/* Whether the content of the boxes with content-visibility hidden is made (a tree built to answer what a script asks of a skipped content). */
 	unsigned char unskip;
+	/* The elements with a box of content-visibility auto that can skip its content, in tree order (in the arena; for the page to judge). */
+	struct layout_auto *auto_first;
+	struct layout_auto *auto_last;
 	/* How many trees of boxes the arena holds besides its own (each one that a tree took boxes from). */
 	unsigned reuse_age;
 	/* The bytes the last tree built whole took, which the arena holds besides what its dead boxes keep. */
@@ -1110,6 +1122,7 @@ void layout_box_model(struct layout_box *box, layout_unit containing_width);
 void layout_auto_margins(struct layout_box *box, layout_unit containing_width);
 int layout_replaced_is_canvas(const struct layout_box *box);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
+int layout_replaced_fills(const struct layout_box *box);
 /* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */
 int layout_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 /*
@@ -1196,7 +1209,7 @@ layout_containment(
 		bits &= ~(1U | 16U);
 	if (box->style->content_visibility != 0)
 		bits |= 2U | 4U | 8U;
-	if (box->style->content_visibility == 2 || box->unskipped)
+	if (box->style->content_visibility == 2 || box->unskipped || box->auto_skipped)
 		bits |= 1U | 2U | 4U | 8U;
 	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE)
 		bits &= ~(1U | 16U);
@@ -1209,18 +1222,19 @@ layout_containment(
 }
 
 /*
- * Whether content-visibility hidden skips the content of a box of a kind (enum layout_box_kind) and a style; item is 1
- * for an in-flow item of a flex or grid container, which is made a block whatever its display (a table stays a table).
+ * Whether content-visibility of a style (hidden, or auto) can skip the content of a box of a kind (enum layout_box_kind);
+ * hidden always does, auto while the content is not near the viewport (layout_auto_skips).  item is 1 for an in-flow item
+ * of a flex or grid container, which is made a block whatever its display (a table stays a table).
  * It applies where size containment can: not to an inline box that is not atomic, nor to a table's rows and row groups
  * (css-contain-2), nor to a table; a cell's content is skipped all the same.
  */
 static inline int
-layout_skips_content(
+layout_skippable(
 	int kind,
 	const struct css_style *style,
 	int item)
 {
-	if (style->content_visibility != 2)
+	if (style->content_visibility == 0)
 		return 0;
 	if (style->display == CSS_DISPLAY_TABLE || style->display == CSS_DISPLAY_INLINE_TABLE)
 		return 0;
@@ -1229,6 +1243,38 @@ layout_skips_content(
 	if (kind == LAYOUT_INLINE)
 		return 0;
 	return style->display != CSS_DISPLAY_TABLE_ROW && style->display != CSS_DISPLAY_TABLE_ROW_GROUP;
+}
+
+/* Whether content-visibility auto of a style skips the content of its element now: the page judges the elements of the document, and did not find it shown. */
+static inline int
+layout_auto_skips(
+	const struct dom_element *element,
+	const struct css_style *style)
+{
+	return style->content_visibility == 1 && element->node.document->auto_judged && element->auto_state != DOM_AUTO_SHOWN;
+}
+
+/* Whether the content of an element's box is skipped now (layout_skippable, by content-visibility hidden or auto). */
+static inline int
+layout_skips_content(
+	const struct dom_element *element,
+	int kind,
+	const struct css_style *style,
+	int item)
+{
+	int skippable;
+	int skips;
+
+	/* A box whose content can be skipped, by hidden always, */
+	skippable = layout_skippable(kind, style, item);
+	if (!skippable)
+		return 0;
+	if (style->content_visibility == 2)
+		return 1;
+
+	/* and by auto as the page judged the element. */
+	skips = layout_auto_skips(element, style);
+	return skips;
 }
 
 /* The density of the image a box shows (the image's pixels per CSS pixel; 1 unless the box's element named another). */
@@ -1251,6 +1297,16 @@ layout_bakes_scale(
 	return (box->first_child == NULL || box->svg_foreign) && box->lines == NULL;
 }
 
+/* Whether the content of a laid out box is skipped (it has no boxes in a tree that is not an unskipped one). */
+static inline int
+layout_box_skips(
+	const struct layout_box *box)
+{
+	return box->style->content_visibility == 2 || box->auto_skipped;
+}
+
+/* Tells whether the build skips the content of an element of a style, before its box is made. */
+int layout_element_skips(const struct dom_element *element, const struct css_style *style, const struct css_style *parent_style);
 int layout_contains_fixed(const struct layout_box *box);
 /* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */
 int layout_fixed_to_viewport(const struct layout_box *box);
@@ -1557,6 +1613,14 @@ layout_contained_size(
 	const struct layout_box *box,
 	int axis)
 {
+	const struct dom_element *element;
+
+	/* A box whose content is skipped has the size its element was last remembered with, when that is asked for (content-visibility auto always asks). */
+	if (box->node_element && (box->auto_skipped || (box->style->content_visibility == 2 && box->style->contain_intrinsic_auto[axis] != 0U))) {
+		element = (const struct dom_element *)box->node;
+		if ((element->auto_sized & (1U << axis)) != 0U)
+			return layout_from_px(element->auto_size[axis] * box->style->zoom_eff);
+	}
 	if (box->style->contain_intrinsic[axis].unit != CSS_UNIT_PX)
 		return 0;
 	return layout_from_px(box->style->contain_intrinsic[axis].value);

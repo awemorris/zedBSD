@@ -385,6 +385,7 @@ static const char *const pp_x86_64_predefines[] = {
 	"__WCHAR_TYPE__=int",
 	"__WCHAR_MAX__=2147483647",
 	"__WCHAR_MIN__=(-2147483647-1)",
+	"__SIZEOF_INT128__=16",
 	NULL
 };
 
@@ -437,6 +438,7 @@ static const char *const pp_arm64_predefines[] = {
 	"__WCHAR_TYPE__=unsigned int",
 	"__WCHAR_MAX__=4294967295U",
 	"__WCHAR_MIN__=0U",
+	"__SIZEOF_INT128__=16",
 	NULL
 };
 
@@ -456,6 +458,7 @@ static const char *const pp_riscv64_predefines[] = {
 	"__WCHAR_TYPE__=int",
 	"__WCHAR_MAX__=2147483647",
 	"__WCHAR_MIN__=(-2147483647-1)",
+	"__SIZEOF_INT128__=16",
 	NULL
 };
 

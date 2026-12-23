@@ -516,6 +516,9 @@ fonts_scan(
 
 	/* Each family's best composite, then its faces for the text. */
 	for (index = 0; index < font->family_count; index++) {
+		/* A generic family is none of the page's, whatever a face is named. */
+		if (((font->family_generics >> index) & 1U) != 0)
+			continue;
 		best = NULL;
 		for (member = 0; member < page->fonts.count; member++) {
 			face = *(struct page_font **)wb_vector_at(&page->fonts, member);

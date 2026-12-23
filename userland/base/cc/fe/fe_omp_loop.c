@@ -557,6 +557,11 @@ read_var_type(
 		zc_error(ctx->diag, loc, "an OpenMP loop variable of a _Bool, enumerated or bit-precise type is not supported");
 		return -1;
 
+	case FE_TY_INT128:
+	case FE_TY_UINT128:
+		zc_error(ctx->diag, loc, "an OpenMP loop variable of a 128-bit integer type is not supported");
+		return -1;
+
 	default:
 		zc_error(ctx->diag, loc, "the loop variable of a canonical loop must have an integer or pointer type");
 		return -1;
@@ -782,6 +787,7 @@ read_step(
 	int status;
 	int is_signed;
 	int is_integer;
+	int is_int128;
 
 	/* The increment has one of the forms. */
 	status = read_step_form(body, loop);
@@ -806,6 +812,12 @@ read_step(
 	is_integer = fe_type_is_integer(loop->step->type);
 	if (is_integer == 0) {
 		zc_error(ctx->diag, &body->step->loc, "the increment of a canonical loop must have the form ++, --, +=, -= or 'var = var + incr'");
+		return -1;
+	}
+
+	is_int128 = fe_type_is_int128(loop->step->type);
+	if (is_int128 != 0) {
+		zc_error(ctx->diag, &body->step->loc, "an OpenMP loop step of a 128-bit integer type is not supported");
 		return -1;
 	}
 

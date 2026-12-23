@@ -32,6 +32,8 @@ struct frame_load {
 	struct dom_element *element;
 	struct net_request *request;
 	struct net_response response;
+	/* When the loader's steps of the response happened, for the document's navigation entry. */
+	struct net_timing timing;
 	uint64_t epoch;
 	int ready;
 	int error;
@@ -1216,6 +1218,7 @@ frame_load_done(
 	}
 
 	/* Copies actual response metadata while the loader still owns the borrowed bytes. */
+	net_request_timing(request, &load->timing);
 	response = net_request_response(request);
 	load->response.status = response->status;
 	error = wb_buffer_append(&load->response.url, response->url.data, response->url.length);
@@ -2437,6 +2440,10 @@ frame_load_activate(
 			error = page_policy_install(window, load->response.status, (const char *)load->response.headers.data, load->response.headers.length, wb_buffer_string(&load->response.url));
 			if (error != 0)
 				goto release_roots;
+
+			/* The fetch of the document, for its navigation entry. */
+			page_navigation_timing(window, wb_buffer_string(&load->response.url), load->response.status, (const char *)load->response.content_type.data,
+			    load->response.content_type.length, load->response.body.length, &load->timing, "navigate");
 		}
 
 		/* Roots the executing child realm before the parser can invoke scripts. */
@@ -3185,14 +3192,13 @@ static int
 frame_load_events(
 	struct bind_window *window)
 {
-	int canceled;
 	int error;
 
 	/* Document readiness becomes interactive only after actual supported parsing. */
 	error = bind_window_update_ready_state(window, "interactive");
 	if (error != 0)
 		return error;
-	error = bind_fire_event(window, &window->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
+	error = bind_fire_dom_content_loaded(window);
 	if (error != 0)
 		return error;
 
@@ -3237,7 +3243,7 @@ frame_load_finish(
 	error = bind_window_update_ready_state(window, "complete");
 	if (error != 0)
 		return error;
-	error = bind_fire_event(window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
+	error = bind_fire_window_load(window);
 	if (error != 0)
 		return error;
 	bind_window_set_load_ended(window);

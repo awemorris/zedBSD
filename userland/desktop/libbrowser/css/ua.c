@@ -122,6 +122,8 @@ const char css_user_agent_sheet[] =
 	" box-sizing: border-box; }\n"
 	"input[type=radio] { margin: 3px 3px 0 5px; padding: 0; border: none; background-color: transparent;"
 	" box-sizing: border-box; }\n"
+	"input[type=range] { margin: 2px; padding: 0; border: none; cursor: default; color: #9d968e; }\n"
+	"input[type=range]:disabled { background-color: transparent; color: #c5c5c5; }\n"
 	"select { border: 1px outset light-dark(#767676, #858585); background-color: Field; }\n"
 	"optgroup { font-weight: bolder; }\n"
 	"option { font-weight: normal; display: block; padding-inline: 2px; padding-block: 0 1px; white-space: nowrap;"

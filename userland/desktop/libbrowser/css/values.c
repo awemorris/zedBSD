@@ -176,6 +176,13 @@ struct values_bg_layer {
 	struct css_value height;
 };
 
+/* What a layer being read belongs to: a background, a mask, or a mask that keeps nothing of it. */
+enum values_layer_kind {
+	VALUES_LAYER_BACKGROUND,
+	VALUES_LAYER_MASK,
+	VALUES_LAYER_CHECKED
+};
+
 /*
  * One operand of a calculation while it is read: a plain number, or a sum
  * of lengths.
@@ -1665,6 +1672,8 @@ static int values_background_position(struct css_parse *parse, const struct css_
 static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
 static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_image_named(const struct css_token *token);
+static int values_container_named(const struct css_token *tokens, size_t count);
 static int values_takes_length(int property);
 static int values_nonnegative(int property);
 static int values_flex(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -2241,14 +2250,19 @@ css_parse_property(
 		/* One length for both directions, or across then down. */
 		return values_pair(parse, CSS_PROP_BORDER_SPACING_X, CSS_PROP_BORDER_SPACING_Y, tokens, count, out, out_count);
 	case SHORT_CONTAINER:
-		/* container: a name, then a slash and the type (the name is not kept in this pass). */
+		/* container: the names (none, or one or more, which are not kept), then a slash and the type. */
 		first = (int)values_split_at(tokens, count, CSS_TOKEN_DELIM, '/');
+		if (!values_container_named(tokens, (size_t)first))
+			return EINVAL;
 		if ((size_t)first < count) {
 			first = (int)values_skip_space(tokens, count, (size_t)first + 1U);
 			return css_parse_value_as(parse, CSS_PROP_CONTAINER_TYPE, tokens + first, count - (size_t)first, out, out_count);
 		}
 
-		/* A name alone makes a container of no type. */
+		/* The names alone make a container of no type. */
+		value.kind = CSS_VALUE_KEYWORD;
+		value.keyword = CSS_CONTAINER_NORMAL;
+		values_add(out, out_count, CSS_PROP_CONTAINER_TYPE, &value);
 		return 0;
 	case SHORT_PLACE_ITEMS:
 		return values_place(parse, tokens, count, CSS_PROP_ALIGN_ITEMS, CSS_PROP_JUSTIFY_ITEMS, out, out_count);
@@ -2345,6 +2359,8 @@ values_system_font(
 	value.kind = CSS_VALUE_FAMILIES;
 	value.families = families;
 	value.family_count = 1;
+	value.family_generics = 1U;
+	value.family_face = CSS_FAMILY_SANS_SERIF;
 	values_add(out, out_count, CSS_PROP_FONT_FAMILY, &value);
 
 	/* Succeeded: the longhands are declared. */
@@ -8602,13 +8618,20 @@ values_families(
 	struct vm_string *names[CSS_DECLARED_FAMILIES];
 	struct vm_string **kept;
 	struct wb_units name;
+	const char *generic;
 	size_t index;
+	int quoted;
+	int face;
 	int error;
 
 	/* Reads each family between the commas. */
 	value->kind = CSS_VALUE_FAMILIES;
 	value->family_count = 0;
 	value->families = NULL;
+	value->family_generics = 0;
+	value->family_face = CSS_FAMILY_SERIF;
+	quoted = 0;
+	face = -1;
 	wb_units_init(&name);
 	index = 0;
 	while (index <= count) {
@@ -8616,8 +8639,24 @@ values_families(
 		if (index == count || tokens[index].type == CSS_TOKEN_COMMA) {
 			while (name.length > 0 && name.data[name.length - 1U] == ' ')
 				name.length--;
+
+			/* The first name the system has a face for picks the face, one past the most kept too. */
+			if (face < 0 && name.length != 0) {
+				face = css_family_face(name.data, name.length);
+				if (face >= 0)
+					value->family_face = (uint16_t)face;
+			}
 			if (name.length != 0 && value->family_count < CSS_DECLARED_FAMILIES) {
 				names[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
+
+				/* A generic family's keyword is kept in small letters; the same name in quotes is a family's own. */
+				generic = NULL;
+				if (names[value->family_count] != NULL && !quoted)
+					generic = css_family_generic(names[value->family_count]);
+				if (generic != NULL) {
+					names[value->family_count] = css_atom_from_ascii(parse->heap, generic);
+					value->family_generics = (uint16_t)(value->family_generics | 1U << value->family_count);
+				}
 				if (names[value->family_count] == NULL) {
 					wb_units_release(&name);
 					return ENOMEM;
@@ -8629,11 +8668,14 @@ values_families(
 
 			/* The next name starts empty. */
 			wb_units_clear(&name);
+			quoted = 0;
 			index++;
 			continue;
 		}
 
 		/* Identifiers and strings make the name; whitespace between words is one space. */
+		if (tokens[index].type == CSS_TOKEN_STRING)
+			quoted = 1;
 		if (tokens[index].type == CSS_TOKEN_IDENT || tokens[index].type == CSS_TOKEN_STRING) {
 			error = wb_units_append(&name, tokens[index].text, tokens[index].length);
 			if (error != 0) {
@@ -10069,10 +10111,14 @@ values_background_layer(
 	int last,
 	struct values_bg_layer *layer)
 {
-	return values_layer_of(parse, tokens, count, last, 0, layer);
+	return values_layer_of(parse, tokens, count, last, VALUES_LAYER_BACKGROUND, layer);
 }
 
-/* Reads one layer of the background shorthand, or of the mask shorthand (mask): no color or attachment, and its box, compositing and mode words are read and dropped. */
+/*
+ * Reads one layer of the background shorthand, or of the mask shorthand (mask is not VALUES_LAYER_BACKGROUND): no color or
+ * attachment, and its box, compositing and mode words are read and dropped.  A layer that is only checked
+ * (VALUES_LAYER_CHECKED) has an image function by its name alone, as its arguments may be ones that are not read here.
+ */
 static int
 values_layer_of(
 	struct css_parse *parse,
@@ -10188,6 +10234,15 @@ values_layer_of(
 			after_slash = 0;
 		}
 
+		/* An image function of a layer that is only checked. */
+		if (mask == VALUES_LAYER_CHECKED && values_image_named(&tokens[index])) {
+			if (image_seen)
+				return EINVAL;
+			image_seen = 1;
+			index += rest;
+			continue;
+		}
+
 		/* A gradient is an image. */
 		if (css_gradient_function(&tokens[index])) {
 			if (image_seen)
@@ -10246,6 +10301,12 @@ values_layer_of(
 
 		/* A mask's geometry box, compositing operator and mode are not kept. */
 		if (mask && values_keyword(values_mask_words, &tokens[index], &keyword)) {
+			index += rest;
+			continue;
+		}
+
+		/* The -webkit- form clips to the text, too. */
+		if (mask == VALUES_LAYER_CHECKED && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "text")) {
 			index += rest;
 			continue;
 		}
@@ -10526,6 +10587,12 @@ values_animation_single(
 		return value->ident == NULL ? ENOMEM : 0;
 	}
 	if (property == CSS_PROP_ANIMATION_DURATION || property == CSS_PROP_ANIMATION_DELAY) {
+		/* A duration of auto is no time, as an animation runs along the document's time. */
+		if (property == CSS_PROP_ANIMATION_DURATION && count == 1 && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "auto")) {
+			value->kind = CSS_VALUE_NUMBER;
+			value->number = 0.0f;
+			return 0;
+		}
 		if (values_time(tokens, count, &seconds) != count)
 			return EINVAL;
 		/* A calculated duration below zero is zero; a written one is wrong. */
@@ -10882,6 +10949,12 @@ values_animation_one(
 		any = 1;
 		if (tokens[index].type == CSS_TOKEN_COMMA)
 			return EINVAL;
+
+		/* The first time can be auto, which is no time; after one, auto is a name. */
+		if (times == 0 && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "auto")) {
+			times = 1;
+			continue;
+		}
 		used = values_time(tokens + index, count - index, &seconds);
 		if (used != 0) {
 			if (times == 0)
@@ -12211,7 +12284,10 @@ values_mask_pair(
 	return 0;
 }
 
-/* Parses the mask shorthand: its first layer's image, repeat, position and size, as a background layer's (its other words are dropped). */
+/*
+ * Parses the mask shorthand: its first layer's image, repeat, position and size, as a background layer's (its other words are
+ * dropped).  The layers after it are only checked.
+ */
 static int
 values_mask(
 	struct css_parse *parse,
@@ -12221,12 +12297,27 @@ values_mask(
 	size_t *made)
 {
 	struct values_bg_layer layer;
+	struct values_bg_layer scratch;
+	size_t next;
+	size_t start;
+	size_t length;
 	int error;
 
-	count = values_split_at(tokens, count, CSS_TOKEN_COMMA, 0);
-	error = values_layer_of(parse, tokens, count, 0, 1, &layer);
+	/* The first layer. */
+	next = 0;
+	values_list_next(tokens, count, &next, &start, &length);
+	error = values_layer_of(parse, tokens + start, length, 0, VALUES_LAYER_MASK, &layer);
 	if (error != 0)
 		return error;
+
+	/* The others, which must be layers too. */
+	while (values_list_next(tokens, count, &next, &start, &length)) {
+		error = values_layer_of(parse, tokens + start, length, 0, VALUES_LAYER_CHECKED, &scratch);
+		if (error != 0)
+			return error;
+	}
+
+	/* Declares every longhand of the shorthand that is kept. */
 	values_add(out, made, CSS_PROP_MASK_IMAGE, &layer.image);
 	values_add(out, made, CSS_PROP_MASK_REPEAT, &layer.repeat);
 	values_add(out, made, CSS_PROP_MASK_POSITION_X, &layer.x);
@@ -14426,6 +14517,27 @@ static const char *const values_content_images[] = {
 	"-webkit-gradient"
 };
 
+/* Tells whether a token starts a function that makes an image. */
+static int
+values_image_named(
+	const struct css_token *token)
+{
+	static const char *const others[] = { "-webkit-cross-fade", "paint", "light-dark" };
+	size_t entry;
+
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+	for (entry = 0; entry < sizeof(values_content_images) / sizeof(values_content_images[0]); entry++) {
+		if (css_ident_equal(token, values_content_images[entry]))
+			return 1;
+	}
+	for (entry = 0; entry < sizeof(others) / sizeof(others[0]); entry++) {
+		if (css_ident_equal(token, others[entry]))
+			return 1;
+	}
+	return 0;
+}
+
 /* The words that no counter or counter style is named. */
 static const char *const values_content_reserved[] = {
 	"initial",
@@ -14448,6 +14560,32 @@ values_content_is_reserved(
 			return 1;
 	}
 	return 0;
+}
+
+/* Tells whether tokens are the value of container-name: none alone, or names with white space between them. */
+static int
+values_container_named(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	size_t names;
+	int none;
+
+	names = 0;
+	none = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (tokens[index].type != CSS_TOKEN_IDENT || values_content_is_reserved(&tokens[index]))
+			return 0;
+		if (css_ident_equal(&tokens[index], "and") || css_ident_equal(&tokens[index], "or") || css_ident_equal(&tokens[index], "not"))
+			return 0;
+		if (css_ident_equal(&tokens[index], "none"))
+			none = 1;
+		names++;
+	}
+	return names != 0 && (!none || names == 1U);
 }
 
 /*

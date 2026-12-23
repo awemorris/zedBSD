@@ -1344,6 +1344,13 @@ check_integer_argument(
 	} else if (width == 64) {
 		if ((bits >> 63) != 0)
 			is_negative = 1;
+	} else if (width == 128) {
+		if ((value.bits_high >> 63) != 0)
+			is_negative = 1;
+
+		/* A value that 64 bits do not hold is not zero. */
+		if (value.bits_high != 0)
+			bits = 1;
 	}
 
 	status = fe_type_is_signed(ctx, value.type);

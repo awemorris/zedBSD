@@ -1768,7 +1768,6 @@ ghci_cp_fence_poll(
 	uint64_t completed;
 	uint32_t status;
 	uint32_t enable;
-	uint32_t last;
 	unsigned count;
 	unsigned interrupts;
 	int taken;
@@ -1806,14 +1805,12 @@ ghci_cp_fence_poll(
 	/* The first ten times, and then one in a hundred, say what the registers held. */
 	if (count <= 10U || count % 100U == 0U) {
 		enable = ghci_read(device, GHCI_REG_IRQ_ENABLE);
-		last = ghci_read(device, GHCI_REG_FENCE_LAST);
-		kern_logf("ghci: %s: fence %llu passed without its interrupt (completed %llu, irq status %08x, enable %08x, fence_last %08x, interrupts %u, taken %u)\n",
+		kern_logf("ghci: %s: fence %llu passed without its interrupt (completed %llu, irq status %08x, enable %08x, interrupts %u, taken %u)\n",
 		    device->name,
 		    (unsigned long long)word,
 		    (unsigned long long)completed,
 		    (unsigned)status,
 		    (unsigned)enable,
-		    (unsigned)last,
 		    interrupts,
 		    count);
 	}
@@ -1854,7 +1851,7 @@ ghci_cp_log_isolate(
 
 	/* The device's side. */
 	word = ghci_fence_read(device);
-	kern_logf("ghci: %s: isolating session %u: last seq %llu gen %llu, completed %llu, page %llu, issued %llu, irq status %08x enable %08x, rptr %u wptr %u, fence_last %08x, interrupts %u, polled %u\n",
+	kern_logf("ghci: %s: isolating session %u: last seq %llu gen %llu, completed %llu, page %llu, issued %llu, irq status %08x enable %08x, rptr %u wptr %u, interrupts %u, polled %u\n",
 	    device->name,
 	    slot,
 	    (unsigned long long)last->seq,
@@ -1866,7 +1863,6 @@ ghci_cp_log_isolate(
 	    (unsigned)ghci_read(device, GHCI_REG_IRQ_ENABLE),
 	    (unsigned)ghci_read(device, GHCI_REG_RING_RPTR),
 	    (unsigned)ghci_read(device, GHCI_REG_RING_WPTR),
-	    (unsigned)ghci_read(device, GHCI_REG_FENCE_LAST),
 	    interrupts,
 	    polled);
 }

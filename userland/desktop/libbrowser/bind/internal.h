@@ -316,6 +316,9 @@ struct bind_scroll_pending {
 	int kind;
 };
 
+/* How many BarProp attributes a Window has: locationbar, menubar, personalbar, scrollbars, statusbar and toolbar. */
+#define BIND_BAR_PROPS	6
+
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -385,6 +388,7 @@ struct bind_window {
 	struct vm_object *prototypes[BIND_INTERFACES];
 	struct vm_object *console;
 	struct vm_cell *listeners;
+	/* The timers (struct bind_timer, traced), a heap by the order they run in: only timer.c changes it. */
 	struct wb_vector timers;
 	/* The first timer of each bucket of the timers' numbers (its place counted from 1; 0: empty), a power of two of buckets; a timer of number 0 is in none. */
 	uint32_t *timer_buckets;
@@ -513,6 +517,9 @@ struct bind_window {
 	struct vm_string *status_text;
 	/* window.styleMedia, made when it is first read (NULL until then). */
 	struct vm_object *style_media;
+	/* The BarProp objects of window.locationbar and the others, and window.external, each made at its first read. */
+	struct vm_object *bar_props[BIND_BAR_PROPS];
+	struct vm_object *external;
 	/* The event whose listener runs now, which window.event reads (NULL: none). */
 	struct vm_cell *current_event;
 	struct bind_request_pending *requests;
@@ -574,6 +581,8 @@ struct bind_window {
 	struct vm_cell *subtle_registry;
 	/* The window's performance buffer (bind/environment.c), where resource entries are made without the performance object; NULL until made; traced. */
 	struct vm_cell *performance_timeline;
+	/* The window's own structuredClone (bind/environment.c), which copies the detail of marks and measures whatever the page puts in its place; NULL when not made; traced. */
+	struct vm_cell *structured_clone;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
@@ -1407,6 +1416,23 @@ int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, 
 
 /* The geometry of elements and the window's scrolling (geometry.c). */
 int bind_geometry_install(struct bind_window *window);
+/* Makes DOMRect inherit from DOMRectReadOnly, which the table has made (geometry.c). */
+int bind_geometry_inherit(struct bind_window *window, struct vm_function *const *constructors);
+/* The members of DOMRectReadOnly the table gives it (geometry.c). */
+int bind_dom_rect_readonly_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_rect_readonly_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_rect_to_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_rect_readonly_from_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* QuotaExceededError and DOMError, whose interfaces the table makes (exception.c). */
+int bind_quota_exceeded_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_quota_exceeded_quota(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_quota_exceeded_requested(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_error_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_error_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_error_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* BarProp's visible and External's two operations (window-legacy.c). */
+int bind_window_bar_prop_visible(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_external_ignore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_element_padding_origin(struct bind_window *window, struct dom_element *element, double *x, double *y);
 int bind_element_layer_origin(struct bind_window *window, struct dom_element *element, int *found, double *x, double *y);
 void bind_window_scroll(const struct bind_window *window, double *x, double *y);
@@ -1446,7 +1472,15 @@ int bind_crypto_subtle(struct vm_realm *realm, vm_value this_value, const vm_val
 
 /* The window's environment: navigator, screen, performance, location and Image (environment.c). */
 int bind_environment_install(struct bind_window *window);
-void bind_environment_rebase_timing(struct bind_window *window);
+/* The members of the performance interfaces the table gives natives (environment.c). */
+int bind_performance_entry_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_legacy_navigation_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_legacy_navigation_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_measure_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_navigation_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_resource_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_timing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_performance_timing_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 double bind_epoch_milliseconds(void);
 int bind_document_create_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_location_part(struct bind_window *window, int part, vm_value *value);
@@ -1716,6 +1750,8 @@ int bind_handler_attribute_changed(struct bind_window *window, struct dom_elemen
 /* The timers (timer.c). */
 void bind_timers_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_timers_drop(struct bind_window *window);
+/* Adds a timer to the window's queue; one of the browser's own tasks has the number 0. */
+int bind_timer_push(struct bind_window *window, const struct bind_timer *timer);
 int bind_set_timeout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_interval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

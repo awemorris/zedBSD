@@ -544,7 +544,7 @@ layout_ahead_close(
 
 		/* What the pass counted. */
 		fprintf(stderr, "layout-style-ahead: pass=%s mode=%s computed=%llu kept=%llu stopped=%llu stop_container=%llu stop_clock=%llu "
-		    "stop_visited=%llu stop_root=%llu stop_record=%llu stop_suppressed=%llu failed=%llu hits=%llu consumed=%llu own=%llu "
+		    "stop_visited=%llu stop_root=%llu stop_record=%llu stop_suppressed=%llu stop_form=%llu failed=%llu hits=%llu consumed=%llu own=%llu "
 		    "compared=%llu lane_differs=%llu mispredicted=%llu parent_differs=%llu unused=%llu unvisited=%llu capped=%llu "
 		    "skipped=%llu discarded=%llu lane_violations=%llu bytes=%zu results_max=%llu us=%lld "
 		    "stop_readonly=%llu forks=%llu tasks=%llu lanes=%u lane_ns=%llu weigh_us=%lld locks=%llu atom_locks=%llu "
@@ -555,6 +555,7 @@ layout_ahead_close(
 		    (unsigned long long)counts->stops[CSS_STOP_CONTAINER], (unsigned long long)counts->stops[CSS_STOP_CLOCK],
 		    (unsigned long long)counts->stops[CSS_STOP_VISITED], (unsigned long long)counts->stops[CSS_STOP_ROOT],
 		    (unsigned long long)counts->stops[CSS_STOP_RECORD], (unsigned long long)counts->stops[CSS_STOP_SUPPRESSED],
+		    (unsigned long long)counts->stops[CSS_STOP_FORM],
 		    (unsigned long long)counts->failed, (unsigned long long)counts->hits, (unsigned long long)counts->consumed,
 		    (unsigned long long)counts->own, (unsigned long long)counts->compared, (unsigned long long)counts->lane_differs,
 		    (unsigned long long)counts->mispredicted, (unsigned long long)counts->parent_differs, (unsigned long long)counts->unused,
@@ -2446,7 +2447,6 @@ ahead_children_wanted(
 {
 	struct layout_kind kind;
 	int open;
-	int item;
 	int imaged_kind;
 	int contents;
 	int childless;
@@ -2459,6 +2459,8 @@ ahead_children_wanted(
 	if (ahead->pass == LAYOUT_AHEAD_RESTYLE) {
 		contents = given->display == CSS_DISPLAY_CONTENTS;
 		childless = layout_element_restyle_childless(element, contents);
+		if (!childless)
+			childless = layout_element_skips(element, given, parent_style);
 		return childless ? AHEAD_BELOW_NONE : AHEAD_BELOW_ALL;
 	}
 
@@ -2485,9 +2487,7 @@ ahead_children_wanted(
 		return AHEAD_BELOW_ALL;
 
 	/* The content of a box with content-visibility hidden is skipped; an item of a flex or grid container is a block (one whose parent is display: contents is not told, and has its children's styles computed for nothing). */
-	item = !kind.out_of_flow && (parent_style->display == CSS_DISPLAY_FLEX || parent_style->display == CSS_DISPLAY_INLINE_FLEX ||
-	    parent_style->display == CSS_DISPLAY_GRID || parent_style->display == CSS_DISPLAY_INLINE_GRID);
-	if (layout_skips_content(kind.kind, given, item))
+	if (layout_element_skips(element, given, parent_style))
 		return AHEAD_BELOW_NONE;
 
 	/*

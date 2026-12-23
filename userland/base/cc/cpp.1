@@ -791,6 +791,18 @@ be given to
 and they do nothing; the text is the same as without them, as with
 .BR "cc \-E" .
 .TP
+.B \-v
+Write to the standard error a line with the name the command was called by, the
+version and the target, then preprocess as without the option.
+.TP
+.B \-\-version
+Write to the standard output a line with the name the command was called by and
+the version, then a line
+.B "Target:"
+with the target triple, and succeed.
+The input is not read, not even the standard input.
+A usage error on the same line still counts.
+.TP
 .B \-E
 The command only preprocesses.
 .TP

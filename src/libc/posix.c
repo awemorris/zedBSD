@@ -11046,8 +11046,11 @@ iso_week(
 	int iso_weekday = value->tm_wday == 0 ? 7 : value->tm_wday;
 
 	*year = value->tm_year + 1900;
-	*week = (value->tm_yday + 10 - iso_weekday) / 7;
-	/* Handles the week condition. */
+
+	/* Week 1 has the first Thursday of the year; tm_yday counts from 0. */
+	*week = (value->tm_yday + 11 - iso_weekday) / 7;
+
+	/* The days at either end may be in a week of the year beside it. */
 	if (*week < 1) {
 		(*year)--;
 		*week = iso_weeks_in_year(*year);

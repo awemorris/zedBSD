@@ -35,7 +35,7 @@ make -C apps/keiland/linux clean
 ```
 
 `bin/` は app と compositor 、`sbin/` は zedBSD 独自の base の命令（`passkey`）、`lib/` は共有 library、`libexec/` は IME、`share/` は font・辞書・wallpaper、`etc/keiland/apps.conf` は App Home の一覧。
-wallpaper は `KEILAND_LINUX_WALLPAPER=/absolute/path/picture.png`（PNG か JPEG。`share/keiland/wallpaper.png` に入る）で build 時に指定できる。既定は build で作る `share/keiland/wallpapers/Dawn.png`。ユーザー画像は git に入れない。
+wallpaper は `KEILAND_LINUX_WALLPAPER=/absolute/path/picture.png`（PNG か JPEG。`share/keiland/wallpaper.png` に入る）で build 時に指定できる。既定は tree の `userland/desktop/wallpapers/Dawn.png`。ユーザー画像は git に入れない。
 
 ## Text console からの起動
 

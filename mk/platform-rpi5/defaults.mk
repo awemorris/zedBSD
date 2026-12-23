@@ -226,6 +226,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	ssh \
 	stat \
 	strings \
+	strip \
 	stty \
 	su \
 	sudo \
