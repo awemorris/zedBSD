@@ -21,7 +21,7 @@
 #include <features.h>
 
 #if __LIBC_C99_VISIBLE && \
-    (!defined(__ZEDBSD_CC__) || \
+    (!defined(__ZCC__) || \
     (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L))
 
 #ifdef __cplusplus
@@ -37,7 +37,7 @@ extern "C" {
  * value (an infinite or NaN y makes a NaN real part), so each compiler's
  * builtin that makes a complex value from its two parts is used.
  */
-#if defined(__ZEDBSD_CC__)
+#if defined(__ZCC__)
 #define _Complex_I	__zcc_complex(0.0f, 1.0f)
 #define CMPLX(x, y)	__zcc_complex((double)(x), (double)(y))
 #define CMPLXF(x, y)	__zcc_complex((float)(x), (float)(y))

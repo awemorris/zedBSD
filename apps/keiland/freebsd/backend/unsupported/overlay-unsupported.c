@@ -36,6 +36,18 @@ kl_backend_gpu_overlay_query(
 }
 
 /*
+ * Reports that nothing was refused: no state is ever scheduled.
+ */
+VkResult
+kl_backend_gpu_overlay_answer(
+	VkSwapchainKHR swapchain)
+{
+	/* No state waits for a decision. */
+	(void)swapchain;
+	return VK_SUCCESS;
+}
+
+/*
  * Imports nothing: there is no plane to show a buffer on.
  */
 VkResult

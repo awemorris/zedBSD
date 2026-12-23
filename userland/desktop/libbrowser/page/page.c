@@ -4849,12 +4849,20 @@ page_animation_catch_up(
 	void *context)
 {
 	struct page *page;
+	int moves;
 
 	page = context;
 	if (page->now <= page->motion_time)
 		return;
 	page->motion_time = page->now;
-	if (page->motions != NULL && css_motions_running(page->motions))
+	if (page->motions == NULL)
+		return;
+
+	/* One that asks for no frames changes too as its delay or its time ends, which is when its events come. */
+	moves = css_motions_running(page->motions);
+	if (!moves)
+		moves = css_motions_change_due(page->motions);
+	if (moves)
 		(void)css_motions_mark(page->motions, NULL, NULL);
 }
 

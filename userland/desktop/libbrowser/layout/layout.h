@@ -425,6 +425,8 @@ struct layout_box {
 	 * the parent's padding edge.
 	 */
 	int cb_set;
+	/* The static position is aligned in that whole area; its extent past an auto edge is known only once the grid has its final size. */
+	int static_fills_cb;
 	int cb_left_auto;
 	int cb_right_auto;
 	int cb_top_auto;

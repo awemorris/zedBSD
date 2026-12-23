@@ -318,6 +318,8 @@ shell_present_frame(
 	VkFence fence;
 	uint32_t image;
 	VkResult error;
+	uint64_t acquire_begin;
+	uint64_t acquire_waited;
 	double drawn;
 	int scrolled;
 	int wanted;
@@ -332,7 +334,14 @@ shell_present_frame(
 	/* The image to draw into, once the compositor has given one back (a tenth of a second at most, so that the drawing thread can be stopped). */
 	*serial = 0;
 	present->operation = "vkAcquireNextImageKHR";
+	acquire_begin = kl_clock_us();
 	error = vkAcquireNextImageKHR(present->device, present->swapchain, PRESENT_ACQUIRE_TIMEOUT, present->acquired, VK_NULL_HANDLE, &image);
+
+	/* How long it took, counted whether or not an image came (the statistics add it up). */
+	acquire_waited = kl_clock_us() - acquire_begin;
+	present->acquire_wait_us += acquire_waited;
+	if (acquire_waited > present->acquire_wait_max_us)
+		present->acquire_wait_max_us = acquire_waited;
 	if (error != VK_SUCCESS && error != VK_SUBOPTIMAL_KHR)
 		return error;
 

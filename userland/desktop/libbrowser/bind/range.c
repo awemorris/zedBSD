@@ -2792,6 +2792,23 @@ range_insert_native(
 	return 0;
 }
 
+/* The write barrier after the boundaries of a live range moved: the nodes they name, with no allocation since. */
+static void
+range_barrier(
+	struct range_state *state)
+{
+	struct vm_heap *heap;
+
+	/* A range that was never committed names nothing. */
+	if (state->start.node == NULL)
+		return;
+	heap = state->start.node->document->heap;
+	vm_heap_barrier(heap, &state->cell, state->start.node);
+	vm_heap_barrier(heap, &state->cell, state->start.child);
+	vm_heap_barrier(heap, &state->cell, state->end.node);
+	vm_heap_barrier(heap, &state->cell, state->end.child);
+}
+
 /* Prepares the actual current Document subscription before publishing either prospective boundary. */
 static int
 range_commit(
@@ -2828,6 +2845,7 @@ range_commit(
 	previous = state->subscription;
 	state->start = start;
 	state->end = end;
+	range_barrier(state);
 	state->subscription = subscription;
 	dom_removal_rebind_root(subscription, start.node);
 
@@ -2859,6 +2877,7 @@ range_removed(
 	index = SIZE_MAX;
 	range_repair_point(&state->start, node, parent, &index);
 	range_repair_point(&state->end, node, parent, &index);
+	range_barrier(state);
 
 	/* Only the weak associated node changes during notification; no list or owner count changes. */
 	dom_removal_rebind_root(state->subscription, state->start.node);
@@ -2887,6 +2906,7 @@ range_text_split(
 	state = context;
 	range_repair_split(&state->start, node, created, parent, offset);
 	range_repair_split(&state->end, node, created, parent, offset);
+	range_barrier(state);
 	dom_removal_rebind_root(state->subscription, state->start.node);
 
 	/* Succeeded: later detached adoption follows the actual post-split start container. */
@@ -2951,6 +2971,7 @@ range_text_merge(
 	state = context;
 	range_repair_merge(&state->start, node, merged, parent, offset);
 	range_repair_merge(&state->end, node, merged, parent, offset);
+	range_barrier(state);
 	dom_removal_rebind_root(state->subscription, state->start.node);
 
 	/* Succeeded: later detached adoption follows the actual post-merge start container. */
@@ -3016,6 +3037,7 @@ range_inserted(
 	state = context;
 	range_repair_insert(&state->start, node, parent);
 	range_repair_insert(&state->end, node, parent);
+	range_barrier(state);
 
 	/* Succeeded: endpoint containers and the token's weak root association remain unchanged. */
 	return;

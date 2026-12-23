@@ -323,11 +323,13 @@ struct cascade_ancestor {
 /*
  * What cascade_author_decorates notes of a property: a revert took away all the page's values of it, or (else) the
  * layer whose values a revert-layer took away.  The layers are numbered from 1; the unlayered rules and the style
- * attribute have numbers of their own.
+ * attribute have numbers of their own, and the attributes that are presentational hints are below them all (in the
+ * inner-most tree).
  */
 #define CASCADE_REVERTED_ALL		0xffffffffU
 #define CASCADE_LAYER_UNLAYERED		0x40000000U
 #define CASCADE_LAYER_ATTRIBUTE		0x40000001U
+#define CASCADE_LAYER_HINT		(-1)
 
 /* Those of the values in them. */
 #define CASCADE_PSEUDO_VALUE \
@@ -976,6 +978,8 @@ struct cascade_match {
 	uint64_t order;
 	/* The declaration comes from a shadow tree (its sheet's, or its element's own style): that tree's root. */
 	int scoped;
+	/* The number from 1 of the match before it in the list that sets the same property, 0 for none (cascade_link_properties). */
+	uint32_t earlier;
 	const struct dom_node *tree;
 };
 
@@ -4878,23 +4882,153 @@ cascade_line_pixels(const struct css_style *style)
 	return style->font_size * 1.2f;
 }
 
-/* The declaration to apply for a match: a revert of an author declaration is the user agent's winning declaration of the property. */
-static const struct css_declaration *
-cascade_reverted(
+/*
+ * The layer a declaration of the page is in, as revert-layer counts them: a later one is more, whatever the importance (the weights
+ * of the important ones run the other way), and the style attribute's is above them all.
+ */
+static uint32_t
+cascade_match_layer(
+	const struct cascade_match *match)
+{
+	/* The style attribute. */
+	if (match->specificity == 0xffffffffU)
+		return CASCADE_LAYER_ATTRIBUTE;
+
+	/* A rule's layer, the important ones' weights turned round. */
+	if (match->rank == RANK_AUTHOR_IMPORTANT)
+		return CASCADE_LAYER_UNLAYERED - match->layer;
+	return match->layer;
+}
+
+/* Tells whether a declaration of the page is a revert or a revert-layer, whose value is that of a declaration below it. */
+static int
+cascade_reverts(
+	const struct cascade_match *match)
+{
+	/* The user agent's sheet has none. */
+	if (match->declaration->value.kind != CSS_VALUE_UNSET || match->declaration->value.keyword == 0)
+		return 0;
+	return match->rank == RANK_AUTHOR || match->rank == RANK_AUTHOR_IMPORTANT;
+}
+
+/* Tells whether a declaration is one a revert or a revert-layer goes down to: the user agent's, or for a revert-layer one of a layer below. */
+static int
+cascade_reverts_to(
+	const struct cascade_match *match,
+	const struct cascade_match *below)
+{
+	/* The user agent's is below all of the page's. */
+	if (below->rank == RANK_USER_AGENT)
+		return 1;
+	if (match->declaration->value.keyword == 1)
+		return 0;
+
+	/* An inner tree's layers are below the outer one's. */
+	if (below->scoped != match->scoped)
+		return below->scoped;
+	return cascade_match_layer(below) < cascade_match_layer(match);
+}
+
+/*
+ * Links each match of a sorted list to the one before it that sets the same property, by its name or by the flow-relative one that
+ * stands for it in the style's final flow.  cascade_reverted_linked then need not search the whole list for each declaration.
+ */
+static void
+cascade_link_properties(
+	const struct css_style *style,
+	struct cascade_match *matches,
+	size_t count)
+{
+	uint32_t last[CSS_PROP_COUNT];
+	size_t index;
+	int property;
+
+	/* No property has been met yet. */
+	memset(last, 0, sizeof(last));
+
+	/* Links the matches in cascade order. */
+	for (index = 0; index < count; index++) {
+		/* Custom properties are not longhands of the list, and have no links. */
+		matches[index].earlier = 0U;
+		property = cascade_margin_property(matches[index].declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+		if (property < 0 || property >= CSS_PROP_COUNT)
+			continue;
+
+		/* The match met last for the property is the one before this. */
+		matches[index].earlier = last[property];
+		last[property] = (uint32_t)index + 1U;
+	}
+}
+
+/* The match whose declaration is applied for a match, as cascade_reverted tells it, by the links of cascade_link_properties. */
+static const struct cascade_match *
+cascade_reverted_linked(
 	const struct cascade_match *matches,
 	size_t index)
 {
-	const struct css_declaration *declaration;
-	size_t earlier;
+	const struct cascade_match *match;
+	uint32_t earlier;
 
-	declaration = matches[index].declaration;
-	if (declaration->value.kind != CSS_VALUE_UNSET || declaration->value.keyword != 1 || matches[index].rank != RANK_AUTHOR)
-		return declaration;
-	for (earlier = index; earlier > 0; earlier--) {
-		if (matches[earlier - 1U].rank == RANK_USER_AGENT && matches[earlier - 1U].declaration->property == declaration->property)
-			return matches[earlier - 1U].declaration;
+	/* Nearly every declaration has a value of its own (a list with no other kind has no links). */
+	match = &matches[index];
+	if (!cascade_reverts(match))
+		return match;
+
+	/* Goes down the matches of the property, on from another revert-layer or revert that wins there. */
+	for (earlier = match->earlier; earlier != 0U; earlier = matches[earlier - 1U].earlier) {
+		if (!cascade_reverts_to(match, &matches[earlier - 1U]))
+			continue;
+		match = &matches[earlier - 1U];
+		if (!cascade_reverts(match))
+			return match;
 	}
-	return declaration;
+
+	/* Nothing below sets the property. */
+	return match;
+}
+
+/*
+ * The match whose declaration is applied for a match: itself, or for a revert or a revert-layer the winning one of those it goes
+ * down to that set the same property, by its name or by the flow-relative one that stands for it.  With none there, the keyword is
+ * left, which is applied as unset.  It searches the list, for the few properties computed before the matches are linked.
+ */
+static const struct cascade_match *
+cascade_reverted(
+	const struct css_style *style,
+	const struct cascade_match *matches,
+	size_t index)
+{
+	const struct cascade_match *match;
+	int property;
+	int other;
+
+	/* Nearly every declaration has a value of its own. */
+	match = &matches[index];
+	if (!cascade_reverts(match))
+		return match;
+
+	/* Goes down the list, on from another revert-layer or revert that wins there. */
+	property = cascade_margin_property(match->declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+	for (; index > 0; index--) {
+		if (!cascade_reverts_to(match, &matches[index - 1U]))
+			continue;
+
+		/* The property it sets, which one that still waits for var() names apart. */
+		other = matches[index - 1U].declaration->property;
+		if (other == CSS_PROP_PENDING)
+			other = matches[index - 1U].declaration->pending_property;
+		other = cascade_margin_property(other, style->writing_mode, style->direction, style->writing_sideways);
+		if (other != property)
+			continue;
+
+		/* Its value stands, unless it goes further down itself. */
+		match = &matches[index - 1U];
+		if (!cascade_reverts(match))
+			return match;
+	}
+
+	/* Nothing below sets the property. */
+	return match;
 }
 
 /*
@@ -5037,14 +5171,8 @@ cascade_author_decorates(
 		/* A flow-relative property is the physical one it stands for. */
 		property = cascade_margin_property(match->declaration->property, style->writing_mode, style->direction, style->writing_sideways);
 
-		/* Takes the declaration's layer; the weights of the important ones run the other way. */
-		layer = match->layer;
-		if (match->rank == RANK_AUTHOR_IMPORTANT)
-			layer = CASCADE_LAYER_UNLAYERED - match->layer;
-		if (match->specificity == 0xffffffffU)
-			layer = CASCADE_LAYER_ATTRIBUTE;
-
 		/* One a revert or a revert-layer above it took away gives nothing. */
+		layer = cascade_match_layer(match);
 		if (reverted[property] == CASCADE_REVERTED_ALL || reverted[property] == layer)
 			continue;
 
@@ -5078,10 +5206,12 @@ cascade_compute(
 {
 	struct css_transform_op pending;
 	struct cascade_match *matches;
+	const struct cascade_match *applied;
 	struct wb_vector list;
 	struct wb_arena scratch;
 	unsigned char held[(CSS_PROP_COUNT + 7) / 8 <= CSS_STYLE_HELD_BYTES ? (CSS_PROP_COUNT + 7) / 8 : -1];
 	int any_held;
+	int reverts;
 	int inside;
 	int decorates;
 	int key;
@@ -5359,11 +5489,11 @@ cascade_compute(
 		    matches[index].declaration->property == CSS_PROP_TRANSITION_DELAY)
 			font_compared = 1;
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE)
-			font_size = cascade_reverted(matches, index);
+			font_size = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_FONT_FAMILY)
-			font_family = cascade_reverted(matches, index);
+			font_family = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
-			line_height = cascade_reverted(matches, index);
+			line_height = cascade_reverted(style, matches, index)->declaration;
 	}
 
 	/*
@@ -5462,23 +5592,40 @@ cascade_compute(
 		return error;
 	}
 
-	/* The final inherited flow determines which physical edge every logical margin uses. */
+	/*
+	 * The final inherited flow determines which physical edge every logical margin uses.  The user agent's sheet sets it only for
+	 * the dir attribute, which other browsers take as the page's hint: a revert passes it by, and a revert-layer does not.
+	 */
 	for (index = 0; index < list.count; index++) {
-		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
-		    matches[index].declaration->property == CSS_PROP_DIRECTION)
-			cascade_apply(engine, style, parent, matches[index].declaration);
+		if (matches[index].declaration->property != CSS_PROP_WRITING_MODE &&
+		    matches[index].declaration->property != CSS_PROP_DIRECTION)
+			continue;
+		applied = &matches[index];
+		if (applied->declaration->value.keyword != 1)
+			applied = cascade_reverted(style, matches, index);
+		cascade_apply(engine, style, parent, applied->declaration);
 	}
 
 	/* An animation does not move a property an !important declaration sets (those come after the animations in the cascade). */
 	memset(held, 0, sizeof(held));
 	any_held = 0;
+	reverts = 0;
 	for (index = 0; index < list.count; index++) {
+		/* Notes whether some declaration takes the value of another below it. */
+		if (cascade_reverts(&matches[index]))
+			reverts = 1;
+
+		/* Notes the property an !important declaration holds. */
 		key = cascade_animation_held_key(style, matches[index].declaration->property);
 		if (!matches[index].declaration->important || key < 0)
 			continue;
 		held[key / 8] |= (unsigned char)(1U << (key % 8));
 		any_held = 1;
 	}
+
+	/* The declarations of a property are linked for those that go down to one below. */
+	if (reverts)
+		cascade_link_properties(style, matches, list.count);
 
 	/* Then every other declaration in order, the later winning. */
 	for (index = 0; index < list.count; index++) {
@@ -5491,14 +5638,15 @@ cascade_compute(
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
 		    matches[index].declaration->property == CSS_PROP_DIRECTION)
 			continue;
-		engine->work.apply_tree = matches[index].tree;
-		cascade_apply(engine, style, parent, cascade_reverted(matches, index));
+		applied = cascade_reverted_linked(matches, index);
+		engine->work.apply_tree = applied->tree;
+		cascade_apply(engine, style, parent, applied->declaration);
 		engine->work.apply_tree = NULL;
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
-		if (matches[index].scoped && matches[index].declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
+		if (applied->scoped && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
 			style->view_transition_name = NULL;
-		if (matches[index].scoped && matches[index].declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
+		if (applied->scoped && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
 			style->view_transition_class = NULL;
 	}
 
@@ -5651,10 +5799,10 @@ cascade_compute(
 	    (style->writing_mode != parent->writing_mode || style->writing_sideways != parent->writing_sideways))
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
 
-	/* A progress bar or a meter that would be an inline box is an inline block, and one with no box of its own is not shown. */
+	/* A progress bar or a meter that would be an inline box is an inline block (unless its appearance is none), and one with no box of its own is not shown. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
-		if (style->display == CSS_DISPLAY_INLINE)
+		if (style->display == CSS_DISPLAY_INLINE && style->appearance != CSS_APPEARANCE_NONE)
 			style->display = CSS_DISPLAY_INLINE_BLOCK;
 		else if (style->display == CSS_DISPLAY_CONTENTS)
 			style->display = CSS_DISPLAY_NONE;
@@ -6889,7 +7037,7 @@ cascade_hint_add(
 			return error;
 		if (error != 0)
 			continue;
-		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, 0, order, 0);
+		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, CASCADE_LAYER_HINT, order, NULL);
 		if (error != 0)
 			return error;
 		order += count;
@@ -8406,6 +8554,7 @@ cascade_add_declarations(
 	/* Each declaration with its rank. */
 	for (index = 0; index < count; index++) {
 		match.scoped = tree != NULL;
+		match.earlier = 0U;
 		match.tree = tree;
 		match.declaration = &declarations[index];
 		match.specificity = specificity;
@@ -8413,6 +8562,12 @@ cascade_add_declarations(
 		match.layer = layer != 0 ? (uint32_t)layer : 0x40000000U;
 		if (declarations[index].important)
 			match.layer = layer != 0 ? 0x40000000U - (uint32_t)layer : 0U;
+
+		/* A hint is below all the page's rules, those of the inner trees too. */
+		if (layer == CASCADE_LAYER_HINT) {
+			match.scoped = 1;
+			match.layer = 0U;
+		}
 		match.order = order + (uint64_t)index;
 		if (origin == CSS_ORIGIN_USER_AGENT) {
 			match.rank = RANK_USER_AGENT;
@@ -10641,7 +10796,7 @@ cascade_color_scheme_early(
 			winner = index;
 	}
 	if (winner < count) {
-		declaration = cascade_reverted(matches, winner);
+		declaration = cascade_reverted(style, matches, winner)->declaration;
 		if (declaration->property != CSS_PROP_PENDING) {
 			cascade_apply(engine, style, parent, declaration);
 		} else {
@@ -17513,8 +17668,8 @@ cascade_apply(
 	value = &declaration->value;
 	property = cascade_margin_property(declaration->property, style->writing_mode, style->direction, style->writing_sideways);
 
-	/* An outline-style the declarations set, other than a revert to the user agent's, replaces the focus ring. */
-	if (property == CSS_PROP_OUTLINE_STYLE && !(value->kind == CSS_VALUE_UNSET && value->keyword == 1))
+	/* An outline-style the declarations set, other than a revert or a revert-layer that nothing below answers, replaces the focus ring. */
+	if (property == CSS_PROP_OUTLINE_STYLE && !(value->kind == CSS_VALUE_UNSET && value->keyword != 0))
 		style->outline_style_declared = 1;
 
 	if (value->kind == CSS_VALUE_INHERIT || value->kind == CSS_VALUE_UNSET) {
@@ -17630,6 +17785,10 @@ cascade_apply(
 			style->outline_width = 3.0f * engine->work.zoom_eff;
 		if (property == CSS_PROP_COLUMN_RULE_WIDTH)
 			style->column_rule_width = 3.0f * engine->work.zoom_eff;
+
+		/* The initial appearance is none: that of a control is the user agent's, which only a revert brings back. */
+		if (property == CSS_PROP_APPEARANCE && value->keyword == 0)
+			style->appearance = CSS_APPEARANCE_NONE;
 
 		/* The initial family is the UA's default, the serif generic. */
 		if (property == CSS_PROP_FONT_FAMILY) {

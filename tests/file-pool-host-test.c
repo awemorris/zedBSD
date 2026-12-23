@@ -276,10 +276,11 @@ void mount_vfs_transaction_enter(struct mount *mountp)
 { (void)mountp; }
 void mount_vfs_transaction_leave(struct mount *mountp)
 { (void)mountp; }
-int namei_parent_path_at(struct cwdinfo *context, const char *path,
-    struct path *parent, struct componentname *last, char storage[NAME_MAX + 1U])
-{ (void)context; (void)path; (void)parent; (void)last; (void)storage;
-  return ENOENT; }
+int namei_path_create_at(struct cwdinfo *context, const char *path,
+    unsigned flags, struct path *result, struct path *parent,
+    struct componentname *last, char storage[NAME_MAX + 1U])
+{ (void)context; (void)path; (void)flags; (void)result; (void)parent;
+  (void)last; (void)storage; return ENOENT; }
 void record_lock_release_file(struct file *file)
 { (void)file; }
 struct thread *thread_current(void)

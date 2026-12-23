@@ -22,7 +22,7 @@
 #include <complex.h>
 
 #if __LIBC_C99_VISIBLE && \
-    (!defined(__ZEDBSD_CC__) || \
+    (!defined(__ZCC__) || \
     (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L))
 
 /*
@@ -31,7 +31,7 @@
  * macro of this header puts it into the program; __extension__ quiets
  * that.  The zedBSD C compiler takes the spelling without a warning.
  */
-#if defined(__ZEDBSD_CC__)
+#if defined(__ZCC__)
 #define __TG_GENERIC	_Generic
 #else
 #define __TG_GENERIC	__extension__ _Generic
