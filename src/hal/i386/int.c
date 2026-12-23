@@ -63,6 +63,14 @@ trap_cause(
 	if (vector == 14)
 		return HAL_TRAP_CAUSE_PAGE_FAULT;
 
+	/*
+	 * The debug exception, which ends a single step.  No hardware debug
+	 * point is ever set on this processor, so the debug status register is
+	 * not read.
+	 */
+	if (vector == 1)
+		return HAL_TRAP_CAUSE_SINGLE_STEP;
+
 	/* Instruction and breakpoint traps. */
 	if (vector == 6)
 		return HAL_TRAP_CAUSE_ILLEGAL_INSN;

@@ -229,7 +229,17 @@ static const struct regex_case cases[] = {
 	/* With REG_MINIMAL a repetition takes the shortest string. */
 	{"a.*b", ERE | REG_MINIMAL, "abab", 0, "(0,2)"},
 	{"a*", ERE | REG_MINIMAL, "aaa", 0, "(0,0)"},
-	{"b|.?a?(bb)", ERE | REG_MINIMAL, "aabba", 0, "(0,4)(2,4)"}
+	{"b|.?a?(bb)", ERE | REG_MINIMAL, "aabba", 0, "(0,4)(2,4)"},
+	{"(b*)[ab]", ERE | REG_MINIMAL, "bbx", 0, "(0,1)(0,0)"},
+	{"(a*).", ERE | REG_MINIMAL, "aab", 0, "(0,1)(0,0)"},
+	{"([ab]{1,2}).", ERE | REG_MINIMAL, "abab", 0, "(0,2)(0,1)"},
+	{".?(a|ab)", ERE | REG_MINIMAL, "xab", 0, "(0,3)(1,3)"},
+
+	/* The leftmost match wins with it too, also where a later one ends first. */
+	{"(b|.+ab)", ERE | REG_MINIMAL, "abaaba", 0, "(0,5)(0,5)"},
+	{"\\(b\\|.\\{1,\\}ab\\)", BRE | REG_MINIMAL, "abaaba", 0, "(0,5)(0,5)"},
+	{"a{2,3}b", ERE | REG_MINIMAL, "aaab", 0, "(0,4)"},
+	{"b*(a|x)c|x", ERE | REG_MINIMAL, "bbxc", 0, "(0,4)(2,3)"}
 };
 
 /* How many cases differed so far. */
@@ -248,6 +258,7 @@ static void check_random(int patterns, int length, unsigned long seed);
 static void check_long(void);
 static void check_lists(void);
 static void check_paths(void);
+static void check_assertions(int first, int copies);
 static void repeat(char *subject, const char *unit, size_t length);
 static void check_positions(const char *pattern, int cflags, const char *subject, const char *wanted);
 static void check_alternatives(int count);
@@ -542,7 +553,52 @@ check_paths(void)
 	check_case("((^)?x?){0,20}", ERE, "xx", 0, "(0,2)(1,2)(-1,-1)");
 	test_limit_bytes(PATH_BYTES);
 	check_case("x(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)", ERE | REG_NOSUB, "xa", 0, "");
+
+	/* The branch that asks for nothing comes first, so those after it are of no use. */
+	test_limit_bytes(PATH_BYTES);
+	check_assertions(0, 8);
 	test_limit_bytes(-1);
+}
+
+/*
+ * Matches a repetition of an alternation that has a branch for each set of the
+ * six assertions: from the set first (0 for none of them, 63 for all) on to the
+ * other end, up to so many copies of it.
+ */
+static void
+check_assertions(
+	int first,
+	int copies)
+{
+	static const char *const assertions[] = {"^", "$", "\\<", "\\>", "\\b", "\\B"};
+	char pattern[1024];
+	size_t used;
+	int set;
+	int i;
+	int bit;
+
+	/* Writes the branches; a set always comes on the same side of those it holds. */
+	strcpy(pattern, "(a?(");
+	used = strlen(pattern);
+	for (i = 0; i < 64; i++) {
+		set = first ^ i;
+
+		/* Separates the branch from the one before. */
+		if (i != 0)
+			pattern[used++] = '|';
+
+		/* Writes the assertions of the set. */
+		for (bit = 0; bit < 6; bit++) {
+			if ((set >> bit & 1) == 0)
+				continue;
+			strcpy(pattern + used, assertions[bit]);
+			used += strlen(assertions[bit]);
+		}
+	}
+	sprintf(pattern + used, ")b?){0,%d}", copies);
+
+	/* The first round takes both characters. */
+	check_positions(pattern, ERE, "ab ab", "(0,2)(0,2)(1,1)");
 }
 
 /* Writes a subject of so many characters that repeats unit. */
@@ -601,9 +657,9 @@ check_alternatives(
 }
 
 /*
- * Matches that end only when the matcher drops the paths that add nothing:
- * each takes far longer than the time allowed otherwise.  Only the answers
- * are judged, not the times.
+ * Matches that end only when the matcher drops the paths that add nothing, and
+ * one that needs many transitions: each takes far longer than the time allowed
+ * otherwise.  Only the answers are judged, not the times.
  */
 static void
 check_speed(void)
@@ -633,6 +689,9 @@ check_speed(void)
 	check_positions("((\\<|\\b|^)[a-z]*(\\>|\\b|$)[ ,]?)*\\1Z", ERE, "ab ab ab ab ab ab ab ab ab ab ", "none");
 	check_positions("(\\B)\\1{2,3}{2,3}{0,2}{2,3}\\B?*(([1aA]))", ERE, "aA", "(1,2)(1,1)(1,2)(1,2)");
 	check_positions("()\\1\\1?{2}{2}{2}{2,3}|", ERE, "bb", "(0,0)(0,0)");
+
+	/* The branch that asks for the most comes first, so each of the 64 is of use. */
+	check_assertions(63, 24);
 
 	/* Many branches, each with a back reference. */
 	check_alternatives(400);

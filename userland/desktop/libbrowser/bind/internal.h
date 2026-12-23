@@ -424,6 +424,8 @@ struct bind_window {
 	/* A rendering update is asked for (an animation timer without a callback is queued for it), and one is running. */
 	int rendering_requested;
 	int rendering_active;
+	/* A scroll that moves by itself goes on, so the update to come asks for the one after it. */
+	int scroll_motion_wanted;
 	/*
 	 * The count of presented frames when the last rendering update ran (rendered_known: it was counted), and the window's time then
 	 * (rendered_once: one has run).
@@ -634,6 +636,12 @@ struct bind_window {
 	 */
 	char *form_rules;
 	char *form_rules_url;
+	/*
+	 * What the form that navigates another window now posts, and the URL it posts to (NULL otherwise): a navigation
+	 * to that URL that starts meanwhile through that window's proxy carries it, and no other does.
+	 */
+	struct bind_post *form_post;
+	char *form_post_url;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	/*
@@ -1229,6 +1237,9 @@ int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
 int bind_joint_go_own(struct bind_window *top, int32_t delta, int held);
 void bind_session_drop_pending(struct dom_element *element);
 void bind_session_ask(struct dom_element *element, int replace);
+int bind_session_load(struct dom_element *element, const struct bind_origin *initiator, const char *url, int posts, char **judged);
+void bind_session_set_posted(struct bind_window *window, int posted);
+int bind_session_is_posted(struct bind_window *window);
 int bind_session_pending(const struct dom_element *element);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
@@ -1279,7 +1290,9 @@ struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
 const char *bind_form_rules(const struct bind_window *source, const char *url);
-int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, const char *rules, int *started);
+int bind_form_post_take(struct bind_window *source, const char *url, struct bind_post **post);
+int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, const char *rules,
+    const struct bind_post *post, int *started);
 /* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
 struct bind_frame_found {
 	struct bind_window *window;
@@ -1703,6 +1716,7 @@ int bind_viewport_steps_pending(const struct bind_window *window);
 int bind_viewport_steps(struct bind_window *window);
 /* The scroll events (geometry.c): fired in a rendering update, the user's scrollend once settled, and the listeners that ask for them. */
 int bind_scroll_steps(struct bind_window *window);
+int bind_scroll_waiting(const struct bind_window *window);
 int bind_scroll_settle(struct bind_window *window);
 int bind_scroll_settle_due(const struct bind_window *window, double *due);
 void bind_scroll_watch(struct bind_window *window, vm_value target, const struct vm_string *type);

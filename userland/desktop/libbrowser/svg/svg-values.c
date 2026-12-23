@@ -557,8 +557,9 @@ svg_parse_lengths(
  * The functions are read from left to right; each is composed to the
  * right of those before it (M1 x M2 x ...), so the leftmost applies last
  * to a point.  The result replaces *matrix only when the whole attribute
- * is valid.  A function that follows another needs white space or a comma
- * between them (the comma-wsp of CSS Transforms 1 §7.2).
+ * is valid.  A function may follow another directly, or with white space
+ * and at most one comma between them (the comma-wsp of CSS Transforms 1
+ * §7.2, which browsers do not require).
  */
 int
 svg_parse_transform(
@@ -570,7 +571,6 @@ svg_parse_transform(
 	struct vec_matrix function_matrix;
 	size_t count;
 	int comma;
-	int separated;
 	int finite;
 	int error;
 
@@ -603,15 +603,11 @@ svg_parse_transform(
 		if (!finite)
 			return EINVAL;
 
-		/* Reads the white space and the one comma that separate two functions. */
-		separated = values_read_separator(&p, &comma);
+		/* Reads the white space and the one comma that may separate two functions. */
+		(void)values_read_separator(&p, &comma);
 
 		/* A list does not end with a comma. */
 		if (*p == '\0' && comma)
-			return EINVAL;
-
-		/* Two functions need a separator between them. */
-		if (*p != '\0' && !separated)
 			return EINVAL;
 	}
 

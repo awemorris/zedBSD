@@ -390,9 +390,22 @@ struct layout_collapsed {
 };
 
 struct layout_transition_name;
+
+/*
+ * One transform between an svg and a foreignObject in it (the foreignObject's own and those of the groups around it):
+ * the parts of the element's style's transform, and the next one out.  Its percentages and origin are of the svg's
+ * viewport, or of the foreignObject's own rectangle when own_box is set (its transform-box is not the view box), known
+ * only when the svg is laid out, so the matrix is made then.
+ */
+struct layout_svg_fo_step {
+	const struct layout_svg_fo_step *outer;
+	struct css_transform_parts parts;
+	int own_box;
+};
+
 /*
  * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
- * the font size its em is of (user units), the transform of the groups between the svg and it (a, b, c, d, e, f),
+ * the font size its em is of (user units), the transforms from it out to the svg (innermost first; NULL for none),
  * and the function of transform the box is made with (a pattern: box_new gives the box a copy of it, which the
  * layout of the svg writes).
  */
@@ -400,7 +413,7 @@ struct layout_svg_fo {
 	float value[4];
 	unsigned char unit[4];
 	float font_size;
-	float matrix[6];
+	const struct layout_svg_fo_step *step;
 	struct css_transform_op op;
 };
 

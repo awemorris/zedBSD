@@ -4,13 +4,13 @@
 #   sh tests/ptrace-attach-stop-host-test-mutations.sh [WORKDIR]
 #
 # It covers how a stop for a signal is begun: what forbids it, what counts a
-# SIGCONT, and when the group is judged.  Each mutation changes one thing in a
-# copy of src/kern/proc/process.c or src/kern/proc/signal.c; the test, built
-# against the copy, must FAIL (its log holds a "FAIL" line; a build that fails
-# does not count as killed).  Prints `pmN: KILLED` or `pmN: SURVIVED` and a
-# last line with the count; exits 1 if any mutation survived, did not apply, or
-# did not build.  The unmutated sources must PASS first.  The tree's sources are
-# not changed.
+# SIGCONT, when the group is judged, and which stops a late SIGCONT leaves.
+# Each mutation changes one thing in a copy of src/kern/proc/process.c or
+# src/kern/proc/signal.c; the test, built against the copy, must FAIL (its log
+# holds a "FAIL" line; a build that fails does not count as killed).  Prints
+# `pmN: KILLED` or `pmN: SURVIVED` and a last line with the count; exits 1 if
+# any mutation survived, did not apply, or did not build.  The unmutated
+# sources must PASS first.  The tree's sources are not changed.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -129,6 +129,22 @@ mutate pm9 process '	/* Joins the stop, whoever began it; a kill ends it here. *
 	process_stop_current(0);' '	/* Joins the stop, whoever began it; a kill ends it here. */
 	if (start)
 		process_stop_current(0);'
+
+# pm10: a late SIGCONT ends a newer stop.
+mutate pm10 process '	if (!report_continued ||
+	    process->stop_continue_sequence != process->continue_sequence)' '	if (1)'
+# pm11: a stop is taken to be older than the last SIGCONT before it.
+mutate pm11 process '	process->stop_continue_sequence = continue_sequence;
+	process->stop_target_count = 0;' '	process->stop_continue_sequence = continue_sequence - 1U;
+	process->stop_target_count = 0;' '	if (start && process->continue_sequence == continue_sequence)' '	if (0)'
+# pm12: a stop joined for a newer signal stays as old as it was.
+mutate pm12 process '	if (start && process->continue_sequence == continue_sequence)' '	if (0)'
+# pm13: a stop for a tracer is taken to be older than the SIGCONT it shows.
+mutate pm13 process '		process_stop_begin_locked(process, signo,
+		    process->continue_sequence);' '		process_stop_begin_locked(process, signo,
+		    process->continue_sequence - 1U);'
+# pm14: a stop signal that is dropped makes an older stop as new as itself.
+mutate pm14 process '	if (start && process->continue_sequence == continue_sequence)' '	if (process->continue_sequence == continue_sequence)'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

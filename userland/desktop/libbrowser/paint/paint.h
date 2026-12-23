@@ -55,7 +55,10 @@ enum paint_kind {
 	 * A video that a layer below the window may show: its rectangle (after
 	 * the element's fit), the layer's number, the size of the video and
 	 * whether the page lets a layer show it (layer_ok).  A renderer paints
-	 * a hole (transparent) where a layer shows, and black where it does not.
+	 * a hole (transparent, by the item's opacity) where a layer shows, and
+	 * black where it does not.  It does not look at layer_ok: the page asks
+	 * for a layer and gives it up by that, and until the layer ended its
+	 * picture is the newest there is.
 	 */
 	PAINT_VIDEO
 };
@@ -822,6 +825,8 @@ int paint_software(const struct paint_list *list, struct text_system *text, layo
 int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_part(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, const struct paint_clip *part);
 int paint_video_hole(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video, int *first_x, int *first_y, int *last_x, int *last_y);
+int paint_video_hole_meets(const struct paint_item *item, layout_unit scroll_y, const struct paint_video_state *video);
+int paint_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 const struct img_bitmap *paint_video_picture(const struct paint_item *item, layout_unit scroll_y, struct paint_video_state *video);
 int paint_group_draws(const struct paint_item *group);
 size_t paint_group_end(const struct paint_list *list, size_t start, size_t last);
