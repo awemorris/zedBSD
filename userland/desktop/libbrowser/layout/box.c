@@ -3047,37 +3047,64 @@ box_build_gauge(
 	struct layout_box *inner;
 	struct layout_box *bar;
 	struct layout_box *value;
+	int outer_pseudo;
+	int bar_pseudo;
+	int value_pseudo;
 	int range;
 	int error;
 
-	/* A progress bar's, or a meter's with the value that its range calls for. */
+	/* A progress bar with the theme's look has no boxes: the painting draws it. */
+	if (element->tag == DOM_TAG_PROGRESS && box->style->native_look)
+		return 0;
+
+	/* Picks the pseudo-elements: a progress bar's, or a meter's with the value its range calls for. */
 	if (element->tag == DOM_TAG_PROGRESS) {
-		if (box->style->native_look)
-			return 0;
-		error = box_gauge_part(tree, css, element, box, CSS_PSEUDO_ELEMENT_PROGRESS_INNER, &inner);
-		if (error == 0 && inner != NULL)
-			error = box_gauge_part(tree, css, element, inner, CSS_PSEUDO_ELEMENT_PROGRESS_BAR, &bar);
-		if (error == 0 && inner != NULL && bar != NULL)
-			error = box_gauge_part(tree, css, element, bar, CSS_PSEUDO_ELEMENT_PROGRESS_VALUE, &value);
+		outer_pseudo = CSS_PSEUDO_ELEMENT_PROGRESS_INNER;
+		bar_pseudo = CSS_PSEUDO_ELEMENT_PROGRESS_BAR;
+		value_pseudo = CSS_PSEUDO_ELEMENT_PROGRESS_VALUE;
 	} else {
 		(void)dom_meter_position(element, &range);
-		error = box_gauge_part(tree, css, element, box, CSS_PSEUDO_ELEMENT_METER_INNER, &inner);
-		if (error == 0 && inner != NULL)
-			error = box_gauge_part(tree, css, element, inner, CSS_PSEUDO_ELEMENT_METER_BAR, &bar);
-		if (error == 0 && inner != NULL && bar != NULL)
-			error = box_gauge_part(tree, css, element, bar, values[range], &value);
+		outer_pseudo = CSS_PSEUDO_ELEMENT_METER_INNER;
+		bar_pseudo = CSS_PSEUDO_ELEMENT_METER_BAR;
+		value_pseudo = values[range];
 	}
+
+	/* Builds the box around the bar. */
+	bar = NULL;
+	error = box_gauge_part(tree, css, element, box, outer_pseudo, &inner);
 	if (error != 0)
 		return error;
 
-	/* The fix-ups any block needs, from the inside. */
-	if (inner != NULL && bar != NULL)
-		error = box_fix_children(tree, bar);
-	if (error == 0 && inner != NULL)
-		error = box_fix_children(tree, inner);
+	/* Rules may take it out, and the bar and the value with it. */
+	if (inner == NULL)
+		return 0;
 
-	/* Reports whether the boxes were built. */
-	return error;
+	/* Builds the bar in it. */
+	error = box_gauge_part(tree, css, element, inner, bar_pseudo, &bar);
+	if (error != 0)
+		return error;
+
+	/* Builds the value in the bar, when the rules keep the bar. */
+	if (bar != NULL) {
+		error = box_gauge_part(tree, css, element, bar, value_pseudo, &value);
+		if (error != 0)
+			return error;
+	}
+
+	/* Gives the bar and the box around it the fix-ups any block needs, from the inside. */
+	if (bar != NULL) {
+		error = box_fix_children(tree, bar);
+		if (error != 0)
+			return error;
+	}
+
+	/* The box around the bar last. */
+	error = box_fix_children(tree, inner);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the boxes are under the bar's or meter's box. */
+	return 0;
 }
 
 /*
@@ -3097,15 +3124,19 @@ box_gauge_part(
 	struct layout_box *part;
 	int out_of_flow;
 	int floating;
+	int in_flow;
 	int atomic;
+	int writable;
 	int kind;
 	int error;
 
-	/* Its style, inherited from the box it is in. */
+	/* Allocates room for the style. */
 	*out = NULL;
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
+
+	/* Computes its style, inherited from the box it is in. */
 	error = css_engine_compute_pseudo(css, element, pseudo, parent->style, style);
 	if (error != 0) {
 		free(style);
@@ -3118,15 +3149,35 @@ box_gauge_part(
 		return 0;
 	}
 
-	/* Its box stands as an element's of its style would. */
-	out_of_flow = style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED;
-	floating = !out_of_flow ? style->float_side : CSS_FLOAT_NONE;
+	/* Notes whether it is taken out of the flow of its parent. */
+	out_of_flow = 0;
+	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		out_of_flow = 1;
+
+	/* One out of the flow does not float. */
+	floating = CSS_FLOAT_NONE;
+	if (!out_of_flow)
+		floating = style->float_side;
+
+	/* Notes whether it stands in its parent's flow, and whether it does as one inline thing. */
+	in_flow = 0;
+	if (!out_of_flow && floating == CSS_FLOAT_NONE)
+		in_flow = 1;
+	atomic = 0;
+	if (in_flow &&
+	    (style->display == CSS_DISPLAY_INLINE_BLOCK ||
+	     style->display == CSS_DISPLAY_INLINE_FLEX ||
+	     style->display == CSS_DISPLAY_INLINE_GRID))
+		atomic = 1;
+
+	/* An inline one in the flow is an inline box, any other a block. */
 	kind = LAYOUT_BLOCK;
-	if (style->display == CSS_DISPLAY_INLINE && !out_of_flow && floating == CSS_FLOAT_NONE)
+	if (style->display == CSS_DISPLAY_INLINE && in_flow)
 		kind = LAYOUT_INLINE;
-	atomic = !out_of_flow && floating == CSS_FLOAT_NONE &&
-	    (style->display == CSS_DISPLAY_INLINE_BLOCK || style->display == CSS_DISPLAY_INLINE_FLEX || style->display == CSS_DISPLAY_INLINE_GRID);
-	part = box_new(tree, kind, NULL, style, box_writable(style, NULL, parent, 0, out_of_flow, floating, atomic));
+
+	/* Makes the box, as an element's of its style would be made. */
+	writable = box_writable(style, NULL, parent, 0, out_of_flow, floating, atomic);
+	part = box_new(tree, kind, NULL, style, writable);
 	free(style);
 	if (part == NULL)
 		return ENOMEM;

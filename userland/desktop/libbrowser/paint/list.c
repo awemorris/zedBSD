@@ -2627,7 +2627,10 @@ list_box_own(
 	}
 
 	/* A progress bar with the theme's look is drawn by the theme. */
-	if (own && box->style->native_look && box->node_element && ((const struct dom_element *)box->node)->tag == DOM_TAG_PROGRESS)
+	if (own &&
+	    box->style->native_look &&
+	    box->node_element &&
+	    ((const struct dom_element *)box->node)->tag == DOM_TAG_PROGRESS)
 		list_progress(walk, box);
 
 	/* The old or new image of a view transition name. */
@@ -6910,14 +6913,16 @@ list_progress(
 	layout_unit along;
 	layout_unit part;
 	layout_unit line;
+	layout_unit narrow;
 	uint32_t value;
 	double position;
 	float zoom;
 	int vertical;
+	int reversed;
 	int dark;
 	int corner;
 
-	/* Its border box, at whole pixels. */
+	/* Takes its border box, at whole pixels. */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 	track.x = (layout_unit)floorf(layout_to_px(box->x) + 0.5f) * LAYOUT_UNIT;
@@ -6927,25 +6932,34 @@ list_progress(
 	if (walk->error != 0 || track.width <= 0 || track.height <= 0)
 		return;
 
-	/* How much of its length is filled, in whole pixels, from the end the text starts at. */
-	vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
-	along = vertical ? track.height : track.width;
+	/* Finds which way its length runs, and how long it is. */
+	vertical = 0;
+	along = track.width;
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		vertical = 1;
+		along = track.height;
+	}
+
+	/* Takes the share of it that is filled; an indeterminate one shows a block. */
 	element = (const struct dom_element *)box->node;
 	position = dom_progress_position(element);
 	if (position < 0.0)
 		position = 1.0 / LIST_PROGRESS_BLOCKS;
+
+	/* Places the filled part, in whole pixels, from the end the text starts at. */
 	part = (layout_unit)(layout_to_px(along) * position) * LAYOUT_UNIT;
+	reversed = layout_range_reversed(box->style);
 	filled.x = track.x;
 	filled.y = track.y;
 	filled.width = track.width;
 	filled.height = track.height;
 	if (vertical) {
 		filled.height = part;
-		if (layout_range_reversed(box->style))
+		if (reversed)
 			filled.y = track.y + along - part;
 	} else {
 		filled.width = part;
-		if (layout_range_reversed(box->style))
+		if (reversed)
 			filled.x = track.x + along - part;
 	}
 
@@ -6957,8 +6971,13 @@ list_progress(
 		track.y += track.height / 4;
 		track.height /= 2;
 	}
+
+	/* Rounds its ends by half its thickness. */
+	narrow = track.height;
+	if (track.width < track.height)
+		narrow = track.width;
 	for (corner = 0; corner < 4; corner++) {
-		track.radius[corner][0] = (track.width < track.height ? track.width : track.height) / 2;
+		track.radius[corner][0] = narrow / 2;
 		track.radius[corner][1] = track.radius[corner][0];
 	}
 
@@ -6970,15 +6989,23 @@ list_progress(
 		colors = dark ? &list_range_dark : &list_range_light;
 	}
 
-	/* The bar, the part of it that is filled, and the frame over both. */
+	/* Draws the bar. */
 	list_round_fill(walk, &track, colors->track[LIST_RANGE_REST]);
+
+	/* Draws the part of it that is filled. */
 	if (part > 0) {
 		list_clip_rect(walk, &filled);
 		list_round_fill(walk, &track, value);
 		list_unclip(walk);
 	}
+
+	/* Takes the frame's width: a CSS pixel at its zoom, and no thinner than a pixel. */
 	zoom = box->style->zoom_eff;
-	line = zoom >= 1.0f ? (layout_unit)(int)zoom * LAYOUT_UNIT : LAYOUT_UNIT;
+	line = LAYOUT_UNIT;
+	if (zoom >= 1.0f)
+		line = (layout_unit)(int)zoom * LAYOUT_UNIT;
+
+	/* Draws the frame over both. */
 	for (corner = 0; corner < 4; corner++) {
 		frame[corner] = line;
 		frame_colors[corner] = colors->frame[LIST_RANGE_REST];

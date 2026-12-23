@@ -474,7 +474,7 @@ struct cascade_work {
 	int anim_pending;
 	/* The pseudo-element being styled (CSS_PSEUDO_ELEMENT_NONE for the element itself), and the bits of those some rule gives the element. */
 	int pseudo_wanted;
-	/* Whether the box of a meter the cascade styles has the theme's look (:-internal-native-look). */
+	/* Whether the box inside a meter that is being styled has the theme's look, which :-internal-native-look asks. */
 	int native_look;
 	int pseudo_seen;
 	/* Set while a declaration takes a value of the parent's by an explicit inherit (css_engine_compute_pseudo clears it first and reads it). */
@@ -1206,6 +1206,8 @@ static uint32_t cascade_adjacent_flags(const struct css_selector *selector, size
 static int cascade_required(const struct dom_element *element, int *required);
 static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static void cascade_gauge_size(const struct dom_element *element, struct css_style *style, const struct cascade_match *matches, size_t count);
+static int cascade_decorates(int property);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
@@ -4821,22 +4823,25 @@ cascade_gauge_size(
 	size_t count)
 {
 	double share;
+	float percent_width;
+	float percent_height;
 	int range;
 	int property;
-	int across;
 	size_t index;
 	int keep_width;
 	int keep_height;
 
-	/* The share: an indeterminate progress bar has none of its bar filled. */
+	/* The share of the bar the value fills. */
 	if (element->tag == DOM_TAG_PROGRESS)
 		share = dom_progress_position(element);
 	else
 		share = dom_meter_position(element, &range);
+
+	/* An indeterminate progress bar has none of its bar filled. */
 	if (share < 0.0)
 		share = 0.0;
 
-	/* The sizes an important declaration gives. */
+	/* Notes the sizes an important declaration gives: those stand. */
 	keep_width = 0;
 	keep_height = 0;
 	for (index = 0; index < count; index++) {
@@ -4849,17 +4854,27 @@ cascade_gauge_size(
 			keep_height = 1;
 	}
 
-	/* The others are the share and the whole. */
-	across = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	/* Along a horizontal line the share is the width and the whole the height; along a vertical one they change places. */
+	if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		percent_width = (float)(share * 100.0);
+		percent_height = 100.0f;
+	} else {
+		percent_width = 100.0f;
+		percent_height = (float)(share * 100.0);
+	}
+
+	/* Gives the width, unless an important declaration did. */
 	if (!keep_width) {
 		memset(&style->width, 0, sizeof(style->width));
 		style->width.unit = CSS_UNIT_PERCENT;
-		style->width.value = across ? 100.0f : (float)(share * 100.0);
+		style->width.value = percent_width;
 	}
+
+	/* Gives the height, unless an important declaration did. */
 	if (!keep_height) {
 		memset(&style->height, 0, sizeof(style->height));
 		style->height.unit = CSS_UNIT_PERCENT;
-		style->height.value = across ? (float)(share * 100.0) : 100.0f;
+		style->height.value = percent_height;
 	}
 }
 
@@ -4868,20 +4883,32 @@ static int
 cascade_decorates(
 	int property)
 {
-	/* The groups of them, each together in the list. */
+	/* The borders' widths, styles and colors, which are together in the list. */
 	if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_COLOR)
 		return 1;
+
+	/* The background's color. */
 	if (property == CSS_PROP_BACKGROUND_COLOR)
 		return 1;
+
+	/* The rest of the background's. */
 	if (property >= CSS_PROP_BACKGROUND_IMAGE && property <= CSS_PROP_BACKGROUND_SIZE_HEIGHT)
 		return 1;
+
+	/* The corner radii, the logical ones too. */
 	if (property >= CSS_PROP_RADIUS_TOP_LEFT_X && property <= CSS_PROP_RADIUS_END_START_Y)
 		return 1;
+
+	/* The logical borders. */
 	if (property >= CSS_PROP_BORDER_INLINE_START_WIDTH && property <= CSS_PROP_BORDER_BLOCK_END_COLOR)
 		return 1;
 
-	/* Reports the border image's. */
-	return property >= CSS_PROP_BORDER_IMAGE_SOURCE && property <= CSS_PROP_BORDER_IMAGE_REPEAT;
+	/* The border image's. */
+	if (property >= CSS_PROP_BORDER_IMAGE_SOURCE && property <= CSS_PROP_BORDER_IMAGE_REPEAT)
+		return 1;
+
+	/* Reports any other property. */
+	return 0;
 }
 
 /* Computes the style of an element, or of one of its pseudo-elements, in the cascade. */
@@ -4900,6 +4927,7 @@ cascade_compute(
 	unsigned char held[(CSS_PROP_COUNT + 7) / 8 <= CSS_STYLE_HELD_BYTES ? (CSS_PROP_COUNT + 7) / 8 : -1];
 	int any_held;
 	int inside;
+	int decorates;
 	int key;
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
@@ -4949,8 +4977,12 @@ cascade_compute(
 		}
 	}
 
-	/* The boxes inside a progress bar or a meter have its look. */
-	inside = pseudo != CSS_PSEUDO_ELEMENT_NONE && ((1 << pseudo) & (CASCADE_PSEUDO_PROGRESS | CASCADE_PSEUDO_METER)) != 0;
+	/* Notes whether the element is a box inside a progress bar or a meter. */
+	inside = 0;
+	if (pseudo != CSS_PSEUDO_ELEMENT_NONE && ((1 << pseudo) & (CASCADE_PSEUDO_PROGRESS | CASCADE_PSEUDO_METER)) != 0)
+		inside = 1;
+
+	/* Such a box has the look of the bar it is in, which the user agent's selectors ask about (:-internal-native-look). */
 	if (inside && parent != NULL)
 		style->native_look = parent->native_look;
 	engine->work.native_look = style->native_look;
@@ -5326,10 +5358,17 @@ cascade_compute(
 	/* A progress bar or a meter keeps the theme's look unless the page turns it off, or gives it a background or a border. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
-		style->native_look = style->appearance != CSS_APPEARANCE_NONE;
+		/* Takes the theme's look away from one whose appearance is none. */
+		style->native_look = 0;
+		if (style->appearance != CSS_APPEARANCE_NONE)
+			style->native_look = 1;
+
+		/* And from one the page's sheets give a background or a border. */
 		for (index = 0; index < list.count && style->native_look; index++) {
-			if ((matches[index].rank == RANK_AUTHOR || matches[index].rank == RANK_AUTHOR_IMPORTANT) &&
-			    cascade_decorates(matches[index].declaration->property))
+			if (matches[index].rank != RANK_AUTHOR && matches[index].rank != RANK_AUTHOR_IMPORTANT)
+				continue;
+			decorates = cascade_decorates(matches[index].declaration->property);
+			if (decorates)
 				style->native_look = 0;
 		}
 	}

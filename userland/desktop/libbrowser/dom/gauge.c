@@ -18,7 +18,6 @@
 
 #include <math.h>
 #include <stdlib.h>
-#include <string.h>
 
 /* The most characters of a number that are read without memory of their own. */
 #define GAUGE_TEXT_MAX	64
@@ -26,29 +25,40 @@
 static double gauge_number(const struct dom_element *element, const char *name, double fallback);
 static double gauge_clamp(double number, double least, double most);
 
-/* How far a progress bar's value is (0 to 1), or -1 for one without a value (an indeterminate one). */
+/*
+ * Reports how far a progress bar's value is (0 to 1), or -1 for one without
+ * a value (an indeterminate one).
+ */
 double
 dom_progress_position(
 	const struct dom_element *element)
 {
+	const struct vm_string *attribute;
 	double most;
 	double value;
 
 	/* One without the attribute has no value. */
-	if (dom_attribute_ascii(element, "value") == NULL)
+	attribute = dom_attribute_ascii(element, "value");
+	if (attribute == NULL)
 		return -1.0;
 
-	/* The end is positive, 1 without one. */
+	/* Reads the end, which is positive and 1 without one. */
 	most = gauge_number(element, "max", 1.0);
 	if (most <= 0.0)
 		most = 1.0;
-	value = gauge_number(element, "value", 0.0);
 
-	/* Reports the value between 0 and the end, as a share of it. */
-	return gauge_clamp(value, 0.0, most) / most;
+	/* Reads the value and keeps it between 0 and the end. */
+	value = gauge_number(element, "value", 0.0);
+	value = gauge_clamp(value, 0.0, most);
+
+	/* Reports the value as a share of the end. */
+	return value / most;
 }
 
-/* How far a meter's value is between its ends (0 to 1), and in *range how good the part of the gauge it is in is (DOM_METER_*). */
+/*
+ * Reports how far a meter's value is between its ends (0 to 1), and in
+ * *range how good the part of the gauge it is in is (DOM_METER_*).
+ */
 double
 dom_meter_position(
 	const struct dom_element *element,
@@ -60,16 +70,27 @@ dom_meter_position(
 	double high;
 	double optimum;
 	double value;
+	double number;
 
-	/* The numbers, each kept between the ones before it. */
+	/* Reads the ends; the upper one is not below the lower one. */
 	least = gauge_number(element, "min", 0.0);
 	most = gauge_number(element, "max", 1.0);
 	if (most < least)
 		most = least;
-	value = gauge_clamp(gauge_number(element, "value", 0.0), least, most);
-	low = gauge_clamp(gauge_number(element, "low", least), least, most);
-	high = gauge_clamp(gauge_number(element, "high", most), low, most);
-	optimum = gauge_clamp(gauge_number(element, "optimum", (least + most) / 2.0), least, most);
+
+	/* Reads the value and keeps it between the ends. */
+	number = gauge_number(element, "value", 0.0);
+	value = gauge_clamp(number, least, most);
+
+	/* Reads where the low part ends and the high part starts, each kept between the ones before it. */
+	number = gauge_number(element, "low", least);
+	low = gauge_clamp(number, least, most);
+	number = gauge_number(element, "high", most);
+	high = gauge_clamp(number, low, most);
+
+	/* Reads the optimum, the middle without one. */
+	number = gauge_number(element, "optimum", (least + most) / 2.0);
+	optimum = gauge_clamp(number, least, most);
 
 	/* The part with the optimum is the best; the farther the value's part is from it, the worse. */
 	*range = DOM_METER_OPTIMUM;
@@ -97,7 +118,7 @@ dom_meter_position(
 	return (value - least) / (most - least);
 }
 
-/* The number an attribute begins with, or the fallback without one or with one past the range of a double. */
+/* Reads the number an attribute begins with, or the fallback without one or with one past the range of a double. */
 static double
 gauge_number(
 	const struct dom_element *element,
@@ -112,11 +133,14 @@ gauge_number(
 	size_t length;
 	size_t index;
 	uint16_t unit;
+	int finite;
 
-	/* The characters after the leading white space that a decimal number may have (no name of a number, and no hexadecimal one). */
+	/* One without the attribute gives the fallback. */
 	attribute = dom_attribute_ascii(element, name);
 	if (attribute == NULL)
 		return fallback;
+
+	/* Skips the leading white space. */
 	index = 0;
 	while (index < attribute->length) {
 		unit = vm_string_at(attribute, index);
@@ -124,26 +148,39 @@ gauge_number(
 			break;
 		index++;
 	}
+
+	/* Makes room for the characters that are left, when they do not fit in the small buffer. */
 	text = local;
 	if (attribute->length - index >= sizeof(local)) {
 		text = malloc(attribute->length - index + 1U);
 		if (text == NULL)
 			return fallback;
 	}
+
+	/* Copies the characters a decimal number may have (no name of a number, and no hexadecimal one). */
 	length = 0;
 	while (index < attribute->length) {
 		unit = vm_string_at(attribute, index);
-		if ((unit < '0' || unit > '9') && unit != '+' && unit != '-' && unit != '.' && unit != 'e' && unit != 'E')
+		if ((unit < '0' || unit > '9') &&
+		    unit != '+' &&
+		    unit != '-' &&
+		    unit != '.' &&
+		    unit != 'e' &&
+		    unit != 'E')
 			break;
-		text[length++] = (char)unit;
+		text[length] = (char)unit;
+		length++;
 		index++;
 	}
 	text[length] = '\0';
 
-	/* The number they begin with. */
+	/* Reads the number they begin with; none, or one too large, gives the fallback. */
 	number = strtod(text, &end);
-	if (end == text || !isfinite(number))
+	finite = isfinite(number);
+	if (end == text || !finite)
 		number = fallback;
+
+	/* Frees the room made for a long number. */
 	if (text != local)
 		free(text);
 
@@ -151,16 +188,18 @@ gauge_number(
 	return number;
 }
 
-/* A number kept between two ends. */
+/* Keeps a number between two ends. */
 static double
 gauge_clamp(
 	double number,
 	double least,
 	double most)
 {
-	/* Past an end, the end. */
+	/* Past the upper end, the upper end. */
 	if (number > most)
 		return most;
+
+	/* Between the ends, the number itself. */
 	if (number > least)
 		return number;
 
