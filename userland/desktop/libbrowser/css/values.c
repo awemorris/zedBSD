@@ -1657,7 +1657,7 @@ static int values_tracks_none(struct css_parse *parse, struct css_value *value);
 static int values_grid(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_grid_side(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_decoration_line(const struct css_token *tokens, size_t count, struct css_value *value);
-static int values_text_decoration(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_text_decoration(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 
 
 /*
@@ -1952,7 +1952,7 @@ css_parse_property(
 	case SHORT_MASK_SIZE:
 		return values_mask_pair(parse, tokens, count, property == SHORT_MASK_SIZE, out, out_count);
 	case SHORT_TEXT_DECORATION:
-		return values_text_decoration(tokens, count, out, out_count);
+		return values_text_decoration(parse, tokens, count, out, out_count);
 	case SHORT_LIST_STYLE:
 		position = 0;
 		for (first = 0; first < (int)count; first++) {
@@ -4451,6 +4451,10 @@ values_single(
 		error = values_length(&tokens[0], 0, value);
 		if (error != 0)
 			return error;
+
+		/* outline-offset is a length alone: a percentage is no value of it. */
+		if (property == CSS_PROP_OUTLINE_OFFSET && value->unit == CSS_DUNIT_PERCENT)
+			return EINVAL;
 
 		/* Succeeded: the selected native scalar component was parsed. */
 		return 0;
@@ -13614,6 +13618,7 @@ values_decoration_line(
 /* Parses every component of the text-decoration shorthand before publishing its longhands. */
 static int
 values_text_decoration(
+	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
 	struct css_declaration *out,
@@ -13683,6 +13688,17 @@ values_text_decoration(
 			style_seen = 1;
 			continue;
 		}
+
+		/* A math function is the thickness, kept as the longhand keeps it. */
+		if (values_position_function(part) && values_function_length(part, length) == length) {
+			if (thickness_seen)
+				return EINVAL;
+			error = values_calc(parse, CSS_PROP_TEXT_DECORATION_THICKNESS, part, length, &thickness_value);
+			if (error != 0)
+				return EINVAL;
+			thickness_seen = 1;
+			continue;
+		}
 		if (length == 1U &&
 		    (css_ident_equal(part, "auto") || css_ident_equal(part, "from-font") ||
 		    part->type == CSS_TOKEN_DIMENSION || part->type == CSS_TOKEN_PERCENTAGE ||
@@ -13746,6 +13762,7 @@ css_decoration_shorthand_serialize(
 {
 	struct css_declaration declarations[4];
 	struct css_token *tokens;
+	struct css_parse parse;
 	struct wb_arena arena;
 	size_t starts[8];
 	size_t lengths[8];
@@ -13779,8 +13796,10 @@ css_decoration_shorthand_serialize(
 	}
 
 	/* The production shorthand parser is the single validity decision. */
+	parse.heap = NULL;
+	parse.arena = &arena;
 	made = 0U;
-	error = values_text_decoration(tokens + start, end - start, declarations, &made);
+	error = values_text_decoration(&parse, tokens + start, end - start, declarations, &made);
 	if (error != 0)
 		goto cleanup;
 	if (made != 4U) {
@@ -13831,10 +13850,11 @@ css_decoration_shorthand_serialize(
 				goto cleanup;
 			continue;
 		}
-		if (lengths[index] == 1U &&
+		if (values_position_function(part) ||
+		    (lengths[index] == 1U &&
 		    (css_ident_equal(part, "auto") || css_ident_equal(part, "from-font") ||
 		    part->type == CSS_TOKEN_DIMENSION || part->type == CSS_TOKEN_PERCENTAGE ||
-		    (part->type == CSS_TOKEN_NUMBER && part->number == 0))) {
+		    (part->type == CSS_TOKEN_NUMBER && part->number == 0)))) {
 			destination = thickness;
 		} else {
 			destination = color;
