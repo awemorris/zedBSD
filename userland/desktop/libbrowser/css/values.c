@@ -14565,7 +14565,7 @@ values_clip_shape(
 	for (index = 0; index < components; index++) {
 		token = &tokens[starts[index]];
 
-		/* A reference box; for a CSS box, fill-box is the content box and stroke-box and view-box the border box (css-box-4). */
+		/* A reference box, kept as written (layout reads fill-box, stroke-box and view-box as CSS boxes). */
 		if (token->type == CSS_TOKEN_IDENT) {
 			if (have_box)
 				return EINVAL;
@@ -14574,10 +14574,15 @@ values_clip_shape(
 				shape->box = CSS_SHAPE_MARGIN_BOX;
 			else if (css_ident_equal(token, "padding-box"))
 				shape->box = CSS_SHAPE_PADDING_BOX;
-			else if (css_ident_equal(token, "content-box") || css_ident_equal(token, "fill-box"))
+			else if (css_ident_equal(token, "content-box"))
 				shape->box = CSS_SHAPE_CONTENT_BOX;
-			else if (!css_ident_equal(token, "border-box") && !css_ident_equal(token, "stroke-box") &&
-			    !css_ident_equal(token, "view-box"))
+			else if (css_ident_equal(token, "fill-box"))
+				shape->box = CSS_SHAPE_FILL_BOX;
+			else if (css_ident_equal(token, "stroke-box"))
+				shape->box = CSS_SHAPE_STROKE_BOX;
+			else if (css_ident_equal(token, "view-box"))
+				shape->box = CSS_SHAPE_VIEW_BOX;
+			else if (!css_ident_equal(token, "border-box"))
 				return EINVAL;
 			continue;
 		}
