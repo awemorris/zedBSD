@@ -83,10 +83,21 @@ enum canvas_direction {
 };
 
 /*
+ * A space a context puts in a text, as it was written: the number and its
+ * unit (a css_canvas_unit of css/css.h, which is 0 for pixels).  It is made
+ * into pixels when a text is measured or drawn, by the font then.
+ */
+struct canvas_spacing {
+	float value;
+	int unit;
+};
+
+/*
  * The font a context measures text with: its size in pixels, its weight
  * and style, the family names (UTF-16, in order) and the text the font
  * attribute reads as.  monospace is set when the first family named that
- * the system has a face for is drawn with the monospace face.
+ * the system has a face for is drawn with the monospace face.  letter and
+ * word are the context's letterSpacing and wordSpacing (all zeros: none).
  */
 struct canvas_font {
 	float size;
@@ -99,6 +110,8 @@ struct canvas_font {
 	size_t family_length[CANVAS_FAMILIES_MAX];
 	uint16_t family[CANVAS_FAMILIES_MAX][CANVAS_FAMILY_UNITS];
 	char text[CANVAS_FONT_TEXT];
+	struct canvas_spacing letter;
+	struct canvas_spacing word;
 };
 
 /* The kinds of source a shape can be painted from besides a color. */

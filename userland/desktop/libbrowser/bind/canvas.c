@@ -8,12 +8,12 @@
 /*
  * HTMLCanvasElement's getContext and the 2D context (CanvasRenderingContext2D)
  * a canvas gives: its state (fillStyle, strokeStyle, globalAlpha, font,
- * textAlign, textBaseline, direction), its rectangles (fillRect,
- * clearRect, strokeRect) and drawImage.  The transform, save and
- * restore, the path and what is done with it (fill, clip) are the
- * prelude's methods over one native.  The picture and the drawing are the canvas
- * module's (canvas/); this file turns a script's values into its
- * arguments and tells the page when the picture changed.
+ * textAlign, textBaseline, direction, letterSpacing, wordSpacing), its
+ * rectangles (fillRect, clearRect, strokeRect) and drawImage.  The
+ * transform, save and restore, the path and what is done with it (fill,
+ * clip) are the prelude's methods over one native.  The picture and the
+ * drawing are the canvas module's (canvas/); this file turns a script's
+ * values into its arguments and tells the page when the picture changed.
  *
  * The context is a platform object whose cell owns the picture (struct
  * canvas_surface).  The canvas element keeps the context object
@@ -231,6 +231,12 @@ static int canvas_text_baseline_get(struct vm_realm *realm, vm_value this_value,
 static int canvas_text_baseline_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_direction_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_direction_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_letter_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_letter_spacing_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_word_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_word_spacing_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_spacing_get(struct vm_realm *realm, vm_value this_value, int word, vm_value *result);
+static int canvas_spacing_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int word);
 static int canvas_word_get(struct vm_realm *realm, vm_value this_value, enum canvas_word_kind kind, vm_value *result);
 static int canvas_word_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_word_kind kind);
 static int canvas_draw_source(struct vm_realm *realm, struct canvas_context *context, struct dom_element *source, const char *method, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
@@ -310,6 +316,8 @@ static const struct bind_attribute canvas_context_attributes[] = {
 	{ "textAlign", canvas_text_align_get, canvas_text_align_set },
 	{ "textBaseline", canvas_text_baseline_get, canvas_text_baseline_set },
 	{ "direction", canvas_direction_get, canvas_direction_set },
+	{ "letterSpacing", canvas_letter_spacing_get, canvas_letter_spacing_set },
+	{ "wordSpacing", canvas_word_spacing_get, canvas_word_spacing_set },
 	{ NULL, NULL, NULL }
 };
 
@@ -2204,6 +2212,140 @@ canvas_direction_set(
 {
 	*result = VM_VALUE_UNDEFINED;
 	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_DIRECTION);
+}
+
+/* Reports the space after each letter (letterSpacing). */
+static int
+canvas_letter_spacing_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return canvas_spacing_get(realm, this_value, 0, result);
+}
+
+/* Sets the space after each letter; text that is not a length changes nothing (letterSpacing). */
+static int
+canvas_letter_spacing_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_spacing_set(realm, this_value, args, count, 0);
+}
+
+/* Reports the space added after each space (wordSpacing). */
+static int
+canvas_word_spacing_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return canvas_spacing_get(realm, this_value, 1, result);
+}
+
+/* Sets the space added after each space; text that is not a length changes nothing (wordSpacing). */
+static int
+canvas_word_spacing_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_spacing_set(realm, this_value, args, count, 1);
+}
+
+/* Reports letterSpacing, or wordSpacing when word is set, as its number and unit. */
+static int
+canvas_spacing_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	int word,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	const struct canvas_spacing *spacing;
+	char text[64];
+	int note;
+	int status;
+
+	/* The spacing, after the size is synced (a reset puts it back). */
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+	spacing = &context->surface.state.font.letter;
+	if (word)
+		spacing = &context->surface.state.font.word;
+
+	/* Its text. */
+	snprintf(text, sizeof(text), "%.6g%s", (double)spacing->value, css_canvas_unit_name(spacing->unit));
+	status = bind_string(realm, text, result);
+	return status;
+}
+
+/* Sets letterSpacing, or wordSpacing when word is set, from a value converted to a string; one that is not a length changes nothing. */
+static int
+canvas_spacing_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	int word)
+{
+	struct canvas_context *context;
+	struct canvas_spacing *spacing;
+	struct css_canvas_length parsed;
+	struct wb_units units;
+	int note;
+	int status;
+
+	/* The context, and the value as units. */
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to set the property on 'CanvasRenderingContext2D': 1 argument required, but only 0 present.");
+		return status;
+	}
+	wb_units_init(&units);
+	status = canvas_argument_units(realm, args, count, 0, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* The length; text that is not one changes nothing. */
+	status = css_canvas_length(units.data, units.length, &parsed);
+	wb_units_release(&units);
+	if (status != 0)
+		return status == ENOMEM ? ENOMEM : 0;
+
+	/* A canvas whose attributes changed starts again first. */
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+	spacing = &context->surface.state.font.letter;
+	if (word)
+		spacing = &context->surface.state.font.word;
+	spacing->value = parsed.value;
+	spacing->unit = parsed.unit;
+	return 0;
 }
 
 /* Reports one of the state's words as its name. */
