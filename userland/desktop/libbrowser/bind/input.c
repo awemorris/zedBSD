@@ -265,6 +265,7 @@ bind_fire_key_event(
 	struct vm_string *name;
 	vm_value event_value;
 	vm_value target_value;
+	int differs;
 	int status;
 
 	/* A key's press is the user's activation, the one that leaves fullscreen or a dialog aside. */
@@ -301,6 +302,11 @@ bind_fire_key_event(
 
 	/* The legacy number of the key's code. */
 	event->key_code = (uint32_t)input_string_code(event->code);
+
+	/* The key an input method takes is "Process", which has no code and is told as 229, as browsers tell it. */
+	differs = strcmp(key->key, "Process");
+	if (differs == 0)
+		event->key_code = 229U;
 
 	/* A keypress tells the character it types instead: the first UTF-16 unit of its key, or Enter's carriage return, as charCode and keyCode. */
 	if (strcmp(type, "keypress") == 0) {

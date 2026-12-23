@@ -589,8 +589,9 @@ struct paint_video_layer {
  * given no state paints every video black.
  *
  * picture (when set) gives the picture a layer shows that the CPU holds,
- * scaled to a size in pixels (NULL for none: the layer has no such picture
- * or it could not be scaled).  A video item whose layer has no hole in the
+ * scaled to a size in pixels (one without pixels for a video no picture has
+ * come for, which draws nothing; NULL for none: only the GPU holds the
+ * layer's picture, or it could not be scaled).  A video item whose layer has no hole in the
  * drawing is painted as an image of it; the bitmap it returns lives until
  * the drawing ends (and is read by the drawing's thread only).
  */
