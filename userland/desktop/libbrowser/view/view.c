@@ -10816,9 +10816,10 @@ view_warn_insecure_post(
 
 /*
  * Tells whether a top-level document's response brings no document to show: 204
- * and 205 say there is none, and an attachment is a file to save, which the view
- * cannot do yet (the console says so).  Returns 0 for a document, else an errno
- * value, and *reason the text that says why.
+ * and 205 say there is none, and an attachment, or a type the view cannot show,
+ * is a file to save, which the view cannot do yet (the console says so).
+ * Returns 0 for a document, else an errno value, and *reason the text that says
+ * why.
  */
 static int
 view_keeps_page(
@@ -10827,8 +10828,13 @@ view_keeps_page(
 	const char *url,
 	const char **reason)
 {
+	char type[PAGE_DOCUMENT_TYPE_MAX];
+	struct wb_buffer origin;
 	struct wb_buffer line;
+	struct net_url parts;
 	int attachment;
+	int nosniff;
+	int shown;
 	int error;
 
 	/* No content. */
@@ -10837,18 +10843,36 @@ view_keeps_page(
 		return ECANCELED;
 	}
 
-	/* A document to show. */
+	/* A document to show: not an attachment, and of a type that is shown. */
 	attachment = page_policy_attachment((const char *)response->headers.data, response->headers.length);
-	if (!attachment)
-		return 0;
+	if (!attachment) {
+		nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
+		shown = page_response_shown(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, type);
+		if (shown)
+			return 0;
+	}
 
-	/* A download, which is not made. */
+	/* A download, which is not made.  Only the origin of its URL is told, not its path or query, which may be private. */
+	wb_buffer_init(&origin);
 	wb_buffer_init(&line);
-	error = wb_buffer_printf(&line, "Downloads are not supported yet, so no file is saved: %s", url);
+	memset(&parts, 0, sizeof(parts));
+	error = net_url_parse(url, strlen(url), NULL, &parts);
+	if (error == 0)
+		error = net_url_component(&parts, NET_URL_ORIGIN, &origin);
+	if (error == 0 && attachment)
+		error = wb_buffer_printf(&line, "Downloads are not supported yet, so no file is saved: %s", wb_buffer_string(&origin));
+	else if (error == 0)
+		error = wb_buffer_printf(&line, "A document of type %s cannot be shown yet, and downloads are not supported, so no file is saved: %s", type, wb_buffer_string(&origin));
 	if (error == 0)
 		view_console(view, 1, wb_buffer_string(&line), line.length);
+	net_url_release(&parts);
+	wb_buffer_release(&origin);
 	wb_buffer_release(&line);
-	*reason = "Downloads are not supported yet.";
+
+	/* Says why a view with no page to show shows none. */
+	*reason = "Documents of this type cannot be shown yet.";
+	if (attachment)
+		*reason = "Downloads are not supported yet.";
 	return ENOTSUP;
 }
 
