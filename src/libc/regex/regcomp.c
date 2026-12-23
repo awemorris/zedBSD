@@ -84,6 +84,7 @@ typedef struct {
 	int submatch_id;
 	int num_submatches;
 	int num_tags;
+	int has_assertion; /* Nonzero if an assertion is in the tree. */
 	tre_pos_and_tags_t *firstpos;
 	tre_pos_and_tags_t *lastpos;
 } tre_ast_node_t;
@@ -155,6 +156,7 @@ tre_ast_new_literal(tre_mem_t mem, int code_min, int code_max, int position)
 	lit->code_min = code_min;
 	lit->code_max = code_max;
 	lit->position = position;
+	node->has_assertion = IS_ASSERTION(lit);
 	return node;
 }
 
@@ -174,6 +176,7 @@ tre_ast_new_iter(tre_mem_t mem, tre_ast_node_t *arg, int min, int max,
 	iter->max = max;
 	iter->minimal = minimal;
 	node->num_submatches = arg->num_submatches;
+	node->has_assertion = arg->has_assertion;
 	return node;
 }
 
@@ -192,6 +195,7 @@ tre_ast_new_union(tre_mem_t mem, tre_ast_node_t *left, tre_ast_node_t *right)
 	un->left = left;
 	un->right = right;
 	node->num_submatches = left->num_submatches + right->num_submatches;
+	node->has_assertion = left->has_assertion || right->has_assertion;
 	return node;
 }
 
@@ -211,6 +215,7 @@ tre_ast_new_catenation(tre_mem_t mem, tre_ast_node_t *left,
 	cat->left = left;
 	cat->right = right;
 	node->num_submatches = left->num_submatches + right->num_submatches;
+	node->has_assertion = left->has_assertion || right->has_assertion;
 	return node;
 }
 
@@ -1350,6 +1355,7 @@ tre_lean_right(tre_stack_t *stack, tre_ast_node_t *tree)
 				inner_cat->left = inner_cat->right;
 				inner_cat->right = outer_cat->right;
 				inner->num_submatches = inner_cat->left->num_submatches + inner_cat->right->num_submatches;
+				inner->has_assertion = inner_cat->left->has_assertion || inner_cat->right->has_assertion;
 				outer_cat->right = inner;
 				inner = outer_cat->left;
 			}
@@ -1404,6 +1410,7 @@ tre_add_tag_left(tre_mem_t mem, tre_ast_node_t *node, int tag_id)
 	c->right->lastpos = NULL;
 	c->right->num_tags = 0;
 	c->right->num_submatches = 0;
+	c->right->has_assertion = node->has_assertion;
 	node->obj = c;
 	node->type = CATENATION;
 	return REG_OK;
@@ -1435,6 +1442,7 @@ tre_add_tag_right(tre_mem_t mem, tre_ast_node_t *node, int tag_id)
 	c->left->lastpos = NULL;
 	c->left->num_tags = 0;
 	c->left->num_submatches = 0;
+	c->left->has_assertion = node->has_assertion;
 	node->obj = c;
 	node->type = CATENATION;
 	return REG_OK;
@@ -2070,7 +2078,10 @@ tre_needs_start(tre_ast_node_t *node)
 	return 1;
 }
 
-/* Tells whether the boundary between two items of a catenation needs a tag; loose says that the place of the start of left can vary since the last tag. */
+/*
+ * Tells whether the boundary between two items of a catenation needs a tag;
+ * loose says that the place of the start of left can vary since the last tag.
+ */
 static int
 tre_needs_boundary(tre_ast_node_t *left, tre_ast_node_t *right, int loose)
 {
@@ -2594,10 +2605,15 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 						if (seq2 == NULL)
 							return REG_ESPACE;
 						if (!minimal && j + 1 == iter->max &&
-						    iter->min == 0) {
+						    iter->min == 0 &&
+						    !iter->arg->has_assertion) {
 							/* An empty first round is
 							   preferred over none, as
-							   in a repetition. */
+							   in a repetition.  Not with
+							   an assertion: the empty
+							   path through the operand
+							   could be one that does
+							   not match here. */
 							seq2 = tre_ast_new_iter(
 							    mem, seq2, 0, 1, 0);
 							if (seq2 == NULL)

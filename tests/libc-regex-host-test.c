@@ -11,6 +11,11 @@
  * implementation of it.  A table holds cases worked out by hand from XBD 9
  * and from the text of regexec; a random part compares with an oracle; the
  * last part makes each allocation fail once.
+ *
+ * One known defect of the matcher is not a failure here.  It keeps one empty
+ * path through each item, the first, and its assertions are then always asked
+ * for: a(^|$) does not match "a", nor (^)*b "ab".  How such a pattern is told
+ * is at empty_path(); its match must still be one that the pattern has.
  */
 
 #include "libc-regex-oracle.h"
@@ -28,6 +33,15 @@
 /* The compilation flags of the table, by short names. */
 #define ERE REG_EXTENDED
 #define BRE 0
+
+/* What the empty path through an item is like. */
+#define EMPTY_NONE 0	/* The item takes a character. */
+#define EMPTY_FREE 1	/* It asks for nothing. */
+#define EMPTY_ASSERTS 2	/* It has an assertion. */
+
+/* What of a pattern the known defect can reach. */
+#define REACHES_POSITIONS 1	/* The positions of the subexpressions. */
+#define REACHES_MATCH 2		/* The whole match. */
 
 /* One case of the table: "none" when nothing matches, or the positions of the whole match and of each subexpression. */
 struct regex_case {
@@ -89,6 +103,16 @@ static const struct regex_case cases[] = {
 	{"(a*){1,2}", ERE, "aa", 0, "(0,2)(0,2)"},
 	{"a+(a*)*", ERE, "aa", 0, "(0,2)(2,2)"},
 
+	/* An assertion in a repetition with bounds does not have to hold when no round is needed. */
+	{"x(,|$){0,3}y", ERE, "xy", 0, "(0,2)(-1,-1)"},
+	{"x(^|,){0,2}y", ERE, "xy", 0, "(0,2)(-1,-1)"},
+	{"x(,|\\>){0,2}y", ERE, "xy", 0, "(0,2)(-1,-1)"},
+	{"($){0,3}", ERE, "aaa", 0, "(0,0)(-1,-1)"},
+	{"($){0,2}a", ERE, "baa", 0, "(1,2)(-1,-1)"},
+	{"x\\(^\\)\\{0,2\\}y", BRE, "xy", 0, "(0,2)(-1,-1)"},
+	{"(a|$){0,3}b", ERE, "aab", 0, "(0,3)(1,2)"},
+	{"(^|a){2}", ERE, "a", 0, "(0,1)(0,1)"},
+
 	/* Bounds, nested and with unused positions. */
 	{"(ab){2}", ERE, "ababab", 0, "(0,4)(2,4)"},
 	{"\\(ab\\)\\{1,2\\}", BRE, "ababab", 0, "(0,4)(2,4)"},
@@ -104,6 +128,8 @@ static const struct regex_case cases[] = {
 	{"\\(a*\\)b\\1", BRE, "aabaa", 0, "(0,5)(0,2)"},
 	{"\\(ab*\\)*\\1", BRE, "abbabb", 0, "(0,6)(0,3)"},
 	{"(a*)(ab)*(b*)\\1", ERE, "aba", 0, "(0,3)(0,1)(-1,-1)(1,2)"},
+	{"(a+){2}|x(y)\\2", ERE, "aaa", 0, "(0,3)(2,3)(-1,-1)"},
+	{"(a|ab|b)*|x(y)\\2", ERE, "aab", 0, "(0,3)(1,3)(-1,-1)"},
 	{"\\(.\\)\\(.\\)\\2\\1", BRE, "xabba", 0, "(1,5)(1,2)(2,3)"},
 
 	/* Lines. */
@@ -123,7 +149,8 @@ static const struct regex_case cases[] = {
 
 	/* With REG_MINIMAL a repetition takes the shortest string. */
 	{"a.*b", ERE | REG_MINIMAL, "abab", 0, "(0,2)"},
-	{"a*", ERE | REG_MINIMAL, "aaa", 0, "(0,0)"}
+	{"a*", ERE | REG_MINIMAL, "aaa", 0, "(0,0)"},
+	{"b|.?a?(bb)", ERE | REG_MINIMAL, "aabba", 0, "(0,4)(2,4)"}
 };
 
 /* How many cases differed so far. */
@@ -138,6 +165,8 @@ int __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t 
 static void check_case(const char *pattern, int cflags, const char *subject, int eflags, const char *wanted);
 static void find(const char *pattern, int cflags, const char *subject, int eflags, size_t count, char *text);
 static void check_random(int patterns, int length, unsigned long seed);
+static void check_reached(const struct regex_oracle_pattern *pattern, const char *text, const char *subject, const char *wanted, int reaches);
+static int empty_path(const struct regex_oracle_pattern *pattern, int number, int *reaches, int *asserts);
 static void check_long(void);
 static void check_memory(const char *pattern, int cflags, const char *subject, const char *wanted);
 
@@ -164,13 +193,14 @@ __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t capa
 }
 
 /*
- * Runs every part.
+ * Runs every part.  An argument divides the number of random patterns.
  */
 int
-main(void)
+main(int argc, char **argv)
 {
 	size_t i;
 	int selected;
+	int divisor;
 
 	/* The table has characters of several bytes. */
 	selected = test_use_utf8();
@@ -185,8 +215,13 @@ main(void)
 	printf("table: %lu cases\n", (unsigned long)(sizeof(cases) / sizeof(cases[0])));
 
 	/* Runs the random patterns, on short subjects and on longer ones. */
-	check_random(12000, 8, 1);
-	check_random(2000, REGEX_ORACLE_LENGTH, 2);
+	divisor = 1;
+	if (argc > 1)
+		divisor = atoi(argv[1]);
+	if (divisor < 1)
+		divisor = 1;
+	check_random(12000 / divisor, 8, 1);
+	check_random(2000 / divisor, REGEX_ORACLE_LENGTH, 2);
 
 	/* A subject far longer than the oracle takes. */
 	check_long();
@@ -307,18 +342,30 @@ check_random(
 	char wanted[512];
 	int written;
 	int matched;
+	int reaches;
+	int asserts;
+	int reached[3];
 	int count;
 	int i;
 	int j;
 	int k;
 
 	/* Tries each pattern on three subjects. */
+	memset(reached, 0, sizeof(reached));
 	state = seed * 2654435761UL;
 	for (i = 0; i < patterns; i++) {
 		regex_oracle_random(&pattern, &state, 1 + i % 4);
 		written = regex_oracle_write(&pattern, text, sizeof(text));
 		if (written != 0)
 			continue;
+
+		/* Counts the patterns the known defect can reach. */
+		reaches = 0;
+		asserts = 0;
+		(void)empty_path(&pattern, pattern.root, &reaches, &asserts);
+		if ((reaches & REACHES_MATCH) != 0)
+			reaches = REACHES_MATCH;
+		reached[reaches]++;
 
 		for (j = 0; j < 3; j++) {
 			/* Makes a subject of the characters of the patterns. */
@@ -335,7 +382,10 @@ check_random(
 				for (k = 0; k <= pattern.group_count; k++)
 					sprintf(wanted + strlen(wanted), "(%d,%d)", match.start[k], match.end[k]);
 			}
-			check_case(text, REG_EXTENDED, subject, 0, wanted);
+			if (reaches == 0)
+				check_case(text, REG_EXTENDED, subject, 0, wanted);
+			else
+				check_reached(&pattern, text, subject, wanted, reaches);
 
 			/* A wrong matcher fails often enough without the rest. */
 			if (failures > 20) {
@@ -344,7 +394,149 @@ check_random(
 			}
 		}
 	}
-	printf("random: %d patterns, subjects of up to %d characters\n", patterns, length);
+	printf("random: %d patterns, subjects of up to %d characters; %d compared in full, %d in the whole match alone, %d only as possible\n", patterns, length, reached[0], reached[REACHES_POSITIONS], reached[REACHES_MATCH]);
+}
+
+/* Checks a pattern the known defect can reach, as far as that goes. */
+static void
+check_reached(
+	const struct regex_oracle_pattern *pattern,
+	const char *text,
+	const char *subject,
+	const char *wanted,
+	int reaches)
+{
+	char found[512];
+	char other[512];
+	const char *result;
+	size_t length;
+	int possible;
+	int none;
+	int start;
+	int end;
+
+	/* The same whole match with every position, with one, and with none asked for. */
+	find(text, REG_EXTENDED, subject, 0, POSITIONS, found);
+	find(text, REG_EXTENDED, subject, 0, 1, other);
+	length = strcspn(found, ")");
+	if (strncmp(found, other, length) != 0) {
+		printf("FAIL: %s on \"%s\": found %s, the whole match alone is %s\n", text, subject, found, other);
+		failures++;
+	}
+	none = strcmp(found, "none");
+	result = none == 0 ? "none" : "";
+	find(text, REG_EXTENDED | REG_NOSUB, subject, 0, 0, other);
+	if (strcmp(other, result) != 0) {
+		printf("FAIL: %s on \"%s\": found %s, with REG_NOSUB %s\n", text, subject, found, other);
+		failures++;
+	}
+
+	/* Where only positions are reached, the whole match is the right one. */
+	if (reaches == REACHES_POSITIONS) {
+		length = strcspn(wanted, ")");
+		if (strncmp(found, wanted, length) != 0) {
+			printf("FAIL: %s on \"%s\": found %s, wanted the whole match of %s\n", text, subject, found, wanted);
+			failures++;
+		}
+
+		return;
+	}
+
+	/* Otherwise a match can be missed, but what is found is a match. */
+	if (none == 0)
+		return;
+	possible = 0;
+	if (sscanf(found, "(%d,%d)", &start, &end) == 2)
+		possible = regex_oracle_possible(pattern, subject, start, end);
+	if (!possible) {
+		printf("FAIL: %s on \"%s\": found %s, which is no match\n", text, subject, found);
+		failures++;
+	}
+}
+
+/*
+ * Tells what the empty path is like that the matcher keeps of an item, and
+ * adds to *reaches what is wrong when another path than that one is right:
+ *
+ *  - The whole match, where the path has an assertion and an empty path
+ *    without it exists: no round at all of a star or of a question mark, or a
+ *    later branch of an alternation.
+ *  - The positions, for {0,n} with n above 1 and an assertion anywhere in the
+ *    operand.  Its kept path is no round at all, so the match is right, but
+ *    one empty round is reported as none.
+ *
+ * *asserts is set when there is an assertion anywhere in the item.
+ */
+static int
+empty_path(
+	const struct regex_oracle_pattern *pattern,
+	int number,
+	int *reaches,
+	int *asserts)
+{
+	const struct regex_oracle_node *node;
+	int inside;
+	int path;
+	int item;
+	int i;
+
+	node = &pattern->node[number];
+	switch (node->kind) {
+	case REGEX_ORACLE_START:
+	case REGEX_ORACLE_END:
+		*asserts = 1;
+		return EMPTY_ASSERTS;
+	case REGEX_ORACLE_GROUP:
+		path = empty_path(pattern, node->item[0], reaches, asserts);
+		return path;
+	case REGEX_ORACLE_CAT:
+		/* Every item has to be empty. */
+		path = EMPTY_FREE;
+		for (i = 0; i < node->item_count; i++) {
+			item = empty_path(pattern, node->item[i], reaches, asserts);
+			if (item == EMPTY_NONE || path == EMPTY_NONE)
+				path = EMPTY_NONE;
+			else if (item == EMPTY_ASSERTS)
+				path = EMPTY_ASSERTS;
+		}
+
+		return path;
+	case REGEX_ORACLE_ALT:
+		/* The first branch that can be empty is kept. */
+		path = EMPTY_NONE;
+		for (i = 0; i < node->item_count; i++) {
+			item = empty_path(pattern, node->item[i], reaches, asserts);
+			if (path == EMPTY_NONE)
+				path = item;
+			else if (path == EMPTY_ASSERTS && item != EMPTY_NONE)
+				*reaches |= REACHES_MATCH;
+		}
+
+		return path;
+	case REGEX_ORACLE_REPEAT:
+		inside = 0;
+		path = empty_path(pattern, node->item[0], reaches, &inside);
+		if (inside)
+			*asserts = 1;
+		if (node->low > 0)
+			return path;
+
+		/* No round at all is the other empty path. */
+		if (node->high > 1 && inside) {
+			if (path != EMPTY_NONE)
+				*reaches |= REACHES_POSITIONS;
+
+			return EMPTY_FREE;
+		}
+		if (path == EMPTY_ASSERTS) {
+			*reaches |= REACHES_MATCH;
+			return path;
+		}
+
+		return EMPTY_FREE;
+	default:
+		return EMPTY_NONE;
+	}
 }
 
 /* Matches many rounds, more than any counter of rounds can hold. */

@@ -138,8 +138,16 @@ tre_tag_order(int num_tags, tre_tag_direction_t *tag_directions, regoff_t *t1,
 /* A round tag as the backtracking matcher keeps it: the end of the first round, or this while the first round goes on. */
 #define ROUND_FIRST ((regoff_t)(((size_t)-1) >> 1))
 
-/* The number of value bits of a round tag. */
+/*
+ * The number of value bits of a round tag.  A test defines fewer, so that the
+ * ranks are numbered again more often, and then checks that they are enough.
+ */
+#ifndef ROUND_VALUE_BITS
 #define ROUND_VALUE_BITS ((int)(sizeof(regoff_t) * CHAR_BIT) - 1)
+#define CHECK_ROUND(value) ((void)0)
+#else
+#define CHECK_ROUND(value) ((value) >> ROUND_VALUE_BITS != 0 ? abort() : (void)0)
+#endif
 
 /* Starts a round: counts it in the round tag and unsets every tag inside, unless they are known to be unset (clear 0). */
 static void
@@ -151,7 +159,12 @@ tre_start_round(const tre_tnfa_t *tnfa, regoff_t *tags, int tag, regoff_t pos, i
 		/* The first round has nothing before it. */
 		tags[tag] = ranked ? ROUND_MASK : ROUND_FIRST;
 	} else if (ranked) {
-		/* More rounds than the bits count are all empty but the last, and an equally good path has the empty ones at the end. */
+		/*
+		 * More rounds than the bits count are all empty but the last,
+		 * and an equally good path has the empty ones at the end.  An
+		 * assertion can need the empty ones first; then (^|a|ab|b){5}
+		 * can report another round than the longest.
+		 */
 		if ((tags[tag] & ROUND_MASK) != 0)
 			tags[tag]--;
 	} else if (tags[tag] == ROUND_FIRST) {
@@ -201,8 +214,11 @@ tre_step_rounds(const tre_tnfa_t *tnfa, regoff_t *tags)
 
 	for (i = 0; i < tnfa->num_rounds; i++) {
 		tag = tnfa->rounds[i];
-		if (tags[tag] >= 0)
-			tags[tag] = tags[tag] * (ROUND_MASK + 1) + ROUND_MASK;
+		if (tags[tag] < 0)
+			continue;
+
+		tags[tag] = tags[tag] * (ROUND_MASK + 1) + ROUND_MASK;
+		CHECK_ROUND(tags[tag]);
 	}
 }
 

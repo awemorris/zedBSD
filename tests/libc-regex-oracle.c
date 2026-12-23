@@ -44,6 +44,7 @@ static int random_atom(struct regex_oracle_pattern *pattern, unsigned long *stat
 static int new_node(struct regex_oracle_pattern *pattern, enum regex_oracle_kind kind);
 static int write_node(const struct regex_oracle_pattern *pattern, int number, char *text, unsigned long size, unsigned long *used);
 static int write_text(const char *addition, char *text, unsigned long size, unsigned long *used);
+static void begin(struct search *search, const struct regex_oracle_pattern *pattern, const char *subject);
 static unsigned long node_ends(struct search *search, int number, int start);
 static unsigned long item_ends(struct search *search, int number, unsigned long starts);
 static unsigned long round_ends(struct search *search, int item, int low, int high, int start);
@@ -123,17 +124,10 @@ regex_oracle_match(
 	int start;
 	int end;
 	int i;
-	int j;
 
 	/* Begins with nothing known. */
-	search.pattern = pattern;
-	search.subject = subject;
-	search.length = (int)strlen(subject);
+	begin(&search, pattern, subject);
 	search.match = match;
-	for (i = 0; i < pattern->node_count; i++) {
-		for (j = 0; j <= search.length; j++)
-			search.ends[i][j] = UNKNOWN;
-	}
 	for (i = 0; i <= REGEX_ORACLE_GROUPS; i++) {
 		match->start[i] = -1;
 		match->end[i] = -1;
@@ -156,6 +150,26 @@ regex_oracle_match(
 
 	/* Nothing matches. */
 	return 0;
+}
+
+/*
+ * Tells whether the pattern can match exactly from start to end.
+ */
+int
+regex_oracle_possible(
+	const struct regex_oracle_pattern *pattern,
+	const char *subject,
+	int start,
+	int end)
+{
+	static struct search search;
+	unsigned long ends;
+
+	/* Looks for the end among all the ends. */
+	begin(&search, pattern, subject);
+	ends = node_ends(&search, pattern->root, start);
+
+	return (ends & (1UL << end)) != 0;
 }
 
 /* Makes one to three branches. */
@@ -202,6 +216,7 @@ random_items(
 		{0, -1}, {0, -1}, {1, -1}, {0, 1}, {0, -1}, {1, -1}, {0, 1},
 		{2, 2}, {1, 2}, {0, 2}, {2, -1}, {2, 3}, {0, 3}
 	};
+	enum regex_oracle_kind kind;
 	int number;
 	int count;
 	int item;
@@ -209,12 +224,15 @@ random_items(
 	int choice;
 	int i;
 
-	/* Makes each item and repeats about half of them. */
+	/* Makes each item and repeats about half of them, but not an assertion, for which the standard leaves that undefined. */
 	count = 1 + regex_oracle_number(state) % 3;
 	number = new_node(pattern, REGEX_ORACLE_CAT);
 	for (i = 0; i < count; i++) {
 		item = random_atom(pattern, state, depth);
-		if (regex_oracle_number(state) % 20 < 9) {
+		kind = pattern->node[item].kind;
+		if (kind != REGEX_ORACLE_START &&
+		    kind != REGEX_ORACLE_END &&
+		    regex_oracle_number(state) % 20 < 9) {
 			choice = regex_oracle_number(state) % (int)(sizeof(bounds) / sizeof(bounds[0]));
 			repeat = new_node(pattern, REGEX_ORACLE_REPEAT);
 			pattern->node[repeat].low = bounds[choice][0];
@@ -232,7 +250,7 @@ random_items(
 	return number;
 }
 
-/* Makes a character or a subexpression. */
+/* Makes a character, an assertion or a subexpression. */
 static int
 random_atom(
 	struct regex_oracle_pattern *pattern,
@@ -257,16 +275,20 @@ random_atom(
 		return number;
 	}
 
-	/* Any character, or one of two of which one is more frequent. */
-	choice = regex_oracle_number(state) % 25;
+	/* Any character, now and then an assertion, or one of two characters of which one is more frequent. */
+	choice = regex_oracle_number(state) % 28;
 	if (choice < 3) {
 		number = new_node(pattern, REGEX_ORACLE_ANY);
+	} else if (choice == 25) {
+		number = new_node(pattern, REGEX_ORACLE_START);
+	} else if (choice > 25) {
+		number = new_node(pattern, REGEX_ORACLE_END);
 	} else {
 		number = new_node(pattern, REGEX_ORACLE_CHAR);
 		pattern->node[number].character = choice < 18 ? 'a' : 'b';
 	}
 
-	/* Reports the character. */
+	/* Reports the character or the assertion. */
 	return number;
 }
 
@@ -396,6 +418,26 @@ write_text(
 
 	/* Succeeded: the string is added. */
 	return 0;
+}
+
+/* Begins a search with nothing known. */
+static void
+begin(
+	struct search *search,
+	const struct regex_oracle_pattern *pattern,
+	const char *subject)
+{
+	int i;
+	int j;
+
+	/* Every end is unknown. */
+	search->pattern = pattern;
+	search->subject = subject;
+	search->length = (int)strlen(subject);
+	for (i = 0; i < pattern->node_count; i++) {
+		for (j = 0; j <= search->length; j++)
+			search->ends[i][j] = UNKNOWN;
+	}
 }
 
 /* Finds the ends a node can reach from one start. */
@@ -614,7 +656,7 @@ resolve(
 		resolve_rounds(search, node, start, end);
 		break;
 	default:
-		/* A character has no parts. */
+		/* A character or an assertion has no parts. */
 		break;
 	}
 }
@@ -655,8 +697,8 @@ resolve_rounds(
 				break;
 		}
 
-		/* Stops where no round takes anything more. */
-		if (choice == start)
+		/* Stops at the end, where no round takes anything more.  Before it, an assertion can need an empty round. */
+		if (choice == start && start == end)
 			break;
 
 		resolve(search, item, start, choice);

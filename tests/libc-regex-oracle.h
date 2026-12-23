@@ -78,6 +78,9 @@ int regex_oracle_write(const struct regex_oracle_pattern *pattern, char *text, u
 /* Finds the match in a subject of at most REGEX_ORACLE_LENGTH characters.  Returns 1 and fills match, or 0 when there is none. */
 int regex_oracle_match(const struct regex_oracle_pattern *pattern, const char *subject, struct regex_oracle_match *match);
 
+/* Tells whether the pattern can match exactly from start to end of a subject, be it the best match or not. */
+int regex_oracle_possible(const struct regex_oracle_pattern *pattern, const char *subject, int start, int end);
+
 /* Reports the next random number of *state, 0 to 32767. */
 int regex_oracle_number(unsigned long *state);
 

@@ -6,7 +6,10 @@
 #
 # The sources of the matcher are compiled with the zedBSD headers and with the
 # public names changed to zed_<name>.  REGEX_SOURCES names other sources (paths
-# from the top of the tree) to test instead.  The last line is
+# from the top of the tree) to test instead.  A build of its own gives the
+# counts of rounds 14 bits (REGEX_ROUND_BITS), which the patterns here fit in,
+# so that the matcher numbers the counts again every few characters; it aborts
+# when a count does not fit.  The last line is
 # `libc-regex-host-test: PASS` or a failure; exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -21,12 +24,22 @@ WARN="-Wall -Wextra -Werror"
 RENAME="-Dregcomp=zed_regcomp -Dregfree=zed_regfree -Dregexec=zed_regexec -Dregerror=zed_regerror -Dwctype=zed_wctype -Diswctype=zed_iswctype"
 ZED="-std=gnu11 $SAN $WARN $RENAME -fno-builtin -nostdinc -isystem $ROOT/include/libc -I$ROOT/include -I$ROOT -DKERN_UAPI_NATIVE -DHAL_ARCH_X86_64 -DKERN_USER_ABI_LP64"
 
-objects=
-for source in $REGEX_SOURCES tests/libc-regex-host-test.c tests/libc-regex-oracle.c; do
-	object=$WORK/$(basename -- "$source" .c).o
-	$CC $ZED -c "$ROOT/$source" -o "$object" || exit 2
-	objects="$objects $object"
-done
-$CC -std=c11 $SAN $WARN -c "$ROOT/tests/libc-regex-host-shim.c" -o "$WORK/shim.o" || exit 2
-$CC $SAN -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc $objects "$WORK/shim.o" -o "$WORK/test" || exit 2
+# build NAME [FLAG...]: makes $WORK/NAME, the sources compiled with the flags.
+build() {
+	name=$1
+	shift
+	mkdir -p "$WORK/$name.d" || exit 2
+	objects=
+	for source in $REGEX_SOURCES tests/libc-regex-host-test.c tests/libc-regex-oracle.c; do
+		object=$WORK/$name.d/$(basename -- "$source" .c).o
+		$CC $ZED "$@" -c "$ROOT/$source" -o "$object" || exit 2
+		objects="$objects $object"
+	done
+	$CC -std=c11 $SAN $WARN -c "$ROOT/tests/libc-regex-host-shim.c" -o "$WORK/$name.d/shim.o" || exit 2
+	$CC $SAN -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc $objects "$WORK/$name.d/shim.o" -o "$WORK/$name" || exit 2
+}
+
+build test-few-bits -DROUND_VALUE_BITS="${REGEX_ROUND_BITS:-14}"
+"$WORK/test-few-bits" 3 || { echo "libc-regex-host-test: FAIL (with few bits)"; exit 1; }
+build test
 "$WORK/test"
