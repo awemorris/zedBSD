@@ -33,7 +33,9 @@
  * condition codes, of the system registers, of the barrier
  * options and of the prefetch operations (pldl1keep and the others) as
  * operands of their own; a constant needs no "#".  The label of a branch, of cbz and cbnz,
- * of adr and of adrp is always a symbol, whatever its spelling.
+ * of tbz and tbnz, of adr and of adrp is always a symbol, whatever its spelling.
+ * :tprel_hi12: in an add always shifts by 12, written with "lsl #12" or
+ * without.
  */
 
 #include <ctype.h>
@@ -56,6 +58,7 @@ static int a64_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, 
 static unsigned a64_as_modifier(const char *name);
 static int a64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
 static int a64_as_inst(struct as_ctx *ctx, struct as_lexer *lex);
+static int a64_directive_variant_pcs(struct as_ctx *ctx, struct as_lexer *lex);
 static uint32_t a64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int a64_as_fill_code(unsigned char *out, size_t size);
 static int a64_system_register_lookup(const char *name, unsigned *value);
@@ -78,6 +81,9 @@ static int a64_system_register_token(const struct as_token *token, unsigned *val
 
 /* The word of the nop instruction, which pads code. */
 #define A64_NOP_WORD		0xD503201FU
+
+/* The st_other bit of a symbol whose calls do not follow the base procedure call standard ([AAELF64] STO_AARCH64_VARIANT_PCS). */
+#define A64_STO_VARIANT_PCS	0x80U
 
 /*
  * The encoded op0:op1:CRn:CRm:op2 of a system register: op0 in bits 15:14, op1
@@ -163,7 +169,8 @@ enum a64_field_kind {
 	A64FK_SYSOP,		/* bits 18:5 (op1, CRn, CRm, op2 of dc and ic) */
 	A64FK_IMM16_SVC,	/* bits 20:5 (svc, brk) */
 	A64FK_PSTATE,		/* bits 18:5 (op1, CRn, op2 of msr #imm) */
-	A64FK_CRM_IMM		/* bits 11:8, a constant from 0 to 15 (the immediate of msr #imm) */
+	A64FK_CRM_IMM,		/* bits 11:8, a constant from 0 to 15 (the immediate of msr #imm) */
+	A64FK_BITPOS		/* the bit tbz and tbnz test: bit 31 (b5) and bits 23:19 (b40), below the register width */
 };
 
 /*
@@ -832,7 +839,7 @@ static const struct a64_form a64_forms[] = {
 	{ "ldpsw", 3, { A64F_X, A64F_X, A64F_MEM_POST, 0, 0 }, { A64FK_RD, A64FK_RT2, A64FK_IMM7, 0, 0 }, 2, 0x68C00000U },
 
 	/*
-	 * B, BL, B.cond (the condition is the suffix of the mnemonic), CBZ, CBNZ, BR, BLR and RET.
+	 * B, BL, B.cond (the condition is the suffix of the mnemonic), CBZ, CBNZ, TBZ, TBNZ, BR, BLR and RET.
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
@@ -844,6 +851,10 @@ static const struct a64_form a64_forms[] = {
 	{ "cbz", 2, { A64F_W, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0x34000000U },
 	{ "cbnz", 2, { A64F_X, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0xB5000000U },
 	{ "cbnz", 2, { A64F_W, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0x35000000U },
+	{ "tbz", 3, { A64F_X, A64F_IMM, A64F_LABEL14, 0, 0 }, { A64FK_RD, A64FK_BITPOS, A64FK_LABEL14, 0, 0 }, 0, 0x36000000U },
+	{ "tbz", 3, { A64F_W, A64F_IMM, A64F_LABEL14, 0, 0 }, { A64FK_RD, A64FK_BITPOS, A64FK_LABEL14, 0, 0 }, 0, 0x36000000U },
+	{ "tbnz", 3, { A64F_X, A64F_IMM, A64F_LABEL14, 0, 0 }, { A64FK_RD, A64FK_BITPOS, A64FK_LABEL14, 0, 0 }, 0, 0x37000000U },
+	{ "tbnz", 3, { A64F_W, A64F_IMM, A64F_LABEL14, 0, 0 }, { A64FK_RD, A64FK_BITPOS, A64FK_LABEL14, 0, 0 }, 0, 0x37000000U },
 	{ "ldr", 2, { A64F_X, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0x58000000U },
 	{ "ldr", 2, { A64F_W, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0x18000000U },
 	{ "br", 1, { A64F_X, 0, 0, 0, 0 }, { A64FK_RN, 0, 0, 0, 0 }, 0, 0xD61F0000U },
@@ -2532,9 +2543,9 @@ a64_resolve_literal(
 }
 
 /*
- * Returns the position of the operand that is a label in the instruction (0 or 1), or -1 if no operand is.
+ * Returns the position of the operand that is a label in the instruction (0, 1 or 2), or -1 if no operand is.
  *
- * Values referenced: [ARMARM] the encoding diagrams of B, BL, B.cond, CBZ, CBNZ, ADR and ADRP (the label operand).
+ * Values referenced: [ARMARM] the encoding diagrams of B, BL, B.cond, CBZ, CBNZ, TBZ, TBNZ, ADR and ADRP (the label operand).
  */
 static int
 a64_label_operand_index(
@@ -2547,6 +2558,10 @@ a64_label_operand_index(
 	/* The instructions with a register first and a label second. */
 	if (strcmp(mnemonic, "cbz") == 0 || strcmp(mnemonic, "cbnz") == 0 || strcmp(mnemonic, "adr") == 0 || strcmp(mnemonic, "adrp") == 0)
 		return 1;
+
+	/* The test-and-branch names a register and a bit number before its label. */
+	if (strcmp(mnemonic, "tbz") == 0 || strcmp(mnemonic, "tbnz") == 0)
+		return 2;
 
 	/* Any other instruction has no label operand. */
 	return -1;
@@ -2732,11 +2747,13 @@ a64_as_modifier(
 }
 
 /*
- * Handles the arm64 directives (.arch); 0 for others.
+ * Handles the arm64 directives (.inst, .xword, .dword, .variant_pcs and
+ * .arch); 0 for others.
  *
- * Only the baseline armv8-a is accepted, with any extension list after it
- * (+fp+simd and the like) ignored, because the encoder emits no instruction
- * of a later architecture.
+ * .xword and .dword are 64-bit words, the same as .quad.  Only the baseline
+ * armv8-a is accepted by .arch, with any extension list after it (+fp+simd
+ * and the like) ignored, because the encoder emits no instruction of a later
+ * architecture.
  */
 static int
 a64_as_directive(
@@ -2757,6 +2774,22 @@ a64_as_directive(
 		if (status != 0)
 			return -1;
 		return 1;
+	}
+
+	/* .xword and .dword write 64-bit words, which the core writes under the name .quad. */
+	different = strcmp(name, "xword");
+	if (different != 0)
+		different = strcmp(name, "dword");
+	if (different == 0) {
+		status = as_directive(ctx, "quad", lex);
+		return status;
+	}
+
+	/* .variant_pcs marks a symbol in the symbol table. */
+	different = strcmp(name, "variant_pcs");
+	if (different == 0) {
+		status = a64_directive_variant_pcs(ctx, lex);
+		return status;
 	}
 
 	/* Any other directive but .arch is the core's. */
@@ -2824,6 +2857,36 @@ a64_as_inst(
 
 	/* Succeeded: every word is written. */
 	return 0;
+}
+
+/* Marks the symbol .variant_pcs names as one whose calls do not follow the base procedure call standard: 1, or -1 after a diagnostic. */
+static int
+a64_directive_variant_pcs(
+	struct as_ctx *ctx,
+	struct as_lexer *lex)
+{
+	struct as_token token;
+	struct as_symbol *symbol;
+	uint32_t id;
+	int status;
+
+	/* Reads the name of the symbol. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_NAME) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a symbol name after .variant_pcs");
+		return -1;
+	}
+
+	/* Sets the bit in st_other, and counts the symbol as used so that an undefined one is written as an external reference. */
+	id = as_symbol_lookup(ctx, token.text, token.length);
+	symbol = zc_vec_at(&ctx->symbols, id - 1);
+	symbol->other |= A64_STO_VARIANT_PCS;
+	symbol->referenced = 1;
+
+	/* Succeeded: the directive is handled; the caller refuses anything after the name. */
+	return 1;
 }
 
 /*
@@ -3459,6 +3522,20 @@ a64_put_field(
 		*word |= (uint32_t)value << 5;
 		return 0;
 
+	case A64FK_BITPOS:
+		/* The number of the bit tbz and tbnz test: its bit 5 goes to b5 (bit 31), the others to b40 (bits 23:19). */
+		if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr)) {
+			*message = "the bit number must be a constant";
+			return -1;
+		}
+		value = operand->expr.value;
+		if (value < 0 || value >= (int64_t)(size * 8)) {
+			*message = "the bit number is not below the register width";
+			return -1;
+		}
+		*word |= ((uint32_t)(value >> 5) << 31) | (((uint32_t)value & 31U) << 19);
+		return 0;
+
 	case A64FK_LABEL26:
 	case A64FK_LABEL19:
 	case A64FK_LABEL14:
@@ -3741,6 +3818,13 @@ a64_reloc_for(
 			if (different == 0)
 				return ZC_R_AARCH64_LD_PREL_LO19;
 			return ZC_R_AARCH64_CONDBR19;
+		}
+
+		/* The test-and-branch has a shorter offset and no modifier either. */
+		if (form->fields[index] == A64FK_LABEL14) {
+			if (modifier != 0)
+				return 0;
+			return ZC_R_AARCH64_TSTBR14;
 		}
 
 		/* The 16-bit immediate of a movz is the low chunk of a difference of labels. */
@@ -4308,6 +4392,7 @@ a64_reloc_is_pc_relative(
 	case ZC_R_AARCH64_JUMP26:
 	case ZC_R_AARCH64_CALL26:
 	case ZC_R_AARCH64_CONDBR19:
+	case ZC_R_AARCH64_TSTBR14:
 	case ZC_R_AARCH64_LD_PREL_LO19:
 	case ZC_R_AARCH64_ADR_PREL_LO21:
 	case ZC_R_AARCH64_ADR_PREL_PG_HI21:
@@ -4459,16 +4544,17 @@ a64_put_immediate12(
 
 	/* A modifier leaves the field to the relocation; the shift flag still belongs to the instruction. */
 	if (operand->expr.modifier != 0) {
-		if (operand->expr.modifier == A64_MOD_TPREL_HI12 && !(explicit_shift && amount == 12)) {
-			*message = "the modifier tprel_hi12 needs the shift lsl #12";
-			return -1;
+		/* The high part of a thread offset is always the shifted immediate, written with "lsl #12" or without. */
+		if (operand->expr.modifier == A64_MOD_TPREL_HI12) {
+			*word |= (uint32_t)1 << 22;
+			return 0;
 		}
-		if (operand->expr.modifier != A64_MOD_TPREL_HI12 && explicit_shift && amount == 12) {
+
+		/* Any other modifier names the low 12 bits, which are not shifted. */
+		if (explicit_shift && amount == 12) {
 			*message = "this modifier does not take the shift lsl #12";
 			return -1;
 		}
-		if (explicit_shift && amount == 12)
-			*word |= (uint32_t)1 << 22;
 		return 0;
 	}
 

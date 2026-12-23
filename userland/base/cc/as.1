@@ -1039,6 +1039,13 @@ A symbol operand may carry a relocation operator in front, with or without the
 .B :tlsgd:
 and
 .BR :tlsgd_lo12: .
+The immediate of an
+.B add
+with
+.B :tprel_hi12:
+is shifted by 12 whether
+.B lsl #12
+is written or not.
 A branch or address target that is a plain number is a byte distance from the
 instruction.
 .PP
@@ -2027,11 +2034,28 @@ done and every instruction above is known whatever extensions
 .B arch
 names; other names are errors.
 .TP
-.BR .half ", " .dword
+.B .half
 (riscv64) The same as
-.B .short
-and
+.BR .short .
+.TP
+.B .dword
+(arm64 and riscv64) The same as
 .BR .quad .
+.TP
+.B .xword
+(arm64) The same as
+.BR .quad .
+.TP
+.BI .variant_pcs " name"
+(arm64) Mark the symbol
+.I name
+as one whose calls do not follow the base procedure call standard: its
+.B st_other
+field carries the
+.B STO_AARCH64_VARIANT_PCS
+bit.
+A symbol that is not defined in the file is written as a reference to one
+defined elsewhere.
 .TP
 .B .attribute
 (riscv64) Accepted, with the rest of the line, and dropped.

@@ -1118,6 +1118,13 @@ static const struct a64_vector branch_vectors[] = {
 	{ "cbnz x3, 1f", 0xB5000023U, "CBNZ 64-bit: imm19=1: 0xb5000000 | 1<<5 | 3" },
 	{ "cbnz w3, 1f", 0x35000023U, "CBNZ 32-bit: imm19=1: 0x35000000 | 1<<5 | 3" },
 	{ "cbnz xzr, 1f", 0xB500003FU, "CBNZ with the zero register: 0xb5000000 | 1<<5 | 31" },
+	{ "tbz w3, #5, 1f", 0x36280023U, "TBZ bit 5: imm14=1: 0x36000000 | 5<<19 | 1<<5 | 3" },
+	{ "tbz x3, #0, 1f", 0x36000023U, "TBZ bit 0: 0x36000000 | 1<<5 | 3" },
+	{ "tbnz x3, #40, 1f", 0xB7400023U, "TBNZ bit 40: b5=1, b40=8: 1<<31 | 0x37000000 | 8<<19 | 1<<5 | 3" },
+	{ "tbnz w3, #31, 1f", 0x37F80023U, "TBNZ bit 31 of a W register: 0x37000000 | 31<<19 | 1<<5 | 3" },
+	{ "tbnz x5, #31, 1f", 0x37F80025U, "TBNZ bit 31 of an X register: b5=0: 0x37000000 | 31<<19 | 1<<5 | 5" },
+	{ "tbz xzr, #63, 1f", 0xB6F8003FU, "TBZ bit 63 of the zero register: 1<<31 | 0x36000000 | 31<<19 | 1<<5 | 31" },
+	{ "tbz x3, 7, 1f", 0x36380023U, "TBZ with the bit number written without '#': 0x36000000 | 7<<19 | 1<<5 | 3" },
 	{ "br x0", 0xD61F0000U, "BR Rn=0: 0xD61F0000 | 0<<5" },
 	{ "blr x0", 0xD63F0000U, "BLR Rn=0: 0xD63F0000 | 0<<5" },
 	{ "ret x0", 0xD65F0000U, "RET Rn=0: 0xD65F0000 | 0<<5" },
@@ -1398,6 +1405,8 @@ static const struct a64_reloc_vector reloc_vectors[] = {
 	{ "b.ne foo", 0x54000001U, 280, 0, "foo", "B.cond NE, R_AARCH64_CONDBR19 (280): 0x54000000 | 1" },
 	{ "cbz x3, foo", 0xB4000003U, 280, 0, "foo", "CBZ 64-bit, CONDBR19: 0xB4000000 | 3" },
 	{ "cbnz w4, foo", 0x35000004U, 280, 0, "foo", "CBNZ 32-bit, CONDBR19: 0x35000000 | 4" },
+	{ "tbz x3, #5, foo", 0x36280003U, 279, 0, "foo", "TBZ, R_AARCH64_TSTBR14 (279): 0x36000000 | 5<<19 | 3" },
+	{ "tbnz w3, #1, foo+8", 0x37080003U, 279, 8, "foo", "TBNZ with an addend: 0x37000000 | 1<<19 | 3" },
 	{ "adr x5, foo", 0x10000005U, 274, 0, "foo", "ADR, R_AARCH64_ADR_PREL_LO21 (274): 0x10000000 | 5" },
 	{ "adrp x5, foo", 0x90000005U, 275, 0, "foo", "ADRP, R_AARCH64_ADR_PREL_PG_HI21 (275): 0x90000000 | 5" },
 	{ "adrp x5, foo+4096", 0x90000005U, 275, 4096, "foo", "ADRP with an addend: 0x90000000 | 5" },
@@ -1423,6 +1432,8 @@ static const struct a64_reloc_vector reloc_vectors[] = {
 	{ "ldr x1, [x1, #:gottprel_lo12:foo]", 0xF9400021U, 542, 0, "foo", "LDR 64-bit, R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC (542): 0xF9400000 | 1<<5 | 1" },
 	{ "add x1, x2, #:tprel_hi12:foo, lsl #12", 0x91400041U, 549, 0, "foo", "ADD with sh=1, R_AARCH64_TLSLE_ADD_TPREL_HI12 (549): 0x91400000 | 2<<5 | 1" },
 	{ "add x1, x2, :tprel_hi12:foo, lsl #12", 0x91400041U, 549, 0, "foo", "the same without the #: 0x91400000 | 2<<5 | 1" },
+	{ "add x0, x1, #:tprel_hi12:foo", 0x91400020U, 549, 0, "foo", "tprel_hi12 without lsl #12 sets sh=1 all the same: 0x91400000 | 1<<5" },
+	{ "add w0, w1, :tprel_hi12:foo", 0x11400020U, 549, 0, "foo", "the 32-bit form: 0x11000000 | 1<<22 | 1<<5" },
 	{ "add x1, x2, #:tprel_lo12_nc:foo", 0x91000041U, 551, 0, "foo", "ADD, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC (551): 0x91000000 | 2<<5 | 1" },
 	{ "ldrb w1, [x2, #:tprel_lo12_nc:foo]", 0x39400041U, 553, 0, "foo", "LDRB, R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC (553): 0x39400000 | 2<<5 | 1" },
 	{ "ldrh w1, [x2, #:tprel_lo12_nc:foo]", 0x79400041U, 555, 0, "foo", "LDRH, TLSLE_LDST16_TPREL_LO12_NC (555): 0x79400000 | 2<<5 | 1" },
@@ -1630,7 +1641,7 @@ static const struct patch_case patch_cases[] = {
  */
 static const char *const rejected_texts[] = {
 	/* Unknown mnemonics, and mnemonics of other architectures or outside the table. */
-	"foo x0, x1", "mov", "movs x0, x1", "adds sp, x1, #1", "lsl", "ldr", "tbz x0, #3, 1f", "ldtr x0, [x1]", "rev8 x0, x1",
+	"foo x0, x1", "mov", "movs x0, x1", "adds sp, x1, #1", "lsl", "ldr", "ldtr x0, [x1]", "rev8 x0, x1",
 	"b.zz 1f", "b.nv 1f", "b.cond 1f", "bzz foo", "bnone foo", "bne", "bne foo, foo",
 
 	/* Wrong operand counts and shapes. */
@@ -1676,8 +1687,11 @@ static const char *const rejected_texts[] = {
 	"b.eq :lo12:foo", "cbz x0, :lo12:foo", "adr x0, :got:foo", "adr x0, :lo12:foo", "adrp x0, :lo12:foo", "adrp x0, :tprel_hi12:foo", "adrp x0, :got_lo12:foo",
 	"movz x0, #:lo12:foo", "svc #:lo12:foo", "and x0, x1, #:lo12:foo", "add x0, x1, :lo12:", "add x0, x1, :bad:foo", "add x0, x1, :lo12 foo", "add x0, x1, lo12:foo", "add x0, x1, ::foo",
 	"add x0, x1, :lo12:foo@plt", "add x0, x1, #foo", "add x0, x1, foo", "ldr x0, [x1, foo]", "ldr x0, [x1, #foo]", "lsl x0, x1, #:lo12:foo", "add x0, x1, #1, lsl #12, lsl #12",
-	"add x0, x1, #:tprel_hi12:foo", "add x0, x1, #:tprel_hi12:foo, lsl #0", "add x0, x1, #:tprel_lo12_nc:foo, lsl #12", "add x0, x1, #:lo12:foo, lsl #12", "add x0, x1, #:lo12:foo-bar",
+	"add x0, x1, #:tprel_lo12_nc:foo, lsl #12", "add x0, x1, #:lo12:foo, lsl #12", "add x0, x1, #:lo12:foo-bar",
 	"add x0, x1, #:lo12:foo, lsl #1",
+
+	/* The bit number of a test-and-branch outside its register, and a missing operand. */
+	"tbz w0, #32, 1f", "tbz x0, #64, 1f", "tbnz x0, #-1, 1f", "tbz x0, #foo, 1f", "tbz x0, 1f",
 
 	/* Targets that are plain numbers, and targets that cannot be reached by their type. */
 	"b 8", "bl 0", "b.eq 4", "cbz x0, 4", "adr x0, 8", "adrp x0, 4096", "b #8",
@@ -1709,7 +1723,8 @@ static const char *const rejected_texts[] = {
 
 	/* Directives and sentences for the wrong target. */
 	".arch armv9-a", ".arch armv8.2-a", ".arch armv7-a", ".arch", ".arch x86_64", ".arch armv8-a2", ".arch \"armv8-a\"", ".arch armv8-b",
-	".inst foo", ".inst 0x100000000", ".inst -0x80000001", ".inst 1,", ".inst 1 2", ".inst #1", ".inst.n 1"
+	".inst foo", ".inst 0x100000000", ".inst -0x80000001", ".inst 1,", ".inst 1 2", ".inst #1", ".inst.n 1",
+	".variant_pcs", ".variant_pcs foo, bar", ".variant_pcs 5"
 };
 
 static void open_diagnostic_stream(void);
@@ -2582,6 +2597,9 @@ test_a64_enc_branches(void)
 	check_rejected("b.eq 2f\n\t.skip 1048576\n2:\tnop");
 	check_rejected("cbz x0, 2f\n\t.skip 1048576\n2:\tnop");
 
+	/* The offset of a test-and-branch is 14 bits of words, +-32 KiB. */
+	check_rejected("tbz x0, #0, 2f\n\t.skip 32768\n2:\tnop");
+
 	/* Offsets built by hand, at the limits of each field, with the encoder alone. */
 	for (index = 0;
 	     index < sizeof(cases) / sizeof(cases[0]);
@@ -2768,8 +2786,8 @@ test_a64_enc_fixups(void)
 		"ldr w0, [x1, :got_lo12:foo]", "ldr q0, [x1, :got_lo12:foo]", "ldr x0, [x1, :tprel_hi12:foo]", "ldr x0, [x1, :tlsgd_lo12:foo]", "ldr x0, [x1, :lo12:foo]!",
 		"ldr x0, [x1], :lo12:foo", "ldur x0, [x1, :lo12:foo]", "ldp x0, x1, [sp, :lo12:foo]", "bl :lo12:foo", "b :got:foo", "b.eq :lo12:foo", "cbz x0, :lo12:foo",
 		"adr x0, :got:foo", "adrp x0, :lo12:foo", "adrp x0, :tprel_hi12:foo", "movz x0, #:lo12:foo", "svc #:lo12:foo", "and x0, x1, #:lo12:foo", "add x0, x1, :lo12:",
-		"add x0, x1, :bad:foo", "add x0, x1, :lo12 foo", "add x0, x1, ::foo", "add x0, x1, #foo", "add x0, x1, foo", "ldr x0, [x1, #foo]", "add x0, x1, #:tprel_hi12:foo",
-		"add x0, x1, #:tprel_hi12:foo, lsl #0", "add x0, x1, #:tprel_lo12_nc:foo, lsl #12", "add x0, x1, #:lo12:foo, lsl #12", "add x0, x1, #:lo12:foo-bar",
+		"add x0, x1, :bad:foo", "add x0, x1, :lo12 foo", "add x0, x1, ::foo", "add x0, x1, #foo", "add x0, x1, foo", "ldr x0, [x1, #foo]",
+		"add x0, x1, #:tprel_lo12_nc:foo, lsl #12", "add x0, x1, #:lo12:foo, lsl #12", "add x0, x1, #:lo12:foo-bar",
 		"b 8", "bl 0", "b.eq 4", "cbz x0, 4", "adr x0, 8", "adrp x0, 4096", "add x0, x1, :lo12:foo@plt"
 	};
 	static const uint32_t local_words[] = { 0x14000002U, 0xD503201FU, 0xD503201FU };
@@ -3149,6 +3167,82 @@ test_a64_as_data_fixups(void)
 
 	/* The writer of the fixups and the other operations of the table, called directly. */
 	check_target_operations();
+}
+
+/*
+ * Checks .xword and .dword (64-bit words) and .variant_pcs (the st_other bit of its symbol, defined before, after or nowhere).
+ */
+static void
+test_a64_as_directives(void)
+{
+	static const char *const marked[] = {
+		"foo:\n\tret\n\t.variant_pcs foo\n",
+		"\t.variant_pcs foo\nfoo:\n\tret\n",
+		"\t.variant_pcs foo\n"
+	};
+	static const unsigned char five[8] = { 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	unsigned index;
+	unsigned number;
+	int found;
+	int different;
+	int status;
+
+	/* .xword writes a word of 8 bytes, least significant byte first. */
+	status = assemble_text("\t.xword 5\n", &obj, &diag);
+	check_count++;
+	section = text_section(&obj);
+	if (status != 0 || section->data.length != sizeof(five))
+		check_fail(__FILE__, __LINE__, ".xword writes 8 bytes");
+	else
+		CHECK_MEM(section->data.data, five, sizeof(five));
+	zc_obj_free(&obj);
+
+	/* .dword of a symbol leaves an absolute relocation of 64 bits. */
+	status = assemble_text("\t.dword foo\n", &obj, &diag);
+	check_count++;
+	section = text_section(&obj);
+	if (status != 0 || section->relocs.count != 1) {
+		check_fail(__FILE__, __LINE__, ".dword of a symbol leaves one relocation");
+	} else {
+		reloc = zc_vec_at(&section->relocs, 0);
+		CHECK(reloc->type == ZC_R_AARCH64_ABS64);
+	}
+	zc_obj_free(&obj);
+
+	/* .variant_pcs sets bit 0x80 of st_other, and an undefined symbol goes out as an external reference. */
+	for (index = 0;
+	     index < sizeof(marked) / sizeof(marked[0]);
+	     index++) {
+		status = assemble_text(marked[index], &obj, &diag);
+		check_count++;
+		if (status != 0 || diag.error_count != 0) {
+			check_fail(__FILE__, __LINE__, ".variant_pcs did not assemble");
+			zc_obj_free(&obj);
+			continue;
+		}
+
+		/* Looks the symbol up in the object. */
+		found = 0;
+		for (number = 0;
+		     number < obj.symbols.count;
+		     number++) {
+			symbol = zc_obj_symbol_at(&obj, number);
+			different = strcmp(symbol->name, "foo");
+			if (different == 0) {
+				found = 1;
+				CHECK(symbol->other == 0x80);
+				if (symbol->section == ZC_OBJ_UNDEF)
+					CHECK(symbol->binding == ZC_STB_GLOBAL);
+			}
+		}
+		CHECK(found);
+		zc_obj_free(&obj);
+	}
 }
 
 /*
@@ -3596,7 +3690,8 @@ test_a64_enc_label_names(void)
 		{ "b.eq sy", "sy", ZC_R_AARCH64_CONDBR19 },
 		{ "cbz x0, lsl", "lsl", ZC_R_AARCH64_CONDBR19 },
 		{ "adr x0, x1", "x1", ZC_R_AARCH64_ADR_PREL_LO21 },
-		{ "adrp x0, ish", "ish", ZC_R_AARCH64_ADR_PREL_PG_HI21 }
+		{ "adrp x0, ish", "ish", ZC_R_AARCH64_ADR_PREL_PG_HI21 },
+		{ "tbz x0, #1, x1", "x1", ZC_R_AARCH64_TSTBR14 }
 	};
 	struct zc_obj obj;
 	struct zc_diag diag;
@@ -4983,7 +5078,7 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"mov", "movz", "movk", "movn", "adr", "adrp", "add", "sub", "cmp", "cmn", "neg", "and", "orr", "eor", "mvn", "tst", "mul", "sdiv", "udiv", "lsl", "lsr",
 		"adds", "subs", "negs", "ands", "bic", "bics", "orn", "eon", "adc", "adcs", "sbc", "sbcs", "ngc", "ngcs",
 		"asr", "sxtb", "sxth", "sxtw", "uxtb", "uxth", "rev", "rev16", "cset", "ldr", "str", "ldrb", "ldrh", "strb", "strh", "ldrsw", "ldur", "stur", "ldurb",
-		"ldurh", "sturb", "sturh", "ldursw", "ldp", "stp", "b", "bl", "br", "blr", "ret", "cbz", "cbnz", "svc", "brk", "wfe", "nop", "mrs", "fmov", "fadd",
+		"ldurh", "sturb", "sturh", "ldursw", "ldp", "stp", "b", "bl", "br", "blr", "ret", "cbz", "cbnz", "tbz", "tbnz", "svc", "brk", "wfe", "nop", "mrs", "fmov", "fadd",
 		"fsub", "fmul", "fdiv", "fneg", "fcmp", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt", "ldar", "ldarb", "ldarh", "stlr", "stlrb", "stlrh", "ldaxr",
 		"ldaxrb", "ldaxrh", "stlxr", "stlxrb", "stlxrh", "clrex", "dmb", "b.eq", "b.ne", "b.hs", "b.lo", "b.mi", "b.pl", "b.vs", "b.vc", "b.hi", "b.ls",
 		"b.ge", "b.lt", "b.gt", "b.le", "b.al", "b.cs", "b.cc",
@@ -5036,6 +5131,7 @@ main(void)
 	test_a64_enc_system();
 	test_a64_enc_fixups();
 	test_a64_as_data_fixups();
+	test_a64_as_directives();
 	test_a64_logical_immediate_vectors();
 	test_a64_add_immediate_vectors();
 	test_a64_patch_field();
