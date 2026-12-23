@@ -102,10 +102,10 @@
 #define VIEW_CARD_ALBUMS	8U
 
 /* The ground of an opaque window, of the lists, of a photo shown whole, and of a cell waiting for its picture. */
-#define VIEW_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
-#define VIEW_COLOR_SIDEBAR	kl_theme_choose(KL_RGB(0xf4f6f9), KL_RGB(0x1f232a))
+#define VIEW_COLOR_SURFACE	(kl_theme_default()->panel)
+#define VIEW_COLOR_SIDEBAR	kl_theme_follow(KL_RGB(0xf4f6f9), KL_RGB(0x1f232a))
 #define VIEW_COLOR_DARK		KL_RGB(0x101114)
-#define VIEW_COLOR_WAITING	kl_theme_choose(KL_RGB(0xe6e9ee), KL_RGB(0x31363f))
+#define VIEW_COLOR_WAITING	kl_theme_follow(KL_RGB(0xe6e9ee), KL_RGB(0x31363f))
 #define VIEW_COLOR_WHITE	KL_RGB(0xffffff)
 #define VIEW_COLOR_PALE		KL_RGB(0xb4b9c2)
 #define VIEW_COLOR_HEART	KL_RGB(0xff4d6d)

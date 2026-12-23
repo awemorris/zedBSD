@@ -71,6 +71,15 @@ struct layout_grain {
 void layout_grain_style(struct layout_grain *grain);
 
 /*
+ * The grain of the layout's groups, as the style's: the multiples of the same wake cost, or what
+ * BROWSER_LAYOUT_GRAIN=0, BROWSER_LAYOUT_TASK_US and BROWSER_LAYOUT_GROUP_US set.
+ */
+void layout_grain_layout(struct layout_grain *grain);
+
+/* Tells whether BROWSER_LAYOUT_GRAIN is 0 (the environment alone is read: the wake cost is not measured). */
+int layout_grain_layout_zero(void);
+
+/*
  * Groups count tasks of the estimated times est (in their order) into at most most chunks of neighbours, each at least
  * grain->task_ns when it can be, and tells whether they are worth forking on lanes lanes: the number of chunks, with
  * ends[c] the index after chunk c and order[] the chunks from the heaviest (the order to hand them out), or 0 when they
@@ -91,6 +100,8 @@ enum layout_kappa_kind {
 	LAYOUT_KAPPA_CONSUME,
 	/* A lane's style of an element over the engine's own style of an element sharing did not give, times 1024 (first 1280). */
 	LAYOUT_KAPPA_RATIO,
+	/* One unit of weight of a loop over a container's items (first 8000 ns). */
+	LAYOUT_KAPPA_LAYOUT,
 	LAYOUT_KAPPAS
 };
 

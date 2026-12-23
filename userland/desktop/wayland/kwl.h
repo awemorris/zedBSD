@@ -1880,7 +1880,7 @@ struct kwl_server {
 	/*
 	 * The accent the user chose (appearance.accent, ws179-p001): 0 blue to
 	 * 7 graphite (artwork/accent.h).  The compositor's own controls draw
-	 * with it (kwl_accent) and kl_theme_v1 version 2 tells the clients.
+	 * with it (kwl_accent) and kl_theme_v1 tells the clients (version 2).
 	 * The event loop's thread alone changes it.
 	 */
 	int32_t accent;
