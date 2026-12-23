@@ -638,6 +638,7 @@ static void view_arrival_mark_cut(struct browser_view *view);
 static void view_arrival_reset(struct browser_view *view);
 static void view_navigation_timing(struct browser_view *view, struct page *page, const char *url, const char *mime, size_t mime_length, size_t length);
 static void view_stop_load(struct browser_view *view, int report);
+static void view_drop_refresh(struct browser_view *view);
 static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static size_t view_prefetch_pass(int late, int kind);
 static int view_prefetch_send(struct browser_view *view, const char *url);
@@ -1136,6 +1137,7 @@ browser_view_load(
 	error = page_resolve_document(wb_buffer_string(&base), location, &path);
 	wb_buffer_release(&base);
 	if (error == 0) {
+		view_drop_refresh(view);
 		view_before_unload(view);
 		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, NULL, 0, NULL, NULL);
 	}
@@ -1307,6 +1309,7 @@ browser_view_go(
 	}
 
 	/* The page shown hears beforeunload, which may give its step another URL (replaceState) for the reload to go to. */
+	view_drop_refresh(view);
 	view_before_unload(view);
 	(void)view_update_location(view);
 
@@ -9055,6 +9058,16 @@ view_prefetch_free_one(
 	free(script);
 }
 
+/* Drops the declarative refresh of the page shown, for a navigation its user started. */
+static void
+view_drop_refresh(
+	struct browser_view *view)
+{
+	/* A refresh of the page shown does not take the place of the user's navigation. */
+	if (view->page != NULL && view->page->window != NULL)
+		bind_window_drop_refresh(view->page->window);
+}
+
 /* Stops the page being fetched, if any; report tells the load callback. */
 static void
 view_stop_load(
@@ -10325,8 +10338,10 @@ view_click(
 	follow = 0;
 	error = page_click_activate(view->page, &pointer, &href, &follow);
 	view_changed(view);
-	if (error == 0 && follow)
+	if (error == 0 && follow) {
+		view_drop_refresh(view);
 		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL, NULL);
+	}
 	wb_buffer_release(&href);
 	return error;
 }
@@ -11133,8 +11148,10 @@ view_activate(
 	view_changed(view);
 
 	/* The link, when there is one, is followed. */
-	if (found)
+	if (found) {
+		view_drop_refresh(view);
 		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL, NULL);
+	}
 	wb_buffer_release(&href);
 
 	/* Succeeded: the element is activated. */

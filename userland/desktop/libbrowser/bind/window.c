@@ -897,8 +897,15 @@ void
 bind_window_set_load_ended(
 	struct bind_window *window)
 {
+	int first;
+
 	/* The flag only goes one way. */
+	first = !window->load_ended;
 	window->load_ended = 1;
+
+	/* A refresh read before this starts its time now (one that cannot be queued for lack of memory does not run). */
+	if (first && window->refresh_queued)
+		(void)bind_refresh_loaded(window);
 }
 
 /*

@@ -91,6 +91,8 @@ static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, co
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_drop_refresh(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_refresh_dropped(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_stop_loading(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1368,6 +1370,48 @@ prelude_load_ended(
 	/* The window's flag. */
 	window = bind_window_of(realm);
 	*result = vm_value_boolean(window->load_ended);
+	return 0;
+}
+
+/* dropRefresh(accepted): a navigation leaves the document, or its loading stops: a refresh it waits to run goes, and before its load has finished, any it would still start. */
+static int
+prelude_drop_refresh(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* One accepted already waits; before the load has finished, one may still be read. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (vm_to_boolean(js_argument(args, count, 0)) || !window->load_ended)
+		bind_window_drop_refresh(window);
+	return 0;
+}
+
+/* refreshDropped(): whether the window's document no longer refreshes. */
+static int
+prelude_refresh_dropped(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The window's flag. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->refresh_dropped);
 	return 0;
 }
 
@@ -9427,6 +9471,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "loadEnded", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "dropRefresh", 1, prelude_drop_refresh, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "dropRefresh", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "refreshDropped", 0, prelude_refresh_dropped, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "refreshDropped", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "stopLoading", 0, prelude_stop_loading, NULL, &function);
 	if (status == 0)

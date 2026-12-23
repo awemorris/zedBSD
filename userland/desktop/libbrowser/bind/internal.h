@@ -564,6 +564,9 @@ struct bind_window {
 	struct vm_cell *violation_hook;
 	/* The prelude's function that carries out a declarative refresh from its content (NULL until the prelude sets it). */
 	struct vm_cell *refresh_hook;
+	/* Whether a refresh's content was queued for the hook, and whether the document no longer refreshes. */
+	int refresh_queued;
+	int refresh_dropped;
 	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */
 	int response_status;
 	/* The prelude's function that fires a storage event another window of the origin queued here (NULL until the prelude sets it). */

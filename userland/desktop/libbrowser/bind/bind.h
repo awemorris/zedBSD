@@ -1247,6 +1247,9 @@ int bind_window_update_ready_state(struct bind_window *window, const char *state
 int bind_fire_dom_content_loaded(struct bind_window *window);
 int bind_fire_window_load(struct bind_window *window);
 void bind_window_set_load_ended(struct bind_window *window);
+/* Tells a window's queued refresh that the load has completed; drops the refresh of a document that is left or stopped. */
+int bind_refresh_loaded(struct bind_window *window);
+void bind_window_drop_refresh(struct bind_window *window);
 /* Scrolls to the fragment of the document's URL after its parse (environment.c). */
 int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
 void bind_window_set_unloading(struct bind_window *window);
