@@ -149,6 +149,7 @@ static int validate_chain(const struct heap_allocator *heap, struct heap_block *
 static int chain_contains(struct heap_block *first, const struct heap_block *wanted);
 static unsigned free_bin(size_t capacity);
 static struct heap_block *first_free(const struct heap_allocator *heap);
+static struct heap_block *first_free_from(const struct heap_allocator *heap, unsigned bin);
 static struct heap_block *next_free(const struct heap_allocator *heap, const struct heap_block *block);
 static struct heap_block *find_free(struct heap_allocator *heap, size_t capacity);
 static struct heap_cache *cache_for_heap(void);
@@ -336,9 +337,16 @@ static struct heap_block *
 first_free(
 	const struct heap_allocator *heap)
 {
-	unsigned bin;
+	return first_free_from(heap, 0U);
+}
 
-	for (bin = 0U; bin < HEAP_FREE_BINS; bin++) {
+/* Returns the first free block of the lowest nonempty list from a list on, or NULL. */
+static struct heap_block *
+first_free_from(
+	const struct heap_allocator *heap,
+	unsigned bin)
+{
+	for (; bin < HEAP_FREE_BINS; bin++) {
 		if (heap->free_bins[bin] != NULL)
 			return heap->free_bins[bin];
 	}
@@ -1351,8 +1359,15 @@ heap_allocator_aligned_alloc(struct heap_allocator *heap, size_t alignment,
 		allow_segment = 0;
 	}
 
+	/*
+	 * The search starts at the capacity's own list: no block of a list
+	 * below it has the room, and a heap may hold very many small ones,
+	 * which the search would otherwise read under the heap's lock while
+	 * every other thread waits for it.
+	 */
 retry:
-	for (block = first_free(heap); block != NULL; block = next_free(heap, block)) {
+	for (block = first_free_from(heap, free_bin(capacity)); block != NULL;
+	     block = next_free(heap, block)) {
 		uintptr_t first;
 		uintptr_t end;
 		size_t prefix;
