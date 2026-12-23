@@ -113,6 +113,20 @@ void view_remotes_page_pressed(struct view_remotes *remotes);
 /* Reports, once, when the frame that has the keys was given another agent's document (wb_stats_now_us's clock), 0 when it was not. */
 int64_t view_remotes_moved(struct view_remotes *remotes);
 
+/*
+ * Hands an authenticator's answer to the frame whose window made the request, on the page's own thread.  Reports 0,
+ * ENOENT when no frame waits for that request, or ENOMEM.
+ */
+int view_remotes_authenticator_answer(struct view_remotes *remotes, uint64_t id, const struct browser_authenticator_result *result);
+
+/*
+ * The view's side of the frames' requests for an authenticator (view.c), for any thread of the view: whether the
+ * program has them, a number no other request of the view has, and the program told of a request (or its end).
+ */
+int view_authenticator_offered(struct browser_view *view);
+uint64_t view_authenticator_number(struct browser_view *view);
+void view_authenticator_tell(struct browser_view *view, const struct browser_authenticator_request *request);
+
 /* The calls a page gives its iframes of other origins through (frames.c's table holds them). */
 int view_remotes_load(void *context, struct page *page, struct dom_element *element, const struct page_remote_response *response);
 void view_remotes_close(void *context, struct dom_element *element);

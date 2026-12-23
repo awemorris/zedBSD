@@ -624,6 +624,7 @@ struct kwl_frame_slot {
 	unsigned overlay_valid;
 	struct kl_backend_gpu_overlay_state overlay;
 	struct kwl_object *overlay_buffer;
+	uint32_t overlay_surface;	/* the video shown (overlay_serial), 0 for a hiding */
 };
 
 /*
@@ -751,6 +752,7 @@ struct kwl_compose {
 	unsigned overlay_pending_valid;
 	struct kl_backend_gpu_overlay_state overlay_pending;
 	struct kwl_object *overlay_pending_buffer;
+	uint32_t overlay_pending_surface;
 	unsigned walk_slot;
 	/*
 	 * The display list the drawing writes (draw-list.c, ws213-p003): reset

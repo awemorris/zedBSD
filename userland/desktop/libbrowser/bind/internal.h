@@ -292,6 +292,11 @@ struct bind_clipboard_pending;
 #define BIND_SANDBOX_NAVIGATION		0x0200U
 #define BIND_SANDBOX_ALL		0x03ffU
 
+/* The features of the permissions policy a document may use: WebAuthn's get and create. */
+#define BIND_PERMISSION_CREDENTIALS_GET		1U
+#define BIND_PERMISSION_CREDENTIALS_CREATE	2U
+#define BIND_PERMISSIONS_ALL			3U
+
 /* Where a window stands to the window that navigates it (bind_navigation_entry). */
 #define BIND_NAVIGATOR_SELF			0	/* the navigator itself, or a descendant of it */
 #define BIND_NAVIGATOR_TOP			1	/* the navigator's top-level window */
@@ -481,6 +486,8 @@ struct bind_window {
 	int opaque;
 	/* The document is not in a secure context: the members only one has were taken away (bind_window_set_insecure). */
 	int insecure;
+	/* The features its frames' permissions policy gives the document (BIND_PERMISSION_*): fixed when it is made. */
+	unsigned permissions;
 	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
 	unsigned sandbox;
 	/*
@@ -1723,6 +1730,13 @@ int bind_clipboard_natives(struct vm_realm *realm, struct vm_object *natives);
 void bind_clipboard_end(struct bind_window *window);
 /* Fires an event the prelude made at a target, as a trusted event of the browser's; whether a listener canceled it (prelude.c). */
 int bind_prelude_fire(struct vm_realm *realm, vm_value target, vm_value event, const char *type, int *canceled);
+
+/*
+ * Works out the features (BIND_PERMISSION_*) the document of an origin in an iframe gets: those its parent's document has
+ * that the iframe's allow attribute gives it, or, for one the attribute does not name, that its origin being the
+ * parent's gives it (webauthn.c).  A parent without a window gives nothing.  Returns 0, or ENOMEM.
+ */
+int bind_frame_permissions(struct dom_element *frame, const struct bind_origin *origin, unsigned *permissions);
 /* Adds the WebAuthn natives (webauthnAvailable, webauthnBegin, webauthnCancel) to the object the prelude is given (webauthn.c). */
 int bind_webauthn_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Ends a window's WebAuthn requests: tells the program they are over (cancel) when asked, and lets the records go. */

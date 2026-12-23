@@ -11,13 +11,16 @@
  * with a full-screen NV12 surface on a simulated backend overlay plane
  * (kl_backend_gpu_overlay_*).
  *
- * It checks that the loss drops the overlay's state without the refusal's
- * latch, draws the whole output, and schedules a hiding with the next
- * frame; that the buffer the output showed is then composed (a paused
- * video stays on screen) while the next buffer goes to the overlay again;
- * that a schedule reporting the loss (VK_SUBOPTIMAL_KHR) is no refusal
- * while one reporting a refusal still latches the surface composed; and
- * that the state still goes with the frame drawn after the pass.
+ * It checks that a video takes the plane only after it kept still for three
+ * pictures and 100 ms; that the loss closes the hole without a refusal's
+ * wait, draws the whole output, and schedules a hiding with the next frame;
+ * that the buffer the output showed is then composed (a paused video stays
+ * on screen) while the next buffer goes to the overlay again; that a
+ * schedule reporting the loss (VK_SUBOPTIMAL_KHR) is no refusal while one
+ * reporting a refusal makes the video wait; that every frame with the hole
+ * carries the state; that the first answer is taken once, also while frames
+ * keep being drawn, and a refused first frame is not also accepted; and that
+ * a refusal of another video's state is left alone.
  *
  * It also checks the answers for the states carried by frames: that a busy
  * commit is retried by a timed pass, that a refusal read when a frame is
@@ -31,11 +34,15 @@
  */
 
 #include "userland/desktop/wayland/overlay.c"
+#include "userland/desktop/wayland/overlay-state.c"
 
 #include <stdlib.h>
 
 /* The simulated overlay plane's counts: schedules seen through commits, and the overlay commits. */
 static unsigned commits;
+
+/* The number of the last job a case gave. */
+static uint64_t job_number;
 
 /* The answers the plane gives, the last buffer committed, the asks, and the clock. */
 static VkResult commit_result;
@@ -44,6 +51,13 @@ static VkResult query_result;
 static uint64_t commit_handle;
 static unsigned answers;
 static uint64_t clock_ms;
+
+/* Puts of a buffer that had no hold. */
+static unsigned bad_puts;
+
+/* A menu shown, and a picture of the desktop asked for. */
+static int menu_open;
+static int shot_waiting;
 
 /* How many more times the plane reads each handle's buffer. */
 static unsigned busy[16];
@@ -64,6 +78,11 @@ static struct kwl_import import_b;
 static struct kwl_import import_c;
 static struct kwl_import import_d;
 
+/* A window the surface is put below, and its picture. */
+static struct kwl_object window;
+static struct kwl_object window_buffer;
+static struct kwl_import window_import;
+
 /* The checks that failed, and the checks made. */
 static unsigned failures;
 static unsigned checks;
@@ -80,7 +99,24 @@ static void case_answer_rows(void);
 static void case_numbers_restart(void);
 static void case_capabilities_wait_for_states(void);
 static void test_shown_video(void);
+static void test_entering(void);
+static void test_reach_entering(void);
+static void test_picture(void);
+static uint64_t test_frame(int result);
+static void test_close_hole(void);
 static void test_carry(uint64_t number);
+static void case_hole_frames_carry(void);
+static void case_continuous_drawing(void);
+static void case_first_frame_refused(void);
+static void case_accept_waits_for_its_job(void);
+static void case_block_reasons(void);
+static void case_opaque_window_above(void);
+static void case_buffers_way_back_measured(void);
+static void case_other_video_refusal(void);
+static void case_full_waiting_list(void);
+static void case_quiesce_waits_for_hide(void);
+static void case_quiesce_gives_up(void);
+static void case_quiesce_buffers_back(void);
 static void case_waiting_buffer_asked_again(void);
 static void case_busy_pictures_replaced(void);
 static void test_fire(void);
@@ -103,6 +139,18 @@ main(
 	case_capabilities_wait_for_states();
 	case_waiting_buffer_asked_again();
 	case_busy_pictures_replaced();
+	case_hole_frames_carry();
+	case_continuous_drawing();
+	case_first_frame_refused();
+	case_accept_waits_for_its_job();
+	case_block_reasons();
+	case_opaque_window_above();
+	case_buffers_way_back_measured();
+	case_other_video_refusal();
+	case_full_waiting_list();
+	case_quiesce_waits_for_hide();
+	case_quiesce_gives_up();
+	case_quiesce_buffers_back();
 
 	/* Reports the tally. */
 	printf("wayland-overlay-lost-host-test: %u checks, %u failures\n", checks, failures);
@@ -114,9 +162,9 @@ main(
 }
 
 /*
- * The loss drops the state without the latch, draws the whole output and
- * hides the plane with the next frame; the shown buffer is composed, the
- * next one goes to the overlay.
+ * The loss closes the hole without a wait, draws the whole output and hides
+ * the plane with the next frame; the shown buffer is composed, the next one
+ * takes the plane again once it kept still.
  */
 static void
 case_lost_composes_again(
@@ -125,26 +173,23 @@ case_lost_composes_again(
 	struct kwl_frame_slot *slot;
 	int fast;
 
-	/* The video on the overlay, the frame that carried it done. */
+	/* The video on the plane. */
 	test_reset();
-	fast = kwl_overlay_pass(server, &surface, 0U);
-	check(fast == 0 && server->overlay_active == 1U, "lost: on the overlay");
-	slot = &compose->slots[0];
-	kwl_overlay_frame_take(server, slot);
-	check(slot->overlay_valid && slot->overlay.shown == 1U, "lost: the frame carries the state");
-	kwl_overlay_frame_done(server, slot, VK_SUCCESS);
-	server->dirty = 0U;
+	test_shown_video();
+	check(server->overlay_active == 1U && server->overlay_machine.state == KWL_OVERLAY_PLANE, "lost: on the plane");
 
 	/* The output takes it off by itself. */
 	kwl_overlay_lost(server);
-	check(server->overlay_active == 0U, "lost: the overlay's state goes");
-	check(surface.overlay_refused == 0U, "lost: not refused");
+	check(server->overlay_active == 0U, "lost: the hole closes");
+	check(surface.overlay_memory.wait_ms == 0U, "lost: no wait");
 	check(server->dirty == 1U, "lost: the whole output is drawn");
 	check(server->overlay_lost_handle == 11U, "lost: the shown buffer is kept composed");
+	slot = &compose->slots[0];
+	compose->ready.number = ++job_number;
 	kwl_overlay_frame_take(server, slot);
 	check(slot->overlay_valid && slot->overlay.shown == 0U, "lost: the next frame hides the plane");
 	kwl_overlay_frame_done(server, slot, VK_SUBOPTIMAL_KHR);
-	check(surface.overlay_refused == 0U, "lost: the hiding's report is no refusal");
+	check(surface.overlay_memory.wait_ms == 0U, "lost: the hiding's report is no refusal");
 
 	/* A pass with the same buffer composes it. */
 	server->dirty = 0U;
@@ -152,39 +197,33 @@ case_lost_composes_again(
 	check(fast == 0 && server->overlay_active == 0U, "lost: the same buffer is composed");
 	check(!compose->overlay_pending_valid, "lost: no state for it");
 
-	/* The next buffer goes to the overlay again. */
+	/* The next buffer is watched, and takes the plane. */
 	surface.current = &buffer_b;
-	fast = kwl_overlay_pass(server, &surface, 0U);
-	check(fast == 0 && server->overlay_active == 1U, "lost: the next buffer is on the overlay");
+	test_reach_entering();
+	check(server->overlay_active == 1U, "lost: the next buffer takes the plane");
 	check(server->overlay_lost_handle == 0U, "lost: composed no longer");
 	check(compose->overlay_pending_valid && compose->overlay_pending.handle == 12U, "lost: its state waits for the frame");
 }
 
-/* A schedule reporting the loss is no refusal; one reporting a refusal latches the surface composed. */
+/* A schedule reporting the loss is no refusal; one reporting a refusal makes the video wait. */
 static void
 case_suboptimal_is_no_refusal(
 	void)
 {
-	struct kwl_frame_slot *slot;
-	int fast;
-
-	/* The video on the overlay; its frame's schedule reports a loss. */
+	/* The video on the plane; a frame's schedule reports a loss. */
 	test_reset();
-	fast = kwl_overlay_pass(server, &surface, 0U);
-	check(fast == 0 && server->overlay_active == 1U, "suboptimal: on the overlay");
-	slot = &compose->slots[0];
-	kwl_overlay_frame_take(server, slot);
-	kwl_overlay_frame_done(server, slot, VK_SUBOPTIMAL_KHR);
-	check(surface.overlay_refused == 0U && server->overlay_active == 1U, "suboptimal: still on the overlay");
+	test_shown_video();
+	server->dirty = 1U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	(void)test_frame(VK_SUBOPTIMAL_KHR);
+	check(surface.overlay_memory.wait_ms == 0U && server->overlay_active == 1U, "suboptimal: still on the plane");
 
-	/* A refusal is as before: the surface is composed from then on. */
-	server->overlay_active = 0U;
-	fast = kwl_overlay_pass(server, &surface, 0U);
-	kwl_overlay_frame_take(server, slot);
-	kwl_overlay_frame_done(server, slot, VK_ERROR_OUT_OF_DATE_KHR);
-	check(surface.overlay_refused == 1U, "suboptimal: a refusal still latches");
+	/* A refusal waits it out. */
+	server->dirty = 1U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	(void)test_frame(VK_ERROR_OUT_OF_DATE_KHR);
+	check(server->overlay_machine.state == KWL_OVERLAY_BACKOFF && surface.overlay_memory.wait_ms == 1000U, "suboptimal: a refusal waits");
 	check(server->overlay_active == 0U, "suboptimal: the refused one is composed");
-	(void)fast;
 }
 
 /* A loss while nothing is on the overlay changes nothing. */
@@ -250,8 +289,8 @@ case_busy_commit_retried(
 	(void)kwl_overlay_pass(server, &surface, 0U);
 	check(server->overlay_retry_timer.due_ms - clock_ms == 4U, "retry: short again after a commit");
 
-	/* The overlay gone, its row of misses goes with it. */
-	overlay_disable(server, "test");
+	/* The hole closed, its row of misses goes with it. */
+	test_close_hole();
 	check(server->overlay_retry_count == 0U && server->overlay_retry_since_ms == 0U, "retry: forgotten with the overlay");
 
 	/* A commit the output fails after the misses has the video composed. */
@@ -264,7 +303,7 @@ case_busy_commit_retried(
 	server->dirty = 0;
 	test_fire();
 	fast = kwl_overlay_pass(server, &surface, 0U);
-	check(fast == 0 && server->overlay_active == 0U && surface.overlay_refused != 0U, "retry: a failed commit composes");
+	check(fast == 0 && server->overlay_active == 0U && surface.overlay_memory.wait_ms != 0U, "retry: a failed commit composes");
 	check(server->dirty != 0, "retry: and the output drawn");
 }
 
@@ -279,28 +318,28 @@ case_paused_refusal_redraws(
 {
 	struct kwl_frame_slot *slot;
 
-	/* The frame that carried the state is shown; the answer is a refusal. */
+	/* The frame that carried the first state is shown; the answer is a refusal. */
 	test_reset();
-	test_shown_video();
+	test_entering();
 	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
-	kwl_overlay_frame_shown(server, 1U, 1U);
-	check(surface.overlay_refused == 1U && server->overlay_active == 0U, "paused: composed");
+	kwl_overlay_frame_shown(server, job_number, 1U);
+	check(surface.overlay_memory.wait_ms == 1000U && server->overlay_active == 0U, "paused: composed");
 	check(server->dirty == 1U, "paused: drawn again");
-	check(server->overlay_answered_number == 1U && server->overlay_retry_timer.place == 0U, "paused: answered");
+	check(server->overlay_answered_number == job_number && server->overlay_retry_timer.place == 0U, "paused: answered");
 
-	/* A refusal when no surface is on the overlay. */
+	/* A refusal when the surface is gone. */
 	test_reset();
-	test_shown_video();
-	server->overlay_surface = NULL;
-	server->overlay_active = 0U;
+	test_entering();
+	kwl_overlay_surface_gone(server, &surface);
+	server->dirty = 0U;
 	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
-	kwl_overlay_frame_shown(server, 1U, 1U);
+	kwl_overlay_frame_shown(server, job_number, 1U);
 	check(server->dirty == 1U, "paused: drawn again without a surface");
 
 	/* A refused schedule's completion without a surface draws again too. */
 	test_reset();
 	slot = &compose->slots[0];
-	overlay_schedule(server, &carried_state, &buffer_a);
+	overlay_schedule(server, &carried_state, &buffer_a, 0U);
 	kwl_overlay_frame_take(server, slot);
 	kwl_overlay_frame_done(server, slot, VK_ERROR_OUT_OF_DATE_KHR);
 	check(server->dirty == 1U, "paused: a refused schedule draws again");
@@ -434,23 +473,615 @@ case_capabilities_wait_for_states(
 	/* Then the capabilities come. */
 	query_result = VK_SUCCESS;
 	fast = kwl_overlay_pass(server, &surface, 0U);
-	check(server->overlay_caps_valid && server->overlay_active == 1U, "caps: then on the overlay");
+	check(server->overlay_caps_valid && server->overlay_machine.state == KWL_OVERLAY_SETTLING, "caps: then watched");
+	test_reach_entering();
+	check(server->overlay_active == 1U, "caps: then on the plane");
 	(void)fast;
 }
 
-/* Puts the video on the overlay and finishes the frame that carried it, job 1. */
+/*
+ * The plane is off only once the job that hid it is answered: a notice of an
+ * earlier job does not tell so, and a plane that shows nothing is off at
+ * once.
+ */
+static void
+case_quiesce_waits_for_hide(
+	void)
+{
+	uint64_t hidden;
+	int off;
+
+	/* Nothing shown: off at once, the video watched as before. */
+	test_reset();
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 1 && !server->overlay_quiescing, "quiesce: nothing shown");
+
+	/* The video on the plane: composed, a hiding given to the next frame. */
+	test_shown_video();
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 0 && server->overlay_active == 0U, "quiesce: waits, composed");
+	check(server->overlay_machine.state == KWL_OVERLAY_UNAVAILABLE, "quiesce: unavailable");
+	check(compose->overlay_pending_valid && compose->overlay_pending.shown == 0U && server->dirty == 1, "quiesce: the hiding waits for a frame");
+	check(server->overlay_retry_timer.place != 0U, "quiesce: a pass armed");
+
+	/* A pass meanwhile does not take the video back. */
+	test_picture();
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_machine.state == KWL_OVERLAY_UNAVAILABLE, "quiesce: not watched meanwhile");
+
+	/* The frame with the hiding given, not yet on screen. */
+	hidden = test_frame(VK_SUCCESS);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 0, "quiesce: given is not shown");
+
+	/* An earlier job's notice, then the hiding's. */
+	kwl_overlay_frame_shown(server, hidden - 1U, 1U);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 0, "quiesce: an earlier job does not hide");
+	kwl_overlay_frame_shown(server, hidden, 1U);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 1 && server->overlay_lit == 0U && !server->overlay_quiescing, "quiesce: hidden");
+
+	/* A frame with the video given before the hiding, its notice still to come. */
+	test_reset();
+	test_shown_video();
+	server->dirty = 1U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	(void)test_frame(VK_SUCCESS);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	hidden = test_frame(VK_SUCCESS);
+	kwl_overlay_frame_shown(server, hidden - 1U, 1U);
+	check(server->overlay_answered_number == hidden - 1U, "quiesce: the earlier frame answered");
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 0 && server->overlay_lit == 1U, "quiesce: the earlier frame's notice does not hide");
+	kwl_overlay_frame_shown(server, hidden, 1U);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 1, "quiesce: the hiding's does");
+
+	/* The next pass may watch the video again. */
+	test_picture();
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_machine.state != KWL_OVERLAY_UNAVAILABLE, "quiesce: watched again");
+
+	/* The numbers start again with the next output: the old hiding tells nothing. */
+	test_reset();
+	test_carry(5000U);
+	kwl_overlay_frame_shown(server, 5000U, 1U);
+	kwl_overlay_output_closed(server);
+	check(server->overlay_lit == 0U && server->overlay_hidden_number == 0U, "quiesce: a closed output shows nothing");
+	job_number = 0U;
+	test_shown_video();
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	hidden = test_frame(VK_SUCCESS);
+	kwl_overlay_frame_shown(server, hidden - 1U, 1U);
+	check(off == 0 && server->overlay_lit == 1U, "quiesce: after a restart, still lit");
+	kwl_overlay_frame_shown(server, hidden, 1U);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	check(off == 1, "quiesce: after a restart, hidden");
+}
+
+/* A plane never seen to be hidden is waited for one second only. */
+static void
+case_quiesce_gives_up(
+	void)
+{
+	int off;
+
+	test_reset();
+	test_shown_video();
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	clock_ms += 999U;
+	off |= kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	check(off == 0, "give up: not before a second");
+	clock_ms += 1U;
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	check(off == 1 && !server->overlay_quiescing, "give up: after a second");
+
+	/* Given up on, the next use waits for nothing. */
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	check(off == 1 && server->overlay_lit == 0U && server->overlay_hidden_number == 0U, "give up: not waited for again");
+
+	/* A wait its caller left, the plane shown again since: a new one, not a timeout at once. */
+	test_reset();
+	test_shown_video();
+	(void)kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	clock_ms += 5000U;
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	check(off == 0 && server->overlay_quiescing && server->overlay_quiesce_why == KWL_OVERLAY_WHY_SLEEP, "give up: a left wait starts again");
+	clock_ms += 999U;
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	check(off == 0, "give up: with its own second");
+
+	/* A wait its caller left is over after a second too. */
+	test_reset();
+	test_shown_video();
+	(void)kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	clock_ms += 1000U;
+	test_picture();
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_machine.state != KWL_OVERLAY_UNAVAILABLE, "give up: watched again");
+}
+
+/*
+ * The buffer goes back once when the client dies, when the output closes and
+ * when it closes while the plane is being hidden.
+ */
+static void
+case_quiesce_buffers_back(
+	void)
+{
+	struct kwl_client client;
+	struct kwl_frame_slot *slot;
+	int off;
+
+	/* The output closes on the video. */
+	test_reset();
+	test_shown_video();
+	bad_puts = 0U;
+	kwl_overlay_output_closed(server);
+	check(buffer_a.holds == 0U && bad_puts == 0U, "back: the output closed");
+
+	/* It closes while the plane is being hidden. */
+	test_reset();
+	test_shown_video();
+	bad_puts = 0U;
+	(void)kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	kwl_overlay_output_closed(server);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 1 && buffer_a.holds == 0U && bad_puts == 0U, "back: closed during the wait");
+
+	/* The client dies with the video on the plane and a frame carrying it in flight. */
+	test_reset();
+	test_shown_video();
+	memset(&client, 0, sizeof(client));
+	surface.kind = KWL_SURFACE;
+	client.objects = &surface;
+	buffer_a.client = &client;
+	server->dirty = 1;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	slot = &compose->slots[0];
+	compose->ready.number = ++job_number;
+	kwl_overlay_frame_take(server, slot);
+	bad_puts = 0U;
+	kwl_overlay_client_gone(server, &client);
+	kwl_overlay_buffer_gone(server, &buffer_a);
+	kwl_overlay_surface_gone(server, &surface);
+	kwl_overlay_frame_done(server, slot, VK_SUCCESS);
+	check(server->overlay_held_buffer == NULL && buffer_a.holds == 0U && bad_puts == 0U, "back: the client's holds put once");
+	check(server->overlay_active == 0U && server->overlay_machine.surface == 0U, "back: nothing watched");
+}
+
+/*
+ * Every frame drawn while the desktop has a hole carries the state, also with
+ * the same picture and place.
+ */
+static void
+case_hole_frames_carry(
+	void)
+{
+	int fast;
+
+	/* On the plane; the desktop changes and the video does not. */
+	test_reset();
+	test_shown_video();
+	server->dirty = 1U;
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(fast == 0 && compose->overlay_pending_valid && compose->overlay_pending.shown == 1U, "hole: the frame carries the state");
+	(void)test_frame(VK_SUCCESS);
+
+	/* A part of the desktop damaged. */
+	server->damaged = 1U;
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(fast == 0 && compose->overlay_pending_valid, "hole: a damaged frame too");
+	server->damaged = 0U;
+	(void)test_frame(VK_SUCCESS);
+
+	/* The hiding goes once. */
+	test_close_hole();
+	check(compose->overlay_pending_valid && compose->overlay_pending.shown == 0U, "hole: the closing hides");
+	(void)test_frame(VK_SUCCESS);
+	server->locked = 1U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	server->locked = 0U;
+	check(!compose->overlay_pending_valid, "hole: the hiding once");
+	check(buffer_a.holds == 0U, "hole: the buffer back once");
+}
+
+/* Frames keep being drawn: the next state is given before each notice; accepted once, the wait forgotten at 10 s. */
+static void
+case_continuous_drawing(
+	void)
+{
+	uint64_t first;
+	unsigned round;
+	unsigned plane;
+
+	/* Entering, its frame done but not yet shown. */
+	test_reset();
+	test_reach_entering();
+	first = test_frame(VK_SUCCESS);
+	surface.overlay_memory.wait_ms = 4000U;
+
+	/* Each notice comes when the next state is already given. */
+	plane = 0U;
+	for (round = 0U; round < 800U; round++) {
+		server->dirty = 1U;
+		clock_ms += 16U;
+		answer_result = VK_NOT_READY;
+		(void)kwl_overlay_pass(server, &surface, 0U);
+		(void)test_frame(VK_SUCCESS);
+		answer_result = VK_SUCCESS;
+		kwl_overlay_frame_shown(server, first + round, 1U);
+		if (server->overlay_machine.state == KWL_OVERLAY_PLANE && plane == 0U)
+			plane = round + 1U;
+	}
+	check(plane == 1U, "continuous: on the plane at the first notice");
+	check(server->overlay_enter_number == 0U && server->overlay_machine.state == KWL_OVERLAY_PLANE, "continuous: stays on the plane");
+	check(surface.overlay_memory.wait_ms == 0U, "continuous: the wait forgotten");
+}
+
+/* The first frame refused and judged: a refusal only, never also accepted. */
+static void
+case_first_frame_refused(
+	void)
+{
+	/* Entering, the frame done. */
+	test_reset();
+	test_entering();
+
+	/* The notice brings the refusal. */
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	kwl_overlay_frame_shown(server, job_number, 1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_BACKOFF, "first refused: backoff");
+	check(surface.overlay_memory.wait_ms == 1000U, "first refused: a second");
+	check(server->overlay_enter_number == 0U, "first refused: nothing to accept");
+
+	/* A later success does not put it on the plane. */
+	answer_result = VK_SUCCESS;
+	kwl_overlay_frame_shown(server, job_number + 1U, 1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_BACKOFF, "first refused: stays waiting");
+
+	/* Numbers restarted after a closed output: no acceptance before the first frame's notice. */
+	test_reset();
+	test_carry(5000U);
+	kwl_overlay_frame_shown(server, 5000U, 1U);
+	kwl_overlay_output_closed(server);
+	job_number = 0U;
+	test_reach_entering();
+	answer_result = VK_NOT_READY;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_machine.state == KWL_OVERLAY_ENTERING, "restart: not accepted before the frame");
+	(void)test_frame(VK_SUCCESS);
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_machine.state == KWL_OVERLAY_ENTERING, "restart: nor before its notice");
+	answer_result = VK_SUCCESS;
+	kwl_overlay_frame_shown(server, job_number, 1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "restart: then accepted");
+}
+
+/* The plane has the video only once the job that carried its first state is answered. */
+static void
+case_accept_waits_for_its_job(
+	void)
+{
+	uint64_t entered;
+
+	/* A composed frame between the last answered job and the hole's first. */
+	test_reset();
+	test_reach_entering();
+	job_number++;
+	entered = test_frame(VK_SUCCESS);
+	answer_result = VK_SUCCESS;
+	kwl_overlay_frame_shown(server, entered - 1U, 1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_ENTERING, "accept: an earlier job's notice is not its answer");
+	kwl_overlay_frame_shown(server, entered, 1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "accept: then its own");
+}
+
+/* Each thing over the video, or read of the desktop, composes it, one at a time, and it goes back once that is gone. */
+static void
+case_block_reasons(
+	void)
+{
+	/* The screen black. */
+	test_reset();
+	test_shown_video();
+	server->screen_off = 1U;
+	server->dirty = 1;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_active == 0U && server->overlay_machine.state == KWL_OVERLAY_UNAVAILABLE, "blocked: screen off");
+	check(surface.overlay_memory.told_why == KWL_OVERLAY_WHY_SCREEN_OFF, "blocked: screen off said");
+	server->screen_off = 0U;
+	test_reach_entering();
+	check(server->overlay_active == 1U, "blocked: screen on again");
+
+	/* A menu open. */
+	test_reset();
+	test_shown_video();
+	menu_open = 1;
+	server->dirty = 1;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_active == 0U && server->overlay_machine.state == KWL_OVERLAY_COMPOSED, "blocked: a menu");
+	check(surface.overlay_memory.told_why == KWL_OVERLAY_WHY_MENU, "blocked: a menu said");
+	menu_open = 0;
+	test_reach_entering();
+	check(server->overlay_active == 1U, "blocked: the menu closed");
+
+	/* A picture of the desktop asked for. */
+	test_reset();
+	test_shown_video();
+	shot_waiting = 1;
+	server->dirty = 1;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_active == 0U && server->overlay_machine.state == KWL_OVERLAY_COMPOSED, "blocked: a picture of the desktop");
+	check(surface.overlay_memory.told_why == KWL_OVERLAY_WHY_CAPTURE, "blocked: a picture said");
+	shot_waiting = 0;
+	test_reach_entering();
+	check(server->overlay_active == 1U, "blocked: the picture taken");
+}
+
+/* A video below its window goes to the plane only while the window's picture can show it. */
+static void
+case_opaque_window_above(
+	void)
+{
+	unsigned round;
+	unsigned opaque;
+
+	for (opaque = 0U; opaque < 2U; opaque++) {
+		/* The surface below a fullscreen window. */
+		test_reset();
+		test_buffer(&window_buffer, &window_import, 15U);
+		window_import.nv12 = 0U;
+		window_import.draw = opaque ? KWL_DRAW_OPAQUE : KWL_DRAW_ALPHA;
+		memset(&window, 0, sizeof(window));
+		window.id = 8U;
+		window.mapped = 1U;
+		window.fullscreen = 1U;
+		window.current = &window_buffer;
+		window.sub_children = &surface;
+		surface.sub_parent = &window;
+		surface.sub_above = 0U;
+		surface.fullscreen = 0U;
+
+		/* New pictures for longer than a video needs to keep still. */
+		for (round = 0U; round < 8U; round++) {
+			test_picture();
+			(void)kwl_overlay_pass(server, &window, 0U);
+			if (server->overlay_machine.state == KWL_OVERLAY_ENTERING)
+				break;
+			clock_ms += 50U;
+		}
+		if (opaque) {
+			check(server->overlay_active == 0U && surface.overlay_memory.told_why == KWL_OVERLAY_WHY_OPAQUE_PARENT, "blocked: an opaque window above");
+		} else {
+			check(server->overlay_active == 1U && server->overlay_below == 1U, "blocked: below a window seen through");
+		}
+	}
+}
+
+/* The way back of a buffer handed to the plane, and the buffers waiting, are kept by the second of the window. */
+static void
+case_buffers_way_back_measured(
+	void)
+{
+	struct kwl_client client;
+
+	/* On the plane, a window begun; the next picture keeps the first one waiting. */
+	test_reset();
+	server->perf.window_start_ms = clock_ms;
+	test_shown_video();
+	check(buffer_a.overlay_handed_cycles != 0U, "way back: stamped when handed");
+	surface.current = &buffer_b;
+	busy[11] = 1000U;
+	test_picture();
+	server->dirty = 1;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_waiting_count == 1U, "way back: one waits");
+	check(server->perf.overlay_waiting_max[(clock_ms - server->perf.window_start_ms) / 1000U] == 1U, "way back: counted in its second");
+
+	/* Back two seconds later: its time, in that second. */
+	memset(&client, 0, sizeof(client));
+	buffer_a.client = &client;
+	buffer_a.busy = 1U;
+	clock_ms = server->perf.window_start_ms + 2500U;
+	kwl_overlay_buffer_returned(server, &buffer_a);
+	check(buffer_a.overlay_handed_cycles == 0U, "way back: forgotten once back");
+	check(server->perf.overlay_return_max_cycles[2] != 0U && server->perf.overlay_return_max_cycles[0] == 0U, "way back: in the third second");
+
+	/* A destroyed buffer tells nothing; one long past the window counts in its last second. */
+	buffer_b.client = &client;
+	buffer_b.busy = 1U;
+	buffer_b.dead = 1U;
+	kwl_overlay_buffer_returned(server, &buffer_b);
+	check(server->perf.overlay_return_max_cycles[4] == 0U && buffer_b.overlay_handed_cycles == 0U, "way back: none for a destroyed one");
+	buffer_c.client = &client;
+	buffer_c.busy = 1U;
+	buffer_c.overlay_handed_cycles = clock_ms;
+	clock_ms += 60000U;
+	kwl_overlay_buffer_returned(server, &buffer_c);
+	check(server->perf.overlay_return_max_cycles[4] == 60000U, "way back: the last second");
+}
+
+/*
+ * The output tells a refusal once and with no job number: one read with an
+ * earlier job's notice is the watched video's, one read while the last states
+ * were another video's is left out.
+ */
+static void
+case_other_video_refusal(
+	void)
+{
+	uint64_t refused;
+
+	/* The hole's first frame after a composed one, refused before its own notice. */
+	test_reset();
+	test_reach_entering();
+	job_number++;
+	refused = test_frame(VK_SUCCESS);
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	kwl_overlay_frame_shown(server, refused - 1U, 1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_BACKOFF, "other: an earlier job's notice brings the refusal");
+	check(server->overlay_enter_number == 0U && surface.overlay_memory.wait_ms == 1000U, "other: nothing to accept, a second");
+	answer_result = VK_SUCCESS;
+	kwl_overlay_frame_shown(server, refused, 1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_BACKOFF, "other: its own notice accepts nothing");
+
+	/* The same on the plane. */
+	test_reset();
+	test_shown_video();
+	test_carry(12U);
+	server->overlay_answered_number = 0U;
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	kwl_overlay_frame_shown(server, 9U, 1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_BACKOFF, "other: on the plane too");
+
+	/* The last states another surface's. */
+	test_reset();
+	test_shown_video();
+	server->overlay_shown_surface = surface.overlay_serial + 1U;
+	server->overlay_answered_number = 0U;
+	server->overlay_carried_number = 20U;
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	kwl_overlay_frame_shown(server, 20U, 1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_PLANE && surface.overlay_memory.wait_ms == 0U, "other: another video's run left");
+
+	/* While entering: nothing is waited out, and the next state given is waited for afresh. */
+	test_reset();
+	test_entering();
+	check(server->overlay_enter_number != 0U, "other: a frame awaited");
+	server->overlay_shown_surface = surface.overlay_serial + 1U;
+	answer_result = VK_ERROR_OUT_OF_DATE_KHR;
+	kwl_overlay_frame_shown(server, job_number, 1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_ENTERING, "other: still entering");
+	check(server->overlay_enter_number == 0U, "other: the awaited frame forgotten");
+}
+
+/* A full list of buffers still read: a new buffer is not taken, and none read is given back. */
+static void
+case_full_waiting_list(
+	void)
+{
+	struct kwl_object held[KWL_OVERLAY_WAIT_MAX];
+	unsigned index;
+	int fast;
+
+	/* On the plane, the list full of buffers the plane reads. */
+	test_reset();
+	test_shown_video();
+	for (index = 0U; index < KWL_OVERLAY_WAIT_MAX; index++) {
+		memset(&held[index], 0, sizeof(held[index]));
+		held[index].holds = 1U;
+		held[index].overlay_handle = 1U;
+		server->overlay_waiting_buffers[index] = &held[index];
+	}
+	server->overlay_waiting_count = KWL_OVERLAY_WAIT_MAX;
+	busy[1] = 1000U;
+	busy[11] = 1000U;
+
+	/* The new picture waits. */
+	commits = 0U;
+	surface.current = &buffer_b;
+	test_picture();
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(fast == 1 && commits == 0U, "full: the new picture waits");
+	check(buffer_a.holds == 1U && server->overlay_held_buffer == &buffer_a, "full: the read one stays");
+
+	/* A frame of the desktop shows the held one. */
+	server->dirty = 1U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(compose->overlay_pending_valid && compose->overlay_pending.handle == 11U, "full: a frame keeps the held picture");
+	(void)test_frame(VK_SUCCESS);
+
+	/* The hole closes with the list still full: held on. */
+	test_close_hole();
+	check(server->overlay_held_buffer == &buffer_a && buffer_a.holds >= 1U, "full: held on while read");
+	for (index = 0U; index < KWL_OVERLAY_WAIT_MAX; index++)
+		check(held[index].holds == 1U, "full: none read is given back");
+
+	/* Read no more: everything comes back. */
+	(void)test_frame(VK_SUCCESS);
+	busy[1] = 0U;
+	busy[11] = 0U;
+	server->locked = 1U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	server->locked = 0U;
+	check(server->overlay_held_buffer == NULL && buffer_a.holds == 0U, "full: back once read no more");
+}
+
+/* Puts the video on the plane: entering, the frame done and its notice taken. */
 static void
 test_shown_video(
 	void)
 {
+	test_entering();
+	answer_result = VK_SUCCESS;
+	kwl_overlay_frame_shown(server, job_number, 1U);
+}
+
+/* Takes the video to ENTERING and finishes the frame that carried the state. */
+static void
+test_entering(
+	void)
+{
+	test_reach_entering();
+	(void)test_frame(VK_SUCCESS);
+}
+
+/* Passes with new pictures until the video kept still long enough. */
+static void
+test_reach_entering(
+	void)
+{
+	VkResult result;
+	unsigned round;
+
+	/* The notices of the frames given before, which the video waits for. */
+	result = answer_result;
+	answer_result = VK_SUCCESS;
+	kwl_overlay_frame_shown(server, job_number, 1U);
+	answer_result = result;
+
+	for (round = 0U; round < 8U; round++) {
+		test_picture();
+		(void)kwl_overlay_pass(server, &surface, 0U);
+		if (server->overlay_machine.state == KWL_OVERLAY_ENTERING)
+			return;
+		clock_ms += 50U;
+	}
+}
+
+/* A new picture of the surface. */
+static void
+test_picture(
+	void)
+{
+	surface.overlay_pictures++;
+}
+
+/* Gives the frame drawn after a pass, which the output finishes with result; returns its number. */
+static uint64_t
+test_frame(
+	int result)
+{
 	struct kwl_frame_slot *slot;
 
-	(void)kwl_overlay_pass(server, &surface, 0U);
 	slot = &compose->slots[0];
-	compose->ready.number = 1U;
+	compose->ready.number = ++job_number;
 	kwl_overlay_frame_take(server, slot);
-	kwl_overlay_frame_done(server, slot, VK_SUCCESS);
+	kwl_overlay_frame_done(server, slot, result);
 	server->dirty = 0U;
+	return job_number;
+}
+
+/* Closes the hole, as a lock does, and unlocks again. */
+static void
+test_close_hole(
+	void)
+{
+	server->locked = 1U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	server->locked = 0U;
 }
 
 /* Gives a frame's job that carries a state, numbered number. */
@@ -461,7 +1092,7 @@ test_carry(
 	struct kwl_frame_slot *slot;
 
 	slot = &compose->slots[0];
-	overlay_schedule(server, &carried_state, &buffer_a);
+	overlay_schedule(server, &carried_state, &buffer_a, surface.overlay_serial);
 	compose->ready.number = number;
 	kwl_overlay_frame_take(server, slot);
 	kwl_overlay_frame_done(server, slot, VK_SUCCESS);
@@ -501,7 +1132,8 @@ case_waiting_buffer_asked_again(
 	surface.current = &buffer_b;
 	busy[11] = 3U;
 	(void)kwl_overlay_pass(server, &surface, 0U);
-	overlay_disable(server, "test");
+	test_close_hole();
+	(void)test_frame(VK_SUCCESS);
 	for (round = 0U; round < 8U && server->overlay_retry_timer.place != 0U; round++)
 		test_fire();
 	check(buffer_a.holds == 0U && buffer_b.holds == 0U, "waiting: back after the overlay went");
@@ -621,6 +1253,9 @@ test_reset(
 	commit_handle = 0U;
 	answers = 0U;
 	clock_ms = 1000U;
+	job_number = 0U;
+	menu_open = 0;
+	shot_waiting = 0;
 }
 
 /* Makes a 1080p NV12 buffer already imported for the overlay. */
@@ -684,6 +1319,28 @@ kl_backend_gpu_overlay_import(
 	/* Refused. */
 	*handle = 0U;
 	return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+/* One layout for every buffer. */
+uint64_t
+kl_backend_gpu_overlay_layout(
+	const unsigned char *description,
+	size_t size)
+{
+	(void)description;
+	(void)size;
+	return 1U;
+}
+
+/* Every colour is the shader's. */
+int
+kl_backend_gpu_overlay_colour(
+	const unsigned char *description,
+	size_t size)
+{
+	(void)description;
+	(void)size;
+	return 1;
 }
 
 /* Nothing to destroy. */
@@ -783,6 +1440,8 @@ kwl_buffer_put(
 {
 	if (buffer != NULL && buffer->holds != 0U)
 		buffer->holds--;
+	else if (buffer != NULL)
+		bad_puts++;
 }
 
 /* No callbacks. */
@@ -933,8 +1592,8 @@ int
 kwl_menu_is_open(
 	void)
 {
-	/* Not shown. */
-	return 0;
+	/* As the case set it. */
+	return menu_open;
 }
 
 /* Nothing covers the video. */
@@ -942,8 +1601,8 @@ int
 kwl_shot_waiting(
 	void)
 {
-	/* Not shown. */
-	return 0;
+	/* As the case set it. */
+	return shot_waiting;
 }
 
 /* Nothing covers the video. */

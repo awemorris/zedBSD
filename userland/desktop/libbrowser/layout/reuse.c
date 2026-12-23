@@ -910,6 +910,10 @@ layout_reuse_take(
 	if (box->fragmented || box->continuation)
 		return NULL;
 
+	/* A ruby's annotation is one only in its ruby's lines, and no box is taken there. */
+	if (box->ruby_text)
+		return NULL;
+
 	/* An inline box cut around blocks with parts before or after them: taken, its parts would not be made again. */
 	if (layout_inline_split(box) && (box->split_lead != NULL || box->split_tail != NULL))
 		return NULL;

@@ -25,7 +25,9 @@
  * A finger is a pointer of its own: it goes down on the element under it, which captures it from then on (an
  * implicit capture that its listeners can give up), and its events are pointer events only.  The mouse events of a
  * tap follow when the tap itself comes (page_pointer_compat), as a mouse that moved there and pressed; a canceled
- * pointerdown of the finger keeps those from being fired, as it does for the mouse.
+ * pointerdown of the finger keeps those from being fired, as it does for the mouse.  A finger that goes down on a
+ * slider is the slider's until it is lifted, whatever captures its pointer: its moves along the slider give the value,
+ * change follows its pointerup or pointercancel, and its tap has no mouse events.
  */
 
 #include "page/page.h"
@@ -88,6 +90,7 @@ static int pointer_touch_move(struct page *page, struct page_pointer_state *stat
 static int pointer_touch_up(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int cancel);
 static void pointer_touch_free(struct page_pointer_state *state);
 static int pointer_touch_prevented(const struct page *page, uint32_t contact);
+static const struct page_touch_prevent *pointer_touch_lifted(const struct page *page, uint32_t contact);
 
 /*
  * The mouse does a thing (PAGE_POINTER_*) at the place of an input: the
@@ -1428,6 +1431,10 @@ page_pointer_touch(
 	switch (what) {
 	case PAGE_TOUCH_MOVE:
 		error = pointer_touch_move(page, state, pointer);
+
+		/* The slider it went down on follows it, wherever the pointer's events went. */
+		if (error == 0)
+			error = page_range_touch_move(page, state, pointer);
 		break;
 	case PAGE_TOUCH_UP:
 		error = pointer_touch_up(page, state, pointer, 0);
@@ -1586,9 +1593,13 @@ pointer_touch_down(
 	state->over = (struct dom_element *)target;
 	state->capture = NULL;
 	state->pending = NULL;
+	state->slider = NULL;
 	error = pointer_cross(page, state, NULL, target, input, 0, POINTER_KINDS_POINTER);
 	if (error != 0)
 		return error;
+
+	/* A slider is the finger's too, unless its listeners change that (page_range_touch_down). */
+	state->slider = (struct dom_element *)target;
 
 	/* The element captures the finger from the start (its listeners may give it up), which takes hold with the next event. */
 	state->pending = (struct dom_element *)target;
@@ -1598,6 +1609,11 @@ pointer_touch_down(
 		return error;
 	if (canceled)
 		state->prevent_mouse = 1;
+
+	/* A slider under it takes the value there, even when pointerdown was canceled. */
+	error = page_range_touch_down(page, state, input);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the finger is down. */
 	return 0;
@@ -1674,6 +1690,9 @@ pointer_touch_up(
 	if (error != 0)
 		return error;
 	if (target == NULL) {
+		error = page_range_touch_up(page, state);
+		if (error != 0)
+			return error;
 		pointer_touch_free(state);
 		return 0;
 	}
@@ -1700,6 +1719,7 @@ pointer_touch_up(
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].contact = state->contact;
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].id = state->id;
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].prevent = state->prevent_mouse;
+		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].slid = state->slider != NULL;
 		page->touch_prevent_next++;
 	}
 	if (error != 0)
@@ -1710,6 +1730,11 @@ pointer_touch_up(
 	if (error != 0)
 		return error;
 	error = pointer_exit(page, state, input, button, POINTER_KINDS_POINTER);
+	if (error != 0)
+		return error;
+
+	/* The slider it went down on fires change when the finger moved its value (a finger taken away too: nothing else will tell the page). */
+	error = page_range_touch_up(page, state);
 	if (error != 0)
 		return error;
 
@@ -1738,6 +1763,7 @@ pointer_touch_free(
 	state->down = NULL;
 	state->click = NULL;
 	state->link = NULL;
+	state->slider = NULL;
 }
 
 /*
@@ -1784,18 +1810,66 @@ pointer_touch_prevented(
 	const struct page *page,
 	uint32_t contact)
 {
+	const struct page_touch_prevent *lifted;
+
+	/* A finger the page did not see lifted canceled nothing. */
+	lifted = pointer_touch_lifted(page, contact);
+	if (lifted == NULL)
+		return 0;
+	return lifted->prevent;
+}
+
+/* Tells whether the finger that was lifted last with this number had a slider, whose tap is the slider's alone: no mouse events, focus or click follow it. */
+int
+page_pointer_slid(
+	const struct page *page,
+	uint32_t contact)
+{
+	const struct page_touch_prevent *lifted;
+
+	/* A finger the page did not see lifted had none. */
+	lifted = pointer_touch_lifted(page, contact);
+	if (lifted == NULL)
+		return 0;
+	return lifted->slid;
+}
+
+/*
+ * Lets go of every finger that is down, as the page is put away for going back: the rest of their input goes to the
+ * page shown next, so this one would never see them lifted, and would keep them, and the sliders they have, when it is
+ * shown again.  No event is fired: the page runs nothing any longer.
+ */
+void
+page_pointer_put_away(
+	struct page *page)
+{
+	size_t index;
+
+	/* Each pointer but the mouse's, which stays. */
+	for (index = 1; index < PAGE_POINTERS_MAX; index++)
+		pointer_touch_free(&page->pointers[index]);
+}
+
+/* Finds what the page keeps of the finger that was lifted last with a number, or NULL. */
+static const struct page_touch_prevent *
+pointer_touch_lifted(
+	const struct page *page,
+	uint32_t contact)
+{
 	unsigned index;
 	unsigned count;
+	unsigned slot;
 
 	/* The newest first. */
 	count = page->touch_prevent_next;
 	if (count > PAGE_TOUCH_PREVENTS)
 		count = PAGE_TOUCH_PREVENTS;
 	for (index = 1; index <= count; index++) {
-		if (page->touch_prevents[(page->touch_prevent_next - index) % PAGE_TOUCH_PREVENTS].contact == contact)
-			return page->touch_prevents[(page->touch_prevent_next - index) % PAGE_TOUCH_PREVENTS].prevent;
+		slot = (page->touch_prevent_next - index) % PAGE_TOUCH_PREVENTS;
+		if (page->touch_prevents[slot].contact == contact)
+			return &page->touch_prevents[slot];
 	}
 
 	/* A finger the page did not see lifted. */
-	return 0;
+	return NULL;
 }
