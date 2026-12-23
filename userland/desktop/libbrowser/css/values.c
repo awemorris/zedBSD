@@ -5218,13 +5218,6 @@ css_position_canonical(
 	return error;
 }
 
-/* Which parts of a layer's position a longhand of a background or mask shorthand reads. */
-enum {
-	POSITION_PART_X,
-	POSITION_PART_Y,
-	POSITION_PART_BOTH
-};
-
 /* Tells whether a component starts the group of an edge or center keyword (a keyword with its offset) of a position. */
 static int
 position_keyword(
@@ -5401,25 +5394,10 @@ css_position_part(
 	struct wb_units *out,
 	int *found)
 {
-	static const char *const wide[] = { "inherit", "initial", "unset", "revert", "revert-layer" };
-	struct shape_item items[SHAPE_ITEMS];
-	struct wb_units text;
-	struct wb_units x;
-	struct wb_units y;
-	struct wb_arena arena;
-	struct css_token *tokens;
 	const char *absent;
-	size_t count;
-	size_t number;
-	size_t index;
-	size_t start;
-	size_t layers;
-	size_t written;
 	int layered;
 	int skip;
 	int part;
-	int known;
-	int error;
 
 	/* The part the longhand reads, and whether the value's layers have more than their position. */
 	*found = 0;
@@ -5428,39 +5406,39 @@ css_position_part(
 	absent = NULL;
 	if (vm_string_equal_ascii(shorthand, "background-position") &&
 	    vm_string_equal_ascii(longhand, "background-position-x")) {
-		part = POSITION_PART_X;
+		part = CSS_POSITION_PART_X;
 	} else if (vm_string_equal_ascii(shorthand, "background-position") &&
 	    vm_string_equal_ascii(longhand, "background-position-y")) {
-		part = POSITION_PART_Y;
+		part = CSS_POSITION_PART_Y;
 	} else if (vm_string_equal_ascii(shorthand, "mask-position") &&
 	    vm_string_equal_ascii(longhand, "-webkit-mask-position-x")) {
-		part = POSITION_PART_X;
+		part = CSS_POSITION_PART_X;
 	} else if (vm_string_equal_ascii(shorthand, "mask-position") &&
 	    vm_string_equal_ascii(longhand, "-webkit-mask-position-y")) {
-		part = POSITION_PART_Y;
+		part = CSS_POSITION_PART_Y;
 	} else if (vm_string_equal_ascii(shorthand, "background") || vm_string_equal_ascii(shorthand, "mask")) {
 		layered = 1;
 		if (vm_string_equal_ascii(shorthand, "background")) {
 			absent = "initial";
 			skip = vm_string_equal_ascii(longhand, "background-position");
 			if (skip)
-				part = POSITION_PART_BOTH;
+				part = CSS_POSITION_PART_BOTH;
 			else if (vm_string_equal_ascii(longhand, "background-position-x"))
-				part = POSITION_PART_X;
+				part = CSS_POSITION_PART_X;
 			else if (vm_string_equal_ascii(longhand, "background-position-y"))
-				part = POSITION_PART_Y;
+				part = CSS_POSITION_PART_Y;
 			else
 				return 0;
 		} else {
 			if (vm_string_equal_ascii(longhand, "mask-position")) {
 				absent = "0% 0%";
-				part = POSITION_PART_BOTH;
+				part = CSS_POSITION_PART_BOTH;
 			} else if (vm_string_equal_ascii(longhand, "-webkit-mask-position-x")) {
 				absent = "0%";
-				part = POSITION_PART_X;
+				part = CSS_POSITION_PART_X;
 			} else if (vm_string_equal_ascii(longhand, "-webkit-mask-position-y")) {
 				absent = "0%";
-				part = POSITION_PART_Y;
+				part = CSS_POSITION_PART_Y;
 			} else {
 				return 0;
 			}
@@ -5469,7 +5447,45 @@ css_position_part(
 		return 0;
 	}
 
+	/* Succeeded: that part of each layer. */
+	return css_position_layers(value, layered, absent, skip, part, out, found);
+}
+
+/*
+ * Writes one part (CSS_POSITION_PART_*) of the position in each layer of a
+ * value, separated by commas: a list of positions, or with layered the
+ * layers of a background or a mask.  A layer without a position gives
+ * absent, or with skip nothing (a value of one such layer gives absent).
+ * *found is 0 for a value it does not know.
+ */
+int
+css_position_layers(
+	const struct vm_string *value,
+	int layered,
+	const char *absent,
+	int skip,
+	int part,
+	struct wb_units *out,
+	int *found)
+{
+	static const char *const wide[] = { "inherit", "initial", "unset", "revert", "revert-layer" };
+	struct shape_item items[SHAPE_ITEMS];
+	struct wb_units text;
+	struct wb_units x;
+	struct wb_units y;
+	struct wb_arena arena;
+	struct css_token *tokens;
+	size_t count;
+	size_t number;
+	size_t index;
+	size_t start;
+	size_t layers;
+	size_t written;
+	int known;
+	int error;
+
 	/* The value's tokens. */
+	*found = 0;
 	wb_units_init(&text);
 	wb_units_init(&x);
 	wb_units_init(&y);
@@ -5532,11 +5548,11 @@ css_position_part(
 				error = shape_put(out, ", ");
 			if (error == 0 && number == 0)
 				error = shape_put(out, absent);
-			if (error == 0 && number != 0 && part != POSITION_PART_Y)
+			if (error == 0 && number != 0 && part != CSS_POSITION_PART_Y)
 				error = wb_units_append(out, x.data, x.length);
-			if (error == 0 && number != 0 && part == POSITION_PART_BOTH)
+			if (error == 0 && number != 0 && part == CSS_POSITION_PART_BOTH)
 				error = shape_put(out, " ");
-			if (error == 0 && number != 0 && part != POSITION_PART_X)
+			if (error == 0 && number != 0 && part != CSS_POSITION_PART_X)
 				error = wb_units_append(out, y.data, y.length);
 			written++;
 		}

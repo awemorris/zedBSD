@@ -2169,6 +2169,38 @@ int css_shape_canonical(const struct vm_string *name, const struct vm_string *va
 int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
 int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+/*
+ * The longhands' values of a shorthand an element's style keeps as one
+ * declaration, as css_whole_split reads them: names and absent are the
+ * longhands' names and their words when nothing is said, layers how many
+ * layers the value has, and wide whether it is a CSS-wide keyword.
+ */
+#define CSS_WHOLE_MAX	19U
+
+enum {
+	CSS_WHOLE_BACKGROUND,
+	CSS_WHOLE_MASK,
+	CSS_WHOLE_POSITION,
+	CSS_WHOLE_TRANSITION,
+	CSS_WHOLE_FONT
+};
+
+struct css_whole {
+	const char *const *names;
+	const char *const *absent;
+	size_t count;
+	size_t layers;
+	int kind;
+	int wide;
+	struct wb_units parts[CSS_WHOLE_MAX];
+};
+
+void css_whole_init(struct css_whole *whole);
+void css_whole_release(struct css_whole *whole);
+int css_whole_split(const struct vm_string *shorthand, const struct vm_string *value, int plain, struct css_whole *whole, int *found);
+int css_whole_set(struct css_whole *whole, const struct vm_string *longhand, const struct vm_string *value, int *known);
+int css_whole_join(const struct css_whole *whole, struct wb_units *out, int *known);
+int css_whole_position(const struct css_whole *whole, struct wb_units *out, const char **name);
 int css_position_part(const struct vm_string *shorthand, const struct vm_string *value, const struct vm_string *longhand, struct wb_units *out, int *found);
 int css_anchor_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_visibility_serialize(int bits, struct wb_units *out);
