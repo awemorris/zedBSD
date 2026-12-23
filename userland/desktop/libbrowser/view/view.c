@@ -5118,6 +5118,8 @@ view_rendering_checkpoint(
  * waiting, or a timer due by then), nor a frame of another agent (an entry
  * in its inbox or news, a round under way, a request, or a timer due by
  * then; an entry on its way to the view's agent).
+ * The budget counts from the time the page was made, not from the start of
+ * its load, where its clock begins.
  * Work under way keeps it from rest up to VIEW_SETTLE_NETWORK_MS past
  * budget.  Reports 0 with *done, and *wait, the most milliseconds before
  * looking again (-1: until news); ENOENT when no page is shown, ETIMEDOUT
@@ -5130,6 +5132,7 @@ view_settle_state(
 	int *done,
 	int *wait)
 {
+	double limit;
 	double now;
 	double due;
 	double left;
@@ -5156,7 +5159,8 @@ view_settle_state(
 		return ENOENT;
 	}
 
-	/* The page's clock, and the work under way. */
+	/* The page's clock, what it reads at budget, and the work under way. */
+	limit = budget + view->page->made_now;
 	now = view_since(view->page_epoch);
 	busy = fetching || view->page->frame_loads.count != 0;
 	requests = 0;
@@ -5166,7 +5170,7 @@ view_settle_state(
 		busy = 1;
 
 	/* Past the bound, work under way did not end. */
-	if (now >= budget + VIEW_SETTLE_NETWORK_MS) {
+	if (now >= limit + VIEW_SETTLE_NETWORK_MS) {
 		*done = 1;
 		if (busy)
 			return ETIMEDOUT;
@@ -5174,20 +5178,20 @@ view_settle_state(
 	}
 
 	/* At budget the timers have run; only work under way is waited for. */
-	if (now >= budget) {
+	if (now >= limit) {
 		if (!busy) {
 			*done = 1;
 			return 0;
 		}
 
 		/* Waits only for the work under way, and then a little more. */
-		left = budget + VIEW_SETTLE_NETWORK_MS - now;
+		left = limit + VIEW_SETTLE_NETWORK_MS - now;
 		*wait = (int)left + 1;
 		return 0;
 	}
 
 	/* Before it: looked at again at budget at the latest. */
-	left = budget - now;
+	left = limit - now;
 	*wait = (int)left + 1;
 	if (busy)
 		return 0;
@@ -5204,9 +5208,9 @@ view_settle_state(
 		return 0;
 	frames_busy = 0;
 	if (view->front != NULL) {
-		frames_busy = view_frames_busy(view_front_frames(view->front), budget);
+		frames_busy = view_frames_busy(view_front_frames(view->front), limit);
 		if (!frames_busy) {
-			by_ns = (view->page_epoch + (uint64_t)budget) * 1000000U;
+			by_ns = (view->page_epoch + (uint64_t)limit) * 1000000U;
 			frames_busy = view_remotes_working(view_frames_remotes(view_front_frames(view->front)), by_ns);
 		}
 	}
@@ -5215,7 +5219,7 @@ view_settle_state(
 
 	/* A timer due by budget runs first. */
 	found = page_next_timer(view->page, &due);
-	if (found && due <= budget)
+	if (found && due <= limit)
 		return 0;
 
 	/* Succeeded: at rest. */
@@ -5960,6 +5964,7 @@ view_make_page(
 
 	/* Its scripts' time counts from here. */
 	page_advance_time(made, view_since(view->open_epoch));
+	made->made_now = made->now;
 
 	/* A view of the caller's thread that waits in each load (a headless one) reads its clock by steps, as a settle does, so that its pages run alike on every run. */
 	if (view->fetch == BROWSER_FETCH_AT_ONCE && view->front == NULL)

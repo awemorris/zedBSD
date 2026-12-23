@@ -493,6 +493,9 @@ struct page {
 	unsigned long base_marks_epoch;
 	int base_marks_valid;
 	double now;
+
+	/* What the clock read when a view made the page: the time its load had taken by then, which a settle's budget begins after. */
+	double made_now;
 	/* The page's time page_layout_run last brought the running transitions and animations to. */
 	double motions_now;
 	/* The time of the last frame's update of the animations (page_animation_tick): the clock the transitions and animations run by. */

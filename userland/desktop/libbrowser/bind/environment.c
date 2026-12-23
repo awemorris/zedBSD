@@ -5311,7 +5311,8 @@ environment_performance_measure(
 		status = environment_measure_time(realm, timeline, name, end_value, &end);
 	} else if (start_value != VM_VALUE_UNDEFINED && has_duration) {
 		status = environment_measure_time(realm, timeline, name, start_value, &end);
-		end += duration;
+		if (status == 0)
+			end += duration;
 	} else {
 		end = bind_window_current_time(window);
 	}
