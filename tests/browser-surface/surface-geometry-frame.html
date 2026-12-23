@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Geometry objects across windows when an iframe uses them first, and after the iframe has been
+  removed: the objects of both windows keep working with one another, and a member of the removed
+  window's interfaces gives a value or a TypeError, never a crash.  Prints SURFACE PASS name /
+  SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<iframe id="frame" srcdoc="<p>frame</p>"></iframe>
+<iframe id="unused" srcdoc="<p>unused</p>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+// A value, or the name of what was thrown.
+function outcome(run) {
+  try { return run(); } catch (e) { return 'threw ' + e.name; }
+}
+window.addEventListener('load', function () {
+  var frame = document.getElementById('frame'), W = frame.contentWindow;
+  // The iframe's group is the first to be used.
+  var theirs = new W.DOMMatrix([2, 0, 0, 2, 5, 0]), their = new W.DOMPoint(1, 2);
+  var mine = new DOMMatrix([1, 0, 0, 1, 3, 4]);
+  check('first-theirs', theirs.toString() === 'matrix(2, 0, 0, 2, 5, 0)' && theirs instanceof W.DOMMatrix, theirs.toString());
+  var mixed = mine.multiply(theirs).toString();
+  check('mine-with-theirs', mixed === 'matrix(2, 0, 0, 2, 8, 4)', mixed);
+  var p = mine.transformPoint(their);
+  check('their-point', p.x === 4 && p.y === 6 && p instanceof DOMPoint, p.x + ' ' + p.y);
+  var seen = W.DOMMatrixReadOnly.prototype.toString.call(mine);
+  check('their-method', seen === 'matrix(1, 0, 0, 1, 3, 4)', seen);
+  var quad = new W.DOMQuad(new DOMPoint(1, 1), their);
+  check('their-quad', quad.p1.x === 1 && quad.p2.y === 2 && quad.p1 instanceof W.DOMPoint, '');
+
+  // The window that only had its interfaces looked up, or not even that, when it went.
+  var gone = document.getElementById('unused').contentWindow, goneDocument = gone.document;
+  var lazyFirst = gone.DOMMatrixReadOnly;
+  var translate = W.DOMMatrix.prototype.translate, makePoint = W.DOMPoint;
+  var cloneMatrix = W.DOMMatrix;
+  frame.remove();
+  document.getElementById('unused').remove();
+  var junk = [], i;
+  for (i = 0; i < 2000; i++) junk.push({ a: [i, 'x' + i] });
+
+  // A member used before the window ended, one of its objects, and first uses after it ended.
+  var after = outcome(function () { return translate.call(mine, 1).toString(); });
+  check('removed-method', after === 'matrix(1, 0, 0, 1, 4, 4)' || after === 'threw TypeError', after);
+  var object = outcome(function () { return theirs.toString(); });
+  check('removed-object', object === 'matrix(2, 0, 0, 2, 5, 0)' || object === 'threw TypeError', object);
+  var made = outcome(function () { return new makePoint(7).x + new cloneMatrix().a; });
+  check('removed-construct', made === 8 || made === 'threw TypeError', made);
+  var mineStill = mine.multiply(theirs).toString();
+  check('mine-still', mineStill === 'matrix(2, 0, 0, 2, 8, 4)', mineStill);
+  var first = outcome(function () { return new lazyFirst([1, 0, 0, 1, 2, 0]).e; });
+  check('removed-first-use', first === 2 || first === 'threw TypeError', first);
+  var never = outcome(function () { return new gone.DOMPoint(9).x; });
+  check('removed-first-name', never === 9 || never === 'threw TypeError', never);
+  var fromStatic = outcome(function () { return gone.DOMQuad.fromRect({ width: 3 }).p2.x; });
+  check('removed-first-static', fromStatic === 3 || fromStatic === 'threw TypeError', fromStatic);
+  console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+});
+</script>
+</body></html>

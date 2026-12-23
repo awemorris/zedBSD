@@ -13,6 +13,7 @@ Copyright (C) 2026 Awe Morris
 SPDX-License-Identifier: Zlib
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -349,6 +350,17 @@ P  SubNote  constructor  op  1  -
 	      "SURFACE_PARENT_OBJECT, 1, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 13, 1 }, /* 3 */" in inc, "a script group is not written as group 1")
 	refuses("two script groups in one interface", CHROME, scripted.replace("M\tMaker\tvalue\tnative:maker_value", "M\tMaker\tvalue\tscript:other").replace("X\tMaker\tlazy\tnative:make_maker", "X\tMaker\tlazy\tscript:tools"), "group",
 	        files={"surface-js/tools.js": "({})\n", "surface-js/other.js": "({})\n"})
+
+	# Every interface's group number is one of the groups the table names, and the highest of them is the count.
+	two = scripted.replace("M\tMaker\tvalue\tnative:maker_value", "M\tMaker\tvalue\tscript:alpha")
+	for groups, expose, files, names in (
+			(1, scripted, {"surface-js/tools.js": "({})\n"}, '\t"tools",\n};'),
+			(2, two, {"surface-js/tools.js": "({})\n", "surface-js/alpha.js": "({})\n"}, '\t"alpha",\n\t"tools",\n};')):
+		inc = accepts("%d script groups" % groups, CHROME, expose, files=files)
+		interfaces = inc[inc.find("surface_interfaces[] = {"):inc.find("surface_svg_tags[]")]
+		numbers = [int(n) for n in re.findall(r'^\t\{ "\w+", \w+, \w+, \w+, \w+, \w+, (\d+), ', interfaces, re.MULTILINE)]
+		check(("#define SURFACE_GROUP_COUNT %d\n" % groups) in inc and names in inc and max(numbers, default=0) == groups,
+		      "%d script groups: the count, the names or the interfaces' numbers %r differ" % (groups, numbers))
 
 	# The committed table: the inputs write it again byte for byte, and a C compiler takes it.
 	status = subprocess.run(["/usr/bin/python3", "-I", TOOL, "--check"], capture_output=True, text=True, timeout=60)

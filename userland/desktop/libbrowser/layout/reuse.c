@@ -395,7 +395,7 @@ layout_reuse_list_rows(
 	const struct reuse_entry *entry;
 	const struct layout_box *box;
 
-	/* Nothing under the select changed, and nothing asks for everything; a select in a shadow tree has its changes on the host. */
+	/* Nothing under the select changed, and nothing asks for everything; the marks in a shadow tree do not tell of what its slots show. */
 	if (tree->reuse == NULL)
 		return NULL;
 	document = select->node.document;
@@ -827,7 +827,7 @@ layout_reuse_take(
 	if ((element->node.change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
 		return NULL;
 
-	/* Not one in a shadow tree: what changes there is recorded on the host, so the marks of the element say nothing of it. */
+	/* Not one in a shadow tree: the marks there do not tell of what its slots show, which changes on the host. */
 	if (dom_tree_root(&element->node) != &document->node)
 		return NULL;
 

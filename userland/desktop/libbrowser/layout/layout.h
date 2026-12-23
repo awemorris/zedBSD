@@ -42,6 +42,9 @@
 /* The deepest box nesting laid out (deeper boxes are dropped). */
 #define LAYOUT_DEPTH_MAX	256
 
+/* A containing width at least this wide is the room a max-content width is measured in, less the frames around the box: a percentage of it has no basis. */
+#define LAYOUT_MEASURE_ROOM	((layout_unit)1 << 23)
+
 /*
  * A length in layout units.
  */
@@ -1123,6 +1126,7 @@ int layout_build(struct layout_tree *tree, struct css_engine *css, struct text_s
 void layout_box_model(struct layout_box *box, layout_unit containing_width);
 void layout_auto_margins(struct layout_box *box, layout_unit containing_width);
 int layout_replaced_is_canvas(const struct layout_box *box);
+int layout_replaced_compressible(const struct layout_box *box);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
 int layout_replaced_fills(const struct layout_box *box);
 /* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */

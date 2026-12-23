@@ -2394,6 +2394,7 @@ test_machine_i386(void)
 		{ "--sysroot=/s --target i386 -m32 a.c", 0 },
 		{ "--sysroot=/s --target i386 -mno-red-zone a.c", 0 },
 		{ "--sysroot=/s --target i386 -mno-sse -mno-mmx -mno-3dnow -mno-avx a.c", 0 },
+		{ "--sysroot=/s --target i386 -mno-sse2 -mno-sse4.1 -mno-ssse3 -mno-avx2 -mno-avx512f a.c", 0 },
 		{ "--sysroot=/s --target i386 -m32 -march=i386 -msoft-float -mno-red-zone a.c", ZC_FEAT_SOFT_FLOAT },
 		{ "--sysroot=/s --target i386 -m32 -march=i486 -mno-red-zone a.c", ZC_FEAT_X86_486 },
 		{ "--sysroot=/s --target i386 -mno-outline-atomics -mno-relax a.c", 0 },
@@ -2428,6 +2429,10 @@ test_machine_i386(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -m3dnow a.c", "SSE");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mavx2 a.c", "SSE");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mfoo a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mno-avxbar a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mno-ssefoo a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mfxsr a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mfpmath=sse a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -mabi=sysv a.c", "ABI");
 
 	/* The 64-bit targets refuse the i386 words, with the way to ask for 32-bit code. */
@@ -2468,6 +2473,21 @@ test_machine_i386(void)
 	expect_features("--sysroot=/s --target x86_64 -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c", &zc_target_x86_64, 0);
 	expect_features("--sysroot=/s --target x86_64 -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-avx2 -mno-avx512f a.c", &zc_target_x86_64, 0);
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-sse -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c");
+
+	/* The names of the units are whole words: a misspelt one is refused. */
+	expect_features("--sysroot=/s --target x86_64 -mno-3dnowa -mno-sse4 -mno-sse4a -mno-avx512bw -mno-avx512vp2intersect -mno-avx5124fmaps -mno-avxvnni -mno-avx10.1-256 a.c", &zc_target_x86_64, 0);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-avxbar a.c", "unknown option `-mno-avxbar'");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-avx512 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-sse4.3 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-mmxx a.c", "unknown option");
+
+	/* x86_64: the units that every such CPU has are taken, and the floating point is SSE's already; the x87 is not a choice, and the other targets have no such words. */
+	expect_features("--sysroot=/s --target x86_64 -mmmx -mfxsr -mfpmath=sse a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse -mmmx -mfxsr -mfpmath=sse a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mfpmath=387 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mmmxx a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mmmx a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mfpmath=sse a.c", "unknown option");
 
 	/* x86_64: -msse and -msse2 name what the code uses already; a later -msse2 takes back the words that keep out of the vector registers, and -msse alone does not. */
 	expect_features("--sysroot=/s --target x86_64 -msse -msse2 a.c", &zc_target_x86_64, 0);
@@ -3470,14 +3490,25 @@ test_assembler_words_end_to_end(void)
 	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
 	CHECK_I64(extra_has("err.txt", "error"), 0);
 
-	/* The command's own -w and -Werror hold for the assembler too. */
+	/* The command's own -w holds for the assembler too; -Werror is about the compiler's warnings, in a C source with an asm statement as well. */
 	status = run_in_extra(host_bin, "cc", "-w -c ww.s");
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_has("err.txt", "careful"), 0);
 	status = run_in_extra(host_bin, "cc", "-Werror -c ww.s -o w3.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: careful"), 1);
+	CHECK_I64(extra_exists("w3.o"), 1);
+	write_file_in_run("extra/wi.c", "__asm__(\".warning \\\"careful\\\"\");\nint wi;\n");
+	status = run_in_extra(host_bin, "cc", "-Werror -c wi.c -o w4.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: careful"), 1);
+	CHECK_I64(extra_exists("w4.o"), 1);
+
+	/* With -Werror the assembler's own word still makes errors of its warnings. */
+	status = run_in_extra(host_bin, "cc", "-Werror -Wa,--fatal-warnings -c ww.s -o w5.o");
 	CHECK_I64(status, 1);
-	CHECK_I64(extra_has("err.txt", "careful"), 1);
-	CHECK_I64(extra_exists("w3.o"), 0);
+	CHECK_I64(extra_has("err.txt", "error: careful"), 1);
+	CHECK_I64(extra_exists("w5.o"), 0);
 
 	/* --version prints the assembler's identity in place of the work; a word before it is judged first. */
 	status = run_in_extra(host_bin, "cc", "-c -Wa,--version,--bogus wa.c -o wv.o");
@@ -3493,6 +3524,99 @@ test_assembler_words_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_has("err.txt", "zedBSD as 0.1 (target x86_64)\n"), 1);
 	CHECK_I64(extra_exists("wv.o"), 1);
+}
+
+/* Checks what -Werror does: a warning of any stage of the compiler leaves no output, and the driver's and the linker's own warnings stay warnings. */
+static void
+test_warnings_as_errors_end_to_end(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_warnings_as_errors_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/en.c", "int en;");
+	write_file_in_run("extra/eo.c", "int eo;\n");
+	write_file_in_run("extra/ew.c", "#warning note\nint ew;\n");
+
+	/* A warning made while the source is opened (its last line has no new-line) leaves no object, no assembly text and no dependency rule. */
+	status = run_in_extra(host_bin, "cc", "-pedantic -Werror -c en.c -o en1.o -MD -MF en1.d");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "error: no newline at end of file"), 1);
+	CHECK_I64(extra_exists("en1.o"), 0);
+	CHECK_I64(extra_exists("en1.d"), 0);
+	status = run_in_extra(host_bin, "cc", "-pedantic -Werror -S en.c -o en1.s");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("en1.s"), 0);
+	status = run_in_extra(host_bin, "cc", "-pedantic -Werror -r en.c -o en2.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("en2.o"), 0);
+
+	/* The failure is that source's alone: the next one still gets its object. */
+	status = run_in_extra(host_bin, "cc", "-pedantic -Werror -c en.c eo.c");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("en.o"), 0);
+	CHECK_I64(extra_exists("eo.o"), 1);
+
+	/* Without -Werror the warning is a warning, and the object is made. */
+	status = run_in_extra(host_bin, "cc", "-pedantic -c en.c -o en3.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: no newline at end of file"), 1);
+	CHECK_I64(extra_exists("en3.o"), 1);
+
+	/* A file for the linker that no link takes is not a fault of the source; the sources after it have their errors as before. */
+	status = run_in_extra(host_bin, "cc", "-c -Werror en.c en3.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: en3.o: the file is unused"), 1);
+	CHECK_I64(extra_exists("en.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Werror en3.o ew.c");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "warning: en3.o: the file is unused"), 1);
+	CHECK_I64(extra_has("err.txt", "error: #warning: note"), 1);
+	CHECK_I64(extra_exists("ew.o"), 0);
+
+	/* A warning of the linker: a common symbol larger than the definition that replaces it. */
+	write_file_in_run("extra/lc.s", "\t.comm lc,16,4\n");
+	write_file_in_run("extra/ld.s", "\t.data\n\t.globl lc\n\t.type lc,@object\n\t.size lc,4\nlc:\t.long 1\n");
+	status = run_in_extra(host_bin, "cc", "-Werror -r lc.s ld.s -o lw.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: lc.s: common symbol `lc' is larger"), 1);
+	CHECK_I64(extra_exists("lw.o"), 1);
+}
+
+/* Checks that the linker command -v writes has every word that stands between the files. */
+static void
+test_link_words_end_to_end(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_link_words_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/lk.c", "int lk;\n");
+	status = run_in_extra(host_bin, "cc", "-c lk.c -o lk1.o");
+	CHECK_I64(status, 0);
+
+	/* The words that turn --whole-archive on and off stand where the command has them. */
+	status = run_in_extra(host_bin, "cc", "-v -r -Wl,--whole-archive lk1.o -Wl,--no-whole-archive -o lk2.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", " --whole-archive lk1.o --no-whole-archive\n"), 1);
+	CHECK_I64(extra_has("err.txt", "null"), 0);
+
+	/* The groups too. */
+	status = run_in_extra(host_bin, "cc", "-v -r -Wl,--start-group lk1.o -Wl,--end-group -o lk3.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", " --start-group lk1.o --end-group\n"), 1);
 }
 
 /* Checks the list of the include directories that -v writes: the form other tools read, in the order of the search. */
@@ -4613,6 +4737,8 @@ test_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK(strncmp(line_buffer, "ld -pie --dynamic-linker /lib/ld.so -z stack-size=0x100000 -o l1 ", 65) == 0);
 	CHECK(strstr(line_buffer, "/usr/lib/crt1.o <memory:t.c> ") != NULL);
+	snprintf(path, sizeof(path), " -o l1 -L%s/usr/lib -L%s/lib %s/usr/lib/crt1.o ", sysroot, sysroot, sysroot);
+	CHECK(strstr(line_buffer, path) != NULL);
 	CHECK(strstr(line_buffer, "/usr/lib/libutil.so ") != NULL);
 	CHECK(strstr(line_buffer, "libutil.a") == NULL);
 	CHECK(strstr(line_buffer, "/usr/lib/libutil.so ") < strstr(line_buffer, "/usr/lib/libc.so"));
@@ -4631,6 +4757,10 @@ test_end_to_end(void)
 	CHECK(strstr(line_buffer, "/libc.a ") < strstr(line_buffer, "/libzedbsd-compiler-rt.a "));
 	CHECK(strstr(line_buffer, "/libzedbsd-builtins.a --end-group") != NULL || strstr(line_buffer, "/libclang_rt.builtins.a --end-group") != NULL);
 	CHECK(strstr(line_buffer, "/libzedbsd-compiler-rt.a ") < strstr(line_buffer, "a --end-group"));
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-L. -L./no-such -o l3 t.c");
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), " -o l3 -L. -L./no-such -L%s/usr/lib ", sysroot);
+	CHECK(strstr(line_buffer, path) != NULL);
 	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-shared -o s2.so t.c");
 	CHECK_I64(status, 0);
 	CHECK(strncmp(line_buffer, "ld -shared -soname s2.so -z stack-size=0x100000 -o s2.so ", 57) == 0);
@@ -4956,6 +5086,8 @@ main(void)
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();
+	test_warnings_as_errors_end_to_end();
+	test_link_words_end_to_end();
 	test_assembler_suffixes();
 	test_include_list_end_to_end();
 	test_end_to_end();

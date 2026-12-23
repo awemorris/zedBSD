@@ -192,6 +192,7 @@ int view_front_go(struct browser_view *view, int steps);
 void view_front_stop(struct browser_view *view);
 int view_front_resize(struct browser_view *view, unsigned width, unsigned height, double scale);
 void view_front_color_scheme(struct browser_view *view, int scheme);
+void view_front_fullscreen(struct browser_view *view, int state);
 void view_front_screen(struct browser_view *view, unsigned width, unsigned height);
 int view_front_scroll_to(struct browser_view *view, double x, double y);
 double view_front_scale_ratio(const struct browser_view *view);

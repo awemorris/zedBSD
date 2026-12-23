@@ -348,6 +348,12 @@ int js_builtin_integer(struct vm_realm *realm, vm_value value, double *integer);
 int js_builtin_length(struct vm_realm *realm, vm_value object, uint32_t *length);
 int js_builtin_to_length(struct vm_realm *realm, vm_value object, uint64_t *length);
 
+/* The elements of Float32Array and Float64Array for the host's own users (builtin_typed.c). */
+/* Makes a Float32Array (bits 32) or Float64Array (bits 64) of some numbers over a new ArrayBuffer (0, EINVAL, ENOMEM or VM_THROWN). */
+int js_typed_floats_from(struct vm_realm *realm, int bits, const double *values, size_t length, vm_value *result);
+/* 0 when value is no typed array of the bits; else 1, with its length and up to limit of its elements. */
+int js_typed_float_values(vm_value value, int bits, double *values, size_t limit, size_t *length);
+
 /* The script shell's own functions (script.c). */
 int js_define_print(struct vm_realm *realm);
 int js_exception_text(struct vm_realm *realm, vm_value exception, struct wb_buffer *out);

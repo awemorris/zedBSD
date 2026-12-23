@@ -94,6 +94,8 @@ static const struct handler_type handler_types[] = {
 	{ "command", HANDLER_GLOBAL }, { "contentvisibilityautostatechange", HANDLER_GLOBAL }, { "contextlost", HANDLER_GLOBAL },
 	{ "contextrestored", HANDLER_GLOBAL }, { "pointerrawupdate", HANDLER_GLOBAL },
 	{ "copy", HANDLER_ELEMENT }, { "cut", HANDLER_ELEMENT }, { "paste", HANDLER_ELEMENT },
+	{ "fullscreenchange", HANDLER_ELEMENT }, { "fullscreenerror", HANDLER_ELEMENT },
+	{ "webkitfullscreenchange", HANDLER_ELEMENT }, { "webkitfullscreenerror", HANDLER_ELEMENT },
 	{ "afterprint", HANDLER_WINDOW }, { "beforeprint", HANDLER_WINDOW }, { "beforeunload", HANDLER_WINDOW },
 	{ "hashchange", HANDLER_WINDOW }, { "languagechange", HANDLER_WINDOW }, { "message", HANDLER_WINDOW },
 	{ "messageerror", HANDLER_WINDOW }, { "offline", HANDLER_WINDOW }, { "online", HANDLER_WINDOW },

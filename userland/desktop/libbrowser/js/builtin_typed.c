@@ -270,6 +270,7 @@ static struct vm_object *typed_type_prototype(struct vm_realm *realm, int type);
 static int typed_convert(struct vm_realm *realm, int type, vm_value value, double *number, uint64_t *big);
 static int typed_set_from_typed(struct vm_realm *realm, const struct typed_view *view, uint32_t offset, const struct typed_view *source, uint32_t total);
 static int typed_make_view(struct vm_realm *realm, int type, struct vm_object *prototype, vm_value buffer_object, uint32_t offset, uint32_t length, int data_view, uint32_t flags, vm_value *result);
+static double typed_load_float(const unsigned char *bytes, int type);
 
 /* Marks a view's buffer object. */
 static void
@@ -684,6 +685,97 @@ js_typed_uint8_from(
 
 	/* Succeeded: the whole buffer as a Uint8Array of this realm. */
 	return typed_make_view(realm, TYPED_UINT8, typed_type_prototype(realm, TYPED_UINT8), buffer, 0, (uint32_t)length, 0, 0, result);
+}
+
+/*
+ * Makes a Float32Array (bits 32) or a Float64Array (bits 64) over a new
+ * ArrayBuffer holding some numbers (for the host's own users).
+ */
+int
+js_typed_floats_from(
+	struct vm_realm *realm,
+	int bits,
+	const double *values,
+	size_t length,
+	vm_value *result)
+{
+	struct typed_buffer *buffer;
+	vm_value made;
+	size_t index;
+	int type;
+	int status;
+
+	/* The element type by the number of bits. */
+	type = TYPED_FLOAT32;
+	if (bits == 64)
+		type = TYPED_FLOAT64;
+	else if (bits != 32)
+		return EINVAL;
+
+	/* A buffer of the elements' size. */
+	*result = VM_VALUE_UNDEFINED;
+	if (length > TYPED_BYTES_MAX / typed_sizes[type])
+		return vm_throw_range_error(realm, "Invalid typed array length");
+	made = VM_VALUE_UNDEFINED;
+	status = typed_make_buffer(realm, length * typed_sizes[type], NULL, &made);
+	if (status != 0)
+		return status;
+
+	/* The numbers, stored as the element type stores them. */
+	buffer = typed_buffer_of(made);
+	for (index = 0; index < length; index++)
+		typed_store(type, buffer->data + index * typed_sizes[type], values[index], 0);
+
+	/* The view of the whole buffer. */
+	status = typed_make_view(realm, type, typed_type_prototype(realm, type), made, 0, (uint32_t)length, 0, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the typed array. */
+	return 0;
+}
+
+/*
+ * Reads the elements of a Float32Array (bits 32) or a Float64Array (bits 64)
+ * (for the host's own users): 0 when value is no typed array of that type;
+ * else 1, with *length the number of its elements and up to limit of them in
+ * values.
+ */
+int
+js_typed_float_values(
+	vm_value value,
+	int bits,
+	double *values,
+	size_t limit,
+	size_t *length)
+{
+	const struct typed_view *view;
+	const unsigned char *bytes;
+	size_t count;
+	size_t index;
+	uint32_t type;
+
+	/* The element type by the number of bits. */
+	type = TYPED_FLOAT32;
+	if (bits == 64)
+		type = TYPED_FLOAT64;
+	else if (bits != 32)
+		return 0;
+
+	/* Only a typed array of that type has them. */
+	view = typed_view_of(value);
+	if (view == NULL || view->type != type)
+		return 0;
+
+	/* The elements the view reaches now, none once it is detached. */
+	count = typed_view_length(view);
+	*length = count;
+	bytes = view->buffer->data + view->offset;
+	for (index = 0; index < count && index < limit; index++)
+		values[index] = typed_load_float(bytes + index * typed_sizes[type], (int)type);
+
+	/* The value is such an array. */
+	return 1;
 }
 
 /* Reports the bytes of an ArrayBuffer, a typed array or a DataView (for the host's own users). */

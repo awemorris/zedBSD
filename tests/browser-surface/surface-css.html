@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  CSS.escape, as CSSOM serializes an identifier, and the rest of the CSS namespace object.  The
+  expected values are worked out from CSSOM's serialization rules.  Prints SURFACE PASS name /
+  SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<meta charset="utf-8">
+<html><body>
+<script>
+function check(name, ok, detail) { console.log((ok ? 'SURFACE PASS ' : 'SURFACE FAIL ') + name + (ok ? '' : ' ' + detail)); }
+function equal(name, actual, expected) { check(name, actual === expected, JSON.stringify(actual)); }
+equal('space', CSS.escape('a b'), 'a\\ b');
+equal('hyphen alone', CSS.escape('-'), '\\-');
+equal('hyphen digit', CSS.escape('-1'), '-\\31 ');
+equal('nul', CSS.escape('\u0000x'), '\ufffdx');
+equal('non-ascii', CSS.escape('\u00e9'), '\u00e9');
+equal('delete', CSS.escape('\u007f'), '\\7f ');
+equal('punctuation', CSS.escape('a.b#c'), 'a\\.b\\#c');
+equal('leading digit', CSS.escape('1a'), '\\31 a');
+equal('empty', CSS.escape(''), '');
+equal('control', CSS.escape('\u0001'), '\\1 ');
+equal('number argument', CSS.escape(5), '\\35 ');
+equal('undefined argument', CSS.escape(undefined), 'undefined');
+equal('two hyphens', CSS.escape('--1'), '--1');
+equal('surrogate pair', CSS.escape('a\ud83d\ude00'), 'a\ud83d\ude00');
+equal('length', CSS.escape.length, 1);
+equal('name', CSS.escape.name, 'escape');
+equal('string of CSS', String(CSS), '[object CSS]');
+var tag = Object.getOwnPropertyDescriptor(CSS, Symbol.toStringTag);
+equal('tag', tag && [tag.value, tag.writable, tag.enumerable, tag.configurable].join(), 'CSS,false,false,true');
+var method = Object.getOwnPropertyDescriptor(CSS, 'escape');
+equal('escape property', [method.writable, method.enumerable, method.configurable].join(), 'true,true,true');
+try { CSS.escape(); check('no argument', false, 'no throw'); }
+catch (e) { equal('no argument', e.name + ': ' + e.message, "TypeError: Failed to execute 'escape' on 'CSS': 1 argument required, but only 0 present."); }
+try { CSS.escape(Symbol()); check('symbol argument', false, 'no throw'); }
+catch (e) { equal('symbol argument', e.name, 'TypeError'); }
+equal('supports stays', CSS.supports('display', 'block'), true);
+equal('registerProperty stays', typeof CSS.registerProperty, 'function');
+console.log('SURFACE DONE css-escape');
+</script>
