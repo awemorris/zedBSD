@@ -232,7 +232,8 @@ const struct lk_target_ops i386_lk_target_ops = {
 	0,
 	0xcc,
 	I386_PLT_ENTRY_SIZE,
-	i386_lk_write_call_stub
+	i386_lk_write_call_stub,
+	0
 };
 
 /* Reads a 64-bit two's complement bit pattern as a signed number. */

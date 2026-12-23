@@ -63,7 +63,8 @@ const struct lk_target_ops lk_fake32_ops = {
 	0,
 	0,
 	0,
-	NULL
+	NULL,
+	0
 };
 
 /*

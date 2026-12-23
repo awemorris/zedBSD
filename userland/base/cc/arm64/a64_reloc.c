@@ -142,6 +142,8 @@ static int a64_apply_dynamic(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int a64_relax_tls_gd(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int a64_scan_tls_gd(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int a64_apply_tls_gd(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int a64_scan_tls_desc(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int a64_apply_tls_desc(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int a64_gd_sequence(struct lk_ctx *ctx, struct lk_reloc_site *site, uint32_t *add_index, uint32_t *call_index);
 static uint32_t a64_word_movz(unsigned rd, unsigned imm16, unsigned shift);
 static uint32_t a64_word_movk(unsigned rd, unsigned imm16, unsigned shift);
@@ -173,7 +175,8 @@ const struct lk_target_ops a64_lk_target_ops = {
 	0,
 	0x00,
 	0,
-	NULL
+	NULL,
+	1031
 };
 
 /*
@@ -283,11 +286,19 @@ a64_lk_scan(
 		status = a64_scan_tls_gd(ctx, site);
 		return status;
 
+	case ZC_R_AARCH64_TLSDESC_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSDESC_LD64_LO12:
+	case ZC_R_AARCH64_TLSDESC_ADD_LO12:
+	case ZC_R_AARCH64_TLSDESC_CALL:
+		/* The descriptor kinds keep their sequence in a shared object and are rewritten in an executable. */
+		status = a64_scan_tls_desc(ctx, site);
+		return status;
+
 	default:
 		break;
 	}
 
-	/* The compilers of the tree never make TLS descriptors. */
+	/* The tiny and large code models' descriptor kinds are not supported. */
 	if (a64_reloc_is_tls_descriptor(type) != 0) {
 		lk_reloc_error(ctx, site, "TLS descriptors are not supported (%s)", a64_reloc_name(type));
 		return -1;
@@ -1093,6 +1104,13 @@ a64_apply_static(
 		status = a64_apply_tls_gd(ctx, site);
 		return status;
 
+	case ZC_R_AARCH64_TLSDESC_ADR_PAGE21:
+	case ZC_R_AARCH64_TLSDESC_LD64_LO12:
+	case ZC_R_AARCH64_TLSDESC_ADD_LO12:
+	case ZC_R_AARCH64_TLSDESC_CALL:
+		status = a64_apply_tls_desc(ctx, site);
+		return status;
+
 	default:
 		break;
 	}
@@ -1326,6 +1344,138 @@ a64_apply_tls_gd(
 
 	status = a64_patch_word(ctx, site, (int64_t)slot);
 	return status;
+}
+
+/*
+ * The descriptor kinds, first pass.
+ *
+ * A shared object keeps the sequence and reads a two-word descriptor that the loader fills.  An executable rewrites
+ * the sequence, as for general-dynamic: to local-exec for a symbol it defines, and (a position-independent
+ * executable) to initial-exec for a symbol of a shared object.  The rewrite replaces each of the four words in
+ * place, so no relocation is consumed.
+ */
+static int
+a64_scan_tls_desc(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	int shared;
+	int relaxable;
+	int dynamic;
+
+	/* The descriptor, the offset and the slot are per symbol, so an addend has nowhere to go. */
+	if (site->reloc->addend != 0) {
+		lk_reloc_error(ctx, site, "%s against `%s' with an addend", a64_reloc_name(site->reloc->type), lk_symbol_name(site->symbol));
+		return -1;
+	}
+
+	/* A shared object keeps the sequence: the call needs nothing, the other three read the descriptor. */
+	shared = lk_output_is_shared(ctx);
+	if (shared != 0) {
+		if (site->reloc->type != ZC_R_AARCH64_TLSDESC_CALL)
+			lk_tls_desc_slots(ctx, site->symbol);
+		return 0;
+	}
+
+	/* A symbol this executable defines is a fixed offset from the thread pointer. */
+	relaxable = lk_tls_relaxable(ctx, site->symbol);
+	if (relaxable != 0)
+		return 0;
+
+	/* A symbol of a shared object, in a position-independent executable: its offset is read from a slot. */
+	dynamic = lk_symbol_is_dynamic(ctx, site->symbol);
+	if (ctx->options->kind == LK_OUTPUT_PIE && dynamic != 0) {
+		lk_tls_ie_slot(ctx, site->symbol);
+		return 0;
+	}
+
+	/* Anything else (a name nothing defines) cannot be linked; the first word of the sequence says so once. */
+	if (site->reloc->type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21)
+		lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output", lk_symbol_name(site->symbol));
+	return -1;
+}
+
+/*
+ * The descriptor kinds, second pass.
+ *
+ * A shared object: the page and low bits of the descriptor's address.  An executable: each word of the sequence
+ * (adrp x0; ldr x1, [x0, lo12]; add x0, x0, lo12; blr x1) is replaced so that x0 ends up holding the offset of the
+ * variable from the thread pointer, which is what the call returned.  A symbol the executable defines becomes
+ * local-exec (movz, movk, nop, nop); a symbol of a shared object becomes initial-exec (adrp, ldr, nop, nop).  The
+ * code that follows adds the thread pointer, so it stays as it is.
+ *
+ * Procedure referenced: [AAELF64] 2026Q3, "Thread-Local Storage" (the descriptor sequence and its relaxations);
+ * [ARMARM] MOVZ, MOVK, ADRP, LDR (immediate) and NOP.
+ */
+static int
+a64_apply_tls_desc(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	uint32_t word;
+	uint32_t type;
+	uint64_t slot;
+	int64_t tprel;
+	int64_t pages;
+	int shared;
+	int relaxable;
+	int status;
+
+	type = site->reloc->type;
+
+	/* A shared object: Page(G(GDESC(S))) - Page(P), and the low 12 bits of the descriptor's address. */
+	shared = lk_output_is_shared(ctx);
+	if (shared != 0) {
+		if (type == ZC_R_AARCH64_TLSDESC_CALL)
+			return 0;
+
+		slot = lk_got_slot_address(ctx, lk_symbol_tls_desc_index(site->symbol));
+		if (type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21) {
+			pages = (int64_t)(a64_page(slot) - a64_page(site->place));
+			status = a64_patch_word(ctx, site, pages);
+			return status;
+		}
+
+		status = a64_patch_word(ctx, site, (int64_t)slot);
+		return status;
+	}
+
+	/* The sequence's last two words go in either rewrite. */
+	word = 0xD503201FUL;
+
+	relaxable = lk_tls_relaxable(ctx, site->symbol);
+	if (relaxable != 0) {
+		/* movz x0, #(tprel >> 16), lsl #16; movk x0, #(tprel & 0xFFFF); nop; nop. */
+		tprel = lk_tls_tp_offset(ctx, site->value);
+		if (tprel < 0 || tprel >= ((int64_t)1 << 32)) {
+			lk_reloc_error(ctx, site, "thread-local offset 0x%lx of `%s' does not fit in 32 bits", (unsigned long)tprel, lk_symbol_name(site->symbol));
+			return -1;
+		}
+
+		if (type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21)
+			word = a64_word_movz(0, (unsigned)((uint64_t)tprel >> 16), 16);
+		else if (type == ZC_R_AARCH64_TLSDESC_LD64_LO12)
+			word = a64_word_movk(0, (unsigned)((uint64_t)tprel & 0xFFFFU), 0);
+	} else {
+		/* adrp x0, Page(slot); ldr x0, [x0, #(slot & 0xFFF)]; nop; nop. */
+		slot = lk_got_slot_address(ctx, lk_symbol_tls_ie_index(site->symbol));
+		if (type == ZC_R_AARCH64_TLSDESC_ADR_PAGE21) {
+			pages = (int64_t)(a64_page(slot) - a64_page(site->place));
+			status = lk_check_signed(ctx, site, pages >> 12, 21);
+			if (status != 0)
+				return -1;
+
+			word = a64_word_adrp(0, pages);
+		} else if (type == ZC_R_AARCH64_TLSDESC_LD64_LO12) {
+			word = a64_word_ldr_x_imm(0, 0, (unsigned)(slot & 0xFFFU));
+		}
+	}
+
+	/* One word of the sequence per relocation. */
+	zc_put_le(site->bytes, word, 4);
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*

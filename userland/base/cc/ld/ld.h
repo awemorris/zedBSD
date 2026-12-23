@@ -69,6 +69,7 @@ struct lk_target_ops {
 	unsigned char text_fill;	/* byte that pads executable sections (0xcc on x86_64, 0x00 on arm64 and riscv64) */
 	unsigned stub_size;		/* 0: every PLT entry is plt_entry_size bytes written by write_plt_entry.  Else every PLT entry is a call stub of this many bytes (the slot it jumps through is data in .got) written by write_call_stub, and this size replaces plt_entry_size */
 	void (*write_call_stub)(const struct lk_ctx *ctx, unsigned char *stub, uint64_t stub_address, uint64_t got_slot_address);	/* NULL when stub_size is 0.  ctx lets the stub name addresses besides its slot, such as lk_got_address */
+	uint32_t dyn_tlsdesc;		/* R_*_TLSDESC; 0 when the target has none */
 };
 
 
@@ -185,6 +186,7 @@ enum lk_symbol_state {
 #define LK_NEED_TLS_GD		4U
 #define LK_NEED_TLS_IE		8U
 #define LK_NEED_DYNSYM		16U	/* must appear in .dynsym (import or export) */
+#define LK_NEED_TLS_DESC	32U	/* informational, like GD and IE */
 
 /*
  * One symbol of the link: a global name shared by every input, or one
@@ -217,6 +219,7 @@ struct lk_symbol {
 	uint32_t plt_index;			/* LK_NONE */
 	uint32_t tls_gd_index;			/* LK_NONE; first of two slots */
 	uint32_t tls_ie_index;			/* LK_NONE */
+	uint32_t tls_desc_index;		/* LK_NONE; first of two slots */
 	uint32_t dynsym_index;			/* 0 = not in .dynsym */
 	uint64_t address;			/* final address (set by lk_layout); 0 for SHARED and undefined */
 };
@@ -328,6 +331,7 @@ enum lk_got_kind {
 	LK_GOT_TLS_DTPOFF,	/* offset in that module's block (GD) */
 	LK_GOT_TLS_TPOFF,	/* offset from the thread pointer (IE) */
 	LK_GOT_TLS_LD_MODULE,	/* this module's id (LD) */
+	LK_GOT_TLS_DESC,	/* first word of a descriptor; the second is LK_GOT_ZERO */
 	LK_GOT_ZERO		/* second word of the LD pair */
 };
 
@@ -460,6 +464,11 @@ uint32_t lk_plt_entry(struct lk_ctx *ctx, struct lk_symbol *symbol);
 uint32_t lk_tls_gd_slots(struct lk_ctx *ctx, struct lk_symbol *symbol);
 
 /*
+ * Two-word descriptor; first index.
+ */
+uint32_t lk_tls_desc_slots(struct lk_ctx *ctx, struct lk_symbol *symbol);
+
+/*
  * Thread-pointer offset slot.
  */
 uint32_t lk_tls_ie_slot(struct lk_ctx *ctx, struct lk_symbol *symbol);
@@ -513,6 +522,11 @@ uint32_t lk_symbol_plt_index(const struct lk_symbol *symbol);
  * Returns the first of a symbol's two general-dynamic GOT slots, or LK_NONE.
  */
 uint32_t lk_symbol_tls_gd_index(const struct lk_symbol *symbol);
+
+/*
+ * Returns the first of a symbol's two descriptor GOT slots, or LK_NONE.
+ */
+uint32_t lk_symbol_tls_desc_index(const struct lk_symbol *symbol);
 
 /*
  * Returns a symbol's initial-exec GOT slot, or LK_NONE.
