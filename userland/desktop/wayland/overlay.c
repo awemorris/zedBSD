@@ -1116,10 +1116,8 @@ overlay_picture_make(
 	struct overlay_picture *picture)
 {
 	struct kwl_object *buffer;
-	unsigned phys_scale;
-	uint32_t buf_w;
-	uint32_t buf_h;
-	float uv[4];
+	struct kwl_overlay_box source;
+	struct kwl_overlay_box destination;
 	int placed;
 
 	/* The logical place, through the window's and the sub-surfaces' transforms. */
@@ -1134,28 +1132,19 @@ overlay_picture_make(
 	if (surface != top && surface->sub_above == 0U)
 		picture->below = 1U;
 
-	/* The place on the output, in physical pixels. */
-	phys_scale = KWL_SCALE_ONE;
-	if (server->scale120 != 0U)
-		phys_scale = server->scale120;
-	picture->dst_x = (int32_t)(((int64_t)picture->logical.x * (int64_t)phys_scale + (int64_t)(KWL_SCALE_ONE / 2U)) / (int64_t)KWL_SCALE_ONE);
-	picture->dst_y = (int32_t)(((int64_t)picture->logical.y * (int64_t)phys_scale + (int64_t)(KWL_SCALE_ONE / 2U)) / (int64_t)KWL_SCALE_ONE);
-	picture->dst_w = (uint32_t)(((uint64_t)picture->logical.width * (uint64_t)phys_scale + (uint64_t)(KWL_SCALE_ONE / 2U)) / (uint64_t)KWL_SCALE_ONE);
-	picture->dst_h = (uint32_t)(((uint64_t)picture->logical.height * (uint64_t)phys_scale + (uint64_t)(KWL_SCALE_ONE / 2U)) / (uint64_t)KWL_SCALE_ONE);
-
-	/* The part of the picture its viewport takes, on even pixels. */
+	/* The part of the picture and the place on the output, as the composed video draws them too. */
+	placed = kwl_overlay_video_boxes(server, top, surface, &source, &destination);
+	if (!placed)
+		return 0;
+	picture->dst_x = destination.x;
+	picture->dst_y = destination.y;
+	picture->dst_w = destination.width;
+	picture->dst_h = destination.height;
+	picture->src_x = (uint32_t)source.x;
+	picture->src_y = (uint32_t)source.y;
+	picture->src_w = source.width;
+	picture->src_h = source.height;
 	buffer = picture->buffer;
-	buf_w = buffer->import->width;
-	buf_h = buffer->import->height;
-	kwl_viewport_source(surface, uv);
-	picture->src_x = ((uint32_t)(uv[0] * (float)buf_w + 0.5f)) & ~1U;
-	picture->src_y = ((uint32_t)(uv[1] * (float)buf_h + 0.5f)) & ~1U;
-	picture->src_w = ((uint32_t)((uv[2] - uv[0]) * (float)buf_w + 0.5f)) & ~1U;
-	picture->src_h = ((uint32_t)((uv[3] - uv[1]) * (float)buf_h + 0.5f)) & ~1U;
-	if (picture->src_w == 0U)
-		picture->src_w = buf_w;
-	if (picture->src_h == 0U)
-		picture->src_h = buf_h;
 
 	/* What makes it be watched again when it changes. */
 	picture->key.src_x = picture->src_x;
@@ -1293,6 +1282,64 @@ overlay_rate_now(
 
 	/* Succeeded: the last full period's count. */
 	return surface->overlay_rate;
+}
+
+/*
+ * Gives the part of a video's picture the plane takes (on even pixels) and
+ * its place on the output in physical pixels, as the video lies in top's
+ * window now.  The composed video is drawn at the same ones, so that it does
+ * not move when the plane takes it or gives it back.  Returns 0 when it has
+ * no place or no picture.
+ */
+int
+kwl_overlay_video_boxes(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	struct kwl_object *surface,
+	struct kwl_overlay_box *source,
+	struct kwl_overlay_box *destination)
+{
+	struct overlay_rect logical;
+	const struct kwl_import *import;
+	unsigned phys_scale;
+	uint32_t width;
+	uint32_t height;
+	uint32_t taken;
+	float uv[4];
+	int placed;
+
+	/* A picture to take a part of. */
+	if (surface->current == NULL || surface->current->import == NULL)
+		return 0;
+	import = surface->current->import;
+
+	/* The logical place, through the window's and the sub-surfaces' transforms. */
+	placed = overlay_subsurface_rect(server, top, surface, &logical);
+	if (!placed)
+		return 0;
+
+	/* The place on the output, in physical pixels. */
+	phys_scale = KWL_SCALE_ONE;
+	if (server->scale120 != 0U)
+		phys_scale = server->scale120;
+	destination->x = kwl_scale_snap(logical.x, phys_scale);
+	destination->y = kwl_scale_snap(logical.y, phys_scale);
+	destination->width = (uint32_t)(((uint64_t)logical.width * (uint64_t)phys_scale + (uint64_t)(KWL_SCALE_ONE / 2U)) / (uint64_t)KWL_SCALE_ONE);
+	destination->height = (uint32_t)(((uint64_t)logical.height * (uint64_t)phys_scale + (uint64_t)(KWL_SCALE_ONE / 2U)) / (uint64_t)KWL_SCALE_ONE);
+
+	/* The part of the picture its viewport takes, on even pixels. */
+	width = import->width;
+	height = import->height;
+	kwl_viewport_source(surface, uv);
+	source->x = (int32_t)(((uint32_t)(uv[0] * (float)width + 0.5f)) & ~1U);
+	source->y = (int32_t)(((uint32_t)(uv[1] * (float)height + 0.5f)) & ~1U);
+	taken = ((uint32_t)((uv[2] - uv[0]) * (float)width + 0.5f)) & ~1U;
+	source->width = taken != 0U ? taken : width;
+	taken = ((uint32_t)((uv[3] - uv[1]) * (float)height + 0.5f)) & ~1U;
+	source->height = taken != 0U ? taken : height;
+
+	/* Succeeded: both rectangles. */
+	return 1;
 }
 
 /* The surface's name for the choice and the machine, unique on this server (protocol ids repeat across clients). */
