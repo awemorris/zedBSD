@@ -6847,7 +6847,9 @@ fat_raw_truncate(
 	/*
 	 * Publishes the shorter record before the chain is cut, so that no
 	 * failure leaves a size its chain does not hold: a chain longer than
-	 * the size is harmless.
+	 * the size is harmless.  fat_raw_set_cluster() makes what was written
+	 * before it durable before it changes the table, so the shorter record
+	 * reaches the disk first.
 	 */
 	result = fat_raw_flush_file(file);
 
@@ -6858,7 +6860,11 @@ fat_raw_truncate(
 	}
 
 	if (result != 0) {
-		/* Puts the record back; the chain is still whole. */
+		/*
+		 * Puts the record back over the whole chain.  When the table
+		 * could not be put back either, the volume takes no more
+		 * writes and the shorter record stays.
+		 */
 		rollback = fat_raw_restore_directory(file, old_first, old_size,
 			old_directory_dirty);
 

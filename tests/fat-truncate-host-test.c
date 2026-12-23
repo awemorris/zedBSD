@@ -819,6 +819,7 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 	unsigned from;
 	unsigned count;
 	unsigned done;
+	ssize_t written;
 	int error;
 	int lands;
 
@@ -830,7 +831,7 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 	other = open_file("other.bin", 1);
 	close_file(other);
 	unmount_volume(mounted);
-	kept_length = (size_t)(layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U) * 512U + 32U * unit;
+	kept_length = (size_t)(layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U) * 512U + 64U * unit;
 	kept = malloc(kept_length);
 	if (kept == NULL)
 		must("the volume's copy", ENOMEM);
@@ -862,10 +863,17 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 					check_number("failing disk: put back", stored_size("cut.bin"), old_size);
 
 				/* Another file takes clusters, if the volume still takes writes. */
-				(void)other->f_ops->pwrite_internal(other, kept, 4U * unit, 0, 0, NULL, &context);
+				written = other->f_ops->pwrite_internal(other, kept, 4U * unit, 0, 0, NULL, &context);
 				(void)other->f_ops->close(other);
 				inode_release(other->f_inode);
 				free(other);
+
+				/* A volume that does has equal tables, and the open file is whole. */
+				if (written != -EROFS) {
+					check_number("failing disk: other file", (uint64_t)written, 4U * unit);
+					check_number("failing disk: tables differ", memcmp(table_bytes(layout, 0, 0), table_bytes(layout, 1, 0), layout->fat_sectors * 512U) != 0, 0);
+					check_content("failing disk: open file", file, old_size, (size_t)size_of(file->f_inode));
+				}
 				(void)file->f_ops->close(file);
 				inode_release(file->f_inode);
 				free(file);
@@ -892,6 +900,9 @@ test_failing_disk(const struct layout *layout)
 	failing_truncate(layout, 5U * unit, 0);
 	failing_truncate(layout, unit + 1U, 4U * unit);
 	failing_truncate(layout, 0, 3U * unit);
+
+	/* More clusters are given back than one change of the table takes. */
+	failing_truncate(layout, 40U * unit, unit + 1U);
 
 	/* The caller takes a mount down. */
 	format(layout);
