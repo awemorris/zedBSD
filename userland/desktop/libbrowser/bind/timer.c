@@ -42,7 +42,7 @@ static int timer_frame_add(struct vm_realm *realm, const vm_value *args, unsigne
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_due(struct bind_window *window);
-static void timer_frame_set(const struct bind_window *window, struct bind_timer *timer);
+static void timer_frame_set(struct bind_window *window, struct bind_timer *timer);
 static int timer_run_frame(struct bind_window *window, uint64_t limit, const struct bind_timer *first);
 static int timer_frame_keep(struct bind_window *window, const struct bind_timer *timer);
 static int timer_compare_sequence(const void *left, const void *right);
@@ -660,25 +660,39 @@ bind_cancel_animation_frame(
 	return timer_clear(realm, args, count, 0, 1);
 }
 
-/* Says when an animation frame is due: one frame away, or, where frames are presented, as soon as the next present comes. */
+/*
+ * Says when an animation frame is due: one frame after the last rendering update, or, where frames are presented, as soon as
+ * the next present comes.  A frame asked for when a frame's time has passed with no update (the page was idle) is due at once,
+ * as the frame that time missed, so that what began in the task that asked for it (a transition, an animation) starts at the
+ * time it began and not a frame later.  A child document's update comes with its parent's: one frame away, or the next present.
+ */
 static void
 timer_frame_set(
-	const struct bind_window *window,
+	struct bind_window *window,
 	struct bind_timer *timer)
 {
 	uint64_t presented;
 	int counted;
+	int top;
 
-	/* One frame away. */
-	timer->due = window->now + TIMER_FRAME;
+	/* One frame after the last update (a child's: after now), and not before now. */
+	top = bind_window_frame_parent(window) == NULL;
+	timer->due = (top ? window->rendered_at : window->now) + TIMER_FRAME;
+	if (timer->due < window->now)
+		timer->due = window->now;
 
-	/* Where frames are presented, the next present instead: due as soon as it comes. */
+	/*
+	 * Where frames are presented, the next present instead: due as soon as it comes.  When the last present came after the
+	 * last update (none has run since), that present's update is still to run: now.
+	 */
 	counted = 0;
 	presented = 0;
 	if (window->host.frame_count != NULL)
 		counted = window->host.frame_count(window->host.context, &presented);
 	if (counted) {
 		timer->frame = presented + 1U;
+		if (top && presented >= 1U && !(window->rendered_known && window->rendered_present >= presented))
+			timer->frame = presented;
 		timer->due = window->now;
 	}
 
@@ -1102,6 +1116,7 @@ timer_run_frame(
 		window->rendered_present = presented;
 		window->rendered_known = 1;
 	}
+	window->rendered_at = window->now;
 
 	/*
 	 * The scroll steps: the scroll and scrollend events that wait, before the animation frame callbacks.  The update
