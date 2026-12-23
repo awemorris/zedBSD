@@ -1319,7 +1319,11 @@ struct css_offset_ranges {
 struct css_parse;
 int css_offset_split(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_offset_ranges *out);
 int css_offset_shape_canonical(const uint16_t *source, size_t source_length, struct wb_units *out, int *handled);
-int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, int depth,
+/* What three components of a position are to css_position_canonical: none, a depth after it, or a background's. */
+#define CSS_POSITION_PLAIN 0
+#define CSS_POSITION_DEPTH 1
+#define CSS_POSITION_LAYERS 2
+int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, int third,
     struct wb_units *out, int *known);
 
 /* The unicode-range descriptor of @font-face (urange.c). */

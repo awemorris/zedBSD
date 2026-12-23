@@ -475,7 +475,7 @@ offset_write_ray(
 		struct wb_units position;
 
 		wb_units_init(&position);
-		error = css_position_canonical(units, tokens, after_at, end, 0, &position, known);
+		error = css_position_canonical(units, tokens, after_at, end, CSS_POSITION_PLAIN, &position, known);
 		if (error == 0 && *known) {
 			error = offset_put(out, " at ");
 			if (error == 0)
@@ -641,9 +641,9 @@ offset_canonical_path(
 }
 
 /*
- * Writes the value of offset-path, offset-position, offset-anchor, object-position or transform-origin in its canonical
- * form: the keywords in lower case, a position with both its parts (a transform-origin's depth after them), an
- * offset-path as offset_canonical_path says (a basic shape or a box alone as a clip-path writes it).  Another
+ * Writes the value of offset-path, offset-position, offset-anchor, object-position, transform-origin,
+ * background-position or mask-position in its canonical form: the keywords in lower case, a position with both its
+ * parts (a transform-origin's depth after them, each layer of a background's or a mask's list), an offset-path as offset_canonical_path says (a basic shape or a box alone as a clip-path writes it).  Another
  * property's value, one with a substitution function and one it does not know are not handled, and the caller keeps
  * them as written.
  */
@@ -665,6 +665,8 @@ css_offset_canonical(
 	int path;
 	int offset;
 	int origin;
+	int layers;
+	int third;
 	int known;
 	int error;
 
@@ -672,7 +674,9 @@ css_offset_canonical(
 	path = vm_string_equal_ascii(name, "offset-path");
 	offset = vm_string_equal_ascii(name, "offset-position") || vm_string_equal_ascii(name, "offset-anchor");
 	origin = vm_string_equal_ascii(name, "transform-origin") || vm_string_equal_ascii(name, "-webkit-transform-origin");
-	if (!path && !offset && !origin && !vm_string_equal_ascii(name, "object-position"))
+	layers = vm_string_equal_ascii(name, "background-position") || vm_string_equal_ascii(name, "mask-position") ||
+	    vm_string_equal_ascii(name, "-webkit-mask-position");
+	if (!path && !offset && !origin && !layers && !vm_string_equal_ascii(name, "object-position"))
 		return 0;
 
 	wb_units_init(&units);
@@ -720,9 +724,14 @@ css_offset_canonical(
 		goto done;
 	}
 
-	/* A position, with a depth after it for transform-origin. */
+	/* A position, with a depth after it for transform-origin, or a list of them for a background's or a mask's. */
+	third = CSS_POSITION_PLAIN;
+	if (origin)
+		third = CSS_POSITION_DEPTH;
+	if (layers)
+		third = CSS_POSITION_LAYERS;
 	known = 1;
-	error = css_position_canonical(units.data, tokens, first, last, origin, out, &known);
+	error = css_position_canonical(units.data, tokens, first, last, third, out, &known);
 	if (error == 0 && known)
 		*handled = 1;
 
@@ -808,7 +817,7 @@ css_offset_shorthand_part(
 			error = offset_put(out, word);
 			handled = 1;
 		} else {
-			error = css_position_canonical(text.data, tokens, ranges.start[which], ranges.end[which], 0, out,
+			error = css_position_canonical(text.data, tokens, ranges.start[which], ranges.end[which], CSS_POSITION_PLAIN, out,
 			    &known);
 			handled = known;
 		}
