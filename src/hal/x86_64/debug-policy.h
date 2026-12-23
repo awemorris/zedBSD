@@ -18,8 +18,9 @@
  * touching hardware, what to do with the status of a debug exception taken
  * in ring 0, what to write back to the control register when control goes
  * back to the user, whether a switch of tasks has to write the debug
- * registers, and whether a debug exception interrupted the debug stack
- * itself.
+ * registers, which flags a copy of a user frame and a frame restored by a
+ * signal return take while a tracer steps the task, and whether a debug
+ * exception interrupted the debug stack itself.
  */
 
 #ifndef KERN_HAL_AMD64_DEBUG_POLICY_H
@@ -72,6 +73,21 @@ uint64_t amd64_debug_user_control(unsigned point_count, uint64_t control);
  * arrives has points of its own.
  */
 int amd64_debug_switch_loads(unsigned loaded, unsigned point_count);
+
+/*
+ * Gives the flags a copy of a user frame takes: a signal handler's saved
+ * frame, or a forked child's.  A step a tracer asked for (single_step
+ * nonzero) stays with the live frame, so the copy loses the trap flag;
+ * with no step asked for, the trap flag is the program's own and is kept.
+ */
+uint64_t amd64_debug_step_copy_flags(int single_step, uint64_t flags);
+
+/*
+ * Gives the flags the frame restored by a signal return takes: with a step
+ * a tracer asked for, the trap flag is set, so that the step goes on over
+ * the return.
+ */
+uint64_t amd64_debug_step_return_flags(int single_step, uint64_t flags);
 
 /*
  * Tells whether a debug exception interrupted the debug stack itself.
