@@ -119,6 +119,7 @@ static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, c
 static int prelude_reset_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *prelude_form_argument(vm_value value);
 static int prelude_form_action_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_form_rules(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_bytes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_give_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -467,12 +468,13 @@ prelude_navigate_frame(
 	}
 	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
 		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0);
+		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0, bind_form_rules(source, wb_buffer_string(&location)));
 		if (status == 0 && navigator == window)
 			window->top_navigation_policy = policy;
 		started = status == 0;
 	} else {
-		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length, &started);
+		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length,
+		    bind_form_rules(source, wb_buffer_string(&location)), &started);
 	}
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
@@ -626,7 +628,9 @@ prelude_navigate_top(
 	struct wb_buffer policy;
 	struct wb_buffer referrer;
 	struct bind_post *post;
+	const char *carried;
 	char *copy;
+	char *rules;
 	int refused;
 	int activation;
 	int present;
@@ -659,9 +663,29 @@ prelude_navigate_top(
 		return status;
 	}
 
+	/* The window that started it: the document of the element that did, else the window whose script asked. */
+	node = bind_node_of(js_argument(args, count, 3));
+	source = node != NULL && node->document != NULL ? node->document->view : NULL;
+	if (source == NULL)
+		source = bind_window_incumbent(realm);
+
+	/* The rules of a form of that window that sends to this URL, copied before anything changes. */
+	rules = NULL;
+	carried = bind_form_rules(source, copy);
+	if (carried != NULL) {
+		rules = strdup(carried);
+		if (rules == NULL) {
+			free(copy);
+			free(post);
+			return ENOMEM;
+		}
+	}
+
 	/* The request, which the program takes (bind_take_navigation). */
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "navigate: %.200s\n", copy);
+	free(window->top_navigation_rules);
+	window->top_navigation_rules = rules;
 	free(window->top_navigation);
 	free(window->top_navigation_post);
 	window->top_navigation = copy;
@@ -689,10 +713,6 @@ prelude_navigate_top(
 	 * Another window of this agent that asked (the document of the element that started it, else the window whose
 	 * script asked): the referrer is its document, under its policy when the hyperlink named none.
 	 */
-	node = bind_node_of(js_argument(args, count, 3));
-	source = node != NULL && node->document != NULL ? node->document->view : NULL;
-	if (source == NULL)
-		source = bind_window_incumbent(realm);
 	if (source != window && source->document != NULL && !source->detached) {
 		wb_buffer_init(&referrer);
 		status = bind_window_referrer_url(source, &referrer);
@@ -768,11 +788,13 @@ bind_take_navigation(
 	struct bind_window *window,
 	int *replace,
 	int *policy,
-	struct bind_post **post)
+	struct bind_post **post,
+	char **rules)
 {
 	char *location;
 
 	/* Nothing asked. */
+	*rules = NULL;
 	*post = NULL;
 	*replace = 0;
 	*policy = 0;
@@ -785,6 +807,8 @@ bind_take_navigation(
 	*policy = window->top_navigation_policy;
 	*post = window->top_navigation_post;
 	window->top_navigation_post = NULL;
+	*rules = window->top_navigation_rules;
+	window->top_navigation_rules = NULL;
 	window->top_navigation = NULL;
 	window->top_navigation_replace = 0;
 	window->top_navigation_policy = 0;
@@ -3019,7 +3043,8 @@ prelude_form_bytes(
  * formActionAllowed(form, url): whether the policies of the form's document
  * (their form-action) let it be sent to url; a violation is told to that
  * document.  A form whose document has no window of its own answers to this
- * window's policies.
+ * window's policies.  false refuses; true allows; a string allows and is the
+ * rules that the send's redirects are asked of (setFormRules).
  */
 static int
 prelude_form_action_allowed(
@@ -3033,7 +3058,9 @@ prelude_form_action_allowed(
 	struct bind_window *window;
 	struct dom_element *form;
 	struct vm_string *string;
+	struct vm_string *text;
 	struct wb_buffer url;
+	struct wb_buffer rules;
 	int allowed;
 	int status;
 
@@ -3062,13 +3089,119 @@ prelude_form_action_allowed(
 	/* The check reads the URL up to a NUL byte only, so a URL holding one is not sent. */
 	if (status == 0 && strlen(request.url) == url.length)
 		status = bind_csp_check(window, &request, &allowed, NULL);
+
+	/* The rules its redirects are asked of, when it may be sent and a policy has a form-action. */
+	wb_buffer_init(&rules);
+	if (status == 0 && allowed)
+		status = bind_csp_form_rules(window, request.url, &rules);
 	wb_buffer_release(&url);
+	text = NULL;
+	if (status == 0 && rules.length != 0) {
+		text = vm_string_from_utf8(realm->heap, wb_buffer_string(&rules), rules.length);
+		if (text == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&rules);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: what the policies decided. */
+	/* Succeeded: what the policies decided, and the rules that go with it. */
 	*result = vm_value_boolean(allowed);
+	if (text != NULL)
+		*result = vm_value_cell(text);
 	return 0;
+}
+
+/*
+ * setFormRules(form, rules, url): keeps, for the window of the form's document,
+ * the rules that a navigation to url carries while the form is sent (rules
+ * null: none are kept).
+ */
+static int
+prelude_set_form_rules(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *form;
+	struct wb_buffer rules;
+	struct wb_buffer url;
+	char *rules_copy;
+	char *url_copy;
+	int present;
+	int given;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The window whose form it is, chosen as formActionAllowed chooses it. */
+	form = prelude_form_argument(js_argument(args, count, 0));
+	if (form == NULL)
+		return vm_throw_type_error(realm, "setFormRules: parameter 1 is not a form.");
+	window = form->node.document->view;
+	if (window == NULL || window->detached)
+		window = bind_window_of(realm);
+
+	/* Both texts, copied before what is kept now goes. */
+	rules_copy = NULL;
+	url_copy = NULL;
+	wb_buffer_init(&rules);
+	wb_buffer_init(&url);
+	status = prelude_utf8_argument(args, count, 1, &rules, &present);
+	if (status == 0 && present)
+		status = prelude_utf8_argument(args, count, 2, &url, &given);
+	if (status == 0 && present) {
+		rules_copy = strdup(wb_buffer_string(&rules));
+		if (rules_copy == NULL)
+			status = ENOMEM;
+	}
+	if (status == 0 && present) {
+		url_copy = strdup(wb_buffer_string(&url));
+		if (url_copy == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&rules);
+	wb_buffer_release(&url);
+	if (status != 0) {
+		free(rules_copy);
+		free(url_copy);
+		return status;
+	}
+	free(window->form_rules);
+	free(window->form_rules_url);
+	window->form_rules = rules_copy;
+	window->form_rules_url = url_copy;
+
+	/* Succeeded: the window keeps them, or keeps none. */
+	return 0;
+}
+
+/*
+ * Gives the form-action rules a navigation of a window carries: those of the
+ * form that sends to the URL now, and NULL for any other navigation.
+ */
+const char *
+bind_form_rules(
+	const struct bind_window *source,
+	const char *url)
+{
+	int differs;
+
+	/* No form of the window sends now. */
+	if (source == NULL || source->form_rules == NULL || source->form_rules_url == NULL)
+		return NULL;
+
+	/* A navigation elsewhere is not the form's. */
+	differs = strcmp(source->form_rules_url, url);
+	if (differs != 0)
+		return NULL;
+
+	/* The form's rules. */
+	return source->form_rules;
 }
 
 /* requestSubmit(form, submitter): submits a form for a script as its submit button would (submitter null for none): the submit event, then the submission unless it is canceled. */
@@ -4197,7 +4330,7 @@ prelude_frame_find(
 		status = bind_window_referrer_url(source, &referrer);
 		if (status == 0)
 			status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
-			    wb_buffer_string(&location), location.length, &started);
+			    wb_buffer_string(&location), location.length, bind_form_rules(source, wb_buffer_string(&location)), &started);
 		wb_buffer_release(&referrer);
 	}
 	wb_buffer_release(&location);
@@ -4334,7 +4467,7 @@ prelude_window_navigate(
 	if (status == 0)
 		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&referrer),
 		    source->navigation_referrer_policy != 0 ? source->navigation_referrer_policy : bind_window_referrer_policy(source),
-		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)));
+		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)), bind_form_rules(source, wb_buffer_string(&href)));
 
 done:
 	net_url_release(&place);
@@ -9144,6 +9277,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "formActionAllowed", 2, prelude_form_action_allowed, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "formActionAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setFormRules", 3, prelude_set_form_rules, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setFormRules", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "registry", 1, prelude_registry, NULL, &function);
 	if (status == 0)
