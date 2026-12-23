@@ -21,6 +21,7 @@ static void select_prefer(struct dom_node *select, struct dom_node *preferred);
 static struct dom_node *select_subtree_next(struct dom_node *root, struct dom_node *node);
 static struct dom_node *select_tree_preferred(struct dom_node *root, struct dom_node *owner);
 static void select_chosen(struct dom_node *select);
+static void select_settle(struct dom_node *select);
 
 /*
  * Finds the actual select owning an option in the current ordinary tree.
@@ -180,8 +181,13 @@ dom_select_reset(
 	size = select_display_size(select);
 	if (last == NULL &&
 	    first != NULL &&
-	    size == 1)
+	    size == 1) {
 		first->option_selected = 1;
+		last = first;
+	}
+
+	/* Remember the selected member, if any, for later changes of the list. */
+	((struct dom_element *)select)->select_selected = last != NULL ? &last->node : NULL;
 
 	/* Succeeded: this single-select list now has its required explicit or fallback selection. */
 	return;
@@ -237,10 +243,12 @@ dom_select_tree_changed(
 	struct dom_node *owner;
 	struct dom_node *old;
 	struct dom_node *preferred;
+	struct dom_node *done;
 	struct dom_element *option;
 	int actual;
 
 	/* The linked tree is already consistent; normalization cannot allocate or trigger GC. */
+	done = NULL;
 	node = root;
 	while (node != NULL) {
 		actual = select_html(node, DOM_TAG_OPTION);
@@ -253,11 +261,15 @@ dom_select_tree_changed(
 
 			/* Reconcile both cached and current owners after a membership change. */
 			if (old != owner) {
-				/* The last selected incoming subtree member wins over an existing destination peer. */
-				preferred = select_tree_preferred(root, owner);
-				select_prefer(owner, preferred);
-				dom_select_reset(old);
-				dom_select_reset(owner);
+				/* The last selected incoming subtree member wins over an existing destination peer; the other members of the same owner find it done. */
+				preferred = NULL;
+				if (owner != done) {
+					preferred = select_tree_preferred(root, owner);
+					select_prefer(owner, preferred);
+					done = owner;
+				}
+				select_settle(old);
+				select_settle(owner);
 
 				/* A chosen option that came in is shown by its list box. */
 				if (preferred != NULL)
@@ -396,6 +408,38 @@ select_chosen(
 	document = select->document;
 	if (document->select_chosen != NULL)
 		document->select_chosen(document, (struct dom_element *)select);
+}
+
+/*
+ * Restores a select's selection rules after its option list gained or lost
+ * members none of which was chosen.  An option that is still selected in it,
+ * or a list box (which has no fallback), leaves nothing to do, since the list
+ * had at most one selected option before; otherwise the whole list is reset.
+ */
+static void
+select_settle(
+	struct dom_node *select)
+{
+	struct dom_element *element;
+	struct dom_node *kept;
+
+	if (select == NULL)
+		return;
+
+	/* An option it remembers is of no use once it is no longer a selected member. */
+	element = (struct dom_element *)select;
+	kept = element->select_selected;
+	if (kept != NULL &&
+	    (!((struct dom_element *)kept)->option_selected ||
+	     dom_option_select(kept) != select)) {
+		element->select_selected = NULL;
+		kept = NULL;
+	}
+
+	/* Only a single drop-down list with no selected member needs the fallback of a full reset. */
+	if (kept != NULL || select_display_size(select) != 1)
+		return;
+	dom_select_reset(select);
 }
 
 /* Distinguishes exact HTML local names from folded XML and foreign tags. */
@@ -661,6 +705,7 @@ select_prefer(
 		/* Derive the next peer from live ordinary ownership without a cached list. */
 		node = dom_select_option_next(select, node);
 	}
+	((struct dom_element *)select)->select_selected = preferred;
 
 	/* Succeeded: only the requested option remains selected in this single-select owner. */
 	return;
