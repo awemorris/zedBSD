@@ -1395,13 +1395,6 @@ static const struct values_keyword values_relative_size[] = {
 	{ NULL, 0 }
 };
 
-/* The words of the font shorthand this pass reads past. */
-static const struct values_keyword values_font_ignored[] = {
-	{ "normal", 0 },
-	{ "small-caps", 0 },
-	{ NULL, 0 }
-};
-
 /* The color keywords that are not named colors (CSS_CURRENT_COLOR stands for currentcolor). */
 static const struct values_keyword values_color_keywords[] = {
 	{ "transparent", 0 },
@@ -2281,6 +2274,10 @@ css_parse_value_as(
 
 /*
  * Parses the font shorthand: [style] [weight] size[/line-height] family.
+ *
+ * Up to four words come before the size, each longhand's at most once, in
+ * any order; normal stands for any of them.  A longhand no word gives is
+ * reset to normal.
  */
 int
 css_parse_font(
@@ -2296,20 +2293,29 @@ css_parse_font(
 	size_t end;
 	size_t length;
 	int keyword;
+	int styled;
+	int weighted;
+	int varied;
+	int words;
 	int found;
 	int error;
 
-	/* Style and weight keywords come before the size. */
-	index = 0;
-	for (;;) {
-		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
-			index++;
-		if (index >= count)
-			return EINVAL;
+	/* The words before the size. */
+	styled = 0;
+	weighted = 0;
+	varied = 0;
+	index = values_skip_space(tokens, count, 0);
+	for (words = 0; words < 4 && index < count; words++) {
+		/* normal takes a place and says nothing else. */
+		if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "normal")) {
+			index = values_skip_space(tokens, count, index + 1U);
+			continue;
+		}
+
+		/* A style; oblique may have its angle after it. */
 		memset(&value, 0, sizeof(value));
 		found = values_keyword(values_font_style, &tokens[index], &keyword);
-		if (found && keyword != 0) {
-			/* oblique may have its angle after it. */
+		if (found && !styled) {
 			index++;
 			if (css_ident_equal(&tokens[index - 1U], "oblique")) {
 				first = values_skip_space(tokens, count, index);
@@ -2320,45 +2326,42 @@ css_parse_font(
 			value.kind = CSS_VALUE_KEYWORD;
 			value.keyword = keyword;
 			values_add(out, out_count, CSS_PROP_FONT_STYLE, &value);
+			styled = 1;
+			index = values_skip_space(tokens, count, index);
 			continue;
 		}
 
-		/* A weight: a keyword or a number from 1 to 1000, which keeps its fraction. */
-		found = values_keyword(values_font_weight, &tokens[index], &keyword);
-		if (found) {
-			value.kind = CSS_VALUE_KEYWORD;
-			value.keyword = keyword;
-		} else if (tokens[index].type == CSS_TOKEN_NUMBER && tokens[index].number >= 1 && tokens[index].number <= 1000) {
-			found = 1;
-			value.kind = CSS_VALUE_NUMBER;
-			value.number = (float)tokens[index].number;
-		}
-
-		/* The weight is declared. */
-		if (found) {
-			values_add(out, out_count, CSS_PROP_FONT_WEIGHT, &value);
-			index++;
+		/* A weight: a keyword, a number or a calculation of one (a calculation that is not a number is left for the size). */
+		length = values_function_length(tokens + index, count - index);
+		if (!weighted && css_parse_value_as(parse, CSS_PROP_FONT_WEIGHT, &tokens[index], length, out, out_count) == 0) {
+			weighted = 1;
+			index = values_skip_space(tokens, count, index + length);
 			continue;
 		}
 
-		/* A calculation is the weight when it is a number, and is left for the size when it is not. */
-		if (tokens[index].type == CSS_TOKEN_FUNCTION) {
-			length = values_function_length(tokens + index, count - index);
-			if (css_parse_value_as(parse, CSS_PROP_FONT_WEIGHT, &tokens[index], length, out, out_count) == 0) {
-				index += length;
-				continue;
-			}
-		}
-
-		/* The variants this pass does not draw are read past. */
-		found = values_keyword(values_font_ignored, &tokens[index], &keyword);
-		if (found) {
-			index++;
+		/* The variant, which is not drawn, is read past. */
+		if (!varied && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "small-caps")) {
+			varied = 1;
+			index = values_skip_space(tokens, count, index + 1U);
 			continue;
 		}
 
 		/* Anything else is the size. */
 		break;
+	}
+	if (index >= count)
+		return EINVAL;
+
+	/* The style and the weight no word gives are normal. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	if (!styled) {
+		value.keyword = CSS_FONT_STYLE_NORMAL;
+		values_add(out, out_count, CSS_PROP_FONT_STYLE, &value);
+	}
+	if (!weighted) {
+		value.keyword = 400;
+		values_add(out, out_count, CSS_PROP_FONT_WEIGHT, &value);
 	}
 
 	/*
