@@ -40,7 +40,8 @@ static int markup_element_this(struct vm_realm *realm, vm_value this_value, stru
 static int markup_serialize(struct vm_realm *realm, const struct dom_node *node, int self, vm_value *result);
 static int markup_parse(struct vm_realm *realm, struct dom_element *context, vm_value text, int shadow_roots, struct dom_node **fragment);
 static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_value text, int shadow_roots);
-static void markup_mark_scripts(struct dom_node *node, int depth);
+static void markup_mark_scripts(struct dom_node *node, int depth, int started);
+static int markup_body(struct bind_window *window, struct dom_document *document, struct dom_element **context);
 static int markup_context(struct bind_window *window, struct dom_node *node, struct dom_element **context);
 static int markup_position(struct vm_realm *realm, vm_value value, int *position);
 static int markup_insert(struct vm_realm *realm, struct dom_element *element, int position, struct dom_node *node, int *inserted);
@@ -227,6 +228,57 @@ cleanup:
 		return status;
 
 	/* Succeeded: the fragment's nodes are the children. */
+	return 0;
+}
+
+/*
+ * Parses HTML as a fragment in the context of a node, as
+ * Range.createContextualFragment does: the node when it is an element, its
+ * parent element when it is text, and a body element of the node's document
+ * otherwise (or when the context would be the html element).  Unlike
+ * innerHTML's, the fragment's scripts run when it is inserted.
+ */
+int
+bind_markup_contextual_fragment(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	vm_value text,
+	struct dom_node **fragment)
+{
+	struct bind_window *window;
+	struct dom_element *context;
+	struct dom_node *element;
+	int html;
+	int status;
+
+	/* The element that the text is read in, if the node has one. */
+	window = bind_window_of(realm);
+	element = node;
+	if (node->type == DOM_TEXT ||
+	    node->type == DOM_CDATA_SECTION ||
+	    node->type == DOM_COMMENT ||
+	    node->type == DOM_PROCESSING_INSTRUCTION)
+		element = node->parent;
+
+	/* A node without an element, and the html element, stand for a body element. */
+	html = 0;
+	if (element != NULL && element->type == DOM_ELEMENT)
+		html = dom_element_is(element, DOM_NS_HTML, DOM_TAG_HTML);
+	if (element != NULL && element->type == DOM_ELEMENT && !html) {
+		context = (struct dom_element *)element;
+	} else {
+		status = markup_body(window, node->document, &context);
+		if (status != 0)
+			return status;
+	}
+
+	/* The fragment, whose scripts may run when it goes into a document. */
+	status = markup_parse(realm, context, text, 0, fragment);
+	if (status != 0)
+		return status;
+	markup_mark_scripts(*fragment, 0, 0);
+
+	/* Succeeded: the fragment. */
 	return 0;
 }
 
@@ -636,18 +688,23 @@ markup_parse(
 	html_parser_destroy(parser);
 
 	/* Fragment-created scripts are inert, including after they are moved later. */
-	markup_mark_scripts(made, 0);
+	markup_mark_scripts(made, 0, 1);
 
 	/* Succeeded: the fragment. */
 	*fragment = made;
 	return 0;
 }
 
-/* Marks every script made by the fragment parser as already started. */
+/*
+ * Marks every script made by the fragment parser as already started, or
+ * (started 0) lets each run again when it is inserted; a fragment parser's
+ * script is not force-async either way.
+ */
 static void
 markup_mark_scripts(
 	struct dom_node *node,
-	int depth)
+	int depth,
+	int started)
 {
 	struct dom_element *element;
 	struct dom_node *child;
@@ -657,20 +714,23 @@ markup_mark_scripts(
 	if (depth > 512)
 		return;
 
-	/* A script in the fragment is already started and remains inert; a fragment parser's script is not force-async. */
+	/* A script in the fragment is already started and remains inert, unless the caller wants it to run. */
 	script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
-	if (script)
+	if (script) {
 		node->flags |= DOM_NODE_SCRIPT_STARTED | DOM_NODE_SCRIPT_ORDERED;
+		if (!started)
+			node->flags &= ~(uint32_t)DOM_NODE_SCRIPT_STARTED;
+	}
 
 	/* Marks ordinary children, a template's separate contents and a shadow tree. */
 	for (child = node->first_child; child != NULL; child = child->next)
-		markup_mark_scripts(child, depth + 1);
+		markup_mark_scripts(child, depth + 1, started);
 	if (node->type == DOM_ELEMENT) {
 		element = (struct dom_element *)node;
 		if (element->content != NULL)
-			markup_mark_scripts(element->content, depth + 1);
+			markup_mark_scripts(element->content, depth + 1, started);
 		if (element->shadow_root != NULL)
-			markup_mark_scripts(element->shadow_root, depth + 1);
+			markup_mark_scripts(element->shadow_root, depth + 1, started);
 	}
 }
 
@@ -685,8 +745,8 @@ markup_context(
 	struct dom_node *node,
 	struct dom_element **context)
 {
-	struct vm_string *body;
 	int html;
+	int status;
 
 	/* An element other than html is the context. */
 	html = 0;
@@ -698,10 +758,28 @@ markup_context(
 	}
 
 	/* Otherwise a body element of the document. */
+	status = markup_body(window, window->document, context);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the body. */
+	return 0;
+}
+
+/* Makes a body element of a document, to be a fragment's context. */
+static int
+markup_body(
+	struct bind_window *window,
+	struct dom_document *document,
+	struct dom_element **context)
+{
+	struct vm_string *body;
+
+	/* The element's name. */
 	body = vm_atom_from_ascii(window->realm->heap, "body");
 	if (body == NULL)
 		return ENOMEM;
-	*context = dom_element_create(window->document, DOM_NS_HTML, body, NULL);
+	*context = dom_element_create(document, DOM_NS_HTML, body, NULL);
 	if (*context == NULL)
 		return ENOMEM;
 

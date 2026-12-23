@@ -1332,6 +1332,8 @@ int bind_element_draggable(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 /* Keeps what a response's Permissions-Policy header (its values joined with ", ") declares of the window's document (webauthn.c). */
 int bind_window_declare_policy(struct bind_window *window, const char *value, size_t length);
+/* Keeps the time of the Last-Modified header of the response the document of window came from, in seconds since 1970. */
+void bind_document_set_last_modified(struct bind_window *window, int64_t seconds);
 /* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
 void bind_window_set_response_status(struct bind_window *window, int status);
 /*

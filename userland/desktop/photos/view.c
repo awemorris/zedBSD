@@ -28,6 +28,8 @@
 
 #include "app.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2022,6 +2024,8 @@ view_card(
 	int clicked;
 	int error;
 	int same;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The view dimmed, the card in its middle. */
 	albums = ph_albums(&count);
@@ -2078,7 +2082,8 @@ view_card(
 		}
 
 		/* The album shown kept, and the photo added to the new one. */
-		ph_log("ALBUM create name=%s error=%d", view->album_name.text, error);
+		said = typed_log_text(room, view->album_name.text);
+		ph_log("ALBUM create name=%s error=%d", said, error);
 		if (error == 0)
 			view_add_to(view, album, now_us);
 		else
@@ -2110,6 +2115,8 @@ view_add_to(
 	size_t album_count;
 	long photo;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The photo the card was shown for, into the album. */
 	view->adding = 0;
@@ -2119,7 +2126,10 @@ view_add_to(
 	if (photo < 0 || (size_t)photo >= count || album >= album_count)
 		return;
 	error = ph_album_add(album, photos[photo].id);
-	ph_log("ALBUM add album=%s photo=%ld error=%d", albums[album].name, photo, error);
+
+	/* The album's name was typed: the line says it only when asked for. */
+	said = typed_log_text(room, albums[album].name);
+	ph_log("ALBUM add album=%s photo=%ld error=%d", said, photo, error);
 	if (error != 0)
 		return;
 

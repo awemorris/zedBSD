@@ -1669,6 +1669,11 @@ node_trace(
 		/* Document links is another SameObject cache with a traced rooted query. */
 		VM_HEAP_VISIT_FIELD(heap, node->document->links_collection);
 
+		/* The anchors, embeds and applets lists keep their identity the same way. */
+		VM_HEAP_VISIT_FIELD(heap, node->document->anchors_collection);
+		VM_HEAP_VISIT_FIELD(heap, node->document->embeds_collection);
+		VM_HEAP_VISIT_FIELD(heap, node->document->applets_collection);
+
 		/* Form collection identity survives while the Document remains reachable. */
 		VM_HEAP_VISIT_FIELD(heap, node->document->forms_collection);
 

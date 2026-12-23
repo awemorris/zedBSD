@@ -27,6 +27,7 @@ EXIF の日付の無い file は取り込んだ日（guest の local の暦）�
 
 Photos は library が変わる度（自分の取り込み・保存も）に読み直し（`PHOTOS MEDIA done imported=0 ...`）。読み直しても、見ている list・全面の写真・slideshow は id で保つ（library から消えた物は閉じる）。
 助けは読み直しが止むのを待ってから操作する。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: user として `/usr/bin/photos --import=/home/user/AATPhotos`。

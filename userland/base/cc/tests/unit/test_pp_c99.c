@@ -54,6 +54,7 @@ struct run_config {
 	enum pp_standard standard;
 	const char *source;
 	const char *include_dir;
+	const char *system_dir;		/* searched as a system directory, as -isystem */
 	int pedantic;
 	int pedantic_errors;
 	int assembler;
@@ -93,6 +94,8 @@ static void probe_pragma_token(const char *source, const char *include_dir, stru
 static void tree_setup(void);
 static void test_long_long_in_if(void);
 static int define_option_status(enum pp_standard standard, const char *text);
+static void expect_every_standard(const char *source, const char *expected);
+static void test_named_variadic(void);
 
 /*
  * Runs config's text through the preprocessor and records what came out.
@@ -129,6 +132,10 @@ run_text(
 	if (config->include_dir != NULL) {
 		directory = zc_vec_push(&options.include_dirs);
 		*directory = config->include_dir;
+	}
+	if (config->system_dir != NULL) {
+		directory = zc_vec_push(&options.system_dirs);
+		*directory = config->system_dir;
 	}
 
 	/* Sends the diagnostics to a scratch stream, where they are counted and read back. */
@@ -470,6 +477,18 @@ tree_setup(void)
 	error = zc_file_write(path, contents, strlen(contents), 0644);
 	CHECK_I64(error, 0);
 
+	/* A header that defines named variable parameters, and one that calls a macro of the text including it. */
+	strcpy(path, tree_root);
+	strcat(path, "/named.h");
+	contents = "#define SF(a...) sf(a)\n#define SH(x, a...) sh(x, ## a)\n#define SV(x, ...) sv(x, ## __VA_ARGS__)\n";
+	error = zc_file_write(path, contents, strlen(contents), 0644);
+	CHECK_I64(error, 0);
+	strcpy(path, tree_root);
+	strcat(path, "/calls.h");
+	contents = "H(2) V(3)\n";
+	error = zc_file_write(path, contents, strlen(contents), 0644);
+	CHECK_I64(error, 0);
+
 	/* A header whose pragma is not once. */
 	strcpy(path, tree_root);
 	strcat(path, "/plain.h");
@@ -665,21 +684,30 @@ test_variadic_macros(void)
 	run_standard(PP_STD_C99, "#define f(a, ...) a:__VA_ARGS__\nf(1,)", &result);
 	expect_text(&result, "1 :", 0, 0);
 
-	/* A call without any argument for the dots violates a constraint: a warning even without -pedantic. */
+	/* A call without any argument for the dots violates a constraint, which only -pedantic says. */
 	run_standard(PP_STD_C99, "#define f(a, ...) a:__VA_ARGS__\nf(1)", &result);
+	expect_text(&result, "1 :", 0, 0);
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.pedantic = 1;
+	config.source = "#define f(a, ...) a:__VA_ARGS__\nf(1)";
+	run_text(&config, &result);
 	expect_text(&result, "1 :", 0, 1);
 	expect_diagnostic(&result, "requires at least one argument");
 
 	/* With -pedantic-errors the same call is an error. */
-	memset(&config, 0, sizeof(config));
-	config.standard = PP_STD_C99;
 	config.pedantic_errors = 1;
-	config.source = "#define f(a, ...) a:__VA_ARGS__\nf(1)";
 	run_text(&config, &result);
 	expect_text(&result, "1 :", 1, 0);
 
 	/* The same holds when the named argument is missing too. */
 	run_standard(PP_STD_C99, "#define f(a, ...) a:__VA_ARGS__\nf()", &result);
+	expect_text(&result, ":", 0, 0);
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.pedantic = 1;
+	config.source = "#define f(a, ...) a:__VA_ARGS__\nf()";
+	run_text(&config, &result);
 	expect_text(&result, ":", 0, 1);
 
 	/* A macro with only the dots takes any list, and none at all. */
@@ -711,9 +739,224 @@ test_variadic_macros(void)
 	run_standard(PP_STD_C17, "#define f(a, ...) a:__VA_ARGS__\nf(1, 2, 3)", &result);
 	expect_text(&result, "1 : 2 , 3", 0, 0);
 
-	/* C90 has no dots in a parameter list. */
-	run_standard(PP_STD_C89, "#define f(a, ...) a\n", &result);
+	/* C90 has no dots in a parameter list; the definition is taken all the same, and only -pedantic says so. */
+	run_standard(PP_STD_C89, "#define f(a, ...) a:__VA_ARGS__\nf(1, 2, 3)", &result);
+	expect_text(&result, "1 : 2 , 3", 0, 0);
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C89;
+	config.pedantic = 1;
+	config.source = "#define f(a, ...) a\n";
+	run_text(&config, &result);
+	expect_text(&result, "", 0, 1);
+	expect_diagnostic(&result, "variadic macros need C99");
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "", 1, 0);
+}
+
+/* Runs a text under C89, C99, C17 and C23 and expects the same tokens with no diagnostic from each. */
+static void
+expect_every_standard(
+	const char *source,
+	const char *expected)
+{
+	static const enum pp_standard standards[] = { PP_STD_C89, PP_STD_C99, PP_STD_C17, PP_STD_C23 };
+	struct run_result result;
+	size_t index;
+
+	/* Each standard reads the same text alike. */
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		run_standard(standards[index], source, &result);
+		expect_text(&result, expected, 0, 0);
+	}
+}
+
+/* Checks named variable parameters "a..." and the comma of ", ## a" (the GNU forms gcc and clang take in every standard). */
+static void
+test_named_variadic(void)
+{
+	static const enum pp_standard standards[] = { PP_STD_C89, PP_STD_C99, PP_STD_C17, PP_STD_C23 };
+	static const enum pp_standard reserving[] = { PP_STD_C99, PP_STD_C17, PP_STD_C23 };
+	static const char *const refused[] = {
+		"#define F(a..., b) a\n",
+		"#define F(a... b) a\n",
+		"#define F(a...\nx\n",
+		"#define F(a,a...) a\n"
+	};
+	static const char *const reserved[] = {
+		"#define F(__VA_ARGS__...) x\n",
+		"#define A(a...) __VA_ARGS__\n"
+	};
+	static const struct {
+		const char *source;
+		unsigned long warnings;
+	} redefinitions[] = {
+		{ "#define F(a...) a\n#define F(a...) a\n", 0 },
+		{ "#define F(a...) a\n#define F( a ... ) a\n", 0 },
+		{ "#define F(a...) x\n#define F(...) x\n", 1 },
+		{ "#define F(a...) a\n#define F(b...) b\n", 1 },
+		{ "#define F(a...) a\n#define F(a) a\n", 1 }
+	};
+	struct run_result result;
+	struct run_config config;
+	size_t index;
+	size_t which;
+
+	/* The name takes all the arguments, commas included, and the parameter may be spaced from its dots. */
+	expect_every_standard("#define F(a...) f(a)\nF() F(1) F(1,2)", "f ( ) f ( 1 ) f ( 1 , 2 )");
+	expect_every_standard("#define F(a ...) a\nF(1,2)", "1 , 2");
+	expect_every_standard("#define G(x, a...) g(x, a)\nG(1) G(1,2,3)", "g ( 1 , ) g ( 1 , 2 , 3 )");
+
+	/* ", ## a" drops the comma when nothing was given, keeps it before an empty argument, and leaves the argument to the rescan. */
+	expect_every_standard("#define H(x, a...) h(x, ## a)\nH(1) H(1,) H(1,2,3)", "h ( 1 ) h ( 1 , ) h ( 1 , 2 , 3 )");
+	expect_every_standard("#define M 7\n#define H(x, a...) h(x, ## a)\nH(1,M)", "h ( 1 , 7 )");
+	expect_every_standard("#define EMPTY\n#define H(x, a...) h(x, ## a)\nH(1,EMPTY)", "h ( 1 , )");
+	expect_every_standard("#define H(x, a...) h(x, ## a)\nH(1, H(2,3))", "h ( 1 , H ( 2 , 3 ) )");
+	expect_every_standard("#define P(a...) p(0, ## a)\nP() P(1)", "p ( 0 ) p ( 0 , 1 )");
+	expect_every_standard("#define S(a...) #a\nS() S(a, b)", "\"\" \"a, b\"");
+	expect_every_standard("#define N(x, a...) n(x ## a)\nN(1) N(1,2,3)", "n ( 1 ) n ( 12 , 3 )");
+
+	/* A comma two tokens before the variable parameter is no part of the rule without a ##. */
+	expect_every_standard("#define W(a...) w(, -a)\nW(2)", "w ( , - 2 )");
+
+	/* The comma stays with the argument's tokens as they were written, white space included. */
+	expect_every_standard("#define STR(x...) #x\n#define L(x,a...) STR(x , ## a)\n#define M 7\nL(1) L(1,) L(1,M) L(1, M , 2)",
+	    "\"1\" \"1 ,\" \"1 ,M\" \"1 , M , 2\"");
+	expect_every_standard("#define STR(x...) #x\n#define L6(x,a...) STR([ , ## a , ## a])\nL6(1) L6(1,) L6(1,2,3)",
+	    "\"[]\" \"[ , ,]\" \"[ ,2,3 ,2,3]\"");
+
+	/* A ## before the comma joins the placeholder the comma leaves behind. */
+	expect_every_standard("#define STR(x...) #x\n#define L4d(y,a...) STR(y ## , ## a ;)\nL4d() L4d(,3) L4d(,)",
+	    "\";\" \",3 ;\" \", ;\"");
+
+	/* The "..." form takes the same comma rule, and only -pedantic speaks of a call without its arguments. */
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		run_standard(standards[index], "#define V(x, ...) v(x, ## __VA_ARGS__)\nV(1,) V(1,2,3)", &result);
+		expect_text(&result, "v ( 1 , ) v ( 1 , 2 , 3 )", 0, 0);
+		run_standard(standards[index], "#define V(x, ...) v(x, ## __VA_ARGS__)\nV(1)", &result);
+		expect_text(&result, "v ( 1 )", 0, 0);
+	}
+	memset(&config, 0, sizeof(config));
+	config.pedantic = 1;
+	config.source = "#define V(x, ...) v(x, ## __VA_ARGS__)\nV(1)";
+	config.standard = PP_STD_C99;
+	run_text(&config, &result);
+	expect_text(&result, "v ( 1 )", 0, 1);
+
+	/* In C89 the definition is one warning and the call one more: the argument left out is not also an empty one. */
+	config.standard = PP_STD_C89;
+	run_text(&config, &result);
+	expect_text(&result, "v ( 1 )", 0, 2);
+	config.standard = PP_STD_C17;
+	run_text(&config, &result);
+	expect_text(&result, "v ( 1 )", 0, 1);
+	config.standard = PP_STD_C23;
+	run_text(&config, &result);
+	expect_text(&result, "v ( 1 )", 0, 0);
+
+	/* A __VA_OPT__ of C23 and # of it work with a named variable parameter. */
+	run_standard(PP_STD_C23, "#define O(x,a...) o(x __VA_OPT__(,) a)\nO(1) O(1,2,3) O(1,)", &result);
+	expect_text(&result, "o ( 1 ) o ( 1 , 2 , 3 ) o ( 1 )", 0, 0);
+	run_standard(PP_STD_C23, "#define R(a...) #__VA_OPT__(q a)\nR() R(1,2)", &result);
+	expect_text(&result, "\"\" \"q 1,2\"", 0, 0);
+
+	/* The dots end the list, the name is not repeated, and a list that does not close is an error. */
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		for (which = 0; which < sizeof(refused) / sizeof(refused[0]); which++) {
+			run_standard(standards[index], refused[which], &result);
+			CHECK_U64(result.errors, 1);
+		}
+	}
+
+	/* __VA_ARGS__ is no name for the parameter, and a named one does not give it to the replacement list. */
+	for (index = 0; index < sizeof(reserving) / sizeof(reserving[0]); index++) {
+		for (which = 0; which < sizeof(reserved) / sizeof(reserved[0]); which++) {
+			run_standard(reserving[index], reserved[which], &result);
+			CHECK_U64(result.errors, 1);
+		}
+	}
+
+	/* A ## after a comma and before a parameter that is not the variable one is still a join, and so is one with a second ##. */
+	run_standard(PP_STD_C17, "#define E(x) e(, ## x)\nE(1)", &result);
+	CHECK(result.errors != 0);
+	expect_diagnostic(&result, "pasting");
+	run_standard(PP_STD_C17, "#define E3(x, a...) e(, ## x)\nE3(1)", &result);
+	CHECK(result.errors != 0);
+	expect_diagnostic(&result, "pasting");
+	run_standard(PP_STD_C17, "#define E2(a...) e(, ## a ## 9)\nE2(1)", &result);
+	CHECK(result.errors != 0);
+	expect_diagnostic(&result, "pasting");
+
+	/* The same definition again is no redefinition; another spelling of the list is one. */
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		for (which = 0; which < sizeof(redefinitions) / sizeof(redefinitions[0]); which++) {
+			run_standard(standards[index], redefinitions[which].source, &result);
+			CHECK_U64(result.errors, 0);
+			CHECK_U64(result.warnings, redefinitions[which].warnings);
+		}
+	}
+
+	/* -pedantic says the named form of its definition in every standard, as a warning. */
+	memset(&config, 0, sizeof(config));
+	config.pedantic = 1;
+	config.source = "#define F(a...) f(a)\n";
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		config.standard = standards[index];
+		config.pedantic_errors = 0;
+		run_text(&config, &result);
+		expect_text(&result, "", 0, 1);
+		expect_diagnostic(&result, "named variable arguments");
+		config.pedantic_errors = 1;
+		run_text(&config, &result);
+		expect_text(&result, "", 1, 0);
+	}
+
+	/* A call without the arguments of the named form is one more, before C23. */
+	config.pedantic_errors = 0;
+	config.source = "#define H(x, a...) h(x, ## a)\nH(1)";
+	config.standard = PP_STD_C17;
+	run_text(&config, &result);
+	expect_text(&result, "h ( 1 )", 0, 2);
+	config.standard = PP_STD_C23;
+	run_text(&config, &result);
+	expect_text(&result, "h ( 1 )", 0, 1);
+	config.standard = PP_STD_C89;
+	config.source = "#define F(a...) f(a)\nF()";
+	run_text(&config, &result);
+	expect_text(&result, "f ( )", 0, 2);
+
+	/* A system header's definitions say nothing, in C89 too, and neither does a call of its macros without their variable arguments. */
+	tree_setup();
+	config.system_dir = tree_root;
+	config.source = "#include <named.h>\nSH(1) SV(1)";
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		config.standard = standards[index];
+		run_text(&config, &result);
+		expect_text(&result, "sh ( 1 ) sv ( 1 )", 0, 0);
+	}
+
+	/* A system header's call of the text's macros says nothing either; the definitions of the text are still the text's. */
+	config.source = "#define H(x, a...) h(x, ## a)\n#define V(x, ...) v(x, ## __VA_ARGS__)\n#include <calls.h>\n";
+	config.standard = PP_STD_C17;
+	run_text(&config, &result);
+	expect_text(&result, "h ( 2 ) v ( 3 )", 0, 1);
+	config.standard = PP_STD_C89;
+	run_text(&config, &result);
+	expect_text(&result, "h ( 2 ) v ( 3 )", 0, 2);
+
+	/* A parameter named __VA_ARGS__ before the "..." is a duplicate in C89, as the later standards refuse the name itself. */
+	run_standard(PP_STD_C89, "#define F(__VA_ARGS__, ...) x\n", &result);
 	CHECK_U64(result.errors, 1);
+	expect_diagnostic(&result, "duplicate macro parameter");
+	run_standard(PP_STD_C89, "#define F(x, __VA_ARGS__, ...) x\n", &result);
+	CHECK_U64(result.errors, 1);
+	run_standard(PP_STD_C89, "#define F(__VA_ARGS__) __VA_ARGS__\n", &result);
+	CHECK_U64(result.errors, 0);
+	for (index = 0; index < sizeof(reserving) / sizeof(reserving[0]); index++) {
+		run_standard(reserving[index], "#define F(__VA_ARGS__, ...) x\n", &result);
+		CHECK_U64(result.errors, 1);
+		expect_diagnostic(&result, "can only appear");
+	}
 }
 
 /* Checks pragma operator. */
@@ -1336,6 +1579,7 @@ main(void)
 	test_digraphs();
 	test_ucn();
 	test_variadic_macros();
+	test_named_variadic();
 	test_pragma_operator();
 	test_c99_predefines();
 	test_c17_prefixes();
