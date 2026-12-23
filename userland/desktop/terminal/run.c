@@ -1342,6 +1342,9 @@ run_secret_follow(
 	/* The text input for what is typed: off for the user, told secret, or ordinary. */
 	if (run_input_method_off) {
 		run_text_apply(RUN_TEXT_OFF);
+
+		/* A soft keyboard may still type with the input method off: a secret stays out of the log. */
+		run_text_secret_set(run_secret);
 	} else if (run_secret) {
 		run_text_apply(RUN_TEXT_SECRET);
 	} else {

@@ -574,7 +574,7 @@ struct keyboard_state {
 	struct kwl_object *restore_focus;
 
 	/*
-	 * The field the faces follow (q893): the purpose of the focused field
+	 * The field the faces follow: the purpose of the focused field
 	 * when the faces last followed it (0, a text field's, when it has none,
 	 * a password's while the network menu's passphrase is typed), its kind
 	 * (KWL_FIELD_*; a password's or a PIN's is secret), the QWERTY face that
@@ -1135,7 +1135,7 @@ kwl_keyboard_tick(
 	if (keyboard.reading[0] != '\0' && input != keyboard.reading_input)
 		keyboard_reading_end(server, "field");
 
-	/* The faces follow the kind of the field served (q893), open or not. */
+	/* The faces follow the kind of the field served, open or not. */
 	keyboard_follow_field(server);
 
 	/* A panel App Home or Wiseview put away comes back when they are gone (BUG-229). */
@@ -3127,13 +3127,18 @@ keyboard_key_event(
 {
 	int taken;
 	int detailed;
+	int secret;
 
 	/* The QWERTY panel's key: the input method's first (a release goes where its press went). */
 	if (keyboard.open == PANEL_QWERTY) {
 		taken = kwl_ime_key_early(server, time, code, state);
 		if (taken)
 			return;
-		taken = kwl_ime_key_grab(server, time, code, state, 0);
+
+		/* A secret field's key is never composed: the Wi-Fi passphrase's would go to the input method of the window under its menu. */
+		secret = keyboard_private();
+		if (!secret)
+			taken = kwl_ime_key_grab(server, time, code, state, 0);
 		if (taken) {
 			detailed = keyboard_detailed(server);
 			if (detailed) {
@@ -3158,7 +3163,9 @@ keyboard_key_event(
 /*
  * Commits a text to the focused field's text input, deleting some bytes
  * before the cursor first (the voice key's replacement).  A field without
- * a text input, or one the input method is composing in, takes nothing.
+ * a text input, or one the input method is composing in, takes nothing;
+ * neither does a secret field, whose text is typed as keys (under the
+ * Wi-Fi menu's passphrase field the text input is the window's behind).
  * Returns 1 when the text was committed.
  */
 static int
@@ -3169,6 +3176,14 @@ keyboard_send_commit(
 {
 	struct kwl_text_input *input;
 	int detailed;
+	int secret;
+
+	/* A secret is never committed. */
+	secret = keyboard_private();
+	if (secret) {
+		keyboard_say(server, "KWL OSK refused reason=secret\n");
+		return 0;
+	}
 
 	/* The focused field's text input. */
 	input = kwl_text_input_current(server);
@@ -3531,7 +3546,7 @@ keyboard_qwerty_log(
 }
 
 /*
- * Follows the kind of the focused field (q893): a field of digits or a PIN
+ * Follows the kind of the focused field: a field of digits or a PIN
  * gets the digits' faces, an email or a web address the letters with its
  * sign, a password the letters, and a text field the faces the user chose; a
  * field without a text input counts as a text field.  A secret field takes
@@ -4945,6 +4960,14 @@ keyboard_tool_edit(
 	unsigned action)
 {
 	int error;
+	int network;
+
+	/* The Wi-Fi menu's passphrase field is the compositor's own: an edit would reach the window under it (a paste would put the clipboard there). */
+	network = kwl_network_secret();
+	if (network) {
+		keyboard_say(server, "KWL OSK tool edit refused reason=network\n");
+		return;
+	}
 
 	/* The operation, and the log line the tests read. */
 	error = kwl_edit_action(server, action);
