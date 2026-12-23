@@ -1615,14 +1615,11 @@ module_fetch_response(
 		wb_buffer_release(&origin);
 		net_http_set_kind(NET_FETCH_SCRIPT);
 		if (net_loader_takes(url)) {
-			/* Its cookies go only while it stays in its origin; a root's "use-credentials" keeps them, judged by the page's site. */
+			/* Its cookies, judged by the page's site, go only while it stays in its origin; a root's "use-credentials" keeps them. */
 			memset(&send, 0, sizeof(send));
 			send.keep_kind = 1;
-			send.credentials = NET_CREDENTIALS_SAME_ORIGIN;
-			if (credentials) {
-				send.credentials = NET_CREDENTIALS_INCLUDE;
-				page_window_cookie_send(page, m->window, &send);
-			}
+			send.credentials = credentials ? NET_CREDENTIALS_INCLUDE : NET_CREDENTIALS_SAME_ORIGIN;
+			page_window_cookie_send(page, m->window, &send);
 			if (ruled) {
 				send.hop_check = bind_csp_hop_refused;
 				send.hop_rules = rules;
