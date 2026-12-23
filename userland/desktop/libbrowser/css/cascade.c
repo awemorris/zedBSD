@@ -1090,7 +1090,9 @@ static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
-static void cascade_form_mark(struct dom_element *element, int kind, const struct vm_string *attribute);
+static void cascade_form_mark(struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void cascade_form_peers(struct dom_node *root, const struct dom_element *form, int any_form, const struct vm_string *name);
+static struct dom_node *cascade_form_next(struct dom_node *node, struct dom_node *root);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -12757,7 +12759,7 @@ cascade_change_scope(
 
 	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
 	if ((features & CASCADE_FEATURE_FORM) != 0U)
-		cascade_form_mark(element, kind, attribute);
+		cascade_form_mark(element, kind, attribute, child, old_value);
 
 	/* The elements a :has() is asked of that this change reaches are marked for a new style (more than the budget has: all of them are). */
 	if (engine->has_entry_count != 0 && cascade_has_invalidate(engine, element, kind, attribute, child, old_value) != 0)
@@ -12826,64 +12828,188 @@ cascade_change_scope(
 }
 
 /*
- * Marks for a new style the form that holds what a change can restyle by
- * selectors that look at the form of a control: a child that came into an
- * element or went out of it may be the default button of a form or a
- * button before it, and a submit button or a radio button whose type, name,
- * form or checkedness changed can change the other controls of its form.
- * A radio button that has no form marks the topmost element above it.
+ * Marks for a new style the controls whose :default or :indeterminate a
+ * change can alter, by selectors that look at the controls around one: the
+ * submit buttons of a form (the first is the default one) and the radio
+ * buttons that share a name (none of them is indeterminate while one is
+ * checked).  Only the elements are marked, not what is below them.
+ *
+ * A child that came into an element or went out of it matters when a submit
+ * button or a radio button is in it; a submit button or a radio button
+ * whose type, form, name or checkedness changed matters for its own form and
+ * group, and for the ones it left (a form that was not kept: all of them).
  */
 static void
 cascade_form_mark(
 	struct dom_element *element,
 	int kind,
-	const struct vm_string *attribute)
+	const struct vm_string *attribute,
+	struct dom_node *child,
+	const struct vm_string *old_value)
 {
+	struct dom_node *root;
 	struct dom_node *node;
+	struct dom_element *x;
 	struct dom_element *form;
+	struct dom_element *previous_form;
+	struct vm_string *name;
+	struct vm_string *previous_name;
 	int control;
-	int radio;
+	int inserted;
+	int any;
+	int by_type;
+	int by_form;
+	int by_name;
+	int by_checked;
 
-	/* A child that came or went: the form the element is in, or is. */
+	/* The tree the element is in: the controls that look at each other are in it. */
+	root = &element->node;
+	while (root->parent != NULL)
+		root = root->parent;
+
+	/* A child that came or went: the submit buttons and the radio buttons in it. */
 	if (kind == DOM_CHANGE_CHILDREN) {
+		if (child == NULL || child->type != DOM_ELEMENT)
+			return;
+		inserted = child->parent == &element->node;
+
+		/* The form that held a child that went out (what was in it no longer says). */
+		form = NULL;
 		for (node = &element->node; node != NULL; node = node->parent) {
-			if (node->type != DOM_ELEMENT)
-				continue;
-			form = (struct dom_element *)node;
-			if (form->ns == DOM_NS_HTML && form->tag == DOM_TAG_FORM) {
-				dom_changes_mark_style(node, DOM_CHANGED_STYLE_SUBTREE);
+			if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML &&
+			    ((struct dom_element *)node)->tag == DOM_TAG_FORM) {
+				form = (struct dom_element *)node;
 				break;
 			}
 		}
+		previous_form = NULL;
+		previous_name = NULL;
+		any = 0;
+		for (node = child; node != NULL; node = cascade_form_next(node, child)) {
+			if (node->type != DOM_ELEMENT)
+				continue;
+			x = (struct dom_element *)node;
+			if (!dom_form_listed(x))
+				continue;
+			control = dom_control_kind(x);
+			if (control == DOM_CONTROL_SUBMIT) {
+				/* A button that came in has its form; one that went out had it by its parent, or by a form attribute that is not known now. */
+				previous_form = NULL;
+				if (inserted)
+					previous_form = dom_form_owner(x);
+				else if (dom_attribute_ascii(x, "form") != NULL)
+					any = 1;
+				else
+					previous_form = form;
+				if (previous_form != NULL)
+					cascade_form_peers(root, previous_form, 0, NULL);
+			} else if (control == DOM_CONTROL_RADIO) {
+				name = dom_attribute_ascii(x, "name");
+				if (name != NULL && name != previous_name) {
+					cascade_form_peers(root, NULL, 0, name);
+					previous_name = name;
+				}
+			}
+		}
+		if (any)
+			cascade_form_peers(root, NULL, 1, NULL);
 		return;
 	}
 
-	/* Only a change of a submit button or a radio button's state, and of what decides them. */
-	if ((kind != DOM_CHANGE_ATTRIBUTE && kind != DOM_CHANGE_STATE) || !dom_form_listed(element))
+	/* Otherwise only a change of an input or a button, or of the checkedness of a radio button. */
+	if (kind != DOM_CHANGE_ATTRIBUTE && kind != DOM_CHANGE_STATE)
 		return;
-	control = dom_control_kind(element);
-	radio = control == DOM_CONTROL_RADIO;
-	if (control != DOM_CONTROL_SUBMIT && !radio)
+	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_INPUT && element->tag != DOM_TAG_BUTTON))
 		return;
-	if (kind == DOM_CHANGE_STATE && !radio)
-		return;
-	if (kind == DOM_CHANGE_ATTRIBUTE && attribute != NULL && !vm_string_equal_ascii(attribute, "type") &&
-	    !vm_string_equal_ascii(attribute, "form") && !(radio && (vm_string_equal_ascii(attribute, "name") ||
-	    vm_string_equal_ascii(attribute, "checked"))))
-		return;
-
-	/* The form that owns it; a radio button without one is grouped with those that have none, in the tree. */
-	form = dom_form_owner(element);
-	if (form != NULL) {
-		dom_changes_mark_style(&form->node, DOM_CHANGED_STYLE_SUBTREE);
+	name = dom_attribute_ascii(element, "name");
+	if (kind == DOM_CHANGE_STATE) {
+		if (name != NULL)
+			cascade_form_peers(root, NULL, 0, name);
 		return;
 	}
-	if (!radio)
-		return;
-	form = element;
-	for (node = element->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent)
-		form = (struct dom_element *)node;
-	dom_changes_mark_style(&form->node, DOM_CHANGED_STYLE_SUBTREE);
+	by_type = attribute == NULL || vm_string_equal_ascii(attribute, "type");
+	by_form = attribute == NULL || vm_string_equal_ascii(attribute, "form");
+	by_name = attribute == NULL || vm_string_equal_ascii(attribute, "name");
+	by_checked = attribute != NULL && vm_string_equal_ascii(attribute, "checked");
+
+	/* The type was one of these before or is now: both the buttons of its form and the group of its name are looked at. */
+	if (by_type) {
+		form = dom_form_owner(element);
+		if (form != NULL)
+			cascade_form_peers(root, form, 0, name);
+		else if (name != NULL)
+			cascade_form_peers(root, NULL, 0, name);
+	}
+
+	/* A form attribute that was given, changed or taken off: the form it left is not known, so every button is looked at. */
+	if (by_form)
+		cascade_form_peers(root, NULL, 1, name);
+
+	/* A radio button that left a group, and the one it joined; or whose checked attribute changed. */
+	if (by_name) {
+		if (name != NULL)
+			cascade_form_peers(root, NULL, 0, name);
+		if (old_value != NULL)
+			cascade_form_peers(root, NULL, 0, old_value);
+	}
+	if (by_checked && name != NULL)
+		cascade_form_peers(root, NULL, 0, name);
+}
+
+/*
+ * Marks the elements of a tree for a new style: the submit buttons that a
+ * form owns (when it is given; every submit button when any_form says so),
+ * and the radio buttons that have a name.
+ */
+static void
+cascade_form_peers(
+	struct dom_node *root,
+	const struct dom_element *form,
+	int any_form,
+	const struct vm_string *name)
+{
+	struct dom_node *node;
+	struct dom_element *x;
+	struct vm_string *other;
+	int control;
+	int marked;
+
+	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		x = (struct dom_element *)node;
+		if (!dom_form_listed(x))
+			continue;
+		control = dom_control_kind(x);
+		marked = 0;
+		if (control == DOM_CONTROL_SUBMIT && (any_form || (form != NULL && dom_form_owner(x) == form)))
+			marked = 1;
+		if (control == DOM_CONTROL_RADIO && name != NULL && name->length != 0) {
+			other = dom_attribute_ascii(x, "name");
+			if (other != NULL && vm_string_equal(other, name))
+				marked = 1;
+		}
+		if (marked)
+			dom_changes_mark_style(node, DOM_CHANGED_STYLE);
+	}
+}
+
+/* The node after one in tree order, within the tree below a root (NULL after the last). */
+static struct dom_node *
+cascade_form_next(
+	struct dom_node *node,
+	struct dom_node *root)
+{
+	if (node->first_child != NULL)
+		return node->first_child;
+	while (node != root && node->next == NULL) {
+		node = node->parent;
+		if (node == NULL)
+			return NULL;
+	}
+	if (node == root)
+		return NULL;
+	return node->next;
 }
 
 /*
