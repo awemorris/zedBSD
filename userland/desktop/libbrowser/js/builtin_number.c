@@ -263,6 +263,9 @@ boolean_this(
 	int is_object;
 	int status;
 
+	/* Undefined on the failure path. */
+	*value = VM_VALUE_UNDEFINED;
+
 	/* A boolean. */
 	is_boolean = vm_value_is_boolean(this_value);
 	if (is_boolean) {
@@ -735,6 +738,9 @@ number_this(
 	int is_number;
 	int is_object;
 	int status;
+
+	/* Zero on the failure path. */
+	*number = 0.0;
 
 	/* A number. */
 	is_number = vm_value_is_number(this_value);
