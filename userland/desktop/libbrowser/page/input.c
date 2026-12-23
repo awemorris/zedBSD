@@ -2801,6 +2801,9 @@ input_set_focus_in(
 	page->focus_generation++;
 	page->document->compose_session++;
 
+	/* What was typed at a select is not carried to the next one. */
+	page->select_typed_length = 0;
+
 	/* The old element: blur, then focusout, while the view has its program's focus (page_window_focus told it otherwise). */
 	if (old != NULL && page->window_focused) {
 		related = NULL;

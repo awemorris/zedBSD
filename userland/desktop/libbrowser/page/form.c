@@ -2351,6 +2351,62 @@ page_select_step(
 	return NULL;
 }
 
+/*
+ * Finds the option a key moves to by a number of rows from an option of a select (Page Down and Page Up): every row
+ * passed counts, an optgroup's label and an option left out as well; the first option a person can choose once that
+ * many rows are passed is it, and at the end of the rows the last one seen.  direction is PAGE_SELECT_NEXT or
+ * PAGE_SELECT_PREVIOUS; from NULL is before the first row (nothing for previous).  Returns NULL when there is none.
+ */
+struct dom_element *
+page_select_skip(
+	struct dom_element *select,
+	struct dom_element *from,
+	int direction,
+	long rows)
+{
+	struct dom_node *row;
+	struct dom_node *seen;
+	struct dom_node *found;
+	long index;
+	long at;
+	int nested;
+
+	/* Where from is among the rows (-1 before the first). */
+	at = -1;
+	index = 0;
+	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL; row = dom_select_row_next(&select->node, row, &nested)) {
+		if (from != NULL && row == &from->node)
+			at = index;
+		index++;
+	}
+	if (from != NULL && at < 0)
+		return NULL;
+	if (direction == PAGE_SELECT_PREVIOUS && from == NULL)
+		return NULL;
+
+	/* Next: the first one that is rows away or more, else the last one.  Previous: the nearest one that is rows away or more, else the farthest one. */
+	seen = NULL;
+	found = NULL;
+	index = 0;
+	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL; row = dom_select_row_next(&select->node, row, &nested)) {
+		if (direction == PAGE_SELECT_NEXT && index > at && page_option_choosable(row)) {
+			seen = row;
+			if (index - at >= rows)
+				return (struct dom_element *)row;
+		}
+		if (direction == PAGE_SELECT_PREVIOUS && index < at && page_option_choosable(row)) {
+			if (seen == NULL)
+				seen = row;
+			if (at - index >= rows)
+				found = row;
+		}
+		index++;
+	}
+	if (direction == PAGE_SELECT_PREVIOUS && found != NULL)
+		return (struct dom_element *)found;
+	return (struct dom_element *)seen;
+}
+
 /* Tells whether the label of an option begins with the typed units: an ASCII letter in either case, any other unit the same. */
 static int
 form_label_begins(
@@ -2431,7 +2487,7 @@ page_select_typeahead(
 
 	/* The same character typed over again is one character of text, searched from the next option. */
 	length = page->select_typed_length;
-	repeated = length > 1U;
+	repeated = length > 0U;
 	for (index = 1; index < length; index++) {
 		if (page->select_typed[index] != page->select_typed[0])
 			repeated = 0;
@@ -2490,6 +2546,7 @@ page_select_key(
 	struct dom_element *chosen;
 	struct dom_element *target;
 	uint32_t code_point;
+	long rows;
 	int how;
 	int typing;
 
@@ -2510,11 +2567,16 @@ page_select_key(
 
 	/* The key: where it moves the selection, nothing, or a character typed. */
 	how = PAGE_SELECT_NEXT;
+	rows = 1;
 	typing = 0;
 	if (strcmp(key, "ArrowDown") == 0 || strcmp(key, "ArrowRight") == 0 || strcmp(key, "PageDown") == 0) {
 		how = PAGE_SELECT_NEXT;
+		if (key[0] == 'P')
+			rows = 3;
 	} else if (strcmp(key, "ArrowUp") == 0 || strcmp(key, "ArrowLeft") == 0 || strcmp(key, "PageUp") == 0) {
 		how = PAGE_SELECT_PREVIOUS;
+		if (key[0] == 'P')
+			rows = 3;
 	} else if (strcmp(key, "Home") == 0) {
 		how = PAGE_SELECT_FIRST;
 	} else if (strcmp(key, "End") == 0) {
@@ -2535,12 +2597,18 @@ page_select_key(
 	} else {
 		return 0;
 	}
+
+	/* A key with a name moves the selection without Shift (a typed character may have it). */
+	if (!typing && (modifiers & BIND_MOD_SHIFT) != 0U)
+		return 0;
 	*handled = 1;
 
 	/* Where the selection goes from the option it is at. */
 	chosen = dom_select_chosen(select);
 	if (typing)
 		target = page_select_typeahead(page, select, chosen, text);
+	else if (rows > 1)
+		target = page_select_skip(select, chosen, how, rows);
 	else
 		target = page_select_step(select, chosen, how);
 	if (target == NULL || target == chosen)

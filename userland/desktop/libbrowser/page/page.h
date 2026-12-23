@@ -1093,6 +1093,7 @@ int page_option_choosable(const struct dom_node *row);
 #define PAGE_SELECT_FIRST	2
 #define PAGE_SELECT_LAST	3
 struct dom_element *page_select_step(struct dom_element *select, struct dom_element *from, int how);
+struct dom_element *page_select_skip(struct dom_element *select, struct dom_element *from, int direction, long rows);
 struct dom_element *page_select_typeahead(struct page *page, struct dom_element *select, struct dom_element *from, const char *text);
 int page_select_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
