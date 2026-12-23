@@ -551,7 +551,7 @@ struct page_child_tree {
 /*
  * The run of the person's input that moves one scroll container that snaps (page/snap.c), from its first move to when it
  * comes to rest on a snap position: where it started, how far it may go on each axis before a position that may not be
- * passed, and how it comes to rest (PAGE_SNAP_*).  The positions are the layout's pixels.  The scroller is a root of the
+ * passed (-HUGE_VAL and HUGE_VAL where there is none), and how it comes to rest (PAGE_SNAP_*).  The positions are the layout's pixels.  The scroller is a root of the
  * heap; NULL: no run is under way.
  */
 #define PAGE_SNAP_MOVED		0	/* to the next position when it moved far, else to the nearest */
@@ -1757,7 +1757,7 @@ int page_snap_limit(struct page *page, struct dom_node *scroller, const struct p
 void page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
 void page_snap_key(struct page *page, struct dom_node *scroller, int way);
 int page_snap_rest(void *context, struct dom_node *target);
-int page_snap_place(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes);
+int page_snap_place(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
 struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);

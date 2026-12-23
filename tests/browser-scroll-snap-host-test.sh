@@ -108,6 +108,13 @@ from0('into nearest', function () { c1.scrollIntoView({block: 'nearest'}); });
 from0('into center', function () { c1.scrollIntoView({block: 'center'}); });
 from0('into end', function () { c1.scrollIntoView({block: 'end'}); });
 from0('focus', function () { c1.focus(); });
+// A scroll by a distance goes on to the next position that way; an addition to the place is a scroll to a place.
+from0('by 50', function () { feed.scrollBy(0, 50); });
+from0('by 1300', function () { feed.scrollBy(0, 1300); });
+feed.scrollTo(0, 576);
+feed.scrollBy(0, -50);
+console.log('SC by back ' + feed.scrollTop);
+from0('added 100', function () { feed.scrollTop += 100; });
 </script>
 PAGE
 
@@ -186,6 +193,32 @@ each('vertical', [-90, -110], true);
 </script>
 PAGE
 
+# A list that adds items as it is scrolled near its end: nothing in it may not be passed, so a run of the wheel goes
+# on over the end it had when it started.
+cat > "$work/pages/lazy.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden}
+#feed{width:400px;height:300px;overflow:auto;scrollbar-width:none;scroll-snap-type:y proximity}</style>
+<body><div id="feed" tabindex="0"></div><script>
+var feed = document.getElementById('feed');
+function add(n) {
+	for (var i = 0; i < n; i++) {
+		var d = document.createElement('div');
+		d.style.cssText = 'height:100px;scroll-snap-align:start';
+		feed.appendChild(d);
+	}
+}
+add(8);
+feed.addEventListener('scroll', function () {
+	if (feed.scrollTop + feed.clientHeight > feed.scrollHeight - 20 && feed.scrollHeight < 20000)
+		add(20);
+});
+addEventListener('keydown', function (e) {
+	if (e.key === 'q')
+		console.log('AT ' + feed.scrollTop);
+});
+</script>
+PAGE
+
 # The server, on a port of the system's choice (a port a run before left is taken away first).
 : > "$work/port"
 /usr/bin/python3 -I - "$work/pages" > "$work/port" 2> "$work/server.log" <<'PY' &
@@ -228,7 +261,8 @@ expect() {
 
 run script script.html
 expect script "SC to 100 0" "SC to 287 0" "SC to 289 576" "SC to 400 576" "SC top 400 576" \
-    "SC into nearest 576" "SC into center 576" "SC into end 576" "SC focus 576"
+    "SC into nearest 576" "SC into center 576" "SC into end 576" "SC focus 576" \
+    "SC by 50 576" "SC by 1300 576" "SC by back 0" "SC added 100 0"
 
 run cases cases.html
 expect cases "CS type y" "CS align start/start end" "CS stop normal" \
@@ -257,6 +291,18 @@ run wheel-twice feed.html --wheel=200,300,100 --wheel=200,300,100 --key=q
 expect wheel-twice "AT 1152"
 run wheel-back "feed.html?from=576" --wheel=200,300,-100 --key=q
 expect wheel-back "AT 0"
+
+# A notch of the wheel is as far at any scale of the screen, and goes on to the next card at a large one too.
+run wheel-scale feed.html --device-scale=3 --wheel=200,300,100 --key=q
+expect wheel-scale "AT 576"
+
+# Twenty-six notches over a list that grows as they arrive: 2600, past the end the list had at first (500).
+notches=100
+for i in 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do
+	notches="$notches,100"
+done
+run lazy lazy.html --wheel=100,100,$notches --key=q
+expect lazy "AT 2600"
 
 # A finger: a short drag goes back, a long one goes on one card.
 run drag20 feed.html --drag=200,300,20 --key=q

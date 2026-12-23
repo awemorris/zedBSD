@@ -21,7 +21,7 @@
 #include <math.h>
 #include <string.h>
 
-/* How far (CSS pixels) a run has to move for it to go on to the next position, else it goes back to the nearest one. */
+/* How far (the layout's pixels, so a notch of the wheel counts the same at any zoom) a run moves an axis to go on to the next position. */
 #define SNAP_FLICK	50.0
 
 static const struct layout_box *snap_scroller_box(struct page *page, const struct dom_node *node);
@@ -115,7 +115,6 @@ page_snap_rest(
 	const struct layout_box *box;
 	struct dom_element *element;
 	double zoom;
-	double flick;
 	int found;
 	int moved;
 
@@ -143,13 +142,18 @@ page_snap_rest(
 	query.axes = 3U;
 	query.way = LAYOUT_SNAP_END;
 
-	/* A key goes on to the next position or, for an End or Home, to the nearest; other input by how far it moved. */
-	flick = SNAP_FLICK * zoom;
+	/*
+	 * A key goes on to the next position or, for an End or Home, to the nearest.  Other input goes on along an axis
+	 * it moved far enough; along one it hardly moved it goes to the nearest.
+	 */
 	if (run.way == PAGE_SNAP_AHEAD) {
 		query.way = LAYOUT_SNAP_AHEAD;
 	} else if (run.way == PAGE_SNAP_MOVED) {
-		if (fabs(query.x - run.from_x) >= flick || fabs(query.y - run.from_y) >= flick)
-			query.way = LAYOUT_SNAP_AHEAD;
+		if (fabs(query.x - run.from_x) < SNAP_FLICK)
+			query.from_x = query.x;
+		if (fabs(query.y - run.from_y) < SNAP_FLICK)
+			query.from_y = query.y;
+		query.way = LAYOUT_SNAP_AHEAD;
 	}
 	found = layout_snap_find(box, &query, &answer);
 	if (!found)
@@ -162,7 +166,8 @@ page_snap_rest(
 
 /*
  * Puts the place a script scrolls a scroller to (CSS pixels of the element; axes: 1 across, 2 down) on a snap position
- * (bind_host.snap_place), and ends the person's run of it.  Returns whether the place was put on one.
+ * (bind_host.snap_place), and ends the person's run of it.  A scroll by a distance (relative) goes on to the next
+ * position that way.  Returns whether the place was put on one.
  */
 int
 page_snap_place(
@@ -170,7 +175,8 @@ page_snap_place(
 	struct dom_element *scroller,
 	double *x,
 	double *y,
-	unsigned axes)
+	unsigned axes,
+	int relative)
 {
 	struct page *page;
 	struct layout_snap_query query;
@@ -196,10 +202,17 @@ page_snap_place(
 		query.x = *x * zoom;
 	if ((axes & 2U) != 0U)
 		query.y = *y * zoom;
+	query.axes = axes;
+
+	/* A scroll to a place takes the nearest position; one by a distance starts where the scroller is. */
 	query.from_x = query.x;
 	query.from_y = query.y;
-	query.axes = axes;
 	query.way = LAYOUT_SNAP_END;
+	if (relative) {
+		query.from_x = scroller->scroll_x * zoom;
+		query.from_y = scroller->scroll_y * zoom;
+		query.way = LAYOUT_SNAP_AHEAD;
+	}
 	found = layout_snap_find(box, &query, &answer);
 	if (!found)
 		return 0;
@@ -275,14 +288,17 @@ snap_begin(
 	if (!ranged)
 		return 0;
 
-	/* The run starts here, and may go as far as the first stop on each side. */
+	/*
+	 * The run starts here, and may go as far as the first stop on each side.  A side with no stop is not held: the
+	 * scroll's own range holds it, which may grow while the run goes on (a list that adds items as it is scrolled).
+	 */
 	page->snap.scroller = scroller;
 	page->snap.from_x = state.x;
 	page->snap.from_y = state.y;
-	page->snap.low_x = state.low_x;
-	page->snap.high_x = state.high_x;
-	page->snap.low_y = state.low_y;
-	page->snap.high_y = state.high_y;
+	page->snap.low_x = -HUGE_VAL;
+	page->snap.high_x = HUGE_VAL;
+	page->snap.low_y = -HUGE_VAL;
+	page->snap.high_y = HUGE_VAL;
 	page->snap.way = PAGE_SNAP_MOVED;
 	layout_snap_stops(box, state.x, state.y, &page->snap.low_x, &page->snap.high_x, &page->snap.low_y, &page->snap.high_y);
 

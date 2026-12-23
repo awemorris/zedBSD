@@ -818,8 +818,8 @@ struct bind_host {
 	void (*scroll_to)(void *context, double x, double y);
 	/* Has the content a node is in shown where content-visibility auto skips it, before a scroll brings the node into view (may be NULL). */
 	void (*scroll_reveal)(void *context, struct dom_node *node);
-	/* Puts the place (the element's pixels; axes: 1 across, 2 down) a script scrolls an element to on a snap position of it (may be NULL). */
-	int (*snap_place)(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes);
+	/* Puts the place (the element's pixels; axes: 1 across, 2 down) a script scrolls an element to on a snap position of it; relative: the script gave a distance (may be NULL). */
+	int (*snap_place)(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
 	/* Brings a scroller that snaps to rest once the person's input has stopped (may be NULL). */
 	int (*scroll_rest)(void *context, struct dom_node *target);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */

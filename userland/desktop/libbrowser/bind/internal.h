@@ -416,6 +416,8 @@ struct bind_window {
 	 */
 	struct wb_vector scroll_pending;
 	double scroll_settle_due;
+	/* When a settling scroll of a scroller that snaps may come to rest. */
+	double scroll_snap_due;
 	int scroll_watched;
 	/* The count that gives each new layout observer its creation order. */
 	uint64_t layout_sequence;
