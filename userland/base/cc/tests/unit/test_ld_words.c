@@ -8,14 +8,14 @@
 /*
  * Unit tests of the words that say how libraries and missing names are treated: --as-needed
  * and --no-as-needed, --push-state and --pop-state, --no-undefined, -z defs and -z undefs,
- * --fatal-warnings, -O with a level, and -export-dynamic; and of what -l finds for a
- * relocatable output.
+ * --fatal-warnings, -O with a level, and -export-dynamic; of what -l finds for a
+ * relocatable output; and of the names an executable leaves to the run-time loader.
  *
  * Each test gives a command line to the linker's own option reader and to lk_link, on
  * x86_64, arm64 and riscv64, with small objects and shared objects made here with the tree's
  * assembler and linker.  The output is read back with the small reader below, which shares
- * no code with the output writer.  The expected lists of needed objects are the ones that
- * ld.lld 23 writes for the same command lines.
+ * no code with the output writer.  The expected lists of needed objects and the bindings of
+ * the imports are the ones that ld.lld 23 writes for the same command lines.
  */
 
 #include <stdio.h>
@@ -47,6 +47,7 @@
 /* The sizes of the entries of the dynamic tables of ELF64. */
 #define SYM_SIZE	24U
 #define DYN_SIZE	16U
+#define RELA_SIZE	24U
 
 /* What dynsym_info answers for a name that is not in the table. */
 #define ABSENT		0xffffffffU
@@ -85,12 +86,18 @@ static const struct fixture fixtures[] = {
 	{ "maybe.o", ".text\n.globl f3\nf3:\n.data\n.p2align 3\n.weak gone\n.quad gone\n" },
 	{ "twice.o", ".text\n.globl f5\nf5:\n.data\n.p2align 3\n.weak gone\n.quad gone\n.quad rename_to_gone\n" },
 	{ "local.o", ".text\n.globl f4\nf4:\nCALL __tls_get_addr\n" },
+	{ "strong.o", ".text\n.globl f6\nf6:\nCALL w\n" },
+	{ "keep.o", ".text\n.globl _start\n_start:\nCALL k\n" },
+	{ "far.o", ".text\n.globl f7\nf7:\n.weak farfn\nCALL farfn\n.data\n.p2align 3\n.weak faraway\n.quad faraway\n" },
+	{ "secret.o", ".text\n.globl f8\nf8:\n.data\n.p2align 3\n.weak secret\n.hidden secret\n.quad secret\n"
+	    ".weak guarded\n.protected guarded\n.quad guarded\n.weak perthread\n.type perthread,@tls_object\n.quad perthread\n" },
 	{ "small.o", ".text\n.globl _start\n_start:\n.data\n.globl x\n.type x,@object\n.size x,4\nx:\t.long 1\n" },
 	{ "large.o", ".comm x,16,8\n" },
 	{ "liba.so", ".text\n.globl a\n.type a,@function\na:\n" },
 	{ "libb.so", ".text\n.globl b\n.type b,@function\nb:\n" },
 	{ "libd.so", ".text\n.globl d\n.type d,@function\nd:\n" },
 	{ "libw.so", ".text\n.globl w\n.type w,@function\nw:\n" },
+	{ "libk.so", ".text\n.weak k\n.type k,@function\nk:\n" },
 	{ "libuse.so", ".text\n.globl u\n.type u,@function\nu:\nCALL b\n" }
 };
 
@@ -345,6 +352,51 @@ dynsym_info(
 
 	/* No such name. */
 	return ABSENT;
+}
+
+/* Counts the dynamic relocations that name a symbol of .dynsym. */
+static unsigned
+dynamic_relocations(
+	const struct linked *result,
+	const char *name)
+{
+	const unsigned char *header;
+	const unsigned char *symbol_header;
+	const unsigned char *string_header;
+	const unsigned char *entry;
+	const unsigned char *symbol;
+	const char *strings;
+	uint64_t table;
+	uint64_t size;
+	uint64_t offset;
+	unsigned count;
+	unsigned found;
+	unsigned index;
+
+	/* The relocation tables are the sections of type 4 (SHT_RELA); sh_link names their symbols, whose sh_link names the strings. */
+	found = 0;
+	table = le(result->bytes + 0x28, 8);
+	count = (unsigned)le(result->bytes + 0x3c, 2);
+	for (index = 1; index < count; index++) {
+		header = result->bytes + table + (size_t)index * 64U;
+		if (le(header + 4, 4) != 4U)
+			continue;
+		symbol_header = result->bytes + table + (size_t)le(header + 0x28, 4) * 64U;
+		string_header = result->bytes + table + (size_t)le(symbol_header + 0x28, 4) * 64U;
+		strings = (const char *)result->bytes + le(string_header + 0x18, 8);
+
+		/* The symbol's index is the upper half of r_info. */
+		size = le(header + 0x20, 8);
+		for (offset = 0; offset < size; offset += RELA_SIZE) {
+			entry = result->bytes + le(header + 0x18, 8) + offset;
+			symbol = result->bytes + le(symbol_header + 0x18, 8) + (size_t)le(entry + 12, 4) * SYM_SIZE;
+			if (strcmp(strings + le(symbol, 4), name) == 0)
+				found++;
+		}
+	}
+
+	/* How many there are. */
+	return found;
 }
 
 /* Reads the output of a link that worked. */
@@ -786,6 +838,93 @@ test_weak_reference(void)
 	check_needed("weak.o libw.so", "libw.so ");
 }
 
+/* Links an executable and checks an undefined name of its .dynsym: its binding, or ABSENT when the name must not be there. */
+static void
+check_import(
+	const char *line,
+	const char *name,
+	unsigned binding)
+{
+	struct linked result;
+	unsigned info;
+	unsigned section;
+
+	/* Links. */
+	run(&result, LK_OUTPUT_PIE, line);
+	CHECK_I64(result.status, 0);
+	if (result.bytes == NULL) {
+		fprintf(stderr, "%s: %s: %s", target->name, line, result.message);
+		return;
+	}
+
+	/* A name that is left out has no relocation for the loader; an import has one, and is undefined (st_shndx is 0). */
+	info = dynsym_info(&result, name, &section);
+	if (binding == ABSENT) {
+		CHECK_U64(info, ABSENT);
+		CHECK_U64(dynamic_relocations(&result, name), 0);
+	} else {
+		CHECK(info != ABSENT);
+		CHECK_U64(info >> 4, binding);
+		CHECK_U64(section, 0);
+		CHECK(dynamic_relocations(&result, name) != 0);
+	}
+	release(&result);
+}
+
+/* An import has the binding of the references to it, whatever the binding of the definition. */
+static void
+test_import_binding(void)
+{
+	/* A name of a needed object with weak references only is weak: the program can start with an object that lacks it. */
+	check_import("weak.o libw.so", "w", ZC_STB_WEAK);
+	check_import("weak.o --as-needed libw.so", "w", ZC_STB_WEAK);
+
+	/* One reference that is not weak makes it global, in either order. */
+	check_needed("weak.o strong.o --as-needed libw.so", "libw.so ");
+	check_import("weak.o strong.o --as-needed libw.so", "w", ZC_STB_GLOBAL);
+	check_import("strong.o libw.so weak.o", "w", ZC_STB_GLOBAL);
+
+	/* So it does for a definition that is weak. */
+	check_import("keep.o libk.so", "k", ZC_STB_GLOBAL);
+	check_import("keep.o --as-needed libk.so", "k", ZC_STB_GLOBAL);
+}
+
+/* A weak name that no input defines is left to the loader when a shared object is among the inputs, and is 0 without one. */
+static void
+test_undefined_weak(void)
+{
+	/* The data's pointer and the called function are both imports, also when the object is dropped. */
+	check_import("small.o far.o liba.so", "faraway", ZC_STB_WEAK);
+	check_import("small.o far.o liba.so", "farfn", ZC_STB_WEAK);
+	check_import("small.o far.o --as-needed liba.so", "faraway", ZC_STB_WEAK);
+
+	/* No other object can define it. */
+	check_import("small.o far.o", "faraway", ABSENT);
+	check_import("small.o far.o", "farfn", ABSENT);
+
+	/* A name that is not visible to other modules is 0 in any case, and so is a thread-local one, which the loader would not take. */
+	check_import("small.o secret.o liba.so", "secret", ABSENT);
+	check_import("small.o secret.o liba.so", "guarded", ABSENT);
+	check_import("small.o secret.o liba.so", "perthread", ABSENT);
+}
+
+/* The function that finds a thread-local variable is an import of an executable that has a loader, and an error in one that has none. */
+static void
+test_loader_name(void)
+{
+	struct linked result;
+
+	/* The loader defines it, with a shared object among the inputs or without one. */
+	check_import("small.o local.o", "__tls_get_addr", ZC_STB_GLOBAL);
+	check_import("small.o local.o liba.so", "__tls_get_addr", ZC_STB_GLOBAL);
+
+	/* A static executable has no loader. */
+	run(&result, LK_OUTPUT_EXEC, "small.o local.o");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "undefined reference to `__tls_get_addr'") != NULL);
+	release(&result);
+}
+
 /* --no-undefined and -z defs make a shared object define what it uses; the last word decides. */
 static void
 test_no_undefined(void)
@@ -956,6 +1095,9 @@ main(void)
 		test_kind_in_state();
 		test_library_of_relocatable();
 		test_weak_reference();
+		test_import_binding();
+		test_undefined_weak();
+		test_loader_name();
 		test_no_undefined();
 		test_fatal_warnings();
 		test_level_and_export();

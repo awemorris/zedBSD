@@ -187,7 +187,11 @@ of the objects and of the libraries does not matter for that decision, which
 is taken when every input has been read. Symbol
 resolution prefers strong definitions over weak ones over common symbols,
 keeps one copy of a section group, and gives an undefined weak symbol the
-value zero. A name without a definition is an error in an executable; a
+value zero (when the output is dynamic and a shared object is among the
+inputs, it leaves the name to the loader as a weak import, which is zero when
+no loaded object defines it). An import has the binding of the references to
+it, not of the definition in the shared object: weak when every reference is
+weak, global otherwise. A name without a definition is an error in an executable; a
 shared object may leave it to the run-time loader, unless `--no-undefined`
 (or `-z defs`) asks for every definition.
 
@@ -291,7 +295,8 @@ the target:
   symbol that the output defines, to initial-exec for a symbol of a shared
   object. An initial-exec sequence is left as it is.
 - riscv64 rewrites nothing. A position independent executable keeps the
-  general-dynamic sequence, and a static executable cannot have one (there
+  general-dynamic sequence and imports `__tls_get_addr`, which the loader
+  defines, and a static executable cannot have one (there
   is no `__tls_get_addr` to call), so the link fails.
 
 The size of the TLS block of an executable is limited by the kernel as that
