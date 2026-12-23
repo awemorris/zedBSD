@@ -33,10 +33,6 @@
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
 
-/* The room after a list box's rows, and the weight of an optgroup's label. */
-#define CONTROL_LIST_END	2
-#define CONTROL_LIST_BOLD	700
-
 /*
  * The room a themed select keeps inside its content box, in pixels at its
  * zoom: before its label, and after it for a pixel and its arrow, as in
@@ -53,10 +49,26 @@
 /* The character whose advance stands for a character's width: the digit zero, as UTF-16. */
 static const uint16_t control_zero[1] = { 0x30U };
 
+/* Where the rows of a list box are being laid out: the cursor and the last margin, and the optgroup open. */
+struct list_state {
+	struct layout_list_rows *rows;
+	layout_unit cursor;
+	layout_unit margin;
+	size_t group;
+	int open;
+	layout_unit group_cursor;
+	layout_unit group_margin;
+	layout_unit group_padding_end;
+	layout_unit group_margin_end;
+};
+
 static long control_number(const struct dom_element *element, const char *name, long fallback);
 static int control_line(struct text_system *text, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
-static int control_widest_row(struct layout_tree *tree, const struct layout_box *box, struct dom_element *select, layout_unit *widest);
+static layout_unit list_length(const struct css_length *length);
+static layout_unit list_collapse(layout_unit above, layout_unit below);
+static int list_label_width(struct layout_tree *tree, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct dom_node *node, int kind, layout_unit *width);
+static void list_group_close(struct list_state *state);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
 
 /*
@@ -151,16 +163,11 @@ layout_control_measure(
 
 	/* A select is as wide as its widest option (in whole pixels) and the room around it, and one line tall. */
 	if (box->control == DOM_CONTROL_SELECT) {
-		/* A list box is as wide as its widest row, the room after it and its scroll bar, and as tall as its rows. */
+		/* A list box is as wide as its widest row and its scroll bar, and as tall as its rows. */
 		rows = dom_select_list_rows(element);
-		if (rows > 0) {
-			error = control_widest_row(tree, box, element, &width);
-			if (error == 0)
-				error = layout_control_list_row(tree->text, box->style, &extra);
-			if (error != 0)
-				return error;
-			box->natural_width = width + layout_from_px((float)(CONTROL_LIST_END + CONTROL_SCROLLBAR) * box->style->zoom_eff);
-			box->natural_height = (layout_unit)rows * extra;
+		if (rows > 0 && box->list_rows != NULL) {
+			box->natural_width = box->list_rows->widest + layout_from_px((float)CONTROL_SCROLLBAR * box->style->zoom_eff);
+			box->natural_height = (layout_unit)rows * box->list_rows->item;
 			box->has_baseline = 0;
 			return 0;
 		}
@@ -382,70 +389,342 @@ layout_units_width(
 	return 0;
 }
 
-/*
- * Measures the widest row of a list box: each option's label after the
- * room before it, an option in an optgroup after more, and an optgroup's
- * label in a bold font.
- */
-static int
-control_widest_row(
-	struct layout_tree *tree,
-	const struct layout_box *box,
-	struct dom_element *select,
-	layout_unit *widest)
+/* The room of a pixel length; a percentage or an unset length is 0 (a row's frame does not follow its select's width). */
+static layout_unit
+list_length(
+	const struct css_length *length)
 {
-	const struct css_style *style;
-	struct text_font plain;
-	struct text_font bold;
-	struct dom_node *row;
+	if (length->unit == CSS_UNIT_PX)
+		return layout_from_px(length->value);
+	return 0;
+}
+
+/* Joins two vertical margins that meet: both not negative the larger, both negative the smaller, else their sum. */
+static layout_unit
+list_collapse(
+	layout_unit above,
+	layout_unit below)
+{
+	if (above >= 0 && below >= 0)
+		return above > below ? above : below;
+	if (above < 0 && below < 0)
+		return above < below ? above : below;
+	return above + below;
+}
+
+/* Closes the open optgroup: it is as tall as its label, padding and options, and its margin below goes on. */
+static void
+list_group_close(
+	struct list_state *state)
+{
+	struct layout_list_row *row;
+
+	if (!state->open)
+		return;
+	row = &state->rows->row[state->group];
+	row->height = state->group_cursor + state->group_margin + state->group_padding_end - row->y;
+	state->cursor = row->y + row->height;
+	state->margin = state->group_margin_end;
+	state->open = 0;
+}
+
+/* Measures a row's label (an option's text or an optgroup's label) in the font of its row, after its style's text-transform. */
+static int
+list_label_width(
+	struct layout_tree *tree,
+	const struct css_style *select_style,
+	const struct text_font *select_font,
+	const struct layout_list_row *row,
+	struct dom_node *node,
+	int kind,
+	layout_unit *width)
+{
+	struct text_font font;
 	struct wb_units label;
 	struct layout_shown shown;
-	layout_unit width;
-	layout_unit indent;
-	int monospace;
-	int nested;
 	int error;
 
-	/* The rows' fonts: the select's own, and a bold one for an optgroup's label. */
-	style = box->style;
-	monospace = 0;
-	if (style->generic_family == CSS_FAMILY_MONOSPACE)
-		monospace = 1;
-	text_select_font(tree->text, monospace, style->font_size, style->font_weight, &plain);
-	layout_font_language(style, &plain);
-	text_select_font(tree->text, monospace, style->font_size, CONTROL_LIST_BOLD, &bold);
-	layout_font_language(style, &bold);
-
-	/* Each row's label and the room before it, measured. */
-	*widest = 0;
-	error = 0;
+	layout_list_row_font(tree->text, select_style, select_font, row, &font);
 	wb_units_init(&label);
 	layout_shown_init(&shown);
-	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL && error == 0;
-	    row = dom_select_row_next(&select->node, row, &nested)) {
-		if (dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION))
-			error = dom_option_text((struct dom_element *)row, &label);
-		else
-			error = dom_optgroup_label((struct dom_element *)row, &label);
-		if (error == 0)
-			error = layout_shown_transform(style->text_transform, label.data, label.length, &shown);
-		if (error == 0) {
-			error = layout_units_width(tree->text, dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION) ? &plain : &bold,
-			    shown.text.data, shown.text.length, &width);
-		}
-		if (error != 0)
-			break;
-		indent = layout_from_px((float)(nested ? LAYOUT_LIST_NESTED : LAYOUT_LIST_START) * style->zoom_eff);
-		if (width + indent > *widest)
-			*widest = width + indent;
-	}
-
-	/* The label is no longer needed. */
+	if (row->group)
+		error = dom_optgroup_label((struct dom_element *)node, &label);
+	else
+		error = dom_option_text((struct dom_element *)node, &label);
+	if (error == 0)
+		error = layout_shown_transform(kind, label.data, label.length, &shown);
+	if (error == 0)
+		error = layout_units_width(tree->text, &font, shown.text.data, shown.text.length, width);
 	layout_shown_release(&shown);
 	wb_units_release(&label);
 	return error;
 }
 
+/*
+ * Lays out the rows of a list box from the styles of its options and optgroups: each row's border box (its
+ * margins, paddings, height, min-height and max-height, an option's margins joined with its neighbours'), where
+ * its label is set, and the box's width and row height.  A row display: none has none.  The rows are kept in the
+ * select's box.
+ */
+int
+layout_list_rows_build(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *select,
+	const struct css_style *style,
+	struct layout_box *box)
+{
+	struct list_state state;
+	struct layout_list_rows *rows;
+	struct layout_list_row *row;
+	struct css_style *group_style;
+	struct css_style *own;
+	struct text_font select_font;
+	struct dom_node *node;
+	struct dom_node *hidden;
+	const struct css_style *parent;
+	layout_unit padding[4];
+	layout_unit margin[4];
+	layout_unit group_padding[4];
+	layout_unit group_margin[4];
+	layout_unit group_x;
+	layout_unit group_inset;
+	layout_unit unit;
+	layout_unit height;
+	layout_unit line;
+	layout_unit ascent;
+	layout_unit bound;
+	layout_unit y;
+	layout_unit width;
+	layout_unit item;
+	long count;
+	int nested;
+	int side;
+	int error;
+
+	/* The rows' room: one for each option and optgroup at most. */
+	count = dom_select_row_count(&select->node);
+	rows = wb_arena_zalloc(&tree->arena, sizeof(*rows) + (size_t)count * sizeof(rows->row[0]));
+	if (rows == NULL)
+		return ENOMEM;
+	group_style = malloc(sizeof(*group_style));
+	own = malloc(sizeof(*own));
+	if (group_style == NULL || own == NULL) {
+		free(group_style);
+		free(own);
+		return ENOMEM;
+	}
+	layout_font_of(tree, style, &select_font);
+	unit = layout_from_px(style->zoom_eff);
+	memset(&state, 0, sizeof(state));
+	state.rows = rows;
+	memset(group_padding, 0, sizeof(group_padding));
+	memset(group_margin, 0, sizeof(group_margin));
+	group_x = 0;
+	group_inset = 0;
+	hidden = NULL;
+	item = 0;
+	error = 0;
+
+	/* Each option and optgroup in order. */
+	for (node = dom_select_row_next(&select->node, NULL, &nested); node != NULL && error == 0;
+	    node = dom_select_row_next(&select->node, node, &nested)) {
+		if (nested && node->parent == hidden)
+			continue;
+		if (!nested)
+			list_group_close(&state);
+
+		/* An optgroup: its label's row, and its options inside its padding. */
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTGROUP)) {
+			error = css_engine_compute(css, (struct dom_element *)node, style, group_style);
+			if (error != 0)
+				break;
+			if (group_style->display == CSS_DISPLAY_NONE) {
+				hidden = node;
+				continue;
+			}
+			for (side = 0; side < 4; side++) {
+				group_padding[side] = list_length(&group_style->padding[side]);
+				group_margin[side] = list_length(&group_style->margin[side]);
+			}
+			error = layout_control_list_row(tree->text, group_style, &height);
+			if (error != 0)
+				break;
+			row = &rows->row[rows->count++];
+			row->node = node;
+			row->group = 1;
+			row->font_size = group_style->font_size;
+			row->font_weight = (int)group_style->font_weight;
+			row->x = group_margin[CSS_LEFT];
+			row->inset = group_margin[CSS_RIGHT];
+			row->y = state.cursor + list_collapse(state.margin, group_margin[CSS_TOP]);
+			row->text_x = group_padding[CSS_LEFT] + layout_from_px((float)LAYOUT_LIST_START * style->zoom_eff);
+			row->text_y = group_padding[CSS_TOP];
+			row->line = height - unit;
+			for (side = 0; side < 4; side++)
+				row->padding[side] = group_padding[side];
+			if (height > item)
+				item = height;
+			error = list_label_width(tree, style, &select_font, row, node, style->text_transform, &width);
+			if (error != 0)
+				break;
+			width += row->x + group_padding[CSS_LEFT] + layout_from_px(4.0f * style->zoom_eff) +
+			    group_padding[CSS_RIGHT] + row->inset;
+			if (width > rows->widest)
+				rows->widest = width;
+			state.open = 1;
+			state.group = rows->count - 1;
+			state.group_cursor = row->y + group_padding[CSS_TOP] + height;
+			state.group_margin = 0;
+			state.group_padding_end = group_padding[CSS_BOTTOM];
+			state.group_margin_end = group_margin[CSS_BOTTOM];
+			group_x = row->x + group_padding[CSS_LEFT];
+			group_inset = row->inset + group_padding[CSS_RIGHT];
+			hidden = NULL;
+			continue;
+		}
+
+		/* An option: its style under its optgroup's or the select's. */
+		parent = nested ? group_style : style;
+		error = css_engine_compute(css, (struct dom_element *)node, parent, own);
+		if (error != 0)
+			break;
+		if (own->display == CSS_DISPLAY_NONE)
+			continue;
+		for (side = 0; side < 4; side++) {
+			padding[side] = list_length(&own->padding[side]);
+			margin[side] = list_length(&own->margin[side]);
+		}
+
+		/* Its content's height: a normal line (the line-height is not used), or the height given, held within the maximum and minimum. */
+		error = control_line(tree->text, own, CONTROL_LINE_NORMAL, &line, &ascent);
+		if (error != 0)
+			break;
+		height = line;
+		if (own->height.unit == CSS_UNIT_PX) {
+			height = list_length(&own->height);
+			if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+				height -= padding[CSS_TOP] + padding[CSS_BOTTOM];
+			if (height < 0)
+				height = 0;
+		}
+		if (own->max_height.unit == CSS_UNIT_PX) {
+			bound = list_length(&own->max_height);
+			if (height > bound)
+				height = bound;
+		}
+		if (own->min_height.unit == CSS_UNIT_PX) {
+			bound = list_length(&own->min_height);
+			if (height < bound)
+				height = bound;
+		}
+
+		/* Its place: below the margin it joins with the one above it. */
+		row = &rows->row[rows->count++];
+		row->node = node;
+		row->group = 0;
+		row->font_size = own->font_size;
+		row->font_weight = (int)own->font_weight;
+		row->height = height + padding[CSS_TOP] + padding[CSS_BOTTOM];
+		for (side = 0; side < 4; side++)
+			row->padding[side] = padding[side];
+		row->x = margin[CSS_LEFT];
+		row->inset = margin[CSS_RIGHT];
+		if (nested) {
+			row->x += group_x;
+			row->inset += group_inset;
+		}
+		row->text_x = padding[CSS_LEFT];
+		row->text_y = padding[CSS_TOP];
+		row->line = line;
+		if (nested) {
+			y = state.group_cursor + list_collapse(state.group_margin, margin[CSS_TOP]);
+			state.group_cursor = y + row->height;
+			state.group_margin = margin[CSS_BOTTOM];
+		} else {
+			y = state.cursor + list_collapse(state.margin, margin[CSS_TOP]);
+			state.cursor = y + row->height;
+			state.margin = margin[CSS_BOTTOM];
+		}
+		row->y = y;
+		if (row->height > item)
+			item = row->height;
+		error = list_label_width(tree, style, &select_font, row, node, style->text_transform, &width);
+		if (error != 0)
+			break;
+		width += row->x + padding[CSS_LEFT] + padding[CSS_RIGHT] + row->inset;
+		if (width > rows->widest)
+			rows->widest = width;
+	}
+	list_group_close(&state);
+	free(group_style);
+	free(own);
+	if (error != 0)
+		return error;
+
+	/* The rows' extent, and the row's height: an empty list box's is a normal row less its pixel. */
+	rows->total = state.cursor + state.margin;
+	rows->item = item;
+	if (rows->count == 0) {
+		error = layout_control_list_row(tree->text, style, &height);
+		if (error != 0)
+			return error;
+		rows->item = height - unit;
+	}
+	box->list_rows = rows;
+	return 0;
+}
+
+/* Finds the row a node (an option or an optgroup) is in a list box's rows; NULL when it has none. */
+const struct layout_list_row *
+layout_list_row_find(
+	const struct layout_list_rows *rows,
+	const struct dom_node *node)
+{
+	size_t index;
+
+	if (rows == NULL)
+		return NULL;
+	for (index = 0; index < rows->count; index++) {
+		if (rows->row[index].node == node)
+			return &rows->row[index];
+	}
+	return NULL;
+}
+
+/* Takes the next row if it is the node's (a walk over the live options in order passes by the rows that were left out). */
+const struct layout_list_row *
+layout_list_row_match(
+	const struct layout_list_rows *rows,
+	const struct dom_node *node,
+	size_t *cursor)
+{
+	if (rows == NULL || *cursor >= rows->count || rows->row[*cursor].node != node)
+		return NULL;
+	return &rows->row[(*cursor)++];
+}
+
+/* Picks the font a row's label is drawn in: the select's own when the row's size and weight are the same, else the select's face at the row's. */
+void
+layout_list_row_font(
+	struct text_system *text,
+	const struct css_style *select_style,
+	const struct text_font *select_font,
+	const struct layout_list_row *row,
+	struct text_font *font)
+{
+	int monospace;
+
+	if (row->font_size == select_style->font_size && row->font_weight == (int)select_style->font_weight) {
+		*font = *select_font;
+		return;
+	}
+	monospace = 0;
+	if (select_style->generic_family == CSS_FAMILY_MONOSPACE)
+		monospace = 1;
+	text_select_font(text, monospace, row->font_size, row->font_weight, font);
+	layout_font_language(select_style, font);
+}
 /* Measures the widest option label of a select (through its optgroups). */
 static int
 control_widest_option(

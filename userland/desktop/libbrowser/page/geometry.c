@@ -132,7 +132,7 @@ static int geometry_child_size(const struct bind_window *window, double zoom, in
 static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
 static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
-static void geometry_list_box_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
+static void geometry_list_box_size(const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_lines_overflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static int geometry_layout(struct page *page);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
@@ -2285,7 +2285,7 @@ geometry_tree_box_layout(
 
 	/* A list box scrolls over its rows. */
 	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_SELECT && node->type == DOM_ELEMENT)
-		geometry_list_box_size(tree, first, (struct dom_element *)node, box);
+		geometry_list_box_size(first, (struct dom_element *)node, box);
 
 	/* A textarea scrolls over the lines of its value. */
 	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_TEXTAREA &&
@@ -2351,45 +2351,19 @@ geometry_list_row(
 	struct dom_node *node,
 	struct bind_box *box)
 {
-	struct dom_node *row;
+	const struct layout_list_row *entry;
 	struct layout_rect rect;
 	struct bind_box held;
 	layout_unit left;
 	layout_unit top;
-	layout_unit height;
 	layout_unit bar;
 	double zoom;
-	double unit;
-	long index;
-	long count;
-	int nested;
-	int inside;
-	int option;
 
-	/* The select's box, where its rows start and how tall one is. */
-	option = dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION);
+	/* The select's box, and the row its layout gave the node (a row display: none has none). */
 	if (first == NULL || first->control != DOM_CONTROL_SELECT || !page_box_content_origin(tree, first, select, &left, &top))
 		return 0;
-	if (layout_control_list_row(tree->text, first->style, &height) != 0 || height <= 0)
-		return 0;
-
-	/* The rows before it, and the rows it takes: one, and an optgroup's options too. */
-	index = 0;
-	count = 0;
-	inside = 0;
-	for (row = dom_select_row_next(select, NULL, &nested); row != NULL; row = dom_select_row_next(select, row, &nested)) {
-		if (row == node) {
-			count = 1;
-			inside = nested;
-		} else if (count == 0) {
-			index++;
-		} else if (nested && row->parent == node) {
-			count++;
-		} else {
-			break;
-		}
-	}
-	if (count == 0 || index > INT_MAX / height - count)
+	entry = layout_list_row_find(first->list_rows, node);
+	if (entry == NULL)
 		return 0;
 
 	/* What it shares with the select: the zoom, the writing mode, the transforms and being fixed to the viewport. */
@@ -2406,10 +2380,12 @@ geometry_list_row(
 	/* The row's rectangle, where the layout places it and where it is painted. */
 	zoom = geometry_box_zoom(first);
 	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * first->style->zoom_eff);
-	rect.x = left;
-	rect.y = top + (layout_unit)index * height - layout_from_px((float)(((struct dom_element *)select)->scroll_y * first->style->zoom_eff));
-	rect.width = first->width > bar ? first->width - bar : 0;
-	rect.height = (layout_unit)count * height;
+	rect.x = left + entry->x;
+	rect.y = top + entry->y - layout_from_px((float)(((struct dom_element *)select)->scroll_y * first->style->zoom_eff));
+	rect.width = first->width - bar - entry->x - entry->inset;
+	if (rect.width < 0)
+		rect.width = 0;
+	rect.height = entry->height;
 	box->x = layout_to_px(rect.x) / zoom;
 	box->y = layout_to_px(rect.y) / zoom;
 	box->width = layout_to_px(rect.width) / zoom;
@@ -2425,15 +2401,13 @@ geometry_list_row(
 	box->drawn.height = layout_to_px(rect.height);
 	geometry_rect_unscale(&box->drawn, zoom);
 
-	/* A block without borders; an option's text is drawn past its start and a pixel is left below it (its style tells its own). */
+	/* A block without borders, with the paddings its style gave (its style tells its own). */
 	box->block = 1;
 	box->spacing_styled = 1;
-	if (option) {
-		unit = (double)first->style->zoom_eff / zoom;
-		box->padding_left = (double)(inside ? LAYOUT_LIST_NESTED : LAYOUT_LIST_START) * unit;
-		box->padding_right = (double)LAYOUT_LIST_START * unit;
-		box->padding_bottom = unit;
-	}
+	box->padding_top = layout_to_px(entry->padding[CSS_TOP]) / zoom;
+	box->padding_right = layout_to_px(entry->padding[CSS_RIGHT]) / zoom;
+	box->padding_bottom = layout_to_px(entry->padding[CSS_BOTTOM]) / zoom;
+	box->padding_left = layout_to_px(entry->padding[CSS_LEFT]) / zoom;
 
 	/* Succeeded: the row. */
 	return 1;
@@ -3630,21 +3604,19 @@ page_touch_action(
 /* Writes what a list box scrolls over: its rows, below its padding box's top (a select drawn as a drop-down menu scrolls over nothing). */
 static void
 geometry_list_box_size(
-	const struct layout_tree *tree,
 	const struct layout_box *first,
 	struct dom_element *element,
 	struct bind_box *box)
 {
-	layout_unit row;
 	layout_unit padding;
 	double rows;
 
 	if (dom_select_list_rows(element) == 0)
 		return;
-	if (layout_control_list_row(tree->text, first->style, &row) != 0)
-		return;
 	padding = first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM];
-	rows = (double)dom_select_row_count(&element->node) * layout_to_px(row) + layout_to_px(first->padding[CSS_TOP] + first->padding[CSS_BOTTOM]);
+	rows = layout_to_px(first->padding[CSS_TOP] + first->padding[CSS_BOTTOM]);
+	if (first->list_rows != NULL)
+		rows += layout_to_px(first->list_rows->total);
 	box->scroll_width = layout_to_px(first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT]);
 	box->scroll_height = layout_to_px(padding);
 	if (rows > box->scroll_height)

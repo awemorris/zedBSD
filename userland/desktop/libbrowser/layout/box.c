@@ -1991,6 +1991,11 @@ box_build_element(
 	/* A control's box has the natural size of its text and attributes instead. */
 	if (is_control) {
 		box->replaced = 1;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT && dom_select_list_rows(element) > 0) {
+			error = layout_list_rows_build(tree, css, element, style, box);
+			if (error != 0)
+				goto done;
+		}
 		error = layout_control_measure(tree, box);
 		if (error != 0)
 			goto done;
