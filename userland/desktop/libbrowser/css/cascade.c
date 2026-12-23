@@ -102,6 +102,18 @@ struct cascade_scope_memo {
 	int result;
 };
 
+/* The places of the memo of the directionality :dir() reads (a power of two), and how many elements of one walk up it keeps. */
+#define CASCADE_DIR_MEMO	1024U
+#define CASCADE_DIR_PATH	64U
+
+/* One remembered directionality of an element in a document's tree, current while the document's generation is the one kept. */
+struct cascade_dir_memo {
+	const struct dom_element *element;
+	const struct dom_document *document;
+	uint32_t generation;
+	int direction;
+};
+
 /* How deep a subtree is searched to drop its styles before every kept style is dropped instead. */
 #define CASCADE_DROP_DEPTH		2000U
 
@@ -474,6 +486,8 @@ struct cascade_work {
 	 */
 	struct cascade_scope_memo *scope_memo;
 	uint32_t scope_generation;
+	/* The directionality of the elements :dir() asked of (cascade_directionality; allocated when first used, NULL before). */
+	struct cascade_dir_memo *dir_memo;
 	/* Whether the pass of a link's visited color is being made, and whether the cascade looked at a link's :link or :visited (only then can that pass give another color). */
 	int visited_pass;
 	int visited_looked;
@@ -1330,8 +1344,10 @@ cascade_work_release(
 	free(work->filter);
 	free(work->scope_memo);
 	free(work->custom_memo);
+	free(work->dir_memo);
 	work->filter = NULL;
 	work->scope_memo = NULL;
+	work->dir_memo = NULL;
 	work->custom_memo = NULL;
 	cascade_hints_release(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE]);
@@ -5944,34 +5960,77 @@ cascade_auto_direction_mark(
 
 /*
  * The directionality :dir() reads: the element's own dir, the first strong character of its text when auto, a telephone input
- * left to right, otherwise that of its parent element (the host above a shadow tree); left to right at the top.
+ * left to right, otherwise that of its parent element (the host above a shadow tree); left to right at the top.  Every element
+ * walked is remembered with the answer while the document's generation stays (each change of a tree moves it on), so that the
+ * elements below ask once; only those in a document's tree, since one out of it may be dropped and another made in its place.
  */
 static int
 cascade_directionality(
+	struct css_engine *engine,
 	const struct dom_element *element)
 {
+	const struct dom_element *path[CASCADE_DIR_PATH];
+	const struct dom_document *document;
 	const struct dom_node *parent;
 	const struct vm_string *type;
+	struct cascade_dir_memo *slot;
+	uint32_t generation;
+	size_t count;
 	int state;
+	int kept;
 
+	/* The table, made the first time it is needed (without one, every answer is worked out); the generation read before the walk. */
+	if (engine->work.dir_memo == NULL)
+		engine->work.dir_memo = calloc(CASCADE_DIR_MEMO, sizeof(*engine->work.dir_memo));
+	document = element->node.document;
+	generation = document->generation;
+	count = 0;
+	kept = 0;
 	for (;;) {
+		slot = engine->work.dir_memo == NULL ? NULL :
+		    &engine->work.dir_memo[(((uintptr_t)element >> 4) * 2654435761U) & (CASCADE_DIR_MEMO - 1U)];
+		if (slot != NULL && slot->element == element && slot->document == document && slot->generation == generation) {
+			state = slot->direction;
+			kept = 1;
+			break;
+		}
+		if (count < CASCADE_DIR_PATH)
+			path[count++] = element;
 		state = cascade_dir_state(element);
 		if (state == CASCADE_DIR_LTR || state == CASCADE_DIR_RTL)
-			return state;
-		if (state == CASCADE_DIR_AUTO)
-			return cascade_auto_direction(element);
+			break;
+		if (state == CASCADE_DIR_AUTO) {
+			state = cascade_auto_direction(element);
+			break;
+		}
 		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT) {
 			type = dom_attribute_ascii(element, "type");
-			if (type != NULL && cascade_ascii_is(type, "tel"))
-				return CASCADE_DIR_LTR;
+			if (type != NULL && cascade_ascii_is(type, "tel")) {
+				state = CASCADE_DIR_LTR;
+				break;
+			}
 		}
 		parent = element->node.parent;
 		if (parent != NULL && parent->type != DOM_ELEMENT && dom_shadow_host(parent) != NULL)
 			parent = &dom_shadow_host(parent)->node;
-		if (parent == NULL || parent->type != DOM_ELEMENT)
-			return CASCADE_DIR_LTR;
+		if (parent == NULL || parent->type != DOM_ELEMENT) {
+			state = CASCADE_DIR_LTR;
+			break;
+		}
 		element = (const struct dom_element *)parent;
 	}
+
+	/* The elements walked take the answer (those below a remembered one are in the tree as it is). */
+	if (count != 0 && engine->work.dir_memo != NULL && (kept || dom_is_connected(&element->node))) {
+		while (count-- != 0) {
+			slot = &engine->work.dir_memo[(((uintptr_t)path[count] >> 4) * 2654435761U) & (CASCADE_DIR_MEMO - 1U)];
+			slot->element = path[count];
+			slot->document = document;
+			slot->generation = generation;
+			slot->direction = state;
+		}
+	}
+	return state;
 }
 
 /*
@@ -11397,7 +11456,7 @@ cascade_pseudo_class(
 		matches = cascade_language(element, simple->value);
 		return matches;
 	case CSS_PSEUDO_DIR:
-		return simple->nth_a != CASCADE_DIR_NONE && cascade_directionality(element) == simple->nth_a;
+		return simple->nth_a != CASCADE_DIR_NONE && cascade_directionality(engine, element) == simple->nth_a;
 	case CSS_PSEUDO_EMPTY:
 		/* Elements and text containing any data prevent structural emptiness. */
 		for (child = element->node.first_child; child != NULL; child = child->next) {
