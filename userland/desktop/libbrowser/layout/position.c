@@ -1527,7 +1527,7 @@ position_row_item(
 				return error;
 		}
 		if (least < 0) {
-			error = layout_min_content(tree, item, &least);
+			error = layout_flex_item_width(tree, box, item, layout_min_content, &least);
 			if (error != 0)
 				return error;
 		}
