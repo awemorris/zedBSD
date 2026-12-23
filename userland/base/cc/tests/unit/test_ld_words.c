@@ -8,7 +8,8 @@
 /*
  * Unit tests of the words that say how libraries and missing names are treated: --as-needed
  * and --no-as-needed, --push-state and --pop-state, --no-undefined, -z defs and -z undefs,
- * --fatal-warnings, -O with a level, and -export-dynamic.
+ * --fatal-warnings, -O with a level, and -export-dynamic; and of what -l finds for a
+ * relocatable output.
  *
  * Each test gives a command line to the linker's own option reader and to lk_link, on
  * x86_64, arm64 and riscv64, with small objects and shared objects made here with the tree's
@@ -595,6 +596,172 @@ test_kind_in_state(void)
 	}
 }
 
+/* Writes one of the assembled fixtures as the only member of an archive at path. */
+static void
+write_archive(
+	const char *path,
+	const char *text)
+{
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	FILE *file;
+
+	/* The member. */
+	object = assemble(text);
+	zc_diag_init(&diag, "as", stderr);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+
+	/* The archive's first line, the member's header of 60 bytes, and the member padded to an even size. */
+	file = fopen(path, "wb");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		fprintf(file, "!<arch>\n%-16s%-12d%-6d%-6d%-8s%-10lu`\n", "member.o/", 0, 0, 0, "644", (unsigned long)image.length);
+		CHECK_U64(fwrite(image.data, 1, image.length, file), image.length);
+		if ((image.length & 1U) != 0)
+			fputc('\n', file);
+		fclose(file);
+	}
+
+	/* Frees the member. */
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+}
+
+/* Runs the ld program with the words for an output, keeps what it says in text, and returns its exit status. */
+static int
+run_ld(
+	const char *binary,
+	const char *arguments,
+	const char *output,
+	char *text)
+{
+	char command[4096];
+	FILE *pipe_file;
+	size_t length;
+	int status;
+
+	/* The output of an earlier run must not be taken for this one's. */
+	remove(output);
+	CHECK(strlen(binary) + strlen(arguments) + strlen(output) + 64 < sizeof(command));
+	sprintf(command, "'%s/ld' --target=%s %s -o '%s' 2>&1", binary, target->name, arguments, output);
+	pipe_file = popen(command, "r");
+	CHECK(pipe_file != NULL);
+	if (pipe_file == NULL)
+		return -1;
+	length = fread(text, 1, TEXT_MAX - 1U, pipe_file);
+	text[length] = '\0';
+	status = pclose(pipe_file);
+
+	/* The exit status is above the low byte. */
+	return (status >> 8) & 0xff;
+}
+
+/* A relocatable output takes the archive of a library, wherever -r stands, and never its shared object. */
+static void
+test_library_of_relocatable(void)
+{
+	static const char *const lines[] = {
+		"-r '%s' -L '%s' -lzccw%lu",
+		"'%s' -L '%s' -lzccw%lu -r",
+		"--relocatable '%s' -L '%s' -lzccw%lu",
+		"-r -Bdynamic '%s' -L '%s' -lzccw%lu",
+		"-Bdynamic -r '%s' -L '%s' -lzccw%lu",
+		"-r '%s' -L '%s' --as-needed -lzccw%lu"
+	};
+	const char *binary;
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_obj joined;
+	struct zc_buf image;
+	char main_path[PATH_MAX_HERE];
+	char shared_path[PATH_MAX_HERE];
+	char archive_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char arguments[2048];
+	char text[TEXT_MAX];
+	uint32_t found;
+	unsigned long process;
+	size_t index;
+	int status;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* An object that calls a, and a library that defines it in both forms. */
+	process = (unsigned long)getpid();
+	file_name(main_path, "lib-main.o");
+	file_name(output, "lib-out");
+	sprintf(shared_path, "%s/libzccw%lu.so", directory, process);
+	sprintf(archive_path, "%s/libzccw%lu.a", directory, process);
+	object = assemble(".text\n.globl _start\n_start:\nCALL a\n");
+	zc_diag_init(&diag, "as", stderr);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+	CHECK_I64(zc_file_write(main_path, image.data, image.length, 0644), 0);
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+	write_archive(archive_path, ".text\n.globl a\n.type a,@function\na:\n");
+	sprintf(arguments, "-shared --whole-archive '%s'", archive_path);
+	CHECK_I64(run_ld(binary, arguments, shared_path, text), 0);
+
+	/* The archive's member is joined, so its name is defined in the output. */
+	for (index = 0; index < sizeof(lines) / sizeof(lines[0]); index++) {
+		sprintf(arguments, lines[index], main_path, directory, process);
+		status = run_ld(binary, arguments, output, text);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			fprintf(stderr, "%s: %s: %s", target->name, arguments, text);
+			continue;
+		}
+		zc_buf_init(&image);
+		CHECK_I64(zc_file_read(output, &image), 0);
+		zc_obj_init(&joined, NULL);
+		CHECK_I64(zc_elf_read(image.data, image.length, output, target, &joined, &diag), 0);
+		CHECK_U64(joined.elf_type, ZC_ET_REL);
+		found = zc_obj_find_symbol(&joined, "a");
+		CHECK(found != ZC_OBJ_NONE);
+		if (found != ZC_OBJ_NONE)
+			CHECK(zc_obj_symbol_at(&joined, found)->section != ZC_OBJ_UNDEF);
+		zc_obj_free(&joined);
+		zc_buf_free(&image);
+	}
+
+	/* An executable still takes the shared object, which leaves the name to the loader. */
+	sprintf(arguments, "'%s' -L '%s' -lzccw%lu", main_path, directory, process);
+	CHECK_I64(run_ld(binary, arguments, output, text), 0);
+	zc_buf_init(&image);
+	CHECK_I64(zc_file_read(output, &image), 0);
+	zc_obj_init(&joined, NULL);
+	CHECK_I64(zc_elf_read(image.data, image.length, output, target, &joined, &diag), 0);
+	found = zc_obj_find_symbol(&joined, "a");
+	CHECK(found != ZC_OBJ_NONE);
+	if (found != ZC_OBJ_NONE)
+		CHECK_U64(zc_obj_symbol_at(&joined, found)->section, ZC_OBJ_UNDEF);
+	zc_obj_free(&joined);
+	zc_buf_free(&image);
+
+	/* A library that has only a shared object is not found, and the shared object named as a file is an error. */
+	remove(archive_path);
+	sprintf(arguments, "-r '%s' -L '%s' -lzccw%lu", main_path, directory, process);
+	CHECK_I64(run_ld(binary, arguments, output, text), 1);
+	CHECK(strstr(text, "cannot find -lzccw") != NULL);
+	sprintf(arguments, "-r '%s' '%s'", main_path, shared_path);
+	CHECK_I64(run_ld(binary, arguments, output, text), 1);
+	CHECK(strstr(text, "cannot link a shared object into a relocatable output") != NULL);
+
+	/* Removes the files. */
+	remove(main_path);
+	remove(shared_path);
+	remove(output);
+}
+
 /* A weak reference does not make a shared object needed, and stays a weak import when the object is dropped. */
 static void
 test_weak_reference(void)
@@ -787,6 +954,7 @@ main(void)
 		test_as_needed();
 		test_states();
 		test_kind_in_state();
+		test_library_of_relocatable();
 		test_weak_reference();
 		test_no_undefined();
 		test_fatal_warnings();

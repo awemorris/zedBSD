@@ -164,11 +164,13 @@ parse_arguments(
 	char *path;
 	size_t position;
 	int static_link;
+	int relocatable;
 	int status;
 	int failed;
 
 	/* The directories named with -L apply to every -l, wherever they stand, and the kind of output decides whether shared objects are looked for, so both are read first. */
 	static_link = 0;
+	relocatable = 0;
 	for (position = 1; (int)position < argc; position++) {
 		word = argv[position];
 		if (strcmp(word, "-L") == 0 && (int)position + 1 < argc) {
@@ -187,8 +189,14 @@ parse_arguments(
 		} else if (strcmp(word, "-pie") == 0 || strcmp(word, "-Bdynamic") == 0) {
 			options->kind = LK_OUTPUT_PIE;
 			static_link = 0;
+		} else if (strcmp(word, "-r") == 0 || strcmp(word, "--relocatable") == 0) {
+			relocatable = 1;
 		}
 	}
+
+	/* A relocatable output wins over the other kinds and cannot hold a shared object, so its libraries are archives only. */
+	if (relocatable != 0)
+		static_link = 1;
 
 	/* Takes the words in order: operands and libraries become inputs in that order. */
 	failed = 0;
@@ -331,7 +339,7 @@ find_library(
 			continue;
 		}
 
-		/* The shared object, unless the output is static, then the archive. */
+		/* The shared object, unless the output takes archives only, then the archive. */
 		length = strlen(name) + 8U;
 		file_name = zc_xmalloc(length);
 		for (round = 0; round < 2; round++) {

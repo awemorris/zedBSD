@@ -1088,7 +1088,9 @@ Each directory is searched in turn for
 .BI lib name .so
 and then
 .BI lib name .a
-(only the archive when the link is static): first the
+(only the archive when the link is static or makes a relocatable object with
+.BR \-r ):
+first the
 .B \-L
 directories in the order they are written, then the
 .B usr/lib

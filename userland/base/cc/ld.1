@@ -267,7 +267,9 @@ Names are resolved as in any link.
 A name that no input defines stays undefined, and a common symbol stays common.
 Every local symbol of the inputs is kept, except that the section symbols of
 one output section are made one symbol.
-A shared object among the inputs is an error.
+A shared object among the inputs is an error, and
+.B \-l
+looks for archives only.
 Archive members are read as the options of
 .B \-\-whole\-archive
 say.
@@ -408,7 +410,7 @@ means the file
 .BI lib name .so
 and then the file
 .BI lib name .a
-(only the second for a static link), and
+(only the second for a static link and for a relocatable output), and
 .BI \-l :file
 means the file
 .I file
