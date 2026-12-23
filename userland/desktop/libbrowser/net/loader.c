@@ -618,6 +618,33 @@ net_request_cancelled(
 }
 
 /*
+ * Tells whether a request has ended and waits for the dispatch that calls its
+ * callback, for its client's thread.
+ */
+int
+net_request_ended(
+	const struct net_request *request)
+{
+	struct net_loader *loader;
+	int ended;
+
+	/* One called back already, or one whose callback is never called. */
+	if (request->delivered || request->dropped)
+		return 0;
+
+	/* The network thread says that it ended under the lock. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	ended = request->finished;
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* Whether its callback is to come. */
+	return ended;
+}
+
+/*
  * Lets a speculative request that something now needs wait for its place
  * as the others do (it went behind them, net_send); one that has its place
  * already goes on as it is.

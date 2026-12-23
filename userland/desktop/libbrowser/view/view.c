@@ -563,7 +563,9 @@ static int view_prefetch_unkeep(struct browser_view *view, struct view_prefetch_
 static void view_prefetch_free(struct wb_vector *scripts);
 static void view_prefetch_free_one(struct view_prefetch_script *script);
 static void view_preloads_free(struct browser_view *view, int all);
+static int view_prefetch_waiting(const struct browser_view *view);
 static size_t view_parse_cut(const struct browser_view *view, int *complete);
+static size_t view_parse_piece(const struct browser_view *view, size_t cut);
 static int view_parse_due(const struct browser_view *view);
 static void view_parse_advance(struct browser_view *view);
 static void view_parse_discard(struct browser_view *view);
@@ -7420,6 +7422,33 @@ view_prefetch_hand(
 }
 
 /*
+ * Tells whether a resource fetched ahead for the document that is parsed has
+ * come and waits for its callback (view_prefetch_arrived), which a round that
+ * ran out of its time left to the next one.
+ */
+static int
+view_prefetch_waiting(
+	const struct browser_view *view)
+{
+	const struct view_prefetch_script *script;
+	size_t index;
+	int ended;
+
+	/* Any whose request ended and that the page does not have. */
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(const struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (script->arrived || script->request == NULL)
+			continue;
+		ended = net_request_ended(script->request);
+		if (ended)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
  * Tells how far the parse of the document that arrived can go with what came:
  * the offset of the first tag of a script or a sheet the parser needs when it
  * reaches it that has not come (the document's length when none is missing).
@@ -7451,6 +7480,44 @@ view_parse_cut(
 	if (!view->parsing_pieces && !*complete)
 		cut = 0;
 	return cut;
+}
+
+/*
+ * Tells how much of the document that can be fed (up to cut) is fed at once:
+ * while a resource fetched ahead has not come, up to the tag of the next one,
+ * so that what comes during the feed is handed over soon; else all of it.
+ */
+static size_t
+view_parse_piece(
+	const struct browser_view *view,
+	size_t cut)
+{
+	const struct view_prefetch_script *script;
+	size_t piece;
+	size_t index;
+	int coming;
+
+	/* Text that is read only as a whole. */
+	if (!view->parsing_pieces)
+		return cut;
+
+	/* The first tag after what was fed, and whether anything is to come. */
+	piece = cut;
+	coming = 0;
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(const struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (!script->arrived && script->request != NULL)
+			coming = 1;
+		if (script->offset > view->parsing->parse_fed && script->offset < piece)
+			piece = script->offset;
+	}
+
+	/* Everything came: nothing would be handed over between the pieces. */
+	if (!coming)
+		return cut;
+
+	/* Succeeded: up to that tag. */
+	return piece;
 }
 
 /* Tells whether the parse of the document that arrived has something to do now: more of it to feed, or its end. */
@@ -7491,12 +7558,22 @@ view_parse_advance(
 	char *url;
 	size_t cut;
 	int complete;
+	int waiting;
 	int error;
 
 	/* Nothing parses; or a feed is under way, whose scripts reached here again (the feed goes on by itself, and a page that arrived meanwhile waits for the next call). */
 	if (view->parsing == NULL || view->parsing_feeding != NULL)
 		return;
 	page = view->parsing;
+
+	/*
+	 * What came for it is handed over first, by the rounds after this one: a
+	 * large script or a sheet is parsed on another thread meanwhile, which
+	 * would only begin after a feed that may run to the document's end.
+	 */
+	waiting = view_prefetch_waiting(view);
+	if (waiting && !page->parse_aborted)
+		return;
 	view->parsing_feeding = page;
 	error = 0;
 
@@ -7512,8 +7589,13 @@ view_parse_advance(
 		}
 		cut = view_parse_cut(view, &complete);
 		if (cut > page->parse_fed) {
-			error = page_load_feed(page, cut);
+			error = page_load_feed(page, view_parse_piece(view, cut));
 			if (error != 0 || view->parsing != page)
+				break;
+
+			/* What came during the feed is handed over before it goes on. */
+			waiting = view_prefetch_waiting(view);
+			if (waiting && !page->parse_aborted)
 				break;
 			continue;
 		}
