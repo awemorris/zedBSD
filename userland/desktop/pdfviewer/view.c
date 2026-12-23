@@ -39,6 +39,8 @@
 
 #include "viewer.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <math.h>
 #include <stdarg.h>
@@ -273,10 +275,20 @@ pv_app_event(
 	struct pv_event local;
 	int sidebar;
 	int taken;
+	int shown;
 
-	/* Each key pressed or repeated is logged for the tests (BUG-111). */
-	if (event->type == PV_EVENT_KEY && event->pressed)
-		pv_log("KEY key=%u modifiers=%u repeat=%d", event->key, event->modifiers, event->repeat);
+	/*
+	 * Each key pressed or repeated is logged for the tests, except on the
+	 * password card, whose keys make the password.  A key's code tells what
+	 * was typed, so it is written only when asked for.
+	 */
+	if (event->type == PV_EVENT_KEY && event->pressed && !app->asking_password) {
+		shown = typed_log_shown();
+		if (shown)
+			pv_log("KEY key=%u modifiers=%u repeat=%d", event->key, event->modifiers, event->repeat);
+		else
+			pv_log("KEY modifiers=%u repeat=%d", event->modifiers, event->repeat);
+	}
 
 	/*
 	 * A key held repeats only where more of the same makes sense (moving,
