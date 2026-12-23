@@ -78,7 +78,8 @@ static layout_unit flex_ratio_definite_length(const struct css_length *length, l
 static layout_unit flex_ratio_cross_size(struct layout_tree *tree, const struct layout_box *container, const struct layout_box *child, int row);
 static layout_unit flex_ratio_main_size(const struct layout_box *box, int row, layout_unit cross);
 static int flex_ratio_minimum(struct layout_tree *tree, struct layout_box *container, struct flex_item *item, int row, layout_unit available);
-static int flex_auto_minimums(struct layout_tree *tree, struct layout_box *box, int row, struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
+static int flex_auto_minimums(struct layout_tree *tree, struct layout_box *box, int row, struct flex_item *items, size_t count, layout_unit available);
+static int flex_auto_minimum(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
 static int flex_content_height(struct layout_tree *tree, struct layout_box *box, struct layout_box *child, layout_unit *height);
 static int flex_min_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 static void flex_grow(struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
@@ -87,8 +88,12 @@ static void flex_resolve(struct flex_item *items, size_t count, layout_unit avai
 static int flex_lay_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row);
 static int flex_lay_sized(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row);
 static int flex_relay_cross(struct layout_tree *tree, struct layout_box *box, struct flex_item *items, size_t count, int row, layout_unit line_cross, layout_unit percentage_basis);
+static int flex_relay_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit line_cross, layout_unit percentage_basis);
+static int flex_relay_cross_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit line_cross, layout_unit percentage_basis);
+static int flex_relay_stale_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row);
 static layout_unit flex_divide_nearest(layout_unit numerator, layout_unit denominator);
 static int flex_relay_column(struct layout_tree *tree, struct layout_box *box, struct flex_item *items, size_t count, layout_unit line_cross);
+static int flex_relay_column_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, layout_unit line_cross);
 static void flex_static_positions(struct layout_box *box, int row, layout_unit content_height);
 static void flex_place_line(struct layout_box *box, struct flex_item *items, size_t count, int row, layout_unit available, layout_unit gap, layout_unit cross_start, layout_unit line_cross);
 static layout_unit flex_cross_outer(const struct layout_box *item, int row);
@@ -1258,7 +1263,7 @@ flex_layout(
 	 */
 	if (!row && !wrap && count != 0 && box->style->height.unit == CSS_UNIT_AUTO &&
 	    (box->style->min_height.unit == CSS_UNIT_PX || box->style->max_height.unit == CSS_UNIT_PX)) {
-		error = flex_auto_minimums(tree, box, row, items, count, -1, gap_main);
+		error = flex_auto_minimums(tree, box, row, items, count, -1);
 		if (error != 0) {
 			free(items);
 			return error;
@@ -1312,7 +1317,7 @@ flex_layout(
 	}
 	/* A wrapping column breaks lines by the items' hypothetical sizes, which hold their automatic minimums. */
 	if (wrap && !row && available >= 0 && count != 0) {
-		error = flex_auto_minimums(tree, box, row, items, count, available, gap_main);
+		error = flex_auto_minimums(tree, box, row, items, count, available);
 		if (error != 0) {
 			free(lines);
 			free(items);
@@ -1335,7 +1340,7 @@ flex_layout(
 		}
 
 		/* The automatic minimums of a line that has to shrink. */
-		error = flex_auto_minimums(tree, box, row, items + start, end - start, available, gap_main);
+		error = flex_auto_minimums(tree, box, row, items + start, end - start, available);
 		if (error != 0) {
 			free(lines);
 			free(items);
@@ -1358,7 +1363,10 @@ flex_layout(
 				free(items);
 				return error;
 			}
+		}
 
+		/* What the line takes of its items, each as laid out. */
+		for (index = start; index < end; index++) {
 			/* The line is as thick as its thickest item. */
 			cross = flex_cross_outer(items[index].box, row);
 			if (cross > line_cross)
@@ -3001,121 +3009,137 @@ flex_auto_minimums(
 	int row,
 	struct flex_item *items,
 	size_t count,
-	layout_unit available,
-	layout_unit gap)
+	layout_unit available)
+{
+	size_t index;
+	int error;
+
+	/* Each item on its own, in the order of the line. */
+	for (index = 0; index < count; index++) {
+		error = flex_auto_minimum(tree, box, &items[index], row, available);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the minimums are known. */
+	return 0;
+}
+
+/*
+ * Finds the automatic minimum of one item and raises its size to it.
+ * It writes the item, its box and what is below it, and nothing of the
+ * container or of the other items.
+ */
+static int
+flex_auto_minimum(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct flex_item *item,
+	int row,
+	layout_unit available)
 {
 	struct layout_profile *profile;
 	struct layout_box *child;
 	const struct css_length *size;
 	int64_t began;
-	layout_unit used;
 	layout_unit least;
 	layout_unit given;
-	size_t index;
 	int measuring_only;
 	int error;
 
+	/* Only an automatic minimum is found. */
+	if (!item->auto_minimum)
+		return 0;
+	child = item->box;
+
 	/* A row line without a definite size does not flex (a column's minimums always hold). */
 	measuring_only = row && available < 0;
-	used = 0;
-	for (index = 0; index < count; index++)
-		used += items[index].size + items[index].frame + items[index].margin_start + items[index].margin_end;
-	if (count > 1)
-		used += gap * (layout_unit)(count - 1U);
-	(void)used;
 
-	/* Each item whose minimum is automatic. */
-	for (index = 0; index < count; index++) {
-		if (!items[index].auto_minimum)
-			continue;
-		child = items[index].box;
+	/* With no room to flex in, only an item whose basis is its own gets its size raised to its content's narrowest. */
+	if (measuring_only && (child->style->flex_basis.unit == CSS_UNIT_AUTO || child->style->flex_basis.unit == CSS_UNIT_CONTENT))
+		return 0;
 
-		/* With no room to flex in, only an item whose basis is its own gets its size raised to its content's narrowest. */
-		if (measuring_only && (child->style->flex_basis.unit == CSS_UNIT_AUTO || child->style->flex_basis.unit == CSS_UNIT_CONTENT))
-			continue;
+	/* The content's narrowest width, or a column item's content height at the container's width. */
+	profile = layout_profile_current();
+	began = layout_profile_start(profile);
+	if (row)
+		error = flex_min_content(tree, child, &least);
+	else
+		error = flex_content_height(tree, box, child, &least);
+	layout_profile_add(profile, LAYOUT_PROFILE_M2, began);
+	if (error != 0)
+		return error;
 
-		/* The content's narrowest width, or a column item's content height at the container's width. */
-		profile = layout_profile_current();
-		began = layout_profile_start(profile);
-		if (row)
-			error = flex_min_content(tree, child, &least);
-		else
-			error = flex_content_height(tree, box, child, &least);
-		layout_profile_add(profile, LAYOUT_PROFILE_M2, began);
-		if (error != 0)
-			return error;
+	/* An image's content size suggestion is its natural ratio applied to a definite cross size. */
+	if (child->replaced && child->style->aspect_ratio <= 0.0f &&
+	    child->image != NULL && child->image->width > 0 && child->image->height > 0 &&
+	    (row || !child->image->no_ratio)) {
+		layout_unit cross;
 
-		/* An image's content size suggestion is its natural ratio applied to a definite cross size. */
-		if (child->replaced && child->style->aspect_ratio <= 0.0f &&
-		    child->image != NULL && child->image->width > 0 && child->image->height > 0 &&
-		    (row || !child->image->no_ratio)) {
-			layout_unit cross;
-
-			cross = flex_ratio_cross_size(tree, box, child, row);
-			if (cross >= 0) {
-				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
-					cross -= row ?
-					    child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM] :
-					    child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
-				if (cross < 0)
-					cross = 0;
-				if (row)
-					least = (layout_unit)((double)cross * child->image->width / child->image->height);
-				else
-					least = (layout_unit)((double)cross * child->image->height / child->image->width);
-			} else if (row && child->style->width.unit == CSS_UNIT_PX && child->style->height.unit == CSS_UNIT_AUTO &&
-			    child->style->max_height.unit == CSS_UNIT_NONE && child->style->min_height.unit != CSS_UNIT_PX) {
-				/* Without a definite cross size the picture's own width is its content size. */
-				least = layout_from_px((float)img_natural_width(child->image) * child->style->zoom_eff / layout_image_density(child));
-			} else if (row && child->style->min_height.unit == CSS_UNIT_PX && child->style->height.unit == CSS_UNIT_AUTO &&
-			    child->style->max_height.unit == CSS_UNIT_NONE) {
-				layout_unit minimum_height;
-
-				/* A minimum height carries over to the width through the ratio. */
-				minimum_height = layout_from_px(child->style->min_height.value);
-				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
-					minimum_height -= child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] +
-					    child->border[CSS_BOTTOM];
-				if (minimum_height < 0)
-					minimum_height = 0;
-				least = (layout_unit)((double)minimum_height * child->image->width / child->image->height);
-			}
-		}
-
-		/* A size in pixels that is smaller is the minimum instead. */
-		size = row ? &child->style->width : &child->style->height;
-		if (size->unit == CSS_UNIT_PX || (css_length_relative(size) && available >= 0)) {
-			given = layout_from_px(size->value);
-			if (css_length_relative(size)) {
-				given = layout_length_percent(available, size);
-
-				/* A compressible control (not a button) counts the percentage of its width as zero. */
-				if (row && child->replaced && child->control != DOM_CONTROL_NONE && child->control != DOM_CONTROL_BUTTON &&
-				    child->control != DOM_CONTROL_SUBMIT && child->control != DOM_CONTROL_RESET)
-					given = layout_from_px(size->offset);
-			}
+		cross = flex_ratio_cross_size(tree, box, child, row);
+		if (cross >= 0) {
 			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
-				given -= items[index].frame;
-			if (given < least)
-				least = given;
-		}
+				cross -= row ?
+				    child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM] :
+				    child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
+			if (cross < 0)
+				cross = 0;
+			if (row)
+				least = (layout_unit)((double)cross * child->image->width / child->image->height);
+			else
+				least = (layout_unit)((double)cross * child->image->height / child->image->width);
+		} else if (row && child->style->width.unit == CSS_UNIT_PX && child->style->height.unit == CSS_UNIT_AUTO &&
+		    child->style->max_height.unit == CSS_UNIT_NONE && child->style->min_height.unit != CSS_UNIT_PX) {
+			/* Without a definite cross size the picture's own width is its content size. */
+			least = layout_from_px((float)img_natural_width(child->image) * child->style->zoom_eff / layout_image_density(child));
+		} else if (row && child->style->min_height.unit == CSS_UNIT_PX && child->style->height.unit == CSS_UNIT_AUTO &&
+		    child->style->max_height.unit == CSS_UNIT_NONE) {
+			layout_unit minimum_height;
 
-		/* Within the maximum, and in a row never above the base the item would shrink from. */
-		if (items[index].maximum >= 0 && least > items[index].maximum)
-			least = items[index].maximum;
-		if (least > items[index].minimum)
-			items[index].minimum = least;
-
-		/* The hypothetical size holds the minimum. */
-		if (items[index].size < items[index].minimum) {
-			items[index].size = items[index].minimum;
-			child->flex_hypothetical = items[index].size + items[index].frame + items[index].margin_start + items[index].margin_end;
-			if (child->flex_contribution < child->flex_hypothetical)
-				child->flex_contribution = child->flex_hypothetical;
+			/* A minimum height carries over to the width through the ratio. */
+			minimum_height = layout_from_px(child->style->min_height.value);
+			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+				minimum_height -= child->border[CSS_TOP] + child->padding[CSS_TOP] + child->padding[CSS_BOTTOM] +
+				    child->border[CSS_BOTTOM];
+			if (minimum_height < 0)
+				minimum_height = 0;
+			least = (layout_unit)((double)minimum_height * child->image->width / child->image->height);
 		}
 	}
 
-	/* Succeeded: the minimums are known. */
+	/* A size in pixels that is smaller is the minimum instead. */
+	size = row ? &child->style->width : &child->style->height;
+	if (size->unit == CSS_UNIT_PX || (css_length_relative(size) && available >= 0)) {
+		given = layout_from_px(size->value);
+		if (css_length_relative(size)) {
+			given = layout_length_percent(available, size);
+
+			/* A compressible control (not a button) counts the percentage of its width as zero. */
+			if (row && child->replaced && child->control != DOM_CONTROL_NONE && child->control != DOM_CONTROL_BUTTON &&
+			    child->control != DOM_CONTROL_SUBMIT && child->control != DOM_CONTROL_RESET)
+				given = layout_from_px(size->offset);
+		}
+		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			given -= item->frame;
+		if (given < least)
+			least = given;
+	}
+
+	/* Within the maximum, and in a row never above the base the item would shrink from. */
+	if (item->maximum >= 0 && least > item->maximum)
+		least = item->maximum;
+	if (least > item->minimum)
+		item->minimum = least;
+
+	/* The hypothetical size holds the minimum. */
+	if (item->size < item->minimum) {
+		item->size = item->minimum;
+		child->flex_hypothetical = item->size + item->frame + item->margin_start + item->margin_end;
+		if (child->flex_contribution < child->flex_hypothetical)
+			child->flex_contribution = child->flex_hypothetical;
+	}
+
+	/* Succeeded: the item's minimum is known. */
 	return 0;
 }
 
@@ -3500,71 +3524,97 @@ flex_relay_column(
 	size_t count,
 	layout_unit line_cross)
 {
+	size_t index;
+	int error;
+
+	/* Each item on its own, in the order of the line. */
+	for (index = 0; index < count; index++) {
+		error = flex_relay_column_item(tree, box, &items[index], line_cross);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every item that stretches is as wide as its line. */
+	return 0;
+}
+
+/*
+ * Stretches one auto-width item of a wrapping column to its line's width.
+ * It writes the item, its box and what is below it, and nothing of the
+ * container or of the other items.
+ */
+static int
+flex_relay_column_item(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct flex_item *item,
+	layout_unit line_cross)
+{
 	struct css_style *own;
 	struct flex_sizes saved;
 	struct layout_box *child;
 	layout_unit frame;
 	layout_unit width;
-	size_t index;
 	int error;
 
-	for (index = 0; index < count; index++) {
-		child = items[index].box;
-		if (flex_align_of(box, child) != CSS_ALIGN_STRETCH || child->style->width.unit != CSS_UNIT_AUTO)
-			continue;
+	/* Only an item that stretches and has no width of its own. */
+	child = item->box;
+	if (flex_align_of(box, child) != CSS_ALIGN_STRETCH || child->style->width.unit != CSS_UNIT_AUTO)
+		return 0;
 
-		/* An auto margin across takes the free room: the item is not stretched. */
-		if (child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
-			continue;
-		frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
-		width = line_cross - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT] - frame;
-		if (width < 0)
-			width = 0;
+	/* An auto margin across takes the free room: the item is not stretched. */
+	if (child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		return 0;
+	frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
+	width = line_cross - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT] - frame;
+	if (width < 0)
+		width = 0;
 
-		own = layout_style_w(tree, child);
-		if (own == NULL)
-			return ENOMEM;
+	own = layout_style_w(tree, child);
+	if (own == NULL)
+		return ENOMEM;
 
-		/* The flexed height stays; the width is the line's. */
-		saved.box_sizing = own->box_sizing;
-		saved.width = own->width;
-		saved.min_width = own->min_width;
-		saved.max_width = own->max_width;
-		saved.height = own->height;
-		saved.min_height = own->min_height;
-		saved.max_height = own->max_height;
-		memcpy(saved.margin, own->margin, sizeof(saved.margin));
-		own->box_sizing = CSS_BOX_SIZING_CONTENT;
-		own->width.unit = CSS_UNIT_PX;
-		own->width.value = layout_to_px(width);
-		own->width.offset = 0;
-		own->min_width.unit = CSS_UNIT_PX;
-		own->min_width.value = 0;
-		own->max_width.unit = CSS_UNIT_NONE;
-		own->height.unit = CSS_UNIT_PX;
-		own->height.value = layout_to_px(child->height);
-		own->height.offset = 0;
-		own->min_height.unit = CSS_UNIT_PX;
-		own->min_height.value = 0;
-		own->max_height.unit = CSS_UNIT_NONE;
-		own->margin[CSS_TOP].unit = CSS_UNIT_PX;
-		own->margin[CSS_TOP].value = layout_to_px(items[index].margin_start);
-		own->margin[CSS_TOP].offset = 0;
-		own->margin[CSS_BOTTOM].unit = CSS_UNIT_PX;
-		own->margin[CSS_BOTTOM].value = layout_to_px(items[index].margin_end);
-		own->margin[CSS_BOTTOM].offset = 0;
-		error = flex_item_layout(tree, child, 0, box->width, 0, NULL);
-		own->box_sizing = saved.box_sizing;
-		own->width = saved.width;
-		own->min_width = saved.min_width;
-		own->max_width = saved.max_width;
-		own->height = saved.height;
-		own->min_height = saved.min_height;
-		own->max_height = saved.max_height;
-		memcpy(own->margin, saved.margin, sizeof(saved.margin));
-		if (error != 0)
-			return error;
-	}
+	/* The flexed height stays; the width is the line's. */
+	saved.box_sizing = own->box_sizing;
+	saved.width = own->width;
+	saved.min_width = own->min_width;
+	saved.max_width = own->max_width;
+	saved.height = own->height;
+	saved.min_height = own->min_height;
+	saved.max_height = own->max_height;
+	memcpy(saved.margin, own->margin, sizeof(saved.margin));
+	own->box_sizing = CSS_BOX_SIZING_CONTENT;
+	own->width.unit = CSS_UNIT_PX;
+	own->width.value = layout_to_px(width);
+	own->width.offset = 0;
+	own->min_width.unit = CSS_UNIT_PX;
+	own->min_width.value = 0;
+	own->max_width.unit = CSS_UNIT_NONE;
+	own->height.unit = CSS_UNIT_PX;
+	own->height.value = layout_to_px(child->height);
+	own->height.offset = 0;
+	own->min_height.unit = CSS_UNIT_PX;
+	own->min_height.value = 0;
+	own->max_height.unit = CSS_UNIT_NONE;
+	own->margin[CSS_TOP].unit = CSS_UNIT_PX;
+	own->margin[CSS_TOP].value = layout_to_px(item->margin_start);
+	own->margin[CSS_TOP].offset = 0;
+	own->margin[CSS_BOTTOM].unit = CSS_UNIT_PX;
+	own->margin[CSS_BOTTOM].value = layout_to_px(item->margin_end);
+	own->margin[CSS_BOTTOM].offset = 0;
+	error = flex_item_layout(tree, child, 0, box->width, 0, NULL);
+	own->box_sizing = saved.box_sizing;
+	own->width = saved.width;
+	own->min_width = saved.min_width;
+	own->max_width = saved.max_width;
+	own->height = saved.height;
+	own->min_height = saved.min_height;
+	own->max_height = saved.max_height;
+	memcpy(own->margin, saved.margin, sizeof(saved.margin));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the item is as wide as its line. */
 	return 0;
 }
 
@@ -3586,6 +3636,71 @@ flex_relay_cross(
 	layout_unit line_cross,
 	layout_unit percentage_basis)
 {
+	size_t index;
+	int error;
+
+	/* A single-line column's cross axis is width, which the normal width layout already resolves. */
+	if (!row && box->style->flex_wrap == CSS_FLEX_NOWRAP)
+		return 0;
+	if (!row)
+		return flex_relay_column(tree, box, items, count, line_cross);
+
+	/* Each item on its own, in the order of the line. */
+	for (index = 0; index < count; index++) {
+		error = flex_relay_item(tree, box, &items[index], row, line_cross, percentage_basis);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every applicable item and its descendants use the cross size. */
+	return 0;
+}
+
+/*
+ * Lays one row item out again for the line's cross size, and then the item
+ * a layout before the stretch put back.  It writes the item, its box, what
+ * is below it, the tree's count of stretches left out and its replay depth
+ * (left as it was), and nothing of the container or of the other items.
+ */
+static int
+flex_relay_item(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct flex_item *item,
+	int row,
+	layout_unit line_cross,
+	layout_unit percentage_basis)
+{
+	int error;
+
+	/* The layout at the cross size, where the item needs one. */
+	error = flex_relay_cross_item(tree, box, item, row, line_cross, percentage_basis);
+	if (error != 0)
+		return error;
+
+	/* The check of the item put back comes after, whether or not the first did anything. */
+	error = flex_relay_stale_item(tree, box, item, row);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the item and its descendants use the cross size. */
+	return 0;
+}
+
+/*
+ * Lays one row item out again if it needs the definite cross size.  It
+ * writes the item, its box, what is below it, and the tree's count of
+ * stretches left out, and nothing of the container or of the other items.
+ */
+static int
+flex_relay_cross_item(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct flex_item *item,
+	int row,
+	layout_unit line_cross,
+	layout_unit percentage_basis)
+{
 	struct css_style *own;
 	struct flex_sizes saved;
 	struct layout_box *child;
@@ -3595,184 +3710,194 @@ flex_relay_cross(
 	layout_unit ratio_cross;
 	struct flex_pack before;
 	struct flex_pack after;
-	size_t index;
 	int align;
 	int stretched;
 	int same;
 	int error;
 
-	/* A single-line column's cross axis is width, which the normal width layout already resolves. */
-	if (!row && box->style->flex_wrap == CSS_FLEX_NOWRAP)
-		return 0;
-	if (!row)
-		return flex_relay_column(tree, box, items, count, line_cross);
+	/* The item's box and its frame across. */
+	child = item->box;
+	align = flex_align_of(box, child);
+	frame = child->border[CSS_TOP] + child->padding[CSS_TOP] +
+	    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
 
-	/* Each item that needs the definite cross size is laid out again. */
-	for (index = 0; index < count; index++) {
-		child = items[index].box;
-		align = flex_align_of(box, child);
-		frame = child->border[CSS_TOP] + child->padding[CSS_TOP] +
-		    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+	/* A definite percentage, or an automatic cross size stretched to the line. */
+	stretched = 0;
+	if (css_length_relative(&child->style->height) && percentage_basis >= 0) {
+		height = flex_length(&child->style->height, percentage_basis);
+		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			height -= frame;
+	} else if (child->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
+		/* An auto margin across takes the free space instead: the item is not stretched. */
+		if (child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+			return 0;
 
-		/* A definite percentage, or an automatic cross size stretched to the line. */
-		stretched = 0;
-		if (css_length_relative(&child->style->height) && percentage_basis >= 0) {
-			height = flex_length(&child->style->height, percentage_basis);
+		/* Ratio items with auto cross margins keep their intrinsic height. */
+		if (!child->replaced) {
+			if (child->style->aspect_ratio > 0.0f) {
+				/* An auto margin on either side prevents stretch. */
+				if (child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO)
+					return 0;
+
+				/* The bottom margin has the same ownership of free space. */
+				if (child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+					return 0;
+			}
+		}
+
+		/* Ordinary line stretch remains available when cross sizing is indefinite. */
+		stretched = 1;
+		height = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
+
+		/* A percentage limit of the container's definite height holds the stretch. */
+		if (percentage_basis >= 0 && css_length_relative(&child->style->max_height)) {
+			limit = flex_length(&child->style->max_height, percentage_basis);
 			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
-				height -= frame;
-		} else if (child->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
-			/* An auto margin across takes the free space instead: the item is not stretched. */
-			if (child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
-				continue;
+				limit -= frame;
+			if (height > limit)
+				height = limit;
+		}
 
-			/* Ratio items with auto cross margins keep their intrinsic height. */
-			if (!child->replaced) {
-				if (child->style->aspect_ratio > 0.0f) {
-					/* An auto margin on either side prevents stretch. */
-					if (child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO)
-						continue;
+		/* Preserve the ratio calculation's constrained definite cross size. */
+		if (!child->replaced) {
+			if (child->style->aspect_ratio > 0.0f) {
+				/* The shared helper applies cross min/max and box sizing. */
+				ratio_cross = flex_ratio_cross_size(tree, box, child, row);
+				if (ratio_cross >= 0) {
+					height = ratio_cross;
 
-					/* The bottom margin has the same ownership of free space. */
-					if (child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
-						continue;
+					/* layout_block receives a content-box height below. */
+					if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+						height -= frame;
 				}
 			}
-
-			/* Ordinary line stretch remains available when cross sizing is indefinite. */
-			stretched = 1;
-			height = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
-
-			/* A percentage limit of the container's definite height holds the stretch. */
-			if (percentage_basis >= 0 && css_length_relative(&child->style->max_height)) {
-				limit = flex_length(&child->style->max_height, percentage_basis);
-				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
-					limit -= frame;
-				if (height > limit)
-					height = limit;
-			}
-
-			/* Preserve the ratio calculation's constrained definite cross size. */
-			if (!child->replaced) {
-				if (child->style->aspect_ratio > 0.0f) {
-					/* The shared helper applies cross min/max and box sizing. */
-					ratio_cross = flex_ratio_cross_size(tree, box, child, row);
-					if (ratio_cross >= 0) {
-						height = ratio_cross;
-
-						/* layout_block receives a content-box height below. */
-						if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
-							height -= frame;
-					}
-				}
-			}
-		} else {
-			continue;
 		}
-
-		/* No cross size is negative. */
-		if (height < 0)
-			height = 0;
-
-		/*
-		 * An item stretched to the height it already has, that was last laid out as it is now (its record holds)
-		 * and has nothing that reads the height it is given, is as the layout at that height leaves it.  A table
-		 * is too when it kept the width it was flexed to (what is inside resolves its percentages against the
-		 * width it is given, which is otherwise not the width it came out as).  When verifying it is laid out all
-		 * the same and compared.
-		 */
-		same = stretched && child->style->aspect_ratio <= 0.0f &&
-		    (child->style->min_height.unit == CSS_UNIT_AUTO || child->style->min_height.unit == CSS_UNIT_PX) &&
-		    (child->style->max_height.unit == CSS_UNIT_NONE || child->style->max_height.unit == CSS_UNIT_PX) &&
-		    height == child->height && flex_memo_usable(tree, child) && child->memo != NULL && child->memo->valid &&
-		    child->memo->epoch == tree->memo_epoch && child->memo->state == flex_memo_state(child) &&
-		    (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE ?
-		    child->width == items[index].size && flex_table_definite_free(child, 0) : flex_definite_free(child, 0, 0));
-		memset(&before, 0, sizeof(before));
-		if (same) {
-			if (!flex_memo_verifying()) {
-				tree->memo_stretch++;
-				continue;
-			}
-			flex_pack_box(&before, child, child, 0, 1);
-		}
-
-		own = layout_style_w(tree, child);
-		if (own == NULL) {
-			flex_pack_free(&before);
-			return ENOMEM;
-		}
-
-		/* Keep the flexed content width while giving layout_block a definite content height. */
-		saved.box_sizing = own->box_sizing;
-		saved.width = own->width;
-		saved.min_width = own->min_width;
-		saved.max_width = own->max_width;
-		saved.height = own->height;
-		saved.min_height = own->min_height;
-		saved.max_height = own->max_height;
-		memcpy(saved.margin, own->margin, sizeof(saved.margin));
-		own->box_sizing = CSS_BOX_SIZING_CONTENT;
-		own->width.unit = CSS_UNIT_PX;
-		own->width.value = layout_to_px(child->width);
-		own->width.offset = 0;
-		own->min_width.unit = CSS_UNIT_PX;
-		own->min_width.value = 0;
-		own->max_width.unit = CSS_UNIT_NONE;
-		own->margin[CSS_LEFT].unit = CSS_UNIT_PX;
-		own->margin[CSS_LEFT].value = layout_to_px(items[index].margin_start);
-		own->margin[CSS_LEFT].offset = 0;
-		own->margin[CSS_RIGHT].unit = CSS_UNIT_PX;
-		own->margin[CSS_RIGHT].value = layout_to_px(items[index].margin_end);
-		own->margin[CSS_RIGHT].offset = 0;
-		own->height.unit = CSS_UNIT_PX;
-		own->height.value = layout_to_px(height);
-		own->height.offset = 0;
-		own->min_height.unit = CSS_UNIT_PX;
-		own->min_height.value = 0;
-		own->max_height.unit = CSS_UNIT_NONE;
-		child->table_wrapper_height = saved.height.unit == CSS_UNIT_AUTO &&
-		    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
-		error = flex_item_layout(tree, child, 0, box->width, 0, NULL);
-		child->table_wrapper_height = 0;
-		own->box_sizing = saved.box_sizing;
-		own->width = saved.width;
-		own->min_width = saved.min_width;
-		own->max_width = saved.max_width;
-		own->height = saved.height;
-		own->min_height = saved.min_height;
-		own->max_height = saved.max_height;
-		memcpy(own->margin, saved.margin, sizeof(saved.margin));
-
-		/* What was left out, laid out all the same, is what it was. */
-		if (same) {
-			memset(&after, 0, sizeof(after));
-			flex_pack_box(&after, child, child, 0, 1);
-			if (error == 0 && !before.failed && !after.failed &&
-			    (before.size != after.size || memcmp(before.data, after.data, before.size) != 0))
-				flex_pack_differ(&before, &after, 2);
-			flex_pack_free(&before);
-			flex_pack_free(&after);
-			tree->memo_stretch++;
-		}
-		if (error != 0)
-			return error;
+	} else {
+		return 0;
 	}
+
+	/* No cross size is negative. */
+	if (height < 0)
+		height = 0;
 
 	/*
-	 * Succeeded: every applicable item and its descendants use the cross size.  An item that was put back as the
-	 * layout before the stretch made it, and was not stretched now, is laid out (what is below it is the stretched
-	 * one's).
+	 * An item stretched to the height it already has, that was last laid out as it is now (its record holds)
+	 * and has nothing that reads the height it is given, is as the layout at that height leaves it.  A table
+	 * is too when it kept the width it was flexed to (what is inside resolves its percentages against the
+	 * width it is given, which is otherwise not the width it came out as).  When verifying it is laid out all
+	 * the same and compared.
 	 */
-	for (index = 0; index < count; index++) {
-		child = items[index].box;
-		if (child->memo == NULL || !child->memo->stale || !child->replayed || child->born == tree->serial)
-			continue;
-		tree->replay_off++;
-		error = flex_lay_item(tree, box, &items[index], row);
-		tree->replay_off--;
-		if (error != 0)
-			return error;
+	same = stretched && child->style->aspect_ratio <= 0.0f &&
+	    (child->style->min_height.unit == CSS_UNIT_AUTO || child->style->min_height.unit == CSS_UNIT_PX) &&
+	    (child->style->max_height.unit == CSS_UNIT_NONE || child->style->max_height.unit == CSS_UNIT_PX) &&
+	    height == child->height && flex_memo_usable(tree, child) && child->memo != NULL && child->memo->valid &&
+	    child->memo->epoch == tree->memo_epoch && child->memo->state == flex_memo_state(child) &&
+	    (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE ?
+	    child->width == item->size && flex_table_definite_free(child, 0) : flex_definite_free(child, 0, 0));
+	memset(&before, 0, sizeof(before));
+	if (same) {
+		if (!flex_memo_verifying()) {
+			tree->memo_stretch++;
+			return 0;
+		}
+		flex_pack_box(&before, child, child, 0, 1);
 	}
+
+	own = layout_style_w(tree, child);
+	if (own == NULL) {
+		flex_pack_free(&before);
+		return ENOMEM;
+	}
+
+	/* Keep the flexed content width while giving layout_block a definite content height. */
+	saved.box_sizing = own->box_sizing;
+	saved.width = own->width;
+	saved.min_width = own->min_width;
+	saved.max_width = own->max_width;
+	saved.height = own->height;
+	saved.min_height = own->min_height;
+	saved.max_height = own->max_height;
+	memcpy(saved.margin, own->margin, sizeof(saved.margin));
+	own->box_sizing = CSS_BOX_SIZING_CONTENT;
+	own->width.unit = CSS_UNIT_PX;
+	own->width.value = layout_to_px(child->width);
+	own->width.offset = 0;
+	own->min_width.unit = CSS_UNIT_PX;
+	own->min_width.value = 0;
+	own->max_width.unit = CSS_UNIT_NONE;
+	own->margin[CSS_LEFT].unit = CSS_UNIT_PX;
+	own->margin[CSS_LEFT].value = layout_to_px(item->margin_start);
+	own->margin[CSS_LEFT].offset = 0;
+	own->margin[CSS_RIGHT].unit = CSS_UNIT_PX;
+	own->margin[CSS_RIGHT].value = layout_to_px(item->margin_end);
+	own->margin[CSS_RIGHT].offset = 0;
+	own->height.unit = CSS_UNIT_PX;
+	own->height.value = layout_to_px(height);
+	own->height.offset = 0;
+	own->min_height.unit = CSS_UNIT_PX;
+	own->min_height.value = 0;
+	own->max_height.unit = CSS_UNIT_NONE;
+	child->table_wrapper_height = saved.height.unit == CSS_UNIT_AUTO &&
+	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
+	error = flex_item_layout(tree, child, 0, box->width, 0, NULL);
+	child->table_wrapper_height = 0;
+	own->box_sizing = saved.box_sizing;
+	own->width = saved.width;
+	own->min_width = saved.min_width;
+	own->max_width = saved.max_width;
+	own->height = saved.height;
+	own->min_height = saved.min_height;
+	own->max_height = saved.max_height;
+	memcpy(own->margin, saved.margin, sizeof(saved.margin));
+
+	/* What was left out, laid out all the same, is what it was. */
+	if (same) {
+		memset(&after, 0, sizeof(after));
+		flex_pack_box(&after, child, child, 0, 1);
+		if (error == 0 && !before.failed && !after.failed &&
+		    (before.size != after.size || memcmp(before.data, after.data, before.size) != 0))
+			flex_pack_differ(&before, &after, 2);
+		flex_pack_free(&before);
+		flex_pack_free(&after);
+		tree->memo_stretch++;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the item uses the cross size, or needs none. */
+	return 0;
+}
+
+/*
+ * Lays out an item that was put back as the layout before the stretch made
+ * it, and was not stretched now (what is below it is the stretched one's).
+ * It writes the item, its box, what is below it, and the tree's replay
+ * depth, which it leaves as it was; nothing of the container or of the
+ * other items.
+ */
+static int
+flex_relay_stale_item(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct flex_item *item,
+	int row)
+{
+	struct layout_box *child;
+	int error;
+
+	/* Only a stale record that this layout replayed, on a box it did not make. */
+	child = item->box;
+	if (child->memo == NULL || !child->memo->stale || !child->replayed || child->born == tree->serial)
+		return 0;
+
+	/* The layout, with the replay off under it. */
+	tree->replay_off++;
+	error = flex_lay_item(tree, box, item, row);
+	tree->replay_off--;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: what is below the item is laid out for it. */
 	return 0;
 }
 
