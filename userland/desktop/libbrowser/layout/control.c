@@ -46,6 +46,9 @@
 #define CONTROL_LINE_NORMAL	1
 #define CONTROL_LINE_FONT	2
 
+/* How many rows on a walk over a list box's live options looks for an option's row (layout_list_row_match). */
+#define LIST_MATCH_AHEAD	64
+
 /* The character whose advance stands for a character's width: the digit zero, as UTF-16. */
 static const uint16_t control_zero[1] = { 0x30U };
 
@@ -605,19 +608,23 @@ layout_list_rows_build(
 			height = list_length(&own->height);
 			if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 				height -= padding[CSS_TOP] + padding[CSS_BOTTOM];
-			if (height < 0)
-				height = 0;
 		}
 		if (own->max_height.unit == CSS_UNIT_PX) {
 			bound = list_length(&own->max_height);
+			if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+				bound -= padding[CSS_TOP] + padding[CSS_BOTTOM];
 			if (height > bound)
 				height = bound;
 		}
 		if (own->min_height.unit == CSS_UNIT_PX) {
 			bound = list_length(&own->min_height);
+			if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+				bound -= padding[CSS_TOP] + padding[CSS_BOTTOM];
 			if (height < bound)
 				height = bound;
 		}
+		if (height < 0)
+			height = 0;
 
 		/* Its place: below the margin it joins with the one above it. */
 		row = &rows->row[rows->count++];
@@ -692,16 +699,32 @@ layout_list_row_find(
 	return NULL;
 }
 
-/* Takes the next row if it is the node's (a walk over the live options in order passes by the rows that were left out). */
+/*
+ * Takes the node's row at or after the cursor and moves the cursor past it (a walk over the live options in order
+ * passes by the rows that were left out).  The rows of nodes removed since the rows were made are passed by too: the
+ * node's row is looked for a few rows on, so that a walk does not stop at them.
+ */
 const struct layout_list_row *
 layout_list_row_match(
 	const struct layout_list_rows *rows,
 	const struct dom_node *node,
 	size_t *cursor)
 {
-	if (rows == NULL || *cursor >= rows->count || rows->row[*cursor].node != node)
+	size_t index;
+	size_t end;
+
+	if (rows == NULL || *cursor >= rows->count)
 		return NULL;
-	return &rows->row[(*cursor)++];
+	end = rows->count;
+	if (end - *cursor > LIST_MATCH_AHEAD)
+		end = *cursor + LIST_MATCH_AHEAD;
+	for (index = *cursor; index < end; index++) {
+		if (rows->row[index].node == node) {
+			*cursor = index + 1;
+			return &rows->row[index];
+		}
+	}
+	return NULL;
 }
 
 /* Picks the font a row's label is drawn in: the select's own when the row's size and weight are the same, else the select's face at the row's. */

@@ -1060,9 +1060,10 @@ struct layout_context {
 int layout_build_reusing(struct layout_tree *tree, struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 /* Brings the style of every element a tree would be made of up to date (css_engine_restyle), before the tree is made; ENOENT when the engine keeps no styles (nothing was done). */
 int layout_restyle(struct css_engine *css, struct dom_document *document);
-/* Whether an element is a loaded <object>, and whether it has no boxes of its children's (contents: its display is contents). */
+/* Whether an element is a loaded <object>, whether it has no boxes of its children's (contents: its display is contents), and whether the restyle walk leaves its children alone. */
 int layout_element_loaded_object(const struct dom_element *element);
 int layout_element_childless(const struct dom_element *element, int contents);
+int layout_element_restyle_childless(const struct dom_element *element, int contents);
 
 /* What box_build_element makes of an element of a style: its kind and how it stands. */
 struct layout_kind {
@@ -1485,7 +1486,6 @@ size_t layout_shown_source(const struct layout_shown *shown, size_t unit);
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
-#define LAYOUT_LIST_NESTED	20	/* the room before an option in an optgroup */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(struct text_system *text, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
