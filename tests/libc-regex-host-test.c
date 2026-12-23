@@ -270,6 +270,10 @@ main(int argc, char **argv)
 	check_memory("\\(a*\\)\\(b*\\)\\1", BRE, "aabaa", 0, "(0,5)(0,2)(2,3)");
 	check_memory("(a*)b", ERE, "aab", REG_STARTEND, "(0,3)(0,2)");
 
+	/* With another length in front, another allocation is the one that needs a new block. */
+	for (i = 0; i < 8; i++)
+		check_memory(&"xxxxxxxa|b"[i], ERE, "-b", 0, "(1,2)");
+
 	if (failures != 0) {
 		printf("libc-regex-host-test: FAIL (%d)\n", failures);
 		return 1;
