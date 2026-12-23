@@ -453,8 +453,14 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 							     [trans_i->state_id]
 								 .tags =
 							    tmp_tags;
+							/* A match that starts later
+							   than the one found does not
+							   replace it, as above. */
 							if (trans_i->state ==
-							    tnfa->final) {
+								tnfa->final &&
+							    (match_eo == -1 ||
+							     tmp_tags[0] <=
+								 match_tags[0])) {
 								match_eo = pos;
 								new_match = 1;
 								for (i = 0;

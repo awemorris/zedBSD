@@ -1925,7 +1925,7 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast, int flags,
 {
 	reg_errcode_t status = REG_OK;
 	int bottom = tre_stack_num_objects(stack);
-	int num_copied = 0;
+	int low = -1, high = -1; /* The positions of the original. */
 	int first_tag = 1;
 	tre_ast_node_t **result = copy;
 	tre_copyast_symbol_t symbol;
@@ -1952,12 +1952,11 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast, int flags,
 				int min = lit->code_min;
 				int max = lit->code_max;
 				if (!IS_SPECIAL(lit) || IS_BACKREF(lit)) {
-					/* XXX - e.g. [ab] has only one position
-					   but two nodes, so we are creating
-					   holes in the state space here.  Not
-					   fatal, just wastes memory. */
+					if (low < 0 || pos < low)
+						low = pos;
+					if (pos > high)
+						high = pos;
 					pos += *pos_add;
-					num_copied++;
 				} else if (IS_TAG(lit) &&
 					   (flags & COPY_REMOVE_TAGS)) {
 					/* Change this tag to empty. */
@@ -2047,7 +2046,11 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast, int flags,
 			break;
 		}
 	}
-	*pos_add += num_copied;
+	/* The next copy starts after the last position of this one.  Counting
+	   nodes instead is wrong where the original has unused positions, as
+	   after a{0}. */
+	if (high >= 0)
+		*pos_add += high - low + 1;
 	return status;
 }
 
@@ -2062,9 +2065,7 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 	reg_errcode_t status = REG_OK;
 	int bottom = tre_stack_num_objects(stack);
 	int pos_add = 0;
-	int pos_add_total = 0;
 	int max_pos = 0;
-	int iter_depth = 0;
 
 	STACK_PUSHR(stack, voidptr, ast);
 	STACK_PUSHR(stack, int, EXPAND_RECURSE);
@@ -2118,7 +2119,6 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 				   done when expanding. */
 				if (iter->min > 1 || iter->max > 1)
 					pos_add = 0;
-				iter_depth++;
 				break;
 			}
 			default:
@@ -2128,13 +2128,18 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 			break;
 		case EXPAND_AFTER_ITER: {
 			tre_iteration_t *iter = node->obj;
-			int pos_add_last;
-			pos_add = tre_stack_pop_int(stack);
-			pos_add_last = pos_add;
+			int pos_add_outer = tre_stack_pop_int(stack);
+
+			/* An operand that is not copied has already moved with
+			   what comes before it, and `pos_add' goes on to what
+			   comes after it. */
 			if (iter->min > 1 || iter->max > 1) {
 				tre_ast_node_t *seq1 = NULL, *seq2 = NULL;
 				int j;
-				int pos_add_save = pos_add;
+				int pos_add_inside = pos_add;
+				int pos_add_save;
+
+				pos_add = pos_add_save = pos_add_outer;
 
 				/* Create a catenated sequence of copies of the
 				 * node. */
@@ -2205,7 +2210,9 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 					}
 				}
 
-				pos_add = pos_add_save;
+				/* What comes after moves past the last copy,
+				   and by what the operand has grown. */
+				pos_add = pos_add_save + pos_add_inside;
 				if (seq1 == NULL)
 					seq1 = seq2;
 				else if (seq2 != NULL)
@@ -2217,11 +2224,6 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 				node->type = seq1->type;
 			}
 
-			iter_depth--;
-			pos_add_total += pos_add - pos_add_last;
-			if (iter_depth == 0)
-				pos_add = pos_add_total;
-
 			break;
 		}
 		default:
@@ -2230,7 +2232,7 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 		}
 	}
 
-	*position += pos_add_total;
+	*position += pos_add;
 
 	/* `max_pos' should never be larger than `*position' if the above
 	   code works, but just an extra safeguard let's make sure
