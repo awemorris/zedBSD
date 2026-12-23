@@ -334,6 +334,8 @@ page_create(
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_pressed);
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->child_tree_document);
 	if (error != 0) {
 		vm_heap_destroy(created->heap);
 		free(created);
@@ -389,6 +391,8 @@ page_destroy(
 		layout_release(&page->layout);
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
+	if (page->child_tree_on)
+		layout_release(&page->child_tree);
 	if (page->transition_on)
 		layout_transition_release(&page->transition);
 	if (page->text_open)
@@ -1807,6 +1811,7 @@ page_layout_run(
 
 	/* The painted frames of iframes the new layout no longer shows go, before the frames' generations are taken. */
 	page_frames_prune(page);
+	page_child_tree_settle(page);
 
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_generation = page_generation(page);
