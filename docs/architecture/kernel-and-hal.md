@@ -54,6 +54,13 @@ What the guarantee does not cover:
 - A wait that a fatal signal ended while the destruction was running reports the child without the guarantee; the commit is returned shortly afterwards.
 - While a `vfork` child still runs on its parent's address space (it has not yet called `exec` or ended), the lender's space gets no hook, because the last reference is then the child's, and the lender's `wait` does not wait for it. A child that has called `exec` or ended stops being counted before its parent is released, so a parent that waits for such a child afterwards has the guarantee for its own exit.
 
+#### Job control and orphaned process groups
+A process group is orphaned when no member has a parent in another group of the same session: no shell is left that could continue it. Each process carries the answer as a flag kept under the process tree lock, which is computed again when a process starts, ends or changes its group or session. Two rules use it ([signal.c](../../src/kern/proc/signal.c), [tty.c](../../src/kern/tty/tty.c)):
+- `SIGTSTP`, `SIGTTIN` and `SIGTTOU` do not stop a process of an orphaned group. The signal is sent and stays pending like any other, and the question is asked only when a thread is about to take its default action, so one that was blocked is judged when it is unblocked. The signal is then discarded, whoever sent it, and a call it interrupted goes on as it does after a stop; the parent is told nothing. `SIGSTOP` always stops, and a handler always runs. A traced process still stops for its tracer, which ends that stop.
+- An access of a background process to its terminal that would stop the process fails with `EIO`.
+
+The thread that takes the signal asks after it has let its process's lock go, because the tree lock ranks before it.
+
 #### Tracing and a change of identity
 `ptrace` ([ptrace.c](../../src/kern/proc/ptrace.c)) rests on two checks, and each is made in the same step as what it protects:
 - **Who may trace.** An attach checks the target's credential and marks the target traced under one hold of the target's lock. `exec` decides whether it takes the set-id bits of the image under that lock too: a process found traced ignores them, and a process found untraced publishes that its identity will change (`exec_set_id`). From then on an attach is judged by the identity to come and is refused with `EPERM`, except to the superuser. The decision is made once and never taken back, because the image, its stack and `AT_SECURE` are built from it, and after the other threads have been retired an `exec` can neither fail nor start again. An attach during the `exec` of an ordinary image is not affected.
