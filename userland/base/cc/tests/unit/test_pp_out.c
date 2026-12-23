@@ -914,6 +914,11 @@ test_pragma_passthrough(void)
 	test.assembler = 1;
 	expect_output(&test, "# 1 \"main.c\"\n#pragma x\ny\n");
 
+	/* #ident and #sccs are written as #ident and the string, which a macro may give. */
+	case_init(&test, "#define S \"s\"\n#ident \"a b\"\n#sccs S\nint x;\n");
+	test.line_markers = 0;
+	expect_output(&test, "#ident \"a b\"\n#ident \"s\"\nint x;\n");
+
 	/* #pragma once is understood by the preprocessor and still copied into the output. */
 	case_init(&test, "#pragma once\nint x;\n");
 	test.line_markers = 0;
@@ -1113,7 +1118,7 @@ check_program_basics(void)
 }
 
 /*
- * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -target, -std, -ffreestanding, -fhosted and SOURCE_DATE_EPOCH.
+ * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -nostdlibinc, -target, -std, -ffreestanding, -fhosted and SOURCE_DATE_EPOCH.
  */
 static void
 check_program_options(void)
@@ -1162,6 +1167,11 @@ check_program_options(void)
 	/* The standard directory (/usr/include) is searched unless -nostdinc says not to. */
 	expect_program("", "-P in_standard.c out_n1.i", 0, "out_n1.i", "int h;\n");
 	expect_program("", "-P -nostdinc in_standard.c out_n2.i", 1, NULL, NULL);
+
+	/* -nostdlibinc is accepted and keeps a header that is not freestanding out of the standard directory; -I is still searched. */
+	expect_program("", "-P -nostdlibinc in_standard.c out_n3.i", 1, NULL, NULL);
+	expect_program("", "-P -Wp,-nostdlibinc in_standard.c out_n4.i", 1, NULL, NULL);
+	expect_program("", "-P -nostdlibinc -I . in_include.c out_n5.i", 0, "out_n5.i", "int h;\n");
 
 	/* -std=c89 and its names are accepted; __STDC__ is 1. */
 	expect_program("", "-P -std=c89 in_std.c out_s1.i", 0, "out_s1.i", "1\n");

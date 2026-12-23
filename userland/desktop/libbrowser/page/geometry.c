@@ -105,6 +105,7 @@ struct geometry_paint {
 struct geometry_child_lease {
 	struct layout_tree *tree;
 	struct layout_tree own;
+	struct paint_frame *frame;
 	int kept;
 };
 
@@ -138,6 +139,7 @@ static int geometry_child_tree(struct page *page, struct bind_window *window, st
 static int geometry_child_lend(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease);
 static int geometry_child_kept(const struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 static void geometry_child_return(struct page *page, struct geometry_child_lease *lease);
+static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
 static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
@@ -583,7 +585,7 @@ geometry_seen_step(
 			seen->any = 0;
 			return;
 		}
-		first = layout_box_of(local.tree, &element->node);
+		first = geometry_lease_box(page, &local, &element->node);
 		sx = parent->scroll_x * zoom;
 		sy = parent->scroll_y * zoom;
 	}
@@ -867,7 +869,7 @@ page_intersections(
 	dead = 0;
 	if (root != NULL && root->type == DOM_ELEMENT) {
 		if (root->document == document)
-			root_box = child ? layout_box_of(tree, root) : geometry_first_box(page, root);
+			root_box = child ? geometry_lease_box(page, &local, root) : geometry_first_box(page, root);
 		if (root_box != NULL && root_box->kind == LAYOUT_BLOCK) {
 			geometry_edges_of(root_box, layout_clips(root_box), rr);
 		} else if (!geometry_list_inner(tree, root_box, root, rr)) {
@@ -898,7 +900,7 @@ page_intersections(
 		first = firsts[index];
 		select = first == NULL && node->document == document ? geometry_list_select(node) : NULL;
 		if (select != NULL)
-			first = child ? layout_box_of(tree, select) : geometry_first_box(page, select);
+			first = child ? geometry_lease_box(page, &local, select) : geometry_first_box(page, select);
 		if (first == NULL || node->document != document || !dom_is_connected(node))
 			continue;
 
@@ -2870,11 +2872,11 @@ geometry_child_box(
 			goto release_roots;
 
 		/* Copies actual child bounds before giving the layout back. */
-		first = layout_box_of(lease.tree, node);
+		first = geometry_lease_box(page, &lease, node);
 
 		/* An option or optgroup of a list box stands for the row drawn for it, as in the page's own document. */
 		select = first == NULL ? geometry_list_select(node) : NULL;
-		if (select != NULL && geometry_list_row(lease.tree, layout_box_of(lease.tree, select), select, node, box)) {
+		if (select != NULL && geometry_list_row(lease.tree, geometry_lease_box(page, &lease, select), select, node, box)) {
 			geometry_child_return(page, &lease);
 			found = 1;
 			goto release_roots;
@@ -2988,6 +2990,7 @@ geometry_child_lend(
 	images_whole = page->images_whole_generation;
 	fonts = page->fonts_generation;
 	lease->tree = NULL;
+	lease->frame = NULL;
 	lease->kept = 0;
 	memset(&lease->own, 0, sizeof(lease->own));
 
@@ -2996,6 +2999,13 @@ geometry_child_lend(
 		page->child_tree_readers++;
 		lease->tree = &page->child_tree;
 		lease->kept = 1;
+		return 0;
+	}
+
+	/* The tree of a frame the page painted of all the same. */
+	lease->frame = page_frame_laid_find(page, document, epoch, width, height, scroll_x, scroll_y);
+	if (lease->frame != NULL) {
+		lease->tree = lease->frame->tree;
 		return 0;
 	}
 
@@ -3010,8 +3020,7 @@ geometry_child_lend(
 	/* The page keeps it, unless a reader holds the one kept, or the document is of another heap (the page cannot keep it alive). */
 	if (page->child_tree_readers != 0 || document->heap != page->heap)
 		return 0;
-	if (page->child_tree_on)
-		layout_release(&page->child_tree);
+	page_child_tree_release(page);
 	page->child_tree = lease->own;
 	memset(&lease->own, 0, sizeof(lease->own));
 	page->child_tree_on = 1;
@@ -3071,7 +3080,7 @@ page_child_tree_take(
 	*tree = page->child_tree;
 	memset(&page->child_tree, 0, sizeof(page->child_tree));
 	page->child_tree_on = 0;
-	page->child_tree_document = NULL;
+	page_child_tree_release(page);
 	return 1;
 }
 
@@ -3087,23 +3096,59 @@ page_child_tree_settle(
 		return;
 	if (document != NULL && document->view != NULL && bind_window_child_document(document->view) == document)
 		return;
-	layout_release(&page->child_tree);
-	page->child_tree_on = 0;
-	page->child_tree_document = NULL;
+	page_child_tree_release(page);
 }
 
-/* Gives back a layout geometry_child_lend lent (one of the reader's own goes). */
+/* Lets go of the layout the page keeps of a frame's document, and of the index of its boxes. */
+void
+page_child_tree_release(
+	struct page *page)
+{
+	if (page->child_tree_on)
+		layout_release(&page->child_tree);
+	page->child_tree_on = 0;
+	page->child_tree_document = NULL;
+	free(page->child_tree_index);
+	page->child_tree_index = NULL;
+	page->child_tree_index_capacity = 0;
+}
+
+/* Gives back a layout geometry_child_lend lent (one of the reader's own goes, a frame's is let go of). */
 static void
 geometry_child_return(
 	struct page *page,
 	struct geometry_child_lease *lease)
 {
-	if (lease->kept)
+	if (lease->frame != NULL)
+		paint_frame_release(lease->frame);
+	else if (lease->kept)
 		page->child_tree_readers--;
 	else if (lease->tree != NULL)
 		layout_release(&lease->own);
 	lease->tree = NULL;
+	lease->frame = NULL;
 	lease->kept = 0;
+}
+
+/*
+ * Finds a node's first box (in tree order) in a layout geometry_child_lend lent: in the one the page keeps through the
+ * index of its boxes, made when it is first asked; in a reader's own, or without memory for the index, by searching it.
+ */
+static const struct layout_box *
+geometry_lease_box(
+	struct page *page,
+	const struct geometry_child_lease *lease,
+	const struct dom_node *node)
+{
+	size_t slot;
+
+	if (!lease->kept)
+		return layout_box_of(lease->tree, node);
+	if (page->child_tree_index == NULL &&
+	    geometry_index_make(&page->child_tree, &page->child_tree_index, &page->child_tree_index_capacity) != 0)
+		return layout_box_of(&page->child_tree, node);
+	slot = geometry_slot_of(page->child_tree_index, page->child_tree_index_capacity, node);
+	return page->child_tree_index[slot].box;
 }
 
 /*

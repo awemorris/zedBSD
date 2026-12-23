@@ -84,7 +84,8 @@ enum directive_kind {
 	DIRECTIVE_PRAGMA,
 	DIRECTIVE_ELIFDEF,
 	DIRECTIVE_ELIFNDEF,
-	DIRECTIVE_EMBED
+	DIRECTIVE_EMBED,
+	DIRECTIVE_IDENT
 };
 
 /*
@@ -167,6 +168,8 @@ static const struct directive_name directive_names[] = {
 	{ "elifdef", DIRECTIVE_ELIFDEF, PP_STD_C23 },
 	{ "elifndef", DIRECTIVE_ELIFNDEF, PP_STD_C23 },
 	{ "embed", DIRECTIVE_EMBED, PP_STD_C23 },
+	{ "ident", DIRECTIVE_IDENT, PP_STD_C89 },
+	{ "sccs", DIRECTIVE_IDENT, PP_STD_C89 },
 	{ NULL, DIRECTIVE_UNKNOWN, PP_STD_C89 }
 };
 
@@ -580,6 +583,8 @@ static void directive_endif(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_line(struct pp_state *pp, const struct zc_loc *loc, int from_marker);
 static void directive_error(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_pragma(struct pp_state *pp, const struct zc_loc *loc);
+static void directive_ident(struct pp_state *pp, const struct zc_loc *loc, const char *name, int expand);
+static void keep_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_buf *text);
 static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
 static int skipping(const struct pp_state *pp);
 static int open_include(struct pp_state *pp, const char *name, int angled, size_t start, const struct zc_loc *loc);
@@ -1478,7 +1483,7 @@ read_directive(
 	if (status <= 0)
 		return 0;
 
-	/* Preprocessed input has only line markers, #pragma, and the #define and #undef lines that -dD keeps. */
+	/* Preprocessed input has only line markers, #pragma, #ident, and the #define and #undef lines that -dD keeps. */
 	if (pp->options->preprocessed != 0 && is_skipped == 0) {
 		kind = find_directive(&name, pp->options->standard);
 		if (name.kind == PP_TOKEN_PP_NUMBER) {
@@ -1487,6 +1492,8 @@ read_directive(
 			directive_line(pp, &loc, 1);
 		} else if (kind == DIRECTIVE_PRAGMA) {
 			directive_pragma(pp, &loc);
+		} else if (kind == DIRECTIVE_IDENT) {
+			directive_ident(pp, &loc, name.spelling, 0);
 		} else if (kind == DIRECTIVE_DEFINE || kind == DIRECTIVE_UNDEF) {
 			/* No macro is expanded again, so the definition is dropped. */
 			pp_lex_skip_line(pp, source);
@@ -1579,6 +1586,9 @@ read_directive(
 		break;
 	case DIRECTIVE_PRAGMA:
 		directive_pragma(pp, &loc);
+		break;
+	case DIRECTIVE_IDENT:
+		directive_ident(pp, &loc, name.spelling, 1);
 		break;
 	default:
 		zc_internal_error(__FILE__, __LINE__, "unknown directive kind");
@@ -2107,7 +2117,6 @@ directive_pragma(
 	const struct zc_loc *loc)
 {
 	struct pp_source *source;
-	struct pp_token pragma;
 	struct zc_vec line;
 	struct zc_buf text;
 	const struct pp_token *tokens;
@@ -2138,15 +2147,7 @@ directive_pragma(
 		zc_buf_init(&text);
 		zc_buf_puts(&text, "#pragma");
 		append_tokens(&text, line.items, line.count);
-
-		memset(&pragma, 0, sizeof(pragma));
-		pragma.kind = PP_TOKEN_OTHER;
-		pragma.spelling = pp_intern(pp, (const char *)text.data, text.length);
-		pragma.length = text.length;
-		pragma.loc = *loc;
-		pragma.flags = PP_TOKEN_LINE_START | PP_TOKEN_PRAGMA;
-		pragma.depth = source->depth;
-		pp_unread(pp, &pragma, 1);
+		keep_line(pp, loc, &text);
 		zc_buf_free(&text);
 	} else if (class == PRAGMA_OTHER) {
 		/* Drops the line, saying so when asked to. */
@@ -2154,6 +2155,91 @@ directive_pragma(
 	}
 
 	zc_vec_free(&line);
+}
+
+/*
+ * Pushes a whole directive line, as text, to be returned only to the reader
+ * that writes the preprocessed output (keep_pragmas).
+ */
+static void
+keep_line(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	struct zc_buf *text)
+{
+	struct pp_token kept;
+
+	memset(&kept, 0, sizeof(kept));
+	kept.kind = PP_TOKEN_OTHER;
+	kept.spelling = pp_intern(pp, (const char *)text->data, text->length);
+	kept.length = text->length;
+	kept.loc = *loc;
+	kept.flags = PP_TOKEN_LINE_START | PP_TOKEN_PRAGMA;
+	kept.depth = pp->source->depth;
+	pp_unread(pp, &kept, 1);
+}
+
+/*
+ * Carries out #ident and #sccs, an extension: the operand, macro-expanded
+ * unless the input is preprocessed, must be a string literal without a
+ * prefix.  The line is kept as "#ident" and the string for -E output, and
+ * otherwise has no effect.
+ */
+static void
+directive_ident(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	const char *name,
+	int expand)
+{
+	struct zc_vec line;
+	struct zc_vec expanded;
+	struct zc_buf text;
+	const struct pp_token *tokens;
+	size_t count;
+	int status;
+
+	/* The directive is an extension of the language. */
+	if (pp->options->pedantic != 0 && pp->source->system == 0) {
+		if (pp->options->pedantic_errors != 0)
+			zc_error(pp->diag, loc, "#%s is an extension", name);
+		else
+			zc_warning(pp->diag, loc, "#%s is an extension", name);
+	}
+
+	/* Collects the line and expands it, as #line does. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	zc_vec_init(&expanded, sizeof(struct pp_token));
+	collect_line(pp, &line);
+	tokens = line.items;
+	count = line.count;
+	status = 0;
+	if (expand != 0) {
+		status = pp_expand_line(pp, line.items, line.count, &expanded);
+		tokens = expanded.items;
+		count = expanded.count;
+	}
+
+	if (status < 0) {
+		/* The expansion has already reported its error. */
+	} else if (count == 0 || tokens[0].kind != PP_TOKEN_STRING_LITERAL || tokens[0].spelling[0] != '"') {
+		zc_error(pp->diag, loc, "invalid #%s directive", name);
+	} else {
+		if (count > 1)
+			zc_warning(pp->diag, &tokens[1].loc, "extra tokens at end of #%s directive", name);
+
+		/* Keeps the line, with only the string, for the preprocessed output. */
+		if (pp->keep_pragmas != 0) {
+			zc_buf_init(&text);
+			zc_buf_puts(&text, "#ident ");
+			zc_buf_append(&text, tokens[0].spelling, tokens[0].length);
+			keep_line(pp, loc, &text);
+			zc_buf_free(&text);
+		}
+	}
+
+	zc_vec_free(&line);
+	zc_vec_free(&expanded);
 }
 
 /*

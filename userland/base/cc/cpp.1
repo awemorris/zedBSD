@@ -431,6 +431,17 @@ and
 .B \-idirafter
 are still searched.
 .TP
+.B \-nostdlibinc
+Search the standard directory only for the headers of a freestanding
+implementation, as
+.BR cc (1)
+lists them, and for the headers that those read.
+A header named in any other way, such as
+.BR stdio.h ,
+is not found there.
+.B \-nostdinc
+takes precedence.
+.TP
 .B \-P
 Do not write the line markers.
 The empty lines that keep the numbers of the lines of a short gap are still
@@ -996,7 +1007,9 @@ the directories of
 .BR /usr/include ,
 unless
 .B \-nostdinc
-was given;
+was given, and with
+.B \-nostdlibinc
+only for a freestanding header or from a file found there;
 .IP 6. 3
 the directories of
 .BR \-idirafter .
@@ -1145,6 +1158,18 @@ macro-expanded.
 The only pragma the preprocessor acts on is
 .BR "#pragma once" ,
 which makes it read the file that holds it once.
+.TP
+.BI "#ident " string
+.TQ
+.BI "#sccs " string
+An extension, which
+.B \-pedantic
+warns about.
+The text of the line is macro-expanded first, and must be a string literal
+without a prefix.
+The line is copied to the output as
+.B #ident
+and the string.
 .PP
 Any other name after
 .B #
