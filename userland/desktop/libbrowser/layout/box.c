@@ -95,6 +95,7 @@ static int box_details_summary(struct layout_tree *tree, struct dom_element *ele
 static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct layout_box *made);
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_range_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
 static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
@@ -2589,6 +2590,7 @@ box_build_element(
 	int listable;
 	int skips;
 	struct css_style *own;
+	const struct css_style *thumb_parent;
 	const struct img_bitmap *image;
 	int64_t started;
 	float unused_density;
@@ -2753,6 +2755,21 @@ box_build_element(
 		box->replaced = 1;
 		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT && dom_select_list_rows(element) > 0) {
 			error = layout_list_rows_build(tree, css, element, style, box);
+			if (error != 0)
+				goto done;
+		}
+
+		/* A slider's track and thumb that rules name have boxes of their own, which its size needs. */
+		if (style->pseudo_elements != 0) {
+			error = box_range_part(tree, css, element, style, style, box, CSS_PSEUDO_ELEMENT_SLIDER_TRACK, &box->range_track);
+			if (error != 0)
+				goto done;
+
+			/* The thumb is the track's child: it inherits from the track when rules name one, and from the slider when none do. */
+			thumb_parent = style;
+			if (box->range_track != NULL)
+				thumb_parent = box->range_track->style;
+			error = box_range_part(tree, css, element, style, thumb_parent, box, CSS_PSEUDO_ELEMENT_SLIDER_THUMB, &box->range_thumb);
 			if (error != 0)
 				goto done;
 		}
@@ -3002,6 +3019,57 @@ box_first_line(
 	}
 	free(style);
 	return error;
+}
+
+/*
+ * Makes the box of a slider's track or thumb some rule names (pseudo), in *out: it inherits from parent (the slider's
+ * style, or for a thumb the track's), hangs from the slider's box and is in no list of children, as the slider's painting
+ * draws it where the value puts it.
+ */
+static int
+box_range_part(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *style,
+	const struct css_style *parent,
+	struct layout_box *box,
+	int pseudo,
+	const struct layout_box **out)
+{
+	struct css_style *own;
+	struct layout_box *part;
+	int error;
+
+	/* Only one some rule names (the cascade marks a slider's alone). */
+	if ((style->pseudo_elements & (1 << pseudo)) == 0)
+		return 0;
+
+	/* Its style, inherited from its parent's. */
+	own = malloc(sizeof(*own));
+	if (own == NULL)
+		return ENOMEM;
+	error = css_engine_compute_pseudo(css, element, pseudo, parent, own);
+	if (error != 0) {
+		free(own);
+		return error;
+	}
+
+	/* Both are blocks, unless the rules take them out. */
+	if (own->display != CSS_DISPLAY_NONE)
+		own->display = CSS_DISPLAY_BLOCK;
+
+	/* Its box, with the images its style names. */
+	part = box_new(tree, LAYOUT_BLOCK, &element->node, own, LAYOUT_WRITABLE_NO);
+	free(own);
+	if (part == NULL)
+		return ENOMEM;
+	part->pseudo = pseudo;
+	part->parent = box;
+	*out = part;
+
+	/* Succeeded: the slider's box has the part. */
+	return 0;
 }
 
 /* Tells whether a UTF-16 unit is punctuation that belongs to a first letter (quotes and brackets). */
@@ -5003,6 +5071,8 @@ box_styles_paint_same(
 	if (style->text_fill_color != with->text_fill_color || style->text_fill_set != with->text_fill_set ||
 	    style->text_stroke_color != with->text_stroke_color || style->text_stroke_set != with->text_stroke_set)
 		return 0;
+	if (style->accent_color != with->accent_color || style->accent_set != with->accent_set)
+		return 0;
 	if (style->text_shadow_count != with->text_shadow_count || memcmp(style->text_shadows, with->text_shadows, sizeof(style->text_shadows)) != 0)
 		return 0;
 
@@ -5065,6 +5135,8 @@ box_patch_colors(
 	style->text_fill_set = from->text_fill_set;
 	style->text_stroke_color = from->text_stroke_color;
 	style->text_stroke_set = from->text_stroke_set;
+	style->accent_color = from->accent_color;
+	style->accent_set = from->accent_set;
 	memcpy(style->text_shadows, from->text_shadows, sizeof(style->text_shadows));
 	style->text_shadow_count = from->text_shadow_count;
 
