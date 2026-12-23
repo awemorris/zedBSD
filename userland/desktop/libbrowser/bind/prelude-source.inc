@@ -7889,10 +7889,12 @@ static const char prelude_source_28[] =
 	"    tag(KeyframeEffect, 'KeyframeEffect');\n"
 	"    def(g, 'AnimationEffect', AnimationEffect);\n"
 	"    def(g, 'KeyframeEffect', KeyframeEffect);\n"
-	"    // The document's timeline: its time is the page's time (performance.now()) less its origin.\n"
+	"    // The time of the document's timelines: the last frame's (it stands still in a task), as the page's animations run by.\n"
+	"    function timelineNow() { return typeof native.timelineTime === 'function' ? native.timelineTime() : PERFORMANCE_NOW(); }\n"
+	"    // The document's timeline: its time is the timelines' time less its origin.\n"
 	"    class AnimationTimeline {\n"
 	"      constructor(key = undefined) { if (key !== ANIM) throw new TypeError('Illegal constructor'); hidden(this, '_origin', 0); }\n"
-	"      get currentTime() { return PERFORMANCE_NOW() - this._origin; }\n"
+	"      get currentTime() { return timelineNow() - this._origin; }\n"
 	"      get duration() { return null; }\n"
 	"    }\n"
 	"    tag(AnimationTimeline, 'AnimationTimeline');\n"
@@ -7940,7 +7942,7 @@ static const char prelude_source_28[] =
 	"        var total = this._total();\n"
 	"        if (this._state === 'finished') {\n"
 	"          if (this._hold < total) {\n"
-	"            this._start = PERFORMANCE_NOW() - this._hold;\n"
+	"            this._start = timelineNow() - this._hold;\n"
 	"            this._hold = null;\n"
 	"            this._state = 'running';\n"
 	"            this._finished = deferred();\n"
@@ -7987,9 +7989,9 @@ static const char prelude_source_28[] =
 	"      get currentTime() {\n"
 	"        if (this._state === 'idle') return null;\n"
 	"        if (this._hold !== null) return this._hold;\n"
-	"        return PERFORMANCE_NOW() - this._start;\n"
+	"        return timelineNow() - this._start;\n"
 	"      }\n"
-	"      set currentTime(v) { this._start = PERFORMANCE_NOW() - v; if (this._hold !== null) this._hold = v; this._arm(); nativeSync(this); }\n"
+	"      set currentTime(v) { this._start = timelineNow() - v; if (this._hold !== null) this._hold = v; this._arm(); nativeSync(this); }\n"
 	"      get timeline() { return this._timeline === undefined ? null : this._timeline; }\n"
 	"      play() { playAnimation(this); }\n"
 	"      pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) CLEAR_TIMEOUT(this._timer); this._timer = 0; nativeSync(this); } }\n"
@@ -8067,7 +8069,7 @@ static const char prelude_source_28[] =
 	"      for (i = gone.length - 1; i >= 0; i--) {\n"
 	"        a = gone[i];\n"
 	"        tl = a._timeline;\n"
-	"        ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? PERFORMANCE_NOW() - tl._origin : null });\n"
+	"        ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? timelineNow() - tl._origin : null });\n"
 	"        EVENT_TARGET_DISPATCH(a, ev);\n"
 	"      }\n"
 	"    }\n"
@@ -8079,8 +8081,8 @@ static const char prelude_source_28[] =
 	"    // The body of play() and of the effect setter, which the constructor and Element.animate use (a page may replace the methods on the prototype).\n"
 	"    function playAnimation(anim) {\n"
 	"      SET_ADD(all, anim);\n"
-	"      if (anim._state === 'finished' || anim._state === 'idle') { anim._start = PERFORMANCE_NOW(); anim._hold = null; anim._finished = deferred(); PROMISE_THEN(anim._finished.promise, undefined, function () {}); }\n"
-	"      else if (anim._hold !== null) { anim._start = PERFORMANCE_NOW() - anim._hold; anim._hold = null; }\n"
+	"      if (anim._state === 'finished' || anim._state === 'idle') { anim._start = timelineNow(); anim._hold = null; anim._finished = deferred(); PROMISE_THEN(anim._finished.promise, undefined, function () {}); }\n"
+	"      else if (anim._hold !== null) { anim._start = timelineNow() - anim._hold; anim._hold = null; }\n"
 	"      anim._state = 'running';\n"
 	"      anim._arm();\n"
 	"      nativeSync(anim);\n"
@@ -8094,10 +8096,10 @@ static const char prelude_source_28[] =
 	"      if (e) e._anim = anim;\n"
 	"      anim._retime();\n"
 	"    }\n"
-	"    // The block of an @keyframes rule for an animation's keyframes, for the page's styles: a keyframe at each computed offset with the\n"
-	"    // properties it gives (by their CSS names), its easing and its composite.  A value that would end its declaration is left out.\n"
-	"    function nativeKeyframes(anim) {\n";
+	"    // The block of an @keyframes rule for an animation's keyframes, for the page's styles: a keyframe at each computed offset with the\n";
 static const char prelude_source_29[] =
+	"    // properties it gives (by their CSS names), its easing and its composite.  A value that would end its declaration is left out.\n"
+	"    function nativeKeyframes(anim) {\n"
 	"      var frames = anim._keyframes, list = [], byOffset = OBJECT_CREATE(null), text = '', i, j, f, keys, k, v, offsets, at;\n"
 	"      if (IS_ARRAY(frames)) {\n"
 	"        offsets = computedOffsets(frames);\n"
@@ -8381,10 +8383,10 @@ static const char prelude_source_29[] =
 	"      return longest;\n"
 	"    };\n"
 	"\n"
-	"    // The UA's CSS animations of a view transition's pseudo-elements, as document.getAnimations() lists them: one per animation name the\n"
-	"    // pseudo-element's computed style has.  Their time is the transition's (a script setting it moves them all).\n"
-	"    var vtTime = 0, vtMade = new Map();\n";
+	"    // The UA's CSS animations of a view transition's pseudo-elements, as document.getAnimations() lists them: one per animation name the\n";
 static const char prelude_source_30[] =
+	"    // pseudo-element's computed style has.  Their time is the transition's (a script setting it moves them all).\n"
+	"    var vtTime = 0, vtMade = new Map();\n"
 	"    // The i-th of a comma list of times (\"3s, 300ms\") in milliseconds (the list repeats), or a keyword as it is.\n"
 	"    function vtTimeAt(list, i) {\n"
 	"      var parts = String(list === undefined ? '' : list).split(','), t = parts[i % parts.length].trim(), m = /^(-?[0-9.e+-]+)(m?s)$/.exec(t);\n"
@@ -8688,12 +8690,12 @@ static const char prelude_source_30[] =
 	"          items.push(r === null ? (p < 0.5 ? a.items[i] : b.items[i]) : r);\n"
 	"        }\n"
 	"        return { t: 'list', items: items, lines: p < 0.5 ? a.lines : b.lines };\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_31[] =
 	"      if (a.t === 'filters') return mixFilters(a, b, p);\n"
 	"      if (a.t === 'color') return { t: 'color', c: mixColor(a.c, b.c, p) };\n"
 	"      return null;\n"
-	"    }\n";
-static const char prelude_source_31[] =
+	"    }\n"
 	"    function trackKind(v) { return v.t === 'fn' ? v.name : v.t; }\n"
 	"    // The sum of the underlying value and an animation's value (composite add and accumulate), or null when they do not add.\n"
 	"    function addValues(a, b) {\n"
@@ -9001,13 +9003,13 @@ static const char prelude_source_31[] =
 	"    }\n"
 	"    function findKeyframes(name) {\n"
 	"      var sheets = document.styleSheets, i, rules, found;\n"
-	"      for (i = sheets.length - 1; i >= 0; i--) {\n"
+	"      for (i = sheets.length - 1; i >= 0; i--) {\n";
+static const char prelude_source_32[] =
 	"        try { rules = sheets[i].cssRules; } catch (e) { continue; }\n"
 	"        found = findKeyframesIn(rules, name);\n"
 	"        if (found) return found;\n"
 	"      }\n"
-	"      return null;\n";
-static const char prelude_source_32[] =
+	"      return null;\n"
 	"    }\n"
 	"    function keyframeOffsets(text) {\n"
 	"      return text.split(',').map(function (s) {\n"
@@ -9255,10 +9257,10 @@ static const char prelude_source_32[] =
 	"    }\n"
 	"    function findPropertyRule(rules, name) {\n"
 	"      var j, rule, found;\n"
-	"      for (j = rules.length - 1; j >= 0; j--) {\n"
-	"        rule = rules[j];\n"
-	"        if (!rule) continue;\n";
+	"      for (j = rules.length - 1; j >= 0; j--) {\n";
 static const char prelude_source_33[] =
+	"        rule = rules[j];\n"
+	"        if (!rule) continue;\n"
 	"        if (rule.type === 0 && rule.constructor && rule.constructor.name === 'CSSPropertyRule' && rule.name === name) return rule;\n"
 	"        if (rule.cssRules && rule.type !== 7) {\n"
 	"          found = findPropertyRule(rule.cssRules, name);\n"

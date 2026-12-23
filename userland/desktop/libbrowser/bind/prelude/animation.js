@@ -122,10 +122,12 @@
     tag(KeyframeEffect, 'KeyframeEffect');
     def(g, 'AnimationEffect', AnimationEffect);
     def(g, 'KeyframeEffect', KeyframeEffect);
-    // The document's timeline: its time is the page's time (performance.now()) less its origin.
+    // The time of the document's timelines: the last frame's (it stands still in a task), as the page's animations run by.
+    function timelineNow() { return typeof native.timelineTime === 'function' ? native.timelineTime() : PERFORMANCE_NOW(); }
+    // The document's timeline: its time is the timelines' time less its origin.
     class AnimationTimeline {
       constructor(key = undefined) { if (key !== ANIM) throw new TypeError('Illegal constructor'); hidden(this, '_origin', 0); }
-      get currentTime() { return PERFORMANCE_NOW() - this._origin; }
+      get currentTime() { return timelineNow() - this._origin; }
       get duration() { return null; }
     }
     tag(AnimationTimeline, 'AnimationTimeline');
@@ -173,7 +175,7 @@
         var total = this._total();
         if (this._state === 'finished') {
           if (this._hold < total) {
-            this._start = PERFORMANCE_NOW() - this._hold;
+            this._start = timelineNow() - this._hold;
             this._hold = null;
             this._state = 'running';
             this._finished = deferred();
@@ -220,9 +222,9 @@
       get currentTime() {
         if (this._state === 'idle') return null;
         if (this._hold !== null) return this._hold;
-        return PERFORMANCE_NOW() - this._start;
+        return timelineNow() - this._start;
       }
-      set currentTime(v) { this._start = PERFORMANCE_NOW() - v; if (this._hold !== null) this._hold = v; this._arm(); nativeSync(this); }
+      set currentTime(v) { this._start = timelineNow() - v; if (this._hold !== null) this._hold = v; this._arm(); nativeSync(this); }
       get timeline() { return this._timeline === undefined ? null : this._timeline; }
       play() { playAnimation(this); }
       pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) CLEAR_TIMEOUT(this._timer); this._timer = 0; nativeSync(this); } }
@@ -300,7 +302,7 @@
       for (i = gone.length - 1; i >= 0; i--) {
         a = gone[i];
         tl = a._timeline;
-        ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? PERFORMANCE_NOW() - tl._origin : null });
+        ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? timelineNow() - tl._origin : null });
         EVENT_TARGET_DISPATCH(a, ev);
       }
     }
@@ -312,8 +314,8 @@
     // The body of play() and of the effect setter, which the constructor and Element.animate use (a page may replace the methods on the prototype).
     function playAnimation(anim) {
       SET_ADD(all, anim);
-      if (anim._state === 'finished' || anim._state === 'idle') { anim._start = PERFORMANCE_NOW(); anim._hold = null; anim._finished = deferred(); PROMISE_THEN(anim._finished.promise, undefined, function () {}); }
-      else if (anim._hold !== null) { anim._start = PERFORMANCE_NOW() - anim._hold; anim._hold = null; }
+      if (anim._state === 'finished' || anim._state === 'idle') { anim._start = timelineNow(); anim._hold = null; anim._finished = deferred(); PROMISE_THEN(anim._finished.promise, undefined, function () {}); }
+      else if (anim._hold !== null) { anim._start = timelineNow() - anim._hold; anim._hold = null; }
       anim._state = 'running';
       anim._arm();
       nativeSync(anim);
