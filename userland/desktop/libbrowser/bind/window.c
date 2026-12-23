@@ -608,7 +608,7 @@ bind_window_detach(
 	if (window->realm->managed)
 		bind_requests_cancel(window);
 	bind_webauthn_end(window, 1);
-	window->timers.count = 0;
+	bind_timers_drop(window);
 	vm_jobs_retire(window->realm);
 	bind_environment_disconnect(window);
 
@@ -3926,6 +3926,7 @@ window_release(
 
 	/* Timer storage contains values, but releasing it reads none of them. */
 	wb_vector_release(&window->timers);
+	free(window->timer_buckets);
 	wb_vector_release(&window->port_carried);
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
