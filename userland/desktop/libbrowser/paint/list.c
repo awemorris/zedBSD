@@ -6611,7 +6611,7 @@ list_range(
 	}
 
 	/* It is drawn by the theme only: its fill, the part of the value over it up to the thumb's middle, and the frame. */
-	if (box->style->appearance != CSS_APPEARANCE_NONE && track.width > 0 && track.height > 0) {
+	if (box->style->appearance != CSS_APPEARANCE_NONE && width > 0 && height > 0 && track.width > 0 && track.height > 0) {
 		for (corner = 0; corner < 4; corner++) {
 			track.radius[corner][0] = (track.width < track.height ? track.width : track.height) / 2;
 			track.radius[corner][1] = track.radius[corner][0];

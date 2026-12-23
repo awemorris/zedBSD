@@ -202,7 +202,9 @@ layout_replaced_size(
 		/* So does a picture of such an svg, less its frame; its content's width is nothing while it is measured. */
 		if (layout_replaced_fills(box)) {
 			width = 0;
-			if (containing_width < REPLACED_MEASURE_ROOM)
+			if (containing_width >= REPLACED_MEASURE_ROOM && css_length_relative(&box->style->width))
+				width = layout_from_px((float)REPLACED_VIDEO_WIDTH * box->style->zoom_eff);
+			else if (containing_width < REPLACED_MEASURE_ROOM)
 				width = containing_width - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT] -
 				    box->padding[CSS_RIGHT] - box->border[CSS_RIGHT];
 			if (width < 0)
@@ -210,7 +212,7 @@ layout_replaced_size(
 			if (ratio_override)
 				height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
 			else
-				height = (layout_unit)((float)width / box->image->view_ratio);
+				height = (layout_unit)(sideways ? (float)width * box->image->view_ratio : (float)width / box->image->view_ratio);
 		}
 	}
 
@@ -313,6 +315,8 @@ layout_replaced_size(
 		if (height < min_height) {
 			if (!width_given && height > 0 && has_ratio && !ratio_override)
 				width = (layout_unit)((int64_t)width * min_height / height);
+			else if (!width_given && height == 0 && !ratio_override && layout_replaced_fills(box))
+				width = (layout_unit)((float)min_height * box->image->view_ratio);
 			height = min_height;
 		}
 	}
