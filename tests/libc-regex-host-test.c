@@ -257,6 +257,7 @@ static void check_random(int patterns, int length, unsigned long seed);
 static void check_long(void);
 static void check_lists(void);
 static void check_paths(void);
+static void check_assertions(int first, int copies);
 static void repeat(char *subject, const char *unit, size_t length);
 static void check_positions(const char *pattern, int cflags, const char *subject, const char *wanted);
 static void check_alternatives(int count);
@@ -551,7 +552,48 @@ check_paths(void)
 	check_case("((^)?x?){0,20}", ERE, "xx", 0, "(0,2)(1,2)(-1,-1)");
 	test_limit_bytes(PATH_BYTES);
 	check_case("x(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)(^|a*)", ERE | REG_NOSUB, "xa", 0, "");
+
+	/* The branch that asks for nothing comes first, so those after it are of no use. */
+	test_limit_bytes(PATH_BYTES);
+	check_assertions(0, 8);
 	test_limit_bytes(-1);
+}
+
+/*
+ * Matches a repetition of an alternation that has a branch for each set of the
+ * six assertions: from the set first (0 for none of them, 63 for all) on to the
+ * other end, up to so many copies of it.
+ */
+static void
+check_assertions(
+	int first,
+	int copies)
+{
+	static const char *const assertions[] = {"^", "$", "\\<", "\\>", "\\b", "\\B"};
+	char pattern[1024];
+	size_t used;
+	int set;
+	int i;
+	int bit;
+
+	/* Writes the branches; a set always comes on the same side of those it holds. */
+	strcpy(pattern, "(a?(");
+	used = strlen(pattern);
+	for (i = 0; i < 64; i++) {
+		set = first ^ i;
+		if (i != 0)
+			pattern[used++] = '|';
+		for (bit = 0; bit < 6; bit++) {
+			if ((set >> bit & 1) == 0)
+				continue;
+			strcpy(pattern + used, assertions[bit]);
+			used += strlen(assertions[bit]);
+		}
+	}
+	sprintf(pattern + used, ")b?){0,%d}", copies);
+
+	/* The first round takes both characters. */
+	check_positions(pattern, ERE, "ab ab", "(0,2)(0,2)(1,1)");
 }
 
 /* Writes a subject of so many characters that repeats unit. */
@@ -610,9 +652,9 @@ check_alternatives(
 }
 
 /*
- * Matches that end only when the matcher drops the paths that add nothing:
- * each takes far longer than the time allowed otherwise.  Only the answers
- * are judged, not the times.
+ * Matches that end only when the matcher drops the paths that add nothing, and
+ * one that needs many transitions: each takes far longer than the time allowed
+ * otherwise.  Only the answers are judged, not the times.
  */
 static void
 check_speed(void)
@@ -642,6 +684,9 @@ check_speed(void)
 	check_positions("((\\<|\\b|^)[a-z]*(\\>|\\b|$)[ ,]?)*\\1Z", ERE, "ab ab ab ab ab ab ab ab ab ab ", "none");
 	check_positions("(\\B)\\1{2,3}{2,3}{0,2}{2,3}\\B?*(([1aA]))", ERE, "aA", "(1,2)(1,1)(1,2)(1,2)");
 	check_positions("()\\1\\1?{2}{2}{2}{2,3}|", ERE, "bb", "(0,0)(0,0)");
+
+	/* The branch that asks for the most comes first, so each of the 64 is of use. */
+	check_assertions(63, 24);
 
 	/* Many branches, each with a back reference. */
 	check_alternatives(400);
