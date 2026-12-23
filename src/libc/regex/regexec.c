@@ -518,13 +518,16 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 		reach_next = reach_i;
 
 		/* For each state in `reach', weed out states that don't fulfill
-		   the minimal matching conditions. */
+		   the minimal matching conditions: those where a repetition
+		   goes on longer than in the match, or has not ended yet. */
 		if (tnfa->num_minimals && new_match) {
 			new_match = 0;
 			reach_next_i = reach_next;
 			for (reach_i = reach; reach_i->state; reach_i++) {
 				int skip = 0;
-				for (i = 0; tnfa->minimal_tags[i] >= 0;
+				/* A path that starts before the match can still replace it. */
+				int earlier = num_tags > 0 && reach_i->tags[0] < match_tags[0];
+				for (i = 0; !earlier && tnfa->minimal_tags[i] >= 0;
 				     i += 2) {
 					int end = tnfa->minimal_tags[i];
 					int start = tnfa->minimal_tags[i + 1];
@@ -533,8 +536,8 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 						break;
 					} else if (reach_i->tags[start] ==
 						       match_tags[start] &&
-						   reach_i->tags[end] <
-						       match_tags[end]) {
+						   (reach_i->tags[end] < 0 ||
+						    reach_i->tags[end] > match_tags[end])) {
 						skip = 1;
 						break;
 					}

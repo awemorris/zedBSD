@@ -229,7 +229,16 @@ static const struct regex_case cases[] = {
 	/* With REG_MINIMAL a repetition takes the shortest string. */
 	{"a.*b", ERE | REG_MINIMAL, "abab", 0, "(0,2)"},
 	{"a*", ERE | REG_MINIMAL, "aaa", 0, "(0,0)"},
-	{"b|.?a?(bb)", ERE | REG_MINIMAL, "aabba", 0, "(0,4)(2,4)"}
+	{"b|.?a?(bb)", ERE | REG_MINIMAL, "aabba", 0, "(0,4)(2,4)"},
+	{"(b*)[ab]", ERE | REG_MINIMAL, "bbx", 0, "(0,1)(0,0)"},
+	{"([ab]{1,2}).", ERE | REG_MINIMAL, "abab", 0, "(0,2)(0,1)"},
+	{".?(a|ab)", ERE | REG_MINIMAL, "xab", 0, "(0,3)(1,3)"},
+
+	/* The leftmost match wins with it too, also where a later one ends first. */
+	{"(b|.+ab)", ERE | REG_MINIMAL, "abaaba", 0, "(0,5)(0,5)"},
+	{"\\(b\\|.\\{1,\\}ab\\)", BRE | REG_MINIMAL, "abaaba", 0, "(0,5)(0,5)"},
+	{"a{2,3}b", ERE | REG_MINIMAL, "aaab", 0, "(0,4)"},
+	{"b*(a|x)c|x", ERE | REG_MINIMAL, "bbxc", 0, "(0,4)(2,3)"}
 };
 
 /* How many cases differed so far. */

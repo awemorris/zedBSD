@@ -2033,6 +2033,10 @@ tre_add_tags(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree,
 		num_minimals++;
 	}
 
+	/* The first tag is the start of the match: the leftmost one wins, also where a minimal repetition begins there. */
+	if (!first_pass && num_tags > 0)
+		tnfa->tag_directions[0] = TRE_TAG_MINIMIZE;
+
 	assert(tree->num_tags == num_tags);
 	tnfa->end_tag = num_tags;
 	tnfa->num_tags = num_tags;
