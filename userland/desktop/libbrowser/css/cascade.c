@@ -24252,7 +24252,11 @@ cascade_children_retire(
 	}
 }
 
-/* Retires every kept style but an element's (the root's font size, which rem measures, changed). */
+/*
+ * Retires every kept style but an element's (the root's font size, which rem measures, changed).  The svg epoch moves
+ * only when another style was kept: with none (the first root an engine computes), no style kept before comes out
+ * different, and what is laid out of the epoch read before stays right.
+ */
 static void
 cascade_retire_others(
 	struct css_engine *engine,
@@ -24260,13 +24264,17 @@ cascade_retire_others(
 	int ticked)
 {
 	size_t index;
+	int others;
 
+	others = 0;
 	for (index = 0; index < engine->style_capacity; index++) {
 		if (engine->style_table[index].element == NULL || engine->style_table[index].element == element)
 			continue;
 		cascade_style_stale(engine, engine->style_table[index].element, ticked);
+		others = 1;
 	}
-	engine->svg_epoch++;
+	if (others)
+		engine->svg_epoch++;
 	engine->restyle_whole = 1;
 }
 
