@@ -698,7 +698,26 @@ the rotates,
 and
 .BR cmc ),
 the x87 instructions, and the
-scalar SSE and SSE2 floating-point instructions, and a few instructions of
+scalar SSE and SSE2 floating-point instructions, the SSE and SSE2 moves of an
+XMM register
+.RB ( movd ,
+.BR movq ,
+.BR movups ,
+.BR movupd ,
+.BR movaps ,
+.BR movapd ,
+.BR movdqa ,
+.BR movdqu )
+and the bitwise operations on one
+.RB ( andps ,
+.BR andpd ,
+.BR andnps ,
+.BR andnpd ,
+.BR orps ,
+.BR orpd ,
+.BR xorps ,
+.BR xorpd ),
+and a few instructions of
 system programs:
 .BR cli ,
 .BR sti ,
@@ -1924,7 +1943,7 @@ reference to the global offset table are errors there.
 A branch or a call to a label takes its 32-bit field, as on x86_64.
 .TP
 .B .att_syntax
-(i386) Accepted, alone or with the word
+(x86_64 and i386) Accepted, alone or with the word
 .BR prefix ,
 as the only syntax; the Intel syntax and
 .B noprefix

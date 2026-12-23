@@ -1157,6 +1157,25 @@ static const struct x64_form x64_forms[] = {
 	{ "movaps", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x28, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "movaps", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x29, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 
+	/* Values referenced: [SDM2] Vol.2 MOVUPS, MOVUPD, MOVAPD and MOVDQA instruction pages, Opcode tables (0F 10/11, 66 0F 10/11, 66 0F 28/29, 66 0F 6F/7F). */
+	{ "movups", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x10, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movups", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x11, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movupd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x10, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movupd", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x11, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movapd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x28, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movapd", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x29, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movdqa", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x6F, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movdqa", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x7F, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+
+	/*
+	 * Values referenced: [SDM2] Vol.2 MOVD/MOVQ instruction page (66 0F 6E /r and 66 0F 7E /r; with REX.W the operand is
+	 * 64 bits).  The 32-bit forms come first, so that a memory operand is 32 bits wide.
+	 */
+	{ "movd", 2, { X64F_RM32, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x6E, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movd", 2, { X64F_RM64, X64F_XMM, X64F_NONE }, 0, 0x66, 1, 2, { 0x0F, 0x6E, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movd", 2, { X64F_XMM, X64F_RM32, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x7E, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movd", 2, { X64F_XMM, X64F_RM64, X64F_NONE }, 0, 0x66, 1, 2, { 0x0F, 0x7E, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+
 	/* Values referenced: [SDM2] Vol.2 ADDSS/ADDSD, SUBSS/SUBSD, MULSS/MULSD, DIVSS/DIVSD instruction pages, Opcode tables (0F 58, 0F 5C, 0F 59, 0F 5E with F3 or F2). */
 	{ "addss", 2, { X64F_XMM_M32, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x58, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "addsd", 2, { X64F_XMM_M64, X64F_XMM, X64F_NONE }, 0, 0xF2, 0, 2, { 0x0F, 0x58, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -1174,6 +1193,15 @@ static const struct x64_form x64_forms[] = {
 	{ "ucomiss", 2, { X64F_XMM_M32, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x2E, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "ucomisd", 2, { X64F_XMM_M64, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x2E, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "xorps", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x57, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 ANDPS, ANDPD, ANDNPS, ANDNPD, ORPS, ORPD and XORPD instruction pages, Opcode tables (0F 54, 0F 55, 0F 56, 66 0F 57). */
+	{ "andps", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x54, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "andpd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x54, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "andnps", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x55, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "andnpd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x55, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "orps", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x56, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "orpd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x56, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "xorpd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x57, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 CVTSI2SS, CVTSI2SD, CVTTSS2SI, CVTTSD2SI, CVTSS2SD, CVTSD2SS instruction pages, Opcode tables (F3/F2 0F 2A, F3/F2 0F 2C, F3 0F 5A, F2 0F 5A). */
 	{ "cvtsi2ssl", 2, { X64F_RM32, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x2A, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -2537,7 +2565,7 @@ x64_as_modifier(
 
 /*
  * Handles .code64, and .code32, .code16 and .code16gcc, which hand the instructions that follow to the i386 encoder
- * in that mode until the next .code64.
+ * in that mode until the next .code64, and .att_syntax and .intel_syntax, which the i386 encoder reads for both.
  */
 static int
 x64_as_directive(
@@ -2570,6 +2598,13 @@ x64_as_directive(
 		as_set_state(ctx, X64_MODE_SLOT, X64_MODE_LEGACY);
 		return i386_as_directive(ctx, name, lex);
 	}
+
+	/* The syntax directives are read as on i386 and change no mode: AT&T is accepted, Intel is refused. */
+	different = strcmp(name, "att_syntax");
+	if (different != 0)
+		different = strcmp(name, "intel_syntax");
+	if (different == 0)
+		return i386_as_directive(ctx, name, lex);
 
 	/* Any other directive is the core's. */
 	return 0;
