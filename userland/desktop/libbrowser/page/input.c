@@ -476,12 +476,20 @@ input_focus_node(
 	int depth;
 	int focusable;
 	int editing;
+	int fixed;
 	int error;
 
 	/* The node's document (the iframe's when it is in one, the page's own when there is no node). */
 	document = page->document;
 	if (node != NULL)
 		document = node->document;
+
+	/* Whether the press is on something that is not edited (its element decides). */
+	fixed = 0;
+	if (node != NULL && node->type == DOM_ELEMENT)
+		fixed = !dom_element_edited((const struct dom_element *)node);
+	else if (node != NULL && node->parent != NULL && node->parent->type == DOM_ELEMENT)
+		fixed = !dom_element_edited((const struct dom_element *)node->parent);
 
 	/* Then its ancestors in that document. */
 	delegated = 0;
@@ -522,6 +530,7 @@ input_focus_node(
 	error = input_set_focus_in(page, document, (struct dom_element *)node, 0);
 	if (error != 0)
 		return error;
+	page->press_fixed = fixed;
 
 	/*
 	 * A text control shows its ring whichever way it got the focus (as
@@ -2412,7 +2421,32 @@ input_scroll_shown_touch(
 	dom_note_change(node, DOM_CHANGE_SCROLL, NULL, NULL);
 }
 
-/* Names what a key scrolls by; Space goes up with Shift, and presses a focused button instead. */
+/*
+ * Tells whether a key edits what has the keys (contenteditable, or a document
+ * in designMode), so that it does not scroll: not where the person pressed
+ * something in it that is not edited, and not Page Up or Page Down, which
+ * scroll where the caret has no page to go by.
+ */
+int
+page_key_edits(
+	struct page *page,
+	const char *key,
+	int shift)
+{
+	struct dom_node *target;
+
+	/* A page up or down, but for the selection. */
+	if (!shift && (strcmp(key, "PageUp") == 0 || strcmp(key, "PageDown") == 0))
+		return 0;
+
+	/* What has the keys: the focused element, or the body. */
+	target = input_key_target(page);
+	if (target == NULL || page->press_fixed)
+		return 0;
+	return dom_element_edited((const struct dom_element *)target);
+}
+
+/* Names what a key scrolls by, nothing where the keys edit; Space goes up with Shift, and presses a focused button instead. */
 int
 page_scroll_key_step(
 	struct page *page,
@@ -2423,8 +2457,12 @@ page_scroll_key_step(
 	int differs;
 	int step;
 
-	/* The table's names. */
+	/* The keys are the editing's. */
 	step = PAGE_SCROLL_NONE;
+	if (page_key_edits(page, key, shift))
+		return step;
+
+	/* The table's names. */
 	for (index = 0; index < sizeof(input_scroll_keys) / sizeof(input_scroll_keys[0]); index++) {
 		differs = strcmp(key, input_scroll_keys[index].name);
 		if (differs == 0) {
@@ -3234,6 +3272,9 @@ input_set_focus_as(
 		/* The focus stays where it was. */
 		return 0;
 	}
+
+	/* The last press was elsewhere. */
+	page->press_fixed = 0;
 
 	/* In a frame of another agent, the frame takes the focus first (its window hears of it), unless it has it. */
 	if (page->focus_claim != NULL && (element != NULL || document != old_document)) {

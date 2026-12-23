@@ -184,6 +184,8 @@ struct remote_entry {
 	int64_t navigation;
 	int repeat;
 	unsigned modifiers;
+	/* A wheel's or a key's: whether the iframe's scrolling attribute keeps the frame's document where it is. */
+	int still;
 	/* The focus, which a response that moves the frame to another agent (moved) gives its document to begin with. */
 	int moved;
 	int held;
@@ -606,7 +608,7 @@ static void remote_click(struct view_remote *remote, const struct page_pointer *
 static void remote_click_captured(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_key(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_activate(struct view_remote *remote, int space);
-static void remote_wheel(struct view_remote *remote, const struct page_pointer *pointer);
+static void remote_wheel(struct view_remote *remote, const struct page_pointer *pointer, int still);
 static void remote_scroll_unused(struct view_remote *remote, int step, double delta_x, double delta_y);
 static void remote_focus_set(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_focus_move(struct view_remote *remote, int backward);
@@ -1840,8 +1842,10 @@ view_remotes_pointer(
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
-	if (remote != NULL)
+	if (remote != NULL) {
+		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
 		error = remote_queue(remote, &entry, 1);
+	}
 
 	wb_mutex_unlock(&remotes->lock);
 	if (press && error != ENOENT) {
@@ -1990,8 +1994,10 @@ view_remotes_key(
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
-	if (remote != NULL)
+	if (remote != NULL) {
+		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
 		error = remote_queue(remote, &entry, 1);
+	}
 
 	wb_mutex_unlock(&remotes->lock);
 	if (error != 0)
@@ -5661,7 +5667,7 @@ remote_input(
 	/* A wheel goes to the element under it, and scrolls; one the program has scrolled the view's page for is only told. */
 	order = strcmp(entry->type, "wheel");
 	if (order == 0) {
-		remote_wheel(remote, &pointer);
+		remote_wheel(remote, &pointer, entry->still);
 		return;
 	}
 	order = strcmp(entry->type, "wheeltold");
@@ -5837,20 +5843,21 @@ remote_key(
 	if (page_scroll_step(page, NULL, step))
 		return;
 	page_scroll_step_distance(step, (double)page->viewport_height, &delta_x, &delta_y);
-	if (!page_scroll_own(page, delta_x, delta_y))
+	if (entry->still || !page_scroll_own(page, delta_x, delta_y))
 		remote_scroll_unused(remote, step, 0.0, 0.0);
 }
 
 /*
  * A wheel over a frame's page (its task begun): the wheel event, and unless a
  * listener canceled it the innermost scroller under it that can move takes the
- * distance, then the frame's document; when neither can, what is around the
- * frame may.
+ * distance, then the frame's document (not when the iframe keeps it still);
+ * when neither can, what is around the frame may.
  */
 static void
 remote_wheel(
 	struct view_remote *remote,
-	const struct page_pointer *pointer)
+	const struct page_pointer *pointer,
+	int still)
 {
 	struct page *page;
 	int canceled;
@@ -5865,7 +5872,7 @@ remote_wheel(
 		return;
 
 	/* The frame's document, then what is around the frame. */
-	scrolled = page_scroll_own(page, pointer->delta_x, pointer->delta_y);
+	scrolled = !still && page_scroll_own(page, pointer->delta_x, pointer->delta_y);
 	if (!scrolled)
 		remote_scroll_unused(remote, PAGE_SCROLL_NONE, pointer->delta_x, pointer->delta_y);
 }

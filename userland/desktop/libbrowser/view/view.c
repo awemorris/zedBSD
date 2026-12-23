@@ -9421,6 +9421,10 @@ view_key_default(
 	if (alt || meta)
 		return 0;
 
+	/* The keys that scroll are the editing's where they edit. */
+	if (named != VIEW_KEY_TAB && named != VIEW_KEY_ENTER && page_key_edits(view->page, key, shift))
+		return 0;
+
 	/* The focus, the activation and scrolling. */
 	error = 0;
 	switch (named) {

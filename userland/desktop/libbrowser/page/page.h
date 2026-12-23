@@ -891,6 +891,8 @@ struct page {
 	int focus_visible;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
 	int space_armed;
+	/* Whether the person's last press landed on what is not edited, inside what has the focus since (cleared when the focus moves). */
+	int press_fixed;
 	int window_focused;
 	int focus_quiet;
 	int focus_enter;
@@ -1608,6 +1610,7 @@ int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_
 #define PAGE_SCROLL_TOP		7
 #define PAGE_SCROLL_BOTTOM	8
 int page_scroll_key_step(struct page *page, const char *key, int shift);
+int page_key_edits(struct page *page, const char *key, int shift);
 void page_scroll_step_distance(int step, double height, double *delta_x, double *delta_y);
 int page_scroll_step(struct page *page, struct dom_node *node, int step);
 
