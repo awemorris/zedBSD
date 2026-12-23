@@ -388,6 +388,15 @@ typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORD
 #define MOTION_ZOOM_HUGE 16.0f
 
 /*
+ * How long before an animation's delay or time is over (seconds) it counts as over: its events come at times rounded another way
+ * than the clock's, and are to find the value it starts and ends with.
+ */
+#define MOTION_SLACK 0.0001
+
+/* The longest rest (seconds) while an animation that asks for no frames waits for its delay: what else begins to turn finds a step no later. */
+#define MOTION_WAIT 0.08
+
+/*
  * The value of one of the properties.  A value of a record owns its functions (a copy), one made from a style or mixed borrows
  * them.  Only the part of the property is read: the functions of transform, the translate property's lengths, the scale's, the
  * opacity, a flex number or an integer (order and z-index, exactly in whole).
@@ -468,7 +477,9 @@ struct motion_channel {
  * computation of the style showed is kept (shown); one that is timed but asks for no frames (its values only turn) is still: it
  * shows the time it had when it became so (still_at) at every computation from then on, so that its style does not depend on
  * when it is computed again.  One whose values only turn (turns) is made to show the time of the clock again at each step the
- * table takes (css_motions_mark), and is still again from that computation on.
+ * table takes (css_motions_mark), and is still again from that computation on.  What one shows with no frames asked for changes once
+ * more at a time the last computation gave (change: the end of its delay, begun being 0 until then, or its end; infinity for none),
+ * when its style is computed again.
  */
 struct motion_clock {
 	uint16_t *name;
@@ -478,6 +489,8 @@ struct motion_clock {
 	double end;
 	double shown;
 	double still_at;
+	double change;
+	int begun;
 	int timed;
 	int live;
 	int pending;
@@ -3835,22 +3848,32 @@ css_motions_pseudo_moves(
 	return -1;
 }
 
-/* Whether an animation's values only turn and its time runs (it takes the steps of css_motions_mark). */
+/* Whether an animation's values only turn and it is between its delay and its end (it takes the steps of css_motions_mark). */
 static int
 motion_turning(
 	const struct motion_clock *clock,
 	double now)
 {
-	return clock->turns && clock->timed && now < clock->end;
+	return clock->turns && clock->timed && clock->begun && now < clock->change;
+}
+
+/* Whether what an animation shows with no frames asked for is to change now, as its delay or its time is over. */
+static int
+motion_changes(
+	const struct motion_clock *clock,
+	double now)
+{
+	return !clock->live && clock->timed && now >= clock->change;
 }
 
 /*
  * Tells the document that every element with a running transition or animation changes (its style is computed again for the next
- * frame), and ends the transitions whose time is out (the next computation gives those elements the value the cascade does).  When
- * the step of the animations that only turn is due, their elements change too, and they show the clock's time again; an element the
- * test seen says is out of sight (NULL: all are in sight) keeps the time it shows, and takes no step; when it cannot tell of any of the
- * others that it is in sight, the next step is the slowest one away.  Returns how many transitions
- * and animations still run (the ones that only turn not counted).
+ * frame), and ends the transitions whose time is out (the next computation gives those elements the value the cascade does).  An
+ * animation that asks for no frames changes once as its delay ends, and once as its time does, in sight or not.  When the step of
+ * the animations that only turn is due, their elements change too, and they show the clock's time again; an element the test seen
+ * says is out of sight (NULL: all are in sight) keeps the time it shows, and takes no step; when it cannot tell of any of the others
+ * that it is in sight, the next step is the slowest one away.  Returns how many transitions and animations still run (the ones that
+ * only turn not counted).
  */
 int
 css_motions_mark(
@@ -3865,6 +3888,7 @@ css_motions_mark(
 	int running;
 	int touched;
 	int turning;
+	int changes;
 	int shown;
 	int sure;
 	int step;
@@ -3895,6 +3919,15 @@ css_motions_mark(
 			}
 		}
 		for (kind = 0; kind < record->anim_count; kind++) {
+			/* The delay of one that asks for no frames, or its time, is over: once, as it is timed anew when its style is computed. */
+			changes = motion_changes(&record->anim[kind], now);
+			if (changes) {
+				record->anim[kind].timed = 0;
+				record->anim[kind].still = 0;
+				touched = 1;
+				continue;
+			}
+
 			/* One that only turns takes the table's step. */
 			if (!record->anim[kind].live && motion_turning(&record->anim[kind], now)) {
 				if (shown < 0) {
@@ -3960,7 +3993,39 @@ css_motions_mark(
 		motions->turn_at = css_turn_pace_next(&motions->turn_pace, motions->turn_at, now, sure);
 		motions->turn_unsure = !sure;
 	}
+
+	/* With none that turns no frame is asked for after the other, however quick the pace is. */
+	if (!turning)
+		motions->turn_unsure = 1;
 	return running;
+}
+
+/* Tells whether an animation that asks for no frames is to change now, as its delay or its time is over (the next css_motions_mark notes it). */
+int
+css_motions_change_due(
+	const struct css_motions *motions)
+{
+	const struct motion_record *record;
+	double now;
+	size_t index;
+	int kind;
+	int changes;
+
+	/* The style's animations of each element. */
+	now = motion_now(motions);
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL)
+			continue;
+		for (kind = 0; kind < record->anim_count; kind++) {
+			changes = motion_changes(&record->anim[kind], now);
+			if (changes)
+				return 1;
+		}
+	}
+
+	/* None. */
+	return 0;
 }
 
 /*
@@ -4021,8 +4086,10 @@ css_motions_turn_every_frame(
 }
 
 /*
- * The milliseconds until the next step of the animations whose values only turn (at least 1), which css_motions_mark takes; 0 when
- * none turns, -1 when the test seen (NULL: all are in sight) says that every element that turns is out of sight.
+ * The milliseconds until css_motions_mark has something to note of the animations that ask for no frames (at least 1): the next step
+ * of the ones whose values only turn, or the end of one of them, whichever comes first.  0 when there is none, -1 when the test seen
+ * (NULL: all are in sight) says that every element that turns is out of sight.  While one waits for its delay, and for a change of a
+ * pseudo-element's (no event of it brings the page to that time), the answer is no longer than MOTION_WAIT.
  */
 int
 css_motions_turn_rest(
@@ -4031,10 +4098,14 @@ css_motions_turn_rest(
 	void *context)
 {
 	const struct motion_record *record;
+	const struct motion_clock *clock;
 	double now;
 	double rest;
+	double wait;
 	size_t index;
 	int unseen;
+	int turning;
+	int shown;
 	int kind;
 	int due;
 
@@ -4042,25 +4113,53 @@ css_motions_turn_rest(
 		return 0;
 	now = motion_now(motions);
 	unseen = 0;
+	rest = HUGE_VAL;
+	due = css_turn_pace_due(motions->turn_at, now);
 	for (index = 0; index < motions->capacity; index++) {
 		record = motions->slots[index];
 		if (record == NULL)
 			continue;
 		for (kind = 0; kind < record->anim_count; kind++) {
-			if (record->anim[kind].live || !motion_turning(&record->anim[kind], now))
+			clock = &record->anim[kind];
+			if (clock->live || !clock->timed)
 				continue;
-			if (seen != NULL && !seen(context, record->element)) {
-				unseen = 1;
-				break;
+
+			/* One that turns: the table's step (the end may come before it). */
+			wait = clock->change - now;
+			turning = motion_turning(clock, now);
+			if (turning) {
+				shown = 1;
+				if (seen != NULL)
+					shown = seen(context, record->element);
+				if (!shown) {
+					unseen = 1;
+					continue;
+				}
+				if (due)
+					return 1;
+				if (wait > motions->turn_at - now)
+					wait = motions->turn_at - now;
+			} else {
+				/* One that waits for its delay, or whose values stay (an element's has an event at that time). */
+				if (clock->change == HUGE_VAL || (!clock->turns && record->pseudo == CSS_PSEUDO_ELEMENT_NONE))
+					continue;
+				if (wait > MOTION_WAIT)
+					wait = MOTION_WAIT;
 			}
-			due = css_turn_pace_due(motions->turn_at, now);
-			if (due)
-				return 1;
-			rest = ceil((motions->turn_at - now) * 1000.0);
-			return rest < 1.0 ? 1 : (rest > 1000.0 ? 1000 : (int)rest);
+			if (wait < rest)
+				rest = wait;
 		}
 	}
-	return unseen ? -1 : 0;
+
+	/* None but what is out of sight, or none at all. */
+	if (rest == HUGE_VAL)
+		return unseen ? -1 : 0;
+
+	/* Whole milliseconds, the time itself gone by when they are over. */
+	rest = ceil(rest * 1000.0);
+	if (rest < 1.0)
+		return 1;
+	return (int)rest;
 }
 
 /* Forgets the record of a pseudo-element of an element that has no box (the layout made none): what ran of it ends. */
@@ -4654,9 +4753,20 @@ css_motions_animation_progress(
 	duration = (double)animation->duration;
 	infinite = animation->iterations < 0.0f;
 	span = duration <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration * (double)animation->iterations);
-	ended = time >= span;
+	ended = time >= span - MOTION_SLACK;
 	clock->end = clock->start + (double)animation->delay + span;
 	clock->timed = !animation->paused && !ended;
+
+	/* An event of the animation's start may come a rounding before the end of its delay: it has begun then. */
+	if (time < 0.0 && time >= -MOTION_SLACK)
+		time = 0.0;
+
+	/* When what it shows changes though it asks for no frames: as its delay ends, or as its time does. */
+	clock->begun = time >= 0.0;
+	if (clock->begun)
+		clock->change = clock->end - MOTION_SLACK;
+	else
+		clock->change = clock->start + (double)animation->delay - MOTION_SLACK;
 
 	/* A still clock shows the time it became still at, whenever the style is computed. */
 	if (clock->timed && clock->still)

@@ -1001,7 +1001,7 @@ paint_around_begin(
 	count = layout_layer_clips(box, clips, LAYOUT_CLIP_DEPTH);
 	clip = 0;
 	maps = 0;
-	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = up->parent) {
+	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = layout_above(up)) {
 		cut = up == box ? own && layout_clips(up) : clip < count && clips[clip] == up;
 		if (up != box && cut)
 			clip++;
@@ -1979,7 +1979,7 @@ list_groups_close(
 	int error;
 
 	while (walk->group_depth > 0) {
-		for (up = layer; up != NULL; up = up->parent) {
+		for (up = layer; up != NULL; up = layout_above(up)) {
 			if (up == walk->groups[walk->group_depth - 1])
 				break;
 		}
@@ -2204,12 +2204,21 @@ list_box_holds_blend(
 	const struct layout_box *box)
 {
 	const struct layout_box *node;
+	int blends;
+	int top;
 
 	/* Walk the boxes the context holds, but not those of the contexts inside it. */
 	node = box->first_child;
 	while (node != NULL && node != box) {
-		if (node->style != NULL && list_box_blends(node))
-			return 1;
+		/* One that blends does so within this context, unless it is in the top layer: it blends with the page. */
+		blends = 0;
+		if (node->style != NULL)
+			blends = list_box_blends(node);
+		if (blends) {
+			top = layout_in_top_layer(node);
+			if (!top)
+				return 1;
+		}
 		if (node->first_child != NULL && !layout_z_index_applies(node) && !layout_makes_context(node)) {
 			node = node->first_child;
 			continue;
@@ -2261,9 +2270,9 @@ list_isolators_collect(
 			walk->blends++;
 
 			/* The nearest stacking context above it (none when it is the root's). */
-			up = node->parent;
+			up = layout_above(node);
 			while (up != NULL && !list_box_context(up))
-				up = up->parent;
+				up = layout_above(up);
 			for (index = 0; up != NULL && index < walk->isolator_count; index++) {
 				if (walk->isolators[index] == up)
 					up = NULL;
@@ -2306,7 +2315,7 @@ list_layer_groups(
 
 	list_groups_close(walk, layer);
 	count = 0;
-	for (up = layer; up != NULL; up = up->parent) {
+	for (up = layer; up != NULL; up = layout_above(up)) {
 		if (!list_effect_grouped(walk, up))
 			continue;
 		for (open = 0; open < walk->group_depth; open++) {
@@ -9218,7 +9227,7 @@ list_backdrop(
 	const struct layout_box *ancestor;
 
 	/* Inside a backdrop root the backdrop is only what the root painted: none is drawn before this box here. */
-	for (ancestor = box->parent; ancestor != NULL && ancestor->parent != NULL; ancestor = ancestor->parent) {
+	for (ancestor = layout_above(box); ancestor != NULL && ancestor->parent != NULL; ancestor = layout_above(ancestor)) {
 		if (ancestor->style->backdrop_filter_count != 0 || ancestor->style->filter_count != 0 ||
 		    ancestor->style->opacity < 1.0f || ancestor->style->mix_blend_mode != 0 ||
 		    ancestor->style->clip_url != NULL || ancestor->style->clip_shape != NULL ||
@@ -9275,7 +9284,7 @@ paint_list_remap(
 	for (box = 0; box < count; box++) {
 		if (!layout_paint_map(boxes[box], &maps[box]) || layout_paint_map_plain(&maps[box]))
 			return EAGAIN;
-		for (up = boxes[box]->parent; up != NULL; up = up->parent) {
+		for (up = layout_above(boxes[box]); up != NULL; up = layout_above(up)) {
 			if (layout_paint_scale(up, &scale_x, &scale_y, &x, &y))
 				return EAGAIN;
 		}
@@ -9851,7 +9860,7 @@ list_layer_opacity(
 
 	/* Each ancestor up to the top. */
 	opacity = 1.0f;
-	for (ancestor = layer->parent; ancestor != NULL; ancestor = ancestor->parent) {
+	for (ancestor = layout_above(layer); ancestor != NULL; ancestor = layout_above(ancestor)) {
 		opacity *= ancestor->style->opacity;
 		if (ancestor == top)
 			break;
@@ -9876,7 +9885,7 @@ list_layer_scale(
 	const struct layout_box *up;
 
 	/* Each ancestor that scales, up to the top. */
-	for (up = layer->parent; up != NULL; up = up->parent) {
+	for (up = layout_above(layer); up != NULL; up = layout_above(up)) {
 		list_scale(walk, first, up);
 		if (up == top)
 			break;
@@ -11574,7 +11583,7 @@ list_layer_clips(
 	grouped = list_group_open(walk);
 	if (grouped != NULL) {
 		for (clips = 0; clips < count; clips++) {
-			for (up = grouped->parent; up != NULL && up != around[clips]; up = up->parent)
+			for (up = layout_above(grouped); up != NULL && up != around[clips]; up = layout_above(up))
 				;
 			if (up != NULL)
 				break;
@@ -11609,7 +11618,7 @@ list_clip_scale(
 	const struct layout_box *up;
 
 	/* A box outside top keeps its clip as it is. */
-	for (up = box; top != NULL && up != NULL && up != top; up = up->parent)
+	for (up = box; top != NULL && up != NULL && up != top; up = layout_above(up))
 		;
 	if (up == NULL || walk->error != 0)
 		return;
@@ -11779,7 +11788,7 @@ list_vt_blocked(
 	const struct layout_box *box,
 	const struct layout_box *stop)
 {
-	for (; box != NULL && box != stop; box = box->parent) {
+	for (; box != NULL && box != stop; box = layout_above(box)) {
 		if (list_vt_left_out(walk, box))
 			return 1;
 	}
@@ -11883,7 +11892,7 @@ list_vt_paint(
 					list_box_part(&sub, capture, capture, 0, LIST_BOX_INLINE);
 				continue;
 			}
-			for (up = layer->parent; up != NULL && up != capture; up = up->parent)
+			for (up = layout_above(layer); up != NULL && up != capture; up = layout_above(up))
 				;
 			if (up == NULL || list_vt_blocked(&sub, layer, capture))
 				continue;

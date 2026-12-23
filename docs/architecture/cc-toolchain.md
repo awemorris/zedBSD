@@ -331,7 +331,9 @@ length arrays, so it defines none of `__STDC_NO_ATOMICS__`,
 `__STDC_NO_COMPLEX__`, `__STDC_NO_THREADS__` and `__STDC_NO_VLA__`; it
 supports neither the imaginary types of Annex G nor the bounds-checking
 functions of Annex K, and it makes no claim for Annex F. The compiler
-identifies itself to the library headers with the macro `__ZEDBSD_CC__`.
+identifies itself to the library headers, and to programs such as CMake, with
+the macro `__ZCC__`; `__ZCC_MAJOR__` and `__ZCC_MINOR__` are the two numbers of
+its version. It defines neither `__GNUC__` nor `__clang__`.
 
 ## Extensions
 

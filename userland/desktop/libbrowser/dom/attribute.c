@@ -237,6 +237,7 @@ dom_attr_of(
 	record = &element->attributes[index];
 	record->attr = made;
 	made->owner = element;
+	dom_node_barrier(&element->node, made);
 	*attr = made;
 
 	/* Succeeded: the Attr stands for the record. */

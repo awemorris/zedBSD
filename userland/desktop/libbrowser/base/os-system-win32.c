@@ -751,6 +751,19 @@ wb_os_processor_usable(
 }
 
 /*
+ * Gives the number the system knows this process by.
+ */
+unsigned long
+wb_os_process_id(void)
+{
+	DWORD process;
+
+	/* The number the task manager shows. */
+	process = GetCurrentProcessId();
+	return process;
+}
+
+/*
  * Reports that the C library's allocator does not tell what it has handed out.
  */
 int
