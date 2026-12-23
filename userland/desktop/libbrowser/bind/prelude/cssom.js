@@ -789,9 +789,25 @@
     mediaListOf = function (owner, read, write) {
       var l = lists.get(owner);
       if (l) return l;
+      // The queries are the list's indexed properties.
+      function isIndex(k) { return typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k); }
       l = new SAFE_PROXY(OBJECT_CREATE(P), {
         __proto__: null,
-        get: function (t, k, r) { if (typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k)) { var a = items(read()); return +k < a.length ? a[+k] : undefined; } return REFLECT_GET(t, k, l); }
+        get: function (t, k, r) { if (isIndex(k)) { var a = items(read()); return +k < a.length ? a[+k] : undefined; } return REFLECT_GET(t, k, l); },
+        has: function (t, k) { return isIndex(k) ? +k < items(read()).length : REFLECT_HAS(t, k); },
+        getOwnPropertyDescriptor: function (t, k) {
+          if (isIndex(k)) {
+            var a = items(read());
+            if (+k < a.length) return { __proto__: null, value: a[+k], writable: false, enumerable: true, configurable: true };
+          }
+          return REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(t, k);
+        },
+        ownKeys: function (t) {
+          var keys = [], i, n = items(read()).length;
+          for (i = 0; i < n; i++) keys.push(String(i));
+          return keys.concat(REFLECT_OWN_KEYS(t));
+        },
+        set: function (t, k, v, r) { return isIndex(k) ? false : REFLECT_SET(t, k, v, r); }
       });
       sources.set(l, { read: read, write: write });
       lists.set(owner, l);
