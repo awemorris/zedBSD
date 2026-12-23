@@ -878,7 +878,9 @@ actions_finish(
 	struct fm_task *task)
 {
 	const char *state;
-	char message[FM_PATH_MAX + 96];
+	const char *reason;
+	const char *name;
+	char message[FM_PATH_MAX + 160];
 
 	/* The log line the tests wait for. */
 	state = "done";
@@ -886,9 +888,26 @@ actions_finish(
 		state = "cancelled";
 	fm_log("TASK done id=%u kind=%s state=%s files=%llu bytes=%llu errors=%u", task->id, fm_task_verb(task->kind), state, (unsigned long long)task->files_done, (unsigned long long)task->bytes_done, task->error_count);
 
-	/* A failure is told (the first one). */
+	/*
+	 * A failure is told: what failed first and why, and how many failed; what
+	 * a move could not take stays where it was.  The count and the name come
+	 * first, since the message is short.
+	 */
 	if (task->error != 0) {
-		snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), task->error_path, strerror(task->error));
+		reason = strerror(task->error);
+		if (task->error_changed != 0)
+			reason = "it changed while being copied";
+		name = strrchr(task->error_path, '/');
+		if (name == NULL)
+			name = task->error_path;
+		else
+			name++;
+		if (task->error_count > 1U)
+			snprintf(message, sizeof(message), "Couldn't %s %u items, they stay where they were: first %s: %s", fm_task_verb(task->kind), task->error_count, name, reason);
+		else if (task->error_changed != 0)
+			snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), name, reason);
+		else
+			snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), task->error_path, reason);
 		fm_ui_message(app, message);
 	}
 

@@ -89,6 +89,11 @@ enum fm_step_kind {
  * One step: what to do from where to where.  mode and times are what a
  * made folder or a copied file gets; size is what a copy moves; owner is
  * the index of the source the step belongs to.
+ *
+ * Across file systems a move copies and then removes.  Its copying steps are
+ * marked moved, and each removal names (copied, one past the index; 0 for a
+ * removal the user asked for) the step that copied what it removes: only
+ * what was copied whole and has not changed since is removed.
  */
 struct fm_step {
 	unsigned kind;
@@ -99,6 +104,22 @@ struct fm_step {
 	mode_t mode;
 	time_t modified;
 	time_t accessed;
+
+	/* Whether this copying step's source is removed after it, and the removal's copying step. */
+	int moved;
+	size_t copied;
+
+	/* Whether the step succeeded. */
+	int done;
+
+	/* The link a moved symbolic link's copy was read from (its source is the link's text). */
+	char *link_source;
+
+	/* A moved file as its copy started: which file, how long, and when it last changed. */
+	dev_t device;
+	ino_t inode;
+	uint64_t started_size;
+	struct timespec started_time;
 };
 
 /*
@@ -111,6 +132,10 @@ struct fm_walk {
 	char *target;
 	int post_order;
 	size_t owner;
+
+	/* Not a folder to walk: the removals of a moved folder, planned once its copy is, of the steps from first on. */
+	int removal;
+	size_t first;
 };
 
 /*
@@ -198,6 +223,11 @@ struct fm_task {
 	/* The first failure: its errno value and the path it was about. */
 	int error;
 	char error_path[FM_OPS_PATH_MAX];
+	int error_changed;
+
+	/* The trash record of an item being put back, removed by a step planned after all of its others. */
+	char *record;
+	size_t record_owner;
 	unsigned error_count;
 
 	/* How its outcome is recorded: 0 as a new change, 1 not at all (an undo), 2 as a change redone. */

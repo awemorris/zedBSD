@@ -51,6 +51,7 @@ static void check_redo(void);
 static void check_cancel_record(void);
 static void check_replace_undo(void);
 static void check_stayed(void);
+static void check_failures_told(void);
 
 /* The window's and the log's calls, which do nothing here. */
 void
@@ -227,6 +228,7 @@ main(
 	check_cancel_record();
 	check_replace_undo();
 	check_stayed();
+	check_failures_told();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -359,6 +361,32 @@ check_stayed(void)
 	finish();
 	expect(holds("a/x", "A") && holds("dst/y", "Y"), "the moved one goes back, the other stays");
 	expect(message[0] == '\0', "nothing is complained about");
+	free(sources[0]);
+	free(sources[1]);
+}
+
+/* A move that could not take two items says how many, and records nothing. */
+static void
+check_failures_told(void)
+{
+	char *sources[2];
+	int differs;
+
+	begin("failures-told");
+	put("a/x", "A");
+	put("a/y", "B");
+	sources[0] = strdup(at("a/x"));
+	sources[1] = strdup(at("a/y"));
+	fm_action_transfer(app, FM_TASK_MOVE, sources, 2U, at("dst"));
+	while (app->tasks[0]->source_index < 2U && app->tasks[0]->state == FM_TASK_PLANNING)
+		fm_task_step(app->tasks[0], 0U);
+	put("dst/x", "late x");
+	put("dst/y", "late y");
+	finish();
+	differs = strncmp(message, "Couldn't move 2 items, they stay", 32U);
+	expect(differs == 0, "the count is told");
+	expect(app->undo.undo_count == 0, "nothing is recorded");
+	expect(holds("a/x", "A") && holds("a/y", "B"), "both stay");
 	free(sources[0]);
 	free(sources[1]);
 }
