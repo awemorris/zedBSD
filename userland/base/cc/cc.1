@@ -2420,6 +2420,9 @@ So is a complex object less aligned than its size, and one whose type is a
 typedef that an
 .B aligned
 attribute gives less than its usual alignment.
+Only the
+.B __sync_
+operations below are instructions whatever the alignment of the type.
 .PP
 The compound assignments,
 .B ++
@@ -2521,7 +2524,10 @@ and so on, whose value is the new one,
 .B __sync_lock_release
 and
 .BR __sync_synchronize .
-They work on an integer or a pointer of 1, 2, 4 or 8 bytes and order as
+They work on an integer or a pointer of 1, 2, 4 or 8 bytes, always with
+instructions of the target, even where the type is less aligned than its size;
+the object has to have the alignment that the instructions of the target need.
+They order as
 .BR __ATOMIC_SEQ_CST ,
 except that
 .B __sync_lock_test_and_set
@@ -2697,7 +2703,9 @@ goes back to them, and
 .B reset_options
 forgets them.
 The definition of a function for which a word that the attribute refuses is in
-force, at the definition or at a declaration before it, is an error.
+force, at the definition or at a declaration before it, is an error, for a
+.B static
+function under the same condition as with the attribute.
 The names in these lines are not expanded as macros.
 A
 .B pop_options
@@ -3626,8 +3634,8 @@ On a
 function it changes nothing and is accepted.
 .PP
 .B target
-is an error when a word of its strings takes the floating-point registers away
-and no later word takes that back:
+on a function is an error when a word of its strings takes the floating-point
+registers away and no later word takes that back:
 .B general-regs-only
 on x86_64, i386 and arm64,
 .B no-sse
@@ -3683,7 +3691,22 @@ both modifiers; nothing takes
 back there or on i386.
 The strings may be in more parentheses, and the
 .B target
-attributes that stand next to each other are read as one.
+attributes of one declaration are read as one.
+A
+.B static
+function, inline or not, is an error only when the program can reach it: when an
+external function, another
+.B static
+function that can be reached, an initializer at file scope, an alias or one of
+the attributes
+.BR used ,
+.B constructor
+and
+.B destructor
+refers to it or keeps it.
+With
+.B \-fsyntax\-only
+such functions are not looked at.
 The compiler keeps a whole unit out of the floating-point registers,
 with the option
 .BR \-mgeneral-regs-only ,

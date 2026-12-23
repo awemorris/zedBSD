@@ -169,10 +169,8 @@ fe_attr_parse_sequence(
 	struct fe_attr attr;
 	struct fe_attr *slot;
 	const struct fe_token *token;
-	struct fe_target target;
 	unsigned long errors_before;
 	size_t count;
-	size_t index;
 	int at_start;
 	int is_comma;
 	int is_close;
@@ -272,20 +270,6 @@ fe_attr_parse_sequence(
 	}
 
 	zc_vec_free(&found);
-
-	/* The words of every target of the sequence are read as one string. */
-	memset(&target, 0, sizeof(target));
-	for (index = 0;
-	     index < count;
-	     index++) {
-		if (seq->attrs[index].gnu == NULL)
-			continue;
-
-		fe_builtin_target_append(&target, &seq->attrs[index].gnu->target);
-		seq->attrs[index].gnu->target.lost = 0;
-	}
-
-	fe_builtin_refuse_target(ctx, &target);
 
 	/* A broken list, or an argument clause that was wrong, is an error for the caller. */
 	if (failed != 0)
@@ -396,7 +380,7 @@ fe_attr_apply(
 			break;
 
 		case FE_ATTR_PREFIXED:
-			/* A target takes back what an options pragma asked for; the others have no effect to record. */
+			/* The words of target count; the others have no effect to record. */
 			if (attr->gnu != NULL)
 				fe_builtin_target_append(&attrs->target, &attr->gnu->target);
 

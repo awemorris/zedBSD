@@ -376,7 +376,10 @@ written for GCC and clang often use:
   takes back. `#pragma GCC target`, `push_options`, `pop_options` and
   `reset_options` go from the preprocessor to the front end, which reads their
   words with the same function and refuses the definition of a function under
-  such a word. Any other
+  such a word. Both are judged for a `static` function when the unit is
+  complete, and only when something reaches it (`mark_reached` in `fe_main.c`
+  follows the references of the function bodies), so a header may hold such
+  functions for units that do not call them. Any other
   name gives a warning and is skipped. `__attribute__((fallthrough));` and
   `__attribute__((assume(e)));` are statements in every edition (`e` is checked
   and never evaluated), and other attributes may follow a label or stand alone
@@ -444,7 +447,10 @@ written for GCC and clang often use:
   an object no instruction accesses: a size other than 1, 2, 4 and 8 bytes, a
   structure, union, array or complex object less aligned than its size, or a
   type that a typedef's `aligned` attribute lowers below its natural
-  alignment. One function, `fe_type_atomic_is_inline`, decides this for the
+  alignment. The `__sync_*` operations are the exception: they are instructions
+  whatever the alignment, as in GCC and clang, since code of both kinds on one
+  object would not exclude each other. One function,
+  `fe_type_atomic_is_inline`, decides this for the other
   operations, for the operators on `_Atomic` objects and for
   `__atomic_always_lock_free` and `__atomic_is_lock_free`, which look at the
   type of their pointer (a null pointer asks about the size alone). Under every name

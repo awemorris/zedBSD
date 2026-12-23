@@ -51,13 +51,13 @@ enum pp_token_kind {
 };
 
 /*
- * A pragma line the front end receives (an OpenMP directive with openmp,
- * a loop pragma with loop_pragmas, an options pragma always) comes from pp_next as
- * PP_TOKEN_PRAGMA_BEGIN, the tokens of the line after the name, and
- * PP_TOKEN_PRAGMA_END.  The tokens between BEGIN and END are ordinary
+ * A pragma line the front end receives (an OpenMP directive with openmp, a
+ * loop pragma with loop_pragmas, an options pragma always) comes from
+ * pp_next as PP_TOKEN_PRAGMA_BEGIN, the tokens of the line after the name,
+ * and PP_TOKEN_PRAGMA_END.  The tokens between BEGIN and END are ordinary
  * tokens; a BEGIN never comes between another BEGIN and its END.  Every
- * other pragma line is dropped as before.  The flag PP_TOKEN_PRAGMA below
- * is a different thing: the whole line kept for -E output.
+ * other pragma line is dropped as before.  The flag PP_TOKEN_PRAGMA below is
+ * a different thing: the whole line kept for -E output.
  */
 
 /* Token flags. */

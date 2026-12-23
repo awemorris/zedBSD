@@ -5243,8 +5243,11 @@ declare(
 	if (kind != FE_SYM_FUNCTION)
 		clear_function_attrs(&symbol->attrs);
 
-	/* The options pragmas in force belong to the function, before what its own target attribute says. */
+	/* The options pragmas in force belong to the function, before what its own target attribute says; that of a static function is judged when the unit is complete. */
 	if (kind == FE_SYM_FUNCTION) {
+		if (linkage != FE_LINK_INTERNAL)
+			fe_builtin_refuse_target(ctx, &symbol->attrs.target, symbol);
+
 		fe_builtin_carry_out_options(ctx);
 		target = ctx->pragma_target;
 		fe_builtin_target_append(&target, &symbol->attrs.target);
@@ -6057,8 +6060,9 @@ parse_function_definition(
 
 	entity->function = function;
 
-	/* One function cannot be made without the floating-point registers. */
-	fe_builtin_refuse_pragma_target(ctx, &loc, declarator->name, &entity->attrs.target);
+	/* One function cannot be made without the floating-point registers; a static one is judged when it is known whether it is reached. */
+	if (entity->linkage != FE_LINK_INTERNAL)
+		fe_builtin_refuse_target(ctx, &entity->attrs.target, symbol);
 
 	/* The parameters are in the outermost scope of the body. */
 	enter_parameters(ctx, derive);

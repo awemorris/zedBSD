@@ -886,15 +886,80 @@ fe_builtin_parse_attributes(
 			failed = 1;
 	}
 
-	/* The words of every target in the lists are read as one string. */
-	fe_builtin_refuse_target(ctx, &attrs->target);
-
 	/* Reports that a list was malformed. */
 	if (failed != 0)
 		return -1;
 
 	/* Succeeded: every list is read. */
 	return 0;
+}
+
+/* Adds the words of a target that comes after those of into. */
+void
+fe_builtin_target_append(
+	struct fe_target *into,
+	const struct fe_target *from)
+{
+	/* A diagnostic names the last attribute that asked for something it refuses. */
+	if (from->lost != 0) {
+		into->loc = from->loc;
+		into->shown = from->shown;
+	}
+
+	target_ask(into, from->lost, from->restored);
+}
+
+/*
+ * Reports a target attribute or an options pragma that takes the floating-point registers from one function.
+ *
+ * The registers are chosen for a whole unit, so one function cannot be made
+ * without them, and it would use registers that its caller did not save.  In
+ * a unit that is made without them already the word asks for nothing more.
+ */
+void
+fe_builtin_refuse_target(
+	struct fe_ctx *ctx,
+	struct fe_target *target,
+	const struct fe_symbol *function)
+{
+	const char *word;
+
+	/* Nothing in the words would change the code. */
+	word = target_lost_word(target);
+	if (word == NULL)
+		return;
+
+	/* What was judged is not asked for again. */
+	target->lost = 0;
+	if ((ctx->module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+		return;
+
+	/* An attribute is reported where it stands, and a pragma at the function it applies to. */
+	if (target->shown != NULL)
+		zc_error(ctx->diag, &target->loc, "attribute '%s(\"%s\")' is not supported; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", target->shown, word);
+	else
+		zc_error(ctx->diag, &function->loc, "'#pragma GCC target(\"%s\")' is not supported for the function '%s'; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", word, function->name);
+}
+
+/*
+ * Carries out the options pragmas passed so far, in the order of the source.
+ */
+void
+fe_builtin_carry_out_options(
+	struct fe_ctx *ctx)
+{
+	struct fe_pragma *pragma;
+
+	/* The tokens of a pragma line being read hold none, and another cannot be read inside it. */
+	if (ctx->lexer.array_active != 0)
+		return;
+
+	/* Takes them off the list one by one. */
+	while (ctx->lexer.options_first != NULL) {
+		pragma = ctx->lexer.options_first;
+		ctx->lexer.options_first = pragma->next_options;
+		carry_out_options_pragma(ctx, pragma);
+	}
 }
 
 /*
@@ -2395,9 +2460,10 @@ apply_alias(
  *
  * The strings may be inside more parentheses, as GCC takes them.  A word that
  * keeps the function out of the floating-point registers is refused when no
- * later word of the attributes next to it takes it back
- * (fe_builtin_refuse_target).  Every other word chooses instructions the code
- * may use, or turns off some that it never uses, and has no effect.
+ * later word takes it back (fe_builtin_refuse_target), at the declaration or,
+ * for a static function, only when code that is reached needs the function.
+ * Every other word chooses instructions the code may use, or turns off some
+ * that it never uses, and has no effect.
  *
  * Values referenced: [GCC attribute documentation] target, x86 and AArch64
  * function attributes; [Clang attribute reference] target.
@@ -2532,10 +2598,12 @@ read_target_words(
  * Reads one word of target on x86_64 or i386.
  *
  * On x86_64 general-regs-only, no-sse and no-sse2 take the registers of the
- * floating point away, and a later word that needs SSE2 gives them back: the
- * words here are the ones for which both GCC 14 and clang 19 then make the
- * code of a floating function.  On i386, where the floating point is that of
- * the x87, only general-regs-only counts and nothing takes it back.
+ * floating point away, and a later word that needs SSE2 gives them back: with
+ * each of the words here both GCC 14 and clang 19 then make the code of a
+ * floating function.  They do it for some others too, arch= after
+ * general-regs-only and gfni after no-sse2 among them, which stay refused
+ * here.  On i386, where the floating point is that of the x87, only
+ * general-regs-only counts and nothing takes it back.
  */
 static void
 read_x86_word(
@@ -2587,7 +2655,10 @@ read_x86_word(
  * The modifiers +nofp and +nosimd, alone or after arch= or cpu=, are refused
  * as they are after -march=.  A later modifier that needs what one took away
  * takes it back, and so does a later arch= or cpu=, which starts the
- * modifiers again.  Nothing takes general-regs-only back.
+ * modifiers again.  The modifiers here are not all of them: GCC 14 and clang
+ * 19 also take +nofp back with +sha3, +sm4, +sve, +sve2, +i8mm, +bf16 and
+ * +fp16fml, after which it stays refused here.  Nothing takes
+ * general-regs-only back.
  */
 static void
 read_arm64_word(
@@ -2701,93 +2772,6 @@ target_lost_word(
 
 	/* Nothing takes the registers away. */
 	return NULL;
-}
-
-/* Adds the words of a target that comes after those of into. */
-void
-fe_builtin_target_append(
-	struct fe_target *into,
-	const struct fe_target *from)
-{
-	/* A diagnostic names the last attribute that asked for something it refuses. */
-	if (from->lost != 0) {
-		into->loc = from->loc;
-		into->shown = from->shown;
-	}
-
-	target_ask(into, from->lost, from->restored);
-}
-
-/*
- * Reports a target attribute that takes the floating-point registers from one function.
- *
- * The registers are chosen for a whole unit, so one function cannot be made
- * without them, and it would use registers that its caller did not save.  In
- * a unit that is made without them already the word asks for nothing more.
- */
-void
-fe_builtin_refuse_target(
-	struct fe_ctx *ctx,
-	struct fe_target *target)
-{
-	const char *word;
-
-	/* Nothing in the attributes would change the code. */
-	word = target_lost_word(target);
-	if (word == NULL)
-		return;
-
-	/* What was judged is not asked for again. */
-	target->lost = 0;
-	if ((ctx->module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
-		return;
-
-	zc_error(ctx->diag, &target->loc, "attribute '%s(\"%s\")' is not supported; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", target->shown, word);
-}
-
-/*
- * Reports the definition of a function for which an options pragma took the floating-point registers away.
- */
-void
-fe_builtin_refuse_pragma_target(
-	struct fe_ctx *ctx,
-	const struct zc_loc *loc,
-	const char *name,
-	const struct fe_target *target)
-{
-	const char *word;
-
-	/* No pragma would change the code. */
-	word = target_lost_word(target);
-	if (word == NULL)
-		return;
-
-	/* The whole unit keeps out of the registers already. */
-	if ((ctx->module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
-		return;
-
-	zc_error(ctx->diag, loc, "'#pragma GCC target(\"%s\")' is not supported for the function '%s'; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", word, name);
-}
-
-/*
- * Carries out the options pragmas passed so far, in the order of the source.
- */
-void
-fe_builtin_carry_out_options(
-	struct fe_ctx *ctx)
-{
-	struct fe_pragma *pragma;
-
-	/* The tokens of a pragma line being read hold none, and another cannot be read inside it. */
-	if (ctx->lexer.array_active != 0)
-		return;
-
-	/* Takes them off the list one by one. */
-	while (ctx->lexer.options_first != NULL) {
-		pragma = ctx->lexer.options_first;
-		ctx->lexer.options_first = pragma->next_options;
-		carry_out_options_pragma(ctx, pragma);
-	}
 }
 
 /*
@@ -6578,8 +6562,8 @@ atomic_bitint_is_narrow(
  * __atomic_ and __sync_, take a pointer for every operation and move it by
  * bytes, with a value that is an integer or a pointer.  They work on the
  * integers of one instruction, and not on a bit-precise one that does not
- * fill its bytes, as in clang; the C11 names take every integer the
- * standard has.
+ * fill its bytes (GCC 14 takes one of 8 bits, clang 19 takes none); the C11
+ * names take every integer the standard has.
  *
  * Values referenced: [C17] and [C23] 7.17.7.5 paragraphs 1 and 2 (the
  * operations are for the integer atomic types except atomic_bool, and add and
@@ -6968,11 +6952,11 @@ builtin_atomic(
  * Types an operation of the __sync_ family and turns the call into the atomic operation that does it.
  *
  * The object is an integer or a pointer of 1, 2, 4 or 8 bytes, and not a
- * bit-precise integer that does not fill them.  A name with a
- * size takes it as a volatile unsigned integer of that many bytes, whatever
- * the pointer's type, and its result has that type.  Arguments beyond the
- * ones the operation needs are typed and then dropped without being
- * evaluated, as GCC does.
+ * bit-precise integer that does not fill them.  A name with a size takes it
+ * as a volatile unsigned integer of that many bytes, whatever the pointer's
+ * type, and its result has that type.  Arguments beyond the ones the
+ * operation needs are typed and then dropped without being evaluated, as GCC
+ * does.
  *
  * Values referenced: the GCC user documentation "Legacy __sync Built-in
  * Functions for Atomic Memory Access".
@@ -7452,6 +7436,7 @@ atomic_shape_of(
 {
 	const struct fe_type *object;
 	int is_float;
+	int different;
 
 	memset(shape, 0, sizeof(*shape));
 	shape->type = type;
@@ -7491,10 +7476,15 @@ atomic_shape_of(
 	/*
 	 * An instruction needs an object aligned to its size.  The alignment is
 	 * that of the type the pointer names, _Atomic included, so every operation
-	 * on an object named by one type takes the same way.
+	 * on an object named by one type takes the same way.  The __sync_ names are
+	 * instructions by definition: they look at the size alone, which their
+	 * typing checked, and the caller answers for the alignment.
 	 */
 	object = call->args[0]->type->base;
 	shape->is_lock_free = fe_type_atomic_is_inline(gen->ctx, object, shape->size);
+	different = strncmp(call->name, "__sync_", 7);
+	if (different == 0)
+		shape->is_lock_free = 1;
 
 	/* A temporary that holds such an object is aligned to its size. */
 	if (shape->is_lock_free != 0 && shape->align < shape->size)

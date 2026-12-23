@@ -35,6 +35,7 @@ static void apply_default_visibility(struct fe_ctx *ctx);
 static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
 static void emit_init_entry(struct fe_ctx *ctx, const struct fe_symbol *entity, int is_destructor);
 static int emit_functions(struct fe_ctx *ctx);
+static void mark_reached(struct fe_ctx *ctx);
 static void warn_unused(struct fe_ctx *ctx);
 static int extension_is_standard(enum fe_standard standard, unsigned extension);
 static void skip_nested(struct fe_ctx *ctx);
@@ -670,6 +671,7 @@ resolve_aliases(
 		/* The first pass keeps the target. */
 		if (bind == 0) {
 			target->used = 1;
+			target->is_root = 1;
 			continue;
 		}
 
@@ -939,6 +941,9 @@ emit_functions(
 	int failed;
 	int status;
 
+	/* Finds the static functions that something reaches. */
+	mark_reached(ctx);
+
 	/* Visits the functions in the order the unit declared them. */
 	failed = 0;
 	for (index = 0;
@@ -991,6 +996,10 @@ emit_functions(
 		    entity->attrs.destructor == 0)
 			continue;
 
+		/* A static function that is reached cannot be made without the floating-point registers; one that only unreached functions refer to never runs. */
+		if (entity->is_reached != 0)
+			fe_builtin_refuse_target(ctx, &entity->attrs.target, entity->function->symbol);
+
 		/* Generates the whole function. */
 		status = fe_irgen_function(ctx, entity, entity->function);
 		if (status != 0) {
@@ -1018,6 +1027,63 @@ emit_functions(
 
 	/* Succeeded: the functions are in the module. */
 	return 0;
+}
+
+/*
+ * Marks the functions of the unit that may run: is_reached of each.
+ *
+ * They are the external ones, the ones an attribute or something outside
+ * every function keeps, and all that the body of one of them refers to.
+ */
+static void
+mark_reached(
+	struct fe_ctx *ctx)
+{
+	struct zc_vec reached;
+	struct fe_symbol *entity;
+	struct fe_symbol **slot;
+	struct fe_reference *reference;
+	size_t index;
+
+	/* Starts with the functions that need no other to be reached. */
+	zc_vec_init(&reached, sizeof(struct fe_symbol *));
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind != FE_SYM_FUNCTION || entity->function == NULL)
+			continue;
+
+		if (entity->linkage == FE_LINK_INTERNAL &&
+		    entity->is_root == 0 &&
+		    entity->attrs.used == 0 &&
+		    entity->attrs.constructor == 0 &&
+		    entity->attrs.destructor == 0)
+			continue;
+
+		entity->is_reached = 1;
+		slot = zc_vec_push(&reached);
+		*slot = entity;
+	}
+
+	/* Follows the references of each one, which add more at the end. */
+	for (index = 0;
+	     index < reached.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&reached, index);
+		for (reference = entity->function->references;
+		     reference != NULL;
+		     reference = reference->next) {
+			if (reference->entity->is_reached != 0 || reference->entity->function == NULL)
+				continue;
+
+			reference->entity->is_reached = 1;
+			slot = zc_vec_push(&reached);
+			*slot = reference->entity;
+		}
+	}
+
+	zc_vec_free(&reached);
 }
 
 /* Warns about unused static functions and objects under -Wall. */

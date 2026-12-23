@@ -185,6 +185,7 @@ static void test_gnu_inline(void);
 static void test_target_strings(void);
 static void test_target_pragmas(void);
 static void test_target_without_registers(void);
+static void test_target_static(void);
 static void test_extension_before_attributes(void);
 static void test_noreturn_attr(void);
 static void test_function_type_attrs(void);
@@ -1601,6 +1602,8 @@ test_target_pragmas(void)
 		{ "#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC reset_options\n", "--", "" },
 		{ "#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC reset_options\n#pragma GCC pop_options\n", "E-", "no-sse" },
 		{ "#pragma GCC push_options\n#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC pop_options\n", "E-", "no-sse" },
+		{ "#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC target(\"sse2\")\n#pragma GCC push_options\n#pragma GCC pop_options\n#pragma GCC pop_options\n", "E-", "no-sse" },
+		{ "#pragma GCC push_options\n#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC target(\"sse2\")\n#pragma GCC pop_options\n#pragma GCC pop_options\n", "--", "" },
 		{ "#pragma GCC target(\"no-sse\")\n__attribute__((target(\"sse2\")))\n", "--", "" },
 		{ "#pragma GCC target(\"no-sse\")\n[[gnu::target(\"avx\")]]\n", "--", "" },
 		{ "#pragma GCC target(\"no-sse\")\n__attribute__((target(\"popcnt\")))\n", "E-", "no-sse" },
@@ -1642,6 +1645,78 @@ test_target_pragmas(void)
 
 	/* The other pragmas of GCC are read past as before. */
 	check_target("x86_64", "#pragma GCC optimize(\"no-sse\")\n#pragma GCC diagnostic push\nint f(int a) { return a; }\n", 0, 0, 0, NULL);
+}
+
+/*
+ * Checks target on a static function, which is refused only when something reaches it.
+ *
+ * Expected values: GCC 14 makes no code for a static inline function that
+ * nothing reaches, so it accepts the same units, and refuses a function
+ * with a floating value in the others.
+ */
+static void
+test_target_static(void)
+{
+	/* What follows the static functions f and g, of which g calls f, and how many errors there are. */
+	static const struct {
+		const char *rest;
+		unsigned long errors;
+	} units[] = {
+		{ "int h(int a) { return a; }\n", 0 },
+		{ "static int h(int a) { return g(a); }\n", 0 },
+		{ "static int h(int a); static int k(int a) { return h(a); } static int h(int a) { return a ? k(a) : f(a); }\n", 0 },
+		{ "int h(int a) { return f(a); }\n", 1 },
+		{ "int h(int a) { return g(a); }\n", 2 },
+		{ "static int k(int a) { return g(a); } int h(int a) { return k(a); }\n", 2 },
+		{ "int (*p)(int) = f;\n", 1 },
+		{ "int (*h(void))(int) { return &g; }\n", 2 },
+		{ "int h(void) { static int (*const p)(int) = f; return p(1); }\n", 1 },
+		{ "__attribute__((used)) static int h(int a) { return f(a); }\n", 1 },
+		{ "__attribute__((constructor)) static void h(void) { g(1); }\n", 2 },
+		{ "__attribute__((destructor)) static void h(void) { g(1); }\n", 2 },
+		{ "extern int h(int a) __attribute__((alias(\"f\")));\n", 1 }
+	};
+	static const char by_pragma[] =
+		"#pragma GCC push_options\n#pragma GCC target(\"general-regs-only\")\n"
+		"static inline int f(int a) { return a; }\nstatic int g(int a) { return f(a); }\n#pragma GCC pop_options\n";
+	static const char by_attribute[] =
+		"__attribute__((target(\"general-regs-only\"))) static inline int f(int a) { return a; }\n"
+		"static int g(int a) __attribute__((target(\"general-regs-only\")));\nstatic int g(int a) { return f(a); }\n";
+	static const char *const targets[] = { "x86_64", "arm64" };
+	const char *message;
+	char source[1024];
+	size_t index;
+	size_t target;
+
+	for (target = 0; target < ZC_COUNTOF(targets); target++) {
+		for (index = 0; index < ZC_COUNTOF(units); index++) {
+			/* The pragma. */
+			message = NULL;
+			if (units[index].errors != 0)
+				message = "'#pragma GCC target(\"general-regs-only\")' is not supported for the function 'f'";
+
+			sprintf(source, "%s%s", by_pragma, units[index].rest);
+			check_target(targets[target], source, 1, units[index].errors, 0, message);
+
+			/* The attribute. */
+			if (units[index].errors != 0)
+				message = "attribute 'target(\"general-regs-only\")' is not supported";
+
+			sprintf(source, "%s%s", by_attribute, units[index].rest);
+			check_target(targets[target], source, 1, units[index].errors, 0, message);
+		}
+	}
+
+	/* An external function is refused though nothing calls it, and so is an external declaration. */
+	check_target("x86_64", "#pragma GCC target(\"no-sse\")\nint f(int a) { return a; }\n", 1, 1, 0, "for the function 'f'");
+	check_target("x86_64", "__attribute__((target(\"no-sse\"))) int f(int a) { return a; }\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+	check_target("x86_64", "__attribute__((target(\"no-sse\"))) inline int f(int a) { return a; }\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+	check_target("x86_64", "__attribute__((target(\"no-sse\"))) int f(int a);\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+
+	/* The attributes before and after the declarator are one string, and the word means nothing on an object. */
+	check_target("x86_64", "__attribute__((target(\"no-sse\"))) int f(int a) __attribute__((target(\"sse2\")));\n", 1, 0, 0, NULL);
+	check_target("x86_64", "__attribute__((target(\"sse2\"))) int f(int a) __attribute__((target(\"no-sse\")));\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+	check_target("x86_64", "int x __attribute__((target(\"no-sse\")));\n", 1, 0, 0, NULL);
 }
 
 /*
@@ -2060,6 +2135,7 @@ main(void)
 	test_target_strings();
 	test_target_pragmas();
 	test_target_without_registers();
+	test_target_static();
 	test_extension_before_attributes();
 	test_noreturn_attr();
 	test_function_type_attrs();

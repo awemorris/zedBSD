@@ -744,7 +744,8 @@ unsigned fe_type_align(struct fe_ctx *ctx, const struct fe_type *type);
  * type names is done by one instruction, as far as the alignment decides: 1
  * or 0.  With 0 the operation calls the generic functions of the library.
  *
- * Every atomic operation and the lock-free queries ask here, so that they
+ * Every atomic operation but the __sync_ ones, which are instructions
+ * whatever the alignment, and the lock-free queries ask here, so that they
  * agree.  The widest operation the CPU has is asked for apart
  * (zc_target_atomic_inline_max).
  */
@@ -1071,6 +1072,8 @@ struct fe_symbol {
 	int is_thread_local;		/* C11 _Thread_local */
 	unsigned alignas;		/* C11 _Alignas: required alignment, 0 none */
 	int used;			/* referenced */
+	int is_root;			/* FUNCTION entity with internal linkage: something outside every function refers to it */
+	int is_reached;			/* FUNCTION entity: a function made in any case, or a reference outside every function, leads to it (set when the unit is complete) */
 	int address_taken;		/* & applied, or array/aggregate escaping (sets the slot flag) */
 	int implicit;			/* implicitly declared function (6.3.2.2) */
 	int inline_external;		/* FUNCTION entity, C99 6.7.4p7: some file-scope declaration lacked inline or said extern, so an inline definition is an external definition */
@@ -1507,6 +1510,14 @@ struct fe_scope_record {
 #define FE_FALLTHROUGH_GNU	2	/* __attribute__((fallthrough)); */
 
 /*
+ * One reference of a function body to a static function (arena).
+ */
+struct fe_reference {
+	struct fe_symbol *entity;
+	struct fe_reference *next;	/* the reference before it; NULL at the first */
+};
+
+/*
  * One function being parsed, kept with its symbol until the end of the
  * translation unit.
  */
@@ -1537,6 +1548,7 @@ struct fe_function {
 	struct zc_loc static_object_loc;	/* the first such definition */
 	int refers_internal;		/* C99 6.7.4p3: the body refers to an identifier with internal linkage */
 	struct zc_loc internal_ref_loc;	/* the first such reference */
+	struct fe_reference *references;	/* the static functions the body refers to, the last reference first; NULL for none */
 	int fallthrough_pending;	/* a [[fallthrough]]; (FE_FALLTHROUGH_STANDARD) or an __attribute__((fallthrough)); (FE_FALLTHROUGH_GNU) was parsed and the next block item in execution order has not been seen yet (C23 6.7.13.6p1): that item must be a case or default label of the innermost switch; 0 when none is pending */
 	struct zc_loc fallthrough_loc;	/* the pending [[fallthrough]], for its diagnostic */
 };
@@ -1987,11 +1999,12 @@ int fe_builtin_parse_attributes(struct fe_ctx *ctx, struct fe_attrs *attrs);
 void fe_builtin_target_append(struct fe_target *into, const struct fe_target *from);
 
 /*
- * Reports a target attribute that takes the floating-point registers from
- * one function, when the unit does not keep out of them, and then clears
- * what it asked for: only the words taken back stay.
+ * Reports a target attribute or an options pragma that takes the
+ * floating-point registers from function, when the unit does not keep out of
+ * them, and then clears what target asked for: only the words taken back
+ * stay.
  */
-void fe_builtin_refuse_target(struct fe_ctx *ctx, struct fe_target *target);
+void fe_builtin_refuse_target(struct fe_ctx *ctx, struct fe_target *target, const struct fe_symbol *function);
 
 /*
  * Carries out the options pragmas passed so far.
@@ -1999,13 +2012,6 @@ void fe_builtin_refuse_target(struct fe_ctx *ctx, struct fe_target *target);
  * The state after them is ctx->pragma_target.
  */
 void fe_builtin_carry_out_options(struct fe_ctx *ctx);
-
-/*
- * Reports the definition of a function for which an options pragma took the
- * floating-point registers away, at the definition or at a declaration
- * before it.
- */
-void fe_builtin_refuse_pragma_target(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, const struct fe_target *target);
 
 /*
  * Reads the arguments of a GNU attribute whose name was read and adds it to attrs: 1, or 0 when it has no effect.
