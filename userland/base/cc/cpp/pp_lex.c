@@ -576,7 +576,7 @@ skip_white(
 		}
 
 		/* A line comment exists only in the later standards, and never in assembler input. */
-		if (next == '/' && pp->options->standard != PP_STD_C89 && !pp->options->assembler) {
+		if (next == '/' && pp->options->standard != PP_STD_C89 && !pp->options->assembler && !pp->options->traditional) {
 			*saw_space |= LEX_WHITE_SEEN;
 			after = skip_line_comment(text, position);
 			if (after <= position)
@@ -842,7 +842,7 @@ scan_quoted(
 	}
 
 	/* Diagnoses an unclosed literal, except where it is allowed to be one. */
-	if (!*terminated && !pp->options->assembler && (loose & (LEX_LOOSE | LEX_QUIET)) == 0) {
+	if (!*terminated && !pp->options->assembler && !pp->options->traditional && (loose & (LEX_LOOSE | LEX_QUIET)) == 0) {
 		loc = pp_source_loc(source, position);
 		if ((loose & LEX_OPEN_QUOTE) != 0)
 			zc_warning(pp->diag, &loc, "missing terminating %c character", quote);
@@ -1417,7 +1417,7 @@ scan_comment(
 	}
 
 	/* A line comment exists only in the later standards, and never in assembler input. */
-	if (text[position + 1] == '/' && pp->options->standard != PP_STD_C89 && !pp->options->assembler)
+	if (text[position + 1] == '/' && pp->options->standard != PP_STD_C89 && !pp->options->assembler && !pp->options->traditional)
 		return skip_line_comment(text, position);
 
 	/* Not a comment. */
@@ -1595,7 +1595,7 @@ scan_token(
 			return end;
 
 		/* An unclosed quote in assembler input is a lone character, as in a comment's apostrophe. */
-		if (pp->options->assembler) {
+		if (pp->options->assembler || pp->options->traditional) {
 			if (prefix == 0) {
 				*kind = PP_TOKEN_OTHER;
 				return start + 1;

@@ -75,6 +75,7 @@ enum option_kind {
 	OPTION_NO_TRIGRAPHS,
 	OPTION_ANSI,
 	OPTION_WARNINGS_ARE_ERRORS,
+	OPTION_TRADITIONAL,
 	OPTION_IGNORED
 };
 
@@ -148,6 +149,7 @@ struct command_line {
 	int dump_includes;		/* -dI */
 	int freestanding;		/* -ffreestanding, until a later -fhosted */
 	int openmp;			/* -fopenmp, until a later -fno-openmp */
+	int traditional;		/* -traditional, -traditional-cpp */
 	int gnu_dialect;		/* the last -std= named a GNU dialect */
 	int trigraphs;			/* 1 after -trigraphs or -ftrigraphs, 0 after -fno-trigraphs, the last of them and -std= counting; -1 when none was given after the last -std= */
 	const struct zc_target *target;
@@ -211,6 +213,8 @@ static const struct option_entry option_table[] = {
 	{ "-fno-trigraphs", 0, OPTION_NO_TRIGRAPHS },
 	{ "-ansi", 0, OPTION_ANSI },
 	{ "-Werror", 0, OPTION_WARNINGS_ARE_ERRORS },
+	{ "-traditional", 0, OPTION_TRADITIONAL },
+	{ "-traditional-cpp", 0, OPTION_TRADITIONAL },
 	{ "-E", 0, OPTION_IGNORED }
 };
 
@@ -720,6 +724,10 @@ read_option(
 		diag->warnings_are_errors = 1;
 		break;
 
+	case OPTION_TRADITIONAL:
+		command->traditional = 1;
+		break;
+
 	case OPTION_IGNORED:
 		/* -E: the program only preprocesses. */
 		break;
@@ -1124,7 +1132,11 @@ apply_command_line(
 	options->dump_directives = command->dump;
 	options->dump_includes = command->dump_includes;
 	options->freestanding = command->freestanding;
-	if (command->trigraphs >= 0)
+	options->traditional = command->traditional;
+	/* The traditional mode never replaces trigraphs, whatever -trigraphs says. */
+	if (command->traditional != 0)
+		options->no_trigraphs = 1;
+	else if (command->trigraphs >= 0)
 		options->no_trigraphs = (command->trigraphs == 0);
 	else
 		options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23);
@@ -1208,7 +1220,8 @@ usage(void)
 	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
 	      "           [-nostdinc] [-nostdlibinc] [-P] [-C | -CC]\n"
-	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n", stderr);
+	      "           [-dM | -dD | -dN | -dU] [-dI] [-traditional] [-target cpu]\n"
+	      "           [-std=standard]\n", stderr);
 	fputs("           [-ansi] [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
 	      "           [-trigraphs | -fno-trigraphs] [-pedantic] [-pedantic-errors]\n"
 	      "           [-w] [-Werror]\n"

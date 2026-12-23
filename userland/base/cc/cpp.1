@@ -607,6 +607,68 @@ Cancel an earlier
 .BR \-fopenmp .
 The last of the two options wins.
 .TP
+.B \-traditional
+.TQ
+.B \-traditional\-cpp
+Preprocess the text lines as the preprocessors before C90 did, for
+programs such as
+.B imake
+and
+.B xrdb
+that use
+.B cpp
+on text that is not C.
+The option is for
+.B cpp
+only;
+.BR cc (1)
+does not take it.
+.IP
+A text line is read as text and not as tokens.
+White space stays as it was written, tabs included.
+A comment is taken out with nothing in its place, so
+.B a/**/b
+is one name; a comment is kept only under
+.B \-C
+or
+.BR \-CC .
+A quote that is not closed ends at the end of its line, with no error.
+.B //
+is not a comment, whatever the standard.
+Trigraphs are not replaced, even under
+.BR \-trigraphs .
+.IP
+A macro is replaced by the text of its replacement list as it was written,
+and that text is read again for more macros; a macro is not replaced again
+while its own replacement is being read.
+A parameter is replaced wherever its name stands in the replacement list,
+inside quotes too, and an argument is not expanded first.
+.B #
+and
+.B ##
+are not operators, in the replacement list or in the directives that expand
+macros.
+The arguments of a call keep their white space, a new-line in them is a
+space, a comma or a parenthesis in a quote does not end an argument, and the
+opening parenthesis may be on a later line.
+A macro with variable arguments is an error.
+.IP
+Only a
+.B #
+in the first column begins a directive, both in the groups that are taken and
+in those that are not; an indented
+.B #define
+is text.
+The directive lines are otherwise read as in the other modes, so
+.BR #if ,
+.B #include
+and
+.B #line
+expand macros as tokens.
+.B __STDC__
+is not defined; the other predefined macros are.
+A line of only white space gives no output.
+.TP
 .B \-M
 .TQ
 .B \-MM
