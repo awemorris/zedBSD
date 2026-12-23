@@ -997,8 +997,14 @@ read_line(
 
 	/* The bytes up to a separator, reading more until there is one. */
 	for (;;) {
-		found = memchr(input->data + input->start, separator,
-			       input->end - input->start);
+		/* There is no buffer to look in before the first bytes are read. */
+		found = NULL;
+		if (input->end > input->start) {
+			found = memchr(input->data + input->start, separator,
+				       input->end - input->start);
+		}
+
+		/* A separator, or the end of the input, ends the search. */
 		if (found != NULL)
 			break;
 		if (input->at_end)

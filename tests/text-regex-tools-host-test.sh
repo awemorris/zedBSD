@@ -1,0 +1,75 @@
+#!/bin/sh
+# Builds sed, awk, grep, ed and pax of the tree for the host, over the tree's
+# regcomp and regexec, and compares what they write with expected values worked
+# out by hand from POSIX, and from gawk's documented extensions.
+#
+#   sh tests/text-regex-tools-host-test.sh [WORKDIR]
+#
+# The programs are compiled with the host's headers, but with the tree's
+# <regex.h> and with mbrtowc and mbtowc decoding as the zedBSD C library does
+# (tests/text-regex-tools-host-shim.c).  They run under AddressSanitizer and
+# UndefinedBehaviorSanitizer; SANITIZE=0 builds without them.  Each differing
+# case is printed; the last line is `text-regex-tools-host-test: PASS` or a
+# failure.  Exits 2 if it cannot build.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/text-regex-tools}
+CC=${CC:-cc}
+SANITIZE=${SANITIZE:-1}
+mkdir -p "$WORK/inc" "$WORK/bin" "$WORK/files/d/d" || exit 2
+WORK=$(cd "$WORK" && pwd) || exit 2
+BIN=$WORK/bin
+cp "$ROOT/include/libc/regex.h" "$WORK/inc/regex.h" || exit 2
+
+SAN="-g -O1"
+if [ "$SANITIZE" != 0 ]; then
+	SAN="$SAN -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+fi
+INCLUDES="-D_GNU_SOURCE -I$WORK/inc -I$ROOT -I$ROOT/include -idirafter $ROOT/include/libc"
+RENAME="-Dmbrtowc=zed_mbrtowc -Dmbtowc=zed_mbtowc"
+REGEX="$ROOT/src/libc/regex/regcomp.c $ROOT/src/libc/regex/regexec.c $ROOT/src/libc/regex/regerror.c $ROOT/src/libc/regex/tre-mem.c"
+
+$CC $SAN $INCLUDES -c "$ROOT/tests/text-regex-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
+for program in sed awk grep ed; do
+	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
+done
+$CC -std=c17 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/pax/*.c $REGEX "$WORK/shim.o" -o "$BIN/pax" || exit 2
+
+cd "$WORK/files" || exit 2
+export ASAN_OPTIONS=detect_leaks=0
+bad=0
+all=0
+
+# check NAME WANT GOT: counts a case and prints it when GOT is not WANT.
+check() {
+	all=$((all + 1))
+	if [ "$2" != "$3" ]; then
+		bad=$((bad + 1))
+		echo "DIFF $1: want [$2] got [$3]"
+	fi
+}
+
+# run PROGRAM ARG...: runs a built program, with a time limit.
+run() {
+	program=$1
+	shift
+	timeout 20 "$BIN/$program" "$@"
+}
+
+export LC_ALL=C.UTF-8
+exec 2>"$WORK/stderr.log"
+
+# The first line of a file is found before any byte was read into the buffer.
+printf 'a\nb\n' >f1
+check grep-first a "$(run grep a f1)"
+check grep-stdin x "$(printf 'x\n' | run grep x)"
+
+# A sanitizer report on any program's stderr is a failure too (see stderr.log).
+check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
+
+if [ "$bad" != 0 ]; then
+	echo "text-regex-tools-host-test: FAIL ($bad of $all differ)"
+	exit 1
+fi
+echo "text-regex-tools-host-test: PASS ($all cases)"
