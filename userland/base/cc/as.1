@@ -622,6 +622,30 @@ is
 A letter that the instruction does not have, or that a register contradicts, is
 an error.
 .PP
+.BR movzx ,
+.B movsx
+and
+.B movsxd
+are the manual's names of the extending moves, which take both sizes from
+the registers.
+.B movzx
+and
+.B movsx
+widen a byte or a word register, and
+.B movsx
+also a doubleword register into a 64-bit one;
+.B movsxd
+is
+.BR movslq .
+A memory source gives no size, so
+.B movzx
+and
+.B movsx
+take one only for a 16-bit destination, where it is a byte; write
+.BR movzbl ,
+.B movswq
+and the like for the others.
+.PP
 A name followed by
 .B @
 and a modifier asks for the relocation of that kind (the modifier is read
