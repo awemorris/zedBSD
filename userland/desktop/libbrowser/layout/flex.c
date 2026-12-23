@@ -100,7 +100,8 @@ static int flex_base_size(struct layout_tree *tree, struct layout_box *box, stru
 static struct layout_box *flex_measure_box(void *context, size_t index);
 static int flex_measure_item(struct layout_tree *tree, void *context, size_t index);
 static layout_unit flex_ratio_definite_length(const struct css_length *length, layout_unit basis);
-static layout_unit flex_ratio_cross_size(struct layout_tree *tree, const struct layout_box *container, const struct layout_box *child, int row);
+static int flex_ratio_cross_size(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, int row, layout_unit *size);
+static int flex_ratio_cross_length(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, const struct css_length *length, layout_unit basis, int row, layout_unit *size);
 static layout_unit flex_ratio_apply(layout_unit cross, float ratio, int row);
 static layout_unit flex_ratio_main_size(const struct layout_box *box, int row, layout_unit cross);
 static int flex_ratio_minimum(struct layout_tree *tree, struct layout_box *container, struct flex_item *item, int row, layout_unit available);
@@ -112,7 +113,12 @@ static int flex_given_size(const struct flex_item *item, int row, layout_unit av
 static int flex_auto_minimum(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
 static int flex_content_height(struct layout_tree *tree, struct layout_box *box, struct layout_box *child, layout_unit *height);
 static int flex_min_content(struct layout_tree *tree, struct layout_box *container, struct layout_box *box, layout_unit *width);
-static layout_unit flex_picture_main(struct layout_tree *tree, const struct layout_box *container, const struct layout_box *child, int row);
+static int flex_picture_main(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, int row, layout_unit *size);
+static int flex_keyword_widths(struct layout_tree *tree, struct layout_box *container, struct layout_box *child, layout_unit *most, layout_unit *least);
+static layout_unit flex_fit_width(const struct flex_item *item, layout_unit available, layout_unit most, layout_unit least);
+static int flex_keyword_contribution(struct layout_tree *tree, struct layout_box *container, struct layout_box *child, layout_unit *content);
+static int flex_counts_keyword(const struct layout_tree *tree, const struct layout_box *child);
+static int flex_own_height(const struct layout_tree *tree, const struct layout_box *child);
 static void flex_grow(struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
 static void flex_shrink(struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
 static void flex_resolve(struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
@@ -1851,21 +1857,26 @@ layout_flex_content_width(
  * containing height, which holds in a measurement too: the row was laid out
  * at that height.
  */
-layout_unit
+int
 layout_flex_picture_width(
 	struct layout_tree *tree,
 	const struct layout_box *container,
-	const struct layout_box *child)
+	struct layout_box *child,
+	layout_unit *width)
 {
-	layout_unit width;
 	int measuring;
+	int error;
 
 	/* The row's height is known, as it is not in a measurement that has yet to lay the row out. */
 	measuring = tree->measuring;
 	tree->measuring = 0;
-	width = flex_picture_main(tree, container, child, 1);
+	error = flex_picture_main(tree, container, child, 1, width);
 	tree->measuring = measuring;
-	return width;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the width, or -1. */
+	return 0;
 }
 
 /* Gathers a container's in-flow children, stably sorted by order, into a new array. */
@@ -2197,7 +2208,7 @@ flex_base_size(
 	/*
 	 * A definite basis: pixels, or a percentage of a definite main size (a
 	 * container being measured has none: its width is only the measuring
-	 * width).
+	 * width; but a column's height in pixels stays one).
 	 */
 	item->base = -1;
 	if (basis->unit == CSS_UNIT_PX)
@@ -2207,7 +2218,7 @@ flex_base_size(
 	if (css_length_relative(basis) &&
 	    available >= 0 &&
 	    !(box->height_indefinite && !row) &&
-	    tree->measuring == 0) {
+	    (tree->measuring == 0 || (!row && box->style->height.unit == CSS_UNIT_PX))) {
 		resolved = flex_length(basis, available);
 
 		/* A negative used length is zero before the box frame is removed. */
@@ -2225,7 +2236,9 @@ flex_base_size(
 			/* A preferred ratio can transfer a definite cross size. */
 			if (own->aspect_ratio > 0.0f) {
 				/* Include single-line stretch before any flexing takes place. */
-				cross = flex_ratio_cross_size(tree, box, child, row);
+				error = flex_ratio_cross_size(tree, box, child, row, &cross);
+				if (error != 0)
+					return error;
 				if (cross >= 0)
 					item->base = flex_ratio_main_size(child, row, cross);
 			}
@@ -2233,7 +2246,12 @@ flex_base_size(
 	}
 
 	/* A picture's ratio transfers a stretched cross size too (a size of its own goes through its layout). */
-	picture = (row ? own->height.unit : own->width.unit) == CSS_UNIT_AUTO ? flex_picture_main(tree, box, child, row) : -1;
+	picture = -1;
+	if ((row ? own->height.unit : own->width.unit) == CSS_UNIT_AUTO) {
+		error = flex_picture_main(tree, box, child, row, &picture);
+		if (error != 0)
+			return error;
+	}
 	if (item->base < 0 && !(cyclic && row && css_length_relative(&own->width)))
 		item->base = picture;
 
@@ -2361,20 +2379,21 @@ flex_base_size(
 		if (own->min_width.unit == CSS_UNIT_PX || (css_length_relative(&own->min_width) && !cyclic))
 			item->minimum = flex_length(&own->min_width, box->width) - sizing;
 
-		/* An intrinsic keyword minimum is the content's width it names, measured without the keyword (fit-content: as narrow as the content goes). */
-		if (own->min_width.unit == CSS_UNIT_MAX_CONTENT || own->min_width.unit == CSS_UNIT_MIN_CONTENT ||
-		    own->min_width.unit == CSS_UNIT_FIT_CONTENT) {
-			struct css_length keyword;
-
-			keyword = own->min_width;
-			own->min_width.unit = CSS_UNIT_AUTO;
-			if (keyword.unit == CSS_UNIT_MAX_CONTENT)
-				error = layout_max_content_unlimited(tree, child, &item->minimum);
-			else
-				error = flex_min_content(tree, box, child, &item->minimum);
-			own->min_width = keyword;
+		/* A keyword minimum is the width it stands for (fit-content: the room, within the two; as narrow as the content goes without one). */
+		if (own->min_width.unit == CSS_UNIT_MAX_CONTENT) {
+			error = flex_keyword_widths(tree, box, child, &item->minimum, NULL);
 			if (error != 0)
 				return error;
+		} else if (own->min_width.unit == CSS_UNIT_MIN_CONTENT || own->min_width.unit == CSS_UNIT_FIT_CONTENT) {
+			layout_unit most;
+			layout_unit least;
+
+			error = flex_keyword_widths(tree, box, child, &most, &least);
+			if (error != 0)
+				return error;
+			item->minimum = least;
+			if (own->min_width.unit == CSS_UNIT_FIT_CONTENT && available >= 0)
+				item->minimum = flex_fit_width(item, available, most, least);
 		}
 
 		/* A finite width maximum limits the eventual hypothetical size (one the frame exceeds leaves no content, not no limit). */
@@ -2385,22 +2404,22 @@ flex_base_size(
 				item->maximum = 0;
 		}
 
-		/* An intrinsic keyword maximum is the content's width it names (fit-content: the room, within the two). */
-		if (own->max_width.unit == CSS_UNIT_MAX_CONTENT || own->max_width.unit == CSS_UNIT_MIN_CONTENT ||
-		    own->max_width.unit == CSS_UNIT_FIT_CONTENT) {
+		/* A keyword maximum is the width it stands for (fit-content: the room, within the two; as wide as the content without one). */
+		if (own->max_width.unit == CSS_UNIT_MAX_CONTENT) {
+			error = flex_keyword_widths(tree, box, child, &item->maximum, NULL);
+			if (error != 0)
+				return error;
+		} else if (own->max_width.unit == CSS_UNIT_MIN_CONTENT || own->max_width.unit == CSS_UNIT_FIT_CONTENT) {
 			layout_unit most;
 			layout_unit least;
 
-			error = layout_max_content_unlimited(tree, child, &most);
-			if (error == 0)
-				error = flex_min_content(tree, box, child, &least);
+			error = flex_keyword_widths(tree, box, child, &most, &least);
 			if (error != 0)
 				return error;
-			item->maximum = own->max_width.unit == CSS_UNIT_MIN_CONTENT ? least : most;
-			if (own->max_width.unit == CSS_UNIT_FIT_CONTENT && available >= 0 &&
-			    available - item->frame - item->margin_start - item->margin_end < most)
-				item->maximum = available - item->frame - item->margin_start - item->margin_end;
-			if (item->maximum < least)
+			item->maximum = most;
+			if (own->max_width.unit == CSS_UNIT_FIT_CONTENT && available >= 0)
+				item->maximum = flex_fit_width(item, available, most, least);
+			if (own->max_width.unit == CSS_UNIT_MIN_CONTENT)
 				item->maximum = least;
 		}
 	} else {
@@ -2460,7 +2479,9 @@ flex_base_size(
 		content_height = 0;
 		if (child->replaced) {
 			/* A picture's height through its ratio from the stretched width. */
-			cross = flex_ratio_cross_size(tree, box, child, row);
+			error = flex_ratio_cross_size(tree, box, child, row, &cross);
+			if (error != 0)
+				return error;
 			if (child->image != NULL && child->image->width > 0 && child->image->height > 0 && cross >= 0) {
 				if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 					cross -= child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
@@ -2498,6 +2519,10 @@ flex_base_size(
 			item->minimum = child->height;
 	}
 
+	/* The minimum wins over a smaller maximum, which the sharing of the room applies last. */
+	if (item->maximum >= 0 && item->maximum < item->minimum)
+		item->maximum = item->minimum;
+
 	/* The base stays unconstrained; the hypothetical size is limited for line breaking. */
 	item->size = item->base;
 	if (item->maximum >= 0 && item->size > item->maximum)
@@ -2519,11 +2544,17 @@ flex_base_size(
 	if (tree->measuring != 0 && row) {
 		layout_unit content;
 		layout_unit part;
+		int keyword;
 
+		keyword = flex_counts_keyword(tree, child);
 		if (own->width.unit == CSS_UNIT_PX) {
 			content = layout_from_px(own->width.value) - sizing;
 		} else if (picture >= 0) {
 			content = picture;
+		} else if (keyword) {
+			error = flex_keyword_contribution(tree, box, child, &content);
+			if (error != 0)
+				return error;
 		} else if (tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring && css_length_relative(&own->width) &&
 		    layout_replaced_compressible(child)) {
 			content = flex_length(&own->width, 0) - sizing;
@@ -2754,6 +2785,251 @@ flex_shrink(
 	}
 }
 
+/*
+ * Finds the content widths that the keywords of a row item stand for: what
+ * the item's ratio gives from its definite cross size (its own or the row's
+ * stretch), or those of its content.  least may be NULL when it is not
+ * wanted, as it costs a measurement.
+ */
+static int
+flex_keyword_widths(
+	struct layout_tree *tree,
+	struct layout_box *container,
+	struct layout_box *child,
+	layout_unit *most,
+	layout_unit *least)
+{
+	layout_unit cross;
+	int error;
+
+	/* A picture's are its natural width. */
+	if (child->replaced) {
+		error = layout_max_content_unlimited(tree, child, most);
+		if (error == 0 && least != NULL)
+			error = flex_min_content(tree, container, child, least);
+		return error;
+	}
+
+	/* Both are the width the ratio gives. */
+	if (child->style->aspect_ratio > 0.0f) {
+		error = flex_ratio_cross_size(tree, container, child, 1, &cross);
+		if (error != 0)
+			return error;
+		if (cross >= 0) {
+			*most = flex_ratio_main_size(child, 1, cross);
+			if (least != NULL)
+				*least = *most;
+			return 0;
+		}
+	}
+
+	/* The content's. */
+	error = layout_content_widths(tree, child, most, least);
+	return error;
+}
+
+/* Finds a row item's fit-content width: the room the item has in the row, but no more than its content takes without a limit and no less than its narrowest. */
+static layout_unit
+flex_fit_width(
+	const struct flex_item *item,
+	layout_unit available,
+	layout_unit most,
+	layout_unit least)
+{
+	layout_unit width;
+
+	/* The room, held between the two. */
+	width = available - item->frame - item->margin_start - item->margin_end;
+	if (width > most)
+		width = most;
+	if (width < least)
+		width = least;
+	return width;
+}
+
+/*
+ * Finds the content width that an item whose width is a keyword counts for
+ * in a row whose own width is being measured, whatever its basis is: the
+ * specification counts the basis, Chromium the keyword's width even when the
+ * basis is zero or a percentage.
+ */
+static int
+flex_keyword_contribution(
+	struct layout_tree *tree,
+	struct layout_box *container,
+	struct layout_box *child,
+	layout_unit *content)
+{
+	layout_unit least;
+	int unit;
+	int narrow;
+	int error;
+
+	/* fit-content is as narrow as the content in the row's narrowest width, and as wide in its widest. */
+	unit = child->style->width.unit;
+	narrow = 0;
+	if (unit == CSS_UNIT_MIN_CONTENT)
+		narrow = 1;
+	if (unit == CSS_UNIT_FIT_CONTENT && tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring)
+		narrow = 1;
+
+	/* The keyword's width. */
+	if (narrow) {
+		error = flex_keyword_widths(tree, container, child, content, &least);
+		if (error == 0)
+			*content = least;
+	} else {
+		error = flex_keyword_widths(tree, container, child, content, NULL);
+	}
+	if (error != 0)
+		return error;
+
+	/* A width the ratio gives is no narrower than the content of a box that shows its overflow. */
+	if (child->style->aspect_ratio > 0.0f) {
+		error = layout_ratio_floor(tree, child, content);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the item's contribution. */
+	return 0;
+}
+
+/* Tells whether a row being measured counts an item by the keyword of its width. */
+static int
+flex_counts_keyword(
+	const struct layout_tree *tree,
+	const struct layout_box *child)
+{
+	int keyword;
+
+	/* Only a box with content of its own and a keyword for its width. */
+	keyword = layout_length_keyword(&child->style->width);
+	if (child->replaced || !keyword)
+		return 0;
+
+	/* With a ratio, any keyword; without one, the widest width where the row's narrowest is measured (the rest is measured as the content is). */
+	if (child->style->aspect_ratio > 0.0f)
+		return 1;
+	if (child->style->width.unit != CSS_UNIT_MAX_CONTENT)
+		return 0;
+	return tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring;
+}
+
+/*
+ * Tells whether a column's item counts at its own height, not the flexed
+ * one: while a width is what is measured, when the item's width comes from
+ * its content (or from its picture), which the flexed height must not reach
+ * through the percentages and the ratios.  An item whose own ratio has a
+ * height or a limit to work from keeps the flexed height.
+ */
+static int
+flex_own_height(
+	const struct layout_tree *tree,
+	const struct layout_box *child)
+{
+	const struct css_style *style;
+	int measures;
+
+	/* Only in a measurement of the column's width. */
+	measures = layout_measures_widths(tree);
+	if (!measures)
+		return 0;
+
+	/* A picture's width comes from its height. */
+	style = child->style;
+	if (child->replaced)
+		return style->width.unit == CSS_UNIT_AUTO;
+
+	/* A width that is neither its content's nor the column's. */
+	if (style->width.unit != CSS_UNIT_AUTO && style->width.unit != CSS_UNIT_MAX_CONTENT && style->width.unit != CSS_UNIT_FIT_CONTENT)
+		return 0;
+
+	/* A ratio with a height to work from. */
+	if (style->aspect_ratio <= 0.0f)
+		return 1;
+	return style->height.unit == CSS_UNIT_AUTO && style->min_height.unit == CSS_UNIT_AUTO && style->max_height.unit == CSS_UNIT_NONE;
+}
+
+/*
+ * Resolves a cross length of an item, in the box that box-sizing names, or
+ * gives -1 when it is not definite.  Across a column a keyword is definite
+ * too: it is the width of the content, whose height is what the ratio is to
+ * give.
+ */
+static int
+flex_ratio_cross_length(
+	struct layout_tree *tree,
+	const struct layout_box *container,
+	struct layout_box *child,
+	const struct css_length *length,
+	layout_unit basis,
+	int row,
+	layout_unit *size)
+{
+	struct css_style *own;
+	struct css_length height;
+	layout_unit containing;
+	layout_unit most;
+	layout_unit least;
+	layout_unit room;
+	layout_unit frame;
+	int keyword;
+	int unit;
+	int error;
+
+	/* Any other length, any of a picture, and any of an item of another writing mode, whose width is not its content's inline size. */
+	unit = length->unit;
+	keyword = layout_length_keyword(length);
+	if (row || child->replaced || child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || !keyword) {
+		*size = flex_ratio_definite_length(length, basis);
+		return 0;
+	}
+
+	/* The frame, of the column's width (which is only the measuring one while that is measured, unless it is given). */
+	containing = container->width;
+	if (tree->measuring != 0 && container->style->width.unit != CSS_UNIT_PX)
+		containing = 0;
+	layout_box_model(child, containing);
+	frame = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
+
+	/* The widths of the content, measured with an automatic height. */
+	own = layout_style_w(tree, child);
+	if (own == NULL)
+		return ENOMEM;
+	height = own->height;
+	own->height.unit = CSS_UNIT_AUTO;
+	if (unit == CSS_UNIT_MAX_CONTENT)
+		error = layout_content_widths(tree, child, &most, NULL);
+	else
+		error = layout_content_widths(tree, child, &most, &least);
+	own->height = height;
+	if (error != 0)
+		return error;
+
+	/* The measurement left the frame and the margins of its own room. */
+	layout_box_model(child, containing);
+
+	/* The one the keyword names: fit-content is the room of the column (while its width is measured, that is the measurement's, and leaves one of the two). */
+	if (unit == CSS_UNIT_MIN_CONTENT)
+		most = least;
+	if (unit == CSS_UNIT_FIT_CONTENT) {
+		room = container->width - frame - child->margin[CSS_LEFT] - child->margin[CSS_RIGHT];
+		if (most > room)
+			most = room;
+		if (most < least)
+			most = least;
+	}
+
+	/* The border box has the frame in it. */
+	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		most += frame;
+	*size = most;
+
+	/* Succeeded: the length is definite. */
+	return 0;
+}
+
 /* Resolves only lengths whose percentage basis is definite. */
 static layout_unit
 flex_ratio_definite_length(
@@ -2776,18 +3052,21 @@ flex_ratio_definite_length(
 	if (basis < 0)
 		return -1;
 
-	/* Succeeded: includes the absolute term of a calculated percentage. */
+	/* Succeeded: includes the absolute term of a calculated percentage, which leaves no size below zero. */
 	resolved = flex_length(length, basis);
+	if (resolved < 0)
+		resolved = 0;
 	return resolved;
 }
 
-/* Finds the definite cross size, including an eligible single-line stretch. */
-static layout_unit
+/* Finds the definite cross size, including an eligible single-line stretch, in the box that box-sizing names; -1 when there is none. */
+static int
 flex_ratio_cross_size(
 	struct layout_tree *tree,
 	const struct layout_box *container,
-	const struct layout_box *child,
-	int row)
+	struct layout_box *child,
+	int row,
+	layout_unit *size)
 {
 	const struct css_length *length;
 	const struct css_length *minimum;
@@ -2799,6 +3078,10 @@ flex_ratio_cross_size(
 	int first;
 	int last;
 	int align;
+	int error;
+
+	/* No size until one is found. */
+	*size = -1;
 
 	/* A row's cross percentages need the container's definite height. */
 	length = &child->style->height;
@@ -2834,33 +3117,35 @@ flex_ratio_cross_size(
 	}
 
 	/* A definite author-specified cross size needs no stretch inference. */
-	cross = flex_ratio_definite_length(length, basis);
+	error = flex_ratio_cross_length(tree, container, child, length, basis, row, &cross);
+	if (error != 0)
+		return error;
 	frame = child->border[first] + child->padding[first] + child->padding[last] + child->border[last];
 	if (cross < 0) {
 		/* Only an automatic cross size can stretch. */
 		if (length->unit != CSS_UNIT_AUTO)
-			return -1;
+			return 0;
 
 		/* Multiple lines determine their cross sizes after main sizing. */
 		if (container->style->flex_wrap != CSS_FLEX_NOWRAP)
-			return -1;
+			return 0;
 
 		/* An indefinite container does not determine the item's cross size. */
 		if (basis < 0)
-			return -1;
+			return 0;
 
 		/* Non-stretch alignment uses a content-based cross size. */
 		align = flex_align_of(container, child);
 		if (align != CSS_ALIGN_STRETCH)
-			return -1;
+			return 0;
 
 		/* Auto cross margins consume the line's space instead of stretching. */
 		if (child->style->margin[first].unit == CSS_UNIT_AUTO)
-			return -1;
+			return 0;
 
 		/* Either cross margin can prevent stretch. */
 		if (child->style->margin[last].unit == CSS_UNIT_AUTO)
-			return -1;
+			return 0;
 
 		/* Fit the margin box to the container, then express the sizing box. */
 		cross = basis - child->margin[first] - child->margin[last];
@@ -2869,14 +3154,18 @@ flex_ratio_cross_size(
 	}
 
 	/* The used cross size obeys a definite maximum. */
-	limit = flex_ratio_definite_length(maximum, basis);
+	error = flex_ratio_cross_length(tree, container, child, maximum, basis, row, &limit);
+	if (error != 0)
+		return error;
 	if (limit >= 0) {
 		if (cross > limit)
 			cross = limit;
 	}
 
 	/* Its definite minimum wins over that maximum. */
-	limit = flex_ratio_definite_length(minimum, basis);
+	error = flex_ratio_cross_length(tree, container, child, minimum, basis, row, &limit);
+	if (error != 0)
+		return error;
 	if (limit >= 0) {
 		if (cross < limit)
 			cross = limit;
@@ -2892,24 +3181,28 @@ flex_ratio_cross_size(
 	if (cross < 0)
 		cross = 0;
 
-	/* Succeeded: returns the definite cross size in the ratio's sizing box. */
-	return cross;
+	/* Succeeded: the definite cross size in the ratio's sizing box. */
+	*size = cross;
+	return 0;
 }
 
 /* Finds the content size on the main axis that a picture's ratio (its own, or its style's) gives from a definite cross size, or -1. */
-static layout_unit
+static int
 flex_picture_main(
 	struct layout_tree *tree,
 	const struct layout_box *container,
-	const struct layout_box *child,
-	int row)
+	struct layout_box *child,
+	int row,
+	layout_unit *size)
 {
 	layout_unit cross;
 	float ratio;
+	int error;
 
 	/* The picture's own ratio, or none. */
+	*size = -1;
 	if (!child->replaced)
-		return -1;
+		return 0;
 	ratio = 0.0f;
 	if (child->image != NULL && child->image->view_ratio > 0.0f)
 		ratio = child->image->view_ratio;
@@ -2918,14 +3211,18 @@ flex_picture_main(
 	else if (child->image == NULL && !layout_replaced_ratio(child, &ratio))
 		ratio = 0.0f;
 	if (ratio <= 0.0f && child->style->aspect_ratio <= 0.0f)
-		return -1;
+		return 0;
 
 	/* The cross size, in the box that box-sizing names. */
-	cross = flex_ratio_cross_size(tree, container, child, row);
+	error = flex_ratio_cross_size(tree, container, child, row, &cross);
+	if (error != 0)
+		return error;
 	if (cross < 0)
-		return -1;
-	if (child->style->aspect_ratio > 0.0f && (!child->style->aspect_auto || ratio <= 0.0f))
-		return flex_ratio_main_size(child, row, cross);
+		return 0;
+	if (child->style->aspect_ratio > 0.0f && (!child->style->aspect_auto || ratio <= 0.0f)) {
+		*size = flex_ratio_main_size(child, row, cross);
+		return 0;
+	}
 
 	/* The picture's own ratio relates its content's sides. */
 	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER && row)
@@ -2935,8 +3232,9 @@ flex_picture_main(
 	if (cross < 0)
 		cross = 0;
 
-	/* The other side of the content box. */
-	return flex_ratio_apply(cross, ratio, row);
+	/* Succeeded: the other side of the content box. */
+	*size = flex_ratio_apply(cross, ratio, row);
+	return 0;
 }
 
 /* Converts a cross size to the main size a ratio of width to height gives, held within what a layout unit takes. */
@@ -2972,9 +3270,19 @@ flex_ratio_main_size(
 {
 	layout_unit frame;
 	layout_unit main;
+	layout_unit back;
+	int keyword;
 
 	/* Apply the preferred width-to-height ratio in the main-axis direction. */
 	main = flex_ratio_apply(cross, box->style->aspect_ratio, row);
+
+	/* A width that is a keyword is found again from the height, and must not come out less by the rounding: its content would break. */
+	keyword = layout_length_keyword(&box->style->width);
+	if (!row && !box->replaced && keyword) {
+		back = flex_ratio_apply(main, box->style->aspect_ratio, 1);
+		if (back < cross)
+			main++;
+	}
 
 	/* Border-box ratios include the main-axis frame in the converted size. */
 	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
@@ -3025,6 +3333,8 @@ flex_ratio_minimum(
 	layout_unit given;
 	float saved_ratio;
 	int overflow;
+	int keyword;
+	int measures;
 	int error;
 
 	/* Other items retain the existing intrinsic-size algorithm. */
@@ -3075,16 +3385,31 @@ flex_ratio_minimum(
 		}
 	}
 
-	/* Intrinsic measurement does not make a percentage main size definite. */
+	/* Intrinsic measurement does not make a percentage main size definite, but a column's height in pixels stays one. */
 	main_basis = available;
-	if (tree->measuring != 0)
+	if (tree->measuring != 0 && (row || container->style->height.unit != CSS_UNIT_PX))
 		main_basis = -1;
 
 	/* Resolve author constraints before measurement temporarily changes style. */
-	cross_limit_min = flex_ratio_definite_length(cross_minimum, cross_basis);
-	cross_limit_max = flex_ratio_definite_length(cross_maximum, cross_basis);
-	preferred_cross = flex_ratio_cross_size(tree, container, child, row);
+	error = flex_ratio_cross_length(tree, container, child, cross_minimum, cross_basis, row, &cross_limit_min);
+	if (error != 0)
+		return error;
+	error = flex_ratio_cross_length(tree, container, child, cross_maximum, cross_basis, row, &cross_limit_max);
+	if (error != 0)
+		return error;
+	error = flex_ratio_cross_size(tree, container, child, row, &preferred_cross);
+	if (error != 0)
+		return error;
 	preferred_main = flex_ratio_definite_length(main_size, main_basis);
+
+	/* A keyword of a row's item with a definite cross size is the width the ratio gives (a row whose width is measured counts the content's instead). */
+	keyword = layout_length_keyword(main_size);
+	measures = layout_measures_widths(tree);
+	if (row && keyword && !measures && preferred_cross >= 0) {
+		preferred_main = flex_ratio_main_size(child, row, preferred_cross);
+		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			preferred_main += item->frame;
+	}
 
 	own = layout_style_w(tree, child);
 	if (own == NULL)
@@ -3117,6 +3442,15 @@ flex_ratio_minimum(
 	own->aspect_ratio = saved_ratio;
 	if (error != 0)
 		return error;
+
+	/*
+	 * A column item's height that is a keyword is the one the ratio gives,
+	 * whatever the content: so Chromium has it, where the specification's
+	 * automatic minimum would be the content's height (a keyword is not a
+	 * definite size).
+	 */
+	if (!row && keyword && preferred_cross >= 0)
+		least = 0;
 
 	/* A definite cross maximum caps the content suggestion through the ratio. */
 	if (cross_limit_max >= 0) {
@@ -3445,7 +3779,9 @@ flex_auto_minimum(
 	 * content is measured, which leaves the item with the paddings and the margins of the measuring room, where a
 	 * percentage is nothing.
 	 */
-	picture = flex_picture_main(tree, box, child, row);
+	error = flex_picture_main(tree, box, child, row, &picture);
+	if (error != 0)
+		return error;
 
 	/* The content's narrowest width, or a column item's content height at the container's width. */
 	profile = layout_profile_current();
@@ -3813,22 +4149,12 @@ flex_lay_sized(
 	    !(own->flex_basis.unit == CSS_UNIT_PX ||
 	    (own->flex_basis.unit == CSS_UNIT_AUTO && own->height.unit == CSS_UNIT_PX));
 
-	/*
-	 * While a width is what is measured, an item with an auto width counts at
-	 * its own height, not the flexed one, which the percentages inside it must
-	 * not see; with no height of its own its ratio has nothing to carry over.
-	 * A picture, or an item whose ratio has a height or a limit to work from,
-	 * keeps the flexed height.
-	 */
-	measured = 0;
-	if (tree->measuring != 0 && (tree->measuring == tree->max_content_level || tree->measuring == tree->narrowest_level)) {
-		if (own->width.unit == CSS_UNIT_AUTO && !child->replaced)
-			measured = own->aspect_ratio <= 0.0f || (own->height.unit == CSS_UNIT_AUTO &&
-			    own->min_height.unit == CSS_UNIT_AUTO && own->max_height.unit == CSS_UNIT_NONE);
-	}
+	/* While a width is what is measured the item may count at its own height; its ratio then has nothing to carry over (a picture's still relates its sides). */
+	measured = flex_own_height(tree, child);
 	if (measured) {
 		child->height_indefinite = 0;
-		own->aspect_ratio = 0.0f;
+		if (!child->replaced)
+			own->aspect_ratio = 0.0f;
 	} else {
 		own->height.unit = CSS_UNIT_PX;
 		own->height.value = layout_to_px(size);
@@ -3932,6 +4258,8 @@ flex_relay_column_item(
 	struct layout_box *child;
 	layout_unit frame;
 	layout_unit width;
+	float ratio;
+	int measured;
 	int error;
 
 	/* Only an item that stretches and has no width of its own. */
@@ -3955,7 +4283,9 @@ flex_relay_column_item(
 	if (own == NULL)
 		return ENOMEM;
 
-	/* The flexed height stays; the width is the line's. */
+	/* The width is the line's; the flexed height stays, or the item's own when that is what it counts at. */
+	measured = flex_own_height(tree, child);
+	ratio = own->aspect_ratio;
 	saved.box_sizing = own->box_sizing;
 	saved.width = own->width;
 	saved.min_width = own->min_width;
@@ -3971,12 +4301,20 @@ flex_relay_column_item(
 	own->min_width.unit = CSS_UNIT_PX;
 	own->min_width.value = 0;
 	own->max_width.unit = CSS_UNIT_NONE;
-	own->height.unit = CSS_UNIT_PX;
-	own->height.value = layout_to_px(child->height);
-	own->height.offset = 0;
-	own->min_height.unit = CSS_UNIT_PX;
-	own->min_height.value = 0;
-	own->max_height.unit = CSS_UNIT_NONE;
+	if (measured) {
+		own->box_sizing = saved.box_sizing;
+		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+			own->width.value = layout_to_px(width + frame);
+		if (!child->replaced)
+			own->aspect_ratio = 0.0f;
+	} else {
+		own->height.unit = CSS_UNIT_PX;
+		own->height.value = layout_to_px(child->height);
+		own->height.offset = 0;
+		own->min_height.unit = CSS_UNIT_PX;
+		own->min_height.value = 0;
+		own->max_height.unit = CSS_UNIT_NONE;
+	}
 	own->margin[CSS_TOP].unit = CSS_UNIT_PX;
 	own->margin[CSS_TOP].value = layout_to_px(item->margin_start);
 	own->margin[CSS_TOP].offset = 0;
@@ -3984,6 +4322,7 @@ flex_relay_column_item(
 	own->margin[CSS_BOTTOM].value = layout_to_px(item->margin_end);
 	own->margin[CSS_BOTTOM].offset = 0;
 	error = flex_item_layout(tree, child, 0, box->width, 0, NULL);
+	own->aspect_ratio = ratio;
 	own->box_sizing = saved.box_sizing;
 	own->width = saved.width;
 	own->min_width = saved.min_width;
@@ -4144,7 +4483,9 @@ flex_relay_cross_item(
 		if (!child->replaced) {
 			if (child->style->aspect_ratio > 0.0f) {
 				/* The shared helper applies cross min/max and box sizing. */
-				ratio_cross = flex_ratio_cross_size(tree, box, child, row);
+				error = flex_ratio_cross_size(tree, box, child, row, &ratio_cross);
+				if (error != 0)
+					return error;
 				if (ratio_cross >= 0) {
 					height = ratio_cross;
 

@@ -1469,8 +1469,11 @@ position_row_item(
 			least -= frame;
 	} else if (item->style->width.unit == CSS_UNIT_AUTO) {
 		least = -1;
-		if (item->replaced)
-			least = layout_flex_picture_width(tree, box, item);
+		if (item->replaced) {
+			error = layout_flex_picture_width(tree, box, item, &least);
+			if (error != 0)
+				return error;
+		}
 		if (least < 0) {
 			error = layout_min_content(tree, item, &least);
 			if (error != 0)
