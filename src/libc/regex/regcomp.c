@@ -2708,7 +2708,8 @@ tre_set_one(tre_mem_t mem, int position, int code_min, int code_max,
  * Drops from a list of tags what does not change the effect of setting them
  * in order: all but the last of a tag that holds a position, all but the last
  * few of a round tag, which does not count further, and what a later start of
- * a round around it unsets.  The list of a path through many empty copies of
+ * a round around it unsets.  The last is kept with back references, which can
+ * be to the round before.  The list of a path through many empty copies of
  * an operand is then no longer than the tags, and a round that starts inside
  * another one of the list finds its tags unset (tre_set_tags() relies on it).
  */
@@ -2748,6 +2749,9 @@ tre_trim_tags(const tre_tnfa_t *tnfa, int *tags)
 			continue;
 		}
 		marks[tag] = base + 1;
+
+		if (tnfa->have_backrefs)
+			continue;
 
 		/* What is inside the round is not wanted before it.  The
 		   inside of a marked round has its marks already. */

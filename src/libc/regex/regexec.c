@@ -149,6 +149,35 @@ tre_tag_order(int num_tags, tre_tag_direction_t *tag_directions, regoff_t *t1,
 #define CHECK_ROUND(value) ((value) >> ROUND_VALUE_BITS != 0 ? abort() : (void)0)
 #endif
 
+/* The subexpressions a back reference can name: \1 to \9, and the whole match. */
+#define REF_SUBMATCHES 10
+
+/*
+ * Keeps the strings of the subexpressions inside a round that another one
+ * follows at pos.  A back reference takes the last string its subexpression
+ * matched, also when that was in an earlier round.  The backtracking matcher
+ * alone does this; it has their starts and ends after the tags.
+ */
+static void
+tre_keep_submatches(const tre_tnfa_t *tnfa, regoff_t *tags, int tag, regoff_t pos)
+{
+	regoff_t *kept = tags + tnfa->num_tags;
+	int i, so, eo;
+
+	for (i = 1; i < REF_SUBMATCHES && i < (int)tnfa->num_submatches; i++) {
+		so = tnfa->submatch_data[i].so_tag;
+		eo = tnfa->submatch_data[i].eo_tag;
+		if (so <= tag || so >= tnfa->round_ends[tag] || tags[so] < 0)
+			continue;
+
+		/* An end that has no value inside the round is the end of the round. */
+		kept[2 * i] = tags[so];
+		kept[2 * i + 1] = pos;
+		if (eo > tag && eo < tnfa->round_ends[tag] && tags[eo] >= 0)
+			kept[2 * i + 1] = tags[eo];
+	}
+}
+
 /* Starts a round: counts it in the round tag and unsets every tag inside, unless they are known to be unset (clear 0). */
 static void
 tre_start_round(const tre_tnfa_t *tnfa, regoff_t *tags, int tag, regoff_t pos, int ranked, int clear)
@@ -172,6 +201,8 @@ tre_start_round(const tre_tnfa_t *tnfa, regoff_t *tags, int tag, regoff_t pos, i
 	}
 
 	if (clear) {
+		if (!ranked)
+			tre_keep_submatches(tnfa, tags, tag, pos);
 		for (i = tag + 1; i < tnfa->round_ends[tag]; i++)
 			tags[i] = -1;
 	}
@@ -196,8 +227,8 @@ tre_set_tags(const tre_tnfa_t *tnfa, const int *list, regoff_t *tags, int num_ta
 			continue;
 		}
 
-		/* The list has nothing between a round and a round around it that would set a tag of the inner one. */
-		inside = tag >= low && tag < high;
+		/* The list has nothing between a round and a round around it that would set a tag of the inner one, except for the backtracking matcher. */
+		inside = ranked && tag >= low && tag < high;
 		tre_start_round(tnfa, tags, tag, pos, ranked, !inside);
 		if (!inside) {
 			low = tag;
@@ -728,7 +759,7 @@ typedef struct tre_backtrack_struct {
 			s->prev = stack;                                       \
 			s->next = NULL;                                        \
 			s->item.tags = tre_bt_mem_alloc(                       \
-			    mem, sizeof(*tags) * tnfa->num_tags);              \
+			    mem, sizeof(*tags) * num_values);                  \
 			if (!s->item.tags) {                                   \
 				tre_bt_mem_destroy(mem);                       \
 				if (tags)                                      \
@@ -747,7 +778,7 @@ typedef struct tre_backtrack_struct {
 		stack->item.is_mark = (_is_mark);                              \
 		stack->item.prev_c = prev_c;                                   \
 		stack->item.next_c = (_next_c);                                \
-		for (i = 0; i < tnfa->num_tags; i++)                           \
+		for (i = 0; i < num_values; i++)                               \
 			stack->item.tags[i] = (_tags)[i];                      \
 		BT_STACK_MBSTATE_IN;                                           \
 	} while (0)
@@ -762,7 +793,7 @@ typedef struct tre_backtrack_struct {
 		prev_c = stack->item.prev_c;                                   \
 		next_c = stack->item.next_c;                                   \
 		pos_add_next = str_byte - (const char *)string - pos;          \
-		for (i = 0; i < tnfa->num_tags; i++)                           \
+		for (i = 0; i < num_values; i++)                               \
 			tags[i] = stack->item.tags[i];                         \
 		BT_STACK_MBSTATE_OUT;                                          \
 		stack = stack->prev;                                           \
@@ -803,6 +834,8 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 	/* Tag arrays. */
 	int *next_tags;
 	regoff_t *tags = NULL;
+	/* The tags of a path, and the start and the end kept of each subexpression. */
+	int num_values = tnfa->num_tags + 2 * MIN(REF_SUBMATCHES, (int)tnfa->num_submatches);
 	/* Current TNFA state. */
 	tre_tnfa_transition_t *state;
 
@@ -830,8 +863,8 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 	stack->prev = NULL;
 	stack->next = NULL;
 
-	if (tnfa->num_tags) {
-		tags = xmalloc(sizeof(*tags) * tnfa->num_tags);
+	if (num_values) {
+		tags = xmalloc(sizeof(*tags) * num_values);
 		if (!tags) {
 			ret = REG_ESPACE;
 			goto error_exit;
@@ -847,9 +880,9 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 
 retry: {
 	int i;
-	for (i = 0; i < tnfa->num_tags; i++) {
+	for (i = 0; i < num_values; i++) {
 		tags[i] = -1;
-		if (match_tags)
+		if (match_tags && i < tnfa->num_tags)
 			match_tags[i] = -1;
 	}
 }
@@ -929,6 +962,16 @@ retry: {
 					pos);
 			so = pmatch[bt].rm_so;
 			eo = pmatch[bt].rm_eo;
+
+			/* The last string can be from an earlier round. */
+			if (so < 0) {
+				so = tags[tnfa->num_tags + 2 * bt];
+				eo = tags[tnfa->num_tags + 2 * bt + 1];
+			}
+
+			/* A subexpression that took no part has no string to match. */
+			if (so < 0)
+				goto backtrack;
 
 			/* An empty string leaves the position as it is.  The
 			   same back reference again at this position would go
@@ -1022,7 +1065,7 @@ retry: {
 				/* Try starting from a later position in the
 				 * input string. */
 				/* Check for end of string. */
-				if (next_c == L'\0') {
+				if (next_c_start == L'\0') {
 					break;
 				}
 				next_c = next_c_start;

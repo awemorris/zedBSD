@@ -147,6 +147,27 @@ static const struct regex_case cases[] = {
 	{"(a?)(\\1)*b", ERE, "b", 0, "(0,1)(0,0)(0,0)"},
 	{"((b*)\\2)*a", ERE, "bbbba", 0, "(0,5)(0,4)(0,2)"},
 
+	/* Every start is tried, also after a path that went on to the end. */
+	{"(.+)\\1", ERE, "baa", 0, "(1,3)(1,2)"},
+	{"\\(.*\\)-\\1$", BRE, "xab-ab", 0, "(1,6)(1,3)"},
+	{"(..*)-\\1", ERE, "x-ab-ab", 0, "(2,7)(2,4)"},
+	{"(b*)\\1$", ERE, "ab", 0, "(2,2)(2,2)"},
+
+	/* A subexpression that took no part has no string that a back reference could match. */
+	{"(aa)?\\1$", ERE, "a", 0, "none"},
+	{"(a)*b\\1", ERE, "b", 0, "none"},
+	{"(a){0}b\\1", ERE, "b", 0, "none"},
+	{"(a)|b\\1", ERE, "b", 0, "none"},
+
+	/* The string is the last one matched, which can be in an earlier round than the one reported. */
+	{"(a|(b))*c\\2", ERE, "bacb", 0, "(0,4)(1,2)(-1,-1)"},
+	{"(a|(b))*c\\2", ERE, "bac", 0, "none"},
+	{"\\(x\\(a\\)*\\)*-\\2$", BRE, "xax-a", 0, "(0,5)(2,3)(-1,-1)"},
+	{"((ab?)c|d)*\\2$", ERE, "abcdab", 0, "(0,6)(3,4)(-1,-1)"},
+	{"(((a)|b)*x)*\\3$", ERE, "abxbxa", 0, "(0,6)(3,5)(3,4)(-1,-1)"},
+	{"(b(a*)|c)*d\\2", ERE, "bacbcd", 0, "(0,6)(4,5)(-1,-1)"},
+	{"((a|c)|b\\2)*x", ERE, "acbcx", 0, "(0,5)(2,4)(-1,-1)"},
+
 	/* Lines. */
 	{"^(a*)", ERE, "a", REG_NOTBOL, "none"},
 	{"(a*)$", ERE, "a", REG_NOTEOL, "none"},
