@@ -345,6 +345,8 @@ scroll_clamp(
 	double zoom;
 	double place_x;
 	double place_y;
+	const struct layout_box *ancestor;
+	int columns;
 	int skipped;
 	int beyond_x;
 	int beyond_y;
@@ -361,6 +363,13 @@ scroll_clamp(
 	skipped = layout_box_skips(box) || box->unskipped != 0;
 	if (skipped)
 		return 0;
+
+	/* The boxes in the columns of a multicol container are not measured where the columns put them. */
+	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
+		columns = layout_multicol_wanted(ancestor);
+		if (columns)
+			return 0;
+	}
 
 	/* What the box scrolls over, before its content is moved, past its padding box. */
 	layout_scroll_measure(box, 0, 0, &extent);
