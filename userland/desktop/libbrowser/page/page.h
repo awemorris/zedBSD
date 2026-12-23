@@ -1521,6 +1521,29 @@ struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, doub
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
 
+/*
+ * What a key scrolls by: a line, a page of the scroller, or to an end.  page_scroll_key_step names a key's (PAGE_SCROLL_NONE
+ * for a key that scrolls nothing), page_scroll_step_distance how far it goes in a scroller that shows a size (an end is
+ * further than any range, which holds it), and page_scroll_step scrolls the innermost scroller around a node, or around what
+ * has the keys (node NULL), that can move so: 1 when one moved, 0 when none can and the page's own scroll is next.
+ */
+#define PAGE_SCROLL_NONE	0
+#define PAGE_SCROLL_LINE_UP	1
+#define PAGE_SCROLL_LINE_DOWN	2
+#define PAGE_SCROLL_LINE_LEFT	3
+#define PAGE_SCROLL_LINE_RIGHT	4
+#define PAGE_SCROLL_PAGE_UP	5
+#define PAGE_SCROLL_PAGE_DOWN	6
+#define PAGE_SCROLL_TOP		7
+#define PAGE_SCROLL_BOTTOM	8
+int page_scroll_key_step(struct page *page, const char *key, int shift);
+void page_scroll_step_distance(int step, double height, double *delta_x, double *delta_y);
+int page_scroll_step(struct page *page, struct dom_node *node, int step);
+
+/* The scroll of the page's own document where no view keeps it (a page a frame of another agent shows): moved as the person does (whether it moved), and kept inside the document as it is laid out now. */
+int page_scroll_own(struct page *page, double delta_x, double delta_y);
+void page_scroll_keep(struct page *page);
+
 /* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
 void page_storage_release(struct wb_vector *areas);
