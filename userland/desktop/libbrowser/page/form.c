@@ -104,6 +104,7 @@ static int form_delete_around(struct dom_element *element, uint32_t before, uint
 static int form_cut_selection(struct dom_element *element, int *changed);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
 static int form_line_at(struct text_system *text, const struct css_style *style, layout_unit room, const struct layout_shown *shown, layout_unit target, layout_unit line, size_t *first, size_t *last);
+static void form_textarea_reveal(struct page *page, struct dom_element *element);
 
 /*
  * Tells whether the focused element takes typing: a text field, a
@@ -1261,6 +1262,9 @@ form_insert(
 	if (error != 0)
 		return error;
 
+	/* A textarea shows the line the caret went to. */
+	form_textarea_reveal(page, element);
+
 	/* The page hears of the change. */
 	error = form_changed(page, element);
 	if (error != 0)
@@ -1372,9 +1376,10 @@ form_edit(
 	if (error != 0)
 		return error;
 
-	/* The caret's new place, which the page paints again. */
+	/* The caret's new place, which the page paints again (in view in a textarea). */
 	dom_control_collapse(control, caret);
 	page->focus_generation++;
+	form_textarea_reveal(page, element);
 
 	/* A removal is a change the page hears of. */
 	if (changed) {
@@ -1913,6 +1918,91 @@ form_line_at(
 	*first = layout_shown_source(shown, shown->text.length);
 	*last = *first;
 	return 0;
+}
+
+/*
+ * Scrolls a textarea, as little as it takes, so that the line its caret is
+ * on is wholly in its content box (after a key edited its value or moved
+ * the caret), with its lines set as the display list sets them.
+ */
+static void
+form_textarea_reveal(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	struct dom_control *control;
+	struct wb_units value;
+	struct layout_shown shown;
+	struct layout_text_lines lines;
+	struct layout_text_line row;
+	layout_unit left;
+	layout_unit top;
+	layout_unit line;
+	layout_unit ascent;
+	layout_unit at;
+	layout_unit start;
+	layout_unit height;
+	layout_unit next;
+	size_t caret;
+	double zoom;
+	int found;
+	int error;
+
+	/* A textarea laid out on the page, and its line. */
+	control = dom_control_of(element);
+	if (control == NULL || dom_control_kind(element) != DOM_CONTROL_TEXTAREA || !page->laid_out ||
+	    !page_frame_tree(page, element->node.document, &tree, &left, &top))
+		return;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || box->style == NULL || layout_control_line(tree->text, box->style, &line, &ascent) != 0)
+		return;
+
+	/* The top of the caret's line below the text's top (at a wrap, the line after), and the height of all the lines. */
+	wb_units_init(&value);
+	layout_shown_init(&shown);
+	error = dom_control_value(element, &value);
+	if (error == 0)
+		error = layout_shown_transform(box->style->text_transform, value.data, value.length, &shown);
+	caret = layout_shown_unit(&shown, control->caret < value.length ? control->caret : value.length);
+	wb_units_release(&value);
+	start = -1;
+	height = 0;
+	layout_text_lines_begin(&lines, tree->text, box->style, control->drawn ? control->content_width : box->width, shown.text.data,
+	    shown.text.length);
+	while (error == 0) {
+		error = layout_text_lines_next(&lines, &row, &found);
+		if (error != 0 || !found)
+			break;
+		if (start < 0 && caret >= row.start && (caret < row.end || (caret == row.end && !row.soft)))
+			start = height;
+		height += line;
+	}
+	layout_shown_release(&shown);
+	if (error != 0 || start < 0)
+		return;
+
+	/*
+	 * Not past the last line (a deletion may have taken lines away), and as little as brings the whole line into the
+	 * content box; the element keeps its document's CSS pixels.
+	 */
+	zoom = box->style->zoom_base > 0.0f ? (double)box->style->zoom_base : 1.0;
+	at = layout_from_px((float)(element->scroll_y * zoom));
+	next = at;
+	if (next > height - box->height)
+		next = height - box->height;
+	if (next < 0)
+		next = 0;
+	if (start + line > next + box->height)
+		next = start + line - box->height;
+	if (start < next)
+		next = start;
+	if (next == at)
+		return;
+	element->scroll_y = (double)layout_to_px(next) / zoom;
+	dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	(void)bind_note_scroll(&element->node, 1);
 }
 
 /*
