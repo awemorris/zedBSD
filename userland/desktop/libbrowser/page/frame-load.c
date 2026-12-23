@@ -2496,6 +2496,12 @@ frame_load_activate(
 		frame_load_drop_handover(load);
 		return 0;
 	}
+
+	/* A 204 or 205 response says there is no document to show: a navigated frame keeps the one it has. */
+	if (load->element->tag != DOM_TAG_OBJECT && !load->blank && !load->srcdoc && (load->response.status == 204 || load->response.status == 205)) {
+		frame_load_drop_handover(load);
+		return 0;
+	}
 	if (load->element->tag == DOM_TAG_OBJECT && !load->blank &&
 	    (load->response.status < 200 || load->response.status > 299))
 		return 0;
