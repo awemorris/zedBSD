@@ -17,6 +17,7 @@
 #define ZCC_LIB_ZC_TARGET_H
 
 #include <stdint.h>
+#include <stdio.h>
 
 #include "lib/zc_num.h"
 
@@ -120,6 +121,24 @@ const struct zc_target *zc_target_find(const char *name);
  * host CPU has no back end.
  */
 const struct zc_target *zc_target_default(void);
+
+/*
+ * Returns the CPU of target (not NULL) in the spelling of a triple such as
+ * x86_64-unknown-zedbsd: a string that lives as long as the program.
+ */
+const char *zc_target_triple_cpu(const struct zc_target *target);
+
+/*
+ * Writes what --version prints: a line with the program's name and the
+ * version, then a line with the target triple unless target is NULL.
+ */
+void zc_print_identity(FILE *stream, const char *program, const struct zc_target *target);
+
+/*
+ * Writes the line -v prints: the program's name, the version and the name of
+ * the target, which is left out when target is NULL.
+ */
+void zc_print_version_line(FILE *stream, const char *program, const struct zc_target *target);
 
 /*
  * Looks up a target by its ELF e_machine value: NULL when unknown.
