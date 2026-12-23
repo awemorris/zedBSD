@@ -1087,6 +1087,7 @@ pp_read_raw(
 	struct pp_context *context;
 	struct pp_token *pushed;
 	struct pp_source *source;
+	size_t end;
 	int at_end;
 	int lexed;
 	int hash;
@@ -1174,6 +1175,14 @@ pp_read_raw(
 	/* Reports the end of the translation unit. */
 	memset(token, 0, sizeof(*token));
 	token->kind = PP_TOKEN_END;
+
+	/* Places the end of the main file at the end of its last line, so that a message about a missing token names a place. */
+	if (pp->ended != 0 && pp->source != NULL) {
+		end = pp->source->length;
+		if (end > 0)
+			end--;
+		token->loc = pp_source_loc(pp->source, end);
+	}
 	return 0;
 }
 
