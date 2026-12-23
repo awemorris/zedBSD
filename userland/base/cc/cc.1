@@ -1253,7 +1253,15 @@ C source.
 .B .i
 C source that is already preprocessed: line markers and
 .B #pragma
-lines are read, no macro is expanded, and any other directive is an error.
+lines are read,
+.B #define
+and
+.B #undef
+lines are passed over, no macro is expanded, and any other directive is an
+error.
+A
+.B #
+after white space is not a directive.
 .TP
 .B .s
 Assembly source.

@@ -1510,13 +1510,20 @@ test_preprocessed_mode(void)
 	CHECK_U64(result.tokens[0].line, 5);
 	CHECK_U64(result.tokens[1].line, 6);
 
-	/* Any other directive is an error, #pragma excepted. */
-	run_config_init(&config, "# 7 \"h.h\"\n#define A 1\nA\n");
+	/* The #define and #undef lines that -dD keeps are dropped, and the macro is not expanded. */
+	run_config_init(&config, "# 7 \"h.h\"\n#define A 1\n#undef A\n#define B(x) x\nA B(2)\n");
 	config.preprocessed = 1;
 	run_text(&config, &result);
-	expect_text(&result, "A", 1, 0);
-	CHECK_U64(result.tokens[0].line, 8);
+	expect_text(&result, "A B ( 2 )", 0, 0);
+	CHECK_U64(result.tokens[0].line, 10);
 
+	/* A '#' after white space is text, as the output writes a '#' that a macro made. */
+	run_config_init(&config, " # define A 1\n\t#pragma x\n");
+	config.preprocessed = 1;
+	run_text(&config, &result);
+	expect_text(&result, "# define A 1 # pragma x", 0, 0);
+
+	/* Any other directive is an error, #pragma excepted. */
 	run_config_init(&config, "#pragma foo\nx\n#include \"a.h\"\n#if 1\n");
 	config.preprocessed = 1;
 	run_text(&config, &result);
