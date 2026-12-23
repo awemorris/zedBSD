@@ -508,6 +508,7 @@ compile_module_export_local(
 	struct js_node *local,
 	struct js_node *exported)
 {
+	struct js_module_import *candidate;
 	struct js_module_import *import;
 	struct js_binding *binding;
 	size_t index;
@@ -525,12 +526,15 @@ compile_module_export_local(
 	}
 
 	/* An import: the same binding of the module it is imported from (its namespace for import * as). */
+	import = NULL;
 	for (index = 0; index < module->import_count; index++) {
-		import = &module->imports[index];
-		if (import->local != NULL && js_text_equal(import->local, import->local_length, local->text, local->text_length))
+		candidate = &module->imports[index];
+		if (candidate->local != NULL && js_text_equal(candidate->local, candidate->local_length, local->text, local->text_length)) {
+			import = candidate;
 			break;
+		}
 	}
-	if (index == module->import_count)
+	if (import == NULL)
 		js_compile_fail(compiler, local, "Module import has no local binding");
 	compile_module_reexport(compiler, module, exported, import->imported, import->imported_length,
 	    import->namespace, index, local);

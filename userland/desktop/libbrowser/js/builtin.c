@@ -148,7 +148,8 @@ builtin_install_lazy(
 	if (error != 0)
 		return error;
 
-	/* Kept in an array no script can reach. */
+	/* Kept in an array no script can reach (undefined until the array is made). */
+	array = VM_VALUE_UNDEFINED;
 	error = js_builtin_array(realm, values, JS_PRIMORDIALS, &array);
 	if (error != 0)
 		return error;
