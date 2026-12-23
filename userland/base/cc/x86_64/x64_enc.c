@@ -3046,6 +3046,18 @@ x64_imply_string_operands(
 		base[index] = accumulator_letter;
 	base[index + 1] = '\0';
 
+	/* The prefix word addr32 contradicts addresses written with the 64-bit registers. */
+	if (has_address && address_size != 4) {
+		for (index = 0;
+		     index < inst->prefix_count;
+		     index++) {
+			if (inst->prefixes[index] == X64_PREFIX_ADDRESS_SIZE) {
+				*message = "the prefix addr32 needs an address of 32-bit registers";
+				return -1;
+			}
+		}
+	}
+
 	/* Succeeded: no operand is left, and 32-bit addresses ask for their prefix. */
 	inst->operand_count = 0;
 	if (address_size == 4)
@@ -3304,7 +3316,11 @@ x64_check_prefixes(
 	unsigned index;
 	int is_memory;
 
-	/* rex64 is the W bit of an instruction that has not set it; the form B8+r would read an immediate of 64 bits. */
+	/*
+	 * rex64 is the W bit of an instruction that has not set it.  It would make the form B8+r read an immediate of 64
+	 * bits, and a word operation, whose prefix 66 means nothing beside it, one of 64 or 32 bits.  The 16-bit count of a
+	 * return (C2 and CA) is no operand and keeps its size.
+	 */
 	immediate_size = 0;
 	if (form->imm_operand >= 0)
 		immediate_size = x64_immediate_size(form->operands[form->imm_operand]);
@@ -3312,6 +3328,8 @@ x64_check_prefixes(
 		if (form->rex_w || is_vex)
 			return "the instruction cannot have the prefix rex64";
 		if (form->modrm == X64_PLUS_R && immediate_size == 4)
+			return "the prefix rex64 changes the size of the immediate";
+		if (form->operand_size == 2 && immediate_size == 2 && form->opcode[0] != 0xC2 && form->opcode[0] != 0xCA)
 			return "the prefix rex64 changes the size of the immediate";
 	}
 
@@ -4481,6 +4499,7 @@ x64_emit_immediate(
 	unsigned next;
 	uint32_t type;
 	int symbolic;
+	int different;
 
 	/* Takes the operand and the size of the field from the form. */
 	operand = &inst->op[form->imm_operand];
@@ -4490,12 +4509,18 @@ x64_emit_immediate(
 
 	/*
 	 * A branch target is always a PC-relative field with a fixup.  A call, a jump and a conditional jump may all go to
-	 * a function of another object, so each has the type that may go through the PLT, with @PLT written or not.
+	 * a function of another object, so each has the type that may go through the PLT, with @PLT written or not.  A
+	 * conditional jump to a place at a distance from a symbol is no jump to a function: the same distance from the PLT
+	 * entry would be another place, so the type is one that the linker cannot send there.
 	 */
 	if (form_operand == X64F_REL32) {
 		if (operand->expr.modifier != 0 && operand->expr.modifier != X64_MODIFIER_PLT)
 			return X64_ERR_MODIFIER;
-		x64_add_fixup(body, body->length, size, 1, ZC_R_X86_64_PLT32, &operand->expr);
+		type = ZC_R_X86_64_PLT32;
+		different = strcmp(form->mnemonic, "j<cc>");
+		if (different == 0 && operand->expr.modifier == 0 && operand->expr.value != 0)
+			type = ZC_R_X86_64_PC32;
+		x64_add_fixup(body, body->length, size, 1, type, &operand->expr);
 		x64_put_bytes(body, 0, size);
 		return 0;
 	}

@@ -1412,6 +1412,7 @@ static const struct x64_vector extension_vectors[] = {
 	{ "crc32 %rdx, %rax", "F2 48 0F 38 F1 C2", "the size of the source" },
 	{ "movbew (%rax), %cx", "66 0F 38 F0 08", "66 0F 38 F0 /r" },
 	{ "movbel %ecx, (%rax)", "0F 38 F1 08", "0F 38 F1 /r" },
+	{ "movbeq %r9, 8(%rax)", "4C 0F 38 F1 48 08", "REX.WR 0F 38 F1 /r" },
 	{ "movbeq 8(%rax), %r9", "4C 0F 38 F0 48 08", "REX.WR 0F 38 F0 /r" },
 	{ "movbe %ax, (%rdi)", "66 0F 38 F1 07", "the size from the register" },
 	{ "endbr64", "F3 0F 1E FA", "F3 0F 1E FA" },
@@ -1435,6 +1436,7 @@ static const struct x64_vector extension_vectors[] = {
 	{ "verr %ax", "0F 00 E0", "0F 00 /4" },
 	{ "verw (%rsp)", "0F 00 2C 24", "0F 00 /5" },
 	{ "verrw %cx", "0F 00 E1", "the name with the letter" },
+	{ "verww %cx", "0F 00 E9", "the name with the letter" },
 	{ "larq (%rax), %rcx", "48 0F 02 08", "REX.W 0F 02 /r" },
 	{ "lslq %rax, %rcx", "48 0F 03 C8", "REX.W 0F 03 /r" }
 };
@@ -1461,9 +1463,15 @@ static const struct x64_vector prefix_vectors[] = {
 	{ "repz bsfw %ax, %cx", "F3 66 0F BC C8", "F3 66 0F BC /r: the repeat prefix first" },
 	{ "data16 nop", "66 90", "66 90" },
 	{ "data16 pushq $1", "66 6A 01", "66 6A ib: an immediate of a byte keeps its size" },
+	{ "data16 addq $1000, %rax", "66 48 81 C0 E8 03 00 00", "66 means nothing beside REX.W: 81 /0 id" },
+	{ "data16 rex64 addl $1000, %ecx", "66 48 81 C1 E8 03 00 00", "the same with the W bit of rex64" },
+	{ "cs data16 lock addq $0x12345678, 0x12345678(%r8,%r9,4)", "2E 66 F0 4B 81 84 88 78 56 34 12 78 56 34 12", "15 bytes, the most there are" },
+	{ "rex64 addw $1, %cx", "66 48 83 C1 01", "an immediate of a byte keeps its size" },
+	{ "rex64 retw $8", "66 48 C2 08 00", "C2 iw in every size" },
 	{ "addr32 nop", "67 90", "67 90" },
 	{ "addr32 movb %al, (%edi)", "67 88 07", "67 once: the address has it" },
 	{ "addr32 movsb", "67 A4", "67 A4: the 32-bit addresses" },
+	{ "addr32 movsb (%esi), (%edi)", "67 A4", "67 once: the addresses have it" },
 	{ "rex64 fxsave (%rax)", "48 0F AE 00", "REX.W 0F AE /0: fxsave64" },
 	{ "rex64 sysret", "48 0F 07", "REX.W 0F 07: sysretq" },
 	{ "rex64 movl %eax, %ecx", "48 89 C1", "REX.W 89 /r" },
@@ -1511,6 +1519,9 @@ static const struct x64_reloc_vector reloc_vectors[] = {
 	{ "jne foo", "0F 85 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "Jcc rel32 = 0F 80+cc cd; PLT32 (4), as for JMP" },
 	{ "je foo", "0F 84 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "cc e = 4" },
 	{ "jg foo", "0F 8F 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "cc g = 15" },
+	{ "jne foo+4", "0F 85 00 00 00 00", 1, { { 2, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "a place that is no function: PC32 (2), addend 4-4" },
+	{ "je foo-2", "0F 84 00 00 00 00", 1, { { 2, 2, -6, "foo" }, { 0, 0, 0, NULL } }, "PC32, addend -2-4" },
+	{ "jne foo@PLT+4", "0F 85 00 00 00 00", 1, { { 4, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "PLT32, which @PLT asks for" },
 	{ "jne foo@PLT", "0F 85 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "PLT32, as without @PLT" },
 	{ "leaq foo(%rip), %rax", "48 8D 05 00 00 00 00", 1, { { 2, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "RIP-relative: mod 00 rm 101; PC32 at the disp32, addend -4" },
 	{ "leaq foo+8(%rip), %rax", "48 8D 05 00 00 00 00", 1, { { 2, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "addend 8-4" },
@@ -1783,16 +1794,18 @@ static const char *const rejected_texts[] = {
 	/* A high byte register in an instruction that needs a REX prefix, or where a byte register is not taken or is another one. */
 	"movb %ah, (%r8)", "movb %ah, %sil", "movb %spl, %bh", "movb %ah, %r8b", "movb (%rax,%r9), %ch", "movzbl %ah, %r8d",
 	"movzbq %ah, %rax", "crc32b %ah, %rax", "rex64 movb %ah, %al", "movq %ah, %rax", "movw %ah, %ax", "movl (%ah), %eax", "shll %ch, %eax",
-	"inb %dx, %ah", "outb %ah, %dx", "push %ah", "stosb %ah, (%rdi)", "movd %ah, %xmm0", "bswap %ah", "call *%ah",
+	"inb %dx, %ah", "outb %ah, %dx", "push %ah", "stosb %ah, (%rdi)", "movq %ah, %xmm0", "bswap %ah", "call *%ah",
 
 	/* A prefix word written twice, after lock or a repeat prefix, or before what is not an instruction. */
 	"data16 data16 nop", "addr32 addr32 nop", "rex64 rex64 nop", "cs cs nop", "cs ds", "fs gs movsb", "lock cs", "rep data16 nop", "lock lock",
 	"rep rep movsb", "data16 5", "cs %eax", "data16 cs foo %eax", "data16 cs addr32 fs nop",
 
 	/* A prefix word the instruction has already, or that would change the size of an immediate or an address. */
-	"data16 movw %ax, %cx", "data16 movdqa %xmm0, %xmm1", "data16 popcntl %eax, %ecx", "data16 vaddps %ymm0, %ymm1, %ymm2",
+	"data16 movw %ax, %cx", "data16 movdqu (%rax), %xmm0", "data16 popcntl %eax, %ecx", "data16 vmovdqu (%rax), %ymm0",
 	"data16 addl $1000, %ecx", "data16 movl $1, %eax", "data16 pushq $1000", "data16 call foo", "data16 jne foo",
-	"rex64 movq %rax, %rcx", "rex64 movl $1, %eax", "rex64 vmovdqu (%rax), %ymm0", "addr32 jecxz .", "addr32 movl (%rax), %ecx",
+	"rex64 movq %rax, %rcx", "rex64 movl $1, %eax", "rex64 vmovdqu (%rax), %ymm0", "rex64 addw $1000, (%rdi)",
+	"rex64 add $1000, %ax", "rex64 movw $1, %ax", "rex64 movw $1, (%rdi)", "rex64 pushw $1000", "rex64 testw $1, %cx", "rex64 imulw $1000, %ax, %cx",
+	"addr32 movsb (%rsi), (%rdi)", "addr32 stosb %al, (%rdi)", "addr32 jecxz .", "addr32 movl (%rax), %ecx",
 	"addr32 movl foo, %ecx", "addr32 movl foo(%rip), %ecx", "cs movl %fs:(%rax), %ecx", "gs movsb %fs:(%rsi), (%rdi)",
 	"cs data16 addr32 lock addq $0x12345678, 0x12345678(%r8d,%r9d,4)",
 
