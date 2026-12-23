@@ -1134,7 +1134,7 @@ change_is_sheet(
 	return 0;
 }
 
-/* Tells whether a subtree (and the shadow trees in it) has an element that brings a style sheet; too deep a tree says yes. */
+/* Tells whether a subtree (and the shadow trees in it) brings a style sheet, by an element or an adopted one; too deep a tree says yes. */
 static int
 change_has_sheet(
 	const struct dom_node *node,
@@ -1149,10 +1149,10 @@ change_has_sheet(
 	if (depth >= CHANGE_SCAN_DEPTH)
 		return 1;
 
-	/* Its shadow tree, whose style elements are its own sheets. */
+	/* Its shadow tree, whose sheets are the ones it adopted and its style elements'. */
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
-		if (element->shadow_root != NULL && change_has_sheet(element->shadow_root, depth + 1U))
+		if (element->shadow_root != NULL && (dom_adopted_sheets(element->shadow_root) != NULL || change_has_sheet(element->shadow_root, depth + 1U)))
 			return 1;
 	}
 

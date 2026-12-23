@@ -620,8 +620,11 @@ dom_adopted_set(
 		((struct dom_document *)root)->adopted = adopted;
 	dom_node_barrier(root, adopted);
 
-	/* Succeeded: the styles are to be made with it. */
-	dom_note_change(&root->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+	/* The styles are to be made with it: now, or when a tree outside the document goes in (change.c looks for it then). */
+	if (dom_is_connected(root))
+		dom_note_change(&root->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+
+	/* Succeeded: the root has the sheets. */
 	return 0;
 }
 
