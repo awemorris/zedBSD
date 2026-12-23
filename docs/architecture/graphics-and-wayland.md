@@ -291,6 +291,10 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      sum` line gives how long it covered (longer while nothing was drawn), the
      state and reason now, the share of the time on the plane, the ways into
      `entering`, the refusals and how often each reason came.
+   - A video is composed while a mirrored display (another screen or a network
+     display) copies the desktop, since the plane is not in the copy, and while
+     the video or its window reaches another output of the extended desktop,
+     which draws its own picture of the window.
    - What of the compositor's own UI keeps a video composed depends on the
      side of the desktop the video is on. Whole-screen things keep it composed
      on either side: the lock screen, App Home and the glass look's other

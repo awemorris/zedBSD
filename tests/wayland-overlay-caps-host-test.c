@@ -616,6 +616,19 @@ kwl_power_dialog_showing(
 	return 0;
 }
 
+/* No other output. */
+unsigned
+kwl_outputs(
+	struct kwl_server *owner,
+	struct kwl_plane_rect *outputs)
+{
+	(void)owner;
+	memset(outputs, 0, KWL_PLANE_SLOTS * sizeof(outputs[0]));
+
+	/* Every slot, none shown. */
+	return KWL_PLANE_SLOTS;
+}
+
 /* No solid look, no blur's reach and no box of any of the compositor's UI. */
 int
 kwl_glass_solid(

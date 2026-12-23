@@ -148,7 +148,10 @@ static void overlay_vblank_fired(void *context, struct kwl_timer *timer);
 static enum kwl_overlay_why overlay_global_blocked(struct kwl_server *server);
 static enum kwl_overlay_why overlay_ui_blocked(struct kwl_server *server, const struct overlay_picture *picture);
 static enum kwl_overlay_why overlay_glass_blocked(struct kwl_server *server, const struct overlay_rect *video);
+static int overlay_on_other_output(struct kwl_server *server, struct kwl_object *top, const struct overlay_rect *video);
+static void overlay_window_transform(struct kwl_server *server, struct kwl_object *top, int32_t *win_x, int32_t *win_y, float *scale_x, float *scale_y);
 static int overlay_rects_overlap(const struct overlay_rect *a, const struct overlay_rect *b);
+static int overlay_mirrored(const struct kwl_server *server);
 static int overlay_subsurface_rect(struct kwl_server *server, struct kwl_object *top, struct kwl_object *target, struct overlay_rect *rect);
 static int overlay_sibling_occluded(struct kwl_server *server, struct kwl_object *top, struct kwl_object *cand, const struct overlay_rect *cand_rect);
 static int overlay_pickable(const struct kwl_object *surface);
@@ -817,6 +820,11 @@ overlay_global_blocked(
 	if (open)
 		return KWL_OVERLAY_WHY_MENU;
 
+	/* A display showing a copy of the desktop: the plane is not in the copy. */
+	open = overlay_mirrored(server);
+	if (open)
+		return KWL_OVERLAY_WHY_MIRROR;
+
 	/* The switcher, or a window on its way. */
 	if (server->switcher.on || server->anim != NULL || server->transition != NULL)
 		return KWL_OVERLAY_WHY_ANIMATION;
@@ -934,6 +942,83 @@ overlay_glass_blocked(
 
 	/* Succeeded: the glass does not see the video. */
 	return KWL_OVERLAY_WHY_NONE;
+}
+
+/*
+ * Tells whether a display (another screen, or a network display) shows a
+ * copy of the desktop's picture, which the video on a plane is not part of.
+ */
+static int
+overlay_mirrored(
+	const struct kwl_server *server)
+{
+	const struct kwl_compose *compose;
+	const struct kwl_head *head;
+	unsigned index;
+
+	compose = server->compose;
+	if (compose->display_mode != KWL_DISPLAYS_MIRROR)
+		return 0;
+	for (index = 0U; index < KWL_HEADS; index++) {
+		head = &compose->heads[index];
+		if (head->open && !head->lost)
+			return 1;
+	}
+
+	/* Succeeded: no display copies the desktop. */
+	return 0;
+}
+
+/*
+ * Tells whether the video, or the window it lies in, reaches another
+ * output of the extended desktop: that output draws its own picture of the
+ * window, which the anchor's plane is not part of.
+ */
+static int
+overlay_on_other_output(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	const struct overlay_rect *video)
+{
+	struct kwl_plane_rect outputs[KWL_PLANE_SLOTS];
+	struct overlay_rect window;
+	struct overlay_rect output;
+	int32_t x;
+	int32_t y;
+	float scale_x;
+	float scale_y;
+	uint32_t width;
+	uint32_t height;
+	unsigned count;
+	unsigned slot;
+	int over_video;
+	int over_window;
+
+	/* The window as it is shown. */
+	overlay_window_transform(server, top, &x, &y, &scale_x, &scale_y);
+	kwl_surface_size(top, &width, &height);
+	window.x = x;
+	window.y = y;
+	window.width = (uint32_t)((float)width * scale_x + 0.5f);
+	window.height = (uint32_t)((float)height * scale_y + 0.5f);
+
+	/* Every other output shown (those not shown have no size). */
+	count = kwl_outputs(server, outputs);
+	for (slot = 0U; slot < count; slot++) {
+		if (slot == KWL_PLANE_ANCHOR || outputs[slot].width == 0U)
+			continue;
+		output.x = outputs[slot].x;
+		output.y = outputs[slot].y;
+		output.width = outputs[slot].width;
+		output.height = outputs[slot].height;
+		over_video = overlay_rects_overlap(video, &output);
+		over_window = overlay_rects_overlap(&window, &output);
+		if (over_video || over_window)
+			return 1;
+	}
+
+	/* Succeeded: only the anchor shows it. */
+	return 0;
 }
 
 static int
@@ -1329,6 +1414,7 @@ overlay_picture_blocked(
 	uint32_t buf_w;
 	uint32_t buf_h;
 	int colour;
+	int other;
 
 	/* A video below its window needs an output that stacks the overlay below the primary. */
 	if (picture->below && !server->overlay_below_ok)
@@ -1342,6 +1428,11 @@ overlay_picture_blocked(
 	/* An overlay is a plane above the bar: a video that reaches into the band stays composed. */
 	if (!picture->below && bar_band > 0 && !server->bar_hidden && !top->fullscreen && picture->logical.y < bar_band)
 		return KWL_OVERLAY_WHY_WINDOW;
+
+	/* A window another output shows too is composed for it. */
+	other = overlay_on_other_output(server, top, &picture->logical);
+	if (other)
+		return KWL_OVERLAY_WHY_OTHER_OUTPUT;
 
 	/* The whole rectangle on the output, within the plane's sizes. */
 	compose = server->compose;

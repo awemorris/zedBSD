@@ -32,7 +32,9 @@
  * And how the compositor's menus and popups over a video keep it composed:
  * on the plane above the desktop every one that overlaps the video, on the
  * plane below it only the arrangement menu's glass within the reach of its
- * blur; and that the box of a rectangle and its shadow is added up.
+ * blur; and that the box of a rectangle and its shadow is added up.  A video
+ * is composed too while a display copies the desktop, and while it or its
+ * window reaches another output of the extended desktop.
  *
  * And that the sum line (KWL OVERLAY sum) is said once in ten seconds with
  * the time on the plane and the counts of the state lines, and not at all
@@ -104,6 +106,9 @@ static int glass_solid;
 static uint32_t video_width;
 static uint32_t video_height;
 
+/* Another output of the extended desktop (a width of zero: none). */
+static struct kwl_plane_rect other_output;
+
 /* How many more times the plane reads each handle's buffer. */
 static unsigned busy[16];
 
@@ -169,6 +174,8 @@ static void case_sum_once_in_ten_seconds(void);
 static void case_ui_above(void);
 static void case_ui_below(void);
 static void case_box_shadow(void);
+static void case_mirror(void);
+static void case_other_output(void);
 static void test_small_video(unsigned above);
 static void test_passes(unsigned count);
 static int test_ui_box(enum test_ui which, struct kwl_overlay_box *box);
@@ -201,6 +208,8 @@ main(
 	case_ui_above();
 	case_ui_below();
 	case_box_shadow();
+	case_mirror();
+	case_other_output();
 	case_opaque_window_above();
 	case_buffers_way_back_measured();
 	case_unpresented_state_waited_for();
@@ -1369,6 +1378,7 @@ test_reset(
 	glass_solid = 0;
 	video_width = 1920U;
 	video_height = 1080U;
+	memset(&other_output, 0, sizeof(other_output));
 	memset(&overlay_sum, 0, sizeof(overlay_sum));
 	sum_lines = 0U;
 	sum_line[0] = '\0';
@@ -1716,6 +1726,22 @@ kwl_backdrop_reach(
 	return 88U;
 }
 
+/* The outputs: the anchor, and the other one as the case placed it. */
+unsigned
+kwl_outputs(
+	struct kwl_server *owner,
+	struct kwl_plane_rect *outputs)
+{
+	(void)owner;
+	memset(outputs, 0, KWL_PLANE_SLOTS * sizeof(outputs[0]));
+	outputs[KWL_PLANE_ANCHOR].width = 1920U;
+	outputs[KWL_PLANE_ANCHOR].height = 1080U;
+	outputs[1] = other_output;
+
+	/* Every slot. */
+	return KWL_PLANE_SLOTS;
+}
+
 /* The shell's menu: over the whole output when a case opened it, else as the case placed it. */
 int
 kwl_menu_box(
@@ -2038,6 +2064,71 @@ case_box_shadow(
 	/* A second one grows the first. */
 	kwl_overlay_box_add_shadowed(&box, -5, 30, 5U, 5U, 0, 0);
 	check(box.x == -5 && box.y == 0 && box.width == 15U && box.height == 35U, "box: two added");
+}
+
+/* A video is composed while a display copies the desktop. */
+static void
+case_mirror(
+	void)
+{
+	/* A mirrored display composes; a lost one, none, or the extended desktop does not. */
+	test_reset();
+	test_small_video(1U);
+	compose->display_mode = KWL_DISPLAYS_MIRROR;
+	compose->heads[0].open = 1U;
+	test_passes(1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_COMPOSED && surface.overlay_memory.told_why == KWL_OVERLAY_WHY_MIRROR, "mirror: composed");
+	compose->heads[0].lost = 1U;
+	test_passes(8U);
+	check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "mirror: a lost display copies nothing");
+	compose->heads[0].lost = 0U;
+	compose->heads[0].open = 0U;
+	test_passes(3U);
+	check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "mirror: no display copies");
+	compose->heads[0].open = 1U;
+	compose->display_mode = KWL_DISPLAYS_EXTENDED;
+	test_passes(3U);
+	check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "mirror: the extended desktop keeps the plane");
+
+	/* A video below the desktop the same. */
+	test_reset();
+	test_small_video(0U);
+	compose->display_mode = KWL_DISPLAYS_MIRROR;
+	compose->heads[0].open = 1U;
+	test_passes(1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_COMPOSED && surface.overlay_memory.told_why == KWL_OVERLAY_WHY_MIRROR, "mirror: below composed");
+}
+
+/* A video is composed while it or its window reaches another output. */
+static void
+case_other_output(
+	void)
+{
+	/* Beside the window, touching it: the plane stays. */
+	test_reset();
+	other_output.x = 1920;
+	other_output.width = 1280U;
+	other_output.height = 720U;
+	test_small_video(1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "other output: beside keeps the plane");
+
+	/* The window reaches it by a pixel: composed. */
+	other_output.x = 1919;
+	test_passes(1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_COMPOSED && surface.overlay_memory.told_why == KWL_OVERLAY_WHY_OTHER_OUTPUT, "other output: the window reaches it");
+
+	/* Under it, touching: the plane again. */
+	other_output.x = 0;
+	other_output.y = 1080;
+	test_passes(8U);
+	check(server->overlay_machine.state == KWL_OVERLAY_PLANE, "other output: under keeps the plane");
+
+	/* The video reaches it past its window. */
+	other_output.x = 1920;
+	other_output.y = 0;
+	surface.sub_x = 1700;
+	test_passes(1U);
+	check(server->overlay_machine.state == KWL_OVERLAY_COMPOSED && surface.overlay_memory.told_why == KWL_OVERLAY_WHY_OTHER_OUTPUT, "other output: the video reaches it");
 }
 
 /*
