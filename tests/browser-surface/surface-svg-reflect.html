@@ -10,10 +10,12 @@
   written, and a member used on a receiver of another interface is a TypeError.  A length
   in a unit SVGLength does not name has the unit type 0 and keeps its unit when its number
   is written, by value too: value is in user units and is written as that many of the
-  attribute's unit, a NotSupportedError where the unit cannot be worked out.  A percentage is of the viewBox or the size of the svg element around (the
-  content box of the outermost one, which is its own viewport), em of the element's font
-  size, ex of half of it, rem of the root's; an element outside the document throws a
-  NotSupportedError, one that has no box reads percentages as 0.  The transform lists are
+  attribute's unit, a NotSupportedError where the unit cannot be worked out.
+  A percentage is of the viewBox (of a width and a height above 0) or else the size of the
+  svg element around; the outermost svg element's own attributes are of its content box,
+  whatever its viewBox.  em is of the element's font size, ex of half of it, rem of the
+  root's.  An element outside the document throws a NotSupportedError, one that has no box
+  reads percentages as 0.  The transform lists are
   not there.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
 -->
 <html><body>
@@ -40,6 +42,10 @@
     <svg viewBox="0 0 30 40"><rect id="nested-boxed-rect" width="50%" height="50%"/></svg>
   </svg>
   <svg id="zero" width="0" height="0"><rect id="zero-rect" width="50%"/></svg>
+  <svg id="sized-boxed" viewBox="0 0 200 100" x="10%" style="display:block;width:600px;height:300px"><rect id="sized-boxed-rect" width="50%"/></svg>
+  <div style="width:800px"><svg id="full-boxed" viewBox="0 0 200 100" width="100%" style="display:block"></svg></div>
+  <svg id="only-boxed" viewBox="0 0 24 24" style="display:block"></svg>
+  <svg id="flat-boxed" viewBox="0 0 0 10" style="display:block;width:600px;height:70px"><rect id="flat-boxed-rect" width="50%" height="50%"/></svg>
   <div style="display:none"><svg id="unshown" viewBox="0 0 200 100" width="50%"><rect id="unshown-rect" width="50%" height="2em"/></svg></div>
   <svg width="200" height="100"><foreignObject width="80" height="60"><svg id="foreign" style="width:40px;height:30px"><rect id="foreign-rect" width="50%"/></svg></foreignObject></svg>
   <div id="host"></div>
@@ -316,6 +322,23 @@ same('convert-to-view-box-percent', br.getAttribute('width'), '2.5%');
 br.width.baseVal.newValueSpecifiedUnits(5, 32);
 br.width.baseVal.convertToSpecifiedUnits(3);
 same('convert-to-em', br.getAttribute('width'), '2em');
+
+// The outermost svg element's own percentages are of its content box, not of its viewBox, which is for
+// what is inside it: sized by style, width="100%" (800 across, so 400 down by the ratio) and nothing but
+// a viewBox (square, as wide as the 400px around it).
+same('own-box-sized', [values('sized-boxed', ['width', 'height', 'x']), values('sized-boxed-rect', ['width'])], [[600, 300, 60], [100]]);
+same('own-box-full', values('full-boxed', ['width', 'height']), [800, 400]);
+same('own-box-view-box-only', values('only-boxed', ['width', 'height']), [400, 400]);
+var sized = $('sized-boxed'), full = $('full-boxed');
+sized.width.baseVal.value = 300;
+same('own-box-value-write', [sized.getAttribute('width'), sized.width.baseVal.value], ['50%', 300]);
+sized.width.baseVal.convertToSpecifiedUnits(5);
+same('own-box-convert', sized.getAttribute('width'), '300px');
+full.width.baseVal.convertToSpecifiedUnits(5);
+same('own-box-convert-full', full.getAttribute('width'), '800px');
+
+// A viewBox without a width or without a height is not the viewport.
+same('flat-view-box', values('flat-boxed-rect', ['width', 'height']), [300, 35]);
 
 // A viewport of no size, and an svg element that is not shown: percentages are 0, the font's units are not.
 same('percent-zero-viewport', [values('zero', ['width']), values('zero-rect', ['width'])], [[0], [0]]);

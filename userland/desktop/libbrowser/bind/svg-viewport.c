@@ -10,10 +10,11 @@
  * units (SVG 2 §8.9, CSS Values 3 §5.1.1).
  *
  * A percentage is of the viewport the element is in: the viewBox of the
- * nearest svg element around it, or else that element's size.  The outermost
- * svg element's size is its content box, and it is its own viewport for its
- * own attributes.  em is the element's font size, ex half of it and rem the
- * root element's.
+ * nearest svg element around it (one of a width and a height above 0), or else
+ * that element's size.  The outermost svg element's size is its content box,
+ * and its own attributes are of that box, not of its viewBox, which is the
+ * coordinates of what is inside it.  em is the element's font size, ex half of
+ * it and rem the root element's.
  *
  * The style is the cascade's, so that the page is not laid out for it; it is
  * laid out only for the content box of an outermost svg element.  An element
@@ -121,14 +122,15 @@ svg_viewport_percentage(
 	double side;
 	unsigned index;
 	int outermost;
+	int own;
 	int rendered;
 	int same;
 	int error;
 
-	/* The outermost svg element is its own viewport; any other element is in the nearest svg element around it. */
+	/* The outermost svg element's attributes are of itself; any other element is in the nearest svg element around it. */
 	*size = 0;
-	outermost = svg_viewport_outermost(element);
-	viewport = outermost ? element : svg_viewport_around(element);
+	own = svg_viewport_outermost(element);
+	viewport = own ? element : svg_viewport_around(element);
 	if (viewport == NULL)
 		return 0;
 
@@ -145,12 +147,16 @@ svg_viewport_percentage(
 	if (error != 0 || !rendered)
 		return error;
 
-	/* The viewport's size. */
+	/* The size the percentage is of: its content box for the outermost svg element's own, else the viewport's. */
 	width = 0;
 	height = 0;
-	error = svg_viewport_size(window, viewport, 0, &width, &height);
-	if (error != 0)
-		return error;
+	if (own) {
+		bind_geometry_content_size(window, element, &width, &height);
+	} else {
+		error = svg_viewport_size(window, viewport, 0, &width, &height);
+		if (error != 0)
+			return error;
+	}
 
 	/* The diagonal unless the attribute is one that goes across or down. */
 	side = sqrt((width * width + height * height) / 2.0);
@@ -194,7 +200,7 @@ svg_viewport_size(
 	if (depth >= SVG_VIEWPORT_DEPTH)
 		return 0;
 
-	/* A valid viewBox gives the size without the layout. */
+	/* A valid viewBox with a width and a height gives the size without the layout. */
 	text = NULL;
 	error = svg_viewport_text(svg, "viewBox", &text);
 	if (error != 0)
@@ -203,7 +209,7 @@ svg_viewport_size(
 	if (text != NULL)
 		parsed = svg_parse_view_box(text, &view_box);
 	free(text);
-	if (parsed == 0) {
+	if (parsed == 0 && view_box.right > view_box.left && view_box.bottom > view_box.top) {
 		*width = (double)view_box.right - (double)view_box.left;
 		*height = (double)view_box.bottom - (double)view_box.top;
 		return 0;
