@@ -344,6 +344,14 @@ void vm_jit_ir_dominators(struct vm_jit_ir *graph);
 /* The graph of one entry of a unit (ir-build.c). */
 int vm_jit_ir_build(struct vm_jit_ir *graph, struct vm_jit_flow *flow, uint32_t pc, uint32_t kind);
 
+/*
+ * The checks (ir-verify.c).  They add what is wrong to a report the caller
+ * has zeroed and return 0 or ENOMEM.
+ */
+void vm_jit_ir_report_add(struct vm_jit_ir_report *report, uint32_t rule, uint32_t block, uint32_t node, uint32_t pc);
+int vm_jit_ir_verify(const struct vm_jit_ir *graph, struct vm_jit_ir_report *report);
+int vm_jit_flow_verify(const struct vm_jit_flow *flow, struct vm_jit_ir_report *report);
+
 /* The text of a flow and of a graph (ir-dump.c). */
 int vm_jit_flow_dump(const struct vm_jit_flow *flow, struct wb_buffer *out);
 int vm_jit_ir_dump(const struct vm_jit_ir *graph, struct wb_buffer *out);
