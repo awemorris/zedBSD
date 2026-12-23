@@ -712,13 +712,6 @@ reuse_sealed_local(
 		return 0;
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->shape_outside != NULL)
 		return 0;
-	if ((box->style->transform_set != 0 || box->style->transform_own != 0) && layout_bakes_scale(box)) {
-		struct css_matrix matrix;
-
-		css_transform_own_matrix(box->style, 0.0f, 0.0f, &matrix);
-		if (css_matrix_is_scale(&matrix) && (matrix.a != 1.0 || matrix.d != 1.0))
-			return 0;
-	}
 	if (box->style->container_type != 0)
 		return 0;
 	if (box->control != 0)
@@ -1051,7 +1044,7 @@ reuse_shift_blocks(
 	}
 }
 
-/* Moves the floats and inline blocks among the inline content of a block (the inline boxes and the text stay where they are). */
+/* Moves the floats, the inline blocks and the replaced pieces among the inline content of a block (the inline boxes and the text stay where they are). */
 static void
 reuse_shift_inlines(
 	struct layout_box *first,
@@ -1064,7 +1057,7 @@ reuse_shift_inlines(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = first; child != NULL; child = child->next) {
-		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign || child->out_of_flow) {
+		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->kind == LAYOUT_REPLACED || child->out_of_flow) {
 			child->x += x;
 			child->y += y;
 			child->abs_x += x;

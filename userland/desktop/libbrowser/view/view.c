@@ -2336,6 +2336,7 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		pointer.contact = contact;
 		if (contact != 0U) {
 			/* A tap's press or release: the mouse events only (the finger's pointer events were told). */
 			error = page_pointer_compat(view->page, pressed ? PAGE_POINTER_PRESS : PAGE_POINTER_RELEASE, contact, &pointer, &canceled);
@@ -2407,6 +2408,12 @@ view_pointer_button_run(
 
 	/* The page as the listeners and the focus left it is drawn again. */
 	view_changed(view);
+
+	/* The click of a mouse an element captured comes however far from the press the release was. */
+	if (!pressed && contact == 0U && view->page != NULL) {
+		if (view->page->pointers[0].click_captured)
+			clicked = 1;
+	}
 
 	/* A release that is not a click does nothing more (a canceled mouseup is still followed by its click). */
 	if (!clicked)

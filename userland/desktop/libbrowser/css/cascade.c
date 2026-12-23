@@ -3753,9 +3753,9 @@ css_style_makes_context(
  * the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
- * and the transform of an element that has one in both (the transform moves
- * the box and what is in it, and scales a box with nothing inside, after
- * everything is laid out: layout_box_patch_paint does that again).  An
+ * and the transform of an element that has one in both (its translation moves
+ * the box and what is in it after everything is laid out, which
+ * layout_box_patch_paint does again, and the rest of it is painted).  An
  * element with rules for a pseudo-element that makes a box of it (whose
  * style comes from the element's) takes such a change only when that style
  * stays as it was: the element is not the document's root (root: the only

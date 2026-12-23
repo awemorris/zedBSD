@@ -328,6 +328,9 @@ struct page_pointer_state {
 	struct dom_element *over;
 	struct dom_element *capture;
 	struct dom_element *pending;
+	/* Whether that capture, and the one asked for, is the thumb's of a slider the mouse drags (page_pointer_drag), which scripts neither see nor give up. */
+	int capture_thumb;
+	int pending_thumb;
 	/*
 	 * The elements the pointer is over in each document from the page's own down through iframes, each with its
 	 * ancestors in the flat tree up to its document as its last boundary events found them (over_count of them, the
@@ -341,6 +344,10 @@ struct page_pointer_state {
 	/* The element the mouse's press landed on, which the click of its release needs (NULL for none), and the element that click goes to, which the release chose (NULL: no click). */
 	struct dom_node *down;
 	struct dom_node *click;
+	/* Whether that click is a captured mouse's, which comes however far from its press the release was. */
+	int click_captured;
+	/* Whether the main button's press could begin a drag and drop (of a link, an image or a draggable element): a move is that drag's then, and only a release near the press clicks. */
+	int down_drags;
 	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
 	struct dom_node *link;
 	/* Whether that click's activation was done with its dispatch (a checkbox or a radio button, which changes before its listeners), so that nothing else follows it. */
@@ -1205,6 +1212,7 @@ int page_pointer_mouse(struct page *page, int what, const struct page_pointer *p
 int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
+void page_pointer_drag(struct page *page, struct dom_element *slider);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
 /* The element under a point (deep: in the document of the iframe it is in); NULL where that document is a blank one whose context is not made yet (nothing in it listens). */
@@ -1240,6 +1248,7 @@ int page_list_box_scroll(struct page *page);
 int page_range_press(struct page *page, const struct page_pointer *pointer);
 int page_range_drag(struct page *page, const struct page_pointer *pointer);
 int page_range_release(struct page *page);
+int page_range_held(struct page *page);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
@@ -1391,6 +1400,7 @@ struct css_engine *page_selector_engine(void *context);
 int page_grid_tracks(void *context, struct dom_node *node, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_node_scroll_box(void *context, struct dom_node *node, struct bind_box *box);
+int page_node_local_point(void *context, struct dom_node *node, double *x, double *y);
 int page_intersections(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins, const struct bind_margins *scroll_margins, double root_rect[4], int *root_given, struct bind_intersection *items, size_t count);
 /* What of an iframe's content the top-level viewport shows, in the frame's viewport (left, top, right, bottom; *any 0: none of it). */
 void page_frame_seen(struct page *page, const struct dom_element *element, double edges[4], int *any);
@@ -1435,6 +1445,7 @@ struct dom_node *page_hit_made_summary(struct page *page, int x, int y);
 struct dom_element *page_frame_owner(struct page *page, const struct dom_document *document, int *shown);
 struct dom_document *page_frame_document(struct page *page, const struct dom_element *element);
 int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
+int page_frame_tree_at(struct page *page, const struct dom_document *document, layout_unit x, layout_unit y, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 int page_box_content_origin(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, layout_unit *x, layout_unit *y);
 int page_frame_view_transition(void *context, struct dom_element *element, int step);
 void page_frame_removed(void *context, struct dom_element *element);
@@ -1546,6 +1557,8 @@ struct page_svg_paint {
 	float font_size;
 	int font_weight;
 	int monospace;
+	/* How many times the size its box shows it at an inline svg is drawn at (0 is taken as 1): a user unit is as much larger. */
+	float magnify;
 	struct text_system *text;
 	/* The page whose SVG documents a <use> may name by URL (page_svg_resource; NULL: a use names an element of its own tree only). */
 	struct page *page;
@@ -1683,7 +1696,7 @@ int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length
 int page_svg_parse(struct page *page, const unsigned char *bytes, size_t length, struct vm_cell **root);
 const char *page_svg_href(const struct dom_element *element, struct wb_buffer *buffer);
 const struct dom_document *page_svg_resource(struct page *page, const struct dom_element *use, const char *href, size_t length);
-const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
+const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
 int page_image_svg_pixels(struct page *page, const struct layout_box *box);
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
 int page_image_url_pending(void *context, const struct vm_string *url);
