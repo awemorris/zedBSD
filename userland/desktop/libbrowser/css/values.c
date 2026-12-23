@@ -3442,7 +3442,7 @@ values_single(
 		return 0;
 	}
 
-	/* Thickness accepts one automatic, font-derived or nonnegative length component. */
+	/* Thickness accepts one automatic, font-derived or length component, a negative one too. */
 	if (property == CSS_PROP_TEXT_DECORATION_THICKNESS) {
 		/* A calculation is kept as it is, a negative one too. */
 		if (tokens[0].type == CSS_TOKEN_FUNCTION && values_function_length(tokens, count) == count)
@@ -3464,12 +3464,8 @@ values_single(
 			return 0;
 		}
 
-		/* A remaining thickness component must be a supported nonnegative length. */
-		error = values_length(&tokens[0], 0, value);
-		if (error != 0 ||
-		    value->number < 0)
-			return EINVAL;
-		return 0;
+		/* A remaining thickness component must be a supported length; painting keeps it to a pixel at least. */
+		return values_length(&tokens[0], 0, value);
 	}
 
 	/* Families take a list; colors may be a function of several tokens. */
@@ -13735,7 +13731,7 @@ values_text_decoration(
 				thickness_value.keyword = 1;
 			} else {
 				error = values_length(part, 0, &thickness_value);
-				if (error != 0 || thickness_value.number < 0)
+				if (error != 0)
 					return EINVAL;
 			}
 			thickness_seen = 1;
