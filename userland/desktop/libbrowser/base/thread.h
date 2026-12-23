@@ -64,10 +64,10 @@ struct wb_static_mutex {
 #define WB_STATIC_MUTEX_INIT	{ WB_ONCE_INIT, { NULL }, 0 }
 
 /*
- * The stack of a thread that runs or prepares a page's scripts, for the
- * recursion of the interpreter and of the passes over a script's tree
- * (smaller where the address space is).  All of them take the same, so that
- * a script one of them can take is not too deep for another.
+ * The stack of a thread that runs a page's scripts, for the recursion of the
+ * interpreter and of the parse, and the collector's scan of it (smaller
+ * where the address space is).  All of them take the same, so that a script
+ * one of them can run is not too deep for another.
  */
 #define WB_SCRIPT_STACK_64	(8U * 1024U * 1024U)
 #define WB_SCRIPT_STACK_32	(2U * 1024U * 1024U)

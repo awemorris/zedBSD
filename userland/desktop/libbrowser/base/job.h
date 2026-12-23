@@ -37,6 +37,15 @@ struct wb_job {
 	int dropped;
 };
 
+/*
+ * The stack of a parse thread (smaller where the address space is).  It is
+ * less than a script thread's, for no script runs on it: the most one parse
+ * or one pass over a tree may use, counted from its start wherever it runs,
+ * and as much again for what is not measured.
+ */
+#define WB_JOB_STACK_64		(4U * 1024U * 1024U)
+#define WB_JOB_STACK_32		(1536U * 1024U)
+
 int wb_job_queue(struct wb_job *job);
 void wb_job_wait(struct wb_job *job);
 void wb_job_drop(struct wb_job *job);

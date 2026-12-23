@@ -95,10 +95,10 @@ job_start_threads(void)
 	unsigned index;
 	int error;
 
-	/* The stack of each: a job walks a script's tree as deep as the script thread does. */
-	stack = WB_SCRIPT_STACK_64;
+	/* The stack of each. */
+	stack = WB_JOB_STACK_64;
 	if (sizeof(void *) < 8U)
-		stack = WB_SCRIPT_STACK_32;
+		stack = WB_JOB_STACK_32;
 
 	/* The first, without which nothing can be queued. */
 	error = wb_thread_start("browser-parse", stack, job_thread, NULL, &thread);

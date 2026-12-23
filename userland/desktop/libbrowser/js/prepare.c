@@ -19,7 +19,6 @@
 #include "base/encoding.h"
 #include "base/job.h"
 #include "base/stats.h"
-#include "base/thread.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -32,8 +31,8 @@
 #define PREPARE_BYTES_MAX	((size_t)16U * 1024U * 1024U)
 
 /* A parse thread's stack holds the most a parse or a scope pass may use of it, and as much again for what is not measured. */
-_Static_assert(JS_STACK_MOST_64 <= WB_SCRIPT_STACK_64 / 2U, "a parse thread's stack holds the deepest script");
-_Static_assert(JS_STACK_MOST_32 <= WB_SCRIPT_STACK_32 / 2U, "a parse thread's stack holds the deepest script where the address space is 32-bit");
+_Static_assert(JS_STACK_MOST_64 <= WB_JOB_STACK_64 / 2U, "a parse thread's stack holds the deepest script");
+_Static_assert(JS_STACK_MOST_32 <= WB_JOB_STACK_32 / 2U, "a parse thread's stack holds the deepest script where the address space is 32-bit");
 
 /* What the environment variable BROWSER_JS_PREPARE asks for: 0 (no script is prepared), log (each one is told on standard error), or neither. */
 enum prepare_mode {
@@ -52,7 +51,7 @@ enum prepare_mode {
  */
 struct js_prepared {
 	struct wb_job job;
-	/* The job's copy of the script, freed once it is decoded, and its length, which the total counts until the script is let go. */
+	/* The job's copy of the script, freed once it is decoded, and its length, which the total counts until the script is compiled or let go (0 from then on). */
 	unsigned char *bytes;
 	size_t length;
 	/* What the text is decoded as, and whether a byte order mark chose it over what was asked for. */
@@ -228,6 +227,10 @@ js_prepare_compile(
 	/* The code, after which the tree is no longer needed. */
 	status = js_compile(realm, &prepared->program, function, error);
 	js_program_release(&prepared->program);
+
+	/* Without its tree it holds little, so its length no longer counts against others while it runs. */
+	(void)portable_atomic_fetch_sub(&prepare_bytes, prepared->length, PORTABLE_RELAXED);
+	prepared->length = 0;
 	if (status != 0)
 		return status;
 

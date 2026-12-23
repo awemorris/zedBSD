@@ -275,10 +275,12 @@ js_program_prepare(
 	/* The pass may use as much of this thread's stack as a whole compile. */
 	compiler->stack_start = PORTABLE_FRAME_ADDRESS();
 
-	/* A failure comes back here (the pass makes nothing outside the arena). */
+	/* A failure comes back here (the pass makes nothing outside the arena); the time it took counts as well. */
 	jumped = setjmp(compiler->failure);
-	if (jumped)
+	if (jumped) {
+		wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
 		return compiler->status;
+	}
 
 	/* The scopes, counted as the part of the compile they are. */
 	program->info = js_scope_analyze(compiler, program->root);
