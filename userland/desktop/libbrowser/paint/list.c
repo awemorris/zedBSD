@@ -85,6 +85,10 @@
 /* How many stacking contexts that hold a blend are kept in a table (more are searched for). */
 #define LIST_ISOLATORS_MAX	16
 
+/* The most boxes whose maps paint_list_remap gives at once, and the deepest groups it looks through. */
+#define PAINT_REMAP_BOXES	64U
+#define PAINT_REMAP_DEPTH	256U
+
 /* The most tiles one background image, or one box's border image, is painted in (a tiny tile over a huge page stops there). */
 #define LIST_TILES_MAX		16384U
 
@@ -978,6 +982,7 @@ paint_around_begin(
 				item.map[3] = map.d;
 				item.map_x = map.origin_x;
 				item.map_y = map.origin_y;
+				item.turned_by = up;
 				item.pin = layout_pin_of(tree, up);
 				level->group = list->items.count;
 				error = wb_vector_push(&list->items, &item);
@@ -1903,6 +1908,7 @@ list_group_begin(
 	item->map[3] = map.d;
 	item->map_x = map.origin_x;
 	item->map_y = map.origin_y;
+	item->turned_by = box;
 }
 
 /* Ends the groups of the layers that are not ancestors of a layer (NULL: all of them). */
@@ -6226,6 +6232,7 @@ list_frame_item(
 		item->map_x += x - frame->tree->scroll_x;
 		item->map_y += y - frame->tree->scroll_y;
 	}
+	item->turned_by = NULL;
 	if (!layers_ok)
 		item->layer_ok = 0;
 }
@@ -8428,6 +8435,126 @@ list_backdrop(
 			return;
 	}
 	list_filter_items(walk, box, box->style->backdrop_filters, box->style->backdrop_filter_count, PAINT_BACKDROP);
+}
+
+/*
+ * Gives the groups of the boxes whose transforms alone changed since a list
+ * was painted (the boxes took them in the tree it was painted of, which
+ * stands, and none of them moved) the maps of their transforms now, and
+ * grows the groups around them to cover where they draw now, as
+ * list_group_fit would have when they ended.  Each box must turn what it
+ * holds now and have done so when the list was painted (it has a group of
+ * its own), and no box above it scales what is painted inside it (a scale
+ * goes through the maps of the groups inside).  Reports 0, or EAGAIN when a
+ * box cannot be given its map so (the items may be changed then: the list
+ * is painted again).
+ */
+int
+paint_list_remap(
+	struct paint_list *list,
+	const struct layout_box *const *boxes,
+	size_t count)
+{
+	struct layout_paint_map maps[PAINT_REMAP_BOXES];
+	size_t found[PAINT_REMAP_BOXES];
+	size_t open[PAINT_REMAP_DEPTH];
+	unsigned char grown[PAINT_REMAP_DEPTH];
+	const struct layout_box *up;
+	struct paint_item *items;
+	struct paint_item *item;
+	struct paint_item *parent;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit right;
+	layout_unit bottom;
+	size_t depth;
+	size_t index;
+	size_t box;
+	float scale_x;
+	float scale_y;
+
+	/* Not while a view transition is shown (its items are scaled to its images), and each box turns what it holds now, under no box that scales it. */
+	if (count == 0 || count > PAINT_REMAP_BOXES || (list->pin_flags & PAINT_PIN_TRANSITION) != 0U)
+		return EAGAIN;
+	for (box = 0; box < count; box++) {
+		if (!layout_paint_map(boxes[box], &maps[box]) || layout_paint_map_plain(&maps[box]))
+			return EAGAIN;
+		for (up = boxes[box]->parent; up != NULL; up = up->parent) {
+			if (layout_paint_scale(up, &scale_x, &scale_y, &x, &y))
+				return EAGAIN;
+		}
+		found[box] = 0;
+	}
+
+	/* The maps of their groups, and each group that ends around one grown to cover where the one inside draws now. */
+	items = list->items.items;
+	depth = 0;
+	for (index = 0; index < list->items.count; index++) {
+		item = &items[index];
+		if (item->kind == PAINT_GROUP) {
+			if (depth == PAINT_REMAP_DEPTH)
+				return EAGAIN;
+			grown[depth] = 0;
+			if (item->transformed && item->turned_by != NULL) {
+				for (box = 0; box < count; box++) {
+					if (item->turned_by != boxes[box])
+						continue;
+					item->map[0] = maps[box].a;
+					item->map[1] = maps[box].b;
+					item->map[2] = maps[box].c;
+					item->map[3] = maps[box].d;
+					item->map_x = maps[box].origin_x;
+					item->map_y = maps[box].origin_y;
+					found[box]++;
+					grown[depth] = 1;
+					break;
+				}
+			}
+			open[depth++] = index;
+			continue;
+		}
+		if (item->kind != PAINT_GROUP_END || depth == 0)
+			continue;
+
+		/* A group that ends: where it draws now, covered by the one around it when it changed. */
+		depth--;
+		if (!grown[depth] || depth == 0)
+			continue;
+		item = &items[open[depth]];
+		x = item->x;
+		y = item->y;
+		width = item->width;
+		height = item->height;
+		if (item->transformed)
+			list_group_turned_bounds(item, &x, &y, &width, &height);
+		if (width <= 0 || height <= 0)
+			continue;
+		parent = &items[open[depth - 1]];
+		right = parent->x + parent->width;
+		bottom = parent->y + parent->height;
+		if (x >= parent->x && y >= parent->y && x + width <= right && y + height <= bottom)
+			continue;
+		if (x + width > right)
+			right = x + width;
+		if (y + height > bottom)
+			bottom = y + height;
+		if (x < parent->x)
+			parent->x = x;
+		if (y < parent->y)
+			parent->y = y;
+		parent->width = right - parent->x;
+		parent->height = bottom - parent->y;
+		grown[depth - 1] = 1;
+	}
+
+	/* Every box had a group of its own in the list. */
+	for (box = 0; box < count; box++) {
+		if (found[box] == 0)
+			return EAGAIN;
+	}
+	return 0;
 }
 
 /* Gives the bounds of where a group that turns what it holds draws its rectangle. */

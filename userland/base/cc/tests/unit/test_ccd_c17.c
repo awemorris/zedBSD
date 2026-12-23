@@ -858,11 +858,11 @@ test_c17_exit_status(void)
 	CHECK_I64(run_file_has("err.txt", "c17"), 1);
 	CHECK_I64(run_file_has("err.txt", "x86_64"), 1);
 
-	/* An unknown option, --version, and a command with no operand are usage errors. */
+	/* An unknown option and a command with no operand are usage errors; --version succeeds. */
 	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -c -bogus ok.c");
 	CHECK_I64(status, 2);
 	status = run_tool(host_bin, "c17", "--version");
-	CHECK_I64(status, 2);
+	CHECK_I64(status, 0);
 	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -c");
 	CHECK_I64(status, 2);
 	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -c -R /a:/b ok.c");

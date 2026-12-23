@@ -3983,15 +3983,19 @@ gpu_stage_text(
 		if (right <= left || bottom <= top)
 			continue;
 
-		/* Its bitmap and its place in the atlas, only for a glyph inside the clip; a glyph the full atlas cannot take is left out of this frame. */
-		started = wb_stats_now_us();
-		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
-		if (error != 0)
-			return error;
-		if (glyph.bitmap == NULL)
-			continue;
+		/* Its bitmap, only for a glyph inside the clip, drawn the first time it is wanted (one drawn before came with it above). */
+		if (glyph.bitmap == NULL) {
+			started = wb_stats_now_us();
+			error = text_glyph(text, &item->font, code_point, 1, &glyph);
+			wb_stats_add(WB_STAT_GPU_GLYPH_US, wb_stats_now_us() - started);
+			if (error != 0)
+				return error;
+			if (glyph.bitmap == NULL)
+				continue;
+		}
+
+		/* Its place in the atlas; a glyph the full atlas cannot take is left out of this frame. */
 		placed = gpu_place(gpu, &glyph, &atlas_x, &atlas_y);
-		wb_stats_add(WB_STAT_GPU_GLYPH_US, wb_stats_now_us() - started);
 		if (!placed)
 			continue;
 
@@ -4111,6 +4115,7 @@ gpu_place(
 	uint32_t top;
 	uint32_t row;
 	uint32_t column;
+	int64_t started;
 	int placed;
 	int error;
 
@@ -4128,6 +4133,9 @@ gpu_place(
 		*y = slot->y;
 		return 1;
 	}
+
+	/* A new glyph: the time of putting it in the atlas is counted. */
+	started = wb_stats_now_us();
 
 	/* Room on the shelves; a glyph that does not fit waits for the atlas to start over. */
 	width = (uint32_t)glyph->width;
@@ -4150,6 +4158,7 @@ gpu_place(
 	slot->x = left;
 	slot->y = top;
 	gpu->slot_count++;
+	wb_stats_add(WB_STAT_GPU_GLYPH_US, wb_stats_now_us() - started);
 
 	/* Succeeded: the glyph is in the atlas. */
 	*x = slot->x;
