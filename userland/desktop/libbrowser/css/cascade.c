@@ -14333,10 +14333,10 @@ cascade_apply(
 			style->mask_size[0].unit = CSS_UNIT_AUTO;
 			break;
 		}
-		style->mask_size[0] = cascade_length(engine, value, style->font_size);
+		style->mask_size[0] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_MASK_SIZE_HEIGHT:
-		style->mask_size[1] = cascade_length(engine, value, style->font_size);
+		style->mask_size[1] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_BORDER_IMAGE_SOURCE:
 	case CSS_PROP_BORDER_IMAGE_SLICE:
@@ -14832,7 +14832,7 @@ cascade_apply(
 		style->lighting_color = value->color;
 		break;
 	case CSS_PROP_STROKE_WIDTH:
-		style->stroke_width = cascade_length(engine, value, style->font_size);
+		style->stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_STROKE_LINECAP:
 		style->stroke_linecap = value->keyword;
@@ -19591,10 +19591,10 @@ cascade_background_item(
 		}
 
 		/* A width of lengths. */
-		style->background_size[0] = cascade_length(engine, value, style->font_size);
+		style->background_size[0] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
-		style->background_size[1] = cascade_length(engine, value, style->font_size);
+		style->background_size[1] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	default:
 		break;
