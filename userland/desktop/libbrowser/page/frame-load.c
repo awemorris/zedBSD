@@ -3645,6 +3645,8 @@ frame_load_inline(
 		remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 		if (error == 0 && remote && page_cors_mode(script) != PAGE_CORS_NONE)
 			error = page_script_fetch_cors_now(page, window, script, page_cors_mode(script), wb_buffer_string(&location), &bytes, &final, &content_type, &status);
+		else if (error == 0 && strncmp(wb_buffer_string(&location), "blob:", 5U) == 0)
+			error = page_script_fetch_blob(page, window, wb_buffer_string(&location), &bytes, &final, &content_type, &status);
 		else if (error == 0)
 			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, wb_buffer_string(&rules), &bytes, &final, &content_type, &status);
 

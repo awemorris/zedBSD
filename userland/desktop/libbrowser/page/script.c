@@ -5615,6 +5615,8 @@ script_prepare_external(
 		begun = wb_stats_now_us();
 		if (cors != PAGE_CORS_NONE && remote)
 			error = page_script_fetch_cors_now(page, window, script, cors, entry->location, &bytes, &final, &content_type, &status);
+		else if (strncmp(entry->location, "blob:", 5U) == 0)
+			error = page_script_fetch_blob(page, window, entry->location, &bytes, &final, &content_type, &status);
 		else
 			error = page_window_fetch_now(page, NULL, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status);
 
@@ -7730,6 +7732,13 @@ script_fetch_file(
 		}
 	}
 
+	/* An object URL names a Blob the script side holds, not a place to fetch from. */
+	if (error == 0 && entry == NULL && strncmp(wb_buffer_string(&location), "blob:", 5U) == 0) {
+		error = page_script_fetch_blob(page, page->window, wb_buffer_string(&location), bytes, final_url, mime, &status);
+		wb_buffer_release(&location);
+		return error;
+	}
+
 	/* A crossorigin script not fetched ahead is fetched now as the CORS request it is. */
 	if (error == 0 && entry == NULL && cors != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location))) {
 		error = page_script_fetch_cors_now(page, page->window, element, cors, wb_buffer_string(&location), bytes, final_url, mime, &status);
@@ -7783,6 +7792,71 @@ script_fetch_file(
 		return EINVAL;
 
 	/* Succeeded: the bytes are read. */
+	return 0;
+}
+
+/*
+ * Reads the Blob an object URL (blob:...) names as a script's response: its
+ * bytes, its type as the Content-Type, the URL itself and status 200.  The
+ * table of the window asking is read first; a frame of the page's origin
+ * reads the page's own URLs too.  The bytes are copied now, so a URL revoked
+ * after the script asked for it still runs.  Returns 0, ENOENT (revoked,
+ * never made, a MediaSource's or another origin's), ENOMEM or EIO.
+ */
+int
+page_script_fetch_blob(
+	struct page *page,
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *final_url,
+	struct wb_buffer *mime,
+	int *status)
+{
+	struct wb_buffer origin;
+	struct wb_buffer own;
+	int given;
+	int differs;
+	int opaque;
+	int error;
+
+	/* No status until the Blob is read; the window's own table first. */
+	*status = 0;
+	error = bind_object_url_bytes(window, url, bytes);
+
+	/* The page's object URLs are read only for a frame that is of the page's origin (an about:blank one takes it). */
+	if (error == ENOENT && window != page->window) {
+		wb_buffer_init(&origin);
+		wb_buffer_init(&own);
+		given = 0;
+		error = bind_window_request_origin(window, &origin, &given);
+		if (error == 0 && given) {
+			error = page_origin_text(page, &own);
+			if (error == 0) {
+				opaque = strcmp(wb_buffer_string(&origin), "null");
+				differs = strcmp(wb_buffer_string(&origin), wb_buffer_string(&own));
+				if (opaque == 0 || differs != 0)
+					error = ENOENT;
+			}
+		}
+		wb_buffer_release(&own);
+		wb_buffer_release(&origin);
+		if (error == 0) {
+			window = page->window;
+			error = bind_object_url_bytes(window, url, bytes);
+		}
+	}
+
+	/* The Blob's type, and the URL as the script's own. */
+	if (error == 0)
+		error = bind_object_url_type(window, url, mime);
+	if (error == 0)
+		error = wb_buffer_append_string(final_url, url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the Blob answered as a response that is OK. */
+	*status = 200;
 	return 0;
 }
 
