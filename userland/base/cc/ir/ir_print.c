@@ -1238,6 +1238,11 @@ print_agg_line(
 	put_decimal(out, agg->size);
 	zc_buf_puts(out, " align ");
 	put_decimal(out, agg->align);
+	if (agg->abi_align != agg->align) {
+		zc_buf_puts(out, " abi ");
+		put_decimal(out, agg->abi_align);
+	}
+
 	if ((agg->flags & IR_AGG_COMPLEX) != 0)
 		zc_buf_puts(out, " complex");
 

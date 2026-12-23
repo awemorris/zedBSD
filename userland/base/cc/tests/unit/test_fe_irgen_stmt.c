@@ -429,6 +429,212 @@ test_irgen_switch(void)
 }
 
 /*
+ * One translation unit with the errors and the warnings it gives, and a text one of them contains (NULL for none).
+ */
+struct diagnostic_case {
+	const char *source;
+	unsigned long errors;
+	unsigned long warnings;
+	const char *text;
+};
+
+/*
+ * Checks the diagnostics of range cases, case LOW ... HIGH (GNU).
+ */
+static void
+test_irgen_case_range_diagnostics(void)
+{
+	static const struct diagnostic_case cases[] = {
+		{"int f(int x) { switch (x) { case 1 ... 5: return 1; case 7: return 2; } return 0; }", 0, 0, NULL},
+		{"int f(int x) { switch (x) { case 1 ... 5: return 1; case 5: return 2; } return 0; }", 1, 0, "duplicate case value"},
+		{"int f(int x) { switch (x) { case 5: return 1; case 1 ... 9: return 2; } return 0; }", 1, 0, "duplicate case value"},
+		{"int f(int x) { switch (x) { case 1 ... 5: return 1; case 3 ... 9: return 2; } return 0; }", 1, 0, "duplicate case value"},
+		/* Every case inside a range repeats it. */
+		{"int f(int x) { switch (x) { case 1 ... 9: return 1; case 5: return 2; case 7: return 3; } return 0; }", 2, 0, "duplicate case value"},
+		/* Signed values are ordered as signed: -5 ... 5 holds 0 and -5, not 6. */
+		{"int f(int x) { switch (x) { case -5 ... 5: return 1; case 0: return 2; case 6: return 3; } return 0; }", 1, 0, "duplicate case value"},
+		/* An empty range has no value, so it repeats nothing. */
+		{"int f(int x) { switch (x) { case 5 ... 1: return 1; case 3: return 2; } return 0; }", 0, 1, "empty case range"},
+		{"int f(int x) { switch (x) { case 5 ... 5: return 1; case 1 ? 2 : 3 ... 4: return 2; } return 0; }", 0, 0, NULL},
+		/* The values are converted to the controlling type first, so -1 is the largest unsigned value. */
+		{"int f(unsigned x) { switch (x) { case -1 ... 5: return 1; } return 0; }", 0, 1, "empty case range"},
+		{"int f(unsigned x) { switch (x) { case -5 ... -1: return 1; } return 0; }", 0, 0, NULL},
+		{"int f(int x) { switch (x) { case 0 ... 0x7fffffffffffffffL: return 1; } return 0; }", 0, 1, "empty case range"},
+		{"int f(int x) { switch (x) { case (-2147483647 - 1) ... 2147483647: return 1; default: return 2; } }", 0, 0, NULL},
+		{"int f(int x, int y) { switch (x) { case 1 ... y: return 1; } return 0; }", 1, 0, NULL},
+		{"int f(int x) { switch (x) { case 1.5 ... 5: return 1; } return 0; }", 1, 0, NULL},
+		{"void f(void) { case 1 ... 2: return; }", 1, 0, "not inside a switch"}
+	};
+	static const char *const broken[] = {
+		/* Without spaces the text is one preprocessing number (6.4.8). */
+		"int f(int x) { switch (x) { case 1...5: return 1; } return 0; }",
+		"int f(int x) { switch (x) { case 1 ... 3 ... 5: return 1; } return 0; }"
+	};
+	static const char range_source[] = "int f(int x) { switch (x) { case 1 ... 5: return 1; case 7 ... 8: return 2; } return 0; }";
+	struct fe_test_unit unit;
+	const struct fe_stmt *body;
+	struct zc_buf dump;
+	unsigned index;
+	unsigned long errors;
+	int found;
+	int status;
+
+	/* Each source gives its errors and warnings. */
+	for (index = 0;
+	     index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		status = compile_c99(cases[index].source, &unit);
+		errors = fe_test_error_count(&unit);
+		if (errors != cases[index].errors || unit.diag.warning_count != cases[index].warnings)
+			printf("range case %u: %s\n", index, cases[index].source);
+
+		CHECK_U64(errors, cases[index].errors);
+		CHECK_U64(unit.diag.warning_count, cases[index].warnings);
+		if (cases[index].text != NULL) {
+			found = fe_test_diag_contains(&unit, cases[index].text);
+			CHECK(found != 0);
+		}
+
+		fe_test_close(&unit);
+	}
+
+	/* Each of these gives an error. */
+	for (index = 0;
+	     index < sizeof(broken) / sizeof(broken[0]);
+	     index++) {
+		status = compile_c99(broken[index], &unit);
+		CHECK_I64(status, -1);
+		fe_test_close(&unit);
+	}
+
+	/* A range case is a GNU extension: -pedantic warns once, and -pedantic-errors makes each an error. */
+	status = fe_test_open(&unit, "x86_64", range_source, FE_TEST_PEDANTIC);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		fe_test_compile(&unit);
+		errors = fe_test_error_count(&unit);
+		CHECK_U64(errors, 0);
+		CHECK_U64(unit.diag.warning_count, 1);
+	}
+
+	fe_test_close(&unit);
+
+	status = fe_test_open(&unit, "x86_64", range_source, 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		unit.options.pedantic_errors = 1;
+		fe_test_compile(&unit);
+		errors = fe_test_error_count(&unit);
+		CHECK_U64(errors, 2);
+	}
+
+	fe_test_close(&unit);
+
+	/* The dump writes both ends. */
+	status = fe_test_open(&unit, "x86_64", range_source, FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		status = fe_test_parse(&unit);
+		CHECK_I64(status, 0);
+		body = fe_test_function_body(&unit, "f");
+		CHECK(body != NULL);
+		if (body != NULL) {
+			zc_buf_init(&dump);
+			fe_stmt_dump(body, &dump);
+			zc_buf_putc(&dump, '\0');
+			CHECK(strstr((const char *)dump.data, "(case-range ") != NULL);
+			zc_buf_free(&dump);
+		}
+	}
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Runs range cases, and checks the switch table they make.
+ */
+static void
+test_irgen_case_ranges(void)
+{
+	static const struct run_case cases[] = {
+		/* Short ranges and long ones, at both ends and just outside: all 12 answers are right. */
+		{"int f(int x) { switch (x) { case 10 ... 20: return 1; case 1000 ... 5000: return 2; case -3 ... -1: return 3; default: return 4; } }\n"
+		 "int main(void) { return (f(9) == 4) + (f(10) == 1) + (f(20) == 1) + (f(21) == 4) + (f(999) == 4) + (f(1000) == 2) +\n"
+		 "    (f(5000) == 2) + (f(5001) == 4) + (f(-4) == 4) + (f(-3) == 3) + (f(-1) == 3) + (f(0) == 4); }", 12},
+		/* A long range across zero, and one in the upper half of unsigned. */
+		{"int f(int x) { switch (x) { case -1000 ... 1000: return 1; } return 0; }\n"
+		 "int g(unsigned x) { switch (x) { case 0x80000000u ... 0xffffffffu: return 1; } return 0; }\n"
+		 "int main(void) { return (f(-1001) == 0) + (f(-1000) == 1) + (f(0) == 1) + (f(1000) == 1) + (f(1001) == 0) +\n"
+		 "    (g(0x7fffffffu) == 0) + (g(0x80000000u) == 1) + (g(0xffffffffu) == 1) + (g(0) == 0); }", 9},
+		/* A long range of a 64 bit control. */
+		{"int f(long v) { switch (v) { case 0x100000000L ... 0x200000000L: return 1; default: return 0; } }\n"
+		 "int main(void) { return (f(0xffffffffL) == 0) + (f(0x100000000L) == 1) + (f(0x200000000L) == 1) + (f(0x200000001L) == 0) + (f(0) == 0); }", 5},
+		/* The whole range of int never reaches the default. */
+		{"int f(int x) { switch (x) { case (-2147483647 - 1) ... 2147483647: return 1; default: return 2; } }\n"
+		 "int main(void) { return (f(-2147483647 - 1) == 1) + (f(0) == 1) + (f(2147483647) == 1); }", 3},
+		/* Five ranges of 256 values are more rows than the table takes, so the last one is compared. */
+		{"int f(int x) { switch (x) { case 0 ... 255: return 1; case 1000 ... 1255: return 2; case 2000 ... 2255: return 3; case 3000 ... 3255: return 4; case 4000 ... 4255: return 5; } return 9; }\n"
+		 "int main(void) { return (f(0) == 1) + (f(255) == 1) + (f(256) == 9) + (f(3255) == 4) + (f(3999) == 9) + (f(4000) == 5) + (f(4255) == 5) + (f(4256) == 9); }", 8},
+		/* The code of the case before falls into a range, and into an empty range that no value reaches. */
+		{"int f(int x) { int r = 0; switch (x) { case 1: r += 1; case 1000 ... 2000: r += 10; break; case 5: r += 100; case 9 ... 7: r += 2; break; default: r = 50; } return r; }\n"
+		 "int main(void) { return (f(1) == 11) + (f(1500) == 10) + (f(5) == 102) + (f(8) == 50) + (f(7) == 50); }", 5},
+		/* The default before a long range still takes the values outside it. */
+		{"int f(int x) { switch (x) { default: return 1; case 100 ... 900: return 2; } } int main(void) { return f(99) * 100 + f(500) * 10 + f(901); }", 121},
+		/* The controlling expression is evaluated once. */
+		{"int n; int next(void) { return ++n + 500; } int main(void) { switch (next()) { case 0 ... 400: return 9; case 401 ... 1000: return n * 10; } return 0; }", 10}
+	};
+	static const char table_source[] =
+	    "int f(int x) { switch (x) { case -2 ... 1: return 1; } return 2; }\n"
+	    "int g(int x) { switch (x) { case 0 ... 255: return 1; } return 2; }\n"
+	    "int h(int x) { switch (x) { case 0 ... 256: return 1; } return 2; }\n";
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	const struct ir_inst *inst;
+	uint32_t number;
+	int status;
+
+	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+
+	status = compile_status("x86_64", table_source, 0, &unit);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		fe_test_close(&unit);
+		return;
+	}
+
+	/* IR: a short range is a row for each value, in unsigned order, all to the one block. */
+	number = ir_symbol_find(&unit.module, "f");
+	symbol = ir_symbol_at(&unit.module, number);
+	inst = first_inst(symbol->func, IR_SWITCH);
+	CHECK(inst != NULL);
+	if (inst != NULL) {
+		CHECK_U64(inst->switch_table->case_count, 4);
+		CHECK_U64(inst->switch_table->cases[0].value, 0);
+		CHECK_U64(inst->switch_table->cases[1].value, 1);
+		CHECK_U64(inst->switch_table->cases[2].value, 0xfffffffeU);
+		CHECK_U64(inst->switch_table->cases[3].value, 0xffffffffU);
+		CHECK_U64(inst->switch_table->cases[0].block, inst->switch_table->cases[3].block);
+	}
+
+	/* IR: 256 values are rows, 257 are compared. */
+	number = ir_symbol_find(&unit.module, "g");
+	symbol = ir_symbol_at(&unit.module, number);
+	inst = first_inst(symbol->func, IR_SWITCH);
+	CHECK(inst != NULL);
+	if (inst != NULL)
+		CHECK_U64(inst->switch_table->case_count, 256);
+
+	number = ir_symbol_find(&unit.module, "h");
+	symbol = ir_symbol_at(&unit.module, number);
+	inst = first_inst(symbol->func, IR_SWITCH);
+	CHECK(inst != NULL);
+	if (inst != NULL)
+		CHECK_U64(inst->switch_table->case_count, 0);
+
+	fe_test_close(&unit);
+}
+
+/*
  * Checks goto and labels (C90 6.6.1, 6.6.6.1): backward and forward jumps, a jump into a block, a jump out of loops.
  */
 static void
@@ -1212,6 +1418,8 @@ main(void)
 	test_irgen_if();
 	test_irgen_loops();
 	test_irgen_switch();
+	test_irgen_case_range_diagnostics();
+	test_irgen_case_ranges();
 	test_irgen_goto();
 	test_irgen_stmt_expr();
 	test_irgen_gnu_labels();

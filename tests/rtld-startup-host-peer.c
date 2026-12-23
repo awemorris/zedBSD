@@ -30,6 +30,7 @@ static unsigned peer_handle_count;
 static void peer_command(const char *command);
 static int peer_list(struct dl_phdr_info *info, size_t size, void *directory);
 static void peer_get(void *handle);
+static void peer_foo(void *handle);
 
 /*
  * Carries out the commands, one word each.
@@ -84,6 +85,8 @@ peer_command(
 		printf("bad-command");
 	} else if (command[0] == 'g') {
 		peer_get(peer_handles[number]);
+	} else if (command[0] == 'f') {
+		peer_foo(peer_handles[number]);
 	} else if (command[0] == 'c') {
 		closed = dlclose(peer_handles[number]);
 		printf("%s", closed == 0 ? "closed" : "not-closed");
@@ -125,4 +128,18 @@ peer_get(
 		printf("none");
 	else
 		printf("%d", get());
+}
+
+/* Writes the value of the foo a lookup finds. */
+static void
+peer_foo(
+	void *handle)
+{
+	const int *foo;
+
+	foo = dlsym(handle, "foo");
+	if (foo == NULL)
+		printf("none");
+	else
+		printf("%d", *foo);
 }

@@ -404,6 +404,8 @@ enum css_property {
 	CSS_PROP_TRANSFORM_ORIGIN_X,
 	CSS_PROP_TRANSFORM_ORIGIN_Y,
 	CSS_PROP_TRANSFORM_ORIGIN_Z,
+	/* transform-box: the box an SVG element's transform is measured in. */
+	CSS_PROP_TRANSFORM_BOX,
 	CSS_PROP_ASPECT_RATIO,
 	CSS_PROP_ASPECT_AUTO,
 	CSS_PROP_OBJECT_FIT,

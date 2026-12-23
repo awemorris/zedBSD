@@ -129,7 +129,11 @@ has not yet arrived. Its properties are the ones other stages rely on.
   riscv64.
 - A structure, a union or an array is not a value. It exists in memory, and
   crosses a call as an aggregate described by its scalar leaves (offset and
-  type), which is all a calling convention needs to classify it.
+  type) and the alignment the calling convention places it by, which is all a
+  calling convention needs to classify it. That alignment is the natural one of
+  the structure or union, which a typedef's `aligned` attribute does not change;
+  the alignment of the object, which bounds the accesses to it, is recorded
+  apart.
 - Stack objects are frame slots; an instruction takes the address of a slot.
 - The front end splits the 128-bit integers of `__int128` into 64-bit halves
   before any other stage sees the module, so the optimizer and the back ends
@@ -315,7 +319,8 @@ and fini arrays when the inputs have them, `DT_FLAGS` with `DF_BIND_NOW`,
 and `DT_DEBUG` in an executable. Only the System V hash table is written;
 there is no `DT_GNU_HASH`. `ld` accepts `--hash-style=`, `-O` with a level,
 `-z now`, `-z relro` and `-z separate-code` and changes nothing because of
-them, since the output has one form and always has those properties.
+them, since the output has one form and always has those properties; `ld.1`
+lists every option that is accepted in this way.
 
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local
@@ -411,9 +416,12 @@ written for GCC and clang often use:
   types;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
-  `used`, `noreturn`, `alias`, `constructor`, `destructor`, and on i386
-  `regparm`) and some of which are read and ignored because they only guide the
-  optimizer or a warning. An attribute that changes the code, the layout, the
+  `used`, `noreturn`, `alias`, `constructor`, `destructor`, `returns_twice`,
+  and on i386 `regparm`) and some of which are read and ignored because they only
+  guide the optimizer or a warning. Where a declaration cannot take one of
+  `section`, `weak`, `alias`, `packed`, `constructor`, `destructor` or
+  `returns_twice`, `fe_builtin_check_place` warns and drops it, or reports an
+  error where the program would not link or be placed as written. An attribute that changes the code, the layout, the
   calling convention or the linkage and that the compiler does not carry out
   (`ifunc`, `naked`, `cleanup`, `vector_size`, `mode`, `musttail`, `weakref`,
   `transparent_union` and the others that `cc(1)` lists) is an error rather
@@ -424,9 +432,12 @@ written for GCC and clang often use:
   `gnu_inline` is an error only on a function that is not `static`, and `target`
   only with a word that takes the floating-point registers away from the one
   function (`general-regs-only`, `no-sse`, `+nofp`) and that no later word
-  takes back. `#pragma GCC target`, `push_options`, `pop_options` and
-  `reset_options` go from the preprocessor to the front end, which reads their
-  words with the same function and refuses the definition of a function under
+  takes back. `#pragma GCC target`, `push_options`, `pop_options`,
+  `reset_options` and `visibility` go from the preprocessor to the front end.
+  `visibility push(...)` and `pop` keep a stack of their own, whose top gives
+  the visibility to each name with external linkage declared after it for which
+  no declaration named one (the attribute comes first). The front end reads the
+  words of the other four with the same function and refuses the definition of a function under
   such a word. Both are judged for a `static` function when the unit is
   complete, and only when something reaches it (`mark_reached` in `fe_main.c`
   follows the references of the function bodies), so a header may hold such

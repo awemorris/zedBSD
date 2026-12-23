@@ -6,8 +6,9 @@
 # Builds tests/rtld-startup-host-test.c, which contains src/rtld/rtld.c from
 # $TREE (default: this tree), and runs rtld_main(), dlopen() and dlclose() on
 # small x86_64 libraries.  Checks the order in which the objects are searched
-# (breadth first), which definition a reference reaches, and the order in which
-# the constructors and destructors run (an object after what it needs).
+# (breadth first), which definition a reference and a dlsym() reach, and the
+# order in which the constructors and destructors run (an object after what it
+# needs).
 #
 # On an x86_64 Linux host the same libraries are also run under the host's
 # loader (tests/rtld-startup-host-peer.c), which must give the same answers.
@@ -259,6 +260,14 @@ run "closed after another object was opened" empty - "open open closed p" surtqp
 run "opened after a foo without versions" empty - "open open pv 1" pvVP "o$D/libp.so" "o$D/libv.so" list g1
 run "a cycle, opened" empty - "open xyv 1" vyxXYV "o$D/libx.so" list g0
 run "thread-local, opened" empty - "open open 1" hgwWGH "o$D/libg.so" "o$D/libw.so" g1
+
+# A name looked up in an object that was opened: the object, the libraries it
+# names, then the ones those name, whatever was opened before.
+run "looked up, two libraries define foo" empty - "open 61" surtqQTRUS "o$D/libq.so" f0
+run "looked up, the later definition was opened first" empty - "open open 60 61" surtqQTRUS "o$D/libu.so" "o$D/libq.so" f0 f1
+run "looked up, a library two steps away" empty - "open 1 1" vyxXYV "o$D/libx.so" f0 f0
+run "looked up, no definition" empty - "open open none 61" spPS "o$D/libs.so" "o$D/libp.so" f0 f1
+run "looked up after a close" empty - "open open closed 61" surtqQTRUS "o$D/libr.so" "o$D/libq.so" c0 f1
 
 # The first object opened takes the place of one that was closed, before an older
 # object; its dependencies come after both.  The host's loader has no such places.
