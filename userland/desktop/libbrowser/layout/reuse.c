@@ -94,6 +94,7 @@ static void reuse_auto_take(struct layout_tree *tree, struct layout_tree *previo
 static size_t reuse_slot(const struct reuse_entry *table, size_t capacity, const struct dom_node *node);
 static struct reuse_entry *reuse_find(const struct layout_reuse *reuse, const struct dom_node *node);
 static unsigned reuse_inputs(const struct layout_tree *tree, const struct layout_box *box, int own_context, int recording);
+static const struct layout_box *reuse_replaced(const struct layout_tree *tree, const struct layout_box *box);
 static int reuse_allowed(const struct layout_tree *tree, const struct layout_box *box);
 static void reuse_shift_blocks(struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static void reuse_shift_inlines(struct layout_box *first, layout_unit x, layout_unit y, int depth);
@@ -649,8 +650,25 @@ layout_reuse_record(
 	/* Its floats, for a tree that keeps its layout; one whose floats are not kept is laid out again. */
 	if (own_context || (box->reuse_inputs & 16U) != 0U || box->kind != LAYOUT_BLOCK || !reuse_whole(box))
 		box->kept_floats = NULL;
-	else if (!layout_floats_keep(tree, box, floats_before))
+	else if (!layout_floats_keep(tree, box, reuse_replaced(tree, box), floats_before))
 		box->reuse_inputs |= 16U;
+}
+
+/* Finds the box of the previous tree a box built again stands for, when its memory stays with the tree (NULL: none). */
+static const struct layout_box *
+reuse_replaced(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct reuse_entry *entry;
+
+	/* The memory of a previous tree nothing was taken from goes with it. */
+	if (tree->reuse == NULL || tree->reuse_boxes == 0U || box->node == NULL)
+		return NULL;
+	entry = reuse_find(tree->reuse, box->node);
+	if (entry == NULL || entry->ambiguous || entry->box == box)
+		return NULL;
+	return entry->box;
 }
 
 /* Tells whether a recorded box may be taken and kept whole: plain, or sealed with every box out of the flow below it held by a containing block in it. */

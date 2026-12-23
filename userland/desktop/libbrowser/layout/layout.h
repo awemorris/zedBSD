@@ -1558,7 +1558,7 @@ int layout_place_float(struct layout_tree *tree, struct layout_box *box, layout_
 int layout_floats_shaped(const struct layout_tree *tree);
 layout_unit layout_floats_reach(const struct layout_tree *tree);
 size_t layout_floats_count(const struct layout_tree *tree);
-int layout_floats_keep(struct layout_tree *tree, struct layout_box *box, size_t before);
+int layout_floats_keep(struct layout_tree *tree, struct layout_box *box, const struct layout_box *replaced, size_t before);
 int layout_floats_return(struct layout_tree *tree, const struct layout_box *box);
 /* shape-outside (shape.c): the shape of a float in the coordinates of the tree's writing mode, and the extent it takes in a band. */
 struct layout_shape;

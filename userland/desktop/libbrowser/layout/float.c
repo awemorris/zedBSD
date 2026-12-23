@@ -39,15 +39,12 @@ struct float_rect {
 	struct layout_shape *shape;
 };
 
-/* The most floats kept with one block: a block that left more is laid out again (its children are still kept). */
-#define FLOAT_KEEP_MAX	1024U
-
 /*
  * The floats a block's content left in the formatting context the block is
  * in, in the order they were placed, for a later tree that keeps the block's
  * layout.  They and the origin the block was laid out at are in the same
- * coordinates.  The floats never change once kept: a block and the only one
- * of its children that left any have the same ones.
+ * coordinates.  The floats never change once kept: a block shares them with
+ * the only one of its children that left any, and with itself in a later tree.
  */
 struct layout_kept_floats {
 	const struct float_rect *rects;
@@ -395,13 +392,15 @@ layout_floats_count(
 
 /*
  * Keeps with a block, laid out at the tree's origin, the floats its content
- * left in the current context: those after the first before.  Tells whether
- * the block has them all (not when there are too many, or no memory for them).
+ * left in the current context: those after the first before.  replaced is the
+ * box of the previous tree the block stands for (NULL: none).  Tells whether
+ * the block has them all (not without the memory for them).
  */
 int
 layout_floats_keep(
 	struct layout_tree *tree,
 	struct layout_box *box,
+	const struct layout_box *replaced,
 	size_t before)
 {
 	const struct layout_kept_floats *earlier;
@@ -414,18 +413,18 @@ layout_floats_keep(
 
 	/* None. */
 	earlier = box->kept_floats;
+	if (earlier == NULL && replaced != NULL)
+		earlier = replaced->kept_floats;
 	box->kept_floats = NULL;
 	count = layout_floats_count(tree) - before;
 	if (count == 0)
 		return 1;
-	if (count > FLOAT_KEEP_MAX)
-		return 0;
 	kept = wb_arena_alloc(&tree->arena, sizeof(*kept));
 	if (kept == NULL)
 		return 0;
 	kept->count = count;
 
-	/* The same ones as it had, or as one of its children has: the memory is shared. */
+	/* The same ones as it or the box it stands for had, or as one of its children has: the memory is shared. */
 	child = box->first_child;
 	while (earlier == NULL || !float_kept_same(earlier, tree->floats, before, &dx, &dy)) {
 		if (child == NULL) {
