@@ -7582,6 +7582,10 @@ bind_submit_form(
 		return status;
 	}
 
+	/* A try to submit counts as the user's interaction with the controls the form owns, unless the form is already submitting or building its entry list. */
+	if (!form->firing_submission_events && !form->constructing_entry_list)
+		dom_form_set_user_validity(form);
+
 	/* The submit event, which a listener may cancel. */
 	status = bind_submit_event(window, form, submitter, canceled);
 

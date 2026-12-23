@@ -2216,12 +2216,12 @@ int css_decoration_shorthand_serialize(const uint16_t *units, size_t length, str
 int css_engine_create(struct css_engine **engine, struct vm_heap *heap);
 void css_engine_set_visited_lookup(struct css_engine *engine, int (*lookup)(void *, struct dom_element *), void *context);
 /*
- * Sets who judges what dom_control_validity cannot (:valid and :invalid):
+ * Sets who judges what dom_control_validity cannot (:valid, :invalid, :user-valid and :user-invalid):
  * check is given in *flags the DOM_VALIDITY_* bits left unknown and writes
  * the ones of them that the control has.
  */
 void css_engine_set_control_check(struct css_engine *engine, int (*check)(void *, struct dom_element *, unsigned *), void *context);
-/* Tells how a control stands to the :valid and :invalid of the engine's sheets: 0 neither (or no selector asks), 1 valid, 2 invalid, -1 not known. */
+/* Tells how a control stands to the :valid, :invalid, :user-valid and :user-invalid of the engine's sheets: 0 neither (or no selector asks), 1 valid, 2 invalid, -1 not known. */
 int css_engine_control_validity(struct css_engine *engine, struct dom_element *element);
 void css_engine_destroy(struct css_engine *engine);
 int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_t length);

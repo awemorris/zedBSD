@@ -24,6 +24,7 @@ static void form_past_remove(struct dom_past_names *names, size_t index);
 static int form_edit_state(const struct dom_element *element);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_reset_control(struct dom_element *element);
+static int form_user_judged(const struct dom_element *element);
 
 /* The most units of a label of accept-charset that is looked at; a longer one names no encoding. */
 #define FORM_LABEL_MAX	64U
@@ -884,6 +885,7 @@ dom_form_reset(
 	struct dom_node *root;
 	struct dom_node *node;
 	struct dom_element *element;
+	int judged;
 	int status;
 
 	/* Each listed control of the form's own tree that it owns (a form attribute counts). */
@@ -894,6 +896,13 @@ dom_form_reset(
 		element = (struct dom_element *)node;
 		if (!dom_form_listed(element) || dom_form_owner(element) != form)
 			continue;
+
+		/* A reset control is one the user has not interacted with (:user-valid, :user-invalid). */
+		judged = form_user_judged(element);
+		if (judged)
+			dom_control_set_user_validity(element, 0);
+
+		/* Its value, checkedness or selection goes back to its default. */
 		status = form_reset_control(element);
 		if (status != 0)
 			return status;
@@ -901,6 +910,94 @@ dom_form_reset(
 
 	/* Succeeded: the form's controls have their defaults. */
 	return 0;
+}
+
+/*
+ * Keeps whether the user interacted with a control (it fired change for
+ * the user) or tried to submit its form, which :user-valid and
+ * :user-invalid read.  The styles are computed again when that changes.
+ */
+void
+dom_control_set_user_validity(
+	struct dom_element *element,
+	int value)
+{
+	int interacted;
+
+	/* Any value but zero says the user did. */
+	interacted = 0;
+	if (value != 0)
+		interacted = 1;
+
+	/* The same answer leaves the styles as they are. */
+	if (element->user_validity == interacted)
+		return;
+
+	/* Only styles read it, so no box is made again for it. */
+	element->user_validity = interacted;
+	dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
+}
+
+/*
+ * Marks every input, textarea and select a form owns as one the user
+ * interacted with, when a submission of the form is tried.
+ */
+void
+dom_form_set_user_validity(
+	struct dom_element *form)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_element *element;
+	struct dom_element *owner;
+	int listed;
+	int judged;
+
+	/* Each listed control of the form's own tree that it owns (a form attribute counts). */
+	root = form_root(&form->node);
+	for (node = root; node != NULL; node = form_next(node, root)) {
+		/* Only an element can be a control. */
+		if (node->type != DOM_ELEMENT)
+			continue;
+
+		/* Only an element a form lists can be owned by it. */
+		element = (struct dom_element *)node;
+		listed = dom_form_listed(element);
+		if (!listed)
+			continue;
+
+		/* A control that another form owns, or none does, is left. */
+		owner = dom_form_owner(element);
+		if (owner != form)
+			continue;
+
+		/* A button or a fieldset is never one :user-valid or :user-invalid matches. */
+		judged = form_user_judged(element);
+		if (judged)
+			dom_control_set_user_validity(element, 1);
+	}
+}
+
+/* Tells whether an element is one :user-valid and :user-invalid can match: an input, a textarea or a select. */
+static int
+form_user_judged(
+	const struct dom_element *element)
+{
+	int html;
+
+	/* An input. */
+	html = form_html(element, DOM_TAG_INPUT);
+	if (html)
+		return 1;
+
+	/* A textarea. */
+	html = form_html(element, DOM_TAG_TEXTAREA);
+	if (html)
+		return 1;
+
+	/* A select, or no control of the three. */
+	html = form_html(element, DOM_TAG_SELECT);
+	return html;
 }
 
 /* Puts one control back to its default (an input, a textarea or a select; another has no state to reset). */

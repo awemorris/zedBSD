@@ -236,8 +236,9 @@ control_selected_by(
 }
 
 /*
- * Tells how a control stands to the :valid and :invalid of its document's
- * sheets (0 when no sheet asks), or less than 0 when that is not known.
+ * Tells how a control stands to the :valid, :invalid, :user-valid and
+ * :user-invalid of its document's sheets (0 when no sheet asks), or less
+ * than 0 when that is not known.
  */
 static int
 control_validity(
