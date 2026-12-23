@@ -21,6 +21,15 @@ The file is freed when its last name is gone and no process has it open.
 It cannot remove a directory (see
 .BR rmdir (2)).
 .PP
+A slash after the last component says that the name is a directory, so
+.B unlink
+removes nothing through such a path.
+A file, or a symbolic link (one that points to a directory included), fails
+with
+.BR ENOTDIR ,
+and a directory fails with
+.BR EPERM .
+.PP
 .B unlinkat
 resolves a relative
 .I path
@@ -112,7 +121,9 @@ is empty.
 .B ENOTDIR
 A component of
 .I path
-other than the last is not a directory.
+other than the last is not a directory, or
+.I path
+ends in a slash and its last component is not a directory.
 For
 .BR unlinkat ,
 .I path

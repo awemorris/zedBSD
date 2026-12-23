@@ -42,6 +42,11 @@ the umask of the calling process and the credentials of the caller.
 The path must not be empty, must be shorter than 108 bytes and must be
 terminated by a NUL.
 A socket that is already bound cannot be bound again.
+No socket file is made at a path that ends in a slash: the call fails with
+.B ENOENT
+when the name is free and with
+.B EEXIST
+when it is taken.
 .PP
 For
 .B AF_INET
