@@ -2009,7 +2009,11 @@ flex_measure_box(
 	return measure->items[index].box;
 }
 
-/* Measures one item's hypothetical main size (layout_loop): it writes the item, its box and what is below it. */
+/*
+ * Measures one item's hypothetical main size (layout_loop).  It writes the item, its box and what is below it; of
+ * the container only what layout_fork takes care of: that the records of the boxes above the item no longer hold
+ * (layout_memo_touch), and the line store an anonymous item takes from the container's element (layout_reuse_store).
+ */
 static int
 flex_measure_item(
 	struct layout_tree *tree,
