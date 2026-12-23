@@ -227,6 +227,8 @@ struct layout_ahead {
 	enum layout_ahead_mode mode;
 	int log;
 	int images;
+	/* Whether the pass builds the content that content-visibility hidden skips too. */
+	int unskip;
 	/* Whether the engine kept no style when a build began: only then can the styles all be computed ahead. */
 	int fresh;
 	/* How many differences between a lane's style and the engine's were told. */
@@ -386,6 +388,7 @@ layout_ahead_open(
 	struct dom_document *document,
 	enum layout_ahead_pass pass,
 	int images,
+	int unskip,
 	struct layout_ahead **ahead)
 {
 	struct layout_ahead *opened;
@@ -417,6 +420,7 @@ layout_ahead_open(
 	opened->mode = mode;
 	opened->log = log;
 	opened->images = images;
+	opened->unskip = unskip;
 	opened->profile = profile;
 	opened->fresh = 0;
 	if (pass == LAYOUT_AHEAD_BUILD && css_engine_kept_styles(css) == 0U)
@@ -2475,6 +2479,10 @@ ahead_children_wanted(
 	layout_kind_of(element, given, 0, 0, &kind);
 	if (kind.replaced || kind.is_iframe || kind.is_loaded_object || kind.is_bare)
 		return AHEAD_BELOW_NONE;
+
+	/* A build for what is asked of skipped content skips none. */
+	if (ahead->unskip)
+		return AHEAD_BELOW_ALL;
 
 	/* The content of a box with content-visibility hidden is skipped; an item of a flex or grid container is a block (one whose parent is display: contents is not told, and has its children's styles computed for nothing). */
 	item = !kind.out_of_flow && (parent_style->display == CSS_DISPLAY_FLEX || parent_style->display == CSS_DISPLAY_INLINE_FLEX ||
