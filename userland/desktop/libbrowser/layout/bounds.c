@@ -50,6 +50,8 @@ struct bounds_gap {
 static void bounds_walk(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
 static void bounds_lines(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static layout_unit bounds_hang_pulled(const struct layout_line *line);
+static layout_unit bounds_hang_step(const struct layout_fragment *fragment, layout_unit *pushed, layout_unit *pulled);
 static const struct layout_box *bounds_start(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node);
 static const struct layout_box *bounds_find(const struct layout_box *box, const struct dom_node *node, int depth);
 static void bounds_line_walk(struct bounds_memo *memo, const struct layout_box *box, const struct dom_node *node, const struct layout_box *own, int culled, int wbr, struct layout_rect *rects, size_t max, size_t *count, int depth);
@@ -288,6 +290,9 @@ bounds_lines(
 	layout_unit top;
 	layout_unit x;
 	layout_unit y;
+	layout_unit shift;
+	layout_unit pushed;
+	layout_unit pulled;
 	size_t index;
 	size_t item;
 	int inside;
@@ -299,10 +304,13 @@ bounds_lines(
 	/* Each fragment of each line whose box is the node's. */
 	for (index = 0; index < box->line_count; index++) {
 		line = &box->lines[index];
+		pushed = 0;
+		pulled = bounds_hang_pulled(line);
 
 		/* Each actual fragment may contribute only its selected native node descendants. */
 		for (item = 0; item < line->fragment_count; item++) {
 			fragment = &line->fragments[item];
+			shift = bounds_hang_step(fragment, &pushed, &pulled);
 
 			/* A fragment of another node's text is passed by. */
 			inside = 0;
@@ -314,13 +322,13 @@ bounds_lines(
 			/* Vertical lines advance in physical y and occupy their line's physical x band. */
 			if (box->vertical_inline) {
 				x = left + line->y;
-				y = top + line->left + fragment->x;
-				bounds_add(rect, found, x, y, line->height, fragment->width);
+				y = top + line->left + fragment->x + shift;
+				bounds_add(rect, found, x, y, line->height, fragment->width + fragment->hang);
 				continue;
 			}
 
 			/* The fragment's run, from its ascent above the baseline to its descent below. */
-			x = left + line->left + fragment->x;
+			x = left + line->left + fragment->x + shift;
 			y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
 
 			/* An inline replaced box's piece is its margin box: the box itself is inside the margins, as large as its transform scaled it. */
@@ -331,7 +339,7 @@ bounds_lines(
 				    piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM]);
 				continue;
 			}
-			bounds_add(rect, found, x, y, fragment->width, fragment->ascent + fragment->descent);
+			bounds_add(rect, found, x, y, fragment->width + fragment->hang, fragment->ascent + fragment->descent);
 		}
 	}
 
@@ -405,6 +413,44 @@ bounds_add(
 
 	/* Succeeded: the positive union includes this native rectangle. */
 	return;
+}
+
+/*
+ * Starts the walk of a line's fragments for bounds_hang_step: how much white space hangs past the line's end in its
+ * right-to-left runs.
+ */
+static layout_unit
+bounds_hang_pulled(
+	const struct layout_line *line)
+{
+	layout_unit pulled;
+	size_t item;
+
+	pulled = 0;
+	for (item = 0; item < line->fragment_count; item++) {
+		if (line->fragments[item].level == 1)
+			pulled += line->fragments[item].hang;
+	}
+	return pulled;
+}
+
+/*
+ * Steps over the next fragment of a line, in order, and tells how far it is from its place when the white space
+ * hanging past the line's end takes its whole width (as layout_text_rects places it): what hangs up to the fragment
+ * (to its left, itself included) pushes it right, and what hangs after it in a right-to-left run pulls it left; its
+ * own hang is counted once, so it comes off.  The fragment is then fragment->hang wider.
+ */
+static layout_unit
+bounds_hang_step(
+	const struct layout_fragment *fragment,
+	layout_unit *pushed,
+	layout_unit *pulled)
+{
+	if (fragment->level == 1)
+		*pulled -= fragment->hang;
+	else
+		*pushed += fragment->hang;
+	return *pushed - *pulled - fragment->hang;
 }
 
 /*
@@ -1340,6 +1386,9 @@ bounds_line_walk(
 	layout_unit top;
 	layout_unit x;
 	layout_unit y;
+	layout_unit shift;
+	layout_unit pushed;
+	layout_unit pulled;
 	size_t index;
 	size_t item;
 	size_t next;
@@ -1364,8 +1413,11 @@ bounds_line_walk(
 			if (wbr && index > 0 && box->lines[index - 1U].break_box != NULL && box->lines[index - 1U].break_box->kind == LAYOUT_LINE_BREAK)
 				last = box->lines[index - 1U].break_box;
 			memset(&rect, 0, sizeof(rect));
+			pushed = 0;
+			pulled = bounds_hang_pulled(line);
 			for (item = 0; item < line->fragment_count; item++) {
 				fragment = &line->fragments[item];
+				shift = bounds_hang_step(fragment, &pushed, &pulled);
 
 				/* The word breaks of a culled node between this piece and the one before end the run before them. */
 				if (wbr && fragment->box != NULL && fragment->box != box && fragment->edge == 0) {
@@ -1397,13 +1449,13 @@ bounds_line_walk(
 				previous = unit;
 				if (box->vertical_inline) {
 					x = left + line->y;
-					y = top + line->left + fragment->x;
-					bounds_add(&rect, &found, x, y, line->height, fragment->width);
+					y = top + line->left + fragment->x + shift;
+					bounds_add(&rect, &found, x, y, line->height, fragment->width + fragment->hang);
 					continue;
 				}
-				x = left + line->left + fragment->x;
+				x = left + line->left + fragment->x + shift;
 				y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
-				bounds_add(&rect, &found, x, y, fragment->width, fragment->ascent + fragment->descent);
+				bounds_add(&rect, &found, x, y, fragment->width + fragment->hang, fragment->ascent + fragment->descent);
 			}
 			if (found != 0)
 				bounds_put(tree, box, line, culled ? previous : own, &rect, rects, max, count);
