@@ -738,6 +738,7 @@ block_content(
 	/* The margins the content may collapse with. */
 	box->collapsed_top = box->margin[CSS_TOP];
 	box->collapsed_bottom = box->margin[CSS_BOTTOM];
+	box->margins_apart = 0;
 
 	/* The flex items, the grid items, the lines, or the children. */
 	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) {
@@ -1101,9 +1102,13 @@ block_children(
 		child_top = child->collapsed_top;
 		child_bottom = child->collapsed_bottom;
 
-		/* An empty block's margins collapse through it into the margin carried on. */
+		/*
+		 * An empty block's margins collapse through it into the margin carried on; the root of a formatting context
+		 * keeps its margins apart, as one with content does, and so does a block with such a child.
+		 */
 		empty = 0;
-		if (child->height == 0 && child->border[CSS_TOP] == 0 && child->border[CSS_BOTTOM] == 0 &&
+		if (!own_context && !child->margins_apart && child->height == 0 &&
+		    child->border[CSS_TOP] == 0 && child->border[CSS_BOTTOM] == 0 &&
 		    child->padding[CSS_TOP] == 0 && child->padding[CSS_BOTTOM] == 0)
 			empty = 1;
 
@@ -1161,6 +1166,7 @@ block_children(
 	/* A box whose children were all empty collapses its own margins too. */
 	if (first && collapse_top && collapse_bottom)
 		box->collapsed_top = block_collapse(box->collapsed_top, pending);
+	box->margins_apart = (unsigned char)!first;
 
 	/* Succeeded: the children are placed. */
 	return 0;

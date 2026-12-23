@@ -4013,7 +4013,10 @@ style_canonical_shape(
 	return status;
 }
 
-/* Puts an offset-path, offset-position or offset-anchor in its canonical form (another property's value as it is). */
+/*
+ * Puts an offset-path, offset-position, offset-anchor, object-position or transform-origin in its canonical form
+ * (another property's value as it is).
+ */
 static int
 style_canonical_offset(
 	struct vm_realm *realm,
@@ -4027,7 +4030,9 @@ style_canonical_offset(
 
 	*out = value;
 	if ((!vm_string_equal_ascii(name, "offset-path") && !vm_string_equal_ascii(name, "offset-position") &&
-	    !vm_string_equal_ascii(name, "offset-anchor")) || style_wide_keyword(value))
+	    !vm_string_equal_ascii(name, "offset-anchor") && !vm_string_equal_ascii(name, "object-position") &&
+	    !vm_string_equal_ascii(name, "transform-origin") && !vm_string_equal_ascii(name, "-webkit-transform-origin")) ||
+	    style_wide_keyword(value))
 		return 0;
 	wb_units_init(&canonical);
 	status = css_offset_canonical(name, value, &canonical, &handled);

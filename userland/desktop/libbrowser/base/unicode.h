@@ -65,4 +65,12 @@ int wb_case_is_cased(uint32_t code_point);
 int wb_case_is_ignorable(uint32_t code_point);
 uint32_t wb_case_title(uint32_t code_point);
 
+/* Bidirectional classes (unicode.c): the ones a line's order and the direction of dir=auto tell apart. */
+#define WB_BIDI_NEUTRAL		0	/* whitespace, punctuation, symbols, marks */
+#define WB_BIDI_LEFT		1	/* L */
+#define WB_BIDI_NUMBER		2	/* EN */
+#define WB_BIDI_RIGHT		3	/* R and AL, and what only comes with them */
+#define WB_BIDI_ARABIC		4	/* AN: the Arabic-Indic digits and their separators */
+int wb_bidi_class(uint32_t code_point);
+
 #endif

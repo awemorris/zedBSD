@@ -395,8 +395,7 @@ page_destroy(
 		layout_release(&page->previous_layout);
 	if (page->child_tree_on)
 		layout_release(&page->child_tree);
-	if (page->unskipped_on)
-		layout_release(&page->unskipped_tree);
+	page_unskipped_release(page);
 	if (page->transition_on)
 		layout_transition_release(&page->transition);
 	if (page->text_open)
@@ -1834,10 +1833,7 @@ page_layout_run(
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
-	if (page->unskipped_on) {
-		layout_release(&page->unskipped_tree);
-		page->unskipped_on = 0;
-	}
+	page_unskipped_release(page);
 
 	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
 	page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
@@ -2149,26 +2145,14 @@ page_layout_work(
 }
 
 /*
- * Gives the page's style engines the color schemes its document's color-scheme meta asks for (the first meta of the head with
- * that name and a content that gives a scheme; the document is read again only when a meta changed since).
+ * Gives the page's style engines the color schemes its document's color-scheme meta asks for (bind_document_color_scheme;
+ * the document is read again only when a meta changed since).
  */
 static void
 page_update_color_scheme(
 	struct page *page)
 {
-	static const char name[] = "color-scheme";
 	struct dom_document *document;
-	struct dom_node *walk;
-	struct dom_node *head;
-	const struct dom_element *root;
-	const struct dom_element *element;
-	const struct vm_string *value;
-	uint16_t units[256];
-	size_t length;
-	size_t index;
-	unsigned bits;
-	unsigned c;
-	int same;
 
 	document = page->document;
 	if (document == NULL)
@@ -2176,51 +2160,7 @@ page_update_color_scheme(
 	if (!page->scheme_valid || page->scheme_seen != document->meta_generation) {
 		page->scheme_valid = 1;
 		page->scheme_seen = document->meta_generation;
-		page->scheme_bits = 0U;
-
-		/* Only the children of the head of the <html> element count. */
-		root = bind_first_element_child(&document->node);
-		head = NULL;
-		if (root != NULL && dom_element_is(&root->node, DOM_NS_HTML, DOM_TAG_HTML)) {
-			for (walk = root->node.first_child; walk != NULL && head == NULL; walk = walk->next) {
-				if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_HEAD))
-					head = walk;
-			}
-		}
-		for (walk = head == NULL ? NULL : head->first_child; walk != NULL; walk = walk->next) {
-			if (walk->type != DOM_ELEMENT)
-				continue;
-			element = (const struct dom_element *)walk;
-			if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_META)
-				continue;
-
-			/* name is color-scheme, in any case. */
-			value = dom_attribute_ascii(element, "name");
-			if (value == NULL || value->length != sizeof(name) - 1U)
-				continue;
-			same = 1;
-			for (index = 0; index < sizeof(name) - 1U && same; index++) {
-				c = vm_string_at(value, index);
-				if (c >= 'A' && c <= 'Z')
-					c += 'a' - 'A';
-				same = c == (unsigned)name[index];
-			}
-			if (!same)
-				continue;
-
-			/* The first one whose content gives a scheme decides; one that gives none is skipped. */
-			value = dom_attribute_ascii(element, "content");
-			if (value == NULL || value->length > sizeof(units) / sizeof(units[0]))
-				continue;
-			length = value->length;
-			for (index = 0; index < length; index++)
-				units[index] = vm_string_at(value, index);
-			bits = css_color_scheme_bits(units, length);
-			if (bits == 0U)
-				continue;
-			page->scheme_bits = bits;
-			break;
-		}
+		page->scheme_bits = bind_document_color_scheme(document);
 	}
 	if (page->css != NULL)
 		css_engine_set_page_color_scheme(page->css, page->scheme_bits);
@@ -6956,6 +6896,9 @@ page_append_length(
 		break;
 	case CSS_UNIT_CALC:
 		error = wb_buffer_printf(out, "calc#%u(at0=%.2fpx)", (unsigned int)length->value, (double)length->offset);
+		break;
+	case CSS_UNIT_CALC_MIX:
+		error = wb_buffer_printf(out, "calcmix#%u(share=%.3f)", (unsigned int)length->value, (double)length->offset);
 		break;
 	case CSS_UNIT_AUTO:
 		error = wb_buffer_append_string(out, "auto");

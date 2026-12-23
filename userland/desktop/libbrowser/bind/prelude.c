@@ -332,10 +332,13 @@ prelude_set_url(
 	/* The frame's document, or the page's host, takes the new URL. */
 	if (window->owned) {
 		url = vm_string_from_utf8(window->document->heap, wb_buffer_string(&text), text.length);
-		if (url == NULL)
+		if (url == NULL) {
 			status = ENOMEM;
-		else
+		} else {
+			/* What the document's base URL is made of changed with it. */
 			window->document->resource_url = url;
+			window->document->url_epoch++;
+		}
 	} else {
 		status = window->host.url_set(window->host.context, wb_buffer_string(&text), text.length);
 	}

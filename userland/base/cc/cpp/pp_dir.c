@@ -893,8 +893,10 @@ pp_next(
 	for (;;) {
 		found = pp_read_raw(pp, token);
 
-		/* The changes of file met so far come before this token; a lookahead for a macro's parenthesis may meet more after it. */
-		pp->file_changes_before = pp->file_changes.count;
+		/* The changes of file met so far come before this token, but those a lookahead met after a token it put back; a lookahead for a macro's parenthesis may meet more after it. */
+		pp->file_changes_before = 0;
+		if (pp->raw_changes_after < pp->file_changes.count)
+			pp->file_changes_before = pp->file_changes.count - pp->raw_changes_after;
 
 		/* Reports an error that stopped the run while the token was read. */
 		if (pp->stopped)
@@ -1093,6 +1095,9 @@ pp_read_raw(
 	int hash;
 	int found;
 
+	/* A token of a file comes after every change of file met so far. */
+	pp->raw_changes_after = 0;
+
 	for (;;) {
 		/* Reads pushed tokens first, dropping each context once it is used up. */
 		while (pp->contexts != NULL) {
@@ -1101,6 +1106,7 @@ pp_read_raw(
 				pushed = zc_vec_at(&context->tokens, context->position);
 				*token = *pushed;
 				context->position++;
+				pp->raw_changes_after = context->changes_after;
 				return 1;
 			}
 
@@ -1135,6 +1141,10 @@ pp_read_raw(
 			if (lexed > 0) {
 				/* A '#' that starts a line begins a directive, which leaves no token. */
 				hash = is_hash(token);
+
+				/* In preprocessed input a '#' after white space is text: the output writes a '#' that a macro made so. */
+				if (pp->options->preprocessed != 0 && (token->flags & PP_TOKEN_LEADING_SPACE) != 0)
+					hash = 0;
 				if (hash && (token->flags & PP_TOKEN_LINE_START) != 0) {
 					read_directive(pp, token);
 				} else {
@@ -1195,6 +1205,20 @@ pp_unread(
 	const struct pp_token *tokens,
 	size_t count)
 {
+	pp_unread_after(pp, tokens, count, 0);
+}
+
+/*
+ * Pushes tokens to be read again before anything else, which were read
+ * before the last changes_after changes of file that are still to be written.
+ */
+void
+pp_unread_after(
+	struct pp_state *pp,
+	const struct pp_token *tokens,
+	size_t count,
+	size_t changes_after)
+{
 	struct pp_context *context;
 	struct pp_token *copy;
 	size_t index;
@@ -1203,6 +1227,7 @@ pp_unread(
 	context = zc_xmalloc(sizeof(*context));
 	zc_vec_init(&context->tokens, sizeof(struct pp_token));
 	context->position = 0;
+	context->changes_after = changes_after;
 	for (index = 0; index < count; index++) {
 		copy = zc_vec_push(&context->tokens);
 		*copy = tokens[index];
@@ -1451,7 +1476,7 @@ read_directive(
 	if (status <= 0)
 		return 0;
 
-	/* Preprocessed input has only line markers and #pragma. */
+	/* Preprocessed input has only line markers, #pragma, and the #define and #undef lines that -dD keeps. */
 	if (pp->options->preprocessed != 0 && is_skipped == 0) {
 		kind = find_directive(&name, pp->options->standard);
 		if (name.kind == PP_TOKEN_PP_NUMBER) {
@@ -1460,6 +1485,9 @@ read_directive(
 			directive_line(pp, &loc, 1);
 		} else if (kind == DIRECTIVE_PRAGMA) {
 			directive_pragma(pp, &loc);
+		} else if (kind == DIRECTIVE_DEFINE || kind == DIRECTIVE_UNDEF) {
+			/* No macro is expanded again, so the definition is dropped. */
+			pp_lex_skip_line(pp, source);
 		} else {
 			zc_error(pp->diag, &loc, "preprocessing directive in preprocessed input");
 			pp_lex_skip_line(pp, source);
@@ -1632,6 +1660,9 @@ directive_include(
 	name = NULL;
 	angled = 0;
 	directive = (next != 0) ? "include_next" : "include";
+
+	/* Ends the search for the '(' of a function-like macro named before the line, even when no file is read; the file is preprocessed on its own. */
+	pp->file_crossings++;
 
 	/* #include_next is an extension of the language; in the main file it searches from the start, as #include does. */
 	start = 0;
@@ -2733,10 +2764,11 @@ pop_source(
 		zc_hash_put(&pp->guard_macros, source->path, strlen(source->path), slot);
 	}
 
-	/* Returns to the file that included it; leaving a file whose text is dropped is no change of the output's file. */
+	/* Returns to the file that included it, which ends the search for the '(' of a macro named in the file left; leaving a file whose text is dropped is no change of the output's file. */
 	dropped = source->drop_text;
 	pp->source = source->parent;
 	pp_source_free(source);
+	pp->file_crossings++;
 	if (pp->keep_file_changes != 0 && pp->source != NULL && dropped == 0) {
 		struct pp_file_change *change;
 		struct zc_loc back;

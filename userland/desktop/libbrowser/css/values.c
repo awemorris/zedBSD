@@ -4692,9 +4692,10 @@ done:
 }
 
 /*
- * Writes the position the tokens between two indexes make (an offset-position, an offset-anchor or the start of a ray)
- * in the canonical form of a basic shape's center: both parts, the horizontal one first.  *known is cleared for a
- * position it does not know, which the caller keeps as written.
+ * Writes the position the tokens between two indexes make (an offset-position, an offset-anchor, an object-position,
+ * a transform-origin or the start of a ray) in the canonical form of a basic shape's center: both parts, the
+ * horizontal one first.  With depth, a third component is a transform-origin's depth, written after them.  *known is
+ * cleared for a position it does not know, which the caller keeps as written.
  */
 int
 css_position_canonical(
@@ -4702,17 +4703,32 @@ css_position_canonical(
 	const struct css_token *tokens,
 	size_t start,
 	size_t end,
+	int depth,
 	struct wb_units *out,
 	int *known)
 {
 	struct shape_item items[SHAPE_ITEMS];
 	size_t count;
+	int error;
 
 	if (!shape_collect(units, tokens, start, end, 0, items, &count) || count == 0) {
 		*known = 0;
 		return 0;
 	}
-	return shape_write_position(out, items, count, known);
+	if (!depth || count != 3U)
+		return shape_write_position(out, items, count, known);
+
+	/* The two parts of the position, then the depth. */
+	if (items[2].kind != SHAPE_VALUE) {
+		*known = 0;
+		return 0;
+	}
+	error = shape_write_position(out, items, 2U, known);
+	if (error == 0 && *known)
+		error = shape_put(out, " ");
+	if (error == 0 && *known)
+		error = shape_put(out, items[2].text);
+	return error;
 }
 
 /*
@@ -14770,7 +14786,7 @@ values_clip_shape(
 	for (index = 0; index < components; index++) {
 		token = &tokens[starts[index]];
 
-		/* A reference box; for a CSS box, fill-box is the content box and stroke-box and view-box the border box (css-box-4). */
+		/* A reference box, kept as written (layout reads fill-box, stroke-box and view-box as CSS boxes). */
 		if (token->type == CSS_TOKEN_IDENT) {
 			if (have_box)
 				return EINVAL;
@@ -14779,10 +14795,15 @@ values_clip_shape(
 				shape->box = CSS_SHAPE_MARGIN_BOX;
 			else if (css_ident_equal(token, "padding-box"))
 				shape->box = CSS_SHAPE_PADDING_BOX;
-			else if (css_ident_equal(token, "content-box") || css_ident_equal(token, "fill-box"))
+			else if (css_ident_equal(token, "content-box"))
 				shape->box = CSS_SHAPE_CONTENT_BOX;
-			else if (!css_ident_equal(token, "border-box") && !css_ident_equal(token, "stroke-box") &&
-			    !css_ident_equal(token, "view-box"))
+			else if (css_ident_equal(token, "fill-box"))
+				shape->box = CSS_SHAPE_FILL_BOX;
+			else if (css_ident_equal(token, "stroke-box"))
+				shape->box = CSS_SHAPE_STROKE_BOX;
+			else if (css_ident_equal(token, "view-box"))
+				shape->box = CSS_SHAPE_VIEW_BOX;
+			else if (!css_ident_equal(token, "border-box"))
 				return EINVAL;
 			continue;
 		}
