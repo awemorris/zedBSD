@@ -4311,10 +4311,9 @@ grid_lay_item(
 	if (content < 0)
 		content = 0;
 
-	/* The layout at that width. */
-	own->box_sizing = CSS_BOX_SIZING_CONTENT;
+	/* The layout at that width (a border box under border-box, so the heights keep their own sizing). */
 	own->width.unit = CSS_UNIT_PX;
-	own->width.value = layout_to_px(content);
+	own->width.value = layout_to_px(content + sizing);
 	own->width.offset = 0;
 	own->min_width.unit = CSS_UNIT_PX;
 	own->min_width.value = 0;
@@ -4336,6 +4335,9 @@ grid_lay_item(
 			own->height.unit = CSS_UNIT_PX;
 			own->height.value = layout_to_px((layout_unit)((float)content * (float)ratio_height / (float)ratio_width));
 			own->height.offset = 0;
+			if (saved.box_sizing == CSS_BOX_SIZING_BORDER)
+				own->height.value += layout_to_px(item->border[CSS_TOP] + item->padding[CSS_TOP] +
+				    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM]);
 		}
 	}
 	error = layout_block(tree, item, width);
