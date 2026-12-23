@@ -1289,6 +1289,7 @@ browser_view_go(
 {
 	static const char resend[] = "The page is the answer to a form that was sent; it is not sent again.";
 	size_t index;
+	size_t slot;
 	int possible;
 	int error;
 	int windowed;
@@ -1322,6 +1323,16 @@ browser_view_go(
 	if (steps == 0 && view->history_posted[index]) {
 		view_console(view, 1, resend, sizeof(resend) - 1U);
 		return 0;
+	}
+
+	/* A step whose page is neither kept nor to be asked for again fails at once: the page shown stays, and its refresh with it. */
+	for (slot = 0; slot < view->kept_count; slot++) {
+		if (view->kept[slot].index == index)
+			break;
+	}
+	if (steps != 0 && view->history_posted[index] && slot == view->kept_count) {
+		view_failed(view, view->history[index], ECANCELED, resend);
+		return ECANCELED;
 	}
 
 	/* The page shown hears beforeunload, which may give its step another URL (replaceState) for the reload to go to. */

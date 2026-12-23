@@ -2586,11 +2586,6 @@ frame_load_activate(
 		return frame_load_object_failed(load);
 	}
 
-	/* A 204 or 205 response says there is no document to show: a navigated frame keeps the one it has. */
-	if (load->element->tag != DOM_TAG_OBJECT && !load->blank && !load->srcdoc && (load->response.status == 204 || load->response.status == 205)) {
-		frame_load_drop_handover(load);
-		return 0;
-	}
 	if (load->element->tag == DOM_TAG_OBJECT && !load->blank &&
 	    (load->response.status < 200 || load->response.status > 299))
 		return frame_load_object_failed(load);
@@ -2630,6 +2625,12 @@ frame_load_activate(
 			error = bind_csp_form_redirected(load->page->windows, load->rules, wb_buffer_string(&load->response.url), &told);
 			if (error != 0)
 				return error;
+		}
+
+		/* A 204 or 205 response says there is no document to show: a navigated frame keeps the one it has. */
+		if (load->element->tag != DOM_TAG_OBJECT && (load->response.status == 204 || load->response.status == 205)) {
+			frame_load_drop_handover(load);
+			return 0;
 		}
 
 		/* The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent. */
