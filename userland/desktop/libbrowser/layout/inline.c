@@ -316,9 +316,9 @@ static int inline_isolates(const struct layout_box *box);
 static const struct layout_box *inline_isolate_at(const struct layout_box *inner, int depth, int want);
 static int inline_level_of(int class, int e);
 static int inline_neutral_level(const unsigned char *kind, const unsigned char *depth, size_t from, size_t to, size_t index, size_t next, int d, int e, int sos, int eos);
-static void inline_resolve(const struct layout_line *line, unsigned char *kind, const unsigned char *depth, const struct layout_box *const *inner, unsigned char *level, unsigned char *cut, size_t from, size_t to, int d, int e, int sos, int eos, const struct layout_box *owner);
+static void inline_resolve(const struct layout_line *line, unsigned char *kind, const unsigned char *depth, const struct layout_box *const *inner, unsigned char *level, unsigned char *cut, size_t count, size_t from, size_t to, int d, int e, int sos, int eos, const struct layout_box *owner);
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
-static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, int base, unsigned char *before, unsigned char *after);
+static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, int base, int isolates, unsigned char *before, unsigned char *after);
 static int inline_holds_right(const struct layout_box *block);
 static int inline_cut_class(const struct layout_box *box, size_t offset, size_t used, uint32_t code_point, int before);
 static int inline_bracket(const uint16_t *text, size_t length);
@@ -2187,7 +2187,7 @@ inline_build_lines(
 		if (bidi_store == NULL)
 			return ENOMEM;
 		bidi_context.base = inline_reorders(box) ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT;
-		inline_bidi_fill(pieces, count, bidi_context.base, bidi_store, bidi_store + count + 1U);
+		inline_bidi_fill(pieces, count, bidi_context.base, isolates, bidi_store, bidi_store + count + 1U);
 		bidi_context.before = bidi_store;
 		bidi_context.after = bidi_store + count + 1U;
 		bidi_context.isolates = isolates;
@@ -3621,13 +3621,14 @@ inline_bracket(
  * inline_bidi_context) in one pass forwards and one backwards, so a line asks
  * for it without reading the pieces around it again.  A forced break ends a
  * paragraph; inline box edges and atomic boxes carry no class.  base is the
- * paragraphs' direction.
+ * paragraphs' direction.  The text of an isolating box (when isolates) is no part of the context outside it.
  */
 static void
 inline_bidi_fill(
 	const struct inline_piece *pieces,
 	size_t count,
 	int base,
+	int isolates,
 	unsigned char *before,
 	unsigned char *after)
 {
@@ -3647,7 +3648,7 @@ inline_bidi_fill(
 		}
 		if (pieces[index].edge != 0 || pieces[index].text == NULL)
 			continue;
-		if (inline_isolate_of(pieces[index].box, 0, &first) != NULL)
+		if (isolates && inline_isolate_of(pieces[index].box, 0, &first) != NULL)
 			continue;
 		inline_bidi_scan(pieces[index].text, pieces[index].length, &first, &last, &kind);
 		if (last != INLINE_BIDI_NEUTRAL)
@@ -3661,7 +3662,8 @@ inline_bidi_fill(
 	for (index = count; index > 0; index--) {
 		if (pieces[index - 1U].forced_break) {
 			state = INLINE_BIDI_NEUTRAL;
-		} else if (pieces[index - 1U].edge == 0 && pieces[index - 1U].text != NULL && inline_isolate_of(pieces[index - 1U].box, 0, &first) == NULL) {
+		} else if (pieces[index - 1U].edge == 0 && pieces[index - 1U].text != NULL &&
+		    (!isolates || inline_isolate_of(pieces[index - 1U].box, 0, &first) == NULL)) {
 			inline_bidi_scan(pieces[index - 1U].text, pieces[index - 1U].length, &first, &last, &kind);
 			if (first != INLINE_BIDI_NEUTRAL)
 				state = first;
@@ -3883,7 +3885,7 @@ inline_neutral_level(
 }
 
 /*
- * Gives the pieces from up to to that are d isolating boxes deep (owner is the innermost of them, NULL at depth 0) their
+ * Gives the pieces from up to to (of the count of the line's pieces) that are d isolating boxes deep (owner is the innermost of them, NULL at depth 0) their
  * levels at embedding level e, between sos and eos.  The pieces deeper in are skipped as neutrals; each run of them in one
  * isolating box is resolved in turn inside it, and the levels of the isolate's start and end are put in cut (the one at the
  * start of a piece, lowered if one is there already).
@@ -3896,6 +3898,7 @@ inline_resolve(
 	const struct layout_box *const *inner,
 	unsigned char *level,
 	unsigned char *cut,
+	size_t count,
 	size_t from,
 	size_t to,
 	int d,
@@ -3931,7 +3934,7 @@ inline_resolve(
 	}
 
 	/* The paired brackets take a strong class from what they hold (rule N0). */
-	inline_reorder_pairs(line, line->fragment_count, kind, sos, (e & 1) ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT, depth, d, from, to);
+	inline_reorder_pairs(line, count, kind, sos, (e & 1) ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT, depth, d, from, to);
 
 	/* What follows: a European number is read with the last strong class, an Arabic one as right-to-left, a neutral as the level's direction. */
 	if (eos == INLINE_BIDI_ARABIC)
@@ -3964,7 +3967,7 @@ inline_resolve(
 			cut[next] = (unsigned char)strong;
 		dir = isolate->style->direction == CSS_DIRECTION_RTL ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT;
 		inner_e = dir == INLINE_BIDI_RIGHT ? ((e & 1) ? e + 2 : e + 1) : ((e & 1) ? e + 1 : e + 2);
-		inline_resolve(line, kind, depth, inner, level, cut, index, next, d + 1, inner_e, dir, dir, isolate);
+		inline_resolve(line, kind, depth, inner, level, cut, count, index, next, d + 1, inner_e, dir, dir, isolate);
 	}
 }
 
@@ -3973,16 +3976,20 @@ inline_resolve(
  * algorithm's rules W7, N0, N1, N2, I1, I2 and L2 for the pieces, which are
  * whole runs of text or atomic boxes, each of one class except a run of
  * neutrals; the paired brackets of the line are solved by rule N0 first, the
- * ones whose pair is on another line are neutral).  The context beside the line, up to the
- * paragraph's ends, and the paragraph's direction come from bidi: a European
- * number after left-to-right text is left-to-right text (an Arabic one stays a
- * number); what is neutral between two left-to-right pieces is left-to-right,
- * between two right-to-left ones (a number counts as one) right-to-left, and
- * the rest takes the paragraph's direction.  Right-to-left text is at level 1,
- * so its pieces run from the right (the painting turns the characters of a
- * piece at that level); left-to-right text is at 2 in a right-to-left
- * paragraph and 0 in a left-to-right one, and a number that stayed one at 2.
- * piece_start and piece_end bound the line's pieces.
+ * ones whose pair is on another line are neutral).  The context beside the
+ * line, up to the paragraph's ends, and the paragraph's direction come from
+ * bidi.  The pieces in an isolating inline box (unicode-bidi: isolate) are
+ * resolved apart from the text around it, inside it at a level of its own
+ * direction (inline_resolve), and the box counts as a neutral outside it.
+ * At a level, a European number after left-to-right text is left-to-right
+ * text (an Arabic one stays a number); what is neutral between two
+ * left-to-right pieces is left-to-right, between two right-to-left ones (a
+ * number counts as one) right-to-left, and the rest takes the level's
+ * direction.  A piece at an odd level runs from the right (the painting turns
+ * the characters of a piece at an odd level); an even level is left to
+ * right, 0 in a left-to-right paragraph, and a number is above the text of
+ * its level.  Isolates push the levels up (3 and more).  piece_start and
+ * piece_end bound the line's pieces.
  */
 static void
 inline_reorder(
@@ -3997,6 +4004,7 @@ inline_reorder(
 	unsigned char *depth;
 	unsigned char *cut;
 	unsigned char *vlevel;
+	unsigned char swapped;
 	size_t vcount;
 	unsigned char *kind;
 	unsigned char *level;
@@ -4068,8 +4076,6 @@ inline_reorder(
 			continue;
 		if (kind[index] == INLINE_BIDI_LEFT || kind[index] == INLINE_BIDI_RIGHT)
 			strong = kind[index];
-		else if (kind[index] == INLINE_BIDI_NUMBER && strong == INLINE_BIDI_LEFT)
-			strong = INLINE_BIDI_LEFT;
 	}
 
 	/* What follows the line in its paragraph: a European number there is read with the last strong class of this line, an Arabic one as right-to-left. */
@@ -4079,30 +4085,33 @@ inline_reorder(
 		after = strong == INLINE_BIDI_LEFT ? INLINE_BIDI_LEFT : INLINE_BIDI_RIGHT;
 	else if (after == INLINE_BIDI_NEUTRAL)
 		after = base;
-	inline_resolve(line, kind, depth, inner, level, cut, 0, count, 0, low, before, after, NULL);
+	inline_resolve(line, kind, depth, inner, level, cut, count, 0, count, 0, low, before, after, NULL);
 
-	/* An inline box's edge is no character: it goes with the content next to it inside the box. */
+	/*
+	 * An inline box's edge is no character: it goes with the content next to it inside the box (or the edge of an isolating
+	 * box there, which was given its level as a neutral outside the isolate); an isolate's content next to it is the cut at its end.  The edges of isolating boxes keep their level.
+	 */
 	for (index = 0; index < count; index++) {
 		if (line->fragments[index].edge == 0 || inline_isolates(line->fragments[index].box))
 			continue;
 		if (line->fragments[index].edge == 1) {
-			for (at = index + 1U; at < count && line->fragments[at].edge != 0; at++)
+			for (at = index + 1U; at < count && line->fragments[at].edge != 0 && !inline_isolates(line->fragments[at].box); at++)
 				;
 			if (at < count) {
-				level[index] = level[at];
+				level[index] = depth[at] > depth[index] && cut[at] != 255 ? cut[at] : level[at];
 				continue;
 			}
 		}
-		for (at = index; at > 0 && line->fragments[at - 1U].edge != 0; at--)
+		for (at = index; at > 0 && line->fragments[at - 1U].edge != 0 && !inline_isolates(line->fragments[at - 1U].box); at--)
 			;
 		if (at > 0) {
-			level[index] = level[at - 1U];
+			level[index] = depth[at - 1U] > depth[index] && cut[at] != 255 ? cut[at] : level[at - 1U];
 			continue;
 		}
-		for (at = index + 1U; at < count && line->fragments[at].edge != 0; at++)
+		for (at = index + 1U; at < count && line->fragments[at].edge != 0 && !inline_isolates(line->fragments[at].box); at++)
 			;
 		if (at < count)
-			level[index] = level[at];
+			level[index] = depth[at] > depth[index] && cut[at] != 255 ? cut[at] : level[at];
 	}
 
 	order = malloc((count * 2U + 1U) * sizeof(*order));
@@ -4151,9 +4160,9 @@ inline_reorder(
 				at = order[start];
 				order[start] = order[end - 1U];
 				order[end - 1U] = at;
-				x = vlevel[start];
+				swapped = vlevel[start];
 				vlevel[start] = vlevel[end - 1U];
-				vlevel[end - 1U] = (unsigned char)x;
+				vlevel[end - 1U] = swapped;
 				start++;
 				end--;
 			}
