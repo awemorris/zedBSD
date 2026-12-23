@@ -896,7 +896,7 @@ sk_job_cancelled(
 	return portable_atomic_load(&job->abort, PORTABLE_ACQUIRE);
 }
 
-/* The time one command of a job may take: what the operation has left (at least a second). */
+/* The time one command of a job may take: what the operation has left, but not more than a touch's wait. */
 static unsigned
 sk_job_timeout(
 	const struct kl_security_key *operation)
@@ -911,6 +911,8 @@ sk_job_timeout(
 		left = operation->deadline_ms - now;
 	if (left < 1000U)
 		left = 1000U;
+	if (left > SK_TOUCH_MS)
+		left = SK_TOUCH_MS;
 
 	/* Succeeded: the time. */
 	return (unsigned)left;
