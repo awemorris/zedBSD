@@ -3376,7 +3376,24 @@ is operand N, which may carry one of the modifiers
 .B w
 and
 .B b
-(the 32-, 64-, 16- and 8-bit register name) or
+(the 32-, 64-, 16- and 8-bit register name),
+.B h
+(the name of bits 8 to 15:
+.BR %ah ,
+.BR %bh ,
+.B %ch
+or
+.BR %dh ;
+an
+.B r
+operand written with it is put in
+.BR rax ,
+.BR rbx ,
+.B rcx
+or
+.BR rdx ,
+and a constraint or a register variable that names another register is an
+error) or
 .B c
 (a constant without the dollar sign).
 A clobber is a register (the 64-bit names

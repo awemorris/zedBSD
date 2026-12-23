@@ -136,7 +136,8 @@ static const struct error_case error_cases[] = {
 	{ "__asm__(\"x\" : [n] \"=r\"(a) : [n] \"r\"(b));", "duplicate asm operand name 'n'" },
 	{ "__asm__(\"%[z]\" : \"=r\"(a));", "the asm template names no operand 'z'" },
 	{ "__asm__(\"%2\" : \"=r\"(a) : \"r\"(b));", "the asm template names operand 2, but there are 2" },
-	{ "__asm__(\"%h0\" : \"=r\"(a));", "unsupported asm operand modifier 'h'" },
+	{ "__asm__(\"%h0\" : \"=x\"(z));", "the asm operand modifier 'h' does not fit operand 0" },
+	{ "__asm__(\"%h0\" : \"=m\"(a));", "the asm operand modifier 'h' does not fit operand 0" },
 	{ "__asm__(\"%l0\" : \"=r\"(a));", "unsupported asm operand modifier 'l'" },
 	{ "__asm__(\"%k0\" : \"=x\"(z));", "the asm operand modifier 'k' does not fit operand 0" },
 	{ "__asm__(\"%c0\" : \"=r\"(a));", "the asm operand modifier 'c' does not fit operand 0" },
@@ -174,7 +175,8 @@ static const char *const ok_cases[] = {
 	"__asm__(\"x\" : \"=x\"(z) : \"0\"(z));",
 	"__asm__(\"movq %q1, %w0 # %b0 %k1\" : \"=r\"(a) : \"r\"(b));",
 	"__asm__(\"inb %w1, %b0\" : \"=a\"(a) : \"Nd\"(0x60));",
-	"__asm__(\"x %w1\" : \"=qm\"(a) : \"Nd\"(b));"
+	"__asm__(\"x %w1\" : \"=qm\"(a) : \"Nd\"(b));",
+	"__asm__(\"xchgb %b0, %h0\" : \"+a\"(a));"
 };
 
 /*

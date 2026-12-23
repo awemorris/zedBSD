@@ -4319,6 +4319,8 @@ css_style_paint_only(
 	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
 	mixed.text_decoration_color = kept->text_decoration_color;
 	mixed.text_decoration_current_color = kept->text_decoration_current_color;
+	mixed.text_emphasis_color = kept->text_emphasis_color;
+	mixed.text_emphasis_current_color = kept->text_emphasis_current_color;
 	mixed.text_fill_color = kept->text_fill_color;
 	mixed.text_fill_set = kept->text_fill_set;
 	mixed.text_stroke_color = kept->text_stroke_color;
@@ -5819,6 +5821,13 @@ cascade_compute(
 		style->ruby_position = parent->ruby_position;
 		style->ruby_align = parent->ruby_align;
 		style->ruby_overhang = parent->ruby_overhang;
+		style->text_emphasis_mark = parent->text_emphasis_mark;
+		style->text_emphasis_open = parent->text_emphasis_open;
+		style->text_emphasis_text = parent->text_emphasis_text;
+		style->text_emphasis_color = parent->text_emphasis_color;
+		style->text_emphasis_current_color = parent->text_emphasis_current_color;
+		style->text_emphasis_under = parent->text_emphasis_under;
+		style->text_emphasis_left = parent->text_emphasis_left;
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
@@ -6738,6 +6747,7 @@ css_initial_style(
 	style->column_rule_style = CSS_BORDER_NONE;
 	style->column_rule_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
+	style->text_emphasis_current_color = 1;
 }
 
 /*
@@ -19193,6 +19203,9 @@ cascade_apply(
 		    property == CSS_PROP_RUBY_POSITION ||
 		    property == CSS_PROP_RUBY_ALIGN ||
 		    property == CSS_PROP_RUBY_OVERHANG ||
+		    property == CSS_PROP_TEXT_EMPHASIS_STYLE ||
+		    property == CSS_PROP_TEXT_EMPHASIS_COLOR ||
+		    property == CSS_PROP_TEXT_EMPHASIS_POSITION ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
@@ -19880,6 +19893,19 @@ cascade_apply(
 		break;
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = value->keyword;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_STYLE:
+		style->text_emphasis_mark = value->keyword & ~CSS_EMPHASIS_VALUE_OPEN;
+		style->text_emphasis_open = (value->keyword & CSS_EMPHASIS_VALUE_OPEN) != 0;
+		style->text_emphasis_text = style->text_emphasis_mark == CSS_EMPHASIS_STRING ? value->ident : NULL;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		style->text_emphasis_current_color = value->color == CSS_CURRENT_COLOR;
+		style->text_emphasis_color = value->color;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_POSITION:
+		style->text_emphasis_under = value->keyword & 1;
+		style->text_emphasis_left = (value->keyword & 2) != 0;
 		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = value->keyword;
@@ -21094,6 +21120,19 @@ cascade_inherit(
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = parent->ruby_overhang;
 		break;
+	case CSS_PROP_TEXT_EMPHASIS_STYLE:
+		style->text_emphasis_mark = parent->text_emphasis_mark;
+		style->text_emphasis_open = parent->text_emphasis_open;
+		style->text_emphasis_text = parent->text_emphasis_text;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		style->text_emphasis_current_color = parent->text_emphasis_current_color;
+		style->text_emphasis_color = parent->text_emphasis_color;
+		break;
+	case CSS_PROP_TEXT_EMPHASIS_POSITION:
+		style->text_emphasis_under = parent->text_emphasis_under;
+		style->text_emphasis_left = parent->text_emphasis_left;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = parent->white_space;
 		break;
@@ -22280,6 +22319,7 @@ static const struct {
 	{ CSS_PROP_COLUMN_GAP, "column-gap" },
 	{ CSS_PROP_Z_INDEX, "z-index" },
 	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" },
+	{ CSS_PROP_TEXT_EMPHASIS_COLOR, "text-emphasis-color" },
 	{ CSS_PROP_COLOR, "color" },
 	{ CSS_PROP_BACKGROUND_COLOR, "background-color" },
 	{ CSS_PROP_STROKE_WIDTH, "stroke-width" },
@@ -22393,6 +22433,7 @@ cascade_animation_painted(
 	case CSS_PROP_OUTLINE_COLOR:
 	case CSS_PROP_OUTLINE_OFFSET:
 	case CSS_PROP_TEXT_DECORATION_COLOR:
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
 		return 1;
 	default:
 		return 0;
@@ -23437,6 +23478,16 @@ cascade_animation_mix(
 		style->text_decoration_color = cascade_color_mix(from->text_decoration_current_color ? style->color : from->text_decoration_color,
 		    to->text_decoration_current_color ? style->color : to->text_decoration_color, share);
 		style->text_decoration_current_color = 0;
+		return 1;
+	case CSS_PROP_TEXT_EMPHASIS_COLOR:
+		if (from->text_emphasis_current_color && to->text_emphasis_current_color) {
+			style->text_emphasis_color = CSS_CURRENT_COLOR;
+			style->text_emphasis_current_color = 1;
+			return 1;
+		}
+		style->text_emphasis_color = cascade_color_mix(from->text_emphasis_current_color ? style->color : from->text_emphasis_color,
+		    to->text_emphasis_current_color ? style->color : to->text_emphasis_color, share);
+		style->text_emphasis_current_color = 0;
 		return 1;
 	case CSS_PROP_TEXT_FILL_COLOR:
 		if (!from->text_fill_set && !to->text_fill_set)

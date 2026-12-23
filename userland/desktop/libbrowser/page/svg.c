@@ -5481,8 +5481,6 @@ page_svg_parse(
 	size_t length,
 	struct vm_cell **root)
 {
-	struct dom_document *document;
-	struct html_parser *parser;
 	struct wb_units units;
 	size_t start;
 	int error;
@@ -5496,39 +5494,82 @@ page_svg_parse(
 	if (length - start < 5U || wb_memmem(bytes + start, length - start < 2048U ? length - start : 2048U, "<svg", 4) == NULL)
 		return ENOTSUP;
 
-	/* The text as UTF-16 into the document, which the root keeps while it is parsed. */
+	/* The text as UTF-16, then into the document. */
 	wb_units_init(&units);
 	error = wb_utf8_to_units(bytes + start, length - start, &units);
-	if (error != 0) {
-		wb_units_release(&units);
+	if (error == 0)
+		error = page_svg_parse_units(page, units.data, units.length, root);
+	wb_units_release(&units);
+	if (error != 0)
 		return error;
-	}
+
+	/* Succeeded: the root keeps the parsed document. */
+	return 0;
+}
+
+/*
+ * Parses the text of an SVG document, as the HTML parser reads it with no script, into a new document of the page's
+ * heap, which a root of the heap at *root keeps (the slot stays where it is until the caller removes the root; *root
+ * is NULL when this fails).
+ *
+ * Returns 0 or an errno value.
+ */
+int
+page_svg_parse_units(
+	struct page *page,
+	const uint16_t *units,
+	size_t length,
+	struct vm_cell **root)
+{
+	struct dom_document *document;
+	struct html_parser *parser;
+	int error;
+
+	*root = NULL;
+
+	/* The document the text goes into, kept while it is parsed. */
 	document = dom_document_create(page->heap);
-	if (document == NULL) {
-		wb_units_release(&units);
+	if (document == NULL)
 		return ENOMEM;
-	}
 	*root = &document->node.cell;
 	error = vm_heap_add_root(page->heap, root);
 	if (error != 0) {
 		*root = NULL;
-		wb_units_release(&units);
 		return error;
 	}
+
+	/* The parse, of the whole text at once. */
 	error = html_parser_create(&parser, document, 0);
 	if (error == 0) {
-		error = html_parser_feed(parser, units.data, units.length);
+		error = html_parser_feed(parser, units, length);
 		if (error == 0)
 			error = html_parser_finish(parser);
 		html_parser_destroy(parser);
 	}
-	wb_units_release(&units);
 	if (error != 0) {
 		vm_heap_remove_root(page->heap, root);
 		*root = NULL;
 		return error;
 	}
+
+	/* Succeeded: the root keeps the parsed document. */
 	return 0;
+}
+
+/*
+ * Finds the first svg element of a document, or NULL.
+ */
+struct dom_element *
+page_svg_first(
+	struct dom_document *document)
+{
+	struct dom_element *svg;
+
+	/* Looks in tree order. */
+	svg = svg_find_root(&document->node, 0);
+
+	/* Succeeded: the element, or none. */
+	return svg;
 }
 
 /*

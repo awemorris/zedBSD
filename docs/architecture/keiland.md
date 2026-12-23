@@ -586,6 +586,11 @@ over beside the base. Once a line is made, the annotations of each nesting
 level share a baseline over or under their bases, and the line moves down as
 far as they need more room than the line above leaves.
 
+Text emphasis marks (`layout/emphasis.c`) are given room by the same rule: a
+mark is drawn at half the text's font size past the ascent, or under the
+descent, of the text's font, and the line moves down as it does for an
+annotation. A vertical line is not moved for its marks.
+
 ## Touch input, on-screen keyboard and input method
 
 The on-screen keyboard is drawn and controlled by the compositor itself. A

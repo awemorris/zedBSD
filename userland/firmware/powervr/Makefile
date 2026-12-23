@@ -55,7 +55,7 @@ override POWERVR_FIRMWARE_LICENSE_UPSTREAM_PATH := LICENSE.powervr
 override POWERVR_FIRMWARE_WHENCE_UPSTREAM_PATH := WHENCE
 override POWERVR_FIRMWARE_VERSION := 1.1.OS@6976702
 
-POWERVR_FIRMWARE_FETCH ?= curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5
+POWERVR_FIRMWARE_FETCH ?= $(ZEDBSD_FIRMWARE_FETCH)
 override POWERVR_FIRMWARE_SHA256_COMMAND := sha256sum
 POWERVR_FIRMWARE_CACHE_ROOT ?= $(if $(TOPLEVEL_BUILD),build,$(ZEDBSD_REPO_ROOT)/build)/sources/firmware/powervr
 override POWERVR_FIRMWARE_CACHE_DIR := $(POWERVR_FIRMWARE_CACHE_ROOT)/$(POWERVR_FIRMWARE_MIRROR_REVISION)
@@ -163,13 +163,13 @@ powervr-firmware-cache:
 	repository='$(POWERVR_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) -o "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \
 			echo "powervr-firmware: could not fetch $$1 from the zedBSD firmware repository; fetching it from upstream" >&2; \
 		fi; \
-		$(POWERVR_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$2"; \
+		$(POWERVR_FIRMWARE_FETCH) -o "$$temporary/$$1" "$$2"; \
 	}; \
 	base='$(POWERVR_FIRMWARE_MIRROR_BASE_URL)/$(POWERVR_FIRMWARE_MIRROR_REVISION)'; \
 	fetch rogue_36.50.54.182_v1.fw "$$base/$(POWERVR_FIRMWARE_UPSTREAM_PATH)"; \
