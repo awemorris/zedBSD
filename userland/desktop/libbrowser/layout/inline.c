@@ -3372,6 +3372,13 @@ inline_bidi_class(uint32_t code_point)
 	return INLINE_BIDI_LEFT;
 }
 
+/* A code point's bidirectional class for the painting: 0 neutral, 1 left-to-right, 2 a digit, 3 right-to-left. */
+int
+layout_bidi_class(uint32_t code_point)
+{
+	return inline_bidi_class(code_point);
+}
+
 /*
  * Reads the classes of a text: the first one that is not neutral, the last
  * strong one (left or right, or neutral when there is none) and the text's
@@ -3482,10 +3489,10 @@ inline_bidi_fill(
  * are whole runs of text or atomic boxes).  The context beside the line, up to
  * the paragraph's ends, comes from bidi: a number after left-to-right text is
  * left-to-right text; what is neutral between two left-to-right pieces is
- * left-to-right, with them at an even level, and the rest is at the block's
- * level, so the pieces run from the right.  A line with text of a
- * right-to-left script is left as it is (its words would need their letters
- * turned too).  piece_start and piece_end bound the line's pieces.
+ * left-to-right, with them at an even level, and the rest, text of a
+ * right-to-left script among it, is at the block's level, so the pieces run
+ * from the right (the painting turns the characters of a piece at that level).
+ * piece_start and piece_end bound the line's pieces.
  */
 static void
 inline_reorder(
@@ -3524,25 +3531,21 @@ inline_reorder(
 	order = NULL;
 	copy = NULL;
 
-	/* Each piece's class: left-to-right text, a number, or neutral; right-to-left text leaves the line alone. */
+	/* Each piece's class: right-to-left text (a piece with any of it), left-to-right text, a number, or neutral. */
 	for (index = 0; index < count; index++) {
 		kind[index] = INLINE_BIDI_NEUTRAL;
 		if (line->fragments[index].edge != 0 || line->fragments[index].text == NULL)
 			continue;
 		inline_bidi_scan(line->fragments[index].text, line->fragments[index].length, &first, &last, &class);
-		if (class == INLINE_BIDI_RIGHT) {
-			free(kind);
-			return;
-		}
 		kind[index] = (unsigned char)class;
 	}
 
-	/* A number after left-to-right text in its paragraph is left-to-right text. */
+	/* A number after left-to-right text in its paragraph is left-to-right text, one after right-to-left text stays a number. */
 	before = bidi != NULL ? bidi->before[piece_start] : INLINE_BIDI_RIGHT;
 	strong = before;
 	for (index = 0; index < count; index++) {
-		if (kind[index] == INLINE_BIDI_LEFT)
-			strong = INLINE_BIDI_LEFT;
+		if (kind[index] == INLINE_BIDI_LEFT || kind[index] == INLINE_BIDI_RIGHT)
+			strong = kind[index];
 		else if (kind[index] == INLINE_BIDI_NUMBER && strong == INLINE_BIDI_LEFT)
 			kind[index] = INLINE_BIDI_LEFT;
 	}
@@ -3554,10 +3557,14 @@ inline_reorder(
 	else if (after == INLINE_BIDI_NEUTRAL)
 		after = INLINE_BIDI_RIGHT;
 
-	/* The levels: neutrals between two left-to-right pieces are left-to-right, the others right-to-left (a number that stayed one counts as right-to-left beside a neutral). */
+	/*
+	 * The levels: right-to-left text is at the block's, left-to-right text and numbers above it; neutrals between two
+	 * left-to-right pieces are left-to-right, the others right-to-left (a number that stayed one counts as right-to-left
+	 * beside a neutral).
+	 */
 	for (index = 0; index < count; index++) {
 		if (kind[index] != INLINE_BIDI_NEUTRAL) {
-			level[index] = 2;
+			level[index] = kind[index] == INLINE_BIDI_RIGHT ? 1 : 2;
 			continue;
 		}
 		left_kind = before;
