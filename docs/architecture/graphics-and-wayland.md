@@ -236,6 +236,13 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      constant, since not every native compiler takes a texture size query. A
      driver that refuses the NV12 pipeline leaves only NV12 pictures uncomposed;
      the desktop starts all the same.
+   - An image drawn opaque (XRGB, or a GPU buffer declared opaque) writes
+     alpha 1 whatever its fourth byte holds, so that drawing it over the hole
+     closes it: the glass look's shader takes the shape's opaque flag, and the
+     plain quad samples through a second view whose alpha reads as one (made
+     the first time it is needed, with its own descriptor sets, and let go
+     with the image). The punch itself keeps the window's own view, as it
+     writes the window's alpha.
    - A scheduled state goes with the first primary present asked for after it,
      whose hole it matches. While such a state is not presented, a commit of the
      picture alone at the same place (source, destination and side of the
