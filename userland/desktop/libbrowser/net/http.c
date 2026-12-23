@@ -558,7 +558,7 @@ http_hint_lines(
 	if (error == 0 && (mask & HTTP_HINT_BITNESS))
 		error = wb_buffer_printf(request, "sec-ch-ua-bitness: \"%s\"\r\n", bits);
 	if (error == 0 && (mask & HTTP_HINT_FULL_VERSION))
-		error = wb_buffer_append_string(request, "sec-ch-ua-full-version: \"" WB_AGENT_BUILD "\"\r\n");
+		error = wb_buffer_append_string(request, "sec-ch-ua-full-version: \"" WB_AGENT_OWN_FULL "\"\r\n");
 	if (error == 0 && (mask & HTTP_HINT_FULL_VERSION_LIST)) {
 		error = wb_buffer_append_string(request, "sec-ch-ua-full-version-list: ");
 		if (error == 0)

@@ -492,6 +492,8 @@ struct bind_window {
 	int opaque;
 	/* The document is not in a secure context: the members only one has were taken away (bind_window_set_insecure). */
 	int insecure;
+	/* Whether the document's response forbids telling its type from its bytes (X-Content-Type-Options: nosniff). */
+	int nosniff;
 	/* The features its frames' permissions policy gives the document (BIND_PERMISSION_*): fixed when it is made. */
 	unsigned permissions;
 	/* What the document's Permissions-Policy header declares of them (webauthn_policy_parse's text; NULL: nothing), which narrows them. */
