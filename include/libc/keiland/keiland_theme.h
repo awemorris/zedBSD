@@ -97,6 +97,17 @@ const struct kl_theme *kl_theme_default(void);
 kl_color kl_theme_choose(kl_color light, kl_color dark);
 
 /*
+ * The same choice for a ground of the program's own (KL_VERSION 122): the
+ * colour chosen is moved as far as the desktop's ground is from libkeiland's
+ * own, so that it keeps its distance from the theme's ground whatever colours
+ * the desktop has.  Each channel stops at 0 and 255, and the opacity stays.
+ * On a desktop with libkeiland's own colours it is kl_theme_choose.  A colour
+ * with a meaning of its own (a warning's red, a page's paper) is not a
+ * ground, and is chosen with kl_theme_choose.
+ */
+kl_color kl_theme_follow(kl_color light, kl_color dark);
+
+/*
  * The accent the user chose in Settings (KL_VERSION 57): one of eight
  * colours, told with the appearance (kl_theme_v1 version 2); the theme's
  * accent, selection, accent_ink and accent_text follow it, and a watch's

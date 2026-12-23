@@ -112,7 +112,7 @@ extensions, for example:
 | `kl_edit_manager_v1` | Editing operations (copy, paste, select all) that the system UI can ask a window to perform |
 | `kl_keyboard_inset_manager_v1` | How much of a window the on-screen keyboard covers, so the window can keep the caret in view |
 | `kl_ime_status_manager_v1` | The input method's state (language, mode) for the system bar's indicator, and the on-screen keyboard's predictions: the compositor asks for the words a reading starts and has the word chosen learned (version 2) |
-| `kl_theme_v1` | The desktop's appearance, light or dark: told when a client binds it and again whenever the user changes it, so that applications draw in it and redraw when it changes |
+| `kl_theme_v1` | The desktop's appearance, light or dark, the accent the user chose (version 2) and the theme's colours (version 3): told when a client binds it and again whenever the user changes them, so that applications draw in them and redraw when they change |
 
 **These extensions are not an application interface.** An application never
 binds them itself. libkeiland wraps every one of them, and the protocols are
@@ -174,11 +174,37 @@ These do not follow the rule:
 
 The light appearance is not affected by any of this.
 
+**The theme's colours.** The compositor is where the desktop's colours come
+from, and applications draw with the ones it tells. Version 3 of `kl_theme_v1`
+tells five, each as a role and a colour: the window's ground, a card on it, the
+card's edge, the text, and the quieter text. They are told after the appearance
+and the accent, and the event `done` ends the telling. libkeiland keeps what it
+is told until `done` and then changes its theme once, so a frame never mixes
+two appearances, and a program is asked to redraw once, only when something
+changed.
+
+The five colours of each appearance are in one table,
+`userland/desktop/artwork/theme-colors.h`, which both sides are built with: the
+compositor sends the table, and libkeiland's theme has the same values. So a
+program looks the same when nothing tells it the colours: with a compositor of
+an older version, on an ordinary Wayland compositor, on Windows and on Android.
+A role libkeiland does not know is passed over, and a role that was not told
+has the table's colour. libkeiland binds the version that the compositor, itself
+and the loaded Wayland library all describe; an object of version 1 or 2 is
+told no colours.
+
+Every other ground of the theme (its lower ground, panel, sidebar, controls,
+separators and quiet marks) is libkeiland's own and moves with the ground told:
+each channel by the difference between the ground told and the table's. A
+program's own grounds move in the same way when it chooses them with
+`kl_theme_follow`. The faint white an application draws over the compositor's
+glass belongs to the glass, and does not move.
+
 ## libkeiland: the stable public API
 
 [libkeiland](../../include/libc/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
-Vulkan. Its API is public and stable. `KL_VERSION` (119 at the time of
+Vulkan. Its API is public and stable. `KL_VERSION` (122 at the time of
 writing, in `<keiland/keiland_version.h>`) increases when calls are added, and
 `kl_version()` reports the version of the library actually loaded, so a program can detect an older
 library.
@@ -189,7 +215,7 @@ include:
 | Family | Examples |
 | --- | --- |
 | Window UI | System Menu (`kl_menu_*`), titlebar presentation (`kl_titlebar_*`, including sheets), context menus, glass panels, the desktop surface, window operations |
-| Appearance | The desktop's appearance, light or dark (`kl_theme_*`): the colours of the current theme, and a notice to redraw when the user changes it, carried by `kl_theme_v1` |
+| Appearance | The desktop's appearance, light or dark (`kl_theme_*`): the colours of the current theme, a program's own colours chosen by the appearance (`kl_theme_choose`) or moved with the desktop's ground (`kl_theme_follow`), and a notice to redraw when the user changes it, carried by `kl_theme_v1` |
 | Touch | The touch motion, the scroller and the gestures (`kl_motion_*`, `kl_scroller_*`, `kl_gesture_*`), so that a finger feels the same in every program |
 | Input | The keyboard inset of the on-screen keyboard, editing operations |
 | Widgets | The widgets' input (`kl_ui_*`): each frame records the parts that take input. A change of the widget under the pointer names only the widget lit when the last frame was drawn and the one lit now, however many the pointer crossed in between; with the application's own changes (`kl_ui_damage`) they are taken as a few parts of the window to draw and show (`kl_ui_take_frame`, `kl_window_present_parts`). A part that draws the same with the pointer on it, such as a picture a press drags, is recorded with `kl_ui_hit_still` and asks for no drawing |
