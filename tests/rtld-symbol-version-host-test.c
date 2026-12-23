@@ -245,6 +245,7 @@ test_load(
 		exit(2);
 	}
 	memcpy(object->phdr, phdr, header->e_phnum * sizeof(*phdr));
+
 	/* Reads the tables the lookup uses. */
 	parse_dynamic(object);
 	if (!opened)

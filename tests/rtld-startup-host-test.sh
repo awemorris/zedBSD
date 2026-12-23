@@ -274,6 +274,13 @@ asker() {
 asker | library 1
 { :; } | library 2 "$D/lib1.so" "$D/libc.so"
 
+# 7 also looks foo up from its destructor, with the value ask() was given, and
+# writes "+" when there is one and "-" when not.  It needs c.
+{
+	printf '\t.section .rodata\nasked:\t.asciz "foo"\nmarks:\t.ascii "+-"\n\t.data\ngiven:\t.quad 0\n\t.text\n\t.globl ask\n\t.type ask,@function\nask:\tmovq %%rdi, given(%%rip)\n\tsubq $8, %%rsp\n\tleaq asked(%%rip), %%rsi\n\tcall dlsym@PLT\n\taddq $8, %%rsp\n\tret\n'
+	printf 'ask_at_end:\tsubq $8, %%rsp\n\tmovq given(%%rip), %%rdi\n\tleaq asked(%%rip), %%rsi\n\tcall dlsym@PLT\n\taddq $8, %%rsp\n\tleaq marks(%%rip), %%rsi\n\ttestq %%rax, %%rax\n\tjne 1f\n\tincq %%rsi\n1:\tmovl $1, %%eax\n\tmovl $3, %%edi\n\tmovl $1, %%edx\n\tsyscall\n\tret\n\t.section .fini_array,"aw",@fini_array\n\t.quad ask_at_end\n'
+} | library 7 "$D/libc.so"
+
 # 4 names t twice among what it needs: it is linked with a stand-in libT.so
 # whose name is then made libt.so.
 mkdir -p "$WORK/gone"
@@ -406,6 +413,7 @@ scope "1" oh ow g1
 scope "60" Oh ow g1
 scope "0" Op c0 oe g1
 scope "60" Op Oc c0 oe g2
+scope "60" Op c0 Oc d
 scope "60 60" op Oc Op d oe g3
 scope "61 61" op Op c1 d oe g2
 scope "61 61" Os Op c0 Oc d oe g3
@@ -425,6 +433,15 @@ scope "none" o1 a0
 scope "60" o2 a0
 scope "none" oc o1 a1
 scope "none" o2 o1 c0 oc a1
+
+# A destructor still reaches what its library needs.
+run "a destructor looks up what its library needs" empty - "open 60 closed" c77+C "o$D/lib7.so" a0 c0
+
+# A library loaded before keeps the group it came in with: 1, opened alone,
+# searches no more when 2, which needs it and c, is opened.  The host's glibc
+# adds the later group, so it is not compared.
+got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/lib1.so" "o$D/lib2.so" a0 2>&1 3>/dev/null)
+result "a library loaded before keeps its group" "open open none" "$got"
 
 # The loader's own file does not join the global scope, even opened by name.
 got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" Old.so scope 2>&1 3>/dev/null)

@@ -119,6 +119,10 @@ mutate M32 's/return object->group;/return NULL;/'
 mutate M33 's/\t\tresult = lookup_global_optional\(name, version, &found\);\n(\n\t\t\/\* Then the group.*?\n\t\t\}\n)/\t\tfound = 0;\n$1\t\tif (!found)\n\t\t\tresult = lookup_global_optional(name, version, &found);\n/s'
 # M34: a group keeps naming an object that was unloaded.
 mutate M34 's/member->group = member;/(void)0;/'
+# M35: the end of the global scope is not moved when the last object leaves.
+mutate M35 's/\tif \(global_last == object\)\n\t\tglobal_last = previous;\n//'
+# M36: a destructor's call is not taken to come from its object.
+mutate M36 's/if \(!object->active\)\n\t\t\tcontinue;\n\n\t\tcontains = object_contains\(object, \(uintptr_t\)caller/if (!object->active || object->unloading)\n\t\t\tcontinue;\n\n\t\tcontains = object_contains(object, (uintptr_t)caller/'
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ] || exit 1
