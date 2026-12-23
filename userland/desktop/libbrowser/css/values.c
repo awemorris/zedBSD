@@ -8464,7 +8464,7 @@ values_calc(
 	if (error != 0)
 		return error;
 
-	/* A calculation of plain numbers is a number: line-height's, or zero for a length. */
+	/* A calculation of plain numbers is a number: line-height's, or stroke-width's in pixels. */
 	if (calc.count == 0) {
 		if (property == CSS_PROP_LINE_HEIGHT || property == CSS_PROP_ZOOM || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
 		    property == CSS_PROP_ORDER || property == CSS_PROP_TAB_SIZE) {
@@ -8482,11 +8482,18 @@ values_calc(
 			return 0;
 		}
 
-		/* Only zero is a length without a unit. */
-		if (calc.sums[0].px != 0)
+		/*
+		 * A number is no length, zero included; only stroke-width takes
+		 * one, in pixels (held at zero when it is used, as is a negative one).
+		 */
+		if (property != CSS_PROP_STROKE_WIDTH)
 			return EINVAL;
 		value->kind = CSS_VALUE_LENGTH;
-		value->number = 0;
+		value->number = calc.sums[0].px;
+		if (isnan(value->number))
+			value->number = 0;
+		else if (isinf(value->number))
+			value->number = value->number < 0 ? -FLT_MAX : FLT_MAX;
 		value->unit = CSS_DUNIT_PX;
 		return 0;
 	}
