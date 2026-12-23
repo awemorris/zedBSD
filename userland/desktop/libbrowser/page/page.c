@@ -1433,7 +1433,8 @@ page_load_begin(
 
 /*
  * Loads the document of a local file.  The extension of its name says what it is, as a Content-Type would; a file with
- * no extension, or one that is not known, is read by its first bytes, so only one that starts as HTML is HTML.
+ * no extension, or one that is not known, is read by its first bytes, and only one that starts as HTML is a document:
+ * any other, one that starts as XML too, is a text.
  */
 int
 page_load_file(
@@ -1445,6 +1446,7 @@ page_load_file(
 	struct net_timing timing;
 	struct page_document_choice choice;
 	const char *mime;
+	int unknown;
 	int differs;
 	int error;
 
@@ -1482,11 +1484,18 @@ page_load_file(
 	timing.finished_us = wb_stats_now_us();
 
 	/* What the file is as a document: a type the extensions do not name says nothing, so the bytes tell it. */
+	unknown = 0;
 	mime = page_file_mime(path);
 	differs = strcmp(mime, "application/octet-stream");
-	if (differs == 0)
+	if (differs == 0) {
+		unknown = 1;
 		mime = "unknown/unknown";
+	}
 	page_document_choose(mime, strlen(mime), 0, buffer.data, buffer.length, &choice);
+
+	/* A name that says nothing does not make a file XML, whose scripts would run: it is a text then. */
+	if (unknown && choice.kind == PAGE_DOCUMENT_XML)
+		page_document_choose("text/plain", strlen("text/plain"), 0, buffer.data, buffer.length, &choice);
 	page_navigation_timing(page->window, page->base, 200, choice.type, strlen(choice.type), buffer.length, &timing, page->navigation_type);
 
 	/* Loads its bytes. */
