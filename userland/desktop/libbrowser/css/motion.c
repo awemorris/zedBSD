@@ -130,12 +130,13 @@ enum motion_field_kind {
 	MOTION_FIELD_FONT_SIZE,
 	MOTION_FIELD_FONT_WEIGHT,
 	MOTION_FIELD_LINES,
-	MOTION_FIELD_COLUMN_COUNT
+	MOTION_FIELD_COLUMN_COUNT,
+	MOTION_FIELD_COLUMN_WIDTH
 };
 
 /*
  * A property of a style's own field a transition moves (a width, an offset or a color of the border or the outline, z-index, the
- * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans, widows or column-count): its name, the
+ * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans, widows, column-count or column-width): its name, the
  * shorthands that name it too (separated by a space), what it is and, for the border, the side (for an SVG property, which one; 0 for orphans, 1 for widows).
  */
 struct motion_field {
@@ -185,7 +186,8 @@ static const struct motion_field motion_fields[] = {
 	{ "font-weight", "font", MOTION_FIELD_FONT_WEIGHT, 0 },
 	{ "orphans", "", MOTION_FIELD_LINES, 0 },
 	{ "widows", "", MOTION_FIELD_LINES, 1 },
-	{ "column-count", "columns", MOTION_FIELD_COLUMN_COUNT, 0 }
+	{ "column-count", "columns", MOTION_FIELD_COLUMN_COUNT, 0 },
+	{ "column-width", "columns", MOTION_FIELD_COLUMN_WIDTH, 0 }
 };
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
@@ -209,7 +211,7 @@ motion_field_color(
 	    kind == MOTION_FIELD_COLOR || kind == MOTION_FIELD_BACKGROUND_COLOR || kind == MOTION_FIELD_PAINT || kind == MOTION_FIELD_SVG_COLOR;
 }
 
-/* Whether a channel of a field is of pixels, which a new zoom scales (a width or an offset of the border or the outline, the font size). */
+/* Whether a channel of a field is of pixels, which a new zoom scales (a width or an offset of the border or the outline, the font size, column-width). */
 static int
 motion_field_pixels(
 	int channel)
@@ -220,7 +222,7 @@ motion_field_pixels(
 		return 0;
 	kind = motion_fields[channel - MOTION_FIELD_FIRST].kind;
 	return kind == MOTION_FIELD_BORDER_WIDTH || kind == MOTION_FIELD_OUTLINE_WIDTH || kind == MOTION_FIELD_OUTLINE_OFFSET ||
-	    kind == MOTION_FIELD_FONT_SIZE;
+	    kind == MOTION_FIELD_FONT_SIZE || kind == MOTION_FIELD_COLUMN_WIDTH;
 }
 
 /* Where a style keeps an SVG color (stop, flood or lighting), and the color's bit in its current_colors. */
@@ -772,6 +774,11 @@ motion_get(
 				value->number = (float)style->multicol_count;
 				value->keyword = style->multicol_count == 0;
 				break;
+			case MOTION_FIELD_COLUMN_WIDTH:
+				/* auto (0) does not move (a keyword). */
+				value->number = style->multicol_width;
+				value->keyword = style->multicol_width <= 0.0f;
+				break;
 			default:
 				value->color = style->outline_color;
 				value->current = (int)((style->current_colors >> MOTION_OUTLINE_CURRENT) & 1U);
@@ -1020,6 +1027,9 @@ motion_put(
 				break;
 			case MOTION_FIELD_COLUMN_COUNT:
 				style->multicol_count = value->keyword ? 0 : (int)value->number;
+				break;
+			case MOTION_FIELD_COLUMN_WIDTH:
+				style->multicol_width = value->keyword ? 0.0f : value->number;
 				break;
 			default:
 				style->outline_color = value->color;
