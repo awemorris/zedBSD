@@ -410,6 +410,9 @@ static const struct values_name values_names[] = {
 	{ "word-break", CSS_PROP_WORD_BREAK },
 	{ "overflow-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "word-wrap", CSS_PROP_OVERFLOW_WRAP },
+	{ "ruby-position", CSS_PROP_RUBY_POSITION },
+	{ "ruby-align", CSS_PROP_RUBY_ALIGN },
+	{ "ruby-overhang", CSS_PROP_RUBY_OVERHANG },
 	{ "backdrop-filter", CSS_PROP_BACKDROP_FILTER },
 	{ "will-change", CSS_PROP_WILL_CHANGE },
 	{ "contain", CSS_PROP_CONTAIN },
@@ -732,6 +735,8 @@ static const struct values_keyword values_display[] = {
 	{ "flow", CSS_DISPLAY_BLOCK },
 	{ "flow-root", CSS_DISPLAY_BLOCK | CSS_DISPLAY_ROOT },
 	{ "contents", CSS_DISPLAY_CONTENTS },
+	{ "ruby", CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY },
+	{ "ruby-text", CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY_TEXT },
 	{ NULL, 0 }
 };
 
@@ -749,6 +754,7 @@ static const struct {
 	{ "table", CSS_DISPLAY_TABLE, CSS_DISPLAY_INLINE_TABLE },
 	{ "flex", CSS_DISPLAY_FLEX, CSS_DISPLAY_INLINE_FLEX },
 	{ "grid", CSS_DISPLAY_GRID, CSS_DISPLAY_INLINE_GRID },
+	{ "ruby", CSS_DISPLAY_BLOCK | CSS_DISPLAY_RUBY, CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY },
 	{ NULL, 0, 0 }
 };
 
@@ -1210,6 +1216,26 @@ static const struct values_keyword values_word_break[] = {
 	{ "keep-all", CSS_WORD_BREAK_KEEP_ALL },
 	{ "break-word", CSS_WORD_BREAK_BREAK_WORD },
 	{ "auto-phrase", CSS_WORD_BREAK_AUTO_PHRASE },
+	{ NULL, 0 }
+};
+
+/* The keywords of ruby-position, ruby-align and ruby-overhang. */
+static const struct values_keyword values_ruby_position[] = {
+	{ "over", CSS_RUBY_POSITION_OVER },
+	{ "under", CSS_RUBY_POSITION_UNDER },
+	{ NULL, 0 }
+};
+static const struct values_keyword values_ruby_align[] = {
+	{ "space-around", CSS_RUBY_ALIGN_SPACE_AROUND },
+	{ "start", CSS_RUBY_ALIGN_START },
+	{ "center", CSS_RUBY_ALIGN_CENTER },
+	{ "space-between", CSS_RUBY_ALIGN_SPACE_BETWEEN },
+	{ NULL, 0 }
+};
+static const struct values_keyword values_ruby_overhang[] = {
+	{ "auto", CSS_RUBY_OVERHANG_AUTO },
+	{ "none", CSS_RUBY_OVERHANG_NONE },
+	{ "spaces", CSS_RUBY_OVERHANG_SPACES },
 	{ NULL, 0 }
 };
 
@@ -8263,6 +8289,15 @@ values_single(
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		table = values_overflow_wrap;
+		break;
+	case CSS_PROP_RUBY_POSITION:
+		table = values_ruby_position;
+		break;
+	case CSS_PROP_RUBY_ALIGN:
+		table = values_ruby_align;
+		break;
+	case CSS_PROP_RUBY_OVERHANG:
+		table = values_ruby_overhang;
 		break;
 	case CSS_PROP_TEXT_DECORATION_STYLE:
 		table = values_decoration_styles;

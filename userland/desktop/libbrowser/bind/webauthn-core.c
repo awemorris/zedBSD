@@ -27,6 +27,10 @@ static int webauthn_cbor_text(struct webauthn_bytes *out, const char *text);
 static int webauthn_cbor_bytes(struct webauthn_bytes *out, const unsigned char *data, size_t length);
 static int webauthn_ends_with(const char *text, const char *suffix);
 static void webauthn_json_text(struct webauthn_bytes *out, const char *text);
+static int webauthn_next_word(const char **cursor, const char *end, const char **word, size_t *length);
+static int webauthn_word_is(const char *word, size_t length, const char *text);
+static int webauthn_word_is_keyword(const char *word, size_t length, const char *keyword);
+static int webauthn_allowlist_permits(const char *cursor, const char *end, const char *origin, const char *src_origin, const char *self_origin);
 
 /* Starts an empty buffer. */
 void
@@ -354,80 +358,182 @@ webauthn_secure_context(
 	return sscanf(host, "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) == 4 && a == 127U;
 }
 
-/* Takes the next word of a text (words are apart by white space), ending it with a NUL; NULL at the end. */
-static char *
-webauthn_next_word(
-	char **cursor)
+/* Tells whether a byte is ASCII white space. */
+int
+webauthn_ascii_space(
+	char byte)
 {
-	char *word;
-	char *at;
-
-	at = *cursor;
-	while (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n')
-		at++;
-	if (*at == '\0') {
-		*cursor = at;
-		return NULL;
-	}
-	word = at;
-	while (*at != '\0' && *at != ' ' && *at != '\t' && *at != '\r' && *at != '\n')
-		at++;
-	if (*at != '\0')
-		*at++ = '\0';
-	*cursor = at;
-	return word;
+	return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\f' || byte == '\r';
 }
 
-/* Tells whether an iframe's allow attribute gives a feature to the document in it. */
-int
-webauthn_allow_permits(
-	const char *allow,
-	const char *feature,
+/* Finds the next word of the text from the cursor to end (words are apart by white space); 0 when there is none. */
+static int
+webauthn_next_word(
+	const char **cursor,
+	const char *end,
+	const char **word,
+	size_t *length)
+{
+	const char *at;
+	int space;
+
+	/* The white space before it. */
+	for (at = *cursor; at < end; at++) {
+		space = webauthn_ascii_space(*at);
+		if (!space)
+			break;
+	}
+	*word = at;
+
+	/* Its bytes, whatever they are (a NUL is one of them). */
+	for (; at < end; at++) {
+		space = webauthn_ascii_space(*at);
+		if (space)
+			break;
+	}
+	*length = (size_t)(at - *word);
+	*cursor = at;
+	return *length != 0;
+}
+
+/* Tells whether a word is a text. */
+static int
+webauthn_word_is(
+	const char *word,
+	size_t length,
+	const char *text)
+{
+	size_t size;
+	int differs;
+
+	size = strlen(text);
+	if (length != size)
+		return 0;
+	differs = memcmp(word, text, length);
+	return differs == 0;
+}
+
+/* Tells whether a word is a keyword (written in small letters), its ASCII letters in either case. */
+static int
+webauthn_word_is_keyword(
+	const char *word,
+	size_t length,
+	const char *keyword)
+{
+	size_t size;
+	size_t at;
+	char byte;
+
+	size = strlen(keyword);
+	if (length != size)
+		return 0;
+	for (at = 0; at < length; at++) {
+		byte = word[at];
+		if (byte >= 'A' && byte <= 'Z')
+			byte = (char)(byte - 'A' + 'a');
+		if (byte != keyword[at])
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether the allowlist of a directive, the words from the cursor to end, gives the feature to the document. */
+static int
+webauthn_allowlist_permits(
+	const char *cursor,
+	const char *end,
+	const char *origin,
 	const char *src_origin,
 	const char *self_origin)
 {
-	char directive[512];
-	char *token;
-	char *save;
+	const char *word;
+	size_t length;
+	int compared;
+	int tuple;
+	int at_src;
+	int at_self;
+	int words;
+	int permitted;
+	int found;
+	int is_star;
+	int is_src;
+	int is_self;
+	int is_origin;
+
+	/* An opaque origin ("null") is the same as no origin the list names, the embedding document's one included. */
+	compared = strcmp(origin, "null");
+	tuple = compared != 0;
+	compared = strcmp(origin, src_origin);
+	at_src = compared == 0;
+	compared = strcmp(origin, self_origin);
+	at_self = tuple && compared == 0;
+
+	/* Any one word of the list that takes in the document gives it. */
+	words = 0;
+	permitted = 0;
+	for (;;) {
+		found = webauthn_next_word(&cursor, end, &word, &length);
+		if (!found)
+			break;
+		words++;
+		is_star = webauthn_word_is(word, length, "*");
+		is_src = webauthn_word_is_keyword(word, length, "'src'");
+		is_self = webauthn_word_is_keyword(word, length, "'self'");
+		is_origin = tuple && webauthn_word_is(word, length, origin);
+		if (is_star || is_origin)
+			permitted = 1;
+		if (is_src && at_src)
+			permitted = 1;
+		if (is_self && at_self)
+			permitted = 1;
+	}
+
+	/* No allowlist at all means the source's origin. */
+	if (words == 0)
+		return at_src;
+	return permitted;
+}
+
+/* Tells whether an iframe's allow attribute gives a feature to the document of an origin in it (-1: it does not name it). */
+int
+webauthn_allow_permits(
+	const char *allow,
+	size_t allow_length,
+	const char *feature,
+	const char *origin,
+	const char *src_origin,
+	const char *self_origin)
+{
 	const char *cursor;
 	const char *end;
+	const char *stop;
+	const char *at;
+	const char *word;
 	size_t length;
-	int tokens;
-	int permitted;
+	int found;
+	int named;
 
-	/* Each directive, up to its semicolon. */
-	permitted = 0;
-	cursor = allow;
-	while (*cursor != '\0') {
-		end = strchr(cursor, ';');
-		length = end == NULL ? strlen(cursor) : (size_t)(end - cursor);
-		if (length < sizeof(directive)) {
-			memcpy(directive, cursor, length);
-			directive[length] = '\0';
+	/* Each directive up to its semicolon: the first one that names the feature decides, the later ones say nothing. */
+	end = allow + allow_length;
+	for (cursor = allow; cursor < end; cursor = stop + 1) {
+		stop = memchr(cursor, ';', (size_t)(end - cursor));
+		if (stop == NULL)
+			stop = end;
 
-			/* The feature's name first, then the allowlist. */
-			save = directive;
-			token = webauthn_next_word(&save);
-			if (token != NULL && strcmp(token, feature) == 0) {
-				tokens = 0;
-				while ((token = webauthn_next_word(&save)) != NULL) {
-					tokens++;
-					if (strcmp(token, "*") == 0 || strcmp(token, "'src'") == 0 || strcmp(token, src_origin) == 0)
-						permitted = 1;
-					else if (strcmp(token, "'self'") == 0 && strcmp(src_origin, self_origin) == 0)
-						permitted = 1;
-				}
-
-				/* No allowlist at all means the source's origin. */
-				if (tokens == 0)
-					permitted = 1;
-			}
-		}
-		if (end == NULL)
+		/* The feature's name first, then the allowlist. */
+		at = cursor;
+		named = 0;
+		found = webauthn_next_word(&at, stop, &word, &length);
+		if (found)
+			named = webauthn_word_is(word, length, feature);
+		if (named)
+			return webauthn_allowlist_permits(at, stop, origin, src_origin, self_origin);
+		if (stop == end)
 			break;
-		cursor = end + 1;
 	}
-	return permitted;
+
+	/* A feature no directive names is left to the default, which the caller knows. */
+	return -1;
 }
 
 /* The authenticator data of a U2F assertion. */

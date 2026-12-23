@@ -244,6 +244,7 @@ static const struct motion_field motion_fields[] = {
 #define MOTION_STOP_CURRENT 6
 #define MOTION_FLOOD_CURRENT 7
 #define MOTION_LIGHTING_CURRENT 8
+#define MOTION_COLUMN_RULE_CURRENT 9
 
 /* Whether a channel of a field is a color. */
 static int
@@ -1142,7 +1143,7 @@ motion_get(
 				value->keyword = field->kind == MOTION_FIELD_KEYWORD;
 				break;
 			case MOTION_FIELD_DISPLAY:
-				value->whole = (double)(style->display | (style->display_root ? CSS_DISPLAY_ROOT : 0));
+				value->whole = (double)css_style_display(style);
 				value->keyword = 1;
 				break;
 			default:
@@ -1345,6 +1346,8 @@ motion_put(
 					style->flood_color = value->color;
 				if ((style->current_colors & (1U << MOTION_LIGHTING_CURRENT)) != 0U)
 					style->lighting_color = value->color;
+				if ((style->current_colors & (1U << MOTION_COLUMN_RULE_CURRENT)) != 0U)
+					style->column_rule_color = value->color;
 				if (style->paint_color == style->color)
 					style->paint_color = value->color;
 				style->color = value->color;
@@ -1442,8 +1445,7 @@ motion_put(
 				break;
 			case MOTION_FIELD_DISPLAY:
 				side = (int)value->whole;
-				style->display = side & ~CSS_DISPLAY_ROOT;
-				style->display_root = (side & CSS_DISPLAY_ROOT) != 0;
+				css_style_display_set(style, side);
 				break;
 			default:
 				style->outline_color = value->color;
@@ -3770,8 +3772,9 @@ motion_painted(
 	if (channel == CSS_MOTION_TRANSFORM || channel == CSS_MOTION_TRANSLATE || channel == CSS_MOTION_SCALE || channel == MOTION_OPACITY)
 		return 1;
 
-	/* The background, the border, the outline, the corners and the shadows (not the color, which the lines of the text record). */
+	/* The color, the background, the border, the outline, the corners and the shadows. */
 	switch (motion_field_kind(channel)) {
+	case MOTION_FIELD_COLOR:
 	case MOTION_FIELD_BACKGROUND_COLOR:
 	case MOTION_FIELD_BORDER_COLOR:
 	case MOTION_FIELD_OUTLINE_WIDTH:

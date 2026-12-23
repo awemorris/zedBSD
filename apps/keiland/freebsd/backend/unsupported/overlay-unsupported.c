@@ -20,6 +20,34 @@
 #include <string.h>
 
 /*
+ * Names no layout: there is no plane to read a picture.
+ */
+uint64_t
+kl_backend_gpu_overlay_layout(
+	const unsigned char *description,
+	size_t size)
+{
+	/* No description is read. */
+	(void)description;
+	(void)size;
+	return 0U;
+}
+
+/*
+ * Reports that no colour is shown on a plane.
+ */
+int
+kl_backend_gpu_overlay_colour(
+	const unsigned char *description,
+	size_t size)
+{
+	/* No description is read. */
+	(void)description;
+	(void)size;
+	return 0;
+}
+
+/*
  * Reports an output that shows nothing on an overlay plane.
  */
 VkResult

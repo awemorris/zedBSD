@@ -21,6 +21,11 @@
  * the section's place in the output section added to its addend.  The object
  * is then written by the object writer, which makes the relocation sections
  * and the tables.
+ *
+ * With -s the output leaves out what a later link does not use: the sections
+ * for the debugger, the groups that hold nothing else, and the local symbols
+ * that no relocation and no group of the output names.  The names other
+ * objects can refer to stay, as the output is an input of a later link.
  */
 
 #include <stdlib.h>
@@ -48,6 +53,7 @@ struct rel_file {
 	uint64_t *offset;		/* per input section: its place in that output section */
 	uint32_t *group;		/* per input section that is a kept group: the output group section, else 0 */
 	uint32_t *symbol;		/* per input symbol: the output symbol of a local symbol, or 0 */
+	unsigned char *named;		/* per input symbol: 1 when a relocation or a group of the output names it; NULL unless -s is given */
 };
 
 /*
@@ -66,6 +72,9 @@ struct rel_state {
 static int is_input_object(const struct lk_ctx *ctx, const struct lk_file *file);
 static int is_copied_type(uint32_t type);
 static int is_attributes_type(uint32_t type);
+static int is_debug_section(const struct zc_obj_section *section);
+static int is_stripped_section(const struct rel_state *state, const struct zc_obj_section *section);
+static int is_stripped_group(const struct rel_state *state, const struct lk_file *file, uint32_t group);
 static int has_attributes_section(const struct rel_state *state, const struct zc_obj_section *section);
 static uint32_t output_section_for(struct rel_state *state, const struct zc_obj_section *section);
 static uint32_t new_output_section(struct rel_state *state, const struct zc_obj_section *section);
@@ -73,6 +82,7 @@ static void append_section(struct rel_state *state, struct rel_file *rel, uint32
 static uint32_t section_symbol_of(struct rel_state *state, uint32_t section);
 static void make_group_sections(struct rel_state *state, const struct lk_file *file, struct rel_file *rel);
 static void make_sections(struct rel_state *state);
+static void find_named_symbols(struct rel_state *state, const struct lk_file *file, struct rel_file *rel);
 static void make_local_symbols(struct rel_state *state, const struct lk_file *file, struct rel_file *rel);
 static int make_global_symbols(struct rel_state *state);
 static int make_relocations(struct rel_state *state);
@@ -126,8 +136,11 @@ lk_write_relocatable(
 	make_sections(&state);
 	for (index = 0; index < count; index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
-		if (is_input_object(ctx, file) != 0)
-			make_local_symbols(&state, file, &state.files[index]);
+		if (is_input_object(ctx, file) == 0)
+			continue;
+		if (ctx->options->strip != 0)
+			find_named_symbols(&state, file, &state.files[index]);
+		make_local_symbols(&state, file, &state.files[index]);
 	}
 	status = make_global_symbols(&state);
 	if (status == 0)
@@ -208,6 +221,75 @@ is_attributes_type(
 	if (type == LK_SHT_PROC_ATTRIBUTES || type == LK_SHT_GNU_ATTRIBUTES)
 		return 1;
 	return 0;
+}
+
+/* Tells whether a section is one for the debugger, which has no place in memory: 1 or 0. */
+static int
+is_debug_section(
+	const struct zc_obj_section *section)
+{
+	/* A section with a place in memory is part of the program, whatever its name. */
+	if ((section->flags & ZC_SHF_ALLOC) != 0)
+		return 0;
+
+	/* The DWARF sections, plain and compressed. */
+	if (strncmp(section->name, ".debug", 6) == 0)
+		return 1;
+	if (strncmp(section->name, ".zdebug", 7) == 0)
+		return 1;
+
+	/* The older line numbers, and the stabs sections with their strings. */
+	if (strcmp(section->name, ".line") == 0)
+		return 1;
+	if (strncmp(section->name, ".stab", 5) == 0)
+		return 1;
+
+	/* Any other section. */
+	return 0;
+}
+
+/* Tells whether -s leaves an input section out of the output: 1 or 0. */
+static int
+is_stripped_section(
+	const struct rel_state *state,
+	const struct zc_obj_section *section)
+{
+	/* Without -s every section stays. */
+	if (state->ctx->options->strip == 0)
+		return 0;
+
+	/* With it the sections for the debugger go. */
+	return is_debug_section(section);
+}
+
+/* Tells whether -s leaves out every section that a group of an input file holds: 1 or 0. */
+static int
+is_stripped_group(
+	const struct rel_state *state,
+	const struct lk_file *file,
+	uint32_t group)
+{
+	const struct zc_obj_section *section;
+	uint32_t count;
+	uint32_t index;
+	int stripped;
+
+	/* Looks at the members; the relocation sections and the tables are not copied in any case. */
+	stripped = 0;
+	count = (uint32_t)file->object->sections.count;
+	for (index = 1; index < count; index++) {
+		section = zc_obj_section_at(file->object, index);
+		if (section->group != group || is_copied_type(section->type) == 0)
+			continue;
+
+		/* One member that stays keeps the group. */
+		if (is_stripped_section(state, section) == 0)
+			return 0;
+		stripped = 1;
+	}
+
+	/* A group that had no member to begin with stays as it is. */
+	return stripped;
 }
 
 /* Tells whether the output already has an attributes section like this one: 1 or 0. */
@@ -375,6 +457,8 @@ make_group_sections(
 			continue;
 		if (file->sections[index].discarded != 0)
 			continue;
+		if (is_stripped_group(state, file, index) != 0)
+			continue;
 
 		/* The group section is a section of its own: it is not joined with the groups of other files. */
 		made_index = zc_obj_add_section(&state->out, section->name, ZC_SHT_GROUP, 0, 4, 4);
@@ -428,6 +512,8 @@ make_sections(
 				continue;
 			if (file->sections[index].discarded != 0)
 				continue;
+			if (is_stripped_section(state, section) != 0)
+				continue;
 
 			/* The attributes of the first input stay; the others are dropped (they cannot be joined as bytes). */
 			if (is_attributes_type(section->type) != 0 && has_attributes_section(state, section) != 0)
@@ -459,6 +545,45 @@ make_sections(
 	}
 }
 
+/* Marks the symbols of one file that the relocations of its kept sections and its kept groups name. */
+static void
+find_named_symbols(
+	struct rel_state *state,
+	const struct lk_file *file,
+	struct rel_file *rel)
+{
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	size_t symbol_count;
+	size_t reloc_index;
+	uint32_t count;
+	uint32_t index;
+
+	/* No symbol is named so far. */
+	symbol_count = file->object->symbols.count;
+	rel->named = zc_arena_alloc(&state->ctx->arena, symbol_count, 1);
+	memset(rel->named, 0, symbol_count);
+
+	/* Each section of the file that is in the output. */
+	count = (uint32_t)file->object->sections.count;
+	for (index = 1; index < count; index++) {
+		section = zc_obj_section_at(file->object, index);
+
+		/* A group names its signature. */
+		if (rel->group[index] != 0 && section->info < symbol_count)
+			rel->named[section->info] = 1;
+
+		/* A section names the symbols of its relocations; a number that is too large is reported when they are made. */
+		if (rel->section[index] == 0)
+			continue;
+		for (reloc_index = 0; reloc_index < section->relocs.count; reloc_index++) {
+			reloc = zc_vec_at(&section->relocs, reloc_index);
+			if (reloc->symbol < symbol_count)
+				rel->named[reloc->symbol] = 1;
+		}
+	}
+}
+
 /* Makes the output symbols of one file's local symbols. */
 static void
 make_local_symbols(
@@ -478,6 +603,10 @@ make_local_symbols(
 	for (index = 1; index < count; index++) {
 		entry = zc_obj_symbol_at(file->object, index);
 		if (entry->binding != ZC_STB_LOCAL)
+			continue;
+
+		/* With -s only the ones that the output itself needs stay. */
+		if (rel->named != NULL && rel->named[index] == 0)
 			continue;
 
 		/* A file symbol, and a symbol that is a value of its own, name no section. */
@@ -566,6 +695,10 @@ make_global_symbols(
 			} else {
 				rel = &state->files[symbol->section->file->order];
 				section = rel->section[symbol->section->index];
+
+				/* A name of a section that -s left out goes with it; a relocation that still refers to it is an error. */
+				if (section == 0 && is_stripped_section(state, symbol->section->section) != 0)
+					continue;
 				if (section == 0) {
 					zc_error(ctx->diag, NULL, "%s: the symbol `%s' is defined in a section the output does not have", symbol->section->file->name, symbol->name);
 					failed = 1;

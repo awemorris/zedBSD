@@ -82,6 +82,7 @@ static int process_assembly_operand(const struct ccd_options *options, const str
 static int take_object(const struct ccd_options *options, const struct ccd_operand *operand, struct zc_obj *obj, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static char *dependency_file_name(const struct ccd_options *options, const char *object_path);
 static int build_link_options(const struct ccd_options *options, const struct ccd_target_paths *paths, struct lk_options *link_options, char **runpath);
+static int takes_shared_libraries(const struct ccd_options *options);
 static int add_link_operands(const struct ccd_options *options, struct lk_options *link_options, struct zc_vec *link_objects, struct zc_vec *inputs, struct zc_vec *owned_paths, struct zc_diag *diag);
 static void add_path_input(struct zc_vec *inputs, const char *path);
 static void add_group_marker(struct zc_vec *inputs, int start);
@@ -1574,6 +1575,35 @@ build_link_options(
 	return 0;
 }
 
+/* Tells whether the output of the link can use a shared object, so that -l looks for one: 1 or 0. */
+static int
+takes_shared_libraries(
+	const struct ccd_options *options)
+{
+	const struct ccd_operand *operand;
+	size_t index;
+
+	/* A static program is made of archives and objects. */
+	if (options->link_kind == CCD_LINK_STATIC)
+		return 0;
+
+	/* So is a relocatable object, which is an input of a later link. */
+	if (options->relocatable != 0)
+		return 0;
+
+	/* The linker's own word for a relocatable object says the same, wherever it stands. */
+	for (index = 0; index < options->operands.count; index++) {
+		operand = zc_vec_at(&options->operands, index);
+		if (operand->kind != CCD_OPERAND_LINKER_ARGUMENT)
+			continue;
+		if (strcmp(operand->text, "-r") == 0 || strcmp(operand->text, "--relocatable") == 0)
+			return 0;
+	}
+
+	/* A dynamic program, or a shared object. */
+	return 1;
+}
+
 /* Adds the operands to the link in command order; 0, or -1 after a diagnostic (the others are still added). */
 static int
 add_link_operands(
@@ -1600,10 +1630,8 @@ add_link_operands(
 	int status;
 	enum ccd_language language;
 
-	/* A shared object is searched for -l unless the link is static. */
-	allow_shared = 1;
-	if (options->link_kind == CCD_LINK_STATIC)
-		allow_shared = 0;
+	/* Whether -l looks for a shared object before the archive. */
+	allow_shared = takes_shared_libraries(options);
 
 	/* Takes each operand in turn; the objects compiled in memory come out in the order they were made. */
 	failed = 0;

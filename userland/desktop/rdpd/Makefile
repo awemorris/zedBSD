@@ -11,6 +11,7 @@ RDPD_SOURCES := \
 	userland/desktop/rdpd/main.c \
 	userland/desktop/rdpd/hid.c \
 	userland/desktop/rdpd/session.c \
+	userland/desktop/sessiond/runtime-dir.c \
 	userland/desktop/wayland/rdp-headless-proto.c \
 	$(LIBRDP_SOURCES)
 

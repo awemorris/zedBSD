@@ -490,6 +490,19 @@ environment variable `LIBVULKAN_COMPAT_WSI` can force the choice: `shm` or
 compositor builds for Linux and FreeBSD, where the compositor offers
 `zwp_linux_dmabuf_v1` and a hardware GPU keeps to the DMA-BUF path.
 
+## libbrowser: ruby in the line layout
+
+The Browser App's engine, `libbrowser`, lays out ruby
+(`userland/desktop/libbrowser/layout/inline.c` and `ruby.c`). An annotation
+(`rt`) is an atomic block of one line. In the line, each annotation and its
+base form a column that lines do not break inside: a piece for the room before
+the base, the base's own text pieces, and a piece for the room after it, which
+stands for the annotation's box. The two room pieces take what the narrower of
+the base and the annotation is short of, and what a wider annotation reaches
+over beside the base. Once a line is made, the annotations of each nesting
+level share a baseline over or under their bases, and the line moves down as
+far as they need more room than the line above leaves.
+
 ## Touch input, on-screen keyboard and input method
 
 The on-screen keyboard is drawn and controlled by the compositor itself. A
