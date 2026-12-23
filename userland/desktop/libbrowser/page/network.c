@@ -198,12 +198,16 @@ page_send_response_now(
 	struct net_request *request;
 	struct net_loader_client *client;
 	int method_order;
+	int leaving;
 	int plain;
 	int remote;
 	int error;
 
-	/* A page that is closing makes no synchronous request: it fails at once. */
-	if (page->closing) {
+	/* A page that is closing, and any page of the agent of one that leaves it for good, makes no synchronous request: it fails at once. */
+	leaving = page->closing;
+	if (page->shared != NULL && page->shared->leaving)
+		leaving = 1;
+	if (leaving) {
 		net_response_init(response);
 		snprintf(response->reason, sizeof(response->reason), "%s", "the page is closing");
 		return ECANCELED;

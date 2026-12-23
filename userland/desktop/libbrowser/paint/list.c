@@ -155,24 +155,28 @@ static const struct list_control_colors list_control_dark = {
 
 /*
  * A slider's colors in the light scheme and in the dark one: its track, the
- * part of it before the thumb (and the thumb), and the track's frame, then
- * the same three of a disabled slider.
+ * part of it before the thumb (and the thumb), and the track's frame, at
+ * rest, disabled, and with the main button held on it (LIST_RANGE_*).
  */
 struct list_range_colors {
-	uint32_t track[2];
-	uint32_t value[2];
-	uint32_t frame[2];
+	uint32_t track[3];
+	uint32_t value[3];
+	uint32_t frame[3];
 };
 static const struct list_range_colors list_range_light = {
-	{ 0xffefefefU, 0x4defefefU }, { 0xff0075ffU, 0xffcbcbcbU }, { 0x80767676U, 0x4d767676U }
+	{ 0xffefefefU, 0x4defefefU, 0xfff5f5f5U }, { 0xff0075ffU, 0xffcbcbcbU, 0xff3793ffU }, { 0x80767676U, 0x4d767676U, 0x808d8d8dU }
 };
 static const struct list_range_colors list_range_dark = {
-	{ 0xff3b3b3bU, 0xff363636U }, { 0xff99c8ffU, 0xff757575U }, { 0xff858585U, 0xff626262U }
+	{ 0xff3b3b3bU, 0xff363636U, 0xff3b3b3bU }, { 0xff99c8ffU, 0xff757575U, 0xff99c8ffU }, { 0xff858585U, 0xff626262U, 0xff858585U }
 };
 
 /* How thick a slider's track is and how wide its thumb, in pixels at its zoom. */
 #define LIST_RANGE_TRACK	8
-#define LIST_RANGE_THUMB	16
+
+/* Which of a slider's colors it is drawn in. */
+#define LIST_RANGE_REST		0
+#define LIST_RANGE_DISABLED	1
+#define LIST_RANGE_PRESSED	2
 
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
@@ -473,7 +477,6 @@ static void list_control(struct list_walk *walk, const struct layout_box *box);
 static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static void list_range(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
-static int list_range_reversed(const struct css_style *style);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color);
 static int list_caret_offset(struct list_walk *walk, const struct text_font *font, const struct layout_box *box, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
@@ -6552,6 +6555,7 @@ list_range(
 	int vertical;
 	int reversed;
 	int disabled;
+	int state;
 	int corner;
 	int error;
 
@@ -6565,15 +6569,22 @@ list_range(
 		return;
 	}
 	vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
-	reversed = list_range_reversed(box->style);
+	reversed = layout_range_reversed(box->style);
 	if (reversed)
 		ratio = 1.0 - ratio;
 	disabled = dom_element_disabled(element);
 	colors = box->style->scheme_dark ? &list_range_dark : &list_range_light;
 
+	/* A disabled one is drawn faded; one the main button is held on, lighter. */
+	state = LIST_RANGE_REST;
+	if (disabled)
+		state = LIST_RANGE_DISABLED;
+	else if (walk->source != NULL && walk->source->range_pressed == element)
+		state = LIST_RANGE_PRESSED;
+
 	/* The thumb: a disc in the middle of the content box, which it may be larger than. */
 	zoom = box->style->zoom_eff;
-	side = layout_from_px((float)LIST_RANGE_THUMB * zoom);
+	side = layout_from_px((float)LAYOUT_RANGE_THUMB * zoom);
 	thumb.x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 	thumb.y = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 	if (vertical) {
@@ -6616,7 +6627,7 @@ list_range(
 			track.radius[corner][0] = (track.width < track.height ? track.width : track.height) / 2;
 			track.radius[corner][1] = track.radius[corner][0];
 		}
-		list_round_fill(walk, &track, colors->track[disabled]);
+		list_round_fill(walk, &track, colors->track[state]);
 		part = track;
 		if (vertical) {
 			middle = thumb.y + side / 2;
@@ -6644,30 +6655,16 @@ list_range(
 			part.radius[corner][0] = 0;
 			part.radius[corner][1] = 0;
 		}
-		list_round_fill(walk, &part, colors->value[disabled]);
+		list_round_fill(walk, &part, colors->value[state]);
 		for (corner = 0; corner < 4; corner++) {
 			frame[corner] = line;
-			frame_colors[corner] = colors->frame[disabled];
+			frame_colors[corner] = colors->frame[state];
 		}
 		list_round_ring(walk, &track, frame, frame_colors);
 	}
 
 	/* The thumb over the track. */
-	list_round_fill(walk, &thumb, colors->value[disabled]);
-}
-
-/* Tells whether a slider's value grows from its right or from its bottom: where its inline axis starts. */
-static int
-list_range_reversed(
-	const struct css_style *style)
-{
-	int reversed;
-
-	/* A right to left direction starts at the other end, and so does a line that runs up. */
-	reversed = style->direction == CSS_DIRECTION_RTL;
-	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB && style->writing_sideways == 1)
-		reversed = !reversed;
-	return reversed;
+	list_round_fill(walk, &thumb, colors->value[state]);
 }
 
 /*

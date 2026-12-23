@@ -17,7 +17,10 @@
  *
  * The STATS line has the drawing thread's counters after the view's, as
  * shell.* items (shell.presents.count, shell.present.late.count,
- * shell.present.wait.max.us, shell.fence.wait.us, shell.copy.shm.bytes).
+ * shell.present.wait.max.us, shell.fence.wait.us, shell.copy.shm.bytes,
+ * shell.fence.wait.scroll.us, shell.fence.wait.scroll.count,
+ * shell.fence.wait.still.us, shell.fence.wait.still.count,
+ * shell.present.copy.bytes).
  * The same lines are written by the headless modes of the program
  * (stats-line.h).
  */
@@ -33,7 +36,7 @@
 #define STATS_PERIOD_US		1000000ULL
 
 /* How many items of the window's own the STATS line carries. */
-#define STATS_OWN_ITEMS		5U
+#define STATS_OWN_ITEMS		10U
 
 static void stats_emit(struct shell_stats *stats, struct shell_render *render, const char *word, uint64_t now_us);
 
@@ -153,6 +156,16 @@ stats_emit(
 	own[3].value = (int64_t)render->fence_wait_us;
 	own[4].name = "shell.copy.shm.bytes";
 	own[4].value = (int64_t)render->copy_shm_bytes;
+	own[5].name = "shell.fence.wait.scroll.us";
+	own[5].value = (int64_t)render->fence_scroll_us;
+	own[6].name = "shell.fence.wait.scroll.count";
+	own[6].value = (int64_t)render->fence_scroll_count;
+	own[7].name = "shell.fence.wait.still.us";
+	own[7].value = (int64_t)render->fence_still_us;
+	own[8].name = "shell.fence.wait.still.count";
+	own[8].value = (int64_t)render->fence_still_count;
+	own[9].name = "shell.present.copy.bytes";
+	own[9].value = (int64_t)render->present_copy_bytes;
 
 	kl_mutex_unlock(&render->lock);
 

@@ -13,7 +13,14 @@
 
 #include "dom/dom.h"
 
+#include <errno.h>
 #include <stdlib.h>
+#include <string.h>
+
+static void adopted_trace(struct vm_heap *heap, struct vm_cell *cell);
+
+/* The list of the sheets a root adopted. */
+static const struct vm_cell_type adopted_type = { "adopted-sheets", adopted_trace, NULL, VM_CELL_SIZED };
 
 /* Tells whether a string is the empty one (an absent slot name is the same). */
 static int
@@ -553,85 +560,84 @@ dom_is_connected(
 	return 0;
 }
 
-/*
- * Reports the fragment holding the style elements of the constructed sheets a document or shadow root
- * adopted (made when asked to), or NULL.
- */
-struct dom_node *
+/* Reports the constructed sheets a document or shadow root adopted, or NULL when it has none. */
+const struct dom_adopted *
 dom_adopted_sheets(
-	struct dom_node *root,
-	int create)
+	const struct dom_node *root)
 {
-	struct dom_shadow_root *shadow;
-	struct dom_node **slot;
+	const struct dom_shadow_root *shadow;
 
 	shadow = dom_shadow_of(root);
 	if (shadow != NULL)
-		slot = &shadow->adopted;
-	else if (root->type == DOM_DOCUMENT)
-		slot = &((struct dom_document *)root)->adopted;
-	else
-		return NULL;
-	if (*slot == NULL && create)
-		*slot = dom_fragment_create(root->document);
-	return *slot;
-}
-
-/* Takes a node out of a holder's child list without any of the notifications dom_remove makes. */
-static void
-shadow_unlink(
-	struct dom_node *node)
-{
-	struct dom_node *parent;
-
-	parent = node->parent;
-	dom_changes_unlinking(node);
-	if (node->previous != NULL)
-		node->previous->next = node->next;
-	else
-		parent->first_child = node->next;
-	if (node->next != NULL)
-		node->next->previous = node->previous;
-	else
-		parent->last_child = node->previous;
-	node->parent = NULL;
-	node->previous = NULL;
-	node->next = NULL;
+		return shadow->adopted;
+	if (root->type == DOM_DOCUMENT)
+		return ((const struct dom_document *)root)->adopted;
+	return NULL;
 }
 
 /*
- * Sets the style elements of the constructed sheets a document or shadow root adopts.  They are linked
- * under the root's holder fragment quietly: moving a sheet's holder must not retire the sheet.
+ * Sets the style elements of the constructed sheets a document or shadow
+ * root adopts, in the order they apply in.  The root only refers to them:
+ * other roots may adopt the same ones.  The caller keeps the root and the
+ * elements alive.  Returns 0, or ENOMEM with the root as it was.
  */
-void
+int
 dom_adopted_set(
 	struct dom_node *root,
-	struct dom_node **nodes,
+	struct dom_element *const *elements,
 	size_t count)
 {
-	struct dom_node *holder;
+	struct dom_shadow_root *shadow;
+	struct dom_adopted *adopted;
+	const struct dom_adopted *before;
+
+	/* Only a document and a shadow root adopt sheets. */
+	shadow = dom_shadow_of(root);
+	if (shadow == NULL && root->type != DOM_DOCUMENT)
+		return 0;
+
+	/* The same sheets again change nothing. */
+	before = dom_adopted_sheets(root);
+	if (before == NULL && count == 0)
+		return 0;
+	if (before != NULL && before->count == count && memcmp(before->elements, elements, count * sizeof(elements[0])) == 0)
+		return 0;
+
+	/* The new list. */
+	adopted = NULL;
+	if (count != 0) {
+		adopted = vm_heap_alloc(root->document->heap, &adopted_type, sizeof(*adopted) + count * sizeof(elements[0]));
+		if (adopted == NULL)
+			return ENOMEM;
+		memcpy(adopted->elements, elements, count * sizeof(elements[0]));
+		adopted->count = count;
+	}
+
+	/* It takes the place of the old one. */
+	if (shadow != NULL)
+		shadow->adopted = adopted;
+	else
+		((struct dom_document *)root)->adopted = adopted;
+	dom_node_barrier(root, adopted);
+
+	/* The styles are to be made with it: now, or when a tree outside the document goes in (change.c looks for it then). */
+	if (dom_is_connected(root))
+		dom_note_change(&root->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+
+	/* Succeeded: the root has the sheets. */
+	return 0;
+}
+
+/* Marks the style elements of the sheets a root adopted. */
+static void
+adopted_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct dom_adopted *adopted;
 	size_t index;
 
-	holder = dom_adopted_sheets(root, 1);
-	if (holder == NULL)
-		return;
-	while (holder->first_child != NULL)
-		shadow_unlink(holder->first_child);
-	for (index = 0; index < count; index++) {
-		/* A node in the real tree stays there. */
-		if (nodes[index]->parent != NULL) {
-			if (nodes[index]->parent->type != DOM_DOCUMENT_FRAGMENT || dom_shadow_of(nodes[index]->parent) != NULL)
-				continue;
-			shadow_unlink(nodes[index]);
-		}
-		nodes[index]->parent = holder;
-		nodes[index]->previous = holder->last_child;
-		if (holder->last_child != NULL)
-			holder->last_child->next = nodes[index];
-		else
-			holder->first_child = nodes[index];
-		holder->last_child = nodes[index];
-		dom_changes_linked(nodes[index]);
-	}
-	dom_note_change(&root->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+	adopted = (struct dom_adopted *)cell;
+	for (index = 0; index < adopted->count; index++)
+		vm_heap_mark(heap, &adopted->elements[index]->node.cell);
 }

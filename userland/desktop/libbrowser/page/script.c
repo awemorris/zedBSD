@@ -243,6 +243,7 @@ static const char *const script_types[] = {
 	NULL
 };
 
+static void script_share_symbols(struct page *page);
 static int script_settle_network(struct page *page, double wait, double *elapsed);
 static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
@@ -254,6 +255,7 @@ static int script_prefetched_same_sheet(const struct page *page, const struct pa
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static int script_window_opener(void *context);
+static int script_program_fullscreen(void *context);
 static int script_authenticator_available(void *context);
 static int script_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void script_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
@@ -1291,10 +1293,20 @@ page_start_scripts(
 	struct bind_host host;
 	int error;
 
-	/* The realm and the language's built-in objects. */
-	error = vm_realm_create(page->heap, &page->realm);
-	if (error != 0)
-		return error;
+	/* The realm: in a heap shared with other pages, one their scripts may keep after this page, which goes with its last reference. */
+	if (page->shared != NULL) {
+		error = vm_realm_create_managed(page->heap, &page->realm);
+		if (error != 0)
+			return error;
+		page->realm_cell = &page->realm->cell;
+		script_share_symbols(page);
+	} else {
+		error = vm_realm_create(page->heap, &page->realm);
+		if (error != 0)
+			return error;
+	}
+
+	/* The language's built-in objects. */
 	error = js_install_builtins(page->realm);
 	if (error != 0)
 		return error;
@@ -1302,6 +1314,7 @@ page_start_scripts(
 	/* The window, whose console goes to the page's, and whose location and cookies are the page's URL's. */
 	memset(&host, 0, sizeof(host));
 	host.context = page;
+	host.windows = &page->windows;
 	host.console = script_console;
 	host.user_agent = net_user_agent();
 	host.location = script_location;
@@ -1361,10 +1374,11 @@ page_start_scripts(
 	host.mse = &page_mse_calls;
 	host.authenticator = &page_authenticator_calls;
 	host.window_opener = script_window_opener;
+	host.program_fullscreen = script_program_fullscreen;
 	host.image = page_image_host;
 	host.image_current = page_image_current;
 	host.canvas_changed = page_canvas_changed;
-	host.canvas_spares = &page->canvas_spares;
+	host.canvas_spares = page->canvas_spares;
 	host.element_bitmap = page_element_bitmap;
 	host.text_system = page_text_system;
 	host.vt_pseudo_style = page_vt_pseudo_style;
@@ -1387,12 +1401,34 @@ page_start_scripts(
 	host.link_sheet_state = page_sheets_link_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	host.sheets_came = page_sheets_came;
+
+	/* The window's interfaces live as long as it does, so they are made among the old cells. */
+	vm_heap_pretenure_begin(page->heap);
 	error = bind_window_create(page->realm, page->document, &host, &page->window);
+	vm_heap_pretenure_end(page->heap);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the page can run scripts. */
 	return 0;
+}
+
+/* Gives a page's new realm the well-known symbols of the pages that share its heap: an agent has one of each. */
+static void
+script_share_symbols(
+	struct page *page)
+{
+	struct page *other;
+	unsigned symbol;
+
+	/* The first page of the heap makes its own. */
+	if (page->shared->pages.count == 0)
+		return;
+
+	/* Any page there has them all. */
+	other = *(struct page **)wb_vector_at(&page->shared->pages, 0);
+	for (symbol = 0; symbol < VM_SYMBOLS; symbol++)
+		page->realm->symbols[symbol] = other->realm->symbols[symbol];
 }
 
 /* Waits one bounded actual loader step while recording monotonic elapsed waiting time. */
@@ -3742,7 +3778,7 @@ script_node_inserted(
 	int error;
 
 	/* A subtree that went into a template's contents is of their inert document until it moves out again. */
-	page = context;
+	page = page_of_document(context, node->document);
 	if (node->parent != NULL) {
 		inert = script_inert(node->parent);
 		if (inert != ((node->flags & DOM_NODE_TEMPLATE_INERT) != 0))
@@ -3983,7 +4019,11 @@ page_wait_sheets(
 	return 0;
 }
 
-/* Runs external scripts whose local bytes became ready at the last script checkpoint. */
+/*
+ * Runs what a script left ready in its own page as it ended.  What it left
+ * in the other pages of its agent, whose documents it may have changed too,
+ * is owed: the agent's thread runs it for each page (page_checkpoint).
+ */
 static int
 script_checkpoint(
 	void *context)
@@ -3991,8 +4031,32 @@ script_checkpoint(
 	struct page *page;
 	int error;
 
-	/* Finish primary script work before starting native child resource tasks. */
+	/* The others' first: a script that is stopped here has changed them all the same. */
 	page = context;
+	if (page->shared != NULL)
+		page->shared->owed = 1;
+
+	/* Its own page's. */
+	error = page_checkpoint(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its page has no work this script left ready. */
+	return 0;
+}
+
+/*
+ * Runs a page's external scripts whose local bytes became ready at the last
+ * script checkpoint, and its frames' loads (in a task of its agent, on its
+ * thread).  Returns 0, or why it stopped.
+ */
+int
+page_checkpoint(
+	struct page *page)
+{
+	int error;
+
+	/* Finish primary script work before starting native child resource tasks. */
 	error = script_run_ready(page);
 	if (error != 0)
 		return error;
@@ -5424,7 +5488,7 @@ page_set_time(
 	bind_window_set_time(page->window, page->now);
 
 	/* The spares of the canvases no longer drawn go. */
-	canvas_spares_sweep(&page->canvas_spares, page->now);
+	canvas_spares_sweep(page->canvas_spares, page->now);
 	page_child_tree_settle(page);
 
 	/* The web fonts read while a script ran come before the timers. */
@@ -5491,7 +5555,7 @@ page_canvas_timeout(
 	const struct page *page)
 {
 	/* The sweep after the next lets a spare not taken since go. */
-	if (page->canvas_spares == NULL)
+	if (page->canvas_spares->first == NULL)
 		return -1;
 	return (int)CANVAS_SPARE_KEEP_MS;
 }
@@ -5864,6 +5928,17 @@ script_window_opener(
 
 	page = context;
 	return page->window_opener;
+}
+
+/* Whether the program can make its window fullscreen for this page's requests. */
+static int
+script_program_fullscreen(
+	void *context)
+{
+	const struct page *page;
+
+	page = context;
+	return page->program_fullscreen;
 }
 
 /* The window's calls to the program's authenticators (context is the page): the page's own, or none. */

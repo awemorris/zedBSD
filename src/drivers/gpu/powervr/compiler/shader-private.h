@@ -369,6 +369,9 @@ struct shader_uniform {
 	uint8_t kept[POWERVR_IR_INSTRUCTIONS];
 };
 
+/* A value's read count takes a read from every source of every instruction. */
+_Static_assert(POWERVR_IR_INSTRUCTIONS * POWERVR_IR_SOURCES <= UINT16_MAX, "shader: a read count overflows");
+
 /*
  * The compiler's working memory.  The shared part holds a fragment
  * program's shared program while it is built: its intermediate form, the
@@ -380,6 +383,10 @@ struct powervr_shader_workspace {
 	struct powervr_ir_shader shader;
 	struct shader_backend backend;
 	struct shader_uniform uniform;
+
+	/* The reads of each value, counted anew by each pass that drops the dead writes. */
+	uint16_t reads[POWERVR_IR_VALUES];
+
 	struct powervr_ir_shader shared_shader;
 	struct powervr_shader_program shared_program;
 	struct shader_machine_operation shared_operations[SHADER_SHARED_OPERATIONS];

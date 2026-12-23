@@ -2446,7 +2446,7 @@ ahead_children_wanted(
 	const struct css_style *parent_style)
 {
 	struct layout_kind kind;
-	int open;
+	int closed;
 	int imaged_kind;
 	int contents;
 	int childless;
@@ -2455,13 +2455,22 @@ ahead_children_wanted(
 	if (given->display == CSS_DISPLAY_NONE || given->display == CSS_DISPLAY_TABLE_COLUMN)
 		return AHEAD_BELOW_NONE;
 
+	/*
+	 * A details element without the open attribute has its content hidden by the user agent's sheet.  A page's rule for
+	 * ::details-content may show it: the lanes compute no pseudo-element's style, so its styles are left to the pass.
+	 */
+	closed = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
+	    (given->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) != 0 && dom_attribute_ascii(element, "open") == NULL;
+
 	/* The restyle walk goes below everything but what has no boxes for its children (a list box's options it does). */
 	if (ahead->pass == LAYOUT_AHEAD_RESTYLE) {
 		contents = given->display == CSS_DISPLAY_CONTENTS;
 		childless = layout_element_restyle_childless(element, contents);
 		if (!childless)
 			childless = layout_element_skips(element, given, parent_style);
-		return childless ? AHEAD_BELOW_NONE : AHEAD_BELOW_ALL;
+		if (childless)
+			return AHEAD_BELOW_NONE;
+		return closed && !contents ? AHEAD_BELOW_SUMMARY : AHEAD_BELOW_ALL;
 	}
 
 	/* display: contents makes no box, and its children's go to the parent (but an iframe's and a loaded object's stay in the document). */
@@ -2490,17 +2499,8 @@ ahead_children_wanted(
 	if (layout_element_skips(element, given, parent_style))
 		return AHEAD_BELOW_NONE;
 
-	/*
-	 * A details element without the open attribute has its content hidden by the user agent's sheet.  A page's rule for
-	 * ::details-content may show it: the lanes compute no pseudo-element's style, so its styles are left to the pass.
-	 */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
-	    (given->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) != 0) {
-		open = dom_attribute_ascii(element, "open") != NULL;
-		if (!open)
-			return AHEAD_BELOW_SUMMARY;
-	}
-	return AHEAD_BELOW_ALL;
+	/* A closed details element has boxes for its summary, any other element for every child. */
+	return closed ? AHEAD_BELOW_SUMMARY : AHEAD_BELOW_ALL;
 }
 
 /* Finds the slot of a details element's first summary child (NULL when it has none, or the weighing made no slot for it). */

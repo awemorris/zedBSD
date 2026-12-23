@@ -18,11 +18,13 @@
 #include "base/stats.h"
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
+#include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -69,6 +71,8 @@ static uint64_t page_paint_next;
 /* The most bytes the values the engine keeps may take in an engine kept across changes, and the most styles it may keep, before it is made again. */
 #define PAGE_STYLE_ARENA_MAX	(32ULL * 1024ULL * 1024ULL)
 #define PAGE_STYLE_KEPT_MAX	100000ULL
+/* The most moving pseudo-elements' boxes one patch of the tree takes (page_paint_patch_pseudos); more are laid out. */
+#define PAGE_PSEUDO_MOVING	8U
 
 struct page_layout_args {
 	struct page *page;
@@ -96,6 +100,10 @@ struct page_paint_patch {
 	const struct layout_box *turned[PAGE_TURNED_MAX];
 	size_t turned_count;
 	int other;
+	/* The styles computed again of the moving pseudo-elements' boxes, kept from the look for the patch, each with its box (pseudo_count of them; freed by page_paint_patch_work). */
+	struct css_style *pseudo_styles[PAGE_PSEUDO_MOVING];
+	const struct layout_box *pseudo_boxes[PAGE_PSEUDO_MOVING];
+	size_t pseudo_count;
 };
 
 struct page_tree_args {
@@ -131,6 +139,12 @@ struct page_style_pass {
 };
 
 static void page_choose_young(struct vm_heap *heap);
+static int page_make_heap(struct vm_heap **heap, const void *stack_base);
+static void page_heap_pressure(void *context);
+static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
+static void page_trace(struct vm_heap *heap, void *context);
+static void page_record_url(struct page *page);
+static void page_leave_heap(struct page *page);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
@@ -162,6 +176,10 @@ static int page_paint_patch_work(void *argument);
 static int page_paint_turn(struct page *page, const struct page_paint_patch *patch);
 static int page_paint_patch_one(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, struct page_paint_patch *walk);
 static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
+static int page_paint_patch_pseudos(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, int patch, struct page_paint_patch *walk);
+static int page_paint_pseudo_look(struct page *page, struct layout_tree *tree, struct layout_box *child, const struct css_style *from, struct page_paint_patch *walk);
+static int page_paint_pseudo_patch(struct layout_tree *tree, struct layout_box *child, struct page_paint_patch *walk);
+static int page_paint_pseudo_moving(const struct page *page, const struct dom_node *node);
 static size_t page_paint_marked(struct page *page, size_t *contents);
 /* The count of a walk of the marked elements that is not known, so does not let the walk pass any. */
 #define PAGE_PAINT_ALL	(~0U)
@@ -238,6 +256,85 @@ page_choose_young(
 }
 
 /*
+ * Makes the heap several pages of one agent live in (page_create_in), whose
+ * C stack ends at stack_base; it has the limit of one page's.
+ */
+int
+page_heap_create(
+	struct page_heap **shared,
+	const void *stack_base)
+{
+	struct page_heap *made;
+	int error;
+
+	/* The heap, with no page yet. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	wb_vector_init(&made->pages, sizeof(struct page *));
+	error = page_make_heap(&made->heap, stack_base);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
+
+	/* What the pages keep only to save work goes when it is full. */
+	vm_heap_set_pressure(made->heap, page_heap_pressure, made);
+
+	/* Succeeded: pages may be made in it. */
+	*shared = made;
+	return 0;
+}
+
+/* Destroys a heap of several pages (NULL: none), which hold it no more: each was destroyed before. */
+void
+page_heap_destroy(
+	struct page_heap *shared)
+{
+	/* No heap. */
+	if (shared == NULL)
+		return;
+	assert(shared->pages.count == 0);
+
+	/* Every cell the pages left goes with it. */
+	vm_heap_set_pressure(shared->heap, NULL, NULL);
+	vm_heap_destroy(shared->heap);
+	wb_vector_release(&shared->pages);
+	free(shared);
+}
+
+/* Has each page of a full heap let go of what it keeps only to save work. */
+static void
+page_heap_pressure(
+	void *context)
+{
+	struct page_heap *shared;
+	size_t index;
+
+	shared = context;
+	for (index = 0; index < shared->pages.count; index++)
+		page_frames_make_room(*(struct page **)wb_vector_at(&shared->pages, index));
+}
+
+/* Makes a heap with a page's limit and young space, whose C stack ends at stack_base. */
+static int
+page_make_heap(
+	struct vm_heap **heap,
+	const void *stack_base)
+{
+	int error;
+
+	error = vm_heap_create(heap, PAGE_HEAP_LIMIT);
+	if (error != 0)
+		return error;
+	page_choose_young(*heap);
+	vm_heap_set_stack_base(*heap, stack_base);
+
+	/* Succeeded: the heap is empty. */
+	return 0;
+}
+
+/*
  * Makes an empty page: a heap whose C stack ends at stack_base, and an
  * empty document.
  */
@@ -246,28 +343,48 @@ page_create(
 	struct page **page,
 	const void *stack_base)
 {
+	/* A heap of its own. */
+	return page_create_in(page, stack_base, NULL);
+}
+
+/*
+ * Makes an empty page in the heap shared with the other pages of its agent
+ * (NULL: in one of its own, whose C stack ends at stack_base).  The page
+ * ends alone (page_destroy) and leaves the shared heap: what the scripts of
+ * the other pages still hold of its documents stays, retired as a removed
+ * frame's document is.
+ */
+int
+page_create_in(
+	struct page **page,
+	const void *stack_base,
+	struct page_heap *shared)
+{
 	struct page *created;
-	size_t index;
-	size_t chain;
 	int error;
 
 	/* How the layout may use threads is read (and with it whether the trees trace their boxes) before any tree is built. */
 	(void)page_parallel_mode();
 
-	/* Allocates the page and its heap. */
+	/* Allocates the page. */
 	created = calloc(1, sizeof(*created));
 	if (created == NULL)
 		return ENOMEM;
 	created->device_scale = 1.0;
-	error = vm_heap_create(&created->heap, PAGE_HEAP_LIMIT);
+	created->shared = shared;
+
+	/* Its heap: the shared one, or one of its own. */
+	error = 0;
+	if (shared != NULL)
+		created->heap = shared->heap;
+	else
+		error = page_make_heap(&created->heap, stack_base);
 	if (error != 0) {
 		free(created);
 		return error;
 	}
-	page_choose_young(created->heap);
 
-	/* Its stack ends where the caller says, and it has no images yet. */
-	vm_heap_set_stack_base(created->heap, stack_base);
+	/* It has no images, scripts or frames yet. */
 	page_images_init(created);
 	page_media_init(created);
 	page_sheets_init(created);
@@ -278,11 +395,19 @@ page_create(
 	wb_vector_init(&created->visited_urls, sizeof(char *));
 	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
 
-	/* Makes the document and keeps it alive as a root. */
+	/* Keeps the cells the page's own fields refer to alive (none yet). */
+	error = vm_heap_add_tracer(created->heap, page_trace, created);
+	if (error != 0) {
+		if (shared == NULL)
+			vm_heap_destroy(created->heap);
+		free(created);
+		return error;
+	}
+
+	/* Makes the document. */
 	created->document = dom_document_create(created->heap);
 	if (created->document == NULL) {
-		vm_heap_destroy(created->heap);
-		free(created);
+		page_destroy(created);
 		return ENOMEM;
 	}
 
@@ -293,78 +418,25 @@ page_create(
 	created->document->attribute_styled = page_attribute_styled;
 	created->document->attribute_styled_context = created;
 
-	/* Keeps the document alive as a root. */
-	error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->document);
-	if (error != 0) {
-		vm_heap_destroy(created->heap);
-		free(created);
-		return error;
-	}
-
-	/* Keeps the focused element and its document alive as roots (none yet). */
-	error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focused);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->focus_document);
-	if (error != 0) {
-		vm_heap_destroy(created->heap);
-		free(created);
-		return error;
-	}
-
-	/* Keeps the pointers' elements alive as roots (none yet), and the mouse is the first pointer. */
-	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].over);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].capture);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].pending);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].pressed);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].down);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].click);
-		if (error == 0)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].link);
-		for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX && error == 0; chain++)
-			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].over_chain[chain]);
-		if (error != 0) {
-			vm_heap_destroy(created->heap);
-			free(created);
-			return error;
-		}
-	}
+	/* The mouse is the first pointer. */
 	created->pointers[0].used = 1;
 	created->pointers[0].id = 1;
 	created->pointers[0].type = BIND_POINTER_MOUSE;
 	created->pointers[0].primary = 1;
 	created->next_pointer_id = 2;
 
-	/* Keeps the autofocus candidates alive as roots (none yet), and watches the document's insertions for them. */
-	error = page_autofocus_init(created);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_latch);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_shown);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_pressed);
-	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
-	for (index = 0; error == 0 && index < PAGE_CHILD_TREES; index++)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->child_trees[index].document);
-	if (error != 0) {
-		vm_heap_destroy(created->heap);
-		free(created);
-		return error;
-	}
+	/* Watches the document's insertions for the autofocus candidates. */
+	page_autofocus_init(created);
 
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
 	created->window_focused = 1;
 
+	/* The tally of its frames, and the list of its canvases that have a spare picture. */
 	error = bind_frame_tally_create(&created->frame_tally);
+	if (error == 0)
+		error = canvas_spares_create(&created->canvas_spares);
 	if (error != 0) {
-		vm_heap_destroy(created->heap);
-		free(created);
+		page_destroy(created);
 		return error;
 	}
 
@@ -375,6 +447,15 @@ page_create(
 		return error;
 	}
 
+	/* The page is one of the shared heap's from now on. */
+	if (shared != NULL) {
+		error = wb_vector_push(&shared->pages, &created);
+		if (error != 0) {
+			page_destroy(created);
+			return error;
+		}
+	}
+
 	/* An empty page has an origin of its own until a document is loaded. */
 	created->origin = *bind_window_origin(created->window);
 
@@ -383,8 +464,88 @@ page_create(
 	return 0;
 }
 
+/* Visits a cell field of a page, when it refers to a cell. */
+static void
+page_trace_slot(
+	struct vm_heap *heap,
+	struct vm_cell **slot)
+{
+	if (*slot != NULL)
+		vm_heap_visit(heap, slot);
+}
+
+/* Visits the cells the page's own fields refer to: the document, the focus, the pointers' elements, the autofocus candidates and the frames' documents laid out. */
+static void
+page_trace(
+	struct vm_heap *heap,
+	void *context)
+{
+	struct page_pointer_state *pointer;
+	struct page *page;
+	size_t index;
+	size_t chain;
+
+	/* The document, its realm in a shared heap, and the focus. */
+	page = context;
+	page_trace_slot(heap, (struct vm_cell **)&page->document);
+	page_trace_slot(heap, &page->realm_cell);
+	page_trace_slot(heap, (struct vm_cell **)&page->focused);
+	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
+
+	/* What the input scrolls and presses. */
+	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
+	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
+	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
+	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
+
+	/* Each pointer's elements. */
+	for (index = 0; index < PAGE_POINTERS_MAX; index++) {
+		pointer = &page->pointers[index];
+		page_trace_slot(heap, (struct vm_cell **)&pointer->over);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->capture);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->pending);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->pressed);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->down);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->click);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->link);
+		for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
+			page_trace_slot(heap, (struct vm_cell **)&pointer->over_chain[chain]);
+	}
+
+	/* The autofocus candidates, and the documents of the kept layouts of frames. */
+	for (index = 0; index < PAGE_AUTOFOCUS_MAX; index++)
+		page_trace_slot(heap, (struct vm_cell **)&page->autofocus[index]);
+	for (index = 0; index < PAGE_CHILD_TREES; index++)
+		page_trace_slot(heap, (struct vm_cell **)&page->child_trees[index].document);
+}
+
 /*
- * Destroys a page, its styles and its heap.
+ * Finds the page a document is shown by, for a native of one page's window
+ * that was given a node of another page of its agent: the page of the
+ * document's window, or page when the document has none that lives.
+ */
+struct page *
+page_of_document(
+	struct page *page,
+	const struct dom_document *document)
+{
+	const struct bind_window *window;
+
+	/* A page whose heap is its own is the only one there; a node of no document is asked of the caller's. */
+	if (page->shared == NULL || document == NULL)
+		return page;
+
+	/* The document's window, which a retired one's host left. */
+	window = document->view;
+	if (window == NULL || window->detached || window->host.context == NULL)
+		return page;
+	return window->host.context;
+}
+
+/*
+ * Destroys a page, its styles and its heap (one it shares stays, with what
+ * other pages' scripts still hold of this one's documents).
  */
 void
 page_destroy(
@@ -396,6 +557,10 @@ page_destroy(
 	/* A NULL page is nothing to destroy. */
 	if (page == NULL)
 		return;
+
+	/* A document that stays in a shared heap keeps its URL as its own record. */
+	if (page->shared != NULL)
+		page_record_url(page);
 
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
@@ -444,14 +609,91 @@ page_destroy(
 	page_modules_cancel(page);
 	page_scripts_release(page);
 	page_modules_release(page);
-	bind_window_destroy(page->window);
-	vm_realm_destroy(page->realm);
-	vm_heap_destroy(page->heap);
+
+	/* Its windows, and its heap when it is the page's own. */
+	if (page->shared != NULL) {
+		page_leave_heap(page);
+	} else {
+		bind_window_destroy(page->window);
+		vm_realm_destroy(page->realm);
+		vm_heap_destroy(page->heap);
+	}
+
+	/* The surfaces of canvases that stay hold the list on. */
+	canvas_spares_close(page->canvas_spares);
 	bind_frame_tally_release(page->frame_tally);
 	free(page->base);
 	free(page->base_url);
 	free(page->base_url_location);
 	free(page);
+}
+
+/* Writes the page's URL into its document's own record, which a window without a page reads (nothing when memory runs out). */
+static void
+page_record_url(
+	struct page *page)
+{
+	struct wb_buffer text;
+	struct vm_string *url;
+	int error;
+
+	/* A page that got no window has no location, and a document that has a URL of its own keeps it. */
+	if (page->window == NULL || page->window->host.location == NULL || page->document->resource_url != NULL)
+		return;
+
+	/* The location as the window's scripts read it. */
+	wb_buffer_init(&text);
+	error = page->window->host.location(page, BIND_LOCATION_HREF, &text);
+	if (error == 0) {
+		url = vm_string_from_utf8(page->heap, wb_buffer_string(&text), text.length);
+		if (url != NULL) {
+			page->document->resource_url = url;
+			dom_node_barrier(&page->document->node, url);
+		}
+	}
+	wb_buffer_release(&text);
+}
+
+/*
+ * Takes a page out of the heap it shares: its windows are left as retired
+ * ones, its document stops calling the page, and nothing of the page's is
+ * kept alive for it any more.
+ */
+static void
+page_leave_heap(
+	struct page *page)
+{
+	struct page **slot;
+	struct page *last;
+	size_t index;
+
+	/* The windows of its documents (a page that failed to be made may have none). */
+	if (page->window != NULL)
+		bind_windows_retire(page->window, &page->windows);
+
+	/* What its document called of the page. */
+	if (page->document != NULL) {
+		page->document->attribute_styled = NULL;
+		page->document->attribute_styled_context = NULL;
+		page->document->change_scope = NULL;
+		page->document->change_scope_context = NULL;
+		page->document->change_removed = NULL;
+		dom_keep_removed(page->document, 0);
+	}
+
+	/* The cells its fields refer to. */
+	vm_heap_remove_tracer(page->heap, page_trace, page);
+
+	/* Its place among the heap's pages, which the last takes (none when it failed to be made). */
+	for (index = 0; index < page->shared->pages.count; index++) {
+		slot = wb_vector_at(&page->shared->pages, index);
+		if (*slot != page)
+			continue;
+		last = *(struct page **)wb_vector_at(&page->shared->pages, page->shared->pages.count - 1U);
+		*slot = last;
+		wb_vector_pop(&page->shared->pages);
+		break;
+	}
 }
 
 /*
@@ -1447,6 +1689,15 @@ page_set_window_opener(
 	int opens)
 {
 	page->window_opener = opens;
+}
+
+/* Says whether the program can make its window fullscreen for the page's requests. */
+void
+page_set_program_fullscreen(
+	struct page *page,
+	int able)
+{
+	page->program_fullscreen = able;
 }
 
 /* Gives the page the program's authenticators (the calls and what they get back); NULL calls: none. */
@@ -3847,6 +4098,7 @@ page_transition_report(
 	const struct css_style *taken;
 	const struct css_style *base;
 	struct page_transition_bases one;
+	double shorten;
 	unsigned char animated[CSS_STYLE_HELD_BYTES];
 	unsigned char declared[CSS_STYLE_HELD_BYTES];
 	size_t index;
@@ -3998,7 +4250,11 @@ page_transition_report(
 			record->born = pass->number;
 		if ((!changed && !started) || record->born == pass->number)
 			continue;
-		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
+
+		/* One that goes back takes a part of the time, and of a delay that begins it part of the way. */
+		shorten = css_motions_channel_shorten(pass->page->motions, element, entry->motion);
+		status = bind_transition_start(pass->page->window, element, entry->name, entry->property,
+		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten);
 		if (status != 0)
 			break;
 	}
@@ -4535,7 +4791,7 @@ page_transition_change(
 	struct page *page;
 	int index;
 
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (page->motions == NULL || page->document == NULL)
 		return -1;
 	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
@@ -4561,7 +4817,7 @@ page_animation_elapsed(
 {
 	struct page *page;
 
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (page->motions == NULL)
 		return 0;
 	return css_motions_animation_elapsed(page->motions, element, index, elapsed);
@@ -4592,7 +4848,7 @@ page_script_animation(
 	size_t index;
 	int error;
 
-	page = context;
+	page = page_of_document(context, element->node.document);
 	if (page->motions == NULL || page->document == NULL)
 		return 0;
 	if (state == 0) {
@@ -4927,6 +5183,7 @@ page_paint_work(
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	page->layout.focused = page->window_focused ? page_focused_element(page) : NULL;
+	page->layout.range_pressed = page->range_pressed;
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
 	if (error != 0)
@@ -5517,8 +5774,9 @@ page_style_covered(
 	const struct page_style_pass *pass,
 	const struct dom_node *node)
 {
-	const struct dom_node *above;
 	const struct dom_node *covered;
+	const struct dom_node *above;
+	const struct dom_element *host;
 
 	/* Nothing retired yet. */
 	covered = pass->covered;
@@ -5526,11 +5784,16 @@ page_style_covered(
 		return 0;
 
 	/* The node or an ancestor of it is the one retired, or a sibling of it (one that comes later, as the node comes later). */
-	for (above = node; above != NULL; above = above->parent) {
+	above = node;
+	while (above != NULL) {
 		if (above == covered)
 			return 1;
 		if (pass->siblings && covered->parent != NULL && above->parent == covered->parent)
 			return 1;
+
+		/* On to the parent, or from the root of a shadow tree to its host. */
+		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
+		above = host != NULL ? &host->node : above->parent;
 	}
 	return 0;
 }
@@ -5583,6 +5846,8 @@ page_paint_patch_work(
 	struct layout_tree *tree;
 	size_t marked;
 	size_t contents;
+	size_t index;
+	int anchored;
 	int error;
 
 	/* How many elements are marked. */
@@ -5600,14 +5865,26 @@ page_paint_patch_work(
 	 */
 	error = page_paint_patch_walk(page, tree, 0, walk);
 	if (error != 0)
-		return error;
+		goto cleanup;
+	error = EAGAIN;
 	if (walk->found != marked)
-		return EAGAIN;
-	if ((walk->moving != 0U || walk->shown != 0U) && page_paint_anchored(tree))
-		return EAGAIN;
+		goto cleanup;
+	if (walk->moving != 0U || walk->shown != 0U) {
+		anchored = page_paint_anchored(tree);
+		if (anchored)
+			goto cleanup;
+	}
 
 	/* The boxes take them. */
 	error = page_paint_patch_walk(page, tree, 1, walk);
+
+cleanup:
+	/* The styles of the pseudo-elements the look kept. */
+	for (index = 0; index < walk->pseudo_count; index++)
+		free(walk->pseudo_styles[index]);
+	walk->pseudo_count = 0;
+
+	/* Reports why the boxes could not take them. */
 	if (error != 0)
 		return error;
 
@@ -5631,6 +5908,7 @@ page_paint_marked(
 	const struct dom_node *node;
 	unsigned depth;
 	size_t count;
+	int moving;
 
 	/* The nodes in tree order, below a node only when a child of it has the bit or the bit below it; left is how many children of the parent at each depth are yet to be seen with one (PAGE_PAINT_ALL: not known). */
 	count = 0;
@@ -5641,7 +5919,9 @@ page_paint_marked(
 	node = &document->node;
 	for (;;) {
 		if ((node->change & DOM_CHANGED_PAINT) != 0U) {
-			if (page_paint_contents_kept(page, node) != NULL)
+			/* One of display: contents whose pseudo-element moves is counted: its boxes are not found, and the page is laid out. */
+			moving = page_paint_pseudo_moving(page, node);
+			if (!moving && page_paint_contents_kept(page, node) != NULL)
 				(*contents)++;
 			else if (!page_paint_boxless(page, node))
 				count++;
@@ -5737,6 +6017,10 @@ page_paint_patch_walk(
 	unsigned whole;
 	int recolored;
 	int below;
+	int differs;
+	int alike;
+	int picture;
+	int image;
 	int error;
 
 	/* Each box, children first, then the next of its parent's; whole is the depth from which the walk goes below every box (none yet). */
@@ -5783,10 +6067,21 @@ page_paint_patch_walk(
 					return EAGAIN;
 				walk->shown++;
 			}
+			/* The boxes of its ::before and ::after that move are looked at, or given their values, beside its own. */
+			error = page_paint_patch_pseudos(page, tree, box, from, patch, walk);
+			if (error != 0)
+				return error;
 			if (patch) {
-				error = page_paint_patch_one(page, tree, box, from, walk);
-				if (error != 0)
-					return error;
+				/* A box of an element that did not change itself (only its pseudo-elements moved) takes nothing. */
+				differs = layout_box_transform_differs(box, from);
+				alike = layout_box_paint_alike(box, from);
+				picture = page_svg_picture_box(box);
+				image = dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG);
+				if (differs || !alike || picture || image) {
+					error = page_paint_patch_one(page, tree, box, from, walk);
+					if (error != 0)
+						return error;
+				}
 
 				/* The boxes the look found are all given their values. */
 				if (walk->found == walk->marked)
@@ -5849,6 +6144,229 @@ page_paint_patch_walk(
 }
 
 /*
+ * Looks at (patch 0), or gives their new values (patch 1), the boxes of the ::before and ::after of an element's box whose
+ * transitions and animations move their transform and opacity alone (css_motions_pseudo_moves); from is the element's kept
+ * style.  The look computes each such pseudo-element's style again and keeps it for the patch.  Returns 0, EAGAIN when the
+ * page must be laid out (a pseudo-element that moves something else, or whose box cannot take its new values), or ENOMEM.
+ */
+static int
+page_paint_patch_pseudos(
+	struct page *page,
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct css_style *from,
+	int patch,
+	struct page_paint_patch *walk)
+{
+	const struct dom_element *element;
+	struct layout_box *child;
+	int pseudo;
+	int moves;
+	int error;
+
+	element = (const struct dom_element *)box->node;
+	for (pseudo = CSS_PSEUDO_ELEMENT_BEFORE; pseudo <= CSS_PSEUDO_ELEMENT_AFTER; pseudo++) {
+		/* A pseudo-element with nothing that runs leaves its box as it is. */
+		moves = css_motions_pseudo_moves(page->motions, element, pseudo);
+		if (moves == 0)
+			continue;
+		if (moves < 0)
+			return EAGAIN;
+
+		/* Its box, a child of the element's (one put into an anonymous box is not looked for: the page is laid out). */
+		for (child = box->first_child; child != NULL; child = child->next) {
+			if (child->pseudo == pseudo)
+				break;
+		}
+		if (child == NULL)
+			return EAGAIN;
+
+		/* Looked at, or given its values. */
+		if (patch)
+			error = page_paint_pseudo_patch(tree, child, walk);
+		else
+			error = page_paint_pseudo_look(page, tree, child, from, walk);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: each moving pseudo-element's box was taken. */
+	return 0;
+}
+
+/*
+ * Computes the style of a moving pseudo-element again from its element's kept style (from) and tells whether its box in the tree
+ * that stands can take it: it still makes a box, its computation moved nothing else, it paints with the same color and custom
+ * properties, and the box can take its opacity and transform (layout_box_paint_patchable).  The style is kept for the patch.
+ * Returns 0, EAGAIN, or ENOMEM.
+ */
+static int
+page_paint_pseudo_look(
+	struct page *page,
+	struct layout_tree *tree,
+	struct layout_box *child,
+	const struct css_style *from,
+	struct page_paint_patch *walk)
+{
+	struct dom_element *element;
+	struct css_style *style;
+	int patchable;
+	int moves;
+	int differs;
+	int error;
+
+	/* The room to keep its style in. */
+	if (walk->pseudo_count == PAGE_PSEUDO_MOVING)
+		return EAGAIN;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	walk->pseudo_styles[walk->pseudo_count] = style;
+	walk->pseudo_boxes[walk->pseudo_count] = child;
+	walk->pseudo_count++;
+
+	/* Its style, with the values its transitions and animations show now. */
+	element = (struct dom_element *)child->parent->node;
+	error = css_engine_compute_pseudo(page->css, element, child->pseudo, from, style);
+	if (error != 0)
+		return error;
+
+	/* A computation that started or ended something else is one a layout takes. */
+	moves = css_motions_pseudo_moves(page->motions, element, child->pseudo);
+	if (moves != 1)
+		return EAGAIN;
+
+	/* The box is still made, and its text is painted as it was. */
+	if (style->content_kind == CSS_CONTENT_NONE || style->display == CSS_DISPLAY_NONE)
+		return EAGAIN;
+	if (style->custom != child->style->custom || style->visibility != child->style->visibility)
+		return EAGAIN;
+	if (style->color != child->style->color || style->paint_color != child->style->paint_color)
+		return EAGAIN;
+
+	/* The box can take the new opacity and transform. */
+	patchable = layout_box_paint_patchable(tree, child, style);
+	if (!patchable)
+		return EAGAIN;
+
+	/* A box that moves may be one an anchor is in (page_paint_patch_work). */
+	differs = layout_box_transform_differs(child, style);
+	if (differs)
+		walk->moving++;
+
+	/* Succeeded: the box can take the style. */
+	return 0;
+}
+
+/*
+ * Gives a moving pseudo-element's box, and its text boxes that paint as it does, the values of the style the look computed, and
+ * notes whether only its transform changed, the box standing where it was (as page_paint_patch_one does of an element's box).
+ * Returns 0, EAGAIN when the look kept no style of it, or ENOMEM.
+ */
+static int
+page_paint_pseudo_patch(
+	struct layout_tree *tree,
+	struct layout_box *child,
+	struct page_paint_patch *walk)
+{
+	const struct css_style *style;
+	struct layout_box *text;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit dx;
+	layout_unit dy;
+	size_t index;
+	int stack_kept;
+	int differs;
+	int alike;
+	int same;
+	int turned;
+	int error;
+
+	/* The style the look computed of the box's pseudo-element. */
+	style = NULL;
+	for (index = 0; index < walk->pseudo_count; index++) {
+		if (walk->pseudo_boxes[index] == child)
+			style = walk->pseudo_styles[index];
+	}
+	if (style == NULL)
+		return EAGAIN;
+
+	/* One that shows what it showed takes nothing. */
+	differs = layout_box_transform_differs(child, style);
+	alike = layout_box_paint_alike(child, style);
+	if (!differs && alike)
+		return 0;
+
+	/* The text boxes first, compared with the box's values before it takes the new ones. */
+	for (text = child->first_child; text != NULL; text = text->next) {
+		if (text->kind != LAYOUT_TEXT)
+			continue;
+		same = layout_box_paint_same(text, child);
+		if (!same)
+			continue;
+		error = layout_box_patch_paint(tree, text, style);
+		if (error != 0)
+			return error;
+	}
+
+	/* The box itself. */
+	x = child->x;
+	y = child->y;
+	width = child->width;
+	height = child->height;
+	dx = child->transform_dx;
+	dy = child->transform_dy;
+	stack_kept = tree->stack_kept;
+	error = layout_box_patch_paint(tree, child, style);
+	if (error != 0)
+		return error;
+
+	/* Whether only its transform changed, the box standing where it was. */
+	turned = 0;
+	if (differs && alike)
+		turned = 1;
+	if (child->x != x || child->y != y || child->width != width || child->height != height)
+		turned = 0;
+	if (child->transform_dx != dx || child->transform_dy != dy || tree->stack_kept != stack_kept)
+		turned = 0;
+
+	/* What moves is told to the observers, and what turned alone to the scene. */
+	if (differs)
+		walk->moved++;
+	if (turned && walk->turned_count < PAGE_TURNED_MAX)
+		walk->turned[walk->turned_count++] = child;
+	else
+		walk->other = 1;
+	return 0;
+}
+
+/* Tells whether a node is an element with a ::before or an ::after that has a record of the motions (one that runs, or may). */
+static int
+page_paint_pseudo_moving(
+	const struct page *page,
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+	int before;
+	int after;
+
+	/* Only an element has pseudo-elements. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	before = css_motions_pseudo_moves(page->motions, element, CSS_PSEUDO_ELEMENT_BEFORE);
+	after = css_motions_pseudo_moves(page->motions, element, CSS_PSEUDO_ELEMENT_AFTER);
+	if (before == 0 && after == 0)
+		return 0;
+
+	/* One of them has a record. */
+	return 1;
+}
+
+/*
  * Gives one box of a marked element its values (page_paint_patch_box), and
  * notes whether only its transform changed, the box and what is inside it
  * staying where they were (a new turn painted by its group's map): the boxes
@@ -5868,13 +6386,19 @@ page_paint_patch_one(
 	layout_unit height;
 	layout_unit dx;
 	layout_unit dy;
+	const struct img_bitmap *picture;
+	uint64_t serial;
 	int stack_kept;
 	int turned;
 	int error;
 
-	/* Whether the transform alone differs, on a box whose picture is not looked up again. */
-	turned = layout_box_transform_differs(box, from) && layout_box_paint_alike(box, from) && !page_svg_picture_box(box) &&
+	/* Whether the transform alone differs, on a box whose <img> is not looked up again. */
+	turned = layout_box_transform_differs(box, from) && layout_box_paint_alike(box, from) &&
 	    !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG);
+	picture = box->image;
+	serial = 0;
+	if (picture != NULL)
+		serial = picture->serial;
 	x = box->x;
 	y = box->y;
 	width = box->width;
@@ -5887,6 +6411,10 @@ page_paint_patch_one(
 	error = page_paint_patch_box(page, tree, box, from);
 	if (error != 0)
 		return error;
+
+	/* A picture drawn again (an inline svg's) is painted again, not turned. */
+	if (box->image != picture || (picture != NULL && picture->serial != serial))
+		turned = 0;
 
 	/* Nothing of it moved, nor did the painting order change. */
 	if (turned && (box->x != x || box->y != y || box->width != width || box->height != height || box->transform_dx != dx ||

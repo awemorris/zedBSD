@@ -330,6 +330,30 @@ layout_control_select_inset(
 	*end = (layout_unit)(int)(CONTROL_SELECT_END * style->zoom_eff) * LAYOUT_UNIT;
 }
 
+/*
+ * Tells whether a slider's value grows from its right or from its bottom:
+ * where its inline axis starts.  Its painting and the place of a press on
+ * it read the same.
+ */
+int
+layout_range_reversed(
+	const struct css_style *style)
+{
+	int reversed;
+
+	/* A right to left direction starts at the other end. */
+	reversed = 0;
+	if (style->direction == CSS_DIRECTION_RTL)
+		reversed = 1;
+
+	/* So does a line that runs up (sideways-lr), which a right to left direction turns back. */
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB && style->writing_sideways == 1)
+		reversed = !reversed;
+
+	/* Reports which end the value grows from. */
+	return reversed;
+}
+
 /* Measures a control's line under its style's line-height, as a normal line, or as one font height, as kind says. */
 static int
 control_line(

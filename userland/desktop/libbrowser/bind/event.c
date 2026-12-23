@@ -125,7 +125,7 @@ static int event_message_ports(struct vm_realm *realm, vm_value this_value, cons
 static const struct vm_cell_type event_type_cell = { "event", event_trace, NULL, 0 };
 
 /* The listeners of a target, which refer to their types and callbacks and own their array. */
-static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize, 0 };
+static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize, VM_CELL_PRETENURE };
 
 /*
  * The operations of EventTarget.  The table is constant for the life of
@@ -540,8 +540,14 @@ bind_dispatch(
 	vm_value event_value,
 	int *canceled)
 {
+	const struct bind_event *event;
 	void *unit;
 	int status;
+
+	/* performance.eventCounts counts what the browser fires. */
+	event = bind_event_of(event_value);
+	if (event != NULL && event->trusted)
+		bind_performance_count_event(window, event->type);
 
 	/* The dispatch is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
@@ -1898,11 +1904,11 @@ listeners_trace(
 	struct bind_listeners *listeners;
 	size_t index;
 
-	/* Each listener's type and callback. */
+	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
 	listeners = (struct bind_listeners *)cell;
 	for (index = 0; index < listeners->count; index++) {
 		vm_heap_mark(heap, &listeners->items[index].type->cell);
-		vm_heap_mark_value(heap, listeners->items[index].callback);
+		vm_heap_visit_value(heap, &listeners->items[index].callback);
 		if (listeners->items[index].source != NULL)
 			vm_heap_mark(heap, &listeners->items[index].source->cell);
 		if (listeners->items[index].incumbent != NULL && listeners->items[index].incumbent->managed)

@@ -50,8 +50,8 @@ static int echoed_marker;
 
 static int begins_line(const struct pp_state *pp, const struct pp_token *token, const char *file, unsigned long line, unsigned depth, int at_line_start, int after_pragma, int line_markers);
 static int same_name(const char *left, const char *right);
-static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *system, int *at_line_start, int written);
-static void drain_changes(struct pp_state *pp, size_t count, const struct pp_token *next, struct zc_buf *out, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *system, int *at_line_start, int *written);
+static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int line_system, int *shown_system, int *at_line_start, int written);
+static void drain_changes(struct pp_state *pp, size_t count, const struct pp_token *next, struct zc_buf *out, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *system, int *shown_system, int *at_line_start, int *written);
 static void write_predefined(struct pp_state *pp, struct zc_buf *out, int line_markers);
 static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag, int system);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
@@ -65,7 +65,10 @@ static unsigned long count_newlines(const char *text, size_t length);
  * a long one, a change of file or a return from a header; line_markers 0
  * keeps no line numbers, so it writes neither markers nor blank lines, and
  * a line that holds no token (a blank line, a comment or a directive)
- * leaves nothing.  A #pragma line is copied as it stands; an
+ * leaves nothing.  With line markers, C tokens that a system header's macro
+ * put into a line of a user's file stand on lines of their own after a
+ * marker with the flag 3, so that the compiler of the text takes them for
+ * the system header's as pp_next does.  A #pragma line is copied as it stands; an
  * OpenMP directive (PRAGMA_BEGIN, its tokens and PRAGMA_END) is written as a
  * "#pragma omp" line of the tokens it holds.
  */
@@ -81,6 +84,8 @@ pp_write_text(
 	unsigned long line;
 	unsigned depth;
 	int system;
+	int shown_system;
+	int token_system;
 	int at_line_start;
 	int after_pragma;
 	int in_pragma;
@@ -103,6 +108,7 @@ pp_write_text(
 	line = 0;
 	depth = 0;
 	system = 0;
+	shown_system = 0;
 	at_line_start = 1;
 	after_pragma = 0;
 	in_pragma = 0;
@@ -138,7 +144,7 @@ pp_write_text(
 		/* Writes the changes of file that come before the token; those a lookahead met after it wait for the next token. A line that goes on keeps the -dU lines its macros asked for until it ends. */
 		if (pp->file_changes.count != 0 && in_pragma == 0 &&
 		    begins_line(pp, &token, file, line, depth, at_line_start, after_pragma, line_markers) != 0)
-			drain_changes(pp, pp->file_changes_before, &token, out, line_markers, &file, &line, &depth, &system, &at_line_start, &written);
+			drain_changes(pp, pp->file_changes_before, &token, out, line_markers, &file, &line, &depth, &system, &shown_system, &at_line_start, &written);
 
 		/* The end of an OpenMP directive writes nothing; the next token starts a line. */
 		if (token.kind == PP_TOKEN_PRAGMA_END) {
@@ -152,9 +158,21 @@ pp_write_text(
 		if (in_pragma == 0)
 			new_line = begins_line(pp, &token, file, line, depth, at_line_start, after_pragma, line_markers);
 
+		/* Tells whether the token is a system header's: every token of its text, and in a user's file those its macros made.  Only a marker can say so, and in assembler text a new line would end the statement. */
+		token_system = shown_system;
+		if (line_markers != 0 && pp->options->assembler == 0 && in_pragma == 0) {
+			token_system = system;
+			if ((token.flags & PP_TOKEN_SYSTEM_HEADER) != 0)
+				token_system = 1;
+
+			/* A token that is not what the output says of its line goes on a line of its own, after a marker. */
+			if (token_system != shown_system)
+				new_line = 1;
+		}
+
 		/* Starts a line, or separates the token from the one before it. */
 		if (new_line != 0) {
-			start_line(pp, out, &token, line_markers, &file, &line, &depth, &system, &at_line_start, written);
+			start_line(pp, out, &token, line_markers, &file, &line, &depth, token_system, &shown_system, &at_line_start, written);
 
 			/* A '#' that begins a C line here came from a macro, not a directive: a space keeps the compiler of the text from reading it as one. */
 			if (pp->options->assembler == 0 && token.kind == PP_TOKEN_PUNCTUATOR &&
@@ -204,7 +222,7 @@ pp_write_text(
 	}
 
 	if (result == 0)
-		drain_changes(pp, pp->file_changes.count, NULL, out, line_markers, &file, &line, &depth, &system, &at_line_start, &written);
+		drain_changes(pp, pp->file_changes.count, NULL, out, line_markers, &file, &line, &depth, &system, &shown_system, &at_line_start, &written);
 	pp->keep_file_changes = 0;
 	pp->keep_echoes = 0;
 	pp->file_changes.count = 0;
@@ -307,8 +325,11 @@ same_name(
  *
  * Ends the line being written, then brings the output to the token's line:
  * blank lines for a short gap in the same file, otherwise a line marker.
- * Without markers no line number is kept, and neither is written.  On
- * return the new line is empty and *file, *line and *depth are the token's.
+ * line_system tells whether the line is a system header's; when the last
+ * marker, by *shown_system, said otherwise, a marker is written even without
+ * a gap.  Without markers no line number is kept, and neither is written.
+ * On return the new line is empty and *file, *line, *depth and *shown_system
+ * are the token's.
  */
 static void
 start_line(
@@ -319,7 +340,8 @@ start_line(
 	const char **file,
 	unsigned long *line,
 	unsigned *depth,
-	int *system,
+	int line_system,
+	int *shown_system,
 	int *at_line_start,
 	int written)
 {
@@ -348,11 +370,11 @@ start_line(
 				flag = MARKER_ENTER;
 			}
 
-			write_marker(out, wanted, token->loc.file, flag, *system);
+			write_marker(out, wanted, token->loc.file, flag, line_system);
 
 			/* A header entered here, with no change of file recorded for it, still gets the line without a flag that the include asks for. */
 			if (flag == MARKER_ENTER)
-				write_marker(out, wanted, token->loc.file, MARKER_PLAIN, *system);
+				write_marker(out, wanted, token->loc.file, MARKER_PLAIN, line_system);
 		}
 	} else {
 		/* Ends the line being written; the next one carries the next line number. */
@@ -366,6 +388,10 @@ start_line(
 		same_place = 0;
 		if (same_file != 0 && *depth == token->depth)
 			same_place = 1;
+
+		/* A line of the other kind needs a marker to say so, however near it is. */
+		if (*shown_system != line_system)
+			same_place = 0;
 
 		/* A short gap forward in the same place is kept by blank lines, when line numbers are kept. */
 		use_blank_lines = 0;
@@ -391,11 +417,11 @@ start_line(
 			else if (token->depth < *depth)
 				flag = MARKER_LEAVE;
 
-			write_marker(out, wanted, token->loc.file, flag, *system);
+			write_marker(out, wanted, token->loc.file, flag, line_system);
 
 			/* The same for a header entered here. */
 			if (flag == MARKER_ENTER)
-				write_marker(out, wanted, token->loc.file, MARKER_PLAIN, *system);
+				write_marker(out, wanted, token->loc.file, MARKER_PLAIN, line_system);
 		}
 	}
 
@@ -403,6 +429,7 @@ start_line(
 	*file = token->loc.file;
 	*line = wanted;
 	*depth = token->depth;
+	*shown_system = line_system;
 	*at_line_start = 1;
 }
 
@@ -528,7 +555,8 @@ needs_separator(
  * token, and records the place they leave the output in: a header entered gets the line with the
  * flag 1 and one without it, a return gets the line with the flag 2, and a line marker of the
  * input that neither entered nor returned gets one line with neither. Every line that goes to a
- * system header also has the flag 3. Output that has not begun first names the main file. The
+ * system header also has the flag 3. Output that has not begun first names the main file, and an
+ * entry from a file that was renamed since the last text names that file first. The
  * changes after the first count are kept, in order, for a later call. A -dU line is held, with
  * the changes after it, while next is the token that begins the line of the use, so that it comes
  * after that line; next is NULL when everything is written.
@@ -544,6 +572,7 @@ drain_changes(
 	unsigned long *line,
 	unsigned *depth,
 	int *system,
+	int *shown_system,
 	int *at_line_start,
 	int *written)
 {
@@ -551,6 +580,7 @@ drain_changes(
 	struct pp_token place;
 	size_t index;
 	int behind;
+	int renamed;
 
 	if (count > pp->file_changes.count)
 		count = pp->file_changes.count;
@@ -578,7 +608,7 @@ drain_changes(
 				place.loc.file = change->file;
 				place.loc.line = change->line;
 				place.depth = change->depth;
-				start_line(pp, out, &place, line_markers, file, line, depth, system, at_line_start, *written);
+				start_line(pp, out, &place, line_markers, file, line, depth, *system, shown_system, at_line_start, *written);
 			}
 			zc_buf_append(out, change->text, change->length);
 			zc_buf_putc(out, '\n');
@@ -587,10 +617,22 @@ drain_changes(
 			continue;
 		}
 
-		if (*written == 0)
+		/* The output may still be under another name than the file that entered this one: a #line or a marker renamed that and no text came after. */
+		renamed = 0;
+		if (change->entered != 0 && change->from_file != NULL && same_name(*file, change->from_file) == 0)
+			renamed = 1;
+
+		/* Output that has not begun names the main file first; a preprocessed input is only a carrier, and the name its first marker gave stands for it. */
+		if (*written == 0 && (renamed == 0 || pp->options->preprocessed == 0))
 			write_marker(out, 1, *file, MARKER_PLAIN, *system);
-		else if (*at_line_start == 0)
+		else if (*written != 0 && *at_line_start == 0)
 			zc_buf_putc(out, '\n');
+
+		/* Names the including file as it was called at the entry, so that the return to it finds that name. */
+		if (renamed != 0)
+			write_marker(out, change->from_line, change->from_file, MARKER_PLAIN, *system);
+
+		/* Writes the change itself. */
 		if (change->plain != 0) {
 			write_marker(out, change->line, change->file, MARKER_PLAIN, change->system);
 		} else if (change->entered != 0) {
@@ -604,6 +646,7 @@ drain_changes(
 		*line = change->line;
 		*depth = change->depth;
 		*system = change->system;
+		*shown_system = change->system;
 		*at_line_start = 1;
 	}
 
