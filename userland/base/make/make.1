@@ -73,6 +73,8 @@ A file in the middle of a chain that no makefile and no goal names is intermedia
 .TP
 MAKEFLAGS
 Options and variables to use, which \fBmake\fR also sets for the recipes it runs. Options it does not know, wrong ones, \fB\-C\fR and \fB\-f\fR are skipped. An option that a makefile adds, as in \fBMAKEFLAGS += \-r\fR, works in this \fBmake\fR too, once every makefile was read (so \fB\-I\fR comes too late for it), but not \fB\-e\fR or a variable, nor \fB\-j\fR when a number of jobs was given already. What \fBmake\fR was started with stays: after a makefile's \fBMAKEFLAGS =\fR, or one that says otherwise, a recursive \fBmake\fR still gets the options and the variables of the command line. A variable that a makefile puts into \fBMAKEFLAGS\fR reaches a recursive \fBmake\fR as one of its command line, which GNU \fBmake\fR does not do.
+.IP
+The variable \fBMFLAGS\fR has the options of \fBMAKEFLAGS\fR as words that start with a dash, and is empty without options. \fBMAKEOVERRIDES\fR has its variables, those of the command line last, with a backslash before each blank and backslash of a value. Neither is taken from the environment. A recursive \fBmake\fR gets as variables of its command line those that \fBMAKEOVERRIDES\fR has once every makefile was read: none after \fBMAKEOVERRIDES =\fR, when those of the command line are still in its environment. With \fB.POSIX\fR a change of \fBMAKEOVERRIDES\fR has no such effect.
 .TP
 MAKELEVEL
 The depth of the recursion of \fBmake\fR; set by \fBmake\fR for its recipes.
