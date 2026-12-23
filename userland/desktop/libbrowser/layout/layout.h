@@ -1525,6 +1525,8 @@ void layout_reuse_close(struct layout_tree *tree);
 struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent);
 void layout_reuse_expand(struct layout_tree *tree, const struct dom_node *node);
 void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
+/* How many line stores of the previous tree the box of a box's element still has to give to anonymous blocks (0: none). */
+size_t layout_reuse_spares_left(const struct layout_tree *tree, const struct layout_box *box);
 const struct layout_list_rows *layout_reuse_list_rows(struct layout_tree *tree, struct css_engine *css, const struct dom_element *select, const struct css_style *style);
 int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context, int *grafted);
 void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context);

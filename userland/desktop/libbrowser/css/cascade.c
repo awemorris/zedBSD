@@ -18500,15 +18500,19 @@ css_animation_is_off(void)
 /*
  * Forbids (1) or allows (0) the calling thread to compute styles: a thread
  * that only lays out a tree's subtrees forbids it, and an assertion stops a
- * compute on it.
+ * compute on it.  Reports what it was, to be put back.
  */
-void
+int
 css_compute_forbid(
 	int forbid)
 {
+	int before;
+
+	before = cascade_compute_forbidden;
 	cascade_compute_forbidden = 0;
 	if (forbid)
 		cascade_compute_forbidden = 1;
+	return before;
 }
 
 /* Where the item of the text of a comma-separated list that an index falls on starts (the list repeats from its start; leading spaces skipped). */
