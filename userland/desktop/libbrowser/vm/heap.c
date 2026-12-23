@@ -120,6 +120,9 @@
 /* The byte the test of moving fills the old places of the cells it moved with. */
 #define HEAP_POISON		0xDBU
 
+/* Eight clean cards read as one word. */
+#define HEAP_CARDS_ALL_CLEAN	0xFFFFFFFFFFFFFFFFULL
+
 /* The share of a survivor space the young cells that stay young may fill before the younger ages are made old (per cent). */
 #define HEAP_SURVIVOR_TARGET	50U
 
@@ -208,6 +211,9 @@ PORTABLE_NORETURN static void heap_report_stale(const struct vm_heap *heap, cons
 static void heap_collect_at(struct vm_heap *heap, size_t bytes);
 static void heap_reach_all(struct vm_heap *heap);
 static void heap_remember(struct vm_heap *heap, const struct vm_cell *owner);
+static void heap_dirty_block(struct vm_heap *heap, struct vm_block *block);
+static void heap_dirty_large(struct vm_heap *heap, struct vm_large *large);
+static uint32_t heap_count_bits(const uint8_t *bits, uint32_t count);
 static void heap_young_start(struct vm_heap *heap);
 static void heap_young_stop(struct vm_heap *heap);
 static void heap_young_judge(struct vm_heap *heap, size_t made, int64_t elapsed);
@@ -1706,7 +1712,7 @@ vm_heap_barrier_card(
 	struct vm_heap *heap,
 	struct vm_cell *owner)
 {
-	uintptr_t block;
+	struct vm_block *block;
 
 	/* A type whose cells may be large keeps the card in the large cell's header. */
 	if (((owner->type->flags | heap->head.slow_flags) & VM_CELL_SIZED) != 0U) {
@@ -1715,9 +1721,38 @@ vm_heap_barrier_card(
 	}
 
 	/* The card the owner starts in, and the block's summary. */
-	block = (uintptr_t)owner & ~(uintptr_t)VM_HEAP_BLOCK_MASK;
-	((uint8_t *)block)[((uintptr_t)owner & VM_HEAP_BLOCK_MASK) >> VM_HEAP_CARD_SHIFT] = VM_HEAP_CARD_DIRTY;
-	((uint8_t *)block)[VM_HEAP_CARDS_CLEAN] = 0U;
+	block = (struct vm_block *)((uintptr_t)owner & ~(uintptr_t)VM_HEAP_BLOCK_MASK);
+	block->cards[((uintptr_t)owner & VM_HEAP_BLOCK_MASK) >> VM_HEAP_CARD_SHIFT] = VM_HEAP_CARD_DIRTY;
+	if (block->clean)
+		heap_dirty_block(heap, block);
+}
+
+/* Chains an old block that got its first dirty card. */
+static void
+heap_dirty_block(
+	struct vm_heap *heap,
+	struct vm_block *block)
+{
+	/* Before the others. */
+	block->clean = 0U;
+	block->dirty_next = heap->dirty_blocks;
+	heap->dirty_blocks = block;
+}
+
+/* Dirties a large cell's card, and chains the cell. */
+static void
+heap_dirty_large(
+	struct vm_heap *heap,
+	struct vm_large *large)
+{
+	/* It is chained already. */
+	if (large->card == VM_HEAP_CARD_DIRTY)
+		return;
+
+	/* Before the others. */
+	large->card = VM_HEAP_CARD_DIRTY;
+	large->dirty_next = heap->dirty_large;
+	heap->dirty_large = large;
 }
 
 /*
@@ -1760,7 +1795,8 @@ vm_heap_barrier_sized(
 				return;
 		}
 		block->cards[offset >> VM_HEAP_CARD_SHIFT] = VM_HEAP_CARD_DIRTY;
-		block->clean = 0U;
+		if (block->clean)
+			heap_dirty_block(heap, block);
 		return;
 	}
 
@@ -1769,7 +1805,7 @@ vm_heap_barrier_sized(
 	if (large != NULL && heap_large_cell(large) == owner) {
 		if (heap->head.slow_flags != 0U && !heap->collecting && !large->marked && heap->pool_count == 0U)
 			return;
-		large->card = VM_HEAP_CARD_DIRTY;
+		heap_dirty_large(heap, large);
 		return;
 	}
 
@@ -2553,6 +2589,7 @@ heap_add_block(
 	block->cell_count = (VM_BLOCK_SIZE - block->first_offset) / block->cell_size;
 	block->size_class = size_class;
 	block->eager = eager;
+	block->finalizes = 1U;
 
 	/* The pins, which only the collections that move old cells read. */
 	if (heap->move_stress) {
@@ -3255,6 +3292,9 @@ heap_sweep_blocks(
 	deferred_blocks = 0;
 	deferred_bytes = 0;
 
+	/* The chain of the blocks with a dirty card is made anew, of those that stay. */
+	heap->dirty_blocks = NULL;
+
 	/* Walks the blocks, keeping the link to each so an empty one can be unlinked. */
 	freed_block = 0;
 	link = &heap->blocks;
@@ -3272,6 +3312,8 @@ heap_sweep_blocks(
 			heap->live_bytes += (size_t)block->used * block->cell_size;
 			heap->live_cells += block->used;
 			link = &block->next;
+			if (!block->clean)
+				heap_dirty_block(heap, block);
 			if (block->dead == 0U && block->used == block->cell_count) {
 				block->state = VM_BLOCK_SWEPT;
 				continue;
@@ -3336,6 +3378,8 @@ heap_sweep_blocks(
 		heap->live_bytes += (size_t)block->used * block->cell_size;
 		heap->live_cells += block->used;
 		link = &block->next;
+		if (!block->clean)
+			heap_dirty_block(heap, block);
 	}
 
 	/* A freed block must leave the address set; a set that cannot be rebuilt is fatal. */
@@ -3352,7 +3396,7 @@ heap_sweep_blocks(
 	wb_stats_add(WB_STAT_JS_GC_SWEEP_DEFERRED_BYTES, (int64_t)deferred_bytes);
 }
 
-/* Finalizes the dead cells of a lazy block (in use and not marked) and forgets them. */
+/* Finalizes the dead cells of a lazy or a young block (in use and not marked) and forgets them. */
 static void
 heap_finalize_dead(
 	struct vm_heap *heap,
@@ -3362,13 +3406,27 @@ heap_finalize_dead(
 	uint32_t dead;
 	uint32_t index;
 	uint32_t at;
+	uint64_t used;
 	unsigned bit;
 
-	/* A byte of the bitmaps at a time: most hold no dead cell. */
+	/* A byte of the bitmaps at a time: most hold no dead cell, and eight of them with no cell in use are passed at once. */
 	for (at = 0; at < (block->cell_count + 7U) / 8U; at++) {
+		if (at % 8U == 0U) {
+			used = heap_word(block->allocated, at);
+			if (used == 0U) {
+				at += 7U;
+				continue;
+			}
+		}
 		dead = (uint32_t)block->allocated[at] & ~(uint32_t)block->marked[at] & 0xFFU;
 		if (dead == 0U)
 			continue;
+
+		/* No cell of a block without finalizers is looked at. */
+		if (!block->finalizes) {
+			block->allocated[at] = (uint8_t)(block->allocated[at] & ~dead);
+			continue;
+		}
 		for (bit = 0; bit < 8U; bit++) {
 			if ((dead & (1U << bit)) == 0U)
 				continue;
@@ -3442,12 +3500,15 @@ heap_release_empty(
 	struct vm_block *block;
 	int error;
 
-	/* Walks the blocks, unlinking each empty one. */
+	/* Walks the blocks, unlinking each empty one; the chain of those with a dirty card is made anew. */
+	heap->dirty_blocks = NULL;
 	link = &heap->blocks;
 	while (*link != NULL) {
 		block = *link;
 		if (block->state != VM_BLOCK_EMPTY) {
 			link = &block->next;
+			if (!block->clean)
+				heap_dirty_block(heap, block);
 			continue;
 		}
 		*link = block->next;
@@ -3617,8 +3678,9 @@ heap_sweep_large(
 	size_t kept;
 	size_t index;
 
-	/* Keeps the marked cells in order and frees the others. */
+	/* Keeps the marked cells in order and frees the others; the chain of those with a dirty card is made anew. */
 	kept = 0;
+	heap->dirty_large = NULL;
 	for (index = 0; index < heap->large_count; index++) {
 		large = heap->large[index];
 
@@ -3626,6 +3688,10 @@ heap_sweep_large(
 		if (large->marked) {
 			heap->large[kept] = large;
 			kept++;
+			if (large->card == VM_HEAP_CARD_DIRTY) {
+				large->dirty_next = heap->dirty_large;
+				heap->dirty_large = large;
+			}
 			heap->live_bytes += large->size;
 			heap->live_cells++;
 			continue;
@@ -4289,19 +4355,19 @@ heap_clean_cards(
 	struct vm_heap *heap)
 {
 	struct vm_block *block;
-	size_t item;
+	struct vm_large *large;
 
-	/* A block whose cards are all clean is passed over. */
-	for (block = heap->blocks; block != NULL; block = block->next) {
-		if (block->clean)
-			continue;
+	/* The blocks with a dirty card. */
+	for (block = heap->dirty_blocks; block != NULL; block = block->dirty_next) {
 		memset(block->cards, VM_HEAP_CARD_CLEAN, sizeof(block->cards));
 		block->clean = 1U;
 	}
+	heap->dirty_blocks = NULL;
 
-	/* Each large cell's card. */
-	for (item = 0; item < heap->large_count; item++)
-		heap->large[item]->card = VM_HEAP_CARD_CLEAN;
+	/* The large cells with one. */
+	for (large = heap->dirty_large; large != NULL; large = large->dirty_next)
+		large->card = VM_HEAP_CARD_CLEAN;
+	heap->dirty_large = NULL;
 }
 
 /* Reads VM_GC_YOUNG: "0" makes no young cells, "eden,survivor" sets the pool's blocks, "eden,survivor,MiB" also the live cells from which the young ones start. */
@@ -4605,15 +4671,19 @@ heap_pool_create(
 		return ENOMEM;
 	}
 
-	/* Every block starts free. */
+	/* Every block starts free, the lowest taken first. */
 	heap->young_base = (uintptr_t)memory;
 	heap->young_size = count * VM_BLOCK_SIZE;
 	heap->pool_count = (uint32_t)count;
 	heap->free_count = (uint32_t)count;
-	for (index = 0; index < heap->pool_count; index++) {
-		block = heap_pool_block(heap, index);
+	heap->pool_free = NULL;
+	heap->pool_used = NULL;
+	for (index = heap->pool_count; index > 0U; index--) {
+		block = heap_pool_block(heap, index - 1U);
 		memset(block, 0, sizeof(*block));
 		block->role = VM_ROLE_FREE;
+		block->next = heap->pool_free;
+		heap->pool_free = block;
 	}
 	heap_note_range(heap, heap->young_base, heap->young_base + heap->young_size);
 	wb_stats_memory_add(WB_MEMORY_JS, (int64_t)heap->young_size);
@@ -4624,8 +4694,9 @@ heap_pool_create(
 }
 
 /*
- * Takes a free block of the pool for a role and a size class: its cells
- * follow a byte of age for each, all free.  Returns NULL when none is free.
+ * Takes a free block of the pool for a role and a size class, before the
+ * others in use: its cells follow a byte of age for each, all free (an age
+ * is written when its cell is taken).  Returns NULL when none is free.
  */
 static struct vm_block *
 heap_pool_take(
@@ -4636,27 +4707,18 @@ heap_pool_take(
 	struct vm_block *block;
 	size_t header;
 	uint32_t count;
-	uint32_t index;
-	uint32_t step;
 
-	/* The next free block after the last one taken. */
-	block = NULL;
-	if (heap->free_count == 0U)
-		return NULL;
-	for (step = 0; step < heap->pool_count; step++) {
-		index = (heap->free_cursor + step) % heap->pool_count;
-		if (heap_pool_block(heap, index)->role == VM_ROLE_FREE) {
-			block = heap_pool_block(heap, index);
-			heap->free_cursor = index + 1U;
-			break;
-		}
-	}
+	/* The block freed last. */
+	block = heap->pool_free;
 	if (block == NULL)
 		return NULL;
+	heap->pool_free = block->next;
 	heap->free_count--;
 
 	/* The header, the pins, the ages and the cells, which are as many as fit after a byte of age each. */
 	memset(block, 0, sizeof(*block));
+	block->next = heap->pool_used;
+	heap->pool_used = block;
 	memset(block->cards, VM_HEAP_CARD_CLEAN, sizeof(block->cards));
 	block->clean = 1U;
 	block->role = role;
@@ -4672,12 +4734,11 @@ heap_pool_take(
 	block->pinned = (uint8_t *)block + sizeof(*block);
 	memset(block->pinned, 0, VM_BLOCK_CELLS_MAX / 8U);
 	block->ages = (uint8_t *)block + header;
-	memset(block->ages, 0, block->cell_count);
 	block->state = VM_BLOCK_SWEPT;
 	return block;
 }
 
-/* Gives a block of the pool back: its cells are gone (and, under a check, its bytes poisoned). */
+/* Gives a block of the pool, which its caller took out of the chain of those in use, back: its cells are gone (and, under a check, its bytes poisoned). */
 static void
 heap_pool_release(
 	struct vm_heap *heap,
@@ -4687,13 +4748,10 @@ heap_pool_release(
 	if (heap->verify != VM_GC_VERIFY_OFF || heap->move_stress)
 		memset((unsigned char *)block + block->first_offset, HEAP_POISON, VM_BLOCK_SIZE - block->first_offset);
 
-	/* Free, with no cell in use. */
-	memset(block->allocated, 0, sizeof(block->allocated));
-	memset(block->marked, 0, sizeof(block->marked));
-	memset(block->pinned, 0, VM_BLOCK_CELLS_MAX / 8U);
+	/* Free: nothing of its header is read until it is taken again, which starts it anew. */
 	block->role = VM_ROLE_FREE;
-	block->used = 0;
-	block->live = 0;
+	block->next = heap->pool_free;
+	heap->pool_free = block;
 	heap->free_count++;
 }
 
@@ -4741,6 +4799,8 @@ heap_alloc_young(
 	/* Cleared, with its type. */
 	memset(cell, 0, block->cell_size);
 	cell->type = type;
+	if (type->finalize != NULL)
+		block->finalizes = 1U;
 	heap->live_bytes += block->cell_size;
 	heap->young_bytes += block->cell_size;
 	return cell;
@@ -4802,8 +4862,11 @@ heap_young_cell(
 
 	/* The first cell not in use from where the last look ended (the cells that stayed are passed over). */
 	index = block->used;
-	while (index < block->cell_count && heap_bit(block->allocated, index))
+	while (index < block->cell_count && heap_bit(block->allocated, index)) {
 		index++;
+		while (index % 8U == 0U && index < block->cell_count && block->allocated[index / 8U] == 0xFFU)
+			index += 8U;
+	}
 	if (index >= block->cell_count) {
 		block->used = block->cell_count;
 		return NULL;
@@ -4832,7 +4895,7 @@ heap_tenure_threshold(
 	/* Adds the ages, youngest first, until they pass the target. */
 	desired = (size_t)heap->survivor_budget * VM_BLOCK_SIZE / 100U * HEAP_SURVIVOR_TARGET;
 	total = 0;
-	for (age = 0; age <= VM_AGE_MAX; age++) {
+	for (age = 0; age < heap->tenure_max; age++) {
 		total += heap->live_by_age[age];
 		if (total > desired)
 			break;
@@ -4856,41 +4919,38 @@ heap_minor_cards(
 	struct vm_heap *heap)
 {
 	struct vm_block *block;
+	struct vm_block *next_block;
 	struct vm_large *large;
+	struct vm_large *next_large;
 	struct vm_cell *cell;
-	uintptr_t start;
-	uintptr_t end;
 	uint32_t first;
 	uint32_t last;
 	uint32_t index;
-	unsigned card;
-	size_t item;
+	uint32_t card;
 	size_t scanned;
 	size_t left;
 	int dirty;
 
-	/* The blocks with a dirty card. */
+	/* The blocks with a dirty card, of which those that keep one are chained again. */
 	scanned = 0;
 	left = 0;
-	for (block = heap->blocks; block != NULL; block = block->next) {
-		if (block->clean)
-			continue;
+	next_block = heap->dirty_blocks;
+	heap->dirty_blocks = NULL;
+	while (next_block != NULL) {
+		block = next_block;
+		next_block = block->dirty_next;
 		dirty = 0;
 		for (card = 0; card < VM_HEAP_CARDS; card++) {
+			/* Eight clean cards are passed at once. */
+			if (card % 8U == 0U && heap_word(block->cards, card) == HEAP_CARDS_ALL_CLEAN) {
+				card += 7U;
+				continue;
+			}
 			if (block->cards[card] != VM_HEAP_CARD_DIRTY)
 				continue;
 
 			/* The cells that start in the card (an unswept block's: those the last major collection left alive). */
-			start = (uintptr_t)card << VM_HEAP_CARD_SHIFT;
-			end = start + ((uintptr_t)1 << VM_HEAP_CARD_SHIFT);
-			first = 0;
-			if (start > block->first_offset)
-				first = (uint32_t)((start - block->first_offset + block->cell_size - 1U) / block->cell_size);
-			last = 0;
-			if (end > block->first_offset)
-				last = (uint32_t)((end - block->first_offset + block->cell_size - 1U) / block->cell_size);
-			if (last > block->cell_count)
-				last = block->cell_count;
+			vm_block_card_cells(block, card, &first, &last);
 			heap->young_seen = 0;
 			for (index = first; index < last; index++) {
 				if (!heap_bit(block->allocated, index))
@@ -4913,23 +4973,26 @@ heap_minor_cards(
 				block->cards[card] = VM_HEAP_CARD_CLEAN;
 			}
 		}
-		if (!dirty)
-			block->clean = 1U;
+		block->clean = 1U;
+		if (dirty)
+			heap_dirty_block(heap, block);
 	}
 
-	/* The large cells with a dirty card. */
-	for (item = 0; item < heap->large_count; item++) {
-		large = heap->large[item];
-		if (large->card != VM_HEAP_CARD_DIRTY)
-			continue;
+	/* The large cells with a dirty card, chained again when it stays dirty. */
+	next_large = heap->dirty_large;
+	heap->dirty_large = NULL;
+	while (next_large != NULL) {
+		large = next_large;
+		next_large = large->dirty_next;
+		large->card = VM_HEAP_CARD_CLEAN;
 		cell = heap_large_cell(large);
 		heap->young_seen = 0;
 		if (cell->type != NULL && cell->type->trace != NULL) {
 			heap->tracing = cell;
 			cell->type->trace(heap, cell);
 		}
-		if (!heap->young_seen)
-			large->card = VM_HEAP_CARD_CLEAN;
+		if (heap->young_seen)
+			heap_dirty_large(heap, large);
 	}
 	heap->tracing = NULL;
 	heap->young_seen = 0;
@@ -5048,7 +5111,6 @@ heap_minor_evacuate(
 	struct vm_block *block;
 	struct vm_cell *cell;
 	struct vm_cell *to;
-	uint32_t number;
 	uint32_t index;
 	uint32_t at;
 	unsigned live;
@@ -5058,11 +5120,10 @@ heap_minor_evacuate(
 	int pinned;
 	int stays;
 
-	/* Each block with live young cells. */
+	/* Each block with live young cells (the blocks taken for the copies come before the ones left to look at). */
 	cells = 0;
 	blocks = 0;
-	for (number = 0; number < heap->pool_count; number++) {
-		block = heap_pool_block(heap, number);
+	for (block = heap->pool_used; block != NULL; block = block->next) {
 		if (block->role != VM_ROLE_YOUNG || block->live == 0U)
 			continue;
 		pinned = heap_minor_pin_test(heap);
@@ -5070,6 +5131,10 @@ heap_minor_evacuate(
 
 		/* Each live cell, a byte of the bitmap at a time. */
 		for (at = 0; at < (block->cell_count + 7U) / 8U; at++) {
+			if (at % 8U == 0U && heap_word(block->marked, at) == 0U) {
+				at += 7U;
+				continue;
+			}
 			live = block->marked[at];
 			for (bit = 0; live != 0U; bit++, live >>= 1) {
 				if ((live & 1U) == 0U)
@@ -5096,6 +5161,8 @@ heap_minor_evacuate(
 
 				/* The copy; the old place forwards to it. */
 				memcpy(to, cell, block->cell_size);
+				if (cell->type->finalize != NULL)
+					((struct vm_block *)((uintptr_t)to & ~(uintptr_t)VM_HEAP_BLOCK_MASK))->finalizes = 1U;
 				forwarded = (struct vm_forwarded *)cell;
 				forwarded->cell.type = &vm_forwarded_type;
 				forwarded->to = to;
@@ -5191,7 +5258,8 @@ heap_minor_fix_promoted(
 		if (heap->young_seen) {
 			block = (struct vm_block *)((uintptr_t)cell & ~(uintptr_t)VM_HEAP_BLOCK_MASK);
 			block->cards[((uintptr_t)cell & VM_HEAP_BLOCK_MASK) >> VM_HEAP_CARD_SHIFT] = VM_HEAP_CARD_DIRTY;
-			block->clean = 0U;
+			if (block->clean)
+				heap_dirty_block(heap, block);
 		}
 	}
 	heap->tracing = NULL;
@@ -5206,15 +5274,17 @@ heap_minor_fix_to(
 {
 	struct vm_block *block;
 	struct vm_cell *cell;
-	uint32_t number;
 	uint32_t index;
 
 	/* Each TO block, each cell copied into it. */
-	for (number = 0; number < heap->pool_count; number++) {
-		block = heap_pool_block(heap, number);
+	for (block = heap->pool_used; block != NULL; block = block->next) {
 		if (block->role != VM_ROLE_TO)
 			continue;
 		for (index = 0; index < block->cell_count; index++) {
+			if (index % 64U == 0U && heap_word(block->allocated, index / 8U) == 0U) {
+				index += 63U;
+				continue;
+			}
 			if (!heap_bit(block->allocated, index))
 				continue;
 			cell = (struct vm_cell *)heap_block_cell(block, index);
@@ -5286,22 +5356,29 @@ heap_minor_finish(
 	struct vm_heap *heap)
 {
 	const struct vm_cell_type *type;
+	struct vm_block **link;
 	struct vm_block *block;
 	struct vm_cell *cell;
-	uint32_t number;
 	uint32_t index;
 
-	/* Each block of the survivors: the places the copies left. */
-	for (number = 0; number < heap->pool_count; number++) {
-		block = heap_pool_block(heap, number);
+	/* Each block in use; one that is not the survivors' is free. */
+	link = &heap->pool_used;
+	while (*link != NULL) {
+		block = *link;
 		if (block->role == VM_ROLE_YOUNG) {
+			*link = block->next;
 			heap_pool_release(heap, block);
 			continue;
 		}
-		if (block->role != VM_ROLE_TO)
-			continue;
+		link = &block->next;
 		block->role = VM_ROLE_YOUNG;
-		for (index = 0; index < block->cell_count; index++) {
+
+		/* The places the copies left, in a block that had live cells before the copies. */
+		for (index = 0; block->live != 0U && index < block->cell_count; index++) {
+			if (index % 64U == 0U && heap_word(block->allocated, index / 8U) == 0U) {
+				index += 63U;
+				continue;
+			}
 			if (!heap_bit(block->allocated, index))
 				continue;
 			cell = (struct vm_cell *)heap_block_cell(block, index);
@@ -5335,29 +5412,27 @@ static size_t
 heap_young_settle(
 	struct vm_heap *heap)
 {
+	struct vm_block **link;
 	struct vm_block *block;
 	size_t bytes;
-	uint32_t number;
-	uint32_t index;
 	uint32_t live;
 
 	/* No block is being filled now. */
 	memset(heap->eden_current, 0, sizeof(heap->eden_current));
 	memset(heap->eden_partial, 0, sizeof(heap->eden_partial));
 
-	/* Each young block, from the last, so that the lowest is taken first. */
+	/* Each young block. */
 	bytes = 0;
-	for (number = heap->pool_count; number > 0U; number--) {
-		block = heap_pool_block(heap, number - 1U);
-		if (block->role != VM_ROLE_YOUNG)
-			continue;
-		live = 0;
-		for (index = 0; index < block->cell_count; index++)
-			live += (uint32_t)heap_bit(block->allocated, index);
+	link = &heap->pool_used;
+	while (*link != NULL) {
+		block = *link;
+		live = heap_count_bits(block->allocated, block->cell_count);
 		if (live == 0U) {
+			*link = block->next;
 			heap_pool_release(heap, block);
 			continue;
 		}
+		link = &block->next;
 		bytes += (size_t)live * block->cell_size;
 
 		/* Its free cells are looked for from the first. */
@@ -5368,6 +5443,30 @@ heap_young_settle(
 		}
 	}
 	return bytes;
+}
+
+/* Counts the set bits of a block's bitmap of count cells (no bit after them is set). */
+static uint32_t
+heap_count_bits(
+	const uint8_t *bits,
+	uint32_t count)
+{
+	uint64_t word;
+	uint32_t total;
+	uint32_t at;
+
+	/* 64 bits at a time: the sums of 2, 4 and 8 bits side by side, then of the bytes. */
+	total = 0;
+	for (at = 0; at < (count + 7U) / 8U; at += 8U) {
+		word = heap_word(bits, at);
+		if (word == 0U)
+			continue;
+		word -= (word >> 1) & 0x5555555555555555ULL;
+		word = (word & 0x3333333333333333ULL) + ((word >> 2) & 0x3333333333333333ULL);
+		word = (word + (word >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
+		total += (uint32_t)((word * 0x0101010101010101ULL) >> 56);
+	}
+	return total;
 }
 
 /*
@@ -5395,6 +5494,8 @@ heap_verify_young(
 				continue;
 			cell = (struct vm_cell *)heap_block_cell(block, index);
 			card = &block->cards[((uintptr_t)cell - (uintptr_t)block) >> VM_HEAP_CARD_SHIFT];
+			if (*card == VM_HEAP_CARD_DIRTY && block->clean)
+				heap_report_stale(heap, cell, "a dirty card of a block that is not chained");
 			if (*card == VM_HEAP_CARD_DIRTY || cell->type == NULL || cell->type->trace == NULL)
 				continue;
 			if (heap_verify_skips(heap, cell))
@@ -5494,7 +5595,6 @@ heap_minor(
 	size_t made;
 	int64_t started;
 	int64_t elapsed;
-	uint32_t number;
 	int major;
 
 	/* Only with young cells (or cards to keep for them), outside a collection, and not while the heap is lent. */
@@ -5517,12 +5617,9 @@ heap_minor(
 	heap->promoted_bytes = 0;
 	heap->premature_bytes = 0;
 	memset(heap->live_by_age, 0, sizeof(heap->live_by_age));
-	for (number = 0; number < heap->pool_count; number++) {
-		block = heap_pool_block(heap, number);
-		if (block->role != VM_ROLE_YOUNG)
-			continue;
-		memset(block->marked, 0, sizeof(block->marked));
-		memset(block->pinned, 0, VM_BLOCK_CELLS_MAX / 8U);
+	for (block = heap->pool_used; block != NULL; block = block->next) {
+		memset(block->marked, 0, (block->cell_count + 7U) / 8U);
+		memset(block->pinned, 0, (block->cell_count + 7U) / 8U);
 		block->live = 0;
 	}
 
@@ -5534,11 +5631,8 @@ heap_minor(
 	heap_settle_weak(heap);
 
 	/* The dead young cells are finalized before any cell moves. */
-	for (number = 0; number < heap->pool_count; number++) {
-		block = heap_pool_block(heap, number);
-		if (block->role == VM_ROLE_YOUNG)
-			heap_finalize_dead(heap, block);
-	}
+	for (block = heap->pool_used; block != NULL; block = block->next)
+		heap_finalize_dead(heap, block);
 
 	/* The copies. */
 	heap->tenure_threshold = promote_all ? 0U : heap_tenure_threshold(heap);
@@ -5596,14 +5690,10 @@ heap_sweep_young(
 	struct vm_heap *heap)
 {
 	struct vm_block *block;
-	uint32_t number;
 
 	/* Each young block's dead cells. */
-	for (number = 0; number < heap->pool_count; number++) {
-		block = heap_pool_block(heap, number);
-		if (block->role == VM_ROLE_YOUNG)
-			heap_finalize_dead(heap, block);
-	}
+	for (block = heap->pool_used; block != NULL; block = block->next)
+		heap_finalize_dead(heap, block);
 
 	/* The blocks' free cells, and the live bytes. */
 	heap->young_bytes = heap_young_settle(heap);
