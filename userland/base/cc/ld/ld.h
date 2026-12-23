@@ -696,13 +696,22 @@ void lk_symbols_settle_needed(struct lk_ctx *ctx);
 int lk_symbols_check_undefined(struct lk_ctx *ctx);
 
 /*
+ * What a pattern of a version script is, which decides when it is tried.
+ */
+enum lk_pattern_kind {
+	LK_PATTERN_NAME,		/* a name written out in full */
+	LK_PATTERN_WILDCARD,		/* a shell pattern, of fnmatch */
+	LK_PATTERN_STAR			/* only "*" */
+};
+
+/*
  * One pattern of a version script.
  */
 struct lk_version_pattern {
 	const char *text;		/* ended by a NUL, in the script's text */
 	size_t node;			/* the node it is in: an index of the script's nodes */
 	int local;			/* 1 after "local:", 0 for a name to export */
-	int literal;			/* written in double quotes: a name, whatever characters it has */
+	enum lk_pattern_kind kind;	/* a pattern in double quotes is a name, whatever characters it has */
 	int cplusplus;			/* written in an extern "C++" block */
 };
 

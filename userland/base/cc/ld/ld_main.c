@@ -28,6 +28,8 @@ static int find_library(const struct zc_vec *library_dirs, const char *name, int
 static const struct zc_target *target_from_emulation(const char *emulation);
 static void usage(void);
 static int is_kind_word(const char *word);
+static int is_library_word(const char *word);
+static int is_state_kept(const struct zc_vec *inputs);
 
 /*
  * Links the inputs named on the command line.
@@ -196,6 +198,11 @@ parse_arguments(
 
 		/* Words already read above, and the ones that only the target choice used. */
 		if (is_kind_word(word) != 0) {
+			/* Where the word would have to go for the libraries after it alone, it is refused rather than taken for the whole output. */
+			if (is_library_word(word) != 0 && is_state_kept(inputs) != 0) {
+				zc_error(diag, NULL, "option %s after --push-state is not supported: it chooses the kind of the whole output", word);
+				return 2;
+			}
 			position++;
 			continue;
 		}
@@ -396,5 +403,43 @@ is_kind_word(
 		return 1;
 
 	/* Any other word. */
+	return 0;
+}
+
+/* Tells whether a word is one that other linkers apply to the libraries after it: 1 or 0. */
+static int
+is_library_word(
+	const char *word)
+{
+	/* Static or shared libraries. */
+	if (strcmp(word, "-static") == 0 || strcmp(word, "-Bstatic") == 0 || strcmp(word, "-Bdynamic") == 0)
+		return 1;
+
+	/* Any other word. */
+	return 0;
+}
+
+/* Tells whether a --push-state among the inputs has no --pop-state yet: 1 or 0. */
+static int
+is_state_kept(
+	const struct zc_vec *inputs)
+{
+	const struct lk_input *input;
+	size_t depth;
+	size_t index;
+
+	/* Each --pop-state ends the last --push-state; one too many is an error of the link. */
+	depth = 0;
+	for (index = 0; index < inputs->count; index++) {
+		input = zc_vec_at(inputs, index);
+		if (input->state_push != 0)
+			depth++;
+		else if (input->state_pop != 0 && depth != 0)
+			depth--;
+	}
+	if (depth != 0)
+		return 1;
+
+	/* Every one has ended. */
 	return 0;
 }

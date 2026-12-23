@@ -66,6 +66,11 @@
 #define VERSION_NODES_MAX	0x7ffeU
 
 /*
+ * The most names a record of .gnu.version_d can have, the version's own and its parents': their number has 16 bits.
+ */
+#define VERDEF_NAMES_MAX	0xffffU
+
+/*
  * The sizes of a record of .gnu.version_d and of the entry for one of its names, the same in every ELF form, and the version and the flag of a record.
  */
 #define VERDEF_SIZE		20U
@@ -92,6 +97,7 @@ enum token_kind {
  */
 struct reader {
 	const char *cursor;
+	const char *end;		/* the NUL after the last byte of the file */
 	unsigned long line;		/* 1-based line of the cursor */
 	const char *path;		/* for diagnostics */
 	struct zc_diag *diag;
@@ -125,10 +131,8 @@ static const char *copy_text(struct reader *reader, const struct token *token);
 static void add_pattern(struct reader *reader, const struct token *token, int local, int cplusplus);
 static int index_exact(const struct lk_version_script *script, struct zc_hash *exact, struct zc_diag *diag);
 static void check_stars(const struct lk_version_script *script, struct zc_diag *diag);
-static int is_exact(const struct lk_version_pattern *pattern);
-static int is_star(const struct lk_version_pattern *pattern);
 static const struct lk_version_pattern *match_pattern(const struct lk_version_script *script, const struct zc_hash *exact, const char *name);
-static const struct lk_version_pattern *match_wildcards(const struct lk_version_script *script, const char *name, int star);
+static const struct lk_version_pattern *match_wildcards(const struct lk_version_script *script, const char *name, enum lk_pattern_kind kind);
 static int has_cplusplus(const struct lk_version_script *script);
 static int is_mangled(const char *name);
 static const char *node_name(const struct lk_version_script *script, size_t node);
@@ -167,6 +171,7 @@ lk_version_load(
 	/* The names are copied here, each ended by a NUL; they cannot take more room than the text, where something stands between any two. */
 	script->text = zc_xmalloc(contents.length + 1U);
 	reader.cursor = (const char *)contents.data;
+	reader.end = reader.cursor + contents.length - 1U;
 	reader.line = 1;
 	reader.path = path;
 	reader.diag = diag;
@@ -228,7 +233,7 @@ lk_version_apply(
 		pattern = match_pattern(script, &exact, symbol->name);
 
 		/* A C++ pattern could mean a mangled name that nothing else writes out, and there is no telling. */
-		if (cplusplus != 0 && is_mangled(symbol->name) != 0 && (pattern == NULL || is_exact(pattern) == 0)) {
+		if (cplusplus != 0 && is_mangled(symbol->name) != 0 && (pattern == NULL || pattern->kind != LK_PATTERN_NAME)) {
 			zc_error(ctx->diag, NULL, "cannot tell whether an extern \"C++\" pattern of the version script names `%s': mangled names are not read", symbol->name);
 			zc_hash_free(&exact);
 			return -1;
@@ -397,8 +402,10 @@ read_parents(
 	struct token token;
 	const char *name;
 	size_t parent;
+	size_t names;
 
 	/* Each name is that of an earlier node; the last node itself is not one. */
+	names = 1;
 	for (;;) {
 		next_token(reader, &token);
 		if (token.kind != TOKEN_WORD && token.kind != TOKEN_STRING)
@@ -408,6 +415,11 @@ read_parents(
 			reader_name_error(reader, token.line, "the version script has no earlier node named", name);
 			return -1;
 		}
+		if (names == VERDEF_NAMES_MAX) {
+			reader_error(reader, token.line, "a node of the version script inherits from too many nodes");
+			return -1;
+		}
+		names++;
 		entry = zc_vec_push(&reader->script->parents);
 		entry->node = reader->script->nodes.count - 1U;
 		entry->parent = parent;
@@ -685,7 +697,10 @@ next_token(
 	token->line = reader->line;
 	token->start = cursor;
 	token->length = 0;
-	if (*cursor == '\0') {
+	if (*cursor == '\0' && cursor != reader->end) {
+		token->kind = TOKEN_BAD;
+		reader_error(reader, token->line, "a NUL character in the version script");
+	} else if (*cursor == '\0') {
 		token->kind = TOKEN_END;
 	} else if (*cursor == '{') {
 		token->kind = TOKEN_LBRACE;
@@ -796,15 +811,19 @@ add_pattern(
 {
 	struct lk_version_pattern *pattern;
 
-	/* A name in double quotes has no wildcard characters. */
+	/* Where it is and what it says. */
 	pattern = zc_vec_push(&reader->script->patterns);
 	pattern->text = copy_text(reader, token);
 	pattern->node = reader->script->nodes.count - 1U;
 	pattern->local = local;
 	pattern->cplusplus = cplusplus;
-	pattern->literal = 0;
-	if (token->kind == TOKEN_STRING)
-		pattern->literal = 1;
+
+	/* The characters * ? and [ start a wildcard, except in double quotes. */
+	pattern->kind = LK_PATTERN_NAME;
+	if (token->kind == TOKEN_WORD && strcmp(pattern->text, "*") == 0)
+		pattern->kind = LK_PATTERN_STAR;
+	else if (token->kind == TOKEN_WORD && strpbrk(pattern->text, "*?[") != NULL)
+		pattern->kind = LK_PATTERN_WILDCARD;
 }
 
 /* Puts each name written out in full into the table with its pattern: 0, or -1 after a diagnostic when one node makes one both global and local. */
@@ -822,7 +841,7 @@ index_exact(
 	/* The wildcards are left out. */
 	for (index = 0; index < script->patterns.count; index++) {
 		pattern = zc_vec_at(&script->patterns, index);
-		if (is_exact(pattern) == 0)
+		if (pattern->kind != LK_PATTERN_NAME)
 			continue;
 
 		/* The first pattern of a name stays. */
@@ -865,40 +884,12 @@ check_stars(
 	last = NULL;
 	for (index = 0; index < script->patterns.count; index++) {
 		pattern = zc_vec_at(&script->patterns, index);
-		if (is_star(pattern) == 0)
+		if (pattern->kind != LK_PATTERN_STAR)
 			continue;
 		if (last != NULL && last->node != pattern->node && (last->local == 0 || pattern->local == 0))
 			zc_warning(diag, NULL, "the version script has `*' in the nodes `%s' and `%s'; the last is used", node_name(script, last->node), node_name(script, pattern->node));
 		last = pattern;
 	}
-}
-
-/* Tells whether a pattern is a name, with no character fnmatch treats specially: 1 or 0. */
-static int
-is_exact(
-	const struct lk_version_pattern *pattern)
-{
-	/* The characters * ? and [ start a wildcard, except in double quotes. */
-	if (pattern->literal == 0 && strpbrk(pattern->text, "*?[") != NULL)
-		return 0;
-
-	/* An exact name. */
-	return 1;
-}
-
-/* Tells whether a pattern is only "*": 1 or 0. */
-static int
-is_star(
-	const struct lk_version_pattern *pattern)
-{
-	/* In double quotes it would be a name. */
-	if (pattern->literal != 0)
-		return 0;
-	if (strcmp(pattern->text, "*") != 0)
-		return 0;
-
-	/* The lone "*". */
-	return 1;
 }
 
 /*
@@ -923,21 +914,21 @@ match_pattern(
 		return pattern;
 
 	/* A wildcard matches. */
-	pattern = match_wildcards(script, name, 0);
+	pattern = match_wildcards(script, name, LK_PATTERN_WILDCARD);
 	if (pattern != NULL)
 		return pattern;
 
 	/* The lone "*", if there is one. */
-	pattern = match_wildcards(script, name, 1);
+	pattern = match_wildcards(script, name, LK_PATTERN_STAR);
 	return pattern;
 }
 
-/* Returns the wildcard that decides a name, of the lone "*" patterns (star 1) or of the others (star 0), or NULL when none matches. */
+/* Returns the wildcard that decides a name, of the lone "*" patterns or of the others as the kind says, or NULL when none matches. */
 static const struct lk_version_pattern *
 match_wildcards(
 	const struct lk_version_script *script,
 	const char *name,
-	int star)
+	enum lk_pattern_kind kind)
 {
 	const struct lk_version_pattern *pattern;
 	const struct lk_version_pattern *found;
@@ -949,9 +940,9 @@ match_wildcards(
 		pattern = zc_vec_at(&script->patterns, index - 1U);
 		if (found != NULL && found->node != pattern->node)
 			break;
-		if (is_exact(pattern) != 0 || is_star(pattern) != star)
+		if (pattern->kind != kind)
 			continue;
-		if (star == 0 && fnmatch(pattern->text, name, 0) != 0)
+		if (kind == LK_PATTERN_WILDCARD && fnmatch(pattern->text, name, 0) != 0)
 			continue;
 		if (pattern->local == 0)
 			return pattern;
@@ -973,7 +964,7 @@ has_cplusplus(
 	/* The lone "*" is every name, however it is written. */
 	for (index = 0; index < script->patterns.count; index++) {
 		pattern = zc_vec_at(&script->patterns, index);
-		if (pattern->cplusplus != 0 && is_star(pattern) == 0)
+		if (pattern->cplusplus != 0 && pattern->kind != LK_PATTERN_STAR)
 			return 1;
 	}
 

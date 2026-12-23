@@ -191,7 +191,8 @@ value zero. A name without a definition is an error in an executable; a
 shared object may leave it to the run-time loader, unless `--no-undefined`
 (or `-z defs`) asks for every definition.
 
-**What the linker writes.** There are three kinds of output.
+**What the linker writes.** Besides a relocatable object there are three
+kinds of output.
 
 | Output | ELF type | Notes |
 | --- | --- | --- |
@@ -199,9 +200,11 @@ shared object may leave it to the run-time loader, unless `--no-undefined`
 | Position independent executable | `ET_DYN` with `PT_INTERP` | The default for the 64-bit targets. The interpreter is `/lib/ld.so`, the path of the run-time loader in the running system. |
 | Shared object | `ET_DYN` | Carries `DT_SONAME` when `-soname` is given. `cc` supplies the name of the output file when there is no `-soname`; `ld` on its own writes no `DT_SONAME` then. |
 
-The linker does not write a relocatable object from several (a partial
-link), and it does not read linker scripts: the layout is fixed. The one
-script it reads is a version script (`--version-script`), described next.
+With `-r` the linker joins its inputs into one relocatable object (a partial
+link), which keeps its relocations and undefined names for a later link.
+
+The linker does not read linker scripts: the layout is fixed. The one script it
+reads is a version script (`--version-script`), described next.
 
 **Symbol versions.** A version script says, with lists of names and shell
 patterns after `global:` and `local:`, which defined names a shared object
@@ -228,15 +231,19 @@ nodes also gives each exported name the version of its node:
   mangled name that the script does not write out, the link fails rather than
   export the wrong set.
 
-The linker does not read the versions of the shared objects it links against:
-the references of its outputs carry no version, and there is no
-`.gnu.version_r` (`DT_VERNEED`). The run-time loader binds a reference without
-a version to the default version of a name, so an output of this linker works
-with a library that has versions, whichever linker made it. In the other
-direction, an output of a linker that records versions names the version it
-was linked against, and the run-time loader binds it only to a library that
-defines that version. A library that is to serve such programs therefore must
-keep the nodes of its script.
+The linker does not read the versions of the shared objects it links
+against: the references of its outputs carry no version, and there is no
+`.gnu.version_r` (`DT_VERNEED`). The run-time loader binds a reference
+without a version to the default version of a name, so an output of this
+linker works with a library that has versions, whichever linker made it. In
+the other direction, an output of a linker that records versions names the
+version it was linked against, and the run-time loader binds it only to a
+library that defines that version. The same holds for the references of a
+library to the names it defines itself with a version: the run-time loader
+binds them to a definition of that version only, so a definition without a
+version, such as one in the program, does not replace the library's own. A
+library that is to serve such programs therefore must keep the nodes of its
+script.
 
 The layout is chosen to satisfy the kernel's loader and the run-time loader.
 The file starts with the ELF header, the program headers and the read-only
@@ -537,9 +544,9 @@ for the points that concern a user of the compiler.
   targets: the code is generated for the base of each architecture. `-m32`
   and `-msoft-float` are not supported for them.
 - The linker has no linker scripts (a version script that lists exported names
-  is the exception), no partial (relocatable) link, no garbage collection of
-  sections and no `DT_GNU_HASH`. Options that ask for what the
-  output always does are accepted and ignored.
+  is the exception), no garbage collection of sections and no
+  `DT_GNU_HASH`. Options that ask for what the output always does are
+  accepted and ignored.
 - m68k has no dynamic link, and i386, ppc32 and ppc64 link statically unless
   `-pie` or `-shared` is given.
 - On riscv64 a static link fails if any of its objects uses the

@@ -800,6 +800,13 @@ A
 without its
 .B \-\-push\-state
 is an error.
+So is
+.BR \-static ,
+.B \-Bstatic
+or
+.B \-Bdynamic
+between the two: here these words choose the kind of the whole output, not the
+libraries that follow them, and nothing could bring them back.
 .TP
 .B \-\-no\-undefined
 Make it an error for a shared object, too, to use a name that no input defines:

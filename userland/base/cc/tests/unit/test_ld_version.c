@@ -157,20 +157,53 @@ read_log(
 	text[length] = '\0';
 }
 
+/* Writes bytes into the script file. */
+static void
+write_bytes(
+	const char *bytes,
+	size_t length)
+{
+	FILE *file;
+
+	/* All of them in one write. */
+	file = fopen(script_path, "wb");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	CHECK_U64(fwrite(bytes, 1, length, file), length);
+	fclose(file);
+}
+
 /* Writes a text into the script file. */
 static void
 write_script(
 	const char *text)
 {
-	FILE *file;
+	/* The bytes of the text without its NUL. */
+	write_bytes(text, strlen(text));
+}
 
-	/* The whole text in one write. */
-	file = fopen(script_path, "wb");
-	CHECK(file != NULL);
-	if (file == NULL)
-		return;
-	CHECK_U64(fwrite(text, 1, strlen(text), file), strlen(text));
-	fclose(file);
+/* Reads the script file as it is and checks that it is refused, on a line and with a message. */
+static void
+check_unreadable(
+	const char *line,
+	const char *said)
+{
+	struct lk_version_script script;
+	struct zc_diag diag;
+	char message[TEXT_MAX];
+	FILE *log;
+	int status;
+
+	/* The load fails with its diagnostic. */
+	log = open_log(&diag);
+	status = lk_version_load(script_path, &script, &diag);
+	read_log(log, message, sizeof(message));
+	fclose(log);
+	CHECK_I64(status, -1);
+	CHECK(strstr(message, line) != NULL);
+	CHECK(strstr(message, said) != NULL);
+	lk_version_free(&script);
 }
 
 /* Reads the script file's text with lk_version_load: returns the status and the diagnostics. */
@@ -1271,6 +1304,62 @@ test_node_refusals(void)
 	release(&result);
 }
 
+/* A node can have 65534 parents, because the number of its names has 16 bits; one more is an error. */
+static void
+test_parent_limit(void)
+{
+	const unsigned char *record;
+	struct linked result;
+	char *script;
+	char *place;
+	unsigned count;
+	unsigned extra;
+
+	/* The parent is the same one each time. */
+	script = zc_xmalloc((size_t)0x10000U * 3U + 64U);
+	for (extra = 0; extra < 2U; extra++) {
+		strcpy(script, "V0 { }; V1 { foo; }");
+		place = script + strlen(script);
+		for (count = 0; count < 0xfffeU + extra; count++) {
+			memcpy(place, " V0", 3);
+			place += 3;
+		}
+		strcpy(place, ";");
+		link_text(&result, LK_OUTPUT_SHARED, script, NULL, THREE_WORDS);
+		if (extra != 0) {
+			CHECK_I64(result.status, -1);
+			CHECK(contains(result.message, "inherits from too many nodes"));
+		} else {
+			CHECK_I64(result.status, 0);
+		}
+
+		/* The third record has as many names as the script says. */
+		if (result.bytes != NULL) {
+			record = result.bytes + le(find_header(&result, ".gnu.version_d") + 0x18, 8);
+			record += le(record + 16, 4);
+			record += le(record + 16, 4);
+			CHECK_U64(le(record + 4, 2), 3);
+			CHECK_U64(le(record + 6, 2), 0xffffU);
+			CHECK_U64(le(record + 16, 4), 0);
+		}
+		release(&result);
+	}
+	free(script);
+}
+
+/* A NUL in the script does not end it: it is an error, after the last node and in a comment too. */
+static void
+test_nul(void)
+{
+	/* The lengths count the NUL and what follows it. */
+	write_bytes("V1 { };\n\0 V2 { };", 17);
+	check_unreadable(":2:", "a NUL character");
+	write_bytes("V1 { }; # x\0\n", 13);
+	check_unreadable(":1:", "a NUL character");
+	write_bytes("V1 { };\0", 8);
+	check_unreadable(":1:", "a NUL character");
+}
+
 /* The dynamic table leads to the versions, for each of the 64-bit targets; a script with the anonymous node makes no table and no entry. */
 static void
 test_version_tables(void)
@@ -1345,6 +1434,8 @@ main(void)
 	test_local_data();
 	test_named_nodes();
 	test_node_refusals();
+	test_parent_limit();
+	test_nul();
 	test_version_tables();
 	test_pie_unchanged();
 	test_icf();

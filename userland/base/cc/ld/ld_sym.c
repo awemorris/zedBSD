@@ -1034,10 +1034,13 @@ report_undefined(
 {
 	const struct lk_file *file;
 	const struct zc_obj_symbol *entry;
+	const char *file_name;
 	size_t file_index;
 	size_t index;
+	int reported;
 
 	/* Looks through the objects in link order. */
+	reported = 0;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
 		if (file->kind != LK_FILE_OBJECT)
@@ -1046,13 +1049,23 @@ report_undefined(
 			if (file->symbols[index] != symbol)
 				continue;
 
-			/* The name's own entry in this object, which an object has once. */
+			/* An object may have the name in several entries, of which a weak one says nothing about the others. */
 			entry = zc_obj_symbol_at(file->object, (uint32_t)index);
-			if (entry->section == ZC_OBJ_UNDEF && entry->binding == ZC_STB_GLOBAL)
-				zc_error(ctx->diag, NULL, "%s: undefined reference to `%s'", file->name, symbol->name);
+			if (entry->section != ZC_OBJ_UNDEF || entry->binding != ZC_STB_GLOBAL)
+				continue;
+			zc_error(ctx->diag, NULL, "%s: undefined reference to `%s'", file->name, symbol->name);
+			reported = 1;
 			break;
 		}
 	}
+	if (reported != 0)
+		return;
+
+	/* A name counted as missing is an error whatever the entries look like: the first file that has it is named. */
+	file_name = "<unknown>";
+	if (symbol->file != NULL)
+		file_name = symbol->file->name;
+	zc_error(ctx->diag, NULL, "%s: undefined reference to `%s'", file_name, symbol->name);
 }
 
 /* Marks the symbols the dynamic symbol table must hold: the names an output imports and the names it exports. */

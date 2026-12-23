@@ -82,6 +82,7 @@ static const struct fixture fixtures[] = {
 	{ "one.o", ".text\n.globl f1\nf1:\nCALL gone\nCALL lost\n" },
 	{ "two.o", ".text\n.globl f2\nf2:\nCALL gone\n" },
 	{ "maybe.o", ".text\n.globl f3\nf3:\n.data\n.p2align 3\n.weak gone\n.quad gone\n" },
+	{ "twice.o", ".text\n.globl f5\nf5:\n.data\n.p2align 3\n.weak gone\n.quad gone\n.quad rename_to_gone\n" },
 	{ "local.o", ".text\n.globl f4\nf4:\nCALL __tls_get_addr\n" },
 	{ "small.o", ".text\n.globl _start\n_start:\n.data\n.globl x\n.type x,@object\n.size x,4\nx:\t.long 1\n" },
 	{ "large.o", ".comm x,16,8\n" },
@@ -150,6 +151,8 @@ assemble(
 	const char *call;
 	const char *cursor;
 	char *place;
+	struct zc_obj_symbol *entry;
+	size_t index;
 	int status;
 
 	/* The call instruction of the target. */
@@ -177,6 +180,15 @@ assemble(
 	zc_obj_init(object, target);
 	status = as_assemble("test.s", body, strlen(body), target, object, &diag);
 	CHECK_I64(status, 0);
+
+	/* An assembler has one entry for a name; a second one of the name `gone' is made here. */
+	for (index = 1; index < object->symbols.count; index++) {
+		entry = zc_obj_symbol_at(object, (uint32_t)index);
+		if (strcmp(entry->name, "rename_to_gone") == 0)
+			entry->name = "gone";
+	}
+
+	/* The object. */
 	return object;
 }
 
@@ -531,6 +543,58 @@ test_states(void)
 	release(&result);
 }
 
+/* The words that other linkers apply to the libraries after them are refused between --push-state and --pop-state, and mean the whole output elsewhere. */
+static void
+test_kind_in_state(void)
+{
+	static const struct {
+		const char *arguments;
+		int refused;
+	} cases[] = {
+		{ "--push-state -Bstatic --pop-state", 1 },
+		{ "--push-state -static --pop-state", 1 },
+		{ "-shared --push-state --as-needed -Bdynamic --pop-state", 1 },
+		{ "--push-state --push-state --pop-state -Bstatic --pop-state", 1 },
+		{ "--push-state -Bstatic", 1 },
+		{ "-Bstatic --push-state --pop-state", 0 },
+		{ "--push-state --pop-state -Bstatic", 0 },
+		{ "--push-state -shared --pop-state", 0 }
+	};
+	const char *binary;
+	char command[1024];
+	char text[TEXT_MAX];
+	FILE *pipe_file;
+	size_t length;
+	size_t index;
+	int status;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* The input that is not there makes the other command lines fail in the link, with the status 1. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		CHECK(strlen(binary) + strlen(cases[index].arguments) + 64 < sizeof(command));
+		sprintf(command, "'%s/ld' --target=%s %s nothing-here.o 2>&1", binary, target->name, cases[index].arguments);
+		pipe_file = popen(command, "r");
+		CHECK(pipe_file != NULL);
+		if (pipe_file == NULL)
+			return;
+		length = fread(text, 1, sizeof(text) - 1U, pipe_file);
+		text[length] = '\0';
+		status = pclose(pipe_file);
+		if (cases[index].refused != 0) {
+			CHECK_I64((status >> 8) & 0xff, 2);
+			CHECK(strstr(text, "after --push-state is not supported") != NULL);
+		} else {
+			CHECK_I64((status >> 8) & 0xff, 1);
+			CHECK(strstr(text, "nothing-here.o: cannot read") != NULL);
+		}
+	}
+}
+
 /* A weak reference does not make a shared object needed, and stays a weak import when the object is dropped. */
 static void
 test_weak_reference(void)
@@ -596,6 +660,16 @@ test_no_undefined(void)
 		CHECK_I64(result.status, 0);
 		release(&result);
 	}
+
+	/* An object with two entries for the name, the first of them weak, still needs it, in an executable too. */
+	run(&result, LK_OUTPUT_SHARED, "twice.o --no-undefined");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "twice.o: undefined reference to `gone'") != NULL);
+	release(&result);
+	run(&result, LK_OUTPUT_PIE, "small.o twice.o");
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "twice.o: undefined reference to `gone'") != NULL);
+	release(&result);
 
 	/* A shared object that has the name satisfies it, and is needed for it. */
 	run(&result, LK_OUTPUT_SHARED, "main.o --no-undefined --as-needed libb.so liba.so libd.so");
@@ -712,6 +786,7 @@ main(void)
 		make_shared_objects();
 		test_as_needed();
 		test_states();
+		test_kind_in_state();
 		test_weak_reference();
 		test_no_undefined();
 		test_fatal_warnings();
