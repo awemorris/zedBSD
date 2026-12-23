@@ -201,7 +201,7 @@ static int page_dump_style_line(const struct dom_element *element, const struct 
 static int page_indent(struct wb_buffer *out, int depth);
 static int page_append_string(struct wb_buffer *out, const struct vm_string *string);
 static int page_append_length(struct wb_buffer *out, const struct css_length *length);
-static int page_attribute_styled(void *context, const struct vm_string *name);
+static int page_attribute_styled(void *context, const struct dom_element *element, const struct vm_string *name);
 
 /*
  * Sizes a page's young pool by the machine: the larger one when it has more
@@ -4998,11 +4998,13 @@ page_generation(
 
 /*
  * Tells the document whether one of the page's style sheets may name an
- * attribute (a page not styled yet counts every attribute as named).
+ * attribute, or the element's own style attribute may read it with attr()
+ * (a page not styled yet counts every attribute as named).
  */
 static int
 page_attribute_styled(
 	void *context,
+	const struct dom_element *element,
 	const struct vm_string *name)
 {
 	struct page *page;
@@ -5015,6 +5017,8 @@ page_attribute_styled(
 
 	/* The sheets of its engine. */
 	named = css_engine_names_attribute(page->css, name);
+	if (!named)
+		named = css_engine_inline_reads_attributes(page->css, element);
 	return named;
 }
 

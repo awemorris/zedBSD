@@ -1913,6 +1913,8 @@ const struct css_sheet *css_engine_sheet(const struct css_engine *engine, size_t
 int css_engine_names_attribute(const struct css_engine *engine, const struct vm_string *name);
 /* Tells whether an attr() of one of the engine's sheets may read the attribute (NULL: any attribute). */
 int css_engine_names_generated_attribute(const struct css_engine *engine, const struct vm_string *name);
+/* Tells whether the style attribute of an element (or the text its inline declarations came from) has an attr(). */
+int css_engine_inline_reads_attributes(const struct css_engine *engine, const struct dom_element *element);
 void css_engine_set_owner_from(struct css_engine *engine, size_t first, struct dom_element *owner);
 
 /* Turns off (1) or on (0) the value an @keyframes animation gives to the filters and the grid tracks of a computed style (a script reading the unanimated value). */

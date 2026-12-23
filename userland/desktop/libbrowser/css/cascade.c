@@ -1769,6 +1769,32 @@ css_engine_names_attribute(
 	return 0;
 }
 
+/* Tells whether the style attribute of an element (or the text its inline declarations came from) has an attr(), ASCII letters in any case. */
+int
+css_engine_inline_reads_attributes(
+	const struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct dom_attribute *attribute;
+	const struct vm_string *source;
+	size_t at;
+
+	source = element->inline_style_source;
+	if (source == NULL) {
+		attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_style);
+		if (attribute == NULL)
+			return 0;
+		source = attribute->value;
+	}
+	for (at = 0; at + 5U <= source->length; at++) {
+		if ((vm_string_at(source, at) | 0x20U) == 'a' && (vm_string_at(source, at + 1U) | 0x20U) == 't' &&
+		    (vm_string_at(source, at + 2U) | 0x20U) == 't' && (vm_string_at(source, at + 3U) | 0x20U) == 'r' &&
+		    vm_string_at(source, at + 4U) == '(')
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Tells whether an attr() of one of the engine's sheets may read an
  * attribute (an identifier of attr() has the name's text, ASCII letters in
@@ -11340,6 +11366,10 @@ css_engine_change_scope(
 		generated = css_engine_names_generated_attribute(engine, attribute);
 		if (generated)
 			scope |= CSS_RESTYLE_LAYOUT;
+
+		/* An attr() of the element's style attribute may reach the children through a custom property. */
+		if (css_engine_inline_reads_attributes(engine, element))
+			scope |= CSS_RESTYLE_SUBTREE;
 	}
 	return scope;
 }
