@@ -270,8 +270,11 @@ struct cascade_registration {
 	size_t sheet;
 };
 
-/* The trees whose sheets can reach an element: its own and the eight around it that ::part() goes out to, the one it is the host of, and the one of its slot. */
-#define CASCADE_SHEET_TREES 11U
+/* The trees whose sheets can reach an element: its own and the eight around it that ::part() goes out to, the one it is the host of, and those of its slot and of the slots that one goes through. */
+#define CASCADE_SHEET_TREES 18U
+
+/* How many slots an element is followed through, each assigned to the next (<slot> elements in the hosts of inner trees). */
+#define CASCADE_SLOT_TREES 8U
 
 /* How many places the memo of custom property lookups has (a power of two). */
 #define CASCADE_CUSTOM_MEMO 2048U
@@ -7319,7 +7322,7 @@ cascade_collect(
 
 /*
  * Finds the trees whose sheets can have a selector that matches an element (a shadow root, or NULL for the document's): its
- * own, the one it is the host of (:host), the one of the slot it may be in (::slotted()), and those of the hosts around it
+ * own, the one it is the host of (:host), those of the slots it may go through (::slotted()), and those of the hosts around it
  * (::part(), which cascade_part_host follows for as many hosts).  They come from the innermost to the outermost, which is the
  * order the cascade weighs their declarations in (cascade_match.context).  Returns how many of CASCADE_SHEET_TREES it found.
  */
@@ -7328,17 +7331,31 @@ cascade_sheet_trees(
 	struct dom_element *element,
 	const struct dom_node **trees)
 {
+	const struct dom_node *slots[CASCADE_SLOT_TREES];
 	const struct dom_element *host;
+	const struct dom_node *node;
 	const struct dom_node *parent;
+	size_t slot_count;
 	size_t count;
 
-	/* The tree it is the host of, and the one its parent is the host of. */
+	/* The tree it is the host of. */
 	count = 0;
 	if (element->shadow_root != NULL)
 		trees[count++] = element->shadow_root;
-	parent = element->node.parent;
-	if (parent != NULL && parent->type == DOM_ELEMENT && ((const struct dom_element *)parent)->shadow_root != NULL)
-		trees[count++] = ((const struct dom_element *)parent)->shadow_root;
+
+	/* The tree its parent is the host of, then the one of each slot its slot is assigned to in turn, further in. */
+	slot_count = 0;
+	node = &element->node;
+	while (node != NULL && slot_count < CASCADE_SLOT_TREES) {
+		parent = node->parent;
+		if (parent == NULL || parent->type != DOM_ELEMENT || ((const struct dom_element *)parent)->shadow_root == NULL)
+			break;
+		slots[slot_count++] = ((const struct dom_element *)parent)->shadow_root;
+		host = dom_slot_of(node);
+		node = host != NULL ? &host->node : NULL;
+	}
+	while (slot_count != 0)
+		trees[count++] = slots[--slot_count];
 
 	/* Its own, and outward from host to host as far as the document's. */
 	for (host = element; host != NULL && count < CASCADE_SHEET_TREES; host = trees[count - 1U] != NULL ? dom_shadow_host(trees[count - 1U]) : NULL)
@@ -18393,9 +18410,12 @@ cascade_shadow_matches(
 	if (simple->kind == CSS_SIMPLE_PART) {
 		host = cascade_part_host(engine, element, simple->value);
 	} else {
-		host = dom_slot_of(&element->node);
-		if (host != NULL && !engine->work.scope_any && cascade_tree_scope(host) != engine->work.sheet_scope)
-			host = NULL;
+		/* A slot of a shadow tree gives its place to the nodes assigned to it, which go on to the slot it is assigned to. */
+		host = NULL;
+		if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT) || cascade_tree_scope(element) == NULL)
+			host = dom_slot_of(&element->node);
+		while (host != NULL && !engine->work.scope_any && cascade_tree_scope(host) != engine->work.sheet_scope)
+			host = dom_slot_of(&host->node);
 		saved_scope = engine->work.sheet_scope;
 		for (item = 0; host != NULL && item < simple->argument_count; item++) {
 			engine->work.sheet_scope = cascade_tree_scope(element);
