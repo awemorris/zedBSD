@@ -105,7 +105,7 @@ static int input_equal_folded(const struct vm_string *string, const char *ascii)
 static int input_picker(const struct dom_element *element);
 static int input_has_token(const struct vm_string *string, const char *token);
 static int input_shown_document(struct page *page, const struct dom_document *document, const struct dom_element *element);
-static int input_rendered(const struct layout_tree *tree, const struct dom_node *node);
+static int input_rendered(struct page *page, const struct layout_tree *tree, const struct dom_node *node);
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
 static int input_is_button(const struct dom_node *node);
@@ -730,7 +730,7 @@ input_scope_gather(
 		/* A stop: an element that can be focused with a tabindex that is not negative, and is drawn. */
 		element = (struct dom_element *)node;
 		focusable = input_focusable(page, element, &order);
-		stop = focusable && order >= 0 && input_rendered(tree, node);
+		stop = focusable && order >= 0 && input_rendered(page, tree, node);
 		owner = input_scope_owner(element);
 
 		/* An owner of a scope takes its tabindex's place, or the first when it has none; a negative one leaves its scope out too. */
@@ -946,7 +946,7 @@ page_focus_field(
 		focusable = input_focusable(page, element, &order);
 		if (!focusable)
 			continue;
-		rendered = page->laid_out && input_rendered(&page->layout, node);
+		rendered = page->laid_out && input_rendered(page, &page->layout, node);
 		if (rendered)
 			break;
 	}
@@ -969,7 +969,8 @@ page_focus_field(
 
 /*
  * Tells the page whether its view has its program's focus: the focused
- * element gets blur and focusout when it goes, and focus and focusin when
+ * element gets blur and focusout when it goes (change first, when the user
+ * edited it), and focus and focusin when
  * it comes back, and the ring is drawn only while it is there.
  */
 int
@@ -995,6 +996,9 @@ page_window_focus(
 	/* Losing the focus: blur, then focusout (in the window of the element's document). */
 	window = page_input_window(page, &element->node);
 	if (!focused) {
+		error = page_edit_commit(page, element);
+		if (error != 0)
+			return error;
 		error = bind_fire_focus_event(window, &element->node, "blur", 0, NULL);
 		if (error != 0)
 			return error;
@@ -1961,8 +1965,8 @@ int
 page_needs_paint(
 	const struct page *page)
 {
-	/* A page not painted needs it, as does one whose frames' documents changed since. */
-	if (!page->painted || page->paint_frames_stale)
+	/* A page not painted needs it, as does one whose frames' documents changed since, or whose boxes turned. */
+	if (!page->painted || page->paint_frames_stale || page->paint_turned_count != 0)
 		return 1;
 
 	/* A change of the focus since. */
@@ -2002,8 +2006,8 @@ int
 page_paint_pixels_only(
 	const struct page *page)
 {
-	/* Only a list painted and taken into a scene, whose frames stand. */
-	if (!page->painted || !page->paint_taken || page->paint_frames_stale)
+	/* Only a list painted and taken into a scene, whose frames and boxes stand. */
+	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page->paint_turned_count != 0)
 		return 0;
 
 	/* Nothing else moved since. */
@@ -2045,21 +2049,21 @@ page_paint_pixels_follow(
 /*
  * Tells whether the only change since the display list was made, the list
  * having gone into a scene, is in the documents of the frames painted into
- * it: the scene is made again with them painted anew (page_paint_reframe)
- * in place of painting the list again.
+ * it, or in the transforms of boxes that stand where they were: the scene is
+ * made again with the frames painted anew and the maps of the boxes' groups
+ * (page_paint_reframe) in place of painting the list again.
  */
 int
-page_paint_frames_only(
+page_paint_reframable(
 	const struct page *page)
 {
-	/* Only a list painted and taken into a scene, whose frames moved on. */
-	if (!page->painted || !page->paint_taken || !page->paint_frames_stale)
+	/* Only a list painted and taken into a scene, whose frames or boxes moved on. */
+	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && page->paint_turned_count == 0))
 		return 0;
 
-	/* Nothing else moved since. */
+	/* Nothing else moved since but the pixels of canvases and pictures, which the scene made again takes as they are now. */
 	return page->painted_focus == page->focus_generation && page->painted_media == page->media_generation &&
-	    page->painted_media_picture == page->media_picture_generation && page->painted_canvas == page->canvas_generation &&
-	    page->painted_images_pixels == page->images_pixels_generation && page->painted_fonts_hidden == page->fonts_hidden_generation;
+	    page->painted_media_picture == page->media_picture_generation && page->painted_fonts_hidden == page->fonts_hidden_generation;
 }
 
 /*
@@ -2442,7 +2446,11 @@ input_activate_control(
 	kind = dom_control_kind(element);
 	picker = input_picker(element);
 	if (((kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD) && !picker) ||
-	    (!space && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))) {
+	    (!space && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO || kind == DOM_CONTROL_RANGE))) {
+		/* Enter commits what was typed first, whether there is a form or not. */
+		error = page_edit_commit(page, element);
+		if (error != 0)
+			return error;
 		error = page_activate_control(page, element, 1, href, found, &handled);
 		return error;
 	}
@@ -2783,7 +2791,7 @@ input_set_focus(
  * Moves the focus to an element of a document the page shows, or to the
  * document itself (element NULL; its body gets the keys), with its ring
  * when the keyboard moved it (visible): the old element gets blur and
- * focusout, the new one focus and focusin, each in its own document's
+ * focusout (change first, when the user edited it), the new one focus and focusin, each in its own document's
  * window (relatedTarget only within one document).
  */
 static int
@@ -2837,16 +2845,19 @@ input_set_focus_in(
 	/* What was typed at a select is not carried to the next one. */
 	page->select_typed_length = 0;
 
-	/* The old element: blur, then focusout, while the view has its program's focus (page_window_focus told it otherwise). */
+	/* The old element: change for what the user typed, blur, then focusout, while the view has its program's focus (page_window_focus told it otherwise). */
 	if (old != NULL && page->window_focused) {
 		related = NULL;
 		if (element != NULL && element->node.document == old->node.document)
 			related = &element->node;
+		error = page_edit_commit(page, old);
+		if (error != 0)
+			return error;
 		error = bind_fire_focus_event(page_input_window(page, &old->node), &old->node, "blur", 0, related);
 		if (error != 0)
 			return error;
 
-		/* A listener of blur that moved the focus itself, or took the new element or its document away, ends this move (focusout then tells of no new element). */
+		/* A listener of change or blur that moved the focus itself, or took the new element or its document away, ends this move (focusout then tells of no new element). */
 		blocked = page->focused != NULL || input_focus_document(page) != old_document;
 		if (!input_shown_document(page, document, element))
 			blocked = 1;
@@ -2858,6 +2869,10 @@ input_set_focus_in(
 		if (!input_shown_document(page, document, element))
 			return 0;
 	}
+
+	/* The content the element is in is shown, if it was skipped. */
+	if (element != NULL)
+		page_auto_reveal(page, &element->node);
 
 	/* The document has the focus now (its body gets the keys while no element of it does). */
 	if (document != old_document) {
@@ -3396,21 +3411,25 @@ input_shown(
 	found = page_frame_tree(page, node->document, &tree, &left, &top);
 	if (!found)
 		return -1;
-	return input_rendered(tree, node);
+	return input_rendered(page, tree, node);
 }
 
 /*
  * Tells whether an element is drawn on the laid out page: it has a box
  * that visibility does not hide (an SVG element is drawn with the picture
- * of its outermost svg, an area with its img, input_box_node).
+ * of its outermost svg, an area with its img, input_box_node).  One in the
+ * content that content-visibility auto skips now is drawn when it would be
+ * with that content shown (page_auto_shown).
  */
 static int
 input_rendered(
+	struct page *page,
 	const struct layout_tree *tree,
 	const struct dom_node *node)
 {
 	const struct layout_box *box;
 	const struct dom_node *drawn;
+	int shown;
 
 	/* The node whose boxes stand for the element's. */
 	drawn = node;
@@ -3419,8 +3438,15 @@ input_rendered(
 
 	/* Its first box (the search ends there). */
 	box = layout_box_of(tree, drawn);
-	if (box == NULL)
-		return 0;
+	if (box == NULL) {
+		/* One without a box is not drawn, unless content-visibility auto skips it (the focus shows it), as it does in the page's own document only. */
+		if (tree != &page->layout)
+			return 0;
+
+		/* Tells whether it is in content skipped so, and drawn when that is shown. */
+		shown = page_auto_shown(page, drawn);
+		return shown;
+	}
 
 	/* visibility: hidden (or collapse) draws a box that cannot be focused. */
 	if (box->style->visibility != 0)

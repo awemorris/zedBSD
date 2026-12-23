@@ -1009,12 +1009,12 @@ test_hello_link(void)
 	}
 
 	/* The output is a dynamic program for the i386 loader: the checker of the tree's tools accepts it. */
-	status = system("python3 --version > /dev/null 2>&1");
+	status = system("/usr/bin/python3 --version > /dev/null 2>&1");
 	if (status == 0) {
-		sprintf(arguments, "python3 mk/tools/check-dynamic-elf.py --machine i386 --role program '%s' > /dev/null 2>&1", output);
+		sprintf(arguments, "/usr/bin/python3 mk/tools/check-dynamic-elf.py --machine i386 --role program '%s' > /dev/null 2>&1", output);
 		CHECK_I64(system(arguments), 0);
 	} else {
-		printf("test_ld_i386_dyn: check-dynamic-elf NOT DONE (no python3)\n");
+		printf("test_ld_i386_dyn: check-dynamic-elf NOT DONE (no /usr/bin/python3)\n");
 	}
 
 	/* The PLT has an entry for each name the program calls (__libc_init, exit and puts), in the order of the relocations that need them. */
@@ -1146,8 +1146,8 @@ test_compiled_hello(void)
 	}
 
 	/* The output is a dynamic program for the i386 loader. */
-	if (system("python3 --version > /dev/null 2>&1") == 0) {
-		sprintf(arguments, "python3 mk/tools/check-dynamic-elf.py --machine i386 --role program '%s' > /dev/null 2>&1", output);
+	if (system("/usr/bin/python3 --version > /dev/null 2>&1") == 0) {
+		sprintf(arguments, "/usr/bin/python3 mk/tools/check-dynamic-elf.py --machine i386 --role program '%s' > /dev/null 2>&1", output);
 		CHECK_I64(system(arguments), 0);
 	}
 

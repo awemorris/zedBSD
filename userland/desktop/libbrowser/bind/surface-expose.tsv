@@ -614,3 +614,92 @@ M	SVGAnimationElement	endElementAt	absent
 M	SVGAnimationElement	getCurrentTime	absent
 M	SVGAnimationElement	getSimpleDuration	absent
 M	SVGAnimationElement	getStartTime	absent
+
+# Events a page or the engine makes (bind/surface-event.c): the attributes keep what new, createEvent, a legacy initializer or the
+# engine's own input event gave.  BeforeUnloadEvent is made by createEvent only.  TextEvent is left out while the engine fires no
+# textInput: a page that finds the interface waits for that event to take typed text.  An event:<name> construct is new
+# X with the named parent's construction and init first.
+X	ToggleEvent	lazy	event:Event	wrap
+X	InputEvent	lazy	event:UIEvent	wrap
+X	ContentVisibilityAutoStateChangeEvent	lazy	event:Event	wrap
+X	CompositionEvent	lazy	event:UIEvent	wrap
+X	CommandEvent	lazy	event:Event	wrap
+X	CloseEvent	lazy	event:Event	wrap
+X	BeforeUnloadEvent	lazy	illegal	wrap
+R	ToggleEvent	bind:BIND_EVENT
+R	InputEvent	bind:BIND_UI_EVENT
+R	ContentVisibilityAutoStateChangeEvent	bind:BIND_EVENT
+R	CompositionEvent	bind:BIND_UI_EVENT
+R	CommandEvent	bind:BIND_EVENT
+R	CloseEvent	bind:BIND_EVENT
+R	BeforeUnloadEvent	bind:BIND_EVENT
+M	ToggleEvent	oldState	native:bind_surface_event_get
+M	ToggleEvent	newState	native:bind_surface_event_get
+M	ToggleEvent	source	native:bind_surface_event_get
+M	InputEvent	data	native:bind_surface_event_get
+M	InputEvent	isComposing	native:bind_surface_event_get
+M	InputEvent	inputType	native:bind_surface_event_get
+M	InputEvent	dataTransfer	native:bind_surface_event_get
+M	InputEvent	getTargetRanges	native:bind_surface_event_target_ranges
+M	ContentVisibilityAutoStateChangeEvent	skipped	native:bind_surface_event_get
+M	CompositionEvent	data	native:bind_surface_event_get
+M	CompositionEvent	initCompositionEvent	native:bind_surface_event_init_composition
+M	CommandEvent	source	native:bind_surface_event_get
+M	CommandEvent	command	native:bind_surface_event_get
+M	CloseEvent	wasClean	native:bind_surface_event_get
+M	CloseEvent	code	native:bind_surface_event_get
+M	CloseEvent	reason	native:bind_surface_event_get
+M	BeforeUnloadEvent	returnValue	native:bind_surface_event_get,bind_surface_event_set
+
+# Touch events: interfaces only (the engine sends none), so new is refused (gen-surface.py's NEW_REFUSED).
+X	TouchList	lazy	illegal	none
+X	TouchEvent	lazy	illegal	none
+X	Touch	lazy	illegal	none
+R	TouchList	object
+R	TouchEvent	bind:BIND_UI_EVENT
+R	Touch	object
+
+# Geometry: DOMRectReadOnly is made at once, because DOMRect, which the window makes, inherits from it.
+X	DOMRectReadOnly	eager	native:bind_dom_rect_readonly_construct	wrap
+R	DOMRectReadOnly	object
+M	DOMRectReadOnly	x	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	y	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	width	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	height	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	top	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	right	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	bottom	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	left	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	toJSON	native:bind_dom_rect_to_json
+M	DOMRectReadOnly	fromRect	native:bind_dom_rect_readonly_from_rect
+
+# The window's bars and external, whose objects window.locationbar and the others give.
+X	BarProp	lazy	illegal	wrap
+X	External	lazy	illegal	wrap
+R	BarProp	object
+R	External	object
+M	BarProp	visible	native:bind_window_bar_prop_visible
+M	External	AddSearchProvider	native:bind_window_external_ignore
+M	External	IsSearchProviderInstalled	native:bind_window_external_ignore
+
+# Interfaces only: no object of them is given (navigator.storage, screen.orientation and navigator.connection are not there).
+X	StorageManager	lazy	illegal	none
+X	ScreenOrientation	lazy	illegal	none
+X	NetworkInformation	lazy	illegal	none
+R	StorageManager	object
+R	ScreenOrientation	bind:BIND_EVENT_TARGET
+R	NetworkInformation	bind:BIND_EVENT_TARGET
+
+# Other names of interfaces (the same objects).
+X	webkitURL	alias:URL	illegal	none
+X	WebKitMutationObserver	alias:MutationObserver	illegal	none
+
+# DOMException's QuotaExceededError (the engine throws it too) and DOMError, of retired APIs.
+X	QuotaExceededError	lazy	native:bind_quota_exceeded_construct	wrap
+X	DOMError	lazy	native:bind_dom_error_construct	wrap
+R	QuotaExceededError	bind:BIND_DOM_EXCEPTION
+R	DOMError	object
+M	QuotaExceededError	quota	native:bind_quota_exceeded_quota
+M	QuotaExceededError	requested	native:bind_quota_exceeded_requested
+M	DOMError	name	native:bind_dom_error_name
+M	DOMError	message	native:bind_dom_error_message

@@ -31,7 +31,7 @@ CONFIGMK       := config.mk
 # Host toolchain
 HOST_CC        := cc
 HOST_CXX       := c++
-PYTHON         := python3
+PYTHON         := /usr/bin/python3
 
 # Version String
 VERSION        := 1.0.0
@@ -104,10 +104,21 @@ toolchain:
 toolchain-zcc:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-platform-zcc $(EXPORT_LIST)
 
+# The kernel and the bootloader are LLVM's also when the userland is zcc's,
+# whose toolchain target does not make LLVM.
+KERNEL_TOOLCHAIN :=
+ifeq ($(USERLAND_TOOLCHAIN),zcc)
+KERNEL_TOOLCHAIN := toolchain-llvm
+endif
+
+.PHONY: toolchain-llvm
+toolchain-llvm:
+	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-llvm $(EXPORT_LIST)
+
 toolchain-cached:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-cached-platform $(EXPORT_LIST)
 
-bootloader: firmware
+bootloader: firmware $(KERNEL_TOOLCHAIN)
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile bootloader-platform $(EXPORT_LIST)
 
 firmware: toolchain
@@ -125,7 +136,7 @@ libc: toolchain
 sysroot: libc
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile sysroot-platform $(EXPORT_LIST)
 
-vmunix: sysroot
+vmunix: sysroot $(KERNEL_TOOLCHAIN)
 	@mkdir -p $(BUILD)/gen $(BUILD)/sysroot/usr/include
 	@printf '#ifndef KERN_BUILD_ID_H\n#define KERN_BUILD_ID_H\n#define ZEDBSD_BUILD_ID "%s"\n#endif\n' "$(ZEDBSD_BUILD_ID)" > $(BUILD)/gen/kern-build-id.h.tmp
 	@if cmp -s $(BUILD)/gen/kern-build-id.h.tmp $(BUILD)/gen/kern-build-id.h 2>/dev/null; then \

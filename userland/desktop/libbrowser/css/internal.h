@@ -151,7 +151,9 @@ enum css_pseudo_class {
 	CSS_PSEUDO_VALID,
 	CSS_PSEUDO_INVALID,
 	CSS_PSEUDO_IN_RANGE,
-	CSS_PSEUDO_OUT_OF_RANGE
+	CSS_PSEUDO_OUT_OF_RANGE,
+	CSS_PSEUDO_USER_VALID,
+	CSS_PSEUDO_USER_INVALID
 };
 
 /*
@@ -712,6 +714,13 @@ struct css_value {
 	union {
 		/* CSS_VALUE_NUMBER of z-index or order: the integer, exactly (number holds it only to a float's precision). */
 		int integer;
+		/* CSS_VALUE_FAMILIES. */
+		struct {
+			/* A bit for each family (the first the lowest) that is a generic family's keyword, not a string. */
+			uint16_t family_generics;
+			/* The generic family (css_generic_family) whose face draws the list: the first name's, kept or not, that the system has a face for, else the initial one. */
+			uint16_t family_face;
+		};
 		/* CSS_VALUE_URL. */
 		struct vm_string *url;
 		/* CSS_VALUE_GRADIENT: a background image that is a gradient. */
@@ -1133,6 +1142,8 @@ struct css_property_rule {
 #define CASCADE_FEATURE_DIR		0x100U
 /* A selector asks of the form a control is in (:default, :indeterminate, :valid, :invalid): a control or a button that comes in or goes out, or changes its form or type, can change the others. */
 #define CASCADE_FEATURE_FORM		0x200U
+/* A selector asks whether a control, a form or a fieldset is valid (:valid, :invalid, :user-valid, :user-invalid): a change that can answer otherwise restyles the form and the fieldsets around it, with all below them. */
+#define CASCADE_FEATURE_VALIDITY	0x400U
 /* A rule is inside @starting-style. */
 #define CASCADE_FEATURE_STARTING	0x80U
 
@@ -1332,6 +1343,8 @@ int css_offset_shape_canonical(const uint16_t *source, size_t source_length, str
 #define CSS_POSITION_PLAIN 0
 #define CSS_POSITION_DEPTH 1
 #define CSS_POSITION_LAYERS 2
+int css_position_axes(const uint16_t *units, const struct css_token *tokens, size_t count, int layered, const char *absent,
+    struct wb_units *x, struct wb_units *y, int *known);
 int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, int third,
     struct wb_units *out, int *known);
 

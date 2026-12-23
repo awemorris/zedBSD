@@ -1,4 +1,4 @@
-# The Hershey glyphs the handwriting's templates take (ws165-p002), and their Unicode character: a Hershey number and
+# The Hershey glyphs the handwriting's templates take, and their Unicode character: a Hershey number and
 # the code point in hexadecimal, a line each.  The numbers and the code points were taken from Kaloffl's
 # Hershey-Unicode-Mapping (https://github.com/Kaloffl/Hershey-Unicode-Mapping, hershey_to_unicode_occidental.csv and
 # hershey_to_unicode_oriental.csv, released under the Unlicense, fetched 2026-10-06): the simplex Roman capitals

@@ -19,6 +19,7 @@
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,6 +80,7 @@ static void function_release(struct function_roots *roots);
 static void function_roots_trace(struct vm_heap *heap, void *context);
 static int function_add_prototype(struct vm_realm *realm, struct vm_function *function);
 static int function_add_generator_prototype(struct vm_realm *realm, struct vm_function *function);
+static int function_define_first(struct vm_heap *heap, struct vm_object *object, unsigned which, uint32_t slot, vm_value key, vm_value value, uint32_t attributes);
 static int function_default_prototype(struct vm_realm *realm, vm_value target, struct vm_object *fallback, struct vm_object **prototype);
 static void function_proxy_trace(struct vm_heap *heap, void *context);
 static int function_proxy_invoke(struct vm_realm *realm, vm_value callee, vm_value receiver, const vm_value *args, unsigned count, vm_value new_target, int construct, vm_value *result);
@@ -161,7 +163,7 @@ vm_function_create_native(
 	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 
 	/* Records the native argument count without writable or enumerable attributes. */
-	error = vm_object_define(heap, &function->object, key, vm_value_int32((int32_t)length), VM_PROPERTY_CONFIGURABLE);
+	error = function_define_first(heap, &function->object, VM_FIRST_LENGTH, 0U, key, vm_value_int32((int32_t)length), VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
 
@@ -177,7 +179,7 @@ vm_function_create_native(
 	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
 
 	/* Publishes the name. */
-	error = vm_object_define(heap, &function->object, key, vm_value_cell(text), VM_PROPERTY_CONFIGURABLE);
+	error = function_define_first(heap, &function->object, VM_FIRST_NAME, 1U, key, vm_value_cell(text), VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
 
@@ -275,7 +277,7 @@ vm_function_create(
 	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
 
 	/* Defines the ordinary configurable length. */
-	error = vm_object_define(heap, &function->object, key, vm_value_int32((int32_t)length), VM_PROPERTY_CONFIGURABLE);
+	error = function_define_first(heap, &function->object, VM_FIRST_LENGTH, 0U, key, vm_value_int32((int32_t)length), VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
 
@@ -299,7 +301,7 @@ vm_function_create(
 	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
 
 	/* Completes the bytecode function's name property. */
-	error = vm_object_define(heap, &function->object, key, name, VM_PROPERTY_CONFIGURABLE);
+	error = function_define_first(heap, &function->object, VM_FIRST_NAME, 1U, key, name, VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
 
@@ -1904,7 +1906,7 @@ function_add_prototype(
 	key = vm_common_key(heap, VM_COMMON_KEY_CONSTRUCTOR);
 
 	/* Defines the reciprocal writable and configurable constructor property. */
-	error = vm_object_define(heap, prototype, key, vm_value_cell(function), VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+	error = function_define_first(heap, prototype, VM_FIRST_CONSTRUCTOR, 0U, key, vm_value_cell(function), VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
 
@@ -1912,7 +1914,7 @@ function_add_prototype(
 	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
 
 	/* Publishes the private prototype with the ordinary writable-only descriptor. */
-	error = vm_object_define(heap, &function->object, key, vm_value_cell(prototype), VM_PROPERTY_WRITABLE);
+	error = function_define_first(heap, &function->object, VM_FIRST_PROTOTYPE, 2U, key, vm_value_cell(prototype), VM_PROPERTY_WRITABLE);
 	if (error != 0)
 		goto cleanup;
 
@@ -1923,6 +1925,51 @@ cleanup:
 		return error;
 
 	/* Succeeded: the function owns its completed prototype. */
+	return 0;
+}
+
+/*
+ * Defines one of the first properties of a new function or of its prototype
+ * object (which, at slot), taking the shape the heap remembers for it when
+ * there is one.  The object must have just the properties before it.
+ */
+static int
+function_define_first(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	unsigned which,
+	uint32_t slot,
+	vm_value key,
+	vm_value value,
+	uint32_t attributes)
+{
+	struct vm_shape *shape;
+	int error;
+
+	/* The shape the object must have now: the root for a first property, else the one before it. */
+	shape = heap->root_shape;
+	if (which == VM_FIRST_NAME)
+		shape = heap->first_shapes[VM_FIRST_LENGTH];
+	if (which == VM_FIRST_PROTOTYPE)
+		shape = heap->first_shapes[VM_FIRST_NAME];
+	assert(object->shape == shape);
+
+	/* A shape remembered takes the property in one step. */
+	shape = heap->first_shapes[which];
+	if (shape != NULL) {
+		error = vm_object_add_shaped(heap, object, shape, slot, value);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* The first time, the property is defined as any other, and its shape remembered. */
+	error = vm_object_define(heap, object, key, value, attributes);
+	if (error != 0)
+		return error;
+	heap->first_shapes[which] = object->shape;
+
+	/* Succeeded: the property is there and its shape is remembered. */
 	return 0;
 }
 

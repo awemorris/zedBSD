@@ -77,7 +77,7 @@ static const struct form_key form_keys[] = {
  * implicit submission (as in Chromium).  Lower case, ending with NULL.
  */
 static const char *const form_widget_types[] = {
-	"range", "color", "file", "date", "month", "week", "time", "datetime-local", NULL
+	"color", "file", "date", "month", "week", "time", "datetime-local", NULL
 };
 
 static struct dom_element *form_editable(struct page *page);
@@ -89,7 +89,7 @@ static int form_edit_of(const char *key);
 static int form_insert(struct page *page, struct dom_element *element, const char *text, int changed);
 static int form_compose_finish(struct page *page, struct dom_element *element);
 static int form_edit(struct page *page, struct dom_element *element, int edit);
-static int form_changed(struct page *page, struct dom_element *element);
+static int form_changed(struct page *page, struct dom_element *element, const char *input_type, const uint16_t *data, size_t length);
 static size_t form_step_back(const struct wb_units *units, size_t offset);
 static size_t form_step_on(const struct wb_units *units, size_t offset);
 static size_t form_limit(const struct dom_element *element);
@@ -253,7 +253,7 @@ page_activate_control(
 	submitter = NULL;
 	if (kind == DOM_CONTROL_SUBMIT)
 		submitter = element;
-	if (implicit && (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD || kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))
+	if (implicit && (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD || kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO || kind == DOM_CONTROL_RANGE))
 		submitter = element;
 	if (submitter == NULL)
 		return 0;
@@ -268,8 +268,8 @@ page_activate_control(
 	 * A field submits through its form's default button: that button's click
 	 * is fired, and a form with no such button submits without one unless
 	 * it has more than one field that blocks implicit submission.  A
-	 * disabled default button submits nothing.  A checkbox, a radio button
-	 * or an input drawn as a field here only (a range, a date or a time)
+	 * disabled default button submits nothing.  A checkbox, a radio button,
+	 * a slider or an input drawn as a field here only (a date or a time)
 	 * submits through the first submit button that is not disabled, and
 	 * not without one.
 	 */
@@ -786,7 +786,7 @@ page_compose(
 
 	/* A cut is a change the page hears of. */
 	if (cut) {
-		error = form_changed(page, element);
+		error = form_changed(page, element, "deleteContentBackward", NULL, 0);
 		if (error != 0)
 			return error;
 	}
@@ -810,6 +810,7 @@ page_commit_text(
 {
 	struct dom_element *element;
 	struct dom_control *control;
+	const char *kind;
 	int changed;
 	int cut;
 	int error;
@@ -849,9 +850,12 @@ page_commit_text(
 		return 0;
 	}
 
-	/* A deletion alone is a change the page hears of. */
+	/* A deletion alone is a change the page hears of: of what follows the caret when only that was asked for. */
 	if (changed) {
-		error = form_changed(page, element);
+		kind = "deleteContentBackward";
+		if (before == 0U && after != 0U && !cut)
+			kind = "deleteContentForward";
+		error = form_changed(page, element, kind, NULL, 0);
 		if (error != 0)
 			return error;
 	}
@@ -906,6 +910,64 @@ page_compose_commit(
 		return error;
 
 	/* Succeeded: the control composes nothing now. */
+	return 0;
+}
+
+/*
+ * Commits what the user typed into a text control, when the focus leaves
+ * it or Enter is pressed in it: change fires if the value is not the one
+ * it had before the user's first edit since the last commit (whatever a
+ * script set it to in between), as in Chromium.  Nothing for a control the
+ * user did not edit.
+ */
+int
+page_edit_commit(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct wb_units before;
+	struct wb_units value;
+	int canceled;
+	int edited;
+	int same;
+	int error;
+
+	/* Only edits of the user's are committed. */
+	if (element == NULL)
+		return 0;
+	wb_units_init(&before);
+	edited = dom_control_take_edit(element, &before);
+	if (!edited)
+		return 0;
+
+	/* The value before them and the value now, as scripts read both. */
+	wb_units_init(&value);
+	same = 0;
+	error = bind_input_sanitize(element, &before);
+	if (error == 0)
+		error = dom_control_value(element, &value);
+	if (error == 0)
+		error = bind_input_sanitize(element, &value);
+	if (error == 0 && value.length == before.length)
+		same = value.length == 0 || memcmp(value.data, before.data, value.length * sizeof(uint16_t)) == 0;
+	wb_units_release(&before);
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* The same value is no change. */
+	if (same)
+		return 0;
+
+	/* The commit is the user's interaction with the control (:user-valid, :user-invalid), which the change listeners see. */
+	dom_control_set_user_validity(element, 1);
+
+	/* change, which bubbles and cannot be canceled. */
+	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the change. */
 	return 0;
 }
 
@@ -976,7 +1038,7 @@ form_editable(
 	if (!text)
 		return NULL;
 
-	/* Not a widget that reads as a text field (a range, a color, a file, a date or a time). */
+	/* Not a widget that reads as a text field (a color, a file, a date or a time). */
 	widget = form_widget(element);
 	if (widget)
 		return NULL;
@@ -1258,23 +1320,28 @@ form_insert(
 		value.length += inserted;
 	}
 
-	/* The typed text is in the value now. */
-	wb_units_release(&typed);
-
 	/* The control takes it (which puts the caret at the end), and the caret goes after the text. */
 	if (error == 0)
 		error = dom_control_set_value(element, value.data, value.length);
 	if (error == 0)
 		dom_control_collapse(control, caret + inserted);
 	wb_units_release(&value);
-	if (error != 0)
+	if (error != 0) {
+		wb_units_release(&typed);
 		return error;
+	}
 
 	/* A textarea shows the line the caret went to. */
 	form_textarea_reveal(page, element);
 
-	/* The page hears of the change. */
-	error = form_changed(page, element);
+	/* The page hears of the change: a line break, the text put in, or only what was selected taken away. */
+	if (typed.length == 0)
+		error = form_changed(page, element, "deleteContentBackward", NULL, 0);
+	else if (typed.length == 1 && (typed.data[0] == 0x0aU || typed.data[0] == 0x0dU))
+		error = form_changed(page, element, "insertLineBreak", NULL, 0);
+	else
+		error = form_changed(page, element, "insertText", typed.data, typed.length);
+	wb_units_release(&typed);
 	if (error != 0)
 		return error;
 
@@ -1291,6 +1358,7 @@ form_edit(
 {
 	struct dom_control *control;
 	struct wb_units value;
+	const char *removal;
 	size_t caret;
 	size_t start;
 	size_t end;
@@ -1299,6 +1367,11 @@ form_edit(
 	int backward;
 	int changed;
 	int error;
+
+	/* What a removal is called in the input event, by the key, before a selection changes what the key does. */
+	removal = "deleteContentBackward";
+	if (edit == FORM_EDIT_DELETE)
+		removal = "deleteContentForward";
 
 	/* The value and the caret. */
 	control = dom_control_of(element);
@@ -1391,7 +1464,7 @@ form_edit(
 
 	/* A removal is a change the page hears of. */
 	if (changed) {
-		error = form_changed(page, element);
+		error = form_changed(page, element, removal, NULL, 0);
 		if (error != 0)
 			return error;
 	}
@@ -1448,20 +1521,22 @@ form_step_on(
 	return offset;
 }
 
-/* Tells the page that a control's value changed: it is painted again, and it gets input. */
+/* Tells the page that a text control's value changed: it is painted again, and it gets input, an InputEvent of the edit. */
 static int
 form_changed(
 	struct page *page,
-	struct dom_element *element)
+	struct dom_element *element,
+	const char *input_type,
+	const uint16_t *data,
+	size_t length)
 {
-	int canceled;
 	int error;
 
 	/* The control is painted again with its new value. */
 	page->focus_generation++;
 
 	/* input, which bubbles, is composed and cannot be canceled. */
-	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
+	error = bind_fire_input_event(page_input_window(page, &element->node), &element->node, input_type, data, length);
 	if (error != 0)
 		return error;
 
@@ -1652,6 +1727,9 @@ form_toggle(
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
 	if (error != 0)
 		return error;
+
+	/* The user's change is an interaction with the control (:user-valid, :user-invalid), which the change listeners see. */
+	dom_control_set_user_validity(element, 1);
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
 		return error;
@@ -2263,8 +2341,11 @@ page_select_changed(
 		return error;
 	page->focus_generation++;
 	error = bind_fire_event(page_input_window(page, &select->node), &select->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &ignored);
-	if (error == 0 && dom_is_connected(&select->node))
+	if (error == 0 && dom_is_connected(&select->node)) {
+		/* The user's choice is an interaction with the select (:user-valid, :user-invalid), which the change listeners see. */
+		dom_control_set_user_validity(select, 1);
 		error = bind_fire_event(page_input_window(page, &select->node), &select->node, "change", BIND_EVENT_BUBBLES, &ignored);
+	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&select);
 	return error;
 }

@@ -657,6 +657,7 @@ fe_is_null_pointer_constant(
 	const struct fe_type *type;
 	int is_integer;
 	int status;
+	int is_zero;
 
 	/* An expression that was not typed is nothing yet. */
 	if (expr->type == NULL)
@@ -684,7 +685,8 @@ fe_is_null_pointer_constant(
 		if (constant.kind != FE_CONST_INT)
 			return 0;
 
-		if (constant.bits != 0)
+		is_zero = fe_const_is_zero(&constant);
+		if (is_zero == 0)
 			return 0;
 
 		/* Succeeded: the value is zero. */
@@ -715,7 +717,8 @@ fe_is_null_pointer_constant(
 	if (constant.kind != FE_CONST_INT)
 		return 0;
 
-	if (constant.bits != 0)
+	is_zero = fe_const_is_zero(&constant);
+	if (is_zero == 0)
 		return 0;
 
 	/* Succeeded: a zero cast to a pointer to void. */
@@ -1628,7 +1631,12 @@ assign_to_pointer(
 	}
 
 	if (source_base->kind == FE_TY_VOID && target_base->kind != FE_TY_FUNCTION) {
-		contains = qualifiers_contain(target_base->quals, source_base->quals);
+		/* The same holds for a target that is an array: the qualifiers of its innermost element have to cover those of the void. */
+		element = target_base;
+		while (element->kind == FE_TY_ARRAY)
+			element = element->base;
+
+		contains = qualifiers_contain(element->quals, source_base->quals);
 		if (contains == 0)
 			report_conversion(ctx, &expr->loc, 0, "discards a qualifier of the pointed-to type", context, source, target);
 
@@ -1901,8 +1909,10 @@ sema_constant(
  *
  * The callee is a function or a pointer to one.  An undeclared name that is
  * called is declared implicitly, and a name that begins with __builtin_ or
- * __zcc_atomic_, or an undeclared one of the GNU __atomic_ operations, is a builtin the extension typing finishes.  The arguments are converted
- * as the prototype says, or promoted when there is none.
+ * __zcc_atomic_, an undeclared one of the GNU __atomic_ operations, or an
+ * undeclared one of the __sync_ family that the builtins know, is a builtin
+ * the extension typing finishes.  The arguments are converted as the
+ * prototype says, or promoted when there is none.
  */
 static struct fe_expr *
 sema_call(
@@ -1922,6 +1932,7 @@ sema_call(
 	int is_atomic_name;
 	int is_gnu_atomic_name;
 	int is_unreachable_name;
+	int is_sync_name;
 	int is_twice;
 	int status;
 
@@ -1935,6 +1946,17 @@ sema_call(
 		is_atomic_name = strncmp(callee->name, "__zcc_atomic_", 13);
 		is_gnu_atomic_name = strncmp(callee->name, "__atomic_", 9);
 		is_unreachable_name = strcmp(callee->name, "__zcc_unreachable");
+		is_sync_name = strncmp(callee->name, "__sync_", 7);
+
+		/* An undeclared __sync_ operation is a builtin; any other __sync_ name is an ordinary function of the runtime. */
+		if (symbol == NULL && is_sync_name == 0) {
+			builtin = fe_builtin_lookup(ctx, callee->name);
+			if (builtin != FE_BUILTIN_NONE) {
+				node = sema_builtin_call(ctx, expr, builtin);
+				return node;
+			}
+		}
+
 		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0 || is_atomic_name == 0 || is_gnu_atomic_name == 0 || is_unreachable_name == 0)) {
 			builtin = fe_builtin_lookup(ctx, callee->name);
 			if (builtin == FE_BUILTIN_NONE) {

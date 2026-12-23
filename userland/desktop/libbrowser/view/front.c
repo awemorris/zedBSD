@@ -66,6 +66,13 @@
 /* How long after a commit the next waits for a present before it is made anyway (two frames), in microseconds. */
 #define FRONT_COMMIT_WAIT_US	(2 * FRONT_FRAME_US)
 
+/*
+ * How many animation frames in a row have their chance by the clock, the page changing nothing in them, before the
+ * picture shown is presented again for the next one: the presents of a window that is not seen do not come, and its
+ * page's animation frames then stop.
+ */
+#define FRONT_TICKS_MAX		60U
+
 /* The stack of the script thread: the interpreter's recursion and the collector's scan of it. */
 #define FRONT_STACK_64		(8U * 1024U * 1024U)
 #define FRONT_STACK_32		(2U * 1024U * 1024U)
@@ -169,6 +176,8 @@ struct front_item {
 	uint64_t sequence;
 	uint64_t place;
 	double base;
+	double held;
+	double scale;
 	char *text;
 	char *code;
 	char *typed;
@@ -245,8 +254,12 @@ struct front_note {
  * when the latest frame was committed (commit_us, 0 before the first) and
  * whether a present came since (present_seen, 1 before the first frame:
  * a frame owed waits for the drawing thread's next present, or for a short
- * while to pass, and is not made at every round).  The program's thread's
- * alone: shown (the state its getters read, replaced in
+ * while to pass, and is not made at every round), and the chance an
+ * animation frame has by the clock when the window shows the page as it is
+ * already, for which nothing is drawn and no present comes: when it is due
+ * (tick_us, 0 for none), how many came since the last present (ticks) and
+ * when the last chance, a present or one of these, was (chance_us).  The
+ * program's thread's alone: shown (the state its getters read, replaced in
  * browser_view_process), the copy of the options and callbacks and
  * place_sent (the number of the last placement it made, a scroll or a
  * shift past an end).  The script thread's alone also place_done, the
@@ -301,6 +314,7 @@ struct view_front {
 	uint64_t place_sent;
 	uint64_t place_done;
 	double place_last_y;
+	double place_last_held;
 	double scale_queued;
 	struct view_draw draw;
 	uint64_t taken_serial;
@@ -317,6 +331,9 @@ struct view_front {
 	uint64_t input_wait_ns;
 	int64_t commit_us;
 	int present_seen;
+	int64_t tick_us;
+	int64_t chance_us;
+	unsigned ticks;
 	uint64_t drawn_serial;
 	int64_t drawn_input_us;
 	int64_t drawn_place_us;
@@ -344,6 +361,7 @@ static int front_commit(struct view_front *front, unsigned width, unsigned heigh
 static int front_commit_shown(struct view_front *front, const struct view_commit *old, const struct view_commit *commit);
 static int front_commit_allowed(struct view_front *front, const struct view_snapshot *next, int64_t now);
 static void front_commit_deadline(struct view_front *front, int *timeout);
+static void front_tick_deadline(struct view_front *front, int *timeout);
 static int front_push(struct browser_view *view, struct front_item *item);
 static int front_input_kind(int kind);
 static int front_input_demand(const struct front_item *item);
@@ -778,8 +796,12 @@ view_front_scroll_to(
 	item.sequence = front->scroll_sent + 1U;
 	item.place = front->place_sent + 1U;
 
-	/* What it moves from: the page's scroll as published when no placement waits, else where the last placement put it. */
-	item.base = front->place_last_y;
+	/* The scale its pixels count, for the thread that runs it. */
+	item.scale = front->scale_queued;
+
+	/* What it moves from: the page's scroll as published when no placement waits, else where the last placement put it, moved with the content since. */
+	item.held = shown->scroll_held;
+	item.base = front->place_last_y + (shown->scroll_held - front->place_last_held) * front->scale_queued;
 	if (front->scroll_sent == front->shown.scroll_done)
 		item.base = shown->scroll_y * view_front_scale_ratio(view);
 	error = front_push(view, &item);
@@ -788,6 +810,7 @@ view_front_scroll_to(
 	front->scroll_sent++;
 	front->place_sent++;
 	front->place_last_y = y;
+	front->place_last_held = shown->scroll_held;
 
 	/* Succeeded: the scroll is queued. */
 	return 0;
@@ -2066,6 +2089,7 @@ front_loop(
 	int64_t waited;
 	int64_t opportunity_us;
 	double chain_base;
+	double chain_held;
 	int opportunity;
 	int answering;
 	int changed;
@@ -2122,6 +2146,7 @@ front_loop(
 
 		/* Each entry in order, as a task, unless the view is ending (a call is answered after the round). */
 		chain_base = 0.0;
+		chain_held = 0.0;
 		chained = 0;
 		answering = 0;
 		for (index = 0; index < taken.count; index++) {
@@ -2131,12 +2156,14 @@ front_loop(
 				/* A scroll a later one of the round replaces (only the shift past an end between): not run, but counted as done in its order; the one that is run moves from where the first of them did. */
 				front->scroll_done = item->sequence;
 				front->place_done = item->place;
-				if (!chained)
+				if (!chained) {
 					chain_base = item->base;
+					chain_held = item->held;
+				}
 				chained = 1;
 			} else if (!ending) {
 				if (item->kind == FRONT_SCROLL_TO && chained) {
-					item->base = chain_base;
+					item->base = chain_base + (item->held - chain_held) * item->scale;
 					chained = 0;
 				}
 				unit = vm_agent_unit_begin(&front->agent, 0);
@@ -2200,6 +2227,15 @@ front_loop(
 			if (view_animation_waiting(front->view))
 				wb_stats_add(WB_STAT_SHELL_PRESENT_RAF_US, wb_stats_now_us() - opportunity_us);
 			front->present_seen = 1;
+			front->tick_us = 0;
+			front->ticks = 0;
+			front->chance_us = opportunity_us;
+			view_frame_opportunity(front->view);
+		} else if (front->tick_us != 0 && wb_stats_now_us() >= front->tick_us) {
+			/* The time of the animation frames of a page the window shows as it is came: they are due with no present. */
+			front->chance_us = front->tick_us;
+			front->tick_us = 0;
+			front->ticks++;
 			view_frame_opportunity(front->view);
 		}
 
@@ -2225,6 +2261,7 @@ front_loop(
 		if (front->settling != NULL)
 			front_settled(front, &timeout);
 		front_commit_deadline(front, &timeout);
+		front_tick_deadline(front, &timeout);
 
 		/*
 		 * Nothing queued and no timer soon: a collection the page's
@@ -2238,6 +2275,7 @@ front_loop(
 				if (front->settling != NULL)
 					front_settled(front, &timeout);
 				front_commit_deadline(front, &timeout);
+				front_tick_deadline(front, &timeout);
 			}
 		}
 
@@ -2497,6 +2535,7 @@ front_publish(
 	int shown;
 	int deferred;
 	int waiting;
+	int again;
 	int wake;
 	int error;
 
@@ -2513,7 +2552,7 @@ front_publish(
 	}
 	next.scroll_done = front->scroll_done;
 
-	/* An animation frame waits for a present, which only a committed frame brings. */
+	/* An animation frame waits for a present, which only a committed frame brings (or for its time, when the frame is shown already). */
 	waiting = view_animation_waiting(front->view);
 	if (waiting)
 		front->dirty = 1;
@@ -2543,20 +2582,31 @@ front_publish(
 
 	/*
 	 * A committed frame at the view's size, when the page changed and the drawing thread is ready for one; one the
-	 * window shows already (the drawing thread drew its scene at its scroll) is not drawn again, unless an animation
-	 * frame waits for its present.
+	 * window shows already (the drawing thread drew its scene at its scroll) is not drawn again.  An animation frame
+	 * that waits then has its chance a frame's time after the last one; but the frame is drawn again for its present
+	 * when no present came since the latest frame, and once in a while.
 	 */
+	again = waiting && (!front->present_seen || front->ticks >= FRONT_TICKS_MAX);
 	painted = 0;
 	shown = 0;
 	deferred = 0;
 	if (front->dirty || front->latest == NULL || front->latest->width != next.width || front->latest->height != next.height) {
 		if (front_commit_allowed(front, &next, started)) {
-			error = front_commit(front, next.width, next.height, next.scale, waiting ? NULL : &shown);
+			error = front_commit(front, next.width, next.height, next.scale, again ? NULL : &shown);
 			if (error == 0)
 				painted = 1;
 		} else {
 			deferred = 1;
 		}
+	}
+
+	/* The time of the chance of the animation frame that waits, when no present comes for it. */
+	if (!waiting || (painted && !shown)) {
+		front->tick_us = 0;
+	} else if (shown && front->tick_us == 0) {
+		front->tick_us = front->chance_us + FRONT_FRAME_US;
+		if (front->tick_us < started)
+			front->tick_us = started;
 	}
 
 	/* Inputs that no frame took, and none will (no frame is owed), are counted as such: the page did not change for them. */
@@ -2565,6 +2615,10 @@ front_publish(
 		front->input_oldest_us = 0;
 		front->input_pending = 0;
 	}
+
+	/* The scroll as the layouts made for the state left it. */
+	next.scroll_y = browser_view_scroll_y(front->view);
+	next.scroll_held = browser_view_scroll_held(front->view);
 
 	/* The state replaces the published one when it differs. */
 	memset(&old, 0, sizeof(old));
@@ -2725,6 +2779,7 @@ front_commit(
 	commit->user_fixed = place.user_fixed;
 	commit->place_done = front->place_done;
 	commit->scale = scale;
+	commit->scroll_held = place.scroll_held;
 	commit->width = width;
 	commit->height = height;
 	commit->serial = front->commit_serial;
@@ -2867,6 +2922,26 @@ front_commit_deadline(
 	/* The milliseconds left of the wait, rounded up, and the sooner of it and the bound there is. */
 	now = wb_stats_now_us();
 	wait = (front->commit_us + FRONT_COMMIT_WAIT_US - now + 999) / 1000;
+	if (wait < 0)
+		wait = 0;
+	if (*timeout < 0 || wait < *timeout)
+		*timeout = (int)wait;
+}
+
+/* Bounds the next wait (timeout, -1 for none) by when the animation frames of a page the window shows as it is are due. */
+static void
+front_tick_deadline(
+	struct view_front *front,
+	int *timeout)
+{
+	int64_t wait;
+
+	/* None waits for its time. */
+	if (front->tick_us == 0)
+		return;
+
+	/* The milliseconds left, rounded up, and the sooner of it and the bound there is. */
+	wait = (front->tick_us - wb_stats_now_us() + 999) / 1000;
 	if (wait < 0)
 		wait = 0;
 	if (*timeout < 0 || wait < *timeout)
@@ -3115,6 +3190,7 @@ front_push(
 		front->draw.y_place_us = now;
 		front->draw.y = item->y;
 		front->draw.y_scale = front->scale_queued;
+		front->draw.y_held = item->held;
 		placed = front->latest != NULL;
 	}
 	if (!merged && error == 0 && item->kind == FRONT_OVERSCROLL) {
@@ -3520,7 +3596,7 @@ front_snapshot_same(
 	/* The numbers. */
 	if (left->history_index != right->history_index || left->history_count != right->history_count)
 		return 0;
-	if (left->progress != right->progress || left->scroll_y != right->scroll_y)
+	if (left->progress != right->progress || left->scroll_y != right->scroll_y || left->scroll_held != right->scroll_held)
 		return 0;
 	if (left->document_height != right->document_height || left->largest_x != right->largest_x)
 		return 0;

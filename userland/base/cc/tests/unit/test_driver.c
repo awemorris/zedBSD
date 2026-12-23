@@ -284,6 +284,25 @@ write_file_in_run(
 	write_file(path, contents);
 }
 
+/* Tells whether the run's directory has a file of the name: 1 or 0. */
+static int
+file_exists_in_run(
+	const char *name)
+{
+	char path[PATH_MAX_TEST];
+	struct stat information;
+	int status;
+
+	/* stat succeeds for a name that exists. */
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	status = stat(path, &information);
+	if (status == 0)
+		return 1;
+
+	/* There is no such file. */
+	return 0;
+}
+
 /* Makes a directory inside the run's directory. */
 static void
 make_directory_in_run(
@@ -3679,6 +3698,16 @@ test_extra_options_end_to_end(void)
 	CHECK_I64((long)plain.length, 0);
 	zc_buf_free(&plain);
 
+	/* The flag 3 of a line marker in a preprocessed source makes what follows it a system header: -pedantic says nothing of it. */
+	write_file_in_run("extra/sm.i", "# 1 \"sm.c\"\n# 1 \"h.h\" 1 3\nlong long big;\n# 2 \"sm.c\" 2\nint sm(void) { return 1; }\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -std=c89 -pedantic -c sm.i -o sub/sm.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/err.txt", path);
+	read_text(command, &plain);
+	CHECK_I64((long)plain.length, 0);
+	zc_buf_free(&plain);
+
 	/* -fsyntax-only reports the errors of the language and writes no object, no assembly and no program, but still the rule of -MD. */
 	write_file_in_run("extra/sy.c", "#include \"h.h\"\nint sy(void) { return X; }\n");
 	write_file_in_run("extra/sb.c", "int sb(void) { return undeclared_name; }\n");
@@ -4178,10 +4207,11 @@ test_end_to_end(void)
 	CHECK_U64(built, expected_built);
 }
 
-/* Runs cc with arguments in the run's directory and checks the exit status and the standard output. */
+/* Runs a tool (cc, cpp, as or ld) with arguments in the run's directory and checks that it succeeds and what it writes to the standard output. */
 static void
 check_printed(
 	const char *host_bin,
+	const char *tool,
 	const char *arguments,
 	const char *expected)
 {
@@ -4191,13 +4221,13 @@ check_printed(
 	int status;
 
 	/* The printing options need neither a sysroot nor an operand that exists. */
-	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' %s > out.txt 2> err.txt", run_directory, host_bin, arguments);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/%s' %s > out.txt 2> err.txt < /dev/null", run_directory, host_bin, tool, arguments);
 	status = run_command(command);
 	CHECK_I64(status, 0);
 	snprintf(path, sizeof(path), "%s/out.txt", run_directory);
 	read_text(path, &output);
 	if (strcmp((const char *)output.data, expected) != 0)
-		printf("  cc %s printed `%s'\n", arguments, (const char *)output.data);
+		printf("  %s %s printed `%s'\n", tool, arguments, (const char *)output.data);
 	CHECK_STR((const char *)output.data, expected);
 	zc_buf_free(&output);
 }
@@ -4241,24 +4271,94 @@ test_print_information(void)
 	}
 
 	/* The triple of each target, which --target takes back; the operands are not read. */
-	check_printed(host_bin, "--target x86_64 -dumpmachine", "x86_64-unknown-zedbsd\n");
-	check_printed(host_bin, "--target=aarch64-unknown-zedbsd -dumpmachine", "aarch64-unknown-zedbsd\n");
-	check_printed(host_bin, "--target riscv64 -dumpmachine nonexistent.c", "riscv64-unknown-zedbsd\n");
-	check_printed(host_bin, "--target ppc64 -dumpmachine", "powerpc64-unknown-zedbsd\n");
-	check_printed(host_bin, "--target powerpc-unknown-zedbsd -dumpmachine", "powerpc-unknown-zedbsd\n");
+	check_printed(host_bin, "cc", "--target x86_64 -dumpmachine", "x86_64-unknown-zedbsd\n");
+	check_printed(host_bin, "cc", "--target=aarch64-unknown-zedbsd -dumpmachine", "aarch64-unknown-zedbsd\n");
+	check_printed(host_bin, "cc", "--target riscv64 -dumpmachine nonexistent.c", "riscv64-unknown-zedbsd\n");
+	check_printed(host_bin, "cc", "--target ppc64 -dumpmachine", "powerpc64-unknown-zedbsd\n");
+	check_printed(host_bin, "cc", "--target powerpc-unknown-zedbsd -dumpmachine", "powerpc-unknown-zedbsd\n");
 
 	/* The version is the one of the -v line. */
-	check_printed(host_bin, "-dumpversion", "0.1\n");
-	check_printed(host_bin, "-dumpfullversion -c nonexistent.c", "0.1\n");
-	check_printed(host_bin, "--target i386 -dumpversion -dumpmachine", "0.1\n");
+	check_printed(host_bin, "cc", "-dumpversion", "0.1\n");
+	check_printed(host_bin, "cc", "-dumpfullversion -c nonexistent.c", "0.1\n");
+	check_printed(host_bin, "cc", "--target i386 -dumpversion -dumpmachine", "0.1\n");
 
 	/* --version names the command and the version, then the target; the operands and the sysroot are not read. */
-	check_printed(host_bin, "--target x86_64 --version", "zedBSD cc 0.1\nTarget: x86_64-unknown-zedbsd\n");
-	check_printed(host_bin, "--target aarch64 --version nonexistent.c", "zedBSD cc 0.1\nTarget: aarch64-unknown-zedbsd\n");
-	check_printed(host_bin, "--target x86_64 --version -dumpmachine --sysroot /nonexistent", "zedBSD cc 0.1\nTarget: x86_64-unknown-zedbsd\n");
+	check_printed(host_bin, "cc", "--target x86_64 --version", "zedBSD cc 0.1\nTarget: x86_64-unknown-zedbsd\n");
+	check_printed(host_bin, "cc", "--target aarch64 --version nonexistent.c", "zedBSD cc 0.1\nTarget: aarch64-unknown-zedbsd\n");
+	check_printed(host_bin, "cc", "--target x86_64 --version -dumpmachine --sysroot /nonexistent", "zedBSD cc 0.1\nTarget: x86_64-unknown-zedbsd\n");
 
 	/* A usage error on the same line still ends the command with status 2. */
 	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --version -bogus > out.txt 2> err.txt", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 2);
+}
+
+/* Checks --version and -v of cpp, as and ld, and the linker's words of cc that ask for the same. */
+static void
+test_tool_versions(void)
+{
+	struct zc_buf output;
+	const char *host_bin;
+	char command[PATH_MAX_TEST];
+	char path[PATH_MAX_TEST];
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_tool_versions: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* --version names the tool, the version and the target, and reads no input: none of the files exists. */
+	check_printed(host_bin, "cpp", "--target=x86_64 --version", "zedBSD cpp 0.1\nTarget: x86_64-unknown-zedbsd\n");
+	check_printed(host_bin, "cpp", "-target arm64 nonexistent.c --version", "zedBSD cpp 0.1\nTarget: aarch64-unknown-zedbsd\n");
+	check_printed(host_bin, "as", "--target=x86_64 --version", "zedBSD as 0.1\nTarget: x86_64-unknown-zedbsd\n");
+	check_printed(host_bin, "as", "--target=ppc64 --version -o version.o nonexistent.s", "zedBSD as 0.1\nTarget: powerpc64-unknown-zedbsd\n");
+	CHECK_I64(file_exists_in_run("version.o"), 0);
+	check_printed(host_bin, "ld", "--target=x86_64 --version", "zedBSD ld 0.1\nTarget: x86_64-unknown-zedbsd\n");
+	check_printed(host_bin, "ld", "-m elf32ppc -o version.out nonexistent.o -lnonexistent --version", "zedBSD ld 0.1\nTarget: powerpc-unknown-zedbsd\n");
+	CHECK_I64(file_exists_in_run("version.out"), 0);
+
+	/* A command that links hands the linker's --version to the linker, which needs no input, no sysroot and no library. */
+	check_printed(host_bin, "cc", "--target x86_64 -Wl,--version", "zedBSD ld 0.1\nTarget: x86_64-unknown-zedbsd\n");
+	check_printed(host_bin, "cc", "--target riscv64 -Xlinker --version nonexistent.c -lnonexistent -o version.out", "zedBSD ld 0.1\nTarget: riscv64-unknown-zedbsd\n");
+	CHECK_I64(file_exists_in_run("version.out"), 0);
+
+	/* The command's own --version wins over the linker's, and without a link the linker's word is not used. */
+	check_printed(host_bin, "cc", "--target x86_64 -Wl,--version --version", "zedBSD cc 0.1\nTarget: x86_64-unknown-zedbsd\n");
+	write_file_in_run("version.c", "int version;\n");
+	check_printed(host_bin, "cc", "--target x86_64 --sysroot /s -c -Wl,--version version.c", "");
+	CHECK_I64(file_exists_in_run("version.o"), 1);
+
+	/* ld -v writes its line to the standard output and needs no input; a missing input still fails the link. */
+	check_printed(host_bin, "ld", "--target=x86_64 -v", "zedBSD ld 0.1 (target x86_64)\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/ld' --target=x86_64 -v nonexistent.o > out.txt 2> err.txt", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/out.txt", run_directory);
+	read_text(path, &output);
+	CHECK_STR((const char *)output.data, "zedBSD ld 0.1 (target x86_64)\n");
+	zc_buf_free(&output);
+
+	/* cpp -v and as -v write theirs to the standard error, and then do their work. */
+	check_printed(host_bin, "cpp", "--target=x86_64 -v -P version.c", "int version;\n");
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	read_text(path, &output);
+	CHECK_STR((const char *)output.data, "zedBSD cpp 0.1 (target x86_64)\n");
+	zc_buf_free(&output);
+	write_file_in_run("version.s", "\tnop\n");
+	check_printed(host_bin, "as", "--target=x86_64 -v -o verbose.o version.s", "");
+	CHECK_I64(file_exists_in_run("verbose.o"), 1);
+	read_text(path, &output);
+	CHECK_STR((const char *)output.data, "zedBSD as 0.1 (target x86_64)\n");
+	zc_buf_free(&output);
+
+	/* An unknown option is a usage error of cpp and as with --version too. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cpp' --version -bogus > out.txt 2> err.txt", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 2);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/as' --version -bogus > out.txt 2> err.txt", run_directory, host_bin);
 	status = run_command(command);
 	CHECK_I64(status, 2);
 }
@@ -4280,6 +4380,7 @@ main(void)
 	test_parse_traditional();
 	test_usage_errors();
 	test_print_information();
+	test_tool_versions();
 	test_meaning_options();
 	test_visibility_option();
 	test_cpu_options();

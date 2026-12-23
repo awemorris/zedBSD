@@ -84,6 +84,7 @@ struct grid_sizes {
 };
 
 static int grid_fixed_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
+static int grid_scrolls_text(const struct layout_box *box);
 static int grid_normal_starts(const struct layout_box *box, const struct layout_box *grid, int inline_axis, int height_known);
 static int grid_ratio_stretched(const struct layout_box *box, const struct layout_box *grid, int *fit);
 static int grid_ratio_outgrows(struct layout_box *box, const struct grid_state *grid, const struct grid_item *item, layout_unit column_gap, layout_unit row_gap);
@@ -900,9 +901,7 @@ grid_layout(
 			    grid_fixed_area_height(box, item, row_gap, &known_height)) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 		    (item->box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-		    !item->box->grid_orthogonal) ||
-		    (item->box->replaced && (item->box->style->min_width.unit != CSS_UNIT_AUTO ||
-		    item->box->style->max_width.unit != CSS_UNIT_NONE)))
+		    !item->box->grid_orthogonal))
 			justify = CSS_ALIGN_STRETCH;
 		if (item->box->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO ||
 		    item->box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
@@ -1162,7 +1161,6 @@ grid_layout(
 		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		    (child->style->width.unit != CSS_UNIT_AUTO ||
 		    ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
-		    (!child->replaced || (child->style->min_width.unit == CSS_UNIT_AUTO && child->style->max_width.unit == CSS_UNIT_NONE)) &&
 		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO &&
 		    child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO))) {
 			justify = child->style->justify_self;
@@ -3821,7 +3819,8 @@ grid_column_item_contribution(
 			kind = GRID_CONTRIBUTION_MIN_CONTENT;
 		} else if (item->style->min_width.unit == CSS_UNIT_MAX_CONTENT || item->style->min_width.unit == CSS_UNIT_FIT_CONTENT) {
 			kind = GRID_CONTRIBUTION_MAX_CONTENT;
-		} else if (!automatic || item->style->overflow_x != CSS_OVERFLOW_VISIBLE || item->style->min_width.unit != CSS_UNIT_AUTO) {
+		} else if (!automatic || item->style->overflow_x != CSS_OVERFLOW_VISIBLE || item->style->min_width.unit != CSS_UNIT_AUTO ||
+		    grid_scrolls_text(item)) {
 			/* No automatic minimum: a scroll container, or an item that does not span an auto minimum. */
 			*outer = 0;
 			return 0;
@@ -3878,7 +3877,8 @@ grid_column_item_contribution(
 		content = layout_from_px(own->width.value);
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
-	} else if (kind == GRID_CONTRIBUTION_MAX_CONTENT) {
+	} else if (kind == GRID_CONTRIBUTION_MAX_CONTENT || item->replaced) {
+		/* A picture or a form control is as wide at the least as it naturally is. */
 		error = layout_max_content_unlimited(tree, item, &content);
 		if (error == 0)
 			layout_box_model(item, 0);
@@ -4338,14 +4338,14 @@ grid_lay_item(
 	own->min_width.value = 0;
 	own->max_width.unit = CSS_UNIT_NONE;
 
-	/* A picture stretched across takes its height from its ratio. */
+	/* A picture stretched across takes its height from its ratio (a form control has none). */
 	saved_height = own->height;
 	if (item->replaced && justify == CSS_ALIGN_STRETCH && own->height.unit == CSS_UNIT_AUTO) {
 		layout_unit ratio_width;
 		layout_unit ratio_height;
 
-		ratio_width = item->natural_width;
-		ratio_height = item->natural_height;
+		ratio_width = item->control == DOM_CONTROL_NONE ? item->natural_width : 0;
+		ratio_height = item->control == DOM_CONTROL_NONE ? item->natural_height : 0;
 		if (item->image != NULL) {
 			ratio_width = item->image->no_ratio ? 0 : (layout_unit)item->image->width;
 			ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
@@ -4489,7 +4489,8 @@ grid_row_answer(
 	}
 
 	/* A scroll container, or an item with another kind of minimum, has none from its content. */
-	if (!automatic || item->style->overflow_y != CSS_OVERFLOW_VISIBLE || item->style->min_height.unit != CSS_UNIT_AUTO)
+	if (!automatic || item->style->overflow_y != CSS_OVERFLOW_VISIBLE || item->style->min_height.unit != CSS_UNIT_AUTO ||
+	    grid_scrolls_text(item))
 		return 0;
 
 	/* Otherwise the automatic minimum is its content's height, which a fixed maximum caps. */
@@ -4762,8 +4763,8 @@ grid_relay_item(
 	own->box_sizing = CSS_BOX_SIZING_CONTENT;
 	own->width.unit = CSS_UNIT_PX;
 	own->width.value = layout_to_px(item->width);
-	ratio_width = item->natural_width;
-	ratio_height = item->natural_height;
+	ratio_width = item->control == DOM_CONTROL_NONE ? item->natural_width : 0;
+	ratio_height = item->control == DOM_CONTROL_NONE ? item->natural_height : 0;
 	if (item->image != NULL) {
 		ratio_width = item->image->no_ratio ? 0 : (layout_unit)item->image->width;
 		ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
@@ -5365,10 +5366,18 @@ grid_release(
 	free(grid->row_collapsed);
 }
 
+/* Tells whether an item is a form control that scrolls its text (a textarea or a list box): it has no automatic minimum, as a scroll container. */
+static int
+grid_scrolls_text(
+	const struct layout_box *box)
+{
+	return box->control == DOM_CONTROL_TEXTAREA || (box->control == DOM_CONTROL_SELECT && box->list_rows != NULL);
+}
+
 /*
  * Tells whether a normal alignment of a grid item behaves as start in an
- * axis (the inline one, or the block one): a replaced item does (a checkbox
- * or a radio button stretches like the other controls).  A box with an
+ * axis (the inline one, or the block one): a picture or a frame does, and a
+ * form control stretches as any other box.  A box with an
  * aspect-ratio does in the inline axis when its height is set (a percentage
  * one only once the area's height is known), and in the block axis unless it
  * fills the inline axis (an auto width stretched there), so that its size in
@@ -5384,9 +5393,9 @@ grid_normal_starts(
 	int justify;
 	int align;
 
-	/* A replaced item. */
-	if (box->replaced)
-		return box->control != DOM_CONTROL_CHECKBOX && box->control != DOM_CONTROL_RADIO;
+	/* A picture or a frame. */
+	if (box->replaced && box->control == DOM_CONTROL_NONE)
+		return 1;
 
 	/* Any other box without a ratio stretches. */
 	if (box->style->aspect_ratio <= 0.0f)

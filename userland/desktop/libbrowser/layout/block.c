@@ -30,6 +30,7 @@ static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int maximum);
 static int block_is_button(const struct layout_box *box);
+static int block_is_fieldset(const struct layout_box *box);
 static int block_is_intrinsic(const struct css_length *length);
 
 /*
@@ -599,6 +600,19 @@ block_is_button(
 	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON;
 }
 
+/* Tells whether a box is an HTML fieldset's. */
+static int
+block_is_fieldset(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_FIELDSET;
+}
+
 /* Tells whether a width is one of the intrinsic keywords. */
 static int
 block_is_intrinsic(
@@ -840,6 +854,10 @@ block_owns_context(
 
 	/* A box with columns. */
 	if (layout_multicol_wanted(box))
+		return 1;
+
+	/* A fieldset, whose rendered legend and content are its own. */
+	if (block_is_fieldset(box))
 		return 1;
 
 	/* A flex or grid item. */

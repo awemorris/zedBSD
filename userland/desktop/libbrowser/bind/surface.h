@@ -64,8 +64,8 @@ enum surface_symbol {
 /*
  * The type of an attribute as a value of it is converted to it (WebIDL's
  * conversions): the typedefs of the observed table are resolved, and a type
- * that is not one of these (an interface, an enumeration, a union, a
- * sequence, a promise) is SURFACE_IDL_OTHER.  An operation and a constant have
+ * that is not one of these (an interface but Element, an enumeration, a union,
+ * a sequence, a promise) is SURFACE_IDL_OTHER.  An operation and a constant have
  * SURFACE_IDL_NONE.
  */
 enum surface_idl {
@@ -88,6 +88,7 @@ enum surface_idl {
 	SURFACE_IDL_BYTESTRING,
 	SURFACE_IDL_EVENT_HANDLER,
 	SURFACE_IDL_ANY,
+	SURFACE_IDL_ELEMENT,
 	SURFACE_IDL_OTHER
 };
 
@@ -192,7 +193,7 @@ struct surface_interface {
 	int32_t existing;           /* the same, by existing_kind */
 	uint16_t length;            /* the interface object's length */
 	vm_native construct_native; /* SURFACE_CONSTRUCT_NATIVE: the constructor; NULL otherwise */
-	const char *event_parent;   /* SURFACE_CONSTRUCT_EVENT: the name of the init dictionary the event's init extends; NULL otherwise */
+	const char *event_parent;   /* SURFACE_CONSTRUCT_EVENT: the name of the parent interface, whose construction and init members come first; NULL otherwise */
 	uint32_t first_member;      /* the index in surface_members[] of the first member */
 	uint32_t member_count;      /* how many members there are */
 };
@@ -216,5 +217,22 @@ struct surface_svg_tag {
 	const char *name; /* the element's local name */
 	uint32_t number;  /* the surface number of the interface of its objects */
 };
+
+/*
+ * A function the table made for a member of an interface (an attribute's
+ * getter or setter, an operation) and an interface object made by this table's
+ * constructor keep in their data the surface number of the interface and the
+ * index of the member among the interface's members, so that one native can
+ * serve every member.  The interface object's index is 0.  This reads them
+ * from the native that is running: 0, or EINVAL when the data is none of the
+ * table's.
+ */
+int bind_surface_callee(const struct vm_realm *realm, uint32_t *number, uint32_t *index);
+
+/* The entry of a surface number; NULL when the number is out of range. */
+const struct surface_interface *bind_surface_entry(uint32_t number);
+
+/* The member of an entry by its index among the entry's members; NULL when the index is out of range. */
+const struct surface_member *bind_surface_entry_member(const struct surface_interface *entry, uint32_t index);
 
 #endif

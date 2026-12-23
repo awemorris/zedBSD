@@ -141,6 +141,13 @@ enum ahead_state {
 	AHEAD_FAILED		/* no memory, or the lane failed */
 };
 
+/* Which of an element's children the walk that computes ahead goes to. */
+enum ahead_below {
+	AHEAD_BELOW_NONE,	/* none: the pass asks for no style below the element */
+	AHEAD_BELOW_SUMMARY,	/* the first summary child only (a closed details element) */
+	AHEAD_BELOW_ALL		/* every child */
+};
+
 /* What the walk that keeps the styles did with an element (AHEAD_UNSET: it did not ask for it). */
 enum ahead_outcome {
 	AHEAD_UNSET,
@@ -220,6 +227,8 @@ struct layout_ahead {
 	enum layout_ahead_mode mode;
 	int log;
 	int images;
+	/* Whether the pass builds the content that content-visibility hidden skips too. */
+	int unskip;
 	/* Whether the engine kept no style when a build began: only then can the styles all be computed ahead. */
 	int fresh;
 	/* How many differences between a lane's style and the engine's were told. */
@@ -364,7 +373,8 @@ static void ahead_verify(struct layout_ahead *ahead, struct css_engine *css, str
 static int ahead_record_equal(const struct css_cascade_record *a, const struct css_cascade_record *b);
 static void ahead_lanes_join(struct layout_ahead *ahead);
 static void ahead_times_add(struct css_cascade_times *to, const struct css_cascade_times *from);
-static int ahead_children_wanted(const struct layout_ahead *ahead, const struct dom_element *element, const struct css_style *given);
+static enum ahead_below ahead_children_wanted(const struct layout_ahead *ahead, const struct dom_element *element, const struct css_style *given, const struct css_style *parent_style);
+static struct ahead_slot *ahead_summary(const struct ahead_slot *slot);
 static void ahead_hash_word(uint64_t *hash, uint32_t value);
 static void ahead_hash_tree(uint64_t *hash, const struct dom_node *root);
 static const char *ahead_mode_name(enum layout_ahead_mode mode);
@@ -378,6 +388,7 @@ layout_ahead_open(
 	struct dom_document *document,
 	enum layout_ahead_pass pass,
 	int images,
+	int unskip,
 	struct layout_ahead **ahead)
 {
 	struct layout_ahead *opened;
@@ -409,6 +420,7 @@ layout_ahead_open(
 	opened->mode = mode;
 	opened->log = log;
 	opened->images = images;
+	opened->unskip = unskip;
 	opened->profile = profile;
 	opened->fresh = 0;
 	if (pass == LAYOUT_AHEAD_BUILD && css_engine_kept_styles(css) == 0U)
@@ -532,7 +544,7 @@ layout_ahead_close(
 
 		/* What the pass counted. */
 		fprintf(stderr, "layout-style-ahead: pass=%s mode=%s computed=%llu kept=%llu stopped=%llu stop_container=%llu stop_clock=%llu "
-		    "stop_visited=%llu stop_root=%llu stop_record=%llu stop_suppressed=%llu failed=%llu hits=%llu consumed=%llu own=%llu "
+		    "stop_visited=%llu stop_root=%llu stop_record=%llu stop_suppressed=%llu stop_form=%llu failed=%llu hits=%llu consumed=%llu own=%llu "
 		    "compared=%llu lane_differs=%llu mispredicted=%llu parent_differs=%llu unused=%llu unvisited=%llu capped=%llu "
 		    "skipped=%llu discarded=%llu lane_violations=%llu bytes=%zu results_max=%llu us=%lld "
 		    "stop_readonly=%llu forks=%llu tasks=%llu lanes=%u lane_ns=%llu weigh_us=%lld locks=%llu atom_locks=%llu "
@@ -543,6 +555,7 @@ layout_ahead_close(
 		    (unsigned long long)counts->stops[CSS_STOP_CONTAINER], (unsigned long long)counts->stops[CSS_STOP_CLOCK],
 		    (unsigned long long)counts->stops[CSS_STOP_VISITED], (unsigned long long)counts->stops[CSS_STOP_ROOT],
 		    (unsigned long long)counts->stops[CSS_STOP_RECORD], (unsigned long long)counts->stops[CSS_STOP_SUPPRESSED],
+		    (unsigned long long)counts->stops[CSS_STOP_FORM],
 		    (unsigned long long)counts->failed, (unsigned long long)counts->hits, (unsigned long long)counts->consumed,
 		    (unsigned long long)counts->own, (unsigned long long)counts->compared, (unsigned long long)counts->lane_differs,
 		    (unsigned long long)counts->mispredicted, (unsigned long long)counts->parent_differs, (unsigned long long)counts->unused,
@@ -2037,10 +2050,11 @@ ahead_visit(
 	const struct css_style *style;
 	const struct css_style *given;
 	struct css_style *fixed;
+	struct ahead_slot *summary;
 	uint64_t began;
+	enum ahead_below wanted;
 	int predicted;
 	int fitted;
-	int wanted;
 	int error;
 
 	/* A style the engine keeps that is current is predicted to be given as it is, unless the commit of an element it inherits from is predicted to retire it. */
@@ -2115,10 +2129,18 @@ ahead_visit(
 	}
 
 	/* Whether the pass builds the children, and from what style the walk goes on below. */
-	wanted = ahead_children_wanted(ahead, slot->element, given);
-	if (!wanted)
+	wanted = ahead_children_wanted(ahead, slot->element, given, parent_style);
+	if (wanted == AHEAD_BELOW_NONE)
 		return;
 	slot->children = given;
+
+	/* A closed details element has boxes for its first summary only. */
+	if (wanted == AHEAD_BELOW_SUMMARY) {
+		summary = ahead_summary(slot);
+		if (summary != NULL)
+			ahead_visit(ahead, lc, summary, given);
+		return;
+	}
 	ahead_visit_children(ahead, lc, slot, given);
 }
 
@@ -2412,53 +2434,97 @@ ahead_times_add(
 }
 
 /*
- * Tells whether the pass asks for the styles of an element's children, as box_build_element builds its children
- * (given is its style with the button's change made) or restyle_element walks them.
+ * Tells which of an element's children the pass asks for the styles of, as box_build_element builds its children
+ * (given is its style with the button's change made, parent_style the one it inherits from) or restyle_element walks
+ * them.  What is told wrong only costs time: the pass computes a style that is missing, and leaves one it does not need.
  */
-static int
+static enum ahead_below
 ahead_children_wanted(
 	const struct layout_ahead *ahead,
 	const struct dom_element *element,
-	const struct css_style *given)
+	const struct css_style *given,
+	const struct css_style *parent_style)
 {
 	struct layout_kind kind;
+	int open;
 	int imaged_kind;
 	int contents;
 	int childless;
 
 	/* display: none makes no box, for the element or its children; a table column neither (the pass computes the columns itself). */
 	if (given->display == CSS_DISPLAY_NONE || given->display == CSS_DISPLAY_TABLE_COLUMN)
-		return 0;
+		return AHEAD_BELOW_NONE;
 
 	/* The restyle walk goes below everything but what has no boxes for its children (a list box's options it does). */
 	if (ahead->pass == LAYOUT_AHEAD_RESTYLE) {
 		contents = given->display == CSS_DISPLAY_CONTENTS;
 		childless = layout_element_restyle_childless(element, contents);
-		return !childless;
+		if (!childless)
+			childless = layout_element_skips(element, given, parent_style);
+		return childless ? AHEAD_BELOW_NONE : AHEAD_BELOW_ALL;
 	}
 
 	/* display: contents makes no box, and its children's go to the parent (but an iframe's and a loaded object's stay in the document). */
 	if (given->display == CSS_DISPLAY_CONTENTS) {
 		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
-			return 0;
+			return AHEAD_BELOW_NONE;
 		childless = layout_element_loaded_object(element);
-		return !childless;
+		return childless ? AHEAD_BELOW_NONE : AHEAD_BELOW_ALL;
 	}
 
 	/* An <svg> or an <object> may be shown as an image, which only the pass knows (its children are left to it). */
 	imaged_kind = (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) || (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT);
 	if (ahead->images && imaged_kind)
-		return 0;
+		return AHEAD_BELOW_NONE;
 
 	/* A replaced box, an iframe, a loaded object and a bare checkbox or radio build no children. */
 	layout_kind_of(element, given, 0, 0, &kind);
 	if (kind.replaced || kind.is_iframe || kind.is_loaded_object || kind.is_bare)
-		return 0;
+		return AHEAD_BELOW_NONE;
 
-	/* The content of a box with content-visibility hidden is skipped (an item of a flex or grid container that was inline is not known here, and has its children's styles computed for nothing). */
-	if (layout_skips_content(kind.kind, given, 0))
-		return 0;
-	return 1;
+	/* A build for what is asked of skipped content skips none. */
+	if (ahead->unskip)
+		return AHEAD_BELOW_ALL;
+
+	/* The content of a box with content-visibility hidden is skipped; an item of a flex or grid container is a block (one whose parent is display: contents is not told, and has its children's styles computed for nothing). */
+	if (layout_element_skips(element, given, parent_style))
+		return AHEAD_BELOW_NONE;
+
+	/*
+	 * A details element without the open attribute has its content hidden by the user agent's sheet.  A page's rule for
+	 * ::details-content may show it: the lanes compute no pseudo-element's style, so its styles are left to the pass.
+	 */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
+	    (given->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) != 0) {
+		open = dom_attribute_ascii(element, "open") != NULL;
+		if (!open)
+			return AHEAD_BELOW_SUMMARY;
+	}
+	return AHEAD_BELOW_ALL;
+}
+
+/* Finds the slot of a details element's first summary child (NULL when it has none, or the weighing made no slot for it). */
+static struct ahead_slot *
+ahead_summary(
+	const struct ahead_slot *slot)
+{
+	struct dom_node *child;
+	struct ahead_slot *below;
+
+	/* The first summary among the children: a later one is content. */
+	for (child = slot->element->node.first_child; child != NULL; child = child->next) {
+		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_SUMMARY))
+			break;
+	}
+	if (child == NULL)
+		return NULL;
+
+	/* Its slot, among the details element's. */
+	for (below = slot->first; below != NULL; below = below->next) {
+		if (&below->element->node == child)
+			return below;
+	}
+	return NULL;
 }
 
 /* Reads how the styles are given (BROWSER_LAYOUT_STYLE_AHEAD); a value that is not a mode's name is the default. */
