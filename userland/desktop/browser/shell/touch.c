@@ -1604,6 +1604,50 @@ shell_touch_target(
 		touch_guess_take_back(touch);
 }
 
+/* The gesture whose inner scroller glides on with no finger on it (0: none). */
+uint32_t
+shell_touch_gliding(
+	const struct shell_touch *touch)
+{
+	/* An inner scroller's, in motion. */
+	if (touch->target != SHELL_TOUCH_TARGET_INNER || !touch->inner_bounds || !touch->moving)
+		return 0U;
+
+	/* Fingers on the screen or a touch pad hold it. */
+	if (touch->pressed || touch->followed > 0U || kl_scroller_axis_holding(touch->scroller))
+		return 0U;
+	return touch->scroll_gesture;
+}
+
+/*
+ * Takes the range the view gives now for the inner scroller that glides
+ * (shell_touch_gliding): one that came to its end there stops, no further
+ * back than the glide has already put it.
+ */
+void
+shell_touch_range(
+	struct shell_touch *touch,
+	double low_x,
+	double high_x,
+	double low_y,
+	double high_y)
+{
+	/* The range holds the place the glide is at. */
+	low_x = fmin(low_x, touch->inner_x);
+	high_x = fmax(high_x, touch->inner_x);
+	low_y = fmin(low_y, touch->inner_y);
+	high_y = fmax(high_y, touch->inner_y);
+	if (low_x == touch->inner_low_x && high_x == touch->inner_high_x && low_y == touch->inner_low_y && high_y == touch->inner_high_y)
+		return;
+
+	/* The scroller's new bounds. */
+	touch->inner_low_x = low_x;
+	touch->inner_high_x = high_x;
+	touch->inner_low_y = low_y;
+	touch->inner_high_y = high_y;
+	(void)kl_scroller_set_bounds(touch->scroller, low_x, high_x, low_y, high_y, touch->inner_width, touch->inner_height);
+}
+
 /*
  * Takes the distance the fingers moved the inner scroller since it was
  * last taken, with its gesture.  Returns 1 with one, 0 when there is none.

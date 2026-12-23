@@ -2353,12 +2353,13 @@ page_viewport_user_axes(
 
 /*
  * Moves the scroll of the page's own document by a distance (device pixels, down and right positive) as the person
- * does, inside the document, on the axes its overflow lets the person scroll; for a page no view keeps the scroll of.
- * Its scroll event is due.  Returns whether it moved.
+ * does, inside the document, on the axes its overflow lets the person scroll, or only tells whether it would (apply 0);
+ * for a page no view keeps the scroll of.  Its scroll event is due.  Returns whether it moves.
  */
 int
 page_scroll_own(
 	struct page *page,
+	int apply,
 	double delta_x,
 	double delta_y)
 {
@@ -2394,7 +2395,8 @@ page_scroll_own(
 		return 0;
 
 	/* The page is there now. */
-	page_set_scroll(page, x, y, 1);
+	if (apply)
+		page_set_scroll(page, x, y, 1);
 	return 1;
 }
 

@@ -1731,8 +1731,8 @@ int page_key_edits(struct page *page, const char *key, int shift);
 void page_scroll_step_distance(int step, double height, double *delta_x, double *delta_y);
 int page_scroll_step(struct page *page, struct dom_node *node, int step);
 
-/* The scroll of the page's own document where no view keeps it (a page a frame of another agent shows): moved as the person does (whether it moved), and kept inside the document as it is laid out now. */
-int page_scroll_own(struct page *page, double delta_x, double delta_y);
+/* The scroll of the page's own document where no view keeps it (a page a frame of another agent shows): moved as the person does (whether it moves; apply 0 only tells), and kept inside the document as it is laid out now. */
+int page_scroll_own(struct page *page, int apply, double delta_x, double delta_y);
 void page_scroll_keep(struct page *page);
 
 /* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
