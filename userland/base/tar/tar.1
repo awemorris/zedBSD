@@ -83,7 +83,7 @@ Give extracted files their archived permissions. This is done in any case.
 Leave extracted files owned by the user who runs \fBtar\fR. This is done in any case.
 .TP
 \fB\-\-strip\-components\fR \fIn\fR, \fB\-\-strip\-components=\fR\fIn\fR
-When listing or extracting, drop the first \fIn\fR components of each member's name (and of a hard link's target). A member with nothing left of its name is passed over.
+When listing or extracting, drop the first \fIn\fR components of each member's name (and of a hard link's target). A member with nothing left of its name is passed over. A \fIpattern\fR is compared with the whole name.
 .TP
 \fB\-\-help\fR, \fB\-\-version\fR
 Write how the command is used, or its name and version.

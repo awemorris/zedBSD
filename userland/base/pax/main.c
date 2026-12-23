@@ -3362,6 +3362,20 @@ read_members(
 		overlay_owner_records(header);
 
 		/*
+		 * Selects the member by the name the archive holds: by the patterns as
+		 * -c and -n bend them, and with -u only when it is newer than the file
+		 * it would replace.
+		 */
+		selected = 0;
+		newer = 1;
+		if (update_only && extract)
+			newer = member_is_newer(name, mtime);
+
+		/* A member that -u leaves out is not offered to the patterns. */
+		if (newer)
+			selected = select_member(name, patterns, pattern_count);
+
+		/*
 		 * Drops the leading components --strip-components asks to drop,
 		 * from the target of a hard link too, which names another member.
 		 */
@@ -3375,19 +3389,6 @@ read_members(
 				return -1;
 			}
 		}
-
-		/*
-		 * Selects the member: by the patterns as -c and -n bend them, and with
-		 * -u only when it is newer than the file it would replace.
-		 */
-		selected = 0;
-		newer = 1;
-		if (name != NULL && update_only && extract)
-			newer = member_is_newer(name, mtime);
-
-		/* A member that -u leaves out is not offered to the patterns. */
-		if (name != NULL && newer)
-			selected = select_member(name, patterns, pattern_count);
 
 		/*
 		 * With -s the replacements change the name of a selected member, and
