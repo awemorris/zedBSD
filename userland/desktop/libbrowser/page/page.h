@@ -524,6 +524,8 @@ struct page {
 	size_t images_held;
 	size_t images_near_running;
 	size_t images_near_bytes;
+	/* How many pictures' fetches were sent in the background and may still wait there (images.c; counted again by each look at the tiers). */
+	size_t images_background;
 	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;

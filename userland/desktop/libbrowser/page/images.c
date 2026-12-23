@@ -222,6 +222,8 @@ struct page_image {
 	layout_unit note_top;
 	layout_unit note_bottom;
 	int note_pinned;
+	/* Whether its fetch was sent in the background (before the page knew where it is) and has not been urged since (images_urge). */
+	int background;
 	/* The body of a response whose decoding waits until the picture is near the viewport (its size is known from the header; NULL: none is held). */
 	unsigned char *held;
 	size_t held_length;
@@ -345,6 +347,7 @@ static void images_publish_waiting(struct page *page);
 static int images_svg_wait_draw(struct page *page, struct page_image *image, struct page_image_variant *variant);
 static int images_visible_busy(const struct page *page);
 static void images_classify(struct page *page);
+static void images_urge(struct page *page, int every);
 static void images_publish_waiting(struct page *page);
 static int images_hold(struct page_image *image, const unsigned char *bytes, size_t length, int *near, size_t *near_bytes);
 static void images_release(struct page *page, struct page_image *image, int near);
@@ -392,6 +395,7 @@ page_images_init(
 	page->images_held = 0;
 	page->images_near_running = 0;
 	page->images_near_bytes = 0;
+	page->images_background = 0;
 	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
@@ -2075,13 +2079,21 @@ images_fetch_as(
 		error = page_referrer_send(page, window, &bytes, &send);
 		if (policy != 0)
 			send.referrer_policy = policy;
+
+		/* A picture fetched before the page has a display list waits behind the others until it is found near the viewport (images_classify). */
+		send.background = page->images_defer && page->settling == 0 && page->images_note == 0U;
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, &send, images_arrived, image, &image->request);
 		wb_buffer_release(&bytes);
 		if (error != 0)
 			image->failed = 1;
-		else
+		else {
 			image->arriving = 1;
+			if (send.background) {
+				image->background = 1;
+				page->images_background++;
+			}
+		}
 	} else if (remote) {
 		/* An http or https image of a page without a loader is read at once; its response says whether the page's origin may read it. */
 		net_response_init(&response);
@@ -2805,6 +2817,7 @@ images_arrived(
 	/* The image, which waits no longer. */
 	image = context;
 	image->request = NULL;
+	image->background = 0;
 
 	/* A request of the viewport that ends (whatever came) lets the held near ones be looked at again. */
 	if (image->page->images_held != 0)
@@ -5460,6 +5473,40 @@ images_ahead_compare(
 }
 
 /*
+ * Lets the fetch of each picture that waits in the background go with the others: of every one (every), or of those that are not far from
+ * the viewport (on it, near it, or not found in a display list).  What stays is counted again.
+ */
+static void
+images_urge(
+	struct page *page,
+	int every)
+{
+	struct page_image *image;
+	size_t index;
+	size_t waiting;
+
+	if (page->images_background == 0)
+		return;
+	waiting = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (!image->background)
+			continue;
+		if (image->request == NULL) {
+			image->background = 0;
+			continue;
+		}
+		if (every || images_tier_of(page, image) != IMAGES_TIER_FAR) {
+			net_request_urge(image->request);
+			image->background = 0;
+			continue;
+		}
+		waiting++;
+	}
+	page->images_background = waiting;
+}
+
+/*
  * Puts every picture in its tier for the viewport as it is now: a held body whose picture is on the viewport goes to the
  * threads at once; a queued job of a far picture (or of a near one while those on the viewport wait) is taken back; and
  * when none on the viewport waits, the near pictures are decoded, the ones ahead of the viewport first, a thread's worth at a time
@@ -5483,6 +5530,7 @@ images_classify(
 
 	/* A page that settles (or that is not the window's) has every picture decoded for its layout. */
 	if (page->settling != 0 || !page->images_defer) {
+		images_urge(page, 1);
 		images_release_all(page);
 		return;
 	}
@@ -5492,6 +5540,9 @@ images_classify(
 	if (moved >= 1.0 || moved <= -1.0)
 		page->images_scroll_down = moved > 0.0;
 	limit = images_limit_get();
+
+	/* The fetches of the pictures that are not far wait in the background no longer. */
+	images_urge(page, 0);
 
 	/* The pictures on the viewport are decoded at once, those of the near ones that wait in the queue before them. */
 	for (index = 0; index < page->images.count; index++) {
@@ -5869,7 +5920,7 @@ page_images_tiers_check(
 			page->images_pixels_generation++;
 	}
 
-	if (page->images_held == 0 && page->images_near_running == 0)
+	if (page->images_held == 0 && page->images_near_running == 0 && page->images_background == 0)
 		return;
 	moved = page->scroll_y - page->images_tier_scroll;
 	if (moved < 0.0)
