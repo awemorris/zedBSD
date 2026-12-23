@@ -311,6 +311,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/woff.c \
 	$(LIBBROWSER_DIR)/layout/box.c \
 	$(LIBBROWSER_DIR)/layout/transition.c \
+	$(LIBBROWSER_DIR)/layout/ruby.c \
 	$(LIBBROWSER_DIR)/layout/block.c \
 	$(LIBBROWSER_DIR)/layout/reuse.c \
 	$(LIBBROWSER_DIR)/layout/restyle.c \

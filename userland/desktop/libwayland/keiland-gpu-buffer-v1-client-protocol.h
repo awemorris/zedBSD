@@ -38,11 +38,13 @@ extern const struct wl_interface kl_gpu_buffer_v1_interface;
 /*
  * The compositor tells a factory bound at version 4 what its overlay plane
  * can show, at the binding and whenever it changes: the display formats
- * (GPU_DISPLAY_FORMAT_* bits, 0 when the overlay shows nothing for this
- * client), flags (KL_GPU_BUFFER_V1_OVERLAY_BELOW) and the largest source
- * and destination in pixels.  A client offers its video for the overlay,
- * and cuts a hole for it, only while told an NV12 overlay; a client bound
- * at an earlier version is told nothing and knows no overlay.
+ * (GPU_DISPLAY_FORMAT_* bits, 0 when the output has no usable overlay),
+ * flags (KL_GPU_BUFFER_V1_OVERLAY_BELOW) and the largest source and
+ * destination in pixels.  It tells the output's capability alone: a video
+ * the overlay will not carry for now is composed without a change of what
+ * is told.  A client offers its video for the overlay, and cuts a hole for
+ * it, only while told an NV12 overlay; a client bound at an earlier version
+ * is told nothing and knows no overlay.
  */
 #define KL_GPU_BUFFER_V1_OVERLAY_CAPS 0U
 #define KL_GPU_BUFFER_V1_OVERLAY_CAPS_SINCE_VERSION 4U

@@ -2412,8 +2412,8 @@ test_ldrv_data_64_pie(void)
 		data = need_section(&result, ".data");
 		y = need_symbol(&result, "y");
 
-		/* Only the two words that depend on the load address have relocations. */
-		CHECK_U64(rela_count(&result, ".rela.dyn"), 2);
+		/* Only the word that depends on the load address and the two whose names the loader looks up have relocations. */
+		CHECK_U64(rela_count(&result, ".rela.dyn"), 3);
 
 		/* y binds here: RELATIVE with the link-time value as the addend, and the word holds the same value. */
 		found = rela_at(&result, ".rela.dyn", data.address, &rela);
@@ -2431,9 +2431,28 @@ test_ldrv_data_64_pie(void)
 		CHECK_I64(rela.addend, 4);
 		CHECK_U64(word_at(&result, data.address + 8U, 8), 0);
 
-		/* The absolute value and the word without a symbol are written as they are, and so is a name that resolves to 0 (an undefined weak symbol): none of them has a relocation. */
+		/* The undefined weak name may be in another object of the program, so it is left to the loader too. */
+		found = rela_at(&result, ".rela.dyn", data.address + 0x28U, &rela);
+		CHECK(found != 0);
+		CHECK_U64(rela.type, R_64);
+		CHECK_STR(dynsym_name(&result, rela.symbol), "wk");
+		CHECK_I64(rela.addend, 7);
+		CHECK_U64(word_at(&result, data.address + 0x28U, 8), 0);
+
+		/* The absolute value and the word without a symbol are written as they are: neither has a relocation. */
 		CHECK_U64(word_at(&result, data.address + 0x10U, 8), 0x1235);
 		CHECK_U64(word_at(&result, data.address + 0x18U, 8), 0x100);
+		release(&result);
+	}
+
+	/* An executable without a shared object among the inputs: the undefined weak name is 0, and its word has no relocation. */
+	object = make_word_object(0);
+	link_inputs(&result, LK_OUTPUT_PIE, &object, 1, 0);
+	free_object(object);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		data = need_section(&result, ".data");
+		CHECK_U64(rela_count(&result, ".rela.dyn"), 1);
 		CHECK_U64(word_at(&result, data.address + 0x28U, 8), 7);
 		release(&result);
 	}
