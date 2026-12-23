@@ -54,6 +54,7 @@
       if (st.column && (!range || !sameEnds(st.column.ends, ends(range, !!backward)))) st.column = null;
       st.range = range;
       st.backward = !!backward;
+      native.selectionChanged(range, st.backward);
       changed(st);
       host = range ? hostOf(backward ? START_NODE(range) : END_NODE(range)) : null;
       if (host && ELEMENT_FOCUS && st.doc.activeElement !== host) ELEMENT_FOCUS(host);
@@ -225,6 +226,13 @@
     }
     def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });
     def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });
+    // What the engine asks of the window's selection: put the caret where a press landed (0), or give its text (1).
+    native.setSelectionHook(function (what, node, off) {
+      var s = selectionOf(g.document);
+      if (!s) return '';
+      if (what === 0) { collapse.call(s, node, off); return ''; }
+      return rendered(live(state(s)));
+    });
     SELECTION.focus = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return !r ? null : st.backward ? START_NODE(r) : END_NODE(r); };
     SELECTION.text = function (doc) { var s = selectionOf(doc), r = s && live(state(s)); return rendered(r); };
     SELECTION.all = function (doc) {

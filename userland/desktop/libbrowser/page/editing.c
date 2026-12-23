@@ -7,26 +7,37 @@
 
 /*
  * An input method in an editing host (an element contenteditable makes
- * editable).  The focused editing host takes the input method's text, or
- * the body of the focused document when it is a host and nothing has the
- * focus (an iframe's body editor).  A form control keeps its own text
+ * editable).  The host of the focused element takes the input method's
+ * text, or the body of the focused document when it is a host and nothing
+ * has the focus (an iframe's body editor).  A form control keeps its own text
  * (form.c).
  *
  * The page hears of what is composed and committed: a keydown of keyCode
- * 229 ("Process") and its keyup around it, compositionstart,
- * compositionupdate, at a commit beforeinput, textInput and
- * compositionend.  The DOM is not changed, so no input fires: a page that
+ * 229 ("Process") and its keyup around it, compositionstart (with the
+ * selected text), compositionupdate, at a commit beforeinput, textInput
+ * and compositionend.  A press inside the host composed in ends the
+ * composition.  The DOM is not changed, so no input fires: a page that
  * draws its own text, as the large editors do, reads these events.  The
  * composition ends once, with the text last told, when the focus leaves
  * the host, the view loses the focus, the page is put away or the host
  * stops being editable; a host taken out of the document, or one in a
  * document no longer shown, hears nothing.
+ *
+ * The document's selection (the prelude's selection.js) is where the input
+ * method's caret is and what is painted: a press moves it, a range of text
+ * is highlighted, and a caret is drawn while it is in the focused host.
  */
 
 #include "page/page.h"
+#include "paint/paint.h"
 
 #include <errno.h>
 #include <string.h>
+
+/* The highlight of selected text (0xAARRGGBB, drawn over it), the most text nodes one paint highlights, and the most lines of one. */
+#define EDITING_SELECTION_COLOR	0x59338fffU
+#define EDITING_TEXTS_MAX	4096
+#define EDITING_LINES_MAX	64
 
 static int editing_takes(struct page *page, const struct dom_element *host);
 static int editing_reachable(struct page *page, const struct dom_element *host);
@@ -35,12 +46,24 @@ static int editing_compose(struct page *page, struct dom_element *host, const st
 static int editing_commit(struct page *page, struct dom_element *host, const struct wb_units *committed);
 static int editing_told(struct page *page, struct dom_element *host, const struct wb_units *text);
 static int editing_before(struct page *page, struct dom_element *host, const struct wb_units *text, int composing, int *canceled);
+static int editing_inside(const struct dom_node *host, const struct dom_node *node);
+static int editing_selected(struct page *page, struct dom_element *host, struct wb_units *text);
+static int editing_press_selects(const struct dom_node *node);
+static struct dom_node *editing_after(struct dom_node *node);
+static struct dom_node *editing_next(struct dom_node *node);
+static struct dom_node *editing_child(struct dom_node *node, uint32_t offset);
+static void editing_finder(struct page *page, const struct layout_tree *tree, struct layout_finder *find);
+static void editing_clamp(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_element *host, struct layout_rect *rect);
+static int editing_paint_caret(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, uint32_t offset);
+static int editing_paint_range(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset);
+static int editing_paint_text(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to);
 static const struct layout_box *editing_box_lookup(void *context, const struct dom_node *node);
+static const struct layout_box *editing_page_lookup(void *context, const struct dom_node *node);
 
 /*
- * Finds the editing host that takes an input method's text: the focused
- * element, or the body of the focused document when nothing has the focus;
- * NULL when that is no editing host.
+ * Finds the editing host that takes an input method's text: the host of the
+ * focused element (itself when it is one), or the body of the focused
+ * document when nothing has the focus and it is a host; NULL for none.
  */
 struct dom_element *
 page_editing_host(
@@ -51,18 +74,19 @@ page_editing_host(
 	int kind;
 	int host;
 
-	/* The focused element, or the body of the document that has the focus. */
+	/* The host of the focused element: a form control keeps its own text, and an element not edited has none. */
 	element = page_focused_element(page);
-	if (element == NULL) {
-		document = page_focused_document(page);
-		element = page_document_body(document);
+	if (element != NULL) {
+		kind = dom_control_kind(element);
+		if (kind != DOM_CONTROL_NONE)
+			return NULL;
+		return dom_editing_host_of(element);
 	}
-	if (element == NULL)
-		return NULL;
 
-	/* A form control keeps its own text. */
-	kind = dom_control_kind(element);
-	if (kind != DOM_CONTROL_NONE)
+	/* Without one, the body of the document that has the focus. */
+	document = page_focused_document(page);
+	element = page_document_body(document);
+	if (element == NULL)
 		return NULL;
 
 	/* Only an editing host takes it. */
@@ -255,10 +279,11 @@ page_editing_end(
 
 /*
  * Finds where an editing host's caret is, for an input method's candidates:
- * the host's start, in the page's layout units (an iframe's document placed
- * on the page), as the last layout made has it.  Returns 1 when an editing
- * host takes text, with *placed when rect was found, else 0.  Nothing is
- * laid out.
+ * the selection's focus when it is in the host, else the host's start, in
+ * the page's layout units (an iframe's document placed on the page), as the
+ * last layout made has it, kept within a host that scrolls or clips.
+ * Returns 1 when an editing host takes text, with *placed when rect was
+ * found, else 0.  Nothing is laid out.
  */
 int
 page_editing_caret(
@@ -269,8 +294,17 @@ page_editing_caret(
 	struct dom_element *host;
 	struct layout_tree *tree;
 	struct layout_finder find;
+	struct dom_node *node;
+	struct dom_node *start;
+	struct dom_node *end;
+	struct dom_node *focus;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	uint32_t offset;
 	layout_unit left;
 	layout_unit top;
+	int backward;
+	int inside;
 	int found;
 
 	/* Only an editing host has one. */
@@ -284,13 +318,26 @@ page_editing_caret(
 	found = page_frame_tree(page, host->node.document, &tree, &left, &top);
 	if (!found)
 		return 1;
+	editing_finder(page, tree, &find);
 
-	/* The place before its first content. */
-	find.lookup = editing_box_lookup;
-	find.context = tree;
-	found = layout_caret_rect(tree, &find, &host->node, 0, rect);
+	/* The selection's focus in the host, or the place before the host's first content. */
+	node = &host->node;
+	offset = 0;
+	found = bind_selection_points(page_input_window(page, &host->node), &start, &start_offset, &end, &end_offset, &backward);
+	if (found) {
+		focus = backward ? start : end;
+		inside = editing_inside(&host->node, focus);
+		if (inside) {
+			node = focus;
+			offset = backward ? start_offset : end_offset;
+		}
+	}
+	found = layout_caret_rect(tree, &find, node, offset, rect);
+	if (!found && node != &host->node)
+		found = layout_caret_rect(tree, &find, &host->node, 0, rect);
 	if (!found)
 		return 1;
+	editing_clamp(tree, &find, host, rect);
 
 	/* On the page. */
 	rect->x += left;
@@ -299,6 +346,172 @@ page_editing_caret(
 
 	/* Succeeded: an editing host, with its caret. */
 	return 1;
+}
+
+/*
+ * Moves the selection to where a press at a point of the page landed (the
+ * default action of a mousedown, after the focus moved): inside the editing
+ * host pressed, or in the document.  A press on a form control or an iframe
+ * leaves the selection, and so does one in a host whose focus the page's
+ * listeners took away (focus is the element the press moved it to).  A press
+ * inside the host composed in ends the composition first.
+ */
+int
+page_editing_place(
+	struct page *page,
+	int x,
+	int y,
+	const struct dom_element *focus)
+{
+	struct dom_node *hit;
+	struct dom_node *node;
+	struct dom_node *root;
+	struct dom_element *element;
+	struct dom_element *host;
+	struct dom_element *focused;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
+	layout_unit point_x;
+	layout_unit point_y;
+	size_t offset;
+	int offset_x;
+	int offset_y;
+	int inside;
+	int selects;
+	int found;
+	int error;
+
+	/* A composition in the host pressed ends before the caret moves. */
+	if (page->editing.composing) {
+		hit = page_hit_node(page, x, y, &offset_x, &offset_y);
+		inside = 0;
+		if (hit != NULL)
+			inside = editing_inside(&page->editing.host->node, hit);
+		if (inside) {
+			error = page_editing_end(page, PAGE_EDITING_END);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* What the press is on, as the layout now has it (listeners may have changed the page). */
+	found = page_layout_current(page);
+	if (!found)
+		return 0;
+	hit = page_hit_node(page, x, y, &offset_x, &offset_y);
+	if (hit == NULL)
+		return 0;
+	selects = editing_press_selects(hit);
+	if (!selects)
+		return 0;
+
+	/* The editing host pressed, whose focus the page's listeners may have taken away. */
+	element = NULL;
+	if (hit->type == DOM_ELEMENT)
+		element = (struct dom_element *)hit;
+	else if (hit->parent != NULL && hit->parent->type == DOM_ELEMENT)
+		element = (struct dom_element *)hit->parent;
+	host = NULL;
+	if (element != NULL)
+		host = dom_editing_host_of(element);
+	if (host != NULL) {
+		focused = page_focused_element(page);
+		if (focused != focus)
+			return 0;
+	}
+
+	/* The layout of its document (an iframe's is placed on the page apart). */
+	point_x = (layout_unit)x * LAYOUT_UNIT;
+	point_y = (layout_unit)y * LAYOUT_UNIT;
+	found = page_frame_tree_at(page, hit->document, point_x, point_y, &tree, &left, &top);
+	if (!found)
+		return 0;
+
+	/* The boundary point nearest the press, inside the host or anywhere in the document. */
+	root = NULL;
+	if (host != NULL)
+		root = &host->node;
+	node = NULL;
+	offset = 0;
+	found = layout_position_at(tree, root, point_x - left, point_y - top, &node, &offset);
+	if (!found && host == NULL)
+		return 0;
+	if (!found) {
+		node = &host->node;
+		offset = 0;
+	}
+	if (offset > 0xffffffffU)
+		return 0;
+
+	/* The selection collapses there. */
+	error = bind_selection_place(page_input_window(page, node), node, (uint32_t)offset);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection is where the press landed. */
+	return 0;
+}
+
+/*
+ * Adds to a display list just made of a document the highlight of its
+ * selected text, or the caret of a selection collapsed in the focused
+ * editing host, while the view has its program's focus.
+ */
+int
+page_paint_editing(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct dom_document *document)
+{
+	struct bind_window *window;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	int backward;
+	int found;
+	int error;
+
+	/* Only while the view has the focus. */
+	if (!page->window_focused)
+		return 0;
+
+	/* The selection of the document. */
+	window = page->window;
+	if (document != page->document)
+		window = document->view;
+	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+	if (!found)
+		return 0;
+
+	/* A caret, or a highlight. */
+	if (start == end && start_offset == end_offset) {
+		error = editing_paint_caret(page, list, tree, start, start_offset);
+	} else {
+		error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection is shown. */
+	return 0;
+}
+
+/*
+ * Has the page paint again: the selection of one of its documents changed
+ * (bind_host.selection_changed).
+ */
+void
+page_selection_changed(
+	void *context)
+{
+	struct page *page;
+
+	/* A new generation of what is painted over the page. */
+	page = context;
+	page->focus_generation++;
 }
 
 /* Tells whether the input method's text still goes to a host after the page's listeners ran: it is shown, editable and has the focus. */
@@ -339,6 +552,351 @@ editing_reachable(
 	return shown;
 }
 
+/* Tells whether a node is a host or inside it. */
+static int
+editing_inside(
+	const struct dom_node *host,
+	const struct dom_node *node)
+{
+	const struct dom_node *walk;
+
+	/* The node and its ancestors, the host among them or not. */
+	for (walk = node; walk != NULL; walk = walk->parent) {
+		if (walk == host)
+			return 1;
+	}
+
+	/* Outside the host. */
+	return 0;
+}
+
+/* Appends the text selected within a host to text (nothing for a caret, or for a selection that leaves the host). */
+static int
+editing_selected(
+	struct page *page,
+	struct dom_element *host,
+	struct wb_units *text)
+{
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	struct bind_window *window;
+	int backward;
+	int inside;
+	int found;
+
+	/* A range of the host's text. */
+	window = page_input_window(page, &host->node);
+	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+	if (!found)
+		return 0;
+	if (start == end && start_offset == end_offset)
+		return 0;
+	inside = editing_inside(&host->node, start);
+	if (!inside)
+		return 0;
+	inside = editing_inside(&host->node, end);
+	if (!inside)
+		return 0;
+
+	/* Its text, as the selection's toString gives it. */
+	return bind_selection_text(window, text);
+}
+
+/* Tells whether a press on a node moves the selection: not on a form control or an iframe. */
+static int
+editing_press_selects(
+	const struct dom_node *node)
+{
+	const struct dom_node *walk;
+	int iframe;
+	int kind;
+
+	/* The node and its ancestors. */
+	for (walk = node; walk != NULL; walk = walk->parent) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		kind = dom_control_kind((const struct dom_element *)walk);
+		if (kind != DOM_CONTROL_NONE)
+			return 0;
+		iframe = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME);
+		if (iframe)
+			return 0;
+	}
+
+	/* Text of the document. */
+	return 1;
+}
+
+/* Gives the node after a node in tree order with its descendants passed over (NULL at the end of the document). */
+static struct dom_node *
+editing_after(
+	struct dom_node *node)
+{
+	struct dom_node *walk;
+
+	/* The next sibling of the node or of its nearest ancestor that has one. */
+	for (walk = node; walk != NULL; walk = walk->parent) {
+		if (walk->next != NULL)
+			return walk->next;
+	}
+
+	/* The end. */
+	return NULL;
+}
+
+/* Gives the node after a node in tree order (NULL at the end of the document). */
+static struct dom_node *
+editing_next(
+	struct dom_node *node)
+{
+	/* Its first child, or what follows it. */
+	if (node->first_child != NULL)
+		return node->first_child;
+	return editing_after(node);
+}
+
+/* Gives a node's child at an offset (NULL past the last one). */
+static struct dom_node *
+editing_child(
+	struct dom_node *node,
+	uint32_t offset)
+{
+	struct dom_node *child;
+	uint32_t index;
+
+	/* Counted from the first. */
+	child = node->first_child;
+	for (index = 0; index < offset && child != NULL; index++)
+		child = child->next;
+
+	/* The child, or none. */
+	return child;
+}
+
+/* Makes the finder of a tree's boxes: the page's index for its own layout, else a search of the tree. */
+static void
+editing_finder(
+	struct page *page,
+	const struct layout_tree *tree,
+	struct layout_finder *find)
+{
+	/* The page's own layout has an index. */
+	if (tree == &page->layout) {
+		find->lookup = editing_page_lookup;
+		find->context = page;
+		return;
+	}
+
+	/* A frame's tree is searched. */
+	find->lookup = editing_box_lookup;
+	find->context = (void *)tree;
+}
+
+/* Keeps a caret within a host that scrolls or clips what it holds (in the tree's coordinates). */
+static void
+editing_clamp(
+	const struct layout_tree *tree,
+	const struct layout_finder *find,
+	const struct dom_element *host,
+	struct layout_rect *rect)
+{
+	const struct layout_box *box;
+	struct layout_rect bounds;
+	int found;
+
+	/* Only a box that cuts what overflows it. */
+	box = find->lookup(find->context, &host->node);
+	if (box == NULL)
+		return;
+	if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_VISIBLE)
+		return;
+	found = layout_node_bounds_from(tree, box, &host->node, &bounds);
+	if (!found)
+		return;
+
+	/* Into its box, the caret's height kept. */
+	if (rect->y + rect->height > bounds.y + bounds.height)
+		rect->y = bounds.y + bounds.height - rect->height;
+	if (rect->y < bounds.y)
+		rect->y = bounds.y;
+	if (rect->x > bounds.x + bounds.width - LAYOUT_UNIT)
+		rect->x = bounds.x + bounds.width - LAYOUT_UNIT;
+	if (rect->x < bounds.x)
+		rect->x = bounds.x;
+}
+
+/* Draws the caret of a selection collapsed in the focused editing host, a pixel wide in the text's color, cut as its element is. */
+static int
+editing_paint_caret(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	uint32_t offset)
+{
+	struct dom_element *element;
+	struct dom_element *host;
+	struct dom_element *focused_host;
+	const struct layout_box *box;
+	struct layout_finder find;
+	struct layout_rect rect;
+	struct paint_around around;
+	size_t first;
+	uint32_t pin;
+	int found;
+	int error;
+
+	/* Only in the host that has the focus. */
+	element = NULL;
+	if (node->type == DOM_ELEMENT)
+		element = (struct dom_element *)node;
+	else if (node->parent != NULL && node->parent->type == DOM_ELEMENT)
+		element = (struct dom_element *)node->parent;
+	if (element == NULL)
+		return 0;
+	host = dom_editing_host_of(element);
+	if (host == NULL)
+		return 0;
+	focused_host = page_editing_host(page);
+	if (host != focused_host)
+		return 0;
+
+	/* Where it is, and the box its color and clips come from. */
+	editing_finder(page, tree, &find);
+	found = layout_caret_rect(tree, &find, node, offset, &rect);
+	if (!found)
+		return 0;
+	box = find.lookup(find.context, &element->node);
+	if (box == NULL)
+		box = find.lookup(find.context, &host->node);
+	if (box == NULL)
+		return 0;
+
+	/* The line, moving as its box does. */
+	error = paint_around_begin(list, tree, box, 1, &around);
+	if (error != 0)
+		return error;
+	first = list->items.count;
+	error = paint_add_rect(list, rect.x, rect.y, LAYOUT_UNIT, rect.height, box->style->color);
+	if (error != 0)
+		return error;
+	pin = layout_pin_of(tree, box);
+	paint_pin_items(list, first, pin);
+	error = paint_around_end(list, &around, pin);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caret is drawn. */
+	return 0;
+}
+
+/* Highlights the text of a range from its start to its end point. */
+static int
+editing_paint_range(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	struct dom_node *start,
+	uint32_t start_offset,
+	struct dom_node *end,
+	uint32_t end_offset)
+{
+	struct dom_node *node;
+	struct dom_node *stop;
+	size_t from;
+	size_t to;
+	unsigned texts;
+	int error;
+
+	/* The first node of the range, and the first one past it (a text node at the end is itself the last). */
+	node = start;
+	if (start->type != DOM_TEXT) {
+		node = editing_child(start, start_offset);
+		if (node == NULL)
+			node = editing_after(start);
+	}
+	stop = NULL;
+	if (end->type != DOM_TEXT) {
+		stop = editing_child(end, end_offset);
+		if (stop == NULL)
+			stop = editing_after(end);
+	}
+
+	/* Each text node of it, its part inside the range. */
+	texts = 0;
+	while (node != NULL && node != stop && texts < EDITING_TEXTS_MAX) {
+		if (node->type == DOM_TEXT) {
+			from = 0;
+			if (node == start)
+				from = start_offset;
+			to = ((const struct dom_character_data *)node)->data.length;
+			if (node == end)
+				to = end_offset;
+			error = editing_paint_text(page, list, tree, node, from, to);
+			if (error != 0)
+				return error;
+			texts++;
+			if (node == end)
+				break;
+		}
+		node = editing_next(node);
+	}
+
+	/* Succeeded: the range is highlighted. */
+	return 0;
+}
+
+/* Highlights a part of a text node, one rectangle a line, cut as its element is. */
+static int
+editing_paint_text(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	size_t from,
+	size_t to)
+{
+	struct layout_rect rects[EDITING_LINES_MAX];
+	const struct layout_box *box;
+	struct layout_finder find;
+	struct paint_around around;
+	size_t count;
+	size_t index;
+	size_t first;
+	uint32_t pin;
+	int error;
+
+	/* The lines it covers. */
+	editing_finder(page, tree, &find);
+	count = layout_text_rects(tree, &find, node, from, to, rects, EDITING_LINES_MAX);
+	if (count == 0 || node->parent == NULL)
+		return 0;
+	box = find.lookup(find.context, node->parent);
+	if (box == NULL)
+		return 0;
+
+	/* The rectangles, moving as the element's box does. */
+	error = paint_around_begin(list, tree, box, 1, &around);
+	if (error != 0)
+		return error;
+	first = list->items.count;
+	for (index = 0; index < count; index++) {
+		error = paint_add_rect(list, rects[index].x, rects[index].y, rects[index].width, rects[index].height, EDITING_SELECTION_COLOR);
+		if (error != 0)
+			return error;
+	}
+	pin = layout_pin_of(tree, box);
+	paint_pin_items(list, first, pin);
+	error = paint_around_end(list, &around, pin);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the part is highlighted. */
+	return 0;
+}
+
 /* Tells the page of the key an input method takes (keydown or keyup of keyCode 229), at what has the keys now. */
 static int
 editing_key(
@@ -368,6 +926,7 @@ editing_compose(
 	struct dom_element *host,
 	const struct wb_units *composed)
 {
+	struct wb_units selected;
 	int takes;
 	int error;
 
@@ -391,10 +950,18 @@ editing_compose(
 
 	/* The first text starts a composition; from now on the page is owed its end. */
 	if (!page->editing.composing) {
+		/* compositionstart tells what the composition is to replace. */
+		wb_units_init(&selected);
+		error = editing_selected(page, host, &selected);
+		if (error != 0) {
+			wb_units_release(&selected);
+			return error;
+		}
 		page->editing.composing = 1;
 		page->editing.host = host;
 		wb_units_clear(&page->editing.composed);
-		error = bind_fire_composition_event(page_input_window(page, &host->node), &host->node, "compositionstart", NULL, 0);
+		error = bind_fire_composition_event(page_input_window(page, &host->node), &host->node, "compositionstart", selected.data, selected.length);
+		wb_units_release(&selected);
 		if (error != 0)
 			return error;
 		takes = editing_takes(page, host);
@@ -548,6 +1115,21 @@ editing_box_lookup(
 
 	/* The tree's first box of the node. */
 	box = layout_box_of(context, node);
+
+	/* The box, or none. */
+	return box;
+}
+
+/* Finds a node's first box in the page's own layout through its index (a layout_box_lookup whose context is the page). */
+static const struct layout_box *
+editing_page_lookup(
+	void *context,
+	const struct dom_node *node)
+{
+	const struct layout_box *box;
+
+	/* The page's index. */
+	box = page_first_box(context, node);
 
 	/* The box, or none. */
 	return box;

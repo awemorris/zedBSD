@@ -4293,6 +4293,8 @@ window_trace(
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
 	vm_heap_visit(heap, &window->clipboard_hook);
+	vm_heap_visit(heap, &window->selection_range);
+	vm_heap_visit(heap, &window->selection_hook);
 	vm_heap_visit(heap, &window->window_wrapper);
 	vm_heap_visit(heap, &window->frame_proxy_maker);
 	vm_heap_visit(heap, &window->attribute_navigator);

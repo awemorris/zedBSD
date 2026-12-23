@@ -688,6 +688,11 @@ struct bind_window {
 	struct vm_cell *fullscreen_hook;
 	/* The prelude's function that fires the clipboard's events (NULL until the prelude sets it). */
 	struct vm_cell *clipboard_hook;
+	/* The Range object the document's selection holds (NULL when it is empty), and whether its focus is the start. */
+	struct vm_cell *selection_range;
+	int selection_backward;
+	/* The prelude's function that places the selection's caret and reads its text (NULL until the prelude sets it). */
+	struct vm_cell *selection_hook;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
 	struct bind_clipboard_pending *clipboard_writes;
 	/* What the script asks of the window's full screen and the view has not taken yet: 0 nothing, 1 go fullscreen, 2 leave it. */
@@ -1121,6 +1126,7 @@ extern const struct bind_interface bind_dom_exception_interface;
 int bind_svg_node_interface(const struct dom_element *element);
 int bind_html_interface_of(const struct dom_element *element);
 int bind_create_range(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_range_points(struct vm_cell *range, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
 int bind_select_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_input_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_textarea_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);

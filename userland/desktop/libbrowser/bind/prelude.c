@@ -199,6 +199,8 @@ static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, 
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_animation_tick(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5915,6 +5917,160 @@ prelude_set_animation_hook(
 	return 0;
 }
 
+/* selectionChanged(range, backward): the Range the document's selection holds now (null when it is empty). */
+static int
+prelude_selection_changed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value range;
+
+	/* The range the selection holds, kept for the engine to read its points. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	range = js_argument(args, count, 0);
+	window->selection_range = NULL;
+	if (vm_value_is_object(range))
+		window->selection_range = vm_value_as_cell(range);
+	window->selection_backward = vm_to_boolean(js_argument(args, count, 1));
+
+	/* The page paints it again. */
+	if (window->host.selection_changed != NULL)
+		window->host.selection_changed(window->host.context);
+	return 0;
+}
+
+/* setSelectionHook(function): the function bind_selection_place and bind_selection_text call (what, node, offset). */
+static int
+prelude_set_selection_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	/* Only a function can be called later. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setSelectionHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->selection_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/*
+ * The start and end of the window's selection, while both are in its
+ * document.
+ */
+int
+bind_selection_points(
+	struct bind_window *window,
+	struct dom_node **start,
+	uint32_t *start_offset,
+	struct dom_node **end,
+	uint32_t *end_offset,
+	int *backward)
+{
+	const struct dom_node *walk;
+	const struct dom_node *root;
+	int found;
+
+	/* A selection that holds a range. */
+	if (window == NULL || window->detached || window->selection_range == NULL || window->document == NULL)
+		return 0;
+	found = bind_range_points(window->selection_range, start, start_offset, end, end_offset);
+	if (!found)
+		return 0;
+
+	/* One a script moved out of the document no longer counts. */
+	root = NULL;
+	for (walk = *start; walk != NULL; walk = walk->parent)
+		root = walk;
+	if (root != &window->document->node)
+		return 0;
+	root = NULL;
+	for (walk = *end; walk != NULL; walk = walk->parent)
+		root = walk;
+	if (root != &window->document->node)
+		return 0;
+
+	/* Which end the focus is at. */
+	*backward = window->selection_backward;
+
+	/* Succeeded: the selection's ends. */
+	return 1;
+}
+
+/*
+ * Puts the caret of the window's selection at a point.
+ */
+int
+bind_selection_place(
+	struct bind_window *window,
+	struct dom_node *node,
+	uint32_t offset)
+{
+	vm_value arguments[3];
+	vm_value returned;
+	int status;
+
+	/* Without the prelude's hook there is no selection to move. */
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* The point, as the hook takes it. */
+	arguments[0] = vm_value_int32(0);
+	status = bind_wrap(window, node, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = vm_value_number((double)offset);
+
+	/* The hook, and the microtasks its events left. */
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 3U, &returned);
+	status = bind_callback_status(window, status, "the selection");
+	if (status != 0)
+		return status;
+	return bind_checkpoint(window);
+}
+
+/*
+ * Appends the text of the window's selection to text.
+ */
+int
+bind_selection_text(
+	struct bind_window *window,
+	struct wb_units *text)
+{
+	vm_value arguments[1];
+	vm_value returned;
+	int status;
+
+	/* Without the prelude's hook there is no text to give. */
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* The hook's answer (one that threw is reported and gives nothing). */
+	arguments[0] = vm_value_int32(1);
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 1U, &returned);
+	if (status != 0)
+		return bind_callback_status(window, status, "the selection");
+	if (!vm_value_is_string(returned))
+		return 0;
+
+	/* Succeeded: the text is appended. */
+	return vm_string_append_units((struct vm_string *)vm_value_as_cell(returned), text);
+}
+
 /* setTransitionHook(function): the function the transition events call (op, element, name, property, delay, duration). */
 static int
 prelude_set_transition_hook(
@@ -10398,6 +10554,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "selectionChanged", 2, prelude_selection_changed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "selectionChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setSelectionHook", 1, prelude_set_selection_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setSelectionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)

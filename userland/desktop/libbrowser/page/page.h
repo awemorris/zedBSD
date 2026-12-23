@@ -1602,6 +1602,9 @@ int page_editing_compose(struct page *page, const char *text);
 int page_editing_commit(struct page *page, const char *text);
 int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
+int page_editing_place(struct page *page, int x, int y, const struct dom_element *focus);
+int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+void page_selection_changed(void *context);
 
 /* The words of a text, for the keys that edit by words (word.c). */
 size_t page_word_after(const struct wb_units *units, size_t offset);
