@@ -240,8 +240,7 @@ main(
 	if (options.file != NULL)
 		(void)pv_app_open(&main_app, options.file);
 
-	/* The desktop's appearance (the application's): the viewer's colours follow it, the pages stay white. */
-	pv_draw_set_dark(kl_appearance_get(NULL) == KL_APPEARANCE_DARK);
+	/* The accent of the desktop's theme (the application's); the viewer's other colours follow the theme by themselves (draw.c). */
 	main_accent();
 
 	/* The on-screen keyboard's inset keeps the password card in the part it leaves. */
@@ -1032,9 +1031,8 @@ main_appearance_changed(void)
 {
 	unsigned appearance;
 
-	/* The colours, and a new frame. */
+	/* The accent, and a new frame in the appearance's colours. */
 	appearance = kl_appearance_get(NULL);
-	pv_draw_set_dark(appearance == KL_APPEARANCE_DARK);
 	main_accent();
 	main_app.dirty = 1;
 	pv_log("APPEARANCE appearance=%u accent=%u", appearance, kl_accent_get());

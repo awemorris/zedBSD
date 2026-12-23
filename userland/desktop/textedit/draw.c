@@ -21,17 +21,21 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The colours (0xAARRGGBB, not premultiplied), the light appearance's and the dark one's (ws089-p017). */
-#define DRAW_GROUND		kl_theme_choose(0xffe6ecf2U, 0xff1b1f27U)
-#define DRAW_CARD		kl_theme_choose(0xf4fbfcfdU, 0xf4262b34U)
-#define DRAW_CARD_OPAQUE	kl_theme_choose(0xfffbfcfdU, 0xff262b34U)
+/*
+ * The colours (0xAARRGGBB, not premultiplied), the light appearance's and
+ * the dark one's.  The grounds move with the desktop's; the text, the marks
+ * and what is found or chosen keep their own.
+ */
+#define DRAW_GROUND		kl_theme_follow(0xffe6ecf2U, 0xff1b1f27U)
+#define DRAW_CARD		kl_theme_follow(0xf4fbfcfdU, 0xf4262b34U)
+#define DRAW_CARD_OPAQUE	kl_theme_follow(0xfffbfcfdU, 0xff262b34U)
 #define DRAW_TEXT		kl_theme_choose(0xff1e293bU, 0xffe2e8f0U)
 #define DRAW_FAINT		kl_theme_choose(0xff94a3b8U, 0xff7d8794U)
 #define DRAW_NUMBER_NOW		kl_theme_choose(0xff334155U, 0xffcbd5e1U)
 #define DRAW_CONTROL		kl_theme_choose(0xff94a3b8U, 0xff7d8794U)
-#define DRAW_ROW_NOW		kl_theme_choose(0xfff1f5f9U, 0xff2c313bU)
+#define DRAW_ROW_NOW		kl_theme_follow(0xfff1f5f9U, 0xff2c313bU)
 #define DRAW_SELECTION		kl_theme_choose(0xffcfe3ffU, 0xff28466eU)
-#define DRAW_SELECTION_IDLE	kl_theme_choose(0xffe2e8f0U, 0xff3a414dU)
+#define DRAW_SELECTION_IDLE	kl_theme_follow(0xffe2e8f0U, 0xff3a414dU)
 #define DRAW_MATCH		kl_theme_choose(0xfffde68aU, 0xff6b5a1eU)
 #define DRAW_MATCH_NOW		kl_theme_choose(0xfffbbf24U, 0xffa77b0fU)
 #define DRAW_CURSOR		kl_theme_choose(0xff2563ebU, 0xff60a5faU)
@@ -39,7 +43,7 @@
 #define DRAW_PREEDIT_FOCUS	kl_theme_choose(0xffcfe3ffU, 0xff28466eU)
 #define DRAW_PREEDIT_FOCUS_LINE	kl_theme_choose(0xff2563ebU, 0xff60a5faU)
 #define DRAW_SCROLL		kl_theme_choose(0x50334155U, 0x50cbd5e1U)
-#define DRAW_CHIP		kl_theme_choose(0xecffffffU, 0xec2c313bU)
+#define DRAW_CHIP		kl_theme_follow(0xecffffffU, 0xec2c313bU)
 #define DRAW_CHIP_EDGE		kl_theme_choose(0x1f334155U, 0x1fcbd5e1U)
 #define DRAW_CHIP_TEXT		kl_theme_choose(0xff475569U, 0xffcbd5e1U)
 

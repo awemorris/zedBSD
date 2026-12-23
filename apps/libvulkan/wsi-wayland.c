@@ -626,6 +626,10 @@ compat_surface_progress(
 		return progress;
 	}
 
+	/* The events that ran may be the ones the caller waits for: it looks again before a wait on the socket. */
+	if (error > 0)
+		return 1;
+
 	/* Reserves a read only after all private pending events have been consumed. */
 	error = wl_display_prepare_read_queue(surface->display, surface->queue);
 	if (error != 0) {

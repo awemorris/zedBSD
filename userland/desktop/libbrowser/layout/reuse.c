@@ -420,6 +420,24 @@ layout_reuse_store(
 }
 
 /*
+ * Tells how many line stores the previous tree's box of a box's element still has to give to anonymous blocks.
+ */
+size_t
+layout_reuse_spares_left(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct reuse_entry *entry;
+
+	if (tree->reuse == NULL || box->node == NULL)
+		return 0;
+	entry = reuse_find(tree->reuse, box->node);
+	if (entry == NULL)
+		return 0;
+	return entry->spare_count - entry->spare_next;
+}
+
+/*
  * Gives the rows of a list box that the box of the same select in the previous tree holds, when making them again would
  * give the same: nothing under the select changed since (an option or optgroup that came, went, or whose text, attributes,
  * state or style changed what is laid out marks the select), the engine holds the select's style as it computed it, the

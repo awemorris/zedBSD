@@ -71,6 +71,13 @@
  */
 #define DOM_NODE_HAS_ASKED 0x8000U
 
+/* What the user is doing with an element, which selectors ask (:hover, :active, :focus, :focus-visible, :focus-within). */
+#define DOM_USER_HOVER		0x1U
+#define DOM_USER_ACTIVE		0x2U
+#define DOM_USER_FOCUS		0x4U
+#define DOM_USER_FOCUS_VISIBLE	0x8U
+#define DOM_USER_FOCUS_WITHIN	0x10U
+
 /* How many hashes of a local name a document counts the elements that wait for a custom element definition by. */
 #define DOM_CUSTOM_BUCKETS 512U
 
@@ -637,6 +644,8 @@ struct dom_element {
 	double scroll_y;
 	/* Whether a popover is showing (in the top layer). */
 	int popover_open;
+	/* The place the element took last in the top layer (a larger number is above), kept while a transition holds it there after it left. */
+	int top_place;
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
 	int dialog_modal;
 	/*
