@@ -77,6 +77,7 @@ static void jit_bl_to_number(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *
 static void jit_bl_negate(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 static void jit_bl_complement(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 static void jit_bl_strict_eq(struct vm_jit_bl *bl, const uint32_t *op);
+static void jit_bl_strict_other(struct vm_jit_bl *bl, vm_masm_label is_true, vm_masm_label is_false);
 static void jit_bl_loose_eq(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 static void jit_bl_not(struct vm_jit_bl *bl, const uint32_t *op);
 static void jit_bl_is_nullish(struct vm_jit_bl *bl, const uint32_t *op);
@@ -551,13 +552,12 @@ jit_bl_complement(
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
 }
 
-/* Writes STRICT_EQ: two int32s by their bits, anything else by vm_strict_equals, which cannot fail and makes nothing. */
+/* Writes STRICT_EQ: two int32s by their bits, any other pair by jit_bl_strict_other. */
 static void
 jit_bl_strict_eq(
 	struct vm_jit_bl *bl,
 	const uint32_t *op)
 {
-	struct vm_masm_arg args[2];
 	struct jit_bl_ways ways;
 	struct vm_masm *m;
 	vm_masm_label done;
@@ -581,8 +581,46 @@ jit_bl_strict_eq(
 	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T0, VM_MASM_T1, is_false);
 	jit_bl_booleans(bl, op[1], &ways, is_true, is_false);
 
-	/* The general comparison. */
+	/* Any other pair. */
 	vm_masm_bind(m, others);
+	jit_bl_strict_other(bl, is_true, is_false);
+
+	/* The next instruction. */
+	vm_masm_bind(m, done);
+}
+
+/*
+ * Writes the strict equality of the values in T0 and T1, which are not both
+ * int32s, as a jump to is_true or to is_false.
+ *
+ * A constant (the empty value with them) is equal only to its own bits, which
+ * is what vm_strict_equals comes to as well, so it is told here; anything else
+ * is asked of vm_strict_equals, which cannot fail and makes nothing.  Two
+ * cells are never told apart here.
+ */
+static void
+jit_bl_strict_other(
+	struct vm_jit_bl *bl,
+	vm_masm_label is_true,
+	vm_masm_label is_false)
+{
+	struct vm_masm_arg args[2];
+	struct vm_masm *m;
+	vm_masm_label bits;
+	vm_masm_label general;
+
+	/* A constant on either side: the bits decide. */
+	m = &bl->masm;
+	bits = vm_masm_label_new(m);
+	general = vm_masm_label_new(m);
+	vm_masm_branch_imm(m, VM_MASM_LTU, VM_MASM_T1, JIT_BL_CONSTANT_LIMIT, bits);
+	vm_masm_branch_imm(m, VM_MASM_GEU, VM_MASM_T0, JIT_BL_CONSTANT_LIMIT, general);
+	vm_masm_bind(m, bits);
+	vm_masm_branch(m, VM_MASM_EQ, VM_MASM_T0, VM_MASM_T1, is_true);
+	vm_masm_jump(m, is_false);
+
+	/* The general comparison. */
+	vm_masm_bind(m, general);
 	args[0].kind = VM_MASM_ARG_REG;
 	args[0].reg = VM_MASM_T0;
 	args[0].value = 0;
@@ -592,9 +630,6 @@ jit_bl_strict_eq(
 	vm_masm_call(m, VM_JIT_K_H_STRICT_EQ, 2U, args);
 	vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_RET, 0, is_true);
 	vm_masm_jump(m, is_false);
-
-	/* The next instruction. */
-	vm_masm_bind(m, done);
 }
 
 /*
