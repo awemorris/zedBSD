@@ -239,15 +239,19 @@ js_parse_binding_target(
 {
 	struct js_node *node;
 
-	/* The three forms. */
+	/* The three forms (a pattern is a level of nesting). */
 	if (parser->lexer.token.punctuator == JS_P_LBRACKET) {
+		js_enter(parser);
 		node = stmt_binding_array(parser);
+		js_leave(parser);
 		return node;
 	}
 
 	/* An object binding pattern. */
 	if (parser->lexer.token.punctuator == JS_P_LBRACE) {
+		js_enter(parser);
 		node = stmt_binding_object(parser);
+		js_leave(parser);
 		return node;
 	}
 

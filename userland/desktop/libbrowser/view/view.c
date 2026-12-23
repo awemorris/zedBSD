@@ -2336,6 +2336,7 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		pointer.contact = contact;
 		if (contact != 0U) {
 			/* A tap's press or release: the mouse events only (the finger's pointer events were told). */
 			error = page_pointer_compat(view->page, pressed ? PAGE_POINTER_PRESS : PAGE_POINTER_RELEASE, contact, &pointer, &canceled);
@@ -2407,6 +2408,12 @@ view_pointer_button_run(
 
 	/* The page as the listeners and the focus left it is drawn again. */
 	view_changed(view);
+
+	/* The click of a mouse an element captured comes however far from the press the release was. */
+	if (!pressed && contact == 0U && view->page != NULL) {
+		if (view->page->pointers[0].click_captured)
+			clicked = 1;
+	}
 
 	/* A release that is not a click does nothing more (a canceled mouseup is still followed by its click). */
 	if (!clicked)
@@ -7814,8 +7821,10 @@ view_update_page(
 	if (view->page->scroll_requested)
 		view_take_scroll(view);
 
-	/* A page laid out at the view's size and unchanged since needs at most its focus painted again. */
+	/* A page laid out at the view's size and unchanged since needs at most its focus painted again (a view transition follows a layout a script forced). */
 	changed = page_needs_layout(view->page);
+	if (!changed)
+		changed = page_view_transition_follow(view->page);
 	if (!changed && !view->resized) {
 		repaint = page_needs_paint(view->page);
 		sticky = page_sticky_sync(view->page, view->scroll_y);
@@ -7857,6 +7866,13 @@ view_update_page(
 		page_auto_hold(view->page, &anchor);
 		if (view->page->scroll_requested)
 			view_take_scroll(view);
+	}
+
+	/* A box a view transition shows that this layout gave another size or place: laid out once more, for the tree of the transition. */
+	if (page_view_transition_follow(view->page)) {
+		error = page_layout(view->page, (int)view->width, (int)view->height);
+		if (error != 0)
+			return error;
 	}
 
 	/*

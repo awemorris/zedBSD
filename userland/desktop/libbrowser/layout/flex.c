@@ -133,7 +133,6 @@ static uint64_t flex_memo_style(const struct css_style *style, int core);
 static uint64_t flex_memo_state(const struct layout_box *box);
 static uint64_t flex_memo_context(const struct layout_tree *tree, const struct layout_box *child, int shrink, layout_unit room, int heightless);
 static void flex_memo_unrecord(struct layout_box *box);
-static void flex_memo_unscaled(struct layout_box *box);
 static int flex_memo_usable(const struct layout_tree *tree, const struct layout_box *child);
 static int flex_memo_length_free(const struct css_length *length);
 static int flex_memo_height_free(const struct layout_box *box, int depth);
@@ -305,24 +304,12 @@ flex_memo_state(
 	copy.transform_dy = 0;
 	copy.reuse_skipped = 0;
 	copy.replayed = 0;
-	flex_memo_unscaled(&copy);
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
 	copy.trace = 0;
 	copy.task_weight = 0;
 	copy.task_height = 0;
 	return flex_hash_wide(FLEX_MEMO_SEED, &copy, sizeof(copy));
-}
-
-/* Clears what the final pass of a tree keeps of a box's sizes before its scale (a box another tree made keeps that tree's until the pass). */
-static void
-flex_memo_unscaled(
-	struct layout_box *box)
-{
-	box->unscaled = 0;
-	memset(box->unscaled_border, 0, sizeof(box->unscaled_border));
-	box->unscaled_width = 0;
-	box->unscaled_height = 0;
 }
 
 /* Clears what a container remembers of an item's content height, which is not of the layout. */
@@ -749,7 +736,6 @@ flex_pack_box(
 	pack->count++;
 	memcpy(&copy, box, sizeof(copy));
 	copy.memo = NULL;
-	flex_memo_unscaled(&copy);
 	copy.trace = 0;
 	copy.task_weight = 0;
 	copy.task_height = 0;

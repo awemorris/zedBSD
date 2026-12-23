@@ -199,6 +199,7 @@ static int frame_load_finish_held(struct page *page);
 static void frame_ring(struct page *page, void *runner);
 static int frame_load_remote(struct frame_load *load);
 static int frame_threads_walk(struct page *page, struct bind_window *window, int resume);
+static int frame_tree_walk(struct page *page, const struct dom_document *document, const layout_unit *point, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 
 /*
  * Initializes the Page's empty child response task ownership.
@@ -4686,8 +4687,11 @@ frame_hit_node(
 	layout_unit top;
 	layout_unit origin_x;
 	layout_unit origin_y;
+	layout_unit mapped_x;
+	layout_unit mapped_y;
 	int repaints;
 	int depth;
+	int placed;
 
 	*offset_x = 0;
 	*offset_y = 0;
@@ -4714,9 +4718,14 @@ frame_hit_node(
 
 		/* A blank document whose context is not made yet has nothing that listens: only a press goes into it (and makes it). */
 		if (frame_tree == NULL && box != NULL && !hit->make && bind_frame_child(node) == NULL && bind_frame_blank_waits(element)) {
-			if (page_box_content_origin(tree, box, node, &origin_x, &origin_y)) {
-				frame_x = px - origin_x;
-				frame_y = py - origin_y;
+			placed = page_box_content_origin(tree, box, node, &origin_x, &origin_y);
+			mapped_x = px;
+			mapped_y = py;
+			if (placed)
+				placed = layout_point_into(box, &mapped_x, &mapped_y);
+			if (placed) {
+				frame_x = mapped_x - origin_x;
+				frame_y = mapped_y - origin_y;
 				hit->blank = frame_x >= 0 && frame_y >= 0 && frame_x < box->width && frame_y < box->height;
 			}
 			break;
@@ -4740,12 +4749,20 @@ frame_hit_node(
 			return NULL;
 		if (frame_tree == NULL || box == NULL)
 			break;
-		if (!page_box_content_origin(tree, box, node, &origin_x, &origin_y))
+		placed = page_box_content_origin(tree, box, node, &origin_x, &origin_y);
+		if (!placed)
+			break;
+
+		/* The point with the transforms on the iframe and around it undone (one scaled to nothing covers none). */
+		mapped_x = px;
+		mapped_y = py;
+		placed = layout_point_into(box, &mapped_x, &mapped_y);
+		if (!placed)
 			break;
 
 		/* The point in the frame's own document: from its content box. */
-		frame_x = px - origin_x;
-		frame_y = py - origin_y;
+		frame_x = mapped_x - origin_x;
+		frame_y = mapped_y - origin_y;
 		if (frame_x < 0 || frame_y < 0 || frame_x >= box->width || frame_y >= box->height)
 			break;
 		frame_x += frame_tree->scroll_x;
@@ -4764,6 +4781,10 @@ frame_hit_node(
 		/* A document without one: the iframe, in the layout it is in. */
 		if (inner == NULL)
 			break;
+
+		/* What the transforms undone moved the point counts in how far the frame's document is, as its place does. */
+		left += px - mapped_x;
+		top += py - mapped_y;
 		tree = frame_tree;
 		px = frame_x;
 		py = frame_y;
@@ -4943,6 +4964,59 @@ page_frame_tree(
 	layout_unit *left,
 	layout_unit *top)
 {
+	int found;
+
+	/* The walk without a point: the iframes only move the document. */
+	found = frame_tree_walk(page, document, NULL, tree, left, top);
+	if (!found)
+		return 0;
+
+	/* Succeeded: the document's layout. */
+	return 1;
+}
+
+/*
+ * As page_frame_tree, for a point of the page (page coordinates, in layout units): *left and *top are such that the
+ * point less them is that point in the document, the transforms on the iframes it is in and around them undone.
+ */
+int
+page_frame_tree_at(
+	struct page *page,
+	const struct dom_document *document,
+	layout_unit x,
+	layout_unit y,
+	struct layout_tree **tree,
+	layout_unit *left,
+	layout_unit *top)
+{
+	layout_unit point[2];
+	int found;
+
+	/* The walk with the point taken through each iframe. */
+	point[0] = x;
+	point[1] = y;
+	found = frame_tree_walk(page, document, point, tree, left, top);
+	if (!found)
+		return 0;
+
+	/* Succeeded: the document's layout. */
+	return 1;
+}
+
+/*
+ * Walks down from the page's layout to a document's, through the iframes it is in, adding up how far each moves it.
+ * With a point (x and y in page coordinates; NULL for none), the transforms on each iframe and around it are undone for
+ * the point, and their movement of it is counted too.  Returns 0 when the document has no layout.
+ */
+static int
+frame_tree_walk(
+	struct page *page,
+	const struct dom_document *document,
+	const layout_unit *point,
+	struct layout_tree **tree,
+	layout_unit *left,
+	layout_unit *top)
+{
 	const struct dom_element *chain[PAGE_FRAME_DEPTH + 1];
 	const struct dom_document *walk;
 	struct layout_tree *at;
@@ -4951,8 +5025,13 @@ page_frame_tree(
 	struct dom_element *owner;
 	layout_unit origin_x;
 	layout_unit origin_y;
+	layout_unit x;
+	layout_unit y;
+	layout_unit mapped_x;
+	layout_unit mapped_y;
 	int count;
 	int shown;
+	int placed;
 
 	/* The page's own document. */
 	*tree = NULL;
@@ -4985,8 +5064,22 @@ page_frame_tree(
 		frame = frame_cache_tree(frame_cache_find(page, chain[count]), chain[count]);
 		if (box == NULL || frame == NULL)
 			return 0;
-		if (!page_box_content_origin(at, box, &chain[count]->node, &origin_x, &origin_y))
+		placed = page_box_content_origin(at, box, &chain[count]->node, &origin_x, &origin_y);
+		if (!placed)
 			return 0;
+
+		/* The point, in the document the iframe is in, with the transforms undone (kept where scaled to nothing). */
+		if (point != NULL) {
+			x = point[0] - *left;
+			y = point[1] - *top;
+			mapped_x = x;
+			mapped_y = y;
+			placed = layout_point_into(box, &mapped_x, &mapped_y);
+			if (placed) {
+				*left += x - mapped_x;
+				*top += y - mapped_y;
+			}
+		}
 		at = frame;
 		*left += origin_x - at->scroll_x;
 		*top += origin_y - at->scroll_y;

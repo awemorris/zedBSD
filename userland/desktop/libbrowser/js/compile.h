@@ -394,6 +394,8 @@ struct js_compiler {
 	struct js_syntax_error *error;
 	jmp_buf failure;
 	int status;
+	/* Where the C stack was when the compile started (js_stack_is_deep). */
+	const void *stack_start;
 	struct js_function_compiler *current;
 	int module_instance;
 	/* The module being compiled, or NULL. */
@@ -430,9 +432,13 @@ struct js_compiler {
 PORTABLE_NORETURN void js_compile_fail(struct js_compiler *compiler, const struct js_node *node, const char *message);
 PORTABLE_NORETURN void js_compile_unsupported(struct js_compiler *compiler, const struct js_node *node, const char *what);
 PORTABLE_NORETURN void js_compile_out_of_memory(struct js_compiler *compiler);
+void js_compile_check_stack(struct js_compiler *compiler, const struct js_node *node);
+
+/* A long row of binary operators as a list (compile.c), so that a walk needs no recursion for it. */
+struct js_node **js_operator_chain(struct wb_arena *arena, struct js_node *node, size_t *count);
 
 /* Naming anonymous functions (infer.c): the names a call stack shows for them, kept in their nodes. */
-void js_infer_names(struct wb_arena *arena, struct js_node *node, const struct js_node *class_node, const uint16_t *name, size_t name_length);
+void js_infer_names(struct wb_arena *arena, const void *stack_start, struct js_node *node, const struct js_node *class_node, const uint16_t *name, size_t name_length);
 const uint16_t *js_function_inferred_name(const struct js_node *node, size_t *length);
 
 /* A BigInt literal's decimal numeral, its property key (compile_expr.c). */

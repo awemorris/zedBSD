@@ -2387,7 +2387,8 @@ cleanup:
 
 /*
  * Throws the SyntaxError of a classic script that does not compile (what the engine does not support yet
- * included), from the place the parser found in the script whose metadata is given.
+ * included; a RangeError for one that nests too deeply), from the place the parser found in the script
+ * whose metadata is given.
  */
 static int
 window_throw_syntax(
@@ -2398,7 +2399,7 @@ window_throw_syntax(
 	int status;
 
 	/* The error object. */
-	status = vm_throw_error(realm, VM_ERROR_SYNTAX, syntax->message);
+	status = vm_throw_error(realm, syntax->too_deep ? VM_ERROR_RANGE : VM_ERROR_SYNTAX, syntax->message);
 	if (status != VM_THROWN)
 		return status;
 

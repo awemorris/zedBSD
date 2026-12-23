@@ -42,8 +42,9 @@
  * properties change, so that the page asks for frames as long as they do.  The
  * cascade reads the progress the clock gives (css_motions_animation_progress)
  * and mixes the keyframes with it.  An animation whose values only turn (a
- * spinner) asks for no frame of its own each time: it takes a step at a lower
- * rate (MOTION_TURN_STEP), all of them together.  The animations a script gives
+ * spinner) asks for no frame of its own each time: it takes a step at a rate
+ * that follows what the page's updates for the steps take (turn-pace.c), all of
+ * them together.  The animations a script gives
  * an element (Element.animate) are kept here too, each as the sheet of its
  * keyframes, its timing and a clock the script sets; the cascade applies them
  * after the style's own, by the same progress.
@@ -51,6 +52,7 @@
 
 #include "css/css.h"
 #include "css/intern.h"
+#include "css/turn-pace.h"
 #include "base/os-time.h"
 
 #include <errno.h>
@@ -385,9 +387,6 @@ typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORD
 #define MOTION_ZOOM_RELATIVE 1e-6f
 #define MOTION_ZOOM_HUGE 16.0f
 
-/* How long an animation whose values only turn shows each step, in seconds: its frames come at this rate, not at every one. */
-#define MOTION_TURN_STEP 0.08
-
 /*
  * The value of one of the properties.  A value of a record owns its functions (a copy), one made from a style or mixed borrows
  * them.  Only the part of the property is read: the functions of transform, the translate property's lengths, the scale's, the
@@ -547,7 +546,7 @@ struct motion_record {
 	struct motion_clock anim[CSS_ANIMATIONS];
 	int anim_count;
 	struct css_motion_mask anim_mask;
-	/* Set while an animation of a pseudo-element gives a value of another property than its transform or its opacity (cleared with anim_mask). */
+	/* Set while an animation of a pseudo-element gives a value of another property than its transform and those only painted (cleared with anim_mask). */
 	int anim_unfollowed;
 	int anim_seen;
 	struct motion_script script[CSS_MOTION_SCRIPTS];
@@ -568,8 +567,8 @@ struct motion_named {
 
 /*
  * The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back.  The
- * animations whose values only turn take their next step together at turn_at (seconds of the clock).  The transitions that went
- * before their end are counted (cancels).
+ * animations whose values only turn take their next step together at turn_at (seconds of the clock; 0: none turned yet), and the
+ * pace tells how long after the one before.  The transitions that went before their end are counted (cancels).
  */
 struct css_motions {
 	struct motion_record **slots;
@@ -580,6 +579,9 @@ struct css_motions {
 	int (*shown)(void *context, const struct dom_element *element);
 	void *shown_context;
 	double turn_at;
+	struct css_turn_pace turn_pace;
+	/* Whether the last step was taken with none that turns known to be in sight (CSS_MOTIONS_SEEN_UNSURE). */
+	int turn_unsure;
 	uint32_t epoch;
 	uint32_t serial;
 	uint32_t cancels;
@@ -2725,7 +2727,14 @@ css_motions_create(
 	struct css_motions **motions)
 {
 	*motions = calloc(1U, sizeof(**motions));
-	return *motions == NULL ? ENOMEM : 0;
+	if (*motions == NULL)
+		return ENOMEM;
+
+	/* The animations that turn begin at the pace of a machine nothing is known of. */
+	css_turn_pace_start(&(*motions)->turn_pace);
+
+	/* Succeeded: the caller owns the empty table. */
+	return 0;
 }
 
 /* Sets the clock the transitions run by (seconds; the page's own, which a headless run moves by itself). */
@@ -3732,9 +3741,38 @@ css_motions_drop_tree(
 }
 
 /*
- * Tells whether what a record of a ::before or an ::after moves is its transform and its opacity alone: the pseudo-element's box in
- * the tree that stands can take such values without a new layout.  No script's animation, one channel or more, each of them a
- * transform's or the opacity, and no animation that gives a value of another property.
+ * Tells whether a channel is of a property a pseudo-element's box can take without a layout, as css_style_paint_only lets an
+ * element's: a transform's, or one that is only painted.
+ */
+static int
+motion_painted(
+	int channel)
+{
+	/* The transform and the opacity. */
+	if (channel == CSS_MOTION_TRANSFORM || channel == CSS_MOTION_TRANSLATE || channel == CSS_MOTION_SCALE || channel == MOTION_OPACITY)
+		return 1;
+
+	/* The background, the border, the outline, the corners and the shadows (not the color, which the lines of the text record). */
+	switch (motion_field_kind(channel)) {
+	case MOTION_FIELD_BACKGROUND_COLOR:
+	case MOTION_FIELD_BORDER_COLOR:
+	case MOTION_FIELD_OUTLINE_WIDTH:
+	case MOTION_FIELD_OUTLINE_OFFSET:
+	case MOTION_FIELD_OUTLINE_COLOR:
+	case MOTION_FIELD_DECORATION_COLOR:
+	case MOTION_FIELD_RADIUS:
+	case MOTION_FIELD_BOX_SHADOWS:
+	case MOTION_FIELD_TEXT_SHADOWS:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Tells whether a record of a ::before or an ::after moves nothing but its transform and what is only painted of it
+ * (motion_painted), or nothing at all: the pseudo-element's box in the tree that stands can take its values without a new layout.
+ * A script's animation, and one that gives a value of another property, may move anything.
  */
 static int
 motion_moves_only(
@@ -3742,7 +3780,7 @@ motion_moves_only(
 {
 	int runs;
 	int given;
-	int any;
+	int painted;
 	int kind;
 
 	/* Only a ::before or an ::after has a box of its element's to take them. */
@@ -3753,25 +3791,24 @@ motion_moves_only(
 	if (record->scripted_count != 0 || record->anim_unfollowed)
 		return 0;
 
-	/* Each channel a transition or an animation moves. */
-	any = 0;
+	/* Each channel a transition or an animation moves (none: a transition only declared, or one that ended). */
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		runs = motion_mask_has(&record->runs, kind);
 		given = motion_mask_has(&record->anim_mask, kind);
 		if (!runs && !given)
 			continue;
-		any = 1;
-		if (kind != CSS_MOTION_TRANSFORM && kind != CSS_MOTION_TRANSLATE && kind != CSS_MOTION_SCALE && kind != MOTION_OPACITY)
+		painted = motion_painted(kind);
+		if (!painted)
 			return 0;
 	}
 
-	/* One that moves nothing does not move them alone. */
-	return any;
+	/* Nothing else moves. */
+	return 1;
 }
 
 /*
- * Tells what the table has of a pseudo-element: 0 when it has no record of it, 1 when the record moves its transform and its
- * opacity alone (motion_moves_only), -1 otherwise.
+ * Tells what the table has of a pseudo-element: 0 when it has no record of it, 1 when the record moves nothing but its transform
+ * and what is only painted of it (motion_moves_only), -1 otherwise.
  */
 int
 css_motions_pseudo_moves(
@@ -3811,7 +3848,8 @@ motion_turning(
  * Tells the document that every element with a running transition or animation changes (its style is computed again for the next
  * frame), and ends the transitions whose time is out (the next computation gives those elements the value the cascade does).  When
  * the step of the animations that only turn is due, their elements change too, and they show the clock's time again; an element the
- * test seen says is out of sight (NULL: all are in sight) keeps the time it shows, and takes no step.  Returns how many transitions
+ * test seen says is out of sight (NULL: all are in sight) keeps the time it shows, and takes no step; when it cannot tell of any of the
+ * others that it is in sight, the next step is the slowest one away.  Returns how many transitions
  * and animations still run (the ones that only turn not counted).
  */
 int
@@ -3828,6 +3866,7 @@ css_motions_mark(
 	int touched;
 	int turning;
 	int shown;
+	int sure;
 	int step;
 	int kind;
 	int moves;
@@ -3835,7 +3874,8 @@ css_motions_mark(
 	now = motion_now(motions);
 	running = 0;
 	turning = 0;
-	step = now >= motions->turn_at;
+	sure = 0;
+	step = css_turn_pace_due(motions->turn_at, now);
 	for (index = 0; index < motions->capacity; index++) {
 		record = motions->slots[index];
 		if (record == NULL)
@@ -3857,11 +3897,16 @@ css_motions_mark(
 		for (kind = 0; kind < record->anim_count; kind++) {
 			/* One that only turns takes the table's step. */
 			if (!record->anim[kind].live && motion_turning(&record->anim[kind], now)) {
-				if (shown < 0)
-					shown = seen == NULL || seen(context, record->element);
+				if (shown < 0) {
+					shown = 1;
+					if (seen != NULL)
+						shown = seen(context, record->element);
+				}
 				if (!shown)
 					continue;
 				turning = 1;
+				if (shown != CSS_MOTIONS_SEEN_UNSURE)
+					sure = 1;
 				if (step && record->anim[kind].still) {
 					record->anim[kind].still = 0;
 					touched = 1;
@@ -3900,8 +3945,8 @@ css_motions_mark(
 			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 
 		/*
-		 * A pseudo-element's style is computed as its element's boxes are made: the element is laid out again, but when its
-		 * transform and its opacity alone move, which its box takes as the element's is painted again.
+		 * A pseudo-element's style is computed as its element's boxes are made: the element is laid out again, but when nothing but
+		 * its transform and what is only painted moves, which its box takes as the element's is painted again.
 		 */
 		if (touched && record->pseudo != CSS_PSEUDO_ELEMENT_NONE) {
 			moves = motion_moves_only(record);
@@ -3911,9 +3956,68 @@ css_motions_mark(
 				dom_changes_mark_layout(&record->element->node);
 		}
 	}
-	if (turning && step)
-		motions->turn_at = now + MOTION_TURN_STEP;
+	if (turning && step) {
+		motions->turn_at = css_turn_pace_next(&motions->turn_pace, motions->turn_at, now, sure);
+		motions->turn_unsure = !sure;
+	}
 	return running;
+}
+
+/*
+ * Tells whether the next mark takes a step of the animations whose values only turn, when any of them is in sight (a mark that took
+ * it moves the time of the next one on).
+ */
+int
+css_motions_turn_due(
+	const struct css_motions *motions)
+{
+	double now;
+	int due;
+
+	/* None turned yet. */
+	if (motions->turn_at <= 0.0)
+		return 0;
+
+	/* Whether the time of the step came. */
+	now = motion_now(motions);
+	due = css_turn_pace_due(motions->turn_at, now);
+	return due;
+}
+
+/*
+ * Tells the table what the page's update for a step of the animations whose values only turn took (seconds), and whether it was for
+ * the step alone: the time between the next steps follows it.
+ */
+void
+css_motions_turn_cost(
+	struct css_motions *motions,
+	double cost,
+	int alone)
+{
+	double now;
+
+	/* The pace judges it with those before. */
+	now = motion_now(motions);
+	css_turn_pace_note(&motions->turn_pace, now, cost, alone);
+}
+
+/*
+ * Tells whether the animations whose values only turn take a step at every frame (the page then asks for the next frame, not for a
+ * rest).
+ */
+int
+css_motions_turn_every_frame(
+	const struct css_motions *motions)
+{
+	int every;
+
+	/* Not when none is known to be in sight. */
+	if (motions->turn_unsure)
+		return 0;
+
+	/* The pace knows. */
+	every = css_turn_pace_every_frame(&motions->turn_pace);
+	return every;
 }
 
 /*
@@ -3932,6 +4036,7 @@ css_motions_turn_rest(
 	size_t index;
 	int unseen;
 	int kind;
+	int due;
 
 	if (motions == NULL)
 		return 0;
@@ -3948,6 +4053,9 @@ css_motions_turn_rest(
 				unseen = 1;
 				break;
 			}
+			due = css_turn_pace_due(motions->turn_at, now);
+			if (due)
+				return 1;
 			rest = ceil((motions->turn_at - now) * 1000.0);
 			return rest < 1.0 ? 1 : (rest > 1000.0 ? 1000 : (int)rest);
 		}
@@ -4738,6 +4846,8 @@ css_motions_animation_apply(
 {
 	struct motion_record *record;
 	struct motion_clock *clock;
+	double now;
+	int due;
 
 	record = motion_find_pseudo(motions, element, pseudo);
 	clock = motion_clock_at(record, index);
@@ -4759,8 +4869,10 @@ css_motions_animation_apply(
 	} else if (!clock->still && clock->shown >= 0.0) {
 		clock->still = 1;
 		clock->still_at = clock->shown;
-		if (clock->turns && motions->turn_at <= motion_now(motions))
-			motions->turn_at = motion_now(motions) + MOTION_TURN_STEP;
+		now = motion_now(motions);
+		due = css_turn_pace_due(motions->turn_at, now);
+		if (clock->turns && due)
+			motions->turn_at = css_turn_pace_next(&motions->turn_pace, now, now, 1);
 	}
 
 	/* The channels the element's animations give. */
@@ -4768,8 +4880,8 @@ css_motions_animation_apply(
 }
 
 /*
- * Tells the table that an animation of a pseudo-element gives a value of another property than its transform or its opacity: its
- * element is laid out again at each step of it (css_motions_pseudo_moves).
+ * Tells the table that an animation of a pseudo-element gives a value of another property than its transform and those only
+ * painted: its element is laid out again at each step of it (css_motions_pseudo_moves).
  */
 void
 css_motions_animation_unfollowed(

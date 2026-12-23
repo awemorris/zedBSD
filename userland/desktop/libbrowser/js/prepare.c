@@ -14,10 +14,12 @@
  */
 
 #include "js/prepare.h"
+#include "js/internal.h"
 #include "base/base.h"
 #include "base/encoding.h"
 #include "base/job.h"
 #include "base/stats.h"
+#include "base/thread.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -28,6 +30,10 @@
 
 /* The most bytes of source the scripts prepared and not let go hold together, for a parsed script holds about 25 bytes for each of them. */
 #define PREPARE_BYTES_MAX	((size_t)16U * 1024U * 1024U)
+
+/* A parse thread's stack holds the most a parse or a scope pass may use of it, and as much again for what is not measured. */
+_Static_assert(JS_STACK_MOST_64 <= WB_SCRIPT_STACK_64 / 2U, "a parse thread's stack holds the deepest script");
+_Static_assert(JS_STACK_MOST_32 <= WB_SCRIPT_STACK_32 / 2U, "a parse thread's stack holds the deepest script where the address space is 32-bit");
 
 /* What the environment variable BROWSER_JS_PREPARE asks for: 0 (no script is prepared), log (each one is told on standard error), or neither. */
 enum prepare_mode {

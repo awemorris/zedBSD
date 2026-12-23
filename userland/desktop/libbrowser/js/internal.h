@@ -18,6 +18,20 @@
 #include <assert.h>
 #include <setjmp.h>
 
+/*
+ * How much of the C stack one parse or one compile may use, from where it
+ * starts: what is left of a script thread's stack (WB_SCRIPT_STACK_64,
+ * WB_SCRIPT_STACK_32 where the address space is 32-bit) past what a script
+ * may have used when it asks for one (vm_stack_check) holds it with room for
+ * the collector.  It is counted from the start, so the same source is
+ * refused or taken wherever it is compiled, on a parse thread too.
+ */
+#define JS_STACK_MOST_64	(2U * 1024U * 1024U)
+#define JS_STACK_MOST_32	(768U * 1024U)
+
+/* What a script is told when its source nests too deeply (a RangeError). */
+#define JS_TOO_DEEP_MESSAGE	"Maximum call stack size exceeded"
+
 /* The kinds of token. */
 enum js_token_kind {
 	JS_TOKEN_END,
@@ -232,6 +246,8 @@ struct js_label {
  */
 struct js_parser {
 	struct js_lexer lexer;
+	/* Where the C stack was when the parse started (js_stack_is_deep). */
+	const void *stack_start;
 	struct wb_arena *arena;
 	struct js_context context;
 	struct js_syntax_error *error;
@@ -338,6 +354,37 @@ js_function_set_start(
 	node->number = (double)column;
 }
 
+/* Tells whether the C stack has grown past what a parse or a compile may use since its start. */
+static __inline int
+js_stack_is_deep(
+	const void *start)
+{
+	uintptr_t here;
+	uintptr_t base;
+	size_t used;
+	size_t most;
+
+	/* The distance from the start, whichever way the stack grows. */
+	here = (uintptr_t)PORTABLE_FRAME_ADDRESS();
+	base = (uintptr_t)start;
+	if (here > base)
+		used = (size_t)(here - base);
+	else
+		used = (size_t)(base - here);
+
+	/* The most for the address space. */
+	most = JS_STACK_MOST_64;
+	if (sizeof(void *) < 8U)
+		most = JS_STACK_MOST_32;
+
+	/* Deep once past it. */
+	if (used > most)
+		return 1;
+
+	/* Not too deep yet. */
+	return 0;
+}
+
 /* The lexer (lexer.c). */
 void js_lexer_init(struct js_lexer *lexer, struct js_parser *parser, const uint16_t *source, size_t length, int module, uint32_t line, uint32_t column);
 void js_lexer_init_at(struct js_lexer *lexer, struct js_parser *parser, const uint16_t *source, size_t length, int module, uint32_t origin, uint32_t line, uint32_t column);
@@ -374,6 +421,7 @@ uint32_t js_context_state(const struct js_parser *parser);
 void js_context_restore(struct js_parser *parser, uint32_t state);
 void js_enter(struct js_parser *parser);
 void js_leave(struct js_parser *parser);
+void js_check_stack(struct js_parser *parser);
 
 /* Statements (parse_stmt.c). */
 struct js_node *js_parse_statement_list_item(struct js_parser *parser);
