@@ -1098,7 +1098,10 @@ test_strict_ansi_modes(void)
 	status = run_tool(host_bin, "c89", "--target x86_64 --sysroot /s -c -std=gnu89 r.c");
 	CHECK_I64(status, 2);
 
-	/* The names the C library of the tree shows: LLONG_MAX and the widths of C23 depend on the mode. */
+	/*
+	 * The names the C library of the tree shows: LLONG_MAX and the widths of C23 depend on the mode.
+	 * A name the mode does not show is text of s.c, so a line marker divides it from the macro of the system header.
+	 */
 	libc_directory = NULL;
 	include_directory = NULL;
 	directory = zc_path_dirname(__FILE__);
@@ -1116,11 +1119,11 @@ test_strict_ansi_modes(void)
 			{ "cc", "", "\n9223372036854775807LL 1 8\n" },
 			{ "cc", "-std=gnu17", "\n9223372036854775807LL 1 8\n" },
 			{ "cc", "-std=gnu89", "\n9223372036854775807LL 1 8\n" },
-			{ "cc", "-std=c17", "\n9223372036854775807LL BOOL_WIDTH INT8_WIDTH\n" },
-			{ "c17", "", "\n9223372036854775807LL BOOL_WIDTH INT8_WIDTH\n" },
+			{ "cc", "-std=c17", "\n9223372036854775807LL\n# 3 \"s.c\"\nBOOL_WIDTH INT8_WIDTH\n" },
+			{ "c17", "", "\n9223372036854775807LL\n# 3 \"s.c\"\nBOOL_WIDTH INT8_WIDTH\n" },
 			{ "cc", "-std=c89", "\nLLONG_MAX BOOL_WIDTH INT8_WIDTH\n" },
 			{ "c89", "", "\nLLONG_MAX BOOL_WIDTH INT8_WIDTH\n" },
-			{ "cc", "-std=c89 -D_POSIX_C_SOURCE=200809L", "\n9223372036854775807LL BOOL_WIDTH INT8_WIDTH\n" }
+			{ "cc", "-std=c89 -D_POSIX_C_SOURCE=200809L", "\n9223372036854775807LL\n# 3 \"s.c\"\nBOOL_WIDTH INT8_WIDTH\n" }
 		};
 		char full[PATH_MAX_TEST];
 
