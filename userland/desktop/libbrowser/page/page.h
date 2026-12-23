@@ -539,6 +539,17 @@ struct page {
 	/* The time of the last frame's update of the animations (page_animation_tick): the clock the transitions and animations run by. */
 	double motion_time;
 	/*
+	 * The update of the last step the animations that only turn took, while it is measured (turn_measured): what its styles, layout
+	 * and painting took so far in microseconds, and whether the step is alone in it, as far as the document's generation and the
+	 * scroll it is made for tell (page_turn_measure_check).
+	 */
+	int turn_measured;
+	int turn_alone;
+	uint32_t turn_generation;
+	double turn_scroll_x;
+	double turn_scroll_y;
+	int64_t turn_cost_us;
+	/*
 	 * When the document's bytes were in hand for the page to read (a
 	 * document read at once, as the loader's response is for a fetched
 	 * one), when it finished parsing, when DOMContentLoaded was
@@ -1436,7 +1447,7 @@ void page_auto_reveal(void *context, struct dom_node *node);
 void page_publish_waiting(struct page *page);
 /* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
 int page_node_has_box(struct page *page, const struct dom_node *node);
-/* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; a css_motions_mark test). */
+/* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; CSS_MOTIONS_SEEN_UNSURE; a css_motions_mark test). */
 int page_turn_seen(void *context, const struct dom_element *element);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);

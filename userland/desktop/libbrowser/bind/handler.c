@@ -1186,6 +1186,7 @@ handler_compile(
 	static const char tail[] = ") {\n";
 	static const char suffix[] = "\n})";
 	const char *parameters;
+	const char *error_name;
 	struct vm_string *name;
 	struct js_syntax_error syntax;
 	struct wb_units units;
@@ -1284,8 +1285,15 @@ handler_compile(
 		vm_heap_remove_root(window->realm->heap, &scope_root);
 	if (status == EINVAL) {
 		*handler = VM_VALUE_NULL;
+
+		/* A source that nests too deeply is a RangeError, as a script is told. */
+		error_name = "SyntaxError";
+		if (syntax.too_deep)
+			error_name = "RangeError";
+
+		/* Says it on the console, as a script's error is said. */
 		wb_buffer_init(&line);
-		status = wb_buffer_printf(&line, "Uncaught SyntaxError: %s (an event handler attribute)", syntax.message);
+		status = wb_buffer_printf(&line, "Uncaught %s: %s (an event handler attribute)", error_name, syntax.message);
 		if (status == 0)
 			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
 		wb_buffer_release(&line);
