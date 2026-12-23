@@ -111,6 +111,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "target", CSS_PSEUDO_TARGET },
 	{ "popover-open", CSS_PSEUDO_POPOVER_OPEN },
 	{ "modal", CSS_PSEUDO_MODAL },
+	{ "open", CSS_PSEUDO_OPEN },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
 	{ NULL, 0 }

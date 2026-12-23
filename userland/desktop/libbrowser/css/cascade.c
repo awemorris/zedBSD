@@ -11306,6 +11306,11 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_MODAL:
 		/* A dialog shown as a modal one. */
 		return element->popover_open != 0 && element->dialog_modal;
+	case CSS_PSEUDO_OPEN:
+		/* A details or dialog element with its open attribute (no picker of a select or an input is shown as open). */
+		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG))
+			return 0;
+		return dom_attribute_ascii(element, "open") != NULL;
 	default:
 		return 0;
 	}
@@ -24275,7 +24280,8 @@ cascade_attribute_pseudos(
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "value", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) },
-		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) }
+		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
+		{ "open", (uint64_t)1 << CSS_PSEUDO_OPEN }
 	};
 	size_t at;
 
