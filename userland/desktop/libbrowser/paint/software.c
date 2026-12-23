@@ -3772,7 +3772,7 @@ software_text(
 	 * twice the font's size from the baseline, nor a stroked one farther by more than the stroke's width (the GPU
 	 * renderer skips a run far outside its target the same way).
 	 */
-	reach = (int)item->font.pixels * 2 + (int)((item->font.stroke + 255U) >> 8);
+	reach = paint_item_glyph_pixels(item) * 2 + (int)((item->font.stroke + 255U) >> 8);
 	if (!item->vertical && (baseline + reach <= clip->pixel_top || baseline - reach >= clip->pixel_bottom))
 		return 0;
 
@@ -3809,7 +3809,7 @@ software_text(
 		if (item->vertical == 1 && !turned) {
 			origin_x = (int)floorf(layout_to_px(item->x + item->middle - glyph.advance_units / 2) + 0.5f) + glyph.left;
 			origin_y = (int)floorf(layout_to_px(item->y - scroll_y + item->glyphs[index].x +
-			    (glyph.advance_units - (layout_unit)(item->font.size * 64.0f + 0.5f)) / 2 +
+			    (glyph.advance_units - (layout_unit)(text_face_size(text, glyph.face, &item->font) * 64.0f + 0.5f)) / 2 +
 			    text_upright_top(text, &item->font, glyph.face)) + 0.5f) - glyph.top;
 		} else if (item->vertical == 2) {
 			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) - glyph.top;

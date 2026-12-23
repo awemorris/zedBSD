@@ -237,6 +237,8 @@ enum css_declared_unit {
 	CSS_DUNIT_CALC,
 	CSS_DUNIT_CQW,
 	CSS_DUNIT_CQH,
+	CSS_DUNIT_CQMIN,
+	CSS_DUNIT_CQMAX,
 	CSS_DUNIT_LH,
 	CSS_DUNIT_RLH,
 	CSS_DUNIT_VI,
@@ -481,6 +483,9 @@ enum css_property {
 	CSS_PROP_RUBY_POSITION,
 	CSS_PROP_RUBY_ALIGN,
 	CSS_PROP_RUBY_OVERHANG,
+	CSS_PROP_TEXT_EMPHASIS_STYLE,
+	CSS_PROP_TEXT_EMPHASIS_COLOR,
+	CSS_PROP_TEXT_EMPHASIS_POSITION,
 	CSS_PROP_TOUCH_ACTION,
 	CSS_PROP_FILL,
 	CSS_PROP_STROKE,
@@ -588,6 +593,10 @@ enum css_property {
 	CSS_PROP_SVG_R,
 	CSS_PROP_SVG_RX,
 	CSS_PROP_SVG_RY,
+	/* CSS Scroll Snap: the axis and strictness of a scroll container, and where each box snaps and whether it may be passed. */
+	CSS_PROP_SCROLL_SNAP_TYPE,
+	CSS_PROP_SCROLL_SNAP_ALIGN,
+	CSS_PROP_SCROLL_SNAP_STOP,
 	CSS_PROP_COUNT
 };
 
@@ -686,6 +695,8 @@ struct css_calc_sum {
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqmin;
+	float cqmax;
 	const struct css_calc *nested;
 	float nested_factor;
 };
@@ -703,6 +714,9 @@ struct css_calc {
 
 struct css_value_layers;
 struct css_declared_offset_path;
+
+/* In the keyword of a declared text-emphasis-style: the mark is the open one (the rest is its css_emphasis_mark). */
+#define CSS_EMPHASIS_VALUE_OPEN	0x100
 
 /*
  * A declared value, as parsed: a keyword, a length, a number, a color or

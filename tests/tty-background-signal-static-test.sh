@@ -3,7 +3,8 @@
 # the code in tty.c, which has no host test harness.  The function returns
 # EINTR when a signal is already deliverable, before the group is stopped and
 # again after the stop, so that the signal reaches user mode instead of the
-# thread stopping once more.
+# thread stopping once more.  It counts the SIGCONTs before it reads the
+# foreground group, so that a SIGCONT that comes after ends the stop.
 #
 #   sh tests/tty-background-signal-static-test.sh [ROOT [TTY.C]]
 #
@@ -40,10 +41,17 @@ check(body.count("signal_fatal_pending(") == 2,
 fatal_before = body.find("signal_fatal_pending(")
 fatal_after = body.rfind("signal_fatal_pending(")
 group = body.find("process_signal_pgrp_except(")
-stop = body.find("process_stop_current(signo);")
+stop = body.find("process_stop_for_signal(signo, sequence, 1);")
 before = body.find(pending)
 after = body.rfind(pending)
 end = len(body)
+
+# The SIGCONTs are counted before the foreground group is read.
+noted = body.find("sequence = process_continue_sequence(process);")
+read = body.find("foreground = tty->foreground_pgrp;")
+check(0 <= noted < read,
+      "tty_background: the SIGCONTs are counted before the foreground group "
+      "is read")
 
 # The first check follows the fatal check and precedes the signal to the group.
 check(0 <= fatal_before < before < group,

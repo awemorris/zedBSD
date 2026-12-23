@@ -196,3 +196,4 @@
 /sbin/userdel /usr/sbin/userdel
 /sbin/usermod /usr/sbin/usermod
 /sbin/volumed /usr/sbin/volumed
+/share/man/man1/noct.1 /usr/share/man/man1/noct.1

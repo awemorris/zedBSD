@@ -890,7 +890,10 @@ and
 of its complement in the register width.
 A conditional branch is written with the condition after a dot
 .RB ( b.eq ,
-.BR b.ne ).
+.BR b.ne )
+or without the dot
+.RB ( beq ,
+.BR bne ).
 The condition codes, the options of the barrier instructions
 .RB ( sy ,
 .BR ish ,
@@ -1859,7 +1862,12 @@ the size of its address, with the operand-size or address-size prefix
 in 16-bit code takes a 32-bit address); a word of the size of the mode, a
 size that a suffix or a register of the instruction contradicts, and the same
 kind of word twice are errors.
-Alone in a statement the prefix words are their bytes, in the order written.
+Alone in a statement the prefix words, a repeat prefix and
+.B lock
+.RB ( "lock; cmpxchgl %ecx, (%edx)" )
+are their bytes, in the order written, for the statement that follows;
+.B lock
+is the last of them and does not go with a repeat prefix.
 A label that the linker may replace, a label of another section and a name
 that is not defined are left to the linker with an
 .B R_386_PC8
@@ -1896,7 +1904,14 @@ The port register of
 and
 .B outs
 may be written
-.BR (%dx) .
+.BR (%dx) ,
+and the accumulator of
+.B in
+and
+.B out
+may be left out
+.RB ( "inb %dx" ,
+.BR "outl $0x80" ).
 A move to
 .B %cs
 is an error.
@@ -1922,7 +1937,9 @@ The prefixes of an instruction are written in this order: a repeat prefix
 .BR repne
 or
 .BR repnz ,
-alone on a line or before the instruction), a segment override
+before a string instruction, a near return or
+.BR nop ),
+a segment override
 .RB ( %es: ,
 .BR %cs: ,
 .BR %ss: ,
@@ -1960,6 +1977,11 @@ with or without extensions after a plus sign (such as
 .BR armv8\-a+fp+simd );
 the extensions have no effect.
 Any other architecture is an error.
+.TP
+.BI .inst " value\fR, ..."
+(arm64) Write each value as an instruction word, for an instruction the
+assembler does not know.
+A value is a constant of 32 bits; a symbol and a larger number are errors.
 .TP
 .BI .option " name"
 (riscv64) The names

@@ -74,7 +74,7 @@ int webauthn_allow_permits(const char *allow, size_t allow_length, const char *f
 
 /*
  * Reads the value of a Permissions-Policy header, a structured field's
- * dictionary (RFC 9651) of features and allowlists, into the declarations of
+ * dictionary (RFC 8941) of features and allowlists, into the declarations of
  * the two WebAuthn features it names: "<feature> <word>...;" each, a word
  * being "*", "'self'", an origin or an origin whose host starts with "*.".  A
  * feature named again replaces what it said; one not named has no declaration; an item of an
