@@ -40,6 +40,9 @@
 /* The same for a property that cannot be negative: the kept calculation is made not below zero from the start. */
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
+/* How many lengths of a style cascade_style_hold looks at. */
+#define CASCADE_HOLD_LENGTHS 25
+
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
 
@@ -746,6 +749,8 @@ struct css_engine {
 	/* What the layout's computing ahead learned of this engine's styles (css_engine_ahead_memo), and how many styles the engine's own cascade took from style sharing. */
 	struct css_ahead_memo ahead_memo;
 	uint64_t share_hit_count;
+	/* The chunks of the table of kept calculations the styles may hold (the home engine's: a lane adds to it through home, under the table's lock). */
+	struct css_calc_holder calc_holder;
 	/*
 	 * The state of the cascade being made, which a lane keeps of its own.  Everything before it is the engine's
 	 * shared part: a lane copies it from its engine (home points at it) and writes nothing there, but through home
@@ -1219,7 +1224,8 @@ static int cascade_animation_group(int property);
 static int cascade_animation_key(int property);
 static int cascade_animation_held_key(const struct css_style *style, int property);
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
-static int cascade_length_add(const struct css_length *below, struct css_length *length);
+static void cascade_style_hold(struct css_engine *engine, const struct css_style *style);
+static int cascade_length_add(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
 static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
@@ -1529,6 +1535,7 @@ css_engine_destroy(
 		free(engine->lanes_mutex);
 	}
 	wb_arena_release(&engine->home->arena);
+	css_calc_kept_release(&engine->home->calc_holder);
 	free(engine);
 }
 
@@ -2362,6 +2369,14 @@ css_engine_settle(
 	engine->before_capacity = 0;
 }
 
+/* Tells whether the engine is to be made again: it made many entries of the table of kept calculations while the table has few free chunks. */
+int
+css_engine_calc_crowded(
+	const struct css_engine *engine)
+{
+	return css_calc_kept_crowded(&engine->home->calc_holder);
+}
+
 /* Tells how many styles the engine keeps now. */
 uint64_t
 css_engine_kept_styles(
@@ -2872,6 +2887,7 @@ css_engine_commit(
 		free(starting);
 		if (error != 0)
 			return error;
+		cascade_style_hold(engine, style);
 
 		/* A font size the animations or the transitions moved is the one the lengths in font-relative units are measured from. */
 		if (style->font_size != em_size) {
@@ -4209,6 +4225,7 @@ css_engine_compute_pseudo(
 			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0);
 			if (error != 0)
 				return error;
+			cascade_style_hold(engine, style);
 		}
 	}
 
@@ -10425,8 +10442,44 @@ cascade_calc_keep(
 		kept.px[index] += calc->sums[index].nested_factor * nested_pixels;
 	}
 
-	/* The entry. */
-	return css_calc_keep(&kept);
+	/* The entry, which the engine holds. */
+	return css_calc_keep(&kept, &engine->home->calc_holder);
+}
+
+/* Makes the engine hold the kept calculations a style has in the lengths that may hold one (the transitions and animations put such lengths there). */
+static void
+cascade_style_hold(
+	struct css_engine *engine,
+	const struct css_style *style)
+{
+	const struct css_length *lengths[CASCADE_HOLD_LENGTHS];
+	size_t count;
+	size_t index;
+	int side;
+
+	/* The lengths of the properties the cascade keeps a calculation for, and the edges of clip. */
+	count = 0;
+	lengths[count++] = &style->width;
+	lengths[count++] = &style->height;
+	lengths[count++] = &style->min_width;
+	lengths[count++] = &style->max_width;
+	lengths[count++] = &style->min_height;
+	lengths[count++] = &style->max_height;
+	lengths[count++] = &style->row_gap;
+	lengths[count++] = &style->column_gap;
+	lengths[count++] = &style->flex_basis;
+	for (side = 0; side < 4; side++) {
+		lengths[count++] = &style->margin[side];
+		lengths[count++] = &style->padding[side];
+		lengths[count++] = &style->offset[side];
+		lengths[count++] = &style->clip_edges[side];
+	}
+
+	/* The ones that hold an entry. */
+	for (index = 0; index < count; index++) {
+		if (lengths[index]->unit == CSS_UNIT_CALC || lengths[index]->unit == CSS_UNIT_CALC_MIX)
+			css_calc_kept_hold((uint32_t)lengths[index]->value, &engine->home->calc_holder);
+	}
 }
 
 /* Gives the computed length that stands for a kept calculation: its entry, and the pixels it is where the percentage is zero. */
@@ -10436,7 +10489,7 @@ cascade_kept_length(
 {
 	struct css_length length;
 
-	/* The entry's number is exact in a float: the table has fewer than 65536 entries. */
+	/* The entry's number is exact in a float: it is below 2^24. */
 	length.value = (float)entry;
 	length.unit = CSS_UNIT_CALC;
 	length.offset = css_calc_kept_at(entry, 0.0f);
@@ -19343,7 +19396,7 @@ cascade_animation_compose(
 		}
 		for (index = 0; index < 4; index++) {
 			if (value->clip_edges[index].unit != CSS_UNIT_AUTO)
-				(void)cascade_length_add(&under->clip_edges[index], &value->clip_edges[index]);
+				(void)cascade_length_add(&engine->home->calc_holder, &under->clip_edges[index], &value->clip_edges[index]);
 		}
 		return;
 	default:
@@ -19364,17 +19417,18 @@ cascade_animation_compose(
 	below = cascade_animation_length(under, group, &nonnegative);
 	if (length == NULL || !cascade_animation_lengths(under, group) || !cascade_animation_lengths(value, group))
 		return;
-	(void)cascade_length_add(below, length);
+	(void)cascade_length_add(&engine->home->calc_holder, below, length);
 }
 
 /* Adds a length under another to it (pixels, percentages and kept calculations; a percentage keeps the pixels in its offset).  Returns 0, changing nothing, for others. */
 static int
 cascade_length_add(
+	struct css_calc_holder *holder,
 	const struct css_length *below,
 	struct css_length *length)
 {
 	if (below->unit == CSS_UNIT_CALC || below->unit == CSS_UNIT_CALC_MIX || length->unit == CSS_UNIT_CALC || length->unit == CSS_UNIT_CALC_MIX)
-		return css_length_add_kept(below, length, 0);
+		return css_length_add_kept(below, length, 0, holder);
 	if ((below->unit != CSS_UNIT_PX && below->unit != CSS_UNIT_PERCENT) || (length->unit != CSS_UNIT_PX && length->unit != CSS_UNIT_PERCENT))
 		return 0;
 	if (below->unit == length->unit) {
@@ -19396,6 +19450,7 @@ cascade_length_add(
 /* Mixes two lengths of pixels, percentages or kept calculations at a share (a pixel length and a percentage mix as a percentage with the pixels in the offset).  Returns 0, writing nothing, for others. */
 static int
 cascade_length_mix(
+	struct css_calc_holder *holder,
 	const struct css_length *a,
 	const struct css_length *b,
 	float share,
@@ -19409,7 +19464,7 @@ cascade_length_mix(
 	float pixels_b;
 
 	if (a->unit == CSS_UNIT_CALC || a->unit == CSS_UNIT_CALC_MIX || b->unit == CSS_UNIT_CALC || b->unit == CSS_UNIT_CALC_MIX)
-		return css_length_mix_kept(a, b, share, nonnegative, 0, out);
+		return css_length_mix_kept(a, b, share, nonnegative, 0, holder, out);
 	if ((a->unit != CSS_UNIT_PX && a->unit != CSS_UNIT_PERCENT) || (b->unit != CSS_UNIT_PX && b->unit != CSS_UNIT_PERCENT))
 		return 0;
 	if (a->unit == b->unit) {
@@ -19434,6 +19489,7 @@ cascade_length_mix(
 /* Mixes two lengths of a basic shape at a share, or with add adds the first (the one under) to the second.  Returns 0 for others. */
 static int
 cascade_animation_shape_length(
+	struct css_calc_holder *holder,
 	const struct css_length *a,
 	const struct css_length *b,
 	float share,
@@ -19442,9 +19498,9 @@ cascade_animation_shape_length(
 	struct css_length *out)
 {
 	if (!add)
-		return cascade_length_mix(a, b, share, nonnegative, out);
+		return cascade_length_mix(holder, a, b, share, nonnegative, out);
 	*out = *b;
-	return cascade_length_add(a, out);
+	return cascade_length_add(holder, a, out);
 }
 
 /*
@@ -19481,7 +19537,7 @@ cascade_animation_shape(
 	case CSS_SHAPE_ELLIPSE:
 		for (axis = 0; axis < (a->kind == CSS_SHAPE_CIRCLE ? 1 : 2) && ok; axis++)
 			ok = a->radius_keyword[axis] == 0 && b->radius_keyword[axis] == 0 &&
-			    cascade_animation_shape_length(&a->radius[axis], &b->radius[axis], share, add, 1, &shape.radius[axis]);
+			    cascade_animation_shape_length(&engine->home->calc_holder, &a->radius[axis], &b->radius[axis], share, add, 1, &shape.radius[axis]);
 		for (axis = 0; axis < 2 && ok; axis++) {
 			/* An offset from the end side is 100% less it. */
 			for (side = 0; side < 2; side++) {
@@ -19492,7 +19548,7 @@ cascade_animation_shape(
 				center[side].value = center[side].unit == CSS_UNIT_PX ? 100.0f : 100.0f - center[side].value;
 				center[side].unit = CSS_UNIT_PERCENT;
 			}
-			ok = cascade_animation_shape_length(&center[0], &center[1], share, add, 0, &shape.at[axis]);
+			ok = cascade_animation_shape_length(&engine->home->calc_holder, &center[0], &center[1], share, add, 0, &shape.at[axis]);
 			shape.at_end[axis] = 0;
 		}
 		/* The center is written when either shape wrote one. */
@@ -19501,9 +19557,9 @@ cascade_animation_shape(
 	case CSS_SHAPE_INSET:
 		shape.rounded = a->rounded || b->rounded;
 		for (side = 0; side < 4 && ok; side++) {
-			ok = cascade_animation_shape_length(&a->inset[side], &b->inset[side], share, add, 0, &shape.inset[side]);
+			ok = cascade_animation_shape_length(&engine->home->calc_holder, &a->inset[side], &b->inset[side], share, add, 0, &shape.inset[side]);
 			for (axis = 0; axis < 2 && ok && shape.rounded; axis++)
-				ok = cascade_animation_shape_length(a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
+				ok = cascade_animation_shape_length(&engine->home->calc_holder, a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
 				    share, add, 1, &shape.round[side][axis]);
 		}
 		break;
@@ -19515,7 +19571,7 @@ cascade_animation_shape(
 			return NULL;
 		for (index = 0; index < a->point_count && ok; index++) {
 			for (axis = 0; axis < 2 && ok; axis++)
-				ok = cascade_animation_shape_length(&a->points[index][axis], &b->points[index][axis], share, add, 0, &points[index][axis]);
+				ok = cascade_animation_shape_length(&engine->home->calc_holder, &a->points[index][axis], &b->points[index][axis], share, add, 0, &points[index][axis]);
 		}
 		shape.points = ok ? cascade_keep(engine, points, a->point_count * sizeof(*points)) : NULL;
 		free(points);
@@ -19536,6 +19592,7 @@ cascade_animation_shape(
 static int
 cascade_animation_mix(
 	struct css_intern *intern,
+	struct css_calc_holder *holder,
 	int group,
 	struct css_style *from,
 	struct css_style *to,
@@ -19681,7 +19738,7 @@ cascade_animation_mix(
 				if (from->clip_edges[index].unit != to->clip_edges[index].unit)
 					return 0;
 				edges[index] = from->clip_edges[index];
-			} else if (!cascade_length_mix(&from->clip_edges[index], &to->clip_edges[index], share, 0, &edges[index])) {
+			} else if (!cascade_length_mix(holder, &from->clip_edges[index], &to->clip_edges[index], share, 0, &edges[index])) {
 				return 0;
 			}
 		}
@@ -19741,7 +19798,7 @@ cascade_animation_mix(
 		length->value = a->value + (b->value - a->value) * share;
 		if (length->value < 0.0f)
 			length->value = 0.0f;
-	} else if (!cascade_length_mix(a, b, share, nonnegative, length)) {
+	} else if (!cascade_length_mix(holder, a, b, share, nonnegative, length)) {
 		return 0;
 	}
 	if (group == CSS_PROP_VERTICAL_ALIGN)
@@ -19777,6 +19834,7 @@ cascade_text_target_length(
 /* Mixes two entries of background-size's width or height at a share: auto stays auto, lengths mix.  Returns 0 for a pair that does not mix. */
 static int
 cascade_animation_background_size(
+	struct css_calc_holder *holder,
 	const struct css_length *a,
 	const struct css_length *b,
 	float share,
@@ -19786,7 +19844,7 @@ cascade_animation_background_size(
 		*out = *a;
 		return 1;
 	}
-	return cascade_length_mix(a, b, share, 1, out);
+	return cascade_length_mix(holder, a, b, share, 1, out);
 }
 
 /*
@@ -19795,6 +19853,7 @@ cascade_animation_background_size(
  */
 static int
 cascade_animation_background_entry(
+	struct css_calc_holder *holder,
 	const struct css_background_more *from,
 	int a,
 	const struct css_background_more *to,
@@ -19810,7 +19869,7 @@ cascade_animation_background_entry(
 	case CSS_PROP_BACKGROUND_POSITION_X:
 	case CSS_PROP_BACKGROUND_POSITION_Y:
 		axis = group - CSS_PROP_BACKGROUND_POSITION_X;
-		return cascade_length_mix(&from->position[axis][a], &to->position[axis][b], share, 0, &out->position[axis][slot]);
+		return cascade_length_mix(holder, &from->position[axis][a], &to->position[axis][b], share, 0, &out->position[axis][slot]);
 	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
 		/* The width and the height together; contain and cover only with the same keyword. */
 		if (from->size_keyword[a] != to->size_keyword[b])
@@ -19821,8 +19880,8 @@ cascade_animation_background_entry(
 			out->size[1][slot] = from->size[1][a];
 			return 1;
 		}
-		return cascade_animation_background_size(&from->size[0][a], &to->size[0][b], share, &out->size[0][slot]) &&
-		    cascade_animation_background_size(&from->size[1][a], &to->size[1][b], share, &out->size[1][slot]);
+		return cascade_animation_background_size(holder, &from->size[0][a], &to->size[0][b], share, &out->size[0][slot]) &&
+		    cascade_animation_background_size(holder, &from->size[1][a], &to->size[1][b], share, &out->size[1][slot]);
 	default:
 		return 0;
 	}
@@ -19867,6 +19926,7 @@ cascade_animation_background_take(
  */
 static void
 cascade_animation_background_add(
+	struct css_calc_holder *holder,
 	const struct css_background_more *under,
 	int group,
 	struct css_background_more *value)
@@ -19888,13 +19948,13 @@ cascade_animation_background_add(
 		below = index % under->count[list];
 		if (group != CSS_PROP_BACKGROUND_SIZE_WIDTH) {
 			axis = group - CSS_PROP_BACKGROUND_POSITION_X;
-			(void)cascade_length_add(&under->position[axis][below], &added.position[axis][index]);
+			(void)cascade_length_add(holder, &under->position[axis][below], &added.position[axis][index]);
 			continue;
 		}
 		if (added.size_keyword[index] != CSS_BACKGROUND_SIZE_LENGTHS || under->size_keyword[below] != CSS_BACKGROUND_SIZE_LENGTHS)
 			continue;
-		(void)cascade_length_add(&under->size[0][below], &added.size[0][index]);
-		(void)cascade_length_add(&under->size[1][below], &added.size[1][index]);
+		(void)cascade_length_add(holder, &under->size[0][below], &added.size[0][index]);
+		(void)cascade_length_add(holder, &under->size[1][below], &added.size[1][index]);
 	}
 	*value = added;
 }
@@ -19907,6 +19967,7 @@ cascade_animation_background_add(
  */
 static void
 cascade_animation_background_mix(
+	struct css_calc_holder *holder,
 	const struct css_background_more *from,
 	const struct css_background_more *to,
 	const struct css_background_more *under,
@@ -19929,15 +19990,15 @@ cascade_animation_background_mix(
 	from_sum = *from;
 	to_sum = *to;
 	if (sum_from)
-		cascade_animation_background_add(under, group, &from_sum);
+		cascade_animation_background_add(holder, under, group, &from_sum);
 	if (sum_to)
-		cascade_animation_background_add(under, group, &to_sum);
+		cascade_animation_background_add(holder, under, group, &to_sum);
 	list = cascade_background_list(group);
 	count = cascade_animation_background_count(from_sum.count[list], to_sum.count[list]);
 	mixed = *out;
 	mixes = 1;
 	for (index = 0; mixes && index < count; index++)
-		mixes = cascade_animation_background_entry(&from_sum, index % from_sum.count[list], &to_sum, index % to_sum.count[list], group, share, &mixed, index);
+		mixes = cascade_animation_background_entry(holder, &from_sum, index % from_sum.count[list], &to_sum, index % to_sum.count[list], group, share, &mixed, index);
 	if (!mixes) {
 		nearer = share < 0.5f ? from : to;
 		for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
@@ -20120,7 +20181,7 @@ cascade_animation_others(
 				}
 				cascade_animation_background_frame(engine, &work[0], parent, from_frame, group, &layers, &from_layers);
 				cascade_animation_background_frame(engine, &work[1], parent, to_frame, group, &layers, &to_layers);
-				cascade_animation_background_mix(&from_layers, &to_layers, &layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
+				cascade_animation_background_mix(&engine->home->calc_holder, &from_layers, &to_layers, &layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
 				    to_frame != NULL && cascade_animation_composite(animation, to_frame) != 0, group, share, &layers);
 				continue;
 			}
@@ -20148,7 +20209,7 @@ cascade_animation_others(
 
 			/* Mixing may add a list of shadows to the shared table of values, so it is done under the engine's lock. */
 			cascade_lock_enter(engine);
-			mixed = cascade_animation_mix(engine->intern, group, &work[0], &work[1], share, style);
+			mixed = cascade_animation_mix(engine->intern, &engine->home->calc_holder, group, &work[0], &work[1], share, style);
 			cascade_lock_leave(engine);
 			if (mixed) {
 				cascade_svg_target(style, NULL, group);
@@ -21013,6 +21074,9 @@ cascade_animation(
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
+
+	/* The kept calculations the animations left in the style. */
+	cascade_style_hold(engine, style);
 }
 
 /* Fills a full array of tracks with zeros and then the first count tracks of a run (a NULL run or a count that is too large is no tracks or CSS_TRACKS). */
@@ -22698,7 +22762,7 @@ cascade_motion_style_mix(
 	/* The mix may add to the shared table of values. */
 	cascade_lock_enter(engine);
 
-	error = css_motion_style_mix(channel, a, b, t, engine->intern, out);
+	error = css_motion_style_mix(channel, a, b, t, engine->intern, &engine->home->calc_holder, out);
 
 	cascade_lock_leave(engine);
 
@@ -23186,10 +23250,6 @@ cascade_flex_basis(
 	/* Resolves absolute units while retaining the calc percentage type. */
 	basis = cascade_length_on(engine, value, font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE);
 
-	/* A kept calculation holds its own nonnegative range for the layout. */
-	if (basis.unit == CSS_UNIT_CALC)
-		basis = cascade_nonnegative(basis);
-
 	/* Absolute math results obey the nonnegative computed range. */
 	if (basis.unit == CSS_UNIT_PX) {
 		/* An absolute negative cannot be represented by this property. */
@@ -23228,23 +23288,9 @@ static struct css_length
 cascade_nonnegative(
 	struct css_length length)
 {
-	struct css_calc_kept kept;
-	uint32_t entry;
-	int found;
-
-	/* A kept calculation is kept again as one that is not negative (it stays as it was when the table cannot keep that). */
-	if (length.unit == CSS_UNIT_CALC) {
-		found = css_calc_kept_get((uint32_t)length.value, &kept);
-		if (!found)
-			return length;
-		kept.nonnegative = 1;
-		entry = css_calc_keep(&kept);
-		if (entry != 0)
-			length = cascade_kept_length(entry);
-
-		/* The length of the range-held calculation. */
+	/* A kept calculation of such a property was kept as one that is not negative (CASCADE_BASIS_LAYOUT_NONNEGATIVE). */
+	if (length.unit == CSS_UNIT_CALC)
 		return length;
-	}
 
 	if (length.unit == CSS_UNIT_PX && length.value < 0.0f)
 		length.value = 0.0f;

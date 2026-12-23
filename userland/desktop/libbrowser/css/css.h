@@ -901,8 +901,26 @@ struct css_calc_kept {
 	float factor[CSS_CALC_ARGUMENTS];
 };
 
-/* The kept calculations (calckept.c): the process's table, shared by all engines, an entry never changed once made. */
-uint32_t css_calc_keep(const struct css_calc_kept *calc);
+/*
+ * What holds kept calculations (an engine, a table of transitions): the chunks of the table it holds, which live until it
+ * lets them go, and how many entries it made.  Only the table's functions change it.
+ */
+struct css_calc_holder {
+	uint64_t pins;
+	unsigned int made;
+};
+
+/*
+ * The kept calculations (calckept.c): the process's table, shared by all engines, an entry never changed while its chunk
+ * lives; a chunk no holder holds is taken again for new entries.  What keeps a length of a kept calculation holds it.
+ */
+uint32_t css_calc_keep(const struct css_calc_kept *calc, struct css_calc_holder *holder);
+/* Makes a holder hold the chunk of an entry another gave it (a copy of a length kept elsewhere); a number that is none of the table's is passed over. */
+void css_calc_kept_hold(uint32_t entry, struct css_calc_holder *holder);
+/* Lets go of the chunks a holder holds: the holder that goes. */
+void css_calc_kept_release(struct css_calc_holder *holder);
+/* Tells whether the holder is to be made again: it made many entries while the table has few free chunks. */
+int css_calc_kept_crowded(const struct css_calc_holder *holder);
 int css_calc_kept_get(uint32_t entry, struct css_calc_kept *out);
 
 /* Tells whether a length is measured against a whole the layout knows: a percentage, or a kept calculation. */
@@ -921,10 +939,10 @@ float css_calc_kept_mix_at(uint32_t entry, float share, float basis_px);
 int css_calc_kept_mix_sum(uint32_t entry, float share, struct css_calc_kept *out);
 
 /* Mixes two lengths of which one at least is a kept calculation; 0, writing nothing, when they do not mix or cannot be kept (a mix among them cannot unless freeze is set). */
-int css_length_mix_kept(const struct css_length *a, const struct css_length *b, float share, int nonnegative, int freeze, struct css_length *out);
+int css_length_mix_kept(const struct css_length *a, const struct css_length *b, float share, int nonnegative, int freeze, struct css_calc_holder *holder, struct css_length *out);
 
 /* Adds a length under another to it, one at least a kept calculation; 0, leaving the length as it was, when they do not add or cannot be kept (a mix among them cannot unless freeze is set). */
-int css_length_add_kept(const struct css_length *below, struct css_length *length, int freeze);
+int css_length_add_kept(const struct css_length *below, struct css_length *length, int freeze, struct css_calc_holder *holder);
 
 /* How many functions one transform may hold (more makes the declaration invalid). */
 #define CSS_TRANSFORMS 32
@@ -2246,6 +2264,8 @@ void css_engine_set_motions(struct css_engine *engine, struct css_motions *motio
 void css_engine_set_previous(struct css_engine *engine, struct css_engine *previous);
 /* Lets go of the styles kept for what the next ones change from (the engine set previous, and the styles of a whole drop): a layout is done. */
 void css_engine_settle(struct css_engine *engine);
+/* Tells whether the engine is to be made again: it made many entries of the table of kept calculations while the table has few free chunks. */
+int css_engine_calc_crowded(const struct css_engine *engine);
 /* How many styles the engine keeps now. */
 uint64_t css_engine_kept_styles(const struct css_engine *engine);
 uint64_t css_engine_detached_styles(const struct css_engine *engine);
@@ -2373,7 +2393,7 @@ const struct css_sheet *css_motions_scripted_at(const struct css_motions *motion
 void css_motions_keep_moved(struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 
 /* Mixes a channel's value in two styles into a style; ENOMEM leaves it as it was. */
-int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_style *out);
+int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *out);
 /* Whether a channel has the same value in two styles. */
 int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
 int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_style *value);

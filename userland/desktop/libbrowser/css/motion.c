@@ -558,6 +558,8 @@ struct css_motions {
 	uint32_t cancels;
 	/* How many records are of pseudo-elements. */
 	size_t pseudo_count;
+	/* The chunks of the table of kept calculations the values the table keeps may hold (they outlive the engines). */
+	struct css_calc_holder calc_holder;
 };
 
 /* The transition a style asks of a property: the item of its lists that belongs to it, and whether it allows the discrete values. */
@@ -632,11 +634,16 @@ motion_value_clear(
 static int
 motion_keep(
 	struct motion_value *to,
-	const struct motion_value *from)
+	const struct motion_value *from,
+	struct css_calc_holder *holder)
 {
 	struct css_transform_op *copy;
 	struct css_track *tracks;
 	void *items;
+
+	/* A kept calculation the value holds lives while the table does. */
+	if (from->length.unit == CSS_UNIT_CALC || from->length.unit == CSS_UNIT_CALC_MIX)
+		css_calc_kept_hold((uint32_t)from->length.value, holder);
 
 	copy = NULL;
 	if (from->count > 0) {
@@ -1506,7 +1513,8 @@ motion_mix_length_kept(
 	const struct css_length *a,
 	const struct css_length *b,
 	float t,
-	int nonnegative)
+	int nonnegative,
+	struct css_calc_holder *holder)
 {
 	struct css_length out;
 	float percent_a;
@@ -1517,7 +1525,7 @@ motion_mix_length_kept(
 	memset(&out, 0, sizeof(out));
 	if (a->unit == CSS_UNIT_CALC || a->unit == CSS_UNIT_CALC_MIX || b->unit == CSS_UNIT_CALC || b->unit == CSS_UNIT_CALC_MIX) {
 		/* Where the mix cannot be kept, the length goes from one end to the other at the half. */
-		if (!css_length_mix_kept(a, b, t, nonnegative, 1, &out))
+		if (!css_length_mix_kept(a, b, t, nonnegative, 1, holder, &out))
 			out = t < 0.5f ? *a : *b;
 		return out;
 	}
@@ -1542,9 +1550,10 @@ static struct css_length
 motion_mix_length(
 	const struct css_length *a,
 	const struct css_length *b,
-	float t)
+	float t,
+	struct css_calc_holder *holder)
 {
-	return motion_mix_length_kept(a, b, t, 0);
+	return motion_mix_length_kept(a, b, t, 0, holder);
 }
 
 /* Mixes two colors with their channels premultiplied by the alpha. */
@@ -1624,14 +1633,15 @@ motion_mix_op(
 	const struct css_transform_op *a,
 	const struct css_transform_op *b,
 	float t,
+	struct css_calc_holder *holder,
 	struct css_transform_op *out)
 {
 	memset(out, 0, sizeof(*out));
 	out->kind = a->kind;
 	switch (a->kind) {
 	case CSS_TRANSFORM_TRANSLATE:
-		out->length[0] = motion_mix_length(&a->length[0], &b->length[0], t);
-		out->length[1] = motion_mix_length(&a->length[1], &b->length[1], t);
+		out->length[0] = motion_mix_length(&a->length[0], &b->length[0], t, holder);
+		out->length[1] = motion_mix_length(&a->length[1], &b->length[1], t, holder);
 		out->number[0] = motion_lerp(a->number[0], b->number[0], t);
 		break;
 	case CSS_TRANSFORM_SCALE:
@@ -1818,6 +1828,7 @@ motion_mix_ops(
 	const struct motion_value *a,
 	const struct motion_value *b,
 	float t,
+	struct css_calc_holder *holder,
 	struct css_transform_op *out)
 {
 	struct css_transform_op identity[CSS_TRANSFORMS];
@@ -1848,7 +1859,7 @@ motion_mix_ops(
 			return motion_mix_matrix(a, b, t, out);
 	}
 	for (index = 0; index < count; index++)
-		motion_mix_op(&left[index], &right[index], t, &out[index]);
+		motion_mix_op(&left[index], &right[index], t, holder, &out[index]);
 	return count;
 }
 
@@ -1857,11 +1868,12 @@ static struct css_length
 motion_mix_track_length(
 	const struct css_length *a,
 	const struct css_length *b,
-	float t)
+	float t,
+	struct css_calc_holder *holder)
 {
 	struct css_length out;
 
-	out = motion_mix_length_kept(a, b, t, 1);
+	out = motion_mix_length_kept(a, b, t, 1, holder);
 	if (out.unit == CSS_UNIT_PX && out.value < 0.0f)
 		out.value = 0.0f;
 	return out;
@@ -1877,6 +1889,7 @@ motion_mix_tracks(
 	const struct motion_value *a,
 	const struct motion_value *b,
 	float t,
+	struct css_calc_holder *holder,
 	struct css_track *tracks)
 {
 	const struct css_track *from;
@@ -1897,11 +1910,11 @@ motion_mix_tracks(
 		if (from->kind == CSS_TRACK_FR)
 			tracks[index].fr = fmaxf(0.0f, motion_lerp(from->fr, to->fr, t));
 		if (from->kind == CSS_TRACK_LENGTH || from->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
-			tracks[index].size = motion_mix_track_length(&from->size, &to->size, t);
-			tracks[index].computed_maximum = motion_mix_track_length(&from->computed_maximum, &to->computed_maximum, t);
+			tracks[index].size = motion_mix_track_length(&from->size, &to->size, t, holder);
+			tracks[index].computed_maximum = motion_mix_track_length(&from->computed_maximum, &to->computed_maximum, t, holder);
 		}
 		if (from->minimum_rule == CSS_TRACK_MINIMUM_LENGTH)
-			tracks[index].minimum = motion_mix_track_length(&from->minimum, &to->minimum, t);
+			tracks[index].minimum = motion_mix_track_length(&from->minimum, &to->minimum, t, holder);
 	}
 	return index;
 }
@@ -2070,6 +2083,7 @@ motion_mix(
 	const struct motion_value *b,
 	float t,
 	uint32_t color,
+	struct css_calc_holder *holder,
 	struct motion_value *out,
 	struct motion_buffer *buffer)
 {
@@ -2083,14 +2097,14 @@ motion_mix(
 	out->translate[1].unit = CSS_UNIT_PX;
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
-		out->count = motion_mix_ops(a, b, t, buffer->ops);
+		out->count = motion_mix_ops(a, b, t, holder, buffer->ops);
 		out->ops = out->count > 0 ? buffer->ops : NULL;
 		out->set = a->set || b->set;
 		break;
 	case CSS_MOTION_TRANSLATE:
 		out->own = a->own | b->own;
-		out->translate[0] = motion_mix_length(&a->translate[0], &b->translate[0], t);
-		out->translate[1] = motion_mix_length(&a->translate[1], &b->translate[1], t);
+		out->translate[0] = motion_mix_length(&a->translate[0], &b->translate[0], t, holder);
+		out->translate[1] = motion_mix_length(&a->translate[1], &b->translate[1], t, holder);
 		out->translate_z = motion_lerp(a->translate_z, b->translate_z, t);
 		break;
 	case CSS_MOTION_SCALE:
@@ -2112,7 +2126,7 @@ motion_mix(
 		break;
 	case MOTION_GRID_COLUMNS:
 	case MOTION_GRID_ROWS:
-		out->track_count = motion_mix_tracks(a, b, t, buffer->tracks);
+		out->track_count = motion_mix_tracks(a, b, t, holder, buffer->tracks);
 		out->tracks = out->track_count > 0 ? buffer->tracks : NULL;
 		out->keyword = t < 0.5f ? a->keyword : b->keyword;
 		break;
@@ -2141,14 +2155,14 @@ motion_mix(
 				if (a->edges[index].unit == CSS_UNIT_AUTO || b->edges[index].unit == CSS_UNIT_AUTO)
 					out->edges[index] = t < 0.5f ? a->edges[index] : b->edges[index];
 				else
-					out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t);
+					out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
 			}
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_RADIUS) {
 			/* Each radius as a length; one of pixels or of a percentage alone is held at 0 (a timing function may overshoot). */
 			for (index = 0; index < 2; index++) {
-				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t);
+				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
 				if (out->edges[index].value < 0.0f &&
 				    (out->edges[index].unit == CSS_UNIT_PX || out->edges[index].offset == 0.0f))
 					out->edges[index].value = 0.0f;
@@ -2195,7 +2209,7 @@ motion_mix(
 			}
 			break;
 		}
-		out->length = motion_mix_length_kept(&a->length, &b->length, t, motion_lengths[channel - MOTION_LENGTH_FIRST].nonnegative);
+		out->length = motion_mix_length_kept(&a->length, &b->length, t, motion_lengths[channel - MOTION_LENGTH_FIRST].nonnegative, holder);
 		if (motion_lengths[channel - MOTION_LENGTH_FIRST].nonnegative && (out->length.unit == CSS_UNIT_PX || out->length.unit == CSS_UNIT_NUMBER) &&
 		    out->length.value < 0.0f)
 			out->length.value = 0.0f;
@@ -2560,6 +2574,7 @@ css_motions_destroy(
 			motion_record_free(motions->slots[index]);
 	}
 	free(motions->slots);
+	css_calc_kept_release(&motions->calc_holder);
 	free(motions);
 }
 
@@ -2573,6 +2588,7 @@ motion_current(
 	const struct motion_run *run,
 	double now,
 	uint32_t color,
+	struct css_calc_holder *holder,
 	struct motion_value *out,
 	struct motion_buffer *buffer)
 {
@@ -2604,7 +2620,7 @@ motion_current(
 			*out = eased < 0.5f ? run->from : run->to;
 		return;
 	}
-	motion_mix(channel, &run->from, &run->to, eased, color, out, buffer);
+	motion_mix(channel, &run->from, &run->to, eased, color, holder, out, buffer);
 }
 
 /*
@@ -2666,6 +2682,7 @@ motion_current_color(
 static int
 motion_channel_apply(
 	struct motion_channel *channel,
+	struct css_calc_holder *holder,
 	int kind,
 	struct css_intern *intern,
 	struct css_style *style,
@@ -2717,7 +2734,7 @@ motion_channel_apply(
 		/* The animation's value is the style's: it is no change of the cascade's, and no transition runs from or to it. */
 		motion_run_free(channel->run);
 		channel->run = NULL;
-		error = motion_keep(&channel->last, &base);
+		error = motion_keep(&channel->last, &base, holder);
 		if (error != 0)
 			return error;
 		channel->has_last = 1;
@@ -2735,7 +2752,7 @@ motion_channel_apply(
 		base.color = style->color;
 	if (!channel->has_last) {
 		/* The first time the element is seen: there is no value to change from. */
-		error = motion_keep(&channel->last, &base);
+		error = motion_keep(&channel->last, &base, holder);
 		if (error != 0)
 			return error;
 		channel->has_last = 1;
@@ -2759,7 +2776,7 @@ motion_channel_apply(
 		 * the value before through its delay.
 		 */
 		if (run != NULL)
-			motion_current(kind, run, now, style->color, &from, &buffer);
+			motion_current(kind, run, now, style->color, holder, &from, &buffer);
 		else
 			from = channel->last;
 		smooth = motion_interpolable(kind, &from, &base);
@@ -2768,9 +2785,9 @@ motion_channel_apply(
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL)
 				return ENOMEM;
-			error = motion_keep(&fresh->from, &from);
+			error = motion_keep(&fresh->from, &from, holder);
 			if (error == 0)
-				error = motion_keep(&fresh->to, &base);
+				error = motion_keep(&fresh->to, &base, holder);
 			if (error != 0) {
 				motion_run_free(fresh);
 				return error;
@@ -2788,7 +2805,7 @@ motion_channel_apply(
 			 * A value that only follows an animation's step (an ancestor's font-size, say) starts no transition: the one that
 			 * runs keeps its time and runs on to the new value.
 			 */
-			error = motion_keep(&run->to, &base);
+			error = motion_keep(&run->to, &base, holder);
 			if (error != 0)
 				return error;
 		} else if (run != NULL) {
@@ -2797,7 +2814,7 @@ motion_channel_apply(
 		}
 	}
 	if (channel->moved) {
-		error = motion_keep(&channel->last, &base);
+		error = motion_keep(&channel->last, &base, holder);
 		if (error != 0)
 			return error;
 	}
@@ -2811,7 +2828,7 @@ motion_channel_apply(
 		channel->run = NULL;
 		return 0;
 	}
-	motion_current(kind, run, now, style->color, &from, &buffer);
+	motion_current(kind, run, now, style->color, holder, &from, &buffer);
 	return motion_put(intern, style, kind, &from);
 }
 
@@ -3096,6 +3113,7 @@ motion_rezoom(
 static int
 motion_channels_take(
 	const struct css_motions *motions,
+	struct css_calc_holder *holder,
 	struct motion_record *record,
 	const struct css_style *before,
 	const struct css_style *style,
@@ -3145,7 +3163,7 @@ motion_channels_take(
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		motion_get(before, kind, &was);
 		motion_target(before, kind, &was);
-		error = motion_keep(&record->channel[kind].last, &was);
+		error = motion_keep(&record->channel[kind].last, &was, holder);
 		if (error != 0)
 			return error;
 		record->channel[kind].has_last = 1;
@@ -3213,7 +3231,7 @@ css_motions_apply(
 		if (record->channel == NULL)
 			return ENOMEM;
 	} else if (record->channel == NULL) {
-		error = motion_channels_take(motions, record, before, style, items, ticked, starting);
+		error = motion_channels_take(motions, &motions->calc_holder, record, before, style, items, ticked, starting);
 		if (error != 0)
 			return error;
 	}
@@ -3228,7 +3246,7 @@ css_motions_apply(
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, MOTION_DISPLAY);
 		run = record->channel[MOTION_DISPLAY].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
-		error = motion_channel_apply(&record->channel[MOTION_DISPLAY], MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
+		error = motion_channel_apply(&record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
 		if (error != 0)
 			return error;
 		if (live && record->channel[MOTION_DISPLAY].run == NULL)
@@ -3257,7 +3275,7 @@ css_motions_apply(
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, kind);
 		run = record->channel[kind].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
-		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, ticked, now);
+		error = motion_channel_apply(&record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now);
 		if (error != 0)
 			return error;
 		if (live && record->channel[kind].run == NULL)
@@ -4544,6 +4562,7 @@ css_motion_style_mix(
 	const struct css_style *b,
 	float t,
 	struct css_intern *intern,
+	struct css_calc_holder *holder,
 	struct css_style *out)
 {
 	struct motion_buffer buffer;
@@ -4553,7 +4572,7 @@ css_motion_style_mix(
 
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
-	motion_mix(channel, &left, &right, t, a->color, &mixed, &buffer);
+	motion_mix(channel, &left, &right, t, a->color, holder, &mixed, &buffer);
 	return motion_put(intern, out, channel, &mixed);
 }
 
