@@ -20,11 +20,11 @@
  * longer traced, its threads are marked to take back the stepping and the
  * debug points (the tracer touches no task), and it is a child of the parent
  * it was taken from, running again when the tracer had stopped it.  Where
- * that parent is gone, init takes it.  A zombie goes back to its parent, which
- * is told of it with SIGCHLD.  The SIGSTOP
- * an attach sent, when it is still pending, is dropped before the resume.  For
- * a parent that exits, the one that takes its children takes its place as the
- * parent a traced process goes back to.
+ * that parent is gone, init takes it, or the kernel process when there is no
+ * init.  A zombie goes back to its parent, which is told of it with SIGCHLD.
+ * The SIGSTOP an attach sent, when it is still pending, is dropped before the
+ * resume.  For a parent that exits, the one that takes its children takes its
+ * place as the parent a traced process goes back to.
  *
  * It checks what a marked thread then does: it takes its settings back before
  * it counts in the next stop, so those the next tracer sets stay; a SIGTRAP
@@ -1512,6 +1512,24 @@ test_tracer_ends_no_parent(void)
 	CHECK(chld_to(&shell_fx.process) == 0);
 }
 
+/* Without an init, the kernel process takes the tracee and reaps it by itself. */
+static void
+test_tracer_ends_no_init(void)
+{
+	world_init();
+	attach_and_stop();
+	tracee_fx.process.trace_parent = NULL;
+	init_fx.process.state = PROCESS_ZOMBIE;
+	run_exit(&tracer_fx);
+	check_let_go();
+	CHECK(tracee_fx.process.parent == &process0);
+	CHECK(has_child(&process0, &tracee_fx.process));
+	CHECK((tracee_fx.process.flags & PROCESS_AUTOREAP) != 0);
+
+	/* The other cases begin with a kernel process that has no child. */
+	process0.children = NULL;
+}
+
 /* A parent asks for the tracee by any selector; a selector that matches nothing finds nothing. */
 static void
 test_wait_selectors(void)
@@ -2312,6 +2330,7 @@ main(void)
 	test_tracer_ignores_chld();
 	test_tracer_ends_with_held_exit();
 	test_tracer_ends_no_parent();
+	test_tracer_ends_no_init();
 	test_wait_selectors();
 	test_sleeping_parent();
 	test_parent_exiting_when_tracee_ends();

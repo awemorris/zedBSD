@@ -864,6 +864,16 @@ test_late_continue(void)
 		CHECK(stops == 1);
 	}
 
+	/* A stop signal that is dropped leaves the older stop to the late SIGCONT. */
+	case_name = "late, dropped";
+	world_init();
+	other_thread_stops(SIGTSTP);
+	target.continue_sequence++;
+	CHECK(signal_send_process(&target, SIGTSTP) == 0);
+	target.flags |= PROCESS_PGRP_ORPHANED;
+	signal_deliver_on_user_return();
+	CHECK(target.stop_continue_sequence != target.continue_sequence);
+
 	/* A traced process stops for its tracer to be shown the SIGCONT itself. */
 	case_name = "late, traced";
 	world_init();

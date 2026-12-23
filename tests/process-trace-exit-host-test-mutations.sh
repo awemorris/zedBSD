@@ -4,13 +4,13 @@
 #   sh tests/process-trace-exit-host-test-mutations.sh [WORKDIR]
 #
 # It covers how a change of session or group, and the end of a tracer, look
-# for orphaned process groups, and what counts there as a stopped member.  Each mutation changes
-# one thing in a copy of src/kern/proc/process.c; the test, built against the
-# copy, must FAIL (its log holds a "FAIL" line; a build that fails does not
-# count as killed).  Prints `omN: KILLED` or `omN: SURVIVED` and a last line
-# with the count; exits 1 if any mutation survived, did not apply, or did not
-# build.  The unmutated source must PASS first.  The
-# tree's source is not changed.
+# for orphaned process groups, what counts there as a stopped member, and who
+# takes what a tracer leaves.  Each mutation changes one thing in a copy of
+# src/kern/proc/process.c; the test, built against the copy, must FAIL (its log
+# holds a "FAIL" line; a build that fails does not count as killed).  Prints
+# `omN: KILLED` or `omN: SURVIVED` and a last line with the count; exits 1 if
+# any mutation survived, did not apply, or did not build.  The unmutated source
+# must PASS first.  The tree's source is not changed.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -119,6 +119,10 @@ mutate om12 '	process_group_recheck_locked(child->session, child->pgrp, 1);
 	/* Reports that a process was let go. */' '	process_group_recheck_locked(child->session, child->pgrp, 0);
 
 	/* Reports that a process was let go. */'
+# om13: the kernel process takes a child without the mark that has it reaped.
+mutate om13 '		if (adopter != &process0) {
+			trace_reparent_locked(child, adopter);' '		if (1) {
+			trace_reparent_locked(child, adopter);'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]
