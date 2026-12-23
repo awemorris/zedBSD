@@ -27272,8 +27272,8 @@ cascade_name_note(
  * instead: all there is to be restyled already, the walks since the style pass last took the marks used up what they may look at
  * together, or the tree is too deep or too large.  A walk again from the same element before the style pass, with the tree in the
  * same shape, marks nothing when its keys are among those the first one marked by (those marks are there still), and restyles all
- * there otherwise: walking the same elements again and again would cost more than restyling them once.  So does a walk whose
- * keys a walk from an element above marked by: what it would look at was looked at then.
+ * there otherwise: walking the same elements again and again would cost more than restyling them once.  A walk whose keys a walk
+ * from an element above marked by marks nothing either: what it would look at was looked at then.
  */
 static void
 cascade_name_walks(
