@@ -1740,7 +1740,7 @@ int layout_ruby_measure(struct layout_tree *tree, struct layout_box *box, layout
 int layout_ruby_text(struct layout_tree *tree, struct layout_box *box, layout_unit room, layout_unit width);
 layout_unit layout_ruby_share(int align, size_t gaps, layout_unit room, layout_unit edge);
 int layout_ruby_em(const struct layout_tree *tree, const struct layout_fragment *fragment, layout_unit *over, layout_unit *under);
-int layout_ruby_line_em(const struct layout_tree *tree, const struct layout_line *line, size_t first, size_t end, int *found, layout_unit *over, layout_unit *under);
+int layout_ruby_line_em(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, size_t first, size_t end, int *found, layout_unit *over, layout_unit *under);
 int layout_ruby_text_extent(const struct layout_tree *tree, const struct layout_box *box, layout_unit *over, layout_unit *under);
 layout_unit layout_ruby_baseline(const struct layout_box *box);
 int layout_ruby_ends_space(const struct layout_box *box);

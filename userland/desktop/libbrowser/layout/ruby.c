@@ -251,13 +251,15 @@ layout_ruby_em(
 /*
  * Measures how far the em boxes of fragments [first, end) of a line reach over and under its baseline.
  *
- * The edges are left out, a fragment's emphasis marks reach with it, and
- * its vertical shift counts.  found says whether there was any fragment;
- * when there was none, both reaches are 0.
+ * The edges are left out, a fragment's emphasis marks reach with it (those
+ * of the style layout_emphasis_style gives with first_line_block), and its
+ * vertical shift counts.  found says whether there was any fragment; when
+ * there was none, both reaches are 0.
  */
 int
 layout_ruby_line_em(
 	const struct layout_tree *tree,
+	const struct layout_box *first_line_block,
 	const struct layout_line *line,
 	size_t first,
 	size_t end,
@@ -266,6 +268,7 @@ layout_ruby_line_em(
 	layout_unit *under)
 {
 	const struct layout_fragment *fragment;
+	const struct css_style *style;
 	layout_unit up;
 	layout_unit down;
 	layout_unit mark_up;
@@ -290,7 +293,8 @@ layout_ruby_line_em(
 			return error;
 
 		/* Its emphasis marks, past which an annotation or another line stands. */
-		error = layout_emphasis_reach(tree, fragment->box->style, fragment, &mark_up, &mark_down);
+		style = layout_emphasis_style(first_line_block, fragment->box);
+		error = layout_emphasis_reach(tree, style, fragment, &mark_up, &mark_down);
 		if (error != 0)
 			return error;
 		if (mark_up > up)
@@ -328,7 +332,7 @@ layout_ruby_text_extent(
 	*over = 0;
 	*under = 0;
 	if (box->line_count != 0) {
-		error = layout_ruby_line_em(tree, &box->lines[0], 0, box->lines[0].fragment_count, &found, over, under);
+		error = layout_ruby_line_em(tree, box, &box->lines[0], 0, box->lines[0].fragment_count, &found, over, under);
 		if (error != 0)
 			return error;
 	}

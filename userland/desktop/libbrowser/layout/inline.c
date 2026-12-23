@@ -440,15 +440,15 @@ static void inline_ruby_spread(struct inline_cutter *cutter, struct layout_box *
 static void inline_ruby_overhang(struct inline_piece *pieces, size_t count);
 static layout_unit inline_ruby_reach(const struct inline_piece *beside, const struct layout_box *ruby, const struct layout_box *text, layout_unit room);
 static void inline_ruby_widths(struct inline_piece *pieces, size_t start, size_t index, size_t count, int line_content, layout_unit line_width, layout_unit *x);
-static int inline_ruby_stack(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct layout_line *line, struct inline_ruby_column **columns, size_t *count, layout_unit *over, layout_unit *under);
+static int inline_ruby_stack(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, int first_line, const struct layout_line *line, struct inline_ruby_column **columns, size_t *count, layout_unit *over, layout_unit *under);
 static int inline_ruby_columns(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct layout_line *line, struct inline_ruby_column **columns, size_t *count);
 static void inline_ruby_column(const struct inline_piece *pieces, const struct layout_line *line, size_t gap, size_t gap_piece, size_t slot, size_t slot_piece, struct inline_ruby_column *column);
-static int inline_ruby_levels(struct layout_tree *tree, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, layout_unit *over, layout_unit *under);
-static int inline_ruby_bases(struct layout_tree *tree, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, size_t *levels);
+static int inline_ruby_levels(struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, layout_unit *over, layout_unit *under);
+static int inline_ruby_bases(struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, size_t *levels);
 static int inline_ruby_level(struct layout_tree *tree, struct inline_ruby_column *columns, size_t count, size_t level, int side, layout_unit *over, layout_unit *under);
 static void inline_ruby_grow(struct inline_ruby_column *columns, size_t index, int side, layout_unit *over, layout_unit *under);
-static int inline_ruby_push(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *line, const struct layout_line *above, layout_unit cursor, layout_unit over, layout_unit *push);
-static int inline_ruby_room_under(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *above, layout_unit cursor, layout_unit *room);
+static int inline_ruby_push(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *line, const struct layout_line *above, const struct layout_box *above_first_line, layout_unit cursor, layout_unit over, layout_unit *push);
+static int inline_ruby_room_under(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *above, const struct layout_box *above_first_line, layout_unit cursor, layout_unit *room);
 static void inline_ruby_place(const struct layout_line *line, const struct inline_ruby_column *columns, size_t count);
 static int inline_vertical_simple(const struct layout_box *box, int depth, int mode, int direction);
 static layout_unit inline_vertical_room(const struct layout_box *box);
@@ -3749,7 +3749,7 @@ inline_finish_pieces(
 	ruby_over = 0;
 	ruby_under = 0;
 	if (ruby_count != 0 && !box->vertical_inline) {
-		error = inline_ruby_stack(tree, box, pieces, start, end, &line, &columns, &column_count, &ruby_over, &ruby_under);
+		error = inline_ruby_stack(tree, box, pieces, start, end, first_line, &line, &columns, &column_count, &ruby_over, &ruby_under);
 		if (error != 0) {
 			if (nodes != node_room)
 				free(nodes);
@@ -3828,7 +3828,8 @@ inline_finish_pieces(
 	if (lines->count != 0)
 		line_above = wb_vector_at(lines, lines->count - 1U);
 	if (!box->vertical_inline && !box->ruby_text) {
-		error = inline_ruby_push(tree, box, &line, line_above, *cursor, ruby_over, &push);
+		/* The line above is measured by the ::first-line style when it is the block's first. */
+		error = inline_ruby_push(tree, box, &line, line_above, lines->count == 1 ? box : NULL, *cursor, ruby_over, &push);
 		if (error != 0) {
 			free(columns);
 			return error;
@@ -3867,6 +3868,7 @@ inline_ruby_stack(
 	const struct inline_piece *pieces,
 	size_t start,
 	size_t end,
+	int first_line,
 	const struct layout_line *line,
 	struct inline_ruby_column **columns,
 	size_t *count,
@@ -3884,7 +3886,7 @@ inline_ruby_stack(
 	}
 
 	/* Their baselines. */
-	error = inline_ruby_levels(tree, line, *columns, *count, over, under);
+	error = inline_ruby_levels(tree, first_line ? box : NULL, line, *columns, *count, over, under);
 	if (error != 0) {
 		free(*columns);
 		*columns = NULL;
@@ -4010,6 +4012,7 @@ inline_ruby_column(
 static int
 inline_ruby_levels(
 	struct layout_tree *tree,
+	const struct layout_box *first_line_block,
 	const struct layout_line *line,
 	struct inline_ruby_column *columns,
 	size_t count,
@@ -4022,7 +4025,7 @@ inline_ruby_levels(
 	int error;
 
 	/* What each base holds, and how deep it is. */
-	error = inline_ruby_bases(tree, line, columns, count, &levels);
+	error = inline_ruby_bases(tree, first_line_block, line, columns, count, &levels);
 	if (error != 0)
 		return error;
 
@@ -4046,6 +4049,7 @@ inline_ruby_levels(
 static int
 inline_ruby_bases(
 	struct layout_tree *tree,
+	const struct layout_box *first_line_block,
 	const struct layout_line *line,
 	struct inline_ruby_column *columns,
 	size_t count,
@@ -4063,7 +4067,7 @@ inline_ruby_bases(
 		column = &columns[index];
 
 		/* The em boxes of what is in its base. */
-		error = layout_ruby_line_em(tree, line, column->gap + 1U, column->slot, &found, &column->base_over, &column->base_under);
+		error = layout_ruby_line_em(tree, first_line_block, line, column->gap + 1U, column->slot, &found, &column->base_over, &column->base_under);
 		if (error != 0)
 			return error;
 
@@ -4209,6 +4213,7 @@ inline_ruby_push(
 	const struct layout_box *box,
 	const struct layout_line *line,
 	const struct layout_line *above,
+	const struct layout_box *above_first_line,
 	layout_unit cursor,
 	layout_unit over,
 	layout_unit *push)
@@ -4234,7 +4239,7 @@ inline_ruby_push(
 	if (box->border[CSS_TOP] == 0 && box->margin[CSS_TOP] > 0 && !owns)
 		room += box->margin[CSS_TOP];
 	if (above != NULL) {
-		error = inline_ruby_room_under(tree, box, above, cursor, &room);
+		error = inline_ruby_room_under(tree, box, above, above_first_line, cursor, &room);
 		if (error != 0)
 			return error;
 	}
@@ -4248,7 +4253,7 @@ inline_ruby_push(
 	/* The room this line leaves over its text, for the annotations under the line above. */
 	if (above == NULL || above->ruby_under <= 0)
 		return 0;
-	error = layout_ruby_line_em(tree, line, 0, line->fragment_count, &found, &reach, &bottom);
+	error = layout_ruby_line_em(tree, NULL, line, 0, line->fragment_count, &found, &reach, &bottom);
 	if (error != 0)
 		return error;
 	top = over;
@@ -4270,6 +4275,7 @@ inline_ruby_room_under(
 	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct layout_line *above,
+	const struct layout_box *above_first_line,
 	layout_unit cursor,
 	layout_unit *room)
 {
@@ -4280,7 +4286,7 @@ inline_ruby_room_under(
 	int error;
 
 	/* How far the line above's text reaches under its baseline. */
-	error = layout_ruby_line_em(tree, above, 0, above->fragment_count, &found, &up, &bottom);
+	error = layout_ruby_line_em(tree, above_first_line, above, 0, above->fragment_count, &found, &up, &bottom);
 	if (error != 0)
 		return error;
 
