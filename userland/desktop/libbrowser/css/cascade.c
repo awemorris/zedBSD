@@ -293,6 +293,11 @@ struct cascade_ancestor {
 /* How many styles an engine computes with no table before it makes one (an engine that styles a few elements needs none). */
 #define CASCADE_SHARE_WARMUP		64U
 
+/* The pseudo-elements the layout computes a box's style of: each is unknown of a style kept new until it is computed (pseudo_takes). */
+#define CASCADE_PSEUDO_UNKNOWN \
+	((1 << CSS_PSEUDO_ELEMENT_BEFORE) | (1 << CSS_PSEUDO_ELEMENT_AFTER) | (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER) | \
+	    (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE) | (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT) | (1 << CSS_PSEUDO_ELEMENT_BACKDROP))
+
 /*
  * The most selectors a style is remembered with (the ones that looked at more than the key), the most classes of a key,
  * attributes of a key and their characters.
@@ -443,6 +448,8 @@ struct cascade_work {
 	/* The pseudo-element being styled (CSS_PSEUDO_ELEMENT_NONE for the element itself), and the bits of those some rule gives the element. */
 	int pseudo_wanted;
 	int pseudo_seen;
+	/* Set while a declaration takes a value of the parent's by an explicit inherit (css_engine_compute_pseudo clears it first and reads it). */
+	int pseudo_took;
 	/* While an element is styled: the sum over the selectors of its pseudo-elements that match it (css_style.pseudo_rules). */
 	uint32_t pseudo_rules_seen;
 	/* The view transition pseudo-element being styled: its name, its classes, and whether selectors' names count. */
@@ -849,6 +856,11 @@ struct cascade_cached {
 	int contained;
 	/* The style took a value of the parent's that only an explicit inherit passes on (css_cascade_record). */
 	int takes;
+	/*
+	 * The element's pseudo-elements (bits of 1 << CSS_PSEUDO_ELEMENT_*) whose styles took such a value of its style, as last
+	 * computed (css_engine_compute_pseudo); CASCADE_PSEUDO_UNKNOWN's are set until each is computed of the kept style.
+	 */
+	int pseudo_takes;
 	/* The element's styles were invalidated: the kept style is the one to compare the new one with. */
 	int stale;
 	/* It was invalidated only because animations or transitions moved (its own, or those of what it inherits from). */
@@ -1109,7 +1121,7 @@ static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
-static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root);
+static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_counted_mark(struct dom_element *element, unsigned features);
@@ -2908,6 +2920,7 @@ css_engine_commit(
 	int same;
 	int error;
 	int hidden;
+	int pseudo_takes;
 	size_t at;
 
 	/* Only the thread that holds the lend computes styles. */
@@ -3026,9 +3039,10 @@ css_engine_commit(
 					outcome = CASCADE_LOG_BOXLESS;
 				} else {
 					outcome = CASCADE_LOG_CHANGED;
+					pseudo_takes = (cached->pseudo_takes & style->pseudo_elements) != 0;
 					paint_only = engine->painted != NULL &&
-					    (css_style_paint_only(cached->style, style, cascade_element_root(element)) || cascade_svg_drawn(element) ||
-					    cascade_img_shown(element, cached->style, style, cascade_element_root(element)));
+					    (css_style_paint_only(cached->style, style, cascade_element_root(element), pseudo_takes) || cascade_svg_drawn(element) ||
+					    cascade_img_shown(element, cached->style, style, cascade_element_root(element), pseudo_takes));
 					if (paint_only)
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
@@ -3687,10 +3701,13 @@ css_style_makes_context(
  * with them (they reach a box only through the properties that use them);
  * and the transform of an element that has one in both (the transform moves
  * the box and what is in it, and scales a box with nothing inside, after
- * everything is laid out: layout_box_patch_paint does that again).  Not when
- * the element has rules for a pseudo-element that makes a box of it (whose
- * style comes from the element's; root tells whether the element is the
- * document's root, the only one a view transition's are made of), nor when
+ * everything is laid out: layout_box_patch_paint does that again).  An
+ * element with rules for a pseudo-element that makes a box of it (whose
+ * style comes from the element's) takes such a change only when that style
+ * stays as it was: the element is not the document's root (root: the only
+ * one a view transition's are made of), its rules are the same, nothing it
+ * inherits changed, and it took nothing by an explicit inherit
+ * (pseudo_takes).  Not when
  * the shadows come or go, or a background color or an outline of an element
  * that may have an inline box (an inline box's line records the
  * boxes it paints one of them for), nor when the opacity makes
@@ -3712,13 +3729,26 @@ int
 css_style_paint_only(
 	const struct css_style *kept,
 	const struct css_style *style,
-	int root)
+	int root,
+	int pseudo_takes)
 {
 	struct css_style mixed;
+	int boxes;
+	int passes;
 
-	/* Neither has a pseudo-element's rules. */
-	if (cascade_pseudo_boxes(kept, root) != 0 || cascade_pseudo_boxes(style, root) != 0)
-		return 0;
+	/*
+	 * Neither has a pseudo-element's rules, or both have the same ones and their boxes stay as they are: not the root's (a view
+	 * transition's are made of it), nothing they inherit changed (cascade_style_passes_same), and none of them took a value of
+	 * the element's by an explicit inherit (pseudo_takes).
+	 */
+	boxes = cascade_pseudo_boxes(kept, root) != 0 || cascade_pseudo_boxes(style, root) != 0;
+	if (boxes) {
+		if (root != 0 || pseudo_takes != 0 || kept->pseudo_elements != style->pseudo_elements)
+			return 0;
+		passes = cascade_style_passes_same(kept, style);
+		if (!passes)
+			return 0;
+	}
 
 	/* What the layout reads of them: whether there is a background or a shadow, and whether the box makes a stacking context. */
 	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0) ||
@@ -4047,7 +4077,8 @@ cascade_img_shown(
 	const struct dom_element *element,
 	const struct css_style *kept,
 	const struct css_style *style,
-	int root)
+	int root,
+	int pseudo_takes)
 {
 	struct css_style shown;
 
@@ -4055,7 +4086,7 @@ cascade_img_shown(
 		return 0;
 	memcpy(&shown, style, sizeof(shown));
 	shown.visibility = kept->visibility;
-	return css_style_paint_only(kept, &shown, root);
+	return css_style_paint_only(kept, &shown, root, pseudo_takes);
 }
 
 /* Tells whether an element is an SVG use, whose copy of what it names inherits its custom properties too. */
@@ -4344,15 +4375,26 @@ css_engine_compute_pseudo(
 	const struct css_style *element_style,
 	struct css_style *style)
 {
+	struct cascade_cached *cached;
 	int error;
 
 	/* Only the thread that holds the lend computes styles. */
 	assert(!cascade_compute_forbidden);
 
 	/* The pseudo-element's rules, and its paint color (it inherits its owner's, even if visited). */
+	engine->work.pseudo_took = 0;
 	error = cascade_compute_painted(engine, element, element_style, style, pseudo);
 	if (error != 0)
 		return error;
+
+	/* Whether it took a value of the element's by an explicit inherit, for the element's next change (css_style_paint_only). */
+	cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
+	if (cached != NULL && cached->element == element) {
+		if (engine->work.pseudo_took)
+			cached->pseudo_takes |= 1 << pseudo;
+		else
+			cached->pseudo_takes &= ~(1 << pseudo);
+	}
 
 	/*
 	 * A ::before's, an ::after's or a ::backdrop's running transitions show their values now in place of the cascade's.  One that
@@ -14934,6 +14976,7 @@ cascade_style_keep(
 	slot->style = copy;
 	slot->contained = contained;
 	slot->takes = takes;
+	slot->pseudo_takes = CASCADE_PSEUDO_UNKNOWN;
 	slot->stale = 0;
 	slot->ticked = 0;
 	slot->share_token = 0;
@@ -16758,8 +16801,11 @@ cascade_apply(
 		 * A value only the explicit keyword takes: a change of the parent's reaches this style (cascade_style_passes_same).
 		 * Not box-sizing's, which many sheets inherit everywhere and which is compared with the inherited values there.
 		 */
-		if (!inherited && value->kind == CSS_VALUE_INHERIT && property != CSS_PROP_BOX_SIZING && engine->work.record != NULL)
-			engine->work.record->takes = 1;
+		if (!inherited && value->kind == CSS_VALUE_INHERIT && property != CSS_PROP_BOX_SIZING) {
+			engine->work.pseudo_took = 1;
+			if (engine->work.record != NULL)
+				engine->work.record->takes = 1;
+		}
 
 		/* Explicit inheritance and inherited unset take the parent value. */
 		if (value->kind == CSS_VALUE_INHERIT || inherited) {
@@ -19804,6 +19850,37 @@ cascade_animation_given_mask(
 	}
 }
 
+/* Tells whether an @keyframes rule sets a property that is not the transform (translate, scale, rotate) or the opacity. */
+static int
+cascade_animation_unfollowed(
+	const struct css_keyframes_rule *rule)
+{
+	size_t index;
+	size_t declaration;
+	int property;
+	int channel;
+	int group;
+
+	/* Each declaration of each keyframe. */
+	for (index = 0; index < rule->frame_count; index++) {
+		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
+			property = rule->frames[index].declarations[declaration].property;
+			if (property == CSS_PROP_OPACITY || property == CSS_PROP_ANIMATION_TIMING_FUNCTION || property == CSS_PROP_ANIMATION_COMPOSITION)
+				continue;
+			channel = cascade_animation_channel_of(property);
+			if (channel >= 0)
+				continue;
+			group = cascade_animation_group(property);
+			if (group == CSS_PROP_ROTATE_X)
+				continue;
+			return 1;
+		}
+	}
+
+	/* The transform and the opacity alone. */
+	return 0;
+}
+
 /*
  * Applies the opacity and the transform, translate and scale an @keyframes animation (the index of its name) gives by the page's
  * clock (the table of the element's motions keeps when the animation began), and tells the table whether the page is to go on asking
@@ -19830,6 +19907,7 @@ cascade_animation_clocked(
 	struct css_motion_mask mask;
 	int moves;
 	int more;
+	int unfollowed;
 
 	/* The alternate cascade for a visited link is thrown away but its color, so it takes no part in the clock. */
 	*got = 0;
@@ -19854,6 +19932,13 @@ cascade_animation_clocked(
 	if (*got)
 		cascade_animation_given_mask(engine, style, rule, &mask);
 	css_motions_animation_apply(engine->motions, element, pseudo, index, &mask, (moves & 1) != 0 ? 1 : moves);
+
+	/* A pseudo-element's box takes a new transform and opacity without a layout, and nothing else. */
+	if (*got && pseudo != CSS_PSEUDO_ELEMENT_NONE) {
+		unfollowed = cascade_animation_unfollowed(rule);
+		if (unfollowed)
+			css_motions_animation_unfollowed(engine->motions, element, pseudo);
+	}
 	free(work);
 	return 1;
 }
