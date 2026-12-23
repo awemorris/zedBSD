@@ -1750,10 +1750,12 @@ view_process_round(
 	if (view->page == NULL)
 		return;
 
-	/* A page the scripts, the images and the media left as it was needs nothing more. */
+	/* A page the scripts, the images and the media left as it was, and where it was, needs nothing more. */
 	changed = page_needs_layout(view->page);
 	if (!changed)
 		changed = page_needs_paint(view->page);
+	if (!changed)
+		changed = view->page->scroll_requested;
 	if (!changed)
 		return;
 
@@ -5195,11 +5197,13 @@ view_rendering_checkpoint(
 	if (view->page == NULL)
 		return 0;
 
-	/* A URL they gave the page is the view's; a page they left as it was needs nothing more. */
+	/* A URL they gave the page is the view's; a page they left as it was, and where it was, needs nothing more. */
 	moved = view_update_location(view);
 	changed = page_needs_layout(view->page);
 	if (!changed)
 		changed = page_needs_paint(view->page);
+	if (!changed)
+		changed = view->page->scroll_requested;
 	if (!changed)
 		return moved;
 
