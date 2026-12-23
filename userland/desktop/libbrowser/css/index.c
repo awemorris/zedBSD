@@ -557,9 +557,11 @@ index_features_selector(
 					break;
 				case CSS_PSEUDO_DEFAULT:
 				case CSS_PSEUDO_INDETERMINATE:
+					*features |= CASCADE_FEATURE_FORM;
+					break;
 				case CSS_PSEUDO_VALID:
 				case CSS_PSEUDO_INVALID:
-					*features |= CASCADE_FEATURE_FORM;
+					*features |= CASCADE_FEATURE_FORM | CASCADE_FEATURE_VALIDITY;
 					break;
 				default:
 					break;

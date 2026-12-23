@@ -207,6 +207,7 @@ page_selector_engine(
 	}
 
 	/* Succeeded: the engine, told of the active view transition and the color scheme. */
+	css_engine_set_control_check(page->query_css, bind_control_check, NULL);
 	css_engine_set_view_transition(page->query_css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->query_css, page->dark);
 	css_engine_set_screen(page->query_css, (float)page->screen_width, (float)page->screen_height);

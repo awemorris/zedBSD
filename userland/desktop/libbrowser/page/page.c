@@ -150,6 +150,7 @@ static void page_svg_references_mark(struct page *page);
 static void page_layout_count(struct page *page);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
+static int page_control_validity(void *context, struct dom_element *element);
 static int page_style_visit(void *context, struct dom_node *node, unsigned bits);
 static int page_style_covered(const struct page_style_pass *pass, const struct dom_node *node);
 static int page_styles_reusable(const struct page *page);
@@ -420,6 +421,7 @@ page_destroy(
 	if (page->document != NULL) {
 		page->document->change_scope = NULL;
 		page->document->change_removed = NULL;
+		page->document->control_validity = NULL;
 	}
 	css_engine_destroy(page->css);
 	css_engine_destroy(page->retired_css);
@@ -2454,6 +2456,7 @@ page_engine_fresh(
 	if (error == 0) {
 		if (page->visited_urls.count != 0)
 			css_engine_set_visited_lookup(page->css, page_link_visited, page);
+		css_engine_set_control_check(page->css, bind_control_check, NULL);
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
 		page_update_color_scheme(page);
@@ -6404,6 +6407,26 @@ page_change_removed(
 }
 
 /*
+ * Tells how a control of the document stands to the :valid and :invalid of
+ * the sheets, for a change of it to be told only when that changes.  A
+ * sheet that came or changed since the engine was made has every style
+ * computed again by a new one, so what this one is not asked is not missed.
+ */
+static int
+page_control_validity(
+	void *context,
+	struct dom_element *element)
+{
+	struct page *page;
+
+	/* Without an engine nothing is known. */
+	page = context;
+	if (page->css == NULL)
+		return -1;
+	return css_engine_control_validity(page->css, element);
+}
+
+/*
  * Records a successful same-origin child navigation observed by this page.
  * The caller verifies current ownership and origin before recording the URL.
  */
@@ -6768,6 +6791,7 @@ page_gather_styles(
 	page->cache.engines++;
 	if (page->visited_urls.count != 0)
 		css_engine_set_visited_lookup(page->css, page_link_visited, page);
+	css_engine_set_control_check(page->css, bind_control_check, NULL);
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
 	page_update_color_scheme(page);
@@ -6800,6 +6824,8 @@ page_gather_styles(
 	/* The changes recorded so far are in this engine's styles (it computed them whole); a subtree that leaves is dropped from them, and with the cache on the later changes tell what else to drop. */
 	(void)dom_changes_take_style(page->document, NULL, NULL);
 	page->document->change_removed = page_change_removed;
+	page->document->control_validity = page_control_validity;
+	page->document->control_validity_context = page;
 	page->document->change_scope_context = page;
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
 		page->document->change_scope = page_change_scope;
