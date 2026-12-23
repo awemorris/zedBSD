@@ -1124,9 +1124,16 @@ kwl_seat_key(
 	uint32_t others;
 	int tapped;
 	int taken;
+	int secret;
+	int hidden;
+
+	/* A key pressed while a secret is typed is marked, so that its release stays out of the log too. */
+	secret = kwl_input_unknown(server);
+	kwl_secret_key(&server->secret_keys, key, state, secret);
 
 	/* When the key came to the seat, and its event's time (ms), for the key's latency (the per-frame lines). */
-	if (server->log_frames)
+	hidden = kwl_input_key_hidden(server, key);
+	if (server->log_frames && !hidden)
 		printf("KWL KEY in key=%u state=%u time_ms=%u at_us=%llu\n", key, state, time, (unsigned long long)kwl_log_us());
 
 	/* The release of a key a titlebar's field repeats ends the repeat, whatever takes the release (titlebar-shell.c). */
@@ -1334,6 +1341,7 @@ kwl_seat_key_deliver(
 {
 	struct kwl_object *object;
 	uint32_t words[4];
+	int hidden;
 
 	/* A key without focus reaches nobody. */
 	if (server->focus == NULL)
@@ -1358,7 +1366,8 @@ kwl_seat_key_deliver(
 	}
 
 	/* When the key went to the client, for the key's latency (the per-frame lines). */
-	if (server->log_frames)
+	hidden = kwl_input_key_hidden(server, key);
+	if (server->log_frames && !hidden)
 		printf("KWL KEY to=client key=%u state=%u at_us=%llu\n", key, state, (unsigned long long)kwl_log_us());
 
 	/* Succeeded: the focused client has heard the key. */
@@ -1546,6 +1555,7 @@ deliver(
 {
 	struct kwl_server *server;
 	int error;
+	int secret;
 
 	/* A failed client is only waiting for cleanup and hears nothing further. */
 	if (client->fatal)
@@ -1558,9 +1568,11 @@ deliver(
 		return;
 	}
 
-	/* The exit summary counts every queued seat event. */
+	/* The exit summary counts every queued seat event, those of a secret's typing left out. */
 	server = client->server;
-	server->seat_events++;
+	secret = kwl_input_secret(server);
+	if (!secret)
+		server->seat_events++;
 
 	/* Succeeded: the event is queued. */
 	return;
@@ -1754,6 +1766,7 @@ keyboard_keymap(
 	uint32_t size;
 	int descriptor;
 	int error;
+	int secret;
 
 	/* The US XKB keymap (keymap.c, ws035-p078): a read-only descriptor of its file and its size. */
 	words[0] = KEYMAP_XKB_V1;
@@ -1774,8 +1787,10 @@ keyboard_keymap(
 	if (error != 0)
 		return error;
 
-	/* The exit summary counts every queued seat event. */
-	keyboard->client->server->seat_events++;
+	/* The exit summary counts every queued seat event, those of a secret's typing left out. */
+	secret = kwl_input_secret(keyboard->client->server);
+	if (!secret)
+		keyboard->client->server->seat_events++;
 
 	/* Succeeded: the keyboard knows keys arrive as evdev codes. */
 	return 0;

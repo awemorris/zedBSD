@@ -194,7 +194,9 @@ requires, and every object marks its stack as not executable.
 **What the linker reads.** `ld` takes relocatable objects, archives and
 shared objects. The linker indexes an archive by the symbols its members
 define: a member is taken when it defines a symbol that is still undefined
-and is referenced strongly (a weak undefined reference takes no member), and
+and is referenced strongly (a weak undefined reference takes no member; a
+name of hidden, internal or protected visibility is undefined although a
+shared object defines it, for the loader could not find it there), and
 the scan repeats until nothing more is taken, so archives need no particular
 order and may be put in a group. Of a shared object the linker reads the
 dynamic symbol table, and it records the object as a needed library; a shared

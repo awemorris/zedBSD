@@ -104,7 +104,7 @@ static int compose_region_since(struct kwl_server *server, uint64_t frame, uint6
 static void compose_walk_timed(struct kwl_server *server, uint64_t walk, uint64_t replay, unsigned quiet);
 static void compose_want(struct kwl_server *server, enum kwl_render_kind kind);
 static void compose_stalled(struct kwl_server *server);
-static void compose_render_counts(const struct kwl_render_thread *render);
+static void compose_render_counts(const struct kwl_render_thread *render, unsigned secret);
 static void compose_message(struct kwl_server *server, const struct kwl_render_message *message);
 static void compose_completed(struct kwl_server *server, const struct kwl_render_message *message);
 static void compose_frame_presented(struct kwl_server *server, const struct kwl_render_outcome *outcome, uint64_t number);
@@ -125,7 +125,7 @@ static void compose_told_free(struct kwl_compose *compose, struct kwl_frame_told
 static void compose_told_flush(struct kwl_server *server);
 static int compose_heads_showing(const struct kwl_compose *compose);
 static int compose_shown_start(struct kwl_compose *compose);
-static void compose_shown_end(struct kwl_compose *compose);
+static void compose_shown_end(struct kwl_compose *compose, unsigned secret);
 static VkResult compose_op_fence_create(void *context, VkFence *fence);
 static void compose_op_fence_destroy(void *context, VkFence fence);
 static VkResult compose_op_fences_wait(void *context, const VkFence *fences, unsigned count);
@@ -835,6 +835,10 @@ int
 kwl_compose_draw(
 	struct kwl_server *server)
 {
+	char place[KWL_SECRET_PLACE];
+	const char *at;
+	int hidden;
+	int logged;
 	struct kwl_object *windows[KWL_FRAME_WINDOWS];
 	struct kwl_render_job job;
 	struct kwl_compose *compose;
@@ -859,6 +863,7 @@ kwl_compose_draw(
 	unsigned cursor_id;
 	VkResult result;
 	int lost;
+	int secret;
 
 	/* Only with an output not being changed, and while another frame may be drawn now (compose_may_draw). */
 	compose = server->compose;
@@ -876,10 +881,11 @@ kwl_compose_draw(
 		return 0;
 
 	/* How long the frame pacing waited for the windows since the last frame was shown. */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		printf(
 			"KWL LAT pace frame=%llu awaiting=%u waited_ms=%llu wait_ms=%llu\n",
-			(unsigned long long)server->frame + 1U,
+			(unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames),
 			server->awaiting,
 			(unsigned long long)(kwl_milliseconds() - server->frame_done_ms),
 			(unsigned long long)server->frame_wait_ms);
@@ -916,18 +922,22 @@ kwl_compose_draw(
 	subsurfaces = kwl_subsurface_collect(server, windows + all + popups, KWL_FRAME_WINDOWS - all - popups);
 
 	/* The frame's start, when the per-frame lines were asked for (the parts of a frame). */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		/* Identify a client cursor surface and whole-output invalidation in this frame. */
 		cursor_id = 0U;
 		if (server->cursor_surface != NULL)
 			cursor_id = server->cursor_surface->id;
 
+		/* The pointer's place, unsaid while it is one set as a secret was typed (input-secret.c). */
+		hidden = kwl_pointer_hidden(server);
+		at = kwl_secret_place(place, hidden, server->pointer_x, server->pointer_y);
+
 		/* One frame line carries the latest coalesced input instead of flooding the file. */
 		printf(
-			"KWL LAT draw frame=%llu x=%d y=%d input_us=%llu dirty=%u damage=%u cursor=%u opacity=%.3f at_us=%llu\n",
-			(unsigned long long)server->frame + 1U,
-			server->pointer_x,
-			server->pointer_y,
+			"KWL LAT draw frame=%llu%s input_us=%llu dirty=%u damage=%u cursor=%u opacity=%.3f at_us=%llu\n",
+			(unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames),
+			at,
 			(unsigned long long)server->pointer_accepted_us,
 			(unsigned)server->dirty,
 			(unsigned)server->damaged,
@@ -1020,6 +1030,9 @@ kwl_compose_draw(
 	compose->walk_cycles = kwl_cycles() - compose->walk_start_cycles;
 	compose->in_flight++;
 	compose->drawings_given++;
+	secret = kwl_input_secret(server);
+	if (secret)
+		server->secret_drawings++;
 	compose->drawing_open = 0U;
 	compose->flight_ms = kwl_milliseconds();
 	compose->ready_valid = 0U;
@@ -1050,7 +1063,7 @@ kwl_compose_draw(
 	server->dirty = 0;
 	server->damaged = 0;
 	compose->scene.changed = 0U;
-	server->frame++;
+	kwl_count_frame(server);
 	compose->frame_number = server->frame;
 
 	/*
@@ -1069,7 +1082,8 @@ kwl_compose_draw(
 	}
 
 	/* The frame's lines, while its counts are this frame's (--log-frames). */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		compose_log_draws(server);
 		compose_log_passes(server);
 		compose_log_kinds(server);
@@ -1081,14 +1095,15 @@ kwl_compose_draw(
 	/* The first frame after App Home or Wiseview was asked to open or close, logged once (C5, also without --log-frames). */
 	if (server->transition != NULL) {
 		now = kwl_milliseconds();
-		printf("KWL FIRST_FRAME what=%s frame=%llu request_ms=%llu ms=%llu\n", server->transition, (unsigned long long)server->frame,
+		printf("KWL FIRST_FRAME what=%s frame=%llu request_ms=%llu ms=%llu\n", server->transition, (unsigned long long)kwl_log_count(server->frame, server->secret_frames),
 		       (unsigned long long)server->transition_ms, (unsigned long long)(now - server->transition_ms));
 		server->transition = NULL;
 	}
 
 	/* The frame given. */
-	if (server->log_frames)
-		printf("KWL COMPOSE frame=%llu image=%u windows=%u at_ms=%llu\n", (unsigned long long)server->frame, image, count, (unsigned long long)kwl_milliseconds());
+	logged = kwl_log_frames(server);
+	if (logged)
+		printf("KWL COMPOSE frame=%llu image=%u windows=%u at_ms=%llu\n", (unsigned long long)kwl_log_count(server->frame, server->secret_frames), image, count, (unsigned long long)kwl_milliseconds());
 
 	/* Succeeded: one frame is in flight. */
 	return 0;
@@ -1132,6 +1147,7 @@ void
 kwl_compose_poll(
 	struct kwl_server *server)
 {
+	int logged;
 	struct kwl_render_message *messages;
 	struct kwl_render_message *message;
 	struct kwl_compose *compose;
@@ -1177,7 +1193,8 @@ kwl_compose_poll(
 
 	/* The images let go that nothing given uses any more, told with the frames' lines (--log-frames). */
 	destroyed = compose_graves(compose, 0U);
-	if (destroyed != 0U && server->log_frames)
+	logged = kwl_log_frames(server);
+	if (destroyed != 0U && logged)
 		printf("KWL GRAVE destroyed=%u\n", destroyed);
 
 	/* A wait for the thread that lasts is told. */
@@ -1343,9 +1360,9 @@ kwl_compose_close(
 	kwl_compose_task_flush(compose);
 	if (compose->render_started) {
 		kwl_render_stop(&compose->render);
-		compose_shown_end(compose);
+		compose_shown_end(compose, server->secret_drawings != 0U);
 		kwl_compose_poll(server);
-		compose_render_counts(&compose->render);
+		compose_render_counts(&compose->render, server->secret_drawings != 0U);
 		kwl_render_destroy(&compose->render);
 		compose->render_started = 0U;
 	}
@@ -1463,7 +1480,7 @@ kwl_compose_render_start(
 	/* The thread. */
 	error = kwl_render_start(&compose->render);
 	if (error != 0) {
-		compose_shown_end(compose);
+		compose_shown_end(compose, 0U);
 		kwl_render_destroy(&compose->render);
 		return error;
 	}
@@ -4684,6 +4701,8 @@ compose_turn_regions(
 	const VkRect2D *rects,
 	unsigned count)
 {
+	int hidden;
+	int logged;
 	struct kwl_compose *compose;
 	int32_t box[4];
 	int32_t turned[4];
@@ -4726,9 +4745,11 @@ compose_turn_regions(
 		}
 	}
 
-	/* The turn pass's part, for the tests (physical). */
-	if (server->log_frames) {
-		printf("KWL DAMAGE turn frame=%llu rotation=%u rects=%u", (unsigned long long)server->frame + 1U, compose->turn.rotation, drawn->present_count);
+	/* The turn pass's part, for the tests (physical); not where the pointer's place is unsaid. */
+	logged = kwl_log_frames(server);
+	hidden = kwl_pointer_hidden(server);
+	if (logged && !hidden) {
+		printf("KWL DAMAGE turn frame=%llu rotation=%u rects=%u", (unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames), compose->turn.rotation, drawn->present_count);
 		for (index = 0U; index < drawn->present_count; index++) {
 			printf(" %d,%d,%u,%u", drawn->present_rects[index].offset.x, drawn->present_rects[index].offset.y, drawn->present_rects[index].extent.width,
 			    drawn->present_rects[index].extent.height);
@@ -4798,6 +4819,8 @@ compose_region_since(
 	VkRect2D *rects,
 	unsigned *rect_count)
 {
+	int hidden;
+	int logged;
 	struct kwl_compose *compose;
 	int32_t list[KWL_DAMAGE_RECTS][4];
 	int32_t box[4];
@@ -4885,11 +4908,15 @@ compose_region_since(
 	region->extent.width = (uint32_t)(box[2] - box[0]);
 	region->extent.height = (uint32_t)(box[3] - box[1]);
 	*rect_count = kept;
-	if (server->log_frames) {
+
+	/* The part drawn, when frames are logged and the pointer's place may be said. */
+	logged = kwl_log_frames(server);
+	hidden = kwl_pointer_hidden(server);
+	if (logged && !hidden) {
 		if (image >= KWL_SWAPCHAIN_MAX)
-			printf("KWL DAMAGE turn-scene frame=%llu x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)frame, box[0], box[1], region->extent.width, region->extent.height, kept);
+			printf("KWL DAMAGE turn-scene frame=%llu x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)kwl_log_count(frame, server->secret_frames), box[0], box[1], region->extent.width, region->extent.height, kept);
 		else
-			printf("KWL DAMAGE frame=%llu image=%u x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)frame, image, box[0], box[1], region->extent.width, region->extent.height, kept);
+			printf("KWL DAMAGE frame=%llu image=%u x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)kwl_log_count(frame, server->secret_frames), image, box[0], box[1], region->extent.width, region->extent.height, kept);
 		for (rect = 0U; rect < kept; rect++)
 			printf(" %d,%d,%u,%u", rects[rect].offset.x, rects[rect].offset.y, rects[rect].extent.width, rects[rect].extent.height);
 		printf("\n");
@@ -4911,6 +4938,7 @@ compose_record(
 	unsigned count,
 	const struct kwl_frame_region *drawn)
 {
+	int logged;
 	struct kwl_compose *compose;
 	struct kwl_list *command;
 	VkRenderPassBeginInfo pass;
@@ -4926,6 +4954,7 @@ compose_record(
 	unsigned index;
 	unsigned reuse;
 	unsigned capture;
+	uint64_t log_frame;
 
 	/* The part of the image the scene is drawn in, and the image and framebuffer it is drawn into (the turn image's). */
 	region = drawn->region;
@@ -4991,10 +5020,11 @@ compose_record(
 	}
 
 	/* Log the actual reuse decision only through the supported frame diagnostic. */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		printf(
 			"KWL SCENE frame=%llu reuse=%u changed=%u valid=%u capture=%u\n",
-			(unsigned long long)server->frame + 1U,
+			(unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames),
 			reuse,
 			compose->scene.changed,
 			compose->scene.valid,
@@ -5201,7 +5231,12 @@ compose_record(
 		kwl_hover_end(server);
 
 	/* The host images written up to now, the drawing's own included (a glyph first drawn), are copied first. */
-	kwl_host_images_take(compose, command, server->log_frames ? server->frame + 1U : 0U);
+	/* The copies' lines only when the frame's lines may be written (--log-frames, and no secret typed). */
+	logged = kwl_log_frames(server);
+	log_frame = 0U;
+	if (logged)
+		log_frame = kwl_log_count(server->frame + 1U, server->secret_frames);
+	kwl_host_images_take(compose, command, log_frame);
 
 	/* A list that could not grow is not replayed. */
 	if (command->failed)
@@ -5418,6 +5453,13 @@ compose_cursor_note(
 {
 	static const char *const names[] = { "none", "admin", "unmoved", "game", "plane", "client_hidden", "client_noimage", "arrow", "client", "bridge" };
 	unsigned key;
+	int secret;
+
+	/* The pointer put away by a finger is that finger's time: not said while a secret is typed (input-secret.c). */
+	secret = kwl_input_secret(server);
+	if (secret && reason == 2U)
+		return;
+
 	key = reason | (drawn << 8);
 	if (server->cursor_reason_logged == key)
 		return;
@@ -5779,7 +5821,7 @@ compose_log_draws(
 	counts = &server->draw_counts;
 	printf(
 		"KWL DRAWS frame=%llu draws=%u shapes=%u quads=%u home=%u layer=%u bar=%u other=%u pipelines=%u sets=%u capture=%u copies=%u cmds draw=%u pipeline=%u set=%u push=%u pixels opaque=%llu blended=%llu area=%ux%u\n",
-		(unsigned long long)server->frame,
+		(unsigned long long)kwl_log_count(server->frame, server->secret_frames),
 		counts->shapes + counts->quads,
 		counts->shapes,
 		counts->quads,
@@ -5837,7 +5879,7 @@ compose_log_passes(
 	passes = &server->compose->frame_passes;
 	printf(
 		"KWL PASSES frame=%llu passes=%u jobs=%u draws=%u loading=%u area_px=%llu load_px=%llu copies=%u copy_px=%llu",
-		(unsigned long long)server->frame,
+		(unsigned long long)kwl_log_count(server->frame, server->secret_frames),
 		passes->passes,
 		passes->jobs,
 		passes->draws,
@@ -5880,7 +5922,7 @@ compose_log_kinds(
 
 	/* The frame, then each kind drawn as draws/pixels. */
 	counts = &server->draw_counts;
-	printf("KWL MODES frame=%llu", (unsigned long long)server->frame);
+	printf("KWL MODES frame=%llu", (unsigned long long)kwl_log_count(server->frame, server->secret_frames));
 	for (kind = 0U; kind < KWL_COUNT_KINDS; kind++) {
 		if (counts->kind_draws[kind] != 0U)
 			printf(" %s=%u/%llu", names[kind], counts->kind_draws[kind], (unsigned long long)counts->kind_pixels[kind]);
@@ -5905,6 +5947,7 @@ kwl_compose_submit_quiet(
 	struct kwl_render_job job;
 	struct kwl_compose *compose;
 	struct kwl_frame_slot *slot;
+	int secret;
 
 	/* The host images the drawing wrote, given to the list. */
 	compose = server->compose;
@@ -5943,6 +5986,9 @@ kwl_compose_submit_quiet(
 	compose->walk_cycles = kwl_cycles() - compose->walk_start_cycles;
 	compose->in_flight++;
 	compose->drawings_given++;
+	secret = kwl_input_secret(server);
+	if (secret)
+		server->secret_drawings++;
 	compose->drawing_open = 0U;
 	compose->flight_ms = kwl_milliseconds();
 	compose->ready_valid = 0U;
@@ -6275,8 +6321,26 @@ compose_stalled(
 	compose->stall_ms = now;
 	compose->stall_lines++;
 
-	/* Both sides of the pull. */
+	/* Both sides of the pull; once anything was drawn under a secret, without the drawings' numbers, which would tell how much. */
 	kwl_render_status(&compose->render, &status);
+	if (server->secret_drawings != 0U) {
+		printf(
+			"KWL RENDER stalled waited_ms=%llu want=%u ready=%u in_flight=%u park_depth=%u"
+			" | thread want=%u answer=%u park=%u parked=%u busy=%u held_output=%u messages=%u\n",
+			(unsigned long long)(now - since),
+			(unsigned)compose->want_kind,
+			compose->ready_valid,
+			(unsigned)compose->in_flight,
+			compose->park_depth,
+			(unsigned)status.want_kind,
+			(unsigned)status.answer,
+			status.park,
+			status.parked,
+			status.busy,
+			status.held_output,
+			status.messages);
+		return;
+	}
 	printf(
 		"KWL RENDER stalled waited_ms=%llu want=%u number=%llu ready=%u ready_number=%llu in_flight=%u park_depth=%u"
 		" | thread want=%u number=%llu answer=%u answer_number=%llu park=%u parked=%u busy=%u held_output=%u"
@@ -6307,6 +6371,7 @@ compose_message(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	struct kwl_compose *compose;
 	VkResult result;
 	int lost;
@@ -6326,8 +6391,9 @@ compose_message(
 		compose->ready.next = NULL;
 		compose->ready_valid = 1U;
 		server->perf.compose_acquire_cycles += message->acquire_cycles;
-		if (server->log_frames && message->want_kind == KWL_RENDER_FRAME)
-			printf("KWL LAT acquired frame=%llu at_us=%llu\n", (unsigned long long)server->frame + 1U, (unsigned long long)message->acquired_us);
+		logged = kwl_log_frames(server);
+		if (logged && message->want_kind == KWL_RENDER_FRAME)
+			printf("KWL LAT acquired frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames), (unsigned long long)message->acquired_us);
 
 		/* The loop draws at its next look. */
 		break;
@@ -6421,6 +6487,7 @@ compose_task_done(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	struct kwl_compose *compose;
 	int lost;
 
@@ -6434,7 +6501,8 @@ compose_task_done(
 		compose->task_done = message->number;
 
 	/* Told with the frames' lines (--log-frames). */
-	if (server->log_frames)
+	logged = kwl_log_frames(server);
+	if (logged)
 		printf("KWL TASK done number=%llu result=%d\n", (unsigned long long)message->number, (int)message->result);
 
 	/* The GPU lost is answered by letting go of it (gpu-lost.c); any other failure is the compositor's. */
@@ -6463,6 +6531,7 @@ compose_completed(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	const struct kwl_render_outcome *outcome;
 	struct kwl_compose *compose;
 	struct kwl_frame_slot *slot;
@@ -6537,8 +6606,9 @@ compose_completed(
 	/* A test image's capture sends the frame it copied (shot.c). */
 	kwl_shot_complete(server);
 	kwl_screenshot_complete(server);
-	if (server->log_frames) {
-		printf("KWL LAT reaped frame=%llu drawing=%llu at_us=%llu\n", (unsigned long long)slot->number, (unsigned long long)compose->drawings_done,
+	logged = kwl_log_frames(server);
+	if (logged) {
+		printf("KWL LAT reaped frame=%llu drawing=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(slot->number, server->secret_frames), (unsigned long long)kwl_log_count(compose->drawings_done, server->secret_drawings),
 		       (unsigned long long)kwl_log_us());
 	}
 
@@ -6568,6 +6638,7 @@ compose_shown(
 	struct kwl_server *server,
 	const struct kwl_render_message *message)
 {
+	int logged;
 	struct kwl_compose *compose;
 	struct kwl_frame_told **link;
 	struct kwl_frame_told *told;
@@ -6604,8 +6675,9 @@ compose_shown(
 			compose->showing--;
 		kwl_callbacks_done(&told->callbacks);
 		server->frame_done_ms = kwl_milliseconds();
-		if (server->log_frames) {
-			printf("KWL LAT shown frame=%llu result=%d at_us=%llu\n", (unsigned long long)told->frame, (int)message->result,
+		logged = kwl_log_frames(server);
+		if (logged) {
+			printf("KWL LAT shown frame=%llu result=%d at_us=%llu\n", (unsigned long long)kwl_log_count(told->frame, server->secret_frames), (int)message->result,
 			       (unsigned long long)kwl_log_us());
 		}
 	}
@@ -6740,11 +6812,14 @@ compose_shown_start(
 /*
  * Stops the shown thread once every present given has been told (after
  * the render thread stopped, which gives no more), with its line of what
- * it did, and destroys its spare fences.
+ * it did, and destroys its spare fences.  Once anything was drawn while a
+ * secret was typed (secret), the line keeps only the failures: the other
+ * counts would tell how much was drawn then.
  */
 static void
 compose_shown_end(
-	struct kwl_compose *compose)
+	struct kwl_compose *compose,
+	unsigned secret)
 {
 	/* Never started. */
 	if (!compose->shown_started)
@@ -6753,12 +6828,16 @@ compose_shown_end(
 	/* The thread ends after the presents it waits for. */
 	kwl_shown_stop(&compose->shown);
 	kwl_thread_join(&compose->shown_thread);
-	printf("KWL SHOWN stopped shown=%llu failed=%llu waits=%llu sleeps=%llu fences=%llu\n",
-	       (unsigned long long)compose->shown.counts.shown,
-	       (unsigned long long)compose->shown.counts.failed,
-	       (unsigned long long)compose->shown.counts.waits,
-	       (unsigned long long)compose->shown.counts.sleeps,
-	       (unsigned long long)compose->shown.counts.fences_made);
+	if (secret) {
+		printf("KWL SHOWN stopped failed=%llu\n", (unsigned long long)compose->shown.counts.failed);
+	} else {
+		printf("KWL SHOWN stopped shown=%llu failed=%llu waits=%llu sleeps=%llu fences=%llu\n",
+		       (unsigned long long)compose->shown.counts.shown,
+		       (unsigned long long)compose->shown.counts.failed,
+		       (unsigned long long)compose->shown.counts.waits,
+		       (unsigned long long)compose->shown.counts.sleeps,
+		       (unsigned long long)compose->shown.counts.fences_made);
+	}
 
 	/* Its fences, then its state; the render thread presents without them. */
 	kwl_shown_destroy(&compose->shown);
@@ -6870,17 +6949,19 @@ compose_frame_presented(
 	const struct kwl_render_outcome *outcome,
 	uint64_t number)
 {
+	int logged;
 	struct kwl_compose *compose;
 	VkResult result;
 	int lost;
 
 	/* The render thread's times of the frame (KWL LAT). */
 	compose = server->compose;
-	if (server->log_frames) {
-		printf("KWL LAT recorded frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->recorded_us);
-		printf("KWL LAT queued frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->queued_us);
-		printf("KWL LAT submit frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->presented_us);
-		printf("KWL LAT completed frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->completed_us);
+	logged = kwl_log_frames(server);
+	if (logged) {
+		printf("KWL LAT recorded frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->recorded_us);
+		printf("KWL LAT queued frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->queued_us);
+		printf("KWL LAT submit frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->presented_us);
+		printf("KWL LAT completed frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->completed_us);
 	}
 
 	/*
@@ -6952,12 +7033,21 @@ compose_frame_presented(
 /*
  * Tells what the render thread did, once it has ended (KWL RENDER
  * stopped): the jobs and tasks completed, its waits for their fences, its
- * acquires of the output's image, and its sleeps for the main thread.
+ * acquires of the output's image, and its sleeps for the main thread.  Once
+ * anything was drawn while a secret was typed (secret), it names none of
+ * them: each would tell how much was drawn then.
  */
 static void
 compose_render_counts(
-	const struct kwl_render_thread *render)
+	const struct kwl_render_thread *render,
+	unsigned secret)
 {
+	/* The line alone. */
+	if (secret) {
+		printf("KWL RENDER stopped\n");
+		return;
+	}
+
 	/* One line, read after the thread's end (its counts are its own until then). */
 	printf(
 		"KWL RENDER stopped jobs=%llu tasks=%llu fence_waits=%llu task_waits=%llu"
