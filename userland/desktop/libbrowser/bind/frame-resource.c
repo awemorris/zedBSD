@@ -483,6 +483,7 @@ bind_frame_install(
 		host.windows = parent->host.windows;
 		host.frame_tally = parent->host.frame_tally;
 		host.authenticator = parent->host.authenticator;
+		host.clipboard = parent->host.clipboard;
 		host.window_opener = parent->host.window_opener;
 		host.import_module = parent->host.import_module;
 		host.link_sheet = parent->host.link_sheet;

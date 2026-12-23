@@ -56,6 +56,29 @@ typedef void (*page_console)(void *context, int level, const char *text, size_t 
  */
 typedef void (*page_script_time)(void *context, const char *name, int known_inline, int64_t microseconds);
 
+struct page;
+
+/* Whose a text put on the clipboard is: the person's copy, the person's cut (whose answer takes the text out), a script's execCommand, or its writeText (whose answer settles a promise). */
+#define PAGE_CLIPBOARD_PERSON	0
+#define PAGE_CLIPBOARD_CUT	1
+#define PAGE_CLIPBOARD_SCRIPT	2
+#define PAGE_CLIPBOARD_PROMISE	3
+
+/*
+ * The program's clipboard, as the embedder gives it to a page
+ * (page_set_clipboard).  write puts a text there for a writer (a
+ * PAGE_CLIPBOARD_*; window is whose writeText it is, NULL for the others):
+ * 0, with the write's number in *id (put there before any answer of the
+ * write), or an errno value when it does not begin.  The answer to a cut
+ * comes to page_clipboard_cut_finish, and one to a writeText to
+ * bind_clipboard_written, maybe before write returns; forget says that a
+ * writeText's window is gone.
+ */
+struct page_clipboard_host {
+	int (*write)(void *context, struct page *page, int writer, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
+	void (*forget)(void *context, uint64_t id);
+};
+
 /* The network's loader and its requests (net/net.h), which the embedder runs through page_net_*. */
 struct net_loader;
 struct net_request;
@@ -874,6 +897,12 @@ struct page {
 	void *console_context;
 	const struct bind_authenticator_calls *authenticator;
 	void *authenticator_context;
+	/* The program's clipboard (NULL: the page has none), with its context. */
+	const struct page_clipboard_host *clipboard;
+	void *clipboard_context;
+	/* The document a paste under way is for, and the control a cut under way is of (NULL: none), roots of the heap while they are set. */
+	struct dom_document *clipboard_document;
+	struct dom_element *clipboard_cut;
 	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
 	int window_opener;
 	/* Whether the program can make its window fullscreen for the page's requests. */
@@ -936,6 +965,8 @@ struct page {
 	int window_focused;
 	int focus_quiet;
 	int focus_enter;
+	/* Whether the last press left the focus in a document of the origin it was on (0: a listener took it to another's). */
+	int focus_landed;
 	void (*focus_claim)(void *context);
 	void *focus_claim_context;
 	uint32_t focus_generation;
@@ -1347,6 +1378,7 @@ int page_input_disabled_around(const struct dom_node *node);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
 int page_focus_at(struct page *page, int x, int y);
 int page_focus_pressed(struct page *page, int x, int y);
+const struct bind_origin *page_document_origin(const struct page *page, const struct dom_document *document);
 int page_list_box_press(struct page *page, const struct page_pointer *pointer);
 int page_list_box_release(struct page *page, int canceled);
 int page_select_changed(struct page *page, struct dom_element *select);
@@ -1693,6 +1725,41 @@ int page_set_window_name(struct page *page, const char *name);
 /* The program's authenticators for WebAuthn (NULL: the page has none), and the window calls that reach them (script.c). */
 void page_set_authenticator(struct page *page, const struct bind_authenticator_calls *calls, void *context);
 extern const struct bind_authenticator_calls page_authenticator_calls;
+
+/*
+ * The clipboard (clipboard.c).  page_clipboard_command carries out a BIND_CLIPBOARD_* of the person's (not a paste) in
+ * the document with the focus.  A paste takes two calls: page_clipboard_expect notes the document with the focus, and
+ * page_clipboard_paste gives it the text the program read (NULL: none), unless the focus has left it;
+ * page_clipboard_wants_paste tells before whether anybody there takes one.  A cut is two as well: the command writes the
+ * text, and page_clipboard_cut_finish, once the program has it, takes it out of the control when it is the text (UTF-8)
+ * that is selected there still.  page_clipboard_drop forgets either (page_destroy does too).
+ */
+void page_set_clipboard(struct page *page, const struct page_clipboard_host *host, void *context);
+int page_clipboard_command(struct page *page, int command);
+int page_clipboard_wants_paste(struct page *page, int *wanted);
+int page_clipboard_expect(struct page *page);
+int page_clipboard_paste(struct page *page, const struct wb_units *text);
+int page_clipboard_cut_finish(struct page *page, const char *text, size_t length);
+void page_clipboard_drop(struct page *page);
+extern const struct bind_clipboard_calls page_clipboard_calls;
+
+/*
+ * What a press was on (clipboard.c): page_press_mark notes the element under a point of the document (*mark NULL without
+ * one), page_press_marked tells whether the same one is under a point now, and page_press_mark_free lets the note go,
+ * before the page does (NULL: nothing).
+ */
+struct page_press_mark;
+int page_press_mark(struct page *page, int x, int y, struct page_press_mark **mark);
+int page_press_marked(struct page *page, const struct page_press_mark *mark, int x, int y);
+void page_press_mark_free(struct page *page, struct page_press_mark *mark);
+
+/* What the clipboard does in a text control (form.c). */
+int page_control_selection(struct dom_element *element, struct wb_units *units, int *kept);
+int page_control_select_all(struct page *page, struct dom_element *element);
+int page_control_cut(struct page *page, struct dom_element *element, int script);
+int page_control_paste(struct page *page, const struct dom_document *document, const struct wb_units *text);
+struct dom_element *page_focused_text(struct page *page);
+int page_control_types(const struct dom_element *element);
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
 int page_image_current(void *context, struct dom_element *element, struct wb_buffer *location);

@@ -23,6 +23,8 @@
 #include "present-damage.h"
 #include "trace.h"
 
+#include <poll.h>
+
 /* The window's surface is a Wayland one, for Vulkan's surface. */
 #define VK_USE_PLATFORM_WAYLAND_KHR 1
 
@@ -42,6 +44,10 @@
 
 /* How many inputs wait at most (the oldest is dropped past it). */
 #define KEIUI_WINDOW_EVENTS	512U
+
+/* How many pastes and how many copies on their way to other programs a window has at most. */
+#define KEIUI_PASTES		8U
+#define KEIUI_SENDINGS		8U
 
 /* The most fingers followed on the program's other surfaces. */
 #define KEIUI_WINDOW_FOREIGN	10U
@@ -351,6 +357,51 @@ struct keiui_shm_buffer {
 	int busy;
 };
 
+/* What a paste is at (kl_window_paste_start, clipboard.c). */
+enum keiui_paste_state {
+	KEIUI_PASTE_NONE,		/* the place is free */
+	KEIUI_PASTE_READING,		/* the pipe is read (fd -1: the window's own text, done at the next dispatch) */
+	KEIUI_PASTE_ENDED,		/* over, its input not queued yet */
+	KEIUI_PASTE_TOLD		/* its input was queued; the data stays until kl_window_paste_end */
+};
+
+/*
+ * A paste under way, from kl_window_paste_start to kl_window_paste_end or
+ * the window's close: its number, the pipe it reads (the owner's end is
+ * with the owner), how it ended (code, as its input tells it), the data
+ * read so far in room bytes of memory of its own, the most it may be, and
+ * when it has waited too long for more and for all of it (keiui_clock_ms's
+ * clock).
+ */
+struct keiui_paste {
+	enum keiui_paste_state state;
+	int32_t number;
+	int fd;
+	int code;
+	char *data;
+	size_t length;
+	size_t room;
+	size_t limit;
+	uint64_t quiet_due_ms;
+	uint64_t due_ms;
+};
+
+/*
+ * A text on its way to another program that did not take it all at once,
+ * until all of it is written, its reader goes, its time is up or the
+ * window closes: the pipe, a copy of the text, how much of the copy is
+ * written, when it is given up if the reader takes no more (put off while it
+ * does) and when it is given up at last.  data NULL: the place is free.
+ */
+struct keiui_sending {
+	int fd;
+	char *data;
+	size_t length;
+	size_t written;
+	uint64_t due_ms;
+	uint64_t end_ms;
+};
+
 /*
  * One window, from kl_window_open to kl_window_close: the connection
  * and its globals, the surface and its roles, the size, the input's state
@@ -498,6 +549,17 @@ struct kl_window {
 	size_t clipboard_length;
 
 	/*
+	 * The clipboard by type (KL_VERSION 123, clipboard.c): whether the
+	 * selection's offer has the UTF-8 text type, the pastes under way with
+	 * the last number given, and the copies on their way to other programs
+	 * (the primary selection's too).
+	 */
+	int offer_utf8;
+	struct keiui_paste pastes[KEIUI_PASTES];
+	int32_t paste_number;
+	struct keiui_sending sendings[KEIUI_SENDINGS];
+
+	/*
 	 * Drops (clipboard.c, WS131 p018, Terminal's ws035-p088 moved here):
 	 * the types the window takes (KL_DROP_*, 0 refuses every drag),
 	 * whether the offer being described has file names, the drag over the
@@ -572,6 +634,8 @@ struct kl_window {
 	struct zwp_primary_selection_offer_v1 *primary_offer;
 	int primary_offer_text;
 	int primary_pending_text;
+	int primary_offer_utf8;
+	int primary_pending_utf8;
 	char *primary_text;
 	size_t primary_length;
 
@@ -758,6 +822,7 @@ struct kl_window {
 /* An application's part of its windows (app.c): an event queued for a window (NULL when full), a window gone, and the menu service. */
 struct kl_window_event *keiui_app_push(struct kl_app *app, struct kl_window *window);
 void keiui_app_forget(struct kl_app *app, struct kl_window *window);
+void keiui_app_forget_paste(struct kl_app *app, const struct kl_window *window, int32_t number);
 int keiui_app_post_event(struct kl_app *app, const struct kl_app_event *event);
 struct kl_app_event *keiui_app_slot(struct kl_app *app);
 void keiui_app_forget_process(struct kl_app *app, const struct kl_process *process);
@@ -817,6 +882,19 @@ void keiui_clipboard_close(struct kl_window *window);
 void keiui_primary_bind(struct kl_window *window, struct wl_registry *registry, uint32_t name);
 void keiui_primary_start(struct kl_window *window);
 void keiui_primary_close(struct kl_window *window);
+
+/*
+ * The pipes of a window's pastes and of its copies on their way (clipboard.c):
+ * the descriptors a dispatch waits for (their count; at most room), a wait
+ * shortened to their times, what can move on moved and what ran out of time
+ * given up, a text written to another program's descriptor without waiting
+ * for it, and a paste's input taken out of the window's queue (window.c).
+ */
+unsigned keiui_clipboard_fds(struct kl_window *window, struct pollfd *fds, unsigned room);
+int keiui_clipboard_wait(const struct kl_window *window, int timeout_ms);
+void keiui_clipboard_step(struct kl_window *window);
+void keiui_clipboard_send_text(struct kl_window *window, int fd, const char *text, size_t length);
+void keiui_window_forget_paste(struct kl_window *window, int32_t number);
 
 /* A pen tablet (tablet.c), and an input's time from the compositor's (window.c). */
 void keiui_tablet_bind(struct kl_window *window, struct wl_registry *registry, uint32_t name);

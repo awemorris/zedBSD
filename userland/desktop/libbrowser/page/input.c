@@ -471,6 +471,7 @@ input_focus_node(
 	struct dom_document *document;
 	struct dom_document *shown;
 	struct dom_element *area;
+	struct bind_origin pressed;
 	long order;
 	int delegated;
 	int depth;
@@ -527,10 +528,17 @@ input_focus_node(
 		document = shown;
 		node = NULL;
 	}
+
+	/* The focus moves, and its listeners may move it on: the origin of the document the person pressed is noted before. */
+	pressed = *page_document_origin(page, document);
 	error = input_set_focus_in(page, document, (struct dom_element *)node, 0);
 	if (error != 0)
 		return error;
 	page->press_fixed = fixed;
+
+	/* Whether the focus is where the person pressed, as far as origins tell apart. */
+	document = input_focus_document(page);
+	page->focus_landed = bind_origin_same(&pressed, page_document_origin(page, document));
 
 	/*
 	 * A text control shows its ring whichever way it got the focus (as
@@ -567,6 +575,7 @@ page_focus_at(
 	int offset_y;
 
 	/* The node under the point, in the document of the iframe it is in. */
+	page->focus_landed = 0;
 	node = page_hit_node(page, x, y, &offset_x, &offset_y);
 	return input_focus_node(page, node, x, y);
 }
@@ -585,6 +594,7 @@ page_focus_pressed(
 	struct dom_node *node;
 
 	/* The node the press landed on, taken only once. */
+	page->focus_landed = 0;
 	node = page->pointers[0].pressed;
 	page->pointers[0].pressed = NULL;
 	if (node == NULL || node->document == NULL || !dom_is_connected(node) || !input_shown_document(page, node->document, NULL))
@@ -1388,6 +1398,20 @@ page_focused_document(
 	struct page *page)
 {
 	return input_focus_document(page);
+}
+
+/* The origin of a document of the page: its window's, or the page's own before it has one. */
+const struct bind_origin *
+page_document_origin(
+	const struct page *page,
+	const struct dom_document *document)
+{
+	/* The window's. */
+	if (document->view != NULL)
+		return bind_window_origin(document->view);
+
+	/* The page's. */
+	return &page->origin;
 }
 
 /*
