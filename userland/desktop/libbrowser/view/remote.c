@@ -4113,6 +4113,7 @@ remote_commit(
 	int changed;
 	int needs_paint;
 	int kept;
+	struct page_anchor anchor;
 	int judged;
 	int error;
 
@@ -4156,9 +4157,14 @@ remote_commit(
 			error = page_layout(page, width, height);
 		if (error == 0) {
 			/* Judges the elements with content-visibility auto not judged yet, and lays out again with the content of the near ones. */
+			page_auto_anchor(page, &anchor);
 			judged = page_auto_judge(page, 1);
-			if (judged)
+			if (judged) {
+				/* The scroll stays where it was in the content. */
 				error = page_layout(page, width, height);
+				if (error == 0)
+					page_auto_hold(page, &anchor);
+			}
 		}
 		kept = 0;
 		if (error == 0 && page_paint_kept(page)) {

@@ -160,6 +160,8 @@ static int geometry_skipped(struct page *page, const struct dom_node *node, cons
 static const struct layout_tree *geometry_unskipped_tree(struct page *page, const struct layout_box *holder);
 static const struct layout_box *geometry_unskipped_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_unskipped_box(struct page *page, const struct dom_node *node);
+static int geometry_anchor_find(const struct layout_box *box, const double view[4], int depth, const struct dom_node **found);
+static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
 static int geometry_own_place(const struct layout_box *box);
@@ -1307,6 +1309,7 @@ page_rendering(
 	void *context)
 {
 	struct page *page;
+	struct page_anchor anchor;
 	int laid_out;
 	int judged;
 	int moved;
@@ -1322,12 +1325,15 @@ page_rendering(
 		page_auto_remember(page);
 
 	/* What came near the viewport or went far with content-visibility auto is shown or skipped, and laid out so; where that moved things to is judged in the next update. */
+	page_auto_anchor(page, &anchor);
 	judged = page_auto_judge(page, 0);
 	if (judged) {
-		/* Lays it out as judged, keeps the sizes of what is now shown, and asks for the next update. */
+		/* Lays it out as judged, keeps the sizes of what is now shown and the scroll where it was in the content, and asks for the next update. */
 		laid_out = geometry_layout_whole(page);
-		if (laid_out)
+		if (laid_out) {
 			page_auto_remember(page);
+			page_auto_hold(page, &anchor);
+		}
 		if (page->window != NULL)
 			(void)bind_rendering_request(page->window);
 	}
@@ -1349,6 +1355,147 @@ page_rendering(
 	/* The autofocus candidates, then the focus leaves an element that can no longer have it (the update's focus fixup; a failure leaves it for the next). */
 	(void)page_autofocus_flush(page, &moved);
 	(void)page_focus_fixup(page, &moved);
+}
+
+/*
+ * Finds the element that is to stay where it is in the viewport while the page is laid out again as judged: what is shown
+ * above it for the first time has another size than it was given, and would move all that the person sees
+ * (css-scroll-anchoring).  A page at its top has none: what is added there comes into view.
+ */
+void
+page_auto_anchor(
+	struct page *page,
+	struct page_anchor *anchor)
+{
+	const struct layout_box *box;
+	double view[4];
+
+	/* None for a page at its top, or one no judgement lays out again. */
+	anchor->node = NULL;
+	anchor->top = 0;
+	if (!page->laid_out || page->auto_count == 0 || !(page->scroll_y > 0.0))
+		return;
+
+	/* What the viewport shows. */
+	view[0] = page->scroll_x;
+	view[1] = page->scroll_y;
+	view[2] = page->scroll_x + page->viewport_width;
+	view[3] = page->scroll_y + page->viewport_height;
+	(void)geometry_anchor_find(page->layout.root, view, 0, &anchor->node);
+	if (anchor->node == NULL)
+		return;
+
+	/* Its top, of the box the next layout is asked for. */
+	box = geometry_first_box(page, anchor->node);
+	if (box == NULL)
+		anchor->node = NULL;
+	else
+		anchor->top = box->y;
+}
+
+/*
+ * Finds the first element in tree order whose box is wholly below the top of the viewport and meets it, or the innermost one
+ * that crosses the top before it, among the boxes below a box.  Reports 1 once one below the top is found.
+ */
+static int
+geometry_anchor_find(
+	const struct layout_box *box,
+	const double view[4],
+	int depth,
+	const struct dom_node **found)
+{
+	const struct layout_box *child;
+	double edges[4];
+	int own;
+	int ended;
+
+	/* A tree deeper than the layout builds to has no more. */
+	if (box == NULL || depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* Each child, but for what stays with the viewport. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->style == NULL || child->style->position == CSS_POSITION_FIXED || child->style->position == CSS_POSITION_STICKY)
+			continue;
+
+		/* An element's own box that meets the viewport is the one unless one inside it is nearer (not one whose content is skipped: its size is a guess). */
+		own = child->node != NULL && !child->auto_skipped && geometry_own_place(child);
+		if (own) {
+			geometry_edges_of(child, 0, edges);
+			if (edges[2] > edges[0] && edges[3] > edges[1] && edges[0] < view[2] && edges[2] > view[0] && edges[1] < view[3] && edges[3] > view[1]) {
+				*found = child->node;
+				if (edges[1] >= view[1])
+					return 1;
+			}
+		}
+
+		/* What a box clips moves with its own scroll, not the page's alone. */
+		if (layout_clip_axes(child) != 0U)
+			continue;
+		ended = geometry_anchor_find(child, view, depth + 1, found);
+		if (ended)
+			return 1;
+	}
+
+	/* None below the top here. */
+	return 0;
+}
+
+/*
+ * Moves the page's scroll by as much as the layout made since page_auto_anchor moved the element it found, so that the
+ * element stays where it was in the viewport.  No scroll event is fired: the page shows the same content.
+ */
+void
+page_auto_hold(
+	struct page *page,
+	const struct page_anchor *anchor)
+{
+	const struct layout_box *box;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double y;
+
+	/* Nothing to hold, or the element lost its box. */
+	if (anchor->node == NULL || !page->laid_out)
+		return;
+	box = geometry_first_box(page, anchor->node);
+	if (box == NULL || box->y == anchor->top)
+		return;
+
+	/* The place it is at now less where it was, on the scroll the view counts, within the document. */
+	y = layout_to_px(layout_from_px((float)page->scroll_y) + box->y - anchor->top);
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	page_scroll_clamp(&y, low_y, high_y);
+
+	/* The scroll to the URL's fragment is told from another one by where it left the page. */
+	page->fragment_y += y - page->scroll_y;
+
+	/* A scroll the person has under way goes on by as much more. */
+	page->scroll_held += y - page->scroll_y;
+	geometry_scroll_place(page, page->scroll_x, y, 1);
+}
+
+/* Puts the page's scroll at a place (device pixels) for the view to take, with the boxes that stay with the viewport. */
+static void
+geometry_scroll_place(
+	struct page *page,
+	double x,
+	double y,
+	int laid_out)
+{
+	/* The boxes that stay with the viewport (fixed ones) move with the scroll now, and the display list is built again. */
+	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)) && page->painted) {
+		/* The list the boxes were painted into goes (a list a scene took holds nothing here). */
+		paint_release(&page->paint);
+		page->painted = 0;
+	}
+
+	/* The view takes it. */
+	page->scroll_x = x;
+	page->scroll_y = y;
+	page->scroll_requested = 1;
 }
 
 /*
@@ -1524,13 +1671,15 @@ page_auto_shown(
  */
 void
 page_auto_reveal(
-	struct page *page,
+	void *context,
 	struct dom_node *node)
 {
+	struct page *page;
 	const struct layout_box *box;
 	struct dom_node *walk;
 
 	/* Only the page's own document, laid out, has skipped content. */
+	page = context;
 	if (page->auto_count == 0 || !page->laid_out || node->document != page->document)
 		return;
 
@@ -1913,18 +2062,9 @@ page_scroll_to(
 	page_scroll_clamp(&x, low_x, high_x);
 	page_scroll_clamp(&y, low_y, high_y);
 
-	/* The boxes that stay with the viewport (fixed ones) move with the scroll now, and the display list is built again. */
+	/* The page is there now, and the scroll event is due when it moved. */
 	moved = x != page->scroll_x || y != page->scroll_y;
-	if (laid_out && layout_sticky_apply(&page->layout, layout_from_px((float)x), layout_from_px((float)y)) && page->painted) {
-		/* The list the boxes were painted into goes (a list a scene took holds nothing here). */
-		paint_release(&page->paint);
-		page->painted = 0;
-	}
-
-	/* Succeeded: the view takes it. */
-	page->scroll_x = x;
-	page->scroll_y = y;
-	page->scroll_requested = 1;
+	geometry_scroll_place(page, x, y, laid_out);
 	if (moved)
 		(void)bind_note_scroll(&page->document->node, 0);
 

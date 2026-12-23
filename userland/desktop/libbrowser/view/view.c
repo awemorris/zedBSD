@@ -75,6 +75,9 @@
 /* How much of the view a page scroll keeps in view, in pixels. */
 #define VIEW_PAGE_OVERLAP	40
 
+/* How far the page may be from where the program placed it (pixels) and still be there, but for the rounding to layout units. */
+#define VIEW_PLACE_SLACK	0.25
+
 /* The longest a timer is waited for at once, in milliseconds. */
 #define VIEW_WAIT_MAX		60000.0
 
@@ -305,6 +308,8 @@ struct browser_view {
 	size_t history_count;
 	size_t history_index;
 	layout_unit scroll_y;
+	/* How far the scroll moved with the content it shows, all its life (CSS pixels, browser_view_scroll_held). */
+	double scroll_held;
 	layout_unit overscroll_y;
 	unsigned width;
 	unsigned height;
@@ -561,6 +566,7 @@ static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
+static void view_take_scroll(struct browser_view *view);
 static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
 static int view_user_scrolls(struct browser_view *view);
@@ -1828,6 +1834,28 @@ browser_view_scroll_pending(
 }
 
 /*
+ * Reports how far the page's scroll has moved, since the view was made,
+ * only to keep the content it shows in its place, in CSS pixels.
+ */
+double
+browser_view_scroll_held(
+	const struct browser_view *view)
+{
+	const struct view_snapshot *shown;
+	int windowed;
+
+	/* A view of its own threads: the state it published. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		shown = view_front_snapshot(view);
+		return shown->scroll_held;
+	}
+
+	/* The sum so far. */
+	return view->scroll_held;
+}
+
+/*
  * Places the scroll at a point of the document, in pixels, kept inside the
  * document (the page does not scroll sideways yet: x is not used).  The
  * page gets no wheel event; a change is drawn again.  Reports ENOENT when
@@ -1840,6 +1868,7 @@ browser_view_scroll_to(
 	double y)
 {
 	layout_unit before;
+	double held;
 	int error;
 	int windowed;
 
@@ -1859,10 +1888,12 @@ browser_view_scroll_to(
 	/* The page's clock first: a scroll event it gets reads it. */
 	view_page_time_sync(view);
 
-	/* The document as it is laid out now, which the scroll stays inside. */
+	/* The document as it is laid out now, which the scroll stays inside; the point moves with the content the layout moved the scroll for. */
+	held = view->scroll_held;
 	error = view_update(view);
 	if (error != 0)
 		return error;
+	y += (view->scroll_held - held) * view->device_scale;
 
 	/* Not a page whose overflow keeps the person from scrolling it. */
 	if (!view_user_scrolls(view))
@@ -1905,6 +1936,10 @@ view_place_scroll(
 	if (error != 0)
 		return error;
 	now = (double)layout_to_px(view->scroll_y);
+
+	/* A page still where the program knew it, but for the rounding to layout units (which would add up over a glide's many placements), goes to the place itself. */
+	if (fabs(now - base) < VIEW_PLACE_SLACK)
+		return browser_view_scroll_to(view, 0.0, y);
 
 	/* Moved by the difference. */
 	return browser_view_scroll_to(view, 0.0, now + (y - base));
@@ -4364,6 +4399,9 @@ view_render_place(
 		y = draw->y;
 		if (draw->y_scale > 0.0 && commit->scale > 0.0)
 			y = y * commit->scale / draw->y_scale;
+
+		/* The place goes with the content the page moved its scroll for since it was placed. */
+		y += (commit->scroll_held - draw->y_held) * commit->scale;
 		layout = view_scroll_clamped(layout_from_px((float)y), commit->document_height, commit->height);
 	}
 	over = commit->overscroll;
@@ -5020,6 +5058,7 @@ view_commit_scene(
 	*scene = view->scene;
 	place->scroll_y = view_drawn_scroll(view);
 	place->layout_scroll = view->scroll_y;
+	place->scroll_held = view->scroll_held;
 	place->overscroll = view->overscroll_y;
 	place->document_height = view->page->layout.document_height;
 	place->user_fixed = !view_user_scrolls(view);
@@ -5625,6 +5664,7 @@ view_fill_snapshot(
 	snapshot->history_count = view->history_count;
 	snapshot->progress = browser_view_load_progress(view);
 	snapshot->scroll_y = browser_view_scroll_y(view);
+	snapshot->scroll_held = view->scroll_held;
 	snapshot->width = view->width;
 	snapshot->height = view->height;
 	snapshot->scale = view->device_scale;
@@ -7637,6 +7677,7 @@ view_update_page(
 	int repaint;
 	int sticky;
 	int kept;
+	struct page_anchor anchor;
 	int judged;
 	int error;
 
@@ -7645,10 +7686,8 @@ view_update_page(
 		return 0;
 
 	/* A scroll a script asked for that nobody took yet (the page was loading) is the view's now. */
-	if (view->page->scroll_requested) {
-		view->page->scroll_requested = 0;
-		view->scroll_y = layout_from_px((float)view->page->scroll_y);
-	}
+	if (view->page->scroll_requested)
+		view_take_scroll(view);
 
 	/* A page laid out at the view's size and unchanged since needs at most its focus painted again. */
 	changed = page_needs_layout(view->page);
@@ -7683,12 +7722,16 @@ view_update_page(
 		return error;
 
 	/* Judges the elements with content-visibility auto not judged yet, and lays out again with the content of the near ones. */
+	page_auto_anchor(view->page, &anchor);
 	judged = page_auto_judge(view->page, 1);
 	if (judged) {
-		/* Lays it out with what is shown. */
+		/* Lays it out with what is shown, the scroll kept where it was in the content. */
 		error = page_layout(view->page, (int)view->width, (int)view->height);
 		if (error != 0)
 			return error;
+		page_auto_hold(view->page, &anchor);
+		if (view->page->scroll_requested)
+			view_take_scroll(view);
 	}
 
 	/*
@@ -7777,6 +7820,20 @@ view_settle_network(
 	/* A parsed document that waited for nothing more. */
 	view_finish_check(view);
 	return 0;
+}
+
+/* Takes the scroll the page asked for as the view's, and how much of it only followed the content. */
+static void
+view_take_scroll(
+	struct browser_view *view)
+{
+	/* The place. */
+	view->page->scroll_requested = 0;
+	view->scroll_y = layout_from_px((float)view->page->scroll_y);
+
+	/* The part that kept what is shown where it was, in CSS pixels (a change of the scale leaves the sum as it is). */
+	view->scroll_held += view->page->scroll_held / view->device_scale;
+	view->page->scroll_held = 0.0;
 }
 
 /* Keeps the scroll between the top and the last view's worth of the document as it is laid out. */
@@ -8494,8 +8551,7 @@ view_changed(
 
 	/* A scroll the scripts asked for is the view's, drawn again. */
 	if (view->page->scroll_requested) {
-		view->page->scroll_requested = 0;
-		view->scroll_y = layout_from_px((float)view->page->scroll_y);
+		view_take_scroll(view);
 
 		/* A document not laid out yet has no height to keep the scroll in: the layout does that once it is made. */
 		if (!page_needs_layout(view->page))

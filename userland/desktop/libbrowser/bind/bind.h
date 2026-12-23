@@ -774,6 +774,8 @@ struct bind_host {
 	/* Computes the style the engine keeps for an element, whose custom properties are good until the engine is made anew (ENOENT: not in the document; may be NULL). */
 	int (*custom_style)(void *context, struct dom_element *element, struct css_style *style);
 	void (*scroll_to)(void *context, double x, double y);
+	/* Has the content a node is in shown where content-visibility auto skips it, before a scroll brings the node into view (may be NULL). */
+	void (*scroll_reveal)(void *context, struct dom_node *node);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
 	void (*rendering)(void *context);
 	/* Whether a round of timers should end now, its rest left for the next round (an input waits; may be NULL: never). */

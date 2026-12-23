@@ -375,8 +375,16 @@
     }
 
     // Scrolling: an entry keeps where the page was scrolled when it was left, and a fragment navigation scrolls to its target.
-    function saveScroll(entry) { entry.scroll = [g.scrollX || 0, g.scrollY || 0]; }
-    function restoreScroll(entry) { if (entry.scroll) g.scrollTo(entry.scroll[0], entry.scroll[1]); }
+    // One left where its fragment had put it goes back to the fragment, wherever that is by then.
+    function saveScroll(entry) {
+      var target = frag(entry.url) ? document.querySelector(':target') : null, box = target && native.nodeRect(target);
+      entry.scroll = [g.scrollX || 0, g.scrollY || 0];
+      entry.atTarget = !!box && Math.abs(box[1]) < 1;
+    }
+    function restoreScroll(entry) {
+      if (entry.atTarget && native.scrollToFragment(frag(entry.url))) return;
+      if (entry.scroll) g.scrollTo(entry.scroll[0], entry.scroll[1]);
+    }
     function scrollToFragment(url, toTop) {
       var f = frag(url), name;
       if (f === null) { if (toTop) g.scrollTo(0, 0); return; }

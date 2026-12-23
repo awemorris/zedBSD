@@ -1318,6 +1318,9 @@ geometry_reveal(
 	int pinned;
 	int skip;
 
+	/* The content it is in is shown where content-visibility auto skips it. */
+	if (window->host.scroll_reveal != NULL)
+		window->host.scroll_reveal(window->host.context, &element->node);
 	anchor = element;
 	part = NULL;
 	for (depth = 0; depth < GEOMETRY_FRAME_DEPTH; depth++) {
