@@ -371,6 +371,10 @@ scroll_clamp(
 			return 0;
 	}
 
+	/* A box of overflow clip scrolls over nothing: its place waits for the box to scroll again. */
+	if (box->style->overflow_x == CSS_OVERFLOW_CLIP || box->style->overflow_y == CSS_OVERFLOW_CLIP)
+		return 0;
+
 	/* What the box scrolls over, before its content is moved, past its padding box. */
 	layout_scroll_measure(box, 0, 0, &extent);
 	range_x = extent.width - (box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT]);
