@@ -133,6 +133,9 @@
 #define GLASS_SOLID_DARK_GREEN		0.16f
 #define GLASS_SOLID_DARK_BLUE		0.18f
 
+/* The least channel of a glass's colour that makes it white glass (the shader lifts the same glass over a dark wallpaper). */
+#define GLASS_WHITE_LEAST		0.9f
+
 /* The smallest inside of a shape drawn apart from its edges, in pixels (smaller ones are not worth the draws). */
 #define GLASS_SPLIT_AREA	4096.0f
 
@@ -619,6 +622,8 @@ static void *prefetch_run(void *argument);
 static int prefetch_take(const char *path, struct wallpaper_picture *picture);
 static void prefetch_drop(void);
 static void glass_dark_color(const float *color, float *dark);
+static int glass_ground_dark(const struct kwl_server *server, const struct glass_shape *shape);
+static void glass_ground_color(float alpha, float *color);
 static void glass_shape_glass_constants(float *constants);
 static void glass_blur_hold_fired(void *context, struct kwl_timer *timer);
 
@@ -2975,12 +2980,28 @@ glass_shape_draw(
 				lite_shape.color[3] = GLASS_LITE_ALPHA;
 			lite_shape.edge = 0.0f;
 			lite_shape.dark_glass = 0U;
+
+			/* White glass in the dark appearance is the system bar's black, as it is on the glass look. */
+			if (glass_ground_dark(server, shape)) {
+				glass_ground_color(GLASS_LITE_ALPHA, lite_shape.color);
+				lite_shape.light = 1U;
+			}
+
+			/* The shape drawn in place of the glass. */
 			shape = &lite_shape;
 		}
 	} else if (kwl_glass_solid(server)) {
 		/* The solid look draws the glass as an opaque grey, and the blur not at all. */
 		if (!glass_solid_shape(shape, &solid_shape))
 			return;
+
+		/* White glass in the dark appearance is the system bar's black. */
+		if (glass_ground_dark(server, shape)) {
+			glass_ground_color(1.0f, solid_shape.color);
+			solid_shape.light = 1U;
+		}
+
+		/* The shape drawn in place of the glass. */
 		shape = &solid_shape;
 	}
 
@@ -3096,13 +3117,16 @@ glass_shape_draw(
 	 * In the dark appearance the glass, the solid colours, the
 	 * outlines and the text take their dark colours, and the glass is the
 	 * shader's dark glass (mode -1); shadows, images and the blur's steps
-	 * are left as they are, and so is a shape drawn light.
+	 * are left as they are, and so is a shape drawn light.  White glass, the
+	 * ground of the windows, title bars and popups, is the system bar's.
 	 */
 	if (server->dark != 0 &&
 	    shape->light == 0U &&
 	    server->keep_colours == 0U) {
 		/* The colour of a shape that has one. */
-		if (shape->mode == MODE_GLASS || shape->mode == MODE_SOLID || shape->mode == MODE_RING || shape->mode == MODE_TEXT)
+		if (glass_ground_dark(server, shape))
+			glass_ground_color(shape->color[3], &constants[12]);
+		else if (shape->mode == MODE_GLASS || shape->mode == MODE_SOLID || shape->mode == MODE_RING || shape->mode == MODE_TEXT)
 			glass_dark_color(shape->color, &constants[12]);
 
 		/* The glass is dark glass. */
@@ -6323,7 +6347,7 @@ glass_shape_glass_constants(
 	if (constants[14] < least)
 		least = constants[14];
 	constants[4] = 0.0f;
-	if (least >= 0.9f)
+	if (least >= GLASS_WHITE_LEAST)
 		constants[4] = 1.0f;
 
 	/* Dark glass (mode -1) is darkened over a bright wallpaper. */
@@ -6392,6 +6416,62 @@ glass_dark_color(
 		if (dark[index] > 1.0f)
 			dark[index] = 1.0f;
 	}
+}
+
+/*
+ * Tells whether a shape as asked for is white glass that the dark
+ * appearance draws dark: the ground of a window, a title bar or a popup.
+ * Glass of another colour (the gaps between a window's cards, which only
+ * blur), glass drawn light, and glass that asks for the bar's colours itself
+ * are not.
+ */
+static int
+glass_ground_dark(
+	const struct kwl_server *server,
+	const struct glass_shape *shape)
+{
+	/* The light appearance, a shape kept light, and colours kept as they are. */
+	if (server->dark == 0 || shape->light != 0U || server->keep_colours != 0U)
+		return 0;
+
+	/* Only glass, and not the glass that is dark already. */
+	if (shape->mode != MODE_GLASS || shape->dark_glass != 0U)
+		return 0;
+
+	/* White in every channel, as the shader's rule for the glass it lifts is. */
+	if (shape->color[0] < GLASS_WHITE_LEAST ||
+	    shape->color[1] < GLASS_WHITE_LEAST ||
+	    shape->color[2] < GLASS_WHITE_LEAST)
+		return 0;
+
+	/* The ground of something. */
+	return 1;
+}
+
+/*
+ * Gives the colour and the opacity of white glass of an opacity in the dark
+ * appearance: the system bar's glass at least, so that the window and the
+ * bar are one black over the same scene.  What a denser glass covers more
+ * than the bar's is the dark grey the solid look puts under the bar, so an
+ * opaque one is the solid look's bar.
+ */
+static void
+glass_ground_color(
+	float alpha,
+	float *color)
+{
+	float rest;
+
+	/* No less of the scene covered than the bar covers. */
+	if (alpha < GLASS_BAR_ALPHA)
+		alpha = GLASS_BAR_ALPHA;
+
+	/* The bar's colour, and the grey for the part covered beyond it. */
+	rest = alpha - GLASS_BAR_ALPHA;
+	color[0] = (GLASS_BAR_RED * GLASS_BAR_ALPHA + GLASS_SOLID_DARK_RED * rest) / alpha;
+	color[1] = (GLASS_BAR_GREEN * GLASS_BAR_ALPHA + GLASS_SOLID_DARK_GREEN * rest) / alpha;
+	color[2] = (GLASS_BAR_BLUE * GLASS_BAR_ALPHA + GLASS_SOLID_DARK_BLUE * rest) / alpha;
+	color[3] = alpha;
 }
 
 /* Gives the kind a shape's draw is counted as (KWL MODES): its mode, the dark glass apart. */

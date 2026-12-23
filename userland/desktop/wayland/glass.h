@@ -43,6 +43,16 @@
  */
 #define GLASS_DARK_SATURATION	0.25f
 
+/*
+ * The dark glass of the system bar: its bluish black and how much of the
+ * scene it covers.  The dark appearance's windows, title bars and popups
+ * stand on the same glass (glass.c), so that the desktop has one black.
+ */
+#define GLASS_BAR_RED		0.07f
+#define GLASS_BAR_GREEN		0.094f
+#define GLASS_BAR_BLUE		0.14f
+#define GLASS_BAR_ALPHA		0.64f
+
 /* The corner radius of title bars and bodies. */
 #define GLASS_RADIUS		14.0f
 
