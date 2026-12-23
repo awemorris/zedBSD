@@ -73,7 +73,7 @@ static int link_all(const struct ccd_options *options, const struct ccd_target_p
 static void verbose_line(const struct ccd_options *options, const char *format, ...);
 static int finish(struct ccd_options *options, struct zc_diag *diag, int status);
 static int write_text(const char *path, const struct zc_buf *text, struct zc_diag *diag);
-static int preprocess_to_text(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct zc_buf *text, struct zc_diag *diag);
+static int preprocess_to_text(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, const char *object_path, struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_diag *diag);
 static int process_c_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static int process_assembly_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
@@ -805,13 +805,14 @@ write_text(
 	return 0;
 }
 
-/* Preprocesses a file into text with the line markers; 0, or -1 after a diagnostic. */
+/* Preprocesses a file into text with the line markers, and writes its make dependencies for the object at object_path unless that is NULL; 0, or -1 after a diagnostic. */
 static int
 preprocess_to_text(
 	const struct ccd_options *options,
 	const struct ccd_target_paths *paths,
 	const char *path,
 	enum ccd_language language,
+	const char *object_path,
 	struct zc_buf *text,
 	struct zc_diag *diag)
 {
@@ -826,11 +827,15 @@ preprocess_to_text(
 	if (pp == NULL)
 		return -1;
 
-	/* Reads the whole translation unit as text. */
+	/* Reads the whole translation unit as text, and writes the dependencies while the preprocessor still knows its headers. */
 	status = pp_write_text(pp, 1, text);
+	if (status != 0 || diag->error_count != errors_before)
+		status = -1;
+	if (status == 0 && object_path != NULL)
+		status = write_dependencies(options, pp, path, object_path, diag);
 	pp_close(pp);
 	pp_options_free(&pp_options);
-	if (status != 0 || diag->error_count != errors_before)
+	if (status != 0)
 		return -1;
 
 	/* Succeeded: text holds the preprocessed source. */
@@ -992,6 +997,7 @@ process_assembly_operand(
 {
 	struct zc_buf text;
 	struct zc_obj *obj;
+	char *object_path;
 	int error;
 	int status;
 
@@ -1011,10 +1017,16 @@ process_assembly_operand(
 		return status;
 	}
 
-	/* The text to assemble: the file as it is (.s), or preprocessed first (.S). */
+	/* The text to assemble: the file as it is (.s), or preprocessed first (.S) with the dependencies of the object it makes (-MD, -MMD). */
 	zc_buf_init(&text);
 	if (language == CCD_LANG_ASM_CPP) {
-		status = preprocess_to_text(options, paths, operand->text, language, &text, diag);
+		object_path = NULL;
+		if (options->dependencies != CCD_DEPS_NONE && options->mode == CCD_MODE_COMPILE)
+			object_path = output_name(options, operand->text, ".o", single_file);
+		else if (options->dependencies != CCD_DEPS_NONE)
+			object_path = zc_path_with_suffix(operand->text, ".o");
+		status = preprocess_to_text(options, paths, operand->text, language, object_path, &text, diag);
+		free(object_path);
 		if (status != 0) {
 			zc_buf_free(&text);
 			return -1;
