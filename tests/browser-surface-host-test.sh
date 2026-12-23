@@ -3,8 +3,10 @@
 # interface objects) on the Linux host.  Each page in tests/browser-surface/
 # is rendered with the browser; it prints SURFACE PASS name or SURFACE FAIL
 # name why on the console and SURFACE DONE when it ran to the end.  A page
-# with a FAIL line, or without the DONE line, fails the test.  The generated
-# prelude and surface tables are checked first.
+# with a FAIL line, or without the DONE line, fails the test.  The pages in
+# tests/browser-surface/keys/ are run with keys typed at them (--run --key),
+# for what only typing makes.  The generated prelude and surface tables are
+# checked first.
 # Last line: browser-surface-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-surface-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -57,6 +59,28 @@ for page in "$pages"/*.html; do
 		echo "ok: $name ($passes checks)"
 	fi
 done
+
+# Runs one page with keys typed at it (the page's header comment says what they do) and counts its lines.
+run_keys() {
+	name=$1
+	keys=$2
+	log=$work/$name.log
+	(cd "$work" && timeout 120 "$browser" --run --settle-ms=500 --key="$keys" "$pages/keys/$name.html" >"$log" 2>&1)
+	status=$?
+	fails=$(grep -c '^SURFACE FAIL ' "$log")
+	passes=$(grep -c '^SURFACE PASS ' "$log")
+	done=$(grep -c '^SURFACE DONE ' "$log")
+	if [ $status -ne 0 ] || [ "$fails" -ne 0 ] || [ "$done" -ne 1 ] || [ "$passes" -eq 0 ]; then
+		echo "FAIL: $name (status $status, $passes passed, $fails failed, done $done)"
+		grep '^SURFACE FAIL ' "$log" | head -20
+		failures=$((failures + 1))
+	else
+		echo "ok: $name ($passes checks)"
+	fi
+}
+mkdir -p "$pages/keys" || exit 1
+cp "$root"/tests/browser-surface/keys/*.html "$pages/keys/" || exit 1
+run_keys surface-input a,b,Backspace,Home,Delete,End,Delete,End,x,Enter,End
 
 if [ $failures -eq 0 ]; then
 	echo "browser-surface-host-test: PASS"

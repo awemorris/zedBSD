@@ -294,6 +294,41 @@ def main():
 	refuses("a constant that is not a number", CHROME.replace("LIMIT\tconst\t7", "LIMIT\tconst\tNaN"), EXPOSE, "constant")
 	refuses("a G row out of order", CHROME.replace("Plain\t1\tcw", "Plain\t2\tcw"), EXPOSE, "index")
 	refuses("a missing observation", "", EXPOSE, "Plain")
+	# Rule 4's exceptions: the touch events, whose objects the browser never has, are refused though the observation makes them with new.
+	touch_chrome = CHROME + tsv("""
+G  Touch  15  cw  iface
+I  Touch  Object  1  new
+P  Touch  constructor  op  1  -
+P  Touch  identifier  attr  -  long
+""")
+	touch = EXPOSE + "X\tTouch\tlazy\tillegal\tnone\nR\tTouch\tobject\n"
+	accepts("rule 4: an interface that is refused on purpose", touch_chrome, touch)
+	other_chrome = touch_chrome.replace("Touch", "Toucher")
+	other = EXPOSE + "X\tToucher\tlazy\tillegal\tnone\nR\tToucher\tobject\n"
+	refuses("rule 4: an interface that is not one of them", other_chrome, other, "rule 4")
+	# Rule 12: an event's construct names its parent interface, and the parents lead to Event or UIEvent.
+	events_internal = INTERNAL.replace("\tBIND_INTERFACES", "\tBIND_EVENT,\n\tBIND_UI_EVENT,\n\tBIND_INTERFACES")
+	events_chrome = CHROME + tsv("""
+G  Note  15  cw  iface
+G  SubNote  16  cw  iface
+I  Note  Event  1  new
+P  Note  constructor  op  1  -
+P  Note  about  attr  -  Element?
+I  SubNote  Note  1  new
+P  SubNote  constructor  op  1  -
+""")
+	events = EXPOSE + ("X\tNote\tlazy\tevent:Event\twrap\nR\tNote\tbind:BIND_EVENT\nM\tNote\tabout\tnative:note_get\n"
+	                   "X\tSubNote\tlazy\tevent:Note\twrap\nR\tSubNote\tsurface:Note\n")
+	inc = accepts("rule 12: events built on Event and on an event of the table", events_chrome, events, internal=events_internal)
+	check('"about", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_ELEMENT, 1, 0, 0.0, NULL, note_get, NULL' in inc,
+	      "an Element attribute is not written with its type")
+	check('SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE' in inc and 'NULL, "Note",' in inc,
+	      "an event built on a table interface is not written with its parent's name")
+	refuses("rule 12: a parent init that is not there", events_chrome, events.replace("event:Event", "event:Nothing"), "rule 12", internal=events_internal)
+	refuses("rule 12: a parent init that is not the parent", events_chrome, events.replace("event:Note", "event:Event"), "rule 12", internal=events_internal)
+	refuses("rule 12: parents that do not lead to an event", events_chrome.replace("I  Note", "I  Note").replace("I\tNote\tEvent", "I\tNote\tPerformanceEntry"),
+	        events.replace("event:Event", "event:PerformanceEntry").replace("BIND_EVENT\nM", "BIND_PERFORMANCE_ENTRY\nM"), "rule 12", internal=events_internal)
+
 	# Script groups.
 	scripted = EXPOSE.replace("native:tools_make", "script:tools")
 	refuses("a script group with no source", CHROME, scripted, "surface-js/tools.js")

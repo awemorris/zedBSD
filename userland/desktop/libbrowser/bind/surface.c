@@ -55,7 +55,9 @@ static int surface_parents_of(struct bind_window *window, const struct surface_i
 static int surface_define_members(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, int statics);
 static int surface_define_member(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
 static int surface_define_operation(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
-static int surface_define_attribute(struct vm_realm *realm, struct vm_object *target, const struct surface_member *member);
+static int surface_define_attribute(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
+static uint32_t surface_member_data(const struct surface_interface *entry, const struct surface_member *member);
+static void surface_function_data(vm_value function, uint32_t data);
 static int surface_define_tag(struct vm_realm *realm, struct vm_object *object, const char *name);
 static int surface_member_is_static(const struct surface_member *member);
 static int surface_has_member(const struct surface_interface *entry, const char *name);
@@ -193,6 +195,57 @@ bind_surface_bind_ancestor(
 		entry = &surface_interfaces[entry->parent];
 	}
 	return EINVAL;
+}
+
+/*
+ * Reads which member of which interface the running native of the table was
+ * made for, from the data of its function (see surface.h); EINVAL when the
+ * data names none.
+ */
+int
+bind_surface_callee(
+	const struct vm_realm *realm,
+	uint32_t *number,
+	uint32_t *index)
+{
+	const struct vm_function *callee;
+	uint32_t data;
+
+	/* The function the realm is running and the number it keeps. */
+	callee = js_builtin_callee(realm);
+	if (callee == NULL || !vm_value_is_int32(callee->data))
+		return EINVAL;
+	data = (uint32_t)vm_value_as_int32(callee->data);
+	*number = data >> 16;
+	*index = data & 0xffffU;
+	if (*number >= (uint32_t)SURFACE_INTERFACE_COUNT)
+		return EINVAL;
+
+	/* Succeeded: the interface and the member are named. */
+	return 0;
+}
+
+/* Gives the entry of a surface number, or NULL when the number is out of range. */
+const struct surface_interface *
+bind_surface_entry(
+	uint32_t number)
+{
+	/* The table holds as many entries as its count. */
+	if (number >= (uint32_t)SURFACE_INTERFACE_COUNT)
+		return NULL;
+	return &surface_interfaces[number];
+}
+
+/* Gives a member of an entry by its index among the entry's members, or NULL when the index is out of range. */
+const struct surface_member *
+bind_surface_entry_member(
+	const struct surface_interface *entry,
+	uint32_t index)
+{
+	/* The entry's members follow one another in the table. */
+	if (index >= entry->member_count)
+		return NULL;
+	return &surface_members[entry->first_member + index];
 }
 
 /*
@@ -438,11 +491,13 @@ surface_make_interface(
 	vm_native construct;
 	int error;
 
-	/* Refuses what this file cannot make yet: objects of the interface that exist already, an event, a script's implementation. */
+	/* Refuses what this file cannot make yet: objects of the interface that exist already, a script's implementation. */
 	if (entry->instances == SURFACE_INSTANCES_EXISTING)
 		return EINVAL;
 	if (entry->construct == SURFACE_CONSTRUCT_ILLEGAL)
 		construct = bind_illegal_constructor;
+	else if (entry->construct == SURFACE_CONSTRUCT_EVENT)
+		construct = bind_surface_event_construct;
 	else if (entry->construct == SURFACE_CONSTRUCT_NATIVE)
 		construct = entry->construct_native;
 	else
@@ -467,6 +522,10 @@ surface_make_interface(
 	error = js_builtin_function(realm, entry->name, entry->length, bind_illegal_constructor, construct, &constructor);
 	if (error != 0)
 		return error;
+
+	/* The generic event constructor reads which interface it makes from the interface object. */
+	if (entry->construct == SURFACE_CONSTRUCT_EVENT)
+		surface_function_data(vm_value_cell(constructor), (uint32_t)(entry - surface_interfaces) << 16);
 
 	/* Its prototype property, which no script can change. */
 	error = js_builtin_value(realm, &constructor->object, "prototype", vm_value_cell(prototype), 0);
@@ -673,7 +732,7 @@ surface_define_member(
 	case SURFACE_ATTRIBUTE_WRITABLE:
 	case SURFACE_ATTRIBUTE_FORWARD:
 	case SURFACE_STATIC_ATTRIBUTE:
-		error = surface_define_attribute(realm, target, member);
+		error = surface_define_attribute(realm, target, entry, member);
 		break;
 	default:
 		error = EINVAL;
@@ -719,6 +778,16 @@ surface_define_operation(
 		if (error != 0)
 			return error;
 
+		/* A native serves several members, told apart by what the function keeps. */
+		if (member->behavior == SURFACE_NATIVE) {
+			key = vm_key_from_ascii(realm->heap, member->name);
+			if (key == VM_VALUE_EMPTY)
+				return ENOMEM;
+			if (vm_object_get_own_ordinary(target, key, &property) <= 0)
+				return EINVAL;
+			surface_function_data(*property.value, surface_member_data(entry, member));
+		}
+
 		/* Succeeded: the operation is defined. */
 		return 0;
 	}
@@ -755,6 +824,8 @@ surface_define_operation(
 		error = js_builtin_function(realm, name, member->length, native, NULL, &function);
 		if (error != 0)
 			return error;
+		if (member->behavior == SURFACE_NATIVE)
+			surface_function_data(vm_value_cell(function), surface_member_data(entry, member));
 		same = &function->object;
 	}
 
@@ -773,10 +844,14 @@ static int
 surface_define_attribute(
 	struct vm_realm *realm,
 	struct vm_object *target,
+	const struct surface_interface *entry,
 	const struct surface_member *member)
 {
+	struct vm_property property;
+	struct vm_accessor *accessor;
 	vm_native getter;
 	vm_native setter;
+	vm_value key;
 	int error;
 
 	/* What the accessor calls. */
@@ -800,8 +875,49 @@ surface_define_attribute(
 	if (error != 0)
 		return error;
 
+	/* A native serves several members, told apart by what the functions keep. */
+	if (member->behavior == SURFACE_NATIVE) {
+		key = vm_key_from_ascii(realm->heap, member->name);
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		if (vm_object_get_own_ordinary(target, key, &property) <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) == 0U)
+			return EINVAL;
+		accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
+		surface_function_data(accessor->getter, surface_member_data(entry, member));
+		if (accessor->setter != VM_VALUE_UNDEFINED)
+			surface_function_data(accessor->setter, surface_member_data(entry, member));
+	}
+
 	/* Succeeded: the attribute is defined. */
 	return 0;
+}
+
+/* The number a member's function keeps: the interface's surface number above the member's index among the interface's members. */
+static uint32_t
+surface_member_data(
+	const struct surface_interface *entry,
+	const struct surface_member *member)
+{
+	uint32_t number;
+	uint32_t index;
+
+	/* The two places in the table's arrays. */
+	number = (uint32_t)(entry - surface_interfaces);
+	index = (uint32_t)(member - &surface_members[entry->first_member]);
+	return (number << 16) | index;
+}
+
+/* Keeps a number in the data of a function the table made; an int32 is no cell, so no barrier is needed. */
+static void
+surface_function_data(
+	vm_value function,
+	uint32_t data)
+{
+	struct vm_function *made;
+
+	/* The function cell the value holds. */
+	made = (struct vm_function *)vm_value_as_cell(function);
+	made->data = vm_value_int32((int32_t)data);
 }
 
 /* Gives the object its class label (Object.prototype.toString says [object NAME]); the label is an atom, which lives as long as the heap. */

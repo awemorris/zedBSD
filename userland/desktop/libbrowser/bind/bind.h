@@ -1290,6 +1290,8 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
 /* Events (event.c). */
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
+/* The input event of a text control the user edited, an InputEvent with its inputType and the text put in (NULL for none) (surface-event.c). */
+int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const char *input_type, const uint16_t *data, size_t length);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
