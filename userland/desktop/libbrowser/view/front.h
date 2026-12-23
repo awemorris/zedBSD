@@ -91,6 +91,7 @@ struct view_commit {
 	uint64_t serial;
 	int64_t input_us;
 	int64_t nav;
+	int user_fixed;			/* 1 when the page's overflow keeps the person from scrolling it (a placed scroll is not drawn) */
 };
 
 /*
@@ -119,6 +120,7 @@ struct view_place {
 	layout_unit layout_scroll;
 	layout_unit overscroll;
 	layout_unit document_height;
+	int user_fixed;			/* 1 when the page's overflow keeps the person from scrolling it */
 };
 
 /*

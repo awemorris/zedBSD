@@ -1278,6 +1278,7 @@ void page_child_document_size(void *context, struct bind_window *window, double 
 void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
 void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
 void page_scroll_clamp(double *value, double low, double high);
+void page_viewport_user_axes(const struct layout_tree *tree, int *user_x, int *user_y);
 int page_scroll_wheel(struct page *page, int x, int y, double delta_x, double delta_y);
 /*
  * A scroller the person moves (an element or a frame's document): where it is scrolled (x, y), how far it goes

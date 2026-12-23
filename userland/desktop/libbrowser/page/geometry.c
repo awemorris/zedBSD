@@ -1749,6 +1749,37 @@ page_child_scroll_to(
 	(void)bind_note_scroll(&document->node, 0);
 }
 
+/*
+ * Tells which axes of a document's viewport the person may scroll (a wheel, a key, a finger): the viewport's overflow
+ * is the root's, or the body's when the root leaves its own visible on both axes; hidden and clip keep the person
+ * from an axis (a script still scrolls it), any other value lets the person scroll it.
+ */
+void
+page_viewport_user_axes(
+	const struct layout_tree *tree,
+	int *user_x,
+	int *user_y)
+{
+	const struct layout_box *from;
+	const struct layout_box *child;
+
+	*user_x = 1;
+	*user_y = 1;
+	from = tree->root;
+	if (from == NULL || from->style == NULL)
+		return;
+	if (from->style->overflow_x == CSS_OVERFLOW_VISIBLE && from->style->overflow_y == CSS_OVERFLOW_VISIBLE) {
+		for (child = from->first_child; child != NULL; child = child->next) {
+			if (child->node != NULL && child->style != NULL && dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY)) {
+				from = child;
+				break;
+			}
+		}
+	}
+	*user_x = from->style->overflow_x != CSS_OVERFLOW_HIDDEN && from->style->overflow_x != CSS_OVERFLOW_CLIP;
+	*user_y = from->style->overflow_y != CSS_OVERFLOW_HIDDEN && from->style->overflow_y != CSS_OVERFLOW_CLIP;
+}
+
 /* Tells whether an axis's overflow lets the person scroll it (auto or scroll; visible counts as auto when the other axis is not visible or clip). */
 static int
 geometry_user_axis(
