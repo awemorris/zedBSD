@@ -213,6 +213,10 @@ foreign_step(
 	if (style->display == CSS_DISPLAY_CONTENTS)
 		return 0;
 
+	/* No function and no individual property leaves the chain as it is (transform: none wins over the attribute). */
+	if (style->transform_op_count == 0 && style->transform_own == 0)
+		return 0;
+
 	/* A foreignObject's bounding box is its rectangle; a group has none here. */
 	is_foreign = element->tag == DOM_TAG_FOREIGNOBJECT;
 	attribute = !is_foreign && style->transform_box != CSS_TRANSFORM_BOX_VIEW;
@@ -228,10 +232,6 @@ foreign_step(
 		if (error != 0)
 			return 0;
 	}
-
-	/* No function and no individual property leaves the chain as it is. */
-	if (!attribute && style->transform_op_count == 0 && style->transform_own == 0)
-		return 0;
 
 	/* The step, in the tree's memory. */
 	step = wb_arena_zalloc(&run->tree->arena, sizeof(*step));

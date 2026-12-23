@@ -3949,6 +3949,10 @@ svg_transform_of(
 	if (computed != NULL && computed->display == CSS_DISPLAY_CONTENTS)
 		return 0;
 
+	/* A style with no function and no individual property has none either (transform: none wins over the attribute), whatever its box. */
+	if (computed != NULL && computed->transform_op_count == 0 && computed->transform_own == 0)
+		return 0;
+
 	/* The reference box is the viewport, or the element's bounding box for any other transform-box. */
 	box[0] = 0.0f;
 	box[1] = 0.0f;
