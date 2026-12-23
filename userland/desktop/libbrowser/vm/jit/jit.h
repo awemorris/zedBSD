@@ -232,6 +232,7 @@ struct vm_jit_heap {
 	uint32_t clock_task;		/* the agent's task clock_ns was read in (0: none, read again each time) */
 	uint64_t clock_ns;		/* the monotonic time the heap's ticks last read (0: the system has no clock) */
 	uint32_t stress_count;		/* the dispatcher's entries under BROWSER_JIT_STRESS_EXIT, from its seed on */
+	uint32_t number;		/* the heap's number in the process, from 0 in the order they are made */
 	uint64_t *step_hist;		/* the exits to the step by opcode, VM_OPCODE_COUNT of them (malloc'd; NULL until the first with config.step_hist) */
 	struct vm_jit_region region;
 	struct vm_jit_counts counts;

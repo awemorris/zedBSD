@@ -60,6 +60,9 @@
 #define JIT_BL_INT32_MAX_BITS		0x41DFFFFFFFC00000ULL
 #define JIT_BL_ONE_BITS			0x3FF0000000000000ULL
 
+/* TAG added to a double's value takes the offset off, and taken from its bits adds it: the two undo each other. */
+_Static_assert(VM_VALUE_INT32_TAG + VM_VALUE_DOUBLE_OFFSET == 0, "the doubles' offset is the int32s' tag, negated");
+
 static int jit_bl_refused(const struct vm_heap *heap, const struct vm_code *code);
 static int jit_bl_begin(struct vm_jit_bl *bl, struct vm_heap *heap, struct vm_code *code);
 static void jit_bl_release(struct vm_jit_bl *bl);
@@ -399,6 +402,28 @@ vm_jit_bl_set_pc(
 	vm_masm_store32_imm(&bl->masm, VM_MASM_RUN, (int32_t)offsetof(struct interpreter, pc), (int32_t)pc);
 }
 
+/* Reads a register of the frame (the compile refused a frame with one out of a displacement's range). */
+void
+vm_jit_bl_load(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg dst,
+	uint32_t index)
+{
+	/* Registers are values of 8 bytes. */
+	vm_masm_load64(&bl->masm, dst, VM_MASM_REGS, (int32_t)(index * 8U));
+}
+
+/* Writes a register of the frame. */
+void
+vm_jit_bl_store(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg src,
+	uint32_t index)
+{
+	/* The frame is a root itself, so there is no barrier. */
+	vm_masm_store64(&bl->masm, src, VM_MASM_REGS, (int32_t)(index * 8U));
+}
+
 /* Writes the int32 value of the low 32 bits of src into dst. */
 void
 vm_jit_bl_box_int32(
@@ -409,6 +434,34 @@ vm_jit_bl_box_int32(
 	/* The number below the tag. */
 	vm_masm_zext32(&bl->masm, dst, src);
 	vm_masm_or(&bl->masm, dst, dst, VM_MASM_TAG);
+}
+
+/* Writes the value of a double that is no NaN into dst (vm_value_double). */
+void
+vm_jit_bl_box_double(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg dst,
+	enum vm_masm_freg src)
+{
+	/* The bits, moved up by the offset. */
+	vm_masm_fmov_to(&bl->masm, dst, src);
+	vm_masm_sub(&bl->masm, dst, dst, VM_MASM_TAG);
+}
+
+/*
+ * Writes the double of a value that is one, and no int32, into dst
+ * (vm_value_as_double), and leaves its bits in scratch.
+ */
+void
+vm_jit_bl_unbox_double(
+	struct vm_jit_bl *bl,
+	enum vm_masm_freg dst,
+	enum vm_masm_reg value,
+	enum vm_masm_reg scratch)
+{
+	/* The bits, moved down by the offset. */
+	vm_masm_add(&bl->masm, scratch, value, VM_MASM_TAG);
+	vm_masm_fmov_from(&bl->masm, dst, scratch);
 }
 
 /*
@@ -646,6 +699,10 @@ jit_bl_common_consts(
 	bl->consts[VM_JIT_K_INT32_MAX_D] = JIT_BL_INT32_MAX_BITS;
 	bl->consts[VM_JIT_K_ONE_D] = JIT_BL_ONE_BITS;
 
+	/* The functions the templates call. */
+	bl->consts[VM_JIT_K_H_STRICT_EQ] = (uint64_t)(uintptr_t)vm_strict_equals;
+	bl->consts[VM_JIT_K_H_TRUTH] = (uint64_t)(uintptr_t)vm_to_boolean;
+
 	/* The unit's constants, read when an instruction runs. */
 	bl->consts[VM_JIT_K_CONSTANTS] = (uint64_t)(uintptr_t)bl->code->constants;
 }
@@ -753,6 +810,33 @@ jit_bl_template(
 	case VM_OP_JUMP_IF_FALSE:
 	case VM_OP_LOOP_HINT:
 		result = vm_jit_bl_control(bl, pc, op);
+		break;
+	case VM_OP_ADD:
+	case VM_OP_SUB:
+	case VM_OP_MUL:
+	case VM_OP_DIV:
+	case VM_OP_MOD:
+	case VM_OP_BIT_AND:
+	case VM_OP_BIT_OR:
+	case VM_OP_BIT_XOR:
+	case VM_OP_SHL:
+	case VM_OP_SAR:
+	case VM_OP_SHR:
+	case VM_OP_LESS:
+	case VM_OP_LESS_EQ:
+	case VM_OP_GREATER:
+	case VM_OP_GREATER_EQ:
+	case VM_OP_INC:
+	case VM_OP_DEC:
+	case VM_OP_TO_NUMBER:
+	case VM_OP_TO_NUMERIC:
+	case VM_OP_NEG:
+	case VM_OP_BIT_NOT:
+	case VM_OP_STRICT_EQ:
+	case VM_OP_LOOSE_EQ:
+	case VM_OP_NOT:
+	case VM_OP_IS_NULLISH:
+		result = vm_jit_bl_number(bl, pc, op);
 		break;
 	default:
 		result = VM_JIT_BL_STEP;

@@ -86,6 +86,7 @@ static int as_eval_final(struct as_ctx *ctx, const struct as_expr *in, struct as
 static int as_resolve_equated(struct as_ctx *ctx, uint32_t symbol, uint32_t *target, int64_t *offset, unsigned depth);
 static int as_finish_equates(struct as_ctx *ctx);
 static int as_finish_sizes(struct as_ctx *ctx);
+static void as_place_signatures(struct as_ctx *ctx);
 static void as_finish_groups(struct as_ctx *ctx);
 static void as_emit_symbols(struct as_ctx *ctx);
 static void as_emit_one_symbol(struct as_ctx *ctx, struct as_symbol *symbol, unsigned binding);
@@ -283,6 +284,9 @@ as_finish(
 
 	/* Evaluates the .size expressions, which may need the equated symbols. */
 	as_finish_sizes(ctx);
+
+	/* Gives the signatures that are nothing but the name of a group a place. */
+	as_place_signatures(ctx);
 
 	/* Writes the symbols into the object in their fixed order. */
 	as_emit_symbols(ctx);
@@ -1534,6 +1538,37 @@ as_emit_symbols(
 		if (symbol->binding != ZC_STB_LOCAL)
 			continue;
 		as_emit_one_symbol(ctx, symbol, ZC_STB_GLOBAL);
+	}
+}
+
+/*
+ * Defines each signature that the text neither defines, declares nor uses as a local symbol of its group's section, so
+ * that the name of a group asks no other file for a symbol.
+ */
+static void
+as_place_signatures(
+	struct as_ctx *ctx)
+{
+	const struct zc_obj_section *section;
+	struct as_symbol *signature;
+	size_t index;
+
+	for (index = 1;
+	     index < ctx->obj->sections.count;
+	     index++) {
+		section = zc_obj_section_at(ctx->obj, (uint32_t)index);
+		if (section->type != ZC_SHT_GROUP)
+			continue;
+
+		/* Any other symbol goes out as it is. */
+		signature = zc_vec_at(&ctx->symbols, section->info - 1);
+		if (signature->defined ||
+		    signature->referenced ||
+		    signature->binding != ZC_STB_LOCAL)
+			continue;
+		signature->defined = 1;
+		signature->section = (uint32_t)index;
+		signature->value = 0;
 	}
 }
 
