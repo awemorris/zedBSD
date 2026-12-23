@@ -1120,7 +1120,7 @@ test_decl_attributes_syntax(void)
 	fe_test_close(&unit);
 
 	/* A block-scope declaration takes attributes in the same places. */
-	CHECK_U64(errors_of("void f(void) { int a __attribute__((unused)); __attribute__((unused)) int b; static int c __attribute__((weak)); }\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(errors_of("void f(void) { int a __attribute__((unused)); __attribute__((unused)) int b; static int c __attribute__((used)); }\n", FE_TEST_SYNTAX_ONLY), 0);
 
 	/* An attribute is allowed on the members of a tag, and on a declaration after the members. */
 	CHECK_U64(errors_of("struct S { int a __attribute__((aligned(8))); char b __attribute__((unused)); };\n", FE_TEST_SYNTAX_ONLY), 0);

@@ -1050,10 +1050,12 @@ add_linker_word(
 	const char **directory;
 	int differs;
 
-	/* Gives the word to a -l or -L that stood alone just before, as its name or directory. */
+	/* Gives the word to a -l or -L, or their long names, that stood alone just before, as its name or directory. */
 	if (options->operands.count > 0) {
 		last = zc_vec_at(&options->operands, options->operands.count - 1);
 		differs = strcmp(last->text, "-l");
+		if (differs != 0)
+			differs = strcmp(last->text, "--library");
 		if (last->kind == CCD_OPERAND_LINKER_ARGUMENT && differs == 0) {
 			last->kind = CCD_OPERAND_LIBRARY;
 			last->text = word;
@@ -1062,6 +1064,8 @@ add_linker_word(
 
 		/* A directory has no place among the operands, so the waiting -L leaves them. */
 		differs = strcmp(last->text, "-L");
+		if (differs != 0)
+			differs = strcmp(last->text, "--library-path");
 		if (last->kind == CCD_OPERAND_LINKER_ARGUMENT && differs == 0) {
 			options->operands.count--;
 			directory = zc_vec_push(&options->library_dirs);
@@ -1095,14 +1099,6 @@ add_linker_word(
 		*directory = word + 15;
 		return;
 	}
-
-	/* A long name that stands alone waits for the next word under its short name. */
-	differs = strcmp(word, "--library");
-	if (differs == 0)
-		word = "-l";
-	differs = strcmp(word, "--library-path");
-	if (differs == 0)
-		word = "-L";
 
 	/* Spells the choice of archives in the way that has no other meaning. */
 	differs = strcmp(word, "-static");

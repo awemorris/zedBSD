@@ -359,7 +359,7 @@ fe_advance(
 	/* Makes sure there is a current token to drop. */
 	token = fe_peek(lexer, 0);
 
-	/* An options pragma may stand before any token and waits for the next function. */
+	/* An options pragma may stand before any token and waits for the next declaration it applies to. */
 	fe_lexer_take_options(lexer);
 
 	/* A pragma no entry processed has no place here: says so once and marks it as handled. */
@@ -1059,7 +1059,7 @@ collect_pragma(
 	struct fe_lexer *lexer,
 	const struct pp_token *begin)
 {
-	static const char *const options_names[] = {"target", "push_options", "pop_options", "reset_options"};
+	static const char *const options_names[] = {"target", "push_options", "pop_options", "reset_options", "visibility"};
 	struct fe_pragma *pragma;
 	struct pp_token inner;
 	struct pp_token *copy;
