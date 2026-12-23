@@ -55,6 +55,8 @@ The reports of an interface that has a keyboard's key (a keyboard, a keypad,
 or a receiver that sends a keyboard and a mouse in one), and of one that is not
 known to be a pointer, a pen or a touch device (a vendor's interface), are
 logged by their lengths alone, since they may hold what is typed.
+A mouse's interface without a keyboard's key that also declares vendor defined
+reports has those logged whole.
 The parameter is looked for in the boot command line.
 .TP
 .B usbhid.dump=keys

@@ -361,13 +361,14 @@ texts are written.
 
 The browser's window follows the same switch (`userland/desktop/browser/shell/log.c`):
 by default a title, typed text and a window's name are said by their lengths, an
-address by its scheme, host and path (the user information, query and fragment by
-their lengths; another scheme than http, https, file and about by the scheme
-alone), a page's console line by its kind of error, the host and line it was made
-at and its length, and a page that does not load by its origin. A window driven
-by a script of input (`BROWSER_AUTOPILOT`) writes them whole, as the script's
-texts are not the user's; the headless modes' console is the program's output and
-is written whole.
+http or https address by its scheme, host and the length of its path (the path
+itself may be a secret link), a file or about address by its path too, with the
+user information, query and fragment by their lengths, another scheme by the
+scheme alone, a page's console line by its kind of error, the host and line it
+was made at and its length, and a page that does not load by its origin. A window
+driven by a script of input (`BROWSER_AUTOPILOT`) writes them whole, as the
+script's texts are not the user's; the headless modes' messages are the program's
+output and are written whole.
 
 ## libkeiland-backend: the operating-system boundary
 

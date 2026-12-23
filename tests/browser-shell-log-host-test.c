@@ -8,9 +8,9 @@
 /*
  * The host check of what the browser window's diagnostic lines say of the
  * pages (userland/desktop/browser/shell/log.h): by default a text's length, a
- * URL's scheme, host and path (the user information, query and fragment by
- * their lengths), a console line's kind, place and length, and a failed
- * load's origin; the texts themselves only for a script's run or with
+ * URL's scheme and host (a site's path, the user information, query and
+ * fragment by their lengths; a file's path whole), a console line's kind,
+ * place and length, and a failed load's origin; the texts themselves only for a script's run or with
  * KL_LOG_TEXT=1.
  *
  * cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -I. -Iuserland/desktop/browser tests/browser-shell-log-host-test.c userland/desktop/browser/shell/log.c -o <out> && <out>
@@ -94,15 +94,19 @@ check_urls(void)
 	char *data;
 	size_t index;
 
-	check_url("http://example.com/a?q=secret", "http://example.com/a?<8>", "secret", "query");
-	check_url("https://example.com/p#secret", "https://example.com/p#<6>", "secret", "fragment");
-	check_url("https://h/p?a=1#f", "https://h/p?<5>", "a=1", "query and fragment");
-	check_url("https://h/p?", "https://h/p?", NULL, "empty query");
+	check_url("http://example.com/a?q=secret", "http://example.com/<1>?<8>", "secret", "query");
+	check_url("https://site/reset/3f9ab8c7token?abcdefgh", "https://site/<19>?<8>", "token", "a secret link's path");
+	check_url("https://h/p;jsessionid=ABC", "https://h/<16>", "ABC", "a path's parameter");
+	check_url("https://example.com/p#secret", "https://example.com/<1>#<6>", "secret", "fragment");
+	check_url("https://h/p?a=1#f", "https://h/<1>?<5>", "a=1", "query and fragment");
+	check_url("https://h/?", "https://h/?", NULL, "empty query");
+	check_url("https://h", "https://h", NULL, "no path");
 	check_url("https://user:pass@example.com/", "https://<9>@example.com/", "pass", "user information");
-	check_url("https://h/a@b?c@d", "https://h/a@b?<3>", "c@d", "'@' in the path and the query");
-	check_url("https://user:p@ss@host/x", "https://<9>@host/x", "p@ss", "'@' in the password");
-	check_url("https://host\\p", "https://host\\p", NULL, "backslash ends the host");
-	check_url("http://[::1]:8080/x?y", "http://[::1]:8080/x?<1>", NULL, "IPv6 host");
+	check_url("https://h/a@b?c@d", "https://h/<3>?<3>", "a@b", "'@' in the path and the query");
+	check_url("https://user:p@ss@host/x", "https://<9>@host/<1>", "p@ss", "'@' in the password");
+	check_url("https://host\\secret", "https://host\\<6>", "secret", "backslash ends the host");
+	check_url("http://[::1]:8080/x?y", "http://[::1]:8080/<1>?<1>", NULL, "IPv6 host");
+	check_url("HTTPS://Host/Secret?Q", "HTTPS://Host/<6>?<1>", "Secret", "upper case scheme");
 	check_url("file:///home/u/a.html?x", "file:///home/u/a.html?<1>", NULL, "file");
 	check_url("about:blank", "about:blank", NULL, "about:blank");
 	check_url("javascript:alert(1)", "javascript:<8>", "alert", "javascript:");
@@ -111,28 +115,27 @@ check_urls(void)
 	check_url("", "<0>", NULL, "empty");
 	check_url("c:\\x", "<4>", NULL, "a drive's letter is no scheme");
 	check_url("http:foo", "<8>", "foo", "http without an authority");
-	check_url("HTTPS://Host/P?Q", "HTTPS://Host/P?<1>", NULL, "upper case scheme");
 	check_url(NULL, "<0>", NULL, "NULL");
 
-	/* A path of 512 bytes is said whole, one of 513 cut. */
+	/* A file's path of 512 bytes is said whole, one of 513 cut. */
 	memset(url, 'a', sizeof(url));
-	memcpy(url, "https://h/", 10);
-	url[9U + 512U] = '\0';
+	memcpy(url, "file:///", 8);
+	url[7U + 512U] = '\0';
 	check_url(url, url, NULL, "path of 512 bytes");
-	url[9U + 512U] = 'a';
-	url[9U + 513U] = '\0';
+	url[7U + 512U] = 'a';
+	url[7U + 513U] = '\0';
 	memset(expected, 'a', sizeof(expected));
-	memcpy(expected, "https://h/", 10);
-	memcpy(expected + 9U + 512U, "<1>", 4);
+	memcpy(expected, "file:///", 8);
+	memcpy(expected + 7U + 512U, "<1>", 4);
 	check_url(url, expected, NULL, "path of 513 bytes");
 
 	/* A path is cut at a character's start: "/" and 171 characters of 3 bytes keep 170 of them. */
-	memcpy(url, "https://h/", 10);
+	memcpy(url, "file:///", 8);
 	for (index = 0; index < 171U; index++)
-		memcpy(url + 10U + index * 3U, "\343\201\202", 3);
-	url[10U + 171U * 3U] = '\0';
-	memcpy(expected, url, 10U + 170U * 3U);
-	memcpy(expected + 10U + 170U * 3U, "<3>", 4);
+		memcpy(url + 8U + index * 3U, "\343\201\202", 3);
+	url[8U + 171U * 3U] = '\0';
+	memcpy(expected, url, 8U + 170U * 3U);
+	memcpy(expected + 8U + 170U * 3U, "<3>", 4);
 	check_url(url, expected, NULL, "path of Japanese cut");
 
 	/* A long data: URL is its scheme and length. */
@@ -170,6 +173,17 @@ check_consoles(void)
 	check_console("Uncaught (in promise) AbortError: secret", "kind=AbortError ", "a rejected promise");
 	check_console("hello secret world", "", "a page's own line");
 	check_console("Errors happen", "", "a word that only begins as a kind");
+	check_console("Failed TypeError: secret\n    at f (http://h/a.js:3:9)", "kind=TypeError at=h:3 ",
+	    "an error written after a message");
+	check_console("Failed:\nsecret RangeError: secret\n    at http://h/a.js:2:1", "kind=RangeError at=h:2 ",
+	    "an error on a later line");
+	check_console("ChunkLoadError: secret\n    at http://h/a.js:2:1", "kind=other at=h:2 ", "an error of its own");
+	check_console("x ChunkLoadError: secret\n    at http://h/a.js:2:1", "kind=other at=h:2 ",
+	    "an error of its own after a message");
+	check_console("Uncaught secret", "kind=other ", "an uncaught value");
+	check_console("Uncaught (in promise) secret", "kind=other ", "a rejected value");
+	check_console("secret Error without a colon\n    at http://h/a.js:2:1", "at=h:2 ", "a word Error in a message");
+	check_console("x (at https://typed secret words:1:1)", "at=?:1 ", "a place that is no host");
 	check_console("Error\n    at f (http://u:secret@h:81/a.js:3:9)\n    at g (http://other/b.js:4:1)",
 	    "kind=Error at=h:81:3 ", "a stack's first frame");
 	check_console("Error: secret\n    at app.js:3:4", "kind=Error at=file:3 ", "a relative script's frame");

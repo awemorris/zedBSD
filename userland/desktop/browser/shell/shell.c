@@ -586,7 +586,7 @@ shell_window_create(
 	if (error != 0) {
 		error = shell_open_failure(state, state->start, error);
 		if (error != 0) {
-			start_said = shell_log_url(url_room, state->start);
+			start_said = shell_log_origin(url_room, state->start);
 			fprintf(stderr, "browser: cannot open %s: %s\n", start_said, wb_os_error_text(error));
 			shell_abandon(state);
 			return error;
@@ -2595,13 +2595,18 @@ shell_load(
 	/* The line the tests read. */
 	UNUSED_PARAMETER(view);
 	shell = context;
-	url_said = shell_log_url(url_room, url);
-	if (state == BROWSER_LOAD_STARTED)
+	if (state == BROWSER_LOAD_STARTED) {
+		url_said = shell_log_url(url_room, url);
 		printf("ZBROWSER LOADING url=%s\n", url_said);
-	if (state == BROWSER_LOAD_STOPPED)
+	}
+	if (state == BROWSER_LOAD_STOPPED) {
+		url_said = shell_log_url(url_room, url);
 		printf("ZBROWSER STOPPED url=%s\n", url_said);
-	if (state == BROWSER_LOAD_FAILED)
+	}
+	if (state == BROWSER_LOAD_FAILED) {
+		url_said = shell_log_origin(url_room, url);
 		printf("ZBROWSER ERROR load path=%s error=%s tls=%s\n", url_said, wb_os_error_text(error), reason);
+	}
 	fflush(stdout);
 
 	/* The script of input, which may wait for the load to end (in the window it is for). */

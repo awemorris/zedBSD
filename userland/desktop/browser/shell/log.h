@@ -10,9 +10,10 @@
  * into the session's log, which every program of the user can read, and a
  * page's console, title, names and a URL's query may hold what the user
  * typed.  So by default they are said only by their lengths, a URL by its
- * scheme, host and path, and a console line by its kind of error, the host
- * and line of its place and its length.  KL_LOG_TEXT=1 in the environment,
- * or a script of input (BROWSER_AUTOPILOT), writes them whole.
+ * scheme and host (a file's and about's path too), and a console line by its
+ * kind of error, the host and line of its place and its length.
+ * KL_LOG_TEXT=1 in the environment, or a script of input
+ * (BROWSER_AUTOPILOT), writes them whole.
  */
 
 #ifndef KEILAND_BROWSER_SHELL_LOG_H
@@ -23,7 +24,7 @@
 /* The room of what stands for a text: "<18446744073709551615>" and its end. */
 #define SHELL_LOG_TEXT_ROOM	32U
 
-/* The room of what stands for a URL: its scheme, a host, 512 bytes of path and the lengths of the rest. */
+/* The room of what stands for a URL: its scheme, a host, 512 bytes of a file's path and the lengths of the rest. */
 #define SHELL_LOG_URL_ROOM	900U
 
 /* The room of what stands for a console line: its kind, its place's host and line, and its length. */
@@ -48,11 +49,13 @@ const char *shell_log_text(char *room, const char *text);
 
 /*
  * What a line says of a URL: the URL when the lines write texts whole, else,
- * for http, https, file and about, its scheme, host and path (512 bytes of
- * it, the rest by length), with user information, query and fragment said by
- * their lengths, and for another scheme only the scheme and the length of the
- * rest.  A text with no scheme is said by its length.  room is
- * SHELL_LOG_URL_ROOM bytes; NULL is the empty URL.
+ * for http and https, its scheme, host, the path's '/' and the length of the
+ * rest of the path, as "https://example.com/<20>?<8>" (a site's path may be a
+ * secret link); for file and about its path (512 bytes of it, the rest by
+ * length); user information, query and fragment by their lengths; and for
+ * another scheme only the scheme and the length of the rest.  A text with no
+ * scheme is said by its length.  room is SHELL_LOG_URL_ROOM bytes; NULL is
+ * the empty URL.
  */
 const char *shell_log_url(char *room, const char *url);
 
@@ -67,9 +70,10 @@ const char *shell_log_origin(char *room, const char *url);
 
 /*
  * What a line says of a page's console line of length bytes when the texts
- * are hidden: "kind=TypeError at=example.com:12 <34>", the kind and the
- * place only when the line says them, written into room
- * (SHELL_LOG_CONSOLE_ROOM bytes).
+ * are hidden: "kind=TypeError at=example.com:12 <34>", the kind (a known
+ * name, or "other" for an error of another) and the place only when the line
+ * says them ("?" for a place whose host holds other bytes than a host's),
+ * written into room (SHELL_LOG_CONSOLE_ROOM bytes).
  */
 const char *shell_log_console(char *room, const char *text, size_t length);
 

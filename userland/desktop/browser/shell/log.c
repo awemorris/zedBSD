@@ -49,11 +49,14 @@ static int log_scheme_is(const char *url, size_t length, const char *name);
 static void log_put(struct log_line *line, const char *bytes, size_t length);
 static void log_put_hidden(struct log_line *line, size_t length);
 static size_t log_put_authority(struct log_line *line, const char *from, int user_said);
-static void log_put_path(struct log_line *line, const char *path);
+static void log_put_path(struct log_line *line, const char *path, int whole);
 static size_t log_find(const char *text, size_t length, const char *needle);
 static const char *log_console_kind(const char *text, size_t length);
+static const char *log_kind_at(const char *text, size_t length, size_t *taken);
+static int log_word_is_error(const char *text, size_t length);
 static int log_console_place(const char *text, size_t length, char *host, size_t host_size, unsigned long *number);
 static void log_host_of(const char *url, size_t length, char *host, size_t host_size);
+static int log_host_byte(char byte);
 
 /*
  * Says once at the program's start whether the lines hide the texts.
@@ -181,7 +184,7 @@ shell_log_url(
 		return room;
 	}
 
-	/* The scheme, the authority (its user information by length) and the path. */
+	/* The scheme, the authority (its user information by length) and the path: a site's path by its length alone. */
 	log_put(&line, url, scheme + 1U);
 	if (differs == 0) {
 		log_put(&line, "//", 2U);
@@ -189,7 +192,7 @@ shell_log_url(
 		taken = log_put_authority(&line, from, 1);
 		from += taken;
 	}
-	log_put_path(&line, from);
+	log_put_path(&line, from, !web);
 
 	/* Succeeded: what is said of it. */
 	return room;
@@ -417,11 +420,17 @@ log_put_authority(
 	return (size_t)(end - from);
 }
 
-/* Adds a URL's path, cut at a character's start when too long, and its query and fragment by their lengths. */
+/*
+ * Adds a URL's path, and its query and fragment by their lengths.  whole (a
+ * file's and about's) writes the path, cut at a character's start when too
+ * long; else only its first '/' and the length of the rest, since a site's
+ * path may be a secret link of its own.
+ */
 static void
 log_put_path(
 	struct log_line *line,
-	const char *path)
+	const char *path,
+	int whole)
 {
 	const char *rest;
 	size_t length;
@@ -431,6 +440,8 @@ log_put_path(
 	/* The path ends at the query or the fragment. */
 	length = strcspn(path, "?#");
 	said = length;
+	if (!whole && said > 1U)
+		said = 1U;
 	if (said > LOG_PATH_MAX) {
 		said = LOG_PATH_MAX;
 		while (said > 0U && ((unsigned char)path[said] & 0xc0U) == 0x80U)
@@ -473,38 +484,124 @@ log_find(
 	return length;
 }
 
-/* Gives the kind of error a console line starts with (after "Uncaught " and "(in promise) "), or NULL. */
+/*
+ * Gives the kind of error a console line says: a known name where the line
+ * starts (after "Uncaught " and "(in promise) "), else one heading a word of
+ * the line before the stack's first frame (as console.error("Failed", error)
+ * writes it), else "other" for an uncaught exception or a name of its own
+ * that ends in "Error", else NULL.  Only the fixed names are ever given.
+ */
 static const char *
 log_console_kind(
 	const char *text,
 	size_t length)
 {
+	const char *kind;
 	size_t at;
+	size_t found;
+	size_t start;
 	size_t index;
-	size_t name;
-	int differs;
+	size_t taken;
+	int uncaught;
+	int named;
+	int other;
 
 	/* Past what an uncaught exception's line says first. */
 	at = 0;
-	if (length >= 9U && memcmp(text, "Uncaught ", 9U) == 0)
+	uncaught = 0;
+	if (length >= 9U && memcmp(text, "Uncaught ", 9U) == 0) {
 		at = 9U;
+		uncaught = 1;
+	}
 	if (length - at >= 13U && memcmp(text + at, "(in promise) ", 13U) == 0)
 		at += 13U;
 
 	/* A known kind, as a word of its own. */
+	kind = log_kind_at(text + at, length - at, &taken);
+	if (kind != NULL)
+		return kind;
+	other = uncaught;
+	named = log_word_is_error(text + at, length - at);
+	if (named)
+		other = 1;
+
+	/* Each word of the line before the stack's first frame, for a name with its ':' or at the line's end. */
+	found = log_find(text, length, "\n    at ");
+	if (found < length) {
+		start = found;
+		while (start > 0U && text[start - 1U] != '\n')
+			start--;
+		for (index = start; index < found; index++) {
+			if (index != start && text[index - 1U] != ' ')
+				continue;
+			kind = log_kind_at(text + index, found - index, &taken);
+			if (kind != NULL && (taken == found - index || text[index + taken] == ':'))
+				return kind;
+			named = log_word_is_error(text + index, found - index);
+			if (named)
+				other = 1;
+		}
+	}
+
+	/* Succeeded: an error of another kind, or none. */
+	if (other)
+		return "other";
+	return NULL;
+}
+
+/* Gives the known kind whose name starts length bytes of text as a word of its own, and the name's length; NULL without one. */
+static const char *
+log_kind_at(
+	const char *text,
+	size_t length,
+	size_t *taken)
+{
+	size_t index;
+	size_t name;
+	int differs;
+
+	/* Each known name. */
 	for (index = 0; index < sizeof(log_kinds) / sizeof(log_kinds[0]); index++) {
 		name = strlen(log_kinds[index]);
-		if (length - at < name)
+		if (length < name)
 			continue;
-		differs = memcmp(text + at, log_kinds[index], name);
+		differs = memcmp(text, log_kinds[index], name);
 		if (differs != 0)
 			continue;
-		if (length - at == name || text[at + name] == ':' || text[at + name] == ' ' || text[at + name] == '\n')
+		if (length == name || text[name] == ':' || text[name] == ' ' || text[name] == '\n') {
+			*taken = name;
 			return log_kinds[index];
+		}
 	}
 
 	/* Succeeded: none. */
 	return NULL;
+}
+
+/* Tells whether length bytes of text start with a name that ends in "Error" and its ':', such as "ChunkLoadError:". */
+static int
+log_word_is_error(
+	const char *text,
+	size_t length)
+{
+	size_t end;
+	char byte;
+
+	/* The name's letters, digits and '_'. */
+	for (end = 0; end < length; end++) {
+		byte = (char)(text[end] | 0x20);
+		if ((byte < 'a' || byte > 'z') && (text[end] < '0' || text[end] > '9') && text[end] != '_')
+			break;
+	}
+
+	/* Ending in "Error", then the ':'. */
+	if (end < 5U || end >= length || text[end] != ':')
+		return 0;
+	if (memcmp(text + end - 5U, "Error", 5U) != 0)
+		return 0;
+
+	/* Succeeded: an error's name. */
+	return 1;
 }
 
 /*
@@ -590,6 +687,7 @@ log_host_of(
 	size_t end;
 	size_t from;
 	size_t index;
+	int allowed;
 
 	/* Code that is no script of a URL. */
 	if (length >= 11U && memcmp(url, "<anonymous>", 11U) == 0) {
@@ -622,5 +720,38 @@ log_host_of(
 		(void)snprintf(host, host_size, "file");
 		return;
 	}
+
+	/* A place written into a page's own text may hold anything: only a host's bytes are said. */
+	for (index = from; index < end; index++) {
+		allowed = log_host_byte(url[index]);
+		if (!allowed) {
+			(void)snprintf(host, host_size, "?");
+			return;
+		}
+	}
 	(void)snprintf(host, host_size, "%.*s", (int)(end - from > LOG_HOST_MAX ? LOG_HOST_MAX : end - from), url + from);
+}
+
+/* Tells whether a byte may be in a host and port: letters, digits, ".-_:[]" and the bytes of other scripts. */
+static int
+log_host_byte(
+	char byte)
+{
+	char lower;
+
+	/* A byte of another script's character. */
+	if ((unsigned char)byte >= 0x80U)
+		return 1;
+
+	/* A letter or a digit. */
+	lower = (char)(byte | 0x20);
+	if (lower >= 'a' && lower <= 'z')
+		return 1;
+	if (byte >= '0' && byte <= '9')
+		return 1;
+
+	/* Succeeded: whether it is one of the host's punctuation. */
+	if (byte != '\0' && strchr(".-_:[]", byte) != NULL)
+		return 1;
+	return 0;
 }
