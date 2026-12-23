@@ -187,6 +187,7 @@ box_tree_open(
 	tree->text = text;
 	tree->line_height_quirk = document->quirks != DOM_NO_QUIRKS;
 	tree->font_scope = document->font_scope;
+	tree->modal = dom_document_modal(document);
 	tree->font_memo = wb_arena_zalloc(&tree->arena, LAYOUT_FONT_MEMO * sizeof(*tree->font_memo));
 	tree->image_lookup = image_lookup;
 	tree->url_lookup = url_lookup;

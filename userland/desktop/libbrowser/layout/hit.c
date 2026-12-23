@@ -96,7 +96,7 @@ static const struct layout_box *hit_any_items(const struct layout_tree *tree, co
 static int hit_item_covers(const struct layout_tree *tree, const struct layout_box *item, layout_unit x, layout_unit y);
 static const struct layout_box *hit_inline_floats(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
-static int hit_target(const struct layout_box *box);
+static int hit_target(const struct layout_tree *tree, const struct layout_box *box);
 static int hit_unclipped(const struct layout_box *layer, layout_unit x, layout_unit y);
 static int hit_clipped_out(const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_inside(const struct layout_box *box, layout_unit x, layout_unit y);
@@ -331,7 +331,7 @@ list_ordered(
 		status = list_unit(tree, tree->root, x, y, 0, 1, boxes);
 	for (index = flow_index; status == 0 && index > 0; index--)
 		status = list_turn(tree, &order[index - 1U], x, y, boxes, &hint);
-	if (status == 0 && !tree->root->anchor_hidden && hit_target(tree->root) && hit_inside(tree->root, x, y))
+	if (status == 0 && !tree->root->anchor_hidden && hit_target(tree, tree->root) && hit_inside(tree->root, x, y))
 		status = wb_vector_push(boxes, &tree->root);
 	return status;
 }
@@ -364,7 +364,7 @@ list_turn(
 		return list_unit(tree, box, x, y, 0, turn->part == LAYOUT_STACK_CONTENT, boxes);
 
 	/* The background turn: the box itself, when its border box holds the point where its scale puts it. */
-	if (box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) || hit_clip_path_out(tree, box, x, y))
+	if (box->anchor_hidden || !hit_target(tree, box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) || hit_clip_path_out(tree, box, x, y))
 		return 0;
 	return wb_vector_push(boxes, &box);
 }
@@ -451,7 +451,7 @@ list_walk(
 		return 0;
 
 	/* The block itself, then what it paints over it unless it clips that out there. */
-	if (!skip && hit_inside(box, x, y) && hit_target(box)) {
+	if (!skip && hit_inside(box, x, y) && hit_target(tree, box)) {
 		status = wb_vector_push(&parts[LIST_BLOCK], &box);
 		if (status != 0)
 			return status;
@@ -481,7 +481,7 @@ list_walk(
 		text = hit_lines(tree, box, x, y, &line, &fragment, NULL, 0, box->line_count);
 		first = parts[LIST_TEXT].count;
 		for (around = text; around != NULL && around != box && (around == text || around->kind == LAYOUT_INLINE); around = around->parent) {
-			if (around != text && (!hit_target(around) || hit_inline_holds(tree, box, line, fragment, around, x, y) == 0))
+			if (around != text && (!hit_target(tree, around) || hit_inline_holds(tree, box, line, fragment, around, x, y) == 0))
 				continue;
 			status = wb_vector_push(&parts[LIST_TEXT], &around);
 			if (status != 0)
@@ -848,7 +848,7 @@ hit_inline_behind(
 	/* Each box around the fragment that the pointer can take, from the innermost, up to stop (that one included) when it is given. */
 	node = fragment->box->kind == LAYOUT_INLINE ? fragment->box : fragment->box->parent;
 	for (; node != NULL && node != block && node->kind == LAYOUT_INLINE; node = node->parent) {
-		if (hit_target(node) && hit_inline_holds(tree, block, line, fragment, node, x, y) == 1)
+		if (hit_target(tree, node) && hit_inline_holds(tree, block, line, fragment, node, x, y) == 1)
 			return node;
 		if (node == stop)
 			break;
@@ -1051,7 +1051,7 @@ hit_lines(
 				continue;
 			if (hit_line_layer(fragment->box, box) != only)
 				continue;
-			if (!hit_target(fragment->box)) {
+			if (!hit_target(tree, fragment->box)) {
 				if (!taken) {
 					other = hit_inline_behind(tree, box, line, fragment, x, y, only);
 					taken = other != NULL;
@@ -1235,7 +1235,7 @@ hit_list_inline_turn(
 	hit_band_range(block, x, y, hint, &from, &to);
 	text = hit_lines(tree, block, x, y, &line, &fragment, box, from, to);
 	for (around = text; status == 0 && around != NULL && around != block && (around == text || around->kind == LAYOUT_INLINE); around = around->parent) {
-		if (around == text || (hit_target(around) && hit_inline_holds(tree, block, line, fragment, around, x, y) != 0))
+		if (around == text || (hit_target(tree, around) && hit_inline_holds(tree, block, line, fragment, around, x, y) != 0))
 			status = wb_vector_push(boxes, &around);
 		if (around == box)
 			break;
@@ -1323,7 +1323,7 @@ hit_flow_block(
 		return;
 
 	/* The box paints before its content: what its content holds is over it. */
-	if (inside && hit_target(box))
+	if (inside && hit_target(tree, box))
 		flow->block = box;
 
 	/* On the border of a box that clips its overflow none of its content is painted: only the box itself is hit there. */
@@ -1539,7 +1539,7 @@ hit_item_covers(
 	layout_unit x,
 	layout_unit y)
 {
-	if (!hit_target(item) || !hit_unscale(item, &x, &y))
+	if (!hit_target(tree, item) || !hit_unscale(item, &x, &y))
 		return 0;
 	return hit_inside(item, x, y) && !hit_clip_path_out(tree, item, x, y);
 }
@@ -1659,7 +1659,7 @@ hit_any_flow(
 	clipped = hit_clipped_out(box, x, y);
 	if (!inside && clipped)
 		return NULL;
-	if (inside && hit_target(box))
+	if (inside && hit_target(tree, box))
 		flow->block = box;
 	if (clipped)
 		return NULL;
@@ -1837,7 +1837,7 @@ hit_turn(
 	}
 
 	/* The background: the box itself when its border box holds the point and a block is wanted. */
-	if (what != HIT_ANY || box->anchor_hidden || !hit_target(box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) ||
+	if (what != HIT_ANY || box->anchor_hidden || !hit_target(tree, box) || !hit_unscale(box, &x, &y) || !hit_inside(box, x, y) ||
 	    hit_clip_path_out(tree, box, x, y))
 		return NULL;
 	return box;
@@ -1927,12 +1927,30 @@ hit_inline_floats(
 	return NULL;
 }
 
-/* Tells whether a box can be the target of the pointer: not pointer-events: none, not visibility: hidden. */
+/* Tells whether a box can be the target of the pointer: not pointer-events: none, not visibility: hidden, not inert, and inside what blocks the document. */
 static int
 hit_target(
+	const struct layout_tree *tree,
 	const struct layout_box *box)
 {
-	return box->style->pointer_events == 0 && box->style->visibility == 0 && box->style->inert == 0;
+	const struct layout_box *around;
+
+	/* What the box's own style refuses. */
+	if (box->style->pointer_events != 0 || box->style->visibility != 0 || box->style->inert != 0)
+		return 0;
+
+	/* Nothing blocks the document. */
+	if (tree->modal == NULL)
+		return 1;
+
+	/* Inside the blocking element's box (a ::backdrop is its element's). */
+	for (around = hit_backdrop_owner(box); around != NULL; around = around->parent) {
+		if (around->node == &tree->modal->node)
+			return 1;
+	}
+
+	/* Outside it. */
+	return 0;
 }
 
 /* Tells whether a point is inside the padding boxes, on the axes each clips, of every box that clips a layer's painting. */

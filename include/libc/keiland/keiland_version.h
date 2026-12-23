@@ -186,6 +186,8 @@ extern "C" {
  * 121: the size of the screen a window is on, kl_window_screen_size
  * 122: a program's own ground that moves with the desktop's, kl_theme_follow
  * 123: the clipboard by type, without waiting for its owner, kl_window_copy_items
+ * 125: a secret field's text input, KL_TEXT_PURPOSE_PASSWORD and _PIN, KL_TEXT_HINT_HIDDEN and _SENSITIVE, and
+ *      kl_ui_text_secret
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -195,7 +197,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 123U
+#define KL_VERSION 125U
 
 /*
  * Reports the interface version of the library that was loaded.

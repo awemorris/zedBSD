@@ -325,7 +325,7 @@ kl_text_area(
 		caret.y = y + 2;
 		caret.width = 2;
 		caret.height = AREA_LINE - 4;
-		keiui_ui_text_caret(ui, &caret);
+		keiui_ui_text_caret(ui, &caret, 0);
 	}
 
 	/* The fingers' selection's copy of the area and its lines, drawn in this frame (no text is composed in it then). */

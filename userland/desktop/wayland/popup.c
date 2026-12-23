@@ -275,7 +275,7 @@ kwl_popup_send_configure(
 		return error;
 
 	/* Succeeded: the log line the tests read. */
-	printf("KWL POPUP configure surface=%u serial=%u x=%d y=%d width=%d height=%d client=%llu\n", surface->id, surface->configure_serial, popup->popup_x, popup->popup_y, popup->popup_width, popup->popup_height, (unsigned long long)surface->client->number);
+	printf("KWL POPUP configure surface=%u x=%d y=%d width=%d height=%d client=%llu\n", surface->id, popup->popup_x, popup->popup_y, popup->popup_width, popup->popup_height, (unsigned long long)surface->client->number);
 	return 0;
 }
 
