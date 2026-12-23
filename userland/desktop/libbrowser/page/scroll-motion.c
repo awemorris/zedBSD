@@ -131,9 +131,22 @@ page_scroll_motion_script(
 	struct page *page;
 	int connected;
 	int under_way;
+	int back;
 
+	/* A person's scroll that goes on past a place made at once: the run (page_snap_place), or its settling, put back behind its start. */
 	page = context;
 	under_way = page->motion.scroller == &scroller->node;
+	back = under_way && page->motion.kind == PAGE_MOTION_SETTLE &&
+	    (x - page->motion.from_x) * (page->motion.to_x - page->motion.from_x) <= 0.0 &&
+	    (y - page->motion.from_y) * (page->motion.to_y - page->motion.from_y) <= 0.0;
+	if (!smooth && (back || page->snap.scroller == &scroller->node)) {
+		if (x == scroller->scroll_x && y == scroller->scroll_y)
+			return 0;
+		motion_write(page, scroller, x, y, back ? 3 : 2);
+		return 1;
+	}
+	if (page->snap.scroller == &scroller->node)
+		page->snap.scroller = NULL;
 
 	/* A scroll made at once, and one that nothing of this document can move, takes the element over. */
 	connected = dom_is_connected(&scroller->node);

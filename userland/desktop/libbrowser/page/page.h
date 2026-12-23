@@ -557,7 +557,8 @@ struct page_child_tree {
 /*
  * The run of the person's input that moves one scroll container that snaps (page/snap.c), from its first move to when it
  * comes to rest on a snap position: where it started, how far it may go on each axis before a position that may not be
- * passed (-HUGE_VAL and HUGE_VAL where there is none), and when its last input came (the page's time).  The positions
+ * passed (-HUGE_VAL and HUGE_VAL where there is none), how much of its way a script took back by putting the scroller
+ * where the run started (page_snap_place), and when its last input came (the page's time).  The positions
  * are the layout's pixels.  The scroller is a root of the heap; NULL: no run is under way.
  */
 struct page_snap {
@@ -568,6 +569,8 @@ struct page_snap {
 	double high_x;
 	double low_y;
 	double high_y;
+	double lost_x;
+	double lost_y;
 	double input_at;
 };
 
