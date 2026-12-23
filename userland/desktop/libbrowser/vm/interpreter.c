@@ -89,6 +89,7 @@ static int interpreter_loose(vm_value left, vm_value right);
 static int interpreter_is_plain_object(vm_value value);
 static struct vm_string *interpreter_string(vm_value value);
 static int interpreter_native(vm_value value);
+static PORTABLE_ALWAYS_INLINE int interpreter_quick(struct interpreter *run, uint32_t opcode, const uint32_t *op, vm_value *registers);
 static PORTABLE_NOINLINE int interpreter_join(struct vm_realm *realm, const uint32_t *op, vm_value *registers);
 static PORTABLE_NOINLINE int interpreter_intrinsic(struct vm_realm *realm, const uint32_t *op, vm_value *registers);
 static struct vm_env *interpreter_env_holder(vm_value value, uint32_t hops, uint32_t index);
@@ -105,6 +106,7 @@ static int interpreter_scope(struct interpreter *run, const uint32_t *words, vm_
 static int interpreter_env(vm_value value, uint32_t hops, uint32_t slot, vm_value **place, struct vm_env **owner);
 static int interpreter_step_wasm(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_call(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
+static int interpreter_call_native(struct interpreter *run, struct vm_function *function, const uint32_t *words, vm_value *registers);
 static int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_for_in_next(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_for_of_next(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
@@ -1144,10 +1146,6 @@ interpreter_loop(
 {
 	struct vm_realm *realm;
 	struct vm_code *code;
-	struct vm_object *object;
-	struct vm_string *string;
-	struct vm_function *function;
-	struct vm_env *env;
 	const uint32_t *words;
 	const uint32_t *op;
 	const vm_value *constants;
@@ -1155,20 +1153,14 @@ interpreter_loop(
 	vm_value left;
 	vm_value right;
 	vm_value value;
-	vm_value key;
-	vm_value length_key;
 	double left_number;
 	double right_number;
 	int64_t wide;
 	int32_t whole;
 	uint32_t shifted;
-	uint32_t index;
-	uint32_t hops;
 	uint32_t pc;
 	int numbers;
 	int truth;
-	int strict;
-	int plain;
 	int native;
 	int slow;
 	int status;
@@ -1514,97 +1506,67 @@ interpreter_loop(
 				pc += 3U;
 				continue;
 			case VM_OP_GET_ENV:
-			case VM_OP_PUT_ENV:
-				/* The environment register and the hops and slot: put_env has its environment first. */
-				if (op[0] == VM_OP_GET_ENV) {
-					value = registers[op[2]];
-					hops = op[3];
-					index = op[4];
-				} else {
-					value = registers[op[1]];
-					hops = op[2];
-					index = op[3];
-				}
-
-				/* The environment hops out that has the slot; anything else is the step's to report. */
-				env = interpreter_env_holder(value, hops, index);
-				if (env == NULL)
+				/* A slot of an environment that has it; anything else is the step's to report. */
+				status = interpreter_quick(run, VM_OP_GET_ENV, op, registers);
+				if (status != 0) {
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
 					break;
-
-				/* The read, or the write with the collector's barrier. */
-				if (op[0] == VM_OP_GET_ENV) {
-					registers[op[1]] = vm_env_slots(env)[index];
-				} else {
-					vm_env_slots(env)[index] = registers[op[4]];
-					vm_heap_barrier_value(realm->heap, &env->cell, registers[op[4]]);
 				}
-
-				/* The next instruction. */
+				pc += 5U;
+				continue;
+			case VM_OP_PUT_ENV:
+				/* A write to such a slot. */
+				status = interpreter_quick(run, VM_OP_PUT_ENV, op, registers);
+				if (status != 0) {
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
+					break;
+				}
 				pc += 5U;
 				continue;
 			case VM_OP_GET_PROP:
-				/* A string's length is read at once. */
-				value = registers[op[2]];
-				key = constants[op[3]];
-				length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
-				if (key == length_key) {
-					string = interpreter_string(value);
-					if (string != NULL) {
-						registers[op[1]] = vm_value_int32((int32_t)string->length);
-						pc += 4U;
-						continue;
-					}
-				}
-
-				/* The read through the instruction's cache, which may call a getter. */
+				/* A string's length, or the read through the instruction's cache, which may call a getter. */
 				run->pc = pc;
-				status = vm_get_cached(realm, code, pc, value, key, &value);
+				status = interpreter_quick(run, VM_OP_GET_PROP, op, registers);
 				if (status != 0) {
-					slow = 0;
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
 					break;
 				}
-
-				/* The value read. */
-				registers[op[1]] = value;
 				pc += 4U;
 				continue;
 			case VM_OP_PUT_PROP:
 				/* The write through the instruction's cache, which may call a setter. */
 				run->pc = pc;
-				strict = interpreter_is_strict(run);
-				status = vm_set_cached(realm, code, pc, registers[op[1]], constants[op[2]], registers[op[3]], strict);
+				status = interpreter_quick(run, VM_OP_PUT_PROP, op, registers);
 				if (status != 0) {
-					slow = 0;
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
 					break;
 				}
-
-				/* The next instruction. */
 				pc += 4U;
 				continue;
 			case VM_OP_GET_GLOBAL:
 				/* The global's read through the instruction's cache. */
 				run->pc = pc;
-				status = vm_get_global_cached(realm, code, pc, constants[op[2]], 0, &value);
+				status = interpreter_quick(run, VM_OP_GET_GLOBAL, op, registers);
 				if (status != 0) {
-					slow = 0;
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
 					break;
 				}
-
-				/* The value read. */
-				registers[op[1]] = value;
 				pc += 3U;
 				continue;
 			case VM_OP_PUT_GLOBAL:
 				/* The global's write through the instruction's cache (strict code may not make one). */
 				run->pc = pc;
-				strict = interpreter_is_strict(run);
-				status = vm_put_global_cached(realm, code, pc, constants[op[1]], registers[op[2]], strict);
+				status = interpreter_quick(run, VM_OP_PUT_GLOBAL, op, registers);
 				if (status != 0) {
-					slow = 0;
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
 					break;
 				}
-
-				/* The next instruction. */
 				pc += 3U;
 				continue;
 			case VM_OP_CALL:
@@ -1620,10 +1582,12 @@ interpreter_loop(
 				continue;
 			case VM_OP_GET_ELEM:
 				/* An element an ordinary object or array has at an index key; anything else is the step's. */
-				object = interpreter_element(registers[op[2]], registers[op[3]], &index);
-				if (object == NULL)
+				status = interpreter_quick(run, VM_OP_GET_ELEM, op, registers);
+				if (status != 0) {
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
 					break;
-				registers[op[1]] = object->elements[index];
+				}
 				pc += 4U;
 				continue;
 			case VM_OP_LOOSE_EQ:
@@ -1654,47 +1618,42 @@ interpreter_loop(
 				continue;
 			case VM_OP_CHECK_INIT:
 				/* A binding whose declaration ran goes on; the empty value is the step's ReferenceError. */
-				if (registers[op[1]] == VM_VALUE_EMPTY)
+				status = interpreter_quick(run, VM_OP_CHECK_INIT, op, registers);
+				if (status != 0) {
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
 					break;
+				}
 				pc += 3U;
 				continue;
 			case VM_OP_LOAD_CLOSURE_ENV:
-				/* The running function's environment, undefined for none. */
-				function = interpreter_function(realm, run->base);
-				env = function->env;
-				value = VM_VALUE_UNDEFINED;
-				if (env != NULL)
-					value = vm_value_cell(env);
-				registers[op[1]] = value;
+				/* The running function's environment. */
+				status = interpreter_quick(run, VM_OP_LOAD_CLOSURE_ENV, op, registers);
+				if (status != 0) {
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
+					break;
+				}
 				pc += 2U;
 				continue;
 			case VM_OP_LOAD_THIS:
-				/* An uninitialized this is the step's ReferenceError. */
-				value = realm->stack[run->base + FRAME_THIS];
-				if (value == VM_VALUE_EMPTY)
+				/* The this value as it is; the rest is the step's. */
+				status = interpreter_quick(run, VM_OP_LOAD_THIS, op, registers);
+				if (status != 0) {
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
 					break;
-
-				/* Strict code's this as it is, or an object's in any code; the rest is the step's. */
-				strict = interpreter_is_strict(run);
-				if (!strict) {
-					plain = interpreter_is_plain_object(value);
-					if (!plain)
-						break;
 				}
-
-				/* This value as it is. */
-				registers[op[1]] = value;
 				pc += 2U;
 				continue;
 			case VM_OP_PUT_ELEM:
-				/* An element an ordinary object or array has takes the value (an element is always a writable data property). */
-				object = interpreter_element(registers[op[1]], registers[op[2]], &index);
-				if (object == NULL)
+				/* An element an ordinary object or array has takes the value. */
+				status = interpreter_quick(run, VM_OP_PUT_ELEM, op, registers);
+				if (status != 0) {
+					if (status != INTERPRETER_SLOW)
+						slow = 0;
 					break;
-
-				/* The write with the collector's barrier. */
-				object->elements[index] = registers[op[3]];
-				vm_heap_barrier_value(realm->heap, &object->cell, registers[op[3]]);
+				}
 				pc += 4U;
 				continue;
 			default:
@@ -1961,6 +1920,166 @@ interpreter_is_plain_object(
 	    cell->type == &vm_function_type)
 		return 1;
 	return 0;
+}
+
+/*
+ * Finishes one of the instructions that the loop and the machine code's
+ * helper both run at once, when its operands are the common ones: 0 with the
+ * result in its register, INTERPRETER_SLOW with nothing written when the
+ * instruction is the step's, or the status of a call that failed.  The
+ * opcode is a constant at every call, so that only its case is left there.
+ * run->pc is the instruction's for a property's and a global's.
+ */
+static PORTABLE_ALWAYS_INLINE int
+interpreter_quick(
+	struct interpreter *run,
+	uint32_t opcode,
+	const uint32_t *op,
+	vm_value *registers)
+{
+	struct vm_realm *realm;
+	struct vm_object *object;
+	struct vm_string *string;
+	struct vm_function *function;
+	struct vm_env *env;
+	const vm_value *constants;
+	vm_value value;
+	vm_value key;
+	vm_value length_key;
+	uint32_t index;
+	uint32_t hops;
+	int strict;
+	int plain;
+	int status;
+
+	realm = run->realm;
+
+	/* The instruction. */
+	switch (opcode) {
+	case VM_OP_GET_ENV:
+	case VM_OP_PUT_ENV:
+		/* The environment register and the hops and slot: put_env has its environment first. */
+		if (opcode == VM_OP_GET_ENV) {
+			value = registers[op[2]];
+			hops = op[3];
+			index = op[4];
+		} else {
+			value = registers[op[1]];
+			hops = op[2];
+			index = op[3];
+		}
+
+		/* The environment hops out that has the slot; anything else is the step's to report. */
+		env = interpreter_env_holder(value, hops, index);
+		if (env == NULL)
+			return INTERPRETER_SLOW;
+
+		/* The read, or the write with the collector's barrier. */
+		if (opcode == VM_OP_GET_ENV) {
+			registers[op[1]] = vm_env_slots(env)[index];
+		} else {
+			vm_env_slots(env)[index] = registers[op[4]];
+			vm_heap_barrier_value(realm->heap, &env->cell, registers[op[4]]);
+		}
+		return 0;
+	case VM_OP_GET_PROP:
+		/* A string's length is read at once. */
+		constants = run->code->constants;
+		value = registers[op[2]];
+		key = constants[op[3]];
+		length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
+		if (key == length_key) {
+			string = interpreter_string(value);
+			if (string != NULL) {
+				registers[op[1]] = vm_value_int32((int32_t)string->length);
+				return 0;
+			}
+		}
+
+		/* The read through the instruction's cache, which may call a getter. */
+		status = vm_get_cached(realm, run->code, run->pc, value, key, &value);
+		if (status != 0)
+			return status;
+
+		/* The value read. */
+		registers[op[1]] = value;
+		return 0;
+	case VM_OP_PUT_PROP:
+		/* The write through the instruction's cache, which may call a setter. */
+		constants = run->code->constants;
+		strict = interpreter_is_strict(run);
+		status = vm_set_cached(realm, run->code, run->pc, registers[op[1]], constants[op[2]], registers[op[3]], strict);
+		return status;
+	case VM_OP_GET_GLOBAL:
+		/* The global's read through the instruction's cache. */
+		constants = run->code->constants;
+		status = vm_get_global_cached(realm, run->code, run->pc, constants[op[2]], 0, &value);
+		if (status != 0)
+			return status;
+
+		/* The value read. */
+		registers[op[1]] = value;
+		return 0;
+	case VM_OP_PUT_GLOBAL:
+		/* The global's write through the instruction's cache (strict code may not make one). */
+		constants = run->code->constants;
+		strict = interpreter_is_strict(run);
+		status = vm_put_global_cached(realm, run->code, run->pc, constants[op[1]], registers[op[2]], strict);
+		return status;
+	case VM_OP_GET_ELEM:
+		/* An element an ordinary object or array has at an index key. */
+		object = interpreter_element(registers[op[2]], registers[op[3]], &index);
+		if (object == NULL)
+			return INTERPRETER_SLOW;
+		registers[op[1]] = object->elements[index];
+		return 0;
+	case VM_OP_PUT_ELEM:
+		/* An element an ordinary object or array has takes the value (an element is always a writable data property). */
+		object = interpreter_element(registers[op[1]], registers[op[2]], &index);
+		if (object == NULL)
+			return INTERPRETER_SLOW;
+
+		/* The write with the collector's barrier. */
+		object->elements[index] = registers[op[3]];
+		vm_heap_barrier_value(realm->heap, &object->cell, registers[op[3]]);
+		return 0;
+	case VM_OP_CHECK_INIT:
+		/* A binding whose declaration ran goes on; the empty value is the step's ReferenceError. */
+		if (registers[op[1]] == VM_VALUE_EMPTY)
+			return INTERPRETER_SLOW;
+		return 0;
+	case VM_OP_LOAD_CLOSURE_ENV:
+		/* The running function's environment, undefined for none. */
+		function = interpreter_function(realm, run->base);
+		env = function->env;
+		value = VM_VALUE_UNDEFINED;
+		if (env != NULL)
+			value = vm_value_cell(env);
+		registers[op[1]] = value;
+		return 0;
+	case VM_OP_LOAD_THIS:
+		/* An uninitialized this is the step's ReferenceError. */
+		value = realm->stack[run->base + FRAME_THIS];
+		if (value == VM_VALUE_EMPTY)
+			return INTERPRETER_SLOW;
+
+		/* Strict code's this as it is, or an object's in any code; the rest is the step's. */
+		strict = interpreter_is_strict(run);
+		if (!strict) {
+			plain = interpreter_is_plain_object(value);
+			if (!plain)
+				return INTERPRETER_SLOW;
+		}
+
+		/* This value as it is. */
+		registers[op[1]] = value;
+		return 0;
+	default:
+		break;
+	}
+
+	/* Any other instruction is not one of these. */
+	return INTERPRETER_SLOW;
 }
 
 /*
@@ -3521,7 +3640,28 @@ interpreter_call(
 		return 0;
 	}
 
-	/* A native of this realm: the frame's registers keep its callee, receiver and arguments. */
+	/* A native of this realm. */
+	status = interpreter_call_native(run, function, words, registers);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the result is in the register and the caller goes on. */
+	run->pc = next;
+	return 0;
+}
+
+/* Calls a native function of this realm for a call instruction and puts its result in the instruction's register. */
+static int
+interpreter_call_native(
+	struct interpreter *run,
+	struct vm_function *function,
+	const uint32_t *words,
+	vm_value *registers)
+{
+	vm_value value;
+	int status;
+
+	/* The native's call: the frame's registers keep its callee, receiver and arguments. */
 	status = vm_call_native_frame(
 	    run->realm,
 	    function,
@@ -3532,9 +3672,8 @@ interpreter_call(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the result is in the register and the caller goes on. */
+	/* Succeeded: the result is in the register. */
 	registers[words[1]] = value;
-	run->pc = next;
 	return 0;
 }
 

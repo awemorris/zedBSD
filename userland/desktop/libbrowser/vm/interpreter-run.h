@@ -53,14 +53,26 @@
 /* What a step reports when the run's entry frame returned. */
 #define INTERPRETER_DONE	(-2)
 
-/* What a helper of interpreter_loop gives for an instruction it leaves to interpreter_step. */
-#define INTERPRETER_SLOW	(-3)
+/*
+ * What a helper of interpreter_loop gives for an instruction it leaves to
+ * interpreter_step.  It differs from every status an instruction ends with
+ * (VM_* and errno), which interpreter_quick passes on as they are.
+ */
+#define INTERPRETER_SLOW	(-4)
 
 /*
  * What machine code reports when it leaves the instruction at run->pc to
  * interpreter_step: the loop runs it there and goes on as after any step.
  */
 #define INTERPRETER_STEP	(-5)
+
+/* A status and what a helper gives instead are told apart by their numbers. */
+_Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATED &&
+    INTERPRETER_STEP != VM_THROWN && INTERPRETER_STEP != VM_TERMINATED &&
+    INTERPRETER_DONE != VM_THROWN && INTERPRETER_DONE != VM_TERMINATED &&
+    INTERPRETER_SLOW != INTERPRETER_STEP && INTERPRETER_SLOW != INTERPRETER_DONE &&
+    INTERPRETER_STEP != INTERPRETER_DONE,
+    "the interpreter's own values are no statuses and are each their own");
 
 /*
  * One run of the interpreter: the realm, the base of the run's entry frame
