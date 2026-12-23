@@ -518,6 +518,7 @@ bind_frame_install(
 		/* A frame makes its requests through the page's host: on its own thread where frames have threads, else on the page's. */
 		host.request = parent->host.request;
 		host.request_cancel = parent->host.request_cancel;
+		host.request_leave = parent->host.request_leave;
 		host.fetch_sync = parent->host.fetch_sync;
 		host.request_sync = parent->host.request_sync;
 

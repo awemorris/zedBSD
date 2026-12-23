@@ -79,6 +79,15 @@ struct page_clipboard_host {
 	void (*forget)(void *context, uint64_t id);
 };
 
+/*
+ * The requests kept alive that the pages of one thread left behind (Fetch's keepalive): each goes on with no page,
+ * and is freed when it ends, or by page_script_left_release once the loader, or the thread's client of it, is gone.
+ */
+struct page_fetch_request;
+struct script_left {
+	struct page_fetch_request *first;
+};
+
 /* The network's loader and its requests (net/net.h), which the embedder runs through page_net_*. */
 struct net_loader;
 struct net_request;
@@ -774,6 +783,8 @@ struct page {
 	double images_view_height;
 	double images_view_scale;
 	struct net_loader *loader;
+	/* Where the requests kept alive go when this page or a window of it goes (NULL: they are cancelled with it). */
+	struct script_left *left;
 	/* Wakes the page's thread when a thread of its own work (a decode) is done with something for it (NULL: the loader's own client is rung), with its context. */
 	void (*wake)(void *context);
 	void *wake_context;
@@ -1232,6 +1243,8 @@ int page_before_unload(struct page *page);
 /* Dynamic scripts (script.c). */
 void page_scripts_init(struct page *page);
 void page_scripts_release(struct page *page);
+void page_set_script_left(struct page *page, struct script_left *left);
+void page_script_left_release(struct script_left *left);
 
 /* Parser-inserted inline modules (module.c). */
 void page_modules_init(struct page *page);
