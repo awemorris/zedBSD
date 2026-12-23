@@ -1,0 +1,354 @@
+// zedBSD
+// Copyright (C) 2026 Awe Morris
+// SPDX-License-Identifier: Zlib
+
+  // ---- What Selection.modify() (selection.js) moves a caret by: the drawn places of the page in document order, and the lines, words, sentences and paragraphs made of them
+  if (typeof g.Range === 'function' && typeof g.Node === 'function' && typeof g.getComputedStyle === 'function') (function () {
+    function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
+    var N = g.Node.prototype;
+    var KIND = getter(N, 'nodeType'), PARENT = getter(N, 'parentNode'), FIRST = getter(N, 'firstChild'), LAST = getter(N, 'lastChild'),
+        NEXT = getter(N, 'nextSibling'), PREVIOUS = getter(N, 'previousSibling');
+    var DATA = getter(g.CharacterData.prototype, 'data'), NAME = getter(g.Element.prototype, 'localName');
+    var STYLE = g.getComputedStyle, ABS = Math.abs, REPLACE = UNCURRY(String.prototype.replace);
+    // The displays whose boxes start and end a paragraph.
+    var BLOCKS = { __proto__: null, 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'table-cell': 1, 'table-row': 1, 'flow-root': 1, '-webkit-box': 1 };
+    // The elements whose contents have no caret places.
+    var CLOSED = { __proto__: null, 'script': 1, 'style': 1, 'noscript': 1, 'template': 1, 'select': 1, 'textarea': 1, 'input': 1, 'progress': 1, 'meter': 1, 'canvas': 1, 'video': 1, 'audio': 1, 'iframe': 1 };
+    // A character with what joins it: marks, joiners, variation selectors, skin tones and tags.
+    var CLUSTER = /\r\n|[^](?:[\p{M}\u200C\uFE00-\uFE0F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]|\u200D[^])*/gu;
+    // A word: a line break, letters and digits (with an apostrophe or a dot between them), or a run of other marks.
+    var WORD = /\n|[\p{L}\p{N}\p{M}_]+(?:['’.](?=[\p{L}\p{N}])[\p{L}\p{N}\p{M}_]+)*|[^\s\p{L}\p{N}_]+/gu;
+    // The end of a sentence: its stop, what closes after it, and the white space.
+    var STOP = /[.!?。！？]+["'”’)\]]*\s*/g;
+    var SPACE = /^[ \t\n\r\f]$/, BLANK = /^[ \t\n\r\f]*$/, BREAKS = /[\r\n]/g, KEPT = /^pre|^break/;
+    var RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/, LETTER = /\p{L}/u;
+
+    // What one call of modify() reads of the document: its root and the styles and character boundaries it has asked for.
+    function view(doc) {
+      return { root: doc.body || doc.documentElement, styles: new SAFE_MAP(), clusters: new SAFE_MAP() };
+    }
+    function styleOf(v, element) {
+      var s = MAP_GET(v.styles, element);
+      if (s === undefined) { s = REFLECT_APPLY(STYLE, g, [element]); MAP_SET(v.styles, element, s); }
+      return s;
+    }
+    // Whether an element's subtree has caret places: it is drawn and is not a control or a script.
+    function open(v, node) {
+      return KIND(node) === 1 && CLOSED[NAME(node)] !== 1 && styleOf(v, node).display !== 'none';
+    }
+    function isBreak(v, node) {
+      return KIND(node) === 1 && NAME(node) === 'br' && styleOf(v, node).display !== 'none';
+    }
+    // Whether a node has caret places of its own: a line break, or a visible text that is drawn.
+    function isLeaf(v, node) {
+      var kind = KIND(node), parent, data, list, i;
+      if (kind !== 3 && kind !== 4) return isBreak(v, node);
+      data = DATA(node);
+      parent = PARENT(node);
+      if (data.length === 0 || !parent || KIND(parent) !== 1 || styleOf(v, parent).visibility !== 'visible') return false;
+      if (!REGEXP_TEST(BLANK, data)) return true;
+      // White space alone may have collapsed to nothing.
+      list = native.textRects ? native.textRects(node, 0, data.length) : null;
+      for (i = 0; list && i + 3 < list.length; i += 4) if (list[i + 2] > 0) return true;
+      return false;
+    }
+    // The node after or before one in document order within the root, not entering what has no places.
+    function following(v, node) {
+      if (open(v, node) && FIRST(node)) return FIRST(node);
+      for (; node && node !== v.root; node = PARENT(node)) if (NEXT(node)) return NEXT(node);
+      return null;
+    }
+    function preceding(v, node) {
+      if (node === v.root) return null;
+      if (!PREVIOUS(node)) return PARENT(node) === v.root ? null : PARENT(node);
+      node = PREVIOUS(node);
+      while (open(v, node) && LAST(node)) node = LAST(node);
+      return node;
+    }
+    function nextLeaf(v, node) {
+      for (node = following(v, node); node; node = following(v, node)) if (isLeaf(v, node) && shown(v, node)) return node;
+      return null;
+    }
+    function previousLeaf(v, node) {
+      for (node = preceding(v, node); node; node = preceding(v, node)) if (isLeaf(v, node) && shown(v, node)) return node;
+      return null;
+    }
+    // Whether no ancestor keeps a node from being drawn.
+    function shown(v, node) {
+      for (node = PARENT(node); node && node !== v.root; node = PARENT(node)) if (!open(v, node)) return false;
+      return true;
+    }
+    function isText(node) { return KIND(node) !== 1; }
+    function size(node) { return isText(node) ? DATA(node).length : 0; }
+    // The paragraph a leaf is in: its nearest ancestor with a block's box.
+    function blockOf(v, node) {
+      for (node = PARENT(node); node && node !== v.root; node = PARENT(node)) if (BLOCKS[styleOf(v, node).display] === 1) return node;
+      return v.root;
+    }
+    // A place is {n: leaf, o: offset} (a line break has the offset 0, the place before it); the boundary point of one:
+    function boundary(p) {
+      var parent, node, index = 0;
+      if (isText(p.n)) return [p.n, p.o];
+      parent = PARENT(p.n);
+      for (node = PREVIOUS(p.n); node; node = PREVIOUS(node)) index++;
+      return [parent, index];
+    }
+    function startOf(node) { return { n: node, o: 0 }; }
+    function endOf(node) { return { n: node, o: size(node) }; }
+    // The place a boundary point stands for, or null when the root has none.
+    function placeOf(v, node, offset) {
+      var child, i, found, last;
+      if (KIND(node) !== 1 && KIND(node) !== 9 && KIND(node) !== 11) {
+        if (isLeaf(v, node) && shown(v, node)) return { n: node, o: offset };
+        found = nextLeaf(v, node);
+        if (found) return startOf(found);
+        found = previousLeaf(v, node);
+        return found ? endOf(found) : null;
+      }
+      child = FIRST(node);
+      for (i = 0; child && i < offset; i++) child = NEXT(child);
+      if (child) {
+        if (isLeaf(v, child) && shown(v, child)) return startOf(child);
+        found = nextLeaf(v, child);
+        if (found) return startOf(found);
+      }
+      // Past the last child: the end of the last leaf inside the node or before it.
+      last = node;
+      while (LAST(last) && (last === node || open(v, last))) last = LAST(last);
+      if (last !== node && isLeaf(v, last) && shown(v, last)) return endOf(last);
+      found = previousLeaf(v, last);
+      return found ? endOf(found) : null;
+    }
+    // The offsets of a text's characters, each with what joins it.
+    function clusters(v, node) {
+      var list = MAP_GET(v.clusters, node), data, m;
+      if (list) return list;
+      data = DATA(node);
+      list = [0];
+      CLUSTER.lastIndex = 0;
+      while ((m = REGEXP_EXEC(CLUSTER, data)) !== null) list[list.length] = CLUSTER.lastIndex;
+      MAP_SET(v.clusters, node, list);
+      return list;
+    }
+    // The next or previous offset or leaf, whether or not it draws the caret elsewhere.
+    function neighbor(v, p, forward) {
+      var list, i, leaf;
+      if (isText(p.n) && (forward ? p.o < size(p.n) : p.o > 0)) {
+        list = clusters(v, p.n);
+        if (forward) {
+          for (i = 0; list[i] <= p.o; i++);
+          return { n: p.n, o: list[i] };
+        }
+        for (i = list.length - 1; list[i] >= p.o; i--);
+        return { n: p.n, o: list[i] };
+      }
+      leaf = forward ? nextLeaf(v, p.n) : previousLeaf(v, p.n);
+      if (!leaf) return null;
+      return forward ? startOf(leaf) : endOf(leaf);
+    }
+    // The caret's [x, y, height] at a place, or null.
+    function rectOf(p) {
+      var b = boundary(p);
+      return native.caretRect ? native.caretRect(b[0], b[1]) : null;
+    }
+    // Two caret rectangles on one line are less than half the shorter one's height apart.
+    function sameLine(a, b) { return ABS(a[1] - b[1]) < (a[2] < b[2] ? a[2] : b[2]) / 2; }
+    function samePlace(a, b) { return ABS(a[0] - b[0]) < 0.5 && sameLine(a, b); }
+    // The next place the caret is drawn elsewhere (collapsed white space is passed; a paragraph's edge is one step), or null.
+    function step(v, p, forward) {
+      var from = rectOf(p), block = blockOf(v, p.n), n = p, r, m;
+      for (;;) {
+        n = neighbor(v, n, forward);
+        if (!n) return null;
+        if (blockOf(v, n.n) !== block) {
+          // The first drawn place of the paragraph entered.
+          r = rectOf(n);
+          for (;;) {
+            m = neighbor(v, n, forward);
+            if (!r || !m || m.n !== n.n || !rectOf(m) || !samePlace(r, rectOf(m))) return n;
+            n = m;
+          }
+        }
+        r = rectOf(n);
+        if (r && !(from && samePlace(from, r))) return n;
+      }
+    }
+    // A move back ends at the furthest back of the places drawn there: the end of the text before rather than the next one's
+    // start.  Where nothing is drawn before them in the paragraph (white space it starts with), the place given stays.
+    function upstream(v, p) {
+      var block = blockOf(v, p.n), r = rectOf(p), u = p, m, other;
+      if (!r) return p;
+      for (;;) {
+        m = neighbor(v, u, false);
+        if (!m || blockOf(v, m.n) !== block) return p;
+        other = rectOf(m);
+        if (!other || !samePlace(r, other)) return u;
+        u = m;
+      }
+    }
+    // The paragraph a place is in: its leaves, their text joined, and where each leaf starts in it.
+    function run(v, node) {
+      var block = blockOf(v, node), first = node, leaf, leaves = [], starts = [], text = '';
+      while ((leaf = previousLeaf(v, first)) && blockOf(v, leaf) === block) first = leaf;
+      for (leaf = first; leaf && blockOf(v, leaf) === block; leaf = nextLeaf(v, leaf)) {
+        leaves[leaves.length] = leaf;
+        starts[starts.length] = text.length;
+        if (!isText(leaf)) text += '\n';
+        else if (!collapses(v, leaf)) text += DATA(leaf);
+        else text += REPLACE(DATA(leaf), BREAKS, ' ');
+      }
+      return { leaves: leaves, starts: starts, text: text };
+    }
+    function indexIn(r, p) {
+      var i;
+      for (i = 0; i < r.leaves.length; i++) if (r.leaves[i] === p.n) return r.starts[i] + p.o;
+      return 0;
+    }
+    function leafAt(r, index) {
+      var i = r.leaves.length - 1;
+      while (i > 0 && r.starts[i] > index) i--;
+      return i;
+    }
+    // The place before the character at an index of a paragraph's text (before a line break: the end of the text it ends).
+    function before(r, index) {
+      var i = leafAt(r, index), leaf = r.leaves[i];
+      if (isText(leaf)) return { n: leaf, o: index - r.starts[i] };
+      return i > 0 && isText(r.leaves[i - 1]) ? endOf(r.leaves[i - 1]) : startOf(leaf);
+    }
+    // The place after the character at an index (after a line break: the start of the next leaf).
+    function after(r, index) {
+      var i = leafAt(r, index), leaf = r.leaves[i];
+      if (isText(leaf)) return { n: leaf, o: index - r.starts[i] + 1 };
+      return i + 1 < r.leaves.length ? startOf(r.leaves[i + 1]) : startOf(leaf);
+    }
+    // Whether the white space of a leaf collapses (its line breaks are then spaces).
+    function collapses(v, leaf) {
+      return !REGEXP_TEST(KEPT, styleOf(v, PARENT(leaf)).whiteSpace);
+    }
+    // The first and the last drawn places of a paragraph.
+    function runStart(v, r) {
+      var i = 0;
+      if (collapses(v, r.leaves[0])) while (i < r.text.length && REGEXP_TEST(SPACE, r.text[i])) i++;
+      return i < r.text.length ? before(r, i) : startOf(r.leaves[0]);
+    }
+    function runEnd(v, r) {
+      var i = r.text.length;
+      if (collapses(v, r.leaves[r.leaves.length - 1])) while (i > 0 && REGEXP_TEST(SPACE, r.text[i - 1])) i--;
+      return i > 0 ? after(r, i - 1) : endOf(r.leaves[r.leaves.length - 1]);
+    }
+    function nextRun(v, r, forward) {
+      var leaf = forward ? nextLeaf(v, r.leaves[r.leaves.length - 1]) : previousLeaf(v, r.leaves[0]);
+      return leaf ? run(v, leaf) : null;
+    }
+    // The end of the next word, or the start of the previous one; a paragraph's edge is a line break, a word of its own.
+    function word(v, p, forward) {
+      var r = run(v, p.n), index = indexIn(r, p), m, start = -1;
+      WORD.lastIndex = 0;
+      while ((m = REGEXP_EXEC(WORD, r.text)) !== null) {
+        if (forward && WORD.lastIndex > index) return after(r, WORD.lastIndex - 1);
+        if (!forward && m.index < index) start = m.index;
+      }
+      if (start >= 0) return before(r, start);
+      r = nextRun(v, r, forward);
+      if (!r) return null;
+      return forward ? runStart(v, r) : runEnd(v, r);
+    }
+    // Where the sentences of a paragraph after its first start.
+    function stops(text) {
+      var out = [0];
+      STOP.lastIndex = 0;
+      while (REGEXP_EXEC(STOP, text) !== null) if (STOP.lastIndex < text.length) out[out.length] = STOP.lastIndex;
+      return out;
+    }
+    // The next or previous start of a sentence; bounded to the paragraph for the sentence's own edge.
+    function sentence(v, p, forward, bounded) {
+      var r = run(v, p.n), index = indexIn(r, p), list, i;
+      for (; r; r = nextRun(v, r, forward), index = forward ? 0 : Infinity) {
+        list = stops(r.text);
+        if (forward) {
+          for (i = 0; i < list.length; i++) if (list[i] > index) return before(r, list[i]);
+          if (bounded || index < r.text.length) return runEnd(v, r);
+        } else {
+          for (i = list.length - 1; i >= 0; i--) if (list[i] < index) return before(r, list[i]);
+          if (bounded) return runStart(v, r);
+        }
+      }
+      return null;
+    }
+    function documentEdge(v, p, forward) {
+      var r = run(v, p.n), next;
+      while ((next = nextRun(v, r, forward))) r = next;
+      return forward ? runEnd(v, r) : runStart(v, r);
+    }
+    function lineEdge(v, p, forward) {
+      var from = rectOf(p), n, r;
+      if (!from) return null;
+      while ((n = step(v, p, forward))) {
+        r = rectOf(n);
+        if (!r || !sameLine(from, r)) break;
+        p = n;
+      }
+      return p;
+    }
+    // The place nearest x of the line a place is on, going on in the direction from it.
+    function nearest(v, p, forward, x) {
+      var line = rectOf(p), best = p, distance = ABS(line[0] - x), r;
+      while ((p = step(v, p, forward))) {
+        r = rectOf(p);
+        if (!r || !sameLine(line, r)) break;
+        if (ABS(r[0] - x) < distance) { best = p; distance = ABS(r[0] - x); }
+      }
+      return best;
+    }
+    // The same x on the next or previous line or paragraph, or the document's edge when there is none.
+    function across(v, p, forward, paragraph) {
+      var from = rectOf(p), block = blockOf(v, p.n), n = p, r;
+      if (!from) return null;
+      while ((n = step(v, n, forward))) {
+        r = rectOf(n);
+        if (r && (paragraph ? blockOf(v, n.n) !== block : !sameLine(from, r))) return nearest(v, n, forward, from[0]);
+      }
+      return documentEdge(v, p, forward);
+    }
+    // Whether "right" means forward at a place: the direction of the character there, else of its element.
+    function forwardRight(v, p, character) {
+      var data, unit, element = character ? PARENT(p.n) : blockOf(v, p.n);
+      if (character && isText(p.n)) {
+        data = DATA(p.n);
+        unit = data[p.o < data.length ? p.o : p.o - 1] || '';
+        if (REGEXP_TEST(RTL, unit)) return false;
+        if (REGEXP_TEST(LETTER, unit)) return true;
+      }
+      return styleOf(v, element).direction !== 'rtl';
+    }
+    // The start of a selection's move: a place at the end of a text whose next text is drawn at the same point is that text's start.
+    function canonical(v, node, offset) {
+      var next, a, b;
+      if (KIND(node) !== 3 || offset !== DATA(node).length || !isLeaf(v, node) || !shown(v, node)) return [node, offset];
+      next = nextLeaf(v, node);
+      if (!next || !isText(next) || blockOf(v, next) !== blockOf(v, node)) return [node, offset];
+      a = rectOf({ n: node, o: offset });
+      b = rectOf(startOf(next));
+      return a && b && samePlace(a, b) ? [next, 0] : [node, offset];
+    }
+    // Where modify() takes a selection's focus: {forward, anchor, focus} (focus is null when it does not move), or null without a place.
+    SELECTION.modify = function (doc, anchorNode, anchorOffset, focusNode, focusOffset, direction, granularity) {
+      var v = view(doc), p, to = null, forward;
+      if (!v.root) return null;
+      p = placeOf(v, focusNode, focusOffset);
+      if (!p) return null;
+      if (direction === 'forward' || direction === 'backward') forward = direction === 'forward';
+      else forward = forwardRight(v, p, granularity === 'character') === (direction === 'right');
+      if (granularity === 'character') to = step(v, p, forward);
+      else if (granularity === 'word') to = word(v, p, forward);
+      else if (granularity === 'sentence') to = sentence(v, p, forward, false);
+      else if (granularity === 'sentenceboundary') to = sentence(v, p, forward, true);
+      else if (granularity === 'line') to = across(v, p, forward, false);
+      else if (granularity === 'paragraph') to = across(v, p, forward, true);
+      else if (granularity === 'lineboundary') to = lineEdge(v, p, forward);
+      else if (granularity === 'paragraphboundary') to = forward ? runEnd(v, run(v, p.n)) : runStart(v, run(v, p.n));
+      else to = documentEdge(v, p, forward);
+      if (to && !forward) to = upstream(v, to);
+      return { forward: forward, anchor: canonical(v, anchorNode, anchorOffset), focus: to && boundary(to) };
+    };
+  })();
