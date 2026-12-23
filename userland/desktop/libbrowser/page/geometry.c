@@ -4851,8 +4851,9 @@ geometry_cascade(
 /*
  * Tells, without laying the page out, that a node of the page's document has
  * no box: the cascade gives its element (a node that is not an element goes
- * by its parent), or an element above it in the flat tree, no display.  Asked
- * only of a page laid out before whose layout is out of date; while a view
+ * by its parent), or an element above it in the flat tree, no display, or the
+ * element is not in the document (any more).  Asked only of a page laid out
+ * before whose layout is out of date; while a view
  * transition is shown, or when a style met a query container or has a
  * vertical flow, the layout decides (the answer is then 0, as it is for an
  * element that may have a box).
@@ -4905,7 +4906,7 @@ geometry_hidden(
 	return hidden;
 }
 
-/* Computes an element's style from the root element down to it (a work lent by geometry_cascade). */
+/* Computes an element's style from the root element down to it (a work lent by geometry_cascade); ENOENT for one outside the document. */
 static int
 geometry_cascade_work(
 	void *argument)
@@ -4921,15 +4922,31 @@ geometry_cascade_work(
 	size_t count;
 	size_t index;
 	int *bound;
+	int connected;
 	int contained;
 	int error;
 
-	/* The element's ancestors that are elements, it first. */
+	/* What was lent. */
 	args = argument;
 	page = args->page;
 	element = args->element;
 	style = args->style;
 	bound = args->bound;
+
+	/*
+	 * An element outside the document has no box and no style.  The cascade must not be asked of it: the engine and the
+	 * motions keep what they are asked of until it leaves the document, and one that is outside already never does, so they
+	 * would keep it after its memory is another's.
+	 */
+	connected = dom_is_connected(&element->node);
+	if (!connected) {
+		if (args->hidden == NULL)
+			return ENOENT;
+		*args->hidden = 1;
+		return 0;
+	}
+
+	/* The element's ancestors that are elements, it first. */
 	chain = malloc(GEOMETRY_STYLE_DEPTH * sizeof(*chain));
 	if (chain == NULL)
 		return ENOMEM;

@@ -19,9 +19,9 @@
  * asking the system again.
  *
  * What make itself does not change stays as it was read only until make
- * starts or reaps a command, or touches a file for -t: each of those
- * forgets the whole cache, so a pattern expanded after a recipe sees what
- * the recipe made.
+ * starts or reaps a command, touches a file for -t, or writes one for
+ * $(file): each of those forgets the whole cache, so a pattern expanded
+ * after a recipe sees what the recipe made.
  */
 
 #include "make.h"

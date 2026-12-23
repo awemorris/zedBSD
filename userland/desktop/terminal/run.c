@@ -45,6 +45,8 @@
 #include "display.h"
 #include "settings-page.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1923,6 +1925,8 @@ run_search(
 	int direction;
 	int edited;
 	int found;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Only a changed text or a step asks for a search. */
 	if (!run_window.search_edited && run_window.search_step == 0)
@@ -1973,10 +1977,11 @@ run_search(
 	/* The bar and the marks are drawn again. */
 	run_screen->changed = 1;
 
-	/* The log line the tests read. */
+	/* The log line the tests read: the query only when asked for. */
+	said = typed_log_text(room, run_window.search_query);
 	printf("ZTERM SEARCH run=%s query=%s found=%d line=%lu column=%u cells=%u view=%u\n",
 	       options->token,
-	       run_window.search_query,
+	       said,
 	       found,
 	       run_window.search_line,
 	       run_window.search_column,
@@ -1989,13 +1994,17 @@ run_search(
 static void
 run_copy(void)
 {
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
+
 	/* Nothing is copied without a selection. */
 	if (!run_screen->selected && !run_screen->range)
 		return;
 
 	/* The text, as it is on the screen now. */
 	run_clipboard_length = terminal_screen_text(run_screen, run_clipboard, sizeof(run_clipboard));
-	printf("ZTERM COPY bytes=%lu\n", (unsigned long)run_clipboard_length);
+	said_length = typed_log_bytes(length_room, run_clipboard_length);
+	printf("ZTERM COPY%s\n", said_length);
 	fflush(stdout);
 
 	/* It is the selection other clients paste (clipboard.c). */
@@ -2010,6 +2019,8 @@ static void
 run_start_paste(void)
 {
 	int own;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Another client's selection is received first (the terminal's own copy is already here). */
 	own = terminal_clipboard_own(&run_window);
@@ -2018,7 +2029,8 @@ run_start_paste(void)
 
 	/* The clipboard's text, line breaks turned into what Enter sends; the main loop writes it as the shell takes it. */
 	run_paste_begin(run_clipboard, run_clipboard_length, 1);
-	printf("ZTERM PASTE bytes=%lu\n", (unsigned long)run_clipboard_length);
+	said_length = typed_log_bytes(length_room, run_clipboard_length);
+	printf("ZTERM PASTE%s\n", said_length);
 	fflush(stdout);
 }
 
@@ -2030,6 +2042,8 @@ static void
 run_primary_paste(void)
 {
 	size_t length;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* A paste still being written is not interrupted. */
 	if (run_paste_written < run_paste_length)
@@ -2040,7 +2054,8 @@ run_primary_paste(void)
 
 	/* Line breaks are what Enter sends; the main loop writes it as the shell takes it. */
 	run_paste_begin(run_received, length, 1);
-	printf("ZTERM PASTE primary bytes=%lu\n", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	printf("ZTERM PASTE primary%s\n", said_length);
 	fflush(stdout);
 }
 
@@ -2428,6 +2443,8 @@ run_tabs_show(
 	const char *title;
 	unsigned index;
 	int same;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Each tab's ID and title. */
 	for (index = 0; index < run_tab_count; index++) {
@@ -2452,7 +2469,10 @@ run_tabs_show(
 		return;
 	run_title_copy(run_window_title, sizeof(run_window_title), title);
 	kl_window_set_title(run_window.kui, run_window_title);
-	printf("ZTERM TITLE tab=%u title=%s\n", run_tabs[run_active].id, run_window_title);
+
+	/* The log line the tests read: a title may name a command the person typed, so only its length unless asked for. */
+	said = typed_log_text(room, run_window_title);
+	printf("ZTERM TITLE tab=%u title=%s\n", run_tabs[run_active].id, said);
 	fflush(stdout);
 }
 
@@ -3191,10 +3211,13 @@ run_selected_log(
 	const char *how)
 {
 	size_t length;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The range's text, whole (as long as the buffer holds), into what the primary selection sends. */
 	length = terminal_screen_text(run_screen, run_primary, sizeof(run_primary));
-	printf("ZTERM SELECT how=%s from=%lu,%lu to=%lu,%lu bytes=%lu\n", how, run_screen->range_from[0], run_screen->range_from[1], run_screen->range_to[0], run_screen->range_to[1], (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	printf("ZTERM SELECT how=%s from=%lu,%lu to=%lu,%lu%s\n", how, run_screen->range_from[0], run_screen->range_from[1], run_screen->range_to[0], run_screen->range_to[1], said_length);
 	fflush(stdout);
 
 	/* The selected text is the primary selection. */
@@ -3680,13 +3703,16 @@ static void
 run_page_copy(void)
 {
 	size_t length;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The page's text, the terminal's clipboard from now on; no text leaves the clipboard as it is, but an empty text the page set aside empties it. */
 	length = terminal_page_copy_text(run_clipboard, sizeof(run_clipboard));
 	if (length == 0U && !terminal_page_copy_emptied())
 		return;
 	run_clipboard_length = length;
-	printf("ZTERM COPY bytes=%lu\n", (unsigned long)run_clipboard_length);
+	said_length = typed_log_bytes(length_room, run_clipboard_length);
+	printf("ZTERM COPY%s\n", said_length);
 	fflush(stdout);
 
 	/* It is the selection other clients paste. */
@@ -3698,6 +3724,8 @@ static void
 run_page_paste(void)
 {
 	int own;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Another client's selection is received first (the terminal's own copy is already here). */
 	own = terminal_clipboard_own(&run_window);
@@ -3706,7 +3734,8 @@ run_page_paste(void)
 
 	/* Into the field with the keyboard. */
 	terminal_page_paste(run_clipboard, run_clipboard_length);
-	printf("ZTERM PASTE settings bytes=%lu\n", (unsigned long)run_clipboard_length);
+	said_length = typed_log_bytes(length_room, run_clipboard_length);
+	printf("ZTERM PASTE settings%s\n", said_length);
 	fflush(stdout);
 }
 
@@ -4414,6 +4443,8 @@ run_view_copy(void)
 {
 	const struct terminal_view_ops *view;
 	size_t length;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Only a view with copy. */
 	if (!run_window.view_active || run_tab_count == 0U)
@@ -4427,7 +4458,8 @@ run_view_copy(void)
 	if (length == 0U)
 		return;
 	run_clipboard_length = length;
-	printf("ZTERM COPY bytes=%lu\n", (unsigned long)run_clipboard_length);
+	said_length = typed_log_bytes(length_room, run_clipboard_length);
+	printf("ZTERM COPY%s\n", said_length);
 	fflush(stdout);
 
 	/* It is the selection other clients paste. */

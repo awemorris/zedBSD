@@ -21,6 +21,8 @@
 
 #include "files.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <keiland/keiland.h>
 
 #include <errno.h>
@@ -81,6 +83,7 @@ static void ui_mark_cut(struct fm_tab *tab);
 static void ui_select_paths(struct fm_app *app, struct fm_tab *tab);
 static uint64_t ui_listing_digest(const struct fm_tab *tab);
 static uint64_t ui_digest_bytes(uint64_t digest, const void *bytes, size_t length);
+static void ui_message_show(struct fm_app *app, const char *message);
 
 /*
  * Sets up the file manager: the home folder, the sidebar, one tab showing
@@ -694,11 +697,34 @@ fm_ui_message(
 	struct fm_app *app,
 	const char *message)
 {
-	/* The message, until three seconds from now. */
-	snprintf(app->message, sizeof(app->message), "%s", message);
-	app->message_until = app->now + 3000U;
-	app->dirty = 1;
+	/* The message on the status pill, and the log line the tests read. */
+	ui_message_show(app, message);
 	fm_log("MESSAGE %s", message);
+}
+
+/*
+ * Shows a short message that quotes what the user typed, made of before,
+ * typed and after.  The pill shows the whole message; the log line says the
+ * typed part only by its length unless it was asked for.
+ */
+void
+fm_ui_message_typed(
+	struct fm_app *app,
+	const char *before,
+	const char *typed,
+	const char *after)
+{
+	char message[FM_PATH_MAX + 64];
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+
+	/* The message on the status pill. */
+	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+	ui_message_show(app, message);
+
+	/* The log line the tests read. */
+	said = typed_log_text(room, typed);
+	fm_log("MESSAGE %s%s%s", before, said, after);
 }
 
 /*
@@ -968,6 +994,8 @@ fm_ui_reload(
 	size_t kept_count;
 	size_t index;
 	int found;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The place, and the folder its items come from. */
 	visit = &tab->history[tab->history_index];
@@ -1050,8 +1078,13 @@ fm_ui_reload(
 	/* What a finished operation made is selected instead, the first one with the cursor. */
 	ui_select_paths(app, tab);
 
+	/* A search's path is the typed query: said only when asked for. */
+	said = location->path;
+	if (location->kind == FM_LOCATION_SEARCH)
+		said = typed_log_text(room, location->path);
+
 	/* The log line the tests wait for. */
-	fm_log("LOCATION kind=%s path=%s items=%lu error=%d", ui_location_kind_name(location->kind), location->path, (unsigned long)tab->listing.count, tab->listing.error);
+	fm_log("LOCATION kind=%s path=%s items=%lu error=%d", ui_location_kind_name(location->kind), said, (unsigned long)tab->listing.count, tab->listing.error);
 }
 
 /*
@@ -1633,4 +1666,16 @@ ui_digest_bytes(
 
 	/* Reports the digest. */
 	return digest;
+}
+
+/* Puts a message on the status pill, until three seconds from now. */
+static void
+ui_message_show(
+	struct fm_app *app,
+	const char *message)
+{
+	/* The message and its end. */
+	snprintf(app->message, sizeof(app->message), "%s", message);
+	app->message_until = app->now + 3000U;
+	app->dirty = 1;
 }

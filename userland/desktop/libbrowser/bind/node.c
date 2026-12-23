@@ -85,6 +85,11 @@ static const struct bind_operation node_operations[] = {
 	{ "cloneNode", 0, node_clone },
 	{ "getRootNode", 0, bind_get_root_node },
 	{ "normalize", 0, node_normalize },
+	{ "isEqualNode", 1, bind_node_is_equal },
+	{ "isSameNode", 1, bind_node_is_same },
+	{ "lookupPrefix", 1, bind_node_lookup_prefix },
+	{ "lookupNamespaceURI", 1, bind_node_lookup_namespace_uri },
+	{ "isDefaultNamespace", 1, bind_node_is_default_namespace },
 	{ NULL, 0, NULL }
 };
 
@@ -97,11 +102,14 @@ static const struct bind_constant node_constants[] = {
 	{ "ATTRIBUTE_NODE", 2 },
 	{ "TEXT_NODE", 3 },
 	{ "CDATA_SECTION_NODE", 4 },
+	{ "ENTITY_REFERENCE_NODE", 5 },
+	{ "ENTITY_NODE", 6 },
 	{ "PROCESSING_INSTRUCTION_NODE", 7 },
 	{ "COMMENT_NODE", 8 },
 	{ "DOCUMENT_NODE", 9 },
 	{ "DOCUMENT_TYPE_NODE", 10 },
 	{ "DOCUMENT_FRAGMENT_NODE", 11 },
+	{ "NOTATION_NODE", 12 },
 	{ "DOCUMENT_POSITION_DISCONNECTED", 0x01 },
 	{ "DOCUMENT_POSITION_PRECEDING", 0x02 },
 	{ "DOCUMENT_POSITION_FOLLOWING", 0x04 },
