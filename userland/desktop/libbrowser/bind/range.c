@@ -218,6 +218,43 @@ const struct bind_interface bind_range_interface = {
 };
 
 /*
+ * Gives the boundary points of the Range a wrapper object holds (the
+ * window's selection keeps that object).  Returns 0 for anything else.
+ */
+int
+bind_range_points(
+	struct vm_cell *range,
+	struct dom_node **start,
+	uint32_t *start_offset,
+	struct dom_node **end,
+	uint32_t *end_offset)
+{
+	struct vm_object *object;
+	struct range_state *state;
+	struct vm_cell *cell;
+	int actual;
+
+	/* A platform object with a range state of its own. */
+	object = (struct vm_object *)range;
+	actual = vm_value_is_cell(object->internal);
+	if (object->kind != VM_KIND_PLATFORM || !actual)
+		return 0;
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &range_type)
+		return 0;
+
+	/* The two points. */
+	state = (struct range_state *)cell;
+	*start = state->start.node;
+	*start_offset = state->start.offset;
+	*end = state->end.node;
+	*end_offset = state->end.offset;
+
+	/* Succeeded: a range's points. */
+	return 1;
+}
+
+/*
  * Creates a native range initially collapsed at its actual receiver Document.
  */
 int

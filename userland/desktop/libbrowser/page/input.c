@@ -566,6 +566,11 @@ input_focus_node(
 		}
 	}
 
+	/* The selection goes where the press landed, after the focus did (not on a control). */
+	error = page_editing_place(page, x, y, (const struct dom_element *)node);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the focus is where the press landed. */
 	return 0;
 }
@@ -2466,6 +2471,11 @@ page_paint_frame_focus(
 
 	/* The caret. */
 	error = page_paint_caret_in(page, list, tree, document);
+	if (error != 0)
+		return error;
+
+	/* The selection's highlight, or an editing host's caret. */
+	error = page_paint_editing(page, list, tree, document);
 	if (error != 0)
 		return error;
 
