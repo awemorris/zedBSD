@@ -4004,6 +4004,13 @@ extract_link(
 		linked = same_file(linkname, name);
 		if (linked)
 			return;
+
+		/* A directory has only the one name, so nothing makes way for another. */
+		if (S_ISDIR(target.st_mode)) {
+			errno = EPERM;
+			warn_path(operation, name);
+			return;
+		}
 	}
 
 	/* Makes room for the link. */

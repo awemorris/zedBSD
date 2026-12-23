@@ -66,4 +66,5 @@ write("gone-symlink.tar", member("a", b"5"), inner, member("a/b", b"2"), aside, 
 write("gone-link.tar", member("t", b"5"), member("a", b"5"), inner, member("a/b", b"1", "t"), aside, after)
 write("gone-slash.tar", member("a/", b"5"), aside, after)
 write("directory.tar", member("t", b"5"), member("old", b"1", "t"), after)
+write("self.tar", member("t", b"5"), member("t", b"1", "t"), after)
 write("newdir.tar", member("old", b"1", "new/x"), after)

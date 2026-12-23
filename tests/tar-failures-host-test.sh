@@ -237,7 +237,7 @@ mkdir -p outside made
 echo secret >outside/s
 /usr/bin/python3 -I "$ROOT/tests/tar-failures-host-archive.py" made
 for case in "through got Too many levels of symbolic links" "missing old No such file or directory" \
-    "below old Not a directory" "newdir old No such file or directory"; do
+    "below old Not a directory" "directory old Operation not permitted" "newdir old No such file or directory"; do
 	kind=${case%% *}
 	reason=${case#* }
 	name=${reason%% *}
@@ -252,13 +252,20 @@ for case in "through got Too many levels of symbolic links" "missing old No such
 	done
 done
 report "nothing outside was linked" "1" "$(stat -c %h outside/s)"
+mkdir -p link-self
+report "a hard link of a directory to itself is there already" "0: t after" \
+    "$(run "$TAR" -x -f made/self.tar -C link-self)$(ls -d link-self/t | cut -d / -f 2) $(cat link-self/after)"
 mkdir -p link-last
 report "a hard link to a symbolic link is of the link itself" "0: ../outside/s 1" \
     "$(run "$TAR" -x -f made/last.tar -C link-last)$(readlink link-last/hard) $(stat -c %h outside/s)"
 
 # The metadata a directory gets at the end does not go through a link that has
-# taken its place, or that of one above it, since then.
+# taken its place, or that of one above it, since then.  A hard link that is
+# refused takes no place: the directories stay and have their metadata.
 for kind in gone-symlink gone-link gone-slash; do
+	above=../outside
+	owners=
+	[ "$kind" = gone-link ] && above= && owners="owner a/b 0 0"
 	for program in tar pax; do
 		mkdir -p "$kind-$program/outside/b" "$kind-$program/in"
 		chmod 700 "$kind-$program/outside" "$kind-$program/outside/b"
@@ -268,11 +275,11 @@ for kind in gone-symlink gone-link gone-slash; do
 		[ "$kind" = gone-slash ] && status=0
 		report "$program: $kind: the status" "$status after" \
 		    "$(cd "$kind-$program/in" && if [ "$program" = tar ]; then "$TAR" -x -p -f ../../made/$kind.tar; else "$PAX" -r -p p -f ../../made/$kind.tar; fi 2>../err; echo $? $(cat after))"
-		report "$program: $kind: outside" "700 1000 700 1000 ../outside" \
-		    "$(echo $(stat -c '%a %Y' "$kind-$program/outside" "$kind-$program/outside/b") $(readlink "$kind-$program/in/a"))"
+		report "$program: $kind: outside" "700 1000 700 1000 <$above>" \
+		    "$(echo $(stat -c '%a %Y' "$kind-$program/outside" "$kind-$program/outside/b") "<$(readlink "$kind-$program/in/a")>")"
 	done
 	mkdir -p "$kind-owner/outside/b" "$kind-owner/in"
-	report "pax -p e: $kind: no owner outside" "" \
+	report "pax -p e: $kind: no owner outside" "$owners" \
 	    "$(cd "$kind-owner/in" && "$FAILING/pax" -r -p e -f ../../made/$kind.tar 2>&1 | grep '^owner a/')"
 done
 report "pax -p e: the owner of a directory" "owner t 0 0" \
