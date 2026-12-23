@@ -14,6 +14,7 @@ Mail が受けた新しいメールの認証 code が compositor（kl_system_mai
 
 ## 準備
 read-compose と同じ偽の server（`--arrivals 1`: Mail が IDLE に入ると 0.5 秒後に code 7351 のメールが 1 通届く）と target の準備。page `/tmp/aat-work/code.html`（autofocus で `autocomplete="one-time-code"` の input、入力の長さを console に出す）。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: Browser で `/tmp/aat-work/code.html` を開き、欄の上の文（「Sign-in code:」）を click して page の focus を欄から外す（ws177-p018: code は one-time-code の欄を探して入る）。

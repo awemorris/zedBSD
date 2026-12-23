@@ -25,6 +25,7 @@
 #include "netdisp.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
+#include "userland/desktop/typed-log.h"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -124,6 +125,7 @@ main(
 	int cleanup_failed;
 	int locked;
 	uint64_t step_start;
+	int shown;
 
 	/* Every descriptor starts invalid so partial initialization can use ordinary cleanup. */
 	memset(&server, 0, sizeof(server));
@@ -479,6 +481,13 @@ main(
 	/* READY appears only after the hardware contract and socket namespace are both usable. */
 	if (error == 0) {
 		printf("KWL READY socket=%s width=%u height=%u timeout_ms=%llu pid=%ld role=%s\n", server.socket_path, server.width, server.height, (unsigned long long)server.timeout_ms, (long)getpid(), kwl_role_name(server.role));
+
+		/* Whether the log holds the typed texts, once, for who reads it. */
+		shown = typed_log_shown();
+		if (shown)
+			printf("KWL LOG texts=shown (KL_LOG_TEXT=1: the log holds what is typed and copied)\n");
+		else
+			printf("KWL LOG texts=hidden (KL_LOG_TEXT=1 shows them)\n");
 
 		/* The timer thread, after the other threads, so that a timer's handler finds them started. */
 		if (server.timers_ready) {

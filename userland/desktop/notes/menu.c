@@ -202,7 +202,7 @@ notes_menu_chosen(
 	const struct kl_window_event *event)
 {
 	/* The log line the tests read. */
-	printf("NOTES MENU item=%d action=%u serial=%u\n", (int)event->id, event->code, event->serial);
+	printf("NOTES MENU item=%d action=%u\n", (int)event->id, event->code);
 	fflush(stdout);
 
 	/* A full queue drops the choice. */
