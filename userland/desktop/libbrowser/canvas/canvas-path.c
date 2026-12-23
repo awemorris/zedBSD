@@ -21,6 +21,12 @@
  * space, and mapped point by point; an arcTo needs the current point back
  * in the user's space, which the inverse of the matrix gives.
  *
+ * A point is held within the range of a coordinate (VEC_COORD_MAX) after
+ * its matrix maps it.  A Path2D's matrix is the identity, so its points are
+ * held in the user's space, before the transform maps them: a coordinate
+ * beyond the range under a small scale is cut short in a Path2D, though the
+ * current path keeps it.
+ *
  * A path is filled by flattening it into polylines, rasterizing their
  * coverage under the fill rule over the canvas, and compositing that
  * coverage (canvas-draw.c).  A clip is such a coverage kept in the state,
@@ -600,6 +606,12 @@ canvas_path_add(
 
 	/* A path that failed adds nothing. */
 	if (from->error != 0)
+		return;
+
+	/* An addition past the most a path holds adds nothing, and the path stays as it was rather than failing for good. */
+	if (from->verb_count > VEC_PATH_VERBS_MAX - path->verb_count)
+		return;
+	if (from->point_count > VEC_PATH_POINTS_MAX - path->point_count)
 		return;
 
 	/*

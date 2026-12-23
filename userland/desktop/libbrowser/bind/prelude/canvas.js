@@ -273,7 +273,10 @@
         if (second !== undefined) second = Number(second);
         if (first !== undefined && second !== undefined && !Object.is(first, second)) throw new TypeError("Failed to execute '" + method + "' on '" + owner + "': The " + names[i][0] + " and " + names[i][1] + " members are both present and not the same.");
         list[i] = first !== undefined ? first : second !== undefined ? second : names[i][2];
-        if (!isFinite(list[i]) && !keepNonFinite) return null;
+      }
+      // All six are read and checked first: a number that is not finite ignores the call, but does not hide an error of another.
+      for (i = 0; i < 6 && !keepNonFinite; i++) {
+        if (!isFinite(list[i])) return null;
       }
       return list;
     }
