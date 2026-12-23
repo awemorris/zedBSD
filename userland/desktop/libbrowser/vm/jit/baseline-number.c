@@ -36,12 +36,15 @@
 #define JIT_BL_BOOLEAN_MASK	(-2)
 #define JIT_BL_BOOLEAN		6
 
-/* Every constant's bits are below this; no cell, int32 or double has bits below it. */
+/*
+ * Every constant's bits are below this, and no cell, int32 or double has bits
+ * below it.  A constant added below it needs vm_jit_bl_truth (which takes all
+ * of them but true and the empty value as false) and jit_bl_strict_other
+ * (which compares them by their bits) looked at again.
+ */
 #define JIT_BL_CONSTANT_LIMIT	16
 
-/* The words of a comparison of two values, of a test of one, and of the conditional jump that may follow either. */
-#define JIT_BL_COMPARE_WORDS	4U
-#define JIT_BL_TEST_WORDS	3U
+/* The words of a conditional jump: its opcode, the register it reads and the offset it jumps by. */
 #define JIT_BL_JUMP_IF_WORDS	3U
 
 /* The masks tell the constants from every other value only while these are their bits. */
@@ -56,6 +59,9 @@ _Static_assert(VM_VALUE_EMPTY == 0 &&
     VM_VALUE_FALSE < JIT_BL_CONSTANT_LIMIT &&
     VM_VALUE_TRUE < JIT_BL_CONSTANT_LIMIT &&
     VM_VALUE_UNDEFINED < JIT_BL_CONSTANT_LIMIT, "the constants are below the limit");
+
+/* A cell's address is not 0 and is a multiple of the cells' alignment, so it is not below the limit. */
+_Static_assert(JIT_BL_CONSTANT_LIMIT <= VM_CELL_ALIGN, "no cell's address is below the limit");
 
 /* The tag is the top bits and nothing else, so a value is an int32 exactly when it is not below the tag. */
 _Static_assert(((~VM_VALUE_INT32_TAG + 1) & ~VM_VALUE_INT32_TAG) == 0, "the int32 tag is the top bits");
@@ -87,7 +93,7 @@ static void jit_bl_is_nullish(struct vm_jit_bl *bl, uint32_t pc, const uint32_t 
 static void jit_bl_int32s(struct vm_jit_bl *bl, vm_masm_label others);
 static void jit_bl_to_double(struct vm_jit_bl *bl, enum vm_masm_freg dst, enum vm_masm_reg value, enum vm_masm_reg scratch, vm_masm_label other);
 static void jit_bl_box_number(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_freg src, uint32_t feedback);
-static void jit_bl_result_ways(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, uint32_t words, vm_masm_label done, struct jit_bl_ways *ways);
+static void jit_bl_result_ways(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, vm_masm_label done, struct jit_bl_ways *ways);
 static void jit_bl_booleans(struct vm_jit_bl *bl, uint32_t dst, const struct jit_bl_ways *ways, vm_masm_label is_true, vm_masm_label is_false);
 
 /*
@@ -168,7 +174,9 @@ vm_jit_bl_number(
  * other way out.
  *
  * The constants and the int32s are told here; a double, a cell and the empty
- * value are asked of vm_to_boolean, which cannot fail and makes nothing.
+ * value are asked of vm_to_boolean, which cannot fail and makes nothing.  It
+ * loses T1, and on the way to vm_to_boolean every temporary and every double
+ * register.
  */
 void
 vm_jit_bl_truth(
@@ -413,7 +421,7 @@ jit_bl_relation(
 	slow = vm_jit_bl_slow(bl, pc);
 
 	/* Where both results go. */
-	jit_bl_result_ways(bl, pc, op, JIT_BL_COMPARE_WORDS, done, &ways);
+	jit_bl_result_ways(bl, pc, op, done, &ways);
 
 	/* Two int32s. */
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
@@ -555,7 +563,7 @@ jit_bl_strict_eq(
 	others = vm_masm_label_new(m);
 	is_true = vm_masm_label_new(m);
 	is_false = vm_masm_label_new(m);
-	jit_bl_result_ways(bl, pc, op, JIT_BL_COMPARE_WORDS, done, &ways);
+	jit_bl_result_ways(bl, pc, op, done, &ways);
 
 	/* Two int32s. */
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
@@ -650,7 +658,7 @@ jit_bl_loose_eq(
 	is_true = vm_masm_label_new(m);
 	is_false = vm_masm_label_new(m);
 	slow = vm_jit_bl_slow(bl, pc);
-	jit_bl_result_ways(bl, pc, op, JIT_BL_COMPARE_WORDS, done, &ways);
+	jit_bl_result_ways(bl, pc, op, done, &ways);
 
 	/* Two int32s by their bits. */
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
@@ -722,7 +730,7 @@ jit_bl_not(
 	vm_jit_bl_truth(bl, is_false, is_true);
 
 	/* The other boolean; false falls through to the next instruction unless a jump takes it. */
-	jit_bl_result_ways(bl, pc, op, JIT_BL_TEST_WORDS, done, &ways);
+	jit_bl_result_ways(bl, pc, op, done, &ways);
 	if (ways.when_false == done)
 		ways.when_false = VM_MASM_NO_LABEL;
 	jit_bl_booleans(bl, op[1], &ways, is_true, is_false);
@@ -753,7 +761,7 @@ jit_bl_is_nullish(
 	vm_masm_branch_imm(m, VM_MASM_NE, VM_MASM_T1, JIT_BL_NULLISH, is_false);
 
 	/* The boolean; false falls through to the next instruction unless a jump takes it. */
-	jit_bl_result_ways(bl, pc, op, JIT_BL_TEST_WORDS, done, &ways);
+	jit_bl_result_ways(bl, pc, op, done, &ways);
 	if (ways.when_false == done)
 		ways.when_false = VM_MASM_NO_LABEL;
 	jit_bl_booleans(bl, op[1], &ways, is_true, is_false);
@@ -860,33 +868,36 @@ jit_bl_box_number(
 }
 
 /*
- * Gives where the boolean that an instruction of words words writes goes: to
- * done, for the next instruction, or the ways of a conditional jump on the
- * result when one comes next.  The boolean is written first (it may be read
- * later), and the jump's own machine code is there for the entries that
- * begin at it.
+ * Gives where the boolean that the instruction at pc writes into its first
+ * operand's register goes: to done, for the next instruction, or the ways of
+ * a conditional jump on that register when one comes next.  The boolean is
+ * written first (it may be read later), and the jump's own machine code is
+ * there for the entries that begin at it.
  */
 static void
 jit_bl_result_ways(
 	struct vm_jit_bl *bl,
 	uint32_t pc,
 	const uint32_t *op,
-	uint32_t words,
 	vm_masm_label done,
 	struct jit_bl_ways *ways)
 {
 	vm_masm_label taken;
 	vm_masm_label stays;
+	uint32_t words;
 
 	/* The next instruction, unless it is a conditional jump on this result, with something after it. */
 	ways->when_true = done;
 	ways->when_false = done;
+	words = 1U + vm_opcodes[op[0]].operand_count;
 	if (bl->word_count - pc <= words + JIT_BL_JUMP_IF_WORDS)
-		return;
-	if (op[words + 1U] != op[1])
 		return;
 	if (op[words] != VM_OP_JUMP_IF_FALSE &&
 	    op[words] != VM_OP_JUMP_IF_TRUE)
+		return;
+	if (1U + vm_opcodes[op[words]].operand_count != JIT_BL_JUMP_IF_WORDS)
+		return;
+	if (op[words + 1U] != op[1])
 		return;
 
 	/* The head the jump names, and the one after it. */
