@@ -99,6 +99,7 @@ static struct dom_node *input_key_target(struct page *page);
 static int input_scrolls_around(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static struct dom_document *input_focus_document(struct page *page);
+static int input_focus_window(struct page *page, struct dom_document *document);
 static int input_shown(struct page *page, const struct dom_node *node);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
 static int input_set_focus_in(struct page *page, struct dom_document *document, struct dom_element *element, int visible);
@@ -1521,6 +1522,10 @@ page_focus_host(
 	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
+
+	/* A window's focus(): its document, drawn or not. */
+	if (how == BIND_FOCUS_WINDOW)
+		return input_focus_window(page, element->node.document);
 
 	/*
 	 * A dialog or a popover that was just shown: the element of it that
@@ -3282,6 +3287,36 @@ input_focus_document(
 	page->focus_document = NULL;
 	page->focus_generation++;
 	return page->document;
+}
+
+/*
+ * Does what a window's focus() asks: the window's document, which the page
+ * shows, has the focus, and the element focused in it already keeps it.
+ */
+static int
+input_focus_window(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct dom_element *focused;
+	int error;
+
+	/* A frame of another agent takes the focus from the other frames first (nothing when it has it). */
+	if (page->focus_claim != NULL)
+		page->focus_claim(page->focus_claim_context);
+
+	/* The document that has the focus keeps it, unless it is in the frame of another agent one of its iframes shows. */
+	focused = input_focused(page);
+	if (input_focus_document(page) == document && !input_shows_remote(focused))
+		return 0;
+
+	/* The document gets it, with no element of it. */
+	error = input_set_focus_in(page, document, NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the keys go to the document. */
+	return 0;
 }
 
 /*
