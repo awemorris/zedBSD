@@ -1607,6 +1607,7 @@ http_follow(
 				error = EPERM;
 			break;
 		}
+
 		/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
 		if (!net_url_same_origin(&url, &next))
 			response->origin_changes++;
@@ -1687,7 +1688,7 @@ http_request(
 	wb_buffer_init(&raw);
 	wb_buffer_init(&url_text);
 	kind = http_fetch_kind;
-	if (send != NULL)
+	if (send != NULL && !send->keep_kind)
 		kind = NET_FETCH_SCRIPT_API;
 	error = net_http_request_text_send(jar, url, &request, 0, NULL, kind, send);
 	if (error != 0) {

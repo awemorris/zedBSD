@@ -153,6 +153,8 @@ struct net_send {
 	 */
 	int (*hop_check)(const char *rules, const struct net_url *next);
 	const char *hop_rules;
+	/* Set for a blocking fetch that stays of the kind set for this thread (net_http_set_kind), with that kind's header lines, not a script request's. */
+	int keep_kind;
 };
 
 /* The modes of a request (net_send). */

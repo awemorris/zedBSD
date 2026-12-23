@@ -1614,10 +1614,24 @@ module_fetch_response(
 	if (own) {
 		wb_buffer_release(&origin);
 		net_http_set_kind(NET_FETCH_SCRIPT);
-		if (ruled)
-			status = net_http_fetch_ruled(page_cookies(page), url, bind_csp_hop_refused, rules, response);
-		else
-			status = page_fetch_response(strncmp(url, "data:", 5U) == 0 ? NULL : page_cookies(page), url, url, response);
+		if (net_loader_takes(url)) {
+			/* Its cookies go only while it stays in its origin; a root's "use-credentials" keeps them, judged by the page's site. */
+			memset(&send, 0, sizeof(send));
+			send.keep_kind = 1;
+			send.credentials = NET_CREDENTIALS_SAME_ORIGIN;
+			if (credentials) {
+				send.credentials = NET_CREDENTIALS_INCLUDE;
+				page_window_cookie_send(page, m->window, &send);
+			}
+			if (ruled) {
+				send.hop_check = bind_csp_hop_refused;
+				send.hop_rules = rules;
+			}
+			status = net_http_fetch_send(page_cookies(page), url, &send, response);
+		} else {
+			/* A data: URL or a local file, which no cookie goes with. */
+			status = page_fetch_response(NULL, url, url, response);
+		}
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		return status;
 	}
@@ -2204,6 +2218,7 @@ module_ahead_request(
 	}
 	if (status == 0)
 		status = page_script_cors_fill(wb_buffer_string(&origin), credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, a->url, &header, &send);
+
 	/* A JSON module's redirects are no script's. */
 	if (status == 0 && !a->json)
 		status = module_hop_rules(m, a->url, a->trusted, &rules);
