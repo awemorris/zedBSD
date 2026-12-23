@@ -91,6 +91,28 @@ int view_remotes_pointer(struct view_remotes *remotes, uint64_t frame, const cha
 int view_remotes_touch(struct view_remotes *remotes, uint64_t frame, int what, uint32_t contact, const struct page_pointer *pointer);
 
 /*
+ * The program's scroll gesture (its number) in a frame.  view_remotes_scroll_ask asks a frame, on the page's own thread,
+ * which scroller at the pointer's place can move toward its distance: the frame keeps it for the gesture, and says only
+ * whether there is one (view_scroll_answered); it reports what view_remotes_pointer reports, and the frame does not answer
+ * after an error.  view_remotes_scroll_hold makes the gesture that frame's from then on, with the scroller as the program is
+ * given it (target), and view_remotes_scroll_drop lets go of what a frame chose for a gesture, or of the one held (frame 0).
+ *
+ * The gesture held goes to its frame from any thread, and what the frame does with it is the program's to read: the page's own
+ * thread has no part in it, so that nothing of how far the frame scrolls shows in the time its scripts run in.
+ * view_remotes_scroll_step moves the scroller by a distance inside its range (moves that wait for the frame's thread add
+ * up), or ends the gesture (end), and view_remotes_scroll_target tells the scroller: its place is the sum of the moves, and
+ * its range ends there on a side the frame could not move it further to.  Both report whether the gesture is the one held.
+ */
+int view_remotes_scroll_ask(struct view_remotes *remotes, uint64_t frame, uint32_t gesture, const struct page_pointer *pointer);
+void view_remotes_scroll_hold(struct view_remotes *remotes, uint64_t frame, uint32_t gesture, const struct browser_scroll_target *target);
+void view_remotes_scroll_drop(struct view_remotes *remotes, uint64_t frame, uint32_t gesture);
+int view_remotes_scroll_step(struct view_remotes *remotes, uint32_t gesture, int end, double delta_x, double delta_y);
+int view_remotes_scroll_target(struct view_remotes *remotes, uint32_t gesture, struct browser_scroll_target *target);
+
+/* How far the range of a scroller in a frame goes for the program until the gesture came to its end: further than any scroller, as the frame keeps its own range to itself. */
+#define VIEW_REMOTE_SCROLL_RANGE 10000000.0
+
+/*
  * Hands a key's input to a frame, on the page's own thread, which does with
  * it what the view does with a key of the page: text is what the key types
  * (NULL or empty for none), and history the view's own action of the key (a
@@ -180,6 +202,9 @@ void view_history_do(struct browser_view *view, int action);
  * PAGE_SCROLL_NONE, by a wheel's distance in pixels.
  */
 void view_scroll_around(struct browser_view *view, struct dom_element *element, int step, double delta_x, double delta_y);
+
+/* What a frame of another agent answered for the program's scroll gesture, on the page's own thread (view.c): whether something in it moves. */
+void view_scroll_answered(struct browser_view *view, uint32_t gesture, int moves);
 
 /* Makes a frame's page on its thread (view.c): the view's fonts, console, loader and instance, the size it is laid out at, its heap's stack to here. */
 int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, float zoom, int dark, int screen_width, int screen_height, struct page_heap *shared, struct page **page);

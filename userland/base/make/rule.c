@@ -524,8 +524,8 @@ rule_group(
  * Gives the recipe of a rule that has ended to the targets that receive
  * it.  An empty recipe (no lines and no ;) changes nothing.  A later
  * recipe replaces an earlier one, with a warning at the line of each unless
- * the earlier was built in.  A target named twice in the rule is reported at the rule's
- * line instead.
+ * the earlier was built in.  A target named twice in the rule is reported
+ * at the rule's line instead.
  */
 void
 rule_set_recipe(

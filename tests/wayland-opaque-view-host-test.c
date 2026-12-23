@@ -20,6 +20,8 @@
  *           the image's alpha, 0, whichever way the image is drawn
  *   once    the view and each set are made the first time they are used and
  *           no more, and go back when the image is released
+ *   short   with the descriptor pool empty the image's own view draws it
+ *           and a later draw makes the set
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
@@ -61,6 +63,9 @@ static uint8_t *pixels;
 /* The command buffer of one check. */
 static VkCommandBuffer command;
 
+/* Set while the descriptor pool is taken to have no set left. */
+static int pool_empty;
+
 /* The checks that failed, and the checks made. */
 static unsigned failures;
 static unsigned checks;
@@ -75,6 +80,7 @@ static void draw(const struct kwl_import *image, float background, float size, i
 static void expect(const char *what, const uint8_t *out, int opaque, int punch, float background);
 static void case_alpha_and_opaque(float background, float size);
 static void case_punch(void);
+static void case_shortage(void);
 
 /*
  * The frame's fence type the compositor asks its OS layer for, which this
@@ -86,6 +92,25 @@ kl_backend_gpu_frame_fence_type(
 {
 	/* No export. */
 	return (VkExternalFenceHandleTypeFlagBits)0;
+}
+
+/*
+ * The descriptor pool's allocation, as the compositor calls it: the
+ * driver's own unless the pool is taken to be empty (the software driver
+ * does not hold a pool to its bound).
+ */
+VkResult
+vkAllocateDescriptorSets(
+	VkDevice device,
+	const VkDescriptorSetAllocateInfo *info,
+	VkDescriptorSet *sets)
+{
+	PFN_vkAllocateDescriptorSets allocate;
+
+	if (pool_empty)
+		return VK_ERROR_OUT_OF_POOL_MEMORY;
+	allocate = (PFN_vkAllocateDescriptorSets)vkGetDeviceProcAddr(device, "vkAllocateDescriptorSets");
+	return allocate(device, info, sets);
 }
 
 /*
@@ -110,6 +135,7 @@ main(
 		case_alpha_and_opaque(backgrounds[index], 10.0f);
 	server.scale120 = 0U;
 	case_punch();
+	case_shortage();
 
 	/* Reports the tally. */
 	printf("wayland-opaque-view-host-test: %u checks, %u failures\n", checks, failures);
@@ -175,6 +201,39 @@ case_alpha_and_opaque(
 	check(image.opaque == NULL, "the record let go");
 }
 
+/*
+ * No set left in the pool: the image is drawn by its own view (its alpha
+ * bytes written as they are), and once there is one a later draw makes the
+ * opaque one.
+ */
+static void
+case_shortage(
+	void)
+{
+	static struct kwl_import image;
+	uint8_t out[4];
+	unsigned spare;
+
+	make_image(&image);
+	image.draw = KWL_DRAW_OPAQUE;
+
+	/* Nothing to have: no set given back, and none from the pool. */
+	spare = compose.spare_count;
+	compose.spare_count = 0U;
+	pool_empty = 1;
+	draw(&image, 1.0f, 4.0f, 0, out);
+	expect("short of sets", out, 0, 1, 1.0f);
+	check(!image.opaque->failed && image.opaque->set == VK_NULL_HANDLE, "not given up");
+
+	/* The pool has sets again: the next draw makes one. */
+	pool_empty = 0;
+	draw(&image, 1.0f, 4.0f, 0, out);
+	expect("a set again", out, 1, 0, 1.0f);
+	check(image.opaque->set != VK_NULL_HANDLE, "the set made");
+	compose.spare_count = spare;
+	kwl_host_image_release(&compose, &image);
+}
+
 /* The punched hole keeps the window's alpha, drawn by alpha or opaque. */
 static void
 case_punch(
@@ -231,7 +290,7 @@ draw(
 		server.overlay_log_y = 0;
 		server.overlay_log_w = TARGET_SIZE;
 		server.overlay_log_h = TARGET_SIZE;
-		kwl_compose_underlay_punch(&server, &list, image, 0, 0, (uint32_t)size, (uint32_t)size, NULL);
+		kwl_compose_underlay_punch(&server, &list, image, 0, 0, (uint32_t)size, (uint32_t)size, NULL, 0.0f, 0.0f);
 	} else {
 		place[0] = 0.0f;
 		place[1] = 0.0f;

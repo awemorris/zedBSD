@@ -188,6 +188,12 @@ Anything left in a statement after it is complete is an error.
 .PP
 A comment runs from a comment character to the end of the line.
 A comment character inside a string does not begin one.
+A C comment, from
+.B /*
+to
+.BR */ ,
+may stand wherever blank space may and counts as such, on every target.
+One that runs over several lines makes one line of them.
 The comment characters are:
 .TP
 .BR x86_64 " and " i386
@@ -202,12 +208,6 @@ and after a label.
 Anywhere else
 .B /
 is a division.
-A
-.B /
-followed by
-.B *
-does not begin a comment: a C comment has to be taken away by
-.BR cpp (1).
 .TP
 .B riscv64
 .B #
@@ -656,6 +656,14 @@ and
 .PP
 Branches and calls are always written with a 32-bit displacement: the
 assembler does not choose a shorter form.
+One that is left to the linker may go through the PLT
+.RB ( call ,
+.B jmp
+and the conditional jumps alike), but a branch to a label plus or minus a
+number
+.RB ( "call foo+4" )
+goes to no function and is only relative to its place, unless it has
+.BR @PLT .
 .BR loop ,
 .BR loope ,
 .BR loopne ,
@@ -1294,6 +1302,10 @@ unless the flag
 is also given), and then the word
 .B comdat
 for a group of which the linker keeps one copy.
+Sections of one name in different groups are different sections, and so is the
+one in no group, which a name without flags means.
+The name of a group that the program does not define, declare or use as a symbol
+is a local symbol of the object, so the linker looks for no definition of it.
 A section named again with other flags or another type is an error.
 A section named without flags takes the usual ones of its name:
 .B .text

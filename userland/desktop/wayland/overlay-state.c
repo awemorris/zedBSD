@@ -363,7 +363,7 @@ kwl_overlay_why_name(
 	static const char *const names[] = {
 		"none",
 		"available", "ready", "stable", "accepted", "retry", "waiting",
-		"popup", "menu", "ime", "window", "glass", "capture", "mirror",
+		"popup", "menu", "ime", "cursor", "window", "glass", "capture", "mirror",
 		"animation", "no-candidate", "other-video", "other-output", "key-changed", "dst-bounds", "src-scale", "format", "colour",
 		"opaque-parent", "surface-gone",
 		"no-underlay", "rotated", "screen-off", "sleep", "locked", "scanout", "lost", "output-closed",

@@ -99,6 +99,7 @@ static int anchor_side_y(uint32_t edge);
 static uint32_t flip_x(uint32_t edge);
 static uint32_t flip_y(uint32_t edge);
 static void popup_fit_axis(const struct kwl_positioner *rules, unsigned horizontal, int32_t base, int32_t limit, int32_t *start, int32_t *length);
+static void popup_box_add_children(struct kwl_overlay_box *box, const struct kwl_object *parent, int32_t x, int32_t y, unsigned depth);
 static struct kwl_object *popup_of(struct kwl_object *surface);
 static int surface_visible(struct kwl_server *server, struct kwl_object *surface);
 static void geometry_offset(const struct kwl_object *surface, int32_t *x, int32_t *y);
@@ -631,6 +632,74 @@ kwl_popup_draw(
 		kwl_subsurface_draw(server, command, popups[index], (float)x, (float)y, 1.0f, 1.0f, 0U);
 		kwl_compose_surface_quad(server, command, popups[index], image, x, y);
 		kwl_subsurface_draw(server, command, popups[index], (float)x, (float)y, 1.0f, 1.0f, 1U);
+	}
+}
+
+/*
+ * Gives the place on the desktop the client popups cover: each popup shown,
+ * its shadow and its sub-surfaces.  Returns 0 when none shows.
+ */
+int
+kwl_popup_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	struct kwl_object *popups[POPUP_MAX];
+	uint32_t width;
+	uint32_t height;
+	unsigned count;
+	unsigned index;
+	int32_t x;
+	int32_t y;
+	int shown;
+
+	/* Every popup drawn, on any output (their places are the desktop's). */
+	memset(box, 0, sizeof(*box));
+	count = kwl_popup_collect(server, popups, POPUP_MAX);
+	for (index = 0U; index < count; index++) {
+		shown = kwl_popup_origin(server, popups[index], &x, &y);
+		if (shown != 0)
+			continue;
+
+		/* Its image, and in the glass look the shadow kwl_popup_draw casts. */
+		kwl_surface_size(popups[index], &width, &height);
+		if (server->glass)
+			kwl_overlay_box_add_shadowed(box, x, y, width, height, 4, (int32_t)(2.0f * POPUP_SHADOW));
+		else
+			kwl_overlay_box_add_shadowed(box, x, y, width, height, 0, 0);
+
+		/* Its sub-surfaces, which may reach past it. */
+		popup_box_add_children(box, popups[index], x, y, 0U);
+	}
+
+	/* Succeeded: a popup shows when the box holds one. */
+	return box->width != 0U;
+}
+
+/* Adds the sub-surfaces of a popup's surface, drawn from (x, y), to a box. */
+static void
+popup_box_add_children(
+	struct kwl_overlay_box *box,
+	const struct kwl_object *parent,
+	int32_t x,
+	int32_t y,
+	unsigned depth)
+{
+	struct kwl_object *child;
+	uint32_t width;
+	uint32_t height;
+
+	/* A tree deeper than any client's is not walked further. */
+	if (depth >= POPUP_DEPTH)
+		return;
+
+	for (child = parent->sub_children; child != NULL; child = child->sub_next) {
+		if (child->dead || child->current == NULL)
+			continue;
+		kwl_surface_size(child, &width, &height);
+		if (width != 0U && height != 0U)
+			kwl_overlay_box_add_shadowed(box, x + child->sub_x, y + child->sub_y, width, height, 0, 0);
+		popup_box_add_children(box, child, x + child->sub_x, y + child->sub_y, depth + 1U);
 	}
 }
 

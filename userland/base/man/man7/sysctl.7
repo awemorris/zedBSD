@@ -537,10 +537,13 @@ reads this variable and
 .BR sethostname (2)
 writes it.
 .TP
-.BR kern.msgbuf " (text, read-only)"
+.BR kern.msgbuf " (text, read-only, superuser only)"
 The kernel's message buffer (what
 .BR dmesg (8)
 shows), as it is now.
+Only the superuser can read it or ask for its size; for another user the
+call fails with
+.BR EPERM .
 The size is that of the text and changes as messages are added, so a
 reader that sizes the buffer first may find that the text has grown and the
 call fails with
@@ -632,15 +635,22 @@ variables give, so they are reached by the MIB only, with
 .BR sysctl ().
 The
 .I pid
-must be that of the calling process, or \-1 for it, else the call fails with
+is that of the calling process, or \-1 for it, or that of another process
+with the caller's effective user; the superuser may name any process.
+A process of another user is answered like a missing one, with
 .BR ESRCH ;
 .B ENOENT
-for a process with no path.
+is for a process with no path.
+A process that runs a new program while it is asked about may give a mix of
+the two paths.
 .TP
 .BR "{ CTL_KERN, KERN_PROC, KERN_PROC_STACK, pid }" " (structure, read-only)"
-The stack of the main thread of the calling process (the same
+The stack of the main thread of the calling process only
+(\c
 .I pid
-rule), as a
+is its own or \-1, else
+.BR ESRCH ),
+as a
 .I struct kern_proc_stack
 of three 64-bit numbers:
 .I stack_bottom
@@ -1137,7 +1147,8 @@ main(void)
 .EE
 .RE
 .PP
-Read a value whose size is not fixed by asking for its size first:
+Read a value whose size is not fixed by asking for its size first (this
+one as the superuser):
 .PP
 .RS
 .EX

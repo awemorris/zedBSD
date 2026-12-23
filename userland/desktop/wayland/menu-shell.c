@@ -520,6 +520,39 @@ kwl_menu_draw_popups(
 }
 
 /*
+ * Gives the place on the desktop the open menu's popups and their shadows
+ * cover.  Returns 0 when no menu draws.
+ */
+int
+kwl_menu_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	const struct kwl_menu_model *model;
+	const struct shell_popup *popup;
+	struct kwl_object *place;
+	unsigned level;
+
+	/* Nothing is open, or the window's menu is gone (nothing draws). */
+	memset(box, 0, sizeof(*box));
+	if (shell_menu.surface == NULL)
+		return 0;
+	model = shell_model(shell_menu.surface, &place);
+	if (model == NULL)
+		return 0;
+
+	/* Each popup at the place kwl_menu_draw_popups draws it, with its shadow. */
+	for (level = 0; level < shell_menu.depth; level++) {
+		shell_layout(server, model, level);
+		popup = &shell_menu.popups[level];
+		kwl_overlay_box_add_shadowed(box, popup->x, popup->y, (uint32_t)popup->width, (uint32_t)popup->height, 6, 40);
+	}
+
+	/* Succeeded: a popup shows when the box holds one. */
+	return box->width != 0U;
+}
+
+/*
  * Handles a pointer button for the menus.  A press on a top-level item
  * waits: its release where it was pressed opens the item's popup (or
  * chooses an item with no children), and a press that goes far enough

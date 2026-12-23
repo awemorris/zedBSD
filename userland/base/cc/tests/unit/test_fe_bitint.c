@@ -880,6 +880,57 @@ test_bitint_atomic(void)
 	check_errors("struct { _Atomic _BitInt(8) f : 3; } s;\n", FE_STD_C23, 1);
 }
 
+/*
+ * Checks which atomic operations take a bit-precise object that does not fill its bytes.
+ *
+ * The standard has its atomic operations for every integer type.  The GNU names are for the integers that fill their bytes.
+ *
+ * Values referenced: [C23] 6.2.5 (the bit-precise types are integer types), 7.17.7.5 (atomic_fetch and modify).
+ */
+static void
+test_bitint_atomic_operations(void)
+{
+	static const char *const gnu_names[] = {
+		"__atomic_fetch_add(&v, 1, 5)", "__atomic_fetch_sub(&v, 1, 5)", "__atomic_fetch_and(&v, 1, 5)", "__atomic_fetch_or(&v, 1, 5)",
+		"__atomic_fetch_xor(&v, 1, 5)", "__atomic_fetch_nand(&v, 1, 5)", "__atomic_add_fetch(&v, 1, 5)", "__atomic_sub_fetch(&v, 1, 5)",
+		"__atomic_and_fetch(&v, 1, 5)", "__atomic_or_fetch(&v, 1, 5)", "__atomic_xor_fetch(&v, 1, 5)", "__atomic_nand_fetch(&v, 1, 5)",
+		"__sync_fetch_and_add(&v, 1)", "__sync_sub_and_fetch(&v, 1)", "__sync_fetch_and_nand(&v, 1)", "__sync_bool_compare_and_swap(&v, 1, 2)",
+		"__sync_val_compare_and_swap(&v, 1, 2)", "__sync_lock_test_and_set(&v, 1)", "__sync_lock_release(&v)"
+	};
+	static const char *const accepted[] = {
+		"__atomic_load_n(&v, 5)", "__atomic_store_n(&v, 1, 5)", "__atomic_exchange_n(&v, 1, 5)", "__sync_fetch_and_add_1(&v, 1)",
+		"__sync_lock_release_1(&v)", "__zcc_atomic_fetch_add(&v, 1, 5)", "__zcc_atomic_fetch_xor(&v, 1, 5)"
+	};
+	char source[256];
+	unsigned index;
+
+	/* A GNU operation is refused on 7 bits, and accepted on the 8 and 32 bits that fill the bytes. */
+	for (index = 0;
+	     index < sizeof(gnu_names) / sizeof(gnu_names[0]);
+	     index++) {
+		snprintf(source, sizeof(source), "_BitInt(7) v;\nvoid f(void) { %s; }\n", gnu_names[index]);
+		check_message(source, 0, 1, "is _BitInt(7), which does not fill its bytes");
+		snprintf(source, sizeof(source), "unsigned _BitInt(40) v;\nvoid f(void) { %s; }\n", gnu_names[index]);
+		check_message(source, 0, 1, "is unsigned _BitInt(40), which does not fill its bytes");
+		snprintf(source, sizeof(source), "_BitInt(8) v;\nvoid f(void) { %s; }\n", gnu_names[index]);
+		check_errors(source, FE_STD_C23, 0);
+		snprintf(source, sizeof(source), "unsigned _BitInt(32) v;\nvoid f(void) { %s; }\n", gnu_names[index]);
+		check_errors(source, FE_STD_C23, 0);
+	}
+
+	/* What does no arithmetic, a name with a size, which takes a standard integer, and the names of the header are accepted. */
+	for (index = 0;
+	     index < sizeof(accepted) / sizeof(accepted[0]);
+	     index++) {
+		snprintf(source, sizeof(source), "_BitInt(7) v;\nvoid f(void) { %s; }\n", accepted[index]);
+		check_errors(source, FE_STD_C23, 0);
+	}
+
+	/* A bit-precise value given to an object of a standard type is converted, and an array or a structure is still refused by the header's names. */
+	check_errors("int v;\nvoid f(_BitInt(7) x) { __atomic_fetch_add(&v, x, 5); __sync_fetch_and_add(&v, x); }\n", FE_STD_C23, 0);
+	check_errors("_Atomic struct { long long a, b; } v;\nvoid f(void) { __zcc_atomic_fetch_add(&v, 1, 5); }\n", FE_STD_C23, 1);
+}
+
 /* Checks a bit-precise underlying type of an enumeration. */
 static void
 test_bitint_enum_rejected(void)
@@ -912,6 +963,7 @@ main(void)
 	test_bitint_bitfield();
 	test_bitint_generic_specifier();
 	test_bitint_atomic();
+	test_bitint_atomic_operations();
 	test_bitint_enum_rejected();
 
 	/* Prints the summary line the test runner reads. */

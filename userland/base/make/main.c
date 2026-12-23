@@ -623,9 +623,9 @@ take_overrides(
 
 /*
  * Returns a copy of the value of MAKEFLAGS, MAKEOVERRIDES or .DEFAULT_GOAL
- * as it is now, or NULL when there is no such variable.  A makefile may have made it a
- * recursive variable.  Else it is not to be expanded: a command line's
- * variable in it, as A=$(B), is a word.
+ * as it is now, or NULL when there is no such variable.  A makefile may
+ * have made it a recursive variable.  Else it is not to be expanded: a
+ * command line's variable in it, as A=$(B), is a word.
  */
 static char *
 value_now(

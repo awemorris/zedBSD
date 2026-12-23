@@ -290,6 +290,7 @@ static int style_list_collapse(struct vm_realm *realm, struct style_list *list);
 struct style_whole;
 static const struct style_whole *style_whole_of(const struct vm_string *name);
 static int style_whole_covers(const struct vm_string *shorthand, const struct vm_string *name);
+static int style_all_covers(const struct vm_string *name);
 static int style_take_covered(struct vm_realm *realm, struct style_list *list, struct vm_string *name, int *changed);
 static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
 static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int *valid);
@@ -573,6 +574,9 @@ style_accessors_make(
 			continue;
 		style_accessors_add(name);
 	}
+
+	/* The shorthand of every property, which the parser expands and no table lists. */
+	style_accessor_add("all", STYLE_NAME_CSS);
 
 	/* The CSSOM alias of float. */
 	style_accessor_add("float", STYLE_NAME_FLOAT);
@@ -2334,8 +2338,8 @@ style_set(
 			length = UINT32_MAX;
 	}
 
-	/* A shorthand that stays whole takes the place of what it covers. */
-	if (expansion == NULL && style_whole_of(name) != NULL) {
+	/* A shorthand that stays whole (all is one) takes the place of what it covers. */
+	if (expansion == NULL && (style_whole_of(name) != NULL || vm_string_equal_ascii(name, "all"))) {
 		status = style_take_covered(realm, &list, name, &changed);
 		if (status != 0)
 			goto cleanup;
@@ -2813,7 +2817,7 @@ style_list_collapse(
 	count = 0;
 	for (index = 0; index < length; index++) {
 		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-		whole[index] = style_whole_of(name) != NULL || style_expansion_of(name) != NULL;
+		whole[index] = style_whole_of(name) != NULL || style_expansion_of(name) != NULL || vm_string_equal_ascii(name, "all");
 		count += whole[index];
 	}
 	if (count == 0) {
@@ -4878,6 +4882,8 @@ style_whole_covers(
 	unsigned at;
 	unsigned in;
 
+	if (vm_string_equal_ascii(shorthand, "all"))
+		return style_all_covers(name);
 	whole = style_whole_of(shorthand);
 	if (whole == NULL) {
 		expansion = style_expansion_of(shorthand);
@@ -4903,6 +4909,27 @@ style_whole_covers(
 			return 0;
 	}
 	return 1;
+}
+
+/* Tells whether the all shorthand sets a property: each one the engine knows but itself, direction, unicode-bidi and the custom ones. */
+static int
+style_all_covers(
+	const struct vm_string *name)
+{
+	const char *known;
+	size_t index;
+
+	if (vm_string_equal_ascii(name, "direction") || vm_string_equal_ascii(name, "unicode-bidi"))
+		return 0;
+
+	/* Neither all nor a custom property is among the names of the engine's table. */
+	for (index = 0;; index++) {
+		known = css_property_name(index);
+		if (known == NULL)
+			return 0;
+		if (vm_string_equal_ascii(name, known))
+			return 1;
+	}
 }
 
 /*
@@ -7252,8 +7279,18 @@ style_whole_part(
 	*present = 0;
 	*important = 0;
 	index = style_whole_find(list, name, list->names->length);
-	if (index == list->names->length)
+	if (index == list->names->length) {
+		/* Without one, the all shorthand's keyword is the value of each property it sets. */
+		for (index = 0; index < list->names->length; index++) {
+			if (!vm_string_equal_ascii((const struct vm_string *)vm_value_as_cell(list->names->elements[index]), "all") || !style_all_covers(name))
+				continue;
+			*present = 1;
+			*important = vm_to_boolean(list->priorities->elements[index]);
+			if (result != NULL)
+				*result = list->values->elements[index];
+		}
 		return 0;
+	}
 	other = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
 	*important = vm_to_boolean(list->priorities->elements[index]);
 	if (result == NULL) {

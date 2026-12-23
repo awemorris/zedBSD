@@ -275,7 +275,7 @@ tar_usage(
 {
 	fprintf(stderr,
 		"usage: tar {c|r|t|x}[vzOmpo][f archive] [-C directory] [-T list] [file ...]\n"
-		"       tar -c [-vz] [-f archive] [-C directory] [-T list] file ...\n"
+		"       tar -c [-vz] [-f archive] [-C directory] [-T list] [file ...]\n"
 		"       tar -t [-vz] [-f archive] [-T list] [pattern ...]\n"
 		"       tar -x [-vzOmp] [-f archive] [-C directory] [-T list] [--strip-components n] [pattern ...]\n");
 }
@@ -802,6 +802,7 @@ tar_read_list(
 	ssize_t length;
 	unsigned long line_number;
 	int separator;
+	int failed;
 	int ended;
 	int error;
 
@@ -818,6 +819,11 @@ tar_read_list(
 		errno = 0;
 		length = getdelim(&line, &capacity, separator, file);
 		if (length < 0)
+			break;
+
+		/* What came before a read error is only a piece of a name. */
+		failed = ferror(file);
+		if (failed)
 			break;
 		line_number++;
 
@@ -1128,10 +1134,10 @@ tar_read(
 	extract = command->mode == TAR_MODE_EXTRACT;
 	error = read_archive(extract, patterns, pattern_count);
 	free(patterns);
-	if (error != 0) {
+	if (error < 0)
 		fprintf(stderr, "tar: %s: the archive is damaged or cut short\n", command->archive);
+	if (error != 0)
 		exit_status = TAR_FATAL;
-	}
 
 	/* Reads what follows the archive's end, so the processes that feed it finish their writing. */
 	tar_drain(archive_file);
@@ -1143,7 +1149,7 @@ tar_read(
 	if (waited != 0)
 		return TAR_FATAL;
 
-	/* Reports the outcome: 0, 1 when a member failed, 2 when the archive was bad. */
+	/* Reports the outcome: 0, 1 when a member failed, 2 when a name was not in the archive or the archive was bad. */
 	return exit_status;
 }
 
