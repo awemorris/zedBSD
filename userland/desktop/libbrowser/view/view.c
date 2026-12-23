@@ -252,6 +252,8 @@ struct view_prefetch_script {
 	struct view_prefetch_script *next;
 	int error;
 	int status;
+	/* The redirects of the fetch that changed origin. */
+	int origin_changes;
 	struct wb_buffer mime;
 	struct wb_buffer headers;
 	struct wb_buffer bytes;
@@ -7585,8 +7587,7 @@ view_arrival_start(
 	view->arrival_cut_to = 0;
 	page_scan_init(&view->scan);
 	view->scanning = 1;
-	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, view->arriving_url,
-	    (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0U);
+	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, view->arriving_url);
 	if (error == 0)
 		error = page_scan_feed(&view->scan, view->arriving_url, view->arriving.data, view->arriving.length, 0);
 	if (error == 0)
@@ -8163,7 +8164,7 @@ view_prefetch_start(
 	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
 	page_scan_init(&view->scan);
 	view->scanning = 1;
-	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, url, (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0U);
+	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, url);
 	if (error == 0)
 		error = page_scan_feed(&view->scan, url, bytes, length, 1);
 
@@ -8215,6 +8216,7 @@ view_prefetch_send(
 	struct bind_origin origin;
 	struct net_url parsed;
 	const char *named;
+	const char *rules;
 	char *location;
 	size_t first;
 	size_t taken;
@@ -8306,6 +8308,13 @@ view_prefetch_send(
 		send.referrer_policy = policy;
 		send.cookie_site = url;
 		send.cookie_initiator = (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 ? "null" : url;
+
+		/* A redirect the document's policy does not allow is not followed; the tag then asks for it itself, and tells of it. */
+		rules = *(const char *const *)wb_vector_at(&view->scan.rules, index);
+		if (rules != NULL) {
+			send.hop_check = bind_csp_hop_refused;
+			send.hop_rules = rules;
+		}
 
 		/* A script's preload may never be used: it waits behind the others until the page needs it (page_preload_take). */
 		send.speculative = script->late == PAGE_SCAN_PRELOAD && script->kind == NET_FETCH_SCRIPT;
@@ -8517,6 +8526,7 @@ view_prefetch_arrived(
 	if (error == 0) {
 		response = net_request_response(request);
 		script->status = response->status;
+		script->origin_changes = response->origin_changes;
 		error = wb_buffer_append(&script->mime, response->content_type.data, response->content_type.length);
 		if (error == 0 && response->headers.length != 0)
 			error = wb_buffer_append(&script->headers, response->headers.data, response->headers.length);
@@ -8546,7 +8556,7 @@ view_prefetch_arrived(
 		pending = script->pending;
 		kept = view_prefetch_unkeep(script->view, script);
 		view_prefetch_record(pending->page, script);
-		page_prefetched_fill(pending, &script->final_url, error, script->status, &script->mime, &script->headers, &script->bytes);
+		page_prefetched_fill(pending, &script->final_url, error, script->status, &script->mime, &script->headers, &script->bytes, script->origin_changes);
 		if (kept)
 			view_prefetch_free_one(script);
 		return;
@@ -8585,7 +8595,7 @@ view_prefetch_hand(
 {
 	view_prefetch_record(page, script);
 	(void)page_add_prefetched(page, script->location, &script->final_url, script->error, script->status, &script->mime, &script->headers, &script->bytes,
-	    script->late == PAGE_SCAN_PRELOAD, script->kind, script->cors, script->cors_origin);
+	    script->origin_changes, script->late == PAGE_SCAN_PRELOAD, script->kind, script->cors, script->cors_origin);
 	wb_buffer_release(&script->mime);
 	wb_buffer_release(&script->headers);
 	wb_buffer_release(&script->bytes);

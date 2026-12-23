@@ -206,6 +206,34 @@ html_parser_set_written(
 }
 
 /*
+ * Starts a plain text document: whatever the parser is fed from here on is
+ * the text of its one pre element, in which no tag (and so no script) is read.
+ */
+int
+html_parser_begin_text(
+	struct html_parser *p)
+{
+	static const char opening[] = "<pre style=\"word-wrap: break-word; white-space: pre-wrap;\">\n";
+	uint16_t units[sizeof(opening) - 1U];
+	size_t index;
+	int error;
+
+	/* The element, with the line feed that is dropped after its tag (so that the text's own first one is kept). */
+	for (index = 0; index < sizeof(units) / sizeof(units[0]); index++)
+		units[index] = (unsigned char)opening[index];
+	error = html_parser_feed(p, units, sizeof(units) / sizeof(units[0]));
+	if (error != 0)
+		return error;
+
+	/* A text has no DOCTYPE to miss, and nothing ends it but its end. */
+	p->document->quirks = DOM_NO_QUIRKS;
+	html_tokenizer_set_state(&p->tokenizer, HTML_TOKENIZE_PLAINTEXT);
+
+	/* Succeeded: the parser takes the text. */
+	return 0;
+}
+
+/*
  * Sets what runs each script element when the parser reaches its end tag.
  */
 void

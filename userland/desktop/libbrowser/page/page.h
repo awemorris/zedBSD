@@ -123,6 +123,8 @@ struct page_prefetched {
 	struct wb_buffer mime;
 	struct wb_buffer headers;
 	struct wb_buffer bytes;
+	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
+	int origin_changes;
 	/* The CORS mode it was fetched in (a PAGE_CORS_*) and, for a CORS one, the origin its request was made from (NULL for none). */
 	int cors;
 	char *cors_origin;
@@ -190,12 +192,14 @@ struct page_scan {
 	struct wb_vector modes;
 	/*
 	 * The document's enforced CSP as far as it is read (its response's headers, then each <meta> the scan passes; NULL:
-	 * none), the URL 'self' stands for in a meta one (NULL: an opaque origin), and at each index whether it refuses the
-	 * script there (an int), which is then not fetched ahead.
+	 * none), the URL 'self' stands for in a meta one (NULL: an opaque origin), at each index whether it refuses the
+	 * script there (an int), which is then not fetched ahead, and what the redirects of an allowed one's fetch are asked
+	 * of (a char *, NULL for none).
 	 */
 	struct bind_csp_set *csp;
 	char *csp_self;
 	struct wb_vector refused;
+	struct wb_vector rules;
 };
 
 /* How the cache of style and layout works (BROWSER_LAYOUT_CACHE, read once for the process). */
@@ -1308,8 +1312,8 @@ void page_scan_init(struct page_scan *scan);
 int page_scan_feed(struct page_scan *scan, const char *base, const unsigned char *bytes, size_t length, int final);
 void page_scan_release(struct page_scan *scan);
 /* The CSP of the response a scan reads the document of (frame-policy.c): before the first page_scan_feed. */
-int page_scan_policy(struct page_scan *scan, const char *headers, size_t headers_length, const char *url, int opaque);
-int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int kind, int cors, const char *cors_origin);
+int page_scan_policy(struct page_scan *scan, const char *headers, size_t headers_length, const char *url);
+int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes, int preload, int kind, int cors, const char *cors_origin);
 int page_add_prefetched_pending(struct page *page, const char *location, int kind, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 int page_add_prefetch_coming(struct page *page, const char *location);
 void page_prefetched_require(struct page *page, const char *location, int kind, int cors);
@@ -1318,7 +1322,7 @@ int page_sheet_job_start(const struct wb_buffer *mime, const unsigned char *byte
 void page_sheet_job_drop(struct page_sheet_job *job);
 void page_sheet_jobs_end(struct page *page);
 void page_script_jobs_end(struct page *page);
-void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes);
+void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes);
 void page_prefetched_cancel(struct page_prefetched *entry);
 struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 const struct page_prefetched *page_prefetched_find_cors(const struct page *page, const char *location, int cors, const char *origin);
@@ -2097,14 +2101,14 @@ int page_fetch(struct net_cookie_jar *jar, const char *base, const char *href, s
 /* Fresh response storage receives owned metadata/body, or an empty response on failure. */
 int page_fetch_response(struct net_cookie_jar *jar, const char *base, const char *href, struct net_response *response);
 int page_fetch_now(struct page *page, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
-int page_window_fetch_now(struct page *page, struct bind_window *window, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
+int page_window_fetch_now(struct page *page, struct bind_window *window, const char *href, int kind, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
 int page_fetch_response_now(struct page *page, const char *location, int kind, struct net_response *response);
 /* The same with a method, headers and body (send; NULL is a plain GET), for a synchronous XMLHttpRequest. */
 int page_send_response_now(struct page *page, const char *location, int kind, const struct net_send *send, struct net_response *response);
 /* Fills the mode, Origin line and credentials of a classic script's CORS request made from origin. */
 int page_script_cors_fill(const char *origin, int cors, const char *location, struct wb_buffer *header, struct net_send *send);
 /* A CORS classic script (its element's crossorigin attribute asked for it) fetched and waited for from a web URL, its response judged against the origin of window: the bytes, the URL they came from, the Content-Type and the status. */
-int page_script_fetch_cors_now(struct page *page, struct bind_window *window, const struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
+int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
 /* The most bytes of a type's name page_response_shown gives back, its NUL included. */

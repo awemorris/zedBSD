@@ -240,6 +240,8 @@ struct css_anchor_expr {
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqmin;
+	float cqmax;
 	float percent;
 	int has_percent;
 	int count;

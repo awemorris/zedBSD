@@ -2478,8 +2478,8 @@ frame_load_drop_handover(
 
 /*
  * Tells the embedding document's console why an iframe shows no new document: its response is of a type (type) that is
- * not shown in a frame.  Only the origin of its URL is told, not its path or query, which may be private.  An object
- * needs no line, as it shows its fallback content.
+ * not shown in a frame, or declares none that can be read (type is NULL).  Only the origin of its URL is told, not its
+ * path or query, which may be private.  An object needs no line, as it shows its fallback content.
  */
 static void
 frame_load_unshown(
@@ -2490,12 +2490,20 @@ frame_load_unshown(
 	struct wb_buffer origin;
 	struct wb_buffer line;
 	struct net_url url;
+	const char *what;
 	int error;
 
 	/* Only a window that is still there has a console. */
 	parent = load->element->node.document->view;
 	if (load->element->tag != DOM_TAG_IFRAME || parent == NULL || parent->detached)
 		return;
+
+	/* What the response lacks: a type that is shown, or any type. */
+	what = "of type ";
+	if (type == NULL) {
+		what = "with no declared type";
+		type = "";
+	}
 
 	/* The line; one lost for want of memory changes nothing. */
 	wb_buffer_init(&origin);
@@ -2505,7 +2513,7 @@ frame_load_unshown(
 	if (error == 0)
 		error = net_url_component(&url, NET_URL_ORIGIN, &origin);
 	if (error == 0)
-		error = wb_buffer_printf(&line, "An iframe loaded no document: one of type %s cannot be shown in it, and downloads are not supported yet: %s", type, wb_buffer_string(&origin));
+		error = wb_buffer_printf(&line, "An iframe loaded no document: one %s%s cannot be shown in it, and downloads are not supported yet: %s", what, type, wb_buffer_string(&origin));
 	if (error == 0)
 		bind_console(parent, BIND_CONSOLE_INFO, wb_buffer_string(&line));
 	net_url_release(&url);
@@ -2574,7 +2582,9 @@ frame_load_activate(
 	int told;
 	int nosniff;
 	int shown;
+	enum dom_document_content content;
 	char type[PAGE_DOCUMENT_TYPE_MAX];
+	const char *decided;
 	int error;
 
 	/*
@@ -2766,10 +2776,14 @@ frame_load_activate(
 		if (error != 0) {
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
 			if (error == ENOTSUP || error == EINVAL) {
-				/* The console is told the type that was decided, not only the declared one. */
+				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
 				nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
 				(void)page_response_shown(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, type);
-				frame_load_unshown(load, type);
+				error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
+				decided = type;
+				if (error == EINVAL)
+					decided = NULL;
+				frame_load_unshown(load, decided);
 				error = 0;
 				frame_load_drop_handover(load);
 			}
@@ -3447,6 +3461,7 @@ frame_load_inline(
 	struct wb_buffer final;
 	struct wb_buffer bytes;
 	struct wb_buffer content_type;
+	struct wb_buffer rules;
 	struct wb_units units;
 	struct bind_script_scope scope;
 	int status;
@@ -3454,6 +3469,9 @@ frame_load_inline(
 	int canceled;
 	int allowed;
 	int trusted;
+	int remote;
+	int refused;
+	int judged;
 	int error;
 
 	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
@@ -3513,6 +3531,7 @@ frame_load_inline(
 		wb_buffer_init(&final);
 		wb_buffer_init(&bytes);
 		wb_buffer_init(&content_type);
+		wb_buffer_init(&rules);
 		wb_units_init(&units);
 		memset(&base, 0, sizeof(base));
 		memset(&parsed, 0, sizeof(parsed));
@@ -3530,11 +3549,23 @@ frame_load_inline(
 			error = bind_csp_check_script(window, script, wb_buffer_string(&location), NULL, 0, 0, &allowed, &trusted);
 			if (error == 0 && !allowed)
 				error = EACCES;
+			if (error == 0)
+				error = bind_csp_script_rules(window, script, &rules);
 		}
-		if (error == 0 && page_cors_mode(script) != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location)))
+		remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+		if (error == 0 && remote && page_cors_mode(script) != PAGE_CORS_NONE)
 			error = page_script_fetch_cors_now(page, window, script, page_cors_mode(script), wb_buffer_string(&location), &bytes, &final, &content_type, &status);
 		else if (error == 0)
-			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
+			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, wb_buffer_string(&rules), &bytes, &final, &content_type, &status);
+
+		/* A redirect the policies do not allow is a script they refused. */
+		if ((error == 0 || error == EPERM) && remote && final.length != 0) {
+			judged = bind_csp_script_redirected(window, script, wb_buffer_string(&rules), wb_buffer_string(&location), wb_buffer_string(&final), &refused);
+			if (judged != 0)
+				error = judged;
+			else if (refused)
+				error = EACCES;
+		}
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -3569,6 +3600,7 @@ frame_load_inline(
 		wb_buffer_release(&final);
 		wb_buffer_release(&bytes);
 		wb_buffer_release(&content_type);
+		wb_buffer_release(&rules);
 		wb_units_release(&units);
 
 		/* A script that cannot be fetched, or fails, is only that script's failure. */

@@ -341,6 +341,8 @@ anchor_atom_read(
 		sum->expr.vmax = length.vmax;
 		sum->expr.cqw = length.cqw;
 		sum->expr.cqh = length.cqh;
+		sum->expr.cqmin = length.cqmin;
+		sum->expr.cqmax = length.cqmax;
 		reader->at++;
 		return 0;
 	}
@@ -713,6 +715,8 @@ anchor_scale(
 	sum->expr.vmax *= factor;
 	sum->expr.cqw *= factor;
 	sum->expr.cqh *= factor;
+	sum->expr.cqmin *= factor;
+	sum->expr.cqmax *= factor;
 	sum->expr.percent *= factor;
 	for (index = 0; index < sum->expr.count; index++)
 		sum->expr.terms[index].coef *= factor;
@@ -748,6 +752,8 @@ anchor_add(
 	sum->expr.vmax += sign * other->expr.vmax;
 	sum->expr.cqw += sign * other->expr.cqw;
 	sum->expr.cqh += sign * other->expr.cqh;
+	sum->expr.cqmin += sign * other->expr.cqmin;
+	sum->expr.cqmax += sign * other->expr.cqmax;
 	sum->expr.percent += sign * other->expr.percent;
 	sum->expr.has_percent |= other->expr.has_percent;
 	for (index = 0; index < other->expr.count; index++) {
@@ -768,7 +774,8 @@ anchor_relative(
 	const struct css_anchor_expr *expr)
 {
 	return expr->ex != 0.0f || expr->lh != 0.0f || expr->rlh != 0.0f || expr->vw != 0.0f || expr->vh != 0.0f ||
-	    expr->vmin != 0.0f || expr->vmax != 0.0f || expr->cqw != 0.0f || expr->cqh != 0.0f;
+	    expr->vmin != 0.0f || expr->vmax != 0.0f || expr->cqw != 0.0f || expr->cqh != 0.0f ||
+	    expr->cqmin != 0.0f || expr->cqmax != 0.0f;
 }
 
 /* Tells whether a token is a dashed identifier (an author's name). */

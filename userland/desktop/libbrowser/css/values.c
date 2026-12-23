@@ -1452,8 +1452,8 @@ static const struct values_keyword values_units[] = {
 	{ "dvh", CSS_DUNIT_VH },
 	{ "cqw", CSS_DUNIT_CQW },
 	{ "cqi", CSS_DUNIT_CQW },
-	{ "cqmin", CSS_DUNIT_CQW },
-	{ "cqmax", CSS_DUNIT_CQW },
+	{ "cqmin", CSS_DUNIT_CQMIN },
+	{ "cqmax", CSS_DUNIT_CQMAX },
 	{ "cqh", CSS_DUNIT_CQH },
 	{ "cqb", CSS_DUNIT_CQH },
 	{ NULL, 0 }
@@ -13333,6 +13333,12 @@ css_calc_unit(
 	case CSS_DUNIT_CQH:
 		sum->cqh += number;
 		break;
+	case CSS_DUNIT_CQMIN:
+		sum->cqmin += number;
+		break;
+	case CSS_DUNIT_CQMAX:
+		sum->cqmax += number;
+		break;
 	default:
 		return EINVAL;
 	}
@@ -13371,6 +13377,8 @@ values_calc_scale(
 	sum->vmax = values_calc_times(sum->vmax, factor, &held);
 	sum->cqw = values_calc_times(sum->cqw, factor, &held);
 	sum->cqh = values_calc_times(sum->cqh, factor, &held);
+	sum->cqmin = values_calc_times(sum->cqmin, factor, &held);
+	sum->cqmax = values_calc_times(sum->cqmax, factor, &held);
 	if (!held)
 		sum->px = 0 * factor;
 
@@ -13500,6 +13508,8 @@ values_calc_add(
 	sum->vmax += sign * other->vmax;
 	sum->cqw += sign * other->cqw;
 	sum->cqh += sign * other->cqh;
+	sum->cqmin += sign * other->cqmin;
+	sum->cqmax += sign * other->cqmax;
 
 	/* Zero coefficients do not erase a percentage's contribution to the linear type. */
 	if (other->has_percent)
@@ -21557,7 +21567,7 @@ values_computed_sum(
 	double small;
 	double large;
 
-	if (sum->cqw != 0.0f || sum->cqh != 0.0f)
+	if (sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqmin != 0.0f || sum->cqmax != 0.0f)
 		return 0;
 	*px = sum->px;
 	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vmin != 0.0f ||

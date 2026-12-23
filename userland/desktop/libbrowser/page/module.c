@@ -36,6 +36,8 @@ struct page_inline_module {
 	int dynamic;
 	/* A policy's nonce or 'strict-dynamic' let the root in: the modules it imports are let in too. */
 	int trusted;
+	/* What each redirect of an external root's fetch is asked of (bind_csp_script_rules), or NULL. */
+	char *rules;
 	/* Run at the end of a parse: the end of a later script-created parse does not run it again. */
 	int ran;
 };
@@ -113,11 +115,15 @@ static int module_add(struct page_modules *m, struct dom_element *script, int dy
 static int module_csp_check(struct page_modules *m, struct dom_element *script, const char *url, const struct wb_units *text, int *root_trusted);
 static int module_graph_ensure(struct page_modules *m);
 static int module_run_root(struct page_modules *m, const char *url, struct dom_element *element);
-static int module_fetch_response(struct page_modules *m, const char *url, struct net_response *response);
+static int module_fetch_response(struct page_modules *m, const char *url, const char *rules, struct net_response *response);
+static int module_hop_rules(struct page_modules *m, const char *url, int trusted, struct wb_buffer *out);
 static int module_fetch_blob(struct page_modules *m, const char *url, struct net_response *response);
 static int module_fetch_ahead(struct page_modules *m, const char *url, const char *origin, int credentials, int own, struct net_response *response);
 static int module_preload_wait(struct page_modules *m, struct page_prefetched *preload, struct net_response *response);
 static int module_refused(struct page_modules *m, const char *url, const char *origin);
+static int module_json_policy(struct page_modules *m, const char *url, const char *reached);
+static int module_redirect_check(struct page_modules *m, const char *url, int json, const struct net_response *response);
+static int module_left_readable(struct page_modules *m, const char *origin, const char *final_url, int origin_changes, int json, const char *headers, size_t length, int credentials);
 static int module_response_at(const char *url, const struct net_response *response, int *same);
 static int module_url_same(const char *final_url, const char *url, int *same);
 static int module_integrity_ok(const struct page_modules *m, const char *url, const unsigned char *bytes, size_t length);
@@ -307,6 +313,7 @@ modules_release(
 		free(entry->url);
 		free(entry->base);
 		free(entry->integrity);
+		free(entry->rules);
 		if (entry->element != NULL)
 			vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
 		free(entry);
@@ -467,6 +474,7 @@ module_add(
 	struct wb_buffer url;
 	struct wb_buffer href;
 	struct wb_buffer base_text;
+	struct wb_buffer rules;
 	const char *base;
 	const char *fragment;
 	size_t index;
@@ -518,6 +526,18 @@ module_add(
 				/* A policy may refuse the root: it is then no module to run (a script inserted by DOM operations hears error). */
 				if (status == 0 && !blank)
 					status = module_csp_check(m, script, entry->url, NULL, &entry->trusted);
+
+				/* What its redirects are asked of, as the policies are when it is named. */
+				if (status == 0 && !blank) {
+					wb_buffer_init(&rules);
+					status = bind_csp_script_rules(modules_window(m), script, &rules);
+					if (status == 0 && rules.length != 0) {
+						entry->rules = strdup(wb_buffer_string(&rules));
+						if (entry->rules == NULL)
+							status = ENOMEM;
+					}
+					wb_buffer_release(&rules);
+				}
 			}
 			for (integrity = 0; status == 0 && integrity < script->attribute_count; integrity++) {
 				if (script->attributes[integrity].ns != DOM_NS_NONE ||
@@ -566,6 +586,7 @@ module_add(
 				wb_units_release(&entry->source);
 				free(entry->url);
 				free(entry->integrity);
+				free(entry->rules);
 				free(entry);
 			}
 
@@ -1212,8 +1233,8 @@ module_fetch(
 }
 
 /*
- * Fetches an HTTP JavaScript dependency and judges it: a policy that does not let it in, a redirect, a status other
- * than 2xx, a type that is not JavaScript, and an integrity that does not match are EINVAL.  The response is the caller's
+ * Fetches an HTTP JavaScript dependency and judges it: a policy that does not let it in or where its redirects go
+ * (which it tells of), a redirect, a status other than 2xx, a type that is not JavaScript, and an integrity that does not match are EINVAL.  The response is the caller's
  * when this returns 0.
  */
 static int
@@ -1223,31 +1244,63 @@ module_fetch_checked(
 	struct net_response *response)
 {
 	struct page_inline_module *entry;
+	struct dom_element *element;
+	struct wb_buffer rules;
 	size_t index;
+	int refused;
+	int judged;
 	int status;
 	int same;
 	int root;
 
-	/* A module no element named is checked unless the script that loads it was let in by a nonce or 'strict-dynamic', which trusts what it imports. */
-	if (!m->loading_trusted) {
-		root = 0;
-		for (index = 0; index < m->scripts.count; index++) {
-			entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
-			if (entry->external && strcmp(entry->url, url) == 0)
-				root = 1;
-		}
-		if (!root) {
-			status = module_csp_check(m, NULL, url, NULL, NULL);
-			if (status == EACCES)
-				return EINVAL;
-			if (status != 0)
-				return status;
+	/* Whether an element named the URL. */
+	root = 0;
+	element = NULL;
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (entry->external && strcmp(entry->url, url) == 0) {
+			root = 1;
+			element = entry->element;
+			break;
 		}
 	}
 
-	status = module_fetch_response(m, url, response);
+	/* A module no element named is checked unless the script that loads it was let in by a nonce or 'strict-dynamic', which trusts what it imports. */
+	if (!m->loading_trusted && !root) {
+		status = module_csp_check(m, NULL, url, NULL, NULL);
+		if (status == EACCES)
+			return EINVAL;
+		if (status != 0)
+			return status;
+	}
+
+	/* Its fetch, whose redirects are asked of the policies. */
+	wb_buffer_init(&rules);
+	status = module_hop_rules(m, url, m->loading_trusted, &rules);
+	if (status == 0)
+		status = module_fetch_response(m, url, wb_buffer_string(&rules), response);
+
+	/* A redirect the policies do not allow is told of, and refused as their refusal of its URL is. */
+	refused = 0;
+	judged = 0;
+	if ((status == 0 || status == EPERM) && (root || !m->loading_trusted) && net_loader_takes(url) && response->url.length != 0)
+		judged = bind_csp_script_redirected(modules_window(m), element, wb_buffer_string(&rules), url, wb_buffer_string(&response->url), &refused);
+	wb_buffer_release(&rules);
+	if (judged != 0) {
+		net_response_release(response);
+		return judged;
+	}
+	if (status == EPERM || refused) {
+		net_response_release(response);
+		return EINVAL;
+	}
 	if (status != 0)
 		return status;
+	status = module_redirect_check(m, url, 0, response);
+	if (status != 0) {
+		net_response_release(response);
+		return status;
+	}
 	status = module_response_at(url, response, &same);
 	if (status != 0) {
 		net_response_release(response);
@@ -1297,6 +1350,36 @@ module_root_credentials(
 			return 1;
 	}
 	return 0;
+}
+
+/* Writes what the redirects of a module's fetch are asked of: a root's own rules, none for what a trusted script imports, else an import's. */
+static int
+module_hop_rules(
+	struct page_modules *m,
+	const char *url,
+	int trusted,
+	struct wb_buffer *out)
+{
+	const struct page_inline_module *entry;
+	size_t index;
+	int status;
+
+	/* A root keeps the rules of the time its element named it. */
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (!entry->external || strcmp(entry->url, url) != 0)
+			continue;
+		if (entry->rules == NULL)
+			return 0;
+		status = wb_buffer_append_string(out, entry->rules);
+		return status;
+	}
+
+	/* What a script let in by a nonce or 'strict-dynamic' imports is not looked at by its host. */
+	if (trusted)
+		return 0;
+	status = bind_csp_script_rules(modules_window(m), NULL, out);
+	return status;
 }
 
 /* Serializes the origin a module's request is made from (the frame's own when it names one, else the page's), and whether that origin owns the URL. */
@@ -1379,7 +1462,7 @@ module_url_string(
 	return text;
 }
 
-/* Fetches the text of a JSON module: a same-origin response with a JSON type. */
+/* Fetches the text of a JSON module: a response with a JSON type that connect-src allows and the page may read. */
 static int
 module_fetch_json(
 	void *context,
@@ -1388,15 +1471,43 @@ module_fetch_json(
 {
 	struct net_response response;
 	struct page_modules *m;
+	struct bind_window *window;
+	struct wb_buffer rules;
 	const unsigned char *bytes;
 	size_t length;
+	int reached;
 	int status;
 
-	/* A successful response of a JSON type, read as a module is. */
+	/* A JSON module is a fetch that connect-src governs: its URL is asked first, and its redirects as they come. */
 	m = context;
-	status = module_fetch_response(m, url, &response);
+	status = module_json_policy(m, url, NULL);
 	if (status != 0)
 		return status;
+	window = modules_window(m);
+	wb_buffer_init(&rules);
+	if (window != NULL)
+		status = bind_csp_hop_rules(window, BIND_CSP_CONNECT, &rules);
+
+	/* A successful response of a JSON type, read as a module is. */
+	if (status == 0)
+		status = module_fetch_response(m, url, wb_buffer_string(&rules), &response);
+	wb_buffer_release(&rules);
+
+	/* A redirect is told of where it reached, and refused when a policy that enforces does not allow it. */
+	reached = 0;
+	if ((status == 0 || status == EPERM) && net_loader_takes(url) && response.url.length != 0)
+		reached = module_json_policy(m, url, wb_buffer_string(&response.url));
+	if (status == EPERM || reached != 0) {
+		net_response_release(&response);
+		return reached != 0 ? reached : EINVAL;
+	}
+	if (status != 0)
+		return status;
+	status = module_redirect_check(m, url, 1, &response);
+	if (status != 0) {
+		net_response_release(&response);
+		return status;
+	}
 	if (response.status < 200 || response.status > 299 || !module_json_mime(&response.content_type)) {
 		net_response_release(&response);
 		return EINVAL;
@@ -1457,12 +1568,15 @@ module_json_mime(
  * page's own (its origin, a data: URL, its object URL) is read as it is;
  * another origin's is asked for with the page's Origin, without the page's
  * cookies unless its root asked for credentials, and must allow the page's
- * origin to read it.  Returns 0 or an errno value (EACCES: not allowed).
+ * origin to read it.  Each redirect is asked of rules (NULL or empty:
+ * none); a refused one is EPERM, and the response holds the URL it was going
+ * to.  Returns 0 or an errno value (EACCES: not allowed).
  */
 static int
 module_fetch_response(
 	struct page_modules *m,
 	const char *url,
+	const char *rules,
 	struct net_response *response)
 {
 	struct page *page;
@@ -1471,6 +1585,7 @@ module_fetch_response(
 	struct wb_buffer header;
 	struct net_send send;
 	int credentials;
+	int ruled;
 	int own;
 	int status;
 
@@ -1495,10 +1610,28 @@ module_fetch_response(
 		wb_buffer_release(&origin);
 		return status;
 	}
+	ruled = rules != NULL && rules[0] != '\0' && net_loader_takes(url);
 	if (own) {
 		wb_buffer_release(&origin);
 		net_http_set_kind(NET_FETCH_SCRIPT);
-		status = page_fetch_response(strncmp(url, "data:", 5U) == 0 ? NULL : page_cookies(page), url, url, response);
+		if (net_loader_takes(url)) {
+			/* Its cookies go only while it stays in its origin; a root's "use-credentials" keeps them, judged by the page's site. */
+			memset(&send, 0, sizeof(send));
+			send.keep_kind = 1;
+			send.credentials = NET_CREDENTIALS_SAME_ORIGIN;
+			if (credentials) {
+				send.credentials = NET_CREDENTIALS_INCLUDE;
+				page_window_cookie_send(page, m->window, &send);
+			}
+			if (ruled) {
+				send.hop_check = bind_csp_hop_refused;
+				send.hop_rules = rules;
+			}
+			status = net_http_fetch_send(page_cookies(page), url, &send, response);
+		} else {
+			/* A data: URL or a local file, which no cookie goes with. */
+			status = page_fetch_response(NULL, url, url, response);
+		}
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		return status;
 	}
@@ -1510,6 +1643,10 @@ module_fetch_response(
 	if (status == 0) {
 		memset(&send, 0, sizeof(send));
 		send.headers = wb_buffer_string(&header);
+		if (ruled) {
+			send.hop_check = bind_csp_hop_refused;
+			send.hop_rules = rules;
+		}
 		status = page_referrer_send(page, m->window, &source, &send);
 		if (status == 0)
 			status = net_http_fetch_send(credentials ? page_cookies(page) : NULL, url, &send, response);
@@ -1587,6 +1724,7 @@ module_preload_wait(
 	if (status == 0) {
 		came = net_request_response(request);
 		response->status = came->status;
+		response->origin_changes = came->origin_changes;
 		status = wb_buffer_append(&response->url, came->url.data, came->url.length);
 		if (status == 0)
 			status = wb_buffer_append(&response->content_type, came->content_type.data, came->content_type.length);
@@ -1616,6 +1754,9 @@ module_read_prefetched(
 {
 	int status;
 
+	/* One whose redirect the rules stopped is as one not fetched: the graph fetches it, and tells of it, once. */
+	if (ahead->error == EPERM)
+		return ENOENT;
 	if (ahead->error != 0)
 		return ahead->error;
 
@@ -1625,6 +1766,7 @@ module_read_prefetched(
 
 	/* Its response, copied. */
 	response->status = ahead->status;
+	response->origin_changes = ahead->origin_changes;
 	status = wb_buffer_append_string(&response->url, ahead->final_url != NULL ? ahead->final_url : url);
 	if (status == 0)
 		status = wb_buffer_append(&response->content_type, ahead->mime.data, ahead->mime.length);
@@ -1654,6 +1796,138 @@ module_refused(
 		bind_console(modules_window(m), BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);
 	return EACCES;
+}
+
+/*
+ * Asks connect-src of a JSON module's URL, or, with reached not NULL, of the
+ * URL its redirects reached; a violation is told, and EINVAL returned when a
+ * policy that enforces refuses it.  Returns 0, EINVAL, or an errno value.
+ */
+static int
+module_json_policy(
+	struct page_modules *m,
+	const char *url,
+	const char *reached)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct wb_buffer from_path;
+	int allowed;
+	int differs;
+	int status;
+
+	/* A window under no policy lets every module load; only a URL other than the one asked for is a redirect's. */
+	window = modules_window(m);
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+	if (reached != NULL) {
+		differs = strcmp(url, reached);
+		if (differs == 0)
+			return 0;
+	}
+
+	/* A local file's path is named by its file: URL, as for a script. */
+	wb_buffer_init(&from_path);
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_CONNECT;
+	request.url = url;
+	status = 0;
+	if (wb_os_path_is_absolute(url)) {
+		status = net_url_from_file_path(url, &from_path);
+		if (status == 0)
+			request.url = wb_buffer_string(&from_path);
+	}
+
+	/* After a redirect the URL reached is judged, and an event shows the one asked for. */
+	if (reached != NULL) {
+		request.url = reached;
+		request.asked = url;
+		request.redirected = 1;
+	}
+	allowed = 1;
+	if (status == 0)
+		status = bind_csp_check(window, &request, &allowed, NULL);
+	wb_buffer_release(&from_path);
+	if (status != 0)
+		return status;
+	if (!allowed)
+		return EINVAL;
+	return 0;
+}
+
+/*
+ * Refuses the response of the page's own request whose redirects changed
+ * origin, unless it lets the request read it (module_left_readable): a CORS
+ * fetch stays one once it left.  Returns 0, EACCES, or an errno value.
+ */
+static int
+module_redirect_check(
+	struct page_modules *m,
+	const char *url,
+	int json,
+	const struct net_response *response)
+{
+	struct wb_buffer origin;
+	int credentials;
+	int readable;
+	int own;
+	int status;
+
+	/* A fetch that kept to its origin is as it was asked. */
+	if (response->origin_changes == 0)
+		return 0;
+
+	/* Another origin's request is asked for the header where it ended already. */
+	wb_buffer_init(&origin);
+	status = module_request_origin(m, url, &origin, &own);
+	if (status != 0 || !own) {
+		wb_buffer_release(&origin);
+		return status;
+	}
+
+	/* The page's own, judged by where it ended. */
+	credentials = module_root_credentials(m, url);
+	readable = module_left_readable(m, wb_buffer_string(&origin), wb_buffer_string(&response->url), response->origin_changes, json,
+	    (const char *)response->headers.data, response->headers.length, credentials);
+	if (!readable)
+		status = module_refused(m, url, wb_buffer_string(&origin));
+	wb_buffer_release(&origin);
+	return status;
+}
+
+/*
+ * Tells whether the response of the page's own request that left its origin
+ * may be read.  A script's may only when it ended at the origin again.  After
+ * one change of origin the header may name the page's origin; after more the
+ * request's origin is none, so it must let "null" (or any, without
+ * credentials) read it.
+ */
+static int
+module_left_readable(
+	struct page_modules *m,
+	const char *origin,
+	const char *final_url,
+	int origin_changes,
+	int json,
+	const char *headers,
+	size_t length,
+	int credentials)
+{
+	struct wb_buffer reached;
+	const char *named;
+	int status;
+	int own;
+
+	/* A script that ended at another origin is not run. */
+	wb_buffer_init(&reached);
+	status = module_request_origin(m, final_url, &reached, &own);
+	wb_buffer_release(&reached);
+	if (status != 0 || (!own && !json))
+		return 0;
+
+	/* What the response lets the request's origin, now, read. */
+	named = origin_changes > 1 ? "null" : origin;
+	return page_cors_allows_origin(named, headers, length, credentials);
 }
 
 /* Reads the Blob an object URL names as a response: its bytes, its type, the URL (a frame's graph reads the page's own too when it is of the page's origin). */
@@ -1926,6 +2200,7 @@ module_ahead_request(
 	struct wb_buffer origin;
 	struct wb_buffer referrer;
 	struct wb_buffer header;
+	struct wb_buffer rules;
 	struct net_send send;
 	int credentials;
 	int own;
@@ -1935,6 +2210,7 @@ module_ahead_request(
 	wb_buffer_init(&origin);
 	wb_buffer_init(&referrer);
 	wb_buffer_init(&header);
+	wb_buffer_init(&rules);
 	status = module_request_origin(m, a->url, &origin, &own);
 	if (status == 0) {
 		memset(&send, 0, sizeof(send));
@@ -1942,11 +2218,20 @@ module_ahead_request(
 	}
 	if (status == 0)
 		status = page_script_cors_fill(wb_buffer_string(&origin), credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, a->url, &header, &send);
+
+	/* A JSON module's redirects are no script's. */
+	if (status == 0 && !a->json)
+		status = module_hop_rules(m, a->url, a->trusted, &rules);
+	if (status == 0 && rules.length != 0) {
+		send.hop_check = bind_csp_hop_refused;
+		send.hop_rules = wb_buffer_string(&rules);
+	}
 	if (status == 0)
 		status = net_loader_client_send(page_client(m->page), a->url, NET_FETCH_SCRIPT, &send, module_ahead_arrived, a, &a->request);
 	wb_buffer_release(&origin);
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&header);
+	wb_buffer_release(&rules);
 	if (status != 0) {
 		a->request = NULL;
 		return status;
@@ -2126,12 +2411,12 @@ module_ahead_run(
 
 /*
  * Puts a module into the table and starts its fetch, unless the graph or the table has it (*made is the table's entry,
- * NULL for none), the page cannot fetch it through its loader, or a policy that has not let its root in could refuse it
- * (that is judged, and reported, once, when the graph loads it).  What the view fetched ahead is read where it is, and a
- * preload of the view on its way is waited for by the page's own graph (not a frame's).  A root whose fetch by the view
- * has not come while the page's document is parsed is left until it comes (or the end of the parse); one the view does not
- * fetch is fetched at once.  A request that cannot be made leaves
- * the module to the graph.
+ * NULL for none), the page cannot fetch it through its loader, a policy that has not let its root in could refuse it, or
+ * it is a JSON module and the window has a policy (each is judged, and reported, once, when the graph loads it).  What the
+ * view fetched ahead is read where it is, and a preload of the view on its way is waited for by the page's own graph (not
+ * a frame's).  A root whose fetch by the view has not come while the page's document is parsed is left until it comes (or
+ * the end of the parse); one the view does not fetch is fetched at once.  A request that cannot be made leaves the module
+ * to the graph.
  */
 static int
 module_ahead_start(
@@ -2167,7 +2452,7 @@ module_ahead_start(
 	if (!module_ahead_ready(m) || !net_loader_takes(url))
 		return 0;
 	window = modules_window(m);
-	if (window != NULL && window->csp_count != 0 && !trusted && !root)
+	if (window != NULL && window->csp_count != 0 && (json || (!trusted && !root)))
 		return 0;
 	credentials = module_root_credentials(m, url);
 	cors = credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
@@ -2250,6 +2535,7 @@ module_ahead_usable(
 	const char *headers;
 	size_t headers_length;
 	int credentials;
+	int origin_changes;
 	int status;
 	int code;
 	int same;
@@ -2266,6 +2552,7 @@ module_ahead_usable(
 		if (a->view->error != 0)
 			goto done;
 		code = a->view->status;
+		origin_changes = a->view->origin_changes;
 		final_url = a->view->final_url != NULL ? a->view->final_url : a->url;
 		type = &a->view->mime;
 		headers = (const char *)a->view->headers.data;
@@ -2276,6 +2563,7 @@ module_ahead_usable(
 		if (a->error != 0)
 			goto done;
 		code = a->response.status;
+		origin_changes = a->response.origin_changes;
 		final_url = wb_buffer_string(&a->response.url);
 		type = &a->response.content_type;
 		headers = (const char *)a->response.headers.data;
@@ -2288,6 +2576,9 @@ module_ahead_usable(
 	if (a->json ? !module_json_mime(type) : !module_javascript_mime(type))
 		goto done;
 	if (!own && !page_cors_allows_origin(wb_buffer_string(&origin), headers, headers_length, credentials))
+		goto done;
+	if (own && origin_changes != 0 &&
+	    !module_left_readable(m, wb_buffer_string(&origin), final_url, origin_changes, a->json, headers, headers_length, credentials))
 		goto done;
 	usable = a->json || module_integrity_ok(m, a->url, *bytes, *length);
 
@@ -2614,6 +2905,8 @@ module_ahead_take(
 	if (a->view != NULL)
 		return module_read_prefetched(m, url, a->view, origin, credentials, own, response);
 	a->taken = 1;
+	if (a->error == EPERM)
+		return ENOENT;
 	if (a->error != 0)
 		return a->error;
 	*response = a->response;

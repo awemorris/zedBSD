@@ -20,7 +20,9 @@
 #include "dom/dom.h"
 
 #include <errno.h>
+#include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -31,6 +33,13 @@
 #define VALIDITY_YEAR_MAX	275760L
 #define VALIDITY_MONTH_MAX	((VALIDITY_YEAR_MAX - 1970) * 12 + 8)
 #define VALIDITY_MS_MAX		8640000000000000.0
+
+/* The first instant of the year 1 (January 1, a Monday) as a time value, and the month number of its January. */
+#define VALIDITY_MS_MIN		-62135596800000.0
+#define VALIDITY_MONTH_MIN	((1L - 1970L) * 12L)
+
+/* How many units in the last place a number may be off a step and still be on it. */
+#define VALIDITY_STEP_ULPS	4.0
 
 /* The most that maxlength and minlength are read as; no value is longer. */
 #define VALIDITY_LENGTH_MAX	0x7fffffffUL
@@ -61,6 +70,13 @@ static int validity_leap(long year);
 static long validity_month_days(long year, long month);
 static double validity_days(long year, long month, long day);
 static int validity_weekday(double days);
+static void validity_civil(double days, long *year, long *month, long *day);
+static int validity_step(const struct dom_element *element, int type, double *step, double *base, int *any);
+static void validity_step_place(int type, double number, double base, double step, double *index, int *aligned);
+static int validity_bounds(const struct dom_element *element, int type, double *low, double *high, int *explicit_ends);
+static int validity_decimals(double number, int *decimals);
+static int validity_round(double step, double base, double *number);
+static void validity_time_text(double ms, int trimmed, char *text, size_t size);
 
 /* The input types by their names in lower case, in the order of enum dom_input_type. */
 static const char *const validity_input_names[] = {
@@ -233,6 +249,283 @@ dom_input_attribute_number(
 	if (units != local)
 		free(units);
 	return error;
+}
+
+/*
+ * Writes the value an input of a type shows for a number of its number view
+ * (dom_input_number's): a date and a week are floored to their day, a month
+ * is rounded, a time is taken within its day.  A number the type cannot show
+ * (and a type with no number view) gives the empty text.  0 or ENOMEM.
+ */
+int
+dom_input_number_text(
+	int type,
+	double number,
+	struct wb_units *out)
+{
+	struct wb_buffer text;
+	char local[VALIDITY_TEXT_MAX];
+	char clock[32];
+	double days;
+	double whole;
+	double ms;
+	double monday;
+	uint16_t unit;
+	size_t index;
+	long year;
+	long month;
+	long day;
+	long week;
+	int finite;
+	int error;
+
+	/* Only a finite number has a text. */
+	wb_units_clear(out);
+	finite = isfinite(number);
+	if (!finite)
+		return 0;
+
+	/* A plain number is written as scripts write it. */
+	if (type == DOM_INPUT_NUMBER || type == DOM_INPUT_RANGE) {
+		wb_buffer_init(&text);
+		error = vm_number_to_text(number, 10, &text);
+		if (error != 0) {
+			wb_buffer_release(&text);
+			return error;
+		}
+		for (index = 0; index < text.length; index++) {
+			unit = (uint16_t)(unsigned char)text.data[index];
+			error = wb_units_append(out, &unit, 1);
+			if (error != 0)
+				break;
+		}
+		wb_buffer_release(&text);
+		return error;
+	}
+
+	/* The types of a date and a time, by their grammars. */
+	local[0] = '\0';
+	switch (type) {
+	case DOM_INPUT_DATE:
+		days = floor(number / VALIDITY_DAY_MS);
+		whole = days * VALIDITY_DAY_MS;
+		if (whole < VALIDITY_MS_MIN || whole > VALIDITY_MS_MAX)
+			return 0;
+		validity_civil(days, &year, &month, &day);
+		snprintf(local, sizeof(local), "%04ld-%02ld-%02ld", year, month, day);
+		break;
+	case DOM_INPUT_MONTH:
+		whole = round(number);
+		if (whole < (double)VALIDITY_MONTH_MIN || whole > (double)VALIDITY_MONTH_MAX)
+			return 0;
+		days = floor(whole / 12.0);
+		year = 1970 + (long)days;
+		month = (long)(whole - days * 12.0) + 1;
+		snprintf(local, sizeof(local), "%04ld-%02ld", year, month);
+		break;
+	case DOM_INPUT_WEEK:
+		/* The week is the one of its Monday, numbered in the year of its Thursday. */
+		days = floor(number / VALIDITY_DAY_MS);
+		if (days * VALIDITY_DAY_MS < VALIDITY_MS_MIN || days * VALIDITY_DAY_MS > VALIDITY_MS_MAX + VALIDITY_WEEK_MS)
+			return 0;
+		monday = days - (double)((validity_weekday(days) + 6) % 7);
+		whole = monday * VALIDITY_DAY_MS;
+		if (whole < VALIDITY_MS_MIN || whole > VALIDITY_MS_MAX)
+			return 0;
+		validity_civil(monday + 3.0, &year, &month, &day);
+		week = (long)((monday + 3.0 - validity_days(year, 1, 1)) / 7.0) + 1;
+		snprintf(local, sizeof(local), "%04ld-W%02ld", year, week);
+		break;
+	case DOM_INPUT_TIME:
+		ms = fmod(floor(number), VALIDITY_DAY_MS);
+		if (ms < 0.0)
+			ms += VALIDITY_DAY_MS;
+		validity_time_text(ms, 0, local, sizeof(local));
+		break;
+	case DOM_INPUT_DATETIME_LOCAL:
+		whole = floor(number);
+		if (whole < VALIDITY_MS_MIN || whole > VALIDITY_MS_MAX)
+			return 0;
+		days = floor(whole / VALIDITY_DAY_MS);
+		validity_civil(days, &year, &month, &day);
+		validity_time_text(whole - days * VALIDITY_DAY_MS, 1, clock, sizeof(clock));
+		snprintf(local, sizeof(local), "%04ld-%02ld-%02ldT%s", year, month, day, clock);
+		break;
+	default:
+		return 0;
+	}
+
+	/* The text is widened into the units. */
+	for (index = 0; local[index] != '\0'; index++) {
+		unit = (uint16_t)(unsigned char)local[index];
+		error = wb_units_append(out, &unit, 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the number has its text. */
+	return 0;
+}
+
+/* Gives the time value of the first day of a month counted from January 1970. */
+double
+dom_input_month_ms(
+	double months)
+{
+	double years;
+	long month;
+	long year;
+
+	/* The year and the month within it. */
+	years = floor(months / 12.0);
+	year = 1970 + (long)years;
+	month = (long)(months - years * 12.0) + 1;
+
+	/* Succeeded: midnight of its first day. */
+	return validity_days(year, month, 1) * VALIDITY_DAY_MS;
+}
+
+/* Gives the month, counted from January 1970, that a time value falls in (in UTC). */
+double
+dom_input_ms_month(
+	double ms)
+{
+	double days;
+	long year;
+	long month;
+	long day;
+
+	/* The calendar date of the day. */
+	days = floor(ms / VALIDITY_DAY_MS);
+	validity_civil(days, &year, &month, &day);
+
+	/* Succeeded: the months since January 1970. */
+	return (double)((year - 1970) * 12 + month - 1);
+}
+
+/*
+ * Steps an input's value (its value as scripts read it) by a count of the
+ * allowed value step, up (stepUp) or down (stepDown), as browsers do: a
+ * value off the step first moves to its neighbor in the count's direction,
+ * which counts as one of the steps (a count of 0 moves nothing), the result
+ * stays within the minimum and the maximum, and a result on the other side
+ * of the value does nothing.  *outcome says whether out holds a new value
+ * (DOM_STEP_VALUE), nothing changes, or the input takes no step (its type,
+ * or a step of "any").  0 or ENOMEM.
+ */
+int
+dom_input_step(
+	const struct dom_element *element,
+	const struct wb_units *value,
+	int32_t count,
+	int up,
+	struct wb_units *out,
+	int *outcome)
+{
+	double step;
+	double base;
+	double low;
+	double high;
+	double current;
+	double result;
+	double index;
+	double smallest;
+	double largest;
+	double signed_count;
+	int explicit_ends;
+	int type;
+	int any;
+	int aligned;
+	int finite;
+	int error;
+
+	/* Only a number view takes steps, and "any" has none. */
+	*outcome = DOM_STEP_NOTHING;
+	type = dom_input_type(element);
+	if (type != DOM_INPUT_NUMBER && type != DOM_INPUT_RANGE && type != DOM_INPUT_DATE && type != DOM_INPUT_MONTH &&
+	    type != DOM_INPUT_WEEK && type != DOM_INPUT_TIME && type != DOM_INPUT_DATETIME_LOCAL) {
+		*outcome = DOM_STEP_NOT_STEPPABLE;
+		return 0;
+	}
+	error = validity_step(element, type, &step, &base, &any);
+	if (error != 0)
+		return error;
+	if (any) {
+		*outcome = DOM_STEP_ANY;
+		return 0;
+	}
+
+	/* The ends, and the first and last steps within them; with no step between them nothing moves. */
+	error = validity_bounds(element, type, &low, &high, &explicit_ends);
+	if (error != 0)
+		return error;
+	if (explicit_ends && low > high)
+		return 0;
+	smallest = low;
+	finite = isfinite(low);
+	if (finite) {
+		validity_step_place(type, low, base, step, &index, &aligned);
+		if (!aligned)
+			index += 1.0;
+		smallest = base + index * step;
+	}
+	largest = high;
+	finite = isfinite(high);
+	if (finite) {
+		validity_step_place(type, high, base, step, &index, &aligned);
+		largest = base + index * step;
+	}
+	if (smallest > largest)
+		return 0;
+
+	/* The value to start from: an empty or unreadable one is 0. */
+	current = 0.0;
+	if (value->length != 0) {
+		error = dom_input_number(type, value->data, value->length, &current);
+		if (error == ENOMEM)
+			return error;
+		if (error != 0)
+			current = 0.0;
+	}
+
+	/* A value on the step moves by the count; one off it snaps as the first of the count's steps. */
+	signed_count = up ? (double)count : -(double)count;
+	validity_step_place(type, current, base, step, &index, &aligned);
+	if (aligned)
+		result = current + signed_count * step;
+	else if (signed_count > 0.0)
+		result = base + (index + signed_count) * step;
+	else if (signed_count < 0.0)
+		result = base + (index + 1.0 + signed_count) * step;
+	else
+		result = current;
+	if (result < low)
+		result = smallest;
+	if (result > high)
+		result = largest;
+
+	/* The noise of the arithmetic is rounded away from a moved value. */
+	if (result != current) {
+		error = validity_round(step, base, &result);
+		if (error != 0)
+			return error;
+	}
+
+	/* A result on the other side of the value, or out of numbers, does nothing. */
+	finite = isfinite(result);
+	if (!finite)
+		return 0;
+	if ((signed_count > 0.0 && result < current) || (signed_count < 0.0 && result > current))
+		return 0;
+
+	/* The new value's text. */
+	error = dom_input_number_text(type, result, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds the new value. */
+	*outcome = DOM_STEP_VALUE;
+	return 0;
 }
 
 /*
@@ -887,19 +1180,16 @@ validity_number_field(
 	const struct wb_units *value,
 	unsigned *flags)
 {
-	struct vm_string *step_text;
 	double number;
 	double low;
 	double high;
 	double step;
 	double base;
-	double start;
-	double scale;
-	double steps;
+	double index;
 	int has_low;
 	int has_high;
-	int has_step;
 	int any;
+	int aligned;
 	int error;
 
 	/* A number field whose typed text is not a number has the empty value and bad input. */
@@ -935,53 +1225,14 @@ validity_number_field(
 			*flags |= DOM_VALIDITY_RANGE_OVERFLOW;
 	}
 
-	/* The step, with the type's default and scale; "any" has none. */
-	step_text = dom_attribute_ascii(element, "step");
-	any = step_text != NULL && validity_equal_folded(step_text, "any");
+	/* The step and the number the steps are counted from; "any" has none. */
+	error = validity_step(element, type, &step, &base, &any);
+	if (error != 0)
+		return error;
 	if (any)
 		return 0;
-	error = dom_input_attribute_number(element, DOM_INPUT_NUMBER, "step", &step);
-	if (error == ENOMEM)
-		return error;
-	has_step = error == 0 && step > 0.0;
-	scale = 1.0;
-	base = 0.0;
-	switch (type) {
-	case DOM_INPUT_DATE:
-		scale = VALIDITY_DAY_MS;
-		break;
-	case DOM_INPUT_WEEK:
-		scale = VALIDITY_WEEK_MS;
-		base = -259200000.0;
-		break;
-	case DOM_INPUT_TIME:
-	case DOM_INPUT_DATETIME_LOCAL:
-		scale = 1000.0;
-		break;
-	default:
-		break;
-	}
-	if (!has_step)
-		step = type == DOM_INPUT_TIME || type == DOM_INPUT_DATETIME_LOCAL ? 60.0 : 1.0;
-	if (type == DOM_INPUT_MONTH || type == DOM_INPUT_DATE || type == DOM_INPUT_WEEK) {
-		step = floor(step + 0.5);
-		if (step < 1.0)
-			step = 1.0;
-	}
-	step *= scale;
-
-	/* The values are the steps from the min, else from the value attribute, else from the type's base. */
-	if (has_low) {
-		base = low;
-	} else {
-		error = dom_input_attribute_number(element, type, "value", &start);
-		if (error == ENOMEM)
-			return error;
-		if (error == 0)
-			base = start;
-	}
-	steps = (number - base) / step;
-	if (fabs(steps - floor(steps + 0.5)) > 1e-9 * fmax(1.0, fabs(steps)))
+	validity_step_place(type, number, base, step, &index, &aligned);
+	if (!aligned)
 		*flags |= DOM_VALIDITY_STEP_MISMATCH;
 	return 0;
 }
@@ -1331,4 +1582,351 @@ validity_weekday(
 
 	whole = (long)days;
 	return (int)(((whole % 7) + 11) % 7);
+}
+
+/* Gives the calendar date of a day counted from January 1, 1970, the inverse of validity_days. */
+static void
+validity_civil(
+	double days,
+	long *year,
+	long *month,
+	long *day)
+{
+	long shifted;
+	long era;
+	long day_of_era;
+	long year_of_era;
+	long day_of_year;
+	long march_month;
+
+	/* Count from March 1 of the year 0, in eras of 400 years. */
+	shifted = (long)days + 719468L;
+	era = (shifted >= 0 ? shifted : shifted - 146096L) / 146097L;
+	day_of_era = shifted - era * 146097L;
+	year_of_era = (day_of_era - day_of_era / 1460L + day_of_era / 36524L - day_of_era / 146096L) / 365L;
+	day_of_year = day_of_era - (365L * year_of_era + year_of_era / 4L - year_of_era / 100L);
+	march_month = (5L * day_of_year + 2L) / 153L;
+
+	/* The month and day, and the year that January and February belong to. */
+	*day = day_of_year - (153L * march_month + 2L) / 5L + 1L;
+	*month = march_month < 10 ? march_month + 3L : march_month - 9L;
+	*year = year_of_era + era * 400L + (*month <= 2 ? 1L : 0L);
+}
+
+/*
+ * Reads an input's allowed value step in the units of its number view, the
+ * type's default when the step attribute is missing or not positive, and
+ * the number the steps are counted from: the min, else the value attribute,
+ * else the type's base.  *any says the step is "any".  0 or ENOMEM.
+ */
+static int
+validity_step(
+	const struct dom_element *element,
+	int type,
+	double *step,
+	double *base,
+	int *any)
+{
+	struct vm_string *step_text;
+	double number;
+	double start;
+	double scale;
+	int has_step;
+	int error;
+
+	/* "any" has no step. */
+	*step = 1.0;
+	*base = 0.0;
+	step_text = dom_attribute_ascii(element, "step");
+	*any = step_text != NULL && validity_equal_folded(step_text, "any");
+	if (*any)
+		return 0;
+
+	/* The attribute's number, when it is a positive one. */
+	error = dom_input_attribute_number(element, DOM_INPUT_NUMBER, "step", &number);
+	if (error == ENOMEM)
+		return error;
+	has_step = error == 0 && number > 0.0;
+
+	/* The type's scale, and its base. */
+	scale = 1.0;
+	switch (type) {
+	case DOM_INPUT_DATE:
+		scale = VALIDITY_DAY_MS;
+		break;
+	case DOM_INPUT_WEEK:
+		scale = VALIDITY_WEEK_MS;
+		*base = -259200000.0;
+		break;
+	case DOM_INPUT_TIME:
+	case DOM_INPUT_DATETIME_LOCAL:
+		scale = 1000.0;
+		break;
+	default:
+		break;
+	}
+
+	/* A minute is a time's default step; a day, a week and a month step by whole ones. */
+	if (!has_step)
+		number = type == DOM_INPUT_TIME || type == DOM_INPUT_DATETIME_LOCAL ? 60.0 : 1.0;
+	if (type == DOM_INPUT_MONTH || type == DOM_INPUT_DATE || type == DOM_INPUT_WEEK) {
+		number = floor(number + 0.5);
+		if (number < 1.0)
+			number = 1.0;
+	}
+	*step = number * scale;
+	if (type == DOM_INPUT_TIME || type == DOM_INPUT_DATETIME_LOCAL) {
+		*step = floor(*step + 0.5);
+		if (*step < 1.0)
+			*step = 1.0;
+	}
+
+	/* The steps are counted from the min, else from the value attribute. */
+	error = dom_input_attribute_number(element, type, "min", &start);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0) {
+		error = dom_input_attribute_number(element, type, "value", &start);
+		if (error == ENOMEM)
+			return error;
+	}
+	if (error == 0)
+		*base = start;
+
+	/* Succeeded: the step is read. */
+	return 0;
+}
+
+/*
+ * Places a number on the steps counted from a base: *index is the step it is
+ * on, or the one below it when it is between two, and *aligned says which.
+ * Types counted in whole milliseconds or months have whole steps and are
+ * compared exactly; a number or a range is on a step when it is within a few
+ * units in the last place of it.
+ */
+static void
+validity_step_place(
+	int type,
+	double number,
+	double base,
+	double step,
+	double *index,
+	int *aligned)
+{
+	double difference;
+	double remainder;
+	double slack;
+
+	/* Whole units divide exactly. */
+	difference = number - base;
+	if (type != DOM_INPUT_NUMBER && type != DOM_INPUT_RANGE) {
+		remainder = fmod(difference, step);
+		if (remainder < 0.0)
+			remainder += step;
+		*aligned = remainder == 0.0;
+		*index = (difference - remainder) / step;
+		return;
+	}
+
+	/* A binary fraction misses a decimal step by the rounding of its parts. */
+	*index = floor(difference / step + 0.5);
+	slack = VALIDITY_STEP_ULPS * DBL_EPSILON * fmax(fabs(number), fabs(base));
+	*aligned = fabs(difference - *index * step) <= slack;
+	if (!*aligned)
+		*index = floor(difference / step);
+}
+
+/*
+ * Finds the ends a step stays within: a range's own, else the attributes'
+ * min and max within what the type can hold.  *explicit_ends says both came
+ * from attributes (a min past the max then moves nothing).  0 or ENOMEM.
+ */
+static int
+validity_bounds(
+	const struct dom_element *element,
+	int type,
+	double *low,
+	double *high,
+	int *explicit_ends)
+{
+	struct dom_range range;
+	double number;
+	int has_low;
+	int has_high;
+	int error;
+
+	/* A range always has both, the max never below the min. */
+	*explicit_ends = 0;
+	if (type == DOM_INPUT_RANGE) {
+		error = dom_input_range(element, &range);
+		if (error != 0)
+			return error;
+		*low = range.minimum;
+		*high = range.maximum;
+		return 0;
+	}
+
+	/* What the type can hold. */
+	*low = -HUGE_VAL;
+	*high = HUGE_VAL;
+	switch (type) {
+	case DOM_INPUT_DATE:
+	case DOM_INPUT_WEEK:
+	case DOM_INPUT_DATETIME_LOCAL:
+		*low = VALIDITY_MS_MIN;
+		*high = VALIDITY_MS_MAX;
+		break;
+	case DOM_INPUT_MONTH:
+		*low = (double)VALIDITY_MONTH_MIN;
+		*high = (double)VALIDITY_MONTH_MAX;
+		break;
+	case DOM_INPUT_TIME:
+		*low = 0.0;
+		*high = VALIDITY_DAY_MS - 1.0;
+		break;
+	default:
+		break;
+	}
+
+	/* The attributes narrow them. */
+	error = dom_input_attribute_number(element, type, "min", &number);
+	if (error == ENOMEM)
+		return error;
+	has_low = error == 0;
+	if (has_low)
+		*low = fmax(*low, number);
+	error = dom_input_attribute_number(element, type, "max", &number);
+	if (error == ENOMEM)
+		return error;
+	has_high = error == 0;
+	if (has_high)
+		*high = fmin(*high, number);
+
+	/* Succeeded: the ends are read. */
+	*explicit_ends = has_low && has_high;
+	return 0;
+}
+
+/* Counts the digits after the point of a number's shortest decimal text.  0 or ENOMEM. */
+static int
+validity_decimals(
+	double number,
+	int *decimals)
+{
+	struct wb_buffer text;
+	size_t index;
+	int after;
+	int exponent;
+	int negative;
+	int point;
+	int error;
+
+	/* The number as scripts write it. */
+	*decimals = 0;
+	wb_buffer_init(&text);
+	error = vm_number_to_text(number, 10, &text);
+	if (error != 0) {
+		wb_buffer_release(&text);
+		return error;
+	}
+
+	/* The digits after the point, then the exponent moves it. */
+	after = 0;
+	point = 0;
+	exponent = 0;
+	negative = 0;
+	for (index = 0; index < text.length && text.data[index] != 'e'; index++) {
+		if (text.data[index] == '.')
+			point = 1;
+		else if (point)
+			after++;
+	}
+	for (index++; index < text.length; index++) {
+		if (text.data[index] == '-')
+			negative = 1;
+		else if (text.data[index] >= '0' && text.data[index] <= '9')
+			exponent = exponent * 10 + (text.data[index] - '0');
+	}
+	wb_buffer_release(&text);
+	after += negative ? exponent : -exponent;
+
+	/* Succeeded: the count is read. */
+	*decimals = after > 0 ? after : 0;
+	return 0;
+}
+
+/* Rounds a stepped number to as many decimals as the step and the base have (at most 20).  0 or ENOMEM. */
+static int
+validity_round(
+	double step,
+	double base,
+	double *number)
+{
+	double scale;
+	double scaled;
+	int decimals;
+	int base_decimals;
+	int error;
+
+	/* The decimals of the two. */
+	error = validity_decimals(step, &decimals);
+	if (error != 0)
+		return error;
+	error = validity_decimals(base, &base_decimals);
+	if (error != 0)
+		return error;
+	if (base_decimals > decimals)
+		decimals = base_decimals;
+	if (decimals > 20)
+		return 0;
+
+	/* A number whose digits a double cannot hold that far stays as it is. */
+	scale = pow(10.0, (double)decimals);
+	scaled = *number * scale;
+	if (fabs(scaled) < 9e15)
+		*number = floor(scaled + 0.5) / scale;
+
+	/* Succeeded: the number is rounded. */
+	return 0;
+}
+
+/* Writes a time of a day: hours and minutes, then seconds and milliseconds when there are any (trimmed drops the fraction's zeros). */
+static void
+validity_time_text(
+	double ms,
+	int trimmed,
+	char *text,
+	size_t size)
+{
+	long whole;
+	long hours;
+	long minutes;
+	long seconds;
+	long fraction;
+	size_t length;
+
+	/* The fields of the time. */
+	whole = (long)ms;
+	hours = whole / 3600000L;
+	minutes = whole / 60000L % 60L;
+	seconds = whole / 1000L % 60L;
+	fraction = whole % 1000L;
+
+	/* As few fields as say the time. */
+	if (seconds == 0 && fraction == 0) {
+		snprintf(text, size, "%02ld:%02ld", hours, minutes);
+		return;
+	}
+	if (fraction == 0) {
+		snprintf(text, size, "%02ld:%02ld:%02ld", hours, minutes, seconds);
+		return;
+	}
+	snprintf(text, size, "%02ld:%02ld:%02ld.%03ld", hours, minutes, seconds, fraction);
+	if (!trimmed)
+		return;
+	length = strlen(text);
+	while (length > 0 && text[length - 1U] == '0') {
+		length--;
+		text[length] = '\0';
+	}
 }
