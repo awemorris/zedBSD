@@ -4051,6 +4051,7 @@ frame_make_held(
 	frame->tree = tree;
 	frame->refs = 1U;
 	tree->focused = page->window_focused ? page_focused_element(page) : NULL;
+	tree->range_pressed = page->range_pressed;
 	status = page_lend_paint(page, &frame->list, tree);
 
 	/* A script the lends let run may have taken the iframe out, or shown another document in it: it shows nothing then. */

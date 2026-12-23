@@ -18,6 +18,11 @@
  * navigates (a form's submission is done there, in one place, for the
  * click, for submit() and for requestSubmit()).
  *
+ * A slider (input type=range) takes the value under a press of the main
+ * button and follows its drag, and the arrows, Page Up, Page Down, Home
+ * and End move it while it has the focus; each new value fires input, and
+ * change fires after a key and when the press is let go.
+ *
  * An input method (ws090-p025) composes text at the caret of a text field
  * or a textarea (not a password field): the text being composed is shown
  * there underlined without being part of the value, and the text it
@@ -28,6 +33,7 @@
 #include "page/page.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +54,17 @@ enum form_edit {
 	FORM_EDIT_HOME,
 	FORM_EDIT_END,
 	FORM_EDIT_NEWLINE
+};
+
+/* The move of its value a key asks of a slider. */
+enum form_range_move {
+	FORM_RANGE_NONE,
+	FORM_RANGE_STEP_DOWN,
+	FORM_RANGE_STEP_UP,
+	FORM_RANGE_PAGE_DOWN,
+	FORM_RANGE_PAGE_UP,
+	FORM_RANGE_LOWEST,
+	FORM_RANGE_HIGHEST
 };
 
 /* A DOM key name that edits, and how. */
@@ -105,6 +122,11 @@ static int form_cut_selection(struct dom_element *element, int *changed);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
 static int form_line_at(struct text_system *text, const struct css_style *style, layout_unit room, const struct layout_shown *shown, layout_unit target, layout_unit line, size_t *first, size_t *last);
 static void form_textarea_reveal(struct page *page, struct dom_element *element);
+static int form_range_move_of(struct page *page, const struct dom_element *element, const char *key);
+static int form_range_step(struct page *page, struct dom_element *element, int move, int *changed);
+static int form_range_point(struct page *page, struct dom_element *element, const struct page_pointer *pointer, int pressed);
+static int form_range_value(struct dom_element *element, struct wb_units *units, double *value);
+static int form_range_set(struct page *page, struct dom_element *element, double value, int *changed);
 
 /*
  * Tells whether the focused element takes typing: a text field, a
@@ -928,6 +950,7 @@ page_edit_commit(
 	struct wb_units before;
 	struct wb_units value;
 	int canceled;
+	int kind;
 	int edited;
 	int same;
 	int error;
@@ -959,8 +982,10 @@ page_edit_commit(
 	if (same)
 		return 0;
 
-	/* The commit is the user's interaction with the control (:user-valid, :user-invalid), which the change listeners see. */
-	dom_control_set_user_validity(element, 1);
+	/* The commit is the user's interaction with the control (:user-valid, :user-invalid), which the change listeners see.  A slider's is not one (Chromium). */
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_RANGE)
+		dom_control_set_user_validity(element, 1);
 
 	/* change, which bubbles and cannot be canceled. */
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
@@ -2367,6 +2392,201 @@ page_list_box_release(
 	return page_select_changed(page, select);
 }
 
+/*
+ * What the main button's press does on a slider, before the focus moves (the default action of mousedown): the value
+ * becomes the one under the pointer, unless the press is on the thumb.  The drag goes on moving it (page_range_drag),
+ * and the release fires change (page_range_release).
+ */
+int
+page_range_press(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int kind;
+	int disabled;
+	int error;
+
+	/* No slider is pressed until the point is on one. */
+	page->range_pressed = NULL;
+
+	/* The element the mouse's press was on, as for the focus: the listeners of mousedown may have put another there.  A finger's tap has the point alone. */
+	node = NULL;
+	if (pointer->contact == 0U)
+		node = page->pointers[0].pressed;
+	if (node == NULL || !dom_is_connected(node))
+		node = page_input_element_at(page, pointer->x, pointer->y, 1);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)node;
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_RANGE)
+		return 0;
+
+	/* A disabled one takes nothing. */
+	disabled = dom_element_disabled(element);
+	if (disabled)
+		return 0;
+
+	/* It is kept for the drag and the release, painted pressed, then takes the value under the press. */
+	page->range_pressed = element;
+	page->focus_generation++;
+	error = form_range_point(page, element, pointer, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is on the slider. */
+	return 0;
+}
+
+/*
+ * The mouse moves with the main button held after a press on a slider, and mousemove was not canceled (its default
+ * action): the value becomes the one under the pointer, wherever the pointer is.
+ */
+int
+page_range_drag(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_element *element;
+	int connected;
+	int kind;
+	int disabled;
+	int error;
+
+	/* Only a press on a slider whose button is still held. */
+	element = page->range_pressed;
+	if (element == NULL || (pointer->buttons & 1U) == 0U)
+		return 0;
+
+	/* A script may have taken it out, made it something else or disabled it since the press. */
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_RANGE)
+		return 0;
+	disabled = dom_element_disabled(element);
+	if (disabled)
+		return 0;
+
+	/* The value under the pointer. */
+	error = form_range_point(page, element, pointer, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the slider followed the pointer. */
+	return 0;
+}
+
+/*
+ * The main button's release after a press on a slider: change when the value is not the one from before the press.  A
+ * canceled mouseup does not stop it (as in Chromium), as the value has moved already.
+ */
+int
+page_range_release(
+	struct page *page)
+{
+	struct dom_element *element;
+	int connected;
+	int kind;
+	int error;
+
+	/* No press on a slider. */
+	element = page->range_pressed;
+	if (element == NULL)
+		return 0;
+
+	/* The listeners of change may take the element out, so it stays a root while they run. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+	page->range_pressed = NULL;
+
+	/* It is painted at rest again. */
+	page->focus_generation++;
+
+	/* A slider a script took out or made something else has nothing to commit. */
+	connected = dom_is_connected(&element->node);
+	kind = dom_control_kind(element);
+	if (connected && kind == DOM_CONTROL_RANGE)
+		error = page_edit_commit(page, element);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is over. */
+	return 0;
+}
+
+/*
+ * What a key does to the slider that has the focus: the arrows move it a step, Page Up and Page Down a tenth of its
+ * range (at least a step), Home and End to its ends; a new value fires input and change.  Ctrl and Shift change
+ * nothing; a key with Alt or Meta is left to the program.  *handled says whether the key was the slider's, even one
+ * that could not move it further (the page does not scroll then either).
+ */
+int
+page_range_key(
+	struct page *page,
+	const char *key,
+	unsigned modifiers,
+	int *handled)
+{
+	struct dom_element *element;
+	int connected;
+	int disabled;
+	int changed;
+	int kind;
+	int move;
+	int error;
+
+	/* A key held with Alt or Meta is a command. */
+	*handled = 0;
+	if ((modifiers & (BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 0;
+
+	/* Only an enabled slider with the focus takes keys (a read-only one too, as readonly does not apply to it). */
+	element = page_focused_element(page);
+	if (element == NULL)
+		return 0;
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_RANGE)
+		return 0;
+	disabled = dom_element_disabled(element);
+	if (disabled)
+		return 0;
+
+	/* The keys that move it. */
+	move = form_range_move_of(page, element, key);
+	if (move == FORM_RANGE_NONE)
+		return 0;
+	*handled = 1;
+
+	/* The listeners of input and change may take the element out, so it stays a root while they run. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+
+	/* The new value and input. */
+	changed = 0;
+	error = form_range_step(page, element, move, &changed);
+
+	/* Then change, which a key does not wait for. */
+	if (error == 0 && changed) {
+		connected = dom_is_connected(&element->node);
+		kind = dom_control_kind(element);
+		if (connected && kind == DOM_CONTROL_RANGE)
+			error = page_edit_commit(page, element);
+	}
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the key was the slider's. */
+	return 0;
+}
+
 /* Tells whether a row of a select (its option or optgroup) is one a drop-down menu lists: a hidden option is not. */
 int
 page_option_shown(
@@ -2701,4 +2921,363 @@ page_select_key(
 	if (!dom_select_changed_since(select))
 		return 0;
 	return page_select_changed(page, select);
+}
+
+/*
+ * Finds the move a key asks of a slider.  An arrow follows the way its thumb goes: across, the right arrow moves to
+ * the higher values unless the line runs from the right (or the slider is sideways-lr); up and down, the arrow toward
+ * the end the value grows toward in a vertical writing mode, and up in a horizontal one.
+ */
+static int
+form_range_move_of(
+	struct page *page,
+	const struct dom_element *element,
+	const char *key)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	const struct css_style *style;
+	layout_unit left;
+	layout_unit top;
+	int left_raises;
+	int up_raises;
+	int differs;
+	int shown;
+
+	/* The keys that do not depend on how the slider lies. */
+	differs = strcmp(key, "PageUp");
+	if (!differs)
+		return FORM_RANGE_PAGE_UP;
+	differs = strcmp(key, "PageDown");
+	if (!differs)
+		return FORM_RANGE_PAGE_DOWN;
+	differs = strcmp(key, "Home");
+	if (!differs)
+		return FORM_RANGE_LOWEST;
+	differs = strcmp(key, "End");
+	if (!differs)
+		return FORM_RANGE_HIGHEST;
+
+	/* How the slider lies, from its box as the listeners of keydown left it (one without a box lies across, left to right). */
+	style = NULL;
+	(void)page_layout_current(page);
+	shown = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (shown) {
+		box = layout_box_of(tree, &element->node);
+		if (box != NULL)
+			style = box->style;
+	}
+	left_raises = 0;
+	up_raises = 1;
+	if (style != NULL && style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		left_raises = layout_range_reversed(style);
+	} else if (style != NULL) {
+		up_raises = layout_range_reversed(style);
+		if (style->writing_sideways == 1)
+			left_raises = 1;
+	}
+
+	/* The arrows. */
+	differs = strcmp(key, "ArrowLeft");
+	if (!differs)
+		return left_raises ? FORM_RANGE_STEP_UP : FORM_RANGE_STEP_DOWN;
+	differs = strcmp(key, "ArrowRight");
+	if (!differs)
+		return left_raises ? FORM_RANGE_STEP_DOWN : FORM_RANGE_STEP_UP;
+	differs = strcmp(key, "ArrowUp");
+	if (!differs)
+		return up_raises ? FORM_RANGE_STEP_UP : FORM_RANGE_STEP_DOWN;
+	differs = strcmp(key, "ArrowDown");
+	if (!differs)
+		return up_raises ? FORM_RANGE_STEP_DOWN : FORM_RANGE_STEP_UP;
+
+	/* Any other key is not the slider's. */
+	return FORM_RANGE_NONE;
+}
+
+/*
+ * Moves a slider's value as a key asks; *changed says whether it moved.  A step of a slider with step=any is a
+ * hundredth of its range.  The halves of the range are divided first, as two ends far apart have no finite distance.
+ */
+static int
+form_range_step(
+	struct page *page,
+	struct dom_element *element,
+	int move,
+	int *changed)
+{
+	struct dom_range range;
+	struct wb_units units;
+	double value;
+	double step;
+	double leap;
+	int error;
+
+	/* The range and the value it holds. */
+	*changed = 0;
+	error = dom_input_range(element, &range);
+	if (error != 0)
+		return error;
+	wb_units_init(&units);
+	error = form_range_value(element, &units, &value);
+	wb_units_release(&units);
+	if (error != 0)
+		return error;
+
+	/* A step, and the leap of Page Up and Page Down. */
+	step = range.step;
+	if (step <= 0.0)
+		step = range.maximum / 100.0 - range.minimum / 100.0;
+	leap = range.maximum / 10.0 - range.minimum / 10.0;
+	if (leap < step)
+		leap = step;
+
+	/* Where the key takes the value. */
+	switch (move) {
+	case FORM_RANGE_STEP_DOWN:
+		value -= step;
+		break;
+	case FORM_RANGE_STEP_UP:
+		value += step;
+		break;
+	case FORM_RANGE_PAGE_DOWN:
+		value -= leap;
+		break;
+	case FORM_RANGE_PAGE_UP:
+		value += leap;
+		break;
+	case FORM_RANGE_LOWEST:
+		value = range.minimum;
+		break;
+	case FORM_RANGE_HIGHEST:
+		value = range.maximum;
+		break;
+	default:
+		return 0;
+	}
+
+	/* Within the ends (a sum past the largest number too). */
+	if (value < range.minimum)
+		value = range.minimum;
+	if (value > range.maximum)
+		value = range.maximum;
+
+	/* The value, rounded to a step, and input. */
+	error = form_range_set(page, element, value, changed);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the key is carried out. */
+	return 0;
+}
+
+/*
+ * Gives a slider the value under a point: the thumb's middle moves along the content box, half a thumb inside each of
+ * its ends.  A press on the thumb keeps the value, as does a slider no longer than its thumb.
+ */
+static int
+form_range_point(
+	struct page *page,
+	struct dom_element *element,
+	const struct page_pointer *pointer,
+	int pressed)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	struct dom_range range;
+	layout_unit left;
+	layout_unit top;
+	layout_unit content_x;
+	layout_unit content_y;
+	layout_unit x;
+	layout_unit y;
+	layout_unit side;
+	layout_unit along;
+	layout_unit across;
+	layout_unit length;
+	layout_unit breadth;
+	double travel;
+	double half;
+	double shown;
+	double middle;
+	double ratio;
+	double from_middle;
+	double from_center;
+	float zoom;
+	int reversed;
+	int changed;
+	int placed;
+	int error;
+
+	/* The slider's box, laid out as the listeners left the page. */
+	(void)page_layout_current(page);
+	placed = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || box->control != DOM_CONTROL_RANGE || box->style == NULL)
+		return 0;
+	placed = page_box_content_origin(tree, box, &element->node, &content_x, &content_y);
+	if (!placed)
+		return 0;
+
+	/* The point from the content box's corner, any transform of the boxes undone (none is under a box scaled to nothing). */
+	x = (layout_unit)pointer->x * LAYOUT_UNIT - left;
+	y = (layout_unit)pointer->y * LAYOUT_UNIT - top;
+	placed = layout_point_into(box, &x, &y);
+	if (!placed)
+		return 0;
+	x -= content_x;
+	y -= content_y;
+
+	/* Along the slider and across it. */
+	if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		along = x;
+		across = y;
+		length = box->width;
+		breadth = box->height;
+	} else {
+		along = y;
+		across = x;
+		length = box->height;
+		breadth = box->width;
+	}
+
+	/* The way the thumb's middle has to move; one with none keeps its value. */
+	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
+	side = layout_from_px((float)LAYOUT_RANGE_THUMB * zoom);
+	if (length <= side)
+		return 0;
+	travel = (double)length - (double)side;
+	half = (double)side / 2.0;
+	reversed = layout_range_reversed(box->style);
+
+	/* A press on the square of the thumb keeps the value. */
+	if (pressed) {
+		error = dom_input_range_ratio(element, &shown);
+		if (error != 0)
+			return error;
+		if (reversed)
+			shown = 1.0 - shown;
+		middle = half + travel * shown;
+		from_middle = fabs((double)along - middle);
+		from_center = fabs((double)across - (double)breadth / 2.0);
+		if (from_middle <= half && from_center <= half)
+			return 0;
+	}
+
+	/* How far along the point is, from the end the value grows from. */
+	ratio = ((double)along - half) / travel;
+	if (ratio < 0.0)
+		ratio = 0.0;
+	if (ratio > 1.0)
+		ratio = 1.0;
+	if (reversed)
+		ratio = 1.0 - ratio;
+
+	/* The value there (the ends weighed apart, as two ends far apart have no finite distance), rounded to a step, and input. */
+	error = dom_input_range(element, &range);
+	if (error != 0)
+		return error;
+	error = form_range_set(page, element, range.minimum * (1.0 - ratio) + range.maximum * ratio, &changed);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the slider has the value under the point. */
+	return 0;
+}
+
+/* Reads a slider's value as scripts read it, as text into units (which the caller releases) and as a number. */
+static int
+form_range_value(
+	struct dom_element *element,
+	struct wb_units *units,
+	double *value)
+{
+	int error;
+
+	/* The value, sanitized: always a number within the ends. */
+	error = dom_control_value(element, units);
+	if (error != 0)
+		return error;
+	error = dom_input_sanitize(element, units);
+	if (error != 0)
+		return error;
+	error = dom_input_number(DOM_INPUT_RANGE, units->data, units->length, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is read. */
+	return 0;
+}
+
+/*
+ * Gives a slider a number (rounded to a step, as a script's value is) and, when that is another value, paints it
+ * again and fires input; *changed says whether it was.  The caller keeps the element a root: input runs listeners.
+ */
+static int
+form_range_set(
+	struct page *page,
+	struct dom_element *element,
+	double value,
+	int *changed)
+{
+	struct wb_buffer text;
+	struct wb_units next;
+	struct wb_units current;
+	double held;
+	size_t index;
+	uint16_t unit;
+	int differs;
+	int same;
+	int canceled;
+	int error;
+
+	/* The number's text. */
+	*changed = 0;
+	same = 0;
+	wb_buffer_init(&text);
+	wb_units_init(&next);
+	wb_units_init(&current);
+	error = vm_number_to_text(value, 10, &text);
+	for (index = 0; error == 0 && index < text.length; index++) {
+		unit = text.data[index];
+		error = wb_units_append(&next, &unit, 1);
+	}
+
+	/* The value it would be, and the one it holds. */
+	if (error == 0)
+		error = dom_input_sanitize(element, &next);
+	if (error == 0)
+		error = form_range_value(element, &current, &held);
+
+	/* The same text is the same value. */
+	if (error == 0 && next.length == current.length) {
+		differs = 0;
+		if (next.length != 0)
+			differs = memcmp(next.data, current.data, next.length * sizeof(uint16_t));
+		if (differs == 0)
+			same = 1;
+	}
+
+	/* Only another value is given. */
+	if (error == 0 && !same)
+		error = dom_control_set_value(element, next.data, next.length);
+	wb_buffer_release(&text);
+	wb_units_release(&next);
+	wb_units_release(&current);
+	if (error != 0)
+		return error;
+	if (same)
+		return 0;
+
+	/* The slider is painted again, and input bubbles and is composed. */
+	*changed = 1;
+	page->focus_generation++;
+	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the new value. */
+	return 0;
 }
