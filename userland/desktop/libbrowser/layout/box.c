@@ -87,7 +87,7 @@ static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom
 static void box_append(struct layout_box *parent, struct layout_box *child);
 static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
-static int box_details_style(struct css_engine *css, struct dom_element *element, const struct layout_box *box, struct css_style **out);
+static int box_details_style(struct css_engine *css, struct dom_element *element, const struct css_style *given, struct css_style **out);
 static int box_details_summary(struct layout_tree *tree, struct dom_element *element, struct layout_box *box, struct layout_box **out);
 static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct layout_box *made);
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
@@ -2432,6 +2432,38 @@ layout_element_skips(
 	return skips;
 }
 
+/*
+ * Tells whether an element is a closed details whose box, when it makes one of a style, has boxes for its first summary
+ * alone.  A page's rule for ::details-content may show the content, so the pseudo-element's style is computed for a
+ * details without the open attribute.  Returns 0, or the error of the computation.
+ */
+int
+layout_details_closed(
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *style,
+	int *closed)
+{
+	struct css_style *content;
+	int error;
+
+	/* Only a details that is not open, with a box of its own, can be. */
+	*closed = 0;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_DETAILS || style->display == CSS_DISPLAY_CONTENTS)
+		return 0;
+	if (dom_attribute_ascii(element, "open") != NULL)
+		return 0;
+
+	/* The rules for its content say whether it is hidden (box_build_element). */
+	error = box_details_style(css, element, style, &content);
+	if (error != 0)
+		return error;
+	if (content != NULL)
+		*closed = content->display == CSS_DISPLAY_NONE || content->content_visibility == 2;
+	free(content);
+	return 0;
+}
+
 /* Builds the box of an element under a box (the build of the children does it for each child; foreign.c, for the elements an svg's walk finds). */
 int
 layout_build_element(
@@ -2723,7 +2755,7 @@ box_build_element(
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error == 0)
-		error = box_details_style(css, element, box, &content);
+		error = box_details_style(css, element, box->style, &content);
 	if (error != 0)
 		goto done;
 	if (!is_bare && content != NULL && (content->display == CSS_DISPLAY_NONE || (content->content_visibility == 2 && !tree->unskip))) {
@@ -2986,15 +3018,15 @@ box_first_letter_in(
 }
 
 /*
- * Computes the style of a details element's ::details-content pseudo-element into *out (malloc'd), NULL for an
- * element that is not a details or a ::details-content that makes no box of its own (display: contents).  A
- * ::details-content is a block unless the rules say otherwise.
+ * Computes the style of a details element's ::details-content pseudo-element into *out (malloc'd), from the element's
+ * own style (given); NULL for an element that is not a details or a ::details-content that makes no box of its own
+ * (display: contents).  A ::details-content is a block unless the rules say otherwise.
  */
 static int
 box_details_style(
 	struct css_engine *css,
 	struct dom_element *element,
-	const struct layout_box *box,
+	const struct css_style *given,
 	struct css_style **out)
 {
 	struct css_style *style;
@@ -3004,12 +3036,12 @@ box_details_style(
 	*out = NULL;
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_DETAILS)
 		return 0;
-	if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) == 0)
+	if ((given->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) == 0)
 		return 0;
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_DETAILS_CONTENT, box->style, style);
+	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_DETAILS_CONTENT, given, style);
 	if (error != 0) {
 		free(style);
 		return error;
