@@ -4625,9 +4625,10 @@ done:
 }
 
 /*
- * Writes the position the tokens between two indexes make (an offset-position, an offset-anchor or the start of a ray)
- * in the canonical form of a basic shape's center: both parts, the horizontal one first.  *known is cleared for a
- * position it does not know, which the caller keeps as written.
+ * Writes the position the tokens between two indexes make (an offset-position, an offset-anchor, an object-position,
+ * a transform-origin or the start of a ray) in the canonical form of a basic shape's center: both parts, the
+ * horizontal one first.  With depth, a third component is a transform-origin's depth, written after them.  *known is
+ * cleared for a position it does not know, which the caller keeps as written.
  */
 int
 css_position_canonical(
@@ -4635,17 +4636,32 @@ css_position_canonical(
 	const struct css_token *tokens,
 	size_t start,
 	size_t end,
+	int depth,
 	struct wb_units *out,
 	int *known)
 {
 	struct shape_item items[SHAPE_ITEMS];
 	size_t count;
+	int error;
 
 	if (!shape_collect(units, tokens, start, end, 0, items, &count) || count == 0) {
 		*known = 0;
 		return 0;
 	}
-	return shape_write_position(out, items, count, known);
+	if (!depth || count != 3U)
+		return shape_write_position(out, items, count, known);
+
+	/* The two parts of the position, then the depth. */
+	if (items[2].kind != SHAPE_VALUE) {
+		*known = 0;
+		return 0;
+	}
+	error = shape_write_position(out, items, 2U, known);
+	if (error == 0 && *known)
+		error = shape_put(out, " ");
+	if (error == 0 && *known)
+		error = shape_put(out, items[2].text);
+	return error;
 }
 
 /*
