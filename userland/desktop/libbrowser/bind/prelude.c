@@ -5451,6 +5451,8 @@ bind_window_media_env(
 	env->scripting = (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0;
 	env->em = CSS_MEDIA_EM_PIXELS;
 	env->rem = CSS_MEDIA_EM_PIXELS;
+	env->lh = 0.0f;
+	env->rlh = 0.0f;
 }
 
 /*

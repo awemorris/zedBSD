@@ -2358,9 +2358,12 @@ struct css_media_env {
 	float device_height;
 	/* Nonzero when scripting is enabled for the document (the scripting media feature). */
 	int scripting;
-	/* The font sizes em (ex, ch) and rem are measured against: the initial one for @media. */
+	/* The font sizes em (ex, ch, cap, ic) and rem (rch) are measured against: the initial one for @media. */
 	float em;
 	float rem;
+	/* The line heights lh and rlh are measured against, or 0 for a normal one of em or rem (@media). */
+	float lh;
+	float rlh;
 	/* The viewport the viewport units are measured against: width and height themselves for @media. */
 	float viewport_width;
 	float viewport_height;
@@ -2412,8 +2415,9 @@ void css_engine_forget_styles(struct css_engine *engine);
 /*
  * Retires every kept style that asked for a query container when a container
  * among the ancestors it looked at differs now from what the style was made
- * with (its type, its name, or its size as the lookup gives it; a height only
- * counts for a container of both sizes, and an unknown size counts as none),
+ * with (its type, its name, its size as the lookup gives it, or the font size,
+ * line height or zoom of one of a size; a height only counts for a container of
+ * both sizes, and an unknown size counts as none),
  * and forgets the misses and the sizes used.  A retired style is computed
  * again and compared with the kept one.  Returns how many were retired.
  */
@@ -2698,7 +2702,8 @@ struct css_record_flag {
  *  - contained, container_missed: the style asked for a query container's size (and there may have been no container) /
  *    a container's size was not known (never set by a lane)
  *  - contained_reach, contained_key: how many of the element's ancestors the style's container questions looked at
- *    (UINT32_MAX: all of them), and a hash of the containers among those as they were (their types, names and known sizes)
+ *    (UINT32_MAX: all of them), and a hash of the containers among those as they were (their types, names, known sizes and,
+ *    for one of a size, font size, line height and zoom)
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
  *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
  *    from another element's is)

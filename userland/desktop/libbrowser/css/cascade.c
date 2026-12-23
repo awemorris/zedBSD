@@ -2553,6 +2553,8 @@ cascade_media_env(
 	env->scripting = engine->scripting;
 	env->em = CSS_MEDIA_EM_PIXELS;
 	env->rem = CSS_MEDIA_EM_PIXELS;
+	env->lh = 0.0f;
+	env->rlh = 0.0f;
 }
 
 /*
@@ -12589,6 +12591,8 @@ cascade_container_layer_holds(
 		env.scripting = engine->scripting;
 		env.em = cached->style->font_size / zoom;
 		env.rem = engine->root_font_size / engine->root_zoom;
+		env.lh = cascade_line_pixels(cached->style) / zoom;
+		env.rlh = engine->root_line_px / engine->root_zoom;
 		holds = css_container_condition_holds(query->condition, &env);
 		if (holds)
 			return 1;
@@ -12602,7 +12606,8 @@ cascade_container_layer_holds(
  * Folds the query containers among an element's ancestors into a key, as far
  * as its style's questions looked (reach elements; UINT32_MAX for all):
  * each one's type, names and, for a container of a size, the size the lookup
- * gives.  A style is computed again when the key differs.
+ * gives, and the font size, line height and zoom its font units are measured
+ * from.  A style is computed again when the key differs.
  */
 static uint64_t
 cascade_container_key(
@@ -12618,8 +12623,12 @@ cascade_container_key(
 	uint32_t passed;
 	uint32_t width_bits;
 	uint32_t height_bits;
+	uint32_t font_bits;
+	uint32_t line_bits;
+	uint32_t zoom_bits;
 	float width;
 	float height;
+	float line;
 	int known;
 
 	/* The FNV-1a offset. */
@@ -12646,6 +12655,17 @@ cascade_container_key(
 		if (cached->style->container_type != CSS_CONTAINER_SIZE)
 			height = -1.0f;
 
+		/* The font units of a condition on one that has a size are measured in its font, which is not part of its size. */
+		font_bits = 0U;
+		line_bits = 0U;
+		zoom_bits = 0U;
+		if (cached->style->container_type != CSS_CONTAINER_NORMAL) {
+			line = cascade_line_pixels(cached->style);
+			memcpy(&font_bits, &cached->style->font_size, sizeof(font_bits));
+			memcpy(&line_bits, &line, sizeof(line_bits));
+			memcpy(&zoom_bits, &cached->style->zoom_eff, sizeof(zoom_bits));
+		}
+
 		/* Which element it is, what it is and how large (sizes are whole layout units, so an equal one is exactly equal). */
 		memcpy(&width_bits, &width, sizeof(width_bits));
 		memcpy(&height_bits, &height, sizeof(height_bits));
@@ -12653,6 +12673,8 @@ cascade_container_key(
 		hash = cascade_container_mix(hash, (uint64_t)cached->style->container_type);
 		hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)cached->style->container_name);
 		hash = cascade_container_mix(hash, ((uint64_t)width_bits << 32) | height_bits);
+		hash = cascade_container_mix(hash, ((uint64_t)font_bits << 32) | line_bits);
+		hash = cascade_container_mix(hash, (uint64_t)zoom_bits);
 	}
 
 	/* Reports the key. */

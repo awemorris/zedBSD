@@ -192,7 +192,7 @@ condition_level(
 		return 0;
 	}
 
-	/* The word that joins it to the next: and, or (where allowed) or. */
+	/* The word that joins the groups: "and" or, where allowed, "or". */
 	word = "and";
 	is_word = condition_word(tokens, count, index, word);
 	if (!is_word) {

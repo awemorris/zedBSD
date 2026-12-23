@@ -210,6 +210,7 @@ static const struct media_name media_names[] = {
     {"dynamic-range", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
     {"overflow-block", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
     {"overflow-inline", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"device-posture", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
     {NULL, 0, 0, 0}};
 
 /* The values of the discrete features. */
@@ -229,6 +230,7 @@ static const struct media_discrete media_discretes[] = {
     {"dynamic-range", "standard", {"high", NULL}},
     {"overflow-block", "scroll", {"none", "paged", NULL}},
     {"overflow-inline", "scroll", {"none", NULL}},
+    {"device-posture", "continuous", {"folded", NULL}},
     {NULL, NULL, {NULL}}};
 
 static int media_query(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_query *query);
@@ -1797,12 +1799,12 @@ media_kind_of(
 	}
 }
 
-/* Tells whether a dimension is measured against a font (em, rem, ex or ch). */
+/* Tells whether a dimension is measured against a font (em, rem, lh and the like). */
 static int
 media_font_unit(
 	const struct css_token *token)
 {
-	static const char *const units[] = {"em", "rem", "ex", "ch"};
+	static const char *const units[] = {"em", "rem", "ex", "ch", "rch", "cap", "ic", "lh", "rlh"};
 	size_t index;
 	int same;
 
@@ -1819,8 +1821,7 @@ media_font_unit(
 
 /*
  * Tells whether a value must be measured at each test: it has a viewport
- * unit, or, in a container's query, a unit of its font.  A container's query
- * does not read a viewport unit yet: EINVAL.
+ * unit, or, in a container's query, a unit of its font.
  */
 static int
 media_varies(
@@ -2336,10 +2337,10 @@ media_depth_after(
 }
 
 /*
- * Reads a dimension token as a length in pixels: the absolute units, em and
- * rem (and ex and ch, half an em) of the environment, or of the initial font
- * without one, and, with an environment, the viewport units.  Returns EINVAL
- * for any other unit.
+ * Reads a dimension token as a length in pixels: the absolute units, the units
+ * of the environment's font, or of the initial font without one (ex, ch and
+ * rch are half an em, cap 0.66 of an em, ic an em), and, with an environment,
+ * the viewport units.  Returns EINVAL for any other unit.
  */
 static int
 media_length_unit(
@@ -2352,6 +2353,8 @@ media_length_unit(
 	float scale;
 	float em;
 	float rem;
+	float line;
+	float root_line;
 
 	/* The font sizes. */
 	number = (float)token->number;
@@ -2361,6 +2364,14 @@ media_length_unit(
 		em = env->em;
 		rem = env->rem;
 	}
+
+	/* The line heights: those given, else a normal one of the font (1.2 times its size, as the styles take it). */
+	line = em * 1.2f;
+	root_line = rem * 1.2f;
+	if (env != NULL && env->lh > 0.0f)
+		line = env->lh;
+	if (env != NULL && env->rlh > 0.0f)
+		root_line = env->rlh;
 
 	/* The units of a fixed size or of the font. */
 	if (css_ident_equal(token, "px")) {
@@ -2377,6 +2388,26 @@ media_length_unit(
 	}
 	if (css_ident_equal(token, "ex") || css_ident_equal(token, "ch")) {
 		*value = number * em * 0.5f;
+		return 0;
+	}
+	if (css_ident_equal(token, "rch")) {
+		*value = number * rem * 0.5f;
+		return 0;
+	}
+	if (css_ident_equal(token, "cap")) {
+		*value = number * em * 0.66f;
+		return 0;
+	}
+	if (css_ident_equal(token, "ic")) {
+		*value = number * em;
+		return 0;
+	}
+	if (css_ident_equal(token, "lh")) {
+		*value = number * line;
+		return 0;
+	}
+	if (css_ident_equal(token, "rlh")) {
+		*value = number * root_line;
 		return 0;
 	}
 	if (css_ident_equal(token, "cm")) {
@@ -2415,9 +2446,9 @@ media_length_unit(
 		rest.text++;
 		rest.length--;
 	}
-	if (css_ident_equal(&rest, "vw"))
+	if (css_ident_equal(&rest, "vw") || css_ident_equal(&rest, "vi"))
 		scale = env->viewport_width;
-	else if (css_ident_equal(&rest, "vh"))
+	else if (css_ident_equal(&rest, "vh") || css_ident_equal(&rest, "vb"))
 		scale = env->viewport_height;
 	else if (css_ident_equal(&rest, "vmin"))
 		scale = env->viewport_width < env->viewport_height ? env->viewport_width : env->viewport_height;
