@@ -1388,7 +1388,7 @@
     // The properties whose CSS transitions the style engine runs (its computed value has them, but not when read without the animations).
     var ENGINE_TRANSITIONED = { __proto__: null, 'flex-grow': 1, 'flex-shrink': 1, 'order': 1, 'flex-basis': 1 };
     function animatedValue(el, prop, unused, cs) {
-      var st = stateOf(el), value, list = [], v, a, base, shown = null, moved = null, named = cs.getPropertyValue('animation-name') !== 'none', held, unshown = false;
+      var st = stateOf(el), value, list = [], v, a, base, shown = null, moved = null, named = cs.getPropertyValue('animation-name') !== 'none', held, unshown = false, engine = false;
       // The page's styles show the script's animations too: the value under the animations is read without them.
       if (!named && SET_SIZE(all) !== 0) SET_FOR_EACH(all, function (x) { if (x._shownOn === el) named = true; });
       // The value without the animation that the style engine gives the filters and the grid tracks at the start of the page's time.
@@ -1412,10 +1412,11 @@
       v = unshown ? null : shown !== null ? (shown !== base ? shown : null) : cssAnimationValue(el, prop, value, st, cs);
       // A transition comes after the animations and an !important declaration in the cascade: the engine's value has it.
       if (v !== null && !held) value = v;
-      else if (moved !== null) value = moved;
-      // The colors the page's styles give have the script's animations (their computed value is the engine's).
+      else if (moved !== null) { value = moved; engine = true; }
+      // The colors the page's styles give have the script's animations (their computed value is the engine's), and so has the engine's
+      // value of a property it runs the transitions of, for the animations shown to it.
       if (SET_SIZE(all) !== 0 && !held && ENGINE_ANIMATED[prop] !== 1) {
-        SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
+        SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null && !(engine && x._shownOn === el) && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
         for (a = 0; a < list.length; a++) {
           v = scriptValue(list[a], el, prop, value);
           if (v !== null) value = v;
