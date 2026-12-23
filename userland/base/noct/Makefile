@@ -64,6 +64,12 @@ NOCT_NATIVE_MK := $(abspath $(NOCT_DIR)native.mk)
 NOCT_BUILD_DIR := $(BUILD)/packages/noct/build-$(if $(filter native,$(NOCT_BUILDER)),native,zedbsd)-$(ARCH)
 NOCT_ARTIFACT := $(NOCT_BUILD_DIR)/noct
 
+# The files the program is compiled from: it is made again when one of them
+# changes, and the top-level build runs this make again (package.mk).
+NOCT_SOURCES := $(wildcard $(NOCT_SRC)/src/*/*.c $(NOCT_SRC)/src/*/*.h $(NOCT_SRC)/src/*/*.def \
+	$(NOCT_SRC)/include/*/*.h)
+STANDALONE_INPUTS += $(NOCT_SOURCES)
+
 NOCT_BIN := $(BUILD)/usr/bin/noct
 NOCT_MAN := $(BUILD)/share/man/man1/noct.1
 
@@ -97,7 +103,7 @@ patch:
 # The native build: native.mk holds the sources and the definitions that the
 # options below give CMake, and takes the compile flags from here.
 ifeq ($(NOCT_BUILDER),native)
-$(NOCT_ARTIFACT): $(NOCT_NATIVE_MK) $(NOCT_DIR)Makefile $(NOCT_DIR)version.mk
+$(NOCT_ARTIFACT): $(NOCT_SOURCES) $(NOCT_NATIVE_MK) $(NOCT_DIR)Makefile $(NOCT_DIR)version.mk
 	@mkdir -p $(BUILD)/dynamic
 	@test -f $(BUILD)/dynamic/libEGL.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libegl
 	@test -f $(BUILD)/dynamic/libGLESv2.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libglesv2
@@ -113,7 +119,7 @@ $(NOCT_ARTIFACT): $(NOCT_NATIVE_MK) $(NOCT_DIR)Makefile $(NOCT_DIR)version.mk
 endif
 
 ifeq ($(NOCT_BUILDER),cmake)
-$(NOCT_ARTIFACT): $(NOCT_SRC)/CMakeLists.txt $(NOCT_DIR)Makefile $(NOCT_DIR)version.mk
+$(NOCT_ARTIFACT): $(NOCT_SOURCES) $(NOCT_SRC)/CMakeLists.txt $(NOCT_DIR)Makefile $(NOCT_DIR)version.mk
 	@mkdir -p $(BUILD)/dynamic
 	@test -f $(BUILD)/dynamic/libEGL.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libegl
 	@test -f $(BUILD)/dynamic/libGLESv2.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libglesv2
