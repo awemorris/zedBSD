@@ -6,14 +6,20 @@
  */
 
 /*
- * What tests/libc-regex-host-test.c takes from the host, compiled with the
- * host's headers: the character classes, whose type has another size there,
- * a UTF-8 locale, and an allocator that can be told to fail.
+ * What tests/libc-regex-host-test.c and tests/libc-regex-backref-host-test.c
+ * take from the host, compiled with the host's headers: the character classes,
+ * whose type has another size there, a UTF-8 locale, an allocator that can be
+ * told to fail, and a time limit that starts the program again.
  */
 
+#define _DEFAULT_SOURCE
+
 #include <locale.h>
+#include <signal.h>
 #include <stddef.h>
 #include <string.h>
+#include <sys/time.h>
+#include <unistd.h>
 #include <wctype.h>
 
 /* The classes asked for so far; zed_wctype gives out their numbers from 1. */
@@ -26,9 +32,13 @@ static long allocations_left = -1;
 /* How many bytes the allocations may still have in all, or -1 when there is no limit. */
 static long bytes_left = -1;
 
+/* The command that starts the program again when the time limit ends. */
+static char *const *restart_command;
+
 int test_use_utf8(void);
-void test_fail_after(long count);
+long test_fail_after(long count);
 void test_limit_bytes(long bytes);
+void test_restart_after(long milliseconds, char *const *command);
 unsigned int zed_wctype(const char *name);
 int zed_iswctype(unsigned int character, unsigned int class_number);
 void *__real_malloc(size_t size);
@@ -38,6 +48,7 @@ void *__wrap_malloc(size_t size);
 void *__wrap_calloc(size_t count, size_t size);
 void *__wrap_realloc(void *memory, size_t size);
 static int allocation_fails(size_t size);
+static void restart(int number);
 
 /*
  * Selects a UTF-8 locale of the host.  Returns 1, or 0 when it has none.
@@ -60,12 +71,46 @@ test_use_utf8(void)
 
 /*
  * Makes the allocation after count more ones fail; -1 makes none fail.
+ * Returns how many were still to succeed, -1 when the failure had happened.
  */
-void
+long
 test_fail_after(
 	long count)
 {
+	long left;
+
+	left = allocations_left;
 	allocations_left = count;
+
+	/* Reports what was left of the count before. */
+	return left;
+}
+
+/*
+ * Starts the program again, with command, unless this is called again within
+ * so many milliseconds; 0 takes the limit away.
+ */
+void
+test_restart_after(
+	long milliseconds,
+	char *const *command)
+{
+	struct itimerval limit;
+	struct sigaction action;
+
+	restart_command = command;
+
+	/* The signal stays open, since the program that starts keeps the mask. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = restart;
+	action.sa_flags = SA_NODEFER;
+	sigaction(SIGALRM, &action, NULL);
+
+	/* Arms or disarms the timer. */
+	memset(&limit, 0, sizeof(limit));
+	limit.it_value.tv_sec = milliseconds / 1000;
+	limit.it_value.tv_usec = (milliseconds % 1000) * 1000;
+	setitimer(ITIMER_REAL, &limit, NULL);
 }
 
 /*
@@ -183,6 +228,18 @@ __wrap_realloc(
 
 	/* Reports what the host gave. */
 	return moved;
+}
+
+/* Runs the program again from the start, with the command given. */
+static void
+restart(
+	int number)
+{
+	(void)number;
+	execv(restart_command[0], restart_command);
+
+	/* Nothing can go on without the new program. */
+	_exit(2);
 }
 
 /* Tells whether this allocation is the one to fail. */

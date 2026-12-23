@@ -390,9 +390,22 @@ struct layout_collapsed {
 };
 
 struct layout_transition_name;
+
+/*
+ * One transform between an svg and a foreignObject in it (the foreignObject's own and those of the groups around it):
+ * the parts of the element's style's transform, and the next one out.  Its percentages and origin are of the svg's
+ * viewport, or of the foreignObject's own rectangle when own_box is set (its transform-box is not the view box), known
+ * only when the svg is laid out, so the matrix is made then.
+ */
+struct layout_svg_fo_step {
+	const struct layout_svg_fo_step *outer;
+	struct css_transform_parts parts;
+	int own_box;
+};
+
 /*
  * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
- * the font size its em is of (user units), the transform of the groups between the svg and it (a, b, c, d, e, f),
+ * the font size its em is of (user units), the transforms from it out to the svg (innermost first; NULL for none),
  * and the function of transform the box is made with (a pattern: box_new gives the box a copy of it, which the
  * layout of the svg writes).
  */
@@ -400,7 +413,7 @@ struct layout_svg_fo {
 	float value[4];
 	unsigned char unit[4];
 	float font_size;
-	float matrix[6];
+	const struct layout_svg_fo_step *step;
 	struct css_transform_op op;
 };
 
@@ -1077,6 +1090,8 @@ struct layout_tree {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
+	/* The lowest bottom of the boxes out of the flow that document_height leaves out, each lying before the side scrolled from. */
+	layout_unit before_start_bottom;
 	struct wb_vector *floats;
 	layout_unit origin_x;
 	layout_unit origin_y;
@@ -1437,6 +1452,7 @@ int layout_details_closed(struct css_engine *css, struct dom_element *element, c
 int layout_contains_fixed(const struct layout_box *box);
 /* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */
 int layout_fixed_to_viewport(const struct layout_box *box);
+int layout_before_scroll_start(const struct layout_tree *tree, const struct layout_box *box);
 
 /*
  * Records a write to the style of a box that was not found to be written when it was made (box.c): counted

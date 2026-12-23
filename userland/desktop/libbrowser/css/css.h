@@ -665,6 +665,18 @@ enum css_cursor {
 	CSS_CURSOR_ZOOM_OUT
 };
 
+/*
+ * The keywords of transform-box: the box an SVG element's transform-origin and percentages are measured in.  Any but the
+ * view box is taken as the element's bounding box.
+ */
+enum css_transform_box {
+	CSS_TRANSFORM_BOX_VIEW,
+	CSS_TRANSFORM_BOX_CONTENT,
+	CSS_TRANSFORM_BOX_BORDER,
+	CSS_TRANSFORM_BOX_FILL,
+	CSS_TRANSFORM_BOX_STROKE
+};
+
 /* The keywords of object-fit. */
 enum css_object_fit {
 	CSS_OBJECT_FIT_FILL,
@@ -1042,6 +1054,18 @@ struct css_transform_op {
 /* A matrix of the plane: x' = a x + c y + e and y' = b x + d y + f (pixels). */
 struct css_matrix {
 	float a, b, c, d, e, f;
+};
+
+/* What a style's own transform is made of, with its origin and the zoom its lengths are under. */
+struct css_transform_parts {
+	const struct css_transform_op *ops;
+	int op_count;
+	int own;
+	struct css_length translate[2];
+	float rotate[4];
+	float scale[3];
+	struct css_length origin[2];
+	float zoom;
 };
 
 /*
@@ -1586,7 +1610,7 @@ enum css_table_layout {
 #define CSS_COLOR_SCHEME_ONLY 4
 
 /* The bytes of a style's bits of the properties an !important declaration sets (css_style.animation_held). */
-#define CSS_STYLE_HELD_BYTES 40
+#define CSS_STYLE_HELD_BYTES 48
 
 /*
  * The inherited SVG properties a transition moves, without the values running transitions show: what an element's own
@@ -1866,6 +1890,9 @@ struct css_style {
 	/* transform-origin (pixels or a percentage of the border box); a box with no children and no lines is scaled about it. */
 	struct css_length transform_origin[2];
 	float transform_origin_z;
+
+	/* transform-box (enum css_transform_box); only an SVG element's transform reads it, as a box's reference box is its border box. */
+	int transform_box;
 
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
 	int transform_set;
@@ -3014,6 +3041,13 @@ void css_transform_list_matrix(const struct css_transform_op *ops, int count, fl
 void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, float width, float height, double *out);
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
+/* Takes a style's transform apart (the list of functions stays the style's). */
+void css_transform_parts_of(const struct css_style *style, struct css_transform_parts *parts);
+/*
+ * The matrix of parts about their origin, as an SVG element's is: box is the reference box (x, y, width, height) without the
+ * zoom, the origin measured from its corner, and so is the matrix.  Gives 0 when there is no transform (out is then not written).
+ */
+int css_transform_parts_matrix(const struct css_transform_parts *parts, const float box[4], struct css_matrix *out);
 /* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root; contained: layout and paint containment apply to it). */
 int css_style_contains_fixed(const struct css_style *style, int root, int contained);
 /* How many layers a style's background has (the length of its background-image list; at least one). */

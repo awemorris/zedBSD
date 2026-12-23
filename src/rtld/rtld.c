@@ -137,8 +137,9 @@ struct rtld_tlsdesc_chunk {
  * Its dependencies likewise: RTLD_NEEDED_INLINE inside, else a mapping
  * (needed_mapping).  Its TLSDESC arguments: RTLD_TLSDESC_INLINE inside,
  * then pages linked from tlsdesc_chunks.  init_prev and init_next place it
- * in the list of initialized objects, and lookup_mark records the last
- * dlsym() walk that visited it; the loader lock guards both.
+ * in the list of initialized objects.  lookup_mark records the last walk over
+ * an object and what it needs that took it, and lookup_next the object that
+ * walk takes after it.  The loader lock guards all of these.
  */
 struct rtld_object {
 	char path[RTLD_PATH_MAX];
@@ -189,6 +190,9 @@ struct rtld_object {
 	void *needed_mapping;
 	size_t needed_mapping_size;
 	unsigned needed_count;
+
+	/* Set once load_dependencies() has filled in needed. */
+	unsigned needed_loaded;
 	const char *rpath;
 	const char *runpath;
 	struct rtld_object *loader_parent;
@@ -227,6 +231,20 @@ struct rtld_object {
 	 * counts stay too, and its destructors run only at process exit.
 	 */
 	unsigned permanent;
+
+	/*
+	 * Set while the object is in the global scope; global_next is then the
+	 * object after it there.
+	 */
+	unsigned global;
+	struct rtld_object *global_next;
+
+	/*
+	 * The object dlopen() named when it first loaded this one, NULL for one
+	 * loaded at startup: RTLD_DEFAULT from the code of this object searches
+	 * that object's group after the global scope.
+	 */
+	struct rtld_object *group;
 	unsigned direct_refs;
 	unsigned dependency_refs;
 	uint32_t generation;
@@ -237,6 +255,7 @@ struct rtld_object {
 	struct rtld_object *init_prev;
 	struct rtld_object *init_next;
 	uint32_t lookup_mark;
+	struct rtld_object *lookup_next;
 };
 
 /* The C library's __cxa_finalize(), which runs one object's exit handlers. */
@@ -284,13 +303,15 @@ struct rtld_tlsdesc {
 
 /*
  * A name being looked up, with its two hashes computed once rather than
- * once for every object the search visits.
+ * once for every object the search visits.  A search for a version leaves
+ * in unversioned the first definition without a version it passed over.
  */
 struct rtld_symbol_name {
 	const char *name;
 	uint32_t gnu_hash;
 	uint32_t elf_hash;
 	unsigned hashed;
+	Elf_Sym *unversioned;
 };
 
 #define RTLD_HANDLE_CHUNK	64U
@@ -381,8 +402,30 @@ static struct rtld_object *interpreter_object;
 static struct rtld_object *initialization_head;
 static struct rtld_object *initialization_tail;
 
-/* The number of the last dlsym() walk (lookup_mark); under the loader lock only. */
+/*
+ * The number of the last walk over an object and what it needs (lookup_mark);
+ * under the loader lock only.
+ */
 static uint32_t lookup_generation;
+
+/*
+ * The global scope, which a reference and a lookup in it search in this order:
+ * the program, the objects loaded with it, then those opened with RTLD_GLOBAL
+ * and what they need, in the order they joined.  An object joins at the end and
+ * leaves only when it is unloaded, so joining never changes what an earlier
+ * search found.  The loader itself is not in it.  Both are NULL until
+ * rtld_main() fills them; after that under the loader lock only.
+ */
+static struct rtld_object *global_first;
+static struct rtld_object *global_last;
+
+/*
+ * The object dlopen() named, while it binds the references of what that call
+ * loaded: lookup_group() has linked the group from it through lookup_next, and
+ * no other walk may start before it is NULL again.  It is NULL at startup and
+ * at every other time.  Under the loader lock only.
+ */
+static struct rtld_object *relocation_group;
 
 /* Program tables of objects gone, for reuse; under the loader lock only. */
 static struct rtld_program_table *program_tables_free;
@@ -666,6 +709,8 @@ debug_map_remove(
 	map->l_prev = NULL;
 }
 
+static void *rtld_dlsym_common(void *value, const char *name, const char *version, const void *caller);
+
 __attribute__((visibility("default")))
 const struct __rtld_exports __rtld_exports = {
     .abi_version = KERN_RTLD_ABI_VERSION,
@@ -687,6 +732,7 @@ const struct __rtld_exports __rtld_exports = {
     .tls_get_addr = __tls_get_addr,
     .dladdr = __rtld_dladdr,
     .dl_iterate_phdr = __rtld_dl_iterate_phdr,
+    .dlsym_from = rtld_dlsym_common,
 };
 
 
@@ -761,7 +807,7 @@ static const char *dynamic_string(struct rtld_object *object, uint32_t offset);
 static int bounded_string(const char *string, size_t capacity, size_t *length_out);
 static void validate_verneed(struct rtld_object *object);
 static void register_tls_module(struct rtld_object *object);
-static void load_dependencies(struct rtld_object *object);
+static void load_dependencies(void);
 
 /*
  * Supports the environment lookup operation.
@@ -848,12 +894,13 @@ static uintptr_t resolve_relocation_symbol(struct rtld_object *object, uint32_t 
 static uintptr_t symbol_value(struct rtld_object *object, const Elf_Sym *symbol);
 static uintptr_t lookup_symbol_version(const char *name, const char *required_version, int weak);
 static int reserved_loader_symbol(const char *name);
-static Elf_Sym *lookup_in_object_version(struct rtld_object *object, const char *name, const char *required_version);
 static Elf_Sym *lookup_in_object_hashed(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static Elf_Sym *lookup_gnu_hash(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
+static Elf_Sym *lookup_for_reference(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
+static Elf_Sym *lookup_for_request(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static int relocation_target_writable(struct rtld_object *object, uintptr_t address, size_t size);
 static void hash_symbol_name(struct rtld_symbol_name *symbol_name);
-static Elf_Sym *match_symbol(struct rtld_object *object, uint32_t index, const char *name, const char *required_version);
+static Elf_Sym *match_symbol(struct rtld_object *object, uint32_t index, struct rtld_symbol_name *wanted, const char *required_version);
 static int symbol_version_matches(struct rtld_object *object, uint32_t symbol_index, const char *required_version);
 static const char *defined_version_name(struct rtld_object *object, uint16_t version_index);
 static const char *relocation_version_name(struct rtld_object *object, uint32_t symbol_index);
@@ -865,8 +912,14 @@ static void finalize_object_unlocked(struct rtld_object *object);
 static uintptr_t object_header_address(const struct rtld_object *object);
 static rtld_exit_finalizer exit_handler_finalizer(void);
 static void lookup_generation_next(void);
-static void *rtld_dlsym_common(void *value, const char *name, const char *version);
+static void lookup_group(struct rtld_object *object);
+static struct rtld_object *lookup_walk_extend(struct rtld_object *current, struct rtld_object *last);
+static void global_scope_add(struct rtld_object *object);
+static void global_scope_add_group(struct rtld_object *object);
+static void global_scope_remove(struct rtld_object *object);
+static Elf_Sym *find_definition(struct rtld_symbol_name *symbol_name, const char *version, struct rtld_object **owner);
 static struct rtld_handle *validate_handle(void *value);
+static struct rtld_object *caller_group(const void *caller);
 static uintptr_t lookup_global_optional(const char *name, const char *version, int *found);
 static uintptr_t lookup_handle_graph(struct rtld_object *object, const char *name, const char *version, int *found);
 static int bootstrap_relative(uintptr_t base, const Elf_Phdr *phdr, unsigned phnum);
@@ -1463,6 +1516,7 @@ __rtld_dlopen(
 	int flags)
 {
 	struct rtld_object *object;
+	struct rtld_object *member;
 	struct rtld_handle *handle;
 	const char *name;
 	const char *loaded_name;
@@ -1584,14 +1638,50 @@ __rtld_dlopen(
 	} else {
 		object = load_object(name, NULL);
 	}
+
+	/*
+	 * Maps what it needs, then binds the references of what was just loaded in
+	 * the global scope and after it in the group of this call.
+	 */
+	load_dependencies();
+	lookup_group(object);
+
+	/* The members not yet relocated are the ones this call loaded. */
+	for (member = object; member != NULL; member = member->lookup_next) {
+		if (!member->relocated)
+			member->group = object;
+	}
+	relocation_group = object;
 	relocate_object(object);
+	relocation_group = NULL;
+
+	/* RTLD_GLOBAL puts the group in the global scope before a constructor looks a name up. */
+	if ((flags & RTLD_GLOBAL) != 0)
+		global_scope_add_group(object);
 	debug_map_publish();
 
-	/* Constructors may call dlopen recursively, so do not hold the lock. */
+	/*
+	 * Constructors may call dlopen recursively, so do not hold the lock.
+	 * The extra direct reference keeps the object, and through its
+	 * dependency counts everything it needs, mapped while they run: a
+	 * constructor may open the object and close it again, or open a library
+	 * that needs it and close that, as another thread may.
+	 */
+	object->direct_refs++;
 	loader_unlock();
 	initialize_object(object);
 	loader_lock();
+
+	/* Drops that reference; the handle below counts the caller's own. */
+	object->direct_refs--;
 loaded:
+
+	/*
+	 * RTLD_GLOBAL puts an object loaded before, and what it needs, in the
+	 * global scope too; what is there already keeps its place.
+	 */
+	if ((flags & RTLD_GLOBAL) != 0)
+		global_scope_add_group(object);
 
 	/*
 	 * RTLD_NODELETE keeps the object, new or already loaded, past its last
@@ -1625,7 +1715,7 @@ __rtld_dlsym(
 	void *function_result;
 
 	/* Obtains the rtld dlsym common result. */
-	function_result = rtld_dlsym_common(value, name, NULL);
+	function_result = rtld_dlsym_common(value, name, NULL, NULL);
 
 	/* Returns the computed result. */
 	return function_result;
@@ -1652,7 +1742,7 @@ __rtld_dlvsym(
 	}
 
 	/* Obtains the rtld dlsym common result. */
-	function_result = rtld_dlsym_common(value, name, version);
+	function_result = rtld_dlsym_common(value, name, version, NULL);
 
 	/* Returns the computed result. */
 	return function_result;
@@ -2078,7 +2168,7 @@ rtld_main(
 	 * a symbol is found in them before it is found in a dependency.
 	 */
 	load_preload_objects();
-	load_dependencies(main_object);
+	load_dependencies();
 
 	/* Handles the interpreter object condition. */
 	if (interpreter_object->needed_count != 0)
@@ -2102,11 +2192,21 @@ rtld_main(
 	debug_state_change(RT_ADD);
 	debug_map_add(main_object);
 
-	/* Process each remaining element. */
+	/*
+	 * Each object loaded at startup, the loader included, stays mapped until
+	 * the process ends; only an object dlopen() brings in may be unloaded.
+	 * They join the global scope in the order of their places: the program,
+	 * the preloaded objects, then what they and the program need, breadth
+	 * first.  All but the program join the debugger's list here too.
+	 */
 	for (i = 0; i < object_count; i++) {
-		/* Every other object loaded at startup. */
 		object = object_at(i);
-		if (object->active && object != main_object)
+		if (!object->active)
+			continue;
+
+		object->permanent = 1;
+		global_scope_add(object);
+		if (object != main_object)
 			debug_map_add(object);
 	}
 
@@ -2130,18 +2230,6 @@ rtld_main(
 			relocate_object(object);
 	}
 	populate_static_tls_template();
-
-	/*
- * The initial executable, interpreter, and DT_NEEDED closure remain
-	 * mapped until process termination.  Only later dlopen() objects are
-	 * candidates for physical unload. */
-	/* Process each remaining element. */
-	for (i = 0; i < object_count; i++) {
-		/* Keeps each object loaded at startup. */
-		object = object_at(i);
-		if (object->active)
-			object->permanent = 1;
-	}
 
 	/* Handles a failed rtld thread alloc operation. */
 	if (__rtld_thread_alloc(NULL, &initial_tcb) != 0)
@@ -3244,7 +3332,7 @@ load_object(
 	if (raw_error(fd))
 		dependency_fatal("cannot open dependency", name, requester);
 
-	/* Maps the file found and its dependencies. */
+	/* Maps the file found. */
 	object = load_object_file(fd, path, requester);
 
 	/* Succeeded: the object of the file. */
@@ -3271,7 +3359,7 @@ load_object_path(
 	if (raw_error(fd))
 		rtld_fatal("cannot open shared object");
 
-	/* Maps the file and its dependencies. */
+	/* Maps the file. */
 	object = load_object_file(fd, path, NULL);
 
 	/* Succeeded: the object of the file. */
@@ -3302,8 +3390,8 @@ preload_ignored(
  * An entry with a slash is the path of the file; any other entry is
  * searched for like a dependency.  An entry that cannot be opened, or is
  * not a shared object, is reported and left out, and the program runs
- * without it.  An object that was loaded makes the libraries it needs
- * load too, and those are fatal when missing, as for any dependency.
+ * without it.  The libraries the objects need are loaded after the whole
+ * list, and those are fatal when missing, as for any dependency.
  */
 static void
 load_preload_objects(void)
@@ -3365,13 +3453,13 @@ load_preload_objects(void)
 			continue;
 		}
 
-		/* Maps it, which closes the descriptor, and its dependencies. */
+		/* Maps it, which closes the descriptor. */
 		object = load_object_file(fd, path, NULL);
 		object->preloaded = 1;
 	}
 }
 
-/* Maps an opened shared object (closing its descriptor), or finds it loaded already; then its dependencies. */
+/* Maps an opened shared object (closing its descriptor), or finds it loaded already; load_dependencies() brings in what it needs. */
 static struct rtld_object *
 load_object_file(
 	intptr_t fd,
@@ -3466,7 +3554,6 @@ load_object_file(
 	}
 	(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0, 0, 0);
 	parse_dynamic(object);
-	load_dependencies(object);
 
 	/* Returns the computed result. */
 	return object;
@@ -5373,18 +5460,35 @@ register_tls_module(
 	}
 }
 
-/* Supports the load dependencies operation. */
+/*
+ * Loads the dependencies of every object that does not have them yet.
+ *
+ * The objects are taken in the order of their slots, and each one a load maps
+ * takes a slot after those the load mapped before it, so one pass reaches the
+ * dependencies it brings in as well.  A symbol is searched for in the same
+ * order, for which the ELF gABI asks that the libraries an object names come
+ * before the ones those name in turn (breadth first).
+ */
 static void
 load_dependencies(
-	struct rtld_object *object)
+	void)
 {
+	struct rtld_object *object;
+	unsigned index;
 	unsigned i;
 
-	/* Process each remaining element. */
-	for (i = 0; i < object->needed_count; i++) {
-		object->needed[i] = load_object(
-		    object->strtab + object->needed_offset[i], object);
-		object->needed[i]->dependency_refs++;
+	/* Takes each object once, those added by the loop included. */
+	for (index = 0; index < object_count; index++) {
+		object = object_at(index);
+		if (!object->active || object->needed_loaded)
+			continue;
+
+		/* Maps or finds each library it names, in the order it names them. */
+		object->needed_loaded = 1;
+		for (i = 0; i < object->needed_count; i++) {
+			object->needed[i] = load_object(object->strtab + object->needed_offset[i], object);
+			object->needed[i]->dependency_refs++;
+		}
 	}
 }
 
@@ -6173,10 +6277,10 @@ lookup_symbol_version(
 	struct rtld_symbol_name symbol_name;
 	struct rtld_object *object;
 	Elf_Sym *symbol;
-	unsigned i;
 
 	symbol_name.name = name;
 	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
 
 	/* Handles the reserved loader symbol condition. */
 	if (reserved_loader_symbol(name)) {
@@ -6197,38 +6301,17 @@ lookup_symbol_version(
 			return 0;
 		rtld_fatal("missing private loader symbol");
 	}
-	symbol = lookup_in_object_hashed(main_object, &symbol_name,
-					 required_version);
 
-	/* Handles the symbol availability. */
+	/* A definition in the global scope, or in the group dlopen() is binding. */
+	symbol = find_definition(&symbol_name, required_version, &object);
 	if (symbol != NULL) {
-		/* Obtains the symbol value result. */
-		function_result = symbol_value(main_object, symbol);
+		function_result = symbol_value(object, symbol);
 
-		/* Returns the computed result. */
+		/* The address the reference binds to. */
 		return function_result;
 	}
 
-	/* Process each remaining element. */
-	for (i = 0; i < object_count; i++) {
-		object = object_at(i);
-
-		/* Checks the current object. */
-		if (!object->active || object->unloading ||
-		    object == main_object || object == interpreter_object)
-			continue;
-		symbol = lookup_in_object_hashed(object, &symbol_name,
-						 required_version);
-
-		/* Handles the symbol availability. */
-		if (symbol != NULL) {
-			/* Obtains the symbol value result. */
-			function_result = symbol_value(object, symbol);
-
-			/* Returns the computed result. */
-			return function_result;
-		}
-	}
+	/* The loader's own definitions come after every scope. */
 	symbol = lookup_in_object_hashed(interpreter_object, &symbol_name,
 					  required_version);
 
@@ -6288,19 +6371,62 @@ reserved_loader_symbol(
 	return 0;
 }
 
-/* Supports the lookup in object version operation. */
+/*
+ * Looks a name up in one object for a reference that is being bound.
+ *
+ * The version a reference carries tells apart the definitions of an object
+ * that has versions.  A definition without a version serves every reference,
+ * so that a program, a preloaded object or a library opened with RTLD_GLOBAL
+ * replaces a library's function; the definition of the version itself comes
+ * first in the same object.  Which objects are searched is the caller's
+ * choice: the names of an object dlopen() brought in without RTLD_GLOBAL are
+ * not in the global scope, so they do not reach the libraries loaded after it.
+ */
 static Elf_Sym *
-lookup_in_object_version(
+lookup_for_reference(
 	struct rtld_object *object,
-	const char *name,
+	struct rtld_symbol_name *symbol_name,
 	const char *required_version)
 {
-	struct rtld_symbol_name symbol_name;
+	Elf_Sym *symbol;
 
-	symbol_name.name = name;
-	symbol_name.hashed = 0;
+	/* Looks for the version, noting a definition without one on the way. */
+	symbol_name->unversioned = NULL;
+	symbol = lookup_in_object_hashed(object, symbol_name, required_version);
+	if (symbol != NULL)
+		return symbol;
 
-	return lookup_in_object_hashed(object, &symbol_name, required_version);
+	/* Takes the definition without a version, if there was one. */
+	return symbol_name->unversioned;
+}
+
+/*
+ * Looks a name up in one object for dlsym() or dlvsym().
+ *
+ * A request for a version also finds the definition of an object that has no
+ * table of versions at all, since none of its names has another version.  A
+ * definition without a version in an object that has a table is not found.
+ */
+static Elf_Sym *
+lookup_for_request(
+	struct rtld_object *object,
+	struct rtld_symbol_name *symbol_name,
+	const char *required_version)
+{
+	Elf_Sym *symbol;
+
+	/* Looks for the version, noting a definition without one on the way. */
+	symbol_name->unversioned = NULL;
+	symbol = lookup_in_object_hashed(object, symbol_name, required_version);
+	if (symbol != NULL)
+		return symbol;
+
+	/* Leaves a definition without a version in an object that has versions. */
+	if (object->versym != NULL)
+		return NULL;
+
+	/* The definition of an object without versions, if there was one. */
+	return symbol_name->unversioned;
 }
 
 /*
@@ -6339,8 +6465,7 @@ lookup_in_object_hashed(
 		/* Checks the current index. */
 		if (index >= object->symbol_count)
 			rtld_fatal("corrupt symbol hash chain");
-		symbol = match_symbol(object, index, symbol_name->name,
-				      required_version);
+		symbol = match_symbol(object, index, symbol_name, required_version);
 
 		/* Handles the symbol availability. */
 		if (symbol != NULL)
@@ -6401,8 +6526,7 @@ lookup_gnu_hash(
 
 		/* Handles the chain hash condition. */
 		if ((chain_hash | 1U) == (hash | 1U)) {
-			symbol = match_symbol(object, index, symbol_name->name,
-					      required_version);
+			symbol = match_symbol(object, index, symbol_name, required_version);
 
 			/* Handles the symbol availability. */
 			if (symbol != NULL)
@@ -6447,7 +6571,7 @@ static Elf_Sym *
 match_symbol(
 	struct rtld_object *object,
 	uint32_t index,
-	const char *name,
+	struct rtld_symbol_name *wanted,
 	const char *required_version)
 {
 	Elf_Sym *symbol;
@@ -6466,16 +6590,22 @@ match_symbol(
 	binding = ELF_ST_BIND(symbol->st_info);
 	visibility = ELF_ST_VISIBILITY(symbol->st_other);
 
-	/* Handles a failed rtld strcmp operation. */
-	if (symbol->st_shndx != SHN_UNDEF &&
-	    (binding == STB_GLOBAL || binding == STB_WEAK) &&
-	    visibility != STV_HIDDEN && rtld_strcmp(symbol_name, name) == 0 &&
-	    symbol_version_matches(object, index, required_version))
+	/* Passes over what is not a definition of the name for other objects. */
+	if (symbol->st_shndx == SHN_UNDEF ||
+	    (binding != STB_GLOBAL && binding != STB_WEAK) ||
+	    visibility == STV_HIDDEN || rtld_strcmp(symbol_name, wanted->name) != 0)
+		return NULL;
 
-		/* Returns the computed result. */
+	/* The definition of the version, or the default one when none is asked for. */
+	if (symbol_version_matches(object, index, required_version))
 		return symbol;
 
-	/* Reports that no result is available. */
+	/* Notes the first definition without a version, for lookup_for_reference(). */
+	if (required_version != NULL && wanted->unversioned == NULL &&
+	    (object->versym == NULL || object->versym[index] <= VER_NDX_GLOBAL))
+		wanted->unversioned = symbol;
+
+	/* Not the definition asked for. */
 	return NULL;
 }
 
@@ -6651,10 +6781,10 @@ resolve_tls_symbol(
 	uint32_t index,
 	struct rtld_object **owner)
 {
-	struct rtld_object *candidate;
+	struct rtld_symbol_name symbol_name;
 	Elf_Sym *symbol;
 	const char *name, *version;
-	unsigned binding, i;
+	unsigned binding;
 
 	/* Checks the current index. */
 	if (index == 0 || index >= object->symbol_count)
@@ -6674,32 +6804,14 @@ resolve_tls_symbol(
 	}
 	name = object->strtab + symbol->st_name;
 	version = relocation_version_name(object, index);
-	symbol = lookup_in_object_version(main_object, name, version);
+	symbol_name.name = name;
+	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
 
-	/* Handles the symbol availability. */
-	if (symbol != NULL) {
-		*owner = main_object;
-		/* Returns the computed result. */
+	/* A definition in the global scope, or in the group dlopen() is binding. */
+	symbol = find_definition(&symbol_name, version, owner);
+	if (symbol != NULL)
 		return symbol;
-	}
-
-	/* Process each remaining element. */
-	for (i = 0; i < object_count; i++) {
-		candidate = object_at(i);
-
-		/* Handles the candidate condition. */
-		if (!candidate->active || candidate->unloading ||
-		    candidate == main_object || candidate == interpreter_object)
-			continue;
-		symbol = lookup_in_object_version(candidate, name, version);
-
-		/* Handles the symbol availability. */
-		if (symbol != NULL) {
-			*owner = candidate;
-			/* Returns the computed result. */
-			return symbol;
-		}
-	}
 
 	/* Handles the binding condition. */
 	if (binding == STB_WEAK)
@@ -6824,6 +6936,7 @@ unload_object_locked(
 	struct rtld_object **dependencies;
 	struct rtld_object_tables tables;
 	struct rtld_tls_module *module;
+	struct rtld_object *member;
 	rtld_exit_finalizer finalizer;
 	uintptr_t handle_address;
 	unsigned i, dependency_count;
@@ -6838,6 +6951,9 @@ unload_object_locked(
 		/* Returns the computed result. */
 		return;
 	object->unloading = 1;
+
+	/* Out of the global scope before its slot is cleared, which would cut the list. */
+	global_scope_remove(object);
 
 	/*
 	 * A debugger is told before the object goes, while its name and
@@ -6923,6 +7039,16 @@ unload_object_locked(
 			    "invalid shared-object dependency reference");
 		}
 		dependencies[i]->dependency_refs--;
+	}
+
+	/*
+	 * An object loaded with this one and still mapped keeps a group of its
+	 * own, itself and what it needs, once this one's slot is gone.
+	 */
+	for (i = 0; i < object_count; i++) {
+		member = object_at(i);
+		if (member->active && member->group == object)
+			member->group = member;
 	}
 
 	/* Clears the slot, keeping its tables to release after the walk. */
@@ -7066,9 +7192,11 @@ static void *
 rtld_dlsym_common(
 	void *value,
 	const char *name,
-	const char *version)
+	const char *version,
+	const void *caller)
 {
 	struct rtld_handle *handle;
+	struct rtld_object *group;
 	uintptr_t result;
 	int found;
 
@@ -7089,6 +7217,16 @@ rtld_dlsym_common(
 	/* Searches the global symbol scope when RTLD_DEFAULT is given. */
 	if (value == RTLD_DEFAULT) {
 		result = lookup_global_optional(name, version, &found);
+
+		/* Then the group of the calling code, for a plug-in's own names. */
+		group = NULL;
+		if (!found)
+			group = caller_group(caller);
+		if (group != NULL) {
+			lookup_generation_next();
+			result = lookup_handle_graph(group, name, version, &found);
+		}
+
 		if (!found)
 			set_loader_error("symbol not found");
 	} else {
@@ -7158,6 +7296,38 @@ validate_handle(
 	return handle;
 }
 
+/*
+ * Finds the group of the code at an address: that of the object whose segments
+ * hold it, or NULL.  An object being unloaded counts, so that its destructors
+ * still reach what it needs.  The caller holds the loader lock.
+ */
+static struct rtld_object *
+caller_group(
+	const void *caller)
+{
+	struct rtld_object *object;
+	unsigned i;
+	int contains;
+
+	/* A call that does not say where it came from has no group. */
+	if (caller == NULL)
+		return NULL;
+
+	/* Looks for the object that holds the address. */
+	for (i = 0; i < object_count; i++) {
+		object = object_at(i);
+		if (!object->active)
+			continue;
+
+		contains = object_contains(object, (uintptr_t)caller, 1, 0);
+		if (contains)
+			return object->group;
+	}
+
+	/* The address is in no object. */
+	return NULL;
+}
+
 /* Supports the lookup global optional operation. */
 static uintptr_t
 lookup_global_optional(
@@ -7166,49 +7336,40 @@ lookup_global_optional(
 	int *found)
 {
 	uintptr_t function_result;
+	struct rtld_symbol_name symbol_name;
 	struct rtld_object *object;
 	Elf_Sym *symbol;
-	unsigned i;
 
 	*found = 0;
-	symbol = lookup_in_object_version(main_object, name, version);
+	symbol_name.name = name;
+	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
 
-	/* Handles the symbol availability. */
-	if (symbol != NULL) {
-		*found = 1;
-		/* Obtains the symbol value result. */
-		function_result = symbol_value(main_object, symbol);
-
-		/* Returns the computed result. */
-		return function_result;
-	}
-
-	/* Process each remaining element. */
-	for (i = 0; i < object_count; i++) {
-		object = object_at(i);
-
-		/* Checks the current object. */
-		if (!object->active || object->unloading ||
-		    object == main_object || object == interpreter_object)
-			continue;
-		symbol = lookup_in_object_version(object, name, version);
-
-		/* Handles the symbol availability. */
+	/* Takes the first definition in the global scope, in its order. */
+	for (object = global_first; object != NULL; object = object->global_next) {
+		symbol = lookup_for_request(object, &symbol_name, version);
 		if (symbol != NULL) {
 			*found = 1;
-			/* Obtains the symbol value result. */
 			function_result = symbol_value(object, symbol);
 
-			/* Returns the computed result. */
+			/* The address of the definition. */
 			return function_result;
 		}
 	}
 
-	/* Reports successful completion. */
+	/* No object of the global scope defines the name. */
 	return 0;
 }
 
-/* Supports the lookup handle graph operation. */
+/*
+ * Looks a name up in the object of a handle and in the objects it needs.
+ *
+ * POSIX asks dlsym() for dependency order, which is breadth first: the object,
+ * the libraries it names, and then the ones those name in turn.  Each object is
+ * searched when the walk reaches it and then puts what it names at the end, once
+ * however many objects name it.  The caller holds the loader lock and has
+ * started a new walk with lookup_generation_next().
+ */
 static uintptr_t
 lookup_handle_graph(
 	struct rtld_object *object,
@@ -7216,45 +7377,208 @@ lookup_handle_graph(
 	const char *version,
 	int *found)
 {
-	uintptr_t function_result;
-	uintptr_t value;
+	struct rtld_symbol_name symbol_name;
+	struct rtld_object *current;
+	struct rtld_object *last;
+	uintptr_t address;
 	Elf_Sym *symbol;
+
+	symbol_name.name = name;
+	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
+
+	/* The walk holds the object of the handle alone at first. */
+	object->lookup_mark = lookup_generation;
+	object->lookup_next = NULL;
+	last = object;
+
+	/* Takes each object of the walk, those added by the loop included. */
+	for (current = object; current != NULL; current = current->lookup_next) {
+		/* Stops at the first definition. */
+		symbol = lookup_for_request(current, &symbol_name, version);
+		if (symbol != NULL) {
+			*found = 1;
+			address = symbol_value(current, symbol);
+			return address;
+		}
+
+		/* Adds the libraries it names to the end of the walk. */
+		last = lookup_walk_extend(current, last);
+	}
+
+	/* None of them defines the name. */
+	return 0;
+}
+
+/*
+ * Puts the libraries an object names at the end of a walk, in the order it
+ * names them, once however many objects name one, and returns the walk's new
+ * end.
+ */
+static struct rtld_object *
+lookup_walk_extend(
+	struct rtld_object *current,
+	struct rtld_object *last)
+{
+	struct rtld_object *needed;
 	unsigned i;
 
-	/* Checks the current object. */
-	if (object == NULL || !object->active || object->unloading)
+	/* Takes each library the object names. */
+	for (i = 0; i < current->needed_count; i++) {
+		/* Passes over one that is in the walk already, or on its way out. */
+		needed = current->needed[i];
+		if (!needed->active ||
+		    needed->unloading ||
+		    needed->lookup_mark == lookup_generation)
+			continue;
 
-		/* Reports successful completion. */
-		return 0;
+		/* Puts it after the last one. */
+		needed->lookup_mark = lookup_generation;
+		needed->lookup_next = NULL;
+		last->lookup_next = needed;
+		last = needed;
+	}
 
-	/* Visits each object once in this walk (WS140 D5). */
-	if (object->lookup_mark == lookup_generation)
-		return 0;
+	/* The last object of the walk now. */
+	return last;
+}
+
+/*
+ * Links an object and everything it needs, breadth first, through lookup_next:
+ * the group of a dlopen() of the object.  The list holds until the next walk
+ * starts.  The caller holds the loader lock.
+ */
+static void
+lookup_group(
+	struct rtld_object *object)
+{
+	struct rtld_object *current;
+	struct rtld_object *last;
+
+	/* The walk holds the object alone at first. */
+	lookup_generation_next();
 	object->lookup_mark = lookup_generation;
-	symbol = lookup_in_object_version(object, name, version);
+	object->lookup_next = NULL;
+	last = object;
 
-	/* Handles the symbol availability. */
-	if (symbol != NULL) {
-		*found = 1;
-		/* Obtains the symbol value result. */
-		function_result = symbol_value(object, symbol);
+	/* Takes each object of the walk, those added by the loop included. */
+	for (current = object; current != NULL; current = current->lookup_next)
+		last = lookup_walk_extend(current, last);
+}
 
-		/* Returns the computed result. */
-		return function_result;
+/*
+ * Adds an object at the end of the global scope, unless it is there already.
+ * The loader is searched after every scope, never at a place in one.
+ */
+static void
+global_scope_add(
+	struct rtld_object *object)
+{
+	/* Leaves the loader out, even when a program opens it by name. */
+	if (object == interpreter_object)
+		return;
+
+	/* One already there keeps its place. */
+	if (object->global)
+		return;
+
+	/* Links it after the last one, or makes it the first. */
+	object->global = 1;
+	object->global_next = NULL;
+	if (global_last != NULL)
+		global_last->global_next = object;
+	else
+		global_first = object;
+	global_last = object;
+}
+
+/*
+ * Adds an object and what it needs to the global scope, breadth first.  It
+ * starts a walk, so it may not be called while relocation_group is set.
+ */
+static void
+global_scope_add_group(
+	struct rtld_object *object)
+{
+	struct rtld_object *member;
+
+	/* Links the group, then takes each object of it in order. */
+	lookup_group(object);
+	for (member = object; member != NULL; member = member->lookup_next)
+		global_scope_add(member);
+}
+
+/*
+ * Takes an object out of the global scope, if it is there.
+ */
+static void
+global_scope_remove(
+	struct rtld_object *object)
+{
+	struct rtld_object *current;
+	struct rtld_object *previous;
+
+	/* One that never joined has no place to leave. */
+	if (!object->global)
+		return;
+
+	/* Finds the object before it, none for the first. */
+	previous = NULL;
+	for (current = global_first; current != object; current = current->global_next)
+		previous = current;
+
+	/* Links the objects around it to each other. */
+	if (previous != NULL)
+		previous->global_next = object->global_next;
+	else
+		global_first = object->global_next;
+	if (global_last == object)
+		global_last = previous;
+
+	object->global = 0;
+	object->global_next = NULL;
+}
+
+/*
+ * Finds the definition a reference binds to: the first in the global scope,
+ * then, while dlopen() binds what it loaded, the first in its group.  The
+ * loader's own definitions are left to the caller.  *owner is set to the object
+ * of the definition when there is one.  The caller holds the loader lock, or no
+ * other thread exists yet.
+ */
+static Elf_Sym *
+find_definition(
+	struct rtld_symbol_name *symbol_name,
+	const char *version,
+	struct rtld_object **owner)
+{
+	struct rtld_object *object;
+	Elf_Sym *symbol;
+
+	/* The global scope, in its order. */
+	for (object = global_first; object != NULL; object = object->global_next) {
+		symbol = lookup_for_reference(object, symbol_name, version);
+		if (symbol != NULL) {
+			*owner = object;
+			return symbol;
+		}
 	}
 
-	/* Process each remaining element. */
-	for (i = 0; i < object->needed_count; i++) {
-		value = lookup_handle_graph(object->needed[i], name,
-				      version, found);
+	/* Then the group of the dlopen(), which is empty at any other time. */
+	for (object = relocation_group; object != NULL; object = object->lookup_next) {
+		/* The global scope was searched already, and the loader comes last. */
+		if (object->global || object == interpreter_object)
+			continue;
 
-		/* Handles the found condition. */
-		if (*found)
-			return value;
+		symbol = lookup_for_reference(object, symbol_name, version);
+		if (symbol != NULL) {
+			*owner = object;
+			return symbol;
+		}
 	}
 
-	/* Reports successful completion. */
-	return 0;
+	/* No object of the scopes defines it. */
+	return NULL;
 }
 
 /* Supports the bootstrap relative operation. */

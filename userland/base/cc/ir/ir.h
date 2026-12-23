@@ -88,10 +88,11 @@ enum ir_ext {
  */
 struct ir_agg {
 	uint64_t size;
-	unsigned align;
+	unsigned align;			/* the alignment of the objects, which bounds the width of the accesses to them */
 	unsigned leaf_count;
 	const struct ir_agg_leaf *leaves;	/* module arena */
 	unsigned flags;			/* IR_AGG_* */
+	unsigned abi_align;		/* the alignment the calling conventions place the value by: the natural alignment of a struct or union, at least align */
 };
 
 /*
@@ -250,7 +251,7 @@ struct ir_asm {
  * target's table, m, i, n and the digits.  The text form of the IR reads
  * these; which of them a target allows is the table's (ir_asm_target).
  */
-#define IR_ASM_LETTERS		"rabcdSDxfwmin0123456789"
+#define IR_ASM_LETTERS		"rabcdSDQxfwmin0123456789"
 
 /*
  * Whether the asm may clobber a register.
@@ -750,7 +751,7 @@ void ir_data_add_reloc(struct ir_module *module, struct ir_data *data, uint64_t 
  *
  * The leaves are copied and sorted by offset (equal offsets by type); an
  * aggregate larger than 64 bytes keeps no leaves.  leaves may be NULL when
- * leaf_count is 0.
+ * leaf_count is 0.  abi_align is set to align.
  */
 const struct ir_agg *ir_agg_new(struct ir_module *module, uint64_t size, unsigned align, unsigned leaf_count, const struct ir_agg_leaf *leaves);
 

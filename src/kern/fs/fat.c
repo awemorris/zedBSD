@@ -213,6 +213,14 @@ struct fat_mount_state {
 	uint8_t read_only;
 	uint8_t direct_io;
 	uint8_t used;
+
+	/*
+	 * How many times a volume that stopped taking writes has given up
+	 * something it had not written, and the count the last sync saw.  A
+	 * sync reports EIO when the two differ.  The mount lock protects both.
+	 */
+	uint32_t lost_count;
+	uint32_t lost_synced;
 };
 
 /*
@@ -245,6 +253,12 @@ struct fat_file_state {
 	 */
 	time_t pending_atime;
 	time_t pending_mtime;
+
+	/*
+	 * The mount's lost_count this open file last saw; its fsync and close
+	 * report EIO when the two differ.  The mount lock protects it.
+	 */
+	uint32_t lost_seen;
 	uint8_t directory_dirty;
 	uint8_t pending_close;
 	uint8_t used;
@@ -739,6 +753,10 @@ static int fat_fsync(struct file *);
 static int fat_fsync_directory(struct file *);
 static int fat_close_file(struct file *);
 static int fat_flush_pending_closes(struct fat_mount_state *);
+static void fat_give_up(struct fat_mount_state *mount_state);
+static int fat_report_loss(const struct fat_mount_state *mount_state, uint32_t *seen);
+static struct fat_file_state *fat_pending_close(const struct fat_mount_state *mount_state, uint32_t lba, uint16_t offset, const struct fat_file_state *except);
+static void fat_file_slot_release(struct fat_file_state *slot);
 static void set_inode_ops(struct inode *inode);
 static int fat_sector_images_commit(struct fat_mount_state *filesystem,
 	struct fat_sector_change *slots, unsigned used, uint32_t publish_lba);
@@ -1328,7 +1346,11 @@ fat_sectors_write(
 	return 0;
 }
 
-/* Writes the one cached sector back when it has been changed. */
+/*
+ * Writes the one cached sector back when it has been changed.  A volume that
+ * takes no more writes drops the change instead and counts it as lost, so that
+ * other sectors can still be read.
+ */
 static int
 fat_engine_flush(
 	struct fat_mount_state *filesystem)
@@ -1342,6 +1364,15 @@ fat_engine_flush(
 	/* A cached sector that was never changed is already on the volume. */
 	if (!filesystem->sector_cache_dirty)
 		return 0;
+
+	/* A change that can never be written is given up. */
+	if (filesystem->read_only) {
+		fat_engine_invalidate(filesystem);
+		filesystem->lost_count++;
+
+		/* Succeeded: the cache no longer owes the volume anything. */
+		return 0;
+	}
 
 	/* Writes the one cached sector back where it came from. */
 	result = fat_sector_write(filesystem, filesystem->sector_cache_lba,
@@ -5924,9 +5955,11 @@ fat_raw_flush_file(
 	struct fat_file_state *file)
 {
 	struct fat_file_state *state = file;
+	struct fat_file_state *older;
 	uint8_t *sector;
 	uint8_t *record;
 	time_t stored_mtime;
+	unsigned long irq;
 	int due;
 	int error;
 
@@ -5942,8 +5975,12 @@ fat_raw_flush_file(
 	/* Asks whether the record owes a newer modification time. */
 	due = fat_file_time_due(file);
 
+	/* A failed close of the same record left something older than this. */
+	older = fat_pending_close(file->mount, state->directory_lba,
+		state->directory_offset, state);
+
 	/* Nothing more is due once the entry is clean and its time current. */
-	if (!state->directory_dirty && !due)
+	if (!state->directory_dirty && !due && older == NULL)
 		return 0;
 
 	/*
@@ -5999,6 +6036,15 @@ fat_raw_flush_file(
 		return error;
 
 	state->directory_dirty = 0;
+
+	/* The record now holds newer state than the failed close still owed. */
+	if (older != NULL) {
+		irq = spin_lock_irqsave(&fat_pool_lock);
+
+		fat_file_slot_release(older);
+
+		spin_unlock_irqrestore(&fat_pool_lock, irq);
+	}
 
 	/* Remembers the time the record now holds. */
 	if (state->owner != NULL)
@@ -6847,7 +6893,9 @@ fat_raw_truncate(
 	/*
 	 * Publishes the shorter record before the chain is cut, so that no
 	 * failure leaves a size its chain does not hold: a chain longer than
-	 * the size is harmless.
+	 * the size is harmless.  fat_raw_set_cluster() makes what was written
+	 * before it durable before it changes the table, so the shorter record
+	 * reaches the disk first.
 	 */
 	result = fat_raw_flush_file(file);
 
@@ -6858,7 +6906,11 @@ fat_raw_truncate(
 	}
 
 	if (result != 0) {
-		/* Puts the record back; the chain is still whole. */
+		/*
+		 * Puts the record back over the whole chain.  When the table
+		 * could not be put back either, the volume takes no more
+		 * writes and the shorter record stays.
+		 */
 		rollback = fat_raw_restore_directory(file, old_first, old_size,
 			old_directory_dirty);
 
@@ -7352,6 +7404,14 @@ fat_raw_insert_entry(
 							   free_lba,
 							   free_offset,
 							   saved);
+
+		/* A record put back in the cached sector is written out later. */
+		if (rollback != 0 &&
+		    filesystem->sector_cache_dirty &&
+		    filesystem->sector_cache_lba == free_lba)
+			return result;
+
+		/* A sector that could not be put back stops the volume. */
 		if (rollback != 0)
 			filesystem->read_only = 1;
 
@@ -7932,6 +7992,14 @@ fat_raw_update_dotdot(
 	/* Puts the record back when it could not be published. */
 	rollback = fat_raw_restore_directory_entry(filesystem, lba, offset,
 		saved);
+
+	/* A record put back in the cached sector is written out later. */
+	if (rollback != 0 &&
+	    filesystem->sector_cache_dirty &&
+	    filesystem->sector_cache_lba == lba)
+		return result;
+
+	/* A sector that could not be put back stops the volume. */
 	if (rollback != 0)
 		filesystem->read_only = 1;
 
@@ -7990,7 +8058,7 @@ fat_raw_restore_entry_payload(
 	return 0;
 }
 
-/* Takes back the records a rename had written at its destination. */
+/* Takes back what a rename wrote at its destination, or stops the volume. */
 static FAT_MUTATION void
 fat_raw_rename_rollback_destination(
 	struct fat_mount_state *filesystem,
@@ -8000,18 +8068,33 @@ fat_raw_rename_rollback_destination(
 	int replacing,
 	const uint8_t target[32])
 {
+	int error;
+
 	/* A rename that replaced a name puts the old one back. */
 	if (replacing) {
-		(void)fat_raw_restore_entry_payload(filesystem,
-						    lba,
-						    offset,
-						    target);
+		error = fat_raw_restore_entry_payload(filesystem,
+						      lba,
+						      offset,
+						      target);
 	} else {
-		(void)fat_raw_delete_location(filesystem,
-					      parent,
-					      lba,
-					      offset);
+		error = fat_raw_delete_location(filesystem,
+						parent,
+						lba,
+						offset);
 	}
+
+	/* A record put back in the cached sector is written out later. */
+	if (error == 0 ||
+	    (replacing &&
+	     filesystem->sector_cache_dirty &&
+	     filesystem->sector_cache_lba == lba))
+		return;
+
+	/*
+	 * Two names that are left on one chain must not be changed again:
+	 * removing either would free the clusters the other still points at.
+	 */
+	filesystem->read_only = 1;
 }
 
 /* Reports a path's last component as the volume itself stores it. */
@@ -8274,12 +8357,15 @@ fat_raw_rename(
 					 old_lba,
 					 old_offset);
 	if (result != 0) {
+		rollback = 0;
+
 		/* Puts the dot-dot record back when the removal failed. */
 		if ((source[11] & 0x10U) != 0 &&
 		    old_parent.first_cluster != new_parent.first_cluster) {
-			(void)fat_raw_update_dotdot(filesystem,
-						    source_cluster,
-						    old_parent.first_cluster);
+			rollback = fat_raw_update_dotdot(
+				filesystem,
+				source_cluster,
+				old_parent.first_cluster);
 		}
 
 		/*
@@ -8292,6 +8378,10 @@ fat_raw_rename(
 						    new_offset,
 						    replacing,
 						    target);
+
+		/* A dot-dot left on the wrong parent stops the volume too. */
+		if (rollback != 0)
+			filesystem->read_only = 1;
 	} else if (renamed != NULL) {
 		renamed->lba = new_lba;
 		renamed->offset = new_offset;
@@ -9573,6 +9663,7 @@ fat_make_inode(
 	struct fat_inode_info *info;
 	struct fat_inode_slot *slot;
 	struct fat_mount_state *state;
+	struct fat_file_state *pending;
 	struct inode *inode;
 	ino_t ino = fat_ino(lba, offset);
 	int error = inode_get(mountp, ino, result);
@@ -9640,6 +9731,23 @@ fat_make_inode(
 
 	fat_metadata_apply(mountp, path, inode);
 	fat_load_inode_times(mountp, inode, lba, offset);
+
+	/* A record a failed close could not write is newer than the volume. */
+	pending = NULL;
+	if (state != NULL && inode->i_type == INODE_REG)
+		pending = fat_pending_close(state, lba, offset, NULL);
+
+	/* The inode takes the size, chain and times the record still owes. */
+	if (pending != NULL) {
+		inode->i_size = (off_t)pending->size;
+		info->fi_first_cluster = pending->first_cluster;
+		inode->i_atime.tv_sec = pending->pending_atime;
+		inode->i_mtime.tv_sec = pending->pending_mtime;
+
+		/* The change time is never older than the modification. */
+		if (inode->i_ctime.tv_sec < inode->i_mtime.tv_sec)
+			inode->i_ctime.tv_sec = inode->i_mtime.tv_sec;
+	}
 
 	*result = inode;
 
@@ -10143,6 +10251,142 @@ fat_setattr(
 	return 0;
 }
 
+/*
+ * Gives up everything a volume that takes no more writes still owes, so that
+ * it can be read and unmounted.  The mount lock is held.
+ */
+static void
+fat_give_up(
+	struct fat_mount_state *mount_state)
+{
+	struct fat_file_state *slot;
+	unsigned long irq;
+	unsigned i;
+	int lost;
+
+	/* A volume that still takes writes owes them. */
+	if (!mount_state->read_only)
+		return;
+
+	/* The changed sector goes first; the flush counts it by itself. */
+	(void)fat_engine_flush(mount_state);
+
+	/* The chains that waited to be freed stay taken. */
+	lost = 0;
+	if (mount_state->pending_orphan_count != 0U) {
+		mount_state->pending_orphan_count = 0;
+		kern_memset(mount_state->pending_orphans, 0,
+			sizeof(mount_state->pending_orphans));
+		lost = 1;
+	}
+
+	irq = spin_lock_irqsave(&fat_pool_lock);
+
+	/* Drops what each open or closed file of this mount still owed. */
+	for (i = 0; i < FAT_FILE_MAX; i++) {
+		slot = &fat_files[i];
+
+		/* A slot of another mount, or an unused one, is left alone. */
+		if (!slot->used || slot->mount != mount_state)
+			continue;
+
+		/* A record a failed close left is gone with its slot. */
+		if (slot->pending_close) {
+			fat_file_slot_release(slot);
+			lost = 1;
+			continue;
+		}
+
+		/* An open file keeps its slot but owes nothing any more. */
+		if (slot->directory_dirty) {
+			slot->directory_dirty = 0;
+
+			/* An unlinked file had no record left to write. */
+			if (slot->owner != NULL && (slot->owner->i_flags & INODE_DEAD) == 0)
+				lost = 1;
+		}
+	}
+
+	spin_unlock_irqrestore(&fat_pool_lock, irq);
+
+	/* One loss is counted however many things went with it. */
+	if (lost)
+		mount_state->lost_count++;
+}
+
+/*
+ * Reports a loss the caller has not heard of yet, once.  The mount lock is
+ * held.
+ */
+static int
+fat_report_loss(
+	const struct fat_mount_state *mount_state,
+	uint32_t *seen)
+{
+	/* Nothing has been given up since the caller last looked. */
+	if (*seen == mount_state->lost_count)
+		return 0;
+
+	/* The caller is told of everything up to here at once. */
+	*seen = mount_state->lost_count;
+
+	/* Failed: a change that was accepted did not reach the volume. */
+	return EIO;
+}
+
+/*
+ * Finds the record a failed close still owes for a directory entry, or NULL.
+ * The mount lock is held, which keeps the slot as it is after the search.
+ */
+static struct fat_file_state *
+fat_pending_close(
+	const struct fat_mount_state *mount_state,
+	uint32_t lba,
+	uint16_t offset,
+	const struct fat_file_state *except)
+{
+	struct fat_file_state *slot;
+	struct fat_file_state *found;
+	unsigned long irq;
+	unsigned i;
+
+	found = NULL;
+	irq = spin_lock_irqsave(&fat_pool_lock);
+
+	/* One entry has at most one pending record, the newest. */
+	for (i = 0; i < FAT_FILE_MAX; i++) {
+		slot = &fat_files[i];
+
+		/* Only a pending slot, other than the caller's own. */
+		if (slot == except ||
+		    !slot->used ||
+		    !slot->pending_close)
+			continue;
+
+		/* And only the one of this mount's directory entry. */
+		if (slot->mount != mount_state ||
+		    slot->directory_lba != lba ||
+		    slot->directory_offset != offset)
+			continue;
+
+		found = slot;
+		break;
+	}
+
+	spin_unlock_irqrestore(&fat_pool_lock, irq);
+
+	/* Reports the slot, or that there is none. */
+	return found;
+}
+
+/* Gives an open-file slot back; the caller holds fat_pool_lock. */
+static void
+fat_file_slot_release(
+	struct fat_file_state *slot)
+{
+	kern_memset(slot, 0, sizeof(*slot));
+}
+
 /* Takes the open-file state this driver keeps beside a file. */
 static struct fat_file_state *
 fat_file_get(
@@ -10157,6 +10401,11 @@ fat_file_get(
 	/* A file already bound to a slot keeps the one it has. */
 	if (file->f_data != NULL)
 		return file->f_data;
+
+	/* A stopped volume gives up what it owes before a new open looks. */
+	mount_state = fat_mount_state(file->f_inode->i_mount);
+	fat_give_up(mount_state);
+
 	irq = spin_lock_irqsave(&fat_pool_lock);
 
 	/* Walks the fixed slots looking for one that is free. */
@@ -10178,7 +10427,6 @@ fat_file_get(
 		return NULL;
 
 	/* Opens the volume's file the kernel handle stands for. */
-	mount_state = fat_mount_state(file->f_inode->i_mount);
 	opened = fat_raw_open(mount_state, fat_path(file->f_inode), slot);
 	if (opened != 0) {
 		irq = spin_lock_irqsave(&fat_pool_lock);
@@ -10196,6 +10444,9 @@ fat_file_get(
 	 */
 	slot->size = (uint64_t)file->f_inode->i_size;
 	slot->first_cluster = fat_inode(file->f_inode)->fi_first_cluster;
+
+	/* What was lost before this open is not this file's to report. */
+	slot->lost_seen = mount_state->lost_count;
 	file->f_data = slot;
 
 	/* The open-file state the caller now holds. */
@@ -10792,10 +11043,12 @@ fat_close_file(
 	struct file *file)
 {
 	struct fat_file_state *state;
+	struct fat_file_state *older;
 	struct fat_mount_state *mount_state;
 	unsigned long irq;
 	int error;
 	int status_flags;
+	int writable;
 
 	/* A file whose inode is already gone has no mount to lock. */
 	state = file->f_data;
@@ -10812,9 +11065,16 @@ fat_close_file(
 	if (state != NULL) {
 		/* Only a writable file of a live inode owes the volume. */
 		status_flags = file_status_flags_get(file);
-		if (file_access_writable(status_flags) &&
+		writable = file_access_writable(status_flags);
+		if (writable &&
 		    file->f_inode != NULL &&
-		    (file->f_inode->i_flags & INODE_DEAD) == 0) {
+		    mount_state->read_only) {
+			/* Nothing is written; what was lost is told once. */
+			fat_give_up(mount_state);
+			error = fat_report_loss(mount_state, &state->lost_seen);
+		} else if (writable &&
+			   file->f_inode != NULL &&
+			   (file->f_inode->i_flags & INODE_DEAD) == 0) {
 			/* Writes out what the file still owed. */
 			error = fat_raw_flush_file(state);
 			if (error == 0)
@@ -10823,6 +11083,14 @@ fat_close_file(
 			   (file->f_inode->i_flags & INODE_DEAD) != 0) {
 			error = fat_engine_flush(
 				fat_mount_state(file->f_inode->i_mount));
+		}
+
+		/* A record kept for later replaces an older one of this entry. */
+		older = NULL;
+		if (error != 0) {
+			older = fat_pending_close(state->mount,
+				state->directory_lba, state->directory_offset,
+				state);
 		}
 
 		irq = spin_lock_irqsave(&fat_pool_lock);
@@ -10843,6 +11111,11 @@ fat_close_file(
 			 */
 			state->pending_atime = file->f_inode->i_atime.tv_sec;
 			state->pending_mtime = file->f_inode->i_mtime.tv_sec;
+
+			/* The older record of this entry has nothing to add. */
+			if (older != NULL)
+				fat_file_slot_release(older);
+
 			state->pending_close = 1;
 			state->owner = NULL;
 		} else {
@@ -10894,13 +11167,20 @@ fat_fsync(
 
 	/* A file that was never opened through this driver. */
 	state = fat_file_get(file);
-	if (state == NULL)
+	if (state == NULL) {
 		error = EIO;
-	else if (file->f_inode != NULL &&
-		 (file->f_inode->i_flags & INODE_DEAD) != 0)
+	} else if (mount_state->read_only) {
+		/* Nothing is written; what was lost is told once. */
+		fat_give_up(mount_state);
+		error = fat_report_loss(mount_state, &state->lost_seen);
+	} else if (file->f_inode != NULL &&
+		   (file->f_inode->i_flags & INODE_DEAD) != 0) {
 		error = fat_engine_flush(mount_state);
-	else
+	} else {
 		error = fat_raw_flush_file(state);
+	}
+
+	/* What was written is made durable. */
 	if (error == 0)
 		error = disk_sync(file->f_inode->i_mount->m_disk);
 
@@ -12400,6 +12680,9 @@ fat_sync_mount(
 
 	mutex_lock(&state->lock);
 
+	/* A stopped volume has nothing left to write. */
+	fat_give_up(state);
+
 	/* Deferred chains and pending closes are settled first. */
 	error = fat_drain_pending_orphans(state);
 	if (error == 0)
@@ -12452,6 +12735,10 @@ fat_sync_mount(
 		error = fat_engine_flush(state);
 	if (error == 0)
 		error = disk_sync(mountp->m_disk);
+
+	/* A sync that otherwise succeeded tells of a loss once. */
+	if (error == 0)
+		error = fat_report_loss(state, &state->lost_synced);
 
 	mutex_unlock(&state->lock);
 

@@ -1079,6 +1079,7 @@ sheets_external(
 	char header[BIND_ORIGIN_TEXT_MAX + 16];
 	int64_t begun;
 	int remote;
+	int refused;
 	int error;
 
 	/* A location loaded before in the same mode for the same origin, well or not, is not fetched again. */
@@ -1161,6 +1162,12 @@ sheets_external(
 			error = EINVAL;
 		if (error == 0)
 			error = sheets_cors_check(page, entry);
+		if (error == 0) {
+			refused = page_nosniff_judge(page->window, NET_FETCH_STYLE, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location,
+			    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length);
+			if (refused)
+				error = EINVAL;
+		}
 		if (error == 0)
 			error = sheets_parse(page, entry, response.body.data, response.body.length);
 		net_response_release(&response);
@@ -1542,6 +1549,8 @@ sheets_arrived(
 {
 	const struct net_response *response;
 	struct page_sheet *entry;
+	int refused;
+	int nosniff;
 	int error;
 
 	/* The sheet, which waits no longer. */
@@ -1563,7 +1572,18 @@ sheets_arrived(
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_cors_check(entry->page, entry);
-	if (error == 0 && entry->page->document->content == DOM_CONTENT_HTML &&
+
+	/* A response that forbids sniffing its type is a style sheet only as CSS. */
+	if (error == 0) {
+		refused = page_nosniff_judge(entry->page->window, NET_FETCH_STYLE, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
+		    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length);
+		if (refused)
+			error = EINVAL;
+	}
+
+	/* In a standards-mode HTML document a type it has is CSS; one that forbids sniffing was judged above. */
+	nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
+	if (error == 0 && !nosniff && entry->page->document->content == DOM_CONTENT_HTML &&
 	    entry->page->document->quirks != DOM_QUIRKS &&
 	    response->content_type.length != 0 &&
 	    !sheets_css_mime(&response->content_type))
@@ -1632,7 +1652,8 @@ page_sheets_preload_end(
  * Parses a sheet the view fetched ahead, with the checks of one that
  * arrived (sheets_arrived): the fetch succeeded with a 2xx status, a CORS
  * one's response lets the asking origin read it, and in a standards-mode
- * HTML document a Content-Type it has is CSS.  Returns EINVAL (EACCES for
+ * HTML document a Content-Type it has is CSS (a response that forbids sniffing
+ * has to be CSS in any document).  Returns EINVAL (EACCES for
  * CORS) for a sheet that fails them, or the parse's error.
  */
 static int
@@ -1641,6 +1662,8 @@ sheets_take_ahead(
 	struct page_sheet *entry,
 	const struct page_prefetched *ahead)
 {
+	int refused;
+	int nosniff;
 	int error;
 
 	/* Where it came from, and its response's headers. */
@@ -1653,7 +1676,18 @@ sheets_take_ahead(
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_cors_check(page, entry);
-	if (error == 0 && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
+
+	/* A response that forbids sniffing its type is a style sheet only as CSS. */
+	if (error == 0) {
+		refused = page_nosniff_judge(page->window, NET_FETCH_STYLE, ahead->final_url != NULL ? ahead->final_url : entry->location,
+		    wb_buffer_string(&ahead->mime), ahead->mime.length, (const char *)ahead->headers.data, ahead->headers.length);
+		if (refused)
+			error = EINVAL;
+	}
+
+	/* In a standards-mode HTML document a type it has is CSS; one that forbids sniffing was judged above. */
+	nosniff = page_policy_nosniff((const char *)ahead->headers.data, ahead->headers.length);
+	if (error == 0 && !nosniff && page->document->content == DOM_CONTENT_HTML && page->document->quirks != DOM_QUIRKS &&
 	    ahead->mime.length != 0 && !sheets_css_mime(&ahead->mime))
 		error = EINVAL;
 	if (error != 0)

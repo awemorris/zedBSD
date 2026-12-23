@@ -485,6 +485,9 @@ bind_frame_install(
 		host.frames_note = parent->host.frames_note;
 		host.node_rects = parent->host.node_rects;
 		host.fonts_load = parent->host.fonts_load;
+		host.fonts_declare = parent->host.fonts_declare;
+		host.fonts_drop = parent->host.fonts_drop;
+		host.fonts_state = parent->host.fonts_state;
 		host.user_agent = parent->host.user_agent;
 		host.checkpoint = parent->host.checkpoint;
 		host.node_inserted = parent->host.node_inserted;
@@ -494,6 +497,7 @@ bind_frame_install(
 		host.child_scroll_to = parent->host.child_scroll_to;
 		host.snap_place = parent->host.snap_place;
 		host.scroll_rest = parent->host.scroll_rest;
+		host.scroll_script = parent->host.scroll_script;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
 

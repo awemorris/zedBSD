@@ -524,13 +524,14 @@ x64_mnemonic(
 /*
  * Writes an inline assembly statement: nothing for an empty text; else a
  * tab, the text (expanded unless basic: %% is one %, and an optional
- * modifier k, q, w, b or c and an operand number write that operand) and
- * a newline unless the text already ends with one.
+ * modifier k, q, w, b, h or c and an operand number write that operand)
+ * and a newline unless the text already ends with one.  h is the high 8-bit
+ * name (%ah); the lowering refuses a register that has none.
  *
  * Values referenced: GCC 14 manual, gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc/
  * Extended-Asm.html (the public user documentation, not code: %% and %N
  * in the template, and "x86 Operand Modifiers") (k: the 32-bit name, q: the 64-bit name, w: the 16-bit name,
- * b: the low 8-bit name, c: a constant without '$').
+ * b: the low 8-bit name, h: the high 8-bit name, c: a constant without '$').
  */
 void
 x64_emit_asm(
@@ -585,7 +586,7 @@ x64_emit_asm(
 
 		/* Otherwise an optional modifier letter and an operand number follow. */
 		modifier = '\0';
-		if (text[position] == 'k' || text[position] == 'q' || text[position] == 'w' || text[position] == 'b' || text[position] == 'c') {
+		if (text[position] == 'k' || text[position] == 'q' || text[position] == 'w' || text[position] == 'b' || text[position] == 'h' || text[position] == 'c') {
 			modifier = text[position];
 			position++;
 		}
@@ -606,6 +607,14 @@ x64_emit_asm(
 
 		/* A register is written at the size the modifier names, or at its own size. */
 		if (operand->kind == CG_ASM_REG) {
+			/* The high byte of ax, cx, dx or bx: the 16-bit name's first letter and "h". */
+			if (modifier == 'h') {
+				zc_buf_putc(out, '%');
+				zc_buf_putc(out, x64_register_name(operand->reg, 2)[0]);
+				zc_buf_putc(out, 'h');
+				continue;
+			}
+
 			size = operand->size;
 			if (modifier == 'k')
 				size = 4;

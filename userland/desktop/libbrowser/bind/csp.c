@@ -682,6 +682,7 @@ csp_check_run(
 	const struct csp_kind *kind;
 	const struct csp_entry *entry;
 	size_t index;
+	size_t count;
 	size_t answered;
 	int position;
 	int permitted;
@@ -708,8 +709,11 @@ csp_check_run(
 	error = 0;
 	answered = 0;
 
-	/* Asks each policy in turn. */
-	for (index = 0; index < window->csp_count && error == 0; index++) {
+	/* Asks each policy in turn: those added after the action was judged are left out when the request says so. */
+	count = window->csp_count;
+	if (request->policies != 0 && request->policies < count)
+		count = request->policies;
+	for (index = 0; index < count && error == 0; index++) {
 		policy = window->csp[index];
 
 		/* The directive that answers this kind of action; a policy that has none allows it. */
@@ -732,10 +736,12 @@ csp_check_run(
 		if (trusted != NULL && !policy->report_only)
 			*trusted = 0;
 
-		/* A violation is told to the console and to the page. */
-		error = csp_report(&check, policy, kind, position);
-		if (error != 0)
-			break;
+		/* A violation is told to the console and to the page, unless the request asks quietly. */
+		if (!request->quiet) {
+			error = csp_report(&check, policy, kind, position);
+			if (error != 0)
+				break;
+		}
 
 		/* Only a policy that enforces stops the action; the first one says which directive did. */
 		if (policy->report_only)

@@ -264,11 +264,13 @@ software_items(
 			continue;
 		}
 
-		/* A filtered group: what is inside is painted apart, filtered and laid over the page.  A group that changes nothing is only its items. */
+		/* A filtered group: what is inside is painted apart, filtered and laid over the page.  A group that changes nothing, or that holds a video a layer shows, is only its items. */
 		if (item->kind == PAINT_GROUP) {
 			if (!paint_group_draws(item))
 				continue;
 			end = software_group_end(list, index, last);
+			if (paint_group_shows_layer(list, index, end, video))
+				continue;
 			error = software_group(list, text, index, end, scroll, bitmap, paint_clips_top(&clips), video, memo);
 			if (error != 0)
 				return error;
@@ -278,8 +280,10 @@ software_items(
 		if (item->kind == PAINT_GROUP_END || item->kind == PAINT_FRAME)
 			continue;
 
-		/* The filters of a backdrop-filter, over what is drawn so far. */
+		/* The filters of a backdrop-filter, over what is drawn so far (not over a layer's hole). */
 		if (item->kind == PAINT_BACKDROP) {
+			if (paint_video_hole_meets(item, item_scroll, video))
+				continue;
 			error = software_backdrop(bitmap, item, item_scroll, paint_clips_top(&clips));
 			if (error != 0)
 				return error;
@@ -3531,9 +3535,12 @@ software_image_run(
  * pixels: the item's rectangle as an image's is (its edges on whole
  * pixels), cut to the clip, and rounded inward to whole pixels, so that
  * what shows through is never more than the layer covers.  A video is
- * given one when the page lets a layer show it (layer_ok), the drawing
- * says the layer has a picture, the layer has no hole in this drawing yet
- * and there is room to record it.  The hole is recorded in the drawing's
+ * given one when the drawing says the layer has a picture, the layer has
+ * no hole in this drawing yet and there is room to record it.  Whether the
+ * page lets a layer show it (layer_ok) is not asked here: the page asks
+ * for a layer, and gives it up, by that; until the pictures come in the
+ * CPU's memory again the layer has the only picture of the time (the CPU's
+ * is from before the layer).  The hole is recorded in the drawing's
  * state with the share of the video's rectangle it shows.  Reports whether
  * a hole is made (the caller then paints it); otherwise the caller paints
  * the video black.
@@ -3561,8 +3568,8 @@ paint_video_hole(
 	size_t index;
 	int ready;
 
-	/* A drawing that shows no layer, or one the page does not allow. */
-	if (video == NULL || !item->layer_ok || video->count >= video->capacity)
+	/* A drawing that shows no layer, or has no room for its hole. */
+	if (video == NULL || video->count >= video->capacity)
 		return 0;
 
 	/* The layer has a picture, and no hole of its own yet. */
@@ -3618,6 +3625,82 @@ paint_video_hole(
 	layer->src_width = (double)layer->width / (double)(far_x - origin_x);
 	layer->src_height = (double)layer->height / (double)(far_y - origin_y);
 	return 1;
+}
+
+/*
+ * Tells whether an item (a backdrop filter) reaches into a hole the drawing
+ * made for a layer.  The filter has no pixels of the layer to work on, and
+ * would cover the layer by what it makes of the hole: it is not drawn, and
+ * the layer shows as it is until the page draws the video itself.  The
+ * item's edges are taken on whole pixels, as they are drawn and as a hole's
+ * are: a filter that only touches the video's edge is drawn.
+ */
+int
+paint_video_hole_meets(
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	const struct paint_video_state *video)
+{
+	const struct paint_video_layer *hole;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	size_t index;
+
+	/* A drawing without layers has no hole. */
+	if (video == NULL)
+		return 0;
+
+	/* The item's edges on whole pixels. */
+	left = floorf(layout_to_px(item->x) + 0.5f);
+	top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
+	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+
+	/* Its rectangle against each hole's. */
+	for (index = 0; index < video->count; index++) {
+		hole = &video->layers[index];
+		if (left < (float)(hole->x + hole->width) && (float)hole->x < right &&
+		    top < (float)(hole->y + hole->height) && (float)hole->y < bottom)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether a group (the items after start, up to end) holds a video
+ * whose layer has a picture.  The group is then only its items: drawn apart
+ * it could not hold the hole.  A group that is turned or moved is drawn
+ * apart all the same (its items are not where it shows them).
+ */
+int
+paint_group_shows_layer(
+	const struct paint_list *list,
+	size_t start,
+	size_t end,
+	const struct paint_video_state *video)
+{
+	const struct paint_item *item;
+	size_t index;
+	size_t layer;
+
+	/* A drawing without layers, or a group with a transform. */
+	item = wb_vector_at(&list->items, start);
+	if (video == NULL || video->ready_count == 0U || item->transformed)
+		return 0;
+
+	/* Each video in it. */
+	for (index = start + 1U; index < end; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind != PAINT_VIDEO)
+			continue;
+		for (layer = 0; layer < video->ready_count; layer++) {
+			if (video->ready[layer] == item->layer)
+				return 1;
+		}
+	}
+	return 0;
 }
 
 /*
@@ -3698,13 +3781,19 @@ software_video(
 	int y;
 	uint32_t *pixel;
 	float cover;
+	float opacity;
 
-	/* The hole: (0, 0, 0, 0) inside the rounded corners of the clip, the page kept outside them, and faded by the share cut in between. */
+	/*
+	 * The hole: (0, 0, 0, 0) inside the rounded corners of the clip, the page kept outside them, and faded by the share cut in
+	 * between.  A translucent video's hole keeps the page by what the video lets through, so that the layer shows through as
+	 * the video would over the page.
+	 */
 	if (paint_video_hole(item, scroll_y, clip, video, &first_x, &first_y, &last_x, &last_y)) {
+		opacity = (float)(item->color >> 24) / 255.0f;
 		for (y = first_y; y < last_y && y < bitmap->height; y++) {
 			for (x = first_x; x < last_x && x < bitmap->width; x++) {
 				pixel = &bitmap->pixels[(size_t)y * (size_t)bitmap->width + (size_t)x];
-				cover = clip->round_count > 0 ? paint_clip_cover(clip, x, y) : 1.0f;
+				cover = clip->round_count > 0 ? opacity * paint_clip_cover(clip, x, y) : opacity;
 				*pixel = cover >= 1.0f ? 0U : software_fade(*pixel, 1.0f - cover);
 			}
 		}

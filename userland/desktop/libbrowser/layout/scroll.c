@@ -11,11 +11,11 @@
  * flow are placed, the content of each container moves against the container
  * by the distance it is scrolled.  The container's own box, its border and
  * its clip stay.  Lines the container holds itself (its inline content) are
- * placed from its content box, so they are moved on their own.  A box out of the flow moves with the container when its
- * containing block is the container or inside it; one placed against
- * something outside does not.  A box that is placed by an anchor follows the
- * scroll of the scroll containers the anchor is in, except the ones its
- * containing block is in too.  A container cannot stay scrolled past the end
+ * placed from its content box, so they are moved on their own.  A box out of
+ * the flow moves with the container when its containing block is the container
+ * or inside it; one placed against something outside does not.  A box that is
+ * placed by an anchor follows the scroll of the scroll containers the anchor
+ * is in, except the ones its containing block is in too.  A container cannot stay scrolled past the end
  * of what it scrolls over (its box grew, or its content shrank): the distance
  * is held within that as the content is moved, and the tree records the
  * element's place for the page to write back.
@@ -32,10 +32,31 @@
 /* The most nested boxes searched. */
 #define SCROLL_DEPTH	256
 
-static void scroll_lines_overflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+/*
+ * One measure of what a box scrolls over (layout_scroll_measure): the box
+ * measured, how far its content is already moved by the scroll, the start
+ * sides nothing is scrolled before, and what has been found so far (limit and
+ * reach are indexed by CSS_*).  It lives on the measure's stack.
+ */
+struct scroll_measure {
+	const struct layout_box *first;
+	layout_unit moved_x;
+	layout_unit moved_y;
+	layout_unit limit[4];
+	layout_unit reach[4];
+};
+
+static void scroll_lines_overflow(const struct layout_box *box, int unmoved, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void scroll_widen(layout_unit x0, layout_unit y0, layout_unit x1, layout_unit y1, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void scroll_cover(struct scroll_measure *measure, const struct layout_box *child, int depth);
+static void scroll_child(const struct layout_box *child, struct scroll_measure *measure, const struct layout_box *within, int lines, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void scroll_inflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static int scroll_placed_measured(const struct layout_box *box, const struct layout_box *first);
 static int scroll_placed_inside(const struct layout_box *box, const struct layout_box *root);
-static void scroll_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
-static void scroll_overflow_below(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void scroll_placed(const struct layout_box *box, struct scroll_measure *measure, const struct layout_box *within, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void scroll_escapes(const struct layout_box *apart, const struct layout_box *at, struct scroll_measure *measure, const struct layout_box *within, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void scroll_overflow(const struct layout_box *box, struct scroll_measure *measure, const struct layout_box *within, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void scroll_overflow_below(const struct layout_box *box, struct scroll_measure *measure, const struct layout_box *within, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static int scroll_collect(const struct layout_tree *tree, const struct layout_box *box, struct wb_vector *containers, int depth);
 static void scroll_shift(struct layout_box *box, const struct layout_box *root, layout_unit dx, layout_unit dy, int self, int depth);
 static int scroll_inside(const struct layout_box *box, const struct layout_box *ancestor);
@@ -102,12 +123,18 @@ layout_scroll_apply(
 }
 
 /*
- * Finds what a block scrolls over: its padding box, and its content's
- * overflow with the padding at the far sides; overflow before the start
- * of a block container cannot be scrolled to, a flex or grid container's
- * can.  moved_x and moved_y are how far the content is already moved by the
- * scroll (positive: left and up), so that the place before the scroll is
- * what is measured.
+ * Finds what a block scrolls over, as Chromium does: its padding box; what
+ * the boxes and lines inside it cover, with no padding or margin; and, for a
+ * box that scrolls, the places its own lines and children take in its flow,
+ * with their margins and its padding around them.  A box out of the flow counts
+ * as a child of its containing block: what is between them does not clip it,
+ * and one a scroller contains is cut at the start sides on its own (one the
+ * document's root contains is cut together with the root's box).
+ * Overflow before the start of a block container cannot be scrolled to, a flex
+ * or grid container's can.  moved_x and moved_y are how far the content is
+ * already moved by the scroll (positive: left and up), so that the place
+ * before the scroll is what is measured.
+ * https://drafts.csswg.org/css-overflow-3/#scrollable
  */
 void
 layout_scroll_measure(
@@ -124,6 +151,14 @@ layout_scroll_measure(
 	layout_unit top;
 	layout_unit right;
 	layout_unit bottom;
+	layout_unit flow_left;
+	layout_unit flow_top;
+	layout_unit flow_right;
+	layout_unit flow_bottom;
+	struct scroll_measure measure;
+	const struct layout_box *child;
+	int measured;
+	int scrolls;
 	int flex;
 	int rtl;
 	int wrap_reverse;
@@ -136,28 +171,14 @@ layout_scroll_measure(
 	pad_right = pad_left + first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT];
 	pad_bottom = pad_top + first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM];
 
-	/* The content, with the padding around it. */
-	left = pad_right;
-	top = pad_bottom;
-	right = pad_left;
-	bottom = pad_top;
-	scroll_overflow(first, first, 0, &left, &top, &right, &bottom);
-
-	/* The content is moved by the scroll: its place before is what is measured. */
-	if (right > left) {
-		left += moved_x;
-		right += moved_x;
-		top += moved_y;
-		bottom += moved_y;
-	}
-	if (right > left) {
-		left -= first->padding[CSS_LEFT];
-		right += first->padding[CSS_RIGHT];
-	}
-	if (bottom > top) {
-		top -= first->padding[CSS_TOP];
-		bottom += first->padding[CSS_BOTTOM];
-	}
+	/* No side cuts anything until the flow's start is known. */
+	measure.first = first;
+	measure.moved_x = moved_x;
+	measure.moved_y = moved_y;
+	measure.limit[CSS_LEFT] = INT32_MIN;
+	measure.limit[CSS_TOP] = INT32_MIN;
+	measure.limit[CSS_RIGHT] = INT32_MAX;
+	measure.limit[CSS_BOTTOM] = INT32_MAX;
 
 	/*
 	 * A container scrolls only toward its end sides: a block's or a grid's
@@ -172,13 +193,13 @@ layout_scroll_measure(
 		/* The inline axis runs backward for rtl (and for sideways-lr, which is vertical-lr with its lines flowing upward). */
 		layout_scroll_flows(first->style, &extent->flip_x, &extent->flip_y);
 		if (extent->flip_x)
-			right = pad_right;
+			measure.limit[CSS_RIGHT] = pad_right;
 		else
-			left = pad_left;
+			measure.limit[CSS_LEFT] = pad_left;
 		if (extent->flip_y)
-			bottom = pad_bottom;
+			measure.limit[CSS_BOTTOM] = pad_bottom;
 		else
-			top = pad_top;
+			measure.limit[CSS_TOP] = pad_top;
 	} else if (flex && first->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 		rtl = first->style->direction == CSS_DIRECTION_RTL;
 		wrap_reverse = first->style->flex_wrap == CSS_FLEX_WRAP_REVERSE;
@@ -192,21 +213,66 @@ layout_scroll_measure(
 		extent->flip_x = reversed_x;
 		extent->flip_y = reversed_y;
 		if (reversed_x)
-			right = pad_right;
+			measure.limit[CSS_RIGHT] = pad_right;
 		else
-			left = pad_left;
+			measure.limit[CSS_LEFT] = pad_left;
 		if (reversed_y)
-			bottom = pad_bottom;
+			measure.limit[CSS_BOTTOM] = pad_bottom;
 		else
-			top = pad_top;
+			measure.limit[CSS_TOP] = pad_top;
 	}
-	if (left > pad_left)
+
+	/* The padding box is always scrolled over. */
+	measure.reach[CSS_LEFT] = pad_left;
+	measure.reach[CSS_TOP] = pad_top;
+	measure.reach[CSS_RIGHT] = pad_right;
+	measure.reach[CSS_BOTTOM] = pad_bottom;
+
+	/* What the box's own lines cover, and then each child with what is inside it, each cut at the start sides. */
+	scroll_cover(&measure, NULL, 0);
+	for (child = first->first_child; child != NULL; child = child->next) {
+		/* A box out of the flow counts when the measured box is its containing block. */
+		if (child->out_of_flow) {
+			measured = scroll_placed_measured(child, first);
+			if (!measured)
+				continue;
+		}
+		scroll_cover(&measure, child, 0);
+	}
+
+	/* What they reach, for the places of the flow to widen. */
+	left = measure.reach[CSS_LEFT];
+	top = measure.reach[CSS_TOP];
+	right = measure.reach[CSS_RIGHT];
+	bottom = measure.reach[CSS_BOTTOM];
+
+	/* A box that scrolls has the places of its flow too (one that only clips is none, nor the root or a body the viewport scrolls). */
+	scrolls = 0;
+	if ((first->style->overflow_x != CSS_OVERFLOW_VISIBLE && first->style->overflow_x != CSS_OVERFLOW_CLIP) ||
+	    (first->style->overflow_y != CSS_OVERFLOW_VISIBLE && first->style->overflow_y != CSS_OVERFLOW_CLIP))
+		scrolls = layout_clips(first);
+	flow_left = INT32_MAX;
+	flow_top = INT32_MAX;
+	flow_right = INT32_MIN;
+	flow_bottom = INT32_MIN;
+	if (scrolls)
+		scroll_inflow(first, &flow_left, &flow_top, &flow_right, &flow_bottom);
+
+	/* The flow's places, moved back by the scroll, with the padding around them. */
+	if (flow_left <= flow_right && flow_top <= flow_bottom) {
+		scroll_widen(flow_left + moved_x - first->padding[CSS_LEFT], flow_top + moved_y - first->padding[CSS_TOP],
+		    flow_right + moved_x + first->padding[CSS_RIGHT], flow_bottom + moved_y + first->padding[CSS_BOTTOM],
+		    &left, &top, &right, &bottom);
+	}
+
+	/* Nothing before the start sides is scrolled over. */
+	if (measure.limit[CSS_LEFT] != INT32_MIN)
 		left = pad_left;
-	if (top > pad_top)
+	if (measure.limit[CSS_TOP] != INT32_MIN)
 		top = pad_top;
-	if (right < pad_right)
+	if (measure.limit[CSS_RIGHT] != INT32_MAX)
 		right = pad_right;
-	if (bottom < pad_bottom)
+	if (measure.limit[CSS_BOTTOM] != INT32_MAX)
 		bottom = pad_bottom;
 
 	/* The size of what is scrolled over. */
@@ -600,10 +666,14 @@ scroll_lines(
 	}
 }
 
-/* Adds the extent of a block's lines (their fragments, where they are and where their relative offsets moved them from) to a rectangle. */
+/*
+ * Adds the extent of a block's lines to a rectangle: their fragments where their relative offsets moved them from, and,
+ * unless unmoved, where they are too.
+ */
 static void
 scroll_lines_overflow(
 	const struct layout_box *box,
+	int unmoved,
 	layout_unit *left,
 	layout_unit *top,
 	layout_unit *right,
@@ -641,36 +711,54 @@ scroll_lines_overflow(
 				x1 = x0 + fragment->width;
 				y1 = y0 + line->height;
 			}
-			if (x0 < *left)
-				*left = x0;
-			if (y0 < *top)
-				*top = y0;
-			if (x1 > *right)
-				*right = x1;
-			if (y1 > *bottom)
-				*bottom = y1;
+			if (!unmoved)
+				scroll_widen(x0, y0, x1, y1, left, top, right, bottom);
 
 			/* The line keeps the room of a fragment moved along it. */
 			layout_inline_offset(fragment->box, box, &dx, &dy);
 			if (fragment->box->kind == LAYOUT_REPLACED && box->vertical_inline == 0)
 				dx += fragment->box->transform_dx;
-			if (box->vertical_inline) {
-				*top = y0 - dx < *top ? y0 - dx : *top;
-				*bottom = y1 - dx > *bottom ? y1 - dx : *bottom;
-			} else {
-				*left = x0 - dx < *left ? x0 - dx : *left;
-				*right = x1 - dx > *right ? x1 - dx : *right;
-			}
+			if (box->vertical_inline)
+				scroll_widen(x0, y0 - dx, x1, y1 - dx, left, top, right, bottom);
+			else
+				scroll_widen(x0 - dx, y0, x1 - dx, y1, left, top, right, bottom);
 		}
 	}
 }
 
 /*
- * Tells whether a box out of the flow is placed in root or in a box inside
- * it; one placed in the initial containing block counts only for the
+ * Tells whether the measured box is the containing block of a box out of the
+ * flow: one placed in the initial containing block counts so only for the
  * document's root (whose overflow the viewport scrolls), and one fixed to
  * the viewport never does.
  */
+static int
+scroll_placed_measured(
+	const struct layout_box *box,
+	const struct layout_box *first)
+{
+	const struct layout_box *containing;
+	int fixed;
+
+	/* The measured box as the containing block. */
+	containing = layout_containing_box(box);
+	if (containing == first)
+		return 1;
+
+	/* Another box, or a box that is not the root when the initial containing block is. */
+	if (containing != NULL || first->parent != NULL)
+		return 0;
+
+	/* A box fixed to the viewport stays with the viewport. */
+	fixed = layout_fixed_to_viewport(box);
+	if (fixed)
+		return 0;
+
+	/* Succeeded: the root contains it. */
+	return 1;
+}
+
+/* Tells whether a box out of the flow is placed in root or in a box inside it. */
 static int
 scroll_placed_inside(
 	const struct layout_box *box,
@@ -678,10 +766,8 @@ scroll_placed_inside(
 {
 	const struct layout_box *up;
 
-	up = layout_containing_box(box);
-	if (up == NULL)
-		return root->parent == NULL && !layout_fixed_to_viewport(box);
-	for (; up != NULL; up = layout_above(up)) {
+	/* From its containing block up. */
+	for (up = layout_containing_box(box); up != NULL; up = layout_above(up)) {
 		if (up == root)
 			return 1;
 	}
@@ -689,40 +775,102 @@ scroll_placed_inside(
 }
 
 /*
- * Adds the border boxes of a box's children in the flow, its floats, and
- * the boxes out of the flow placed in root or in a box inside it (and their
- * descendants that do not clip) to a rectangle, finding those out of the
- * flow inside inline boxes too; a flex or grid item's margins count too.
- * What a transformed child covers counts where its transform puts it.  When
- * root scrolls, the place its child takes in the flow counts too, wherever the
- * child's offsets, transform or sticky move put it.
- * https://drafts.csswg.org/css-overflow-3/#scrollable
+ * Adds a box out of the flow where it counts.  One the measured box contains
+ * goes to the measure on its own.  Another goes to the rectangle when its
+ * containing block is inside the measured box, or inside within (the nearest
+ * box around that is gathered apart, NULL for none); one that neither holds is
+ * left to the walk of what escapes within.
  */
 static void
-scroll_overflow(
+scroll_placed(
 	const struct layout_box *box,
-	const struct layout_box *root,
+	struct scroll_measure *measure,
+	const struct layout_box *within,
 	int depth,
 	layout_unit *left,
 	layout_unit *top,
 	layout_unit *right,
 	layout_unit *bottom)
 {
-	int flip_x;
-	int flip_y;
+	const struct layout_box *holder;
+	int measured;
+	int inside;
+
+	/* The measured box's own: inside a box gathered apart, that box's walk of what escapes it adds it. */
+	measured = scroll_placed_measured(box, measure->first);
+	if (measured) {
+		if (within == NULL)
+			scroll_cover(measure, box, depth);
+		return;
+	}
+
+	/* One placed in a box inside what is being gathered. */
+	holder = measure->first;
+	if (within != NULL)
+		holder = within;
+	inside = scroll_placed_inside(box, holder);
+	if (inside)
+		scroll_child(box, measure, within, 0, depth, left, top, right, bottom);
+}
+
+/*
+ * Adds the boxes out of the flow below a box gathered apart (at: where the walk
+ * is) whose containing block is outside that box: its clip does not cut them
+ * and they are no content of it.
+ */
+static void
+scroll_escapes(
+	const struct layout_box *apart,
+	const struct layout_box *at,
+	struct scroll_measure *measure,
+	const struct layout_box *within,
+	int depth,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *right,
+	layout_unit *bottom)
+{
 	const struct layout_box *child;
-	layout_unit x0;
-	layout_unit y0;
-	layout_unit x1;
-	layout_unit y1;
-	layout_unit inner[4];
-	layout_unit dx;
-	layout_unit dy;
-	struct layout_paint_map map;
-	int items;
+	int inside;
+
+	/* Stops at the depth the layout stops at. */
+	if (depth > 64)
+		return;
+
+	/* Each box below: one that escapes is placed as a whole, the others may hold one (a fixed box in one placed inside). */
+	for (child = at->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow) {
+			inside = scroll_placed_inside(child, apart);
+			if (!inside) {
+				scroll_placed(child, measure, within, depth, left, top, right, bottom);
+				continue;
+			}
+		}
+
+		/* One that stays inside is looked through. */
+		scroll_escapes(apart, child, measure, within, depth + 1, left, top, right, bottom);
+	}
+}
+
+/*
+ * Adds what a box's lines and children cover to a rectangle: the border boxes
+ * of its children in the flow, its floats, and the boxes out of the flow that
+ * count there (scroll_placed), and of their descendants that do not clip,
+ * finding those out of the flow inside inline boxes too.
+ */
+static void
+scroll_overflow(
+	const struct layout_box *box,
+	struct scroll_measure *measure,
+	const struct layout_box *within,
+	int depth,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *right,
+	layout_unit *bottom)
+{
+	const struct layout_box *child;
 	int lines;
-	int mapped;
-	int scrolls;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > 64)
@@ -731,103 +879,295 @@ scroll_overflow(
 	/* The lines of text reach as far as their fragments do, past the block when they do not wrap. */
 	lines = box->children_inline || box->kind == LAYOUT_INLINE;
 	if (box->children_inline)
-		scroll_lines_overflow(box, left, top, right, bottom);
-	items = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
-	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
-
-	/* Whether the box is the scroll container measured (one that clips without scrolling is none). */
-	scrolls = 0;
-	if (box == root && root->style->overflow_x != CSS_OVERFLOW_CLIP && root->style->overflow_y != CSS_OVERFLOW_CLIP)
-		scrolls = layout_clips(root);
+		scroll_lines_overflow(box, 0, left, top, right, bottom);
 
 	/* What each child and what is inside it reach. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		/* A box out of the flow counts when it is placed in root or in a box inside it. */
-		if (child->out_of_flow && !scroll_placed_inside(child, root))
-			continue;
+		if (child->out_of_flow)
+			scroll_placed(child, measure, within, depth, left, top, right, bottom);
+		else
+			scroll_child(child, measure, within, lines, depth, left, top, right, bottom);
+	}
+}
 
-		/* Among lines the fragments count (a transformed replaced piece by its box below); an inline box may hold floats and boxes out of the flow. */
-		mapped = layout_paint_map(child, &map);
-		if (lines && !child->out_of_flow && child->floating == CSS_FLOAT_NONE && !mapped) {
-			if (child->kind == LAYOUT_INLINE)
-				scroll_overflow(child, root, depth + 1, left, top, right, bottom);
+/*
+ * Adds what one child of a box and what is inside it cover, where they are:
+ * a box of no width or height counts only when something inside it covers
+ * some area, a transformed one is mapped as a whole, and a sticky one counts
+ * where it is before its pin moved it.  A box that clips, and one of no width
+ * or height, is gathered apart: what escapes it goes past it to the rectangle.
+ * lines says that the child is among lines of text.
+ */
+static void
+scroll_child(
+	const struct layout_box *child,
+	struct scroll_measure *measure,
+	const struct layout_box *within,
+	int lines,
+	int depth,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *right,
+	layout_unit *bottom)
+{
+	struct layout_paint_map map;
+	layout_unit x0;
+	layout_unit y0;
+	layout_unit x1;
+	layout_unit y1;
+	layout_unit inner[4];
+	const struct layout_box *holder;
+	unsigned axes;
+	int apart;
+	int mapped;
+
+	/* Among lines the fragments count; an inline box may hold floats and boxes out of the flow. */
+	mapped = layout_paint_map(child, &map);
+	if (lines && !child->out_of_flow && child->floating == CSS_FLOAT_NONE && !mapped && child->kind == LAYOUT_INLINE) {
+		scroll_overflow(child, measure, within, depth + 1, left, top, right, bottom);
+		return;
+	}
+	if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK && child->kind != LAYOUT_REPLACED)
+		return;
+	x0 = child->x;
+	y0 = child->y;
+	x1 = x0 + child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
+	    child->border[CSS_RIGHT];
+	y1 = y0 + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] +
+	    child->border[CSS_BOTTOM];
+
+	/* A box that clips, or of no area, is gathered apart. */
+	axes = layout_clip_axes(child);
+	apart = 0;
+	if (axes != 0U)
+		apart = 1;
+	else if (x1 <= x0 || y1 <= y0)
+		apart = 1;
+	holder = within;
+	if (apart)
+		holder = child;
+
+	/* Its own border box, when it has an area, and what is inside it. */
+	inner[0] = INT32_MAX;
+	inner[1] = INT32_MAX;
+	inner[2] = INT32_MIN;
+	inner[3] = INT32_MIN;
+	if (x1 > x0 && y1 > y0)
+		scroll_widen(x0, y0, x1, y1, &inner[0], &inner[1], &inner[2], &inner[3]);
+	scroll_overflow_below(child, measure, holder, depth + 1, &inner[0], &inner[1], &inner[2], &inner[3]);
+
+	/* What escapes it is no content of it (nor cut, mapped or moved as it is). */
+	if (apart)
+		scroll_escapes(child, child, measure, within, depth, left, top, right, bottom);
+
+	/* A box with no area of its own or inside it counts for nothing. */
+	if (inner[0] >= inner[2] || inner[1] >= inner[3])
+		return;
+
+	/* A box of no area holding something is as long as it says (the height a list of placed rows gives a box of no width). */
+	scroll_widen(x0, y0, x1, y1, &inner[0], &inner[1], &inner[2], &inner[3]);
+
+	/* A transformed child: what it covers, mapped as a whole. */
+	if (mapped)
+		layout_map_bounds(&map, inner);
+
+	/* A sticky one is measured before its pin moved it and what is inside it. */
+	scroll_widen(inner[0] - child->sticky_dx, inner[1] - child->sticky_dy, inner[2] - child->sticky_dx, inner[3] - child->sticky_dy,
+	    left, top, right, bottom);
+}
+
+/*
+ * Adds to the measure what the measured box's own lines (child NULL) or one
+ * of the boxes it holds with what is inside it cover, moved back by the scroll
+ * and cut at the start sides; what the cut leaves nothing of counts on neither
+ * axis.
+ */
+static void
+scroll_cover(
+	struct scroll_measure *measure,
+	const struct layout_box *child,
+	int depth)
+{
+	const struct layout_box *first;
+	const struct layout_box *containing;
+	layout_unit x0;
+	layout_unit y0;
+	layout_unit x1;
+	layout_unit y1;
+	int lines;
+	int rooted;
+
+	/* What it covers. */
+	first = measure->first;
+	lines = first->children_inline || first->kind == LAYOUT_INLINE;
+	x0 = INT32_MAX;
+	y0 = INT32_MAX;
+	x1 = INT32_MIN;
+	y1 = INT32_MIN;
+	if (child != NULL)
+		scroll_child(child, measure, NULL, lines, depth, &x0, &y0, &x1, &y1);
+	else if (first->children_inline)
+		scroll_lines_overflow(first, 0, &x0, &y0, &x1, &y1);
+	if (x0 > x1 || y0 > y1)
+		return;
+
+	/* Where it is before the scroll, without what is past a start side. */
+	x0 += measure->moved_x;
+	x1 += measure->moved_x;
+	y0 += measure->moved_y;
+	y1 += measure->moved_y;
+	x0 = x0 > measure->limit[CSS_LEFT] ? x0 : measure->limit[CSS_LEFT];
+	y0 = y0 > measure->limit[CSS_TOP] ? y0 : measure->limit[CSS_TOP];
+	x1 = x1 < measure->limit[CSS_RIGHT] ? x1 : measure->limit[CSS_RIGHT];
+	y1 = y1 < measure->limit[CSS_BOTTOM] ? y1 : measure->limit[CSS_BOTTOM];
+
+	/*
+	 * Cutting a box on its own is a scroller's rule.  The root is no scroller: what it contains is cut together
+	 * with the root's box, so a box wholly before one start side still counts on the other axis.
+	 */
+	rooted = 0;
+	if (first->parent == NULL && child != NULL && child->out_of_flow) {
+		containing = layout_containing_box(child);
+		if (containing == first)
+			rooted = 1;
+	}
+
+	/* What the cut leaves nothing of counts on neither axis. */
+	if (!rooted && (x0 >= x1 || y0 >= y1))
+		return;
+
+	/* It is scrolled over. */
+	scroll_widen(x0, y0, x1, y1, &measure->reach[CSS_LEFT], &measure->reach[CSS_TOP], &measure->reach[CSS_RIGHT], &measure->reach[CSS_BOTTOM]);
+}
+
+/*
+ * Adds the places a box's own flow takes to a rectangle: its lines, or else the
+ * margin boxes of its children in the flow and floats, where they are before
+ * relative offsets, transforms and sticky pins move them.
+ */
+static void
+scroll_inflow(
+	const struct layout_box *box,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *right,
+	layout_unit *bottom)
+{
+	const struct layout_box *child;
+	const struct css_length *written;
+	size_t index;
+	int relative;
+	layout_unit x0;
+	layout_unit y0;
+	layout_unit x1;
+	layout_unit y1;
+	layout_unit dx;
+	layout_unit dy;
+	layout_unit margin_left;
+	layout_unit margin_bottom;
+	int flip_x;
+	int flip_y;
+	int items;
+	int owns;
+	int columns;
+
+	/* The lines it holds itself. */
+	if (box->children_inline)
+		scroll_lines_overflow(box, 1, left, top, right, bottom);
+	items = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
+	layout_scroll_flows(box->style, &flip_x, &flip_y);
+	columns = layout_multicol_wanted(box);
+
+	/* A box whose lines hold something has only its lines in its flow (the floats among them are no part of it). */
+	for (index = 0; index < box->line_count; index++) {
+		if (box->lines[index].fragment_count != 0)
+			return;
+	}
+
+	/* Its children in the flow and floats. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || (box->children_inline && child->floating == CSS_FLOAT_NONE))
 			continue;
-		}
 		if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK && child->kind != LAYOUT_REPLACED)
 			continue;
-		x0 = child->x;
-		y0 = child->y;
+
+		/* The border box where the flow put it. */
+		layout_flow_shift(child, &dx, &dy);
+		x0 = child->x - dx;
+		y0 = child->y - dy;
 		x1 = x0 + child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
 		    child->border[CSS_RIGHT];
 		y1 = y0 + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] +
 		    child->border[CSS_BOTTOM];
 
-		/* A transformed child: what it and what is inside it cover, mapped as a whole. */
-		if (mapped) {
-			inner[0] = x0;
-			inner[1] = y0;
-			inner[2] = x1;
-			inner[3] = y1;
-			scroll_overflow_below(child, root, depth + 1, &inner[0], &inner[1], &inner[2], &inner[3]);
-			layout_map_bounds(&map, inner);
+		/* A block's bottom margin is the one collapsed with its last child's (columns cut the margins with the box). */
+		margin_bottom = child->margin[CSS_BOTTOM];
+		if (!items && !columns && !child->fragmented && child->floating == CSS_FLOAT_NONE &&
+		    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+			margin_bottom = child->collapsed_bottom;
 
-			/* The mapped bounds count. */
-			*left = inner[0] < *left ? inner[0] : *left;
-			*top = inner[1] < *top ? inner[1] : *top;
-			*right = inner[2] > *right ? inner[2] : *right;
-			*bottom = inner[3] > *bottom ? inner[3] : *bottom;
-
-			/* The place the child takes in the flow may count too. */
-			if (!scrolls || lines || child->out_of_flow)
-				continue;
-		}
-
-		/* The place a scroll container's child takes in the flow: where it is (which a transformed child's mapped bounds hold already) counts by itself. */
-		if (scrolls && !child->out_of_flow) {
-			layout_flow_shift(child, &dx, &dy);
-			if (!mapped && (dx != 0 || dy != 0)) {
-				*left = x0 < *left ? x0 : *left;
-				*top = y0 < *top ? y0 : *top;
-				*right = x1 > *right ? x1 : *right;
-				*bottom = y1 > *bottom ? y1 : *bottom;
+			/* A box its margins collapse through has the top one in its place already. */
+			owns = layout_owns_context(child);
+			if (y1 == y0 && !owns && !child->margins_apart) {
+				margin_bottom = child->collapsed_bottom - child->collapsed_top;
+				if (margin_bottom < 0)
+					margin_bottom = 0;
 			}
-			x0 -= dx;
-			x1 -= dx;
-			y0 -= dy;
-			y1 -= dy;
 		}
 
-		/* The margins that count with it. */
-		if (items && !child->out_of_flow) {
-			x0 -= child->margin[CSS_LEFT] > 0 ? child->margin[CSS_LEFT] : 0;
-			y0 -= child->margin[CSS_TOP] > 0 ? child->margin[CSS_TOP] : 0;
-			x1 += child->margin[CSS_RIGHT] > 0 ? child->margin[CSS_RIGHT] : 0;
-			y1 += child->margin[CSS_BOTTOM] > 0 ? child->margin[CSS_BOTTOM] : 0;
-		} else if (!child->out_of_flow && child->kind == LAYOUT_BLOCK) {
-			/* A block child's margin at the end sides is scrollable too. */
-			layout_scroll_flows(box->style, &flip_x, &flip_y);
+		/* A right-to-left flow gives a box's leftover room to its left margin: the margin written there counts instead. */
+		margin_left = child->margin[CSS_LEFT];
+		written = &child->style->margin[CSS_LEFT];
+		if (flip_x && !items && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    child->floating == CSS_FLOAT_NONE && !child->atomic && written->unit != CSS_UNIT_AUTO &&
+		    child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
+			margin_left = 0;
+			if (written->unit == CSS_UNIT_PX)
+				margin_left = layout_from_px(written->value);
+			relative = css_length_relative(written);
+			if (relative)
+				margin_left = layout_length_percent(box->width, written);
+		}
+		x0 -= margin_left;
+		y0 -= child->margin[CSS_TOP];
+		x1 += child->margin[CSS_RIGHT];
+		y1 += margin_bottom;
+
+		/* Margins that turn the box over leave it no size at its start corner. */
+		if (x1 < x0) {
 			if (flip_x)
-				x0 -= child->margin[CSS_LEFT] > 0 ? child->margin[CSS_LEFT] : 0;
+				x0 = x1;
 			else
-				x1 += child->margin[CSS_RIGHT] > 0 ? child->margin[CSS_RIGHT] : 0;
-			if (flip_y)
-				y0 -= child->margin[CSS_TOP] > 0 ? child->margin[CSS_TOP] : 0;
-			else
-				y1 += child->margin[CSS_BOTTOM] > 0 ? child->margin[CSS_BOTTOM] : 0;
+				x1 = x0;
 		}
-		if (x0 < *left)
-			*left = x0;
-		if (y0 < *top)
-			*top = y0;
-		if (x1 > *right)
-			*right = x1;
-		if (y1 > *bottom)
-			*bottom = y1;
-
-		/* What is inside it, which a transformed child's mapped bounds hold already. */
-		if (!mapped)
-			scroll_overflow_below(child, root, depth + 1, left, top, right, bottom);
+		if (y1 < y0) {
+			if (flip_y)
+				y0 = y1;
+			else
+				y1 = y0;
+		}
+		scroll_widen(x0, y0, x1, y1, left, top, right, bottom);
 	}
+}
+
+/* Widens a rectangle to hold another, one of no area counting as well. */
+static void
+scroll_widen(
+	layout_unit x0,
+	layout_unit y0,
+	layout_unit x1,
+	layout_unit y1,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *right,
+	layout_unit *bottom)
+{
+	/* Each side reaches as far as the further of the two. */
+	*left = x0 < *left ? x0 : *left;
+	*top = y0 < *top ? y0 : *top;
+	*right = x1 > *right ? x1 : *right;
+	*bottom = y1 > *bottom ? y1 : *bottom;
 }
 
 /*
@@ -837,7 +1177,8 @@ scroll_overflow(
 static void
 scroll_overflow_below(
 	const struct layout_box *box,
-	const struct layout_box *root,
+	struct scroll_measure *measure,
+	const struct layout_box *within,
 	int depth,
 	layout_unit *left,
 	layout_unit *top,
@@ -846,12 +1187,16 @@ scroll_overflow_below(
 {
 	struct layout_clip_area area;
 	layout_unit reach[4];
+	layout_unit x0;
+	layout_unit y0;
+	layout_unit x1;
+	layout_unit y1;
 	unsigned axes;
 
 	/* Nothing cuts it. */
 	axes = layout_clip_area(box, &area);
 	if (axes == 0U) {
-		scroll_overflow(box, root, depth, left, top, right, bottom);
+		scroll_overflow(box, measure, within, depth, left, top, right, bottom);
 		return;
 	}
 
@@ -862,11 +1207,17 @@ scroll_overflow_below(
 		return;
 
 	/* The reach of the padding box and the content together, cut on each axis that clips (content past the clip on one axis still counts on the other). */
-	reach[CSS_LEFT] = box->x + box->border[CSS_LEFT];
-	reach[CSS_TOP] = box->y + box->border[CSS_TOP];
-	reach[CSS_RIGHT] = reach[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
-	reach[CSS_BOTTOM] = reach[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-	scroll_overflow(box, root, depth, &reach[CSS_LEFT], &reach[CSS_TOP], &reach[CSS_RIGHT], &reach[CSS_BOTTOM]);
+	reach[CSS_LEFT] = INT32_MAX;
+	reach[CSS_TOP] = INT32_MAX;
+	reach[CSS_RIGHT] = INT32_MIN;
+	reach[CSS_BOTTOM] = INT32_MIN;
+	x0 = box->x + box->border[CSS_LEFT];
+	y0 = box->y + box->border[CSS_TOP];
+	x1 = x0 + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	y1 = y0 + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	if (x1 > x0 && y1 > y0)
+		scroll_widen(x0, y0, x1, y1, &reach[CSS_LEFT], &reach[CSS_TOP], &reach[CSS_RIGHT], &reach[CSS_BOTTOM]);
+	scroll_overflow(box, measure, within, depth, &reach[CSS_LEFT], &reach[CSS_TOP], &reach[CSS_RIGHT], &reach[CSS_BOTTOM]);
 	if ((axes & LAYOUT_CLIP_X) != 0U) {
 		reach[CSS_LEFT] = reach[CSS_LEFT] > area.x ? reach[CSS_LEFT] : area.x;
 		reach[CSS_RIGHT] = reach[CSS_RIGHT] < area.x + area.width ? reach[CSS_RIGHT] : area.x + area.width;

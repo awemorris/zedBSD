@@ -1565,8 +1565,8 @@ module_json_mime(
 
 /*
  * Fetches a module's URL as a module script is fetched (the CORS mode): the
- * page's own (its origin, a data: URL, its object URL) is read as it is;
- * another origin's is asked for with the page's Origin, without the page's
+ * page's own data: URL and object URL are read as they are; any other is
+ * asked for with the page's Origin, another origin's without the page's
  * cookies unless its root asked for credentials, and must allow the page's
  * origin to read it.  Each redirect is asked of rules (NULL or empty:
  * none); a refused one is EPERM, and the response holds the URL it was going
@@ -1585,7 +1585,6 @@ module_fetch_response(
 	struct wb_buffer header;
 	struct net_send send;
 	int credentials;
-	int ruled;
 	int own;
 	int status;
 
@@ -1610,52 +1609,36 @@ module_fetch_response(
 		wb_buffer_release(&origin);
 		return status;
 	}
-	ruled = rules != NULL && rules[0] != '\0' && net_loader_takes(url);
-	if (own) {
+
+	/* A data: URL or a local file is read as it is, with no cookie. */
+	net_http_set_kind(NET_FETCH_SCRIPT);
+	if (own && !net_loader_takes(url)) {
 		wb_buffer_release(&origin);
-		net_http_set_kind(NET_FETCH_SCRIPT);
-		if (net_loader_takes(url)) {
-			/* Its cookies go only while it stays in its origin; a root's "use-credentials" keeps them, judged by the page's site. */
-			memset(&send, 0, sizeof(send));
-			send.keep_kind = 1;
-			send.credentials = NET_CREDENTIALS_SAME_ORIGIN;
-			if (credentials) {
-				send.credentials = NET_CREDENTIALS_INCLUDE;
-				page_window_cookie_send(page, m->window, &send);
-			}
-			if (ruled) {
-				send.hop_check = bind_csp_hop_refused;
-				send.hop_rules = rules;
-			}
-			status = net_http_fetch_send(page_cookies(page), url, &send, response);
-		} else {
-			/* A data: URL or a local file, which no cookie goes with. */
-			status = page_fetch_response(NULL, url, url, response);
-		}
+		status = page_fetch_response(NULL, url, url, response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
 		return status;
 	}
 
-	/* Another origin's, with the credentials its root asked for. */
+	/* Any other says which origin asks, its own too (a redirect may leave it), with the credentials its root asked for. */
 	wb_buffer_init(&source);
 	wb_buffer_init(&header);
-	status = wb_buffer_printf(&header, "Origin: %s\r\n", wb_buffer_string(&origin));
-	if (status == 0) {
-		memset(&send, 0, sizeof(send));
-		send.headers = wb_buffer_string(&header);
-		if (ruled) {
-			send.hop_check = bind_csp_hop_refused;
-			send.hop_rules = rules;
-		}
-		status = page_referrer_send(page, m->window, &source, &send);
-		if (status == 0)
-			status = net_http_fetch_send(credentials ? page_cookies(page) : NULL, url, &send, response);
+	memset(&send, 0, sizeof(send));
+	send.keep_kind = 1;
+	status = page_referrer_send(page, m->window, &source, &send);
+	if (status == 0)
+		status = page_script_cors_fill(wb_buffer_string(&origin), credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, url, &header, &send);
+	if (rules != NULL && rules[0] != '\0') {
+		send.hop_check = bind_csp_hop_refused;
+		send.hop_rules = rules;
 	}
+	if (status == 0)
+		status = net_http_fetch_send(page_cookies(page), url, &send, response);
+	net_http_set_kind(NET_FETCH_DOCUMENT);
 	wb_buffer_release(&header);
 	wb_buffer_release(&source);
 
-	/* Its response must let the page's origin read it. */
-	if (status == 0 && !page_cors_allows_origin(wb_buffer_string(&origin), (const char *)response->headers.data, response->headers.length, credentials)) {
+	/* Another origin's response must let the page's origin read it. */
+	if (status == 0 && !own && !page_cors_allows_origin(wb_buffer_string(&origin), (const char *)response->headers.data, response->headers.length, credentials)) {
 		net_response_release(response);
 		net_response_init(response);
 		status = module_refused(m, url, wb_buffer_string(&origin));

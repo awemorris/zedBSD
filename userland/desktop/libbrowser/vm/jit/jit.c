@@ -310,6 +310,7 @@ vm_jit_heap_init(
 	heap->jit.clock_ns = 0;
 	heap->jit.number = portable_atomic_fetch_add(&jit_heap_next, 1U, PORTABLE_RELAXED);
 	heap->jit.step_hist = NULL;
+	heap->jit.inside_hist = NULL;
 	memset(&heap->jit.counts, 0, sizeof(heap->jit.counts));
 	heap->jit.region.base = NULL;
 

@@ -90,7 +90,6 @@ static const char *const resource_vague_text[] = {
 static const char *const resource_unknown_types[] = {
 	"unknown/unknown",
 	"application/unknown",
-	"*/*",
 };
 
 /* The types shown as a document beyond the families of text, images, audio and video and the XML and JSON suffixes. */
@@ -107,7 +106,9 @@ static const char *const resource_shown_types[] = {
 	"multipart/x-mixed-replace",
 };
 
-static int resource_essence(const char *mime, size_t length, size_t *start, size_t *slash, size_t *end);
+static int resource_essence(const char *mime, size_t length, size_t *start, size_t *slash, size_t *end, size_t *limit);
+static size_t resource_value_end(const char *mime, size_t length, size_t position);
+static int resource_value_essence(const char *mime, size_t first, size_t last, size_t *start, size_t *slash, size_t *end, size_t *limit);
 static const char *resource_computed(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, size_t *computed_length);
 static const char *resource_sniff(const unsigned char *bytes, size_t length, int nosniff);
 static int resource_matches(const struct resource_pattern *pattern, const unsigned char *bytes, size_t length);
@@ -133,6 +134,7 @@ page_document_content(
 	size_t start;
 	size_t end;
 	size_t slash;
+	size_t limit;
 	int same;
 	int error;
 
@@ -141,7 +143,7 @@ page_document_content(
 		return EINVAL;
 
 	/* Finds the declared essence; a declaration that is not one is refused. */
-	error = resource_essence(mime, length, &start, &slash, &end);
+	error = resource_essence(mime, length, &start, &slash, &end, &limit);
 	if (error != 0)
 		return error;
 
@@ -183,112 +185,261 @@ page_document_content(
 }
 
 /*
- * Tells whether a response is shown as a document, rather than a file to save that the browser cannot open.
+ * Decides how the bytes of a response become a document.
  *
- * mime is the whole declared Content-Type, nosniff says the response forbids sniffing and bytes is the response's
- * body (its first bytes are enough).  type (PAGE_DOCUMENT_TYPE_MAX bytes) gets the type decided, lowercase and with no
- * parameter, cut when it is longer.  Returns 1 for a document to show and 0 otherwise.
+ * mime is the whole declared Content-Type, or NULL for what is not a response (that is HTML); nosniff says the
+ * response forbids sniffing and bytes is the body (its first bytes are enough).  The declared value choice names
+ * points into mime, which must live as long as it is used.
  */
-int
-page_response_shown(
+void
+page_document_choose(
 	const char *mime,
 	size_t mime_length,
 	int nosniff,
 	const unsigned char *bytes,
 	size_t length,
-	char *type)
+	struct page_document_choice *choice)
 {
 	const char *computed;
 	size_t computed_length;
+	size_t start;
+	size_t slash;
+	size_t end;
+	size_t limit;
 	size_t index;
 	unsigned char character;
 	int shown;
+	int error;
+
+	/* What is not a response is an HTML document. */
+	memset(choice, 0, sizeof(*choice));
+	choice->kind = PAGE_DOCUMENT_HTML;
+	choice->content = DOM_CONTENT_HTML;
+	choice->shown = 1;
+	if (mime == NULL) {
+		memcpy(choice->type, "text/html", sizeof("text/html"));
+		return;
+	}
+
+	/* The declared value the type and the charset are read from, when there is one. */
+	error = resource_essence(mime, mime_length, &start, &slash, &end, &limit);
+	if (error == 0) {
+		choice->declared = mime + start;
+		choice->declared_length = limit - start;
+	}
 
 	/* Decides the type the response has. */
 	computed = resource_computed(mime, mime_length, nosniff, bytes, length, &computed_length);
 
-	/* Keeps what of it fits, lowercase, for the console. */
+	/* Keeps what of it fits, lowercase. */
 	for (index = 0; index < computed_length && index + 1 < PAGE_DOCUMENT_TYPE_MAX; index++) {
 		character = (unsigned char)computed[index];
 		if (character >= 'A' && character <= 'Z')
 			character += 'a' - 'A';
-		type[index] = (char)character;
+		choice->type[index] = (char)character;
 	}
-	type[index] = '\0';
+	choice->type[index] = '\0';
 
-	/* The whole type decides, however long it is. */
+	/* The whole type decides whether it is shown, however long it is. */
 	shown = resource_shows(computed, computed_length);
+	choice->shown = shown;
 
-	/* Succeeded: reports whether the response is a document. */
-	return shown;
+	/* The type decided selects the parser; what is not markup, or is not shown, is text. */
+	error = page_document_content(computed, computed_length, &choice->content);
+	if (error != 0 || !shown) {
+		choice->kind = PAGE_DOCUMENT_TEXT;
+		choice->content = DOM_CONTENT_HTML;
+		return;
+	}
+
+	/* Every other markup type than HTML is read by the XML parser. */
+	if (choice->content != DOM_CONTENT_HTML)
+		choice->kind = PAGE_DOCUMENT_XML;
 }
 
-/* Finds the essence of a declared MIME type: where it starts, where its slash is and where it ends. */
+/*
+ * Finds the essence of a declared Content-Type: the type and the subtype, without its parameters.
+ *
+ * Of a list of values separated by commas, the last one that names a type is the declared one.  *start and *end get the
+ * essence's bounds within mime.  Returns 0, or EINVAL when no value names a type.
+ */
+int
+page_mime_essence(
+	const char *mime,
+	size_t length,
+	size_t *start,
+	size_t *end)
+{
+	size_t slash;
+	size_t limit;
+	int error;
+
+	/* Reads the values, keeping the last that names a type. */
+	error = resource_essence(mime, length, start, &slash, end, &limit);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the essence's bounds are known. */
+	return 0;
+}
+
+/*
+ * Finds the essence of a declared MIME type: where it starts, where its slash is, where it ends and where its value
+ * ends.  A Content-Type may list several values separated by commas (a comma in quotes does not separate); the last
+ * one that names a type is the declared one.
+ */
 static int
 resource_essence(
 	const char *mime,
 	size_t length,
 	size_t *start,
 	size_t *slash,
-	size_t *end)
+	size_t *end,
+	size_t *limit)
 {
 	size_t first;
-	size_t middle;
 	size_t last;
-	size_t index;
+	size_t found_start;
+	size_t found_slash;
+	size_t found_end;
+	size_t found_limit;
+	int error;
+	int found;
+
+	/* Reads each value of the list, keeping the last that names a type. */
+	found = 0;
+	first = 0;
+	for (;;) {
+		last = resource_value_end(mime, length, first);
+		error = resource_value_essence(mime, first, last, &found_start, &found_slash, &found_end, &found_limit);
+		if (error == 0) {
+			found = 1;
+			*start = found_start;
+			*slash = found_slash;
+			*end = found_end;
+			*limit = found_limit;
+		}
+
+		/* The last value of the list ends the header. */
+		if (last >= length)
+			break;
+		first = last + 1;
+	}
+
+	/* A header in which no value names a type declares nothing. */
+	if (!found)
+		return EINVAL;
+
+	/* Succeeded: the essence's bounds are known. */
+	return 0;
+}
+
+/* Finds where one value of a comma-separated list, starting at position, ends: at its comma or at the header's end. */
+static size_t
+resource_value_end(
+	const char *mime,
+	size_t length,
+	size_t position)
+{
+	int quoted;
+
+	/* A comma inside a quoted string is part of the value, and a backslash there takes the next byte with it. */
+	quoted = 0;
+	while (position < length) {
+		if (quoted && mime[position] == '\\') {
+			position++;
+		} else if (mime[position] == '"') {
+			quoted = !quoted;
+		} else if (mime[position] == ',' && !quoted) {
+			break;
+		}
+		position++;
+	}
+
+	/* A backslash at the very end takes no byte past the header. */
+	if (position > length)
+		position = length;
+
+	/* Succeeded: the end of the value. */
+	return position;
+}
+
+/* Finds the essence of the one value of a Content-Type that stands between first and last (EINVAL when it names none). */
+static int
+resource_value_essence(
+	const char *mime,
+	size_t first,
+	size_t last,
+	size_t *start,
+	size_t *slash,
+	size_t *end,
+	size_t *limit)
+{
+	size_t middle;
+	size_t stop;
 	int space;
 	int token;
+	int same;
+	char after;
 
-	/* Skip only the leading HTTP whitespace permitted before a declared MIME type. */
-	first = 0;
-	while (first < length) {
+	/* Only the HTTP white space around the value is passed over. */
+	while (first < last) {
 		space = resource_space((unsigned char)mime[first]);
 		if (!space)
 			break;
 		first++;
 	}
-
-	/* The type ends at the first real slash; every code point must be an HTTP token. */
-	middle = first;
-	while (middle < length && mime[middle] != '/') {
-		token = resource_token((unsigned char)mime[middle]);
-		if (!token)
-			return EINVAL;
-		middle++;
-	}
-
-	/* Empty type or absent separator rejects this declaration before subtype inspection. */
-	if (middle == first || middle == length)
-		return EINVAL;
-
-	/* Locate the subtype boundary before optional MIME parameters. */
-	last = middle + 1;
-	while (last < length && mime[last] != ';')
-		last++;
-
-	/* MIME parsing removes trailing HTTP whitespace from the subtype, never leading whitespace. */
-	while (last > middle + 1) {
+	while (last > first) {
 		space = resource_space((unsigned char)mime[last - 1]);
 		if (!space)
 			break;
 		last--;
 	}
 
-	/* Every actual subtype character must be a token; another slash or embedded NUL is invalid. */
-	if (last == middle + 1)
-		return EINVAL;
-
-	/* Validate every remaining subtype byte before recognizing any supported processing model. */
-	for (index = middle + 1; index < last; index++) {
-		token = resource_token((unsigned char)mime[index]);
+	/* The type ends at the first slash; every byte of it must be an HTTP token. */
+	middle = first;
+	while (middle < last && mime[middle] != '/') {
+		token = resource_token((unsigned char)mime[middle]);
 		if (!token)
 			return EINVAL;
+		middle++;
 	}
+
+	/* An empty type or a missing slash names no type. */
+	if (middle == first || middle == last)
+		return EINVAL;
+
+	/* The subtype is the tokens that follow the slash. */
+	stop = middle + 1;
+	while (stop < last) {
+		token = resource_token((unsigned char)mime[stop]);
+		if (!token)
+			break;
+		stop++;
+	}
+	if (stop == middle + 1)
+		return EINVAL;
+
+	/* What ends the subtype is a parameter, white space, a comment or the end of the value. */
+	if (stop < last) {
+		after = mime[stop];
+		if (after != ';' &&
+		    after != ' ' &&
+		    after != '\t' &&
+		    after != '(')
+			return EINVAL;
+	}
+
+	/* The wildcard of an Accept header names no type. */
+	same = resource_equal(mime + first, stop - first, "*/*");
+	if (same)
+		return EINVAL;
 
 	/* Succeeded: the essence's bounds are known. */
 	*start = first;
 	*slash = middle;
-	*end = last;
+	*end = stop;
+	*limit = last;
 	return 0;
 }
 
@@ -306,6 +457,7 @@ resource_computed(
 	size_t start;
 	size_t slash;
 	size_t end;
+	size_t limit;
 	size_t index;
 	size_t count;
 	size_t vague_length;
@@ -319,7 +471,7 @@ resource_computed(
 	/* A missing, empty or unreadable declaration says nothing. */
 	error = EINVAL;
 	if (mime != NULL && mime_length != 0)
-		error = resource_essence(mime, mime_length, &start, &slash, &end);
+		error = resource_essence(mime, mime_length, &start, &slash, &end, &limit);
 
 	/* Nor does a declaration that names no type. */
 	unknown = 1;
@@ -340,14 +492,14 @@ resource_computed(
 		return computed;
 	}
 
-	/* Whether the whole declaration is one of the values servers send for any file. */
+	/* Whether the declared value is one of those servers send for any file. */
 	vague = 0;
 	count = sizeof(resource_vague_text) / sizeof(resource_vague_text[0]);
 	for (index = 0; index < count; index++) {
 		vague_length = strlen(resource_vague_text[index]);
-		if (vague_length != mime_length)
+		if (vague_length != limit - start)
 			continue;
-		differs = memcmp(mime, resource_vague_text[index], mime_length);
+		differs = memcmp(mime + start, resource_vague_text[index], vague_length);
 		if (differs == 0)
 			vague = 1;
 	}

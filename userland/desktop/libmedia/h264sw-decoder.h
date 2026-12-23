@@ -95,8 +95,12 @@
 #include "h264sw-ps.h"
 #include "h264sw-slice.h"
 
+struct h264sw_dsp;
 struct h264sw_recon_threads;
 struct media_threads;
+
+/* The most pictures a decoder decodes at once (struct h264sw_decoder_options' overlap). */
+#define H264SW_OVERLAP_MAX 3U
 
 /*
  * The deblocking filter a decoder applies (h264sw_decoder_deblock).
@@ -125,6 +129,22 @@ struct h264sw_decoder_stats {
 	uint64_t slice_errors;
 	uint64_t dropped;
 	uint64_t unsupported;
+};
+
+/*
+ * How a decoder is made (h264sw_decoder_create_options).
+ *
+ * thread_count and threads: as the arguments of h264sw_decoder_create.
+ * overlap: the pictures decoded at once; 0 and 1 give no overlap, and a
+ * number above H264SW_OVERLAP_MAX counts as that.  For now a decoder
+ * always decodes one picture at a time.  dsp: the table of sample
+ * operations the decoder uses, NULL for the fastest one there is.
+ */
+struct h264sw_decoder_options {
+	unsigned thread_count;
+	const struct media_threads *threads;
+	unsigned overlap;
+	const struct h264sw_dsp *dsp;
 };
 
 /*
@@ -161,7 +181,10 @@ struct h264sw_decoder_stats {
  * set with h264sw_decoder_deblock), kept across resets.  threads: the
  * threads that reconstruct and deblock each picture beside the caller
  * (h264sw-recon.h), NULL when the caller does it all; they live as long
- * as the decoder.
+ * as the decoder.  overlap: the pictures decoded at once asked for when
+ * the decoder was made (at most H264SW_OVERLAP_MAX); one picture is
+ * always decoded at a time for now.  dsp: the table of sample operations
+ * each picture is given, NULL for the fastest one there is.
  */
 struct h264sw_decoder {
 	struct h264sw_ps_store ps;
@@ -201,6 +224,8 @@ struct h264sw_decoder {
 	struct h264sw_decoder_stats stats;
 	unsigned deblock;
 	struct h264sw_recon_threads *threads;
+	unsigned overlap;
+	const struct h264sw_dsp *dsp;
 };
 
 /*
@@ -217,8 +242,19 @@ struct h264sw_decoder {
  * threads.  A thread that cannot be started leaves the work to the
  * others, at worst to the caller alone; it is not a failure.  Returns 0
  * and *decoder, EINVAL (decoder NULL), or ENOMEM.
+ *
+ * The decoder is made as h264sw_decoder_create_options makes it, with
+ * no overlap and the fastest sample operations.
  */
 int h264sw_decoder_create(struct h264sw_decoder **decoder, unsigned thread_count, const struct media_threads *threads);
+
+/*
+ * Makes a decoder in its start state with the options given (struct
+ * h264sw_decoder_options, all of which are copied; threads is read only
+ * while the decoder is made).  Returns 0 and *decoder, EINVAL (decoder or
+ * options NULL), or ENOMEM.
+ */
+int h264sw_decoder_create_options(struct h264sw_decoder **decoder, const struct h264sw_decoder_options *options);
 
 /*
  * Frees a decoder: the picture in progress is dropped, the DPB and the

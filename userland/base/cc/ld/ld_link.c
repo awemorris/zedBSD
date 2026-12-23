@@ -27,6 +27,7 @@ static int lk_stage_failed(const struct lk_ctx *ctx);
 static int parse_z_word(struct lk_options *options, const char *word, struct zc_diag *diag);
 static int parse_value_word(char **words, size_t count, size_t *index, const char *long_name, const char *short_name, const char **value, struct zc_diag *diag);
 static int is_option_name(const char *word, const char *name);
+static int is_unused_switch(const char *word);
 static int parse_state_word(struct zc_vec *inputs, const char *word);
 static int parse_level_word(char **words, size_t count, size_t *index, struct zc_diag *diag);
 static int is_number(const char *text);
@@ -100,6 +101,11 @@ lk_options_parse_word(
 	size_t position;
 	int matched;
 	int status;
+	int differs;
+	int whole_start;
+	int whole_end;
+	int group_start;
+	int group_end;
 
 	/* The word under examination. */
 	position = *index;
@@ -180,18 +186,27 @@ lk_options_parse_word(
 		return 0;
 	}
 
-	/* Only the one kind of hash table is made, so the choice is accepted and ignored. */
+	/* Only the one kind of hash table is made, so a choice of the style is accepted and ignored once it names one. */
 	matched = parse_value_word(words, count, &position, "-hash-style", NULL, &value, diag);
 	if (matched < 0)
 		return -1;
 	if (matched > 0) {
+		differs = strcmp(value, "sysv");
+		if (differs != 0)
+			differs = strcmp(value, "gnu");
+		if (differs != 0)
+			differs = strcmp(value, "both");
+		if (differs != 0) {
+			zc_error(diag, NULL, "--hash-style: `%s' is not sysv, gnu or both", value);
+			return -1;
+		}
 		*index = position;
 		return 0;
 	}
 
-	/* Switches that change nothing: unused sections are kept, no build id is made, and unresolved names in shared objects are allowed. */
-	if (strcmp(word, "--gc-sections") == 0 || strcmp(word, "--no-gc-sections") == 0 ||
-	    strcmp(word, "--build-id=none") == 0 || strcmp(word, "--allow-shlib-undefined") == 0) {
+	/* Switches that change nothing in the output. */
+	matched = is_unused_switch(word);
+	if (matched != 0) {
 		*index = position + 1;
 		return 0;
 	}
@@ -269,12 +284,12 @@ lk_options_parse_word(
 	}
 
 	/* The archives after the marker are read whole, or as needed again: the markers keep their place among the inputs. */
-	if (strcmp(word, "--whole-archive") == 0 || strcmp(word, "--no-whole-archive") == 0) {
+	whole_start = is_option_name(word, "whole-archive");
+	whole_end = is_option_name(word, "no-whole-archive");
+	if (whole_start != 0 || whole_end != 0) {
 		marker = zc_vec_push(inputs);
-		if (strcmp(word, "--whole-archive") == 0)
-			marker->whole_archive_start = 1;
-		else
-			marker->whole_archive_end = 1;
+		marker->whole_archive_start = whole_start;
+		marker->whole_archive_end = whole_end;
 		*index = position + 1;
 		return 0;
 	}
@@ -301,40 +316,89 @@ lk_options_parse_word(
 	}
 
 	/* Keeps every load from the GOT as it is. */
-	if (strcmp(word, "--no-relax") == 0) {
+	matched = is_option_name(word, "no-relax");
+	if (matched != 0) {
 		options->no_relax = 1;
 		*index = position + 1;
 		return 0;
 	}
 
 	/* Exports the executable's own symbols. */
-	if (strcmp(word, "--export-dynamic") == 0 || strcmp(word, "-export-dynamic") == 0 || strcmp(word, "-E") == 0) {
+	matched = is_option_name(word, "export-dynamic");
+	if (matched == 0) {
+		/* The short name of the same. */
+		differs = strcmp(word, "-E");
+		if (differs == 0)
+			matched = 1;
+	}
+
+	/* Either name exports them. */
+	if (matched != 0) {
 		options->export_dynamic = 1;
 		*index = position + 1;
 		return 0;
 	}
 
 	/* A shared object's symbols bind to themselves. */
-	if (strcmp(word, "-Bsymbolic-functions") == 0) {
+	matched = is_option_name(word, "Bsymbolic-functions");
+	if (matched != 0) {
 		options->symbolic_functions = 1;
 		*index = position + 1;
 		return 0;
 	}
-	if (strcmp(word, "-Bsymbolic") == 0) {
+	matched = is_option_name(word, "Bsymbolic");
+	if (matched != 0) {
 		options->symbolic = 1;
 		*index = position + 1;
 		return 0;
 	}
 
-	/* The markers of a group of archives: they are accepted and make an input without a file. */
-	if (strcmp(word, "--start-group") == 0 || strcmp(word, "--end-group") == 0) {
-		marker = zc_vec_push(inputs);
-		if (strcmp(word, "--start-group") == 0)
-			marker->group_start = 1;
-		else
-			marker->group_end = 1;
+	/* Takes back an earlier --export-dynamic; the last of the two words decides. */
+	matched = is_option_name(word, "no-export-dynamic");
+	if (matched != 0) {
+		options->export_dynamic = 0;
 		*index = position + 1;
 		return 0;
+	}
+
+	/* The markers of a group of archives, by name or as -( and -), are accepted and make an input without a file. */
+	group_start = is_option_name(word, "start-group");
+	if (group_start == 0) {
+		/* The short name, which has one hyphen only. */
+		differs = strcmp(word, "-(");
+		if (differs == 0)
+			group_start = 1;
+	}
+
+	/* The marker of the end, in the same two forms. */
+	group_end = is_option_name(word, "end-group");
+	if (group_end == 0) {
+		/* The short name, which has one hyphen only. */
+		differs = strcmp(word, "-)");
+		if (differs == 0)
+			group_end = 1;
+	}
+
+	/* Either marker takes a place among the inputs. */
+	if (group_start != 0 || group_end != 0) {
+		marker = zc_vec_push(inputs);
+		marker->group_start = group_start;
+		marker->group_end = group_end;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* A -l or a -L, or the long name of one, that comes here has no value: the program and the driver take it with its value before this. */
+	differs = strcmp(word, "-l");
+	if (differs != 0)
+		differs = strcmp(word, "-L");
+	if (differs != 0)
+		differs = strcmp(word, "--library");
+	if (differs != 0)
+		differs = strcmp(word, "--library-path");
+	if (differs == 0) {
+		zc_error(diag, NULL, "option `%s' needs a value", word);
+		return -1;
 	}
 
 	/* Linker scripts are not made use of. */
@@ -518,13 +582,25 @@ parse_z_word(
 	const char *word,
 	struct zc_diag *diag)
 {
+	static const char *const kept[] = {
+		"now", "relro", "separate-code", "noexecstack", "combreloc", "text", "common-page-size=4096"
+	};
 	uint64_t size;
+	size_t index;
+	int differs;
 	int status;
 
-	/* Keywords that name what the linker does anyway: immediate binding, protection of relocated data, code on pages of its own, a stack that cannot execute. */
-	if (strcmp(word, "now") == 0 || strcmp(word, "relro") == 0 ||
-	    strcmp(word, "separate-code") == 0 || strcmp(word, "noexecstack") == 0)
-		return 0;
+	/*
+	 * Keywords that name what the linker does anyway: immediate binding,
+	 * protection of relocated data, code on pages of its own, a stack that
+	 * cannot execute, the dynamic relocations in one table, no relocation
+	 * of a read-only segment and pages of 4096 bytes.
+	 */
+	for (index = 0; index < sizeof(kept) / sizeof(kept[0]); index++) {
+		differs = strcmp(word, kept[index]);
+		if (differs == 0)
+			return 0;
+	}
 
 	/* Whether a shared object may leave a name to the run-time loader that no input defines; the last of the two words decides. */
 	if (strcmp(word, "defs") == 0) {
@@ -598,8 +674,8 @@ parse_value_word(
 		if (strncmp(word, name, length) != 0)
 			continue;
 
-		/* The value follows an equals sign in the same word. */
-		if (word[length] == '=') {
+		/* The value of a long name may follow an equals sign in the same word; after a short name the sign is part of the value. */
+		if (round == 0 && word[length] == '=') {
 			*value = word + length + 1;
 			*index += 1;
 			return 1;
@@ -636,6 +712,30 @@ is_option_name(
 		return 1;
 	if (word[1] == '-' && strcmp(word + 2, name) == 0)
 		return 1;
+
+	/* The word is another option. */
+	return 0;
+}
+
+/* Tells whether a word is a switch, after one dash or two, that asks for nothing the output would be different without: 1 or 0. */
+static int
+is_unused_switch(
+	const char *word)
+{
+	static const char *const names[] = {
+		"gc-sections", "no-gc-sections", "build-id=none", "allow-shlib-undefined",
+		"enable-new-dtags", "sort-common", "eh-frame-hdr", "no-copy-dt-needed-entries",
+		"demangle", "no-keep-memory", "compress-debug-sections=none", "warn-common"
+	};
+	size_t index;
+	int matched;
+
+	/* Each name the linker takes without acting on it. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		matched = is_option_name(word, names[index]);
+		if (matched != 0)
+			return 1;
+	}
 
 	/* The word is another option. */
 	return 0;

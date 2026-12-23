@@ -1411,6 +1411,7 @@ script_prefetched_prepare(
 	struct page_prefetched *entry)
 {
 	int encoding;
+	int refused;
 
 	/* Only a script whose response is one a script runs. */
 	if (entry->kind != NET_FETCH_SCRIPT || entry->error != 0 || entry->status < 200 || entry->status > 299)
@@ -1420,6 +1421,11 @@ script_prefetched_prepare(
 	if (entry->bytes.length < SCRIPT_PREPARE_MIN || entry->cors != PAGE_CORS_NONE)
 		return;
 	if (entry->waiter != NULL || entry->page->script_jobs_ended || entry->script_job != NULL)
+		return;
+
+	/* Nor one whose type a response that forbids sniffing does not allow to run. */
+	refused = page_nosniff_refuses(NET_FETCH_SCRIPT, wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length);
+	if (refused)
 		return;
 
 	/* Begun with the encoding known so far; without it the script is parsed where it runs. */
@@ -1975,6 +1981,8 @@ page_start_scripts(
 	host.scroll_reveal = page_auto_reveal;
 	host.snap_place = page_snap_place;
 	host.scroll_rest = page_snap_rest;
+	host.scroll_script = page_scroll_motion_script;
+	host.scroll_motion = page_scroll_motion_step;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;
@@ -2020,6 +2028,9 @@ page_start_scripts(
 	host.view_transition_duration = page_view_transition_duration;
 	host.view_transition_style = page_view_transition_style;
 	host.fonts_load = page_fonts_load;
+	host.fonts_declare = page_fonts_declare;
+	host.fonts_drop = page_fonts_drop;
+	host.fonts_state = page_fonts_state;
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
 	host.animation_catch_up = page_animation_catch_up;
@@ -3271,6 +3282,7 @@ page_script_fetch_cors_now(
 	struct wb_buffer header;
 	struct wb_buffer rules;
 	int policy;
+	int refused;
 	int failed;
 	int error;
 
@@ -3304,16 +3316,26 @@ page_script_fetch_cors_now(
 			error = failed;
 	}
 
-	/* Only an ok response is judged. */
-	*status = error == 0 ? response.status : 0;
-	if (error == 0 && response.status >= 200 && response.status <= 299)
-		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location, (const char *)response.headers.data, response.headers.length);
-	if (error == 0)
-		error = wb_buffer_append(bytes, response.body.data, response.body.length);
+	/* The URL the response came from is kept even for one refused below, whose redirect is still told of. */
 	if (error == 0) {
 		wb_buffer_clear(final_url);
 		error = wb_buffer_append(final_url, response.url.data, response.url.length);
 	}
+
+	/* Only an ok response is judged. */
+	*status = error == 0 ? response.status : 0;
+	if (error == 0 && response.status >= 200 && response.status <= 299)
+		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location, (const char *)response.headers.data, response.headers.length);
+
+	/* An ok response that forbids sniffing runs only as a JavaScript one. */
+	if (error == 0 && response.status >= 200 && response.status <= 299) {
+		refused = page_nosniff_judge(window, NET_FETCH_SCRIPT, response.url.length != 0 ? wb_buffer_string(&response.url) : location,
+		    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length);
+		if (refused)
+			error = EACCES;
+	}
+	if (error == 0)
+		error = wb_buffer_append(bytes, response.body.data, response.body.length);
 	if (error == 0) {
 		wb_buffer_clear(mime);
 		error = wb_buffer_append(mime, response.content_type.data, response.content_type.length);
@@ -5239,6 +5261,10 @@ script_take_ahead(
 	    (const char *)ahead->headers.data, ahead->headers.length) != 0) {
 		entry->failed = 1;
 		entry->fail_error = EACCES;
+	} else if (page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, ahead->final_url != NULL ? ahead->final_url : entry->location,
+	    wb_buffer_string(&ahead->mime), ahead->mime.length, (const char *)ahead->headers.data, ahead->headers.length)) {
+		entry->failed = 1;
+		entry->fail_error = EACCES;
 	} else {
 		/* The script prepared from the bytes, or one begun from them now, else their text. */
 		entry->prepared = script_prefetched_prepared(ahead, entry->element);
@@ -5618,8 +5644,10 @@ script_prepare_external(
 		else
 			error = page_window_fetch_now(page, NULL, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status);
 
-		/* A redirect the policies do not allow is a script they refused. */
-		if ((error == 0 || error == EPERM) && remote && final.length != 0) {
+		/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
+		if ((error == 0 || error == EPERM || error == EACCES) &&
+		    remote &&
+		    final.length != 0) {
 			judged = bind_csp_script_redirected(window, script, entry->rules, entry->location, wb_buffer_string(&final), &refused);
 			if (judged != 0)
 				error = judged;
@@ -6039,6 +6067,7 @@ script_arrived(
 	const char *reached;
 	char *location;
 	int refused;
+	int sniffed;
 	int judged;
 	int begun;
 	int error;
@@ -6069,6 +6098,14 @@ script_arrived(
 	/* A crossorigin script is read only when its response lets its origin read it. */
 	if (error == 0 && entry->cors != PAGE_CORS_NONE)
 		error = script_cors_check(entry->page, entry->cors, entry->cors_origin, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location, (const char *)response->headers.data, response->headers.length);
+
+	/* A response that forbids sniffing its type runs only as a JavaScript one. */
+	if (error == 0) {
+		sniffed = page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
+		    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length);
+		if (sniffed)
+			error = EACCES;
+	}
 	if (error == 0) {
 		location = strdup(wb_buffer_string(&response->url));
 		if (location == NULL) {
@@ -7434,6 +7471,30 @@ script_kind(
 	return SCRIPT_KIND_NONE;
 }
 
+/*
+ * Tells whether a MIME essence is one of the JavaScript types, whatever its case.
+ */
+int
+page_script_mime_javascript(
+	const char *essence,
+	size_t length)
+{
+	size_t index;
+	int same;
+
+	/* Each of the types a classic script may have. */
+	for (index = 0; script_types[index] != NULL; index++) {
+		if (strlen(script_types[index]) != length)
+			continue;
+		same = script_scan_starts((const unsigned char *)essence, length, 0, script_types[index]);
+		if (same)
+			return 1;
+	}
+
+	/* Another type. */
+	return 0;
+}
+
 /* Tells whether a script asks for the module path. */
 int
 page_script_module(
@@ -7568,9 +7629,12 @@ script_run_file(
 	if (error == 0 && !blocked)
 		error = script_fetch_file(page, element, wb_buffer_string(&href), wb_buffer_string(&rules), &bytes, &location, &mime, &prepared);
 
-	/* A redirect the policies do not allow is a script they refused (only a web one is redirected). */
+	/* A redirect the policies do not allow is a script they refused (only a web one is redirected); one its response fails still tells of its redirect. */
 	remote = resolved.length != 0 && net_loader_takes(wb_buffer_string(&resolved));
-	if (!blocked && (error == 0 || error == EPERM) && remote && location.length != 0) {
+	if (!blocked &&
+	    (error == 0 || error == EPERM || error == EACCES) &&
+	    remote &&
+	    location.length != 0) {
 		status = bind_csp_script_redirected(page->window, element, wb_buffer_string(&rules), wb_buffer_string(&resolved), wb_buffer_string(&location), &refused);
 		if (status != 0) {
 			error = status;
@@ -7703,6 +7767,7 @@ script_fetch_file(
 	int status;
 	int given;
 	int cors;
+	int refused;
 	int error;
 
 	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead, and what was fetched ahead in its mode. */
@@ -7741,7 +7806,10 @@ script_fetch_file(
 
 	/* A script fetched ahead ends as its fetch ended, without the network; a CORS one's ok response is judged as one fetched now is. */
 	if (entry != NULL) {
-		if (entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
+		/* The URL the bytes came from, given for a response that is then refused too, whose redirect is still told of. */
+		if (entry->final_url != NULL)
+			error = wb_buffer_append_string(final_url, entry->final_url);
+		if (error == 0 && entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
 			error = script_cors_check(page, cors, entry->cors_origin, entry->final_url != NULL ? entry->final_url : wb_buffer_string(&location),
 			    (const char *)entry->headers.data, entry->headers.length);
 		wb_buffer_release(&location);
@@ -7751,6 +7819,12 @@ script_fetch_file(
 			return entry->error;
 		if (entry->status < 200 || entry->status > 299)
 			return EINVAL;
+
+		/* A response that forbids sniffing its type runs only as a JavaScript one. */
+		refused = page_nosniff_judge(page->window, NET_FETCH_SCRIPT, entry->final_url != NULL ? entry->final_url : entry->location,
+		    wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length);
+		if (refused)
+			return EACCES;
 
 		/* The script prepared from its bytes, or the bytes, copied for the caller, and their Content-Type. */
 		*prepared = script_prefetched_prepared(entry, element);
@@ -7762,13 +7836,6 @@ script_fetch_file(
 		error = wb_buffer_append(mime, entry->mime.data, entry->mime.length);
 		if (error != 0)
 			return error;
-
-		/* The URL they came from. */
-		if (entry->final_url != NULL) {
-			error = wb_buffer_append_string(final_url, entry->final_url);
-			if (error != 0)
-				return error;
-		}
 
 		/* Succeeded: the bytes fetched ahead. */
 		return 0;

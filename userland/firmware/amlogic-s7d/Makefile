@@ -47,7 +47,7 @@ AMLOGIC_S7D_BOOTLOADER_AREA ?= odroidc5-20260610-bootloader.bin|ubuntu-22.04-gno
 AMLOGIC_S7D_BOOTLOADER_ZEDBSD_URL ?=
 # The fixture does not ask about the license unless it sets this to y.
 AMLOGIC_S7D_BOOTLOADER_LICENSE_PROMPT ?= n
-AMLOGIC_S7D_BOOTLOADER_FETCH ?= curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5
+AMLOGIC_S7D_BOOTLOADER_FETCH ?= $(ZEDBSD_FIRMWARE_FETCH)
 else
 # Production callers cannot replace the source, accepted bytes, verifier, or
 # installed mapping from the command line while the static manifest continues
@@ -60,7 +60,7 @@ override AMLOGIC_S7D_BOOTLOADER_FILES := \
 override AMLOGIC_S7D_BOOTLOADER_AREA := odroidc5-20260610-bootloader.bin|ubuntu-22.04-gnome-desktop-odroidc5-20260610-bsp-boot.img.xz|1|6538|3347456|6c5316ed320c78c9c2a67665cdee1089339be25bee625cf1eaffb0a6277c6562
 override AMLOGIC_S7D_BOOTLOADER_ZEDBSD_URL := $(if $(ZEDBSD_FIRMWARE_REPOSITORY_URL),$(ZEDBSD_FIRMWARE_REPOSITORY_URL)/amlogic-s7d)
 override AMLOGIC_S7D_BOOTLOADER_LICENSE_PROMPT := y
-override AMLOGIC_S7D_BOOTLOADER_FETCH := curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5
+override AMLOGIC_S7D_BOOTLOADER_FETCH := $(ZEDBSD_FIRMWARE_FETCH)
 endif
 
 override AMLOGIC_S7D_BOOTLOADER_SHA256_COMMAND := sha256sum
@@ -191,14 +191,14 @@ amlogic-s7d-bootloader-cache:
 	repository='$(AMLOGIC_S7D_BOOTLOADER_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) -o "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test "$$2" != by-hand; then \
 			if test -n "$$repository"; then \
 				echo "amlogic-s7d-bootloader: could not fetch $$1 from the zedBSD firmware repository; fetching it from upstream" >&2; \
 			fi; \
-			$(AMLOGIC_S7D_BOOTLOADER_FETCH) --output "$$temporary/$$1" "$$2"; \
+			$(AMLOGIC_S7D_BOOTLOADER_FETCH) -o "$$temporary/$$1" "$$2"; \
 			return; \
 		fi; \
 		if test -f "$$by_hand/$$1" && test ! -L "$$by_hand/$$1"; then \
