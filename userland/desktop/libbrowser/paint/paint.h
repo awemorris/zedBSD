@@ -313,7 +313,7 @@ struct paint_scene {
 	/*
 	 * The live image items, the canvases and videos the page draws again and the pictures still waiting for their
 	 * pixels (struct paint_scene_live: the items whose picture may still change, none when nothing can), and whether
-	 * the scene may be renewed (no frame of the page painted in, no video layer's hole).
+	 * the scene may be renewed (no video layer's hole).
 	 */
 	struct wb_vector live;
 	int renewable;
