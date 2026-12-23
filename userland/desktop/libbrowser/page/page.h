@@ -987,6 +987,8 @@ struct page {
 	uint32_t painted_fonts_hidden;
 	/* The last number given to a document's web fonts. */
 	uint32_t font_scopes;
+	/* The last number given to a web font a script declared (document.fonts and FontFace). */
+	uint32_t fonts_script_id;
 	uint32_t laid_out_fonts;
 	/* A web font was read while a script ran and waits for the page's next turn. */
 	int fonts_held;
@@ -1444,6 +1446,9 @@ int page_fonts_loading_scope(const struct page *page, uint32_t scope);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
+int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
 
 /* Scripts, events and time (script.c). */
