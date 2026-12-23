@@ -3732,9 +3732,9 @@ css_motions_drop_tree(
 }
 
 /*
- * Tells whether what a record of a ::before or an ::after moves is its transform and its opacity alone: the pseudo-element's box in
- * the tree that stands can take such values without a new layout.  No script's animation, one channel or more, each of them a
- * transform's or the opacity, and no animation that gives a value of another property.
+ * Tells whether a record of a ::before or an ::after moves nothing but its transform and its opacity, or nothing at all: the
+ * pseudo-element's box in the tree that stands can take its values without a new layout.  A script's animation, and one that gives
+ * a value of another property, may move anything.
  */
 static int
 motion_moves_only(
@@ -3742,7 +3742,6 @@ motion_moves_only(
 {
 	int runs;
 	int given;
-	int any;
 	int kind;
 
 	/* Only a ::before or an ::after has a box of its element's to take them. */
@@ -3753,25 +3752,23 @@ motion_moves_only(
 	if (record->scripted_count != 0 || record->anim_unfollowed)
 		return 0;
 
-	/* Each channel a transition or an animation moves. */
-	any = 0;
+	/* Each channel a transition or an animation moves (none: a transition only declared, or one that ended). */
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		runs = motion_mask_has(&record->runs, kind);
 		given = motion_mask_has(&record->anim_mask, kind);
 		if (!runs && !given)
 			continue;
-		any = 1;
 		if (kind != CSS_MOTION_TRANSFORM && kind != CSS_MOTION_TRANSLATE && kind != CSS_MOTION_SCALE && kind != MOTION_OPACITY)
 			return 0;
 	}
 
-	/* One that moves nothing does not move them alone. */
-	return any;
+	/* Nothing else moves. */
+	return 1;
 }
 
 /*
- * Tells what the table has of a pseudo-element: 0 when it has no record of it, 1 when the record moves its transform and its
- * opacity alone (motion_moves_only), -1 otherwise.
+ * Tells what the table has of a pseudo-element: 0 when it has no record of it, 1 when the record moves nothing but its
+ * transform and its opacity (motion_moves_only), -1 otherwise.
  */
 int
 css_motions_pseudo_moves(
