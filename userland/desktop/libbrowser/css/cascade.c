@@ -13417,10 +13417,12 @@ cascade_form_ids(
 	struct vm_string *reference;
 	struct vm_string *name;
 	struct vm_string *previous_name;
+	struct vm_string *previous_reference;
 	const struct vm_string *before;
 	const struct vm_string *now;
 	int control;
 	int named;
+	int previous_named;
 	int submits;
 	int controls;
 	int unknown;
@@ -13455,6 +13457,8 @@ cascade_form_ids(
 	submits = 0;
 	controls = 0;
 	previous_name = NULL;
+	previous_reference = NULL;
+	previous_named = 0;
 	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
 		if (node->type != DOM_ELEMENT)
 			continue;
@@ -13465,8 +13469,15 @@ cascade_form_ids(
 		if (reference == NULL || reference->length == 0)
 			continue;
 		named = unknown;
-		if (!named && kind == DOM_CHANGE_CHILDREN)
-			named = cascade_form_id_below(child, reference);
+
+		/* The subtree is looked through once for a run of controls that name one id. */
+		if (!named && kind == DOM_CHANGE_CHILDREN) {
+			if (previous_reference == NULL || !vm_string_equal(reference, previous_reference)) {
+				previous_named = cascade_form_id_below(child, reference);
+				previous_reference = reference;
+			}
+			named = previous_named;
+		}
 		if (!named && before != NULL)
 			named = vm_string_equal(before, reference);
 		if (!named && now != NULL)
