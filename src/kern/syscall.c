@@ -11243,6 +11243,7 @@ syscall_restartable(
 	case KERN_SYS_fsync:
 	case KERN_SYS_fdatasync:
 	case KERN_SYS_waitpid:
+	case KERN_SYS_wait4:
 	case KERN_SYS_waitid:
 	case KERN_SYS_accept:
 	case KERN_SYS_sendto:
