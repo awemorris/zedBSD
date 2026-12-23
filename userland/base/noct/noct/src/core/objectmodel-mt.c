@@ -2757,6 +2757,17 @@ retry:
 
 	/* Copies the active entries. */
 	for (i = 0; i < size; i++) {
+		/*
+		 * Keeps tombstones, because an entry stays at its source slot
+		 * and may be reachable only by probing past an erased one.
+		 */
+		if (s->key[i].type == NOCT_VALUE_FLOAT) {
+			d->key[i].type = NOCT_VALUE_FLOAT;
+			d->key[i].val.f = 0.0f;
+			continue;
+		}
+
+		/* Skips empty slots. */
 		if (s->key[i].type != NOCT_VALUE_STRING)
 			continue;
 
