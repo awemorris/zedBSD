@@ -256,24 +256,43 @@ ir_verify_block_ids(
 	uint32_t previous;
 	uint32_t index;
 	uint32_t place;
+	int outs;
 	int good;
 
 	graph = verify->graph;
 	block = &graph->blocks[id];
 
-	/* Its edges, dominator, ends and flow block. */
-	good = block->succ_count <= 2U;
-	for (index = 0; good && index < block->succ_count; index++)
-		good = block->succ[index] < graph->block_count;
-	good = good && (uint64_t)block->preds + block->pred_count <= graph->pred_count;
-	for (index = 0; good && index < block->pred_count; index++)
-		good = graph->preds[block->preds + index] < graph->block_count;
-	good = good && (block->idom == VM_JIT_IR_NONE || block->idom < graph->block_count);
-	good = good && ir_verify_entry_ids(graph, block->outs, block->out_count);
-	if (id == 0U)
-		good = good && block->flow == VM_JIT_IR_NONE;
-	else
-		good = good && block->flow < graph->flow->block_count;
+	/* Its edges out. */
+	good = 1;
+	if (block->succ_count > 2U)
+		good = 0;
+	for (index = 0; good && index < block->succ_count; index++) {
+		if (block->succ[index] >= graph->block_count)
+			good = 0;
+	}
+
+	/* Its edges in. */
+	if ((uint64_t)block->preds + block->pred_count > graph->pred_count)
+		good = 0;
+	for (index = 0; good && index < block->pred_count; index++) {
+		if (graph->preds[block->preds + index] >= graph->block_count)
+			good = 0;
+	}
+
+	/* Its dominator. */
+	if (block->idom != VM_JIT_IR_NONE && block->idom >= graph->block_count)
+		good = 0;
+
+	/* The values its end keeps. */
+	outs = ir_verify_entry_ids(graph, block->outs, block->out_count);
+	if (!outs)
+		good = 0;
+
+	/* Its flow block, none for the entry. */
+	if (id == 0U && block->flow != VM_JIT_IR_NONE)
+		good = 0;
+	else if (id != 0U && block->flow >= graph->flow->block_count)
+		good = 0;
 	if (!good)
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ID, id, VM_JIT_IR_NONE, block->pc);
 
@@ -308,22 +327,33 @@ ir_verify_node_ids(
 	const struct vm_jit_ir_node *made;
 	const struct vm_jit_ir_state *state;
 	uint32_t index;
+	int instruction;
 	int good;
 
 	graph = verify->graph;
 	made = &graph->nodes[node];
-	good = made->op != VM_JIT_IR_NOTHING && made->op < VM_JIT_IR_OP_COUNT;
-	good = good && ir_verify_instruction_ids(graph, made);
+
+	/* Its operation. */
+	good = 1;
+	if (made->op == VM_JIT_IR_NOTHING || made->op >= VM_JIT_IR_OP_COUNT)
+		good = 0;
+
+	/* Its instruction. */
+	instruction = ir_verify_instruction_ids(graph, made);
+	if (!instruction)
+		good = 0;
 
 	/* Its arguments are nodes not taken out. */
-	good = good && (uint64_t)made->args + made->arg_count <= graph->arg_count;
+	if ((uint64_t)made->args + made->arg_count > graph->arg_count)
+		good = 0;
 	for (index = 0; good && index < made->arg_count; index++)
 		good = ir_verify_value_id(graph, graph->args[made->args + index]);
 
 	/* So are its state's values. */
 	if (good && made->state != VM_JIT_IR_NONE) {
-		good = made->state < graph->state_count;
-		if (good) {
+		if (made->state >= graph->state_count) {
+			good = 0;
+		} else {
 			state = &graph->states[made->state];
 			good = ir_verify_entry_ids(graph, state->first, state->count);
 		}
@@ -349,9 +379,13 @@ ir_verify_instruction_ids(
 	code = graph->flow->code;
 	if (node->opcode >= VM_OPCODE_COUNT || node->pc >= code->word_count)
 		return 0;
+	if (code->words[node->pc] != node->opcode)
+		return 0;
 	width = 1U + vm_opcodes[node->opcode].operand_count;
+	if (width > code->word_count - node->pc)
+		return 0;
 
-	return code->words[node->pc] == node->opcode && width <= code->word_count - node->pc;
+	return 1;
 }
 
 /* Tells whether a value names a node that is not taken out. */
@@ -360,7 +394,13 @@ ir_verify_value_id(
 	const struct vm_jit_ir *graph,
 	uint32_t value)
 {
-	return value < graph->node_count && graph->nodes[value].block != VM_JIT_IR_NONE;
+	/* In range, and in a block. */
+	if (value >= graph->node_count)
+		return 0;
+	if (graph->nodes[value].block == VM_JIT_IR_NONE)
+		return 0;
+
+	return 1;
 }
 
 /* Tells whether a list of entries is in range and names nodes that are not taken out. */
@@ -373,7 +413,10 @@ ir_verify_entry_ids(
 	uint32_t index;
 	int good;
 
-	good = (uint64_t)first + count <= graph->entry_count;
+	/* The list, then each of its values. */
+	good = 1;
+	if ((uint64_t)first + count > graph->entry_count)
+		good = 0;
 	for (index = 0; good && index < count; index++)
 		good = ir_verify_value_id(graph, graph->entries[first + index].value);
 
@@ -394,6 +437,7 @@ ir_verify_edges(
 	uint32_t into;
 	uint32_t out;
 	int back;
+	int marked;
 	int good;
 
 	graph = verify->graph;
@@ -407,7 +451,8 @@ ir_verify_edges(
 			other = &graph->blocks[end];
 			into = ir_verify_times(&graph->preds[other->preds], other->pred_count, id);
 			out = ir_verify_times(block->succ, block->succ_count, end);
-			good = good && into == out;
+			if (into != out)
+				good = 0;
 		}
 
 		/* And each edge in among the other end's edges out. */
@@ -417,19 +462,26 @@ ir_verify_edges(
 			other = &graph->blocks[end];
 			into = ir_verify_times(&graph->preds[block->preds], block->pred_count, end);
 			out = ir_verify_times(other->succ, other->succ_count, id);
-			good = good && into == out;
+			if (into != out)
+				good = 0;
 			if (end >= id)
 				back = 1;
 		}
 
 		/* The first block alone is the entry and has no edge in; an edge's block has one in and one out. */
-		if (id == 0U)
-			good = good && block->kind == VM_JIT_IR_BLOCK_ENTRY && block->pred_count == 0U;
-		else
-			good = good && block->kind != VM_JIT_IR_BLOCK_ENTRY;
-		if (block->kind == VM_JIT_IR_BLOCK_EDGE)
-			good = good && block->pred_count == 1U && block->succ_count == 1U;
-		good = good && ((block->flags & VM_JIT_IR_BLOCK_LOOP) != 0U) == (back != 0);
+		if (id == 0U && (block->kind != VM_JIT_IR_BLOCK_ENTRY || block->pred_count != 0U))
+			good = 0;
+		else if (id != 0U && block->kind == VM_JIT_IR_BLOCK_ENTRY)
+			good = 0;
+		if (block->kind == VM_JIT_IR_BLOCK_EDGE && (block->pred_count != 1U || block->succ_count != 1U))
+			good = 0;
+
+		/* A loop's mark stands where an edge comes back. */
+		marked = 0;
+		if ((block->flags & VM_JIT_IR_BLOCK_LOOP) != 0U)
+			marked = 1;
+		if (marked != back)
+			good = 0;
 		if (!good)
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_EDGE, id, VM_JIT_IR_NONE, block->pc);
 	}
@@ -530,7 +582,11 @@ static int
 ir_verify_ends(
 	uint32_t op)
 {
-	return op >= VM_JIT_IR_JUMP && op <= VM_JIT_IR_EXITS;
+	/* The ending operations stand together. */
+	if (op < VM_JIT_IR_JUMP || op > VM_JIT_IR_EXITS)
+		return 0;
+
+	return 1;
 }
 
 /* The rule REPR for every node's arguments, every state and every block's end. */
@@ -797,8 +853,12 @@ ir_verify_defined_before(
 	uint32_t block,
 	uint32_t position)
 {
-	if (verify->graph->nodes[value].block == block)
-		return verify->position[value] < position;
+	/* In the block itself, earlier in its list. */
+	if (verify->graph->nodes[value].block == block) {
+		if (verify->position[value] >= position)
+			return 0;
+		return 1;
+	}
 
 	return ir_verify_defined_by(verify, value, block);
 }
@@ -817,8 +877,10 @@ ir_verify_defined_by(
 	owner = verify->graph->nodes[value].block;
 	set = &verify->dom[(size_t)block * verify->dom_words];
 	in = set[owner / IR_VERIFY_BITS] & (1U << (owner % IR_VERIFY_BITS));
+	if (in == 0U)
+		return 0;
 
-	return in != 0U;
+	return 1;
 }
 
 /*
@@ -846,8 +908,11 @@ ir_verify_outs(
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_DOMINATE, id, value, block->pc);
 	}
 
+	/* The registers it keeps. */
+	good = 0;
 	set = ir_verify_outs_set(graph, id);
-	good = set != NULL && ir_verify_set_matches(graph, block->outs, block->out_count, set);
+	if (set != NULL)
+		good = ir_verify_set_matches(graph, block->outs, block->out_count, set);
 	if (!good)
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_STATE, id, VM_JIT_IR_NONE, block->pc);
 }
@@ -928,11 +993,13 @@ ir_verify_state(
 		return;
 	}
 
+	/* Its state is of its instruction, with what is alive before it. */
+	good = 0;
 	state = &graph->states[made->state];
-	good = state->pc == made->pc && graph->blocks[block].kind == VM_JIT_IR_BLOCK_BODY;
-	if (good) {
+	if (state->pc == made->pc && graph->blocks[block].kind == VM_JIT_IR_BLOCK_BODY) {
 		set = ir_verify_before(verify, graph->blocks[block].flow, made->pc);
-		good = set != NULL && ir_verify_set_matches(graph, state->first, state->count, set);
+		if (set != NULL)
+			good = ir_verify_set_matches(graph, state->first, state->count, set);
 	}
 	if (!good)
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_STATE, block, node, made->pc);
@@ -1002,8 +1069,10 @@ ir_verify_set_matches(
 		if (in != 0U)
 			held++;
 	}
+	if (held != count)
+		return 0;
 
-	return held == count;
+	return 1;
 }
 
 /* The rule COUNT: each instruction's node has the arguments its instruction gives. */
