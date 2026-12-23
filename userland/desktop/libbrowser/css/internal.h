@@ -511,6 +511,8 @@ enum css_property {
 	CSS_PROP_TAB_SIZE,
 	/* The distance from the viewer to the plane z = 0 of the children, or none. */
 	CSS_PROP_PERSPECTIVE,
+	/* offset-rotate: auto or reverse and an angle, or an angle alone. */
+	CSS_PROP_OFFSET_ROTATE,
 	CSS_PROP_COUNT
 };
 

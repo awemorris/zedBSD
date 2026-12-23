@@ -1579,6 +1579,14 @@ struct css_style {
 	float scale_own[3];
 	int transform_own;
 
+	/*
+	 * offset-rotate: the angle in degrees (reverse is auto with 180 degrees more), and whether it is the angle alone
+	 * rather than added to the direction of the path (zero, auto 0deg, is the initial value).  It is not painted: no
+	 * box has an offset path.
+	 */
+	float offset_rotate;
+	int offset_rotate_fixed;
+
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;
 	int aspect_auto;

@@ -15341,6 +15341,11 @@ cascade_apply(
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
+	case CSS_PROP_OFFSET_ROTATE:
+		/* reverse is auto turned half round. */
+		style->offset_rotate_fixed = value->keyword == 0;
+		style->offset_rotate = value->number + (value->keyword == 2 ? 180.0f : 0.0f);
+		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
 		style->shape_threshold = value->number;
 		break;
@@ -15633,6 +15638,10 @@ cascade_inherit(
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = parent->perspective;
+		break;
+	case CSS_PROP_OFFSET_ROTATE:
+		style->offset_rotate = parent->offset_rotate;
+		style->offset_rotate_fixed = parent->offset_rotate_fixed;
 		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
 		style->shape_threshold = parent->shape_threshold;

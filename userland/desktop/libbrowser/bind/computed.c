@@ -227,6 +227,7 @@ enum computed_property {
 	COMPUTED_OBJECT_POSITION,
 	COMPUTED_TRANSFORM_ORIGIN,
 	COMPUTED_PERSPECTIVE,
+	COMPUTED_OFFSET_ROTATE,
 	COMPUTED_STROKE_WIDTH,
 	COMPUTED_MASK_IMAGE,
 	COMPUTED_MASK_REPEAT,
@@ -666,6 +667,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "transform", COMPUTED_TRANSFORM },
 	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
 	{ "perspective", COMPUTED_PERSPECTIVE },
+	{ "offset-rotate", COMPUTED_OFFSET_ROTATE },
 	{ "translate", COMPUTED_TRANSLATE },
 	{ "rotate", COMPUTED_ROTATE },
 	{ "scale", COMPUTED_SCALE },
@@ -4115,6 +4117,14 @@ computed_write_keyword(
 		break;
 	case COMPUTED_OUTLINE_OFFSET:
 		error = computed_pixels(style->outline_offset, out);
+		break;
+	case COMPUTED_OFFSET_ROTATE:
+		/* auto with its angle (reverse is written as auto 180deg), or the angle alone, as Chromium writes it. */
+		error = style->offset_rotate_fixed ? 0 : computed_ascii("auto ", out);
+		if (error == 0)
+			error = computed_number(style->offset_rotate, out);
+		if (error == 0)
+			error = computed_ascii("deg", out);
 		break;
 	case COMPUTED_PERSPECTIVE:
 		if (style->perspective.unit == CSS_UNIT_NONE)
