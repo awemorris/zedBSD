@@ -1,8 +1,8 @@
 #!/bin/sh
 # Host test of make's static pattern rules (targets: pattern: prerequisites),
 # grouped targets (targets &: prerequisites), pattern rules with several
-# target patterns, .WAIT in pattern rules and what make says when nothing was
-# to be done.
+# target patterns, .WAIT in pattern rules, what make says when nothing was to
+# be done, and the recipe after a ;.
 #
 #   sh tests/make-static-grouped-host-test.sh [WORKDIR]
 #
@@ -305,6 +305,49 @@ expect "nothing: a command that expands to nothing" "$D" \
 "make: 'blank' is up to date." blank
 rm -f "$D/x"
 expect "nothing: -n shows a command" "$D" "echo gen; touch x" -n
+
+# A recipe after ; is kept as it is written: a # in it, escaped or not, goes
+# to the shell, and so does a backslash-newline.  Elsewhere # is a comment.
+D=$WORK/semicolon
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+V = a;b # comment; not a recipe
+W = a\#b
+R = expanded:
+all: one two \
+  three # comment ; not a recipe
+	@echo "all $^"
+one: ; @echo "x#y;z" # comment
+two: w\#1 ; @echo '$^ \#' "$(V) $(W)"
+three: ; @echo "a \
+	b"; \
+	echo "c#d"
+w\#1: # comment
+	@echo "w#$@"
+x.o: %.o: %.c ; @echo "$< # $*"
+x.c y.c: ; @:
+%.p: %.c ; @echo "$@ # $<"
+$(R) x.c ; @echo "$@ # $<"
+$(subst x,y,x;x): ; @echo "$@"
+target: T = c;d # comment
+target: ; @echo "[$(T)] #"
+nothing: ; # comment
+EOF
+expect "semicolon: rules" "$D" 'x#y;z
+w#w#1
+w#1 \# a;b a#b
+a b
+c#d
+all one two three'
+expect "semicolon: a static pattern rule" "$D" "x.c # x" x.o
+expect "semicolon: a pattern rule" "$D" "y.p # y.c" y.p
+expect "semicolon: targets from a variable" "$D" "expanded # x.c" expanded
+expect "semicolon: a ; in a reference" "$D" "y;y" "y;y"
+expect "semicolon: a target's variable" "$D" "[c;d] #" target
+expect "semicolon: only a comment" "$D" "# comment" nothing
+printf '; @echo no\n' >"$D/none.mk"
+expect "semicolon: no rule" "$D" \
+"none.mk:1: *** missing rule before recipe.  Stop." -f none.mk
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL
