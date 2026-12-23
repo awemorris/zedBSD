@@ -2197,6 +2197,74 @@ input_scroll_thumb(
 }
 
 /*
+ * Starts the clips that cut what is drawn over a display list for a box of a
+ * tree (NULL for none) as its content is cut: by the clipping boxes around
+ * it that it does not get out of, the outermost first, each moved as its box
+ * is, and with own by its own padding box when it clips.  Reports how many
+ * it started in count (page_paint_unclip_around ends them).
+ */
+int
+page_paint_clip_around(
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	int own,
+	int *count)
+{
+	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
+	int clips;
+	int index;
+	int error;
+
+	/* The clipping boxes around it, nearest first. */
+	*count = 0;
+	if (box == NULL)
+		return 0;
+	clips = layout_layer_clips(box, around, LAYOUT_CLIP_DEPTH);
+
+	/* Each, the outermost first, then its own. */
+	for (index = clips; index > 0; index--) {
+		error = paint_add_box_clip(list, tree, around[index - 1]);
+		if (error != 0)
+			return error;
+		(*count)++;
+	}
+	if (own && layout_clips(box)) {
+		error = paint_add_box_clip(list, tree, box);
+		if (error != 0)
+			return error;
+		(*count)++;
+	}
+
+	/* Succeeded: the clips are started. */
+	return 0;
+}
+
+/*
+ * Ends as many clips started by page_paint_clip_around, with the pin of what
+ * was drawn inside them.
+ */
+int
+page_paint_unclip_around(
+	struct paint_list *list,
+	int count,
+	uint32_t pin)
+{
+	int index;
+	int error;
+
+	/* Each clip, one end. */
+	for (index = 0; index < count; index++) {
+		error = paint_add_unclip(list, pin);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the clips are ended. */
+	return 0;
+}
+
+/*
  * Adds the place of the scroller the person moved last over a display list,
  * as a thumb along each axis it scrolls on, at the edges of its padding box
  * (an element) or of the viewport (an iframe's document), when the scroller
@@ -2210,7 +2278,6 @@ page_paint_scroll_shown(
 	const struct layout_tree *tree,
 	const struct dom_document *document)
 {
-	const struct layout_box *around[LAYOUT_CLIP_DEPTH];
 	struct page_scroll_state state;
 	const struct layout_box *box;
 	struct dom_node *node;
@@ -2227,9 +2294,7 @@ page_paint_scroll_shown(
 	uint32_t pin;
 	int user_x;
 	int user_y;
-	int index;
 	int clips;
-	int own;
 	int across;
 	int down;
 	int error;
@@ -2240,8 +2305,6 @@ page_paint_scroll_shown(
 		return 0;
 	box = NULL;
 	pin = 0;
-	clips = 0;
-	own = 0;
 	if (node->type == DOM_ELEMENT) {
 		/* An element with a box that the person still scrolls: its padding box. */
 		if (!dom_is_connected(node) || !page_user_scroll_range(tree, (const struct dom_element *)node, &state))
@@ -2254,10 +2317,6 @@ page_paint_scroll_shown(
 		width = layout_from_px((float)state.width);
 		height = layout_from_px((float)state.height);
 		pin = layout_pin_of(tree, box);
-
-		/* Cut as its content is: by the clipping boxes around it that it does not get out of (nearest first), and its own padding box. */
-		clips = layout_layer_clips(box, around, LAYOUT_CLIP_DEPTH);
-		own = layout_clips(box);
 	} else if (node == &document->node && document != page->document) {
 		/* An iframe's document: the viewport, in the document's coordinates the frame's list is in. */
 		memset(&state, 0, sizeof(state));
@@ -2280,15 +2339,10 @@ page_paint_scroll_shown(
 		return 0;
 	}
 
-	/* The clips, the outermost first, each moved as its box is. */
-	error = 0;
-	for (index = clips; error == 0 && index > 0; index--)
-		error = paint_add_box_clip(list, tree, around[index - 1]);
-	if (error == 0 && own)
-		error = paint_add_box_clip(list, tree, box);
+	/* An element's thumbs are cut as its content is: by the clipping boxes around it and its own padding box. */
+	error = page_paint_clip_around(list, tree, box, 1, &clips);
 	if (error != 0)
 		return error;
-	clips += own;
 
 	/* Along each axis it scrolls on, a thumb next to the end of the other axis's. */
 	gap = INPUT_SCROLL_SHOWN_GAP * LAYOUT_UNIT;
@@ -2310,8 +2364,8 @@ page_paint_scroll_shown(
 
 	/* The thumbs move as the box of the scroller does, and the clips end. */
 	paint_pin_items(list, first, pin);
-	for (index = 0; error == 0 && index < clips; index++)
-		error = paint_add_unclip(list, pin);
+	if (error == 0)
+		error = page_paint_unclip_around(list, clips, pin);
 	if (error != 0)
 		return error;
 
@@ -2338,6 +2392,7 @@ input_paint_ring(
 	size_t first;
 	uint32_t pin;
 	int found;
+	int clips;
 	int error;
 
 	/* A ring only for a focus the keyboard moved, while the view has the focus. */
@@ -2359,6 +2414,11 @@ input_paint_ring(
 	if (box != NULL && box->node == &element->node && box->style->outline_style_declared)
 		return 0;
 
+	/* Cut as the element is by the clipping boxes around it (not by its own, which the ring is outside of). */
+	error = page_paint_clip_around(list, tree, box, 0, &clips);
+	if (error != 0)
+		return error;
+
 	/* The ring, a little outside it. */
 	first = list->items.count;
 	gap = INPUT_RING_GAP * LAYOUT_UNIT;
@@ -2378,6 +2438,11 @@ input_paint_ring(
 	if (box != NULL)
 		pin = layout_pin_of(tree, box);
 	paint_pin_items(list, first, pin);
+
+	/* The clips end. */
+	error = page_paint_unclip_around(list, clips, pin);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the ring is drawn over the document. */
 	return 0;
