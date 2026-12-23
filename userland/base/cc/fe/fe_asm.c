@@ -120,7 +120,7 @@ static void dump_asm_operand(const struct fe_asm_operand *operand, const char *w
  * and "cc" clobbers) and Simple-Constraints.html (several letters in one
  * constraint are alternatives, of which the compiler takes one; g).
  * Values referenced: GCC 14 manual, Machine-Constraints.html, x86 family
- * (the letters a, b, c, d, S, D, q and x) and RISC-V (the letter f); the
+ * (the letters a, b, c, d, S, D, q, Q and x) and RISC-V (the letter f); the
  * letters of each target are in its table (ir_asm_target).
  */
 struct fe_stmt *
@@ -1622,7 +1622,7 @@ modifier_is_known(
  *
  * Values referenced: GCC 14 manual, Extended-Asm.html, "x86 Operand
  * Modifiers" (k, q, w and b: the 32-, 64-, 16- and low 8-bit register
- * names; c: a constant without '$'), "Generic Operand Modifiers" (c).  The
+ * names; h: the high 8-bit name; c: a constant without '$'), "Generic Operand Modifiers" (c).  The
  * modifiers a target knows are those of its table.
  */
 static const char *

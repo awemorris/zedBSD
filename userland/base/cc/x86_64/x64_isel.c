@@ -4625,6 +4625,7 @@ x64_asm_high_byte_of(
 	unsigned long value;
 	char modifier;
 
+	/* Walks the text; a percent sign starts a reference to an operand. */
 	position = 0;
 	while (text[position] != '\0') {
 		/* Any character but '%' names nothing. */
@@ -4653,6 +4654,7 @@ x64_asm_high_byte_of(
 			position++;
 		}
 
+		/* This reference writes the high byte of the operand. */
 		if (modifier == 'h' && value == number)
 			return 1;
 	}
@@ -4686,6 +4688,7 @@ x64_asm_needs_high(
 	if (description->operands[number].letter == 'Q')
 		return 1;
 
+	/* The template may write the operand itself with %h. */
 	written = x64_asm_high_byte_of(description->text, number);
 	if (written != 0)
 		return 1;
@@ -4697,9 +4700,11 @@ x64_asm_needs_high(
 	for (other = description->output_count;
 	     other < description->operand_count;
 	     other++) {
+		/* An input that matches another output, or none, is in another register. */
 		if (description->operands[other].letter != (char)('0' + number))
 			continue;
 
+		/* The template may write the matching input with %h. */
 		written = x64_asm_high_byte_of(description->text, other);
 		if (written != 0)
 			return 1;

@@ -4684,6 +4684,24 @@ test_lower_asm(void)
 		NULL
 	};
 	static const cg_reg high_first_places[] = { X64_RAX, X64_RCX, X64_RDX, X64_RBX, CG_REG_NONE };
+	static const char *const high_variable_ir[] = {
+		"func $hv global (i32 v1) -> void {",
+		"b0:",
+		"  asm \"T %h0\" (in r@r8.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	/* A modifier of another letter and an escaped percent sign ask for nothing: the operand takes the first free register. */
+	static const char *const high_escaped_ir[] = {
+		"func $he global (i32 v1) -> void {",
+		"b0:",
+		"  asm \"T %%h0 %b0 %w0\" (in r.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg high_escaped_places[] = { X64_RAX, CG_REG_NONE };
 	/* Nothing is written with %h: the letter alone asks for the four registers, and a matching input follows its output. */
 	static const char *const letter_q_ir[] = {
 		"func $qa global (i32 v1, i32 v2) -> void {",
@@ -4769,6 +4787,7 @@ test_lower_asm(void)
 	expect_asm_places(high_last_ir, "hl", high_last_places);
 	expect_asm_places(high_inputs_ir, "hi", high_inputs_places);
 	expect_asm_places(high_first_ir, "hf", high_first_places);
+	expect_asm_places(high_escaped_ir, "he", high_escaped_places);
 
 	/* The letter Q is rax, rbx, rcx or rdx: chosen here, or named by a register variable. */
 	expect_asm_places(letter_q_ir, "qa", letter_q_places);
@@ -4778,6 +4797,7 @@ test_lower_asm(void)
 
 	/* rsi has no high byte, and clobbers of the four registers that have one leave none for an r operand. */
 	expect_asm_refused(high_source_ir, "hs", "hs: asm operand 0 is written with the modifier h, but rsi has no high byte");
+	expect_asm_refused(high_variable_ir, "hv", "hv: asm operand 0 is written with the modifier h, but r8 has no high byte");
 	expect_asm_refused(high_clobbered_ir, "hr", "hr: no register is left for asm operand 0");
 }
 
