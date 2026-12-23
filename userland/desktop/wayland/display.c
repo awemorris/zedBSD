@@ -34,7 +34,8 @@
 #include <string.h>
 
 static void adopt_commit(struct kwl_server *server, struct kwl_object *surface);
-static int subsurface_hide_waits(struct kwl_server *server, struct kwl_object *surface);
+static void check_fences(struct kwl_server *server);
+static int subsurface_hide_waits(const struct kwl_object *surface);
 static void schedule_lost(struct kwl_server *server);
 static void lost_release_shm(struct kwl_object *surface);
 static void place_window(struct kwl_server *server, struct kwl_object *surface);
@@ -118,7 +119,6 @@ kwl_schedule(
 	uint64_t now;
 	uint64_t part;
 	int direct;
-	int ready;
 	int waits;
 	int held;
 	int moving;
@@ -175,8 +175,9 @@ kwl_schedule(
 		server->step_after_shown = 1U;
 	}
 
-	/* Every committed surface takes its new image. */
+	/* Every committed surface takes its new image, by one look at the fences for the whole pass. */
 	part = kwl_cycles();
+	check_fences(server);
 	had_other_dirty = (server->dirty || server->damaged);
 	adopted_other = 0;
 	for (client = server->clients; client != NULL; client = client->next) {
@@ -190,13 +191,12 @@ kwl_schedule(
 				continue;
 
 			/* A sub-surface taken away stays until its parent's image without it is drawn. */
-			waits = subsurface_hide_waits(server, surface);
+			waits = subsurface_hide_waits(surface);
 			if (waits)
 				continue;
 
 			/* A commit whose image is still being drawn waits for a later pass. */
-			ready = kwl_fence_ready(server, surface);
-			if (ready) {
+			if (surface->fence_done) {
 				int occluded_parent = server->overlay_active &&
 					!server->overlay_below &&
 					server->overlay_parent != NULL &&
@@ -348,6 +348,29 @@ kwl_schedule(
 }
 
 /*
+ * Looks once at the fences of every committed surface.  A fence may be done
+ * at any time: the answers are kept, so that a surface and its parent, taken
+ * in any order, go by the same ones for the whole pass.
+ */
+static void
+check_fences(
+	struct kwl_server *server)
+{
+	struct kwl_client *client;
+	struct kwl_object *surface;
+
+	/* The surfaces the pass may take an image of. */
+	for (client = server->clients; client != NULL; client = client->next) {
+		if (client->fatal)
+			continue;
+		for (surface = client->objects; surface != NULL; surface = surface->next) {
+			if (surface->kind == KWL_SURFACE && surface->ready && !surface->dead)
+				surface->fence_done = kwl_fence_ready(server, surface);
+		}
+	}
+}
+
+/*
  * Tells whether a sub-surface's commit that takes its image away has to wait
  * for its parent's.  The two are committed together, but the parent's image
  * may still be being drawn: until it is taken, the parent's earlier image is
@@ -355,11 +378,9 @@ kwl_schedule(
  */
 static int
 subsurface_hide_waits(
-	struct kwl_server *server,
-	struct kwl_object *surface)
+	const struct kwl_object *surface)
 {
-	struct kwl_object *parent;
-	int ready;
+	const struct kwl_object *parent;
 
 	/* Only an image shown now that the commit takes away. */
 	parent = surface->sub_parent;
@@ -371,8 +392,7 @@ subsurface_hide_waits(
 		return 0;
 
 	/* The parent's image is drawn: this pass takes both. */
-	ready = kwl_fence_ready(server, parent);
-	if (ready)
+	if (parent->fence_done)
 		return 0;
 
 	/* Succeeded: it waits, and the parent's fence wakes the pass that takes both. */
