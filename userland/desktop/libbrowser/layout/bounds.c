@@ -76,6 +76,7 @@ static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box 
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void bounds_list(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *rect);
 static void bounds_empty_place(struct bounds_memo *memo, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
+static layout_unit bounds_empty_line_x(const struct layout_box *block);
 static layout_unit bounds_empty_shift(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *box);
 static void bounds_break_place(const struct layout_tree *tree, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
 
@@ -550,8 +551,8 @@ layout_node_line_rects(
 /*
  * Lists the one empty rectangle of an inline box that has nothing on its lines: where the last piece before it in
  * tree order ends, else (nothing before it, or a forced break between) where the first piece after it starts, as tall
- * as its own font, as the line holds its strut; on no line at all, at the content's top left past the left floats
- * among the block's inline content there, with no height.
+ * as its own font, as the line holds its strut; with no line at all, at the content's top where an empty first line
+ * would start (bounds_empty_line_x), with no height.
  */
 static void
 bounds_empty_place(
@@ -622,8 +623,16 @@ bounds_empty_place(
 		end = 0;
 	}
 
-	/* On no line: the content's top left, past the left floats beside that top. */
+	/* With no horizontal line at all: where an empty first line would start, at the content's top. */
 	memset(&rect, 0, sizeof(rect));
+	if (at == NULL && holder->line_count == 0 && holder->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		rect.x = left + bounds_empty_line_x(holder);
+		rect.y = top;
+		bounds_list(rects, max, count, &rect);
+		return;
+	}
+
+	/* On lines that hold no piece, or with no line in a vertical block: the content's top left, past the left floats beside that top. */
 	if (at == NULL) {
 		rect.x = left;
 		rect.y = top;
@@ -655,6 +664,49 @@ bounds_empty_place(
 	rect.y = top + at_line->y + at_line->baseline + bounds_empty_shift(memo->tree, holder, at_line, box) - ascent;
 	rect.height = ascent + descent;
 	bounds_put(memo->tree, holder, at_line, box, &rect, rects, max, count);
+}
+
+/*
+ * Finds where an empty first line of a block would start, from its content's left: in the room the floats leave the
+ * line (all the width when the layout found none), less the first line's indent at its start edge, placed by the
+ * block's text-align, whose start and end are the right and the left in a right-to-left block.
+ */
+static layout_unit
+bounds_empty_line_x(
+	const struct layout_box *block)
+{
+	layout_unit left;
+	layout_unit room;
+	layout_unit indent;
+	int align;
+	int rtl;
+
+	/* The room beside the floats, its start indented. */
+	rtl = block->style->direction == CSS_DIRECTION_RTL;
+	left = 0;
+	room = block->width;
+	if (block->empty_line_set) {
+		left = block->empty_line_left;
+		room = block->empty_line_room;
+	}
+	indent = layout_text_indent(block, 1);
+	if (!rtl)
+		left += indent;
+	room -= indent;
+	if (room < 0)
+		room = 0;
+
+	/* The alignment, with start and end on their sides. */
+	align = block->style->text_align;
+	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY)
+		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
+	else if (align == CSS_TEXT_ALIGN_END)
+		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
+	if (align == CSS_TEXT_ALIGN_CENTER)
+		return left + room / 2;
+	if (align == CSS_TEXT_ALIGN_RIGHT)
+		return left + room;
+	return left;
 }
 
 /*
