@@ -353,7 +353,8 @@ kwl_key_ask_close(
 
 /*
  * Hands the PIN typed to the keys, once, and empties the field whatever the
- * keys' side answered.  Taken, the dialog checks it; refused (it is not
+ * keys' side answered.  What the keys said meanwhile is taken first, so that
+ * a PIN typed for a key that has gone is not handed to another.  Taken, the dialog checks it; refused (it is not
  * asking any more), the next state says what to do.  It is never sent again
  * by itself.
  */
@@ -365,6 +366,9 @@ kwl_key_ask_pin(
 	const char *pin;
 	unsigned state;
 	int error;
+
+	/* The dialog shows what the keys ask for now. */
+	key_ask_take(server);
 
 	/* Only the dialog that asks for the PIN. */
 	current = key_ask_state.current;
@@ -937,6 +941,10 @@ key_ask_shown_state(
 				kwl_key_view_account(index, &account);
 		}
 	}
+
+	/* A PIN asked for anew takes nothing typed before. */
+	if (event->state == KL_BACKEND_SECURITY_KEY_STATE_PIN)
+		kwl_key_secret_wipe();
 
 	/* The state, with its counts; no number of a key, no name. */
 	name = key_ask_state_name(event->state);

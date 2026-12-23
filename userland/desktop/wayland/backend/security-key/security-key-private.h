@@ -265,6 +265,8 @@ struct kl_backend_security_key {
 	int pin_wanted;
 	int pin_given;
 	unsigned pin_user;
+	unsigned pin_question;		/* numbers each time a PIN is asked for */
+	unsigned question_taken;	/* the number of the last one the event loop took */
 	int account_wanted;
 	int account_given;
 	unsigned account_index;

@@ -60,6 +60,7 @@ static int sk_probe_u2f(struct sk_key *key, const uint8_t *application, size_t i
 static size_t sk_batch(const struct sk_key *key, size_t start);
 static int sk_pin_state(struct sk_key *key);
 static int sk_pin_token(struct sk_key *key);
+static int sk_pin_uncounted(struct sk_key *key, unsigned protocol, const struct timespec *interval);
 static void sk_pin_used(struct kl_backend_security_key *operation);
 static int sk_select(struct sk_key *key);
 static int sk_final(struct sk_key *key);
@@ -682,11 +683,58 @@ sk_pin_token(
 		interval.tv_sec = 0;
 		interval.tv_nsec = (long)SK_BUSY_MS * 1000000L;
 		(void)nanosleep(&interval, NULL);
+
+		/* Sent again only to a key that says the PIN did not count. */
+		error = sk_pin_uncounted(key, protocol, &interval);
+		if (error != 0)
+			break;
 	}
 	sk_pin_used(key->operation);
 
 	/* Succeeded or not: the errno value. */
 	return error;
+}
+
+/*
+ * After a busy answer: asks the key how many tries are left, and gives 0 only
+ * when they are as many as when the PIN was asked for.  EIO when they differ
+ * or are not told, so that a PIN that may have counted is not sent again.
+ */
+static int
+sk_pin_uncounted(
+	struct sk_key *key,
+	unsigned protocol,
+	const struct timespec *interval)
+{
+	struct pk_pin_state state;
+	int stopped;
+	int error;
+
+	/* Asks until the key answers, or the operation stops. */
+	for (;;) {
+		error = pk_ctap2_pin_state(&key->device, protocol, &state);
+		if (error != EBUSY)
+			break;
+
+		/* Waits out the busy channel. */
+		stopped = sk_key_stopped(key);
+		if (stopped)
+			break;
+
+		/* A rest before it is asked again. */
+		(void)nanosleep(interval, NULL);
+	}
+
+	/* No answer: nothing is sent. */
+	if (error != 0)
+		return error;
+
+	/* The same count as when the PIN was asked for. */
+	if (!state.retries_given || !key->pin_state.retries_given || state.retries != key->pin_state.retries)
+		return EIO;
+
+	/* Succeeded: the PIN did not count. */
+	return 0;
 }
 
 /* Wipes the PIN the token was asked with, and lets it be typed again. */

@@ -1267,6 +1267,7 @@ sk_pin(
 
 			user = operation->pin_user;
 			if (user == 0U) {
+				operation->pin_question++;
 				operation->pin_wanted = 1;
 				operation->pin_given = 0;
 			}
