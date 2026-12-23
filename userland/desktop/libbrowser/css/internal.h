@@ -154,7 +154,9 @@ enum css_pseudo_class {
 	CSS_PSEUDO_OUT_OF_RANGE,
 	CSS_PSEUDO_USER_VALID,
 	CSS_PSEUDO_USER_INVALID,
-	CSS_PSEUDO_FULLSCREEN
+	CSS_PSEUDO_FULLSCREEN,
+	/* The user agent's sheet's own: a box inside a <meter> that has the theme's look. */
+	CSS_PSEUDO_NATIVE_LOOK
 };
 
 /*
