@@ -5679,7 +5679,9 @@ parser_font_family(
 
 /*
  * Reads src: a comma-separated list of url() sources, each optionally
- * followed by format(); local() sources are passed by.
+ * followed by format(); local() sources are passed by.  A src with a url()
+ * source replaces the sources of an earlier one (a rule may give a plain
+ * url() first for old browsers and the full list after it).
  */
 static int
 parser_font_sources(
@@ -5689,24 +5691,28 @@ parser_font_sources(
 	struct css_font_face *face)
 {
 	struct vm_string *url;
+	struct vm_string *sources[CSS_FONT_SOURCES];
 	const struct css_token *format;
 	size_t index;
 	size_t inner;
+	size_t used;
+	int formats[CSS_FONT_SOURCES];
 	int is_url;
 	int is_format;
 	int format_kind;
 
 	/* Walks the list, one source up to each comma. */
+	used = 0;
 	index = 0;
 	url = NULL;
 	format_kind = CSS_FONT_FORMAT_UNKNOWN;
 	while (index <= count) {
 		/* A comma, or the end, ends the source: a URL is kept with its format. */
 		if (index == count || tokens[index].type == CSS_TOKEN_COMMA) {
-			if (url != NULL && face->source_count < CSS_FONT_SOURCES) {
-				face->sources[face->source_count] = url;
-				face->formats[face->source_count] = format_kind;
-				face->source_count++;
+			if (url != NULL && used < CSS_FONT_SOURCES) {
+				sources[used] = url;
+				formats[used] = format_kind;
+				used++;
 			}
 
 			/* The next source starts empty. */
@@ -5755,6 +5761,15 @@ parser_font_sources(
 			index++;
 		index++;
 	}
+
+	/* A list without a url() source leaves what an earlier src gave. */
+	if (used == 0)
+		return 0;
+
+	/* This src's sources are the face's. */
+	memcpy(face->sources, sources, used * sizeof(sources[0]));
+	memcpy(face->formats, formats, used * sizeof(formats[0]));
+	face->source_count = used;
 
 	/* Succeeded: the sources are read. */
 	return 0;

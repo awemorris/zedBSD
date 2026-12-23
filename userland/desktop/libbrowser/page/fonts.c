@@ -240,7 +240,6 @@ static int fonts_share_allowed(const struct page_font *left, const struct page_f
 static void fonts_share(struct page_font *from, struct page_font *to);
 static void fonts_share_later(struct page_font *from);
 static int fonts_source_readable(const struct css_font_face *face, size_t index);
-static int fonts_url_ends(const struct vm_string *url, const char *ending);
 static int fonts_same(const struct page_font *left, const struct page_font *right);
 static uint16_t fonts_fold(uint16_t unit);
 static int fonts_family_units(const struct vm_string *family, const uint16_t *units, size_t length);
@@ -996,8 +995,7 @@ fonts_number(
  * sheet's, the number of a script's face otherwise): nothing when it has
  * no source this pass reads or the page has a sheet's face of it already;
  * otherwise an entry that waits until a character needs it, which *added
- * (when not NULL) is then.  A script's face also takes a source that names
- * no format whatever its name ends in, as its bytes say what it is.
+ * (when not NULL) is then.
  */
 static int
 fonts_add_face(
@@ -1057,7 +1055,7 @@ fonts_add_face(
 	/* The locations of its sources this pass reads, in the rule's order (resolved with the sheet's URLs already). */
 	for (index = 0; index < face->source_count; index++) {
 		readable = fonts_source_readable(face, index);
-		if (!readable && (script_id == 0 || face->formats[index] != CSS_FONT_FORMAT_UNKNOWN))
+		if (!readable)
 			continue;
 		wb_buffer_init(&location);
 		error = vm_string_to_utf8(face->sources[index], &location);
@@ -1266,70 +1264,26 @@ fonts_share_later(
 
 /*
  * Tells whether one of a face's sources is one this pass reads: a declared
- * WOFF, WOFF2 or TrueType (or OpenType) one, or one without a format whose
- * name ends in .woff, .woff2, .ttf or .otf.
+ * WOFF, WOFF2 or TrueType (or OpenType) one, or one without a format,
+ * whatever its name ends in (its bytes say what it is once it came, and one
+ * that is not read is followed by the face's next source).
  */
 static int
 fonts_source_readable(
 	const struct css_font_face *face,
 	size_t index)
 {
-	const struct vm_string *url;
-	int ends;
+	int format;
 
-	/* A declared format this pass reads. */
-	url = face->sources[index];
-	if (face->formats[index] == CSS_FONT_FORMAT_WOFF || face->formats[index] == CSS_FONT_FORMAT_WOFF2 || face->formats[index] == CSS_FONT_FORMAT_TRUETYPE)
+	/* A format this pass reads, or none declared. */
+	format = face->formats[index];
+	if (format == CSS_FONT_FORMAT_UNKNOWN)
 		return 1;
-	if (face->formats[index] != CSS_FONT_FORMAT_UNKNOWN)
-		return 0;
-
-	/* No format: the name's ending decides. */
-	ends = fonts_url_ends(url, ".woff");
-	if (ends)
-		return 1;
-	ends = fonts_url_ends(url, ".woff2");
-	if (ends)
-		return 1;
-	ends = fonts_url_ends(url, ".ttf");
-	if (ends)
-		return 1;
-	ends = fonts_url_ends(url, ".otf");
-	if (ends)
+	if (format == CSS_FONT_FORMAT_WOFF || format == CSS_FONT_FORMAT_WOFF2 || format == CSS_FONT_FORMAT_TRUETYPE)
 		return 1;
 
 	/* A source this pass does not read. */
 	return 0;
-}
-
-/* Tells whether a URL ends in an ASCII ending, ignoring ASCII case (a query or fragment after it is not looked at). */
-static int
-fonts_url_ends(
-	const struct vm_string *url,
-	const char *ending)
-{
-	size_t length;
-	size_t index;
-	uint16_t unit;
-	uint16_t wanted;
-
-	/* The URL must be at least as long as the ending. */
-	length = strlen(ending);
-	if (url->length < length)
-		return 0;
-
-	/* Compares its last characters, folding ASCII upper case. */
-	for (index = 0; index < length; index++) {
-		unit = vm_string_at(url, url->length - length + index);
-		if (unit >= 'A' && unit <= 'Z')
-			unit = (uint16_t)(unit + 0x20U);
-		wanted = (unsigned char)ending[index];
-		if (unit != wanted)
-			return 0;
-	}
-
-	/* The URL ends so. */
-	return 1;
 }
 
 /* Tells whether two fonts are the same face: the family, weights, style, unicode-range and first source are the same. */
