@@ -17720,6 +17720,12 @@ cascade_apply(
 		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = (uint8_t)(value->integer != 0);
 		break;
+	case CSS_PROP_OVERFLOW_CLIP_MARGIN:
+		/* A calculation below 0 is 0. */
+		length = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->clip_margin = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+		style->clip_margin_box = (uint8_t)value->integer;
+		break;
 	case CSS_PROP_SVG_X:
 	case CSS_PROP_SVG_Y:
 	case CSS_PROP_SVG_CX:
@@ -18085,6 +18091,10 @@ cascade_inherit(
 	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
 		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
+		break;
+	case CSS_PROP_OVERFLOW_CLIP_MARGIN:
+		style->clip_margin = parent->clip_margin;
+		style->clip_margin_box = parent->clip_margin_box;
 		break;
 	case CSS_PROP_SVG_X:
 	case CSS_PROP_SVG_Y:
@@ -25345,6 +25355,8 @@ cascade_style_passes_same(
 	mixed.position = kept->position;
 	mixed.overflow_x = kept->overflow_x;
 	mixed.overflow_y = kept->overflow_y;
+	mixed.clip_margin = kept->clip_margin;
+	mixed.clip_margin_box = kept->clip_margin_box;
 	mixed.width = kept->width;
 	mixed.height = kept->height;
 	mixed.min_width = kept->min_width;

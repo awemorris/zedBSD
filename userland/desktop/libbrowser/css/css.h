@@ -1177,6 +1177,13 @@ struct css_font_face {
 	size_t source_count;
 };
 
+/* The box overflow-clip-margin grows (its visual-box): the padding box unless the value names another. */
+enum css_clip_box {
+	CSS_CLIP_PADDING_BOX,
+	CSS_CLIP_BORDER_BOX,
+	CSS_CLIP_CONTENT_BOX
+};
+
 /*
  * One box shadow: its offset, blur radius and spread in
  * pixels, its color, and whether it is drawn inside the box.
@@ -1838,6 +1845,10 @@ struct css_style {
 	 */
 	struct css_length contain_intrinsic[2];
 	uint8_t contain_intrinsic_auto[2];
+
+	/* overflow-clip-margin: the box the clip of overflow: clip starts from (enum css_clip_box), and how far outside it the clip is, in pixels (not negative). */
+	uint8_t clip_margin_box;
+	float clip_margin;
 
 	/* The SVG geometry properties x, y, cx, cy, r, rx and ry (rx and ry start as CSS_UNIT_AUTO, the others as 0px). */
 	struct css_length svg_geometry[7];

@@ -148,6 +148,7 @@ static void geometry_child_return(struct page *page, struct geometry_child_lease
 static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
 static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void geometry_overflow_below(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
 static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_list_box_size(const struct layout_box *first, struct dom_element *element, struct bind_box *box);
@@ -509,6 +510,7 @@ geometry_clip_up(
 	int *reached)
 {
 	const struct layout_box *up;
+	struct layout_clip_area area;
 	struct bind_margins grown;
 	double step[4];
 	unsigned axes;
@@ -531,9 +533,12 @@ geometry_clip_up(
 			*reached = escape == 0;
 			break;
 		}
-		axes = layout_clip_axes(up);
+		axes = layout_clip_area(up, &area);
 		if (escape == 0 && up->kind == LAYOUT_BLOCK && axes != 0U) {
-			geometry_edges_of(up, 1, step);
+			step[0] = layout_to_px(area.x);
+			step[1] = layout_to_px(area.y);
+			step[2] = step[0] + layout_to_px(area.width);
+			step[3] = step[1] + layout_to_px(area.height);
 			if (scroll_margins != NULL) {
 				geometry_margins_scale(scroll_margins, geometry_own_zoom(up), &grown);
 				geometry_edges_grow(step, &grown);
@@ -3054,9 +3059,63 @@ geometry_overflow(
 			*right = x1;
 		if (y1 > *bottom)
 			*bottom = y1;
-		if (!layout_clips(child))
-			geometry_overflow(child, root, depth + 1, left, top, right, bottom);
+		geometry_overflow_below(child, root, depth + 1, left, top, right, bottom);
 	}
+}
+
+/*
+ * Adds what a box's content reaches past the box to a rectangle, as geometry_overflow does: all of it for a box that does
+ * not clip, what its clip leaves (layout_clip_area) for one of overflow: clip, and nothing for one that scrolls.
+ */
+static void
+geometry_overflow_below(
+	const struct layout_box *box,
+	const struct layout_box *root,
+	int depth,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *right,
+	layout_unit *bottom)
+{
+	struct layout_clip_area area;
+	layout_unit reach[4];
+	unsigned axes;
+
+	/* Nothing cuts it. */
+	axes = layout_clip_area(box, &area);
+	if (axes == 0U) {
+		geometry_overflow(box, root, depth, left, top, right, bottom);
+		return;
+	}
+
+	/* A box that scrolls, or whose clip is within its border box, shows nothing outside it. */
+	if (box->style->overflow_x != CSS_OVERFLOW_CLIP && box->style->overflow_y != CSS_OVERFLOW_CLIP)
+		return;
+	if (axes == (LAYOUT_CLIP_X | LAYOUT_CLIP_Y) && box->style->clip_margin == 0.0f)
+		return;
+
+	/* The content's reach by itself, cut on each axis that clips. */
+	reach[CSS_LEFT] = area.x + area.width;
+	reach[CSS_TOP] = area.y + area.height;
+	reach[CSS_RIGHT] = area.x;
+	reach[CSS_BOTTOM] = area.y;
+	geometry_overflow(box, root, depth, &reach[CSS_LEFT], &reach[CSS_TOP], &reach[CSS_RIGHT], &reach[CSS_BOTTOM]);
+	if ((axes & LAYOUT_CLIP_X) != 0U) {
+		reach[CSS_LEFT] = reach[CSS_LEFT] > area.x ? reach[CSS_LEFT] : area.x;
+		reach[CSS_RIGHT] = reach[CSS_RIGHT] < area.x + area.width ? reach[CSS_RIGHT] : area.x + area.width;
+	}
+	if ((axes & LAYOUT_CLIP_Y) != 0U) {
+		reach[CSS_TOP] = reach[CSS_TOP] > area.y ? reach[CSS_TOP] : area.y;
+		reach[CSS_BOTTOM] = reach[CSS_BOTTOM] < area.y + area.height ? reach[CSS_BOTTOM] : area.y + area.height;
+	}
+
+	/* Content cut to nothing reaches nowhere. */
+	if (reach[CSS_LEFT] >= reach[CSS_RIGHT] || reach[CSS_TOP] >= reach[CSS_BOTTOM])
+		return;
+	*left = reach[CSS_LEFT] < *left ? reach[CSS_LEFT] : *left;
+	*top = reach[CSS_TOP] < *top ? reach[CSS_TOP] : *top;
+	*right = reach[CSS_RIGHT] > *right ? reach[CSS_RIGHT] : *right;
+	*bottom = reach[CSS_BOTTOM] > *bottom ? reach[CSS_BOTTOM] : *bottom;
 }
 
 /*

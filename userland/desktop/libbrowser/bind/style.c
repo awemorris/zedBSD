@@ -3023,6 +3023,7 @@ style_zero_length_name(
 		"font-size", "vertical-align", "letter-spacing", "word-spacing", "text-indent", "text-decoration",
 		"text-decoration-thickness", "text-underline-offset", "translate", "offset-distance",
 		"grid-template-columns", "grid-template-rows", "grid-auto-columns", "grid-auto-rows", "mask", "-webkit-mask",
+		"overflow-clip-margin",
 	};
 	char text[STYLE_NAME_MAX];
 	size_t length;

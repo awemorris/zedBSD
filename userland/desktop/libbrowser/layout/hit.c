@@ -1966,9 +1966,9 @@ hit_unclipped(
 
 /*
  * Tells whether a point is where a box that clips its overflow paints none of
- * its content: outside its padding box on an axis it clips (an axis left
- * visible beside clip is not clipped), or, clipped on both, outside the
- * padding box's rounded corners.
+ * its content (layout_clip_area): outside its padding box, or that grown by
+ * overflow-clip-margin, on an axis it clips (an axis left visible beside clip
+ * is not clipped), or, clipped on both, outside the rounded corners.
  */
 static int
 hit_clipped_out(
@@ -1976,32 +1976,24 @@ hit_clipped_out(
 	layout_unit x,
 	layout_unit y)
 {
-	layout_unit radius[4][2];
-	layout_unit left;
-	layout_unit top;
-	layout_unit width;
-	layout_unit height;
+	struct layout_clip_area area;
 	unsigned axes;
 
 	/* A box that does not clip leaves its overflow everywhere. */
-	axes = layout_clip_axes(box);
+	axes = layout_clip_area(box, &area);
 	if (axes == 0U)
 		return 0;
 
-	/* The padding box, on each axis the box clips. */
-	left = box->x + box->border[CSS_LEFT];
-	top = box->y + box->border[CSS_TOP];
-	width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
-	height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-	if ((axes & LAYOUT_CLIP_X) != 0U && (x < left || x >= left + width))
+	/* What it leaves, on each axis the box clips. */
+	if ((axes & LAYOUT_CLIP_X) != 0U && (x < area.x || x >= area.x + area.width))
 		return 1;
-	if ((axes & LAYOUT_CLIP_Y) != 0U && (y < top || y >= top + height))
+	if ((axes & LAYOUT_CLIP_Y) != 0U && (y < area.y || y >= area.y + area.height))
 		return 1;
 
-	/* The corners are cut only where both axes are. */
-	if (axes != (LAYOUT_CLIP_X | LAYOUT_CLIP_Y) || !layout_padding_radii(box, radius))
+	/* The corners, cut where both axes are. */
+	if (!area.rounded)
 		return 0;
-	return !layout_round_holds(left, top, width, height, radius, x, y);
+	return !layout_round_holds(area.x, area.y, area.width, area.height, area.radius, x, y);
 }
 
 /*

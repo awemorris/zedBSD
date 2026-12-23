@@ -291,6 +291,7 @@ enum computed_property {
 	COMPUTED_CONTAIN_INTRINSIC_SIZE,
 	COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE,
 	COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE,
+	COMPUTED_OVERFLOW_CLIP_MARGIN,
 	COMPUTED_SVG_X,
 	COMPUTED_SVG_Y,
 	COMPUTED_SVG_CX,
@@ -620,6 +621,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "contain-intrinsic-size", COMPUTED_CONTAIN_INTRINSIC_SIZE },
 	{ "contain-intrinsic-inline-size", COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE },
 	{ "contain-intrinsic-block-size", COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE },
+	{ "overflow-clip-margin", COMPUTED_OVERFLOW_CLIP_MARGIN },
 	{ "x", COMPUTED_SVG_X },
 	{ "y", COMPUTED_SVG_Y },
 	{ "cx", COMPUTED_SVG_CX },
@@ -4553,6 +4555,16 @@ computed_write_keyword(
 			if (error == 0)
 				error = computed_intrinsic(style, 1, out);
 		}
+		break;
+	case COMPUTED_OVERFLOW_CLIP_MARGIN:
+		/* The box unless it is the padding box, and the length unless it is 0 beside a box. */
+		error = 0;
+		if (style->clip_margin_box != CSS_CLIP_PADDING_BOX)
+			error = computed_ascii(style->clip_margin_box == CSS_CLIP_BORDER_BOX ? "border-box" : "content-box", out);
+		if (error == 0 && style->clip_margin_box != CSS_CLIP_PADDING_BOX && style->clip_margin != 0.0f)
+			error = computed_ascii(" ", out);
+		if (error == 0 && (style->clip_margin_box == CSS_CLIP_PADDING_BOX || style->clip_margin != 0.0f))
+			error = computed_pixels(style->clip_margin, out);
 		break;
 	case COMPUTED_SVG_X:
 	case COMPUTED_SVG_Y:

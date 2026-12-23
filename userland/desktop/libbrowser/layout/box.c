@@ -1878,6 +1878,91 @@ layout_padding_radii(
 }
 
 /*
+ * Finds what a box that clips its overflow leaves of its content: its padding box, or the box overflow-clip-margin says
+ * grown by its length when overflow is clip on both axes (a box that scrolls clips to its padding box, and one that
+ * clips one axis alone does, as in other browsers).  The corners are round only when both axes are clipped.
+ * https://drafts.csswg.org/css-overflow-4/#overflow-clip-margin
+ * Returns the axes clipped (layout_clip_axes): 0 leaves *area alone.
+ */
+unsigned
+layout_clip_area(
+	const struct layout_box *box,
+	struct layout_clip_area *area)
+{
+	const struct css_style *style;
+	layout_unit out[4];
+	layout_unit grown;
+	layout_unit *radius;
+	float ratio;
+	unsigned axes;
+	int margin;
+	int corner;
+	int axis;
+	int side;
+
+	/* A box that does not clip leaves everything. */
+	axes = layout_clip_axes(box);
+	if (axes == 0U)
+		return 0U;
+
+	/* The padding box, and its corners. */
+	memset(area, 0, sizeof(*area));
+	area->axes = axes;
+	area->x = box->x + box->border[CSS_LEFT];
+	area->y = box->y + box->border[CSS_TOP];
+	area->width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	area->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	if (axes == (LAYOUT_CLIP_X | LAYOUT_CLIP_Y))
+		area->rounded = layout_padding_radii(box, area->radius);
+
+	/* Most boxes have no margin to their clip. */
+	style = box->style;
+	margin = style->clip_margin != 0.0f || style->clip_margin_box != CSS_CLIP_PADDING_BOX;
+	if (!margin || style->overflow_x != CSS_OVERFLOW_CLIP || style->overflow_y != CSS_OVERFLOW_CLIP)
+		return axes;
+
+	/* How far the clip is outside the padding box on each side (inside it below 0). */
+	grown = layout_from_px(style->clip_margin);
+	for (side = 0; side < 4; side++) {
+		out[side] = grown;
+		if (style->clip_margin_box == CSS_CLIP_BORDER_BOX)
+			out[side] += box->border[side];
+		else if (style->clip_margin_box == CSS_CLIP_CONTENT_BOX)
+			out[side] -= box->padding[side];
+	}
+	area->x -= out[CSS_LEFT];
+	area->y -= out[CSS_TOP];
+	area->width += out[CSS_LEFT] + out[CSS_RIGHT];
+	area->height += out[CSS_TOP] + out[CSS_BOTTOM];
+
+	/*
+	 * Each round corner grows with it, one smaller than what it grows by by less, so that a small curve stays one
+	 * (css-backgrounds section 6.1.1); a square one stays square.
+	 */
+	area->rounded = 0;
+	for (corner = 0; corner < 4; corner++) {
+		radius = area->radius[corner];
+		for (axis = 0; axis < 2 && radius[axis] > 0; axis++) {
+			if (axis == 0)
+				side = corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? CSS_LEFT : CSS_RIGHT;
+			else
+				side = corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? CSS_TOP : CSS_BOTTOM;
+			ratio = 0.0f;
+			if (radius[axis] < out[side])
+				ratio = (float)radius[axis] / (float)out[side] - 1.0f;
+			radius[axis] += (layout_unit)((float)out[side] * (1.0f + ratio * ratio * ratio));
+		}
+		if (radius[0] <= 0 || radius[1] <= 0) {
+			radius[0] = 0;
+			radius[1] = 0;
+		} else {
+			area->rounded = 1;
+		}
+	}
+	return axes;
+}
+
+/*
  * Tells whether a rectangle with rounded corners (radii as layout_border_radii
  * gives them) holds a point: inside the rectangle, and, in a corner's square,
  * the pixel at the point (the point and a pixel right and down) reaching
