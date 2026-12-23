@@ -203,6 +203,8 @@ struct paint_item {
 	layout_unit map_y;
 	/* The box of the list's own tree whose transform a transformed group's map is (NULL: none, such as a group copied from a frame's list). */
 	const struct layout_box *turned_by;
+	/* The step turned_by's vector pictures were drawn larger by when the list was painted (list_magnify): a map of another step needs the list painted again. */
+	float magnify;
 	/* A rectangle that shows a piece of a blurred box shadow (NULL: a plain one): the shadow, whose rounded rectangle's top left is (x + shadow_x, y + shadow_y), so that moving the item moves it. */
 	const struct paint_shadow *shadow;
 	layout_unit shadow_x;

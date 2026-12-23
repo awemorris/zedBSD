@@ -1037,6 +1037,7 @@ paint_around_begin(
 				item.map_x = map.origin_x;
 				item.map_y = map.origin_y;
 				item.turned_by = up;
+				item.magnify = list_magnify(up);
 				item.pin = layout_pin_of(tree, up);
 				level->group = list->items.count;
 				error = wb_vector_push(&list->items, &item);
@@ -1963,6 +1964,7 @@ list_group_begin(
 	item->map_x = map.origin_x;
 	item->map_y = map.origin_y;
 	item->turned_by = box;
+	item->magnify = list_magnify(box);
 }
 
 /* Ends the groups of the layers that are not ancestors of a layer (NULL: all of them). */
@@ -9234,8 +9236,9 @@ list_backdrop(
  * grows the groups around them to cover where they draw now, as
  * list_group_fit would have when they ended.  Each box must turn what it
  * holds now and have done so when the list was painted (it has a group of
- * its own), and no box above it scales what is painted inside it (a scale
- * goes through the maps of the groups inside).  Reports 0, or EAGAIN when a
+ * its own), no box above it scales what is painted inside it (a scale goes
+ * through the maps of the groups inside), and its vector pictures must be
+ * drawn at the step its map now asks for.  Reports 0, or EAGAIN when a
  * box cannot be given its map so (the items may be changed then: the list
  * is painted again).
  */
@@ -9264,6 +9267,7 @@ paint_list_remap(
 	size_t box;
 	float scale_x;
 	float scale_y;
+	float magnify;
 
 	/* Not while a view transition is shown (its items are scaled to its images), and each box turns what it holds now, under no box that scales it. */
 	if (count == 0 || count > PAINT_REMAP_BOXES || (list->pin_flags & PAINT_PIN_TRANSITION) != 0U)
@@ -9291,6 +9295,11 @@ paint_list_remap(
 				for (box = 0; box < count; box++) {
 					if (item->turned_by != boxes[box])
 						continue;
+
+					/* Its vector pictures were drawn for the size of another step: the list is painted again. */
+					magnify = list_magnify(boxes[box]);
+					if (magnify != item->magnify)
+						return EAGAIN;
 					item->map[0] = maps[box].a;
 					item->map[1] = maps[box].b;
 					item->map[2] = maps[box].c;
