@@ -1,0 +1,769 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The conversation of the PDF helper (protocol.h): one document, opened
+ * once from the bytes that follow the first request, then the sizes of its
+ * pages and tiles of them.  The process holds nothing of the program that
+ * started it and computes only: every request is checked, and a request
+ * that is not as the protocol says ends it.
+ *
+ * The bytes of the document are read straight into one allocation of
+ * their length, which libpdf takes over.  The display lists of the last
+ * pages drawn are kept (SERVE_PAGES_MAX of them, SERVE_LISTS_MAX bytes,
+ * a single larger one excepted), so that the tiles of a page are drawn
+ * from one reading of it.
+ */
+
+#include "userland/desktop/pdfhelper/serve.h"
+#include "userland/desktop/pdfhelper/protocol.h"
+
+#include <errno.h>
+#include <pdf.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+/* The display lists kept: their number, and the bytes of all of them. */
+#define SERVE_PAGES_MAX		8U
+#define SERVE_LISTS_MAX		((uint64_t)64 * 1024 * 1024)
+
+/*
+ * The bytes one item of a display list is counted as, over what the public
+ * fields show: the library keeps bounds and room to grow behind them.
+ */
+#define SERVE_ITEM_BYTES	200U
+
+/* A step that leaves the conversation going; any other value is the exit status. */
+#define SERVE_GO_ON		(-1)
+
+/* A page's display list kept for its next tile; list is NULL for a free entry. */
+struct serve_page {
+	struct pdf_display_list *list;
+	uint32_t page;
+	uint64_t bytes;
+	uint64_t used;		/* the clock when it was last wanted */
+};
+
+/*
+ * The state of one conversation: its pipes, the one document, the lists
+ * kept and the buffers a request is answered from.  It lives from
+ * pdfh_serve()'s start to its end.
+ */
+struct serve {
+	int request_fd;
+	int reply_fd;
+	int slot_fd;
+	struct pdf_document *document;
+	uint32_t page_count;
+	struct serve_page pages[SERVE_PAGES_MAX];
+	uint64_t clock;
+	uint32_t *tile;		/* one slot's worth, made at the first tile */
+	unsigned flags;		/* the flags of the list the last tile was drawn from */
+	unsigned char sizes[PDFP_SIZES_MAX * PDFP_SIZES_ENTRY];
+};
+
+/* Forward declarations. */
+static int serve_open(struct serve *serve);
+static int serve_opened(struct serve *serve, const struct pdfp_message *request, uint32_t status);
+static int serve_request(struct serve *serve);
+static int serve_ended(int ended);
+static int serve_sizes(struct serve *serve, const struct pdfp_message *request);
+static float serve_side(double side);
+static int serve_tile(struct serve *serve, const struct pdfp_message *request);
+static int serve_draw(struct serve *serve, const struct pdfp_message *request);
+static int serve_blank(uint32_t *tile, size_t count);
+static int serve_page_list(struct serve *serve, uint32_t page, struct pdf_display_list **list);
+static struct serve_page *serve_oldest(struct serve *serve, const struct serve_page *except);
+static void serve_trim(struct serve *serve, const struct serve_page *keep);
+static void serve_drop(struct serve_page *entry);
+static void serve_drop_others(struct serve *serve, uint32_t page);
+static uint64_t serve_list_bytes(const struct pdf_display_list *list);
+static uint32_t serve_status(int error);
+static int serve_answer(struct serve *serve, const struct pdfp_message *message, const unsigned char *payload);
+static int serve_read(int descriptor, void *bytes, size_t length);
+static int serve_write(int descriptor, const unsigned char *bytes, size_t length);
+static int serve_write_at(int descriptor, const unsigned char *bytes, size_t length, off_t offset);
+static void serve_wipe(void *bytes, size_t length);
+
+/*
+ * Answers the requests of one conversation until they end.
+ */
+int
+pdfh_serve(
+	int request_fd,
+	int reply_fd,
+	int slot_fd)
+{
+	struct serve *serve;
+	unsigned index;
+	int status;
+
+	/* The state, zeroed: no document and no list yet. */
+	serve = calloc(1, sizeof(*serve));
+	if (serve == NULL)
+		return PDFP_EXIT_IO;
+	serve->request_fd = request_fd;
+	serve->reply_fd = reply_fd;
+	serve->slot_fd = slot_fd;
+
+	/* The document first, then the requests about it. */
+	status = serve_open(serve);
+	while (status == SERVE_GO_ON)
+		status = serve_request(serve);
+
+	/* Frees each list, the document and the buffers. */
+	for (index = 0; index < SERVE_PAGES_MAX; index++)
+		serve_drop(&serve->pages[index]);
+	if (serve->document != NULL)
+		pdf_document_close(serve->document);
+	free(serve->tile);
+	free(serve);
+
+	/* Reports how the conversation ended. */
+	return status;
+}
+
+/* Reads the OPEN request and the document's bytes, opens it and answers. */
+static int
+serve_open(
+	struct serve *serve)
+{
+	unsigned char header[PDFP_HEADER_SIZE];
+	char password[PDFP_PASSWORD_MAX + 1U];
+	struct pdfp_message request;
+	void *bytes;
+	size_t length;
+	size_t count;
+	int ended;
+	int error;
+	int fits;
+	int status;
+	uint32_t opened;
+
+	/* The first request's header; the requests may end before it. */
+	ended = serve_read(serve->request_fd, header, sizeof(header));
+	if (ended != 0) {
+		status = serve_ended(ended);
+		return status;
+	}
+
+	/* It opens the document, or it is not of this conversation. */
+	error = pdfp_decode_request(header, &request);
+	if (error != 0 || request.kind != PDFP_OPEN)
+		return PDFP_EXIT_BAD_REQUEST;
+
+	/* The password, ended by a NUL. */
+	memset(password, 0, sizeof(password));
+	ended = serve_read(serve->request_fd, password, request.password_length);
+	if (ended != 0) {
+		serve_wipe(password, sizeof(password));
+		status = serve_ended(ended);
+		return status;
+	}
+
+	/* A document too large is told so before any of its bytes is read. */
+	fits = pdfp_file_fits(request.file_length);
+	if (!fits) {
+		serve_wipe(password, sizeof(password));
+		status = serve_opened(serve, &request, PDFP_NOMEM);
+		return status;
+	}
+
+	/* One allocation of the document's length (none for an empty one). */
+	length = (size_t)request.file_length;
+	bytes = NULL;
+	if (length != 0U) {
+		bytes = malloc(length);
+		if (bytes == NULL) {
+			serve_wipe(password, sizeof(password));
+			status = serve_opened(serve, &request, PDFP_NOMEM);
+			return status;
+		}
+	}
+
+	/* Exactly the document's bytes; what follows them is the next request. */
+	ended = serve_read(serve->request_fd, bytes, length);
+	if (ended != 0) {
+		free(bytes);
+		serve_wipe(password, sizeof(password));
+		status = serve_ended(ended);
+		return status;
+	}
+
+	/* The library takes the bytes over, whatever it says. */
+	error = pdf_document_open_owned(bytes, length, password, &serve->document);
+	serve_wipe(password, sizeof(password));
+
+	/* A document that did not open ends the conversation after it is told. */
+	if (error != 0) {
+		opened = serve_status(error);
+		status = serve_opened(serve, &request, opened);
+		return status;
+	}
+
+	/* The pages it has (the reader allows no more than the protocol does). */
+	count = pdf_document_page_count(serve->document);
+	serve->page_count = (uint32_t)count;
+
+	/* Succeeded: the conversation goes on. */
+	status = serve_opened(serve, &request, PDFP_OK);
+	return status;
+}
+
+/* Answers OPENED; the conversation goes on after PDFP_OK and ends after any other status. */
+static int
+serve_opened(
+	struct serve *serve,
+	const struct pdfp_message *request,
+	uint32_t status)
+{
+	struct pdfp_message reply;
+	int error;
+
+	/* The answer. */
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = PDFP_OPENED;
+	reply.sequence = request->sequence;
+	reply.status = status;
+	if (status == PDFP_OK)
+		reply.page_count = serve->page_count;
+
+	/* Sends it. */
+	error = serve_answer(serve, &reply, NULL);
+	if (error != 0)
+		return PDFP_EXIT_IO;
+
+	/* A document that did not open has nothing more to be asked. */
+	if (status != PDFP_OK)
+		return PDFP_EXIT_OK;
+
+	/* Succeeded: the next request may come. */
+	return SERVE_GO_ON;
+}
+
+/* Reads one request about the document and answers it. */
+static int
+serve_request(
+	struct serve *serve)
+{
+	unsigned char header[PDFP_HEADER_SIZE];
+	struct pdfp_message request;
+	int ended;
+	int error;
+	int status;
+
+	/* The requests end here when the program closes its end. */
+	ended = serve_read(serve->request_fd, header, sizeof(header));
+	if (ended != 0) {
+		status = serve_ended(ended);
+		return status;
+	}
+
+	/* A request of the protocol. */
+	error = pdfp_decode_request(header, &request);
+	if (error != 0)
+		return PDFP_EXIT_BAD_REQUEST;
+
+	/* Carries it out; the document is opened once only. */
+	switch (request.kind) {
+	case PDFP_SIZES:
+		status = serve_sizes(serve, &request);
+		break;
+	case PDFP_TILE:
+		status = serve_tile(serve, &request);
+		break;
+	default:
+		status = PDFP_EXIT_BAD_REQUEST;
+		break;
+	}
+
+	/* Reports whether the conversation goes on. */
+	return status;
+}
+
+/* The exit status for a read that did not get its bytes: the end of the requests, or a failed pipe. */
+static int
+serve_ended(
+	int ended)
+{
+	/* The program closed its end; nothing failed. */
+	if (ended > 0)
+		return PDFP_EXIT_OK;
+	return PDFP_EXIT_IO;
+}
+
+/* Answers the sizes of the pages asked for. */
+static int
+serve_sizes(
+	struct serve *serve,
+	const struct pdfp_message *request)
+{
+	struct pdfp_message reply;
+	struct pdf_page_box box;
+	uint64_t end;
+	uint32_t index;
+	float width;
+	float height;
+	int error;
+
+	/* The pages named are the document's. */
+	end = (uint64_t)request->first + (uint64_t)request->count;
+	if (end > (uint64_t)serve->page_count)
+		return PDFP_EXIT_BAD_REQUEST;
+
+	/* Each page's size; 0 by 0 for a page whose box cannot be read. */
+	for (index = 0; index < request->count; index++) {
+		width = 0.0f;
+		height = 0.0f;
+		error = pdf_document_page_box(serve->document, (size_t)request->first + index, &box);
+		if (error == 0) {
+			width = serve_side(box.width);
+			height = serve_side(box.height);
+		}
+		pdfp_size_encode(serve->sizes + (size_t)index * PDFP_SIZES_ENTRY, width, height);
+	}
+
+	/* The answer. */
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = PDFP_SIZES_REPLY;
+	reply.sequence = request->sequence;
+	reply.first = request->first;
+	reply.count = request->count;
+	error = serve_answer(serve, &reply, serve->sizes);
+	if (error != 0)
+		return PDFP_EXIT_IO;
+
+	/* Succeeded: the next request may come. */
+	return SERVE_GO_ON;
+}
+
+/* A page's side as a float; 0 for a value no page can have. */
+static float
+serve_side(
+	double side)
+{
+	/* Written so that a value that is not a number fails too. */
+	if (!(side >= 0.0 && side <= 1e9))
+		return 0.0f;
+	return (float)side;
+}
+
+/* Draws the tile asked for into its slot and answers. */
+static int
+serve_tile(
+	struct serve *serve,
+	const struct pdfp_message *request)
+{
+	struct pdfp_message reply;
+	size_t pixels;
+	off_t offset;
+	int error;
+	int failed;
+
+	/* The page is the document's. */
+	if (request->page >= serve->page_count)
+		return PDFP_EXIT_BAD_REQUEST;
+
+	/* Draws it; with no memory, the other pages' lists are let go and it is tried once more. */
+	error = serve_draw(serve, request);
+	if (error == ENOMEM) {
+		serve_drop_others(serve, request->page);
+		error = serve_draw(serve, request);
+	}
+
+	/* The answer, without flags or pixels for a tile that could not be drawn. */
+	memset(&reply, 0, sizeof(reply));
+	reply.kind = PDFP_TILE_REPLY;
+	reply.sequence = request->sequence;
+	reply.page = request->page;
+	reply.slot = request->slot;
+	reply.status = serve_status(error);
+
+	/* A tile all white is told so and not written. */
+	pixels = (size_t)request->width * (size_t)request->height;
+	if (error == 0) {
+		reply.flags = serve->flags;
+		reply.blank = (uint32_t)serve_blank(serve->tile, pixels);
+	}
+
+	/* The pixels into the slot. */
+	if (error == 0 && !reply.blank) {
+		offset = (off_t)request->slot * (off_t)PDFP_SLOT_BYTES;
+		failed = serve_write_at(serve->slot_fd, (const unsigned char *)serve->tile, pixels * sizeof(*serve->tile), offset);
+		if (failed != 0)
+			return PDFP_EXIT_IO;
+	}
+
+	/* Sends the answer. */
+	error = serve_answer(serve, &reply, NULL);
+	if (error != 0)
+		return PDFP_EXIT_IO;
+
+	/* Succeeded: the next request may come. */
+	return SERVE_GO_ON;
+}
+
+/* Draws the tile into the buffer, on white; 0 or an errno value. */
+static int
+serve_draw(
+	struct serve *serve,
+	const struct pdfp_message *request)
+{
+	struct pdf_display_list *list;
+	size_t pixels;
+	size_t index;
+	int error;
+
+	/* The page's list. */
+	error = serve_page_list(serve, request->page, &list);
+	if (error != 0)
+		return error;
+
+	/* The buffer, made at the first tile. */
+	if (serve->tile == NULL) {
+		serve->tile = malloc(PDFP_SLOT_BYTES);
+		if (serve->tile == NULL)
+			return ENOMEM;
+	}
+
+	/* White, as paper is, where the page draws nothing. */
+	pixels = (size_t)request->width * (size_t)request->height;
+	for (index = 0; index < pixels; index++)
+		serve->tile[index] = 0xffffffffU;
+
+	/* The page's content, moved so that the tile's corner is at the buffer's. */
+	error = pdf_display_list_rasterize(list, serve->tile, request->width, request->width, request->height,
+					   (double)request->scale, -(double)request->x, -(double)request->y);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the buffer holds the tile. */
+	serve->flags = list->flags;
+	return 0;
+}
+
+/* Makes every pixel opaque and reports whether all of them are white. */
+static int
+serve_blank(
+	uint32_t *tile,
+	size_t count)
+{
+	size_t index;
+	int blank;
+
+	/* Each pixel. */
+	blank = 1;
+	for (index = 0; index < count; index++) {
+		tile[index] |= 0xff000000U;
+		if (tile[index] != 0xffffffffU)
+			blank = 0;
+	}
+
+	/* Reports whether the tile is all white. */
+	return blank;
+}
+
+/* Finds a page's display list, reading the page when it is not kept; 0 or an errno value. */
+static int
+serve_page_list(
+	struct serve *serve,
+	uint32_t page,
+	struct pdf_display_list **list)
+{
+	struct serve_page *entry;
+	unsigned index;
+	int error;
+
+	/* A list kept from an earlier tile. */
+	for (index = 0; index < SERVE_PAGES_MAX; index++) {
+		entry = &serve->pages[index];
+		if (entry->list == NULL || entry->page != page)
+			continue;
+		serve->clock++;
+		entry->used = serve->clock;
+		*list = entry->list;
+		return 0;
+	}
+
+	/* Reads the page. */
+	error = pdf_page_render(serve->document, (size_t)page, list);
+	if (error != 0)
+		return error;
+
+	/* Keeps it in a free entry, or in the place of the one wanted longest ago. */
+	entry = NULL;
+	for (index = 0; index < SERVE_PAGES_MAX; index++) {
+		if (serve->pages[index].list == NULL) {
+			entry = &serve->pages[index];
+			break;
+		}
+	}
+	if (entry == NULL) {
+		entry = serve_oldest(serve, NULL);
+		serve_drop(entry);
+	}
+	serve->clock++;
+	entry->list = *list;
+	entry->page = page;
+	entry->bytes = serve_list_bytes(*list);
+	entry->used = serve->clock;
+
+	/* Lets older ones go while the whole is too large. */
+	serve_trim(serve, entry);
+
+	/* Succeeded: the list is kept and may be drawn. */
+	return 0;
+}
+
+/* The kept list wanted longest ago, or NULL when none but except is kept. */
+static struct serve_page *
+serve_oldest(
+	struct serve *serve,
+	const struct serve_page *except)
+{
+	struct serve_page *oldest;
+	struct serve_page *entry;
+	unsigned index;
+
+	/* Each entry that holds a list. */
+	oldest = NULL;
+	for (index = 0; index < SERVE_PAGES_MAX; index++) {
+		entry = &serve->pages[index];
+		if (entry->list == NULL || entry == except)
+			continue;
+		if (oldest == NULL || entry->used < oldest->used)
+			oldest = entry;
+	}
+
+	/* Reports the oldest, or that there is none. */
+	return oldest;
+}
+
+/* Lets lists go, oldest first, until the whole fits; keep is never let go. */
+static void
+serve_trim(
+	struct serve *serve,
+	const struct serve_page *keep)
+{
+	struct serve_page *oldest;
+	uint64_t total;
+	unsigned index;
+
+	/* One list at a time, until the total fits or only keep is left. */
+	for (;;) {
+		total = 0;
+		for (index = 0; index < SERVE_PAGES_MAX; index++) {
+			if (serve->pages[index].list != NULL)
+				total += serve->pages[index].bytes;
+		}
+		if (total <= SERVE_LISTS_MAX)
+			return;
+		oldest = serve_oldest(serve, keep);
+		if (oldest == NULL)
+			return;
+		serve_drop(oldest);
+	}
+}
+
+/* Frees an entry's list, if it holds one, and leaves it free. */
+static void
+serve_drop(
+	struct serve_page *entry)
+{
+	/* A free entry is left as it is. */
+	if (entry->list == NULL)
+		return;
+	pdf_display_list_destroy(entry->list);
+	memset(entry, 0, sizeof(*entry));
+}
+
+/* Lets go of every list but the page's. */
+static void
+serve_drop_others(
+	struct serve *serve,
+	uint32_t page)
+{
+	unsigned index;
+
+	/* Each entry of another page. */
+	for (index = 0; index < SERVE_PAGES_MAX; index++) {
+		if (serve->pages[index].list != NULL && serve->pages[index].page != page)
+			serve_drop(&serve->pages[index]);
+	}
+}
+
+/* An estimate, on the large side, of the memory a display list holds. */
+static uint64_t
+serve_list_bytes(
+	const struct pdf_display_list *list)
+{
+	const struct pdf_display_item *item;
+	uint64_t bytes;
+	size_t index;
+
+	/* Each item: its share of the list, its path and its picture. */
+	bytes = 0;
+	for (index = 0; index < list->count; index++) {
+		item = &list->items[index];
+		bytes += SERVE_ITEM_BYTES;
+		bytes += (uint64_t)item->verb_count;
+		bytes += (uint64_t)item->point_count * sizeof(struct pdf_point);
+		if (item->pixels != NULL)
+			bytes += (uint64_t)item->image_width * (uint64_t)item->image_height * 4U;
+	}
+
+	/* Reports the estimate. */
+	return bytes;
+}
+
+/* The protocol's status for what libpdf reported. */
+static uint32_t
+serve_status(
+	int error)
+{
+	/* Each errno value the reader gives. */
+	switch (error) {
+	case 0:
+		return PDFP_OK;
+	case PDF_EPASSWORD:
+		return PDFP_PASSWORD;
+	case ENOMEM:
+	case EFBIG:
+		return PDFP_NOMEM;
+	case ENOTSUP:
+		return PDFP_UNSUPPORTED;
+	default:
+		return PDFP_FORMAT;
+	}
+}
+
+/* Writes an answer's header and payload; 0, or -1 when the pipe fails. */
+static int
+serve_answer(
+	struct serve *serve,
+	const struct pdfp_message *message,
+	const unsigned char *payload)
+{
+	unsigned char header[PDFP_HEADER_SIZE];
+	size_t length;
+	int error;
+
+	/* The header. */
+	pdfp_encode(message, header);
+	error = serve_write(serve->reply_fd, header, sizeof(header));
+	if (error != 0)
+		return -1;
+
+	/* The payload, if the kind has one. */
+	length = pdfp_payload_length(message);
+	if (length == 0U)
+		return 0;
+	error = serve_write(serve->reply_fd, payload, length);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the answer is sent. */
+	return 0;
+}
+
+/* Reads exactly length bytes; 0, 1 when the file ended first, or -1 on a failure. */
+static int
+serve_read(
+	int descriptor,
+	void *bytes,
+	size_t length)
+{
+	unsigned char *at;
+	ssize_t got;
+	size_t done;
+
+	/* Piece by piece, as a pipe gives them. */
+	at = bytes;
+	for (done = 0; done < length; done += (size_t)got) {
+		got = read(descriptor, at + done, length - done);
+		if (got < 0 && errno == EINTR) {
+			got = 0;
+			continue;
+		}
+		if (got < 0)
+			return -1;
+		if (got == 0)
+			return 1;
+	}
+
+	/* Succeeded: all the bytes are there. */
+	return 0;
+}
+
+/* Writes all of length bytes; 0, or -1 on a failure. */
+static int
+serve_write(
+	int descriptor,
+	const unsigned char *bytes,
+	size_t length)
+{
+	ssize_t written;
+	size_t done;
+
+	/* Piece by piece. */
+	for (done = 0; done < length; done += (size_t)written) {
+		written = write(descriptor, bytes + done, length - done);
+		if (written < 0 && errno == EINTR) {
+			written = 0;
+			continue;
+		}
+		if (written <= 0)
+			return -1;
+	}
+
+	/* Succeeded: all the bytes are written. */
+	return 0;
+}
+
+/* Writes all of length bytes at an offset of the shared file; 0, or -1 on a failure. */
+static int
+serve_write_at(
+	int descriptor,
+	const unsigned char *bytes,
+	size_t length,
+	off_t offset)
+{
+	ssize_t written;
+	size_t done;
+
+	/* Piece by piece, without the file's position, which the other side shares. */
+	for (done = 0; done < length; done += (size_t)written) {
+		written = pwrite(descriptor, bytes + done, length - done, offset + (off_t)done);
+		if (written < 0 && errno == EINTR) {
+			written = 0;
+			continue;
+		}
+		if (written <= 0)
+			return -1;
+	}
+
+	/* Succeeded: all the bytes are in the file. */
+	return 0;
+}
+
+/* Fills a buffer with zeros in a way the compiler may not leave out. */
+static void
+serve_wipe(
+	void *bytes,
+	size_t length)
+{
+	volatile unsigned char *at;
+	size_t index;
+
+	/* One byte at a time, through a pointer that says each write matters. */
+	at = bytes;
+	for (index = 0; index < length; index++)
+		at[index] = 0;
+}
