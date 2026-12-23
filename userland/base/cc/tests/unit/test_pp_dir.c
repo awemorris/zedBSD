@@ -2156,12 +2156,47 @@ test_directive_inside_args(void)
 	run_text(&config, &result);
 	expect_text(&result, "1 + 2 5 6", 0, 0);
 
-	/* A macro name at the end of a line, with the directive before the parenthesis, still works (the directive is not between arguments). */
+	/* A directive line between a macro's name and the parenthesis ends the search: the name is not an invocation, as gcc and clang have it. */
 	run_config_init(&config, "f\n#define X 5\n(1, 2)\nX\n");
 	config.options = options;
 	config.option_count = 1;
 	run_text(&config, &result);
-	expect_text(&result, "1 + 2 5", 0, 0);
+	expect_text(&result, "f ( 1 , 2 ) 5", 0, 0);
+}
+
+/* Checks that any directive line between a macro's name and its '(' makes no invocation. */
+static void
+test_directive_before_paren(void)
+{
+	static const char *const options[] = { "-Df(a)=<a>" };
+	static const char *const sources[] = {
+		"f\n#undef X\n(1)\n",
+		"f\n#if 1\n(1)\n#endif\n",
+		"f\n#if 0\nx\n#endif\n(1)\n",
+		"#if 1\nf\n#endif\n(1)\n",
+		"f\n#ifdef f\n(1)\n#endif\n",
+		"f\n#\n(1)\n",
+		"f\n#line 50\n(1)\n",
+		"f\n#pragma x\n(1)\n",
+	};
+	struct run_config config;
+	struct run_result result;
+	size_t index;
+
+	for (index = 0; index < sizeof(sources) / sizeof(sources[0]); index++) {
+		run_config_init(&config, sources[index]);
+		config.options = options;
+		config.option_count = 1;
+		run_text(&config, &result);
+		expect_text(&result, "f ( 1 )", 0, 0);
+	}
+
+	/* Blank lines alone are white space: the invocation is made. */
+	run_config_init(&config, "f\n\n\n(1)\n");
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "< 1 >", 0, 0);
 }
 
 /* Checks that a macro's name and its '(' in different files make no invocation. */
@@ -2234,20 +2269,20 @@ test_pragma_order_after_lookahead(void)
 	expect_text(&result, "f #pragma x y", 0, 0);
 	CHECK_U64(result.tokens[1].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
 
-	/* When the '(' comes after the #pragma line, the invocation is made and the pragma follows its replacement. */
+	/* A '(' after the #pragma line does not make an invocation: the order is still unchanged. */
 	run_config_init(&config, "f\n#pragma x\n(1) y\n");
 	config.options = options;
 	config.option_count = 1;
 	config.keep_pragmas = 1;
 	run_text(&config, &result);
-	expect_text(&result, "1 #pragma x y", 0, 0);
+	expect_text(&result, "f #pragma x ( 1 ) y", 0, 0);
 
-	/* Without keeping pragmas the line is dropped entirely. */
+	/* Without keeping pragmas the line is dropped entirely, and still ends the search. */
 	run_config_init(&config, "f\n#pragma x\n(1) y\n");
 	config.options = options;
 	config.option_count = 1;
 	run_text(&config, &result);
-	expect_text(&result, "1 y", 0, 0);
+	expect_text(&result, "f ( 1 ) y", 0, 0);
 }
 
 /*
@@ -2579,6 +2614,7 @@ main(void)
 	test_preprocessed_mode();
 	test_predefines();
 	test_directive_inside_args();
+	test_directive_before_paren();
 	test_paren_in_other_file();
 	test_pragma_order_after_lookahead();
 	test_ldbl_predefines();

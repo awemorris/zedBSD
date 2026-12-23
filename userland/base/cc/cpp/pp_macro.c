@@ -40,7 +40,6 @@ static int expand_tokens(struct pp_state *pp, const struct pp_token *tokens, siz
 static void restore_contexts(struct pp_state *pp, struct pp_context *saved);
 static void append_escaped(struct zc_buf *text, const char *spelling, int escape);
 static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren);
-static void unread_lookahead(struct pp_state *pp, const struct zc_vec *tokens, const struct zc_vec *befores);
 static int expand_argument(struct pp_state *pp, const struct zc_vec *argument, struct zc_vec *expanded);
 static int stringize(struct pp_state *pp, const struct zc_vec *argument, const struct zc_loc *loc, struct pp_token *result);
 static int paste_all(struct pp_state *pp, struct zc_vec *tokens, int keep_placemarkers);
@@ -1045,29 +1044,6 @@ append_escaped(
 	}
 }
 
-/* Puts back tokens a lookahead read, each after the changes of file (befores: size_t per token) that came before it. */
-static void
-unread_lookahead(
-	struct pp_state *pp,
-	const struct zc_vec *tokens,
-	const struct zc_vec *befores)
-{
-	size_t before;
-	size_t start;
-	size_t end;
-
-	/* Pushes each run of tokens after the same changes as one context, the last run first, so that the first is read first. */
-	end = tokens->count;
-	while (end > 0) {
-		before = *(size_t *)zc_vec_at(befores, end - 1);
-		start = end - 1;
-		while (start > 0 && *(size_t *)zc_vec_at(befores, start - 1) == before)
-			start--;
-		pp_unread_after(pp, zc_vec_at(tokens, start), end - start, pp->file_changes.count - before);
-		end = start;
-	}
-}
-
 /* Arguments: one struct zc_vec of tokens per argument; 1 ok, 0 not an invocation, -1 error. */
 static int
 collect_arguments(
@@ -1077,12 +1053,10 @@ collect_arguments(
 	struct zc_vec *arguments,
 	struct pp_token *close_paren)
 {
-	struct zc_vec pragmas;
-	struct zc_vec befores;
 	struct zc_vec *current;
 	struct pp_token token;
 	struct pp_token *slot;
-	size_t *before;
+	size_t changes_after;
 	size_t index;
 	unsigned depth;
 	int found;
@@ -1093,69 +1067,31 @@ collect_arguments(
 	int failed;
 	int splits;
 	int status;
-	int inside;
-	unsigned long crossings;
+	unsigned long breaks;
 
-	/* Reads the token after the name, setting #pragma lines aside, since they are not part of the invocation. */
-	crossings = pp->file_crossings;
-	zc_vec_init(&pragmas, sizeof(struct pp_token));
-	zc_vec_init(&befores, sizeof(size_t));
-	for (;;) {
-		found = pp_read_raw(pp, &token);
-		if (found == 0)
-			break;
-
-		/* Keeps how many changes of file came before the token, for putting it back. */
-		before = zc_vec_push(&befores);
-		*before = 0;
-		if (pp->raw_changes_after < pp->file_changes.count)
-			*before = pp->file_changes.count - pp->raw_changes_after;
-		if ((token.flags & PP_TOKEN_PRAGMA) == 0 && token.kind != PP_TOKEN_PRAGMA_BEGIN)
-			break;
-
-		slot = zc_vec_push(&pragmas);
-		*slot = token;
-
-		/* A line passed to the front end is set aside whole, from its BEGIN to its END. */
-		inside = token.kind == PP_TOKEN_PRAGMA_BEGIN;
-		while (inside != 0) {
-			found = pp_read_raw(pp, &token);
-			if (found == 0 || token.kind == PP_TOKEN_END)
-				zc_internal_error(__FILE__, __LINE__, "a pragma line without its end");
-
-			slot = zc_vec_push(&pragmas);
-			*slot = token;
-			before = zc_vec_push(&befores);
-			*before = *(size_t *)zc_vec_at(&befores, befores.count - 2);
-			if (token.kind == PP_TOKEN_PRAGMA_END)
-				inside = 0;
-		}
-	}
+	/* Reads the token after the name. */
+	breaks = pp->lookahead_breaks;
+	found = pp_read_raw(pp, &token);
 
 	/*
 	 * Anything but an open parenthesis means the name is not an invocation.
-	 * An #include line or the end of a file between them means it too: an
-	 * included file is preprocessed on its own (C99 5.1.1.2 paragraph 1,
-	 * phase 4), as gcc and clang do.
+	 * A directive line or the end of a file between them means it too, as
+	 * gcc and clang have it: the directive ends the search, and an included
+	 * file is preprocessed on its own (C99 5.1.1.2 paragraph 1, phase 4).
 	 */
 	is_open = 0;
-	if (found != 0 && pp->file_crossings == crossings)
+	if (found != 0 && pp->lookahead_breaks == breaks)
 		is_open = is_punctuator(&token, "(");
 	if (is_open == 0) {
-		/* Puts back what was read, in the order it was read, each token after the changes of file that came before it. */
+		/* Puts back what was read, after the changes of file that came before it. */
 		if (found != 0) {
-			slot = zc_vec_push(&pragmas);
-			*slot = token;
+			changes_after = pp->file_changes.count;
+			if (pp->raw_changes_after < changes_after)
+				changes_after = pp->raw_changes_after;
+			pp_unread_after(pp, &token, 1, changes_after);
 		}
-
-		unread_lookahead(pp, &pragmas, &befores);
-		zc_vec_free(&pragmas);
-		zc_vec_free(&befores);
 		return 0;
 	}
-
-	/* Only tokens put back unread need their counts; the #pragma lines of an invocation follow its replacement. */
-	zc_vec_free(&befores);
 
 	/* Reads the arguments: commas at the outermost level separate them, the matching parenthesis ends them. */
 	pp->collecting_arguments = 1;
@@ -1217,10 +1153,8 @@ collect_arguments(
 	}
 
 	pp->collecting_arguments = 0;
-	if (failed != 0) {
-		zc_vec_free(&pragmas);
+	if (failed != 0)
 		return -1;
-	}
 
 	/* A macro with no parameters takes the empty list "()" as its one empty argument (C90 6.8.3). */
 	if (macro->param_count == 0 && arguments->count == 1) {
@@ -1234,16 +1168,13 @@ collect_arguments(
 	/* A variadic macro called without an argument for its "..." gets an empty one (C99 6.10.3 paragraph 4). */
 	if (macro->variadic != 0) {
 		status = collect_variadic_argument(pp, macro, name, arguments);
-		if (status < 0) {
-			zc_vec_free(&pragmas);
+		if (status < 0)
 			return -1;
-		}
 	}
 
 	/* The number of arguments must be the number of parameters (C90 6.8.3). */
 	if (arguments->count != macro->param_count) {
 		zc_error(pp->diag, &name->loc, "the macro \"%s\" takes %lu arguments, but %lu were given", macro->name, (unsigned long)macro->param_count, (unsigned long)arguments->count);
-		zc_vec_free(&pragmas);
 		return -1;
 	}
 
@@ -1260,11 +1191,6 @@ collect_arguments(
 				zc_warning(pp->diag, &name->loc, "empty argument %lu of the macro \"%s\"", (unsigned long)(index + 1), macro->name);
 		}
 	}
-
-	/* Pushes the #pragma lines seen before the parenthesis, so that they are read after the replacement. */
-	if (pragmas.count > 0)
-		pp_unread(pp, pragmas.items, pragmas.count);
-	zc_vec_free(&pragmas);
 
 	/* Succeeded: the arguments are collected. */
 	return 1;

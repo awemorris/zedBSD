@@ -465,7 +465,7 @@ struct pp_state {
 	int keep_file_changes;		/* pp_write_text is reading with line markers: open_include and pop_source record file_changes */
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
-	unsigned long file_crossings;	/* #include lines carried out and included files left: a macro's name and its '(' have none between them */
+	unsigned long lookahead_breaks;	/* directive lines carried out and included files left: a macro's name and its '(' have none between them */
 	int ended;			/* END was returned */
 	int forced_done;		/* the first pp_next opened the first -include file */
 	size_t forced_next;		/* index of the next -include file to open */

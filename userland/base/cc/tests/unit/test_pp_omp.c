@@ -815,12 +815,13 @@ main(void)
 	expect_standard_text(PP_STD_C17, 1, "#define F(a) a\nF(_Pragma(\"omp barrier\")) y;\n", "<omp barrier > y ;", 0, 0);
 
 	/*
-	 * 9. A directive between a function-like macro's name and its "(" is set aside.
-	 * Expected from C17 6.10.3 paragraph 10 (the "(" may follow after white space and
-	 * new-lines) and the directive being a line of its own: the replacement 2+1 comes
-	 * first, then the set-aside directive, then ";".
+	 * 9. A directive between a function-like macro's name and its "(" ends the search.
+	 * Expected from gcc and clang, which take a directive line there as the end of
+	 * the invocation: the name stays what it is and the order of the text is kept,
+	 * and the directive's macros are expanded before the lines after it are read.
 	 */
-	expect_standard_text(PP_STD_C17, 1, "#define f(a) a+1\nf\n#pragma omp barrier\n(2);\n", "2 + 1 <omp barrier > ;", 0, 0);
+	expect_standard_text(PP_STD_C17, 1, "#define f(a) a+1\nf\n#pragma omp barrier\n(2);\n", "f <omp barrier > ( 2 ) ;", 0, 0);
+	expect_standard_text(PP_STD_C17, 1, "#define N 4\n#define f(a) a\nf\n#pragma omp parallel num_threads(N)\n#undef N\n#define N 8\n(1);\n", "f <omp parallel num_threads ( 4 ) > ( 1 ) ;", 0, 0);
 
 	/*
 	 * 10. The same when no "(" follows.

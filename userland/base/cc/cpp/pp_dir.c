@@ -1462,6 +1462,9 @@ read_directive(
 	source = pp->source;
 	loc = hash->loc;
 
+	/* Any directive line, the null one and an #include whose file is not read again included, ends the search for the '(' of a function-like macro named before it. */
+	pp->lookahead_breaks++;
+
 	/* A directive between the arguments of a macro invocation is refused and left without effect. */
 	if (pp->collecting_arguments != 0) {
 		zc_error(pp->diag, &loc, "preprocessing directive inside the arguments of a macro invocation");
@@ -1660,9 +1663,6 @@ directive_include(
 	name = NULL;
 	angled = 0;
 	directive = (next != 0) ? "include_next" : "include";
-
-	/* Ends the search for the '(' of a function-like macro named before the line, even when no file is read; the file is preprocessed on its own. */
-	pp->file_crossings++;
 
 	/* #include_next is an extension of the language; in the main file it searches from the start, as #include does. */
 	start = 0;
@@ -2768,7 +2768,7 @@ pop_source(
 	dropped = source->drop_text;
 	pp->source = source->parent;
 	pp_source_free(source);
-	pp->file_crossings++;
+	pp->lookahead_breaks++;
 	if (pp->keep_file_changes != 0 && pp->source != NULL && dropped == 0) {
 		struct pp_file_change *change;
 		struct zc_loc back;
