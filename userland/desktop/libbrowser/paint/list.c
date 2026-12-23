@@ -10813,30 +10813,33 @@ list_color(
 	wb_buffer_printf(out, "#%08x", (unsigned)color);
 }
 
-/* Makes the start of a clip to a box's padding box, on the axes the box clips. */
+/* Makes the start of a clip to what a box that clips leaves of its content (layout_clip_area), on the axes the box clips. */
 static void
 list_clip_item(
 	const struct layout_box *box,
 	struct paint_item *item)
 {
+	struct layout_clip_area area;
 	unsigned axes;
 
-	/* The padding box: inside the borders. */
+	/* A box that clips no axis has an open clip. */
 	memset(item, 0, sizeof(*item));
 	item->kind = PAINT_CLIP;
-	axes = layout_clip_axes(box);
+	axes = layout_clip_area(box, &area);
 	if ((axes & LAYOUT_CLIP_X) == 0U)
 		item->open |= PAINT_CLIP_OPEN_X;
 	if ((axes & LAYOUT_CLIP_Y) == 0U)
 		item->open |= PAINT_CLIP_OPEN_Y;
-	item->x = box->x + box->border[CSS_LEFT];
-	item->y = box->y + box->border[CSS_TOP];
-	item->width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
-	item->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	if (axes == 0U)
+		return;
 
-	/* Clipped on both axes, the padding box's rounded corners cut too. */
-	if (item->open == 0U && layout_padding_radii(box, item->radius))
-		item->rounded = 1;
+	/* The rectangle, and the rounded corners, which cut where both axes are clipped. */
+	item->x = area.x;
+	item->y = area.y;
+	item->width = area.width;
+	item->height = area.height;
+	item->rounded = area.rounded;
+	memcpy(item->radius, area.radius, sizeof(item->radius));
 }
 
 /* Adds the start of a clip to a box's padding box. */

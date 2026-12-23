@@ -606,6 +606,9 @@ struct shell_autopilot;
 #define SHELL_AUTOPILOT_CLOSE	0x4U
 #define SHELL_AUTOPILOT_SHOT	0x8U
 
+/* The evdev code of Esc, which the shell's shortcuts read and the script of input queues. */
+#define SHELL_KEY_ESCAPE	1U
+
 /* The titlebar's controls. */
 #define SHELL_CONTROL_BACK	1U
 #define SHELL_CONTROL_FORWARD	2U

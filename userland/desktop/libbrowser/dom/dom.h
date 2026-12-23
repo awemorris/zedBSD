@@ -633,6 +633,11 @@ struct dom_element {
 	int popover_open;
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
 	int dialog_modal;
+	/*
+	 * Whether the element is fullscreen (requestFullscreen): 0 no, 1 yes.  Any but the document element holds its place in
+	 * the top layer in popover_open while it is, as neither a shown popover nor a dialog can be made fullscreen.
+	 */
+	int fullscreen;
 	/* Whether the content of the element is shown while its content-visibility is auto (DOM_AUTO_*: what the page judged last). */
 	uint8_t auto_state;
 	/* Which of the element's last remembered sizes are known (bit 0 the width, bit 1 the height), and them: of the content box, in the element's own CSS pixels. */

@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		8
+#define BROWSER_API_VERSION		9
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -678,6 +678,12 @@ struct browser_open_request {
  *   opens in place of the page's top-level document, as the page's own
  *   navigation of its top would (the same sandbox and framebusting checks
  *   apply).
+ * - fullscreen: a page asks to make the program's window fullscreen (on 1)
+ *   or to leave it (on 0); the program makes its window so and tells the
+ *   view with browser_view_set_fullscreen, from inside the callback or
+ *   later, and returns 0, or an errno value when it cannot (the page's
+ *   request then fails).  The engine asks only within a page's user
+ *   activation.  NULL: the program cannot, and the page sees no full screen.
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -698,6 +704,7 @@ struct browser_callbacks {
 	void (*field)(void *context, struct browser_view *view, int error, const float *caret);
 	void (*authenticate)(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 	int (*open_window)(void *context, struct browser_view *view, const struct browser_open_request *request);
+	int (*fullscreen)(void *context, struct browser_view *view, int on);
 };
 
 /*
@@ -1190,6 +1197,24 @@ void browser_view_set_color_scheme(struct browser_view *view, enum browser_color
  * added).
  */
 void browser_view_set_screen(struct browser_view *view, unsigned width, unsigned height);
+
+/*
+ * The state of the program's window for the page's full screen (the
+ * fullscreen callback): the program tells it when it answers the callback
+ * and again when its window changes.  NONE: not fullscreen.  WINDOW:
+ * fullscreen by the program's own choice, not for the page.  PAGE:
+ * fullscreen for the page, whose size the program has given the view with
+ * browser_view_resize_scaled before it.  REFUSED: the window did not become
+ * fullscreen.  (BROWSER_API_VERSION 9: the callback and this call.)
+ */
+enum browser_fullscreen {
+	BROWSER_FULLSCREEN_NONE,
+	BROWSER_FULLSCREEN_WINDOW,
+	BROWSER_FULLSCREEN_PAGE,
+	BROWSER_FULLSCREEN_REFUSED
+};
+
+void browser_view_set_fullscreen(struct browser_view *view, enum browser_fullscreen state);
 
 /* The page shown: its location, its title (its location when it has none), and its document's height in pixels. */
 const char *browser_view_url(const struct browser_view *view);

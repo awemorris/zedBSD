@@ -11927,10 +11927,13 @@ cascade_pseudo_class(
 		return element->node.document->target == &element->node;
 	case CSS_PSEUDO_POPOVER_OPEN:
 		/* A popover that is showing (a modal dialog is in the top layer too, but is no popover). */
-		return element->popover_open != 0 && !element->dialog_modal;
+		return element->popover_open != 0 && !element->dialog_modal && !element->fullscreen;
 	case CSS_PSEUDO_MODAL:
 		/* A dialog shown as a modal one. */
 		return element->popover_open != 0 && element->dialog_modal;
+	case CSS_PSEUDO_FULLSCREEN:
+		/* An element its document holds fullscreen. */
+		return element->fullscreen == 1;
 	case CSS_PSEUDO_OPEN:
 		/* A details or dialog element with its open attribute (no picker of a select or an input is shown as open). */
 		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG))
@@ -18161,6 +18164,12 @@ cascade_apply(
 		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = (uint8_t)(value->integer != 0);
 		break;
+	case CSS_PROP_OVERFLOW_CLIP_MARGIN:
+		/* A calculation below 0 is 0. */
+		length = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->clip_margin = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+		style->clip_margin_box = (uint8_t)value->integer;
+		break;
 	case CSS_PROP_SVG_X:
 	case CSS_PROP_SVG_Y:
 	case CSS_PROP_SVG_CX:
@@ -18526,6 +18535,10 @@ cascade_inherit(
 	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
 		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
 		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
+		break;
+	case CSS_PROP_OVERFLOW_CLIP_MARGIN:
+		style->clip_margin = parent->clip_margin;
+		style->clip_margin_box = parent->clip_margin_box;
 		break;
 	case CSS_PROP_SVG_X:
 	case CSS_PROP_SVG_Y:
@@ -25786,6 +25799,8 @@ cascade_style_passes_same(
 	mixed.position = kept->position;
 	mixed.overflow_x = kept->overflow_x;
 	mixed.overflow_y = kept->overflow_y;
+	mixed.clip_margin = kept->clip_margin;
+	mixed.clip_margin_box = kept->clip_margin_box;
 	mixed.width = kept->width;
 	mixed.height = kept->height;
 	mixed.min_width = kept->min_width;
@@ -26353,7 +26368,8 @@ cascade_state_scope(
 	uint64_t pseudos;
 
 	/* The states of any element, then those of a control and of an option. */
-	pseudos = ((uint64_t)1 << CSS_PSEUDO_DEFINED) | ((uint64_t)1 << CSS_PSEUDO_POPOVER_OPEN) | ((uint64_t)1 << CSS_PSEUDO_MODAL);
+	pseudos = ((uint64_t)1 << CSS_PSEUDO_DEFINED) | ((uint64_t)1 << CSS_PSEUDO_POPOVER_OPEN) | ((uint64_t)1 << CSS_PSEUDO_MODAL) |
+	    ((uint64_t)1 << CSS_PSEUDO_FULLSCREEN);
 	if (element->ns == DOM_NS_HTML) {
 		if (element->tag == DOM_TAG_SELECT)
 			return 1;

@@ -153,7 +153,8 @@ enum css_pseudo_class {
 	CSS_PSEUDO_IN_RANGE,
 	CSS_PSEUDO_OUT_OF_RANGE,
 	CSS_PSEUDO_USER_VALID,
-	CSS_PSEUDO_USER_INVALID
+	CSS_PSEUDO_USER_INVALID,
+	CSS_PSEUDO_FULLSCREEN
 };
 
 /*
@@ -565,6 +566,8 @@ enum css_property {
 	CSS_PROP_CONTAIN_INTRINSIC_HEIGHT,
 	CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE,
 	CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE,
+	/* overflow-clip-margin: a box and a length. */
+	CSS_PROP_OVERFLOW_CLIP_MARGIN,
 	/* The SVG geometry properties x, y, cx, cy, r, rx and ry. */
 	CSS_PROP_SVG_X,
 	CSS_PROP_SVG_Y,

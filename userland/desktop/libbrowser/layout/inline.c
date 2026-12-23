@@ -292,15 +292,14 @@ static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box
 static int inline_arabic_letter(uint32_t code_point);
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *box);
-static int inline_first_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int kept);
-static int inline_box_baseline(const struct layout_box *box, int last, int kept, layout_unit *baseline);
-static int inline_replaced_baseline(const struct layout_box *box, layout_unit *baseline);
-static layout_unit inline_child_top(const struct layout_box *box, const struct layout_box *child, int kept);
+static int inline_first_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
 static layout_unit inline_control_baseline(const struct layout_box *box);
-static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline, int kept);
-static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical, int kept);
+static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline, int placed);
+static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical, int placed);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
-static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int kept);
+static int inline_last_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
+static layout_unit inline_child_top(const struct layout_box *child, int placed);
+static int inline_border_baseline(const struct layout_box *box, layout_unit *baseline, int last, int placed);
 static void inline_reorder(struct layout_line *line, size_t count, const struct inline_bidi_context *bidi, size_t piece_start, size_t piece_end);
 static int inline_reorders(const struct layout_box *box);
 static int inline_edge_left(const struct layout_box *box, int edge);
@@ -1304,14 +1303,15 @@ inline_is_legend(
 /*
  * Finds the baseline of a laid out block's last line in the normal flow,
  * searching its last blocks that have one, as a distance below the top of
- * its content box.  Reports whether there is one.
+ * its content box.  placed is 1 for a block inside one that kept the layout of
+ * an earlier tree (inline_child_top).  Reports whether there is one.
  */
 static int
 inline_last_baseline(
 	const struct layout_box *box,
 	layout_unit *baseline,
 	int depth,
-	int kept)
+	int placed)
 {
 	const struct layout_box *child;
 	const struct layout_line *line;
@@ -1332,9 +1332,8 @@ inline_last_baseline(
 		return 1;
 	}
 
-	/* What is below a block that kept the layout of an earlier tree is still where that tree put it. */
-	if (box->reuse_skipped)
-		kept = 1;
+	/* What a block that kept its layout holds is where the final pass of that tree put it. */
+	placed = placed || box->reuse_skipped;
 
 	/* A form control drawn as a replaced box: its text's (a textarea gives a block around it none, as a box that scrolls). */
 	if (box->replaced && box->control != DOM_CONTROL_NONE) {
@@ -1347,7 +1346,7 @@ inline_last_baseline(
 	/* A flex or grid container's: its last row's or line's (when its items know where they were put). */
 	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
-		found = inline_items_baseline(box, baseline, 1, 0, kept);
+		found = inline_items_baseline(box, baseline, 1, 0, placed);
 		if (found >= 0)
 			return found;
 	}
@@ -1357,12 +1356,12 @@ inline_last_baseline(
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow || child->kind != LAYOUT_BLOCK)
 				continue;
-			if (inline_first_baseline(child, &inner, depth + 1, kept)) {
-				*baseline = inline_child_top(box, child, kept) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
+			if (inline_first_baseline(child, &inner, depth + 1, placed)) {
+				*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
 				return 1;
 			}
 		}
-		return inline_row_synthesized(box, baseline, kept);
+		return inline_row_synthesized(box, baseline, placed);
 	}
 
 	/* A block of lines: its last line's baseline (a box with columns: the lowest one, which ends a column). */
@@ -1393,9 +1392,9 @@ inline_last_baseline(
 			continue;
 
 		/* The child's own last baseline, moved into this box's content box. */
-		found = inline_last_baseline(child, &inner, depth + 1, kept);
+		found = inline_last_baseline(child, &inner, depth + 1, placed);
 		if (found) {
-			inner += inline_child_top(box, child, kept) + child->border[CSS_TOP] + child->padding[CSS_TOP];
+			inner += inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP];
 			if (!any || !layout_multicol_wanted(box) || inner > *baseline)
 				*baseline = inner;
 			any = 1;
@@ -5730,7 +5729,7 @@ inline_items_baseline(
 	layout_unit *baseline,
 	int last,
 	int vertical,
-	int kept)
+	int placed)
 {
 	const struct layout_box *child;
 	const struct layout_box *best;
@@ -5830,35 +5829,24 @@ inline_items_baseline(
 
 	/* Its baseline, or its border box's bottom (an orthogonal item's always), below the container's content box's top. */
 	if (best->style->writing_mode != box->style->writing_mode ||
-	    !inline_box_baseline(best, best_last, kept, &inner))
+	    !inline_border_baseline(best, &inner, best_last, placed))
 		inner = best->border[CSS_TOP] + best->padding[CSS_TOP] + best->height + best->padding[CSS_BOTTOM] +
 		    best->border[CSS_BOTTOM];
-	*baseline = inline_child_top(box, best, kept) + inner;
+	*baseline = inline_child_top(best, placed) + inner;
 	return 1;
 }
 
 /*
- * Tells how far a child's border box is below its parent's content box, as
- * the layout put it (a relative offset or a transform moves no baseline).
- * The children of a block that kept its layout, and all below them, have
- * the positions on the page that the final pass of the earlier tree made.
+ * Tells how far below its parent's content box's top the layout put the top of a box.  The place of a box is that until
+ * the final pass, which makes it one in the document and adds the box's offsets; placed is 1 for a box inside a block
+ * that kept the layout of an earlier tree, which that tree's final pass did it to.
  */
 static layout_unit
 inline_child_top(
-	const struct layout_box *box,
 	const struct layout_box *child,
-	int kept)
+	int placed)
 {
-	layout_unit dx;
-	layout_unit dy;
-
-	/* A child laid out by this tree is placed in its parent already. */
-	if (!kept)
-		return child->y;
-
-	/* One placed on the page has moved with the parent's content box, and by its own offsets. */
-	layout_relative_offset(child, &dx, &dy);
-	return child->y - child->transform_dy - dy - box->abs_y;
+	return placed ? layout_placed_top(child) : child->y;
 }
 
 /* A row of cells without lines: the baseline is the bottom of its first cell's padding box. */
@@ -5866,52 +5854,17 @@ static int
 inline_row_synthesized(
 	const struct layout_box *row,
 	layout_unit *baseline,
-	int kept)
+	int placed)
 {
 	const struct layout_box *cell;
 
 	for (cell = row->first_child; cell != NULL; cell = cell->next) {
 		if (cell->out_of_flow || cell->kind != LAYOUT_BLOCK)
 			continue;
-		*baseline = inline_child_top(row, cell, kept) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height + cell->padding[CSS_BOTTOM];
+		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height + cell->padding[CSS_BOTTOM];
 		return 1;
 	}
 	return 0;
-}
-
-/* Finds a laid out box's first (or last) baseline below the top of its border box; kept tells that it is below a block that kept its layout. */
-static int
-inline_box_baseline(
-	const struct layout_box *box,
-	int last,
-	int kept,
-	layout_unit *baseline)
-{
-	layout_unit inner;
-	int found;
-
-	/* A replaced box has no baseline of its own, but a control's text does. */
-	if (box->replaced)
-		return inline_replaced_baseline(box, baseline);
-	if (last)
-		found = inline_last_baseline(box, &inner, 0, kept);
-	else
-		found = inline_first_baseline(box, &inner, 0, kept);
-	if (!found)
-		return 0;
-
-	/* Below the border and the padding, and no further than a box that scrolls reaches. */
-	*baseline = box->border[CSS_TOP] + box->padding[CSS_TOP] + inner;
-	if (layout_clips(box)) {
-		layout_unit extent;
-
-		extent = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-		if (*baseline < 0)
-			*baseline = 0;
-		if (*baseline > extent)
-			*baseline = extent;
-	}
-	return 1;
 }
 
 /* Finds a laid out box's first and last baselines below its content box's top: the result has bit 1 for the first, bit 2 for the last, and bit 4 (it was looked for, for a record of the answer). */
@@ -5933,13 +5886,13 @@ layout_inner_baselines(
 	return found;
 }
 
-/* Finds a laid out box's first baseline below its content box's top (a control's text, or its first line in the flow). */
+/* Finds a laid out box's first baseline below its content box's top (a control's text, or its first line in the flow); placed is 1 for a box inside one that kept the layout of an earlier tree (inline_child_top). */
 static int
 inline_first_baseline(
 	const struct layout_box *box,
 	layout_unit *baseline,
 	int depth,
-	int kept)
+	int placed)
 {
 	const struct layout_box *child;
 	layout_unit inner;
@@ -5958,9 +5911,8 @@ inline_first_baseline(
 		return 1;
 	}
 
-	/* What is below a block that kept the layout of an earlier tree is still where that tree put it. */
-	if (box->reuse_skipped)
-		kept = 1;
+	/* What a block that kept its layout holds is where the final pass of that tree put it. */
+	placed = placed || box->reuse_skipped;
 
 	/* A form control's text. */
 	if (box->control != DOM_CONTROL_NONE) {
@@ -5973,7 +5925,7 @@ inline_first_baseline(
 	/* A flex or grid container's: its first row's or line's (when its items know where they were put). */
 	if (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID) {
-		found = inline_items_baseline(box, baseline, 0, 0, kept);
+		found = inline_items_baseline(box, baseline, 0, 0, placed);
 		if (found >= 0)
 			return found;
 	}
@@ -5983,12 +5935,12 @@ inline_first_baseline(
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow || child->kind != LAYOUT_BLOCK)
 				continue;
-			if (inline_first_baseline(child, &inner, depth + 1, kept)) {
-				*baseline = inline_child_top(box, child, kept) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
+			if (inline_first_baseline(child, &inner, depth + 1, placed)) {
+				*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
 				return 1;
 			}
 		}
-		return inline_row_synthesized(box, baseline, kept);
+		return inline_row_synthesized(box, baseline, placed);
 	}
 
 	/* A block of lines: its first line's baseline. */
@@ -6007,8 +5959,8 @@ inline_first_baseline(
 			continue;
 		if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK)
 			continue;
-		if (inline_first_baseline(child, &inner, depth + 1, kept)) {
-			*baseline = inline_child_top(box, child, kept) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
+		if (inline_first_baseline(child, &inner, depth + 1, placed)) {
+			*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
 			return 1;
 		}
 	}
@@ -6043,7 +5995,41 @@ layout_first_baseline(
 	const struct layout_box *box,
 	layout_unit *baseline)
 {
-	return inline_box_baseline(box, 0, 0, baseline);
+	return inline_border_baseline(box, baseline, 0, 0);
+}
+
+/* Finds a laid out box's first (or last) baseline as a distance below the top of its border box; placed as inline_child_top. */
+static int
+inline_border_baseline(
+	const struct layout_box *box,
+	layout_unit *baseline,
+	int last,
+	int placed)
+{
+	layout_unit extent;
+	layout_unit inner;
+	int found;
+
+	/* A replaced box has no baseline of its own, but a control's text does. */
+	if (box->replaced)
+		return inline_replaced_baseline(box, baseline);
+	if (last)
+		found = inline_last_baseline(box, &inner, 0, placed);
+	else
+		found = inline_first_baseline(box, &inner, 0, placed);
+	if (!found)
+		return 0;
+
+	/* Below the border and the padding, and no further than a box that scrolls reaches. */
+	*baseline = box->border[CSS_TOP] + box->padding[CSS_TOP] + inner;
+	if (layout_clips(box)) {
+		extent = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		if (*baseline < 0)
+			*baseline = 0;
+		if (*baseline > extent)
+			*baseline = extent;
+	}
+	return 1;
 }
 
 /*
@@ -6224,5 +6210,5 @@ layout_last_baseline(
 	const struct layout_box *box,
 	layout_unit *baseline)
 {
-	return inline_box_baseline(box, 1, 0, baseline);
+	return inline_border_baseline(box, baseline, 1, 0);
 }

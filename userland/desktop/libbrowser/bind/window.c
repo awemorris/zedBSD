@@ -4148,6 +4148,8 @@ window_trace(
 		vm_heap_mark(heap, window->media_query_hook);
 	if (window->viewport_hook != NULL)
 		vm_heap_mark(heap, window->viewport_hook);
+	if (window->fullscreen_hook != NULL)
+		vm_heap_mark(heap, window->fullscreen_hook);
 	if (window->window_wrapper != NULL)
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)

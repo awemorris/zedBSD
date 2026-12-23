@@ -1015,7 +1015,7 @@ struct layout_tree {
 	int cached;
 	/* Whether the content of the boxes with content-visibility hidden is made (a tree built to answer what a script asks of a skipped content). */
 	unsigned char unskip;
-	/* The elements with a box of content-visibility auto that can skip its content, in tree order (in the arena; for the page to judge). */
+	/* The elements with a box of content-visibility auto that can skip its content (in the arena; for the page to judge): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
 	struct layout_auto *auto_first;
 	struct layout_auto *auto_last;
 	/* How many trees of boxes the arena holds besides its own (each one that a tree took boxes from). */
@@ -1145,6 +1145,7 @@ void layout_svg_foreign_style(struct css_style *style, struct layout_svg_fo *fo)
 int layout_svg_foreign_fit(struct layout_tree *tree, const struct layout_box *svg, struct layout_box *box);
 void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit containing_height, int height_definite);
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
+layout_unit layout_placed_top(const struct layout_box *box);
 int layout_is_positioned(const struct layout_box *box);
 int layout_makes_context(const struct layout_box *box);
 /* Tells whether a box of an element can take what a new style of the element paints of it, and its transform, and stay what a layout would make. */
@@ -1466,6 +1467,17 @@ int layout_clips(const struct layout_box *box);
 #define LAYOUT_CLIP_X	0x1U
 #define LAYOUT_CLIP_Y	0x2U
 unsigned layout_clip_axes(const struct layout_box *box);
+/* What a box that clips its overflow leaves of its content: a rectangle (with round corners when rounded), on the axes it clips. */
+struct layout_clip_area {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit radius[4][2];
+	int rounded;
+	unsigned axes;
+};
+unsigned layout_clip_area(const struct layout_box *box, struct layout_clip_area *area);
 /* A box's corner radii (horizontal then vertical, CSS_TOP_LEFT and on) at its border box and at its padding box, and whether a rounded rectangle holds a point. */
 int layout_border_radii(const struct layout_box *box, layout_unit radius[4][2]);
 int layout_padding_radii(const struct layout_box *box, layout_unit radius[4][2]);
@@ -1572,7 +1584,6 @@ int layout_multicol_cut(struct layout_tree *tree, struct layout_box *box, layout
 int layout_inline(struct layout_tree *tree, struct layout_box *box);
 int layout_vertical_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_logical_central_baseline(const struct layout_box *box, int last, layout_unit *offset);
-void layout_relative_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_last_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_flex(struct layout_tree *tree, struct layout_box *box);
