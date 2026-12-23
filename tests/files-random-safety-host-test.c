@@ -12,8 +12,9 @@
  * two file systems, with answers about taken names, cancels, failures of the
  * system's calls (also a rename without RENAME_NOREPLACE) and another
  * program changing files between the slices.  Each file holds lines of its
- * own; after every operation each line ever written must still be in some
- * file, except those in what the user deleted.
+ * own, some followed by much padding; after every operation each line ever
+ * written must still be in some file with all of its padding, except those in
+ * what the user deleted, and everything in the trash must have its record.
  *
  * The arguments are a directory below build/tmp and a directory on another
  * file system; the last line is PASS or FAIL.  Each round is made from the
@@ -40,6 +41,9 @@
 /* The most files and folders a round's tree holds, and the most lines a run writes. */
 #define MOST_PATHS	2000
 #define MOST_LINES	400000
+
+/* The padding after a large file's line, in bytes. */
+#define LARGE_PADDING	300000U
 
 /* The operations of one round. */
 #define ROUND_OPERATIONS	30
@@ -72,6 +76,7 @@ static unsigned line_count;
 static unsigned round_first;
 static unsigned char deleted[MOST_LINES];
 static unsigned char found[MOST_LINES];
+static unsigned padded[MOST_LINES];
 static unsigned run_id;
 
 /* The counts told at the end. */
@@ -100,6 +105,7 @@ static void run_queue(int may_change);
 static void forget(const char *path);
 static void read_lines(const char *path, unsigned char *table);
 static void check(unsigned round, int operation);
+static void check_records(unsigned round, int operation);
 static void walk(const char *folder);
 
 /* The real calls, which the wrappers make (the linker's names). */
@@ -740,6 +746,8 @@ write_line(
 	char line[64];
 	size_t length;
 	size_t chunk;
+	size_t wanted;
+	unsigned number;
 	ssize_t written;
 	int descriptor;
 
@@ -748,10 +756,12 @@ write_line(
 	descriptor = __real_open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0644);
 	if (descriptor < 0)
 		return;
-	length = (size_t)snprintf(line, sizeof(line), "T%u.%u\n", run_id, line_count);
+	number = line_count;
+	length = (size_t)snprintf(line, sizeof(line), "T%u.%u\n", run_id, number);
 	written = __real_write(descriptor, line, length);
 	if (written == (ssize_t)length)
 		line_count++;
+	wanted = padding;
 
 	/* Padding that is no line of its own. */
 	memset(block, 'x', sizeof(block));
@@ -766,6 +776,10 @@ write_line(
 			break;
 		padding -= chunk;
 	}
+
+	/* A line counted whose padding was all written is whole only with it. */
+	if (padding == 0U && line_count != number)
+		padded[number] = (unsigned)wanted;
 
 	__real_close(descriptor);
 }
@@ -799,7 +813,7 @@ populate(
 		} else if (choice == 7) {
 			(void)mkfifo(path, 0600);
 		} else if (choice == 8) {
-			write_line(path, 300000U);
+			write_line(path, LARGE_PADDING);
 		} else {
 			write_line(path, 0U);
 		}
@@ -1115,7 +1129,7 @@ forget(
 	closedir(directory);
 }
 
-/* Marks the whole lines of this run a file holds. */
+/* Marks the lines of this run a file holds whole, padding and all. */
 static void
 read_lines(
 	const char *path,
@@ -1124,6 +1138,9 @@ read_lines(
 	char line[8192];
 	unsigned id;
 	unsigned number;
+	unsigned waiting;
+	size_t left;
+	size_t length;
 	char end;
 	FILE *file;
 	int fields;
@@ -1131,10 +1148,36 @@ read_lines(
 	file = fopen(path, "r");
 	if (file == NULL)
 		return;
+
+	/* The line whose padding is being counted, and how much of it is still due. */
+	waiting = MOST_LINES;
+	left = 0U;
 	while (fgets(line, sizeof(line), file) != NULL) {
+		if (line[0] == 'x' && waiting != MOST_LINES) {
+			length = strlen(line);
+			if (length >= left) {
+				table[waiting] = 1;
+				waiting = MOST_LINES;
+			} else {
+				left -= length;
+			}
+
+			continue;
+		}
+
+		/* Anything else ends the padding, short or not. */
+		waiting = MOST_LINES;
 		fields = sscanf(line, "T%u.%u%c", &id, &number, &end);
-		if (fields == 3 && end == '\n' && id == run_id && number < MOST_LINES)
+		if (fields != 3 || end != '\n' || id != run_id || number >= MOST_LINES)
+			continue;
+
+		/* A padded line counts once all of its padding is read. */
+		if (padded[number] == 0U) {
 			table[number] = 1;
+		} else {
+			waiting = number;
+			left = padded[number];
+		}
 	}
 
 	fclose(file);
@@ -1199,6 +1242,36 @@ check(
 		if (told < 4)
 			printf("LOST line %u: round %u, operation %d\n", number, round, operation);
 		told++;
+		lost = 1;
+	}
+
+	/* Every item in the trash has a record of where it came from. */
+	check_records(round, operation);
+}
+
+/* Tells each item in the round's trash that has no record there. */
+static void
+check_records(
+	unsigned round,
+	int operation)
+{
+	char record[PATH_SIZE + NAME_SIZE];
+	struct stat status;
+	const char *name;
+	size_t index;
+	size_t length;
+	int error;
+
+	/* The trash's directory is the files' without its last part. */
+	length = strlen(trash_files) - strlen("/files");
+	scan_trash();
+	for (index = 0; index < trashed_count; index++) {
+		name = strrchr(trashed[index], '/') + 1;
+		snprintf(record, sizeof(record), "%.*s/info/%s.trashinfo", (int)length, trash_files, name);
+		error = lstat(record, &status);
+		if (error == 0)
+			continue;
+		printf("NO RECORD for %s: round %u, operation %d\n", trashed[index], round, operation);
 		lost = 1;
 	}
 }
