@@ -4372,7 +4372,8 @@ test_case_range_end_to_end(void)
 /*
  * Checks where the cc program passes a struct whose alignment a typedef
  * lowered: the calling conventions place it by the natural alignment of the
- * struct, 16 here, both at a call and in the function that takes it.
+ * struct (16 here, 64 in the Microsoft convention cases), both at a call and
+ * in the function that takes it.
  */
 static void
 test_lowered_typedef_passing_end_to_end(void)
@@ -4392,6 +4393,15 @@ test_lowered_typedef_passing_end_to_end(void)
 	static const char list[] =
 		"long c(int i, ...) { __builtin_va_list ap; Q1 q; __builtin_va_start(ap, i);\n"
 		"q = __builtin_va_arg(ap, Q1); __builtin_va_end(ap); return q.b; }\n";
+	static const char microsoft_lowered[] =
+		"struct W { _Alignas(64) long a; long b; }; typedef struct W W1 __attribute__((aligned(1)));\n"
+		"void __attribute__((ms_abi)) g(int, W1); void t(W1 *p) { g(1, *p); }\n";
+	static const char microsoft_stack[] =
+		"struct W { _Alignas(64) long a; long b; }; typedef struct W W1 __attribute__((aligned(1)));\n"
+		"void __attribute__((ms_abi)) g(int, int, int, int, W1); void t(W1 *p) { g(1, 2, 3, 4, *p); }\n";
+	static const char microsoft_natural[] =
+		"struct W { _Alignas(64) long a; long b; };\n"
+		"void __attribute__((ms_abi)) g(int, struct W); void t(struct W *p) { g(1, *p); }\n";
 	static const struct {
 		const char *target;
 		const char *body;
@@ -4401,6 +4411,11 @@ test_lowered_typedef_passing_end_to_end(void)
 		{ "x86_64", stack, "grep -q ', 40(%rsp)' lt.s && ! grep -q ', 24(%rsp)' lt.s" },
 		{ "x86_64", callee, "grep -q '56(%rbp)' lt.s" },
 		{ "x86_64", list, "grep -q 'andq.\\$-16,' lt.s" },
+
+		/* x86_64 Microsoft convention: the copy a call passes by address is aligned to 64, as for the natural type. */
+		{ "x86_64", microsoft_lowered, "grep -q 'andq.\\$-64,' lt.s" },
+		{ "x86_64", microsoft_stack, "grep -q 'andq.\\$-64,' lt.s" },
+		{ "x86_64", microsoft_natural, "grep -q 'andq.\\$-64,' lt.s" },
 
 		/* arm64: an even pair of registers, a 16-byte boundary on the stack and in the list. */
 		{ "arm64", registers, "grep -q 'ldr.x3, ' lt.s && ! grep -q 'ldr.x1, ' lt.s" },

@@ -3232,7 +3232,8 @@ x64_emit_call(
 
 	/*
 	 * An aggregate passed by address is copied into a slot of the frame first, since the copy may call memcpy.  The
-	 * callee may rely on the aggregate's alignment, so a copy aligned to more than 16 bytes gets room to round up.
+	 * callee may rely on the alignment of the type (abi_align, which a typedef that lowers the object's alignment does
+	 * not lower), so a copy aligned to more than 16 bytes gets room to round up.
 	 */
 	if (request->ms_abi) {
 		copy_slots = zc_arena_alloc(isel->arena, ((size_t)request->arg_count + 1) * sizeof(int64_t), sizeof(int64_t));
@@ -3243,7 +3244,7 @@ x64_emit_call(
 			if (!layout.args[number].by_reference)
 				continue;
 
-			align = request->aggs[number]->align;
+			align = request->aggs[number]->abi_align;
 			copy_slots[number] = (int64_t)cg_slot_new(isel->out, (unsigned)request->aggs[number]->size + (align > 16 ? align - 16 : 0), 16);
 			copy = cg_opd_slot((uint32_t)copy_slots[number], 0, 8);
 			if (align > 16)
@@ -3279,7 +3280,7 @@ x64_emit_call(
 
 		if (loc->by_reference) {
 			/* The address of the copy takes the 8 bytes of its slot. */
-			address = x64_copy_address(isel, (uint32_t)copy_slots[number], request->aggs[number]->align);
+			address = x64_copy_address(isel, (uint32_t)copy_slots[number], request->aggs[number]->abi_align);
 			x64_emit2(isel, X64_MOV, cg_opd_mem(X64_RSP, CG_REG_NONE, 1, (int64_t)loc->stack_offset, 8), cg_opd_reg(address, 8));
 		} else {
 			x64_store_stack_argument(isel, request, number, loc);
@@ -3298,8 +3299,8 @@ x64_emit_call(
 		if (loc->on_stack)
 			continue;
 
-		if (loc->by_reference && request->aggs[number]->align > 16) {
-			address = x64_copy_address(isel, (uint32_t)copy_slots[number], request->aggs[number]->align);
+		if (loc->by_reference && request->aggs[number]->abi_align > 16) {
+			address = x64_copy_address(isel, (uint32_t)copy_slots[number], request->aggs[number]->abi_align);
 			x64_emit2(isel, X64_MOV, cg_opd_reg(loc->parts[0].reg, 8), cg_opd_reg(address, 8));
 			continue;
 		}
