@@ -2479,7 +2479,7 @@ environment_navigator_app_version(
 /*
  * Reports what navigator.userAgentData is made of, in one string the
  * prelude splits at the bars: the major version and the full version of the
- * engine, the processor's family, the width of its words in bits, the
+ * browser, the processor's family, the width of its words in bits, the
  * operating system's version and its name, the number of brands, and each
  * brand's name, major version and full version.
  */
@@ -2512,7 +2512,7 @@ environment_navigator_agent_data(
 	net_agent_platform_version(version, sizeof(version));
 
 	/* The fields, one string. */
-	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_MAJOR, WB_AGENT_BUILD, family, bits, version, WB_AGENT_PLATFORM);
+	length = (size_t)snprintf(text, sizeof(text), "%s|%s|%s|%s|%s|%s", WB_AGENT_OWN_MAJOR, WB_AGENT_OWN_FULL, family, bits, version, WB_AGENT_PLATFORM);
 	number = net_agent_brands(brands);
 	length += (size_t)snprintf(text + length, sizeof(text) - length, "|%u", (unsigned)number);
 	for (index = 0; index < number && length < sizeof(text); index++)

@@ -295,7 +295,7 @@ fe_extension(
  * least one external declaration, in every standard); [C23] 6.4.4.2 (binary
  * constants), 6.7.3.6 (typeof), 6.7.12 (a static assertion may have no
  * message), 6.8.3p1 (a label is a block item), 6.7.13.2 (attribute
- * specifiers).
+ * specifiers), 6.7.3.3 (enum type specifiers).
  */
 static int
 extension_is_standard(
@@ -323,14 +323,15 @@ extension_is_standard(
 			return 1;
 	}
 
-	/* C23 has binary constants, typeof, the static assertion without a message, labels before a declaration or a closing brace, and attribute specifiers. */
+	/* C23 has binary constants, typeof, the static assertion without a message, labels before a declaration or a closing brace, attribute specifiers and enum type specifiers. */
 	if (standard >= FE_STD_C23) {
 		if (extension == FE_EXT_BINARY_CONSTANT ||
 		    extension == FE_EXT_TYPEOF ||
 		    extension == FE_EXT_STATIC_ASSERT_MESSAGE ||
 		    extension == FE_EXT_LABEL_DECLARATION ||
 		    extension == FE_EXT_LABEL_AT_END ||
-		    extension == FE_EXT_ATTRIBUTE_SPECIFIER)
+		    extension == FE_EXT_ATTRIBUTE_SPECIFIER ||
+		    extension == FE_EXT_ENUM_UNDERLYING)
 			return 1;
 	}
 
@@ -596,7 +597,7 @@ finish_translation_unit(
 	if (failed == 0)
 		resolve_aliases(ctx, 1);
 
-	/* The definitions that name no visibility get the one the options chose. */
+	/* The symbols get the visibility the declarations named, and definitions that name none the one the options chose. */
 	if (failed == 0)
 		apply_default_visibility(ctx);
 
@@ -637,15 +638,12 @@ resolve_aliases(
 		if (entity->attrs.alias == NULL)
 			continue;
 
-		/* An alias defines nothing of its own. */
-		if (entity->function != NULL || entity->defined != 0) {
+		/* An alias defines nothing of its own, so a definition of its name, a tentative one included, is an error. */
+		if (entity->function != NULL || entity->defined != 0 || entity->tentative != 0) {
 			zc_error(ctx->diag, &entity->loc, "'%s' is defined and is also an alias", entity->name);
 			failed = 1;
 			continue;
 		}
-
-		/* A declaration without extern and without an initializer is not a tentative definition when it names an alias. */
-		entity->tentative = 0;
 
 		/* The target is a function or object of the same kind that this unit defines. */
 		target = NULL;
@@ -696,8 +694,13 @@ resolve_aliases(
 }
 
 /*
- * Gives the default visibility of the options to each definition with
- * external linkage whose declarations name no visibility.
+ * Gives each module symbol the visibility its declarations named, then the
+ * default visibility of the options to each definition with external linkage
+ * whose declarations name no visibility.
+ *
+ * A declaration after the symbol was made (a later redeclaration, or one
+ * under #pragma GCC visibility) may name the visibility, so it is copied here
+ * once more for every name.
  *
  * A definition is a function with a body, an object with a definition (a
  * tentative one included) and an alias, as with GCC's -fvisibility.  A name
@@ -711,6 +714,22 @@ apply_default_visibility(
 	struct fe_symbol *entity;
 	struct ir_symbol *target;
 	size_t index;
+
+	/* Copies the visibility a declaration named to the symbol of the name. */
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind != FE_SYM_FUNCTION && entity->kind != FE_SYM_OBJECT)
+			continue;
+
+		/* Only a name that was given a visibility and reached the module has one to copy. */
+		if (entity->attrs.has_visibility == 0 || entity->ir_symbol == 0)
+			continue;
+
+		target = ir_symbol_at(ctx->module, entity->ir_symbol - 1);
+		target->visibility = entity->attrs.visibility;
+	}
 
 	/* The default visibility changes nothing. */
 	if (ctx->options->default_visibility == ZC_STV_DEFAULT)

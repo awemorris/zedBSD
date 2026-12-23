@@ -92,6 +92,8 @@ returns the address of the symbol
 from the object
 .IR handle ,
 including the objects it depends on.
+They are searched breadth first: the object itself, the objects it names, and
+then the ones those name in turn.
 If
 .I handle
 is
@@ -110,6 +112,7 @@ but selects the symbol version
 which must not be
 .B NULL
 or empty.
+A definition without a version is not found.
 .PP
 .B dlclose
 drops one reference to

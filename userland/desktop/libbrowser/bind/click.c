@@ -66,13 +66,16 @@ struct click_place {
 	double screen_y;
 };
 
+/* What an activation keeps from the collector: its element, the radio before, the event being fired, the click's node, and the realm of the window it runs in. */
+#define CLICK_ROOTS		5U
+
 /* One click's activation: its target, the radio it may uncheck, and the state a cancellation restores. */
 struct click_activation {
 	struct dom_element *element;
 	struct dom_element *previous;
 	struct dom_node *origin;
 	struct click_place place;
-	struct vm_cell *roots[4];
+	struct vm_cell *roots[CLICK_ROOTS];
 	int composed;
 	int kind;
 	int checked;
@@ -573,7 +576,13 @@ click_begin(
 		activation->roots[1] = &activation->previous->node.cell;
 	activation->roots[2] = NULL;
 	activation->roots[3] = &origin->cell;
-	for (index = 0; index < 4U; index++) {
+
+	/* The window is freed with a managed realm, which a listener can cut off from the element and its document. */
+	activation->roots[4] = NULL;
+	if (window->realm->managed)
+		activation->roots[4] = &window->realm->cell;
+
+	for (index = 0; index < CLICK_ROOTS; index++) {
 		status = vm_heap_add_root(window->realm->heap, &activation->roots[index]);
 		if (status != 0) {
 			click_release(window, activation, index);
@@ -585,14 +594,14 @@ click_begin(
 	if (activation->kind == DOM_CONTROL_CHECKBOX) {
 		status = dom_input_set_checked(element, !activation->checked, 1);
 		if (status != 0) {
-			click_release(window, activation, 4U);
+			click_release(window, activation, CLICK_ROOTS);
 			return status;
 		}
 		element->control->indeterminate = 0;
 	} else if (activation->kind == DOM_CONTROL_RADIO) {
 		status = dom_input_set_checked(element, 1, 1);
 		if (status != 0) {
-			click_release(window, activation, 4U);
+			click_release(window, activation, CLICK_ROOTS);
 			return status;
 		}
 	}
@@ -624,7 +633,7 @@ click_end(
 		restored = click_restore(element, activation->previous, activation->checked, activation->indeterminate);
 		if (status == 0)
 			status = restored;
-		click_release(window, activation, 4U);
+		click_release(window, activation, CLICK_ROOTS);
 		return status;
 	}
 
@@ -634,7 +643,7 @@ click_end(
 			status = click_label(window, element, activation->origin, activation->composed, &activation->place);
 		else
 			status = click_summary(window, element, activation->origin);
-		click_release(window, activation, 4U);
+		click_release(window, activation, CLICK_ROOTS);
 		return status;
 	}
 
@@ -651,7 +660,7 @@ click_end(
 		status = click_follow(window, element, activation->origin, activation->composed, activation->place.trusted);
 
 	/* The roots, released whatever happened. */
-	click_release(window, activation, 4U);
+	click_release(window, activation, CLICK_ROOTS);
 	return status;
 }
 

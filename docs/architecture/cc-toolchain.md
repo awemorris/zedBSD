@@ -129,7 +129,11 @@ has not yet arrived. Its properties are the ones other stages rely on.
   riscv64.
 - A structure, a union or an array is not a value. It exists in memory, and
   crosses a call as an aggregate described by its scalar leaves (offset and
-  type), which is all a calling convention needs to classify it.
+  type) and the alignment the calling convention places it by, which is all a
+  calling convention needs to classify it. That alignment is the natural one of
+  the structure or union, which a typedef's `aligned` attribute does not change;
+  the alignment of the object, which bounds the accesses to it, is recorded
+  apart.
 - Stack objects are frame slots; an instruction takes the address of a slot.
 - The front end splits the 128-bit integers of `__int128` into 64-bit halves
   before any other stage sees the module, so the optimizer and the back ends
@@ -273,13 +277,24 @@ against: the references of its outputs carry no version, and there is no
 without a version to the default version of a name, so an output of this
 linker works with a library that has versions, whichever linker made it. In
 the other direction, an output of a linker that records versions names the
-version it was linked against, and the run-time loader binds it only to a
-library that defines that version. The same holds for the references of a
-library to the names it defines itself with a version: the run-time loader
-binds them to a definition of that version only, so a definition without a
-version, such as one in the program, does not replace the library's own. A
-library that is to serve such programs therefore must keep the nodes of its
-script.
+version it was linked against, and a library refers with a version to the names
+it defines itself with one. The run-time loader binds such a reference as
+follows:
+
+- It looks through the objects in the order of every search for a symbol: the
+  program, the preloaded objects, the libraries the program names, and then the
+  ones that the preloaded objects and those libraries name in turn (breadth
+  first). An object that `dlopen()` brings in and its dependencies are ordered
+  among themselves in the same way. Within one object a definition of the
+  version comes first; a definition of another version never serves.
+- A definition without a version serves every reference. The program or an
+  `LD_PRELOAD` object therefore replaces a function of a library that has
+  versions (`operator new`, for example) without naming the version. A library
+  that has lost all its versions still serves the programs linked against them,
+  but one that has only other versions does not.
+- Only the objects loaded with the program serve a reference that way. A
+  definition without a version in an object that `dlopen()` brought in is passed
+  over, so a plug-in does not take the names of a library loaded after it.
 
 The layout is chosen to satisfy the kernel's loader and the run-time loader.
 The file starts with the ELF header, the program headers and the read-only
@@ -304,7 +319,8 @@ and fini arrays when the inputs have them, `DT_FLAGS` with `DF_BIND_NOW`,
 and `DT_DEBUG` in an executable. Only the System V hash table is written;
 there is no `DT_GNU_HASH`. `ld` accepts `--hash-style=`, `-O` with a level,
 `-z now`, `-z relro` and `-z separate-code` and changes nothing because of
-them, since the output has one form and always has those properties.
+them, since the output has one form and always has those properties; `ld.1`
+lists every option that is accepted in this way.
 
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local
@@ -400,9 +416,12 @@ written for GCC and clang often use:
   types;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
-  `used`, `noreturn`, `alias`, `constructor`, `destructor`, and on i386
-  `regparm`) and some of which are read and ignored because they only guide the
-  optimizer or a warning. An attribute that changes the code, the layout, the
+  `used`, `noreturn`, `alias`, `constructor`, `destructor`, `returns_twice`,
+  and on i386 `regparm`) and some of which are read and ignored because they only
+  guide the optimizer or a warning. Where a declaration cannot take one of
+  `section`, `weak`, `alias`, `packed`, `constructor`, `destructor` or
+  `returns_twice`, `fe_builtin_check_place` warns and drops it, or reports an
+  error where the program would not link or be placed as written. An attribute that changes the code, the layout, the
   calling convention or the linkage and that the compiler does not carry out
   (`ifunc`, `naked`, `cleanup`, `vector_size`, `mode`, `musttail`, `weakref`,
   `transparent_union` and the others that `cc(1)` lists) is an error rather
@@ -413,9 +432,12 @@ written for GCC and clang often use:
   `gnu_inline` is an error only on a function that is not `static`, and `target`
   only with a word that takes the floating-point registers away from the one
   function (`general-regs-only`, `no-sse`, `+nofp`) and that no later word
-  takes back. `#pragma GCC target`, `push_options`, `pop_options` and
-  `reset_options` go from the preprocessor to the front end, which reads their
-  words with the same function and refuses the definition of a function under
+  takes back. `#pragma GCC target`, `push_options`, `pop_options`,
+  `reset_options` and `visibility` go from the preprocessor to the front end.
+  `visibility push(...)` and `pop` keep a stack of their own, whose top gives
+  the visibility to each name with external linkage declared after it for which
+  no declaration named one (the attribute comes first). The front end reads the
+  words of the other four with the same function and refuses the definition of a function under
   such a word. Both are judged for a `static` function when the unit is
   complete, and only when something reaches it (`mark_reached` in `fe_main.c`
   follows the references of the function bodies), so a header may hold such

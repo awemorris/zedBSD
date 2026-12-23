@@ -11,7 +11,8 @@
  * It is the HTML Standard's "determining the character encoding": the byte
  * order mark, the Content-Type's charset, the prescan of a byte stream (the
  * start of the document is read for a meta element that names the
- * encoding), the parent document's encoding and a guess from the bytes.
+ * encoding), the parent document's encoding and a guess from the bytes.  A
+ * text and an XML document read the same marks and charset, but not a meta.
  */
 
 #ifndef KEILAND_BROWSER_HTML_ENCODING_H
@@ -63,5 +64,21 @@ int html_encoding_prescan_head(const unsigned char *bytes, size_t length);
  */
 int html_encoding_determine(const unsigned char *bytes, size_t length,
     const char *content_type, size_t content_type_length, int parent);
+
+/*
+ * Determines the encoding of a text that is not markup, from its byte order
+ * mark, the Content-Type's charset or a guess from the bytes; never
+ * WB_ENCODING_NONE.
+ */
+int html_encoding_determine_text(const unsigned char *bytes, size_t length,
+    const char *content_type, size_t content_type_length);
+
+/*
+ * Determines the encoding of an XML document: the byte order mark, the
+ * Content-Type's charset, the XML declaration's encoding, then a guess from
+ * the bytes; never WB_ENCODING_NONE.
+ */
+int html_encoding_determine_xml(const unsigned char *bytes, size_t length,
+    const char *content_type, size_t content_type_length);
 
 #endif

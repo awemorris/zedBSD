@@ -2586,6 +2586,7 @@ rt_gc_promote_dict(
 	uint32_t index;
 	uint32_t i;
 	uint32_t j;
+	uint32_t n;
 
 	/* Allocates the promoted dictionary in the tenure region. */
 	old_dict = (struct rt_dict *)obj;
@@ -2599,10 +2600,14 @@ rt_gc_promote_dict(
 		if (old_dict->key[i].type != NOCT_VALUE_STRING)
 			continue;
 
+		/*
+		 * Probes every slot, because a dictionary of two slots may
+		 * have no empty one, and the last slot is then needed too.
+		 */
 		index = rt_string_hash(old_dict->key[i].val.str->data) & ((uint32_t)new_dict->alloc_size - 1);
-		for (j = index;
-		     j != ((index - 1 + (uint32_t)new_dict->alloc_size) & (new_dict->alloc_size - 1));
-		     j = (j + 1) & ((uint32_t)new_dict->alloc_size - 1)) {
+		for (n = 0, j = index;
+		     n < new_dict->alloc_size;
+		     n++, j = (j + 1) & ((uint32_t)new_dict->alloc_size - 1)) {
 			if (new_dict->key[j].type != NOCT_VALUE_STRING) {
 				new_dict->key[j] = old_dict->key[i];
 				new_dict->value[j] = old_dict->value[i];

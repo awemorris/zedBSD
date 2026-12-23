@@ -416,6 +416,44 @@ static const char pointer_program_tail[] =
 	"  ret v8\n"
 	"}\n";
 
+/* Checks that a layout whose calling alignment is above its objects' reads and prints as itself, and that one below is refused. */
+static void
+test_abi_align_roundtrip(void)
+{
+	static const char text[] = "agg A0 size 16 align 1 abi 16 leaves 0:i64 8:i64\ndeclare func $g\nfunc $f global (i64 v1) -> void {\nb0:\n  call.void $g(blk A0 v1)\n  ret\n}\n";
+	static const char low[] = "agg A0 size 16 align 8 abi 4 leaves 0:i64 8:i64\ndeclare func $g\nfunc $f global (i64 v1) -> void {\nb0:\n  call.void $g(blk A0 v1)\n  ret\n}\n";
+	struct zc_buf first;
+	struct zc_buf second;
+	int status;
+
+	/* The layout reads, and prints with the calling alignment. */
+	status = read_and_print(&zc_target_riscv64, text, strlen(text), &first);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	CHECK(strstr((const char *)first.data, "agg A0 size 16 align 1 abi 16 leaves 0:i64 8:i64\n") != NULL);
+
+	/* The printed text reads and prints as itself. */
+	status = read_and_print(&zc_target_riscv64, (const char *)first.data, first.length, &second);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(second.length, first.length);
+		if (second.length == first.length)
+			CHECK_MEM(second.data, first.data, first.length);
+
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+
+	/* A calling alignment below the objects' is refused by the verifier. */
+	status = read_and_print(&zc_target_riscv64, low, strlen(low), &second);
+	CHECK_I64(status, -2);
+	if (status != -1)
+		zc_buf_free(&second);
+}
+
 /* Checks that the leaf of a bit-field, offset:type/bytes, reads and prints as itself. */
 static void
 test_bitfield_leaf_roundtrip(void)
@@ -2110,6 +2148,7 @@ main(void)
 	test_parse_errors();
 	test_pointer_roundtrip();
 	test_bitfield_leaf_roundtrip();
+	test_abi_align_roundtrip();
 	test_frame_roundtrip();
 	test_inline_words_roundtrip();
 	test_msabi_roundtrip();

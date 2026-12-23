@@ -60,6 +60,7 @@ classify_case(
 	/* Builds the layout of the aggregate as the front end hands it over. */
 	agg.size = size;
 	agg.align = align;
+	agg.abi_align = align;
 	agg.leaf_count = leaf_count;
 	agg.leaves = leaves;
 	agg.flags = 0;
@@ -320,6 +321,7 @@ test_agg_three_floats(void)
 	/* As an argument the two parts carry 8 and then 4 bytes, so the load of the second does not read past the value. */
 	agg.size = 12;
 	agg.align = 4;
+	agg.abi_align = 4;
 	agg.leaf_count = 3;
 	agg.leaves = three_floats;
 	agg.flags = 0;
@@ -396,6 +398,7 @@ test_agg_long_double(void)
 	/* As an argument the pair goes in memory (rule 5 of passing), 16 bytes aligned to 16. */
 	agg.size = 16;
 	agg.align = 16;
+	agg.abi_align = 16;
 	agg.leaf_count = 1;
 	agg.leaves = long_double;
 	agg.flags = 0;
@@ -686,11 +689,13 @@ test_layout_struct_all_or_nothing(void)
 	/* Describes the two structs: 16 bytes, two INTEGER eightbytes and SSE then INTEGER. */
 	two_longs_agg.size = 16;
 	two_longs_agg.align = 8;
+	two_longs_agg.abi_align = 8;
 	two_longs_agg.leaf_count = 2;
 	two_longs_agg.leaves = two_longs;
 	two_longs_agg.flags = 0;
 	double_long_agg.size = 16;
 	double_long_agg.align = 8;
+	double_long_agg.abi_align = 8;
 	double_long_agg.leaf_count = 2;
 	double_long_agg.leaves = double_long;
 	double_long_agg.flags = 0;
@@ -754,6 +759,7 @@ test_layout_hidden_return(void)
 	/* A 24-byte struct is MEMORY: the caller passes its address in rdi as a hidden first argument. */
 	agg.size = 24;
 	agg.align = 8;
+	agg.abi_align = 8;
 	agg.leaf_count = 0;
 	agg.leaves = NULL;
 	agg.flags = 0;
@@ -809,6 +815,7 @@ test_layout_mixed_return(void)
 	/* {double; long} comes back in xmm0 for the first eightbyte and rax for the second. */
 	agg.size = 16;
 	agg.align = 8;
+	agg.abi_align = 8;
 	agg.leaf_count = 2;
 	agg.flags = 0;
 	zc_arena_init(&arena, 0);
@@ -841,6 +848,7 @@ test_layout_mixed_return(void)
 	/* A nine-byte struct carries one byte in the second register. */
 	agg.size = 9;
 	agg.align = 1;
+	agg.abi_align = 1;
 	agg.leaves = long_char;
 	x64_layout_call(0, NULL, NULL, IR_BLK, &agg, &arena, &layout);
 	check_register("size 9 first", &layout.ret, 0, X64_RAX, 0, 8, 0);
@@ -904,6 +912,7 @@ test_layout_long_double_arg_alignment(void)
 	/* A struct holding a long double has alignment 16 and is placed the same way. */
 	agg.size = 16;
 	agg.align = 16;
+	agg.abi_align = 16;
 	agg.leaf_count = 1;
 	agg.leaves = long_double;
 	agg.flags = 0;
@@ -918,6 +927,40 @@ test_layout_long_double_arg_alignment(void)
 	x64_layout_call(1, types, aggs, IR_VOID, NULL, &arena, &layout);
 	check_stack("lone long double", &layout.args[0], 0, 16);
 	check_totals("lone long double", &layout, 0, 0, 16);
+	zc_arena_free(&arena);
+}
+
+/*
+ * A struct whose typedef lowered its alignment to 1 is passed by the alignment
+ * of its tag (abi_align 16), as the plain tag is: after six ints and a long on
+ * the stack it starts at offset 16, not 8, as GCC 14 and Clang 19 place it.
+ */
+static void
+test_layout_lowered_typedef(void)
+{
+	static const struct ir_agg_leaf two_longs[] = {
+		{0, IR_I64, 0},
+		{8, IR_I64, 0}
+	};
+	static const struct ir_agg lowered = { 16, 1, 2, two_longs, 0, 16 };
+	enum ir_type types[8];
+	const struct ir_agg *aggs[8];
+	struct zc_arena arena;
+	struct x64_call_layout layout;
+	unsigned index;
+
+	/* Six ints in registers, a long on the stack, then the struct, which has no registers left. */
+	for (index = 0; index < 8; index++)
+		aggs[index] = NULL;
+	for (index = 0; index < 6; index++)
+		types[index] = IR_I32;
+	types[6] = IR_I64;
+	types[7] = IR_BLK;
+	aggs[7] = &lowered;
+	zc_arena_init(&arena, 0);
+	x64_layout_call(8, types, aggs, IR_VOID, NULL, &arena, &layout);
+	check_stack("lowered typedef on the stack", &layout.args[7], 16, 16);
+	check_totals("lowered typedef totals", &layout, 6, 0, 32);
 	zc_arena_free(&arena);
 }
 
@@ -939,11 +982,13 @@ test_layout_stack_alignment(void)
 	/* Describes {long double} (align 16) and a 20-byte struct (MEMORY, align 1). */
 	ld_agg.size = 16;
 	ld_agg.align = 16;
+	ld_agg.abi_align = 16;
 	ld_agg.leaf_count = 1;
 	ld_agg.leaves = long_double;
 	ld_agg.flags = 0;
 	memory_agg.size = 20;
 	memory_agg.align = 1;
+	memory_agg.abi_align = 1;
 	memory_agg.leaf_count = 0;
 	memory_agg.leaves = NULL;
 	memory_agg.flags = 0;
@@ -1010,11 +1055,13 @@ test_layout_counts(void)
 	/* Describes {double; long} and a char padded to 16 bytes whose second eightbyte holds nothing. */
 	mixed.size = 16;
 	mixed.align = 8;
+	mixed.abi_align = 8;
 	mixed.leaf_count = 2;
 	mixed.leaves = double_long;
 	mixed.flags = 0;
 	padded.size = 16;
 	padded.align = 16;
+	padded.abi_align = 16;
 	padded.leaf_count = 1;
 	padded.leaves = aligned_char;
 	padded.flags = 0;
@@ -1045,6 +1092,7 @@ test_layout_counts(void)
 	/* A MEMORY result counts its hidden pointer as a used general register. */
 	big.size = 24;
 	big.align = 8;
+	big.abi_align = 8;
 	big.leaf_count = 0;
 	big.leaves = NULL;
 	big.flags = 0;
@@ -1181,6 +1229,7 @@ test_ms_aggregates(void)
 	for (index = 0; index < 11; index++) {
 		agg[index].size = sizes[index];
 		agg[index].align = 1;
+		agg[index].abi_align = 1;
 		agg[index].leaf_count = 1;
 		agg[index].leaves = bytes;
 		agg[index].flags = 0;
@@ -1202,6 +1251,7 @@ test_ms_aggregates(void)
 	/* A structure of one double is still an integer: it travels in rcx and not in xmm0. */
 	agg[0].size = 8;
 	agg[0].align = 8;
+	agg[0].abi_align = 8;
 	agg[0].leaf_count = 1;
 	agg[0].leaves = one_double;
 	aggs[0] = &agg[0];
@@ -1212,6 +1262,7 @@ test_ms_aggregates(void)
 	/* A complex double is 16 bytes, so it is passed by the address of a copy. */
 	agg[1].size = 16;
 	agg[1].align = 8;
+	agg[1].abi_align = 8;
 	agg[1].leaf_count = 2;
 	agg[1].leaves = two_doubles;
 	agg[1].flags = IR_AGG_COMPLEX;
@@ -1237,6 +1288,7 @@ test_ms_aggregates_on_stack(void)
 
 	small.size = 8;
 	small.align = 8;
+	small.abi_align = 8;
 	small.leaf_count = 1;
 	small.leaves = bytes;
 	small.flags = 0;
@@ -1284,6 +1336,7 @@ test_ms_results(void)
 	types[2] = IR_I64;
 	types[3] = IR_I64;
 	ret.align = 8;
+	ret.abi_align = 8;
 	ret.leaf_count = 1;
 	ret.leaves = bytes;
 	ret.flags = 0;
@@ -1314,6 +1367,7 @@ test_ms_results(void)
 	/* A structure of one double comes back in rax too. */
 	ret.size = 8;
 	ret.align = 8;
+	ret.abi_align = 8;
 	ret.leaves = one_double;
 	x64_layout_call_ms(0, NULL, NULL, 0, IR_BLK, &ret, &arena, &layout);
 	check_register("{double} result", &layout.ret, 0, X64_RAX, 0, 8, 0);
@@ -1413,6 +1467,7 @@ main(void)
 	test_layout_mixed_return();
 	test_layout_long_double_arg_alignment();
 	test_layout_stack_alignment();
+	test_layout_lowered_typedef();
 	test_layout_counts();
 	test_ms_integer_slots();
 	test_ms_mixed_slots();

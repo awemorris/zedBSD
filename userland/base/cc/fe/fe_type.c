@@ -1624,8 +1624,9 @@ fe_type_agg(
 	 * of the object, so a type whose aligned attribute lowers it has a layout
 	 * of its own.  A higher alignment (an aligned attribute of a typedef, or
 	 * an atomic type aligned to its size) keeps the layout of the plain tag:
-	 * the object is aligned at least that much, and the calling conventions
-	 * pass and return the type as the plain tag, as GCC and clang do.
+	 * the object is aligned at least that much.  The calling conventions pass
+	 * and return every such type as the plain tag, as clang does: by the
+	 * tag's alignment, which the layout records apart (abi_align).
 	 */
 	align = fe_type_align(ctx, type);
 
@@ -1677,6 +1678,10 @@ fe_type_agg(
 
 	flagged = (struct ir_agg *)agg;
 	flagged->flags = flags;
+
+	/* The calling conventions place a struct or union by the alignment of its tag, which a typedef may have lowered. */
+	if (record != NULL)
+		flagged->abi_align = record->align;
 
 	/* Keeps the layout of a tagged type with its record, under the alignment it was built for. */
 	if (record != NULL && align == record->align) {
