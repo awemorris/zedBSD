@@ -99,6 +99,9 @@
 /* With a register operand the whole ModRM byte chooses the instruction (dis_x86_64_exact). */
 #define DIS_X64_EXACT		0x2000000
 
+/* The instruction has no 64-bit form (in, out, ins and outs). */
+#define DIS_X64_NO_64		0x4000000
+
 /*
  * The kinds of operand a row names.
  */
@@ -145,12 +148,16 @@ enum dis_x86_64_operand {
 	DIS_X64_OP_Pm,		/* MMX register, or SSE register with the prefix 66, of the reg field */
 	DIS_X64_OP_Qm,		/* the same, or memory */
 	DIS_X64_OP_Nm,		/* the same, of the rm field (no memory) */
+	DIS_X64_OP_Vy,		/* SSE or AVX register, by the L bit of the VEX prefix, of the ModRM reg field */
+	DIS_X64_OP_Wy,		/* the same of the rm field, or memory */
 	DIS_X64_OP_XMM0,	/* the SSE register 0, which the instruction names in no field */
 	DIS_X64_OP_Cr,		/* control register of the ModRM reg field */
 	DIS_X64_OP_Dr,		/* debug register of the ModRM reg field */
+	DIS_X64_OP_Sw,		/* segment register of the ModRM reg field */
 	DIS_X64_OP_ST0,		/* the top of the x87 stack */
 	DIS_X64_OP_STi,		/* the x87 register of the ModRM rm field */
-	DIS_X64_OP_AX
+	DIS_X64_OP_AX,
+	DIS_X64_OP_DX		/* the port register of in, out, ins and outs */
 };
 
 /*
@@ -215,6 +222,10 @@ extern const struct dis_x86_64_opcode dis_x86_64_map_0f38[];
 extern const size_t dis_x86_64_map_0f38_count;
 extern const struct dis_x86_64_opcode dis_x86_64_map_0f3a[];
 extern const size_t dis_x86_64_map_0f3a_count;
+
+/* The rows of the instructions of the VEX prefix with the 0F map, and how many. */
+extern const struct dis_x86_64_opcode dis_x86_64_vex[];
+extern const size_t dis_x86_64_vex_count;
 
 /*
  * The rows of the groups with the many rows: the group of the row (in the group

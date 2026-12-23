@@ -294,11 +294,19 @@ names, and succeed without processing the operands.
 .BR \-dumpversion ", " \-dumpfullversion
 Write to the standard output the version of the compiler and succeed
 without processing the operands.
+.TP
+.B \-\-version
+Write to the standard output a line with the name the command was called by
+and the version of the compiler, then a line
+.B "Target:"
+with the target triple when a target is known, and succeed without processing
+the operands.
 When more than one of
 .BR \-dumpmachine ,
-.B \-dumpversion
-and
+.BR \-dumpversion ,
 .B \-dumpfullversion
+and
+.B \-\-version
 is given, the first counts.
 .TP
 .BI \-x " language"

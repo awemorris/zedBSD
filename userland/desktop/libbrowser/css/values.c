@@ -5218,6 +5218,351 @@ css_position_canonical(
 	return error;
 }
 
+/* Which parts of a layer's position a longhand of a background or mask shorthand reads. */
+enum {
+	POSITION_PART_X,
+	POSITION_PART_Y,
+	POSITION_PART_BOTH
+};
+
+/* Tells whether a component starts the group of an edge or center keyword (a keyword with its offset) of a position. */
+static int
+position_keyword(
+	const struct shape_item *item)
+{
+	return item->kind == SHAPE_HORIZONTAL || item->kind == SHAPE_VERTICAL || item->kind == SHAPE_CENTER;
+}
+
+/* Writes a group of a position's components, one space between them, or center when the part was left out. */
+static int
+position_write_group(
+	struct wb_units *out,
+	const struct shape_item *group,
+	size_t count)
+{
+	size_t index;
+	int error;
+
+	if (count == 0)
+		return shape_put(out, "center");
+	error = 0;
+	for (index = 0; index < count && error == 0; index++) {
+		if (index != 0)
+			error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, group[index].text);
+	}
+	return error;
+}
+
+/*
+ * Writes the horizontal part and the vertical part of the one to four components of one layer's position, each as
+ * background-position-x and -y write it: an edge keyword with its offset, a value, or center for the part left out.
+ * *known is cleared for components that are no position.
+ */
+static int
+position_axes(
+	const struct shape_item *items,
+	size_t count,
+	struct wb_units *x,
+	struct wb_units *y,
+	int *known)
+{
+	const struct shape_item *first;
+	const struct shape_item *second;
+	size_t first_count;
+	size_t second_count;
+	int error;
+
+	first = items;
+	first_count = 1;
+	second = NULL;
+	second_count = 0;
+	if (count == 1U) {
+		/* One component: a vertical keyword is the vertical part, any other the horizontal part. */
+		if (items[0].kind == SHAPE_VERTICAL) {
+			first = NULL;
+			first_count = 0;
+			second = items;
+			second_count = 1;
+		} else if (items[0].kind != SHAPE_VALUE && items[0].kind != SHAPE_HORIZONTAL && items[0].kind != SHAPE_CENTER) {
+			*known = 0;
+			return 0;
+		}
+	} else if (count == 2U) {
+		/* Two: the horizontal one first, which keywords may say the other way round (never beside a value). */
+		second = &items[1];
+		second_count = 1;
+		if (items[0].kind == SHAPE_VERTICAL || items[1].kind == SHAPE_HORIZONTAL) {
+			if (items[0].kind == SHAPE_VALUE || items[1].kind == SHAPE_VALUE) {
+				*known = 0;
+				return 0;
+			}
+			first = &items[1];
+			second = &items[0];
+		}
+		if ((first->kind != SHAPE_VALUE && first->kind != SHAPE_HORIZONTAL && first->kind != SHAPE_CENTER) ||
+		    (second->kind != SHAPE_VALUE && second->kind != SHAPE_VERTICAL && second->kind != SHAPE_CENTER)) {
+			*known = 0;
+			return 0;
+		}
+	} else if (count == 3U || count == 4U) {
+		/* Three or four: two keywords, each with an offset but one of three (never center's). */
+		first_count = items[1].kind == SHAPE_VALUE ? 2U : 1U;
+		second = &items[first_count];
+		second_count = count - first_count;
+		if (!position_keyword(first) || !position_keyword(second) || second_count > 2U ||
+		    (second_count == 2U && second[1].kind != SHAPE_VALUE) ||
+		    (first_count == 2U && first->kind == SHAPE_CENTER) || (second_count == 2U && second->kind == SHAPE_CENTER) ||
+		    (count == 4U && (first_count != 2U || second_count != 2U))) {
+			*known = 0;
+			return 0;
+		}
+		if (first->kind == SHAPE_VERTICAL || second->kind == SHAPE_HORIZONTAL) {
+			first = &items[first_count];
+			first_count = second_count;
+			second = items;
+			second_count = count - first_count;
+		}
+		if (first->kind == SHAPE_VERTICAL || second->kind == SHAPE_HORIZONTAL) {
+			*known = 0;
+			return 0;
+		}
+	} else {
+		*known = 0;
+		return 0;
+	}
+	error = position_write_group(x, first, first_count);
+	if (error == 0)
+		error = position_write_group(y, second, second_count);
+	return error;
+}
+
+/*
+ * Reads the components of the position in one layer of a background or mask shorthand, between two token indexes:
+ * the edge and center keywords, the lengths, the percentages and the math functions before the slash of its size.
+ * The layer's other components (images, keywords, colors) are passed over.  Returns 0 for a component it does not
+ * know or too many.
+ */
+static int
+position_layer_items(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t start,
+	size_t end,
+	struct shape_item *items,
+	size_t *count)
+{
+	const struct css_token *token;
+	size_t index;
+	size_t used;
+	int position;
+
+	*count = 0;
+	index = start;
+	while (index < end) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_DELIM && token->delim == '/')
+			break;
+		position = token->type == CSS_TOKEN_NUMBER || token->type == CSS_TOKEN_PERCENTAGE ||
+		    token->type == CSS_TOKEN_DIMENSION;
+		if (token->type == CSS_TOKEN_IDENT)
+			position = css_ident_equal(token, "left") || css_ident_equal(token, "right") ||
+			    css_ident_equal(token, "top") || css_ident_equal(token, "bottom") || css_ident_equal(token, "center");
+		if (token->type == CSS_TOKEN_FUNCTION)
+			position = css_ident_equal(token, "calc") || css_ident_equal(token, "min") ||
+			    css_ident_equal(token, "max") || css_ident_equal(token, "clamp");
+		if (!position) {
+			index += values_function_length(token, end - index);
+			continue;
+		}
+		if (*count >= SHAPE_ITEMS || !shape_read_item(units, tokens, end, index, &items[*count], &used))
+			return 0;
+		(*count)++;
+		index += used;
+	}
+	return 1;
+}
+
+/*
+ * Writes the value a background-position, a mask-position, a background or a mask declaration gives one of the
+ * longhands or the smaller shorthand of its position (found 0 when it gives none): for each layer, its horizontal
+ * part (background-position-x, -webkit-mask-position-x), its vertical part (the -y ones) or both (background-position
+ * and mask-position out of the background and mask shorthands), separated by commas.  A layer of the background
+ * shorthand without a position gives initial, and is left out of both (one without any layer's is initial, as in
+ * other browsers); a layer of the mask shorthand gives 0%.  A CSS-wide keyword is every longhand's.  A value with a
+ * substitution function gives none.
+ */
+int
+css_position_part(
+	const struct vm_string *shorthand,
+	const struct vm_string *value,
+	const struct vm_string *longhand,
+	struct wb_units *out,
+	int *found)
+{
+	static const char *const wide[] = { "inherit", "initial", "unset", "revert", "revert-layer" };
+	struct shape_item items[SHAPE_ITEMS];
+	struct wb_units text;
+	struct wb_units x;
+	struct wb_units y;
+	struct wb_arena arena;
+	struct css_token *tokens;
+	const char *absent;
+	size_t count;
+	size_t number;
+	size_t index;
+	size_t start;
+	size_t layers;
+	size_t written;
+	int layered;
+	int skip;
+	int part;
+	int known;
+	int error;
+
+	/* The part the longhand reads, and whether the value's layers have more than their position. */
+	*found = 0;
+	layered = 0;
+	skip = 0;
+	absent = NULL;
+	if (vm_string_equal_ascii(shorthand, "background-position") &&
+	    vm_string_equal_ascii(longhand, "background-position-x")) {
+		part = POSITION_PART_X;
+	} else if (vm_string_equal_ascii(shorthand, "background-position") &&
+	    vm_string_equal_ascii(longhand, "background-position-y")) {
+		part = POSITION_PART_Y;
+	} else if (vm_string_equal_ascii(shorthand, "mask-position") &&
+	    vm_string_equal_ascii(longhand, "-webkit-mask-position-x")) {
+		part = POSITION_PART_X;
+	} else if (vm_string_equal_ascii(shorthand, "mask-position") &&
+	    vm_string_equal_ascii(longhand, "-webkit-mask-position-y")) {
+		part = POSITION_PART_Y;
+	} else if (vm_string_equal_ascii(shorthand, "background") || vm_string_equal_ascii(shorthand, "mask")) {
+		layered = 1;
+		if (vm_string_equal_ascii(shorthand, "background")) {
+			absent = "initial";
+			skip = vm_string_equal_ascii(longhand, "background-position");
+			if (skip)
+				part = POSITION_PART_BOTH;
+			else if (vm_string_equal_ascii(longhand, "background-position-x"))
+				part = POSITION_PART_X;
+			else if (vm_string_equal_ascii(longhand, "background-position-y"))
+				part = POSITION_PART_Y;
+			else
+				return 0;
+		} else {
+			if (vm_string_equal_ascii(longhand, "mask-position")) {
+				absent = "0% 0%";
+				part = POSITION_PART_BOTH;
+			} else if (vm_string_equal_ascii(longhand, "-webkit-mask-position-x")) {
+				absent = "0%";
+				part = POSITION_PART_X;
+			} else if (vm_string_equal_ascii(longhand, "-webkit-mask-position-y")) {
+				absent = "0%";
+				part = POSITION_PART_Y;
+			} else {
+				return 0;
+			}
+		}
+	} else {
+		return 0;
+	}
+
+	/* The value's tokens. */
+	wb_units_init(&text);
+	wb_units_init(&x);
+	wb_units_init(&y);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &text);
+	if (error == 0)
+		error = css_tokenize(&arena, text.data, text.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	while (count > 0 && (tokens[count - 1U].type == CSS_TOKEN_EOF || tokens[count - 1U].type == CSS_TOKEN_WHITESPACE))
+		count--;
+	start = 0;
+	while (start < count && tokens[start].type == CSS_TOKEN_WHITESPACE)
+		start++;
+
+	/* A CSS-wide keyword is every longhand's. */
+	if (count - start == 1U && tokens[start].type == CSS_TOKEN_IDENT) {
+		for (number = 0; number < sizeof(wide) / sizeof(wide[0]); number++) {
+			if (css_ident_equal(&tokens[start], wide[number])) {
+				error = shape_put(out, wide[number]);
+				*found = error == 0;
+				goto done;
+			}
+		}
+	}
+
+	/* A substitution function anywhere leaves the longhands to be known only when it is replaced. */
+	for (index = start; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+		    css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if")))
+			goto done;
+	}
+
+	/* Each layer, up to its comma (a comma inside a function separates no layers). */
+	known = 1;
+	layers = 0;
+	written = 0;
+	index = start;
+	while (known && error == 0) {
+		while (index < count && tokens[index].type != CSS_TOKEN_COMMA)
+			index += values_function_length(&tokens[index], count - index);
+		if (layered) {
+			if (!position_layer_items(text.data, tokens, start, index, items, &number))
+				known = 0;
+		} else if (!shape_collect(text.data, tokens, start, index, 0, items, &number) || number == 0) {
+			known = 0;
+		}
+		layers++;
+		x.length = 0;
+		y.length = 0;
+		if (known && number != 0)
+			error = position_axes(items, number, &x, &y, &known);
+		if (error != 0 || !known)
+			break;
+
+		/* The layer's part, after a comma for each one before it. */
+		if (number != 0 || !skip) {
+			if (written != 0)
+				error = shape_put(out, ", ");
+			if (error == 0 && number == 0)
+				error = shape_put(out, absent);
+			if (error == 0 && number != 0 && part != POSITION_PART_Y)
+				error = wb_units_append(out, x.data, x.length);
+			if (error == 0 && number != 0 && part == POSITION_PART_BOTH)
+				error = shape_put(out, " ");
+			if (error == 0 && number != 0 && part != POSITION_PART_X)
+				error = wb_units_append(out, y.data, y.length);
+			written++;
+		}
+		if (index >= count)
+			break;
+		index++;
+		start = index;
+	}
+	if (error != 0 || !known)
+		goto done;
+
+	/* Both parts of a background shorthand none of whose layers has a position. */
+	if (written == 0) {
+		if (layers != 1U)
+			goto done;
+		error = shape_put(out, absent);
+	}
+	*found = error == 0;
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&y);
+	wb_units_release(&x);
+	wb_units_release(&text);
+	return error;
+}
 /*
  * Appends a numeric token as other browsers write a declared number: six significant digits with a dot, no plus
  * sign and no negative zero, the magnitude bounded by float's, and a dimension's unit in lower case.  With
@@ -11626,7 +11971,10 @@ values_background_size(
 	return values_background_pairs(parse, tokens, count, 1, out, made);
 }
 
-/* Parses mask-position (size is false) or mask-size (size is true) into its two longhands: the first layer's. */
+/*
+ * Parses mask-position (size is false) or mask-size (size is true) into its
+ * two longhands: the first layer's (the others are only checked).
+ */
 static int
 values_mask_pair(
 	struct css_parse *parse,
@@ -11638,14 +11986,30 @@ values_mask_pair(
 {
 	struct css_value first;
 	struct css_value second;
+	struct css_value kept[2];
+	size_t next;
+	size_t start;
+	size_t length;
+	int found;
 	int error;
 
-	count = values_split_at(tokens, count, CSS_TOKEN_COMMA, 0);
-	error = values_background_pair_entry(parse, tokens, count, size, &first, &second);
-	if (error != 0)
-		return error;
-	values_add(out, made, size ? CSS_PROP_MASK_SIZE_WIDTH : CSS_PROP_MASK_POSITION_X, &first);
-	values_add(out, made, size ? CSS_PROP_MASK_SIZE_HEIGHT : CSS_PROP_MASK_POSITION_Y, &second);
+	/* Each layer, in order. */
+	next = 0;
+	found = 0;
+	while (values_list_next(tokens, count, &next, &start, &length)) {
+		error = values_background_pair_entry(parse, tokens + start, length, size, &first, &second);
+		if (error != 0)
+			return error;
+		if (!found) {
+			kept[0] = first;
+			kept[1] = second;
+			found = 1;
+		}
+	}
+
+	/* Succeeded: both longhands of the first layer are declared. */
+	values_add(out, made, size ? CSS_PROP_MASK_SIZE_WIDTH : CSS_PROP_MASK_POSITION_X, &kept[0]);
+	values_add(out, made, size ? CSS_PROP_MASK_SIZE_HEIGHT : CSS_PROP_MASK_POSITION_Y, &kept[1]);
 	return 0;
 }
 

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The input event of a text the user edits is an InputEvent with the edit's inputType, the text put
+  in and isComposing false; the input event of a checkbox is a plain Event.  A listener that takes
+  the control or its frame away leaves the engine running.  Run with
+  --key=a,b,Backspace,Home,Delete,End,Delete,End,x,Enter,End,y,End,z,End: the page goes on to its
+  next part at each End.
+  The values come from the Input Events and HTML specifications; the view of a user's edit is null,
+  as in browsers.  Prints SURFACE PASS name /
+  SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<input id="text" type="text">
+<textarea id="area"></textarea>
+<input id="box" type="checkbox">
+<input id="removed" type="text">
+<iframe id="frame" srcdoc="<input id=a>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function same(name, got, expected) {
+  var g = JSON.stringify(got), e = JSON.stringify(expected);
+  check(name, g === e, 'got ' + g + ', expected ' + e);
+}
+var text = document.getElementById('text'), area = document.getElementById('area'), box = document.getElementById('box');
+var seen = [], taken = [];
+function junk() { for (var i = 0; i < 100000; i++) ({ z: 'q' + i }); }
+function note(e) {
+  seen.push([e.constructor.name, e instanceof InputEvent && e instanceof UIEvent, e.inputType, e.data, e.isComposing, e.isTrusted,
+             e.bubbles, e.cancelable, e.composed, e.view, e.detail, e.target.value]);
+}
+[text, area].forEach(function (control) { control.addEventListener('input', note); });
+function edit(type, data, value) { return ['InputEvent', true, type, data, false, true, true, false, true, null, 0, value]; }
+
+var stage = 0;
+document.addEventListener('keyup', function (e) {
+  if (e.key !== 'End') return;
+  stage++;
+  if (stage === 1) {
+    same('text', seen, [edit('insertText', 'a', 'a'), edit('insertText', 'b', 'ab'), edit('deleteContentBackward', null, 'a'),
+                        edit('deleteContentForward', null, '')]);
+    // A selection removed with Delete is a forward removal.
+    seen = [];
+    text.value = 'xy';
+    text.select();
+  } else if (stage === 2) {
+    same('selection', seen, [edit('deleteContentForward', null, '')]);
+    seen = [];
+    area.focus();
+  } else if (stage === 3) {
+    same('textarea', seen, [edit('insertText', 'x', 'x'), edit('insertLineBreak', null, 'x\n')]);
+    var got = [];
+    box.addEventListener('input', function (event) { got.push(event.constructor.name, event instanceof InputEvent); });
+    box.click();
+    same('checkbox', got, ['Event', false]);
+    var removed = document.getElementById('removed');
+    removed.addEventListener('input', function (event) {
+      removed.remove();
+      junk();
+      taken.push(event.data, event.target === removed, event instanceof InputEvent);
+    });
+    removed.focus();
+  } else if (stage === 4) {
+    same('removed-control', taken, ['y', true, true]);
+    taken = [];
+    var frame = document.getElementById('frame'), inner = frame.contentDocument.getElementById('a'), there = frame.contentWindow.InputEvent;
+    inner.addEventListener('input', function (event) {
+      frame.remove();
+      junk();
+      taken.push(event.data, event instanceof there, event instanceof InputEvent);
+    });
+    inner.focus();
+  } else {
+    same('removed-frame', taken, ['z', true, false]);
+    console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+  }
+});
+text.focus();
+</script>
+</body></html>

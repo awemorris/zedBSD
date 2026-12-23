@@ -1611,6 +1611,9 @@ event_loop(
 		/* The input devices the device I/O thread opened are offered to the seat (io.c). */
 		kwl_io_take(server);
 
+		/* The screenshots written are told of (screenshot.c). */
+		kwl_screenshot_take(server);
+
 		/*
 		 * A finished frame releases its buffers and sends its callbacks, and
 		 * so does a present of the game mode that returned on the present
@@ -1809,6 +1812,9 @@ service_cleanup(
 
 	/* The file I/O thread writes everything given (displays.conf, the Log Out's settings), then ends (io.c). */
 	kwl_io_file_finish(server);
+
+	/* The screenshots taken are written, and their thread ends (screenshot.c). */
+	kwl_screenshot_finish();
 
 	/* The session's settings are kept for the next login (settings.c). */
 	kwl_settings_close(server);

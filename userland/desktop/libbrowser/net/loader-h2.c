@@ -1602,6 +1602,10 @@ loader_link_priority(
 	/* What is fetched ahead and may not be used goes after what is, before an image (until it is urged). */
 	if (request->speculative && *urgency < 2U)
 		*urgency = 2;
+
+	/* An image that waits in the background goes after the other images. */
+	if (request->background && request->kind == NET_FETCH_IMAGE)
+		*urgency = 5;
 }
 
 /*

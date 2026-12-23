@@ -31,7 +31,7 @@ CONFIGMK       := config.mk
 # Host toolchain
 HOST_CC        := cc
 HOST_CXX       := c++
-PYTHON         := python3
+PYTHON         := /usr/bin/python3
 
 # Version String
 VERSION        := 1.0.0

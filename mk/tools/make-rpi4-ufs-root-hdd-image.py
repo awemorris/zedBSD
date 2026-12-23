@@ -8,6 +8,7 @@ import argparse
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -34,7 +35,7 @@ def build(args: argparse.Namespace) -> None:
         temporary.unlink()
         base = Path(__file__).with_name('make-rpi4-hdd-image.py')
         cmdline = [] if args.cmdline is None else ['--cmdline', str(args.cmdline)]
-        run('python3', str(base), '--force', '--kernel', str(args.kernel),
+        run(sys.executable, str(base), '--force', '--kernel', str(args.kernel),
             *cmdline, '--config', str(args.config),
             '--firmware-dir', str(args.firmware_dir), '--board', args.board,
             str(temporary))
@@ -68,10 +69,10 @@ def build(args: argparse.Namespace) -> None:
                     while chunk := src.read(1024 * 1024):
                         image.write(chunk)
         checker = Path(__file__).with_name('check-ufs-image.py')
-        run('python3', str(checker), str(args.ufs_root))
+        run(sys.executable, str(checker), str(args.ufs_root))
         hdd_checker = Path(__file__).with_name('check-rpi4-hdd-image.py')
         swap_check = [] if args.swap_image is None else ['--swap-image', str(args.swap_image)]
-        run('python3', str(hdd_checker), *cmdline, '--kernel', str(args.kernel),
+        run(sys.executable, str(hdd_checker), *cmdline, '--kernel', str(args.kernel),
             '--ufs-root', str(args.ufs_root), *swap_check,
             '--config', str(args.config), '--board', args.board, str(temporary))
         os.replace(temporary, args.output)

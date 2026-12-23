@@ -5306,11 +5306,16 @@ page_update_styles(
 		return error;
 
 	/*
-	 * An engine that made much of a nearly full table of kept calculations is made again: the entries only its old styles
-	 * hold go with it (not while sheets are on their way, which make the engine again anyway).
+	 * An engine or a table of transitions that made much of a nearly full table of kept calculations is made again: the
+	 * entries only its old styles hold go with it (not while sheets are on their way, which make the engine again anyway).
+	 * The transitions hold again only what their values have now, and the engine, whose styles hold their mixes too, is
+	 * made again with them.
 	 */
-	if (page->css != NULL && !page_sheets_pending(page) && css_engine_calc_crowded(page->css))
+	if (page->css != NULL && !page_sheets_pending(page) &&
+	    (css_engine_calc_crowded(page->css) || css_motions_calc_crowded(page->motions))) {
+		css_motions_rehold(page->motions);
 		return page_gather_styles(page);
+	}
 
 	/* Styles that are up to date stay. */
 	if (page->css != NULL &&

@@ -501,6 +501,7 @@ loader_start(
 		made->frame = send->frame;
 		made->scripted = send->scripted;
 		made->speculative = send->speculative != 0;
+		made->background = send->background != 0 && kind == NET_FETCH_IMAGE;
 		if (send->body != NULL && send->body_length > 0) {
 			made->body = malloc(send->body_length);
 			if (made->body != NULL) {
@@ -1526,16 +1527,20 @@ loader_intake(
 	/* A new request may have been cancelled, or urged, already. */
 	for (request = taken; request != NULL; request = request->queue_next) {
 		request->cancelled = request->asked_cancel;
-		if (request->asked_urge)
+		if (request->asked_urge) {
 			request->speculative = 0;
+			request->background = 0;
+		}
 	}
 
 	/* The running requests whose urge was asked wait as the others do. */
 	urged = loader->urge_asked;
 	if (loader->urge_asked) {
 		for (request = loader->requests; request != NULL; request = request->next) {
-			if (request->asked_urge)
+			if (request->asked_urge) {
 				request->speculative = 0;
+				request->background = 0;
+			}
 		}
 		loader->urge_asked = 0;
 	}
@@ -2040,8 +2045,11 @@ loader_begin(
 	if (leader != NULL) {
 		request->awaits = leader;
 		request->follow_since = now;
-		if (leader->speculative && !request->speculative) {
-			leader->speculative = 0;
+		if ((leader->speculative && !request->speculative) || (leader->background && !request->background)) {
+			if (!request->speculative)
+				leader->speculative = 0;
+			if (!request->background)
+				leader->background = 0;
 			if (leader->link != NULL)
 				loader_h2_reprioritize(leader);
 		}
@@ -3734,7 +3742,8 @@ loader_connections(
  * Tells what a request is worth in the order of those that wait for a
  * place (the lower goes first): 0 for a document, a style sheet, a script
  * or what a script fetches, 1 for what is fetched ahead and may not be used
- * (net_send's speculative, until it is urged), 2 for an image.
+ * (net_send's speculative, until it is urged), 2 for an image, 3 for an
+ * image sent in the background (net_send's background, until it is urged).
  */
 static int
 loader_priority(
@@ -3742,7 +3751,7 @@ loader_priority(
 {
 	/* An image waits for what the page is made of and what its scripts fetch, and for what may be used. */
 	if (request->kind == NET_FETCH_IMAGE)
-		return 2;
+		return request->background ? 3 : 2;
 
 	/* What may not be used waits for what is. */
 	if (request->speculative)

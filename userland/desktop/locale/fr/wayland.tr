@@ -312,6 +312,26 @@ msg	Battery critically low	Batterie critique
 msg	Battery low	Batterie faible
 # userland/desktop/wayland/power-dialog.c:541
 msg	Power Off	Éteindre
+# userland/desktop/wayland/screenshot.c:365
+msg	{1} A copy is in {2}.	{1} Une copie est dans {2}.
+# userland/desktop/wayland/screenshot.c:447
+msg	Screenshot saved	Capture enregistrée
+# userland/desktop/wayland/screenshot.c:457
+msg	Screenshot not saved	Échec de la capture
+# userland/desktop/wayland/screenshot.c:477, userland/desktop/wayland/screenshot.c:693, userland/desktop/wayland/screenshot.c:804
+msg	There is not enough memory.	Mémoire insuffisante.
+# userland/desktop/wayland/screenshot.c:481
+msg	The disk is full.	Le disque est plein.
+# userland/desktop/wayland/screenshot.c:484
+msg	The disk is read-only.	Le disque est en lecture seule.
+# userland/desktop/wayland/screenshot.c:489
+msg	The Pictures folder cannot be written to.	Impossible d'écrire dans Images.
+# userland/desktop/wayland/screenshot.c:495
+msg	Could not write the file ({1}).	Impossible d'écrire le fichier ({1}).
+# userland/desktop/wayland/screenshot.c:674, userland/desktop/wayland/screenshot.c:695, userland/desktop/wayland/screenshot.c:790
+msg	The screen could not be read.	L'écran n'a pas pu être lu.
+# userland/desktop/wayland/screenshot.c:681, userland/desktop/wayland/screenshot.c:782
+msg	This display cannot be captured.	Cet écran ne peut pas être capturé.
 # userland/desktop/wayland/shell.c:4624
 msg	Window	Fenêtre
 # userland/desktop/wayland/shell.c:4628

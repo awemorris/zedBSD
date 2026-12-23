@@ -2169,6 +2169,7 @@ int css_shape_canonical(const struct vm_string *name, const struct vm_string *va
 int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
 int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_position_part(const struct vm_string *shorthand, const struct vm_string *value, const struct vm_string *longhand, struct wb_units *out, int *found);
 int css_anchor_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_visibility_serialize(int bits, struct wb_units *out);
 int css_position_area_regions(int packed, int cb_mode, int cb_direction, int self_mode, int self_direction, int *x0, int *x1, int *y0, int *y1);
@@ -2366,6 +2367,12 @@ void css_motion_mask_join(struct css_motion_mask *mask, const struct css_motion_
  */
 int css_motions_create(struct css_motions **motions);
 void css_motions_destroy(struct css_motions *motions);
+/*
+ * Makes the table hold again only the kept calculations (css_calc_keep) its values have now, letting go of those only its old
+ * values held; and tells whether it is to do so (it made many entries while the table of them has few free chunks).
+ */
+void css_motions_rehold(struct css_motions *motions);
+int css_motions_calc_crowded(const struct css_motions *motions);
 /* Sets the clock the transitions run by, in seconds (without one, the monotonic clock). */
 void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *context), void *context);
 /* Sets the test of whether the last layout showed an element, which a first change from the style before needs (NULL: all are). */
