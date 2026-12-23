@@ -115,6 +115,25 @@ mutate M19 $HDR 's/AMD64_DEBUG_STATUS_STEP     0x0000000000004000ULL/AMD64_DEBUG
 mutate M20 $HDR 's/AMD64_DEBUG_RFLAGS_TF       0x0000000000000100ULL/AMD64_DEBUG_RFLAGS_TF       0x0000000000000200ULL/'
 # M21: the status keeps the point bits and loses the others.
 mutate M21 $SRC 's/status & ~AMD64_DEBUG_STATUS_EVENTS;/status \& ~(AMD64_DEBUG_STATUS_EVENTS | 0x10000ULL);/'
+# M22: a switch does not look at the points this CPU holds.
+mutate M22 $SRC 's/\tif \(loaded != 0U\)\n\t\treturn 1;\n\n//'
+# M23: a switch does not look at the points of the arriving task.
+mutate M23 $SRC 's/\tif \(point_count != 0U\)\n\t\treturn 1;\n\n//'
+# M24: a switch never writes the debug registers.
+mutate M24 $SRC 's/(amd64_debug_switch_loads\(\n\tunsigned loaded,\n\tunsigned point_count\)\n\{\n)/$1\treturn 0;\n/'
+
+# M25: a copy of a frame loses the trap flag whether a step is asked for or not.
+mutate M25 $SRC 's/\tif \(single_step != 0\)\n\t\treturn flags & ~AMD64_DEBUG_RFLAGS_TF;/\treturn flags & ~AMD64_DEBUG_RFLAGS_TF;/'
+# M26: a restored frame gets the trap flag whether a step is asked for or not.
+mutate M26 $SRC 's/\tif \(single_step != 0\)\n\t\treturn flags \| AMD64_DEBUG_RFLAGS_TF;/\treturn flags | AMD64_DEBUG_RFLAGS_TF;/'
+# M27: a copy of a frame looks at the step the wrong way round.
+mutate M27 $SRC 's/if \(single_step != 0\)\n\t\treturn flags & ~/if (single_step == 0)\n\t\treturn flags & ~/'
+# M28: a restored frame looks at the step the wrong way round.
+mutate M28 $SRC 's/if \(single_step != 0\)\n\t\treturn flags \|/if (single_step == 0)\n\t\treturn flags |/'
+# M29: a copy of a stepped task's frame keeps the trap flag.
+mutate M29 $SRC 's/return flags & ~AMD64_DEBUG_RFLAGS_TF;/return flags;/'
+# M30: a frame restored while stepping does not get the trap flag.
+mutate M30 $SRC 's/return flags \| AMD64_DEBUG_RFLAGS_TF;/return flags;/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

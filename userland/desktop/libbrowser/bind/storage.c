@@ -882,11 +882,9 @@ storage_native_define(
 	struct wb_units name_units;
 	struct wb_units text_units;
 	struct wb_units old_units;
-	struct wb_buffer quoted;
 	struct vm_cell *roots[3];
 	vm_value given;
 	vm_value old_value;
-	char message[256];
 	unsigned registered;
 	int is_cell;
 	int usable;
@@ -907,6 +905,10 @@ storage_native_define(
 		return 0;
 	*handled = 1;
 
+	/* An accessor cannot be an item: the definition is refused (Object.defineProperty then throws). */
+	if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U)
+		return 0;
+
 	/* The heap-level assignment has no realm to throw in: it is refused where the area is not there. */
 	if (realm == NULL && storage_window(object) == NULL)
 		return 0;
@@ -926,20 +928,6 @@ storage_native_define(
 		status = vm_heap_add_root(heap, &roots[registered]);
 		if (status != 0)
 			goto cleanup;
-	}
-
-	/* An accessor cannot be an item. */
-	if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U) {
-		if (realm == NULL)
-			goto cleanup;
-		wb_buffer_init(&quoted);
-		status = vm_string_to_utf8(name, &quoted);
-		if (status == 0) {
-			snprintf(message, sizeof(message), "Failed to set a named property '%s' on 'Storage': Accessor properties are not allowed.", wb_buffer_string(&quoted));
-			status = vm_throw_type_error(realm, message);
-		}
-		wb_buffer_release(&quoted);
-		goto cleanup;
 	}
 
 	/* The value's string; without a realm only a string converts. */

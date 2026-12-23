@@ -6,8 +6,9 @@
  */
 
 /*
- * The host check that the timing report tells nothing of a secret's typing:
- * the real main.c (the report and the slow pass's line), the timers
+ * The host check that the timing report and the exit line tell nothing of a
+ * secret's typing: the real main.c (the report, the slow pass's line and the
+ * exit line), the timers
  * (threads.c), the clock (wire.c) and the predicates (input-secret.c), with
  * the rest of the compositor faked.  While a secret is typed, and in the
  * window it ends in, not one byte is written; the lines after it are the same whether few or
@@ -35,7 +36,6 @@ static struct kwl_server test_server;
 static uint64_t test_now;
 
 /* The counts the other parts keep, faked: each pass adds one, and dropping zeroes them. */
-static unsigned test_wakes;
 static unsigned test_bridge;
 static unsigned test_headless;
 
@@ -52,7 +52,7 @@ int kwl_text_input_secret(struct kwl_server *server) { (void)server; return 0; }
 int kwl_text_input_enabled(struct kwl_server *server) { (void)server; return 1; }
 int kwl_network_secret(void) { return 0; }
 int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; (void)y; return 0; }
-void kwl_io_forget_wakes(struct kwl_server *server) { (void)server; test_wakes = 0U; }
+int kwl_keyboard_showing(void) { return 0; }
 void kwl_bridge_forget(struct kwl_server *server) { (void)server; test_bridge = 0U; }
 void kwl_rdp_forget(struct kwl_server *server) { (void)server; test_headless = 0U; }
 
@@ -81,8 +81,9 @@ log_size(void)
 }
 
 /*
- * The log since an offset, without the times a slow pass's line measures
- * (they differ from run to run): of that line only its name and frame stay.
+ * The log since an offset, without the times a slow pass's line and the exit
+ * line give (they differ from run to run): of the slow pass's line only its
+ * name and frame stay, and the exit line ends before its time.
  */
 static void
 log_counts(
@@ -114,6 +115,10 @@ log_counts(
 			next++;
 		}
 
+		frame = strstr(line, " at_ms=");
+		if (strncmp(line, "KWL EXIT", 8U) == 0 && frame != NULL)
+			*frame = '\0';
+
 		frame = strstr(line, "frame=");
 		if (strncmp(line, "KWL SLOW_PASS", 13U) == 0 && frame != NULL)
 			used += (size_t)snprintf(text + used, size - used, "KWL SLOW_PASS %s\n", frame);
@@ -144,7 +149,6 @@ pass(
 	test_server.perf.overlay_offers++;
 	test_server.timers.told_total++;
 	test_server.timers.told_other++;
-	test_wakes++;
 	test_bridge++;
 	test_headless++;
 	kwl_count_frame(&test_server);
@@ -171,7 +175,6 @@ run(
 
 	memset(&test_server, 0, sizeof(test_server));
 	test_now = 1000U;
-	test_wakes = 0U;
 	test_bridge = 0U;
 	test_headless = 0U;
 	kwl_perf_report(&test_server, test_now);
@@ -189,11 +192,12 @@ run(
 	/* The pass that unlocks. */
 	pass(1U, 0U, 1U, 6000U);
 	check(log_size() == locked, "no byte for the pass that unlocks");
-	check(test_wakes == 0U && test_bridge == 0U && test_headless == 0U, "the other parts' counts are dropped");
+	check(test_bridge == 0U && test_headless == 0U, "the other parts' counts are dropped");
 
 	/* The desktop again: a slow pass, and the window's lines. */
 	pass(0U, 0U, 1U, 1000U);
 	pass(0U, 0U, 0U, 5000U);
+	exit_report(&test_server, 0, 0);
 	log_counts(locked, text, size);
 }
 
@@ -214,6 +218,9 @@ case_presses(void)
 	check(strstr(few, "KWL PERF rec frames=2 ") != NULL, "the frames recorded after it alone");
 	check(strstr(few, "KWL PERF timers fired=2 ") != NULL, "the timers fired after it alone");
 	check(strstr(few, "KWL PERF shm copies=2 ") != NULL, "the copies after it alone");
+
+	/* The exit line: the frames of the desktop's passes alone, the same after few and many presses. */
+	check(strstr(few, "KWL EXIT frames=4 error=0 ") != NULL, "the exit line leaves out the frames under the secret");
 
 	/* The frame the slow pass names leaves out those given under the lock. */
 	check(strstr(few, "KWL SLOW_PASS frame=3\n") != NULL, "the frames under the secret are not counted");
