@@ -238,7 +238,20 @@ static const struct regex_case cases[] = {
 	{"(b|.+ab)", ERE | REG_MINIMAL, "abaaba", 0, "(0,5)(0,5)"},
 	{"\\(b\\|.\\{1,\\}ab\\)", BRE | REG_MINIMAL, "abaaba", 0, "(0,5)(0,5)"},
 	{"a{2,3}b", ERE | REG_MINIMAL, "aaab", 0, "(0,4)"},
-	{"b*(a|x)c|x", ERE | REG_MINIMAL, "bbxc", 0, "(0,4)(2,3)"}
+	{"b*(a|x)c|x", ERE | REG_MINIMAL, "bbxc", 0, "(0,4)(2,3)"},
+
+	/* A word boundary: no character before the start or after the end is one of a word. */
+	{"\\b", ERE, "", 0, "none"},
+	{"\\b", ERE, " ", 0, "none"},
+	{"\\b", ERE, "a", 0, "(0,0)"},
+	{"\\B", ERE, "", 0, "(0,0)"},
+	{"\\B", ERE, " ", 0, "(0,0)"},
+	{"\\B", ERE, "a", 0, "none"},
+	{"\\b$", ERE, "a ", 0, "none"},
+	{"\\B$", ERE, "a ", 0, "(2,2)"},
+	{" \\b", ERE, " ", 0, "none"},
+	{" \\B", ERE, " ", 0, "(0,1)"},
+	{"^\\B", ERE, " a", 0, "(0,0)"}
 };
 
 /* How many cases differed so far. */
@@ -253,6 +266,8 @@ int __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t 
 /* Forward declarations. */
 static void check_case(const char *pattern, int cflags, const char *subject, int eflags, const char *wanted);
 static void find(const char *pattern, int cflags, const char *subject, int eflags, size_t count, char *text);
+static void check_ranges(void);
+static void check_range(const char *pattern, int cflags, const char *subject, regoff_t start, regoff_t end, int eflags, const char *wanted);
 static void check_random(int patterns, int length, unsigned long seed);
 static void check_long(void);
 static void check_lists(void);
@@ -308,6 +323,9 @@ main(int argc, char **argv)
 	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
 		check_case(cases[i].pattern, cases[i].cflags, cases[i].subject, cases[i].eflags, cases[i].positions);
 	printf("table: %lu cases\n", (unsigned long)(sizeof(cases) / sizeof(cases[0])));
+
+	/* The parts of a subject that REG_STARTEND names. */
+	check_ranges();
 
 	/* Runs the random patterns, on short subjects and on longer ones. */
 	divisor = 1;
@@ -440,6 +458,75 @@ find(
 			count = 0;
 		for (i = 0; i < count && i <= compiled.re_nsub; i++)
 			sprintf(text + strlen(text), "(%ld,%ld)", (long)match[i].rm_so, (long)match[i].rm_eo);
+	}
+
+	regfree(&compiled);
+}
+
+/*
+ * Matches parts of subjects.  With REG_NOTBOL the character before a part
+ * decides whether it starts a word, as inside a line; without it the part
+ * starts as a line does.
+ */
+static void
+check_ranges(void)
+{
+	/* A part that starts inside a word. */
+	check_range("\\<b", ERE, "ab", 1, 2, REG_NOTBOL, "none");
+	check_range("\\Bb", ERE, "ab", 1, 2, REG_NOTBOL, "(1,2)");
+	check_range("\\<b", ERE, "ab", 1, 2, 0, "(1,2)");
+
+	/* The character before is one of several bytes. */
+	check_range("\\<b", ERE, "\303\251b", 2, 3, REG_NOTBOL, "none");
+
+	/* A newline before is where a line starts, when the lines are asked for. */
+	check_range("^b", ERE | REG_NEWLINE, "a\nb", 2, 3, REG_NOTBOL, "(2,3)");
+	check_range("^b", ERE, "a\nb", 2, 3, REG_NOTBOL, "none");
+
+	/* A part that ends before the subject does. */
+	check_range("b$", ERE, "abc", 0, 2, 0, "(1,2)");
+}
+
+/* Compares the whole match of a part of a subject, given with REG_STARTEND. */
+static void
+check_range(
+	const char *pattern,
+	int cflags,
+	const char *subject,
+	regoff_t start,
+	regoff_t end,
+	int eflags,
+	const char *wanted)
+{
+	regex_t compiled;
+	regmatch_t match[1];
+	char found[64];
+	int error;
+
+	/* Compiles the pattern. */
+	error = regcomp(&compiled, pattern, cflags);
+	if (error != 0) {
+		printf("FAIL: %s: regcomp error %d\n", pattern, error);
+		failures++;
+		return;
+	}
+
+	/* Searches the part alone. */
+	match[0].rm_so = start;
+	match[0].rm_eo = end;
+	error = regexec(&compiled, subject, 1, match, eflags | REG_STARTEND);
+	if (error == REG_NOMATCH) {
+		strcpy(found, "none");
+	} else if (error != 0) {
+		sprintf(found, "regexec error %d", error);
+	} else {
+		sprintf(found, "(%ld,%ld)", (long)match[0].rm_so, (long)match[0].rm_eo);
+	}
+
+	/* The positions count from the start of the subject. */
+	if (strcmp(found, wanted) != 0) {
+		printf("FAIL: %s on [%ld,%ld] of \"%s\": found %s, wanted %s\n", pattern, (long)start, (long)end, subject, found, wanted);
+		failures++;
 	}
 
 	regfree(&compiled);
