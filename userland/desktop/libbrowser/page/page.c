@@ -3179,6 +3179,18 @@ page_transition_expand(
 	}
 }
 
+/*
+ * Compares two entries of a plan by their names.  The transitions one change of an element starts go in the order of their property
+ * names, by code points, and their events are sent in that order.
+ */
+static int
+page_transition_entry_compare(
+	const void *one,
+	const void *other)
+{
+	return strcmp(((const struct page_transition_entry *)one)->name, ((const struct page_transition_entry *)other)->name);
+}
+
 /* Reads the four lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
 static int
 page_transition_read(
@@ -3240,6 +3252,8 @@ page_transition_read(
 		build.entries = NULL;
 		build.count = 0U;
 	}
+	if (build.count > 1U)
+		qsort(build.entries, build.count, sizeof(build.entries[0]), page_transition_entry_compare);
 	plan->entries = build.entries;
 	plan->count = build.count;
 	if (build.error != 0)
