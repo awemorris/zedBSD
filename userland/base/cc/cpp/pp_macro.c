@@ -1067,8 +1067,10 @@ collect_arguments(
 	int splits;
 	int status;
 	int inside;
+	unsigned long crossings;
 
 	/* Reads the token after the name, setting #pragma lines aside, since they are not part of the invocation. */
+	crossings = pp->file_crossings;
 	zc_vec_init(&pragmas, sizeof(struct pp_token));
 	for (;;) {
 		found = pp_read_raw(pp, &token);
@@ -1094,9 +1096,14 @@ collect_arguments(
 		}
 	}
 
-	/* Anything but an open parenthesis means the name is not an invocation. */
+	/*
+	 * Anything but an open parenthesis means the name is not an invocation.
+	 * An #include line or the end of a file between them means it too: an
+	 * included file is preprocessed on its own (C99 5.1.1.2 paragraph 1,
+	 * phase 4), as gcc and clang do.
+	 */
 	is_open = 0;
-	if (found != 0)
+	if (found != 0 && pp->file_crossings == crossings)
 		is_open = is_punctuator(&token, "(");
 	if (is_open == 0) {
 		/* Puts back what was read, in the order it was read. */

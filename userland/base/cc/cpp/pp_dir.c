@@ -1633,6 +1633,9 @@ directive_include(
 	angled = 0;
 	directive = (next != 0) ? "include_next" : "include";
 
+	/* Ends the search for the '(' of a function-like macro named before the line, even when no file is read; the file is preprocessed on its own. */
+	pp->file_crossings++;
+
 	/* #include_next is an extension of the language; in the main file it searches from the start, as #include does. */
 	start = 0;
 	if (next != 0) {
@@ -2733,10 +2736,11 @@ pop_source(
 		zc_hash_put(&pp->guard_macros, source->path, strlen(source->path), slot);
 	}
 
-	/* Returns to the file that included it; leaving a file whose text is dropped is no change of the output's file. */
+	/* Returns to the file that included it, which ends the search for the '(' of a macro named in the file left; leaving a file whose text is dropped is no change of the output's file. */
 	dropped = source->drop_text;
 	pp->source = source->parent;
 	pp_source_free(source);
+	pp->file_crossings++;
 	if (pp->keep_file_changes != 0 && pp->source != NULL && dropped == 0) {
 		struct pp_file_change *change;
 		struct zc_loc back;
