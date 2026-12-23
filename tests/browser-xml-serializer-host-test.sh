@@ -1,9 +1,10 @@
 #!/bin/sh
 # Checks XMLSerializer (dom/serialize-xml.c) on the Linux host: pages
-# serialize nodes and each line they log is compared with what Chromium 156
-# writes for the same page.  The cases where the XML parser itself differs
-# (no XML declaration or DOCTYPE kept, another order of namespace
-# declarations) are not here.
+# serialize nodes, and read innerHTML and outerHTML in XML documents, and each
+# line they log is compared with what Chromium 156 writes for the same page (a
+# page of an HTML document is compared with the HTML serialization).  The cases
+# where the XML parser itself differs (no XML declaration or DOCTYPE kept,
+# another order of namespace declarations) are not here.
 # Last line: browser-xml-serializer-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-xml-serializer-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -65,6 +66,7 @@ T('bad null', function () { return s(null); });
 T('bad obj', function () { return s({}); });
 T('illegal', function () { return XMLSerializer.prototype.serializeToString.call({}, D.createElement('b')); });
 T('shape', function () { return String(S) + ' ' + XMLSerializer.length + ' ' + XMLSerializer.prototype.serializeToString.length + ' ' + Object.keys(XMLSerializer.prototype) + ' ' + Object.keys(Object.getOwnPropertyDescriptor(window, 'XMLSerializer')).join() + Object.getOwnPropertyDescriptor(window, 'XMLSerializer').enumerable; });
+T('inner xml', function () { var d = P.parseFromString('<r xmlns="u1"><b/><c a="&lt;"><![CDATA[q]]></c></r>', 'application/xml'); return d.documentElement.innerHTML + '|' + d.documentElement.outerHTML; });
 T('raw xhtml', function () { return X('<html xmlns="' + H + '"><script>a&lt;b<\/script><p/><br></br></html>'); });
 }
 onload = boot;
@@ -90,6 +92,7 @@ T('subtree html child',function(){var d=D.createElement('div');d.innerHTML='<svg
 T('keygen etc',function(){var d=D.createElement('div');d.innerHTML='<area><base><embed><link><meta><param><source><track><wbr><col>';d.append(D.createElement('col'),D.createElement('keygen'),D.createElement('frame'),D.createElement('basefont'),D.createElement('bgsound'));return s(d);});
 T('br with child',function(){var b=D.createElement('br');b.append('x');return s(b);});
 T('template xml',function(){var t=D.createElement('template');t.append('own');t.content.append('c');return s(t);});
+T('inner xml doc html',function(){var d=new DOMParser().parseFromString('<p xmlns="http://www.w3.org/1999/xhtml">a<br/>\u00a0</p>','application/xhtml+xml');return d.documentElement.innerHTML+'|'+d.documentElement.outerHTML;});
 T('inner bad comment',function(){var d=D.implementation.createDocument('','r');d.documentElement.append(d.createComment('a--b'));return d.documentElement.innerHTML;});
 };</script>
 PAGE
@@ -115,8 +118,18 @@ T('two candidates later',function(){var a=E('','a'),b=E('u1','q:b');a.setAttribu
 T('ns escape',function(){return s(E('u"<&','a'));});
 T('doc fragment order',function(){var d=D.implementation.createDocument('u1','r',D.implementation.createDocumentType('r','p','s'));return s(d);});
 T('empty doc',function(){return s(D.implementation.createDocument(null,'',null));});
+T('html in xml doc',function(){var d=D.implementation.createDocument('http://www.w3.org/1999/xhtml','html');d.documentElement.append(d.createElement('br'));return s(d)+'|'+d.documentElement.innerHTML;});
 T('shadow of xml',function(){var h=D.createElement('div');h.attachShadow({mode:'open',serializable:true}).innerHTML='<p>';return s(h);});
 };</script>
+PAGE
+cat > "$work/page4.html" <<'PAGE'
+<!doctype html><script>
+onload = function () {
+var d = document.createElement('div');
+d.innerHTML = '<br><p></p><a x="&lt;&nbsp;">&amp;</a>';
+console.log('@@ html stays = ' + d.innerHTML + '|' + d.outerHTML);
+};
+</script>
 PAGE
 cat > "$work/expected" <<'EXPECTED'
 @@ div = "<div xmlns=\"http://www.w3.org/1999/xhtml\" id=\"d\" class=\"a&quot;b&lt;c&gt;&amp;'&#9;&#10;\u00a0\">t &lt; &gt; &amp; \"\u00a0<br /><img src=\"x\" /><script>if(a&lt;b&amp;&amp;c){}</script><style>a&gt;b{}</style><p></p><!--c--><template><i>t</i></template><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xlink:href=\"#q\"><path/><g/><foreignObject><b xmlns=\"http://www.w3.org/1999/xhtml\">x</b></foreignObject></svg><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>x</mi></math><input disabled=\"\" /></div>"
@@ -161,6 +174,7 @@ cat > "$work/expected" <<'EXPECTED'
 @@ bad obj = "!TypeError: Failed to execute 'serializeToString' on 'XMLSerializer': parameter 1 is not of type 'Node'."
 @@ illegal = "!TypeError: Illegal invocation"
 @@ shape = "[object XMLSerializer] 0 1 serializeToString value,writable,enumerable,configurablefalse"
+@@ inner xml = "<b xmlns=\"u1\"/><c xmlns=\"u1\" a=\"&lt;\"><![CDATA[q]]></c>|<r xmlns=\"u1\"><b/><c a=\"&lt;\"><![CDATA[q]]></c></r>"
 @@ raw xhtml = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><script>a&lt;b</script><p></p><br /></html>"
 @@ shadow prefix = <p:a xmlns:p="u1"><p:b xmlns:p="u2"><c xmlns="u1"/><p:d xmlns:p="u1"/></p:b></p:a>
 @@ shadow prefix attr = <p:a xmlns:p="u1"><p:b xmlns:p="u2" xmlns:ns1="u1" ns1:x="1" ns1:y="1"/></p:a>
@@ -177,6 +191,7 @@ cat > "$work/expected" <<'EXPECTED'
 @@ keygen etc = <div xmlns="http://www.w3.org/1999/xhtml"><area /><base /><embed /><link /><meta /><param /><source /><track /><wbr /><col /><keygen /><frame /><basefont /><bgsound /></div>
 @@ br with child = <br xmlns="http://www.w3.org/1999/xhtml">x</br>
 @@ template xml = <template xmlns="http://www.w3.org/1999/xhtml">c</template>
+@@ inner xml doc html = a<br xmlns="http://www.w3.org/1999/xhtml" /> |<p xmlns="http://www.w3.org/1999/xhtml">a<br /> </p>
 @@ inner bad comment = <!--a--b-->
 @@ outer other binding = <a xmlns:p="u9"><b xmlns:ns1="u1" ns1:x="1"/></a>
 @@ outer other binding elem = <a xmlns:p="u9"><p:b xmlns:p="u1"/></a>
@@ -195,12 +210,14 @@ cat > "$work/expected" <<'EXPECTED'
 @@ ns escape = <a xmlns="u&quot;&lt;&amp;"/>
 @@ doc fragment order = <!DOCTYPE r PUBLIC "p" "s"><r xmlns="u1"/>
 @@ empty doc = 
+@@ html in xml doc = <html xmlns="http://www.w3.org/1999/xhtml"><br /></html>|<br xmlns="http://www.w3.org/1999/xhtml" />
 @@ shadow of xml = <div xmlns="http://www.w3.org/1999/xhtml"></div>
+@@ html stays = <br><p></p><a x="&lt;&nbsp;">&amp;</a>|<div><br><p></p><a x="&lt;&nbsp;">&amp;</a></div>
 EXPECTED
 
 # The lines the pages log.
 : > "$work/out"
-for page in 1 2 3; do
+for page in 1 2 3 4; do
 	timeout 100 "$browser" --run "file://$work/page$page.html" > "$work/page$page.log" 2>&1
 	grep '^@@' "$work/page$page.log" >> "$work/out"
 done
