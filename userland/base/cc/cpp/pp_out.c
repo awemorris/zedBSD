@@ -51,7 +51,7 @@ static int echoed_marker;
 static int begins_line(const struct pp_state *pp, const struct pp_token *token, const char *file, unsigned long line, unsigned depth, int at_line_start, int after_pragma, int line_markers);
 static int same_name(const char *left, const char *right);
 static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int written);
-static void drain_changes(struct pp_state *pp, size_t count, struct zc_buf *out, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
+static void drain_changes(struct pp_state *pp, size_t count, const struct pp_token *next, struct zc_buf *out, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
 static void write_predefined(struct pp_state *pp, struct zc_buf *out, int line_markers);
 static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
@@ -129,7 +129,7 @@ pp_write_text(
 		/* Writes the changes of file that come before the token; those a lookahead met after it wait for the next token. A line that goes on keeps the -dU lines its macros asked for until it ends. */
 		if (pp->file_changes.count != 0 && in_pragma == 0 &&
 		    begins_line(pp, &token, file, line, depth, at_line_start, after_pragma, line_markers) != 0)
-			drain_changes(pp, pp->file_changes_before, out, line_markers, &file, &line, &depth, &at_line_start, &written);
+			drain_changes(pp, pp->file_changes_before, &token, out, line_markers, &file, &line, &depth, &at_line_start, &written);
 
 		/* The end of an OpenMP directive writes nothing; the next token starts a line. */
 		if (token.kind == PP_TOKEN_PRAGMA_END) {
@@ -195,7 +195,7 @@ pp_write_text(
 	}
 
 	if (result == 0)
-		drain_changes(pp, pp->file_changes.count, out, line_markers, &file, &line, &depth, &at_line_start, &written);
+		drain_changes(pp, pp->file_changes.count, NULL, out, line_markers, &file, &line, &depth, &at_line_start, &written);
 	pp->keep_file_changes = 0;
 	pp->keep_echoes = 0;
 	pp->file_changes.count = 0;
@@ -503,12 +503,14 @@ needs_separator(
  * token, and records the place they leave the output in: a header entered gets the line with the
  * flag 1 and one without a flag, a return gets the line with the flag 2. Output that has not
  * begun first names the main file. The changes after the first count are kept, in order, for a
- * later call.
+ * later call. A -dU line is held, with the changes after it, while next is the token that begins
+ * the line of the use, so that it comes after that line; next is NULL when everything is written.
  */
 static void
 drain_changes(
 	struct pp_state *pp,
 	size_t count,
+	const struct pp_token *next,
 	struct zc_buf *out,
 	int line_markers,
 	const char **file,
@@ -527,6 +529,11 @@ drain_changes(
 
 	for (index = 0; index < count; index++) {
 		change = zc_vec_at(&pp->file_changes, index);
+
+		/* A -dU line goes after the line of the use, which the token that starts the output line is still on. */
+		if (change->after_use != 0 && next != NULL && next->depth == change->depth &&
+		    same_name(next->loc.file, change->file) != 0 && next->loc.line == change->line)
+			break;
 
 		/* A directive line goes on a line of its own: at its source line when the output has not passed it, else where the output is. */
 		if (change->text != NULL) {
@@ -547,7 +554,7 @@ drain_changes(
 			}
 			zc_buf_append(out, change->text, change->length);
 			zc_buf_putc(out, '\n');
-			*line = *line + 1;
+			*line = *line + 1 + count_newlines(change->text, change->length);
 			*written = 1;
 			continue;
 		}
@@ -570,9 +577,9 @@ drain_changes(
 	}
 
 	/* Moves the changes not written to the front, to be written before a later token. */
-	if (count > 0 && count < pp->file_changes.count)
-		memmove(pp->file_changes.items, zc_vec_at(&pp->file_changes, count), (pp->file_changes.count - count) * pp->file_changes.item_size);
-	pp->file_changes.count -= count;
+	if (index > 0 && index < pp->file_changes.count)
+		memmove(pp->file_changes.items, zc_vec_at(&pp->file_changes, index), (pp->file_changes.count - index) * pp->file_changes.item_size);
+	pp->file_changes.count -= index;
 }
 
 /*
@@ -845,6 +852,7 @@ pp_echo_use(
 	struct pp_macro *macro)
 {
 	struct zc_buf line;
+	size_t before;
 
 	if (pp->options->dump_directives != PP_DUMP_USED || pp->keep_echoes == 0)
 		return;
@@ -868,6 +876,11 @@ pp_echo_use(
 		zc_buf_puts(&line, "#undef ");
 		zc_buf_puts(&line, name);
 	}
+	before = pp->file_changes.count;
 	pp_echo_line(pp, loc, &line);
 	zc_buf_free(&line);
+
+	/* The line goes after the line of the use. */
+	if (pp->file_changes.count > before)
+		((struct pp_file_change *)zc_vec_at(&pp->file_changes, before))->after_use = 1;
 }

@@ -446,6 +446,7 @@ struct pp_file_change {
 	int entered;
 	const char *text;		/* not NULL: no change of file but a directive line to write (-dD, -dN, -dU, -dI), at line of file when the output has not passed it */
 	size_t length;			/* the length of text */
+	int after_use;			/* a -dU line: written after the output line of the use, not before it */
 };
 
 /*

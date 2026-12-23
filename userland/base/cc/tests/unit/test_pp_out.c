@@ -333,6 +333,8 @@ tree_setup(void)
 	tree_write("in_du.c", "#define A 1\n#define C(x) x\n#ifdef N\n#endif\n#ifndef N\n#endif\n#if X\n#endif\nint a = A + A;\n#undef A\n#define A 2\nint b = A;\nint c = C;\n");
 	tree_write("in_cc1.c", "#define V 1 /* v */\n#if V > 0\nyes\n#endif\n#define G(x /*p*/, y) x y // g\nG(1,2)\n#define P(a,b) a /*x*/ ## /*y*/ b\nP(c,d)\n");
 	tree_write("in_cc2.c", "#define V 1 /* v */\nV\n");
+	tree_write("in_cc3.c", "#define X 1 /* a\n b */ + 2\n\nint a;\n");
+	tree_write("in_du2.c", "#define A 1\n#define F(x) x\nA;\nint b = F(2);\n");
 	tree_write("-dash.c", "int d;\n");
 	tree_make_dir("inc1");
 	tree_make_dir("inc2");
@@ -1306,6 +1308,14 @@ check_program_dump_options(void)
 	    "#define __STDC__ 1\n#define __STDC_VERSION__ 199901L\n#define __STDC_HOSTED__ 1\n#define V 1 /* v */\n1 /* v */\n");
 	expect_program("", "-P -undef -std=c99 -C -dD in_cc2.c out_cc3.i", 0, "out_cc3.i",
 	    "#define __STDC__ 1\n#define __STDC_VERSION__ 199901L\n#define __STDC_HOSTED__ 1\n#define V 1\n1\n");
+
+	/* A #define of a comment that runs over lines is written whole, and the lines after it keep their numbers without a new marker. */
+	expect_program("", "-undef -std=c99 -CC -dD in_cc3.c out_cc4.i", 0, "out_cc4.i",
+	    "# 1 \"<built-in>\"\n#define __STDC__ 1\n#define __STDC_VERSION__ 199901L\n#define __STDC_HOSTED__ 1\n# 1 \"in_cc3.c\"\n#define X 1 /* a\n b */ + 2\n\nint a;\n");
+
+	/* -dU writes the #define of a macro at the start of a line after the line of its use, with and without line markers. */
+	expect_program("", "-P -undef -dU in_du2.c out_du2.i", 0, "out_du2.i", "1;\n#define A 1\nint b = 2;\n#define F(x) x\n");
+	expect_program("", "-undef -dU in_du2.c out_du3.i", 0, "out_du3.i", "# 3 \"in_du2.c\"\n1;\n#define A 1\n# 4 \"in_du2.c\"\nint b = 2;\n#define F(x) x\n");
 
 	/* A letter that is not known, and -d without letters, are usage errors. */
 	expect_program("", "-dZ in.c", 2, NULL, NULL);
