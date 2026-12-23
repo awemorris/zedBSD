@@ -345,6 +345,8 @@ struct paint_list {
 	layout_unit height;
 	/* Whether the document gave the canvas a color of its own (the root's or the body's background). */
 	int canvas_set;
+	/* Whether a box painted is clipped by the shape of an element elsewhere (clip-path: url()), which a change to that element moves. */
+	int url_clips;
 	/* The documents of <iframe> elements painted into the items: each laid out tree and its list, which the items point into (struct paint_frame *). */
 	struct wb_vector frames;
 	/* Where each of them was painted into the items, in the items' order (struct paint_frame_slot). */

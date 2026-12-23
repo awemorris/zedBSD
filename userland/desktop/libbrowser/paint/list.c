@@ -223,6 +223,8 @@ struct list_walk {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	int error;
+	/* Whether a box painted has a clip-path url() (paint_list.url_clips). */
+	int url_clips;
 	/* While a view transition is painted: the tree, its transition, whether the named boxes are left out, and the box captured. */
 	const struct layout_tree *tree;
 	const struct layout_tree *source;
@@ -378,6 +380,8 @@ static void list_cut_note(const struct list_walk *walk, struct paint_cut *cut);
 static int list_holds_layers(const struct paint_list *list);
 static int list_region_runs(const struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, size_t count,
     const struct layout_stack_entry **order, struct wb_vector *runs);
+static int list_region_lends_border(const struct layout_box *box);
+static const struct layout_box *list_region_cut_line(const struct layout_box *context);
 static int list_region_run_of(const struct paint_cuts *cuts, const struct layout_stack_entry *order, size_t flow_index, const struct layout_box *box,
     struct list_region_run *run);
 static int list_region_inside(const struct layout_box *box, const struct layout_box *context);
@@ -815,6 +819,7 @@ paint_build_items(
 
 	/* The frames whose items stand as they were put in. */
 	list_frame_slots_check(list);
+	list->url_clips = walk.url_clips;
 
 	/* The cuts are kept unless a background is cut to text (its runs are not painted alone). */
 	if (cuts != NULL && walk.fills == NULL) {
@@ -2563,6 +2568,8 @@ list_clip_path(
 	}
 
 	/* The shape url() names, a circle, an ellipse, inset(), the reference box, or the rectangle around a polygon. */
+	if (box->style->clip_url != NULL)
+		walk->url_clips = 1;
 	if (walk->error != 0 || !layout_clip_path_shape(walk->source != NULL ? walk->source : walk->tree, box, &shape))
 		return 0;
 	list_clip_push(walk, &shape, box->x, box->y);
@@ -2618,6 +2625,8 @@ list_inline_clips(
 			continue;
 		if (walk->error != 0)
 			break;
+		if (node->style->clip_url != NULL)
+			walk->url_clips = 1;
 		if (!layout_inline_clip_shape(walk->source != NULL ? walk->source : walk->tree, block, node, &shape))
 			continue;
 		list_clip_push(walk, &shape, 0, 0);
@@ -2719,6 +2728,8 @@ list_inline_clip_to(
 				set->entries = grown;
 				set->capacity = set->capacity == 0 ? 8U : set->capacity * 2U;
 			}
+			if (node->style->clip_url != NULL)
+				walk->url_clips = 1;
 			set->entries[index].box = node;
 			set->entries[index].valid = layout_inline_clip_shape(walk->source != NULL ? walk->source : walk->tree, block, node, &set->entries[index].shape);
 			set->count++;
@@ -12572,6 +12583,7 @@ list_region_runs(
 	size_t taken;
 	size_t total;
 	int canvas_set;
+	int lends;
 	int error;
 
 	/* Only a list with places to cut at. */
@@ -12586,6 +12598,10 @@ list_region_runs(
 	if (tree->stack_serial != cuts->serial || order_count != cuts->count)
 		return EAGAIN;
 
+	/* A clip a box takes from another element may move with a change to that element, which no run here holds. */
+	if (list->url_clips)
+		return EAGAIN;
+
 	/* The canvas as it was: its box, its color and whether there is one. */
 	canvas = list_canvas(tree, &color);
 	canvas_set = canvas != NULL;
@@ -12595,6 +12611,11 @@ list_region_runs(
 	/* The run of each box. */
 	for (index = 0; index < count; index++) {
 		if (boxes[index] == canvas)
+			return EAGAIN;
+
+		/* Borders that collapse are painted by the cells beside a box, which the box's run may leave out. */
+		lends = list_region_lends_border(boxes[index]);
+		if (lends)
 			return EAGAIN;
 		error = list_region_run_of(cuts, *order, flow_index, boxes[index], &made);
 		if (error != 0)
@@ -12631,6 +12652,56 @@ list_region_runs(
 	return 0;
 }
 
+/* Tells whether a box's borders may be painted by other boxes: a part of a table whose borders collapse. */
+static int
+list_region_lends_border(
+	const struct layout_box *box)
+{
+	int display;
+
+	/* The table itself and its cells keep the borders as resolved. */
+	if (box->collapsed != NULL)
+		return 1;
+
+	/* A row, a row group or a column of such a table offers its borders to the cells (each has the table's border-collapse). */
+	if (!box->style->border_collapse)
+		return 0;
+	display = box->style->display;
+	return display == CSS_DISPLAY_TABLE_ROW || display == CSS_DISPLAY_TABLE_ROW_GROUP || display == CSS_DISPLAY_TABLE_COLUMN;
+}
+
+/*
+ * Reports the block that paints an inline box's pieces on a line it cuts with an ellipsis (painted whole, past the
+ * box's turn): the block whose lines hold the box, when it asks for an ellipsis (an anonymous block when its parent
+ * does); NULL otherwise.
+ */
+static const struct layout_box *
+list_region_cut_line(
+	const struct layout_box *context)
+{
+	const struct layout_box *block;
+	const struct layout_box *owner;
+
+	/* Only an inline box's turn is left out of such a line. */
+	if (context->kind != LAYOUT_INLINE)
+		return NULL;
+
+	/* The block whose lines hold it, and the block whose text-overflow it takes. */
+	for (block = context->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
+		;
+	if (block == NULL)
+		return NULL;
+	owner = block;
+	if (block->kind == LAYOUT_ANONYMOUS_BLOCK && block->parent != NULL &&
+	    block->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS)
+		owner = block->parent;
+	if (owner->style->text_overflow != CSS_TEXT_OVERFLOW_ELLIPSIS)
+		return NULL;
+
+	/* Its lines may be cut. */
+	return block;
+}
+
 /*
  * Finds the run of turns of the nearest stacking context around a box (the
  * box itself included) whose places the list may be cut at.  Reports EAGAIN
@@ -12646,6 +12717,7 @@ list_region_run_of(
 {
 	const struct layout_box *context;
 	const struct layout_box *from;
+	const struct layout_box *block;
 	size_t first;
 	size_t end;
 	size_t index;
@@ -12662,6 +12734,13 @@ list_region_run_of(
 		}
 		if (context == NULL)
 			return EAGAIN;
+
+		/* An inline box's pieces on a line cut with an ellipsis are painted by the block: the block's context is taken. */
+		block = list_region_cut_line(context);
+		if (block != NULL) {
+			from = block;
+			continue;
+		}
 
 		/* Its first turn, and the turns of what is in it, which follow one another. */
 		for (first = 0; first < cuts->count; first++) {
@@ -12813,6 +12892,7 @@ list_region_paint(
 	}
 	list_groups_close(&walk, NULL);
 	list_pin_finish(&walk, run->start.pin);
+	painted.url_clips = walk.url_clips;
 	error = walk.error;
 
 	/* It may stand in for the list's items, filled up to as many, its pictures' records its own. */
@@ -12867,8 +12947,8 @@ list_region_check(
 	const struct paint_item *item;
 	size_t index;
 
-	/* What the region paints. */
-	if (painted->slots.count != 0)
+	/* What the region paints (a clip taken from another element is only painted whole, so that the list knows of it). */
+	if (painted->url_clips || painted->slots.count != 0)
 		return EAGAIN;
 	for (index = 0; index < painted->items.count; index++) {
 		item = wb_vector_at(&painted->items, index);
