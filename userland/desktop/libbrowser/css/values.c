@@ -176,6 +176,13 @@ struct values_bg_layer {
 	struct css_value height;
 };
 
+/* What a layer being read belongs to: a background, a mask, or a mask that keeps nothing of it. */
+enum values_layer_kind {
+	VALUES_LAYER_BACKGROUND,
+	VALUES_LAYER_MASK,
+	VALUES_LAYER_CHECKED
+};
+
 /*
  * One operand of a calculation while it is read: a plain number, or a sum
  * of lengths.
@@ -1665,6 +1672,7 @@ static int values_background_position(struct css_parse *parse, const struct css_
 static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
 static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_image_named(const struct css_token *token);
 static int values_takes_length(int property);
 static int values_nonnegative(int property);
 static int values_flex(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -10069,10 +10077,14 @@ values_background_layer(
 	int last,
 	struct values_bg_layer *layer)
 {
-	return values_layer_of(parse, tokens, count, last, 0, layer);
+	return values_layer_of(parse, tokens, count, last, VALUES_LAYER_BACKGROUND, layer);
 }
 
-/* Reads one layer of the background shorthand, or of the mask shorthand (mask): no color or attachment, and its box, compositing and mode words are read and dropped. */
+/*
+ * Reads one layer of the background shorthand, or of the mask shorthand (mask is not VALUES_LAYER_BACKGROUND): no color or
+ * attachment, and its box, compositing and mode words are read and dropped.  A layer that is only checked
+ * (VALUES_LAYER_CHECKED) has an image function by its name alone, as its arguments may be ones that are not read here.
+ */
 static int
 values_layer_of(
 	struct css_parse *parse,
@@ -10188,6 +10200,15 @@ values_layer_of(
 			after_slash = 0;
 		}
 
+		/* An image function of a layer that is only checked. */
+		if (mask == VALUES_LAYER_CHECKED && values_image_named(&tokens[index])) {
+			if (image_seen)
+				return EINVAL;
+			image_seen = 1;
+			index += rest;
+			continue;
+		}
+
 		/* A gradient is an image. */
 		if (css_gradient_function(&tokens[index])) {
 			if (image_seen)
@@ -10246,6 +10267,12 @@ values_layer_of(
 
 		/* A mask's geometry box, compositing operator and mode are not kept. */
 		if (mask && values_keyword(values_mask_words, &tokens[index], &keyword)) {
+			index += rest;
+			continue;
+		}
+
+		/* The -webkit- form clips to the text, too. */
+		if (mask == VALUES_LAYER_CHECKED && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "text")) {
 			index += rest;
 			continue;
 		}
@@ -12211,7 +12238,10 @@ values_mask_pair(
 	return 0;
 }
 
-/* Parses the mask shorthand: its first layer's image, repeat, position and size, as a background layer's (its other words are dropped). */
+/*
+ * Parses the mask shorthand: its first layer's image, repeat, position and size, as a background layer's (its other words are
+ * dropped).  The layers after it are only checked.
+ */
 static int
 values_mask(
 	struct css_parse *parse,
@@ -12221,12 +12251,27 @@ values_mask(
 	size_t *made)
 {
 	struct values_bg_layer layer;
+	struct values_bg_layer scratch;
+	size_t next;
+	size_t start;
+	size_t length;
 	int error;
 
-	count = values_split_at(tokens, count, CSS_TOKEN_COMMA, 0);
-	error = values_layer_of(parse, tokens, count, 0, 1, &layer);
+	/* The first layer. */
+	next = 0;
+	values_list_next(tokens, count, &next, &start, &length);
+	error = values_layer_of(parse, tokens + start, length, 0, VALUES_LAYER_MASK, &layer);
 	if (error != 0)
 		return error;
+
+	/* The others, which must be layers too. */
+	while (values_list_next(tokens, count, &next, &start, &length)) {
+		error = values_layer_of(parse, tokens + start, length, 0, VALUES_LAYER_CHECKED, &scratch);
+		if (error != 0)
+			return error;
+	}
+
+	/* Declares every longhand of the shorthand that is kept. */
 	values_add(out, made, CSS_PROP_MASK_IMAGE, &layer.image);
 	values_add(out, made, CSS_PROP_MASK_REPEAT, &layer.repeat);
 	values_add(out, made, CSS_PROP_MASK_POSITION_X, &layer.x);
@@ -14425,6 +14470,27 @@ static const char *const values_content_images[] = {
 	"-webkit-repeating-radial-gradient",
 	"-webkit-gradient"
 };
+
+/* Tells whether a token starts a function that makes an image. */
+static int
+values_image_named(
+	const struct css_token *token)
+{
+	static const char *const others[] = { "-webkit-cross-fade", "paint", "light-dark" };
+	size_t entry;
+
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+	for (entry = 0; entry < sizeof(values_content_images) / sizeof(values_content_images[0]); entry++) {
+		if (css_ident_equal(token, values_content_images[entry]))
+			return 1;
+	}
+	for (entry = 0; entry < sizeof(others) / sizeof(others[0]); entry++) {
+		if (css_ident_equal(token, others[entry]))
+			return 1;
+	}
+	return 0;
+}
 
 /* The words that no counter or counter style is named. */
 static const char *const values_content_reserved[] = {
