@@ -2509,7 +2509,11 @@ motion_current(
 	double progress;
 	float eased;
 
-	progress = (now - run->start - run->delay) / run->duration;
+	/* One with no duration shows its first value through its delay, and its second from then. */
+	if (run->duration > 0.0)
+		progress = (now - run->start - run->delay) / run->duration;
+	else
+		progress = now - run->start - run->delay < 0.0 ? 0.0 : 1.0;
 	if (progress < 0.0)
 		progress = 0.0;
 	if (progress > 1.0)
@@ -2676,15 +2680,16 @@ motion_channel_apply(
 		 * A new transition starts from what is shown now, or the last value when nothing runs, and only when that value can move
 		 * to the new one (what is shown can hold items of the old start that the old end lacks), or the transition allows the
 		 * discrete values (it switches at its half then).  When what is shown is the new value already (the one that runs is still
-		 * in its delay, say), none starts and the one that runs is cancelled.
+		 * in its delay, say), none starts and the one that runs is cancelled.  One with no duration but a delay starts too: it holds
+		 * the value before through its delay.
 		 */
 		if (run != NULL)
 			motion_current(kind, run, now, style->color, &from, &buffer);
 		else
 			from = channel->last;
 		smooth = motion_interpolable(kind, &from, &base);
-		if (eligible && !ticked && item->duration > 0.0 && channel->moved && (smooth || item->discrete) &&
-		    (run == NULL || !motion_equal(kind, &from, &base))) {
+		if (eligible && !ticked && item->duration >= 0.0 && item->duration + item->delay > 0.0 && channel->moved &&
+		    (smooth || item->discrete) && (run == NULL || !motion_equal(kind, &from, &base))) {
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL)
 				return ENOMEM;
