@@ -3278,6 +3278,9 @@ images_svg(
 		}
 		img_bitmap_release(&image->bitmap);
 		image->bitmap = drawn;
+
+		/* The picture at the same address shows otherwise: it takes a new serial, which a map-only repaint looks at. */
+		img_bitmap_renew(&image->bitmap);
 		image->failed = 0;
 		image->blank = page_svg_draws_nothing(element);
 		image->base_wait.pending = 0;

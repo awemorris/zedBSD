@@ -1123,6 +1123,8 @@ enum dom_change_kind {
 	DOM_CHANGE_ATTRIBUTE,
 	/* The element's state that is not an attribute (a control's value or checkedness, a popover's opening) changed. */
 	DOM_CHANGE_STATE,
+	/* A custom element's definition changed whether the element is :defined, which only its style (and that of others) reads. */
+	DOM_CHANGE_DEFINED,
 	/* Whether a control is valid changed (:valid, :invalid), which only styles read: a state that no box is made of. */
 	DOM_CHANGE_VALIDITY,
 	/* The element's scroll position changed. */
