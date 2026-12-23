@@ -74,6 +74,7 @@ static void compose_limits(struct kwl_server *server);
 static VkResult compose_refresh(struct kwl_server *server, VkDisplayKHR display, uint32_t width, uint32_t height, uint32_t *refresh);
 static VkResult compose_objects(struct kwl_compose *compose);
 static VkResult compose_pass(struct kwl_compose *compose);
+static void compose_nv12_pipeline(struct kwl_compose *compose);
 static VkResult compose_pipeline(struct kwl_compose *compose, enum kwl_draw draw, VkShaderModule vertex, VkShaderModule fragment, VkPipelineLayout layout, const VkPipelineVertexInputStateCreateInfo *custom, VkPipeline *pipeline);
 static VkResult compose_panel_pipeline(struct kwl_compose *compose);
 static void compose_pipelines_destroy(struct kwl_compose *compose);
@@ -2622,6 +2623,9 @@ compose_objects(
 	if (result != VK_SUCCESS)
 		return result;
 	layout.pSetLayouts = &compose->nv12_set_layout;
+
+	/* NV12's vertices also take how far right chroma is sampled. */
+	range.size = 9U * sizeof(float);
 	result = vkCreatePipelineLayout(compose->device, &layout, NULL, &compose->nv12_layout);
 	if (result != VK_SUCCESS)
 		return result;
@@ -2863,25 +2867,63 @@ compose_pass(
 	if (result == VK_SUCCESS)
 		result = compose_pipeline(compose, KWL_DRAW_ALPHA, vertex, fragment, compose->layout, NULL, &compose->pipelines[KWL_DRAW_ALPHA]);
 	vkDestroyShaderModule(compose->device, fragment, NULL);
-	if (result == VK_SUCCESS) {
-		VkShaderModule nv12_fragment;
-
-		nv12_fragment = VK_NULL_HANDLE;
-		module.codeSize = sizeof(kwl_quad_nv12_frag);
-		module.pCode = kwl_quad_nv12_frag;
-		result = vkCreateShaderModule(compose->device, &module, NULL, &nv12_fragment);
-		if (result == VK_SUCCESS) {
-			result = compose_pipeline(compose, KWL_DRAW_OPAQUE, vertex, nv12_fragment, compose->nv12_layout, NULL, &compose->nv12_pipeline);
-			vkDestroyShaderModule(compose->device, nv12_fragment, NULL);
-		}
-	}
 	vkDestroyShaderModule(compose->device, vertex, NULL);
 	if (result != VK_SUCCESS)
 		return result;
 
+	/* NV12's pipeline; without it NV12 pictures are not composed. */
+	compose_nv12_pipeline(compose);
+
 	/* The glass look's pipeline. */
 	result = compose_panel_pipeline(compose);
 	return result;
+}
+
+/*
+ * Creates the pipeline of NV12 pictures.  A driver's compiler that refuses
+ * it leaves compose->nv12_pipeline VK_NULL_HANDLE and says so: the desktop
+ * still starts, and only NV12 pictures are left out when composing.
+ */
+static void
+compose_nv12_pipeline(
+	struct kwl_compose *compose)
+{
+	VkShaderModuleCreateInfo module;
+	VkShaderModule vertex;
+	VkShaderModule fragment;
+	VkResult result;
+
+	/* Its own vertex shader, which also places the chroma sample. */
+	memset(&module, 0, sizeof(module));
+	module.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+	module.codeSize = sizeof(kwl_quad_nv12_vert);
+	module.pCode = kwl_quad_nv12_vert;
+	vertex = VK_NULL_HANDLE;
+	result = vkCreateShaderModule(compose->device, &module, NULL, &vertex);
+
+	/* The fragment shader, which converts the two planes' samples. */
+	fragment = VK_NULL_HANDLE;
+	if (result == VK_SUCCESS) {
+		module.codeSize = sizeof(kwl_quad_nv12_frag);
+		module.pCode = kwl_quad_nv12_frag;
+		result = vkCreateShaderModule(compose->device, &module, NULL, &fragment);
+	}
+
+	/* The pipeline, drawn opaque. */
+	if (result == VK_SUCCESS)
+		result = compose_pipeline(compose, KWL_DRAW_OPAQUE, vertex, fragment, compose->nv12_layout, NULL, &compose->nv12_pipeline);
+
+	/* The shaders are needed no more. */
+	if (fragment != VK_NULL_HANDLE)
+		vkDestroyShaderModule(compose->device, fragment, NULL);
+	if (vertex != VK_NULL_HANDLE)
+		vkDestroyShaderModule(compose->device, vertex, NULL);
+
+	/* A failure leaves no pipeline, and is reported. */
+	if (result != VK_SUCCESS) {
+		compose->nv12_pipeline = VK_NULL_HANDLE;
+		printf("KWL VULKAN_ERROR operation=nv12-pipeline result=%d\n", (int)result);
+	}
 }
 
 /* Creates premultiplied panel pipelines without computing unused shape modes. */
@@ -4226,7 +4268,8 @@ compose_quad_place_mode(
 	VkDescriptorSet set;
 	VkPipeline pipeline;
 	VkPipelineLayout layout;
-	float constants[8];
+	float constants[9];
+	uint32_t constants_size;
 	float plane[4];
 	float quad[4];
 	float width;
@@ -4234,6 +4277,10 @@ compose_quad_place_mode(
 	uint64_t pixels;
 	int visible;
 	unsigned alpha;
+
+	/* NV12 has no pipeline where the driver refused its shaders. */
+	if (import->nv12 && server->compose->nv12_pipeline == VK_NULL_HANDLE)
+		return;
 
 	/* The output drawn: the anchor, or a head's part of the plane. */
 	memcpy(plane, place, sizeof(plane));
@@ -4257,6 +4304,7 @@ compose_quad_place_mode(
 	constants[2] = 2.0f * (quad[0] + quad[2]) / width - 1.0f;
 	constants[3] = 2.0f * (quad[1] + quad[3]) / height - 1.0f;
 	memcpy(&constants[4], uv, 4U * sizeof(float));
+	constants_size = 8U * sizeof(float);
 
 	/* NV12 imports use the two-plane YUV shader; RGBA/BGRA imports choose nearest or linear sampling. */
 	if (import->nv12) {
@@ -4264,6 +4312,10 @@ compose_quad_place_mode(
 		layout = server->compose->nv12_layout;
 		set = import->set;
 		alpha = 0U;
+
+		/* A quarter of a pixel of the UV plane, which is half as wide as the picture, rounded up. */
+		constants[8] = 0.25f / (float)((import->width + 1U) / 2U);
+		constants_size = 9U * sizeof(float);
 	} else {
 		enum kwl_draw draw_mode;
 
@@ -4280,7 +4332,7 @@ compose_quad_place_mode(
 	kwl_compose_count_kind(server, KWL_COUNT_QUAD, pixels);
 	kwl_batch_flush(server, command);
 	kwl_compose_bind(server, command, pipeline, layout, set);
-	kwl_list_push_constants(command, layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(constants), constants);
+	kwl_list_push_constants(command, layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, constants_size, constants);
 	kwl_compose_clip_draw(server, command, quad[0], quad[1], quad[2], quad[3], KWL_QUAD_VERTICES);
 	kwl_compose_count_commands(server, 1U, 1U);
 }

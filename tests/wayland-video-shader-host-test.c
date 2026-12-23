@@ -6,13 +6,16 @@
  */
 
 /*
- * The host check that the compositor's NV12 shader shows a picture where the
- * overlay's plane does (userland/desktop/wayland/shaders/quad-nv12.frag,
- * the words in shaders.h), run on the host's software Vulkan:
+ * The host check that the compositor's NV12 shaders show a picture where the
+ * overlay's plane does (userland/desktop/wayland/shaders/quad-nv12.vert and
+ * quad-nv12.frag, the words in shaders.h), run on the host's software Vulkan:
  *
  *   chroma  drawn one pixel a luma sample, each even column takes the
  *           chroma sample sited on it whole, and each odd column the middle
- *           of the two beside it (chroma sited on the left of each pair)
+ *           of the two beside it (chroma sited on the left of each pair);
+ *           the same for a part of the picture cut out of it (a viewport);
+ *           with an odd width, whose UV plane is rounded up, the shift is a
+ *           quarter of a pixel of that plane
  *   place   drawn scaled 1.25 times at a destination, each column of luma
  *           is the one a plane reads there: the source's column
  *           (x + 0.5 - left) * source / destination, filtered between the two
@@ -72,21 +75,23 @@ static uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags wanted);
 static void make_picture(struct picture *picture, VkFormat format, uint32_t width, uint32_t height, VkImageUsageFlags usage, VkImageTiling tiling, VkMemoryPropertyFlags properties);
 static void make_block(struct block *block, VkDeviceSize size, VkBufferUsageFlags usage);
 static void fill_picture(struct picture *picture, const uint8_t *bytes, uint32_t row, uint32_t rows);
-static void draw(struct picture *luma, struct picture *chroma, uint32_t width, uint32_t height, const float *place, const float *uv, uint8_t *out);
+static void draw(struct picture *luma, struct picture *chroma, uint32_t luma_width, uint32_t width, uint32_t height, const float *place, const float *uv, uint8_t *out);
 static uint8_t expected_grey(double y);
 static uint8_t expected_blue(double y, double u);
-static void case_chroma(void);
+static void case_chroma(const char *what, uint32_t luma_width, uint32_t chroma_width, uint32_t cut, uint32_t columns);
 static void case_place(void);
 
 /*
- * Runs both cases and reports the count.
+ * Runs every case and reports the count.
  */
 int
 main(
 	void)
 {
 	setup();
-	case_chroma();
+	case_chroma("whole", 32U, 16U, 0U, 32U);
+	case_chroma("cut", 64U, 32U, 10U, 32U);
+	case_chroma("odd", 31U, 16U, 0U, 31U);
 	case_place();
 
 	/* Reports the tally. */
@@ -98,49 +103,76 @@ main(
 	return 0;
 }
 
-/* Chroma stripes drawn one pixel a luma sample: the columns take the samples as sited on the left. */
+/*
+ * Chroma stripes drawn one pixel a luma sample: the columns take the samples
+ * as sited on the left.  The pixel drawn at column x reads the picture at
+ * luma pixel cut + x + 0.5, which is chroma texel coordinate (that) *
+ * chroma_width / luma_width, plus a quarter for the siting, less the half a
+ * texel's centre lies in from its edge.  For a UV plane of half the width
+ * this is (cut + x) / 2: sample i at column 2i, the middle of two between.
+ */
 static void
 case_chroma(
-	void)
+	const char *what,
+	uint32_t luma_width,
+	uint32_t chroma_width,
+	uint32_t cut,
+	uint32_t columns)
 {
 	struct picture luma;
 	struct picture chroma;
-	static uint8_t y_bytes[32 * 8];
-	static uint8_t uv_bytes[16 * 4 * 2];
-	static uint8_t out[32 * 8 * 4];
-	static const float uv[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+	static uint8_t y_bytes[64 * 8];
+	static uint8_t uv_bytes[32 * 4 * 2];
+	static uint8_t out[64 * 8 * 4];
 	float place[4];
+	float uv[4];
+	double position;
+	double weight;
 	double u;
 	uint8_t wanted;
-	unsigned x;
-	unsigned i;
+	uint32_t i;
+	uint32_t x;
+	int first;
+	int second;
 	int difference;
-	char name[64];
+	char name[96];
 
 	/* A flat luma, and chroma columns of two colours. */
 	memset(y_bytes, 126, sizeof(y_bytes));
-	for (i = 0U; i < 16U * 4U; i++) {
-		uv_bytes[i * 2U] = (i % 2U) == 0U ? 96U : 160U;
+	for (i = 0U; i < chroma_width * 4U; i++) {
+		uv_bytes[i * 2U] = (i % chroma_width) % 2U == 0U ? 96U : 160U;
 		uv_bytes[i * 2U + 1U] = 128U;
 	}
-	make_picture(&luma, VK_FORMAT_R8_UNORM, 32U, 8U, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_TILING_LINEAR, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-	make_picture(&chroma, VK_FORMAT_R8G8_UNORM, 16U, 4U, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_TILING_LINEAR, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-	fill_picture(&luma, y_bytes, 32U, 8U);
-	fill_picture(&chroma, uv_bytes, 32U, 4U);
+	make_picture(&luma, VK_FORMAT_R8_UNORM, luma_width, 8U, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_TILING_LINEAR, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	make_picture(&chroma, VK_FORMAT_R8G8_UNORM, chroma_width, 4U, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_TILING_LINEAR, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	fill_picture(&luma, y_bytes, luma_width, 8U);
+	fill_picture(&chroma, uv_bytes, chroma_width * 2U, 4U);
+
+	/* The part of the picture from the cut, one pixel a luma sample. */
 	place[0] = 0.0f;
 	place[1] = 0.0f;
-	place[2] = 32.0f;
+	place[2] = (float)columns;
 	place[3] = 8.0f;
-	draw(&luma, &chroma, 32U, 8U, place, uv, out);
+	uv[0] = (float)cut / (float)luma_width;
+	uv[1] = 0.0f;
+	uv[2] = (float)(cut + columns) / (float)luma_width;
+	uv[3] = 1.0f;
+	draw(&luma, &chroma, luma_width, columns, 8U, place, uv, out);
 
-	/* Column 2i is sample i, column 2i+1 the middle of i and i+1. */
-	for (x = 0U; x < 31U; x++) {
-		u = (x / 2U) % 2U == 0U ? 96.0 : 160.0;
-		if (x % 2U == 1U)
-			u = 128.0;
+	/* Each column takes the two samples beside its place, the edge ones at the ends. */
+	for (x = 0U; x < columns; x++) {
+		position = ((double)(cut + x) + 0.5) * (double)chroma_width / (double)luma_width + 0.25 - 0.5;
+		first = (int)floor(position);
+		weight = position - (double)first;
+		second = first + 1;
+		if (first < 0)
+			first = 0;
+		if (second > (int)chroma_width - 1)
+			second = (int)chroma_width - 1;
+		u = (first % 2 == 0 ? 96.0 : 160.0) * (1.0 - weight) + (second % 2 == 0 ? 96.0 : 160.0) * weight;
 		wanted = expected_blue(126.0, u);
-		difference = abs((int)out[(4U * 32U + x) * 4U + 2U] - (int)wanted);
-		snprintf(name, sizeof(name), "chroma: column %u is %u, wanted %u", x, out[(4U * 32U + x) * 4U + 2U], wanted);
+		difference = abs((int)out[(4U * columns + x) * 4U + 2U] - (int)wanted);
+		snprintf(name, sizeof(name), "chroma %s: column %u is %u, wanted %u", what, x, out[(4U * columns + x) * 4U + 2U], wanted);
 		check(difference <= 3, name);
 	}
 }
@@ -182,7 +214,7 @@ case_place(
 	place[1] = 1.0f;
 	place[2] = 80.0f;
 	place[3] = 20.0f;
-	draw(&luma, &chroma, 96U, 32U, place, uv, out);
+	draw(&luma, &chroma, 64U, 96U, 32U, place, uv, out);
 
 	for (x = 0U; x < 96U; x++) {
 		/* Outside the destination, the clear colour stays. */
@@ -364,7 +396,7 @@ setup(
 	MUST(vkCreateDescriptorPool(device, &descriptor_info, NULL, &descriptor_pool));
 	range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 	range.offset = 0U;
-	range.size = 32U;
+	range.size = 36U;
 	memset(&layout_info, 0, sizeof(layout_info));
 	layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
 	layout_info.setLayoutCount = 1U;
@@ -517,6 +549,7 @@ static void
 draw(
 	struct picture *luma,
 	struct picture *chroma,
+	uint32_t luma_width,
 	uint32_t width,
 	uint32_t height,
 	const float *place,
@@ -559,7 +592,7 @@ draw(
 	VkBufferImageCopy copy;
 	VkSubmitInfo submit;
 	VkDeviceSize offset;
-	float constants[8];
+	float constants[9];
 	uint32_t index;
 
 	planes[0] = luma;
@@ -571,8 +604,8 @@ draw(
 
 	memset(&module_info, 0, sizeof(module_info));
 	module_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-	module_info.codeSize = sizeof(kwl_quad_vert);
-	module_info.pCode = kwl_quad_vert;
+	module_info.codeSize = sizeof(kwl_quad_nv12_vert);
+	module_info.pCode = kwl_quad_nv12_vert;
 	MUST(vkCreateShaderModule(device, &module_info, NULL, &modules[0]));
 	module_info.codeSize = sizeof(kwl_quad_nv12_frag);
 	module_info.pCode = kwl_quad_nv12_frag;
@@ -716,6 +749,7 @@ draw(
 	constants[2] = 2.0f * (place[0] + place[2]) / (float)width - 1.0f;
 	constants[3] = 2.0f * (place[1] + place[3]) / (float)height - 1.0f;
 	memcpy(&constants[4], uv, 4U * sizeof(float));
+	constants[8] = 0.25f / (float)((luma_width + 1U) / 2U);
 	vkCmdPushConstants(command, layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(constants), constants);
 	vkCmdDraw(command, 6U, 1U, 0U, 0U);
 	vkCmdEndRenderPass(command);

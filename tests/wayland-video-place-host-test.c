@@ -10,8 +10,10 @@
  * would show it (userland/desktop/wayland/subsurface.c, overlay.c): at
  * 100 %, 125 % and 150 %, the quad the pass draws covers the same physical
  * pixels as the plane's destination and takes the plane's source rectangle
- * over the buffer's size; on a head, in an animation, or drawn elsewhere
- * than its place in its window, it keeps the drawing's own place.
+ * over the buffer's size; left of or above the output, it stays within half
+ * a pixel of its place and takes the plane's at every unit; on a head, in an
+ * animation, or drawn elsewhere than its place in its window (by more than a
+ * unit), it keeps the drawing's own place.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
@@ -64,6 +66,8 @@ static void test_draw(float x, float y, float scale);
 static void case_same_pixels_as_the_plane(void);
 static void case_source_of_a_viewport(void);
 static void case_glass_body(void);
+static void case_left_of_the_output(void);
+static void case_a_little_more_than_a_unit(void);
 static void case_elsewhere_keeps_its_place(void);
 
 /* The imported image of a surface's buffer. */
@@ -143,6 +147,8 @@ main(
 	case_same_pixels_as_the_plane();
 	case_source_of_a_viewport();
 	case_glass_body();
+	case_left_of_the_output();
+	case_a_little_more_than_a_unit();
 	case_elsewhere_keeps_its_place();
 
 	/* Reports the tally. */
@@ -259,6 +265,69 @@ case_glass_body(
 	kwl_compose_pass_rect(&server, last_place, pixels);
 	check(pixels[0] == (float)destination.x && pixels[1] == (float)destination.y &&
 	    pixels[2] == (float)destination.width && pixels[3] == (float)destination.height, "glass: the destination");
+}
+
+/*
+ * A window moved past the left and top of the output, a unit at a time, at
+ * 100 % and 110 %: the video is always at the plane's place, within half a
+ * pixel of its position times the scale.
+ */
+static void
+case_left_of_the_output(
+	void)
+{
+	static const unsigned scales[] = { 120U, 132U };
+	float pixels[4];
+	double ideal;
+	unsigned scale;
+	int32_t x;
+	char name[96];
+
+	for (scale = 0U; scale < 2U; scale++) {
+		for (x = -300; x < 0; x++) {
+			test_reset(scales[scale]);
+			window.x = x;
+			window.y = x;
+			video.destination[0] = 641;
+			video.destination[1] = 361;
+			test_draw((float)x, (float)x, 1.0f);
+			snprintf(name, sizeof(name), "left: the plane's place (%u, %d)", scales[scale], (int)x);
+			check(drawn_place == 1 && drawn_whole == 0, name);
+
+			kwl_compose_pass_rect(&server, last_place, pixels);
+			ideal = (double)x * (double)scales[scale] / 120.0;
+			snprintf(name, sizeof(name), "left: within half a pixel (%u, %d): %.2f %.2f", scales[scale], (int)x, pixels[0], pixels[1]);
+			check(fabs((double)pixels[0] - ideal) <= 0.501 && fabs((double)pixels[1] - ideal) <= 0.501, name);
+		}
+	}
+}
+
+/* A drawing up to a unit from the plane's place takes it; one a little further, or larger, keeps its own. */
+static void
+case_a_little_more_than_a_unit(
+	void)
+{
+	test_reset(120U);
+	window.x = 100;
+	window.y = 100;
+	video.destination[0] = 640;
+	video.destination[1] = 360;
+
+	/* Within a unit. */
+	test_draw(100.75f, 99.25f, 1.0f);
+	check(drawn_place == 1 && drawn_whole == 0, "unit: within");
+
+	/* A unit and a half off across, then down. */
+	test_draw(101.5f, 100.0f, 1.0f);
+	check(drawn_place == 1 && drawn_whole == 1, "unit: left");
+	test_draw(100.0f, 98.5f, 1.0f);
+	check(drawn_place == 1 && drawn_whole == 2, "unit: top");
+
+	/* A unit and a half wider, then taller. */
+	kwl_subsurface_draw(&server, NULL, &window, 100.0f, 100.0f, 641.5f / 640.0f, 1.0f, 0U);
+	check(drawn_place == 1 && drawn_whole == 3, "unit: width");
+	kwl_subsurface_draw(&server, NULL, &window, 100.0f, 100.0f, 1.0f, 361.5f / 360.0f, 0U);
+	check(drawn_place == 1 && drawn_whole == 4, "unit: height");
 }
 
 /* A head's pass, an animation, and a window drawn moved or small keep the drawing's place. */

@@ -1322,8 +1322,8 @@ kwl_overlay_video_boxes(
 	phys_scale = KWL_SCALE_ONE;
 	if (server->scale120 != 0U)
 		phys_scale = server->scale120;
-	destination->x = (int32_t)(((int64_t)logical.x * (int64_t)phys_scale + (int64_t)(KWL_SCALE_ONE / 2U)) / (int64_t)KWL_SCALE_ONE);
-	destination->y = (int32_t)(((int64_t)logical.y * (int64_t)phys_scale + (int64_t)(KWL_SCALE_ONE / 2U)) / (int64_t)KWL_SCALE_ONE);
+	destination->x = kwl_scale_snap(logical.x, phys_scale);
+	destination->y = kwl_scale_snap(logical.y, phys_scale);
 	destination->width = (uint32_t)(((uint64_t)logical.width * (uint64_t)phys_scale + (uint64_t)(KWL_SCALE_ONE / 2U)) / (uint64_t)KWL_SCALE_ONE);
 	destination->height = (uint32_t)(((uint64_t)logical.height * (uint64_t)phys_scale + (uint64_t)(KWL_SCALE_ONE / 2U)) / (uint64_t)KWL_SCALE_ONE);
 
