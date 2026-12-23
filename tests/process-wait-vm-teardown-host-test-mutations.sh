@@ -101,7 +101,7 @@ mutate m3 'atomic_store_release(&process->vm_teardown_pending, 1U);' '(void)0;'
 # m4: a vfork child that borrows its parent'"'"'s space gets a hook too.
 mutate m4 '!borrowing && !vmspace_is_borrowed' '!vmspace_is_borrowed'
 # m5: the wait of a commit does not wait for the teardown.
-mutate m5 '			process_wait_vm_commit(child);' '			(void)0;'
+mutate m5 '			process_wait_vm_commit(child);' '			(void)process_wait_vm_commit;'
 # m7: the hook leaves the mark pending.
 mutate m7 '	atomic_store_release(&process->vm_teardown_pending, 0U);
 	waitq_wake_all' '	waitq_wake_all'
