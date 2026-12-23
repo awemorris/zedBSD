@@ -47,7 +47,10 @@ enum wb_memory {
  * compilers': the units whose budget ran out, the code memory committed, its seals (and the bytes they gave up at the
  * end of a page), flushes and failures; the js.jit.m.* ones are the measurement's (BROWSER_JIT_MEASURE=1 only): the
  * instructions run, those of raw-number code, those run after each point (N calls of k loop heads each), those the
- * compilers would have taken, the units counted, and the instructions that could not be counted.
+ * compilers would have taken, the units counted, and the instructions that could not be counted.  The js.jit.enter.*
+ * to js.jit.baseline.ns ones are the machine code's: the entries into it, the instructions it left to the interpreter's
+ * step, the units compiled, those never taken and those put off, their bytecode words and machine code's bytes, the loops
+ * told to go on in it, the frames that found it not yet sealed or entered at no instruction, and the compiles' time.
  */
 enum wb_stat {
 	WB_STAT_JS_LIVE_BYTES,
@@ -191,6 +194,17 @@ enum wb_stat {
 	WB_STAT_JS_JIT_M_OPT_COUNT,
 	WB_STAT_JS_JIT_M_CODES_COUNT,
 	WB_STAT_JS_JIT_M_LOST_COUNT,
+	WB_STAT_JS_JIT_ENTER_COUNT,
+	WB_STAT_JS_JIT_STEP_COUNT,
+	WB_STAT_JS_JIT_BASELINE_COUNT,
+	WB_STAT_JS_JIT_BASELINE_FAIL_COUNT,
+	WB_STAT_JS_JIT_BASELINE_RETRY_COUNT,
+	WB_STAT_JS_JIT_BASELINE_WORDS_COUNT,
+	WB_STAT_JS_JIT_BASELINE_BYTES,
+	WB_STAT_JS_JIT_OSR_COUNT,
+	WB_STAT_JS_JIT_UNSEALED_COUNT,
+	WB_STAT_JS_JIT_BAD_ENTRY_COUNT,
+	WB_STAT_JS_JIT_BASELINE_NS,
 	WB_STAT_LAYOUT_BUILD_US,
 	WB_STAT_LAYOUT_PASS1_US,
 	WB_STAT_LAYOUT_ABSOLUTE_US,

@@ -129,6 +129,7 @@ struct vm_jit_config {
 	uint32_t flush_gap_ms;		/* BROWSER_JIT_FLUSH_GAP_MS */
 	uint32_t seal_misses;		/* BROWSER_JIT_SEAL_MISSES */
 	uint32_t region_fail;		/* BROWSER_JIT_REGION_FAIL (tests): VM_JIT_FAIL_* */
+	uint32_t island_reach;		/* how far a cold path may be from its branch, in bytes (tests; no name of the environment; 0: the machine's) */
 	char dump[VM_JIT_DUMP_MAX];	/* BROWSER_JIT_DUMP ("" none) */
 };
 
@@ -175,6 +176,17 @@ struct vm_jit_counts {
 	uint64_t m_opt;
 	uint64_t m_codes;
 	uint64_t m_lost;
+	uint64_t enter;			/* entries into machine code */
+	uint64_t steps;			/* instructions machine code left to the step, those the dispatcher did not enter for included */
+	uint64_t baseline;		/* units given baseline machine code */
+	uint64_t bl_fail;		/* units the baseline compiler does not take */
+	uint64_t bl_retry;		/* compiles put off: no memory, a full or a blocked region */
+	uint64_t bl_words;		/* bytecode words compiled */
+	uint64_t bl_bytes;		/* machine code placed */
+	uint64_t osr;			/* loop heads told to go on in machine code */
+	uint64_t unsealed;		/* frames the interpreter ran because the code was not yet sealed */
+	uint64_t bad_entry;		/* frames at a pc that is no instruction's head (not to happen) */
+	uint64_t bl_ns;			/* the baseline compiler's time (0: it is not measured) */
 };
 
 /*
@@ -215,6 +227,7 @@ struct vm_jit_heap {
 	uint32_t unsealed_misses;	/* the dispatcher's misses of unsealed code since the last seal (config.seal_misses) */
 	uint32_t clock_task;		/* the agent's task clock_ns was read in (0: none, read again each time) */
 	uint64_t clock_ns;		/* the monotonic time the heap's ticks last read (0: the system has no clock) */
+	uint32_t stress_count;		/* the dispatcher's entries under BROWSER_JIT_STRESS_EXIT, from its seed on */
 	struct vm_jit_region region;
 	struct vm_jit_counts counts;
 };
@@ -252,6 +265,7 @@ void vm_jit_heap_release(struct vm_heap *heap);
 /* The code units' state, the budget and the counts (jit.c). */
 void vm_jit_code_init(struct vm_heap *heap, struct vm_code *code);
 void vm_jit_code_free(struct vm_heap *heap, struct vm_code *code);
+struct vm_jit_code *vm_jit_code_get(struct vm_heap *heap, struct vm_code *code);
 int vm_jit_hot(struct vm_realm *realm, struct vm_code *code, unsigned why, uint32_t pc);
 void vm_jit_measure_segment(struct vm_heap *heap, struct vm_code *code, uint64_t count);
 void vm_jit_flush_stats(struct vm_heap *heap);
@@ -280,10 +294,14 @@ void vm_jit_idle(struct vm_heap *heap);
  * The dispatcher, which interpreter_loop asks at a frame whose unit has a
  * state: 1 when machine code ran the frame from run->pc on, with what it
  * reported in *status (INTERPRETER_STEP with run->pc at the instruction for
- * the step, or the status of a call it made), and 0, with *status and the run
- * as they were, when the interpreter is to run the frame (baseline.c).
+ * the step, or the status, not 0, of a call it made), and 0, with *status and
+ * the run as they were, when the interpreter is to run the frame (baseline.c).
  */
 int vm_jit_run(struct interpreter *run, int *status);
+
+/* The baseline compiler's part of vm_jit_hot, and the end of what it made for a unit (baseline.c). */
+int vm_jit_baseline_hot(struct vm_realm *realm, struct vm_code *code, unsigned why, uint32_t pc);
+void vm_jit_baseline_free(struct vm_jit_baseline *baseline);
 
 /* The self-test of the code memory: 0 passed, a positive stage that failed, -1 not supported (jit-region.c). */
 int vm_jit_selftest(struct vm_heap *heap, unsigned mode, int64_t *detail);

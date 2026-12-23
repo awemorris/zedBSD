@@ -1185,6 +1185,10 @@ jit_drop_all(
 		state->generation = 0;
 		state->code_bytes = 0;
 		state->flags |= VM_JIT_DROPPED;
+
+		/* What ran it goes too: no frame runs machine code at the outermost exit. */
+		vm_jit_baseline_free(state->baseline);
+		state->baseline = NULL;
 	}
 }
 

@@ -16,7 +16,7 @@
  * offsets of the fields from this header, never from numbers of their own.
  *
  * The functions of interpreter.c that machine code calls (vm_jit_helper_*)
- * are declared here too; there is none yet.
+ * are to be declared here too; machine code calls none of them yet.
  */
 
 #ifndef KEILAND_BROWSER_VM_INTERPRETER_RUN_H
