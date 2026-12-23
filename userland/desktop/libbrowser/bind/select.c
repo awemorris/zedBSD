@@ -17,6 +17,7 @@ static int option_default_get(struct vm_realm *realm, vm_value receiver, const v
 static int option_default_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int option_selected_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int option_selected_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int option_index_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* A select exposes its traced SameObject native options wrapper. */
 static const struct bind_attribute select_attributes[] = {
@@ -35,6 +36,7 @@ static const struct bind_operation select_operations[] = {
 static const struct bind_attribute option_attributes[] = {
     {"defaultSelected", option_default_get, option_default_set},
     {"selected", option_selected_get, option_selected_set},
+    {"index", option_index_get, NULL},
     {"form", bind_option_form_get, NULL},
     {NULL, NULL, NULL}};
 
@@ -818,6 +820,46 @@ option_selected_set(
 		bind_list_reveal_later((struct dom_element *)owner);
 
 	/* Succeeded: selection, dirtiness and current peers are updated without default reflection. */
+	return 0;
+}
+
+/* Reads the option's place in its select's list of options, 0 when it is in none, with one walk of that list. */
+static int
+option_index_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *option;
+	struct dom_node *select;
+	struct dom_node *node;
+	int32_t index;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an actual option has a place in a list. */
+	status = select_this(realm, receiver, DOM_TAG_OPTION, &option);
+	if (status != 0)
+		return status;
+
+	/* The list counts up to this option in tree order; an option outside every list is at 0. */
+	index = 0;
+	select = dom_option_select(&option->node);
+	node = select != NULL ? dom_select_option_next(select, NULL) : NULL;
+	while (node != NULL && node != &option->node) {
+		/* Refuse an unrepresentable host index rather than overflowing signed arithmetic. */
+		if (index == INT32_MAX)
+			return EOVERFLOW;
+		index++;
+		node = dom_select_option_next(select, node);
+	}
+
+	/* Succeeded: the place, or 0 for an option its select's list does not hold. */
+	*result = vm_value_int32(node != NULL ? index : 0);
 	return 0;
 }
 

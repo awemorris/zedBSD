@@ -138,12 +138,12 @@
       });
     }
   })();
-  // ---- textarea's rows, cols, wrap, dirName, placeholder and textLength, option's index, option's and optgroup's disabled and label, the
+  // ---- textarea's rows, cols, wrap, dirName, placeholder and textLength, option's and optgroup's disabled and label, the
   // autocomplete of textarea and select (the IDL-exposed autofill value), and select's namedItem() and showPicker().
   (function () {
     var T = g.HTMLTextAreaElement && g.HTMLTextAreaElement.prototype, O = g.HTMLOptionElement && g.HTMLOptionElement.prototype;
     var G = g.HTMLOptGroupElement && g.HTMLOptGroupElement.prototype, S = g.HTMLSelectElement && g.HTMLSelectElement.prototype;
-    var OPTIONS = S && REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(S, 'options'), HTML = 'http://www.w3.org/1999/xhtml';
+    var OPTIONS = S && REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(S, 'options');
     var NORMAL = ('name honorific-prefix given-name additional-name family-name honorific-suffix nickname username new-password current-password ' +
       'one-time-code organization-title organization street-address address-line1 address-line2 address-line3 address-level4 address-level3 ' +
       'address-level2 address-level1 country country-name postal-code cc-name cc-given-name cc-additional-name cc-family-name cc-number cc-exp ' +
@@ -184,14 +184,6 @@
     accessor(S, 'autocomplete', autofill, function (v) { this.setAttribute('autocomplete', String(v)); });
     bool(O, 'disabled', 'disabled'); bool(G, 'disabled', 'disabled'); str(G, 'label', 'label');
     accessor(O, 'label', function () { var v = this.getAttribute('label'); return v === null ? this.text : v; }, function (v) { this.setAttribute('label', String(v)); });
-    // The option's place in its select's list of options, 0 when it is in none.
-    accessor(O, 'index', function () {
-      var s = this.parentNode, o, i;
-      while (s && !(s.localName === 'select' && s.namespaceURI === HTML)) s = s.parentNode;
-      o = s && OPTIONS ? REFLECT_APPLY(OPTIONS.get, s, []) : null;
-      for (i = 0; o && i < o.length; i++) if (o[i] === this) return i;
-      return 0;
-    });
     if (!S || !OPTIONS) return;
     if (!('namedItem' in S)) def(S, 'namedItem', function namedItem(name) {
       var o = REFLECT_APPLY(OPTIONS.get, this, []);
