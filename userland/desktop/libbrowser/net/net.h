@@ -255,7 +255,9 @@ struct net_http_chunks {
  * How far the bytes of a response read so far go (net_http_framing_update):
  * whether the headers are complete and where the body starts, how the body
  * ends (its length, its chunks, or the end of the connection), the walk
- * through the chunks and the next byte it reads (position), whether the connection may carry another request
+ * through the chunks and the next byte it reads (position), whether its
+ * header lines give lengths that differ (conflict), how far the empty line
+ * that ends them has been looked for (scanned), whether the connection may carry another request
  * after it, and whether the response is complete.
  */
 struct net_http_framing {
@@ -266,6 +268,8 @@ struct net_http_framing {
 	size_t body_end;
 	size_t position;
 	struct net_http_chunks chunks;
+	size_t scanned;
+	int conflict;
 	int keep_alive;
 	int done;
 };
