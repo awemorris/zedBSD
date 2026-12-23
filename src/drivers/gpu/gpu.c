@@ -37,6 +37,7 @@
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/atomic.h>
 #include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/syscall.h>
 
 #include <uapi/errno.h>
 #include <limits.h>
@@ -6316,7 +6317,12 @@ gpu_display_ioctl(
 		if (error != 0)
 			return error;
 
-		/* An ungated present waits for its adoption without a pin, an admission or a lock. */
+		/*
+		 * An ungated present waits for its adoption without a pin, an
+		 * admission or a lock.  The frame is recorded by now and a call
+		 * that ends with EINTR may run again, so this wait must not be
+		 * interruptible.
+		 */
 		if (ungated != 0U) {
 			error = ops->adoption_wait(device->private_data, session->backend, request.present.lease, &request.present.sequence, NULL);
 			if (error != 0)
@@ -6724,7 +6730,12 @@ gpu_commit_ioctl(
 		}
 	}
 
-	/* Records the planes, then waits for their adoption when asked. */
+	/*
+	 * Records the planes, then waits for their adoption when asked.  A
+	 * system call that ends with EINTR may run again, so no backend's wait
+	 * after the record may be interruptible: the planes would be committed
+	 * twice.
+	 */
 	error = gpu_commit_record(session, &request);
 	if (error == 0 && (request.flags & GPU_DISPLAY_COMMIT_WAIT) != 0U)
 		error = ops->adoption_wait(device->private_data, session->backend, request.lease, &request.sequence, &request.adopted);
@@ -9147,7 +9158,12 @@ gpu_job_submit_ioctl(
 
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
 
-	/* The payload, then the identity disclosed, then the backend's reservation. */
+	/*
+	 * The payload, then the identity disclosed, then the backend's
+	 * reservation.  A call that ends with EINTR may run again, and would then
+	 * be refused for the identity already copied out, so no backend's
+	 * reservation may end with EINTR.
+	 */
 	error = gpu_job_bind(session, completion, handle, request.generation);
 	if (error == 0)
 		error = copyout(&request, argument, sizeof(request));
@@ -9618,7 +9634,7 @@ gpu_completion_deadline(
 	uint64_t *deadline)
 {
 	uint64_t ticks;
-	uint64_t now;
+	int error;
 
 	/* Zero is query-only and the maximum value requests an unbounded observation. */
 	*deadline = 0U;
@@ -9628,13 +9644,15 @@ gpu_completion_deadline(
 	/* Rounds upward so a finite wait never expires before its requested interval. */
 	ticks = kern_ns_to_ticks(timeout);
 
-	/* Deadline addition must not wrap into an unrelated early tick. */
-	now = clock_ticks();
-	if (ticks > UINT64_MAX - now)
-		return EOVERFLOW;
+	/*
+	 * A system call that runs again after an interruption keeps the deadline
+	 * of its first run, so that the interval does not start over.
+	 */
+	error = syscall_restart_deadline_after(ticks, deadline);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: a nonzero absolute deadline bounds the requested observation. */
-	*deadline = now + ticks;
 	return 0;
 }
 
@@ -11430,11 +11448,16 @@ gpu_reset_ioctl(
 	    (device->ops->recovery == NULL || device->ops->recovery->reset == NULL))
 		return ENOTSUP;
 
-	/* How long the reset waits for this open's requests and for the other opens. */
+	/*
+	 * How long the reset waits for this open's requests and for the other
+	 * opens; a system call that runs again keeps the first run's deadline.
+	 */
 	wait_ms = request.wait_ms;
 	if (wait_ms == 0U)
 		wait_ms = GPU_DEVICE_RESET_WAIT_MS;
-	deadline = gpu_monitor_deadline(wait_ms);
+	error = syscall_restart_deadline_after(kern_ms_to_ticks(wait_ms), &deadline);
+	if (error != 0)
+		return error;
 
 	/* Takes the device for the reset, tells the other opens of the loss and waits for them to close. */
 	lost = 0U;
