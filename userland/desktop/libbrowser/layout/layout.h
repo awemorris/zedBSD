@@ -366,6 +366,14 @@ struct layout_svg_fo {
 };
 
 /*
+ * How many max-content widths a box keeps.  A box is measured in turn with
+ * its maximum width and with that set aside, and with its height automatic,
+ * as it is and flexed, before its parent settles; were fewer kept, each
+ * would measure another's away, at every level of a nest.
+ */
+#define LAYOUT_KEPT_WIDTHS	4
+
+/*
  * A max-content width a box was measured to have, with a hash of what it was
  * measured under: the box's own sizes and the containing block's height,
  * but not the room, which it does not depend on.  rest is the hash without
@@ -376,17 +384,6 @@ struct layout_kept_width {
 	int known;
 	uint64_t key;
 	uint64_t rest;
-};
-
-/*
- * The last max-content widths of a box: two, since a box is measured in turn
- * with its maximum width and with that set aside (or under two heights), and
- * one alone would have each measure the other's away, at every level of a
- * nest.  last is the one measured or taken last.
- */
-struct layout_max_content {
-	struct layout_kept_width kept[2];
-	int last;
 };
 
 struct layout_box {
@@ -648,8 +645,8 @@ struct layout_box {
 	const layout_unit *grid_row_hint;
 	int grid_row_hint_count;
 
-	/* The widths the box's content takes laid out without a limit (its max-content width), once measured. */
-	struct layout_max_content max_content;
+	/* The widths the box's content takes laid out without a limit (its max-content width), once measured: the last used first. */
+	struct layout_kept_width max_content[LAYOUT_KEPT_WIDTHS];
 
 	/*
 	 * The width of the box's content laid out in no room (its min-content

@@ -196,6 +196,7 @@ static void position_min_content_under(const struct layout_tree *tree, struct la
 static int position_min_content_kept(const struct layout_tree *tree, struct layout_box *box);
 static uint64_t position_max_content_key(const struct layout_tree *tree, const struct layout_box *box, uint64_t *rest);
 static int position_max_content_kept(const struct layout_tree *tree, struct layout_box *box, uint64_t key, uint64_t rest);
+static void position_keep_max_content(struct layout_box *box, const struct layout_kept_width *held, int place);
 static int position_height_read(const struct layout_tree *tree, const struct layout_box *box);
 static int position_height_unread(const struct layout_tree *tree, const struct layout_box *box);
 static int position_height_stops(const struct layout_box *box, int depth);
@@ -768,7 +769,7 @@ layout_max_content(
 	struct layout_context context;
 	struct wb_vector floats;
 	const struct layout_box *saved_root;
-	struct layout_kept_width *record;
+	struct layout_kept_width held;
 	uint64_t key;
 	uint64_t rest;
 	int saved_level;
@@ -790,7 +791,7 @@ layout_max_content(
 
 	/* Such a box has its width already. */
 	if (kept) {
-		*width = box->max_content.kept[box->max_content.last].width;
+		*width = box->max_content[0].width;
 		return 0;
 	}
 
@@ -822,17 +823,16 @@ layout_max_content(
 		return error;
 	}
 
-	/* The content's own width, with the measurement over, kept in the place of the older of the two. */
-	box->max_content.last = !box->max_content.last;
-	record = &box->max_content.kept[box->max_content.last];
-	record->width = position_measured_width(box, 0, NULL, 0);
-	record->known = 1;
-	record->key = key;
-	record->rest = rest;
+	/* The content's own width, with the measurement over, kept in the place of the one used longest ago. */
+	held.width = position_measured_width(box, 0, NULL, 0);
+	held.known = 1;
+	held.key = key;
+	held.rest = rest;
+	position_keep_max_content(box, &held, LAYOUT_KEPT_WIDTHS - 1);
 	tree->measuring--;
 
 	/* Succeeded: the width is measured. */
-	*width = record->width;
+	*width = held.width;
 	return 0;
 }
 
@@ -842,14 +842,13 @@ layout_forget_widths(
 	struct layout_box *box)
 {
 	/* The max-content widths, and the min-content one. */
-	box->max_content.kept[0].known = 0;
-	box->max_content.kept[1].known = 0;
+	memset(box->max_content, 0, sizeof(box->max_content));
 	box->min_content_known = 0;
 }
 
 /*
  * Tells whether one of a box's kept max-content widths still holds, and
- * makes it the last: it was measured under the same key, or under other
+ * makes it the first: it was measured under the same key, or under other
  * heights that the width of the content does not depend on.  Such a one is
  * kept under the new key from then on, so that the content is not walked
  * again for it.
@@ -861,34 +860,54 @@ position_max_content_kept(
 	uint64_t key,
 	uint64_t rest)
 {
-	struct layout_kept_width *record;
+	struct layout_kept_width held;
+	int found;
 	int unread;
 	int index;
 
 	/* Measured under the same sizes. */
-	for (index = 0; index < 2; index++) {
-		record = &box->max_content.kept[index];
-		if (record->known && record->key == key) {
-			box->max_content.last = index;
-			return 1;
-		}
+	found = -1;
+	for (index = 0; index < LAYOUT_KEPT_WIDTHS && found < 0; index++) {
+		if (box->max_content[index].known && box->max_content[index].key == key)
+			found = index;
 	}
 
-	/* Measured under other heights. */
-	for (index = 0; index < 2; index++) {
-		record = &box->max_content.kept[index];
-		if (!record->known || record->rest != rest)
+	/* Measured under other heights: the content is walked once for all that were. */
+	for (index = 0; index < LAYOUT_KEPT_WIDTHS && found < 0; index++) {
+		if (!box->max_content[index].known || box->max_content[index].rest != rest)
 			continue;
 		unread = position_height_unread(tree, box);
 		if (!unread)
 			return 0;
-		record->key = key;
-		box->max_content.last = index;
-		return 1;
+		found = index;
 	}
 
-	/* Neither. */
-	return 0;
+	/* None. */
+	if (found < 0)
+		return 0;
+
+	/* That one, first and under the key. */
+	held = box->max_content[found];
+	held.key = key;
+	position_keep_max_content(box, &held, found);
+	return 1;
+}
+
+/* Puts a max-content width first among those a box keeps, moving the ones before a place back by one, over what was in that place. */
+static void
+position_keep_max_content(
+	struct layout_box *box,
+	const struct layout_kept_width *held,
+	int place)
+{
+	int index;
+
+	/* The ones before it, the last first. */
+	for (index = place; index > 0; index--)
+		box->max_content[index] = box->max_content[index - 1];
+
+	/* The width itself. */
+	box->max_content[0] = *held;
 }
 
 /*
@@ -1985,7 +2004,7 @@ position_float_border(
 	}
 
 	/* The content: the width it was given in pixels, the one it was measured with, or else what it needs now. */
-	kept = &child->max_content.kept[child->max_content.last];
+	kept = &child->max_content[0];
 	if (child->style->width.unit == CSS_UNIT_PX) {
 		width = layout_from_px(child->style->width.value);
 		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
