@@ -202,6 +202,13 @@ layout_line_room(
 	layout_unit *left,
 	layout_unit *right)
 {
+	/* A block laid out without a limit is measured: its lines are as long as their content, whatever floats are beside them. */
+	if (width >= LAYOUT_MEASURE_ROOM) {
+		*left = 0;
+		*right = width;
+		return;
+	}
+
 	/* The room a float would have, except that a float's shape takes the place of its margin box. */
 	float_room(tree, top, bottom, width, 1, left, right);
 }
