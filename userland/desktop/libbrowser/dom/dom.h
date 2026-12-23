@@ -299,7 +299,8 @@ enum dom_control_kind {
 	DOM_CONTROL_RADIO,
 	DOM_CONTROL_HIDDEN,
 	DOM_CONTROL_TEXTAREA,
-	DOM_CONTROL_SELECT
+	DOM_CONTROL_SELECT,
+	DOM_CONTROL_RANGE
 };
 
 /*
@@ -1274,6 +1275,16 @@ struct dom_element *dom_form_default_button(const struct dom_element *form);
 
 /* The value sanitization of an input by its type, all but that of a color (sanitize.c). */
 int dom_input_sanitize(const struct dom_element *element, struct wb_units *units);
+
+/* What a range input's value moves in: its ends (the maximum never below the minimum), its step (0: any) and the number its steps are counted from. */
+struct dom_range {
+	double minimum;
+	double maximum;
+	double step;
+	double base;
+};
+int dom_input_range(const struct dom_element *element, struct dom_range *range);
+int dom_input_range_ratio(struct dom_element *element, double *ratio);
 
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);

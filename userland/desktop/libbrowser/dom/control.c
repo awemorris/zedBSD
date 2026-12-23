@@ -51,6 +51,7 @@ static const struct control_type control_types[] = {
     {"checkbox", DOM_CONTROL_CHECKBOX},
     {"radio", DOM_CONTROL_RADIO},
     {"hidden", DOM_CONTROL_HIDDEN},
+    {"range", DOM_CONTROL_RANGE},
     {NULL, DOM_CONTROL_NONE}};
 
 static int control_equal_folded(const struct vm_string *string, const char *ascii);
