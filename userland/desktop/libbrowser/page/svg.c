@@ -110,6 +110,9 @@
 /* The longest paint server id kept (the text of its url() after the #; a space stands for a reference with no id). */
 #define SVG_REF_MAX		64
 
+/* The most units of a font-family list that are read (with the size put before it). */
+#define SVG_FAMILIES_UNITS	256U
+
 /* A fill rule. */
 enum svg_rule {
 	SVG_NONZERO,
@@ -461,6 +464,7 @@ static int svg_parse_color(const char *text, uint32_t *color, int *none, int *cu
 static void svg_style_apply(struct svg_style *style, struct dom_document *document, const char *name, const char *value);
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
 static int svg_root_skips(const char *name);
+static void svg_family_parse(const char *value, int *monospace);
 static void svg_baseline_parse(const char *value, int alignment, enum svg_baseline *baseline);
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
@@ -3337,7 +3341,7 @@ svg_style_apply(
 		else if (svg_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f)
 			style->font_weight = (int)number;
 	} else if (strcmp(name, "font-family") == 0) {
-		style->monospace = strstr(value, "monospace") != NULL;
+		svg_family_parse(value, &style->monospace);
 	} else if (strcmp(name, "text-anchor") == 0) {
 		if (strncmp(value, "middle", 6) == 0)
 			style->anchor = 1;
@@ -3353,6 +3357,38 @@ svg_style_apply(
 		else if (strncmp(value, "hidden", 6) == 0 || strncmp(value, "collapse", 8) == 0)
 			style->invisible = 1;
 	}
+}
+
+/*
+ * Reads a font-family list into whether its text is drawn with the monospace
+ * face: the first family the system has a face for decides, as in a canvas's
+ * font.  inherit, and a value that is not a list, leave it.
+ */
+static void
+svg_family_parse(
+	const char *value,
+	int *monospace)
+{
+	static const char size[] = "16px ";
+	struct css_canvas_font font;
+	uint16_t units[SVG_FAMILIES_UNITS];
+	size_t length;
+	int error;
+
+	/* The parent's. */
+	if (strcmp(value, "inherit") == 0 || strcmp(value, "unset") == 0)
+		return;
+
+	/* A font shorthand of the list, without the !important a declaration may end with. */
+	for (length = 0; size[length] != '\0'; length++)
+		units[length] = (unsigned char)size[length];
+	for (; *value != '\0' && *value != '!' && length < SVG_FAMILIES_UNITS; value++) {
+		units[length] = (unsigned char)*value;
+		length++;
+	}
+	error = css_canvas_font(units, length, 16.0f, 16.0f, &font);
+	if (error == 0)
+		*monospace = font.monospace;
 }
 
 /*
