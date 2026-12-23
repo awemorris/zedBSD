@@ -319,6 +319,9 @@ struct bind_scroll_pending {
 /* How many BarProp attributes a Window has: locationbar, menubar, personalbar, scrollbars, statusbar and toolbar. */
 #define BIND_BAR_PROPS	6
 
+/* How many window states told by the program wait for the hook (PAGE then NONE at once are both given). */
+#define BIND_FULLSCREEN_TOLD 4
+
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -613,6 +616,19 @@ struct bind_window {
 	struct vm_cell *media_query_hook;
 	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
 	struct vm_cell *viewport_hook;
+	/* The prelude's function of the fullscreen elements (NULL until the prelude sets it): it takes the window's states, fires the events, and is told a document is left. */
+	struct vm_cell *fullscreen_hook;
+	/* What the script asks of the window's full screen and the view has not taken yet: 0 nothing, 1 go fullscreen, 2 leave it. */
+	int fullscreen_request;
+	/* Whether an enter the view took is not answered yet (the program has not told PAGE or REFUSED). */
+	int fullscreen_asking;
+	/* The window's state the program told last, but for a refusal, which changes nothing (an enum browser_fullscreen). */
+	int fullscreen_state;
+	/* The states the program told that the hook has not had, oldest first: a full list has its last replaced. */
+	int fullscreen_told[BIND_FULLSCREEN_TOLD];
+	unsigned fullscreen_told_count;
+	/* Whether fullscreen events wait for the next rendering update. */
+	int fullscreen_events;
 	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
 	struct vm_cell *media_hook;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */

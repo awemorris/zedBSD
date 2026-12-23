@@ -1691,6 +1691,15 @@ page_set_window_opener(
 	page->window_opener = opens;
 }
 
+/* Says whether the program can make its window fullscreen for the page's requests. */
+void
+page_set_program_fullscreen(
+	struct page *page,
+	int able)
+{
+	page->program_fullscreen = able;
+}
+
 /* Gives the page the program's authenticators (the calls and what they get back); NULL calls: none. */
 void
 page_set_authenticator(

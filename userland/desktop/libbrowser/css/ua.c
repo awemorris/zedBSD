@@ -42,6 +42,12 @@ const char css_user_agent_sheet[] =
 	"dialog::backdrop, [popover]::backdrop { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; }\n"
 	"dialog::backdrop { background-color: rgba(0, 0, 0, 0.1); }\n"
 	"[popover]:not(:modal)::backdrop { pointer-events: none !important; }\n"
+	/* A fullscreen element fills the viewport over a black backdrop; the document element, which fills it already, is left as it is. */
+	":not(:root):fullscreen { position: fixed !important; top: 0 !important; right: 0 !important; bottom: 0 !important; left: 0 !important;"
+	" margin: 0 !important; box-sizing: border-box !important; min-width: 0 !important; max-width: none !important; min-height: 0 !important;"
+	" max-height: none !important; width: 100% !important; height: 100% !important; transform: none !important; object-fit: contain; }\n"
+	"iframe:fullscreen { border: none !important; padding: 0 !important; }\n"
+	":not(:root):fullscreen::backdrop { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; background-color: black; }\n"
 	"li { display: list-item; }\n"
 	"details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside; }\n"
 	"details[open] > summary:first-of-type { list-style-type: disclosure-open; }\n"

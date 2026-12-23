@@ -11808,10 +11808,12 @@ cascade_pseudo_class(
 		return element->node.document->target == &element->node;
 	case CSS_PSEUDO_POPOVER_OPEN:
 		/* A popover that is showing (a modal dialog is in the top layer too, but is no popover). */
-		return element->popover_open != 0 && !element->dialog_modal;
+		return element->popover_open != 0 && !element->dialog_modal && !element->fullscreen;
 	case CSS_PSEUDO_MODAL:
 		/* A dialog shown as a modal one. */
 		return element->popover_open != 0 && element->dialog_modal;
+	case CSS_PSEUDO_FULLSCREEN:
+		return element->fullscreen == 1;
 	case CSS_PSEUDO_OPEN:
 		/* A details or dialog element with its open attribute (no picker of a select or an input is shown as open). */
 		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG))
@@ -25912,7 +25914,8 @@ cascade_state_scope(
 	uint64_t pseudos;
 
 	/* The states of any element, then those of a control and of an option. */
-	pseudos = ((uint64_t)1 << CSS_PSEUDO_DEFINED) | ((uint64_t)1 << CSS_PSEUDO_POPOVER_OPEN) | ((uint64_t)1 << CSS_PSEUDO_MODAL);
+	pseudos = ((uint64_t)1 << CSS_PSEUDO_DEFINED) | ((uint64_t)1 << CSS_PSEUDO_POPOVER_OPEN) | ((uint64_t)1 << CSS_PSEUDO_MODAL) |
+	    ((uint64_t)1 << CSS_PSEUDO_FULLSCREEN);
 	if (element->ns == DOM_NS_HTML) {
 		if (element->tag == DOM_TAG_SELECT)
 			return 1;
