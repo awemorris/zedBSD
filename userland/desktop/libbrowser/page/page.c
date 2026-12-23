@@ -131,6 +131,7 @@ static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
 static void page_touch_actions_scan(struct page *page);
 static int page_layout_verify(struct page *page, const struct page_layout_args *args, struct layout_tree *ours, int paint, int *replaced);
+static int page_unskip_work(void *argument);
 static int page_layout_whole(struct page *page, const struct page_layout_args *args, struct layout_tree *given, int serial, struct layout_tree *whole, struct css_engine **made);
 static int page_layout_parallel_verify(struct page *page, const struct page_layout_args *args);
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
@@ -393,6 +394,8 @@ page_destroy(
 		layout_release(&page->previous_layout);
 	if (page->child_tree_on)
 		layout_release(&page->child_tree);
+	if (page->unskipped_on)
+		layout_release(&page->unskipped_tree);
 	if (page->transition_on)
 		layout_transition_release(&page->transition);
 	if (page->text_open)
@@ -1975,6 +1978,50 @@ page_lend_layout(
 	return 0;
 }
 
+/*
+ * Lays the document out into a tree of the caller's with the content of the boxes whose content-visibility is hidden made
+ * too, at the page's viewport and scroll, with an engine that kept nothing (made apart: page->css stays what it was, and
+ * nothing the page's engine calls back on is told of the styles the hidden content gets).  The tree answers what a script
+ * asks of a node in skipped content; it is not painted.  Reports 0 or the error (nothing is left then).
+ */
+int
+page_lend_layout_unskipped(
+	struct page *page,
+	struct layout_tree *tree)
+{
+	struct page_tree_args args;
+	struct css_engine *fresh;
+	struct css_engine *live;
+	int error;
+
+	/* The engine that kept nothing, standing for the page's while the tree is made. */
+	fresh = NULL;
+	error = page_engine_fresh(page, &fresh);
+	if (error != 0) {
+		css_engine_destroy(fresh);
+		return error;
+	}
+	live = page->css;
+	page->css = fresh;
+	memset(tree, 0, sizeof(*tree));
+	args.page = page;
+	args.tree = tree;
+	args.engine = fresh;
+	args.document = page->document;
+	args.width = page->viewport_width;
+	args.height = page->viewport_height;
+	args.scroll_x = layout_from_px((float)page->scroll_x);
+	args.scroll_y = layout_from_px((float)page->scroll_y);
+	args.transition = page->transition_on ? &page->transition : NULL;
+	error = page_lend(page, page_unskip_work, &args);
+	page->css = live;
+	page_images_engine_moved(page, fresh, page->css);
+	if (error != 0)
+		layout_release(tree);
+	css_engine_destroy(fresh);
+	return error;
+}
+
 /* Paints a laid out tree into a list of the caller's, on the style thread; reports 0 or paint_build's error. */
 int
 page_lend_paint(
@@ -2647,6 +2694,22 @@ page_layout_verify(
 
 	/* Succeeded: the tree is the whole one's equal. */
 	return 0;
+}
+
+/* Lays a document out into a tree with the content of the boxes with content-visibility hidden made (a work lent by page_lend_layout_unskipped). */
+static int
+page_unskip_work(
+	void *argument)
+{
+	struct page_tree_args *args;
+	int error;
+
+	args = argument;
+	layout_serial_enter();
+	error = layout_build_unskipped(args->tree, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url, args->page, args->width, args->height,
+	    args->scroll_x, args->scroll_y, args->transition);
+	layout_serial_leave();
+	return error;
 }
 
 /* Lays a document out into a tree (a work lent by page_lend_layout). */

@@ -147,6 +147,9 @@ static int geometry_layout(struct page *page);
 static int geometry_layout_whole(struct page *page);
 static int geometry_layout_as(struct page *page, int frames_too);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
+static int geometry_skipped(struct page *page, struct dom_node *node);
+static const struct layout_tree *geometry_unskipped_tree(struct page *page);
+static const struct layout_box *geometry_unskipped_lookup(void *context, const struct dom_node *node);
 static int geometry_own_place(const struct layout_box *box);
 static void geometry_edges(const struct layout_box *box, layout_unit margin[4], layout_unit padding[4]);
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
@@ -265,6 +268,7 @@ geometry_node_box(
 	int scroll)
 {
 	const struct layout_box *first;
+	const struct layout_tree *tree;
 	struct dom_node *select;
 	int laid_out;
 	int found;
@@ -300,6 +304,14 @@ geometry_node_box(
 	select = first == NULL ? geometry_list_select(node) : NULL;
 	if (select != NULL && geometry_list_row(&page->layout, geometry_first_box(page, select), select, node, box))
 		return 1;
+
+	/* A node in skipped content is measured in the layout that has its content made. */
+	if (first == NULL && geometry_skipped(page, node)) {
+		tree = geometry_unskipped_tree(page);
+		first = tree != NULL ? layout_box_of(tree, node) : NULL;
+		if (first != NULL)
+			return geometry_tree_box(tree, first, node, box, scroll);
+	}
 
 	/* A successful layout distinguishes absent boxes from unavailable geometry. */
 	if (first == NULL)
@@ -967,6 +979,7 @@ page_node_rects(
 	struct layout_rect local[64];
 	struct layout_rect *lines;
 	const struct layout_box *first;
+	const struct layout_tree *tree;
 	size_t found;
 	size_t written;
 	size_t index;
@@ -977,6 +990,11 @@ page_node_rects(
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
 	first = geometry_first_box(page, node);
+	tree = &page->layout;
+	if (first == NULL && geometry_skipped(page, node)) {
+		tree = geometry_unskipped_tree(page);
+		first = tree != NULL ? layout_box_of(tree, node) : NULL;
+	}
 	if (first == NULL || first->kind == LAYOUT_REPLACED || geometry_own_place(first))
 		return 0;
 
@@ -987,7 +1005,7 @@ page_node_rects(
 		if (lines == NULL)
 			return 0;
 	}
-	found = layout_node_line_rects(&page->layout, first, node, lines, max);
+	found = layout_node_line_rects(tree, first, node, lines, max);
 	if (found == 0) {
 		if (lines != local)
 			free(lines);
@@ -1086,6 +1104,7 @@ page_text_rects(
 	struct layout_rect local[64];
 	struct layout_rect *lines;
 	struct layout_finder find;
+	const struct layout_tree *tree;
 	size_t found;
 	size_t index;
 
@@ -1105,6 +1124,16 @@ page_text_rects(
 	find.lookup = geometry_box_lookup;
 	find.context = page;
 	found = layout_text_rects(&page->layout, &find, node, start, end, lines, max);
+
+	/* A text in skipped content is measured in the layout that has its content made. */
+	if (found == 0 && geometry_skipped(page, node)) {
+		tree = geometry_unskipped_tree(page);
+		if (tree != NULL) {
+			find.lookup = geometry_unskipped_lookup;
+			find.context = (void *)tree;
+			found = layout_text_rects(tree, &find, node, start, end, lines, max);
+		}
+	}
 	if (found == 0) {
 		if (lines != local)
 			free(lines);
@@ -3161,6 +3190,81 @@ geometry_box_lookup(
 	const struct dom_node *node)
 {
 	return geometry_first_box(context, node);
+}
+
+/* Finds a node's box in the layout that has the content of the skipped boxes made, which is the context. */
+static const struct layout_box *
+geometry_unskipped_lookup(
+	void *context,
+	const struct dom_node *node)
+{
+	return layout_box_of(context, node);
+}
+
+/*
+ * Tells whether a node has no box because it is in skipped content: its nearest ancestor with a box has content-visibility
+ * hidden, or is a details element whose content (the box of its ::details-content, which has no node) is.  A node with no
+ * box otherwise (in an svg, display: contents, under no display) is not.
+ */
+static int
+geometry_skipped(
+	struct page *page,
+	struct dom_node *node)
+{
+	const struct layout_box *above;
+	const struct layout_box *child;
+	struct dom_node *walk;
+	int depth;
+
+	walk = node->type == DOM_ELEMENT ? node : dom_flat_parent(node);
+	for (depth = 0; walk != NULL && depth < LAYOUT_DEPTH_MAX; depth++, walk = dom_flat_parent(walk)) {
+		above = geometry_first_box(page, walk);
+		if (above == NULL)
+			continue;
+		if (above->style != NULL && above->style->content_visibility == 2)
+			return 1;
+		for (child = above->first_child; child != NULL; child = child->next) {
+			if (child->node == NULL && child->style != NULL && child->style->content_visibility == 2)
+				return 1;
+		}
+		return 0;
+	}
+	return 0;
+}
+
+/*
+ * Gives the layout of the document with the content of the boxes with content-visibility hidden made (NULL: none could be
+ * made, or a layout is being made or read that must not move).  The page keeps it while its layout, its document and
+ * its scroll are as they were; the layout of the page itself is not touched.
+ */
+static const struct layout_tree *
+geometry_unskipped_tree(
+	struct page *page)
+{
+	layout_unit scroll_x;
+	layout_unit scroll_y;
+
+	if (page->gate_verifying || page->painting != 0 || page->laying_out || !page->laid_out)
+		return NULL;
+	scroll_x = layout_from_px((float)page->scroll_x);
+	scroll_y = layout_from_px((float)page->scroll_y);
+	if (page->unskipped_on && page->unskipped_document == page->document && page->unskipped_serial == page->layout_serial &&
+	    page->unskipped_generation == page->document->generation && page->unskipped_scroll_x == scroll_x &&
+	    page->unskipped_scroll_y == scroll_y)
+		return &page->unskipped_tree;
+	if (page->unskipped_on) {
+		layout_release(&page->unskipped_tree);
+		page->unskipped_on = 0;
+	}
+	if (page_lend_layout_unskipped(page, &page->unskipped_tree) != 0)
+		return NULL;
+	page->unskipped_on = 1;
+	page->unskipped_document = page->document;
+	page->unskipped_serial = page->layout_serial;
+	page->unskipped_generation = page->document->generation;
+	page->unskipped_scroll_x = scroll_x;
+	page->unskipped_scroll_y = scroll_y;
+	return &page->unskipped_tree;
 }
 
 /* Tells whether a node of the page's own document has a box in the layout, by the box index. */

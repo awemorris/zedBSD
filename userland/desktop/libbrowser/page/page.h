@@ -818,6 +818,18 @@ struct page {
 	uint32_t child_tree_images;
 	uint32_t child_tree_images_whole;
 	uint32_t child_tree_fonts;
+	/*
+	 * The layout geometry made with the content of the boxes with content-visibility hidden made too (geometry.c), to
+	 * answer what a script asks of a node in skipped content, kept while the page's layout, the document and the scroll are as
+	 * they were.
+	 */
+	struct layout_tree unskipped_tree;
+	int unskipped_on;
+	uint32_t unskipped_serial;
+	uint32_t unskipped_generation;
+	struct dom_document *unskipped_document;
+	layout_unit unskipped_scroll_x;
+	layout_unit unskipped_scroll_y;
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
 	uint32_t box_index_serial;
@@ -904,6 +916,7 @@ int page_dump_style(struct page *page, struct wb_buffer *out);
 int page_open_fonts(struct page *page, const struct text_font_paths *paths);
 int page_layout(struct page *page, int width, int height);
 int page_lend(struct page *page, vm_lend_work work, void *argument);
+int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree);
 int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_engine *engine, struct dom_document *document, int width, int height,
     layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);

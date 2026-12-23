@@ -132,7 +132,7 @@ static void box_static_line(const struct layout_box *block, struct layout_box *c
 static int box_static_within(const struct layout_box *box, const struct layout_box *outer, const struct layout_box *block);
 static int box_line_right(const struct layout_line *line, const struct layout_box *block, layout_unit *right);
 static layout_unit box_empty_line_start(const struct layout_box *block, int first, int *end);
-static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
+static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
 static uint64_t box_serial;
@@ -163,7 +163,8 @@ box_build_tree(
 	int height,
 	layout_unit scroll_x,
 	layout_unit scroll_y,
-	const struct layout_transition *transition)
+	const struct layout_transition *transition,
+	int unskip)
 {
 	struct dom_node *node;
 	struct layout_box *root;
@@ -197,6 +198,7 @@ box_build_tree(
 	tree->containing_height_definite = 1;
 	tree->serial = portable_atomic_add_fetch(&box_serial, 1, PORTABLE_RELAXED);
 	tree->cached = cached || previous != NULL;
+	tree->unskip = (unsigned char)unskip;
 	tree->trace = layout_trace_enabled();
 	tree->construct_profile = layout_profile_on();
 	if (previous != NULL && !css_engine_orders_content(css))
@@ -369,7 +371,7 @@ layout_build_reusing(
 		previous->stack_kept = 0;
 
 	/* The tree, then the index of the previous one goes. */
-	error = box_build_tree(tree, previous, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition);
+	error = box_build_tree(tree, previous, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0);
 	layout_reuse_close(tree);
 
 	/* The boxes taken are the tree's own now. */
@@ -377,6 +379,35 @@ layout_build_reusing(
 		(void)layout_reuse_adopt(tree, previous);
 
 	/* What the tree holds is counted (for a tree built and released, as for one that failed: layout_release gives it back). */
+	tree->stats_bytes = wb_arena_bytes(&tree->arena);
+	wb_stats_memory_add(WB_MEMORY_LAYOUT, (int64_t)tree->stats_bytes);
+	return error;
+}
+
+/*
+ * Builds and lays out the box tree of a document as layout_build does, with the content of the boxes whose
+ * content-visibility is hidden made too, each such box laid out as a contained one: the tree answers what a script
+ * asks of a node inside skipped content, and is not painted.
+ */
+int
+layout_build_unskipped(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct text_system *text,
+	struct dom_document *document,
+	layout_image_lookup image_lookup,
+	layout_url_lookup url_lookup,
+	void *image_context,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	const struct layout_transition *transition)
+{
+	int error;
+
+	error = box_build_tree(tree, NULL, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 1);
+	layout_reuse_close(tree);
 	tree->stats_bytes = wb_arena_bytes(&tree->arena);
 	wb_stats_memory_add(WB_MEMORY_LAYOUT, (int64_t)tree->stats_bytes);
 	return error;
@@ -2104,8 +2135,11 @@ box_build_element(
 
 	/* The content of a box with content-visibility hidden is skipped: the box has no children, as if it were size-contained. */
 	if (box->style->content_visibility == 2 && parent != NULL) {
-		error = 0;
-		goto done;
+		if (!tree->unskip) {
+			error = 0;
+			goto done;
+		}
+		box->unskipped = 1;
 	}
 
 	/* The styles of the root's descendants are computed ahead, before anything of theirs is asked for. */
@@ -2129,7 +2163,7 @@ box_build_element(
 		error = box_details_style(css, element, box, &content);
 	if (error != 0)
 		goto done;
-	if (!is_bare && content != NULL && (content->display == CSS_DISPLAY_NONE || content->content_visibility == 2)) {
+	if (!is_bare && content != NULL && (content->display == CSS_DISPLAY_NONE || (content->content_visibility == 2 && !tree->unskip))) {
 		/* A details element whose ::details-content hides its content (a closed one, by the user agent's sheet) has boxes only for its first summary. */
 		for (child = element->node.first_child; child != NULL; child = child->next) {
 			if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_SUMMARY)) {
@@ -2464,6 +2498,8 @@ box_details_content(
 		}
 		child = next;
 	}
+	if (tree->unskip && style->content_visibility == 2)
+		wrapper->unskipped = 1;
 	box_append(box, wrapper);
 	wrapper->children_inline = 0;
 	error = box_fix_children(tree, wrapper);
