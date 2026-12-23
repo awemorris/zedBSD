@@ -1315,6 +1315,66 @@ tre_parse(tre_parse_ctx_t *ctx)
 */
 
 /*
+ * Makes every chain of catenations lean to the right: (ab)c becomes a(bc).
+ *
+ * The tag at the boundary of a catenation is compared before the tags inside
+ * its two children.  With the chain leaning to the right the boundary after
+ * the first item is therefore compared first, then the one after the second,
+ * which is the POSIX rule that each subpattern, from left to right, takes the
+ * longest string it can.  A marked catenation is a subexpression with a
+ * boundary of its own, so it stays one item of the chain.
+ */
+static reg_errcode_t
+tre_lean_right(tre_stack_t *stack, tre_ast_node_t *tree)
+{
+	int bottom;
+
+	/* Visits every node of the tree, each parent before its children. */
+	bottom = tre_stack_num_objects(stack);
+	STACK_PUSHR(stack, voidptr, tree);
+	while (tre_stack_num_objects(stack) > bottom) {
+		tre_ast_node_t *node, *inner;
+		tre_catenation_t *outer_cat, *inner_cat;
+		tre_union_t *uni;
+		tre_iteration_t *iter;
+
+		node = tre_stack_pop_voidptr(stack);
+		switch (node->type) {
+		case CATENATION:
+			/* Moves the last item of the left chain over to the right, until one item is left there. */
+			outer_cat = node->obj;
+			inner = outer_cat->left;
+			while (inner->type == CATENATION && inner->submatch_id < 0) {
+				inner_cat = inner->obj;
+				outer_cat->left = inner_cat->left;
+				inner_cat->left = inner_cat->right;
+				inner_cat->right = outer_cat->right;
+				inner->num_submatches = inner_cat->left->num_submatches + inner_cat->right->num_submatches;
+				outer_cat->right = inner;
+				inner = outer_cat->left;
+			}
+
+			STACK_PUSHR(stack, voidptr, outer_cat->right);
+			STACK_PUSHR(stack, voidptr, outer_cat->left);
+			break;
+		case UNION:
+			uni = node->obj;
+			STACK_PUSHR(stack, voidptr, uni->right);
+			STACK_PUSHR(stack, voidptr, uni->left);
+			break;
+		case ITERATION:
+			iter = node->obj;
+			STACK_PUSHR(stack, voidptr, iter->arg);
+			break;
+		default:
+			break;
+		}
+	}
+
+	return REG_OK;
+}
+
+/*
   Algorithms to setup tags so that submatch addressing can be done.
 */
 
@@ -1909,6 +1969,323 @@ tre_add_tags(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree,
 }
 
 /*
+ * The tags of the POSIX rule.
+ *
+ * XBD 9.1 asks that, inside the leftmost and longest match, each subpattern
+ * from left to right takes the longest string it can, and that an empty
+ * string counts as longer than no match.  Two paths that reach one state are
+ * compared tag by tag in the order of the numbers, so the numbers follow the
+ * tree from the top down and from the left to the right:
+ *
+ *  - Tag 0 is the start of the match; the smallest wins.
+ *  - A boundary tag stands between two items of a catenation.  It is numbered
+ *    before the tags inside either item, and the largest wins.
+ *  - A branch tag stands before the left branch of an alternation.  It is
+ *    unset on the other branch, so the left branch wins between two branches
+ *    that end at the same place.
+ *  - A round tag stands before the operand of a repetition.  It does not hold
+ *    a position but a rank of the ends of all rounds so far (regexec.c keeps
+ *    it), and the path whose first different round is longer wins.  A new
+ *    round unsets the tags inside the operand, whose numbers follow its own.
+ *
+ * A subexpression starts at the last tag before it and ends at the first one
+ * after it.  Where a branch or a round can leave it out, its start has a tag
+ * of its own, which is then unset.
+ */
+
+/* No tag stands at the start of an item, and nothing inside the item asks for one. */
+#define TAG_NONE (-2)
+
+/* The end of the item is the end of the whole match, which needs no tag. */
+#define TAG_END (-1)
+
+/* How much a pattern without subexpressions can take. */
+typedef enum {
+	WIDTH_FIXED,	/* one length: a character, an assertion, or a fixed number of characters */
+	WIDTH_SIMPLE,	/* a repetition of one character */
+	WIDTH_OTHER	/* anything else */
+} tre_width_t;
+
+/* Tells how much a pattern without subexpressions can take. */
+static tre_width_t
+tre_node_width(tre_ast_node_t *node)
+{
+	tre_literal_t *lit;
+	tre_union_t *uni;
+	tre_iteration_t *iter;
+	tre_width_t width;
+
+	/* A bracket expression is an alternation of characters. */
+	while (node->type == UNION) {
+		uni = node->obj;
+		width = tre_node_width(uni->right);
+		if (width != WIDTH_FIXED)
+			return WIDTH_OTHER;
+
+		node = uni->left;
+	}
+
+	if (node->type == LITERAL) {
+		lit = node->obj;
+		if (IS_BACKREF(lit))
+			return WIDTH_OTHER;
+
+		return WIDTH_FIXED;
+	}
+
+	/* A repetition is simple when it repeats one character. */
+	if (node->type == ITERATION) {
+		iter = node->obj;
+		if (iter->arg->type == ITERATION)
+			return WIDTH_OTHER;
+
+		width = tre_node_width(iter->arg);
+		if (width != WIDTH_FIXED)
+			return WIDTH_OTHER;
+		if (iter->min == iter->max)
+			return WIDTH_FIXED;
+
+		return WIDTH_SIMPLE;
+	}
+
+	/* A collating element of several characters, for example. */
+	return WIDTH_OTHER;
+}
+
+/* Tells whether a subexpression starts where the node starts, so that the start needs a tag. */
+static int
+tre_needs_start(tre_ast_node_t *node)
+{
+	tre_catenation_t *cat;
+
+	/* Goes down the first items; repetitions and alternations tag their operands themselves. */
+	while (node->submatch_id < 0) {
+		if (node->type != CATENATION)
+			return 0;
+
+		cat = node->obj;
+		node = cat->left;
+	}
+
+	return 1;
+}
+
+/* Tells whether the boundary between two items of a catenation needs a tag; loose says that the place of the start of left can vary since the last tag. */
+static int
+tre_needs_boundary(tre_ast_node_t *left, tre_ast_node_t *right, int loose)
+{
+	tre_catenation_t *cat;
+	tre_width_t width;
+	int needed;
+
+	/* The end of a subexpression, or the start of one. */
+	if (left->num_submatches > 0)
+		return 1;
+	needed = tre_needs_start(right);
+	if (needed)
+		return 1;
+
+	/* Without variation there is nothing to choose. */
+	if (!loose)
+		return 0;
+
+	/*
+	 * In a run of repetitions of single characters, taking the most from
+	 * left to right also takes the most in all, so one tag after the run is
+	 * enough.
+	 */
+	width = tre_node_width(left);
+	if (width == WIDTH_OTHER)
+		return 1;
+	if (right->type == CATENATION && right->submatch_id < 0) {
+		cat = right->obj;
+		right = cat->left;
+	}
+	if (right->num_submatches > 0)
+		return 1;
+	width = tre_node_width(right);
+
+	return width == WIDTH_OTHER;
+}
+
+/* Puts a tag before *node and moves *node to what follows the tag.  Without mem it only counts the tag. */
+static reg_errcode_t
+tre_tag_before(tre_mem_t mem, tre_tnfa_t *tnfa, tre_ast_node_t **node, tre_tag_direction_t direction, int *tag)
+{
+	tre_ast_node_t *inner;
+	reg_errcode_t status;
+
+	*tag = tnfa->num_tags;
+	tnfa->num_tags++;
+	if (mem == NULL)
+		return REG_OK;
+
+	/* The node becomes the catenation of the tag and of what it was. */
+	tnfa->tag_directions[*tag] = direction;
+	status = tre_add_tag_left(mem, *node, *tag);
+	if (status != REG_OK)
+		return status;
+
+	/* What follows the tag is still the marked item. */
+	inner = ((tre_catenation_t *)(*node)->obj)->right;
+	inner->submatch_id = (*node)->submatch_id;
+	inner->num_submatches = (*node)->num_submatches;
+	*node = inner;
+	return REG_OK;
+}
+
+/*
+ * Tags the items of node, which starts at the tag start and ends at the tag
+ * end, and gives the subexpressions in it their tags.  Without mem it only
+ * counts the tags; both passes make the same choices.
+ */
+static reg_errcode_t
+tre_tag_node(tre_mem_t mem, tre_tnfa_t *tnfa, tre_ast_node_t *node, int start, int end)
+{
+	tre_catenation_t *cat;
+	tre_union_t *uni;
+	tre_iteration_t *iter;
+	tre_ast_node_t *left, *right;
+	tre_width_t width;
+	reg_errcode_t status;
+	int inside, loose, needed, tag;
+
+	/* Goes on with the right side of a catenation or an alternation, which can be a long chain. */
+	loose = 0;
+	for (;;) {
+		/* Takes the start and the end of a subexpression. */
+		inside = node->num_submatches;
+		if (node->submatch_id >= 0) {
+			inside--;
+			if (mem != NULL) {
+				tnfa->submatch_data[node->submatch_id].so_tag = start;
+				tnfa->submatch_data[node->submatch_id].eo_tag = end;
+			}
+		}
+
+		/* What has no subexpression inside has nothing to choose either. */
+		if (inside == 0)
+			return REG_OK;
+
+		switch (node->type) {
+		case CATENATION:
+			cat = node->obj;
+			left = cat->left;
+			right = cat->right;
+			width = tre_node_width(left);
+			if (width != WIDTH_FIXED)
+				loose = 1;
+
+			/* Without a tag of its own, the boundary is not where a subexpression starts or ends. */
+			tag = TAG_NONE;
+			needed = tre_needs_boundary(left, right, loose);
+			if (needed) {
+				status = tre_tag_before(mem, tnfa, &right, TRE_TAG_MAXIMIZE, &tag);
+				if (status != REG_OK)
+					return status;
+
+				loose = 0;
+			}
+
+			status = tre_tag_node(mem, tnfa, left, start, tag);
+			if (status != REG_OK)
+				return status;
+
+			start = tag;
+			node = right;
+			break;
+		case UNION:
+			uni = node->obj;
+			left = uni->left;
+			right = uni->right;
+			status = tre_tag_before(mem, tnfa, &left, TRE_TAG_MAXIMIZE, &tag);
+			if (status != REG_OK)
+				return status;
+			status = tre_tag_node(mem, tnfa, left, tag, end);
+			if (status != REG_OK)
+				return status;
+
+			/* The right branch needs a start of its own only for a subexpression. */
+			start = TAG_NONE;
+			needed = tre_needs_start(right);
+			if (needed) {
+				status = tre_tag_before(mem, tnfa, &right, TRE_TAG_MAXIMIZE, &start);
+				if (status != REG_OK)
+					return status;
+			}
+
+			loose = 0;
+			node = right;
+			break;
+		case ITERATION:
+			iter = node->obj;
+			left = iter->arg;
+
+			/* One round at most has no history. */
+			tag = TAG_NONE;
+			if (iter->max != 1) {
+				status = tre_tag_before(mem, tnfa, &left, TRE_TAG_MAXIMIZE, &tag);
+				if (status != REG_OK)
+					return status;
+			}
+
+			start = TAG_NONE;
+			needed = tre_needs_start(left);
+			if (needed) {
+				/* The direction only matters where the history is not exact, with back references. */
+				status = tre_tag_before(mem, tnfa, &left, TRE_TAG_MINIMIZE, &start);
+				if (status != REG_OK)
+					return status;
+			}
+
+			status = tre_tag_node(mem, tnfa, left, start, end);
+			if (status != REG_OK)
+				return status;
+
+			/* A new round unsets everything numbered inside the operand. */
+			if (tag != TAG_NONE && mem != NULL) {
+				tnfa->round_ends[tag] = tnfa->num_tags;
+				tnfa->rounds[tnfa->num_rounds] = tag;
+				tnfa->num_rounds++;
+			}
+
+			return REG_OK;
+		default:
+			assert(0);
+			return REG_OK;
+		}
+	}
+}
+
+/* Tags the whole expression.  Without mem it only counts the tags. */
+static reg_errcode_t
+tre_tag_tree(tre_mem_t mem, tre_tnfa_t *tnfa, tre_ast_node_t *tree)
+{
+	reg_errcode_t status;
+	unsigned int i;
+	int start;
+
+	tnfa->num_tags = 0;
+	status = tre_tag_before(mem, tnfa, &tree, TRE_TAG_MINIMIZE, &start);
+	if (status != REG_OK)
+		return status;
+	status = tre_tag_node(mem, tnfa, tree, start, TAG_END);
+	if (status != REG_OK)
+		return status;
+
+	/* The end of the match is known by the number after the last tag. */
+	tnfa->end_tag = tnfa->num_tags;
+	if (mem != NULL) {
+		for (i = 0; i < tnfa->num_submatches; i++) {
+			if (tnfa->submatch_data[i].eo_tag == TAG_END)
+				tnfa->submatch_data[i].eo_tag = tnfa->end_tag;
+		}
+	}
+
+	return REG_OK;
+}
+
+/*
   AST to TNFA compilation routines.
 */
 
@@ -2046,6 +2423,7 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast, int flags,
 			break;
 		}
 	}
+
 	/* The next copy starts after the last position of this one.  Counting
 	   nodes instead is wrong where the original has unused positions, as
 	   after a{0}. */
@@ -2060,7 +2438,7 @@ typedef enum { EXPAND_RECURSE, EXPAND_AFTER_ITER } tre_expand_ast_symbol_t;
    iteration count to a catenated sequence of copies of the node. */
 static reg_errcode_t
 tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
-	       int *position, tre_tag_direction_t *tag_directions)
+	       int *position, tre_tag_direction_t *tag_directions, int minimal)
 {
 	reg_errcode_t status = REG_OK;
 	int bottom = tre_stack_num_objects(stack);
@@ -2145,12 +2523,15 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 				 * node. */
 				for (j = 0; j < iter->min; j++) {
 					tre_ast_node_t *copy;
-					/* Remove tags from all but the last
-					 * copy. */
-					int flags =
-					    ((j + 1 < iter->min)
-						 ? COPY_REMOVE_TAGS
-						 : COPY_MAXIMIZE_FIRST_TAG);
+					/* Each copy is a round and keeps its
+					   tags.  With REG_MINIMAL remove tags
+					   from all but the last copy. */
+					int flags = 0;
+					if (minimal)
+						flags =
+						    ((j + 1 < iter->min)
+							 ? COPY_REMOVE_TAGS
+							 : COPY_MAXIMIZE_FIRST_TAG);
 					pos_add_save = pos_add;
 					status = tre_copy_ast(
 					    mem, stack, iter->arg, flags,
@@ -2179,6 +2560,19 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 								-1, 0);
 					if (seq2 == NULL)
 						return REG_ESPACE;
+					if (!minimal) {
+						/* The minimum is reached, so an
+						   empty round is not wanted. */
+						tre_ast_node_t *none;
+						none = tre_ast_new_literal(
+						    mem, EMPTY, -1, -1);
+						if (none == NULL)
+							return REG_ESPACE;
+						seq2 = tre_ast_new_union(
+						    mem, none, seq2);
+						if (seq2 == NULL)
+							return REG_ESPACE;
+					}
 				} else {
 					for (j = iter->min; j < iter->max;
 					     j++) {
@@ -2199,6 +2593,17 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 							seq2 = copy;
 						if (seq2 == NULL)
 							return REG_ESPACE;
+						if (!minimal && j + 1 == iter->max &&
+						    iter->min == 0) {
+							/* An empty first round is
+							   preferred over none, as
+							   in a repetition. */
+							seq2 = tre_ast_new_iter(
+							    mem, seq2, 0, 1, 0);
+							if (seq2 == NULL)
+								return REG_ESPACE;
+							break;
+						}
 						tmp = tre_ast_new_literal(
 						    mem, EMPTY, -1, -1);
 						if (tmp == NULL)
@@ -2283,9 +2688,72 @@ tre_set_one(tre_mem_t mem, int position, int code_min, int code_max,
 	return new_set;
 }
 
+/*
+ * Drops from a list of tags what does not change the effect of setting them
+ * in order: all but the last of a tag that holds a position, all but the last
+ * few of a round tag, which does not count further, and what a later start of
+ * a round around it unsets.  The list of a path through many empty copies of
+ * an operand is then no longer than the tags, and a round that starts inside
+ * another one of the list finds its tags unset (tre_set_tags() relies on it).
+ */
+static void
+tre_trim_tags(const tre_tnfa_t *tnfa, int *tags)
+{
+	int *marks = tnfa->tag_marks;
+	int count, last, out, base, tag, i;
+
+	if (tags[0] < 0 || tags[1] < 0)
+		return;
+
+	/* For this list the mark of a tag is base and the number of times it
+	   was kept, or base + ROUND_STARTS_MAX when no more is wanted.  The
+	   base grows with every list, so that older marks are below it. */
+	if (marks[tnfa->num_tags] > INT_MAX - 2 * (ROUND_STARTS_MAX + 1))
+		memset(marks, 0, sizeof(*marks) * (tnfa->num_tags + 1));
+	marks[tnfa->num_tags] += ROUND_STARTS_MAX + 1;
+	base = marks[tnfa->num_tags];
+
+	for (count = 0; tags[count] >= 0; count++)
+		;
+
+	/* Builds the new list at the end of the array, from its last tag on. */
+	out = count;
+	for (last = count - 1; last >= 0; last--) {
+		tag = tags[last];
+		if (marks[tag] >= base + ROUND_STARTS_MAX)
+			continue;
+		tags[--out] = tag;
+		if (tnfa->round_ends[tag] == 0) {
+			marks[tag] = base + ROUND_STARTS_MAX;
+			continue;
+		}
+		if (marks[tag] > base) {
+			marks[tag]++;
+			continue;
+		}
+		marks[tag] = base + 1;
+
+		/* What is inside the round is not wanted before it.  The
+		   inside of a marked round has its marks already. */
+		i = tag + 1;
+		while (i < tnfa->round_ends[tag]) {
+			int next = i + 1;
+			if (tnfa->round_ends[i] != 0 && marks[i] > base)
+				next = tnfa->round_ends[i];
+			marks[i] = base + ROUND_STARTS_MAX;
+			i = next;
+		}
+	}
+
+	/* Moves it to the front, with its end mark. */
+	if (out > 0)
+		memmove(tags, tags + out, sizeof(*tags) * (count - out + 1));
+}
+
 static tre_pos_and_tags_t *
-tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
-	      int *tags, int assertions)
+tre_set_union(tre_mem_t mem, const tre_tnfa_t *tnfa,
+	      tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
+	      int *tags, int assertions, int tags_first)
 {
 	int s1, s2, i, j;
 	tre_pos_and_tags_t *new_set;
@@ -2321,12 +2789,20 @@ tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
 			    mem, (sizeof(*new_tags) * (i + num_tags + 1)));
 			if (new_tags == NULL)
 				return NULL;
-			for (j = 0; j < i; j++)
-				new_tags[j] = set1[s1].tags[j];
-			for (i = 0; i < num_tags; i++)
-				new_tags[j + i] = tags[i];
-			new_tags[j + i] = -1;
+			/* The tags are set in the order of the array, and a
+			   round tag unsets others, so the order is that of the
+			   path. */
 			new_set[s1].tags = new_tags;
+			if (tags_first)
+				for (j = 0; j < num_tags; j++)
+					*new_tags++ = tags[j];
+			for (j = 0; j < i; j++)
+				*new_tags++ = set1[s1].tags[j];
+			if (!tags_first)
+				for (j = 0; j < num_tags; j++)
+					*new_tags++ = tags[j];
+			*new_tags = -1;
+			tre_trim_tags(tnfa, new_set[s1].tags);
 		}
 	}
 
@@ -2363,14 +2839,15 @@ tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
    `tags'.   `tags' may be NULL.  If `num_tags_seen' is not NULL, it is
    set to the number of tags seen on the path. */
 static reg_errcode_t
-tre_match_empty(tre_stack_t *stack, tre_ast_node_t *node, int *tags,
+tre_match_empty(tre_stack_t *stack, const tre_tnfa_t *tnfa,
+		tre_ast_node_t *node, int *tags,
 		int *assertions, int *num_tags_seen)
 {
 	tre_literal_t *lit;
 	tre_union_t *uni;
 	tre_catenation_t *cat;
 	tre_iteration_t *iter;
-	int i;
+	int count = 0;
 	int bottom = tre_stack_num_objects(stack);
 	reg_errcode_t status = REG_OK;
 	if (num_tags_seen)
@@ -2390,14 +2867,8 @@ tre_match_empty(tre_stack_t *stack, tre_ast_node_t *node, int *tags,
 				if (lit->code_max >= 0) {
 					if (tags != NULL) {
 						/* Add the tag to `tags'. */
-						for (i = 0; tags[i] >= 0; i++)
-							if (tags[i] ==
-							    lit->code_max)
-								break;
-						if (tags[i] < 0) {
-							tags[i] = lit->code_max;
-							tags[i + 1] = -1;
-						}
+						tags[count] = lit->code_max;
+						tags[++count] = -1;
 					}
 					if (num_tags_seen)
 						(*num_tags_seen)++;
@@ -2435,8 +2906,8 @@ tre_match_empty(tre_stack_t *stack, tre_ast_node_t *node, int *tags,
 			cat = (tre_catenation_t *)node->obj;
 			assert(cat->left->nullable);
 			assert(cat->right->nullable);
-			STACK_PUSHX(stack, voidptr, cat->left);
 			STACK_PUSHX(stack, voidptr, cat->right);
+			STACK_PUSHX(stack, voidptr, cat->left);
 			break;
 
 		case ITERATION:
@@ -2454,6 +2925,9 @@ tre_match_empty(tre_stack_t *stack, tre_ast_node_t *node, int *tags,
 		}
 	}
 
+	if (tags != NULL)
+		tre_trim_tags(tnfa, tags);
+
 	return status;
 }
 
@@ -2467,7 +2941,8 @@ typedef enum {
 /* Computes and fills in the fields `nullable', `firstpos', and `lastpos' for
    the nodes of the AST `tree'. */
 static reg_errcode_t
-tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
+tre_compute_nfl(tre_mem_t mem, const tre_tnfa_t *tnfa, tre_stack_t *stack,
+		tre_ast_node_t *tree)
 {
 	int bottom = tre_stack_num_objects(stack);
 
@@ -2578,13 +3053,13 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 			node->nullable =
 			    uni->left->nullable || uni->right->nullable;
 			node->firstpos =
-			    tre_set_union(mem, uni->left->firstpos,
-					  uni->right->firstpos, NULL, 0);
+			    tre_set_union(mem, tnfa, uni->left->firstpos,
+					  uni->right->firstpos, NULL, 0, 0);
 			if (!node->firstpos)
 				return REG_ESPACE;
 			node->lastpos =
-			    tre_set_union(mem, uni->left->lastpos,
-					  uni->right->lastpos, NULL, 0);
+			    tre_set_union(mem, tnfa, uni->left->lastpos,
+					  uni->right->lastpos, NULL, 0, 0);
 			if (!node->lastpos)
 				return REG_ESPACE;
 			break;
@@ -2614,7 +3089,7 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 				/* The left side matches the empty string.  Make
 				   a first pass with tre_match_empty() to get
 				   the number of tags and parameters. */
-				status = tre_match_empty(stack, cat->left, NULL,
+				status = tre_match_empty(stack, tnfa, cat->left, NULL,
 							 NULL, &num_tags);
 				if (status != REG_OK)
 					return status;
@@ -2627,15 +3102,15 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 				assertions = 0;
 				/* Second pass with tre_mach_empty() to get the
 				   list of tags and parameters. */
-				status = tre_match_empty(stack, cat->left, tags,
+				status = tre_match_empty(stack, tnfa, cat->left, tags,
 							 &assertions, NULL);
 				if (status != REG_OK) {
 					xfree(tags);
 					return status;
 				}
 				node->firstpos = tre_set_union(
-				    mem, cat->right->firstpos,
-				    cat->left->firstpos, tags, assertions);
+				    mem, tnfa, cat->right->firstpos,
+				    cat->left->firstpos, tags, assertions, 1);
 				xfree(tags);
 				if (!node->firstpos)
 					return REG_ESPACE;
@@ -2648,7 +3123,7 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 				/* The right side matches the empty string. Make
 				   a first pass with tre_match_empty() to get
 				   the number of tags and parameters. */
-				status = tre_match_empty(stack, cat->right,
+				status = tre_match_empty(stack, tnfa, cat->right,
 							 NULL, NULL, &num_tags);
 				if (status != REG_OK)
 					return status;
@@ -2662,14 +3137,14 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 				/* Second pass with tre_mach_empty() to get the
 				   list of tags and parameters. */
 				status = tre_match_empty(
-				    stack, cat->right, tags, &assertions, NULL);
+				    stack, tnfa, cat->right, tags, &assertions, NULL);
 				if (status != REG_OK) {
 					xfree(tags);
 					return status;
 				}
 				node->lastpos = tre_set_union(
-				    mem, cat->left->lastpos,
-				    cat->right->lastpos, tags, assertions);
+				    mem, tnfa, cat->left->lastpos,
+				    cat->right->lastpos, tags, assertions, 0);
 				xfree(tags);
 				if (!node->lastpos)
 					return REG_ESPACE;
@@ -2690,12 +3165,13 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 
 /* Adds a transition from each position in `p1' to each position in `p2'. */
 static reg_errcode_t
-tre_make_trans(tre_pos_and_tags_t *p1, tre_pos_and_tags_t *p2,
+tre_make_trans(const tre_tnfa_t *tnfa, tre_pos_and_tags_t *p1,
+	       tre_pos_and_tags_t *p2,
 	       tre_tnfa_transition_t *transitions, int *counts, int *offs)
 {
 	tre_pos_and_tags_t *orig_p2 = p2;
 	tre_tnfa_transition_t *trans;
-	int i, j, k, l, dup, prev_p2_pos;
+	int i, j, l, prev_p2_pos;
 
 	if (transitions != NULL)
 		while (p1->position >= 0) {
@@ -2810,24 +3286,12 @@ tre_make_trans(tre_pos_and_tags_t *p1, tre_pos_and_tags_t *p2,
 					j = 0;
 					if (p2->tags != NULL)
 						while (p2->tags[j] >= 0) {
-							/* Don't add duplicates.
-							 */
-							dup = 0;
-							for (k = 0; k < i; k++)
-								if (trans->tags
-									[k] ==
-								    p2->tags
-									[j]) {
-									dup = 1;
-									break;
-								}
-							if (!dup)
-								trans->tags
-								    [l++] =
-								    p2->tags[j];
+							trans->tags[l++] =
+							    p2->tags[j];
 							j++;
 						}
 					trans->tags[l] = -1;
+					tre_trim_tags(tnfa, trans->tags);
 				}
 
 				p2++;
@@ -2853,7 +3317,8 @@ tre_make_trans(tre_pos_and_tags_t *p1, tre_pos_and_tags_t *p2,
    strings).  The TNFA takes O(n^2) space in the worst case, `n' is size of
    the regexp. */
 static reg_errcode_t
-tre_ast_to_tnfa(tre_ast_node_t *node, tre_tnfa_transition_t *transitions,
+tre_ast_to_tnfa(const tre_tnfa_t *tnfa, tre_ast_node_t *node,
+		tre_tnfa_transition_t *transitions,
 		int *counts, int *offs)
 {
 	tre_union_t *uni;
@@ -2867,11 +3332,11 @@ tre_ast_to_tnfa(tre_ast_node_t *node, tre_tnfa_transition_t *transitions,
 		break;
 	case UNION:
 		uni = (tre_union_t *)node->obj;
-		errcode = tre_ast_to_tnfa(uni->left, transitions, counts, offs);
+		errcode = tre_ast_to_tnfa(tnfa, uni->left, transitions, counts, offs);
 		if (errcode != REG_OK)
 			return errcode;
 		errcode =
-		    tre_ast_to_tnfa(uni->right, transitions, counts, offs);
+		    tre_ast_to_tnfa(tnfa, uni->right, transitions, counts, offs);
 		break;
 
 	case CATENATION:
@@ -2879,15 +3344,15 @@ tre_ast_to_tnfa(tre_ast_node_t *node, tre_tnfa_transition_t *transitions,
 		/* Add a transition from each position in cat->left->lastpos
 		   to each position in cat->right->firstpos. */
 		errcode =
-		    tre_make_trans(cat->left->lastpos, cat->right->firstpos,
+		    tre_make_trans(tnfa, cat->left->lastpos, cat->right->firstpos,
 				   transitions, counts, offs);
 		if (errcode != REG_OK)
 			return errcode;
-		errcode = tre_ast_to_tnfa(cat->left, transitions, counts, offs);
+		errcode = tre_ast_to_tnfa(tnfa, cat->left, transitions, counts, offs);
 		if (errcode != REG_OK)
 			return errcode;
 		errcode =
-		    tre_ast_to_tnfa(cat->right, transitions, counts, offs);
+		    tre_ast_to_tnfa(tnfa, cat->right, transitions, counts, offs);
 		break;
 
 	case ITERATION:
@@ -2898,13 +3363,13 @@ tre_ast_to_tnfa(tre_ast_node_t *node, tre_tnfa_transition_t *transitions,
 			assert(iter->min == 0 || iter->min == 1);
 			/* Add a transition from each last position in the
 			   iterated expression to each first position. */
-			errcode = tre_make_trans(iter->arg->lastpos,
+			errcode = tre_make_trans(tnfa, iter->arg->lastpos,
 						 iter->arg->firstpos,
 						 transitions, counts, offs);
 			if (errcode != REG_OK)
 				return errcode;
 		}
-		errcode = tre_ast_to_tnfa(iter->arg, transitions, counts, offs);
+		errcode = tre_ast_to_tnfa(tnfa, iter->arg, transitions, counts, offs);
 		break;
 	}
 	return errcode;
@@ -2980,8 +3445,16 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 	   regexp does not have back references, this can be skipped. */
 	if (tnfa->have_backrefs || !(cflags & REG_NOSUB)) {
 
-		/* Figure out how many tags we will need. */
-		errcode = tre_add_tags(NULL, stack, tree, tnfa);
+		/* REG_MINIMAL has a way of its own to choose; the POSIX rule
+		   first puts the items in the order the tags are compared in. */
+		if (cflags & REG_MINIMAL) {
+			errcode = tre_add_tags(NULL, stack, tree, tnfa);
+		} else {
+			errcode = tre_lean_right(stack, tree);
+			if (errcode != REG_OK)
+				ERROR_EXIT(errcode);
+			errcode = tre_tag_tree(NULL, tnfa, tree);
+		}
 		if (errcode != REG_OK)
 			ERROR_EXIT(errcode);
 
@@ -2998,21 +3471,37 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 					     sizeof(*tnfa->minimal_tags));
 		if (tnfa->minimal_tags == NULL)
 			ERROR_EXIT(REG_ESPACE);
+		tnfa->minimal_tags[0] = -1;
 
+		/* The round tags, for each tag the end of the tags inside its rounds (0 for any other tag), and the marks for tre_trim_tags(). */
+		tnfa->round_ends = xcalloc((unsigned)tnfa->num_tags * 3 + 1,
+					   sizeof(*tnfa->round_ends));
+		if (tnfa->round_ends == NULL)
+			ERROR_EXIT(REG_ESPACE);
+		tnfa->rounds = tnfa->round_ends + tnfa->num_tags;
+		tnfa->tag_marks = tnfa->rounds + tnfa->num_tags;
+
+		/* A subexpression that no path can take, as in (a){0}, has no tags. */
 		submatch_data = xcalloc((unsigned)parse_ctx.submatch_id,
 					sizeof(*submatch_data));
 		if (submatch_data == NULL)
 			ERROR_EXIT(REG_ESPACE);
+		for (i = 0; i < parse_ctx.submatch_id; i++)
+			submatch_data[i].so_tag = submatch_data[i].eo_tag = -1;
 		tnfa->submatch_data = submatch_data;
 
-		errcode = tre_add_tags(mem, stack, tree, tnfa);
+		if (cflags & REG_MINIMAL)
+			errcode = tre_add_tags(mem, stack, tree, tnfa);
+		else
+			errcode = tre_tag_tree(mem, tnfa, tree);
 		if (errcode != REG_OK)
 			ERROR_EXIT(errcode);
 	}
 
 	/* Expand iteration nodes. */
 	errcode = tre_expand_ast(mem, stack, tree, &parse_ctx.position,
-				 tag_directions);
+				 tag_directions,
+				 (cflags & REG_MINIMAL) != 0);
 	if (errcode != REG_OK)
 		ERROR_EXIT(errcode);
 
@@ -3029,7 +3518,7 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 	if (tree == NULL)
 		ERROR_EXIT(REG_ESPACE);
 
-	errcode = tre_compute_nfl(mem, stack, tree);
+	errcode = tre_compute_nfl(mem, tnfa, stack, tree);
 	if (errcode != REG_OK)
 		ERROR_EXIT(errcode);
 
@@ -3043,7 +3532,7 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 
 	for (i = 0; i < parse_ctx.position; i++)
 		counts[i] = 0;
-	tre_ast_to_tnfa(tree, NULL, counts, NULL);
+	tre_ast_to_tnfa(tnfa, tree, NULL, counts, NULL);
 
 	add = 0;
 	for (i = 0; i < parse_ctx.position; i++) {
@@ -3057,7 +3546,7 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 	tnfa->transitions = transitions;
 	tnfa->num_transitions = add;
 
-	errcode = tre_ast_to_tnfa(tree, transitions, counts, offs);
+	errcode = tre_ast_to_tnfa(tnfa, tree, transitions, counts, offs);
 	if (errcode != REG_OK)
 		ERROR_EXIT(errcode);
 
@@ -3166,6 +3655,8 @@ regfree(regex_t *preg)
 		xfree(tnfa->firstpos_chars);
 	if (tnfa->minimal_tags)
 		xfree(tnfa->minimal_tags);
+	if (tnfa->round_ends)
+		xfree(tnfa->round_ends);
 	xfree(tnfa);
 	preg->TRE_REGEX_T_FIELD = NULL;
 }

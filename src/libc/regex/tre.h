@@ -139,6 +139,10 @@ struct tnfa_transition {
 /* Tag directions. */
 typedef enum { TRE_TAG_MINIMIZE = 0, TRE_TAG_MAXIMIZE = 1 } tre_tag_direction_t;
 
+/* The bits of a round tag that count the rounds that start at one position, and the starts in one list that change the count. */
+#define ROUND_BITS 2
+#define ROUND_STARTS_MAX (1 << ROUND_BITS)
+
 /* Instructions to compute submatch register values from tag values
    after a successful match.  */
 struct tre_submatch_data {
@@ -166,6 +170,15 @@ struct tnfa {
 	unsigned int num_submatches;
 	tre_tag_direction_t *tag_directions;
 	int *minimal_tags;
+	/* The tags that count the rounds of repetitions, num_rounds of them. */
+	int *rounds;
+	/* For each tag, 0, or for a round tag the number after the last tag
+	   inside the rounds.  `rounds' and `tag_marks' point into the same
+	   block. */
+	int *round_ends;
+	/* Scratch of regcomp() for lists of tags. */
+	int *tag_marks;
+	int num_rounds;
 	int num_tags;
 	int num_minimals;
 	int end_tag;
