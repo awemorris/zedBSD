@@ -64,6 +64,11 @@ A rule is \fBtarget...: prerequisite...\fR followed by recipe lines that start w
 .SH BUILT-IN RULES
 .PP
 The built\-in variables include \fBCC\fR (\fBcc\fR), \fBCXX\fR (\fBc++\fR), \fBAS\fR, \fBAR\fR (\fBar\fR) with \fBARFLAGS\fR (\fBrv\fR), \fBLEX\fR, \fBYACC\fR, \fBRM\fR (\fBrm \-f\fR), \fBSHELL\fR (\fB/bin/sh\fR) and \fBMAKE\fR. The built\-in suffix rules make \fB.o\fR files from \fB.c\fR, \fB.cc\fR, \fB.cpp\fR, \fB.C\fR, \fB.cxx\fR, \fB.s\fR and \fB.S\fR files, \fB.c\fR files from \fB.y\fR and \fB.l\fR files, and programs from the same sources and from \fB.sh\fR files.
+.SH CHAINS OF IMPLICIT RULES
+.PP
+When no implicit rule applies to the files that are there, \fBmake\fR looks for a chain: a pattern or suffix rule whose missing prerequisites other implicit rules can make, as \fB%.a: %.b\fR and \fB%.b: %.c\fR make \fBx.a\fR from \fBx.c\fR. A rule whose prerequisites are there comes before a chain. No rule and no name comes twice on the way from a target to a prerequisite, and a search stops after it tried 4096 rules. A rule for any name, such as \fB%:\fR, is not used in the middle of a chain, and one with \fB::\fR needs prerequisites that are there.
+.PP
+A file in the middle of a chain that no makefile and no goal names is intermediate. When it is missing it is made only for a target that is out of date with what the file is made from, and \fBmake\fR removes it at the end and shows the \fBrm\fR; a file that was there before stays. \fB.SECONDARY\fR and \fB.PRECIOUS\fR keep the files they name (\fB.PRECIOUS\fR also those of a target pattern), \fB.INTERMEDIATE\fR makes a file intermediate in a chain although a makefile names it, and \fB.NOTINTERMEDIATE\fR makes its files, or those of a target pattern, files like any other. \fB.SECONDARY\fR and \fB.NOTINTERMEDIATE\fR without prerequisites stand for every file. When \fBmake\fR is interrupted, or stops at once for an error, intermediate files may stay.
 .SH ENVIRONMENT
 .TP
 MAKEFLAGS

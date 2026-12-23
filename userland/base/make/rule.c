@@ -20,6 +20,15 @@
  * name is one or two known suffixes (.c.o, .sh) is a suffix rule, which
  * the implicit search uses as POSIX says: for a target that ends with a
  * suffix, each other suffix in the order of .SUFFIXES.
+ *
+ * When no rule applies to what is there, the search looks for a chain, as
+ * GNU make does: a rule whose missing prerequisites other implicit rules
+ * can make.  No rule and no name comes twice on the way from the target to
+ * a prerequisite, which ends every chain, and a search tries a bounded
+ * number of rules, as rules that lead to one another have more ways
+ * through them than can be tried.  The files in the middle are
+ * intermediate: update.c makes them only for a target that is out of date
+ * and removes them at the end.
  */
 
 #include "make.h"
@@ -30,6 +39,9 @@
 
 /* How many suffixes .SUFFIXES may hold. */
 #define RULE_SUFFIX_MAX 128
+
+/* How many rules that match a name one search for a chain may try. */
+#define RULE_CHAIN_TRIES_MAX 4096
 
 /* The special targets that .IGNORE, .SILENT, .POSIX and .NOTPARALLEL set without prerequisites. */
 int make_ignore_all;
@@ -47,6 +59,12 @@ static struct pattern_rule **pattern_tail = &pattern_rules;
 /* The known suffixes (.SUFFIXES), in order; the list owns the strings. */
 static char *suffixes[RULE_SUFFIX_MAX];
 static size_t suffix_count;
+
+/* Set by .SECONDARY without prerequisites: no intermediate file is removed. */
+static int secondary_all;
+
+/* Set by .NOTINTERMEDIATE without prerequisites: no file is intermediate. */
+static int not_intermediate_all;
 
 /* The first target of the makefiles, which is the default goal, or NULL. */
 static char *default_goal;
@@ -68,6 +86,42 @@ struct vpath_entry {
 /* The vpath directives in the order they were read. */
 static struct vpath_entry *vpath_entries;
 
+/*
+ * One rule of a chain: the name it makes, the pattern rule or the suffix
+ * rule that makes it, and what the rule needs, named from the stem.  It
+ * owns its strings and lives until the search that found it ends.
+ */
+struct chain_step {
+	struct chain_step *next;	/* the one found before it */
+	char *name;
+	const struct pattern_rule *rule;	/* the pattern rule, or NULL */
+	struct target *suffix_rule;	/* the suffix rule, or NULL */
+	char **names;			/* the prerequisites */
+	size_t name_count;
+	char *stem;
+	char *directory;		/* what was set apart from the stem; empty for a suffix rule */
+	int mentioned;			/* a makefile or a goal names it, or it was looked at already */
+};
+
+/*
+ * A search for a chain: the steps it holds now, newest first, and how many
+ * rules it has tried.
+ */
+struct chain_search {
+	struct chain_step *steps;
+	size_t tries;
+};
+
+/*
+ * A name between the target of a search and the one being looked at, with
+ * the rule tried for it.  It lives on the stack of the call that tries it.
+ */
+struct chain_link {
+	const struct chain_link *outer;
+	const char *name;
+	const void *rule;		/* its first pattern_rule, or the target of a suffix rule */
+};
+
 static unsigned hash_name(const char *name);
 static int is_special(const char *name);
 static void define_special(const char *name, char **prerequisites, size_t prerequisite_count);
@@ -75,6 +129,17 @@ static struct target *new_rule_target(const char *name);
 static void add_prerequisites(struct target *target, char **names, size_t count, int order_only);
 static struct pattern_rule *define_pattern(struct target *holder, const char *pattern, char **prerequisites, size_t count, char **order_only, size_t order_only_count, int double_colon);
 static size_t add_pattern_prerequisites(struct pattern_rule *rule, size_t at, char **names, size_t count);
+static int try_chain(struct target *target);
+static int chain_name(struct chain_search *search, const struct chain_link *outer, const char *name);
+static int chain_rules(struct chain_search *search, const struct chain_link *outer, const char *name, int deep);
+static int chain_suffix_rules(struct chain_search *search, const struct chain_link *outer, const char *name, int deep);
+static int chain_take_step(struct chain_search *search, const struct chain_link *link, struct chain_step *step, int deep);
+static int chain_admits(struct chain_search *search, const struct chain_link *outer, const void *rule);
+static int has_specific_rule(const char *name);
+static void chain_apply(const struct chain_step *step);
+static void chain_mark(struct target *target, const struct chain_step *step);
+static void chain_drop(struct chain_search *search, const struct chain_step *until);
+static void chain_free(struct chain_step *step);
 static int try_pattern_rules(struct target *target);
 static void use_pattern_rule(struct target *target, const struct pattern_rule *rule, char **names, const char *stem, const char *directory);
 static void group_pattern_targets(struct target *target, const struct pattern_rule *rule, char **names, const char *stem, const char *directory);
@@ -586,9 +651,10 @@ rule_default_recipe(
 
 /*
  * Looks for an implicit rule to make a target that has no recipe: the
- * pattern rules first, then the suffix rules.  On success the target gets
- * the recipe, the stem ($*) and the new prerequisite ($<) first among
- * its prerequisites; returns 1.  Returns 0 when no rule applies.
+ * pattern rules first, then the suffix rules, then a chain of either.  On
+ * success the target gets the recipe, the stem ($*) and the new
+ * prerequisite ($<) first among its prerequisites; returns 1.  Returns 0
+ * when no rule applies.
  */
 int
 rule_find_implicit(
@@ -603,6 +669,11 @@ rule_find_implicit(
 
 	/* A suffix rule. */
 	found = try_suffix_rules(target);
+	if (found)
+		return 1;
+
+	/* A rule whose prerequisites other rules can make. */
+	found = try_chain(target);
 	if (found)
 		return 1;
 
@@ -823,7 +894,10 @@ is_special(
  * .SUFFIXES adds suffixes (alone, clears them), .POSIX and
  * .EXPORT_ALL_VARIABLES set a mode, and .NOTPARALLEL makes recipes run
  * one at a time (with prerequisites, only those targets' prerequisites
- * are made one at a time).  The others are accepted and do nothing more.
+ * are made one at a time).  .INTERMEDIATE, .SECONDARY and .NOTINTERMEDIATE
+ * decide about the files in the middle of a chain of implicit rules: one
+ * that .NOTINTERMEDIATE names is not intermediate, as any file a makefile
+ * names.  The others are accepted and do nothing more.
  */
 static void
 define_special(
@@ -884,9 +958,26 @@ define_special(
 	if (compare == 0 && prerequisite_count == 0)
 		make_silent_all = 1;
 
+	/* .SECONDARY and .NOTINTERMEDIATE without prerequisites cover every intermediate file. */
+	compare = strcmp(name, ".SECONDARY");
+	if (compare == 0 && prerequisite_count == 0)
+		secondary_all = 1;
+	compare = strcmp(name, ".NOTINTERMEDIATE");
+	if (compare == 0 && prerequisite_count == 0)
+		not_intermediate_all = 1;
+
 	/* The marks on each prerequisite. */
 	for (index = 0; index < prerequisite_count; index++) {
 		target = target_enter(prerequisites[index]);
+		compare = strcmp(name, ".INTERMEDIATE");
+		if (compare == 0)
+			target->named_intermediate = 1;
+		compare = strcmp(name, ".SECONDARY");
+		if (compare == 0)
+			target->named_secondary = 1;
+		compare = strcmp(name, ".NOTINTERMEDIATE");
+		if (compare == 0)
+			target->not_intermediate = 1;
 		compare = strcmp(name, ".PHONY");
 		if (compare == 0)
 			target->phony = 1;
@@ -1028,6 +1119,454 @@ add_pattern_prerequisites(
 
 	/* Succeeded: the patterns without .WAIT. */
 	return added;
+}
+
+/*
+ * Looks for a chain of implicit rules that ends with a target, and gives
+ * each name of it the rule found for it; returns 0 when there is none.
+ */
+static int
+try_chain(
+	struct target *target)
+{
+	struct chain_search search;
+	struct chain_step *step;
+	struct target *named;
+	int found;
+
+	/* The rules that make it, whose prerequisites may be made too. */
+	search.steps = NULL;
+	search.tries = 0;
+	found = chain_rules(&search, NULL, target->name, 1);
+
+	/* Which names were known before the chain gives them to the table. */
+	for (step = search.steps; step != NULL; step = step->next) {
+		named = target_lookup(step->name);
+		step->mentioned = 0;
+		if (named != NULL)
+			step->mentioned = 1;
+	}
+
+	/* Each takes its rule. */
+	for (step = search.steps; step != NULL; step = step->next)
+		chain_apply(step);
+
+	/* The steps are done with. */
+	chain_drop(&search, NULL);
+
+	/* Reports whether there was a chain. */
+	return found;
+}
+
+/*
+ * Reports whether a prerequisite is there, ought to be, or can be made by
+ * implicit rules; the steps that make it join the search.  A name on the
+ * way to it would need itself.
+ */
+static int
+chain_name(
+	struct chain_search *search,
+	const struct chain_link *outer,
+	const char *name)
+{
+	const struct chain_link *link;
+	const struct chain_step *step;
+	int compare;
+	int exists;
+	int found;
+
+	/* A name on the way to it. */
+	for (link = outer; link != NULL; link = link->outer) {
+		compare = strcmp(link->name, name);
+		if (compare == 0)
+			return 0;
+	}
+
+	/* One that is there or that some rule names. */
+	exists = ought_to_exist(name);
+	if (exists)
+		return 1;
+
+	/* One that the chain makes already. */
+	for (step = search->steps; step != NULL; step = step->next) {
+		compare = strcmp(step->name, name);
+		if (compare == 0)
+			return 1;
+	}
+
+	/* A rule whose prerequisites are there comes before a longer chain. */
+	found = chain_rules(search, outer, name, 0);
+	if (!found)
+		found = chain_rules(search, outer, name, 1);
+
+	/* Reports whether one was found. */
+	return found;
+}
+
+/*
+ * Tries the pattern rules, then the suffix rules, for a name: with deep
+ * set, prerequisites that are missing may be made by other rules.  outer
+ * is the way from the target to the name, NULL for the target itself.
+ * Returns 1 with the rule and what it needs added to the search, or 0.
+ */
+static int
+chain_rules(
+	struct chain_search *search,
+	const struct chain_link *outer,
+	const char *name,
+	int deep)
+{
+	struct pattern_rule *rule;
+	struct chain_step *step;
+	struct chain_link link;
+	char *stem;
+	char *directory;
+	size_t index;
+	int compare;
+	int present;
+	int specific;
+	int matched;
+	int admitted;
+	int found;
+
+	/* Whether a rule for just any name may be used: not in the middle, nor for a name others are for. */
+	specific = 1;
+	if (outer == NULL)
+		specific = has_specific_rule(name);
+
+	/* Each pattern rule in the order it was read. */
+	for (rule = pattern_rules; rule != NULL; rule = rule->next) {
+		present = target_has_recipe(rule->holder);
+		if (!present)
+			continue;
+		compare = strcmp(rule->target_pattern, "%");
+		if (compare == 0 && specific && !rule->terminal)
+			continue;
+		matched = pattern_stem(rule->target_pattern, name, &stem, &directory);
+		if (!matched)
+			continue;
+
+		/* The step of the rule, with its prerequisites named from the stem. */
+		step = make_malloc(sizeof(*step));
+		memset(step, 0, sizeof(*step));
+		step->name = make_strdup(name);
+		step->rule = rule;
+		step->stem = stem;
+		step->directory = directory;
+		step->name_count = rule->prerequisite_count + rule->order_only_count;
+		step->names = make_malloc((step->name_count + 1U) * sizeof(*step->names));
+		for (index = 0; index < step->name_count; index++)
+			step->names[index] = apply_stem(rule->prerequisites[index], stem, directory);
+
+		/* It is a link of the chain when all of them can be had; what a :: rule needs must be there. */
+		link.outer = outer;
+		link.name = name;
+		link.rule = rule->first;
+		found = 0;
+		admitted = chain_admits(search, outer, link.rule);
+		if (admitted)
+			found = chain_take_step(search, &link, step, deep && !rule->terminal);
+		if (found)
+			return 1;
+		chain_free(step);
+	}
+
+	/* The suffix rules. */
+	found = chain_suffix_rules(search, outer, name, deep);
+	return found;
+}
+
+/*
+ * Does for the suffix rules what chain_rules() does for the pattern rules,
+ * in the order of try_suffix_rules().  A single-suffix rule is one for any
+ * name.
+ */
+static int
+chain_suffix_rules(
+	struct chain_search *search,
+	const struct chain_link *outer,
+	const char *name,
+	int deep)
+{
+	struct chain_step *step;
+	struct chain_link link;
+	struct target *rule;
+	struct buffer prerequisite;
+	const char *suffix;
+	size_t length;
+	size_t target_suffix;
+	size_t source;
+	int ends;
+	int admitted;
+	int found;
+
+	/* The suffixes the name may end with, then, for the target itself, none. */
+	for (target_suffix = 0; target_suffix <= suffix_count; target_suffix++) {
+		suffix = "";
+		ends = 1;
+		if (target_suffix < suffix_count) {
+			suffix = suffixes[target_suffix];
+			ends = ends_with(name, suffix);
+		} else if (outer != NULL) {
+			ends = 0;
+		} else {
+			found = has_specific_rule(name);
+			ends = !found;
+		}
+
+		/* Another suffix, or a rule that does not apply. */
+		if (!ends)
+			continue;
+
+		/* Each source suffix in order. */
+		length = strlen(name) - strlen(suffix);
+		for (source = 0; source < suffix_count; source++) {
+			rule = suffix_rule(suffixes[source], suffix);
+			if (rule == NULL)
+				continue;
+
+			/* The step of the rule, with its one prerequisite. */
+			step = make_malloc(sizeof(*step));
+			memset(step, 0, sizeof(*step));
+			step->name = make_strdup(name);
+			step->suffix_rule = rule;
+			step->stem = make_strndup(name, length);
+			step->directory = make_strdup("");
+			memset(&prerequisite, 0, sizeof(prerequisite));
+			buffer_add_string(&prerequisite, step->stem);
+			buffer_add_string(&prerequisite, suffixes[source]);
+			step->names = make_malloc(sizeof(*step->names));
+			step->names[0] = buffer_finish(&prerequisite);
+			step->name_count = 1;
+
+			/* It is a link of the chain when that can be had. */
+			link.outer = outer;
+			link.name = name;
+			link.rule = rule;
+			found = 0;
+			admitted = chain_admits(search, outer, link.rule);
+			if (admitted)
+				found = chain_take_step(search, &link, step, deep);
+			if (found)
+				return 1;
+			chain_free(step);
+		}
+	}
+
+	/* None applies. */
+	return 0;
+}
+
+/*
+ * Adds a step to the search when each of its prerequisites can be had:
+ * with deep set by other rules too.  Returns 0, with the search as it was
+ * and the step still the caller's, when one cannot.
+ */
+static int
+chain_take_step(
+	struct chain_search *search,
+	const struct chain_link *link,
+	struct chain_step *step,
+	int deep)
+{
+	const struct chain_link *outer;
+	const struct chain_step *before;
+	size_t index;
+	int compare;
+	int found;
+
+	/* Each prerequisite; the steps of those before one that fails go again. */
+	before = search->steps;
+	for (index = 0; index < step->name_count; index++) {
+		if (deep) {
+			found = chain_name(search, link, step->names[index]);
+		} else {
+			found = ought_to_exist(step->names[index]);
+
+			/* One that is there but on the way to the name would close a loop. */
+			for (outer = link; outer != NULL; outer = outer->outer) {
+				compare = strcmp(outer->name, step->names[index]);
+				if (compare == 0)
+					found = 0;
+			}
+		}
+
+		/* One that cannot be had. */
+		if (!found) {
+			chain_drop(search, before);
+			return 0;
+		}
+	}
+
+	/* Succeeded: the step comes after those it needs. */
+	step->next = search->steps;
+	search->steps = step;
+	return 1;
+}
+
+/*
+ * Reports whether a rule may be tried: it is not on the way to the name
+ * already, and the search has not tried too many.
+ */
+static int
+chain_admits(
+	struct chain_search *search,
+	const struct chain_link *outer,
+	const void *rule)
+{
+	const struct chain_link *link;
+
+	/* The bound of the whole search. */
+	if (search->tries == RULE_CHAIN_TRIES_MAX)
+		return 0;
+	search->tries++;
+
+	/* A rule comes once on the way. */
+	for (link = outer; link != NULL; link = link->outer) {
+		if (link->rule == rule)
+			return 0;
+	}
+
+	/* Succeeded. */
+	return 1;
+}
+
+/*
+ * Reports whether the name of a target is one that rules are for: it ends
+ * with a known suffix, or matches a target pattern that is more than %.  A
+ * rule for any name does not make it through a chain.
+ */
+static int
+has_specific_rule(
+	const char *name)
+{
+	const struct pattern_rule *rule;
+	char *stem;
+	char *directory;
+	size_t index;
+	int compare;
+	int present;
+	int matched;
+	int ends;
+
+	/* A known suffix. */
+	for (index = 0; index < suffix_count; index++) {
+		ends = ends_with(name, suffixes[index]);
+		if (ends)
+			return 1;
+	}
+
+	/* A pattern rule with a recipe. */
+	for (rule = pattern_rules; rule != NULL; rule = rule->next) {
+		present = target_has_recipe(rule->holder);
+		compare = strcmp(rule->target_pattern, "%");
+		if (!present || compare == 0)
+			continue;
+		matched = pattern_stem(rule->target_pattern, name, &stem, &directory);
+		if (!matched)
+			continue;
+		free(stem);
+		free(directory);
+		return 1;
+	}
+
+	/* None is for it. */
+	return 0;
+}
+
+/* Gives the name of a step the rule that was found for it, unless it is made another way by now. */
+static void
+chain_apply(
+	const struct chain_step *step)
+{
+	struct target *target;
+	int present;
+
+	/* One that has a recipe, or that was looked at in vain before the target, stays as it is. */
+	target = target_enter(step->name);
+	present = target_has_recipe(target);
+	if (present || target->phony || target->state == TARGET_DONE)
+		return;
+
+	/* The rule, and the others that a pattern rule makes with it. */
+	if (step->rule != NULL) {
+		use_pattern_rule(target, step->rule, step->names, step->stem, step->directory);
+		group_pattern_targets(target, step->rule, step->names, step->stem, step->directory);
+	} else {
+		use_rule(target, step->suffix_rule, step->names[0], step->stem);
+	}
+
+	/* What the chain only passes through is intermediate. */
+	chain_mark(target, step);
+}
+
+/*
+ * Marks the target of a step as intermediate when nothing but the chain
+ * names it, and as kept when a special target says that its file stays.
+ */
+static void
+chain_mark(
+	struct target *target,
+	const struct chain_step *step)
+{
+	const struct target *pattern;
+
+	/* The pattern of its rule, which .PRECIOUS and .NOTINTERMEDIATE may name. */
+	pattern = NULL;
+	if (step->rule != NULL)
+		pattern = target_lookup(step->rule->target_pattern);
+
+	/* One that a makefile names is a file like any other, unless it is named for this. */
+	if (not_intermediate_all || target->not_intermediate)
+		return;
+	if (pattern != NULL && pattern->not_intermediate)
+		return;
+	if (step->mentioned &&
+	    !target->named_intermediate &&
+	    !target->named_secondary)
+		return;
+
+	/* It is made when it is needed. */
+	target->intermediate = 1;
+
+	/* Its file stays when it is secondary or precious. */
+	if (secondary_all || target->named_secondary || target->precious)
+		target->kept = 1;
+	if (pattern != NULL && pattern->precious)
+		target->kept = 1;
+}
+
+/* Takes the steps that were added after a given one (NULL: all) out of a search. */
+static void
+chain_drop(
+	struct chain_search *search,
+	const struct chain_step *until)
+{
+	struct chain_step *step;
+
+	/* Each, newest first. */
+	while (search->steps != until) {
+		step = search->steps;
+		search->steps = step->next;
+		chain_free(step);
+	}
+}
+
+/* Frees a step with its strings. */
+static void
+chain_free(
+	struct chain_step *step)
+{
+	size_t index;
+
+	/* The prerequisites, then the rest. */
+	for (index = 0; index < step->name_count; index++)
+		free(step->names[index]);
+	free(step->names);
+	free(step->name);
+	free(step->stem);
+	free(step->directory);
+	free(step);
 }
 
 /*

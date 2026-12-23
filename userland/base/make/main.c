@@ -221,6 +221,7 @@ main(
 	/* The goals. */
 	job_install_signals();
 	failed = make_goals(&request);
+	update_remove_intermediates();
 	job_server_finish();
 	if (make_options.print_directory)
 		directory_message("Leaving");
@@ -1220,8 +1221,10 @@ remake_makefiles(
 	make_options = saved;
 
 	/* A makefile that changed is read again, by a new start. */
-	if (any_changed)
+	if (any_changed) {
+		update_remove_intermediates();
 		restart(argv, make_path, start_directory);
+	}
 }
 
 /*
@@ -1363,6 +1366,13 @@ make_goals(
 	/* The command line's goals, in order. */
 	any_failed = 0;
 	if (request->goal_count > 0) {
+		/* The file of a goal stays, also when a chain of implicit rules for another goal makes it. */
+		for (index = 0; index < request->goal_count; index++) {
+			goal = target_enter(request->goals[index]);
+			goal->kept = 1;
+		}
+
+		/* Each goal. */
 		for (index = 0; index < request->goal_count; index++) {
 			goal = target_enter(request->goals[index]);
 			failed = update_goal(goal, 1);

@@ -18,6 +18,12 @@
  * is an error unless some rule names it as a target.  -q, -t and -k
  * change what happens then.
  *
+ * An intermediate target, which only a chain of implicit rules needs, is
+ * no reason to run anything when its file is missing: it counts as being
+ * as old as its newest prerequisite.  It is made when a target that needs
+ * it turns out to be out of date, and what was made that way is removed
+ * at the end.
+ *
  * With -j several recipes run at once.  The goal's graph is walked again
  * each time a recipe ends: a walk starts the recipe of every target
  * whose prerequisites are done while a job is free, and a target whose
@@ -45,12 +51,22 @@ int make_question_failed;
  */
 #define UPDATE_TIME_NEW 0x7fffffffffffffffLL
 
+/*
+ * The intermediate targets whose missing files this run set out to make,
+ * in that order, for update_remove_intermediates().
+ */
+static struct target **made_intermediates;
+static size_t made_intermediate_count;
+
 static int update_target(struct target *target, const struct variable_scope *scope, const char *parent);
 static void first_visit(struct target *target, const struct variable_scope *scope);
 static int update_double_colon(struct target *target);
 static int update_rule(struct target *target, const struct variable_scope *scope, const char *parent, int always);
-static int update_prerequisites(struct target *target, const struct variable_scope *scope);
-static int update_group_prerequisites(struct target *target);
+static int update_prerequisites(struct target *target, const struct variable_scope *scope, int needed);
+static int update_intermediate(struct target *target, const struct variable_scope *scope);
+static int update_group_prerequisites(struct target *target, int needed);
+static int needs_intermediate(const struct target *target);
+static int lacks_prerequisite(const struct target *target);
 static int out_of_date(const struct target *target);
 static int group_out_of_date(const struct target *target);
 static int has_newer_prerequisite(const struct target *owner, const struct target *target);
@@ -59,6 +75,7 @@ static int no_rule(struct target *target, const char *parent);
 static int remake(struct target *target, const struct variable_scope *scope);
 static void remade_time(struct target *target);
 static void group_follow(struct target *target, enum target_state state, int failed);
+static void note_intermediate(struct target *target);
 static void warn_not_made(const struct target *target, const struct target *member);
 static void build_automatic(struct target *target, struct automatic *automatic, struct buffer *newer, struct buffer *unique, struct buffer *all, struct buffer *order_only);
 static int listed(const struct buffer *list, const char *name);
@@ -149,6 +166,55 @@ update_recipe_done(
 	target->failed = failed;
 	target->state = TARGET_DONE;
 	group_follow(target, TARGET_DONE, failed);
+}
+
+/*
+ * Removes the files of the intermediate targets that this run made, at its
+ * end, and shows the command it stands for as GNU make does.  Those that
+ * were there before, that a goal or .SECONDARY or .PRECIOUS keeps, or that
+ * are directories stay.
+ */
+void
+update_remove_intermediates(
+	void)
+{
+	struct target *target;
+	struct stat status;
+	const char *start;
+	size_t index;
+	int error;
+
+	/* Each one, after the rm that starts the line. */
+	start = "rm";
+	for (index = 0; index < made_intermediate_count; index++) {
+		target = made_intermediates[index];
+		if (target->kept)
+			continue;
+
+		/* Its file; with -n there is none, and it is only shown. */
+		if (!make_options.dry_run) {
+			error = lstat(target->name, &status);
+			if (error != 0 || S_ISDIR(status.st_mode))
+				continue;
+			error = unlink(target->name);
+			if (error != 0) {
+				make_message("unlink: %s: %s", target->name, strerror(errno));
+				continue;
+			}
+		}
+
+		/* The command, unless silent. */
+		if (!make_options.silent) {
+			printf("%s %s", start, target->name);
+			start = "";
+		}
+	}
+
+	/* The end of the line, when there was one. */
+	if (start[0] == '\0')
+		printf("\n");
+	fflush(stdout);
+	made_intermediate_count = 0;
 }
 
 /*
@@ -358,35 +424,51 @@ update_rule(
 	int always)
 {
 	int failed;
+	int needed;
 	int must;
 	int present;
 
-	/* The prerequisites first. */
-	failed = update_prerequisites(target, scope);
-	if (failed == UPDATE_PENDING)
-		return UPDATE_PENDING;
-	if (failed)
-		return 1;
-
-	/* The others of its group need theirs too before the one recipe runs. */
-	if (target->group != NULL) {
-		failed = update_group_prerequisites(target);
+	/*
+	 * Goes through what the target needs, a second time only when it is out
+	 * of date and an intermediate prerequisite was only looked at: that one
+	 * is needed then.
+	 */
+	needed = 0;
+	for (;;) {
+		/* The prerequisites first. */
+		failed = update_prerequisites(target, scope, needed);
 		if (failed == UPDATE_PENDING)
 			return UPDATE_PENDING;
 		if (failed)
 			return 1;
+
+		/* The others of its group need theirs too before the one recipe runs. */
+		if (target->group != NULL) {
+			failed = update_group_prerequisites(target, needed);
+			if (failed == UPDATE_PENDING)
+				return UPDATE_PENDING;
+			if (failed)
+				return 1;
+		}
+
+		/* The target is out of date when it, or another of its group, is. */
+		must = always;
+		if (!must)
+			must = out_of_date(target);
+		if (!must && target->group != NULL)
+			must = group_out_of_date(target);
+
+		/* A target that is up to date needs nothing more. */
+		if (!must)
+			return 0;
+
+		/* The recipe may run when everything it needs was made. */
+		if (needed)
+			break;
+		needed = needs_intermediate(target);
+		if (!needed)
+			break;
 	}
-
-	/* The target is out of date when it, or another of its group, is. */
-	must = always;
-	if (!must)
-		must = out_of_date(target);
-	if (!must && target->group != NULL)
-		must = group_out_of_date(target);
-
-	/* A target that is up to date needs nothing more. */
-	if (!must)
-		return 0;
 
 	/* Without a recipe: .DEFAULT's, or nothing to do for a target some rule names or a file that is there. */
 	present = target_has_recipe(target);
@@ -412,13 +494,15 @@ update_rule(
  * Makes each prerequisite of a target in order; with -k the others are
  * still made after one fails.  One that waits for .WAIT, or for a
  * .NOTPARALLEL target's earlier prerequisites, and one that finds no free
- * job end the walk of the list for now.  Returns 0, 1 when any failed, or
- * UPDATE_PENDING while any is not done.
+ * job end the walk of the list for now.  An intermediate one whose file is
+ * missing is only looked at unless needed is set.  Returns 0, 1 when any
+ * failed, or UPDATE_PENDING while any is not done.
  */
 static int
 update_prerequisites(
 	struct target *target,
-	const struct variable_scope *scope)
+	const struct variable_scope *scope,
+	int needed)
 {
 	struct dependency *dependency;
 	int result;
@@ -450,7 +534,13 @@ update_prerequisites(
 		}
 
 		/* The prerequisite, as far as it can go now. */
-		result = update_target(dependency->target, scope, target->name);
+		if (dependency->target->intermediate && !needed) {
+			result = update_intermediate(dependency->target, scope);
+		} else {
+			result = update_target(dependency->target, scope, target->name);
+		}
+
+		/* One that is not done yet. */
 		if (result == UPDATE_PENDING) {
 			any_pending = 1;
 
@@ -487,14 +577,79 @@ update_prerequisites(
 }
 
 /*
+ * Looks at an intermediate target for one that may not need it: brings
+ * what it is made from up to date and, when its file is missing, gives it
+ * the time of the newest of that instead of making it.  One whose file is
+ * there is a target like any other.  Returns as update_target() does.
+ */
+static int
+update_intermediate(
+	struct target *target,
+	const struct variable_scope *scope)
+{
+	struct dependency *dependency;
+	const struct target *prerequisite;
+	int result;
+
+	/* One whose file is there, or that another target needed already. */
+	if (target->state == TARGET_UNVISITED)
+		first_visit(target, scope);
+	if (target->exists ||
+	    target->state == TARGET_DONE ||
+	    target->state == TARGET_RUNNING) {
+		result = update_target(target, scope, NULL);
+		return result;
+	}
+
+	/* What it is made from, where another intermediate target is only looked at too. */
+	target->in_walk = 1;
+	result = update_prerequisites(target, target->scope, 0);
+	target->in_walk = 0;
+	if (result != 0)
+		return result;
+
+	/* The time of the newest of it. */
+	target->passed_over = 1;
+	target->seconds = 0;
+	target->nanoseconds = 0;
+	for (dependency = target->dependencies;
+	     dependency != NULL;
+	     dependency = dependency->next) {
+		if (dependency->order_only)
+			continue;
+
+		/* One that is made without a file, or in any case, is newer than any file. */
+		prerequisite = dependency->target;
+		if (prerequisite->phony || (prerequisite->remade && !prerequisite->exists)) {
+			target->seconds = UPDATE_TIME_NEW;
+			target->nanoseconds = 0;
+			break;
+		}
+
+		/* A newer file. */
+		if (prerequisite->seconds > target->seconds ||
+		    (prerequisite->seconds == target->seconds &&
+		     prerequisite->nanoseconds > target->nanoseconds)) {
+			target->seconds = prerequisite->seconds;
+			target->nanoseconds = prerequisite->nanoseconds;
+		}
+	}
+
+	/* Succeeded: it was looked at. */
+	return 0;
+}
+
+/*
  * Makes the prerequisites of the other targets of a target's group, which
  * one run of the recipe makes with it.  A member is looked at first, as
- * the target was, in the variables of what needed the target.  Returns 0,
- * 1 when any failed, or UPDATE_PENDING while any is not done.
+ * the target was, in the variables of what needed the target.  needed is
+ * as in update_prerequisites().  Returns 0, 1 when any failed, or
+ * UPDATE_PENDING while any is not done.
  */
 static int
 update_group_prerequisites(
-	struct target *target)
+	struct target *target,
+	int needed)
 {
 	const struct variable_scope *outer;
 	struct target *member;
@@ -520,7 +675,7 @@ update_group_prerequisites(
 
 		/* Its prerequisites, as far as they can go now. */
 		member->in_walk = 1;
-		result = update_prerequisites(member, member->scope);
+		result = update_prerequisites(member, member->scope, needed);
 		member->in_walk = 0;
 		if (result == UPDATE_PENDING)
 			return UPDATE_PENDING;
@@ -533,6 +688,55 @@ update_group_prerequisites(
 
 	/* Succeeded: 0, or 1 when any failed. */
 	return any_failed;
+}
+
+/*
+ * Reports whether an intermediate prerequisite of a target, or of another
+ * of its group, was only looked at and has still to be made.
+ */
+static int
+needs_intermediate(
+	const struct target *target)
+{
+	size_t index;
+	int lacks;
+
+	/* The target's own. */
+	lacks = lacks_prerequisite(target);
+	if (lacks)
+		return 1;
+	if (target->group == NULL)
+		return 0;
+
+	/* Those of the others of its group. */
+	for (index = 0; index < target->group->count; index++) {
+		lacks = lacks_prerequisite(target->group->members[index]);
+		if (lacks)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/* Reports whether an intermediate prerequisite of one target was only looked at. */
+static int
+lacks_prerequisite(
+	const struct target *target)
+{
+	const struct dependency *dependency;
+
+	/* Each one that was passed over and not made since. */
+	for (dependency = target->dependencies;
+	     dependency != NULL;
+	     dependency = dependency->next) {
+		if (dependency->target->passed_over &&
+		    dependency->target->state == TARGET_PENDING)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /*
@@ -632,8 +836,8 @@ is_newer(
 	if (prerequisite->phony)
 		return 1;
 
-	/* A prerequisite that is not there does not date the target. */
-	if (!prerequisite->exists)
+	/* A prerequisite that is not there does not date the target, but what an intermediate one is made from does. */
+	if (!prerequisite->exists && !prerequisite->passed_over)
 		return 0;
 
 	/* Compares the times, to the nanosecond. */
@@ -741,6 +945,16 @@ remake(
 		return UPDATE_PENDING;
 	}
 
+	/* An intermediate file that this recipe makes is removed at the end. */
+	note_intermediate(target);
+	if (target->group != NULL) {
+		for (index = 0; index < target->group->count; index++) {
+			member = target->group->members[index];
+			if (member != target)
+				note_intermediate(member);
+		}
+	}
+
 	/* Fills the automatic variables, which the job owns from here. */
 	variables = make_malloc(sizeof(*variables));
 	memset(variables, 0, sizeof(*variables));
@@ -788,6 +1002,21 @@ remake(
 
 	/* Succeeded: the recipe made the target. */
 	return 0;
+}
+
+/* Notes an intermediate target whose file is not there before its recipe runs. */
+static void
+note_intermediate(
+	struct target *target)
+{
+	/* A file that was there is not make's to remove. */
+	if (!target->intermediate || target->exists)
+		return;
+
+	/* One more in the list. */
+	made_intermediates = make_realloc(made_intermediates, (made_intermediate_count + 1U) * sizeof(struct target *));
+	made_intermediates[made_intermediate_count] = target;
+	made_intermediate_count++;
 }
 
 /*
