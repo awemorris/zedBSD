@@ -573,6 +573,16 @@ main_run_page(
 		}
 	}
 
+	/* The input that follows may move the page over several frames: a view of its own threads goes on being drawn. */
+	if (options->threads && (options->click || options->gesture_count != 0U || options->keys != NULL)) {
+		status = main_drawer_start(&page);
+		if (status != 0) {
+			fprintf(stderr, "browser: cannot start the drawing: %s\n", wb_os_error_text(status));
+			main_close(&page);
+			return 1;
+		}
+	}
+
 	/* The pointer, pressed and let go at the place --click gave, and the wheel turned there, then the page settles again. */
 	if (options->click) {
 		(void)browser_view_pointer_move(page.view, options->click_x, options->click_y, 0U);

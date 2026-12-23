@@ -116,8 +116,8 @@ static int geometry_box_with(struct bind_window *window, struct dom_element *ele
 static int geometry_line_rects(struct bind_window *window, struct dom_element *element, struct bind_rect *local, size_t room, struct bind_rect **parts, size_t *lines);
 static void geometry_rects_union(const struct bind_rect *parts, size_t lines, struct bind_rect *rect);
 static int geometry_target(struct bind_window *window, struct dom_element *anchor, const double *part, struct bind_box *box);
-static void geometry_reveal(struct bind_window *window, struct dom_element *element, int block_align, int inline_align);
-static void geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y, int relative);
+static void geometry_reveal(struct bind_window *window, struct dom_element *element, int block_align, int inline_align, int smooth);
+static int geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y, int relative, int smooth, double *ahead);
 static double geometry_element_zoom(struct bind_window *window, struct dom_element *element);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
 static void geometry_scroll_current(struct bind_window *window, double *x, double *y);
@@ -129,7 +129,8 @@ static int geometry_offset_parent(struct bind_window *window, struct dom_element
 static int geometry_fixed_container(struct bind_window *window, struct dom_element *element, int *contains);
 static int geometry_zoom_differs(struct bind_window *window, struct dom_element *ancestor, double zoom);
 static int geometry_offset(struct vm_realm *realm, vm_value this_value, int top, vm_value *result);
-static int geometry_scroll_arguments(struct vm_realm *realm, const vm_value *args, unsigned count, double *x, double *y, int *given_x, int *given_y);
+static int geometry_scroll_behavior(struct vm_realm *realm, vm_value options, int *smooth);
+static int geometry_scroll_arguments(struct vm_realm *realm, const vm_value *args, unsigned count, double *x, double *y, int *given_x, int *given_y, int *smooth);
 static void geometry_scroll_move(struct bind_window *window, double x, double y);
 static double geometry_finite(double value);
 static int geometry_stops_offset(const struct dom_node *node);
@@ -882,7 +883,7 @@ bind_scroll_position_set(
 		geometry_scroll_move(window, geometry_finite(position), scroll_y);
 		return 0;
 	}
-	geometry_element_scroll(window, element, position * geometry_element_zoom(window, element), 1, 0.0, 0, 0);
+	(void)geometry_element_scroll(window, element, position * geometry_element_zoom(window, element), 1, 0.0, 0, 0, 0, NULL);
 
 	/* Succeeded: the content is scrolled. */
 	return 0;
@@ -967,7 +968,7 @@ bind_scroll_top_set(
 	/* The root scrolls with the document; another element's content scrolls where it can. */
 	root = geometry_is_root(window, element);
 	if (!root) {
-		geometry_element_scroll(window, element, 0.0, 0, position * geometry_element_zoom(window, element), 1, 0);
+		(void)geometry_element_scroll(window, element, 0.0, 0, position * geometry_element_zoom(window, element), 1, 0, 0, NULL);
 		return 0;
 	}
 
@@ -1122,6 +1123,7 @@ bind_window_scroll_to(
 	double y;
 	int given_x;
 	int given_y;
+	int smooth;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -1129,7 +1131,7 @@ bind_window_scroll_to(
 	/* The place; a coordinate not given stays where it is. */
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
-	status = geometry_scroll_arguments(realm, args, count, &x, &y, &given_x, &given_y);
+	status = geometry_scroll_arguments(realm, args, count, &x, &y, &given_x, &given_y, &smooth);
 	if (status != 0)
 		return status;
 	geometry_scroll(window, &scroll_x, &scroll_y);
@@ -1162,6 +1164,7 @@ bind_window_scroll_by(
 	double y;
 	int given_x;
 	int given_y;
+	int smooth;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -1169,7 +1172,7 @@ bind_window_scroll_by(
 	/* The distance; a coordinate not given does not move. */
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
-	status = geometry_scroll_arguments(realm, args, count, &x, &y, &given_x, &given_y);
+	status = geometry_scroll_arguments(realm, args, count, &x, &y, &given_x, &given_y, &smooth);
 	if (status != 0)
 		return status;
 	if (!given_x)
@@ -1203,6 +1206,7 @@ bind_element_scroll_to(
 	int given_x;
 	int given_y;
 	int root;
+	int smooth;
 	int status;
 
 	/* The element and the place, whose conversion may throw. */
@@ -1211,7 +1215,7 @@ bind_element_scroll_to(
 	status = geometry_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = geometry_scroll_arguments(realm, args, count, &x, &y, &given_x, &given_y);
+	status = geometry_scroll_arguments(realm, args, count, &x, &y, &given_x, &given_y, &smooth);
 	if (status != 0)
 		return status;
 
@@ -1219,7 +1223,7 @@ bind_element_scroll_to(
 	root = geometry_is_root(window, element);
 	if (!root) {
 		zoom = geometry_element_zoom(window, element);
-		geometry_element_scroll(window, element, x * zoom, given_x, y * zoom, given_y, 0);
+		(void)geometry_element_scroll(window, element, x * zoom, given_x, y * zoom, given_y, 0, smooth, NULL);
 		return 0;
 	}
 
@@ -1248,6 +1252,7 @@ bind_element_scroll_by(
 	int given_x;
 	int given_y;
 	int root;
+	int smooth;
 	int status;
 
 	/* The element and the distance, whose conversion may throw. */
@@ -1256,7 +1261,7 @@ bind_element_scroll_by(
 	status = geometry_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = geometry_scroll_arguments(realm, args, count, &x, &y, &given_x, &given_y);
+	status = geometry_scroll_arguments(realm, args, count, &x, &y, &given_x, &given_y, &smooth);
 	if (status != 0)
 		return status;
 
@@ -1264,7 +1269,7 @@ bind_element_scroll_by(
 	root = geometry_is_root(window, element);
 	if (!root) {
 		zoom = geometry_element_zoom(window, element);
-		geometry_element_scroll(window, element, element->scroll_x + x * zoom, given_x, element->scroll_y + y * zoom, given_y, 1);
+		(void)geometry_element_scroll(window, element, element->scroll_x + x * zoom, given_x, element->scroll_y + y * zoom, given_y, 1, smooth, NULL);
 		return 0;
 	}
 
@@ -1371,6 +1376,7 @@ bind_scroll_into_view(
 	vm_value argument;
 	int block_align;
 	int inline_align;
+	int smooth;
 	int status;
 
 	/* The element and where its edges go. */
@@ -1382,8 +1388,11 @@ bind_scroll_into_view(
 	argument = js_argument(args, count, 0);
 	block_align = ALIGN_START;
 	inline_align = ALIGN_NEAREST;
+	smooth = 0;
 	if (vm_value_is_object(argument)) {
-		status = geometry_align_option(realm, argument, "block", &block_align);
+		status = geometry_scroll_behavior(realm, argument, &smooth);
+		if (status == 0)
+			status = geometry_align_option(realm, argument, "block", &block_align);
 		if (status == 0)
 			status = geometry_align_option(realm, argument, "inline", &inline_align);
 		if (status != 0)
@@ -1393,7 +1402,7 @@ bind_scroll_into_view(
 	}
 
 	/* Succeeded: the element's scroll containers, document and frames move. */
-	geometry_reveal(window, element, block_align, inline_align);
+	geometry_reveal(window, element, block_align, inline_align, smooth);
 	return 0;
 }
 
@@ -1427,13 +1436,15 @@ geometry_target(
  * Scrolls so that an element is in view, as scrollIntoView and focus() do: the scroll containers around it, nearest first,
  * then its document (down to the block edge; the document does not scroll sideways), then, for an element of an iframe's
  * document, the same in the document the iframe is in, for the part of the iframe's content box the element is in.  An element without a box moves nothing.
+ * smooth: the first scroll container that moves goes there by itself, and the ones around it are measured as if it had.
  */
 static void
 geometry_reveal(
 	struct bind_window *window,
 	struct dom_element *element,
 	int block_align,
-	int inline_align)
+	int inline_align,
+	int smooth)
 {
 	struct bind_window *parent;
 	struct dom_element *anchor;
@@ -1460,13 +1471,21 @@ geometry_reveal(
 	int escape;
 	int pinned;
 	int skip;
+	int moving;
+	int taken;
+	double ahead[2];
 
 	/* The content it is in is shown where content-visibility auto skips it. */
 	if (window->host.scroll_reveal != NULL)
 		window->host.scroll_reveal(window->host.context, &element->node);
 	anchor = element;
 	part = NULL;
+	moving = 0;
 	for (depth = 0; depth < GEOMETRY_FRAME_DEPTH; depth++) {
+		/* What the scroll that moves by itself has yet to go in this document. */
+		ahead[0] = 0.0;
+		ahead[1] = 0.0;
+
 		/* Nothing moves for a target without a box. */
 		if (!geometry_target(window, anchor, part, &box))
 			return;
@@ -1497,18 +1516,25 @@ geometry_reveal(
 				continue;
 			if (!geometry_target(window, anchor, part, &box))
 				return;
+			box.x -= ahead[0];
+			box.y -= ahead[1];
 
 			/* The block axis is the vertical one in a horizontal writing mode. */
 			dx = geometry_align_distance(port.scroll_vertical ? block_align : inline_align, port.scroll_flip_x, box.x, box.x + box.width,
 			    port.x + port.border_left, port.x + port.width - port.border_right);
 			dy = geometry_align_distance(port.scroll_vertical ? inline_align : block_align, port.scroll_flip_y, box.y, box.y + box.height,
 			    port.y + port.border_top, port.y + port.height - port.border_bottom);
-			geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1, 0);
+			taken = geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1, 0,
+			    smooth && !moving, ahead);
+			if (taken)
+				moving = 1;
 		}
 
 		/* The document scrolls down to the block edge (not for a target fixed to the viewport, which its scroll does not move). */
 		if (!geometry_target(window, anchor, part, &box))
 			return;
+		box.x -= ahead[0];
+		box.y -= ahead[1];
 		geometry_scroll(window, &scroll_x, &scroll_y);
 		if (!pinned) {
 			y = scroll_y + geometry_align_distance(block_align, 0, box.y, box.y + box.height, scroll_y, scroll_y + window->viewport_height);
@@ -1561,7 +1587,7 @@ bind_scroll_focus_into_view(
 	struct bind_window *window,
 	struct dom_element *element)
 {
-	geometry_reveal(window, element, ALIGN_CENTER_IF_NEEDED, ALIGN_CENTER_IF_NEEDED);
+	geometry_reveal(window, element, ALIGN_CENTER_IF_NEEDED, ALIGN_CENTER_IF_NEEDED, 0);
 }
 
 /* Reports how far the document is scrolled across (scrollX and pageXOffset). */
@@ -1967,9 +1993,10 @@ geometry_clamp(
 
 /*
  * Scrolls an element's content to a place on the axes given (its scroll container's range: from zero to its scroll size
- * less its client size; a box that does not scroll stays), and has the page laid out again when it moved.
+ * less its client size; a box that does not scroll stays), and has the page laid out again when it moved.  A smooth one
+ * moves there by itself: then it returns 1, and adds how far it will go to ahead (two numbers; may be NULL).
  */
-static void
+static int
 geometry_element_scroll(
 	struct bind_window *window,
 	struct dom_element *element,
@@ -1977,7 +2004,9 @@ geometry_element_scroll(
 	int given_x,
 	double y,
 	int given_y,
-	int relative)
+	int relative,
+	int smooth,
+	double *ahead)
 {
 	struct bind_box box;
 	double next_x;
@@ -1985,10 +2014,11 @@ geometry_element_scroll(
 	double range_x;
 	double range_y;
 	unsigned axes;
+	int taken;
 
 	/* Only a block that clips its overflow scrolls. */
 	if (!geometry_scroll_box(window, element, &box) || !box.block || !box.scrolls)
-		return;
+		return 0;
 	range_x = box.scroll_width - (box.width - box.border_left - box.border_right);
 	range_y = box.scroll_height - (box.height - box.border_top - box.border_bottom);
 	if (range_x < 0.0)
@@ -2014,12 +2044,27 @@ geometry_element_scroll(
 			axes |= 2U;
 		(void)window->host.snap_place(window->host.context, element, &next_x, &next_y, axes, relative);
 	}
+
+	/* A smooth scroll goes there by itself; a scroll made at once stops one under way. */
+	if (window->host.scroll_script != NULL) {
+		taken = window->host.scroll_script(window->host.context, element, next_x, next_y, smooth);
+		if (taken) {
+			if (ahead != NULL) {
+				ahead[0] += next_x - element->scroll_x;
+				ahead[1] += next_y - element->scroll_y;
+			}
+			return 1;
+		}
+	}
 	if (next_x == element->scroll_x && next_y == element->scroll_y)
-		return;
+		return 0;
 	element->scroll_x = next_x;
 	element->scroll_y = next_y;
 	dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
 	(void)bind_note_scroll(&element->node, 0);
+
+	/* Succeeded: it moved at once. */
+	return 0;
 }
 
 /*
@@ -2960,6 +3005,38 @@ geometry_offset(
 	return 0;
 }
 
+/* Reads the behavior of a scroll's options: "smooth" sets *smooth; "auto", the default, and "instant" do not; another value is a TypeError. */
+static int
+geometry_scroll_behavior(
+	struct vm_realm *realm,
+	vm_value options,
+	int *smooth)
+{
+	struct vm_string *text;
+	vm_value value;
+	int present;
+	int status;
+
+	*smooth = 0;
+	status = bind_get_option(realm, options, "behavior", &present, &value);
+	if (status != 0)
+		return status;
+	if (!present)
+		return 0;
+	status = bind_to_string(realm, value, &text);
+	if (status != 0)
+		return status;
+	if (vm_string_equal_ascii(text, "smooth")) {
+		*smooth = 1;
+		return 0;
+	}
+	if (!vm_string_equal_ascii(text, "auto") && !vm_string_equal_ascii(text, "instant"))
+		return vm_throw_type_error(realm, "behavior is not \"auto\", \"instant\" or \"smooth\"");
+
+	/* Succeeded: the scroll is made at once. */
+	return 0;
+}
+
 /*
  * Reads the arguments of the scroll methods: a dictionary with left and
  * top, or two numbers (across, down); says which were given.
@@ -2972,7 +3049,8 @@ geometry_scroll_arguments(
 	double *x,
 	double *y,
 	int *given_x,
-	int *given_y)
+	int *given_y,
+	int *smooth)
 {
 	vm_value first;
 	vm_value value;
@@ -2985,11 +3063,15 @@ geometry_scroll_arguments(
 	*y = 0.0;
 	*given_x = 0;
 	*given_y = 0;
+	*smooth = 0;
 	first = js_argument(args, count, 0);
 
-	/* A dictionary's left and top. */
+	/* A dictionary's behavior, then its left and top. */
 	is_object = vm_value_is_object(first);
 	if (is_object || count == 0 || first == VM_VALUE_UNDEFINED) {
+		status = geometry_scroll_behavior(realm, first, smooth);
+		if (status != 0)
+			return status;
 		status = bind_get_option(realm, first, "left", &present, &value);
 		if (status != 0)
 			return status;
@@ -3230,12 +3312,13 @@ bind_note_scroll(
 		(void)bind_animation_sync(window, 5, NULL, NULL, 0.0, 0.0, 0.0);
 	}
 	status = geometry_scroll_add(window, target, BIND_SCROLL_EVENT);
-	if (status == 0 && !user) {
+	if (status == 0 && (!user || user == 3)) {
 		if (geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index))
 			geometry_scroll_remove(window, index);
-		status = geometry_scroll_add(window, target, BIND_SCROLL_END);
+		if (!user)
+			status = geometry_scroll_add(window, target, BIND_SCROLL_END);
 	}
-	if (status == 0 && user) {
+	if (status == 0 && (user == 1 || user == 2)) {
 		status = geometry_scroll_add(window, target, BIND_SCROLL_SETTLING);
 		window->scroll_settle_due = window->now + GEOMETRY_SCROLL_SETTLE_MS;
 		if (status == 0 && user == 2 && geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index)) {
@@ -3283,6 +3366,26 @@ bind_note_scroll_kept(
 
 	/* Noted as a part of that scroll, or as one of its own. */
 	return bind_note_scroll(target, user);
+}
+
+/* An element's scroll that moves by itself starts: a rendering update takes its steps, and its last one brings the scrollend. */
+void
+bind_scroll_motion_begin(
+	struct dom_node *target)
+{
+	struct bind_window *window;
+	size_t index;
+	int settling;
+
+	window = target->document != NULL ? target->document->view : NULL;
+	if (window == NULL || window->detached)
+		return;
+
+	/* A scroll of the person's that waits to settle has its scrollend from the motion instead. */
+	settling = geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index);
+	if (settling)
+		geometry_scroll_remove(window, index);
+	(void)bind_rendering_request(window);
 }
 
 /* The person's input on a scroller that snaps was held where it is: the wait for it to settle starts again. */
@@ -3430,7 +3533,7 @@ geometry_list_reveal(
 	if (port.zoom > 0.0)
 		dy /= port.zoom;
 	if (dy != 0.0)
-		geometry_element_scroll(window, select, select->scroll_x, 0, select->scroll_y + dy, 1, 0);
+		(void)geometry_element_scroll(window, select, select->scroll_x, 0, select->scroll_y + dy, 1, 0, 0, NULL);
 }
 
 /* Marks the targets of the scroll events that wait. */

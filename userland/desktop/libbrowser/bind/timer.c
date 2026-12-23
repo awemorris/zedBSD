@@ -1328,6 +1328,7 @@ timer_run_frame(
 	int eligible;
 	int stopped;
 	int kept_any;
+	int moving;
 	int counted;
 	int status;
 	int rest;
@@ -1362,6 +1363,12 @@ timer_run_frame(
 	 */
 	if (first->id == 0U && first->callback == VM_VALUE_EMPTY)
 		window->rendering_requested = 0;
+	/* A scroll that moves by itself is brought to this frame's time first, and asks for the next frame while it goes on. */
+	if (window->host.scroll_motion != NULL) {
+		moving = window->host.scroll_motion(window->host.context, window->now);
+		if (moving)
+			(void)bind_rendering_request(window);
+	}
 	steps_from = window->next_sequence;
 	steps_to = steps_from;
 	if (window->scroll_pending.count != 0) {

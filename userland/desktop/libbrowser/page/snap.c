@@ -7,10 +7,11 @@
 
 /*
  * When a scroll container that snaps is put on one of its snap positions (layout/snap.c finds them).  A script's
- * scroll is put there at once.  The person's scroll moves as it is made: a run of inputs (struct page_snap) starts
- * where the container was, is held within the positions it may not pass (scroll-snap-stop), and comes to rest at a
- * position when the inputs stop (100 ms without one, or the end of a gesture).  Only the elements of the page's own
- * document snap; frames and the page's own scroll do not yet.
+ * scroll is aimed there.  The person's scroll moves as it is made: a run of inputs (struct page_snap) starts
+ * where the container was, is held within the positions it may not pass (scroll-snap-stop), and settles at a
+ * position when the inputs stop (200 ms without one, or the end of a gesture).  A key goes to the next position
+ * at once.  The moves that take time are page/scroll-motion.c's.  Only the elements of the page's own document
+ * snap; frames and the page's own scroll do not yet.
  */
 
 #include "page/page.h"
@@ -28,7 +29,7 @@ static const struct layout_box *snap_scroller_box(struct page *page, const struc
 static int snap_begin(struct page *page, struct dom_node *scroller);
 static void snap_end(struct page *page);
 static int snap_hold(double at, double *next, double low, double high);
-static int snap_write(struct page *page, struct dom_element *element, double zoom, const struct layout_snap_answer *answer);
+static int snap_move(struct page *page, struct dom_element *element, double zoom, const struct layout_snap_answer *answer, int kind, double input_at);
 
 /*
  * Holds the place a person's input wants a scroller to go (the layout's pixels; state: where it is) within the positions
@@ -46,10 +47,11 @@ page_snap_limit(
 	int held_x;
 	int held_y;
 
-	/* A scroller that snaps; an End or Home goes past every position. */
+	/* A scroller that snaps. */
 	begun = snap_begin(page, scroller);
-	if (!begun || page->snap.way == PAGE_SNAP_NEAREST)
+	if (!begun)
 		return 0;
+	page->snap.input_at = page->now;
 
 	/* Each axis within its stops. */
 	held_x = snap_hold(state->x, next_x, page->snap.low_x, page->snap.high_x);
@@ -70,7 +72,7 @@ page_snap_range(
 
 	/* A scroller that snaps. */
 	begun = snap_begin(page, scroller);
-	if (!begun || page->snap.way == PAGE_SNAP_NEAREST)
+	if (!begun)
 		return;
 
 	/* The range stops at a stop, and still holds where the scroller is. */
@@ -84,24 +86,68 @@ page_snap_range(
 		state->high_y = page->snap.high_y > state->y ? page->snap.high_y : state->y;
 }
 
-/* Says which way a key's scroll of a scroller comes to rest (PAGE_SNAP_*), before it moves. */
-void
+/*
+ * Takes a key's scroll of a scroller that snaps (a distance of the layout's pixels; way: LAYOUT_SNAP_AHEAD for an arrow
+ * or a page, LAYOUT_SNAP_END for Home and End, which go past every position): it goes smoothly to the position.
+ * Returns whether the key was taken.
+ */
+int
 page_snap_key(
 	struct page *page,
 	struct dom_node *scroller,
+	double delta_x,
+	double delta_y,
 	int way)
 {
-	int begun;
+	struct page_scroll_state state;
+	struct layout_snap_query query;
+	struct layout_snap_answer answer;
+	const struct layout_box *box;
+	struct dom_element *element;
+	double zoom;
+	int ranged;
+	int found;
 
-	/* A scroller that snaps. */
-	begun = snap_begin(page, scroller);
-	if (begun)
-		page->snap.way = way;
+	/* A scroller that snaps, on the page as it is now. */
+	box = snap_scroller_box(page, scroller);
+	if (box == NULL)
+		return 0;
+	(void)page_layout_current(page);
+	box = snap_scroller_box(page, scroller);
+	if (box == NULL)
+		return 0;
+	element = (struct dom_element *)scroller;
+	ranged = page_user_scroll_range(&page->layout, element, &state);
+	if (!ranged)
+		return 0;
+
+	/* Where the key alone would take it, and the position it goes on to from here. */
+	zoom = box->style->zoom_base > 0.0f ? (double)box->style->zoom_base : 1.0;
+	memset(&query, 0, sizeof(query));
+	query.x = state.x + delta_x;
+	query.y = state.y + delta_y;
+	page_scroll_clamp(&query.x, state.low_x, state.high_x);
+	page_scroll_clamp(&query.y, state.low_y, state.high_y);
+	query.from_x = state.x;
+	query.from_y = state.y;
+	query.axes = 3U;
+	query.way = way;
+	found = layout_snap_find(box, &query, &answer);
+	if (!found)
+		return 0;
+
+	/* The key ends the run of the input before it. */
+	if (page->snap.scroller == scroller)
+		snap_end(page);
+	(void)snap_move(page, element, zoom, &answer, PAGE_MOTION_SMOOTH, page->now);
+
+	/* Succeeded: the key is taken. */
+	return 1;
 }
 
 /*
- * Ends the run of a scroller and puts it on a snap position (bind_host.scroll_rest, and the end of a gesture).
- * A gesture still under way keeps the run.  Returns whether the scroller moved.
+ * Ends the run of a scroller and lets it settle on a snap position (bind_host.scroll_rest, and the end of a gesture).
+ * A gesture still under way keeps the run.  Returns whether the scroller starts to move.
  */
 int
 page_snap_rest(
@@ -140,27 +186,19 @@ page_snap_rest(
 	query.from_x = run.from_x;
 	query.from_y = run.from_y;
 	query.axes = 3U;
-	query.way = LAYOUT_SNAP_END;
 
-	/*
-	 * A key goes on to the next position or, for an End or Home, to the nearest.  Other input goes on along an axis
-	 * it moved far enough; along one it hardly moved it goes to the nearest.
-	 */
-	if (run.way == PAGE_SNAP_AHEAD) {
-		query.way = LAYOUT_SNAP_AHEAD;
-	} else if (run.way == PAGE_SNAP_MOVED) {
-		if (fabs(query.x - run.from_x) < SNAP_FLICK)
-			query.from_x = query.x;
-		if (fabs(query.y - run.from_y) < SNAP_FLICK)
-			query.from_y = query.y;
-		query.way = LAYOUT_SNAP_AHEAD;
-	}
+	/* The run goes on along an axis it moved far enough; along one it hardly moved it goes to the nearest. */
+	if (fabs(query.x - run.from_x) < SNAP_FLICK)
+		query.from_x = query.x;
+	if (fabs(query.y - run.from_y) < SNAP_FLICK)
+		query.from_y = query.y;
+	query.way = LAYOUT_SNAP_AHEAD;
 	found = layout_snap_find(box, &query, &answer);
 	if (!found)
 		return 0;
-	moved = snap_write(page, element, zoom, &answer);
+	moved = snap_move(page, element, zoom, &answer, PAGE_MOTION_SETTLE, run.input_at);
 
-	/* Succeeded: whether it moved. */
+	/* Succeeded: whether it starts to move. */
 	return moved;
 }
 
@@ -299,7 +337,6 @@ snap_begin(
 	page->snap.high_x = HUGE_VAL;
 	page->snap.low_y = -HUGE_VAL;
 	page->snap.high_y = HUGE_VAL;
-	page->snap.way = PAGE_SNAP_MOVED;
 	layout_snap_stops(box, state.x, state.y, &page->snap.low_x, &page->snap.high_x, &page->snap.low_y, &page->snap.high_y);
 
 	/* Succeeded: the scroller snaps. */
@@ -312,7 +349,6 @@ snap_end(
 	struct page *page)
 {
 	page->snap.scroller = NULL;
-	page->snap.way = PAGE_SNAP_MOVED;
 }
 
 /* Holds one axis of a move from where it is within the stops in the way it moves; returns whether it was held. */
@@ -339,13 +375,15 @@ snap_hold(
 	return 1;
 }
 
-/* Moves a scroller to the position found, on the axes that snapped, with its events; returns whether it moved. */
+/* Lets a scroller move to the position found, on the axes that snapped; returns whether it starts to move. */
 static int
-snap_write(
+snap_move(
 	struct page *page,
 	struct dom_element *element,
 	double zoom,
-	const struct layout_snap_answer *answer)
+	const struct layout_snap_answer *answer,
+	int kind,
+	double input_at)
 {
 	double next_x;
 	double next_y;
@@ -359,14 +397,8 @@ snap_write(
 		next_y = answer->y / zoom;
 	if (next_x == element->scroll_x && next_y == element->scroll_y)
 		return 0;
+	page_scroll_motion_to(page, element, next_x, next_y, kind, input_at);
 
-	/* Moved, as a scroll of its own that has its scrollend at once. */
-	element->scroll_x = next_x;
-	element->scroll_y = next_y;
-	dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
-	(void)bind_note_scroll(&element->node, 0);
-	page_scroll_shown_note(page, &element->node);
-
-	/* Succeeded: it moved. */
+	/* Succeeded: it moves. */
 	return 1;
 }

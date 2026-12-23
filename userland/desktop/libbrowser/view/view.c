@@ -3108,9 +3108,11 @@ view_scroll_choose(
 		view->page->scroll_latch = scroller;
 		view->page->scroll_gesture = gesture;
 
-		/* A scroller that snaps takes the gesture as a run, which may not go past its stops. */
-		if (scroller != NULL && scroller->type == DOM_ELEMENT)
+		/* A finger stops a scroll under way; a scroller that snaps takes the gesture as a run, which may not go past its stops. */
+		if (scroller != NULL && scroller->type == DOM_ELEMENT) {
+			page_scroll_motion_stop(view->page, scroller);
 			page_snap_range(view->page, scroller, &state);
+		}
 	}
 
 	/* The answer. */

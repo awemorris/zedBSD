@@ -55,9 +55,13 @@ if (query.has('append')) {
 if (query.has('from'))
 	feed.scrollTo(0, +query.get('from'));
 document.getElementById('c0').focus({preventScroll: true});
-var seen = [];
+var seen = [], places = {};
 if (query.has('events')) {
-	feed.addEventListener('scroll', function () { seen.push('s'); });
+	feed.addEventListener('scroll', function () {
+		seen.push('s');
+		if (feed.scrollTop > 100 && feed.scrollTop < 576)
+			places[feed.scrollTop] = true;
+	});
 	feed.addEventListener('scrollend', function () { seen.push('e'); });
 }
 addEventListener('keydown', function (e) {
@@ -66,7 +70,8 @@ addEventListener('keydown', function (e) {
 	if (query.has('events')) {
 		var scrolls = seen.filter(function (k) { return k === 's'; }).length;
 		var ends = seen.filter(function (k) { return k === 'e'; }).length;
-		console.log('EV scrolls ' + (scrolls >= 1) + ' scrollend ' + ends + ' last ' + seen[seen.length - 1]);
+		console.log('EV scrolls ' + (scrolls >= 1) + ' scrollend ' + ends + ' last ' + seen[seen.length - 1] +
+		    ' between ' + (Object.keys(places).length >= 2));
 	}
 	console.log('AT ' + feed.scrollTop);
 });
@@ -115,6 +120,95 @@ feed.scrollTo(0, 576);
 feed.scrollBy(0, -50);
 console.log('SC by back ' + feed.scrollTop);
 from0('added 100', function () { feed.scrollTop += 100; });
+</script>
+PAGE
+
+# Smooth scrolls: they take their time and have one scrollend, a scroll made at once takes over, and a smooth
+# reveal of nested scrollers ends where an instant one does.
+cat > "$work/pages/motion.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>
+html, body { margin: 0; height: 100%; overflow: hidden; }
+#feed, #plain { width: 400px; height: 600px; overflow-y: scroll; scrollbar-width: none; }
+#feed { scroll-snap-type: y mandatory; }
+.card { height: 560px; margin-bottom: 16px; scroll-snap-align: start; scroll-snap-stop: always; }
+#plain { position: absolute; left: 400px; top: 0; }
+#outer { position: absolute; left: 0; top: 0; width: 200px; height: 300px; overflow: auto; visibility: hidden; }
+#inner { height: 200px; overflow: auto; }
+</style><body><div id="feed"></div><div id="plain"><div style="height:3000px"></div></div>
+<div id="outer"><div style="height:500px"></div><div id="inner"><div style="height:600px"></div>
+<div id="target" style="height:50px"></div><div style="height:600px"></div></div><div style="height:500px"></div></div>
+<script>
+var feed = document.getElementById('feed'), plain = document.getElementById('plain');
+var outer = document.getElementById('outer'), inner = document.getElementById('inner');
+var target = document.getElementById('target');
+for (var i = 0; i < 9; i++) {
+	var d = document.createElement('div');
+	d.className = 'card';
+	d.id = 'c' + i;
+	feed.appendChild(d);
+}
+function watch(box, to, done) {
+	var places = {}, ends = 0, took = 0, start = performance.now();
+	function step() {
+		if (box.scrollTop > 0 && box.scrollTop !== to)
+			places[box.scrollTop] = true;
+	}
+	function end() {
+		ends++;
+		took = performance.now() - start;
+	}
+	box.addEventListener('scroll', step);
+	box.addEventListener('scrollend', end);
+	setTimeout(function () {
+		box.removeEventListener('scroll', step);
+		box.removeEventListener('scrollend', end);
+		done(Object.keys(places).length >= 2, ends, took);
+	}, 900);
+}
+function into() {
+	// A card's step, 576 pixels, takes sqrt(576) / 60 s = 400 ms.
+	watch(feed, 576, function (between, ends, took) {
+		console.log('MO into ' + between + ' ' + ends + ' ' + feed.scrollTop + ' ' + (took >= 380 && took < 800));
+		plainly();
+	});
+	document.getElementById('c1').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+	console.log('MO at-start ' + feed.scrollTop);
+}
+function plainly() {
+	watch(plain, 400, function (between, ends) {
+		console.log('MO plain ' + between + ' ' + ends + ' ' + plain.scrollTop);
+		taken();
+	});
+	plain.scrollTo({top: 400, behavior: 'smooth'});
+}
+function taken() {
+	watch(plain, 2000, function (between, ends) {
+		console.log('MO taken ' + ends + ' ' + plain.scrollTop);
+		refused();
+	});
+	plain.scrollTo({top: 2000, behavior: 'smooth'});
+	setTimeout(function () { plain.scrollTo(0, 0); }, 100);
+}
+function refused() {
+	[function () { plain.scrollTo({top: 0, behavior: 'fast'}); },
+	    function () { target.scrollIntoView({behavior: 'slow'}); },
+	    function () { plain.scrollBy({top: 0, behavior: 'instant'}); }].forEach(function (call, i) {
+		try {
+			call();
+			console.log('MO refused ' + i + ' no');
+		} catch (e) {
+			console.log('MO refused ' + i + ' ' + e.constructor.name);
+		}
+	});
+	nested();
+}
+function nested() {
+	outer.scrollTop = 0;
+	inner.scrollTop = 0;
+	target.scrollIntoView({behavior: 'smooth'});
+	setTimeout(function () { console.log('MO nested ' + inner.scrollTop + ' ' + outer.scrollTop); }, 900);
+}
+into();
 </script>
 PAGE
 
@@ -247,7 +341,7 @@ run() {
 	page=$2
 	shift 2
 	timeout 60 "$browser" --run --width=800 --height=600 "$@" "$base/$page" > "$work/$name.out" 2>&1
-	grep -o '\(AT\|EV\|SC\|CS\|CASE\) .*' "$work/$name.out" | sed "s/^/$name: /" >> "$work/got"
+	grep -o '\(AT\|EV\|SC\|CS\|MO\|CASE\) .*' "$work/$name.out" | sed "s/^/$name: /" >> "$work/got"
 }
 
 # The lines a case must print (the name of the case before each).
@@ -263,6 +357,10 @@ run script script.html
 expect script "SC to 100 0" "SC to 287 0" "SC to 289 576" "SC to 400 576" "SC top 400 576" \
     "SC into nearest 576" "SC into center 576" "SC into end 576" "SC focus 576" \
     "SC by 50 576" "SC by 1300 576" "SC by back 0" "SC added 100 0"
+
+run motion motion.html --settle-ms=4000
+expect motion "MO at-start 0" "MO into true 1 576 true" "MO plain true 1 400" "MO taken 1 0" \
+    "MO refused 0 TypeError" "MO refused 1 TypeError" "MO refused 2 no" "MO nested 600 500"
 
 run cases cases.html
 expect cases "CS type y" "CS align start/start end" "CS stop normal" \
@@ -333,9 +431,9 @@ expect up "AT 576"
 run ends keys.html --threads --click=200,300 --key=End,q,Home,q
 expect ends "AT 4584" "AT 0"
 
-# The events of one wheel: scroll, and one scrollend at the end.
+# The events of one wheel: scroll, the frames of the way to the position, and one scrollend at the end.
 run events "feed.html?events" --wheel=200,300,100 --key=q
-expect events "EV scrolls true scrollend 1 last e" "AT 576"
+expect events "EV scrolls true scrollend 1 last e between true" "AT 576"
 
 # Cards added later are positions too.
 run append "feed.html?append&from=4608" --wheel=200,300,100 --wheel=200,300,100 --key=q

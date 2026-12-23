@@ -5655,6 +5655,8 @@ frame_scroller_move(
 	int user_y;
 	int held;
 	int user;
+	int gesture;
+	int dropped;
 
 	if (state == NULL)
 		state = &own;
@@ -5686,6 +5688,12 @@ frame_scroller_move(
 		if (next_x == state->x && next_y == state->y)
 			return 0;
 		if (apply) {
+			/* A scroll under way by itself is stopped where it is, unless this input is the tail of the run it ends. */
+			gesture = page->scroll_gesture != 0U && page->scroll_latch == node;
+			dropped = page_scroll_motion_input(page, node, delta_x, delta_y, gesture);
+			if (dropped)
+				return 1;
+
 			/* A scroller that snaps is held within the positions its run may not pass; held in place, the run still goes on. */
 			held = page_snap_limit(page, node, state, &next_x, &next_y);
 			if (held && next_x == state->x && next_y == state->y) {
