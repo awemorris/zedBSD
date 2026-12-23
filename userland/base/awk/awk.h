@@ -427,9 +427,10 @@ struct awk_state {
 	size_t field_count;
 	size_t field_capacity;
 
-	/* The main input: the stream, and the next ARGV index to look at. */
+	/* The main input: the stream, whether a record of it was read, and the next ARGV index to look at. */
 	FILE *input;
 	int input_is_stdin;
+	int input_started;
 	double argument_index;
 	int input_used_file;
 	int input_ended;
@@ -508,7 +509,7 @@ void record_set_value(const struct value *value);
 void record_set_field_count(size_t count);
 void field_read(size_t index, struct value *value);
 void field_write(size_t index, const struct value *value);
-int record_read(FILE *stream, struct buffer *buffer);
+int record_read(FILE *stream, struct buffer *buffer, int *started);
 int input_next(struct buffer *buffer);
 void input_skip_file(void);
 size_t split_text(const char *text, size_t length, const char *separator, size_t separator_length, regex_t *regex, struct array *array);

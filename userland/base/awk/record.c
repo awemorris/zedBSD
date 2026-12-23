@@ -39,7 +39,7 @@ struct pieces {
  */
 static struct pieces split_pieces;
 
-static int record_read_regex(FILE *stream, struct buffer *buffer, const char *separator, size_t separator_length);
+static int record_read_regex(FILE *stream, struct buffer *buffer, const char *separator, size_t separator_length, int first);
 static void set_record_terminator(const char *text, size_t length);
 static void split_record(void);
 static void split_string(const char *text, size_t length, const char *separator, size_t separator_length, regex_t *regex, int paragraph);
@@ -166,13 +166,15 @@ field_write(
 /*
  * Reads a record from a stream, separated by RS: its first character, a
  * regex when it is longer (gawk), or blank lines when RS is empty.  RT
- * (gawk's) is set to the text that ended the record.  Returns 0 at the end
+ * (gawk's) is set to the text that ended the record.  started is 0 until a
+ * record of the stream has been read, and is set here.  Returns 0 at the end
  * of the stream.
  */
 int
 record_read(
 	FILE *stream,
-	struct buffer *buffer)
+	struct buffer *buffer,
+	int *started)
 {
 	const char *separator;
 	size_t separator_length;
@@ -180,6 +182,13 @@ record_read(
 	int following;
 	int read_any;
 	int read;
+	int first;
+
+	/* Whether this is the first record of the stream; the next one is not. */
+	first = 0;
+	if (!*started)
+		first = 1;
+	*started = 1;
 
 	/* An empty record to fill. */
 	buffer->length = 0;
@@ -188,7 +197,7 @@ record_read(
 
 	/* gawk: a longer RS is a regex. */
 	if (separator_length > 1) {
-		read = record_read_regex(stream, buffer, separator, separator_length);
+		read = record_read_regex(stream, buffer, separator, separator_length, first);
 		return read;
 	}
 
@@ -259,15 +268,17 @@ record_read(
  * Reads a record separated by a regex RS (gawk): the bytes up to the first
  * match that more input could not make longer, which is RT.  The byte read
  * past the match goes back to the stream (a match found as soon as it is
- * complete ends at most one byte before what was read).  Returns 0 at the
- * end of the stream.
+ * complete ends at most one byte before what was read).  ^ matches only at
+ * the start of the stream, where the first record is.  Returns 0 at the end
+ * of the stream.
  */
 static int
 record_read_regex(
 	FILE *stream,
 	struct buffer *buffer,
 	const char *separator,
-	size_t separator_length)
+	size_t separator_length,
+	int first)
 {
 	regmatch_t match;
 	regex_t *regex;
@@ -276,6 +287,12 @@ record_read_regex(
 	int character;
 	int read_any;
 	int result;
+	int flags;
+
+	/* A later record does not start where the stream does. */
+	flags = 0;
+	if (!first)
+		flags = REG_NOTBOL;
 
 	/* The regex, and each byte in turn until a match is complete. */
 	regex = regex_compile(separator, separator_length, 1);
@@ -288,7 +305,7 @@ record_read_regex(
 		buffer_append_byte(buffer, (char)character);
 
 		/* A match that is not empty and ends before the last byte read. */
-		result = regexec(regex, buffer->data, 1, &match, REG_NOTEOL);
+		result = regexec(regex, buffer->data, 1, &match, flags | REG_NOTEOL);
 		if (result != 0)
 			continue;
 		start = (size_t)match.rm_so;
@@ -311,7 +328,7 @@ record_read_regex(
 	}
 
 	/* A match that reaches the end ends the last record too. */
-	result = regexec(regex, buffer->data, 1, &match, 0);
+	result = regexec(regex, buffer->data, 1, &match, flags);
 	if (result == 0 && match.rm_eo > match.rm_so &&
 	    (size_t)match.rm_eo == buffer->length) {
 		start = (size_t)match.rm_so;
@@ -369,7 +386,7 @@ input_next(
 		}
 
 		/* The next record of it; at its end, the next file. */
-		read = record_read(awk.input, buffer);
+		read = record_read(awk.input, buffer, &awk.input_started);
 		if (read)
 			break;
 		input_skip_file();
@@ -394,6 +411,7 @@ input_skip_file(
 		fclose(awk.input);
 	awk.input = NULL;
 	awk.input_is_stdin = 0;
+	awk.input_started = 0;
 }
 
 /*

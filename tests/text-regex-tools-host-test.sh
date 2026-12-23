@@ -65,6 +65,17 @@ printf 'a\nb\n' >f1
 check grep-first a "$(run grep a f1)"
 check grep-stdin x "$(printf 'x\n' | run grep x)"
 
+# gawk: in a regex RS, ^ matches only at the start of a file or stream.
+records='{printf "[%s|%s]",$0,RT}'
+printf 'ab a' >f2
+check rs-start '[|a][ab a|]' "$(printf 'aab a' | run awk -v RS='^a' "$records")"
+check rs-start-or-comma '[|a][ab a|]' "$(printf 'aab a' | run awk -v RS='(^|,)a' "$records")"
+check rs-each-file '[|a][b a|][|a][b a|]' "$(run awk -v RS='^a|,,' "$records" f2 f2)"
+check rs-changed '[x|,][ab a|]' "$(printf 'x,ab a' | run awk -v RS=, 'NR==1{RS="^a|;;"}{printf "[%s|%s]",$0,RT}')"
+check rs-getline '[|a][b a|]' "$(run awk 'BEGIN{RS="^a|;;"; while ((getline l < "f2") > 0) printf "[%s|%s]",l,RT}')"
+check rs-reopened '[|a][b a|][|a][b a|]' "$(run awk 'BEGIN{RS="^a|;;"; for (i = 0; i < 2; i++) { while ((getline l < "f2") > 0) printf "[%s|%s]",l,RT; close("f2") } }')"
+check rs-word-start '[|a][|a][|b][ |a]' "$(printf 'aab a' | run awk -v RS='\\<.' "$records")"
+
 # awk takes gawk's \y, the edge of a word, outside brackets only.
 check y-each-edge 'XabX XyyX XcdX' "$(echo 'ab yy cd' | run awk '{gsub(/\y/,"X");print}')"
 check y-before-word 'ab yy Xd' "$(echo 'ab yy cd' | run awk '{gsub(/\yc/,"X");print}')"
