@@ -957,12 +957,18 @@ enum css_shape_kind {
 	CSS_SHAPE_GRADIENT
 };
 
-/* The reference box of a shape; a basic shape without one is in the margin box. */
+/*
+ * The reference box of a shape as written; a basic shape without one is in the margin box.  For a CSS box, fill-box
+ * stands for the content box and stroke-box and view-box for the border box (css-box-4).
+ */
 enum css_shape_box {
 	CSS_SHAPE_MARGIN_BOX,
 	CSS_SHAPE_BORDER_BOX,
 	CSS_SHAPE_PADDING_BOX,
-	CSS_SHAPE_CONTENT_BOX
+	CSS_SHAPE_CONTENT_BOX,
+	CSS_SHAPE_FILL_BOX,
+	CSS_SHAPE_STROKE_BOX,
+	CSS_SHAPE_VIEW_BOX
 };
 
 /* The sizes closest-side and farthest-side name for a radius. */

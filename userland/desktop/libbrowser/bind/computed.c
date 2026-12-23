@@ -763,8 +763,10 @@ static const char *const computed_attachments[] = { "scroll", "fixed" };
 /* The names of background-clip, by the style's number for it. */
 static const char *const computed_clips[] = { "border-box", "padding-box", "content-box", "text" };
 
-/* The names of the reference boxes of shape-outside, by enum css_shape_box. */
-static const char *const computed_shape_boxes[] = { "margin-box", "border-box", "padding-box", "content-box" };
+/* The names of the reference boxes of shape-outside and clip-path, by enum css_shape_box. */
+static const char *const computed_shape_boxes[] = {
+	"margin-box", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box"
+};
 
 /* The names of object-fit, by enum css_object_fit. */
 static const char *const computed_object_fits[] = { "fill", "contain", "cover", "none", "scale-down" };
@@ -5510,7 +5512,7 @@ computed_shape_outside(
 	if (shape == NULL)
 		return computed_ascii("none", out);
 	if (shape->kind == CSS_SHAPE_BOX)
-		return computed_name(computed_shape_boxes, 4, shape->box, out);
+		return computed_name(computed_shape_boxes, 7, shape->box, out);
 	if (shape->kind == CSS_SHAPE_GRADIENT) {
 		if (shape->gradient == NULL)
 			return computed_ascii("none", out);
@@ -5534,7 +5536,7 @@ computed_shape_outside(
 	error = computed_ascii(" ", out);
 	if (error != 0)
 		return error;
-	return computed_name(computed_shape_boxes, 4, shape->box, out);
+	return computed_name(computed_shape_boxes, 7, shape->box, out);
 }
 
 /* Writes offset-rotate: auto with its angle (reverse is written as auto 180deg), or the angle alone, as Chromium writes it. */
