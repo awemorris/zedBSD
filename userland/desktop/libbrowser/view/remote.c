@@ -2827,6 +2827,7 @@ remote_navigate(
 	struct view_remotes *remotes;
 	struct view_remote *remote;
 	struct dom_element *element;
+	struct bind_post *post;
 	struct wb_buffer referrer;
 	struct page *page;
 	int error;
@@ -2844,6 +2845,10 @@ remote_navigate(
 	wb_mutex_unlock(&remotes->lock);
 	if (element == NULL || page == NULL)
 		return ENOENT;
+	/* What a form posts now goes with it; a body that cannot be used navigates nowhere. */
+	post = NULL;
+	if (from != NULL && !bind_form_post_take(from, url, &post))
+		return 0;
 	wb_buffer_init(&referrer);
 	error = from != NULL ? bind_window_referrer_url(from, &referrer) : 0;
 	/* The kind first, before the load can start: the document it pages out reads it. */
@@ -2851,9 +2856,10 @@ remote_navigate(
 		bind_session_ask(element, replace);
 		error = page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL,
 		    from != NULL ? bind_window_referrer_policy(from) : 0, url, from != NULL ? bind_form_rules(from, url) : NULL,
-		    from != NULL ? bind_form_post(from, url) : NULL, 0);
+		    post, 0);
 	}
 	wb_buffer_release(&referrer);
+	free(post);
 	return error;
 }
 
@@ -3073,6 +3079,7 @@ child_navigate(
 	int replace)
 {
 	struct view_remote *remote;
+	struct bind_post *post;
 	struct remote_up up;
 	struct wb_buffer referrer;
 	const char *rules;
@@ -3084,6 +3091,10 @@ child_navigate(
 	remote = context;
 	if (kind != BIND_REMOTE_PARENT && kind != BIND_REMOTE_TOP)
 		return ENOENT;
+
+	/* What a form posts now goes with it; a body that cannot be used navigates nowhere. */
+	if (!bind_form_post_take(from, url, &post))
+		return 0;
 	memset(&up, 0, sizeof(up));
 	up.kind = REMOTE_UP_NAVIGATE;
 	up.target = kind;
@@ -3099,7 +3110,8 @@ child_navigate(
 	rules = bind_form_rules(from, url);
 	if (rules != NULL)
 		up.rules = remote_strdup(rules, strlen(rules));
-	error = remote_up_post(&up, bind_form_post(from, url));
+	error = remote_up_post(&up, post);
+	free(post);
 	if (error != 0 || up.url == NULL || up.origin == NULL || up.referrer == NULL || (rules != NULL && up.rules == NULL)) {
 		remote_up_free(&up);
 		return ENOMEM;

@@ -1266,7 +1266,7 @@ struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
 const char *bind_form_rules(const struct bind_window *source, const char *url);
-const struct bind_post *bind_form_post(const struct bind_window *source, const char *url);
+int bind_form_post_take(struct bind_window *source, const char *url, struct bind_post **post);
 int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, const char *rules,
     const struct bind_post *post, int *started);
 /* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */

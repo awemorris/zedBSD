@@ -353,6 +353,26 @@ session_find(
 	return 0;
 }
 
+/* Whether a form's POST brought the document doc to url but for its fragment. */
+static int
+session_document_posted(
+	const struct bind_session *session,
+	uint64_t doc,
+	const char *url)
+{
+	size_t length;
+	size_t index;
+	const struct session_entry *entry;
+
+	length = strcspn(url, "#");
+	for (index = 0; index < session->count; index++) {
+		entry = &session->entries[index];
+		if (entry->doc == doc && entry->posted && strcspn(entry->url, "#") == length && memcmp(entry->url, url, length) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 /* A state as a tape of plain items, written in the window's heap by the remote prelude; a state that cannot be written is none (*has 0). */
 static int
 session_tape_of(
@@ -919,6 +939,8 @@ session_handle_compare(
 struct session_item {
 	uint32_t handle;
 	int own;
+	/* It stands for the request that brought its document: a fragment of it, and no pushState() or replaceState(). */
+	int of_request;
 	struct session_entry entry;
 };
 
@@ -936,7 +958,7 @@ session_items_release(
 
 /*
  * historyLeave(type, entries, current, state, target, noFrom): the document hands back the history as it is now
- * (a handle for an entry of another document, [handle, url, key, id, manual, noReferrer, classic, state] for one of
+ * (a handle for an entry of another document, [handle, url, key, id, manual, noReferrer, classic, state, ofRequest] for one of
  * its own) and the navigation it leaves for (type, the navigation's state, the handle a traversal goes to, and
  * whether the entry it leaves is none an activation names).  Gives the handle of the entry a push or a replacement
  * makes (1 for the others), 0 when refused.  An entry of another document keeps what the frame holds, and its own
@@ -1067,6 +1089,10 @@ session_leave(
 			status = vm_get(realm, item, vm_value_int32(7), &value);
 		if (status == 0)
 			status = session_tape_of(realm, window, value, &items[index].entry.state, &items[index].entry.has_state);
+		if (status == 0)
+			status = vm_get(realm, item, vm_value_int32(8), &value);
+		if (status == 0)
+			items[index].of_request = value == VM_VALUE_TRUE;
 	}
 	if (status == 0 && type != SESSION_TRAVERSE)
 		status = session_tape_of(realm, window, js_argument(args, count, 3), &state, &has_state);
@@ -1161,6 +1187,10 @@ session_leave(
 			bind_tape_release(&state);
 		return status;
 	}
+	/* An entry of the document's own request keeps that a form's POST brought it, as the fragment one it is of it does (asked before any entry moves). */
+	for (index = 0; index < total; index++)
+		if (items[index].own && items[index].of_request)
+			items[index].entry.posted = session_document_posted(session, window->session_doc, items[index].entry.url);
 	for (index = 0; index < total; index++) {
 		if (!items[index].own) {
 			session_find(session, items[index].handle, &at);
@@ -1173,8 +1203,8 @@ session_leave(
 		list[index].handle = items[index].handle;
 		list[index].doc = window->session_doc;
 		/* An entry written back under the same URL keeps what brought its document. */
-		if (session_find(session, items[index].handle, &at) && strcmp(session->entries[at].url, list[index].url) == 0)
-			list[index].posted = session->entries[at].posted;
+		if (session_find(session, items[index].handle, &at) && strcmp(session->entries[at].url, list[index].url) == 0 && session->entries[at].posted)
+			list[index].posted = 1;
 	}
 	for (index = 0; index < session->count; index++)
 		session_entry_release(&session->entries[index]);

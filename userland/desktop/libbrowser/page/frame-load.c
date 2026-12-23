@@ -1792,6 +1792,10 @@ release_urls:
 			if (policy != 0)
 				send.referrer_policy = policy;
 		}
+
+		/* A navigation's SameSite cookies and Sec-Fetch-Site are judged from the window that made it, not from the one that holds the frame. */
+		if (initiator != NULL && send.cookie_site != NULL)
+			send.cookie_initiator = initiator->text;
 		send.frame = 1;
 		if (revalidate)
 			send.cache = NET_CACHE_NO_CACHE;

@@ -122,8 +122,9 @@ static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, c
 static int prelude_reset_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *prelude_form_argument(vm_value value);
 static int prelude_form_action_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_set_form_rules(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_set_form_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_send_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_post_through(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct bind_window *prelude_post_window(struct vm_realm *realm);
 static int prelude_form_bytes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_give_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3230,7 +3231,7 @@ prelude_form_bytes(
  * (their form-action) let it be sent to url; a violation is told to that
  * document.  A form whose document has no window of its own answers to this
  * window's policies.  false refuses; true allows; a string allows and is the
- * rules that the send's redirects are asked of (setFormRules).
+ * rules that the send's redirects are asked of (sendForm).
  */
 static int
 prelude_form_action_allowed(
@@ -3299,22 +3300,26 @@ prelude_form_action_allowed(
 }
 
 /*
- * setFormRules(form, rules, url): keeps, for the window of the form's document,
- * the rules that a navigation to url carries while the form is sent (rules
- * null: none are kept).
+ * sendForm(form, rules, url, send): calls send as the window of the form's
+ * document (its incumbent, so that what send navigates carries that window's
+ * origin and referrer), with the rules that a navigation to url carries meanwhile
+ * (rules not a string: none).
  */
 static int
-prelude_set_form_rules(
+prelude_send_form(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_incumbent_saved saved;
 	struct bind_window *window;
 	struct dom_element *form;
 	struct wb_buffer rules;
 	struct wb_buffer url;
+	struct vm_cell *kept;
+	vm_value returned;
 	char *rules_copy;
 	char *url_copy;
 	int present;
@@ -3327,31 +3332,35 @@ prelude_set_form_rules(
 	/* The window whose form it is, chosen as formActionAllowed chooses it. */
 	form = prelude_form_argument(js_argument(args, count, 0));
 	if (form == NULL)
-		return vm_throw_type_error(realm, "setFormRules: parameter 1 is not a form.");
+		return vm_throw_type_error(realm, "sendForm: parameter 1 is not a form.");
 	window = form->node.document->view;
 	if (window == NULL || window->detached)
 		window = bind_window_of(realm);
 
-	/* Both texts, copied before what is kept now goes. */
+	/* Both texts, copied before the send runs. */
 	rules_copy = NULL;
 	url_copy = NULL;
 	wb_buffer_init(&rules);
 	wb_buffer_init(&url);
-	status = prelude_utf8_argument(args, count, 1, &rules, &present);
+	present = 0;
+	status = 0;
+	if (vm_value_is_string(js_argument(args, count, 1)))
+		status = prelude_utf8_argument(args, count, 1, &rules, &present);
 	if (status == 0 && present)
 		status = prelude_utf8_argument(args, count, 2, &url, &given);
 	if (status == 0 && present) {
 		rules_copy = strdup(wb_buffer_string(&rules));
-		if (rules_copy == NULL)
-			status = ENOMEM;
-	}
-	if (status == 0 && present) {
 		url_copy = strdup(wb_buffer_string(&url));
-		if (url_copy == NULL)
+		if (rules_copy == NULL || url_copy == NULL)
 			status = ENOMEM;
 	}
 	wb_buffer_release(&rules);
 	wb_buffer_release(&url);
+
+	/* The window stays while the send runs, though the page's own script may let go of it. */
+	kept = &window->realm->cell;
+	if (status == 0)
+		status = vm_heap_add_root(realm->heap, &kept);
 	if (status != 0) {
 		free(rules_copy);
 		free(url_copy);
@@ -3362,8 +3371,105 @@ prelude_set_form_rules(
 	window->form_rules = rules_copy;
 	window->form_rules_url = url_copy;
 
-	/* Succeeded: the window keeps them, or keeps none. */
-	return 0;
+	vm_incumbent_enter(realm->heap, window->realm, &saved);
+
+	status = vm_call(realm, js_argument(args, count, 3), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+
+	vm_incumbent_leave(realm->heap, &saved);
+
+	/* The rules go from the window they were put on, however the send ended. */
+	free(window->form_rules);
+	free(window->form_rules_url);
+	window->form_rules = NULL;
+	window->form_rules_url = NULL;
+	vm_heap_remove_root(realm->heap, &kept);
+	return status;
+}
+
+/*
+ * The window whose script a navigation through another window asks as (its
+ * incumbent, as a proxy's location chooses it): what a form posts is put on it
+ * and taken from it.
+ */
+static struct bind_window *
+prelude_post_window(
+	struct vm_realm *realm)
+{
+	struct bind_window *window;
+
+	/* The incumbent, or the calling window where that one has no document. */
+	window = bind_window_incumbent(realm);
+	if (window->document == NULL)
+		window = bind_window_of(realm);
+	return window;
+}
+
+/*
+ * postThrough(body, type, url, navigate): calls navigate, which points a window
+ * of another origin at url, with what a form posts there; the first navigation to
+ * url that the call makes takes it.  Gives whether navigate was called (not with a
+ * body that is no form's).
+ */
+static int
+prelude_post_through(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_post *post;
+	struct wb_buffer url;
+	struct vm_cell *kept;
+	vm_value returned;
+	char *url_copy;
+	int present;
+	int refused;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+
+	/* The window whose script the navigation asks as. */
+	window = prelude_post_window(realm);
+
+	/* The body and URL, copied before anything runs. */
+	status = prelude_post_argument(realm, args, count, 0, &post, &refused);
+	if (status != 0 || post == NULL)
+		return status;
+	url_copy = NULL;
+	wb_buffer_init(&url);
+	status = prelude_utf8_argument(args, count, 2, &url, &present);
+	if (status == 0 && present) {
+		url_copy = strdup(wb_buffer_string(&url));
+		if (url_copy == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&url);
+	kept = &window->realm->cell;
+	if (status == 0 && url_copy != NULL)
+		status = vm_heap_add_root(realm->heap, &kept);
+	if (status != 0 || url_copy == NULL) {
+		free(post);
+		free(url_copy);
+		return status;
+	}
+	free(window->form_post);
+	free(window->form_post_url);
+	window->form_post = post;
+	window->form_post_url = url_copy;
+
+	*result = vm_value_boolean(1);
+	status = vm_call(realm, js_argument(args, count, 3), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+
+	/* What no navigation took goes from the window it was put on. */
+	free(window->form_post);
+	free(window->form_post_url);
+	window->form_post = NULL;
+	window->form_post_url = NULL;
+	vm_heap_remove_root(realm->heap, &kept);
+	return status;
 }
 
 /*
@@ -3391,86 +3497,35 @@ bind_form_rules(
 }
 
 /*
- * setFormPost(form, url, body, type): keeps, for the window of the form's
- * document, what a navigation to url that goes through another window's proxy
- * posts while the form is sent (body undefined: nothing is kept).
+ * Takes what a navigation of a window to url posts: *post is the body of the form
+ * that posts to url now, which the caller frees, and NULL for any other
+ * navigation.  Gives 0 when a form posts now but to another URL: the body cannot
+ * be used, and nothing is navigated in its place with GET.
  */
-static int
-prelude_set_form_post(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_window *window;
-	struct dom_element *form;
-	struct bind_post *post;
-	struct wb_buffer url;
-	char *url_copy;
-	int present;
-	int refused;
-	int status;
-
-	UNUSED_PARAMETER(this_value);
-	*result = VM_VALUE_UNDEFINED;
-
-	/* The window whose form it is, chosen as formActionAllowed chooses it. */
-	form = prelude_form_argument(js_argument(args, count, 0));
-	if (form == NULL)
-		return vm_throw_type_error(realm, "setFormPost: parameter 1 is not a form.");
-	window = form->node.document->view;
-	if (window == NULL || window->detached)
-		window = bind_window_of(realm);
-
-	/* The body and URL, copied before what is kept now goes. */
-	url_copy = NULL;
-	status = prelude_post_argument(realm, args, count, 2, &post, &refused);
-	if (status == 0 && post != NULL) {
-		wb_buffer_init(&url);
-		status = prelude_utf8_argument(args, count, 1, &url, &present);
-		if (status == 0 && present) {
-			url_copy = strdup(wb_buffer_string(&url));
-			if (url_copy == NULL)
-				status = ENOMEM;
-		}
-		wb_buffer_release(&url);
-	}
-	if (status != 0) {
-		free(post);
-		return status;
-	}
-	free(window->form_post);
-	free(window->form_post_url);
-	window->form_post = post;
-	window->form_post_url = url_copy;
-
-	/* Succeeded: the window keeps it, or keeps none. */
-	return 0;
-}
-
-/*
- * Gives what a navigation of a window posts: that of the form that posts to the
- * URL now, and NULL for any other navigation.
- */
-const struct bind_post *
-bind_form_post(
-	const struct bind_window *source,
-	const char *url)
+int
+bind_form_post_take(
+	struct bind_window *source,
+	const char *url,
+	struct bind_post **post)
 {
 	int differs;
 
 	/* No form of the window posts now. */
+	*post = NULL;
 	if (source == NULL || source->form_post == NULL || source->form_post_url == NULL)
-		return NULL;
+		return 1;
 
-	/* A navigation elsewhere is not the form's. */
+	/* A navigation elsewhere cannot carry it. */
 	differs = strcmp(source->form_post_url, url);
 	if (differs != 0)
-		return NULL;
+		return 0;
 
-	/* The form's post. */
-	return source->form_post;
+	/* The form's post, which is sent this once. */
+	*post = source->form_post;
+	source->form_post = NULL;
+	free(source->form_post_url);
+	source->form_post_url = NULL;
+	return 1;
 }
 
 /* requestSubmit(form, submitter): submits a form for a script as its submit button would (submitter null for none): the submit event, then the submission unless it is canceled. */
@@ -4763,6 +4818,7 @@ prelude_frame_find(
 {
 	struct bind_frame_found found;
 	struct bind_window *source;
+	struct bind_post *post;
 	struct wb_buffer location;
 	struct wb_buffer referrer;
 	vm_value name;
@@ -4793,15 +4849,16 @@ prelude_frame_find(
 	wb_buffer_init(&location);
 	status = prelude_utf8_argument(args, count, 2, &location, &present);
 	started = 0;
-	if (status == 0 && present) {
+	post = NULL;
+	if (status == 0 && present && bind_form_post_take(prelude_post_window(realm), wb_buffer_string(&location), &post)) {
 		wb_buffer_init(&referrer);
 		status = bind_window_referrer_url(source, &referrer);
 		if (status == 0)
 			status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
-			    wb_buffer_string(&location), location.length, bind_form_rules(source, wb_buffer_string(&location)),
-			    bind_form_post(source, wb_buffer_string(&location)), &started);
+			    wb_buffer_string(&location), location.length, bind_form_rules(source, wb_buffer_string(&location)), post, &started);
 		wb_buffer_release(&referrer);
 	}
+	free(post);
 	wb_buffer_release(&location);
 	if (status == 0 && started)
 		status = prelude_flag_set(realm, js_argument(args, count, 1), "navigated");
@@ -4827,6 +4884,7 @@ prelude_window_navigate(
 	struct bind_window *window;
 	struct bind_window *target;
 	struct bind_window *source;
+	struct bind_post *post;
 	struct wb_buffer text;
 	struct wb_buffer page;
 	struct wb_buffer href;
@@ -4872,6 +4930,7 @@ prelude_window_navigate(
 	wb_buffer_init(&referrer);
 	memset(&base_url, 0, sizeof(base_url));
 	memset(&place, 0, sizeof(place));
+	post = NULL;
 	status = prelude_utf8_argument(args, count, 1, &text, &present);
 	if (status == 0 && !present)
 		status = EINVAL;
@@ -4933,13 +4992,16 @@ prelude_window_navigate(
 		goto done;
 	if (status == 0)
 		status = bind_window_referrer_url(source, &referrer);
+	if (status == 0 && !bind_form_post_take(source, wb_buffer_string(&href), &post))
+		goto done;
 	if (status == 0)
 		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&referrer),
 		    source->navigation_referrer_policy != 0 ? source->navigation_referrer_policy : bind_window_referrer_policy(source),
 		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)), bind_form_rules(source, wb_buffer_string(&href)),
-		    bind_form_post(source, wb_buffer_string(&href)));
+		    post);
 
 done:
+	free(post);
 	net_url_release(&place);
 	net_url_release(&base_url);
 	wb_buffer_release(&text);
@@ -9970,13 +10032,13 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "formActionAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "setFormRules", 3, prelude_set_form_rules, NULL, &function);
+		status = js_builtin_function(realm, "sendForm", 4, prelude_send_form, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setFormRules", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, natives, "sendForm", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "setFormPost", 4, prelude_set_form_post, NULL, &function);
+		status = js_builtin_function(realm, "postThrough", 4, prelude_post_through, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setFormPost", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, natives, "postThrough", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "registry", 1, prelude_registry, NULL, &function);
 	if (status == 0)

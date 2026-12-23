@@ -113,9 +113,12 @@
     var docId = uuid();
     var session = null;
     // An entry of a frame has the handle its frame's history knows it by (0 in a top-level window, whose history is the program's).
+    // rewritten: made by pushState(), replaceState() or an intercepted navigation (or from such an entry by a fragment one), so not
+    // by the request that brought the document.
     function makeEntry(url, navState, classic, from) {
       return { url: url, key: uuid(), id: uuid(), navState: navState, classic: classic, scroll: null,
-        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null', h: native.historyHandle(), hidden: false };
+        scrollMode: from ? from.scrollMode : 'auto', nhe: null, docId: docId, noRef: false, origin: 'null', h: native.historyHandle(), hidden: false,
+        rewritten: false };
     }
     // The origin of this document ("null" for an opaque one and for a local file; it is not known yet while this runs).  An entry
     // of another document keeps the origin of that document, which wrote it in the entries it handed over.
@@ -473,6 +476,7 @@
       var old = entries[current], from = nhe(old), entry, disposed;
       leave(old);
       entry = makeEntry(url, null, classic !== null ? classic : old.classic, old);
+      entry.rewritten = true;
       disposed = putEntry(entry, handling);
       nhe(entry);
       if (classic !== null) classicState = deserialize(classic);
@@ -484,6 +488,7 @@
       var old = entries[current], from = nhe(old), oldURL = docURL(), entry, disposed;
       leave(old);
       entry = makeEntry(url, navState !== null ? navState : old.navState, null, old);
+      entry.rewritten = old.rewritten;
       disposed = putEntry(entry, handling);
       nhe(entry);
       classicState = null;
@@ -525,7 +530,7 @@
     // any other (the frame keeps those).
     function writeEntry(e) {
       if (e.hidden || e.docId !== docId) return e.h;
-      return [e.h, urlOf(e), e.key, e.id, e.scrollMode === 'manual', e.noRef, e.classic, e.navState];
+      return [e.h, urlOf(e), e.key, e.id, e.scrollMode === 'manual', e.noRef, e.classic, e.navState, !e.rewritten];
     }
     // The step a navigation under way adds to the top-level page's joint session history, recorded once this document is
     // left for it (a navigation replaced by another, or one whose response brings no document, adds none).
@@ -601,10 +606,10 @@
     function viewEntry(r) {
       if (typeof r === 'number') {
         return { url: '', key: null, id: null, navState: null, classic: null, scroll: null, scrollMode: 'auto', nhe: null, docId: -r, noRef: false,
-          origin: 'null', h: r, hidden: true };
+          origin: 'null', h: r, hidden: true, rewritten: false };
       }
       return { url: r[1], key: r[2], id: r[3], navState: r[8], classic: r[7], scroll: null, scrollMode: r[5] ? 'manual' : 'auto', nhe: null,
-        docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false };
+        docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false, rewritten: false };
     }
     // An entry this document's URL cannot become without a load is another document's.
     function adoptSession(h) {
@@ -1366,21 +1371,27 @@
     }
     // The window a name finds (a frame's name or a top-level window's): this window, its descendants, and the frames of its tree that it may
     // navigate (see native.frameFind); a window it may not reach that u names is pointed at u at once (out.navigated).
-    function namedFrame(name, out, u) {
+    function namedFrame(name, out, u, post) {
+      var found = null;
       if (typeof name !== 'string' || name === '' || /^_/.test(name)) return null;
-      return native.frameFind(name, out, u === undefined ? null : u);
+      // A window the call points at u at once takes a POST's body with it.
+      if (post && u) native.postThrough(post.body, post.type, u, function () { found = native.frameFind(name, out, u); });
+      else found = native.frameFind(name, out, u === undefined ? null : u);
+      return found;
     }
     // An ancestor of another origin is navigated through its location's href (a frame of another agent's proxy).  A POST's body goes with
-    // that through the native that holds it while the form is sent (setFormPost).
-    function otherOrigin(w, u) {
+    // that through the native that holds it for the length of the call (postThrough).
+    function otherOrigin(w, u, post) {
+      var done = false;
+      function send() { try { w.location.href = u; done = true; } catch (e) { /* refused */ } }
       if (!w || w === g) return null;
-      try { w.location.href = u; } catch (e) { return null; }
-      return true;
+      if (post) native.postThrough(post.body, post.type, u, send); else send();
+      return done ? true : null;
     }
     // A window of another origin that a name found, through its location's href (a javascript: URL navigates only a window of the same origin).
-    function namedOther(w, u) {
+    function namedOther(w, u, post) {
       if (/^\s*javascript:/i.test(u)) return false;
-      return otherOrigin(w, u);
+      return otherOrigin(w, u, post);
     }
     // The sandboxing flags (the BIND_SANDBOX_* bits of bind/internal.h) the navigations below look at.
     var SANDBOX_POPUPS = 0x1, SANDBOX_TOP = 0x2, SANDBOX_TOP_USER = 0x4, SANDBOX_FORMS = 0x10, SANDBOX_NAVIGATION = 0x200;
@@ -1416,7 +1427,7 @@
       if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
       // The new window it stands for uses the user's activation up.
       native.takeActivation(true);
-      return sameOriginWindow(g.top) || otherOrigin(g.top, u);
+      return sameOriginWindow(g.top) || otherOrigin(g.top, u, post);
     }
     // The windows navigated check this one's sandbox, with the user's activation when a user's click or submission asked.  extra (rel, policy,
     // post) is what a new window is asked for with.
@@ -1427,19 +1438,21 @@
       try { return navigateNamed(name, u, source, formData, active, extra); } finally { native.setNavigationActivation(false, ''); }
     }
     function navigateNamed(name, u, source, formData, user, extra) {
-      var w, post, carried, f = native.sandboxFlags(), out = { navigated: false };
+      var w, carried, f = native.sandboxFlags(), out = { navigated: false };
+      // A POST's body goes with the navigation of the window that is navigated, through the native.
+      var post = extra && OBJECT_HAS_OWN(extra, 'post') ? extra.post : null;
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && WINDOW_PARENT(g) === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
-        w = sameOriginWindow(g.top) || otherOrigin(g.top, u);
+        w = sameOriginWindow(g.top) || otherOrigin(g.top, u, post);
       } else if (/^\s*_parent\s*$/i.test(name)) {
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
-        w = sameOriginWindow(WINDOW_PARENT(g)) || otherOrigin(WINDOW_PARENT(g), u);
+        w = sameOriginWindow(WINDOW_PARENT(g)) || otherOrigin(WINDOW_PARENT(g), u, post);
       } else {
-        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, out, /^\s*javascript:/i.test(u) ? null : u);
+        w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, out, /^\s*javascript:/i.test(u) ? null : u, post);
         // A window of another origin (or of an opaque one) is navigated by the native that found it, or through its location's href; a
         // window that a name found is never left for another (when it cannot be navigated, nothing is).
         if (out.navigated) return true;
-        if (w && !sameOriginWindow(w)) return namedOther(w, u) === true;
+        if (w && !sameOriginWindow(w)) return namedOther(w, u, post) === true;
         // No window to open it in: a new top-level window (the program's, or in place of the top-level page where it has none).
         // A script URL is not a page to open in a new window: it runs in the window it is navigated in, and there is none.
         if (!w && /^\s*javascript:/i.test(u)) return false;
@@ -1450,7 +1463,6 @@
       if (!startedURLAllowed(u)) return false;
       // The element that started it (for the navigate event) and a POST's entries and body go with the navigation of the window
       // that is navigated, through the native: a property of that window could be read, or made, by its page.
-      post = extra && OBJECT_HAS_OWN(extra, 'post') ? extra.post : null;
       carried = source || formData || post ? { __proto__: null, url: u, sourceElement: source || undefined, formData: formData, post: post } : null;
       // Entries and a body that cannot be handed over are not sent as a GET in their place.
       if (carried && !native.giveNavigation(w, carried) && (formData || post)) return false;
@@ -2108,27 +2120,19 @@
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
         SUBMIT_SET_TIMEOUT(function () {
-          if (rules !== true) native.setFormRules(form, rules, u);
-          if (post) native.setFormPost(form, u, post.body, post.type);
-          try {
+          native.sendForm(form, rules, u, function () {
             navigateTarget(target, u, submitter || form, data, user === true,
                 { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
-          } finally {
-            native.setFormRules(form, null, '');
-            if (post) native.setFormPost(form, '');
-          }
+          });
         }, 0);
         return;
       }
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
       SUBMIT_SET_TIMEOUT(function () {
-        if (rules !== true) native.setFormRules(form, rules, u);
-        try {
+        native.sendForm(form, rules, u, function () {
           navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true });
-        } finally {
-          native.setFormRules(form, null, '');
-        }
+        });
       }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
