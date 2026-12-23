@@ -34,33 +34,26 @@ Only ASCII digits are recognized.
 .B wcstof
 and
 .B wcstold
-call
-.B wcstod
-and convert the result to
-.B float
+do the same with
+.BR strtof (3)
 and
-.BR "long double" .
-They therefore have the precision and range of a
-.BR double ;
-the result of
-.B wcstof
-is rounded twice, and
-.B wcstof
-does not set
-.B ERANGE
-when the value is out of range for a
-.BR float .
+.BR strtold (3).
+The value is rounded once, from the text to the type of the result, and has
+the precision and range of that type.
 .SH RETURN VALUE
 The converted value, or 0 if nothing could be converted.
-If the value is out of range for a
-.BR double ,
-the result is plus or minus
-.BR HUGE_VAL .
+If the value is too large for the type of the result, the functions return
+plus or minus
+.BR HUGE_VAL ,
+.B HUGE_VALF
+or
+.BR HUGE_VALL .
 .SH ERRORS
 .TP
 .B ERANGE
-The value is out of range for a
-.BR double .
+The value is out of range for the type of the result, as
+.BR strtod (3)
+describes.
 .TP
 .B EILSEQ
 .I string

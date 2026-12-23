@@ -58,6 +58,17 @@ int make_question_failed;
 static struct target **made_intermediates;
 static size_t made_intermediate_count;
 
+/*
+ * A set of names, for the lists of prerequisites that hold each name once.
+ * It has twice as many slots as names may come, so that each is found in a
+ * few steps however many they are.  It only points to the names, and lives
+ * while the lists of one recipe are built.
+ */
+struct name_set {
+	const char **slots;		/* a name, or NULL for a free slot */
+	size_t count;			/* how many slots there are, a power of two */
+};
+
 static int update_target(struct target *target, const struct variable_scope *scope, const char *parent);
 static void first_visit(struct target *target, const struct variable_scope *scope);
 static int update_double_colon(struct target *target);
@@ -78,7 +89,8 @@ static void group_follow(struct target *target, enum target_state state, int fai
 static void note_intermediate(struct target *target);
 static void warn_not_made(const struct target *target, const struct target *member);
 static void build_automatic(struct target *target, struct automatic *automatic, struct buffer *newer, struct buffer *unique, struct buffer *all, struct buffer *order_only);
-static int listed(const struct buffer *list, const char *name);
+static void name_set_start(struct name_set *set, size_t names);
+static int name_set_add(struct name_set *set, const char *name);
 static void explicit_stem(struct target *target);
 static int touch_target(struct target *target);
 static const char *file_of(const struct target *target);
@@ -1127,17 +1139,27 @@ build_automatic(
 	struct buffer *order_only)
 {
 	struct dependency *dependency;
+	struct name_set ordinary;
+	struct name_set ordered;
 	const char *name;
-	int is_listed;
+	size_t count;
+	int added;
 	int is_new;
+
+	/* The names in $^, and those in $|, of which there are no more than prerequisites. */
+	count = 0;
+	for (dependency = target->dependencies; dependency != NULL; dependency = dependency->next)
+		count++;
+	name_set_start(&ordinary, count);
+	name_set_start(&ordered, count);
 
 	/* Each prerequisite into the lists it belongs to. */
 	automatic->first = NULL;
 	for (dependency = target->dependencies; dependency != NULL; dependency = dependency->next) {
 		name = file_of(dependency->target);
 		if (dependency->order_only) {
-			is_listed = listed(order_only, name);
-			if (!is_listed) {
+			added = name_set_add(&ordered, name);
+			if (added) {
 				if (order_only->length > 0)
 					buffer_add_char(order_only, ' ');
 				buffer_add_string(order_only, name);
@@ -1154,8 +1176,8 @@ build_automatic(
 		if (all->length > 0)
 			buffer_add_char(all, ' ');
 		buffer_add_string(all, name);
-		is_listed = listed(unique, name);
-		if (is_listed)
+		added = name_set_add(&ordinary, name);
+		if (!added)
 			continue;
 		if (unique->length > 0)
 			buffer_add_char(unique, ' ');
@@ -1170,6 +1192,10 @@ build_automatic(
 		buffer_add_string(newer, name);
 	}
 
+	/* The sets are done with. */
+	free(ordinary.slots);
+	free(ordered.slots);
+
 	/* An implicit rule's prerequisite is $<. */
 	if (target->implicit_first != NULL)
 		automatic->first = file_of(target->implicit_first);
@@ -1183,34 +1209,52 @@ build_automatic(
 	automatic->order_only = buffer_text(order_only);
 }
 
-/* Reports whether a name is a word of a space-separated list. */
+/* Makes an empty set with room for a number of names. */
+static void
+name_set_start(
+	struct name_set *set,
+	size_t names)
+{
+	size_t index;
+
+	/* At least twice as many slots as names. */
+	set->count = 16U;
+	while (set->count < names * 2U)
+		set->count *= 2U;
+
+	/* All of them free. */
+	set->slots = make_malloc(set->count * sizeof(*set->slots));
+	for (index = 0; index < set->count; index++)
+		set->slots[index] = NULL;
+}
+
+/* Adds a name to a set; returns 0 when it was there already. */
 static int
-listed(
-	const struct buffer *list,
+name_set_add(
+	struct name_set *set,
 	const char *name)
 {
 	const char *cursor;
-	const char *word;
-	size_t length;
-	size_t name_length;
+	size_t slot;
 	int compare;
 
-	/* Each word. */
-	name_length = strlen(name);
-	cursor = buffer_text(list);
-	for (;;) {
-		word = make_next_word(&cursor, &length);
-		if (word == NULL)
-			break;
-		if (length != name_length)
-			continue;
-		compare = strncmp(word, name, length);
+	/* The slot of the name by a multiplicative hash of its bytes. */
+	slot = 5381U;
+	for (cursor = name; *cursor != '\0'; cursor++)
+		slot = slot * 33U + (unsigned char)*cursor;
+	slot &= set->count - 1U;
+
+	/* From there on, up to the name or a free slot. */
+	while (set->slots[slot] != NULL) {
+		compare = strcmp(set->slots[slot], name);
 		if (compare == 0)
-			return 1;
+			return 0;
+		slot = (slot + 1U) & (set->count - 1U);
 	}
 
-	/* Not in it. */
-	return 0;
+	/* Succeeded: the name is new. */
+	set->slots[slot] = name;
+	return 1;
 }
 
 /*

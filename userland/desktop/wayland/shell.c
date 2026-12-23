@@ -94,6 +94,7 @@
 #include "layout.h"
 #include "edge.h"
 #include "arrange.h"
+#include "../artwork/theme-colors.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <keiland/keiland.h>
@@ -5118,10 +5119,10 @@ draw_bar_strip(
 	shape.mode = MODE_GLASS;
 	shape.dark_glass = 1U;
 	shape.soft = 1.0f;
-	shape.color[0] = GLASS_BAR_RED;
-	shape.color[1] = GLASS_BAR_GREEN;
-	shape.color[2] = GLASS_BAR_BLUE;
-	shape.color[3] = GLASS_BAR_ALPHA;
+	shape.color[0] = KA_BAR_RED;
+	shape.color[1] = KA_BAR_GREEN;
+	shape.color[2] = KA_BAR_BLUE;
+	shape.color[3] = KA_BAR_ALPHA;
 	glass_shape_draw(server, command, &shape);
 
 	/*

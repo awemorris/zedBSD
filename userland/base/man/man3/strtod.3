@@ -50,13 +50,14 @@ If nothing could be converted, the result is 0 and
 is set to
 .IR string .
 .PP
-.B strtold
-converts as
-.B strtod
-and returns the value as a
-.IR "long double" ;
-the type has the precision of a
-.IR double .
+Each function rounds the exact value of the text once to the precision of the
+type that it returns, however long the text is.
+A
+.I long double
+has the precision of the target: the x87 extended format on x86_64,
+the IEEE 754 binary128 format on 64-bit ARM and RISC-V, and that of a
+.I double
+on 32-bit x86 and on PowerPC.
 .PP
 The
 .B _l
@@ -70,6 +71,11 @@ The converted value, or 0 if no conversion could be made.
 .B ERANGE
 The value is out of range.
 An overflow gives an infinity with the sign of the number.
+A number that is too small for a normal number and that a subnormal number
+cannot hold exactly also sets
+.BR ERANGE ;
+the result is the rounded value, which is a subnormal number, the smallest
+normal number or 0, with the sign of the number.
 .SH STANDARDS
 .B strtod
 is C89.

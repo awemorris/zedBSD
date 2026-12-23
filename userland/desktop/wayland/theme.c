@@ -16,22 +16,32 @@
  * (appearance.accent) after the appearance, to an object bound at
  * version 2 or later only.  The compositor's own drawing takes the
  * accent's colours with kwl_accent.
+ *
+ * Version 3 tells the theme's colours of the appearance (color, one of each
+ * role of artwork/theme-colors.h) after them, and ends with done, so that a
+ * client takes the whole of a change at once.  They are the table libkeiland
+ * is built with too: a client that is not told them draws the same.
  */
 
 #include "kwl.h"
 
 #include "../artwork/accent.h"
+#include "../artwork/theme-colors.h"
 
 #include <errno.h>
 #include <stdio.h>
 
-/* The request and the events of kl_theme_v1 (accent since version 2). */
+/* The request and the events of kl_theme_v1 (accent since version 2, color and done since version 3). */
 #define THEME_DESTROY		0U
 #define THEME_EVENT_APPEARANCE	0U
 #define THEME_EVENT_ACCENT	1U
+#define THEME_EVENT_COLOR	2U
+#define THEME_EVENT_DONE	3U
 #define THEME_ACCENT_VERSION	2U
+#define THEME_COLOR_VERSION	3U
 
 static int theme_send(struct kwl_object *theme);
+static int theme_send_colors(struct kwl_object *theme, unsigned appearance);
 static void theme_rgba(uint32_t colour, float *rgba);
 
 /*
@@ -164,7 +174,7 @@ kwl_accent_done(
 	server->keep_colours = previous;
 }
 
-/* Sends one object the appearance (0 light, 1 dark) and, from version 2, the accent. */
+/* Sends one object the appearance (0 light, 1 dark), from version 2 the accent, and from version 3 the colours. */
 static int
 theme_send(
 	struct kwl_object *theme)
@@ -191,7 +201,46 @@ theme_send(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the object knows both. */
+	/* An object of version 2 knows no colours. */
+	if (theme->version < THEME_COLOR_VERSION)
+		return 0;
+
+	/* The appearance's colours, and the end of what is told. */
+	error = theme_send_colors(theme, (unsigned)appearance);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the object knows them all. */
+	return 0;
+}
+
+/* Sends one object of version 3 the colour of every role in an appearance, and then done. */
+static int
+theme_send_colors(
+	struct kwl_object *theme,
+	unsigned appearance)
+{
+	uint32_t colors[KA_COLORS];
+	uint32_t words[2];
+	uint32_t role;
+	int error;
+
+	/* Each role with its colour. */
+	ka_theme_colors(appearance, colors);
+	for (role = 0U; role < KA_COLORS; role++) {
+		words[0] = role;
+		words[1] = colors[role];
+		error = kwl_emit(theme->client, theme->id, THEME_EVENT_COLOR, words, sizeof(words));
+		if (error != 0)
+			return error;
+	}
+
+	/* What was told takes effect. */
+	error = kwl_emit(theme->client, theme->id, THEME_EVENT_DONE, NULL, 0U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the object has the whole theme. */
 	return 0;
 }
 

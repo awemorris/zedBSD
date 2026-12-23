@@ -7,15 +7,17 @@
 
 /*
  * Describes and marshals the compositor's appearance protocol (kl_theme_v1,
- * version 1; ws089-p017): the desktop's appearance, light or dark.
+ * version 3): the desktop's appearance, light or dark, the accent, and the
+ * theme's colours.
  */
 
 #include "internal.h"
 
 #include "userland/desktop/libwayland/keiland-theme-v1-client-protocol.h"
 
-/* The argument types of the protocol's messages (none names an interface). */
+/* The argument types of the protocol's messages, as many as the longest has (none names an interface). */
 static const struct wl_interface *theme_plain_types[] = {
+	NULL,
 	NULL,
 };
 
@@ -24,20 +26,22 @@ static const struct wl_message theme_requests[] = {
 	{ "destroy", "", NULL },
 };
 
-/* The events of kl_theme_v1, in wire opcode order (accent since version 2, ws179-p001). */
+/* The events of kl_theme_v1, in wire opcode order (accent since version 2, color and done since version 3). */
 static const struct wl_message theme_events[] = {
 	{ "appearance", "u", theme_plain_types },
 	{ "accent", "2u", theme_plain_types },
+	{ "color", "3uu", theme_plain_types },
+	{ "done", "3", NULL },
 };
 
 /* The immutable kl_theme_v1 description. */
 const struct wl_interface kl_theme_v1_interface = {
-	"kl_theme_v1", 2, 1, theme_requests,
-	2, theme_events
+	"kl_theme_v1", 3, 1, theme_requests,
+	4, theme_events
 };
 
 /*
- * Installs a listener of kl_theme_v1 (appearance, accent).
+ * Installs a listener of kl_theme_v1 (appearance, accent, color, done).
  */
 int
 kl_theme_v1_add_listener(

@@ -754,6 +754,9 @@ struct layout_box {
 	struct layout_memo *memo;
 	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
 	uint64_t trace;
+	/* The weight and the height of the box and all below it, for the tasks of a parallel layout (0: not weighed yet). */
+	uint32_t task_weight;
+	uint32_t task_height;
 };
 
 /*
@@ -922,6 +925,20 @@ struct layout_counter {
 	int list;
 };
 
+/* A part of a tree laid out as a task of a group (fork.c): the box it is laid out under. */
+struct layout_task {
+	/* The box the task lays out: nothing above it is written by the task. */
+	struct layout_box *root;
+	/* Whether a layout in the task would have ended what the flex containers above the root remember (the caller of the group ends it after the join). */
+	int touched_above;
+	/* The lane the task runs on, and whether it ran a group of its own. */
+	unsigned lane;
+	int forked;
+};
+
+/* The state of the parallel layout of a build (fork.c). */
+struct layout_par;
+
 /* A box with content-visibility auto in the list of its tree. */
 struct layout_auto {
 	struct layout_auto *next;
@@ -1053,6 +1070,9 @@ struct layout_tree {
 	int replay_off;
 	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
 	int trace;
+	/* The build's state of its parallel layout (NULL: it is serial), and the task this copy of the tree is run by (NULL: it is the tree itself). */
+	struct layout_par *par;
+	struct layout_task *task;
 	/* What the foreignObject whose box is being built is placed by (foreign.c hands it to the element's box; NULL: none). */
 	struct layout_svg_fo *foreign_next;
 	/*
@@ -1355,15 +1375,24 @@ layout_style_w(
  * Ends what the flex containers remember of the boxes a layout of box changes: the box's own and its
  * ancestors' up to the first one out of the flow (flex.c holds the records; one is kept only while nothing at or
  * below its item is laid out).  A tree that takes boxes of an earlier tree has the records of those ended too, whether
- * or not it has any of its own yet.
+ * or not it has any of its own yet.  A task stops at its root and tells its caller, which goes on from the
+ * container after the join.
  */
 static inline void
 layout_memo_touch(
 	const struct layout_tree *tree,
 	struct layout_box *box)
 {
-	if (tree->reuse == NULL && (tree->memo_live == 0 || !tree->memo_on))
+	const struct layout_box *root;
+
+	/* No record can hold: none was made by this tree, and it took none (a task cannot tell: its copy counts only its own). */
+	if (tree->reuse == NULL && (!tree->memo_on || (tree->memo_live == 0 && tree->task == NULL)))
 		return;
+
+	/* A task stops at its root (the tree itself has none). */
+	root = NULL;
+	if (tree->task != NULL)
+		root = tree->task->root;
 	for (; box != NULL; box = box->parent) {
 		if (box->memo != NULL)
 			box->memo->valid = 0;
@@ -1371,6 +1400,12 @@ layout_memo_touch(
 		/* A layout out of the flow does not change the size of what holds it in the flow. */
 		if (box->out_of_flow)
 			break;
+
+		/* What is above a task's box is not the task's to write. */
+		if (box == root) {
+			tree->task->touched_above = 1;
+			break;
+		}
 	}
 }
 
@@ -1379,6 +1414,8 @@ layout_memo_touch(
 #define LAYOUT_TRACE_NARROWEST		2U
 #define LAYOUT_TRACE_MIN_CONTENT	3U
 #define LAYOUT_TRACE_MAX_CONTENT	4U
+#define LAYOUT_TRACE_KEPT		5U
+#define LAYOUT_TRACE_INLINE		6U
 
 /* Folds a word into a hash. */
 static inline uint64_t
@@ -1504,7 +1541,10 @@ uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *
 
 /* Centers a button's content in the height it has beyond content_height (block.c). */
 void layout_center_button(struct layout_box *box, layout_unit content_height);
-layout_unit layout_content_width(const struct layout_box *box, int depth);
+
+/* Tells whether a box starts a block formatting context of its own (block.c). */
+int layout_owns_context(const struct layout_box *box);
+
 layout_unit layout_text_indent(const struct layout_box *box, int percent);
 layout_unit layout_letter_spacing(const struct css_style *style);
 layout_unit layout_word_spacing(const struct css_style *style);
@@ -1574,6 +1614,8 @@ void layout_reuse_close(struct layout_tree *tree);
 struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent);
 void layout_reuse_expand(struct layout_tree *tree, const struct dom_node *node);
 void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
+/* How many line stores of the previous tree the box of a box's element still has to give to anonymous blocks (0: none). */
+size_t layout_reuse_spares_left(const struct layout_tree *tree, const struct layout_box *box);
 const struct layout_list_rows *layout_reuse_list_rows(struct layout_tree *tree, struct css_engine *css, const struct dom_element *select, const struct css_style *style);
 int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context, int *grafted);
 void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context);

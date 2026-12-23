@@ -1750,10 +1750,12 @@ view_process_round(
 	if (view->page == NULL)
 		return;
 
-	/* A page the scripts, the images and the media left as it was needs nothing more. */
+	/* A page the scripts, the images and the media left as it was, and where it was, needs nothing more. */
 	changed = page_needs_layout(view->page);
 	if (!changed)
 		changed = page_needs_paint(view->page);
+	if (!changed)
+		changed = view->page->scroll_requested;
 	if (!changed)
 		return;
 
@@ -5195,11 +5197,13 @@ view_rendering_checkpoint(
 	if (view->page == NULL)
 		return 0;
 
-	/* A URL they gave the page is the view's; a page they left as it was needs nothing more. */
+	/* A URL they gave the page is the view's; a page they left as it was, and where it was, needs nothing more. */
 	moved = view_update_location(view);
 	changed = page_needs_layout(view->page);
 	if (!changed)
 		changed = page_needs_paint(view->page);
+	if (!changed)
+		changed = view->page->scroll_requested;
 	if (!changed)
 		return moved;
 
@@ -9483,16 +9487,28 @@ view_drawn_scroll(
 	return view->scroll_y - view->overscroll_y;
 }
 
-/* Adds one item to the table browser_view_stats fills; an item that does not fit is left out. */
+/*
+ * Adds one item to the table browser_view_stats fills.  The table's last
+ * place is kept for stats.dropped.count: when more items come than fit, it
+ * tells how many were left out.
+ */
 static void
 view_stats_put(
 	struct browser_stats *stats,
 	const char *name,
 	int64_t value)
 {
-	/* The table holds BROWSER_STATS_MAX items. */
-	if (stats->count >= BROWSER_STATS_MAX)
+	/* The table is full: one more item is left out. */
+	if (stats->count >= BROWSER_STATS_MAX) {
+		stats->items[BROWSER_STATS_MAX - 1].value++;
 		return;
+	}
+
+	/* The first item that does not fit takes the last place, as the count of those left out. */
+	if (stats->count == BROWSER_STATS_MAX - 1) {
+		name = "stats.dropped.count";
+		value = 1;
+	}
 
 	/* The item, named and valued. */
 	stats->items[stats->count].name = name;
