@@ -336,6 +336,7 @@ static const struct values_name values_names[] = {
 	{ "shape-image-threshold", CSS_PROP_SHAPE_IMAGE_THRESHOLD },
 	{ "-webkit-shape-image-threshold", CSS_PROP_SHAPE_IMAGE_THRESHOLD },
 	{ "direction", CSS_PROP_DIRECTION },
+	{ "unicode-bidi", CSS_PROP_UNICODE_BIDI },
 	{ "writing-mode", CSS_PROP_WRITING_MODE },
 	{ "text-orientation", CSS_PROP_TEXT_ORIENTATION },
 	{ "grid-template-columns", CSS_PROP_GRID_TEMPLATE_COLUMNS },
@@ -758,6 +759,17 @@ static const struct values_keyword values_container_type[] = {
 static const struct values_keyword values_direction[] = {
 	{ "ltr", CSS_DIRECTION_LTR },
 	{ "rtl", CSS_DIRECTION_RTL },
+	{ NULL, 0 }
+};
+
+/* The keywords of unicode-bidi. */
+static const struct values_keyword values_unicode_bidi[] = {
+	{ "normal", CSS_UNICODE_BIDI_NORMAL },
+	{ "embed", CSS_UNICODE_BIDI_EMBED },
+	{ "isolate", CSS_UNICODE_BIDI_ISOLATE },
+	{ "bidi-override", CSS_UNICODE_BIDI_BIDI_OVERRIDE },
+	{ "isolate-override", CSS_UNICODE_BIDI_ISOLATE_OVERRIDE },
+	{ "plaintext", CSS_UNICODE_BIDI_PLAINTEXT },
 	{ NULL, 0 }
 };
 
@@ -5998,6 +6010,9 @@ values_single(
 		break;
 	case CSS_PROP_DIRECTION:
 		table = values_direction;
+		break;
+	case CSS_PROP_UNICODE_BIDI:
+		table = values_unicode_bidi;
 		break;
 	case CSS_PROP_WRITING_MODE:
 		table = values_writing_mode;
