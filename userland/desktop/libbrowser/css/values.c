@@ -8718,13 +8718,8 @@ values_calc_value(
 		return 0;
 	}
 
-	/*
-	 * A constant is a number.  Only e and pi are read here for now: the
-	 * sums of lengths do not yet carry an infinity or NaN through.
-	 */
+	/* A constant is a number. */
 	if (values_calc_constant(token, &term->number)) {
-		if (!isfinite(term->number))
-			return EINVAL;
 		term->is_number = 1;
 		(*index)++;
 
