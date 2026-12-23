@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Members of Node, Document, Text and Event that compare trees, look namespaces up, list elements,
+  make nodes and report a document's parts.  The expected values are the DOM, HTML and UI Events
+  standards' (and what browsers report where the standards leave the wording open).  Prints
+  SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><head><meta charset="utf-8"></head><body bgcolor="red" text="blue"><div id="a"><p>x<b>y</b>z</p></div>
+<a name="n1">1</a><a>2</a><a name="">3</a><a href="x">4</a><embed id="e1">
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+// The value a call gives, or the name and message of what it throws.
+function outcome(fn) {
+  try { return fn(); } catch (e) { return e.name + ': ' + e.message; }
+}
+function same(name, fn, expected) {
+  var actual = outcome(fn);
+  check(name, JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify(actual));
+}
+// The shape of an operation on a prototype: own, enumerable, writable, configurable, named and with its length.
+function operationShape(proto, name, length) {
+  var d = Object.getOwnPropertyDescriptor(proto, name);
+  check('shape ' + name, !!d && d.enumerable && d.writable && d.configurable && d.value.name === name && d.value.length === length,
+    d ? [d.value && d.value.name, d.value && d.value.length].join(' ') : 'missing');
+}
+// The shape of an accessor on a prototype, with a setter or without one.
+function accessorShape(proto, name, settable) {
+  var d = Object.getOwnPropertyDescriptor(proto, name);
+  var ok = !!d && d.enumerable && d.configurable && typeof d.get === 'function' && (typeof d.set === 'function') === settable;
+  check('shape ' + name, ok && d.get.name === 'get ' + name && d.get.length === 0 && (!settable || (d.set.name === 'set ' + name && d.set.length === 1)),
+    d ? 'wrong' : 'missing');
+}
+
+var a = document.getElementById('a'), p = a.firstChild;
+var x = document.implementation.createDocument('urn:x', 'p:r', null);
+var XHTML = 'http://www.w3.org/1999/xhtml';
+var XML = 'http://www.w3.org/XML/1998/namespace';
+var XMLNS = 'http://www.w3.org/2000/xmlns/';
+function typeError(operation, rest) {
+  return "TypeError: Failed to execute '" + operation + "' on 'Node': " + rest;
+}
+
+// Node: the shapes and the constants.
+['isEqualNode', 'isSameNode', 'lookupPrefix', 'lookupNamespaceURI', 'isDefaultNamespace'].forEach(function (name) {
+  operationShape(Node.prototype, name, 1);
+});
+same('constants', function () { return [Node.ENTITY_REFERENCE_NODE, Node.ENTITY_NODE, Node.NOTATION_NODE, Node.prototype.ENTITY_NODE] + ''; }, '5,6,12,6');
+
+// isEqualNode and isSameNode.
+same('equal clone', function () { return a.isEqualNode(a.cloneNode(true)); }, true);
+same('equal null', function () { return a.isEqualNode(null); }, false);
+same('equal undefined', function () { return a.isEqualNode(undefined); }, false);
+same('equal none', function () { return a.isEqualNode(); }, typeError('isEqualNode', '1 argument required, but only 0 present.'));
+same('equal string', function () { return a.isEqualNode('x'); }, typeError('isEqualNode', "parameter 1 is not of type 'Node'."));
+same('same', function () { return a.isSameNode(a); }, true);
+same('same other', function () { return a.isSameNode(a.cloneNode(true)); }, false);
+same('same null', function () { return a.isSameNode(null); }, false);
+same('same none', function () { return a.isSameNode(); }, typeError('isSameNode', '1 argument required, but only 0 present.'));
+same('equal receiver', function () { return Node.prototype.isEqualNode.call({}, a); }, 'TypeError: Illegal invocation');
+same('attribute order', function () {
+  var u = document.createElement('i'), v = document.createElement('i');
+  u.setAttribute('a', 1); u.setAttribute('b', 2); v.setAttribute('b', 2); v.setAttribute('a', 1);
+  return u.isEqualNode(v);
+}, true);
+same('equal kinds', function () {
+  function c(text) { return document.createComment(text); }
+  function text(data) { return document.createTextNode(data); }
+  function attr(n, v) { var q = document.createAttribute(n); q.value = v; return q; }
+  return [c('a').isEqualNode(c('a')), c('a').isEqualNode(text('a')), text('a').isEqualNode(text('b')), attr('x', '1').isEqualNode(attr('x', '1')),
+    attr('x', '1').isEqualNode(attr('x', '2')), document.doctype.isEqualNode(document.implementation.createDocumentType('html', '', '')),
+    document.isEqualNode(document)];
+}, [true, false, false, true, false, true, true]);
+same('equal prefix', function () {
+  return document.createElementNS('u', 'p:a').isEqualNode(document.createElementNS('u', 'q:a'));
+}, false);
+same('equal namespace', function () {
+  return document.createElementNS('u', 'a').isEqualNode(document.createElementNS('v', 'a'));
+}, false);
+same('equal child', function () {
+  var u = document.createElement('p'), v = u.cloneNode();
+  v.append('');
+  return u.isEqualNode(v);
+}, false);
+same('equal template contents', function () {
+  var u = document.createElement('template'), v = u.cloneNode();
+  v.innerHTML = '<p>';
+  return u.isEqualNode(v);
+}, true);
+same('equal order of children', function () {
+  var u = document.createElement('p'), v = document.createElement('p');
+  u.innerHTML = '<i></i><b></b>';
+  v.innerHTML = '<b></b><i></i>';
+  return u.isEqualNode(v);
+}, false);
+same('equal deep', function () {
+  function chain(depth) {
+    var top = document.createElement('i'), i, parent;
+    for (i = 0; i < depth; i++) {
+      parent = document.createElement('i');
+      parent.appendChild(top);
+      top = parent;
+    }
+    return top;
+  }
+  var one = chain(20000), two = chain(20000);
+  var first = one.isEqualNode(two);
+  var bottom = two;
+  while (bottom.firstChild) bottom = bottom.firstChild;
+  bottom.appendChild(document.createElement('b'));
+  return [first, one.isEqualNode(two)];
+}, [true, false]);
+
+// The namespace lookups.
+same('lookup html default', function () { return document.body.lookupNamespaceURI(null); }, XHTML);
+same('lookup xml', function () { return document.body.lookupNamespaceURI('xml'); }, XML);
+same('lookup xmlns', function () { return document.body.lookupNamespaceURI('xmlns'); }, XMLNS);
+same('lookup p', function () { return x.documentElement.lookupNamespaceURI('p'); }, 'urn:x');
+same('lookup empty', function () { return x.documentElement.lookupNamespaceURI(''); }, null);
+same('lookup on the document', function () { return x.lookupNamespaceURI('p'); }, 'urn:x');
+same('lookup doctype', function () { return document.doctype.lookupNamespaceURI(null); }, null);
+same('lookup fragment', function () { return document.createDocumentFragment().lookupNamespaceURI(null); }, null);
+same('lookup attribute', function () { return document.createAttribute('a').lookupNamespaceURI(null); }, null);
+same('lookup text', function () { return p.firstChild.lookupNamespaceURI(null); }, XHTML);
+same('lookup none', function () { return a.lookupNamespaceURI(); }, typeError('lookupNamespaceURI', '1 argument required, but only 0 present.'));
+same('prefix', function () { return x.documentElement.lookupPrefix('urn:x'); }, 'p');
+same('prefix empty', function () { return x.documentElement.lookupPrefix(''); }, null);
+same('prefix null', function () { return x.documentElement.lookupPrefix(null); }, null);
+same('prefix unknown', function () { return x.documentElement.lookupPrefix('urn:y'); }, null);
+same('prefix none', function () { return a.lookupPrefix(); }, typeError('lookupPrefix', '1 argument required, but only 0 present.'));
+same('default namespace', function () { return a.isDefaultNamespace(XHTML); }, true);
+same('default null', function () { return a.isDefaultNamespace(null); }, false);
+same('default fragment', function () { return document.createDocumentFragment().isDefaultNamespace(''); }, true);
+same('default none', function () { return a.isDefaultNamespace(); }, typeError('isDefaultNamespace', '1 argument required, but only 0 present.'));
+same('xmlns attributes', function () {
+  var element = document.createElementNS('u', 'a');
+  element.setAttributeNS(XMLNS, 'xmlns:z', 'urn:z');
+  element.setAttributeNS(XMLNS, 'xmlns', 'urn:d');
+  return [element.lookupNamespaceURI('z'), element.lookupPrefix('urn:z'), element.lookupNamespaceURI(null), element.isDefaultNamespace('u'),
+    element.isDefaultNamespace('urn:d')];
+}, ['urn:z', 'z', 'u', true, false]);
+same('inherited declaration', function () {
+  var outer = document.createElementNS('u', 'a'), inner = document.createElementNS('u', 'b');
+  outer.setAttributeNS(XMLNS, 'xmlns:z', 'urn:z');
+  outer.appendChild(inner);
+  return [inner.lookupNamespaceURI('z'), inner.lookupPrefix('urn:z')];
+}, ['urn:z', 'z']);
+
+console.log('SURFACE DONE ' + passed + ' ' + failed);
+</script>
+</body></html>

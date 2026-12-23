@@ -206,6 +206,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/computed.c \
 	$(LIBBROWSER_DIR)/bind/exception.c \
 	$(LIBBROWSER_DIR)/bind/node.c \
+	$(LIBBROWSER_DIR)/bind/node-compare.c \
 	$(LIBBROWSER_DIR)/bind/cloning.c \
 	$(LIBBROWSER_DIR)/bind/insertion.c \
 	$(LIBBROWSER_DIR)/bind/mixin.c \
