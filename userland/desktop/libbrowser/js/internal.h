@@ -20,11 +20,11 @@
 
 /*
  * How much of the C stack one parse or one compile may use, from where it
- * starts: what is left of a script thread's stack (8 MiB, 2 MiB where the
- * address space is 32-bit) past what a script may have used when it asks
- * for one (vm_stack_check) holds it with room for the collector.  It is
- * counted from the start, so the same source is refused or taken wherever
- * it is compiled.
+ * starts: what is left of a script thread's stack (WB_SCRIPT_STACK_64,
+ * WB_SCRIPT_STACK_32 where the address space is 32-bit) past what a script
+ * may have used when it asks for one (vm_stack_check) holds it with room for
+ * the collector.  It is counted from the start, so the same source is
+ * refused or taken wherever it is compiled, on a parse thread too.
  */
 #define JS_STACK_MOST_64	(2U * 1024U * 1024U)
 #define JS_STACK_MOST_32	(768U * 1024U)

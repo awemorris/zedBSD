@@ -15,6 +15,7 @@
 #include "bind/internal.h"
 #include "html/html.h"
 #include "css/css.h"
+#include "js/prepare.h"
 #include "net/net.h"
 #include "base/os-error.h"
 #include "base/stats.h"
@@ -320,9 +321,9 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_dom_rect_list_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int kind, int trusted, uint32_t line, uint32_t column);
+static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, uint32_t line, uint32_t column);
 static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, int kind, const char *url, int trusted, uint32_t line, uint32_t column, vm_value *completion);
+static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, uint32_t line, uint32_t column, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
 static int window_document_base(struct bind_window *window, struct vm_string **base);
 static int window_script_muted(struct bind_window *window, const char *url);
@@ -1339,7 +1340,7 @@ bind_run_script_at(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, name, kind, trusted, line, column);
+	status = window_script_run(window, source, length, NULL, name, kind, trusted, line, column);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1447,7 +1448,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, url, WINDOW_SCRIPT_EXTERNAL, trusted, 1U, 1U);
+	status = window_script_run(window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, 1U, 1U);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1458,12 +1459,47 @@ bind_run_script_external(
 	return 0;
 }
 
-/* Runs a classic script's source text and its checkpoint (bind_run_script_source), inside its unit. */
+/*
+ * Runs a classic script fetched from a URL whose text was prepared ahead
+ * (js/prepare.h), as bind_run_script_external runs it from its text.
+ *
+ * The script prepared is only borrowed: the caller lets it go, whether it
+ * ran or not.
+ */
+int
+bind_run_script_prepared(
+	struct bind_window *window,
+	struct js_prepared *prepared,
+	const char *url,
+	int trusted)
+{
+	void *unit;
+	int status;
+
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs no script, whatever asked for it. */
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
+		return 0;
+
+	/* The script is a unit of work of its own, unless it runs inside one. */
+	unit = bind_unit_begin(window, 0);
+	status = window_script_run(window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, 1U, 1U);
+	bind_unit_end(unit);
+
+	/* Reports how the script ended. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the script ran, or its error was reported. */
+	return 0;
+}
+
+/* Runs a classic script's source text, or the script prepared ahead from it (NULL for none), and its checkpoint (bind_run_script_source), inside its unit. */
 static int
 window_script_run(
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
+	struct js_prepared *prepared,
 	const char *name,
 	int kind,
 	int trusted,
@@ -1476,7 +1512,7 @@ window_script_run(
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, kind, name, trusted, line, column, &completion);
+	status = window_run_source(window, source, length, prepared, kind, name, trusted, line, column, &completion);
 	if (!window->detached && window->host.script_time != NULL)
 		window->host.script_time(window->host.context, name, kind == WINDOW_SCRIPT_INLINE, wb_stats_now_us() - started);
 
@@ -1715,9 +1751,9 @@ bind_window_terminated(
 /*
  * Settles how a call into script ended for a caller that goes on with its
  * task: an exception is reported, a task asked to end is noted, and any other
- * error but running out of memory is said as an InternalError naming the
- * callback.  Returns 0 to go on, or ENOMEM or VM_TERMINATED, which stop the
- * task.
+ * error is said as an InternalError naming the callback (running out of
+ * memory only by the outermost caller, so that it is said once).  Returns 0 to
+ * go on, or ENOMEM or VM_TERMINATED, which stop the task.
  */
 int
 bind_callback_status(
@@ -1725,6 +1761,8 @@ bind_callback_status(
 	int status,
 	const char *name)
 {
+	unsigned depth;
+
 	/* The callback ended well. */
 	if (status == 0)
 		return 0;
@@ -1742,9 +1780,13 @@ bind_callback_status(
 		return VM_TERMINATED;
 	}
 
-	/* Running out of memory stops the page. */
-	if (status == ENOMEM)
+	/* Running out of memory stops the page; say what it stopped, unless a script around this call is stopped by it too and is said. */
+	if (status == ENOMEM) {
+		depth = vm_script_depth(window->realm->heap);
+		if (depth == 0)
+			window_report_internal(window, status, name);
 		return ENOMEM;
+	}
 
 	/* Any other failure ends the callback only; say so. */
 	window->realm->exception = VM_VALUE_UNDEFINED;
@@ -2215,12 +2257,14 @@ window_document_base(
  * An inline script's metadata names the Document's URL; an external one's names url, and is muted
  * for the page unless the URL is of the Document's origin.  A script of unknown origin has none.
  * A source that does not compile throws its SyntaxError from the place the parser found, with the same metadata.
+ * A script prepared ahead (NULL for none) is compiled in place of the source.
  */
 static int
 window_run_source(
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
+	struct js_prepared *prepared,
 	int kind,
 	const char *url,
 	int trusted,
@@ -2310,11 +2354,15 @@ window_run_source(
 		metadata = vm_value_cell(origin);
 	}
 
-	/* The ordinary production parser and compiler remain unchanged. */
-	status = js_parse_at(source, length, 0, line, column, &program, &syntax);
-	if (status == 0) {
-		status = js_compile(realm, &program, &function, &syntax);
-		js_program_release(&program);
+	/* The script's function, from what was prepared ahead or from the source. */
+	if (prepared != NULL) {
+		status = js_prepare_compile(realm, prepared, &function, &syntax);
+	} else {
+		status = js_parse_at(source, length, 0, line, column, &program, &syntax);
+		if (status == 0) {
+			status = js_compile(realm, &program, &function, &syntax);
+			js_program_release(&program);
+		}
 	}
 	if (status == EINVAL) {
 		status = window_throw_syntax(realm, &syntax, metadata);
