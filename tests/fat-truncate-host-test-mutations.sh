@@ -107,13 +107,20 @@ mutate M10 '		if (rollback != 0)
 			filesystem->read_only = 1;
 	} else if (renamed != NULL) {' '	} else if (renamed != NULL) {'
 # M11: a target that was put back in memory stops the volume.
-mutate M11 'if (error == 0 || (filesystem->sector_cache_dirty &&
-			   filesystem->sector_cache_lba == lba))' 'if (error == 0)'
+mutate M11 'if (error == 0 ||
+	    (replacing &&
+	     filesystem->sector_cache_dirty &&
+	     filesystem->sector_cache_lba == lba))' 'if (error == 0)'
 # M12: the clusters an earlier batch freed are not linked again.
 mutate M12 'for (restore = 0; restore < index; restore++) {' 'for (restore = 0; restore < 0U; restore++) {'
 # M13: a failed change of the tables leaves the first sector it wrote.
 mutate M13 '		/* Walks the sectors this batch had captured. */
 		for (n = 0; n < used; n++) {' '		for (n = 1; n < used; n++) {'
+# M14: a create that could not undo its write stops the volume, and drops the
+# record another operation left in the cached sector.
+mutate M14 'if (rollback != 0 &&
+		    filesystem->sector_cache_dirty &&
+		    filesystem->sector_cache_lba == free_lba)' 'if (0)'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]

@@ -7358,6 +7358,14 @@ fat_raw_insert_entry(
 							   free_lba,
 							   free_offset,
 							   saved);
+
+		/* A record put back in the cached sector is written out later. */
+		if (rollback != 0 &&
+		    filesystem->sector_cache_dirty &&
+		    filesystem->sector_cache_lba == free_lba)
+			return result;
+
+		/* A sector that could not be put back stops the volume. */
 		if (rollback != 0)
 			filesystem->read_only = 1;
 
@@ -8022,8 +8030,10 @@ fat_raw_rename_rollback_destination(
 	}
 
 	/* A record put back in the cached sector is written out later. */
-	if (error == 0 || (filesystem->sector_cache_dirty &&
-			   filesystem->sector_cache_lba == lba))
+	if (error == 0 ||
+	    (replacing &&
+	     filesystem->sector_cache_dirty &&
+	     filesystem->sector_cache_lba == lba))
 		return;
 
 	/*

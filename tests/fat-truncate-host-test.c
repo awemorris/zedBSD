@@ -23,10 +23,14 @@
  * has to show one of the two lengths, with a chain that holds all of it, and
  * the clusters of the file must not have been given to another one.
  *
- * Renames are run with any two accesses of the disk that fail.  After a rename
+ * Renames are run with any two accesses of the disk that fail, both when a
+ * failed write has reached the volume and when it has not.  After a rename
  * that fails, a volume that still takes writes has the old name with all of its
  * file, and the new name as it was.  A volume that stopped taking writes shows
  * the file under one of the names, or under both, and refuses to remove one.
+ *
+ * A target put back only in the cached sector is written out later, also when
+ * a create and an unlink fail in between.
  *
  * tests/fat-truncate-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-truncate-host-test: ok".
@@ -972,7 +976,7 @@ stored_name(const char *name)
  * left of the old name and of the new one.
  */
 static void
-failing_rename(const struct layout *layout, enum rename_kind kind)
+failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 {
 	struct inode_creation_request request;
 	struct componentname from;
@@ -1034,7 +1038,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind)
 			if (kind == RENAME_DIRECTORY)
 				target = find(mounted, "sub");
 			source = find(mounted, from.cn_nameptr);
-			fail_steps(first, 1, 0);
+			fail_steps(first, 1, lands);
 			fail_later = second;
 			count_reads = 1;
 			error = mounted->m_root->i_op->rename(mounted->m_root, &from, target, &to, 0);
@@ -1089,7 +1093,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind)
 				inode_release(target);
 			unmount_volume(mounted);
 			if (failures != before)
-				printf("  kind %u, accesses %u and %u failing\n", (unsigned)kind, first, second);
+				printf("  kind %u, accesses %u and %u failing, landing %d\n", (unsigned)kind, first, second, lands);
 		}
 	}
 
@@ -1103,9 +1107,14 @@ failing_rename(const struct layout *layout, enum rename_kind kind)
 static void
 test_failing_rename(const struct layout *layout)
 {
-	failing_rename(layout, RENAME_NEW);
-	failing_rename(layout, RENAME_OVER);
-	failing_rename(layout, RENAME_DIRECTORY);
+	int lands;
+
+	/* A failed write is first lost, then on the volume all the same. */
+	for (lands = 0; lands < 2; lands++) {
+		failing_rename(layout, RENAME_NEW, lands);
+		failing_rename(layout, RENAME_OVER, lands);
+		failing_rename(layout, RENAME_DIRECTORY, lands);
+	}
 
 	/* The caller takes a mount down. */
 	format(layout);
@@ -1113,11 +1122,11 @@ test_failing_rename(const struct layout *layout)
 }
 
 /*
- * A rename over a file whose target was put back in memory, but could not be
- * written, does not stop the volume: the next sync writes the target.
+ * Renames old.bin over new.bin on a disk that fails twice, so that the target
+ * is put back in the cached sector and cannot be written yet.
  */
 static void
-test_rename_put_back_later(const struct layout *layout)
+put_target_back_later(const struct layout *layout)
 {
 	struct componentname from;
 	struct componentname to;
@@ -1147,10 +1156,77 @@ test_rename_put_back_later(const struct layout *layout)
 	check_number("put back later: steps", steps, 6);
 	check_number("put back later: injected", injected, 2);
 	fail_steps(0, 0, 0);
+}
+
+/*
+ * A rename over a file whose target was put back in memory, but could not be
+ * written, does not stop the volume: the next sync writes the target.
+ */
+static void
+test_rename_put_back_later(const struct layout *layout)
+{
+	size_t unit;
+
+	unit = cluster_size(layout);
+	put_target_back_later(layout);
 
 	check_number("put back later: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
 	check_number("put back later: old name", stored_size("old.bin"), unit + 1U);
 	check_number("put back later: target", stored_size("new.bin"), 2U * unit + 1U);
+}
+
+/*
+ * A create and an unlink that fail while the target waits in the cached sector
+ * do not lose it, and the volume takes both once the disk works.
+ */
+static void
+test_rename_put_back_then_changes(const struct layout *layout)
+{
+	struct inode_creation_request request;
+	struct componentname from;
+	struct componentname probe;
+	struct inode *root;
+	struct inode *made;
+	size_t unit;
+	int error;
+
+	unit = cluster_size(layout);
+	put_target_back_later(layout);
+	from = component("old.bin");
+	probe = component("probe.bin");
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_REG;
+	request.mode = 0755;
+	root = mounted->m_root;
+
+	/* Neither change reaches a disk that takes no write. */
+	fail_steps(1, 100000, 0);
+	made = NULL;
+	error = root->i_op->create(root, &probe, &request, &made);
+	check_number("then changes: create", (uint64_t)error, EIO);
+	error = root->i_op->unlink(root, &from);
+	check_number("then changes: unlink", (uint64_t)error, EIO);
+	fail_steps(0, 0, 0);
+
+	/* The disk works again, and nothing has been lost. */
+	check_number("then changes: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("then changes: old name", stored_size("old.bin"), unit + 1U);
+	check_number("then changes: target", stored_size("new.bin"), 2U * unit + 1U);
+	check_number("then changes: no new file", (uint64_t)stored_name("probe.bin"), 0);
+
+	/* The volume still takes the same changes. */
+	made = NULL;
+	error = root->i_op->create(root, &probe, &request, &made);
+	check_number("then changes: create later", (uint64_t)error, 0);
+	if (made != NULL)
+		inode_release(made);
+	error = root->i_op->unlink(root, &from);
+	check_number("then changes: unlink later", (uint64_t)error, 0);
+	check_number("then changes: sync later", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("then changes: removed", (uint64_t)stored_name("old.bin"), 0);
+	check_number("then changes: made", (uint64_t)stored_name("probe.bin"), 1);
+	check_number("then changes: target later", stored_size("new.bin"), 2U * unit + 1U);
 }
 
 int
@@ -1163,6 +1239,7 @@ main(void)
 		test_failing_disk,
 		test_failing_rename,
 		test_rename_put_back_later,
+		test_rename_put_back_then_changes,
 	};
 	size_t i;
 	size_t n;
