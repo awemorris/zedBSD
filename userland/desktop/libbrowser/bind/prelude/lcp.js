@@ -273,7 +273,7 @@
     function clip(r) {
       if (!r) return null;
       var x0 = Math.max(r[0], 0), y0 = Math.max(r[1], 0);
-      var x1 = Math.min(r[0] + r[2], innerWidth), y1 = Math.min(r[1] + r[3], innerHeight);
+      var x1 = Math.min(r[0] + r[2], INNER_WIDTH(g)), y1 = Math.min(r[1] + r[3], INNER_HEIGHT(g));
       return x1 > x0 && y1 > y0 ? [x0, y0, x1, y1] : null;
     }
     function image(candidates, element, url, source) {
@@ -281,7 +281,7 @@
       var v = clip(r);
       if (!r || !v) return;
       // An image that covers the whole viewport is a background, not content.
-      if (r[0] <= 0 && r[1] <= 0 && r[0] + r[2] >= innerWidth && r[1] + r[3] >= innerHeight) return;
+      if (r[0] <= 0 && r[1] <= 0 && r[0] + r[2] >= INNER_WIDTH(g) && r[1] + r[3] >= INNER_HEIGHT(g)) return;
       var shownArea = r[2] * r[3], natural = source.naturalWidth * source.naturalHeight, a = area(v);
       if (shownArea > natural && shownArea > 0) a = a * natural / shownArea;
       if (!loads.has(element)) loads.set(element, PERFORMANCE_NOW());
