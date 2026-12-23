@@ -135,9 +135,10 @@ The text of the output begins with a marker for the first line it has.
 A
 .B #pragma
 line is copied to the output as a line of its own, with its tokens separated as
-above (they are not macro-expanded), and the directive
+above (they are not macro-expanded), except that
 .B #pragma once
-is carried out as well.
+is carried out and not copied; in the main file it draws a warning, as it does
+in other compilers.
 .PP
 The text is written even when the input has errors.
 An error that stops the run (an inclusion nested too deeply, an expansion
@@ -1243,7 +1244,8 @@ The line is copied to the output as a line of its own, and its tokens are not
 macro-expanded.
 The only pragma the preprocessor acts on is
 .BR "#pragma once" ,
-which makes it read the file that holds it once.
+which makes it read the file that holds it once; that line is not copied to the
+output, and in the main file it draws a warning.
 .TP
 .BI "#ident " string
 .TQ

@@ -920,10 +920,10 @@ test_pragma_passthrough(void)
 	test.line_markers = 0;
 	expect_output(&test, "#ident \"a b\"\n#ident \"s\"\nint x;\n");
 
-	/* #pragma once is understood by the preprocessor and still copied into the output. */
+	/* #pragma once is carried out by the preprocessor and not copied into the output. */
 	case_init(&test, "#pragma once\nint x;\n");
 	test.line_markers = 0;
-	expect_output(&test, "#pragma once\nint x;\n");
+	expect_output(&test, "int x;\n");
 
 	/* The front end's reader, pp_next, never returns the pragma line: only int, x and the semicolon. */
 	pp_options_init(&options, NULL);

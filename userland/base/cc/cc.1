@@ -2323,7 +2323,10 @@ and one that an include guard hides is not read again.
 The only pragma that
 .B cc
 acts on is
-.BR "#pragma once" .
+.BR "#pragma once" ;
+it is not written to the output of
+.BR \-E ,
+and in the main file it draws a warning.
 Every other pragma, including those whose first word is
 .B omp
 and

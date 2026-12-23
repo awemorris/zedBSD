@@ -886,21 +886,23 @@ main(void)
 	/*
 	 * 15. With -Wunknown-pragmas each dropped line warns once.
 	 * Expected from the same rule: foo, omp (openmp is off) and STDC FP_CONTRACT warn
-	 * (3); once is understood and does not.
+	 * (3); once is understood and warns only because it is in the main file.
 	 */
 	config_init(&config, "#pragma foo\n#pragma omp parallel\n#pragma STDC FP_CONTRACT ON\n#pragma once\n");
 	config.warn_unknown_pragmas = 1;
 	run_tokens(&config, &result);
-	expect_text(&result, "", 0, 3);
+	expect_text(&result, "", 0, 4);
 	CHECK(has_message(&result, "unknown pragma ignored"));
+	CHECK(has_message(&result, "#pragma once in main file"));
 
 	/*
 	 * 16. Without the option nothing warns.
-	 * Expected from the same rule: the option is off by default.
+	 * Expected from the same rule: the option is off by default; only the
+	 * main file's once warns, whatever the option.
 	 */
 	config_init(&config, "#pragma foo\n#pragma omp parallel\n#pragma STDC FP_CONTRACT ON\n#pragma once\n");
 	run_tokens(&config, &result);
-	expect_text(&result, "", 0, 0);
+	expect_text(&result, "", 0, 1);
 
 	/*
 	 * 17. A pragma in a system header never warns; one in a user header does.
@@ -1079,7 +1081,7 @@ main(void)
 	config.loop_pragmas = 1;
 	config.warn_unknown_pragmas = 1;
 	run_tokens(&config, &result);
-	expect_text(&result, "<GCC unroll N > x ;", 0, 1);
+	expect_text(&result, "<GCC unroll N > x ;", 0, 2);
 	CHECK_U64(result.tokens[2].flags & PP_TOKEN_NO_EXPAND, PP_TOKEN_NO_EXPAND);
 
 	/*
