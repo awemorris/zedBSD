@@ -3806,7 +3806,7 @@ interpreter_not_constructor(
 	int status;
 
 	/* The last instruction that names the constructor's register first, and how far the jumps before it go. */
-	found = code->words;
+	found = NULL;
 	reach = code->words;
 	found_reach = code->words;
 	for (at = code->words; at < words; at += 1U + info->operand_count) {
@@ -3821,13 +3821,15 @@ interpreter_not_constructor(
 		}
 	}
 
-	/* Its name (none when a jump over it leaves another value there), then the words. */
+	/* Its name (none without such an instruction, or when a jump over it leaves another value there), then the words. */
 	wb_buffer_init(&text);
 	index = 0;
-	if (found_reach <= found && (found[0] == VM_OP_GET_GLOBAL || found[0] == VM_OP_CHECK_INIT))
-		index = 2;
-	if (found_reach <= found && found[0] == VM_OP_GET_PROP)
-		index = 3;
+	if (found != NULL && found_reach <= found) {
+		if (found[0] == VM_OP_GET_GLOBAL || found[0] == VM_OP_CHECK_INIT)
+			index = 2;
+		else if (found[0] == VM_OP_GET_PROP)
+			index = 3;
+	}
 	status = 0;
 	if (index != 2U)
 		status = wb_buffer_append_string(&text, index == 3U ? "(intermediate value)." : "(intermediate value)");
