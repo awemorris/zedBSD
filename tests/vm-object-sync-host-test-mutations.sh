@@ -63,6 +63,18 @@ MUTATIONS = [
     ("S11", "if (!selected_write && object->dirty_pages == NULL)",
      "if (!selected_write)",
      "a page stored into behind the pass is taken for given up"),
+    ("S12", "\t\tobject->lost_error = first_error;\n",
+     "\t\tobject->lost_error = 0;\n",
+     "a loss is not kept for the mapping"),
+    ("S13", "\tif (error == 0)\n\t\terror = lost;\n",
+     "",
+     "an msync() takes the loss and does not tell of it"),
+    ("S14", "\tif (error == 0 || error == lost)\n\t\tobject->lost_error = 0;\n",
+     "\tobject->lost_error = 0;\n",
+     "an msync() that fails for another reason forgets the loss"),
+    ("S15", "if (dropped != 0 && object->store_mapped != 0)",
+     "if (dropped != 0)",
+     "a loss from before a mapping is told to it"),
 ]
 
 bad = 0

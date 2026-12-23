@@ -21,6 +21,8 @@
  *     its mount, and leaves the mount's next sync nothing to fail for,
  *     whichever way the pages are written;
  *   - a file's own sync goes on reporting that the volume stopped;
+ *   - bytes a mapping may have stored, given up by another sync, are told of
+ *     by the next msync() that does not fail for a reason of its own, once;
  *   - bytes that were written, but whose barrier failed, are never reported
  *     durable;
  *   - any other failure keeps the pages: a medium that comes back within
@@ -90,6 +92,9 @@ static int page_io;
 
 /* The page a mapping stores into while another page is taken from its mappings, or NULL. */
 static struct vm_object_page *stored_behind;
+
+/* Whether a mapping of the object is wired. */
+static int wired;
 
 /* The locks' balance. */
 static int locks_held;
@@ -394,7 +399,7 @@ int vm_object_inode_unnamed(const struct inode *target) { (void)target; return 0
 int vm_object_mount_reserved(const struct vm_object *owner) { (void)owner; return 0; }
 void vm_object_prefetch_retire(struct vm_object_page *page) { (void)page; }
 void vm_object_page_isync_drop(struct vm_object_page *page) { (void)page; }
-int vm_object_range_has_wired_mapping(struct vm_object *owner, uint64_t start, uint64_t end) { (void)owner; (void)start; (void)end; return 0; }
+int vm_object_range_has_wired_mapping(struct vm_object *owner, uint64_t start, uint64_t end) { (void)owner; (void)start; (void)end; return wired; }
 int vfs_clear_setid_on_writeback(struct inode *target) { (void)target; return 0; }
 void vfs_note_mapped_store(struct inode *target) { (void)target; }
 void vm_metadata_enter(void) { }
@@ -483,6 +488,7 @@ setup(
 	last_failure = 0;
 	page_io = cache_writes;
 	stored_behind = NULL;
+	wired = 0;
 }
 
 /* Counts the dirty pages in a range, and checks that no page is left in use. */
@@ -676,6 +682,92 @@ test_stored_behind(void)
 	CHECK(sync_mount() == 0);
 }
 
+/* Bytes of a mapping that other syncs gave up are told of by the next msync(), once. */
+static void
+test_loss_told(
+	int background,
+	unsigned rounds,
+	int barrier)
+{
+	unsigned round;
+
+	/* The writer or the mount's syncs lose the pages. */
+	setup(background);
+	object.store_mapped = 1;
+	write_error = EROFS;
+	barrier_error = barrier;
+	for (round = 0; round < rounds; round++) {
+		if (background)
+			(void)vm_object_writeback_mount(&volume, staging, sizeof(staging));
+		else
+			(void)sync_mount();
+	}
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+
+	/* An msync() of any range is told, and the next one only of a barrier that fails. */
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == EROFS);
+	CHECK(object.lost_error == 0);
+	if (barrier == 0)
+		CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == 0);
+}
+
+/* The msync() that loses the bytes itself tells of it, and leaves nothing for the next one. */
+static void
+test_loss_own(void)
+{
+	setup(0);
+	object.store_mapped = 1;
+	write_error = EROFS;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == EROFS);
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
+}
+
+/* Bytes given up with no mapping that could have stored them are left to the records alone. */
+static void
+test_loss_unmapped(void)
+{
+	setup(0);
+	write_error = EROFS;
+	CHECK(sync_mount() == EROFS);
+	CHECK(object.lost_error == 0);
+	CHECK(sync_mount() == 0);
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == 0);
+}
+
+/* An msync() that fails for a reason of its own leaves the loss for the next one. */
+static void
+test_loss_kept(void)
+{
+	/* A wired mapping refuses an invalidation before anything is written. */
+	setup(0);
+	object.store_mapped = 1;
+	write_error = EROFS;
+	CHECK(sync_mount() == EROFS);
+	CHECK(sync_mount() == 0);
+	wired = 1;
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC | MS_INVALIDATE) == EBUSY);
+	wired = 0;
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == EROFS);
+	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == 0);
+
+	/* The first run is lost at its third failure, and the write of the others then times out. */
+	setup(0);
+	object.store_mapped = 1;
+	write_error = EIO;
+	fail_high = 1;
+	CHECK(sync_mount() == EIO);
+	CHECK(sync_mount() == EIO);
+	CHECK(sync_mount() == EIO);
+	write_error = ETIMEDOUT;
+	fail_high = TEST_PAGES;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == ETIMEDOUT);
+	write_error = 0;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == EIO);
+	CHECK(page_written[0] == 0);
+	CHECK(page_written[BATCH_PAGES] == 1);
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
+}
+
 /* Any other failure keeps the pages for the tries, and a medium that comes back gets every byte. */
 static void
 test_comes_back(
@@ -773,6 +865,9 @@ test_barrier_fails(void)
 int
 main(void)
 {
+	static const unsigned rounds[] = { 1, 2, 3, 5 };
+	unsigned index;
+
 	/* A volume that takes no writes any more. */
 	test_stopped(0);
 	test_stopped(1);
@@ -783,6 +878,17 @@ main(void)
 	test_stopped_background();
 	test_stopped_clean_page();
 	test_stored_behind();
+
+	/* What a mapping is told of bytes that another sync gave up. */
+	for (index = 0; index < sizeof(rounds) / sizeof(rounds[0]); index++) {
+		test_loss_told(0, rounds[index], EROFS);
+		test_loss_told(0, rounds[index], 0);
+		test_loss_told(1, rounds[index], EROFS);
+		test_loss_told(1, rounds[index], 0);
+	}
+	test_loss_own();
+	test_loss_unmapped();
+	test_loss_kept();
 
 	/* A medium that may still take them. */
 	test_comes_back(EIO);

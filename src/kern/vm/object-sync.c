@@ -111,6 +111,8 @@ vm_object_sync_range(
 	size_t size,
 	int flags)
 {
+	unsigned long irq;
+	int lost;
 	int error;
 
 	/* Rejects a missing object. */
@@ -126,6 +128,23 @@ vm_object_sync_range(
 		return error;
 	error = vm_object_sync_range_internal(object, offset, size, flags, 0, 0,
 	    0);
+
+	/*
+	 * Takes a loss that an earlier pass left for a mapping.  A sync that
+	 * failed for another reason leaves it for the next one.
+	 */
+	irq = spin_lock_irqsave(&object->lock);
+
+	lost = object->lost_error;
+	if (error == 0 || error == lost)
+		object->lost_error = 0;
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* A sync that otherwise succeeded tells of the loss once. */
+	if (error == 0)
+		error = lost;
+
 	vm_object_operation_end(object);
 
 	/* Reports why the sync failed. */
@@ -1881,6 +1900,10 @@ vm_object_sync_range_buffer(
 			continue;
 		}
 	}
+
+	/* Keeps the loss for the msync() of a mapping, which reads no record. */
+	if (dropped != 0 && object->store_mapped != 0)
+		object->lost_error = first_error;
 
 	waitq_wake_all(&object->page_waitq);
 
