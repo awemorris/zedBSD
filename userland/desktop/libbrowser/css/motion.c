@@ -365,6 +365,9 @@ typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORD
 #define MOTION_ITEMS 16
 #define MOTION_TEXT 96
 
+/* The slots of the names of the lists of transition-property (a power of two). */
+#define MOTION_NAMED 64U
+
 /* The longest timing function a running transition keeps. */
 #define MOTION_TIMING 64
 
@@ -549,6 +552,15 @@ struct motion_record {
 };
 
 /*
+ * A name of a transition-property list and the channels it names (a name longer than any property's is not kept, and names none).
+ * It depends on the name alone, so it never goes stale; the zeroed one is that of the empty name.
+ */
+struct motion_named {
+	char name[CSS_TRANSITION_NAME];
+	struct css_motion_mask mask;
+};
+
+/*
  * The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back.  The
  * animations whose values only turn take their next step together at turn_at (seconds of the clock).  The transitions that went
  * before their end are counted (cancels).
@@ -567,6 +579,8 @@ struct css_motions {
 	uint32_t cancels;
 	/* How many records are of pseudo-elements. */
 	size_t pseudo_count;
+	/* The names of the lists read lately, each in the slot of its hash (another name of the same slot takes it over). */
+	struct motion_named named[MOTION_NAMED];
 	/* The chunks of the table of kept calculations the values the table keeps may hold (they outlive the engines). */
 	struct css_calc_holder calc_holder;
 };
@@ -2471,9 +2485,39 @@ motion_item_names(
 	return motion_list_names(text, motion_lengths[channel - MOTION_LENGTH_FIRST].shorthands);
 }
 
+/* The channels a property name of a list names; the last names asked are kept, as every style that has transitions asks each time. */
+static const struct css_motion_mask *
+motion_name_mask(
+	struct css_motions *motions,
+	const char *text)
+{
+	static const struct css_motion_mask none;
+	struct motion_named *named;
+	uint32_t hash;
+	size_t length;
+	int channel;
+
+	hash = 2166136261U;
+	for (length = 0; text[length] != '\0'; length++)
+		hash = (hash ^ (unsigned char)text[length]) * 16777619U;
+	if (length >= sizeof(named->name))
+		return &none;
+	named = &motions->named[(hash ^ (hash >> 16)) & (MOTION_NAMED - 1U)];
+	if (strcmp(named->name, text) == 0)
+		return &named->mask;
+	memcpy(named->name, text, length + 1U);
+	memset(&named->mask, 0, sizeof(named->mask));
+	for (channel = 0; channel < MOTION_CHANNELS_ALL; channel++) {
+		if (motion_item_names(text, channel))
+			css_motion_mask_add(&named->mask, channel);
+	}
+	return &named->mask;
+}
+
 /* Finds the item of a style's transition lists that is each channel's property's (the last that names it or all); the lists are read once. */
 static void
 motion_items(
+	struct css_motions *motions,
 	const struct css_style *style,
 	struct motion_item items[MOTION_CHANNELS_ALL])
 {
@@ -2482,15 +2526,15 @@ motion_items(
 	char delays[MOTION_ITEMS][MOTION_TEXT];
 	char timings[MOTION_ITEMS][MOTION_TEXT];
 	char behaviors[MOTION_ITEMS][MOTION_TEXT];
-	char physical[MOTION_ITEMS][CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME];
-	struct motion_item made[MOTION_ITEMS];
-	int physical_count[MOTION_ITEMS];
+	char physical[CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME];
+	struct css_motion_mask mask;
+	struct motion_item made;
+	int physical_count;
 	int property_count;
 	int duration_count;
 	int delay_count;
 	int timing_count;
 	int behavior_count;
-	int match;
 	int channel;
 	int index;
 	int name;
@@ -2505,33 +2549,26 @@ motion_items(
 	delay_count = motion_split(style->transition_delay, delays);
 	timing_count = motion_split(style->transition_timing, timings);
 	behavior_count = motion_split(style->transition_behavior, behaviors);
-	for (index = 0; index < property_count; index++)
-		physical_count[index] = css_transition_physical(style, properties[index], physical[index]);
 
-	/* The item of each property of the list (one for every property, without a list). */
+	/* The item of each property of the list (one for every property, without a list); a later one takes the channels it names. */
 	for (index = 0; index < (style->transition_property == NULL ? 1 : property_count); index++) {
-		made[index].found = 1;
-		made[index].duration = duration_count != 0 ? motion_time(durations[index % duration_count]) : 0.0;
-		made[index].delay = delay_count != 0 ? motion_time(delays[index % delay_count]) : 0.0;
-		made[index].discrete = behavior_count != 0 && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
-		snprintf(made[index].timing, sizeof(made[index].timing), "%s", timing_count != 0 ? timings[index % timing_count] : "ease");
-	}
-	for (channel = 0; channel < MOTION_CHANNELS_ALL; channel++) {
-		match = -1;
+		made.found = 1;
+		made.duration = duration_count != 0 ? motion_time(durations[index % duration_count]) : 0.0;
+		made.delay = delay_count != 0 ? motion_time(delays[index % delay_count]) : 0.0;
+		made.discrete = behavior_count != 0 && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
+		snprintf(made.timing, sizeof(made.timing), "%s", timing_count != 0 ? timings[index % timing_count] : "ease");
 		if (style->transition_property == NULL) {
-			match = 0;
+			mask = *motion_name_mask(motions, "all");
 		} else {
-			for (index = 0; index < property_count; index++) {
-				if (physical_count[index] == 0 && motion_item_names(properties[index], channel))
-					match = index;
-				for (name = 0; name < physical_count[index]; name++) {
-					if (motion_item_names(physical[index][name], channel))
-						match = index;
-				}
-			}
+			memset(&mask, 0, sizeof(mask));
+			physical_count = css_transition_physical(style, properties[index], physical);
+			if (physical_count == 0)
+				css_motion_mask_join(&mask, motion_name_mask(motions, properties[index]));
+			for (name = 0; name < physical_count; name++)
+				css_motion_mask_join(&mask, motion_name_mask(motions, physical[name]));
 		}
-		if (match >= 0)
-			items[channel] = made[match];
+		for (channel = motion_mask_next(&mask, 0); channel < MOTION_CHANNELS_ALL; channel = motion_mask_next(&mask, channel + 1))
+			items[channel] = made;
 	}
 }
 
@@ -3448,7 +3485,7 @@ css_motions_apply(
 	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
 		return 0;
 	now = motion_now(motions);
-	motion_items(style, items);
+	motion_items(motions, style, items);
 	any = 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL && !any; kind++)
 		any = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
