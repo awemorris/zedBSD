@@ -96,6 +96,8 @@ static int box_details_content(struct layout_tree *tree, struct layout_box *box,
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_range_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
+static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
 static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
@@ -2876,6 +2878,11 @@ box_build_element(
 		}
 		if (error != 0)
 			goto done;
+	} else if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
+		/* A progress bar or a meter has the boxes of its bar in place of its children's, which are for a browser without it. */
+		error = box_build_gauge(tree, css, element, box);
+		if (error != 0)
+			goto done;
 	} else if (!is_bare) {
 		error = box_build_children(tree, css, &element->node, style, box, depth + 1);
 		if (error != 0)
@@ -3019,6 +3026,119 @@ box_first_line(
 	}
 	free(style);
 	return error;
+}
+
+/*
+ * Builds the boxes inside a progress bar's or a meter's box: one around the bar, the bar, and the value in it, as long
+ * as the value's share of the bar.  They are boxes of the tree, which the layout and the painting take as any other.  A
+ * progress bar with the theme's look has none: the painting draws it.
+ */
+static int
+box_build_gauge(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	struct layout_box *box)
+{
+	/* The pseudo-element of a meter's value, by how good it is (DOM_METER_*). */
+	static const int values[3] = {
+		CSS_PSEUDO_ELEMENT_METER_OPTIMUM, CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM, CSS_PSEUDO_ELEMENT_METER_WORST
+	};
+	struct layout_box *inner;
+	struct layout_box *bar;
+	struct layout_box *value;
+	int range;
+	int error;
+
+	/* A progress bar's, or a meter's with the value that its range calls for. */
+	if (element->tag == DOM_TAG_PROGRESS) {
+		if (box->style->native_look)
+			return 0;
+		error = box_gauge_part(tree, css, element, box, CSS_PSEUDO_ELEMENT_PROGRESS_INNER, &inner);
+		if (error == 0 && inner != NULL)
+			error = box_gauge_part(tree, css, element, inner, CSS_PSEUDO_ELEMENT_PROGRESS_BAR, &bar);
+		if (error == 0 && inner != NULL && bar != NULL)
+			error = box_gauge_part(tree, css, element, bar, CSS_PSEUDO_ELEMENT_PROGRESS_VALUE, &value);
+	} else {
+		(void)dom_meter_position(element, &range);
+		error = box_gauge_part(tree, css, element, box, CSS_PSEUDO_ELEMENT_METER_INNER, &inner);
+		if (error == 0 && inner != NULL)
+			error = box_gauge_part(tree, css, element, inner, CSS_PSEUDO_ELEMENT_METER_BAR, &bar);
+		if (error == 0 && inner != NULL && bar != NULL)
+			error = box_gauge_part(tree, css, element, bar, values[range], &value);
+	}
+	if (error != 0)
+		return error;
+
+	/* The fix-ups any block needs, from the inside. */
+	if (inner != NULL && bar != NULL)
+		error = box_fix_children(tree, bar);
+	if (error == 0 && inner != NULL)
+		error = box_fix_children(tree, inner);
+
+	/* Reports whether the boxes were built. */
+	return error;
+}
+
+/*
+ * Makes the box of a pseudo-element inside a progress bar or a meter under the box it inherits from, in *out (NULL when
+ * the rules take it out).
+ */
+static int
+box_gauge_part(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	struct layout_box *parent,
+	int pseudo,
+	struct layout_box **out)
+{
+	struct css_style *style;
+	struct layout_box *part;
+	int out_of_flow;
+	int floating;
+	int atomic;
+	int kind;
+	int error;
+
+	/* Its style, inherited from the box it is in. */
+	*out = NULL;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	error = css_engine_compute_pseudo(css, element, pseudo, parent->style, style);
+	if (error != 0) {
+		free(style);
+		return error;
+	}
+
+	/* One the rules take out has no box, nor what is in it. */
+	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_CONTENTS) {
+		free(style);
+		return 0;
+	}
+
+	/* Its box stands as an element's of its style would. */
+	out_of_flow = style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED;
+	floating = !out_of_flow ? style->float_side : CSS_FLOAT_NONE;
+	kind = LAYOUT_BLOCK;
+	if (style->display == CSS_DISPLAY_INLINE && !out_of_flow && floating == CSS_FLOAT_NONE)
+		kind = LAYOUT_INLINE;
+	atomic = !out_of_flow && floating == CSS_FLOAT_NONE &&
+	    (style->display == CSS_DISPLAY_INLINE_BLOCK || style->display == CSS_DISPLAY_INLINE_FLEX || style->display == CSS_DISPLAY_INLINE_GRID);
+	part = box_new(tree, kind, NULL, style, box_writable(style, NULL, parent, 0, out_of_flow, floating, atomic));
+	free(style);
+	if (part == NULL)
+		return ENOMEM;
+	part->pseudo = pseudo;
+	part->out_of_flow = out_of_flow;
+	part->floating = floating;
+	part->atomic = atomic;
+	box_append(parent, part);
+	*out = part;
+
+	/* Succeeded: the part is under its parent. */
+	return 0;
 }
 
 /*

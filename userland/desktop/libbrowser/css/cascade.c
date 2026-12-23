@@ -310,7 +310,20 @@ struct cascade_ancestor {
 #define CASCADE_PSEUDO_UNKNOWN \
 	((1 << CSS_PSEUDO_ELEMENT_BEFORE) | (1 << CSS_PSEUDO_ELEMENT_AFTER) | (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER) | \
 	    (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE) | (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT) | (1 << CSS_PSEUDO_ELEMENT_BACKDROP) | \
-	    (1 << CSS_PSEUDO_ELEMENT_SLIDER_THUMB) | (1 << CSS_PSEUDO_ELEMENT_SLIDER_TRACK))
+	    (1 << CSS_PSEUDO_ELEMENT_SLIDER_THUMB) | (1 << CSS_PSEUDO_ELEMENT_SLIDER_TRACK) | \
+	    CASCADE_PSEUDO_PROGRESS | CASCADE_PSEUDO_METER)
+
+/* Those of the boxes inside a <progress> and inside a <meter>, which no other element has. */
+#define CASCADE_PSEUDO_PROGRESS \
+	((1 << CSS_PSEUDO_ELEMENT_PROGRESS_INNER) | (1 << CSS_PSEUDO_ELEMENT_PROGRESS_BAR) | (1 << CSS_PSEUDO_ELEMENT_PROGRESS_VALUE))
+#define CASCADE_PSEUDO_METER \
+	((1 << CSS_PSEUDO_ELEMENT_METER_INNER) | (1 << CSS_PSEUDO_ELEMENT_METER_BAR) | (1 << CSS_PSEUDO_ELEMENT_METER_OPTIMUM) | \
+	    (1 << CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM) | (1 << CSS_PSEUDO_ELEMENT_METER_WORST))
+
+/* Those of the values in them. */
+#define CASCADE_PSEUDO_VALUE \
+	((1 << CSS_PSEUDO_ELEMENT_PROGRESS_VALUE) | (1 << CSS_PSEUDO_ELEMENT_METER_OPTIMUM) | \
+	    (1 << CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM) | (1 << CSS_PSEUDO_ELEMENT_METER_WORST))
 
 /*
  * The most selectors a style is remembered with (the ones that looked at more than the key), the most classes of a key,
@@ -461,6 +474,8 @@ struct cascade_work {
 	int anim_pending;
 	/* The pseudo-element being styled (CSS_PSEUDO_ELEMENT_NONE for the element itself), and the bits of those some rule gives the element. */
 	int pseudo_wanted;
+	/* Whether the box of a meter the cascade styles has the theme's look (:-internal-native-look). */
+	int native_look;
 	int pseudo_seen;
 	/* Set while a declaration takes a value of the parent's by an explicit inherit (css_engine_compute_pseudo clears it first and reads it). */
 	int pseudo_took;
@@ -4794,6 +4809,81 @@ cascade_reverted(
 	return declaration;
 }
 
+/*
+ * Gives the value of a progress bar or a meter its size: its share of the bar along the text, and the bar's thickness.
+ * They stand as a style attribute would, so that only an important declaration is before them.
+ */
+static void
+cascade_gauge_size(
+	const struct dom_element *element,
+	struct css_style *style,
+	const struct cascade_match *matches,
+	size_t count)
+{
+	double share;
+	int range;
+	int property;
+	int across;
+	size_t index;
+	int keep_width;
+	int keep_height;
+
+	/* The share: an indeterminate progress bar has none of its bar filled. */
+	if (element->tag == DOM_TAG_PROGRESS)
+		share = dom_progress_position(element);
+	else
+		share = dom_meter_position(element, &range);
+	if (share < 0.0)
+		share = 0.0;
+
+	/* The sizes an important declaration gives. */
+	keep_width = 0;
+	keep_height = 0;
+	for (index = 0; index < count; index++) {
+		if (matches[index].rank < RANK_AUTHOR_IMPORTANT)
+			continue;
+		property = cascade_margin_property(matches[index].declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+		if (property == CSS_PROP_WIDTH)
+			keep_width = 1;
+		else if (property == CSS_PROP_HEIGHT)
+			keep_height = 1;
+	}
+
+	/* The others are the share and the whole. */
+	across = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	if (!keep_width) {
+		memset(&style->width, 0, sizeof(style->width));
+		style->width.unit = CSS_UNIT_PERCENT;
+		style->width.value = across ? 100.0f : (float)(share * 100.0);
+	}
+	if (!keep_height) {
+		memset(&style->height, 0, sizeof(style->height));
+		style->height.unit = CSS_UNIT_PERCENT;
+		style->height.value = across ? (float)(share * 100.0) : 100.0f;
+	}
+}
+
+/* Tells whether a property is one of the background's, the borders', the corner radii's or the border image's. */
+static int
+cascade_decorates(
+	int property)
+{
+	/* The groups of them, each together in the list. */
+	if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_COLOR)
+		return 1;
+	if (property == CSS_PROP_BACKGROUND_COLOR)
+		return 1;
+	if (property >= CSS_PROP_BACKGROUND_IMAGE && property <= CSS_PROP_BACKGROUND_SIZE_HEIGHT)
+		return 1;
+	if (property >= CSS_PROP_RADIUS_TOP_LEFT_X && property <= CSS_PROP_RADIUS_END_START_Y)
+		return 1;
+	if (property >= CSS_PROP_BORDER_INLINE_START_WIDTH && property <= CSS_PROP_BORDER_BLOCK_END_COLOR)
+		return 1;
+
+	/* Reports the border image's. */
+	return property >= CSS_PROP_BORDER_IMAGE_SOURCE && property <= CSS_PROP_BORDER_IMAGE_REPEAT;
+}
+
 /* Computes the style of an element, or of one of its pseudo-elements, in the cascade. */
 static int
 cascade_compute(
@@ -4809,6 +4899,7 @@ cascade_compute(
 	struct wb_arena scratch;
 	unsigned char held[(CSS_PROP_COUNT + 7) / 8 <= CSS_STYLE_HELD_BYTES ? (CSS_PROP_COUNT + 7) / 8 : -1];
 	int any_held;
+	int inside;
 	int key;
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
@@ -4857,6 +4948,12 @@ cascade_compute(
 			style->transform_set = 1;
 		}
 	}
+
+	/* The boxes inside a progress bar or a meter have its look. */
+	inside = pseudo != CSS_PSEUDO_ELEMENT_NONE && ((1 << pseudo) & (CASCADE_PSEUDO_PROGRESS | CASCADE_PSEUDO_METER)) != 0;
+	if (inside && parent != NULL)
+		style->native_look = parent->native_look;
+	engine->work.native_look = style->native_look;
 
 	/* The user agent makes a slider's thumb and track border boxes. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK)
@@ -5226,6 +5323,21 @@ cascade_compute(
 		mark = now;
 	}
 
+	/* A progress bar or a meter keeps the theme's look unless the page turns it off, or gives it a background or a border. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
+	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
+		style->native_look = style->appearance != CSS_APPEARANCE_NONE;
+		for (index = 0; index < list.count && style->native_look; index++) {
+			if ((matches[index].rank == RANK_AUTHOR || matches[index].rank == RANK_AUTHOR_IMPORTANT) &&
+			    cascade_decorates(matches[index].declaration->property))
+				style->native_look = 0;
+		}
+	}
+
+	/* The value of a progress bar or a meter is as long as its share of the bar. */
+	if (((1 << pseudo) & CASCADE_PSEUDO_VALUE) != 0)
+		cascade_gauge_size(element, style, matches, list.count);
+
 	/* The lists are no longer needed. */
 	wb_vector_release(&list);
 	wb_arena_release(&scratch);
@@ -5345,6 +5457,15 @@ cascade_compute(
 	if (parent != NULL && pseudo == CSS_PSEUDO_ELEMENT_NONE && style->display == CSS_DISPLAY_INLINE &&
 	    (style->writing_mode != parent->writing_mode || style->writing_sideways != parent->writing_sideways))
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
+
+	/* A progress bar or a meter that would be an inline box is an inline block, and one with no box of its own is not shown. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
+	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
+		if (style->display == CSS_DISPLAY_INLINE)
+			style->display = CSS_DISPLAY_INLINE_BLOCK;
+		else if (style->display == CSS_DISPLAY_CONTENTS)
+			style->display = CSS_DISPLAY_NONE;
+	}
 
 	/* A horizontal cell of a vertical table is not laid out in a flow of its own (the table lays its cells out in its own). */
 	if (parent != NULL && style->display == CSS_DISPLAY_TABLE_CELL && style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
@@ -11181,6 +11302,12 @@ cascade_candidate_matches(
 			return 0;
 	}
 
+	/* Nor do any but a progress bar and a meter have the boxes inside them. */
+	if (((1 << pseudo) & CASCADE_PSEUDO_PROGRESS) != 0 && (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_PROGRESS))
+		return 0;
+	if (((1 << pseudo) & CASCADE_PSEUDO_METER) != 0 && (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_METER))
+		return 0;
+
 	/* A ::before or ::after selector that would match marks the element. */
 	engine->work.pseudo_wanted = pseudo;
 	matches = cascade_selector_test(engine, element, selector);
@@ -11948,6 +12075,9 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_MODAL:
 		/* A dialog shown as a modal one. */
 		return element->popover_open != 0 && element->dialog_modal;
+	case CSS_PSEUDO_NATIVE_LOOK:
+		/* The box inside a meter that is being styled. */
+		return engine->work.native_look;
 	case CSS_PSEUDO_FULLSCREEN:
 		/* An element its document holds fullscreen. */
 		return element->fullscreen == 1;

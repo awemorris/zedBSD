@@ -157,6 +157,14 @@ static const struct parser_pseudo_element_name parser_pseudo_elements[] = {
 	{ "-webkit-resizer", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
 	{ "-webkit-slider-thumb", CSS_PSEUDO_ELEMENT_SLIDER_THUMB, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ "-webkit-slider-runnable-track", CSS_PSEUDO_ELEMENT_SLIDER_TRACK, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-progress-inner-element", CSS_PSEUDO_ELEMENT_PROGRESS_INNER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-progress-bar", CSS_PSEUDO_ELEMENT_PROGRESS_BAR, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-progress-value", CSS_PSEUDO_ELEMENT_PROGRESS_VALUE, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-meter-inner-element", CSS_PSEUDO_ELEMENT_METER_INNER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-meter-bar", CSS_PSEUDO_ELEMENT_METER_BAR, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-meter-optimum-value", CSS_PSEUDO_ELEMENT_METER_OPTIMUM, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-meter-suboptimum-value", CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-meter-even-less-good-value", CSS_PSEUDO_ELEMENT_METER_WORST, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ NULL, 0, 0, 0 }
 };
 
@@ -172,9 +180,7 @@ static const char *const parser_webkit_elements[] = {
 	"media-controls-panel", "media-controls-play-button", "media-controls-timeline", "media-controls-timeline-container",
 	"media-controls-time-remaining-display", "media-controls-toggle-closed-captions-button",
 	"media-controls-volume-slider", "media-slider-container", "media-slider-thumb", "media-text-track-container",
-	"media-text-track-display", "media-text-track-region", "media-text-track-region-container", "meter-bar",
-	"meter-even-less-good-value", "meter-inner-element", "meter-optimum-value", "meter-suboptimum-value",
-	"progress-bar", "progress-inner-element", "progress-value", "search-cancel-button", "slider-container",
+	"media-text-track-display", "media-text-track-region", "media-text-track-region-container", "search-cancel-button", "slider-container",
 	"textfield-decoration-container", NULL
 };
 
@@ -241,6 +247,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "double-button", CSS_PSEUDO_NEVER }, { "single-button", CSS_PSEUDO_NEVER }, { "no-button", CSS_PSEUDO_NEVER },
 	{ "corner-present", CSS_PSEUDO_NEVER }, { "window-inactive", CSS_PSEUDO_NEVER },
 	{ "-internal-autofill-previewed", CSS_PSEUDO_NEVER }, { "-internal-autofill-selected", CSS_PSEUDO_NEVER },
+	{ "-internal-native-look", CSS_PSEUDO_NATIVE_LOOK },
 	{ "-internal-dialog-in-top-layer", CSS_PSEUDO_NEVER }, { "-internal-popover-in-top-layer", CSS_PSEUDO_NEVER },
 	{ NULL, 0 }
 };
@@ -3827,7 +3834,7 @@ parser_after_allows(
 	const struct css_token *token,
 	int after)
 {
-	static const char *const action[] = { "hover", "active", "focus", "focus-visible", "focus-within", NULL };
+	static const char *const action[] = { "hover", "active", "focus", "focus-visible", "focus-within", "-internal-native-look", NULL };
 	static const char *const scrollbar[] = {
 		"hover", "active", "enabled", "disabled", "window-inactive", "horizontal", "vertical", "decrement",
 		"increment", "start", "end", "double-button", "single-button", "no-button", "corner-present", NULL
