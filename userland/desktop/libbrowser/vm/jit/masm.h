@@ -50,6 +50,9 @@
 #define VM_MASM_ARCH	VM_MASM_ARCH_X86_64_SYSV
 #elif defined(__aarch64__) && defined(__ZEDBSD__)
 #define VM_MASM_ARCH	VM_MASM_ARCH_ARM64
+#elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64 && \
+    defined(__ZEDBSD__)
+#define VM_MASM_ARCH	VM_MASM_ARCH_RISCV64
 #else
 #define VM_MASM_ARCH	VM_MASM_ARCH_NONE
 #endif
@@ -179,12 +182,21 @@ struct vm_masm {
 	uint32_t fixup_count;
 	uint32_t fixup_capacity;
 	uint32_t saved;		/* the machine's bits of the callee-saved registers the entry pushes */
+	uint32_t far_labels;	/* the labels below this number may be far from the branches to them */
 };
 
 /* The assembler's management (masm.c). */
 void vm_masm_init(struct vm_masm *m, size_t size_max);
 void vm_masm_release(struct vm_masm *m);
 vm_masm_label vm_masm_label_new(struct vm_masm *m);
+
+/*
+ * Marks every label made so far as one that a conditional branch may name
+ * from far off (the compilers' instruction heads).  A machine whose
+ * conditional branches reach the whole of a unit's code takes no notice of it
+ * (x86_64, arm64); riscv64 writes the long form of such a branch.
+ */
+void vm_masm_far_labels(struct vm_masm *m);
 void vm_masm_bind(struct vm_masm *m, vm_masm_label label);
 size_t vm_masm_offset(const struct vm_masm *m);
 int vm_masm_finish(struct vm_masm *m);

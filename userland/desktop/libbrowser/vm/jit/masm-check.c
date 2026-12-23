@@ -65,6 +65,8 @@
 #define MASM_CHECK_NATIVE	1
 #elif VM_MASM_ARCH == VM_MASM_ARCH_ARM64 && defined(__aarch64__)
 #define MASM_CHECK_NATIVE	1
+#elif VM_MASM_ARCH == VM_MASM_ARCH_RISCV64 && defined(__riscv) && __riscv_xlen == 64
+#define MASM_CHECK_NATIVE	1
 #else
 #define MASM_CHECK_NATIVE	0
 #endif
@@ -132,6 +134,23 @@
 #define CHECK_UNIT_MAX		((size_t)16U * 1024U)
 #define CHECK_LABELS		20U
 
+/*
+ * The entries of the constant table of its own that the far calls and far
+ * doubles use: past what one instruction's displacement reaches on every
+ * machine (the loads' offsets of 12 bits, signed or scaled by 8).
+ */
+#define CHECK_FAR_CONSTS	4100U
+
+/* The padding a far branch's target may be past, in words of one add, above which the label is marked far. */
+#define CHECK_PAD_SHORT		50U
+#define CHECK_PAD_LONG		1300U
+
+/* The random constants of 64 bits the moves are tried with. */
+#define CHECK_WIDE_RANDOM	64U
+
+/* The word at CHECK_SPARE, from REGS: in the block and no word the function writes at its end. */
+#define CHECK_SPARE_DISP	(((int32_t)CHECK_SPARE - (int32_t)CHECK_REGISTERS) * 8)
+
 /* The alignment the functions are put at, and the time the region is given (any but 0, which is not known). */
 #define CHECK_ALIGN		16U
 #define CHECK_NOW		1U
@@ -160,6 +179,10 @@
 #define CHECK_KEPT		19U	/* x19 to x29 and d8 to d15 */
 #define CHECK_MODES		1U
 #define CHECK_KEPT_X		11U	/* the x registers among them, which come first */
+#endif
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+#define CHECK_KEPT		26U
+#define CHECK_MODES		1U
 #endif
 #define CHECK_KEPT_ALL		(CHECK_KEPT + 1U)
 #define CHECK_KEPT_MARKS	CHECK_KEPT_ALL
@@ -226,6 +249,9 @@ enum masm_check_op {
 	CHECK_LOOP_BRANCH,	/* a conditional branch back */
 	CHECK_LOOP_JUMP,	/* a jump back, left by a branch forward */
 	CHECK_MANY_LABELS,	/* more labels and waiting places than the first tables hold */
+	CHECK_FAR_BRANCH,	/* a conditional branch over padding, forward or back */
+	CHECK_FAR_OVERFLOW,	/* an overflow's branch over it */
+	CHECK_FAR_JUMP,		/* a jump over it */
 
 	/* The memory. */
 	CHECK_LOAD64,
@@ -277,7 +303,9 @@ struct masm_check_case {
 	enum vm_masm_freg fa;	/* its first input */
 	enum vm_masm_freg fb;	/* its second */
 	unsigned shift;		/* an index's shift, a scratch slot, or the count of a call's arguments */
-	int64_t value;		/* a constant, a displacement, the entry's place, or a call's sources as digits of CHECK_SOURCES */
+	int64_t value;		/* a constant, a displacement, the entry's place, a padding, or a call's sources as digits of CHECK_SOURCES */
+	int32_t stored;		/* the constant a store writes */
+	uint32_t entry;		/* the constant table's entry a far call uses, else 0 for the near or far one by the case's number */
 	uint32_t number;	/* the detail's last digits */
 	uint32_t inputs;	/* how many times it is run */
 	void *place;		/* its code, whose first byte is the entry */
@@ -302,6 +330,7 @@ struct masm_check {
 	uint64_t expected[CHECK_WORDS];		/* what is to be in it afterwards */
 	void *inner;				/* the nested machine code, and its offset after the entry */
 	size_t inner_body;
+	uint64_t *far_consts;			/* the constant table of CHECK_FAR_CONSTS entries of its own */
 };
 
 /* What the C function the code calls saw. */
@@ -426,6 +455,7 @@ static const int32_t check_immediates[] = {
 	-2049,
 	4095,
 	4096,
+	-4095,
 	-4096,
 	65535,
 	65536,
@@ -463,6 +493,7 @@ static const int32_t check_displacements[] = {
 	4095,
 	4096,
 	16380,
+	16384,
 	32760,
 	32768,
 	0x12345678,
@@ -472,6 +503,54 @@ static const int32_t check_displacements[] = {
 
 /* The displacements of the indexed forms. */
 static const int32_t check_index_displacements[] = { 0, 16, -4, 4096 };
+
+/*
+ * The displacements of the indexed forms past one instruction's: the ends of
+ * 12 bits signed and unsigned-scaled by 4 and by 8, and of 32 bits.
+ */
+static const int32_t check_index_far_displacements[] = {
+	2047,
+	2048,
+	-2048,
+	-2049,
+	4095,
+	16380,
+	16384,
+	32760,
+	32768,
+	INT32_MAX,
+	INT32_MIN
+};
+
+/*
+ * The constants of 64 bits at the edges of the parts a machine may build them
+ * from: 12 bits signed, 16 bits all 0 or all 1, and 32 bits.
+ */
+static const uint64_t check_wide[] = {
+	UINT64_C(0x7ff),
+	UINT64_C(0x800),
+	UINT64_C(0xfff),
+	UINT64_C(0x1000),
+	UINT64_C(0x7ffff7ff),
+	UINT64_C(0x7ffff800),
+	UINT64_C(0xffffffff80000800),
+	UINT64_C(0xfffffffffffff800),
+	UINT64_C(0xfffffffffffff7ff),
+	UINT64_C(0x00000000ffff0000),
+	UINT64_C(0x0000ffff00000000),
+	UINT64_C(0xffff000000000000),
+	UINT64_C(0x000000000000ffff),
+	UINT64_C(0xffffffffffff0000),
+	UINT64_C(0x0000ffff0000ffff),
+	UINT64_C(0xffff0000ffff0000),
+	UINT64_C(0x0800080008000800),
+	UINT64_C(0x7ff7ff7ff7ff7ff7),
+	UINT64_C(0x8000000000000001),
+	UINT64_C(0x7ffffffffffff800)
+};
+
+/* The entries of the far constant table that the far calls and the far doubles use. */
+static const uint32_t check_far_entries[] = { 255U, 256U, 511U, 512U, 4095U, 4096U, 4097U };
 
 /* The statuses of the exit's test. */
 static const int32_t check_statuses[] = { 0, 1, -1, INT32_MAX, INT32_MIN };
@@ -517,19 +596,29 @@ static void check_write_guard(struct vm_masm *m, uint64_t *words);
 static void check_write_address(struct vm_masm *m, const uint64_t *words);
 static void check_write_kept(struct vm_masm *m, int load, unsigned first);
 #endif
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+static void check_write_i_type(struct vm_masm *m, uint32_t opcode, unsigned rd, unsigned base, int32_t offset);
+static void check_write_s_type(struct vm_masm *m, uint32_t opcode, unsigned rs, unsigned base, int32_t offset);
+#endif
 static int check_find_result(struct masm_check *check);
 static int check_moves(struct masm_check *check);
+static int check_wide_moves(struct masm_check *check);
 static int check_registers(struct masm_check *check);
 static int check_with_constants(struct masm_check *check);
 static int check_overflows(struct masm_check *check);
 static int check_branches(struct masm_check *check);
+static int check_far_branches(struct masm_check *check);
 static int check_remainder(struct masm_check *check);
 static int check_memory(struct masm_check *check);
 static int check_memory_indexed(struct masm_check *check);
+static int check_memory_indexed_far(struct masm_check *check);
+static int check_store_constants(struct masm_check *check);
 static int check_calls(struct masm_check *check);
+static int check_far_calls(struct masm_check *check);
 static int check_nested(struct masm_check *check);
 static int check_doubles(struct masm_check *check);
 static int check_double_moves(struct masm_check *check);
+static int check_far_doubles(struct masm_check *check);
 static int check_double_comparisons(struct masm_check *check);
 static int check_displacement_fits(enum masm_check_op op, enum vm_masm_reg base, int32_t disp);
 static void check_case_init(struct masm_check_case *c, enum masm_check_op op, uint32_t inputs);
@@ -542,6 +631,7 @@ static void check_write_operation(struct masm_check *check, struct vm_masm *m, s
 static void check_write_places(struct vm_masm *m, struct masm_check_case *c);
 static void check_write_branching(struct vm_masm *m, const struct masm_check_case *c);
 static void check_write_control(struct vm_masm *m, const struct masm_check_case *c);
+static void check_write_far(struct vm_masm *m, const struct masm_check_case *c);
 static void check_write_memory(struct vm_masm *m, const struct masm_check_case *c);
 static void check_write_call(struct vm_masm *m, const struct masm_check_case *c);
 static void check_write_nested(struct masm_check *check, struct vm_masm *m);
@@ -551,11 +641,13 @@ static int check_run_all(struct masm_check *check);
 static int check_run(struct masm_check *check, const struct masm_check_case *c, uint32_t input);
 PORTABLE_NO_SANITIZE_FUNCTION static int check_enter(struct masm_check *check, const struct masm_check_case *c);
 static unsigned check_lost(const struct masm_check *check);
+static uint64_t *check_table(struct masm_check *check, const struct masm_check_case *c);
 static void check_set_inputs(struct masm_check *check, const struct masm_check_case *c, uint32_t input);
 static void check_set_address(struct masm_check *check, const struct masm_check_case *c, uint32_t input);
 static void check_set_doubles(struct masm_check *check, const struct masm_check_case *c, uint32_t input);
 static uint32_t check_model(struct masm_check *check, const struct masm_check_case *c);
 static uint32_t check_model_branching(struct masm_check *check, const struct masm_check_case *c);
+static uint32_t check_model_far(struct masm_check *check, const struct masm_check_case *c);
 static void check_model_memory(struct masm_check *check, const struct masm_check_case *c);
 static uint32_t check_model_call(struct masm_check *check, const struct masm_check_case *c);
 static void check_model_double(struct masm_check *check, const struct masm_check_case *c);
@@ -615,6 +707,16 @@ vm_masm_check(
 	check->random = UINT64_C(0x9e3779b97f4a7c15);
 	check->result_home = VM_MASM_RET;
 
+	/* The far constant table, outside the block the functions write. */
+	check->far_consts = calloc(CHECK_FAR_CONSTS, sizeof(*check->far_consts));
+	if (check->far_consts == NULL) {
+		free(check);
+		if (detail != NULL)
+			*detail = -(int64_t)ENOMEM;
+
+		return CHECK_GROUP_MOVES;
+	}
+
 	/* Two regions of one chunk of its own, not yet reserved. */
 	chunk = (size_t)VM_JIT_CHUNK_PAGES * wb_os_code_page_size();
 	vm_jit_region_init(&check->region, chunk, 1U, VM_JIT_FAIL_NONE);
@@ -627,6 +729,8 @@ vm_masm_check(
 		failed = check_find_result(check);
 	if (failed == 0)
 		failed = check_moves(check);
+	if (failed == 0)
+		failed = check_wide_moves(check);
 	if (failed == 0) {
 		group = CHECK_GROUP_REGISTERS;
 		failed = check_registers(check);
@@ -643,6 +747,8 @@ vm_masm_check(
 		group = CHECK_GROUP_BRANCHES;
 		failed = check_branches(check);
 	}
+	if (failed == 0)
+		failed = check_far_branches(check);
 	if (failed == 0) {
 		group = CHECK_GROUP_REMAINDER;
 		failed = check_remainder(check);
@@ -653,10 +759,16 @@ vm_masm_check(
 	}
 	if (failed == 0)
 		failed = check_memory_indexed(check);
+	if (failed == 0)
+		failed = check_memory_indexed_far(check);
+	if (failed == 0)
+		failed = check_store_constants(check);
 	if (failed == 0) {
 		group = CHECK_GROUP_CALLS;
 		failed = check_calls(check);
 	}
+	if (failed == 0)
+		failed = check_far_calls(check);
 	if (failed == 0) {
 		group = CHECK_GROUP_NESTED;
 		failed = check_nested(check);
@@ -668,6 +780,8 @@ vm_masm_check(
 	if (failed == 0)
 		failed = check_double_moves(check);
 	if (failed == 0)
+		failed = check_far_doubles(check);
+	if (failed == 0)
 		failed = check_double_comparisons(check);
 
 	/* What was found, and the regions and the state given back. */
@@ -677,6 +791,7 @@ vm_masm_check(
 		*detail = check->runs;
 	(void)vm_jit_region_release(&check->region, 1, CHECK_NOW);
 	(void)vm_jit_region_release(&check->guard_region, 1, CHECK_NOW);
+	free(check->far_consts);
 	free(check);
 
 	/* Tells which group failed. */
@@ -973,6 +1088,176 @@ check_write_kept(
 
 #endif
 
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+
+/*
+ * Writes the guard for riscv64 and the LP64D ABI.
+ *
+ * It is entered as a C function of a unit's four arguments and, fifth, the
+ * unit's code.  Its words are found by their address in the code, which t0
+ * holds before and after the call, so that they are found after the unit's
+ * code whatever that did to the registers.
+ */
+static void
+check_write_guard(
+	struct vm_masm *m,
+	uint64_t *words)
+{
+	/*
+	 * The integer registers of the caller's that hold marks: s0, s1 and s2
+	 * to s11; and the doubles' registers the same way, fs0, fs1 and fs2 to
+	 * fs11.  After them in the list come gp and tp, which no code may
+	 * change and which the C code around this needs: they are not given
+	 * marks, but their own values stand as their marks.
+	 * Values referenced: RISC-V ELF psABI Specification (version 1.0), the
+	 * integer and floating-point register conventions (s0 to s11 are x8, x9
+	 * and x18 to x27, fs0 to fs11 f8, f9 and f18 to f27, sp is x2 and, like
+	 * them, the caller's; gp x3 and tp x4 are not allocatable; the fifth
+	 * argument in a4; the stack aligned to 16 at a call; the rounding mode
+	 * in fcsr is the caller's).  The RISC-V Instruction Set Manual, Volume I
+	 * (version 20240411) (LD, SD, FLD, FSD, ADDI, JALR, CSRRS and CSRRW;
+	 * fcsr is CSR 0x003).
+	 */
+	static const unsigned char numbers[] = { 8U, 9U, 18U, 19U, 20U, 21U, 22U, 23U, 24U, 25U, 26U, 27U };
+	static const unsigned char unallocatable[2] = { 3U, 4U };
+	const unsigned count = CHECK_COUNT(numbers);
+	const unsigned ra = 1U;
+	const unsigned sp = 2U;
+	const unsigned t0 = 5U;
+	const unsigned t1 = 6U;
+	const unsigned a4 = 14U;
+	int32_t offset;
+	unsigned i;
+
+	/* A frame of the guard's own, which keeps the address it goes back to. */
+	check_write_i_type(m, 0x13U, sp, sp, -16);
+	check_write_s_type(m, 0x23U, ra, sp, 8);
+
+	/* The caller's registers and the stack pointer. */
+	vm_masm_mov_imm(m, VM_MASM_T0, (int64_t)(uintptr_t)words);
+	for (i = 0; i < count; i++) {
+		offset = (int32_t)(8U * i);
+		check_write_s_type(m, 0x23U, numbers[i], t0, offset);
+		offset = (int32_t)(8U * (count + i));
+		check_write_s_type(m, 0x27U, numbers[i], t0, offset);
+	}
+	for (i = 0; i < 2U; i++) {
+		offset = (int32_t)(8U * (2U * count + i));
+		check_write_s_type(m, 0x23U, unallocatable[i], t0, offset);
+		offset = (int32_t)(8U * (CHECK_KEPT_MARKS + 2U * count + i));
+		check_write_s_type(m, 0x23U, unallocatable[i], t0, offset);
+	}
+	check_write_s_type(m, 0x23U, sp, t0, (int32_t)(8U * CHECK_KEPT));
+
+	/* The modes: csrr t1, fcsr. */
+	vm_masm_put32(m, 0x00302373U);
+	check_write_s_type(m, 0x23U, t1, t0, (int32_t)(8U * CHECK_KEPT_MODES));
+
+	/* The marks. */
+	for (i = 0; i < count; i++) {
+		offset = (int32_t)(8U * (CHECK_KEPT_MARKS + i));
+		check_write_i_type(m, 0x03U, numbers[i], t0, offset);
+		offset = (int32_t)(8U * (CHECK_KEPT_MARKS + count + i));
+		check_write_i_type(m, 0x07U, numbers[i], t0, offset);
+	}
+
+	/* The unit's code: mv t1, a4; jalr ra, 0(t1). */
+	check_write_i_type(m, 0x13U, t1, a4, 0);
+	vm_masm_put32(m, 0x000300e7U);
+
+	/* What the registers hold. */
+	vm_masm_mov_imm(m, VM_MASM_T0, (int64_t)(uintptr_t)words);
+	for (i = 0; i < count; i++) {
+		offset = (int32_t)(8U * (CHECK_KEPT_SEEN + i));
+		check_write_s_type(m, 0x23U, numbers[i], t0, offset);
+		offset = (int32_t)(8U * (CHECK_KEPT_SEEN + count + i));
+		check_write_s_type(m, 0x27U, numbers[i], t0, offset);
+	}
+	for (i = 0; i < 2U; i++) {
+		offset = (int32_t)(8U * (CHECK_KEPT_SEEN + 2U * count + i));
+		check_write_s_type(m, 0x23U, unallocatable[i], t0, offset);
+	}
+	check_write_s_type(m, 0x23U, sp, t0, (int32_t)(8U * (CHECK_KEPT_SEEN + CHECK_KEPT)));
+
+	/* The modes the code left. */
+	vm_masm_put32(m, 0x00302373U);
+	check_write_s_type(m, 0x23U, t1, t0, (int32_t)(8U * CHECK_KEPT_MODES_SEEN));
+
+	/* The caller's again; the unit's status is in a0 still. */
+	for (i = 0; i < count; i++) {
+		offset = (int32_t)(8U * i);
+		check_write_i_type(m, 0x03U, numbers[i], t0, offset);
+		offset = (int32_t)(8U * (count + i));
+		check_write_i_type(m, 0x07U, numbers[i], t0, offset);
+	}
+	for (i = 0; i < 2U; i++) {
+		offset = (int32_t)(8U * (2U * count + i));
+		check_write_i_type(m, 0x03U, unallocatable[i], t0, offset);
+	}
+
+	/* The caller's modes (csrw fcsr, t1), its stack and its address: ret. */
+	check_write_i_type(m, 0x03U, t1, t0, (int32_t)(8U * CHECK_KEPT_MODES));
+	vm_masm_put32(m, 0x00331073U);
+	check_write_i_type(m, 0x03U, sp, t0, (int32_t)(8U * CHECK_KEPT));
+	check_write_i_type(m, 0x03U, ra, sp, 8);
+	check_write_i_type(m, 0x13U, sp, sp, 16);
+	vm_masm_put32(m, 0x00008067U);
+}
+
+/*
+ * Writes an instruction of the I-type whose funct3 the opcode fixes here: LD
+ * (03) and FLD (07) from an offset of a base, and ADDI (13) of an immediate.
+ */
+static void
+check_write_i_type(
+	struct vm_masm *m,
+	uint32_t opcode,
+	unsigned rd,
+	unsigned base,
+	int32_t offset)
+{
+	uint32_t funct3;
+	uint32_t word;
+
+	/* LD and FLD move 64 bits (3); ADDI is 0. */
+	funct3 = 3U;
+	if (opcode == 0x13U)
+		funct3 = 0U;
+
+	/* imm[11:0] rs1 funct3 rd opcode. */
+	word = ((uint32_t)offset & 0xfffU) << 20;
+	word |= (uint32_t)base << 15;
+	word |= funct3 << 12;
+	word |= (uint32_t)rd << 7;
+	word |= opcode;
+	vm_masm_put32(m, word);
+}
+
+/* Writes SD (23) or FSD (27) of a register to an offset of a base. */
+static void
+check_write_s_type(
+	struct vm_masm *m,
+	uint32_t opcode,
+	unsigned rs,
+	unsigned base,
+	int32_t offset)
+{
+	uint32_t bits;
+	uint32_t word;
+
+	/* imm[11:5] rs2 rs1 funct3 imm[4:0] opcode, funct3 3 for 64 bits. */
+	bits = (uint32_t)offset & 0xfffU;
+	word = (bits >> 5) << 25;
+	word |= (uint32_t)rs << 20;
+	word |= (uint32_t)base << 15;
+	word |= 3U << 12;
+	word |= (bits & 0x1fU) << 7;
+	word |= opcode;
+	vm_masm_put32(m, word);
+}
+
+#endif
+
 /*
  * Finds which temporary RET is another name of, by a function that writes
  * RET alone: 0, or 1 with the detail set.
@@ -1103,6 +1388,43 @@ check_moves(
 			if (failed != 0)
 				return failed;
 		}
+	}
+
+	/* The functions that still wait. */
+	failed = check_run_all(check);
+	return failed;
+}
+
+/*
+ * Tests the constants of 64 bits at the edges of the parts a machine builds
+ * them from, and at random, into every result in turn: 0, or 1 with the
+ * detail set.
+ */
+static int
+check_wide_moves(
+	struct masm_check *check)
+{
+	struct masm_check_case c;
+	uint64_t value;
+	unsigned i;
+	int failed;
+
+	/* The edges, then values at random from the test's seed. */
+	for (i = 0; i < CHECK_COUNT(check_wide) + CHECK_WIDE_RANDOM; i++) {
+		if (i < CHECK_COUNT(check_wide)) {
+			value = check_wide[i];
+		} else {
+			value = check_random(check);
+		}
+
+		/* The function. */
+		check_case_init(&c, CHECK_MOV_IMM, 1U);
+		c.dst = (enum vm_masm_reg)((unsigned)VM_MASM_T0 + i % ((unsigned)VM_MASM_RET - (unsigned)VM_MASM_T0 + 1U));
+		c.value = (int64_t)value;
+		c.number = i;
+		failed = check_add(check, &c);
+		if (failed != 0)
+			return failed;
 	}
 
 	/* The functions that still wait. */
@@ -1292,6 +1614,43 @@ check_branches(
 	return failed;
 }
 
+/*
+ * Tests a conditional branch, an overflow's branch and a jump to a label
+ * past a little and past some 5 KiB of padding, forward and back: 0, or 1
+ * with the detail set.
+ */
+static int
+check_far_branches(
+	struct masm_check *check)
+{
+	struct masm_check_case c;
+	unsigned op;
+	unsigned back;
+	unsigned i;
+	int failed;
+
+	/* Each kind of branch, each way, each padding. */
+	for (op = (unsigned)CHECK_FAR_BRANCH; op <= (unsigned)CHECK_FAR_JUMP; op++) {
+		for (back = 0; back < 2U; back++) {
+			for (i = 0; i < 2U; i++) {
+				check_case_init(&c, (enum masm_check_op)op, 4U);
+				c.shift = back;
+				c.value = CHECK_PAD_SHORT;
+				if (i != 0U)
+					c.value = CHECK_PAD_LONG;
+				c.number = 10U * back + i;
+				failed = check_add(check, &c);
+				if (failed != 0)
+					return failed;
+			}
+		}
+	}
+
+	/* The functions that still wait. */
+	failed = check_run_all(check);
+	return failed;
+}
+
 /* Tests the remainder, whose registers are fixed, with many values: 0, or 1 with the detail set. */
 static int
 check_remainder(
@@ -1355,6 +1714,8 @@ check_memory(
 					c.a = (enum vm_masm_reg)base;
 					c.value = check_displacements[i];
 					c.number = i;
+					if (op == (unsigned)CHECK_STORE8_IMM)
+						c.stored = (int32_t)CHECK_STORED8;
 					failed = check_add(check, &c);
 					if (failed != 0)
 						return failed;
@@ -1435,6 +1796,82 @@ check_memory_indexed(
 }
 
 /*
+ * Tests the load and the store with an index and a displacement past one
+ * instruction's, with a base the case chooses: 0, or 1 with the detail set.
+ */
+static int
+check_memory_indexed_far(
+	struct masm_check *check)
+{
+	struct masm_check_case c;
+	unsigned op;
+	unsigned shift;
+	unsigned i;
+	int failed;
+
+	/* The load and the store, every shift and displacement. */
+	for (op = (unsigned)CHECK_LOAD64_INDEX; op <= (unsigned)CHECK_STORE64_INDEX; op++) {
+		for (shift = 0; shift < 4U; shift++) {
+			for (i = 0; i < CHECK_COUNT(check_index_far_displacements); i++) {
+				check_case_init(&c, (enum masm_check_op)op, 2U);
+				c.dst = VM_MASM_T0;
+				if (op == (unsigned)CHECK_STORE64_INDEX)
+					c.dst = VM_MASM_T3;
+				c.a = VM_MASM_T1;
+				c.b = VM_MASM_T2;
+				c.shift = shift;
+				c.value = check_index_far_displacements[i];
+				c.number = 100U * shift + i;
+				failed = check_add(check, &c);
+				if (failed != 0)
+					return failed;
+			}
+		}
+	}
+
+	/* The functions that still wait. */
+	failed = check_run_all(check);
+	return failed;
+}
+
+/*
+ * Tests the stores of every constant, of 32 bits and of its low 8, from REGS
+ * and from bases the case chooses: 0, or 1 with the detail set.
+ */
+static int
+check_store_constants(
+	struct masm_check *check)
+{
+	static const enum vm_masm_reg bases[] = { VM_MASM_REGS, VM_MASM_T0, VM_MASM_T1 };
+	static const int32_t disps[] = { CHECK_SPARE_DISP, 0, 4096 };
+	struct masm_check_case c;
+	unsigned op;
+	unsigned base;
+	unsigned i;
+	int failed;
+
+	/* Each store of a constant, base and constant. */
+	for (op = (unsigned)CHECK_STORE32_IMM; op <= (unsigned)CHECK_STORE8_IMM; op++) {
+		for (base = 0; base < CHECK_COUNT(bases); base++) {
+			for (i = 0; i < CHECK_COUNT(check_immediates); i++) {
+				check_case_init(&c, (enum masm_check_op)op, 2U);
+				c.a = bases[base];
+				c.value = disps[base];
+				c.stored = check_immediates[i];
+				c.number = 100U * base + i;
+				failed = check_add(check, &c);
+				if (failed != 0)
+					return failed;
+			}
+		}
+	}
+
+	/* The functions that still wait. */
+	failed = check_run_all(check);
+	return failed;
+}
+
+/*
  * Tests the scratch slots, and the C call with every list of arguments that
  * the sources make: 0, or 1 with the detail set.
  */
@@ -1491,6 +1928,47 @@ check_calls(
 
 		/* One more argument. */
 		lists *= CHECK_SOURCES;
+	}
+
+	/* The functions that still wait. */
+	failed = check_run_all(check);
+	return failed;
+}
+
+/*
+ * Tests the C call through entries of a far constant table, past what one
+ * instruction's displacement reaches, with no argument and with four: 0, or
+ * 1 with the detail set.
+ */
+static int
+check_far_calls(
+	struct masm_check *check)
+{
+	struct masm_check_case c;
+	uint64_t list;
+	unsigned i;
+	unsigned count;
+	int failed;
+
+	/* T0, a constant, a slot and RUN, each a digit of the list. */
+	list = (uint64_t)VM_MASM_T0 +
+	    (uint64_t)CHECK_SOURCE_IMM * CHECK_SOURCES +
+	    (uint64_t)CHECK_SOURCE_SLOT * CHECK_SOURCES * CHECK_SOURCES +
+	    (uint64_t)VM_MASM_RUN * CHECK_SOURCES * CHECK_SOURCES * CHECK_SOURCES;
+
+	/* Each far entry. */
+	for (i = 0; i < CHECK_COUNT(check_far_entries); i++) {
+		for (count = 0; count <= VM_MASM_ARGS_MAX; count += VM_MASM_ARGS_MAX) {
+			check_case_init(&c, CHECK_CALL, 1U);
+			c.shift = count;
+			if (count != 0U)
+				c.value = (int64_t)list;
+			c.entry = check_far_entries[i];
+			c.number = 10U * i + count;
+			failed = check_add(check, &c);
+			if (failed != 0)
+				return failed;
+		}
 	}
 
 	/* The functions that still wait. */
@@ -1617,6 +2095,32 @@ check_double_moves(
 	return failed;
 }
 
+/* Tests the doubles of entries of a far constant table into each double register: 0, or 1 with the detail set. */
+static int
+check_far_doubles(
+	struct masm_check *check)
+{
+	struct masm_check_case c;
+	unsigned i;
+	int failed;
+
+	/* Each far entry. */
+	for (i = 0; i < CHECK_COUNT(check_far_entries); i++) {
+		check_case_init(&c, CHECK_FLOAD_CONST, 4U);
+		c.fdst = (enum vm_masm_freg)(i % (unsigned)VM_MASM_FREG_COUNT);
+		c.entry = check_far_entries[i];
+		c.value = check_far_entries[i];
+		c.number = i;
+		failed = check_add(check, &c);
+		if (failed != 0)
+			return failed;
+	}
+
+	/* The functions that still wait. */
+	failed = check_run_all(check);
+	return failed;
+}
+
 /* Tests the comparisons of doubles with every condition and pair of registers: 0, or 1 with the detail set. */
 static int
 check_double_comparisons(
@@ -1717,6 +2221,7 @@ check_case_init(
 	c->fa = VM_MASM_F0;
 	c->fb = VM_MASM_F0;
 	c->inputs = inputs;
+	c->stored = CHECK_STORED32;
 }
 
 /*
@@ -1927,6 +2432,8 @@ check_write_operation(
 		vm_masm_srem32(m);
 	} else if (c->op <= CHECK_MANY_LABELS) {
 		check_write_control(m, c);
+	} else if (c->op <= CHECK_FAR_JUMP) {
+		check_write_far(m, c);
 	} else if (c->op <= CHECK_STORE64_INDEX) {
 		check_write_memory(m, c);
 	} else if (c->op == CHECK_SCRATCH) {
@@ -2084,6 +2591,62 @@ check_write_control(
 	}
 }
 
+/*
+ * Writes a branch of the case's kind to a label past a padding of adds that
+ * no path runs, forward or back: T1 gets 2 by the way taken and 1 by the
+ * other.
+ */
+static void
+check_write_far(
+	struct vm_masm *m,
+	const struct masm_check_case *c)
+{
+	vm_masm_label target;
+	vm_masm_label skip;
+	vm_masm_label join;
+	uint32_t i;
+
+	/* The target first, marked far when it is past what a short branch may reach. */
+	target = vm_masm_label_new(m);
+	if (c->value > (int64_t)CHECK_PAD_SHORT)
+		vm_masm_far_labels(m);
+	skip = vm_masm_label_new(m);
+	join = vm_masm_label_new(m);
+
+	/* Back: the target and the padding come first. */
+	if (c->shift != 0U) {
+		vm_masm_jump(m, skip);
+		vm_masm_bind(m, target);
+		vm_masm_addi(m, VM_MASM_T1, VM_MASM_T1, 2);
+		vm_masm_jump(m, join);
+		for (i = 0; i < (uint32_t)c->value; i++)
+			vm_masm_addi(m, VM_MASM_T1, VM_MASM_T1, 100);
+		vm_masm_bind(m, skip);
+	}
+
+	/* The branch of the kind. */
+	if (c->op == CHECK_FAR_BRANCH) {
+		vm_masm_branch32_imm(m, VM_MASM_EQ, VM_MASM_T0, 5, target);
+	} else if (c->op == CHECK_FAR_OVERFLOW) {
+		vm_masm_add32_ovf(m, VM_MASM_T4, VM_MASM_T2, VM_MASM_T3, target);
+	} else {
+		vm_masm_jump(m, target);
+	}
+
+	/* The other way. */
+	vm_masm_addi(m, VM_MASM_T1, VM_MASM_T1, 1);
+	vm_masm_jump(m, join);
+
+	/* Forward: the padding, then the target. */
+	if (c->shift == 0U) {
+		for (i = 0; i < (uint32_t)c->value; i++)
+			vm_masm_addi(m, VM_MASM_T1, VM_MASM_T1, 100);
+		vm_masm_bind(m, target);
+		vm_masm_addi(m, VM_MASM_T1, VM_MASM_T1, 2);
+	}
+	vm_masm_bind(m, join);
+}
+
 /* Writes a load or a store. */
 static void
 check_write_memory(
@@ -2094,9 +2657,9 @@ check_write_memory(
 	if (c->op <= CHECK_STORE8) {
 		check_loads[c->op - CHECK_LOAD64](m, c->dst, c->a, (int32_t)c->value);
 	} else if (c->op == CHECK_STORE32_IMM) {
-		vm_masm_store32_imm(m, c->a, (int32_t)c->value, CHECK_STORED32);
+		vm_masm_store32_imm(m, c->a, (int32_t)c->value, c->stored);
 	} else if (c->op == CHECK_STORE8_IMM) {
-		vm_masm_store8_imm(m, c->a, (int32_t)c->value, (uint8_t)CHECK_STORED8);
+		vm_masm_store8_imm(m, c->a, (int32_t)c->value, (uint8_t)c->stored);
 	} else if (c->op == CHECK_LOAD64_INDEX) {
 		vm_masm_load64_index(m, c->dst, c->a, c->b, c->shift, (int32_t)c->value);
 	} else {
@@ -2134,8 +2697,10 @@ check_write_call(
 		}
 	}
 
-	/* The function by its near entry of the constant table or its far one, in turn. */
-	if (c->number % 2U == 0U) {
+	/* The function by the far entry asked for, else by its near entry of the constant table or its far one, in turn. */
+	if (c->entry != 0U) {
+		vm_masm_call(m, c->entry, c->shift, args);
+	} else if (c->number % 2U == 0U) {
 		vm_masm_call(m, CHECK_CONST_CALLEE, c->shift, args);
 	} else {
 		vm_masm_call(m, CHECK_CONST_CALLEE_FAR, c->shift, args);
@@ -2372,7 +2937,7 @@ check_enter(
 	run = (void *)(uintptr_t)check->values[VM_MASM_RUN];
 
 	/* Runs the machine code. */
-	status = guard(run, &check->words[CHECK_REGISTERS], &check->words[CHECK_CONSTS], target, code);
+	status = guard(run, &check->words[CHECK_REGISTERS], check_table(check, c), target, code);
 	return status;
 }
 
@@ -2402,6 +2967,16 @@ check_lost(
 	static const uint64_t masks[CHECK_MODES] = {
 		UINT64_MAX
 	};
+#elif VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+	/*
+	 * The rounding mode in fcsr is the caller's; the exceptions seen are not.
+	 * Values referenced: The RISC-V Instruction Set Manual, Volume I (version
+	 * 20240411) (fcsr: bits 0 to 4 are the exceptions seen, bits 5 to 7 the
+	 * rounding mode).
+	 */
+	static const uint64_t masks[CHECK_MODES] = {
+		UINT64_C(0xe0)
+	};
 #endif
 	uint64_t changed;
 	unsigned i;
@@ -2427,6 +3002,17 @@ check_lost(
 	return CHECK_LOST_NONE;
 }
 
+/* Gives the constant table a case's code is entered with: the far one for a far entry, else the block's. */
+static uint64_t *
+check_table(
+	struct masm_check *check,
+	const struct masm_check_case *c)
+{
+	if (c->entry != 0U)
+		return check->far_consts;
+	return &check->words[CHECK_CONSTS];
+}
+
 /*
  * Sets the model's registers, and the memory a case reads, for one of its
  * runs: values at the edges and at random, changed so that the operation's
@@ -2444,7 +3030,7 @@ check_set_inputs(
 	int is_free;
 
 	/* The fixed registers with addresses and the tag. */
-	consts = &check->words[CHECK_CONSTS];
+	consts = check_table(check, c);
 	check_set(check, VM_MASM_REGS, (uint64_t)(uintptr_t)&check->words[CHECK_REGISTERS]);
 	check_set(check, VM_MASM_CONSTS, (uint64_t)(uintptr_t)consts);
 	check_set(check, VM_MASM_TAG, VM_MASM_TAG_VALUE);
@@ -2498,10 +3084,22 @@ check_set_inputs(
 	} else if (c->op == CHECK_MANY_LABELS) {
 		/* What each branch waits for, and some that none does. */
 		check_set(check, VM_MASM_T0, input % (2U * CHECK_LABELS + 4U));
+	} else if (c->op >= CHECK_FAR_BRANCH && c->op <= CHECK_FAR_JUMP) {
+		/* The branch's way taken in every other run: T0 is 5 or not, and T2 and T3 overflow or not. */
+		check_set(check, VM_MASM_T0, 5U + input % 2U);
+		if (input % 2U == 1U) {
+			check_set(check, VM_MASM_T2, UINT64_C(0x7fffffff));
+			check_set(check, VM_MASM_T3, UINT64_C(1));
+		} else {
+			check_set(check, VM_MASM_T2, UINT64_C(3));
+			check_set(check, VM_MASM_T3, UINT64_C(4));
+		}
 	} else if (c->op >= CHECK_LOAD64 && c->op <= CHECK_STORE64_INDEX) {
 		check_set_address(check, c, input);
 	} else if (c->op == CHECK_CALL || c->op == CHECK_CALL_INT || c->op == CHECK_NESTED) {
 		/* The functions in the constant table (the inner machine code only while it is there). */
+		if (c->entry != 0U)
+			consts[c->entry] = (uint64_t)(uintptr_t)check_callee;
 		consts[CHECK_CONST_CALLEE] = (uint64_t)(uintptr_t)check_callee;
 		consts[CHECK_CONST_CALLEE_FAR] = (uint64_t)(uintptr_t)check_callee;
 		consts[CHECK_CONST_NEGATIVE] = (uint64_t)(uintptr_t)check_callee_negative;
@@ -2560,6 +3158,12 @@ check_set_doubles(
 	check->words[CHECK_CONSTS + CHECK_CONST_DOUBLE] = bits;
 	bits = check_pick_double(check);
 	check->words[CHECK_CONSTS + CHECK_CONST_DOUBLE_FAR] = bits;
+
+	/* A far entry's, in the table of its own. */
+	if (c->op == CHECK_FLOAD_CONST && c->entry != 0U) {
+		bits = check_pick_double(check);
+		check->far_consts[c->entry] = bits;
+	}
 }
 
 /*
@@ -2680,6 +3284,8 @@ check_model(
 				result += i + 1U;
 		}
 		check_set(check, VM_MASM_T1, result);
+	} else if (c->op <= CHECK_FAR_JUMP) {
+		undefined = check_model_far(check, c);
 	} else if (c->op <= CHECK_STORE64_INDEX) {
 		check_model_memory(check, c);
 	} else if (c->op == CHECK_SCRATCH) {
@@ -2769,6 +3375,45 @@ check_model_branching(
 	return undefined;
 }
 
+/* Does a far branch in C: T1's sum, and T4 with an overflow's add; gives the registers left undefined. */
+static uint32_t
+check_model_far(
+	struct masm_check *check,
+	const struct masm_check_case *c)
+{
+	uint64_t value;
+	int64_t exact;
+	uint32_t undefined;
+	int taken;
+
+	/* Which way the branch goes. */
+	undefined = 0;
+	taken = 1;
+	if (c->op == CHECK_FAR_BRANCH) {
+		value = check_get(check, VM_MASM_T0);
+		taken = check_condition(VM_MASM_EQ, check_extend(value), 5U);
+	} else if (c->op == CHECK_FAR_OVERFLOW) {
+		exact = (int64_t)check_extend(check_get(check, VM_MASM_T2)) +
+		    (int64_t)check_extend(check_get(check, VM_MASM_T3));
+		taken = 0;
+		if (exact < INT32_MIN || exact > INT32_MAX) {
+			taken = 1;
+			undefined = 1U << (unsigned)check_home(check, VM_MASM_T4);
+		} else {
+			check_set(check, VM_MASM_T4, (uint64_t)exact & UINT64_C(0xffffffff));
+		}
+	}
+
+	/* What the way adds. */
+	value = check_get(check, VM_MASM_T1) + 1U;
+	if (taken != 0)
+		value++;
+	check_set(check, VM_MASM_T1, value);
+
+	/* The registers the branch says nothing of. */
+	return undefined;
+}
+
 /* Does a load or a store in C, on the expected memory. */
 static void
 check_model_memory(
@@ -2779,7 +3424,6 @@ check_model_memory(
 	uint64_t address;
 	uint64_t value64;
 	uint32_t value32;
-	int32_t constant;
 
 	/* The address in the expected block as in the real one. */
 	address = check_get(check, c->a) + (uint64_t)c->value;
@@ -2818,12 +3462,11 @@ check_model_memory(
 		bytes[0] = (unsigned char)(value32 & 0xffU);
 		break;
 	case CHECK_STORE32_IMM:
-		constant = CHECK_STORED32;
-		memcpy(bytes, &constant, sizeof(constant));
+		memcpy(bytes, &c->stored, sizeof(c->stored));
 		break;
 	default:
 		/* CHECK_STORE8_IMM. */
-		bytes[0] = (unsigned char)CHECK_STORED8;
+		bytes[0] = (unsigned char)((uint32_t)c->stored & 0xffU);
 		break;
 	}
 }
@@ -2914,7 +3557,7 @@ check_model_double(
 		check_set(check, c->dst, (uint32_t)whole);
 		break;
 	case CHECK_FLOAD_CONST:
-		check->doubles[c->fdst] = check->words[CHECK_CONSTS + (size_t)c->value];
+		check->doubles[c->fdst] = check_table(check, c)[c->value];
 		break;
 	case CHECK_FBRANCH:
 		holds = check_fcondition(c->fcond, a, b);
