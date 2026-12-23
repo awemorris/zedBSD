@@ -103,6 +103,7 @@ ccd_run(
 	struct memory_object *memory;
 	unsigned long errors_before;
 	size_t file_count;
+	size_t source_count;
 	size_t index;
 	int single_file;
 	int status;
@@ -114,15 +115,19 @@ ccd_run(
 	/* The version line comes first under -v. */
 	verbose_line(options, "zedBSD %s %s (target %s)", options->program, ccd_version, options->target->name);
 
-	/* Counts the file operands: only a command with exactly one may name its output with -o before the link. */
+	/* Counts the file operands, and the sources among them: only a command with exactly one source may name its output, or the dependencies of a link, with -o. */
 	file_count = 0;
+	source_count = 0;
 	for (index = 0; index < options->operands.count; index++) {
 		operand = zc_vec_at(&options->operands, index);
-		if (operand->kind == CCD_OPERAND_FILE)
-			file_count++;
+		if (operand->kind != CCD_OPERAND_FILE)
+			continue;
+		file_count++;
+		if (operand_language(operand) != CCD_LANG_LINKER_INPUT)
+			source_count++;
 	}
 	single_file = 0;
-	if (file_count == 1)
+	if (source_count == 1)
 		single_file = 1;
 
 	/* -v alone has nothing else to do. */
@@ -959,14 +964,11 @@ process_c_operand(
 	if (pp == NULL)
 		return -1;
 
-	/* Compiles it to assembly text, and writes the dependencies while the preprocessor still knows its headers. */
+	/* Compiles it to assembly text, and writes the dependencies while the preprocessor still knows its headers; the rule is for the file -o names (the object, the assembly text, or the linked program) when there is one source, as other compilers do. */
 	zc_buf_init(&assembly);
 	status = compile_to_assembly(options, pp, operand->text, &assembly, diag);
 	if (status == 0 && options->dependencies != CCD_DEPS_NONE) {
-		if (options->mode == CCD_MODE_COMPILE)
-			object_path = output_name(options, operand->text, ".o", single_file);
-		else
-			object_path = zc_path_with_suffix(operand->text, ".o");
+		object_path = output_name(options, operand->text, ".o", single_file);
 		dependencies_status = write_dependencies(options, pp, operand->text, object_path, diag);
 		free(object_path);
 		if (dependencies_status != 0)
@@ -1037,14 +1039,12 @@ process_assembly_operand(
 		return status;
 	}
 
-	/* The text to assemble: the file as it is (.s), or preprocessed first (.S) with the dependencies of the object it makes (-MD, -MMD). */
+	/* The text to assemble: the file as it is (.s), or preprocessed first (.S) with the dependencies (-MD, -MMD) of the file -o names (the object or the linked program) when there is one source, or else of the object it makes. */
 	zc_buf_init(&text);
 	if (language == CCD_LANG_ASM_CPP) {
 		object_path = NULL;
-		if (options->dependencies != CCD_DEPS_NONE && options->mode == CCD_MODE_COMPILE)
+		if (options->dependencies != CCD_DEPS_NONE)
 			object_path = output_name(options, operand->text, ".o", single_file);
-		else if (options->dependencies != CCD_DEPS_NONE)
-			object_path = zc_path_with_suffix(operand->text, ".o");
 		status = preprocess_to_text(options, paths, operand->text, language, object_path, &text, diag);
 		free(object_path);
 		if (status != 0) {
