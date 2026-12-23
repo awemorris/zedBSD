@@ -788,11 +788,11 @@ struct dom_document {
 	double scroll_y;
 	void (*removed)(struct dom_document *document, struct dom_node *node);
 	/*
-	 * Whether a modal dialog or a fullscreen element ever took a place in the top layer of this document (0:
-	 * none is looked for), and the element that blocks the document, as dom_document_modal found it at the
-	 * generation modal_generation (modal_known: it was looked for).  modal is read only while the generation is
-	 * that one: taking an element out or changing its state grows it, so the pointer is never followed stale and
-	 * the collector need not visit it.
+	 * Whether a modal dialog or a fullscreen element took a place in the top layer of this document since a look
+	 * last found none (0: none is looked for), and the element that blocks the document, as dom_document_modal
+	 * found it at the generation modal_generation (modal_known: it was looked for).  modal is read only while the
+	 * generation is that one: taking an element out or changing its state grows it, so the pointer is never
+	 * followed stale and the collector need not visit it.
 	 */
 	int modal_opened;
 	struct dom_element *modal;

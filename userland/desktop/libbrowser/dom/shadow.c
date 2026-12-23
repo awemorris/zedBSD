@@ -489,6 +489,14 @@ dom_document_modal(
 	if (modal == NULL)
 		modal = fullscreen;
 
+	/* None blocks any more: nothing is looked for until an element takes its place in the top layer again. */
+	if (modal == NULL) {
+		document->modal_opened = 0;
+		document->modal = NULL;
+		document->modal_known = 0;
+		return NULL;
+	}
+
 	/* Remembered for this generation. */
 	document->modal = modal;
 	document->modal_generation = document->generation;
