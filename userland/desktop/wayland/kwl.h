@@ -1302,6 +1302,11 @@ struct kwl_perf {
 	uint64_t pass_vk_outside_cycles;
 	uint64_t pass_walk_cycles;
 	uint32_t slow_pass_lines;
+	/*
+	 * A secret was typed in a pass of this window (input-secret.c): the
+	 * window is not reported, and nothing of it is carried on.
+	 */
+	unsigned secret;
 };
 
 uint64_t kwl_cycles(void);
@@ -1702,6 +1707,9 @@ struct kwl_server {
 	 */
 	struct kwl_secret_keys secret_keys;
 	unsigned pointer_secret;
+	/* The frames given and the drawings handed to the render thread while a secret was typed, left out of the numbers the log says. */
+	uint64_t secret_frames;
+	uint64_t secret_drawings;
 	/*
 	 * The pointer's place between units, in 256ths (0 to 255, added to
 	 * pointer_x and pointer_y): a mouse's motion and an absolute pointer
@@ -3185,6 +3193,10 @@ int kwl_system_dialog_holds(struct kwl_server *server);
 
 /* What the log leaves out while a secret is typed (input-secret.c). */
 int kwl_input_secret(struct kwl_server *server);
+int kwl_input_unknown(struct kwl_server *server);
+int kwl_place_unknown(struct kwl_server *server, int32_t x, int32_t y);
+void kwl_count_frame(struct kwl_server *server);
+uint64_t kwl_log_count(uint64_t count, uint64_t secret);
 int kwl_log_frames(struct kwl_server *server);
 int kwl_input_key_hidden(struct kwl_server *server, uint32_t key);
 int kwl_pointer_hidden(struct kwl_server *server);
@@ -3535,6 +3547,7 @@ void kwl_input_scan(struct kwl_server *server);
 void kwl_io_start(struct kwl_server *server);
 void kwl_io_take(struct kwl_server *server);
 void kwl_io_stop(struct kwl_server *server);
+void kwl_io_forget_wakes(struct kwl_server *server);
 int kwl_io_input_find(struct kwl_server *server);
 int kwl_io_file_submit(struct kwl_server *server, struct kwl_lane_job *job, const struct kwl_lane_ops *ops, uint64_t key);
 int kwl_io_device_submit(struct kwl_server *server, struct kwl_lane_job *job, const struct kwl_lane_ops *ops, uint64_t key);

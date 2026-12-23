@@ -820,6 +820,8 @@ touch_press(
 	/* Where the pen touched, logical, and its tilt, for the tests; not while a secret is typed (input-secret.c). */
 	device_tilt(server, device, &tilt_x, &tilt_y);
 	secret = kwl_input_secret(server);
+	if (!secret)
+		secret = kwl_place_unknown(server, device->place_x / 256, device->place_y / 256);
 	if (!secret) {
 		/* A place on the on-screen keyboard tells the key: said only with --log-frames. */
 		on_keys = kwl_keyboard_at(device->place_x / 256, device->place_y / 256);
@@ -1610,6 +1612,7 @@ emit(
 	size_t size)
 {
 	int error;
+	int secret;
 
 	/* A failed client is only waiting for cleanup and hears nothing further. */
 	if (client->fatal)
@@ -1622,8 +1625,10 @@ emit(
 		return;
 	}
 
-	/* The exit summary counts every queued seat event. */
-	client->server->seat_events++;
+	/* The exit summary counts every queued seat event, those of a secret's typing left out. */
+	secret = kwl_input_secret(client->server);
+	if (!secret)
+		client->server->seat_events++;
 }
 
 /* Queues one event whose only argument is a string. */

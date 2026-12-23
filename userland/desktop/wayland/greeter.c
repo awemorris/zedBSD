@@ -2024,7 +2024,7 @@ greeter_power(
 	greeter_power_frame = server->frame;
 	greeter_power_ms = kwl_milliseconds();
 	server->dirty = 1;
-	printf("KWL GREETER powering=%s frame=%llu\n", what, (unsigned long long)server->frame);
+	printf("KWL GREETER powering=%s frame=%llu\n", what, (unsigned long long)kwl_log_count(server->frame, server->secret_frames));
 }
 
 /*

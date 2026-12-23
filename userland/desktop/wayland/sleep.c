@@ -653,7 +653,7 @@ sleep_pending(
 
 	/* Succeeded: no frame is drawn until the answer. */
 	server->sleep_hold = 1U;
-	printf("KWL SLEEP asked via=%s frame=%llu\n", kwl_sleep_via_name(sleep->via), (unsigned long long)server->frame);
+	printf("KWL SLEEP asked via=%s frame=%llu\n", kwl_sleep_via_name(sleep->via), (unsigned long long)kwl_log_count(server->frame, server->secret_frames));
 }
 
 /* Counts a failure of the pending sleep, which pauses the next one. */

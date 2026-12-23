@@ -346,7 +346,7 @@ kwl_buffers_returned(
 		logged = kwl_log_frames(server);
 		if (logged) {
 			printf("KWL RETURN client=%llu buffer=%u read=%llu done=%llu\n", (unsigned long long)buffer->client->number, buffer->id,
-			       (unsigned long long)buffer->read_drawing, (unsigned long long)compose->drawings_done);
+			       (unsigned long long)kwl_log_count(buffer->read_drawing, server->secret_drawings), (unsigned long long)kwl_log_count(compose->drawings_done, server->secret_drawings));
 		}
 
 		/* The hold the returns kept goes: released to its client, or freed. */

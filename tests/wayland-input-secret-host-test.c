@@ -13,8 +13,11 @@
  * keypad presses on the login screen, the lock screen and under a system
  * dialog, and in a password or passphrase field, with and without
  * --log-frames, must add not one byte to the log, and neither may letting
- * go of what was pressed then, after the secret ended.  On the desktop the
- * same presses are logged.
+ * go of what was pressed then, after the secret ended.  The same holds for
+ * the keys and the on-screen keyboard's places while the focused surface has
+ * its text input turned off, as a password field of an application does, and
+ * the events counted then are not counted.  On the desktop, in an ordinary
+ * field, the same presses are logged.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iapps/keiland/include -no-pie \
@@ -47,6 +50,13 @@ static struct kwl_server test_server;
 static int test_dialog;
 static int test_field;
 static int test_passphrase;
+
+/* Whether the focused surface has an enabled text input, and where the faked on-screen keyboard begins (0: closed). */
+static int test_enabled = 1;
+static int32_t test_keys_top;
+
+/* A window that hears events. */
+static struct kwl_client test_client;
 
 /* The log taken instead of the standard output. */
 static FILE *test_log;
@@ -96,7 +106,9 @@ void kwl_data_drag_release(struct kwl_server *server) { (void)server; }
 struct kwl_object *kwl_desktop_at(struct kwl_server *server, int32_t x, int32_t y) { (void)server; (void)x; (void)y; return NULL; }
 struct kwl_object *kwl_glass_body_at(struct kwl_server *server, int32_t x, int32_t y) { (void)server; (void)x; (void)y; return NULL; }
 struct kwl_object *kwl_glass_title_at(struct kwl_server *server, int32_t x, int32_t y) { (void)server; (void)x; (void)y; return NULL; }
-int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; (void)y; return 0; }
+int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; return test_keys_top != 0 && y >= test_keys_top; }
+int kwl_text_input_enabled(struct kwl_server *server) { (void)server; return test_enabled; }
+int kwl_emit(struct kwl_client *client, uint32_t object, uint32_t opcode, const void *payload, size_t size) { (void)client; (void)object; (void)opcode; (void)payload; (void)size; return 0; }
 int kwl_keyboard_touch_down(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }
 int kwl_keyboard_touch_motion(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }
 int kwl_keyboard_touch_up(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }
@@ -391,8 +403,9 @@ case_let_go_after_unlock(
 	frame(input, 9030U);
 	finger_up(input, 0);
 	frame(input, 9040U);
-	check(!log_holds(before, "KWL KEY"), "the key let go after the unlock is not named");
-	check(!log_holds(before, " x="), "the finger lifted after the unlock is not placed");
+	check(log_size() == before, "the key and the finger let go after the unlock add no byte");
+	if (log_size() != before)
+		log_show(before);
 
 	/* The next ordinary press is named again. */
 	before = log_size();
@@ -400,6 +413,61 @@ case_let_go_after_unlock(
 	kwl_seat_key(&test_server, 9110U, 28U, 0U);
 	check(log_holds(before, "KWL KEY in key=28 state=1"), "an ordinary press is logged");
 	check(log_holds(before, "KWL KEY in key=28 state=0"), "an ordinary release is logged");
+}
+
+/*
+ * A password field of an application turns its text input off: the keys and
+ * the fingers on the on-screen keyboard add nothing.
+ */
+static void
+case_field_off(
+	struct kwl_input_device *input)
+{
+	char what[96];
+	unsigned frames;
+	long before;
+
+	test_enabled = 0;
+	test_keys_top = 500;
+	for (frames = 0U; frames < 2U; frames++) {
+		test_server.log_frames = frames;
+		before = log_size();
+		kwl_seat_key(&test_server, 10000U + frames, 2U, 1U);
+		kwl_seat_key(&test_server, 10000U + frames, 2U, 2U);
+		kwl_seat_key(&test_server, 10000U + frames, 2U, 0U);
+		two_fingers(input, 10500U + frames * 500U);
+		snprintf(what, sizeof(what), "text input off, log_frames=%u: no byte logged", frames);
+		check(log_size() == before, what);
+		if (log_size() != before)
+			log_show(before);
+	}
+
+	/* A key pressed then and let go once a field took the keys. */
+	before = log_size();
+	kwl_seat_key(&test_server, 11600U, 3U, 1U);
+	test_enabled = 1;
+	kwl_seat_key(&test_server, 11610U, 3U, 0U);
+	check(log_size() == before, "the release after the field turned on adds no byte");
+	test_keys_top = 0;
+}
+
+/* The events a secret's typing delivers are not counted. */
+static void
+case_events_counted(void)
+{
+	uint64_t counted;
+	unsigned index;
+
+	test_client.server = &test_server;
+	counted = test_server.seat_events;
+	test_server.locked = 1U;
+	for (index = 0U; index < 7U; index++)
+		emit(&test_client, 1U, 0U, NULL, 0U);
+	check(test_server.seat_events == counted, "events of a secret are not counted");
+
+	test_server.locked = 0U;
+	emit(&test_client, 1U, 0U, NULL, 0U);
+	check(test_server.seat_events == counted + 1U, "an ordinary event is counted");
 }
 
 /* On the desktop the presses are logged as before. */
@@ -441,6 +509,8 @@ main(void)
 	/* The cases. */
 	case_secret_screens(&input);
 	case_let_go_after_unlock(&input);
+	case_field_off(&input);
+	case_events_counted();
 	case_desktop(&input);
 
 	fprintf(stderr, "input-secret host test: %u checks, %u failures\n", test_checks, test_failures);

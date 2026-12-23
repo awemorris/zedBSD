@@ -42,3 +42,18 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     userland/desktop/wayland/input-secret.c userland/desktop/wayland/secret-log.c \
     -o "$WORK/osk-secret" -lm
 "$WORK/osk-secret"
+
+# The timing report's windows and the slow pass's line.
+$CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
+    tests/wayland-perf-secret-host-test.c \
+    userland/desktop/wayland/threads.c userland/desktop/wayland/wire.c \
+    userland/desktop/wayland/input-secret.c userland/desktop/wayland/secret-log.c \
+    -o "$WORK/perf-secret" -pthread
+"$WORK/perf-secret"
+
+# The mouse, the pen and the cursor thread.
+$CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
+    tests/wayland-pointer-secret-host-test.c \
+    userland/desktop/wayland/input-secret.c userland/desktop/wayland/secret-log.c \
+    -o "$WORK/pointer-secret" -pthread -lm
+"$WORK/pointer-secret"

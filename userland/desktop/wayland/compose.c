@@ -863,6 +863,7 @@ kwl_compose_draw(
 	unsigned cursor_id;
 	VkResult result;
 	int lost;
+	int secret;
 
 	/* Only with an output not being changed, and while another frame may be drawn now (compose_may_draw). */
 	compose = server->compose;
@@ -884,7 +885,7 @@ kwl_compose_draw(
 	if (logged) {
 		printf(
 			"KWL LAT pace frame=%llu awaiting=%u waited_ms=%llu wait_ms=%llu\n",
-			(unsigned long long)server->frame + 1U,
+			(unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames),
 			server->awaiting,
 			(unsigned long long)(kwl_milliseconds() - server->frame_done_ms),
 			(unsigned long long)server->frame_wait_ms);
@@ -935,7 +936,7 @@ kwl_compose_draw(
 		/* One frame line carries the latest coalesced input instead of flooding the file. */
 		printf(
 			"KWL LAT draw frame=%llu%s input_us=%llu dirty=%u damage=%u cursor=%u opacity=%.3f at_us=%llu\n",
-			(unsigned long long)server->frame + 1U,
+			(unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames),
 			at,
 			(unsigned long long)server->pointer_accepted_us,
 			(unsigned)server->dirty,
@@ -1029,6 +1030,9 @@ kwl_compose_draw(
 	compose->walk_cycles = kwl_cycles() - compose->walk_start_cycles;
 	compose->in_flight++;
 	compose->drawings_given++;
+	secret = kwl_input_secret(server);
+	if (secret)
+		server->secret_drawings++;
 	compose->drawing_open = 0U;
 	compose->flight_ms = kwl_milliseconds();
 	compose->ready_valid = 0U;
@@ -1059,7 +1063,7 @@ kwl_compose_draw(
 	server->dirty = 0;
 	server->damaged = 0;
 	compose->scene.changed = 0U;
-	server->frame++;
+	kwl_count_frame(server);
 	compose->frame_number = server->frame;
 
 	/*
@@ -1091,7 +1095,7 @@ kwl_compose_draw(
 	/* The first frame after App Home or Wiseview was asked to open or close, logged once (C5, also without --log-frames). */
 	if (server->transition != NULL) {
 		now = kwl_milliseconds();
-		printf("KWL FIRST_FRAME what=%s frame=%llu request_ms=%llu ms=%llu\n", server->transition, (unsigned long long)server->frame,
+		printf("KWL FIRST_FRAME what=%s frame=%llu request_ms=%llu ms=%llu\n", server->transition, (unsigned long long)kwl_log_count(server->frame, server->secret_frames),
 		       (unsigned long long)server->transition_ms, (unsigned long long)(now - server->transition_ms));
 		server->transition = NULL;
 	}
@@ -1099,7 +1103,7 @@ kwl_compose_draw(
 	/* The frame given. */
 	logged = kwl_log_frames(server);
 	if (logged)
-		printf("KWL COMPOSE frame=%llu image=%u windows=%u at_ms=%llu\n", (unsigned long long)server->frame, image, count, (unsigned long long)kwl_milliseconds());
+		printf("KWL COMPOSE frame=%llu image=%u windows=%u at_ms=%llu\n", (unsigned long long)kwl_log_count(server->frame, server->secret_frames), image, count, (unsigned long long)kwl_milliseconds());
 
 	/* Succeeded: one frame is in flight. */
 	return 0;
@@ -4745,7 +4749,7 @@ compose_turn_regions(
 	logged = kwl_log_frames(server);
 	hidden = kwl_pointer_hidden(server);
 	if (logged && !hidden) {
-		printf("KWL DAMAGE turn frame=%llu rotation=%u rects=%u", (unsigned long long)server->frame + 1U, compose->turn.rotation, drawn->present_count);
+		printf("KWL DAMAGE turn frame=%llu rotation=%u rects=%u", (unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames), compose->turn.rotation, drawn->present_count);
 		for (index = 0U; index < drawn->present_count; index++) {
 			printf(" %d,%d,%u,%u", drawn->present_rects[index].offset.x, drawn->present_rects[index].offset.y, drawn->present_rects[index].extent.width,
 			    drawn->present_rects[index].extent.height);
@@ -4910,9 +4914,9 @@ compose_region_since(
 	hidden = kwl_pointer_hidden(server);
 	if (logged && !hidden) {
 		if (image >= KWL_SWAPCHAIN_MAX)
-			printf("KWL DAMAGE turn-scene frame=%llu x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)frame, box[0], box[1], region->extent.width, region->extent.height, kept);
+			printf("KWL DAMAGE turn-scene frame=%llu x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)kwl_log_count(frame, server->secret_frames), box[0], box[1], region->extent.width, region->extent.height, kept);
 		else
-			printf("KWL DAMAGE frame=%llu image=%u x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)frame, image, box[0], box[1], region->extent.width, region->extent.height, kept);
+			printf("KWL DAMAGE frame=%llu image=%u x=%d y=%d width=%u height=%u rects=%u", (unsigned long long)kwl_log_count(frame, server->secret_frames), image, box[0], box[1], region->extent.width, region->extent.height, kept);
 		for (rect = 0U; rect < kept; rect++)
 			printf(" %d,%d,%u,%u", rects[rect].offset.x, rects[rect].offset.y, rects[rect].extent.width, rects[rect].extent.height);
 		printf("\n");
@@ -4950,6 +4954,7 @@ compose_record(
 	unsigned index;
 	unsigned reuse;
 	unsigned capture;
+	uint64_t log_frame;
 
 	/* The part of the image the scene is drawn in, and the image and framebuffer it is drawn into (the turn image's). */
 	region = drawn->region;
@@ -5019,7 +5024,7 @@ compose_record(
 	if (logged) {
 		printf(
 			"KWL SCENE frame=%llu reuse=%u changed=%u valid=%u capture=%u\n",
-			(unsigned long long)server->frame + 1U,
+			(unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames),
 			reuse,
 			compose->scene.changed,
 			compose->scene.valid,
@@ -5226,7 +5231,12 @@ compose_record(
 		kwl_hover_end(server);
 
 	/* The host images written up to now, the drawing's own included (a glyph first drawn), are copied first. */
-	kwl_host_images_take(compose, command, server->log_frames ? server->frame + 1U : 0U);
+	/* The copies' lines only when the frame's lines may be written (--log-frames, and no secret typed). */
+	logged = kwl_log_frames(server);
+	log_frame = 0U;
+	if (logged)
+		log_frame = kwl_log_count(server->frame + 1U, server->secret_frames);
+	kwl_host_images_take(compose, command, log_frame);
 
 	/* A list that could not grow is not replayed. */
 	if (command->failed)
@@ -5443,6 +5453,13 @@ compose_cursor_note(
 {
 	static const char *const names[] = { "none", "admin", "unmoved", "game", "plane", "client_hidden", "client_noimage", "arrow", "client", "bridge" };
 	unsigned key;
+	int secret;
+
+	/* The pointer put away by a finger is that finger's time: not said while a secret is typed (input-secret.c). */
+	secret = kwl_input_secret(server);
+	if (secret && reason == 2U)
+		return;
+
 	key = reason | (drawn << 8);
 	if (server->cursor_reason_logged == key)
 		return;
@@ -5804,7 +5821,7 @@ compose_log_draws(
 	counts = &server->draw_counts;
 	printf(
 		"KWL DRAWS frame=%llu draws=%u shapes=%u quads=%u home=%u layer=%u bar=%u other=%u pipelines=%u sets=%u capture=%u copies=%u cmds draw=%u pipeline=%u set=%u push=%u pixels opaque=%llu blended=%llu area=%ux%u\n",
-		(unsigned long long)server->frame,
+		(unsigned long long)kwl_log_count(server->frame, server->secret_frames),
 		counts->shapes + counts->quads,
 		counts->shapes,
 		counts->quads,
@@ -5862,7 +5879,7 @@ compose_log_passes(
 	passes = &server->compose->frame_passes;
 	printf(
 		"KWL PASSES frame=%llu passes=%u jobs=%u draws=%u loading=%u area_px=%llu load_px=%llu copies=%u copy_px=%llu",
-		(unsigned long long)server->frame,
+		(unsigned long long)kwl_log_count(server->frame, server->secret_frames),
 		passes->passes,
 		passes->jobs,
 		passes->draws,
@@ -5905,7 +5922,7 @@ compose_log_kinds(
 
 	/* The frame, then each kind drawn as draws/pixels. */
 	counts = &server->draw_counts;
-	printf("KWL MODES frame=%llu", (unsigned long long)server->frame);
+	printf("KWL MODES frame=%llu", (unsigned long long)kwl_log_count(server->frame, server->secret_frames));
 	for (kind = 0U; kind < KWL_COUNT_KINDS; kind++) {
 		if (counts->kind_draws[kind] != 0U)
 			printf(" %s=%u/%llu", names[kind], counts->kind_draws[kind], (unsigned long long)counts->kind_pixels[kind]);
@@ -5930,6 +5947,7 @@ kwl_compose_submit_quiet(
 	struct kwl_render_job job;
 	struct kwl_compose *compose;
 	struct kwl_frame_slot *slot;
+	int secret;
 
 	/* The host images the drawing wrote, given to the list. */
 	compose = server->compose;
@@ -5968,6 +5986,9 @@ kwl_compose_submit_quiet(
 	compose->walk_cycles = kwl_cycles() - compose->walk_start_cycles;
 	compose->in_flight++;
 	compose->drawings_given++;
+	secret = kwl_input_secret(server);
+	if (secret)
+		server->secret_drawings++;
 	compose->drawing_open = 0U;
 	compose->flight_ms = kwl_milliseconds();
 	compose->ready_valid = 0U;
@@ -6354,7 +6375,7 @@ compose_message(
 		server->perf.compose_acquire_cycles += message->acquire_cycles;
 		logged = kwl_log_frames(server);
 		if (logged && message->want_kind == KWL_RENDER_FRAME)
-			printf("KWL LAT acquired frame=%llu at_us=%llu\n", (unsigned long long)server->frame + 1U, (unsigned long long)message->acquired_us);
+			printf("KWL LAT acquired frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(server->frame + 1U, server->secret_frames), (unsigned long long)message->acquired_us);
 
 		/* The loop draws at its next look. */
 		break;
@@ -6569,7 +6590,7 @@ compose_completed(
 	kwl_screenshot_complete(server);
 	logged = kwl_log_frames(server);
 	if (logged) {
-		printf("KWL LAT reaped frame=%llu drawing=%llu at_us=%llu\n", (unsigned long long)slot->number, (unsigned long long)compose->drawings_done,
+		printf("KWL LAT reaped frame=%llu drawing=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(slot->number, server->secret_frames), (unsigned long long)kwl_log_count(compose->drawings_done, server->secret_drawings),
 		       (unsigned long long)kwl_log_us());
 	}
 
@@ -6638,7 +6659,7 @@ compose_shown(
 		server->frame_done_ms = kwl_milliseconds();
 		logged = kwl_log_frames(server);
 		if (logged) {
-			printf("KWL LAT shown frame=%llu result=%d at_us=%llu\n", (unsigned long long)told->frame, (int)message->result,
+			printf("KWL LAT shown frame=%llu result=%d at_us=%llu\n", (unsigned long long)kwl_log_count(told->frame, server->secret_frames), (int)message->result,
 			       (unsigned long long)kwl_log_us());
 		}
 	}
@@ -6912,10 +6933,10 @@ compose_frame_presented(
 	compose = server->compose;
 	logged = kwl_log_frames(server);
 	if (logged) {
-		printf("KWL LAT recorded frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->recorded_us);
-		printf("KWL LAT queued frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->queued_us);
-		printf("KWL LAT submit frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->presented_us);
-		printf("KWL LAT completed frame=%llu at_us=%llu\n", (unsigned long long)number, (unsigned long long)outcome->completed_us);
+		printf("KWL LAT recorded frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->recorded_us);
+		printf("KWL LAT queued frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->queued_us);
+		printf("KWL LAT submit frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->presented_us);
+		printf("KWL LAT completed frame=%llu at_us=%llu\n", (unsigned long long)kwl_log_count(number, server->secret_frames), (unsigned long long)outcome->completed_us);
 	}
 
 	/*

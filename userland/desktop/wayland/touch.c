@@ -378,6 +378,8 @@ static void send_touch(struct kwl_client *client, uint32_t opcode, const void *p
 static void report_heard(struct touch_report *report, struct kwl_client *client);
 static uint32_t contact_id(const struct touch_screen *screen, unsigned slot);
 static int contact_hidden(struct kwl_server *server, const struct touch_contact *contact);
+static int title_hidden(struct kwl_server *server);
+static int group_hidden(struct kwl_server *server);
 static void screen_gestures_end(struct touch_screen *screen);
 static unsigned screen_release(struct kwl_server *server, struct touch_screen *screen, unsigned at_finger);
 static void shell_release_here(struct kwl_server *server);
@@ -1716,7 +1718,7 @@ title_refuse(
 	int hidden;
 
 	/* The log line says why. */
-	hidden = kwl_input_secret(server);
+	hidden = title_hidden(server);
 	if (!hidden)
 		printf("KWL TOUCH flick refused reason=%s ms=%u\n", reason, elapsed);
 
@@ -2000,7 +2002,7 @@ group_check(
 	/* A finger gone from its client: the others stay their clients' until they lift. */
 	if (astray != 0U) {
 		group.state = GROUP_DONE;
-		hidden = kwl_input_secret(server);
+		hidden = group_hidden(server);
 		if (count >= 2U && !hidden)
 			printf("KWL TOUCH edge none contacts=%u reason=route\n", count);
 		return;
@@ -2012,7 +2014,7 @@ group_check(
 		if (elapsed <= KWL_EDGE_GROUP_MS)
 			return;
 		group.state = GROUP_DONE;
-		hidden = kwl_input_secret(server);
+		hidden = group_hidden(server);
 		if (count >= 2U && !hidden)
 			printf("KWL TOUCH edge none contacts=%u reason=far nearest=%d\n", count, nearest);
 		return;
@@ -2038,7 +2040,7 @@ group_check(
 	/* A finger gone another way (a pinch, a scroll along the edge): the fingers stay their clients'. */
 	if (astray != 0U) {
 		group.state = GROUP_DONE;
-		hidden = kwl_input_secret(server);
+		hidden = group_hidden(server);
 		if (count >= 2U && !hidden)
 			printf("KWL TOUCH edge none side=%s contacts=%u reason=motion\n", side_name(group.side), count);
 		return;
@@ -2085,7 +2087,7 @@ group_take(
 	if (!taken) {
 		server->buttons_down &= ~1U;
 		group.state = GROUP_DONE;
-		hidden = kwl_input_secret(server);
+		hidden = group_hidden(server);
 		if (!hidden)
 			printf("KWL TOUCH edge none side=%s contacts=%u reason=shell\n", side_name(group.side), count);
 		return;
@@ -2574,9 +2576,11 @@ cancel_clients(
 	unsigned seen;
 	unsigned slot;
 	unsigned screen;
+	unsigned marked;
 
 	/* The clients of the fingers delivered by wl_touch, each once. */
 	count = 0;
+	marked = 0;
 	for (screen = 0; screen < TOUCH_SCREENS; screen++) {
 		/* A free slot has no fingers. */
 		if (screens[screen].input == NULL)
@@ -2591,6 +2595,7 @@ cancel_clients(
 				continue;
 
 			/* The finger goes nowhere from now on; a surface that went has no client to tell. */
+			marked |= contact->secret;
 			contact->route = ROUTE_IGNORED;
 			if (contact->surface == NULL)
 				continue;
@@ -2618,7 +2623,7 @@ cancel_clients(
 	for (index = 0; index < count; index++) {
 		send_touch(clients[index], TOUCH_CANCEL, NULL, 0U);
 		hidden = kwl_input_secret(clients[index]->server);
-		if (!hidden)
+		if (!hidden && !marked)
 			printf("KWL TOUCH cancel client=%llu reason=%s\n", (unsigned long long)clients[index]->number, reason);
 	}
 }
@@ -2634,9 +2639,11 @@ cancel_client(
 	unsigned slot;
 	unsigned screen;
 	unsigned count;
+	unsigned marked;
 
 	/* The client's fingers go nowhere from now on. */
 	count = 0;
+	marked = 0;
 	for (screen = 0; screen < TOUCH_SCREENS; screen++) {
 		/* A free slot has no fingers. */
 		if (screens[screen].input == NULL)
@@ -2647,6 +2654,7 @@ cancel_client(
 			contact = &screens[screen].contacts[slot];
 			if (contact->route != ROUTE_CLIENT || contact->surface == NULL || contact->surface->client != client)
 				continue;
+			marked |= contact->secret;
 			contact->route = ROUTE_IGNORED;
 			contact->surface = NULL;
 			count++;
@@ -2656,13 +2664,14 @@ cancel_client(
 	/* The client hears cancel, for the finger that went to the drag too. */
 	send_touch(client, TOUCH_CANCEL, NULL, 0U);
 	hidden = kwl_input_secret(client->server);
-	if (!hidden)
+	if (!hidden && !marked)
 		printf("KWL TOUCH cancel client=%llu reason=%s others=%u\n", (unsigned long long)client->number, reason, count);
 }
 
 /*
  * Tells whether a finger's lines stay out of the log: it touched while a
- * secret was typed, or one is typed now.
+ * secret was typed, one is typed now, or it is on a key of the on-screen
+ * keyboard that may be of a secret.
  */
 static int
 contact_hidden(
@@ -2670,6 +2679,7 @@ contact_hidden(
 	const struct touch_contact *contact)
 {
 	int secret;
+	int unknown;
 
 	/* It touched while one was. */
 	if (contact->secret)
@@ -2680,8 +2690,55 @@ contact_hidden(
 	if (secret)
 		return 1;
 
+	/* A key of the on-screen keyboard. */
+	unknown = kwl_place_unknown(server, contact->place_x / 256, contact->place_y / 256);
+	if (unknown)
+		return 1;
+
 	/* Succeeded: the finger may be said. */
 	return 0;
+}
+
+/*
+ * Tells whether the lines of the two fingers on a title bar stay out of the
+ * log: either touched while a secret was typed, or one is typed now.
+ */
+static int
+title_hidden(
+	struct kwl_server *server)
+{
+	int secret;
+
+	/* A finger that touched while one was. */
+	if (title.screen != NULL &&
+	    (title.screen->contacts[title.first].secret || title.screen->contacts[title.second].secret))
+		return 1;
+
+	/* One is typed now. */
+	secret = kwl_input_secret(server);
+	return secret;
+}
+
+/*
+ * Tells whether the lines of the gathering edge group stay out of the log:
+ * one of its fingers touched while a secret was typed, or one is typed now.
+ */
+static int
+group_hidden(
+	struct kwl_server *server)
+{
+	unsigned slot;
+	int secret;
+
+	/* A finger that touched while one was. */
+	for (slot = 0; group.screen != NULL && slot < TOUCH_SLOTS; slot++) {
+		if ((group.fingers & (1U << slot)) != 0U && group.screen->contacts[slot].secret)
+			return 1;
+	}
+
+	/* One is typed now. */
+	secret = kwl_input_secret(server);
+	return secret;
 }
 
 /* Moves the pointer to a point, redrawing the cursor where it was and is. */
@@ -2883,6 +2940,7 @@ emit(
 	size_t size)
 {
 	int error;
+	int secret;
 
 	/* A failed client is only waiting for cleanup and hears nothing further. */
 	if (client->fatal)
@@ -2895,6 +2953,8 @@ emit(
 		return;
 	}
 
-	/* The exit summary counts every queued seat event. */
-	client->server->seat_events++;
+	/* The exit summary counts every queued seat event, those of a secret's typing left out. */
+	secret = kwl_input_secret(client->server);
+	if (!secret)
+		client->server->seat_events++;
 }

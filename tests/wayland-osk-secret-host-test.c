@@ -12,7 +12,8 @@
  * rest of the compositor faked.  Keys of both panels pressed in a password
  * field or under a system dialog, with and without --log-frames, add not one
  * byte, nor does letting go of a key pressed then after the field turned
- * ordinary.  In an ordinary field the lines stay, and name the characters,
+ * ordinary.  Neither do they in a password field as applications make one,
+ * with its text input turned off.  In an ordinary field the lines stay, and name the characters,
  * the labels and the places only with --log-frames.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
@@ -223,6 +224,42 @@ case_let_go_after(void)
 	check(strstr(log_since(before), "label=q") != NULL, "the next ordinary press is named");
 }
 
+/*
+ * A password field of an application: its text input is off, so nothing
+ * tells what the keys go into.
+ */
+static void
+case_field_off(void)
+{
+	char what[96];
+	unsigned frames;
+	int32_t x;
+	int32_t y;
+	long before;
+
+	test_field.enabled = 0U;
+	for (frames = 0U; frames < 2U; frames++) {
+		test_server.log_frames = frames;
+		before = log_size();
+		type_both();
+		snprintf(what, sizeof(what), "text input off, log_frames=%u: no byte logged", frames);
+		check(log_size() == before, what);
+		if (log_size() != before)
+			fprintf(stderr, "%s", log_since(before));
+	}
+
+	/* A key pressed then and let go once the field takes text. */
+	open_panel(PANEL_QWERTY);
+	qwerty_place("q", &x, &y);
+	before = log_size();
+	(void)kwl_keyboard_touch_down(&test_server, 1U, x, y, 30U);
+	test_field.enabled = 1U;
+	(void)kwl_keyboard_touch_up(&test_server, 1U, x, y, 40U);
+	check(log_size() == before, "the release after the field turned on adds nothing");
+	if (log_size() != before)
+		fprintf(stderr, "%s", log_since(before));
+}
+
 /* An ordinary field: the lines stay; characters, labels and places only with --log-frames. */
 static void
 case_ordinary(void)
@@ -277,6 +314,7 @@ main(void)
 	/* The cases. */
 	case_secret();
 	case_let_go_after();
+	case_field_off();
 	case_ordinary();
 
 	fprintf(stderr, "osk-secret host test: %u checks, %u failures\n", test_checks, test_failures);

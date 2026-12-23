@@ -10011,11 +10011,14 @@ kwl_glass_gesture(
 	int dialog;
 	int taken;
 	int may;
+	int secret;
 
-	/* Logged, for the tests. */
+	/* Logged, for the tests; not while a secret is typed, whose touches the gestures may be (input-secret.c). */
 	name = gesture_name(gesture);
 	phase_name = gesture_phase_name(phase);
-	printf("KWL GESTURE kind=%s phase=%s travel_um=%d speed=%d\n", name, phase_name, travel_um, speed);
+	secret = kwl_input_secret(server);
+	if (!secret)
+		printf("KWL GESTURE kind=%s phase=%s travel_um=%d speed=%d\n", name, phase_name, travel_um, speed);
 
 	/* A scrolling touch lifted: the next swipe of Wiseview or the switcher is another (ws142-p009). */
 	if (gesture == KWL_TOUCHPAD_GESTURE_SWIPE2) {

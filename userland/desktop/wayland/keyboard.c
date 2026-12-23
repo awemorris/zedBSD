@@ -6194,7 +6194,7 @@ keyboard_press_begins(
 	struct kwl_server *server)
 {
 	/* Held until the next press. */
-	keyboard.press_secret = (unsigned)kwl_input_secret(server);
+	keyboard.press_secret = (unsigned)kwl_input_unknown(server);
 }
 
 /*
@@ -6207,9 +6207,15 @@ keyboard_detailed(
 	struct kwl_server *server)
 {
 	int frames;
+	int unknown;
 
-	/* A press made while a secret was typed. */
+	/* A press that may have been of a secret. */
 	if (keyboard.press_secret)
+		return 0;
+
+	/* Or what is typed now may be one. */
+	unknown = kwl_input_unknown(server);
+	if (unknown)
 		return 0;
 
 	/* Succeeded: asked for, and nothing secret now. */
@@ -6229,15 +6235,15 @@ keyboard_say(
 	...)
 {
 	va_list arguments;
-	int secret;
+	int unknown;
 
-	/* The press was secret. */
+	/* The press may have been of a secret. */
 	if (keyboard.press_secret)
 		return;
 
-	/* Or a secret is typed now. */
-	secret = kwl_input_secret(server);
-	if (secret)
+	/* Or what is typed now may be one. */
+	unknown = kwl_input_unknown(server);
+	if (unknown)
 		return;
 
 	/* Succeeded: the line is written. */

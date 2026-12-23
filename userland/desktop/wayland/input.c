@@ -1544,6 +1544,7 @@ apply_event(
 	const struct kwl_input_event *event)
 {
 	struct kwl_input_device *device;
+	int secret;
 
 	/* A device no longer in the table has nothing to apply to. */
 	if (event->slot >= KWL_INPUT_MAX)
@@ -1558,7 +1559,9 @@ apply_event(
 	 */
 	if (event->read_ms > server->input_ms)
 		server->input_ms = event->read_ms;
-	server->input_events += event->counted;
+	secret = kwl_input_secret(server);
+	if (!secret)
+		server->input_events += event->counted;
 
 	/* By what the event carries. */
 	switch (event->kind) {

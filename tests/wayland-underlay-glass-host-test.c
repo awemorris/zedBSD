@@ -173,6 +173,15 @@ kwl_log_frames(
 	return server->log_frames != 0U;
 }
 
+/* Nothing secret is typed here. */
+int
+kwl_input_secret(
+	struct kwl_server *server)
+{
+	(void)server;
+	return 0;
+}
+
 /* Nothing secret is on the screen here. */
 int
 kwl_pointer_hidden(
