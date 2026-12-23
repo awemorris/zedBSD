@@ -28,8 +28,10 @@
  * takes as the ring of pictures makes room, and the pictures decoded wait
  * in the ring or, when it is full, in the one picture the thread holds
  * back.  A picture decoded after its time has passed is dropped unseen
- * and counted; pictures that keep coming late make the decoder's
- * deblocking filter cheaper, step by step, as Video Player's reader does.
+ * and counted, but for one every ENGINE_LATE_SHOW_MS: a decoder that never
+ * keeps up with the sound still shows the picture move.  Pictures that keep
+ * coming late make the decoder's deblocking filter cheaper, step by step,
+ * as Video Player's reader does.
  *
  * A seek drops what is decoded and queued, empties the sink, and starts
  * the clock again at the sound's first frame after the time sought.
@@ -117,6 +119,9 @@
 /* How far past its time a picture is taken to be counted late (ms; media_counters). */
 #define ENGINE_LATE_COUNT_MS	100
 
+/* How long no picture may have gone into the ring before one that came late is shown and not dropped (ms). */
+#define ENGINE_LATE_SHOW_MS	100U
+
 /* The rate of the inner sink (frames a second; the clock's reckoning does not depend on it). */
 #define ENGINE_INNER_RATE	48000U
 
@@ -167,7 +172,8 @@ struct engine_queued {
  * calm_since when they began to come in time (negative while late),
  * calm_needed the calm time a step back takes now, stepped_back when the
  * last step back was (negative before any), and deblock_fixed 1 once the
- * decoder has said it has no choice.
+ * decoder has said it has no choice.  placed_us is when a picture last went
+ * into the ring (the monotonic clock's microseconds, 0 before the first).
  *
  * A feed's engine also keeps, on the thread, the generation each kind's
  * decoder was opened for, whether the last read of a kind found its next
@@ -262,6 +268,7 @@ struct media_engine {
 	double calm_needed;
 	double stepped_back;
 	int deblock_fixed;
+	uint64_t placed_us;
 	uint64_t video_generation;
 	uint64_t sound_generation;
 	int video_wait;
@@ -424,6 +431,7 @@ static int engine_picture(struct media_engine *engine, struct media_frame *pictu
 static int engine_place(struct media_engine *engine);
 static int engine_picture_put(struct media_engine *engine, struct media_frame *picture, double time, int sought);
 static int engine_kept_put(struct media_engine *engine);
+static int engine_late_due(struct media_engine *engine);
 static int engine_video_pump(struct media_engine *engine);
 static int engine_video_pump_run(struct media_engine *engine, int *blocked);
 static int engine_gpu_is_active(struct media_engine *engine);
@@ -3039,8 +3047,9 @@ engine_drain(
  * in goes into the ring; the one kept goes in first when a picture after
  * the time comes, or when the track ends (a seek to the end, or into the
  * last picture).  The others are counted, the deblocking filter follows
- * whether they came in time, one that came late is dropped unseen, and the
- * rest are held and placed in the ring.  Returns 0, ENGINE_FULL when the
+ * whether they came in time, one that came late is dropped unseen (but for
+ * one now and then, engine_late_due), and the rest are held and placed in
+ * the ring.  Returns 0, ENGINE_FULL when the
  * picture is held back, or 1 when a seek or the end came.
  */
 static int
@@ -3141,8 +3150,8 @@ engine_picture_put(
 	/* The filter follows whether the picture came in time. */
 	engine_deblock_follow(engine, time, clock, playing);
 
-	/* A picture whose time passed by more than its length is never seen: it is dropped now. */
-	if (playing && time < clock - length) {
+	/* A picture whose time passed by more than its length is dropped now, unless no other was to be seen for a while. */
+	if (playing && time < clock - length && !engine_late_due(engine)) {
 		media_os_mutex_lock(&engine->lock);
 		engine->dropped++;
 		media_os_mutex_unlock(&engine->lock);
@@ -3158,6 +3167,33 @@ engine_picture_put(
 	/* Into the ring, when it has room. */
 	status = engine_place(engine);
 	return status;
+}
+
+/*
+ * Tells whether a picture that came late is to be shown all the same: none
+ * waits in the ring, and none went into it for ENGINE_LATE_SHOW_MS.  A
+ * decoder slower than the sound would otherwise show nothing for as long as
+ * it stays behind.  Returns 1 or 0.
+ */
+static int
+engine_late_due(
+	struct media_engine *engine)
+{
+	unsigned waiting;
+
+	/* A picture still waits to be taken: it is the one to be seen. */
+	media_os_mutex_lock(&engine->lock);
+	waiting = engine->picture_count;
+	media_os_mutex_unlock(&engine->lock);
+	if (waiting > 0U)
+		return 0;
+
+	/* The last one is recent enough. */
+	if (engine_now_us() - engine->placed_us < (uint64_t)ENGINE_LATE_SHOW_MS * 1000U)
+		return 0;
+
+	/* It is due. */
+	return 1;
 }
 
 /*
@@ -3200,6 +3236,7 @@ engine_place(
 
 	/* Succeeded: the ring owns the picture now, and the caller hears of it. */
 	engine->held = NULL;
+	engine->placed_us = engine_now_us();
 	engine_wake(engine);
 	return 0;
 }
