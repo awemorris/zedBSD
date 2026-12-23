@@ -263,6 +263,9 @@ sections are padded with the byte the target pads code with, others with zero);
 the output section has the largest alignment of its parts.
 A section of a COMDAT group stays a section of its own, in a group of its own,
 and a group is kept once, as in any link.
+A group that is signed by a local symbol of the group section itself, as the
+groups of debugging information often are, is compared by the name of that symbol
+and keeps it.
 Every relocation of the inputs is written again for the new place of its
 section, against the new symbol; a relocation against a section symbol gets the
 place of the input section in the output section added to its addend.

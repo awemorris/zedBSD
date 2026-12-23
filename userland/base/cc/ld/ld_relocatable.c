@@ -623,9 +623,13 @@ make_local_symbols(
 		if (entry->section >= file->object->sections.count)
 			continue;
 		section = rel->section[entry->section];
+		offset = rel->offset[entry->section];
+
+		/* The signature of a group may be a symbol of the group section itself, which goes with the group. */
+		if (section == 0)
+			section = rel->group[entry->section];
 		if (section == 0)
 			continue;
-		offset = rel->offset[entry->section];
 
 		/* The section symbols of an output section are one symbol. */
 		if (entry->type == ZC_STT_SECTION) {
