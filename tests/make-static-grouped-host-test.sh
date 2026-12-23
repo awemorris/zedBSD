@@ -26,9 +26,16 @@ export TMPDIR
 ASAN_OPTIONS=detect_leaks=0
 export ASAN_OPTIONS
 
+# A compiler without the sanitizers builds make as it is.
+SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
+echo 'int main(void) { return 0; }' >"$WORK/probe.c"
+$CC $SANITIZE "$WORK/probe.c" -o "$WORK/probe" >"$WORK/probe.log" 2>&1 &&
+    "$WORK/probe" >>"$WORK/probe.log" 2>&1 || {
+	echo "NOTE: $CC has no ASan and UBSan here: make is built without them"
+	SANITIZE=
+}
 $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
-    -Wno-incompatible-pointer-types \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Wno-incompatible-pointer-types $SANITIZE \
     "$ROOT"/userland/base/make/*.c -o "$WORK/make" >"$WORK/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	cat "$WORK/build.log"
@@ -155,6 +162,8 @@ expect "grouped: -j4 runs the recipe once" "$D" "make a" -j4
 expect "grouped: up to date" "$D" "make: Nothing to be done for 'all'."
 away "$D/b"
 expect "grouped: one missing" "$D" "make a"
+# Later than the files just made by more than the clock of the files counts.
+sleep 0.1
 touch "$D/src"
 expect "grouped: -n" "$D" 'echo "make a"; sleep 1; touch a b c' -n
 away "$D/a" "$D/b" "$D/c"
@@ -221,6 +230,7 @@ expect "pattern: a prerequisite of the other target" "$D" \
 away "$D/x.b"
 expect "pattern: the other missing" "$D" "make: 'x.a' is up to date." x.a
 expect "pattern: the missing one" "$D" "make x.b from x.c stem x"
+sleep 0.1
 touch "$D/x.c" "$D/sub/y.c"
 expect "pattern: -t touches what is needed" "$D" "touch x.a" -t x.a
 

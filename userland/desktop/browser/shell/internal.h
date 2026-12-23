@@ -289,6 +289,13 @@ struct shell_present {
 	uint64_t fence_wait_us;
 
 	/*
+	 * How long the frames waited for an image of the swapchain, in all and at most, in microseconds, whether or not
+	 * one came (the drawing thread's; render.c copies them for the statistics after every frame it tried).
+	 */
+	uint64_t acquire_wait_us;
+	uint64_t acquire_wait_max_us;
+
+	/*
 	 * The same, apart for the frames that changed the scroll and for the rest, with how many frames each had; the
 	 * bytes the presents' copy of the whole image moves (the size of each image presented); the scroll of the frame
 	 * submitted last, whether that frame changed it, and when it was submitted.  profile (BROWSER_GPU_PROFILE set
@@ -401,6 +408,8 @@ struct shell_cpu_frame {
  *   microseconds.
  * - fence_wait_us: how long the GPU's way waited for its fences in all, in
  *   microseconds.
+ * - acquire_wait_us and acquire_wait_max_us: how long the GPU's way waited
+ *   for an image of the swapchain, in all and at most, in microseconds.
  * - fence_scroll_us, fence_scroll_count, fence_still_us and
  *   fence_still_count: the same waits and how many there were, apart for the
  *   frames that changed the scroll and for the others.
@@ -458,6 +467,8 @@ struct shell_render {
 	uint64_t late;
 	uint64_t wait_max_us;
 	uint64_t fence_wait_us;
+	uint64_t acquire_wait_us;
+	uint64_t acquire_wait_max_us;
 	uint64_t fence_scroll_us;
 	uint64_t fence_scroll_count;
 	uint64_t fence_still_us;

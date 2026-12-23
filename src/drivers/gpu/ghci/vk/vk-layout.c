@@ -860,8 +860,7 @@ image_view_descriptors(
 	desc.slice_pitch = slice;
 	desc.samples = view->samples;
 	desc.dimension = dimension;
-	if (view->samples == 1U && image->layout.attachment != 0U)
-		desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(1U);
+	desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(ghci_layout_row_align_log2(&image->layout));
 	if (view->aspect == VK_IMAGE_ASPECT_STENCIL_BIT)
 		desc.flags |= GHCI_TEX_FLAG_STENCIL_ASPECT;
 	if (info->viewType == VK_IMAGE_VIEW_TYPE_1D_ARRAY ||

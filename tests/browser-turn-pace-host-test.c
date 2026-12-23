@@ -21,6 +21,9 @@
 /* A time may differ from the expected one by this much (seconds). */
 #define SLACK 1e-9
 
+/* The milliseconds from a step of every frame to when the next one is due: at the next chance, however soon. */
+#define EVERY 0.1
+
 /* The checks that failed so far. */
 static int failures;
 
@@ -35,6 +38,11 @@ static void test_slowed(void);
 static void test_grid(void);
 static int steps_at(double rate, double uneven);
 static void test_displays(void);
+static void run_chances(struct css_turn_pace *pace, const double *times, int count, double cost, double seconds);
+static void test_chances(void);
+static void test_rate(void);
+static void test_over(void);
+static void test_to_and_fro(void);
 static void test_shared_heavy(void);
 static void test_shared_light(void);
 static void test_hold(void);
@@ -56,6 +64,10 @@ main(void)
 	test_slowed();
 	test_grid();
 	test_displays();
+	test_chances();
+	test_rate();
+	test_over();
+	test_to_and_fro();
 	test_shared_heavy();
 	test_shared_light();
 	test_hold();
@@ -154,8 +166,8 @@ test_machines(void)
 		int every;
 	} machines[] = {
 		/* Every frame. */
-		{ 1.0, 50.0 / 3.0, 1 },
-		{ 4.1, 50.0 / 3.0, 1 },
+		{ 1.0, EVERY, 1 },
+		{ 4.1, EVERY, 1 },
 		/* Two frames. */
 		{ 4.3, 100.0 / 3.0, 0 },
 		{ 7.4, 100.0 / 3.0, 0 },
@@ -245,8 +257,8 @@ test_margin(void)
 		failures++;
 	}
 
-	/* Past the margin it is given up. */
-	(void)feed(&pace, now, 10.2, 10);
+	/* Past the margin it is given up, after a second. */
+	(void)feed(&pace, now, 10.2, 15);
 	check_step(&pace, 50.0, "given up");
 }
 
@@ -260,7 +272,7 @@ test_slowed(void)
 	/* Fast, then slow: three of the last five updates tell it, then five at each time. */
 	css_turn_pace_start(&pace);
 	now = feed(&pace, 1.0, 2.0, 10);
-	check_step(&pace, 50.0 / 3.0, "fast");
+	check_step(&pace, EVERY, "fast");
 	now = feed(&pace, now, 48.0, 3);
 	check_step(&pace, 100.0 / 3.0, "slowed once");
 	now = feed(&pace, now, 48.0, CSS_TURN_COSTS);
@@ -272,7 +284,7 @@ test_slowed(void)
 	now = feed(&pace, now, 2.0, 40);
 	check_step(&pace, 80.0, "held");
 	now = feed(&pace, now, 2.0, 15);
-	check_step(&pace, 50.0 / 3.0, "quick again");
+	check_step(&pace, EVERY, "quick again");
 
 	/* Three slow ones alone take one time away. */
 	now = feed(&pace, now, 48.0, 3);
@@ -348,7 +360,7 @@ steps_at(
 	return steps;
 }
 
-/* A pace of every frame takes each frame of a display of 60 Hz or less, however uneven, and about sixty in a second of a faster one. */
+/* A pace of every frame takes each frame of a display, however uneven: one passed over would not be presented, nor bring the next. */
 static void
 test_displays(void)
 {
@@ -363,19 +375,177 @@ test_displays(void)
 		{ 60.0, 0.0, 599, 600 },
 		{ 60.0, 0.006, 599, 600 },
 		{ 60.0, -0.006, 599, 600 },
-		{ 120.0, 0.0, 598, 602 },
-		{ 144.0, 0.0, 575, 602 }
+		{ 60.0, -0.016, 599, 600 },
+		{ 120.0, 0.0, 1199, 1200 },
+		{ 144.0, 0.0, 1439, 1440 }
 	};
 	size_t index;
 	int steps;
 
-	/* Each display (the first step may pass the frame after it over). */
+	/* Each display. */
 	for (index = 0; index < sizeof(displays) / sizeof(displays[0]); index++) {
 		steps = steps_at(displays[index].rate, displays[index].uneven);
 		if (steps < displays[index].least || steps > displays[index].most) {
 			printf("display of %.0f Hz, uneven by %.3f: %d steps\n", displays[index].rate, displays[index].uneven, steps);
 			failures++;
 		}
+	}
+}
+
+/* Runs a pace for some seconds whose chances come after the times given (milliseconds), one after the other and over again: a step is taken when one is due, and its update takes a cost (milliseconds). */
+static void
+run_chances(
+	struct css_turn_pace *pace,
+	const double *times,
+	int count,
+	double cost,
+	double seconds)
+{
+	double due;
+	double now;
+	int due_now;
+	int chance;
+
+	/* Each chance. */
+	due = 100.0;
+	now = 100.0;
+	for (chance = 0; now < 100.0 + seconds; chance++) {
+		due_now = css_turn_pace_due(due, now);
+		if (due_now) {
+			due = css_turn_pace_next(pace, due, now, 1);
+			css_turn_pace_note(pace, now, cost / 1000.0, 1);
+		}
+		now += times[chance % count] / 1000.0;
+	}
+}
+
+/* The chances of a display of 60 Hz that waver keep a step at every frame, and those that really come late give it up. */
+static void
+test_chances(void)
+{
+	static const struct {
+		const char *what;
+		double times[6];
+		int count;
+		double expected;
+	} rows[] = {
+		/* A display of 60 Hz, as the compositor takes its frames. */
+		{ "even", { 16.7 }, 1, EVERY },
+		{ "a little uneven", { 12.0, 21.3, 17.0, 16.4 }, 4, EVERY },
+		{ "early and late in turn", { 2.0, 31.3 }, 2, EVERY },
+		{ "a frame lost now and then", { 16.7, 16.7, 33.4, 16.7, 16.7, 50.0 }, 6, EVERY },
+		/* Two frames for each drawing, and more. */
+		{ "a drawing of two frames", { 34.0 }, 1, 100.0 / 3.0 },
+		{ "a drawing of 60 to 70 ms", { 60.0, 70.0 }, 2, 80.0 }
+	};
+	struct css_turn_pace pace;
+	size_t index;
+
+	/* Each from a pace at every frame, for four seconds (a pace given up is not tried again so soon). */
+	for (index = 0; index < sizeof(rows) / sizeof(rows[0]); index++) {
+		css_turn_pace_start(&pace);
+		(void)feed(&pace, 1.0, 2.0, 10);
+		run_chances(&pace, rows[index].times, rows[index].count, 2.0, 4.0);
+		check_step(&pace, rows[index].expected, rows[index].what);
+	}
+}
+
+/* An update may take a part of the time the display's frames have, not of a frame of 60 Hz: 3 ms are too dear at 120 Hz, and are not tried again. */
+static void
+test_rate(void)
+{
+	static const double fast[] = { 25.0 / 3.0 };
+	static const double usual[] = { 50.0 / 3.0 };
+	struct css_turn_pace pace;
+
+	/* Two fifths of a frame, and a sixth. */
+	css_turn_pace_start(&pace);
+	(void)feed(&pace, 1.0, 1.0, 10);
+	run_chances(&pace, fast, 1, 3.0, 60.0);
+	check_step(&pace, 100.0 / 3.0, "3 ms at 120 Hz");
+	css_turn_pace_start(&pace);
+	(void)feed(&pace, 1.0, 1.0, 10);
+	run_chances(&pace, fast, 1, 1.4, 60.0);
+	check_step(&pace, EVERY, "1.4 ms at 120 Hz");
+
+	/* The same cost at 60 Hz. */
+	css_turn_pace_start(&pace);
+	(void)feed(&pace, 1.0, 1.0, 10);
+	run_chances(&pace, usual, 1, 3.0, 60.0);
+	check_step(&pace, EVERY, "3 ms at 60 Hz");
+}
+
+/* A little too much for less than a second is borne, for longer it is not, and twice as much not at all; nor do the first quick chances of every frame count. */
+static void
+test_over(void)
+{
+	static const double usual[] = { 50.0 / 3.0 };
+	static const double first[] = { 10.0, 9.0, 11.0, 8.0, 10.0, 15.0 };
+	struct css_turn_pace pace;
+	double now;
+	int round;
+
+	/* 6 ms of 16.7: nine tenths of a second at most, over and over. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 3.5, 10);
+	for (round = 0; round < 20; round++) {
+		now = feed(&pace, now, 6.0, 9);
+		check_step(&pace, EVERY, "a little too much for a while");
+		now = feed(&pace, now, 3.5, 5);
+	}
+
+	/* For longer. */
+	(void)feed(&pace, now, 6.0, 14);
+	check_step(&pace, 100.0 / 3.0, "a little too much for longer");
+
+	/* 11 ms: three of the last five tell it. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 3.5, 10);
+	(void)feed(&pace, now, 11.0, 3);
+	check_step(&pace, 100.0 / 3.0, "twice too much");
+
+	/* 4.8 ms are borne at 60 Hz, though the first chances come as fast as the compositor takes frames. */
+	css_turn_pace_start(&pace);
+	(void)feed(&pace, 1.0, 3.5, CSS_TURN_COSTS);
+	run_chances(&pace, first, 6, 4.8, 0.06);
+	run_chances(&pace, usual, 1, 4.8, 30.0);
+	check_step(&pace, EVERY, "the first chances");
+}
+
+/* A page whose updates fit the longer time but never the shorter one goes to and fro ever more seldom: four times in the first minute, and at most once in one from the third on. */
+static void
+test_to_and_fro(void)
+{
+	struct css_turn_pace pace;
+	double due;
+	double now;
+	double cost;
+	int minute;
+	int slowed[5];
+	int level;
+
+	/* Five minutes of a display of 60 Hz: 7 ms at every frame, 4 ms at every second one. */
+	for (minute = 0; minute < 5; minute++)
+		slowed[minute] = 0;
+	css_turn_pace_start(&pace);
+	due = 100.0;
+	for (now = 100.0; now < 399.9; now += 1.0 / 60.0) {
+		if (!css_turn_pace_due(due, now))
+			continue;
+		due = css_turn_pace_next(&pace, due, now, 1);
+		level = pace.level;
+		cost = 0.004;
+		if (level == 0)
+			cost = 0.007;
+		css_turn_pace_note(&pace, now, cost, 1);
+		if (pace.level > level)
+			slowed[(int)((now - 100.0) / 60.0)]++;
+	}
+
+	/* The first minute, and the last three. */
+	if (slowed[0] < 1 || slowed[0] > 4 || slowed[2] > 1 || slowed[3] > 1 || slowed[4] > 1) {
+		printf("to and fro: slowed %d %d %d %d %d times a minute\n", slowed[0], slowed[1], slowed[2], slowed[3], slowed[4]);
+		failures++;
 	}
 }
 
@@ -391,7 +561,7 @@ test_shared_heavy(void)
 	css_turn_pace_start(&pace);
 	now = feed(&pace, 1.0, 2.0, 10);
 	now = feed_shared(&pace, now, 30.0, 0.9);
-	check_step(&pace, 50.0 / 3.0, "dear for less than a second");
+	check_step(&pace, EVERY, "dear for less than a second");
 	now = feed_shared(&pace, now, 30.0, 0.2);
 	check_step(&pace, 100.0 / 3.0, "dear for a second");
 	now = feed_shared(&pace, now, 30.0, 2.2);
@@ -403,14 +573,14 @@ test_shared_heavy(void)
 	now = feed_shared(&pace, now, 1.0, 5.0);
 	check_step(&pace, 80.0, "cheap ones of other work tell of no shorter time");
 	(void)feed(&pace, now, 2.0, CSS_TURN_COSTS);
-	check_step(&pace, 50.0 / 3.0, "alone again");
+	check_step(&pace, EVERY, "alone again");
 
 	/* Dear ones with long times between them are no run. */
 	css_turn_pace_start(&pace);
 	now = feed(&pace, 1.0, 2.0, 10);
 	now = feed_shared(&pace, now, 30.0, 0.8);
 	(void)feed_shared(&pace, now + 10.0, 30.0, 0.8);
-	check_step(&pace, 50.0 / 3.0, "dear, far apart");
+	check_step(&pace, EVERY, "dear, far apart");
 
 	/* Ones so dear that each comes later than the last tells anything for are a run all the same. */
 	css_turn_pace_start(&pace);
@@ -436,7 +606,7 @@ test_shared_light(void)
 	css_turn_pace_start(&pace);
 	now = feed(&pace, 1.0, 2.0, 10);
 	now = feed_shared(&pace, now, 4.9, 60.0);
-	check_step(&pace, 50.0 / 3.0, "cheap for a minute");
+	check_step(&pace, EVERY, "cheap for a minute");
 
 	/* A cheap one at each half a second. */
 	for (round = 0; round < 60; round++) {
@@ -444,7 +614,7 @@ test_shared_light(void)
 		now = feed_shared(&pace, now, 3.0, 0.02);
 	}
 
-	check_step(&pace, 50.0 / 3.0, "cheap ones among dear ones");
+	check_step(&pace, EVERY, "cheap ones among dear ones");
 }
 
 /* A load that comes and goes moves the pace less and less often. */
@@ -506,7 +676,7 @@ test_late(void)
 	css_turn_pace_note(&pace, now + 0.2, 0.002, 1);
 	(void)css_turn_pace_next(&pace, due, due, 1);
 	(void)feed(&pace, now + 0.3, 2.0, 10);
-	check_step(&pace, 50.0 / 3.0, "one late step");
+	check_step(&pace, EVERY, "one late step");
 }
 
 /* Nothing known to be in sight takes the longest time on any machine. */

@@ -69,6 +69,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/infer.c \
 	$(LIBBROWSER_DIR)/js/compile.c \
 	$(LIBBROWSER_DIR)/js/lazy.c \
+	$(LIBBROWSER_DIR)/js/prepare.c \
 	$(LIBBROWSER_DIR)/js/module_graph.c \
 	$(LIBBROWSER_DIR)/js/compile_expr.c \
 	$(LIBBROWSER_DIR)/js/script.c \
@@ -358,6 +359,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/svg/svg-bitmap.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
+	$(LIBBROWSER_DIR)/paint/compare.c \
 	$(LIBBROWSER_DIR)/paint/gradient.c \
 	$(LIBBROWSER_DIR)/paint/software.c \
 	$(LIBBROWSER_DIR)/paint/layer-key.c \

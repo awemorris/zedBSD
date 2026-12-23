@@ -7802,6 +7802,10 @@ fe_decl_merge_attrs(
 	if (from->always_inline != 0)
 		into->always_inline = 1;
 
+	/* The older meaning of inline stays with the function. */
+	if (from->gnu_inline != 0)
+		into->gnu_inline = 1;
+
 	/* A noreturn function stays noreturn. */
 	if (from->noreturn != 0)
 		into->noreturn = 1;
@@ -7921,6 +7925,7 @@ clear_function_attrs(
 	attrs->noreturn = 0;
 	attrs->noinline = 0;
 	attrs->always_inline = 0;
+	attrs->gnu_inline = 0;
 	attrs->constructor = 0;
 	attrs->destructor = 0;
 	attrs->has_constructor_priority = 0;

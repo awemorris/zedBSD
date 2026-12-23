@@ -363,6 +363,32 @@ kl_backend_gpu_overlay_destroy(
 	(void)handle;
 }
 
+/* Nothing is scheduled, so nothing waits for an answer. */
+VkResult
+kl_backend_gpu_overlay_answer(
+	VkSwapchainKHR swapchain)
+{
+	(void)swapchain;
+	return VK_SUCCESS;
+}
+
+/* The pass's counters read no clock here. */
+uint64_t
+kwl_cycles(
+	void)
+{
+	return 0U;
+}
+
+/* No timer is armed. */
+int
+kwl_timer_armed(
+	const struct kwl_timer *timer)
+{
+	(void)timer;
+	return 0;
+}
+
 /* A commit is counted. */
 VkResult
 kl_backend_gpu_overlay_commit(

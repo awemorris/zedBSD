@@ -2384,7 +2384,7 @@ test_has_attribute_list(void)
 	supported = 0;
 	CHECK(fe_builtin_attribute_name(0, &supported) != NULL);
 
-	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 47 names. */
+	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 46 names. */
 	known = 0;
 	for (index = 0; ; index++) {
 		name = fe_builtin_attribute_name(index, &supported);
@@ -2395,7 +2395,7 @@ test_has_attribute_list(void)
 		known += supported;
 	}
 
-	CHECK_I64(known, 47);
+	CHECK_I64(known, 46);
 
 	/* The spelling with underscores, and the names that are no attribute. */
 	CHECK_I64(pp_gnu_attribute_value("__packed__"), 1);

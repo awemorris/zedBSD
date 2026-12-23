@@ -425,6 +425,8 @@ struct layout_box {
 	 * the parent's padding edge.
 	 */
 	int cb_set;
+	/* The static position is aligned in that whole area; its extent past an auto edge is known only once the grid has its final size. */
+	int static_fills_cb;
 	int cb_left_auto;
 	int cb_right_auto;
 	int cb_top_auto;
@@ -1076,6 +1078,8 @@ struct layout_tree {
 	size_t stack_room;
 	size_t stack_flow;
 	int stack_kept;
+	/* How many times that order was made: an order asked for again after it was forgotten takes another number. */
+	uint64_t stack_serial;
 	/* The focused element while the view has its program's focus (NULL: none), which the painting shows (a list box's chosen rows); the page sets it before each painting. */
 	const struct dom_element *focused;
 	/* The slider the main button is held on (NULL: none), which the painting shows pressed; set with focused. */

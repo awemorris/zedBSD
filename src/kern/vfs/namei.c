@@ -13,6 +13,13 @@
  * up to the loop limit, and checking search permission at every
  * directory.  getcwd() rebuilds a path by walking up to the root and
  * naming each directory in its parent.
+ *
+ * An open that may create asks the same walk for the directory and the
+ * name of a missing last component.  The walk has followed the symbolic
+ * links by then, so a link whose target is missing leads to the target's
+ * directory and name, not to the link's own.  The operations that never
+ * follow the last component (mkdir, mknod, rename and their like) split
+ * the name off the path first and resolve only the directory.
  */
 
 #include "kern/namei.h"
@@ -46,18 +53,32 @@ static int find_number_below(const struct path *top, ino_t number, struct path *
 static int append_component(char *buffer, size_t capacity, const char *name);
 
 /*
- * Resolves a path to a referenced path record.
+ * Resolves a path, or finds where its missing last name would be created.
  *
  * With NAMEI_NOFOLLOW_FINAL a symbolic link as the last component is
  * returned itself unless the path ends in a slash.  A trailing slash
  * also requires the result to be a searchable directory.
+ *
+ * A caller that may create passes parent, last and storage.  When every
+ * component but the last resolves, the walk then succeeds without an
+ * object: result is empty (its p_inode is NULL), parent holds the directory
+ * the walk had reached, and last names the missing component, its text in
+ * storage.  When the object exists, parent is empty instead.  Symbolic
+ * links are followed first, so both belong to the end of the last link.  A
+ * missing name that is followed by a slash can only be a directory, which
+ * this caller does not make, and is ENOENT as it is for every other caller.
+ *
+ * With a NULL parent the last component must exist.
  */
 int
-namei_path_flags_at(
+namei_path_create_at(
 	struct cwdinfo *context,
 	const char *path,
 	unsigned flags,
-	struct path *result)
+	struct path *result,
+	struct path *parent,
+	struct componentname *last,
+	char storage[NAME_MAX + 1U])
 {
 	struct path current;
 	struct path root;
@@ -78,17 +99,25 @@ namei_path_flags_at(
 	unsigned long irq;
 	int trailing;
 	int search_granted;
+	int missing;
 	int error;
 
 	position = 0;
 	symlinks = 0;
 	search_granted = 0;
+	missing = 0;
 
 	/* Rejects a missing context or result, or an unknown flag. */
 	if (context == NULL ||
 	    result == NULL ||
 	    (flags & ~NAMEI_NOFOLLOW_FINAL) != 0)
 		return EINVAL;
+
+	/* A caller that takes the directory needs the name as well. */
+	if (parent != NULL && (last == NULL || storage == NULL))
+		return EINVAL;
+
+	/* Measures the path. */
 	error = path_length(path, &length);
 	if (error != 0)
 		return error;
@@ -228,6 +257,17 @@ namei_path_flags_at(
 
 		/* Looks the component up in the directory. */
 		error = inode_lookup(current.p_inode, &component, &next_inode);
+
+		/*
+		 * Stops in the directory when only the last name is missing and
+		 * the caller may create it.  No slash follows the name here.
+		 */
+		if (error == ENOENT && parent != NULL && position == length) {
+			missing = 1;
+			break;
+		}
+
+		/* Any other failure ends the walk. */
 		if (error != 0)
 			goto fail;
 
@@ -326,8 +366,22 @@ namei_path_flags_at(
 			goto fail;
 	}
 
-	/* Hands the resolved path to the caller. */
-	*result = current;
+	/* Hands the caller the object, or the directory and the missing name. */
+	if (missing) {
+		kern_memcpy(storage, component.cn_nameptr, component.cn_namelen);
+		storage[component.cn_namelen] = '\0';
+		last->cn_nameptr = storage;
+		last->cn_namelen = component.cn_namelen;
+		last->cn_flags = COMPONENT_LAST;
+		path_init(result);
+		*parent = current;
+	} else {
+		*result = current;
+		if (parent != NULL)
+			path_init(parent);
+	}
+
+	/* Drops what only the walk needed. */
 	path_release(&root);
 	release_cred(owned_cred);
 
@@ -350,6 +404,37 @@ fail:
 	kern_path_buffer_put(work);
 
 	/* Reports the lookup failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Resolves a path to a referenced path record.
+ *
+ * With NAMEI_NOFOLLOW_FINAL a symbolic link as the last component is
+ * returned itself unless the path ends in a slash.  A trailing slash
+ * also requires the result to be a searchable directory.
+ */
+int
+namei_path_flags_at(
+	struct cwdinfo *context,
+	const char *path,
+	unsigned flags,
+	struct path *result)
+{
+	int error;
+
+	/* Walks the path for a caller that needs the object to exist. */
+	error = namei_path_create_at(context,
+				     path,
+				     flags,
+				     result,
+				     NULL,
+				     NULL,
+				     NULL);
 	if (error != 0)
 		return error;
 
@@ -410,6 +495,8 @@ namei_at(
  *
  * The last component may not be dot or dot-dot, and trailing slashes are
  * ignored.  The name is copied into storage for the caller's component.
+ * The last component itself is never looked up, so a symbolic link there
+ * is not followed; an open that creates uses namei_path_create_at() instead.
  */
 int
 namei_parent_path_at(

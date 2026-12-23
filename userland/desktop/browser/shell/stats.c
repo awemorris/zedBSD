@@ -20,7 +20,8 @@
  * shell.present.wait.max.us, shell.fence.wait.us, shell.copy.shm.bytes,
  * shell.fence.wait.scroll.us, shell.fence.wait.scroll.count,
  * shell.fence.wait.still.us, shell.fence.wait.still.count,
- * shell.present.copy.bytes).
+ * shell.present.copy.bytes, shell.acquire.wait.us,
+ * shell.acquire.wait.max.us).
  * The same lines are written by the headless modes of the program
  * (stats-line.h).
  */
@@ -38,7 +39,7 @@
 #define STATS_PERIOD_MS_MAX	10000
 
 /* How many items of the window's own the STATS line carries. */
-#define STATS_OWN_ITEMS		10U
+#define STATS_OWN_ITEMS		12U
 
 static void stats_emit(struct shell_stats *stats, struct shell_render *render, const char *word, uint64_t now_us);
 
@@ -181,6 +182,10 @@ stats_emit(
 	own[8].value = (int64_t)render->fence_still_count;
 	own[9].name = "shell.present.copy.bytes";
 	own[9].value = (int64_t)render->present_copy_bytes;
+	own[10].name = "shell.acquire.wait.us";
+	own[10].value = (int64_t)render->acquire_wait_us;
+	own[11].name = "shell.acquire.wait.max.us";
+	own[11].value = (int64_t)render->acquire_wait_max_us;
 
 	kl_mutex_unlock(&render->lock);
 

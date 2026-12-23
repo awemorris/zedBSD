@@ -15,7 +15,16 @@
  * updates fit it so, and given up only when they take three tenths of it;
  * between the two the time stays.  It is given up for the next longer one, and
  * that one is judged anew: a moment in which the machine was busy with
- * something else does not bring a fast one down to the longest time.
+ * something else does not bring a fast one down to the longest time.  Updates
+ * that take a little too much are borne for a second first, as a short run of
+ * them passes; those that take twice as much, or steps that come late, are not.
+ *
+ * At the shortest time a step is taken at every chance the page's frames
+ * have, as by the animations that ask for frames: a chance let go by changes
+ * nothing, the picture is then not presented again, and the next chance, which
+ * follows a present, comes by a clock instead.  On a display of a higher rate
+ * the steps are that much more, so that the part an update may take is one of
+ * the time its frames really have.
  *
  * An update that has other work in it (another animation, a script, a load)
  * tells only that the step took no more than it.  While such updates are
@@ -26,7 +35,7 @@
 
 #include "css/turn-pace.h"
 
-/* The length of a frame of a display of 60 Hz, the least time between two steps. */
+/* The length of a frame of a display of 60 Hz, which the times between steps are made of. */
 #define TURN_FRAME (1.0 / 60.0)
 
 /* How long the values stay at most: a slow machine's time between two steps, and the one every page begins with. */
@@ -35,6 +44,10 @@
 /* The part of the time between two steps an update may take for that time to be taken, and the part at which it is given up. */
 #define TURN_SHARE_TAKEN 0.25
 #define TURN_SHARE_LEFT 0.3
+
+/* The part at which it is given up at once, and how long (seconds) the updates must have taken less than it but too much, to be given up. */
+#define TURN_SHARE_FAR 0.6
+#define TURN_OVER_LONG 1.0
 
 /*
  * How long the pace stays slowed before it may be made quicker again: at first, and at most.  The time doubles each time a pace
@@ -51,21 +64,27 @@
 /* A time without such an update after which the ones before it tell nothing any more. */
 #define TURN_SHARED_GAP 0.5
 
-/*
- * How long before the time of its step a frame may take it, when every frame is to: the chances of a page's frames come unevenly
- * (as soon as the last frame went to the compositor), and one passed over would leave the display a frame behind.  The times
- * themselves stay a frame apart, so that a display of a higher rate does not take a step at each of its frames.
- */
-#define TURN_FRAME_EARLY (TURN_FRAME * 0.75)
+/* How long after a step of every frame the next one is due, in seconds: only so long that no step is taken twice in one frame. */
+#define TURN_FRAME_NEXT 0.0001
 
-/* The times between two steps, the shortest first; a level of the pace is an index of it. */
+/*
+ * How much of a new time between two chances goes into the length of a frame, and how many steps of every frame go by before any
+ * does: the chances come unevenly, the first ones at once while the compositor has room for more frames, and a few short ones must
+ * not pass for a display of a higher rate.
+ */
+#define TURN_FRAME_PART (1.0 / 32.0)
+#define TURN_FRAME_FIRST 8
+
+/* The times between two steps, the shortest first (at most: turn_length); a level of the pace is an index of it. */
 static const double turn_steps[] = { TURN_FRAME, 2.0 * TURN_FRAME, 3.0 * TURN_FRAME, TURN_LONGEST };
 
 /* The level of the longest time. */
 #define TURN_LEVEL_LAST ((int)(sizeof(turn_steps) / sizeof(turn_steps[0])) - 1)
 
 static double turn_middle(const struct css_turn_pace *pace);
-static int turn_level_fitting(double cost);
+static void turn_frame_learn(struct css_turn_pace *pace, double now);
+static double turn_length(const struct css_turn_pace *pace, int level);
+static int turn_level_fitting(const struct css_turn_pace *pace, double cost);
 static void turn_note_alone(struct css_turn_pace *pace, double now, double cost);
 static void turn_note_shared(struct css_turn_pace *pace, double now, double cost);
 static void turn_level_set(struct css_turn_pace *pace, int level);
@@ -90,6 +109,11 @@ css_turn_pace_start(
 	pace->heavy_since = 0.0;
 	pace->shared_at = 0.0;
 	pace->late = 0;
+	pace->over = 0;
+	pace->over_since = 0.0;
+	pace->steps = 0;
+	pace->stepped_at = 0.0;
+	pace->frame = TURN_FRAME;
 
 	/* Clears the updates. */
 	for (index = 0; index < CSS_TURN_COSTS; index++)
@@ -127,9 +151,9 @@ css_turn_pace_note(
 /*
  * Tells when the next step is due, after the one that was due at a time and is taken now.
  *
- * The steps of two and three frames follow the time they were due at, not the time they came, so that they do not fall behind
- * the frames of the display; one that came late by half a step or more starts anew.  When nothing that turns is known to be in
- * sight (sure 0), the longest time is taken whatever the machine.
+ * A step of every frame is due again at once, for the next chance.  The steps of two and three frames follow the time they were
+ * due at, not the time they came, so that they do not fall behind the frames of the display; one that came late by half a step or
+ * more starts anew.  When nothing that turns is known to be in sight (sure 0), the longest time is taken whatever the machine.
  */
 double
 css_turn_pace_next(
@@ -140,28 +164,27 @@ css_turn_pace_next(
 {
 	double step;
 	double next;
-	double ideal;
+	double behind;
 
-	/* The time this step was to be taken at: a step of every frame may be taken before it. */
-	ideal = due;
+	/* Whether it came a frame late or more: one of every frame, due since the last step, comes in time within a frame of it. */
+	behind = TURN_FRAME;
 	if (pace->level == 0)
-		ideal += TURN_FRAME_EARLY;
-
-	/* Whether it came a frame late or more. */
+		behind = 2.0 * TURN_FRAME;
 	pace->late = 0;
-	if (now - ideal >= TURN_FRAME)
+	if (now - due >= behind)
 		pace->late = 1;
+
+	/* How long a frame of the display is, from the steps of every frame. */
+	turn_frame_learn(pace, now);
+	pace->stepped_at = now;
 
 	/* What may be out of sight takes the longest time. */
 	if (!sure)
 		return now + TURN_LONGEST;
 
-	/* Every frame: a frame after the time of this step, or after now when that went by. */
-	if (pace->level == 0) {
-		if (ideal < now)
-			ideal = now;
-		return ideal + TURN_FRAME - TURN_FRAME_EARLY;
-	}
+	/* Every frame: the next chance. */
+	if (pace->level == 0)
+		return now + TURN_FRAME_NEXT;
 
 	/* The longest time is a rest of its whole length. */
 	step = turn_steps[pace->level];
@@ -235,16 +258,64 @@ turn_middle(
 	return sorted[CSS_TURN_COSTS / 2];
 }
 
+/* Learns the length of the display's frames from a step taken now, when the one before it was taken a chance ago. */
+static void
+turn_frame_learn(
+	struct css_turn_pace *pace,
+	double now)
+{
+	double since;
+
+	/* Only the steps of every frame come at every chance. */
+	if (pace->level != 0)
+		return;
+
+	/* The first ones tell of the room the compositor had. */
+	if (pace->steps < TURN_FRAME_FIRST) {
+		pace->steps++;
+		return;
+	}
+
+	/* A long wait tells no more than one of two frames, and one of a clock set back nothing. */
+	since = now - pace->stepped_at;
+	if (since < 0.0)
+		return;
+	if (since > 2.0 * TURN_FRAME)
+		since = 2.0 * TURN_FRAME;
+
+	/* A little nearer to it, and never longer than the time the level stands for. */
+	pace->frame += (since - pace->frame) * TURN_FRAME_PART;
+	if (pace->frame > TURN_FRAME)
+		pace->frame = TURN_FRAME;
+}
+
+/* Gives the time between two steps at a level: that of a frame is the display's own when it is a shorter one. */
+static double
+turn_length(
+	const struct css_turn_pace *pace,
+	int level)
+{
+	/* Every frame, as long as the frames are. */
+	if (level == 0)
+		return pace->frame;
+
+	/* The others are times of the clock. */
+	return turn_steps[level];
+}
+
 /* Finds the level of the shortest time between steps of which an update of a cost takes no more than its part. */
 static int
 turn_level_fitting(
+	const struct css_turn_pace *pace,
 	double cost)
 {
+	double length;
 	int level;
 
 	/* The shortest first; the longest takes any cost. */
 	for (level = 0; level < TURN_LEVEL_LAST; level++) {
-		if (cost <= turn_steps[level] * TURN_SHARE_TAKEN)
+		length = turn_length(pace, level);
+		if (cost <= length * TURN_SHARE_TAKEN)
 			break;
 	}
 
@@ -260,6 +331,7 @@ turn_note_alone(
 {
 	double middle;
 	double since;
+	double length;
 	int fitting;
 
 	/* Keeps the cost in place of the oldest. */
@@ -279,11 +351,24 @@ turn_note_alone(
 
 	/* The time between steps the updates fit. */
 	middle = turn_middle(pace);
-	fitting = turn_level_fitting(middle);
+	fitting = turn_level_fitting(pace, middle);
+
+	/* Since when the updates take more of the time there is than lets it stay (a clock set back counts from now). */
+	length = turn_length(pace, pace->level);
+	if (middle <= length * TURN_SHARE_LEFT) {
+		pace->over = 0;
+	} else if (!pace->over || now < pace->over_since) {
+		pace->over = 1;
+		pace->over_since = now;
+	}
 
 	if (fitting > pace->level) {
 		/* The updates no longer fit the time there is, but may still take a little more of it than one newly taken lets them. */
-		if (middle <= turn_steps[pace->level] * TURN_SHARE_LEFT)
+		if (!pace->over)
+			return;
+
+		/* A little too much for a short while passes. */
+		if (middle <= length * TURN_SHARE_FAR && now - pace->over_since < TURN_OVER_LONG)
 			return;
 
 		/* The first slowing holds for the first time, and one after the pace was made quicker again twice as long as the one before. */
@@ -317,6 +402,7 @@ turn_note_shared(
 	double cost)
 {
 	double gap;
+	double length;
 
 	/* The ones of long ago (or of a clock set back since) tell nothing; the time this one itself took is no gap. */
 	gap = now - pace->shared_at;
@@ -325,7 +411,8 @@ turn_note_shared(
 		pace->heavy = 0;
 
 	/* Even with the other work in it, it fits the time there is. */
-	if (cost <= turn_steps[pace->level] * TURN_SHARE_LEFT) {
+	length = turn_length(pace, pace->level);
+	if (cost <= length * TURN_SHARE_LEFT) {
 		pace->heavy = 0;
 		return;
 	}
@@ -356,4 +443,6 @@ turn_level_set(
 	pace->level = level;
 	pace->count = 0;
 	pace->place = 0;
+	pace->over = 0;
+	pace->steps = 0;
 }
