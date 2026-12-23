@@ -1252,6 +1252,19 @@ flex_layout(
 			return error;
 		}
 	}
+	/*
+	 * An auto-height, unwrapped column held by a minimum or maximum height measures its content by the items'
+	 * hypothetical sizes, which hold their automatic minimums (an item of basis zero still counts its content).
+	 */
+	if (!row && !wrap && count != 0 && box->style->height.unit == CSS_UNIT_AUTO &&
+	    (box->style->min_height.unit == CSS_UNIT_PX || box->style->max_height.unit == CSS_UNIT_PX)) {
+		error = flex_auto_minimums(tree, box, row, items, count, -1, gap_main);
+		if (error != 0) {
+			free(items);
+			return error;
+		}
+	}
+
 	/* An auto-height, unwrapped column uses its minimum height for free-space placement. */
 	if (!row && !wrap && box->style->height.unit == CSS_UNIT_AUTO &&
 	    box->style->min_height.unit == CSS_UNIT_PX && box->style->max_height.unit == CSS_UNIT_NONE) {
