@@ -1193,6 +1193,7 @@ size_t css_urange_normalize(struct css_unicode_range *ranges, size_t count);
 
 /* Anchor positioning's values (anchor.c). */
 int css_anchor_mentioned(const struct css_token *tokens, size_t count);
+int css_calc_unit(const struct css_token *token, struct css_calc_sum *sum);
 int css_anchor_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, int sizes, const struct css_anchor_expr **expr);
 int css_position_area_parse(const struct css_token *tokens, size_t count, int *packed);
 int css_try_fallbacks_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_try_list **list);
