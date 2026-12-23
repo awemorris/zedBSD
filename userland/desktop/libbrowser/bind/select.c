@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 static int option_default_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int option_default_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -55,6 +56,7 @@ static void select_unroot(struct vm_heap *heap, struct vm_cell **roots, unsigned
 static uint32_t select_option_count(struct dom_node *select);
 static struct dom_node *select_option_at(struct dom_node *select, uint32_t index);
 static int select_drop(struct vm_realm *realm, struct dom_node *option);
+static int select_cut(struct vm_realm *realm, struct dom_node *select, uint32_t index, uint32_t count);
 static int select_pad(struct vm_realm *realm, struct dom_node *select, uint32_t count);
 static int select_this(struct vm_realm *realm, vm_value receiver, int tag, struct dom_element **element);
 
@@ -247,7 +249,6 @@ bind_select_length_set(
 	struct vm_cell *roots[2];
 	uint32_t length;
 	uint32_t current;
-	uint32_t step;
 	int status;
 
 	/* The select and the value are kept while valueOf can run script. */
@@ -272,9 +273,8 @@ bind_select_length_set(
 			if (length <= SELECT_LIST_MAX)
 				status = select_pad(realm, select, length - current);
 		} else {
-			/* The options from the new length on leave in tree order; a bounded loop survives script that adds more. */
-			for (step = 0; step < current - length && status == 0; step++)
-				status = select_drop(realm, select_option_at(select, length));
+			/* The options from the new length on leave in tree order. */
+			status = select_cut(realm, select, length, current - length);
 		}
 	}
 	select_unroot(realm->heap, roots, 2);
@@ -440,6 +440,69 @@ select_drop(
 		return status;
 
 	/* Succeeded: the option is out of the list. */
+	return 0;
+}
+
+/*
+ * Takes up to count options of a select's list, from an index on, out of
+ * their parents in tree order.  They are all found in one walk before any
+ * leaves, as a frame inside one can run script while it unloads; each one
+ * that still has a parent then leaves it.
+ */
+static int
+select_cut(
+	struct vm_realm *realm,
+	struct dom_node *select,
+	uint32_t index,
+	uint32_t count)
+{
+	struct dom_node *option;
+	struct vm_cell **slots;
+	uint32_t found;
+	uint32_t kept;
+	uint32_t step;
+	int status;
+
+	/* An empty range changes nothing. */
+	if (count == 0)
+		return 0;
+	slots = calloc(count, sizeof(*slots));
+	if (slots == NULL)
+		return ENOMEM;
+
+	/* One walk from the index finds the options to take. */
+	found = 0;
+	option = select_option_at(select, index);
+	while (option != NULL && found < count) {
+		slots[found] = &option->cell;
+		found++;
+		option = dom_select_option_next(select, option);
+	}
+
+	/* Each is kept while the ones before it leave. */
+	status = 0;
+	kept = 0;
+	while (kept < found && status == 0) {
+		status = vm_heap_add_root(realm->heap, &slots[kept]);
+		if (status == 0)
+			kept++;
+	}
+	for (step = 0; step < kept && status == 0; step++) {
+		option = (struct dom_node *)slots[step];
+		if (option->parent != NULL)
+			status = select_drop(realm, option);
+	}
+
+	/* The roots go in the reverse order they were added. */
+	while (kept > 0) {
+		kept--;
+		vm_heap_remove_root(realm->heap, &slots[kept]);
+	}
+	free(slots);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the options found have left their parents. */
 	return 0;
 }
 
