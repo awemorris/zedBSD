@@ -8,15 +8,37 @@
 /*
  * Full-screen screenshot capture triggered by Shift+Super+S: requests a
  * composed frame, copies the swapchain image via Vulkan transfer readback
- * into a host-visible buffer, and writes an 8-bit RGB PNG on a detached
- * worker thread.
+ * into a host-visible buffer, and writes an 8-bit RGB PNG on a thread of
+ * its own.
+ *
+ * The picture is kept as ~/Pictures/screenshot-DATE-TIME.png (in /tmp
+ * without a HOME) and, for tools that want the latest one, as
+ * /tmp/keiland-screenshot.png, which the next screenshot replaces.  It is
+ * the desktop's own display (the output the system bar is on); a further
+ * display with a desktop of its own is not in it.  The lock screen and the
+ * login screen take the key themselves, so neither can be captured.
+ *
+ * A notification says how it went: the file it was saved as, or that it
+ * was not saved and why.  Only the first file counts as saved; when only
+ * the copy in /tmp could be written, the notification says it was not
+ * saved and where the copy is.  It is posted after the picture was copied
+ * from the frame, so a screenshot never shows its own notification, and it
+ * follows the rules of every notification (notify-popup.c): it goes to the
+ * log unseen while the screen is locked and under a fullscreen window.
+ *
+ * The thread is a lane (lane.h) that starts with the first screenshot and
+ * writes the pictures one at a time; it touches only its job, and the main
+ * thread takes the job back and posts the notification.
  */
 
 #include "kwl.h"
 #include "compose.h"
+#include "lane.h"
+#include "notify.h"
+
+#include <keiland/keiland.h>
 
 #include <errno.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +51,7 @@
 #define SCREENSHOT_RECORDED	2
 
 #define SCREENSHOT_STORED_MAX	65535U
+#define SCREENSHOT_LATEST_DIRECTORY	"/tmp"
 #define SCREENSHOT_LATEST_PATH	"/tmp/keiland-screenshot.png"
 #define SCREENSHOT_LATEST_TMP	"/tmp/keiland-screenshot.png.tmp"
 
@@ -41,16 +64,53 @@ struct screenshot_state {
 	uint32_t height;
 };
 
+/*
+ * One picture on its way to its files: the lane's job, the pixels copied
+ * from the frame (freed once encoded), the directory and the file it is
+ * kept as, and what the thread's work came to: the errno value of keeping
+ * it (0: saved) and that of the latest copy in /tmp.  The main thread makes
+ * it and frees it; the thread has it in between.
+ */
 struct screenshot_job {
+	struct kwl_lane_job lane;
 	uint8_t *pixels;
 	uint32_t width;
 	uint32_t height;
 	int bgr;
+	char directory[384];
 	char path[512];
+	int error;
+	int latest_error;
 };
 
 static struct screenshot_state screenshot = {
 	SCREENSHOT_IDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0U, 0U
+};
+
+/*
+ * The thread that encodes and writes the pictures, apart from the file I/O
+ * thread because one picture may take seconds and would hold back the
+ * settings and the programs started there.  Not started (all zero) until
+ * the first screenshot; only the main thread starts, feeds and stops it.
+ */
+static struct kwl_lane screenshot_lane;
+
+static void screenshot_run(struct kwl_lane_job *lane);
+static void screenshot_done(void *context, struct kwl_lane_job *lane);
+static void screenshot_drop(struct kwl_lane_job *lane);
+static void screenshot_submit(struct kwl_server *server, struct screenshot_job *job);
+static void screenshot_log(const struct screenshot_job *job);
+static void screenshot_tell_saved(struct kwl_server *server, const struct screenshot_job *job);
+static void screenshot_tell_failed(struct kwl_server *server, const char *reason);
+static void screenshot_reason(const struct screenshot_job *job, char *out, size_t out_size);
+static void screenshot_home_path(const char *path, char *out, size_t out_size);
+static int screenshot_vulkan_error(VkResult result);
+
+/* What the thread does with a picture, and what the main thread does after. */
+static const struct kwl_lane_ops screenshot_ops = {
+	screenshot_run,
+	screenshot_done,
+	screenshot_drop
 };
 
 static void
@@ -197,6 +257,9 @@ screenshot_write_file(
 	file = fopen(path, "wb");
 	if (file == NULL)
 		return errno;
+
+	/* A short write leaves its reason (a full disk) in errno; EIO stands for one that left none. */
+	errno = 0;
 	screenshot_put32(header, width);
 	screenshot_put32(header + 4U, height);
 	header[8] = 8U;
@@ -211,55 +274,272 @@ screenshot_write_file(
 		error = screenshot_chunk(file, "IDAT", stream, stream_size);
 	if (error == 0)
 		error = screenshot_chunk(file, "IEND", NULL, 0U);
-	if (fclose(file) != 0 && error == 0)
+	if (error != 0 && errno != 0)
+		error = errno;
+	errno = 0;
+	if (fclose(file) != 0 && error == 0) {
 		error = EIO;
+		if (errno != 0)
+			error = errno;
+	}
+
+	/* A picture cut short is not left behind as if it were one. */
+	if (error != 0)
+		(void)unlink(path);
 	return error;
 }
 
-static void *
-screenshot_worker(
-	void *argument)
+/* Encodes a picture and writes both of its files, on the lane's thread. */
+static void
+screenshot_run(
+	struct kwl_lane_job *lane)
 {
 	struct screenshot_job *job;
 	uint8_t *stream;
 	size_t stream_size;
+	int directory_error;
 	int error;
 
-	job = argument;
+	/* The picture as a PNG's data; its pixels are not needed after. */
+	job = (struct screenshot_job *)lane;
 	stream = NULL;
 	stream_size = 0U;
 	error = screenshot_encode_png(job->pixels, job->width, job->height, job->bgr, &stream, &stream_size);
 	free(job->pixels);
+	job->pixels = NULL;
 	if (error != 0) {
-		printf("KWL SCREENSHOT encode error=%d\n", error);
-		free(job);
-		return NULL;
+		job->error = error;
+		job->latest_error = error;
+		return;
 	}
 
+	/* The latest copy, which replaces the one before it whole. */
 	error = screenshot_write_file(SCREENSHOT_LATEST_TMP, job->width, job->height, stream, stream_size);
-	if (error == 0 && rename(SCREENSHOT_LATEST_TMP, SCREENSHOT_LATEST_PATH) != 0)
+	if (error == 0 && rename(SCREENSHOT_LATEST_TMP, SCREENSHOT_LATEST_PATH) != 0) {
 		error = errno;
-	if (error != 0)
 		(void)unlink(SCREENSHOT_LATEST_TMP);
-
-	if (job->path[0] != '\0') {
-		int saved_error = screenshot_write_file(job->path, job->width, job->height, stream, stream_size);
-		if (saved_error == 0) {
-			printf("KWL SCREENSHOT saved=%s latest=%s width=%u height=%u\n",
-			    job->path, SCREENSHOT_LATEST_PATH, job->width, job->height);
-		} else {
-			printf("KWL SCREENSHOT path=%s error=%d latest=%s latest_error=%d width=%u height=%u\n",
-			    job->path, saved_error, SCREENSHOT_LATEST_PATH, error, job->width, job->height);
-		}
-	} else {
-		printf("KWL SCREENSHOT latest=%s error=%d width=%u height=%u\n",
-		    SCREENSHOT_LATEST_PATH, error, job->width, job->height);
 	}
-	fflush(stdout);
+	job->latest_error = error;
 
+	/* The directory of the kept file, made when it is missing. */
+	directory_error = 0;
+	error = mkdir(job->directory, 0755);
+	if (error != 0 && errno != EEXIST)
+		directory_error = errno;
+
+	/* The kept file, which decides whether the screenshot is saved. */
+	job->error = screenshot_write_file(job->path, job->width, job->height, stream, stream_size);
 	free(stream);
+
+	/* A directory still missing says why it could not be made, which is the reason a person can act on. */
+	if (job->error == ENOENT && directory_error != 0)
+		job->error = directory_error;
+}
+
+/* Says how a written picture went, on the main thread, and frees its job. */
+static void
+screenshot_done(
+	void *context,
+	struct kwl_lane_job *lane)
+{
+	struct kwl_server *server;
+	struct screenshot_job *job;
+	char reason[KWL_NOTIFY_BODY_MAX + 1U];
+	char body[KWL_NOTIFY_BODY_MAX + 1U];
+
+	/* The log's line. */
+	server = context;
+	job = (struct screenshot_job *)lane;
+	screenshot_log(job);
+
+	/* Saved: the file's name. */
+	if (job->error == 0) {
+		screenshot_tell_saved(server, job);
+		free(job);
+		return;
+	}
+
+	/* Not saved: why, and where the copy is when that one was written (its directory only, so that a narrow board shows it whole). */
+	screenshot_reason(job, reason, sizeof(reason));
+	if (job->latest_error == 0) {
+		(void)kl_tr_format(body, sizeof(body), kl_tr("{1} A copy is in {2}."), reason, SCREENSHOT_LATEST_DIRECTORY, (const char *)NULL);
+		screenshot_tell_failed(server, body);
+	} else {
+		screenshot_tell_failed(server, reason);
+	}
 	free(job);
-	return NULL;
+}
+
+/* Frees a picture's job at the end of the session, when nobody is left to tell. */
+static void
+screenshot_drop(
+	struct kwl_lane_job *lane)
+{
+	struct screenshot_job *job;
+
+	/* The log still says how it went. */
+	job = (struct screenshot_job *)lane;
+	screenshot_log(job);
+	free(job->pixels);
+	free(job);
+}
+
+/* Gives a picture to the lane, which the first one starts; without the thread it is written here. */
+static void
+screenshot_submit(
+	struct kwl_server *server,
+	struct screenshot_job *job)
+{
+	int error;
+
+	/* The thread, once. */
+	if (!screenshot_lane.started) {
+		error = kwl_lane_start(&screenshot_lane, "screenshot", 1U, server->wake[1]);
+		if (error != 0) {
+			printf("KWL SCREENSHOT thread errno=%d the picture is written in the event loop\n", error);
+			screenshot_run(&job->lane);
+			screenshot_done(server, &job->lane);
+			return;
+		}
+	}
+
+	/* The thread has the picture until kwl_screenshot_take. */
+	kwl_lane_submit(&screenshot_lane, &job->lane, &screenshot_ops, 0U);
+}
+
+/* Logs what became of a picture's two files. */
+static void
+screenshot_log(
+	const struct screenshot_job *job)
+{
+	/* Saved, or the errno values of both files. */
+	if (job->error == 0) {
+		printf("KWL SCREENSHOT saved=%s latest=%s latest_error=%d width=%u height=%u\n",
+		       job->path,
+		       SCREENSHOT_LATEST_PATH,
+		       job->latest_error,
+		       job->width,
+		       job->height);
+	} else {
+		printf("KWL SCREENSHOT path=%s error=%d latest=%s latest_error=%d width=%u height=%u\n",
+		       job->path,
+		       job->error,
+		       SCREENSHOT_LATEST_PATH,
+		       job->latest_error,
+		       job->width,
+		       job->height);
+	}
+
+	/* The line is out before the next event is waited for. */
+	fflush(stdout);
+}
+
+/* Posts the notification of a saved screenshot, with the file it was saved as. */
+static void
+screenshot_tell_saved(
+	struct kwl_server *server,
+	const struct screenshot_job *job)
+{
+	char shown[sizeof(job->path)];
+
+	/* The file as a person writes it, from the home directory. */
+	screenshot_home_path(job->path, shown, sizeof(shown));
+	(void)kwl_notify_post_system(server, kl_tr("Screenshot saved"), shown, 0U);
+}
+
+/* Posts the notification of a screenshot that was not saved, with the reason. */
+static void
+screenshot_tell_failed(
+	struct kwl_server *server,
+	const char *reason)
+{
+	/* As any other of the compositor's own notifications. */
+	(void)kwl_notify_post_system(server, kl_tr("Screenshot not saved"), reason, 0U);
+}
+
+/* Words why a picture could not be kept. */
+static void
+screenshot_reason(
+	const struct screenshot_job *job,
+	char *out,
+	size_t out_size)
+{
+	int differs;
+	int error;
+
+	/* Without a HOME the file goes to /tmp: a refusal there is not the Pictures folder's, and takes the system's words. */
+	error = job->error;
+	differs = strcmp(job->directory, SCREENSHOT_LATEST_DIRECTORY);
+
+	/* The causes a person can do something about have words of their own. */
+	switch (error) {
+	case ENOMEM:
+		(void)snprintf(out, out_size, "%s", kl_tr("There is not enough memory."));
+		break;
+	case ENOSPC:
+	case EDQUOT:
+		(void)snprintf(out, out_size, "%s", kl_tr("The disk is full."));
+		break;
+	case EROFS:
+		(void)snprintf(out, out_size, "%s", kl_tr("The disk is read-only."));
+		break;
+	case EACCES:
+	case EPERM:
+		if (differs != 0) {
+			(void)snprintf(out, out_size, "%s", kl_tr("The Pictures folder cannot be written to."));
+			break;
+		}
+
+		/* Falls through to the system's words. */
+	default:
+		(void)kl_tr_format(out, out_size, kl_tr("Could not write the file ({1})."), strerror(error), (const char *)NULL);
+		break;
+	}
+}
+
+/* Shortens a path in the home directory to one that starts with a tilde; another path is copied. */
+static void
+screenshot_home_path(
+	const char *path,
+	char *out,
+	size_t out_size)
+{
+	const char *home;
+	size_t length;
+	int differs;
+
+	/* The home directory, when there is one. */
+	home = getenv("HOME");
+	length = 0U;
+	if (home != NULL)
+		length = strlen(home);
+
+	/* A path below it. */
+	if (length != 0U) {
+		differs = strncmp(path, home, length);
+		if (differs == 0 && path[length] == '/') {
+			(void)snprintf(out, out_size, "~%s", path + length);
+			return;
+		}
+	}
+
+	/* Any other. */
+	(void)snprintf(out, out_size, "%s", path);
+}
+
+/* Turns a failed Vulkan call into an errno value: ENOMEM for memory, EIO for the rest. */
+static int
+screenshot_vulkan_error(
+	VkResult result)
+{
+	/* The computer's memory or the GPU's. */
+	if (result == VK_ERROR_OUT_OF_HOST_MEMORY)
+		return ENOMEM;
+	if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY)
+		return ENOMEM;
+
+	/* Anything else. */
+	return EIO;
 }
 
 static void
@@ -311,7 +591,7 @@ screenshot_buffer(
 	result = vkCreateBuffer(compose->device, &create, NULL, &screenshot.buffer);
 	if (result != VK_SUCCESS) {
 		screenshot.buffer = VK_NULL_HANDLE;
-		return EIO;
+		return screenshot_vulkan_error(result);
 	}
 
 	vkGetBufferMemoryRequirements(compose->device, screenshot.buffer, &requirements);
@@ -336,36 +616,41 @@ screenshot_buffer(
 		result = vkBindBufferMemory(compose->device, screenshot.buffer, screenshot.memory, 0U);
 	if (result != VK_SUCCESS) {
 		screenshot_buffer_free(compose);
-		return EIO;
+		return screenshot_vulkan_error(result);
 	}
 	return 0;
 }
 
+/* Names the directory and the file a picture is kept as: by the time now, in ~/Pictures, or in /tmp without a HOME. */
 static void
 screenshot_build_path(
-	char *out,
-	size_t out_size)
+	struct screenshot_job *job)
 {
 	const char *home;
-	time_t now;
+	const struct tm *broken;
 	struct tm tm_now;
+	time_t now;
 	char stamp[32];
 
+	/* The local date and time, or the seconds when they cannot be had. */
 	now = time(NULL);
-	if (localtime_r(&now, &tm_now) == NULL)
-		snprintf(stamp, sizeof(stamp), "%llu", (unsigned long long)now);
-	else
-		strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm_now);
+	broken = localtime_r(&now, &tm_now);
+	if (broken == NULL) {
+		(void)snprintf(stamp, sizeof(stamp), "%llu", (unsigned long long)now);
+	} else {
+		(void)strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm_now);
+	}
 
+	/* The directory, which the thread makes when it is missing. */
 	home = getenv("HOME");
 	if (home != NULL && home[0] != '\0') {
-		char dir[384];
-		snprintf(dir, sizeof(dir), "%s/Pictures", home);
-		(void)mkdir(dir, 0755);
-		snprintf(out, out_size, "%s/screenshot-%s.png", dir, stamp);
-		return;
+		(void)snprintf(job->directory, sizeof(job->directory), "%s/Pictures", home);
+	} else {
+		(void)snprintf(job->directory, sizeof(job->directory), SCREENSHOT_LATEST_DIRECTORY);
 	}
-	snprintf(out, out_size, "/tmp/screenshot-%s.png", stamp);
+
+	/* The file in it. */
+	(void)snprintf(job->path, sizeof(job->path), "%s/screenshot-%s.png", job->directory, stamp);
 }
 
 int
@@ -380,18 +665,35 @@ kwl_screenshot_trigger(
 {
 	int error;
 
-	if (server == NULL || server->compose == NULL || server->compose->device == VK_NULL_HANDLE)
+	if (server == NULL)
 		return;
-	if (!server->compose->readback) {
-		printf("KWL SCREENSHOT error=unreadable\n");
+
+	/* No GPU to read from (it was lost and is not back). */
+	if (server->compose == NULL || server->compose->device == VK_NULL_HANDLE) {
+		printf("KWL SCREENSHOT error=no-device\n");
+		screenshot_tell_failed(server, kl_tr("The screen could not be read."));
 		return;
 	}
+
+	/* A display whose images cannot be copied from. */
+	if (!server->compose->readback) {
+		printf("KWL SCREENSHOT error=unreadable\n");
+		screenshot_tell_failed(server, kl_tr("This display cannot be captured."));
+		return;
+	}
+
+	/* One asked for already is on its way, and says itself how it went. */
 	if (screenshot.stage != SCREENSHOT_IDLE)
 		return;
 
 	error = screenshot_buffer(server->compose);
 	if (error != 0) {
 		printf("KWL SCREENSHOT error=buffer errno=%d\n", error);
+		if (error == ENOMEM) {
+			screenshot_tell_failed(server, kl_tr("There is not enough memory."));
+		} else {
+			screenshot_tell_failed(server, kl_tr("The screen could not be read."));
+		}
 		return;
 	}
 
@@ -467,10 +769,7 @@ kwl_screenshot_complete(
 	void *map;
 	VkResult result;
 	VkFormat format;
-	pthread_t thread;
-	pthread_attr_t attr;
 	int bgr;
-	int error;
 
 	if (screenshot.stage != SCREENSHOT_RECORDED)
 		return;
@@ -480,6 +779,7 @@ kwl_screenshot_complete(
 	if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB &&
 	    format != VK_FORMAT_B8G8R8A8_UNORM && format != VK_FORMAT_B8G8R8A8_SRGB) {
 		printf("KWL SCREENSHOT error=format %d\n", (int)format);
+		screenshot_tell_failed(server, kl_tr("This display cannot be captured."));
 		return;
 	}
 	bgr = (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB);
@@ -487,6 +787,7 @@ kwl_screenshot_complete(
 	result = vkMapMemory(server->compose->device, screenshot.memory, 0U, screenshot.size, 0U, &map);
 	if (result != VK_SUCCESS) {
 		printf("KWL SCREENSHOT error=map %d\n", (int)result);
+		screenshot_tell_failed(server, kl_tr("The screen could not be read."));
 		return;
 	}
 
@@ -500,6 +801,7 @@ kwl_screenshot_complete(
 			free(job);
 		}
 		printf("KWL SCREENSHOT error=nomem\n");
+		screenshot_tell_failed(server, kl_tr("There is not enough memory."));
 		return;
 	}
 
@@ -508,23 +810,53 @@ kwl_screenshot_complete(
 	job->width = screenshot.width;
 	job->height = screenshot.height;
 	job->bgr = bgr;
-	screenshot_build_path(job->path, sizeof(job->path));
+	screenshot_build_path(job);
 
-	if (pthread_attr_init(&attr) == 0) {
-		(void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-		error = pthread_create(&thread, &attr, screenshot_worker, job);
-		(void)pthread_attr_destroy(&attr);
-		if (error == 0)
-			return;
-	}
-	(void)screenshot_worker(job);
+	/* The thread writes it; kwl_screenshot_take says how it went. */
+	screenshot_submit(server, job);
 }
 
+/*
+ * Takes the pictures the thread has written, on the event loop's thread
+ * after its wake pipe, and posts a notification for each.
+ */
+void
+kwl_screenshot_take(
+	struct kwl_server *server)
+{
+	/* Nothing before the first screenshot. */
+	(void)kwl_lane_take(&screenshot_lane, server);
+}
+
+/*
+ * Lets go of what the capture holds of the GPU, before the device goes
+ * (the GPU's loss or the end of the session).  A screenshot whose frame
+ * did not come is told as failed.
+ */
 void
 kwl_screenshot_close(
 	struct kwl_server *server)
 {
+	/* The buffer the frame is copied to. */
 	if (server != NULL && server->compose != NULL)
 		screenshot_buffer_free(server->compose);
+
+	/* The one asked for will not be taken. */
+	if (server != NULL && screenshot.stage != SCREENSHOT_IDLE) {
+		printf("KWL SCREENSHOT error=closed\n");
+		screenshot_tell_failed(server, kl_tr("The screen could not be read."));
+	}
 	screenshot.stage = SCREENSHOT_IDLE;
+}
+
+/*
+ * Ends the thread at the end of the session, after the event loop: the
+ * pictures given to it are written first, and nobody is told of them.
+ */
+void
+kwl_screenshot_finish(void)
+{
+	/* Every picture is in its file, then the thread ends. */
+	kwl_lane_wait(&screenshot_lane);
+	kwl_lane_stop(&screenshot_lane);
 }
