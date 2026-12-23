@@ -6606,7 +6606,10 @@ atomic_rmw_operation(
 	return 0;
 }
 
-/* Steps a value of an atomic floating type or _Bool by one for ++ and -- and returns the new value. */
+/*
+ * Steps a value of an atomic object by one for ++ and -- and returns the new value: a floating value, a _Bool, or an integer of a
+ * size that is not lock-free (a 128-bit one).
+ */
 static struct ir_operand
 atomic_step_value(
 	struct fe_irgen *gen,
@@ -6633,6 +6636,16 @@ atomic_step_value(
 			op = IR_FADD;
 
 		updated = emit_binary(gen, op, ir_type, old, one);
+		return updated;
+	}
+
+	/* An integer that is not a _Bool moves by one in its own type. */
+	if (type->kind != FE_TY_BOOL) {
+		op = IR_SUB;
+		if (is_increment != 0)
+			op = IR_ADD;
+
+		updated = emit_binary(gen, op, ir_type, old, ir_opd_imm(1));
 		return updated;
 	}
 

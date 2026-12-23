@@ -316,6 +316,7 @@ static void clear_function_attrs(struct fe_attrs *attrs);
 static int skip_operand(struct fe_ctx *ctx);
 static int parse_constant_expression(struct fe_ctx *ctx, const char *what, struct fe_expr **expr);
 static int evaluate_constant(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
+static int evaluate_condition(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
 static void skip_initializer(struct fe_ctx *ctx);
 static void skip_to_close_paren(struct fe_ctx *ctx);
 static int expect_semicolon(struct fe_ctx *ctx);
@@ -6164,7 +6165,7 @@ parse_static_assert(
 		return -1;
 	}
 
-	known = evaluate_constant(ctx, expr, "static assertion", &value);
+	known = evaluate_condition(ctx, expr, "static assertion", &value);
 	if (known < 0) {
 		skip_declaration(ctx);
 		return -1;
@@ -8014,6 +8015,36 @@ evaluate_constant(
 		return -1;
 
 	/* Succeeded: the value is known. */
+	return 1;
+}
+
+/*
+ * Gets the truth of a condition read by parse_constant_expression: 1 with *value 0 or nonzero, 0 unevaluated, -1 after a
+ * diagnostic.  Only whether it is zero matters, so a 128-bit value needs no narrowing.
+ */
+static int
+evaluate_condition(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	const char *what,
+	uint64_t *value)
+{
+	int is_true;
+	int status;
+
+	/* The syntax-only mode knows only the literals. */
+	if (ctx->options->syntax_only != 0) {
+		status = evaluate_constant(ctx, expr, what, value);
+		return status;
+	}
+
+	/* Otherwise the whole value decides, in both halves. */
+	status = fe_const_truth(ctx, expr, what, &is_true);
+	if (status == 0)
+		return -1;
+
+	/* Succeeded: the truth is known. */
+	*value = (uint64_t)is_true;
 	return 1;
 }
 

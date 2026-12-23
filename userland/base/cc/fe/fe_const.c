@@ -51,6 +51,7 @@ static int eval_conditional(struct fe_ctx *ctx, const struct fe_expr *expr, enum
 static int eval_logical(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int eval_compare(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int is_error_value(const struct fe_ctx *ctx, const struct fe_expr *expr);
+static int integral_constant(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, struct fe_const *constant, struct fe_expr **typed_expr);
 static int set_int(struct fe_ctx *ctx, struct fe_const *value, const struct fe_type *type, uint64_t bits);
 static int set_int128(struct fe_const *value, const struct fe_type *type, struct zc_int128 number);
 static struct zc_int128 const_int128(const struct fe_const *value);
@@ -141,7 +142,8 @@ fe_const_eval(
  *
  * Returns 1 with the value sign- or zero-extended from its type's width, or
  * 0 after an error has been reported: either the one the typing or the
- * folding gave, or "<what> is not an integer constant expression".
+ * folding gave, "<what> is not an integer constant expression", or
+ * "<what> is too large" for a 128-bit value that 64 bits do not hold.
  *
  * Procedure referenced: [C90] 6.4 (constant expressions).
  */
@@ -154,47 +156,11 @@ fe_const_int(
 {
 	struct fe_expr *typed;
 	struct fe_const constant;
-	unsigned long errors_before;
-	int is_integer;
-	int is_error;
 	int status;
 
-	errors_before = ctx->diag->error_count;
-
-	/* Types the expression, unless the caller already did. */
-	typed = expr;
-	if (expr->type == NULL)
-		typed = fe_sema_full_expr(ctx, expr);
-
-	/* An expression that was already reported has nothing more to say. */
-	is_error = is_error_value(ctx, typed);
-	if (is_error != 0) {
-		*value = 0;
-		return 0;
-	}
-
-	/* Folds the tree as an integral constant expression. */
-	status = fe_const_eval(ctx, typed, FE_CONST_INTEGRAL, &constant);
-
-	/* An error found while folding has been reported already. */
-	if (status < 0) {
-		*value = 0;
-		return 0;
-	}
-
-	/* A tree that is not constant is reported here, unless the typing already complained about it. */
+	/* Folds the expression; an error has been reported already. */
+	status = integral_constant(ctx, expr, what, &constant, &typed);
 	if (status == 0) {
-		if (ctx->diag->error_count == errors_before)
-			zc_error(ctx->diag, &typed->loc, "%s is not an integer constant expression", what);
-
-		*value = 0;
-		return 0;
-	}
-
-	/* Only an integral value is an integral constant. */
-	is_integer = fe_type_is_integer(constant.type);
-	if (constant.kind != FE_CONST_INT || is_integer == 0) {
-		zc_error(ctx->diag, &typed->loc, "%s is not an integer constant expression", what);
 		*value = 0;
 		return 0;
 	}
@@ -208,6 +174,40 @@ fe_const_int(
 
 	/* Succeeded: the value, already wrapped to the width of its type. */
 	*value = constant.bits;
+	return 1;
+}
+
+/*
+ * Evaluates the condition of an integral constant expression and tells whether it is not zero, at any width.
+ *
+ * Returns 1 with *is_true 0 or 1, or 0 after an error has been reported.  Unlike fe_const_int it accepts a 128-bit value that 64
+ * bits do not hold, since only its being zero matters.
+ */
+int
+fe_const_truth(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	const char *what,
+	int *is_true)
+{
+	struct fe_expr *typed;
+	struct fe_const constant;
+	int is_zero;
+	int status;
+
+	*is_true = 0;
+
+	/* Folds the expression; an error has been reported already. */
+	status = integral_constant(ctx, expr, what, &constant, &typed);
+	if (status == 0)
+		return 0;
+
+	/* Both halves count. */
+	is_zero = fe_const_is_zero(&constant);
+	if (is_zero == 0)
+		*is_true = 1;
+
+	/* Succeeded: the truth of the condition. */
 	return 1;
 }
 
@@ -662,6 +662,67 @@ eval_compare(
 	/* Succeeded: 1 when the comparison holds. */
 	status = set_int(ctx, value, expr->type, bits);
 	return status;
+}
+
+/*
+ * Types and folds an integral constant expression: 1 with the integer constant and the typed tree, or 0 after an error has been
+ * reported.
+ */
+static int
+integral_constant(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	const char *what,
+	struct fe_const *constant,
+	struct fe_expr **typed_expr)
+{
+	struct fe_expr *typed;
+	unsigned long errors_before;
+	int is_integer;
+	int is_error;
+	int status;
+
+	errors_before = ctx->diag->error_count;
+
+	/* Types the expression, unless the caller already did. */
+	typed = expr;
+	if (expr->type == NULL)
+		typed = fe_sema_full_expr(ctx, expr);
+
+	/* An expression that was already reported has nothing more to say. */
+	is_error = is_error_value(ctx, typed);
+	if (is_error != 0) {
+		memset(constant, 0, sizeof(*constant));
+		constant->kind = FE_CONST_NONE;
+		*typed_expr = typed;
+		return 0;
+	}
+
+	/* Folds the tree as an integral constant expression. */
+	status = fe_const_eval(ctx, typed, FE_CONST_INTEGRAL, constant);
+
+	/* An error found while folding has been reported already. */
+	if (status < 0)
+		return 0;
+
+	/* A tree that is not constant is reported here, unless the typing already complained about it. */
+	if (status == 0) {
+		if (ctx->diag->error_count == errors_before)
+			zc_error(ctx->diag, &typed->loc, "%s is not an integer constant expression", what);
+
+		return 0;
+	}
+
+	/* Only an integral value is an integral constant. */
+	is_integer = fe_type_is_integer(constant->type);
+	if (constant->kind != FE_CONST_INT || is_integer == 0) {
+		zc_error(ctx->diag, &typed->loc, "%s is not an integer constant expression", what);
+		return 0;
+	}
+
+	/* Succeeded: the constant is an integer. */
+	*typed_expr = typed;
+	return 1;
 }
 
 /* Tells whether expr is the stand-in node the semantic checks leave after an error. */

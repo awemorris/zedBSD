@@ -1602,6 +1602,14 @@ int fe_const_eval(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_
 int fe_const_int(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
 
 /*
+ * Evaluates the condition of an integral constant expression and tells
+ * whether it is not zero, at any width.
+ *
+ * Returns 1 with *is_true 0 or 1; 0 after an error.
+ */
+int fe_const_truth(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, int *is_true);
+
+/*
  * Tells whether an integer constant is zero, in both halves: 1 or 0.
  */
 int fe_const_is_zero(const struct fe_const *value);

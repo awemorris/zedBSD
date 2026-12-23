@@ -2601,6 +2601,8 @@ functions of
 .I libzedbsd-builtins.a
 such as
 .BR __divti3 .
+A pointer converted to one of these types is zero-extended, as Clang does it;
+GCC extends its sign.
 .TP
 .B "a statement expression"
 A compound statement in parentheses, used as an expression:

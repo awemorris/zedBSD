@@ -103,6 +103,7 @@ static void test_int128_types(void);
 static void test_int128_refused(void);
 static void test_int128_static_images(void);
 static void test_int128_programs(void);
+static void test_int128_atomics(void);
 static void test_int128_call_abi(void);
 static void test_int128_varargs(void);
 static void test_int128_runtime_calls(void);
@@ -597,7 +598,12 @@ test_int128_types(void)
 		"_Static_assert((__int128)1 << 100 > 0, \"\");\n"
 		"_Static_assert(((unsigned __int128)-1 >> 127) == 1, \"\");\n"
 		"_Static_assert((((__int128)-7 * 3) >> 1) == -11, \"\");\n"
-		"_Static_assert(((unsigned __int128)1 << 64) / 3 == 0x5555555555555555ULL, \"\");\n"
+		"_Static_assert(((unsigned __int128)1 << 64) / 3 == 0x5555555555555555ULL, \"\");\n",
+		/* an assertion only asks whether the condition is zero, so a value beyond 64 bits holds */
+		"_Static_assert((unsigned __int128)1 << 127, \"\");\n"
+		"_Static_assert((__int128)1 << 64, \"\");\n"
+		"constexpr __int128 k = (__int128)1 << 100;\n"
+		"_Static_assert(k, \"\");\n"
 	};
 	struct fe_test_unit unit;
 	unsigned long found;
@@ -609,6 +615,12 @@ test_int128_types(void)
 	for (index = 0; index < sizeof(sources) / sizeof(sources[0]); index++) {
 		for (target = 0; target < TARGET_COUNT; target++)
 			check_source(target_names[target], sources[index], 0, NULL);
+	}
+
+	/* A 128-bit condition whose two halves are zero fails: bit 127 shifted out, and a difference of equal values. */
+	for (target = 0; target < TARGET_COUNT; target++) {
+		check_source(target_names[target], "_Static_assert((unsigned __int128)1 << 127 << 1, \"\");\n", 1, "static assertion failed");
+		check_source(target_names[target], "_Static_assert(((__int128)1 << 64) - ((__int128)1 << 64), \"\");\n", 1, "static assertion failed");
 	}
 
 	/* The other targets refuse the keyword. */
@@ -747,6 +759,61 @@ test_int128_programs(void)
 	/* 7th and later integer arguments, with 128-bit ones among them: 1 + 2 + ... + 8 = 36. */
 	check_run("__int128 sum(int a, int b, int c, int d, int e, __int128 f, long g, __int128 h) { return a + b + c + d + e + f + g + h; }\n"
 	    "int main(void) { return (int)sum(1, 2, 3, 4, 5, 6, 7, 8); }\n", 36);
+}
+
+/*
+ * Runs programs that read, write and step _Atomic 128-bit objects, on the three targets.
+ *
+ * A 16-byte object is not lock-free, so the compiler calls the generic atomic
+ * functions; the program defines them itself, as they behave in one thread.
+ */
+static void
+test_int128_atomics(void)
+{
+	/* The generic functions of the atomic library (load, store and compare-exchange of n bytes). */
+	static const char *const runtime[] = {
+		"typedef __int128 T; typedef unsigned __int128 U;\n"
+		"static void copy(void *to, const void *from, unsigned long n) { char *t = to; const char *f = from; while (n--) *t++ = *f++; }\n"
+		"void __atomic_load(unsigned long n, void *object, void *result, int order) { copy(result, object, n); }\n"
+		"void __atomic_store(unsigned long n, void *object, void *value, int order) { copy(object, value, n); }\n",
+		"_Bool __atomic_compare_exchange(unsigned long n, void *object, void *expected, void *desired, int success, int failure) {\n"
+		"  char *o = object; char *e = expected; unsigned long i;\n"
+		"  for (i = 0; i < n; i++) if (o[i] != e[i]) { copy(expected, object, n); return 0; }\n"
+		"  copy(object, desired, n); return 1; }\n"
+	};
+	/* ++ and -- across the boundary of the halves, with the value of each form used and unused: the exit status names the step that failed. */
+	static const char *const steps =
+		"static _Atomic T x;\n"
+		"int main(void) { const T top = (T)1 << 64; T v;\n"
+		"  x = top - 1; if (x != top - 1) return 1;\n"
+		"  v = x++; if (v != top - 1 || x != top) return 2;\n"
+		"  v = ++x; if (v != top + 1 || x != top + 1) return 3;\n"
+		"  v = x--; if (v != top + 1 || x != top) return 4;\n"
+		"  v = --x; if (v != top - 1 || x != top - 1) return 5;\n"
+		"  x++; ++x; x--; --x; if (x != top - 1) return 6;\n"
+		"  return 0; }\n";
+	/* The compound assignments, and -- of an unsigned 0, which wraps to 2^128 - 1. */
+	static const char *const compounds =
+		"static _Atomic T x; static _Atomic U u;\n"
+		"int main(void) { const T top = (T)1 << 64; T v; U w;\n"
+		"  x = top - 1; v = (x += 3); if (v != top + 2 || x != top + 2) return 1;\n"
+		"  x -= 2; x *= 5; if (x != (T)5 << 64) return 2;\n"
+		"  x >>= 64; x <<= 100; if (x != (T)5 << 100) return 3;\n"
+		"  x |= 3; x ^= 1; x &= ~(T)1; if (x != (((T)5 << 100) | 2)) return 4;\n"
+		"  w = u--; if (w != 0 || u != (U)-1) return 5;\n"
+		"  w = ++u; if (w != 0 || u != 0) return 6;\n"
+		"  return 0; }\n";
+	static char program[2048];
+
+	strcpy(program, runtime[0]);
+	strcat(program, runtime[1]);
+	strcat(program, steps);
+	check_run(program, 0);
+
+	strcpy(program, runtime[0]);
+	strcat(program, runtime[1]);
+	strcat(program, compounds);
+	check_run(program, 0);
 }
 
 /*
@@ -974,6 +1041,7 @@ main(void)
 	test_int128_refused();
 	test_int128_static_images();
 	test_int128_programs();
+	test_int128_atomics();
 	test_int128_call_abi();
 	test_int128_varargs();
 	test_int128_runtime_calls();
