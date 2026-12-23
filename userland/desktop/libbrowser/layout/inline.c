@@ -4423,7 +4423,7 @@ inline_shift(
 			shift = -layout_from_px(style->vertical_offset.value);
 		} else if (style->vertical_offset.unit == CSS_UNIT_PERCENT) {
 			inline_line_height(tree, style, &line_above, &line_below);
-			shift = -layout_percent((line_above + line_below), style->vertical_offset.value, 0.0f);
+			shift = -layout_percent((line_above + line_below), style->vertical_offset.value, style->vertical_offset.offset);
 		}
 
 		/* The shift is found. */

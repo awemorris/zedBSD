@@ -15750,7 +15750,8 @@ cascade_apply(
 			style->vertical_align = value->keyword;
 		} else {
 			style->vertical_align = CSS_VALIGN_LENGTH;
-			style->vertical_offset = cascade_length(engine, value, style->font_size);
+			/* The percentages are of the element's own line height, which min(), max() and clamp() compare too. */
+			style->vertical_offset = cascade_length_on(engine, value, style->font_size, engine->work.line_px);
 		}
 
 		/* The alignment is set. */
