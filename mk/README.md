@@ -480,7 +480,7 @@ A rule that links or builds an output and then runs a check on it writes to `$@.
 | Tool | Contents |
 |---|---|
 | `zedbuild.py` | Helpers shared by the scripts above |
-| `release/` | Tools for releases: the nightly package (`zedbsd-nightly.mk` is used on its own and the top-level `Makefile` does not read it), the license inventory (`license-inventory.py`, `license-components.json`), uploading to R2 (`r2.py`), the split of the installer's system payload into the kernel's and the root file system's tarballs (`split-system-payload.py`) and tag checks (`release-tag.py`) |
+| `release/` | Tools for releases: the nightly package (`zedbsd-nightly.mk` is used on its own and the top-level `Makefile` does not read it), the license inventory (`license-inventory.py`, `license-components.json`), uploading to R2 and deleting its old nightly and UAT releases (`r2.py`), the split of the installer's system payload into the kernel's and the root file system's tarballs (`split-system-payload.py`) and tag checks (`release-tag.py`) |
 
 `tools/` directories inside platform directories: `platform-rpi4/tools/make-rpi4-config.py` (generates `config.txt` to
 match the options), and `platform-vf2/tools/` (`make-vf2-hdd-image.py`, `check-vf2-hdd-image.py`,
