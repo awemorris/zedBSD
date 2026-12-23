@@ -62,6 +62,10 @@ const char css_user_agent_sheet[] =
 	"col { display: table-column; }\n"
 	"colgroup { display: table-column-group; }\n"
 	"table { border-spacing: 2px; border-collapse: separate; box-sizing: border-box; }\n"
+	/* A table's border attribute (its width is a hint of the attribute's value) gives its cells thin edges too, unless it is 0. */
+	"table[border] { border-style: outset; }\n"
+	"table[border]:not([border='0']) > :is(thead, tbody, tfoot) > tr > :is(td, th),"
+	" table[border]:not([border='0']) > tr > :is(td, th) { border: 1px inset; }\n"
 	"thead, tbody, tfoot { vertical-align: middle; }\n"
 	"tr, td, th { vertical-align: inherit; }\n"
 	"th { text-align: center; }\n"
