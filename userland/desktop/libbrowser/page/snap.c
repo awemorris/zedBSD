@@ -40,6 +40,7 @@ static const struct layout_box *snap_scroller_box(struct page *page, const struc
 static int snap_begin(struct page *page, struct dom_node *scroller);
 static void snap_end(struct page *page);
 static int snap_hold(double at, double *next, double low, double high);
+static void snap_reach(double *value, double at, double low, double high);
 static double snap_glide(double velocity, double speed);
 static int snap_move(struct page *page, struct dom_element *element, double zoom, const struct layout_snap_answer *answer, int kind, double input_at);
 
@@ -173,8 +174,8 @@ page_snap_release(
 	}
 	(void)snap_hold(state.x, &query.x, run.low_x, run.high_x);
 	(void)snap_hold(state.y, &query.y, run.low_y, run.high_y);
-	page_scroll_clamp(&query.x, state.low_x, state.high_x);
-	page_scroll_clamp(&query.y, state.low_y, state.high_y);
+	snap_reach(&query.x, state.x, state.low_x, state.high_x);
+	snap_reach(&query.y, state.y, state.low_y, state.high_y);
 
 	/*
 	 * A glide goes on to a position the way it goes; fingers that rested take the nearest.  An axis that the run and
@@ -195,6 +196,12 @@ page_snap_release(
 	next_y = answer.y;
 	page_scroll_clamp(&next_x, run.low_x < state.x ? run.low_x : state.x, run.high_x > state.x ? run.high_x : state.x);
 	page_scroll_clamp(&next_y, run.low_y < state.y ? run.low_y : state.y, run.high_y > state.y ? run.high_y : state.y);
+
+	/* An axis the person cannot move stays where it is. */
+	if (!(state.high_x > state.low_x))
+		next_x = state.x;
+	if (!(state.high_y > state.low_y))
+		next_y = state.y;
 	next_x /= zoom;
 	next_y /= zoom;
 	if (next_x == element->scroll_x && next_y == element->scroll_y)
@@ -248,8 +255,8 @@ page_snap_key(
 	memset(&query, 0, sizeof(query));
 	query.x = state.x + delta_x;
 	query.y = state.y + delta_y;
-	page_scroll_clamp(&query.x, state.low_x, state.high_x);
-	page_scroll_clamp(&query.y, state.low_y, state.high_y);
+	snap_reach(&query.x, state.x, state.low_x, state.high_x);
+	snap_reach(&query.y, state.y, state.low_y, state.high_y);
 	query.from_x = state.x;
 	query.from_y = state.y;
 	query.axes = 3U;
@@ -495,6 +502,27 @@ snap_hold(
 
 	/* Succeeded: it was held. */
 	return 1;
+}
+
+/*
+ * Holds the place one axis wants within the range the person may scroll; an axis with none keeps the place it is at
+ * (a script may have scrolled it where the person cannot).
+ */
+static void
+snap_reach(
+	double *value,
+	double at,
+	double low,
+	double high)
+{
+	/* Nothing to move along. */
+	if (!(high > low)) {
+		*value = at;
+		return;
+	}
+
+	/* Held within the range. */
+	page_scroll_clamp(value, low, high);
 }
 
 /* How far a glide at speed goes along the axis of one part of its velocity (the friction is shared by the axes). */

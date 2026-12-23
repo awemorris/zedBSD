@@ -584,6 +584,8 @@ struct page_scroll_motion {
 	double to_x;
 	double to_y;
 	double start;
+	/* When a motion that has not stepped yet was asked for. */
+	double began;
 	double input_at;
 	double velocity_x;
 	double velocity_y;
@@ -1524,7 +1526,6 @@ int page_click_follow(struct page *page, int x, int y, int frames_only, int *han
 int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
 int page_mouse_click(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_focus_pressable(struct page *page);
-int page_focus_scrolls_around(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
 int page_needs_paint(const struct page *page);
 int page_paint_kept(const struct page *page);
@@ -1777,6 +1778,7 @@ struct page_scroll_state {
 	double height;
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
+int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 /* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, and a script's places put on one. */
 int page_snap_limit(struct page *page, struct dom_node *scroller, const struct page_scroll_state *state, double *next_x, double *next_y);
 int page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);

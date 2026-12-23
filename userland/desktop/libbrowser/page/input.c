@@ -96,6 +96,7 @@ static const struct input_scroll_key input_scroll_keys[] = {
 };
 
 static struct dom_node *input_key_target(struct page *page);
+static int input_scrolls_around(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static struct dom_document *input_focus_document(struct page *page);
 static int input_shown(struct page *page, const struct dom_node *node);
@@ -2450,8 +2451,8 @@ input_scroll_shown_touch(
  * Tells whether a key's scroll starts at what has the keys, in the scrollers around it: not from an input of any kind, a
  * textarea or what is edited, whose keys scroll the page (as Chromium does).
  */
-int
-page_focus_scrolls_around(
+static int
+input_scrolls_around(
 	struct page *page)
 {
 	struct dom_node *target;
@@ -2604,12 +2605,17 @@ page_scroll_step(
 	struct dom_node *scroller;
 	double delta_x;
 	double delta_y;
+	int around;
 	int moved;
 	int way;
 
-	/* What has the keys: the focused element, or the body. */
-	if (node == NULL)
+	/* What has the keys: the focused element, or the body, unless its keys are the page's. */
+	if (node == NULL) {
+		around = input_scrolls_around(page);
+		if (!around)
+			return 0;
 		node = input_key_target(page);
+	}
 	if (node == NULL)
 		return 0;
 

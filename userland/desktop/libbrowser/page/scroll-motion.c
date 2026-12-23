@@ -24,8 +24,9 @@
 #define MOTION_OMEGA	16.0
 #define MOTION_NEAR	0.5
 
-/* The start of a motion whose first step has not come yet. */
+/* The start of a motion whose first step has not come yet, and the most of the way (milliseconds) its first step counts from. */
 #define MOTION_NOT_STARTED	(-1.0)
+#define MOTION_FIRST_STEP	16.0
 
 /* The longest a spring runs (seconds), and the pause (milliseconds) under which a wheel's next input is of the same run. */
 #define MOTION_LONGEST	2.0
@@ -86,6 +87,7 @@ page_scroll_motion_to(
 	motion->to_x = x;
 	motion->to_y = y;
 	motion->start = start;
+	motion->began = page->now;
 	motion->input_at = input_at;
 	motion->velocity_x = 0.0;
 	motion->velocity_y = 0.0;
@@ -170,6 +172,7 @@ page_scroll_motion_step(
 	double elapsed;
 	double x;
 	double y;
+	double waited;
 	int done;
 
 	/* The element under way, if it can still scroll. */
@@ -180,10 +183,17 @@ page_scroll_motion_step(
 		return 0;
 	}
 
-	/* The first step starts the time, so that what held the page up before it does not eat the way. */
+	/*
+	 * The first step starts the time, at most a frame's worth back: what held the page up before it does not eat the
+	 * way, and a finger's glide goes on at once.
+	 */
 	if (page->motion.start == MOTION_NOT_STARTED) {
-		page->motion.start = now;
-		return 1;
+		waited = now - page->motion.began;
+		if (waited > MOTION_FIRST_STEP)
+			waited = MOTION_FIRST_STEP;
+		if (waited < 0.0)
+			waited = 0.0;
+		page->motion.start = now - waited;
 	}
 
 	/* Where it is at this time, within what the scroller scrolls over now. */
@@ -295,8 +305,8 @@ motion_keep_in_range(
 	int ranged;
 	int out;
 
-	/* The range as it is laid out now; an element with none is left as it is. */
-	ranged = page_user_scroll_range(&page->layout, element, &state);
+	/* The range as it is laid out now, with a hidden axis's (a script's scroll moves it); an element with none is left as it is. */
+	ranged = page_script_scroll_range(&page->layout, element, &state);
 	if (!ranged || !(state.zoom > 0.0))
 		return 0;
 

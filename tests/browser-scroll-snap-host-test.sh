@@ -270,6 +270,71 @@ into();
 </script>
 PAGE
 
+# Smooth scrolls of axes the person cannot move (overflow hidden): a script moves them, and no other axis is lost.
+cat > "$work/pages/hidden.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}.s{width:300px;height:200px}.w{width:3000px;height:3000px}
+.c{flex:none;width:300px;height:100px;scroll-snap-align:start}</style>
+<div class="s" id="h" style="overflow:hidden"><div class="w"></div></div>
+<div class="s" id="held" style="overflow:hidden"><div class="w"></div></div>
+<div class="s" id="down" style="overflow-x:hidden;overflow-y:auto"><div class="w"></div></div>
+<div class="s" id="across" style="overflow-x:auto;overflow-y:hidden"><div class="w"></div></div>
+<div class="s" id="snap" style="overflow:hidden;scroll-snap-type:x mandatory;display:flex"><div class="c"></div><div class="c"></div><div class="c"></div></div>
+<script>
+var $ = function (i) { return document.getElementById(i); };
+var cases = [
+	['h', function () { $('h').scrollTo({left: 500, behavior: 'smooth'}); }],
+	['held', function () { $('held').scrollLeft = 500; $('held').scrollTo({left: 900, behavior: 'smooth'}); }],
+	['down', function () { $('down').scrollLeft = 100; $('down').scrollTo({top: 500, behavior: 'smooth'}); }],
+	['across', function () { $('across').scrollBy({top: 300, behavior: 'smooth'}); }],
+	['snap', function () { $('snap').scrollBy({left: 300, behavior: 'smooth'}); }]];
+function next(i) {
+	if (i === cases.length)
+		return;
+	cases[i][1]();
+	setTimeout(function () {
+		var e = $(cases[i][0]);
+		console.log('SC ' + cases[i][0] + ' ' + e.scrollLeft + ',' + e.scrollTop);
+		next(i + 1);
+	}, 1200);
+}
+next(0);
+</script>
+PAGE
+
+# A scroller that snaps down and hides its sideways overflow, which a script scrolled: the person's moves keep it.
+cat > "$work/pages/side.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}
+#f{width:300px;height:400px;overflow-x:hidden;overflow-y:auto;scroll-snap-type:y mandatory}
+.c{width:1000px;height:400px;scroll-snap-align:start}</style>
+<div id="f"><div class="c"></div><div class="c"></div><div class="c"></div><div class="c"></div></div><script>
+var f = document.getElementById('f');
+f.scrollLeft = 50;
+addEventListener('keyup', function (e) {
+	if (e.key === 'q')
+		console.log('AT ' + f.scrollLeft + ',' + f.scrollTop);
+});
+</script>
+PAGE
+
+# A field inside a scroller, in a frame from another origin: its keys do not scroll the box around it.
+cat > "$work/pages/field.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0;overflow:hidden}
+#f{width:300px;height:300px;overflow:auto}#i{height:1000px}</style>
+<div id="f"><div id="i"><input id="t" value="x"></div></div><script>
+document.getElementById('t').focus();
+addEventListener('keydown', function (e) {
+	if (e.key === 'q')
+		console.log('AT ' + document.getElementById('f').scrollTop);
+});
+</script>
+PAGE
+cat > "$work/pages/field-frame.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}iframe{border:0;width:500px;height:600px;display:block}</style>
+<body><iframe id="f"></iframe><script>
+document.getElementById('f').src = 'http://localhost:' + location.port + '/field.html';
+</script>
+PAGE
+
 # A scroller 300 px square, given a new style and content for each case.
 cat > "$work/pages/cases.html" <<'PAGE'
 <!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}
@@ -433,6 +498,16 @@ expect motion "MO at-start 0" "MO into true 1 576 true" "MO plain true 1 400" "M
     "MO refused 0 TypeError" "MO refused 1 TypeError" "MO refused 2 no" "MO nested 600 500" "MO framed true 1 576" \
     "MO repeated 1 576 true" "MO listener true 1 576" "MO shrunk 1 300"
 
+run hidden hidden.html --settle-ms=9000
+expect hidden "SC h 500,0" "SC held 900,0" "SC down 100,500" "SC across 0,300" "SC snap 300,0"
+
+run side-drag side.html --drag=150,200,200 --key=q
+expect side-drag "AT 50,400"
+run side-wheel side.html --wheel=150,200,120 --key=q
+expect side-wheel "AT 50,400"
+run side-fling side.html --fling=150,200,1000,60 --key=q
+expect side-fling "AT 50,400"
+
 run cases cases.html
 expect cases "CS type y" "CS align start/start end" "CS stop normal" \
     "CS supports true false false false false false" \
@@ -539,6 +614,10 @@ run own-pagedown feed.html --threads --key=PageDown,q
 expect own-pagedown "AT 576"
 run own-ends feed.html --threads --key=End,q,Home,q
 expect own-ends "AT 4584" "AT 0"
+
+# A key from a field does not scroll the box around it, in a frame too (the --click turns the wheel 40 px there).
+run field field-frame.html --threads --click=10,10 --key=ArrowDown,q
+expect field "AT 40"
 
 # The events of one wheel: scroll, the frames of the way to the position, and one scrollend at the end.
 run events "feed.html?events" --wheel=200,300,100 --key=q
