@@ -43,6 +43,12 @@
  * waiting for its reader either: what it does not take at once is kept and
  * written in later dispatches.  What is copied and pasted is never logged.
  *
+ * The data device, the selection's offer and the types of an offer being
+ * described are kept once for an application (struct keiui_data_device),
+ * and once for a window without one: a compositor lets a source be read
+ * from one device of a connection at a time.  A drag names a surface, which
+ * picks the window it is told to.
+ *
  * Without a data device manager (another compositor) the clipboard is the
  * window's own.
  */
@@ -123,6 +129,9 @@ static void clipboard_cancelled(void *data, struct wl_data_source *source);
 static void clipboard_dropped(void *data, struct wl_data_source *source);
 static void clipboard_finished(void *data, struct wl_data_source *source);
 static void clipboard_source_action(void *data, struct wl_data_source *source, uint32_t action);
+static struct keiui_data_device *clipboard_device(const struct kl_window *window);
+static struct kl_window *clipboard_next(const struct keiui_data_device *data, const struct kl_window *window);
+static const struct kl_window *clipboard_copy_owner(const struct kl_window *window);
 static size_t clipboard_read(struct kl_window *window, struct wl_data_offer *offer, const char *type, char *text, size_t size);
 static void clipboard_drop_input(struct kl_window *window, unsigned kind, unsigned code, double x, double y);
 static const char *clipboard_drop_type(const struct kl_window *window, unsigned *type);
@@ -195,20 +204,39 @@ keiui_clipboard_bind(
 
 /*
  * Gets the seat's data device, once the globals are bound (without a
- * manager or a seat the clipboard stays the window's own).
+ * manager or a seat the clipboard stays the window's own).  The first
+ * window of an application makes the application's; the later ones use it.
  */
 void
 keiui_clipboard_start(
 	struct kl_window *window)
 {
+	struct keiui_data_device *data;
+
+	/* The application's record, or the window's own without one. */
+	data = &window->own_data;
+	if (window->app != NULL)
+		data = &window->app->data;
+
+	/* Who the record belongs to. */
+	window->data = data;
+	data->app = window->app;
+	data->window = NULL;
+	if (window->app == NULL)
+		data->window = window;
+
 	/* Nothing to share through. */
 	if (window->data_manager == NULL || window->seat == NULL)
 		return;
 
+	/* The record has its device already. */
+	if (data->device != NULL)
+		return;
+
 	/* The device, and its events. */
-	window->data_device = wl_data_device_manager_get_data_device(window->data_manager, window->seat);
-	if (window->data_device != NULL)
-		(void)wl_data_device_add_listener(window->data_device, &device_listener, window);
+	data->device = wl_data_device_manager_get_data_device(window->data_manager, window->seat);
+	if (data->device != NULL)
+		(void)wl_data_device_add_listener(data->device, &device_listener, data);
 }
 
 /*
@@ -221,6 +249,7 @@ kl_window_copy(
 	const char *text,
 	size_t length)
 {
+	struct keiui_data_device *data;
 	char *copy;
 
 	/* The window's copy of the text; without memory the old one stays. */
@@ -231,7 +260,8 @@ kl_window_copy(
 	free(window->clipboard);
 	window->clipboard = copy;
 	window->clipboard_length = length;
-	if (window->data_device == NULL)
+	data = clipboard_device(window);
+	if (data == NULL)
 		return;
 
 	/* The last source goes. */
@@ -243,12 +273,12 @@ kl_window_copy(
 	if (window->data_source == NULL)
 		return;
 	clipboard_source_offer(window, window->data_source, 0);
-	wl_data_device_set_selection(window->data_device, window->data_source, window->serial);
+	wl_data_device_set_selection(data->device, window->data_source, window->serial);
 	(void)wl_display_flush(window->display);
 }
 
 /*
- * Receives the selection's text into a buffer (Paste): the window's own
+ * Receives the selection's text into a buffer (Paste): the program's own
  * directly, another client's through a pipe read until its end or
  * CLIPBOARD_RECEIVE_MS.  Returns the bytes (0 for none).
  */
@@ -258,45 +288,58 @@ kl_window_paste(
 	char *text,
 	size_t size)
 {
+	struct keiui_data_device *data;
+	const struct kl_window *owner;
 	size_t length;
 
-	/* The window's own text (or the only one, without the compositor's clipboard). */
-	if (window->data_device == NULL || window->data_source != NULL) {
-		length = window->clipboard_length;
+	/* The window's own text (the only one without the compositor's clipboard), or that of another window of the program which holds the selection. */
+	data = clipboard_device(window);
+	owner = window;
+	if (data != NULL)
+		owner = clipboard_copy_owner(window);
+
+	/* Copied directly: a source of the program would be asked to send in a dispatch this read waits in. */
+	if (owner != NULL) {
+		length = owner->clipboard_length;
 		if (length > size)
 			length = size;
 		if (length != 0U)
-			memcpy(text, window->clipboard, length);
+			memcpy(text, owner->clipboard, length);
 		return length;
 	}
 
 	/* No text to receive. */
-	if (window->data_offer == NULL || !window->offer_text)
+	if (data->offer == NULL || !data->offer_text)
 		return 0;
 
 	/* The text, through a pipe. */
-	length = clipboard_read(window, window->data_offer, CLIPBOARD_TYPE_UTF8, text, size);
+	length = clipboard_read(window, data->offer, CLIPBOARD_TYPE_UTF8, text, size);
 
 	/* Succeeded: the bytes received. */
 	return length;
 }
 
 /*
- * Tells whether the selection offers text to paste (the window's own
+ * Tells whether the selection offers text to paste (the program's own
  * text, or another program's).
  */
 int
 kl_window_can_paste(
 	const struct kl_window *window)
 {
-	/* The window's own text (the only one without the compositor's clipboard, as kl_window_paste takes it; ws190-p002). */
-	if (window->data_source != NULL && window->clipboard_length != 0U)
-		return 1;
-	if (window->data_device == NULL && window->clipboard_length != 0U)
+	const struct keiui_data_device *data;
+	const struct kl_window *owner;
+
+	/* The program's own text (the window's own without the compositor's clipboard, as kl_window_paste takes it; ws190-p002). */
+	data = clipboard_device(window);
+	owner = window;
+	if (data != NULL)
+		owner = clipboard_copy_owner(window);
+	if (owner != NULL && owner->clipboard_length != 0U)
 		return 1;
 
 	/* Another program's offer of text. */
-	if (window->data_offer != NULL && window->offer_text)
+	if (data != NULL && data->offer != NULL && data->offer_text)
 		return 1;
 
 	/* Nothing to paste. */
@@ -320,6 +363,7 @@ kl_window_copy_items(
 	unsigned flags)
 {
 	const struct kl_drag_data *text;
+	struct keiui_data_device *device;
 	struct wl_data_source *source;
 	size_t index;
 	char *copy;
@@ -361,7 +405,8 @@ kl_window_copy_items(
 
 	/* The new source before anything goes, so that a failure leaves the last copy. */
 	source = NULL;
-	if (window->data_device != NULL) {
+	device = clipboard_device(window);
+	if (device != NULL) {
 		source = wl_data_device_manager_create_data_source(window->data_manager);
 		if (source == NULL) {
 			free(copy);
@@ -383,7 +428,7 @@ kl_window_copy_items(
 		wl_data_source_destroy(window->data_source);
 	window->data_source = source;
 	clipboard_source_offer(window, source, (flags & KL_COPY_SECRET) != 0U);
-	wl_data_device_set_selection(window->data_device, source, window->serial);
+	wl_data_device_set_selection(device->device, source, window->serial);
 	(void)wl_display_flush(window->display);
 
 	/* Succeeded: the compositor was given the text. */
@@ -756,6 +801,8 @@ kl_window_selection_own(
 	const struct kl_window *window,
 	unsigned which)
 {
+	const struct keiui_data_device *data;
+
 	/* The primary selection's source. */
 	if (which == KL_SELECTION_PRIMARY) {
 		if (window->primary_device == NULL || window->primary_source != NULL)
@@ -764,7 +811,8 @@ kl_window_selection_own(
 	}
 
 	/* The clipboard's source, while it is the selection (it goes when cancelled). */
-	if (window->data_device == NULL || window->data_source != NULL)
+	data = clipboard_device(window);
+	if (data == NULL || window->data_source != NULL)
 		return 1;
 
 	/* Another program's. */
@@ -1071,6 +1119,7 @@ kl_window_start_drag_icon(
 	uint32_t serial,
 	const struct kl_drag_icon *icon)
 {
+	struct keiui_data_device *device;
 	uint32_t version;
 	size_t index;
 	int hot_x;
@@ -1084,7 +1133,8 @@ kl_window_start_drag_icon(
 		return EINVAL;
 
 	/* Only with the compositor's drag and drop, and one drag at a time. */
-	if (window->data_device == NULL)
+	device = clipboard_device(window);
+	if (device == NULL)
 		return ENOTSUP;
 	if (window->drag_source != NULL)
 		return EBUSY;
@@ -1132,7 +1182,7 @@ kl_window_start_drag_icon(
 		clipboard_icon_make(window, icon, &hot_x, &hot_y);
 
 	/* The drag starts from the window. */
-	wl_data_device_start_drag(window->data_device, window->drag_source, window->surface, window->drag_icon, serial);
+	wl_data_device_start_drag(device->device, window->drag_source, window->surface, window->drag_icon, serial);
 
 	/*
 	 * Its picture's corner starts at the pointer; attached after the drag
@@ -1229,7 +1279,8 @@ kl_window_drag_text(
 
 /*
  * Destroys the clipboard's objects (before the seat they belong to), and
- * lets go of the pastes and the texts still on their way.
+ * lets go of the pastes and the texts still on their way.  An application's
+ * data device stays for its other windows.
  */
 void
 keiui_clipboard_close(
@@ -1245,7 +1296,11 @@ keiui_clipboard_close(
 			clipboard_sending_end(&window->sendings[index]);
 	}
 
-	/* The offers, the sources, the drag's picture, the device and the manager. */
+	/* A drag is over this window no more. */
+	if (window->data != NULL && window->data->over == window)
+		window->data->over = NULL;
+
+	/* The offers, the sources, the drag's picture, the window's own device and the manager. */
 	if (window->drop_offer != NULL)
 		wl_data_offer_destroy(window->drop_offer);
 	if (window->drag_source != NULL)
@@ -1254,18 +1309,33 @@ keiui_clipboard_close(
 	window->drag_source = NULL;
 	clipboard_drag_free(window);
 	clipboard_icon_free(window);
-	if (window->data_offer != NULL)
-		wl_data_offer_destroy(window->data_offer);
 	if (window->data_source != NULL)
 		wl_data_source_destroy(window->data_source);
-	if (window->data_device != NULL)
-		wl_data_device_release(window->data_device);
+	if (window->data == &window->own_data)
+		keiui_clipboard_device_close(&window->own_data);
 	if (window->data_manager != NULL)
 		wl_data_device_manager_destroy(window->data_manager);
-	window->data_offer = NULL;
 	window->data_source = NULL;
-	window->data_device = NULL;
+	window->data = NULL;
 	window->data_manager = NULL;
+}
+
+/*
+ * Destroys the data device of a record and the selection's offer it holds,
+ * and empties the record.  The connection must still be open.
+ */
+void
+keiui_clipboard_device_close(
+	struct keiui_data_device *data)
+{
+	/* The offer, then the device that gave it. */
+	if (data->offer != NULL)
+		wl_data_offer_destroy(data->offer);
+	if (data->device != NULL)
+		wl_data_device_release(data->device);
+
+	/* Nothing is held. */
+	memset(data, 0, sizeof(*data));
 }
 
 /* Takes a new offer: its types are heard next. */
@@ -1275,22 +1345,23 @@ clipboard_offer(
 	struct wl_data_device *device,
 	struct wl_data_offer *offer)
 {
-	struct kl_window *window;
+	struct keiui_data_device *record;
 
 	/* The offer being described, with no type yet. */
 	(void)device;
-	window = data;
-	window->pending_text = 0;
-	window->pending_uris = 0;
-	window->pending_image = 0;
-	window->pending_utf8 = 0;
-	(void)wl_data_offer_add_listener(offer, &offer_listener, window);
+	record = data;
+	record->pending_text = 0;
+	record->pending_uris = 0;
+	record->pending_image = 0;
+	record->pending_utf8 = 0;
+	(void)wl_data_offer_add_listener(offer, &offer_listener, record);
 }
 
 /*
- * A drag comes over the window: taken as a copy when it has a type the
- * window accepts (file names first, then text), refused otherwise; the
- * window hears it came (whether it is its own drag in pressed).
+ * A drag comes over a window of the program, named by its surface: taken as
+ * a copy when it has a type the window accepts (file names first, then
+ * text), refused otherwise; the window hears it came (whether it is its own
+ * drag in pressed).
  */
 static void
 clipboard_enter(
@@ -1303,12 +1374,29 @@ clipboard_enter(
 	struct wl_data_offer *offer)
 {
 	struct kl_window_event *event;
+	struct keiui_data_device *record;
 	struct kl_window *window;
 	unsigned offered;
 
-	/* An offer left from an earlier drag goes. */
+	/* The window whose surface the drag came over. */
 	(void)device;
-	window = data;
+	record = data;
+	record->over = NULL;
+	for (window = clipboard_next(record, NULL); window != NULL; window = clipboard_next(record, window)) {
+		if (surface != NULL && window->surface == surface)
+			break;
+	}
+
+	/* A drag over another surface of the program is refused. */
+	if (window == NULL) {
+		if (offer != NULL) {
+			wl_data_offer_accept(offer, serial, NULL);
+			wl_data_offer_destroy(offer);
+		}
+		return;
+	}
+
+	/* An offer left from an earlier drag goes. */
 	if (window->drop_offer != NULL && window->drop_offer != offer)
 		wl_data_offer_destroy(window->drop_offer);
 	window->drop_offer = NULL;
@@ -1317,26 +1405,27 @@ clipboard_enter(
 	if (offer == NULL)
 		return;
 
-	/* A drag over another surface of the program, or of nothing the window takes, is refused. */
+	/* A drag of nothing the window takes is refused. */
 	offered = 0U;
-	if (window->pending_uris)
+	if (record->pending_uris)
 		offered |= KL_DROP_URIS;
-	if (window->pending_image)
+	if (record->pending_image)
 		offered |= KL_DROP_IMAGE;
-	if (window->pending_text)
+	if (record->pending_text)
 		offered |= KL_DROP_TEXT;
 	offered &= window->drop_types;
-	if (surface != window->surface || offered == 0U) {
+	if (offered == 0U) {
 		wl_data_offer_accept(offer, serial, NULL);
 		wl_data_offer_destroy(offer);
 		return;
 	}
 
 	/* The drag's offer and place, taken as a copy until the application answers. */
+	record->over = window;
 	window->drop_offer = offer;
 	window->drop_serial = serial;
 	window->drop_offered = offered;
-	window->drop_utf8 = window->pending_utf8;
+	window->drop_utf8 = record->pending_utf8;
 	window->drop_x = keiui_window_pixels(window, wl_fixed_to_double(x));
 	window->drop_y = keiui_window_pixels(window, wl_fixed_to_double(y));
 	kl_window_answer_drop(window, KL_DND_COPY, KL_DND_COPY);
@@ -1358,11 +1447,18 @@ clipboard_leave(
 	void *data,
 	struct wl_data_device *device)
 {
+	struct keiui_data_device *record;
 	struct kl_window *window;
 
-	/* Nothing over the window, or a drop waiting. */
+	/* The drag is over no window any more. */
 	(void)device;
-	window = data;
+	record = data;
+	window = record->over;
+	record->over = NULL;
+
+	/* Nothing over a window, or a drop waiting. */
+	if (window == NULL)
+		return;
 	if (window->drop_offer == NULL || window->drop_pending)
 		return;
 
@@ -1381,13 +1477,15 @@ clipboard_motion(
 	wl_fixed_t x,
 	wl_fixed_t y)
 {
+	struct keiui_data_device *record;
 	struct kl_window *window;
 
 	/* The place, while the window takes the drag. */
 	(void)device;
 	(void)time;
-	window = data;
-	if (window->drop_offer == NULL)
+	record = data;
+	window = record->over;
+	if (window == NULL || window->drop_offer == NULL)
 		return;
 	window->drop_x = keiui_window_pixels(window, wl_fixed_to_double(x));
 	window->drop_y = keiui_window_pixels(window, wl_fixed_to_double(y));
@@ -1400,13 +1498,15 @@ clipboard_drop(
 	void *data,
 	struct wl_data_device *device)
 {
+	struct keiui_data_device *record;
 	struct kl_window *window;
 	unsigned type;
 
-	/* Only a drag the window took. */
+	/* Only a drag a window took. */
 	(void)device;
-	window = data;
-	if (window->drop_offer == NULL)
+	record = data;
+	window = record->over;
+	if (window == NULL || window->drop_offer == NULL)
 		return;
 
 	/* The type it is read as. */
@@ -1418,7 +1518,7 @@ clipboard_drop(
 	clipboard_drop_input(window, KL_WINDOW_DROP, type, window->drop_x, window->drop_y);
 }
 
-/* Takes the selection: the offer a paste receives from (the last one goes); the window hears it changed. */
+/* Takes the selection: the offer a paste receives from (the last one goes); each window of the record hears it changed. */
 static void
 clipboard_selection(
 	void *data,
@@ -1426,28 +1526,31 @@ clipboard_selection(
 	struct wl_data_offer *offer)
 {
 	struct kl_window_event *event;
+	struct keiui_data_device *record;
 	struct kl_window *window;
 
 	/* The last offer goes. */
 	(void)device;
-	window = data;
-	if (window->data_offer != NULL && window->data_offer != offer)
-		wl_data_offer_destroy(window->data_offer);
+	record = data;
+	if (record->offer != NULL && record->offer != offer)
+		wl_data_offer_destroy(record->offer);
 
 	/* The new one, with or without text. */
-	window->data_offer = offer;
-	window->offer_text = 0;
-	window->offer_utf8 = 0;
+	record->offer = offer;
+	record->offer_text = 0;
+	record->offer_utf8 = 0;
 	if (offer != NULL) {
-		window->offer_text = window->pending_text;
-		window->offer_utf8 = window->pending_utf8;
+		record->offer_text = record->pending_text;
+		record->offer_utf8 = record->pending_utf8;
 	}
 
-	/* The window's input. */
-	event = keiui_window_push(window, KL_WINDOW_SELECTION);
-	if (event != NULL) {
-		event->code = KL_SELECTION_CLIPBOARD;
-		event->pressed = window->offer_text;
+	/* Each window's input. */
+	for (window = clipboard_next(record, NULL); window != NULL; window = clipboard_next(record, window)) {
+		event = keiui_window_push(window, KL_WINDOW_SELECTION);
+		if (event != NULL) {
+			event->code = KL_SELECTION_CLIPBOARD;
+			event->pressed = record->offer_text;
+		}
 	}
 }
 
@@ -1458,7 +1561,7 @@ clipboard_type(
 	struct wl_data_offer *offer,
 	const char *mime_type)
 {
-	struct kl_window *window;
+	struct keiui_data_device *record;
 	int utf8;
 	int plain;
 	int uris;
@@ -1466,25 +1569,25 @@ clipboard_type(
 
 	/* The UTF-8 text type, or plain text. */
 	(void)offer;
-	window = data;
+	record = data;
 	utf8 = strcmp(mime_type, CLIPBOARD_TYPE_UTF8);
 	plain = strcmp(mime_type, CLIPBOARD_TYPE_PLAIN);
 	if (utf8 == 0 || plain == 0)
-		window->pending_text = 1;
+		record->pending_text = 1;
 
 	/* Which of the two (a drop reads the one the source has, ws189-p002). */
 	if (utf8 == 0)
-		window->pending_utf8 = 1;
+		record->pending_utf8 = 1;
 
 	/* File names. */
 	uris = strcmp(mime_type, CLIPBOARD_TYPE_URIS);
 	if (uris == 0)
-		window->pending_uris = 1;
+		record->pending_uris = 1;
 
 	/* A picture. */
 	png = strcmp(mime_type, CLIPBOARD_TYPE_PNG);
 	if (png == 0)
-		window->pending_image = 1;
+		record->pending_image = 1;
 }
 
 /* The actions the drag's source offers are not needed (the compositor chooses). */
@@ -1500,18 +1603,25 @@ clipboard_source_actions(
 	(void)actions;
 }
 
-/* The compositor's choice of action for the drag over the window: the window hears it. */
+/* The compositor's choice of action for a drag over a window: that window hears it (after a drop, the drag may have left it). */
 static void
 clipboard_action(
 	void *data,
 	struct wl_data_offer *offer,
 	uint32_t action)
 {
+	struct keiui_data_device *record;
 	struct kl_window *window;
 
-	/* Only the drag over the window. */
-	window = data;
-	if (offer != window->drop_offer)
+	/* The window whose drag offer this is. */
+	record = data;
+	for (window = clipboard_next(record, NULL); window != NULL; window = clipboard_next(record, window)) {
+		if (window->drop_offer == offer)
+			break;
+	}
+
+	/* Only a drag a window holds. */
+	if (window == NULL)
 		return;
 	clipboard_drop_input(window, KL_WINDOW_DROP_ACTION, action, window->drop_x, window->drop_y);
 }
@@ -1628,6 +1738,68 @@ clipboard_source_action(
 	if (window->drag_source != source)
 		return;
 	window->drag_action = action;
+}
+
+/* Gives the data device record the window uses, or NULL when it has none to share through. */
+static struct keiui_data_device *
+clipboard_device(
+	const struct kl_window *window)
+{
+	/* A window that shares nothing, or a record without a device. */
+	if (window->data == NULL || window->data->device == NULL)
+		return NULL;
+
+	/* Succeeded: the record. */
+	return window->data;
+}
+
+/* Walks the windows of a data device record: the first for NULL, the one after window else; NULL at the end. */
+static struct kl_window *
+clipboard_next(
+	const struct keiui_data_device *data,
+	const struct kl_window *window)
+{
+	/* The first: the application's list, or the window of a record of its own. */
+	if (window == NULL) {
+		if (data->app != NULL)
+			return data->app->windows;
+		return data->window;
+	}
+
+	/* A window alone has no other. */
+	if (data->app == NULL)
+		return NULL;
+
+	/* Succeeded: the next of the application's. */
+	return window->app_next;
+}
+
+/*
+ * Finds the window of the program whose source holds the selection: the
+ * window itself, or another window of its application; NULL when none does.
+ */
+static const struct kl_window *
+clipboard_copy_owner(
+	const struct kl_window *window)
+{
+	const struct kl_window *other;
+
+	/* The window's own source. */
+	if (window->data_source != NULL)
+		return window;
+
+	/* A window alone has no other. */
+	if (window->app == NULL)
+		return NULL;
+
+	/* Another window of the application. */
+	for (other = window->app->windows; other != NULL; other = other->app_next) {
+		if (other->data_source != NULL)
+			return other;
+	}
+
+	/* None holds it. */
+	return NULL;
 }
 
 /*
@@ -2141,17 +2313,19 @@ clipboard_paste_receive(
 	struct keiui_paste *paste,
 	unsigned selection)
 {
+	const struct keiui_data_device *data;
 	const char *type;
 	uint64_t now;
 	int pipes[2];
 	int error;
 
 	/* The offer must have text. */
+	data = clipboard_device(window);
 	if (selection == KL_SELECTION_PRIMARY) {
 		if (window->primary_offer == NULL || !window->primary_offer_text)
 			return ENOENT;
 	} else {
-		if (window->data_offer == NULL || !window->offer_text)
+		if (data == NULL || data->offer == NULL || !data->offer_text)
 			return ENOENT;
 	}
 
@@ -2167,9 +2341,9 @@ clipboard_paste_receive(
 			type = CLIPBOARD_TYPE_UTF8;
 		zwp_primary_selection_offer_v1_receive(window->primary_offer, type, pipes[1]);
 	} else {
-		if (window->offer_utf8)
+		if (data->offer_utf8)
 			type = CLIPBOARD_TYPE_UTF8;
-		wl_data_offer_receive(window->data_offer, type, pipes[1]);
+		wl_data_offer_receive(data->offer, type, pipes[1]);
 	}
 
 	/* The writing end is the owner's now. */
