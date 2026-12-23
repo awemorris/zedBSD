@@ -4517,7 +4517,7 @@ page_run_script_element(
 	uint32_t column)
 {
 	struct page *page;
-	struct dom_attribute *src;
+	struct vm_string *src;
 	struct dom_attribute *defer;
 	struct dom_attribute *async;
 	struct dom_node *child;
@@ -4529,6 +4529,7 @@ page_run_script_element(
 	int runs;
 	int module;
 	int empty;
+	int svg;
 	int failed;
 	int canceled;
 	int allowed;
@@ -4539,7 +4540,9 @@ page_run_script_element(
 	page = context;
 	runs = page_script_classic(script);
 	module = !runs && page_script_module(script);
-	empty = dom_attribute_ascii(script, "src") == NULL;
+	svg = script->ns == DOM_NS_SVG;
+	src = dom_script_source(script);
+	empty = src == NULL;
 	for (child = script->node.first_child; empty && child != NULL; child = child->next) {
 		if ((child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) &&
 		    ((const struct dom_character_data *)child)->data.length != 0)
@@ -4550,23 +4553,24 @@ page_run_script_element(
 		return 0;
 	}
 
-	/* Modules wait until parsing ends; classic scripts keep parser order. */
+	/* Modules wait until parsing ends; classic scripts keep parser order.  An SVG module's file is not supported. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+	if (module && svg)
+		return 0;
 	if (module)
 		return page_module_enqueue(page, NULL, script);
 
-	/* A classic script for browsers without modules does not run. */
-	if (dom_attribute_ascii(script, "nomodule") != NULL)
+	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
+	if (!svg && dom_attribute_ascii(script, "nomodule") != NULL)
 		return 0;
 
-	/* Its src, and for an external one whether it is deferred or async. */
-	error = script_attribute(page, script, "src", &src);
-	if (error != 0)
-		return error;
+	/* For an external one whether it is deferred or async (an SVG one is never deferred). */
+	error = 0;
 	defer = NULL;
 	async = NULL;
 	if (src != NULL) {
-		error = script_attribute(page, script, "defer", &defer);
+		if (!svg)
+			error = script_attribute(page, script, "defer", &defer);
 		if (error == 0)
 			error = script_attribute(page, script, "async", &async);
 		if (error != 0)
@@ -4584,11 +4588,11 @@ page_run_script_element(
 	if (src != NULL) {
 		/* A parser-inserted external classic script with defer (and not async) waits until parsing ends. */
 		if (defer != NULL && async == NULL)
-			return script_defer(page, script, src->value);
+			return script_defer(page, script, src);
 
 		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
 		if (async != NULL)
-			return script_prepare_external(page, page->window, script, src->value, 1);
+			return script_prepare_external(page, page->window, script, src, 1);
 
 		/* The element hears error when its script could not be fetched, otherwise load after it ran; it is rooted, as the script may remove it. A fatal external-script failure must also stop the parser. */
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
@@ -4596,7 +4600,7 @@ page_run_script_element(
 			return error;
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
-			error = script_run_file(page, script, src->value, &failed);
+			error = script_run_file(page, script, src, &failed);
 			bind_window_leave_script(page->window, &scope);
 		}
 		if (error == 0 && !page->window->detached)

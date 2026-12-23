@@ -3572,8 +3572,8 @@ frame_load_inline(
 	}
 
 	/* A module waits in its window's graph until the document is parsed (a blank src is the graph's error). */
-	source = dom_attribute_ascii(script, "src");
-	if (page_script_module(script) && window->host.context != NULL) {
+	source = dom_script_source(script);
+	if (script->ns != DOM_NS_SVG && page_script_module(script) && window->host.context != NULL) {
 		struct dom_node *child;
 		int empty;
 
@@ -3598,8 +3598,8 @@ frame_load_inline(
 		return 0;
 	}
 
-	/* A classic script for browsers without modules does not run. */
-	if (dom_attribute_ascii(script, "nomodule") != NULL) {
+	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
+	if (script->ns != DOM_NS_SVG && dom_attribute_ascii(script, "nomodule") != NULL) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;
 	}

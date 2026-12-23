@@ -1489,6 +1489,8 @@ int dom_input_clone_checked(struct dom_element *destination, const struct dom_el
 int dom_control_checked(const struct dom_element *element);
 void dom_control_free(struct dom_element *element);
 struct vm_string *dom_attribute_ascii(const struct dom_element *element, const char *name);
+/* The file a script element names: an HTML one's src, an SVG one's href (or xlink:href); NULL for none. */
+struct vm_string *dom_script_source(const struct dom_element *script);
 
 /* Owned selection and current ordinary select option membership (select.c). */
 void dom_select_reset(struct dom_node *select);
