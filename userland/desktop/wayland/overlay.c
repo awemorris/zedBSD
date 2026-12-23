@@ -54,6 +54,10 @@
 /* The most state lines a second; more are counted and said on the next line. */
 #define OVERLAY_LOG_LINES		10U
 
+/* Hiding the plane before the output is given away waits at most this long, asked again this often. */
+#define OVERLAY_QUIESCE_MS		1000U
+#define OVERLAY_QUIESCE_POLL_MS		100U
+
 struct overlay_rect {
 	int32_t x;
 	int32_t y;
@@ -99,6 +103,7 @@ static int overlay_can_hold(struct kwl_server *server, const struct kwl_object *
 static void overlay_hold_buffer(struct kwl_server *server, struct kwl_object *buffer);
 static void overlay_release_held(struct kwl_server *server);
 static void overlay_hole_close(struct kwl_server *server);
+static void overlay_hide_schedule(struct kwl_server *server);
 static void overlay_vblank_fired(void *context, struct kwl_timer *timer);
 static enum kwl_overlay_why overlay_global_blocked(struct kwl_server *server);
 static int overlay_rects_overlap(const struct overlay_rect *a, const struct overlay_rect *b);
@@ -341,6 +346,30 @@ overlay_release_held(
 }
 
 /*
+ * Keeps a hiding of the plane for the next frame drawn, when there is an
+ * output to hide it on.
+ */
+static void
+overlay_hide_schedule(
+	struct kwl_server *server)
+{
+	struct kl_backend_gpu_overlay_state hide;
+
+	/* Without an output nothing is shown. */
+	if (server->compose == NULL ||
+	    !server->compose->output_open ||
+	    server->compose->headless ||
+	    server->compose->output.swapchain == VK_NULL_HANDLE)
+		return;
+
+	/* The hiding, carried by the next frame. */
+	memset(&hide, 0, sizeof(hide));
+	hide.shown = 0U;
+	hide.acquire_fence_fd = -1;
+	overlay_schedule(server, &hide, NULL, 0U);
+}
+
+/*
  * Closes the desktop's hole: hides the plane with the next frame drawn, which
  * is drawn whole with the video composed, and lets go of what the shown
  * video held.
@@ -349,22 +378,8 @@ static void
 overlay_hole_close(
 	struct kwl_server *server)
 {
-	struct kl_backend_gpu_overlay_state hide;
-	int usable;
-
-	/* The hiding goes with the frame that draws the video, when there is an output to hide on. */
-	usable = 0;
-	if (server->compose != NULL &&
-	    server->compose->output_open &&
-	    !server->compose->headless &&
-	    server->compose->output.swapchain != VK_NULL_HANDLE)
-		usable = 1;
-	if (usable) {
-		memset(&hide, 0, sizeof(hide));
-		hide.shown = 0U;
-		hide.acquire_fence_fd = -1;
-		overlay_schedule(server, &hide, NULL, 0U);
-	}
+	/* The hiding goes with the frame that draws the video. */
+	overlay_hide_schedule(server);
 
 	/* Nothing is on the plane from here on. */
 	server->overlay_active = 0U;
@@ -513,6 +528,13 @@ overlay_answered_advance(
 	/* The answer came, so the next miss starts a new row. */
 	server->overlay_answered_number = number;
 	server->overlay_retry_count = 0U;
+
+	/* The frame that hid the plane is on the screen: nothing is on it, and no wait for that is left. */
+	if (server->overlay_hidden_number != 0U && number >= server->overlay_hidden_number) {
+		server->overlay_hidden_number = 0U;
+		server->overlay_lit = 0U;
+		server->overlay_quiescing = 0U;
+	}
 }
 
 /*
@@ -1480,6 +1502,13 @@ overlay_facts_take(
 	memset(picture, 0, sizeof(*picture));
 	facts->now_ms = kwl_milliseconds();
 	facts->unavailable = overlay_output_state(server);
+
+	/* A video being taken off for the output's next use is not put back meanwhile. */
+	if (facts->unavailable == KWL_OVERLAY_WHY_NONE &&
+	    server->overlay_quiescing &&
+	    facts->now_ms - server->overlay_quiesce_ms < OVERLAY_QUIESCE_MS)
+		facts->unavailable = server->overlay_quiesce_why;
+
 	if (server->overlay_answered_number < server->overlay_carried_number)
 		facts->answers_pending = 1U;
 
@@ -2152,6 +2181,11 @@ kwl_overlay_output_closed(
 	server->overlay_shown_surface = 0U;
 	server->overlay_shown_number = 0U;
 
+	/* The closed output shows nothing. */
+	server->overlay_lit = 0U;
+	server->overlay_hidden_number = 0U;
+	server->overlay_quiescing = 0U;
+
 	/* A video is tried afresh on the next output. */
 	server->overlay_output_generation++;
 
@@ -2161,6 +2195,60 @@ kwl_overlay_output_closed(
 	for (client = server->clients; client != NULL; client = client->next)
 		overlay_destroy_handles_in_list(swapchain, client->objects, 0);
 	overlay_destroy_handles_in_list(swapchain, server->retiring, 1);
+}
+
+/*
+ * Takes the video off the plane before the output is given to another use (a
+ * window shown straight, a sleep): the video is composed and the hiding goes
+ * with the next frame.  Returns 1 once the plane shows nothing, or after
+ * OVERLAY_QUIESCE_MS when it was not seen to; 0 to ask again on a later
+ * pass, which is woken meanwhile.
+ */
+int
+kwl_overlay_quiesce(
+	struct kwl_server *server,
+	enum kwl_overlay_why why,
+	uint64_t now_ms)
+{
+	struct kwl_overlay_facts facts;
+	int hole;
+
+	/* The first call of a wait composes the video and hides the plane. */
+	if (!server->overlay_quiescing) {
+		hole = kwl_overlay_machine_hole(&server->overlay_machine);
+		if (!hole && !server->overlay_lit)
+			return 1;
+		server->overlay_quiescing = 1U;
+		server->overlay_quiesce_ms = now_ms;
+		server->overlay_quiesce_why = why;
+		memset(&facts, 0, sizeof(facts));
+		facts.now_ms = now_ms;
+		facts.unavailable = why;
+		overlay_machine_run(server, &facts);
+
+		/* A plane still lit with no hiding on its way gets one. */
+		if (server->overlay_lit && server->overlay_hidden_number == 0U)
+			overlay_hide_schedule(server);
+		server->dirty = 1;
+	}
+
+	/* Nothing is on the plane any more. */
+	if (!server->overlay_lit) {
+		server->overlay_quiescing = 0U;
+		return 1;
+	}
+
+	/* Given up on: the output's next use goes on. */
+	if (now_ms - server->overlay_quiesce_ms >= OVERLAY_QUIESCE_MS) {
+		server->overlay_quiescing = 0U;
+		printf("KWL OVERLAY t=%llu why=%s timeout=1\n",
+		       (unsigned long long)now_ms, kwl_overlay_why_name(server->overlay_quiesce_why));
+		return 1;
+	}
+
+	/* Asked again soon. */
+	overlay_retry_arm(server, OVERLAY_QUIESCE_POLL_MS);
+	return 0;
 }
 
 /*
@@ -2246,12 +2334,18 @@ kwl_overlay_frame_take(
 	number = compose->ready.number;
 	server->overlay_carried_number = number;
 
-	/* A hiding ends the shown video's run of states. */
+	/* A hiding ends the shown video's run of states; the plane is off once it is answered. */
 	surface = slot->overlay_surface;
 	if (!slot->overlay.shown) {
 		server->overlay_shown_surface = 0U;
+		server->overlay_hidden_number = number;
 		return;
 	}
+
+	/* The plane shows a picture once this job is on screen; an earlier wait to hide it is over. */
+	server->overlay_lit = 1U;
+	server->overlay_hidden_number = 0U;
+	server->overlay_quiescing = 0U;
 
 	/* The first job of this video's run, and the one its entering waits for. */
 	if (server->overlay_shown_surface != surface) {

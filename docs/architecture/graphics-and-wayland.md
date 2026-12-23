@@ -270,6 +270,11 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      or output changes, or after ten seconds on the plane. At the longest
      wait the output's capability is asked again. A frame refused by the
      output is drawn again composed.
+   - Before a window is shown straight (the game mode) or the machine
+     suspends, the video is composed and the plane hidden
+     (`kwl_overlay_quiesce`): the compositor goes on once the frame that hid
+     it is on screen, or after a second. Blanking the screen waits for
+     nothing: the black frame carries the hiding.
    - The kernel driver decides whether its planes carry it: a picture the planes
      cannot take is refused (`EINVAL`, `ENOSPC`) and the compositor composes it
      itself. The VisionFive 2's DC8200 and, on display 13, the i915 resident

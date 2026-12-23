@@ -52,6 +52,9 @@ static uint64_t commit_handle;
 static unsigned answers;
 static uint64_t clock_ms;
 
+/* Puts of a buffer that had no hold. */
+static unsigned bad_puts;
+
 /* How many more times the plane reads each handle's buffer. */
 static unsigned busy[16];
 
@@ -98,6 +101,9 @@ static void case_continuous_drawing(void);
 static void case_first_frame_refused(void);
 static void case_other_video_refusal(void);
 static void case_full_waiting_list(void);
+static void case_quiesce_waits_for_hide(void);
+static void case_quiesce_gives_up(void);
+static void case_quiesce_buffers_back(void);
 static void case_waiting_buffer_asked_again(void);
 static void case_busy_pictures_replaced(void);
 static void test_fire(void);
@@ -125,6 +131,9 @@ main(
 	case_first_frame_refused();
 	case_other_video_refusal();
 	case_full_waiting_list();
+	case_quiesce_waits_for_hide();
+	case_quiesce_gives_up();
+	case_quiesce_buffers_back();
 
 	/* Reports the tally. */
 	printf("wayland-overlay-lost-host-test: %u checks, %u failures\n", checks, failures);
@@ -451,6 +460,147 @@ case_capabilities_wait_for_states(
 	test_reach_entering();
 	check(server->overlay_active == 1U, "caps: then on the plane");
 	(void)fast;
+}
+
+/*
+ * The plane is off only once the job that hid it is answered: a notice of an
+ * earlier job does not tell so, and a plane that shows nothing is off at
+ * once.
+ */
+static void
+case_quiesce_waits_for_hide(
+	void)
+{
+	uint64_t hidden;
+	int off;
+
+	/* Nothing shown: off at once, the video watched as before. */
+	test_reset();
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 1 && !server->overlay_quiescing, "quiesce: nothing shown");
+
+	/* The video on the plane: composed, a hiding given to the next frame. */
+	test_shown_video();
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 0 && server->overlay_active == 0U, "quiesce: waits, composed");
+	check(server->overlay_machine.state == KWL_OVERLAY_UNAVAILABLE, "quiesce: unavailable");
+	check(compose->overlay_pending_valid && compose->overlay_pending.shown == 0U && server->dirty == 1, "quiesce: the hiding waits for a frame");
+	check(server->overlay_retry_timer.place != 0U, "quiesce: a pass armed");
+
+	/* A pass meanwhile does not take the video back. */
+	test_picture();
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_machine.state == KWL_OVERLAY_UNAVAILABLE, "quiesce: not watched meanwhile");
+
+	/* The frame with the hiding given, not yet on screen. */
+	hidden = test_frame(VK_SUCCESS);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 0, "quiesce: given is not shown");
+
+	/* An earlier job's notice, then the hiding's. */
+	kwl_overlay_frame_shown(server, hidden - 1U, 1U);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 0, "quiesce: an earlier job does not hide");
+	kwl_overlay_frame_shown(server, hidden, 1U);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 1 && server->overlay_lit == 0U && !server->overlay_quiescing, "quiesce: hidden");
+
+	/* The next pass may watch the video again. */
+	test_picture();
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_machine.state != KWL_OVERLAY_UNAVAILABLE, "quiesce: watched again");
+
+	/* The numbers start again with the next output: the old hiding tells nothing. */
+	test_reset();
+	test_carry(5000U);
+	kwl_overlay_frame_shown(server, 5000U, 1U);
+	kwl_overlay_output_closed(server);
+	check(server->overlay_lit == 0U && server->overlay_hidden_number == 0U, "quiesce: a closed output shows nothing");
+	job_number = 0U;
+	test_shown_video();
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	hidden = test_frame(VK_SUCCESS);
+	kwl_overlay_frame_shown(server, hidden - 1U, 1U);
+	check(off == 0 && server->overlay_lit == 1U, "quiesce: after a restart, still lit");
+	kwl_overlay_frame_shown(server, hidden, 1U);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	check(off == 1, "quiesce: after a restart, hidden");
+}
+
+/* A plane never seen to be hidden is waited for one second only. */
+static void
+case_quiesce_gives_up(
+	void)
+{
+	int off;
+
+	test_reset();
+	test_shown_video();
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	clock_ms += 999U;
+	off |= kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	check(off == 0, "give up: not before a second");
+	clock_ms += 1U;
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SLEEP, clock_ms);
+	check(off == 1 && !server->overlay_quiescing, "give up: after a second");
+
+	/* A wait its caller left is over after a second too. */
+	test_reset();
+	test_shown_video();
+	(void)kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	clock_ms += 1000U;
+	test_picture();
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_machine.state != KWL_OVERLAY_UNAVAILABLE, "give up: watched again");
+}
+
+/*
+ * The buffer goes back once when the client dies, when the output closes and
+ * when it closes while the plane is being hidden.
+ */
+static void
+case_quiesce_buffers_back(
+	void)
+{
+	struct kwl_client client;
+	struct kwl_frame_slot *slot;
+	int off;
+
+	/* The output closes on the video. */
+	test_reset();
+	test_shown_video();
+	bad_puts = 0U;
+	kwl_overlay_output_closed(server);
+	check(buffer_a.holds == 0U && bad_puts == 0U, "back: the output closed");
+
+	/* It closes while the plane is being hidden. */
+	test_reset();
+	test_shown_video();
+	bad_puts = 0U;
+	(void)kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	kwl_overlay_output_closed(server);
+	off = kwl_overlay_quiesce(server, KWL_OVERLAY_WHY_SCANOUT, clock_ms);
+	check(off == 1 && buffer_a.holds == 0U && bad_puts == 0U, "back: closed during the wait");
+
+	/* The client dies with the video on the plane and a frame carrying it in flight. */
+	test_reset();
+	test_shown_video();
+	memset(&client, 0, sizeof(client));
+	surface.kind = KWL_SURFACE;
+	client.objects = &surface;
+	buffer_a.client = &client;
+	server->dirty = 1;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	slot = &compose->slots[0];
+	compose->ready.number = ++job_number;
+	kwl_overlay_frame_take(server, slot);
+	bad_puts = 0U;
+	kwl_overlay_client_gone(server, &client);
+	kwl_overlay_buffer_gone(server, &buffer_a);
+	kwl_overlay_surface_gone(server, &surface);
+	kwl_overlay_frame_done(server, slot, VK_SUCCESS);
+	check(server->overlay_held_buffer == NULL && buffer_a.holds == 0U && bad_puts == 0U, "back: the client's holds put once");
+	check(server->overlay_active == 0U && server->overlay_machine.surface == 0U, "back: nothing watched");
 }
 
 /*
@@ -1067,6 +1217,8 @@ kwl_buffer_put(
 {
 	if (buffer != NULL && buffer->holds != 0U)
 		buffer->holds--;
+	else if (buffer != NULL)
+		bad_puts++;
 }
 
 /* No callbacks. */

@@ -2657,6 +2657,18 @@ struct kwl_server {
 	uint32_t overlay_shown_surface;
 	uint64_t overlay_shown_number;
 
+	/*
+	 * Whether the plane may show a picture: set as a job takes a shown
+	 * state, cleared once the job that hid it (overlay_hidden_number, 0:
+	 * none) is answered; and a wait for the plane to be hidden
+	 * (kwl_overlay_quiesce), during which no video is put back.
+	 */
+	unsigned overlay_lit;
+	uint64_t overlay_hidden_number;
+	unsigned overlay_quiescing;
+	uint64_t overlay_quiesce_ms;
+	enum kwl_overlay_why overlay_quiesce_why;
+
 	/* The chosen video's pictures seen at the last pass. */
 	uint32_t overlay_seen_surface;
 	uint32_t overlay_seen_pictures;
@@ -2869,6 +2881,7 @@ void kwl_overlay_frame_done(struct kwl_server *server, struct kwl_frame_slot *sl
 void kwl_overlay_frame_shown(struct kwl_server *server, uint64_t number, unsigned judged);
 void kwl_overlay_replaced(struct kwl_server *server, struct kwl_object *surface, const struct kwl_object *previous);
 void kwl_overlay_lost(struct kwl_server *server);
+int kwl_overlay_quiesce(struct kwl_server *server, enum kwl_overlay_why why, uint64_t now_ms);
 void kwl_overlay_caps_bind(struct kwl_server *server, struct kwl_object *factory);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
 int kwl_ime_popup_showing(const struct kwl_server *server);
