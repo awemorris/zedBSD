@@ -269,6 +269,7 @@ static int style_canonical_value(struct vm_realm *realm, const struct vm_string 
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_shape(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_units(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_empty_lines(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_auto_flow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -2981,6 +2982,7 @@ style_canonical_value(
 		style_canonical_anchor,
 		style_canonical_filter,
 		style_canonical_shadow,
+		style_canonical_shape,
 		style_canonical_units,
 	};
 	struct vm_cell *root;
@@ -3882,6 +3884,33 @@ style_canonical_shadow(
 		return 0;
 	wb_units_init(&canonical);
 	status = css_shadow_canonical(name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
+/* Puts a basic shape and reference box in their canonical form (another property's value as it is). */
+static int
+style_canonical_shape(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	*out = value;
+	if ((!vm_string_equal_ascii(name, "clip-path") && !vm_string_equal_ascii(name, "-webkit-clip-path") &&
+	    !vm_string_equal_ascii(name, "shape-outside")) || style_wide_keyword(value))
+		return 0;
+	wb_units_init(&canonical);
+	status = css_shape_canonical(name, value, &canonical, &handled);
 	if (status == 0 && handled) {
 		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
