@@ -2007,41 +2007,32 @@ event_trace(
 
 	/* The type, the targets and the values carried by an event. */
 	event = (struct bind_event *)cell;
-	if (event->type != NULL)
-		vm_heap_mark(heap, &event->type->cell);
-	vm_heap_mark_value(heap, event->target);
-	vm_heap_mark_value(heap, event->current_target);
-	vm_heap_mark_value(heap, event->detail);
-	vm_heap_mark_value(heap, event->view);
-	vm_heap_mark_value(heap, event->submitter);
-	vm_heap_mark_value(heap, event->source);
-	vm_heap_mark_value(heap, event->ports);
-	vm_heap_mark_value(heap, event->target_override);
-	vm_heap_mark_value(heap, event->related);
+	VM_HEAP_VISIT_FIELD(heap, event->type);
+	vm_heap_visit_value(heap, &event->target);
+	vm_heap_visit_value(heap, &event->current_target);
+	vm_heap_visit_value(heap, &event->detail);
+	vm_heap_visit_value(heap, &event->view);
+	vm_heap_visit_value(heap, &event->submitter);
+	vm_heap_visit_value(heap, &event->source);
+	vm_heap_visit_value(heap, &event->ports);
+	vm_heap_visit_value(heap, &event->target_override);
+	vm_heap_visit_value(heap, &event->related);
 	for (slot = 0; slot < BIND_EVENT_SURFACE_SLOTS; slot++)
-		vm_heap_mark_value(heap, event->surface_value[slot]);
-	if (event->path != NULL)
-		vm_heap_mark(heap, &event->path->cell);
-	if (event->path_closed != NULL)
-		vm_heap_mark(heap, &event->path_closed->cell);
-	if (event->origin != NULL)
-		vm_heap_mark(heap, &event->origin->cell);
-	if (event->last_event_id != NULL)
-		vm_heap_mark(heap, &event->last_event_id->cell);
+		vm_heap_visit_value(heap, &event->surface_value[slot]);
+	VM_HEAP_VISIT_FIELD(heap, event->path);
+	VM_HEAP_VISIT_FIELD(heap, event->path_closed);
+	VM_HEAP_VISIT_FIELD(heap, event->origin);
+	VM_HEAP_VISIT_FIELD(heap, event->last_event_id);
 
 	/* ErrorEvent strings remain reachable through every retained event wrapper. */
-	if (event->error_message != NULL)
-		vm_heap_mark(heap, &event->error_message->cell);
+	VM_HEAP_VISIT_FIELD(heap, event->error_message);
 
 	/* Filename is independently converted to Unicode scalar text. */
-	if (event->error_filename != NULL)
-		vm_heap_mark(heap, &event->error_filename->cell);
+	VM_HEAP_VISIT_FIELD(heap, event->error_filename);
 
 	/* A key event's key and code. */
-	if (event->key != NULL)
-		vm_heap_mark(heap, &event->key->cell);
-	if (event->code != NULL)
-		vm_heap_mark(heap, &event->code->cell);
+	VM_HEAP_VISIT_FIELD(heap, event->key);
+	VM_HEAP_VISIT_FIELD(heap, event->code);
 
 	/* A pointer event's kind, when a constructor named one. */
 	if (event->pointer_kind != NULL)
@@ -2060,10 +2051,9 @@ listeners_trace(
 	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
 	listeners = (struct bind_listeners *)cell;
 	for (index = 0; index < listeners->count; index++) {
-		vm_heap_mark(heap, &listeners->items[index].type->cell);
+		VM_HEAP_VISIT_FIELD(heap, listeners->items[index].type);
 		vm_heap_visit_value(heap, &listeners->items[index].callback);
-		if (listeners->items[index].source != NULL)
-			vm_heap_mark(heap, &listeners->items[index].source->cell);
+		VM_HEAP_VISIT_FIELD(heap, listeners->items[index].source);
 		if (listeners->items[index].incumbent != NULL && listeners->items[index].incumbent->managed)
 			vm_heap_mark(heap, &listeners->items[index].incumbent->cell);
 	}
