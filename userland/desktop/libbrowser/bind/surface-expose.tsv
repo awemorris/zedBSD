@@ -616,10 +616,10 @@ M	SVGAnimationElement	getSimpleDuration	absent
 M	SVGAnimationElement	getStartTime	absent
 
 # Events a page or the engine makes (bind/surface-event.c): the attributes keep what new, createEvent, a legacy initializer or the
-# engine's own input event gave.  TextEvent and BeforeUnloadEvent are made by createEvent only.  An event:<name> construct is new
+# engine's own input event gave.  BeforeUnloadEvent is made by createEvent only.  TextEvent is left out while the engine fires no
+# textInput: a page that finds the interface waits for that event to take typed text.  An event:<name> construct is new
 # X with the named parent's construction and init first.
 X	ToggleEvent	lazy	event:Event	wrap
-X	TextEvent	lazy	illegal	wrap
 X	InputEvent	lazy	event:UIEvent	wrap
 X	ContentVisibilityAutoStateChangeEvent	lazy	event:Event	wrap
 X	CompositionEvent	lazy	event:UIEvent	wrap
@@ -627,7 +627,6 @@ X	CommandEvent	lazy	event:Event	wrap
 X	CloseEvent	lazy	event:Event	wrap
 X	BeforeUnloadEvent	lazy	illegal	wrap
 R	ToggleEvent	bind:BIND_EVENT
-R	TextEvent	bind:BIND_UI_EVENT
 R	InputEvent	bind:BIND_UI_EVENT
 R	ContentVisibilityAutoStateChangeEvent	bind:BIND_EVENT
 R	CompositionEvent	bind:BIND_UI_EVENT
@@ -637,8 +636,6 @@ R	BeforeUnloadEvent	bind:BIND_EVENT
 M	ToggleEvent	oldState	native:bind_surface_event_get
 M	ToggleEvent	newState	native:bind_surface_event_get
 M	ToggleEvent	source	native:bind_surface_event_get
-M	TextEvent	data	native:bind_surface_event_get
-M	TextEvent	initTextEvent	native:bind_surface_event_init_text
 M	InputEvent	data	native:bind_surface_event_get
 M	InputEvent	isComposing	native:bind_surface_event_get
 M	InputEvent	inputType	native:bind_surface_event_get

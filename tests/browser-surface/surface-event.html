@@ -25,7 +25,7 @@ function thrown(f) { try { f(); return 'nothing'; } catch (e) { return e.name; }
 function getter(constructor, name) { return Object.getOwnPropertyDescriptor(constructor.prototype, name).get; }
 
 // The interfaces and their parents.
-[['ToggleEvent', Event], ['TextEvent', UIEvent], ['InputEvent', UIEvent], ['CompositionEvent', UIEvent], ['CommandEvent', Event],
+[['ToggleEvent', Event], ['InputEvent', UIEvent], ['CompositionEvent', UIEvent], ['CommandEvent', Event],
  ['CloseEvent', Event], ['BeforeUnloadEvent', Event], ['ContentVisibilityAutoStateChangeEvent', Event], ['TouchEvent', UIEvent]].forEach(function (pair) {
   var c = window[pair[0]];
   check('interface-' + pair[0], typeof c === 'function' && Object.getPrototypeOf(c.prototype) === pair[1].prototype, typeof c);
@@ -122,18 +122,6 @@ same('unload-after-init', [unload.returnValue, unload.cancelable, unload.default
 check('unload-illegal', thrown(function () { new BeforeUnloadEvent('a'); }) === 'TypeError', '');
 check('unload-brand', thrown(function () { getter(BeforeUnloadEvent, 'returnValue').call(new Event('x')); }) === 'TypeError', '');
 
-var text = document.createEvent('textevent');
-same('create-text', [Object.getPrototypeOf(text) === TextEvent.prototype, text.data, text.view, text.detail, text.type], [true, '', null, 0, '']);
-check('text-illegal', thrown(function () { new TextEvent('a'); }) === 'TypeError', '');
-text.initTextEvent('textInput', true, true, window, 'ab');
-same('text-init', [text.type, text.bubbles, text.cancelable, text.view === window, text.data, text.detail], ['textInput', true, true, true, 'ab', 0]);
-text.initTextEvent('a', true, false, null, null);
-same('text-init-null', [text.data, text.view], ['null', null]);
-text.initTextEvent('b');
-same('text-init-short', [text.type, text.bubbles, text.cancelable, text.data], ['b', false, false, 'undefined']);
-same('text-init-errors', [thrown(function () { text.initTextEvent(); }), thrown(function () { text.initTextEvent('a', true, true, {}, 'd'); }),
-     TextEvent.prototype.initTextEvent.length], ['TypeError', 'TypeError', 1]);
-
 var made = document.createEvent('CompositionEvent');
 same('create-composition', [Object.getPrototypeOf(made) === CompositionEvent.prototype, made.data, made.type], [true, '', '']);
 made.initCompositionEvent('compositionstart', true, true, window, 'zz');
@@ -148,8 +136,50 @@ document.addEventListener('end', function (e) {
 });
 document.dispatchEvent(made);
 same('composition-init-in-dispatch', seen, ['end', '']);
-same('create-names', [thrown(function () { document.createEvent('InputEvent'); }), thrown(function () { document.createEvent('DragEvent'); })],
-     ['NotSupportedError', 'NotSupportedError']);
+same('create-names', [thrown(function () { document.createEvent('InputEvent'); }), thrown(function () { document.createEvent('DragEvent'); }),
+     thrown(function () { document.createEvent('TextEvent'); })], ['NotSupportedError', 'NotSupportedError', 'NotSupportedError']);
+
+// TextEvent is left out while no textInput fires: a page that finds it waits for that event to take typed text.
+same('no-text-event', ['TextEvent' in window, typeof window.TextEvent], [false, 'undefined']);
+
+// A source in a closed shadow tree is seen as its host outside the tree (HTML: retargeted against currentTarget, and against
+// nothing when no listener runs).
+var host = document.createElement('div');
+document.body.appendChild(host);
+var shadow = host.attachShadow({ mode: 'closed' });
+shadow.innerHTML = '<div id="in"><b id="s"></b></div>';
+var inside = shadow.getElementById('s'), holder = shadow.getElementById('in');
+function who(x) { return x === inside ? 'source' : x === host ? 'host' : String(x); }
+[['ToggleEvent', 'toggle'], ['CommandEvent', 'command']].forEach(function (pair) {
+  var event = new window[pair[0]](pair[1], { source: inside, bubbles: true, composed: true }), saw = [who(event.source)];
+  [['inner', holder], ['root', shadow], ['host', host], ['document', document]].forEach(function (at) {
+    at[1].addEventListener(pair[1], function (e) { saw.push(at[0] + ' ' + who(e.source)); });
+  });
+  holder.dispatchEvent(event);
+  saw.push(who(event.source));
+  same('shadow-' + pair[1], saw, ['host', 'inner source', 'root source', 'host host', 'document host', 'host']);
+});
+var plain = new CommandEvent('c', { source: document.body });
+document.body.addEventListener('c', function (e) { check('source-document-tree', e.source === document.body, ''); });
+document.body.dispatchEvent(plain);
+
+// Another window's getter and constructor, and an init getter that takes the frame the constructor is in away.
+var frame = document.createElement('iframe');
+document.body.appendChild(frame);
+var other = frame.contentWindow, otherData = Object.getOwnPropertyDescriptor(other.InputEvent.prototype, 'data').get;
+check('realm-get', otherData.call(new InputEvent('a', { data: 'z' })) === 'z', '');
+var refusal;
+try { otherData.call(new CompositionEvent('a')); } catch (e) { refusal = [e instanceof other.TypeError, e instanceof TypeError]; }
+same('realm-brand', refusal, [true, false]);
+var foreign = new other.InputEvent('q', { data: 'z' });
+same('realm-new', [foreign instanceof other.InputEvent, foreign instanceof InputEvent, foreign.data], [true, false, 'z']);
+var OtherInputEvent = other.InputEvent;
+var gone = new OtherInputEvent('q', { get data() {
+  frame.remove();
+  for (var i = 0; i < 200000; i++) ({ a: 'z' + i });
+  return 'gone';
+} });
+same('realm-removed', [gone.data, gone instanceof OtherInputEvent, new OtherInputEvent('r', { data: 'k' }).data], ['gone', true, 'k']);
 
 // The touch events are interfaces only.
 same('touch-types', [typeof TouchEvent, typeof Touch, typeof TouchList], ['function', 'function', 'function']);
@@ -170,6 +200,15 @@ pop.addEventListener('toggle', note);
 pop.showPopover();
 setTimeout(function () {
   same('popover', states, ['beforetoggle', true, 'closed', 'open', 'toggle', true, 'closed', 'open']);
+
+  // A page that puts something that is no event in ToggleEvent's name still has popovers that open and close.
+  pop.removeEventListener('beforetoggle', note);
+  pop.removeEventListener('toggle', note);
+  window.ToggleEvent = function () {};
+  var replaced = [];
+  pop.addEventListener('beforetoggle', function (e) { replaced.push(e.constructor === Event, e.oldState, e.newState); });
+  check('popover-replaced', thrown(function () { pop.hidePopover(); }) === 'nothing', '');
+  same('popover-replaced-event', replaced, [true, 'open', 'closed']);
   console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
 }, 0);
 </script>

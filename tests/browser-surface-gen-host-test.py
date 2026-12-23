@@ -328,6 +328,16 @@ P  SubNote  constructor  op  1  -
 	refuses("rule 12: a parent init that is not the parent", events_chrome, events.replace("event:Note", "event:Event"), "rule 12", internal=events_internal)
 	refuses("rule 12: parents that do not lead to an event", events_chrome.replace("I  Note", "I  Note").replace("I\tNote\tEvent", "I\tNote\tPerformanceEntry"),
 	        events.replace("event:Event", "event:PerformanceEntry").replace("BIND_EVENT\nM", "BIND_PERFORMANCE_ENTRY\nM"), "rule 12", internal=events_internal)
+	# Rule 12: an event holds four values, of the types the generic constructor and getter handle.
+	wide_chrome = events_chrome.replace("P\tSubNote\tconstructor\top\t1\t-\n",
+	                                    "P\tSubNote\tconstructor\top\t1\t-\nP\tSubNote\tb\tattr\t-\tboolean\nP\tSubNote\tc\tattr\t-\tboolean\n"
+	                                    "P\tSubNote\td\tattr\t-\tboolean\n")
+	wide = events + "".join("M\tSubNote\t%s\tnative:bind_surface_event_get\n" % m for m in ("b", "c", "d"))
+	accepts("rule 12: four values of an interface and its parent", wide_chrome, wide, internal=events_internal)
+	five_chrome = wide_chrome.replace("P\tSubNote\td\tattr\t-\tboolean\n", "P\tSubNote\td\tattr\t-\tboolean\nP\tSubNote\te\tattr\t-\tboolean\n")
+	refuses("rule 12: five values", five_chrome, wide + "M\tSubNote\te\tnative:bind_surface_event_get\n", "rule 12", internal=events_internal)
+	long_chrome = wide_chrome.replace("P\tSubNote\tb\tattr\t-\tboolean", "P\tSubNote\tb\tattr\t-\tunsigned long")
+	refuses("rule 12: a type an event does not handle", long_chrome, wide, "rule 12", internal=events_internal)
 
 	# Script groups.
 	scripted = EXPOSE.replace("native:tools_make", "script:tools")

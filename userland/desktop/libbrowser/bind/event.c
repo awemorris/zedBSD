@@ -1728,7 +1728,6 @@ static const struct {
 } create_event_surface_names[] = {
 	{ "beforeunloadevent", "BeforeUnloadEvent" },
 	{ "compositionevent", "CompositionEvent" },
-	{ "textevent", "TextEvent" },
 	{ NULL, NULL }
 };
 

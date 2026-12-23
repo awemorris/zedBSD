@@ -39,6 +39,9 @@ build does not run this script.  The rules the inputs must keep, each of which t
      and whose parents lead to an SVG interface of the binding (BIND_SVG_...); a local name has one interface.
  12. An event's construct, event:<name>, names its parent interface (the one of the table or of internal.h
      whose construction and init members come first), and the parents lead to the binding's Event or UIEvent.
+     An interface the generic constructor makes or whose attributes bind_surface_event_get reads has, with its
+     parents in the table, at most EVENT_SLOTS attributes, each of a type bind/surface-event.c handles.
+ 13. The number of an interface and of a member among its interface's members fit the data of a function.
 
 --check exits 0 if the file is as the script would write it, 1 if it differs, and 2 if an input is wrong
 (a message `gen-surface: <why>` goes to the standard error).  Writing the file also touches bind/surface.c,
@@ -61,6 +64,17 @@ NEW_REFUSED = ("TouchEvent", "Touch")
 
 # The interfaces of the binding an event of the table may be built on: the ones the generic constructor makes.
 EVENT_ROOTS = ("BIND_EVENT", "BIND_UI_EVENT")
+
+# How many attribute values an event holds (BIND_EVENT_SURFACE_SLOTS of bind/internal.h).
+EVENT_SLOTS = 4
+
+# The types bind/surface-event.c converts and gives a default for; an Element or another interface only when nullable.
+EVENT_TYPES = ("SURFACE_IDL_BOOLEAN", "SURFACE_IDL_DOMSTRING", "SURFACE_IDL_USVSTRING", "SURFACE_IDL_UNSIGNED_SHORT")
+EVENT_NULLABLE_TYPES = ("SURFACE_IDL_ELEMENT", "SURFACE_IDL_OTHER")
+
+# The bounds of the number of an interface and of a member in the data of a function: the upper and the lower half of an int32.
+INTERFACE_LIMIT = 0x8000
+MEMBER_LIMIT = 0x10000
 
 # The well-known symbols a member may be keyed by, as the C enumerators name them.
 SYMBOLS = {"iterator": "SURFACE_SYMBOL_ITERATOR", "asyncIterator": "SURFACE_SYMBOL_ASYNC_ITERATOR",
@@ -561,15 +575,28 @@ def build(bind_dir):
                 fail("surface-expose.tsv", "%s is eager but its ancestor %s is not (rule 8)" % (entry["name"], parent["name"]))
             current = parent
 
-    # An event the generic constructor makes is built on the binding's Event or UIEvent (rule 12).
+    # An event of the table is built on the binding's Event or UIEvent and holds no more values than an event has, of types it handles (rule 12).
     for entry in out_interfaces:
-        if entry.get("construct") != "SURFACE_CONSTRUCT_EVENT":
+        constructed = entry.get("construct") == "SURFACE_CONSTRUCT_EVENT"
+        if not constructed and not any(member[9] == "bind_surface_event_get" for member in entry["members"]):
             continue
         current = entry
+        attributes = [member for member in current["members"] if member[1] in ("SURFACE_ATTRIBUTE", "SURFACE_ATTRIBUTE_WRITABLE")]
         while current["parent"][0] == "SURFACE_PARENT_SURFACE":
             current = out_interfaces[int(current["parent"][1])]
-        if current["parent"][0] != "SURFACE_PARENT_BIND" or current["parent"][1] not in EVENT_ROOTS:
+            attributes += [member for member in current["members"] if member[1] in ("SURFACE_ATTRIBUTE", "SURFACE_ATTRIBUTE_WRITABLE")]
+        if constructed and (current["parent"][0] != "SURFACE_PARENT_BIND" or current["parent"][1] not in EVENT_ROOTS):
             fail("surface-expose.tsv", "%s is constructed as an event but its parents do not lead to %s (rule 12)" % (entry["name"], " or ".join(EVENT_ROOTS)))
+        if len(attributes) > EVENT_SLOTS:
+            fail("surface-expose.tsv", "%s has %d attributes with its parents, more than an event holds (rule 12)" % (entry["name"], len(attributes)))
+        for member in attributes:
+            idl, nullable = member[4], member[5]
+            if idl not in EVENT_TYPES and not (idl in EVENT_NULLABLE_TYPES and nullable):
+                fail("surface-expose.tsv", "%s.%s has a type an event does not handle (rule 12)" % (entry["name"], member[0]))
+
+    # The numbers a function keeps (rule 13).
+    if len(out_interfaces) > INTERFACE_LIMIT or any(len(entry["members"]) > MEMBER_LIMIT for entry in out_interfaces):
+        fail("surface-expose.tsv", "too many interfaces or members for the data of a function (rule 13)")
 
     # The SVG elements' local names: each is of an interface whose objects exist and whose parents lead to an SVG interface of the binding (rule 11).
     tags = []

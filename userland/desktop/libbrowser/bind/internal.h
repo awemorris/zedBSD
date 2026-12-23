@@ -711,7 +711,7 @@ struct bind_listeners {
 	size_t capacity;
 };
 
-/* How many values of the members of the surface table's interfaces an event holds (surface-event.c). */
+/* How many values of the members of the surface table's interfaces an event holds (surface-event.c); EVENT_SLOTS of gen-surface.py. */
 #define BIND_EVENT_SURFACE_SLOTS 4U
 
 /*

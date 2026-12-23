@@ -8,7 +8,7 @@
 /*
  * The events of the interfaces the surface table makes (surface.c): the one
  * constructor of those that new makes, the getter and the setter every
- * attribute of theirs has, the legacy initializers, and the input event the
+ * attribute of theirs has, initCompositionEvent, and the input event the
  * engine fires when the user edits a text control.
  *
  * Such an event is an ordinary event of the binding's Event or UIEvent (its
@@ -37,7 +37,7 @@ static int surface_event_init(struct vm_realm *realm, vm_value init, uint32_t nu
 static int surface_event_init_entry(struct vm_realm *realm, vm_value init, const struct surface_interface *entry, uint32_t first_slot, struct bind_event *event);
 static int surface_event_convert(struct vm_realm *realm, const struct surface_member *member, vm_value given, vm_value *value);
 static int surface_event_default(struct vm_realm *realm, const struct surface_member *member, vm_value *value);
-static int surface_event_legacy_init(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *missing);
+static int surface_event_retarget(struct vm_realm *realm, const struct bind_event *event, vm_value *value);
 
 /*
  * The constructor of the table's event interfaces that new makes: an event of
@@ -136,13 +136,22 @@ bind_surface_event_get(
 		return status;
 
 	/* The value given, or what a missing member of its type is. */
-	if (event->surface_value[slot] != VM_VALUE_UNDEFINED) {
-		*result = event->surface_value[slot];
+	if (event->surface_value[slot] == VM_VALUE_UNDEFINED) {
+		status = surface_event_default(realm, member, result);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: the default is read. */
 		return 0;
 	}
-	status = surface_event_default(realm, member, result);
-	if (status != 0)
-		return status;
+	*result = event->surface_value[slot];
+
+	/* An element (a source) is seen as the node the current listener may see. */
+	if (member->idl == SURFACE_IDL_ELEMENT) {
+		status = surface_event_retarget(realm, event, result);
+		if (status != 0)
+			return status;
+	}
 
 	/* Succeeded: the attribute is read. */
 	return 0;
@@ -195,28 +204,11 @@ bind_surface_event_set(
 	return 0;
 }
 
-/* TextEvent.initTextEvent(type, bubbles, cancelable, view, data). */
-int
-bind_surface_event_init_text(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	int status;
-
-	/* A data that was left out is the text "undefined". */
-	*result = VM_VALUE_UNDEFINED;
-	status = surface_event_legacy_init(realm, this_value, args, count, "undefined");
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the event is initialized. */
-	return 0;
-}
-
-/* CompositionEvent.initCompositionEvent(type, bubbles, cancelable, view, data). */
+/*
+ * CompositionEvent.initCompositionEvent(type, bubbles, cancelable, view,
+ * data): the arguments are converted before anything changes, a data that was
+ * left out is the empty text, and a dispatch in progress is left as it is.
+ */
 int
 bind_surface_event_init_composition(
 	struct vm_realm *realm,
@@ -225,13 +217,69 @@ bind_surface_event_init_composition(
 	unsigned count,
 	vm_value *result)
 {
+	struct bind_event *event;
+	struct vm_string *type;
+	struct vm_string *text;
+	vm_value view;
+	vm_value given;
+	vm_value data;
+	uint32_t number;
+	uint32_t index;
+	uint32_t slot;
+	int bubbles;
+	int cancelable;
 	int status;
 
-	/* A data that was left out is the empty text. */
+	/* The receiver must be a CompositionEvent. */
 	*result = VM_VALUE_UNDEFINED;
-	status = surface_event_legacy_init(realm, this_value, args, count, "");
+	status = bind_surface_callee(realm, &number, &index);
 	if (status != 0)
 		return status;
+	status = surface_event_this(realm, this_value, number, &event);
+	if (status != 0)
+		return status;
+	status = surface_event_named(number, "data", &slot);
+	if (status != 0)
+		return status;
+
+	/* The type is required. */
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to initialize the event: 1 argument required, but only 0 present.");
+		return status;
+	}
+
+	/* The arguments in their order, each converted once. */
+	status = bind_to_atom(realm, args[0], 0, &type);
+	if (status != 0)
+		return status;
+	bubbles = vm_to_boolean(js_argument(args, count, 1));
+	cancelable = vm_to_boolean(js_argument(args, count, 2));
+	status = bind_event_window_value(realm, js_argument(args, count, 3), &view);
+	if (status != 0)
+		return status;
+	given = js_argument(args, count, 4);
+	if (given == VM_VALUE_UNDEFINED) {
+		status = bind_string(realm, "", &data);
+		if (status != 0)
+			return status;
+	} else {
+		status = bind_to_string(realm, given, &text);
+		if (status != 0)
+			return status;
+		data = vm_value_cell(text);
+	}
+
+	/* A dispatch in progress is not rewritten. */
+	if (event->dispatching)
+		return 0;
+
+	/* The base state anew, then the view, the detail and the data. */
+	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
+	event->view = view;
+	vm_heap_barrier_value(realm->heap, &event->cell, view);
+	event->detail = vm_value_int32(0);
+	event->surface_value[slot] = data;
+	vm_heap_barrier_value(realm->heap, &event->cell, data);
 
 	/* Succeeded: the event is initialized. */
 	return 0;
@@ -778,81 +826,38 @@ surface_event_default(
 }
 
 /*
- * The body of initTextEvent and initCompositionEvent: the type, the flags, the
- * view and the data, converted before anything changes; a data that was left
- * out is missing.  A dispatch in progress is left as it is.
+ * Retargets the element a value holds against the event's currentTarget
+ * (HTML's source getter), so that a node in a shadow tree is not shown to a
+ * listener outside it: the value becomes the host the listener sees.  A
+ * currentTarget that is no node (null outside a dispatch, the window) sees
+ * only what is outside every shadow tree.  The value the event keeps is not
+ * changed.
  */
 static int
-surface_event_legacy_init(
+surface_event_retarget(
 	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	const char *missing)
+	const struct bind_event *event,
+	vm_value *value)
 {
-	struct bind_event *event;
-	struct vm_string *type;
-	struct vm_string *text;
-	vm_value view;
-	vm_value given;
-	vm_value data;
-	uint32_t number;
-	uint32_t index;
-	uint32_t slot;
-	int bubbles;
-	int cancelable;
+	struct dom_node *source;
+	struct dom_node *seen;
 	int status;
 
-	/* The receiver must be an event of the initializer's interface. */
-	status = bind_surface_callee(realm, &number, &index);
-	if (status != 0)
-		return status;
-	status = surface_event_this(realm, this_value, number, &event);
-	if (status != 0)
-		return status;
-	status = surface_event_named(number, "data", &slot);
-	if (status != 0)
-		return status;
-
-	/* The type is required. */
-	if (count < 1U) {
-		status = vm_throw_type_error(realm, "Failed to initialize the event: 1 argument required, but only 0 present.");
-		return status;
-	}
-
-	/* The arguments in their order, each converted once. */
-	status = bind_to_atom(realm, args[0], 0, &type);
-	if (status != 0)
-		return status;
-	bubbles = vm_to_boolean(js_argument(args, count, 1));
-	cancelable = vm_to_boolean(js_argument(args, count, 2));
-	status = bind_event_window_value(realm, js_argument(args, count, 3), &view);
-	if (status != 0)
-		return status;
-	given = js_argument(args, count, 4);
-	if (given == VM_VALUE_UNDEFINED) {
-		status = bind_string(realm, missing, &data);
-		if (status != 0)
-			return status;
-	} else {
-		status = bind_to_string(realm, given, &text);
-		if (status != 0)
-			return status;
-		data = vm_value_cell(text);
-	}
-
-	/* A dispatch in progress is not rewritten. */
-	if (event->dispatching)
+	/* Only a node is retargeted (a null value holds none). */
+	source = bind_node_of(*value);
+	if (source == NULL)
 		return 0;
 
-	/* The base state anew, then the view, the detail and the data. */
-	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
-	event->view = view;
-	vm_heap_barrier_value(realm->heap, &event->cell, view);
-	event->detail = vm_value_int32(0);
-	event->surface_value[slot] = data;
-	vm_heap_barrier_value(realm->heap, &event->cell, data);
+	/* The node the current listener may see. */
+	seen = dom_retarget(source, bind_node_of(event->current_target));
+	if (seen == source)
+		return 0;
 
-	/* Succeeded: the event is initialized. */
+	/* Its object. */
+	status = bind_wrap(bind_window_of(realm), seen, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the value is the retargeted node. */
 	return 0;
 }
