@@ -1186,6 +1186,7 @@ int layout_inline_line_run(const struct layout_box *block, const struct layout_b
 #define LAYOUT_CLIP_DEPTH	64
 int layout_z_index_applies(const struct layout_box *box);
 int layout_in_top_layer(const struct layout_box *box);
+struct layout_box *layout_above(const struct layout_box *box);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
 /* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
 struct layout_paint_map {

@@ -18,7 +18,7 @@
  */
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
 #define __STDC_VERSION_STDARG_H__ 202311L
-#if defined(__ZEDBSD_CC__)
+#if defined(__ZCC__)
 #define va_start(ap, ...) __builtin_va_start(ap)
 #elif defined(__has_builtin)
 #if __has_builtin(__builtin_c23_va_start)

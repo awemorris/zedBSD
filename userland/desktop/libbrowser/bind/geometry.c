@@ -1398,6 +1398,7 @@ geometry_reveal(
 	struct dom_element *anchor;
 	struct dom_element *scroller;
 	struct dom_element *frame;
+	const struct dom_element *reached;
 	const struct dom_node *walk;
 	const double *part;
 	struct bind_box box;
@@ -1429,13 +1430,17 @@ geometry_reveal(
 		if (!geometry_target(window, anchor, part, &box))
 			return;
 
-		/* The scroll containers around it that move it, nearest first (the root and the body scroll with the document). */
+		/* The scroll containers around it that move it, nearest first (the root and the body scroll with the document), up to one in the top layer. */
 		escape = box.out_of_flow;
 		pinned = box.viewport_fixed;
-		for (walk = dom_flat_parent(&anchor->node); walk != NULL; walk = dom_flat_parent(walk)) {
+		reached = anchor;
+		for (walk = dom_flat_parent(&anchor->node);
+		     walk != NULL && reached->popover_open == 0;
+		     walk = dom_flat_parent(walk)) {
 			if (walk->type != DOM_ELEMENT)
 				continue;
 			scroller = (struct dom_element *)walk;
+			reached = scroller;
 			if (!geometry_box(window, scroller, &port))
 				continue;
 
@@ -2727,9 +2732,9 @@ geometry_offset_parent(
 	if (body)
 		return 0;
 
-	/* Nor does an element without a box. */
+	/* Nor does an element without a box, or one in the top layer. */
 	found = geometry_box(window, element, &box);
-	if (!found)
+	if (!found || element->popover_open != 0)
 		return 0;
 
 	/* Nor a fixed one. */
@@ -2753,6 +2758,10 @@ geometry_offset_parent(
 				*parent = ancestor;
 				return 0;
 			}
+
+			/* None above one in the top layer holds it. */
+			if (ancestor->popover_open != 0)
+				return 0;
 		}
 		return 0;
 	}

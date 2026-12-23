@@ -3464,8 +3464,9 @@ page_image_marks_list(
  * Frees the inline svg pictures nothing points at any more (their elements
  * left the document, or their paint changed), once there are twice as many
  * as the last sweep kept and more.  A picture stays while a box of a tree
- * the page keeps (its layout, the one before while a layout runs, and the
- * trees of the documents its iframes were painted in) shows it or one of
+ * the page keeps (its layout, the one before while a layout runs, the
+ * trees of the documents its iframes were painted in, and the ones geometry
+ * made of those documents, which a painting may take) shows it or one of
  * its drawings, while an item of the display list not taken yet or of an
  * iframe's painted document draws it, and when it was looked up in the
  * layout under way.  A scene holds its own records and pixels, so one being
@@ -3533,6 +3534,7 @@ page_images_sweep(
 	if (page->painted && !page->paint_taken)
 		page_image_marks_list(&marks, &page->paint);
 	page_frames_mark_images(page, &marks);
+	page_child_tree_mark_images(page, &marks);
 	wb_vector_release(&marks.boxes);
 	free(marks.slots);
 	if (marks.failed)

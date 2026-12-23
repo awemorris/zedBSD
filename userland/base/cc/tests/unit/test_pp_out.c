@@ -349,7 +349,7 @@ tree_setup(void)
 	tree_write("in_macros.h", "#define MAC 9\ntext_of_macros\n#pragma foo\n#include \"in_nested.h\"\n");
 	tree_write("in_nested.h", "text_of_nested\n#define NEST 4\n");
 	tree_write("in_imacros.c", "MAC NEST end\n");
-	tree_write("in_zed.c", "__ZEDBSD__ __ZEDBSD_CC__ __STDC__\n");
+	tree_write("in_zed.c", "__ZEDBSD__ __ZCC__ __ZCC_MAJOR__ __ZEDBSD_CC__ __STDC__\n");
 	tree_write("in_dump.c", "#define E\n#define F(a,b) a ## b\n#define G(x,...) x\n#define U 1\n#undef U\n#define H __FILE__ + 2\nE\n");
 	tree_write("in_dd.c", "#define A 1\n#undef A\n#undef Q\n#define M(a,b) \\\n   a + \\\n   b\nM(1,2)\nx\n");
 	tree_write("in_dih.h", "int h;\n");
@@ -1420,8 +1420,8 @@ check_program_extra_options(void)
 	expect_program("", "-P -M -imacros in_macros.h in_imacros.c out_im4.i", 0, "out_im4.i", "in_imacros.o: in_imacros.c \\\n in_macros.h \\\n in_nested.h\n");
 
 	/* -undef leaves __STDC__ and the standard's own macros, and drops the macros of the target and of the compiler. */
-	expect_program("", "-P in_zed.c out_u1.i", 0, "out_u1.i", "1 1 1\n");
-	expect_program("", "-P -undef in_zed.c out_u2.i", 0, "out_u2.i", "__ZEDBSD__ __ZEDBSD_CC__ 1\n");
+	expect_program("", "-P in_zed.c out_u1.i", 0, "out_u1.i", "1 1 0 1 1\n");
+	expect_program("", "-P -undef in_zed.c out_u2.i", 0, "out_u2.i", "__ZEDBSD__ __ZCC__ __ZCC_MAJOR__ __ZEDBSD_CC__ 1\n");
 	expect_program("", "-P -undef -std=c99 in_stdver.c out_u3.i", 0, "out_u3.i", "199901L\n");
 
 	/* -dM writes the macros defined at the end in place of the text. */

@@ -26,6 +26,7 @@
 /* The ratio of degrees to the half turn's radians. */
 #define GRADIENT_DEGREES_PER_RADIAN 57.29577951308232f
 
+static uint64_t gradient_serial(const uint32_t *pixels, int width, int height);
 static void gradient_fill_linear(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
 static void gradient_fill_radial(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
 static void gradient_fill_conic(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
@@ -70,7 +71,6 @@ paint_gradient_render(
 		return ENOMEM;
 	bitmap->width = width;
 	bitmap->height = height;
-	img_bitmap_renew(bitmap);
 
 	/* The colors between the stops when they are mixed in a space other than sRGB. */
 	error = css_gradient_ramp(gradient, arena, &ramp);
@@ -85,11 +85,44 @@ paint_gradient_render(
 	else
 		gradient_fill_conic(gradient, ramp, width, height, bitmap);
 
+	/* The serial is made of the picture itself: the same gradient painted again is the same picture to whoever keeps it. */
+	bitmap->serial = gradient_serial(bitmap->pixels, width, height);
+
 	/* The pixels drawn are counted. */
 	wb_stats_add(WB_STAT_PAINT_GRADIENT_PIXELS, (int64_t)count);
 
 	/* Succeeded: the bitmap is drawn. */
 	return 0;
+}
+
+/*
+ * Names a gradient's bitmap by its size and pixels (64-bit FNV-1a over them as words): the highest bit is set, which
+ * the serials counted for other bitmaps never reach.
+ */
+static uint64_t
+gradient_serial(
+	const uint32_t *pixels,
+	int width,
+	int height)
+{
+	uint64_t hash;
+	size_t count;
+	size_t index;
+
+	/* The size first, so that the same pixels in another shape are another picture. */
+	hash = 0xcbf29ce484222325ULL;
+	hash ^= (uint64_t)(uint32_t)width << 32 | (uint64_t)(uint32_t)height;
+	hash *= 0x100000001b3ULL;
+
+	/* Each pixel. */
+	count = (size_t)width * (size_t)height;
+	for (index = 0; index < count; index++) {
+		hash ^= pixels[index];
+		hash *= 0x100000001b3ULL;
+	}
+
+	/* Succeeded: the serial. */
+	return hash | 1ULL << 63;
 }
 
 /*
