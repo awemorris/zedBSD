@@ -337,6 +337,8 @@ struct cascade_share_entry {
 	uint64_t token;
 	uint64_t stamp;
 	int has_style;
+	/* Whether the style took a value only an explicit inherit passes on (css_cascade_record). */
+	int takes;
 	uint32_t replay_count;
 	struct cascade_share_key key;
 	struct css_style parent;
@@ -832,6 +834,8 @@ struct cascade_cached {
 	struct dom_element *element;
 	struct css_style *style;
 	int contained;
+	/* The style took a value of the parent's that only an explicit inherit passes on (css_cascade_record). */
+	int takes;
 	/* The element's styles were invalidated: the kept style is the one to compare the new one with. */
 	int stale;
 	/* It was invalidated only because animations or transitions moved (its own, or those of what it inherits from). */
@@ -1135,7 +1139,7 @@ static int cascade_share_hint_named(const struct dom_element *element, const str
 static int cascade_share_inline(struct css_engine *engine, const struct dom_element *element, const struct css_declaration **declarations, size_t *count);
 static void cascade_share_begin(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share);
 static int cascade_share_find(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share, struct css_style *style, struct css_cascade_record *record);
-static void cascade_share_store(struct css_engine *engine, const struct css_style *parent, const struct css_style *style, struct cascade_share *share, unsigned taint, int looked, int contained);
+static void cascade_share_store(struct css_engine *engine, const struct css_style *parent, const struct css_style *style, struct cascade_share *share, unsigned taint, int looked, int contained, int takes);
 static void cascade_share_finish(struct css_engine *engine, struct dom_element *element, const struct cascade_share *share);
 static int cascade_share_change_reaches(struct css_engine *engine, const struct dom_element *element, int kind, const struct vm_string *attribute);
 static void cascade_share_note(struct css_engine *engine, uint32_t sheet, const struct css_selector *selector, int matched, int pseudo);
@@ -1157,7 +1161,7 @@ static size_t cascade_class_home(size_t capacity, uint32_t hash);
 static const void *cascade_class_text(const struct vm_string *classes, size_t *bytes);
 static uint32_t cascade_class_flags(const struct vm_string *classes);
 static struct cascade_cached *cascade_style_slot(struct css_engine *engine, const struct dom_element *element);
-static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained);
+static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained, int takes);
 static int cascade_style_grow(struct css_engine *engine);
 static void cascade_style_forget(struct css_engine *engine);
 static void cascade_table_free(struct cascade_cached *table, size_t capacity);
@@ -1179,7 +1183,9 @@ static int cascade_attribute_value_matches(const struct vm_string *value, const 
 static int cascade_attribute_reaches(const struct dom_element *element, const struct vm_string *attribute);
 static uint64_t cascade_attribute_pseudos(const struct vm_string *attribute);
 static int cascade_folded_atom(struct css_engine *engine, const struct vm_string *string, struct vm_string **atom);
-static void cascade_children_retire(struct css_engine *engine, struct dom_element *element, int ticked);
+static void cascade_children_retire(struct css_engine *engine, struct dom_element *element, int ticked, int takers);
+static void cascade_siblings_retire(struct css_engine *engine, struct dom_node *parent, int ticked, int takers);
+static int cascade_style_passes_same(const struct css_style *kept, const struct css_style *style);
 static void cascade_name_note(unsigned *bits, unsigned position, struct vm_string *subject, int deep, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
 static void cascade_name_walks(struct css_engine *engine, struct dom_element *element, unsigned *bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after);
 static struct cascade_name_walk *cascade_name_walk_find(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
@@ -2593,6 +2599,7 @@ cascade_record_start(
 	/* The marks themselves are not cleared: only flag_count of them are read. */
 	record->flag_count = 0U;
 	record->anchor_clear = 0;
+	record->takes = 0;
 	record->contained = 0;
 	record->container_missed = 0;
 	record->stop = CSS_STOP_NONE;
@@ -2697,7 +2704,7 @@ css_engine_compute(
 		}
 
 		/* The style, as the cascade gave it, is what other elements of the key may be given. */
-		cascade_share_store(engine, parent, style, &share, taint, looked, record.contained || record.container_missed);
+		cascade_share_store(engine, parent, style, &share, taint, looked, record.contained || record.container_missed, record.takes);
 	}
 
 	/* Keeps the style, compares it with the one kept before, and tells those who want to know. */
@@ -2968,10 +2975,11 @@ css_engine_commit(
 				engine->svg_epoch++;
 			if (!same) {
 				/*
-				 * The children inherit from this style, so what they kept is stale whatever way it differs (a change
-				 * of the custom properties alone reaches them too).
+				 * The children inherit from this style, so what they kept is stale (a change of the custom
+				 * properties alone reaches them too); when it differs only in what is not inherited, only the
+				 * children that take such a value by an explicit inherit are.
 				 */
-				cascade_children_retire(engine, element, ticked);
+				cascade_children_retire(engine, element, ticked, cascade_style_passes_same(cached->style, style));
 
 				/*
 				 * A style that differs only in its custom properties changes nothing a box is made of (they reach
@@ -3004,6 +3012,7 @@ css_engine_commit(
 				*cached->style = *style;
 			}
 			cached->contained = engine->compute_contained;
+			cached->takes = record->takes;
 			cached->stale = 0;
 			cached->ticked = 0;
 
@@ -3024,8 +3033,8 @@ css_engine_commit(
 			 * A style kept new leaves svg_epoch as it is: no style kept before changes, and one an element had and lost
 			 * moved it then (an inline svg's picture, worked out from kept styles alone, keeps its own new ones).
 			 */
-			cascade_style_keep(engine, element, style, engine->compute_contained);
-			cascade_children_retire(engine, element, 0);
+			cascade_style_keep(engine, element, style, engine->compute_contained, record->takes);
+			cascade_children_retire(engine, element, 0, 0);
 			same = 0;
 		}
 
@@ -3081,8 +3090,8 @@ css_engine_moves(
 }
 
 /*
- * Tells, writing nothing of the engine's, whether css_engine_commit of a style just computed for an element would
- * retire the kept styles of what inherits from it.  Only style is written: its list of custom properties is made the
+ * Tells, writing nothing of the engine's, whether css_engine_commit of a style just computed for an element may
+ * retire kept styles of what inherits from it (it leaves the ones the difference does not reach).  Only style is written: its list of custom properties is made the
  * kept one when the two are equal, as css_engine_commit makes it.
  */
 int
@@ -3121,7 +3130,7 @@ css_engine_retires(
 			style->custom = cached->style->custom;
 	}
 
-	/* The children inherit from the style, so any difference retires what they kept. */
+	/* The children inherit from the style, so any difference may retire what they kept. */
 	equal = memcmp(cached->style, style, sizeof(*style)) == 0;
 	if (!equal)
 		return 1;
@@ -14306,7 +14315,8 @@ cascade_style_keep(
 	struct css_engine *engine,
 	struct dom_element *element,
 	const struct css_style *style,
-	int contained)
+	int contained,
+	int takes)
 {
 	struct cascade_cached *slot;
 	struct css_style *copy;
@@ -14340,6 +14350,7 @@ cascade_style_keep(
 	slot->element = element;
 	slot->style = copy;
 	slot->contained = contained;
+	slot->takes = takes;
 	slot->stale = 0;
 	slot->ticked = 0;
 	slot->share_token = 0;
@@ -15062,6 +15073,7 @@ cascade_share_find(
 
 		/* What the cascade leaves for the commit: no mark, no container; an element without a box forgets the position option that last fit. */
 		cascade_record_start(record);
+		record->takes = entry->takes;
 		if (style->display == CSS_DISPLAY_NONE)
 			record->anchor_clear = 1;
 		return 1;
@@ -15087,8 +15099,8 @@ cascade_share_token_same(
 /*
  * Keeps the style the cascade gave an element for the others of its key (when nothing it met makes it the element's own), and
  * finds the token its key stands for (a new one when no entry has the key).  taint tells what the cascade met that keeps the
- * style to itself, looked whether it looked at a link's state, contained whether it met a query container.  An engine makes
- * its tables only once it computed CASCADE_SHARE_WARMUP styles that could have been kept: till then each key stands for a
+ * style to itself, looked whether it looked at a link's state, contained whether it met a query container, takes whether an
+ * explicit inherit took a value of the parent's (css_cascade_record).  An engine makes its tables only once it computed CASCADE_SHARE_WARMUP styles that could have been kept: till then each key stands for a
  * token of its own.
  */
 static void
@@ -15099,7 +15111,8 @@ cascade_share_store(
 	struct cascade_share *share,
 	unsigned taint,
 	int looked,
-	int contained)
+	int contained,
+	int takes)
 {
 	struct cascade_share_entry *set;
 	struct cascade_share_entry *entry;
@@ -15207,6 +15220,7 @@ cascade_share_store(
 	memcpy(target->key.words, share->key.words, share->key.count * sizeof(share->key.words[0]));
 	target->parent = *parent;
 	target->style = *style;
+	target->takes = takes;
 	target->replay_count = share->replay_count;
 	memcpy(target->replay, share->replay, share->replay_count * sizeof(share->replay[0]));
 }
@@ -16156,6 +16170,13 @@ cascade_apply(
 			style->content = NULL;
 			return;
 		}
+
+		/*
+		 * A value only the explicit keyword takes: a change of the parent's reaches this style (cascade_style_passes_same).
+		 * Not box-sizing's, which many sheets inherit everywhere and which is compared with the inherited values there.
+		 */
+		if (!inherited && value->kind == CSS_VALUE_INHERIT && property != CSS_PROP_BOX_SIZING && engine->work.record != NULL)
+			engine->work.record->takes = 1;
 
 		/* Explicit inheritance and inherited unset take the parent value. */
 		if (value->kind == CSS_VALUE_INHERIT || inherited) {
@@ -24535,57 +24556,168 @@ cascade_before_drop_all(
 	}
 }
 
-/* Retires the kept styles of the elements that inherit from an element (its children, its shadow tree's, and the nodes a slot was given). */
+/*
+ * Retires the kept styles of the elements that inherit from an element (its children, its shadow tree's, and the nodes a slot was
+ * given): of all of them, or (takers) of those that took a value only an explicit inherit passes on.
+ */
 static void
 cascade_children_retire(
 	struct css_engine *engine,
 	struct dom_element *element,
-	int ticked)
+	int ticked,
+	int takers)
 {
 	struct dom_element *host;
-	struct dom_node *child;
 	int is_slot;
 
 	/* Nothing is kept: nothing is stale. */
 	if (engine->style_count == 0)
 		return;
 
-	/* Retires what the element's own children kept (their marks are set at once: where they go is looked up once). */
-	if (engine->marks)
-		dom_changes_mark_restyle_children(&element->node);
-	for (child = element->node.first_child; child != NULL; child = child->next) {
-		/* Only an element has a style of its own. */
-		if (child->type == DOM_ELEMENT)
-			cascade_style_stale(engine, (struct dom_element *)child, ticked);
-	}
-
-	/* Retires what the children of its shadow tree kept, which inherit from the host. */
-	if (element->shadow_root != NULL) {
-		if (engine->marks)
-			dom_changes_mark_restyle_children(element->shadow_root);
-		for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
-			/* Only an element has a style of its own. */
-			if (child->type == DOM_ELEMENT)
-				cascade_style_stale(engine, (struct dom_element *)child, ticked);
-		}
-	}
+	/* Retires what the element's own children kept, then what the children of its shadow tree did, which inherit from the host. */
+	cascade_siblings_retire(engine, &element->node, ticked, takers);
+	if (element->shadow_root != NULL)
+		cascade_siblings_retire(engine, element->shadow_root, ticked, takers);
 
 	/* A slot: the host's children are the nodes it may have been given, which inherit from it. */
 	is_slot = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT);
 	if (!is_slot)
 		return;
 	host = dom_shadow_host(dom_tree_root(&element->node));
-	if (host == NULL)
-		return;
+	if (host != NULL)
+		cascade_siblings_retire(engine, &host->node, ticked, takers);
+}
 
-	/* Retires what the host's children kept. */
-	if (engine->marks)
-		dom_changes_mark_restyle_children(&host->node);
-	for (child = host->node.first_child; child != NULL; child = child->next) {
+/* Retires the kept styles of the children of a node (cascade_children_retire). */
+static void
+cascade_siblings_retire(
+	struct css_engine *engine,
+	struct dom_node *parent,
+	int ticked,
+	int takers)
+{
+	const struct cascade_cached *slot;
+	struct dom_node *child;
+
+	/* All of them: their marks are set at once (where they go is looked up once). */
+	if (!takers && engine->marks)
+		dom_changes_mark_restyle_children(parent);
+	for (child = parent->first_child; child != NULL; child = child->next) {
 		/* Only an element has a style of its own. */
-		if (child->type == DOM_ELEMENT)
-			cascade_style_stale(engine, (struct dom_element *)child, ticked);
+		if (child->type != DOM_ELEMENT)
+			continue;
+
+		/* Of the takers alone: one that took nothing keeps its style; one with no entry is marked, to be computed. */
+		if (takers) {
+			slot = cascade_style_slot(engine, (struct dom_element *)child);
+			if (slot->element != NULL && !slot->takes)
+				continue;
+			if (engine->marks)
+				dom_changes_mark_restyle(child);
+		}
+		cascade_style_stale(engine, (struct dom_element *)child, ticked);
 	}
+}
+
+/*
+ * Tells whether two styles of an element pass the same values on to its children: they differ only in properties that are not
+ * inherited and that no part of the cascade of a child reads of its parent but an explicit inherit (which that child's record
+ * tells of: css_cascade_record).  A field not named here counts as one that is passed on.
+ */
+static int
+cascade_style_passes_same(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	struct css_style mixed;
+
+	/* The new style with the kept one's values of those properties is the kept one. */
+	memcpy(&mixed, style, sizeof(mixed));
+
+	/* The box. */
+	mixed.position = kept->position;
+	mixed.overflow_x = kept->overflow_x;
+	mixed.overflow_y = kept->overflow_y;
+	mixed.width = kept->width;
+	mixed.height = kept->height;
+	mixed.min_width = kept->min_width;
+	mixed.max_width = kept->max_width;
+	mixed.min_height = kept->min_height;
+	mixed.max_height = kept->max_height;
+	memcpy(mixed.margin, kept->margin, sizeof(mixed.margin));
+	memcpy(mixed.padding, kept->padding, sizeof(mixed.padding));
+	memcpy(mixed.offset, kept->offset, sizeof(mixed.offset));
+	mixed.z_index = kept->z_index;
+	mixed.z_index_auto = kept->z_index_auto;
+
+	/* The border, the outline and the corners. */
+	memcpy(mixed.border_width, kept->border_width, sizeof(mixed.border_width));
+	memcpy(mixed.border_width_cascaded, kept->border_width_cascaded, sizeof(mixed.border_width_cascaded));
+	memcpy(mixed.border_style, kept->border_style, sizeof(mixed.border_style));
+	memcpy(mixed.border_color, kept->border_color, sizeof(mixed.border_color));
+	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
+	mixed.outline_width = kept->outline_width;
+	mixed.outline_width_cascaded = kept->outline_width_cascaded;
+	mixed.outline_style = kept->outline_style;
+	mixed.outline_color = kept->outline_color;
+	mixed.outline_offset = kept->outline_offset;
+	mixed.outline_style_declared = kept->outline_style_declared;
+
+	/* The background, and which colors were currentcolor. */
+	mixed.background_color = kept->background_color;
+	mixed.background_image = kept->background_image;
+	mixed.background_density = kept->background_density;
+	mixed.background_gradient = kept->background_gradient;
+	mixed.background_repeat = kept->background_repeat;
+	memcpy(mixed.background_position, kept->background_position, sizeof(mixed.background_position));
+	mixed.background_size_keyword = kept->background_size_keyword;
+	memcpy(mixed.background_size, kept->background_size, sizeof(mixed.background_size));
+	mixed.background_more = kept->background_more;
+	mixed.current_colors = kept->current_colors;
+	mixed.current_shadows = kept->current_shadows;
+	mixed.current_filters = kept->current_filters;
+	mixed.current_backdrops = kept->current_backdrops;
+
+	/* The effects. */
+	mixed.opacity = kept->opacity;
+	mixed.shadows = kept->shadows;
+	mixed.shadow_count = kept->shadow_count;
+	mixed.filters = kept->filters;
+	mixed.filter_count = kept->filter_count;
+	mixed.backdrop_filters = kept->backdrop_filters;
+	mixed.backdrop_filter_count = kept->backdrop_filter_count;
+	mixed.clip_shape = kept->clip_shape;
+	mixed.will_change_contains = kept->will_change_contains;
+	mixed.will_change_names = kept->will_change_names;
+
+	/* The transform. */
+	mixed.transform_ops = kept->transform_ops;
+	mixed.transform_op_count = kept->transform_op_count;
+	memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
+	mixed.transform_origin_z = kept->transform_origin_z;
+	mixed.transform_set = kept->transform_set;
+	memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
+	mixed.translate_own_z = kept->translate_own_z;
+	memcpy(mixed.rotate_own, kept->rotate_own, sizeof(mixed.rotate_own));
+	memcpy(mixed.scale_own, kept->scale_own, sizeof(mixed.scale_own));
+	mixed.transform_own = kept->transform_own;
+
+	/* The transitions and the animation (what they show is in the values above). */
+	mixed.transition_property = kept->transition_property;
+	mixed.transition_duration = kept->transition_duration;
+	mixed.transition_delay = kept->transition_delay;
+	mixed.transition_timing = kept->transition_timing;
+	mixed.transition_behavior = kept->transition_behavior;
+	mixed.animation_name = kept->animation_name;
+	mixed.animation_duration = kept->animation_duration;
+	mixed.animation_delay = kept->animation_delay;
+	mixed.animation_paused = kept->animation_paused;
+	mixed.animation_timing = kept->animation_timing;
+	mixed.animation_iterations = kept->animation_iterations;
+	mixed.animation_direction = kept->animation_direction;
+	mixed.animation_fill_mode = kept->animation_fill_mode;
+	memcpy(mixed.animation_held, kept->animation_held, sizeof(mixed.animation_held));
+	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
 }
 
 /*

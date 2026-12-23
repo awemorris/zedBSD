@@ -2488,6 +2488,8 @@ struct css_record_flag {
  * What a cascade leaves for css_engine_commit besides the style.  The caller provides it and the cascade fills it in.
  *  - flags, flag_count: the marks a lane did not set on nodes (the engine's own cascade sets them at once: count 0)
  *  - anchor_clear: a lane would have set the element's anchor_last to 0
+ *  - takes: an explicit inherit took a value of the parent's that is not inherited otherwise (but box-sizing's): the style
+ *    follows such a value of the parent's, which a style without it does not
  *  - contained, container_missed: a query container's size went into the style / was not known (never set by a lane)
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
  *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
@@ -2501,6 +2503,7 @@ struct css_cascade_record {
 	struct css_record_flag flags[CSS_RECORD_FLAGS];
 	unsigned flag_count;
 	int anchor_clear;
+	int takes;
 	int contained;
 	int container_missed;
 	int stop;
