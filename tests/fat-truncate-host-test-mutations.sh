@@ -93,6 +93,18 @@ mutate M8 '	result = fat_raw_flush_file(file);
 		result = fat_raw_flush_file(file);
 
 	/* The kept part of the chain'
+# M9: a rename whose destination could not be taken back leaves the volume on.
+mutate M9 '	 * removing either would free the clusters the other still points at.
+	 */
+	filesystem->read_only = 1;' '	 * removing either would free the clusters the other still points at.
+	 */'
+# M10: so does one whose dot-dot record could not be put back.
+mutate M10 '		if (rollback != 0)
+			filesystem->read_only = 1;
+	} else if (renamed != NULL) {' '	} else if (renamed != NULL) {'
+# M11: a target that was put back in memory stops the volume.
+mutate M11 'if (error == 0 || (filesystem->sector_cache_dirty &&
+			   filesystem->sector_cache_lba == lba))' 'if (error == 0)'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]

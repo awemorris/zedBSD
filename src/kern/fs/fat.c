@@ -7990,7 +7990,7 @@ fat_raw_restore_entry_payload(
 	return 0;
 }
 
-/* Takes back the records a rename had written at its destination. */
+/* Takes back what a rename wrote at its destination, or stops the volume. */
 static FAT_MUTATION void
 fat_raw_rename_rollback_destination(
 	struct fat_mount_state *filesystem,
@@ -8000,18 +8000,31 @@ fat_raw_rename_rollback_destination(
 	int replacing,
 	const uint8_t target[32])
 {
+	int error;
+
 	/* A rename that replaced a name puts the old one back. */
 	if (replacing) {
-		(void)fat_raw_restore_entry_payload(filesystem,
-						    lba,
-						    offset,
-						    target);
+		error = fat_raw_restore_entry_payload(filesystem,
+						      lba,
+						      offset,
+						      target);
 	} else {
-		(void)fat_raw_delete_location(filesystem,
-					      parent,
-					      lba,
-					      offset);
+		error = fat_raw_delete_location(filesystem,
+						parent,
+						lba,
+						offset);
 	}
+
+	/* A record put back in the cached sector is written out later. */
+	if (error == 0 || (filesystem->sector_cache_dirty &&
+			   filesystem->sector_cache_lba == lba))
+		return;
+
+	/*
+	 * Two names that are left on one chain must not be changed again:
+	 * removing either would free the clusters the other still points at.
+	 */
+	filesystem->read_only = 1;
 }
 
 /* Reports a path's last component as the volume itself stores it. */
@@ -8274,12 +8287,15 @@ fat_raw_rename(
 					 old_lba,
 					 old_offset);
 	if (result != 0) {
+		rollback = 0;
+
 		/* Puts the dot-dot record back when the removal failed. */
 		if ((source[11] & 0x10U) != 0 &&
 		    old_parent.first_cluster != new_parent.first_cluster) {
-			(void)fat_raw_update_dotdot(filesystem,
-						    source_cluster,
-						    old_parent.first_cluster);
+			rollback = fat_raw_update_dotdot(
+				filesystem,
+				source_cluster,
+				old_parent.first_cluster);
 		}
 
 		/*
@@ -8292,6 +8308,10 @@ fat_raw_rename(
 						    new_offset,
 						    replacing,
 						    target);
+
+		/* A dot-dot left on the wrong parent stops the volume too. */
+		if (rollback != 0)
+			filesystem->read_only = 1;
 	} else if (renamed != NULL) {
 		renamed->lba = new_lba;
 		renamed->offset = new_offset;
