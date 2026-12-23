@@ -16916,7 +16916,15 @@ static const struct {
 	{ CSS_PROP_COLUMN_COUNT, "column-count" },
 	{ CSS_PROP_SHAPE_MARGIN, "shape-margin" },
 	{ CSS_PROP_CLIP, "clip" },
-	{ CSS_PROP_COLUMN_WIDTH, "column-width" }
+	{ CSS_PROP_COLUMN_WIDTH, "column-width" },
+	{ CSS_PROP_RADIUS_TOP_LEFT_X, "border-top-left-radius" },
+	{ CSS_PROP_RADIUS_TOP_LEFT_Y, "border-top-left-radius" },
+	{ CSS_PROP_RADIUS_TOP_RIGHT_X, "border-top-right-radius" },
+	{ CSS_PROP_RADIUS_TOP_RIGHT_Y, "border-top-right-radius" },
+	{ CSS_PROP_RADIUS_BOTTOM_RIGHT_X, "border-bottom-right-radius" },
+	{ CSS_PROP_RADIUS_BOTTOM_RIGHT_Y, "border-bottom-right-radius" },
+	{ CSS_PROP_RADIUS_BOTTOM_LEFT_X, "border-bottom-left-radius" },
+	{ CSS_PROP_RADIUS_BOTTOM_LEFT_Y, "border-bottom-left-radius" }
 };
 
 /*

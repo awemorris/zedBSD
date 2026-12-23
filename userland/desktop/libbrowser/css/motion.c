@@ -17,8 +17,8 @@
  * miter limit, and the stop, flood and lighting colors and opacities), of
  * font-size and font-weight, of orphans, widows and column-count, of the
  * box shadows, the text shadows and the filter functions, of the rectangle
- * of clip and of the grid's track lists (grid-template-columns and
- * grid-template-rows)
+ * of clip, of the radii of the border's corners and of the grid's track
+ * lists (grid-template-columns and grid-template-rows)
  * (https://drafts.csswg.org/css-transitions-1/).  The
  * cascade gives a style the value it has now; this table remembers, for the
  * elements that have a transition, the value the cascade gave last time, and
@@ -139,14 +139,16 @@ enum motion_field_kind {
 	MOTION_FIELD_FILTERS,
 	MOTION_FIELD_COLUMN_COUNT,
 	MOTION_FIELD_CLIP,
-	MOTION_FIELD_COLUMN_WIDTH
+	MOTION_FIELD_COLUMN_WIDTH,
+	MOTION_FIELD_RADIUS
 };
 
 /*
  * A property of a style's own field a transition moves (a width, an offset or a color of the border or the outline, z-index, the
  * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans, widows, column-count, column-width,
- * the box shadows, the text shadows or the filter functions): its name, the
- * shorthands that name it too (separated by a space), what it is and, for the border, the side (for an SVG property, which one; 0 for orphans, 1 for widows).
+ * the box shadows, the text shadows, the filter functions or a corner's radii): its name, the
+ * shorthands that name it too (separated by a space), what it is and, for the border, the side (for an SVG property, which one;
+ * 0 for orphans, 1 for widows; for a radius, the corner).
  */
 struct motion_field {
 	const char *name;
@@ -203,7 +205,11 @@ static const struct motion_field motion_fields[] = {
 	{ "filter", "", MOTION_FIELD_FILTERS, 0 },
 	{ "column-count", "columns", MOTION_FIELD_COLUMN_COUNT, 0 },
 	{ "clip", "", MOTION_FIELD_CLIP, 0 },
-	{ "column-width", "columns", MOTION_FIELD_COLUMN_WIDTH, 0 }
+	{ "column-width", "columns", MOTION_FIELD_COLUMN_WIDTH, 0 },
+	{ "border-top-left-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_TOP_LEFT },
+	{ "border-top-right-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_TOP_RIGHT },
+	{ "border-bottom-right-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_RIGHT },
+	{ "border-bottom-left-radius", "border-radius", MOTION_FIELD_RADIUS, CSS_BOTTOM_LEFT }
 };
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
@@ -269,6 +275,24 @@ motion_field_resolved(
 
 	kind = motion_field_kind(channel);
 	return kind == MOTION_FIELD_BOX_SHADOWS || kind == MOTION_FIELD_FILTERS;
+}
+
+/*
+ * How many lengths of a value's edges a channel of a field keeps (the four sides of clip's rectangle, the two radii of a corner;
+ * 0 for the others).
+ */
+static int
+motion_field_edges(
+	int channel)
+{
+	switch (motion_field_kind(channel)) {
+	case MOTION_FIELD_CLIP:
+		return 4;
+	case MOTION_FIELD_RADIUS:
+		return 2;
+	default:
+		return 0;
+	}
 }
 
 /* Where a style keeps an SVG color (stop, flood or lighting), and the color's bit in its current_colors. */
@@ -880,6 +904,11 @@ motion_get(
 				value->number = style->multicol_width;
 				value->keyword = style->multicol_width <= 0.0f;
 				break;
+			case MOTION_FIELD_RADIUS:
+				/* The horizontal radius, then the vertical one. */
+				value->edges[0] = style->radius[field->side][0];
+				value->edges[1] = style->radius[field->side][1];
+				break;
 			default:
 				value->color = style->outline_color;
 				value->current = (int)((style->current_colors >> MOTION_OUTLINE_CURRENT) & 1U);
@@ -1166,6 +1195,10 @@ motion_put(
 			case MOTION_FIELD_COLUMN_WIDTH:
 				style->multicol_width = value->keyword ? 0.0f : value->number;
 				break;
+			case MOTION_FIELD_RADIUS:
+				style->radius[field->side][0] = value->edges[0];
+				style->radius[field->side][1] = value->edges[1];
+				break;
 			default:
 				style->outline_color = value->color;
 				if (value->current)
@@ -1261,10 +1294,10 @@ motion_equal(
 				return motion_filters_same(a->items, b->items, a->item_count, a->item_current);
 			return motion_shadows_same(a->items, b->items, a->item_count, a->item_current);
 		}
-		if (motion_field_kind(channel) == MOTION_FIELD_CLIP) {
+		if (motion_field_edges(channel) > 0) {
 			if (a->keyword != b->keyword)
 				return 0;
-			for (index = 0; !a->keyword && index < 4; index++) {
+			for (index = 0; !a->keyword && index < motion_field_edges(channel); index++) {
 				if (a->edges[index].unit != b->edges[index].unit || a->edges[index].value != b->edges[index].value ||
 				    a->edges[index].offset != b->edges[index].offset)
 					return 0;
@@ -1347,6 +1380,11 @@ motion_interpolable(
 		/* Two rectangles of clip move only when their auto edges are the same ones. */
 		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_CLIP && index < 4; index++) {
 			if ((a->edges[index].unit == CSS_UNIT_AUTO) != (b->edges[index].unit == CSS_UNIT_AUTO))
+				return 0;
+		}
+		/* A corner's radii move only between pixels and percentages. */
+		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_RADIUS && index < 2; index++) {
+			if (!motion_track_length(&a->edges[index]) || !motion_track_length(&b->edges[index]))
 				return 0;
 		}
 		return 1;
@@ -2018,6 +2056,16 @@ motion_mix(
 					out->edges[index] = t < 0.5f ? a->edges[index] : b->edges[index];
 				else
 					out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t);
+			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_RADIUS) {
+			/* Each radius as a length; one of pixels or of a percentage alone is held at 0 (a timing function may overshoot). */
+			for (index = 0; index < 2; index++) {
+				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t);
+				if (out->edges[index].value < 0.0f &&
+				    (out->edges[index].unit == CSS_UNIT_PX || out->edges[index].offset == 0.0f))
+					out->edges[index].value = 0.0f;
 			}
 			break;
 		}
@@ -2805,8 +2853,8 @@ motion_scale(
 			motion_scale_items(channel, value, ratio, near);
 			break;
 		}
-		if (motion_field_kind(channel) == MOTION_FIELD_CLIP) {
-			for (index = 0; !value->keyword && index < 4; index++)
+		if (motion_field_edges(channel) > 0) {
+			for (index = 0; !value->keyword && index < motion_field_edges(channel); index++)
 				motion_scale_length(&value->edges[index], ratio, near != NULL && !near->keyword ? &near->edges[index] : NULL);
 			break;
 		}
