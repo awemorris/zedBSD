@@ -14,6 +14,7 @@
 #include "plain-bar-layout.h"
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
 #include "userland/desktop/libkeiland/audio/kl-audio-protocol.h"
+#include "userland/desktop/libkeiland/security-key/kl-security-key-protocol.h"
 #include "menu.h"
 #include "titlebar.h"
 #include "inset.h"
@@ -111,6 +112,7 @@ static const struct kwl_global globals[] = {
 	{ 30, "kl_game_v1", 1, KWL_GAME_MANAGER },
 	{ 31, "wp_fractional_scale_manager_v1", 1, KWL_FRACTIONAL_SCALE_MANAGER },
 	{ 32, "zxdg_output_manager_v1", 3, KWL_XDG_OUTPUT_MANAGER },
+	{ 33, KL_SECURITY_KEY_MANAGER_NAME, KL_SECURITY_KEY_MANAGER_VERSION, KWL_SECURITY_KEY_MANAGER },
 };
 
 static void global_identity(const struct kwl_global *global, const char **interface, uint32_t *version);

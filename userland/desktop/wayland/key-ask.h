@@ -18,6 +18,7 @@
 #define KWL_KEY_ASK_H
 
 #include "kwl.h"
+#include "userland/desktop/paths.h"
 
 #include "userland/desktop/wayland/backend/keiland-backend-security-key.h"
 #include "userland/desktop/wayland/key-client-data.h"
@@ -26,7 +27,7 @@
 #include <stdint.h>
 
 /* The base browser's program: every other program's dialog warns that it is not the web browser. */
-#define KWL_KEY_ASK_BROWSER	"/usr/bin/browser"
+#define KWL_KEY_ASK_BROWSER	KEILAND_BINDIR "/browser"
 
 /* The room for the name of the program that asks, as the dialog shows it. */
 #define KWL_KEY_ASK_NAME_SIZE	128U

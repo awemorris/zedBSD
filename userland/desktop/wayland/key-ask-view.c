@@ -21,9 +21,12 @@
 
 #include "userland/desktop/wayland/key-ask.h"
 
+#include "userland/desktop/libkeiland/security-key/kl-security-key-protocol.h"
 #include "userland/desktop/wayland/key-ask-secret.h"
 #include "userland/desktop/wayland/key-ask-view.h"
+#include "userland/desktop/wayland/key-rules.h"
 #include "userland/desktop/wayland/key-states.h"
+#include "userland/desktop/wayland/key-text.h"
 #include "userland/desktop/wayland/typed-character.h"
 #include "data.h"
 #include "extras.h"
@@ -58,9 +61,6 @@
 /* The most items the keys' choice moves among: the field, its arrow, the accounts' rows, OK and Cancel. */
 #define KEY_VIEW_CHOICES	(2U + KWL_KEY_ASK_ACCOUNT_ROWS + 2U)
 
-/* Marks a parameter a function takes for its type's sake and does not use. */
-#define UNUSED_PARAMETER(name)	((void)(name))
-
 /* The dialog, and the keys pressed while it showed whose release is still its too. */
 static struct kwl_key_view key_view;
 static uint8_t key_view_held[KEY_VIEW_KEYS / 8U];
@@ -75,6 +75,8 @@ static void key_view_confirm(struct kwl_server *server);
 static void key_view_choose(struct kwl_server *server, unsigned row);
 static void key_view_move(struct kwl_server *server, int back);
 static int key_view_type(struct kwl_server *server, uint32_t key);
+static void key_view_names(struct kwl_server *server, const struct key_ask_request *request);
+static void key_view_clean(char *out, size_t size, const char *text, size_t characters);
 
 /*
  * Opens the dialog of a request whose relying party is checked: what holds
@@ -88,8 +90,6 @@ kwl_key_view_open(
 	const struct key_ask_request *request)
 {
 	int error;
-
-	UNUSED_PARAMETER(request);
 
 	/* The PIN's field first: without it there is no dialog. */
 	error = kwl_key_secret_open();
@@ -113,6 +113,7 @@ kwl_key_view_open(
 	key_view.pressed = KEY_VIEW_NONE;
 	key_view.hover = KEY_VIEW_NONE;
 	kwl_keypad_reset(&key_view.keypad, 0U);
+	key_view_names(server, request);
 
 	/* No client has the keyboard or the pointer while it shows (seat.c), and the cursor is the compositor's arrow. */
 	kwl_seat_focus(server);
@@ -198,17 +199,20 @@ kwl_key_view_account(
 	unsigned index,
 	const struct kl_backend_security_key_account *account)
 {
-	struct kl_backend_security_key_account *slot;
+	struct kwl_key_view_account *slot;
+	size_t length;
 
 	/* Within the list. */
 	if (index >= KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX)
 		return;
 
-	/* The names, ended whatever they were. */
+	/* The names, made fit to be drawn; the key may have left them unended. */
 	slot = &key_view.accounts[index];
-	*slot = *account;
-	slot->name[KL_BACKEND_SECURITY_KEY_NAME_MAX - 1U] = '\0';
-	slot->display_name[KL_BACKEND_SECURITY_KEY_NAME_MAX - 1U] = '\0';
+	length = strnlen(account->name, sizeof(account->name));
+	(void)kwl_key_text_clean(slot->name, sizeof(slot->name), account->name, length, KWL_KEY_VIEW_NAME_CHARACTERS);
+	length = strnlen(account->display_name, sizeof(account->display_name));
+	(void)kwl_key_text_clean(slot->display_name, sizeof(slot->display_name), account->display_name, length,
+	    KWL_KEY_VIEW_NAME_CHARACTERS);
 }
 
 /* Gives the state shown, or 0 without a dialog. */
@@ -791,4 +795,80 @@ key_view_type(
 	key_view.focus = KEY_VIEW_FIELD;
 	server->dirty = 1;
 	return taken;
+}
+
+/*
+ * Keeps what the card names of a request, made fit to be drawn.  The site and
+ * the origins are kept whole (the drawing cuts them at their left, so that
+ * what names their owner stays).
+ */
+static void
+key_view_names(
+	struct kwl_server *server,
+	const struct key_ask_request *request)
+{
+	const struct kwl_key_client_data *data;
+	const char *program;
+	char host[KWL_KEY_HOST_SIZE];
+	char name[KWL_KEY_ASK_NAME_SIZE];
+	unsigned kind;
+	int differs;
+	int named;
+	int error;
+
+	/* The site, and the page's origin when its host is another name. */
+	data = &request->client_data;
+	if (request->rp_id != NULL)
+		key_view_clean(key_view.site, sizeof(key_view.site), request->rp_id, strlen(request->rp_id));
+	error = kwl_key_origin_host(data->origin, host, sizeof(host), NULL);
+	if (error == 0 && request->rp_id != NULL) {
+		differs = strcmp(host, request->rp_id);
+		if (differs != 0)
+			key_view_clean(key_view.origin, sizeof(key_view.origin), data->origin, strlen(data->origin));
+	}
+
+	/* A frame of another origin, and the embedding page when it can be told. */
+	if (data->has_top_origin || data->cross_origin)
+		key_view.framed = 1U;
+	if (data->has_top_origin) {
+		error = kwl_key_top_origin(data->top_origin, &kind);
+		if (error == 0 && kind == KWL_KEY_TOP_ORIGIN)
+			key_view_clean(key_view.top, sizeof(key_view.top), data->top_origin, strlen(data->top_origin));
+	}
+
+	/* The program: Home's name for it, or its path; every program but the browser is warned of. */
+	program = request->object->client->program;
+	key_view.warn = 1U;
+	if (program != NULL) {
+		differs = strcmp(program, KWL_KEY_ASK_BROWSER);
+		if (differs == 0)
+			key_view.warn = 0U;
+		named = kwl_home_app_named(server, program, name, sizeof(name));
+		if (named) {
+			key_view_clean(key_view.app, sizeof(key_view.app), name, strlen(name));
+		} else {
+			key_view.app_is_path = 1U;
+			key_view_clean(key_view.app, sizeof(key_view.app), program, strlen(program));
+		}
+	}
+
+	/* A registration's account, and a site that asks for the key's model. */
+	if (request->operation == KL_SECURITY_KEY_WIRE_OPERATION_CREATE) {
+		key_view.create = 1U;
+		if (request->user_name != NULL)
+			key_view_clean(key_view.user, sizeof(key_view.user), request->user_name, KWL_KEY_VIEW_NAME_CHARACTERS);
+	}
+	if (request->attestation != KL_SECURITY_KEY_WIRE_ATTESTATION_NONE)
+		key_view.model = 1U;
+}
+
+/* Copies a text made fit to be drawn, of at most this many characters. */
+static void
+key_view_clean(
+	char *out,
+	size_t size,
+	const char *text,
+	size_t characters)
+{
+	(void)kwl_key_text_clean(out, size, text, strlen(text), characters);
 }

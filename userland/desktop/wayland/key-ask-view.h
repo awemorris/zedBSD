@@ -17,6 +17,8 @@
 
 #include "userland/desktop/wayland/backend/keiland-backend-security-key.h"
 #include "userland/desktop/wayland/key-ask-layout.h"
+#include "userland/desktop/wayland/key-ask-rules.h"
+#include "userland/desktop/wayland/key-client-data.h"
 #include "userland/desktop/wayland/lock-keypad.h"
 
 #include <stddef.h>
@@ -24,6 +26,22 @@
 
 /* The accounts a page of the list holds (the fifth row turns the page). */
 #define KWL_KEY_VIEW_PAGE	4U
+
+/*
+ * The room of the texts the card keeps: the site (253 bytes), an origin, the
+ * program's path, and a name of 64 characters and the mark of a cut one.
+ */
+#define KWL_KEY_VIEW_SITE	260U
+#define KWL_KEY_VIEW_ORIGIN	(KWL_KEY_ORIGIN_SIZE + 4U)
+#define KWL_KEY_VIEW_APP	(KWL_KEY_ASK_PROGRAM_SIZE + 4U)
+#define KWL_KEY_VIEW_NAME	260U
+#define KWL_KEY_VIEW_NAME_CHARACTERS	64U
+
+/* One account's names, made fit to be drawn. */
+struct kwl_key_view_account {
+	char name[KWL_KEY_VIEW_NAME];
+	char display_name[KWL_KEY_VIEW_NAME];
+};
 
 /* What a point or the keys' choice is on. */
 enum key_view_item {
@@ -62,8 +80,28 @@ struct kwl_key_view {
 	/* The PIN was asked to be sent while too short. */
 	unsigned too_short;
 
+	/*
+	 * What the card names, made fit to be drawn at the open: the site, its
+	 * page's origin when the host is not the site ("" otherwise), whether
+	 * the page is embedded and the embedding page ("" when it cannot be
+	 * told), the program that asks (its Home name, or its path, "" when not
+	 * known), whether the warning that it is not the browser shows, whether
+	 * the key is to be registered, the account's name then, and whether the
+	 * site asks for the key's model.
+	 */
+	char site[KWL_KEY_VIEW_SITE];
+	char origin[KWL_KEY_VIEW_ORIGIN];
+	unsigned framed;
+	char top[KWL_KEY_VIEW_ORIGIN];
+	char app[KWL_KEY_VIEW_APP];
+	unsigned app_is_path;
+	unsigned warn;
+	unsigned create;
+	char user[KWL_KEY_VIEW_NAME];
+	unsigned model;
+
 	/* The accounts the keys hold for the site, and the page shown. */
-	struct kl_backend_security_key_account accounts[KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX];
+	struct kwl_key_view_account accounts[KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX];
 	unsigned account_count;
 	unsigned account_page;
 
