@@ -572,6 +572,44 @@ test_duplicate(void)
 	release_object(objects[1]);
 }
 
+/* A local symbol of each object after the first keeps its distance from the place its section got. */
+static void
+test_local_values(void)
+{
+	static const char *const names[] = { "one", "two", "three" };
+	static const uint64_t values[] = { 1, 16 + 2, 32 + 3 };
+	struct zc_obj *objects[3];
+	struct zc_obj joined;
+	const struct zc_obj_symbol *symbol;
+	char message[TEXT_MAX];
+	size_t index;
+	uint32_t found;
+	int status;
+
+	/* Each object has five bytes at an alignment of 16, so the sections begin at 0, 16 and 32; the names are 1, 2 and 3 bytes into them. */
+	objects[0] = assemble("\t.data\n\t.p2align 4\n\t.byte 0\none:\t.byte 1,1,1,1\n");
+	objects[1] = assemble("\t.data\n\t.p2align 4\n\t.byte 0,0\ntwo:\t.byte 2,2,2\n");
+	objects[2] = assemble("\t.data\n\t.p2align 4\n\t.byte 0,0,0\nthree:\t.byte 3,3\n");
+	status = link_relocatable(objects, 3, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object(output_path, &joined), 0);
+	for (index = 0; index < 3; index++) {
+		found = zc_obj_find_symbol(&joined, names[index]);
+		CHECK(found != ZC_OBJ_NONE);
+		if (found == ZC_OBJ_NONE)
+			continue;
+		symbol = zc_obj_symbol_at(&joined, found);
+		CHECK_U64(symbol->binding, ZC_STB_LOCAL);
+		CHECK_U64(symbol->value, values[index]);
+	}
+
+	/* Frees the objects and the file. */
+	zc_obj_free(&joined);
+	remove(output_path);
+	for (index = 0; index < 3; index++)
+		release_object(objects[index]);
+}
+
 /* Two COMDAT groups of the same signature become one group with one section. */
 static void
 test_comdat(void)
@@ -2156,6 +2194,7 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_join();
 	test_duplicate();
+	test_local_values();
 	test_comdat();
 	test_comdat_missing_name();
 	test_local_signature();

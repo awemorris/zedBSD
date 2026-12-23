@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "lib/zc.h"
+#include "lib/zc_elf.h"
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
@@ -23,8 +24,13 @@
 #define LD_DEFAULT_LIBRARY_DIRECTORY	"/usr/lib"
 #endif
 
+/* The bytes of an ELF file up to the end of e_type, which has the same place in both classes. */
+#define LD_ELF_TYPE_OFFSET	16U
+#define LD_ELF_TYPE_END		18U
+
 static int parse_arguments(int argc, char **argv, struct lk_options *options, struct zc_vec *inputs, struct zc_vec *library_dirs, struct zc_diag *diag);
 static int find_library(const struct zc_vec *library_dirs, const char *name, int static_only, char **path);
+static int is_shared_object(const char *path);
 static const struct zc_target *target_from_emulation(const char *emulation);
 static void usage(void);
 static int is_kind_word(const char *word);
@@ -308,13 +314,16 @@ parse_arguments(
 			continue;
 		}
 
-		/* An operand is an input file. */
+		/* An operand is an input file; a shared object where one is allowed needs an output that has a loader. */
+		archives_only = lk_inputs_archives_only(inputs);
+		if (archives_only == 0 && is_shared_object(word) != 0)
+			shared_allowed = 1;
 		input = zc_vec_push(inputs);
 		input->path = word;
 		position++;
 	}
 
-	/* When no word names the kind, and -Bstatic held for every library to the end of the line, the program needs no loader. */
+	/* When no word names the kind, and -Bstatic held for every library and shared object to the end of the line, the program needs no loader. */
 	archives_only = lk_inputs_archives_only(inputs);
 	if (kind_named == 0 && shared_allowed == 0 && archives_only != 0)
 		options->kind = LK_OUTPUT_EXEC;
@@ -380,6 +389,41 @@ find_library(
 
 	/* Nowhere to be found. */
 	return -1;
+}
+
+/* Tells whether a file is a shared object: 1 or 0 (also for one that cannot be read, which the link reports). */
+static int
+is_shared_object(
+	const char *path)
+{
+	unsigned char header[LD_ELF_TYPE_END];
+	FILE *file;
+	uint64_t type;
+	size_t length;
+
+	/* Reads the start of the file. */
+	file = fopen(path, "rb");
+	if (file == NULL)
+		return 0;
+	length = fread(header, 1, sizeof(header), file);
+	fclose(file);
+	if (length != sizeof(header))
+		return 0;
+
+	/* An ELF file starts with the four magic bytes. */
+	if (header[0] != ZC_ELFMAG0 ||
+	    header[1] != ZC_ELFMAG1 ||
+	    header[2] != ZC_ELFMAG2 ||
+	    header[3] != ZC_ELFMAG3)
+		return 0;
+
+	/* e_type is in the file's byte order. */
+	type = zc_get_endian(header + LD_ELF_TYPE_OFFSET, 2, header[ZC_EI_DATA] == ZC_ELFDATA2MSB);
+	if (type != ZC_ET_DYN)
+		return 0;
+
+	/* The file is one. */
+	return 1;
 }
 
 /* Returns the target of an -m emulation name, or NULL. */

@@ -1009,8 +1009,8 @@ static void
 test_library_choice(void)
 {
 	static const struct {
-		const char *words;	/* @m is the object and the directory, @x and @y are the libraries */
-		unsigned type;		/* e_type: 2 (ET_EXEC) or 3 (ET_DYN) */
+		const char *words;	/* @m is the object and the directory, @x and @y are the libraries, @X the file of the shared object x, @a the files of both archives */
+		unsigned type;		/* e_type: 1 (ET_REL), 2 (ET_EXEC) or 3 (ET_DYN) */
 		const char *needed;
 	} cases[] = {
 		{ "@m @x @y", 3, "x.so y.so " },
@@ -1027,7 +1027,15 @@ test_library_choice(void)
 		{ "@m @x @y -Bstatic", 3, "x.so y.so " },
 		{ "-Bstatic @m @x @y", 2, "" },
 		{ "@m -Bstatic @x @y", 2, "" },
-		{ "-static @m -Bdynamic @x @y", 2, "" }
+		{ "-static @m -Bdynamic @x @y", 2, "" },
+		{ "@m -Bstatic --push-state -Bdynamic --push-state --pop-state --pop-state @x -Bdynamic @y", 3, "y.so " },
+		{ "-shared @m -Bstatic @x @y", 3, "" },
+		{ "-r @m -Bstatic @x @y", 1, "" },
+		{ "@m @a", 3, "" },
+		{ "@m @a -Bstatic", 2, "" },
+		{ "@m @X -Bstatic @y", 3, "x.so " },
+		{ "@m @X @a -Bstatic", 3, "x.so " },
+		{ "@m -Bstatic --push-state -Bdynamic @X --pop-state @y", 3, "x.so " }
 	};
 	const char *binary;
 	const char *cursor;
@@ -1074,10 +1082,15 @@ test_library_choice(void)
 				continue;
 			}
 			cursor++;
-			if (*cursor == 'm')
+			if (*cursor == 'm') {
 				sprintf(place, "'%s' -L '%s'", main_path, directory);
-			else
+			} else if (*cursor == 'X') {
+				sprintf(place, "'%s/libzccx%lu.so'", directory, process);
+			} else if (*cursor == 'a') {
+				sprintf(place, "'%s/libzccx%lu.a' '%s/libzccy%lu.a'", directory, process, directory, process);
+			} else {
 				sprintf(place, "-lzcc%c%lu", *cursor, process);
+			}
 			place += strlen(place);
 		}
 		*place = '\0';
@@ -1102,6 +1115,11 @@ test_library_choice(void)
 		}
 		release(&result);
 	}
+
+	/* A shared object named as a file after -Bstatic makes no executable that has a loader. */
+	sprintf(arguments, "'%s' -L '%s' -Bstatic '%s/libzccx%lu.so' -lzccy%lu", main_path, directory, directory, process, process);
+	CHECK_I64(run_ld(binary, arguments, output, result.message), 1);
+	CHECK(strstr(result.message, "cannot link a shared object into a static executable") != NULL);
 
 	/* A shared object named with a colon is refused in the same place, and a library without an archive is not found. */
 	sprintf(arguments, "'%s' -L '%s' -Bstatic -l:libzccx%lu.so -Bdynamic -lzccy%lu", main_path, directory, process, process);
