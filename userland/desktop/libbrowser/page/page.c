@@ -161,13 +161,6 @@ struct page_sticky_args {
 	layout_unit scroll_y;
 };
 
-/* A pass over the changed nodes: the node whose subtree it retired last, and whether its following siblings (with theirs) went too. */
-struct page_style_pass {
-	struct page *page;
-	const struct dom_node *covered;
-	int siblings;
-};
-
 static void page_choose_young(struct vm_heap *heap);
 static int page_make_heap(struct vm_heap **heap, const void *stack_base);
 static void page_heap_pressure(void *context);
@@ -201,8 +194,6 @@ static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static int page_control_validity(void *context, struct dom_element *element);
-static int page_style_visit(void *context, struct dom_node *node, unsigned bits);
-static int page_style_covered(const struct page_style_pass *pass, const struct dom_node *node);
 static int page_styles_reusable(const struct page *page);
 static void page_styles_settle(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
@@ -7182,9 +7173,7 @@ int
 page_update_styles(
 	struct page *page)
 {
-	struct page_style_pass pass;
 	int pending;
-	int everything;
 	int error;
 
 	/* What left the page loses the states of the user's doings before anything reads them. */
@@ -7225,21 +7214,13 @@ page_update_styles(
 
 	/* The styles the engine kept, less what the changes since reach (the cache of style and layout). */
 	if (page_styles_reusable(page)) {
-		/* A change that asks for every style retires them all (each is computed again and compared with the one kept). */
-		everything = page->document->change_full_style != 0U;
-
 		/*
 		 * A shadow tree that came after the engine was made: the document's sheets are kept to the document's tree from now
 		 * on, as for an engine made with it (the elements put in the tree since are computed again; none was in it before).
 		 */
 		if (page->document->shadow_attached)
 			css_engine_set_shadow_scopes(page->css);
-		pass.page = page;
-		pass.covered = NULL;
-		pass.siblings = 0;
-		(void)dom_changes_take_style(page->document, page_style_visit, &pass);
-		if (everything)
-			css_engine_invalidate(page->css, NULL, CSS_RESTYLE_RETIRE_ALL);
+		css_engine_take_changes(page->css, page->document);
 		page->styled_generation = page_generation(page);
 		return 0;
 	}
@@ -7287,80 +7268,6 @@ page_styles_settle(
 		css_engine_settle(page->css);
 	css_engine_destroy(page->retired_css);
 	page->retired_css = NULL;
-}
-
-/*
- * Drops the styles the engine kept for what a changed node reaches: the node alone for a style bit, and its subtree for a subtree bit
- * (a node whose style comes out different tells the engine to retire the elements that inherit from it).
- * A node that an earlier one of the pass reached already is passed over: the nodes come in tree order, so what the last one reached
- * (its subtree, and its following siblings' when they went too) is all that can hold the nodes after it.
- */
-static int
-page_style_visit(
-	void *context,
-	struct dom_node *node,
-	unsigned bits)
-{
-	struct page_style_pass *pass;
-	unsigned scope;
-
-	/* The document itself changed (its children): every style. */
-	pass = context;
-	if (node->type == DOM_DOCUMENT) {
-		css_engine_invalidate(pass->page->css, NULL, CSS_RESTYLE_ALL);
-		pass->covered = node;
-		pass->siblings = 0;
-		return 0;
-	}
-
-	/* Only elements have styles, and the ones reached already are retired. */
-	if (node->type != DOM_ELEMENT || page_style_covered(pass, node))
-		return 0;
-	if ((bits & ~DOM_CHANGED_STYLE_TICK) == 0U) {
-		css_engine_invalidate(pass->page->css, (struct dom_element *)node, CSS_RESTYLE_SELF | CSS_RESTYLE_TICK);
-		return 0;
-	}
-	scope = (bits & DOM_CHANGED_STYLE_SUBTREE) != 0U ? CSS_RESTYLE_SUBTREE : CSS_RESTYLE_SELF;
-	if ((bits & DOM_CHANGED_STYLE_SIBLINGS) != 0U)
-		scope |= CSS_RESTYLE_SIBLINGS;
-	css_engine_invalidate(pass->page->css, (struct dom_element *)node, scope);
-
-	/* The node alone leaves its descendants unreached, so a later node below it is not covered. */
-	if ((scope & CSS_RESTYLE_SUBTREE) == 0U)
-		return 0;
-	pass->covered = node;
-	pass->siblings = (scope & CSS_RESTYLE_SIBLINGS) != 0U;
-	return 0;
-}
-
-/* Tells whether what the pass retired last holds a node: the node is in its subtree, or in a following sibling's when those went too. */
-static int
-page_style_covered(
-	const struct page_style_pass *pass,
-	const struct dom_node *node)
-{
-	const struct dom_node *covered;
-	const struct dom_node *above;
-	const struct dom_element *host;
-
-	/* Nothing retired yet. */
-	covered = pass->covered;
-	if (covered == NULL)
-		return 0;
-
-	/* The node or an ancestor of it is the one retired, or a sibling of it (one that comes later, as the node comes later). */
-	above = node;
-	while (above != NULL) {
-		if (above == covered)
-			return 1;
-		if (pass->siblings && covered->parent != NULL && above->parent == covered->parent)
-			return 1;
-
-		/* On to the parent, or from the root of a shadow tree to its host. */
-		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
-		above = host != NULL ? &host->node : above->parent;
-	}
-	return 0;
 }
 
 /* Marks an element whose style came out different (or new) for a new layout of its box. */

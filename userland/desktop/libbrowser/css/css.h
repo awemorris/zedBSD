@@ -999,6 +999,8 @@ void css_calc_kept_hold(uint32_t entry, struct css_calc_holder *holder);
 void css_calc_kept_release(struct css_calc_holder *holder);
 /* Tells whether the holder is to be made again: it made many entries while the table has few free chunks. */
 int css_calc_kept_crowded(const struct css_calc_holder *holder);
+/* Tells whether the table has few free chunks while the holder holds one (css_engine_calc_short). */
+int css_calc_kept_short(const struct css_calc_holder *holder);
 int css_calc_kept_get(uint32_t entry, struct css_calc_kept *out);
 
 /* Tells whether a length is measured against a whole the layout knows: a percentage, or a kept calculation. */
@@ -2553,6 +2555,17 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 unsigned css_engine_user_states(struct css_engine *engine);
 unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 void css_engine_invalidate(struct css_engine *engine, struct dom_element *element, unsigned scope);
+/*
+ * Drops from the engine's kept styles what the changes recorded on a document reach (dom_changes_take_style, which
+ * takes the marks): each changed element's, its subtree's or following siblings' as its marks say, and every style when
+ * a change asks for all of them.
+ */
+void css_engine_take_changes(struct css_engine *engine, struct dom_document *document);
+/*
+ * Tells whether the engine should be made again for the table of kept calculations: the table has few free chunks while
+ * the engine holds one (what only its old values hold goes when it does).
+ */
+int css_engine_calc_short(const struct css_engine *engine);
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
 /* Brings an element's kept style up to date (computing it into scratch when stale or new) and gives the kept one: 0, ENOENT when the engine keeps none for it, or the error of the computation. */
 int css_engine_restyle(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *scratch, const struct css_style **style);
