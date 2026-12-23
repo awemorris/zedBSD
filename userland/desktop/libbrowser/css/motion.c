@@ -803,12 +803,14 @@ motion_channels_free(
 /*
  * Notes in a record's sets what a computation left on a channel: whether a transition runs, and whether the channel is settled.
  * It is when it has the cascade's value, which was no change, and no transition or animation: the same value changes nothing in
- * it, nor in the style.  One with a list never is, as the bytes of a style tell only where its list is.
+ * it, nor in the style.  One with a list never is, as the bytes of a style tell only where its list is; nor one whose
+ * computation failed (error), as it may hold the value before.
  */
 static void
 motion_note(
 	struct motion_record *record,
-	int kind)
+	int kind,
+	int error)
 {
 	const struct motion_channel *channel;
 	uint64_t bit;
@@ -819,7 +821,7 @@ motion_note(
 	record->settled.word[kind / 64] &= ~bit;
 	if (channel->run != NULL)
 		record->runs.word[kind / 64] |= bit;
-	else if (!channel->animated && channel->has_last && channel->moved == 0 &&
+	else if (error == 0 && !channel->animated && channel->has_last && channel->moved == 0 &&
 	    channel->last.count <= 0 && channel->last.track_count <= 0 && channel->last.item_count <= 0)
 		record->settled.word[kind / 64] |= bit;
 }
@@ -3527,7 +3529,7 @@ css_motions_apply(
 		run = record->channel[MOTION_DISPLAY].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
 		error = motion_channel_apply(&record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
-		motion_note(record, MOTION_DISPLAY);
+		motion_note(record, MOTION_DISPLAY, error);
 		if (error != 0)
 			return error;
 		if (live && record->channel[MOTION_DISPLAY].run == NULL)
@@ -3561,7 +3563,7 @@ css_motions_apply(
 		run = record->channel[kind].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
 		error = motion_channel_apply(&record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now);
-		motion_note(record, kind);
+		motion_note(record, kind, error);
 		if (error != 0)
 			return error;
 		if (live && record->channel[kind].run == NULL)
