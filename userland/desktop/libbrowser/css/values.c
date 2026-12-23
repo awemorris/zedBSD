@@ -1611,6 +1611,7 @@ static int values_fixed_sum(const struct css_token *tokens, size_t count, size_t
 static int values_fixed_product(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
 static int values_fixed_value(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
 static int values_angle(const struct css_token *token, float *degrees);
+static int values_oblique_angle(const struct css_token *tokens, size_t count, int *keyword);
 static int values_rotate_part(const struct values_part *part, int *kind, float *number);
 static size_t values_skip_space(const struct css_token *tokens, size_t count, size_t index);
 static int values_calc_constant(const struct css_token *token, float *number);
@@ -2119,6 +2120,8 @@ css_parse_font(
 {
 	struct css_value value;
 	size_t index;
+	size_t first;
+	size_t end;
 	int keyword;
 	int found;
 	int error;
@@ -2133,10 +2136,17 @@ css_parse_font(
 		memset(&value, 0, sizeof(value));
 		found = values_keyword(values_font_style, &tokens[index], &keyword);
 		if (found && keyword != 0) {
+			/* oblique may have its angle after it. */
+			index++;
+			if (css_ident_equal(&tokens[index - 1U], "oblique")) {
+				first = values_skip_space(tokens, count, index);
+				end = first + values_split_at(tokens + first, count - first, CSS_TOKEN_WHITESPACE, 0);
+				if (first < count && values_oblique_angle(tokens + first, end - first, &keyword) == 0)
+					index = end;
+			}
 			value.kind = CSS_VALUE_KEYWORD;
 			value.keyword = keyword;
 			values_add(out, out_count, CSS_PROP_FONT_STYLE, &value);
-			index++;
 			continue;
 		}
 
@@ -5403,6 +5413,17 @@ values_single(
 	if (property == CSS_PROP_DISPLAY &&
 	    count > 1U)
 		return values_display_words(tokens, count, value);
+
+	/* font-style also takes oblique with an angle after it. */
+	if (property == CSS_PROP_FONT_STYLE && count > 1U && css_ident_equal(&tokens[0], "oblique")) {
+		first = values_skip_space(tokens, count, 1U);
+		error = values_oblique_angle(tokens + first, count - first, &keyword);
+		if (error != 0)
+			return error;
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = keyword;
+		return 0;
+	}
 
 	/* The other properties take one token. */
 	if (count != 1)
@@ -15581,6 +15602,41 @@ values_angle(
 		return 0;
 	}
 	return EINVAL;
+}
+
+/*
+ * Reads the angle after oblique in font-style: an angle from -90deg to 90deg, or a calculation of an angle (held in
+ * that range).  The keyword is 1 (slanted), or 0 (normal) for an angle of zero.
+ */
+static int
+values_oblique_angle(
+	const struct css_token *tokens,
+	size_t count,
+	int *keyword)
+{
+	struct values_fixed fixed;
+	float degrees;
+	int error;
+
+	/* One angle token, which must be in range. */
+	if (count == 1U) {
+		error = values_angle(&tokens[0], &degrees);
+		if (error != 0)
+			return error;
+		if (degrees < -90.0f || degrees > 90.0f)
+			return EINVAL;
+		*keyword = degrees != 0.0f;
+		return 0;
+	}
+
+	/* A calculation of an angle, held in range (a bare number is not an angle). */
+	error = values_fixed_calc(tokens, count, &fixed);
+	if (error != 0)
+		return error;
+	if (fixed.type != VALUES_FIXED_ANGLE)
+		return EINVAL;
+	*keyword = fixed.value != 0.0;
+	return 0;
 }
 
 /* Tells whether the parts are the lone keyword none. */
