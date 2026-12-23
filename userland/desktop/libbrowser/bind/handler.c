@@ -449,6 +449,7 @@ bind_handler_attribute_pending(
 	const struct vm_string *name)
 {
 	const struct dom_element *element;
+	const struct dom_attribute *attribute;
 	unsigned sets;
 	size_t index;
 
@@ -461,6 +462,11 @@ bind_handler_attribute_pending(
 	if (listeners != NULL && bind_listeners_find_handler(listeners, type, &index))
 		return 0;
 
+	/* The attribute, looked for first: most elements have none, and the types are a long table. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+	if (attribute == NULL)
+		return 0;
+
 	/* A handler of the element's own (a body's of the window's events is the window's). */
 	sets = handler_sets_of(type);
 	if ((sets & (HANDLER_GLOBAL | HANDLER_ELEMENT)) == 0U)
@@ -468,8 +474,8 @@ bind_handler_attribute_pending(
 	if ((sets & HANDLER_REFLECT) != 0U && handler_is_body(element))
 		return 0;
 
-	/* The attribute. */
-	return dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL;
+	/* The attribute is a handler nothing stands for yet. */
+	return 1;
 }
 
 /* Tells which handler type a content attribute's name is (its index), or -1; nothing is allocated. */
@@ -826,6 +832,7 @@ handler_set(
 		listeners->items[index].source = NULL;
 		listeners->items[index].incumbent = vm_incumbent_realm(realm->heap);
 		vm_heap_barrier_value(realm->heap, &listeners->cell, value);
+		vm_heap_barrier(realm->heap, &listeners->cell, listeners->items[index].incumbent);
 		return 0;
 	}
 	if (found)
@@ -1179,6 +1186,7 @@ handler_compile(
 	static const char tail[] = ") {\n";
 	static const char suffix[] = "\n})";
 	const char *parameters;
+	const char *error_name;
 	struct vm_string *name;
 	struct js_syntax_error syntax;
 	struct wb_units units;
@@ -1277,8 +1285,15 @@ handler_compile(
 		vm_heap_remove_root(window->realm->heap, &scope_root);
 	if (status == EINVAL) {
 		*handler = VM_VALUE_NULL;
+
+		/* A source that nests too deeply is a RangeError, as a script is told. */
+		error_name = "SyntaxError";
+		if (syntax.too_deep)
+			error_name = "RangeError";
+
+		/* Says it on the console, as a script's error is said. */
 		wb_buffer_init(&line);
-		status = wb_buffer_printf(&line, "Uncaught SyntaxError: %s (an event handler attribute)", syntax.message);
+		status = wb_buffer_printf(&line, "Uncaught %s: %s (an event handler attribute)", error_name, syntax.message);
 		if (status == 0)
 			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
 		wb_buffer_release(&line);

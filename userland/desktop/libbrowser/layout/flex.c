@@ -24,6 +24,7 @@
  */
 
 #include "layout/layout.h"
+#include "layout/fork.h"
 #include "layout/profile.h"
 
 #include <errno.h>
@@ -31,6 +32,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Which way a layout of an item was left out, as the item's trace folds it (LAYOUT_TRACE_KEPT). */
+enum flex_kept_kind {
+	FLEX_KEPT_REPLAY = 1,
+	FLEX_KEPT_SAME,
+	FLEX_KEPT_MEASURED,
+	FLEX_KEPT_STRETCH,
+	FLEX_KEPT_HEIGHT
+};
 
 /*
  * One item on its way through the algorithm: its box, the frame (borders
@@ -58,6 +68,15 @@ struct flex_item {
 	layout_unit table_height;
 };
 
+/* What the measuring of the items' main sizes is given (flex_measure_item). */
+struct flex_measure {
+	struct layout_box *box;
+	struct flex_item *items;
+	struct layout_profile *profile;
+	int row;
+	layout_unit available;
+};
+
 /*
  * The part of an item's style that its layout at the flexed size
  * overrides, kept to be put back afterwards.
@@ -78,6 +97,8 @@ static int flex_collect(struct layout_box *box, struct flex_item **items, size_t
 static int flex_content_width(struct layout_tree *tree, struct layout_box *box, struct layout_box *child, layout_unit *width);
 static int flex_content_basis(struct layout_tree *tree, struct layout_box *container, struct layout_box *child, int row, layout_unit *basis);
 static int flex_base_size(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
+static struct layout_box *flex_measure_box(void *context, size_t index);
+static int flex_measure_item(struct layout_tree *tree, void *context, size_t index);
 static layout_unit flex_ratio_definite_length(const struct css_length *length, layout_unit basis);
 static layout_unit flex_ratio_cross_size(struct layout_tree *tree, const struct layout_box *container, const struct layout_box *child, int row);
 static layout_unit flex_ratio_apply(layout_unit cross, float ratio, int row);
@@ -120,7 +141,6 @@ static uint64_t flex_memo_style(const struct css_style *style, int core);
 static uint64_t flex_memo_state(const struct layout_box *box);
 static uint64_t flex_memo_context(const struct layout_tree *tree, const struct layout_box *child, int shrink, layout_unit room, int heightless);
 static void flex_memo_unrecord(struct layout_box *box);
-static void flex_memo_unscaled(struct layout_box *box);
 static int flex_memo_usable(const struct layout_tree *tree, const struct layout_box *child);
 static int flex_memo_length_free(const struct css_length *length);
 static int flex_memo_height_free(const struct layout_box *box, int depth);
@@ -292,22 +312,12 @@ flex_memo_state(
 	copy.transform_dy = 0;
 	copy.reuse_skipped = 0;
 	copy.replayed = 0;
-	flex_memo_unscaled(&copy);
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
 	copy.trace = 0;
+	copy.task_weight = 0;
+	copy.task_height = 0;
 	return flex_hash_wide(FLEX_MEMO_SEED, &copy, sizeof(copy));
-}
-
-/* Clears what the final pass of a tree keeps of a box's sizes before its scale (a box another tree made keeps that tree's until the pass). */
-static void
-flex_memo_unscaled(
-	struct layout_box *box)
-{
-	box->unscaled = 0;
-	memset(box->unscaled_border, 0, sizeof(box->unscaled_border));
-	box->unscaled_width = 0;
-	box->unscaled_height = 0;
 }
 
 /* Clears what a container remembers of an item's content height, which is not of the layout. */
@@ -734,8 +744,9 @@ flex_pack_box(
 	pack->count++;
 	memcpy(&copy, box, sizeof(copy));
 	copy.memo = NULL;
-	flex_memo_unscaled(&copy);
 	copy.trace = 0;
+	copy.task_weight = 0;
+	copy.task_height = 0;
 
 	/* Where the lines are kept is the box's own memory, which a layout may take again from elsewhere. */
 	copy.lines = NULL;
@@ -967,6 +978,7 @@ flex_item_layout(
 	int same;
 	int was_valid;
 	int lead;
+	int kept;
 	int error;
 
 	/* The call is the lead one of a row item only for the item itself, not for the items below it. */
@@ -1020,6 +1032,7 @@ flex_item_layout(
 					if (!record->stale)
 						record->epoch = tree->memo_epoch;
 					tree->memo_live++;
+					layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, room, FLEX_KEPT_REPLAY);
 					return 0;
 				}
 			}
@@ -1039,10 +1052,14 @@ flex_item_layout(
 			if (tidy && flex_item_tidy(child) != 0)
 				record->valid = 0;
 			if (!flex_memo_verifying()) {
-				if (measured)
+				if (measured) {
 					tree->memo_measured++;
-				else
+					kept = FLEX_KEPT_MEASURED;
+				} else {
 					tree->memo_same++;
+					kept = FLEX_KEPT_SAME;
+				}
+				layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, room, kept);
 				return 0;
 			}
 			flex_pack_box(&before, child, child, 0, 0);
@@ -1156,6 +1173,8 @@ flex_layout(
 	struct layout_profile *profile)
 {
 	struct flex_item *items;
+	struct flex_measure measure;
+	struct layout_loop loop;
 	struct layout_box *child;
 	layout_unit available;
 	layout_unit gap_main;
@@ -1261,15 +1280,24 @@ flex_layout(
 		gap_cross = flex_length(&box->style->column_gap, box->width);
 	}
 
-	/* Each item's hypothetical main size. */
-	for (index = 0; index < count; index++) {
-		began = layout_profile_start(profile);
-		error = flex_base_size(tree, box, &items[index], row, available);
-		layout_profile_add(profile, LAYOUT_PROFILE_M1, began);
-		if (error != 0) {
-			free(items);
-			return error;
-		}
+	/*
+	 * Each item's hypothetical main size, on the pool's threads when the items are worth it: the container's first
+	 * loop over its items, which hands the anonymous items their line stores (layout_fork).
+	 */
+	measure.box = box;
+	measure.items = items;
+	measure.profile = profile;
+	measure.row = row;
+	measure.available = available;
+	loop.container = box;
+	loop.count = count;
+	loop.box_of = flex_measure_box;
+	loop.run = flex_measure_item;
+	loop.context = &measure;
+	error = layout_fork(tree, &loop);
+	if (error != 0) {
+		free(items);
+		return error;
 	}
 	/*
 	 * An auto-height, unwrapped column held by a minimum or maximum height measures its content by the items'
@@ -1970,6 +1998,41 @@ flex_content_basis(
 
 	/* Succeeded: the base contains only the unconstrained content measurement. */
 	return 0;
+}
+
+/* The box of one of the items measured (layout_loop). */
+static struct layout_box *
+flex_measure_box(
+	void *context,
+	size_t index)
+{
+	const struct flex_measure *measure;
+
+	measure = context;
+	return measure->items[index].box;
+}
+
+/*
+ * Measures one item's hypothetical main size (layout_loop).  It writes the item, its box and what is below it; of
+ * the container only what layout_fork takes care of: that the records of the boxes above the item no longer hold
+ * (layout_memo_touch), and the line store an anonymous item takes from the container's element (layout_reuse_store).
+ */
+static int
+flex_measure_item(
+	struct layout_tree *tree,
+	void *context,
+	size_t index)
+{
+	const struct flex_measure *measure;
+	int64_t began;
+	int error;
+
+	/* A profile keeps its records on one thread: its builds are not forked. */
+	measure = context;
+	began = layout_profile_start(measure->profile);
+	error = flex_base_size(tree, measure->box, &measure->items[index], measure->row, measure->available);
+	layout_profile_add(measure->profile, LAYOUT_PROFILE_M1, began);
+	return error;
 }
 
 /*
@@ -3464,6 +3527,7 @@ flex_content_height(
 	if (usable && child->content_serial == tree->serial && child->content_epoch == tree->memo_epoch && child->content_container == box->width &&
 	    child->content_stretch == (unsigned char)stretch && child->content_key == key && !flex_memo_verifying()) {
 		*height = child->content_height;
+		layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, box->width, FLEX_KEPT_HEIGHT);
 		return 0;
 	}
 
@@ -4100,6 +4164,7 @@ flex_relay_cross_item(
 	if (same) {
 		if (!flex_memo_verifying()) {
 			tree->memo_stretch++;
+			layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, item->size, FLEX_KEPT_STRETCH);
 			return 0;
 		}
 		flex_pack_box(&before, child, child, 0, 1);

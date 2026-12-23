@@ -1324,6 +1324,7 @@ page_start_scripts(
 	host.selector_engine = page_selector_engine;
 	host.node_box = page_node_box;
 	host.node_scroll_box = page_node_scroll_box;
+	host.node_local_point = page_node_local_point;
 	host.intersections = page_intersections;
 	host.frames_note = page_frames_note;
 	host.pseudo_box = page_pseudo_box;
@@ -5274,6 +5275,7 @@ page_page_transition(
 	const char *type,
 	int persisted)
 {
+	struct dom_element *element;
 	int not_hide;
 	int error;
 
@@ -5289,6 +5291,14 @@ page_page_transition(
 		page->showing = 0;
 	} else {
 		page->showing = 1;
+	}
+
+	/* What an input method was composing in a page put in the kept ones goes into the value: no input method goes on with it when the page comes back. */
+	if (not_hide == 0 && persisted) {
+		element = page_focused_element(page);
+		error = page_compose_commit(page, element);
+		if (error != 0)
+			return error;
 	}
 
 	/* A page shown again from the kept pages is visible before its event, and so are its frames' documents. */

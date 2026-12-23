@@ -1220,19 +1220,27 @@ test_pragma_operator_output(void)
 	expect_text(&result, "#pragma x y\n", 0, 0);
 }
 
-/* Checks zedbsd cc predefine. */
+/* Checks that the compiler names itself and its version in every standard. */
 static void
-test_zedbsd_cc_predefine(void)
+test_compiler_predefines(void)
 {
+	static const enum pp_standard standards[] = { PP_STD_C89, PP_STD_C99, PP_STD_C11, PP_STD_C17, PP_STD_C23 };
 	struct run_result result;
+	size_t index;
 
-	/* The headers tell this compiler by the macro in every standard. */
-	run_standard(PP_STD_C89, "__ZEDBSD_CC__", &result);
-	expect_text(&result, "1", 0, 0);
-	run_standard(PP_STD_C99, "__ZEDBSD_CC__", &result);
-	expect_text(&result, "1", 0, 0);
-	run_standard(PP_STD_C17, "__ZEDBSD_CC__", &result);
-	expect_text(&result, "1", 0, 0);
+	/* The headers and CMake tell this compiler by the macros in every standard. */
+	for (index = 0; index < sizeof(standards) / sizeof(standards[0]); index++) {
+		run_standard(standards[index], "__ZCC__", &result);
+		expect_text(&result, "1", 0, 0);
+
+		/* The two numbers are the ones --version prints. */
+		run_standard(standards[index], "__ZCC_MAJOR__ __ZCC_MINOR__", &result);
+		expect_text(&result, ZC_DIGITS(ZC_VERSION_MAJOR) " " ZC_DIGITS(ZC_VERSION_MINOR), 0, 0);
+	}
+
+	/* The compiler is neither GCC nor clang. */
+	run_standard(PP_STD_C17, "__GNUC__ __clang__", &result);
+	expect_text(&result, "__GNUC__ __clang__", 0, 0);
 }
 
 /* Checks that -pedantic reports a long long constant in #if only in C90. */
@@ -1337,7 +1345,7 @@ main(void)
 	test_digraph_directives();
 	test_line_limit();
 	test_pragma_operator_output();
-	test_zedbsd_cc_predefine();
+	test_compiler_predefines();
 	test_pragma_operator_nesting();
 	test_long_long_in_if();
 

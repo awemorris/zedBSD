@@ -69,14 +69,24 @@ enum attribute_lists {
 	ATTRIBUTE_LISTS_STATEMENT	/* the lists and their semicolon were read: a statement with no effect on the code */
 };
 
+/*
+ * Where in a compound statement the next block item stands.
+ */
+enum block_place {
+	BLOCK_PLACE_DECLARATIONS,	/* at the start or after a declaration: every edition allows a declaration */
+	BLOCK_PLACE_LABEL,		/* right after a label, where C23 allows a declaration and the earlier editions have it as an extension */
+	BLOCK_PLACE_STATEMENTS		/* after a statement, where C90 allows no declaration */
+};
+
 static struct fe_stmt *parse_if(struct fe_ctx *ctx);
 static struct fe_stmt *parse_switch(struct fe_ctx *ctx);
 static struct fe_stmt *parse_while(struct fe_ctx *ctx);
 static struct fe_stmt *parse_do(struct fe_ctx *ctx);
 static struct fe_stmt *parse_for(struct fe_ctx *ctx);
 static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
-static struct fe_stmt *parse_labeled(struct fe_ctx *ctx, int is_block_item, const struct fe_attr_seq *label_attrs);
-static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int is_block_item, int is_named);
+static struct fe_stmt *parse_labeled(struct fe_ctx *ctx, int *leaves_rest, const struct fe_attr_seq *label_attrs);
+static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int *leaves_rest, int is_named);
+static int sequence_is_statement(const struct fe_attr_seq *seq);
 static enum attribute_lists read_attribute_lists(struct fe_ctx *ctx, struct fe_attrs *attrs, int after_label);
 static int label_follows(struct fe_ctx *ctx);
 static struct fe_expr *computed_goto_operand(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -91,7 +101,7 @@ static int check_case_duplicates(struct fe_ctx *ctx, struct fe_switch_info *info
 static void skip_statement(struct fe_ctx *ctx);
 static void skip_to_block_end(struct fe_ctx *ctx);
 static void dump_stmt(const struct fe_stmt *stmt, unsigned depth, struct zc_buf *out);
-static int parse_block_item_c99(struct fe_ctx *ctx, struct zc_vec *items, struct zc_vec *locals);
+static int parse_block_item(struct fe_ctx *ctx, struct zc_vec *items, struct zc_vec *locals, enum block_place *place);
 static void parse_block_items(struct fe_ctx *ctx, struct fe_stmt *block, int open_scope, int stop_at_section);
 static int at_section_pragma(struct fe_ctx *ctx);
 static struct fe_stmt *parse_for_declaration(struct fe_ctx *ctx, struct fe_stmt *stmt, const struct fe_attr_seq *leading);
@@ -102,6 +112,7 @@ static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct p
 static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
 static struct fe_stmt *null_statement(struct fe_ctx *ctx, const struct zc_loc *loc);
 static struct fe_stmt *parse_statement_nested(struct fe_ctx *ctx);
+static struct fe_stmt *parse_pending_directives(struct fe_ctx *ctx, enum fe_omp_place place);
 static struct fe_expr *parse_parenthesized(struct fe_ctx *ctx, const char *context);
 static struct fe_expr *condition_expression(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_stmt *parse_loop_body(struct fe_ctx *ctx);
@@ -165,7 +176,6 @@ parse_statement_nested(
 	enum fe_omp_place place;
 	int is_colon;
 	int is_label;
-	int is_pending;
 	int at_attr;
 	int status;
 
@@ -182,15 +192,9 @@ parse_statement_nested(
 	ctx->omp_statement_place = FE_OMP_AS_SUBSTATEMENT;
 
 	/* Reads the OpenMP directives written before the statement; one that fails leaves the next pragma or the statement itself. */
-	for (;;) {
-		is_pending = fe_omp_pending(ctx);
-		if (is_pending == 0)
-			break;
-
-		stmt = fe_omp_parse_pragma(ctx, place);
-		if (stmt != NULL)
-			return stmt;
-	}
+	stmt = parse_pending_directives(ctx, place);
+	if (stmt != NULL)
+		return stmt;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -218,7 +222,7 @@ parse_statement_nested(
 
 		is_label = label_follows(ctx);
 		if (is_label != 0) {
-			stmt = parse_labeled(ctx, 0, &leading);
+			stmt = parse_labeled(ctx, NULL, &leading);
 			return stmt;
 		}
 
@@ -243,6 +247,11 @@ parse_statement_nested(
 
 	if (lists == ATTRIBUTE_LISTS_LEADING)
 		zc_warning(ctx->diag, &loc, "attributes before a statement are ignored");
+
+	/* A directive may be written between the attributes and the rest of the statement, and stands where the statement does. */
+	stmt = parse_pending_directives(ctx, place);
+	if (stmt != NULL)
+		return stmt;
 
 	token = fe_peek(&ctx->lexer, 0);
 
@@ -288,7 +297,7 @@ parse_statement_nested(
 			return stmt;
 		case FE_KW_CASE:
 		case FE_KW_DEFAULT:
-			stmt = parse_labeled(ctx, 0, NULL);
+			stmt = parse_labeled(ctx, NULL, NULL);
 			return stmt;
 		case FE_KW_ASM:
 			stmt = fe_parse_asm_statement(ctx);
@@ -302,7 +311,7 @@ parse_statement_nested(
 	if (token->kind == FE_T_IDENT) {
 		is_colon = token_is_punct(ctx, 1, FE_P_COLON);
 		if (is_colon != 0) {
-			stmt = parse_labeled(ctx, 0, NULL);
+			stmt = parse_labeled(ctx, NULL, NULL);
 			return stmt;
 		}
 	}
@@ -312,6 +321,33 @@ parse_statement_nested(
 
 	/* Succeeded: the statement that was read. */
 	return stmt;
+}
+
+/*
+ * Reads the OpenMP directives that stand before the current token: the
+ * statement of the first one that makes one, or NULL when none does.
+ */
+static struct fe_stmt *
+parse_pending_directives(
+	struct fe_ctx *ctx,
+	enum fe_omp_place place)
+{
+	struct fe_stmt *stmt;
+	int is_pending;
+
+	/* A directive that fails leaves the next one or the statement itself. */
+	for (;;) {
+		is_pending = fe_omp_pending(ctx);
+		if (is_pending == 0)
+			break;
+
+		stmt = fe_omp_parse_pragma(ctx, place);
+		if (stmt != NULL)
+			return stmt;
+	}
+
+	/* No directive made a statement. */
+	return NULL;
 }
 
 /*
@@ -396,30 +432,21 @@ parse_block_items(
 	int open_scope,
 	int stop_at_section)
 {
-	struct fe_stmt *item;
-	struct fe_stmt *decl_stmt;
 	struct fe_stmt **items_copy;
 	struct fe_local_decl *local;
 	struct fe_scope_record *record;
 	struct fe_symbol **symbols;
 	const struct fe_token *token;
 	const struct fe_vla_scope *outer_vla_scope;
-	const struct fe_attrs *gnu_ptr;
-	struct fe_attrs gnu;
 	struct zc_vec items;
 	struct zc_vec locals;
-	struct zc_loc loc;
-	enum attribute_lists lists;
 	unsigned long start_line;
 	unsigned long start_column;
 	unsigned long errors_before;
 	unsigned long claimed_before;
-	unsigned before;
-	unsigned added;
 	unsigned count;
 	unsigned index;
-	int seen_statement;
-	int starts_declaration;
+	enum block_place place;
 	size_t first_local_label;
 	int is_pending;
 	int is_section;
@@ -442,7 +469,7 @@ parse_block_items(
 
 	zc_vec_init(&items, sizeof(struct fe_stmt *));
 	zc_vec_init(&locals, sizeof(struct fe_local_decl));
-	seen_statement = 0;
+	place = BLOCK_PLACE_DECLARATIONS;
 
 	/* Reads declarations and statements until the closing brace. */
 	for (;;) {
@@ -474,68 +501,13 @@ parse_block_items(
 			continue;
 		}
 
-		loc = token->loc;
 		start_line = token->loc.line;
 		start_column = token->loc.column;
 		errors_before = ctx->diag->error_count;
 		claimed_before = ctx->lexer.pragmas_claimed;
 
-		/* The later standards allow a declaration anywhere, which their own routine reads. */
-		if (ctx->options->standard != FE_STD_C89) {
-			parse_block_item_c99(ctx, &items, &locals);
-			seen_statement = 1;
-		} else {
-			/* An OpenMP directive is an item of its own; a construct is a statement, a declarative directive or an error leaves the declarations open (C90 6.6.2). */
-			is_pending = fe_omp_pending(ctx);
-			if (is_pending != 0) {
-				item = fe_omp_parse_pragma(ctx, FE_OMP_AT_BLOCK_ITEM);
-				if (item != NULL) {
-					*(struct fe_stmt **)zc_vec_push(&items) = item;
-					seen_statement = 1;
-				}
-			} else {
-				starts_declaration = fe_is_declaration_start(ctx);
-
-				/* __attribute__ lists start a declaration unless they are a statement of their own, which leaves the declarations open. */
-				gnu_ptr = NULL;
-				lists = read_attribute_lists(ctx, &gnu, 0);
-				if (lists == ATTRIBUTE_LISTS_STATEMENT)
-					continue;
-
-				if (lists == ATTRIBUTE_LISTS_LEADING)
-					gnu_ptr = &gnu;
-
-				/* A declaration is read by the declaration parser; its objects are the locals of the block. */
-				if (starts_declaration != 0) {
-					/* A fallthrough declaration needs a case or default label next. */
-					resolve_fallthrough(ctx);
-
-					if (seen_statement != 0)
-						zc_error(ctx->diag, &loc, "a declaration after a statement is not allowed in C90");
-
-					before = (unsigned)locals.count;
-					fe_parse_block_declaration_after_attrs(ctx, &locals, NULL, gnu_ptr);
-					added = (unsigned)locals.count - before;
-
-					/* The objects the declaration made become one declaration item. */
-					if (added != 0) {
-						decl_stmt = fe_stmt_new(ctx, FE_S_DECL, &loc);
-						decl_stmt->decls = zc_arena_alloc(&ctx->arena, (size_t)added * sizeof(struct fe_local_decl), 8);
-						for (index = 0; index < added; index++) {
-							local = zc_vec_at(&locals, before + index);
-							decl_stmt->decls[index] = *local;
-						}
-
-						decl_stmt->decl_count = added;
-						*(struct fe_stmt **)zc_vec_push(&items) = decl_stmt;
-					}
-				} else {
-					item = fe_parse_statement(ctx);
-					*(struct fe_stmt **)zc_vec_push(&items) = item;
-					seen_statement = 1;
-				}
-			}
-		}
+		/* Reads one declaration, statement or label. */
+		parse_block_item(ctx, &items, &locals, &place);
 
 		/*
 		 * An item that failed without consuming anything would repeat forever, so
@@ -1045,6 +1017,7 @@ parse_for(
 	struct fe_stmt *stmt;
 	struct fe_expr *expr;
 	struct fe_attr_seq leading;
+	const struct fe_attr_seq *leading_ptr;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned long errors_before;
@@ -1069,6 +1042,7 @@ parse_for(
 	}
 
 	/* A declaration in the first part may start with an attribute specifier sequence. */
+	leading_ptr = NULL;
 	at_attr = fe_attr_at_start(ctx);
 	if (at_attr != 0) {
 		status = fe_attr_parse_sequence(ctx, &leading);
@@ -1078,16 +1052,18 @@ parse_for(
 			return stmt;
 		}
 
-		stmt = parse_for_declaration(ctx, stmt, &leading);
-		return stmt;
+		leading_ptr = &leading;
 	}
 
 	/* A declaration in the first part belongs to the later standards. */
 	is_declaration = fe_is_declaration_start(ctx);
+	if (at_attr != 0)
+		is_declaration = 1;
+
 	if (is_declaration != 0) {
 		if (ctx->options->standard != FE_STD_C89) {
 			/* The later standards read the whole statement, the body included, inside the scope of the declaration. */
-			stmt = parse_for_declaration(ctx, stmt, NULL);
+			stmt = parse_for_declaration(ctx, stmt, leading_ptr);
 			return stmt;
 		}
 
@@ -1236,13 +1212,15 @@ parse_jump(
  *
  * A case and a default are recorded in the case list of the innermost switch;
  * outside a switch they are errors, but the statement is still read.
- * is_block_item says that the label stands directly in a compound statement,
- * where C23 lets it be followed by a declaration or by the closing brace.
+ * leaves_rest is not NULL when the label stands directly in a compound
+ * statement, where a declaration or the closing brace may follow it; it says
+ * then whether what follows the label is left for the block to read (1) or
+ * was read as the statement of the label (0).
  */
 static struct fe_stmt *
 parse_labeled(
 	struct fe_ctx *ctx,
-	int is_block_item,
+	int *leaves_rest,
 	const struct fe_attr_seq *label_attrs)
 {
 	struct fe_stmt *stmt;
@@ -1283,7 +1261,7 @@ parse_labeled(
 		label->stmt_expr_scope = function->stmt_expr_scope;
 		stmt = fe_stmt_new(ctx, FE_S_LABEL, &loc);
 		stmt->label = label;
-		stmt->body = parse_label_body(ctx, is_block_item, 1);
+		stmt->body = parse_label_body(ctx, leaves_rest, 1);
 		return stmt;
 	}
 
@@ -1318,7 +1296,7 @@ parse_labeled(
 		else
 			zc_error(ctx->diag, &loc, "a case label is not inside a switch");
 
-		stmt->body = parse_label_body(ctx, is_block_item, 0);
+		stmt->body = parse_label_body(ctx, leaves_rest, 0);
 		return stmt;
 	}
 
@@ -1346,7 +1324,7 @@ parse_labeled(
 			add_case(info, stmt, value, 0);
 	}
 
-	stmt->body = parse_label_body(ctx, is_block_item, 0);
+	stmt->body = parse_label_body(ctx, leaves_rest, 0);
 
 	/* Succeeded: the labeled statement. */
 	return stmt;
@@ -1383,15 +1361,16 @@ label_follows(
 /*
  * Parses the statement a label labels.
  *
- * In C99 and C17 a declaration is not a statement, so a declaration after a
- * label is one error; the declaration is still read, so the names it
- * declares are known to the code that follows (C99 6.8.1, 6.8.2).
- *
  * Procedure referenced: [C23] 6.8.2p4 and 6.8.3p2 (a label is a block item
- * of its own and is translated as if a null statement followed it).  In
- * C23 a label that stands in a compound statement and is followed by a
- * declaration, another label or the closing brace therefore labels a null
- * statement and leaves what follows to the block.
+ * of its own and is translated as if a null statement followed it).  A
+ * label that stands in a compound statement (leaves_rest is not NULL) and is
+ * followed by a declaration, another label or the closing brace therefore
+ * labels a null statement and leaves what follows to the block.  Before C23
+ * a declaration or the closing brace there is an extension.
+ *
+ * Where a single statement is needed a declaration after a label is one
+ * error in every edition; the declaration is still read, so the names it
+ * declares are known to the code that follows (C99 6.8.1, 6.8.2).
  *
  * __attribute__ lists after a named label (is_named) appertain to the label,
  * where none of them has an effect; after case and default they begin the
@@ -1400,7 +1379,7 @@ label_follows(
 static struct fe_stmt *
 parse_label_body(
 	struct fe_ctx *ctx,
-	int is_block_item,
+	int *leaves_rest,
 	int is_named)
 {
 	struct fe_stmt *body;
@@ -1416,10 +1395,14 @@ parse_label_body(
 	int is_attribute;
 	int is_pending;
 
+	/* The label takes the statement that follows until the block is found to go on with it. */
+	if (leaves_rest != NULL)
+		*leaves_rest = 0;
+
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
 
-	/* An OpenMP directive after the label is the label's statement in every standard; the C23 shortcut below would leave it to the block. */
+	/* An OpenMP directive after the label is the label's statement in every standard; the rule of a block below would leave it to the block. */
 	is_pending = fe_omp_pending(ctx);
 	if (is_pending != 0) {
 		ctx->omp_statement_place = FE_OMP_AFTER_LABEL;
@@ -1441,23 +1424,28 @@ parse_label_body(
 			zc_warning(ctx->diag, &loc, "attributes between a label and a declaration belong to the label and are ignored");
 	}
 
-	/* In a C23 block the label labels a null statement when a declaration, an attribute specifier sequence, a label or the end of the block follows. */
-	if (is_block_item != 0 && ctx->options->standard >= FE_STD_C23) {
+	/* In a block the label labels a null statement when a declaration, an attribute specifier sequence, a label or the end of the block follows. */
+	if (leaves_rest != NULL)
+		fe_skip_extension_before_attributes(ctx);
+
+	starts_declaration = fe_is_declaration_start(ctx);
+	if (leaves_rest != NULL) {
 		is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
 		is_label = label_follows(ctx);
-		starts_declaration = fe_is_declaration_start(ctx);
 		is_attribute = fe_attr_at_start(ctx);
+		if (is_close != 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			fe_extension(ctx, &token->loc, token->from_system_header, FE_EXT_LABEL_AT_END, "a label at the end of a compound statement");
+		}
+
 		if (is_close != 0 || is_label != 0 || starts_declaration != 0 || is_attribute != 0) {
+			*leaves_rest = 1;
 			body = null_statement(ctx, &loc);
 			return body;
 		}
 	}
 
 	/* A statement is read as usual. */
-	starts_declaration = 0;
-	if (ctx->options->standard != FE_STD_C89)
-		starts_declaration = fe_is_declaration_start(ctx);
-
 	if (starts_declaration == 0) {
 		body = fe_parse_statement(ctx);
 		return body;
@@ -1855,22 +1843,24 @@ dump_stmt(
 }
 
 /*
- * Parses one block item, a declaration or a statement in any order: 0, or -1 after a diagnostic.
+ * Parses one block item, a declaration, a statement or a label: 0, or -1 after a diagnostic.
  *
  * Procedure referenced: [C99] 6.8.2 (a compound statement is a list of block
- * items, each a declaration or a statement), 6.8.1 (a label is followed by a
- * statement, so a declaration after a label is read as a statement and
- * fails there); [C23] 6.8.3p1 (a label is a block item).
+ * items, each a declaration or a statement); [C90] 6.6.2 (the declarations
+ * come before the statements); [C23] 6.8.3p1 (a label is a block item).
  *
  * The objects a declaration makes are appended to locals and become one
- * declaration item, as in the compound statement of C90.  The caller goes on
+ * declaration item.  *place is where the item stands and is updated for the
+ * next one.  Before C23 a declaration right after a label is an extension,
+ * which opens the declarations of a C90 block again.  The caller goes on
  * after an error.
  */
 static int
-parse_block_item_c99(
+parse_block_item(
 	struct fe_ctx *ctx,
 	struct zc_vec *items,
-	struct zc_vec *locals)
+	struct zc_vec *locals,
+	enum block_place *place)
 {
 	struct fe_stmt *item;
 	struct fe_stmt *decl_stmt;
@@ -1886,7 +1876,11 @@ parse_block_item_c99(
 	unsigned before;
 	unsigned added;
 	unsigned index;
+	int from_system;
 	int starts_declaration;
+	int is_declaration;
+	int is_statement;
+	int leaves_rest;
 	int is_label;
 	int is_semicolon;
 	int is_pending;
@@ -1895,14 +1889,17 @@ parse_block_item_c99(
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
+	from_system = token->from_system_header;
 	errors_before = ctx->diag->error_count;
 
-	/* An OpenMP directive written before the item is an item of its own; a declarative directive or an error makes none. */
+	/* An OpenMP directive written before the item is an item of its own; a construct is a statement, a declarative directive or an error makes no item. */
 	is_pending = fe_omp_pending(ctx);
 	if (is_pending != 0) {
 		item = fe_omp_parse_pragma(ctx, FE_OMP_AT_BLOCK_ITEM);
-		if (item != NULL)
+		if (item != NULL) {
 			*(struct fe_stmt **)zc_vec_push(items) = item;
+			*place = BLOCK_PLACE_STATEMENTS;
+		}
 
 		/* Reports whether the directive had an error, which the block recovers from. */
 		if (ctx->diag->error_count != errors_before)
@@ -1911,6 +1908,9 @@ parse_block_item_c99(
 		/* Succeeded: the directive is read. */
 		return 0;
 	}
+
+	/* __extension__ changes nothing in the attributes that may stand first. */
+	fe_skip_extension_before_attributes(ctx);
 
 	/*
 	 * A block item may start with an attribute specifier sequence, which belongs to
@@ -1929,17 +1929,26 @@ parse_block_item_c99(
 		leading_ptr = &leading;
 	}
 
-	/* A fallthrough declaration needs a case or default label next. */
+	/* A fallthrough declaration needs a case or default label next; another statement attribute is a statement in between, and not the null statement its semicolon looks like. */
+	is_statement = 0;
+	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (leading_ptr != NULL && is_semicolon != 0)
+		is_statement = sequence_is_statement(leading_ptr);
+
+	if (is_statement != 0)
+		end_fallthrough_scope(ctx);
+
 	resolve_fallthrough(ctx);
 
-	/* A C23 label is a block item of its own, so it is read here and leaves what follows to the next item. */
-	is_label = 0;
-	if (ctx->options->standard >= FE_STD_C23)
-		is_label = label_follows(ctx);
-
+	/* A label is a block item of its own, so it is read here and may leave what follows to the next item. */
+	is_label = label_follows(ctx);
 	if (is_label != 0) {
-		item = parse_labeled(ctx, 1, leading_ptr);
+		item = parse_labeled(ctx, &leaves_rest, leading_ptr);
 		*(struct fe_stmt **)zc_vec_push(items) = item;
+		*place = BLOCK_PLACE_STATEMENTS;
+		if (leaves_rest != 0)
+			*place = BLOCK_PLACE_LABEL;
+
 		if (ctx->diag->error_count != errors_before)
 			return -1;
 
@@ -1954,10 +1963,30 @@ parse_block_item_c99(
 	if (leading_ptr == NULL) {
 		lists = read_attribute_lists(ctx, &gnu, 0);
 		if (lists == ATTRIBUTE_LISTS_STATEMENT) {
+			/* A statement attribute makes a statement; any other list leaves no trace. */
+			if (gnu.fallthrough != 0 || gnu.assume != 0) {
+				item = null_statement(ctx, &loc);
+				item->is_attribute = 1;
+				*(struct fe_stmt **)zc_vec_push(items) = item;
+			}
+
+			/* They leave the declarations of a C90 block as open as they were, and no label stands before the next item. */
+			if (*place == BLOCK_PLACE_LABEL)
+				*place = BLOCK_PLACE_DECLARATIONS;
+
 			if (ctx->diag->error_count != errors_before)
 				return -1;
 
 			return 0;
+		}
+
+		/* Lists with an error before what is no declaration are reported once, and the statement is read past with them. */
+		is_declaration = fe_is_declaration_start(ctx);
+		if (lists == ATTRIBUTE_LISTS_LEADING &&
+		    is_declaration == 0 &&
+		    ctx->diag->error_count != errors_before) {
+			skip_statement(ctx);
+			return -1;
 		}
 
 		if (lists == ATTRIBUTE_LISTS_LEADING)
@@ -1969,6 +1998,18 @@ parse_block_item_c99(
 		is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
 
 	if (starts_declaration != 0 || is_semicolon != 0) {
+		if (starts_declaration != 0) {
+			/* C90 has every declaration before the first statement. */
+			if (ctx->options->standard == FE_STD_C89 && *place == BLOCK_PLACE_STATEMENTS)
+				zc_error(ctx->diag, &loc, "a declaration after a statement is not allowed in C90");
+
+			/* Right after a label it is what C23 added, and more declarations may follow it. */
+			if (*place == BLOCK_PLACE_LABEL) {
+				fe_extension(ctx, &loc, from_system, FE_EXT_LABEL_DECLARATION, "a declaration after a label");
+				*place = BLOCK_PLACE_DECLARATIONS;
+			}
+		}
+
 		before = (unsigned)locals->count;
 		fe_parse_block_declaration_after_attrs(ctx, locals, leading_ptr, gnu_ptr);
 		added = (unsigned)locals->count - before;
@@ -1985,6 +2026,13 @@ parse_block_item_c99(
 			decl_stmt->decl_count = added;
 			*(struct fe_stmt **)zc_vec_push(items) = decl_stmt;
 		}
+
+		/* An attribute declaration of a statement attribute is a statement. */
+		if (is_statement != 0) {
+			item = null_statement(ctx, &loc);
+			item->is_attribute = 1;
+			*(struct fe_stmt **)zc_vec_push(items) = item;
+		}
 	} else {
 		/* The attributes of a statement are checked before it is read. */
 		if (leading_ptr != NULL) {
@@ -1997,6 +2045,7 @@ parse_block_item_c99(
 
 		item = fe_parse_statement(ctx);
 		*(struct fe_stmt **)zc_vec_push(items) = item;
+		*place = BLOCK_PLACE_STATEMENTS;
 	}
 
 	/* Reports whether the item had an error, which the block recovers from. */
@@ -2050,6 +2099,11 @@ check_for_declaration(
 	size_t total;
 	int is_allowed;
 	int allowed;
+
+	/* A declaration that declares nothing was reported by the declaration parser and is no more than an empty clause. */
+	total = zc_hash_count(&ctx->scope->ordinary) + zc_hash_count(&ctx->scope->tags);
+	if (total == 0 && count == 0)
+		return;
 
 	allowed = 1;
 
@@ -2332,17 +2386,18 @@ resolve_fallthrough(
 		return;
 
 	/*
-	 * What does nothing by itself does not separate the GNU spelling from the
+	 * What does nothing by itself does not separate the declaration from the
 	 * label: a null statement (the second semicolon of a macro that brings its
-	 * own), the brace of a block and a named label.  The statement that comes
-	 * next in the block or after the label is asked instead.
+	 * own) and the brace of a block, and a named label for the GNU spelling.
+	 * The statement that comes next in the block or after the label is asked
+	 * instead.
 	 */
 	token = fe_peek(&ctx->lexer, 0);
-	if (ctx->function->fallthrough_pending == FE_FALLTHROUGH_GNU) {
-		if (token->kind == FE_T_PUNCT &&
-		    (token->punct == FE_P_SEMICOLON || token->punct == FE_P_LBRACE))
-			return;
+	if (token->kind == FE_T_PUNCT &&
+	    (token->punct == FE_P_SEMICOLON || token->punct == FE_P_LBRACE))
+		return;
 
+	if (ctx->function->fallthrough_pending == FE_FALLTHROUGH_GNU) {
 		is_colon = token_is_punct(ctx, 1, FE_P_COLON);
 		if (token->kind == FE_T_IDENT && is_colon != 0)
 			return;
@@ -2360,8 +2415,9 @@ resolve_fallthrough(
 }
 
 /*
- * Ends the pending state at the end of a switch body or a loop body, where a
- * fallthrough declaration has no label after it.
+ * Ends the pending state at the end of a switch body or a loop body, or
+ * before a statement attribute, where a fallthrough declaration has no label
+ * after it.
  */
 static void
 end_fallthrough_scope(
@@ -2394,12 +2450,38 @@ report_fallthrough(
 }
 
 /*
+ * Tells whether an attribute declaration of the sequence is a statement by
+ * itself, which fallthrough and an assumption are: 1 or 0.
+ */
+static int
+sequence_is_statement(
+	const struct fe_attr_seq *seq)
+{
+	const struct fe_attr *attr;
+	unsigned index;
+
+	/* One such attribute is enough. */
+	for (index = 0; index < seq->count; index++) {
+		attr = &seq->attrs[index];
+		if (attr->kind == FE_ATTR_FALLTHROUGH)
+			return 1;
+
+		if (attr->kind == FE_ATTR_GNU && attr->gnu->assume != 0)
+			return 1;
+	}
+
+	/* No other attribute does anything here. */
+	return 0;
+}
+
+/*
  * Reads the __attribute__ lists at the current token into attrs and tells
  * what they are.
  *
  * With a semicolon after them they are a statement of their own, and the
  * semicolon is taken.  Such a statement may say fallthrough inside a switch,
- * which is noted for the check of the block item that follows; any other
+ * which is noted for the check of the block item that follows, or make an
+ * assumption, whose expression is dropped as it is read; any other
  * attribute has nothing to apply to, unless after_label says that the lists
  * follow a named label and appertain to it.  Lists that are not well formed
  * are reported and read as a statement up to its end.
@@ -2444,7 +2526,7 @@ read_attribute_lists(
 			ctx->function->fallthrough_pending = FE_FALLTHROUGH_GNU;
 			ctx->function->fallthrough_loc = loc;
 		}
-	} else if (after_label == 0) {
+	} else if (after_label == 0 && attrs->assume == 0) {
 		zc_warning(ctx->diag, &loc, "attributes with no declaration or label to apply to are ignored");
 	}
 
@@ -2568,10 +2650,11 @@ case_value(
 	struct fe_expr *expr,
 	uint64_t *value)
 {
-	uint64_t constant;
+	struct fe_const constant;
 	uint64_t size;
 	int status;
 	int is_signed;
+	int is_negative;
 
 	/* The syntax-only mode knows the integer literals only. */
 	if (ctx->options->syntax_only != 0) {
@@ -2587,14 +2670,25 @@ case_value(
 	}
 
 	/* The label has to be an integral constant expression. */
-	status = fe_const_int(ctx, expr, "case label", &constant);
+	status = fe_const_integer(ctx, expr, "case label", &constant);
 	if (status == 0)
 		return 0;
 
-	/* The value is converted to the type the controlling expression was promoted to. */
+	/* A 128-bit value that no 64-bit type holds is changed by the conversion below, which its author may not expect. */
+	is_signed = fe_type_is_signed(ctx, constant.type);
+	is_negative = 0;
+	if (is_signed != 0 &&
+	    constant.bits_high == ~(uint64_t)0 &&
+	    (int64_t)constant.bits < 0)
+		is_negative = 1;
+
+	if (constant.bits_high != 0 && is_negative == 0)
+		zc_warning(ctx->diag, &expr->loc, "case label value does not fit the type of the controlling expression and is converted");
+
+	/* The value is converted to the type the controlling expression was promoted to, which has at most 64 bits, so the upper half drops out. */
 	size = fe_type_size(ctx, info->control_type, &expr->loc);
 	is_signed = fe_type_is_signed(ctx, info->control_type);
-	*value = zc_int_wrap(constant, (unsigned)(size * 8), is_signed);
+	*value = zc_int_wrap(constant.bits, (unsigned)(size * 8), is_signed);
 
 	/* Succeeded: the converted value. */
 	return 1;

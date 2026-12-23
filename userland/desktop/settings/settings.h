@@ -63,9 +63,9 @@
 /*
  * The colours of the interface, the file manager's (ws071) so that the two
  * windows look alike: quiet slate text, the accent for what is chosen.
- * There are two sets, the light appearance's and the dark one's
- * (ws089-p017, palette.c); se_palette is the set of the appearance the
- * compositor told last, and every colour is read through it.
+ * They are libkeiland's theme of the appearance the compositor told last,
+ * with a few of Settings' own (palette.c), and every colour is read through
+ * se_palette.
  */
 struct se_palette {
 	/* The window's ground, at the top and at the bottom (a gradient). */
@@ -117,10 +117,9 @@ struct se_palette {
 	kl_color accent_text;
 };
 
-/* The set in use, and the choice of the appearance's (KL_APPEARANCE_*; palette.c). */
+/* The set in use, and made the theme's of now (palette.c). */
 extern const struct se_palette *se_palette;
-void se_palette_set(unsigned appearance);
-const struct se_palette *se_palette_of(unsigned appearance);
+void se_palette_set(void);
 
 #define SE_COLOR_BACKGROUND_TOP	(se_palette->background_top)
 #define SE_COLOR_BACKGROUND_BOTTOM	(se_palette->background_bottom)

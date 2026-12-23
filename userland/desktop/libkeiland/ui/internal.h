@@ -37,8 +37,14 @@ struct keiui_global_search {
 	const char *interface;
 };
 
-/* The theme handed out made the appearance's with an accent's colours, one written so for the tests, and the light or the dark theme itself (theme.c). */
+/*
+ * The theme (theme.c): the one handed out made the appearance's with an
+ * accent's colours, the same with the colours the compositor told (one of
+ * each role of artwork/theme-colors.h), one written so for the tests, and
+ * the light or the dark theme itself.
+ */
 void keiui_theme_set(unsigned appearance, unsigned accent);
+void keiui_theme_apply(unsigned appearance, unsigned accent, const uint32_t *colors);
 void keiui_theme_with(unsigned appearance, unsigned accent, struct kl_theme *theme);
 const struct kl_theme *keiui_theme_of(unsigned appearance);
 

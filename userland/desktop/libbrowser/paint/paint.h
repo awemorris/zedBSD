@@ -172,6 +172,8 @@ struct paint_item {
 	uint8_t masking;
 	/* A group that is masked by the run of masking items right after it (none: it shows nothing). */
 	uint8_t masked;
+	/* A rectangle that is a piece of a border or an outline: a scale that does not take it to nothing leaves it no thinner than a pixel. */
+	uint8_t edge;
 	/* An image item showing the picture of a canvas or a video, which the page draws again while the list stands (paint_scene_renew takes its pixels as they are then). */
 	uint8_t live;
 	/* A clockwise vertical item's (1) distance from its baseline x to the middle of its em box, where its upright glyphs stand. */
@@ -201,6 +203,8 @@ struct paint_item {
 	layout_unit map_y;
 	/* The box of the list's own tree whose transform a transformed group's map is (NULL: none, such as a group copied from a frame's list). */
 	const struct layout_box *turned_by;
+	/* The step turned_by's vector pictures were drawn larger by when the list was painted (list_magnify): a map of another step needs the list painted again. */
+	float magnify;
 	/* A rectangle that shows a piece of a blurred box shadow (NULL: a plain one): the shadow, whose rounded rectangle's top left is (x + shadow_x, y + shadow_y), so that moving the item moves it. */
 	const struct paint_shadow *shadow;
 	layout_unit shadow_x;

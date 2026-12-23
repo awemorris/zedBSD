@@ -55,7 +55,7 @@
  * a frame's, the intermediate ones of its filters, and older ones kept for the
  * frames that draw the same groups again.
  */
-#define LAYER_TABLE_MAX	128U
+#define LAYER_TABLE_MAX	(PAINT_GPU_LAYERS_FRAME + 128U)
 
 /*
  * The size of one vertex of a composition or a blur: four vectors, the
@@ -170,7 +170,8 @@ struct paint_gpu_stage {
  * table; cached says the picture holds what the group draws already, so that
  * only its composition is drawn.  origin_x and origin_y are the picture's top
  * left in its parent's pixels before the map, width and height its size in
- * texels (one to a pixel), map the group's map (a, b, c, d: x' = a x + c y,
+ * texels, scale the pixels a texel stands for along each axis (1 but for a
+ * wide blur's picture and one too large to draw whole), map the group's map (a, b, c, d: x' = a x + c y,
  * y' = b x + d y) about the point map_x and map_y in the parent's pixels.
  * The composition is cut to the scissor (the parent's clip in whole pixels)
  * and by the rounded corners of clip (its rectangle) with its radii.  commands
@@ -212,6 +213,7 @@ struct paint_gpu_job {
 	int origin_y;
 	uint32_t width;
 	uint32_t height;
+	uint32_t scale;
 	float map[4];
 	float map_x;
 	float map_y;
@@ -299,7 +301,9 @@ struct paint_gpu_layer {
  * disabled is set when the objects could not be made, or a picture could not
  * be: the renderer then draws without pictures (error is the Vulkan result of
  * the one that failed).  forget_text asks the next frame to drop the pictures
- * that hold glyphs, forget_all to drop every picture.
+ * that hold glyphs, forget_all to drop every picture.  target_scale is the
+ * pixels a texel stands for in what is being recorded (a job's scale, 1 for
+ * the page).
  */
 struct paint_gpu_layers {
 	struct wb_vector table;
@@ -312,6 +316,7 @@ struct paint_gpu_layers {
 	int disabled;
 	int forget_text;
 	int forget_all;
+	uint32_t target_scale;
 	VkResult error;
 
 	/* The render pass a picture is drawn in: cleared to transparent, left readable by a shader. */

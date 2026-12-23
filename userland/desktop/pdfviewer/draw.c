@@ -22,16 +22,11 @@
 
 #include "viewer.h"
 
+#include <keiland/keiland.h>
+
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
-
-/*
- * Whether the frame is drawn in the dark appearance's colours
- * (ws089-p017): set by pv_draw_set_dark when the desktop tells it (main.c),
- * light until then.  Only the viewer's thread reads or changes it.
- */
-static int draw_dark;
 
 /*
  * The accent the user chose and the ink on it (ws179-p002), 0xAARRGGBB:
@@ -41,31 +36,36 @@ static int draw_dark;
 static uint32_t draw_accent = 0xff2f7cf6U;
 static uint32_t draw_accent_ink = 0xffffffffU;
 
-/* The colours of the frame (0xAARRGGBB, not premultiplied), the light appearance's and the dark one's (ws089-p017; the pages stay white). */
-#define DRAW_BACKGROUND		draw_choose(0xffdfe2e7U, 0xff21262fU)
+/*
+ * The colours of the frame (0xAARRGGBB, not premultiplied), the light
+ * appearance's and the dark one's by the one the desktop told libkeiland
+ * last.  The grounds and their edges move with the desktop's ground; the
+ * pages stay white.
+ */
+#define DRAW_BACKGROUND		kl_theme_follow(0xffdfe2e7U, 0xff21262fU)
 #define DRAW_SHADOW		0x22000000U
 #define DRAW_EDGE		0x33000000U
 #define DRAW_PILL		0xcc1f2430U
 #define DRAW_PILL_TEXT		0xffffffffU
-#define DRAW_HINT		draw_choose(0xff5a6070U, 0xffa9b2bfU)
-#define DRAW_TITLE		draw_choose(0xff2a2f3aU, 0xffe2e8f0U)
+#define DRAW_HINT		kl_theme_choose(0xff5a6070U, kl_theme_default()->text_secondary)
+#define DRAW_TITLE		kl_theme_choose(0xff2a2f3aU, 0xffe2e8f0U)
 #define DRAW_DIM		0x66000000U
-#define DRAW_CARD		draw_choose(0xfff7f8faU, 0xff262b34U)
-#define DRAW_MESSAGE		draw_choose(0xf0ffffffU, 0xf0262b34U)
-#define DRAW_MESSAGE_TEXT	draw_choose(0xff8a1f1fU, 0xfff08a8aU)
-#define DRAW_NOTICE		draw_choose(0xf2f7f8faU, 0xf22c313bU)
-#define DRAW_NOTICE_TEXT	draw_choose(0xff3a4150U, 0xffcbd5e1U)
+#define DRAW_CARD		kl_theme_follow(0xfff7f8faU, 0xff262b34U)
+#define DRAW_MESSAGE		kl_theme_follow(0xf0ffffffU, 0xf0262b34U)
+#define DRAW_MESSAGE_TEXT	kl_theme_choose(0xff8a1f1fU, 0xfff08a8aU)
+#define DRAW_NOTICE		kl_theme_follow(0xf2f7f8faU, 0xf22c313bU)
+#define DRAW_NOTICE_TEXT	kl_theme_choose(0xff3a4150U, 0xffcbd5e1U)
 #define DRAW_NOTICE_MARK	0xffe0a526U
-#define DRAW_SIDEBAR		draw_choose(0xffeceef2U, 0xff292e37U)
-#define DRAW_SIDEBAR_EDGE	draw_choose(0xffcfd3daU, 0xff3c424eU)
+#define DRAW_SIDEBAR		kl_theme_follow(0xffeceef2U, 0xff292e37U)
+#define DRAW_SIDEBAR_EDGE	kl_theme_follow(0xffcfd3daU, 0xff3c424eU)
 #define DRAW_CURRENT		((draw_accent & 0x00ffffffU) | 0x40000000U)
 #define DRAW_CURRENT_EDGE	draw_accent
-#define DRAW_FIELD		draw_choose(0xffffffffU, 0xff1f232aU)
-#define DRAW_FIELD_EDGE		draw_choose(0xffb9bfc9U, 0xff4a515dU)
+#define DRAW_FIELD		kl_theme_follow(0xffffffffU, 0xff1f232aU)
+#define DRAW_FIELD_EDGE		kl_theme_follow(0xffb9bfc9U, 0xff4a515dU)
 #define DRAW_WRONG		0xffc0392bU
-#define DRAW_BUTTON		draw_choose(0xffe3e6ebU, 0xff2f3540U)
+#define DRAW_BUTTON		kl_theme_follow(0xffe3e6ebU, 0xff2f3540U)
 #define DRAW_BUTTON_DEFAULT	draw_accent
-#define DRAW_LOCK		draw_choose(0xff5a6070U, 0xffa9b2bfU)
+#define DRAW_LOCK		kl_theme_choose(0xff5a6070U, kl_theme_default()->text_secondary)
 
 /* What the notice says, and the display-list flags that call for it. */
 #define DRAW_NOTICE_WORDS	"Some content could not be shown"
@@ -75,7 +75,6 @@ static uint32_t draw_accent_ink = 0xffffffffU;
 #define DRAW_TEXT		15U
 #define DRAW_TEXT_LARGE		20U
 
-static uint32_t draw_choose(uint32_t light, uint32_t dark);
 static void draw_page(struct pv_app *app, struct pv_canvas *canvas, size_t index, int x, int y);
 static void draw_around(struct pv_canvas *canvas, int outer_x, int outer_y, int outer_width, int outer_height, int x, int y, int width, int height, uint32_t color);
 static void draw_scroll(struct pv_app *app, struct pv_canvas *canvas);
@@ -731,18 +730,6 @@ draw_centred(
 }
 
 /*
- * Draws the frame in the dark appearance's colours (dark not 0) or the
- * light one's (ws089-p017).
- */
-void
-pv_draw_set_dark(
-	int dark)
-{
-	/* The appearance. */
-	draw_dark = dark;
-}
-
-/*
  * Draws the frame's accent (the current page, the default button, the
  * found text) in the accent the user chose, with its ink, 0xAARRGGBB.
  */
@@ -765,18 +752,4 @@ pv_draw_accent(void)
 {
 	/* The accent set last. */
 	return draw_accent;
-}
-
-/* Chooses a colour of the frame by the appearance. */
-static uint32_t
-draw_choose(
-	uint32_t light,
-	uint32_t dark)
-{
-	/* The dark colour in the dark appearance. */
-	if (draw_dark)
-		return dark;
-
-	/* The light one otherwise. */
-	return light;
 }

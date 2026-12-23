@@ -123,7 +123,7 @@ layout_sticky_build(
 		box = tree->sticky[index];
 		pin_up[index] = -1;
 		depth = 0;
-		up = box->out_of_flow && box->style->position == CSS_POSITION_FIXED ? layout_containing_box(box) : box->parent;
+		up = box->out_of_flow && box->style->position == CSS_POSITION_FIXED ? layout_containing_box(box) : layout_above(box);
 		while (up != NULL && depth <= STICKY_DEPTH) {
 			depth++;
 			if (up->pin_serial == tree->serial && up->pin != 0) {
@@ -134,7 +134,7 @@ layout_sticky_build(
 				break;
 
 			/* A fixed box in a box that contains it is held by that box, not by what is between. */
-			up = up->out_of_flow && up->style->position == CSS_POSITION_FIXED ? layout_containing_box(up) : up->parent;
+			up = up->out_of_flow && up->style->position == CSS_POSITION_FIXED ? layout_containing_box(up) : layout_above(up);
 		}
 	}
 
@@ -245,7 +245,7 @@ layout_sticky_apply(
 		}
 		clip = block;
 		while (clip != NULL && !layout_clips(clip))
-			clip = clip->parent;
+			clip = layout_above(clip);
 		if (clip != NULL) {
 			port_left = clip->x + clip->border[CSS_LEFT];
 			port_right = port_left + clip->padding[CSS_LEFT] + clip->width + clip->padding[CSS_RIGHT];
@@ -523,7 +523,7 @@ layout_pin_of(
 		if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED)
 			up = layout_containing_box(up);
 		else
-			up = up->parent;
+			up = layout_above(up);
 	}
 
 	/* No box that moves holds it. */
@@ -546,6 +546,8 @@ sticky_shift(
 	int depth)
 {
 	struct layout_box *child;
+	int top;
+	int fixed;
 
 	if (depth > STICKY_DEPTH)
 		return;
@@ -562,7 +564,14 @@ sticky_shift(
 		box->abs_y += dy;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (layout_fixed_to_viewport(child))
+		/* One in the top layer is placed in the viewport, not in this box. */
+		top = layout_in_top_layer(child);
+		if (top)
+			continue;
+
+		/* Nor does a box fixed to the viewport move. */
+		fixed = layout_fixed_to_viewport(child);
+		if (fixed)
 			continue;
 		if (child->out_of_flow && child->style->position == CSS_POSITION_FIXED) {
 			const struct layout_box *cb;

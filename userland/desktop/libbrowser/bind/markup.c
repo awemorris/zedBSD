@@ -84,6 +84,7 @@ bind_template_contents(
 		element->content = dom_template_content_create(element);
 		if (element->content == NULL)
 			return ENOMEM;
+		dom_node_barrier(&element->node, element->content);
 	}
 
 	/* Succeeded: the template's contents. */

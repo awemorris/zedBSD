@@ -87,9 +87,9 @@ text.click();
 same('untrusted', [counts.get('click'), counts.get('keydown')], [0, 0]);
 
 text.addEventListener('keyup', function () {
-  // Typing one letter fires keydown, keypress, input and keyup; nothing listens to keypress.
-  same('typed', [counts.get('keydown'), counts.get('keypress'), counts.get('input'), counts.get('keyup'), counts.get('click')],
-    [1, 1, 1, 1, 0]);
+  // Typing one letter fires keydown, keypress, beforeinput, input and keyup; nothing listens to keypress and beforeinput.
+  same('typed', [counts.get('keydown'), counts.get('keypress'), counts.get('beforeinput'), counts.get('input'), counts.get('keyup'),
+    counts.get('click')], [1, 1, 1, 1, 1, 0]);
   same('typed-map', Array.from(counts).filter(function (pair) { return pair[0] === 'keydown'; }), [['keydown', 1]]);
   console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
 });

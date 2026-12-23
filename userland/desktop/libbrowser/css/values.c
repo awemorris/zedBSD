@@ -348,6 +348,7 @@ static const struct values_name values_names[] = {
 	{ "-webkit-text-stroke", SHORT_TEXT_STROKE },
 	{ "-webkit-text-fill-color", CSS_PROP_TEXT_FILL_COLOR },
 	{ "-webkit-text-stroke-color", CSS_PROP_TEXT_STROKE_COLOR },
+	{ "accent-color", CSS_PROP_ACCENT_COLOR },
 	{ "outline-style", CSS_PROP_OUTLINE_STYLE },
 	{ "outline-color", CSS_PROP_OUTLINE_COLOR },
 	{ "outline-offset", CSS_PROP_OUTLINE_OFFSET },
@@ -1968,8 +1969,8 @@ css_property_standard_name(
 }
 
 /*
- * Reads a CSS-wide keyword into a value (revert is told from unset by keyword 1, as css_parse_property tells it); 0 for any
- * other token.
+ * Reads a CSS-wide keyword into a value (revert is told from unset by keyword 1 and revert-layer by keyword 2, as
+ * css_parse_property tells them); 0 for any other token.
  */
 int
 css_wide_keyword(
@@ -1981,6 +1982,8 @@ css_wide_keyword(
 		return 0;
 	if (value->kind == CSS_VALUE_UNSET && css_ident_equal(token, "revert"))
 		value->keyword = 1;
+	if (value->kind == CSS_VALUE_UNSET && css_ident_equal(token, "revert-layer"))
+		value->keyword = 2;
 	return 1;
 }
 
@@ -2068,6 +2071,10 @@ css_parse_property(
 		/* revert is told from unset by a flag: it takes the user agent's value (the cascade looks it up). */
 		if (value.kind == CSS_VALUE_UNSET && css_ident_equal(&tokens[0], "revert"))
 			value.keyword = 1;
+
+		/* revert-layer is computed as unset, and told apart for what asks only whether the page gave a value. */
+		if (value.kind == CSS_VALUE_UNSET && css_ident_equal(&tokens[0], "revert-layer"))
+			value.keyword = 2;
 		values_wide_keyword(property, &value, out, out_count);
 		return 0;
 	}
@@ -7266,12 +7273,23 @@ values_single(
 		return 0;
 	}
 
+	/* accent-color takes auto too. */
+	is_auto = 0;
+	if (property == CSS_PROP_ACCENT_COLOR && count == 1U)
+		is_auto = css_ident_equal(&tokens[0], "auto");
+	if (is_auto) {
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = 0;
+		return 0;
+	}
+
 	/* Color properties share the native color parser. */
 	if (property == CSS_PROP_COLOR ||
 	    property == CSS_PROP_BACKGROUND_COLOR ||
 	    property == CSS_PROP_TEXT_DECORATION_COLOR ||
 	    property == CSS_PROP_TEXT_FILL_COLOR ||
 	    property == CSS_PROP_TEXT_STROKE_COLOR ||
+	    property == CSS_PROP_ACCENT_COLOR ||
 	    property == CSS_PROP_STOP_COLOR ||
 	    property == CSS_PROP_FLOOD_COLOR ||
 	    property == CSS_PROP_LIGHTING_COLOR ||

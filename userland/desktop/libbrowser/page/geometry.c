@@ -166,8 +166,12 @@ static void geometry_scroll_place(struct page *page, double x, double y, int lai
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
 static int geometry_own_place(const struct layout_box *box);
+static const struct layout_box *geometry_turn_nearest(struct page *page, const struct dom_element *element, const struct layout_box *first);
+static const struct layout_box *geometry_turn_around(const struct layout_box *nearest);
+static int geometry_turn_in_view(struct page *page, const struct layout_box *first);
 static void geometry_edges(const struct layout_box *box, layout_unit margin[4], layout_unit padding[4]);
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
+static void geometry_map_bounds(const struct layout_paint_map *map, layout_unit *bounds);
 static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
 static void geometry_offset_lines(const struct layout_tree *tree, const struct layout_box *first, const struct dom_node *node, struct bind_rect *offset);
 static const struct layout_box *geometry_box_lookup(void *context, const struct dom_node *node);
@@ -274,6 +278,70 @@ page_node_scroll_box(
 	struct bind_box *box)
 {
 	return geometry_node_box(page_of_document(context, node->document), node, box, 1);
+}
+
+/*
+ * Takes a point of a node's document back through the transforms on its box and around it (bind_host.node_local_point):
+ * in the page's own layout, made current as for node_box, or in its frame's as it was painted, which is what the pointer
+ * was tested against.  A node of no box (an option of a list box, drawn as a row of its select) takes those of the
+ * nearest node around it that has one.
+ */
+int
+page_node_local_point(
+	void *context,
+	struct dom_node *node,
+	double *x,
+	double *y)
+{
+	struct page *page;
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	const struct dom_node *walk;
+	layout_unit left;
+	layout_unit top;
+	layout_unit point_x;
+	layout_unit point_y;
+	double zoom;
+	int primary;
+	int found;
+
+	/* The layout the node is in. */
+	page = page_of_document(context, node->document);
+	primary = 0;
+	if (node->document == page->document)
+		primary = 1;
+	if (primary) {
+		found = geometry_layout(page);
+		tree = &page->layout;
+	} else {
+		found = page_frame_tree(page, node->document, &tree, &left, &top);
+	}
+	if (!found)
+		return 0;
+
+	/* The box whose transforms count, the node's or that of the nearest node around it. */
+	box = NULL;
+	for (walk = node; walk != NULL && box == NULL; walk = dom_flat_parent(walk)) {
+		if (primary)
+			box = geometry_first_box(page, walk);
+		else
+			box = layout_box_of(tree, walk);
+	}
+	if (box == NULL)
+		return 0;
+
+	/* The point in the layout's pixels, taken back, and in CSS pixels again. */
+	zoom = geometry_box_zoom(box);
+	point_x = layout_from_px((float)(*x * zoom));
+	point_y = layout_from_px((float)(*y * zoom));
+	found = layout_point_into(box, &point_x, &point_y);
+	if (!found)
+		return 0;
+	*x = (double)layout_to_px(point_x) / zoom;
+	*y = (double)layout_to_px(point_y) / zoom;
+
+	/* Succeeded: the point where the layout placed what is there. */
+	return 1;
 }
 
 /* Finds a node's current geometry, with what a block scrolls over when scroll is nonzero. */
@@ -526,7 +594,7 @@ geometry_clip_up(
 		escape = 1;
 	*reached = root_box == NULL;
 	ok = 1;
-	for (up = first->parent; up != NULL && ok; up = up->parent) {
+	for (up = layout_above(first); up != NULL && ok; up = layout_above(up)) {
 		if ((escape == 1 && layout_contains_absolute(up)) || (escape == 3 && layout_contains_fixed(up)))
 			escape = 0;
 		if (up == root_box) {
@@ -758,6 +826,10 @@ page_intersections(
 	double rr[4];
 	double frame_rr[4];
 	double clip[4];
+	struct layout_paint_map map;
+	layout_unit mapped[4];
+	int side;
+	int transformed;
 	double inner[4];
 	double unit;
 	struct bind_margins grown;
@@ -942,6 +1014,21 @@ page_intersections(
 			clip[1] = layout_to_px(bounds.y);
 			clip[2] = clip[0] + layout_to_px(bounds.width);
 			clip[3] = clip[1] + layout_to_px(bounds.height);
+		}
+
+		/* Where its own transform puts it in what holds it. */
+		transformed = 0;
+		if (select == NULL)
+			transformed = layout_paint_map(first, &map);
+		if (transformed) {
+			/* The rectangle in layout units, as the map takes it. */
+			for (side = 0; side < 4; side++)
+				mapped[side] = layout_from_px((float)clip[side]);
+
+			/* Its corners go where the transform puts them. */
+			geometry_map_bounds(&map, mapped);
+			for (side = 0; side < 4; side++)
+				clip[side] = layout_to_px(mapped[side]);
 		}
 		items[index].found = 1;
 		items[index].target_rect[0] = (clip[0] - scroll_x) / zoom;
@@ -2646,7 +2733,7 @@ geometry_tree_box_layout(
 	box->drawn.height = layout_to_px(rect.height);
 
 	/* How far the transforms of it and its ancestors moved it. */
-	for (up = first; up != NULL; up = up->parent) {
+	for (up = first; up != NULL; up = layout_above(up)) {
 		box->moved_x += layout_to_px(up->transform_dx);
 		box->moved_y += layout_to_px(up->transform_dy);
 	}
@@ -2699,7 +2786,7 @@ geometry_tree_box_layout(
 		/* Fixed to the viewport: the outermost fixed box out of the flow around it has no box above it that contains it. */
 		fixed = 0;
 		held = 0;
-		for (up = first; up != NULL; up = up->parent) {
+		for (up = first; up != NULL; up = layout_above(up)) {
 			if (up->out_of_flow && up->style->position == CSS_POSITION_FIXED) {
 				fixed = 1;
 				held = 0;
@@ -2972,7 +3059,7 @@ geometry_placed_inside(
 	up = layout_containing_box(box);
 	if (up == NULL)
 		return root->parent == NULL && !layout_fixed_to_viewport(box);
-	for (; up != NULL; up = up->parent) {
+	for (; up != NULL; up = layout_above(up)) {
 		if (up == root)
 			return 1;
 	}
@@ -2984,6 +3071,7 @@ geometry_placed_inside(
  * the boxes out of the flow placed in root or in a box inside it (and their
  * descendants that do not clip) to a rectangle, finding those out of the
  * flow inside inline boxes too; a flex or grid item's margins count too.
+ * What a transformed child covers counts where its transform puts it.
  */
 static void
 geometry_overflow(
@@ -3002,8 +3090,11 @@ geometry_overflow(
 	layout_unit y0;
 	layout_unit x1;
 	layout_unit y1;
+	layout_unit inner[4];
+	struct layout_paint_map map;
 	int items;
 	int lines;
+	int mapped;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > 64)
@@ -3020,8 +3111,9 @@ geometry_overflow(
 		if (child->out_of_flow && !geometry_placed_inside(child, root))
 			continue;
 
-		/* Among lines the fragments count; an inline box may hold floats and boxes out of the flow. */
-		if (lines && !child->out_of_flow && child->floating == CSS_FLOAT_NONE) {
+		/* Among lines the fragments count (a transformed replaced piece by its box below); an inline box may hold floats and boxes out of the flow. */
+		mapped = layout_paint_map(child, &map);
+		if (lines && !child->out_of_flow && child->floating == CSS_FLOAT_NONE && !mapped) {
 			if (child->kind == LAYOUT_INLINE)
 				geometry_overflow(child, root, depth + 1, left, top, right, bottom);
 			continue;
@@ -3034,6 +3126,26 @@ geometry_overflow(
 		    child->border[CSS_RIGHT];
 		y1 = y0 + child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] +
 		    child->border[CSS_BOTTOM];
+
+		/* A transformed child: what it and what is inside it cover, mapped as a whole. */
+		if (mapped) {
+			inner[0] = x0;
+			inner[1] = y0;
+			inner[2] = x1;
+			inner[3] = y1;
+			geometry_overflow_below(child, root, depth + 1, &inner[0], &inner[1], &inner[2], &inner[3]);
+			geometry_map_bounds(&map, inner);
+
+			/* The mapped bounds count. */
+			*left = inner[0] < *left ? inner[0] : *left;
+			*top = inner[1] < *top ? inner[1] : *top;
+			*right = inner[2] > *right ? inner[2] : *right;
+			*bottom = inner[3] > *bottom ? inner[3] : *bottom;
+
+			/* The place a child of root takes in the flow counts too. */
+			if (box != root || lines || child->out_of_flow)
+				continue;
+		}
 		if (items && !child->out_of_flow) {
 			x0 -= child->margin[CSS_LEFT] > 0 ? child->margin[CSS_LEFT] : 0;
 			y0 -= child->margin[CSS_TOP] > 0 ? child->margin[CSS_TOP] : 0;
@@ -3059,8 +3171,59 @@ geometry_overflow(
 			*right = x1;
 		if (y1 > *bottom)
 			*bottom = y1;
-		geometry_overflow_below(child, root, depth + 1, left, top, right, bottom);
+
+		/* What is inside it, which a transformed child's mapped bounds hold already. */
+		if (!mapped)
+			geometry_overflow_below(child, root, depth + 1, left, top, right, bottom);
 	}
+}
+
+/* Moves bounds (left, top, right and bottom) to the bounds of where a transform puts their corners. */
+static void
+geometry_map_bounds(
+	const struct layout_paint_map *map,
+	layout_unit *bounds)
+{
+	float x;
+	float y;
+	float dx;
+	float dy;
+	float low_x;
+	float low_y;
+	float high_x;
+	float high_y;
+	int index;
+
+	/* The bounds of the mapped corners, the first one starting them. */
+	low_x = 0.0f;
+	low_y = 0.0f;
+	high_x = 0.0f;
+	high_y = 0.0f;
+	for (index = 0; index < 4; index++) {
+		dx = (float)bounds[(index & 1) != 0 ? 2 : 0] - (float)map->origin_x;
+		dy = (float)bounds[(index & 2) != 0 ? 3 : 1] - (float)map->origin_y;
+		x = (float)map->origin_x + map->a * dx + map->c * dy;
+		y = (float)map->origin_y + map->b * dx + map->d * dy;
+		if (index == 0) {
+			low_x = x;
+			low_y = y;
+			high_x = x;
+			high_y = y;
+			continue;
+		}
+
+		/* A further corner widens them. */
+		low_x = x < low_x ? x : low_x;
+		low_y = y < low_y ? y : low_y;
+		high_x = x > high_x ? x : high_x;
+		high_y = y > high_y ? y : high_y;
+	}
+
+	/* In layout units. */
+	bounds[0] = (layout_unit)lroundf(low_x);
+	bounds[1] = (layout_unit)lroundf(low_y);
+	bounds[2] = (layout_unit)lroundf(high_x);
+	bounds[3] = (layout_unit)lroundf(high_y);
 }
 
 /*
@@ -3595,6 +3758,23 @@ page_child_tree_release(
 		geometry_child_drop(&page->child_trees[index]);
 }
 
+/*
+ * Marks the pictures the layouts the page keeps of frames' documents point at, for page_images_sweep: a frame's painting
+ * may take one of them as it is (page_child_tree_take) after layouts of the page that looked up none of its pictures.
+ */
+void
+page_child_tree_mark_images(
+	struct page *page,
+	struct page_image_marks *marks)
+{
+	size_t index;
+
+	for (index = 0; index < PAGE_CHILD_TREES; index++) {
+		if (page->child_trees[index].on)
+			page_image_marks_tree(marks, &page->child_trees[index].tree);
+	}
+}
+
 /* Lets go of a kept layout of a frame's document, and of the index of its boxes. */
 static void
 geometry_child_drop(
@@ -4013,9 +4193,11 @@ geometry_all_hidden(
 /*
  * Tells whether an element of the page's document whose animation only turns may be in sight, by the layout that stands: 0 when its
  * boxes are all visibility: hidden, or when where it is painted (its transforms taken; the layout moved it by the scroll of its
- * scroll containers) is more than
- * GEOMETRY_TURN_MARGIN of the view away from what the view shows.  Whatever the layout cannot tell for sure counts as in sight: an
- * element without a box of its own place, one fixed to the viewport or sticky (or in such a box), one in a frame, or a layout under way.
+ * scroll containers) is more than GEOMETRY_TURN_MARGIN of the view away from what the view shows; 1 when it is not.  Whatever the
+ * layout cannot tell for sure is never 0: an element without a box of its own place (in a line, or inside an svg) is as much in sight
+ * as the box around it, and when that one is not or is hidden, as when the element is of another document or the page is a frame that
+ * nothing is shown of, the answer is CSS_MOTIONS_SEEN_UNSURE.  One fixed to the viewport or sticky (or in such a box), and one asked
+ * of while a layout is under way, is 1.
  */
 int
 page_turn_seen(
@@ -4024,24 +4206,112 @@ page_turn_seen(
 {
 	struct page *page;
 	const struct layout_box *first;
-	const struct layout_box *up;
-	struct layout_rect rect;
-	double edges[4];
-	double view[4];
+	const struct layout_box *nearest;
+	const struct layout_box *around;
 	int budget;
+	int seen;
+	int own;
+	int hidden;
 
+	/* An element of another document. */
 	page = context;
-	if (element->node.document != page->document || page->frame_seen_given || !page->laid_out || page->laying_out || page->painting != 0 ||
-	    page->gate_verifying)
+	if (element->node.document != page->document)
+		return CSS_MOTIONS_SEEN_UNSURE;
+
+	/* A frame of another agent: what its parent shows of it. */
+	if (page->frame_seen_given) {
+		if (!page->frame_seen_any)
+			return CSS_MOTIONS_SEEN_UNSURE;
 		return 1;
+	}
+
+	/* No layout to ask now. */
+	if (!page->laid_out || page->laying_out || page->painting != 0 || page->gate_verifying)
+		return 1;
+
+	/* An element with no place of its own: the box around it tells no more than that it may be in sight. */
 	first = geometry_first_box(page, &element->node);
-	if (first == NULL || first->style == NULL || !geometry_own_place(first))
+	own = 0;
+	if (first != NULL && first->style != NULL)
+		own = geometry_own_place(first);
+	if (!own) {
+		nearest = geometry_turn_nearest(page, element, first);
+		around = geometry_turn_around(nearest);
+		if (around == NULL)
+			return CSS_MOTIONS_SEEN_UNSURE;
+		seen = geometry_turn_in_view(page, around);
+		if (!seen)
+			return CSS_MOTIONS_SEEN_UNSURE;
+
+		/* Its own box, or that of the svg it is in, is hidden (what has no box, a shape of the svg, may be shown all the same). */
+		budget = GEOMETRY_TURN_BOXES;
+		hidden = geometry_all_hidden(nearest, 0, &budget);
+		if (hidden)
+			return CSS_MOTIONS_SEEN_UNSURE;
 		return 1;
+	}
 
 	/* Hidden, and nothing inside it shown. */
 	budget = GEOMETRY_TURN_BOXES;
 	if (geometry_all_hidden(first, 0, &budget))
 		return 0;
+
+	/* Whether the view shows where it is painted, or is near it. */
+	seen = geometry_turn_in_view(page, first);
+	return seen;
+}
+
+/*
+ * Finds the box of an element, or of the nearest element above it that has one (the svg around a shape); first is the element's own
+ * first box (NULL: it has none).  NULL when there is none.
+ */
+static const struct layout_box *
+geometry_turn_nearest(
+	struct page *page,
+	const struct dom_element *element,
+	const struct layout_box *first)
+{
+	const struct layout_box *box;
+	const struct dom_node *up;
+
+	/* Its own, or the first one found on the way up. */
+	box = first;
+	for (up = element->node.parent; box == NULL && up != NULL; up = up->parent)
+		box = geometry_first_box(page, up);
+
+	return box;
+}
+
+/* Finds the first box that stands at a place of its own, from a box up; NULL when there is none (or no box). */
+static const struct layout_box *
+geometry_turn_around(
+	const struct layout_box *nearest)
+{
+	const struct layout_box *box;
+	int own;
+
+	/* The box itself, then the ones it is in. */
+	for (box = nearest; box != NULL; box = box->parent) {
+		own = 0;
+		if (box->style != NULL)
+			own = geometry_own_place(box);
+		if (own)
+			break;
+	}
+
+	return box;
+}
+
+/* Tells whether a box of its own place is painted in what the view shows or near it (GEOMETRY_TURN_MARGIN), or moves with the view. */
+static int
+geometry_turn_in_view(
+	struct page *page,
+	const struct layout_box *first)
+{
+	const struct layout_box *up;
+	struct layout_rect rect;
+	double edges[4];
+	double view[4];
 
 	/* Where it is painted, under the transforms of it and its ancestors. */
 	rect.x = first->x;
@@ -4129,7 +4399,7 @@ geometry_scale_rect(
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;
-	for (up = box; up != NULL; up = up->parent) {
+	for (up = box; up != NULL; up = layout_above(up)) {
 		if (!layout_paint_map(up, &map))
 			continue;
 		mapped = 1;

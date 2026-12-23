@@ -357,8 +357,10 @@ test_c99_keywords(void)
 	/* In C90 restrict is a name: "int restrict;" declares an object, and in C99 it declares nothing. */
 	count_diagnostics("int restrict;", FE_STD_C89, 0, &errors, &warnings);
 	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 0);
 	count_diagnostics("int restrict;", FE_STD_C99, 0, &errors, &warnings);
-	CHECK_U64(errors, 1);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 1);
 }
 
 /*
@@ -1189,8 +1191,8 @@ test_c99_block_items(void)
 	count_diagnostics("int f(void) { int a = 1; a++; int b = a; return b; }\n", FE_STD_C89, 0, &errors, &warnings);
 	CHECK_U64(errors, 1);
 
-	/* A statement of a label cannot be a declaration. */
-	count_diagnostics("int f(void) { L: int x = 0; return x; }\n", FE_STD_C99, 0, &errors, &warnings);
+	/* The statement of a label cannot be a declaration where only one statement fits. */
+	count_diagnostics("int f(int a) { if (a) L: int x = 0; return a; }\n", FE_STD_C99, 0, &errors, &warnings);
 	CHECK(errors >= 1);
 }
 

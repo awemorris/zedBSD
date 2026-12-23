@@ -180,12 +180,19 @@ define: a member is taken when it defines a symbol that is still undefined
 and is referenced strongly (a weak undefined reference takes no member), and
 the scan repeats until nothing more is taken, so archives need no particular
 order and may be put in a group. Of a shared object the linker reads the
-dynamic symbol table, and it records the object as a needed library. Symbol
+dynamic symbol table, and it records the object as a needed library; a shared
+object that stands after `--as-needed` is recorded only when an object of the
+link refers to one of its names with a reference that is not weak. The order
+of the objects and of the libraries does not matter for that decision, which
+is taken when every input has been read. Symbol
 resolution prefers strong definitions over weak ones over common symbols,
 keeps one copy of a section group, and gives an undefined weak symbol the
-value zero.
+value zero. A name without a definition is an error in an executable; a
+shared object may leave it to the run-time loader, unless `--no-undefined`
+(or `-z defs`) asks for every definition.
 
-**What the linker writes.** There are three kinds of output.
+**What the linker writes.** Besides a relocatable object there are three
+kinds of output.
 
 | Output | ELF type | Notes |
 | --- | --- | --- |
@@ -193,12 +200,50 @@ value zero.
 | Position independent executable | `ET_DYN` with `PT_INTERP` | The default for the 64-bit targets. The interpreter is `/lib/ld.so`, the path of the run-time loader in the running system. |
 | Shared object | `ET_DYN` | Carries `DT_SONAME` when `-soname` is given. `cc` supplies the name of the output file when there is no `-soname`; `ld` on its own writes no `DT_SONAME` then. |
 
-The linker does not write a relocatable object from several (a partial
-link), and it does not read linker scripts: the layout is fixed. The one
-script it reads is a version script (`--version-script`), a single
-`global:`/`local:` list that says which defined names a shared object exports
-and which are bound inside it; it has no named versions, and the output has
-no symbol version tables.
+With `-r` the linker joins its inputs into one relocatable object (a partial
+link), which keeps its relocations and undefined names for a later link.
+
+The linker does not read linker scripts: the layout is fixed. The one script it
+reads is a version script (`--version-script`), described next.
+
+**Symbol versions.** A version script says, with lists of names and shell
+patterns after `global:` and `local:`, which defined names a shared object
+exports and which are bound inside it. A script with one node without a name
+does only that, and leaves no other trace in the output. A script of named
+nodes also gives each exported name the version of its node:
+
+- The output then has `.gnu.version` (`DT_VERSYM`), with one index for each
+  dynamic symbol, and `.gnu.version_d` (`DT_VERDEF`, `DT_VERDEFNUM`), with one
+  record for each version. Index 1 is the shared object itself and also means
+  "no version", which is what an import and a name that no pattern matches
+  have; the nodes take the indexes from 2 on in the order of the script. The
+  record of a node also names the nodes it inherits from, which has no effect
+  on the binding.
+- A name written out in full is decided before the wildcards, and the
+  wildcards before a lone `*`. Among the nodes the first one that writes a
+  name out decides, and the last one whose wildcard matches. This is the
+  order that GNU ld and lld share for scripts that both accept. Two nodes that
+  claim the same name in full, or both the lone `*`, give a warning. A node
+  that is defined twice, one that inherits from a node that is not defined
+  before it, and a node without a name beside another one are errors.
+- The patterns of an `extern "C++"` block are compared with names that are not
+  mangled only. The linker has no demangler; when the shared object defines a
+  mangled name that the script does not write out, the link fails rather than
+  export the wrong set.
+
+The linker does not read the versions of the shared objects it links
+against: the references of its outputs carry no version, and there is no
+`.gnu.version_r` (`DT_VERNEED`). The run-time loader binds a reference
+without a version to the default version of a name, so an output of this
+linker works with a library that has versions, whichever linker made it. In
+the other direction, an output of a linker that records versions names the
+version it was linked against, and the run-time loader binds it only to a
+library that defines that version. The same holds for the references of a
+library to the names it defines itself with a version: the run-time loader
+binds them to a definition of that version only, so a definition without a
+version, such as one in the program, does not replace the library's own. A
+library that is to serve such programs therefore must keep the nodes of its
+script.
 
 The layout is chosen to satisfy the kernel's loader and the run-time loader.
 The file starts with the ELF header, the program headers and the read-only
@@ -221,9 +266,9 @@ object, `DT_RUNPATH` when `-R` was given, `DT_HASH`, `DT_SYMTAB`,
 `DT_STRTAB`, the `DT_RELA` (or `DT_REL`) and `DT_JMPREL` groups, the init
 and fini arrays when the inputs have them, `DT_FLAGS` with `DF_BIND_NOW`,
 and `DT_DEBUG` in an executable. Only the System V hash table is written;
-there is no `DT_GNU_HASH`. `ld` accepts `--hash-style=`, `-z now`, `-z
-relro` and `-z separate-code` and changes nothing because of them, since the
-output always has those properties.
+there is no `DT_GNU_HASH`. `ld` accepts `--hash-style=`, `-O` with a level,
+`-z now`, `-z relro` and `-z separate-code` and changes nothing because of
+them, since the output has one form and always has those properties.
 
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local
@@ -286,7 +331,9 @@ length arrays, so it defines none of `__STDC_NO_ATOMICS__`,
 `__STDC_NO_COMPLEX__`, `__STDC_NO_THREADS__` and `__STDC_NO_VLA__`; it
 supports neither the imaginary types of Annex G nor the bounds-checking
 functions of Annex K, and it makes no claim for Annex F. The compiler
-identifies itself to the library headers with the macro `__ZEDBSD_CC__`.
+identifies itself to the library headers, and to programs such as CMake, with
+the macro `__ZCC__`; `__ZCC_MAJOR__` and `__ZCC_MINOR__` are the two numbers of
+its version. It defines neither `__GNUC__` nor `__clang__`.
 
 ## Extensions
 
@@ -299,22 +346,29 @@ written for GCC and clang often use:
 - constructs of later revisions (`long long`, `restrict`, `inline`, `_Bool`,
   `_Static_assert`, unnamed structure and union members, flexible array
   members, a trailing comma in an enumeration, initializers of automatic
-  aggregates that are not constant);
+  aggregates that are not constant) and, before C23, a label of a block that
+  stands before a declaration or the closing brace;
 - `__int128` and `unsigned __int128`, with the predeclared type names
   `__int128_t` and `__uint128_t`, on x86_64, arm64 and riscv64, where
   `__SIZEOF_INT128__` is 16. A `switch` on a value of these types, a
   bit-field, an inline assembly operand, an OpenMP loop variable or step, a
   function with OpenMP constructs that uses them, the underlying type of an
   enumeration, the overflow builtins and the result of an `ms_abi` function
-  are errors;
+  are errors. In C23 a constant of these types gives an enumerator a value
+  whose magnitude fits 64 bits (before C23 every enumerator has to fit `int`),
+  and a `case` label is converted to the type of the controlling expression,
+  with a warning when no 64-bit type holds it;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
   `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
   ignored; an attribute that the compiler cannot honor (`alias`, `constructor`,
-  `destructor`, `cleanup`, `vector_size`, `mode`) is an error rather than being
-  dropped; `__attribute__((fallthrough));` is a statement in every edition, and
-  other attributes may follow a label or stand alone as a statement without an
-  effect (the standard spelling `[[...]]` is read in C23 only);
+  `destructor`, `cleanup`, `vector_size`, `mode`, `musttail`) is an error rather
+  than being dropped; `__attribute__((fallthrough));` and
+  `__attribute__((assume(e)));` are statements in every edition (`e` is checked
+  and never evaluated), and other attributes may follow a label or stand alone
+  as a statement or at file scope without an effect. The standard spelling
+  `[[...]]` is read in every edition too, with the meaning it has in C23, while
+  `__has_c_attribute` is 0 before C23;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
   `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's
@@ -516,9 +570,9 @@ for the points that concern a user of the compiler.
   targets: the code is generated for the base of each architecture. `-m32`
   and `-msoft-float` are not supported for them.
 - The linker has no linker scripts (a version script that lists exported names
-  is the exception), no partial (relocatable) link, no garbage collection of
-  sections and no `DT_GNU_HASH`. Options that ask for what the
-  output always does are accepted and ignored.
+  is the exception), no garbage collection of sections and no
+  `DT_GNU_HASH`. Options that ask for what the output always does are
+  accepted and ignored.
 - m68k has no dynamic link, and i386, ppc32 and ppc64 link statically unless
   `-pie` or `-shared` is given.
 - On riscv64 a static link fails if any of its objects uses the

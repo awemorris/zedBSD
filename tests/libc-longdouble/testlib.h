@@ -57,7 +57,8 @@ void check_bits(struct zfp_bits got, struct zfp_bits want, const char *message, 
 
 /*
  * Checks what the library reported since zed_reset: the exceptions (ZED_FE_
- * bits) and errno, where want_errno 0 means that errno was not touched.
+ * bits, raised with one call of feraiseexcept at most) and errno, where
+ * want_errno 0 means that errno was not touched.
  */
 void check_report(unsigned int want_exceptions, int want_errno, const char *message, ...) __attribute__((format(printf, 3, 4)));
 

@@ -354,7 +354,7 @@ bounds_lines(
 			x = left + line->left + fragment->x + shift;
 			y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
 
-			/* An inline replaced box's piece is its margin box: the box itself is inside the margins, as large as its transform scaled it. */
+			/* An inline replaced box's piece is its margin box: the box itself is inside the margins. */
 			if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
 				piece = fragment->box;
 				bounds_add(rect, found, x + piece->margin[CSS_LEFT], y + piece->margin[CSS_TOP],

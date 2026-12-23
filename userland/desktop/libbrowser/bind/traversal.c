@@ -458,6 +458,7 @@ walker_filter(
 	/* The candidate survives callbacks that mutate, reenter or explicitly collect. */
 	state->active = 1;
 	state->pending = node;
+	vm_heap_barrier(realm->heap, &state->cell, node);
 	status = bind_filter_callback(realm, state->filter, node, accepted);
 	state->pending = NULL;
 	state->active = 0;
@@ -832,8 +833,10 @@ walker_move(
 		return status;
 
 	/* Null results never alter currentNode. */
-	if (answer != NULL)
+	if (answer != NULL) {
 		state->current = answer;
+		vm_heap_barrier(realm->heap, &state->cell, answer);
+	}
 
 	/* Succeeded: the selected Node wrapper or null is available. */
 	return 0;
@@ -974,6 +977,7 @@ walker_current_set(
 
 	/* An outside node is allowed; tracing retains its own separate Document graph. */
 	state->current = node;
+	vm_heap_barrier(realm->heap, &state->cell, node);
 	*result = VM_VALUE_UNDEFINED;
 
 	/* Succeeded: currentNode now identifies the supplied native Node. */

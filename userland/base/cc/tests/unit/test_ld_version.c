@@ -15,7 +15,10 @@
  * that "global:" lists, or that no pattern names, is exported; a name that only "local:"
  * lists is bound inside the shared object and left out of .dynsym) and from the gABI: the
  * symbol table's entries are 24 bytes, a local symbol comes before every global one, and
- * the section header's sh_info of .symtab is the index of the first global symbol.
+ * the section header's sh_info of .symtab is the index of the first global symbol.  The
+ * layouts of .gnu.version and .gnu.version_d are those of the Linux Standard Base Core
+ * Specification, "Symbol Versioning"; what the nodes of a script mean together was read
+ * off the outputs of GNU ld and lld for the same scripts.
  */
 
 #include <stdio.h>
@@ -90,6 +93,16 @@ struct table_view {
 	unsigned info;			/* the section header's sh_info */
 };
 
+/* Three words with global names and a reference to a name nothing defines; every target's assembler reads it. */
+#define THREE_WORDS \
+	"\t.data\n\t.p2align 3\n" \
+	"\t.globl foo\n\t.type foo,@object\nfoo:\t.quad 0\n" \
+	"\t.globl bar\n\t.type bar,@object\nbar:\t.quad 0\n" \
+	"\t.globl foo_a\n\t.type foo_a,@object\nfoo_a:\t.quad import_i\n"
+
+/* The target the tests assemble and link for. */
+static const struct zc_target *link_target = &zc_target_x86_64;
+
 /* The files of the tests, named after the process. */
 static char output_path[256];
 static char script_path[256];
@@ -144,20 +157,53 @@ read_log(
 	text[length] = '\0';
 }
 
+/* Writes bytes into the script file. */
+static void
+write_bytes(
+	const char *bytes,
+	size_t length)
+{
+	FILE *file;
+
+	/* All of them in one write. */
+	file = fopen(script_path, "wb");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	CHECK_U64(fwrite(bytes, 1, length, file), length);
+	fclose(file);
+}
+
 /* Writes a text into the script file. */
 static void
 write_script(
 	const char *text)
 {
-	FILE *file;
+	/* The bytes of the text without its NUL. */
+	write_bytes(text, strlen(text));
+}
 
-	/* The whole text in one write. */
-	file = fopen(script_path, "wb");
-	CHECK(file != NULL);
-	if (file == NULL)
-		return;
-	CHECK_U64(fwrite(text, 1, strlen(text), file), strlen(text));
-	fclose(file);
+/* Reads the script file as it is and checks that it is refused, on a line and with a message. */
+static void
+check_unreadable(
+	const char *line,
+	const char *said)
+{
+	struct lk_version_script script;
+	struct zc_diag diag;
+	char message[TEXT_MAX];
+	FILE *log;
+	int status;
+
+	/* The load fails with its diagnostic. */
+	log = open_log(&diag);
+	status = lk_version_load(script_path, &script, &diag);
+	read_log(log, message, sizeof(message));
+	fclose(log);
+	CHECK_I64(status, -1);
+	CHECK(strstr(message, line) != NULL);
+	CHECK(strstr(message, said) != NULL);
+	lk_version_free(&script);
 }
 
 /* Reads the script file's text with lk_version_load: returns the status and the diagnostics. */
@@ -183,7 +229,55 @@ load_text(
 	return status;
 }
 
-/* Assembles a text for x86_64; the text must be accepted. */
+/* Counts the patterns a script has on one side: 0 for "global:", 1 for "local:". */
+static unsigned
+pattern_count(
+	const struct lk_version_script *script,
+	int local)
+{
+	const struct lk_version_pattern *pattern;
+	unsigned count;
+	size_t index;
+
+	/* Each pattern knows its side. */
+	count = 0;
+	for (index = 0; index < script->patterns.count; index++) {
+		pattern = zc_vec_at(&script->patterns, index);
+		if (pattern->local == local)
+			count++;
+	}
+
+	/* The number. */
+	return count;
+}
+
+/* Returns the text of the pattern of an index on one side, or an empty text. */
+static const char *
+pattern_text(
+	const struct lk_version_script *script,
+	int local,
+	unsigned wanted)
+{
+	const struct lk_version_pattern *pattern;
+	unsigned count;
+	size_t index;
+
+	/* Counts the patterns of the side up to the wanted one. */
+	count = 0;
+	for (index = 0; index < script->patterns.count; index++) {
+		pattern = zc_vec_at(&script->patterns, index);
+		if (pattern->local != local)
+			continue;
+		if (count == wanted)
+			return pattern->text;
+		count++;
+	}
+
+	/* There are not so many. */
+	return "";
+}
+
+/* Assembles a text for the tests' target; the text must be accepted. */
 static struct zc_obj *
 assemble(
 	const char *text)
@@ -197,8 +291,8 @@ assemble(
 	/* An empty object for the target, filled by the assembler. */
 	log = open_log(&diag);
 	object = zc_xmalloc(sizeof(*object));
-	zc_obj_init(object, &zc_target_x86_64);
-	status = as_assemble("test.s", text, strlen(text), &zc_target_x86_64, object, &diag);
+	zc_obj_init(object, link_target);
+	status = as_assemble("test.s", text, strlen(text), link_target, object, &diag);
 	read_log(log, message, sizeof(message));
 	if (status != 0)
 		fprintf(stderr, "assembly of the test text failed:\n%s\n", message);
@@ -230,7 +324,7 @@ link_text(
 	long length;
 
 	/* The options; a shared object has no entry. */
-	lk_options_init(&options, &zc_target_x86_64);
+	lk_options_init(&options, link_target);
 	options.kind = kind;
 	options.output = output_path;
 	if (kind == LK_OUTPUT_SHARED)
@@ -408,30 +502,30 @@ test_grammar(void)
 	/* The patterns go to their lists in the order written. */
 	status = load_text("{ global: a; b_*; local: *; };", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 2);
-	CHECK_U64(script.local_patterns.count, 1);
-	CHECK_STR(*(const char **)zc_vec_at(&script.global_patterns, 0), "a");
-	CHECK_STR(*(const char **)zc_vec_at(&script.global_patterns, 1), "b_*");
-	CHECK_STR(*(const char **)zc_vec_at(&script.local_patterns, 0), "*");
+	CHECK_U64(pattern_count(&script, 0), 2);
+	CHECK_U64(pattern_count(&script, 1), 1);
+	CHECK_STR(pattern_text(&script, 0, 0), "a");
+	CHECK_STR(pattern_text(&script, 0, 1), "b_*");
+	CHECK_STR(pattern_text(&script, 1, 0), "*");
 	lk_version_free(&script);
 
 	/* Local first, then global, newlines between the words, and brackets in a pattern. */
 	status = load_text("{\n\tlocal:\n\t\tx[0-9]?;\n\tglobal:\n\t\ty;\n};\n", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 1);
-	CHECK_U64(script.local_patterns.count, 1);
-	CHECK_STR(*(const char **)zc_vec_at(&script.local_patterns, 0), "x[0-9]?");
+	CHECK_U64(pattern_count(&script, 0), 1);
+	CHECK_U64(pattern_count(&script, 1), 1);
+	CHECK_STR(pattern_text(&script, 1, 0), "x[0-9]?");
 	lk_version_free(&script);
 
 	/* Patterns before any label are global, and an empty node is accepted. */
 	status = load_text("{ p; q; };", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 2);
-	CHECK_U64(script.local_patterns.count, 0);
+	CHECK_U64(pattern_count(&script, 0), 2);
+	CHECK_U64(pattern_count(&script, 1), 0);
 	lk_version_free(&script);
 	status = load_text("{ };", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 0);
+	CHECK_U64(pattern_count(&script, 0), 0);
 	lk_version_free(&script);
 }
 
@@ -446,16 +540,16 @@ test_comment(void)
 	/* Comments before the node, inside it and after the labels. */
 	status = load_text("/* x */ { global: /* y */ a; /* two\nlines */ };", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 1);
-	CHECK_STR(*(const char **)zc_vec_at(&script.global_patterns, 0), "a");
+	CHECK_U64(pattern_count(&script, 0), 1);
+	CHECK_STR(pattern_text(&script, 0, 0), "a");
 	lk_version_free(&script);
 
 	/* A "#" comment runs to the end of its line, before, inside and after the node, and at the end of the file. */
 	status = load_text("# head\n{ global: a; # tail; b;\n\tlocal: *; #\n};\n# end", &script, message, sizeof(message));
 	CHECK_I64(status, 0);
-	CHECK_U64(script.global_patterns.count, 1);
-	CHECK_U64(script.local_patterns.count, 1);
-	CHECK_STR(*(const char **)zc_vec_at(&script.global_patterns, 0), "a");
+	CHECK_U64(pattern_count(&script, 0), 1);
+	CHECK_U64(pattern_count(&script, 1), 1);
+	CHECK_STR(pattern_text(&script, 0, 0), "a");
 	lk_version_free(&script);
 
 	/* The line of a mistake after a "#" comment is counted. */
@@ -471,7 +565,7 @@ test_comment(void)
 	lk_version_free(&script);
 }
 
-/* A named node, an extern block and other shapes are errors with a message. */
+/* A broken extern block and other shapes are errors with a message. */
 static void
 test_refusals(void)
 {
@@ -479,22 +573,36 @@ test_refusals(void)
 	char message[TEXT_MAX];
 	int status;
 
-	/* A node with a name. */
-	status = load_text("V1 { global: a; };", &script, message, sizeof(message));
+	/* An extern block of another language, of none, without its brace, with a label inside, and without its semicolon. */
+	status = load_text("{ global: extern \"Java\" { x; }; };", &script, message, sizeof(message));
 	CHECK_I64(status, -1);
-	CHECK(contains(message, "named version nodes are not supported"));
+	CHECK(contains(message, "neither \"C\" nor \"C++\""));
+	lk_version_free(&script);
+	status = load_text("{ global: extern { x; }; };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
+	CHECK(contains(message, "expected a language"));
+	lk_version_free(&script);
+	status = load_text("{ global: extern \"C\" x; };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
+	CHECK(contains(message, "expected `{'"));
+	lk_version_free(&script);
+	status = load_text("{ extern \"C\" { local: x; }; };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
+	CHECK(contains(message, "in an extern block"));
+	lk_version_free(&script);
+	status = load_text("{ extern \"C\" { x; } };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
+	CHECK(contains(message, "after an extern block"));
 	lk_version_free(&script);
 
-	/* An extern block. */
-	status = load_text("{ global: extern \"C++\" { x; }; };", &script, message, sizeof(message));
+	/* A string that does not end on its line, and a string where a label goes. */
+	status = load_text("{ global: \"api_x\n; };", &script, message, sizeof(message));
 	CHECK_I64(status, -1);
-	CHECK(contains(message, "extern"));
+	CHECK(contains(message, ":1:"));
+	CHECK(contains(message, "unterminated string"));
 	lk_version_free(&script);
-
-	/* A name in double quotes. */
-	status = load_text("{ global: \"api_x\"; };", &script, message, sizeof(message));
+	status = load_text("{ \"global\": a; };", &script, message, sizeof(message));
 	CHECK_I64(status, -1);
-	CHECK(contains(message, "names in double quotes"));
 	lk_version_free(&script);
 
 	/* A second node after the first. */
@@ -533,6 +641,93 @@ test_refusals(void)
 	}
 }
 
+/* Names in double quotes, and the patterns of extern blocks, go to the side of the label before them. */
+static void
+test_strings_and_extern(void)
+{
+	struct lk_version_script script;
+	char message[TEXT_MAX];
+	int status;
+
+	/* A string is the text between its quotes, a word of the grammar among them. */
+	status = load_text("{ global: \"a b\"; \"extern\"; local: \"x*\"; };", &script, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_STR(message, "");
+	CHECK_U64(pattern_count(&script, 0), 2);
+	CHECK_STR(pattern_text(&script, 0, 0), "a b");
+	CHECK_STR(pattern_text(&script, 0, 1), "extern");
+	CHECK_STR(pattern_text(&script, 1, 0), "x*");
+	lk_version_free(&script);
+
+	/* The last pattern of a block may go without its semicolon; a block may be empty. */
+	status = load_text("{ extern \"C\" { a; b }; c; local: extern \"C++\" { ns::d*; ns::~e; \"f(int, char)\"; }; extern \"C\" { }; g; };", &script, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_STR(message, "");
+	CHECK_U64(pattern_count(&script, 0), 3);
+	CHECK_STR(pattern_text(&script, 0, 0), "a");
+	CHECK_STR(pattern_text(&script, 0, 1), "b");
+	CHECK_STR(pattern_text(&script, 0, 2), "c");
+	CHECK_U64(pattern_count(&script, 1), 4);
+	CHECK_STR(pattern_text(&script, 1, 0), "ns::d*");
+	CHECK_STR(pattern_text(&script, 1, 1), "ns::~e");
+	CHECK_STR(pattern_text(&script, 1, 2), "f(int, char)");
+	CHECK_STR(pattern_text(&script, 1, 3), "g");
+	lk_version_free(&script);
+}
+
+/* A string is never a wildcard; an extern "C++" pattern matches the names that are not mangled, and a mangled name it could mean is an error. */
+static void
+test_strings_and_extern_link(void)
+{
+	struct linked result;
+	struct table_view dynsym;
+
+	/* The same characters, in quotes and not. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: \"api_*\"; \"api_y\"; local: *; };", NULL, THREE_FUNCTIONS);
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL) {
+		read_table(&result, ".dynsym", &dynsym);
+		CHECK_U64(dynsym.count, 2);
+		CHECK(view_find(&dynsym, "api_y") != 0);
+	}
+	release(&result);
+
+	/* A name and a wildcard of extern blocks. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: extern \"C++\" { api_*; }; extern \"C\" { internal_z }; local: *; extern \"C++\" { api_x; }; };", NULL, THREE_FUNCTIONS);
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL) {
+		read_table(&result, ".dynsym", &dynsym);
+		CHECK_U64(dynsym.count, 3);
+		CHECK(view_find(&dynsym, "api_y") != 0);
+		CHECK(view_find(&dynsym, "internal_z") != 0);
+	}
+	release(&result);
+
+	/* A mangled name the script has no way to tell from a C++ pattern. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: extern \"C++\" { f*; }; local: *; };", NULL, THREE_FUNCTIONS "\t.globl _Z1fv\n_Z1fv:\tret\n");
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "`_Z1fv'"));
+	release(&result);
+
+	/* The mangled name written out, and the lone "*" of a C++ block, are clear. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: extern \"C++\" { f*; }; _Z1fv; local: *; };", NULL, THREE_FUNCTIONS "\t.globl _Z1fv\n_Z1fv:\tret\n");
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL) {
+		read_table(&result, ".dynsym", &dynsym);
+		CHECK_U64(dynsym.count, 2);
+		CHECK(view_find(&dynsym, "_Z1fv") != 0);
+	}
+	release(&result);
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: api_x; local: extern \"C++\" { *; }; };", NULL, THREE_FUNCTIONS "\t.globl _Z1fv\n_Z1fv:\tret\n");
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL) {
+		read_table(&result, ".dynsym", &dynsym);
+		CHECK_U64(dynsym.count, 2);
+		CHECK(view_find(&dynsym, "api_x") != 0);
+	}
+	release(&result);
+}
+
 /* The exports.map files of the desktop libraries are read with no error. */
 static void
 test_real_scripts(void)
@@ -562,9 +757,9 @@ test_real_scripts(void)
 		fclose(log);
 		CHECK_I64(status, 0);
 		CHECK_U64(diag.error_count, 0);
-		CHECK(script.global_patterns.count >= 1);
-		CHECK_U64(script.local_patterns.count, 1);
-		CHECK_STR(*(const char **)zc_vec_at(&script.local_patterns, 0), "*");
+		CHECK(pattern_count(&script, 0) >= 1);
+		CHECK_U64(pattern_count(&script, 1), 1);
+		CHECK_STR(pattern_text(&script, 1, 0), "*");
 		lk_version_free(&script);
 	}
 }
@@ -819,9 +1014,9 @@ test_pie_unchanged(void)
 	struct linked plain;
 	struct linked scripted;
 
-	/* The same text, linked with and without the script. */
+	/* The same text, linked with and without the script, whose nodes have names here. */
 	link_text(&plain, LK_OUTPUT_PIE, NULL, NULL, START_TEXT THREE_FUNCTIONS);
-	link_text(&scripted, LK_OUTPUT_PIE, "{ global: api_*; local: *; };", NULL, START_TEXT THREE_FUNCTIONS);
+	link_text(&scripted, LK_OUTPUT_PIE, "V1 { global: api_*; local: *; };", NULL, START_TEXT THREE_FUNCTIONS);
 	CHECK_I64(plain.status, 0);
 	CHECK_I64(scripted.status, 0);
 	CHECK_U64(scripted.size, plain.size);
@@ -831,9 +1026,9 @@ test_pie_unchanged(void)
 	release(&scripted);
 
 	/* The script of an executable is still read: a script with an error is an error. */
-	link_text(&plain, LK_OUTPUT_PIE, "V1 { global: a; };", NULL, START_TEXT THREE_FUNCTIONS);
+	link_text(&plain, LK_OUTPUT_PIE, "V1 { global: a };", NULL, START_TEXT THREE_FUNCTIONS);
 	CHECK_I64(plain.status, -1);
-	CHECK(contains(plain.message, "named version nodes are not supported"));
+	CHECK(contains(plain.message, "expected `;'"));
 	release(&plain);
 }
 
@@ -862,6 +1057,356 @@ test_icf(void)
 	release(&plain);
 }
 
+/* Appends a text to a line of a buffer of TEXT_MAX bytes. */
+static void
+append(
+	char *line,
+	const char *text)
+{
+	/* The texts of the tests are short. */
+	CHECK(strlen(line) + strlen(text) < TEXT_MAX);
+	if (strlen(line) + strlen(text) < TEXT_MAX)
+		strcat(line, text);
+}
+
+/*
+ * Writes the version records of the output as one line, `index[*]=name[<parent...]` for each with a space
+ * after it, a star marking the base record.  Checks the fields that do not show in the line.
+ */
+static void
+describe_versions(
+	const struct linked *result,
+	char *line)
+{
+	const unsigned char *header;
+	const unsigned char *names;
+	const unsigned char *record;
+	const unsigned char *entry;
+	const char *name;
+	char text[32];
+	uint64_t table;
+	uint32_t hash;
+	unsigned count;
+	unsigned names_count;
+	unsigned index;
+	unsigned part;
+
+	/* The section: its type, that it is loaded, and the strings it names. */
+	line[0] = '\0';
+	header = find_header(result, ".gnu.version_d");
+	CHECK(header != NULL);
+	if (header == NULL)
+		return;
+	CHECK_U64(le(header + 4, 4), 0x6ffffffdU);
+	CHECK_U64(le(header + 8, 8), 2);
+	CHECK_U64(le(header + 0x10, 8) % 4U, 0);
+	CHECK_U64(le(header + 0x30, 8), 4);
+	table = le(result->bytes + 0x28, 8);
+	names = result->bytes + table + le(header + 0x28, 4) * 64U;
+	CHECK_U64(le(names + 4, 4), 3);
+	names = result->bytes + le(names + 0x18, 8);
+
+	/* The records follow one another by the distance in each; sh_info is their number. */
+	count = (unsigned)le(header + 0x2c, 4);
+	record = result->bytes + le(header + 0x18, 8);
+	entry = record;
+	for (index = 0; index < count; index++) {
+		CHECK_U64(le(record, 2), 1);
+		CHECK(le(record + 2, 2) <= 1U);
+		sprintf(text, "%u", (unsigned)le(record + 4, 2));
+		append(line, text);
+		if (le(record + 2, 2) == 1U)
+			append(line, "*");
+
+		/* The names: the version's own, then those of its parents. */
+		names_count = (unsigned)le(record + 6, 2);
+		entry = record + le(record + 12, 4);
+		for (part = 0; part < names_count; part++) {
+			name = (const char *)names + le(entry, 4);
+			if (part == 0) {
+				append(line, "=");
+				hash = lk_sysv_hash(name);
+				CHECK_U64(le(record + 8, 4), hash);
+			} else {
+				append(line, "<");
+			}
+			append(line, name);
+			CHECK((le(entry + 4, 4) == 0) == (part + 1U == names_count));
+			entry += le(entry + 4, 4);
+		}
+		append(line, " ");
+		CHECK((le(record + 16, 4) == 0) == (index + 1U == count));
+		record += le(record + 16, 4);
+	}
+
+	/* The last entry is the end of the section. */
+	CHECK_U64((uint64_t)(entry + 8 - result->bytes), le(header + 0x18, 8) + le(header + 0x20, 8));
+}
+
+/* Writes the dynamic symbols of the output and the version index of each as one line, `name@index` in the order of the table with a space after each. */
+static void
+describe_symbols(
+	const struct linked *result,
+	char *line)
+{
+	const unsigned char *header;
+	const unsigned char *dynsym;
+	struct table_view view;
+	char text[32];
+	uint64_t table;
+	unsigned index;
+
+	/* The section of the indexes has one for each symbol, and names the symbol table. */
+	line[0] = '\0';
+	read_table(result, ".dynsym", &view);
+	header = find_header(result, ".gnu.version");
+	dynsym = find_header(result, ".dynsym");
+	CHECK(header != NULL);
+	if (header == NULL)
+		return;
+	CHECK_U64(le(header + 4, 4), 0x6fffffffU);
+	CHECK_U64(le(header + 8, 8), 2);
+	CHECK_U64(le(header + 0x20, 8), (uint64_t)view.count * 2U);
+	CHECK_U64(le(header + 0x30, 8), 2);
+	CHECK_U64(le(header + 0x38, 8), 2);
+	table = le(result->bytes + 0x28, 8);
+	CHECK(result->bytes + table + le(header + 0x28, 4) * 64U == dynsym);
+
+	/* The null symbol has the index 0. */
+	CHECK_U64(le(result->bytes + le(header + 0x18, 8), 2), 0);
+	for (index = 1; index < view.count; index++) {
+		append(line, view.names[index]);
+		sprintf(text, "@%u ", (unsigned)le(result->bytes + le(header + 0x18, 8) + (uint64_t)index * 2U, 2));
+		append(line, text);
+	}
+}
+
+/* Returns the value of a tag of .dynamic of the output, or 0 when it has none. */
+static uint64_t
+dynamic_value(
+	const struct linked *result,
+	uint64_t tag)
+{
+	const unsigned char *header;
+	const unsigned char *entry;
+	uint64_t position;
+
+	/* Each entry is the tag and the value, 8 bytes each. */
+	header = find_header(result, ".dynamic");
+	CHECK(header != NULL);
+	if (header == NULL)
+		return 0;
+	for (position = 0; position < le(header + 0x20, 8); position += 16U) {
+		entry = result->bytes + le(header + 0x18, 8) + position;
+		if (le(entry, 8) == tag)
+			return le(entry + 8, 8);
+	}
+
+	/* No such entry. */
+	return 0;
+}
+
+/* Links the three words with a script and checks the diagnostics (a part of them, or none for an empty text), the symbols and the versions. */
+static void
+check_nodes(
+	const char *script,
+	const char *said,
+	const char *symbols,
+	const char *versions)
+{
+	struct linked result;
+	char line[TEXT_MAX];
+
+	/* The link, which works. */
+	link_text(&result, LK_OUTPUT_SHARED, script, NULL, THREE_WORDS);
+	CHECK_I64(result.status, 0);
+	if (said[0] == '\0')
+		CHECK_STR(result.message, "");
+	CHECK(contains(result.message, said));
+
+	/* The tables. */
+	if (result.bytes != NULL) {
+		describe_symbols(&result, line);
+		CHECK_STR(line, symbols);
+		describe_versions(&result, line);
+		CHECK_STR(line + strcspn(line, " "), versions);
+	}
+	release(&result);
+}
+
+/* The nodes of a script with names: the versions of the symbols, which node decides a name, and what is said about a name in two nodes. */
+static void
+test_named_nodes(void)
+{
+	/* Two versions, the second with a parent; an import and a name no pattern matches have no version. */
+	check_nodes("V1 { global: foo; }; V2 { global: bar; } V1;", "", "foo@2 bar@3 foo_a@1 import_i@1 ", " 2=V1 3=V2<V1 ");
+
+	/* Three nodes, the last with two parents; the patterns of a node before a label are global; a name in quotes. */
+	check_nodes("A_1.0 { foo; };\nB { bar; local: *; };\n\"C 3\" { } A_1.0 B;", "", "foo@2 bar@3 import_i@1 ", " 2=A_1.0 3=B 4=C 3<A_1.0<B ");
+
+	/* A name written out comes before the wildcards of any node, and they before the lone "*". */
+	check_nodes("V1 { global: foo; }; V2 { global: f*; local: *; };", "", "foo@2 foo_a@3 import_i@1 ", " 2=V1 3=V2 ");
+	check_nodes("V1 { global: *; }; V2 { global: f*; };", "", "foo@3 bar@2 foo_a@3 import_i@1 ", " 2=V1 3=V2 ");
+
+	/* Of two wildcards of different nodes the later node's decides, a local one too; in one node the global one does. */
+	check_nodes("V1 { global: foo_*; }; V2 { global: foo*; };", "", "foo@3 bar@1 foo_a@3 import_i@1 ", " 2=V1 3=V2 ");
+	check_nodes("V1 { global: foo*; }; V2 { local: foo_*; };", "", "foo@2 bar@1 import_i@1 ", " 2=V1 3=V2 ");
+	check_nodes("V1 { local: foo*; global: foo_*; };", "", "bar@1 foo_a@2 import_i@1 ", " 2=V1 ");
+
+	/* Two nodes that keep the same names inside say nothing. */
+	check_nodes("V1 { global: foo; local: bar; *; }; V2 { local: bar; *; };", "", "foo@2 import_i@1 ", " 2=V1 3=V2 ");
+
+	/* A name written out in two nodes has the first version, and the lone "*" the last one, with a warning. */
+	check_nodes("V1 { global: foo; }; V2 { global: foo; };", "`foo' in the nodes `V1' and `V2'; the first is used", "foo@2 bar@1 foo_a@1 import_i@1 ", " 2=V1 3=V2 ");
+	check_nodes("V1 { local: foo; }; V2 { global: foo; };", "`foo' in the nodes `V1' and `V2'; the first is used", "bar@1 foo_a@1 import_i@1 ", " 2=V1 3=V2 ");
+	check_nodes("V1 { global: *; }; V2 { global: *; };", "`*' in the nodes `V1' and `V2'; the last is used", "foo@3 bar@3 foo_a@3 import_i@1 ", " 2=V1 3=V2 ");
+}
+
+/* The errors of the nodes of a script. */
+static void
+test_node_refusals(void)
+{
+	static const struct {
+		const char *script;
+		const char *said;
+	} cases[] = {
+		{ "V1 { }; V1 { };", "a second node named `V1'" },
+		{ "V1 { } V0;", "no earlier node named `V0'" },
+		{ "V1 { } V1;", "no earlier node named `V1'" },
+		{ "V1 { } V2; V2 { };", "no earlier node named `V2'" },
+		{ "V1 { }; { };", "without a name cannot stand with another" },
+		{ "{ }; V1 { };", "without a name cannot stand with another" },
+		{ "{ } V1;", "expected `;' after `}'" },
+		{ "V1 { }", "expected `;' or the name of a node" },
+		{ "V1 ;", "expected `{' after the name" },
+		{ "; V1 { };", "expected `{' or the name of a node" },
+		{ "", "expected `{' or the name of a node" }
+	};
+	struct lk_version_script script;
+	struct linked result;
+	char message[TEXT_MAX];
+	size_t index;
+	int status;
+
+	/* Each is an error of the script with its line. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		status = load_text(cases[index].script, &script, message, sizeof(message));
+		CHECK_I64(status, -1);
+		CHECK(contains(message, ":1:"));
+		CHECK(contains(message, cases[index].said));
+		lk_version_free(&script);
+	}
+
+	/* A name on both sides of one node. */
+	link_text(&result, LK_OUTPUT_SHARED, "V1 { }; V2 { global: foo; local: foo; };", NULL, THREE_WORDS);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "both global and local"));
+	release(&result);
+}
+
+/* A node can have 65534 parents, because the number of its names has 16 bits; one more is an error. */
+static void
+test_parent_limit(void)
+{
+	const unsigned char *record;
+	struct linked result;
+	char *script;
+	char *place;
+	unsigned count;
+	unsigned extra;
+
+	/* The parent is the same one each time. */
+	script = zc_xmalloc((size_t)0x10000U * 3U + 64U);
+	for (extra = 0; extra < 2U; extra++) {
+		strcpy(script, "V0 { }; V1 { foo; }");
+		place = script + strlen(script);
+		for (count = 0; count < 0xfffeU + extra; count++) {
+			memcpy(place, " V0", 3);
+			place += 3;
+		}
+		strcpy(place, ";");
+		link_text(&result, LK_OUTPUT_SHARED, script, NULL, THREE_WORDS);
+		if (extra != 0) {
+			CHECK_I64(result.status, -1);
+			CHECK(contains(result.message, "inherits from too many nodes"));
+		} else {
+			CHECK_I64(result.status, 0);
+		}
+
+		/* The third record has as many names as the script says. */
+		if (result.bytes != NULL) {
+			record = result.bytes + le(find_header(&result, ".gnu.version_d") + 0x18, 8);
+			record += le(record + 16, 4);
+			record += le(record + 16, 4);
+			CHECK_U64(le(record + 4, 2), 3);
+			CHECK_U64(le(record + 6, 2), 0xffffU);
+			CHECK_U64(le(record + 16, 4), 0);
+		}
+		release(&result);
+	}
+	free(script);
+}
+
+/* A NUL in the script does not end it: it is an error, after the last node and in a comment too. */
+static void
+test_nul(void)
+{
+	/* The lengths count the NUL and what follows it. */
+	write_bytes("V1 { };\n\0 V2 { };", 17);
+	check_unreadable(":2:", "a NUL character");
+	write_bytes("V1 { }; # x\0\n", 13);
+	check_unreadable(":1:", "a NUL character");
+	write_bytes("V1 { };\0", 8);
+	check_unreadable(":1:", "a NUL character");
+}
+
+/* The dynamic table leads to the versions, for each of the 64-bit targets; a script with the anonymous node makes no table and no entry. */
+static void
+test_version_tables(void)
+{
+	static const struct zc_target *const targets[] = { &zc_target_x86_64, &zc_target_arm64, &zc_target_riscv64 };
+	struct linked result;
+	char line[TEXT_MAX];
+	const char *base;
+	size_t index;
+
+	/* The base record's name is that of the file, which has no other name. */
+	base = strrchr(output_path, '/') + 1;
+	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
+		link_target = targets[index];
+		link_text(&result, LK_OUTPUT_SHARED, "V1 { global: foo; }; V2 { global: bar; local: *; } V1;", NULL, THREE_WORDS);
+		CHECK_I64(result.status, 0);
+		if (result.bytes != NULL) {
+			describe_symbols(&result, line);
+			CHECK_STR(line, "foo@2 bar@3 import_i@1 ");
+			describe_versions(&result, line);
+			CHECK(strncmp(line, "1*=", 3) == 0);
+			CHECK(strncmp(line + 3, base, strlen(base)) == 0);
+			CHECK_STR(line + 3 + strlen(base), " 2=V1 3=V2<V1 ");
+			CHECK_U64(dynamic_value(&result, 0x6ffffff0U), le(find_header(&result, ".gnu.version") + 0x10, 8));
+			CHECK_U64(dynamic_value(&result, 0x6ffffffcU), le(find_header(&result, ".gnu.version_d") + 0x10, 8));
+			CHECK_U64(dynamic_value(&result, 0x6ffffffdU), 3);
+		}
+		release(&result);
+
+		/* The anonymous node. */
+		link_text(&result, LK_OUTPUT_SHARED, "{ global: foo; local: *; };", NULL, THREE_WORDS);
+		CHECK_I64(result.status, 0);
+		if (result.bytes != NULL) {
+			CHECK(find_header(&result, ".gnu.version") == NULL);
+			CHECK(find_header(&result, ".gnu.version_d") == NULL);
+			CHECK_U64(dynamic_value(&result, 0x6ffffff0U), 0);
+			CHECK_U64(dynamic_value(&result, 0x6ffffffcU), 0);
+		}
+		release(&result);
+	}
+	link_target = &zc_target_x86_64;
+
+	/* The hash of a name, as other tools write it for the same script. */
+	CHECK_U64(lk_sysv_hash("V1"), 0x591);
+	CHECK_U64(lk_sysv_hash("libv.so"), 0x02f995ef);
+}
+
 int
 main(void)
 {
@@ -879,12 +1424,19 @@ main(void)
 	test_grammar();
 	test_comment();
 	test_refusals();
+	test_strings_and_extern();
+	test_strings_and_extern_link();
 	test_real_scripts();
 	test_shared_link();
 	test_precedence();
 	test_hidden_local();
 	test_conflict_and_no_local();
 	test_local_data();
+	test_named_nodes();
+	test_node_refusals();
+	test_parent_limit();
+	test_nul();
+	test_version_tables();
 	test_pie_unchanged();
 	test_icf();
 

@@ -852,11 +852,20 @@ The preprocessor defines these macros for every target and every input:
 .B __STDC__
 1.
 .TP
-.B __ZEDBSD_CC__
+.B __ZCC__
 1.
-This is the mark of the preprocessor that the C library headers of the system
-test for.
-It is not defined with
+This is the name of the compiler: the C library headers of the system, and
+programs that need to know which compiler reads them, test for it.
+.B __GNUC__
+and
+.B __clang__
+are not defined.
+.TP
+.BR __ZCC_MAJOR__ ", " __ZCC_MINOR__
+The two numbers of the version that
+.B \-\-version
+prints, as integers.
+None of these three is defined with
 .BR \-undef ,
 which leaves only
 .BR __STDC__ ,

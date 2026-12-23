@@ -100,9 +100,9 @@
 #define ML_VIEW_FOLDERS_BOTTOM	112
 
 /* The colors: the folders' ground on an opaque window, white, and a code's tint. */
-#define ML_COLOR_SIDEBAR	kl_theme_choose(KL_RGB(0xf4f6f9), KL_RGB(0x1f232a))
+#define ML_COLOR_SIDEBAR	kl_theme_follow(KL_RGB(0xf4f6f9), KL_RGB(0x1f232a))
 #define ML_COLOR_WHITE		KL_RGB(0xffffff)
-#define ML_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
+#define ML_COLOR_SURFACE	(kl_theme_default()->panel)
 #define ML_COLOR_CODE		KL_RGBA(kl_theme_default()->accent, 26)
 
 /* Where the panes of a frame are (a pane left out is zero wide). */
