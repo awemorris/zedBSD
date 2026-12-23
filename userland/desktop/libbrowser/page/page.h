@@ -723,6 +723,10 @@ struct page {
 	int list_x;
 	int list_y;
 	double list_scroll_due;
+	/* The type-ahead of a closed select: the text typed, its length, and when the last character came (the page's time). */
+	uint16_t select_typed[32];
+	size_t select_typed_length;
+	double select_typed_at;
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
 	unsigned touch_prevent_next;
@@ -1075,6 +1079,16 @@ int page_focus_at(struct page *page, int x, int y);
 int page_focus_pressed(struct page *page, int x, int y);
 int page_list_box_press(struct page *page, const struct page_pointer *pointer);
 int page_list_box_release(struct page *page, int canceled);
+int page_select_changed(struct page *page, struct dom_element *select);
+int page_option_shown(const struct dom_node *row);
+int page_option_choosable(const struct dom_node *row);
+#define PAGE_SELECT_NEXT	0
+#define PAGE_SELECT_PREVIOUS	1
+#define PAGE_SELECT_FIRST	2
+#define PAGE_SELECT_LAST	3
+struct dom_element *page_select_step(struct dom_element *select, struct dom_element *from, int how);
+struct dom_element *page_select_typeahead(struct page *page, struct dom_element *select, struct dom_element *from, const char *text);
+int page_select_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
 int page_focus_move(struct page *page, int backward);
