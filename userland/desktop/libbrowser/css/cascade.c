@@ -5198,9 +5198,10 @@ cascade_compute_painted(
 	if (error == 0 && style->overlay != 0 && style->position != CSS_POSITION_FIXED)
 		style->position = CSS_POSITION_ABSOLUTE;
 
-	/* Inert below an inert element, and from an HTML element's own inert attribute. */
+	/* Inert below an inert element, and from an HTML element's own inert attribute; a modal dialog or a fullscreen element takes none from above it. */
 	if (error == 0)
-		style->inert = (parent != NULL && parent->inert != 0) ||
+		style->inert = (parent != NULL && parent->inert != 0 &&
+		    (pseudo != CSS_PSEUDO_ELEMENT_NONE || !dom_element_top_modal(element))) ||
 		    (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML && dom_attribute_ascii(element, "inert") != NULL);
 
 	/* The color it paints with, from the same custom properties of the animations as the style. */

@@ -1019,6 +1019,8 @@ struct layout_tree {
 	struct text_system *text;
 	/* The scope of the document's web fonts, which its styles' families are looked up in. */
 	uint32_t font_scope;
+	/* The element that blocked the document when the tree was built, outside which nothing is a pointer's target (NULL: none; only its address is compared, the tree keeps no node alive). */
+	const struct dom_element *modal;
 	/* The fonts the families picked, LAYOUT_FONT_MEMO of them in the arena (NULL: none are remembered). */
 	struct layout_font_memo *font_memo;
 	/* The text system's select_serial the fonts of every box were prepared under (box_fonts_prepare; 0: not all were), and whether the build gave a list item taken from the previous tree another marker. */
@@ -1632,6 +1634,7 @@ void layout_forget_widths(struct layout_box *box);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_content_widths(struct layout_tree *tree, struct layout_box *box, layout_unit *most, layout_unit *least);
 int layout_carried_width(const struct layout_tree *tree, const struct layout_box *box, layout_unit *width);
+int layout_ratio_floors(const struct layout_box *box);
 int layout_ratio_floor(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_length_keyword(const struct css_length *length);
 int layout_measures_widths(const struct layout_tree *tree);
