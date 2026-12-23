@@ -8,8 +8,9 @@
 /*
  * The rectangle a node takes on the laid out page (ws074-p056): the union
  * of the border boxes of the blocks it makes and of the pieces of lines
- * its text and inline replaced boxes make.  The focus ring is drawn
- * around it, and a focused element is scrolled into view by it.
+ * its text and inline replaced boxes make, leaving out what is inside a
+ * box that clips its overflow.  The focus ring is drawn around it, and a
+ * focused element is scrolled into view by it.
  *
  * An inline element makes no box of its own with a place (its text's
  * fragments have the places), so the lines of every block are searched for
@@ -260,6 +261,10 @@ bounds_walk(
 		width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 		height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 		bounds_add(rect, found, box->x, box->y, width, height);
+
+		/* A box that clips its overflow shows nothing of its content outside it, so its border box is all it adds. */
+		if (layout_clips(box))
+			return;
 	}
 
 	/* A block of lines adds the fragments of the node's text. */
