@@ -31,7 +31,8 @@
  * modes of the machine that a C function leaves as they are, the rounding of
  * doubles among them, are noted before the code and after it.  The guard is
  * the one part that names a machine's registers: a machine needs its line in
- * MASM_CHECK_NATIVE and its guard (check_write_guard).  Whether RET is another
+ * MASM_CHECK_NATIVE, its guard (check_write_guard), the counts of what that
+ * keeps, and the bits of its modes (check_lost).  Whether RET is another
  * name of a temporary is found by running a function first.
  *
  * The groups, by the number vm_masm_check gives when one fails, are the
@@ -61,6 +62,8 @@
 
 /* Whether the code the macro assembler writes runs on the machine this build is for. */
 #if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV && defined(__x86_64__) && !defined(_WIN32)
+#define MASM_CHECK_NATIVE	1
+#elif VM_MASM_ARCH == VM_MASM_ARCH_ARM64 && defined(__aarch64__)
 #define MASM_CHECK_NATIVE	1
 #else
 #define MASM_CHECK_NATIVE	0
@@ -153,6 +156,10 @@
 #if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV
 #define CHECK_KEPT		6U
 #define CHECK_MODES		3U
+#elif VM_MASM_ARCH == VM_MASM_ARCH_ARM64
+#define CHECK_KEPT		19U	/* x19 to x29 and d8 to d15 */
+#define CHECK_MODES		1U
+#define CHECK_KEPT_X		11U	/* the x registers among them, which come first */
 #endif
 #define CHECK_KEPT_ALL		(CHECK_KEPT + 1U)
 #define CHECK_KEPT_MARKS	CHECK_KEPT_ALL
@@ -506,6 +513,10 @@ static struct masm_check_seen check_seen;
 
 static int check_put_guard(struct masm_check *check);
 static void check_write_guard(struct vm_masm *m, uint64_t *words);
+#if VM_MASM_ARCH == VM_MASM_ARCH_ARM64
+static void check_write_address(struct vm_masm *m, const uint64_t *words);
+static void check_write_kept(struct vm_masm *m, int load, unsigned first);
+#endif
 static int check_find_result(struct masm_check *check);
 static int check_moves(struct masm_check *check);
 static int check_registers(struct masm_check *check);
@@ -835,6 +846,129 @@ check_write_guard(
 	vm_masm_put32(m, 8U * (CHECK_KEPT_MODES + 2U));
 	vm_masm_emit_bytes(m, flags_load, sizeof(flags_load));
 	vm_masm_emit_bytes(m, leave, sizeof(leave));
+}
+
+#elif VM_MASM_ARCH == VM_MASM_ARCH_ARM64
+
+/*
+ * Writes the guard for arm64 and the AAPCS64.
+ *
+ * It is entered as a C function of a unit's four arguments and, fifth, the
+ * unit's code.  Its words are found by their address in the code, which is
+ * put in x16 again after the unit's code.  x18 is not among the registers it
+ * keeps: the platform's ABI does not reserve it, so a C function may use it
+ * (the macro assembler never names it).
+ */
+static void
+check_write_guard(
+	struct vm_masm *m,
+	uint64_t *words)
+{
+	/*
+	 * x30, the guard's own return, goes on the stack; sp, the modes and the
+	 * marks go through x17; the unit's code is in x4, the fifth argument.
+	 * Values referenced: Procedure Call Standard for the Arm 64-bit
+	 * Architecture (Arm IHI 0055; x19 to x29, sp and the low halves of v8 to
+	 * v15 belong to the caller, and so do FPCR's controls; sp is aligned to 16
+	 * at a call).  Arm Architecture Reference Manual for A-profile
+	 * architecture (DDI 0487; STR X30, [SP, #-16]! and LDR X30, [SP], #16,
+	 * the pre-index and post-index forms; MOV to and from SP is ADD #0; STR
+	 * and LDR, unsigned offset, 0xf9000000 and 0xf9400000 with imm12 scaled
+	 * by 8 at bit 10; MRS 0xd53b4400 and MSR 0xd51b4400 of FPCR with Rt; BLR
+	 * 0xd63f0000 and RET with Rn at bit 5).
+	 */
+	vm_masm_put32(m, 0xf81f0ffeU);
+
+	/* The caller's registers, the stack pointer and the modes. */
+	check_write_address(m, words);
+	check_write_kept(m, 0, 0U);
+	vm_masm_put32(m, 0x910003f1U);
+	vm_masm_put32(m, 0xf9000211U | (CHECK_KEPT << 10));
+	vm_masm_put32(m, 0xd53b4411U);
+	vm_masm_put32(m, 0xf9000211U | (CHECK_KEPT_MODES << 10));
+
+	/* The marks, and the unit's code (blr x4). */
+	check_write_kept(m, 1, CHECK_KEPT_MARKS);
+	vm_masm_put32(m, 0xd63f0080U);
+
+	/* What the registers hold, and the modes the code left. */
+	check_write_address(m, words);
+	check_write_kept(m, 0, CHECK_KEPT_SEEN);
+	vm_masm_put32(m, 0x910003f1U);
+	vm_masm_put32(m, 0xf9000211U | ((CHECK_KEPT_SEEN + CHECK_KEPT) << 10));
+	vm_masm_put32(m, 0xd53b4411U);
+	vm_masm_put32(m, 0xf9000211U | (CHECK_KEPT_MODES_SEEN << 10));
+
+	/* The caller's again; the unit's status is in w0 still. */
+	check_write_kept(m, 1, 0U);
+	vm_masm_put32(m, 0xf9400211U | (CHECK_KEPT << 10));
+	vm_masm_put32(m, 0x9100023fU);
+	vm_masm_put32(m, 0xf9400211U | (CHECK_KEPT_MODES << 10));
+	vm_masm_put32(m, 0xd51b4411U);
+
+	/* The guard's return. */
+	vm_masm_put32(m, 0xf84107feU);
+	vm_masm_put32(m, 0xd65f03c0U);
+}
+
+/* Writes the guard's words' address into x16. */
+static void
+check_write_address(
+	struct vm_masm *m,
+	const uint64_t *words)
+{
+	uint64_t address;
+	uint32_t field;
+	unsigned half;
+
+	/*
+	 * movz x16 for the first halfword and movk x16 for the others.
+	 * Values referenced: Arm Architecture Reference Manual for A-profile
+	 * architecture (DDI 0487; MOVZ, 64-bit, 0xd2800000, and MOVK, 0xf2800000,
+	 * with imm16 at bit 5 and hw at bit 21).
+	 */
+	address = (uint64_t)(uintptr_t)words;
+	field = (uint32_t)(address & 0xffffU) << 5;
+	vm_masm_put32(m, 0xd2800010U | field);
+	for (half = 1; half < 4U; half++) {
+		field = (uint32_t)((address >> (16U * half)) & 0xffffU) << 5;
+		vm_masm_put32(m, 0xf2800010U | ((uint32_t)half << 21) | field);
+	}
+}
+
+/*
+ * Writes the store (load 0) or the load of every register the guard keeps, at
+ * the words from first, with their address in x16.
+ */
+static void
+check_write_kept(
+	struct vm_masm *m,
+	int load,
+	unsigned first)
+{
+	uint32_t word;
+	uint32_t reg;
+	unsigned i;
+
+	/*
+	 * str or ldr of x19 to x29 and then of d8 to d15, each at its word.
+	 * Values referenced: Arm Architecture Reference Manual for A-profile
+	 * architecture (DDI 0487; STR and LDR, unsigned offset, of Xt 0xf9000000
+	 * and 0xf9400000 and of Dt 0xfd000000 and 0xfd400000, with imm12 scaled
+	 * by 8 at bit 10, Rn at bit 5 and Rt at bit 0).
+	 */
+	for (i = 0; i < CHECK_KEPT; i++) {
+		if (i < CHECK_KEPT_X) {
+			word = 0xf9000000U;
+			reg = 19U + i;
+		} else {
+			word = 0xfd000000U;
+			reg = 8U + i - CHECK_KEPT_X;
+		}
+		if (load != 0)
+			word |= 0x00400000U;
+		vm_masm_put32(m, word | ((uint32_t)(first + i) << 10) | (16U << 5) | reg);
+	}
 }
 
 #endif
@@ -2251,6 +2385,7 @@ static unsigned
 check_lost(
 	const struct masm_check *check)
 {
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV
 	/*
 	 * The bits of each mode that a function leaves as they are.
 	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
@@ -2262,6 +2397,12 @@ check_lost(
 		UINT64_C(0xffff),
 		UINT64_C(0x400)
 	};
+#elif VM_MASM_ARCH == VM_MASM_ARCH_ARM64
+	/* FPCR is all controls: what a function sees is what it leaves. */
+	static const uint64_t masks[CHECK_MODES] = {
+		UINT64_MAX
+	};
+#endif
 	uint64_t changed;
 	unsigned i;
 

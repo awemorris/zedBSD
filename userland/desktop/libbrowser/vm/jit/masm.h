@@ -48,6 +48,8 @@
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_WIN32) && \
     (defined(__ZEDBSD__) || (defined(__linux__) && !defined(__ANDROID__)))
 #define VM_MASM_ARCH	VM_MASM_ARCH_X86_64_SYSV
+#elif defined(__aarch64__) && defined(__ZEDBSD__)
+#define VM_MASM_ARCH	VM_MASM_ARCH_ARM64
 #else
 #define VM_MASM_ARCH	VM_MASM_ARCH_NONE
 #endif
