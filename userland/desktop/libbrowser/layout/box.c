@@ -5534,6 +5534,9 @@ layout_box_patch_paint(
 			up->memo->valid = 0;
 	}
 
+	/* What a box left out of the document's height holds may have come into view. */
+	box_document_measure(tree);
+
 	/* Succeeded: the box paints the style's values where its transform puts it. */
 	return 0;
 }

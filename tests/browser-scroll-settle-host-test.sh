@@ -205,6 +205,10 @@ wheeled() {
 }
 wheeled list '<div style="position:absolute;left:0;top:0;height:4000px"><div style="position:absolute;top:0;left:0;width:200px;height:20px">r</div></div>'
 wheeled spill '<div style="position:absolute;left:-100px;top:0;width:100px;height:4000px"><div style="width:400px;height:20px">r</div></div>'
+# A drawer whose panel slides into view inside a box that stays off the page's left: only a transform changes.
+wheeled panel '<style>#a{transform:translateX(0)}#a.o{transform:translateX(300px);transition:transform .2s}</style>
+<div style="position:absolute;left:-300px;top:0;width:300px"><div id="a"><div style="width:300px;height:4000px">r</div></div></div>
+<script>setTimeout(function () { a.className = "o"; }, 300);</script>'
 
 # A frame of the same site: its document's scroll and an element's, read after the frame grew and they shrank.
 cat > "$work/pages/frame.html" <<'PAGE'
@@ -365,6 +369,7 @@ LARGE still firing 0
 PAINT scroll 1 scrollend 1 at 200,700
 WHEEL list 1500
 WHEEL spill 1500
+WHEEL panel 1500
 LINES
 
 # Each page, run by the browser, and its lines in the order printed.
@@ -375,7 +380,7 @@ for page in elements page offpage rooted drawer frame skipped large paint; do
 done
 
 # Three notches of the wheel, then a key that has the page tell where it is.
-for page in wheel-list wheel-spill; do
+for page in wheel-list wheel-spill wheel-panel; do
 	timeout 60 "$browser" --run --threads --settle-ms=1500 --width=800 --height=600 --wheel=100,100,500,500,500 --key=q "http://127.0.0.1:$port/$page.html" > "$work/$page.out" 2>&1
 	grep -o 'WHEEL .*' "$work/$page.out" | tail -n 1 >> "$work/got"
 done
