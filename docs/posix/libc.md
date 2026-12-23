@@ -738,13 +738,13 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `strsignal` | string.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:861`) |
 | `strspn` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:35`) |
 | `strstr` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:548`) |
-| `strtod` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/float-parse.c:528`) |
-| `strtof` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/float-parse.c:536`) |
+| `strtod` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/float-parse.c:231`) |
+| `strtof` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/float-parse.c:204`) |
 | `strtoimax` | inttypes.h | Base | supported | P | declared, defined in libc |
 | `strtok` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:57`) |
 | `strtok_r` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:574`) |
 | `strtol` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/strto.c:140`) |
-| `strtold` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/float-parse.c:544`) |
+| `strtold` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/float-parse.c:258`) |
 | `strtoll` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/strto.c:105`) |
 | `strtoul` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/strto.c:125`) |
 | `strtoull` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/strto.c:92`) |
