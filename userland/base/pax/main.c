@@ -524,6 +524,7 @@ static int skip_to(uint64_t position);
 static int safe_path(const char *path);
 static int extract_regular(const char *path, uint64_t size, const struct member_metadata *metadata);
 static int make_parents(const char *path);
+static int check_parents(const char *path, int create);
 static int remove_existing(const char *path, int directory);
 static void apply_metadata(const char *path, const struct member_metadata *metadata, int symlink);
 static int lookup_user(const char *name, size_t length, uid_t *user);
@@ -3879,7 +3880,8 @@ apply_deferred_directories(
  * A symbolic link holds its target as the archive gives it (absolute, or
  * with .. in it): nothing is extracted through a link, as make_parents
  * refuses a link among the parents.  A hard link names another member, so
- * its target must stay inside the destination.
+ * its target must stay inside the destination, and is not looked for through
+ * a link either; a target that is itself a symbolic link is linked as one.
  */
 static void
 extract_link(
@@ -3888,6 +3890,7 @@ extract_link(
 	int symbolic,
 	const struct member_metadata *metadata)
 {
+	struct stat target;
 	const char *operation;
 	int safe;
 	int linked;
@@ -3908,6 +3911,17 @@ extract_link(
 				name,
 				linkname);
 			exit_status = 1;
+			return;
+		}
+	}
+
+	/* Looks for the target first, and not through a link, so that a wrong one costs no file. */
+	if (!symbolic) {
+		error = check_parents(linkname, 0);
+		if (error == 0)
+			error = lstat(linkname, &target);
+		if (error != 0) {
+			warn_path(operation, name);
 			return;
 		}
 	}
@@ -3937,7 +3951,7 @@ extract_link(
 	if (symbolic) {
 		error = symlink(linkname, name);
 	} else {
-		error = link(linkname, name);
+		error = linkat(AT_FDCWD, linkname, AT_FDCWD, name, 0);
 	}
 
 	/* A link that could not be made is reported and passed over. */
@@ -5111,10 +5125,31 @@ extract_regular(
 	return failed ? -1 : 0;
 }
 
-/* Supports the make parents operation. */
+/* Makes the directories above a path that are not there; see check_parents. */
 static int
 make_parents(
 	const char *path)
+{
+	int error;
+
+	/* Goes over them, making the missing ones. */
+	error = check_parents(path, 1);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the path has a directory to be in. */
+	return 0;
+}
+
+/*
+ * Checks that everything above a path is a directory, and not a link to one,
+ * which would lead elsewhere.  A missing one is made when create is set.
+ * Returns 0, or -1 with errno set.
+ */
+static int
+check_parents(
+	const char *path,
+	int create)
 {
 	char *copy;
 	char *cursor;
@@ -5146,7 +5181,7 @@ make_parents(
 				/* Reports operation failure. */
 				return -1;
 			}
-		} else if (errno == ENOENT) {
+		} else if (errno == ENOENT && create) {
 			/* Handles a failed mkdir operation. */
 			if (mkdir(copy, 0777) != 0) {
 				free(copy);

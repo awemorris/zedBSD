@@ -157,7 +157,7 @@ report "pax -rw: the other" "z" "$(cat copy/z)"
 
 # names OPERAND...: the names of the archive tar makes of the operands in src.
 names() {
-	(cd src && "$TAR" -c -f ../names.tar "$@") && echo $("$TAR" -t -f names.tar | LC_ALL=C sort)
+	(cd src && "$TAR" -c -f ../names.tar "$@" 2>../names.err) && echo $("$TAR" -t -f names.tar | LC_ALL=C sort)
 }
 
 # The slashes after an operand are not a part of the names.
@@ -213,6 +213,31 @@ done
 mkdir -p found
 (cd twice && find . | "$TAR" -c -f ../found.tar -T -)
 report "-x: a tree with the names of find" "0: one one" "$(run "$TAR" -x -f found.tar -C found)$(echo $(cat found/f found/inner/f))"
+
+# The target of a hard link is looked for like a name: not through a link,
+# and without making a directory.  A wrong one leaves the file there is.
+mkdir -p outside made
+echo secret >outside/s
+/usr/bin/python3 -I "$ROOT/tests/tar-failures-host-archive.py" made
+for case in "through got Too many levels of symbolic links" "missing old No such file or directory" \
+    "below old Not a directory" "newdir old No such file or directory"; do
+	kind=${case%% *}
+	reason=${case#* }
+	name=${reason%% *}
+	reason=${reason#* }
+	for program in tar pax; do
+		mkdir -p "link-$kind-$program"
+		echo old >"link-$kind-$program/$name"
+		status=2
+		[ "$program" = pax ] && status=1
+		report "$program: a hard link, $kind" "$status: $program: hard link $name: $reason|old after no" \
+		    "$(cd "link-$kind-$program" && if [ "$program" = tar ]; then run "$TAR" -x -f ../made/$kind.tar; else run "$PAX" -r -f ../made/$kind.tar; fi)$(cd "link-$kind-$program" && cat "$name" after | tr '\n' ' ')$([ -e "link-$kind-$program/new" ] && echo yes || echo no)"
+	done
+done
+report "nothing outside was linked" "1" "$(stat -c %h outside/s)"
+mkdir -p link-last
+report "a hard link to a symbolic link is of the link itself" "0: ../outside/s 1" \
+    "$(run "$TAR" -x -f made/last.tar -C link-last)$(readlink link-last/hard) $(stat -c %h outside/s)"
 
 # --no-recursion holds for the operands after it, until --recursion.
 report "--no-recursion: every operand" "a d l" "$(names --no-recursion a d l)"
