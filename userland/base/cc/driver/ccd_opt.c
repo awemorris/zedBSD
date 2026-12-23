@@ -773,6 +773,9 @@ parse_standard(
 		}
 		options->standard = names[index].standard;
 		options->strict_ansi = names[index].strict;
+
+		/* As in gcc and clang, a later -std= takes back an earlier -trigraphs, -ftrigraphs or -fno-trigraphs. */
+		options->trigraphs = -1;
 		return 0;
 	}
 
@@ -1641,6 +1644,9 @@ apply_flag(
 
 		options->standard = PP_STD_C89;
 		options->strict_ansi = 1;
+
+		/* -ansi is -std=c89, and takes back an earlier -trigraphs, -ftrigraphs or -fno-trigraphs as it does. */
+		options->trigraphs = -1;
 		break;
 	case FLAG_PEDANTIC:
 		options->pedantic = 1;

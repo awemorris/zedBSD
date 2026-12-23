@@ -719,7 +719,12 @@ Replace trigraphs whatever the revision.
 .TP
 .B \-fno-trigraphs
 Leave trigraphs as they are whatever the revision.
-The last of the three options wins.
+The last of the three options wins, and a later
+.B \-std=
+or
+.B \-ansi
+takes back the choice: trigraphs are then replaced or not as that revision
+says.
 .TP
 .B \-ansi
 The same as

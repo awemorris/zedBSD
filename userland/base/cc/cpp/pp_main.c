@@ -151,7 +151,7 @@ struct command_line {
 	int openmp;			/* -fopenmp, until a later -fno-openmp */
 	int traditional;		/* -traditional, -traditional-cpp */
 	int gnu_dialect;		/* the last -std= named a GNU dialect */
-	int trigraphs;			/* 1 after -trigraphs or -ftrigraphs, 0 after -fno-trigraphs, the last of them and -std= counting; -1 when none was given after the last -std= */
+	int trigraphs;			/* 1 after -trigraphs or -ftrigraphs, 0 after -fno-trigraphs, the last of them, -std= and -ansi counting; -1 when none was given after the last -std= or -ansi */
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
@@ -715,9 +715,10 @@ read_option(
 		break;
 
 	case OPTION_ANSI:
-		/* -ansi is -std=c89. */
+		/* -ansi is -std=c89, and takes back an earlier -trigraphs or -fno-trigraphs as it does. */
 		command->standard = PP_STD_C89;
 		command->gnu_dialect = 0;
+		command->trigraphs = -1;
 		break;
 
 	case OPTION_WARNINGS_ARE_ERRORS:
