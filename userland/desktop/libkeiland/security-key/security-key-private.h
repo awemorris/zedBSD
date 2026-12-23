@@ -43,21 +43,21 @@
 
 /*
  * How often the plugged keys are listed again while an operation waits
- * (hot plug has no event a program can wait on), how long a key may take
- * for a question that needs no touch and for its INIT, and the longest a
- * key is asked to wait for a touch in one command (a key that does not
- * answer a cancel frees the operation after this).
+ * (hot plug has no event a program can wait on), and how long a key may
+ * take for a question that needs no touch and for its INIT.  A command that
+ * waits for a touch is given the operation's time left.
  */
 #define SK_SCAN_MS		500U
 #define SK_PROBE_MS		5000U
 #define SK_INIT_MS		2000U
-#define SK_TOUCH_MS		30000U
 
 /* A key's failures after which it is left alone. */
 #define SK_FAILURES_MAX		3U
 
 /* How often a cancel is sent again to a key whose command has not ended after it. */
 #define SK_CANCEL_RETRY_MS	20U
+/* How long the answer to the CANCEL of a command out of time is waited for. */
+#define SK_CANCEL_MS		300U
 
 /* The CTAP2 statuses the operation acts on besides ctap2.h's. */
 #define SK_CTAP2_UNSUPPORTED_ALGORITHM	0x26U

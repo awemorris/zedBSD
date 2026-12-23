@@ -50,6 +50,7 @@ static void sk_job_create_u2f(struct sk_job *job);
 static void sk_keepalive(void *context, uint8_t status);
 static int sk_job_cancelled(void *context);
 static unsigned sk_job_timeout(const struct kl_security_key *operation);
+static void sk_key_renew(struct sk_key *key);
 static int sk_failure(struct kl_security_key *operation, struct sk_key *key, const struct sk_job *job, int sole, unsigned *fatal);
 static int sk_failure_ctap2(struct kl_security_key *operation, struct sk_key *key, uint8_t status, int sole, unsigned *fatal);
 static void sk_result_build(struct kl_security_key *operation, const struct sk_job *job);
@@ -567,6 +568,18 @@ sk_jobs_run(
 		jobs[index]->key->busy = 0;
 	}
 
+	/*
+	 * A command that ran out of time is still under way on its key: it is
+	 * cancelled and the channel taken again, so that its late answer is
+	 * never read as the next command's.
+	 */
+	for (index = 0U;
+	     index < count;
+	     index++) {
+		if (jobs[index]->error == ETIMEDOUT && jobs[index]->key->ctap2 && !jobs[index]->key->gone)
+			sk_key_renew(jobs[index]->key);
+	}
+
 	/* The winner is the first job that ended well, now that all ended. */
 	winner = -1;
 	for (index = 0U;
@@ -883,7 +896,7 @@ sk_job_cancelled(
 	return portable_atomic_load(&job->abort, PORTABLE_ACQUIRE);
 }
 
-/* The time one command of a job may take: what the operation has left, but not more than a touch's wait. */
+/* The time one command of a job may take: what the operation has left (at least a second). */
 static unsigned
 sk_job_timeout(
 	const struct kl_security_key *operation)
@@ -898,11 +911,47 @@ sk_job_timeout(
 		left = operation->deadline_ms - now;
 	if (left < 1000U)
 		left = 1000U;
-	if (left > SK_TOUCH_MS)
-		left = SK_TOUCH_MS;
 
 	/* Succeeded: the time. */
 	return (unsigned)left;
+}
+
+/* Cancels a command a key is still at, drops its late answer, and takes a new channel. */
+static void
+sk_key_renew(
+	struct sk_key *key)
+{
+	struct pk_hid_io io;
+	uint8_t report[PK_HID_REPORT];
+	uint32_t channel;
+	uint64_t now;
+	uint64_t end;
+	int error;
+
+	/* CANCEL, then the channel's reports until its answer (or a while). */
+	(void)pk_hid_cancel(&key->hid);
+	io = key->hid.io;
+	now = sk_now_ms();
+	end = now + SK_CANCEL_MS;
+	for (;;) {
+		now = sk_now_ms();
+		if (now >= end)
+			break;
+		error = io.read(io.context, report, sizeof(report), (unsigned)(end - now));
+		if (error != 0)
+			break;
+		channel = ((uint32_t)report[0] << 24) | ((uint32_t)report[1] << 16) | ((uint32_t)report[2] << 8) | report[3];
+		if (channel == key->hid.channel && (report[4] & 0x80U) != 0U && report[4] != PK_HID_KEEPALIVE)
+			break;
+	}
+
+	/* A new channel; a key that does not give one fails its next command. */
+	error = pk_hid_open(&key->hid, &io, SK_INIT_MS);
+	if (error != 0) {
+		key->failures++;
+		if (key->failures >= SK_FAILURES_MAX)
+			key->bad = 1;
+	}
 }
 
 /*
