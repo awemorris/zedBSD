@@ -1498,7 +1498,12 @@ frame_load_start(
 	int permitted;
 	int recursive;
 	int remote;
+	int revalidate;
 	int error;
+
+	/* Whether this load is a reload, taken by it alone. */
+	revalidate = element->child_revalidate;
+	element->child_revalidate = 0;
 
 	/* A frame more than the page may have gets no browsing context (an object without data gets none to count). */
 	if (element->tag == DOM_TAG_IFRAME || (source != NULL && !frame_load_blank(source))) {
@@ -1706,6 +1711,8 @@ release_urls:
 				send.referrer_policy = policy;
 		}
 		send.frame = 1;
+		if (revalidate)
+			send.cache = NET_CACHE_NO_CACHE;
 		if (error == 0 && send.referrer != NULL) {
 			load->referrer = strdup(send.referrer);
 			if (load->referrer == NULL)
@@ -3024,7 +3031,7 @@ page_remote_loaded(
  * another agent or of its own as its origin says.  The navigation carries the
  * URL of the document that made it (referrer; NULL or empty: none) and the
  * referrer policy it gave (a NET_REFERRER_*; 0: none), and the form-action rules of a form that asked for it (rules;
- * NULL: none).  The page's tasks are held.
+ * NULL: none), and asks the server again when it is a reload (revalidate).  The page's tasks are held.
  */
 int
 page_remote_navigate(
@@ -3034,7 +3041,8 @@ page_remote_navigate(
 	const char *referrer,
 	int referrer_policy,
 	const char *url,
-	const char *rules)
+	const char *rules,
+	int revalidate)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
@@ -3078,6 +3086,7 @@ page_remote_navigate(
 	free(element->child_referrer);
 	element->child_referrer = from;
 	element->child_referrer_policy = referrer_policy;
+	element->child_revalidate = revalidate;
 
 	/* Started at the next checkpoint (this one, unless one runs). */
 	return page_frames_checkpoint(page);

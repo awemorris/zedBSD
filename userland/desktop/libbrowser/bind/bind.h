@@ -1315,7 +1315,7 @@ struct bind_post {
 };
 struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post, char **rules);
-/* The *replace it gives, instead of 1, for a replacement that asks the server again (a declarative refresh of the location itself). */
+/* The *replace it gives, instead of 1, for a replacement that asks the server again (a reload, or a declarative refresh of the location itself). */
 #define BIND_NAVIGATION_REVALIDATE	2
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);

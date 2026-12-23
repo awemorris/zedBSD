@@ -368,7 +368,7 @@ struct browser_view {
 	int pending_referrer_policy;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
-	/* Whether it is one that asks the server again rather than taking the kept response (a refresh of the location itself). */
+	/* Whether it is one that asks the server again rather than taking the kept response (a reload, or a refresh of the location itself). */
 	int navigation_revalidate;
 	int pending_step;
 	/* The history destination is published only when this pending page commits. */
@@ -1326,8 +1326,10 @@ browser_view_go(
 		return ECANCELED;
 	}
 
-	/* Loads the destination without publishing its history index before success. */
+	/* Loads the destination without publishing its history index before success; a reload asks the server again. */
+	view->navigation_revalidate = steps == 0;
 	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index, view->history_referrer[index], NET_REFERRER_UNSAFE_URL, NULL, NULL);
+	view->navigation_revalidate = 0;
 	if (error != 0)
 		return error;
 

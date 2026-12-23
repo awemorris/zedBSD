@@ -402,10 +402,10 @@ prelude_set_url(
 }
 
 /*
- * navigateFrame(url, policy, source): points the window's own frame at the URL; whether it is a frame (a top-level
- * window is not).  The navigation carries the URL of the document of source (the element that started it; else the
- * window whose script asked) as its referrer, under the referrer policy the hyperlink named (a token; else that
- * document's).
+ * navigateFrame(url, policy, source, revalidate): points the window's own frame at the URL; whether it is a frame (a
+ * top-level window is not).  A reload (revalidate) asks the server again, not only the cache.  The navigation carries
+ * the URL of the document of source (the element that started it; else the window whose script asked) as its referrer,
+ * under the referrer policy the hyperlink named (a token; else that document's).
  */
 static int
 prelude_navigate_frame(
@@ -425,6 +425,7 @@ prelude_navigate_frame(
 	int policy;
 	int present;
 	int started;
+	int revalidate;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -438,6 +439,7 @@ prelude_navigate_frame(
 		wb_buffer_release(&location);
 		return status;
 	}
+	revalidate = vm_to_boolean(js_argument(args, count, 3));
 
 	/* The hyperlink's referrer policy, if it named a known one. */
 	policy = 0;
@@ -475,13 +477,16 @@ prelude_navigate_frame(
 	}
 	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
 		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0, bind_form_rules(source, wb_buffer_string(&location)));
+		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), revalidate ? BIND_NAVIGATION_REVALIDATE : 0,
+		    bind_form_rules(source, wb_buffer_string(&location)));
 		if (status == 0 && navigator == window)
 			window->top_navigation_policy = policy;
 		started = status == 0;
 	} else {
 		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length,
 		    bind_form_rules(source, wb_buffer_string(&location)), &started);
+		if (status == 0 && started)
+			window->frame->child_revalidate = revalidate;
 	}
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
@@ -9432,7 +9437,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "navigateFrame", 3, prelude_navigate_frame, NULL, &function);
+		status = js_builtin_function(realm, "navigateFrame", 4, prelude_navigate_frame, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
