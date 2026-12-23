@@ -96,18 +96,26 @@ It can still be read, and every change fails with
 Changes that had not reached the medium are discarded.
 If any were,
 .BR fsync (2)
-on a file that was open at that time fails once with
-.BR EIO ,
-and so does the
+on a file that was open at that time fails with
+.B EIO
+at least once, and so does the
 .BR close (2)
 that drops the last reference to such a file opened for writing, unless
 .BR fsync (2)
 has already reported the loss on it.
+A change made through a mapping is reported by
+.BR fsync (2)
+and
+.BR msync (2)
+with
+.BR EROFS ,
+and not by
+.BR close (2).
 .BR sync (2)
 returns no value; its failure is only reported in the kernel log.
 An unmount may fail once with
 .BR EIO ,
-and may fail several times while a mapping holds changes that were not written.
+or a few times when a mapping held changes that were not written.
 The volume stays mounted after such a failure and the unmount can be tried
 again.
 .PP
