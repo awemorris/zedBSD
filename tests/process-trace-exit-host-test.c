@@ -56,12 +56,18 @@ void abort(void);
 /* A lock this test can see held. */
 #define LOCK_SLOTS 64
 static struct spinlock *held_locks[LOCK_SLOTS];
+static int locks_held(void);
+
+/* What another CPU does just before a lock is taken with none held. */
+static void (*lock_hook)(void);
 
 unsigned long
 spin_lock_irqsave(struct spinlock *lock)
 {
 	unsigned index;
 
+	if (lock_hook != NULL && !locks_held())
+		lock_hook();
 	for (index = 0; index < LOCK_SLOTS; index++)
 		CHECK(held_locks[index] != lock);
 	for (index = 0; index < LOCK_SLOTS; index++) {
@@ -256,9 +262,7 @@ UNUSED_STUB(kernel_wait_task);
 UNUSED_STUB(kthread_create);
 UNUSED_STUB(resource_limits_default);
 UNUSED_STUB(sched_sleep_locked);
-UNUSED_STUB(sched_sleep_locked_notify);
 UNUSED_STUB(sched_yield);
-UNUSED_STUB(signal_kill_pending_locked);
 UNUSED_STUB(signal_fatal_pending);
 UNUSED_STUB(signal_fork);
 UNUSED_STUB(thread_fork);
@@ -354,6 +358,7 @@ world_init(void)
 	fixture_adopt(&shell_fx.process, &tracer_fx.process);
 	fixture_adopt(&shell_fx.process, &tracee_fx.process);
 	fixture_adopt(&shell_fx.process, &other_fx.process);
+	lock_hook = NULL;
 	step_count = 0;
 	points_thread = NULL;
 	points_calls = 0;
@@ -635,6 +640,115 @@ test_tracer_exit_exiting_thread(void)
 }
 
 int
+signal_kill_pending_locked(const struct thread *thread)
+{
+	(void)thread;
+	return 0;
+}
+
+/* Counts down to the end of the tracer, before the lock taken that often. */
+static unsigned death_countdown;
+
+static void
+tracer_dies(void)
+{
+	if (death_countdown == 0 || --death_countdown != 0)
+		return;
+	process_trace_exit(&tracer_fx.process);
+}
+
+/* The tracee's thread sleeps in its stop until the tracer continues it. */
+static unsigned stop_count;
+
+void
+sched_sleep_locked_notify(uint64_t deadline, struct spinlock *lock,
+    void (*notify)(void *), void *argument)
+{
+	(void)deadline;
+	stop_count++;
+	current_thread->state = THREAD_SLEEPING;
+	spin_unlock_irqrestore(lock, 0);
+	CHECK(!locks_held());
+	notify(argument);
+
+	/* A stop with no tracer is one that nobody ends. */
+	CHECK(tracee_fx.process.traced || !tracee_fx.process.stop_requested);
+	if (tracee_fx.process.traced)
+		(void)process_continue(&tracee_fx.process, 0);
+	CHECK(!tracee_fx.process.stop_requested);
+	current_thread->state = THREAD_RUNNING;
+	(void)spin_lock_irqsave(lock);
+}
+
+/*
+ * The tracer ends at every point of a stop its tracee makes for it: the tracee
+ * does not stop, or its stop is ended.
+ */
+static void
+test_tracer_exit_during_stop(void)
+{
+	unsigned unstopped;
+	unsigned at;
+	int delivered;
+
+	unstopped = 0;
+	for (at = 1;; at++) {
+		world_init();
+		CHECK(process_trace_attach(&tracee_fx.process,
+		    &tracer_fx.process, NULL) == 0);
+		current_thread = &tracee_fx.thread;
+		stop_count = 0;
+		death_countdown = at;
+		lock_hook = tracer_dies;
+		delivered = process_trace_stop(PTRACE_STOP_SIGNAL, SIGUSR1, NULL);
+		lock_hook = NULL;
+		current_thread = NULL;
+		CHECK(!locks_held());
+		CHECK(tracee_fx.process.state == PROCESS_RUNNING);
+		CHECK(!tracee_fx.process.stop_requested);
+		CHECK(!tracee_fx.process.trace_stopped);
+
+		/* With no stop the signal is left to the tracee's own action. */
+		CHECK(delivered == (stop_count == 0 ? -1 : 0));
+		if (stop_count == 0)
+			unstopped++;
+		if (death_countdown != 0)
+			break;
+		CHECK(!tracee_fx.process.traced);
+	}
+	CHECK(unstopped == 1 && at > 3);
+	death_countdown = 0;
+}
+
+/* Another tracer attaches as soon as the first is gone, and stops the tracee. */
+static void
+attach_other(void)
+{
+	if (tracee_fx.process.traced)
+		return;
+	lock_hook = NULL;
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &other_fx.process, NULL) == 0);
+	CHECK(tracee_fx.process.state == PROCESS_RUNNING);
+	tracee_fx.process.state = PROCESS_STOPPED;
+	tracee_fx.process.stop_requested = 1;
+}
+
+/* A tracer that ends ends its own stop, and not the next tracer's. */
+static void
+test_tracer_exit_next_tracer(void)
+{
+	world_init();
+	attach_and_stop();
+	lock_hook = attach_other;
+	run_exit(&tracer_fx);
+	CHECK(lock_hook == NULL);
+	CHECK(tracee_fx.process.parent == &other_fx.process);
+	CHECK(tracee_fx.process.state == PROCESS_STOPPED);
+	CHECK(tracee_fx.process.stop_requested);
+}
+
+int
 main(void)
 {
 	test_tracer_exit_returns_tracee();
@@ -647,6 +761,8 @@ main(void)
 	test_detach_attach_stop_pending();
 	test_traceme_no_attach_stop();
 	test_tracer_exit_exiting_thread();
+	test_tracer_exit_during_stop();
+	test_tracer_exit_next_tracer();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }
