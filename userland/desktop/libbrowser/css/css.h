@@ -2302,6 +2302,8 @@ int css_style_makes_context(const struct css_style *style, int contained);
 int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root);
 /* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
 void css_style_svg_paint_take(struct css_style *style, const struct css_style *from);
+/* Tells whether two styles have the same values of all that css_style_svg_paint_take gives. */
+int css_style_svg_paint_same(const struct css_style *style, const struct css_style *from);
 /* Tells whether two styles have the same transform (its functions, its origin and the individual transform properties). */
 int css_style_transform_same(const struct css_style *kept, const struct css_style *style);
 /* Sets the function told, in place of the changed one, of an element whose style came out different only in what is painted of its box (NULL: changed is told). */
