@@ -43,6 +43,7 @@ closes
 .IR stream ,
 waits for the child to end, retrying when the wait is interrupted by a signal, and returns the wait status of the child.
 It waits also when the last of the data written to the stream cannot be given to the command, and then fails with the error of the write.
+It is not a cancellation point: a thread cancelled in it is cancelled after the child has ended.
 Only a stream created by
 .B popen
 is accepted.

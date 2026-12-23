@@ -6534,6 +6534,7 @@ pclose(
 	int status;
 	int closed;
 	int reason;
+	int cancel_state;
 
 	/* Handles the stream availability. */
 	if (stream == NULL || stream->child_pid <= 0) {
@@ -6543,6 +6544,9 @@ pclose(
 		return -1;
 	}
 	child = stream->child_pid;
+
+	/* A thread cancelled in here would leave the command with nobody to wait for it. */
+	(void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
 
 	/*
 	 * fclose takes the stream off the list before it closes it; the mark
@@ -6558,6 +6562,7 @@ pclose(
 	do {
 		waited = waitpid(child, &status, 0);
 	} while (waited < 0 && errno == EINTR);
+	(void)pthread_setcancelstate(cancel_state, NULL);
 
 	/* Reports data the command did not get. */
 	if (closed == EOF) {

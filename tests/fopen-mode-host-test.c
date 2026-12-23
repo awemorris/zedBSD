@@ -8,7 +8,8 @@
 /*
  * Host test of the letters x and e in the modes of fopen, fdopen, freopen
  * and popen, of popen in a process whose standard input or output is closed,
- * and of what a command gets of the streams other calls of popen made.
+ * of what a command gets of the streams other calls of popen made, and of a
+ * thread that is cancelled in pclose.
  *
  * The functions are cut out of src/libc/posix.c by
  * fopen-mode-host-test.sh and compiled here over the zedBSD stream structure
@@ -25,6 +26,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -111,6 +113,8 @@ static void test_popen_failure(const char *mode);
 static long command_has(const char *mode, int descriptor);
 static void test_popen_others(void);
 static void test_pclose_failure(void);
+static void test_pclose_cancelled(void);
+static void *close_command(void *argument);
 static void look_at_pipe(void);
 static void look_at_hidden(void);
 
@@ -159,6 +163,9 @@ main(void)
 
 	/* A stream whose last data cannot be written. */
 	test_pclose_failure();
+
+	/* A thread cancelled while it waits for the command. */
+	test_pclose_cancelled();
 
 	/* Reports a check that failed. */
 	if (failures != 0) {
@@ -782,6 +789,40 @@ test_pclose_failure(void)
 	status = pclose(stream);
 	check("pclose of a command that is gone", status, -1);
 	check("the error of the wait", errno, ECHILD);
+}
+
+/* Checks that a thread cancelled in pclose waits for the command first. */
+static void
+test_pclose_cancelled(void)
+{
+	pthread_t thread;
+	FILE *stream;
+	void *result;
+
+	/* The command is still running when the thread that waits for it is cancelled. */
+	stream = popen("sleep 1; exit 3", "w");
+	check("a thread for pclose", pthread_create(&thread, NULL, close_command, stream), 0);
+	usleep(300000);
+	check("the cancellation", pthread_cancel(thread), 0);
+	check("the end of the thread", pthread_join(thread, &result), 0);
+
+	/* The cancellation waited for pclose, and nothing is left of the command. */
+	check("the thread is cancelled after it", result == PTHREAD_CANCELED, 1);
+	check("no child is left by it", waitpid(-1, NULL, 0), -1);
+}
+
+/* Closes the stream of a command, and then lets a cancellation in. */
+static void *
+close_command(
+	void *argument)
+{
+	int status;
+
+	/* The status of the command is that of pclose, cancelled or not. */
+	status = pclose(argument);
+	check("the status after a cancellation", WEXITSTATUS(status), 3);
+	pthread_testcancel();
+	return NULL;
 }
 
 /* Looks whether a program run now has an end of the last pipe. */
