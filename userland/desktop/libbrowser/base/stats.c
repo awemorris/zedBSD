@@ -255,7 +255,23 @@ static const char *const stats_names[] = {
 	"gpu.scroll.layer.pixels",
 	"gpu.scroll.opaque.pixels",
 	"gpu.scroll.passes.count",
-	"gpu.scroll.render.pixels"
+	"gpu.scroll.render.pixels",
+	"gpu.damage.us",
+	"gpu.damage.part.count",
+	"gpu.damage.part.pixels",
+	"gpu.damage.full.count",
+	"gpu.damage.full.many.count",
+	"gpu.damage.full.first.count",
+	"gpu.damage.full.turned.count",
+	"gpu.damage.full.split.count",
+	"gpu.damage.full.video.count",
+	"gpu.damage.full.dropped.count",
+	"gpu.damage.full.size.count",
+	"gpu.damage.full.atlas.count",
+	"gpu.damage.full.canvas.count",
+	"gpu.damage.full.scroll.count",
+	"gpu.damage.full.skipped.count",
+	"gpu.damage.full.memory.count"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

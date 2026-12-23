@@ -13,6 +13,7 @@
  */
 
 #include "paint/diagnose.h"
+#include "paint/damage.h"
 #include "paint/layer.h"
 
 #include "base/stats.h"
@@ -36,6 +37,9 @@ struct paint_diagnose {
 	layout_unit scroll_y;
 	layout_unit pin_scroll;
 	int scrolled;
+
+	/* The lists of the frames compared, when the counters are on. */
+	struct paint_damage_tracker damage;
 
 	/*
 	 * The check's objects, for the extent they were made at; failed says
@@ -75,11 +79,29 @@ static const enum wb_stat diagnose_opaque[2] = { WB_STAT_GPU_STILL_OPAQUE_PIXELS
 static const enum wb_stat diagnose_passes[2] = { WB_STAT_GPU_STILL_PASSES_COUNT, WB_STAT_GPU_SCROLL_PASSES_COUNT };
 static const enum wb_stat diagnose_render[2] = { WB_STAT_GPU_STILL_RENDER_PIXELS, WB_STAT_GPU_SCROLL_RENDER_PIXELS };
 
+/* The counter of each reason a frame's damage was the whole target, from the first reason after PAINT_DAMAGE_PART. */
+static const enum wb_stat diagnose_reasons[] = {
+	WB_STAT_GPU_DAMAGE_FULL_MANY_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_FIRST_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_TURNED_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_SPLIT_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_VIDEO_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_DROPPED_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_SIZE_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_ATLAS_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_CANVAS_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_SCROLL_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_SKIPPED_COUNT,
+	WB_STAT_GPU_DAMAGE_FULL_MEMORY_COUNT
+};
+_Static_assert(sizeof(diagnose_reasons) / sizeof(diagnose_reasons[0]) == PAINT_DAMAGE_MEMORY, "a counter for each reason");
+
 static int diagnose_set(const char *name);
 static int diagnose_draw_mode(void);
 static void diagnose_count(struct paint_gpu *gpu, int scrolled, VkExtent2D extent);
 static double diagnose_clipped(const float *rect, VkExtent2D extent);
 static void diagnose_passes_count(struct paint_gpu *gpu, int scrolled, VkExtent2D extent);
+static void diagnose_damage(struct paint_gpu *gpu, const struct paint_scroll *scroll, VkExtent2D extent, uint32_t canvas);
 static VkResult diagnose_check_make(struct paint_gpu *gpu, VkExtent2D extent);
 static VkResult diagnose_check_image(struct paint_gpu *gpu, VkExtent2D extent);
 static VkResult diagnose_check_buffer(struct paint_gpu *gpu, VkExtent2D extent, int which);
@@ -115,6 +137,7 @@ paint_diagnose_open(
 		return;
 	diagnose->profile = profile;
 	diagnose->check = check;
+	paint_damage_open(&diagnose->damage);
 	gpu->diagnose = diagnose;
 }
 
@@ -139,19 +162,22 @@ paint_diagnose_close(
 
 	/* The objects, and the state. */
 	diagnose_check_free(gpu);
+	paint_damage_close(&diagnose->damage);
 	free(diagnose);
 	gpu->diagnose = NULL;
 }
 
 /*
- * Takes note of the frame staged now: whether its scroll changed, and, when
- * the counters are on, the pixels and passes of its drawing.
+ * Takes note of the frame staged now, over a canvas pixel: whether its scroll
+ * changed, and, when the counters are on, the pixels and passes of its
+ * drawing and what of it differs from the frame before.
  */
 void
 paint_diagnose_frame(
 	struct paint_gpu *gpu,
 	const struct paint_scroll *scroll,
-	VkExtent2D extent)
+	VkExtent2D extent,
+	uint32_t canvas)
 {
 	struct paint_diagnose *diagnose;
 
@@ -172,11 +198,14 @@ paint_diagnose_frame(
 		return;
 	diagnose_count(gpu, diagnose->scrolled, extent);
 	diagnose_passes_count(gpu, diagnose->scrolled, extent);
+	diagnose_damage(gpu, scroll, extent, canvas);
 }
 
 /*
- * Compares the two copies of the frame recorded last when it was submitted
- * (it has finished by now), and forgets them when it was not.
+ * Takes note of how the frame recorded last ended: the two copies of the
+ * check are compared when it was submitted (it has finished by now) and
+ * forgotten when it was not, and so is the list the next frame is compared
+ * with.
  */
 void
 paint_diagnose_submitted(
@@ -185,9 +214,16 @@ paint_diagnose_submitted(
 {
 	struct paint_diagnose *diagnose;
 
-	/* No check, or no copies waiting. */
+	/* Nothing is kept of frames without the modes. */
 	diagnose = gpu->diagnose;
-	if (diagnose == NULL || !diagnose->pending)
+	if (diagnose == NULL)
+		return;
+
+	/* The list of the frame. */
+	paint_damage_submitted(&diagnose->damage, submitted);
+
+	/* No copies of the check waiting. */
+	if (!diagnose->pending)
 		return;
 	diagnose->pending = 0;
 
@@ -553,6 +589,80 @@ diagnose_passes_count(
 	/* The frame's passes and render areas. */
 	wb_stats_add(diagnose_passes[scrolled], passes);
 	wb_stats_add(diagnose_render[scrolled], pixels);
+}
+
+/*
+ * Compares the frame staged now with the one submitted before it and counts
+ * the damage: the pixels of the box round its rectangles (what a drawing of
+ * only the damage would fill), or why it was the whole target.
+ */
+static void
+diagnose_damage(
+	struct paint_gpu *gpu,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent,
+	uint32_t canvas)
+{
+	const struct paint_gpu_command *command;
+	struct paint_damage_tracker *tracker;
+	struct paint_damage_state state;
+	struct paint_damage damage;
+	int64_t started;
+	int bounds[4];
+	int listed;
+	int index;
+	size_t at;
+
+	/* What of the frame decides whether it can be compared. */
+	started = wb_stats_now_us();
+	memset(&state, 0, sizeof(state));
+	state.width = (int)extent.width;
+	state.height = (int)extent.height;
+	state.atlas_generation = gpu->atlas_generation;
+	state.canvas = canvas;
+	state.scroll_y = scroll->scroll_y;
+	state.pin_scroll = scroll->pin_scroll;
+	state.dropped = gpu->dropped != 0U;
+	state.turned = gpu->turned;
+	for (at = 0; at < gpu->commands.count; at++) {
+		command = wb_vector_at(&gpu->commands, at);
+		if (command->kind == GPU_COMMAND_HOLE)
+			state.video = 1;
+		if (command->kind == GPU_COMMAND_BACKDROP || command->kind == GPU_COMMAND_BLEND)
+			state.split = 1;
+	}
+
+	/* The frame's list and its damage. */
+	tracker = &gpu->diagnose->damage;
+	listed = paint_damage_start(tracker, &state);
+	if (listed)
+		paint_damage_list(gpu, tracker);
+	paint_damage_finish(tracker, &damage);
+	wb_stats_add(WB_STAT_GPU_DAMAGE_US, wb_stats_now_us() - started);
+
+	/* A whole frame by its reason. */
+	if (damage.full) {
+		wb_stats_add(WB_STAT_GPU_DAMAGE_FULL_COUNT, 1);
+		wb_stats_add(diagnose_reasons[damage.reason - 1], 1);
+		return;
+	}
+
+	/* A part: the box round its rectangles. */
+	wb_stats_add(WB_STAT_GPU_DAMAGE_PART_COUNT, 1);
+	if (damage.count == 0)
+		return;
+	memcpy(bounds, damage.rects[0], sizeof(bounds));
+	for (index = 1; index < damage.count; index++) {
+		if (damage.rects[index][0] < bounds[0])
+			bounds[0] = damage.rects[index][0];
+		if (damage.rects[index][1] < bounds[1])
+			bounds[1] = damage.rects[index][1];
+		if (damage.rects[index][2] > bounds[2])
+			bounds[2] = damage.rects[index][2];
+		if (damage.rects[index][3] > bounds[3])
+			bounds[3] = damage.rects[index][3];
+	}
+	wb_stats_add(WB_STAT_GPU_DAMAGE_PART_PIXELS, (int64_t)(bounds[2] - bounds[0]) * (int64_t)(bounds[3] - bounds[1]));
 }
 
 /* Makes the check's passes, image and buffers for an extent (those of another extent go first). */

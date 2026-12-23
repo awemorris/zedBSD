@@ -13,7 +13,11 @@
  *                        drawing fills, the passes it takes and the pixels
  *                        of its render areas are added to the engine's
  *                        counters (gpu.scroll.* for a frame whose scroll
- *                        changed, gpu.still.* for one whose scroll did not).
+ *                        changed, gpu.still.* for one whose scroll did not),
+ *                        and each frame is compared with the one submitted
+ *                        before it (gpu.damage.*: what would be drawn again
+ *                        if only the parts that changed were; nothing of the
+ *                        drawing changes).
  *   BROWSER_GPU_DRAW     draws only part of each frame, so that the time of
  *                        the parts can be told by taking them away: none (no
  *                        draw at all), rects (only the rectangles), flat (the
@@ -59,7 +63,7 @@ struct paint_check_target {
 /* The modes (diagnose.c). */
 void paint_diagnose_open(struct paint_gpu *gpu);
 void paint_diagnose_close(struct paint_gpu *gpu);
-void paint_diagnose_frame(struct paint_gpu *gpu, const struct paint_scroll *scroll, VkExtent2D extent);
+void paint_diagnose_frame(struct paint_gpu *gpu, const struct paint_scroll *scroll, VkExtent2D extent, uint32_t canvas);
 void paint_diagnose_submitted(struct paint_gpu *gpu, int submitted);
 int paint_diagnose_class(int draw_mode, const struct gpu_instance *instance);
 int paint_instance_flat(const struct gpu_instance *instance);

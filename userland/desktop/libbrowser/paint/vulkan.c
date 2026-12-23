@@ -33,6 +33,7 @@
  */
 
 #include "paint/gpu.h"
+#include "paint/damage.h"
 #include "paint/diagnose.h"
 #include "paint/instance.h"
 #include "paint/layer-key.h"
@@ -407,6 +408,7 @@ gpu_prepare(
 	struct paint_video_state *video)
 {
 	int64_t counts[GPU_STAGE_COUNTS];
+	uint32_t canvas;
 	size_t count;
 	int status;
 	int fresh;
@@ -515,8 +517,10 @@ gpu_prepare(
 		gpu_replay_finish(gpu, list, scroll, extent, video);
 
 	/* What the measuring modes take note of. */
-	if (gpu->diagnose != NULL)
-		paint_diagnose_frame(gpu, scroll, extent);
+	if (gpu->diagnose != NULL) {
+		canvas = paint_canvas_pixel(list->canvas_color);
+		paint_diagnose_frame(gpu, scroll, extent, canvas);
+	}
 
 	/* Succeeded: the frame can be recorded. */
 	return VK_SUCCESS;
@@ -2855,20 +2859,18 @@ gpu_backdrop_key(
 	const struct paint_gpu_command *command;
 	const struct gpu_instance *instance;
 	const struct paint_gpu_job *job;
-	const struct paint_gpu_layer *picture;
 	const struct paint_gpu_texture *texture;
 	uint64_t hash;
-	uint32_t picture_tag;
 	size_t index;
 	size_t at;
 	size_t met;
 	int meets;
+	int named;
 
 	/* What is drawn before it is the commands of the page so far, from the first. */
 	gpu = stager->gpu;
 	commands = stager->page.commands;
 	met = 0;
-	picture_tag = 0x50494354U;
 	hash = layer_key_backdrop(item->filters, item->filter_count, grab, paint_canvas_pixel(stager->list->canvas_color), gpu->atlas_generation);
 	for (index = 0; index < commands->count; index++) {
 		command = wb_vector_at(commands, index);
@@ -2880,44 +2882,9 @@ gpu_backdrop_key(
 				continue;
 
 			/* A picture that is not kept cannot be named, so neither can what is drawn over it. */
-			picture = wb_vector_at(&gpu->layers->table, job->layer);
-			if (picture->temp || picture->key == 0U)
+			named = paint_damage_job_hash(gpu, job, &hash);
+			if (!named)
 				return 0;
-
-			/* A picture and a backdrop's picture compose the same way, so a backdrop that is kept now is not told from one that was not. */
-			hash = layer_key_mix(hash, &picture_tag, sizeof(picture_tag));
-			hash = layer_key_mix(hash, &picture->key, sizeof(picture->key));
-			hash = layer_key_mix(hash, &picture->picture_width, sizeof(picture->picture_width));
-			hash = layer_key_mix(hash, &picture->picture_height, sizeof(picture->picture_height));
-			hash = layer_key_mix(hash, &job->origin_x, sizeof(job->origin_x));
-			hash = layer_key_mix(hash, &job->origin_y, sizeof(job->origin_y));
-			hash = layer_key_mix(hash, &job->width, sizeof(job->width));
-			hash = layer_key_mix(hash, &job->height, sizeof(job->height));
-			hash = layer_key_mix(hash, job->map, sizeof(job->map));
-			hash = layer_key_mix(hash, &job->map_x, sizeof(job->map_x));
-			hash = layer_key_mix(hash, &job->map_y, sizeof(job->map_y));
-			hash = layer_key_mix(hash, job->scissor, sizeof(job->scissor));
-			hash = layer_key_mix(hash, job->clip, sizeof(job->clip));
-			hash = layer_key_mix(hash, job->edges, sizeof(job->edges));
-			hash = layer_key_mix(hash, job->radius_x, sizeof(job->radius_x));
-			hash = layer_key_mix(hash, job->radius_y, sizeof(job->radius_y));
-			hash = layer_key_mix(hash, &job->functions, sizeof(job->functions));
-
-			/* The values of its filters are in the uniform block. */
-			if (job->functions > 0)
-				hash = layer_key_mix(hash, gpu->layers->uniform_map + job->block / sizeof(float), (size_t)job->functions * LAYER_FUNCTION_FLOATS * sizeof(float));
-			hash = layer_key_mix(hash, &job->backdrop, sizeof(job->backdrop));
-			hash = layer_key_mix(hash, &job->blend, sizeof(job->blend));
-
-			/* A backdrop's composition adds the part it covers, its opacity and its shape. */
-			if (job->backdrop) {
-				hash = layer_key_mix(hash, &job->part_x, sizeof(job->part_x));
-				hash = layer_key_mix(hash, &job->part_y, sizeof(job->part_y));
-				hash = layer_key_mix(hash, &job->opacity, sizeof(job->opacity));
-				hash = layer_key_mix(hash, job->shape, sizeof(job->shape));
-				hash = layer_key_mix(hash, job->shape_x, sizeof(job->shape_x));
-				hash = layer_key_mix(hash, job->shape_y, sizeof(job->shape_y));
-			}
 			continue;
 		}
 

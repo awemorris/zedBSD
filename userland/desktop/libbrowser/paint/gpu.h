@@ -208,6 +208,9 @@ struct paint_gpu {
 	int draw_mode;
 	VkPipeline flat_pipeline;
 
+	/* Whether the list of the frame is the page's turned about the target (the caller sets it; such a frame is not compared with the one before). */
+	int turned;
+
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
 };
