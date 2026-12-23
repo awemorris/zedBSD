@@ -121,8 +121,12 @@ trace_thread_after(
 	found = NULL;
 	irq = spin_lock_irqsave(&process->lock);
 
-	/* Takes the first thread past the named one, or the first of all. */
-	passed = previous == 0;
+	/* With none named, the first of all is past it already. */
+	passed = 0;
+	if (previous == 0)
+		passed = 1;
+
+	/* Takes the first thread past the named one. */
 	for (thread = process->threads; thread != NULL;
 	     thread = thread->proc_next) {
 		if (passed && !thread->exit_committed) {

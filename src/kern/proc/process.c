@@ -4258,6 +4258,7 @@ trace_drop_attach_stop_locked(
 	/* The process took it already, or no attach sent one. */
 	if (!process->trace_attach_stop)
 		return;
+
 	process->trace_attach_stop = 0;
 
 	/* One a process sent before the attach is the one pending, and stays. */
@@ -4275,6 +4276,8 @@ trace_drop_attach_stop_locked(
 		if (process->signal_queue[index].signo == SIGSTOP)
 			return;
 	}
+
+	/* No other is left. */
 	process->signal_pending &= ~stop_bit;
 }
 

@@ -6,7 +6,7 @@
  */
 
 /*
- * Runs the kernel's exit of a tracing process on the host (BUG-792).
+ * Runs the kernel's exit of a tracing process on the host.
  *
  * The kernel source src/kern/proc/process.c is included into this file, so the
  * exit path runs as it is built, over processes this file lays out by hand.
