@@ -23,8 +23,12 @@ static unsigned int class_count = 1;
 /* How many allocations succeed before one fails, or -1 when none does. */
 static long allocations_left = -1;
 
+/* How many bytes the allocations may still have in all, or -1 when there is no limit. */
+static long bytes_left = -1;
+
 int test_use_utf8(void);
 void test_fail_after(long count);
+void test_limit_bytes(long bytes);
 unsigned int zed_wctype(const char *name);
 int zed_iswctype(unsigned int character, unsigned int class_number);
 void *__real_malloc(size_t size);
@@ -33,7 +37,7 @@ void *__real_realloc(void *memory, size_t size);
 void *__wrap_malloc(size_t size);
 void *__wrap_calloc(size_t count, size_t size);
 void *__wrap_realloc(void *memory, size_t size);
-static int allocation_fails(void);
+static int allocation_fails(size_t size);
 
 /*
  * Selects a UTF-8 locale of the host.  Returns 1, or 0 when it has none.
@@ -62,6 +66,17 @@ test_fail_after(
 	long count)
 {
 	allocations_left = count;
+}
+
+/*
+ * Makes the allocations fail that go past so many bytes in all; -1 takes the
+ * limit away.
+ */
+void
+test_limit_bytes(
+	long bytes)
+{
+	bytes_left = bytes;
 }
 
 /*
@@ -119,7 +134,7 @@ __wrap_malloc(
 	int fails;
 
 	/* The linker sends every malloc of the test here. */
-	fails = allocation_fails();
+	fails = allocation_fails(size);
 	if (fails)
 		return NULL;
 	memory = __real_malloc(size);
@@ -140,7 +155,7 @@ __wrap_calloc(
 	int fails;
 
 	/* The linker sends every calloc of the test here. */
-	fails = allocation_fails();
+	fails = allocation_fails(count * size);
 	if (fails)
 		return NULL;
 	memory = __real_calloc(count, size);
@@ -161,7 +176,7 @@ __wrap_realloc(
 	int fails;
 
 	/* The linker sends every realloc of the test here. */
-	fails = allocation_fails();
+	fails = allocation_fails(size);
 	if (fails)
 		return NULL;
 	moved = __real_realloc(memory, size);
@@ -172,8 +187,16 @@ __wrap_realloc(
 
 /* Tells whether this allocation is the one to fail. */
 static int
-allocation_fails(void)
+allocation_fails(
+	size_t size)
 {
+	/* The bytes allowed are used up. */
+	if (bytes_left >= 0) {
+		if (size > (size_t)bytes_left)
+			return 1;
+		bytes_left -= (long)size;
+	}
+
 	/* No failure was asked for. */
 	if (allocations_left < 0)
 		return 0;

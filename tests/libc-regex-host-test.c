@@ -30,6 +30,9 @@
 /* The most positions a case compares. */
 #define POSITIONS 10
 
+/* The most bytes that the uses of a long list in brackets take in all. */
+#define LIST_BYTES (64L * 1024 * 1024)
+
 /* The compilation flags of the table, by short names. */
 #define ERE REG_EXTENDED
 #define BRE 0
@@ -186,6 +189,14 @@ static const struct regex_case cases[] = {
 	{"(.+)-\\1b", ERE, "\303\251\343\201\202-\303\251\343\201\202b", 0, "(0,12)(0,5)"},
 	{"(\303\251|x)\\1", ERE | REG_ICASE, "x\303\251\303\211", 0, "(1,5)(1,3)"},
 
+	/* Ranges that overlap or touch, and those of the other case. */
+	{"([b-df-ga-c][e])+", ERE, "xaebefege", 0, "(1,9)(7,9)"},
+	{"[c-ea-b[:digit:]x-z]*", ERE, "abcde5xyzf", 0, "(0,9)"},
+	{"[^b-da-c[:digit:]]*", ERE, "ee-a", 0, "(0,3)"},
+	{"[^b-d]", ERE | REG_ICASE, "BCdA", 0, "(3,4)"},
+	{"[a-\343\201\202]*", ERE | REG_ICASE, "K\304\200\303\251\343\201\202\343\201\204", 0, "(0,8)"},
+	{"[^ -\343\201\202]", ERE | REG_ICASE, "K\304\200\343\201\202\343\201\204", 0, "(6,9)"},
+
 	/* With REG_MINIMAL a repetition takes the shortest string. */
 	{"a.*b", ERE | REG_MINIMAL, "abab", 0, "(0,2)"},
 	{"a*", ERE | REG_MINIMAL, "aaa", 0, "(0,0)"},
@@ -197,6 +208,7 @@ static int failures;
 
 int test_use_utf8(void);
 void test_fail_after(long count);
+void test_limit_bytes(long bytes);
 int __zed_collate_symbol(void *locale, const char *name, size_t length, uint32_t *sequence, size_t *count);
 int __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t capacity);
 
@@ -207,6 +219,7 @@ static void check_random(int patterns, int length, unsigned long seed);
 static void check_reached(const struct regex_oracle_pattern *pattern, const char *text, const char *subject, const char *wanted, int reaches);
 static int empty_path(const struct regex_oracle_pattern *pattern, int number, int *reaches, int *asserts);
 static void check_long(void);
+static void check_lists(void);
 static void check_memory(const char *pattern, int cflags, const char *subject, int eflags, const char *wanted);
 
 /* The collation lookups a bracket expression makes; no case uses them. */
@@ -264,6 +277,9 @@ main(int argc, char **argv)
 
 	/* A subject far longer than the oracle takes. */
 	check_long();
+
+	/* Long lists in brackets. */
+	check_lists();
 
 	/* Memory that runs out is reported, and nothing is lost. */
 	check_memory("((a|ab)(c|bcd)(d*)){1,3}", ERE, "abcdabcd", 0, "(0,8)(4,8)(4,6)(6,7)(7,8)");
@@ -600,6 +616,32 @@ check_long(void)
 	check_case("(a|aa)*", REG_EXTENDED, subject, 0, "(0,20001)(20000,20001)");
 	check_case("((a|aa)*(a?)){2}", REG_EXTENDED, subject, 0, "(0,20001)(20001,20001)(-1,-1)(20001,20001)");
 	check_case("((a)|(aa))*", REG_EXTENDED, subject, 0, "(0,20001)(20000,20001)(20000,20001)(-1,-1)");
+}
+
+/* Compiles long lists in brackets with the memory they need when their length counts once, not squared. */
+static void
+check_lists(void)
+{
+	static char list[3 * 4000 + 3];
+	int i;
+	int code;
+
+	/* A wide range has more than a thousand ranges of the other case. */
+	test_limit_bytes(LIST_BYTES);
+	check_case("([ -\343\201\202]{3,5}){3,5}", REG_EXTENDED | REG_ICASE, "aaaaaaaaa", 0, "(0,9)(6,9)");
+
+	/* Every second character of the ideographs, which are three bytes each. */
+	list[0] = '[';
+	for (i = 0; i < 4000; i++) {
+		code = 0x4e00 + 2 * i;
+		list[3 * i + 1] = (char)(0xe0 | (code >> 12));
+		list[3 * i + 2] = (char)(0x80 | ((code >> 6) & 0x3f));
+		list[3 * i + 3] = (char)(0x80 | (code & 0x3f));
+	}
+	list[3 * 4000 + 1] = ']';
+	test_limit_bytes(LIST_BYTES);
+	check_case(list, REG_EXTENDED, "\344\270\201\344\270\202", 0, "(3,6)");
+	test_limit_bytes(-1);
 }
 
 /* Makes each allocation of a case fail in turn; the answer is REG_ESPACE, until none is left to fail. */

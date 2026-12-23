@@ -766,11 +766,40 @@ parse_bracket_terms(tre_parse_ctx_t *ctx, const char *s, struct literals *ls,
 	}
 }
 
+/*
+ * Sorts the ranges of a bracket expression and joins those that overlap or
+ * touch.  Without regard to case a wide range has hundreds of ranges of the
+ * other case, nearly all of them inside it.
+ */
+static void
+tre_join_ranges(struct literals *ls)
+{
+	tre_literal_t *lit, *last = 0;
+	int i, kept = 0;
+
+	qsort(ls->a, ls->len, sizeof *ls->a, tre_compare_lit);
+	for (i = 0; i < ls->len; i++) {
+		lit = ls->a[i];
+
+		/* A class is a test on the characters of its range, so it stays as it is. */
+		if (!lit->class && last && lit->code_min <= last->code_max + 1) {
+			last->code_max = MAX(last->code_max, lit->code_max);
+			continue;
+		}
+		if (!lit->class)
+			last = lit;
+		ls->a[kept++] = lit;
+	}
+	ls->len = kept;
+}
+
 static reg_errcode_t
 parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 {
 	int i, max, min, negmax, negmin;
 	tre_ast_node_t *node = 0, *n;
+	/* Unions of 1, 2, 4 and so on literals; the array of literals has at most 1 << 15 of them. */
+	tre_ast_node_t *part[17] = {0};
 	tre_ctype_t *nc = 0;
 	tre_literal_t *lit;
 	struct literals ls;
@@ -810,8 +839,10 @@ parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 			lit->code_max = '\n';
 			lit->position = -1;
 		}
-		/* Sort the array if we need to negate it. */
-		qsort(ls.a, ls.len, sizeof *ls.a, tre_compare_lit);
+	}
+	tre_join_ranges(&ls);
+
+	if (neg.negate) {
 		/* extra lit for the last negated range */
 		lit = tre_new_lit(&ls);
 		if (!lit) {
@@ -834,7 +865,8 @@ parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 		}
 	}
 
-	/* Build a union of the items in the array, negated if necessary. */
+	/* Build a union of the items in the array, negated if necessary.  Each
+	   union copies the positions of its items, so the tree is kept flat. */
 	negmax = negmin = 0;
 	for (i = 0; i < ls.len; i++) {
 		lit = ls.a[i];
@@ -854,10 +886,23 @@ parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 		lit->position = ctx->position;
 		lit->neg_classes = nc;
 		n = tre_ast_new_node(ctx->mem, LITERAL, lit);
-		node = tre_ast_new_union(ctx->mem, node, n);
+		for (j = 0; n && part[j]; j++) {
+			n = tre_ast_new_union(ctx->mem, part[j], n);
+			part[j] = 0;
+		}
+		if (!n) {
+			err = REG_ESPACE;
+			goto parse_bracket_done;
+		}
+		part[j] = n;
+	}
+	for (j = 0; j < (int)(sizeof(part) / sizeof(part[0])); j++) {
+		if (!part[j])
+			continue;
+		node = tre_ast_new_union(ctx->mem, node, part[j]);
 		if (!node) {
 			err = REG_ESPACE;
-			break;
+			goto parse_bracket_done;
 		}
 	}
 
