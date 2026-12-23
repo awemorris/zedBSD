@@ -43,6 +43,7 @@ enum option_kind {
 	OPTION_QUOTE,
 	OPTION_AFTER,
 	OPTION_NO_STANDARD_INCLUDES,
+	OPTION_NO_LIBRARY_INCLUDES,
 	OPTION_NO_MARKERS,
 	OPTION_PEDANTIC,
 	OPTION_PEDANTIC_ERRORS,
@@ -64,7 +65,9 @@ enum option_kind {
 	OPTION_MACRO_INCLUDE,
 	OPTION_NO_PREDEFINES,
 	OPTION_KEEP_COMMENTS,
-	OPTION_DUMP_MACROS
+	OPTION_DUMP_MACROS,
+	OPTION_FREESTANDING,
+	OPTION_HOSTED
 };
 
 /*
@@ -133,10 +136,12 @@ struct command_line {
 	int no_system_predefines;
 	int keep_comments;
 	int dump_macros;
+	int freestanding;		/* -ffreestanding, until a later -fhosted */
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
 	int no_standard_includes;
+	int no_library_includes;		/* -nostdlibinc */
 	int pedantic;
 	int pedantic_errors;
 	int line_markers;
@@ -158,6 +163,7 @@ static const struct option_entry option_table[] = {
 	{ "-iquote", 0, OPTION_QUOTE },
 	{ "-idirafter", 0, OPTION_AFTER },
 	{ "-nostdinc", 0, OPTION_NO_STANDARD_INCLUDES },
+	{ "-nostdlibinc", 0, OPTION_NO_LIBRARY_INCLUDES },
 	{ "-P", 0, OPTION_NO_MARKERS },
 	{ "-pedantic", 0, OPTION_PEDANTIC },
 	{ "-pedantic-errors", 0, OPTION_PEDANTIC_ERRORS },
@@ -181,7 +187,9 @@ static const struct option_entry option_table[] = {
 	{ "-imacros", 0, OPTION_MACRO_INCLUDE },
 	{ "-undef", 0, OPTION_NO_PREDEFINES },
 	{ "-C", 0, OPTION_KEEP_COMMENTS },
-	{ "-dM", 0, OPTION_DUMP_MACROS }
+	{ "-dM", 0, OPTION_DUMP_MACROS },
+	{ "-ffreestanding", 0, OPTION_FREESTANDING },
+	{ "-fhosted", 0, OPTION_HOSTED }
 };
 
 /*
@@ -539,6 +547,10 @@ read_option(
 		command->no_standard_includes = 1;
 		break;
 
+	case OPTION_NO_LIBRARY_INCLUDES:
+		command->no_library_includes = 1;
+		break;
+
 	case OPTION_NO_MARKERS:
 		command->line_markers = 0;
 		break;
@@ -643,6 +655,12 @@ read_option(
 
 	case OPTION_DUMP_MACROS:
 		command->dump_macros = 1;
+		break;
+
+	case OPTION_FREESTANDING:
+	case OPTION_HOSTED:
+		/* The last of -ffreestanding and -fhosted wins. */
+		command->freestanding = (entry->kind == OPTION_FREESTANDING);
 		break;
 	}
 
@@ -954,10 +972,12 @@ apply_command_line(
 	pp_options_init(options, command->target);
 	options->standard = command->standard;
 	options->no_standard_includes = command->no_standard_includes;
+	options->no_library_includes = command->no_library_includes;
 	options->pedantic = command->pedantic;
 	options->pedantic_errors = command->pedantic_errors;
 	options->no_system_predefines = command->no_system_predefines;
 	options->keep_comments = command->keep_comments;
+	options->freestanding = command->freestanding;
 
 	/* Copies the -D and -U options, in the order they were given. */
 	for (index = 0; index < command->defines.count; index++) {
@@ -1033,10 +1053,11 @@ usage(void)
 	/* Writes the synopsis, the words the manual page uses. */
 	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
-	      "           [-nostdinc] [-P] [-C] [-dM] [-target cpu] [-std=standard]\n"
-	      "           [-pedantic] [-pedantic-errors] [-w]\n"
-	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
-	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
+	      "           [-nostdinc] [-nostdlibinc] [-P] [-C] [-dM] [-target cpu]\n"
+	      "           [-std=standard] [-ffreestanding] [-fhosted] [-pedantic]\n"
+	      "           [-pedantic-errors] [-w] [-M | -MM | -MD | -MMD] [-MP] [-MF file]\n"
+	      "           [-MT target] [-MQ target] [-Wp,option,...] [-x assembler-with-cpp]\n"
+	      "           [-o output] [input [output]]\n", stderr);
 }
 
 /*

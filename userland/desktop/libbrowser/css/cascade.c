@@ -16,6 +16,7 @@
 #include "base/stats.h"
 #include "base/thread.h"
 #include "base/os-time.h"
+#include "base/unicode.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -949,6 +950,22 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
+
+/* The SVG elements whose geometry attributes (x, y, cx, cy, r, rx and ry) are presentation attributes, and the ones each has. */
+struct cascade_svg_geometry {
+	const char *element;
+	const char *attributes[4];
+};
+
+static const struct cascade_svg_geometry cascade_svg_geometries[] = {
+	{ "svg", { "x", "y", NULL, NULL } },
+	{ "rect", { "x", "y", "rx", "ry" } },
+	{ "image", { "x", "y", NULL, NULL } },
+	{ "use", { "x", "y", NULL, NULL } },
+	{ "foreignObject", { "x", "y", NULL, NULL } },
+	{ "circle", { "cx", "cy", "r", NULL } },
+	{ "ellipse", { "cx", "cy", "rx", "ry" } }
+};
 
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
@@ -4764,6 +4781,7 @@ cascade_compute(
 		}
 		style->outline_width = 3.0f * style->zoom_eff;
 		style->outline_width_cascaded = style->outline_width;
+		style->column_rule_width = 3.0f * style->zoom_eff;
 	}
 	if ((engine->work.zoom_rel != 1.0f || engine->base_zoom != 1.0f) && parent == NULL)
 		style->font_size *= engine->work.zoom_rel * engine->base_zoom;
@@ -5066,6 +5084,10 @@ cascade_compute(
 		style->outline_color = style->color;
 		style->current_colors |= 1U << 5;
 	}
+	if (style->column_rule_color == CSS_CURRENT_COLOR) {
+		style->column_rule_color = style->color;
+		style->current_colors |= 1U << 9;
+	}
 
 	/* And in a gradient stop's color and a filter primitive's flood and lighting colors. */
 	if (style->stop_color == CSS_CURRENT_COLOR) {
@@ -5337,6 +5359,12 @@ css_initial_style(
 	style->max_height.unit = CSS_UNIT_NONE;
 	style->perspective.unit = CSS_UNIT_NONE;
 	style->text_underline_offset.unit = CSS_UNIT_AUTO;
+	style->contain_intrinsic[0].unit = CSS_UNIT_NONE;
+	style->contain_intrinsic[1].unit = CSS_UNIT_NONE;
+	for (side = 0; side < 5; side++)
+		style->svg_geometry[side].unit = CSS_UNIT_PX;
+	style->svg_geometry[5].unit = CSS_UNIT_AUTO;
+	style->svg_geometry[6].unit = CSS_UNIT_AUTO;
 	for (side = 0; side < 4; side++) {
 		style->margin[side].unit = CSS_UNIT_PX;
 		style->padding[side].unit = CSS_UNIT_PX;
@@ -5457,6 +5485,9 @@ css_initial_style(
 	style->outline_width_cascaded = 3;
 	style->outline_style = CSS_BORDER_NONE;
 	style->outline_color = CSS_CURRENT_COLOR;
+	style->column_rule_width = 3;
+	style->column_rule_style = CSS_BORDER_NONE;
+	style->column_rule_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
 }
 
@@ -5783,6 +5814,166 @@ cascade_option_indented(
 	return dom_select_list_rows((struct dom_element *)above) > 0;
 }
 
+/* Tells whether an attribute value is a keyword, ASCII case apart, with no whitespace trimmed (dir="auto " is not auto). */
+static int
+cascade_ascii_is(
+	const struct vm_string *value,
+	const char *keyword)
+{
+	size_t index;
+	uint16_t unit;
+
+	for (index = 0; keyword[index] != '\0'; index++) {
+		if (index >= value->length)
+			return 0;
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		if (unit != (uint16_t)keyword[index])
+			return 0;
+	}
+	return index == value->length;
+}
+
+/* The state of an HTML element's dir: ltr, rtl or auto when the attribute says so, auto for a bdi without a valid one, else none. */
+static int
+cascade_dir_state(
+	const struct dom_element *element)
+{
+	const struct vm_string *value;
+
+	if (element->ns != DOM_NS_HTML)
+		return CASCADE_DIR_NONE;
+	value = dom_attribute_ascii(element, "dir");
+	if (value != NULL) {
+		if (cascade_ascii_is(value, "ltr"))
+			return CASCADE_DIR_LTR;
+		if (cascade_ascii_is(value, "rtl"))
+			return CASCADE_DIR_RTL;
+		if (cascade_ascii_is(value, "auto"))
+			return CASCADE_DIR_AUTO;
+	}
+	return element->tag == DOM_TAG_BDI ? CASCADE_DIR_AUTO : CASCADE_DIR_NONE;
+}
+
+/* Tells whether the text of an element is left out of the direction an ancestor's dir=auto takes: it has a direction of its own or shows no text. */
+static int
+cascade_direction_skips(
+	const struct dom_element *element)
+{
+	if (cascade_dir_state(element) != CASCADE_DIR_NONE)
+		return 1;
+	return element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_SCRIPT || element->tag == DOM_TAG_STYLE || element->tag == DOM_TAG_TEXTAREA);
+}
+
+/* The direction of the first strong character of a text (left or right), or none when it has no such character. */
+static int
+cascade_text_direction(
+	const struct wb_units *text)
+{
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+	int class;
+
+	for (offset = 0; offset < text->length; offset += used) {
+		used = wb_utf16_decode(text->data + offset, text->length - offset, &code_point);
+		class = wb_bidi_class(code_point);
+		if (class == WB_BIDI_LEFT)
+			return CASCADE_DIR_LTR;
+		if (class == WB_BIDI_RIGHT)
+			return CASCADE_DIR_RTL;
+	}
+	return CASCADE_DIR_NONE;
+}
+
+/*
+ * The direction an element with an auto direction takes: that of the first strong character of its text, the text of the elements
+ * with a direction of their own and of the script, style and textarea elements left out; left to right when there is none.
+ */
+static int
+cascade_auto_direction(
+	const struct dom_element *element)
+{
+	const struct dom_node *root;
+	const struct dom_node *node;
+	int direction;
+
+	root = &element->node;
+	node = root->first_child;
+	while (node != NULL) {
+		if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION) {
+			direction = cascade_text_direction(&((const struct dom_character_data *)node)->data);
+			if (direction != CASCADE_DIR_NONE)
+				return direction;
+		} else if (node->type == DOM_ELEMENT && node->first_child != NULL && !cascade_direction_skips((const struct dom_element *)node)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+	return CASCADE_DIR_LTR;
+}
+
+/*
+ * Marks the element with an auto direction that an element's change reaches (the nearest one above it, when no element between
+ * has a direction of its own) for a new style; its descendants too when a selector asks for the directionality (subtree).
+ */
+static void
+cascade_auto_direction_mark(
+	struct dom_element *element,
+	int subtree)
+{
+	struct dom_node *node;
+	int state;
+
+	for (node = &element->node; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+		state = cascade_dir_state((const struct dom_element *)node);
+		if (state == CASCADE_DIR_AUTO) {
+			dom_changes_mark_style(node, subtree ? DOM_CHANGED_STYLE_SUBTREE : DOM_CHANGED_STYLE);
+			return;
+		}
+		if (cascade_direction_skips((const struct dom_element *)node))
+			return;
+	}
+}
+
+/*
+ * The directionality :dir() reads: the element's own dir, the first strong character of its text when auto, a telephone input
+ * left to right, otherwise that of its parent element (the host above a shadow tree); left to right at the top.
+ */
+static int
+cascade_directionality(
+	const struct dom_element *element)
+{
+	const struct dom_node *parent;
+	const struct vm_string *type;
+	int state;
+
+	for (;;) {
+		state = cascade_dir_state(element);
+		if (state == CASCADE_DIR_LTR || state == CASCADE_DIR_RTL)
+			return state;
+		if (state == CASCADE_DIR_AUTO)
+			return cascade_auto_direction(element);
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT) {
+			type = dom_attribute_ascii(element, "type");
+			if (type != NULL && cascade_ascii_is(type, "tel"))
+				return CASCADE_DIR_LTR;
+		}
+		parent = element->node.parent;
+		if (parent != NULL && parent->type != DOM_ELEMENT && dom_shadow_host(parent) != NULL)
+			parent = &dom_shadow_host(parent)->node;
+		if (parent == NULL || parent->type != DOM_ELEMENT)
+			return CASCADE_DIR_LTR;
+		element = (const struct dom_element *)parent;
+	}
+}
+
 /*
  * Adds the common HTML presentational hints as author declarations of
  * specificity zero.  They therefore win over the user agent sheet and lose
@@ -5907,6 +6098,33 @@ cascade_presentational(
 		if (error == 0 && value != NULL)
 			error = cascade_hint_svg_length(&units, "height", value);
 	}
+
+	/* The geometry attributes of the SVG elements that have them (a bare number is in pixels). */
+	if (error == 0 && element->ns == DOM_NS_SVG && element->local_name != NULL) {
+		for (index = 0; error == 0 && index < sizeof(cascade_svg_geometries) / sizeof(cascade_svg_geometries[0]); index++) {
+			if (!vm_string_equal_ascii(element->local_name, cascade_svg_geometries[index].element))
+				continue;
+			for (hint = 0; error == 0 && hint < 4 && cascade_svg_geometries[index].attributes[hint] != NULL; hint++) {
+				value = dom_attribute_ascii(element, cascade_svg_geometries[index].attributes[hint]);
+				if (value == NULL)
+					continue;
+
+				/* A radius attribute that is no length (auto too) is zero: the length that follows it replaces the zero when it is one. */
+				if (cascade_svg_geometries[index].attributes[hint][0] == 'r' && cascade_svg_geometries[index].attributes[hint][1] != '\0') {
+					error = cascade_hint_ascii(&units, cascade_svg_geometries[index].attributes[hint]);
+					if (error == 0)
+						error = cascade_hint_ascii(&units, ":0px;");
+					if (error != 0 || cascade_hint_equal(value, "auto"))
+						continue;
+				}
+				error = cascade_hint_svg_length(&units, cascade_svg_geometries[index].attributes[hint], value);
+			}
+		}
+	}
+
+	/* A dir=auto element, or a bdi, takes the direction of its first strong character. */
+	if (error == 0 && cascade_dir_state(element) == CASCADE_DIR_AUTO)
+		error = cascade_hint_ascii(&units, cascade_auto_direction(element) == CASCADE_DIR_RTL ? "direction:rtl;" : "direction:ltr;");
 
 	/* A MathML element's dir attribute is a presentational hint that sets its direction. */
 	if (error == 0 && element->ns == DOM_NS_MATHML) {
@@ -11178,6 +11396,8 @@ cascade_pseudo_class(
 		/* The nearest declared language controls both this element and its descendants. */
 		matches = cascade_language(element, simple->value);
 		return matches;
+	case CSS_PSEUDO_DIR:
+		return simple->nth_a != CASCADE_DIR_NONE && cascade_directionality(element) == simple->nth_a;
 	case CSS_PSEUDO_EMPTY:
 		/* Elements and text containing any data prevent structural emptiness. */
 		for (child = element->node.first_child; child != NULL; child = child->next) {
@@ -12343,10 +12563,19 @@ css_engine_change_scope(
 {
 	unsigned scope;
 	int generated;
+	int dirsub;
 
 	/* A change of what a key holds: the entries of the shared styles and the tokens made before may stand for nothing now. */
 	if (cascade_share_change_reaches(engine, element, kind, attribute))
 		engine->share_epoch++;
+
+	/* A text or a child that changes the first strong character of an auto direction, or a dir that an element gains or loses. */
+	dirsub = (cascade_features(engine) & CASCADE_FEATURE_DIR) != 0U;
+	if (kind == DOM_CHANGE_TEXT || kind == DOM_CHANGE_CHILDREN)
+		cascade_auto_direction_mark(element, dirsub);
+	else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "dir")) &&
+	    element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT)
+		cascade_auto_direction_mark((struct dom_element *)element->node.parent, dirsub);
 
 	/* Told before anything else is, so that no early answer leaves it out. */
 	scope = cascade_change_scope(engine, element, kind, attribute, child, old_value);
@@ -14016,14 +14245,21 @@ cascade_share_hint_named(
 	const struct dom_attribute *attribute)
 {
 	static const char *const names[] = { "width", "height", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 
 	/* Only an attribute in no namespace makes a hint. */
 	if (attribute->ns != DOM_NS_NONE)
 		return 0;
-	if (element->ns == DOM_NS_SVG)
+	if (element->ns == DOM_NS_SVG) {
+		/* The geometry attributes are hints too (by name only: a name no element maps only splits the key). */
+		for (at = 0; at < sizeof(geometry) / sizeof(geometry[0]); at++) {
+			if (vm_string_equal_ascii(attribute->name, geometry[at]))
+				return 1;
+		}
 		return cascade_svg_hint_of(attribute->name) >= 0 || (element->tag == DOM_TAG_SVG &&
 		    (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")));
+	}
 	if (element->ns == DOM_NS_MATHML)
 		return vm_string_equal_ascii(attribute->name, "dir");
 	if (element->ns != DOM_NS_HTML)
@@ -14152,6 +14388,10 @@ cascade_share_begin(
 
 	/* Its own language. */
 	if (!share->refused && cascade_language_declared(element) != NULL)
+		share->refused = 1;
+
+	/* Its direction follows its text, which no key holds. */
+	if (!share->refused && cascade_dir_state(element) == CASCADE_DIR_AUTO)
 		share->refused = 1;
 
 	/*
@@ -15278,6 +15518,10 @@ cascade_margin_property(
 		return vertical ? CSS_PROP_MIN_WIDTH : CSS_PROP_MIN_HEIGHT;
 	if (property == CSS_PROP_MAX_BLOCK_SIZE)
 		return vertical ? CSS_PROP_MAX_WIDTH : CSS_PROP_MAX_HEIGHT;
+	if (property == CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE)
+		return vertical ? CSS_PROP_CONTAIN_INTRINSIC_HEIGHT : CSS_PROP_CONTAIN_INTRINSIC_WIDTH;
+	if (property == CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE)
+		return vertical ? CSS_PROP_CONTAIN_INTRINSIC_WIDTH : CSS_PROP_CONTAIN_INTRINSIC_HEIGHT;
 
 	/* The flow-relative corner radii: the corner the block and inline sides name (the axes swap in a vertical mode). */
 	if (property >= CSS_PROP_RADIUS_START_START_X && property <= CSS_PROP_RADIUS_END_START_Y) {
@@ -15514,6 +15758,8 @@ cascade_apply(
 			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = 3.0f * engine->work.zoom_eff;
 		if (property == CSS_PROP_OUTLINE_WIDTH)
 			style->outline_width = 3.0f * engine->work.zoom_eff;
+		if (property == CSS_PROP_COLUMN_RULE_WIDTH)
+			style->column_rule_width = 3.0f * engine->work.zoom_eff;
 
 		/* The initial family is the UA's default, the serif generic. */
 		if (property == CSS_PROP_FONT_FAMILY) {
@@ -16362,13 +16608,42 @@ cascade_apply(
 	case CSS_PROP_SCROLL_MARGIN_BOTTOM:
 	case CSS_PROP_SCROLL_MARGIN_LEFT:
 		/* Kept as it is written: other browsers do not hold it to the range of a length. */
-		style->scroll_margin[property - CSS_PROP_SCROLL_MARGIN_TOP] = cascade_length_unheld(engine, value, style->font_size).value;
+		length = cascade_length_unheld(engine, value, style->font_size);
+		style->scroll_margin[property - CSS_PROP_SCROLL_MARGIN_TOP] = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 		break;
 	case CSS_PROP_SCROLL_PADDING_TOP:
 	case CSS_PROP_SCROLL_PADDING_RIGHT:
 	case CSS_PROP_SCROLL_PADDING_BOTTOM:
 	case CSS_PROP_SCROLL_PADDING_LEFT:
 		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		break;
+	case CSS_PROP_COLUMN_RULE_WIDTH:
+		/* The width with the zoom applied is held to 65535, as a border's is by other browsers; a none style does not zero it. */
+		style->column_rule_width = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
+		if (style->column_rule_width > 65535.0f)
+			style->column_rule_width = 65535.0f;
+		break;
+	case CSS_PROP_COLUMN_RULE_STYLE:
+		style->column_rule_style = value->keyword;
+		break;
+	case CSS_PROP_COLUMN_RULE_COLOR:
+		style->column_rule_color = value->color;
+		break;
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
+		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = (uint8_t)(value->integer != 0);
+		break;
+	case CSS_PROP_SVG_X:
+	case CSS_PROP_SVG_Y:
+	case CSS_PROP_SVG_CX:
+	case CSS_PROP_SVG_CY:
+		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_SVG_R:
+	case CSS_PROP_SVG_RX:
+	case CSS_PROP_SVG_RY:
+		style->svg_geometry[property - CSS_PROP_SVG_X] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = cascade_nonnegative(cascade_length_unheld(engine, value, style->font_size));
@@ -16710,6 +16985,29 @@ cascade_inherit(
 	case CSS_PROP_SCROLL_PADDING_BOTTOM:
 	case CSS_PROP_SCROLL_PADDING_LEFT:
 		style->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP] = parent->scroll_padding[property - CSS_PROP_SCROLL_PADDING_TOP];
+		break;
+	case CSS_PROP_COLUMN_RULE_WIDTH:
+		style->column_rule_width = parent->column_rule_width;
+		break;
+	case CSS_PROP_COLUMN_RULE_STYLE:
+		style->column_rule_style = parent->column_rule_style;
+		break;
+	case CSS_PROP_COLUMN_RULE_COLOR:
+		style->column_rule_color = (parent->current_colors & (1U << 9)) != 0U ? CSS_CURRENT_COLOR : parent->column_rule_color;
+		break;
+	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
+	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
+		style->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
+		style->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH] = parent->contain_intrinsic_auto[property - CSS_PROP_CONTAIN_INTRINSIC_WIDTH];
+		break;
+	case CSS_PROP_SVG_X:
+	case CSS_PROP_SVG_Y:
+	case CSS_PROP_SVG_CX:
+	case CSS_PROP_SVG_CY:
+	case CSS_PROP_SVG_R:
+	case CSS_PROP_SVG_RX:
+	case CSS_PROP_SVG_RY:
+		style->svg_geometry[property - CSS_PROP_SVG_X] = parent->svg_geometry[property - CSS_PROP_SVG_X];
 		break;
 	case CSS_PROP_PERSPECTIVE:
 		style->perspective = parent->perspective;
@@ -19187,12 +19485,14 @@ cascade_animation_compose(
 	(void)cascade_length_add(below, length);
 }
 
-/* Adds a length under another to it (pixels and percentages; a percentage keeps the pixels in its offset).  Returns 0, changing nothing, for others. */
+/* Adds a length under another to it (pixels, percentages and kept calculations; a percentage keeps the pixels in its offset).  Returns 0, changing nothing, for others. */
 static int
 cascade_length_add(
 	const struct css_length *below,
 	struct css_length *length)
 {
+	if (below->unit == CSS_UNIT_CALC || below->unit == CSS_UNIT_CALC_MIX || length->unit == CSS_UNIT_CALC || length->unit == CSS_UNIT_CALC_MIX)
+		return css_length_add_kept(below, length, 0);
 	if ((below->unit != CSS_UNIT_PX && below->unit != CSS_UNIT_PERCENT) || (length->unit != CSS_UNIT_PX && length->unit != CSS_UNIT_PERCENT))
 		return 0;
 	if (below->unit == length->unit) {
@@ -19211,7 +19511,7 @@ cascade_length_add(
 	return 1;
 }
 
-/* Mixes two lengths of pixels or percentages at a share (a pixel length and a percentage mix as a percentage with the pixels in the offset).  Returns 0, writing nothing, for others. */
+/* Mixes two lengths of pixels, percentages or kept calculations at a share (a pixel length and a percentage mix as a percentage with the pixels in the offset).  Returns 0, writing nothing, for others. */
 static int
 cascade_length_mix(
 	const struct css_length *a,
@@ -19226,6 +19526,8 @@ cascade_length_mix(
 	float pixels_a;
 	float pixels_b;
 
+	if (a->unit == CSS_UNIT_CALC || a->unit == CSS_UNIT_CALC_MIX || b->unit == CSS_UNIT_CALC || b->unit == CSS_UNIT_CALC_MIX)
+		return css_length_mix_kept(a, b, share, nonnegative, 0, out);
 	if ((a->unit != CSS_UNIT_PX && a->unit != CSS_UNIT_PERCENT) || (b->unit != CSS_UNIT_PX && b->unit != CSS_UNIT_PERCENT))
 		return 0;
 	if (a->unit == b->unit) {
@@ -21149,6 +21451,58 @@ cascade_shape_edges(
 	}
 }
 
+/* Computes the lengths of a declared shape()'s commands and keeps them in the engine's arena; NULL when they cannot be kept. */
+static const struct css_shape_command *
+cascade_shape_commands(
+	struct css_engine *engine,
+	const struct css_declared_shape *declared,
+	float font_size)
+{
+	const struct css_declared_shape_command *from;
+	struct css_shape_command *commands;
+	struct css_shape_command *to;
+	const struct css_shape_command *kept;
+	unsigned index;
+	unsigned control;
+	unsigned axis;
+
+	/* The commands, zeroed (the padding too, for the comparison of kept copies). */
+	commands = calloc(declared->command_count, sizeof(*commands));
+	if (commands == NULL)
+		return NULL;
+	for (index = 0; index < declared->command_count; index++) {
+		from = &declared->commands[index];
+		to = &commands[index];
+		to->kind = from->kind;
+		to->by = from->by;
+		to->controls = from->controls;
+		to->radii = from->radii;
+		to->sweep = from->sweep;
+		to->large = from->large;
+		to->rotate = from->rotate;
+
+		/* The end point (hline and vline use the first length alone). */
+		if (from->kind != CSS_SHAPE_CLOSE)
+			to->point[0] = cascade_length(engine, &from->point[0], font_size);
+		if (from->kind != CSS_SHAPE_CLOSE && from->kind != CSS_SHAPE_HLINE && from->kind != CSS_SHAPE_VLINE)
+			to->point[1] = cascade_length(engine, &from->point[1], font_size);
+
+		/* The control points and where each is from. */
+		for (control = 0; control < from->controls; control++) {
+			to->anchor[control] = from->anchor[control];
+			for (axis = 0; axis < 2U; axis++)
+				to->control[control][axis] = cascade_length(engine, &from->control[control][axis], font_size);
+		}
+
+		/* The radii of an arc. */
+		for (axis = 0; axis < from->radii; axis++)
+			to->radius[axis] = cascade_length(engine, &from->radius[axis], font_size);
+	}
+	kept = cascade_keep(engine, commands, declared->command_count * sizeof(*commands));
+	free(commands);
+	return kept;
+}
+
 /* Keeps a declared shape in the engine's arena with its lengths computed; the engine keeps one copy of each different shape. */
 static const struct css_shape *
 cascade_shape(
@@ -21206,6 +21560,17 @@ cascade_shape(
 		made->points = cascade_keep(engine, points, declared->point_count * sizeof(*points));
 		free(points);
 		if (made->points == NULL)
+			return NULL;
+	}
+
+	/* The path of shape(): its start and its commands, kept apart from the shape (a shape that cannot keep them is none). */
+	if (declared->kind == CSS_SHAPE_PATH) {
+		made->evenodd = declared->evenodd;
+		made->from[0] = cascade_length(engine, &declared->from[0], font_size);
+		made->from[1] = cascade_length(engine, &declared->from[1], font_size);
+		made->command_count = declared->command_count;
+		made->commands = cascade_shape_commands(engine, declared, font_size);
+		if (made->commands == NULL)
 			return NULL;
 	}
 
@@ -24183,6 +24548,10 @@ cascade_attribute_scope(
 	if (cascade_attribute_reaches(element, attribute))
 		return 1;
 
+	/* The directionality :dir() reads goes down from a dir attribute. */
+	if ((features & CASCADE_FEATURE_DIR) != 0U && vm_string_equal_ascii(attribute, "dir"))
+		return 1;
+
 	/* The attribute's name as the selectors have it (folded); none: no attribute selector names it. */
 	if (cascade_folded_atom(engine, attribute, &name) != 0)
 		return 1;
@@ -24304,7 +24673,7 @@ cascade_attribute_pseudos(
 		{ "selected", (uint64_t)1 << CSS_PSEUDO_CHECKED },
 		{ "checked", (uint64_t)1 << CSS_PSEUDO_CHECKED },
 		{ "type", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) |
-		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
+		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) },
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "value", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
 		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) },

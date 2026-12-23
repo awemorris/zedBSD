@@ -84,7 +84,8 @@ enum directive_kind {
 	DIRECTIVE_PRAGMA,
 	DIRECTIVE_ELIFDEF,
 	DIRECTIVE_ELIFNDEF,
-	DIRECTIVE_EMBED
+	DIRECTIVE_EMBED,
+	DIRECTIVE_IDENT
 };
 
 /*
@@ -167,6 +168,8 @@ static const struct directive_name directive_names[] = {
 	{ "elifdef", DIRECTIVE_ELIFDEF, PP_STD_C23 },
 	{ "elifndef", DIRECTIVE_ELIFNDEF, PP_STD_C23 },
 	{ "embed", DIRECTIVE_EMBED, PP_STD_C23 },
+	{ "ident", DIRECTIVE_IDENT, PP_STD_C89 },
+	{ "sccs", DIRECTIVE_IDENT, PP_STD_C89 },
 	{ NULL, DIRECTIVE_UNKNOWN, PP_STD_C89 }
 };
 
@@ -580,6 +583,8 @@ static void directive_endif(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_line(struct pp_state *pp, const struct zc_loc *loc, int from_marker);
 static void directive_error(struct pp_state *pp, const struct zc_loc *loc);
 static void directive_pragma(struct pp_state *pp, const struct zc_loc *loc);
+static void directive_ident(struct pp_state *pp, const struct zc_loc *loc, const char *name, int expand);
+static void keep_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_buf *text);
 static int collect_line(struct pp_state *pp, struct zc_vec *tokens);
 static int skipping(const struct pp_state *pp);
 static int open_include(struct pp_state *pp, const char *name, int angled, size_t start, const struct zc_loc *loc);
@@ -893,8 +898,10 @@ pp_next(
 	for (;;) {
 		found = pp_read_raw(pp, token);
 
-		/* The changes of file met so far come before this token; a lookahead for a macro's parenthesis may meet more after it. */
-		pp->file_changes_before = pp->file_changes.count;
+		/* The changes of file met so far come before this token, but those a lookahead met after a token it put back; a lookahead for a macro's parenthesis may meet more after it. */
+		pp->file_changes_before = 0;
+		if (pp->raw_changes_after < pp->file_changes.count)
+			pp->file_changes_before = pp->file_changes.count - pp->raw_changes_after;
 
 		/* Reports an error that stopped the run while the token was read. */
 		if (pp->stopped)
@@ -1093,6 +1100,9 @@ pp_read_raw(
 	int hash;
 	int found;
 
+	/* A token of a file comes after every change of file met so far. */
+	pp->raw_changes_after = 0;
+
 	for (;;) {
 		/* Reads pushed tokens first, dropping each context once it is used up. */
 		while (pp->contexts != NULL) {
@@ -1101,6 +1111,7 @@ pp_read_raw(
 				pushed = zc_vec_at(&context->tokens, context->position);
 				*token = *pushed;
 				context->position++;
+				pp->raw_changes_after = context->changes_after;
 				return 1;
 			}
 
@@ -1135,6 +1146,10 @@ pp_read_raw(
 			if (lexed > 0) {
 				/* A '#' that starts a line begins a directive, which leaves no token. */
 				hash = is_hash(token);
+
+				/* In preprocessed input a '#' after white space is text: the output writes a '#' that a macro made so. */
+				if (pp->options->preprocessed != 0 && (token->flags & PP_TOKEN_LEADING_SPACE) != 0)
+					hash = 0;
 				if (hash && (token->flags & PP_TOKEN_LINE_START) != 0) {
 					read_directive(pp, token);
 				} else {
@@ -1195,6 +1210,20 @@ pp_unread(
 	const struct pp_token *tokens,
 	size_t count)
 {
+	pp_unread_after(pp, tokens, count, 0);
+}
+
+/*
+ * Pushes tokens to be read again before anything else, which were read
+ * before the last changes_after changes of file that are still to be written.
+ */
+void
+pp_unread_after(
+	struct pp_state *pp,
+	const struct pp_token *tokens,
+	size_t count,
+	size_t changes_after)
+{
 	struct pp_context *context;
 	struct pp_token *copy;
 	size_t index;
@@ -1203,6 +1232,7 @@ pp_unread(
 	context = zc_xmalloc(sizeof(*context));
 	zc_vec_init(&context->tokens, sizeof(struct pp_token));
 	context->position = 0;
+	context->changes_after = changes_after;
 	for (index = 0; index < count; index++) {
 		copy = zc_vec_push(&context->tokens);
 		*copy = tokens[index];
@@ -1451,7 +1481,7 @@ read_directive(
 	if (status <= 0)
 		return 0;
 
-	/* Preprocessed input has only line markers and #pragma. */
+	/* Preprocessed input has only line markers, #pragma, #ident, and the #define and #undef lines that -dD keeps. */
 	if (pp->options->preprocessed != 0 && is_skipped == 0) {
 		kind = find_directive(&name, pp->options->standard);
 		if (name.kind == PP_TOKEN_PP_NUMBER) {
@@ -1460,6 +1490,11 @@ read_directive(
 			directive_line(pp, &loc, 1);
 		} else if (kind == DIRECTIVE_PRAGMA) {
 			directive_pragma(pp, &loc);
+		} else if (kind == DIRECTIVE_IDENT) {
+			directive_ident(pp, &loc, name.spelling, 0);
+		} else if (kind == DIRECTIVE_DEFINE || kind == DIRECTIVE_UNDEF) {
+			/* No macro is expanded again, so the definition is dropped. */
+			pp_lex_skip_line(pp, source);
 		} else {
 			zc_error(pp->diag, &loc, "preprocessing directive in preprocessed input");
 			pp_lex_skip_line(pp, source);
@@ -1550,6 +1585,9 @@ read_directive(
 	case DIRECTIVE_PRAGMA:
 		directive_pragma(pp, &loc);
 		break;
+	case DIRECTIVE_IDENT:
+		directive_ident(pp, &loc, name.spelling, 1);
+		break;
 	default:
 		zc_internal_error(__FILE__, __LINE__, "unknown directive kind");
 		break;
@@ -1632,6 +1670,9 @@ directive_include(
 	name = NULL;
 	angled = 0;
 	directive = (next != 0) ? "include_next" : "include";
+
+	/* Ends the search for the '(' of a function-like macro named before the line, even when no file is read; the file is preprocessed on its own. */
+	pp->file_crossings++;
 
 	/* #include_next is an extension of the language; in the main file it searches from the start, as #include does. */
 	start = 0;
@@ -2062,7 +2103,6 @@ directive_pragma(
 	const struct zc_loc *loc)
 {
 	struct pp_source *source;
-	struct pp_token pragma;
 	struct zc_vec line;
 	struct zc_buf text;
 	const struct pp_token *tokens;
@@ -2093,15 +2133,7 @@ directive_pragma(
 		zc_buf_init(&text);
 		zc_buf_puts(&text, "#pragma");
 		append_tokens(&text, line.items, line.count);
-
-		memset(&pragma, 0, sizeof(pragma));
-		pragma.kind = PP_TOKEN_OTHER;
-		pragma.spelling = pp_intern(pp, (const char *)text.data, text.length);
-		pragma.length = text.length;
-		pragma.loc = *loc;
-		pragma.flags = PP_TOKEN_LINE_START | PP_TOKEN_PRAGMA;
-		pragma.depth = source->depth;
-		pp_unread(pp, &pragma, 1);
+		keep_line(pp, loc, &text);
 		zc_buf_free(&text);
 	} else if (class == PRAGMA_OTHER) {
 		/* Drops the line, saying so when asked to. */
@@ -2109,6 +2141,91 @@ directive_pragma(
 	}
 
 	zc_vec_free(&line);
+}
+
+/*
+ * Pushes a whole directive line, as text, to be returned only to the reader
+ * that writes the preprocessed output (keep_pragmas).
+ */
+static void
+keep_line(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	struct zc_buf *text)
+{
+	struct pp_token kept;
+
+	memset(&kept, 0, sizeof(kept));
+	kept.kind = PP_TOKEN_OTHER;
+	kept.spelling = pp_intern(pp, (const char *)text->data, text->length);
+	kept.length = text->length;
+	kept.loc = *loc;
+	kept.flags = PP_TOKEN_LINE_START | PP_TOKEN_PRAGMA;
+	kept.depth = pp->source->depth;
+	pp_unread(pp, &kept, 1);
+}
+
+/*
+ * Carries out #ident and #sccs, an extension: the operand, macro-expanded
+ * unless the input is preprocessed, must be a string literal without a
+ * prefix.  The line is kept as "#ident" and the string for -E output, and
+ * otherwise has no effect.
+ */
+static void
+directive_ident(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	const char *name,
+	int expand)
+{
+	struct zc_vec line;
+	struct zc_vec expanded;
+	struct zc_buf text;
+	const struct pp_token *tokens;
+	size_t count;
+	int status;
+
+	/* The directive is an extension of the language. */
+	if (pp->options->pedantic != 0 && pp->source->system == 0) {
+		if (pp->options->pedantic_errors != 0)
+			zc_error(pp->diag, loc, "#%s is an extension", name);
+		else
+			zc_warning(pp->diag, loc, "#%s is an extension", name);
+	}
+
+	/* Collects the line and expands it, as #line does. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	zc_vec_init(&expanded, sizeof(struct pp_token));
+	collect_line(pp, &line);
+	tokens = line.items;
+	count = line.count;
+	status = 0;
+	if (expand != 0) {
+		status = pp_expand_line(pp, line.items, line.count, &expanded);
+		tokens = expanded.items;
+		count = expanded.count;
+	}
+
+	if (status < 0) {
+		/* The expansion has already reported its error. */
+	} else if (count == 0 || tokens[0].kind != PP_TOKEN_STRING_LITERAL || tokens[0].spelling[0] != '"') {
+		zc_error(pp->diag, loc, "invalid #%s directive", name);
+	} else {
+		if (count > 1)
+			zc_warning(pp->diag, &tokens[1].loc, "extra tokens at end of #%s directive", name);
+
+		/* Keeps the line, with only the string, for the preprocessed output. */
+		if (pp->keep_pragmas != 0) {
+			zc_buf_init(&text);
+			zc_buf_puts(&text, "#ident ");
+			zc_buf_append(&text, tokens[0].spelling, tokens[0].length);
+			keep_line(pp, loc, &text);
+			zc_buf_free(&text);
+		}
+	}
+
+	zc_vec_free(&line);
+	zc_vec_free(&expanded);
 }
 
 /*
@@ -2733,10 +2850,11 @@ pop_source(
 		zc_hash_put(&pp->guard_macros, source->path, strlen(source->path), slot);
 	}
 
-	/* Returns to the file that included it; leaving a file whose text is dropped is no change of the output's file. */
+	/* Returns to the file that included it, which ends the search for the '(' of a macro named in the file left; leaving a file whose text is dropped is no change of the output's file. */
 	dropped = source->drop_text;
 	pp->source = source->parent;
 	pp_source_free(source);
+	pp->file_crossings++;
 	if (pp->keep_file_changes != 0 && pp->source != NULL && dropped == 0) {
 		struct pp_file_change *change;
 		struct zc_loc back;

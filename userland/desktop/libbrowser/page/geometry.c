@@ -139,6 +139,7 @@ static int geometry_child_tree(struct page *page, struct bind_window *window, st
 static int geometry_child_lend(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease);
 static int geometry_child_kept(const struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 static void geometry_child_return(struct page *page, struct geometry_child_lease *lease);
+static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
 static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
@@ -152,6 +153,7 @@ static const struct layout_box *geometry_first_box(struct page *page, const stru
 static int geometry_skipped(struct page *page, struct dom_node *node);
 static const struct layout_tree *geometry_unskipped_tree(struct page *page);
 static const struct layout_box *geometry_unskipped_lookup(void *context, const struct dom_node *node);
+static const struct layout_box *geometry_unskipped_box(struct page *page, const struct dom_node *node);
 static int geometry_own_place(const struct layout_box *box);
 static void geometry_edges(const struct layout_box *box, layout_unit margin[4], layout_unit padding[4]);
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
@@ -159,9 +161,10 @@ static void geometry_scale_rect(const struct layout_box *box, struct layout_rect
 static void geometry_offset_lines(const struct layout_tree *tree, const struct layout_box *first, const struct dom_node *node, struct bind_rect *offset);
 static const struct layout_box *geometry_box_lookup(void *context, const struct dom_node *node);
 static int geometry_index(struct page *page);
+static int geometry_index_make(const struct layout_tree *tree, struct page_box_slot **slots, size_t *capacity);
 static size_t geometry_count_boxes(const struct layout_box *box, int depth);
-static void geometry_index_boxes(struct page *page, const struct layout_box *box, int depth);
-static size_t geometry_slot_of(const struct page *page, const struct dom_node *node);
+static void geometry_index_boxes(struct page_box_slot *slots, size_t capacity, const struct layout_box *box, int depth);
+static size_t geometry_slot_of(const struct page_box_slot *slots, size_t capacity, const struct dom_node *node);
 static int geometry_cascade(struct page *page, struct dom_element *element, struct css_style *style, int *bound);
 static int geometry_computed_style(struct page *page, struct dom_element *element, struct css_style *style);
 static int geometry_hidden(struct page *page, struct dom_node *node);
@@ -310,7 +313,7 @@ geometry_node_box(
 	/* A node in skipped content is measured in the layout that has its content made. */
 	if (first == NULL && geometry_skipped(page, node)) {
 		tree = geometry_unskipped_tree(page);
-		first = tree != NULL ? layout_box_of(tree, node) : NULL;
+		first = tree != NULL ? geometry_unskipped_box(page, node) : NULL;
 		if (first != NULL)
 			return geometry_tree_box(tree, first, node, box, scroll);
 	}
@@ -582,7 +585,7 @@ geometry_seen_step(
 			seen->any = 0;
 			return;
 		}
-		first = layout_box_of(local.tree, &element->node);
+		first = geometry_lease_box(page, &local, &element->node);
 		sx = parent->scroll_x * zoom;
 		sy = parent->scroll_y * zoom;
 	}
@@ -866,7 +869,7 @@ page_intersections(
 	dead = 0;
 	if (root != NULL && root->type == DOM_ELEMENT) {
 		if (root->document == document)
-			root_box = child ? layout_box_of(tree, root) : geometry_first_box(page, root);
+			root_box = child ? geometry_lease_box(page, &local, root) : geometry_first_box(page, root);
 		if (root_box != NULL && root_box->kind == LAYOUT_BLOCK) {
 			geometry_edges_of(root_box, layout_clips(root_box), rr);
 		} else if (!geometry_list_inner(tree, root_box, root, rr)) {
@@ -897,7 +900,7 @@ page_intersections(
 		first = firsts[index];
 		select = first == NULL && node->document == document ? geometry_list_select(node) : NULL;
 		if (select != NULL)
-			first = child ? layout_box_of(tree, select) : geometry_first_box(page, select);
+			first = child ? geometry_lease_box(page, &local, select) : geometry_first_box(page, select);
 		if (first == NULL || node->document != document || !dom_is_connected(node))
 			continue;
 
@@ -995,7 +998,7 @@ page_node_rects(
 	tree = &page->layout;
 	if (first == NULL && geometry_skipped(page, node)) {
 		tree = geometry_unskipped_tree(page);
-		first = tree != NULL ? layout_box_of(tree, node) : NULL;
+		first = tree != NULL ? geometry_unskipped_box(page, node) : NULL;
 	}
 	if (first == NULL || first->kind == LAYOUT_REPLACED || geometry_own_place(first))
 		return 0;
@@ -1132,7 +1135,7 @@ page_text_rects(
 		tree = geometry_unskipped_tree(page);
 		if (tree != NULL) {
 			find.lookup = geometry_unskipped_lookup;
-			find.context = (void *)tree;
+			find.context = page;
 			found = layout_text_rects(tree, &find, node, start, end, lines, max);
 		}
 	}
@@ -2869,11 +2872,11 @@ geometry_child_box(
 			goto release_roots;
 
 		/* Copies actual child bounds before giving the layout back. */
-		first = layout_box_of(lease.tree, node);
+		first = geometry_lease_box(page, &lease, node);
 
 		/* An option or optgroup of a list box stands for the row drawn for it, as in the page's own document. */
 		select = first == NULL ? geometry_list_select(node) : NULL;
-		if (select != NULL && geometry_list_row(lease.tree, layout_box_of(lease.tree, select), select, node, box)) {
+		if (select != NULL && geometry_list_row(lease.tree, geometry_lease_box(page, &lease, select), select, node, box)) {
 			geometry_child_return(page, &lease);
 			found = 1;
 			goto release_roots;
@@ -3017,8 +3020,7 @@ geometry_child_lend(
 	/* The page keeps it, unless a reader holds the one kept, or the document is of another heap (the page cannot keep it alive). */
 	if (page->child_tree_readers != 0 || document->heap != page->heap)
 		return 0;
-	if (page->child_tree_on)
-		layout_release(&page->child_tree);
+	page_child_tree_release(page);
 	page->child_tree = lease->own;
 	memset(&lease->own, 0, sizeof(lease->own));
 	page->child_tree_on = 1;
@@ -3078,7 +3080,7 @@ page_child_tree_take(
 	*tree = page->child_tree;
 	memset(&page->child_tree, 0, sizeof(page->child_tree));
 	page->child_tree_on = 0;
-	page->child_tree_document = NULL;
+	page_child_tree_release(page);
 	return 1;
 }
 
@@ -3094,9 +3096,21 @@ page_child_tree_settle(
 		return;
 	if (document != NULL && document->view != NULL && bind_window_child_document(document->view) == document)
 		return;
-	layout_release(&page->child_tree);
+	page_child_tree_release(page);
+}
+
+/* Lets go of the layout the page keeps of a frame's document, and of the index of its boxes. */
+void
+page_child_tree_release(
+	struct page *page)
+{
+	if (page->child_tree_on)
+		layout_release(&page->child_tree);
 	page->child_tree_on = 0;
 	page->child_tree_document = NULL;
+	free(page->child_tree_index);
+	page->child_tree_index = NULL;
+	page->child_tree_index_capacity = 0;
 }
 
 /* Gives back a layout geometry_child_lend lent (one of the reader's own goes, a frame's is let go of). */
@@ -3114,6 +3128,27 @@ geometry_child_return(
 	lease->tree = NULL;
 	lease->frame = NULL;
 	lease->kept = 0;
+}
+
+/*
+ * Finds a node's first box (in tree order) in a layout geometry_child_lend lent: in the one the page keeps through the
+ * index of its boxes, made when it is first asked; in a reader's own, or without memory for the index, by searching it.
+ */
+static const struct layout_box *
+geometry_lease_box(
+	struct page *page,
+	const struct geometry_child_lease *lease,
+	const struct dom_node *node)
+{
+	size_t slot;
+
+	if (!lease->kept)
+		return layout_box_of(lease->tree, node);
+	if (page->child_tree_index == NULL &&
+	    geometry_index_make(&page->child_tree, &page->child_tree_index, &page->child_tree_index_capacity) != 0)
+		return layout_box_of(&page->child_tree, node);
+	slot = geometry_slot_of(page->child_tree_index, page->child_tree_index_capacity, node);
+	return page->child_tree_index[slot].box;
 }
 
 /*
@@ -3228,7 +3263,7 @@ geometry_first_box(
 	}
 
 	/* Reads the node's indexed first box, or its empty slot. */
-	slot = geometry_slot_of(page, node);
+	slot = geometry_slot_of(page->box_index, page->box_index_capacity, node);
 	box = page->box_index[slot].box;
 	if (box == NULL)
 		return NULL;
@@ -3246,13 +3281,44 @@ geometry_box_lookup(
 	return geometry_first_box(context, node);
 }
 
-/* Finds a node's box in the layout that has the content of the skipped boxes made, which is the context. */
+/* Finds a node's box in the layout that has the content of the skipped boxes made, of the page that is the context. */
 static const struct layout_box *
 geometry_unskipped_lookup(
 	void *context,
 	const struct dom_node *node)
 {
-	return layout_box_of(context, node);
+	return geometry_unskipped_box(context, node);
+}
+
+/*
+ * Finds a node's first box (in tree order) in the page's layout that has the content of the skipped boxes made, which the
+ * page has, through the index of its boxes, made when it is first asked; without memory for the index the layout is searched.
+ */
+static const struct layout_box *
+geometry_unskipped_box(
+	struct page *page,
+	const struct dom_node *node)
+{
+	size_t slot;
+
+	if (page->unskipped_index == NULL &&
+	    geometry_index_make(&page->unskipped_tree, &page->unskipped_index, &page->unskipped_index_capacity) != 0)
+		return layout_box_of(&page->unskipped_tree, node);
+	slot = geometry_slot_of(page->unskipped_index, page->unskipped_index_capacity, node);
+	return page->unskipped_index[slot].box;
+}
+
+/* Lets go of the page's layout that has the content of the skipped boxes made, and of the index of its boxes. */
+void
+page_unskipped_release(
+	struct page *page)
+{
+	if (page->unskipped_on)
+		layout_release(&page->unskipped_tree);
+	page->unskipped_on = 0;
+	free(page->unskipped_index);
+	page->unskipped_index = NULL;
+	page->unskipped_index_capacity = 0;
 }
 
 /*
@@ -3321,10 +3387,7 @@ geometry_unskipped_tree(
 	    page->unskipped_images == images && page->unskipped_images_whole == images_whole && page->unskipped_fonts == fonts &&
 	    page->unskipped_width == width && page->unskipped_height == height)
 		return &page->unskipped_tree;
-	if (page->unskipped_on) {
-		layout_release(&page->unskipped_tree);
-		page->unskipped_on = 0;
-	}
+	page_unskipped_release(page);
 	if (page_lend_layout_unskipped(page, &page->unskipped_tree) != 0)
 		return NULL;
 	page->unskipped_on = 1;
@@ -3530,36 +3593,55 @@ static int
 geometry_index(
 	struct page *page)
 {
-	size_t count;
-	size_t capacity;
+	int error;
 
 	/* An index of this layout stays. */
 	if (page->box_index != NULL && page->box_index_serial == page->layout_serial)
 		return 0;
 
-	/* The slots for the boxes there are. */
-	count = 0;
-	if (page->layout.root != NULL)
-		count = geometry_count_boxes(page->layout.root, 0);
-	capacity = GEOMETRY_INDEX_MIN;
-	while (capacity < count * 2U)
-		capacity *= 2U;
-
-	/* Empty slots. */
+	/* The index of the boxes there are, in place of the last one. */
 	page_box_index_release(page);
-	page->box_index = calloc(capacity, sizeof(*page->box_index));
-	if (page->box_index == NULL)
-		return ENOMEM;
-
-	/* Publishes the allocated empty table before inserting native boxes. */
-	page->box_index_capacity = capacity;
-
-	/* Inserts each node's first box in tree order. */
-	if (page->layout.root != NULL)
-		geometry_index_boxes(page, page->layout.root, 0);
+	error = geometry_index_make(&page->layout, &page->box_index, &page->box_index_capacity);
+	if (error != 0)
+		return error;
 	page->box_index_serial = page->layout_serial;
 
 	/* Succeeded: the index describes the current layout serial. */
+	return 0;
+}
+
+/*
+ * Makes an index of the boxes of a tree, each node's first box in tree order: twice as many slots as boxes, a power of two
+ * (reports 0, or ENOMEM with nothing made).
+ */
+static int
+geometry_index_make(
+	const struct layout_tree *tree,
+	struct page_box_slot **slots,
+	size_t *capacity)
+{
+	struct page_box_slot *made;
+	size_t count;
+	size_t size;
+
+	/* The slots for the boxes there are. */
+	count = 0;
+	if (tree->root != NULL)
+		count = geometry_count_boxes(tree->root, 0);
+	size = GEOMETRY_INDEX_MIN;
+	while (size < count * 2U)
+		size *= 2U;
+
+	/* Empty slots, then each node's first box in tree order. */
+	made = calloc(size, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	if (tree->root != NULL)
+		geometry_index_boxes(made, size, tree->root, 0);
+	*slots = made;
+	*capacity = size;
+
+	/* Succeeded: the index describes the tree. */
 	return 0;
 }
 
@@ -3588,7 +3670,8 @@ geometry_count_boxes(
 /* Puts a box, then its descendants in tree order, in the index where their nodes have no box yet. */
 static void
 geometry_index_boxes(
-	struct page *page,
+	struct page_box_slot *slots,
+	size_t capacity,
 	const struct layout_box *box,
 	int depth)
 {
@@ -3601,16 +3684,16 @@ geometry_index_boxes(
 
 	/* The node's first box. */
 	if (box->node != NULL) {
-		slot = geometry_slot_of(page, box->node);
-		if (page->box_index[slot].node == NULL) {
-			page->box_index[slot].node = box->node;
-			page->box_index[slot].box = box->split_of != NULL ? box->split_of : box;
+		slot = geometry_slot_of(slots, capacity, box->node);
+		if (slots[slot].node == NULL) {
+			slots[slot].node = box->node;
+			slots[slot].box = box->split_of != NULL ? box->split_of : box;
 		}
 	}
 
 	/* Each child. */
 	for (child = box->first_child; child != NULL; child = child->next)
-		geometry_index_boxes(page, child, depth + 1);
+		geometry_index_boxes(slots, capacity, child, depth + 1);
 
 	/* Succeeded: every eligible descendant has its first-box index entry. */
 	return;
@@ -3619,16 +3702,17 @@ geometry_index_boxes(
 /* Finds a node's slot in the index: its own, or the empty one it would take. */
 static size_t
 geometry_slot_of(
-	const struct page *page,
+	const struct page_box_slot *slots,
+	size_t capacity,
 	const struct dom_node *node)
 {
 	size_t mask;
 	size_t slot;
 
 	/* From the hash of the node's address, on to the next slot while another node has it. */
-	mask = page->box_index_capacity - 1U;
+	mask = capacity - 1U;
 	slot = (size_t)((((uintptr_t)node >> 4) * 2654435761U) & mask);
-	while (page->box_index[slot].node != NULL && page->box_index[slot].node != node)
+	while (slots[slot].node != NULL && slots[slot].node != node)
 		slot = (slot + 1U) & mask;
 
 	/* Succeeded: the slot is owned by this node or remains empty. */

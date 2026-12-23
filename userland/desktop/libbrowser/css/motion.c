@@ -33,8 +33,8 @@
  *
  * Only these properties move here: the others (rotate included) take the
  * new value at once, except the few the page's script moves itself.  A length
- * moves only between two values of pixels or percentages: from or to auto,
- * none or a keyword it takes the new value at once.  Frames are asked for by
+ * moves only between two values of pixels, percentages or kept calculations:
+ * from or to auto, none or a keyword it takes the new value at once.  Frames are asked for by
  * the page while any transition runs (css_motions_mark).
  *
  * The table also holds the clock of an element's @keyframes animation: when it
@@ -1367,6 +1367,15 @@ motion_equal(
 	}
 }
 
+/* Whether a length mixes with another: pixels, a percentage, or a kept calculation. */
+static int
+motion_mixable_length(
+	const struct css_length *length)
+{
+	return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT || length->unit == CSS_UNIT_CALC ||
+	    length->unit == CSS_UNIT_CALC_MIX;
+}
+
 /* Whether a length of a track moves: one of pixels or a percentage (the pixels it adds too). */
 static int
 motion_track_length(
@@ -1393,7 +1402,7 @@ motion_track_blends(
 }
 
 /*
- * Whether a channel's value can move from one value to the other (a length only between pixels and percentages, or between two
+ * Whether a channel's value can move from one value to the other (a length only between pixels, percentages and kept calculations, or between two
  * numbers where the property has them (line-height), z-index only between two numbers, a grid's tracks only between lists of the
  * same length whose tracks blend).
  */
@@ -1464,8 +1473,7 @@ motion_interpolable(
 		return 1;
 	if (motion_lengths[channel - MOTION_LENGTH_FIRST].numbers && a->length.unit == CSS_UNIT_NUMBER && b->length.unit == CSS_UNIT_NUMBER)
 		return 1;
-	return (a->length.unit == CSS_UNIT_PX || a->length.unit == CSS_UNIT_PERCENT) &&
-	    (b->length.unit == CSS_UNIT_PX || b->length.unit == CSS_UNIT_PERCENT);
+	return motion_mixable_length(&a->length) && motion_mixable_length(&b->length);
 }
 
 /* a + (b - a) * t. */
@@ -1490,13 +1498,15 @@ motion_lerp_whole(
 
 /*
  * Mixes two lengths.  Alike units mix their numbers; a pixel length and a percentage give a percentage whose percent is the mix of
- * the two percents (a pixel length has none) and whose pixels are the mix of the pixels each has.
+ * the two percents (a pixel length has none) and whose pixels are the mix of the pixels each has.  A calculation among them mixes as
+ * the entry of the mix of the two, which is never negative when nonnegative is set.
  */
 static struct css_length
-motion_mix_length(
+motion_mix_length_kept(
 	const struct css_length *a,
 	const struct css_length *b,
-	float t)
+	float t,
+	int nonnegative)
 {
 	struct css_length out;
 	float percent_a;
@@ -1505,6 +1515,12 @@ motion_mix_length(
 	float pixels_b;
 
 	memset(&out, 0, sizeof(out));
+	if (a->unit == CSS_UNIT_CALC || a->unit == CSS_UNIT_CALC_MIX || b->unit == CSS_UNIT_CALC || b->unit == CSS_UNIT_CALC_MIX) {
+		/* Where the mix cannot be kept, the length goes from one end to the other at the half. */
+		if (!css_length_mix_kept(a, b, t, nonnegative, 1, &out))
+			out = t < 0.5f ? *a : *b;
+		return out;
+	}
 	if (a->unit == b->unit) {
 		out.unit = a->unit;
 		out.value = motion_lerp(a->value, b->value, t);
@@ -1519,6 +1535,16 @@ motion_mix_length(
 	out.value = motion_lerp(percent_a, percent_b, t);
 	out.offset = motion_lerp(pixels_a, pixels_b, t);
 	return out;
+}
+
+/* Mixes two lengths, a calculation among them as one that may be negative. */
+static struct css_length
+motion_mix_length(
+	const struct css_length *a,
+	const struct css_length *b,
+	float t)
+{
+	return motion_mix_length_kept(a, b, t, 0);
 }
 
 /* Mixes two colors with their channels premultiplied by the alpha. */
@@ -1835,7 +1861,7 @@ motion_mix_track_length(
 {
 	struct css_length out;
 
-	out = motion_mix_length(a, b, t);
+	out = motion_mix_length_kept(a, b, t, 1);
 	if (out.unit == CSS_UNIT_PX && out.value < 0.0f)
 		out.value = 0.0f;
 	return out;
@@ -2169,7 +2195,7 @@ motion_mix(
 			}
 			break;
 		}
-		out->length = motion_mix_length(&a->length, &b->length, t);
+		out->length = motion_mix_length_kept(&a->length, &b->length, t, motion_lengths[channel - MOTION_LENGTH_FIRST].nonnegative);
 		if (motion_lengths[channel - MOTION_LENGTH_FIRST].nonnegative && (out->length.unit == CSS_UNIT_PX || out->length.unit == CSS_UNIT_NUMBER) &&
 		    out->length.value < 0.0f)
 			out->length.value = 0.0f;
@@ -2812,14 +2838,62 @@ motion_snap(
 		*value = near;
 }
 
-/* Scales the pixels of a length (a percentage's added pixels too), and snaps them to a length of the same unit (NULL for none). */
+/*
+ * Scales the pixels of a kept calculation (each argument's, and those of the calculations it nests) and gives the entry of the
+ * scaled one: its percentages, factors and operation stay, and a mix's share is in the length, so it stays too.  Each argument's
+ * pixels that near those of the same argument of another entry of the same operation and count (near, 0 for none) are taken as
+ * them, so that a calculation only scaled is the entry the cascade gives under the new zoom.  Gives 0 when an entry cannot be
+ * read or kept.
+ */
+static uint32_t
+motion_scale_kept(
+	uint32_t entry,
+	float ratio,
+	uint32_t near)
+{
+	struct css_calc_kept calc;
+	struct css_calc_kept other;
+	int same;
+	int index;
+
+	if (!css_calc_kept_get(entry, &calc))
+		return 0;
+	same = near != 0 && css_calc_kept_get(near, &other) && other.operation == calc.operation && other.count == calc.count;
+	for (index = 0; index < calc.count; index++) {
+		calc.px[index] *= ratio;
+		if (same)
+			motion_snap(&calc.px[index], other.px[index]);
+		if (calc.nested[index] == 0)
+			continue;
+		calc.nested[index] = motion_scale_kept(calc.nested[index], ratio, same ? other.nested[index] : 0);
+		if (calc.nested[index] == 0)
+			return 0;
+	}
+	return css_calc_keep(&calc);
+}
+
+/*
+ * Scales the pixels of a length (a percentage's added pixels too, and those of a kept calculation or mix), and snaps them to a
+ * length of the same unit (NULL for none).  A kept calculation that cannot be scaled (the table is full) is left as it was.
+ */
 static void
 motion_scale_length(
 	struct css_length *length,
 	float ratio,
 	const struct css_length *near)
 {
-	if (length->unit == CSS_UNIT_PX) {
+	uint32_t entry;
+
+	if (length->unit == CSS_UNIT_CALC || length->unit == CSS_UNIT_CALC_MIX) {
+		entry = motion_scale_kept((uint32_t)length->value, ratio,
+		    near != NULL && near->unit == length->unit ? (uint32_t)near->value : 0U);
+		if (entry == 0)
+			return;
+		/* The entry's number is exact in a float: the table has fewer than 65536 entries. */
+		length->value = (float)entry;
+		if (length->unit == CSS_UNIT_CALC)
+			length->offset = css_calc_kept_at(entry, 0.0f);
+	} else if (length->unit == CSS_UNIT_PX) {
 		length->value *= ratio;
 		if (near != NULL && near->unit == CSS_UNIT_PX)
 			motion_snap(&length->value, near->value);

@@ -310,6 +310,7 @@ tree_setup(void)
 	tree_write("in_date.c", "__DATE__ __TIME__\n");
 	tree_write("in_std.c", "__STDC__\n");
 	tree_write("in_stdver.c", "__STDC_VERSION__\n");
+	tree_write("in_hosted.c", "__STDC_HOSTED__\n");
 	tree_write("force.h", "#define FORCED 7\n");
 	tree_write("in_forced.c", "FORCED\n");
 	tree_write("in_empty.c", "");
@@ -484,6 +485,18 @@ test_line_markers(void)
 	sprintf(expected, "# 2 \"main.c\"\nF\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 4 \"main.c\" 2\nint w;\n", root_a, root_a);
 	expect_output(&test, expected);
 
+	/* A #pragma line between the name and the #include: the line is put back with the look, but is written before the header is entered once. */
+	case_init(&test, "#define F(x) x\nF\n#pragma foo\n#include \"a.h\"\nint w;\n");
+	test.include_dir = tree_root;
+	sprintf(expected, "# 2 \"main.c\"\nF\n#pragma foo\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 5 \"main.c\" 2\nint w;\n", root_a, root_a);
+	expect_output(&test, expected);
+
+	/* #pragma lines on both sides of a header with no token: the header is entered and left between them. */
+	case_init(&test, "#define F(x) x\nF\n#pragma foo\n#include \"e.h\"\n#pragma bar\nint w;\n");
+	test.include_dir = tree_root;
+	sprintf(expected, "# 2 \"main.c\"\nF\n#pragma foo\n# 1 \"%s\" 1\n# 1 \"%s\"\n# 5 \"main.c\" 2\n#pragma bar\nint w;\n", root_e, root_e);
+	expect_output(&test, expected);
+
 	/* The same name last in a header: the look leaves the header, but the name is written in it and the header left once. */
 	tree_path(root_tail, sizeof(root_tail), "tail.h");
 	case_init(&test, "#define F(x) x\n#include \"tail.h\"\nint w;\n");
@@ -496,6 +509,11 @@ test_line_markers(void)
 	check_round_trip("#include \"a.h\"\n#include \"e.h\"\nint m;\n#include \"b.h\"\n#include \"lead.h\"\nint n;\n");
 	check_round_trip("#include \"rec.h\"\nint o;\n");
 	check_round_trip("#define F(x) x\n#include \"e.h\"\nint p;\n");
+
+	/* A '#' that a macro put at the start of a line is written after a space, and read back as text, not as a directive. */
+	case_init(&test, "#define H #\nH define x 1\nH undef x\n");
+	expect_output(&test, "# 2 \"main.c\"\n # define x 1\n # undef x\n");
+	check_round_trip("#define H #\nH define x 1\nH pragma y\nH 5 \"z\"\n");
 
 	/* A #line directive changes the name and the number with no flag. */
 	case_init(&test, "a\n#line 100 \"x.c\"\nb\n");
@@ -886,6 +904,11 @@ test_pragma_passthrough(void)
 	test.assembler = 1;
 	expect_output(&test, "# 1 \"main.c\"\n#pragma x\ny\n");
 
+	/* #ident and #sccs are written as #ident and the string, which a macro may give. */
+	case_init(&test, "#define S \"s\"\n#ident \"a b\"\n#sccs S\nint x;\n");
+	test.line_markers = 0;
+	expect_output(&test, "#ident \"a b\"\n#ident \"s\"\nint x;\n");
+
 	/* #pragma once is understood by the preprocessor and still copied into the output. */
 	case_init(&test, "#pragma once\nint x;\n");
 	test.line_markers = 0;
@@ -1085,7 +1108,7 @@ check_program_basics(void)
 }
 
 /*
- * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -target, -std and SOURCE_DATE_EPOCH.
+ * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -nostdlibinc, -target, -std, -ffreestanding, -fhosted and SOURCE_DATE_EPOCH.
  */
 static void
 check_program_options(void)
@@ -1135,6 +1158,11 @@ check_program_options(void)
 	expect_program("", "-P in_standard.c out_n1.i", 0, "out_n1.i", "int h;\n");
 	expect_program("", "-P -nostdinc in_standard.c out_n2.i", 1, NULL, NULL);
 
+	/* -nostdlibinc is accepted and keeps a header that is not freestanding out of the standard directory; -I is still searched. */
+	expect_program("", "-P -nostdlibinc in_standard.c out_n3.i", 1, NULL, NULL);
+	expect_program("", "-P -Wp,-nostdlibinc in_standard.c out_n4.i", 1, NULL, NULL);
+	expect_program("", "-P -nostdlibinc -I . in_include.c out_n5.i", 0, "out_n5.i", "int h;\n");
+
 	/* -std=c89 and its names are accepted; __STDC__ is 1. */
 	expect_program("", "-P -std=c89 in_std.c out_s1.i", 0, "out_s1.i", "1\n");
 	expect_program("", "-P -std=iso9899:1990 in_std.c out_s2.i", 0, "out_s2.i", "1\n");
@@ -1148,6 +1176,14 @@ check_program_options(void)
 	expect_program("", "-P -std=gnu99 in_stdver.c out_s8.i", 0, "out_s8.i", "199901L\n");
 	expect_program("", "-P -std=gnu17 in_stdver.c out_s9.i", 0, "out_s9.i", "201710L\n");
 	expect_program("", "-P -std=gnu89 in_std.c out_s10.i", 0, "out_s10.i", "1\n");
+
+	/* -ffreestanding makes __STDC_HOSTED__ 0 in every edition; the last of it and -fhosted wins. */
+	expect_program("", "-P in_hosted.c out_h1.i", 0, "out_h1.i", "1\n");
+	expect_program("", "-P -ffreestanding in_hosted.c out_h2.i", 0, "out_h2.i", "0\n");
+	expect_program("", "-P -std=c17 -ffreestanding in_hosted.c out_h3.i", 0, "out_h3.i", "0\n");
+	expect_program("", "-P -ffreestanding -fhosted in_hosted.c out_h4.i", 0, "out_h4.i", "1\n");
+	expect_program("", "-P -fhosted -ffreestanding in_hosted.c out_h5.i", 0, "out_h5.i", "0\n");
+	expect_program("", "-P -Wp,-ffreestanding in_hosted.c out_h6.i", 0, "out_h6.i", "0\n");
 
 	/* SOURCE_DATE_EPOCH gives the translation time in UTC: 0 is the first second of 1970, a year of days later is 1971. */
 	expect_program("SOURCE_DATE_EPOCH=0", "-P in_date.c out_e1.i", 0, "out_e1.i", "\"Jan  1 1970\" \"00:00:00\"\n");

@@ -600,6 +600,10 @@ layout_length_percent(
 	if (length->unit == CSS_UNIT_PERCENT)
 		return layout_percent(whole, length->value, length->offset);
 
+	/* A mix of a transition: with no whole known, the percentages taken as zero. */
+	if (length->unit == CSS_UNIT_CALC_MIX)
+		return layout_from_px(css_calc_kept_mix_at((uint32_t)length->value, length->offset, whole < 0 ? 0.0f : layout_to_px(whole)));
+
 	/* Not a length that is measured against a whole. */
 	if (length->unit != CSS_UNIT_CALC)
 		return 0;
@@ -1940,6 +1944,7 @@ box_build_element(
 	int list_value;
 	int atomic;
 	int kind;
+	int item;
 	int error;
 
 	/* What an svg's walk handed this element (whatever way the build goes on): taken at once, so that no other element gets it. */
@@ -2136,7 +2141,9 @@ box_build_element(
 	}
 
 	/* The content of a box with content-visibility hidden is skipped: the box has no children, as if it were size-contained. */
-	if (box->style->content_visibility == 2 && parent != NULL) {
+	item = parent != NULL && !out_of_flow && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID);
+	if (layout_skips_content(kind, box->style, item) && parent != NULL) {
 		if (!tree->unskip) {
 			error = 0;
 			goto done;
@@ -2518,6 +2525,7 @@ box_details_summary(
 	if (error != 0)
 		return error;
 	box_marker(summary, 0);
+	summary->made_summary = 1;
 
 	/* It goes first, after the ::before box. */
 	summary->parent = box;
@@ -2559,7 +2567,7 @@ box_details_content(
 	if (wrapper == NULL)
 		return ENOMEM;
 
-	/* The boxes after the first summary move into it; the ones before it stay. */
+	/* Every box but the ::before box and the first summary's moves into it, the text before that summary too. */
 	seen_summary = 0;
 	child = box->first_child;
 	box->first_child = NULL;
@@ -2571,8 +2579,6 @@ box_details_content(
 		if (!seen_summary && (child->node == NULL || (summary != NULL && summary->ns == DOM_NS_HTML && summary->tag == DOM_TAG_SUMMARY))) {
 			if (summary != NULL || child == made)
 				seen_summary = 1;
-			box_append(box, child);
-		} else if (!seen_summary && child->node != NULL && child->node->type != DOM_ELEMENT) {
 			box_append(box, child);
 		} else {
 			box_append(wrapper, child);

@@ -655,6 +655,16 @@ test_parse_traditional(void)
 	CHECK_I64(session_operand(&session, 4)->language, CCD_LANG_PREPROCESSED);
 	session_stop(&session);
 
+	/* cpp-output is the name gcc and clang use for a preprocessed source; c-cpp-output is the same. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-x cpp-output a.i -x c-cpp-output b.i -x none c.i");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 3);
+	CHECK_I64(session_operand(&session, 0)->language, CCD_LANG_PREPROCESSED);
+	CHECK_I64(session_operand(&session, 1)->language, CCD_LANG_PREPROCESSED);
+	CHECK_I64(session_operand(&session, 2)->language, CCD_LANG_BY_SUFFIX);
+	session_stop(&session);
+
 	/* The default of cc is C17; -std=c89 and -ansi alone, and the c89 utility, are C89.  cc alone is not strict; every ISO name and -ansi are. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "a.c");
@@ -798,6 +808,38 @@ test_parse_traditional(void)
 	/* The ABI options: equal to the target's ABI, they do nothing. */
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64d a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -mabi=lp64 --target arm64 a.c");
+}
+
+/* Checks the -f options that change the meaning of the program: taken only when the target already does what they ask. */
+static void
+test_meaning_options(void)
+{
+	/* What the target does differently is refused, by the last word of its group. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -funsigned-char a.c", "plain char is signed");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -fsigned-char a.c", "plain char is unsigned");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fsigned-char -funsigned-char a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fshort-wchar a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fshort-enums a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fpack-struct=1 a.c", "packed");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -funsigned-bitfields a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fsyntax-only a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fsanitize=address a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -ftrapv a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fexec-charset=EBCDIC-US a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fwide-exec-charset=UTF-16 a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fpcc-struct-return a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -freg-struct-return a.c", "not supported");
+
+	/* What the target does already is taken, as are the words that undo a change. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -funsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -funsigned-char -fsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fno-short-wchar -fno-short-enums -fno-pack-struct -fsigned-bitfields -fcommon -fno-common -fwrapv -fvisibility=hidden -fno-sanitize=address a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -ftrapv -fwrapv a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fexec-charset=utf-8 -finput-charset=UTF8 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fwide-exec-charset=UTF-32LE a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target i386 -fpcc-struct-return a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fsanitize-recover=all a.c");
 }
 
 /* Checks the command lines that are refused. */
@@ -3913,6 +3955,7 @@ main(void)
 	test_parse_operand_order();
 	test_parse_traditional();
 	test_usage_errors();
+	test_meaning_options();
 	test_cpu_options();
 	test_c89_defaults();
 	test_std_c99_c17_accepted();

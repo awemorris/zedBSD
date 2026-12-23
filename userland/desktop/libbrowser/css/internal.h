@@ -136,6 +136,7 @@ enum css_pseudo_class {
 	CSS_PSEUDO_READ_ONLY,
 	CSS_PSEUDO_DEFINED,
 	CSS_PSEUDO_LANG,
+	CSS_PSEUDO_DIR,
 	CSS_PSEUDO_SCOPE,
 	CSS_PSEUDO_SCOPE_NEST,
 	CSS_PSEUDO_TARGET,
@@ -547,6 +548,23 @@ enum css_property {
 	CSS_PROP_SCROLL_PADDING_INLINE_END,
 	CSS_PROP_SCROLL_PADDING_BLOCK_START,
 	CSS_PROP_SCROLL_PADDING_BLOCK_END,
+	/* column-rule: its width, style and colour. */
+	CSS_PROP_COLUMN_RULE_WIDTH,
+	CSS_PROP_COLUMN_RULE_STYLE,
+	CSS_PROP_COLUMN_RULE_COLOR,
+	/* contain-intrinsic-size: the physical width and height, then the logical inline and block size. */
+	CSS_PROP_CONTAIN_INTRINSIC_WIDTH,
+	CSS_PROP_CONTAIN_INTRINSIC_HEIGHT,
+	CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE,
+	CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE,
+	/* The SVG geometry properties x, y, cx, cy, r, rx and ry. */
+	CSS_PROP_SVG_X,
+	CSS_PROP_SVG_Y,
+	CSS_PROP_SVG_CX,
+	CSS_PROP_SVG_CY,
+	CSS_PROP_SVG_R,
+	CSS_PROP_SVG_RX,
+	CSS_PROP_SVG_RY,
 	CSS_PROP_COUNT
 };
 
@@ -591,6 +609,7 @@ struct css_simple {
 	int pseudo;
 	const struct css_selector *arguments;
 	size_t argument_count;
+	/* :dir() keeps the direction it asks for here (CASCADE_DIR_LTR, CASCADE_DIR_RTL, CASCADE_DIR_NONE for another word). */
 	int nth_a;
 	int nth_b;
 };
@@ -772,6 +791,21 @@ struct css_track_list {
 #define CSS_SHAPE_EDGES_XYWH	1
 #define CSS_SHAPE_EDGES_RECT	2
 
+/* One command of a declared shape(): as css_shape_command has it, with declared lengths. */
+struct css_declared_shape_command {
+	int kind;
+	int by;
+	struct css_value point[2];
+	unsigned controls;
+	struct css_value control[2][2];
+	int anchor[2];
+	unsigned radii;
+	struct css_value radius[2];
+	int sweep;
+	int large;
+	float rotate;
+};
+
 /* A declared shape-outside: the shape as css_shape has it, with declared lengths. */
 struct css_declared_shape {
 	int kind;
@@ -789,6 +823,11 @@ struct css_declared_shape {
 	struct css_value (*points)[2];
 	unsigned point_count;
 	const struct css_gradient *gradient;
+	/* shape(): the fill rule, the starting point and the commands (in the parse's arena). */
+	int evenodd;
+	struct css_value from[2];
+	struct css_declared_shape_command *commands;
+	unsigned command_count;
 };
 
 /*
@@ -1084,8 +1123,16 @@ struct css_property_rule {
 #define CASCADE_FEATURE_HAS_NESTED	0x20U
 /* A selector counts the siblings after an element by a number (:nth-last-child, :nth-last-of-type). */
 #define CASCADE_FEATURE_NTH_LAST	0x40U
+/* A selector asks for the directionality (:dir()): a dir attribute or the text of a dir=auto element changes it for the elements below. */
+#define CASCADE_FEATURE_DIR		0x100U
 /* A rule is inside @starting-style. */
 #define CASCADE_FEATURE_STARTING	0x80U
+
+/* The directions of an element's dir attribute, and AUTO for a dir=auto element and for a bdi without a valid dir. */
+#define CASCADE_DIR_NONE	0
+#define CASCADE_DIR_LTR		1
+#define CASCADE_DIR_RTL		2
+#define CASCADE_DIR_AUTO	3
 
 /* What one :has() looks at (css_has_entry's flags). */
 #define CSS_HAS_SIBLING		0x1U	/* a relative selector joins siblings (+ or ~) */
@@ -1272,7 +1319,8 @@ struct css_offset_ranges {
 struct css_parse;
 int css_offset_split(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_offset_ranges *out);
 int css_offset_shape_canonical(const uint16_t *source, size_t source_length, struct wb_units *out, int *handled);
-int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, struct wb_units *out, int *known);
+int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, int depth,
+    struct wb_units *out, int *known);
 
 /* The unicode-range descriptor of @font-face (urange.c). */
 int css_urange_parse(const uint16_t *units, size_t length, uint32_t *first, uint32_t *last);

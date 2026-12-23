@@ -809,6 +809,7 @@ struct page {
 	 * scroll it was laid out at, and the page's images and fonts.  child_tree_readers counts the readers of it on the
 	 * stack: no other is kept while one reads it.  A frame's painting made of all the same takes it (page_child_tree_take),
 	 * and a frame's painting's tree made of all the same is read in its place (page_frame_laid_find).
+	 * child_tree_index is the index of its boxes (child_tree_index_capacity slots, as box_index), made when a reader first asks.
 	 */
 	struct dom_document *child_tree_document;
 	struct layout_tree child_tree;
@@ -823,10 +824,12 @@ struct page {
 	uint32_t child_tree_images;
 	uint32_t child_tree_images_whole;
 	uint32_t child_tree_fonts;
+	struct page_box_slot *child_tree_index;
+	size_t child_tree_index_capacity;
 	/*
 	 * The layout geometry made with the content of the boxes with content-visibility hidden made too (geometry.c), to
 	 * answer what a script asks of a node in skipped content, kept while the page's layout, the document and the scroll are as
-	 * they were.
+	 * they were, and the index of its boxes (unskipped_index_capacity slots, as box_index), made when a script first asks.
 	 */
 	struct layout_tree unskipped_tree;
 	int unskipped_on;
@@ -840,6 +843,8 @@ struct page {
 	uint32_t unskipped_fonts;
 	int unskipped_width;
 	int unskipped_height;
+	struct page_box_slot *unskipped_index;
+	size_t unskipped_index_capacity;
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
 	uint32_t box_index_serial;
@@ -1101,6 +1106,7 @@ double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
 int page_needs_layout_boxes(struct page *page);
 void page_child_tree_settle(struct page *page);
+void page_child_tree_release(struct page *page);
 int page_child_tree_take(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y, struct layout_tree *tree);
 struct paint_frame *page_frame_laid_find(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 
@@ -1309,6 +1315,7 @@ int page_turn_seen(void *context, const struct dom_element *element);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);
 struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found, int *blank);
+struct dom_node *page_hit_made_summary(struct page *page, int x, int y);
 struct dom_element *page_frame_owner(struct page *page, const struct dom_document *document, int *shown);
 struct dom_document *page_frame_document(struct page *page, const struct dom_element *element);
 int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
@@ -1349,6 +1356,7 @@ int page_computed_style(void *context, struct dom_element *element, struct css_s
 int page_cascaded_style(void *context, struct dom_element *element, struct css_style *style);
 int page_custom_style(void *context, struct dom_element *element, struct css_style *style);
 void page_box_index_release(struct page *page);
+void page_unskipped_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);

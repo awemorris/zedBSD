@@ -837,6 +837,19 @@ struct dom_document {
 	unsigned long base_element_generation;
 	/* Grows whenever the document's base URL may change: with base_generation, and when the page's own URL changes (pushState and replaceState). */
 	unsigned long url_epoch;
+	/*
+	 * As a frame's document, what the page's image pass last loaded its elements against: its shape_generation, its url_epoch
+	 * and the media of its window (images_frame_valid: they hold; 0 before the first pass and after one that failed or changed
+	 * the tree).  While they stay, a watched <img> of the document is not loaded again (a change of its own source is taken
+	 * up when it is made).
+	 */
+	uint32_t images_frame_shape;
+	unsigned long images_frame_epoch;
+	float images_frame_width;
+	float images_frame_height;
+	float images_frame_resolution;
+	int images_frame_dark;
+	int images_frame_valid;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */
 	struct dom_element **embedders;
 	size_t embedder_count;

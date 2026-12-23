@@ -346,6 +346,17 @@ and
 .B \-idirafter
 are still searched.
 .TP
+.B \-nostdlibinc
+Search the standard directory only for the headers of a freestanding
+implementation, as
+.BR cc (1)
+lists them, and for the headers that those read.
+A header named in any other way, such as
+.BR stdio.h ,
+is not found there.
+.B \-nostdinc
+takes precedence.
+.TP
 .B \-P
 Do not write the line markers.
 The empty lines that keep the numbers of the lines of a short gap are still
@@ -448,6 +459,18 @@ and
 select the same editions as the names they replace: this command has no mode
 of its own for the GNU dialects.
 Any other value is an unknown standard, an error.
+.TP
+.B \-ffreestanding
+Preprocess for a freestanding implementation:
+.B __STDC_HOSTED__
+is 0 in place of 1.
+Nothing else changes; the directories that are searched are those without
+the option.
+.TP
+.B \-fhosted
+Cancel an earlier
+.BR \-ffreestanding .
+The last of the two options wins.
 .TP
 .B \-M
 .TQ
@@ -611,7 +634,8 @@ selects it:
 not defined for C90.
 .TP
 .B __STDC_HOSTED__
-1, in every edition, C90 included.
+1, in every edition, C90 included; 0 with
+.BR \-ffreestanding .
 .TP
 .B __STDC_UTF_16__ , __STDC_UTF_32__
 1, from C11 on.
@@ -898,7 +922,9 @@ the directories of
 .BR /usr/include ,
 unless
 .B \-nostdinc
-was given;
+was given, and with
+.B \-nostdlibinc
+only for a freestanding header or from a file found there;
 .IP 6. 3
 the directories of
 .BR \-idirafter .
@@ -1047,6 +1073,18 @@ macro-expanded.
 The only pragma the preprocessor acts on is
 .BR "#pragma once" ,
 which makes it read the file that holds it once.
+.TP
+.BI "#ident " string
+.TQ
+.BI "#sccs " string
+An extension, which
+.B \-pedantic
+warns about.
+The text of the line is macro-expanded first, and must be a string literal
+without a prefix.
+The line is copied to the output as
+.B #ident
+and the string.
 .PP
 Any other name after
 .B #

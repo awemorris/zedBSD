@@ -290,7 +290,8 @@ struct images_deferred {
 	const char *initiator;
 };
 
-static int images_walk(struct page *page, const struct dom_node *node, int depth);
+static int images_walk(struct page *page, const struct dom_node *node, int depth, int known);
+static int images_frame(struct page *page, const struct bind_window *window, int depth);
 static int images_collect(struct page *page, const struct dom_node *node, int depth);
 static int images_element(struct page *page, const struct dom_element *element, int depth, int known);
 static int images_list_current(const struct page *page);
@@ -318,6 +319,7 @@ static const struct bind_origin *images_element_origin(const struct page *page, 
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
+static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, const char *initiator, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
@@ -518,7 +520,7 @@ page_images_frame_start(
 	struct page *page,
 	struct dom_document *document)
 {
-	return images_walk(page, &document->node, 0);
+	return images_walk(page, &document->node, 0, 0);
 }
 
 /* Tells whether an <img> of a frame's document still waits for its load or error event. */
@@ -765,12 +767,13 @@ page_images_release(
 	page->images_index_capacity = 0;
 }
 
-/* Loads the images of a node's element descendants (and its own, when it is an <img> or <object>). */
+/* Loads the images of a node's element descendants (and its own, when it is an <img> or <object>); known is as for images_element. */
 static int
 images_walk(
 	struct page *page,
 	const struct dom_node *node,
-	int depth)
+	int depth,
+	int known)
 {
 	const struct dom_node *child;
 	int error;
@@ -781,14 +784,14 @@ images_walk(
 
 	/* The node's own image, when it is an element. */
 	if (node->type == DOM_ELEMENT) {
-		error = images_element(page, (const struct dom_element *)node, depth, 0);
+		error = images_element(page, (const struct dom_element *)node, depth, known);
 		if (error != 0)
 			return error;
 	}
 
 	/* The children, in document order. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = images_walk(page, child, depth + 1);
+		error = images_walk(page, child, depth + 1, known);
 		if (error != 0)
 			return error;
 	}
@@ -854,9 +857,12 @@ images_element(
 
 	/*
 	 * An HTML <img> loads its source (not again while it is watched since the last layout loaded it).  One whose change
-	 * the queued microtask takes up is left to it, so that what the script sets after counts.
+	 * the queued microtask takes up is left to it, so that what the script sets after counts.  One with nothing to choose
+	 * from, not watched and with no change to take up, has nothing to load and no event to fire (a source set later
+	 * queues its change).
 	 */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element)) {
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element) &&
+	    (element->image_watched || element->image_update_queued || images_has_source(element))) {
 		/* One with loading=lazy waits until it comes near the viewport. */
 		if (images_lazy_waits(page, element, 0))
 			page->images_lazy_pending++;
@@ -892,13 +898,61 @@ images_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
 		window = ((const struct vm_realm *)element->child_context)->host;
 		if (window != NULL && !window->detached && window->document != NULL) {
-			error = images_walk(page, &window->document->node, depth + 1);
+			error = images_frame(page, window, depth + 1);
 			if (error != 0)
 				return error;
 		}
 	}
 
 	/* Succeeded: the element's images are loaded. */
+	return 0;
+}
+
+/*
+ * Loads the images of a frame's document: its watched <img> elements are not loaded again while its tree, its base URL and
+ * its window's media stay as the last pass left them (a change of an image's own source is taken up when it is made).
+ */
+static int
+images_frame(
+	struct page *page,
+	const struct bind_window *window,
+	int depth)
+{
+	struct dom_document *document;
+	struct css_media_env env;
+	unsigned long epoch;
+	uint32_t shape;
+	int known;
+	int error;
+
+	/* What the document's sources resolve against now, and whether the last pass loaded them against the same. */
+	document = window->document;
+	memset(&env, 0, sizeof(env));
+	bind_window_media_env(window, &env);
+	shape = document->shape_generation;
+	epoch = document->url_epoch;
+	known = document->images_frame_valid && document->images_frame_shape == shape && document->images_frame_epoch == epoch &&
+	    document->images_frame_width == env.width && document->images_frame_height == env.height &&
+	    document->images_frame_resolution == env.resolution && document->images_frame_dark == env.dark;
+
+	/* Its elements, in tree order. */
+	document->images_frame_valid = 0;
+	error = images_walk(page, &document->node, depth, known);
+	if (error != 0)
+		return error;
+
+	/* What they were loaded against, kept for the next pass unless loading changed the tree. */
+	if (document->shape_generation != shape || document->url_epoch != epoch)
+		return 0;
+	document->images_frame_shape = shape;
+	document->images_frame_epoch = epoch;
+	document->images_frame_width = env.width;
+	document->images_frame_height = env.height;
+	document->images_frame_resolution = env.resolution;
+	document->images_frame_dark = env.dark;
+	document->images_frame_valid = 1;
+
+	/* Succeeded: the document's images are loaded. */
 	return 0;
 }
 
@@ -4198,10 +4252,16 @@ images_lazy_waits(
 		return 0;
 
 	/* Something to load. */
-	if (dom_attribute_ascii(element, "src") == NULL && dom_attribute_ascii(element, "srcset") == NULL &&
-	    (element->node.parent == NULL || !dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE)))
-		return 0;
-	return 1;
+	return images_has_source(element);
+}
+
+/* Tells whether an <img> has a source to choose from: a src or srcset attribute, or a <picture> it is in. */
+static int
+images_has_source(
+	const struct dom_element *element)
+{
+	return dom_attribute_ascii(element, "src") != NULL || dom_attribute_ascii(element, "srcset") != NULL ||
+	    (element->node.parent != NULL && dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE));
 }
 
 /*

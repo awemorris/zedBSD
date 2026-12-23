@@ -378,7 +378,7 @@ grid_repeat_gap(
 	else if (css_length_relative(length) && definite)
 		gap = layout_length_percent(content, length);
 	else if (css_length_relative(length))
-		gap = layout_from_px(length->offset);
+		gap = layout_length_percent(0, length);
 	if (gap < 0)
 		gap = 0;
 	return gap;
@@ -804,7 +804,7 @@ grid_layout(
 	if (box->style->column_gap.unit == CSS_UNIT_PX)
 		column_gap = layout_from_px(box->style->column_gap.value);
 	if (css_length_relative(&box->style->column_gap) && tree->measuring)
-		column_gap = layout_from_px(box->style->column_gap.offset);
+		column_gap = layout_length_percent(0, &box->style->column_gap);
 	else if (css_length_relative(&box->style->column_gap))
 		column_gap = layout_length_percent(box->width, &box->style->column_gap);
 	row_gap = grid_fixed_row_gap(tree, box);

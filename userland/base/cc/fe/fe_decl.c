@@ -4895,9 +4895,9 @@ declare(
 		zc_error(ctx->diag, &loc, "'inline' is only allowed on functions");
 	}
 
-	/* The later standards forbid inline in a declaration of main in a hosted environment (C99 6.7.4p4). */
+	/* The later standards forbid inline in a declaration of main in a hosted environment (C99 6.7.4p4); a freestanding one gives main no special meaning (C17 5.1.2.1p1). */
 	is_main = 0;
-	if (spec->is_inline != 0 && is_function != 0 && ctx->options->standard != FE_STD_C89)
+	if (spec->is_inline != 0 && is_function != 0 && ctx->options->standard != FE_STD_C89 && ctx->options->freestanding == 0)
 		is_main = strcmp(name, "main") == 0;
 
 	if (is_main != 0)
