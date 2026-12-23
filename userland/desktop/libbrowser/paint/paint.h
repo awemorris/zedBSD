@@ -172,6 +172,8 @@ struct paint_item {
 	uint8_t masking;
 	/* A group that is masked by the run of masking items right after it (none: it shows nothing). */
 	uint8_t masked;
+	/* A rectangle that is a piece of a border or an outline: a scale that does not take it to nothing leaves it no thinner than a pixel. */
+	uint8_t edge;
 	/* An image item showing the picture of a canvas or a video, which the page draws again while the list stands (paint_scene_renew takes its pixels as they are then). */
 	uint8_t live;
 	/* A clockwise vertical item's (1) distance from its baseline x to the middle of its em box, where its upright glyphs stand. */

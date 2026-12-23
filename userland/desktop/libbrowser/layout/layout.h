@@ -74,9 +74,10 @@ struct layout_box;
 /*
  * Finds a vector picture drawn at the pixel size it is shown at (the picture
  * itself when it cannot be), for the box that shows it; the page supplies it
- * for the painting.
+ * for the painting.  The size is magnify times the one the box shows it at
+ * (its transform scales what is painted), and so are an inline svg's user units.
  */
-typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
+typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
 
 /*
  * Finds the decoded image a style's URL names (a background image; NULL

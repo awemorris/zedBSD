@@ -1545,6 +1545,8 @@ struct page_svg_paint {
 	float font_size;
 	int font_weight;
 	int monospace;
+	/* How many times the size its box shows it at an inline svg is drawn at (0 is taken as 1): a user unit is as much larger. */
+	float magnify;
 	struct text_system *text;
 	/* The page whose SVG documents a <use> may name by URL (page_svg_resource; NULL: a use names an element of its own tree only). */
 	struct page *page;
@@ -1682,7 +1684,7 @@ int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length
 int page_svg_parse(struct page *page, const unsigned char *bytes, size_t length, struct vm_cell **root);
 const char *page_svg_href(const struct dom_element *element, struct wb_buffer *buffer);
 const struct dom_document *page_svg_resource(struct page *page, const struct dom_element *use, const char *href, size_t length);
-const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
+const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
 int page_image_svg_pixels(struct page *page, const struct layout_box *box);
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
 int page_image_url_pending(void *context, const struct vm_string *url);
