@@ -1512,9 +1512,13 @@ static const struct x64_reloc_vector other_reloc_vectors[] = {
  */
 static const struct x64_reloc_vector reloc_vectors[] = {
 	{ "call foo", "E8 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "CALL rel32 = E8 cd; PLT32 (4) at the field, addend -4: the field is 4 bytes before the end" },
-	{ "call foo+16", "E8 00 00 00 00", 1, { { 4, 1, +12, "foo" }, { 0, 0, 0, NULL } }, "addend 16-4" },
+	{ "call foo+16", "E8 00 00 00 00", 1, { { 2, 1, +12, "foo" }, { 0, 0, 0, NULL } }, "a place that is no function: PC32 (2), addend 16-4" },
+	{ "callq foo-1", "E8 00 00 00 00", 1, { { 2, 1, -5, "foo" }, { 0, 0, 0, NULL } }, "PC32, addend -1-4" },
+	{ "call foo@PLT+16", "E8 00 00 00 00", 1, { { 4, 1, +12, "foo" }, { 0, 0, 0, NULL } }, "PLT32, which @PLT asks for" },
 	{ "call foo@PLT", "E8 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "@PLT is PLT32 too" },
 	{ "jmp foo", "E9 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "JMP rel32 = E9 cd" },
+	{ "jmp foo+4", "E9 00 00 00 00", 1, { { 2, 1, +0, "foo" }, { 0, 0, 0, NULL } }, "PC32, addend 4-4" },
+	{ "jmp foo@PLT+4", "E9 00 00 00 00", 1, { { 4, 1, +0, "foo" }, { 0, 0, 0, NULL } }, "PLT32, which @PLT asks for" },
 	{ "jmp foo@PLT", "E9 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "PLT32" },
 	{ "jne foo", "0F 85 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "Jcc rel32 = 0F 80+cc cd; PLT32 (4), as for JMP" },
 	{ "je foo", "0F 84 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "cc e = 4" },
