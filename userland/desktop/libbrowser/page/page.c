@@ -2102,8 +2102,8 @@ page_layout_work(
 }
 
 /*
- * Gives the page's style engines the color schemes its document's color-scheme meta asks for (the first meta with that name
- * in tree order; the document is read again only when a meta changed since).
+ * Gives the page's style engines the color schemes its document's color-scheme meta asks for (the first meta of the head with
+ * that name and a content that gives a scheme; the document is read again only when a meta changed since).
  */
 static void
 page_update_color_scheme(
@@ -2112,11 +2112,14 @@ page_update_color_scheme(
 	static const char name[] = "color-scheme";
 	struct dom_document *document;
 	struct dom_node *walk;
+	struct dom_node *head;
+	const struct dom_element *root;
 	const struct dom_element *element;
 	const struct vm_string *value;
 	uint16_t units[256];
 	size_t length;
 	size_t index;
+	unsigned bits;
 	unsigned c;
 	int same;
 
@@ -2127,7 +2130,17 @@ page_update_color_scheme(
 		page->scheme_valid = 1;
 		page->scheme_seen = document->meta_generation;
 		page->scheme_bits = 0U;
-		for (walk = bind_following(&document->node, &document->node); walk != NULL; walk = bind_following(walk, &document->node)) {
+
+		/* Only the children of the head of the <html> element count. */
+		root = bind_first_element_child(&document->node);
+		head = NULL;
+		if (root != NULL && dom_element_is(&root->node, DOM_NS_HTML, DOM_TAG_HTML)) {
+			for (walk = root->node.first_child; walk != NULL && head == NULL; walk = walk->next) {
+				if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_HEAD))
+					head = walk;
+			}
+		}
+		for (walk = head == NULL ? NULL : head->first_child; walk != NULL; walk = walk->next) {
 			if (walk->type != DOM_ELEMENT)
 				continue;
 			element = (const struct dom_element *)walk;
@@ -2148,14 +2161,17 @@ page_update_color_scheme(
 			if (!same)
 				continue;
 
-			/* The first one gives the schemes. */
+			/* The first one whose content gives a scheme decides; one that gives none is skipped. */
 			value = dom_attribute_ascii(element, "content");
-			if (value != NULL && value->length <= sizeof(units) / sizeof(units[0])) {
-				length = value->length;
-				for (index = 0; index < length; index++)
-					units[index] = vm_string_at(value, index);
-				page->scheme_bits = css_color_scheme_bits(units, length);
-			}
+			if (value == NULL || value->length > sizeof(units) / sizeof(units[0]))
+				continue;
+			length = value->length;
+			for (index = 0; index < length; index++)
+				units[index] = vm_string_at(value, index);
+			bits = css_color_scheme_bits(units, length);
+			if (bits == 0U)
+				continue;
+			page->scheme_bits = bits;
 			break;
 		}
 	}

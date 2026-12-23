@@ -4166,42 +4166,15 @@ parser_special(
 	return parser_keep_pending(arena, name, value, out, made);
 }
 
-/* The properties that take colors without "color" in their names, as shorthands or as lists of values. */
-static const char *const parser_color_properties[] = {
-	"background", "background-image", "border", "border-top", "border-right", "border-bottom", "border-left",
-	"border-block", "border-block-start", "border-block-end", "border-inline", "border-inline-start", "border-inline-end",
-	"outline", "text-decoration", "text-emphasis", "column-rule", "-webkit-text-stroke", "box-shadow", "text-shadow", "fill",
-	"stroke", "filter", "backdrop-filter", "border-image", "border-image-source", "mask", "mask-image", "list-style",
-	"list-style-image", NULL
-};
-
-/* Tells whether a property takes colors: its name has "color", or it is one of the shorthands and lists that hold them. */
+/* Tells whether a property takes colors: its number is one that has "color" in a name, or one of the shorthands and lists that hold them. */
 static int
 parser_takes_color(
 	const struct css_token *name)
 {
-	size_t index;
-	size_t at;
-	size_t word;
-	unsigned c;
-	static const char color_word[] = "color";
+	int property;
 
-	for (index = 0; index + 5U <= name->length; index++) {
-		for (word = 0; word < 5U; word++) {
-			c = name->text[index + word];
-			if (c >= 'A' && c <= 'Z')
-				c += 'a' - 'A';
-			if (c != (unsigned)color_word[word])
-				break;
-		}
-		if (word == 5U)
-			return 1;
-	}
-	for (at = 0; parser_color_properties[at] != NULL; at++) {
-		if (css_ident_equal(name, parser_color_properties[at]))
-			return 1;
-	}
-	return 0;
+	property = css_property_lookup(name);
+	return property >= 0 && css_property_takes_color(property);
 }
 
 /*

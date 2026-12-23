@@ -9858,6 +9858,7 @@ cascade_resolve_pending(
 		/* Each one takes the pending declaration's rank and order. */
 		memcpy(kept, expanded, made * sizeof(*kept));
 		for (item = 0; item < made && error == 0; item++) {
+			kept[item].important = matches[index].declaration->important;
 			match = matches[index];
 			match.declaration = &kept[item];
 			error = wb_vector_push(&resolved, &match);

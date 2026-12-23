@@ -1803,6 +1803,39 @@ css_property_lookup(
 	return -1;
 }
 
+/* The properties that take colors without "color" in their names, as shorthands or as lists of values. */
+static const char *const values_color_properties[] = {
+	"background", "background-image", "border", "border-top", "border-right", "border-bottom", "border-left",
+	"border-block", "border-block-start", "border-block-end", "border-inline", "border-inline-start", "border-inline-end",
+	"outline", "text-decoration", "text-emphasis", "column-rule", "-webkit-text-stroke", "box-shadow", "text-shadow", "fill",
+	"stroke", "filter", "backdrop-filter", "border-image", "border-image-source", "mask", "mask-image", "list-style",
+	"list-style-image", NULL
+};
+
+/*
+ * Tells whether a property (by its number, a longhand's or a shorthand's) takes colors: one of its names, the aliases
+ * too, has "color" in it or is one of the shorthands and lists that hold them.
+ */
+int
+css_property_takes_color(
+	int property)
+{
+	size_t index;
+	size_t at;
+
+	for (index = 0; values_names[index].name != NULL; index++) {
+		if (values_names[index].property != property)
+			continue;
+		if (strstr(values_names[index].name, "color") != NULL)
+			return 1;
+		for (at = 0; values_color_properties[at] != NULL; at++) {
+			if (strcmp(values_names[index].name, values_color_properties[at]) == 0)
+				return 1;
+		}
+	}
+	return 0;
+}
+
 /*
  * Gives the first longhand a property stands for: a longhand itself, a
  * shorthand the first of those a CSS-wide keyword of it declares.  -1 for
