@@ -1233,7 +1233,11 @@ parser_skip_block(
 			if (depth < PARSER_NEST_MAX)
 				closers[depth] = closer;
 			depth++;
-		} else if (depth > 0 && (depth > PARSER_NEST_MAX || closers[depth - 1U] == type)) {
+		} else if (depth > PARSER_NEST_MAX) {
+			/* What this block waits for was not kept: any closing token ends it. */
+			if (type == CSS_TOKEN_CLOSE_PAREN || type == CSS_TOKEN_CLOSE_SQUARE || type == CSS_TOKEN_CLOSE_CURLY)
+				depth--;
+		} else if (depth > 0 && closers[depth - 1U] == type) {
 			depth--;
 		}
 		if (depth == 0)
