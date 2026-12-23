@@ -92,6 +92,13 @@ static int table_rows(struct vm_realm *realm, vm_value receiver, const vm_value 
 static int section_rows(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int row_cells(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int map_areas(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int options_length_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int options_length_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int options_index_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int options_index_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int options_add(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int options_remove(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int options_select(struct vm_realm *realm, vm_value receiver, struct collection_state **state, vm_value *select);
 static int form_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int form_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int form_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
@@ -168,9 +175,23 @@ const struct bind_interface bind_html_all_collection_interface = {
 	"HTMLAllCollection", BIND_NO_PARENT, 0, NULL, collection_attributes, all_operations, NULL
 };
 
-/* Options inherit the existing native read API; mutable setters are a separate increment. */
+/* An options collection's length and selected index act on its select. */
+static const struct bind_attribute options_attributes[] = {
+	{ "length", options_length_get, options_length_set },
+	{ "selectedIndex", options_index_get, options_index_set },
+	{ NULL, NULL, NULL }
+};
+
+/* Adding and removing options are the select's own operations. */
+static const struct bind_operation options_operations[] = {
+	{ "add", 1, options_add },
+	{ "remove", 1, options_remove },
+	{ NULL, 0, NULL }
+};
+
+/* Options inherit item and namedItem; an index can also be set (collection_define). */
 const struct bind_interface bind_html_options_collection_interface = {
-	"HTMLOptionsCollection", BIND_HTML_COLLECTION, 0, NULL, NULL, NULL, NULL
+	"HTMLOptionsCollection", BIND_HTML_COLLECTION, 0, NULL, options_attributes, options_operations, NULL
 };
 
 /* Controls use the inherited indexed API but replace duplicate-name selection. */
@@ -1638,6 +1659,10 @@ collection_get_own(
 	if (is_index) {
 		node = collection_index(state, index);
 		attributes |= VM_PROPERTY_ENUMERABLE;
+
+		/* An options collection's indices have a setter, so they are writable. */
+		if (state->kind == COLLECTION_OPTIONS)
+			attributes |= VM_PROPERTY_WRITABLE;
 	} else {
 		/* Duplicate lists expose indices only, leaving every nonindex key ordinary. */
 		if (collection_node_list(state->kind))
@@ -1836,20 +1861,37 @@ collection_define(
 	struct collection_state *state;
 	struct dom_node *node;
 	struct vm_property property;
+	vm_value value;
 	uint32_t index;
 	int is_index;
 	int is_string;
 	int found;
+	int status;
 
-	UNUSED_PARAMETER(realm);
-	UNUSED_PARAMETER(descriptor);
-
-	/* Every canonical numeric index refuses definition, even beyond the current list. */
+	/* Every canonical numeric index refuses definition, even beyond the current list, but an options collection's. */
 	*handled = 0;
 	*done = 0;
+	state = (struct collection_state *)vm_value_as_cell(object->internal);
 	is_index = bind_legacy_index_key(key, &index);
 	if (is_index) {
 		*handled = 1;
+
+		/* Only a data descriptor, from a caller that can take an exception, reaches the indexed setter. */
+		if (state->kind != COLLECTION_OPTIONS || realm == NULL)
+			return 0;
+		if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U)
+			return 0;
+		if ((descriptor->has & (VM_HAS_VALUE | VM_HAS_WRITABLE)) == 0U)
+			return 0;
+		value = VM_VALUE_UNDEFINED;
+		if ((descriptor->has & VM_HAS_VALUE) != 0U)
+			value = descriptor->value;
+		status = bind_select_option_set(realm, state->root, index, value);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: the setter ran. */
+		*done = 1;
 		return 0;
 	}
 
@@ -1862,7 +1904,6 @@ collection_define(
 		return 0;
 
 	/* NodeList permits ordinary string expandos even when they match member ids or names. */
-	state = (struct collection_state *)vm_value_as_cell(object->internal);
 	if (collection_node_list(state->kind))
 		return 0;
 
@@ -2015,6 +2056,173 @@ collection_read_length(
 	/* Succeeded: the full unsigned member count is returned without int32 truncation. */
 	*result = vm_value_number((double)length);
 	return 0;
+}
+
+/* Finds the select of an options collection and its wrapper, which receives the select's own operations. */
+static int
+options_select(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct collection_state **state,
+	vm_value *select)
+{
+	int status;
+
+	/* Only a genuine options collection, not another HTMLCollection. */
+	status = collection_this(realm, receiver, 0, state);
+	if (status != 0)
+		return status;
+	if ((*state)->kind != COLLECTION_OPTIONS) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The select's wrapper, in its own document's realm. */
+	status = bind_wrap(NULL, (*state)->root, select);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the operations can act on the select. */
+	return 0;
+}
+
+/* Reads the length of an options collection. */
+static int
+options_length_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct collection_state *state;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The getter takes only an options collection. */
+	status = collection_this(realm, receiver, 0, &state);
+	if (status != 0)
+		return status;
+	if (state->kind != COLLECTION_OPTIONS) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the live count of the select's options. */
+	status = collection_read_length(state, result);
+	return status;
+}
+
+/* Sets the length of an options collection, shortening or padding the select's list. */
+static int
+options_length_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct collection_state *state;
+	vm_value select;
+	int status;
+
+	/* The select acts on the converted length. */
+	*result = VM_VALUE_UNDEFINED;
+	status = options_select(realm, receiver, &state, &select);
+	if (status != 0)
+		return status;
+	status = bind_select_length_set(realm, state->root, js_argument(args, count, 0));
+	return status;
+}
+
+/* Reads the select's selected index. */
+static int
+options_index_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct collection_state *state;
+	vm_value select;
+	int status;
+
+	/* The select's own getter. */
+	status = options_select(realm, receiver, &state, &select);
+	if (status != 0)
+		return status;
+	status = bind_select_index_get(realm, select, args, count, result);
+	return status;
+}
+
+/* Sets the select's selected index. */
+static int
+options_index_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct collection_state *state;
+	vm_value select;
+	int status;
+
+	/* The select's own setter. */
+	status = options_select(realm, receiver, &state, &select);
+	if (status != 0)
+		return status;
+	status = bind_select_index_set(realm, select, args, count, result);
+	return status;
+}
+
+/* Adds an option or an optgroup to the select. */
+static int
+options_add(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct collection_state *state;
+	vm_value select;
+	int status;
+
+	/* The select's own add. */
+	status = options_select(realm, receiver, &state, &select);
+	if (status != 0)
+		return status;
+	status = bind_select_add(realm, select, args, count, result);
+	return status;
+}
+
+/* Removes the option at an index; unlike the select's remove, the index is required. */
+static int
+options_remove(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct collection_state *state;
+	vm_value select;
+	int status;
+
+	/* Without an index nothing is removed (the select's remove() would take the select itself). */
+	status = options_select(realm, receiver, &state, &select);
+	if (status != 0)
+		return status;
+	if (count == 0) {
+		status = vm_throw_type_error(realm, "HTMLOptionsCollection.remove requires an index.");
+		return status;
+	}
+	status = bind_select_remove(realm, select, args, count, result);
+	return status;
 }
 
 /* Applies one unsigned conversion after branding, then observes the current indexed member. */
