@@ -1521,6 +1521,21 @@ read_directive(
 		}
 	}
 
+	/* A line marker "# 12 "file"" is an extension taken in any C input; in assembler input it stays a comment. */
+	if (kind == DIRECTIVE_UNKNOWN && name.kind == PP_TOKEN_PP_NUMBER && pp->options->assembler == 0) {
+		if (pp->options->pedantic != 0 && source->system == 0) {
+			if (pp->options->pedantic_errors != 0)
+				zc_error(pp->diag, &loc, "style of line directive is an extension");
+			else
+				zc_warning(pp->diag, &loc, "style of line directive is an extension");
+		}
+
+		note_directive(source, DIRECTIVE_LINE);
+		source->position = saved_position;
+		directive_line(pp, &loc, 1);
+		return 0;
+	}
+
 	/* A '#' line that names no directive is an error, or an assembler comment that is dropped. */
 	if (kind == DIRECTIVE_UNKNOWN) {
 		if (pp->options->assembler == 0) {
