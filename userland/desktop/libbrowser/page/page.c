@@ -393,8 +393,7 @@ page_destroy(
 		layout_release(&page->layout);
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
-	if (page->child_tree_on)
-		layout_release(&page->child_tree);
+	page_child_tree_release(page);
 	page_unskipped_release(page);
 	if (page->transition_on)
 		layout_transition_release(&page->transition);
