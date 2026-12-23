@@ -228,7 +228,15 @@ test_comments_per_target(void)
 	static const unsigned char two_nops[] = { 0, 0 };
 	static const unsigned char hash_string[] = { 'a', '#', 'b' };
 	static const unsigned char slashes_string[] = { 'a', '/', '/', 'b' };
+	static const unsigned char quotients[] = { 4, 3 };
+	static const struct zc_target *const x86_targets[] = { &zc_target_x86_64, &zc_target_i386 };
+	static const char *const x86_errors[] = {
+		"t.nop // c\n", "t.nop / c\n", ".byte 8 // 2\n", "/* c */ t.nop\n", "t.nop; /* c */ t.nop\n", "a:/* c */ t.nop\n"
+	};
+	const struct zc_target *target;
 	struct run result;
+	size_t index;
+	size_t text;
 	int said;
 
 	/* The toy x86_64 target has '#' comments, which run to the end of the line, ';' included. */
@@ -254,10 +262,32 @@ test_comments_per_target(void)
 	CHECK_I64(said, 1);
 	run_free(&result);
 
-	/* On x86_64 "//" is not a comment: it ends the statement badly. */
-	run_cpu(&result, &zc_target_x86_64, "#", "t.nop // c\n");
-	CHECK_I64(result.status, -1);
-	run_free(&result);
+	/* On x86_64 and i386 a '/' is a comment to the end of the line where a statement may begin. */
+	for (index = 0;
+	     index < sizeof(x86_targets) / sizeof(x86_targets[0]);
+	     index++) {
+		target = x86_targets[index];
+		expect_text_bytes(target, "#", "// c\nt.nop\n", one_nop, 1);
+		expect_text_bytes(target, "#", "\t / a \" quote\nt.nop\n", one_nop, 1);
+		expect_text_bytes(target, "#", "t.nop; // c ; t.nop\n", one_nop, 1);
+		expect_text_bytes(target, "#", "a: b.$1 :/ c\nt.nop\n", one_nop, 1);
+		expect_text_bytes(target, "#", "1: // c\nt.nop\n", one_nop, 1);
+
+		/* Anywhere else it is a division, or a character of a string. */
+		expect_text_bytes(target, "#", ".byte 8 / 2, 9 /3\n", quotients, 2);
+		expect_text_bytes(target, "#", "x = 8 /2; .byte x, 6/2\n", quotients, 2);
+		expect_text_bytes(target, "#", "a: .byte 8 /2; .byte 3\n", quotients, 2);
+		expect_text_bytes(target, "#", ".ascii \"a//b\"\n", slashes_string, 4);
+
+		/* After an instruction or an operand it ends the statement badly, and so does a C comment. */
+		for (text = 0;
+		     text < sizeof(x86_errors) / sizeof(x86_errors[0]);
+		     text++) {
+			run_cpu(&result, target, "#", x86_errors[text]);
+			CHECK_I64(result.status, -1);
+			run_free(&result);
+		}
+	}
 }
 
 /* Checks statement separator. */

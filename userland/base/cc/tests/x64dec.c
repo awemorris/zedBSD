@@ -28,7 +28,8 @@
  * What is refused: an instruction outside the subset the assembler knows, a
  * prefix the instruction does not take (a mandatory prefix of another
  * instruction, an operand-size prefix where the size is fixed, lock without
- * a memory destination that takes it, a segment prefix without memory), REX.W
+ * a memory destination that takes it, a segment or address-size prefix without
+ * a memory operand), REX.W
  * where the instruction has no 64-bit form, REX.R in a group (where the reg
  * field is the opcode extension), the high byte registers ah, ch, dh and bh,
  * more than 15 bytes, and a byte string that ends inside an instruction.
@@ -88,7 +89,10 @@ enum x64dec_shape {
 	X64DEC_S_E_I8U,		/* imm8 unsigned, r/m (a shift count) */
 	X64DEC_S_E_ONE,		/* $1, r/m (a shift by one) */
 	X64DEC_S_E_CL,		/* %cl, r/m */
+	X64DEC_S_MR_I8U,	/* imm8 unsigned, reg, r/m (a double shift by a count) */
+	X64DEC_S_MR_CL,		/* %cl, reg, r/m (a double shift by %cl) */
 	X64DEC_S_PLUS_R,	/* the register in the low bits of the opcode */
+	X64DEC_S_PLUS_R_ACC,	/* the register in the low bits of the opcode, the accumulator */
 	X64DEC_S_MOV_B_IMM,	/* imm8, the register in the low bits of the opcode (B0 to B7) */
 	X64DEC_S_MOV_V_IMM,	/* imm16, imm32 or imm64, the register in the low bits (B8 to BF) */
 	X64DEC_S_IMUL3,		/* imm, r/m, reg */
@@ -112,10 +116,10 @@ enum x64dec_shape {
 /* The lock prefix is accepted, with a memory operand. */
 #define X64DEC_F_LOCK		0x02U
 
-/* The ModRM byte must name memory (lea). */
+/* The ModRM byte must name memory (lea, cmpxchg8b). */
 #define X64DEC_F_MEM_ONLY	0x04U
 
-/* The condition name of the low bits of the opcode is appended to the name (jcc, setcc). */
+/* The condition name of the low bits of the opcode is appended to the name (jcc, setcc, cmovcc), before a size suffix. */
 #define X64DEC_F_CONDITION	0x08U
 
 /* The name is the stem, the letter of the source size, then the letter of the operation size (movzbl). */
@@ -123,6 +127,12 @@ enum x64dec_shape {
 
 /* The name is cltd, and cqto when the operation size is 64 bits. */
 #define X64DEC_F_CQTO		0x20U
+
+/* The mandatory F3 is a repeat prefix the programmer writes, as in "rep ret". */
+#define X64DEC_F_REP		0x40U
+
+/* The name is cmpxchg8b, and cmpxchg16b when the operation size is 64 bits. */
+#define X64DEC_F_CMPXCHG16B	0x80U
 
 /*
  * One row of the opcode map: how one opcode byte (a run of them when the low bits are an operand), with its /digit and mandatory prefix, is read.
@@ -161,7 +171,8 @@ struct x64dec_state {
 	size_t length;
 	size_t position;
 	int lock;			/* a prefix F0 was read */
-	int segment;			/* a prefix 64 was read */
+	unsigned segment;		/* the X64_SEGMENT_* of a prefix 26, 2E, 36, 3E, 64 or 65, or 0 */
+	int address_size_prefix;	/* a prefix 67 was read */
 	int operand_size_prefix;	/* a prefix 66 was read */
 	int rep;			/* a prefix F3 was read */
 	int repne;			/* a prefix F2 was read */
@@ -177,7 +188,7 @@ struct x64dec_state {
 };
 
 /*
- * The names of the sixteen conditions of jcc and setcc, indexed by the low four bits of the opcode.
+ * The names of the sixteen conditions of jcc, setcc and cmovcc, indexed by the low four bits of the opcode.
  *
  * Values referenced: [SDM2] Appendix B "Instruction Formats and Encodings", Table B-10 "Encodings of Conditional Test (tttn) Field": O, NO, B, NB, E, NE, BE, NBE, S, NS, P, NP, L, NL, LE, NLE.
  */
@@ -207,6 +218,22 @@ static const struct x64dec_entry x64dec_one_byte_map[] = {
 	{ 0x0B, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_RM, X64DEC_F_SUFFIX, 0, "or" },
 	{ 0x0C, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_ACC_I, X64DEC_F_SUFFIX, 0, "or" },
 	{ 0x0D, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_ACC_I, X64DEC_F_SUFFIX, 0, "or" },
+
+	/* ADC (10 to 15). */
+	{ 0x10, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "adc" },
+	{ 0x11, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "adc" },
+	{ 0x12, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_RM, X64DEC_F_SUFFIX, 0, "adc" },
+	{ 0x13, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_RM, X64DEC_F_SUFFIX, 0, "adc" },
+	{ 0x14, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_ACC_I, X64DEC_F_SUFFIX, 0, "adc" },
+	{ 0x15, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_ACC_I, X64DEC_F_SUFFIX, 0, "adc" },
+
+	/* SBB (18 to 1D). */
+	{ 0x18, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "sbb" },
+	{ 0x19, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "sbb" },
+	{ 0x1A, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_RM, X64DEC_F_SUFFIX, 0, "sbb" },
+	{ 0x1B, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_RM, X64DEC_F_SUFFIX, 0, "sbb" },
+	{ 0x1C, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_ACC_I, X64DEC_F_SUFFIX, 0, "sbb" },
+	{ 0x1D, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_ACC_I, X64DEC_F_SUFFIX, 0, "sbb" },
 
 	/* AND (20 to 25). */
 	{ 0x20, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "and" },
@@ -271,6 +298,9 @@ static const struct x64dec_entry x64dec_one_byte_map[] = {
 	{ 0x90, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_NONE, 0, 0, "nop" },
 	{ 0x90, 1, X64DEC_ANY_DIGIT, X64DEC_P_F3, X64DEC_Z_NONE, X64DEC_S_NONE, 0, 0, "pause" },
 
+	/* XCHG rCX to rDI, rAX (91 to 97). */
+	{ 0x91, 7, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_PLUS_R_ACC, X64DEC_F_SUFFIX, 0, "xchg" },
+
 	/* CWD/CDQ/CQO (99) as the AT&T cltd and, with REX.W, cqto. */
 	{ 0x99, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V32, X64DEC_S_NONE, X64DEC_F_CQTO, 0, "cltd" },
 
@@ -282,69 +312,128 @@ static const struct x64dec_entry x64dec_one_byte_map[] = {
 	{ 0xB0, 8, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MOV_B_IMM, X64DEC_F_SUFFIX, 0, "mov" },
 	{ 0xB8, 8, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MOV_V_IMM, X64DEC_F_SUFFIX, 0, "mov" },
 
-	/* RET (C3) and INT Ib (CD). */
+	/* RET (C3), plain and with the repeat prefix some processors want at a branch target, INT3 (CC) and INT Ib (CD). */
 	{ 0xC3, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_NONE, 0, 0, "ret" },
+	{ 0xC3, 1, X64DEC_ANY_DIGIT, X64DEC_P_F3, X64DEC_Z_NONE, X64DEC_S_NONE, X64DEC_F_REP, 0, "ret" },
+	{ 0xCC, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_NONE, 0, 0, "int3" },
 	{ 0xCD, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_INT, 0, 0, "int" },
+
+	/* LOOPNE, LOOPE, LOOP and JRCXZ with Jb (E0 to E3). */
+	{ 0xE0, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_REL8, 0, 0, "loopne" },
+	{ 0xE1, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_REL8, 0, 0, "loope" },
+	{ 0xE2, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_REL8, 0, 0, "loop" },
+	{ 0xE3, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_REL8, 0, 0, "jrcxz" },
 
 	/* CALL Jz (E8), JMP Jz (E9) and JMP Jb (EB). */
 	{ 0xE8, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_REL32, 0, 0, "call" },
 	{ 0xE9, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_REL32, 0, 0, "jmp" },
-	{ 0xEB, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_REL8, 0, 0, "jmp" }
+	{ 0xEB, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_REL8, 0, 0, "jmp" },
+
+	/* CMC (F5), CLC (F8) and STC (F9). */
+	{ 0xF5, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_NONE, 0, 0, "cmc" },
+	{ 0xF8, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_NONE, 0, 0, "clc" },
+	{ 0xF9, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_NONE, 0, 0, "stc" }
 };
 
 /*
- * The instructions of the one-byte opcode map that the ModRM reg field (/digit) selects: the immediate groups, the shifts, the unary group, MOV with an immediate, and the indirect call and jump.
+ * XCHG r8, rAX, which is 90 with REX.B: the one opcode byte whose instruction REX.B changes.
  *
- * Values referenced: [SDM2] Appendix A, A.4 Table A-6 "Opcode Extensions for One- and Two-byte Opcodes by Group Number": Group 1 (80, 81, 83), Group 2 (C0, C1, D0 to D3), Group 3 (F6, F7), Group 11 (C6, C7), Group 5 (FF).  ADC, SBB, ROL, ROR, RCL, RCR, MUL, IMUL (one operand), INC, DEC, PUSH r/m and the far call and jump are outside the subset.
+ * Values referenced: [SDM2] Chapter 2.2.1.2 and the page of XCHG (90+rw, 90+rd, REX.W + 90+rd).
+ */
+static const struct x64dec_entry x64dec_exchange_r8 = {
+	0x90, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_PLUS_R_ACC, X64DEC_F_SUFFIX, 0, "xchg"
+};
+
+/*
+ * The instructions of the one-byte opcode map that the ModRM reg field (/digit) selects: the immediate groups, the shifts and rotates, the unary group, POP to r/m, MOV with an immediate, and the indirect call and jump.
+ *
+ * Values referenced: [SDM2] Appendix A, A.4 Table A-6 "Opcode Extensions for One- and Two-byte Opcodes by Group Number": Group 1 (80, 81, 83), Group 1A (8F), Group 2 (C0, C1, D0 to D3), Group 3 (F6, F7), Group 11 (C6, C7), Group 5 (FF).  INC, DEC, PUSH r/m and the far call and jump are outside the subset.
  */
 static const struct x64dec_entry x64dec_group_map[] = {
-	/* Group 1: Eb,Ib (80), Ev,Iz (81), Ev,Ib (83) with ADD, OR, AND, SUB, XOR, CMP. */
+	/* Group 1: Eb,Ib (80), Ev,Iz (81), Ev,Ib (83) with ADD, OR, ADC, SBB, AND, SUB, XOR, CMP. */
 	{ 0x80, 1, 0, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "add" },
 	{ 0x80, 1, 1, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "or" },
+	{ 0x80, 1, 2, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "adc" },
+	{ 0x80, 1, 3, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "sbb" },
 	{ 0x80, 1, 4, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "and" },
 	{ 0x80, 1, 5, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "sub" },
 	{ 0x80, 1, 6, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "xor" },
 	{ 0x80, 1, 7, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MI, X64DEC_F_SUFFIX, 0, "cmp" },
 	{ 0x81, 1, 0, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "add" },
 	{ 0x81, 1, 1, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "or" },
+	{ 0x81, 1, 2, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "adc" },
+	{ 0x81, 1, 3, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "sbb" },
 	{ 0x81, 1, 4, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "and" },
 	{ 0x81, 1, 5, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "sub" },
 	{ 0x81, 1, 6, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "xor" },
 	{ 0x81, 1, 7, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI, X64DEC_F_SUFFIX, 0, "cmp" },
 	{ 0x83, 1, 0, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI8, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "add" },
 	{ 0x83, 1, 1, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI8, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "or" },
+	{ 0x83, 1, 2, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI8, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "adc" },
+	{ 0x83, 1, 3, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI8, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "sbb" },
 	{ 0x83, 1, 4, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI8, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "and" },
 	{ 0x83, 1, 5, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI8, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "sub" },
 	{ 0x83, 1, 6, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI8, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "xor" },
 	{ 0x83, 1, 7, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI8, X64DEC_F_SUFFIX, 0, "cmp" },
 
-	/* Group 2: shifts by Ib (C0, C1), by 1 (D0, D1) and by CL (D2, D3): SHL (/4), SHR (/5), SAR (/7). */
+	/* Group 1A: POP Ev (8F /0), 64 bits. */
+	{ 0x8F, 1, 0, X64DEC_P_NONE, X64DEC_Z_W64, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "pop" },
+
+	/* Group 2: rotates and shifts by Ib (C0, C1), by 1 (D0, D1) and by CL (D2, D3): ROL (/0), ROR (/1), RCL (/2), RCR (/3), SHL (/4), SHR (/5), SAR (/7). */
+	{ 0xC0, 1, 0, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "rol" },
+	{ 0xC0, 1, 1, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "ror" },
+	{ 0xC0, 1, 2, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "rcl" },
+	{ 0xC0, 1, 3, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "rcr" },
 	{ 0xC0, 1, 4, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "shl" },
 	{ 0xC0, 1, 5, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "shr" },
 	{ 0xC0, 1, 7, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "sar" },
+	{ 0xC1, 1, 0, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "rol" },
+	{ 0xC1, 1, 1, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "ror" },
+	{ 0xC1, 1, 2, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "rcl" },
+	{ 0xC1, 1, 3, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "rcr" },
 	{ 0xC1, 1, 4, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "shl" },
 	{ 0xC1, 1, 5, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "shr" },
 	{ 0xC1, 1, 7, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "sar" },
+	{ 0xD0, 1, 0, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "rol" },
+	{ 0xD0, 1, 1, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "ror" },
+	{ 0xD0, 1, 2, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "rcl" },
+	{ 0xD0, 1, 3, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "rcr" },
 	{ 0xD0, 1, 4, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "shl" },
 	{ 0xD0, 1, 5, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "shr" },
 	{ 0xD0, 1, 7, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "sar" },
+	{ 0xD1, 1, 0, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "rol" },
+	{ 0xD1, 1, 1, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "ror" },
+	{ 0xD1, 1, 2, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "rcl" },
+	{ 0xD1, 1, 3, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "rcr" },
 	{ 0xD1, 1, 4, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "shl" },
 	{ 0xD1, 1, 5, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "shr" },
 	{ 0xD1, 1, 7, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_ONE, X64DEC_F_SUFFIX, 0, "sar" },
+	{ 0xD2, 1, 0, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "rol" },
+	{ 0xD2, 1, 1, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "ror" },
+	{ 0xD2, 1, 2, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "rcl" },
+	{ 0xD2, 1, 3, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "rcr" },
 	{ 0xD2, 1, 4, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "shl" },
 	{ 0xD2, 1, 5, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "shr" },
 	{ 0xD2, 1, 7, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "sar" },
+	{ 0xD3, 1, 0, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "rol" },
+	{ 0xD3, 1, 1, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "ror" },
+	{ 0xD3, 1, 2, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "rcl" },
+	{ 0xD3, 1, 3, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "rcr" },
 	{ 0xD3, 1, 4, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "shl" },
 	{ 0xD3, 1, 5, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "shr" },
 	{ 0xD3, 1, 7, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_CL, X64DEC_F_SUFFIX, 0, "sar" },
 
-	/* Group 3: TEST Eb,Ib and Ev,Iz (/0), NOT (/2), NEG (/3); DIV (/6) and IDIV (/7) of 32 and 64 bits. */
+	/* Group 3: TEST Eb,Ib and Ev,Iz (/0), NOT (/2), NEG (/3), MUL (/4), IMUL (/5); DIV (/6) and IDIV (/7) of 32 and 64 bits. */
 	{ 0xF6, 1, 0, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MI, X64DEC_F_SUFFIX, 0, "test" },
-	{ 0xF6, 1, 2, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "not" },
-	{ 0xF6, 1, 3, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "neg" },
+	{ 0xF6, 1, 2, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "not" },
+	{ 0xF6, 1, 3, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "neg" },
+	{ 0xF6, 1, 4, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "mul" },
+	{ 0xF6, 1, 5, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "imul" },
 	{ 0xF7, 1, 0, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MI, X64DEC_F_SUFFIX, 0, "test" },
-	{ 0xF7, 1, 2, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "not" },
-	{ 0xF7, 1, 3, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "neg" },
+	{ 0xF7, 1, 2, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "not" },
+	{ 0xF7, 1, 3, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "neg" },
+	{ 0xF7, 1, 4, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "mul" },
+	{ 0xF7, 1, 5, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "imul" },
 	{ 0xF7, 1, 6, X64DEC_P_NONE, X64DEC_Z_V32, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "div" },
 	{ 0xF7, 1, 7, X64DEC_P_NONE, X64DEC_Z_V32, X64DEC_S_E, X64DEC_F_SUFFIX, 0, "idiv" },
 
@@ -360,7 +449,7 @@ static const struct x64dec_entry x64dec_group_map[] = {
 /*
  * The instructions of the two-byte opcode map (the prefix 0F), including the SSE instructions whose mandatory prefix (none, 66, F3 or F2) belongs to the opcode.
  *
- * Values referenced: [SDM2] Appendix A, A.3 Table A-3 "Two-byte Opcode Map: 00H - 77H (First Byte is 0FH)" and its continuation for 80H - FFH, with the pfx columns for the mandatory prefixes; the operand codes Vss, Vsd, Wss, Wsd, Ey, Gy, Ev, Eb, Gv, Mb, Mw of A.2; Table A-6 Group 15 for 0F AE (MFENCE is 0F AE with the ModRM byte F0).
+ * Values referenced: [SDM2] Appendix A, A.3 Table A-3 "Two-byte Opcode Map: 00H - 77H (First Byte is 0FH)" and its continuation for 80H - FFH, with the pfx columns for the mandatory prefixes; the operand codes Vss, Vsd, Wss, Wsd, Ey, Gy, Ev, Eb, Gv, Mb, Mw of A.2; Table A-6 Group 8 for 0F BA, Group 9 for 0F C7 (CMPXCHG8B, and CMPXCHG16B with REX.W) and Group 15 for 0F AE (MFENCE is 0F AE with the ModRM byte F0).
  */
 static const struct x64dec_entry x64dec_two_byte_map[] = {
 	/* SYSCALL (05) and UD2 (0B). */
@@ -389,6 +478,9 @@ static const struct x64dec_entry x64dec_two_byte_map[] = {
 	{ 0x2E, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_X_XM, 0, 0, "ucomiss" },
 	{ 0x2E, 1, X64DEC_ANY_DIGIT, X64DEC_P_66, X64DEC_Z_NONE, X64DEC_S_X_XM, 0, 0, "ucomisd" },
 
+	/* CMOVcc Gv,Ev (40 to 4F). */
+	{ 0x40, 16, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_RM, X64DEC_F_CONDITION | X64DEC_F_SUFFIX, 0, "cmov" },
+
 	/* XORPS (57). */
 	{ 0x57, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_X_XM, 0, 0, "xorps" },
 
@@ -410,18 +502,44 @@ static const struct x64dec_entry x64dec_two_byte_map[] = {
 	{ 0x6E, 1, X64DEC_ANY_DIGIT, X64DEC_P_66, X64DEC_Z_Q, X64DEC_S_MOVQ_TO_X, 0, 0, "movq" },
 	{ 0x7E, 1, X64DEC_ANY_DIGIT, X64DEC_P_66, X64DEC_Z_Q, X64DEC_S_MOVQ_FROM_X, 0, 0, "movq" },
 
+	/* MOVQ xmm,xmm/m64 (F3 7E) and MOVQ xmm/m64,xmm (66 D6). */
+	{ 0x7E, 1, X64DEC_ANY_DIGIT, X64DEC_P_F3, X64DEC_Z_NONE, X64DEC_S_X_XM, 0, 0, "movq" },
+	{ 0xD6, 1, X64DEC_ANY_DIGIT, X64DEC_P_66, X64DEC_Z_NONE, X64DEC_S_XM_X, 0, 0, "movq" },
+
 	/* Jcc Jz (80 to 8F) and SETcc Eb (90 to 9F). */
 	{ 0x80, 16, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_REL32, X64DEC_F_CONDITION, 0, "j" },
 	{ 0x90, 16, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_NONE, X64DEC_S_SETCC, X64DEC_F_CONDITION, 0, "set" },
 
+	/* BT, BTS, BTR, BTC with Ev,Gv (A3, AB, B3, BB) and, in Group 8, with Ev,Ib (BA /4 to /7). */
+	{ 0xA3, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR, X64DEC_F_SUFFIX, 0, "bt" },
+	{ 0xAB, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "bts" },
+	{ 0xB3, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "btr" },
+	{ 0xBB, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "btc" },
+	{ 0xBA, 1, 4, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX, 0, "bt" },
+	{ 0xBA, 1, 5, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "bts" },
+	{ 0xBA, 1, 6, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "btr" },
+	{ 0xBA, 1, 7, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_E_I8U, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "btc" },
+
+	/* SHLD Ev,Gv,Ib and Ev,Gv,CL (A4, A5); SHRD (AC, AD). */
+	{ 0xA4, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR_I8U, X64DEC_F_SUFFIX, 0, "shld" },
+	{ 0xA5, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR_CL, X64DEC_F_SUFFIX, 0, "shld" },
+	{ 0xAC, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR_I8U, X64DEC_F_SUFFIX, 0, "shrd" },
+	{ 0xAD, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR_CL, X64DEC_F_SUFFIX, 0, "shrd" },
+
+	/* BSF and BSR Gv,Ev (BC, BD); BSWAP of 32 and 64 bits (C8 to CF). */
+	{ 0xBC, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_RM, X64DEC_F_SUFFIX, 0, "bsf" },
+	{ 0xBD, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_RM, X64DEC_F_SUFFIX, 0, "bsr" },
+	{ 0xC8, 8, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V32, X64DEC_S_PLUS_R, X64DEC_F_SUFFIX, 0, "bswap" },
+
 	/* IMUL Gv,Ev (AF). */
 	{ 0xAF, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_RM, X64DEC_F_SUFFIX, 0, "imul" },
 
-	/* CMPXCHG Eb,Gb and Ev,Gv (B0, B1); XADD Eb,Gb and Ev,Gv (C0, C1). */
+	/* CMPXCHG Eb,Gb and Ev,Gv (B0, B1); XADD Eb,Gb and Ev,Gv (C0, C1); CMPXCHG8B Mq and CMPXCHG16B Mdq (Group 9, C7 /1). */
 	{ 0xB0, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "cmpxchg" },
 	{ 0xB1, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "cmpxchg" },
 	{ 0xC0, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_B, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "xadd" },
 	{ 0xC1, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MR, X64DEC_F_SUFFIX | X64DEC_F_LOCK, 0, "xadd" },
+	{ 0xC7, 1, 1, X64DEC_P_NONE, X64DEC_Z_V32, X64DEC_S_E, X64DEC_F_LOCK | X64DEC_F_MEM_ONLY | X64DEC_F_CMPXCHG16B, 0, "cmpxchg8b" },
 
 	/* MOVZX Gv,Eb (B6) and Gv,Ew (B7); MOVSX Gv,Eb (BE) and Gv,Ew (BF). */
 	{ 0xB6, 1, X64DEC_ANY_DIGIT, X64DEC_P_NONE, X64DEC_Z_V, X64DEC_S_MOVX, X64DEC_F_MOVX_NAME, 1, "movz" },
@@ -469,6 +587,7 @@ static const struct x64dec_x87_entry x64dec_x87_map[] = {
 
 /* Forward declarations. */
 static int x64dec_prefixes(struct x64dec_state *state);
+static unsigned x64dec_segment(unsigned prefix);
 static int x64dec_take(struct x64dec_state *state, unsigned count, uint64_t *value);
 static int64_t x64dec_sign_extend(uint64_t value, unsigned count);
 static int x64dec_modrm(struct x64dec_state *state);
@@ -547,9 +666,9 @@ x64dec_decode(
 }
 
 /*
- * Reads the legacy prefixes F0, F2, F3, 64 and 66 in any order, then a REX byte.
+ * Reads the legacy prefixes (lock, repeat, the segments, 66 and 67) in any order, then a REX byte.
  *
- * Values referenced: [SDM2] Chapter 2.1.1 "Instruction Prefixes" (the groups: lock and repeat, segment override, operand-size override) and 2.2.1 "REX Prefixes" (0100WRXB, immediately before the opcode).  A prefix written twice, F2 with F3, and the prefixes of the subset's other groups (the other segments, 67) are refused.
+ * Values referenced: [SDM2] Chapter 2.1.1 "Instruction Prefixes" (the groups: lock and repeat, segment override, operand-size override, address-size override) and 2.2.1 "REX Prefixes" (0100WRXB, immediately before the opcode).  A prefix written twice, F2 with F3, and two segments are refused.
  */
 static int
 x64dec_prefixes(
@@ -557,6 +676,7 @@ x64dec_prefixes(
 {
 	uint64_t byte;
 	unsigned prefix;
+	unsigned segment;
 	int status;
 	int more;
 
@@ -567,6 +687,7 @@ x64dec_prefixes(
 		if (state->position >= state->length)
 			return -1;
 		prefix = state->bytes[state->position];
+		segment = x64dec_segment(prefix);
 
 		/* Takes the prefix into the state, or leaves the loop at the opcode or REX byte. */
 		if (prefix == 0xF0) {
@@ -581,10 +702,14 @@ x64dec_prefixes(
 			if (state->rep)
 				return -1;
 			state->rep = 1;
-		} else if (prefix == 0x64) {
-			if (state->segment)
+		} else if (segment != 0) {
+			if (state->segment != 0)
 				return -1;
-			state->segment = 1;
+			state->segment = segment;
+		} else if (prefix == 0x67) {
+			if (state->address_size_prefix)
+				return -1;
+			state->address_size_prefix = 1;
 		} else if (prefix == 0x66) {
 			if (state->operand_size_prefix)
 				return -1;
@@ -618,6 +743,40 @@ x64dec_prefixes(
 
 	/* Succeeded: the prefixes are read. */
 	return 0;
+}
+
+/*
+ * Tells which segment a prefix byte names: its X64_SEGMENT_*, or 0 for a byte that is not a segment prefix.
+ *
+ * Values referenced: [SDM2] Chapter 2.1.1 "Instruction Prefixes", Group 2: 2E CS, 36 SS, 3E DS, 26 ES, 64 FS, 65 GS.
+ */
+static unsigned
+x64dec_segment(
+	unsigned prefix)
+{
+	/* Each segment has a prefix byte of its own. */
+	switch (prefix) {
+	case 0x26:
+		return X64_SEGMENT_ES;
+
+	case 0x2E:
+		return X64_SEGMENT_CS;
+
+	case 0x36:
+		return X64_SEGMENT_SS;
+
+	case 0x3E:
+		return X64_SEGMENT_DS;
+
+	case 0x64:
+		return X64_SEGMENT_FS;
+
+	case 0x65:
+		return X64_SEGMENT_GS;
+
+	default:
+		return 0;
+	}
 }
 
 /*
@@ -749,6 +908,16 @@ x64dec_modrm(
 		if (status != 0)
 			return -1;
 		state->memory.expr.value = x64dec_sign_extend(field, displacement_size);
+	}
+
+	/* The segment of the prefix belongs to the memory operand. */
+	state->memory.segment = state->segment;
+
+	/* The prefix 67 makes the base and the index 32-bit registers; an address without either has no spelling that shows it. */
+	if (state->address_size_prefix) {
+		if (state->memory.base == CG_REG_NONE && state->memory.index == CG_REG_NONE)
+			return -1;
+		state->memory.address_size = 4;
 	}
 
 	/* Succeeded: the ModRM byte and what follows it are read. */
@@ -928,7 +1097,7 @@ x64dec_set_target(
 }
 
 /*
- * Makes the operand of the ModRM rm field: a register of size bytes (an XMM register for is_xmm) when mod is 3, otherwise the memory operand with the segment of the prefix.
+ * Makes the operand of the ModRM rm field: a register of size bytes (an XMM register for is_xmm) when mod is 3, otherwise the memory operand.
  */
 static int
 x64dec_set_rm(
@@ -943,8 +1112,6 @@ x64dec_set_rm(
 	/* A memory operand is the one built while reading the ModRM byte. */
 	if (state->mod != 3) {
 		*operand = state->memory;
-		if (state->segment)
-			operand->segment = X64_SEGMENT_FS;
 		return 0;
 	}
 
@@ -1027,7 +1194,7 @@ x64dec_read_immediate(
 }
 
 /*
- * Writes the mnemonic of a row: the stem, with the size suffix, the condition, or the movzx and movsx letters as the row says.
+ * Writes the mnemonic of a row: the stem, with the condition, the size suffix, or the movzx and movsx letters as the row says.
  */
 static void
 x64dec_name(
@@ -1053,9 +1220,16 @@ x64dec_name(
 	if (size == 8)
 		letter = 'q';
 
-	/* A condition from the low four bits of the opcode (j and set). */
+	/* A condition from the low four bits of the opcode (j, set and cmov). */
 	if ((entry->flags & X64DEC_F_CONDITION) != 0) {
 		strcat(out->mnemonic, x64dec_conditions[opcode & 15U]);
+		length = strlen(out->mnemonic);
+	}
+
+	/* The compare and exchange of a pair of registers is cmpxchg8b, or cmpxchg16b at 64 bits. */
+	if ((entry->flags & X64DEC_F_CMPXCHG16B) != 0) {
+		if (size == 8)
+			strcpy(out->mnemonic, "cmpxchg16b");
 		return;
 	}
 
@@ -1207,12 +1381,49 @@ x64dec_operands(
 		out->operand_count = 2;
 		break;
 
+	case X64DEC_S_MR_I8U:
+		status = x64dec_set_reg_field(state, &out->op[1], size, 0);
+		if (status != 0)
+			return -1;
+		status = x64dec_set_rm(state, &out->op[2], size, 0);
+		if (status != 0)
+			return -1;
+		status = x64dec_read_immediate(state, 1, 0, &out->op[0]);
+		if (status != 0)
+			return -1;
+		out->operand_count = 3;
+		break;
+
+	case X64DEC_S_MR_CL:
+		status = x64dec_set_register(state, &out->op[0], 1, 1);
+		if (status != 0)
+			return -1;
+		status = x64dec_set_reg_field(state, &out->op[1], size, 0);
+		if (status != 0)
+			return -1;
+		status = x64dec_set_rm(state, &out->op[2], size, 0);
+		if (status != 0)
+			return -1;
+		out->operand_count = 3;
+		break;
+
 	case X64DEC_S_PLUS_R:
 		number = (opcode & 7U) | (state->rex_b << 3);
 		status = x64dec_set_register(state, &out->op[0], size, number);
 		if (status != 0)
 			return -1;
 		out->operand_count = 1;
+		break;
+
+	case X64DEC_S_PLUS_R_ACC:
+		number = (opcode & 7U) | (state->rex_b << 3);
+		status = x64dec_set_register(state, &out->op[0], size, number);
+		if (status != 0)
+			return -1;
+		status = x64dec_set_register(state, &out->op[1], size, 0);
+		if (status != 0)
+			return -1;
+		out->operand_count = 2;
 		break;
 
 	case X64DEC_S_MOV_B_IMM:
@@ -1436,6 +1647,7 @@ x64dec_entry_decode(
 	case X64DEC_S_NONE:
 	case X64DEC_S_ACC_I:
 	case X64DEC_S_PLUS_R:
+	case X64DEC_S_PLUS_R_ACC:
 	case X64DEC_S_MOV_B_IMM:
 	case X64DEC_S_MOV_V_IMM:
 	case X64DEC_S_REL8:
@@ -1454,13 +1666,13 @@ x64dec_entry_decode(
 		if (status != 0)
 			return -1;
 
-		/* A memory-only row (lea) refuses a register in the rm field. */
+		/* A memory-only row (lea, cmpxchg8b) refuses a register in the rm field. */
 		if ((entry->flags & X64DEC_F_MEM_ONLY) != 0 && state->mod == 3)
 			return -1;
 	}
 
-	/* The segment prefix needs a memory operand to apply to. */
-	if (state->segment && (!wants_modrm || state->mod == 3))
+	/* The segment and address-size prefixes need a memory operand to apply to. */
+	if ((state->segment != 0 || state->address_size_prefix) && (!wants_modrm || state->mod == 3))
 		return -1;
 
 	/* The lock prefix needs a row that takes it and a memory destination. */
@@ -1470,6 +1682,10 @@ x64dec_entry_decode(
 		if (!wants_modrm || state->mod == 3)
 			return -1;
 	}
+
+	/* A repeat prefix that is written before the instruction is reported beside the mnemonic. */
+	if ((entry->flags & X64DEC_F_REP) != 0)
+		out->rep = 0xF3;
 
 	/* Writes the mnemonic, then reads the operands. */
 	x64dec_name(out, entry, size, opcode);
@@ -1495,8 +1711,12 @@ x64dec_one_byte(
 	int is_group;
 
 	/* 90 with REX.B is XCHG with r8, not a NOP. */
-	if (opcode == 0x90 && state->rex_b)
-		return -1;
+	if (opcode == 0x90 && state->rex_b) {
+		status = x64dec_entry_decode(state, &x64dec_exchange_r8, 1, opcode, out);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
 
 	/* Tells a group opcode from a plain one by looking for it in the group rows. */
 	is_group = 0;
@@ -1540,7 +1760,7 @@ x64dec_two_byte(
 
 	/* MFENCE is Group 15 with the ModRM byte F0 exactly (mod 11, /6, rm 0), with no prefix; the other members of the group are outside the subset. */
 	if (opcode == 0xAE) {
-		if (state->lock || state->segment || state->operand_size_prefix || state->rep || state->repne || state->rex_w)
+		if (state->lock || state->segment != 0 || state->address_size_prefix || state->operand_size_prefix || state->rep || state->repne || state->rex_w)
 			return -1;
 		status = x64dec_take(state, 1, &byte);
 		if (status != 0)
@@ -1605,8 +1825,8 @@ x64dec_x87(
 	if (entry == NULL)
 		return -1;
 
-	/* The segment prefix applies to a memory form only. */
-	if (state->segment && is_register)
+	/* The segment and address-size prefixes apply to a memory form only. */
+	if ((state->segment != 0 || state->address_size_prefix) && is_register)
 		return -1;
 
 	/* A memory form has the memory operand. */
@@ -1614,8 +1834,6 @@ x64dec_x87(
 	out->operand_count = 0;
 	if (!is_register) {
 		out->op[0] = state->memory;
-		if (state->segment)
-			out->op[0].segment = X64_SEGMENT_FS;
 		out->operand_count = 1;
 		return 0;
 	}

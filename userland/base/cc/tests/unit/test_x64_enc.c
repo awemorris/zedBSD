@@ -13,10 +13,10 @@
  * bytes, Tables 2-2 and 2-3) and the relocation table of the System V
  * x86_64 ABI.  Each row of a table of vectors says how its bytes follow.  The
  * host assembler was used afterwards only to compare: where it chooses another
- * valid encoding (the accumulator short forms, the 83 /n form for a 16-bit or
- * 32-bit operand whose immediate sign-extends from a byte, D0/D1 for a shift by
- * one, a short jump) the table keeps the form this encoder is designed to
- * write.
+ * valid encoding for the add, or, and, sub, xor, cmp, test, shift and exchange
+ * mnemonics with a size letter (the accumulator short forms, the 83 /n form for
+ * a value written unsigned, D0/D1 for a shift by one) or for a jump (rel8), the
+ * table keeps the form this encoder is designed to write.
  *
  * Most tests assemble a line of text and compare the bytes and relocations of
  * the resulting object, which tests the operand parser, the encoder and the
@@ -672,6 +672,9 @@ static const struct x64_vector suffix_vectors[] = {
 /*
  * The string instructions with their operands written, the port register in parentheses included.
  *
+ * The override of the source is written as a prefix whatever its segment is; in 64-bit code only %fs and %gs change what
+ * is read ([SDM1] Vol.1 3.4.2.1 "Segment Registers in 64-Bit Mode").
+ *
  * Values referenced: [SDM2] Vol.2 MOVS (A4, A5), CMPS (A6, A7), LODS (AC, AD), STOS (AA, AB), SCAS (AE, AF), INS (6C,
  * 6D), OUTS (6E, 6F), IN (EC, ED) and OUT (EE, EF) pages, and 2.1.1 Instruction Prefixes (26, 2E, 36, 64, 65: segment
  * override; 66: operand size; 67: address size; F2, F3: repeat).
@@ -682,9 +685,9 @@ static const struct x64_vector string_vectors[] = {
 	{ "movsw (%rsi), (%rdi)", "66 A5", "66 = 16-bit" },
 	{ "movsl 0(%rsi), %es:0(%rdi)", "A5", "a displacement of zero adds nothing" },
 	{ "movsq (%rsi), (%rdi)", "48 A5", "REX.W = 64-bit" },
-	{ "movsb %es:(%rsi), %es:(%rdi)", "26 A4", "26 = the source from %es" },
-	{ "movsb %cs:(%rsi), (%rdi)", "2E A4", "2E = the source from %cs" },
-	{ "movsb %ss:(%rsi), (%rdi)", "36 A4", "36 = the source from %ss" },
+	{ "movsb %es:(%rsi), %es:(%rdi)", "26 A4", "26 = the override of %es, which the processor ignores" },
+	{ "movsb %cs:(%rsi), (%rdi)", "2E A4", "2E = the override of %cs, which the processor ignores" },
+	{ "movsb %ss:(%rsi), (%rdi)", "36 A4", "36 = the override of %ss, which the processor ignores" },
 	{ "movsq %fs:(%rsi), %es:(%rdi)", "64 48 A5", "64 = the source from %fs" },
 	{ "movsw %gs:(%rsi), %es:(%rdi)", "65 66 A5", "65 = the source from %gs" },
 	{ "movsb (%esi), (%edi)", "67 A4", "67 = 32-bit addresses" },
@@ -698,7 +701,7 @@ static const struct x64_vector string_vectors[] = {
 	{ "repe cmpsq %es:(%rdi), (%rsi)", "F3 48 A7", "REPE CMPS" },
 	{ "lodsb (%rsi)", "AC", "LODS without its accumulator" },
 	{ "lodsb %ds:(%rsi), %al", "AC", "LODS with both operands" },
-	{ "lodsw %ss:(%rsi), %ax", "36 66 AD", "LODS from %ss" },
+	{ "lodsw %ss:(%rsi), %ax", "36 66 AD", "LODS with the override of %ss" },
 	{ "lods %fs:(%esi), %rax", "64 67 48 AD", "the accumulator gives the size" },
 	{ "lods (%rsi), %al", "AC", "an 8-bit accumulator" },
 	{ "stosb (%rdi)", "AA", "STOS without its accumulator" },
@@ -713,7 +716,7 @@ static const struct x64_vector string_vectors[] = {
 	{ "insw (%dx), %es:(%rdi)", "66 6D", "the port may be in parentheses" },
 	{ "rep insl %dx, %es:(%edi)", "F3 67 6D", "REP INS with a 32-bit address" },
 	{ "outsb (%rsi), %dx", "6E", "OUTS with both operands" },
-	{ "outsw %cs:(%rsi), (%dx)", "2E 66 6F", "OUTS from %cs" },
+	{ "outsw %cs:(%rsi), (%dx)", "2E 66 6F", "OUTS with the override of %cs" },
 	{ "rep outsl %gs:(%rsi), %dx", "F3 65 6F", "REP OUTS from %gs" },
 	{ "inb (%dx), %al", "EC", "IN with the port in parentheses" },
 	{ "outw %ax, (%dx)", "66 EF", "OUT with the port in parentheses" }
@@ -887,6 +890,390 @@ static const struct x64_vector system_vectors[] = {
 	{ "movq %r12, %dr7", "41 0F 23 FC", "REX.B; reg=7 rm=r12 (100)" },
 	{ "mov %dr3, %rdx", "0F 21 DA", "mov without a suffix is the same MOV r64, DR3" },
 	{ "mov %rcx, %dr2", "0F 23 D1", "mov without a suffix is the same MOV DR2, r64" }
+};
+
+/*
+ * The arithmetic with a carry and the multiplications the ALU table leaves out.
+ *
+ * Values referenced: [SDM2] Vol.2 ADC (10 to 15, 80 /2, 81 /2, 83 /2), SBB (18 to 1D, 80 /3, 81 /3, 83 /3), MUL (F6 /4,
+ * F7 /4) and IMUL (6B /r ib, 69 /r id) pages.
+ */
+static const struct x64_vector carry_vectors[] = {
+	{ "adcb $5, %al", "14 05", "ADC AL, imm8 = 14 ib" },
+	{ "adcb $-1, %cl", "80 D1 FF", "ADC r/m8, imm8 = 80 /2 ib" },
+	{ "adcw $1000, %ax", "66 15 E8 03", "66, ADC AX, imm16 = 15 iw" },
+	{ "adcw $0xffff, %cx", "66 83 D1 FF", "66, 83 /2 ib: 0xffff is -1 in 16 bits" },
+	{ "adcl $0xffffff80, %eax", "83 D0 80", "83 /2 ib: the same value as -128 in 32 bits" },
+	{ "adcl $1000, %eax", "15 E8 03 00 00", "ADC EAX, imm32 = 15 id" },
+	{ "adcl $1000, %ecx", "81 D1 E8 03 00 00", "81 /2 id" },
+	{ "adcq $0, %rdx", "48 83 D2 00", "REX.W, 83 /2 ib" },
+	{ "adcq $1000, %rax", "48 15 E8 03 00 00", "REX.W, 15 id" },
+	{ "adcq %rcx, %rdx", "48 11 CA", "ADC r/m64, r64 = 11 /r: reg = rcx" },
+	{ "adcq 8(%rsi), %r8", "4C 13 46 08", "ADC r64, r/m64 = 13 /r" },
+	{ "adcb (%rax), %sil", "40 12 30", "12 /r; sil needs a REX prefix" },
+	{ "adcw %r9w, (%rax)", "66 44 11 08", "66, REX.R, 11 /r" },
+	{ "sbbb $5, %al", "1C 05", "SBB AL, imm8 = 1C ib" },
+	{ "sbbl %eax, %eax", "19 C0", "SBB r/m32, r32 = 19 /r" },
+	{ "sbbq $0, %rdx", "48 83 DA 00", "REX.W, 83 /3 ib" },
+	{ "sbbl $1000, %eax", "1D E8 03 00 00", "SBB EAX, imm32 = 1D id" },
+	{ "sbbl $1000, %edx", "81 DA E8 03 00 00", "81 /3 id" },
+	{ "sbbq (%rsi), %rax", "48 1B 06", "REX.W, 1B /r" },
+	{ "sbbq %rax, (%rdi)", "48 19 07", "REX.W, 19 /r" },
+	{ "sbbw %cx, %dx", "66 19 CA", "66, 19 /r" },
+	{ "sbbb %cl, (%rax)", "18 08", "18 /r" },
+	{ "mulb %cl", "F6 E1", "MUL r/m8 = F6 /4" },
+	{ "mulw (%rax)", "66 F7 20", "66, F7 /4" },
+	{ "mull %ecx", "F7 E1", "F7 /4" },
+	{ "mulq 8(%rsi)", "48 F7 66 08", "REX.W, F7 /4" },
+	{ "imulq $5, %rcx", "48 6B C9 05", "IMUL r64, r/m64, imm8 = 6B /r ib with the register in both fields" },
+	{ "imull $1000, %r8d", "45 69 C0 E8 03 00 00", "69 /r id, REX.R and REX.B" },
+	{ "imulw $-2, %cx", "66 6B C9 FE", "66, 6B /r ib" }
+};
+
+/*
+ * The rotates, the shifts written with one operand or as sal, and the double shifts.
+ *
+ * Values referenced: [SDM2] Vol.2 RCL/RCR/ROL/ROR and SAL/SAR/SHL/SHR (D0 /n and D1 /n by one, C0 /n ib, C1 /n ib, D2 /n
+ * and D3 /n by CL), SHLD (0F A4, 0F A5) and SHRD (0F AC, 0F AD) pages.
+ */
+static const struct x64_vector rotate_vectors[] = {
+	{ "rolb $1, %al", "D0 C0", "D0 /0: a rotate by one has its own opcode" },
+	{ "rolw $8, %cx", "66 C1 C1 08", "66, C1 /0 ib" },
+	{ "roll %cl, %edx", "D3 C2", "D3 /0" },
+	{ "rolq %r8", "49 D1 C0", "D1 /0, one operand is by one" },
+	{ "rolb $3, (%rax)", "C0 00 03", "C0 /0 ib" },
+	{ "rorl $7, %eax", "C1 C8 07", "C1 /1 ib" },
+	{ "rorq $1, (%rax)", "48 D1 08", "REX.W, D1 /1" },
+	{ "rorb %cl, %sil", "40 D2 CE", "REX, D2 /1" },
+	{ "rorw $1, %ax", "66 D1 C8", "66, D1 /1" },
+	{ "rclw $3, %ax", "66 C1 D0 03", "66, C1 /2 ib" },
+	{ "rcll %cl, (%rax)", "D3 10", "D3 /2" },
+	{ "rcrb $1, %al", "D0 D8", "D0 /3" },
+	{ "rcrw %cl, %ax", "66 D3 D8", "66, D3 /3" },
+	{ "rclq $1, %rdx", "48 D1 D2", "REX.W, D1 /2" },
+	{ "rclb %cl, %al", "D2 D0", "D2 /2" },
+	{ "rcrq %rax", "48 D1 D8", "REX.W, D1 /3" },
+	{ "rcrl $5, %ecx", "C1 D9 05", "C1 /3 ib" },
+	{ "shlq %rcx", "48 D1 E1", "REX.W, D1 /4, one operand is by one" },
+	{ "shrb (%rax)", "D0 28", "D0 /5" },
+	{ "sarl %edx", "D1 FA", "D1 /7" },
+	{ "salq $1, %rax", "48 D1 E0", "SAL is SHL, and by one is D1 /4" },
+	{ "sall $5, %eax", "C1 E0 05", "C1 /4 ib" },
+	{ "salb %cl, %al", "D2 E0", "D2 /4" },
+	{ "shldq $5, %rax, %rdx", "48 0F A4 C2 05", "SHLD r/m64, r64, imm8 = 0F A4 /r ib: reg = rax" },
+	{ "shldl %cl, %eax, (%rdx)", "0F A5 02", "0F A5 /r" },
+	{ "shldw %ax, %dx", "66 0F A5 C2", "66, 0F A5 /r: the count that is not written is %cl" },
+	{ "shrdq $5, %r8, %rdx", "4C 0F AC C2 05", "REX.W and REX.R, 0F AC /r ib" },
+	{ "shrdl %cl, %eax, %edx", "0F AD C2", "0F AD /r" },
+	{ "shrdw $5, %ax, %dx", "66 0F AC C2 05", "66, 0F AC /r ib" },
+	{ "shrdq %rax, %rdx", "48 0F AD C2", "REX.W, 0F AD /r" }
+};
+
+/*
+ * The bit instructions, the byte swap and the conditional moves.
+ *
+ * Values referenced: [SDM2] Vol.2 BT, BTS, BTR and BTC (0F BA /4 to /7 ib, 0F A3, AB, B3, BB), BSF and BSR (0F BC, 0F BD),
+ * BSWAP (0F C8+rd) and CMOVcc (0F 40+cc /r) pages.
+ */
+static const struct x64_vector bit_vectors[] = {
+	{ "btl $5, %eax", "0F BA E0 05", "BT r/m32, imm8 = 0F BA /4 ib" },
+	{ "btq %rax, (%rdx)", "48 0F A3 02", "REX.W, 0F A3 /r" },
+	{ "btw $3, (%rax)", "66 0F BA 20 03", "66, 0F BA /4 ib" },
+	{ "btsl %eax, (%rdx)", "0F AB 02", "0F AB /r" },
+	{ "btsw $5, %ax", "66 0F BA E8 05", "66, 0F BA /5 ib" },
+	{ "btrw %ax, %dx", "66 0F B3 C2", "66, 0F B3 /r" },
+	{ "btcq %rax, %rdx", "48 0F BB C2", "REX.W, 0F BB /r" },
+	{ "bsfw %ax, %dx", "66 0F BC D0", "66, 0F BC /r" },
+	{ "bsrl (%rax), %edx", "0F BD 10", "0F BD /r" },
+	{ "btsq $63, %rax", "48 0F BA E8 3F", "REX.W, 0F BA /5 ib" },
+	{ "btrl $1, (%rax)", "0F BA 30 01", "0F BA /6 ib" },
+	{ "btrq %r8, %rax", "4C 0F B3 C0", "REX.W and REX.R, 0F B3 /r" },
+	{ "btcl $1, %ecx", "0F BA F9 01", "0F BA /7 ib" },
+	{ "btcw %ax, (%rdx)", "66 0F BB 02", "66, 0F BB /r" },
+	{ "bt $5, (%rax)", "0F BA 20 05", "a bit of memory by number: 32 bits without a letter" },
+	{ "bsfl %eax, %edx", "0F BC D0", "0F BC /r: reg = edx" },
+	{ "bsfq (%rax), %rdx", "48 0F BC 10", "REX.W, 0F BC /r" },
+	{ "bsrw %ax, %dx", "66 0F BD D0", "66, 0F BD /r" },
+	{ "bsrq %r9, %rax", "49 0F BD C1", "REX.W and REX.B, 0F BD /r" },
+	{ "bswapl %eax", "0F C8", "0F C8+rd" },
+	{ "bswapq %r9", "49 0F C9", "REX.W and REX.B, 0F C8+rd" },
+	{ "cmovel %eax, %edx", "0F 44 D0", "CMOVE r32, r/m32 = 0F 44 /r" },
+	{ "cmovll %eax, %edx", "0F 4C D0", "the condition l and then the letter l: 0F 4C /r" },
+	{ "cmovl %eax, %edx", "0F 4C D0", "the whole rest is the condition l" },
+	{ "cmovneq (%rax), %r8", "4C 0F 45 00", "REX.W and REX.R, 0F 45 /r" },
+	{ "cmovaw %ax, %dx", "66 0F 47 D0", "66, 0F 47 /r" },
+	{ "cmovnbe %rax, %rdx", "48 0F 47 D0", "nbe is a: REX.W from the registers" },
+	{ "cmovs %eax, %edx", "0F 48 D0", "the condition s, 0F 48 /r" }
+};
+
+/*
+ * The branches on a count, the far branches, and the system and port instructions of hand-written assembly.
+ *
+ * Values referenced: [SDM2] Vol.2 LOOP/LOOPcc, Jcc, CALL, JMP, ENTER, INT n, RET, CLC, STC, CMC, CBW/CWDE/CDQE, CWD/CDQ/CQO,
+ * SGDT, SIDT, SLDT, LLDT, STR, LMSW, SMSW, CLTS, SYSENTER, SYSEXIT, XRSTORS, XSAVEC, XSAVES, IN and OUT pages.
+ */
+static const struct x64_vector control_vectors[] = {
+	{ "1: loop 1b", "E2 FE", "E2 cb: the displacement -2 counts from the next instruction" },
+	{ "1: loope 1b", "E1 FE", "E1 cb" },
+	{ "1: loopz 1b", "E1 FE", "LOOPZ is LOOPE" },
+	{ "1: loopne 1b", "E0 FE", "E0 cb" },
+	{ "1: loopnz 1b", "E0 FE", "LOOPNZ is LOOPNE" },
+	{ "jrcxz 1f\n1: nop", "E3 00 90", "E3 cb with displacement 0, then the NOP" },
+	{ "jecxz 1f\n1: nop", "67 E3 00 90", "67 = the count is ECX" },
+	{ "lcall *(%rax)", "FF 18", "CALL m16:32 = FF /3" },
+	{ "lcallw *(%rax)", "66 FF 18", "66 = m16:16" },
+	{ "lcallq *8(%rsp)", "48 FF 5C 24 08", "REX.W = m16:64" },
+	{ "ljmp *(%rax)", "FF 28", "JMP m16:32 = FF /5" },
+	{ "ljmpl *8(%rax)", "FF 68 08", "FF /5" },
+	{ "ljmpw *(%rax)", "66 FF 28", "66 = m16:16" },
+	{ "lcalll *(%rax)", "FF 18", "FF /3" },
+	{ "ljmpq *(%r8)", "49 FF 28", "REX.W and REX.B" },
+	{ "enter $16, $0", "C8 10 00 00", "C8 iw ib: the size of the frame first" },
+	{ "enter $0x1234, $31", "C8 34 12 1F", "C8 iw ib" },
+	{ "int3", "CC", "CC" },
+	{ "rep ret", "F3 C3", "F3 before RET" },
+	{ "repz retq", "F3 C3", "F3 before RET" },
+	{ "rep ret $8", "F3 C2 08 00", "F3, C2 iw" },
+	{ "rep retw", "F3 66 C3", "F3, 66, C3" },
+	{ "clc", "F8", "F8" },
+	{ "stc", "F9", "F9" },
+	{ "cmc", "F5", "F5" },
+	{ "cbw", "66 98", "CBW, the name of the manual" },
+	{ "cwde", "98", "CWDE = 98" },
+	{ "cdqe", "48 98", "CDQE = REX.W 98" },
+	{ "cwd", "66 99", "CWD = 66 99" },
+	{ "cdq", "99", "CDQ = 99" },
+	{ "cqo", "48 99", "CQO = REX.W 99" },
+	{ "sgdt (%rax)", "0F 01 00", "0F 01 /0" },
+	{ "sidt 8(%rsp)", "0F 01 4C 24 08", "0F 01 /1" },
+	{ "sgdtq (%rax)", "0F 01 00", "the 64-bit form is the only one" },
+	{ "sidtq (%rax)", "0F 01 08", "0F 01 /1" },
+	{ "lldt %ax", "0F 00 D0", "0F 00 /2" },
+	{ "lldtw (%rax)", "0F 00 10", "0F 00 /2" },
+	{ "lmsw %ax", "0F 01 F0", "0F 01 /6" },
+	{ "lmsww (%rax)", "0F 01 30", "0F 01 /6" },
+	{ "sldt %ax", "66 0F 00 C0", "66, 0F 00 /0" },
+	{ "sldt (%rax)", "0F 00 00", "a store to memory takes no 66" },
+	{ "sldtw (%rax)", "0F 00 00", "0F 00 /0" },
+	{ "sldtl %eax", "0F 00 C0", "0F 00 /0" },
+	{ "sldtq %rax", "48 0F 00 C0", "REX.W, 0F 00 /0" },
+	{ "strw %ax", "66 0F 00 C8", "66, 0F 00 /1" },
+	{ "str (%rax)", "0F 00 08", "0F 00 /1" },
+	{ "strl %eax", "0F 00 C8", "0F 00 /1" },
+	{ "strq %rax", "48 0F 00 C8", "REX.W, 0F 00 /1" },
+	{ "smsw %eax", "0F 01 E0", "0F 01 /4" },
+	{ "smswl %eax", "0F 01 E0", "0F 01 /4" },
+	{ "smsww (%rax)", "0F 01 20", "0F 01 /4" },
+	{ "smswq %r8", "49 0F 01 E0", "REX.W and REX.B, 0F 01 /4" },
+	{ "clts", "0F 06", "0F 06" },
+	{ "sysenter", "0F 34", "0F 34" },
+	{ "sysexit", "0F 35", "0F 35" },
+	{ "sysexitl", "0F 35", "0F 35" },
+	{ "sysexitq", "48 0F 35", "REX.W, 0F 35" },
+	{ "xrstors (%rax)", "0F C7 18", "0F C7 /3" },
+	{ "xrstors64 (%rax)", "48 0F C7 18", "REX.W, 0F C7 /3" },
+	{ "xsavec (%rax)", "0F C7 20", "0F C7 /4" },
+	{ "xsavec64 (%rax)", "48 0F C7 20", "REX.W, 0F C7 /4" },
+	{ "xsaves (%rax)", "0F C7 28", "0F C7 /5" },
+	{ "xsaves64 (%rax)", "48 0F C7 28", "REX.W, 0F C7 /5" },
+	{ "inb $5", "E4 05", "IN AL, imm8 = E4 ib, the accumulator left out" },
+	{ "inw %dx", "66 ED", "66 ED" },
+	{ "inl (%dx)", "ED", "ED" },
+	{ "outb $5", "E6 05", "E6 ib" },
+	{ "outw %dx", "66 EF", "66 EF" },
+	{ "outl %dx", "EF", "EF" }
+};
+
+/*
+ * The forms of the data transfers that take memory first, a segment register or a wide immediate.
+ *
+ * Values referenced: [SDM2] Vol.2 PUSH, POP (0F A0, 0F A1, 0F A8, 0F A9, 8F /0, 6A ib, 68 iw), TEST, XCHG, MOVQ (F3 0F 7E),
+ * MOV (REX.W B8+rd io) and CMPXCHG8B/CMPXCHG16B pages.
+ */
+static const struct x64_vector transfer_vectors[] = {
+	{ "popq (%rax)", "8F 00", "POP r/m64 = 8F /0" },
+	{ "popq 8(%r12)", "41 8F 44 24 08", "REX.B, 8F /0" },
+	{ "pushq %fs", "0F A0", "0F A0" },
+	{ "popq %fs", "0F A1", "0F A1" },
+	{ "pushq %gs", "0F A8", "0F A8" },
+	{ "popq %gs", "0F A9", "0F A9" },
+	{ "pushw %fs", "66 0F A0", "66 0F A0" },
+	{ "popw %gs", "66 0F A9", "66 0F A9" },
+	{ "pushw $0xffff", "66 6A FF", "66 6A ib: 0xffff is -1 in 16 bits" },
+	{ "pushw $0xff80", "66 6A 80", "66 6A ib: 0xff80 is -128 in 16 bits" },
+	{ "pushw $0xff7f", "66 68 7F FF", "66 68 iw: below -128" },
+	{ "testq (%rax), %rcx", "48 85 08", "TEST takes its memory first too: 85 /r" },
+	{ "testb (%rax), %cl", "84 08", "84 /r" },
+	{ "xchgq (%rax), %rcx", "48 87 08", "REX.W, 87 /r" },
+	{ "xchgb (%rax), %cl", "86 08", "86 /r" },
+	{ "movq %xmm1, %xmm9", "F3 44 0F 7E C9", "F3, REX.R, 0F 7E /r" },
+	{ "movq $0x80000000, %rax", "48 B8 00 00 00 80 00 00 00 00", "REX.W, B8+rd io: more than a sign-extended 32-bit field holds" },
+	{ "movq $0x123456789abcdef0, %r9", "49 B9 F0 DE BC 9A 78 56 34 12", "REX.W and REX.B, B8+rd io" },
+	{ "cmpxchg8b (%rax)", "0F C7 08", "0F C7 /1" },
+	{ "cmpxchg16b (%rsi)", "48 0F C7 0E", "REX.W, 0F C7 /1" }
+};
+
+/*
+ * The mnemonics without a size letter: a register gives the size, and the encoding is the shortest.
+ *
+ * Values referenced: the pages of the instructions with their letters, and the accumulator forms of ADD, OR, AND, SUB, XOR,
+ * CMP and TEST (04 ib, 05 id, 0D, 25, 2D, 34, 3D, A8, A9) and XCHG (90+rd).
+ */
+static const struct x64_vector bare_vectors[] = {
+	{ "mov %rax, %rdx", "48 89 C2", "the registers give the size: REX.W, 89 /r" },
+	{ "mov %al, (%rdx)", "88 02", "88 /r" },
+	{ "mov (%rdx), %ax", "66 8B 02", "66, 8B /r" },
+	{ "mov $1, %eax", "B8 01 00 00 00", "B8+rd id" },
+	{ "mov $1, %rax", "48 C7 C0 01 00 00 00", "REX.W, C7 /0 id" },
+	{ "mov $0x80000000, %rax", "48 B8 00 00 00 80 00 00 00 00", "REX.W, B8+rd io" },
+	{ "mov %ds, %eax", "8C D8", "8C /r" },
+	{ "mov %ax, %ds", "8E D8", "8E /r" },
+	{ "mov %ds, (%rax)", "8C 18", "8C /r, always 16 bits" },
+	{ "mov (%rax), %es", "8E 00", "8E /r" },
+	{ "mov %fs, %rax", "48 8C E0", "REX.W, 8C /r" },
+	{ "push %rax", "50", "50+rd" },
+	{ "push $5", "6A 05", "6A ib, 64 bits wide" },
+	{ "push $1000", "68 E8 03 00 00", "68 id" },
+	{ "push (%rax)", "FF 30", "FF /6" },
+	{ "push %fs", "0F A0", "0F A0" },
+	{ "push %cx", "66 51", "66, 50+rw" },
+	{ "pop %r12", "41 5C", "REX.B, 58+rd" },
+	{ "pop (%rax)", "8F 00", "8F /0" },
+	{ "pop %gs", "0F A9", "0F A9" },
+	{ "add $5, %al", "04 05", "ADD AL, imm8 = 04 ib" },
+	{ "add $1000, %ax", "66 05 E8 03", "66, 05 iw" },
+	{ "add $1000, %eax", "05 E8 03 00 00", "05 id" },
+	{ "add $1000, %rax", "48 05 E8 03 00 00", "REX.W, 05 id" },
+	{ "add $-1, %eax", "83 C0 FF", "83 /0 ib is shorter" },
+	{ "add $0xffffffff, %ecx", "83 C1 FF", "83 /0 ib: -1 in 32 bits" },
+	{ "add $0xff80, %cx", "66 83 C1 80", "66, 83 /0 ib: -128 in 16 bits" },
+	{ "add $1000, %ecx", "81 C1 E8 03 00 00", "81 /0 id" },
+	{ "add %rax, (%rdx)", "48 01 02", "REX.W, 01 /r" },
+	{ "or $1000, %eax", "0D E8 03 00 00", "0D id" },
+	{ "and $1000, %rax", "48 25 E8 03 00 00", "REX.W, 25 id" },
+	{ "sub $1000, %eax", "2D E8 03 00 00", "2D id" },
+	{ "xor $5, %al", "34 05", "34 ib" },
+	{ "cmp $1000, %rax", "48 3D E8 03 00 00", "REX.W, 3D id" },
+	{ "adc $0, %rdx", "48 83 D2 00", "REX.W, 83 /2 ib" },
+	{ "sbb %eax, %eax", "19 C0", "19 /r" },
+	{ "test $1000, %eax", "A9 E8 03 00 00", "A9 id" },
+	{ "test $5, %al", "A8 05", "A8 ib" },
+	{ "test $5, %ecx", "F7 C1 05 00 00 00", "F7 /0 id" },
+	{ "test %rax, %rax", "48 85 C0", "REX.W, 85 /r" },
+	{ "inc %rax", "48 FF C0", "REX.W, FF /0" },
+	{ "dec %cl", "FE C9", "FE /1" },
+	{ "neg %eax", "F7 D8", "F7 /3" },
+	{ "not %r8", "49 F7 D0", "REX.W and REX.B, F7 /2" },
+	{ "mul %rcx", "48 F7 E1", "REX.W, F7 /4" },
+	{ "imul %rax, %rdx", "48 0F AF D0", "REX.W, 0F AF /r" },
+	{ "imul $5, %eax, %edx", "6B D0 05", "6B /r ib" },
+	{ "imul $0xfffffffe, %eax, %edx", "6B D0 FE", "6B /r ib: -2 in 32 bits" },
+	{ "imul $5, %rcx", "48 6B C9 05", "6B /r ib" },
+	{ "div %ecx", "F7 F1", "F7 /6" },
+	{ "idiv %rcx", "48 F7 F9", "REX.W, F7 /7" },
+	{ "lea 8(%rax), %rdx", "48 8D 50 08", "REX.W, 8D /r" },
+	{ "lea (%rax), %edx", "8D 10", "8D /r" },
+	{ "shl $1, %rax", "48 D1 E0", "REX.W, D1 /4" },
+	{ "shl $5, %eax", "C1 E0 05", "C1 /4 ib" },
+	{ "shr %eax", "D1 E8", "D1 /5" },
+	{ "sar %cl, %rdx", "48 D3 FA", "REX.W, D3 /7: %cl does not give the size" },
+	{ "sal $1, %al", "D0 E0", "D0 /4" },
+	{ "rol $8, %cx", "66 C1 C1 08", "66, C1 /0 ib" },
+	{ "ror %cl, %eax", "D3 C8", "D3 /1" },
+	{ "rcl $1, %eax", "D1 D0", "D1 /2" },
+	{ "rcr %rax", "48 D1 D8", "REX.W, D1 /3" },
+	{ "shld $5, %rax, %rdx", "48 0F A4 C2 05", "REX.W, 0F A4 /r ib" },
+	{ "shrd %cl, %eax, (%rdx)", "0F AD 02", "0F AD /r: the size of the register" },
+	{ "xchg %rax, %rcx", "48 91", "XCHG with the accumulator = 90+rd" },
+	{ "xchg %ecx, %eax", "91", "90+rd" },
+	{ "xchg %eax, %eax", "87 C0", "87 /r: 90 would leave the upper half of rax" },
+	{ "xchg %rax, %rax", "90", "90" },
+	{ "xchg %cl, %dl", "86 CA", "86 /r: reg = cl" },
+	{ "xchg (%rax), %ecx", "87 08", "87 /r" },
+	{ "xadd %eax, (%rdx)", "0F C1 02", "0F C1 /r" },
+	{ "cmpxchg %rcx, (%rdx)", "48 0F B1 0A", "REX.W, 0F B1 /r" },
+	{ "bt %rax, %rdx", "48 0F A3 C2", "REX.W, 0F A3 /r" },
+	{ "bts $5, %eax", "0F BA E8 05", "0F BA /5 ib" },
+	{ "btr %eax, %edx", "0F B3 C2", "0F B3 /r" },
+	{ "btc $5, (%rax)", "0F BA 38 05", "0F BA /7 ib, 32 bits without a letter" },
+	{ "bsr %eax, %edx", "0F BD D0", "0F BD /r" },
+	{ "bsf %rax, %rdx", "48 0F BC D0", "REX.W, 0F BC /r" },
+	{ "bswap %rax", "48 0F C8", "REX.W, 0F C8+rd" },
+	{ "in %dx, %al", "EC", "EC" },
+	{ "in $5, %eax", "E5 05", "E5 ib" },
+	{ "out %al, $5", "E6 05", "E6 ib" },
+	{ "out %ax, (%dx)", "66 EF", "66 EF" }
+};
+
+/*
+ * The overrides of %es, %cs, %ss and %ds, whose prefixes are written though 64-bit code ignores them, and the addresses of
+ * 32-bit registers.
+ *
+ * Values referenced: [SDM2] Vol.2 2.1.1 Instruction Prefixes (26, 2E, 36, 3E, 64, 67) and Table 2-2.
+ */
+static const struct x64_vector address_vectors[] = {
+	{ "movl %cs:(%rax), %ecx", "2E 8B 08", "2E = the override as it is written" },
+	{ "movb %ss:(%rsi), %al", "36 8A 06", "36" },
+	{ "movq %es:8(%r12), %rbx", "26 49 8B 5C 24 08", "26 before REX" },
+	{ "movl %ds:(%rax), %eax", "3E 8B 00", "3E" },
+	{ "movq %ds:0, %rax", "3E 48 8B 04 25 00 00 00 00", "3E, an absolute address" },
+	{ "nopw %cs:0(%rax,%rax,1)", "2E 66 0F 1F 04 00", "the padding a disassembler prints: 66 2E is written 2E 66" },
+	{ "jmp *%cs:(%rax)", "2E FF 20", "2E" },
+	{ "addl $1000, %es:(%rax)", "26 81 00 E8 03 00 00", "26, 81 /0 id" },
+	{ "movl (%esi), %eax", "67 8B 06", "67 = an address of 32 bits" },
+	{ "leaq (%edi), %rax", "67 48 8D 07", "67, REX.W" },
+	{ "movl 4(%esp), %eax", "67 8B 44 24 04", "67 with a SIB byte" },
+	{ "movl (%r8d,%ecx,2), %eax", "67 41 8B 04 48", "67, REX.B" },
+	{ "movl (,%r9d,4), %eax", "67 42 8B 04 8D 00 00 00 00", "67, REX.X and no base" },
+	{ "jmp *(%eax)", "67 FF 20", "67" },
+	{ "movl 5(%eip), %eax", "67 8B 05 05 00 00 00", "67 with rm 101: relative to EIP" },
+	{ "movw %fs:(%ebp), %ax", "64 67 66 8B 45 00", "64 67 66: segment, address size, operand size" },
+	{ "movq (%eax), %xmm1", "67 F3 0F 7E 08", "67, F3 0F 7E /r" },
+	{ "movq %xmm1, %cs:(%rax)", "2E 66 0F D6 08", "2E, 66 0F D6 /r" },
+	{ "addl $0xffffffff, (%eax)", "67 83 00 FF", "67, 83 /0 ib" },
+	{ "movsbl (%esi), %eax", "67 0F BE 06", "67, 0F BE /r" },
+	{ "movsb %es:(%rsi), %eax", "26 0F BE 06", "26, 0F BE /r" }
+};
+
+/*
+ * LOCK on the instructions that are not in the compiler's atomics: it stands after the other prefixes.
+ *
+ * Values referenced: [SDM2] Vol.2 LOCK page, and 2.1.1 Instruction Prefixes, by which the order is free.
+ */
+static const struct x64_vector lock_vectors[] = {
+	{ "lock adcl $5, (%rax)", "F0 83 10 05", "F0, 83 /2 ib" },
+	{ "lock adcw $5, (%rax)", "66 F0 83 10 05", "66 F0" },
+	{ "lock sbbq %rax, (%rdx)", "F0 48 19 02", "F0, REX.W, 19 /r" },
+	{ "lock negl (%rax)", "F0 F7 18", "F0, F7 /3" },
+	{ "lock notb (%rax)", "F0 F6 10", "F0, F6 /2" },
+	{ "lock btsq $5, (%rax)", "F0 48 0F BA 28 05", "F0, REX.W, 0F BA /5 ib" },
+	{ "lock btrl %eax, (%rdx)", "F0 0F B3 02", "F0, 0F B3 /r" },
+	{ "lock btcw %ax, (%rdx)", "66 F0 0F BB 02", "66 F0" },
+	{ "lock cmpxchg8b (%rax)", "F0 0F C7 08", "F0, 0F C7 /1" },
+	{ "lock cmpxchg16b %gs:(%rsi)", "65 F0 48 0F C7 0E", "65 F0" },
+	{ "lock xchgl (%rax), %ecx", "F0 87 08", "F0, 87 /r" },
+	{ "lock cmpxchg %rcx, (%rdx)", "F0 48 0F B1 0A", "the size from the register" },
+	{ "lock add %ax, (%rdx)", "66 F0 01 02", "66 F0" },
+	{ "lock incl %cs:(%rax)", "2E F0 FF 00", "2E F0" },
+	{ "lock decl (%eax)", "67 F0 FF 08", "67 F0" }
+};
+
+/*
+ * The same instructions with a symbol: the relocations of the 8-bit branches, of 32-bit addresses and of bare mnemonics.
+ */
+static const struct x64_reloc_vector other_reloc_vectors[] = {
+	{ "loop foo", "E2 00", 1, { { 15, 1, -1, "foo" }, { 0, 0, 0, NULL } }, "LOOP rel8 = E2 cb: PC8 (15), the field is 1 byte before the end" },
+	{ "jrcxz foo+4", "E3 00", 1, { { 15, 1, 3, "foo" }, { 0, 0, 0, NULL } }, "JRCXZ rel8 = E3 cb: addend 4-1" },
+	{ "jecxz foo", "67 E3 00", 1, { { 15, 2, -1, "foo" }, { 0, 0, 0, NULL } }, "67 before E3" },
+	{ "movl foo(%eax), %eax", "67 8B 80 00 00 00 00", 1, { { 10, 3, 0, "foo" }, { 0, 0, 0, NULL } }, "an address of 32 bits is not sign-extended: R_X86_64_32 (10)" },
+	{ "movl foo(,%ecx,4), %eax", "67 8B 04 8D 00 00 00 00", 1, { { 10, 4, 0, "foo" }, { 0, 0, 0, NULL } }, "no base: R_X86_64_32 (10)" },
+	{ "movl foo(%eip), %eax", "67 8B 05 00 00 00 00", 1, { { 2, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "relative to EIP: PC32 (2)" },
+	{ "movl %cs:foo, %eax", "2E 8B 04 25 00 00 00 00", 1, { { 11, 4, 0, "foo" }, { 0, 0, 0, NULL } }, "an absolute address of 64 bits: R_X86_64_32S (11)" },
+	{ "mov $foo, %rax", "48 C7 C0 00 00 00 00", 1, { { 11, 3, 0, "foo" }, { 0, 0, 0, NULL } }, "the size of the register: R_X86_64_32S (11)" },
+	{ "mov $foo, %eax", "B8 00 00 00 00", 1, { { 10, 1, 0, "foo" }, { 0, 0, 0, NULL } }, "MOV r32, imm32: R_X86_64_32 (10)" },
+	{ "mov foo@GOTPCREL(%rip), %rax", "48 8B 05 00 00 00 00", 1, { { 42, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "the GOT load a linker may relax: REX_GOTPCRELX (42)" },
+	{ "add $foo, %eax", "05 00 00 00 00", 1, { { 10, 1, 0, "foo" }, { 0, 0, 0, NULL } }, "ADD EAX, imm32 = 05 id" },
+	{ "lcalll *foo(%rip)", "FF 1D 00 00 00 00", 1, { { 2, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "FF /3 with a RIP base" }
 };
 
 /*
@@ -1091,17 +1478,28 @@ static const char *const rejected_texts[] = {
 	/* An unknown mnemonic or condition. */
 	"foo %rax", "setfoo %al", "jfoo bar", "lockk addl $1, (%rax)",
 
-	/* A repeat prefix on what is not a string instruction, and the MXCSR forms with a register. */
-	"rep addq %rax, %rbx", "rep nop", "stmxcsr %eax", "ldmxcsr %xmm0",
+	/* A repeat prefix on what is neither a string instruction nor a return, and the MXCSR forms with a register. */
+	"rep addq %rax, %rbx", "rep adcl %eax, %ebx", "rep nop", "repne ret", "rep lret", "stmxcsr %eax", "ldmxcsr %xmm0",
+
+	/* A mnemonic without a size letter whose operands do not tell the size, or tell one it does not have. */
+	"mov $1, (%rax)", "add $1, (%rax)", "inc (%rax)", "shl %cl, (%rax)", "mov", "mov %rax, %xmm0", "mov $foo, %ax", "mov %eax, %rbx",
+	"mov *%rax, %rbx", "push %eax", "push %ds", "push *%rax", "pop %cs", "pop $1", "in $5", "out %dx", "in %dx, %rax", "bswap %ax",
+	"shld $5, %al, %bl", "cmove %al, %bl", "cmove %eax, (%rdx)",
+
+	/* The operands the bit, count, far, frame and system instructions do not take, and conditions that do not exist. */
+	"btb $1, %al", "cmovxl %eax, %ebx", "cmoveb %al, %bl", "lcall (%rax)", "lcall *%rax", "lcall $1, $2", "ljmp foo", "loop *foo",
+	"loop %rcx", "loop foo@PLT", "jcxz foo", "enter $16", "enter $0x10000, $0", "enter $1, $256", "enter $foo, $0", "int3 $1",
+	"lldt %eax", "lmsw %eax", "sgdt %rax", "cmpxchg8b %rax", "cmpxchg16b *(%rax)", "xsaves %rax", "pushl %fs", "rolq $256, %rax",
+	"rolq %al, %rax", "shldl $5, %eax", "pushw $0xfffeffff", ".skip 200\nloop .-200",
 
 	/* An operand of the wrong kind or size for every form of the mnemonic. */
 	"movq %eax, %rbx", "movq $1, $2", "movq (%rax), (%rbx)", "movq %rax", "movq", "movb %rax, %al", "movl %ax, %eax",
-	"movzbl %ax, %ecx", "movslq %rax, %rbx", "movss %rax, %xmm0", "cvtsi2sdq %xmm0, %xmm1", "movq %xmm0, %xmm1",
+	"movzbl %ax, %ecx", "movslq %rax, %rbx", "movss %rax, %xmm0", "cvtsi2sdq %xmm0, %xmm1",
 	"addss %xmm0", "xorps $1, %xmm0", "setl %eax", "leaq %rax, %rbx", "leaq (%rax)", "pushq %eax", "pushq $0x80000000",
 	"pushq $0xffffffff", "lgdt %rax", "ltr %eax", "movdqu %rax, %xmm0",
 	"movdqu (%rdi), %ymm0", "vmovdqu %xmm0, %ymm1", "vmovdqu %ymm0, %rax", "movaps %ymm1, %xmm2", "lock vmovdqu %ymm0, (%rdi)",
 	"vmovdqu (%ymm0), %ymm1", "addsd %ymm1, %xmm0", "movq %ymm0, %rax",
-	"popq $1", "imulq $1, %rax, %rbx, %rcx", "movq %rax, %rbx, %rcx", "xchgl (%rax), %eax",
+	"popq $1", "imulq $1, %rax, %rbx, %rcx", "movq %rax, %rbx, %rcx",
 
 	/* A size letter the instruction does not have, or one that the operand contradicts. */
 	"retl", "leavel", "iretb", "sysretw", "pushfl", "popfl", "cpuidq", "nopb %al", "movzl %ecx, %rbx", "faddt (%rax)",
@@ -1125,22 +1523,24 @@ static const char *const rejected_texts[] = {
 	"insb (%rdi)", "outsb (%rsi)", "lodsb %al", "stosb (%rdi), %al, %al", "movsd (%rsi), (%rdi)", "lock movsb (%rsi), (%rdi)",
 	"lock stosb %al, (%rdi)",
 
-	/* What only a string or port instruction takes: the other segments, a 32-bit address, and the port in parentheses. */
-	"addl %cs:(%rax), %ecx", "movb %ss:(%rsi), %al", "movl (%esi), %eax", "leaq (%edi), %rax", "jmp *(%eax)", "movsb (%esi), %eax",
-	"movsb %es:(%rsi), %eax", "movw (%dx), %ax", "movb %al, (%dx)", "inb 8(%dx), %al", "inb %ds:(%dx), %al", "inb (%edx), %al", "inb (%cx), %al",
+	/* The port in parentheses, which only a port instruction takes, and what cannot be a port. */
+	"movw (%dx), %ax", "movw %cs:(%dx), %ax", "movb %al, (%dx)", "inb 8(%dx), %al", "inb %ds:(%dx), %al", "inb (%edx), %al", "inb (%cx), %al",
+	"inb *%dx, %al", "inb *(%dx)", "outb *%al, %dx", "outb %al, *(%dx)",
 
 	/* A register the encoder does not use, or one that does not exist. */
-	"movq %ah, %rax", "movb %ah, %al", "movq %rip, %rax", "movq %foo, %rax", "movq %ds:0, %rax", "movq %cs:0, %rax",
+	"movq %ah, %rax", "movb %ah, %al", "movq %rip, %rax", "movq %foo, %rax",
 	"movq %RAX, %rbx", "movq %xmm16, %xmm0", "movq %ymm16, %ymm0", "movw %ax, %cs", "movq %rax, %cs", "movw %ds, %es", "movw $1, %ds",
-	"movb %al, %ds", "movw %ax, %DS", "movq %ss:0, %rax", "movq %es:(%rax), %rbx", "addw %ax, %ds",
+	"movb %al, %ds", "movw %ax, %DS", "addw %ax, %ds",
 
 	/* A memory operand that cannot be encoded. */
-	"movq (%rax,%rsp), %rbx", "movq (%rax,%rbx,3), %rcx", "movq (%eax), %rbx", "movq (%rax,%ebx), %rcx",
+	"movl (%rax,%ecx), %eax", "movl (%eax,%rcx), %eax", "movl (%eax,%esp), %eax", "movl (%eip,%ecx), %eax", "movl %eip, %eax",
+	"movl 0x80000000(%eax), %eax", "movl foo@PLT(%eax), %eax", "movl %es:%rax, %rbx",
+	"movq (%rax,%rsp), %rbx", "movq (%rax,%rbx,3), %rcx", "movq (%rax,%ebx), %rcx",
 	"movq (%rip,%rax), %rbx", "movq (%rax", "movq (%rax,", "movq (%rax,%rbx,2", "movq (%xmm0), %rax", "movq (%ax), %rax",
 	"movq 0x100000000(%rax), %rbx", "movq 0x80000000, %rax", "movq 0x80000000(%rip), %rax",
 
 	/* An immediate outside the range of the operand. */
-	"addb $256, %al", "addb $-129, %al", "movq $0x80000000, %rax", "addq $0x80000000, %rax", "movl $0x100000000, %eax",
+	"addb $256, %al", "addb $-129, %al", "addq $0x80000000, %rax", "movl $0x100000000, %eax",
 	"movw $65536, %ax", "shlq $256, %rax", "int $256", "addw $-32769, %ax", "imulq $0x80000000, %rax, %rbx",
 	"movw $foo, %ax", "movb $foo, %al", "addb $foo, %al", "shlq $foo, %rax",
 
@@ -1150,6 +1550,7 @@ static const char *const rejected_texts[] = {
 	/* LOCK on an instruction that cannot be locked, or without a memory destination. */
 	"lock cmpq %rax, (%rbx)", "lock movq %rax, (%rbx)", "lock addq %rax, %rbx", "lock addq (%rax), %rbx", "lock",
 	"lock nop", "lock testq %rax, (%rbx)", "lock lock addl $1, (%rax)", "lock xaddl %eax, %ebx",
+	"lock btl $1, (%rax)", "lock adcl %eax, %edx", "lock xchgl %eax, %ecx", "lock mull (%rax)", "lock shll (%rax)", "lock ret",
 
 	/* An x87 form the encoder does not take. */
 	"fadd %st(1)", "fadd %st, %st(1)", "faddp %st, %st(1)", "fadd (%rax)", "fld %st(8)", "fld %st(-1)",
@@ -1163,7 +1564,7 @@ static const char *const rejected_texts[] = {
 	/* The control registers where they do not belong, a control register that is not accepted, and the size mismatches of inc and dec. */
 	"movq %cr0, %eax", "movl %cr0, %eax", "movq %cr1, %rax", "movq %cr5, %rax", "movq %cr0, %cr3", "movq %cr0, (%rax)", "movq $1, %cr0",
 	"movq (%cr3), %rax", "movq %rax, %cr9", "movq %rax, %cr", "incq %eax", "incl %rax", "incb %ax", "incw %eax", "decq %al", "decl %ax",
-	"incq", "incq %rax, %rbx", "cli %rax", "hlt $1", "sfence %rax", "lock incl %eax", "lock decq %rax", "lock cli", "inc %rax", "dec (%rax)",
+	"incq", "incq %rax, %rbx", "cli %rax", "hlt $1", "sfence %rax", "lock incl %eax", "lock decq %rax", "lock cli", "dec (%rax)",
 	"mov %cr0, %eax", "mov %eax, %cr0", "mov %cr1, %rax", "mov $1, %cr0",
 
 	/* The port, accumulator and debug register forms that do not exist, and the memory forms written with a register. */
@@ -1777,7 +2178,7 @@ check_memory_operand(
 }
 
 /*
- * Tells whether the first word of a text (after a LOCK) is the name, with the text running on after it.
+ * Tells whether the first word of a text (after a LOCK or the label "1:") is the name, with the text running on after it.
  */
 static int
 name_is_first_word(
@@ -1791,6 +2192,11 @@ name_is_first_word(
 	different = strncmp(text, "lock ", 5);
 	if (different == 0)
 		text += 5;
+
+	/* Skips the label a branch goes back to. */
+	different = strncmp(text, "1: ", 3);
+	if (different == 0)
+		text += 3;
 
 	/* The name must match and be followed by a space or the end of a line. */
 	length = strlen(name);
@@ -1825,7 +2231,15 @@ static const struct {
 	{ atomic_vectors, ZC_COUNTOF(atomic_vectors) },
 	{ suffix_vectors, ZC_COUNTOF(suffix_vectors) },
 	{ string_vectors, ZC_COUNTOF(string_vectors) },
-	{ system_vectors, ZC_COUNTOF(system_vectors) }
+	{ system_vectors, ZC_COUNTOF(system_vectors) },
+	{ carry_vectors, ZC_COUNTOF(carry_vectors) },
+	{ rotate_vectors, ZC_COUNTOF(rotate_vectors) },
+	{ bit_vectors, ZC_COUNTOF(bit_vectors) },
+	{ control_vectors, ZC_COUNTOF(control_vectors) },
+	{ transfer_vectors, ZC_COUNTOF(transfer_vectors) },
+	{ bare_vectors, ZC_COUNTOF(bare_vectors) },
+	{ address_vectors, ZC_COUNTOF(address_vectors) },
+	{ lock_vectors, ZC_COUNTOF(lock_vectors) }
 };
 
 /*
@@ -1837,7 +2251,8 @@ static const struct {
 } reloc_tables[] = {
 	{ reloc_vectors, ZC_COUNTOF(reloc_vectors) },
 	{ tls_vectors, ZC_COUNTOF(tls_vectors) },
-	{ program_vectors, ZC_COUNTOF(program_vectors) }
+	{ program_vectors, ZC_COUNTOF(program_vectors) },
+	{ other_reloc_vectors, ZC_COUNTOF(other_reloc_vectors) }
 };
 
 /*
@@ -1867,14 +2282,25 @@ static const char *const plain_mnemonics[] = {
 	"pushf", "popf", "pushfw", "popfw", "pushw", "popw", "leaw", "nopw", "nopl", "nopq", "cbtw", "cwtl", "cltq", "cwtd",
 	"movsb", "movsw", "movsl", "movzb", "movzw", "ltrw", "lgdtq", "lidtq", "fxsaveq", "fxrstorq", "xsaveq", "xrstorq", "xsaveoptq",
 	"filds", "fildll", "fistps", "fistpll", "fldcww", "fnstcww", "fnstsww",
-	"fadds", "faddl", "fsubs", "fsubl", "fmuls", "fmull", "fdivs", "fdivl"
+	"fadds", "faddl", "fsubs", "fsubl", "fmuls", "fmull", "fdivs", "fdivl",
+	"btw", "btl", "btq", "btsw", "btsl", "btsq", "btrw", "btrl", "btrq", "btcw", "btcl", "btcq", "bsfw", "bsfl", "bsfq",
+	"bsrw", "bsrl", "bsrq", "shldw", "shldl", "shldq", "shrdw", "shrdl", "shrdq", "bswapl", "bswapq", "loop", "loope",
+	"loopz", "loopne", "loopnz", "jrcxz", "jecxz", "lcall", "lcallw", "lcalll", "lcallq", "ljmp", "ljmpw", "ljmpl", "ljmpq",
+	"enter", "int3", "clc", "stc", "cmc", "cbw", "cwde", "cdqe", "cwd", "cdq", "cqo", "sgdt", "sgdtq", "sidt", "sidtq",
+	"lldt", "lldtw", "lmsw", "lmsww", "sldtw", "sldtl", "sldtq", "strw", "strl", "strq", "smsww", "smswl", "smswq", "clts",
+	"sysenter", "sysexit", "sysexitl", "sysexitq", "xrstors", "xrstors64", "xsavec", "xsavec64", "xsaves", "xsaves64",
+	"cmpxchg8b", "cmpxchg16b", "salb", "sall", "salq", "sal", "mov", "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp",
+	"test", "neg", "not", "mul", "imul", "div", "idiv", "inc", "dec", "lea", "xchg", "xadd", "cmpxchg", "bt", "bts", "btr",
+	"btc", "bsf", "bsr", "bswap", "push", "pop", "sldt", "str", "smsw", "shl", "shr", "sar", "rol", "ror", "rcl", "rcr",
+	"shld", "shrd", "in", "out"
 };
 
 /*
  * The stems of the mnemonics that exist in the four sizes b, w, l and q.
  */
 static const char *const sized_stems[] = {
-	"add", "sub", "and", "or", "xor", "cmp", "test", "neg", "not", "shl", "shr", "sar", "xchg", "xadd", "cmpxchg", "inc", "dec"
+	"add", "sub", "and", "or", "xor", "cmp", "test", "neg", "not", "shl", "shr", "sar", "xchg", "xadd", "cmpxchg", "inc", "dec",
+	"adc", "sbb", "mul", "rol", "ror", "rcl", "rcr"
 };
 
 /*
@@ -2006,6 +2432,55 @@ test_enc_string_operands(void)
 {
 	/* The worked vectors. */
 	run_vectors(string_vectors, ZC_COUNTOF(string_vectors));
+}
+
+/* Checks the instructions and the forms that hand-written assembly uses and the compiler does not write. */
+static void
+test_enc_handwritten(void)
+{
+	static const char sizes[] = "wlq";
+	static const char *const registers[] = { "%ax, %dx", "%eax, %edx", "%rax, %rdx" };
+	unsigned char expected[5];
+	unsigned index;
+	unsigned size;
+	unsigned length;
+	char text[TEXT_SIZE];
+
+	/* The worked vectors, and the relocations of the same instructions. */
+	run_vectors(carry_vectors, ZC_COUNTOF(carry_vectors));
+	run_vectors(rotate_vectors, ZC_COUNTOF(rotate_vectors));
+	run_vectors(bit_vectors, ZC_COUNTOF(bit_vectors));
+	run_vectors(control_vectors, ZC_COUNTOF(control_vectors));
+	run_vectors(transfer_vectors, ZC_COUNTOF(transfer_vectors));
+	run_vectors(bare_vectors, ZC_COUNTOF(bare_vectors));
+	run_vectors(address_vectors, ZC_COUNTOF(address_vectors));
+	run_vectors(lock_vectors, ZC_COUNTOF(lock_vectors));
+	run_reloc_vectors(other_reloc_vectors, ZC_COUNTOF(other_reloc_vectors));
+
+	/* Every condition name of cmov, with each size letter and without: CMOVcc = 0F 40+cc /r, reg = rdx, rm = rax. */
+	for (index = 0;
+	     index < ZC_COUNTOF(condition_cases);
+	     index++) {
+		for (size = 0;
+		     size < 3;
+		     size++) {
+			/* The prefix of the size, then the opcode and the registers. */
+			length = 0;
+			if (size == 0)
+				expected[length++] = 0x66;
+			if (size == 2)
+				expected[length++] = 0x48;
+			expected[length++] = 0x0F;
+			expected[length++] = (unsigned char)(0x40 + condition_cases[index].code);
+			expected[length++] = 0xD0;
+
+			/* The same bytes with the letter and without it. */
+			sprintf(text, "cmov%s%c %s", condition_cases[index].name, sizes[size], registers[size]);
+			check_expected_text(text, expected, length);
+			sprintf(text, "cmov%s %s", condition_cases[index].name, registers[size]);
+			check_expected_text(text, expected, length);
+		}
+	}
 }
 
 /* Checks the system instructions and the control registers against every general register. */
@@ -2881,7 +3356,7 @@ test_enc_every_mnemonic_has_vector(void)
 		}
 	}
 
-	/* The conditional jumps and sets: every name was assembled by the loops of the branch and set tests, which run over this very table. */
+	/* The conditional jumps, sets and moves: every name was assembled by the loops of their tests, which run over this very table. */
 	CHECK_U64(ZC_COUNTOF(condition_cases), 30);
 }
 
@@ -2911,6 +3386,7 @@ main(void)
 	test_enc_atomics_tls();
 	test_enc_size_letters();
 	test_enc_string_operands();
+	test_enc_handwritten();
 	test_enc_system();
 	test_enc_errors();
 	test_enc_every_mnemonic_has_vector();

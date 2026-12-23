@@ -40,6 +40,7 @@ static int as_assemble_run(const char *source_name, const char *text, size_t len
 static int as_run_pass(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag, struct as_relax_state *relax, struct zc_diag *finish_diag, int *finished);
 static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
 static size_t as_strip_comment(const struct as_ctx *ctx, const char *line, size_t length);
+static int as_label_char(int c);
 static int as_statement(struct as_ctx *ctx, const char *text, size_t length);
 static int as_labels(struct as_ctx *ctx, struct as_lexer *lex);
 static int as_assignment(struct as_ctx *ctx, const struct as_token *name, struct as_lexer *lex);
@@ -845,7 +846,14 @@ as_line_marker(
 	return 1;
 }
 
-/* Returns the length of a line without its comment, outside strings. */
+/*
+ * Returns the length of a line without its comment, outside strings.
+ *
+ * On x86_64 and i386 a '/', and so "//" too, is a comment where a statement may
+ * begin: at the start of the line, after a ';' and after the ':' of a label.
+ * Anywhere else it is the division of an expression.  A C comment is none of
+ * these: it may end on the line, so what follows it would be lost.
+ */
 static size_t
 as_strip_comment(
 	const struct as_ctx *ctx,
@@ -857,7 +865,10 @@ as_strip_comment(
 	size_t index;
 	int in_string;
 	int at_start;
+	int at_statement;
+	int only_labels;
 	int is_arm64;
+	int is_x86;
 	int hash_starts_comment;
 	int different;
 	int c;
@@ -868,13 +879,16 @@ as_strip_comment(
 	if (comment != NULL)
 		comment_length = strlen(comment);
 	is_arm64 = (ctx->target->arch == ZC_ARCH_ARM64);
+	is_x86 = (ctx->target->arch == ZC_ARCH_X86_64 || ctx->target->arch == ZC_ARCH_I386);
 
 	/* A '#' that begins the line is a comment on arm64 and m68k, whose comment character is not '#'. */
 	hash_starts_comment = (is_arm64 || ctx->target->arch == ZC_ARCH_M68K);
 
-	/* Scans for the first comment character that is not inside a string. */
+	/* Scans for the first comment character that is not inside a string, following where a statement may begin. */
 	in_string = 0;
 	at_start = 1;
+	at_statement = 1;
+	only_labels = 1;
 	for (index = 0;
 	     index < length;
 	     index++) {
@@ -897,6 +911,8 @@ as_strip_comment(
 		if (c == '"') {
 			in_string = 1;
 			at_start = 0;
+			at_statement = 0;
+			only_labels = 0;
 			continue;
 		}
 
@@ -908,22 +924,55 @@ as_strip_comment(
 		}
 
 		/* arm64 also accepts "//". */
-		if (is_arm64) {
-			next_c = 0;
-			if (index + 1 < length)
-				next_c = (unsigned char)line[index + 1];
-			if (c == '/' && next_c == '/')
-				return index;
-		}
+		next_c = 0;
+		if (index + 1 < length)
+			next_c = (unsigned char)line[index + 1];
+		if (is_arm64 && c == '/' && next_c == '/')
+			return index;
+
+		/* x86_64 and i386 accept '/' in place of a statement. */
+		if (is_x86 && c == '/' && at_statement && next_c != '*')
+			return index;
 
 		/* A '#' that begins the line is a comment (elsewhere '#' marks an immediate). */
 		if (hash_starts_comment && c == '#' && at_start)
 			return index;
 		at_start = 0;
+
+		/* A statement may begin after a ';', and after a ':' with nothing but labels before it. */
+		if (c == ';') {
+			at_statement = 1;
+			only_labels = 1;
+			continue;
+		}
+		if (c == ':' && only_labels) {
+			at_statement = 1;
+			continue;
+		}
+		at_statement = 0;
+		if (only_labels)
+			only_labels = as_label_char(c);
 	}
 
 	/* Succeeded: the line has no comment. */
 	return length;
+}
+
+/* Tells whether a character can be part of the name or the number of a label: 1 or 0. */
+static int
+as_label_char(
+	int c)
+{
+	/* The letters, and the bytes of a name written in UTF-8. */
+	if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80)
+		return 1;
+
+	/* The digits, and the other characters of a name. */
+	if ((c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$')
+		return 1;
+
+	/* No label has any other character. */
+	return 0;
 }
 
 /* Splits a line at ';' outside strings and processes each statement. */
