@@ -712,6 +712,8 @@ struct css_value {
 	union {
 		/* CSS_VALUE_NUMBER of z-index or order: the integer, exactly (number holds it only to a float's precision). */
 		int integer;
+		/* CSS_VALUE_FAMILIES: a bit for each family (the first the lowest) that is a generic family's keyword, not a string. */
+		uint32_t family_generics;
 		/* CSS_VALUE_URL. */
 		struct vm_string *url;
 		/* CSS_VALUE_GRADIENT: a background image that is a gradient. */

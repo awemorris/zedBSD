@@ -428,7 +428,7 @@ css_canvas_font(
 	}
 
 	/* A keyword size follows the smaller default of the monospace family alone. */
-	if (keyword && made.family_count == 1U && canvas_name_is(made.family[0], made.family_length[0], "monospace"))
+	if (keyword && made.family_count == 1U && (made.family_generics & 1U) != 0 && canvas_name_is(made.family[0], made.family_length[0], "monospace"))
 		made.size = made.size * 13.0f / 16.0f;
 
 	/* The font's reading: its prefix, its size and its families. */
@@ -489,14 +489,16 @@ canvas_font_family_add(
 	for (index = 0; index < kept; index++)
 		font->family[font->family_count][index] = units[index];
 	font->family_length[font->family_count] = kept;
+	keyword = canvas_name_is(units, length, "serif") || canvas_name_is(units, length, "sans-serif") || canvas_name_is(units, length, "monospace") ||
+	    canvas_name_is(units, length, "cursive") || canvas_name_is(units, length, "fantasy") || canvas_name_is(units, length, "system-ui");
+	if (keyword && !quoted)
+		font->family_generics |= 1U << font->family_count;
 	font->family_count++;
 
 	/* The separator, and a name that is not a plain run (a space, a quote, a name a generic family has) between quotes. */
 	if (*used != 0U)
 		canvas_text_append(text, used, ", ", 2U);
 	plain = canvas_name_plain(units, length);
-	keyword = canvas_name_is(units, length, "serif") || canvas_name_is(units, length, "sans-serif") || canvas_name_is(units, length, "monospace") ||
-	    canvas_name_is(units, length, "cursive") || canvas_name_is(units, length, "fantasy") || canvas_name_is(units, length, "system-ui");
 	if (quoted && keyword)
 		plain = 0;
 	if (!plain)

@@ -4724,6 +4724,7 @@ cascade_compute(
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
+		style->family_generics = parent->family_generics;
 		style->language = parent->language;
 		style->line_height = parent->line_height;
 		style->text_align = parent->text_align;
@@ -16209,6 +16210,7 @@ cascade_apply(
 		if (property == CSS_PROP_FONT_FAMILY) {
 			style->families[0] = engine->atom_serif;
 			style->family_count = 1;
+			style->family_generics = 1U;
 			style->generic_family = CSS_FAMILY_SERIF;
 		}
 		return;
@@ -17734,6 +17736,7 @@ cascade_inherit(
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
+		style->family_generics = parent->family_generics;
 		break;
 	case CSS_PROP_LINE_HEIGHT:
 		style->line_height = parent->line_height;
@@ -24199,6 +24202,7 @@ cascade_families(
 
 	/* Keeps the names; the first one the system has a face for picks the generic family. */
 	style->family_count = value->family_count;
+	style->family_generics = value->family_generics;
 	style->generic_family = CSS_FAMILY_SERIF;
 	face = -1;
 	for (index = 0; index < value->family_count; index++) {
@@ -24299,8 +24303,8 @@ cascade_monospace_only(
 {
 	int monospace;
 
-	/* Only a list of one name can be monospace alone. */
-	if (style->family_count != 1)
+	/* Only a list of one generic family can be monospace alone (a quoted name is not one). */
+	if (style->family_count != 1 || (style->family_generics & 1U) == 0)
 		return 0;
 
 	/* That name must be the generic monospace. */
@@ -24340,8 +24344,8 @@ cascade_generic_is(
 	return 1;
 }
 
-/* Tells whether a font-family name is a generic family's keyword, which matches in any ASCII case. */
-int
+/* Finds the generic family's keyword a font-family name is, which matches in any ASCII case: the keyword in small letters, or NULL. */
+const char *
 css_family_generic(
 	const struct vm_string *family)
 {
@@ -24350,9 +24354,9 @@ css_family_generic(
 
 	for (index = 0; index < sizeof(generics) / sizeof(generics[0]); index++) {
 		if (cascade_generic_is(family, generics[index]))
-			return 1;
+			return generics[index];
 	}
-	return 0;
+	return NULL;
 }
 
 /*

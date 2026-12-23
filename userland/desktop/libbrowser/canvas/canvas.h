@@ -93,6 +93,8 @@ struct canvas_font {
 	int weight;
 	int italic;
 	int monospace;
+	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
+	uint32_t family_generics;
 	size_t family_count;
 	size_t family_length[CANVAS_FAMILIES_MAX];
 	uint16_t family[CANVAS_FAMILIES_MAX][CANVAS_FAMILY_UNITS];

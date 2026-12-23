@@ -894,6 +894,7 @@ struct layout_font_memo {
 	uint64_t serial;
 	const struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
+	uint32_t family_generics;
 	int weight;
 	int italic;
 	int default_face;
