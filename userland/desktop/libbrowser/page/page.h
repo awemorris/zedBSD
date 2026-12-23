@@ -404,7 +404,8 @@ struct page_base_mark {
  * document (a root while kept), its generation, the epoch of the engine it was styled with, the size and scroll it was
  * laid out at, and the page's images and fonts.  readers counts the readers of it on the stack: it is not let go of while
  * one reads it.  A frame's painting made of all the same takes it (page_child_tree_take), and a frame's painting's tree
- * made of all the same is read in its place (page_frame_laid_find).  index is the index of its boxes (index_capacity
+ * made of all the same is read in its place (page_frame_laid_find).  The pictures its boxes show stay while it is kept
+ * (page_child_tree_mark_images).  index is the index of its boxes (index_capacity
  * slots, as box_index), made when a reader first asks; used is the page's child_tree_clock when it was last read.
  */
 struct page_child_tree {
@@ -1212,6 +1213,7 @@ int page_needs_layout(struct page *page);
 int page_needs_layout_boxes(struct page *page);
 void page_child_tree_settle(struct page *page);
 void page_child_tree_release(struct page *page);
+void page_child_tree_mark_images(struct page *page, struct page_image_marks *marks);
 int page_child_tree_take(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y, struct layout_tree *tree);
 struct paint_frame *page_frame_laid_find(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 

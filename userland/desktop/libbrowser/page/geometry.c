@@ -3758,6 +3758,23 @@ page_child_tree_release(
 		geometry_child_drop(&page->child_trees[index]);
 }
 
+/*
+ * Marks the pictures the layouts the page keeps of frames' documents point at, for page_images_sweep: a frame's painting
+ * may take one of them as it is (page_child_tree_take) after layouts of the page that looked up none of its pictures.
+ */
+void
+page_child_tree_mark_images(
+	struct page *page,
+	struct page_image_marks *marks)
+{
+	size_t index;
+
+	for (index = 0; index < PAGE_CHILD_TREES; index++) {
+		if (page->child_trees[index].on)
+			page_image_marks_tree(marks, &page->child_trees[index].tree);
+	}
+}
+
 /* Lets go of a kept layout of a frame's document, and of the index of its boxes. */
 static void
 geometry_child_drop(
