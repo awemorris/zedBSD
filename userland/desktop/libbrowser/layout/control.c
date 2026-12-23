@@ -33,6 +33,12 @@
 /* A slider's length along its inline axis, in pixels, as in Chromium. */
 #define CONTROL_RANGE_LENGTH	129
 
+/*
+ * The most a length of a slider's track or thumb comes to (about a million pixels), so that the sums of its edges and
+ * sizes stay within a layout unit.
+ */
+#define CONTROL_RANGE_LIMIT	(1 << 26)
+
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
 
@@ -75,6 +81,11 @@ static void range_measure(const struct layout_box *box, layout_unit length, layo
 static void range_offset(struct layout_box *thumb);
 static int range_part_size(struct layout_box *part, int axis, layout_unit whole, layout_unit natural, int sized);
 static layout_unit range_across(const struct layout_box *part, int across, int margins);
+static void range_thumb_size(struct layout_box *thumb, int vertical, layout_unit content, layout_unit room);
+static layout_unit range_ratio_size(const struct layout_box *part, int axis, float ratio);
+static int range_intrinsic(const struct css_length *length);
+static void range_model(struct layout_box *part, layout_unit whole);
+static layout_unit range_limit(layout_unit value);
 static layout_unit list_length(const struct css_length *length);
 static layout_unit list_collapse(layout_unit above, layout_unit below);
 static int list_label_width(struct layout_tree *tree, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct dom_node *node, int kind, layout_unit *width);
@@ -448,7 +459,7 @@ range_measure(
 	memset(thumb, 0, sizeof(*thumb));
 	if (box->range_track != NULL && !gone) {
 		*track = *box->range_track;
-		layout_box_model(track, length);
+		range_model(track, length);
 	}
 
 	/* The track's length is all of the slider's but its margins. */
@@ -472,7 +483,7 @@ range_measure(
 	/* The thumb's edges are its rules'. */
 	if (range->has_thumb && box->range_thumb != NULL) {
 		*thumb = *box->range_thumb;
-		layout_box_model(thumb, content);
+		range_model(thumb, content);
 	}
 
 	/* Its sizes: the theme's square, which has no edges, or a block's. */
@@ -483,9 +494,6 @@ range_measure(
 		thumb->width = side;
 		thumb->height = side;
 	} else if (range->has_thumb) {
-		/* As wide as the track when its style gives no width. */
-		(void)range_part_size(thumb, range->vertical, content, content - thumb->margin[near_side] - thumb->margin[far_side], 1);
-
 		/* A part of the track's thickness has a basis only when the track's style gives it one. */
 		sized = range_part_size(track, !range->vertical, breadth, 0, 1);
 		room = -1;
@@ -494,7 +502,7 @@ range_measure(
 			if (range->vertical)
 				room = track->width;
 		}
-		(void)range_part_size(thumb, !range->vertical, room, 0, 1);
+		range_thumb_size(thumb, range->vertical, content, room);
 	}
 
 	/* The thumb's margin box across, never below nothing. */
@@ -633,6 +641,7 @@ range_part_size(
 			} else {
 				known[index] = 0;
 			}
+			sizes[index] = range_limit(sizes[index]);
 
 			/* A size of a content box grows by the edges. */
 			if (known[index] && part->style->box_sizing != CSS_BOX_SIZING_BORDER)
@@ -664,6 +673,189 @@ range_part_size(
 
 	/* Reports whether the style gave the size. */
 	return known[0];
+}
+
+/*
+ * Gives a slider's thumb its content sizes: along the slider it fills the track's content (content) when its style gives
+ * no size, across it is what its style gives of the track's thickness (room, negative when that is not known).  With an
+ * aspect-ratio, a size the style does not give comes from the other one.
+ */
+static void
+range_thumb_size(
+	struct layout_box *thumb,
+	int vertical,
+	layout_unit content,
+	layout_unit room)
+{
+	const struct css_length *given;
+	const struct css_length *most;
+	layout_unit natural;
+	layout_unit derived;
+	layout_unit used;
+	float ratio;
+	int along_axis;
+	int across_axis;
+	int known_along;
+	int known_across;
+	int intrinsic;
+
+	/* Which of its axes lies along the slider. */
+	along_axis = 0;
+	across_axis = 1;
+	if (vertical) {
+		along_axis = 1;
+		across_axis = 0;
+	}
+	ratio = thumb->style->aspect_ratio;
+
+	/* Along, it fills the track less its margins; a size of its content (it holds none) leaves only its edges. */
+	if (vertical) {
+		natural = content - thumb->margin[CSS_TOP] - thumb->margin[CSS_BOTTOM];
+		given = &thumb->style->height;
+		most = &thumb->style->max_height;
+	} else {
+		natural = content - thumb->margin[CSS_LEFT] - thumb->margin[CSS_RIGHT];
+		given = &thumb->style->width;
+		most = &thumb->style->max_width;
+	}
+	intrinsic = range_intrinsic(given);
+	if (intrinsic)
+		natural = 0;
+	known_along = range_part_size(thumb, along_axis, content, natural, 1);
+
+	/* So does the most it may be of its content, unless a ratio gives the content a size. */
+	intrinsic = range_intrinsic(most);
+	if (intrinsic && ratio <= 0.0f)
+		(void)range_part_size(thumb, along_axis, content, 0, 0);
+
+	/* Across, it is what its style says, or as thick as its edges. */
+	known_across = range_part_size(thumb, across_axis, room, 0, 1);
+	if (ratio <= 0.0f)
+		return;
+
+	/* A ratio gives the size along from a given one across. */
+	if (!known_along && known_across) {
+		derived = range_ratio_size(thumb, along_axis, ratio);
+		(void)range_part_size(thumb, along_axis, content, derived, 1);
+		return;
+	}
+	if (known_across)
+		return;
+
+	/* Or the size across from the one along, held within its limits. */
+	derived = range_ratio_size(thumb, across_axis, ratio);
+	(void)range_part_size(thumb, across_axis, room, derived, 1);
+	if (known_along)
+		return;
+
+	/* A limit that held the size across holds the filled size along with it. */
+	used = range_across(thumb, vertical, 0);
+	if (used == derived)
+		return;
+	derived = range_ratio_size(thumb, along_axis, ratio);
+	(void)range_part_size(thumb, along_axis, content, derived, 1);
+}
+
+/*
+ * Gives the border box's size on one axis (axis 0: the width, 1: the height) that an aspect-ratio (the width over the
+ * height) makes of the part's size on the other, between the boxes its box-sizing names.
+ */
+static layout_unit
+range_ratio_size(
+	const struct layout_box *part,
+	int axis,
+	float ratio)
+{
+	layout_unit frame_x;
+	layout_unit frame_y;
+	layout_unit other;
+	double size;
+
+	/* The edges on the two axes. */
+	frame_x = part->border[CSS_LEFT] + part->padding[CSS_LEFT] + part->padding[CSS_RIGHT] + part->border[CSS_RIGHT];
+	frame_y = part->border[CSS_TOP] + part->padding[CSS_TOP] + part->padding[CSS_BOTTOM] + part->border[CSS_BOTTOM];
+
+	/* The other axis's size, with its edges for a ratio of border boxes. */
+	other = part->width;
+	if (axis == 0)
+		other = part->height;
+	if (part->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+		if (axis == 0) {
+			other += frame_y;
+		} else {
+			other += frame_x;
+		}
+	}
+
+	/* The ratio of it, within the limit. */
+	if (axis == 0) {
+		size = (double)other * (double)ratio;
+	} else {
+		size = (double)other / (double)ratio;
+	}
+	if (size > (double)CONTROL_RANGE_LIMIT)
+		size = (double)CONTROL_RANGE_LIMIT;
+
+	/* A ratio of content boxes leaves the edges to add. */
+	if (part->style->box_sizing != CSS_BOX_SIZING_BORDER) {
+		if (axis == 0) {
+			size += (double)frame_x;
+		} else {
+			size += (double)frame_y;
+		}
+	}
+
+	/* Reports the border box's size. */
+	return (layout_unit)size;
+}
+
+/* Tells whether a length asks for the size of the content (max-content, min-content or fit-content). */
+static int
+range_intrinsic(
+	const struct css_length *length)
+{
+	/* Any of the three. */
+	if (length->unit == CSS_UNIT_MAX_CONTENT)
+		return 1;
+	if (length->unit == CSS_UNIT_MIN_CONTENT)
+		return 1;
+	if (length->unit == CSS_UNIT_FIT_CONTENT)
+		return 1;
+
+	/* Any other length. */
+	return 0;
+}
+
+/* Gives a slider's track or thumb its edges, against a containing block of a width, each within the limit. */
+static void
+range_model(
+	struct layout_box *part,
+	layout_unit whole)
+{
+	int side;
+
+	/* Its margins, borders and paddings as a block's, held to where their sums fit. */
+	layout_box_model(part, whole);
+	for (side = 0; side < 4; side++) {
+		part->margin[side] = range_limit(part->margin[side]);
+		part->border[side] = range_limit(part->border[side]);
+		part->padding[side] = range_limit(part->padding[side]);
+	}
+}
+
+/* Holds a length of a slider's track or thumb within the limit, on both sides of zero. */
+static layout_unit
+range_limit(
+	layout_unit value)
+{
+	/* Neither past it nor past its negative. */
+	if (value > CONTROL_RANGE_LIMIT)
+		return CONTROL_RANGE_LIMIT;
+	if (value < -CONTROL_RANGE_LIMIT)
+		return -CONTROL_RANGE_LIMIT;
+
+	/* Within it as it is. */
+	return value;
 }
 
 /* Reports how wide (across not 0) or how tall a slider's track or thumb is, its border box or its margin box. */
