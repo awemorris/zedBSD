@@ -145,6 +145,7 @@ static int prelude_custom_attributes(struct vm_realm *realm, vm_value this_value
 static int prelude_custom_walk(struct dom_node *root, const struct vm_string *name, struct wb_vector *elements, struct wb_vector *roots);
 static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_javascript_url_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_javascript_url_run(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_window_made(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -7140,7 +7141,10 @@ prelude_custom_tree(
 	return status;
 }
 
-/* javascriptURLAllowed(source): whether the document's policies let the script of a javascript: URL run (reporting it when they do not). */
+/*
+ * javascriptURLAllowed(url): whether the document's policies let the script of a javascript: URL (the whole URL,
+ * percent-decoded, which their hashes are of) run, reporting it when they do not.
+ */
 static int
 prelude_javascript_url_allowed(
 	struct vm_realm *realm,
@@ -7178,6 +7182,46 @@ prelude_javascript_url_allowed(
 	if (status != 0)
 		return status;
 	*result = vm_value_boolean(allowed);
+	return 0;
+}
+
+/*
+ * javascriptURLRun(source): runs the script of a javascript: URL the policies let in, as an inline script of the
+ * document (it is no string made into code: eval's permission is not asked for).  Its errors are reported here.
+ */
+static int
+prelude_javascript_url_run(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer location;
+	struct wb_units source;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+
+	/* The script's text, and the document's URL, which names it in its errors. */
+	wb_buffer_init(&location);
+	wb_units_init(&source);
+	status = prelude_form_units(realm, js_argument(args, count, 0), &source);
+	if (status == 0)
+		status = bind_document_url(window->document, 0, &location);
+	if (status == 0)
+		status = bind_run_script_source(window, source.data, source.length, wb_buffer_string(&location), 1, 0);
+	wb_units_release(&source);
+	wb_buffer_release(&location);
+
+	/* The script was stopped, or memory ran out. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the script ran, or its error was reported. */
 	return 0;
 }
 
@@ -9183,6 +9227,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "javascriptURLAllowed", 1, prelude_javascript_url_allowed, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "javascriptURLAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "javascriptURLRun", 1, prelude_javascript_url_run, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "javascriptURLRun", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "importModule", 3, prelude_import_module, NULL, &function);
 	if (status == 0)

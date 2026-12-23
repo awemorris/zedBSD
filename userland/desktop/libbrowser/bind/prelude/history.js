@@ -736,7 +736,6 @@
 
     // A javascript: URL runs the rest of the URL, percent-decoded, as a script of this window in a task of its own
     // (no navigate event).  A string it yields would become the document's content; that is not done here.
-    var evaluate = g.eval;
     function percentDecode(s) {
       return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, function (m) {
         var bytes, i;
@@ -749,13 +748,13 @@
     function runJavascriptURL(url) {
       var source = percentDecode(url.slice(url.indexOf(':') + 1));
       // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).
-      if (!native.javascriptURLAllowed(source)) return;
-      SET_TIMEOUT(function () { evaluate(source); }, 0);
+      if (!native.javascriptURLAllowed('javascript:' + source)) return;
+      SET_TIMEOUT(function () { native.javascriptURLRun(source); }, 0);
     }
     // Whether the policy of this window lets a URL it navigates another window to run: a javascript: URL runs in the window it is navigated in,
     // but the window that started the navigation is the one whose policy says (the other window's own check stays, as well).
     function startedURLAllowed(url) {
-      return !REGEXP_TEST(/^\s*javascript:/i, url) || native.javascriptURLAllowed(percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1)));
+      return !REGEXP_TEST(/^\s*javascript:/i, url) || native.javascriptURLAllowed('javascript:' + percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1)));
     }
 
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
