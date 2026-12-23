@@ -414,6 +414,12 @@ struct dom_control {
 	size_t preedit_cursor;
 	/* Where the composed text's chosen part (an input method's clause) starts, in units; the part runs to preedit_cursor, none when it is not before it. */
 	size_t preedit_begin;
+	/*
+	 * Whether the page was told that an input method composes here (compositionstart) and not yet that it ended, and the
+	 * text it was last told of, which compositionend tells again.
+	 */
+	int composing;
+	struct wb_units composed;
 	int drawn;
 	int32_t scroll_x;
 	int32_t content_x;
