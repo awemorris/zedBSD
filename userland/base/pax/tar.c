@@ -11,7 +11,8 @@
  * tar takes its function letter (c, x, t or r) and options bundled in the
  * first argument (tar xzf a.tar.gz), as dash options (tar -x -z -f
  * a.tar.gz), or as the common GNU long options, and the options may
- * follow the operands.  It writes ustar archives and reads ustar and pax
+ * follow the operands.  -T takes operands from a file or from standard
+ * input, one a line.  It writes ustar archives and reads ustar and pax
  * archives.  A gzip archive is written and read through the gzip program,
  * which runs as a filter in a child process; on reading, compressed data
  * is recognized by its first bytes, with or without -z.
@@ -33,6 +34,9 @@
 /* The exit status of a command that could not run at all. */
 #define TAR_FATAL	2
 
+/* How many operands room is made for at first. */
+#define TAR_ITEMS_INITIAL	16
+
 /* How many bytes of the archive are looked at to recognize compressed data. */
 #define TAR_MAGIC_LENGTH	2U
 
@@ -50,21 +54,26 @@ enum tar_mode {
 	TAR_MODE_APPEND
 };
 
-/* What one operand of the command line is: a file to archive or select, or a -C directory. */
+/* What one operand of the command line is: a file to archive or select, a -C directory, or a -T list of names. */
 enum tar_item_kind {
 	TAR_ITEM_PATH,
-	TAR_ITEM_DIRECTORY
+	TAR_ITEM_DIRECTORY,
+	TAR_ITEM_LIST
 };
 
 /*
  * One operand of the command line, in the order it was given.
  *
  * The order matters for -C, which changes the directory for the operands
- * after it.
+ * after it.  A -T list stands among them only until it is read; the names
+ * in it then take its place.
  */
 struct tar_item {
 	enum tar_item_kind kind;
 	char *value;
+	int owned;		/* the value was read from a list and is freed with the item */
+	int list_null;		/* the names of the list end with a NUL (--null) */
+	int list_verbatim;	/* a line of the list that begins with a dash is a name too */
 };
 
 /*
@@ -83,6 +92,11 @@ struct tar_command {
 	unsigned strip;
 	struct tar_item *items;
 	int item_count;
+	int item_capacity;
+	int list_count;			/* how many -T were given */
+	int list_null;			/* --null, for the -T after it */
+	int list_verbatim;		/* --verbatim-files-from or --null, for the -T after it */
+	const char *list_option;	/* the last of those two that no -T has followed yet */
 };
 
 /*
@@ -97,8 +111,8 @@ struct tar_children {
 
 /*
  * A long option, and the letter it stands for.  The long options with no
- * letter of their own (--strip-components) are handled before the table
- * is looked at.
+ * letter of their own (--strip-components and those that say how a -T
+ * list is read) are handled before the table is looked at.
  */
 struct tar_long_option {
 	const char *name;
@@ -114,6 +128,7 @@ static const struct tar_long_option tar_long_options[] = {
 	{ "append", 'r' },
 	{ "file", 'f' },
 	{ "directory", 'C' },
+	{ "files-from", 'T' },
 	{ "gzip", 'z' },
 	{ "gunzip", 'z' },
 	{ "ungzip", 'z' },
@@ -128,10 +143,15 @@ static const struct tar_long_option tar_long_options[] = {
 
 static void tar_usage(void);
 static int tar_takes_argument(char letter);
+static int tar_add_item(struct tar_command *command, enum tar_item_kind kind, char *value);
+static void tar_free_items(struct tar_item *items, int item_count);
 static int tar_apply_letter(struct tar_command *command, char letter, char *argument);
 static int tar_parse_bundle(struct tar_command *command, const char *bundle, int argc, char **argv, int *index);
 static int tar_parse_long(struct tar_command *command, const char *option, int argc, char **argv, int *index);
+static int tar_apply_list_option(struct tar_command *command, const char *option);
 static int tar_parse_arguments(struct tar_command *command, int argc, char **argv, int index);
+static int tar_read_lists(struct tar_command *command);
+static int tar_read_list(struct tar_command *command, const struct tar_item *list, FILE *file);
 static int tar_create(const struct tar_command *command);
 static int tar_append(const struct tar_command *command);
 static int tar_read(const struct tar_command *command);
@@ -161,14 +181,9 @@ tar_main(
 	program_name = "tar";
 	pattern_selects_subtree = 1;
 
-	/* Starts with nothing asked and room for every argument as an operand. */
+	/* Starts with nothing asked and no operand. */
 	memset(&command, 0, sizeof(command));
 	command.mode = TAR_MODE_NONE;
-	command.items = calloc((size_t)argc + 1U, sizeof(*command.items));
-	if (command.items == NULL) {
-		fprintf(stderr, "tar: out of memory\n");
-		return TAR_FATAL;
-	}
 
 	/* Reads a first argument without a dash as the bundled letters of the old form. */
 	index = 1;
@@ -176,7 +191,7 @@ tar_main(
 		index = 2;
 		error = tar_parse_bundle(&command, argv[1], argc, argv, &index);
 		if (error != 0) {
-			free(command.items);
+			tar_free_items(command.items, command.item_count);
 			return TAR_FATAL;
 		}
 	}
@@ -184,7 +199,7 @@ tar_main(
 	/* Reads the options and operands after it. */
 	error = tar_parse_arguments(&command, argc, argv, index);
 	if (error != 0) {
-		free(command.items);
+		tar_free_items(command.items, command.item_count);
 		return TAR_FATAL;
 	}
 
@@ -192,13 +207,20 @@ tar_main(
 	if (command.mode == TAR_MODE_NONE) {
 		fprintf(stderr, "tar: one of -c, -r, -t or -x is required\n");
 		tar_usage();
-		free(command.items);
+		tar_free_items(command.items, command.item_count);
 		return TAR_FATAL;
 	}
 
 	/* With no -f, the archive is standard input or output. */
 	if (command.archive == NULL)
 		command.archive = "-";
+
+	/* Reads the -T lists, before -C moves away and before an archive is made or emptied. */
+	error = tar_read_lists(&command);
+	if (error != 0) {
+		tar_free_items(command.items, command.item_count);
+		return TAR_FATAL;
+	}
 
 	/* Passes the options on to the engine. */
 	strip_components = command.strip;
@@ -240,7 +262,7 @@ tar_main(
 	}
 
 	/* The operands are no longer needed. */
-	free(command.items);
+	tar_free_items(command.items, command.item_count);
 
 	/* Reports the outcome: 0, 1 when a member failed, 2 when the command could not run. */
 	return status;
@@ -252,25 +274,88 @@ tar_usage(
 	void)
 {
 	fprintf(stderr,
-		"usage: tar {c|r|t|x}[vzOmpo][f archive] [-C directory] [file ...]\n"
-		"       tar -c [-vz] [-f archive] [-C directory] file ...\n"
-		"       tar -t [-vz] [-f archive] [pattern ...]\n"
-		"       tar -x [-vzOmp] [-f archive] [-C directory] [--strip-components n] [pattern ...]\n");
+		"usage: tar {c|r|t|x}[vzOmpo][f archive] [-C directory] [-T list] [file ...]\n"
+		"       tar -c [-vz] [-f archive] [-C directory] [-T list] file ...\n"
+		"       tar -t [-vz] [-f archive] [-T list] [pattern ...]\n"
+		"       tar -x [-vzOmp] [-f archive] [-C directory] [-T list] [--strip-components n] [pattern ...]\n");
 }
 
-/* Tells whether a letter takes an argument: the archive of f and the directory of C. */
+/* Tells whether a letter takes an argument: the archive of f, the directory of C and the list of T. */
 static int
 tar_takes_argument(
 	char letter)
 {
-	/* f and C take one; no other letter does. */
+	/* f, C and T take one; no other letter does. */
 	if (letter == 'f')
 		return 1;
 	if (letter == 'C')
 		return 1;
+	if (letter == 'T')
+		return 1;
 
 	/* The letter stands alone. */
 	return 0;
+}
+
+/*
+ * Adds an operand after the others, making room for it.  Returns 0, or -1
+ * after a message when memory ran out.
+ */
+static int
+tar_add_item(
+	struct tar_command *command,
+	enum tar_item_kind kind,
+	char *value)
+{
+	struct tar_item *grown;
+	struct tar_item *item;
+	int capacity;
+
+	/* Makes room for twice as many operands when the room is used up. */
+	if (command->item_count == command->item_capacity) {
+		capacity = TAR_ITEMS_INITIAL;
+		if (command->item_capacity > 0)
+			capacity = command->item_capacity * 2;
+
+		/* A number of operands that cannot be counted is no memory either. */
+		grown = NULL;
+		if (command->item_capacity <= INT_MAX / 2 / (int)sizeof(*grown))
+			grown = realloc(command->items, (size_t)capacity * sizeof(*grown));
+		if (grown == NULL) {
+			fprintf(stderr, "tar: out of memory\n");
+			return -1;
+		}
+		command->items = grown;
+		command->item_capacity = capacity;
+	}
+
+	/* Fills in the operand. */
+	item = &command->items[command->item_count];
+	memset(item, 0, sizeof(*item));
+	item->kind = kind;
+	item->value = value;
+	command->item_count++;
+
+	/* Succeeded: the operand is the last one. */
+	return 0;
+}
+
+/* Frees the operands, and the names that were read from lists. */
+static void
+tar_free_items(
+	struct tar_item *items,
+	int item_count)
+{
+	int index;
+
+	/* A value of the command line is not the item's to free. */
+	for (index = 0; index < item_count; index++) {
+		if (items[index].owned)
+			free(items[index].value);
+	}
+
+	/* Frees the operands themselves. */
+	free(items);
 }
 
 /*
@@ -284,7 +369,9 @@ tar_apply_letter(
 	char letter,
 	char *argument)
 {
+	struct tar_item *list;
 	enum tar_mode mode;
+	int error;
 
 	/* The function letters choose what the command does. */
 	mode = TAR_MODE_NONE;
@@ -305,9 +392,23 @@ tar_apply_letter(
 		command->archive = argument;
 		return 0;
 	case 'C':
-		command->items[command->item_count].kind = TAR_ITEM_DIRECTORY;
-		command->items[command->item_count].value = argument;
-		command->item_count++;
+		error = tar_add_item(command, TAR_ITEM_DIRECTORY, argument);
+		if (error != 0)
+			return -1;
+
+		/* The operands after it are relative to the directory. */
+		return 0;
+	case 'T':
+		error = tar_add_item(command, TAR_ITEM_LIST, argument);
+		if (error != 0)
+			return -1;
+
+		/* The options given so far say how this list is read. */
+		list = &command->items[command->item_count - 1];
+		list->list_null = command->list_null;
+		list->list_verbatim = command->list_verbatim;
+		command->list_option = NULL;
+		command->list_count++;
 		return 0;
 	case 'v':
 		command->verbose_count++;
@@ -408,6 +509,7 @@ tar_parse_long(
 	int takes;
 	int error;
 	int different;
+	int applied;
 
 	/* Splits the name from a value given after =. */
 	equals = strchr(option, '=');
@@ -429,6 +531,11 @@ tar_parse_long(
 		printf("tar (zedBSD)\n");
 		exit(0);
 	}
+
+	/* The options that say how the -T lists after them are read take no value. */
+	applied = tar_apply_list_option(command, option);
+	if (applied)
+		return 0;
 
 	/* --strip-components takes the number of leading components to drop. */
 	different = strncmp(option, "strip-components", name_length);
@@ -496,6 +603,35 @@ tar_parse_long(
 }
 
 /*
+ * Applies a long option that says how the -T lists after it are read:
+ * --null or --verbatim-files-from.  Returns 1, or 0 when the option is
+ * neither.
+ */
+static int
+tar_apply_list_option(
+	struct tar_command *command,
+	const char *option)
+{
+	int null_given;
+	int verbatim_given;
+
+	/* The option is another one. */
+	null_given = strcmp(option, "null") == 0;
+	verbatim_given = strcmp(option, "verbatim-files-from") == 0;
+	if (!null_given && !verbatim_given)
+		return 0;
+
+	/* --null takes every name as it stands as well. */
+	if (null_given)
+		command->list_null = 1;
+	command->list_verbatim = 1;
+	command->list_option = option;
+
+	/* Succeeded: the option waits for its -T. */
+	return 1;
+}
+
+/*
  * Reads the options and the operands, in any order.  A lone -- ends the
  * options; everything after it is an operand.
  */
@@ -522,9 +658,9 @@ tar_parse_arguments(
 
 		/* An operand: a file to archive, or a member to select. */
 		if (options_ended || word[0] != '-' || word[1] == '\0') {
-			command->items[command->item_count].kind = TAR_ITEM_PATH;
-			command->items[command->item_count].value = word;
-			command->item_count++;
+			error = tar_add_item(command, TAR_ITEM_PATH, word);
+			if (error != 0)
+				return -1;
 			continue;
 		}
 
@@ -573,6 +709,175 @@ tar_parse_arguments(
 }
 
 /*
+ * Reads the -T lists, and puts the names in each where the list was given
+ * among the operands.  Returns 0, or -1 after a message.
+ */
+static int
+tar_read_lists(
+	struct tar_command *command)
+{
+	struct tar_item *given;
+	FILE *file;
+	int given_count;
+	int index;
+	int input_taken;
+	int different;
+	int error;
+
+	/* An option after every -T would silently change nothing. */
+	if (command->list_count > 0 && command->list_option != NULL) {
+		fprintf(stderr, "tar: --%s must come before the -T it is for\n", command->list_option);
+		return -1;
+	}
+
+	/* An archive that is read may take standard input before the lists do. */
+	input_taken = strcmp(command->archive, "-") == 0;
+	if (command->mode == TAR_MODE_CREATE || command->mode == TAR_MODE_APPEND)
+		input_taken = 0;
+
+	/* Builds the operands anew from the ones given. */
+	given = command->items;
+	given_count = command->item_count;
+	command->items = NULL;
+	command->item_count = 0;
+	command->item_capacity = 0;
+	error = 0;
+	for (index = 0; index < given_count && error == 0; index++) {
+		/* An operand that is no list stays as it is. */
+		if (given[index].kind != TAR_ITEM_LIST) {
+			error = tar_add_item(command, given[index].kind, given[index].value);
+			continue;
+		}
+
+		/* The list - is standard input, which can be read once. */
+		different = strcmp(given[index].value, "-");
+		if (different == 0) {
+			if (input_taken) {
+				fprintf(stderr, "tar: standard input is asked for twice\n");
+				error = -1;
+				continue;
+			}
+			input_taken = 1;
+			error = tar_read_list(command, &given[index], stdin);
+			continue;
+		}
+
+		/* Any other list is a file. */
+		file = fopen(given[index].value, "rb");
+		if (file == NULL) {
+			warn_path("open the list of names", given[index].value);
+			error = -1;
+			continue;
+		}
+		error = tar_read_list(command, &given[index], file);
+		fclose(file);
+	}
+
+	/* The operands as they were given own nothing. */
+	free(given);
+
+	/* Reports a list that could not be read. */
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: every operand is a path or a directory. */
+	return 0;
+}
+
+/*
+ * Adds each name in an open -T list to the operands.  A line that names
+ * nothing is passed over, and the last line needs no newline.  Returns 0,
+ * or -1 after a message.
+ */
+static int
+tar_read_list(
+	struct tar_command *command,
+	const struct tar_item *list,
+	FILE *file)
+{
+	char *line;
+	size_t capacity;
+	size_t text_length;
+	size_t blanks;
+	ssize_t length;
+	unsigned long line_number;
+	int separator;
+	int ended;
+	int error;
+
+	/* The names end with a newline, or with a NUL after --null. */
+	separator = '\n';
+	if (list->list_null)
+		separator = '\0';
+
+	/* Takes each line into memory of its own, which its operand keeps. */
+	line_number = 0;
+	for (;;) {
+		line = NULL;
+		capacity = 0;
+		errno = 0;
+		length = getdelim(&line, &capacity, separator, file);
+		if (length < 0)
+			break;
+		line_number++;
+
+		/* Drops the character the name ends with, which the last line may lack. */
+		if (length > 0 && line[length - 1] == separator) {
+			length--;
+			line[length] = '\0';
+		}
+
+		/* Passes over a line that names nothing. */
+		if (length == 0) {
+			free(line);
+			continue;
+		}
+
+		/* A NUL cannot be in a name; the list was made for --null. */
+		text_length = strlen(line);
+		if (text_length != (size_t)length) {
+			fprintf(stderr,
+				"tar: %s:%lu: the line holds a NUL; use --null before -T\n",
+				list->value,
+				line_number);
+			free(line);
+			return -1;
+		}
+
+		/* A dash, after any blanks, begins an option, and no option can be given in a list. */
+		blanks = strspn(line, " \t");
+		if (!list->list_verbatim && line[blanks] == '-') {
+			fprintf(stderr,
+				"tar: %s:%lu: %s: an option cannot be given in a list; use --verbatim-files-from before -T for a name\n",
+				list->value,
+				line_number,
+				line);
+			free(line);
+			return -1;
+		}
+
+		/* Adds the name, which is the operand's from now on. */
+		error = tar_add_item(command, TAR_ITEM_PATH, line);
+		if (error != 0) {
+			free(line);
+			return -1;
+		}
+		command->items[command->item_count - 1].owned = 1;
+	}
+
+	/* The names stop at the end of the list, or where it could not be read. */
+	free(line);
+	ended = feof(file);
+	if (!ended) {
+		warn_path("read the list of names", list->value);
+		return -1;
+	}
+
+	/* Succeeded: the names of the list are operands. */
+	return 0;
+}
+
+/*
  * Creates an archive of the operands, compressed through gzip with -z.
  * Each -C changes the directory for the operands after it.
  */
@@ -589,13 +894,13 @@ tar_create(
 	int to_terminal;
 	int to_standard_output;
 
-	/* Refuses to make an archive of nothing. */
+	/* Refuses to make an archive of nothing, unless a -T list named nothing. */
 	paths = 0;
 	for (index = 0; index < command->item_count; index++) {
 		if (command->items[index].kind == TAR_ITEM_PATH)
 			paths++;
 	}
-	if (paths == 0) {
+	if (paths == 0 && command->list_count == 0) {
 		fprintf(stderr, "tar: refusing to create an empty archive\n");
 		return TAR_FATAL;
 	}

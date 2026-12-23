@@ -6272,6 +6272,14 @@ fopen(
 	/* Handles a failed strchr operation. */
 	if (strchr(mode, '+') != NULL)
 		flags = (flags & ~O_ACCMODE) | O_RDWR;
+
+	/* An x refuses a file that is there already; it says nothing of a mode that creates none. */
+	if ((flags & O_CREAT) != 0 && strchr(mode, 'x') != NULL)
+		flags |= O_EXCL;
+
+	/* An e keeps the descriptor from a program the process runs. */
+	if (strchr(mode, 'e') != NULL)
+		flags |= O_CLOEXEC;
 	stream = calloc(1, sizeof(*stream));
 
 	/* Handles the stream availability. */
@@ -6334,6 +6342,7 @@ fdopen(
 {
 	FILE *stream;
 	int saved;
+	int marks;
 
 	/* Handles the mode availability. */
 	if (descriptor < 0 || mode == NULL ||
@@ -6348,6 +6357,17 @@ fdopen(
 	/* Handles the stream availability. */
 	if (stream == NULL)
 		return NULL;
+
+	/* An e keeps the descriptor from a program the process runs. */
+	if (strchr(mode, 'e') != NULL) {
+		marks = fcntl(descriptor, F_GETFD);
+		if (marks >= 0)
+			marks = fcntl(descriptor, F_SETFD, marks | FD_CLOEXEC);
+		if (marks < 0) {
+			free(stream);
+			return NULL;
+		}
+	}
 	stream->context = (void *)(intptr_t)(descriptor + 1);
 	stream->mode = mode[0] == 'r' ? 1U : 2U;
 
@@ -6384,13 +6404,23 @@ popen(
 	int descriptors[2];
 	pid_t child;
 	FILE *stream;
+	const char *letters;
 
 	/* Handles the command availability. */
 	if (command == NULL || mode == NULL ||
-	    !((mode[0] == 'r' || mode[0] == 'w') && mode[1] == '\0')) {
+	    (mode[0] != 'r' && mode[0] != 'w')) {
 		errno = EINVAL;
 
 		/* Reports that no result is available. */
+		return NULL;
+	}
+
+	/* Only an e, which fdopen acts on, may follow the r or the w. */
+	letters = mode + 1;
+	if (*letters == 'e')
+		letters++;
+	if (*letters != '\0') {
+		errno = EINVAL;
 		return NULL;
 	}
 
@@ -6433,10 +6463,10 @@ popen(
 	/* Validates the selected mode. */
 	if (mode[0] == 'r') {
 		(void)close(descriptors[1]);
-		stream = fdopen(descriptors[0], "r");
+		stream = fdopen(descriptors[0], mode);
 	} else {
 		(void)close(descriptors[0]);
-		stream = fdopen(descriptors[1], "w");
+		stream = fdopen(descriptors[1], mode);
 	}
 
 	/* Handles the stream availability. */
@@ -7480,7 +7510,7 @@ freopen(
 {
 	FILE *replacement;
 	unsigned allocated;
-	int oldfd, newfd, saved;
+	int oldfd, newfd, flags, saved;
 
 	/* Handles the stream availability. */
 	if (stream == NULL) {
@@ -7512,8 +7542,13 @@ freopen(
 
 		/* Handles a stream that has a descriptor. */
 		if (oldfd >= 0 && newfd >= 0 && newfd != oldfd) {
-			/* Handles a failed dup2 operation. */
-			if (dup2(newfd, oldfd) < 0) {
+			/* The mark an e asked for does not go with the file to another number. */
+			flags = 0;
+			if (strchr(mode, 'e') != NULL)
+				flags = O_CLOEXEC;
+
+			/* Handles a failed dup3 operation. */
+			if (dup3(newfd, oldfd, flags) < 0) {
 				saved = errno;
 				(void)fclose(replacement);
 				(void)fclose(stream);
