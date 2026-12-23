@@ -2691,7 +2691,7 @@ css_engine_containers_retire(
 
 		/* The container it measures against now: its nearest ancestor whose kept style is one, as cascade_container finds it. */
 		ancestor = NULL;
-		for (node = kept->element->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+		for (node = dom_flat_parent(&kept->element->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 			ancestor = cascade_style_slot(engine, (struct dom_element *)node);
 			if (ancestor->element != NULL && ancestor->style->container_type != CSS_CONTAINER_NORMAL)
 				break;
@@ -12220,7 +12220,7 @@ cascade_kept_length(
 /*
  * Finds the size the container-relative units of the element being styled
  * are measured against: the content box of its nearest
- * ancestor whose style (kept by the engine) makes it a query container, as
+ * flat tree ancestor whose style (kept by the engine) makes it a query container, as
  * the page's lookup knows it; the height only for a container of both
  * sizes.  Without a container, or its size, the viewport's (a container
  * the lookup does not know is counted as missed).
@@ -12255,8 +12255,8 @@ cascade_container(
 	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return;
 
-	/* The element's ancestors, nearest first. */
-	for (node = engine->work.current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+	/* The element's ancestors in the flat tree (the host above a shadow tree, the slot above what it shows), nearest first. */
+	for (node = dom_flat_parent(&engine->work.current->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
@@ -12319,7 +12319,7 @@ cascade_container(
 
 /*
  * Tells whether the @container conditions of a rule hold for the element being styled: they test the size of
- * its nearest query container (the width only for a container of the inline size), and fail without one.
+ * its nearest query container in the flat tree (the width only for a container of the inline size), and fail without one.
  */
 static int
 cascade_container_holds(
@@ -12344,7 +12344,7 @@ cascade_container_holds(
 	}
 	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return 0;
-	for (node = engine->work.current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+	for (node = dom_flat_parent(&engine->work.current->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
