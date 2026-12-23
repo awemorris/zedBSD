@@ -101,6 +101,14 @@ nor an open descriptor.
 .B EEXIST
 .I newpath
 is covered by a mounted file system, or ends in a slash and exists.
+.I newpath
+is
+.B /
+or ends in
+.B .
+or
+.BR .. ,
+and it resolves.
 A
 .I newpath
 that already exists is otherwise reported by the file system.
@@ -115,12 +123,6 @@ is outside the accessible address space.
 .I flags
 contains a bit other than
 .BR AT_SYMLINK_FOLLOW .
-The last component of
-.I newpath
-is empty,
-.BR . ,
-or
-.BR .. .
 The process has no credentials or no working directory information.
 .TP
 .B ELOOP

@@ -105,6 +105,14 @@ nor an open descriptor.
 .B EEXIST
 .I path
 is covered by a mounted file system, or ends in a slash and exists.
+.I path
+is
+.B /
+or ends in
+.B .
+or
+.BR .. ,
+and it resolves.
 .TP
 .B EFAULT
 .I path
@@ -116,12 +124,6 @@ The file type is
 and
 .I device
 is not 0.
-The last component of
-.I path
-is empty,
-.BR . ,
-or
-.BR .. .
 The process has no credentials or no working directory information.
 .TP
 .B ELOOP

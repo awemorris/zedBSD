@@ -94,12 +94,6 @@ is outside the accessible address space.
 .I flags
 contains a bit other than
 .BR AT_REMOVEDIR .
-The last component of
-.I path
-is empty or is
-.B .
-or
-.BR .. .
 The process has no working directory or credentials.
 .TP
 .B ELOOP
@@ -135,7 +129,13 @@ does not refer to a directory.
 The file system does not support removing names.
 .TP
 .B EPERM
-The name refers to a directory, or the parent directory has the sticky bit and
+The name refers to a directory, as
+.B /
+and a path that ends in
+.B .
+or
+.B ..
+do, or the parent directory has the sticky bit and
 the caller may not remove the file.
 .TP
 .B EROFS
