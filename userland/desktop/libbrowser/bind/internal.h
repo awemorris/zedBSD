@@ -840,6 +840,9 @@ extern const struct bind_interface bind_svg_text_path_element_interface;
 extern const struct bind_interface bind_svg_a_element_interface;
 extern const struct bind_interface bind_svg_use_element_interface;
 extern const struct bind_interface bind_svg_image_element_interface;
+/* The length attributes of the use and image elements (svg-length.c). */
+extern const struct bind_attribute bind_svg_use_attributes[];
+extern const struct bind_attribute bind_svg_image_attributes[];
 extern const struct bind_interface bind_svg_style_element_interface;
 
 /* Scoped branded HTML reflected attributes (html-reflection.c). */

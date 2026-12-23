@@ -161,6 +161,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/session.c \
 	$(LIBBROWSER_DIR)/bind/svg-text.c \
 	$(LIBBROWSER_DIR)/bind/svg-length.c \
+	$(LIBBROWSER_DIR)/bind/svg-reflect.c \
 	$(LIBBROWSER_DIR)/bind/style-context.c \
 	$(LIBBROWSER_DIR)/bind/style-sheet.c \
 	$(LIBBROWSER_DIR)/bind/cssom.c \

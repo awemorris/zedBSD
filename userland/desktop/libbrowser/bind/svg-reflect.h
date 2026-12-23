@@ -1,0 +1,101 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The reflection of SVG content attributes to script: the SVGAnimated*
+ * objects of the elements and the values their baseVal and animVal give.
+ * No SVG animation changes an attribute here, so an animVal is the
+ * attribute's value, readable and not writable.
+ */
+
+#ifndef KEILAND_BROWSER_BIND_SVG_REFLECT_H
+#define KEILAND_BROWSER_BIND_SVG_REFLECT_H
+
+#include "bind/internal.h"
+
+#include <stdint.h>
+
+/* What a reflected attribute is to script. */
+enum svg_reflect_kind {
+	SVG_REFLECT_LENGTH,
+	SVG_REFLECT_NUMBER,
+	SVG_REFLECT_INTEGER,
+	SVG_REFLECT_ENUMERATION,
+	SVG_REFLECT_BOOLEAN,
+	SVG_REFLECT_RECT,
+	SVG_REFLECT_ASPECT,
+	SVG_REFLECT_TRANSFORMS
+};
+
+/*
+ * One attribute of one element that a script has asked for.  The element
+ * keeps a list of them, so that every read gives the same objects; each of
+ * its wrappers traces it, so that it, the element and the other wrappers
+ * live as long as any one of them.
+ *
+ * animated is the SVGAnimated* object; base and animation are the two
+ * objects baseVal and animVal give when those are objects (a length, a
+ * rectangle, a preserveAspectRatio, a transform list), and NULL otherwise.
+ */
+struct svg_reflect {
+	struct vm_cell cell;
+	struct dom_element *owner;
+	struct vm_cell *next;        /* the element's next reflected attribute, or NULL */
+	const char *attribute;       /* the content attribute's name, which lives as long as the program */
+	const char *const *keywords; /* an enumeration's keywords in the order of its values from 1, ending with NULL */
+	double fallback;             /* what a missing or invalid attribute reads as: a number, or an enumeration's value */
+	int fallback_unit;           /* a length's unit of that number */
+	int percentage;              /* a number that is also written as a percentage */
+	int kind;                    /* enum svg_reflect_kind */
+	uint32_t number;             /* the surface number of the SVGAnimated* interface; UINT32_MAX for a length */
+	struct vm_object *animated;
+	struct vm_object *base;
+	struct vm_object *animation;
+};
+
+/*
+ * What an attribute reads as when a script first asks for it: its name,
+ * kind and what a missing value is.
+ */
+struct svg_reflect_request {
+	const char *attribute;
+	const char *const *keywords;
+	double fallback;
+	int fallback_unit;
+	int percentage;
+	int kind;
+};
+
+/* Gives the element's record of an attribute, making it and its wrappers the first time (svg-reflect.c). */
+int bind_svg_reflect_state(struct dom_element *element, const struct svg_reflect_request *request, struct vm_realm *realm, struct svg_reflect **state);
+/* The record a wrapper object holds, or a TypeError for any other receiver (svg-reflect.c). */
+int bind_svg_reflect_this(struct vm_realm *realm, vm_value receiver, struct svg_reflect **state, struct vm_object **object);
+/* Writes a float as the shortest text that reads back as it (svg-reflect.c). */
+int bind_svg_reflect_format(double number, char *text, size_t capacity);
+/* Writes text to the record's content attribute (svg-reflect.c). */
+int bind_svg_reflect_write(struct svg_reflect *state, const char *text);
+
+/* The getters of the table's SVG members, one for each kind of attribute (svg-reflect.c). */
+int bind_svg_reflect_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_number(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_integer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_enumeration(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_boolean(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_aspect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_transforms(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The members of the SVGAnimated* objects other than SVGAnimatedLength, and of the objects they give (svg-reflect.c). */
+int bind_svg_animated_base_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_animated_anim_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_animated_base_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_rect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_rect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_aspect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_aspect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_transform_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+#endif

@@ -506,8 +506,8 @@ struct dom_element {
 	struct vm_object *inline_style_cache;
 	/* Inline CSS state is traced opaquely; only binding state finalizes its C source model. */
 	struct vm_cell *style_sheet;
-	/* The binding owns a traced SameObject scalar SVG rect width graph. */
-	struct vm_cell *svg_width;
+	/* The binding's records of the SVG attributes scripts have asked for (a list), or NULL. */
+	struct vm_cell *svg_reflect;
 	/* A canvas keeps the 2D context object a script made for it (SameObject), which owns the picture. */
 	struct vm_object *canvas_context;
 	/* A form retains the SameObject wrapper for its live associated controls. */

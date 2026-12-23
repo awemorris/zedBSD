@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The members of the SVG elements that reflect a content attribute (SVG 2, Filter Effects):
+  SVGAnimatedLength and SVGLength, SVGAnimatedNumber, Integer, Enumeration and Boolean, the
+  SVGRect of viewBox, preserveAspectRatio and the transform lists.  A missing or invalid
+  attribute reads as the value the specification gives it, a write changes the attribute,
+  animVal cannot be written, and a member used on a receiver of another interface is a
+  TypeError.  A length in a relative unit keeps its unit and number and reads as 0 user
+  units.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<svg id="s">
+  <circle id="c" r="3"/><ellipse id="e"/><line id="ln"/><rect id="r" width="10"/><use id="u"/><image id="im"/>
+  <defs>
+    <linearGradient id="lg"/><radialGradient id="rg"/><pattern id="p"/><mask id="m"/><marker id="mk"/><clipPath id="cp"/>
+    <filter id="f">
+      <feBlend id="blend"/><feComposite id="composite"/><feColorMatrix id="matrix"/><feConvolveMatrix id="convolve"/>
+      <feMorphology id="morphology"/><feTurbulence id="turbulence"/><feDisplacementMap id="displace"/><feOffset id="offset"/>
+      <feSpecularLighting id="specular"/><feComponentTransfer><feFuncA id="func"/></feComponentTransfer>
+    </filter>
+    <linearGradient><stop id="stop"/></linearGradient>
+  </defs>
+</svg>
+<iframe id="frame" srcdoc="<svg><circle id='inner' r='2'/></svg>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function same(name, actual, expected) {
+  var a = JSON.stringify(actual), e = JSON.stringify(expected);
+  check(name, a === e, a + ', expected ' + e);
+}
+function throws(name, f, type) {
+  try { f(); check(name, false, 'did not throw'); }
+  catch (error) { check(name, error.name === type, 'threw ' + error.name + ': ' + error.message); }
+}
+function $(id) { return document.getElementById(id); }
+function length(animated) { var v = animated.baseVal; return [v.unitType, v.valueInSpecifiedUnits, v.valueAsString, v.value]; }
+function pair(animated) { return [animated.baseVal, animated.animVal]; }
+function box(rect) { return [rect.x, rect.y, rect.width, rect.height]; }
+
+var s = $('s'), c = $('c'), r = $('r'), lg = $('lg');
+
+// SVGAnimatedLength: identity, classes, the attribute as it is now, writes.
+check('length-class', c.cx instanceof SVGAnimatedLength && c.cx.baseVal instanceof SVGLength && c.cx.animVal instanceof SVGLength, 'the classes');
+check('length-same-object', c.cx === c.cx && c.cx.baseVal === c.cx.baseVal && c.cx.animVal === c.cx.animVal && c.cx.animVal !== c.cx.baseVal && c.cx !== c.cy, 'identity');
+same('length-given', length(c.r), [1, 3, '3', 3]);
+same('length-missing', length(c.cx), [1, 0, '0', 0]);
+c.setAttribute('cx', '4');
+same('length-live', [c.cx.baseVal.value, c.cx.animVal.value], [4, 4]);
+c.cx.baseVal.value = 7.5;
+same('length-write', [c.getAttribute('cx'), c.cx.animVal.value], ['7.5', 7.5]);
+c.cx.baseVal.value = 0.1;
+same('length-write-float', c.getAttribute('cx'), '0.1');
+throws('length-animval-readonly', function () { c.cx.animVal.value = 1; }, 'NoModificationAllowedError');
+throws('length-nan', function () { c.cx.baseVal.value = NaN; }, 'TypeError');
+same('length-nan-unchanged', c.getAttribute('cx'), '0.1');
+c.setAttribute('cx', '2in');
+same('length-inch', length(c.cx), [8, 2, '2in', 192]);
+c.cx.baseVal.convertToSpecifiedUnits(5);
+same('length-to-px', c.getAttribute('cx'), '192px');
+c.cx.baseVal.convertToSpecifiedUnits(9);
+same('length-to-pt', c.getAttribute('cx'), '144pt');
+c.cx.baseVal.convertToSpecifiedUnits(10);
+same('length-to-pc', c.getAttribute('cx'), '12pc');
+c.cx.baseVal.newValueSpecifiedUnits(6, 2.5);
+same('length-new-value', c.getAttribute('cx'), '2.5cm');
+throws('length-convert-unknown', function () { c.cx.baseVal.convertToSpecifiedUnits(0); }, 'NotSupportedError');
+throws('length-convert-too-large', function () { c.cx.baseVal.convertToSpecifiedUnits(11); }, 'NotSupportedError');
+throws('length-convert-no-argument', function () { c.cx.baseVal.convertToSpecifiedUnits(); }, 'TypeError');
+throws('length-new-one-argument', function () { c.cx.baseVal.newValueSpecifiedUnits(6); }, 'TypeError');
+throws('length-new-unknown', function () { c.cx.baseVal.newValueSpecifiedUnits(0, 1); }, 'NotSupportedError');
+throws('length-convert-animval', function () { c.cx.animVal.convertToSpecifiedUnits(5); }, 'NoModificationAllowedError');
+c.setAttribute('cx', '50%');
+same('length-percent', length(c.cx), [2, 50, '50%', 0]);
+throws('length-percent-to-px', function () { c.cx.baseVal.convertToSpecifiedUnits(5); }, 'NotSupportedError');
+c.cx.baseVal.convertToSpecifiedUnits(2);
+same('length-percent-unchanged', c.getAttribute('cx'), '50%');
+c.cx.baseVal.valueInSpecifiedUnits = 25;
+same('length-percent-specified-write', c.getAttribute('cx'), '25%');
+c.cx.baseVal.value = 3;
+same('length-percent-value-write', c.getAttribute('cx'), '3');
+c.setAttribute('cx', '2em');
+same('length-em', length(c.cx), [3, 2, '2em', 0]);
+c.cx.baseVal.valueAsString = '5mm';
+same('length-string-write', c.getAttribute('cx'), '5mm');
+throws('length-string-bad', function () { c.cx.baseVal.valueAsString = 'junk'; }, 'SyntaxError');
+c.setAttribute('cx', 'junk');
+same('length-invalid', length(c.cx), [1, 0, '0', 0]);
+
+// Missing values that are not 0, and the other elements' lengths.
+same('default-svg', [length(s.width), length(s.height), length(s.x)], [[2, 100, '100%', 0], [2, 100, '100%', 0], [1, 0, '0', 0]]);
+same('default-linear', [lg.x1.baseVal.valueAsString, lg.y1.baseVal.valueAsString, lg.x2.baseVal.valueAsString, lg.y2.baseVal.valueAsString],
+     ['0%', '0%', '100%', '0%']);
+same('default-radial', ['cx', 'cy', 'r', 'fx', 'fy', 'fr'].map(function (n) { return $('rg')[n].baseVal.valueAsString; }),
+     ['50%', '50%', '50%', '50%', '50%', '0%']);
+same('default-mask-filter', [$('m').x, $('m').y, $('m').width, $('m').height, $('f').x, $('f').y, $('f').width, $('f').height].map(function (a) { return a.baseVal.valueAsString; }),
+     ['-10%', '-10%', '120%', '120%', '-10%', '-10%', '120%', '120%']);
+same('default-primitive', [$('blend').x, $('blend').y, $('blend').width, $('blend').height].map(function (a) { return a.baseVal.valueAsString; }),
+     ['0%', '0%', '100%', '100%']);
+same('default-pattern-marker', [$('p').x.baseVal.value, $('p').width.baseVal.value, $('mk').refX.baseVal.value, $('mk').markerWidth.baseVal.value, $('mk').markerHeight.baseVal.value],
+     [0, 0, 0, 3, 3]);
+$('e').setAttribute('rx', '6');
+$('ln').setAttribute('x2', '9');
+same('ellipse-line', [$('e').rx.baseVal.value, $('e').ry.baseVal.value, $('ln').x2.baseVal.value, $('ln').y1.baseVal.value], [6, 0, 9, 0]);
+r.setAttribute('x', '5');
+r.setAttribute('rx', '1px');
+same('rect', [r.width.baseVal.value, r.x.baseVal.value, r.y.baseVal.value, r.height.baseVal.value, r.rx.baseVal.value, r.ry.baseVal.value], [10, 5, 0, 0, 1, 0]);
+r.height.baseVal.value = 20;
+same('rect-write', r.getAttribute('height'), '20');
+$('u').setAttribute('width', '4');
+$('im').setAttribute('y', '8');
+same('use-image', [$('u').width.baseVal.value, $('u').x.baseVal.value, $('im').y.baseVal.value, $('im').height.baseVal.value], [4, 0, 8, 0]);
+throws('brand-circle-on-rect', function () { Object.getOwnPropertyDescriptor(SVGCircleElement.prototype, 'cx').get.call(r); }, 'TypeError');
+throws('brand-rect-on-circle', function () { Object.getOwnPropertyDescriptor(SVGRectElement.prototype, 'x').get.call(c); }, 'TypeError');
+throws('brand-use-on-image', function () { Object.getOwnPropertyDescriptor(SVGUseElement.prototype, 'width').get.call($('im')); }, 'TypeError');
+throws('brand-length-on-object', function () { Object.getOwnPropertyDescriptor(SVGAnimatedLength.prototype, 'baseVal').get.call({}); }, 'TypeError');
+throws('readonly-member', function () { 'use strict'; c.cx = 1; }, 'TypeError');
+
+// Enumerations.
+check('enum-class', lg.gradientUnits instanceof SVGAnimatedEnumeration && lg.gradientUnits === lg.gradientUnits, 'class or identity');
+same('enum-defaults', [lg.gradientUnits, $('p').patternUnits, $('p').patternContentUnits, $('m').maskUnits, $('m').maskContentUnits, $('f').filterUnits,
+     $('f').primitiveUnits, $('cp').clipPathUnits, $('mk').markerUnits, lg.spreadMethod, $('blend').mode, $('composite').operator, $('morphology').operator,
+     $('matrix').type, $('func').type, $('turbulence').type, $('turbulence').stitchTiles, $('convolve').edgeMode, $('displace').xChannelSelector,
+     $('displace').yChannelSelector].map(function (a) { return a.baseVal; }),
+     [2, 2, 1, 2, 1, 2, 1, 1, 2, 1, 1, 1, 1, 1, 1, 2, 2, 1, 4, 4]);
+lg.gradientUnits.baseVal = 1;
+same('enum-write', [lg.getAttribute('gradientUnits'), pair(lg.gradientUnits)], ['userSpaceOnUse', [1, 1]]);
+throws('enum-write-unknown', function () { lg.gradientUnits.baseVal = 0; }, 'TypeError');
+throws('enum-write-too-large', function () { lg.gradientUnits.baseVal = 3; }, 'TypeError');
+lg.setAttribute('gradientUnits', 'bogus');
+same('enum-invalid', lg.gradientUnits.baseVal, 2);
+$('rg').setAttribute('spreadMethod', 'repeat');
+$('blend').setAttribute('mode', 'color-dodge');
+$('composite').setAttribute('operator', 'xor');
+$('morphology').setAttribute('operator', 'dilate');
+$('matrix').setAttribute('type', 'hueRotate');
+$('func').setAttribute('type', 'gamma');
+same('enum-keywords', [$('rg').spreadMethod.baseVal, $('blend').mode.baseVal, $('composite').operator.baseVal, $('morphology').operator.baseVal,
+     $('matrix').type.baseVal, $('func').type.baseVal], [3, 7, 5, 2, 3, 5]);
+$('blend').mode.baseVal = SVGFEBlendElement.SVG_FEBLEND_MODE_LUMINOSITY;
+same('enum-constant', $('blend').getAttribute('mode'), 'luminosity');
+
+// Numbers, integers and booleans.
+var stop = $('stop');
+check('number-class', stop.offset instanceof SVGAnimatedNumber && $('turbulence').numOctaves instanceof SVGAnimatedInteger &&
+      $('convolve').preserveAlpha instanceof SVGAnimatedBoolean, 'classes');
+same('number-default', pair(stop.offset), [0, 0]);
+stop.setAttribute('offset', '50%');
+same('number-percent', stop.offset.baseVal, 0.5);
+stop.setAttribute('offset', ' .25 ');
+same('number-plain', stop.offset.baseVal, 0.25);
+stop.setAttribute('offset', '1 2');
+same('number-invalid', stop.offset.baseVal, 0);
+stop.offset.baseVal = 0.1;
+same('number-write', stop.getAttribute('offset'), '0.1');
+throws('number-nan', function () { stop.offset.baseVal = Infinity; }, 'TypeError');
+same('number-defaults', [$('composite').k1, $('specular').specularExponent, $('specular').surfaceScale, $('specular').specularConstant, $('func').slope,
+     $('func').amplitude, $('func').exponent, $('func').intercept, $('func').offset, $('convolve').divisor, $('turbulence').seed, $('offset').dx]
+     .map(function (a) { return a.baseVal; }), [0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0]);
+same('integer-default', [$('turbulence').numOctaves.baseVal, $('convolve').targetX.baseVal], [1, 0]);
+$('turbulence').setAttribute('numOctaves', '2.5');
+same('integer-invalid', $('turbulence').numOctaves.baseVal, 1);
+$('turbulence').numOctaves.baseVal = 2.7;
+same('integer-write', [$('turbulence').getAttribute('numOctaves'), $('turbulence').numOctaves.animVal], ['2', 2]);
+same('boolean-default', $('convolve').preserveAlpha.baseVal, false);
+$('convolve').setAttribute('preserveAlpha', 'true');
+same('boolean-true', $('convolve').preserveAlpha.baseVal, true);
+$('convolve').preserveAlpha.baseVal = 0;
+same('boolean-write', [$('convolve').getAttribute('preserveAlpha'), $('convolve').preserveAlpha.animVal], ['false', false]);
+throws('brand-animated-kinds', function () { Object.getOwnPropertyDescriptor(SVGAnimatedNumber.prototype, 'baseVal').get.call($('convolve').preserveAlpha); }, 'TypeError');
+throws('brand-animated-object', function () { Object.getOwnPropertyDescriptor(SVGAnimatedNumber.prototype, 'baseVal').get.call({}); }, 'TypeError');
+check('gradient-parent-member', Object.getOwnPropertyDescriptor(SVGGradientElement.prototype, 'gradientUnits').get.call($('rg')) === $('rg').gradientUnits, 'the parent\'s getter');
+
+// viewBox.
+check('viewbox-class', s.viewBox instanceof SVGAnimatedRect && s.viewBox.baseVal instanceof SVGRect && s.viewBox === s.viewBox &&
+      s.viewBox.baseVal === s.viewBox.baseVal && s.viewBox.baseVal !== s.viewBox.animVal, 'classes or identity');
+same('viewbox-missing', box(s.viewBox.baseVal), [0, 0, 0, 0]);
+s.setAttribute('viewBox', '1 2 3 4');
+same('viewbox-given', [box(s.viewBox.baseVal), box(s.viewBox.animVal)], [[1, 2, 3, 4], [1, 2, 3, 4]]);
+s.setAttribute('viewBox', '1,2 ,3 4');
+same('viewbox-commas', box(s.viewBox.baseVal), [1, 2, 3, 4]);
+s.setAttribute('viewBox', '1 2 3');
+same('viewbox-short', box(s.viewBox.baseVal), [0, 0, 0, 0]);
+s.setAttribute('viewBox', '1 2 3 4');
+s.viewBox.baseVal.x = 9;
+same('viewbox-write', s.getAttribute('viewBox'), '9 2 3 4');
+throws('viewbox-animval-readonly', function () { s.viewBox.animVal.x = 5; }, 'NoModificationAllowedError');
+throws('viewbox-nan', function () { s.viewBox.baseVal.width = NaN; }, 'TypeError');
+throws('brand-rect-on-animated', function () { Object.getOwnPropertyDescriptor(SVGRect.prototype, 'x').get.call(s.viewBox); }, 'TypeError');
+
+// preserveAspectRatio.
+var aspect = s.preserveAspectRatio;
+check('aspect-class', aspect instanceof SVGAnimatedPreserveAspectRatio && aspect.baseVal instanceof SVGPreserveAspectRatio && aspect.baseVal === aspect.baseVal, 'classes');
+same('aspect-default', [aspect.baseVal.align, aspect.baseVal.meetOrSlice], [SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID, 1]);
+s.setAttribute('preserveAspectRatio', ' xMinYMax  slice ');
+same('aspect-given', [aspect.baseVal.align, aspect.animVal.meetOrSlice], [8, 2]);
+aspect.baseVal.align = 1;
+same('aspect-write-align', s.getAttribute('preserveAspectRatio'), 'none slice');
+aspect.baseVal.align = 6;
+aspect.baseVal.meetOrSlice = 1;
+same('aspect-write-meet', s.getAttribute('preserveAspectRatio'), 'xMidYMid meet');
+s.setAttribute('preserveAspectRatio', 'xMidYMidslice');
+same('aspect-invalid', [aspect.baseVal.align, aspect.baseVal.meetOrSlice], [6, 1]);
+throws('aspect-write-unknown', function () { aspect.baseVal.align = 0; }, 'NotSupportedError');
+throws('aspect-write-too-large', function () { aspect.baseVal.meetOrSlice = 3; }, 'NotSupportedError');
+throws('aspect-animval-readonly', function () { aspect.animVal.align = 2; }, 'NoModificationAllowedError');
+
+// Transform lists: how many transforms the attribute lists.
+var cp = $('cp');
+function count(text) { cp.setAttribute('transform', text); return cp.transform.baseVal.numberOfItems; }
+check('transform-class', cp.transform instanceof SVGAnimatedTransformList && cp.transform.baseVal instanceof SVGTransformList && cp.transform === cp.transform, 'classes');
+same('transform-none', [cp.transform.baseVal.length, lg.gradientTransform.animVal.length, $('p').patternTransform.baseVal.length], [0, 0, 0]);
+same('transform-three', [count('translate(1,2) rotate(30) scale(2)'), cp.transform.animVal.length], [3, 3]);
+same('transform-forms', [count('matrix(1 0 0 1 2 3)'), count('translate (1)rotate(1,2,3), skewX(-4e1) skewY( 2 )'), count('scale(1-2)')], [1, 4, 1]);
+same('transform-invalid', [count('translate(1) bogus(3)'), count('matrix(1 2 3)'), count('translate(1),,rotate(1)'), count('rotate(1,2)'), count('translate(1,)'), count('scale(2),')],
+     [0, 0, 0, 0, 0, 0]);
+
+// A wrapper keeps its element and takes the realm of its element's window.
+var kept = (function () {
+  var made = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  made.setAttribute('r', '11');
+  return made.r.baseVal;
+})();
+var garbage = [];
+for (var i = 0; i < 20000; i++) garbage.push({ i: i, t: 'x' + i });
+garbage = null;
+same('kept-element', kept.value, 11);
+var frame = $('frame');
+frame.addEventListener('load', done);
+var done_called = false;
+function done() {
+  if (done_called) return;
+  done_called = true;
+  var w = frame.contentWindow, inner = w.document.getElementById('inner');
+  check('frame-realm', inner.r instanceof w.SVGAnimatedLength && inner.r.baseVal instanceof w.SVGLength && !(inner.r instanceof SVGAnimatedLength) && inner.r.baseVal.value === 2, 'the realm');
+  check('frame-surface-realm', inner.transform === undefined && inner.cx instanceof w.SVGAnimatedLength, 'the realm of the table\'s wrappers');
+  var borrowed = Object.getOwnPropertyDescriptor(SVGCircleElement.prototype, 'cy').get.call(inner);
+  check('frame-borrowed-getter', borrowed instanceof w.SVGAnimatedLength && borrowed === inner.cy, 'the wrapper is the element window\'s');
+  console.log('SURFACE DONE ' + (passed + failed) + ' checks, ' + failed + ' failed');
+}
+</script>
+</body></html>

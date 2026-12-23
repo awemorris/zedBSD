@@ -1729,9 +1729,9 @@ element_trace(
 	if (element->style_sheet != NULL)
 		vm_heap_mark(heap, element->style_sheet);
 
-	/* A saved SVG rect retains its binding-owned stable scalar length handles. */
-	if (element->svg_width != NULL)
-		vm_heap_mark(heap, element->svg_width);
+	/* An SVG element retains the binding's records of its reflected attributes. */
+	if (element->svg_reflect != NULL)
+		vm_heap_mark(heap, element->svg_reflect);
 
 	/* A canvas retains its 2D context, which owns its picture. */
 	if (element->canvas_context != NULL)
