@@ -138,7 +138,8 @@ static double geometry_box_zoom(const struct layout_box *box);
 static double geometry_own_zoom(const struct layout_box *box);
 static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
 static void geometry_margins_scale(const struct bind_margins *margins, double zoom, struct bind_margins *out);
-static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
+static int geometry_child_box(struct page *page, struct dom_node *node, int pseudo, struct bind_box *box, int scroll);
+static const struct layout_box *geometry_pseudo_child(const struct layout_box *first, int pseudo);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct geometry_child_lease *lease, int *width, int *height, double *zoom);
 static int geometry_child_lend(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease);
 static struct page_child_tree *geometry_child_kept(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
@@ -243,19 +244,48 @@ page_pseudo_box(
 	struct page *page;
 	const struct layout_box *first;
 	const struct layout_box *child;
+	int found;
 
 	page = page_of_document(context, node->document);
 	memset(box, 0, sizeof(*box));
-	if (node->document != page->document || !geometry_layout(page))
+
+	/* A frame's node is read in its frame's layout. */
+	if (node->document != page->document) {
+		found = geometry_child_box(page, node, pseudo, box, 0);
+		return found;
+	}
+
+	/* The page's own layout, made current. */
+	if (!geometry_layout(page))
 		return 0;
 	first = geometry_first_box(page, node);
-	if (first == NULL)
+	child = geometry_pseudo_child(first, pseudo);
+	if (child == NULL)
 		return 0;
+	found = geometry_tree_box(&page->layout, child, node, box, 0);
+	return found;
+}
+
+/* Finds the box of the ::before or ::after of the element a box is of, or NULL (first may be NULL). */
+static const struct layout_box *
+geometry_pseudo_child(
+	const struct layout_box *first,
+	int pseudo)
+{
+	const struct layout_box *child;
+
+	/* No box, so no pseudo-element of it. */
+	if (first == NULL)
+		return NULL;
+
+	/* The children made for it. */
 	for (child = first->first_child; child != NULL; child = child->next) {
 		if (child->pseudo == pseudo && child->kind == LAYOUT_BLOCK)
-			return geometry_tree_box(&page->layout, child, node, box, 0);
+			return child;
 	}
-	return 0;
+
+	/* None of them. */
+	return NULL;
 }
 
 /*
@@ -365,7 +395,7 @@ geometry_node_box(
 
 	/* Foreign nodes use their own active child cascade and actual content viewport. */
 	if (node->document != page->document) {
-		found = geometry_child_box(page, node, box, scroll);
+		found = geometry_child_box(page, node, 0, box, scroll);
 		if (!found)
 			return 0;
 
@@ -3482,11 +3512,16 @@ geometry_scroll_size(
 	box->scroll_height = layout_to_px(bottom - top);
 }
 
-/* Reads a node's box in a layout of its frame's document (the one kept while the document is as it was, geometry_child_lend). */
+/*
+ * Reads a node's box, or with pseudo nonzero its ::before's or ::after's, in a
+ * layout of its frame's document (the one kept while the document is as it was,
+ * geometry_child_lend).
+ */
 static int
 geometry_child_box(
 	struct page *page,
 	struct dom_node *node,
+	int pseudo,
 	struct bind_box *box,
 	int scroll)
 {
@@ -3563,6 +3598,15 @@ geometry_child_box(
 
 		/* Copies actual child bounds before giving the layout back. */
 		first = geometry_lease_box(page, &lease, node);
+
+		/* A pseudo-element is a box inside the element's; it has no row or absence of its own. */
+		if (pseudo != 0) {
+			first = geometry_pseudo_child(first, pseudo);
+			if (first != NULL)
+				found = geometry_tree_box(lease.tree, first, node, box, scroll);
+			geometry_child_return(page, &lease);
+			goto release_roots;
+		}
 
 		/* An option or optgroup of a list box stands for the row drawn for it, as in the page's own document. */
 		select = first == NULL ? geometry_list_select(node) : NULL;

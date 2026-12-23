@@ -48,10 +48,14 @@ struct style_context_args {
 	struct wb_vector *ancestors;
 	struct css_style *inherited;
 	struct css_style *style;
+	/* The pseudo-element asked for (CSS_PSEUDO_ELEMENT_*; 0: the element itself), and a view transition's name. */
+	int pseudo;
+	const struct vm_string *name;
 };
 
 static void style_context_destroy(struct bind_style_context *context);
 static int style_context_control_validity(void *argument, struct dom_element *element);
+static int style_context_compute_for(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 static int style_context_compute_work(void *argument);
 static int style_context_gather(struct bind_style_context *context, struct bind_window *window);
 static int style_context_add(struct bind_style_context *context, struct dom_element *element);
@@ -335,6 +339,41 @@ bind_style_context_compute(
 	struct dom_element *element,
 	struct css_style *style)
 {
+	int error;
+
+	/* The element itself. */
+	error = style_context_compute_for(window, element, CSS_PSEUDO_ELEMENT_NONE, NULL, style);
+	return error;
+}
+
+/*
+ * Computes the style of a connected child's pseudo-element (name: a view
+ * transition's, or NULL), inheriting from the element's computed style.
+ */
+int
+bind_style_context_compute_pseudo(
+	struct bind_window *window,
+	struct dom_element *element,
+	int pseudo,
+	const struct vm_string *name,
+	struct css_style *style)
+{
+	int error;
+
+	/* The pseudo-element's. */
+	error = style_context_compute_for(window, element, pseudo, name, style);
+	return error;
+}
+
+/* Computes the style of a connected child or of its pseudo-element (pseudo 0: the element's). */
+static int
+style_context_compute_for(
+	struct bind_window *window,
+	struct dom_element *element,
+	int pseudo,
+	const struct vm_string *name,
+	struct css_style *style)
+{
 	struct style_context_args args;
 	struct css_engine *engine;
 	struct wb_vector ancestors;
@@ -396,6 +435,8 @@ bind_style_context_compute(
 	args.ancestors = &ancestors;
 	args.inherited = inherited;
 	args.style = style;
+	args.pseudo = pseudo;
+	args.name = name;
 	error = vm_heap_lend(window->realm->heap, style_context_compute_work, &args);
 
 	/* Releases scratch storage without releasing the engine-backed style pointers. */
@@ -410,7 +451,7 @@ bind_style_context_compute(
 	return 0;
 }
 
-/* Computes the ancestors' styles from the outermost down to the element (a work lent by bind_style_context_compute). */
+/* Computes the ancestors' styles from the outermost down to the element, then a pseudo-element's (a work lent by style_context_compute_for). */
 static int
 style_context_compute_work(
 	void *argument)
@@ -435,7 +476,20 @@ style_context_compute_work(
 		parent = args->inherited;
 	}
 
-	/* Succeeded: the element's style. */
+	/* The element itself is all that was asked for, or there is none to take a pseudo-element of. */
+	if (args->pseudo == CSS_PSEUDO_ELEMENT_NONE || parent == NULL)
+		return 0;
+
+	/* The pseudo-element's style inherits from the element's, which the loop left in inherited. */
+	ancestor = *(struct dom_element **)wb_vector_at(args->ancestors, 0U);
+	if (args->pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && args->pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW)
+		error = css_engine_compute_vt_pseudo(args->engine, ancestor, args->pseudo, args->name, NULL, CSS_VT_FIRST | CSS_VT_LAST, -1.0f, parent, args->style);
+	else
+		error = css_engine_compute_pseudo(args->engine, ancestor, args->pseudo, parent, args->style);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pseudo-element's style. */
 	return 0;
 }
 
