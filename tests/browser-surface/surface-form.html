@@ -266,6 +266,109 @@ same('autocomplete of other types', function () {
     input('hidden', { autocomplete: 'name' }).autocomplete, input('checkbox', { autocomplete: 'name' }).autocomplete, input('text').autocomplete];
 }, ['', '', 'name', 'name', '']);
 
+// The number view of a value: valueAsNumber and valueAsDate (ISO text, or null).
+function views(type, value) {
+  var control = input(type);
+  if (type !== 'checkbox') control.value = value;
+  var date = control.valueAsDate;
+  return String(control.valueAsNumber) + ' ' + (date === null ? 'null' : date.toISOString());
+}
+[['number', '5', '5 null'], ['number', 'x', 'NaN null'], ['number', '', 'NaN null'], ['range', '', '50 null'],
+  ['date', '2020-02-03', '1580688000000 2020-02-03T00:00:00.000Z'], ['month', '2020-02', '601 2020-02-01T00:00:00.000Z'],
+  ['week', '2020-W05', '1580083200000 2020-01-27T00:00:00.000Z'], ['time', '01:02:03.5', '3723500 1970-01-01T01:02:03.500Z'],
+  ['datetime-local', '2020-02-03T04:05', '1580702700000 null'], ['text', '5', 'NaN null'], ['checkbox', '', 'NaN null']].forEach(function (p) {
+  same('views of ' + p[0] + ' ' + p[1], function () { return views(p[0], p[1]); }, p[2]);
+});
+same('valueAsDate is a new Date each time', function () {
+  var control = input('date');
+  control.value = '2020-02-03';
+  var first = control.valueAsDate, second = control.valueAsDate;
+  return [first instanceof Date, first === second, control.hasAttribute('value')];
+}, [true, false, false]);
+
+// Writing through valueAsNumber.
+var infinite = "TypeError: Failed to set the 'valueAsNumber' property on 'HTMLInputElement': The value provided is infinite.";
+var numberless = "InvalidStateError: Failed to set the 'valueAsNumber' property on 'HTMLInputElement': This input element does not support Number values.";
+[['number', 1.5, '1.5'], ['number', 1e21, '1e+21'], ['number', NaN, ''], ['number', Infinity, infinite], ['number', 1e-7, '1e-7'],
+  ['number', -0, '0'], ['number', null, '0'], ['number', '7', '7'], ['number', 'abc', ''], ['number', { valueOf: function () { return 4; } }, '4'],
+  ['date', 86400000, '1970-01-02'], ['date', 1.5e8, '1970-01-02'], ['date', -1, '1969-12-31'], ['date', NaN, ''], ['date', 8.64e15, '275760-09-13'],
+  ['date', 8.64e15 * 2, ''], ['date', -62135596800000, '0001-01-01'], ['date', -62135596800001, ''],
+  ['month', 5, '1970-06'], ['month', 1.5, '1970-03'], ['month', -1.5, '1969-11'],
+  ['week', 345600000, '1970-W02'], ['week', 0, '1970-W01'], ['week', 604800000 * 1.9, '1970-W03'],
+  ['time', 3723500, '01:02:03.500'], ['time', 90000000, '01:00'], ['time', 60000, '00:01'], ['time', -1000, '23:59:59'], ['time', 1000.7, '00:00:01'],
+  ['datetime-local', 1580702700000, '2020-02-03T04:05'], ['datetime-local', 1580702700500, '2020-02-03T04:05:00.5'],
+  ['datetime-local', 10, '1970-01-01T00:00:00.01'],
+  ['text', 5, numberless], ['text', Infinity, infinite], ['text', NaN, numberless], ['checkbox', 1, numberless], ['range', 55.5, '56']].forEach(function (p) {
+  same('set valueAsNumber ' + p[0] + ' ' + String(p[1]), function () {
+    var control = input(p[0]);
+    if (p[0] !== 'checkbox') control.value = '';
+    control.valueAsNumber = p[1];
+    return control.value;
+  }, p[2]);
+});
+
+// Writing through valueAsDate.
+var dateless = "InvalidStateError: Failed to set the 'valueAsDate' property on 'HTMLInputElement': This input element does not support Date values.";
+var unconvertible = "TypeError: Failed to set the 'valueAsDate' property on 'HTMLInputElement': Failed to convert value to 'object'.";
+var notDate = "TypeError: Failed to set the 'valueAsDate' property on 'HTMLInputElement': The provided value is not a Date.";
+[['date', new Date(1e12), '2001-09-09'], ['time', new Date(1e12), '01:46:40'], ['week', new Date(1e12), '2001-W36'], ['month', new Date(1e12), '2001-09'],
+  ['datetime-local', new Date(0), dateless], ['number', new Date(0), dateless], ['date', null, ''], ['date', new Date(NaN), ''], ['date', 5, unconvertible],
+  ['date', undefined, ''], ['text', null, dateless], ['date', {}, notDate], ['text', 5, unconvertible], ['text', {}, notDate]].forEach(function (p) {
+  same('set valueAsDate ' + p[0] + ' ' + String(p[1]), function () {
+    var control = input(p[0]);
+    control.value = '2020-01-01';
+    control.valueAsDate = p[1];
+    return control.value;
+  }, p[2]);
+});
+
+// Stepping: the value after stepUp (a positive count) or stepDown (a negative one).
+function stepped(type, attributes, value, count) {
+  var control = input(type, attributes);
+  if (type !== 'checkbox') control.value = value;
+  if (count >= 0) control.stepUp(count); else control.stepDown(-count);
+  return control.value;
+}
+var anyStep = "InvalidStateError: Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step.";
+var unsteppable = "InvalidStateError: Failed to execute 'stepUp' on 'HTMLInputElement': This form element is not steppable.";
+[['number', {}, '5', 1, '6'], ['number', { step: 2, min: 1 }, '4', 1, '5'], ['number', { step: 2, min: 1 }, '4', -1, '3'], ['number', { step: 'any' }, '4', 1, anyStep],
+  ['number', {}, '', 1, '1'], ['number', {}, '', -1, '-1'], ['number', { max: 5 }, '5', 1, '5'], ['number', { max: 5 }, '9', 1, '9'],
+  ['number', { min: 3 }, '1', -1, '1'], ['number', { min: 3 }, '1', 1, '3'], ['number', { min: 9, max: 3 }, '1', 1, '1'], ['number', { step: 0.1 }, '0.2', 1, '0.3'],
+  ['number', {}, '5', 3, '8'], ['number', {}, '5', 0, '5'], ['number', {}, '1.5', 1, '2'], ['number', {}, '1.5', -1, '1'], ['number', { step: 3 }, '4', 1, '6'],
+  ['number', { value: 1, step: 3 }, '4', 1, '7'], ['range', {}, '50', 10, '60'], ['date', {}, '2020-02-28', 2, '2020-03-01'], ['date', {}, '', 1, '1970-01-02'],
+  ['month', {}, '2020-12', 1, '2021-01'], ['week', {}, '2020-W53', 1, '2021-W01'], ['time', {}, '23:59', 1, '23:59'], ['time', { step: 1 }, '01:00:00', 1, '01:00:01'],
+  ['datetime-local', {}, '2020-02-03T04:05', 1, '2020-02-03T04:06'], ['text', {}, '1', 1, unsteppable], ['checkbox', {}, '', 1, unsteppable],
+  ['time', {}, '00:00', -1, '00:00'], ['time', {}, '', 0, '00:00'], ['date', {}, '0001-01-01', -1, '0001-01-01'], ['date', {}, '275760-09-13', 1, '275760-09-13'],
+  ['month', {}, '0001-01', -1, '0001-01'], ['week', {}, '0001-W01', -1, '0001-W01'], ['time', { min: '22:00', max: '02:00' }, '23:00', 1, '23:00'],
+  ['range', { step: 30 }, '60', 1, '90'], ['range', {}, '100', -200, '0'], ['number', {}, '1', 4294967297, '2'], ['number', { step: 0.3, min: 0.1 }, '0.4', 1, '0.7'],
+  ['number', { step: -3 }, '1', 1, '2'], ['datetime-local', { step: 0.001 }, '2020-01-01T00:00', 1, '2020-01-01T00:00:00.001'],
+  ['number', { min: 1, max: 2, step: 3 }, '0', 1, '1']].forEach(function (p) {
+  same('step ' + p[0] + ' ' + JSON.stringify(p[1]) + ' ' + p[2] + ' by ' + p[3], function () { return stepped(p[0], p[1], p[2], p[3]); }, p[4]);
+});
+same('stepDown of a text input', function () { input('text').stepDown(); },
+  "InvalidStateError: Failed to execute 'stepDown' on 'HTMLInputElement': This form element is not steppable.");
+same('step default count and a negative one', function () {
+  var control = input('number');
+  control.value = '1';
+  control.stepUp();
+  control.stepUp();
+  control.stepDown();
+  var first = control.value;
+  control.value = '1';
+  control.stepUp(-4);
+  return [first, control.value];
+}, ['2', '-3']);
+same('step fires no events', function () {
+  var events = 0, control = input('number');
+  control.oninput = control.onchange = function () { events++; };
+  control.stepUp();
+  return events;
+}, 0);
+accessorShape(HTMLInputElement.prototype, 'valueAsDate', true);
+accessorShape(HTMLInputElement.prototype, 'valueAsNumber', true);
+operationShape(HTMLInputElement.prototype, 'stepUp', 0);
+operationShape(HTMLInputElement.prototype, 'stepDown', 0);
+
 console.log('SURFACE DONE ' + passed + ' ' + failed);
 </script>
 </body></html>

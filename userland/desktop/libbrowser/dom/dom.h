@@ -1394,6 +1394,16 @@ int dom_input_attribute_number(const struct dom_element *element, int type, cons
 int dom_control_barred(const struct dom_element *element);
 int dom_control_range(const struct dom_element *element);
 
+/* The number view of an input's value, its text from a number and its steps (validity.c). */
+#define DOM_STEP_VALUE		0
+#define DOM_STEP_NOTHING	1
+#define DOM_STEP_NOT_STEPPABLE	2
+#define DOM_STEP_ANY		3
+int dom_input_number_text(int type, double number, struct wb_units *out);
+double dom_input_month_ms(double months);
+double dom_input_ms_month(double ms);
+int dom_input_step(const struct dom_element *element, const struct wb_units *value, int32_t count, int up, struct wb_units *out, int *outcome);
+
 /* The flags of a control's constraint validation (dom_control_validity), one for each of ValidityState's, in its order. */
 #define DOM_VALIDITY_VALUE_MISSING	0x001U
 #define DOM_VALIDITY_TYPE_MISMATCH	0x002U
