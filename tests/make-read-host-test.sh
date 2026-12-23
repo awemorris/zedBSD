@@ -986,6 +986,12 @@ $(info $(value O))
 $(info [y])
 all: ; @:
 EOF
+# Among the names of unexport private is one too, also before define.
+check "define: with private, among the names of unexport" "[] []" \
+    private=1 define=2 <<'EOF'
+unexport private define
+all: ; @echo "[$$private] [$$define]"
+EOF
 # After unexport it is the name of a variable, there as anywhere else.
 check "define: after unexport" "unexport define
 [y]" <<'EOF'

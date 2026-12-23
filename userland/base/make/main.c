@@ -131,6 +131,7 @@ static int makefiles_read;
 static void add_string(char ***list, size_t *count, const char *text);
 static void read_makeflags(struct request *request, const char *flags);
 static void reread_makeflags(struct request *request);
+static const char *added_makeflags(const char *flags);
 static void take_makefile_variables(struct request *request, const struct request *added);
 static int has_variable(const struct request *request, size_t count, const char *assignment);
 static void drop_repeated_variables(struct request *request);
@@ -316,11 +317,9 @@ add_string(
  * first word of letters without a dash (GNU make's form), then options,
  * each of which may have its value in the next word, and name=value words.
  * A -- between them has no effect: a makefile that appends an option
- * (MAKEFLAGS += -r) leaves it after the variables.  So it does with letters
- * (MAKEFLAGS += rR): they are the first word too when only variables are
- * before them.  Any other word is skipped, as is an option that is wrong or
- * that make does not have.  A -C and a -f are for the make they were given
- * to, and are not taken.
+ * (MAKEFLAGS += -r) leaves it after the variables.  Any other word is
+ * skipped, as is an option that is wrong or that make does not have.  A -C
+ * and a -f are for the make they were given to, and are not taken.
  */
 static void
 read_makeflags(
@@ -335,7 +334,6 @@ read_makeflags(
 	size_t count;
 	size_t index;
 	size_t word;
-	int letters_may_follow;
 	int compare;
 
 	/* Nothing to read. */
@@ -346,7 +344,6 @@ read_makeflags(
 
 	/* Each word; what a -C and a -f name goes to unused, and stays allocated. */
 	memset(&unused, 0, sizeof(unused));
-	letters_may_follow = 1;
 	for (index = 0; index < count; index++) {
 		word = index;
 		next = NULL;
@@ -359,7 +356,6 @@ read_makeflags(
 		/* An option, which may take the next word. */
 		if (words[word][0] == '-') {
 			index += (size_t)read_option(words[word], next, &unused);
-			letters_may_follow = 0;
 			continue;
 		}
 
@@ -370,9 +366,8 @@ read_makeflags(
 			continue;
 		}
 
-		/* The first word, variables aside, may be letters without their dash; any other is skipped. */
-		if (letters_may_follow) {
-			letters_may_follow = 0;
+		/* The first word may be letters without their dash; any other is skipped. */
+		if (word == 0) {
 			letters = make_malloc(strlen(words[word]) + 2U);
 			letters[0] = '-';
 			strcpy(letters + 1, words[word]);
@@ -403,16 +398,20 @@ reread_makeflags(
 	struct request added;
 	struct make_options before;
 	struct variable *variable;
+	const char *text;
 	char *flags;
 	size_t started;
 
 	/* Its value now, which may hold the options make was started with too; after undefine there is none. */
 	flags = value_now("MAKEFLAGS");
 
-	/* The options and the variables. */
+	/* The options and the variables: of what was added alone, whose first word may be letters, or of a new value. */
 	before = make_options;
 	memset(&added, 0, sizeof(added));
-	read_makeflags(&added, flags);
+	text = added_makeflags(flags);
+	if (text == NULL)
+		text = flags;
+	read_makeflags(&added, text);
 
 	/* -S does not take away a -k that make was started with. */
 	if (before.keep_going)
@@ -446,6 +445,37 @@ reread_makeflags(
 	/* So does a new -R with the built-in variables. */
 	if (make_options.no_builtin_variables && !before.no_builtin_variables)
 		forget_builtin_variables();
+}
+
+/*
+ * Returns what a makefile added to a value of MAKEFLAGS (or NULL) after the
+ * one that this make wrote, or NULL when it did more to it than add.
+ */
+static const char *
+added_makeflags(
+	const char *flags)
+{
+	const char *added;
+	size_t length;
+	int compare;
+
+	/* No value has nothing of this make's. */
+	if (flags == NULL)
+		return NULL;
+
+	/* The value starts with the one that was written. */
+	length = strlen(written_makeflags);
+	compare = strncmp(flags, written_makeflags, length);
+	if (compare != 0)
+		return NULL;
+
+	/* Another word comes after it, or nothing. */
+	added = flags + length;
+	if (length > 0 && added[0] != '\0' && added[0] != ' ')
+		return NULL;
+
+	/* Succeeded: what is after it. */
+	return added;
 }
 
 /*
@@ -1408,6 +1438,7 @@ makeflags_value(
 	struct buffer flags;
 	const char *equals;
 	char *value;
+	size_t length;
 	size_t index;
 	int known;
 
@@ -1423,9 +1454,13 @@ makeflags_value(
 		add_escaped(&flags, request->variables[index]);
 	}
 
-	/* What was added, with a blank between it and what is before it. */
-	if (flags.length > 0 && added[0] != '\0' && added[0] != ' ')
+	/* What was added, after a blank.  Letters that start it get a dash, as they are no first word here. */
+	added += strspn(added, " ");
+	length = strcspn(added, " =");
+	if (added[0] != '\0')
 		buffer_add_char(&flags, ' ');
+	if (length > 0 && added[0] != '-' && added[length] != '=')
+		buffer_add_char(&flags, '-');
 	buffer_add_string(&flags, added);
 
 	/* An added variable does not count when make was started with one of its name: that comes again. */
@@ -1445,9 +1480,8 @@ makeflags_value(
 
 /*
  * Returns what MAKEFLAGS is to be, to be freed, in the environment of a
- * $(shell) run while the makefiles are read, or NULL for what it is: when
- * MAKEOVERRIDES was not changed, with .POSIX, or when a makefile did more to
- * MAKEFLAGS than add to it.
+ * $(shell) run while the makefiles are read, or NULL for what it is: when a
+ * makefile did more to MAKEFLAGS than add to it.
  */
 static char *
 shell_makeflags(
@@ -1458,13 +1492,11 @@ shell_makeflags(
 	struct variable *flags;
 	const char *added;
 	char *followed;
-	size_t length;
 	size_t index;
 	int in_shell;
-	int compare;
 
-	/* Only while the makefiles are read; POSIX has no MAKEOVERRIDES. */
-	if (reading_request == NULL || make_posix)
+	/* Only while the makefiles are read. */
+	if (reading_request == NULL)
 		return NULL;
 
 	/* What is expanded for an environment already has what that one has. */
@@ -1487,28 +1519,20 @@ shell_makeflags(
 	take_overrides(&taken, taken.variable_count);
 	variable_shell_need_end();
 
-	/* The copy still has the request's own list: nothing changed. */
-	if (taken.variables == reading_request->variables)
-		return NULL;
-
 	/* What a makefile added to the value this make wrote stays; a value that was replaced is left as it is. */
 	added = NULL;
 	flags = variable_lookup(&make_global_scope, "MAKEFLAGS", 9);
-	if (flags != NULL && flags->flavor == FLAVOR_SIMPLE) {
-		length = strlen(written_makeflags);
-		compare = strncmp(flags->value, written_makeflags, length);
-		if (compare == 0)
-			added = flags->value + length;
-		if (added != NULL && length > 0 && added[0] != '\0' && added[0] != ' ')
-			added = NULL;
-	}
+	if (flags != NULL && flags->flavor == FLAVOR_SIMPLE)
+		added = added_makeflags(flags->value);
 
 	/* MAKEFLAGS with the variables of the copy, then what was added, where a += leaves it. */
 	followed = NULL;
 	if (added != NULL)
 		followed = makeflags_value(&taken, added);
 
-	/* The list of the copy is done with. */
+	/* The list of the copy is done with, unless it is still the request's own. */
+	if (taken.variables == reading_request->variables)
+		return followed;
 	for (index = 0; index < taken.variable_count; index++)
 		free(taken.variables[index]);
 	free(taken.variables);

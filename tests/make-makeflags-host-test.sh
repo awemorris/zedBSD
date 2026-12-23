@@ -298,9 +298,9 @@ MAKEFLAGS=-Oline-target
 expect "letters: a value" "$D" "ran"
 unset MAKEFLAGS
 
-# Letters that a makefile adds come after the variables of the command line,
-# and count as they do without one: here, for a recipe, for $(shell) and for a
-# target.  After an option, or another word, they are skipped.
+# Letters that a makefile adds come after the options and the variables of the
+# command line, and count as they do without one: here, for a recipe and for
+# $(shell).
 makefile lettersadded <<'EOF'
 MAKEFLAGS += rR
 $(info $(shell $(MAKE) --no-print-directory -f sub.mk))
@@ -315,20 +315,59 @@ expect "letters: added, with a variable on the command line" "$D" \
 []
 sub [rR --no-print-directory -- A=1] () <1>" A=1
 expect "letters: added, after an option and a variable" "$D" \
-"sub [k --no-print-directory -- A=1] (cc) <1>
-[cc]
-sub [k --no-print-directory -- A=1] (cc) <1>" -k A=1
-makefile letterstarget <<'EOF'
-all: MAKEFLAGS += rR
+"sub [krR --no-print-directory -- A=1] () <1>
+[]
+sub [krR --no-print-directory -- A=1] () <1>" -k A=1
+makefile lettersposix <<'EOF'
+.POSIX:
+MAKEFLAGS += rR
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
 all: ; @$(MAKE) --no-print-directory -f sub.mk
 EOF
-echo 'all: ; @echo "sub [$(MAKEFLAGS)] ($(CC)) <$(A)>"' >"$D/sub.mk"
-expect "letters: added for a target" "$D" \
-"sub [rR --no-print-directory -- A=1] () <1>" A=1
-expect_with "letters: after variables in the environment" "$WORK/letters" \
-    "echo ran" MAKEFLAGS="A=1 -- B=2 n" "$MAKE"
-expect_with "letters: after another word" "$WORK/letters" \
-    "ran" MAKEFLAGS="A=1 g n" "$MAKE"
+echo 'all: ; @echo "sub ($(CC)) <$(A)>"' >"$D/sub.mk"
+expect "letters: added, with .POSIX" "$D" "sub () <1>
+sub () <1>" A=1
+makefile lettersjobs <<'EOF'
+MAKEFLAGS += rR
+all: ; @echo "[$(CC)] $(filter -j%,$(MAKEFLAGS))"
+EOF
+expect "letters: added, after -j" "$D" "[] -j2" -j2
+makefile letterscount <<'EOF'
+MAKEFLAGS += j 3
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @:
+EOF
+echo 'all: ; @echo "$(filter -j%,$(MAKEFLAGS))"' >"$D/sub.mk"
+expect "letters: a count in the next word" "$D" "-j3" A=1
+
+# Any other word is skipped, like the rest of a value whose blank has no
+# backslash: the recipe still runs, and is still shown.
+makefile lettersplain <<'EOF'
+all:
+	echo ran
+EOF
+for words in "C=hello test" "C=run in" "C=run tests"; do
+	expect_with "letters: none in the environment's $words" \
+	    "$WORK/lettersplain" "echo ran
+ran" MAKEFLAGS="$words" "$MAKE"
+	makefile "word$(echo "$words" | tr -d ' =')" <<EOF
+MAKEFLAGS += $words
+\$(info \$(shell \$(MAKE) --no-print-directory -f sub.mk))
+all:
+	echo ran
+	@\$(MAKE) --no-print-directory -f sub.mk
+EOF
+	echo 'all: ; @echo "[$(firstword -$(MAKEFLAGS))] $(C)"' >"$D/sub.mk"
+	value=${words%% *}
+	expect "letters: none in $words" "$D" "[-] ${value#C=}
+echo ran
+ran
+[-] ${value#C=}"
+	expect "letters: none in $words, with a variable" "$D" "[-] ${value#C=}
+echo ran
+ran
+[-] ${value#C=}" A=1
+done
 expect_with "letters: after an option and its value" "$WORK/letters" \
     "ran" MAKEFLAGS="-I d=1 n" "$MAKE"
 
