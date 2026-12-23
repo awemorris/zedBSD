@@ -217,10 +217,13 @@ struct fat_mount_state {
 	/*
 	 * How many times a volume that stopped taking writes has given up
 	 * something it had not written, and the count the last sync saw.  A
-	 * sync reports EIO when the two differ.  The mount lock protects both.
+	 * sync reports EIO when the two differ.  A sync of a stopped volume
+	 * that fails counts once, as sync_lost records, however often the disk
+	 * fails it.  The mount lock protects all three.
 	 */
 	uint32_t lost_count;
 	uint32_t lost_synced;
+	uint8_t sync_lost;
 };
 
 /*
@@ -12735,6 +12738,24 @@ fat_sync_mount(
 		error = fat_engine_flush(state);
 	if (error == 0)
 		error = disk_sync(mountp->m_disk);
+
+	/* A disk that refuses writes stops the volume, as a failed rollback does. */
+	if (error == EROFS)
+		state->read_only = 1;
+
+	/*
+	 * A stopped volume counts the failure as a loss, once.  No later sync
+	 * can make up for it, and a disk that fails every flush would keep the
+	 * volume from ever being unmounted.
+	 */
+	if (error != 0 && state->read_only) {
+		fat_give_up(state);
+		if (!state->sync_lost) {
+			state->sync_lost = 1;
+			state->lost_count++;
+		}
+		error = 0;
+	}
 
 	/* A sync that otherwise succeeded tells of a loss once. */
 	if (error == 0)

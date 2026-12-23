@@ -160,5 +160,33 @@ mutate M33 '	/* A stopped volume has nothing left to write. */
 	fat_give_up(state);
 ' ''
 
+# A sync that the disk fails.
+
+COUNTED='		if (!state->sync_lost) {
+			state->sync_lost = 1;'
+
+# M34: a stopped volume reports every sync that fails.
+mutate M34 '	if (error != 0 && state->read_only) {
+		fat_give_up(state);' '	if (0) {
+		fat_give_up(state);'
+# M35: a volume that still takes writes reports none.
+mutate M35 '	if (error != 0 && state->read_only) {
+		fat_give_up(state);' '	if (error != 0) {
+		fat_give_up(state);'
+# M36: a disk that refuses writes does not stop the volume.
+mutate M36 'if (error == EROFS)
+		state->read_only = 1;' ';'
+# M37: any error stops it.
+mutate M37 'if (error == EROFS)
+		state->read_only = 1;' 'if (error != 0)
+		state->read_only = 1;'
+# M38: each failure is a new loss.
+mutate M38 "$COUNTED" '		if (1) {'
+# M39: the failure is no loss.
+mutate M39 "$COUNTED" '		if (0) {'
+# M40: a volume that stops within a sync goes on owing.
+mutate M40 '	if (error != 0 && state->read_only) {
+		fat_give_up(state);' '	if (error != 0 && state->read_only) {'
+
 echo "fat-times-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]

@@ -99,8 +99,12 @@ static unsigned fail_at;
 static unsigned sector_writes;
 static unsigned injected;
 
-/* Whether every write fails. */
+/* Whether every write fails, and with which error. */
 static int fail_all;
+static int fail_error = EIO;
+
+/* What the disk answers to a flush. */
+static int flush_error;
 
 /* The writes to a sector below this one fail; 0 lets them all through. */
 static uint64_t fail_below;
@@ -151,7 +155,7 @@ must(const char *what, int error)
 void clock_realtime(time_t *seconds, long *nanoseconds) { *seconds = now; *nanoseconds = 0; }
 int disk_media_status(const struct disk *disk) { (void)disk; return 0; }
 int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
-int disk_sync(struct disk *disk) { (void)disk; return 0; }
+int disk_sync(struct disk *disk) { (void)disk; return flush_error; }
 void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *memory) { free(memory); }
@@ -176,7 +180,9 @@ disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
 		return EIO;
 	if (write) {
 		writes++;
-		if (fail_all || sector < fail_below)
+		if (fail_all)
+			return fail_error;
+		if (sector < fail_below)
 			return EIO;
 		if (fail_at != 0 && sector <= fail_sector && fail_sector < sector + count) {
 			sector_writes++;
@@ -1424,6 +1430,143 @@ test_nothing_lost(const struct layout *layout)
 	check_number("nothing lost: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
 }
 
+/* A stopped volume on a disk that fails every flush says so once. */
+static void
+test_stopped_flush_fails(const struct layout *layout)
+{
+	struct file *file;
+
+	prepare(layout, "flu.txt");
+	file = open_file("flu.txt", 0);
+	stop_clean(layout);
+
+	flush_error = EIO;
+	check_reported_once("stopped, flush fails: sync");
+	check_number("stopped, flush fails: third sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	flush_error = 0;
+	check_number("stopped, flush fails: sync after", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+
+	/* The file that was open is told once as well. */
+	check_number("stopped, flush fails: fsync", (uint64_t)file->f_ops->fsync(file), EIO);
+	check_number("stopped, flush fails: close", close_reporting(file), 0);
+}
+
+/* A flush that fails after an earlier loss was told is a loss of its own. */
+static void
+test_flush_fails_after_loss(const struct layout *layout)
+{
+	struct file *files[2];
+
+	stop_volume(layout, files);
+	check_reported_once("flush fails after loss: first loss");
+	flush_error = EIO;
+	check_reported_once("flush fails after loss: sync");
+	flush_error = 0;
+	check_number("flush fails after loss: close", close_reporting(files[0]), EIO);
+	check_number("flush fails after loss: other close", close_reporting(files[1]), EIO);
+}
+
+/* A volume that still takes writes reports every flush that fails. */
+static void
+test_writable_flush_fails(const struct layout *layout)
+{
+	struct file *file;
+	unsigned i;
+
+	prepare(layout, "wri.txt");
+	flush_error = EIO;
+	for (i = 0; i < 4; i++)
+		check_number("writable, flush fails: sync", (uint64_t)fat_filesystem_type.sync(mounted), EIO);
+	flush_error = 0;
+	check_number("writable, flush fails: sync after", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+
+	/* It has not been stopped. */
+	file = open_file("wri.txt", 0);
+	write_file(file, 1000, 1000, 1);
+	check_number("writable, flush fails: close", close_reporting(file), 0);
+	check_number("writable, flush fails: stored size", (uint64_t)stored("wri.txt").st_size, 2000);
+}
+
+/* A disk that begins to refuse writes stops the volume at the next sync. */
+static void
+test_writes_refused(const struct layout *layout)
+{
+	static uint8_t bytes[100];
+	struct io_context context;
+	struct file *file;
+
+	prepare(layout, "ref.txt");
+	file = open_file("ref.txt", 0);
+	write_file(file, 1000, 1000, 1);
+
+	fail_all = 1;
+	fail_error = EROFS;
+	check_reported_once("writes refused: sync");
+	fail_all = 0;
+	fail_error = EIO;
+
+	/* It stays stopped when the disk takes writes again. */
+	memset(&context, 0, sizeof(context));
+	check_number("writes refused: write", (uint64_t)-file->f_ops->pwrite_internal(file, bytes, sizeof(bytes), 0, 0, NULL, &context), EROFS);
+	check_number("writes refused: close", close_reporting(file), EIO);
+	check_number("writes refused: stored size", (uint64_t)stored("ref.txt").st_size, 1000);
+}
+
+/* So does one that refuses only the flush. */
+static void
+test_flush_refused(const struct layout *layout)
+{
+	prepare(layout, "fre.txt");
+	flush_error = EIO;
+	check_number("flush refused: failed sync", (uint64_t)fat_filesystem_type.sync(mounted), EIO);
+	flush_error = EROFS;
+	check_reported_once("flush refused: sync");
+	flush_error = 0;
+}
+
+/* A volume that stops within a sync gives up what it owes in that sync. */
+static void
+test_stopped_by_sync(const struct layout *layout)
+{
+	struct componentname wanted;
+	struct inode *inode;
+	struct file *file;
+
+	prepare(layout, "syn.txt");
+	close_file(open_file("owe.txt", 1));
+	inode = find(mounted, "syn.txt");
+	wanted = component("syn.txt");
+	must("unlink", mounted->m_root->i_op->unlink(mounted->m_root, &wanted));
+	must("sync", fat_filesystem_type.sync(mounted));
+	file = open_file("owe.txt", 0);
+	write_file(file, 1000, 0, 1);
+
+	/* Freeing the chain fails once and is put back, so the chain waits. */
+	fail_write(layout->reserved, 1);
+	inode->i_op->reclaim(inode);
+	check_number("stopped by sync: injected", injected, 1);
+	fail_write(0, 0);
+
+	/* The sync that tries again can neither free it nor put it back. */
+	fail_all = 1;
+	check_reported_once("stopped by sync: sync");
+	fail_all = 0;
+	check_number("stopped by sync: close", close_reporting(file), EIO);
+}
+
+/* A read-only volume on a disk that fails every flush can be let go of. */
+static void
+test_read_only_flush_fails(const struct layout *layout)
+{
+	prepare(layout, "rof.txt");
+	unmount_volume(mounted);
+	mounted = mount_volume_flags(MOUNT_READ_ONLY);
+
+	flush_error = EIO;
+	check_reported_once("read-only, flush fails: sync");
+	flush_error = 0;
+}
+
 int
 main(void)
 {
@@ -1460,6 +1603,13 @@ main(void)
 		test_only_sector,
 		test_only_orphan,
 		test_nothing_lost,
+		test_stopped_flush_fails,
+		test_flush_fails_after_loss,
+		test_writable_flush_fails,
+		test_writes_refused,
+		test_flush_refused,
+		test_stopped_by_sync,
+		test_read_only_flush_fails,
 	};
 	size_t i;
 	size_t n;
