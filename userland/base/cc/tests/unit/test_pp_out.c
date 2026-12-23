@@ -719,6 +719,35 @@ test_blank_lines(void)
 	case_init(&test, "int a \\\n= 1;\nint b;\n");
 	expect_output(&test, "# 1 \"main.c\"\nint a\n= 1;\nint b;\n");
 
+	/* Without markers no line number is kept: the tokens after a call that spans lines stay on its line. */
+	case_init(&test, "#define f(a) [a]\nf(1\n) x\ny\n");
+	test.line_markers = 0;
+	expect_output(&test, "[1] x\ny\n");
+
+	/* The same for the tokens of a call whose argument runs over a line, and the line after it. */
+	case_init(&test, "#define f(a) [a]\nf(a\nb) z\nnext\n");
+	test.line_markers = 0;
+	expect_output(&test, "[a b] z\nnext\n");
+
+	/* Without markers a C line continued by a backslash is one line. */
+	case_init(&test, "int a \\\n= 1;\nint b;\n");
+	test.line_markers = 0;
+	expect_output(&test, "int a = 1;\nint b;\n");
+
+	/* Without markers a macro that expands to nothing at the start of a line still starts the line, once or twice in a row. */
+	case_init(&test, "a\nE b\nE E c\n");
+	test.options = empty_define;
+	test.option_count = 1;
+	test.line_markers = 0;
+	expect_output(&test, "a\nb\nc\n");
+
+	/* In assembler text a macro that expands to nothing at the start of a line leaves the next token on that line, not the one before. */
+	case_init(&test, "nop\nE mov\n");
+	test.options = empty_define;
+	test.option_count = 1;
+	test.assembler = 1;
+	expect_output(&test, "# 1 \"main.c\"\nnop\nmov\n");
+
 	/* An empty text writes nothing at all, not even a marker. */
 	case_init(&test, "\n\n");
 	expect_output(&test, "");
