@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Sizes of boxes that depend on one another: a ratio between a height and a width, the height a
+  flex row gives its items, query containers whose size is their content's, line breaks as flex
+  items, breaks beside hyphens, and an inline box that holds a block.  The expected values do not
+  depend on the font.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><head><style>
+#area { position: relative; width: 400px; height: 300px; font: 10px/20px sans-serif; }
+</style></head><body>
+<div id="area"></div>
+<script>
+var area = document.getElementById('area');
+// Lays markup out in the area, and compares the border box of its element with the id x.
+function check(name, markup, width, height) {
+  var size, why = '';
+  area.innerHTML = markup;
+  size = document.getElementById('x').getBoundingClientRect();
+  if (width !== null && Math.abs(size.width - width) > 0.1) why += ' width ' + size.width + ' is not ' + width;
+  if (height !== null && Math.abs(size.height - height) > 0.1) why += ' height ' + size.height + ' is not ' + height;
+  console.log(why === '' ? 'SURFACE PASS ' + name : 'SURFACE FAIL ' + name + why);
+}
+var picture = '<svg viewBox="0 0 2 1" style="display:block;height:100%"></svg>';
+
+// The width a ratio carries over from the limits of a height: the minimum wins, and a percentage counts.
+check('ratio-float-limits', '<div id="x" style="float:left;aspect-ratio:2;min-height:100px;max-height:50px">a</div>', 200, 100);
+check('ratio-float-percent', '<div id="x" style="float:left;aspect-ratio:2;min-height:50%">a</div>', 300, 150);
+
+// A ratio's height is a floor only for an automatic minimum.
+check('ratio-floor', '<div id="x" style="width:100px;aspect-ratio:2"><div style="height:80px"></div></div>', 100, 80);
+check('ratio-no-minimum', '<div id="x" style="width:100px;aspect-ratio:2;min-height:0"><div style="height:80px"></div></div>', 100, 50);
+
+// A stretched item has the row's height while the row's narrowest width is measured.
+check('stretch-min-content', '<div id="x" style="display:flex;height:100px;width:min-content"><div>' + picture + '</div></div>', 200, 100);
+
+// Size containment does not apply to a table: the units inside are the container's around it.
+check('container-table', '<div style="container-type:size;width:200px;height:100px"><div style="display:table;container-type:size">' +
+  '<div id="x" style="width:40cqw;height:40cqh"></div></div></div>', 80, 40);
+
+// A line break alone among a flex container's children is an item, with a line of its own.
+check('break-item', '<div id="x" style="display:flex;flex-direction:column;width:100px"><br></div>', 100, 20);
+
+// A line breaks after a hyphen, but not between a minus sign and its number.
+check('break-hyphen', '<div id="x" style="width:0">abcd-efgh</div>', 0, 40);
+check('break-number', '<div id="x" style="width:0">-1234</div>', 0, 20);
+
+// The padding of an inline box makes a line before and after the block in it.
+check('block-in-inline', '<div id="x"><span style="padding:1px"><div>ab</div></span></div>', 400, 60);
+check('block-in-bare-inline', '<div id="x"><span><div>ab</div></span></div>', 400, 20);
+console.log('SURFACE DONE');
+</script>
+</body></html>
