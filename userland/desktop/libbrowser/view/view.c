@@ -5767,6 +5767,7 @@ view_commit_scene(
 	place->overscroll = view->overscroll_y;
 	place->document_height = view->page->layout.document_height;
 	place->user_fixed = !view_user_scrolls(view);
+	place->page_serial = view->page_serial;
 	return 0;
 }
 

@@ -73,8 +73,10 @@ struct net_loader;
  * program's last placement the script thread had run (place_done), the
  * view's size it was laid out for and its number (growing, from 1).  input_us is the
  * time (wb_stats_now_us) of the oldest input that waits for a frame to show
- * it, which this frame is the first drawn to show (0 for none), and nav the
- * number of the navigation the frame is of, for the view's counters.  Nothing changes it once made; refs counts its
+ * it, which this frame is the first drawn to show (0 for none), nav the
+ * number of the navigation the frame is of, for the view's counters, and
+ * page_serial the number of the page it shows (nav grows when a navigation
+ * starts, page_serial when the page changes).  Nothing changes it once made; refs counts its
  * holders (the front's latest, a drawing under way, the drawing thread's
  * last) and is changed atomically.
  */
@@ -93,6 +95,7 @@ struct view_commit {
 	uint64_t serial;
 	int64_t input_us;
 	int64_t nav;
+	uint32_t page_serial;
 	int user_fixed;			/* 1 when the page's overflow keeps the person from scrolling it (a placed scroll is not drawn) */
 };
 
@@ -117,7 +120,7 @@ struct view_draw {
 /*
  * Where view_commit_scene left the page: the scroll it is drawn at, the
  * scroll and the shift it is made of, how far the scroll moved with the
- * content, and the document's height.
+ * content, the document's height and the number of the page.
  */
 struct view_place {
 	layout_unit scroll_y;
@@ -125,6 +128,7 @@ struct view_place {
 	double scroll_held;
 	layout_unit overscroll;
 	layout_unit document_height;
+	uint32_t page_serial;
 	int user_fixed;			/* 1 when the page's overflow keeps the person from scrolling it */
 };
 

@@ -365,7 +365,7 @@ static void front_execute(struct view_front *front, struct front_item *item);
 static void front_publish(struct view_front *front);
 static void front_publish_answers(struct view_front *front);
 static int front_commit(struct view_front *front, unsigned width, unsigned height, double scale, int *shown);
-static int front_commit_held(struct view_front *front, unsigned width, unsigned height, double scale);
+static int front_commit_held(struct view_front *front, uint32_t page_serial, unsigned width, unsigned height, double scale);
 static int front_commit_shown(struct view_front *front, const struct view_commit *old, const struct view_commit *commit);
 static int front_commit_allowed(struct view_front *front, const struct view_snapshot *next, int64_t now);
 static void front_commit_deadline(struct view_front *front, int *timeout);
@@ -2935,7 +2935,7 @@ front_commit(
 		return error;
 
 	/* The picture before stays while a view transition waits for its new state: the inputs are taken, and no present is waited for. */
-	held = front_commit_held(front, width, height, scale);
+	held = front_commit_held(front, place.page_serial, width, height, scale);
 	if (held) {
 		paint_scene_release(scene);
 		stats = view_stats_of(front->view);
@@ -2964,6 +2964,7 @@ front_commit(
 	commit->overscroll = place.overscroll;
 	commit->document_height = place.document_height;
 	commit->user_fixed = place.user_fixed;
+	commit->page_serial = place.page_serial;
 	commit->place_done = front->place_done;
 	commit->scale = scale;
 	commit->scroll_held = place.scroll_held;
@@ -3024,19 +3025,18 @@ front_commit(
 /*
  * Tells, on the script thread (which alone replaces the latest committed
  * frame), whether the latest stays in place of a new one (1): a view
- * transition holds the picture, and the latest is of the same navigation
- * and size.
+ * transition holds the picture, and the latest is of the same page
+ * (page_serial, the one now shown) and size.
  */
 static int
 front_commit_held(
 	struct view_front *front,
+	uint32_t page_serial,
 	unsigned width,
 	unsigned height,
 	double scale)
 {
 	const struct view_commit *latest;
-	struct view_stats *stats;
-	int64_t navigation;
 	int held;
 
 	/* A transition that waits for its new state. */
@@ -3051,10 +3051,8 @@ front_commit_held(
 	if (latest->width != width || latest->height != height || latest->scale != scale)
 		return 0;
 
-	/* One of this navigation. */
-	stats = view_stats_of(front->view);
-	navigation = portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE);
-	if (latest->nav != navigation)
+	/* One of this page: a navigation that has not replaced it keeps it held, and the page before is not kept. */
+	if (latest->page_serial != page_serial)
 		return 0;
 
 	/* The latest stays. */
