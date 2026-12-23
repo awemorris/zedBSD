@@ -4701,6 +4701,12 @@ test_lowered_typedef_passing_end_to_end(void)
 	static const char microsoft_natural[] =
 		"struct W { _Alignas(64) long a; long b; };\n"
 		"void __attribute__((ms_abi)) g(int, struct W); void t(struct W *p) { g(1, *p); }\n";
+	static const char copy[] =
+		"struct B { _Alignas(16) char a[48]; }; typedef struct B B1 __attribute__((aligned(1)));\n"
+		"void g(B1); void t(B1 *p) { g(*p); }\n";
+	static const char copy_after_local[] =
+		"struct B { _Alignas(16) char a[48]; }; typedef struct B B1 __attribute__((aligned(1)));\n"
+		"void g(B1); void h(char *); void t(B1 *p) { char c[8]; h(c); g(*p); h(c); }\n";
 	static const struct {
 		const char *target;
 		const char *body;
@@ -4726,7 +4732,18 @@ test_lowered_typedef_passing_end_to_end(void)
 		{ "riscv64", registers, "grep -q 'lbu.a2, ' lt.s && ! grep -q 'lbu.a3, ' lt.s" },
 		{ "riscv64", variadic, "grep -q 'lbu.a3, ' lt.s && ! grep -q 'lbu.a1, ' lt.s" },
 		{ "riscv64", stack, "grep -q ', 31(sp)' lt.s" },
-		{ "riscv64", list, "grep -q 'andi.*, -16$' lt.s" }
+		{ "riscv64", list, "grep -q 'andi.*, -16$' lt.s" },
+
+		/* ppc64: an even doubleword, r5 and r6 after an int. */
+		{ "ppc64", registers, "grep -q 'ld.%r6, ' lt.s && ! grep -q 'ld.%r4, ' lt.s" },
+
+		/* The copy passed by address lies at a multiple of 16 from an aligned frame base, with a local before it too. */
+		{ "arm64", copy, "awk '/add.x0, x29, #/ { sub(/.*#/, \"\"); n = $0 } /bl.g$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" },
+		{ "arm64", copy_after_local, "awk '/add.x0, x29, #/ { sub(/.*#/, \"\"); n = $0 } /bl.g$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" },
+		{ "riscv64", copy, "awk '/addi.a0, s0, -/ { sub(/.*-/, \"\"); n = $0 } /call.g@plt$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" },
+		{ "riscv64", copy_after_local, "awk '/addi.a0, s0, -/ { sub(/.*-/, \"\"); n = $0 } /call.g@plt$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" },
+		{ "ppc32", copy, "awk '/addi.%r3, %r1, / { sub(/.*, /, \"\"); n = $0 } /bl.g$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" },
+		{ "ppc32", copy_after_local, "awk '/addi.%r3, %r1, / { sub(/.*, /, \"\"); n = $0 } /bl.g$/ { f = 1; exit } END { exit !(f && n != \"\" && n % 16 == 0) }' lt.s" }
 	};
 	char source[PATH_MAX_TEST];
 	char command[PATH_MAX_TEST];

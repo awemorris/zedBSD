@@ -1656,6 +1656,55 @@ test_unprototyped_doubles(void)
 	zc_arena_free(&arena);
 }
 
+/*
+ * A struct of two longs that a typedef lowered to alignment 1 keeps the 16 of
+ * its tag for the calling convention: after an int it skips r4 and takes r5
+ * and r6, and past the eight registers it skips the odd doubleword 9 and lies
+ * at offset 80 of the save area.
+ */
+static void
+test_lowered_typedef(void)
+{
+	static const struct ir_agg lowered = { 16, 1, 2, leaves_two_longs, 0, 16 };
+	struct zc_arena arena;
+	struct p64_call_layout layout;
+	enum ir_type types[10];
+	const struct ir_agg *aggs[10];
+	unsigned arg_number;
+
+	/* An int and the struct. */
+	for (arg_number = 0;
+	     arg_number < 10;
+	     arg_number++) {
+		types[arg_number] = IR_I64;
+		aggs[arg_number] = NULL;
+	}
+
+	types[1] = IR_BLK;
+	aggs[1] = &lowered;
+	zc_arena_init(&arena, 0);
+	p64_layout_call(2, types, aggs, 2, 0, IR_VOID, NULL, &arena, &layout);
+	CHECK_U64(layout.args[1].part_count, 2);
+	CHECK_U64(layout.args[1].parts[0].reg, 5);
+	CHECK_U64(layout.args[1].parts[0].value_offset, 0);
+	CHECK_U64(layout.args[1].parts[1].reg, 6);
+	CHECK_U64(layout.args[1].parts[1].value_offset, 8);
+	CHECK_U64(layout.gpr_used, 4);
+
+	/* Eight longs, an int in doubleword 8 and the struct in doublewords 10 and 11. */
+	types[1] = IR_I64;
+	aggs[1] = NULL;
+	types[9] = IR_BLK;
+	aggs[9] = &lowered;
+	p64_layout_call(10, types, aggs, 10, 0, IR_VOID, NULL, &arena, &layout);
+	CHECK_U64(layout.args[9].part_count, 0);
+	CHECK_I64(layout.args[9].in_psa, 1);
+	CHECK_U64(layout.args[9].psa_offset, 80);
+	CHECK_U64(layout.args[9].psa_size, 16);
+	CHECK_U64(layout.psa_bytes, 96);
+	zc_arena_free(&arena);
+}
+
 /* Checks that a call with no arguments has no argument array and no save area. */
 static void
 test_zero_arguments(void)
@@ -1848,6 +1897,7 @@ main(void)
 	test_hfa();
 	test_floats_run_out();
 	test_unprototyped_doubles();
+	test_lowered_typedef();
 	test_zero_arguments();
 	test_internal_errors();
 

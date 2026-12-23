@@ -2301,9 +2301,9 @@ type takes the next larger signed type, and past the largest signed value
 .B "unsigned long"
 or
 .BR "unsigned long long" ,
-as in GCC;
+as in GCC, unless the enumeration also has a negative value, which is an error;
 .B \-pedantic
-reports the latter.
+reports a value past the largest signed one.
 In every standard, an enumeration with the attribute
 .BR packed ,
 written after
@@ -2437,12 +2437,15 @@ changes its alignment; the object of such a parameter still has the alignment
 of the
 .BR typedef .
 On x86_64 and arm64 this is what GCC and clang do.
-On riscv64 it is what clang does, while GCC goes by the alignment of the
+On riscv64 and ppc64 it is what clang does, while GCC goes by the alignment of the
 .BR typedef :
 where one of the two alignments is twice the register size and the other is
-not, GCC and zcc may put a variable argument of the type in different
+not, GCC and zcc may put an argument of the type in different
 registers, and an argument of the type that goes on the stack at a different
 place.
+On m68k a result is the exception: a structure of 2, 4 or 8 bytes whose
+.B typedef
+lowers its alignment to 1 is returned in memory, not in registers.
 A union member read through another member of a different type gives the
 stored bytes read as that type.
 .PP
@@ -3841,6 +3844,7 @@ memory.
 An enumeration ignores
 .B aligned
 with a warning.
+The declarations of the parameters of an old-style definition are not checked.
 .PP
 When a later declaration of a name gives another
 .B visibility
