@@ -15,8 +15,11 @@
 #include <windows.h>
 
 #include <errno.h>
+#include <fcntl.h>
+#include <io.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -510,6 +513,98 @@ wb_os_make_directories(
 		return error;
 
 	/* Succeeded: the directory exists. */
+	return 0;
+}
+
+/*
+ * Creates one directory whose name is not there yet.
+ */
+int
+wb_os_make_private_directory(
+	const char *path)
+{
+	wchar_t *wide;
+	int made;
+	int error;
+
+	/* Converts the path for the W functions; NULL, empty and badly encoded paths are refused. */
+	error = wb_os_wide_path(path, &wide);
+	if (error != 0)
+		return error;
+
+	/* Makes it: the call refuses a name that is there. */
+	made = CreateDirectoryW(wide, NULL);
+	if (made == 0)
+		error = os_file_error_here();
+	free(wide);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the directory is new. */
+	return 0;
+}
+
+/*
+ * Creates a file that is not there yet and opens it for writing.
+ *
+ * The handle goes to a descriptor of the C library and that to the stream,
+ * each owning the one before it.
+ */
+int
+wb_os_file_create(
+	const char *path,
+	FILE **file)
+{
+	wchar_t *wide;
+	HANDLE handle;
+	FILE *stream;
+	int descriptor;
+	int error;
+
+	/* Refuses a call that names no place for the stream. */
+	if (file == NULL)
+		return EINVAL;
+	*file = NULL;
+
+	/* Converts the path for the W functions; NULL, empty and badly encoded paths are refused. */
+	error = wb_os_wide_path(path, &wide);
+	if (error != 0)
+		return error;
+
+	/* Creates the file, and refuses a name that is there. */
+	handle = CreateFileW(
+		wide,
+		GENERIC_WRITE,
+		FILE_SHARE_READ,
+		NULL,
+		CREATE_NEW,
+		FILE_ATTRIBUTE_NORMAL,
+		NULL);
+	if (handle == INVALID_HANDLE_VALUE) {
+		error = os_open_error(wide);
+		free(wide);
+		return error;
+	}
+
+	/* Releases the converted path. */
+	free(wide);
+
+	/* Its descriptor. */
+	descriptor = _open_osfhandle((intptr_t)handle, _O_BINARY);
+	if (descriptor < 0) {
+		CloseHandle(handle);
+		return EMFILE;
+	}
+
+	/* Its stream. */
+	stream = _fdopen(descriptor, "wb");
+	if (stream == NULL) {
+		_close(descriptor);
+		return ENOMEM;
+	}
+
+	/* Succeeded: the caller writes to the new file. */
+	*file = stream;
 	return 0;
 }
 

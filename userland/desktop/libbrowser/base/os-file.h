@@ -26,6 +26,7 @@
 #include "base/os.h"
 
 #include <stddef.h>
+#include <stdio.h>
 
 /*
  * A lock held on a directory by this process (a POSIX descriptor with
@@ -114,6 +115,32 @@ int wb_os_file_remove(const char *path);
  * both).
  */
 int wb_os_make_directories(const char *path);
+
+/*
+ * Creates one directory that is the caller's alone: the name must not be
+ * there yet, not even as a symbolic link.
+ *
+ * path: not NULL, not empty.  Its parent must exist.
+ * Returns 0, EINVAL, EEXIST (the name is there, whatever it names), ENOENT
+ * (the parent is missing), EACCES, ENOSPC, EILSEQ, ENAMETOOLONG, ENOMEM,
+ * EIO.  POSIX: mkdir with mode 0700.  Windows: CreateDirectoryW, with the
+ * parent's access list.
+ */
+int wb_os_make_private_directory(const char *path);
+
+/*
+ * Creates a file that is not there yet and opens it for writing.
+ *
+ * path: not NULL, not empty.  Its directory must exist.
+ * file: receives the stream, which the caller closes with fclose; NULL on a
+ *       failure.
+ * Returns 0, EINVAL, EEXIST (the name is there, whatever it names: a
+ * symbolic link is not followed), ENOENT (the directory is missing), EACCES,
+ * ENOSPC, EILSEQ, ENAMETOOLONG, ENOMEM, EIO.  Binary.  POSIX: O_CREAT |
+ * O_EXCL with mode 0600.  Windows: CREATE_NEW; others may read the file while
+ * it is written.
+ */
+int wb_os_file_create(const char *path, FILE **file);
 
 /*
  * Calls each with every name in a directory, in no particular order.
