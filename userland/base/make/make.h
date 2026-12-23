@@ -227,6 +227,16 @@ struct target {
 };
 
 /*
+ * One goal of an update.  The caller sets the target and clears the rest;
+ * update_goals() keeps them while it walks the goals together.
+ */
+struct goal {
+	struct target *target;
+	size_t started;			/* how many commands were started for it */
+	int done;			/* made, or given up */
+};
+
+/*
  * A pattern rule (%.o: %.c), or a suffix rule converted to one.  A rule
  * with no recipe and terminal set only cancels a built-in rule.
  */
@@ -393,7 +403,7 @@ void rule_vpath_set(const char *pattern, char **directories, size_t count);
 char *rule_vpath_search(const char *name);
 
 /* update.c */
-int update_goal(struct target *goal, int report);
+int update_goals(struct goal *goals, size_t count, int report);
 void update_time_of(struct target *target);
 void update_recipe_done(struct target *target, int failed);
 void update_remove_intermediates(void);
