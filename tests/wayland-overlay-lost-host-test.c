@@ -939,6 +939,7 @@ case_unpresented_state_waited_for(
 		server->overlay_retry_timer.place = 0U;
 		fast = kwl_overlay_pass(server, &surface, 0U);
 		check(fast == 1 && commits == before, "unpresented: the newer picture waits");
+		check(server->perf.overlay_held == 1U, "unpresented: the wait counted");
 		check(server->overlay_retry_timer.place != 0U, "unpresented: asked again");
 
 		/* The present made (or the job over without it), the retry commits the newest, the video paused or not. */

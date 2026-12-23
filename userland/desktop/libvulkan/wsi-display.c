@@ -140,6 +140,13 @@ struct wsi_display_overlay {
 #define DISPLAY_OVERLAY_STUCK_LIMIT	3U
 
 /*
+ * How long pictures swapped in a waiting state and states taken by primary
+ * commits are counted before one WSI OVERLAY line tells them, in
+ * nanoseconds.
+ */
+#define DISPLAY_OVERLAY_SWAPS_NS	5000000000ULL
+
+/*
  * One external overlay state (vkScheduleOverlayZEDBSD) that a primary
  * present takes: min_primary is the first primary ticket given after it
  * was scheduled, so it goes with the frame made for it.
@@ -164,6 +171,19 @@ struct wsi_display_direct_state {
 
 	/* The first primary ticket that takes the state. */
 	uint64_t min_primary;
+};
+
+/*
+ * One window's counts of the external overlay states, taken out of the plane
+ * to be logged once the lock is let go: the pictures a newer one swapped out
+ * of a waiting state, which never showed, the shown states primary commits
+ * put on the plane, and the window's length.  swapped is zero when there is
+ * nothing to tell.
+ */
+struct wsi_display_swaps {
+	uint32_t swapped;
+	uint32_t taken;
+	uint64_t ms;
 };
 
 /* One native plane retains its selected image until a checked replacement or release. */
@@ -272,6 +292,15 @@ struct wsi_display_plane {
 		uint64_t recorded_ns;
 		VkBool32 stuck_told;
 		uint32_t stuck_count;
+
+		/*
+		 * The counts not logged yet (struct wsi_display_swaps) and when
+		 * the first of them was made, zero for none
+		 * (display_overlay_mutex).
+		 */
+		uint32_t swapped;
+		uint32_t taken;
+		uint64_t counted_ns;
 	} direct_overlay;
 };
 
@@ -403,6 +432,8 @@ static VkBool32 display_direct_alone_locked(const struct wsi_display_plane *plan
 static void display_direct_placed_locked(struct wsi_display_plane *plane, VkBool32 shown, VkBool32 below, const VkRect2D *destination);
 static void display_direct_log_refused(uint64_t ticket, int native_error, VkBool32 alone, const VkRect2D *source, const VkRect2D *destination);
 static VkBool32 display_direct_replace(struct wsi_display_plane *plane, struct wsi_display_image *image, VkBool32 below, const VkRect2D *source, const VkRect2D *destination);
+static void display_direct_count_locked(struct wsi_display_plane *plane, uint32_t swapped, uint32_t taken, VkBool32 last, struct wsi_display_swaps *report);
+static void display_direct_log_swaps(const struct wsi_display_swaps *report);
 static void display_primary_wait_previous(struct wsi_display_plane *plane, uint64_t ticket);
 static void display_direct_discard(struct wsi_display_plane *plane, uint64_t ticket);
 static VkResult display_present_primary_route(void *private_lease, void *private_image, VkPresentModeKHR mode, uint64_t *sequence, int wait_fd, uint64_t wait_generation, uint64_t ticket);
@@ -1388,6 +1419,7 @@ display_release_native(
 	struct gpu_resource_destroy destroy;
 	struct vulkan_allocator allocator;
 	struct wsi_display_overlay *overlay;
+	struct wsi_display_swaps report;
 	uint64_t sequence;
 	uint32_t index;
 	VkBool32 final_plane;
@@ -1526,7 +1558,11 @@ display_release_native(
 		}
 		(void)display_overlay_reap_locked(plane, VK_TRUE);
 
+		/* Swapped pictures not logged yet go with the plane. */
+		display_direct_count_locked(plane, 0U, 0U, VK_TRUE, &report);
+
 		pthread_mutex_unlock(&display_overlay_mutex);
+		display_direct_log_swaps(&report);
 
 		/* Removes the global identity before freeing its device-owned allocation. */
 		link = &display_planes;
@@ -2801,7 +2837,9 @@ display_direct_replace(
 {
 	struct wsi_display_direct_state *state;
 	struct wsi_display_direct_state *newest;
+	struct wsi_display_swaps report;
 	uint32_t index;
+	uint32_t swapped;
 	VkResult failed;
 	int busy;
 	int differs;
@@ -2844,15 +2882,110 @@ display_direct_replace(
 	}
 
 	/* The new buffer is held before the old one is let go, so that the in-use question never sees either free. */
+	swapped = 0U;
 	portable_atomic_fetch_add(&image->holds, 1U, PORTABLE_RELEASE);
-	if (newest->image != NULL)
+	if (newest->image != NULL) {
 		portable_atomic_fetch_sub(&newest->image->holds, 1U, PORTABLE_RELEASE);
+
+		/* The old picture is never shown; the same buffer committed again is not a swap. */
+		if (newest->image != image)
+			swapped = 1U;
+	}
 	newest->image = image;
+	display_direct_count_locked(plane, swapped, 0U, VK_FALSE, &report);
 
 	pthread_mutex_unlock(&display_overlay_mutex);
+	display_direct_log_swaps(&report);
 
 	/* Succeeded: the frame the state waits for carries the new picture. */
 	return VK_TRUE;
+}
+
+/*
+ * Counts pictures swapped in waiting states and states taken by primary
+ * commits.  Once the window the first count opened is
+ * DISPLAY_OVERLAY_SWAPS_NS old, or for the last counts of the plane, the
+ * counts move into report and the window closes; otherwise report tells
+ * nothing.  The caller holds display_overlay_mutex.
+ */
+static void
+display_direct_count_locked(
+	struct wsi_display_plane *plane,
+	uint32_t swapped,
+	uint32_t taken,
+	VkBool32 last,
+	struct wsi_display_swaps *report)
+{
+	uint64_t now;
+	uint64_t elapsed;
+
+	memset(report, 0, sizeof(*report));
+	now = display_overlay_now();
+
+	/* The window opens with its first count. */
+	if (plane->direct_overlay.counted_ns == 0U) {
+		if (swapped == 0U && taken == 0U)
+			return;
+		plane->direct_overlay.counted_ns = now;
+	}
+	plane->direct_overlay.swapped += swapped;
+	plane->direct_overlay.taken += taken;
+
+	/* A young window goes on. */
+	elapsed = now - plane->direct_overlay.counted_ns;
+	if (last == VK_FALSE && elapsed < DISPLAY_OVERLAY_SWAPS_NS)
+		return;
+
+	/* The window closes; only one with a swapped picture is told. */
+	if (plane->direct_overlay.swapped != 0U) {
+		report->swapped = plane->direct_overlay.swapped;
+		report->taken = plane->direct_overlay.taken;
+		report->ms = elapsed / 1000000U;
+	}
+	plane->direct_overlay.swapped = 0U;
+	plane->direct_overlay.taken = 0U;
+	plane->direct_overlay.counted_ns = 0U;
+
+	/* Succeeded: the next count opens a new window. */
+	return;
+}
+
+/*
+ * Writes one line, whatever the overlay log's setting, for a window in which
+ * pictures were swapped: how many, the states primary commits took, and the
+ * window's length.  Nothing for a report that tells nothing.  No display
+ * lock is needed.
+ */
+static void
+display_direct_log_swaps(
+	const struct wsi_display_swaps *report)
+{
+	char line[128];
+	int length;
+
+	if (report->swapped == 0U)
+		return;
+
+	/* One line, written whole by one call. */
+	length = snprintf(
+		line,
+		sizeof(line),
+		"WSI OVERLAY swapped=%u taken=%u ms=%llu\n",
+		report->swapped,
+		report->taken,
+		(unsigned long long)report->ms);
+
+	/* A line that could not be formatted is not written; a long one is cut to the buffer. */
+	if (length <= 0)
+		return;
+	if ((size_t)length >= sizeof(line))
+		length = (int)sizeof(line) - 1;
+
+	/* A diagnostic line that cannot be written is not retried. */
+	(void)write(2, line, (size_t)length);
+
+	/* Succeeded: the line is written. */
+	return;
 }
 
 /*
@@ -3255,6 +3388,7 @@ display_primary_commit(
 	struct wsi_display_image *previous;
 	struct wsi_display_image *next_active;
 	struct wsi_display_direct_state *direct;
+	struct wsi_display_swaps report;
 	const struct gpu_image_descriptor *descriptor;
 	VkRect2D whole;
 	uint64_t adopted;
@@ -3265,6 +3399,7 @@ display_primary_commit(
 	uint32_t index;
 	uint32_t at;
 	uint32_t direct_at;
+	uint32_t states_taken;
 	VkBool32 refused;
 	VkBool32 alone;
 	const char *why;
@@ -3463,11 +3598,14 @@ display_primary_commit(
 	}
 
 	/* The external state: its hold passes to the record, or goes back when overtaken. */
+	states_taken = 0U;
 	if (direct != NULL) {
 		next_active = direct->image;
 		if (request.planes[direct_at].result == GPU_DISPLAY_PLANE_APPLIED) {
 			display_direct_overlay_record_locked(plane, direct->shown, next_active, request.sequence);
 			display_direct_placed_locked(plane, direct->shown, direct->below, &direct->destination);
+			if (direct->shown != VK_FALSE)
+				states_taken = 1U;
 
 			/* A hidden plane leaves no refusal to report. */
 			if (direct->shown == VK_FALSE)
@@ -3484,8 +3622,10 @@ display_primary_commit(
 	}
 	(void)display_overlay_reap_locked(plane, VK_FALSE);
 	pthread_cond_broadcast(&display_overlay_condition);
+	display_direct_count_locked(plane, 0U, states_taken, VK_FALSE, &report);
 
 	pthread_mutex_unlock(&display_overlay_mutex);
+	display_direct_log_swaps(&report);
 
 	/*
 	 * A recorded primary advances the frame ordinal (a cursor present reads

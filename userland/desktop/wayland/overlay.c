@@ -1829,6 +1829,7 @@ overlay_hole_present(
 	 */
 	unpresented = overlay_state_unpresented(compose);
 	if (video_only && unpresented) {
+		server->perf.overlay_held++;
 		overlay_retry_not_ready(server);
 		return 1;
 	}

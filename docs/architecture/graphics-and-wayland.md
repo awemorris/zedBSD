@@ -235,7 +235,11 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      primary commit that takes a state waits for the record before first, so a
      picture that comes meanwhile is the one shown. The compositor itself holds
      a new picture back only while a frame carrying the state is not presented
-     yet, where a commit would pass ahead of it. A state the output
+     yet, where a commit would pass ahead of it. A picture swapped out of a
+     state never shows: `libvulkan` counts them and, at most every five
+     seconds, writes `WSI OVERLAY swapped=N taken=N ms=N` (the states primary
+     commits took in the same time), and `KWL PERF overlay` counts the passes
+     the compositor held a picture back (`held=`). A state the output
      refuses lets that frame be shown alone only where the plane already shows
      the state's place; otherwise the frame is not shown, the screen keeps the
      earlier one, the refusal is reported once, and the compositor composes
