@@ -502,7 +502,7 @@ endif
 # A shared library: in the dynamic directory, and a copy among the libraries.
 ifeq ($(7),shared-library)
 STANDALONE_OUTPUT_$(1) = $$(STANDALONE_DYNAMIC_DIR)/$(2).so
-STANDALONE_ROOT_FILES += $(if $(filter usr/lib,$(10)),/usr/lib/$(2).so:0755:usr/lib/$(2).so,/lib/$(2).so:0755:dynamic/$(2).so)
+STANDALONE_ROOT_FILES += $(if $(filter usr/lib,$(10)),/usr/lib,/lib)/$(2).so:0755:dynamic/$(2).so
 $$(STANDALONE_OUTPUT_$(1)): $$(STANDALONE_OBJECTS_$(1)) $$(STANDALONE_OBJECTS_STAMP_$(1)) $$(wildcard exports.map) | $$(addprefix $$(STANDALONE_DYNAMIC_DIR)/,$(call standalone_makeable_so,$(5)))
 	$$(call standalone_log,SHLIB,$(2).so)
 	$$(Q)mkdir -p "$$(@D)" "$$(STANDALONE_LIB_DIR)"
@@ -603,17 +603,17 @@ standalone_data_mode = $(if $(filter /bin/% /sbin/% /usr/bin/% /usr/sbin/% /usr/
 
 #
 # One data file: (1) package, (2) destination, (3) source from the top of
-# the tree or absolute.  It is copied into the build when its source
-# changes, readable by everyone as install makes it (a fetched source
-# keeps the fetcher's private mode), and the root takes it from there.  The
-# copy is made under a name of its own and moved into place, so that two
-# packages that name the same destination (at and batch, /etc/at.deny) may
-# make it at the same time.
+# the tree or absolute.  It is copied into the build when its source, or the
+# Makefile that names the source, changes, readable by everyone as install
+# makes it (a fetched source keeps the fetcher's private mode), and the root
+# takes it from there.  The copy is made under a name of its own and moved
+# into place, so that two packages that name the same destination (at and
+# batch, /etc/at.deny) may make it at the same time.
 #
 define STANDALONE_DATA_RULE
 STANDALONE_DATA_OUTPUTS_$(1) += $$(STANDALONE_BUILD_DIR)$(2)
 STANDALONE_ROOT_FILES += $(2):$(call standalone_data_mode,$(2)):$(patsubst /%,%,$(2))
-$$(STANDALONE_BUILD_DIR)$(2): $(if $(filter /%,$(3)),$(3),$$(REPO_ROOT)/$(3))
+$$(STANDALONE_BUILD_DIR)$(2): $(if $(filter /%,$(3)),$(3),$$(REPO_ROOT)/$(3)) Makefile
 	$$(call standalone_log,DATA,$(2))
 	$$(Q)mkdir -p "$$(@D)"
 	$$(Q)cp -f $$< $$@.$$$$$$$$.tmp && chmod 0644 $$@.$$$$$$$$.tmp && mv -f $$@.$$$$$$$$.tmp $$@ || { rm -f $$@.$$$$$$$$.tmp; exit 1; }
