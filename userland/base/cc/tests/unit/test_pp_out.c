@@ -324,6 +324,8 @@ tree_setup(void)
 	tree_write("in_keep5.c", "#define D /\nD/*k*/\n");
 	tree_write("in_keep6.c", "#define f(x) [x]\nf /*c*/ (1)\n");
 	tree_write("in_keep7.c", "#define C(a,b) a ## b\n#define M(a,b) p a ## b\n#define V(...) x ## __VA_OPT__(__VA_ARGS__)\nC(a /*e*/, 2) C(3, /*f*/ b) C(/*g*/ c, 4)\nM(/*h*/, 1) V(/*i*/ q)\n");
+	tree_write("in_keep8.c", "#define Z() z\n#define G(a,...) [a __VA_OPT__(y)]\n#define E(a) <a>\nZ(/*e*/) G(1, /*d*/) G(1, /*d*/ 2)\nE(/*c*/)\n");
+	tree_write("in_keep9.c", "#define E(a) <a>\nE(/*c*/)\n");
 	tree_write("in_macros.h", "#define MAC 9\ntext_of_macros\n#pragma foo\n#include \"in_nested.h\"\n");
 	tree_write("in_nested.h", "text_of_nested\n#define NEST 4\n");
 	tree_write("in_imacros.c", "MAC NEST end\n");
@@ -1299,6 +1301,10 @@ check_program_extra_options(void)
 
 	/* A comment at the end of an operand of ## is white space, so the join is as without -C; one away from the operator stays. */
 	expect_program("", "-P -C -std=c2x in_keep7.c out_k7.i", 0, "out_k7.i", "a2 3b /*g*/ c4\np 1 xq\n");
+
+	/* An argument of comments alone is empty, as without -C: the "()" of a macro with no parameters, __VA_OPT__, and the C90 diagnostic. */
+	expect_program("", "-P -C -std=c2x in_keep8.c out_k8.i", 0, "out_k8.i", "z [1] [1 y]\n</*c*/>\n");
+	expect_program("", "-P -C -std=c89 -pedantic-errors in_keep9.c out_k9.i", 1, NULL, NULL);
 
 	/* The rule takes the place of the macros with -M. */
 	expect_program("", "-P -M -dM in.c out_dm4.i", 0, "out_dm4.i", "in.o: in.c\n");
