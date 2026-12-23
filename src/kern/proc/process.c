@@ -3811,12 +3811,23 @@ process_trace_release_locked(
 	/*
 	 * One instruction at a time is a request the processor keeps making
 	 * until told otherwise; left set, it would trap the process to death
-	 * with nobody to catch it.
+	 * with nobody to catch it.  A debug point is the same, but it is held
+	 * in the registers of the CPU the thread runs on, which only that CPU
+	 * can clear, so points are taken back from a stopped process alone.
+	 * An exiting thread is passed over: its task may be destroyed already,
+	 * as a thread is reaped task first, and it runs no more user code.
 	 */
 	process_irq = spin_lock_irqsave(&child->lock);
 	for (thread = child->threads; thread != NULL;
-	     thread = thread->proc_next)
+	     thread = thread->proc_next) {
+		if (thread->exit_committed)
+			continue;
+
+		/* Takes back what the tracer set on the thread. */
 		(void)hal_task_set_single_step(thread->task, 0);
+		if (child->state == PROCESS_STOPPED)
+			(void)hal_task_set_debug_points(thread->task, NULL, 0);
+	}
 	child->traced = 0;
 	child->trace_stopped = 0;
 	child->trace_signal = -1;

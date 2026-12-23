@@ -171,6 +171,12 @@ UNUSED_STUB(signal_send_process);
 UNUSED_STUB(vmspace_find_region);
 UNUSED_STUB(vmspace_protect);
 
+/* The walk over the threads takes the traced process's lock; one CPU runs here. */
+unsigned long spin_lock_irqsave(struct spinlock *lock)
+{ (void)lock; return 0; }
+void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
+{ (void)lock; (void)irq; }
+
 static void
 world_init(void)
 {

@@ -20,7 +20,8 @@
  * The lock stubs keep who holds what: a lock is taken once and released by its
  * holder, nobody sleeps or gives the turn away with one held, and the fields
  * that an exec, an attach and a request decide on change only while the traced
- * process's lock is held.
+ * process's lock is held.  The traced process's list of threads is there only
+ * for the holder of its lock: anyone else finds it empty.
  *
  * Build and run from the top of the tree:
  *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
@@ -89,6 +90,9 @@ static unsigned held_count;
 static unsigned guarded[4];
 static void (*lock_hook)(void);
 
+/* The traced process's threads, put on the process for its lock's holder. */
+static struct thread *target_list;
+
 static void
 guarded_read(unsigned *fields)
 {
@@ -120,8 +124,10 @@ lock_take(const struct spinlock *lock)
 		CHECK(held_locks[index] != lock);
 	CHECK(held_count < 8);
 	held_locks[held_count++] = lock;
-	if (lock == &target.lock)
+	if (lock == &target.lock) {
 		guarded_check();
+		target.threads = target_list;
+	}
 }
 
 static void
@@ -129,8 +135,11 @@ lock_release(const struct spinlock *lock)
 {
 	CHECK(held_count != 0 && held_locks[held_count - 1] == lock);
 	held_count--;
-	if (lock == &target.lock)
+	if (lock == &target.lock) {
 		guarded_read(guarded);
+		target_list = target.threads;
+		target.threads = NULL;
+	}
 }
 
 static void
@@ -392,7 +401,7 @@ world_init(const struct ucred *debugger_cred)
 	target.cwdi = (struct cwdinfo *)&cwd;
 	target.vmspace = &old_vm;
 	new_vm.stack_top = 0x7fff0000U;
-	target.threads = &target_threads[0];
+	target_list = &target_threads[0];
 	target.trace_signal = -1;
 	for (index = 0; index < 2; index++) {
 		target_threads[index].proc = &target;
@@ -776,6 +785,79 @@ test_detach(void)
 	}
 }
 
+/* Another CPU reaps the exiting thread: its task goes, and then the thread. */
+static void
+reap_exiting(void)
+{
+	copy_hook = NULL;
+	target_threads[0].proc_next = &target_threads[1];
+	kern_memset(&exiting_thread, 0xa5, sizeof(exiting_thread));
+}
+
+/*
+ * An exiting thread can be reaped at any point of a request, so a tracer does
+ * not find it, whether it names the thread or the stop was reported for it.
+ */
+static void
+test_exiting(void)
+{
+	static const int numbers[] = {
+		PT_GETREGS, PT_SETREGS, PT_GETFPREGS, PT_SETFPREGS,
+		PT_GETXMMREGS, PT_SETXMMREGS, PT_SET_DEBUG_POINTS,
+		PT_GET_DEBUG_POINTS
+	};
+	static union {
+		struct reg registers;
+		struct fpreg fp_registers;
+		struct xmmreg xmm_registers;
+		struct ptrace_debug_points points;
+	} data;
+	struct ptrace_thread_state threads;
+	unsigned long host_threads[2];
+	unsigned index;
+
+	/* The thread is named, and is reaped while the request copies. */
+	for (index = 0; index < sizeof(numbers) / sizeof(numbers[0]); index++) {
+		start_target("exiting named", host_threads);
+		kern_memset(&data, 0, sizeof(data));
+		if (numbers[index] == PT_SET_DEBUG_POINTS ||
+		    numbers[index] == PT_GET_DEBUG_POINTS)
+			data.points.pdps_thread = 310;
+		copy_hook = reap_exiting;
+		CHECK(request(numbers[index], &data, 310) == ESRCH);
+		copy_hook = NULL;
+		CHECK(request(PT_DETACH, NULL, 0) == 0);
+		finish_target(host_threads);
+	}
+
+	/*
+	 * The stop was reported for it, and it is the first of the list: a
+	 * thread the stop holds is stepped.
+	 */
+	start_target("exiting reported", host_threads);
+	target_list = &exiting_thread;
+	exiting_thread.proc_next = &target_threads[0];
+	target_threads[0].proc_next = &target_threads[1];
+	target.trace_thread = 310;
+	CHECK(request(PT_STEP, NULL, 0) == 0);
+	CHECK(task_step[0] == 1 && task_step[1] == 0);
+	finish_target(host_threads);
+
+	/* The list has the threads the stop holds, also past the exiting one. */
+	start_target("exiting listed", host_threads);
+	threads.pts_thread = 0;
+	CHECK(request(PT_GET_THREAD_FIRST, &threads, 0) == 0);
+	CHECK(threads.pts_thread == 300);
+	CHECK(request(PT_GET_THREAD_NEXT, &threads, 0) == 0);
+	CHECK(threads.pts_thread == 301);
+	CHECK(request(PT_GET_THREAD_NEXT, &threads, 0) == ESRCH);
+	threads.pts_thread = 310;
+	CHECK(request(PT_GET_THREAD_NEXT, &threads, 0) == 0);
+	CHECK(threads.pts_thread == 301);
+	CHECK(request(PT_DETACH, NULL, 0) == 0);
+	finish_target(host_threads);
+}
+
 int
 main(void)
 {
@@ -785,6 +867,7 @@ main(void)
 	test_request(PT_SETREGS);
 	test_request(PT_SET_DEBUG_POINTS);
 	test_detach();
+	test_exiting();
 	printf("ptrace-race-host-test: PASS\n");
 	return 0;
 }

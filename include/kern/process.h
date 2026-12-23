@@ -237,7 +237,9 @@ struct process {
 	 * lock.  A request begins only while the process is stopped, and no
 	 * thread leaves the stop before the count is zero again, whatever
 	 * ended the stop: a request finds the address space it was allowed
-	 * on, and the threads that were not exiting, until it ends.
+	 * on until it ends.  The stop does not count a thread that is exiting
+	 * (exit_committed), and such a thread can be reaped meanwhile: a
+	 * request passes over it, and any other thread stays, with its task.
 	 *
 	 * trace_detached is set by a detach, under lock, for the request that
 	 * brings the count to zero: it withdraws the stepping and the debug

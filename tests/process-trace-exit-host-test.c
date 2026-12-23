@@ -139,6 +139,22 @@ hal_task_set_single_step(hal_task_t task, int enable)
 	return 0;
 }
 
+/* The thread whose debug points were set, how often, and to how many. */
+static struct thread *points_thread;
+static unsigned points_calls;
+static unsigned points_set;
+
+int
+hal_task_set_debug_points(hal_task_t task, const struct hal_debug_point *points,
+    unsigned count)
+{
+	(void)points;
+	points_thread = task;
+	points_calls++;
+	points_set = count;
+	return 0;
+}
+
 void
 sched_wakeup(struct thread *thread)
 {
@@ -240,7 +256,6 @@ UNUSED_STUB(cwdinfo_clone);
 UNUSED_STUB(filedesc_clone);
 UNUSED_STUB(filedesc_create);
 UNUSED_STUB(filedesc_set_limit);
-UNUSED_STUB(hal_task_set_debug_points);
 UNUSED_STUB(hal_irq_disable);
 UNUSED_STUB(hal_irq_enable);
 UNUSED_STUB(hal_task_destroy);
@@ -352,6 +367,9 @@ world_init(void)
 	fixture_adopt(&shell_fx.process, &tracee_fx.process);
 	fixture_adopt(&shell_fx.process, &other_fx.process);
 	step_count = 0;
+	points_thread = NULL;
+	points_calls = 0;
+	points_set = 0;
 	woken_count = 0;
 	woken_thread = NULL;
 	discard_count = 0;
@@ -579,6 +597,43 @@ test_traceme_no_attach_stop(void)
 	CHECK(discard_count == 0);
 }
 
+/*
+ * The tracer ends while a thread of the tracee is exiting: another CPU may be
+ * reaping it, so its task, which goes first, is not touched.  The debug points
+ * of the other thread are taken back when the tracee is stopped, and left when
+ * it may be running.
+ */
+static void
+test_tracer_exit_exiting_thread(void)
+{
+	static struct thread exiting;
+	int stopped;
+
+	for (stopped = 0; stopped < 2; stopped++) {
+		world_init();
+		attach_and_stop();
+		if (!stopped) {
+			tracee_fx.process.state = PROCESS_RUNNING;
+			tracee_fx.process.stop_requested = 0;
+			tracee_fx.thread.state = THREAD_RUNNING;
+		}
+		kern_memset(&exiting, 0, sizeof(exiting));
+		exiting.proc = &tracee_fx.process;
+		exiting.tid = 310;
+		exiting.task = &exiting;
+		exiting.state = THREAD_REAPING;
+		exiting.exit_committed = 1;
+		exiting.proc_next = &tracee_fx.thread;
+		tracee_fx.process.threads = &exiting;
+		run_exit(&tracer_fx);
+		CHECK(!tracee_fx.process.traced);
+		CHECK(step_count == 1 && step_threads[0] == &tracee_fx.thread);
+		CHECK((int)points_calls == stopped);
+		if (stopped)
+			CHECK(points_thread == &tracee_fx.thread && points_set == 0);
+	}
+}
+
 int
 main(void)
 {
@@ -591,6 +646,7 @@ main(void)
 	test_tracer_exit_attach_stop_taken();
 	test_detach_attach_stop_pending();
 	test_traceme_no_attach_stop();
+	test_tracer_exit_exiting_thread();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }

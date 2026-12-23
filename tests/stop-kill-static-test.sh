@@ -166,7 +166,7 @@ body = ptrace[begin:ptrace.index("\n}\n", begin)]
 first = body.find("thread->tid == tid")
 fallback = body.find("requested == 0", first)
 live = body.find("exit_committed", fallback)
-done = body.find("return NULL;", live)
+done = body.find("return found;", live)
 check(0 <= first < fallback < live < done,
       "trace_thread: a request naming no thread falls back to a live thread "
       "after the search by identifier")

@@ -156,6 +156,12 @@ vmspace_user_range_valid(uintptr_t start, size_t size)
 	return size != 0;
 }
 
+/* The walk over the threads takes the traced process's lock; one CPU runs here. */
+unsigned long spin_lock_irqsave(struct spinlock *lock)
+{ (void)lock; return 0; }
+void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
+{ (void)lock; (void)irq; }
+
 struct vm_region *
 vmspace_find_region(struct vmspace *vm, uintptr_t address, size_t size)
 {

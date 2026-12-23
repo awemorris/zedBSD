@@ -163,7 +163,7 @@ mutate sk11 src/kern/exec/exec.c '	if (process->traced) {
 			process_stop_current(0);
 		(void)process_trace_stop' '		(void)process_trace_stop'
 # sk12: trace_thread has no fallback to a live thread.
-mutate sk12 src/kern/proc/ptrace.c '	if (requested == 0) {' '	if (0) {'
+mutate sk12 src/kern/proc/ptrace.c '	if (found == NULL && requested == 0) {' '	if (0) {'
 # sk13: the trace record of a stop no trace stop joined is not written.
 mutate sk13 src/kern/proc/process.c '			if (process->traced && !process->trace_stopped) {' '			if (0) {'
 
