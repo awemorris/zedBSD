@@ -366,7 +366,7 @@ c17_expands_to(
 	ccd_target_paths(&options, &paths);
 	zc_diag_init(&diag, "cc", stderr);
 	zc_buf_init(&text);
-	status = preprocess_to_text(&options, &paths, path, CCD_LANG_C, &text, &diag);
+	status = preprocess_to_text(&options, &paths, path, CCD_LANG_C, NULL, &text, &diag);
 	CHECK_I64(status, 0);
 	zc_buf_putc(&text, '\0');
 
