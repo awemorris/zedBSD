@@ -146,6 +146,7 @@ static void process_reaper(void *argument);
 static void detach_tty_from_list_locked(struct process *list, pid_t session, struct tty *tty, uint64_t generation);
 static uid_t process_real_uid(struct process *process);
 static int wait_selector_matches(const struct process *child, pid_t selector, pid_t caller_pgrp);
+static int process_wait_traced_away_locked(const struct process *parent, pid_t selector);
 static void notify_parent_job_event_tree_locked(struct process *process, int code, int status);
 static void process_exit_notify_locked(struct process *process, struct process *parent);
 static void process_trace_autoreap_locked(struct process *process, struct process *parent);
@@ -1938,9 +1939,10 @@ process_wait(
  * Selects a child with a pending wait event and reserves it.
  *
  * The selector is a PID, -1 for any child, 0 for the caller's group, or
- * the negated group id.  The reserved event must be committed or
- * aborted.  Reports the child's PID, zero with WNOHANG, or a negated
- * error.
+ * the negated group id.  A child that a tracer holds is waited for, with
+ * nothing to report until it comes back.  The reserved event must be
+ * committed or aborted.  Reports the child's PID, zero with WNOHANG, or a
+ * negated error.
  */
 PROCESS_EXT pid_t
 process_wait_select_mask(
@@ -2020,6 +2022,10 @@ reserve:
 			spin_unlock_irqrestore(&process_tree_lock, irq);
 			return event->pid;
 		}
+
+		/* A child a tracer took is still to be waited for: it comes back. */
+		if (!matched)
+			matched = process_wait_traced_away_locked(parent, selector);
 
 		if (!matched) {
 			spin_unlock_irqrestore(&process_tree_lock, irq);
@@ -3706,6 +3712,30 @@ wait_selector_matches(
 	if (child->pgrp != -selector)
 		return 0;
 	return 1;
+}
+
+/* Tests whether a tracer holds a child of this parent that the selector matches; the caller holds the tree lock. */
+static int
+process_wait_traced_away_locked(
+	const struct process *parent,
+	pid_t selector)
+{
+	struct process *other;
+	int selected;
+
+	/* Looks through every process for one that was taken from this parent. */
+	for (other = all_processes; other != NULL; other = other->all_next) {
+		if (!other->traced ||
+		    other->trace_parent != parent ||
+		    other->state == PROCESS_DEAD)
+			continue;
+		selected = wait_selector_matches(other, selector, parent->pgrp);
+		if (selected != 0)
+			return 1;
+	}
+
+	/* Reports that no tracer holds a child the caller asked about. */
+	return 0;
 }
 
 /* Sends SIGCHLD for a stop or continue and wakes the parent's waiters; the caller holds the tree lock. */
