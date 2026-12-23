@@ -1364,6 +1364,7 @@ static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *no
 static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int deep_only, int *found);
 static int cascade_name_covered(const struct dom_node *node);
 static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element, int ticked);
+static void cascade_retire_contained(struct css_engine *engine, const struct dom_element *element);
 static unsigned cascade_features(struct css_engine *engine);
 static int cascade_layers_run(struct css_engine *engine, size_t number, size_t end);
 static int cascade_layers_take(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t *number);
@@ -3428,6 +3429,10 @@ css_engine_commit(
 				 * children that take such a value by an explicit inherit are.
 				 */
 				cascade_children_retire(engine, element, ticked, cascade_style_passes_same(cached->style, style));
+
+				/* The styles below that measure against their query container have another one, or none, whether a layout follows or not. */
+				if (cached->style->container_type != style->container_type)
+					cascade_retire_contained(engine, element);
 
 				/*
 				 * A style that differs only in its custom properties changes nothing a box is made of (they reach
@@ -27538,6 +27543,31 @@ cascade_style_passes_color(
 	mixed.paint_color = kept->paint_color;
 	same = cascade_style_passes_same(kept, &mixed);
 	return same;
+}
+
+/* Retires the kept styles that met a query container, or looked for one, of the elements below an element in the flat tree. */
+static void
+cascade_retire_contained(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	struct cascade_cached *kept;
+	size_t index;
+
+	/* Looks at each kept style that depends on a container (a stale one is computed again anyway). */
+	for (index = 0; index < engine->style_capacity; index++) {
+		kept = &engine->style_table[index];
+		if (kept->element == NULL || !kept->contained || kept->stale)
+			continue;
+
+		/* Climbs from its element to the one given. */
+		node = dom_flat_parent(&kept->element->node);
+		while (node != NULL && node != &element->node)
+			node = dom_flat_parent(node);
+		if (node != NULL)
+			cascade_style_retire(engine, kept->element, 0, 0);
+	}
 }
 
 /*
