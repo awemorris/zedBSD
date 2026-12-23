@@ -30,9 +30,11 @@
  * back.  A picture decoded after its time has passed is dropped unseen
  * and counted, but for one every ENGINE_LATE_SHOW_MS: a decoder that never
  * keeps up with the sound still shows the picture move.  Pictures that keep
- * coming late make the decoder's deblocking filter cheaper, step by step,
- * as Video Player's reader does.  In a feed's engine, a late H.264 packet
- * whose picture no other is predicted from is not decoded at all.
+ * coming late save work only on the pictures no other is predicted from,
+ * step by step: the decoder's deblocking filter leaves them unfiltered,
+ * as Video Player's reader does, and then, in a feed's engine, a late
+ * H.264 packet of such a picture is not decoded at all.  A decoder without
+ * the choice of filter starts at the second step.
  *
  * A seek drops what is decoded and queued, empties the sink, and starts
  * the clock again at the sound's first frame after the time sought.
@@ -82,17 +84,18 @@
 #define ENGINE_PACKET_BYTES	(64U * 1024U * 1024U)
 
 /*
- * The decoder's deblocking filter follows how the decoding keeps up (a
- * decoder that decodes on the CPU; another has no choice): a picture
- * decoded after its time is late.  Late pictures for ENGINE_LATE_SECONDS
- * in a row take the filter one step cheaper (exact, fast, off); no late
+ * The decoding follows how it keeps up: a picture decoded after its time
+ * is late.  Late pictures for ENGINE_LATE_SECONDS in a row take one step
+ * cheaper: first the decoder's deblocking filter goes from exact to fast
+ * (a decoder that decodes on the CPU; another has no choice), then late
+ * packets of pictures no other is predicted from are not decoded.  No late
  * picture for the calm time takes it one step back.  The calm time starts
  * at ENGINE_CALM_SECONDS and doubles, up to ENGINE_CALM_MAX_SECONDS, each
  * time the pictures fall late again within ENGINE_RELAPSE_SECONDS of a
  * step back, so that a file the decoder only just keeps up with does not
  * swing.  The times are the engine's clock (seconds).
  */
-#define ENGINE_LATE_SECONDS	1.0
+#define ENGINE_LATE_SECONDS	0.25
 #define ENGINE_CALM_SECONDS	10.0
 #define ENGINE_CALM_MAX_SECONDS	160.0
 #define ENGINE_RELAPSE_SECONDS	30.0
@@ -176,8 +179,10 @@ struct engine_queued {
  * for want of room, the end of the video track queued), the sound
  * converted and its place (the first sound's time after a flush, whether
  * the decoder trimmed a seek, whether the sound decoder was drained), the
- * end of the last picture, and the deblocking filter's following: deblock
- * is the filter chosen (MEDIA_DEBLOCK_*), late_since the clock's time when
+ * end of the last picture, and the following of how the decoding keeps up:
+ * deblock is the filter chosen (MEDIA_DEBLOCK_*), skip_late 1 while late
+ * packets of pictures no other is predicted from are not decoded (the step
+ * after the fast filter), late_since the clock's time when
  * the pictures began to come late (negative while they come in time),
  * calm_since when they began to come in time (negative while late),
  * calm_needed the calm time a step back takes now, stepped_back when the
@@ -275,6 +280,7 @@ struct media_engine {
 	int sound_drained;
 	double last_picture_end;
 	unsigned deblock;
+	int skip_late;
 	double late_since;
 	double calm_since;
 	double calm_needed;
@@ -3479,7 +3485,9 @@ engine_nal_length(
  * plays), no seek looks for its picture, and nothing is predicted from it.
  * Only a feed's engine does so: its packets carry the times pictures are
  * shown at, where a file may carry the order they are decoded in.  It is
- * counted as a picture decoded late is.  Returns 1 or 0.
+ * the step after the fast deblocking filter (skip_late); a decoder without
+ * the choice of filter starts at it.  It is counted as a picture decoded
+ * late is.  Returns 1 or 0.
  */
 static int
 engine_late_skip(
@@ -3496,6 +3504,10 @@ engine_late_skip(
 	if (!engine->feed_mode ||
 	    engine->nal_length == 0U ||
 	    engine->seek_keeping)
+		return 0;
+
+	/* While the fast filter has not been tried, or has not yet been enough, every picture is decoded. */
+	if (!engine->skip_late && !engine->deblock_fixed)
 		return 0;
 
 	/* Late by the clock. */
@@ -3856,9 +3868,9 @@ engine_idle(
 
 /*
  * Follows how the decoding keeps up, from a picture decoded for a time
- * (seconds) while the clock stood at clock, and makes the deblocking
- * filter cheaper or exact again by the rule above.  Nothing is judged
- * while the engine stands still.
+ * (seconds) while the clock stood at clock, and takes a step cheaper or a
+ * step back by the rule above: the deblocking filter (exact, fast), then
+ * skip_late.  Nothing is judged while the engine stands still.
  */
 static void
 engine_deblock_follow(
@@ -3881,13 +3893,18 @@ engine_deblock_follow(
 		if (engine->calm_since < 0.0)
 			engine->calm_since = clock;
 
-		/* The exact filter has no step back. */
-		if (engine->deblock == MEDIA_DEBLOCK_EXACT)
+		/* The exact filter with every picture decoded has no step back. */
+		if (engine->deblock == MEDIA_DEBLOCK_EXACT && !engine->skip_late)
 			return;
 
 		/* Once the calm time has passed, one step back, and the calm time starts again. */
 		if (clock - engine->calm_since >= engine->calm_needed) {
-			engine_deblock_choose(engine, engine->deblock - 1U, clock);
+			if (engine->skip_late) {
+				engine->skip_late = 0;
+				media_log("MEDIA late skip=0 time_ms=%lld", (long long)(clock * 1000.0));
+			} else {
+				engine_deblock_choose(engine, engine->deblock - 1U, clock);
+			}
 			engine->stepped_back = clock;
 			engine->calm_since = clock;
 		}
@@ -3915,9 +3932,13 @@ engine_deblock_follow(
 	}
 	engine->stepped_back = -1.0;
 
-	/* One step cheaper, unless the filter is already off; the late time starts again. */
-	if (engine->deblock != MEDIA_DEBLOCK_OFF)
-		engine_deblock_choose(engine, engine->deblock + 1U, clock);
+	/* One step cheaper (the fast filter, then not decoding the late pictures), if there is one; the late time starts again. */
+	if (engine->deblock == MEDIA_DEBLOCK_EXACT) {
+		engine_deblock_choose(engine, MEDIA_DEBLOCK_FAST, clock);
+	} else if (!engine->skip_late) {
+		engine->skip_late = 1;
+		media_log("MEDIA late skip=1 time_ms=%lld", (long long)(clock * 1000.0));
+	}
 	engine->late_since = clock;
 }
 

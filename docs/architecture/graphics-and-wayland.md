@@ -369,6 +369,29 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      video, draws the whole output with the shown buffer composed, and puts
      the video on the overlay again once it is stable.
 
+### Software video decoding that falls behind
+
+Where no GPU decodes a video, `libmedia` decodes it on the CPU. Pictures that
+later pictures are predicted from (reference pictures) are always decoded and
+deblocked as the standard says, so an error never travels from one picture to
+the next. A player whose pictures come late saves work only on the others:
+
+1. The deblocking filter is left out of pictures that nothing is predicted from.
+2. If the pictures still come late, those pictures are not decoded at all (only
+   for a stream a page feeds, whose packets carry the times pictures are shown
+   at, and only for H.264).
+3. If they still come late, every reference picture is decoded, but one whose
+   time has passed is not shown; about ten pictures a second are shown all the
+   same, so that the picture keeps moving. The pictures not shown are counted as
+   dropped, and the page's player, which reads that count, may choose a stream
+   of a lower quality; the engine never chooses one itself.
+
+Each step is taken after the pictures have come late for a moment, and taken
+back one at a time after they have come in time for a while. A decoder that
+has no choice of filter (a hardware decoder) starts at the second step.
+Leaving the filter out of every picture is not a step: its errors would add up
+until the next key picture. The decoder keeps that choice only for comparisons.
+
 ---
 
 ## 5. Software Rendering Fallback (`wl_shm`)

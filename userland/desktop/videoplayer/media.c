@@ -50,7 +50,8 @@
  * The decoder's deblocking filter follows how the decoding keeps up (a
  * decoder that decodes on the CPU; another has no choice): a picture
  * decoded after its time is late.  Late pictures for MEDIA_LATE_SECONDS
- * in a row take the filter one step cheaper (exact, fast, off); no late
+ * in a row take the filter one step cheaper (exact, then fast, which
+ * leaves unfiltered only the pictures no other is predicted from); no late
  * picture for the calm time takes it one step back.  The calm time starts
  * at MEDIA_CALM_SECONDS and doubles, up to MEDIA_CALM_MAX_SECONDS, each
  * time the pictures fall late again within MEDIA_RELAPSE_SECONDS of a step
@@ -908,9 +909,9 @@ media_deblock_follow(
 	}
 	reader->stepped_back = -1.0;
 
-	/* One step cheaper, unless the filter is already off; the late time starts again. */
-	if (reader->deblock != MEDIA_DEBLOCK_OFF)
-		media_deblock_choose(reader, reader->deblock + 1U, clock);
+	/* One step cheaper, unless the filter is already fast; the late time starts again. */
+	if (reader->deblock == MEDIA_DEBLOCK_EXACT)
+		media_deblock_choose(reader, MEDIA_DEBLOCK_FAST, clock);
 	reader->late_since = clock;
 }
 
