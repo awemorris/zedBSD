@@ -48,6 +48,9 @@ struct js_prepare_calls {
 };
 
 int js_prepare_start(const unsigned char *bytes, size_t length, int encoding, const struct js_prepare_calls *calls, struct js_prepared **prepared);
+int js_prepare_thread_free(void);
+void js_prepare_hurry(struct js_prepared *prepared);
+int js_prepare_queued(struct js_prepared *prepared);
 int js_prepare_done(struct js_prepared *prepared);
 int js_prepare_matches(const struct js_prepared *prepared, int encoding);
 int js_prepare_compile(struct vm_realm *realm, struct js_prepared *prepared, struct vm_function **function, struct js_syntax_error *error);

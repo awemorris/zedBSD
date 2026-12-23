@@ -112,6 +112,18 @@ struct page_script {
 /* The fewest bytes of a script worth preparing on a parse thread. */
 #define SCRIPT_PREPARE_MIN 16384U
 
+/*
+ * The bytes from which a script that came is prepared on a parse thread even
+ * while all of them are busy; a smaller one is then parsed on the page's
+ * thread, where it came, at once.
+ *
+ * Decoding, parsing and scoping 64 KiB of a page's minified script takes 6 to
+ * 10 ms on a fast desktop processor and about 6 times that on a small in-order
+ * one of 1 GHz: near the 50 ms after which a person notices that a page does
+ * not answer.  What is larger is worth the switch to another thread.
+ */
+#define SCRIPT_PREPARE_BUSY_MIN 65536U
+
 /* The most units of a charset attribute that name an encoding. */
 #define SCRIPT_LABEL_MAX 64U
 
@@ -286,6 +298,7 @@ static int script_prepare_bytes(struct page *page, const unsigned char *bytes, s
 static void script_prepare_ended(void *context);
 static void script_jobs_drop(void *context);
 static int script_prepare_entry(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
+static void script_preparing_begin(struct page_script *entry);
 static void script_preparing_end(struct page_script *entry);
 static int script_location_url(const char *location, struct wb_buffer *out);
 static int script_csp_allowed(struct bind_window *window, struct dom_element *script, const char *location, int *allowed, int *trusted);
@@ -4509,11 +4522,12 @@ script_take_ahead(
 		/* The script prepared from the bytes, or one begun from them now, else their text. */
 		entry->prepared = script_prefetched_prepared(ahead, entry->element);
 		if (entry->prepared != NULL) {
+			/* A small one no thread took yet is prepared where it runs, as one that comes now would be. */
 			done = js_prepare_done(entry->prepared);
-			if (!done) {
-				entry->preparing = 1;
-				entry->page->scripts_preparing++;
-			}
+			if (!done && ahead->bytes.length < SCRIPT_PREPARE_BUSY_MIN)
+				done = js_prepare_queued(entry->prepared);
+			if (!done)
+				script_preparing_begin(entry);
 		} else {
 			begun = script_prepare_entry(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
 			if (!begun)
@@ -4554,10 +4568,16 @@ script_prepare_entry(
 	size_t mime_length)
 {
 	int encoding;
+	int is_free;
 	int error;
 
 	/* A small one is parsed sooner than another thread could tell of it. */
 	if (length < SCRIPT_PREPARE_MIN)
+		return 0;
+
+	/* So is a larger one while the threads are all busy, up to a size that would hold the page up. */
+	is_free = js_prepare_thread_free();
+	if (!is_free && length < SCRIPT_PREPARE_BUSY_MIN)
 		return 0;
 
 	/* Its element, and so its encoding, is known. */
@@ -4567,9 +4587,25 @@ script_prepare_entry(
 		return 0;
 
 	/* Succeeded: the script waits for its preparation. */
+	script_preparing_begin(entry);
+	return 1;
+}
+
+/*
+ * A script that came waits to be prepared (entry->prepared): before the ones
+ * the page only prepares ahead, for it runs, and the window's load goes on,
+ * once that is done.
+ */
+static void
+script_preparing_begin(
+	struct page_script *entry)
+{
+	/* One more that waits. */
 	entry->preparing = 1;
 	entry->page->scripts_preparing++;
-	return 1;
+
+	/* The next to be prepared. */
+	js_prepare_hurry(entry->prepared);
 }
 
 /* A script no longer waits to be prepared: that is done, or the script is given up. */
@@ -5292,7 +5328,12 @@ page_scripts_run_ready(
 	return script_run_ready(page);
 }
 
-/* Tells whether a script of the page that came is being prepared on a parse thread, or is prepared and has not run yet. */
+/*
+ * Tells whether a script of the page that came is still to be prepared on a
+ * parse thread, or was and the page's thread has not found it done yet
+ * (page_scripts_prepared).  One that is ready and waits for something else
+ * before it runs, as a script before it, is not counted.
+ */
 int
 page_scripts_preparing(
 	const struct page *page)

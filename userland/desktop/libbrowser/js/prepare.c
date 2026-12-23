@@ -202,6 +202,47 @@ js_prepare_matches(
 }
 
 /*
+ * Tells whether a thread would take a script begun now, for none is free when
+ * they all prepare long ones.
+ */
+int
+js_prepare_thread_free(void)
+{
+	int is_free;
+
+	/* The threads of the jobs. */
+	is_free = wb_job_thread_free();
+	return is_free;
+}
+
+/*
+ * Has a script prepared before those that are only prepared ahead, for one
+ * that runs as soon as it is prepared.
+ */
+void
+js_prepare_hurry(
+	struct js_prepared *prepared)
+{
+	/* The job's own place. */
+	wb_job_hurry(&prepared->job);
+}
+
+/*
+ * Tells whether no thread took a script yet, so that its compile would
+ * prepare it itself.
+ */
+int
+js_prepare_queued(
+	struct js_prepared *prepared)
+{
+	int queued;
+
+	/* The job's own state. */
+	queued = wb_job_queued(&prepared->job);
+	return queued;
+}
+
+/*
  * Tells whether a script is prepared, so that its compile would not wait.
  */
 int
