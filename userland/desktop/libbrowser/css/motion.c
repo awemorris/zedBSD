@@ -129,12 +129,13 @@ enum motion_field_kind {
 	MOTION_FIELD_MITER_LIMIT,
 	MOTION_FIELD_FONT_SIZE,
 	MOTION_FIELD_FONT_WEIGHT,
-	MOTION_FIELD_LINES
+	MOTION_FIELD_LINES,
+	MOTION_FIELD_COLUMN_COUNT
 };
 
 /*
  * A property of a style's own field a transition moves (a width, an offset or a color of the border or the outline, z-index, the
- * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans or widows): its name, the
+ * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans, widows or column-count): its name, the
  * shorthands that name it too (separated by a space), what it is and, for the border, the side (for an SVG property, which one; 0 for orphans, 1 for widows).
  */
 struct motion_field {
@@ -183,7 +184,8 @@ static const struct motion_field motion_fields[] = {
 	{ "font-size", "font", MOTION_FIELD_FONT_SIZE, 0 },
 	{ "font-weight", "font", MOTION_FIELD_FONT_WEIGHT, 0 },
 	{ "orphans", "", MOTION_FIELD_LINES, 0 },
-	{ "widows", "", MOTION_FIELD_LINES, 1 }
+	{ "widows", "", MOTION_FIELD_LINES, 1 },
+	{ "column-count", "columns", MOTION_FIELD_COLUMN_COUNT, 0 }
 };
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
@@ -764,6 +766,11 @@ motion_get(
 			case MOTION_FIELD_LINES:
 				value->number = (float)(field->side == 0 ? style->orphans : style->widows);
 				break;
+			case MOTION_FIELD_COLUMN_COUNT:
+				/* auto (0) does not move (a keyword). */
+				value->number = (float)style->multicol_count;
+				value->keyword = style->multicol_count == 0;
+				break;
 			default:
 				value->color = style->outline_color;
 				value->current = (int)((style->current_colors >> MOTION_OUTLINE_CURRENT) & 1U);
@@ -993,6 +1000,9 @@ motion_put(
 					style->orphans = (int)value->number;
 				else
 					style->widows = (int)value->number;
+				break;
+			case MOTION_FIELD_COLUMN_COUNT:
+				style->multicol_count = value->keyword ? 0 : (int)value->number;
 				break;
 			default:
 				style->outline_color = value->color;
@@ -1590,6 +1600,10 @@ motion_mix(
 			case MOTION_FIELD_LINES:
 				/* An integer of 1 to 32767 (what the parser keeps): the nearest one, a half going up. */
 				out->number = fminf(32767.0f, fmaxf(1.0f, floorf(out->number + 0.5f)));
+				break;
+			case MOTION_FIELD_COLUMN_COUNT:
+				/* An integer of 1 to 65535 (what other browsers keep): the nearest one, a half going up. */
+				out->number = fminf(65535.0f, fmaxf(1.0f, floorf(out->number + 0.5f)));
 				break;
 			default:
 				if (out->number < 0.0f)
