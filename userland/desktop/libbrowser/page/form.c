@@ -399,7 +399,8 @@ page_place_caret(
 		error = layout_control_line(tree->text, box->style, &line, &ascent);
 		if (error == 0)
 			error = form_line_at(tree->text, box->style, control->content_width, &shown,
-			    (layout_unit)y * LAYOUT_UNIT - top - control->content_y, line, &first, &last);
+			    (layout_unit)y * LAYOUT_UNIT - top - control->content_y + layout_from_px((float)(element->scroll_y * box->style->zoom_base)),
+			    line, &first, &last);
 		if (error != 0) {
 			layout_shown_release(&shown);
 			wb_units_release(&value);
@@ -519,6 +520,11 @@ page_paint_caret_in(
 		return 0;
 	control = element->control;
 	if (!control->drawn)
+		return 0;
+
+	/* A textarea's caret on a line out of its content box (scrolled away, or below what it shows) is not drawn, as that line is not. */
+	if (dom_control_kind(element) == DOM_CONTROL_TEXTAREA && (control->caret_top + control->caret_height <= control->content_y ||
+	    control->caret_top >= control->content_y + control->content_height))
 		return 0;
 
 	/* Cut as the control's content is: by the clipping boxes around it and its own padding box. */

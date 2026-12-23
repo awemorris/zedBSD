@@ -2287,10 +2287,12 @@ geometry_tree_box_layout(
 	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_SELECT && node->type == DOM_ELEMENT)
 		geometry_list_box_size(first, (struct dom_element *)node, box);
 
-	/* A textarea scrolls over the lines of its value. */
-	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_TEXTAREA &&
-	    node->type == DOM_ELEMENT)
+	/* A textarea, atomic inline or a block, scrolls over the lines of its value whatever its overflow (visible is auto for it). */
+	if (first != NULL && (first->kind == LAYOUT_REPLACED || first->kind == LAYOUT_BLOCK) && first->control == DOM_CONTROL_TEXTAREA &&
+	    node->type == DOM_ELEMENT) {
 		geometry_textarea_size(tree, first, (struct dom_element *)node, box);
+		box->scrolls = 1;
+	}
 
 	/* Succeeded: the node has a box. */
 	return 1;
