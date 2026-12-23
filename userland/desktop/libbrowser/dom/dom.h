@@ -1461,8 +1461,8 @@ dom_node_barrier_value(
 }
 
 /*
- * The write barrier after an attribute record's strings and Attr were stored in the node that holds the record (an element, or
- * an Attr's own record), with no allocation since.
+ * The write barrier after an attribute record's strings and Attr were stored in the node that holds the record (an
+ * element, or an Attr's own record), with no allocation since.
  */
 static __inline void
 dom_attribute_barrier(

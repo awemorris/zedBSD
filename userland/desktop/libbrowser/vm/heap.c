@@ -1901,12 +1901,15 @@ vm_heap_set_verify(
  * The check alone asks for a barrier only where a cell came to refer to one
  * made since the last collection.  A marking that ran between the program's
  * stores would need more: to be told of every reference stored in a cell it
- * has traced.  With this, each collection keeps what
- * every cell refers to, and a cell the last collection left alive that
- * refers to one it did not refer to then, while its card is clean, is a
- * store without its barrier (atoms, and the shape a cell that is no shape
- * points at, need none).  It does not see the stores between a cell's
- * allocation and the next collection.  It runs only while the heap has no
+ * has traced.  With this, each collection keeps what every cell refers to,
+ * and a cell the last collection left alive that refers to one it did not
+ * refer to then, while its card is clean, is a store without its barrier
+ * (atoms, and the shape a cell that is no shape points at, need none).
+ *
+ * It does not see the stores between a cell's allocation and the next
+ * collection, nor a cell whose card a store into a neighbour dirtied (a
+ * card covers the cells of 512 bytes), and it names at most HEAP_GAINED_MAX
+ * of the references one cell gained.  It runs only while the heap has no
  * young cells and moves none.
  *
  * Reports ENOMEM without memory.  The check must be on (vm_heap_set_verify).
