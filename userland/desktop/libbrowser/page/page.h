@@ -1118,6 +1118,8 @@ enum page_frame_verdict {
 int page_frame_policy_check(const char *headers, size_t headers_length, const char *url, size_t url_length, const char *ancestors, size_t ancestors_length, int *verdict, struct wb_buffer *message);
 /* The sandboxing flags the Content-Security-Policy headers of a document's response set (frame-policy.c). */
 unsigned page_policy_sandbox(const char *headers, size_t headers_length);
+/* Tells whether a response's Content-Disposition makes it a file to save rather than a document to show (frame-policy.c). */
+int page_policy_attachment(const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
 /* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
 int page_policy_install(struct bind_window *window, int status, const char *headers, size_t headers_length, const char *self);
