@@ -79,6 +79,8 @@ static struct lk_symbol *symbol_get(struct lk_ctx *ctx, const char *name);
 static struct lk_symbol *symbol_local(struct lk_ctx *ctx, struct lk_file *file, uint32_t index);
 static int merge_definition(struct lk_ctx *ctx, struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
 static void merge_reference(struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
+static void reference_option_names(struct lk_ctx *ctx);
+static void reference_name(struct lk_ctx *ctx, const char *name);
 static void settle_dropped(struct lk_ctx *ctx);
 static void merge_visibility(struct lk_symbol *symbol, unsigned visibility);
 static int apply_comdat(struct lk_ctx *ctx, struct lk_file *file);
@@ -248,6 +250,9 @@ lk_search_archives(
 	/* Nothing was added since the last search, so the archives have nothing more to give. */
 	if (ctx->archives_searched != 0)
 		return 0;
+
+	/* The names the command line references are wanted from the first search on. */
+	reference_option_names(ctx);
 
 	/* Passes over every archive in command order until a pass loads nothing: a loaded member can refer to a member of an archive before its own. */
 	failed = 0;
@@ -827,6 +832,45 @@ merge_reference(
 	}
 }
 
+/* References the -u names and the entry symbol, so that the archive search loads the members that define them. */
+static void
+reference_option_names(
+	struct lk_ctx *ctx)
+{
+	const struct lk_options *options;
+	const char *name;
+	size_t index;
+
+	/* The -u names, in the order of the command line. */
+	options = ctx->options;
+	for (index = 0; index < options->undefined_names.count; index++) {
+		name = *(const char **)zc_vec_at(&options->undefined_names, index);
+		reference_name(ctx, name);
+	}
+
+	/* The entry; a shared object and a relocatable output look for one only when it was named. */
+	if (options->entry == NULL)
+		return;
+	if (options->entry_given == 0 && (options->kind == LK_OUTPUT_SHARED || options->kind == LK_OUTPUT_RELOCATABLE))
+		return;
+	reference_name(ctx, options->entry);
+}
+
+/* Records a non-weak undefined reference that no file makes. */
+static void
+reference_name(
+	struct lk_ctx *ctx,
+	const char *name)
+{
+	struct lk_symbol *symbol;
+
+	/* The name is referenced as by an object, and an object that mentions it later is the one an error names. */
+	symbol = symbol_get(ctx, name);
+	symbol->referenced_strongly = 1;
+	if (symbol->state == LK_SYM_UNDEFINED)
+		symbol->binding = ZC_STB_GLOBAL;
+}
+
 /* Makes a strong reference of each name whose strong definition went with a dropped COMDAT group and that no object defines otherwise. */
 static void
 settle_dropped(
@@ -1185,8 +1229,9 @@ report_undefined(
 	size_t index;
 	int reported;
 
-	/* Looks through the objects in link order. */
+	/* Looks through the objects in link order, and keeps the name of the first one that has the symbol. */
 	reported = 0;
+	file_name = NULL;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
 		if (file->kind != LK_FILE_OBJECT)
@@ -1194,6 +1239,8 @@ report_undefined(
 		for (index = 1; index < file->object->symbols.count; index++) {
 			if (file->symbols[index] != symbol)
 				continue;
+			if (file_name == NULL)
+				file_name = file->name;
 
 			/* An object may have the name in several entries, of which a weak one says nothing about the others. */
 			entry = zc_obj_symbol_at(file->object, (uint32_t)index);
@@ -1215,10 +1262,9 @@ report_undefined(
 	if (reported != 0)
 		return;
 
-	/* A name counted as missing is an error whatever the entries look like: the first file that has it is named. */
-	file_name = "<unknown>";
-	if (symbol->file != NULL)
-		file_name = symbol->file->name;
+	/* The command line can make a name strong that the objects refer to weakly: the first object that has it is named. */
+	if (file_name == NULL)
+		file_name = "<unknown>";
 	zc_error(ctx->diag, NULL, "%s: undefined reference to `%s'", file_name, symbol->name);
 }
 

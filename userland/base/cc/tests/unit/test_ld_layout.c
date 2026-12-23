@@ -2170,6 +2170,8 @@ test_options_words(void)
 		CHECK_STR(options.output, "a.out");
 		CHECK_STR(options.interpreter, "/lib/ld.so");
 		CHECK_STR(options.entry, "_start");
+		CHECK_U64(options.entry_given, 0);
+		CHECK_U64(options.undefined_names.count, 0);
 		CHECK(options.soname == NULL);
 		CHECK(options.runpath == NULL);
 		CHECK_U64(options.stack_size, 0x100000);
@@ -2625,6 +2627,70 @@ test_options_words(void)
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	CHECK_U64(diag.error_count, 33);
 
+	/* -e and --entry name the entry symbol, and say that it was named. */
+	words[0] = "-e";
+	words[1] = "main";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(index, 2);
+	CHECK_STR(options.entry, "main");
+	CHECK_U64(options.entry_given, 1);
+	words[0] = "--entry=begin";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_STR(options.entry, "begin");
+	words[0] = "-entry";
+	words[1] = "second";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_STR(options.entry, "second");
+	words[0] = "--entry";
+	words[1] = "third";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_STR(options.entry, "third");
+
+	/* -u and --undefined add names, in either spelling. */
+	words[0] = "-u";
+	words[1] = "a";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(index, 2);
+	words[0] = "-ub";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	words[0] = "--undefined=c";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	words[0] = "-undefined";
+	words[1] = "d";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(options.undefined_names.count, 4);
+	if (options.undefined_names.count == 4) {
+		CHECK_STR(*(const char **)zc_vec_at(&options.undefined_names, 0), "a");
+		CHECK_STR(*(const char **)zc_vec_at(&options.undefined_names, 1), "b");
+		CHECK_STR(*(const char **)zc_vec_at(&options.undefined_names, 2), "c");
+		CHECK_STR(*(const char **)zc_vec_at(&options.undefined_names, 3), "d");
+	}
+	CHECK_U64(diag.error_count, 33);
+
+	/* A missing value, a value joined to a short name of -e, an equals sign and the names of other long options are errors. */
+	words[0] = "-u";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "--undefined";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-e";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-efoo";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-e=x";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-u=x";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-unique";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-undefined-version";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-unresolved-symbols";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	CHECK_U64(diag.error_count, 42);
+	CHECK_U64(options.undefined_names.count, 4);
+	CHECK_STR(options.entry, "third");
+
 	/* The messages. */
 	fflush(log);
 	rewind(log);
@@ -2654,6 +2720,15 @@ test_options_words(void)
 	CHECK(contains(text, "unknown linker option `--compress-debug-sections=zlib'"));
 	CHECK(contains(text, "--hash-style: `bogus' is not sysv, gnu or both"));
 	CHECK(contains(text, "--hash-style: `' is not sysv, gnu or both"));
+	CHECK(contains(text, "option `-u' needs a value"));
+	CHECK(contains(text, "option `--undefined' needs a value"));
+	CHECK(contains(text, "option `-e' needs a value"));
+	CHECK(contains(text, "unknown linker option `-efoo'"));
+	CHECK(contains(text, "unknown linker option `-e=x'"));
+	CHECK(contains(text, "unknown linker option `-u=x'"));
+	CHECK(contains(text, "unknown linker option `-unique'"));
+	CHECK(contains(text, "unknown linker option `-undefined-version'"));
+	CHECK(contains(text, "unknown linker option `-unresolved-symbols'"));
 	lk_options_free(&options);
 	CHECK(options.runpath == NULL);
 	zc_vec_free(&inputs);
@@ -2735,7 +2810,7 @@ test_ld_program_usage(void)
 
 	/* No arguments, or no input, is a usage error, and the program says how it is used. */
 	CHECK_I64(run_ld_text("", text, sizeof(text)), 2);
-	CHECK(contains(text, "usage: ld [-o file] [-static | -pie | -shared] [-e entry] [-L dir]... [-soname name | -h name]\n"));
+	CHECK(contains(text, "usage: ld [-o file] [-static | -pie | -shared] [-e entry] [-u name]... [-L dir]... [-soname name | -h name]\n"));
 	CHECK(contains(text, "          [-R dir | -rpath dir]... [-s] [-E] [--dynamic-linker path] [-m emulation] [--target=cpu]\n"));
 	CHECK(contains(text, "          [-z keyword]... [--start-group] [--end-group] file... [-l name | -lname | -l:file]...\n"));
 	CHECK_I64(run_ld(""), 2);
@@ -4739,6 +4814,8 @@ test_ld_program_arguments(void)
 	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
 	words[1] = "-e";
 	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "-u";
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
 	words[1] = "-l";
 	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
 	words[1] = "-T";
@@ -4761,7 +4838,8 @@ test_ld_program_arguments(void)
 	count = fread(text, 1, sizeof(text) - 1U, log);
 	text[count] = '\0';
 	CHECK(contains(text, "option -o needs a file name"));
-	CHECK(contains(text, "option -e needs a symbol name"));
+	CHECK(contains(text, "option `-e' needs a value"));
+	CHECK(contains(text, "option `-u' needs a value"));
 	CHECK(contains(text, "option -l needs a library name"));
 	CHECK(contains(text, "the linker option `-T' is not supported"));
 	CHECK(contains(text, "option -L needs a value"));
