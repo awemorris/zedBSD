@@ -127,6 +127,8 @@ static void process_reaper_notify(void);
 static PROCESS_EXT void reparent_children(struct process *process);
 static void trace_reparent_locked(struct process *process, struct process *parent);
 static void trace_drop_attach_stop_locked(struct process *process);
+static void trace_withdraw_threads_locked(struct process *process);
+static int process_trace_withdraw_current_locked(void);
 static void process_trace_exit(struct process *process);
 static void process_trace_orphan_locked(struct process *process);
 static int process_reap_threads(struct process *process);
@@ -2389,6 +2391,14 @@ process_stop_locked(
 		 */
 		if (curthread->stop_generation != process->stop_generation) {
 			curthread->stop_generation = process->stop_generation;
+
+			/*
+			 * A tracer that let go may still have settings on this
+			 * thread.  They are taken back before the thread
+			 * counts: the stop is published only when every thread
+			 * has, so none of the next tracer's settings is taken.
+			 */
+			(void)process_trace_withdraw_current_locked();
 			process->stop_ack_count++;
 		}
 
@@ -2449,6 +2459,9 @@ process_stop_locked(
 	 */
 	while (process->trace_requests != 0)
 		sched_sleep_locked(0, &process->lock);
+
+	/* A tracer let go while the thread was held here, or in the stop. */
+	(void)process_trace_withdraw_current_locked();
 }
 
 /*
@@ -3807,7 +3820,6 @@ process_trace_release_locked(
 {
 	struct process *child;
 	struct process *original;
-	struct thread *thread;
 	unsigned long process_irq;
 	pid_t session;
 	pid_t pgrp;
@@ -3836,24 +3848,13 @@ process_trace_release_locked(
 
 	/*
 	 * One instruction at a time is a request the processor keeps making
-	 * until told otherwise; left set, it would trap the process to death
-	 * with nobody to catch it.  A debug point is the same, but it is held
-	 * in the registers of the CPU the thread runs on, which only that CPU
-	 * can clear, so points are taken back from a stopped process alone.
-	 * An exiting thread is passed over: its task may be destroyed already,
-	 * as a thread is reaped task first, and it runs no more user code.
+	 * until told otherwise, and a debug point is the same; left set, they
+	 * would trap the process to death with nobody to catch it.  Each
+	 * thread takes its own back before it returns to user mode, so the
+	 * threads are only marked here.  The mark is set before the stop ends.
 	 */
 	process_irq = spin_lock_irqsave(&child->lock);
-	for (thread = child->threads; thread != NULL;
-	     thread = thread->proc_next) {
-		if (thread->exit_committed)
-			continue;
-
-		/* Takes back what the tracer set on the thread. */
-		(void)hal_task_set_single_step(thread->task, 0);
-		if (child->state == PROCESS_STOPPED)
-			(void)hal_task_set_debug_points(thread->task, NULL, 0);
-	}
+	trace_withdraw_threads_locked(child);
 	child->traced = 0;
 	child->trace_stopped = 0;
 	child->trace_signal = -1;
@@ -4278,6 +4279,68 @@ trace_drop_attach_stop_locked(
 }
 
 /*
+ * Marks every thread of a process a tracer lets go, for each to take back the
+ * stepping and the debug points set on it.  No thread's task is touched and
+ * none is woken: a thread does it when it next comes to take it back.  A
+ * thread on the list is alive as a structure, also one that is exiting.  The
+ * caller holds the process lock.
+ */
+static void
+trace_withdraw_threads_locked(
+	struct process *process)
+{
+	struct thread *thread;
+
+	/* Publishes the mark to each thread. */
+	for (thread = process->threads; thread != NULL;
+	     thread = thread->proc_next) {
+		atomic_raw_store_release(&thread->trace_withdraw, 1U);
+	}
+}
+
+/*
+ * Takes back what a tracer that has let go set on the calling thread, when it
+ * is marked for that, and reports whether it was.  The caller holds the
+ * process lock.
+ */
+static int
+process_trace_withdraw_current_locked(
+	void)
+{
+	struct thread *thread;
+	sigset_t trap_bit;
+	int code;
+
+	thread = curthread;
+
+	/* Reports that nothing is to be taken back. */
+	if (thread->trace_withdraw == 0U)
+		return 0;
+
+	/* The mark is spent: this thread takes back what was set on it. */
+	atomic_raw_store_release(&thread->trace_withdraw, 0U);
+	(void)hal_task_set_single_step(thread->task, 0);
+	(void)hal_task_set_debug_points(thread->task, NULL, 0);
+
+	/*
+	 * A trap that a step or a watched point made before the tracer let go
+	 * is still pending with nobody to take it, and would end the thread.
+	 * A breakpoint instruction is the program's own, so it stays.
+	 */
+	trap_bit = (sigset_t)1 << ((unsigned)SIGTRAP - 1U);
+	code = thread->signal_info[SIGTRAP].code;
+	if ((thread->signal_pending & trap_bit) != 0 &&
+	    (code == TRAP_TRACE || code == TRAP_HWBKPT)) {
+		thread->signal_pending &= ~trap_bit;
+		kern_memset(&thread->signal_info[SIGTRAP], 0,
+		    sizeof(thread->signal_info[SIGTRAP]));
+	}
+
+	/* Succeeded: the settings are taken back. */
+	return 1;
+}
+
+/*
  * Asks that this process be traced by its own parent.
  */
 int
@@ -4436,7 +4499,7 @@ process_trace_detach(
 		if (parent != NULL && parent != tracer)
 			trace_reparent_locked(process, parent);
 
-		/* Tells the last request to withdraw what the tracer set on the threads. */
+		/* Tells the last request to mark the threads to take back what the tracer set. */
 		process->trace_detached = 1;
 		(void)process_continue_locked(process, 0);
 		error = 0;
@@ -4502,23 +4565,15 @@ process_trace_request_end(
 
 	/*
 	 * A process let go runs as though it had never been traced.  Stepping
-	 * and debug points last until they are withdrawn, and would trap it to
-	 * death with nobody to catch it.  The last request withdraws them, as
-	 * one that began before the detach may have set them after it.  A new
-	 * tracer can have set nothing yet, and an exiting thread's task may be
-	 * gone.
+	 * and debug points last until they are taken back, and would trap it
+	 * to death with nobody to catch it.  The last request marks every
+	 * thread to take back its own, as a request that began before the
+	 * detach may have set them after it.  The mark is set before the
+	 * threads are woken.
 	 */
 	if (process->trace_requests == 0 && process->trace_detached) {
 		process->trace_detached = 0;
-		for (thread = process->threads; thread != NULL;
-		     thread = thread->proc_next) {
-			if (thread->exit_committed)
-				continue;
-
-			/* Takes back both of the thread's settings. */
-			(void)hal_task_set_single_step(thread->task, 0);
-			(void)hal_task_set_debug_points(thread->task, NULL, 0);
-		}
+		trace_withdraw_threads_locked(process);
 	}
 
 	/*
@@ -4549,6 +4604,7 @@ process_trace_stop(
 	struct process *process;
 	struct thread *thread;
 	unsigned long irq;
+	int withdrawn;
 	int delivered;
 
 	thread = curthread;
@@ -4564,6 +4620,19 @@ process_trace_stop(
 	 * happens, or finds the stop when it lets the process go and ends it.
 	 */
 	irq = spin_lock_irqsave(&process->lock);
+
+	/* Takes back what a tracer that has let go set on this thread. */
+	withdrawn = process_trace_withdraw_current_locked();
+
+	/*
+	 * A step or a watched point was the doing of the tracer that let go:
+	 * the trap is discarded rather than stop for the next one or kill.
+	 */
+	if (withdrawn != 0 &&
+	    (kind == PTRACE_STOP_STEP || kind == PTRACE_STOP_WATCHPOINT)) {
+		spin_unlock_irqrestore(&process->lock, irq);
+		return 0;
+	}
 
 	/* Reports that nothing happened for a process nobody is tracing. */
 	if (!process->traced) {
@@ -4604,6 +4673,45 @@ process_trace_stop(
 
 	/* Reports the signal to deliver, or zero for none. */
 	return delivered < 0 ? 0 : delivered;
+}
+
+/*
+ * Takes back what a tracer that has let go set on the calling thread.
+ *
+ * The mark is looked at without the lock first, as only this thread clears it
+ * and almost every return to user mode finds none.
+ */
+int
+process_trace_withdraw_current(
+	void)
+{
+	struct process *process;
+	struct thread *thread;
+	unsigned long irq;
+	unsigned marked;
+	int withdrawn;
+
+	thread = curthread;
+	process = thread != NULL ? thread->proc : NULL;
+
+	/* Ignores a missing process. */
+	if (process == NULL)
+		return 0;
+
+	/* Reports that nothing is to be taken back, without the lock. */
+	marked = atomic_raw_load_acquire(&thread->trace_withdraw);
+	if (marked == 0U)
+		return 0;
+
+	/* Takes it back under the lock the mark is written under. */
+	irq = spin_lock_irqsave(&process->lock);
+
+	withdrawn = process_trace_withdraw_current_locked();
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Reports whether something was taken back. */
+	return withdrawn;
 }
 
 /*

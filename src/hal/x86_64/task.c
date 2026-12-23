@@ -717,6 +717,7 @@ hal_task_context_switch(
 	hal_cpu_id_t current_cpu;
 	hal_cpu_id_t target_cpu;
 	int guard_intact;
+	int debug_load;
 
 	/* Resolves both task contexts before validating the transition. */
 	to = handle;
@@ -768,10 +769,15 @@ hal_task_context_switch(
 	asm_write_msr(AMD64_MSR_FS_BASE, (uint64_t)to->tls);
 
 	/*
-	 * The debug registers are written only when one of the two tasks
-	 * uses them, so a system with no debugger pays nothing.
+	 * The debug registers are written only when this CPU holds the points
+	 * of a task or the arriving task has some, so a system with no
+	 * debugger pays nothing.  The departing task's own number of points
+	 * is not asked: another CPU can have changed it since it was loaded.
 	 */
-	if (from->debug_point_count != 0U || to->debug_point_count != 0U)
+	debug_load = amd64_debug_switch_loads(
+		amd64_percpu_current()->debug_points_loaded,
+		to->debug_point_count);
+	if (debug_load != 0)
 		amd64_debug_load(to);
 
 	/* Selects the destination kernel stack for future privilege changes. */
@@ -1983,6 +1989,9 @@ amd64_debug_load(
 	/* The control register now holds what this task is to run with. */
 	amd64_percpu_current()->debug_disarmed = 0U;
 
+	/* No point of a task is in this CPU's registers now. */
+	amd64_percpu_current()->debug_points_loaded = 0U;
+
 	/* Leaves the registers disabled for a task that uses none. */
 	if (task == NULL || task->debug_point_count == 0U)
 		return;
@@ -1996,6 +2005,9 @@ amd64_debug_load(
 	__asm__ volatile("movq %0, %%dr1" : : "r"(address[1]));
 	__asm__ volatile("movq %0, %%dr2" : : "r"(address[2]));
 	__asm__ volatile("movq %0, %%dr3" : : "r"(address[3]));
+
+	/* This CPU holds the points of a task until the next load takes them off. */
+	amd64_percpu_current()->debug_points_loaded = 1U;
 
 	/* Publishes the points by enabling them together. */
 	__asm__ volatile("movq %0, %%dr7" : : "r"(task->debug_control));
@@ -2215,6 +2227,7 @@ hal_task_set_debug_points(
 	uint64_t control;
 	uint64_t field;
 	unsigned index;
+	bool enabled;
 
 	task = handle;
 
@@ -2247,9 +2260,18 @@ hal_task_set_debug_points(
 	task->debug_point_count = count;
 	task->debug_control = control;
 
-	/* A running task takes them immediately. */
+	/*
+	 * A running task takes them immediately.  Interrupts are off so that
+	 * the task stays on one CPU: the registers written and the mark that
+	 * says they hold points are of the same CPU.
+	 */
+	enabled = hal_irq_disable();
+
 	if (task == current_task)
 		amd64_debug_load(task);
+
+	if (enabled)
+		hal_irq_enable();
 
 	/* Succeeded. */
 	return HAL_OK;

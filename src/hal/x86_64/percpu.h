@@ -71,6 +71,13 @@ struct amd64_percpu {
 	 * off: the points go back on when control next returns to the user.
 	 */
 	unsigned debug_disarmed;
+
+	/*
+	 * Nonzero while the debug registers of this CPU hold the points of a
+	 * task.  It is what a switch looks at, as another CPU can change the
+	 * number of points a task has while the task still runs here.
+	 */
+	unsigned debug_points_loaded;
 };
 
 /* The SYSCALL entry reads these through GS at fixed offsets. */

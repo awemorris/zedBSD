@@ -115,6 +115,12 @@ mutate M19 $HDR 's/AMD64_DEBUG_STATUS_STEP     0x0000000000004000ULL/AMD64_DEBUG
 mutate M20 $HDR 's/AMD64_DEBUG_RFLAGS_TF       0x0000000000000100ULL/AMD64_DEBUG_RFLAGS_TF       0x0000000000000200ULL/'
 # M21: the status keeps the point bits and loses the others.
 mutate M21 $SRC 's/status & ~AMD64_DEBUG_STATUS_EVENTS;/status \& ~(AMD64_DEBUG_STATUS_EVENTS | 0x10000ULL);/'
+# M22: a switch does not look at the points this CPU holds.
+mutate M22 $SRC 's/\tif \(loaded != 0U\)\n\t\treturn 1;\n\n//'
+# M23: a switch does not look at the points of the arriving task.
+mutate M23 $SRC 's/\tif \(point_count != 0U\)\n\t\treturn 1;\n\n//'
+# M24: a switch never writes the debug registers.
+mutate M24 $SRC 's/(amd64_debug_switch_loads\(\n\tunsigned loaded,\n\tunsigned point_count\)\n\{\n)/$1\treturn 0;\n/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0
