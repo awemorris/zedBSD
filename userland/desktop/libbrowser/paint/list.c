@@ -577,7 +577,7 @@ static layout_unit list_background_length(const struct css_length *length, layou
 static layout_unit list_background_offset(const struct css_length *position, layout_unit room);
 static void list_clip_rect(struct list_walk *walk, const struct list_area *area);
 static void list_frame(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
-static void list_frame_none(struct list_walk *walk, const struct dom_element *element, uint64_t remote);
+static void list_frame_none(struct list_walk *walk, const struct layout_box *box, uint64_t remote);
 static int list_frame_canvas(const struct paint_frame *frame, layout_unit width, layout_unit height);
 static void list_frame_item(const struct paint_frame *frame, layout_unit x, layout_unit y, layout_unit width, layout_unit height, int layers_ok,
     size_t index, struct paint_item *item);
@@ -6406,7 +6406,7 @@ list_frame(
 			if (error != 0)
 				walk->error = error;
 			list_unclip(walk);
-			list_frame_none(walk, element, number);
+			list_frame_none(walk, box, number);
 			return;
 		}
 	}
@@ -6417,7 +6417,7 @@ list_frame(
 		return;
 	}
 	if (frame == NULL) {
-		list_frame_none(walk, element, 0);
+		list_frame_none(walk, box, 0);
 		return;
 	}
 	error = wb_vector_push(&walk->list->frames, &frame);
@@ -6461,11 +6461,15 @@ list_frame(
 	list_unclip(walk);
 }
 
-/* Notes an iframe that painted no document of the page's into the list, or one committed apart (remote: its number): a slot without a frame. */
+/*
+ * Notes an iframe (its box) that painted no document of the page's into the list, or one committed apart (remote: its
+ * number): a slot without a frame, with the size and zoom the frame was asked at, which it is asked at again
+ * (page_paint_reframe): a frame committed apart takes them for its viewport.
+ */
 static void
 list_frame_none(
 	struct list_walk *walk,
-	const struct dom_element *element,
+	const struct layout_box *box,
 	uint64_t remote)
 {
 	struct paint_frame_slot slot;
@@ -6474,7 +6478,10 @@ list_frame_none(
 	if (walk->error != 0)
 		return;
 	memset(&slot, 0, sizeof(slot));
-	slot.element = element;
+	slot.element = (const struct dom_element *)box->node;
+	slot.width = box->width;
+	slot.height = box->height;
+	slot.zoom = box->style->zoom_eff;
 	slot.first = walk->list->items.count;
 	slot.remote = remote;
 	error = wb_vector_push(&walk->list->slots, &slot);

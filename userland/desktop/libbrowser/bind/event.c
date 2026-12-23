@@ -82,6 +82,10 @@ static int event_composed_path(struct vm_realm *realm, vm_value this_value, cons
 static int event_bubbles(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_cancelable(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_default_prevented(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_return_value_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_return_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_cancel_bubble_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_cancel_bubble_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_is_trusted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_define_is_trusted(struct bind_window *window, struct vm_object *object);
 static int event_time_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -165,6 +169,8 @@ static const struct bind_attribute event_attributes[] = {
 	{ "composed", event_composed, NULL },
 	{ "defaultPrevented", event_default_prevented, NULL },
 	{ "timeStamp", event_time_stamp, NULL },
+	{ "returnValue", event_return_value_get, event_return_value_set },
+	{ "cancelBubble", event_cancel_bubble_get, event_cancel_bubble_set },
 	{ NULL, NULL, NULL }
 };
 
@@ -2048,8 +2054,12 @@ listeners_trace(
 	struct bind_listeners *listeners;
 	size_t index;
 
-	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
+	/* The realm the target was made in. */
 	listeners = (struct bind_listeners *)cell;
+	if (listeners->home != NULL && listeners->home->managed)
+		vm_heap_mark(heap, &listeners->home->cell);
+
+	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
 	for (index = 0; index < listeners->count; index++) {
 		VM_HEAP_VISIT_FIELD(heap, listeners->items[index].type);
 		vm_heap_visit_value(heap, &listeners->items[index].callback);
@@ -2151,6 +2161,10 @@ event_target_construct(
 	listeners = vm_heap_alloc(realm->heap, &listeners_type, sizeof(struct bind_listeners));
 	if (listeners == NULL)
 		return ENOMEM;
+
+	/* They keep the realm they are of. */
+	((struct bind_listeners *)listeners)->home = realm;
+	vm_heap_barrier(realm->heap, listeners, realm);
 
 	/* The object that holds them. */
 	listeners_root = listeners;
@@ -3216,6 +3230,112 @@ event_default_prevented(
 
 	/* Succeeded: the flag is reported. */
 	*result = vm_value_boolean(event->canceled);
+	return 0;
+}
+
+/* Reports false once the event is canceled (the old returnValue). */
+static int
+event_return_value_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the opposite of the canceled flag. */
+	*result = vm_value_boolean(!event->canceled);
+	return 0;
+}
+
+/* Cancels the event, as preventDefault does, when returnValue is set false; true changes nothing. */
+static int
+event_return_value_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int value;
+	int status;
+
+	/* The event. */
+	*result = VM_VALUE_UNDEFINED;
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Only false cancels, and only what can be canceled outside a passive listener. */
+	value = vm_to_boolean(js_argument(args, count, 0));
+	if (!value && event->cancelable && !event->passive_call)
+		event->canceled = 1;
+
+	/* Succeeded: the event is as the script asked. */
+	return 0;
+}
+
+/* Reports whether the event's propagation is stopped (the old cancelBubble). */
+static int
+event_cancel_bubble_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the stop flag is reported. */
+	*result = vm_value_boolean(event->stop);
+	return 0;
+}
+
+/* Stops propagation when cancelBubble is set true; false changes nothing. */
+static int
+event_cancel_bubble_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int value;
+	int status;
+
+	/* The event. */
+	*result = VM_VALUE_UNDEFINED;
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Only true stops. */
+	value = vm_to_boolean(js_argument(args, count, 0));
+	if (value)
+		event->stop = 1;
+
+	/* Succeeded: the event is as the script asked. */
 	return 0;
 }
 

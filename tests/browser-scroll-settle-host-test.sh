@@ -1,0 +1,277 @@
+#!/bin/sh
+# Checks that a scroll position past the end of what a box scrolls over (the box
+# grew, or its content shrank) comes back into the range when the page is laid
+# out (layout/scroll.c, page/geometry.c, page/frame-load.c), for elements, the
+# page and a frame, with one scroll and one scrollend event, that a place a
+# layout did not look at or whose content it skipped is kept, and that the
+# events of a very large box stop.  On the Linux host, no other site.
+# Last line: browser-scroll-settle-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-scroll-settle-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+work=${1:-$root/build/tmp/browser-scroll-settle}
+[ -x "$browser" ] || { echo "browser-scroll-settle-host-test: FAIL (build)"; exit 1; }
+mkdir -p "$work/pages" || exit 1
+server=
+
+# Stops the web server this script started (only its own process).
+cleanup() {
+	if [ -n "$server" ]; then
+		kill "$server" 2>/dev/null
+		wait "$server" 2>/dev/null
+	fi
+}
+trap cleanup EXIT
+
+# The elements: each case scrolls its box to a place, changes it, and reads.
+cat > "$work/pages/elements.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>
+.s{width:100px;height:100px;overflow:auto;position:relative;scrollbar-width:none}
+.c{width:400px;height:900px}
+</style><body><div id="host"></div><script>
+var host = document.getElementById('host'), cases = [], count = {};
+function make(name, css, inner) {
+	var s = document.createElement('div');
+	s.className = 's';
+	s.setAttribute('style', css || '');
+	s.innerHTML = inner || '<div class=c></div>';
+	host.appendChild(s);
+	s.c = s.firstElementChild;
+	s.n = name;
+	return s;
+}
+function at(s) { return s.scrollLeft + ',' + s.scrollTop; }
+function go(name, css, inner, x, y, change) { cases.push([make(name, css, inner), x, y, change]); }
+go('noread', '', '', 300, 800, function (s) { s.c.style.height = '300px'; s.c.style.height = '900px'; return at(s); });
+go('none', '', '', 300, 800, function (s) { s.style.display = 'none'; s.style.display = ''; return at(s); });
+go('grow', '', '', 300, 800, function (s) { s.style.width = s.style.height = '200px'; return at(s) + ' height ' + s.scrollHeight; });
+go('shrink', '', '', 300, 800, function (s) { s.c.style.width = '150px'; s.c.style.height = '300px'; return at(s); });
+go('rtl', 'direction:rtl', '', -300, 800, function (s) { s.style.width = s.style.height = '200px'; return at(s); });
+go('column-reverse', 'display:flex;flex-direction:column-reverse', '<div class=c style="flex:none"></div>', 100, -800,
+    function (s) { s.style.height = '200px'; return at(s); });
+go('nested', '', '<div class=s style="width:150px;height:900px"><div class=c style="height:2000px"></div></div>', 0, 800, function (s) {
+	s.c.scrollTop = 1100;
+	s.c.style.height = '1200px';
+	var first = at(s.c);
+	s.c.style.height = '300px';
+	return first + ' then ' + at(s.c) + ' in ' + at(s);
+});
+
+// A child moved off its place in the flow leaves the room it takes there to scroll over (only in a box that scrolls).
+function sized(s) { var place = at(s); return place + ' of ' + s.scrollWidth + 'x' + s.scrollHeight; }
+go('translated', '', '', 300, 800, function (s) { s.c.style.transform = 'translate(-250px,-600px)'; return sized(s); });
+go('relative', '', '', 300, 800, function (s) { s.c.style.cssText = 'position:relative;left:-250px;top:-600px'; return sized(s); });
+go('sticky', '', '<div class=c></div><div style="position:sticky;bottom:0;height:50px"></div>', 0, 0, sized);
+go('visible', 'overflow:visible', '<div class=c style="position:relative;left:-250px;top:-600px"></div>', 0, 0, sized);
+
+// A textarea scrolls the lines of its value, which are no boxes: its place is not taken away.
+var area = document.createElement('textarea');
+area.style.cssText = 'width:100px;height:60px;border:0;padding:0;line-height:20px;font-size:16px;resize:none';
+area.value = 'a\n'.repeat(29) + 'a';
+host.appendChild(area);
+
+// A box grown with nothing read: its events tell the place was taken back.
+var told = make('events', '', ''), scrolls = 0, ends = 0;
+told.addEventListener('scroll', function () { scrolls++; });
+told.addEventListener('scrollend', function () { ends++; });
+
+cases.forEach(function (a) { a[0].scrollLeft = a[1]; a[0].scrollTop = a[2]; });
+told.scrollLeft = 300;
+told.scrollTop = 800;
+area.scrollTop = 500;
+setTimeout(function () {
+	scrolls = ends = 0;
+	cases.forEach(function (a) { console.log('EL ' + a[0].n + ' ' + a[3](a[0])); });
+	area.style.height = '200px';
+	console.log('EL textarea ' + area.scrollTop);
+	told.style.width = told.style.height = '200px';
+	setTimeout(function () {
+		console.log('EL events ' + at(told) + ' scroll ' + scrolls + ' scrollend ' + ends);
+	}, 600);
+}, 500);
+</script>
+PAGE
+
+# The page's own scroll, read after the document shrank: the end of what it scrolls over now.
+cat > "$work/pages/page.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>html,body{margin:0}</style>
+<body><div id="c" style="width:4000px;height:5000px"></div><script>
+var c = document.getElementById('c'), events = 0;
+addEventListener('scroll', function () { events++; });
+function range(e) { return (e.scrollWidth - e.clientWidth) + ',' + (e.scrollHeight - e.clientHeight); }
+scrollTo(3000, 4000);
+setTimeout(function () {
+	events = 0;
+	c.style.width = '2000px';
+	c.style.height = '3000px';
+	var at = scrollX + ',' + scrollY;
+	var end = range(document.documentElement);
+	setTimeout(function () {
+		console.log('PAGE ' + (at === end ? 'at the end' : at + ' not ' + end) + ' scroll ' + events);
+	}, 500);
+}, 500);
+</script>
+PAGE
+
+# A frame of the same site: its document's scroll and an element's, read after the frame grew and they shrank.
+cat > "$work/pages/frame.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><body><iframe id="f" style="width:100px;height:100px;border:0"
+ srcdoc="<style>html,body{margin:0}.s{position:absolute;left:0;top:0;width:100px;height:100px;overflow:auto;scrollbar-width:none}</style><div class=s id=s><div style='width:400px;height:900px'></div></div><div style='width:400px;height:900px'></div>"></iframe>
+<script>
+var f = document.getElementById('f');
+setTimeout(function () {
+	var w = f.contentWindow, s = w.document.getElementById('s'), events = 0;
+	w.scrollTo(300, 800);
+	s.scrollLeft = 300;
+	s.scrollTop = 800;
+	s.addEventListener('scroll', function () { events++; });
+	setTimeout(function () {
+		events = 0;
+		f.style.width = f.style.height = '200px';
+		s.style.width = s.style.height = '200px';
+		var at = w.scrollX + ',' + w.scrollY, root = w.document.documentElement;
+		var end = (root.scrollWidth - root.clientWidth) + ',' + (root.scrollHeight - root.clientHeight);
+		var box = s.scrollLeft + ',' + s.scrollTop;
+		setTimeout(function () {
+			console.log('FRAME ' + (at === end ? 'at the end' : at + ' not ' + end) + ' element ' + box + ' scroll ' + events);
+		}, 600);
+	}, 500);
+}, 500);
+</script>
+PAGE
+
+# A scroller whose content is skipped for a while (far from the view, or hidden) keeps its place.
+cat > "$work/pages/skipped.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}
+.s{width:100px;height:100px;overflow:auto;scrollbar-width:none}
+.c{width:400px;height:900px}
+</style><body><div class="s" id="far" style="content-visibility:auto"><div class=c></div></div>
+<div class="s" id="hid"><div class=c></div></div><div style="height:20000px"></div><script>
+var far = document.getElementById('far'), hid = document.getElementById('hid');
+function at(s) { return s.scrollLeft + ',' + s.scrollTop; }
+setTimeout(function () {
+	far.scrollTo(300, 800);
+	hid.scrollTo(300, 800);
+	setTimeout(function () {
+		scrollTo(0, 15000);
+		hid.style.contentVisibility = 'hidden';
+		setTimeout(function () {
+			scrollTo(0, 0);
+			hid.style.contentVisibility = '';
+			setTimeout(function () {
+				console.log('SKIP far ' + at(far) + ' hidden ' + at(hid));
+			}, 500);
+		}, 500);
+	}, 300);
+}, 300);
+</script>
+PAGE
+
+# Very large boxes whose handlers go back to the end: the place written back and the script's end settle.
+cat > "$work/pages/large.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}
+.s{width:73.7px;height:81.3px;overflow:auto;scrollbar-width:none}
+</style><body><div id="host"></div><script>
+var host = document.getElementById('host'), boxes = [];
+[400000.3, 412345.7, 523456.1, 1234567.9, 2345678.3, 3456789.7, 4567890.1, 5678901.9].forEach(function (size) {
+	var s = document.createElement('div'), c = document.createElement('div'), b = {s: s, n: 0};
+	s.className = 's';
+	c.style.width = c.style.height = size + 'px';
+	s.appendChild(c);
+	host.appendChild(s);
+	s.addEventListener('scroll', function () { b.n++; s.scrollTop = 1e9; s.scrollLeft = 1e9; });
+	boxes.push(b);
+});
+setTimeout(function () {
+	boxes.forEach(function (b) { b.s.scrollTop = 1e9; b.s.scrollLeft = 1e9; });
+	setTimeout(function () {
+		var seen = boxes.map(function (b) { return b.n; });
+		setTimeout(function () {
+			var still = boxes.filter(function (b, i) { return b.n !== seen[i]; }).length;
+			console.log('LARGE still firing ' + still);
+		}, 500);
+	}, 1000);
+}, 300);
+</script>
+PAGE
+
+# A box in a frame grown with nothing read: the painting of the frame takes its place back and tells it.
+cat > "$work/pages/paint.html" <<'PAGE'
+<!DOCTYPE html><meta charset="utf-8"><body><iframe id="f" style="width:200px;height:200px;border:0"
+ srcdoc="<style>html,body{margin:0}.s{width:100px;height:100px;overflow:auto;scrollbar-width:none}</style><div class=s id=s><div style='width:400px;height:900px'></div></div>"></iframe>
+<script>
+var f = document.getElementById('f');
+setTimeout(function () {
+	var s = f.contentWindow.document.getElementById('s'), scrolls = 0, ends = 0;
+	s.scrollLeft = 300;
+	s.scrollTop = 800;
+	setTimeout(function () {
+		s.addEventListener('scroll', function () { scrolls++; });
+		s.addEventListener('scrollend', function () { ends++; });
+		s.style.width = s.style.height = '200px';
+		setTimeout(function () {
+			var told = 'scroll ' + scrolls + ' scrollend ' + ends;
+			console.log('PAINT ' + told + ' at ' + s.scrollLeft + ',' + s.scrollTop);
+		}, 800);
+	}, 500);
+}, 500);
+</script>
+PAGE
+
+# The server, on a port of the system's choice (a port a run before left is taken away first).
+: > "$work/port"
+/usr/bin/python3 -I - "$work/pages" > "$work/port" 2> "$work/server.log" <<'PY' &
+import functools, http.server, sys
+
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+PY
+server=$!
+tries=0
+while [ ! -s "$work/port" ] && [ "$tries" -lt 100 ]; do
+	sleep 0.1
+	tries=$((tries + 1))
+done
+port=$(cat "$work/port")
+[ -n "$port" ] || { echo "browser-scroll-settle-host-test: FAIL (server)"; exit 1; }
+
+# The lines each page must print.
+cat > "$work/expected" <<'LINES'
+EL noread 300,800
+EL none 300,800
+EL grow 200,700 height 900
+EL shrink 50,200
+EL rtl -200,700
+EL column-reverse 100,-700
+EL nested 0,800 then 0,800 in 0,200
+EL translated 300,800 of 400x900
+EL relative 300,800 of 400x900
+EL sticky 0,0 of 400x950
+EL visible 0,0 of 150x300
+EL textarea 500
+EL events 200,700 scroll 1 scrollend 1
+PAGE at the end scroll 1
+FRAME at the end element 200,700 scroll 1
+SKIP far 300,800 hidden 300,800
+LARGE still firing 0
+PAINT scroll 1 scrollend 1 at 200,700
+LINES
+
+# Each page, run by the browser, and its lines in the order printed.
+: > "$work/got"
+for page in elements page frame skipped large paint; do
+	timeout 60 "$browser" --run --threads --settle-ms=4000 --width=800 --height=600 "http://127.0.0.1:$port/$page.html" > "$work/$page.out" 2>&1
+	grep -o '\(EL\|PAGE\|FRAME\|SKIP\|LARGE\|PAINT\) .*' "$work/$page.out" >> "$work/got"
+done
+
+if diff "$work/expected" "$work/got"; then
+	echo "browser-scroll-settle-host-test: PASS"
+	exit 0
+fi
+echo "browser-scroll-settle-host-test: FAIL"
+exit 1

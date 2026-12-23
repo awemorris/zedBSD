@@ -67,12 +67,17 @@
  * as the preedit), enter commits what is shown, delete takes back the
  * conversion or the last kana.  Any other character, key or tool, a key of
  * the keyboard, the focus moving, another face or the panel's closing
- * commits the reading first; a field that goes takes it with it.  A secret
- * field (a password, a PIN, hidden or sensitive text) keeps no reading:
- * its kana are committed one by one.  While the flick panel is open the
- * input method's language follows its face: the kana face composes, the
- * alpha face is direct input, the number face keeps it (its band's button
- * turns it on, full width, or off).
+ * commits the reading first; a field that goes takes it with it.  While the
+ * flick panel is open the input method's language follows its face: the
+ * kana face composes, the alpha face is direct input, the number face keeps
+ * it (its band's button turns it on, full width, or off).
+ *
+ * A secret field (a password, a PIN, hidden or sensitive text, the network
+ * menu's passphrase) is typed with keys only: no kana can reach it, so the
+ * flick panel opens on the alpha face (the number face for a PIN) and its
+ * face key passes over the kana face, the input method's language is left as
+ * it is, no reading is kept, and the candidates', history and emoji tabs are
+ * faint.  The edit tools' paste stays.
  *
  * The same swipe again closes the panel it opened; the other corner's
  * swipe changes panels; the panel's close key closes it, and so does a
@@ -117,8 +122,8 @@
  * kwl_text_input_deliver of ime.h).  A field without a text input cannot
  * take such a character, nor can one the input method is composing in;
  * the keyboard then says so in the log and sends nothing.  The voice key
- * replaces the reading's last kana by its next form (in a secret field,
- * the kana sent last: the text input deletes it and commits the other);
+ * replaces the reading's last kana by its next form (without a reading, the
+ * kana committed last: the text input deletes it and commits the other);
  * a/A is the alpha face's Shift, as the QWERTY panel's.
  */
 
@@ -128,7 +133,9 @@
 #include "ime.h"
 #include "keyboard.h"
 #include "menu.h"
+#include "titlebar.h"
 #include "userland/desktop/portable.h"
+#include "userland/desktop/typed-log.h"
 
 #include <keiland/keiland.h>
 #include <math.h>
@@ -568,11 +575,12 @@ struct keyboard_state {
 	struct kwl_object *restore_focus;
 
 	/*
-	 * The field the faces follow (q893): the purpose of the text input
-	 * served when the faces last followed it (0, a text field's, when none
-	 * is served), its kind (KWL_FIELD_*), the QWERTY face that kind opens
-	 * on (the symbols' key goes back to it), and the flick face the user
-	 * last had in a text field, which the next text field gets back.
+	 * The field the faces follow: the purpose of the focused field
+	 * when the faces last followed it (0, a text field's, when it has none,
+	 * a password's while the network menu's passphrase is typed), its kind
+	 * (KWL_FIELD_*; a password's or a PIN's is secret), the QWERTY face that
+	 * kind opens on (the symbols' key goes back to it), and the flick face
+	 * the user last had in a text field, which the next text field gets back.
 	 */
 	uint32_t field_purpose;
 	unsigned field_kind;
@@ -722,8 +730,10 @@ static void keyboard_reading_end(struct kwl_server *server, const char *why);
 static void keyboard_reading_predict(struct kwl_server *server);
 static int keyboard_hiragana(const char *text);
 static int keyboard_secret(const struct kwl_text_input *input);
+static int keyboard_private(void);
 static void keyboard_press_begins(struct kwl_server *server);
 static int keyboard_detailed(struct kwl_server *server);
+static const char *keyboard_said_place(struct kwl_server *server, char *place, int32_t x, int32_t y);
 static void keyboard_say(struct kwl_server *server, const char *format, ...) PORTABLE_PRINTF(2, 3);
 static void keyboard_candidate_rect(struct kwl_server *server, unsigned slot, int32_t *rect);
 static int keyboard_candidate_at(struct kwl_server *server, int32_t x, int32_t y, unsigned *slot);
@@ -863,7 +873,6 @@ kwl_keyboard_touch_down(
 {
 	char place[KWL_SECRET_PLACE];
 	const char *at;
-	int detailed;
 	int rolled;
 	int taken;
 
@@ -889,8 +898,7 @@ kwl_keyboard_touch_down(
 	}
 
 	/* Succeeded: said for the tests. */
-	detailed = keyboard_detailed(server);
-	at = kwl_secret_place(place, !detailed, x, y);
+	at = keyboard_said_place(server, place, x, y);
 	keyboard_say(server, "KWL OSK touch down id=%u%s taken=%d rollover=%d\n", id, at, taken, rolled);
 	return taken;
 }
@@ -943,7 +951,6 @@ kwl_keyboard_touch_up(
 {
 	char place[KWL_SECRET_PLACE];
 	const char *at;
-	int detailed;
 	int acted;
 
 	/* A finger that does not hold the press. */
@@ -957,8 +964,7 @@ kwl_keyboard_touch_up(
 	/* The press is no finger's now. */
 	if (keyboard.touch_owner == id + 1U)
 		keyboard.touch_owner = 0U;
-	detailed = keyboard_detailed(server);
-	at = kwl_secret_place(place, !detailed, x, y);
+	at = keyboard_said_place(server, place, x, y);
 	keyboard_say(server, "KWL OSK touch up id=%u%s acted=%d\n", id, at, acted);
 	return 1;
 }
@@ -1127,7 +1133,7 @@ kwl_keyboard_tick(
 	if (keyboard.reading[0] != '\0' && input != keyboard.reading_input)
 		keyboard_reading_end(server, "field");
 
-	/* The faces follow the kind of the field served (q893), open or not. */
+	/* The faces follow the kind of the field served, open or not. */
 	keyboard_follow_field(server);
 
 	/* A panel App Home or Wiseview put away comes back when they are gone (BUG-229). */
@@ -1451,7 +1457,6 @@ keyboard_contact_begin(
 	int open;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
-	int detailed;
 
 	/* The login and lock screens, App Home and Wiseview have no keyboard. */
 	if (server->greeter || server->locked)
@@ -1506,8 +1511,7 @@ keyboard_contact_begin(
 
 	/* Succeeded: the contact is the keyboard's. */
 	keyboard_press_begins(server);
-	detailed = keyboard_detailed(server);
-	at = kwl_secret_place(place, !detailed, x, y);
+	at = keyboard_said_place(server, place, x, y);
 	keyboard_say(server, "KWL OSK press corner=%s source=%s%s\n", keyboard_kind_name(corner), keyboard_source_name(server->shell_source), at);
 	return 1;
 }
@@ -1947,7 +1951,6 @@ keyboard_panel_button(
 	int found;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
-	int detailed;
 
 	/* The release of a press the panel took: a key held acts, the close key closes. */
 	(void)button;
@@ -2111,8 +2114,7 @@ keyboard_panel_button(
 		inside = keyboard_contains(close, server->pointer_x, server->pointer_y);
 		if (inside) {
 			keyboard_hand_point(server, server->pointer_x, server->pointer_y, 1);
-			detailed = keyboard_detailed(server);
-			at = kwl_secret_place(place, !detailed, server->pointer_x, server->pointer_y);
+			at = keyboard_said_place(server, place, server->pointer_x, server->pointer_y);
 			keyboard_say(server, "KWL OSK hand stroke-begin%s\n", at);
 			return 1;
 		}
@@ -2143,8 +2145,7 @@ keyboard_panel_button(
 	}
 
 	/* Succeeded: the press is the panel's. */
-	detailed = keyboard_detailed(server);
-	at = kwl_secret_place(place, !detailed, server->pointer_x, server->pointer_y);
+	at = keyboard_said_place(server, place, server->pointer_x, server->pointer_y);
 	keyboard_say(server, "KWL OSK panel-press%s key=%d\n", at, found);
 	return 1;
 }
@@ -2568,6 +2569,9 @@ keyboard_key_release(
 	int taken;
 	int sent;
 	int detailed;
+	int hidden;
+	unsigned next;
+	int logged;
 
 	/* The key and the flick's direction. */
 	keyboard.key_active = 0;
@@ -2585,8 +2589,11 @@ keyboard_key_release(
 	newline = strcmp(shown, "\n");
 	if (newline == 0)
 		shown = "\\n";
+
+	/* Which key and what it gives, only when the typed texts are asked for too: they are what was typed. */
 	detailed = keyboard_detailed(server);
-	if (detailed) {
+	logged = typed_log_shown();
+	if (detailed && logged) {
 		printf("KWL OSK key face=%s row=%u column=%u dir=%s action=%u text=%s\n", kwl_flick_face_name(keyboard.face), keyboard.key_row, keyboard.key_column, kwl_flick_direction_name(direction), key->action, shown);
 	} else {
 		keyboard_say(server, "KWL OSK key face=%s action=%u\n", kwl_flick_face_name(keyboard.face), key->action);
@@ -2595,8 +2602,14 @@ keyboard_key_release(
 	/* What the key does. */
 	switch (key->action) {
 	case KWL_FLICK_FACE:
-		/* The next face (the reading committed, the input method's language following). */
-		keyboard_face_set(server, kwl_flick_face_next(keyboard.face));
+		/* The next face, but the kana face in a secret field: its kana would be refused. */
+		next = kwl_flick_face_next(keyboard.face);
+		hidden = keyboard_private();
+		if (hidden && next == KWL_FLICK_KANA)
+			next = kwl_flick_face_next(next);
+
+		/* Shown (the reading committed, the input method's language following). */
+		keyboard_face_set(server, next);
 		keyboard_say(server, "KWL OSK face name=%s\n", kwl_flick_face_name(keyboard.face));
 		break;
 	case KWL_FLICK_BACKSPACE:
@@ -2776,6 +2789,12 @@ keyboard_face_ime(
 {
 	int error;
 	int on;
+	int hidden;
+
+	/* A secret field leaves the language as it is: what is typed there does not reach the input method. */
+	hidden = keyboard_private();
+	if (hidden)
+		return;
 
 	/* The number face keeps it. */
 	if (keyboard.face == KWL_FLICK_NUMBER)
@@ -3042,11 +3061,13 @@ keyboard_send_key(
 	uint32_t used;
 	uint32_t time;
 	int detailed;
+	int logged;
 
 	/* Without a focused application the key reaches nobody. */
 	if (server->focus == NULL) {
 		detailed = keyboard_detailed(server);
-		if (detailed) {
+		logged = typed_log_shown();
+		if (detailed && logged) {
 			printf("KWL OSK refused reason=no-focus code=%u\n", code);
 		} else {
 			keyboard_say(server, "KWL OSK refused reason=no-focus\n");
@@ -3079,7 +3100,8 @@ keyboard_send_key(
 
 	/* Succeeded: the key was sent (and its latency measured). */
 	detailed = keyboard_detailed(server);
-	if (detailed) {
+	logged = typed_log_shown();
+	if (detailed && logged) {
 		printf("KWL OSK send via=key code=%u shift=%d held=%u\n", code, shift, used);
 	} else {
 		keyboard_say(server, "KWL OSK send via=key shift=%d held=%u\n", shift, used);
@@ -3105,16 +3127,23 @@ keyboard_key_event(
 {
 	int taken;
 	int detailed;
+	int secret;
+	int logged;
 
 	/* The QWERTY panel's key: the input method's first (a release goes where its press went). */
 	if (keyboard.open == PANEL_QWERTY) {
 		taken = kwl_ime_key_early(server, time, code, state);
 		if (taken)
 			return;
-		taken = kwl_ime_key_grab(server, time, code, state, 0);
+
+		/* A secret field's key is never composed: the Wi-Fi passphrase's would go to the input method of the window under its menu. */
+		secret = keyboard_private();
+		if (!secret)
+			taken = kwl_ime_key_grab(server, time, code, state, 0);
 		if (taken) {
 			detailed = keyboard_detailed(server);
-			if (detailed) {
+			logged = typed_log_shown();
+			if (detailed && logged) {
 				printf("KWL OSK send via=ime code=%u\n", code);
 			} else {
 				keyboard_say(server, "KWL OSK send via=ime\n");
@@ -3136,7 +3165,9 @@ keyboard_key_event(
 /*
  * Commits a text to the focused field's text input, deleting some bytes
  * before the cursor first (the voice key's replacement).  A field without
- * a text input, or one the input method is composing in, takes nothing.
+ * a text input, or one the input method is composing in, takes nothing;
+ * neither does a secret field, whose text is typed as keys (under the
+ * Wi-Fi menu's passphrase field the text input is the window's behind).
  * Returns 1 when the text was committed.
  */
 static int
@@ -3147,13 +3178,24 @@ keyboard_send_commit(
 {
 	struct kwl_text_input *input;
 	int detailed;
+	int secret;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+
+	/* A secret is never committed. */
+	secret = keyboard_private();
+	if (secret) {
+		keyboard_say(server, "KWL OSK refused reason=secret\n");
+		return 0;
+	}
 
 	/* The focused field's text input. */
 	input = kwl_text_input_current(server);
 	if (input == NULL) {
 		detailed = keyboard_detailed(server);
 		if (detailed) {
-			printf("KWL OSK refused reason=no-text-input text=%s\n", text);
+			said = typed_log_text(room, text);
+			printf("KWL OSK refused reason=no-text-input text=%s\n", said);
 		} else {
 			keyboard_say(server, "KWL OSK refused reason=no-text-input\n");
 		}
@@ -3164,7 +3206,8 @@ keyboard_send_commit(
 	if (server->ime != NULL && server->ime->composing) {
 		detailed = keyboard_detailed(server);
 		if (detailed) {
-			printf("KWL OSK refused reason=composing text=%s\n", text);
+			said = typed_log_text(room, text);
+			printf("KWL OSK refused reason=composing text=%s\n", said);
 		} else {
 			keyboard_say(server, "KWL OSK refused reason=composing\n");
 		}
@@ -3177,7 +3220,8 @@ keyboard_send_commit(
 	/* Succeeded: the field has the text (and its latency is measured). */
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		printf("KWL OSK send via=commit text=%s before=%u\n", text, before);
+		said = typed_log_text(room, text);
+		printf("KWL OSK send via=commit text=%s before=%u\n", said, before);
 	} else {
 		keyboard_say(server, "KWL OSK send via=commit before=%u\n", before);
 	}
@@ -3187,8 +3231,7 @@ keyboard_send_commit(
 
 /*
  * Replaces the reading's last kana by its next voiced, half-voiced or small
- * form; without a reading (a secret field, whose kana are committed one by
- * one), the last kana committed.
+ * form; without a reading, the last kana committed.
  */
 static void
 keyboard_voice(
@@ -3393,6 +3436,7 @@ keyboard_qwerty_release(
 	const char *text;
 	int sent;
 	int detailed;
+	int logged;
 
 	/* The key. */
 	keyboard.key_active = 0;
@@ -3401,12 +3445,19 @@ keyboard_qwerty_release(
 	if (key == NULL)
 		return;
 
-	/* The log line the tests read, with the time (the rate of typing). */
+	/*
+	 * The log line the tests read.  The time (the rate of typing) is said
+	 * only with --log-frames, and which key only when the typed texts are
+	 * asked for too.
+	 */
 	detailed = keyboard_detailed(server);
-	if (detailed) {
+	logged = typed_log_shown();
+	if (detailed && logged) {
 		printf("KWL OSK qkey face=%s row=%u index=%u label=%s shift=%u ms=%llu\n", kwl_qwerty_face_name(keyboard.qface), keyboard.key_row, keyboard.key_column, key->label, keyboard.shift, (unsigned long long)kwl_milliseconds());
+	} else if (detailed) {
+		printf("KWL OSK qkey face=%s shift=%u ms=%llu\n", kwl_qwerty_face_name(keyboard.qface), keyboard.shift, (unsigned long long)kwl_milliseconds());
 	} else {
-		keyboard_say(server, "KWL OSK qkey face=%s shift=%u ms=%llu\n", kwl_qwerty_face_name(keyboard.qface), keyboard.shift, (unsigned long long)kwl_milliseconds());
+		keyboard_say(server, "KWL OSK qkey face=%s shift=%u\n", kwl_qwerty_face_name(keyboard.qface), keyboard.shift);
 	}
 
 	/* What the key does. */
@@ -3510,28 +3561,42 @@ keyboard_qwerty_log(
 }
 
 /*
- * Follows the kind of the field the text input serves (q893): a field of
- * digits gets the digits' faces, an email or a web address the letters
- * with its sign, and a text field the faces the user chose; nothing served
- * counts as a text field.  A key held keeps the faces until it is let go.
+ * Follows the kind of the focused field: a field of digits or a PIN
+ * gets the digits' faces, an email or a web address the letters with its
+ * sign, a password the letters, and a text field the faces the user chose; a
+ * field without a text input counts as a text field.  A secret field takes
+ * no candidates, history or emoji.  A key held keeps the faces until it is
+ * let go.
  */
 static void
 keyboard_follow_field(
 	struct kwl_server *server)
 {
-	struct kwl_text_input *input;
+	struct kwl_object *titlebar;
 	uint32_t purpose;
 	unsigned kind;
+	unsigned face;
+	int network;
+	int hidden_before;
+	int hidden_after;
 
 	/* A key held is looked up again on its face when it is let go. */
 	if (keyboard.key_active)
 		return;
 
-	/* The served field's purpose (none is a text field's). */
-	input = kwl_text_input_current(server);
-	purpose = 0;
-	if (input != NULL)
-		purpose = input->purpose;
+	/* The focused field's purpose (none is a text field's), a secret field's too. */
+	purpose = kwl_text_input_purpose(server);
+
+	/* While the window bar's own field has the keyboard, the application's secret field does not take it. */
+	kind = kwl_field_kind(purpose);
+	titlebar = kwl_titlebar_field_surface(server);
+	if (titlebar != NULL && (kind == KWL_FIELD_PASSWORD || kind == KWL_FIELD_PIN))
+		purpose = 0;
+
+	/* The network menu's passphrase field is the compositor's own secret field. */
+	network = kwl_network_secret();
+	if (network)
+		purpose = KEYBOARD_PURPOSE_PASSWORD;
 
 	/* Nothing to follow while the purpose stays. */
 	if (purpose == keyboard.field_purpose)
@@ -3546,10 +3611,27 @@ keyboard_follow_field(
 	/* The flick face the user had in a text field is kept for the next one. */
 	if (keyboard.field_kind == KWL_FIELD_TEXT)
 		keyboard.flick_chosen = keyboard.face;
+	hidden_before = keyboard_private();
 	keyboard.field_kind = kind;
+	hidden_after = keyboard_private();
+
+	/* A secret field takes no candidates, history or emoji: the edit tools come up in their place. */
+	if (hidden_after) {
+		keyboard.tools_face = KEYBOARD_FACE_EDIT;
+		keyboard.history_active = 0;
+		keyboard.candidate_active = 0;
+		keyboard.emoji_active = 0;
+	}
 
 	/* The faces for the kind (the input method's language following the flick face); Shift goes. */
+	face = keyboard.face;
 	keyboard_face_set(server, kwl_field_flick_face(kind, keyboard.flick_chosen));
+
+	/* Leaving a secret field, the language of the face, not chosen meanwhile, is chosen (a new face has chosen it). */
+	if (hidden_before && !hidden_after && keyboard.open == PANEL_FLICK && keyboard.face == face)
+		keyboard_face_ime(server);
+
+	/* The QWERTY panel's face for the kind. */
 	keyboard.field_qface = kwl_field_qwerty_face(kind);
 	keyboard.qface = keyboard.field_qface;
 	keyboard.shift = KEYBOARD_SHIFT_OFF;
@@ -3950,13 +4032,15 @@ keyboard_hand_key_release(
 	unsigned key;
 	int sent;
 	int detailed;
+	int logged;
 
 	/* The key. */
 	keyboard.hand_key_active = 0;
 	key = keyboard.hand_key;
 	server->dirty = 1;
 	detailed = keyboard_detailed(server);
-	if (detailed) {
+	logged = typed_log_shown();
+	if (detailed && logged) {
 		printf("KWL OSK hand key=%u\n", key);
 	} else {
 		keyboard_say(server, "KWL OSK hand key\n");
@@ -4038,6 +4122,8 @@ keyboard_hand_show(
 	const char *first;
 	int32_t bounds[4];
 	int detailed;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The candidates in the next frame. */
 	server->dirty = 1;
@@ -4049,7 +4135,11 @@ keyboard_hand_show(
 		first = keyboard.result.candidates[0];
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		printf("KWL OSK hand recognize strokes=%u points=%u box=%d,%d,%d,%d candidates=%u first=%s note=%s\n", ink->count, kwl_hand_points(ink), bounds[0], bounds[1], bounds[2], bounds[3], keyboard.result.count, first, keyboard.result.note);
+		/* The first candidate, when there is one, only when the typed texts are asked for. */
+		said = first;
+		if (keyboard.result.count > 0U)
+			said = typed_log_text(room, first);
+		printf("KWL OSK hand recognize strokes=%u points=%u box=%d,%d,%d,%d candidates=%u first=%s note=%s\n", ink->count, kwl_hand_points(ink), bounds[0], bounds[1], bounds[2], bounds[3], keyboard.result.count, said, keyboard.result.note);
 	} else {
 		keyboard_say(server, "KWL OSK hand recognize strokes=%u points=%u candidates=%u note=%s\n", ink->count, kwl_hand_points(ink), keyboard.result.count, keyboard.result.note);
 	}
@@ -4689,8 +4779,8 @@ keyboard_tool_at(
 }
 
 /*
- * Tells whether a tool can do something now: a tab always; an edit
- * operation only when the focused window can do it
+ * Tells whether a tool can do something now: a tab unless the field is
+ * secret; an edit operation only when the focused window can do it
  * (enabled, the bits kwl_edit_state gave; state is its answer, -1 without
  * a focused window).
  */
@@ -4702,13 +4792,17 @@ keyboard_tool_enabled(
 	int state)
 {
 	unsigned action;
+	int hidden;
 
-	/* The tabs can always be chosen. */
+	/* The tabs can always be chosen, but in a secret field. */
 	(void)server;
 	switch (keyboard_tools[index].kind) {
 	case TOOL_TAB_CANDIDATES:
 	case TOOL_TAB_HISTORY:
 	case TOOL_TAB_EMOJI:
+		hidden = keyboard_private();
+		if (hidden)
+			return 0;
 		return 1;
 	case TOOL_UNDO:
 		action = KWL_EDIT_UNDO;
@@ -4755,11 +4849,20 @@ keyboard_tool_release(
 	const struct keyboard_tool *tool;
 	int error;
 	int detailed;
+	int hidden;
 
 	/* The tool. */
 	keyboard.tool_active = 0;
 	server->dirty = 1;
 	tool = &keyboard_tools[keyboard.tool];
+
+	/* A secret field takes no candidates, history or emoji. */
+	hidden = keyboard_private();
+	if (hidden &&
+	    (tool->kind == TOOL_TAB_CANDIDATES ||
+	     tool->kind == TOOL_TAB_HISTORY ||
+	     tool->kind == TOOL_TAB_EMOJI))
+		return;
 	detailed = keyboard_detailed(server);
 	if (detailed) {
 		printf("KWL OSK tool label=%s\n", tool->label);
@@ -4880,6 +4983,14 @@ keyboard_tool_edit(
 	unsigned action)
 {
 	int error;
+	int network;
+
+	/* The Wi-Fi menu's passphrase field is the compositor's own: an edit would reach the window under it (a paste would put the clipboard there). */
+	network = kwl_network_secret();
+	if (network) {
+		keyboard_say(server, "KWL OSK tool edit refused reason=network\n");
+		return;
+	}
 
 	/* The operation, and the log line the tests read. */
 	error = kwl_edit_action(server, action);
@@ -5223,6 +5334,8 @@ keyboard_emoji_release(
 	const char *text;
 	int sent;
 	int detailed;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The place is let go. */
 	keyboard.emoji_active = 0;
@@ -5246,7 +5359,8 @@ keyboard_emoji_release(
 	sent = keyboard_send_commit(server, text, 0U);
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		printf("KWL OSK emoji commit sent=%d text=%s\n", sent, text);
+		said = typed_log_text(room, text);
+		printf("KWL OSK emoji commit sent=%d text=%s\n", sent, said);
 	} else {
 		keyboard_say(server, "KWL OSK emoji commit sent=%d\n", sent);
 	}
@@ -5423,6 +5537,10 @@ kwl_keyboard_predictions(
 	size_t word;
 	size_t reading;
 	int detailed;
+	char reading_room[TYPED_LOG_ROOM];
+	char first_room[TYPED_LOG_ROOM];
+	const char *said_reading;
+	const char *said_first;
 
 	/* Only the answer to the latest reading. */
 	if (serial != keyboard.predict_serial || keyboard.reading[0] == '\0') {
@@ -5472,7 +5590,11 @@ kwl_keyboard_predictions(
 		first = keyboard.predictions[0];
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		printf("KWL OSK predictions serial=%u reading=%s count=%u first=%s\n", serial, keyboard.reading, keyboard.prediction_count, first);
+		said_reading = typed_log_text(reading_room, keyboard.reading);
+		said_first = first;
+		if (keyboard.prediction_count != 0U)
+			said_first = typed_log_text(first_room, first);
+		printf("KWL OSK predictions serial=%u reading=%s count=%u first=%s\n", serial, said_reading, keyboard.prediction_count, said_first);
 	} else {
 		keyboard_say(server, "KWL OSK predictions serial=%u count=%u\n", serial, keyboard.prediction_count);
 	}
@@ -5551,6 +5673,8 @@ keyboard_reading_show(
 	const char *shown;
 	size_t length;
 	int detailed;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Only in the field the reading is typed into, while it has the keyboard. */
 	input = kwl_text_input_current(server);
@@ -5567,7 +5691,8 @@ keyboard_reading_show(
 	/* The log line the tests read (and the key's latency). */
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		printf("KWL OSK preedit text=%s\n", shown);
+		said = typed_log_text(room, shown);
+		printf("KWL OSK preedit text=%s\n", said);
 	} else {
 		keyboard_say(server, "KWL OSK preedit\n");
 	}
@@ -5588,6 +5713,8 @@ keyboard_reading_commit(
 	char text[KEYBOARD_PREDICTION_TEXT];
 	char reading[KEYBOARD_PREDICTION_TEXT];
 	int detailed;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* No reading: nothing to commit (a stale prediction goes). */
 	if (keyboard.reading[0] == '\0') {
@@ -5607,7 +5734,8 @@ keyboard_reading_commit(
 	if (keyboard.reading_input == NULL) {
 		detailed = keyboard_detailed(server);
 		if (detailed) {
-			printf("KWL OSK reading dropped reason=%s text=%s\n", why, text);
+			said = typed_log_text(room, text);
+			printf("KWL OSK reading dropped reason=%s text=%s\n", why, said);
 		} else {
 			keyboard_say(server, "KWL OSK reading dropped reason=%s\n", why);
 		}
@@ -5619,7 +5747,8 @@ keyboard_reading_commit(
 	kwl_text_input_deliver(keyboard.reading_input, NULL, 0, 0, text, 0, 0);
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		printf("KWL OSK reading commit text=%s reason=%s\n", text, why);
+		said = typed_log_text(room, text);
+		printf("KWL OSK reading commit text=%s reason=%s\n", said, why);
 	} else {
 		keyboard_say(server, "KWL OSK reading commit reason=%s\n", why);
 	}
@@ -5642,6 +5771,8 @@ keyboard_reading_delete(
 	struct kwl_server *server)
 {
 	int detailed;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* No reading. */
 	if (keyboard.reading[0] == '\0')
@@ -5652,7 +5783,8 @@ keyboard_reading_delete(
 		keyboard.converting = 0;
 		detailed = keyboard_detailed(server);
 		if (detailed) {
-			printf("KWL OSK convert cancel reading=%s\n", keyboard.reading);
+			said = typed_log_text(room, keyboard.reading);
+			printf("KWL OSK convert cancel reading=%s\n", said);
 		} else {
 			keyboard_say(server, "KWL OSK convert cancel\n");
 		}
@@ -5679,6 +5811,10 @@ keyboard_convert(
 	unsigned count;
 	int on;
 	int detailed;
+	char word_room[TYPED_LOG_ROOM];
+	char reading_room[TYPED_LOG_ROOM];
+	const char *said_word;
+	const char *said_reading;
 
 	/* No reading. */
 	if (keyboard.reading[0] == '\0')
@@ -5694,7 +5830,8 @@ keyboard_convert(
 	if (count == 0U) {
 		detailed = keyboard_detailed(server);
 		if (detailed) {
-			printf("KWL OSK convert none reading=%s\n", keyboard.reading);
+			said_reading = typed_log_text(reading_room, keyboard.reading);
+			printf("KWL OSK convert none reading=%s\n", said_reading);
 		} else {
 			keyboard_say(server, "KWL OSK convert none\n");
 		}
@@ -5713,7 +5850,9 @@ keyboard_convert(
 	keyboard.tools_face = KEYBOARD_FACE_CANDIDATES;
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		printf("KWL OSK convert slot=%u word=%s reading=%s\n", keyboard.chosen, keyboard.predictions[keyboard.chosen], keyboard.reading);
+		said_word = typed_log_text(word_room, keyboard.predictions[keyboard.chosen]);
+		said_reading = typed_log_text(reading_room, keyboard.reading);
+		printf("KWL OSK convert slot=%u word=%s reading=%s\n", keyboard.chosen, said_word, said_reading);
 	} else {
 		keyboard_say(server, "KWL OSK convert\n");
 	}
@@ -5797,6 +5936,8 @@ keyboard_reading_end(
 	const char *why)
 {
 	int detailed;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Nothing to end. */
 	if (keyboard.reading[0] == '\0' && keyboard.prediction_count == 0U)
@@ -5805,7 +5946,8 @@ keyboard_reading_end(
 	/* The reading and its words go. */
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		printf("KWL OSK reading end reason=%s reading=%s\n", why, keyboard.reading);
+		said = typed_log_text(room, keyboard.reading);
+		printf("KWL OSK reading end reason=%s reading=%s\n", why, said);
 	} else {
 		keyboard_say(server, "KWL OSK reading end reason=%s\n", why);
 	}
@@ -5826,6 +5968,8 @@ keyboard_reading_predict(
 {
 	int error;
 	int detailed;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* A new request: an answer to an older one is dropped. */
 	keyboard.converting = 0;
@@ -5833,7 +5977,8 @@ keyboard_reading_predict(
 	error = kwl_ime_predict(server, keyboard.predict_serial, keyboard.reading);
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		printf("KWL OSK reading=%s serial=%u error=%d\n", keyboard.reading, keyboard.predict_serial, error);
+		said = typed_log_text(room, keyboard.reading);
+		printf("KWL OSK reading=%s serial=%u error=%d\n", said, keyboard.predict_serial, error);
 	} else {
 		keyboard_say(server, "KWL OSK reading serial=%u error=%d\n", keyboard.predict_serial, error);
 	}
@@ -5888,6 +6033,18 @@ keyboard_secret(
 		return 1;
 
 	/* Not a secret. */
+	return 0;
+}
+
+/* Tells whether the field the faces follow is secret: a password's or a PIN's. */
+static int
+keyboard_private(void)
+{
+	/* The kinds of secret field (keyboard_follow_field). */
+	if (keyboard.field_kind == KWL_FIELD_PASSWORD || keyboard.field_kind == KWL_FIELD_PIN)
+		return 1;
+
+	/* An ordinary field. */
 	return 0;
 }
 
@@ -5965,6 +6122,10 @@ keyboard_candidate_release(
 	char word[KEYBOARD_PREDICTION_TEXT];
 	char reading[KEYBOARD_PREDICTION_TEXT];
 	int detailed;
+	char word_room[TYPED_LOG_ROOM];
+	char reading_room[TYPED_LOG_ROOM];
+	const char *said_word;
+	const char *said_reading;
 
 	/* The word is let go. */
 	keyboard.candidate_active = 0;
@@ -5988,7 +6149,9 @@ keyboard_candidate_release(
 	kwl_text_input_deliver(input, NULL, 0, 0, word, 0, 0);
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		printf("KWL OSK candidate commit sent=1 slot=%u word=%s reading=%s\n", keyboard.candidate_slot, word, reading);
+		said_word = typed_log_text(word_room, word);
+		said_reading = typed_log_text(reading_room, reading);
+		printf("KWL OSK candidate commit sent=1 slot=%u word=%s reading=%s\n", keyboard.candidate_slot, said_word, said_reading);
 	} else {
 		keyboard_say(server, "KWL OSK candidate commit sent=1\n");
 	}
@@ -6221,6 +6384,31 @@ keyboard_detailed(
 	/* Succeeded: asked for, and nothing secret now. */
 	frames = kwl_log_frames(server);
 	return frames;
+}
+
+/*
+ * Gives the text a line of a press says its place with: the place tells the
+ * key, so it is said only when the details are logged and the typed texts
+ * are asked for (KL_LOG_TEXT=1), and is empty otherwise.
+ */
+static const char *
+keyboard_said_place(
+	struct kwl_server *server,
+	char *place,
+	int32_t x,
+	int32_t y)
+{
+	const char *at;
+	int detailed;
+	int shown;
+
+	/* Both asked for, and nothing secret now. */
+	detailed = keyboard_detailed(server);
+	shown = typed_log_shown();
+	at = kwl_secret_place(place, !(detailed && shown), x, y);
+
+	/* Succeeded: the place's text, or nothing. */
+	return at;
 }
 
 /*

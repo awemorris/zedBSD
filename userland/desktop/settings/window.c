@@ -374,7 +374,7 @@ window_event(
 				se_titlebar_input(window->titlebar, event);
 			break;
 		}
-		se_log("MENU item=%d action=%u serial=%u", (int)event->id, event->code, event->serial);
+		se_log("MENU item=%d action=%u", (int)event->id, event->code);
 		se_window_action(window, event->code);
 		break;
 	case KL_WINDOW_CONTROL_TEXT:

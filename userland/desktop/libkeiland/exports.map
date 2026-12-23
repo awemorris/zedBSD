@@ -570,6 +570,7 @@
 		kl_ui_pointer;
 		kl_ui_text;
 		kl_ui_text_wanted;
+		kl_ui_text_secret;
 		kl_ui_window_input;
 		kl_ui_window_text;
 		kl_ui_set_scale;

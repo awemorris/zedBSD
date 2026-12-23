@@ -777,6 +777,7 @@ bind_frame_navigate(
 	free(window->frame->child_referrer);
 	window->frame->child_referrer = from;
 	window->frame->child_referrer_policy = referrer_policy;
+	window->frame->child_revalidate = 0;
 
 	/* Succeeded: the frame's next scan loads the location. */
 	*started = 1;

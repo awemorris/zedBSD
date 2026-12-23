@@ -33,6 +33,8 @@
 
 #include "data.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -337,6 +339,7 @@ kwl_clipboard_history_paste(
 	char *copy;
 	unsigned slot;
 	int error;
+	int shown;
 
 	/* No such item. */
 	if (index >= clipboard_count)
@@ -360,7 +363,15 @@ kwl_clipboard_history_paste(
 
 	/* It is the selection, and the focused window pastes it. */
 	kwl_data_select_offered(server);
-	printf("KWL CLIP paste index=%u length=%zu sum=%08x\n", index, item.length, clipboard_sum(item.text, item.length));
+
+	/* The log line the tests read: how long a text is and its sum only when the texts are asked for. */
+	shown = typed_log_shown();
+	if (shown) {
+		printf("KWL CLIP paste index=%u length=%zu sum=%08x\n", index, item.length, clipboard_sum(item.text, item.length));
+	} else {
+		printf("KWL CLIP paste index=%u\n", index);
+	}
+
 	error = kwl_edit_action(server, KWL_EDIT_PASTE);
 	if (error != 0)
 		return error;
@@ -473,12 +484,20 @@ kwl_clipboard_history_log(
 	struct kwl_server *server)
 {
 	unsigned index;
+	int shown;
 
-	/* The count, then each item. */
+	/* The count. */
 	(void)server;
 	printf("KWL CLIP history count=%u", clipboard_count);
-	for (index = 0; index < clipboard_count; index++)
-		printf(" %u:%zu:%08x", index, clipboard_history[index].length, clipboard_sum(clipboard_history[index].text, clipboard_history[index].length));
+
+	/* Each item's length and sum, only when the texts are asked for. */
+	shown = typed_log_shown();
+	if (shown) {
+		for (index = 0; index < clipboard_count; index++)
+			printf(" %u:%zu:%08x", index, clipboard_history[index].length, clipboard_sum(clipboard_history[index].text, clipboard_history[index].length));
+	}
+
+	/* The line's end. */
 	printf("\n");
 }
 
@@ -536,9 +555,19 @@ static void
 clipboard_write_end(
 	struct clipboard_write *write_job)
 {
+	int shown;
+
 	/* The descriptor goes, then the copy. */
 	close(write_job->fd);
-	printf("KWL CLIP offer bytes=%zu\n", write_job->written);
+
+	/* The log line the tests read: how much was written only when the texts are asked for. */
+	shown = typed_log_shown();
+	if (shown) {
+		printf("KWL CLIP offer bytes=%zu\n", write_job->written);
+	} else {
+		printf("KWL CLIP offer\n");
+	}
+
 	if (write_job->text != NULL)
 		clipboard_wipe(write_job->text, write_job->length);
 
@@ -558,6 +587,7 @@ clipboard_add(
 	unsigned index;
 	unsigned last;
 	int same;
+	int shown;
 
 	/* The same text already there leaves its place (it comes first below). */
 	last = clipboard_count;
@@ -587,8 +617,13 @@ clipboard_add(
 	clipboard_history[0].length = length;
 	clipboard_count++;
 
-	/* Succeeded: the log line the tests read. */
-	printf("KWL CLIP add length=%zu sum=%08x count=%u\n", length, clipboard_sum(text, length), clipboard_count);
+	/* Succeeded: the log line the tests read, the text's length and sum only when the texts are asked for. */
+	shown = typed_log_shown();
+	if (shown) {
+		printf("KWL CLIP add length=%zu sum=%08x count=%u\n", length, clipboard_sum(text, length), clipboard_count);
+	} else {
+		printf("KWL CLIP add count=%u\n", clipboard_count);
+	}
 }
 
 /* Overwrites a text before it is freed, so that a copied secret does not stay in freed memory. */

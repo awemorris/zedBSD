@@ -293,7 +293,16 @@ not-foreground
 jobs-lists-it
 fg-brings-it
 wait-status-4
-stopped-reported" "$out"
+stopped-reported
+spawned-reader-stops
+redirected-reader-stops
+pipeline-reader-stops
+group-reader-stops
+builtin-reader-stops
+reader-continues
+own-input-ends
+null-input-ends
+null-pipeline-ends" "$out"
 
 if [ "$failures" -eq 0 ]; then
 	echo "sh-background-spawn-host-test: PASS"

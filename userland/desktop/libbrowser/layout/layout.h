@@ -224,6 +224,12 @@ struct layout_line_store {
  * is a block among its parent's inline content: the line it is on places
  * it (x and y relative to that block's content box, like a float).
  */
+/*
+ * What layout_box.pseudo holds for the box of a ::before or ::after of an element of display: contents.  Such a box stands
+ * among the children of a box of another element, so it must not read as that element's own ::before or ::after.
+ */
+#define LAYOUT_PSEUDO_CONTENTS	(-1)
+
 /* What was found of whether the layout writes a box's style (layout_box.writable). */
 #define LAYOUT_WRITABLE_NO	0	/* not found to be written when it was made */
 #define LAYOUT_WRITABLE_YES	1	/* found to be written when it was made, or marked so before the layout */
@@ -726,7 +732,7 @@ struct layout_box {
 	const struct layout_box *anchor_box;
 	/* A multicol container's flow cut the box between columns (it has more than one fragment). */
 	int fragmented;
-	/* The box of a ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER), in the element's box. */
+	/* The box of a ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER), in the element's box; LAYOUT_PSEUDO_CONTENTS for one of an element that has no box. */
 	int pseudo;
 	/* A copy of a box that stands for a later part of it (in the next column), with nothing inside it. */
 	int continuation;
@@ -1003,6 +1009,30 @@ struct layout_auto {
 	struct layout_box *box;
 };
 
+/*
+ * What a scroll container scrolls over (layout_scroll_measure): the size of its
+ * content with the padding around it, in layout units, and whether each axis
+ * scrolls from the right or the bottom end.  The caller keeps it on its stack.
+ */
+struct layout_scroll_extent {
+	layout_unit width;
+	layout_unit height;
+	int flip_x;
+	int flip_y;
+};
+
+/*
+ * An element whose scroll was past the end of what its box scrolls over, and
+ * the place it is held at, in its document's pixels.  It lives in the tree's
+ * arena and keeps no node alive: the page writes it back as it takes the tree,
+ * before a script runs.
+ */
+struct layout_scroll_clamp {
+	struct dom_element *element;
+	double x;
+	double y;
+};
+
 struct layout_tree {
 	/* Gives the painted document an <iframe> shows in a viewport of a size (a reference the caller releases; NULL for none), for the painting. */
 	layout_frame_paint frame_paint;
@@ -1019,6 +1049,8 @@ struct layout_tree {
 	struct text_system *text;
 	/* The scope of the document's web fonts, which its styles' families are looked up in. */
 	uint32_t font_scope;
+	/* The element that blocked the document when the tree was built, outside which nothing is a pointer's target (NULL: none; only its address is compared, the tree keeps no node alive). */
+	const struct dom_element *modal;
 	/* The fonts the families picked, LAYOUT_FONT_MEMO of them in the arena (NULL: none are remembered). */
 	struct layout_font_memo *font_memo;
 	/* The text system's select_serial the fonts of every box were prepared under (box_fonts_prepare; 0: not all were), and whether the build gave a list item taken from the previous tree another marker. */
@@ -1081,6 +1113,11 @@ struct layout_tree {
 	const struct layout_transition *transition;
 	/* Whether a scroll container of the tree has its content moved by its scroll (scroll.c): what a later tree cannot take as it is. */
 	int scrolled;
+	/* The elements whose scroll was held at an end as their content was moved (scroll.c). */
+	struct layout_scroll_clamp *scroll_clamps;
+	size_t scroll_clamp_count;
+	/* Whether a box was placed by an anchor that a scroll moves (it is placed again when a scroll was held). */
+	int anchor_followed;
 	/* Whether boxes that are not plain flow may be taken from the previous tree (it was laid out in a viewport of the same size). */
 	int reuse_sealed_ok;
 	/* How many boxes with columns are having their flow laid out (the cut reads the positions below them as the flow left them). */
@@ -1228,6 +1265,7 @@ int layout_svg_foreign_fit(struct layout_tree *tree, const struct layout_box *sv
 void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit room, layout_unit containing_height, int height_definite);
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 layout_unit layout_placed_top(const struct layout_box *box);
+void layout_flow_shift(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 int layout_is_positioned(const struct layout_box *box);
 int layout_makes_context(const struct layout_box *box);
 /* Tells whether a box of an element can take what a new style of the element paints of it, and its transform, and stay what a layout would make. */
@@ -1265,6 +1303,7 @@ struct layout_paint_map {
 };
 int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
 int layout_paint_map_plain(const struct layout_paint_map *map);
+void layout_map_bounds(const struct layout_paint_map *map, layout_unit *bounds);
 int layout_layer_clips(const struct layout_box *layer, const struct layout_box **around, int max);
 void layout_inline_offset(const struct layout_box *box, const struct layout_box *block, layout_unit *dx, layout_unit *dy);
 int layout_contains_absolute(const struct layout_box *box);
@@ -1575,6 +1614,7 @@ int layout_position_box(struct layout_tree *tree, struct layout_box *box);
 /* Scroll containers' offsets (scroll.c): the content of each moves by its scroll, and a box anchored inside one follows it. */
 int layout_scroll_apply(struct layout_tree *tree);
 int layout_scroll_offset(const struct layout_box *box, double *x, double *y);
+void layout_scroll_measure(const struct layout_box *box, layout_unit moved_x, layout_unit moved_y, struct layout_scroll_extent *extent);
 const struct layout_box *layout_containing_box(const struct layout_box *box);
 void layout_try_remember(int remember);
 int layout_try_remembers(void);
@@ -1632,6 +1672,7 @@ void layout_forget_widths(struct layout_box *box);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_content_widths(struct layout_tree *tree, struct layout_box *box, layout_unit *most, layout_unit *least);
 int layout_carried_width(const struct layout_tree *tree, const struct layout_box *box, layout_unit *width);
+int layout_ratio_floors(const struct layout_box *box);
 int layout_ratio_floor(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_length_keyword(const struct css_length *length);
 int layout_measures_widths(const struct layout_tree *tree);
@@ -1718,7 +1759,9 @@ int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit
 int layout_table(struct layout_tree *tree, struct layout_box *box);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
+int layout_item_scrolls(const struct layout_box *child, int horizontal);
 layout_unit layout_flex_content_width(const struct layout_box *box);
+int layout_flex_item_width(struct layout_tree *tree, const struct layout_box *box, struct layout_box *child, int (*measure)(struct layout_tree *, struct layout_box *, layout_unit *), layout_unit *width);
 int layout_flex_picture_width(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, layout_unit *width);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 void layout_font_language(const struct css_style *style, struct text_font *font);

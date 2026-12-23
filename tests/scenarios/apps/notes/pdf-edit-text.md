@@ -15,6 +15,7 @@ since: ws175-p001
 ## 準備
 - 補助（`helpers_notes_edit.py`）が `edit-basic.pdf`（1 頁の段落の 1 行目は「The quick brown fox jumps over the lazy dog」。DejaVu Sans を段落の字だけに subset した TrueType（`ABCDEF+DejaVuSans`、大文字は T だけ））を scenario の folder に `notes-edit.pdf` として置き、Notes で開く。
 - toolbar の Select の道具（`NOTES TOOL 16 name=select`）。
+- session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: 段落の 1 行目を click し、続けて double-click。

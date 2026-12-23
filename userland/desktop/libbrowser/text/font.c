@@ -788,7 +788,8 @@ text_glyph_hidden(
  * list, a weight and a style: for each family, the composite CSS font
  * matching picks in short (font_family_composite), in the order of the
  * list (a family named again keeps its first place).  A generic family
- * (NULL in the list) has the default face in its place: what the families
+ * (NULL in the list), and one of no declared face that the system has a face
+ * for (family_drawn), has the default face in its place: what the families
  * before it lack is drawn from the default face before the families after
  * it are asked (one that ends the list is left out: the default face is
  * next anyway).  The font draws a character from the first of them that
@@ -846,6 +847,7 @@ font_select_families(
 	int entry;
 	int chosen;
 	int added;
+	int drawn;
 
 	/* Each family's composite, once, in the order of the list. */
 	memset(&chain, 0, sizeof(chain));
@@ -854,9 +856,13 @@ font_select_families(
 		composite = TEXT_CHAIN_DEFAULT;
 		if (families[index] != NULL) {
 			best = font_family_composite(system, scope, families[index], weight, italic);
-			if (best == NULL)
+			drawn = 0;
+			if (best == NULL && system->family_drawn != NULL)
+				drawn = system->family_drawn(families[index]);
+			if (best == NULL && !drawn)
 				continue;
-			composite = (int)(best - system->composites);
+			if (best != NULL)
+				composite = (int)(best - system->composites);
 		}
 		for (entry = 0; entry < chain.count; entry++) {
 			if (chain.composites[entry] == composite)

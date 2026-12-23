@@ -409,6 +409,8 @@ struct text_system {
 	int japanese;
 	/* Tells whether two family keys that differ name one family (NULL: only the same key does); the owner sets it once the system is open. */
 	int (*family_same)(const void *left, const void *right);
+	/* Tells whether the system itself draws a family's text, with the default face, when no declared face has the name (NULL: no family's); the owner sets it once the system is open. */
+	int (*family_drawn)(const void *family);
 	/* Told when a declared face is first wanted, with owner (NULL: nobody); it may open the face at once (text_open_wanted). */
 	void (*face_wanted)(void *owner, int entry);
 	void *owner;
@@ -498,6 +500,7 @@ int text_orientation(uint32_t code_point);
 /* Line breaking (linebreak.c). */
 int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after);
+uint32_t text_break_previous(uint32_t before, uint32_t code_point);
 int text_break_keep_all(uint32_t before, uint32_t after);
 int text_break_letters(uint32_t before, uint32_t after);
 int text_justifies_beside(uint32_t code_point);

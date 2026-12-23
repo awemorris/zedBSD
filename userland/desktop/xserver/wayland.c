@@ -38,6 +38,7 @@
  */
 
 #include "userland/desktop/xserver/program.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -1055,6 +1056,8 @@ wayland_selection_own(
 	size_t length)
 {
 	struct wl_data_source *source;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Only with a data device. */
 	if (wayland->data_device == NULL)
@@ -1087,7 +1090,8 @@ wayland_selection_own(
 
 	/* Succeeded: sent at once. */
 	(void)wl_display_flush(wayland->display);
-	printf("X11 CLIPBOARD own bytes=%lu\n", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	printf("X11 CLIPBOARD own%s\n", said_length);
 	fflush(stdout);
 	return 0;
 }
@@ -1121,6 +1125,8 @@ wayland_selection_read(
 	int pipes[2];
 	int status;
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Nothing yet, and nothing without text. */
 	*text = NULL;
@@ -1145,7 +1151,8 @@ wayland_selection_read(
 		return error;
 
 	/* Succeeded: the text, ended by a NUL. */
-	printf("X11 CLIPBOARD read bytes=%lu\n", (unsigned long)*length);
+	said_length = typed_log_bytes(length_room, *length);
+	printf("X11 CLIPBOARD read%s\n", said_length);
 	fflush(stdout);
 	return 0;
 }
@@ -1162,6 +1169,8 @@ wayland_primary_own(
 	size_t length)
 {
 	struct zwp_primary_selection_source_v1 *source;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Only with a primary device. */
 	if (wayland->primary_device == NULL)
@@ -1194,7 +1203,8 @@ wayland_primary_own(
 
 	/* Succeeded: sent at once. */
 	(void)wl_display_flush(wayland->display);
-	printf("X11 PRIMARY own bytes=%lu\n", (unsigned long)length);
+	said_length = typed_log_bytes(length_room, length);
+	printf("X11 PRIMARY own%s\n", said_length);
 	fflush(stdout);
 	return 0;
 }
@@ -1226,6 +1236,8 @@ wayland_primary_read(
 	int pipes[2];
 	int status;
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Nothing yet, and nothing without text. */
 	*text = NULL;
@@ -1250,7 +1262,8 @@ wayland_primary_read(
 		return error;
 
 	/* Succeeded: the text, ended by a NUL. */
-	printf("X11 PRIMARY read bytes=%lu\n", (unsigned long)*length);
+	said_length = typed_log_bytes(length_room, *length);
+	printf("X11 PRIMARY read%s\n", said_length);
 	fflush(stdout);
 	return 0;
 }
@@ -2162,6 +2175,8 @@ wayland_source_send(
 	struct x11_wayland *wayland;
 	size_t done;
 	int text;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Only text of the server's own source. */
 	wayland = data;
@@ -2174,7 +2189,8 @@ wayland_source_send(
 	/* Succeeded: the copy is written and the descriptor closed. */
 	printf("X11 CLIPBOARD send mime=%s\n", mime_type);
 	done = wayland_pipe_write(fd, wayland->source_text, wayland->source_length);
-	printf("X11 CLIPBOARD sent bytes=%lu\n", (unsigned long)done);
+	said_length = typed_log_bytes(length_room, done);
+	printf("X11 CLIPBOARD sent%s\n", said_length);
 	fflush(stdout);
 }
 
@@ -2455,6 +2471,8 @@ wayland_primary_send(
 	struct x11_wayland *wayland;
 	size_t done;
 	int text;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Only text of the server's own source. */
 	wayland = data;
@@ -2467,7 +2485,8 @@ wayland_primary_send(
 	/* Succeeded: the copy is written and the descriptor closed. */
 	printf("X11 PRIMARY send mime=%s\n", mime_type);
 	done = wayland_pipe_write(fd, wayland->primary_source_text, wayland->primary_source_length);
-	printf("X11 PRIMARY sent bytes=%lu\n", (unsigned long)done);
+	said_length = typed_log_bytes(length_room, done);
+	printf("X11 PRIMARY sent%s\n", said_length);
 	fflush(stdout);
 }
 

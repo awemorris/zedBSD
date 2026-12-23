@@ -303,8 +303,8 @@ kwl_titlebar_send_activated(
 	titlebar_emit(titlebar, EVENT_CONTROL_ACTIVATED, words, sizeof(words));
 
 	/* The log line the tests read. */
-	printf("KWL TITLEBAR activate client=%llu id=%u detail=%u serial=%u via=%s\n",
-	       (unsigned long long)titlebar->client->number, id, detail, words[3], via);
+	printf("KWL TITLEBAR activate client=%llu id=%u detail=%u via=%s\n",
+	       (unsigned long long)titlebar->client->number, id, detail, via);
 }
 
 /*
@@ -344,9 +344,15 @@ kwl_titlebar_send_text(
 	/* The event. */
 	titlebar_emit(titlebar, opcode, payload, offset);
 
-	/* The log line the tests read (only the length: the text may be anything the user typed). */
-	printf("KWL TITLEBAR text client=%llu id=%u done=%d how=%u length=%lu\n",
-	       (unsigned long long)titlebar->client->number, id, done, how, (unsigned long)strlen(text));
+	/*
+	 * The log line the tests read, only when the field is done (a line for
+	 * each change would tell what is typed by its length), and only the
+	 * length: the text may be anything the user typed.
+	 */
+	if (done != 0) {
+		printf("KWL TITLEBAR text client=%llu id=%u done=%d how=%u length=%lu\n",
+		       (unsigned long long)titlebar->client->number, id, done, how, (unsigned long)strlen(text));
+	}
 }
 
 /*

@@ -14,6 +14,7 @@ Terminal が App Home から起動し、窓が出て、閉じる button で終�
 
 ## 準備
 desktop。Terminal は動いていない。
+session は `KL_LOG_TEXT=1` で起こす（下の確認が log の本文を読むため。無いと本文は `<byte 数>` になる）。
 
 ## 操作と確認
 1. 操作: Windows キーを押して離し、`terminal` と打つ。

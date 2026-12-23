@@ -104,6 +104,12 @@ struct csp_kind {
 	int chain[CSP_CHAIN_MAX];
 };
 
+/* Policies read ahead of the document they govern, which no window holds: nothing is told of them. */
+struct bind_csp_set {
+	struct bind_csp_policy **policies;
+	size_t count;
+};
+
 /*
  * The state of one check: the request, the URL parsed and the nonce and the digests of the inline text made when a
  * policy first needs them.
@@ -195,7 +201,9 @@ static const char *csp_meta_forbidden(const char *name, size_t length);
 static void csp_policy_free(struct bind_csp_policy *policy);
 static int csp_console(struct bind_window *window, int level, const char *first, const char *second, const char *third);
 static int csp_parse(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self, struct bind_csp_policy **out);
-static int csp_append(struct bind_window *window, struct bind_csp_policy *policy);
+static int csp_append(struct bind_csp_policy ***table, size_t *count, struct bind_csp_policy *policy);
+static int csp_add_value(struct bind_window *window, struct bind_csp_policy ***table, size_t *table_count, const char *text, size_t length, int report_only, int from_meta, const char *self);
+static int csp_list_nonce(const char *list, size_t length, const char *nonce, size_t nonce_length);
 static const char *csp_list(const struct csp_entry *entry, size_t *length);
 static int csp_self_url(const struct bind_csp_policy *policy, struct net_url *self);
 static int csp_request_url(struct csp_check *check);
@@ -229,6 +237,29 @@ static void csp_check_close(struct csp_check *check);
 int
 bind_csp_add(
 	struct bind_window *window,
+	const char *text,
+	size_t length,
+	int report_only,
+	int from_meta,
+	const char *self)
+{
+	int error;
+
+	/* Each policy of the value goes to the window's table. */
+	error = csp_add_value(window, &window->csp, &window->csp_count, text, length, report_only, from_meta, self);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the policies of the value are the window's. */
+	return 0;
+}
+
+/* Reads each policy of one header value into a table, telling the window's console (NULL: none) of their mistakes. */
+static int
+csp_add_value(
+	struct bind_window *window,
+	struct bind_csp_policy ***table,
+	size_t *table_count,
 	const char *text,
 	size_t length,
 	int report_only,
@@ -274,24 +305,159 @@ bind_csp_add(
 		if (policy == NULL)
 			continue;
 
-		/* The window keeps it. */
-		error = csp_append(window, policy);
+		/* The table keeps it. */
+		error = csp_append(table, table_count, policy);
 		if (error != 0) {
 			csp_policy_free(policy);
 			return error;
 		}
 	}
 
-	/* Succeeded: the policies of the value are the window's. */
+	/* Succeeded: the policies of the value are in the table. */
 	return 0;
 }
 
 /*
- * Gives a window the policy a meta element of its document carries in a Content-Security-Policy pragma.
+ * Adds the policies of one Content-Security-Policy value to a set read ahead of its document, making the set when
+ * *set is NULL.
  *
- * It is called when the element goes into the document's tree and when its http-equiv or content attribute changes;
- * each call adds the policy again, and nothing takes it away.  Only an element under a head element counts; a
- * report-only pragma is refused, as the console tells.  Returns 0, or ENOMEM.
+ * from_meta and self are those of bind_csp_add; the value is one that enforces (with BROWSER_CSP=report it only
+ * reports, and then the set refuses nothing).  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_set_add(
+	struct bind_csp_set **set,
+	const char *text,
+	size_t length,
+	int from_meta,
+	const char *self)
+{
+	int error;
+
+	/* The set is made with its first value. */
+	if (*set == NULL) {
+		*set = calloc(1, sizeof(**set));
+		if (*set == NULL)
+			return ENOMEM;
+	}
+
+	/* Each policy of the value goes to the set's table. */
+	error = csp_add_value(NULL, &(*set)->policies, &(*set)->count, text, length, 0, from_meta, self);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the set holds the policies of the value. */
+	return 0;
+}
+
+/*
+ * Tells whether a set's enforced policies let a parser's script element load url with the nonce its tag names, as far
+ * as can be told from the tag alone.
+ *
+ * allowed is 0 only when some policy surely refuses it: a hash in the list may name the script's text, which is not
+ * there yet, so it allows; so does a URL that cannot be read.  Nothing is told of the answer.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_set_script(
+	const struct bind_csp_set *set,
+	const char *url,
+	const char *nonce,
+	size_t nonce_length,
+	int *allowed)
+{
+	const struct bind_csp_policy *policy;
+	const struct csp_kind *kind;
+	const struct csp_entry *entry;
+	struct net_url parsed;
+	struct net_url self;
+	const char *list;
+	size_t length;
+	size_t index;
+	int position;
+	int picked;
+	int matches;
+	int error;
+
+	/* No set refuses nothing. */
+	*allowed = 1;
+	if (set == NULL)
+		return 0;
+
+	/* A URL that cannot be read is left to the check the element makes. */
+	memset(&parsed, 0, sizeof(parsed));
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error != 0) {
+		net_url_release(&parsed);
+		if (error == ENOMEM)
+			return ENOMEM;
+		return 0;
+	}
+
+	/* Asks each enforced policy that has a directive for script elements. */
+	kind = &csp_kinds[BIND_CSP_SCRIPT_ELEM];
+	error = 0;
+	for (index = 0; index < set->count && *allowed; index++) {
+		policy = set->policies[index];
+		picked = csp_pick(policy, kind, &position);
+		if (policy->report_only || !picked)
+			continue;
+		entry = &policy->entries[kind->chain[position]];
+		list = csp_list(entry, &length);
+
+		/* The tag's nonce lets it in, and so may a hash, before 'strict-dynamic' refuses a parser's script or the hosts are looked at. */
+		if ((entry->flags & CSP_HAS_NONCE) != 0U) {
+			matches = csp_list_nonce(list, length, nonce, nonce_length);
+			if (matches)
+				continue;
+		}
+		if ((entry->flags & CSP_HAS_HASH) != 0U)
+			continue;
+		if ((entry->flags & CSP_STRICT_DYNAMIC) != 0U) {
+			*allowed = 0;
+			continue;
+		}
+
+		/* The list covers the URL or not. */
+		error = csp_self_url(policy, &self);
+		if (error != 0)
+			break;
+		*allowed = bind_csp_list_matches(list, length, &parsed, &self, 0);
+		net_url_release(&self);
+	}
+	net_url_release(&parsed);
+
+	/* Reports a failure (memory). */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is in allowed. */
+	return 0;
+}
+
+/* Releases a set of policies read ahead (NULL: nothing). */
+void
+bind_csp_set_free(
+	struct bind_csp_set *set)
+{
+	size_t index;
+
+	/* Frees each policy, the table and the set. */
+	if (set == NULL)
+		return;
+	for (index = 0; index < set->count; index++)
+		csp_policy_free(set->policies[index]);
+	free(set->policies);
+	free(set);
+}
+
+/*
+ * Gives a window what a meta element of its document carries in an http-equiv pragma: a Content-Security-Policy,
+ * or a Refresh.
+ *
+ * It is called when the element goes into the document's tree and when its http-equiv or content attribute changes.
+ * Each call adds the policy again, and nothing takes it away.  Only an element under a head element gives a policy; a
+ * report-only pragma is refused, as the console tells.  A Refresh may be anywhere in the document (bind_refresh).
+ * Returns 0, or ENOMEM.
  */
 int
 bind_csp_meta(
@@ -304,6 +470,7 @@ bind_csp_meta(
 	struct wb_buffer content;
 	struct wb_buffer self;
 	int report_only;
+	int refresh;
 	int error;
 
 	/* Only a meta element in the tree of a live window's document gives a pragma. */
@@ -312,7 +479,7 @@ bind_csp_meta(
 	if (meta->node.document != window->document || dom_tree_root(&meta->node) != &window->document->node)
 		return 0;
 
-	/* The pragma is one of the two policies', and the element has a content attribute. */
+	/* The pragma is one of the two policies' or a Refresh, and the element has a content attribute. */
 	attribute = dom_attribute_ascii(meta, "http-equiv");
 	if (attribute == NULL)
 		return 0;
@@ -327,13 +494,21 @@ bind_csp_meta(
 		report_only = 0;
 	else if (csp_equal(wb_buffer_string(&equiv), equiv.length, "content-security-policy-report-only"))
 		report_only = 1;
+	refresh = csp_equal(wb_buffer_string(&equiv), equiv.length, "refresh");
 	wb_buffer_release(&equiv);
 	attribute = dom_attribute_ascii(meta, "content");
-	if (report_only < 0 || attribute == NULL)
+	if ((report_only < 0 && !refresh) || attribute == NULL)
 		return 0;
 	wb_buffer_init(&content);
 	error = vm_string_to_utf8(attribute, &content);
 	if (error != 0) {
+		wb_buffer_release(&content);
+		return error;
+	}
+
+	/* A Refresh counts wherever the element is. */
+	if (refresh) {
+		error = bind_refresh(window, wb_buffer_string(&content), content.length);
 		wb_buffer_release(&content);
 		return error;
 	}
@@ -560,7 +735,7 @@ bind_csp_inherit(
 			return error;
 		if (copy == NULL)
 			continue;
-		error = csp_append(to, copy);
+		error = csp_append(&to->csp, &to->csp_count, copy);
 		if (error != 0) {
 			csp_policy_free(copy);
 			return error;
@@ -1799,23 +1974,24 @@ csp_parse(
 	return 0;
 }
 
-/* Adds a policy to the window's table (the table owns it when this succeeds). */
+/* Adds a policy to a table (the table owns it when this succeeds). */
 static int
 csp_append(
-	struct bind_window *window,
+	struct bind_csp_policy ***table,
+	size_t *count,
 	struct bind_csp_policy *policy)
 {
 	struct bind_csp_policy **grown;
 
 	/* The table grows by one. */
-	grown = realloc(window->csp, (window->csp_count + 1U) * sizeof(*grown));
+	grown = realloc(*table, (*count + 1U) * sizeof(*grown));
 	if (grown == NULL)
 		return ENOMEM;
-	window->csp = grown;
-	window->csp[window->csp_count] = policy;
-	window->csp_count++;
+	*table = grown;
+	grown[*count] = policy;
+	(*count)++;
 
-	/* Succeeded: the window holds the policy. */
+	/* Succeeded: the table holds the policy. */
 	return 0;
 }
 
@@ -2028,18 +2204,37 @@ csp_nonce_matches(
 	size_t length,
 	int *matches)
 {
-	const char *cursor;
-	const char *end;
-	const char *token;
-	size_t token_length;
 	int error;
 
-	/* An element with no nonce matches none. */
+	/* The element's nonce (an element with none matches none). */
 	*matches = 0;
 	error = csp_element_nonce(check);
 	if (error != 0)
 		return error;
-	if (check->nonce.length == 0)
+
+	/* The list holds it or not. */
+	*matches = csp_list_nonce(list, length, wb_buffer_string(&check->nonce), check->nonce.length);
+
+	/* Succeeded: the answer is in matches. */
+	return 0;
+}
+
+/* Tells whether a source list holds a nonce source of this value (an empty nonce is held by none). */
+static int
+csp_list_nonce(
+	const char *list,
+	size_t length,
+	const char *nonce,
+	size_t nonce_length)
+{
+	const char *cursor;
+	const char *end;
+	const char *token;
+	size_t token_length;
+	int found;
+
+	/* An element with no nonce matches none. */
+	if (nonce_length == 0)
 		return 0;
 
 	/* Goes through the nonce sources: 'nonce-' value '\'', the value matched in case. */
@@ -2048,17 +2243,14 @@ csp_nonce_matches(
 	while (csp_next_token(&cursor, end, &token, &token_length)) {
 		if (token_length < 8U || token[0] != '\'' || token[token_length - 1U] != '\'')
 			continue;
-		if (!csp_prefix(token + 1, token_length - 2U, "nonce-"))
+		found = csp_prefix(token + 1, token_length - 2U, "nonce-");
+		if (!found || token_length - 8U != nonce_length)
 			continue;
-		if (token_length - 8U != check->nonce.length)
-			continue;
-		if (memcmp(token + 7, check->nonce.data, check->nonce.length) == 0) {
-			*matches = 1;
-			return 0;
-		}
+		if (memcmp(token + 7, nonce, nonce_length) == 0)
+			return 1;
 	}
 
-	/* Succeeded: no nonce source named it. */
+	/* Failed: no nonce source named it. */
 	return 0;
 }
 
@@ -2538,8 +2730,9 @@ csp_form_uri(
 }
 
 /*
- * Gives what a frame's violation shows of its URL: the whole URL when it is of the document's origin, the origin of a
- * web URL of another (with a slash for the console), and nothing for any other URL (data:, blob:).
+ * Gives what a frame's violation shows of its URL: the whole URL when it is of the document's origin (the event
+ * without its credentials and fragment), the origin of a web URL of another (with a slash for the console), and
+ * nothing for any other URL (data:, blob:).
  */
 static int
 csp_frame_uri(
@@ -2557,12 +2750,17 @@ csp_frame_uri(
 	if (!check->url_valid || !net_http_is_web(check->url.scheme))
 		return 0;
 
-	/* The document's own origin may see the whole URL. */
+	/* The document's own origin may see the whole URL, in the event as a report shows one. */
 	error = bind_origin_of_url(&check->url, &origin);
 	if (error != 0)
 		return error;
-	if (bind_origin_same(bind_window_origin(check->window), &origin))
-		return wb_buffer_append_string(out, check->request->url);
+	if (bind_origin_same(bind_window_origin(check->window), &origin)) {
+		if (console)
+			error = wb_buffer_append_string(out, check->request->url);
+		else
+			error = csp_form_uri(check, out);
+		return error;
+	}
 
 	/* Another origin shows itself only. */
 	error = net_url_component(&check->url, NET_URL_ORIGIN, out);

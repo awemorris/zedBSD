@@ -20,6 +20,9 @@
  *     spread, for-in, JSON.stringify, Object.getOwnPropertyNames) make
  *     nothing; a read and Object.getOwnPropertyDescriptor make the value
  *     once, and the descriptor is a data property {w, !e, c}.
+ *   - Two tables of accessors added to one object one after the other
+ *     (vm_object_add_lazy_accessors), in both realms: the keys are in the
+ *     order added and each read makes its own table's value.
  *   - delete, vm_object_order_keys (the order, a fill, a key given twice,
  *     and EINVAL for an index key or an array), a realm with no maker
  *     (undefined) and a maker that fails (the read fails, the slot stays
@@ -75,6 +78,10 @@
 #define LAZY_DEEP	9U
 #define LAZY_COUNT	10U
 
+/* The first numbers of the two accessor tables, above the other lazy values'. */
+#define TABLE_ONE	100U
+#define TABLE_TWO	200U
+
 /* The attributes of a lazy name: an interface object's (writable, configurable, not enumerable). */
 #define LAZY_ATTRIBUTES	(VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE)
 
@@ -95,6 +102,10 @@ static int throwing;
 static const char kept_key;
 
 static int test_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+static int test_make_accessor(struct vm_realm *realm, uint32_t number, vm_value *value);
+static int test_table_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int test_table_key(struct vm_heap *heap, void *context, uint32_t index, vm_value *key);
+static int test_two_tables(struct vm_realm *realm, const char *name);
 static int test_realm_index(const struct vm_realm *realm);
 static int test_run(struct vm_realm *realm, const char *text, vm_value *result);
 static vm_value test_slot(struct vm_realm *realm, const char *name);
@@ -151,6 +162,8 @@ test_make(
 	int error;
 
 	index = test_realm_index(realm);
+	if (index >= 0 && number >= TABLE_ONE)
+		return test_make_accessor(realm, number, value);
 	if (index < 0 || number >= LAZY_COUNT)
 		return EINVAL;
 	if (number == failing)
@@ -177,6 +190,92 @@ test_make(
 	if (error != 0)
 		return error;
 	made[index][number]++;
+	return 0;
+}
+
+/* The accessor of a table's number: its getter gives the number. */
+static int
+test_make_accessor(
+	struct vm_realm *realm,
+	uint32_t number,
+	vm_value *value)
+{
+	struct vm_function *getter;
+	struct vm_accessor *accessor;
+
+	getter = vm_function_create_native(realm, "get", 0, test_table_get);
+	if (getter == NULL)
+		return ENOMEM;
+	getter->data = vm_value_int32((int32_t)number);
+	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
+	if (accessor == NULL)
+		return ENOMEM;
+	*value = vm_value_cell(accessor);
+	return 0;
+}
+
+/* Gives the number the table's getter keeps. */
+static int
+test_table_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = js_builtin_callee(realm)->data;
+	return 0;
+}
+
+/* Gives the key of a table's accessor (the context is the table's names). */
+static int
+test_table_key(
+	struct vm_heap *heap,
+	void *context,
+	uint32_t index,
+	vm_value *key)
+{
+	const char *const *names;
+
+	names = context;
+	*key = vm_key_from_ascii(heap, names[index]);
+	if (*key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	return 0;
+}
+
+/* Makes an object, held by a global name, that takes two accessor tables one after the other. */
+static int
+test_two_tables(
+	struct vm_realm *realm,
+	const char *name)
+{
+	static const char *const first[] = { "alpha", "beta" };
+	static const char *const second[] = { "gamma", "delta" };
+	struct vm_object *object;
+	vm_value key;
+	int error;
+
+	object = vm_object_create(realm->heap, realm->object_prototype);
+	if (object == NULL)
+		return ENOMEM;
+	key = vm_key_from_ascii(realm->heap, name);
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	error = vm_object_define(realm->heap, realm->global, key, vm_value_cell(object), VM_PROPERTY_DEFAULT);
+	if (error != 0)
+		return error;
+	error = vm_object_add_lazy_accessors(realm->heap, object, realm, TABLE_ONE, 2U, test_table_key, (void *)first,
+	    VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_ENUMERABLE);
+	if (error != 0)
+		return error;
+	error = vm_object_add_lazy_accessors(realm->heap, object, realm, TABLE_TWO, 2U, test_table_key, (void *)second,
+	    VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_ENUMERABLE);
+	if (error != 0)
+		return error;
 	return 0;
 }
 
@@ -515,6 +614,18 @@ test_main(
 		    " f(0); return depth > 1000 && got === 9; })()", &result);
 	test_check(status == 0 && result == VM_VALUE_TRUE && made[0][LAZY_DEEP] == 1U, "a read with the VM stack used up makes the value with the room kept back");
 	test_check(realms[0]->headroom == 0, "the headroom is given back after the make");
+
+	/* Two tables added to one object, in both realms (the second realm uses the layouts the first made). */
+	for (index = 0; index < 2U; index++) {
+		status = test_two_tables(realms[index], "TwoTables");
+		test_check(status == 0, "a second table is added to an object");
+		if (status == 0)
+			status = test_run(realms[index],
+			    "Object.keys(TwoTables).join() === 'alpha,beta,gamma,delta' &&"
+			    " TwoTables.alpha === 100 && TwoTables.beta === 101 && TwoTables.gamma === 200 && TwoTables.delta === 201 &&"
+			    " typeof Object.getOwnPropertyDescriptor(TwoTables, 'gamma').get === 'function'", &result);
+		test_check(status == 0 && result == VM_VALUE_TRUE, "each table's accessors are made, in the order the tables were added");
+	}
 
 	/* Two realms with the language's own maker. */
 	for (index = 0; index < 2U; index++) {

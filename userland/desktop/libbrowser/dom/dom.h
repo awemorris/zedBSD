@@ -593,6 +593,8 @@ struct dom_element {
 	/* The URL of the document that navigated it there, and the referrer policy it gave (a NET_REFERRER_*; 0: none); NULL: no referrer. */
 	char *child_referrer;
 	int child_referrer_policy;
+	/* Whether that navigation is a reload, which asks the server again, not only the cache (the next load takes it). */
+	int child_revalidate;
 	/* The form-action rules the navigation carries, which its redirects are asked of (allocated; NULL: none). */
 	char *child_rules;
 	/*
@@ -788,6 +790,17 @@ struct dom_document {
 	double scroll_y;
 	void (*removed)(struct dom_document *document, struct dom_node *node);
 	/*
+	 * Whether a modal dialog or a fullscreen element took a place in the top layer of this document since a look
+	 * last found none (0: none is looked for), and the element that blocks the document, as dom_document_modal
+	 * found it at the generation modal_generation (modal_known: it was looked for).  modal is read only while the
+	 * generation is that one: taking an element out or changing its state grows it, so the pointer is never
+	 * followed stale and the collector need not visit it.
+	 */
+	int modal_opened;
+	struct dom_element *modal;
+	uint32_t modal_generation;
+	int modal_known;
+	/*
 	 * Told of a node inserted into one of the document's trees, with what is below it, once its links are complete
 	 * (the page's; NULL: nobody).  It may not allocate, collect, run a script or change a tree.
 	 */
@@ -810,6 +823,12 @@ struct dom_document {
 	struct vm_object *scripts_collection;
 	/* SameObject all retains the live list of every element rooted at this Document. */
 	struct vm_object *all_collection;
+	/* SameObject anchors retains the live list of the HTML a elements that have a name. */
+	struct vm_object *anchors_collection;
+	/* SameObject embeds (and plugins) retains the live list of the HTML embed elements. */
+	struct vm_object *embeds_collection;
+	/* SameObject applets retains the empty list scripts get. */
+	struct vm_object *applets_collection;
 	/* The current native inline stylesheet query retains its SameObject wrapper. */
 	struct vm_object *style_sheets;
 	/* The constructed sheets the document adopted (NULL: none). */
@@ -823,6 +842,9 @@ struct dom_document {
 	/* Loaded Documents own their final URL and normalized declared MIME essence. */
 	struct vm_string *resource_url;
 	struct vm_string *resource_mime;
+	/* What document.lastModified reads once last_modified_known: the response's Last-Modified time in milliseconds since 1970 (else the current time). */
+	double last_modified;
+	int last_modified_known;
 	/* What document.referrer reads (NULL: the empty string): the Referer the document's request carried. */
 	struct vm_string *referrer;
 	/*
@@ -1251,6 +1273,10 @@ int dom_slot_is_first(const struct dom_element *slot);
 int dom_slot_assignable(const struct dom_element *slot, const struct dom_node *node);
 struct dom_node *dom_flat_parent(const struct dom_node *node);
 struct dom_node *dom_flat_parent_assigned(const struct dom_node *node);
+/* The modal dialog, or else the fullscreen element, on top of the top layer that blocks the rest of the document (NULL: none), and what is blocked (shadow.c). */
+struct dom_element *dom_document_modal(struct dom_document *document);
+int dom_element_top_modal(const struct dom_element *element);
+int dom_element_inert(const struct dom_element *element);
 struct dom_node *dom_event_parent(const struct dom_node *node, const struct dom_node *origin, int composed);
 int dom_shadow_including_ancestor(const struct dom_node *a, const struct dom_node *b);
 struct dom_node *dom_retarget(struct dom_node *a, const struct dom_node *b);

@@ -23,6 +23,7 @@
 #include "imageview.h"
 
 #include "include/kern/os-name.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <math.h>
@@ -1635,13 +1636,18 @@ view_key(
 	int control;
 	int shift;
 	int toggle;
+	int shown;
 
 	/* Only presses (and repeats) do anything; each is logged for the tests. */
 	if (!event->pressed)
 		return;
 
-	/* Logs the key for the tests. */
-	iv_log("KEY key=%u modifiers=%u repeat=%d time=%llu", event->key, event->modifiers, event->repeat, (unsigned long long)event->time);
+	/* Logs the key for the tests; which key only when the typed texts are asked for. */
+	shown = typed_log_shown();
+	if (shown)
+		iv_log("KEY key=%u modifiers=%u repeat=%d time=%llu", event->key, event->modifiers, event->repeat, (unsigned long long)event->time);
+	else
+		iv_log("KEY modifiers=%u repeat=%d time=%llu", event->modifiers, event->repeat, (unsigned long long)event->time);
 
 	/*
 	 * A key held repeats only where more of the same makes sense (moving,

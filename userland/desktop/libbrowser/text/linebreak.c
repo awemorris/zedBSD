@@ -11,17 +11,25 @@
  * A line may break after a space or a zero width space, and between two
  * characters when either is a CJK ideograph, kana or hangul, except before
  * closing punctuation and small kana and after opening punctuation (the
- * basic Japanese kinsoku rules); with word-break: keep-all, not between
- * two letters.  The full Line_Break classes come with the Unicode
- * tables (p010's follow-up).
+ * basic Japanese kinsoku rules), and except beside a character that glues
+ * its neighbors together (a no-break space, a word joiner); after a hyphen,
+ * a dash and the like, and before an em dash; with word-break: keep-all,
+ * not between two letters.  The full Line_Break classes would come from the
+ * Unicode tables.
  */
 
 #include "text/text.h"
+
+/* What stands for a hyphen that may be a minus sign (no code point). */
+#define LINEBREAK_MINUS		(0x80000000U | '-')
 
 static int linebreak_is_cjk(uint32_t c);
 static int linebreak_is_cjk_letter(uint32_t c);
 static int linebreak_no_break_before(uint32_t c);
 static int linebreak_no_break_after(uint32_t c);
+static int linebreak_is_glue(uint32_t c);
+static int linebreak_beside_dash(uint32_t before, uint32_t after);
+static int linebreak_is_quote(uint32_t c);
 
 /*
  * Tells whether a code point is collapsible whitespace (space, tab or line
@@ -65,17 +73,40 @@ text_break_between(
 	if (forbidden)
 		return 0;
 
+	/* Never beside a character that glues the text on both of its sides. */
+	forbidden = linebreak_is_glue(before);
+	if (forbidden)
+		return 0;
+	forbidden = linebreak_is_glue(after);
+	if (forbidden)
+		return 0;
+
+	/* After a hyphen or a dash, and before an em dash. */
+	if (linebreak_beside_dash(before, after))
+		return 1;
+
 	/* Between CJK characters, or between one and other text. */
 	cjk_before = linebreak_is_cjk(before);
 	cjk_after = linebreak_is_cjk(after);
 	if (cjk_before || cjk_after) {
 		space = text_is_space(after);
-		if (!space)
+		if (!space && after != '-')
 			return 1;
 	}
 
 	/* Elsewhere inside a word there is no break. */
 	return 0;
+}
+
+/* Gives what stands for a code point before the next: a sign's stand-in for a hyphen that follows no ASCII letter or digit. */
+uint32_t
+text_break_previous(
+	uint32_t before,
+	uint32_t code_point)
+{
+	if (code_point != '-' || (before >= '0' && before <= '9') || ((before | 0x20U) >= 'a' && (before | 0x20U) <= 'z'))
+		return code_point;
+	return LINEBREAK_MINUS;
 }
 
 /*
@@ -97,7 +128,9 @@ text_break_keep_all(
 	if (text_is_space(before) || before == 0x200bU)
 		return 1;
 
-	/* Beside CJK punctuation; the letters of a word stay together. */
+	/* Beside a dash or CJK punctuation; the letters of a word stay together. */
+	if (linebreak_beside_dash(before, after))
+		return 1;
 	if (linebreak_is_cjk(before) && !linebreak_is_cjk_letter(before))
 		return 1;
 	if (linebreak_is_cjk(after) && !linebreak_is_cjk_letter(after))
@@ -108,7 +141,8 @@ text_break_keep_all(
 /*
  * Tells whether a line may break between two characters of a word that
  * breaks between any letters (word-break: break-all): anywhere but before
- * closing punctuation and after opening punctuation.
+ * closing punctuation, after opening punctuation and beside a character
+ * that glues.
  */
 int
 text_break_letters(
@@ -116,6 +150,8 @@ text_break_letters(
 	uint32_t after)
 {
 	if (linebreak_no_break_before(after) || linebreak_no_break_after(before))
+		return 0;
+	if (linebreak_is_glue(before) || linebreak_is_glue(after))
 		return 0;
 	return 1;
 }
@@ -216,10 +252,16 @@ linebreak_no_break_before(
 	case 0x30e7U:	/* ョ */
 	case 0xff01U:	/* ！ */
 	case 0xff1fU:	/* ？ */
+	case 0x2010U:	/* hyphen */
+	case 0x2013U:	/* en dash */
+	case 0x2026U:	/* horizontal ellipsis */
 	case '!':
 	case '?':
 	case ',':
 	case '.':
+	case '/':
+	case ':':
+	case ';':
 	case ')':
 	case ']':
 	case '}':
@@ -248,4 +290,61 @@ linebreak_no_break_after(
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Tells whether a code point keeps a line from breaking on either side of it:
+ * the glue, the word joiners and the zero width joiner of UAX #14 (LB8a, LB11,
+ * LB12, LB12a).
+ */
+static int
+linebreak_is_glue(
+	uint32_t c)
+{
+	/* The no-break spaces and hyphen, the joiners, and the marks that tie two letters. */
+	switch (c) {
+	case 0x00a0U:	/* no-break space */
+	case 0x034fU:	/* combining grapheme joiner */
+	case 0x0f08U:	/* Tibetan mark sbrul shad */
+	case 0x0f0cU:	/* Tibetan mark delimiter tsheg bstar */
+	case 0x0f12U:	/* Tibetan mark rgya gram shad */
+	case 0x180eU:	/* Mongolian vowel separator */
+	case 0x2007U:	/* figure space */
+	case 0x200dU:	/* zero width joiner */
+	case 0x2011U:	/* non-breaking hyphen */
+	case 0x202fU:	/* narrow no-break space */
+	case 0x2060U:	/* word joiner */
+	case 0xfeffU:	/* zero width no-break space */
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Tells whether a line may break after a hyphen, a dash, a space of a set width, an ellipsis or a question mark, or before an em dash. */
+static int
+linebreak_beside_dash(
+	uint32_t before,
+	uint32_t after)
+{
+	/* A quotation mark stays with the text on either side of it, and a space with the text before it. */
+	if (text_is_space(after) || linebreak_is_quote(before) || linebreak_is_quote(after))
+		return 0;
+
+	/* A hyphen stays with a dollar sign after it, and one that may be a minus sign with a digit. */
+	if (before == '-' || before == LINEBREAK_MINUS)
+		return after != '$' && (before == '-' || after < '0' || after > '9');
+	if ((before >= 0x2000U && before <= 0x200aU) || (before >= 0x2010U && before <= 0x2013U) || before == 0x2026U || before == '?')
+		return 1;
+
+	/* On both sides of an em dash, but not between two. */
+	return (before == 0x2014U) != (after == 0x2014U);
+}
+
+/* Tells whether a character is a quotation mark: a straight, a curly or an angle one. */
+static int
+linebreak_is_quote(
+	uint32_t c)
+{
+	return c == '"' || c == '\'' || c == 0xabU || c == 0xbbU || (c >= 0x2018U && c <= 0x201fU) || c == 0x2039U || c == 0x203aU;
 }

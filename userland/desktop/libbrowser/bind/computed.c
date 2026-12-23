@@ -262,6 +262,8 @@ enum computed_property {
 	COMPUTED_CLIP_PATH,
 	COMPUTED_CONTAIN,
 	COMPUTED_CONTAINER_TYPE,
+	COMPUTED_CONTAINER_NAME,
+	COMPUTED_CONTAINER,
 	COMPUTED_DOMINANT_BASELINE,
 	COMPUTED_FILL_RULE,
 	COMPUTED_OBJECT_FIT,
@@ -820,6 +822,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
 	{ "contain", COMPUTED_CONTAIN },
+	{ "container-name", COMPUTED_CONTAINER_NAME },
 	{ "container-type", COMPUTED_CONTAINER_TYPE },
 	{ "dominant-baseline", COMPUTED_DOMINANT_BASELINE },
 	{ "fill-rule", COMPUTED_FILL_RULE },
@@ -1633,6 +1636,8 @@ computed_custom_value(
 	/* The style the engine keeps: a box's copy does not follow a change of a custom property alone. */
 	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL)
 		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name, style);
+	else if (computed_pseudo != 0 && window->host.computed_style == NULL)
+		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name, style);
 	else if (window->host.custom_style != NULL)
 		error = window->host.custom_style(window->host.context, element, style);
 	else if (window->host.computed_style != NULL)
@@ -2080,7 +2085,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	19U
+#define COMPUTED_SPECIAL_COUNT	20U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2109,6 +2114,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "position-try", COMPUTED_POSITION_TRY },
 	{ "offset", COMPUTED_OFFSET },
 	{ "column-rule", COMPUTED_COLUMN_RULE },
+	{ "container", COMPUTED_CONTAINER },
 	{ NULL, 0 }
 };
 
@@ -2817,6 +2823,8 @@ computed_write(
 	}
 	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL) {
 		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name, style);
+	} else if (computed_pseudo != 0 && window->host.computed_style == NULL) {
+		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name, style);
 	} else if (computed_pseudo == 0 && window->host.cascaded_style != NULL && !layout_bound) {
 		/* A value the layout does not decide needs no new layout. */
 		error = window->host.cascaded_style(window->host.context, element, style);
@@ -2891,13 +2899,14 @@ computed_write(
 	/* Its box, for the used values (a value the layout does not give needs none). */
 	memset(&box, 0, sizeof(box));
 	found = 0;
-	if (layout_bound &&
-	    (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER) &&
-	    window->host.pseudo_box != NULL)
-		found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
-	else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
-	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL)
+	if (layout_bound && (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER)) {
+		/* A ::before's or ::after's box is its own: with no way to read it, there is none. */
+		if (window->host.pseudo_box != NULL)
+			found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
+	} else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
+	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL) {
 		found = window->host.node_box(window->host.context, &element->node, &box);
+	}
 
 	/*
 	 * An automatic minimum size stays auto only on a flex or grid item; with no box (a pseudo-element's is known only by
@@ -5206,6 +5215,19 @@ computed_write_keyword(
 		break;
 	case COMPUTED_CONTAINER_TYPE:
 		error = computed_name(computed_container_types, 3, style->container_type, out);
+		break;
+	case COMPUTED_CONTAINER_NAME:
+	case COMPUTED_CONTAINER:
+		/* The names, and for the shorthand the type after a slash unless it is normal. */
+		if (style->container_name == NULL)
+			error = computed_ascii("none", out);
+		else
+			error = vm_string_append_units(style->container_name, out);
+		if (error == 0 && property == COMPUTED_CONTAINER && style->container_type != CSS_CONTAINER_NORMAL) {
+			error = computed_ascii(" / ", out);
+			if (error == 0)
+				error = computed_name(computed_container_types, 3, style->container_type, out);
+		}
 		break;
 	case COMPUTED_DOMINANT_BASELINE:
 		error = computed_name(computed_baselines, 9, style->dominant_baseline, out);
