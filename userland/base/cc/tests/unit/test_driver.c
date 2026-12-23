@@ -3679,6 +3679,16 @@ test_extra_options_end_to_end(void)
 	CHECK_I64((long)plain.length, 0);
 	zc_buf_free(&plain);
 
+	/* The flag 3 of a line marker in a preprocessed source makes what follows it a system header: -pedantic says nothing of it. */
+	write_file_in_run("extra/sm.i", "# 1 \"sm.c\"\n# 1 \"h.h\" 1 3\nlong long big;\n# 2 \"sm.c\" 2\nint sm(void) { return 1; }\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -std=c89 -pedantic -c sm.i -o sub/sm.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/err.txt", path);
+	read_text(command, &plain);
+	CHECK_I64((long)plain.length, 0);
+	zc_buf_free(&plain);
+
 	/* -fsyntax-only reports the errors of the language and writes no object, no assembly and no program, but still the rule of -MD. */
 	write_file_in_run("extra/sy.c", "#include \"h.h\"\nint sy(void) { return X; }\n");
 	write_file_in_run("extra/sb.c", "int sb(void) { return undeclared_name; }\n");

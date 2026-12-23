@@ -67,7 +67,7 @@ enum pp_token_kind {
 #define PP_TOKEN_PLACEMARKER	0x08U	/* internal: stands for an empty argument next to ## */
 #define PP_TOKEN_PRAGMA		0x10U	/* internal: a whole #pragma line kept for -E output */
 #define PP_TOKEN_PASTE_OP	0x20U	/* internal: a ## that came from a replacement list (an operator) */
-#define PP_TOKEN_SYSTEM_HEADER	0x40U	/* spelled in a system header (found through -isystem or the standard directory), directly or through a macro defined there */
+#define PP_TOKEN_SYSTEM_HEADER	0x40U	/* spelled in a system header (found through -isystem or the standard directory, or after a line marker with the flag 3), directly or through a macro defined there */
 
 /*
  * One preprocessing token. Its spelling stays valid until pp_close.
@@ -356,7 +356,7 @@ struct pp_source {
 	int at_line_start;		/* nothing but white space read on this line yet */
 	int line_led_by_comment;	/* keep_comments: a comment token began this line, which is still at its start */
 	int guard_state;		/* include-guard detection: none, candidate after #ifndef X / #define X, closed at a matching last #endif */
-	int system;			/* opened through -isystem or the standard directory: its tokens get PP_TOKEN_SYSTEM_HEADER */
+	int system;			/* opened through -isystem or the standard directory, or made one by a line marker's flag 3: its tokens get PP_TOKEN_SYSTEM_HEADER */
 	int standard;			/* opened from the standard directory, or next to a file opened from it */
 	const char *guard_name;		/* interned macro name of a candidate guard */
 	int drop_text;			/* an -imacros file or a header it includes: its text is read for its directives and dropped */
@@ -449,7 +449,8 @@ struct pp_embed_source {
 
 /*
  * A change of the file being read, recorded for pp_write_text: entered is 1
- * for an entry into an included file and 0 for the return to its includer;
+ * for an entry into an included file and 0 for the return to its includer,
+ * unless plain says that a line marker neither entered nor left a file;
  * line is the line of file that the next output line stands for.
  */
 struct pp_file_change {
@@ -457,6 +458,8 @@ struct pp_file_change {
 	unsigned long line;
 	unsigned depth;
 	int entered;
+	int plain;			/* a line marker without the flag 1 or 2: no entry and no return */
+	int system;			/* the file the change goes to is a system header: its markers get the flag 3 */
 	const char *text;		/* not NULL: no change of file but a directive line to write (-dD, -dN, -dU, -dI), at line of file when the output has not passed it */
 	size_t length;			/* the length of text */
 	int after_use;			/* a -dU line: written after the output line of the use, not before it */
@@ -492,7 +495,7 @@ struct pp_state {
 	struct zc_vec file_changes;	/* struct pp_file_change: changes of file not yet written by pp_write_text */
 	size_t file_changes_before;	/* how many of file_changes came before the token pp_next last returned; the rest a lookahead past it met */
 	size_t raw_changes_after;	/* changes_after of the context pp_read_raw last read a token from; 0 for a token of a file */
-	int keep_file_changes;		/* pp_write_text is reading with line markers: open_include and pop_source record file_changes */
+	int keep_file_changes;		/* pp_write_text is reading with line markers: open_include, pop_source and directive_line record file_changes */
 	int keep_echoes;		/* pp_write_text is reading with dump_directives or dump_includes: the directives record their lines in file_changes */
 	struct zc_hash tested_undefined;	/* -dU: name -> name, the names whose #undef was written */
 	int reading_definition;		/* pp_define_macro is reading a #define line: a kept // comment is spelled as a block comment */
