@@ -141,6 +141,12 @@ static const struct regex_case cases[] = {
 	{"x()\\1\\<a", ERE, "xa", 0, "none"},
 	{"-()\\1\\<a", ERE, "-a", 0, "(0,2)(1,1)"},
 
+	/* A back reference to an empty string: each path can take it, and none goes on for ever. */
+	{"(a*).?a?.\\1(aa)", ERE, "baaaa", 0, "(0,5)(0,0)(3,5)"},
+	{"(b*)(\\1a)*", ERE, "aa", 0, "(0,2)(0,0)(1,2)"},
+	{"(a?)(\\1)*b", ERE, "b", 0, "(0,1)(0,0)(0,0)"},
+	{"((b*)\\2)*a", ERE, "bbbba", 0, "(0,5)(0,4)(0,2)"},
+
 	/* Lines. */
 	{"^(a*)", ERE, "a", REG_NOTBOL, "none"},
 	{"(a*)$", ERE, "a", REG_NOTEOL, "none"},
