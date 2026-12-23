@@ -309,6 +309,9 @@ open_preprocessor(
 	pp_options->openmp = openmp_in_effect(options);
 	pp_options->warn_unknown_pragmas = (options->warn_unknown_pragmas == 1);
 
+	/* -ffreestanding tells the program that it runs without the C library. */
+	pp_options->freestanding = options->freestanding;
+
 	/* ISO C as named (-std= with an ISO name, -ansi, or a utility other than cc) is the strict mode: the C library shows only the names of the revision asked for.  cc without -std= and -std=gnuNN are not strict, as the cc of other compilers.  A -U of the command line still cancels it. */
 	if (options->strict_ansi != 0) {
 		define = zc_vec_push(&pp_options->predefines);

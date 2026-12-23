@@ -58,6 +58,7 @@ struct run_config {
 	int pedantic_errors;
 	int assembler;
 	int write_text;
+	int freestanding;
 };
 
 /*
@@ -124,6 +125,7 @@ run_text(
 	options.pedantic = config->pedantic;
 	options.pedantic_errors = config->pedantic_errors;
 	options.assembler = config->assembler;
+	options.freestanding = config->freestanding;
 	if (config->include_dir != NULL) {
 		directory = zc_vec_push(&options.include_dirs);
 		*directory = config->include_dir;
@@ -812,6 +814,21 @@ test_c99_predefines(void)
 	check_undefined(PP_STD_C89, "__STDC_VERSION__");
 	run_standard(PP_STD_C89, "__STDC_HOSTED__", &result);
 	expect_text(&result, "1", 0, 0);
+
+	/* A freestanding implementation says it is not hosted, in C90 as in the later editions (C17 6.10.8.1p1). */
+	{
+		static const enum pp_standard editions[] = { PP_STD_C89, PP_STD_C99, PP_STD_C17, PP_STD_C23 };
+		struct run_config config;
+
+		for (index = 0; index < ZC_COUNTOF(editions); index++) {
+			memset(&config, 0, sizeof(config));
+			config.standard = editions[index];
+			config.source = "__STDC_HOSTED__";
+			config.freestanding = 1;
+			run_text(&config, &result);
+			expect_text(&result, "0", 0, 0);
+		}
+	}
 
 	/* The macros that would deny a feature, or claim an annex, are never defined. */
 	for (index = 0; index < ZC_COUNTOF(never); index++) {

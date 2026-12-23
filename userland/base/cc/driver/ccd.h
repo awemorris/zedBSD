@@ -122,6 +122,7 @@ struct ccd_options {
 	int warnings_are_errors;	/* -Werror */
 	int no_warnings;		/* -w */
 	int optimize;			/* 0 (-O0) or 1 (default, -O, -O1 and every other level) */
+	int freestanding;		/* 1 after the last of -ffreestanding and -fhosted was -ffreestanding: __STDC_HOSTED__ is 0; 0 by default */
 	int no_inline;			/* -fno-inline last (not cancelled by a later -finline): no function body is copied into a caller; 0 by default */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */

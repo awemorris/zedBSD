@@ -674,6 +674,22 @@ sequential code.
 Cancel an earlier
 .BR \-fopenmp .
 The last of the two options wins.
+.TP
+.B \-ffreestanding
+Compile for a freestanding implementation:
+.B __STDC_HOSTED__
+is 0 in place of 1.
+Nothing else changes: the headers that are searched, the library that is
+linked and the code are those without the option, and
+.B \-nostdlibinc
+and
+.B \-nostdlib
+choose them.
+.TP
+.B \-fhosted
+Cancel an earlier
+.BR \-ffreestanding .
+The last of the two options wins.
 .SS Code generation
 .TP
 .BI \-O " [level]"
@@ -1445,7 +1461,8 @@ and
 belong to the C library.
 Every revision defines
 .B __STDC_HOSTED__
-as 1.
+as 1, or as 0 with
+.BR \-ffreestanding .
 .SS Identifiers
 All the characters of an identifier are significant, whether it has external
 linkage or not, and upper and lower case letters are different.
@@ -2183,7 +2200,9 @@ the differences between them are only in the name that the diagnostics give to
 the revision).
 The implementation is a hosted one:
 .B __STDC_HOSTED__
-is 1 in every revision, C89 included.
+is 1 in every revision, C89 included, unless
+.B \-ffreestanding
+makes it 0.
 .SS Extensions
 The compiler accepts a number of constructs of later revisions of the language, and
 a few of its own, when it reads an earlier revision, because the headers of the
