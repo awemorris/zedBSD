@@ -261,6 +261,8 @@ static void style_list_release(struct vm_realm *realm, struct style_list *list);
 static int style_list_append(struct vm_realm *realm, struct style_list *list, struct vm_string *name, struct vm_string *value, int important);
 static int style_list_remove_at(struct vm_realm *realm, struct style_list *list, uint32_t index);
 static int style_list_collapse(struct vm_realm *realm, struct style_list *list);
+static int style_whole_covers(const struct vm_string *shorthand, const struct vm_string *name);
+static int style_take_covered(struct vm_realm *realm, struct style_list *list, struct vm_string *name, int *changed);
 static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
 static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int *valid);
 static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -2135,6 +2137,17 @@ style_set(
 			length = UINT32_MAX;
 	}
 
+	/* A font shorthand, which stays whole, takes the place of what it covers. */
+	if (expansion == NULL && vm_string_equal_ascii(name, "font")) {
+		status = style_take_covered(realm, &list, name, &changed);
+		if (status != 0)
+			goto cleanup;
+		if (changed) {
+			length = UINT32_MAX;
+			untouched = 0;
+		}
+	}
+
 	/* The only declaration of it with the same value and priority changes nothing (the element keeps it as read). */
 	present = style_find(&list, name, &index);
 	if (present && list.names->length == length &&
@@ -2486,8 +2499,9 @@ style_list_remove_at(
 
 /*
  * Keeps one declaration of each property, as the style sheet parser does:
- * an !important one wins over the others and then the last one wins.  The
- * ones kept stay in their order, but the !important ones go after the rest.
+ * an !important one wins over the others and then the last one wins (a
+ * shorthand kept whole sets each property it covers).  The ones kept stay
+ * in their order, but the !important ones go after the rest.
  */
 static int
 style_list_collapse(
@@ -2497,6 +2511,7 @@ style_list_collapse(
 	const struct vm_string *name;
 	const struct vm_string *other_name;
 	vm_value *kept;
+	uint8_t *whole;
 	uint32_t length;
 	uint32_t count;
 	uint32_t index;
@@ -2518,6 +2533,23 @@ style_list_collapse(
 	if (kept == NULL)
 		return ENOMEM;
 
+	/* The declarations that are shorthands kept whole (none in most lists). */
+	whole = calloc(length, 1);
+	if (whole == NULL) {
+		free(kept);
+		return ENOMEM;
+	}
+	count = 0;
+	for (index = 0; index < length; index++) {
+		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+		whole[index] = vm_string_equal_ascii(name, "font") || style_expansion_of(name) != NULL;
+		count += whole[index];
+	}
+	if (count == 0) {
+		free(whole);
+		whole = NULL;
+	}
+
 	/* The winners that are not !important, then the !important ones. */
 	count = 0;
 	for (pass = 0; pass < 2; pass++) {
@@ -2526,12 +2558,14 @@ style_list_collapse(
 			if (important != pass)
 				continue;
 
-			/* A declaration of the same property with a higher priority, or a later one with the same, beats it. */
+			/* A declaration of the same property (or a shorthand that covers it) with a higher priority, or a later one with the same, beats it. */
 			name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
 			beaten = 0;
 			for (other = 0; other < length && !beaten; other++) {
 				other_name = (const struct vm_string *)vm_value_as_cell(list->names->elements[other]);
 				same = vm_string_equal(other_name, name);
+				if (!same && whole != NULL && whole[other])
+					same = style_whole_covers(other_name, name);
 				if (!same || other == index)
 					continue;
 				other_important = vm_to_boolean(list->priorities->elements[other]) != 0;
@@ -2558,6 +2592,7 @@ style_list_collapse(
 		list->priorities->elements[index] = kept[length * 2U + index];
 	}
 	free(kept);
+	free(whole);
 	vm_heap_barrier_owner(realm->heap, &list->names->cell);
 	vm_heap_barrier_owner(realm->heap, &list->values->cell);
 	if (count == length)
@@ -4212,6 +4247,78 @@ style_expansion_covers(
 			return 0;
 	}
 	return 1;
+}
+
+/* The properties the font shorthand sets, which reads it whole as one declaration. */
+static const char *const style_font_longhands[] = {
+	"font-style", "font-variant", "font-variant-ligatures", "font-variant-caps", "font-variant-numeric",
+	"font-variant-east-asian", "font-variant-alternates", "font-variant-position", "font-variant-emoji",
+	"font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-optical-sizing",
+	"font-size-adjust", "font-kerning", "font-feature-settings", "font-variation-settings",
+	"font-language-override", NULL
+};
+
+/* Tells whether a shorthand's declaration kept whole sets a property (one of its longhands or smaller shorthands). */
+static int
+style_whole_covers(
+	const struct vm_string *shorthand,
+	const struct vm_string *name)
+{
+	const struct style_expansion *expansion;
+	unsigned at;
+
+	if (vm_string_equal_ascii(shorthand, "font")) {
+		for (at = 0; style_font_longhands[at] != NULL; at++) {
+			if (vm_string_equal_ascii(name, style_font_longhands[at]))
+				return 1;
+		}
+		return 0;
+	}
+	expansion = style_expansion_of(shorthand);
+	if (expansion == NULL)
+		return 0;
+	return style_expansion_member(expansion, name) >= 0 || style_expansion_covers(expansion, name);
+}
+
+/*
+ * Makes room for a shorthand kept whole: the first declaration it covers
+ * becomes its own (when it has none) and the others it covers go.
+ * *changed is 1 when any did.
+ */
+static int
+style_take_covered(
+	struct vm_realm *realm,
+	struct style_list *list,
+	struct vm_string *name,
+	int *changed)
+{
+	const struct vm_string *other;
+	uint32_t index;
+	int present;
+	int status;
+
+	*changed = 0;
+	present = style_find(list, name, &index);
+	index = 0;
+	while (index < list->names->length) {
+		other = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+		if (!style_whole_covers(name, other)) {
+			index++;
+			continue;
+		}
+		*changed = 1;
+		if (!present) {
+			list->names->elements[index] = vm_value_cell(name);
+			vm_heap_barrier(realm->heap, &list->names->cell, name);
+			present = 1;
+			index++;
+			continue;
+		}
+		status = style_list_remove_at(realm, list, index);
+		if (status != 0)
+			return status;
+	}
+	return 0;
 }
 
 /* Lower-cases an ASCII letter. */
