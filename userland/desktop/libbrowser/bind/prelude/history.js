@@ -609,7 +609,7 @@
           origin: 'null', h: r, hidden: true, rewritten: false };
       }
       return { url: r[1], key: r[2], id: r[3], navState: r[8], classic: r[7], scroll: null, scrollMode: r[5] ? 'manual' : 'auto', nhe: null,
-        docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false, rewritten: false };
+        docId: r[4], noRef: r[6], origin: r[9], h: r[0], hidden: false, rewritten: r[10] };
     }
     // An entry this document's URL cannot become without a load is another document's.
     function adoptSession(h) {

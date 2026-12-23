@@ -54,6 +54,8 @@ struct session_entry {
 	int no_referrer;
 	/* Its document came by a form's POST, which a traversal or reload would have to send again. */
 	int posted;
+	/* Made by pushState(), replaceState() or an intercepted navigation (or a fragment of such an entry), not by its document's request. */
+	int rewritten;
 	int has_classic;
 	int has_state;
 	struct bind_tape classic;
@@ -545,7 +547,7 @@ session_string(
 	return 0;
 }
 
-/* An entry as the window sees it: [handle, url, key, id, document, manual, noReferrer, classic, state, origin]. */
+/* An entry as the window sees it: [handle, url, key, id, document, manual, noReferrer, classic, state, origin, rewritten]. */
 static int
 session_entry_value(
 	struct vm_realm *realm,
@@ -553,14 +555,14 @@ session_entry_value(
 	const struct session_entry *entry,
 	vm_value *result)
 {
-	vm_value fields[10];
+	vm_value fields[11];
 	struct vm_cell *root;
 	unsigned index;
 	int status;
 
-	for (index = 0; index < 10U; index++)
+	for (index = 0; index < 11U; index++)
 		fields[index] = VM_VALUE_UNDEFINED;
-	status = js_builtin_array(realm, fields, 10, result);
+	status = js_builtin_array(realm, fields, 11, result);
 	if (status != 0)
 		return status;
 	root = vm_value_as_cell(*result);
@@ -599,6 +601,8 @@ session_entry_value(
 		status = vm_set(realm, *result, vm_value_int32(5), vm_value_boolean(entry->manual), 1);
 	if (status == 0)
 		status = vm_set(realm, *result, vm_value_int32(6), vm_value_boolean(entry->no_referrer), 1);
+	if (status == 0)
+		status = vm_set(realm, *result, vm_value_int32(10), vm_value_boolean(entry->rewritten), 1);
 	vm_heap_remove_root(realm->heap, &root);
 	return status;
 }
@@ -785,7 +789,7 @@ session_commit(
 /*
  * historyTake(): the frame's history as this window's document sees it, once, when the document is loaded:
  * [type, current, entries, from, joint], where an entry the document may see is [handle, url, key, id, document,
- * manual, noReferrer, classic, state, origin] and any other is its handle alone; from is the entry the frame left
+ * manual, noReferrer, classic, state, origin, rewritten] and any other is its handle alone; from is the entry the frame left
  * (an entry, a handle when it is still listed, or null); joint is [the entry a document of another agent left, the
  * entry made] when the document is to record that push as a step, else null.  Null for a window that is not a
  * frame's (a frame of another agent takes it when it is attached to the history, bind_session_attach).
@@ -1023,8 +1027,6 @@ session_handle_compare(
 struct session_item {
 	uint32_t handle;
 	int own;
-	/* It stands for the request that brought its document: a fragment of it, and no pushState() or replaceState(). */
-	int of_request;
 	struct session_entry entry;
 };
 
@@ -1176,7 +1178,7 @@ session_leave(
 		if (status == 0)
 			status = vm_get(realm, item, vm_value_int32(8), &value);
 		if (status == 0)
-			items[index].of_request = value == VM_VALUE_TRUE;
+			items[index].entry.rewritten = value != VM_VALUE_TRUE;
 	}
 	if (status == 0 && type != SESSION_TRAVERSE)
 		status = session_tape_of(realm, window, js_argument(args, count, 3), &state, &has_state);
@@ -1282,7 +1284,7 @@ session_leave(
 	}
 	/* An entry of the document's own request keeps that a form's POST brought it, as the fragment one it is of it does (asked before any entry moves). */
 	for (index = 0; index < total; index++)
-		if (items[index].own && items[index].of_request)
+		if (items[index].own && !items[index].entry.rewritten)
 			items[index].entry.posted = session_document_posted(session, window->session_doc, items[index].entry.url);
 	for (index = 0; index < total; index++) {
 		if (!items[index].own) {

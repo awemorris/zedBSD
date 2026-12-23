@@ -3352,6 +3352,8 @@ prelude_send_form(
 	struct wb_buffer url;
 	struct vm_cell *kept;
 	vm_value returned;
+	char *outer_rules;
+	char *outer_url;
 	char *rules_copy;
 	char *url_copy;
 	int present;
@@ -3398,8 +3400,8 @@ prelude_send_form(
 		free(url_copy);
 		return status;
 	}
-	free(window->form_rules);
-	free(window->form_rules_url);
+	outer_rules = window->form_rules;
+	outer_url = window->form_rules_url;
 	window->form_rules = rules_copy;
 	window->form_rules_url = url_copy;
 
@@ -3409,11 +3411,11 @@ prelude_send_form(
 
 	vm_incumbent_leave(realm->heap, &saved);
 
-	/* The rules go from the window they were put on, however the send ended. */
+	/* The rules go from the window they were put on, however the send ended, and those of a send around this one come back. */
 	free(window->form_rules);
 	free(window->form_rules_url);
-	window->form_rules = NULL;
-	window->form_rules_url = NULL;
+	window->form_rules = outer_rules;
+	window->form_rules_url = outer_url;
 	vm_heap_remove_root(realm->heap, &kept);
 	return status;
 }
@@ -3452,9 +3454,11 @@ prelude_post_through(
 {
 	struct bind_window *window;
 	struct bind_post *post;
+	struct bind_post *outer_post;
 	struct wb_buffer url;
 	struct vm_cell *kept;
 	vm_value returned;
+	char *outer_url;
 	char *url_copy;
 	int present;
 	int refused;
@@ -3487,19 +3491,19 @@ prelude_post_through(
 		free(url_copy);
 		return status;
 	}
-	free(window->form_post);
-	free(window->form_post_url);
+	outer_post = window->form_post;
+	outer_url = window->form_post_url;
 	window->form_post = post;
 	window->form_post_url = url_copy;
 
 	*result = vm_value_boolean(1);
 	status = vm_call(realm, js_argument(args, count, 3), VM_VALUE_UNDEFINED, NULL, 0, &returned);
 
-	/* What no navigation took goes from the window it was put on. */
+	/* What no navigation took goes from the window it was put on, and that of a call around this one comes back. */
 	free(window->form_post);
 	free(window->form_post_url);
-	window->form_post = NULL;
-	window->form_post_url = NULL;
+	window->form_post = outer_post;
+	window->form_post_url = outer_url;
 	vm_heap_remove_root(realm->heap, &kept);
 	return status;
 }
@@ -4850,6 +4854,7 @@ prelude_frame_find(
 {
 	struct bind_frame_found found;
 	struct bind_window *source;
+	struct bind_window *asker;
 	struct bind_post *post;
 	struct wb_buffer location;
 	struct wb_buffer referrer;
@@ -4881,13 +4886,15 @@ prelude_frame_find(
 	wb_buffer_init(&location);
 	status = prelude_utf8_argument(args, count, 2, &location, &present);
 	started = 0;
+	/* It asks as the window a form's post is taken from does (a form sent by a script of another window: the form's own). */
+	asker = prelude_post_window(realm);
 	post = NULL;
-	if (status == 0 && present && bind_form_post_take(prelude_post_window(realm), wb_buffer_string(&location), &post)) {
+	if (status == 0 && present && bind_form_post_take(asker, wb_buffer_string(&location), &post)) {
 		wb_buffer_init(&referrer);
-		status = bind_window_referrer_url(source, &referrer);
+		status = bind_window_referrer_url(asker, &referrer);
 		if (status == 0)
-			status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
-			    wb_buffer_string(&location), location.length, bind_form_rules(source, wb_buffer_string(&location)), post, &started);
+			status = bind_frame_navigate(found.window, bind_window_origin(asker), wb_buffer_string(&referrer), bind_window_referrer_policy(asker),
+			    wb_buffer_string(&location), location.length, bind_form_rules(asker, wb_buffer_string(&location)), post, &started);
 		wb_buffer_release(&referrer);
 	}
 	free(post);
