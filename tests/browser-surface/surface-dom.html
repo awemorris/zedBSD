@@ -286,6 +286,80 @@ same('webkit visibility', function () { return [document.webkitHidden, document.
   same('nothing receiver ' + name, function () { return Document.prototype[name].call(a); }, 'TypeError: Illegal invocation');
 });
 
+// Text.wholeText joins the text nodes that touch each other.
+accessorShape(Text.prototype, 'wholeText', false);
+same('whole text', function () {
+  var q = document.createElement('p');
+  q.append('a', 'b', document.createElement('i'), 'c');
+  return q.firstChild.wholeText + '|' + q.lastChild.wholeText;
+}, 'ab|c');
+same('whole text from the middle', function () {
+  var q = x.createElement('p');
+  q.append('a', x.createCDATASection('b'), 'c', x.createComment('n'), 'd');
+  return [q.childNodes[1].wholeText, q.childNodes[2].wholeText, q.lastChild.wholeText];
+}, ['abc', 'abc', 'd']);
+same('whole text alone', function () { return document.createTextNode('z').wholeText; }, 'z');
+same('whole text receiver', function () {
+  return Object.getOwnPropertyDescriptor(Text.prototype, 'wholeText').get.call(document.createComment('c'));
+}, 'TypeError: Illegal invocation');
+
+// Event.returnValue and Event.cancelBubble.
+accessorShape(Event.prototype, 'returnValue', true);
+accessorShape(Event.prototype, 'cancelBubble', true);
+same('return value and cancel bubble', function () {
+  var e = new Event('x', { cancelable: true });
+  var q = [e.returnValue, e.cancelBubble];
+  e.returnValue = true;
+  q.push(e.defaultPrevented);
+  e.returnValue = false;
+  q.push(e.defaultPrevented, e.returnValue);
+  e.cancelBubble = false;
+  q.push(e.cancelBubble);
+  e.cancelBubble = true;
+  q.push(e.cancelBubble);
+  e.cancelBubble = false;
+  q.push(e.cancelBubble);
+  return q + '';
+}, 'true,false,false,true,false,false,true,true');
+same('return value on a passive listener', function () {
+  var target = document.createElement('p'), seen;
+  var e = new Event('x', { cancelable: true });
+  target.addEventListener('x', function (event) { event.returnValue = false; seen = event.defaultPrevented; }, { passive: true });
+  target.dispatchEvent(e);
+  return [seen, e.defaultPrevented];
+}, [false, false]);
+same('return value without cancelable', function () {
+  var e = new Event('x');
+  e.returnValue = false;
+  return [e.defaultPrevented, e.returnValue];
+}, [false, true]);
+same('stop sets cancel bubble', function () {
+  var e = new Event('x');
+  e.stopPropagation();
+  return e.cancelBubble;
+}, true);
+same('cancel bubble after dispatch', function () {
+  var e = new Event('x');
+  e.stopPropagation();
+  document.body.dispatchEvent(e);
+  return e.cancelBubble;
+}, false);
+same('cancel bubble stops', function () {
+  var outer = document.createElement('p'), inner = document.createElement('i'), heard = [];
+  outer.appendChild(inner);
+  inner.addEventListener('x', function (e) { heard.push('inner'); e.cancelBubble = true; });
+  outer.addEventListener('x', function () { heard.push('outer'); });
+  inner.dispatchEvent(new Event('x', { bubbles: true }));
+  return heard;
+}, ['inner']);
+same('before unload keeps its own return value', function () {
+  var e = document.createEvent('BeforeUnloadEvent');
+  e.initEvent('beforeunload', false, true);
+  var first = e.returnValue;
+  e.returnValue = 'stay';
+  return [first, e.returnValue, e.defaultPrevented];
+}, ['', 'stay', false]);
+
 console.log('SURFACE DONE ' + passed + ' ' + failed);
 </script>
 </body></html>
