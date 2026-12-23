@@ -312,6 +312,7 @@ tree_setup(void)
 	tree_write("in_date.c", "__DATE__ __TIME__\n");
 	tree_write("in_std.c", "__STDC__\n");
 	tree_write("in_stdver.c", "__STDC_VERSION__\n");
+	tree_write("in_strict.c", "__STRICT_ANSI__ __STDC_VERSION__\n");
 	tree_write("in_hosted.c", "__STDC_HOSTED__\n");
 	tree_write("in_openmp.c", "#ifdef _OPENMP\nomp\n#else\nno_omp\n#endif\n");
 	tree_write("in_redefine.c", "#define A 1\n#define A 2\nA\n");
@@ -1207,6 +1208,20 @@ check_program_options(void)
 	/* -ansi is -std=c89, and the last of it and -std= wins. */
 	expect_program("", "-P -std=c99 -ansi in_stdver.c out_an1.i", 0, "out_an1.i", "__STDC_VERSION__\n");
 	expect_program("", "-P -ansi -std=c99 in_stdver.c out_an2.i", 0, "out_an2.i", "199901L\n");
+
+	/* An ISO name of -std= and -ansi define __STRICT_ANSI__ as 1, the last of them and -std= deciding; a GNU name, no option and -undef leave it out, and -U cancels it. */
+	expect_program("", "-P in_strict.c out_sa1.i", 0, "out_sa1.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -ansi in_strict.c out_sa2.i", 0, "out_sa2.i", "1 __STDC_VERSION__\n");
+	expect_program("", "-P -std=c89 in_strict.c out_sa3.i", 0, "out_sa3.i", "1 __STDC_VERSION__\n");
+	expect_program("", "-P -std=c17 in_strict.c out_sa4.i", 0, "out_sa4.i", "1 201710L\n");
+	expect_program("", "-P -std=iso9899:2024 in_strict.c out_sa5.i", 0, "out_sa5.i", "1 202311L\n");
+	expect_program("", "-P -std=gnu89 in_strict.c out_sa6.i", 0, "out_sa6.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -std=gnu17 in_strict.c out_sa7.i", 0, "out_sa7.i", "__STRICT_ANSI__ 201710L\n");
+	expect_program("", "-P -ansi -std=gnu99 in_strict.c out_sa8.i", 0, "out_sa8.i", "__STRICT_ANSI__ 199901L\n");
+	expect_program("", "-P -std=gnu99 -ansi in_strict.c out_sa9.i", 0, "out_sa9.i", "1 __STDC_VERSION__\n");
+	expect_program("", "-P -undef -ansi in_strict.c out_sa10.i", 0, "out_sa10.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -ansi -U __STRICT_ANSI__ in_strict.c out_sa11.i", 0, "out_sa11.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -std=c99 -D __STRICT_ANSI__=7 in_strict.c out_sa12.i", 0, "out_sa12.i", "7 199901L\n");
 
 	/* The -f, -W, -O and -g words of a compiler and -E are accepted and change nothing. */
 	expect_program("", "-P -E -Wall -Wextra -Wunknown-pragmas -Wno-error -W -fPIC -fno-common -fbogus -O -O2 -Os -g -g3 -gdwarf-4 in.c out_ig1.i", 0, "out_ig1.i", "int x;\n5\n");

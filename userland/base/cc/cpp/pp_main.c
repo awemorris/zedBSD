@@ -151,6 +151,7 @@ struct command_line {
 	int openmp;			/* -fopenmp, until a later -fno-openmp */
 	int traditional;		/* -traditional, -traditional-cpp */
 	int gnu_dialect;		/* the last -std= named a GNU dialect */
+	int strict_ansi;		/* the last of -std= and -ansi named ISO C (an ISO name of -std=, or -ansi); 0 without either and after a GNU name */
 	int trigraphs;			/* 1 after -trigraphs or -ftrigraphs, 0 after -fno-trigraphs, the last of them, -std= and -ansi counting; -1 when none was given after the last -std= or -ansi */
 	const struct zc_target *target;
 	enum pp_standard standard;
@@ -719,6 +720,7 @@ read_option(
 		command->standard = PP_STD_C89;
 		command->gnu_dialect = 0;
 		command->trigraphs = -1;
+		command->strict_ansi = 1;
 		break;
 
 	case OPTION_WARNINGS_ARE_ERRORS:
@@ -903,6 +905,7 @@ read_standard(
 
 		command->standard = entry->standard;
 		command->gnu_dialect = (strncmp(name, "gnu", 3) == 0);
+		command->strict_ansi = (command->gnu_dialect == 0);
 
 		/* As in gcc and clang, a later -std= takes back an earlier -trigraphs or -fno-trigraphs. */
 		command->trigraphs = -1;
@@ -1145,6 +1148,13 @@ apply_command_line(
 	/* -fopenmp takes effect as it does in cc: not until the compiler translates the OpenMP directives. */
 	if (PP_OPENMP_ENABLED != 0)
 		options->openmp = command->openmp;
+
+	/* ISO C as named (an ISO name of -std=, or -ansi) is the strict mode, as in cc: the C library shows only the names of the edition asked for.  Without either, and after a GNU name, it is not strict.  -undef leaves the macro out, and a -U of the command line cancels it. */
+	if (command->strict_ansi != 0) {
+		define = zc_vec_push(&options->predefines);
+		define->undefine = 0;
+		define->text = "__STRICT_ANSI__=1";
+	}
 
 	/* Copies the -D and -U options, in the order they were given. */
 	for (index = 0; index < command->defines.count; index++) {
