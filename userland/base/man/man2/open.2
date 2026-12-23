@@ -55,11 +55,24 @@ with the process's umask removed.
 Without
 .B O_CREAT
 the third argument is ignored.
+.IP
+If the last component of
+.I path
+is a symbolic link whose target does not exist, the target is created.
+The directory it is created in, and that directory's permissions and file
+system, are those the link leads to.
+A
+.I path
+or a target that ends in a slash names a directory, which
+.B O_CREAT
+does not create.
 .TP
 .B O_EXCL
 With
 .BR O_CREAT ,
 fail if the file already exists.
+A symbolic link as the last component is not followed and counts as an
+existing file, whether or not its target exists.
 .B O_EXCL
 without
 .B O_CREAT
@@ -149,8 +162,10 @@ nor an open descriptor.
 .B O_CREAT
 and
 .B O_EXCL
-were given and the file exists, or the name to be created differs only in
-letter case from an existing name.
+were given and the file exists or the last component of
+.I path
+is a symbolic link, or the name to be created differs only in letter case
+from an existing name.
 .TP
 .B EFAULT
 .I path
@@ -191,7 +206,9 @@ does not exist, or
 .I path
 is empty, or the file does not exist and
 .B O_CREAT
-was not given.
+was not given, or
+.B O_CREAT
+was given and the missing name is followed by a slash.
 .TP
 .B ENOMEM
 Memory for the descriptor table could not be allocated.

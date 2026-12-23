@@ -14,6 +14,13 @@
  * inode I/O locks, keep a regular file coherent with any published
  * shared mapping, clear set-id bits before the first write, and apply
  * the RLIMIT_FSIZE growth limit.
+ *
+ * An open looks its path up once, following symbolic links, and creates a
+ * missing name in the directory that lookup ended in, so O_CREAT on a link
+ * whose target is missing makes the target.  O_EXCL does not follow the
+ * last component: a link there is a name that exists.  When the creation
+ * finds that another one took the name first, the whole path is looked up
+ * again.
  */
 
 #include "kern/file.h"
@@ -448,7 +455,9 @@ file_openat_common(
 	 * up again, so the existing file is opened with the same symbolic-link,
 	 * directory and truncation rules as one found the first time.  The
 	 * lookups are bounded, so a name made and removed again and again
-	 * still ends with EEXIST.
+	 * still ends with EEXIST.  Each lookup starts from the path the caller
+	 * gave, so a symbolic link that was replaced meanwhile, or one that
+	 * took the missing name, is followed as it stands then.
 	 */
 	attempts = 0;
 	do {
@@ -830,12 +839,18 @@ file_substitute_descriptor(
 /*
  * Finds the object an open names, or creates the regular file it asks for.
  *
+ * One lookup answers both questions: it ends at the object, or in the
+ * directory that lacks only the last name.  Symbolic links are followed on
+ * the way, so the directory, the mount and the name the checks and the
+ * creation use are those a link leads to.  With O_EXCL or O_NOFOLLOW a
+ * link as the last component is itself the object found.
+ *
  * A missing name is created under the namespace transaction, so the check
  * for a name that differs only in case and the creation see the same
- * directory.  The first lookup runs outside it, so another creation can
- * make the name in between.  EEXIST means that the name exists, either
- * because O_CREAT and O_EXCL found it or because another creation made it
- * after the first lookup; the caller decides whether to look again.
+ * directory.  The lookup runs outside it, so another creation can make the
+ * name in between.  EEXIST means that the name exists, either because
+ * O_CREAT and O_EXCL found it or because another creation made it after the
+ * lookup; the caller decides whether to look again.
  * created is set only when this call made the file, so the caller can
  * tell the new file from one that was already there.
  */
@@ -858,18 +873,36 @@ file_open_lookup_or_create(
 	/* Nothing is made until the creation below succeeds. */
 	*created = 0;
 
-	/* O_NOFOLLOW refuses a final symbolic link instead of following it. */
-	if ((flags & O_NOFOLLOW) != 0)
+	/*
+	 * O_NOFOLLOW refuses a final symbolic link instead of following it, and
+	 * O_EXCL, which comes only with O_CREAT, takes one for a name that
+	 * exists wherever it leads.
+	 */
+	if ((flags & (O_NOFOLLOW | O_EXCL)) != 0)
 		namei_flags = NAMEI_NOFOLLOW_FINAL;
 	else
 		namei_flags = 0;
 
-	/* Looks the whole path up as it stands now. */
-	error = namei_path_flags_at(context, path, namei_flags, found);
+	/* An open that can change nothing only looks the path up. */
+	if (!file_access_writable(flags) &&
+	    (flags & (O_CREAT | O_TRUNC | O_APPEND)) == 0) {
+		error = namei_path_flags_at(context, path, namei_flags, found);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the lookup's reference is the caller's. */
+		return 0;
+	}
+
+	/* Finds the object, or the directory and the name of a missing one. */
+	error = namei_path_create_at(context, path, namei_flags, found, &parent,
+				     &last, storage);
+	if (error != 0)
+		return error;
 
 	/* An existing object is the answer unless O_EXCL forbids it. */
-	if (error == 0) {
-		if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
+	if (found->p_inode != NULL) {
+		if ((flags & O_EXCL) != 0) {
 			path_release(found);
 			return EEXIST;
 		}
@@ -877,18 +910,6 @@ file_open_lookup_or_create(
 		/* Succeeded: the lookup's reference is the caller's. */
 		return 0;
 	}
-
-	/* Only a missing name of an open that could change it goes further. */
-	if (error != ENOENT)
-		return error;
-	if (!file_access_writable(flags) &&
-	    (flags & (O_CREAT | O_TRUNC | O_APPEND)) == 0)
-		return ENOENT;
-
-	/* Finds the directory the name goes in. */
-	error = namei_parent_path_at(context, path, &parent, &last, storage);
-	if (error != 0)
-		return error;
 
 	/* The checks and the creation are one namespace transaction. */
 	mount_vfs_transaction_enter(parent.p_mount);
