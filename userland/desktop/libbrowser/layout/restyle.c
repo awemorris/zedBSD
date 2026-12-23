@@ -34,6 +34,7 @@ struct restyle_walk {
 };
 
 static int restyle_element(struct restyle_walk *walk, struct dom_element *element, const struct css_style *parent_style, int depth, int whole);
+static int restyle_summary(struct restyle_walk *walk, struct dom_element *element, const struct css_style *style, int depth, int below);
 static void restyle_leave(struct restyle_walk *walk, struct dom_element *element, int below);
 
 /* Brings the styles of the element a child stands for current, and of what is below it. */
@@ -129,6 +130,8 @@ restyle_element(
 	const struct css_style *style;
 	int computed;
 	int contents;
+	int childless;
+	int closed;
 	int below;
 	int error;
 
@@ -174,9 +177,23 @@ restyle_element(
 
 	/* An element without boxes for its children but a list box (display: contents lets the root keep its own box, as box_build_element does). */
 	contents = style->display == CSS_DISPLAY_CONTENTS && depth > 0;
-	if (layout_element_restyle_childless(element, contents)) {
+	childless = layout_element_restyle_childless(element, contents);
+	if (!childless) {
+		/* One whose content content-visibility skips has none either. */
+		childless = layout_element_skips(element, style, parent_style);
+	}
+	if (childless) {
 		restyle_leave(walk, element, below);
 		return 0;
+	}
+
+	/* A closed details element has boxes for its first summary alone. */
+	error = layout_details_closed(walk->css, element, style, &closed);
+	if (error != 0)
+		return error;
+	if (closed) {
+		error = restyle_summary(walk, element, style, depth + 1, below);
+		return error;
 	}
 
 	/* The styles of the root's descendants are computed ahead, before the walk asks for them (not for a walk that goes only to the marked ones). */
@@ -188,6 +205,40 @@ restyle_element(
 
 	/* The children inherit from this style (a display: contents element's children do too). */
 	return restyle_children(walk, &element->node, style, depth + 1, computed, below || element->shadow_root != NULL);
+}
+
+/*
+ * Brings the styles of the first summary of a closed details element current, and leaves the element's other children,
+ * which make no boxes, with the marks they have (restyle_leave) for the walk that finds the element open.
+ */
+static int
+restyle_summary(
+	struct restyle_walk *walk,
+	struct dom_element *element,
+	const struct css_style *style,
+	int depth,
+	int below)
+{
+	struct dom_node *child;
+	unsigned marked;
+	int error;
+
+	/* What is marked below is taken as the walk goes to the summary, and given back: some of it may be left. */
+	marked = element->node.change & DOM_CHANGED_RESTYLE_BELOW;
+	dom_changes_take_restyle_below(&element->node);
+
+	/* The first summary among the children: a later one is content. */
+	for (child = element->node.first_child; child != NULL; child = child->next) {
+		if (!dom_element_is(child, DOM_NS_HTML, DOM_TAG_SUMMARY))
+			continue;
+		error = restyle_child(walk, child, style, depth, below);
+		if (error != 0)
+			return error;
+		break;
+	}
+	element->node.change |= marked;
+	restyle_leave(walk, element, below);
+	return 0;
 }
 
 /*
@@ -218,9 +269,10 @@ restyle_leave(
  * children of an element it computed, and to the ones with a mark below; the
  * whole tree of an element with a shadow tree or of one marked with all below
  * it, and every element when the engine cannot tell which went stale.  What is
- * not walked into (display: none, an element without boxes for its children)
- * keeps its marks for the walk that gets there.  The styles are computed ahead
- * only by a walk that visits every element.
+ * not walked into (display: none, an element without boxes for its children,
+ * the content of a closed details) keeps its marks for the walk that gets
+ * there.  The styles are computed ahead only by a walk that visits every
+ * element.
  * Returns 0 when every style is current, ENOENT when the engine keeps no
  * styles (the walk stops: nothing was gained), or the error of a computation.
  */

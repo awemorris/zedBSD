@@ -74,11 +74,11 @@ const struct bind_interface bind_svg_a_element_interface = {
 
 /* Exact SVG use nodes have their own interface. */
 const struct bind_interface bind_svg_use_element_interface = {
-    "SVGUseElement", BIND_SVG_GRAPHICS_ELEMENT, 0, NULL, NULL, NULL, NULL};
+    "SVGUseElement", BIND_SVG_GRAPHICS_ELEMENT, 0, NULL, bind_svg_use_attributes, NULL, NULL};
 
 /* Exact SVG image nodes have their own interface. */
 const struct bind_interface bind_svg_image_element_interface = {
-    "SVGImageElement", BIND_SVG_GRAPHICS_ELEMENT, 0, NULL, NULL, NULL, NULL};
+    "SVGImageElement", BIND_SVG_GRAPHICS_ELEMENT, 0, NULL, bind_svg_image_attributes, NULL, NULL};
 
 static int svg_text_this(struct vm_realm *realm, vm_value receiver, struct dom_element **element);
 static int svg_text_count(struct bind_window *window, struct dom_element *element, struct vm_cell **cursor, size_t *count);

@@ -63,7 +63,9 @@ do not exist.
 An input is C text unless it is taken as assembler text: this happens with
 .B \-x assembler-with-cpp
 or when the input operand is named with the suffix
-.BR .S .
+.B .S
+or
+.BR .sx .
 In assembler text:
 .IP \(bu 2
 a line that begins with
@@ -138,6 +140,16 @@ that goes to a line of a system header has it, after the flag 1 or 2 if there
 is one.
 A header that is entered gets a marker with flag 1 followed by one without
 the flag 1.
+The tokens that a macro of a system header, or a predefined macro that stands
+for a
+.B long long
+type or constant, put into a line of a user's file are written on lines of
+their own, after a marker with the flag 3 and the user's name and line, and the
+rest of the line after another without it, so that a compiler that reads the
+text gives the warnings it gives for the source.
+In assembler text, where the end of a line ends a statement, and with
+.B \-P
+such a line is not divided.
 The text of the output begins with a marker for the first line it has.
 .PP
 A
@@ -488,15 +500,16 @@ or
 .BR #elif ,
 a binary constant (\fB0b101\fR) in such an expression, a
 .B #line
-number above 32767, and the directive
-.BR #warning .
+number above 32767, the directive
+.BR #warning ,
+and a file (not a system header) whose last line does not end in a newline.
 .TP
 .B \-pedantic-errors
 As
 .BR \-pedantic ,
-and make those diagnostics errors, apart from the one about the number of
-.BR #line ,
-which stays a warning.
+and make those diagnostics errors, apart from the ones about the number of
+.B #line
+and about the newline at the end of a file, which stay warnings.
 It also makes the warning about the incompatible redefinition of a macro an error.
 .TP
 .B \-w
@@ -635,11 +648,10 @@ and
 that use
 .B cpp
 on text that is not C.
-The option is for
-.B cpp
-only;
 .BR cc (1)
-does not take it.
+takes the options too, for
+.B \-E
+and for assembler sources.
 .IP
 A text line is read as text and not as tokens.
 White space stays as it was written, tabs included.
@@ -780,9 +792,11 @@ The values are
 .BR DESCRIPTION )
 and
 .BR none ,
-which goes back to deciding by the suffix of the input operand: the suffix
+which goes back to deciding by the suffix of the input operand: the suffixes
 .B .S
-means assembler text and any other name means C text.
+and
+.B .sx
+mean assembler text and any other name means C text.
 Any other value is an error.
 .SS "Accepted and ignored"
 These words are accepted so that the options of a compiler's command line can
@@ -793,7 +807,11 @@ and they do nothing; the text is the same as without them, as with
 .TP
 .B \-v
 Write to the standard error a line with the name the command was called by, the
-version and the target, then preprocess as without the option.
+version and the target, then the list of the directories
+.B #include
+searches, as
+.B cc \-v
+does; then preprocess as without the option.
 .TP
 .B \-\-version
 Write to the standard output a line with the name the command was called by and
@@ -1335,6 +1353,10 @@ name may be followed by flags.
 The flag 1 or 2 comes first, then 3, then 4, each at most once and in this
 order, and 4 only after 3; a flag out of order or any other word is an error,
 and what follows it is warned about.
+The flag 1 says that the file was entered from the one before it, and 2 that
+the line returns to the file it was entered from: the name must be the one that
+file had, or empty, which stands for it; a marker with any other name, or
+without an entry before it in the same file, is ignored with a warning.
 The flag 3 makes the file a system header from this line on, as far as the
 warnings of
 .B \-pedantic

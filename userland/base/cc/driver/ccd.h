@@ -21,6 +21,7 @@
 #include "lib/zc.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
+#include "as/as.h"
 
 /*
  * Which utility the user ran: fixes the defaults and the accepted option set.
@@ -126,6 +127,8 @@ struct ccd_options {
 	struct zc_vec macro_includes;	/* const char *, -imacros files in order, read before the -include files; only their macros are kept */
 	struct zc_vec library_dirs;	/* const char *, -L */
 	struct zc_vec runpath_dirs;	/* const char *, -R */
+	struct zc_vec assembler_words;	/* const char *, the words of -Wa, and -Xassembler in order; read only by a command that assembles */
+	struct as_switches assembler;	/* what assembler_words and -w say to the assembler; set by ccd_main before the work */
 	struct zc_vec defines;		/* struct pp_define, -D and -U */
 	enum pp_standard standard;	/* -std= */
 	int strict_ansi;		/* 1 for ISO C as named: -std= with an ISO name, -ansi, and every utility but cc; the driver then predefines __STRICT_ANSI__.  0 for cc without -std= and for -std=gnuNN */
@@ -145,9 +148,11 @@ struct ccd_options {
 	int no_library_includes;	/* -nostdlibinc */
 	int no_start_files;		/* -nostartfiles or -nostdlib */
 	int no_default_libraries;	/* -nodefaultlibs or -nostdlib */
+	int relocatable;		/* -r: the link makes one object of its inputs; sets no_start_files and no_default_libraries too */
 	int allow_bool;			/* _Bool accepted as an extension in C89 mode; 1 by default */
 	int shared_code;		/* -fPIC or -fpic last (not cancelled by a later -fno-pic or -fno-PIC), or -G or -shared: the objects may go into a shared object, so a _Thread_local access uses the general-dynamic model (ir_module.may_be_shared); 0 by default */
 	int verbose;			/* -v */
+	int show_include_dirs;		/* -Wp,-v: the preprocessor writes the list of the include directories, which -v writes too */
 	enum ccd_print print;		/* the first of -dumpmachine, -dumpversion, -dumpfullversion and --version: print it and do nothing else */
 	enum ccd_dependencies dependencies;
 	int dependency_phony;		/* -MP */
@@ -157,6 +162,7 @@ struct ccd_options {
 	int no_line_markers;		/* -P: the preprocessed text has no line markers */
 	int no_system_predefines;	/* -undef: the target's and the compiler's macros are not predefined */
 	int keep_comments;		/* -C (1): the preprocessed text (-E) keeps the comments of its lines of text; -CC (2): also those of the #define lines; no effect without -E */
+	int traditional;		/* -traditional, -traditional-cpp: the preprocessor reads text lines as text, for -E and for a .S; a C source that is compiled is refused, as the compiler reads tokens */
 	int dump_macros;		/* -dM: -E writes the macros defined at the end in place of the text */
 	enum pp_dump dump_directives;	/* -dD, -dN, -dU: -E also writes #define and #undef lines; no effect without -E */
 	int dump_includes;		/* -dI: -E also writes the #include lines; no effect without -E */

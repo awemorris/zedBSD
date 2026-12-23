@@ -18,6 +18,9 @@
  * blur, the rest as asked), the wallpaper's one colour, a wallpaper chosen
  * refused, no backdrop, and the windows' opacity fixed.
  *
+ * S3 checks the dark appearance's ground: which glass takes the system bar's
+ * black, and what that black is at the opacities the glass is asked with.
+ *
  * The expected values are worked out from the rules written in settings.c
  * and glass.c and the design, not from the output.
  *
@@ -47,6 +50,7 @@ static void free_server(struct kwl_server *server);
 static void check_float(float got, float want, const char *name);
 static void case_choice(void);
 static void case_shapes(void);
+static void case_dark_ground(void);
 static void case_ground(void);
 static void case_refusals(void);
 static void case_opacity(void);
@@ -75,6 +79,7 @@ main(void)
 {
 	case_choice();
 	case_shapes();
+	case_dark_ground();
 	case_ground();
 	case_refusals();
 	case_opacity();
@@ -408,6 +413,93 @@ case_shapes(void)
 		check_int(drawn, 1, "S2 other shapes are drawn");
 		check(memcmp(&in, &out, sizeof(in)) == 0, "S2 other shapes are as asked");
 	}
+}
+
+/*
+ * S3: the ground of the windows and the popups in the dark appearance.
+ *
+ * White glass takes the bar's black (0.07, 0.094, 0.14 at 0.64), and denser
+ * glass covers the rest with the solid look's dark grey (0.15, 0.16, 0.18):
+ * at 1 that is 0.07 * 0.64 + 0.15 * 0.36 = 0.0988, 0.11776 and 0.1544, the
+ * bar of the solid look.  The light appearance, a shape kept light, colours
+ * kept as they are, a glass that asks to be dark, the wash of a whole screen
+ * and a glass of another colour do not take it.
+ */
+static void
+case_dark_ground(void)
+{
+	struct kwl_server *server;
+	struct glass_shape shape;
+	float color[4];
+	int taken;
+
+	/* A glass look's server in the dark appearance, and a window's white glass. */
+	server = make_server(1U, 0U, 0U, "");
+	server->dark = 1;
+	glass_shape_init(&shape, 0.0f, 0.0f, 10.0f, 10.0f);
+	shape.mode = MODE_GLASS;
+	shape.color[0] = 1.0f;
+	shape.color[1] = 1.0f;
+	shape.color[2] = 1.0f;
+	shape.color[3] = 0.34f;
+	taken = glass_ground_dark(server, &shape);
+	check_int(taken, 1, "S3 white glass takes the bar's black");
+
+	/* A shape kept light does not. */
+	shape.light = 1U;
+	taken = glass_ground_dark(server, &shape);
+	check_int(taken, 0, "S3 a light shape does not");
+	shape.light = 0U;
+
+	/* Nor does a glass that asks to be dark: it has the bar's colours itself. */
+	shape.dark_glass = 1U;
+	taken = glass_ground_dark(server, &shape);
+	check_int(taken, 0, "S3 dark glass does not");
+	shape.dark_glass = 0U;
+
+	/* Nor the wash of a whole screen, which the cards on it stand out from. */
+	shape.wash = 1U;
+	taken = glass_ground_dark(server, &shape);
+	check_int(taken, 0, "S3 a whole screen's wash does not");
+	shape.wash = 0U;
+
+	/* Nor a solid colour. */
+	shape.mode = MODE_SOLID;
+	taken = glass_ground_dark(server, &shape);
+	check_int(taken, 0, "S3 a solid does not");
+	shape.mode = MODE_GLASS;
+
+	/* Nor the glass between a window's cards, which has no colour. */
+	shape.color[1] = 0.0f;
+	taken = glass_ground_dark(server, &shape);
+	check_int(taken, 0, "S3 glass of another colour does not");
+	shape.color[1] = 1.0f;
+
+	/* Nor anything while the colours are kept. */
+	server->keep_colours = 1U;
+	taken = glass_ground_dark(server, &shape);
+	check_int(taken, 0, "S3 kept colours do not");
+	server->keep_colours = 0U;
+
+	/* Nor anything in the light appearance. */
+	server->dark = 0;
+	taken = glass_ground_dark(server, &shape);
+	check_int(taken, 0, "S3 the light appearance does not");
+	free_server(server);
+
+	/* Thin glass is the bar's glass exactly. */
+	glass_ground_color(0.34f, color);
+	check_float(color[0], 0.07f, "S3 thin glass red");
+	check_float(color[1], 0.094f, "S3 thin glass green");
+	check_float(color[2], 0.14f, "S3 thin glass blue");
+	check_float(color[3], 0.64f, "S3 thin glass covers as the bar does");
+
+	/* Opaque glass is the solid look's bar. */
+	glass_ground_color(1.0f, color);
+	check_float(color[0], 0.0988f, "S3 opaque glass red");
+	check_float(color[1], 0.11776f, "S3 opaque glass green");
+	check_float(color[2], 0.1544f, "S3 opaque glass blue");
+	check_float(color[3], 1.0f, "S3 opaque glass is opaque");
 }
 
 /*

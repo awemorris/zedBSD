@@ -2215,6 +2215,14 @@ int css_decoration_shorthand_serialize(const uint16_t *units, size_t length, str
 /* The engine (cascade.c). */
 int css_engine_create(struct css_engine **engine, struct vm_heap *heap);
 void css_engine_set_visited_lookup(struct css_engine *engine, int (*lookup)(void *, struct dom_element *), void *context);
+/*
+ * Sets who judges what dom_control_validity cannot (:valid, :invalid, :user-valid and :user-invalid):
+ * check is given in *flags the DOM_VALIDITY_* bits left unknown and writes
+ * the ones of them that the control has.
+ */
+void css_engine_set_control_check(struct css_engine *engine, int (*check)(void *, struct dom_element *, unsigned *), void *context);
+/* Tells how a control stands to the :valid, :invalid, :user-valid and :user-invalid of the engine's sheets: 0 neither (or no selector asks), 1 valid, 2 invalid, -1 not known. */
+int css_engine_control_validity(struct css_engine *engine, struct dom_element *element);
 void css_engine_destroy(struct css_engine *engine);
 int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_t length);
 int css_engine_orders_content(const struct css_engine *engine);
@@ -2333,8 +2341,11 @@ uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
 /* Tells whether a style makes its box a stacking context without an integer z-index; contained: layout and paint containment apply to the box. */
 int css_style_makes_context(const struct css_style *style, int contained);
-/* Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is made of); root: the element is the document's root. */
-int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root);
+/*
+ * Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is
+ * made of); root: the element is the document's root; pseudo_takes: a pseudo-element of it took a value by an explicit inherit.
+ */
+int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
 /* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
 void css_style_svg_paint_take(struct css_style *style, const struct css_style *from);
 /* Tells whether two styles have the same values of all that css_style_svg_paint_take gives. */
@@ -2431,6 +2442,8 @@ void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *n
  * their step, but those a test says are out of sight (NULL: none is); gives how many still run.
  */
 int css_motions_mark(struct css_motions *motions, int (*seen)(void *context, const struct dom_element *element), void *context);
+/* Tells what the table has of a pseudo-element: 0 no record, 1 one that moves its transform and its opacity alone, -1 any other. */
+int css_motions_pseudo_moves(const struct css_motions *motions, const struct dom_element *element, int pseudo);
 /* The milliseconds until the next step of the animations that only turn (at least 1); 0 when none turns, -1 when the test says all that turn are out of sight. */
 int css_motions_turn_rest(const struct css_motions *motions, int (*seen)(void *context, const struct dom_element *element), void *context);
 /* The animations and transitions that began since the last frame start at this one. */
@@ -2456,6 +2469,8 @@ int css_transition_physical(const struct css_style *style, const char *item, cha
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* Whether a transition runs on a channel of an element (the styles show its value in place of the cascade's). */
 int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* The part of its time a transition that runs on a channel takes: below 1 for one that goes back the way another had gone. */
+double css_motions_channel_shorten(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
@@ -2476,6 +2491,8 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
 void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int pseudo, int index, const struct css_motion_mask *mask, int moves);
+/* An animation of a pseudo-element gives a value of another property than its transform or its opacity (css_motions_pseudo_moves). */
+void css_motions_animation_unfollowed(struct css_motions *motions, const struct dom_element *element, int pseudo);
 /*
  * The animations a script gave an element (Element.animate), at most CSS_SCRIPTED of them in the order of their numbers.  Their clocks
  * are numbered after the animations of the style's names: CSS_ANIMATIONS + the index here.
@@ -2515,6 +2532,7 @@ enum css_stop {
 	CSS_STOP_RECORD,	/* more node marks than a record holds */
 	CSS_STOP_SUPPRESSED,	/* animations were suppressed on the thread (css_animation_off) */
 	CSS_STOP_READONLY,	/* a table the lane may only read while lanes share the engine lacked an entry (css_engine_prepare_element) */
+	CSS_STOP_FORM,		/* whether a control is valid only the page can tell (a pattern or a URL), and it keeps what it computed with the control */
 	CSS_STOPS
 };
 

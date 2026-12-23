@@ -299,7 +299,8 @@ enum dom_control_kind {
 	DOM_CONTROL_RADIO,
 	DOM_CONTROL_HIDDEN,
 	DOM_CONTROL_TEXTAREA,
-	DOM_CONTROL_SELECT
+	DOM_CONTROL_SELECT,
+	DOM_CONTROL_RANGE
 };
 
 /*
@@ -402,6 +403,13 @@ struct dom_control {
 	int checked_initialized;
 	/* Independent input presentation state, initially false and copied by cloning. */
 	int indeterminate;
+	/* Whether the value was last changed by the user's edit (tooLong and tooShort hold only then); a script's value and a reset clear it. */
+	int user_edited;
+	/* Whether setCustomValidity gave the control a message that is not empty. */
+	int custom_error;
+	/* What the page's validity check keeps of the control (its compiled pattern and its last answers), and how to free it (NULL: nothing). */
+	void *check_cache;
+	void (*check_cache_free)(void *cache);
 	struct wb_units preedit;
 	size_t preedit_cursor;
 	/* Where the composed text's chosen part (an input method's clause) starts, in units; the part runs to preedit_cursor, none when it is not before it. */
@@ -449,6 +457,11 @@ struct dom_transition_record {
 	uint32_t animated;
 };
 
+/* The states of an element with content-visibility auto: not judged yet (its content is skipped), shown (near the viewport, or holding the focus), or skipped. */
+#define DOM_AUTO_NEW		0U
+#define DOM_AUTO_SHOWN		1U
+#define DOM_AUTO_SKIPPED	2U
+
 /*
  * An element: its name, namespace and tag number, and its attributes (a
  * malloc'd array the element owns; the strings are traced through it).
@@ -493,8 +506,8 @@ struct dom_element {
 	struct vm_object *inline_style_cache;
 	/* Inline CSS state is traced opaquely; only binding state finalizes its C source model. */
 	struct vm_cell *style_sheet;
-	/* The binding owns a traced SameObject scalar SVG rect width graph. */
-	struct vm_cell *svg_width;
+	/* The binding's records of the SVG attributes scripts have asked for (a list), or NULL. */
+	struct vm_cell *svg_reflect;
 	/* A canvas keeps the 2D context object a script made for it (SameObject), which owns the picture. */
 	struct vm_object *canvas_context;
 	/* A form retains the SameObject wrapper for its live associated controls. */
@@ -523,6 +536,11 @@ struct dom_element {
 	/* A details toggle task is queued; it tells of every change since the element was open (1) or closed (0). */
 	int toggle_pending;
 	int toggle_was_open;
+	/*
+	 * The user interacted with the control (it fired change for the user) or tried to submit its form; a reset
+	 * clears it.  :user-valid and :user-invalid read it.
+	 */
+	int user_validity;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
 	/* A form being reset fires no other reset event and resets nothing more until the reset ends. */
@@ -615,6 +633,16 @@ struct dom_element {
 	int popover_open;
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
 	int dialog_modal;
+	/*
+	 * Whether the element is fullscreen (requestFullscreen): 0 no, 1 yes.  Any but the document element holds its place in
+	 * the top layer in popover_open while it is, as neither a shown popover nor a dialog can be made fullscreen.
+	 */
+	int fullscreen;
+	/* Whether the content of the element is shown while its content-visibility is auto (DOM_AUTO_*: what the page judged last). */
+	uint8_t auto_state;
+	/* Which of the element's last remembered sizes are known (bit 0 the width, bit 1 the height), and them: of the content box, in the element's own CSS pixels. */
+	uint8_t auto_sized;
+	float auto_size[2];
 	/* What a custom element definition made of the element (DOM_CUSTOM_*); :defined reads it. */
 	int custom_state;
 	/* The last position-try fallback that fit (1-based, 0 for the base position) and the list it was found in. */
@@ -663,8 +691,21 @@ struct dom_shadow_root {
 	int slot_manual;
 	/* The binding's SameObject styleSheets list. */
 	struct vm_object *style_sheets;
-	/* A fragment whose children are the style elements of the constructed sheets adopted by the root. */
-	struct dom_node *adopted;
+	/* The constructed sheets the root adopted (NULL: none). */
+	struct dom_adopted *adopted;
+};
+
+/*
+ * The constructed sheets a document or shadow root adopted, as the style
+ * elements that hold them, in the order they apply in.  Any number of roots
+ * may have the same element, and a root may have it more than once; the
+ * elements are in no tree.  A list is never changed: a root that adopts
+ * other sheets is given another list.
+ */
+struct dom_adopted {
+	struct vm_cell cell;
+	size_t count;
+	struct dom_element *elements[];
 };
 
 /*
@@ -752,8 +793,8 @@ struct dom_document {
 	struct vm_object *all_collection;
 	/* The current native inline stylesheet query retains its SameObject wrapper. */
 	struct vm_object *style_sheets;
-	/* A fragment of the style elements of the constructed sheets the document adopted. */
-	struct dom_node *adopted;
+	/* The constructed sheets the document adopted (NULL: none). */
+	struct dom_adopted *adopted;
 	/* Initial FontFaceSet.ready and its SameObject wrapper survive GC with this Document. */
 	struct vm_object *font_set;
 	struct vm_cell *font_ready;
@@ -815,6 +856,8 @@ struct dom_document {
 	uint32_t svg_markup_generation;
 	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
 	int svg_foreign_seen;
+	/* Set, and never cleared, once an element of the document got a form attribute, or came with one from another document (dom_adopt): without it no control names its form by an id. */
+	int form_named_seen;
 	/* Set, and never cleared, once an element of the document got a shadow root, or nodes came from a document where one had (dom_adopt). */
 	int shadow_attached;
 	/* The document a template's contents are of, made when first needed (NULL: none yet); template_inert is set in such a document, which is its own. */
@@ -893,6 +936,8 @@ struct dom_document {
 	uint32_t font_scope;
 	uint32_t font_sheets;
 	size_t font_sheet_count;
+	/* Whether the page judges which elements with content-visibility auto are near the viewport (else the content of all is shown). */
+	uint8_t auto_judged;
 	/* The summary of the changes recorded since the style and layout last read them (change.c). */
 	uint32_t change_sheets;
 	uint32_t change_full_style;
@@ -929,6 +974,13 @@ struct dom_document {
 	int text_was_empty;
 	/* Told of a node that was taken out of the document's tree (with everything below it), so the style engine drops what it kept for it; NULL: nobody. */
 	void (*change_removed)(void *context, struct dom_node *node);
+	/*
+	 * Tells how a control stands to the :valid and :invalid of the document's sheets now: 0 when it is neither or no sheet
+	 * asks, 1 valid, 2 invalid, and less than 0 when that is not known.  NULL (no style was computed yet): it is not known.
+	 * It may not allocate a VM cell, collect, run a script or change a tree.
+	 */
+	int (*control_validity)(void *context, struct dom_element *element);
+	void *control_validity_context;
 	int (*attribute_styled)(void *context, const struct dom_element *element, const struct vm_string *name);
 	void *attribute_styled_context;
 	uint32_t compose_session;
@@ -1091,6 +1143,10 @@ enum dom_change_kind {
 	DOM_CHANGE_ATTRIBUTE,
 	/* The element's state that is not an attribute (a control's value or checkedness, a popover's opening) changed. */
 	DOM_CHANGE_STATE,
+	/* A custom element's definition changed whether the element is :defined, which only its style (and that of others) reads. */
+	DOM_CHANGE_DEFINED,
+	/* Whether a control is valid changed (:valid, :invalid), which only styles read: a state that no box is made of. */
+	DOM_CHANGE_VALIDITY,
 	/* The element's scroll position changed. */
 	DOM_CHANGE_SCROLL,
 	/* A resource the element (or, on the document node, any element) shows arrived or changed; the generation does not grow. */
@@ -1169,8 +1225,8 @@ int dom_shadow_including_ancestor(const struct dom_node *a, const struct dom_nod
 struct dom_node *dom_retarget(struct dom_node *a, const struct dom_node *b);
 int dom_is_connected(const struct dom_node *node);
 struct dom_node *dom_shadow_following(const struct dom_node *node, const struct dom_node *root);
-struct dom_node *dom_adopted_sheets(struct dom_node *root, int create);
-void dom_adopted_set(struct dom_node *root, struct dom_node **nodes, size_t count);
+const struct dom_adopted *dom_adopted_sheets(const struct dom_node *root);
+int dom_adopted_set(struct dom_node *root, struct dom_element *const *elements, size_t count);
 int dom_assigned_to(const struct dom_element *slot, const struct dom_node *node);
 struct dom_node *dom_slot_next_assigned(const struct dom_element *slot, const struct dom_node *after);
 void dom_slots_inserted(struct dom_node *parent, struct dom_node *child);
@@ -1230,6 +1286,8 @@ struct dom_element *dom_form_past_name_get(struct dom_element *form, const struc
 void dom_form_past_names_prune(struct dom_element *form);
 int dom_form_encoding(const struct dom_element *form);
 int dom_form_reset(struct dom_element *form);
+void dom_control_set_user_validity(struct dom_element *element, int value);
+void dom_form_set_user_validity(struct dom_element *form);
 
 /* Editing hosts, disabling and :read-write (form.c). */
 int dom_element_editable(const struct dom_element *element);
@@ -1270,10 +1328,38 @@ int dom_input_number(int type, const uint16_t *units, size_t length, double *out
 int dom_input_attribute_number(const struct dom_element *element, int type, const char *name, double *out);
 int dom_control_barred(const struct dom_element *element);
 int dom_control_range(const struct dom_element *element);
+
+/* The flags of a control's constraint validation (dom_control_validity), one for each of ValidityState's, in its order. */
+#define DOM_VALIDITY_VALUE_MISSING	0x001U
+#define DOM_VALIDITY_TYPE_MISMATCH	0x002U
+#define DOM_VALIDITY_PATTERN_MISMATCH	0x004U
+#define DOM_VALIDITY_TOO_LONG		0x008U
+#define DOM_VALIDITY_TOO_SHORT		0x010U
+#define DOM_VALIDITY_RANGE_UNDERFLOW	0x020U
+#define DOM_VALIDITY_RANGE_OVERFLOW	0x040U
+#define DOM_VALIDITY_STEP_MISMATCH	0x080U
+#define DOM_VALIDITY_BAD_INPUT		0x100U
+#define DOM_VALIDITY_CUSTOM_ERROR	0x200U
+
+int dom_control_validity(const struct dom_element *element, unsigned *flags, unsigned *unknown);
+int dom_control_validation_value(const struct dom_element *element, struct wb_units *out);
+int dom_control_value_listed(const struct dom_element *element);
+int dom_control_value_item(const struct dom_element *element, const struct wb_units *value, size_t *at, size_t *start, size_t *length);
 struct dom_element *dom_form_default_button(const struct dom_element *form);
 
 /* The value sanitization of an input by its type, all but that of a color (sanitize.c). */
 int dom_input_sanitize(const struct dom_element *element, struct wb_units *units);
+void dom_input_number_typed(struct wb_units *units);
+
+/* What a range input's value moves in: its ends (the maximum never below the minimum), its step (0: any) and the number its steps are counted from. */
+struct dom_range {
+	double minimum;
+	double maximum;
+	double step;
+	double base;
+};
+int dom_input_range(const struct dom_element *element, struct dom_range *range);
+int dom_input_range_ratio(struct dom_element *element, double *ratio);
 
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);
@@ -1285,6 +1371,7 @@ int dom_input_set_value(struct dom_element *element, const uint16_t *units, size
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_control_take_edit(struct dom_element *element, struct wb_units *before);
+int dom_control_set_custom_error(struct dom_element *element, int custom);
 void dom_control_select(struct dom_control *control, size_t start, size_t end, int backward);
 void dom_control_collapse(struct dom_control *control, size_t offset);
 void dom_control_clamp(struct dom_control *control, size_t length);

@@ -186,11 +186,17 @@ A header (see
 .BR OPERANDS )
 makes no object: it is checked, and an empty file is written in place of the
 precompiled header other compilers make.
-Operands that are not sources (objects, archives, shared objects),
-.B \-l
-options and linker options have no use then, and
+Operands that are not sources (objects, archives, shared objects) have no use
+then, and
 .B cc
 warns about each.
+The options of the link
+.RB ( \-l ,
+.BR \-L ,
+.BR \-Wl, ,
+.B \-r
+and the like) have no use either, and are left alone without a word, so that a
+build can give the same options to every command.
 .TP
 .B \-S
 Stop after compiling, and write the assembly text of each source operand to a
@@ -273,13 +279,54 @@ or
 it is an error to give
 .B \-o
 and more than one file operand.
-Those three options cannot be used together.
+When more than one of the three is given, the one that stops at the earliest
+stage counts, in any order:
+.B \-E
+before
+.BR \-S ,
+and
+.B \-S
+before
+.BR \-c .
 .TP
 .B \-v
 Write to the standard error a line with the name and version of the compiler
 and the target, then a line for each stage as it starts (the preprocessing and
 the compiling of each source, the assembling of each source, and the link
 command with its inputs).
+The link command shows with
+.B \-L
+the directories where a
+.B \-l
+library is looked for, in the order of the search.
+The preprocessing of a source is followed by the list of the directories its
+.B #include
+lines search, in the form of other compilers: the lines
+.RS
+.PP
+.nf
+#include "..." search starts here:
+#include <...> search starts here:
+End of search list.
+.fi
+.PP
+.RE
+.IP
+with the directories of
+.B \-iquote
+after the first, and those of
+.BR \-I ,
+.BR \-isystem ,
+the standard directory and
+.B \-idirafter
+after the second, in the order of the search, one to a line after a space.
+A directory that does not exist is named before the list, in a line
+.B "ignoring nonexistent directory"
+with the name, and is left out of it.
+The standard directory is left out with
+.B \-nostdinc
+and
+.BR \-nostdlibinc .
 With no operands,
 .B \-v
 only writes the version line and succeeds.
@@ -582,6 +629,16 @@ does.
 The option has no effect without
 .BR \-E .
 .TP
+.BR \-traditional ", " \-traditional\-cpp
+Preprocess the lines of text as the preprocessors before C90 did, as
+.BR cpp (1)
+does with the same options, for
+.B \-E
+and for the assembler sources
+.RB ( .S ).
+A C source that is to be compiled is refused, as the compiler reads ISO C.
+A preprocessed source is read as without the options.
+.TP
 .B \-dM
 With
 .BR \-E ,
@@ -648,6 +705,12 @@ Only these words are taken:
 .BR \-undef ,
 .BR \-C ,
 .BR \-CC ,
+.BR \-traditional ,
+.BR \-traditional\-cpp ,
+.B \-v
+(the list of the include directories that the option
+.B \-v
+writes, without the rest of what that option writes),
 the options of
 .BR \-d ,
 .BR \-imacros ,
@@ -757,12 +820,13 @@ The same as
 .TP
 .B \-pedantic
 Warn about each use of an extension of the language that is not in a system
-header.
+header, and about a source or a header (not a system header) whose last line
+does not end in a newline.
 .TP
 .B \-pedantic-errors
 Like
 .BR \-pedantic ,
-but report them as errors.
+but report the extensions as errors.
 .TP
 .B \-w
 Do not show any warning.
@@ -785,7 +849,12 @@ these as errors whether or not
 is given.
 .TP
 .B \-Werror
-Count every warning as an error.
+Count every warning about a source as an error: no output is written for that
+source.
+The warnings of the assembler and of the linker, and the one about a file that
+is not used because nothing is linked, stay warnings; for the assembler there
+is
+.BR \-Wa,\-\-fatal\-warnings .
 .TP
 .B \-Wunknown-pragmas
 Warn about each
@@ -958,6 +1027,55 @@ The default is
 the last of these options wins, and any other value is an error.
 .B #pragma GCC visibility
 is not carried out.
+.SS Assembling
+.TP
+.BI \-Wa, list
+Pass the comma-separated words of
+.I list
+to the assembler, for every source operand that is assembled.
+An empty word between two commas is dropped.
+The argument is attached to the option.
+The words are the switches of
+.BR as (1):
+.BR \-W ,
+.BR \-\-no\-warn ,
+.BR \-\-warn ,
+.BR \-\-fatal\-warnings ,
+.BR \-\-noexecstack ,
+.BR \-g ,
+.BR \-\-64 ,
+.B \-v
+and
+.BR \-\-version .
+Any other word is an error, and nothing is compiled; this includes the name of
+an output, a target or an input, which
+.B cc
+gives itself.
+.IP
+The words say how the assembler's own warnings are counted:
+.B \-\-fatal\-warnings
+does not count the compiler's.
+The word
+.B \-v
+writes the version line of the assembler to the standard error each time it
+runs, and
+.B \-\-version
+writes to the standard output what
+.B as \-\-version
+does and succeeds: nothing is compiled, and the words after it are not read.
+.IP
+A command that assembles nothing (one with
+.BR \-E ,
+.BR \-M ,
+.B \-S
+or
+.BR \-fsyntax\-only ,
+or a link of objects alone) has no use for the words, and leaves them alone.
+.TP
+.BI \-Xassembler " word"
+Pass the next word to the assembler, like a word of
+.BR \-Wa, .
+The argument is always the next word.
 .SS Linking
 .TP
 .BI \-l " name"
@@ -1028,8 +1146,22 @@ No start file is added.
 Link a dynamic, position independent executable.
 This is the default of x86_64, arm64 and riscv64.
 .TP
+.B \-r
+Link the inputs into one relocatable object, which can be an input of a later
+link, instead of a program.
+Neither the start file nor the default libraries are added, as with
+.BR \-nostdlib ,
+and names that no input defines are no error (see
+.B \-r
+in
+.BR ld (1)).
+It cannot be used with
+.B \-shared
+in a command that links.
+.TP
 .B \-no-pie
-Accepted only when the link is static: the last of
+In a command that links a program or a shared object, accepted only when the
+link is static: the last of
 .BR \-static ,
 .BR \-Bstatic ,
 .BR \-pie ,
@@ -1047,6 +1179,9 @@ A dynamic program is always position independent.
 Otherwise
 .B \-no-pie
 is an error on every target, even on one whose default link is static.
+It has no use with
+.BR \-r ,
+which makes no program, or when the link is not done, and is left alone then.
 .TP
 .B \-rdynamic
 Export the symbols of the program in its dynamic symbol table.
@@ -1097,9 +1232,7 @@ The argument is attached to the option.
 The words are read by the linker's own option reader, in the order of the
 operands, and a word the linker does not know is an error (see
 .BR ld (1)).
-They have no use when the link is not done, and
-.B cc
-warns about each.
+They have no use when the link is not done, and are left alone then.
 .IP
 In a command that links, the word
 .B \-\-version
@@ -1332,18 +1465,60 @@ Not supported on riscv64.
 On x86_64, the same as
 .BR \-mgeneral-regs-only .
 .TP
+.B \-msse
+.TQ
+.B \-msse2
+On x86_64, name the units that every such CPU has and that the code uses by
+default.
+A
+.B \-msse2
+after
+.BR \-mno-sse ,
+.B \-mno-sse2
+or
+.B \-mgeneral-regs-only
+takes that word back;
+.B \-msse
+alone does not, since the code needs both units.
+.TP
+.B \-mmmx
+.TQ
+.B \-mfxsr
+.TQ
+.B \-mfpmath=sse
+On x86_64, accepted with no effect: every such CPU has these units, and the
+floating point is that of SSE already.
+.TP
 .B \-mno-mmx
 .TQ
-.B \-mno-3dnow
+.BR \-mno-3dnow ", " \-mno-3dnowa
 .TQ
 .B \-mno-sse3
 .TQ
 .B \-mno-ssse3
 .TQ
-.B \-mno-sse4*
+.BR \-mno-sse4 ", " \-mno-sse4.1 ", " \-mno-sse4.2 ", " \-mno-sse4a
 .TQ
-.B \-mno-avx*
-On x86_64, accepted with no effect: the code uses none of these units.
+.BR \-mno-avx ", " \-mno-avx2
+.TQ
+.BI \-mno-avx512 set
+.TQ
+.BI \-mno-avx other
+On x86_64 and i386, accepted with no effect: the code uses none of these units.
+The
+.I set
+and
+.I other
+are the names that the GCC and Clang compilers have for the later AVX units
+.RB ( \-mno-avx512f ,
+.BR \-mno-avxvnni ,
+.BR \-mno-avx10.1 );
+any other name is an error.
+On i386
+.B \-mno-sse
+and
+.B \-mno-sse2
+are taken the same way.
 .TP
 .B \-mlong-double-64
 .TQ
@@ -1465,7 +1640,7 @@ Every word that begins with
 .B \-f
 or
 .B \-W
-and is not one of the options above (\fB\-Wp,\fR included) or of the options that change the meaning is accepted, and does nothing.
+and is not one of the options above (\fB\-Wp,\fR, \fB\-Wa,\fR and \fB\-Wl,\fR included) or of the options that change the meaning is accepted, and does nothing.
 A misspelled option of these kinds is therefore not reported.
 .B \-fcommon
 is accepted too: a tentative definition is always an ordinary definition, as with
@@ -1511,6 +1686,8 @@ A command with headers alone does not link.
 Assembly source.
 .TP
 .B .S
+.TQ
+.B .sx
 Assembly source that goes through the preprocessor first.
 .PP
 Any other file (an object
@@ -1588,7 +1765,7 @@ written.
 .B 1
 A source or the link failed: an error was diagnosed while the files were
 processed.
-A warning counts as an error under
+A warning about a source counts as an error under
 .BR \-Werror .
 .TP
 .B 2
@@ -2234,6 +2411,11 @@ An atomic object of 1, 2, 4 or 8 bytes is lock-free, which means that it is read
 written with instructions of the target; any other size, the 16 bytes of a
 .B "long double"
 included, is not, and is reached through the generic functions of the C library.
+A structure, union or array that is less aligned than its size (a plain structure
+of two
+.B int
+members, say) is reached through them too, by every operation, since an
+instruction needs the alignment.
 .PP
 The GNU spellings of the atomic operations are accepted on an object that need not
 be atomic:
@@ -2241,16 +2423,24 @@ be atomic:
 .BR __atomic_store_n ,
 .BR __atomic_exchange_n ,
 .BR __atomic_compare_exchange_n ,
+.BR __atomic_load ,
+.BR __atomic_store ,
+.BR __atomic_exchange ,
+.BR __atomic_compare_exchange ,
+.BR __atomic_test_and_set ,
+.BR __atomic_clear ,
 .BR __atomic_fetch_add ,
 .BR __atomic_fetch_sub ,
 .BR __atomic_fetch_and ,
 .BR __atomic_fetch_or ,
 .BR __atomic_fetch_xor ,
+.BR __atomic_fetch_nand ,
 .BR __atomic_add_fetch ,
 .BR __atomic_sub_fetch ,
 .BR __atomic_and_fetch ,
 .BR __atomic_or_fetch ,
 .BR __atomic_xor_fetch ,
+.BR __atomic_nand_fetch ,
 .BR __atomic_thread_fence ,
 .BR __atomic_signal_fence ,
 .B __atomic_always_lock_free
@@ -2265,14 +2455,69 @@ with the macros
 and
 .BR __ATOMIC_SEQ_CST
 (0 to 5).
-The weak argument of
-.B __atomic_compare_exchange_n
-is an integer constant.
-The operations that add to or subtract from a pointer object are an error.
+.PP
+.BR __atomic_load ,
+.BR __atomic_store ,
+.B __atomic_exchange
+and
+.B __atomic_compare_exchange
+move the values through pointers to objects of the size of the object (or
+through
+.BR "void *" ),
+of any type, and call the functions of the C library for an object that no
+instruction accesses.
+The weak argument of a compare-exchange is a scalar; when it is not an integer
+constant, the exchange is the strong one.
+.PP
+The
+.B __sync_
+operations are accepted as well:
+.BR __sync_fetch_and_add ,
+.BR __sync_fetch_and_sub ,
+.BR __sync_fetch_and_or ,
+.BR __sync_fetch_and_and ,
+.BR __sync_fetch_and_xor ,
+.BR __sync_fetch_and_nand ,
+the same operations spelled
+.B __sync_add_and_fetch
+and so on, whose value is the new one,
+.BR __sync_bool_compare_and_swap ,
+.BR __sync_val_compare_and_swap ,
+.BR __sync_lock_test_and_set ,
+.B __sync_lock_release
+and
+.BR __sync_synchronize .
+They work on an integer or a pointer of 1, 2, 4 or 8 bytes and order as
+.BR __ATOMIC_SEQ_CST ,
+except that
+.B __sync_lock_test_and_set
+acquires and
+.B __sync_lock_release
+releases.
+A name followed by
+.BR _1 ,
+.BR _2 ,
+.B _4
+or
+.B _8
+takes its object as a volatile unsigned integer of that many bytes.
+Arguments beyond those an operation takes are not evaluated.
+.PP
+A GNU operation adds its value to a pointer object in bytes, and takes a
+pointer object in every fetch operation.
+It converts a value of a pointer type other than the object's, and a mix of an
+integer and a pointer, with a warning, and a floating value given for an
+integer without one.
+Writing a
+.B const
+object or expected value is warned about.
 A name that the program declares is an ordinary function.
 An undeclared name that begins with
 .B __atomic_
-and is not one of these is an error.
+and is not one of these is an error; any other undeclared name that begins
+with
+.B __sync_
+is an ordinary function.
 A read or write of an object of a scalar type of 8 bytes or less that is
 qualified with
 .B volatile
@@ -3503,7 +3748,8 @@ and
 the GNU spellings of the atomic operations,
 .BR __atomic_load_n ,
 .BR __atomic_store_n ,
-.BR __atomic_compare_exchange_n
+.BR __atomic_compare_exchange_n ,
+.B __sync_fetch_and_add
 and the like.
 .PP
 The alignment operators

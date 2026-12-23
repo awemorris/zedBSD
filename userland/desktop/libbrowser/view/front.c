@@ -112,7 +112,8 @@ enum front_kind {
 	FRONT_DUMP,
 	FRONT_FRAME,
 	FRONT_AUTHENTICATE,
-	FRONT_OPEN
+	FRONT_OPEN,
+	FRONT_FULLSCREEN
 };
 
 /* What a notification tells the program. */
@@ -126,7 +127,8 @@ enum front_note_kind {
 	FRONT_NOTE_IMAGE,
 	FRONT_NOTE_FIELD,
 	FRONT_NOTE_AUTHENTICATE,
-	FRONT_NOTE_OPEN
+	FRONT_NOTE_OPEN,
+	FRONT_NOTE_FULLSCREEN
 };
 
 /*
@@ -176,6 +178,8 @@ struct front_item {
 	uint64_t sequence;
 	uint64_t place;
 	double base;
+	double held;
+	double scale;
 	char *text;
 	char *code;
 	char *typed;
@@ -312,6 +316,7 @@ struct view_front {
 	uint64_t place_sent;
 	uint64_t place_done;
 	double place_last_y;
+	double place_last_held;
 	double scale_queued;
 	struct view_draw draw;
 	uint64_t taken_serial;
@@ -386,6 +391,7 @@ static void front_console(void *context, struct browser_view *view, int level, c
 static void front_script_error(void *context, struct browser_view *view, int error);
 static void front_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
+static int front_fullscreen(void *context, struct browser_view *view, int on);
 static struct browser_open_request *front_open_copy(const struct browser_open_request *request);
 static void front_tell(struct view_front *front, struct front_note *note);
 static int front_call(struct browser_view *view, int kind, struct front_call *call);
@@ -437,6 +443,8 @@ view_front_create(
 		front->inner.authenticate = front_authenticate;
 	if (front->program.open_window != NULL)
 		front->inner.open_window = front_open_window;
+	if (front->program.fullscreen != NULL)
+		front->inner.fullscreen = front_fullscreen;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -735,6 +743,21 @@ view_front_resize(
 	return 0;
 }
 
+/* Queues the state of the program's window (the answer to a fullscreen request, or a change). */
+void
+view_front_fullscreen(
+	struct browser_view *view,
+	int state)
+{
+	struct front_item item;
+
+	/* The entry (only a lack of memory loses it); no two are merged, each is told. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FULLSCREEN;
+	item.number = state;
+	(void)front_push(view, &item);
+}
+
 /* Queues a color scheme. */
 void
 view_front_color_scheme(
@@ -793,8 +816,12 @@ view_front_scroll_to(
 	item.sequence = front->scroll_sent + 1U;
 	item.place = front->place_sent + 1U;
 
-	/* What it moves from: the page's scroll as published when no placement waits, else where the last placement put it. */
-	item.base = front->place_last_y;
+	/* The scale its pixels count, for the thread that runs it. */
+	item.scale = front->scale_queued;
+
+	/* What it moves from: the page's scroll as published when no placement waits, else where the last placement put it, moved with the content since. */
+	item.held = shown->scroll_held;
+	item.base = front->place_last_y + (shown->scroll_held - front->place_last_held) * front->scale_queued;
 	if (front->scroll_sent == front->shown.scroll_done)
 		item.base = shown->scroll_y * view_front_scale_ratio(view);
 	error = front_push(view, &item);
@@ -803,6 +830,7 @@ view_front_scroll_to(
 	front->scroll_sent++;
 	front->place_sent++;
 	front->place_last_y = y;
+	front->place_last_held = shown->scroll_held;
 
 	/* Succeeded: the scroll is queued. */
 	return 0;
@@ -2081,6 +2109,7 @@ front_loop(
 	int64_t waited;
 	int64_t opportunity_us;
 	double chain_base;
+	double chain_held;
 	int opportunity;
 	int answering;
 	int changed;
@@ -2137,6 +2166,7 @@ front_loop(
 
 		/* Each entry in order, as a task, unless the view is ending (a call is answered after the round). */
 		chain_base = 0.0;
+		chain_held = 0.0;
 		chained = 0;
 		answering = 0;
 		for (index = 0; index < taken.count; index++) {
@@ -2146,12 +2176,14 @@ front_loop(
 				/* A scroll a later one of the round replaces (only the shift past an end between): not run, but counted as done in its order; the one that is run moves from where the first of them did. */
 				front->scroll_done = item->sequence;
 				front->place_done = item->place;
-				if (!chained)
+				if (!chained) {
 					chain_base = item->base;
+					chain_held = item->held;
+				}
 				chained = 1;
 			} else if (!ending) {
 				if (item->kind == FRONT_SCROLL_TO && chained) {
-					item->base = chain_base;
+					item->base = chain_base + (item->held - chain_held) * item->scale;
 					chained = 0;
 				}
 				unit = vm_agent_unit_begin(&front->agent, 0);
@@ -2374,6 +2406,9 @@ front_execute(
 		break;
 	case FRONT_SCHEME:
 		browser_view_set_color_scheme(view, (enum browser_color_scheme)item->number);
+		break;
+	case FRONT_FULLSCREEN:
+		browser_view_set_fullscreen(view, (enum browser_fullscreen)item->number);
 		break;
 	case FRONT_SCREEN:
 		browser_view_set_screen(view, item->width, item->height);
@@ -2604,6 +2639,10 @@ front_publish(
 		front->input_pending = 0;
 	}
 
+	/* The scroll as the layouts made for the state left it. */
+	next.scroll_y = browser_view_scroll_y(front->view);
+	next.scroll_held = browser_view_scroll_held(front->view);
+
 	/* The state replaces the published one when it differs. */
 	memset(&old, 0, sizeof(old));
 	wb_mutex_lock(&front->lock);
@@ -2763,6 +2802,7 @@ front_commit(
 	commit->user_fixed = place.user_fixed;
 	commit->place_done = front->place_done;
 	commit->scale = scale;
+	commit->scroll_held = place.scroll_held;
 	commit->width = width;
 	commit->height = height;
 	commit->serial = front->commit_serial;
@@ -3173,6 +3213,7 @@ front_push(
 		front->draw.y_place_us = now;
 		front->draw.y = item->y;
 		front->draw.y_scale = front->scale_queued;
+		front->draw.y_held = item->held;
 		placed = front->latest != NULL;
 	}
 	if (!merged && error == 0 && item->kind == FRONT_OVERSCROLL) {
@@ -3578,7 +3619,7 @@ front_snapshot_same(
 	/* The numbers. */
 	if (left->history_index != right->history_index || left->history_count != right->history_count)
 		return 0;
-	if (left->progress != right->progress || left->scroll_y != right->scroll_y)
+	if (left->progress != right->progress || left->scroll_y != right->scroll_y || left->scroll_held != right->scroll_held)
 		return 0;
 	if (left->document_height != right->document_height || left->largest_x != right->largest_x)
 		return 0;
@@ -3931,6 +3972,27 @@ front_open_window(
 	return front_note(context, &note);
 }
 
+/*
+ * A page asks to enter or leave full screen (on the script thread): the program is told on its thread and answers with
+ * browser_view_set_fullscreen.
+ */
+static int
+front_fullscreen(
+	void *context,
+	struct browser_view *view,
+	int on)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FULLSCREEN;
+	note.state = on;
+	return front_note(context, &note);
+}
+
 /* A timer's script failed (on the script thread); a stopped one is no failure. */
 static void
 front_script_error(
@@ -3961,6 +4023,7 @@ front_tell(
 {
 	const struct browser_callbacks *calls;
 	struct browser_view *view;
+	int error;
 
 	/* The program's callbacks. */
 	calls = &front->program;
@@ -4004,6 +4067,15 @@ front_tell(
 	case FRONT_NOTE_OPEN:
 		if (calls->open_window != NULL)
 			(void)calls->open_window(calls->context, view, note->open);
+		break;
+	case FRONT_NOTE_FULLSCREEN:
+		if (calls->fullscreen == NULL)
+			break;
+
+		/* A program that cannot is answered for, so that the page's request ends. */
+		error = calls->fullscreen(calls->context, view, note->state);
+		if (error != 0 && note->state != 0)
+			view_front_fullscreen(view, (int)BROWSER_FULLSCREEN_REFUSED);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

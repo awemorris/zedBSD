@@ -105,6 +105,7 @@ static void test_int128_enumerators_and_labels(void);
 static void test_int128_static_images(void);
 static void test_int128_programs(void);
 static void test_int128_atomics(void);
+static void test_int128_gnu_atomics(void);
 static void test_int128_call_abi(void);
 static void test_int128_varargs(void);
 static void test_int128_runtime_calls(void);
@@ -897,6 +898,73 @@ test_int128_atomics(void)
 }
 
 /*
+ * Runs the _n forms of the GNU atomic builtins on a 128-bit object, and checks that the operations without a 16-byte form are refused.
+ *
+ * No instruction accesses 16 bytes, so the _n forms call the generic atomic
+ * functions, which the program defines itself and which count their calls:
+ * five calls, one for the load, one for the store, one for the exchange and
+ * two for the compare-exchanges.  The __sync_ operations and the fetch forms
+ * take only what one instruction accesses, so each is one error.
+ */
+static void
+test_int128_gnu_atomics(void)
+{
+	static const char *const runtime[] = {
+		"typedef __int128 T;\n"
+		"static int calls;\n"
+		"static void copy(void *to, const void *from, unsigned long n) { char *t = to; const char *f = from; while (n--) *t++ = *f++; }\n"
+		"void __atomic_load(unsigned long n, void *object, void *result, int order) { calls += n == 16; copy(result, object, n); }\n",
+		"void __atomic_store(unsigned long n, void *object, void *value, int order) { calls += n == 16; copy(object, value, n); }\n"
+		"void __atomic_exchange(unsigned long n, void *object, void *value, void *result, int order) { calls += n == 16; copy(result, object, n); copy(object, value, n); }\n",
+		"_Bool __atomic_compare_exchange(unsigned long n, void *object, void *expected, void *desired, int success, int failure) {\n"
+		"  char *o = object; char *e = expected; unsigned long i;\n"
+		"  calls += n == 16;\n"
+		"  for (i = 0; i < n; i++) if (o[i] != e[i]) { copy(expected, object, n); return 0; }\n"
+		"  copy(object, desired, n); return 1; }\n"
+	};
+	/* The values cross the boundary of the halves; the exit status is the step that failed, or the calls. */
+	static const char *const steps[] = {
+		"static T x;\n"
+		"int main(void) { const T top = (T)1 << 64; T v, e;\n"
+		"  x = top - 1; v = __atomic_load_n(&x, 5); if (v != top - 1) return 11;\n"
+		"  __atomic_store_n(&x, top + 2, 5); if (x != top + 2) return 12;\n"
+		"  v = __atomic_exchange_n(&x, top * 3, 5); if (v != top + 2 || x != top * 3) return 13;\n",
+		"  e = top * 3; if (!__atomic_compare_exchange_n(&x, &e, -1, (T)1 << 64, 5, 5) || x != -1 || e != top * 3) return 14;\n"
+		"  e = top; if (__atomic_compare_exchange_n(&x, &e, 7, 0, 5, 5) || e != -1 || x != -1) return 15;\n"
+		"  return calls; }\n"
+	};
+	static const struct {
+		const char *source;
+		const char *message;
+	} refused[] = {
+		{ "__int128 x; void f(void) { __sync_fetch_and_add(&x, 1); }\n", "'__sync_fetch_and_add' needs an object that is accessed by one instruction" },
+		{ "__int128 x; void f(void) { __sync_bool_compare_and_swap(&x, 0, 1); }\n", "'__sync_bool_compare_and_swap' needs an object that is accessed by one instruction" },
+		{ "unsigned __int128 x; void f(void) { __sync_lock_test_and_set(&x, 1); }\n", "'__sync_lock_test_and_set' needs an object that is accessed by one instruction" },
+		{ "__int128 x; void f(void) { __sync_lock_release(&x); }\n", "'__sync_lock_release' needs an object that is accessed by one instruction" },
+		{ "__int128 x; void f(void) { __atomic_fetch_add(&x, 1, 5); }\n", "'__atomic_fetch_add' needs an object that is accessed by one instruction" },
+		{ "unsigned __int128 x; void f(void) { __atomic_add_fetch(&x, 1, 5); }\n", "'__atomic_add_fetch' needs an object that is accessed by one instruction" },
+		{ "__int128 x; void f(void) { __atomic_nand_fetch(&x, 1, 5); }\n", "'__atomic_nand_fetch' needs an object that is accessed by one instruction" }
+	};
+	static char program[2048];
+	unsigned target;
+	unsigned index;
+
+	strcpy(program, runtime[0]);
+	strcat(program, runtime[1]);
+	strcat(program, runtime[2]);
+	strcat(program, steps[0]);
+	strcat(program, steps[1]);
+	check_run(program, 5);
+
+	for (target = 0; target < TARGET_COUNT; target++) {
+		for (index = 0;
+		     index < sizeof(refused) / sizeof(refused[0]);
+		     index++)
+			check_source(target_names[target], refused[index].source, 1, refused[index].message);
+	}
+}
+
+/*
  * Checks the calling convention of x86_64 against the host.
  *
  * Values referenced: [X64] (a __int128 is two INTEGER eightbytes: two consecutive registers, or the stack when fewer than two are
@@ -1123,6 +1191,7 @@ main(void)
 	test_int128_static_images();
 	test_int128_programs();
 	test_int128_atomics();
+	test_int128_gnu_atomics();
 	test_int128_call_abi();
 	test_int128_varargs();
 	test_int128_runtime_calls();

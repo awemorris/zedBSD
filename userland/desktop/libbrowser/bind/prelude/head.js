@@ -28,7 +28,8 @@
     nameAccessor(d.get, 'get ', key);
     nameAccessor(d.set, 'set ', key);
   }
-  function OBJECT_DEFINE_PROPERTY(o, key, d) { nameAccessors(key, d); return OBJECT_DEFINE_PROPERTY_AS_IS(o, key, d); }
+  // Object.defineProperty with that naming (natively, since it is what nearly every member of the prelude is defined with).
+  var OBJECT_DEFINE_PROPERTY = native.define;
   function REFLECT_DEFINE_PROPERTY(o, key, d) { nameAccessors(key, d); return REFLECT_DEFINE_PROPERTY_AS_IS(o, key, d); }
   // A member of the web platform: enumerable as Web IDL makes it, but for an interface object or a namespace on the global object (a name
   // that starts with a capital letter), a symbol and the prelude's own state (a name that starts with _). An interface object put on the
@@ -41,22 +42,14 @@
   }
   // Makes the members of the kept interfaces enumerable (a class's methods and accessors are not): the own string keys of the interface
   // object and of its prototype, but not a function's length, name and prototype, the prototype's constructor, or the prelude's own
-  // state (a name that starts with _).
+  // state (a name that starts with _).  An interface published once is not kept: net.js publishes only what it added itself.
   function publishMembers() {
-    var i, j, k, o, keys, key, d;
+    var i;
     for (i = 0; i < INTERFACES.length; i++) {
-      for (j = 0; j < 2; j++) {
-        o = j === 0 ? INTERFACES[i] : INTERFACES[i].prototype;
-        if (o === null || (typeof o !== 'object' && typeof o !== 'function')) continue;
-        keys = REFLECT_OWN_KEYS(o);
-        for (k = 0; k < keys.length; k++) {
-          key = keys[k];
-          if (typeof key !== 'string' || key[0] === '_' || (j === 0 ? key === 'length' || key === 'name' || key === 'prototype' : key === 'constructor')) continue;
-          d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(o, key);
-          if (!d.enumerable && d.configurable) OBJECT_DEFINE_PROPERTY(o, key, { __proto__: null, enumerable: true });
-        }
-      }
+      native.publish(INTERFACES[i], true);
+      native.publish(INTERFACES[i].prototype, false);
     }
+    INTERFACES.length = 0;
   }
   // net.js, which runs after this, defines its members with the same def and publishes them when it ends.
   native.shared.def = def;

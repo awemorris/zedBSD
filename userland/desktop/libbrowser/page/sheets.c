@@ -347,18 +347,23 @@ sheets_add_adopted(
 	struct page *page,
 	struct dom_node *root)
 {
-	struct dom_node *holder;
-	struct dom_node *child;
+	const struct dom_adopted *adopted;
+	size_t before;
+	size_t index;
 	int error;
 
-	holder = dom_adopted_sheets(root, 0);
-	if (holder == NULL)
+	adopted = dom_adopted_sheets(root);
+	if (adopted == NULL)
 		return 0;
-	for (child = holder->first_child; child != NULL; child = child->next) {
-		error = sheets_add_style(page, (struct dom_element *)child);
+	for (index = 0; index < adopted->count; index++) {
+		before = css_engine_sheet_count(page->css);
+		error = sheets_add_style(page, adopted->elements[index]);
 		if (error != 0)
 			return error;
-		css_engine_set_scope(page->css, dom_shadow_of(root) != NULL ? root : NULL);
+
+		/* A sheet that could not be parsed is not added: the last one is then another tree's. */
+		if (css_engine_sheet_count(page->css) != before)
+			css_engine_set_scope(page->css, dom_shadow_of(root) != NULL ? root : NULL);
 	}
 	return 0;
 }
@@ -2644,7 +2649,7 @@ page_sheets_link_state(
 	int error;
 
 	/* A link that names no sheet in use has none. */
-	page = context;
+	page = page_of_document(context, element->node.document);
 	state->status = BIND_LINK_NONE;
 	if (page->base == NULL)
 		return 0;
