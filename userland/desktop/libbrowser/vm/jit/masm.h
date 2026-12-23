@@ -70,6 +70,10 @@
 #define VM_MASM_ARGS_MAX	4U
 #define VM_MASM_SCRATCH_SLOTS	2U
 
+/* The most bytes one function's entry of a relay takes, and the room the code of one unit leaves for its relay. */
+#define VM_MASM_RELAY_ENTRY_MAX	40U
+#define VM_MASM_RELAY_RESERVE	8192U
+
 /*
  * A call of a C function goes straight to the function (no table of
  * addresses is read): the places to link are the assembler's sites.

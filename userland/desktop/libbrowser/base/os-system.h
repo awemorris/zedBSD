@@ -136,7 +136,7 @@ size_t wb_os_code_page_size(void);
  * WB_OS_CODE_NEAR_TRIES, step the larger of size and reach / 16) are tried,
  * without MAP_FIXED, which would break a mapping that is there; when none
  * gives a block near enough, any address is taken.
- * zedBSD: mmap PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_JIT.
+ * zedBSD: mmap PROT_NONE, MAP_ANON | MAP_PRIVATE.
  * Linux: mmap PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE.
  * Windows: VirtualAlloc MEM_RESERVE, PAGE_NOACCESS.
  * The block is committed with wb_os_commit and released with wb_os_release.

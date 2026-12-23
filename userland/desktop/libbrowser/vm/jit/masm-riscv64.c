@@ -161,11 +161,11 @@
  * The most machine code of one unit: what a jump reaches, less the room for
  * the relay the unit's calls go through, which lies before it.
  */
-#define RV_CODE_MAX	((size_t)1U * 1024U * 1024U - 8U * 1024U)
+#define RV_CODE_MAX	((size_t)1U * 1024U * 1024U - VM_MASM_RELAY_RESERVE)
 
 /* The bytes of one entry of a relay, in its near form and its far one. */
 #define RV_RELAY_NEAR	8U
-#define RV_RELAY_FAR	40U
+#define RV_RELAY_FAR	VM_MASM_RELAY_ENTRY_MAX
 
 /* The instructions the relay is made of besides the ones riscv_li writes. */
 #define RV_OP_AUIPC	0x17U

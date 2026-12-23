@@ -61,6 +61,9 @@
 /* TAG added to a double's value takes the offset off, and taken from its bits adds it: the two undo each other. */
 _Static_assert(VM_VALUE_INT32_TAG + VM_VALUE_DOUBLE_OFFSET == 0, "the doubles' offset is the int32s' tag, negated");
 
+/* A relay of every function the code calls fits in the room a unit's code leaves for it. */
+_Static_assert((uint64_t)VM_JIT_C_COUNT * VM_MASM_RELAY_ENTRY_MAX <= VM_MASM_RELAY_RESERVE, "the relay fits its room");
+
 static int jit_bl_refused(const struct vm_heap *heap, const struct vm_code *code);
 static int jit_bl_begin(struct vm_jit_bl *bl, struct vm_heap *heap, struct vm_code *code);
 static void jit_bl_release(struct vm_jit_bl *bl);
