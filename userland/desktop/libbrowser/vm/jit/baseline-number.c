@@ -33,6 +33,9 @@
 #define JIT_BL_BOOLEAN_MASK	(-2)
 #define JIT_BL_BOOLEAN		6
 
+/* Every constant's bits are below this; no cell, int32 or double has bits below it. */
+#define JIT_BL_CONSTANT_LIMIT	16
+
 /* The words of a comparison, of the conditional jump that may follow it, and of both. */
 #define JIT_BL_COMPARE_WORDS	4U
 #define JIT_BL_JUMP_IF_WORDS	3U
@@ -43,6 +46,13 @@ _Static_assert(((int64_t)VM_VALUE_UNDEFINED & JIT_BL_NULLISH_MASK) == JIT_BL_NUL
 _Static_assert(((int64_t)VM_VALUE_NULL & JIT_BL_NULLISH_MASK) == JIT_BL_NULLISH, "null is nullish");
 _Static_assert(((int64_t)VM_VALUE_FALSE & JIT_BL_BOOLEAN_MASK) == JIT_BL_BOOLEAN, "false is a boolean");
 _Static_assert(((int64_t)VM_VALUE_TRUE & JIT_BL_BOOLEAN_MASK) == JIT_BL_BOOLEAN, "true is a boolean");
+
+/* The constants are the only values below the limit, and the empty one is 0, which a subtraction of 1 moves above it. */
+_Static_assert(VM_VALUE_EMPTY == 0 &&
+    VM_VALUE_NULL < JIT_BL_CONSTANT_LIMIT &&
+    VM_VALUE_FALSE < JIT_BL_CONSTANT_LIMIT &&
+    VM_VALUE_TRUE < JIT_BL_CONSTANT_LIMIT &&
+    VM_VALUE_UNDEFINED < JIT_BL_CONSTANT_LIMIT, "the constants are below the limit");
 
 /* An operation on two registers or two doubles, and one that branches on an overflow. */
 typedef void (*jit_bl_whole_op)(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
@@ -149,9 +159,8 @@ vm_jit_bl_number(
  * to is_false for a value that is false: every value has one, so there is no
  * other way out.
  *
- * The constants, the int32s and the doubles are told here, as
- * interpreter_truth does it; any other value is asked of vm_to_boolean,
- * which cannot fail and makes nothing.
+ * The constants and the int32s are told here; a double, a cell and the empty
+ * value are asked of vm_to_boolean, which cannot fail and makes nothing.
  */
 void
 vm_jit_bl_truth(
@@ -161,37 +170,24 @@ vm_jit_bl_truth(
 {
 	struct vm_masm_arg args[1];
 	struct vm_masm *m;
-	vm_masm_label not_int32;
-	vm_masm_label not_number;
+	vm_masm_label others;
 
-	/* The booleans, which most conditions are. */
+	/* true, which most conditions are. */
 	m = &bl->masm;
 	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T0, (int32_t)VM_VALUE_TRUE, is_true);
-	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T0, (int32_t)VM_VALUE_FALSE, is_false);
 
-	/* An int32 has every bit of the tag; its number is the low 32 bits. */
-	not_int32 = vm_masm_label_new(m);
-	vm_masm_and(m, VM_MASM_T1, VM_MASM_T0, VM_MASM_TAG);
-	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T1, VM_MASM_TAG, not_int32);
+	/* The other constants are false, undefined and null, which are all false; the empty value goes on to the general conversion. */
+	vm_masm_addi(m, VM_MASM_T1, VM_MASM_T0, -1);
+	vm_masm_branch_imm(m, VM_MASM_LTU, VM_MASM_T1, JIT_BL_CONSTANT_LIMIT - 1, is_false);
+
+	/* Only an int32 is at or above the tag; its number is the low 32 bits. */
+	others = vm_masm_label_new(m);
+	vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, others);
 	vm_masm_branch32_imm(m, VM_MASM_EQ, VM_MASM_T0, 0, is_false);
 	vm_masm_jump(m, is_true);
 
-	/* A double is false when it is a NaN or one of the zeros, which have no bit but the sign's. */
-	vm_masm_bind(m, not_int32);
-	not_number = vm_masm_label_new(m);
-	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T1, 0, not_number);
-	vm_jit_bl_unbox_double(bl, VM_MASM_F0, VM_MASM_T0, VM_MASM_T1);
-	vm_masm_fbranch(m, VM_MASM_FUNORD, VM_MASM_F0, VM_MASM_F0, is_false);
-	vm_masm_shli(m, VM_MASM_T1, VM_MASM_T1, 1U);
-	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T1, 0, is_false);
-	vm_masm_jump(m, is_true);
-
-	/* undefined and null. */
-	vm_masm_bind(m, not_number);
-	vm_masm_andi(m, VM_MASM_T1, VM_MASM_T0, JIT_BL_NULLISH_MASK);
-	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T1, JIT_BL_NULLISH, is_false);
-
 	/* Any other value by the general conversion. */
+	vm_masm_bind(m, others);
 	args[0].kind = VM_MASM_ARG_REG;
 	args[0].reg = VM_MASM_T0;
 	args[0].value = 0;
