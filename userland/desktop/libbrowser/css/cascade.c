@@ -12219,9 +12219,8 @@ cascade_nth(
 	else if (element->node.parent != NULL)
 		cascade_children_note_parent(engine, element->node.parent, DOM_NODE_PLACE_FROM_END);
 
-	/* A root, or an element without an element parent, is not counted among siblings. */
-	other = cascade_parent_element(element);
-	if (other == NULL)
+	/* The root element, or an element in no tree, is not counted among siblings; one at the top of a shadow tree or of a fragment is. */
+	if (element->node.parent == NULL || element->node.parent->type == DOM_DOCUMENT)
 		return 0;
 
 	/* An "of" selector list counts only the elements it matches, and the element must be one of them. */
@@ -13231,9 +13230,18 @@ cascade_counted_mark(
 	struct dom_element *element,
 	unsigned features)
 {
-	if ((features & CASCADE_FEATURE_NTH_OF) != 0U && element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT &&
-	    (element->node.parent->flags & DOM_NODE_PLACE_OF) != 0U)
-		dom_changes_mark_style(element->node.parent, DOM_CHANGED_STYLE_SUBTREE);
+	struct dom_node *parent;
+
+	/* Only where the siblings were counted so. */
+	parent = element->node.parent;
+	if ((features & CASCADE_FEATURE_NTH_OF) == 0U || parent == NULL || (parent->flags & DOM_NODE_PLACE_OF) == 0U)
+		return;
+
+	/* The siblings at the top of a shadow tree are marked through its host. */
+	if (dom_shadow_host(parent) != NULL)
+		parent = &dom_shadow_host(parent)->node;
+	if (parent->type == DOM_ELEMENT)
+		dom_changes_mark_style(parent, DOM_CHANGED_STYLE_SUBTREE);
 }
 
 /*
