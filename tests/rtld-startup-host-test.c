@@ -13,18 +13,34 @@
  *   rtld-startup INTERPRETER MAIN COMMAND...
  *
  * INTERPRETER is a shared object that stands for the loader's own file.  Its
- * __tls_get_addr jumps to the address in the word its ELF entry names, which is
- * filled in with the function of the loader under test.
+ * __tls_get_addr, hook and dlsym jump to the addresses in the words its ELF entry
+ * names, which are filled in with the functions of the loader under test and of
+ * this program.
  * MAIN is the program, whose entry is never reached.  The loader sees
  * TEST_PRELOAD and TEST_LIBRARY_PATH as LD_PRELOAD and LD_LIBRARY_PATH.  Each
  * command writes one word:
  *
- *   list      the objects in the order they are searched, by their letters
+ *   list      the loaded objects in the order of their places, by their letters
+ *   scope     the objects of the global scope in their order, by their letters,
+ *             the loader itself as "!" (the program has none)
  *   get       what get() returns, looked up as in the program
+ *   d         the value of foo, looked up with RTLD_DEFAULT
+ *   p         the value of foo, looked up in the program's handle
  *   oNAME     opens NAME with dlopen(); "none" when that fails
+ *   ONAME     the same with RTLD_GLOBAL
+ *   nNAME     the same with RTLD_NOLOAD
+ *   NNAME     the same with RTLD_NOLOAD and RTLD_GLOBAL
  *   gN        what get() returns, looked up in the Nth object opened, from 0
  *   fN        the value of foo, looked up there
  *   cN        closes it
+ *   vN        the value of the foo of version V1, looked up with dlvsym() in
+ *             the Nth object opened
+ *   aN        the value of the foo that ask() of the Nth object opened finds:
+ *             ask() hands RTLD_DEFAULT to dlsym() from inside its library
+ *
+ * A constructor of some objects calls hook(), which opens a library by name and
+ * closes it; "+" is written when both worked, "?" when one did not.  Given an
+ * empty name, hook() writes the foo of the global scope instead, as p does.
  *
  * The destructors run at the end, as at the end of a process.  An object's
  * letter is the character after "lib" in its file name.  The objects themselves
@@ -91,10 +107,18 @@ static unsigned char test_file[TEST_IMAGE_SIZE];
 
 static intptr_t host_call(long number, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5);
 static uintptr_t test_map_file(const char *path);
+static void test_hook(const char *name);
+static void *test_dlsym(void *value, const char *name);
 static void test_command(const char *command);
+static int test_open_flags(char command);
 static void test_list(void);
+static void test_scope(void);
+static void test_letter(const struct rtld_object *object);
 static void test_get(void *handle);
 static void test_foo(void *handle);
+static void test_version(void *handle);
+static void test_ask(void *handle);
+static void test_value(const int *foo);
 static void test_write(const char *text);
 static void test_write_number(int number);
 
@@ -211,6 +235,7 @@ main(
 	uintptr_t interpreter;
 	uintptr_t program;
 	uintptr_t *top;
+	uintptr_t *words;
 	Elf_Ehdr *header;
 	int i;
 
@@ -224,7 +249,14 @@ main(
 
 	/* Leads the thread-local accesses of the libraries to the loader under test. */
 	header = (Elf_Ehdr *)interpreter;
-	*(uintptr_t *)(interpreter + header->e_entry) = (uintptr_t)__tls_get_addr;
+	words = (uintptr_t *)(interpreter + header->e_entry);
+	words[0] = (uintptr_t)__tls_get_addr;
+
+	/* Leads the calls of their constructors to this program. */
+	words[1] = (uintptr_t)test_hook;
+
+	/* Leads the dlsym() of the libraries to the loader, as the C library does. */
+	words[2] = (uintptr_t)test_dlsym;
 
 	/* The argument vector: the name of the program. */
 	top = stack;
@@ -349,26 +381,97 @@ test_map_file(
 	return (uintptr_t)base;
 }
 
+/*
+ * Opens a library and closes it again, as a constructor of another object may.
+ * It writes to the standard output what a command of the program would.
+ */
+static void
+test_hook(
+	const char *name)
+{
+	void *handle;
+	void *program;
+	int closed;
+
+	/* The global scope as the constructor sees it. */
+	if (name[0] == '\0') {
+		program = __rtld_dlopen(NULL, RTLD_NOW);
+		test_foo(program);
+		return;
+	}
+
+	/* Opens the library the constructor names. */
+	handle = __rtld_dlopen(name, RTLD_NOW);
+	if (handle == NULL) {
+		test_write("?");
+		return;
+	}
+
+	/* Closes it, which must not take the running object away. */
+	closed = __rtld_dlclose(handle);
+	if (closed != 0) {
+		test_write("?");
+		return;
+	}
+	test_write("+");
+}
+
+/*
+ * What dlsym() of the C library does: hands the loader the address it was
+ * called from.  The interpreter's dlsym jumps here, so the return address is
+ * that of the library that called.
+ */
+static void *
+test_dlsym(
+	void *value,
+	const char *name)
+{
+	const void *caller;
+	void *answer;
+
+	caller = __builtin_return_address(0);
+	answer = __rtld_exports.dlsym_from(value, name, NULL, caller);
+
+	/* The address of the definition, or NULL. */
+	return answer;
+}
+
 /* Carries out one command and writes its word. */
 static void
 test_command(
 	const char *command)
 {
 	unsigned number;
+	void *program;
+	int flags;
 
 	/* The commands without an argument. */
 	if (rtld_strcmp(command, "list") == 0) {
 		test_list();
 		return;
 	}
+	if (rtld_strcmp(command, "scope") == 0) {
+		test_scope();
+		return;
+	}
 	if (rtld_strcmp(command, "get") == 0) {
 		test_get(RTLD_DEFAULT);
 		return;
 	}
+	if (rtld_strcmp(command, "d") == 0) {
+		test_foo(RTLD_DEFAULT);
+		return;
+	}
+	if (rtld_strcmp(command, "p") == 0) {
+		program = __rtld_dlopen(NULL, RTLD_NOW);
+		test_foo(program);
+		return;
+	}
 
 	/* Opens an object. */
-	if (command[0] == 'o' && test_handle_count < TEST_HANDLES_MAX) {
-		test_handles[test_handle_count] = __rtld_dlopen(command + 1, RTLD_NOW);
+	flags = test_open_flags(command[0]);
+	if (flags != 0 && test_handle_count < TEST_HANDLES_MAX) {
+		test_handles[test_handle_count] = __rtld_dlopen(command + 1, flags);
 		if (test_handles[test_handle_count] == NULL)
 			test_write("none");
 		else
@@ -385,6 +488,10 @@ test_command(
 		test_get(test_handles[number]);
 	} else if (command[0] == 'f') {
 		test_foo(test_handles[number]);
+	} else if (command[0] == 'v') {
+		test_version(test_handles[number]);
+	} else if (command[0] == 'a') {
+		test_ask(test_handles[number]);
 	} else if (command[0] == 'c') {
 		if (__rtld_dlclose(test_handles[number]) == 0)
 			test_write("closed");
@@ -395,26 +502,93 @@ test_command(
 	}
 }
 
-/* Writes the letters of the loaded objects in the order a search visits them. */
+/* Gives the flags of dlopen() that a command asks for, or 0 when it opens nothing. */
+static int
+test_open_flags(
+	char command)
+{
+	/* The capital letters add RTLD_GLOBAL, and n asks for RTLD_NOLOAD. */
+	if (command == 'o')
+		return RTLD_NOW;
+	if (command == 'O')
+		return RTLD_NOW | RTLD_GLOBAL;
+	if (command == 'n')
+		return RTLD_NOW | RTLD_NOLOAD;
+	if (command == 'N')
+		return RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL;
+
+	/* Not a command that opens. */
+	return 0;
+}
+
+/* Writes the letters of the loaded objects in the order of their places. */
 static void
 test_list(
 	void)
 {
 	struct rtld_object *object;
-	const char *name;
-	char letter[2];
 	unsigned i;
 
-	letter[1] = '\0';
 	for (i = 0; i < object_count; i++) {
 		/* The libraries alone; the program and the loader have no letter. */
 		object = object_at(i);
 		if (!object->active || object == main_object || object == interpreter_object)
 			continue;
-		name = object_basename(object->path);
-		letter[0] = name[3];
-		test_write(letter);
+		test_letter(object);
 	}
+}
+
+/* Writes the letters of the global scope in its order. */
+static void
+test_scope(
+	void)
+{
+	struct rtld_object *object;
+
+	for (object = global_first; object != NULL; object = object->global_next) {
+		/* The program has no letter. */
+		if (object == main_object)
+			continue;
+
+		/* The loader does not belong in the list; it shows if it is there. */
+		if (object == interpreter_object) {
+			test_write("!");
+			continue;
+		}
+		test_letter(object);
+	}
+}
+
+/* Writes the letter of a library, the one after "lib" in its file name. */
+static void
+test_letter(
+	const struct rtld_object *object)
+{
+	const char *name;
+	char letter[2];
+
+	name = object_basename(object->path);
+	letter[0] = name[3];
+	letter[1] = '\0';
+	test_write(letter);
+}
+
+/* Calls the ask() a handle finds and writes the value of the foo it got. */
+static void
+test_ask(
+	void *handle)
+{
+	const int *(*ask)(void *);
+	const int *foo;
+
+	*(void **)&ask = __rtld_dlsym(handle, "ask");
+	if (ask == NULL) {
+		test_write("no-ask");
+		return;
+	}
+
+	foo = ask(RTLD_DEFAULT);
+	test_value(foo);
 }
 
 /* Calls the get() a lookup finds and writes what it returns. */
@@ -439,6 +613,25 @@ test_foo(
 	const int *foo;
 
 	foo = __rtld_dlsym(handle, "foo");
+	test_value(foo);
+}
+
+/* Writes the value of the foo of version V1 that dlvsym() finds. */
+static void
+test_version(
+	void *handle)
+{
+	const int *foo;
+
+	foo = __rtld_dlvsym(handle, "foo", "V1");
+	test_value(foo);
+}
+
+/* Writes what a foo holds, or "none" when there is none. */
+static void
+test_value(
+	const int *foo)
+{
 	if (foo == NULL)
 		test_write("none");
 	else
