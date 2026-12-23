@@ -16746,7 +16746,9 @@ static const struct {
 	{ CSS_PROP_FONT_SIZE, "font-size" },
 	{ CSS_PROP_FONT_WEIGHT, "font-weight" },
 	{ CSS_PROP_ORPHANS, "orphans" },
-	{ CSS_PROP_WIDOWS, "widows" }
+	{ CSS_PROP_WIDOWS, "widows" },
+	{ CSS_PROP_SHAPE_MARGIN, "shape-margin" },
+	{ CSS_PROP_CLIP, "clip" }
 };
 
 /*
