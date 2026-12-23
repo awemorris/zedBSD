@@ -18,7 +18,8 @@
  * font-size and font-weight, of orphans, widows and column-count, of the
  * box shadows, the text shadows and the filter functions, of the rectangle
  * of clip, of the radii of the border's corners and of the grid's track
- * lists (grid-template-columns and grid-template-rows)
+ * lists (grid-template-columns and grid-template-rows), of visibility
+ * (visible between the ends when one of them is visible)
  * (https://drafts.csswg.org/css-transitions-1/), and of the keywords of
  * display, float, clear, position and overflow, which only a transition that
  * allows the discrete values moves (they switch at its half; display holds
@@ -144,6 +145,7 @@ enum motion_field_kind {
 	MOTION_FIELD_CLIP,
 	MOTION_FIELD_COLUMN_WIDTH,
 	MOTION_FIELD_RADIUS,
+	MOTION_FIELD_VISIBILITY,
 	MOTION_FIELD_KEYWORD,
 	MOTION_FIELD_DISPLAY
 };
@@ -153,7 +155,7 @@ enum motion_field_kind {
  * color of the text decoration, an SVG paint, color, opacity or the miter limit, the font's size or weight, orphans, widows, column-count, column-width,
  * the box shadows, the text shadows, the filter functions or a corner's radii): its name, the
  * shorthands that name it too (separated by a space), what it is and, for the border, the side (for an SVG property, which one;
- * 0 for orphans, 1 for widows; for a radius, the corner; for a keyword, where the style keeps it as an int).
+ * 0 for orphans, 1 for widows; for a radius, the corner; for a keyword or visibility, where the style keeps it as an int).
  */
 struct motion_field {
 	const char *name;
@@ -220,11 +222,15 @@ static const struct motion_field motion_fields[] = {
 	{ "position", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, position) },
 	{ "overflow-x", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_x) },
 	{ "overflow-y", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_y) },
+	{ "visibility", "", MOTION_FIELD_VISIBILITY, (int)offsetof(struct css_style, visibility) },
 	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
 
 /* The channel of display, the last one: it applies before the others, as a held display decides whether the style is one of display: none. */
 #define MOTION_DISPLAY (MOTION_CHANNELS_ALL - 1)
+
+/* visibility: visible (css_style.visibility's keyword; hidden and collapse are others). */
+#define MOTION_VISIBLE 0.0
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
 #define MOTION_OUTLINE_CURRENT 5
@@ -929,10 +935,14 @@ motion_get(
 				value->edges[1] = style->radius[field->side][1];
 				break;
 			case MOTION_FIELD_KEYWORD:
-				/* A keyword never mixes: it moves only by a transition that allows the discrete values. */
+			case MOTION_FIELD_VISIBILITY:
+				/*
+				 * A keyword never mixes: it moves only by a transition that allows the discrete values.  visibility moves when one
+				 * of its values is visible (motion_interpolable).
+				 */
 				memcpy(&kind, (const char *)style + field->side, sizeof(kind));
 				value->whole = (double)kind;
-				value->keyword = 1;
+				value->keyword = field->kind == MOTION_FIELD_KEYWORD;
 				break;
 			case MOTION_FIELD_DISPLAY:
 				value->whole = (double)(style->display | (style->display_root ? CSS_DISPLAY_ROOT : 0));
@@ -1229,6 +1239,7 @@ motion_put(
 				style->radius[field->side][1] = value->edges[1];
 				break;
 			case MOTION_FIELD_KEYWORD:
+			case MOTION_FIELD_VISIBILITY:
 				side = (int)value->whole;
 				memcpy((char *)style + field->side, &side, sizeof(side));
 				break;
@@ -1415,6 +1426,9 @@ motion_interpolable(
 	if (channel >= MOTION_FIELD_FIRST) {
 		if (a->keyword || b->keyword)
 			return 0;
+		/* visibility moves only between visible and another value. */
+		if (motion_field_kind(channel) == MOTION_FIELD_VISIBILITY)
+			return a->whole == MOTION_VISIBLE || b->whole == MOTION_VISIBLE;
 		/* Two rectangles of clip move only when their auto edges are the same ones. */
 		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_CLIP && index < 4; index++) {
 			if ((a->edges[index].unit == CSS_UNIT_AUTO) != (b->edges[index].unit == CSS_UNIT_AUTO))
@@ -2112,6 +2126,10 @@ motion_mix(
 			switch (motion_fields[channel - MOTION_FIELD_FIRST].kind) {
 			case MOTION_FIELD_Z_INDEX:
 				out->whole = motion_lerp_whole(a->whole, b->whole, t);
+				break;
+			case MOTION_FIELD_VISIBILITY:
+				/* Visible between the ends; a progress past an end (a timing function may overshoot) is that end. */
+				out->whole = t <= 0.0f ? a->whole : (t >= 1.0f ? b->whole : MOTION_VISIBLE);
 				break;
 			case MOTION_FIELD_OUTLINE_OFFSET:
 				break;
