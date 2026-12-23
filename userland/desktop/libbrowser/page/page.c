@@ -163,6 +163,7 @@ static void page_paint_patch_own_lines(struct layout_box *box);
 static const struct css_style *page_paint_contents_text(struct page *page, const struct layout_box *box);
 static const struct css_style *page_paint_contents_kept(struct page *page, const struct dom_node *node);
 static int page_paint_boxless(struct page *page, const struct dom_node *node);
+static int page_paint_childless(struct page *page, const struct dom_node *node);
 static int page_paint_first_letter_above(const struct layout_box *box);
 static void page_paint_patch_fragments(const struct layout_box *box, uint32_t color);
 static int page_svg_picture_box(const struct layout_box *box);
@@ -5266,9 +5267,10 @@ page_paint_patch_work(
 }
 
 /*
- * Counts a document's nodes marked as painted differently, going down the nodes that have the bit below them; not an
- * element of display: contents with no shadow tree about it (page_paint_contents_kept), which has no box (the walk
- * gives its text boxes its values); those are counted in contents.
+ * Counts a document's nodes marked as painted differently, going down the nodes that have the bit below them but an
+ * element whose children have no boxes (page_paint_childless); not an element of display: contents with no shadow
+ * tree about it (page_paint_contents_kept), which has no box (the walk gives its text boxes its values); those are
+ * counted in contents.
  */
 static size_t
 page_paint_marked(
@@ -5299,8 +5301,9 @@ page_paint_marked(
 		    (node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
 			left[depth]--;
 
-		/* Below it, when something there is marked. */
-		if ((node->change & DOM_CHANGED_PAINT_BELOW) != 0U && node->changed_layout != 0U && node->first_child != NULL) {
+		/* Below it, when something there is marked, but not where no box is (page_paint_childless). */
+		if ((node->change & DOM_CHANGED_PAINT_BELOW) != 0U && node->changed_layout != 0U && node->first_child != NULL &&
+		    !page_paint_childless(page, node)) {
 			depth++;
 			if (depth <= LAYOUT_DEPTH_MAX)
 				left[depth] = node->changed_layout == DOM_CHANGED_UNCOUNTED ? PAGE_PAINT_ALL : node->changed_layout;
@@ -5785,6 +5788,26 @@ page_paint_boxless(
 		node = node->parent;
 	}
 	return 0;
+}
+
+/*
+ * Tells whether the elements below a node have no boxes to take what is painted of them: it is an element whose box
+ * has no boxes of its children's (layout_element_childless, as box_build_element tells it of the kept style).  A
+ * select's options and optgroups are among them: a list box draws its rows of what the layout made of their styles
+ * (their places, sizes and fonts), which a style that differs only in what is painted leaves as they are.  An element
+ * without a kept style is not told (whether it has display: contents is not known).
+ */
+static int
+page_paint_childless(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct css_style *kept;
+
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	kept = css_engine_kept_style(page->css, (const struct dom_element *)node);
+	return kept != NULL && layout_element_childless((const struct dom_element *)node, kept->display == CSS_DISPLAY_CONTENTS);
 }
 
 /*
