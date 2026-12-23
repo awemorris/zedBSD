@@ -502,6 +502,8 @@ static void svg_family_parse(const char *value, int *monospace);
 static int svg_word_is(const uint16_t *units, size_t length, const char *word);
 static void svg_baseline_parse(const char *value, int alignment, enum svg_baseline *baseline);
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
+static int svg_transform_of(const struct dom_element *element, const struct css_style *computed, float font_size, struct svg_matrix *local);
+static int svg_reference_box(const struct dom_element *element, float font_size, float box[4]);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
 static const struct dom_node *svg_switch_choice(const struct dom_node *node);
@@ -1328,11 +1330,9 @@ svg_walk(
 	struct svg_matrix local;
 	struct svg_matrix matrix;
 	struct svg_style style;
-	struct wb_buffer buffer;
 	const struct dom_element *clip;
 	const struct css_style *computed;
 	struct css_style *copy;
-	const char *text;
 	int index;
 	int hidden;
 	int error;
@@ -1369,15 +1369,6 @@ svg_walk(
 		if (svg_never_drawn(element))
 			continue;
 
-		/* Its transform, composed after the parent's. */
-		matrix = *parent;
-		wb_buffer_init(&buffer);
-		text = svg_attribute(element, "transform", &buffer);
-		if (text != NULL && svg_matrix_parse(text, &local)) {
-			svg_matrix_multiply(&matrix, parent, &local);
-		}
-		wb_buffer_release(&buffer);
-
 		/* Its style over the inherited. */
 		style = *inherited;
 		/* Its opacity is its own: the inherited one is applied with it. */
@@ -1391,6 +1382,11 @@ svg_walk(
 		}
 		if (hidden)
 			continue;
+
+		/* Its transform, composed after the parent's. */
+		matrix = *parent;
+		if (svg_transform_of(element, computed, style.font_size, &local))
+			svg_matrix_multiply(&matrix, parent, &local);
 
 		/* A clip path (clip-path="url(#id)", as an attribute or in the style attribute) masks what the element draws. */
 		clip = svg_clip_path_of(element);
@@ -3925,6 +3921,108 @@ svg_matrix_parse(
 	return found;
 }
 
+/*
+ * Finds an element's own transform in user units.  With a computed style it
+ * is its transform and individual transform properties about its
+ * transform-origin, measured in the svg's viewport or, with another
+ * transform-box, in the element's bounding box; without one it is its
+ * transform attribute, and so it is for an element whose bounding box is not
+ * known.  An element whose display is contents has no transform.  Tells
+ * whether it has one.
+ */
+static int
+svg_transform_of(
+	const struct dom_element *element,
+	const struct css_style *computed,
+	float font_size,
+	struct svg_matrix *local)
+{
+	struct css_transform_parts parts;
+	struct css_matrix own;
+	struct wb_buffer buffer;
+	const char *text;
+	float box[4];
+	int boxed;
+	int found;
+
+	/* An element whose display is contents has no box, and so no transform. */
+	if (computed != NULL && computed->display == CSS_DISPLAY_CONTENTS)
+		return 0;
+
+	/* A style with no function and no individual property has none either (transform: none wins over the attribute), whatever its box. */
+	if (computed != NULL && computed->transform_op_count == 0 && computed->transform_own == 0)
+		return 0;
+
+	/* The reference box is the viewport, or the element's bounding box for any other transform-box. */
+	box[0] = 0.0f;
+	box[1] = 0.0f;
+	box[2] = svg_view_width;
+	box[3] = svg_view_height;
+	boxed = 1;
+	if (computed != NULL && computed->transform_box != CSS_TRANSFORM_BOX_VIEW)
+		boxed = svg_reference_box(element, font_size, box);
+
+	/* A drawing without the page's style reads the attribute, and so does an element with no bounding box here (a group, a text, a use). */
+	if (computed == NULL || !boxed) {
+		wb_buffer_init(&buffer);
+		text = svg_attribute(element, "transform", &buffer);
+		found = text != NULL && svg_matrix_parse(text, local);
+		wb_buffer_release(&buffer);
+		return found;
+	}
+
+	/* The style's transform, which the attribute is a part of as a presentation attribute, about its origin. */
+	css_transform_parts_of(computed, &parts);
+	if (!css_transform_parts_matrix(&parts, box, &own))
+		return 0;
+	local->a = own.a;
+	local->b = own.b;
+	local->c = own.c;
+	local->d = own.d;
+	local->e = own.e;
+	local->f = own.f;
+
+	/* Succeeded: the element has a transform. */
+	return 1;
+}
+
+/*
+ * Finds the bounding box (x, y, width, height) of a shape in its user space.  Tells whether the element has an outline of
+ * its own; a group, a text or a use has none here.
+ */
+static int
+svg_reference_box(
+	const struct dom_element *element,
+	float font_size,
+	float box[4])
+{
+	struct svg_shape shape;
+	struct svg_matrix identity;
+	int error;
+	int found;
+
+	/* The outline in user units. */
+	identity.a = 1.0f;
+	identity.b = 0.0f;
+	identity.c = 0.0f;
+	identity.d = 1.0f;
+	identity.e = 0.0f;
+	identity.f = 0.0f;
+	memset(&shape, 0, sizeof(shape));
+	error = svg_outline_of(element, &identity, font_size, &shape);
+
+	/* The box its points cover. */
+	found = 0;
+	if (error == 0 && shape.count > 0U) {
+		svg_shape_user_bbox(&shape, &identity, box);
+		found = 1;
+	}
+	free(shape.points);
+
+	/* Reports whether there is a box. */
+	return found;
+}
+
 /* Adds a point to a shape, transformed into device space; flags are SVG_POINT_BEGIN and SVG_POINT_SMOOTH. */
 static int
 svg_shape_point(
@@ -5111,8 +5209,10 @@ svg_hash_paint(
 	const struct css_style *computed)
 {
 	int none;
+	int contents;
 
 	none = computed->display == CSS_DISPLAY_NONE;
+	contents = computed->display == CSS_DISPLAY_CONTENTS;
 	hash = svg_hash_bytes(hash, &computed->color, sizeof(computed->color));
 	hash = svg_hash_bytes(hash, &computed->fill_color, sizeof(computed->fill_color));
 	hash = svg_hash_bytes(hash, &computed->fill_kind, sizeof(computed->fill_kind));
@@ -5137,6 +5237,18 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->visibility, sizeof(computed->visibility));
 	hash = svg_hash_bytes(hash, &computed->stop_color, sizeof(computed->stop_color));
 	hash = svg_hash_bytes(hash, &computed->stop_opacity, sizeof(computed->stop_opacity));
+
+	/* The transform, by what its functions and properties are. */
+	hash = svg_hash_bytes(hash, &computed->transform_op_count, sizeof(computed->transform_op_count));
+	if (computed->transform_op_count > 0)
+		hash = svg_hash_bytes(hash, computed->transform_ops, (size_t)computed->transform_op_count * sizeof(*computed->transform_ops));
+	hash = svg_hash_bytes(hash, &computed->transform_own, sizeof(computed->transform_own));
+	hash = svg_hash_bytes(hash, computed->translate_own, sizeof(computed->translate_own));
+	hash = svg_hash_bytes(hash, computed->rotate_own, sizeof(computed->rotate_own));
+	hash = svg_hash_bytes(hash, computed->scale_own, sizeof(computed->scale_own));
+	hash = svg_hash_bytes(hash, computed->transform_origin, sizeof(computed->transform_origin));
+	hash = svg_hash_bytes(hash, &computed->transform_box, sizeof(computed->transform_box));
+	hash = svg_hash_bytes(hash, &contents, sizeof(contents));
 	return svg_hash_bytes(hash, &none, sizeof(none));
 }
 
@@ -7501,11 +7613,9 @@ svg_draw_use(
 	struct svg_matrix local;
 	struct svg_matrix placed;
 	struct svg_style own;
-	struct wb_buffer buffer;
 	const struct dom_element *target;
 	const struct css_style *computed;
 	struct css_style *copy;
-	const char *text;
 	float x;
 	float y;
 	int hidden;
@@ -7533,13 +7643,7 @@ svg_draw_use(
 	shift.f = y;
 	svg_matrix_multiply(&moved, matrix, &shift);
 
-	/* The target's own transform and style, over the use's. */
-	placed = moved;
-	wb_buffer_init(&buffer);
-	text = svg_attribute(target, "transform", &buffer);
-	if (text != NULL && svg_matrix_parse(text, &local))
-		svg_matrix_multiply(&placed, &moved, &local);
-	wb_buffer_release(&buffer);
+	/* The target's own style and transform, over the use's. */
 	own = *style;
 	own.opacity = 1.0f;
 	hidden = 0;
@@ -7553,6 +7657,9 @@ svg_draw_use(
 		svg_css_apply(&own, target->node.document, computed, &hidden);
 		own.opacity = computed->opacity;
 	}
+	placed = moved;
+	if (svg_transform_of(target, computed, own.font_size, &local))
+		svg_matrix_multiply(&placed, &moved, &local);
 	error = hidden ? 0 : svg_draw_faded(canvas, target, element, NULL, &placed, &own, style->opacity, depth + 1);
 	canvas->run->use_count--;
 	free(copy);
