@@ -848,7 +848,10 @@ struct dom_document {
 	float images_frame_width;
 	float images_frame_height;
 	float images_frame_resolution;
+	float images_frame_device_width;
+	float images_frame_device_height;
 	int images_frame_dark;
+	int images_frame_scripting;
 	int images_frame_valid;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */
 	struct dom_element **embedders;
