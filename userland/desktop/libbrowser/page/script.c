@@ -140,9 +140,11 @@ struct script_access {
  * NULL is GET, lines NULL is none, body NULL with has_body an empty one), the redirects followed, whether a hop has
  * left the request's origin (tainted: the response is checked as CORS, or opaque for no-cors), whether a redirect
  * crossed origins away from the request's (origin_null: its origin goes out as "null"), and whether the last hop's
- * redirect is the response (opaque_redirect: the request's redirect mode is manual).
+ * redirect is the response (opaque_redirect: the request's redirect mode is manual).  first is the location the request began with (location
+ * is where its latest hop goes).
  */
 struct script_hop {
+	char *first;
 	char *location;
 	char *method;
 	char *lines;
@@ -2620,6 +2622,7 @@ script_hop_init(
 	const struct bind_request *request)
 {
 	memset(hop, 0, sizeof(*hop));
+	hop->first = strdup(location);
 	hop->location = strdup(location);
 	if (request->method != NULL)
 		hop->method = strdup(request->method);
@@ -2633,7 +2636,7 @@ script_hop_init(
 			hop->body_length = request->body_length;
 		}
 	}
-	if (hop->location == NULL || (request->method != NULL && hop->method == NULL) || (request->headers != NULL && request->headers[0] != '\0' && hop->lines == NULL) ||
+	if (hop->first == NULL || hop->location == NULL || (request->method != NULL && hop->method == NULL) || (request->headers != NULL && request->headers[0] != '\0' && hop->lines == NULL) ||
 	    (request->body != NULL && request->body_length != 0 && hop->body == NULL)) {
 		script_hop_release(hop);
 		return ENOMEM;
@@ -2646,6 +2649,7 @@ static void
 script_hop_release(
 	struct script_hop *hop)
 {
+	free(hop->first);
 	free(hop->location);
 	free(hop->method);
 	free(hop->lines);
@@ -3260,7 +3264,7 @@ script_fetch_arrived(
 
 	/* The last response of the request is a resource of the page's own document. */
 	if (entry->timing_own)
-		page_resource_timing_request(entry->page, "fetch", entry->hop.location, request, 0);
+		page_resource_timing_request(entry->page, "fetch", entry->hop.first, request, 0);
 	response_status = 0;
 	response_url = NULL;
 	headers = "";

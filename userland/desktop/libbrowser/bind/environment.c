@@ -4314,12 +4314,10 @@ bind_performance_resource(
 	size_t index;
 	int status;
 
-	/* A window that is gone, has no buffer or has a full one records nothing. */
+	/* A window that is gone or has no buffer records nothing. */
 	if (window == NULL || window->detached || window->performance_timeline == NULL)
 		return 0;
 	timeline = (struct environment_timeline *)window->performance_timeline;
-	if (timeline->resource_count >= timeline->resource_limit)
-		return 0;
 	realm = window->realm;
 
 	/* The members become real the first time. */
@@ -4440,10 +4438,12 @@ bind_performance_resource(
 	object->internal = vm_value_cell(mark);
 	object->native_operations = &environment_mark_native;
 
-	/* The buffer takes it, and the observers of resources are told. */
-	status = environment_timeline_insert(realm->heap, timeline, vm_value_cell(object));
-	if (status != 0)
-		goto cleanup;
+	/* The buffer takes it unless it is full, and the observers of resources are told either way. */
+	if (timeline->resource_count < timeline->resource_limit) {
+		status = environment_timeline_insert(realm->heap, timeline, vm_value_cell(object));
+		if (status != 0)
+			goto cleanup;
+	}
 	status = environment_performance_queue_entry(realm->heap, timeline, vm_value_cell(object), ENVIRONMENT_ENTRY_RESOURCE);
 
 cleanup:
@@ -8410,6 +8410,7 @@ environment_performance_disconnect(
 	/* Pending task dispatch may remain queued, but it no longer retains this registration. */
 	timeline->observers.count = output;
 	observer->active = 0;
+	observer->types = 0;
 	wb_vector_clear(&observer->records);
 
 	/* Succeeded: future marks no longer queue records for this observer. */

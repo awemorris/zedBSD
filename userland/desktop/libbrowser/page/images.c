@@ -359,7 +359,7 @@ static void images_free(struct page_image *image);
 static struct page_image *images_of_bitmap(struct page *page, const struct img_bitmap *bitmap);
 static int images_svg_base_draw(struct page *page, struct page_image *image, const struct layout_box *box);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
-static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, int resource, struct page_image **loaded);
+static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, int resource, const char *initiator, struct page_image **loaded);
 static int images_svg_resource(struct page *page, const struct dom_element *use);
 static void images_svg_document(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_svg_usable(struct page *page, struct page_image *image);
@@ -1892,7 +1892,7 @@ images_fetch(
 	const char *initiator,
 	struct page_image **loaded)
 {
-	return images_fetch_as(page, location, mode, requester, policy, window, 0, loaded);
+	return images_fetch_as(page, location, mode, requester, policy, window, 0, initiator, loaded);
 }
 
 /* Does images_fetch's work; resource tells that a <use> names an element of the document (svg_resource). */
@@ -1905,6 +1905,7 @@ images_fetch_as(
 	int policy,
 	struct bind_window *window,
 	int resource,
+	const char *initiator,
 	struct page_image **loaded)
 {
 	struct page_image *image;
@@ -2195,7 +2196,7 @@ images_svg_resource(
 	error = images_source_text(page, use, href, &location, &found);
 	image = NULL;
 	if (error == 0 && found && bind_origin_owns_url(&page->origin, wb_buffer_string(&location))) {
-		error = images_fetch_as(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, 1, &image);
+		error = images_fetch_as(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, 1, "other", &image);
 		if (error == 0 && !image->svg_resource) {
 			/* A picture known before: its markup, when it was an SVG document, is the document's. */
 			image->svg_resource = 1;
