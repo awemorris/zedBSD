@@ -26,6 +26,7 @@ static int replaced_svg_length(const struct layout_box *box, const struct vm_str
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
 static int replaced_is_video(const struct layout_box *box);
+static int replaced_is_svg(const struct layout_box *box);
 static int replaced_flex_main(const struct layout_box *box);
 static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout_unit min_width, layout_unit max_width, layout_unit min_height, layout_unit max_height);
 
@@ -123,7 +124,7 @@ layout_replaced_size(
 		width = replaced_content_size(box, width, CSS_LEFT, CSS_RIGHT);
 
 	/* Only an svg's unresolved width falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
-	if (!width_given && !css_length_relative(&box->style->width) && layout_replaced_is_svg(box))
+	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box))
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
 
 	/* The height: the style's (a percentage only with a definite containing height), or the attribute's. */
@@ -136,7 +137,7 @@ layout_replaced_size(
 		height = replaced_content_size(box, height, CSS_TOP, CSS_BOTTOM);
 
 	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
-	if (!height_given && !css_length_relative(&box->style->height) && layout_replaced_is_svg(box))
+	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box))
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
 
 	/*
@@ -652,8 +653,8 @@ layout_replaced_is_canvas(
 }
 
 /* Tells whether a box is an <svg>'s. */
-int
-layout_replaced_is_svg(
+static int
+replaced_is_svg(
 	const struct layout_box *box)
 {
 	const struct dom_element *element;

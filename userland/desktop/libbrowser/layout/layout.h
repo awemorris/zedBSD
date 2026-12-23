@@ -1124,7 +1124,6 @@ int layout_build(struct layout_tree *tree, struct css_engine *css, struct text_s
 void layout_box_model(struct layout_box *box, layout_unit containing_width);
 void layout_auto_margins(struct layout_box *box, layout_unit containing_width);
 int layout_replaced_is_canvas(const struct layout_box *box);
-int layout_replaced_is_svg(const struct layout_box *box);
 int layout_replaced_compressible(const struct layout_box *box);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
 int layout_replaced_fills(const struct layout_box *box);

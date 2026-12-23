@@ -1805,7 +1805,7 @@ position_place_once(
 	if (has_right)
 		room -= right;
 
-	/* Both sides auto: the box has what its containing block leaves from its static position on, away from the side it stands at (or evenly around a center). */
+	/* Both sides auto: the box has what its containing block leaves from its static position on, away from the side it stands at (or evenly around a center).  static_x_align_from_right says that its alignment puts it against its area's right edge, which it grows to the left of. */
 	if (!has_left && !has_right && (box->static_x_align == CSS_ALIGN_AUTO || box->static_x_align_from_right)) {
 		if (box->static_x_align != CSS_ALIGN_AUTO && !box->static_x_from_right)
 			room = box->static_x + box->static_x_area_width - area_left;
@@ -1823,6 +1823,16 @@ position_place_once(
 				room = 2 * (area_left + area_width - content);
 		}
 	}
+
+	/* A table at its static position is no wider than the containing block, however far outside it the position is. */
+	if (!has_left &&
+	    !has_right &&
+	    (own->display == CSS_DISPLAY_TABLE ||
+	     own->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    room > area_width)
+		room = area_width;
+
+	/* A static position past the containing block's far side leaves nothing. */
 	if (room < 0)
 		room = 0;
 

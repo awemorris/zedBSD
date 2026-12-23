@@ -989,7 +989,8 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("stroke-width", 1), CASCADE_SVG_HINT("stroke-linecap", 0), CASCADE_SVG_HINT("stroke-linejoin", 0),
 	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
-	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0)
+	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
+	CASCADE_SVG_HINT("overflow", 0)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -1012,6 +1013,7 @@ static const struct cascade_svg_geometry cascade_svg_geometries[] = {
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
 static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
+static int cascade_svg_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -5828,8 +5830,11 @@ cascade_collect(
 	int holds;
 	int error;
 
-	/* HTML's presentational hints precede the author's sheets at specificity zero. */
+	/* The user agent's rule for an svg, and HTML's presentational hints, which precede the author's sheets at specificity zero. */
 	if (engine->work.pseudo_wanted == CSS_PSEUDO_ELEMENT_NONE) {
+		error = cascade_svg_default(engine, element, matches, scratch);
+		if (error != 0)
+			return error;
 		error = cascade_presentational(engine, element, matches, scratch);
 		if (error != 0)
 			return error;
@@ -6179,6 +6184,55 @@ cascade_directionality(
 }
 
 /*
+ * Adds the user agent's declaration for an svg that is not the document's
+ * root: its overflow is hidden, so it draws nothing outside its viewport,
+ * and as a flex or grid item it has no automatic minimum.
+ *
+ * The user agent's sheet holds the rules of the HTML namespace only and is
+ * not matched with an SVG element, which gets its rule here.
+ * https://www.w3.org/TR/SVG2/styling.html#UAStyleSheet
+ */
+static int
+cascade_svg_default(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	struct wb_vector *matches,
+	struct wb_arena *scratch)
+{
+	const struct css_declaration *declarations;
+	struct wb_units units;
+	size_t count;
+	int error;
+
+	/* Only an svg element, and not the root, whose overflow is the viewport's. */
+	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+		return 0;
+	if (element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT)
+		return 0;
+
+	/* Its declaration, parsed once for the engine. */
+	wb_units_init(&units);
+	error = cascade_hint_ascii(&units, "overflow:hidden;");
+	if (error == 0)
+		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_PRESENTATIONAL, units.data, units.length, &declarations, &count);
+	wb_units_release(&units);
+	if (error == ENOMEM)
+		return error;
+
+	/* Without the declaration the svg keeps the initial value, as an element does whose hint does not parse. */
+	if (error != 0)
+		return 0;
+
+	/* It ranks with the user agent's sheet, under every rule and attribute of the author's. */
+	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the svg has its default. */
+	return 0;
+}
+
+/*
  * Adds the common HTML presentational hints as author declarations of
  * specificity zero.  They therefore win over the user agent sheet and lose
  * to an author's rule, including a universal selector later in the source.
@@ -6273,7 +6327,7 @@ cascade_presentational(
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
 
-	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor and stop attributes are presentation attributes: declarations of specificity zero (found in one pass over its attributes, made in the table's order). */
+	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor, stop and overflow attributes are presentation attributes: declarations of specificity zero (found in one pass over its attributes, made in the table's order). */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
 		memset(svg_values, 0, sizeof(svg_values));
 		for (index = 0; index < element->attribute_count; index++) {

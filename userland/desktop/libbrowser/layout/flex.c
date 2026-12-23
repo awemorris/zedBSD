@@ -76,6 +76,7 @@ static int flex_content_basis(struct layout_tree *tree, struct layout_box *conta
 static int flex_base_size(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
 static layout_unit flex_ratio_definite_length(const struct css_length *length, layout_unit basis);
 static layout_unit flex_ratio_cross_size(struct layout_tree *tree, const struct layout_box *container, const struct layout_box *child, int row);
+static layout_unit flex_ratio_apply(layout_unit cross, float ratio, int row);
 static layout_unit flex_ratio_main_size(const struct layout_box *box, int row, layout_unit cross);
 static int flex_ratio_minimum(struct layout_tree *tree, struct layout_box *container, struct flex_item *item, int row, layout_unit available);
 static int flex_auto_minimums(struct layout_tree *tree, struct layout_box *box, int row, struct flex_item *items, size_t count, layout_unit available);
@@ -150,6 +151,9 @@ static int flex_item_layout(struct layout_tree *tree, struct layout_box *child, 
 
 /* The seed of the hashes of a record. */
 #define FLEX_MEMO_SEED	0xcbf29ce484222325ULL
+
+/* The largest size a ratio gives, in layout units: what a layout unit holds, less a room for the frame and the margins added to it. */
+#define FLEX_RATIO_LIMIT	((layout_unit)(INT32_MAX - (1 << 24)))
 
 /* What the layout of the item at its flexed height is given, besides the style a flex container changes (for flex_memo_measured). */
 struct flex_final {
@@ -2812,7 +2816,33 @@ flex_picture_main(
 		cross -= child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
 	if (cross < 0)
 		cross = 0;
-	return row ? (layout_unit)((float)cross * ratio) : (layout_unit)((float)cross / ratio);
+
+	/* The other side of the content box. */
+	return flex_ratio_apply(cross, ratio, row);
+}
+
+/* Converts a cross size to the main size a ratio of width to height gives, held within what a layout unit takes. */
+static layout_unit
+flex_ratio_apply(
+	layout_unit cross,
+	float ratio,
+	int row)
+{
+	float units;
+
+	/* The width from a height, or the height from a width. */
+	if (row) {
+		units = (float)cross * ratio;
+	} else {
+		units = (float)cross / ratio;
+	}
+
+	/* An extreme ratio gives more than an integer holds. */
+	if (units >= (float)FLEX_RATIO_LIMIT)
+		return FLEX_RATIO_LIMIT;
+
+	/* Succeeded: returns the size in layout units. */
+	return (layout_unit)units;
 }
 
 /* Converts the ratio box's cross size to its content size on the main axis. */
@@ -2826,11 +2856,7 @@ flex_ratio_main_size(
 	layout_unit main;
 
 	/* Apply the preferred width-to-height ratio in the main-axis direction. */
-	if (row) {
-		main = (layout_unit)((float)cross * box->style->aspect_ratio);
-	} else {
-		main = (layout_unit)((float)cross / box->style->aspect_ratio);
-	}
+	main = flex_ratio_apply(cross, box->style->aspect_ratio, row);
 
 	/* Border-box ratios include the main-axis frame in the converted size. */
 	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
@@ -3097,6 +3123,7 @@ flex_auto_minimum(
 	int64_t began;
 	layout_unit least;
 	layout_unit given;
+	layout_unit picture;
 	int measuring_only;
 	int error;
 
@@ -3105,16 +3132,19 @@ flex_auto_minimum(
 		return 0;
 	child = item->box;
 
-	/* An inline svg shrinks as far as it has to in a row. */
-	if (row && layout_replaced_is_svg(child))
-		return 0;
-
 	/* A row line without a definite size does not flex (a column's minimums always hold). */
 	measuring_only = row && available < 0;
 
 	/* With no room to flex in, only an item whose basis is its own gets its size raised to its content's narrowest. */
 	if (measuring_only && (child->style->flex_basis.unit == CSS_UNIT_AUTO || child->style->flex_basis.unit == CSS_UNIT_CONTENT))
 		return 0;
+
+	/*
+	 * A picture's content size suggestion is its ratio applied to a definite cross size.  It is found before the
+	 * content is measured, which leaves the item with the paddings and the margins of the measuring room, where a
+	 * percentage is nothing.
+	 */
+	picture = flex_picture_main(tree, box, child, row);
 
 	/* The content's narrowest width, or a column item's content height at the container's width. */
 	profile = layout_profile_current();
@@ -3127,10 +3157,9 @@ flex_auto_minimum(
 	if (error != 0)
 		return error;
 
-	/* A picture's content size suggestion is its ratio applied to a definite cross size. */
-	given = flex_picture_main(tree, box, child, row);
-	if (given >= 0)
-		least = given;
+	/* The picture's suggestion takes the place of the measured size. */
+	if (picture >= 0)
+		least = picture;
 
 	/* A size in pixels that is smaller is the minimum instead. */
 	size = row ? &child->style->width : &child->style->height;

@@ -33,6 +33,8 @@ static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, lay
 static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int maximum);
 static int block_is_button(const struct layout_box *box);
 static int block_is_fieldset(const struct layout_box *box);
+static int block_is_legend(const struct layout_box *box);
+static int block_is_rendered_legend(const struct layout_box *box);
 static int block_is_intrinsic(const struct css_length *length);
 
 /*
@@ -357,16 +359,18 @@ block_rendered_legend(
 	const struct layout_box *box)
 {
 	struct layout_box *child;
-	const struct dom_element *element;
+	int legend;
 
 	/* Only a fieldset with blocks inside. */
 	if (!block_is_fieldset(box) || box->children_inline)
 		return NULL;
+
+	/* The first of its children in the flow that is a legend. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE || child->node == NULL || child->node->type != DOM_ELEMENT)
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
 			continue;
-		element = (const struct dom_element *)child->node;
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LEGEND)
+		legend = block_is_legend(child);
+		if (legend)
 			return child;
 	}
 	return NULL;
@@ -666,6 +670,54 @@ block_is_fieldset(
 	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_FIELDSET;
 }
 
+/* Tells whether a box is an HTML legend's. */
+static int
+block_is_legend(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* An element's box. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+
+	/* Any other element. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_LEGEND)
+		return 0;
+
+	/* The box is a legend's. */
+	return 1;
+}
+
+/*
+ * Tells whether a box is the rendered legend of the fieldset it is in.
+ *
+ * The box itself is looked at first.  Finding the fieldset's legend goes
+ * over the fieldset's children, so if every child asked for it, the layout
+ * would take a time that grows with the square of their number.
+ */
+static int
+block_is_rendered_legend(
+	const struct layout_box *box)
+{
+	const struct layout_box *legend;
+	int is_legend;
+
+	/* Only a legend is rendered as one. */
+	is_legend = block_is_legend(box);
+	if (!is_legend || box->parent == NULL)
+		return 0;
+
+	/* Another legend of the fieldset may be the one, or the parent is no fieldset. */
+	legend = block_rendered_legend(box->parent);
+	if (legend != box)
+		return 0;
+
+	/* The box is the one the fieldset's border goes around. */
+	return 1;
+}
+
 /* Tells whether a width is one of the intrinsic keywords. */
 static int
 block_is_intrinsic(
@@ -868,6 +920,7 @@ block_owns_context(
 	const struct layout_box *box)
 {
 	int clips;
+	int legend;
 
 	/* The root, the root of a writing mode's domain, a float, a box out of the flow. */
 	if (box->parent == NULL)
@@ -914,7 +967,10 @@ block_owns_context(
 		return 1;
 
 	/* A fieldset, whose rendered legend and content are its own, and a rendered legend. */
-	if (block_is_fieldset(box) || (block_is_fieldset(box->parent) && block_rendered_legend(box->parent) == box))
+	if (block_is_fieldset(box))
+		return 1;
+	legend = block_is_rendered_legend(box);
+	if (legend)
 		return 1;
 
 	/* A flex or grid item. */
