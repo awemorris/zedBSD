@@ -231,6 +231,7 @@ static const struct regex_case cases[] = {
 	{"a*", ERE | REG_MINIMAL, "aaa", 0, "(0,0)"},
 	{"b|.?a?(bb)", ERE | REG_MINIMAL, "aabba", 0, "(0,4)(2,4)"},
 	{"(b*)[ab]", ERE | REG_MINIMAL, "bbx", 0, "(0,1)(0,0)"},
+	{"(a*).", ERE | REG_MINIMAL, "aab", 0, "(0,1)(0,0)"},
 	{"([ab]{1,2}).", ERE | REG_MINIMAL, "abab", 0, "(0,2)(0,1)"},
 	{".?(a|ab)", ERE | REG_MINIMAL, "xab", 0, "(0,3)(1,3)"},
 
@@ -581,8 +582,12 @@ check_assertions(
 	used = strlen(pattern);
 	for (i = 0; i < 64; i++) {
 		set = first ^ i;
+
+		/* Separates the branch from the one before. */
 		if (i != 0)
 			pattern[used++] = '|';
+
+		/* Writes the assertions of the set. */
 		for (bit = 0; bit < 6; bit++) {
 			if ((set >> bit & 1) == 0)
 				continue;

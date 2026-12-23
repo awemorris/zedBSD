@@ -519,7 +519,8 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 
 		/* For each state in `reach', weed out states that don't fulfill
 		   the minimal matching conditions: those where a repetition
-		   goes on longer than in the match, or has not ended yet. */
+		   goes on longer than in the match, or has not ended yet; one
+		   that neither path has begun counts as not ended. */
 		if (tnfa->num_minimals && new_match) {
 			new_match = 0;
 			reach_next_i = reach_next;
