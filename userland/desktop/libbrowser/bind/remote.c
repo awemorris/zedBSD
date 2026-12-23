@@ -23,7 +23,7 @@
  * A message is written out of the sender's heap as a tape of plain items
  * (the structured clone's serialization: primitives, Arrays, plain
  * objects, Map, Set, Date, RegExp, the wrappers of primitives, Errors,
- * ArrayBuffers and their views, references to an object met before), an
+ * ArrayBuffers and their views, the geometry types, references to an object met before), an
  * ArrayBuffer of the transfer list is copied and its sender's detached,
  * a MessagePort of the transfer list goes as the number of the end of a pair
  * the embedder keeps (the tape's head: how many, and their numbers, which the
@@ -80,6 +80,16 @@ static const char remote_source[] =
 	"  var blocked = native.blocked;\n"
 	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, known = {__proto__: null};\n"
+	"  // The numbers a geometry object is made of again, or null for another object.\n"
+	"  function geometry(x, name) {\n"
+	"    switch (name) {\n"
+	"    case 'DOMRect': case 'DOMRectReadOnly': return [x.x, x.y, x.width, x.height];\n"
+	"    case 'DOMPoint': case 'DOMPointReadOnly': return [x.x, x.y, x.z, x.w];\n"
+	"    case 'DOMQuad': return [].concat(geometry(x.p1, 'DOMPoint'), geometry(x.p2, 'DOMPoint'), geometry(x.p3, 'DOMPoint'), geometry(x.p4, 'DOMPoint'));\n"
+	"    case 'DOMMatrix': case 'DOMMatrixReadOnly': return x.is2D ? [x.a, x.b, x.c, x.d, x.e, x.f] : Array.from(x.toFloat64Array());\n"
+	"    }\n"
+	"    return null;\n"
+	"  }\n"
 	"  function write(value, transfer, source, what) {\n"
 	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], i, t, kind;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
@@ -159,6 +169,8 @@ static const char remote_source[] =
 	"        return;\n"
 	"      }\n"
 	"      if (x instanceof g.Error) { tape.push('E', String(x.name), String(x.message)); return; }\n"
+	"      keys = geometry(x, tag.slice(8, -1));\n"
+	"      if (keys !== null) { tape.push('G', tag.slice(8, -1), keys.length); for (i = 0; i < keys.length; i++) tape.push(keys[i]); return; }\n"
 	"      if (tag !== '[object Object]') throw fail('#<' + tag.slice(8, -1) + '>');\n"
 	"      keys = Object.keys(x);\n"
 	"      tape.push('o', keys.length);\n"
@@ -180,6 +192,7 @@ static const char remote_source[] =
 	"    var at = 0, refs = [], ports = [], count = tape[at++], j, r;\n"
 	"    for (j = 0; j < count; j++) ports.push(native.portAdopt(tape[at++]));\n"
 	"    function own(o, k, v) { Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true }); }\n"
+	"    function point(v, i) { return { x: v[i], y: v[i + 1], z: v[i + 2], w: v[i + 3] }; }\n"
 	"    function get() {\n"
 	"      var tag = tape[at++], r, n, i, id, k, v, s, b, u, name, off;\n"
 	"      switch (tag) {\n"
@@ -225,6 +238,14 @@ static const char remote_source[] =
 	"      case 'E':\n"
 	"        name = tape[at++]; s = tape[at++];\n"
 	"        r = new (Object.prototype.hasOwnProperty.call(ERRORS, name) ? ERRORS[name] : g.Error)(s); refs.push(r);\n"
+	"        return r;\n"
+	"      case 'G':\n"
+	"        name = tape[at++]; n = tape[at++]; v = tape.slice(at, at + n); at += n;\n"
+	"        if (name === 'DOMQuad') r = new g.DOMQuad(point(v, 0), point(v, 4), point(v, 8), point(v, 12));\n"
+	"        else if (name === 'DOMMatrix' || name === 'DOMMatrixReadOnly') r = new g[name](v);\n"
+	"        else if (name === 'DOMRect' || name === 'DOMRectReadOnly' || name === 'DOMPoint' || name === 'DOMPointReadOnly') r = new g[name](v[0], v[1], v[2], v[3]);\n"
+	"        else throw fail('A message');\n"
+	"        refs.push(r);\n"
 	"        return r;\n"
 	"      case 'o':\n"
 	"        n = tape[at++]; r = {}; refs.push(r);\n"

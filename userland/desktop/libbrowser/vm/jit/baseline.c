@@ -6,28 +6,1109 @@
  */
 
 /*
- * The baseline just-in-time compiler.
+ * The baseline just-in-time compiler: the compile of a code unit, the hot
+ * units and their install, and the dispatcher.
  *
- * It holds the dispatcher only: the interpreter's loop asks it at a frame
- * whose code unit has a state of the compilers whether machine code runs the
- * frame.  No unit has machine code yet, so on every machine, with a macro
- * assembler or without, the interpreter runs every frame.
+ * vm_jit_baseline_compile writes a unit's machine code from the templates
+ * (baseline.h says what they keep), with the map from each instruction's head
+ * to its machine code.  The cold paths are written away from the fast ones:
+ * after the last instruction, or in islands among the instructions where the
+ * machine's conditional branches do not reach that far.
+ *
+ * vm_jit_baseline_hot is called when a unit's budget runs out.  It compiles
+ * the unit, puts the code in the heap's code region and asks for its seal; a
+ * loop that waits for the code gets it sealed at once and goes on in it from
+ * the loop's head.  It makes no cell, runs no script and flushes nothing.
+ *
+ * vm_jit_run is the dispatcher: the interpreter's loop asks it at a frame
+ * whose unit has a state of the compilers.  It enters the machine code at
+ * run->pc when the unit has some of the region's generation that is sealed.
+ *
+ * On a machine with no macro assembler the compiler refuses every unit and
+ * the interpreter runs every frame.
  */
 
-#include "vm/jit/jit.h"
+#include "vm/jit/baseline.h"
+#include "vm/bytecode.h"
 #include "vm/internal.h"
-#include "vm/interpreter-run.h"
 #include "base/base.h"
+#include "base/os-system.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if VM_MASM_ARCH != VM_MASM_ARCH_NONE
+
+/* The multiplier that spreads the instructions' offsets for BROWSER_JIT_STRESS_EXIT's choice. */
+#define JIT_BL_STRESS_MULTIPLIER	0x9E3779B1U
+
+/* The first capacity of the cold paths' table. */
+#define JIT_BL_FIRST_SLOWS		16U
+
+/* The alignment of a unit's machine code in the region. */
+#define JIT_BL_ALIGN			16U
+
+/* The shortages of memory in a row past which a unit's wait for the next compile no longer doubles. */
+#define JIT_BL_SHORTAGE_MAX		10U
+
+/* The bits of the doubles at the int32 values' ends and of 1. */
+#define JIT_BL_INT32_MIN_BITS		0xC1E0000000000000ULL
+#define JIT_BL_INT32_MAX_BITS		0x41DFFFFFFFC00000ULL
+#define JIT_BL_ONE_BITS			0x3FF0000000000000ULL
+
+static int jit_bl_refused(const struct vm_heap *heap, const struct vm_code *code);
+static int jit_bl_begin(struct vm_jit_bl *bl, struct vm_heap *heap, struct vm_code *code);
+static void jit_bl_release(struct vm_jit_bl *bl);
+static int jit_bl_heads(struct vm_jit_bl *bl);
+static int jit_bl_targets(const struct vm_jit_bl *bl);
+static int jit_bl_is_head(const struct vm_jit_bl *bl, uint32_t pc);
+static void jit_bl_common_consts(struct vm_jit_bl *bl);
+static void jit_bl_emit(struct vm_jit_bl *bl);
+static int jit_bl_instruction(struct vm_jit_bl *bl, uint32_t pc);
+static int jit_bl_template(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+static int jit_bl_stressed(const struct vm_jit_bl *bl, uint32_t pc);
+static uint64_t jit_bl_distance(const struct vm_jit_bl *bl);
+static void jit_bl_force_island(struct vm_jit_bl *bl);
+static void jit_bl_natural_island(struct vm_jit_bl *bl);
+static void jit_bl_flush_slows(struct vm_jit_bl *bl);
+static vm_masm_label jit_bl_cold(struct vm_jit_bl *bl, uint32_t pc, uint32_t kind);
+static int jit_bl_install(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry);
+static int32_t jit_bl_shortage(struct vm_jit_code *state, int32_t retry);
+static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state);
+static int jit_bl_installed(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, unsigned why);
+
+/*
+ * Compiles a code unit's baseline machine code into a malloc'd buffer.
+ *
+ * Returns 0 with *bytes, *size and a new struct vm_jit_baseline whose code is
+ * not yet set, or an error with none of them: ENOMEM (it may be tried
+ * later), or any other (E2BIG, ENOTSUP, EINVAL for a wrong template), which
+ * the unit would give every time.  It makes no cell and runs no script.
+ */
+int
+vm_jit_baseline_compile(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	unsigned char **bytes,
+	size_t *size,
+	struct vm_jit_baseline **baseline)
+{
+	struct vm_jit_baseline *made;
+	struct vm_jit_bl bl;
+	int error;
+
+	/* Nothing is made yet. */
+	*bytes = NULL;
+	*size = 0;
+	*baseline = NULL;
+
+	/* A unit the compiler never takes. */
+	error = jit_bl_refused(heap, code);
+	if (error != 0)
+		return error;
+
+	/* The compile's tables, with a label at every instruction's head. */
+	error = jit_bl_begin(&bl, heap, code);
+	if (error != 0) {
+		jit_bl_release(&bl);
+		return error;
+	}
+
+	/* The machine code, and its branches resolved. */
+	jit_bl_emit(&bl);
+	error = vm_masm_finish(&bl.masm);
+	if (error != 0) {
+		jit_bl_release(&bl);
+		return error;
+	}
+
+	/* What runs the code. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL) {
+		jit_bl_release(&bl);
+		return ENOMEM;
+	}
+
+	/* The map and the constant table go to it. */
+	made->size = bl.masm.size;
+	made->pcmap = bl.pcmap;
+	made->word_count = bl.word_count;
+	made->consts = bl.consts;
+	made->const_count = bl.const_count;
+	made->islands = bl.islands;
+	bl.pcmap = NULL;
+	bl.consts = NULL;
+
+	/* The code goes to the caller. */
+	*bytes = bl.masm.bytes;
+	*size = bl.masm.size;
+	*baseline = made;
+	bl.masm.bytes = NULL;
+	jit_bl_release(&bl);
+
+	/* Succeeded: the unit is compiled. */
+	return 0;
+}
+
+/*
+ * Takes a unit whose budget ran out: compiles and installs it, or finds it
+ * installed.
+ *
+ * Returns VM_JIT_HOT_REDISPATCH when a loop's head may go on in the machine
+ * code (its budget is then at least 1, so that the head gets past itself),
+ * and VM_JIT_HOT_GO_ON otherwise.  The unit's budget says when it is looked
+ * at again.
+ */
+int
+vm_jit_baseline_hot(
+	struct vm_realm *realm,
+	struct vm_code *code,
+	unsigned why,
+	uint32_t pc)
+{
+	struct vm_heap *heap;
+	struct vm_jit_heap *jit;
+	struct vm_jit_code *state;
+	int32_t retry;
+	int installed;
+	int result;
+
+	UNUSED_PARAMETER(pc);
+
+	/* One more unit whose budget ran out. */
+	heap = realm->heap;
+	jit = &heap->jit;
+	jit->counts.hot++;
+	jit->counts.dirty = 1;
+
+	/* The budget of a unit to be tried later: a new unit's, but at least one call's (an eager heap's new unit has 0). */
+	retry = jit->initial_budget;
+	if (retry < jit->call_weight)
+		retry = jit->call_weight;
+
+	/* The unit's state. */
+	state = vm_jit_code_get(heap, code);
+	if (state == NULL) {
+		code->jit_budget = retry;
+		return VM_JIT_HOT_GO_ON;
+	}
+
+	/* A unit the compiler does not take is never looked at again. */
+	if ((state->flags & VM_JIT_BASELINE_FAILED) != 0U) {
+		code->jit_budget = INT32_MAX;
+		return VM_JIT_HOT_GO_ON;
+	}
+
+	/* A unit installed before, whose seal its caller may have waited for. */
+	if (state->tier >= VM_JIT_TIER_BASELINE && state->generation == jit->region.generation) {
+		result = jit_bl_installed(heap, code, state, why);
+		return result;
+	}
+
+	/* The machine code, put in the region. */
+	installed = jit_bl_install(heap, code, state, retry);
+	if (!installed)
+		return VM_JIT_HOT_GO_ON;
+
+	/* Its seal: of the whole region for a loop, which waits for it. */
+	(void)vm_jit_seal(heap, why == VM_JIT_HOT_LOOP);
+	result = jit_bl_installed(heap, code, state, why);
+	return result;
+}
 
 /*
  * Runs the frame's machine code from run->pc when its code unit has some
  * that may run.
  *
  * Returns 1 with what the code reported in *status (INTERPRETER_STEP with
- * run->pc at the instruction for the step, or a status of a call it made), or
- * 0 when the interpreter is to run the frame.  It makes no cell and reads no
- * clock.
+ * run->pc at the instruction for the step, or a status that is not 0 of a
+ * call it made), or 0, with *status and the run as they were, when the
+ * interpreter is to run the frame.  It makes no cell and reads no clock.
  */
+PORTABLE_NO_SANITIZE_FUNCTION
+int
+vm_jit_run(
+	struct interpreter *run,
+	int *status)
+{
+	struct vm_heap *heap;
+	struct vm_jit_heap *jit;
+	struct vm_jit_code *state;
+	struct vm_jit_baseline *baseline;
+	const void *target;
+	uint32_t entry;
+	int sealed;
+	int reported;
+
+	/* The heap's part and the unit's state. */
+	heap = run->realm->heap;
+	jit = &heap->jit;
+	state = run->code->jit;
+
+	/* A unit whose machine code went with a flush: its budget is a new unit's again. */
+	if ((state->flags & VM_JIT_DROPPED) != 0U) {
+		if (run->code->jit_budget > jit->initial_budget)
+			run->code->jit_budget = jit->initial_budget;
+		state->flags &= ~VM_JIT_DROPPED;
+		return 0;
+	}
+
+	/* No machine code, or some of an old generation (a disabled heap moves its generation on). */
+	if (state->tier == VM_JIT_TIER_NONE || state->generation != jit->region.generation)
+		return 0;
+
+	/* The place to enter at: a pc that is no instruction's head has none (it is not to happen, and is counted). */
+	baseline = state->baseline;
+	entry = 0;
+	if (run->pc < baseline->word_count)
+		entry = baseline->pcmap[run->pc];
+	if (entry == 0U) {
+		jit->counts.bad_entry++;
+		jit->counts.dirty = 1;
+		return 0;
+	}
+
+	/* Code not yet sealed cannot run; enough such misses have the region sealed. */
+	if (baseline->sealed == 0U) {
+		sealed = vm_jit_region_sealed(&jit->region, baseline->code, baseline->size);
+		if (!sealed) {
+			vm_jit_note_unsealed(heap);
+			jit->counts.unsealed++;
+			jit->counts.dirty = 1;
+			return 0;
+		}
+		baseline->sealed = 1;
+	}
+
+	/* An instruction the code only leaves to the step goes there at once. */
+	if ((entry & VM_JIT_PC_STEP) != 0U) {
+		jit->counts.steps++;
+		jit->counts.dirty = 1;
+		*status = INTERPRETER_STEP;
+		return 1;
+	}
+
+	/* A place the interpreter is to run on from. */
+	if ((entry & VM_JIT_PC_NO_ENTER) != 0U)
+		return 0;
+
+	/* The stress refuses one entry in N, so that the interpreter goes on from any head too. */
+	if (jit->config.stress_exit != 0U) {
+		jit->stress_count++;
+		if (jit->stress_count % jit->config.stress_exit == 0U)
+			return 0;
+	}
+
+	/* The machine code, from the instruction on. */
+	jit->counts.enter++;
+	jit->counts.dirty = 1;
+	target = baseline->code + (entry >> VM_JIT_PC_SHIFT);
+	reported = baseline->entry(run, &run->realm->stack[run->base + FRAME_HEADER], baseline->consts, target);
+	if (reported == INTERPRETER_STEP)
+		jit->counts.steps++;
+
+	/* What it reported, to the loop. */
+	*status = reported;
+	return 1;
+}
+
+/*
+ * Makes a cold path that leaves the instruction at pc to the step, and gives
+ * the label its template's branches go to.
+ */
+vm_masm_label
+vm_jit_bl_slow(
+	struct vm_jit_bl *bl,
+	uint32_t pc)
+{
+	vm_masm_label label;
+
+	/* The cold path, written later. */
+	label = jit_bl_cold(bl, pc, VM_JIT_BL_SLOW_STEP);
+	return label;
+}
+
+/*
+ * Makes a cold path that leaves the machine code with RET as the status, and
+ * gives the label its template's branches go to.
+ */
+vm_masm_label
+vm_jit_bl_exit_ret(
+	struct vm_jit_bl *bl)
+{
+	vm_masm_label label;
+
+	/* The cold path, written later. */
+	label = jit_bl_cold(bl, 0, VM_JIT_BL_SLOW_EXIT);
+	return label;
+}
+
+/*
+ * Adds an entry of the unit's own to its constant table and gives its index
+ * (0 after a failure, which the macro assembler keeps).
+ */
+uint32_t
+vm_jit_bl_const(
+	struct vm_jit_bl *bl,
+	uint64_t value)
+{
+	uint64_t *consts;
+	uint32_t capacity;
+	uint32_t index;
+
+	/* Grows the table when it is full (it begins with the common entries, so it is never empty). */
+	if (bl->const_count == bl->const_capacity) {
+		capacity = bl->const_capacity * 2U;
+		if (capacity > (uint32_t)(INT32_MAX / 8)) {
+			vm_masm_fail(&bl->masm, E2BIG);
+			return 0;
+		}
+		consts = realloc(bl->consts, (size_t)capacity * sizeof(*consts));
+		if (consts == NULL) {
+			vm_masm_fail(&bl->masm, ENOMEM);
+			return 0;
+		}
+		bl->consts = consts;
+		bl->const_capacity = capacity;
+	}
+
+	/* The new entry. */
+	index = bl->const_count;
+	bl->consts[index] = value;
+	bl->const_count++;
+	return index;
+}
+
+/* Writes run->pc = pc: before the instruction is left to the step, or a C function that may throw, collect or run script. */
+void
+vm_jit_bl_set_pc(
+	struct vm_jit_bl *bl,
+	uint32_t pc)
+{
+	/* The offset is below the most words a unit may have. */
+	vm_masm_store32_imm(&bl->masm, VM_MASM_RUN, (int32_t)offsetof(struct interpreter, pc), (int32_t)pc);
+}
+
+/* Writes the int32 value of the low 32 bits of src into dst. */
+void
+vm_jit_bl_box_int32(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg dst,
+	enum vm_masm_reg src)
+{
+	/* The number below the tag. */
+	vm_masm_zext32(&bl->masm, dst, src);
+	vm_masm_or(&bl->masm, dst, dst, VM_MASM_TAG);
+}
+
+/*
+ * Writes a branch to not_cell for a value that is no cell
+ * (vm_value_is_cell), losing scratch.  It comes before any read through the
+ * value.
+ */
+void
+vm_jit_bl_is_cell(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg value,
+	enum vm_masm_reg scratch,
+	vm_masm_label not_cell)
+{
+	/* A cell has none of the numbers' and the constants' bits (the mask is made from the tag: it is no 32-bit immediate). */
+	vm_masm_ori(&bl->masm, scratch, VM_MASM_TAG, (int32_t)VM_VALUE_OTHER_TAG);
+	vm_masm_and(&bl->masm, scratch, value, scratch);
+	vm_masm_branch_imm(&bl->masm, VM_MASM_NE, scratch, 0, not_cell);
+
+	/* The empty value has none of them either. */
+	vm_masm_branch_imm(&bl->masm, VM_MASM_EQ, value, 0, not_cell);
+}
+
+/* Tells whether the compiler never takes a unit: 0 when it may, or the error of the refusal. */
+static int
+jit_bl_refused(
+	const struct vm_heap *heap,
+	const struct vm_code *code)
+{
+	int supported;
+
+	/* The macro assembler writes for no machine. */
+	supported = vm_masm_supported();
+	if (!supported)
+		return ENOTSUP;
+
+	/* Raw numbers in the frame have no templates, and a stub has no instructions. */
+	if ((code->flags & (VM_CODE_RAW | VM_CODE_LAZY)) != 0U)
+		return ENOTSUP;
+
+	/* A unit of no words has no table (an allocation of none may give NULL, which is not a shortage). */
+	if (code->word_count == 0U)
+		return ENOTSUP;
+
+	/* Too large a unit. */
+	if (code->word_count > heap->jit.config.max_words)
+		return E2BIG;
+
+	/* Every register and constant is within an instruction's displacement. */
+	if (code->register_count > (uint32_t)(INT32_MAX / 8) || code->constant_count > (uint32_t)(INT32_MAX / 8))
+		return E2BIG;
+
+	/* It may be compiled. */
+	return 0;
+}
+
+/*
+ * Begins a compile: the tables, a label at every instruction's head and the
+ * exits' labels.  On a failure the caller releases what was made.
+ */
+static int
+jit_bl_begin(
+	struct vm_jit_bl *bl,
+	struct vm_heap *heap,
+	struct vm_code *code)
+{
+	size_t code_max;
+	int error;
+
+	/* Nothing is made yet. */
+	memset(bl, 0, sizeof(*bl));
+	code_max = vm_masm_code_max();
+	vm_masm_init(&bl->masm, code_max);
+
+	/* The unit, and what the heap's configuration says of its compile. */
+	bl->heap = heap;
+	bl->code = code;
+	bl->words = code->words;
+	bl->word_count = code->word_count;
+	bl->stress = heap->jit.config.stress_exit;
+	bl->stress_seed = heap->jit.config.stress_seed;
+	bl->island_reach = heap->jit.config.island_reach;
+	if (bl->island_reach == 0U)
+		bl->island_reach = vm_masm_island_reach();
+
+	/* The labels and the map, one a word; the constant table with the common entries. */
+	bl->heads = malloc((size_t)bl->word_count * sizeof(*bl->heads));
+	bl->pcmap = calloc(bl->word_count, sizeof(*bl->pcmap));
+	bl->consts = calloc(VM_JIT_K_UNIT, sizeof(*bl->consts));
+	if (bl->heads == NULL || bl->pcmap == NULL || bl->consts == NULL)
+		return ENOMEM;
+	bl->const_count = VM_JIT_K_UNIT;
+	bl->const_capacity = VM_JIT_K_UNIT;
+	jit_bl_common_consts(bl);
+
+	/* The instructions' heads, then where the jumps and the handlers go. */
+	error = jit_bl_heads(bl);
+	if (error != 0)
+		return error;
+	error = jit_bl_targets(bl);
+	if (error != 0)
+		return error;
+
+	/* The exits. */
+	bl->exit = vm_masm_label_new(&bl->masm);
+	bl->exit_step = vm_masm_label_new(&bl->masm);
+	return bl->masm.error;
+}
+
+/* Gives back what a compile still holds. */
+static void
+jit_bl_release(
+	struct vm_jit_bl *bl)
+{
+	/* The assembler's buffers, then the tables. */
+	vm_masm_release(&bl->masm);
+	free(bl->heads);
+	free(bl->pcmap);
+	free(bl->consts);
+	free(bl->slows);
+}
+
+/* Makes a label at every instruction's head: 0, ENOMEM, or ENOTSUP for words that are no instructions (the unit was checked when it was made). */
+static int
+jit_bl_heads(
+	struct vm_jit_bl *bl)
+{
+	uint32_t count;
+	uint32_t pc;
+
+	/* No word is a head yet. */
+	for (pc = 0; pc < bl->word_count; pc++)
+		bl->heads[pc] = VM_MASM_NO_LABEL;
+
+	/* Instruction after instruction. */
+	pc = 0;
+	while (pc < bl->word_count) {
+		/* An opcode the compiler does not know. */
+		if (bl->words[pc] >= VM_OPCODE_COUNT)
+			return ENOTSUP;
+
+		/* An instruction cut short. */
+		count = 1U + vm_opcodes[bl->words[pc]].operand_count;
+		if (count > bl->word_count - pc)
+			return ENOTSUP;
+
+		/* Its label. */
+		bl->heads[pc] = vm_masm_label_new(&bl->masm);
+		if (bl->heads[pc] == VM_MASM_NO_LABEL)
+			return bl->masm.error;
+		pc += count;
+	}
+
+	/* Every head has its label. */
+	return 0;
+}
+
+/* Tells whether every jump and every handler goes to an instruction's head: 0, or ENOTSUP. */
+static int
+jit_bl_targets(
+	const struct vm_jit_bl *bl)
+{
+	const struct vm_opcode_info *info;
+	const struct vm_handler *handler;
+	uint32_t operand;
+	uint32_t index;
+	uint32_t pc;
+	int head;
+
+	/* The instructions that jump. */
+	for (pc = 0; pc < bl->word_count; pc += 1U + info->operand_count) {
+		info = &vm_opcodes[bl->words[pc]];
+		for (operand = 0; operand < info->operand_count; operand++) {
+			if (info->kinds[operand] != VM_OPERAND_JUMP)
+				continue;
+			head = jit_bl_is_head(bl, pc + bl->words[pc + 1U + operand]);
+			if (!head)
+				return ENOTSUP;
+		}
+	}
+
+	/* The handlers: their range (whose end may be the unit's) and where they catch. */
+	for (index = 0; index < bl->code->handler_count; index++) {
+		handler = &bl->code->handlers[index];
+		head = jit_bl_is_head(bl, handler->start);
+		if (!head)
+			return ENOTSUP;
+		head = jit_bl_is_head(bl, handler->end);
+		if (!head && handler->end != bl->word_count)
+			return ENOTSUP;
+		head = jit_bl_is_head(bl, handler->handler);
+		if (!head)
+			return ENOTSUP;
+	}
+
+	/* Every one is a head. */
+	return 0;
+}
+
+/* Tells whether an instruction begins at a word. */
+static int
+jit_bl_is_head(
+	const struct vm_jit_bl *bl,
+	uint32_t pc)
+{
+	/* Outside the unit. */
+	if (pc >= bl->word_count)
+		return 0;
+
+	/* An instruction's operand. */
+	if (bl->heads[pc] == VM_MASM_NO_LABEL)
+		return 0;
+
+	/* A head. */
+	return 1;
+}
+
+/* Fills the entries every unit's constant table has (the ones not filled stay 0). */
+static void
+jit_bl_common_consts(
+	struct vm_jit_bl *bl)
+{
+	/* The heap and the types of the cells. */
+	bl->consts[VM_JIT_K_HEAP] = (uint64_t)(uintptr_t)bl->heap;
+	bl->consts[VM_JIT_K_STRING_TYPE] = (uint64_t)(uintptr_t)&vm_string_type;
+	bl->consts[VM_JIT_K_OBJECT_TYPE] = (uint64_t)(uintptr_t)&vm_object_type;
+	bl->consts[VM_JIT_K_ARRAY_TYPE] = (uint64_t)(uintptr_t)&vm_array_type;
+	bl->consts[VM_JIT_K_FUNCTION_TYPE] = (uint64_t)(uintptr_t)&vm_function_type;
+	bl->consts[VM_JIT_K_ENV_TYPE] = (uint64_t)(uintptr_t)&vm_env_type;
+
+	/* The numbers. */
+	bl->consts[VM_JIT_K_DOUBLE_OFFSET] = VM_VALUE_DOUBLE_OFFSET;
+	bl->consts[VM_JIT_K_NAN_VALUE] = VM_VALUE_NAN_BITS + VM_VALUE_DOUBLE_OFFSET;
+	bl->consts[VM_JIT_K_INT32_MIN_D] = JIT_BL_INT32_MIN_BITS;
+	bl->consts[VM_JIT_K_INT32_MAX_D] = JIT_BL_INT32_MAX_BITS;
+	bl->consts[VM_JIT_K_ONE_D] = JIT_BL_ONE_BITS;
+
+	/* The unit's constants, read when an instruction runs. */
+	bl->consts[VM_JIT_K_CONSTANTS] = (uint64_t)(uintptr_t)bl->code->constants;
+}
+
+/* Writes the unit's machine code: the entry, every instruction, the cold paths left and the exits. */
+static void
+jit_bl_emit(
+	struct vm_jit_bl *bl)
+{
+	uint32_t pc;
+	int transfer;
+
+	/* The entry, which goes on at the instruction the dispatcher names. */
+	vm_masm_prologue(&bl->masm);
+
+	/* The instructions, with the cold paths in islands where they must be. */
+	pc = 0;
+	while (pc < bl->word_count && bl->masm.error == 0) {
+		jit_bl_force_island(bl);
+		transfer = jit_bl_instruction(bl, pc);
+		if (transfer)
+			jit_bl_natural_island(bl);
+		pc += 1U + vm_opcodes[bl->words[pc]].operand_count;
+	}
+
+	/* No unit runs off its end; one that did would end its run with an error. */
+	vm_masm_mov_imm32(&bl->masm, VM_MASM_RET, EINVAL);
+	vm_masm_jump(&bl->masm, bl->exit);
+
+	/* The cold paths left, which come after everything that runs often. */
+	jit_bl_flush_slows(bl);
+
+	/* The exit to the step, then every exit's end. */
+	vm_masm_bind(&bl->masm, bl->exit_step);
+	vm_masm_mov_imm32(&bl->masm, VM_MASM_RET, INTERPRETER_STEP);
+	vm_masm_epilogue(&bl->masm, bl->exit);
+}
+
+/*
+ * Writes one instruction's machine code and its entry of the map.  Returns
+ * whether the code always goes elsewhere after it (nothing falls through to
+ * what comes next).
+ */
+static int
+jit_bl_instruction(
+	struct vm_jit_bl *bl,
+	uint32_t pc)
+{
+	size_t start;
+	size_t end;
+	uint32_t marks;
+	int stressed;
+	int result;
+
+	/* Its head, which every instruction is entered at. */
+	vm_masm_bind(&bl->masm, bl->heads[pc]);
+	start = vm_masm_offset(&bl->masm);
+
+	/* Its template, but where the stress wants an exit. */
+	result = VM_JIT_BL_STEP;
+	stressed = jit_bl_stressed(bl, pc);
+	if (!stressed)
+		result = jit_bl_template(bl, pc, &bl->words[pc]);
+
+	/* An instruction of the step's: the code only leaves there. */
+	marks = 0;
+	if (result == VM_JIT_BL_STEP) {
+		vm_jit_bl_set_pc(bl, pc);
+		vm_masm_jump(&bl->masm, bl->exit_step);
+		marks = VM_JIT_PC_STEP;
+	}
+
+	/* A template larger than the islands reckon with is wrong. */
+	end = vm_masm_offset(&bl->masm);
+	if (end - start > VM_JIT_BL_INSN_MAX)
+		vm_masm_fail(&bl->masm, EINVAL);
+
+	/* Where the dispatcher enters it. */
+	bl->pcmap[pc] = ((uint32_t)start << VM_JIT_PC_SHIFT) | marks;
+
+	/* What goes elsewhere: the step's instructions and a jump. */
+	if (result == VM_JIT_BL_STEP || bl->words[pc] == VM_OP_JUMP)
+		return 1;
+	return 0;
+}
+
+/* Writes an instruction by the group of templates that has it: what the template did, or VM_JIT_BL_STEP when none has it. */
+static int
+jit_bl_template(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	const uint32_t *op)
+{
+	int result;
+
+	/* The groups. */
+	switch (op[0]) {
+	case VM_OP_NOP:
+	case VM_OP_MOV:
+	case VM_OP_LOAD_CONST:
+	case VM_OP_LOAD_INT:
+	case VM_OP_LOAD_EMPTY:
+	case VM_OP_JUMP:
+	case VM_OP_JUMP_IF_TRUE:
+	case VM_OP_JUMP_IF_FALSE:
+	case VM_OP_LOOP_HINT:
+		result = vm_jit_bl_control(bl, pc, op);
+		break;
+	default:
+		result = VM_JIT_BL_STEP;
+		break;
+	}
+
+	/* What was done with it. */
+	return result;
+}
+
+/* Tells whether the stress makes an instruction the step's: one in N, by its offset and the seed. */
+static int
+jit_bl_stressed(
+	const struct vm_jit_bl *bl,
+	uint32_t pc)
+{
+	uint32_t mixed;
+
+	/* No stress. */
+	if (bl->stress == 0U)
+		return 0;
+
+	/* The offset spread over 32 bits. */
+	mixed = (pc * JIT_BL_STRESS_MULTIPLIER) ^ bl->stress_seed;
+	if (mixed % bl->stress != 0U)
+		return 0;
+
+	/* One of the chosen. */
+	return 1;
+}
+
+/* Gives how far the end of the code is from the first branch that may go to a cold path not yet written. */
+static uint64_t
+jit_bl_distance(
+	const struct vm_jit_bl *bl)
+{
+	uint64_t distance;
+
+	/* The oldest cold path's label is the farthest. */
+	distance = (uint64_t)bl->masm.size - bl->slows[0].at;
+	return distance;
+}
+
+/*
+ * Writes an island before an instruction when the cold paths could be out of
+ * their branches' reach after it.  The code before the island jumps over it.
+ */
+static void
+jit_bl_force_island(
+	struct vm_jit_bl *bl)
+{
+	uint64_t farthest;
+	vm_masm_label over;
+
+	/* No cold path waits. */
+	if (bl->slow_count == 0U)
+		return;
+
+	/* Where the last cold path could end after the instruction. */
+	farthest = jit_bl_distance(bl) + VM_JIT_BL_INSN_MAX + (uint64_t)bl->slow_count * VM_JIT_BL_SLOW_MAX;
+	if (farthest <= bl->island_reach)
+		return;
+
+	/* The island, jumped over. */
+	over = vm_masm_label_new(&bl->masm);
+	vm_masm_jump(&bl->masm, over);
+	jit_bl_flush_slows(bl);
+	vm_masm_bind(&bl->masm, over);
+	bl->islands++;
+}
+
+/* Writes an island where nothing falls through to, when the cold paths are half their branches' reach away. */
+static void
+jit_bl_natural_island(
+	struct vm_jit_bl *bl)
+{
+	uint64_t distance;
+
+	/* No cold path waits. */
+	if (bl->slow_count == 0U)
+		return;
+
+	/* They are near enough to wait for a later place. */
+	distance = jit_bl_distance(bl);
+	if (distance <= bl->island_reach / 2U)
+		return;
+
+	/* The island. */
+	jit_bl_flush_slows(bl);
+	bl->islands++;
+}
+
+/* Writes the cold paths that wait.  One out of its branches' reach fails the unit (E2BIG), whatever the machine. */
+static void
+jit_bl_flush_slows(
+	struct vm_jit_bl *bl)
+{
+	const struct vm_jit_bl_slow *slow;
+	uint32_t index;
+
+	/* Each in the order its template asked for it. */
+	for (index = 0; index < bl->slow_count; index++) {
+		slow = &bl->slows[index];
+		if ((uint64_t)bl->masm.size - slow->at > bl->island_reach)
+			vm_masm_fail(&bl->masm, E2BIG);
+		vm_masm_bind(&bl->masm, slow->label);
+
+		/* To the step at its instruction, or out with the status in RET. */
+		if (slow->kind == VM_JIT_BL_SLOW_STEP) {
+			vm_jit_bl_set_pc(bl, slow->pc);
+			vm_masm_jump(&bl->masm, bl->exit_step);
+		} else {
+			vm_masm_jump(&bl->masm, bl->exit);
+		}
+	}
+
+	/* None waits now. */
+	bl->slow_count = 0;
+}
+
+/* Adds a cold path to be written later and gives its label (VM_MASM_NO_LABEL after a failure). */
+static vm_masm_label
+jit_bl_cold(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	uint32_t kind)
+{
+	struct vm_jit_bl_slow *slows;
+	struct vm_jit_bl_slow *slow;
+	uint32_t capacity;
+	vm_masm_label label;
+
+	/* Its label; a failed assembler writes nothing more. */
+	label = vm_masm_label_new(&bl->masm);
+	if (label == VM_MASM_NO_LABEL)
+		return VM_MASM_NO_LABEL;
+
+	/* Grows the table when it is full (it has no more entries than the code has bytes, so the capacity does not wrap). */
+	if (bl->slow_count == bl->slow_capacity) {
+		capacity = bl->slow_capacity * 2U;
+		if (capacity == 0U)
+			capacity = JIT_BL_FIRST_SLOWS;
+		slows = realloc(bl->slows, (size_t)capacity * sizeof(*slows));
+		if (slows == NULL) {
+			vm_masm_fail(&bl->masm, ENOMEM);
+			return VM_MASM_NO_LABEL;
+		}
+		bl->slows = slows;
+		bl->slow_capacity = capacity;
+	}
+
+	/* The cold path, from here on. */
+	slow = &bl->slows[bl->slow_count];
+	slow->label = label;
+	slow->pc = pc;
+	slow->kind = kind;
+	slow->at = (uint32_t)vm_masm_offset(&bl->masm);
+	bl->slow_count++;
+	return label;
+}
+
+/*
+ * Compiles a unit and puts its machine code in the region.  Returns 1 with
+ * the unit's state set, or 0 with the unit's budget set to when it is looked
+ * at again (retry, or never).
+ */
+static int
+jit_bl_install(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	struct vm_jit_code *state,
+	int32_t retry)
+{
+	struct vm_jit_baseline *baseline;
+	struct vm_jit_heap *jit;
+	unsigned char *bytes;
+	void *place;
+	size_t size;
+	int may;
+	int error;
+
+	/* The region takes no code now: later, or never when the compilers are off. */
+	jit = &heap->jit;
+	may = vm_jit_may_place(heap);
+	if (!may) {
+		code->jit_budget = retry;
+		if (jit->mode == VM_JIT_MODE_OFF)
+			code->jit_budget = INT32_MAX;
+		return 0;
+	}
+
+	/* The machine code: no memory for it now is tried again later and later, any other error is the unit's. */
+	error = vm_jit_baseline_compile(heap, code, &bytes, &size, &baseline);
+	if (error == ENOMEM) {
+		jit->counts.bl_retry++;
+		code->jit_budget = jit_bl_shortage(state, retry);
+		return 0;
+	}
+	if (error != 0) {
+		jit_bl_refuse(heap, code, state);
+		return 0;
+	}
+
+	/* Its place in the region. */
+	error = vm_jit_place(heap, bytes, size, JIT_BL_ALIGN, &place);
+	free(bytes);
+	if (error != 0) {
+		vm_jit_baseline_free(baseline);
+		if (jit->mode == VM_JIT_MODE_OFF) {
+			/* The region failed for good and the compilers are off. */
+			code->jit_budget = INT32_MAX;
+		} else if (error == EFBIG || error == EINVAL) {
+			/* Code no region of the limit takes. */
+			jit_bl_refuse(heap, code, state);
+		} else {
+			/* A full or a blocked region. */
+			jit->counts.bl_retry++;
+			code->jit_budget = retry;
+		}
+		return 0;
+	}
+
+	/* What runs the code. */
+	baseline->code = place;
+	baseline->entry = (vm_jit_entry)wb_os_code_entry(place);
+
+	/* The unit's state, of the region's generation (what is left of an old one goes). */
+	vm_jit_baseline_free(state->baseline);
+	state->baseline = baseline;
+	state->tier = VM_JIT_TIER_BASELINE;
+	state->generation = jit->region.generation;
+	state->code_bytes = size;
+	state->flags &= ~VM_JIT_DROPPED;
+	state->shortages = 0;
+
+	/* One more unit with machine code. */
+	jit->counts.baseline++;
+	jit->counts.bl_words += code->word_count;
+	jit->counts.bl_bytes += size;
+	return 1;
+}
+
+/*
+ * Counts a compile of a unit that had no memory, and gives the unit's budget
+ * until the next: retry, doubled for each shortage in a row before (a large
+ * unit's compile takes long to find that the memory is short).
+ */
+static int32_t
+jit_bl_shortage(
+	struct vm_jit_code *state,
+	int32_t retry)
+{
+	int64_t budget;
+
+	/* The wait of the shortages so far, at most a budget that still runs out. */
+	budget = (int64_t)retry << state->shortages;
+	if (budget >= INT32_MAX)
+		budget = INT32_MAX - 1;
+
+	/* One more; the wait stops growing at the maximum. */
+	if (state->shortages < JIT_BL_SHORTAGE_MAX)
+		state->shortages++;
+	return (int32_t)budget;
+}
+
+/* Marks a unit the compiler does not take: it is never compiled nor looked at again. */
+static void
+jit_bl_refuse(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	struct vm_jit_code *state)
+{
+	/* The mark, the count and a budget out of reach. */
+	state->flags |= VM_JIT_BASELINE_FAILED;
+	heap->jit.counts.bl_fail++;
+	heap->jit.counts.dirty = 1;
+	code->jit_budget = INT32_MAX;
+}
+
+/*
+ * Goes on with a unit whose machine code is in the region: what
+ * vm_jit_baseline_hot returns.
+ *
+ * Code not yet sealed is looked at again after one call's budget.  Sealed
+ * code is not looked at again, and a loop goes on in it whether the code is
+ * new or was sealed while the interpreter ran the loop.
+ */
+static int
+jit_bl_installed(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	struct vm_jit_code *state,
+	unsigned why)
+{
+	const struct vm_jit_baseline *baseline;
+	struct vm_jit_heap *jit;
+	int sealed;
+
+	/* Whether the code may run; a loop that waits for it has the whole region sealed. */
+	jit = &heap->jit;
+	baseline = state->baseline;
+	sealed = vm_jit_region_sealed(&jit->region, baseline->code, baseline->size);
+	if (!sealed && why == VM_JIT_HOT_LOOP) {
+		(void)vm_jit_seal(heap, 1);
+		sealed = vm_jit_region_sealed(&jit->region, baseline->code, baseline->size);
+	}
+
+	/* Not yet: the interpreter runs on, and looks again after one call's budget. */
+	if (!sealed) {
+		code->jit_budget = jit->call_weight;
+		return VM_JIT_HOT_GO_ON;
+	}
+
+	/* The unit is as high as it goes. */
+	code->jit_budget = INT32_MAX;
+	if (why != VM_JIT_HOT_LOOP)
+		return VM_JIT_HOT_GO_ON;
+
+	/* The loop's head goes on in the machine code. */
+	jit->counts.osr++;
+	jit->counts.dirty = 1;
+	return VM_JIT_HOT_REDISPATCH;
+}
+
+#else
+
+/* Compiles nothing: there is no macro assembler for this machine. */
+int
+vm_jit_baseline_compile(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	unsigned char **bytes,
+	size_t *size,
+	struct vm_jit_baseline **baseline)
+{
+	UNUSED_PARAMETER(heap);
+	UNUSED_PARAMETER(code);
+
+	/* No code. */
+	*bytes = NULL;
+	*size = 0;
+	*baseline = NULL;
+	return ENOTSUP;
+}
+
+/* Takes no unit: its budget goes out of reach, and it is given no state. */
+int
+vm_jit_baseline_hot(
+	struct vm_realm *realm,
+	struct vm_code *code,
+	unsigned why,
+	uint32_t pc)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(why);
+	UNUSED_PARAMETER(pc);
+
+	/* Never looked at again. */
+	code->jit_budget = INT32_MAX;
+	return VM_JIT_HOT_GO_ON;
+}
+
+/* Runs nothing: the interpreter runs every frame. */
 PORTABLE_NO_SANITIZE_FUNCTION
 int
 vm_jit_run(
@@ -37,6 +1118,26 @@ vm_jit_run(
 	UNUSED_PARAMETER(run);
 	UNUSED_PARAMETER(status);
 
-	/* No machine code: the interpreter runs the frame. */
+	/* No machine code. */
 	return 0;
+}
+
+#endif
+
+/*
+ * Frees what runs a unit's baseline machine code (NULL for none).  The code
+ * itself stays in the region, which gives its bytes back whole.
+ */
+void
+vm_jit_baseline_free(
+	struct vm_jit_baseline *baseline)
+{
+	/* Nothing was made. */
+	if (baseline == NULL)
+		return;
+
+	/* The map and the constant table, then the record. */
+	free(baseline->pcmap);
+	free(baseline->consts);
+	free(baseline);
 }

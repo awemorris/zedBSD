@@ -13,6 +13,7 @@
 #define KEILAND_BROWSER_JS_INTERNAL_H
 
 #include "js/js.h"
+#include "userland/desktop/portable.h"
 
 #include <assert.h>
 #include <setjmp.h>
@@ -355,6 +356,7 @@ const char *js_legacy_octal_message(int legacy_octal, int number);
 /* The parser's shared parts (parser.c). */
 void js_fail(struct js_parser *parser, const char *message);
 void js_fail_at(struct js_parser *parser, uint32_t line, uint32_t column, const char *message);
+PORTABLE_NORETURN void js_fail_out_of_memory(struct js_parser *parser);
 struct js_node *js_node_new(struct js_parser *parser, int kind);
 int js_export_is_declaration(const struct js_node *node);
 void *js_arena_copy(struct js_parser *parser, const void *data, size_t size);

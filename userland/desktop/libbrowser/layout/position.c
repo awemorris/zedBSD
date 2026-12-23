@@ -97,12 +97,25 @@ struct position_block {
 struct position_entry {
 	const struct layout_box *box;
 	int z;
-	/* Whether the box is in the top layer: above every z-index of the context, in tree order. */
-	int top;
 	/* Whether the box makes a stacking context of its own (an integer z-index, or what layout_makes_context names). */
 	int context;
 	/* The depth to search the box's descendants at. */
 	int depth;
+};
+
+/*
+ * One box of the top layer: where its turns, and those of what it holds,
+ * are in the list they are made in before the top layer is put in order.
+ */
+struct position_top {
+	const struct layout_box *box;
+	/* The place it took in the top layer (a larger one is above). */
+	int place;
+	/* The depth to search the box's descendants at. */
+	int depth;
+	/* Where its turns start and end in that list. */
+	size_t first;
+	size_t end;
 };
 
 static int position_walk(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing, const struct position_block *viewport, int depth);
@@ -125,9 +138,11 @@ static void position_padding_box(const struct layout_box *box, struct position_b
 static int position_offset(const struct css_length *length, layout_unit size, layout_unit *value);
 static layout_unit position_frame(const struct layout_box *box);
 static layout_unit position_outer_height(const struct layout_box *box);
-static int position_collect(const struct layout_box *box, struct wb_vector *entries, int depth);
-static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, size_t *flow_index);
-static int position_level(const struct layout_box *box, int *context, int *top);
+static int position_top_emit(struct wb_vector *tops, struct wb_vector *boxes);
+static int position_top_place(const struct layout_box *box);
+static int position_collect(const struct layout_box *box, struct wb_vector *entries, struct wb_vector *tops, int depth);
+static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, struct wb_vector *tops, size_t *flow_index);
+static int position_level(const struct layout_box *box, int *context);
 static int position_splits(const struct layout_box *box);
 static layout_unit position_inline_floats(const struct layout_box *box, int depth);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
@@ -225,11 +240,99 @@ layout_stacking_order(
 	struct wb_vector *boxes,
 	size_t *flow_index)
 {
-	/* The root's own stacking context. */
+	struct wb_vector tops;
+	int error;
+
+	/* A tree with no box has nothing to list. */
 	*flow_index = 0;
 	if (tree->root == NULL)
 		return 0;
-	return position_emit(tree->root, 0, boxes, flow_index);
+
+	/* Lists the root's own stacking context, then the top layer, wherever its boxes are in the tree. */
+	wb_vector_init(&tops, sizeof(struct position_top));
+	error = position_emit(tree->root, 0, boxes, &tops, flow_index);
+	if (error == 0 && tops.count != 0)
+		error = position_top_emit(&tops, boxes);
+	wb_vector_release(&tops);
+
+	/* Reports why the order could not be listed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the order is listed. */
+	return 0;
+}
+
+/*
+ * Lists the boxes of the top layer after everything else, in the order they
+ * went into it (tree order among equals: a ::backdrop has the place of its
+ * element, and comes just before it).  tops grows while they are listed: one
+ * may be inside another, and either may be the later one.
+ * https://drafts.csswg.org/css-position-4/#top-layer
+ */
+static int
+position_top_emit(
+	struct wb_vector *tops,
+	struct wb_vector *boxes)
+{
+	struct wb_vector turns;
+	struct position_top *entry;
+	struct position_top moved;
+	size_t index;
+	size_t gap;
+	size_t turn;
+	int error;
+
+	/* Lists the turns of each, without those of the ones inside it, and keeps the boxes in order of their places. */
+	error = 0;
+	wb_vector_init(&turns, sizeof(struct layout_stack_entry));
+	for (index = 0; error == 0 && index < tops->count; index++) {
+		moved = *(struct position_top *)wb_vector_at(tops, index);
+		moved.first = turns.count;
+		error = position_emit(moved.box, moved.depth, &turns, tops, NULL);
+		moved.end = turns.count;
+
+		/* A stable insertion among those listed before it. */
+		for (gap = index; gap > 0; gap--) {
+			entry = wb_vector_at(tops, gap - 1U);
+			if (entry->place <= moved.place)
+				break;
+			*(struct position_top *)wb_vector_at(tops, gap) = *entry;
+		}
+		*(struct position_top *)wb_vector_at(tops, gap) = moved;
+	}
+
+	/* Adds the turns in that order. */
+	for (index = 0; error == 0 && index < tops->count; index++) {
+		entry = wb_vector_at(tops, index);
+		for (turn = entry->first; error == 0 && turn < entry->end; turn++)
+			error = wb_vector_push(boxes, wb_vector_at(&turns, turn));
+	}
+	wb_vector_release(&turns);
+
+	/* Reports why the top layer could not be listed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the top layer is listed. */
+	return 0;
+}
+
+/* Reports the place a box of the top layer took in it: its element's, or for a ::backdrop that of the element of the box after it. */
+static int
+position_top_place(
+	const struct layout_box *box)
+{
+	/* A ::backdrop stacks where its element does, whose box is the one just after it. */
+	if (box->pseudo == CSS_PSEUDO_ELEMENT_BACKDROP && box->next != NULL)
+		box = box->next;
+
+	/* A box of no element has no place of its own. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+
+	/* The element's place. */
+	return ((const struct dom_element *)box->node)->top_place;
 }
 
 /*
@@ -294,12 +397,14 @@ layout_stacking_kept(
  * that makes a context of its own is followed by what that context holds.
  * flow_index is set only for the root's context; any other context root
  * is listed here, split around its negative layers when it has some.
+ * The boxes of the top layer are not listed, but added to tops.
  */
 static int
 position_emit(
 	const struct layout_box *root,
 	int depth,
 	struct wb_vector *boxes,
+	struct wb_vector *tops,
 	size_t *flow_index)
 {
 	struct wb_vector entries;
@@ -313,7 +418,7 @@ position_emit(
 
 	/* The positioned boxes of the context in tree order. */
 	wb_vector_init(&entries, sizeof(struct position_entry));
-	error = position_collect(root, &entries, depth);
+	error = position_collect(root, &entries, tops, depth);
 	if (error != 0) {
 		wb_vector_release(&entries);
 		return error;
@@ -325,7 +430,7 @@ position_emit(
 		moved = *entry;
 		for (place = index; place > 0; place--) {
 			entry = wb_vector_at(&entries, place - 1U);
-			if (entry->top < moved.top || (entry->top == moved.top && entry->z <= moved.z))
+			if (entry->z <= moved.z)
 				break;
 			*(struct position_entry *)wb_vector_at(&entries, place) = *entry;
 		}
@@ -362,7 +467,7 @@ position_emit(
 			}
 		}
 		if (entry->context) {
-			error = position_emit(entry->box, entry->depth, boxes, NULL);
+			error = position_emit(entry->box, entry->depth, boxes, tops, NULL);
 		} else {
 			turn.box = entry->box;
 			turn.part = LAYOUT_STACK_WHOLE;
@@ -2376,14 +2481,17 @@ position_outer_height(
  * entries, in tree order: those of the stacking context the box belongs to.
  * A positioned box with an explicit z-index makes a context of its own, so
  * it is listed but not searched here; its descendants are listed with it.
+ * One in the top layer goes to tops instead, whatever context it is in.
  */
 static int
 position_collect(
 	const struct layout_box *box,
 	struct wb_vector *entries,
+	struct wb_vector *tops,
 	int depth)
 {
 	struct position_entry entry;
+	struct position_top top;
 	const struct layout_box *child;
 	const struct layout_box **ordered;
 	size_t count;
@@ -2433,8 +2541,22 @@ position_collect(
 		/* What position-visibility hides stacks nowhere. */
 		if (child->anchor_hidden)
 			continue;
+
+		/* One in the top layer is listed apart from every stacking context, and searched when the top layer is listed. */
+		if (layout_in_top_layer(child) && layout_z_index_applies(child)) {
+			memset(&top, 0, sizeof(top));
+			top.box = child;
+			top.place = position_top_place(child);
+			top.depth = depth + 1;
+			error = wb_vector_push(tops, &top);
+			if (error != 0) {
+				free(ordered);
+				return error;
+			}
+			continue;
+		}
 		if (layout_is_layered(child)) {
-			child_z = position_level(child, &entry.context, &entry.top);
+			child_z = position_level(child, &entry.context);
 			entry.box = child;
 			entry.z = child_z;
 			entry.depth = depth + 1;
@@ -2450,7 +2572,7 @@ position_collect(
 		}
 
 		/* Its descendants. */
-		error = position_collect(child, entries, depth + 1);
+		error = position_collect(child, entries, tops, depth + 1);
 		if (error != 0) {
 			free(ordered);
 			return error;
@@ -2468,23 +2590,13 @@ position_collect(
  * flex or grid item in the flow), else 0.  context tells whether the box
  * makes a stacking context of its own: an integer z-index that applies, or
  * what layout_makes_context names (an opacity, a transform, a fixed
- * position...).  top tells whether the box is in the top layer: a context
- * of its own at level 0 whatever its z-index, which position_emit puts
- * above the others.
+ * position...).
  */
 static int
 position_level(
 	const struct layout_box *box,
-	int *context,
-	int *top)
+	int *context)
 {
-	/* One in the top layer. */
-	*top = layout_in_top_layer(box) && layout_z_index_applies(box);
-	if (*top) {
-		*context = 1;
-		return 0;
-	}
-
 	/* An integer z-index applies to a positioned box and to a flex or grid item. */
 	if (layout_z_index_applies(box)) {
 		*context = 1;
