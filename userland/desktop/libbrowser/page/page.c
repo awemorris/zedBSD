@@ -279,6 +279,9 @@ page_create(
 		return ENOMEM;
 	}
 
+	/* The page judges which elements with content-visibility auto are near the viewport: until it has, their content is skipped. */
+	created->document->auto_judged = 1;
+
 	/* The document asks the page whether a style sheet names a data-* attribute it changes. */
 	created->document->attribute_styled = page_attribute_styled;
 	created->document->attribute_styled_context = created;
@@ -1608,7 +1611,6 @@ page_layout_run(
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
-	page->document->auto_judged = 1;
 	if (page->motions != NULL)
 		css_motions_layout_begin(page->motions);
 

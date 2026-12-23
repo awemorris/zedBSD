@@ -5310,7 +5310,10 @@ images_visible_busy(
 	return busy;
 }
 
-/* Tells the window how many images wait to come near the viewport, to load or to be decoded (a scroll then asks for a rendering update). */
+/*
+ * Tells the window how much waits to come near the viewport: images to load or to be decoded, and elements with
+ * content-visibility auto to be judged (a scroll then asks for a rendering update).
+ */
 void
 page_publish_waiting(
 	struct page *page)

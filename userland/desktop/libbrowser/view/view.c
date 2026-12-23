@@ -7637,6 +7637,7 @@ view_update_page(
 	int repaint;
 	int sticky;
 	int kept;
+	int judged;
 	int error;
 
 	/* No page has nothing to lay out. */
@@ -7678,10 +7679,17 @@ view_update_page(
 
 	/* The layout at the view's size. */
 	error = page_layout(view->page, (int)view->width, (int)view->height);
-	if (error == 0 && page_auto_judge(view->page, 1))
-		error = page_layout(view->page, (int)view->width, (int)view->height);
 	if (error != 0)
 		return error;
+
+	/* Judges the elements with content-visibility auto not judged yet, and lays out again with the content of the near ones. */
+	judged = page_auto_judge(view->page, 1);
+	if (judged) {
+		/* Lays it out with what is shown. */
+		error = page_layout(view->page, (int)view->width, (int)view->height);
+		if (error != 0)
+			return error;
+	}
 
 	/*
 	 * The display list, unless the layout stood as it was and the list of it

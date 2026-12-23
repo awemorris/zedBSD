@@ -1348,11 +1348,15 @@ void page_observers_note(struct page *page, struct bind_window *from, int what);
 void page_frames_note(void *context, struct bind_window *window, int what);
 /* Tells whether an animation frame of a window below the page's waits for a present. */
 int page_frames_waiting(struct page *page);
-/* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
+/* Judges which elements with content-visibility auto are near the viewport (only the ones not judged yet when new_only); returns 1 when the page is to be laid out again. */
 int page_auto_judge(struct page *page, int new_only);
+/* Keeps the sizes the elements with content-visibility auto have with their content laid out. */
 void page_auto_remember(struct page *page);
+/* Has the content a node is in shown where content-visibility auto skips it. */
 void page_auto_reveal(struct page *page, struct dom_node *node);
+/* Tells the window how much waits to come near the viewport, so that a scroll asks for a rendering update. */
 void page_publish_waiting(struct page *page);
+/* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
 int page_node_has_box(struct page *page, const struct dom_node *node);
 /* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; a css_motions_mark test). */
 int page_turn_seen(void *context, const struct dom_element *element);

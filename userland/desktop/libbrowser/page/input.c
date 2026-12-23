@@ -3427,6 +3427,7 @@ input_rendered(
 {
 	const struct layout_box *box;
 	const struct dom_node *drawn;
+	int skipped;
 
 	/* The node whose boxes stand for the element's. */
 	drawn = node;
@@ -3435,8 +3436,15 @@ input_rendered(
 
 	/* Its first box (the search ends there). */
 	box = layout_box_of(tree, drawn);
-	if (box == NULL)
-		return tree->auto_first != NULL && input_auto_skipped(tree, drawn);
+	if (box == NULL) {
+		/* One without a box is not drawn, unless content-visibility auto skips it (the focus shows it). */
+		if (tree->auto_first == NULL)
+			return 0;
+
+		/* Tells whether it is in content skipped so. */
+		skipped = input_auto_skipped(tree, drawn);
+		return skipped;
+	}
 
 	/* visibility: hidden (or collapse) draws a box that cannot be focused. */
 	if (box->style->visibility != 0)
@@ -3455,11 +3463,14 @@ input_auto_skipped(
 	const struct layout_box *box;
 	const struct dom_node *walk;
 
+	/* Walks up to the first ancestor with a box, which tells whether it skips its content. */
 	for (walk = dom_flat_parent(node); walk != NULL; walk = dom_flat_parent(walk)) {
 		box = layout_box_of(tree, walk);
 		if (box != NULL)
 			return box->auto_skipped;
 	}
+
+	/* No ancestor has a box. */
 	return 0;
 }
 

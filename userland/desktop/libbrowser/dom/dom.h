@@ -449,6 +449,11 @@ struct dom_transition_record {
 	uint32_t animated;
 };
 
+/* The states of an element with content-visibility auto: not judged yet (its content is skipped), shown (near the viewport, or holding the focus), or skipped. */
+#define DOM_AUTO_NEW		0U
+#define DOM_AUTO_SHOWN		1U
+#define DOM_AUTO_SKIPPED	2U
+
 /*
  * An element: its name, namespace and tag number, and its attributes (a
  * malloc'd array the element owns; the strings are traced through it).
@@ -458,11 +463,6 @@ struct dom_transition_record {
  * control is a form control's state once it has one (control.c; NULL
  * otherwise), which the element owns.
  */
-/* The states of an element with content-visibility auto: not judged yet (its content is skipped), shown (near the viewport, or holding the focus or the top layer), or skipped. */
-#define DOM_AUTO_NEW		0U
-#define DOM_AUTO_SHOWN		1U
-#define DOM_AUTO_SKIPPED	2U
-
 struct dom_element {
 	struct dom_node node;
 	struct vm_string *local_name;
@@ -903,9 +903,9 @@ struct dom_document {
 	uint32_t font_scope;
 	uint32_t font_sheets;
 	size_t font_sheet_count;
-	/* The summary of the changes recorded since the style and layout last read them (change.c). */
 	/* Whether the page judges which elements with content-visibility auto are near the viewport (else the content of all is shown). */
 	uint8_t auto_judged;
+	/* The summary of the changes recorded since the style and layout last read them (change.c). */
 	uint32_t change_sheets;
 	uint32_t change_full_style;
 	uint32_t change_full_layout;

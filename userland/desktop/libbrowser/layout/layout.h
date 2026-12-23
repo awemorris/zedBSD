@@ -1218,8 +1218,9 @@ layout_containment(
 }
 
 /*
- * Whether content-visibility hidden skips the content of a box of a kind (enum layout_box_kind) and a style; item is 1
- * for an in-flow item of a flex or grid container, which is made a block whatever its display (a table stays a table).
+ * Whether content-visibility of a style (hidden, or auto) can skip the content of a box of a kind (enum layout_box_kind);
+ * hidden always does, auto while the content is not near the viewport (layout_auto_skips).  item is 1 for an in-flow item
+ * of a flex or grid container, which is made a block whatever its display (a table stays a table).
  * It applies where size containment can: not to an inline box that is not atomic, nor to a table's rows and row groups
  * (css-contain-2), nor to a table; a cell's content is skipped all the same.
  */
@@ -1257,7 +1258,19 @@ layout_skips_content(
 	const struct css_style *style,
 	int item)
 {
-	return layout_skippable(kind, style, item) && (style->content_visibility == 2 || layout_auto_skips(element, style));
+	int skippable;
+	int skips;
+
+	/* A box whose content can be skipped, by hidden always, */
+	skippable = layout_skippable(kind, style, item);
+	if (!skippable)
+		return 0;
+	if (style->content_visibility == 2)
+		return 1;
+
+	/* and by auto as the page judged the element. */
+	skips = layout_auto_skips(element, style);
+	return skips;
 }
 
 /* The density of the image a box shows (the image's pixels per CSS pixel; 1 unless the box's element named another). */
@@ -1288,6 +1301,7 @@ layout_box_skips(
 	return box->style->content_visibility == 2 || box->auto_skipped;
 }
 
+/* Tells whether the build skips the content of an element of a style, before its box is made. */
 int layout_element_skips(const struct dom_element *element, const struct css_style *style, const struct css_style *parent_style);
 int layout_contains_fixed(const struct layout_box *box);
 /* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */

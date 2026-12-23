@@ -2457,7 +2457,9 @@ ahead_children_wanted(
 	/* The restyle walk goes below everything but what has no boxes for its children (a list box's options it does). */
 	if (ahead->pass == LAYOUT_AHEAD_RESTYLE) {
 		contents = given->display == CSS_DISPLAY_CONTENTS;
-		childless = layout_element_restyle_childless(element, contents) || layout_element_skips(element, given, parent_style);
+		childless = layout_element_restyle_childless(element, contents);
+		if (!childless)
+			childless = layout_element_skips(element, given, parent_style);
 		return childless ? AHEAD_BELOW_NONE : AHEAD_BELOW_ALL;
 	}
 
