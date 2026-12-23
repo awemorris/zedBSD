@@ -16853,7 +16853,9 @@ static const struct {
 	{ CSS_PROP_BOX_SHADOW, "box-shadow" },
 	{ CSS_PROP_TEXT_SHADOW, "text-shadow" },
 	{ CSS_PROP_FILTER, "filter" },
-	{ CSS_PROP_COLUMN_COUNT, "column-count" }
+	{ CSS_PROP_COLUMN_COUNT, "column-count" },
+	{ CSS_PROP_SHAPE_MARGIN, "shape-margin" },
+	{ CSS_PROP_CLIP, "clip" }
 };
 
 /*

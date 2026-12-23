@@ -10,14 +10,14 @@
  * (flex-grow, flex-shrink and order), of the lengths (width, height, their
  * minimums and maximums, the margins, the paddings, the offsets of a
  * positioned box, flex-basis, the gaps, stroke-width, line-height,
- * text-indent, letter-spacing and word-spacing), of the color and the
- * background color, of the widths, the colors and the offset of the border
- * and the outline, of z-index, of the color of the text decoration, of the
- * SVG paints, colors and numbers (fill, stroke, their opacities, the miter
- * limit, and the stop, flood and lighting colors and opacities), of
- * font-size and font-weight, of the box shadows, the text shadows and the filter
- * functions and of the grid's track lists (grid-template-columns and
- * grid-template-rows)
+ * text-indent, letter-spacing, word-spacing and shape-margin), of the color
+ * and the background color, of the widths, the colors and the offset of the
+ * border and the outline, of z-index, of the color of the text decoration,
+ * of the SVG paints, colors and numbers (fill, stroke, their opacities, the
+ * miter limit, and the stop, flood and lighting colors and opacities), of
+ * font-size and font-weight, of column-count, of the box shadows, the text
+ * shadows and the filter functions, of the rectangle of clip and of the
+ * grid's track lists (grid-template-columns and grid-template-rows)
  * (https://drafts.csswg.org/css-transitions-1/).  The
  * cascade gives a style the value it has now; this table remembers, for the
  * elements that have a transition, the value the cascade gave last time, and
@@ -108,7 +108,8 @@ static const struct motion_length motion_lengths[] = {
 	{ "line-height", "font", offsetof(struct css_style, line_height), 1, 1 },
 	{ "text-indent", "", offsetof(struct css_style, text_indent), 0, 0 },
 	{ "letter-spacing", "", offsetof(struct css_style, letter_spacing), 0, 0 },
-	{ "word-spacing", "", offsetof(struct css_style, word_spacing), 0, 0 }
+	{ "word-spacing", "", offsetof(struct css_style, word_spacing), 0, 0 },
+	{ "shape-margin", "", offsetof(struct css_style, shape_margin), 1, 0 }
 };
 /* The first channel of the other fields (the border, the outline and the others of motion_fields), after the lengths. */
 #define MOTION_FIELD_FIRST (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
@@ -134,7 +135,8 @@ enum motion_field_kind {
 	MOTION_FIELD_BOX_SHADOWS,
 	MOTION_FIELD_TEXT_SHADOWS,
 	MOTION_FIELD_FILTERS,
-	MOTION_FIELD_COLUMN_COUNT
+	MOTION_FIELD_COLUMN_COUNT,
+	MOTION_FIELD_CLIP
 };
 
 /*
@@ -196,7 +198,8 @@ static const struct motion_field motion_fields[] = {
 	{ "box-shadow", "", MOTION_FIELD_BOX_SHADOWS, 0 },
 	{ "text-shadow", "", MOTION_FIELD_TEXT_SHADOWS, 0 },
 	{ "filter", "", MOTION_FIELD_FILTERS, 0 },
-	{ "column-count", "columns", MOTION_FIELD_COLUMN_COUNT, 0 }
+	{ "column-count", "columns", MOTION_FIELD_COLUMN_COUNT, 0 },
+	{ "clip", "", MOTION_FIELD_CLIP, 0 }
 };
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
@@ -360,6 +363,7 @@ struct motion_value {
 	int item_count;
 	size_t item_size;
 	unsigned item_current;
+	struct css_length edges[4];
 };
 
 /* Where a mix writes the lists it makes: the functions of transform, a grid's tracks, or the shadows and the filter functions. */
@@ -861,6 +865,12 @@ motion_get(
 				value->number = (float)style->multicol_count;
 				value->keyword = style->multicol_count == 0;
 				break;
+			case MOTION_FIELD_CLIP:
+				/* auto (not a rectangle) changes at once. */
+				value->keyword = !style->clip_rect;
+				if (style->clip_rect)
+					memcpy(value->edges, style->clip_edges, sizeof(value->edges));
+				break;
 			default:
 				value->color = style->outline_color;
 				value->current = (int)((style->current_colors >> MOTION_OUTLINE_CURRENT) & 1U);
@@ -1126,6 +1136,11 @@ motion_put(
 			case MOTION_FIELD_COLUMN_COUNT:
 				style->multicol_count = value->keyword ? 0 : (int)value->number;
 				break;
+			case MOTION_FIELD_CLIP:
+				style->clip_rect = !value->keyword;
+				if (!value->keyword)
+					memcpy(style->clip_edges, value->edges, sizeof(style->clip_edges));
+				break;
 			default:
 				style->outline_color = value->color;
 				if (value->current)
@@ -1189,6 +1204,8 @@ motion_equal(
 	const struct motion_value *a,
 	const struct motion_value *b)
 {
+	int index;
+
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
 		return a->set == b->set && a->count == b->count &&
@@ -1218,6 +1235,16 @@ motion_equal(
 			if (motion_field_kind(channel) == MOTION_FIELD_FILTERS)
 				return motion_filters_same(a->items, b->items, a->item_count, a->item_current);
 			return motion_shadows_same(a->items, b->items, a->item_count, a->item_current);
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_CLIP) {
+			if (a->keyword != b->keyword)
+				return 0;
+			for (index = 0; !a->keyword && index < 4; index++) {
+				if (a->edges[index].unit != b->edges[index].unit || a->edges[index].value != b->edges[index].value ||
+				    a->edges[index].offset != b->edges[index].offset)
+					return 0;
+			}
+			return 1;
 		}
 		if (channel >= MOTION_FIELD_FIRST)
 			return a->number == b->number && a->whole == b->whole && a->keyword == b->keyword;
@@ -1289,8 +1316,16 @@ motion_interpolable(
 		}
 		return 1;
 	}
-	if (channel >= MOTION_FIELD_FIRST)
-		return !a->keyword && !b->keyword;
+	if (channel >= MOTION_FIELD_FIRST) {
+		if (a->keyword || b->keyword)
+			return 0;
+		/* Two rectangles of clip move only when their auto edges are the same ones. */
+		for (index = 0; motion_field_kind(channel) == MOTION_FIELD_CLIP && index < 4; index++) {
+			if ((a->edges[index].unit == CSS_UNIT_AUTO) != (b->edges[index].unit == CSS_UNIT_AUTO))
+				return 0;
+		}
+		return 1;
+	}
 	if (channel == MOTION_GRID_COLUMNS || channel == MOTION_GRID_ROWS) {
 		/* Lists of the same length whose tracks each blend (or are the same). */
 		if (a->keyword || b->keyword || a->track_count != b->track_count || a->track_count == 0)
@@ -1947,6 +1982,17 @@ motion_mix(
 				    buffer->shadows, &out->item_current);
 				out->items = out->item_count > 0 ? buffer->shadows : NULL;
 				out->item_size = sizeof(struct css_shadow);
+			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_CLIP) {
+			/* Edge by edge; an auto edge stays auto (only rectangles with the same auto edges move). */
+			out->keyword = t < 0.5f ? a->keyword : b->keyword;
+			for (index = 0; index < 4; index++) {
+				if (a->edges[index].unit == CSS_UNIT_AUTO || b->edges[index].unit == CSS_UNIT_AUTO)
+					out->edges[index] = t < 0.5f ? a->edges[index] : b->edges[index];
+				else
+					out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t);
 			}
 			break;
 		}
@@ -2729,6 +2775,11 @@ motion_scale(
 	default:
 		if (motion_field_list(channel)) {
 			motion_scale_items(channel, value, ratio, near);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_CLIP) {
+			for (index = 0; !value->keyword && index < 4; index++)
+				motion_scale_length(&value->edges[index], ratio, near != NULL && !near->keyword ? &near->edges[index] : NULL);
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
