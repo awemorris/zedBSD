@@ -105,6 +105,7 @@ struct geometry_paint {
 struct geometry_child_lease {
 	struct layout_tree *tree;
 	struct layout_tree own;
+	struct paint_frame *frame;
 	int kept;
 };
 
@@ -2986,6 +2987,7 @@ geometry_child_lend(
 	images_whole = page->images_whole_generation;
 	fonts = page->fonts_generation;
 	lease->tree = NULL;
+	lease->frame = NULL;
 	lease->kept = 0;
 	memset(&lease->own, 0, sizeof(lease->own));
 
@@ -2994,6 +2996,13 @@ geometry_child_lend(
 		page->child_tree_readers++;
 		lease->tree = &page->child_tree;
 		lease->kept = 1;
+		return 0;
+	}
+
+	/* The tree of a frame the page painted of all the same. */
+	lease->frame = page_frame_laid_find(page, document, epoch, width, height, scroll_x, scroll_y);
+	if (lease->frame != NULL) {
+		lease->tree = lease->frame->tree;
 		return 0;
 	}
 
@@ -3090,17 +3099,20 @@ page_child_tree_settle(
 	page->child_tree_document = NULL;
 }
 
-/* Gives back a layout geometry_child_lend lent (one of the reader's own goes). */
+/* Gives back a layout geometry_child_lend lent (one of the reader's own goes, a frame's is let go of). */
 static void
 geometry_child_return(
 	struct page *page,
 	struct geometry_child_lease *lease)
 {
-	if (lease->kept)
+	if (lease->frame != NULL)
+		paint_frame_release(lease->frame);
+	else if (lease->kept)
 		page->child_tree_readers--;
 	else if (lease->tree != NULL)
 		layout_release(&lease->own);
 	lease->tree = NULL;
+	lease->frame = NULL;
 	lease->kept = 0;
 }
 
