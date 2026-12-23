@@ -214,6 +214,14 @@ VkResult kl_backend_gpu_overlay_commit(VkSwapchainKHR swapchain, const struct kl
 int kl_backend_gpu_overlay_in_use(VkSwapchainKHR swapchain, uint64_t handle);
 int kl_backend_gpu_overlay_lost_event(VkDeviceEventTypeEXT *event);
 
+/*
+ * What a buffer's description says of the picture for the plane: a number
+ * that differs for a layout or a colour the plane reads differently, and
+ * whether the plane shows its colour as the compositor's shader does.
+ */
+uint64_t kl_backend_gpu_overlay_layout(const unsigned char *description, size_t size);
+int kl_backend_gpu_overlay_colour(const unsigned char *description, size_t size);
+
 /* Lets go of the backend's record of a resource the compositor frees. */
 void kl_backend_gpu_resource_free(const struct kl_backend_protocol_host *host, struct kl_backend_resource *resource);
 

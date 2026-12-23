@@ -140,6 +140,7 @@ static void case_destroyed_before_taken(void);
 static void case_states_full_and_replaced(void);
 static void case_query_races_refusal(void);
 static void case_stuck_record_is_committed_over(void);
+static void case_stuck_over_and_over_refused(void);
 static void test_pass_limit(void);
 static void test_spin(unsigned *spins);
 static void *test_query_thread(void *argument);
@@ -176,6 +177,7 @@ main(
 	case_commit_does_not_wait();
 	case_in_use_does_not_wait();
 	case_stuck_record_is_committed_over();
+	case_stuck_over_and_over_refused();
 
 	/* Reports the tally. */
 	printf("libvulkan-overlay-host-test: %u checks, %u failures\n", checks, failures);
@@ -1229,6 +1231,57 @@ case_stuck_record_is_committed_over(
 	node.refuse = EIO;
 	result = test_commit(video);
 	check(result == VK_ERROR_DEVICE_LOST && node.commits == commits + 2U, "stuck: the output's failure reported");
+}
+
+/*
+ * An output that adopts no record in time shows a video a few times a
+ * second: the third commit past the limit in a row is refused, and a record
+ * found on the screen starts the count again.
+ */
+static void
+case_stuck_over_and_over_refused(
+	void)
+{
+	struct wsi_display_image *video;
+	unsigned commits;
+	uint64_t ticket;
+	VkResult result;
+	unsigned round;
+
+	/* A state its frame carried, which the output does not show. */
+	test_reset();
+	video = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	node.adopt_on_wait = 0;
+	(void)test_schedule(video);
+	ticket = display_primary_ticket(&test_lease);
+	(void)test_present(test_image(GPU_PIXEL_BGRA8888, 0U), ticket);
+	commits = node.commits;
+
+	/* Two commits past the limit go; the third is refused and commits nothing. */
+	for (round = 0U; round < 2U; round++) {
+		test_pass_limit();
+		result = test_commit(video);
+		check(result == VK_SUCCESS, "stalls: the first two go on");
+	}
+	test_pass_limit();
+	result = test_commit(video);
+	check(result == VK_ERROR_OUT_OF_DATE_KHR && node.commits == commits + 2U, "stalls: the third is refused");
+
+	/* The count starts anew after the refusal. */
+	result = test_commit(video);
+	check(result == VK_SUCCESS && node.commits == commits + 3U, "stalls: counted anew after it");
+
+	/* One stall, then a record found on the screen, then two more stalls go on. */
+	node.adopt_on_wait = 1;
+	result = test_commit(video);
+	check(result == VK_SUCCESS && node.commits == commits + 4U, "stalls: a record on the screen");
+	node.adopt_on_wait = 0;
+	for (round = 0U; round < 2U; round++) {
+		test_pass_limit();
+		result = test_commit(video);
+		check(result == VK_SUCCESS, "stalls: counted from the record on the screen");
+	}
 }
 
 /*
