@@ -2,17 +2,353 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- document.fonts: load() fetches the document's web faces a font names for a text (it rejects when one fails), check() tells whether they are in (native.fontsLoad)
+  // ---- FontFace (its source is read into an @font-face rule the native side declares) and document.fonts: load() fetches the
+  // document's web faces a font names for a text (it rejects when one fails), check() tells whether they are in (native.fontsLoad),
+  // and add(), delete() and clear() declare and take away the faces a script made (native.fontsDeclare, fontsDrop).  A face a
+  // script made is loaded under a family of its own that no page text names, then declared under its family when it is added.
+  // The set lists the faces scripts added, not those of the sheets.
   (function () {
     var desc = typeof g.Document === 'function' ? Object.getOwnPropertyDescriptor(g.Document.prototype, 'fonts') : null;
     if (!desc || !desc.get) return;
-    var fontsLoad = native.fontsLoad;
+    var fontsLoad = native.fontsLoad, fontsDeclare = native.fontsDeclare, fontsDrop = native.fontsDrop;
+    var BASE_URI = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'baseURI').get), BTOA = g.btoa;
+    var FROM_CHAR_CODE = String.fromCharCode, CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt), TRIM = UNCURRY(String.prototype.trim);
+    var FROM_CODE_POINT = String.fromCodePoint, TO_UPPER_CASE = UNCURRY(String.prototype.toUpperCase);
+    var NUMBER_TO_STRING = UNCURRY(Number.prototype.toString), PARSE_INT = parseInt, PARSE_FLOAT = parseFloat;
+    var SAFE_U8 = Uint8Array, IS_VIEW = ArrayBuffer.isView, BUFFER_LENGTH = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(ArrayBuffer.prototype, 'byteLength').get);
+    var TYPED = REFLECT_GET_PROTOTYPE_OF(Uint8Array.prototype), SUBARRAY = UNCURRY(TYPED.subarray);
+    var SET_VALUES = UNCURRY(Set.prototype.values), SET_ENTRIES = UNCURRY(Set.prototype.entries);
+    var count = 0;
+    function getter(o, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(o, name).get); }
+    var VIEWS = [
+      { buffer: getter(TYPED, 'buffer'), offset: getter(TYPED, 'byteOffset'), length: getter(TYPED, 'byteLength') },
+      { buffer: getter(DataView.prototype, 'buffer'), offset: getter(DataView.prototype, 'byteOffset'), length: getter(DataView.prototype, 'byteLength') }
+    ];
+    // The descriptors in Chrome's order, their defaults and what each value must be (unicodeRange is read by unicodeRange below).
+    var NAMES = ['style', 'weight', 'stretch', 'unicodeRange', 'variant', 'featureSettings', 'display', 'ascentOverride', 'descentOverride',
+      'lineGapOverride', 'sizeAdjust'];
+    var DEFAULTS = { __proto__: null, style: 'normal', weight: 'normal', stretch: 'normal', unicodeRange: 'U+0-10FFFF', variant: 'normal',
+      featureSettings: 'normal', display: 'auto', ascentOverride: 'normal', descentOverride: 'normal', lineGapOverride: 'normal', sizeAdjust: '100%' };
+    var STRETCH = '(?:(?:ultra|extra|semi)-(?:condensed|expanded)|condensed|expanded|normal|auto|(?:\\d+\\.?\\d*|\\.\\d+)%)';
+    var FEATURE = '(?:"[ -~]{4}"|\'[ -~]{4}\')(?:\\s+(?:\\d+|on|off))?';
+    var METRIC = /^(?:normal|(?:\d+\.?\d*|\.\d+)%)$/i;
+    var RULES = {
+      __proto__: null,
+      style: /^(?:auto|normal|italic|oblique(?:\s+-?(?:\d+\.?\d*|\.\d+)(?:deg|grad|rad|turn)){0,2})$/i,
+      weight: /^(?:auto|(?:normal|bold|\d+\.?\d*|\.\d+)(?:\s+(?:normal|bold|\d+\.?\d*|\.\d+))?)$/i,
+      stretch: new RegExp('^' + STRETCH + '(?:\\s+' + STRETCH + ')?$', 'i'),
+      variant: /^[a-z-]+(?:\s+[a-z-]+)*$/i,
+      featureSettings: new RegExp('^(?:normal|' + FEATURE + '(?:\\s*,\\s*' + FEATURE + ')*)$'),
+      display: /^(?:auto|block|swap|fallback|optional)$/i,
+      ascentOverride: METRIC, descentOverride: METRIC, lineGapOverride: METRIC,
+      sizeAdjust: /^(?:\d+\.?\d*|\.\d+)%$/
+    };
+    function hex(n) { return TO_UPPER_CASE(NUMBER_TO_STRING(n, 16)); }
+    // unicode-range: comma-separated U+X, U+X-Y or U+X?? within U+10FFFF, written as Chrome writes them; null when one does not read.
+    function unicodeRange(text) {
+      var item = /\s*u\+([0-9a-f?]{1,6})(?:-([0-9a-f]{1,6}))?\s*(,|$)/iy, at = 0, out = '', m, low, high, first, last;
+      for (;;) {
+        item.lastIndex = at;
+        m = REGEXP_EXEC(item, text);
+        if (m === null || (m[2] !== undefined && STRING_INDEX_OF(m[1], '?') >= 0)) return null;
+        low = m[1];
+        high = m[2] === undefined ? m[1] : m[2];
+        if (m[2] === undefined && STRING_INDEX_OF(low, '?') >= 0) {
+          if (!REGEXP_TEST(/^[0-9a-f]*\?+$/i, low)) return null;
+          first = PARSE_INT(replaceAll(low, '?', '0'), 16);
+          last = PARSE_INT(replaceAll(low, '?', 'f'), 16);
+        } else {
+          first = PARSE_INT(low, 16);
+          last = PARSE_INT(high, 16);
+        }
+        if (!(first <= last && last <= 0x10FFFF)) return null;
+        out += (out === '' ? '' : ', ') + 'U+' + hex(first) + (last !== first ? '-' + hex(last) : '');
+        at = item.lastIndex;
+        if (m[3] !== ',') return out;
+      }
+    }
+    function replaceAll(text, from, to) {
+      var i, out = '';
+      for (i = 0; i < text.length; i++) out += text[i] === from ? to : text[i];
+      return out;
+    }
+    // The value of a descriptor as the face keeps it, or null when it is not one the descriptor takes.
+    function check(name, text) {
+      var v = TRIM(text), parts, i, n;
+      if (name === 'unicodeRange') return unicodeRange(v);
+      if (!REGEXP_TEST(RULES[name], v)) return null;
+      if (name === 'featureSettings') return v;
+      v = STRING_TO_LOWER_CASE(v);
+      if (name === 'weight') {
+        parts = [];
+        parts[0] = REGEXP_EXEC(/^\S+/, v)[0];
+        parts[1] = REGEXP_EXEC(/\S+$/, v)[0];
+        for (i = 0; i < 2; i++) {
+          n = PARSE_FLOAT(parts[i]);
+          if (n === n && !(n >= 1 && n <= 1000)) return null;
+        }
+      }
+      return v;
+    }
+    // A CSS string of any text: quotes and backslashes escaped, controls written as hex escapes.
+    function cssString(text) {
+      var i, c, out = '"';
+      for (i = 0; i < text.length; i++) {
+        c = CHAR_CODE_AT(text, i);
+        if (c < 32 || c === 127) out += '\\' + NUMBER_TO_STRING(c, 16) + ' ';
+        else if (c === 34 || c === 92) out += '\\' + text[i];
+        else out += text[i];
+      }
+      return out + '"';
+    }
+    // The family as the constructor's getter gives it (the setter's is given back as set): bare when it is an identifier that is no generic family or CSS-wide word, else quoted.
+    function familyName(family) {
+      if (REGEXP_TEST(/^-?[A-Za-z_\u0080-\uffff][-A-Za-z0-9_\u0080-\uffff]*$/, family) &&
+          !REGEXP_TEST(/^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|math|inherit|initial|unset|revert|revert-layer|default)$/i, family))
+        return family;
+      return cssString(family);
+    }
+    // The text of a CSS string or url() without its quotes and escapes.
+    function unescaped(text) {
+      var out = '', i, m, escape = /\\(?:([0-9a-f]{1,6})[ \t]?|([^]))/iy;
+      if (text[0] === '"' || text[0] === '\'') text = STRING_SLICE(text, 1, -1);
+      for (i = 0; i < text.length; i++) {
+        if (text[i] !== '\\') { out += text[i]; continue; }
+        escape.lastIndex = i;
+        m = REGEXP_EXEC(escape, text);
+        if (m === null) continue;
+        out += m[1] === undefined ? m[2] : PARSE_INT(m[1], 16) <= 0x10FFFF ? FROM_CODE_POINT(PARSE_INT(m[1], 16)) : '\ufffd';
+        i = escape.lastIndex - 1;
+      }
+      return out;
+    }
+    // A source list (url() and local(), each with format() and tech()) as the src of an @font-face rule with its URLs resolved
+    // against base; local() is left out (no local font is read).  null when the text is not a source list.
+    var STRING = '"(?:[^"\\\\\\n\\r\\f]|\\\\[^\\n\\r\\f])*"|\'(?:[^\'\\\\\\n\\r\\f]|\\\\[^\\n\\r\\f])*\'';
+    var ITEM = '\\s*(?:url\\(\\s*(' + STRING + '|(?:[^\\s"\'()\\\\]|\\\\[^\\n\\r\\f])*)\\s*\\)|local\\(\\s*(?:' + STRING + '|[^()"\'\\\\;{}]+)\\))' +
+      '((?:\\s*(?:format|tech)\\(\\s*(?:' + STRING + '|[\\w-]+(?:\\s*,\\s*[\\w-]+)*)\\s*\\))*)\\s*(,|$)';
+    var SOURCE = new RegExp(ITEM, 'iy');
+    function sourceList(text, base) {
+      var item = SOURCE, at = 0, out = '', m, url, parsed;
+      for (;;) {
+        item.lastIndex = at;
+        m = REGEXP_EXEC(item, text);
+        if (m === null) return null;
+        if (m[1] !== undefined) {
+          url = unescaped(m[1]);
+          if (url !== '' && !REGEXP_TEST(/^data:/i, url)) {
+            parsed = parseURL(url, base);
+            if (parsed) url = parsed[0];
+          }
+          out += (out === '' ? '' : ',') + 'url(' + cssString(url) + ')' + m[2];
+        }
+        at = item.lastIndex;
+        if (m[3] !== ',') return out;
+      }
+    }
+    // The bytes of an ArrayBuffer or a view of one (of any window), or null for another value.
+    function bytesOf(v) {
+      var i;
+      if (v === null || typeof v !== 'object') return null;
+      if (IS_VIEW(v)) {
+        for (i = 0; i < 2; i++) {
+          try { return new SAFE_U8(VIEWS[i].buffer(v), VIEWS[i].offset(v), VIEWS[i].length(v)); } catch (e) {}
+        }
+        return null;
+      }
+      try { BUFFER_LENGTH(v); } catch (e) { return null; }
+      return new SAFE_U8(v);
+    }
+    // Whether bytes start as a font file this browser reads (TrueType, WOFF or WOFF 2.0), as the text system decides.
+    function fontSignature(bytes) {
+      var tag;
+      if (bytes.length < 4) return false;
+      tag = FROM_CHAR_CODE(bytes[0], bytes[1], bytes[2], bytes[3]);
+      return tag === 'wOFF' || tag === 'wOF2' || tag === 'true' || tag === '\u0000\u0001\u0000\u0000';
+    }
+    function base64(bytes) {
+      var i, text = '';
+      for (i = 0; i < bytes.length; i += 0x8000) text += REFLECT_APPLY(FROM_CHAR_CODE, null, SUBARRAY(bytes, i, i + 0x8000));
+      return REFLECT_APPLY(BTOA, g, [text]);
+    }
+    // The state of a FontFace of any window of the tree, or null for another value.
+    function faceState(v) {
+      var record = WEAK_MAP_GET(REGISTRY, v);
+      return (record && record.fontFace) || null;
+    }
+    // The @font-face rule of a face under a family and a font-display.
+    function cssText(s, family, display) {
+      var v = s.values;
+      return '@font-face{font-family:' + cssString(family) + ';src:' + s.src + ';font-weight:' + v.weight + ';font-style:' + v.style +
+        ';unicode-range:' + v.unicodeRange + ';font-display:' + display + ';ascent-override:' + v.ascentOverride +
+        ';descent-override:' + v.descentOverride + ';line-gap-override:' + v.lineGapOverride + ';size-adjust:' + v.sizeAdjust + '}';
+    }
     function notFont(font) { return new SAFE_DOM_EXCEPTION("Could not resolve '" + font + "' as a font.", 'SyntaxError'); }
     function netError() { return new SAFE_DOM_EXCEPTION('A network error occurred.', 'NetworkError'); }
+    function syntaxError(message) { return new SAFE_DOM_EXCEPTION(message, 'SyntaxError'); }
+    function fail(s, error) {
+      s.status = 'error';
+      s.reject(error);
+    }
+    // Loads a face under a family of its own, so that it can be loaded before it is added and changes no page text.
+    function start(s) {
+      var family = '-zb-face-' + (++count), font = '16px ' + cssString(family), text, state, id;
+      s.status = 'loading';
+      text = FROM_CODE_POINT(PARSE_INT(STRING_SLICE(REGEXP_EXEC(/^U\+[0-9A-F]+/, s.values.unicodeRange)[0], 2), 16));
+      function settled(state) {
+        if (state === 1) { SET_TIMEOUT(poll, 16); return; }
+        if (state === 3) { fail(s, s.buffer ? syntaxError('Invalid font data in ArrayBuffer.') : netError()); return; }
+        s.status = 'loaded';
+        s.resolve(s.face);
+      }
+      function poll() {
+        var state;
+        try { state = fontsLoad(s.doc, font, text, 0); } catch (e) { fail(s, e); return; }
+        settled(state);
+      }
+      try {
+        // A text with no face to fetch (only local() sources, or formats this browser does not read) declares none.
+        id = fontsDeclare(s.doc, cssText(s, family, 'swap'));
+        state = id === 0 ? 3 : fontsLoad(s.doc, font, text, 1);
+      } catch (e) { fail(s, e); return; }
+      settled(state);
+    }
+    class FontFace {
+      constructor(family, source, descriptors = undefined) {
+        var s, i, name, value, checked, bytes, list, error = null;
+        if (arguments.length < 2)
+          throw contextTypeError("Failed to construct 'FontFace': ", '2 arguments required, but only ' + arguments.length + ' present.');
+        if (descriptors !== undefined && descriptors !== null && typeof descriptors !== 'object' && typeof descriptors !== 'function')
+          throw contextTypeError("Failed to construct 'FontFace': ", "The provided value is not of type 'FontFaceDescriptors'.");
+        s = { __proto__: null, face: this, doc: g.document, status: 'unloaded', family: '' + family, shown: '', values: { __proto__: null }, src: '',
+          buffer: false, loaded: null, resolve: null, reject: null };
+        s.shown = familyName(s.family);
+        for (i = 0; i < NAMES.length; i++) {
+          name = NAMES[i];
+          s.values[name] = DEFAULTS[name];
+          if (descriptors === undefined || descriptors === null) continue;
+          value = descriptors[name];
+          if (value === undefined) continue;
+          value = '' + value;
+          checked = check(name, value);
+          if (checked !== null) s.values[name] = checked;
+          else if (error === null) error = "Failed to set '" + value + "' as a property value.";
+        }
+        bytes = bytesOf(source);
+        if (bytes === null) {
+          value = '' + source;
+          list = sourceList(value, BASE_URI(g.document));
+          if (list !== null) s.src = list;
+          else if (error === null) error = "The source provided ('" + value + "') could not be parsed as a value list.";
+        } else {
+          s.buffer = true;
+          s.src = 'url("data:font/sfnt;base64,' + base64(bytes) + '")';
+        }
+        s.loaded = new SAFE_PROMISE(function (resolve, reject) { s.resolve = resolve; s.reject = reject; });
+        // A face that fails is reported by its status; its promise is not an unhandled rejection.
+        PROMISE_THEN(s.loaded, undefined, function () {});
+        WEAK_MAP_SET(REGISTRY, this, { __proto__: null, fontFace: s });
+        if (error !== null) fail(s, syntaxError(error));
+        else if (s.buffer && !fontSignature(bytes)) fail(s, syntaxError('Invalid font data in ArrayBuffer.'));
+        else if (s.buffer) start(s);
+      }
+      load() {
+        var s = faceState(this);
+        if (s === null) return PROMISE_REJECT(contextTypeError("Failed to execute 'load' on 'FontFace': ", 'Illegal invocation'));
+        if (s.status === 'unloaded') start(s);
+        return s.loaded;
+      }
+    }
+    function illegal() { return new SAFE_TYPE_ERROR('Illegal invocation'); }
+    // An accessor of the face's state: the getter, and the setter when the attribute takes one.
+    function faceAttribute(name, get, set) {
+      OBJECT_DEFINE_PROPERTY(FontFace.prototype, name, {
+        __proto__: null,
+        get: function () { var s = faceState(this); if (s === null) throw illegal(); return get(s); },
+        set: set === undefined ? undefined : function (value) { var s = faceState(this); if (s === null) throw illegal(); set(s, '' + value); },
+        configurable: true, enumerable: true
+      });
+    }
+    faceAttribute('family', function (s) { return s.shown; }, function (s, value) { s.family = value; s.shown = value; });
+    function descriptor(name) {
+      faceAttribute(name, function (s) { return s.values[name]; }, function (s, value) {
+        var checked = check(name, value);
+        if (checked === null)
+          throw syntaxError("Failed to set the '" + name + "' property on 'FontFace': Failed to set '" + value + "' as a property value.");
+        s.values[name] = checked;
+      });
+    }
+    for (var n = 0; n < NAMES.length; n++) descriptor(NAMES[n]);
+    faceAttribute('status', function (s) { return s.status; });
+    faceAttribute('loaded', function (s) { return s.loaded; });
+    tag(FontFace, 'FontFace');
+    def(g, 'FontFace', FontFace);
+    // The members of a set that hold its faces (the ones scripts added), declared in the set's document while they are in it.
+    function faceMembers(set, doc) {
+      var members = new SAFE_SET(), ids = new SAFE_WEAK_MAP();
+      function need(length, op) {
+        if (length < 1)
+          throw contextTypeError("Failed to execute '" + op + "' on 'FontFaceSet': ", '1 argument required, but only 0 present.');
+      }
+      function state(face, op) {
+        var s = faceState(face);
+        if (s === null) throw contextTypeError("Failed to execute '" + op + "' on 'FontFaceSet': ", "parameter 1 is not of type 'FontFace'.");
+        return s;
+      }
+      function remove(face) {
+        var id = WEAK_MAP_GET(ids, face);
+        if (id !== undefined) fontsDrop(doc, id);
+        WEAK_MAP_DELETE(ids, face);
+        SET_DELETE(members, face);
+      }
+      def(set, 'add', function add(face) {
+        var s, id;
+        need(arguments.length, 'add');
+        s = state(face, 'add');
+        if (SET_HAS(members, face)) return set;
+        // A face that failed has no source to declare; it is still a member.
+        if (s.status !== 'error') {
+          id = fontsDeclare(doc, cssText(s, s.family, s.values.display));
+          if (id !== 0) WEAK_MAP_SET(ids, face, id);
+        }
+        SET_ADD(members, face);
+        return set;
+      });
+      def(set, 'delete', { delete(face) {
+        need(arguments.length, 'delete');
+        state(face, 'delete');
+        if (!SET_HAS(members, face)) return false;
+        remove(face);
+        return true;
+      } }['delete']);
+      def(set, 'clear', function clear() {
+        var faces = setValues(members), i;
+        for (i = 0; i < faces.length; i++) remove(faces[i]);
+      });
+      def(set, 'has', function has(face) {
+        need(arguments.length, 'has');
+        state(face, 'has');
+        return SET_HAS(members, face);
+      });
+      OBJECT_DEFINE_PROPERTY(set, 'size', { __proto__: null, get: function () { return SET_SIZE(members); }, enumerable: true, configurable: true });
+      def(set, 'forEach', function forEach(callback) {
+        var faces, i;
+        if (typeof callback !== 'function')
+          throw contextTypeError("Failed to execute 'forEach' on 'FontFaceSet': ", 'parameter 1 is not of type \'Function\'.');
+        faces = setValues(members);
+        for (i = 0; i < faces.length; i++) REFLECT_APPLY(callback, arguments[1], [faces[i], faces[i], set]);
+      });
+      var values = function values() { return SET_VALUES(members); };
+      def(set, 'values', values);
+      def(set, 'keys', function keys() { return SET_VALUES(members); });
+      def(set, 'entries', function entries() { return SET_ENTRIES(members); });
+      OBJECT_DEFINE_PROPERTY(set, Symbol.iterator, { __proto__: null, value: values, writable: true, configurable: true, enumerable: false });
+    }
     OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'fonts', {
       get: function () {
         var doc = this, set = REFLECT_APPLY(desc.get, this, []);
         if (set && typeof set.load !== 'function') {
+          faceMembers(set, doc);
           // The set's loading state: the load() calls not settled yet, whether one fetched a face since ready was last released,
           // and the ready promise the set shows. The first ready is released when the page is done (the native ready) and its
           // load() calls are settled; once it is, a load() that fetches a face makes the set loading again, with a new ready
