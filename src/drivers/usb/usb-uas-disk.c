@@ -485,6 +485,14 @@ uas_control_step(struct uas_disk *owner)
 	struct drv_usb_uas_result result;
 	struct uas_media media;
 	int error;
+	int media_error;
+
+	/* A medium that was closed is told as gone, once, whatever closed it. */
+	if (owner->disk != NULL) {
+		media_error = disk_media_status(owner->disk);
+		if (media_error != 0)
+			disk_media_gone(owner->disk);
+	}
 
 	if (drv_usb_device_state(owner->device) != DRV_USB_STATE_CONFIGURED ||
 	    drv_usb_device_is_tearing_down(owner->device))
@@ -716,9 +724,9 @@ uas_detach(struct drv_usb_interface *interface, unsigned flags)
 		return error;
 	mutex_lock(&owner->control_lock);
 	if (owner->disk != NULL) {
-		/* Lost media cannot satisfy a flush during normal idle retirement. */
+		/* Lost media cannot satisfy a flush during normal idle retirement; the system is told it went. */
 		if (drv_usb_device_is_tearing_down(owner->device))
-			disk_media_revoke(owner->disk);
+			disk_media_gone(owner->disk);
 		if (!owner->retired) {
 			error = disk_media_status(owner->disk) != 0 ?
 			    partition_retire_media(owner->disk) : disk_gone_if_idle(owner->disk);

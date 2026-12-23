@@ -2165,6 +2165,14 @@ storage_control_step(
 {
 	uint8_t ready[6] = {SCSI_TEST_UNIT_READY};
 	int error, absent;
+	int media_error;
+
+	/* A medium that was closed is told as gone, once, whatever closed it. */
+	if (storage->disk != NULL) {
+		media_error = disk_media_status(storage->disk);
+		if (media_error != 0)
+			disk_media_gone(storage->disk);
+	}
 
 	/* Checks the drv usb device state result. */
 	if (drv_usb_device_state(storage->device) != DRV_USB_STATE_CONFIGURED)
