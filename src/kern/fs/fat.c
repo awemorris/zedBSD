@@ -6536,6 +6536,7 @@ fat_raw_truncate(
 	uint8_t old_directory_dirty = state->directory_dirty;
 	int result;
 	int last;
+	int valid;
 
 	/* A volume mounted read-only is never written to. */
 	if (file->mount->read_only)
@@ -6675,17 +6676,17 @@ fat_raw_truncate(
 	if (result != 0)
 		return result;
 
-	/* A chain that leaves the volume means corruption. */
-	/* Asks whether the entry is the end-of-chain marker. */
-	last = fat_raw_is_end(fat, tail) && !fat_raw_valid_cluster(fat, tail);
-	if (!last) {
-		/* Failed. */
+	/* Asks whether the chain already ends at the last kept cluster. */
+	last = fat_raw_is_end(fat, tail);
+
+	/* Otherwise the entry names the first cluster of the tail. */
+	valid = fat_raw_valid_cluster(fat, tail);
+
+	/* A link that neither ends the chain nor stays on the volume is corrupt. */
+	if (!last && !valid)
 		return EIO;
-	}
 
 	/* The kept part of the chain now ends at that cluster. */
-	/* Asks whether the entry is the end-of-chain marker. */
-	last = fat_raw_is_end(fat, tail);
 	if (!last) {
 		/* Marks it as the end before the tail is given back. */
 		result = fat_raw_set_cluster(file->mount, keep,
