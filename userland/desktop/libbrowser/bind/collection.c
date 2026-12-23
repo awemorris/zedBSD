@@ -103,6 +103,7 @@ static int document_named_delete(struct vm_heap *heap, struct vm_object *object,
 static int document_frame_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int document_named_name(struct dom_document *document, vm_value key, struct vm_string **name);
 static struct bind_window *document_browsing_window(struct dom_document *document);
+static struct dom_document *document_named_owner(struct vm_object *object);
 static int document_named_order(struct vm_object *object, struct wb_vector *keys, size_t beginning);
 static int document_named_has(struct vm_object *object, vm_value key);
 
@@ -3490,6 +3491,27 @@ document_browsing_window(
 	return window;
 }
 
+/*
+ * Gives the document whose names an object shows: one a window was made
+ * for, even if that window is detached or shows another document now.  NULL
+ * for a document that never had a window (a factory's, a parser's, a
+ * template's), which shows no names, as other engines do.
+ */
+static struct dom_document *
+document_named_owner(
+	struct vm_object *object)
+{
+	struct dom_document *document;
+
+	/* The object's document, with a window. */
+	if (!vm_value_is_cell(object->internal))
+		return NULL;
+	document = (struct dom_document *)vm_value_as_cell(object->internal);
+	if (document->view == NULL)
+		return NULL;
+	return document;
+}
+
 /* Gives what a document's name stands for: the element, its frame's window for an iframe shown in a browsing context, or a live list of several. */
 static int
 document_named_get_own(
@@ -3510,13 +3532,13 @@ document_named_get_own(
 	int found;
 	int status;
 
-	/* Only a name (a string that is not empty, or an index) that no own property hides. */
-	if (!vm_value_is_cell(object->internal))
+	/* Only a name (a string that is not empty, or an index) of a document with a window that no own property hides. */
+	document = document_named_owner(object);
+	if (document == NULL)
 		return 0;
 	found = vm_object_get_own_ordinary(object, key, &own);
 	if (found != 0)
 		return 0;
-	document = (struct dom_document *)vm_value_as_cell(object->internal);
 	found = document_named_name(document, key, &name);
 	if (found <= 0)
 		return found;
@@ -3710,11 +3732,9 @@ document_named_own_keys(
 	size_t beginning;
 	int status;
 
-	/* The walk of the document's tree that its named list is made by. */
-	if (!vm_value_is_cell(object->internal))
-		return 0;
-	document = (struct dom_document *)vm_value_as_cell(object->internal);
-	if (document->content != DOM_CONTENT_HTML)
+	/* The walk of the document's tree that its named list is made by, for a document with a window. */
+	document = document_named_owner(object);
+	if (document == NULL || document->content != DOM_CONTENT_HTML)
 		return 0;
 	beginning = keys->count;
 	memset(&state, 0, sizeof(state));
@@ -3753,13 +3773,13 @@ document_named_has(
 	int found;
 	int status;
 
-	/* Only a name that no own property hides. */
-	if (!vm_value_is_cell(object->internal))
+	/* Only a name of a document with a window that no own property hides. */
+	document = document_named_owner(object);
+	if (document == NULL)
 		return 0;
 	found = vm_object_get_own_ordinary(object, key, &own);
 	if (found != 0)
 		return 0;
-	document = (struct dom_document *)vm_value_as_cell(object->internal);
 	found = document_named_name(document, key, &name);
 	if (found <= 0)
 		return found;
