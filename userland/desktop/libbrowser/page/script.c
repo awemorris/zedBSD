@@ -89,6 +89,9 @@ struct page_script {
 	/* A policy's nonce or 'strict-dynamic' let a classic script in: what it imports is let in too. */
 	int csp_trusted;
 
+	/* What each redirect of an external classic script's fetch is asked of (bind_csp_script_rules), or NULL. */
+	char *rules;
+
 	/* The CORS mode its crossorigin attribute asked for (a PAGE_CORS_*), and the origin its request was made from; the response is judged against them. */
 	int cors;
 	char *cors_origin;
@@ -318,7 +321,7 @@ static int script_access_keep(struct page *page, struct script_access *access);
 static void script_fetch_leave(struct page_fetch_request *entry);
 static void script_fetch_detach(struct page_fetch_request *entry);
 static void script_fetch_left_drop(struct page_fetch_request *entry);
-static int script_fetch_file(struct page *page, const struct dom_element *element, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, struct js_prepared **prepared);
+static int script_fetch_file(struct page *page, struct dom_element *element, const char *href, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, struct js_prepared **prepared);
 static void script_prefetched_prepare(struct page_prefetched *entry);
 static struct js_prepared *script_prefetched_prepared(struct page_prefetched *entry, const struct dom_element *element);
 static int script_encoding(const struct dom_element *element, const struct dom_document *document, const char *mime, size_t mime_length);
@@ -418,6 +421,7 @@ static int script_stop_parser(void *context, struct bind_window *window);
 static void script_arrived(void *context, struct net_request *request);
 static void script_release(struct page_script *entry);
 static int script_take_ahead(struct page_script *entry, struct page_prefetched *ahead);
+static int script_judge_redirect(struct page_script *entry, const char *reached, int *refused);
 static void script_waiter_go(struct page_script *waiter, struct page_prefetched *entry);
 static int script_fetch_remote(struct page *page, struct bind_window *window, struct page_script *entry);
 
@@ -3184,12 +3188,14 @@ script_cors_check(
 /*
  * Fetches the bytes of a CORS classic script a web URL names and waits for them, judging the response as script_cors_check does.
  * The URL they came from goes to final_url and their Content-Type to mime.
+ * A redirect the window's policies do not allow is not followed (EPERM, and
+ * final_url gets the URL it was going to).
  */
 int
 page_script_fetch_cors_now(
 	struct page *page,
 	struct bind_window *window,
-	const struct dom_element *element,
+	struct dom_element *element,
 	int cors,
 	const char *location,
 	struct wb_buffer *bytes,
@@ -3202,13 +3208,16 @@ page_script_fetch_cors_now(
 	struct wb_buffer referrer;
 	struct wb_buffer origin;
 	struct wb_buffer header;
+	struct wb_buffer rules;
 	int policy;
+	int failed;
 	int error;
 
 	/* The document of the window the script belongs to is the request's referrer. */
 	wb_buffer_init(&referrer);
 	wb_buffer_init(&origin);
 	wb_buffer_init(&header);
+	wb_buffer_init(&rules);
 	net_response_init(&response);
 	memset(&send, 0, sizeof(send));
 	error = page_referrer_send(page, window, &referrer, &send);
@@ -3218,7 +3227,21 @@ page_script_fetch_cors_now(
 	if (error == 0)
 		error = script_cors_send(page, window, cors, location, &origin, &header, &send);
 	if (error == 0)
+		error = bind_csp_script_rules(window, element, &rules);
+	if (error == 0 && rules.length != 0) {
+		send.hop_check = bind_csp_hop_refused;
+		send.hop_rules = wb_buffer_string(&rules);
+	}
+	if (error == 0)
 		error = page_send_response_now(page, location, NET_FETCH_SCRIPT, &send, &response);
+
+	/* A redirect the rules refused leaves the URL it was going to. */
+	if (error == EPERM) {
+		wb_buffer_clear(final_url);
+		failed = wb_buffer_append(final_url, response.url.data, response.url.length);
+		if (failed != 0)
+			error = failed;
+	}
 
 	/* Only an ok response is judged. */
 	*status = error == 0 ? response.status : 0;
@@ -3238,6 +3261,7 @@ page_script_fetch_cors_now(
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&origin);
 	wb_buffer_release(&header);
+	wb_buffer_release(&rules);
 	return error;
 }
 
@@ -5122,13 +5146,24 @@ script_take_ahead(
 	struct page_prefetched *ahead)
 {
 	char *location_final;
+	int refused;
 	int begun;
 	int done;
 	int error;
 
-	/* A fetch that ended badly is a script that fails to load. */
+	/* One that came is judged by the URL its redirects reached. */
 	error = 0;
-	if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
+	refused = 0;
+	if (ahead->error == 0 && ahead->status >= 200 && ahead->status <= 299)
+		error = script_judge_redirect(entry, ahead->final_url, &refused);
+
+	/* A fetch that ended badly, or that the policies refuse, is a script that fails to load. */
+	if (refused) {
+		entry->failed = 1;
+		entry->fail_error = EPERM;
+	} else if (error != 0) {
+		/* No memory to judge it: the failure is the caller's. */
+	} else if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
 		entry->failed = 1;
 		entry->fail_error = ahead->error != 0 ? ahead->error : EINVAL;
 	} else if (entry->cors != PAGE_CORS_NONE &&
@@ -5327,6 +5362,12 @@ script_fetch_remote(
 		}
 	}
 
+	/* A redirect its window's policies do not allow is not followed. */
+	if (entry->rules != NULL) {
+		send.hop_check = bind_csp_hop_refused;
+		send.hop_rules = entry->rules;
+	}
+
 	/* The request, whose end the script hears. */
 	if (error == 0)
 		error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, &send, script_arrived, entry, &entry->request);
@@ -5354,6 +5395,7 @@ script_prepare_external(
 	struct wb_buffer final;
 	struct wb_buffer content_type;
 	struct wb_buffer origin;
+	struct wb_buffer rules;
 	struct page_script *last;
 	struct net_url base;
 	struct net_url parsed;
@@ -5366,6 +5408,8 @@ script_prepare_external(
 	int trusted;
 	int status;
 	int cors;
+	int refused;
+	int judged;
 	int error;
 
 	/* A stable entry owns the source and roots its element while pending. */
@@ -5382,6 +5426,7 @@ script_prepare_external(
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
 	wb_buffer_init(&bytes);
+	wb_buffer_init(&rules);
 
 	/* Resolves the source before keeping the entry. */
 	memset(&base, 0, sizeof(base));
@@ -5415,7 +5460,15 @@ script_prepare_external(
 		entry->csp_trusted = trusted;
 		if (error == 0 && !allowed)
 			error = EACCES;
+		if (error == 0)
+			error = bind_csp_script_rules(window, script, &rules);
+		if (error == 0 && rules.length != 0) {
+			entry->rules = strdup(wb_buffer_string(&rules));
+			if (entry->rules == NULL)
+				error = ENOMEM;
+		}
 	}
+	wb_buffer_release(&rules);
 
 	/* A source that is no URL is a script that fails to load: its element hears error, and the parse goes on. */
 	unresolved = 0;
@@ -5495,7 +5548,16 @@ script_prepare_external(
 		if (cors != PAGE_CORS_NONE && remote)
 			error = page_script_fetch_cors_now(page, window, script, cors, entry->location, &bytes, &final, &content_type, &status);
 		else
-			error = page_fetch_now(page, entry->location, NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
+			error = page_window_fetch_now(page, NULL, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status);
+
+		/* A redirect the policies do not allow is a script they refused. */
+		if ((error == 0 || error == EPERM) && remote && final.length != 0) {
+			judged = bind_csp_script_redirected(window, script, entry->rules, entry->location, wb_buffer_string(&final), &refused);
+			if (judged != 0)
+				error = judged;
+			else if (refused)
+				error = EPERM;
+		}
 		if (error == 0 && remote && window == page->window)
 			page_resource_timing_sync(page, "script", entry->location, wb_buffer_string(&final), status, NULL, 0,
 			    (const char *)content_type.data, content_type.length, bytes.length, begun,
@@ -5736,6 +5798,26 @@ script_run_ready(
 	return error;
 }
 
+/* Judges the URL an external script's redirects reached (NULL: none) by what its fetch was asked of; *refused is 1 when the script must not run.  Returns 0, or ENOMEM. */
+static int
+script_judge_redirect(
+	struct page_script *entry,
+	const char *reached,
+	int *refused)
+{
+	struct bind_window *window;
+	int error;
+
+	/* The window the script runs in, or the one of the document it was inserted into. */
+	window = script_entry_window(entry);
+	if (window == NULL)
+		window = entry->document->view;
+
+	/* The window's policies say whether the script may be of that URL. */
+	error = bind_csp_script_redirected(window, entry->element, entry->rules, entry->location, reached, refused);
+	return error;
+}
+
 /* Tells the window a script runs in: the one of the document it was inserted into, or NULL when that is gone. */
 static struct bind_window *
 script_entry_window(
@@ -5886,7 +5968,10 @@ script_arrived(
 	const struct net_response *response;
 	struct page_script *entry;
 	struct page *page;
+	const char *reached;
 	char *location;
+	int refused;
+	int judged;
 	int begun;
 	int error;
 
@@ -5902,6 +5987,16 @@ script_arrived(
 		    !entry->delays_load && dom_attribute_ascii(entry->element, "async") == NULL && dom_attribute_ascii(entry->element, "defer") == NULL);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
+
+	/* The URL its redirects reached, or were refused at, is judged by the window's policies. */
+	reached = net_request_stopped(request);
+	if (reached == NULL && error == 0 && response->url.length != 0)
+		reached = wb_buffer_string(&response->url);
+	judged = script_judge_redirect(entry, reached, &refused);
+	if (judged != 0)
+		error = judged;
+	else if (refused)
+		error = EPERM;
 
 	/* A crossorigin script is read only when its response lets its origin read it. */
 	if (error == 0 && entry->cors != PAGE_CORS_NONE)
@@ -6126,6 +6221,7 @@ script_release(
 	js_prepare_drop(entry->prepared);
 	free(entry->location);
 	free(entry->cors_origin);
+	free(entry->rules);
 	free(entry);
 }
 
@@ -7352,11 +7448,14 @@ script_run_file(
 	struct wb_buffer mime;
 	struct wb_buffer line;
 	struct wb_buffer resolved;
+	struct wb_buffer rules;
 	struct wb_units units;
 	struct js_prepared *prepared;
 	int allowed;
 	int trusted;
 	int blocked;
+	int refused;
+	int remote;
 	int status;
 	int error;
 
@@ -7372,6 +7471,7 @@ script_run_file(
 	wb_buffer_init(&mime);
 	wb_buffer_init(&line);
 	wb_buffer_init(&resolved);
+	wb_buffer_init(&rules);
 	wb_units_init(&units);
 	error = vm_string_to_utf8(src, &href);
 	if (error == 0 && page->base == NULL)
@@ -7394,9 +7494,24 @@ script_run_file(
 			*failed = 1;
 			blocked = 1;
 		}
+		if (error == 0 && !blocked)
+			error = bind_csp_script_rules(page->window, element, &rules);
 	}
 	if (error == 0 && !blocked)
-		error = script_fetch_file(page, element, wb_buffer_string(&href), &bytes, &location, &mime, &prepared);
+		error = script_fetch_file(page, element, wb_buffer_string(&href), wb_buffer_string(&rules), &bytes, &location, &mime, &prepared);
+
+	/* A redirect the policies do not allow is a script they refused (only a web one is redirected). */
+	remote = resolved.length != 0 && net_loader_takes(wb_buffer_string(&resolved));
+	if (!blocked && (error == 0 || error == EPERM) && remote && location.length != 0) {
+		status = bind_csp_script_redirected(page->window, element, wb_buffer_string(&rules), wb_buffer_string(&resolved), wb_buffer_string(&location), &refused);
+		if (status != 0) {
+			error = status;
+		} else if (refused) {
+			*failed = 1;
+			blocked = 1;
+			error = 0;
+		}
+	}
 
 	/*
 	 * The script is named by the URL its response came from, after the redirects (an empty name when that is
@@ -7433,6 +7548,7 @@ script_run_file(
 	wb_buffer_release(&mime);
 	wb_buffer_release(&line);
 	wb_buffer_release(&resolved);
+	wb_buffer_release(&rules);
 	wb_units_release(&units);
 	js_prepare_drop(prepared);
 	if (error != 0 && getenv("BROWSER_STACK") != NULL)
@@ -7496,7 +7612,8 @@ script_location_url(
 /*
  * Reads a parser-blocking script's bytes: the ones fetched before the document was parsed, or else at once.
  * The URL the response came from after its redirects goes to final_url (left empty when it is not known),
- * and its Content-Type to mime (empty for a local file or a data: URL).
+ * and its Content-Type to mime (empty for a local file or a data: URL).  rules are what each redirect of a fetch made
+ * now is asked of; a refused one is EPERM, with the URL it was going to in final_url.
  * When the script was prepared ahead from the bytes fetched, it goes to prepared (NULL otherwise), which
  * the caller lets go whatever this returns, and bytes stay empty.
  * A response whose status is not ok is EINVAL.
@@ -7504,8 +7621,9 @@ script_location_url(
 static int
 script_fetch_file(
 	struct page *page,
-	const struct dom_element *element,
+	struct dom_element *element,
 	const char *href,
+	const char *rules,
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url,
 	struct wb_buffer *mime,
@@ -7590,7 +7708,7 @@ script_fetch_file(
 	wb_buffer_release(&location);
 
 	/* Any other (a local file, or one the scan did not find) is read now: a web one through the loader, waited for. */
-	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, final_url, mime, &status);
+	error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, rules, bytes, final_url, mime, &status);
 	if (error != 0)
 		return error;
 	if (status < 200 || status > 299)
@@ -7640,10 +7758,10 @@ script_prefetched_find(
 	size_t index;
 	int same;
 
-	/* Each script fetched ahead, by its location and mode. */
+	/* Each script fetched ahead, by its location and mode; one a redirect's rules stopped is not there, so the tag fetches it itself. */
 	for (index = 0; index < page->prefetched.count; index++) {
 		entry = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
-		if (entry->preload || entry->cors != cors)
+		if (entry->preload || entry->cors != cors || entry->error == EPERM)
 			continue;
 		same = strcmp(entry->location, location);
 		if (same == 0)

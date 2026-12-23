@@ -1167,6 +1167,7 @@ enum bind_csp_kind {
  * What one check asks about: the kind of action, its URL (absolute, UTF-8; NULL for an inline source and for eval),
  * whether the URL is the end of a redirect (its path is not compared then), the inline text (UTF-16) whose hash a
  * policy may name, and the element that asks (its nonce, whether the parser made it, the target of the event), or NULL.
+ * asked is the URL a redirected request was made for, which a violation's blockedURI shows (NULL: url is).
  */
 struct bind_csp_request {
 	enum bind_csp_kind kind;
@@ -1175,6 +1176,7 @@ struct bind_csp_request {
 	const uint16_t *text;
 	size_t text_length;
 	struct dom_element *element;
+	const char *asked;
 };
 
 struct net_url;
@@ -1196,6 +1198,10 @@ int bind_csp_list_matches(const char *list, size_t length, const struct net_url 
 int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
 /* Whether rules refuse a redirect's next URL; reads only its arguments, so it may run on the network thread. */
 int bind_csp_hop_refused(const char *rules, const struct net_url *next);
+/* The rules the redirects of a script are asked of; element is the script element (NULL: an import, which no nonce lets in). */
+int bind_csp_script_rules(struct bind_window *window, struct dom_element *element, struct wb_buffer *out);
+/* Judges the URL a script's redirects reached (or were refused at) by the rules it was asked for with, and tells of the violations. */
+int bind_csp_script_redirected(struct bind_window *window, struct dom_element *element, const char *rules, const char *asked, const char *reached, int *refused);
 /* The rules a form's send to a URL carries for its redirects (nothing is added when no policy has a form-action). */
 int bind_csp_form_rules(const struct bind_window *window, const char *url, struct wb_buffer *out);
 /* Writes the console's line of a form's redirect that was not followed when the window that sent the form cannot be told. */
