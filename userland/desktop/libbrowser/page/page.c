@@ -47,8 +47,8 @@
 /* The physical memory above which a page's heap takes the larger young pool. */
 #define PAGE_YOUNG_LARGE_MEMORY	((uint64_t)2U * 1024U * 1024U * 1024U)
 
-/* How many times more a layout is made at most for the query containers' sizes. */
-#define PAGE_CONTAINER_PASSES	2
+/* How many times more a layout is made at most for the query containers' sizes (nested containers settle one level a time). */
+#define PAGE_CONTAINER_PASSES	8
 
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
@@ -2445,7 +2445,8 @@ page_layout_work(
 	/*
 	 * A query container the old layout did not have (the first layout), or
 	 * one this layout gave another size than the styles used: the page is
-	 * laid out again with the sizes it has now (twice more at most).  When
+	 * laid out again with the sizes it has now, until they stand
+	 * (PAGE_CONTAINER_PASSES times more at most).  When
 	 * the styles were made current first and there is a tree to take boxes
 	 * from, only the styles made with another size are computed again, and
 	 * the boxes of the others are taken from this layout; otherwise, or when

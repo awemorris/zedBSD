@@ -898,13 +898,13 @@ struct cascade_container_use {
  * sheets change, and forgets the styles when the viewport changes; an
  * element's parent style is the same whenever the engine computes it (the
  * layout and the style dump walk the tree alike).  contained tells whether
- * computing it met a query container.
+ * computing it asked for a query container, one found or none.
  */
 struct cascade_cached {
 	struct dom_element *element;
 	struct css_style *style;
 	int contained;
-	/* The size of the query container it was made with (css_cascade_record; below 0: none that was known). */
+	/* The size of the query container it was made with (css_cascade_record; below 0: none, or none that was known). */
 	float contained_width;
 	float contained_height;
 	/* The style took a value of the parent's that only an explicit inherit passes on (css_cascade_record). */
@@ -2738,7 +2738,7 @@ css_engine_container_lookups_clear(
 }
 
 /*
- * Tells whether the style css_engine_compute gave last met a query
+ * Tells whether the style css_engine_compute gave last asked for a query
  * container when it was computed (a kept style tells what it met then).
  */
 int
@@ -11675,6 +11675,10 @@ cascade_container(
 		/* The container is found. */
 		return;
 	}
+
+	/* None now: the style still depends on it, as an ancestor may become one. */
+	if (engine->work.record != NULL)
+		engine->container_lookups++;
 }
 
 /*
@@ -11726,6 +11730,10 @@ cascade_container_holds(
 		env.scripting = engine->scripting;
 		return css_media_matches(conditions, &env);
 	}
+
+	/* No container now: the style still depends on it, as an ancestor may become one. */
+	if (engine->work.record != NULL)
+		engine->container_lookups++;
 	return 0;
 }
 
