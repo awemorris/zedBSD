@@ -7,6 +7,7 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 AR_SOURCES := \
 	userland/base/ar/main.c \
+	userland/base/cc/lib/zc_args.c \
 	userland/base/common/archive.c \
 	userland/base/common/archive_index.c \
 	userland/base/common/elf_symbols.c

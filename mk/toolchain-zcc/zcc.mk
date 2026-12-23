@@ -56,7 +56,7 @@ $(ZCC_DIR)/.cc-stamp: $(if $(ZCC_CC_MISSING),zcc-force) $(ZCC_CC_SOURCES) $(REPO
 # userland/base/<tool>/Makefile.
 ZCC_HOST_TOOLS := ar ranlib nm readelf strip objcopy objdump
 
-ZCC_HOST_SRCS_ar := userland/base/ar/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c
+ZCC_HOST_SRCS_ar := userland/base/ar/main.c userland/base/cc/lib/zc_args.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c
 ZCC_HOST_SRCS_ranlib := userland/base/ranlib/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c
 ZCC_HOST_SRCS_nm := userland/base/nm/main.c userland/base/common/archive.c userland/base/common/elf_symbols.c
 ZCC_HOST_SRCS_readelf := userland/base/readelf/main.c userland/base/readelf/names.c userland/base/common/elf_file.c

@@ -32,7 +32,12 @@ One package builds nine programs, all installed in `/usr/bin`.
 The `c17` program is the POSIX utility of that name; the others for later and
 earlier revisions are conveniences with the same shape. The six driver
 programs differ only in their `main`, which names the defaults to apply
-(`driver/ccd_c89.c` and its siblings).
+(`driver/ccd_c89.c` and its siblings). An argument `@file` of a driver
+program, and of `ar`, is replaced by the arguments written in the file, by
+the rules of GCC's response files; `cpp`, `as` and `ld` take no such
+arguments. When the file cannot be opened the argument stays an operand, and an
+operand that names no file is an error even in a command that would not use it
+(`cc -c @missing`), so that a build notices a response file that was not made.
 
 `cc` does not start `cpp`, `as` or `ld`. It calls their code as libraries in
 its own process, and the text and the objects it passes between the stages
@@ -49,6 +54,13 @@ The separate `cpp`, `as` and `ld` are thin `main` functions over the same
 code, so that the preprocessor, the assembler and the linker can be used and
 tested by themselves, and so that a build system that expects them finds
 them.
+
+`cc -v` writes the link as a command line of `ld`. The driver builds that line
+together with the options and the inputs it hands to the linker, word by word,
+so the line is the link that is done: the words of `-Wl,` and `-Xlinker` stand
+in it where they stood among the operands, and `ld` makes the same output from
+it. Only an object that was compiled in the same command has no file to name;
+it is written `<memory:name>`.
 
 ## Structure
 
@@ -67,7 +79,7 @@ them.
 
 | Directory | Responsibility |
 | --- | --- |
-| `lib/` | Shared by every part: memory and string buffers, diagnostics with source positions, file access, multi-precision integers and the software floating-point formats used to fold constants, the table of targets (`zc_target.c`), the ELF definitions, and the object model that the assembler writes and the linker reads (sections, symbols, relocations) with its ELF reader and writer. |
+| `lib/` | Shared by every part: memory and string buffers, diagnostics with source positions, file access, the response files of a command line (`@file` arguments, `zc_args.c`, which uses nothing else of the library so that the `ar` command builds it too), multi-precision integers and the software floating-point formats used to fold constants, the table of targets (`zc_target.c`), the ELF definitions, and the object model that the assembler writes and the linker reads (sections, symbols, relocations) with its ELF reader and writer. |
 | `cpp/` | The preprocessor: translation phases 1 to 4 of the C standard (lexing, directives, macro expansion, `#if` expressions). The front end pulls one preprocessed token at a time; `cc -E` and `cpp` write the same tokens as text. |
 | `fe/` | The front end: tokens, types and their layout, scopes, the syntax tree, type checking, constant expressions, initializers and the translation of each function to IR. It reads the sizes and alignments of the types from the target table, and it reports extensions and warnings. |
 | `ir/` | The intermediate representation, its verifier, a text form, an interpreter and the optimization passes. It does not depend on the target, except for the properties the target table gives. |
@@ -370,6 +382,9 @@ written for GCC and clang often use:
   whose magnitude fits 64 bits (before C23 every enumerator has to fit `int`),
   and a `case` label is converted to the type of the controlling expression,
   with a warning when no 64-bit type holds it;
+- `__real__` and `__imag__`, the imaginary constants (`2.0i`), and `~` on a
+  complex number, which gives its conjugate. There are no complex integer
+  types;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
   `used`, `noreturn`, `alias`, `constructor`, `destructor`, and on i386
@@ -593,6 +608,11 @@ for the points that concern a user of the compiler.
 - There is one level of optimization, and the options that name more
   (`-O2`, `-O3`, `-Os`) select that level. `-fopenmp` has no effect on the
   code, and the OpenMP directives are not translated.
+- There is no link-time optimization. `-flto` gives a warning and ordinary
+  objects, which link as they are: a program that asks for it can be built,
+  while a build system that tries the option (CMake reads the text of the
+  warning, others add `-Werror` or test with it) is told that it is not there.
+  `-fno-lto` is accepted silently.
 - The words that begin with `-f` or `-W` and are not options of `cc` are
   accepted without being checked, so that a misspelled one is not reported.
 - `-march=`, `-mcpu=` and `-mtune=` do not change the code of the 64-bit
