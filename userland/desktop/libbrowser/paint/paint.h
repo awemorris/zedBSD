@@ -422,9 +422,9 @@ struct paint_scene {
 	/* Whether its list has frame items (PAINT_FRAME) for a drawing to resolve. */
 	int framed;
 	/*
-	 * Whether it was made of another with its frames painted anew, the maps of some groups given again, or both
-	 * (paint_scene_reframe): its items are not as many as its base's (the scene made of the list), and the scenes renewed
-	 * from it share it in place of that one.
+	 * Whether it was made of another with its frames painted anew, the maps of some groups given again, runs of its
+	 * list painted again, or more than one of these (paint_scene_reframe): its items are not those of its base (the
+	 * scene made of the list), and the scenes renewed from it share it in place of that one.
 	 */
 	int reframed;
 	/* How many scenes made of others so lead from its base to it (0: made of a list). */
@@ -448,6 +448,12 @@ struct paint_scene {
 	 */
 	struct paint_item *spare;
 	size_t count;
+	/*
+	 * The runs painted again that its items point into (struct paint_region *, held): those of the scene it was made
+	 * of that its own items still use, and those painted for it, which start at repainted.
+	 */
+	struct wb_vector regions;
+	size_t repainted;
 };
 
 /*
@@ -670,7 +676,13 @@ void paint_regions_settle(const struct paint_list *list, const struct wb_vector 
 void paint_region_release(struct paint_region *region);
 int paint_scene_make(struct paint_list *list, const struct text_system *text, struct paint_scene **out);
 int paint_scene_renew(const struct paint_scene *old, const struct text_system *text, struct paint_scene **out);
-int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames, const struct layout_box *const *boxes, size_t box_count, struct paint_scene **out);
+int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames,
+    const struct layout_box *const *boxes, size_t box_count, const struct wb_vector *regions, struct paint_scene **out);
+/*
+ * The list a scene and those it was made of were first made of: its cuts and slots are those of the page's list.  Its
+ * items may be gone (items.count 0) when no one draws that scene any longer: ask only for the cuts and the slots.
+ */
+const struct paint_list *paint_scene_root(const struct paint_scene *scene);
 int paint_list_remap(struct paint_list *list, const struct layout_box *const *boxes, size_t count);
 size_t paint_frame_count(const struct paint_frame_slot *slot, const struct paint_frame *frame);
 int paint_frame_items(struct wb_vector *items, const struct paint_frame_slot *slot, const struct paint_frame *frame);

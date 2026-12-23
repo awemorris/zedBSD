@@ -5061,6 +5061,7 @@ page_reframe_work(
 	const struct paint_frame_slot *slot;
 	struct paint_frame **frames;
 	struct page *page;
+	struct wb_vector regions;
 	size_t count;
 	size_t index;
 	enum page_cache_mode mode;
@@ -5068,6 +5069,7 @@ page_reframe_work(
 	int error;
 
 	args = argument;
+	wb_vector_init(&regions, sizeof(struct paint_region *));
 	page = args->page;
 	count = args->old->list.slots.count;
 	if (count == 0 && page->paint_turned_count == 0)
@@ -5112,7 +5114,7 @@ page_reframe_work(
 
 	/* The scene with the new paintings and maps (the scene holds what it keeps). */
 	if (error == 0 && (changed || page->paint_turned_count != 0))
-		error = paint_scene_reframe(args->old, &page->text, frames, page->paint_turned, page->paint_turned_count, &args->made);
+		error = paint_scene_reframe(args->old, &page->text, frames, page->paint_turned, page->paint_turned_count, &regions, &args->made);
 	for (index = 0; index < count; index++)
 		paint_frame_release(frames[index]);
 	free(frames);
