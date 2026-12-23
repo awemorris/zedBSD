@@ -4961,6 +4961,7 @@ remote_input(
 	int canceled;
 	int clicked;
 	int order;
+	int slid;
 
 	/* The page's document's place of the pointer. */
 	page = remote->own;
@@ -4985,6 +4986,11 @@ remote_input(
 			(void)page_pointer_touch(page, entry->touch, entry->contact, &pointer, &actions);
 			return;
 		}
+
+		/* The tap of a finger that had a slider was the slider's alone. */
+		slid = page_pointer_slid(page, entry->contact);
+		if (slid && pointer.button == BROWSER_BUTTON_PRIMARY)
+			return;
 		canceled = 0;
 		pointer.contact = entry->contact;
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {

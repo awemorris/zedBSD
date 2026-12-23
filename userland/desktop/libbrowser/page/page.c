@@ -515,6 +515,7 @@ page_trace(
 		page_trace_slot(heap, (struct vm_cell **)&pointer->down);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->click);
 		page_trace_slot(heap, (struct vm_cell **)&pointer->link);
+		page_trace_slot(heap, (struct vm_cell **)&pointer->slider);
 		for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++)
 			page_trace_slot(heap, (struct vm_cell **)&pointer->over_chain[chain]);
 	}
@@ -2528,29 +2529,44 @@ page_restyle_work(
 }
 
 /*
- * Tells whether the boxes of the page's layout have a touch-action other than auto (page->touch_actions_used), which
- * the shell that moves the page for the finger asks to know whether it must wait for the page's answer.  The walk
- * goes down to the depth the layout builds to and keeps the siblings it has yet to visit on a stack of that size.
- * The documents of iframes are not in it.
+ * Tells whether the boxes of the page's layout, or of the iframes it shows, have a touch-action other than auto or are
+ * sliders' (page->touch_actions_used), which the shell that moves the page for the finger asks to know whether it must
+ * wait for the page's answer.
  */
 static void
 page_touch_actions_scan(
 	struct page *page)
 {
+	int used;
+
+	/* The page's own boxes, then the iframes' as they were laid out last. */
+	used = page_touch_actions_find(&page->layout);
+	if (!used)
+		used = page_frames_touch_actions(page);
+	page->touch_actions_used = used;
+}
+
+/*
+ * Tells whether a box of a layout has a touch-action other than auto, or is a slider's (which keeps the fingers that go
+ * along it).  The walk goes down to the depth the layout builds to and keeps the siblings it has yet to visit on a
+ * stack of that size.
+ */
+int
+page_touch_actions_find(
+	const struct layout_tree *tree)
+{
 	const struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
 	const struct layout_box *box;
 	unsigned depth;
-	int used;
 
 	/* Each box, children first, then the next of its parent's. */
-	used = 0;
 	depth = 0;
-	box = page->layout.root;
-	while (box != NULL && !used) {
-		if (box->style != NULL && box->style->touch_action != 0U) {
-			used = 1;
-			break;
-		}
+	box = tree->root;
+	while (box != NULL) {
+		if (box->style != NULL && box->style->touch_action != 0U)
+			return 1;
+		if (box->control == DOM_CONTROL_RANGE)
+			return 1;
 		if (box->first_child != NULL && depth < LAYOUT_DEPTH_MAX) {
 			pending[depth++] = box->next;
 			box = box->first_child;
@@ -2560,7 +2576,9 @@ page_touch_actions_scan(
 		while (box == NULL && depth > 0)
 			box = pending[--depth];
 	}
-	page->touch_actions_used = used;
+
+	/* None has. */
+	return 0;
 }
 
 /*

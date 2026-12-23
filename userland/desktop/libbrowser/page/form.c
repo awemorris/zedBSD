@@ -24,7 +24,9 @@
  * A slider (input type=range) takes the value under a press of the main
  * button and follows its drag, and the arrows, Page Up, Page Down, Home
  * and End move it while it has the focus; each new value fires input, and
- * change fires after a key and when the press is let go.
+ * change fires after a key and when the press is let go.  A finger does the
+ * same once it goes along the slider; one that goes across it is the page's
+ * scroll (page_touch_action).
  *
  * An input method (ws090-p025) composes text at the caret of a text field
  * or a textarea (not a password field): the text being composed is shown
@@ -47,6 +49,10 @@
 
 /* How near the top or the bottom of a list box the pointer of a drag scrolls it, and how far past the pointer it shows (pixels). */
 #define FORM_LIST_BELT 20
+
+/* How far a finger on a slider goes before its way is known and the value follows it (CSS pixels, as far as the gestures' own slop), and how far apart the points are that tell how a slider lies on the screen (pixels). */
+#define FORM_RANGE_SLOP 8
+#define FORM_RANGE_PROBE 64
 
 /* The editing a key asks of a text control. */
 enum form_edit {
@@ -149,6 +155,8 @@ static int form_line_at(struct text_system *text, const struct css_style *style,
 static void form_textarea_reveal(struct page *page, struct dom_element *element);
 static int form_range_move_of(struct page *page, const struct dom_element *element, const char *key);
 static int form_range_step(struct page *page, struct dom_element *element, int move, int *changed);
+static int form_range_ready(struct page *page, const struct dom_element *element);
+static int form_range_upright(struct page *page, const struct dom_element *element, int x, int y);
 static int form_range_point(struct page *page, struct dom_element *element, const struct page_pointer *pointer, int pressed);
 static int form_range_value(struct dom_element *element, struct wb_units *units, double *value);
 static int form_range_set(struct page *page, struct dom_element *element, double value, int *changed);
@@ -3278,43 +3286,13 @@ int
 page_range_held(
 	struct page *page)
 {
-	struct dom_element *element;
-	struct layout_tree *tree;
-	const struct layout_box *box;
-	layout_unit left;
-	layout_unit top;
-	int connected;
-	int disabled;
-	int placed;
-	int kind;
+	int ready;
 
-	/* A slider in its document. */
-	element = page->range_pressed;
-	if (element == NULL)
+	/* The slider pressed. */
+	if (page->range_pressed == NULL)
 		return 0;
-	connected = dom_is_connected(&element->node);
-	if (!connected)
-		return 0;
-	kind = dom_control_kind(element);
-	if (kind != DOM_CONTROL_RANGE)
-		return 0;
-
-	/* That takes input. */
-	disabled = dom_element_disabled(element);
-	if (disabled)
-		return 0;
-
-	/* With a box in the page as it is now. */
-	(void)page_layout_current(page);
-	placed = page_frame_tree(page, element->node.document, &tree, &left, &top);
-	if (!placed)
-		return 0;
-	box = layout_box_of(tree, &element->node);
-	if (box == NULL)
-		return 0;
-
-	/* Succeeded: the drag goes on. */
-	return 1;
+	ready = form_range_ready(page, page->range_pressed);
+	return ready;
 }
 
 /*
@@ -3358,6 +3336,166 @@ page_range_release(
 
 	/* Succeeded: the press is over. */
 	return 0;
+}
+
+/*
+ * What a finger does after its pointerdown on the element its pointer keeps as a slider (state->slider): one that is a
+ * slider, which no other finger has, is the finger's until it is lifted, and takes the value under it, even on the
+ * thumb; any other is not the finger's.
+ */
+int
+page_range_touch_down(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *pointer)
+{
+	struct dom_element *element;
+	size_t index;
+	int ready;
+	int error;
+
+	/* An enabled slider, as the listeners left it. */
+	element = state->slider;
+	ready = element->node.type == DOM_ELEMENT;
+	if (ready)
+		ready = form_range_ready(page, element);
+
+	/* That no other finger has. */
+	for (index = 1; index < PAGE_POINTERS_MAX; index++) {
+		if (&page->pointers[index] != state && page->pointers[index].used && page->pointers[index].slider == element)
+			ready = 0;
+	}
+	if (!ready) {
+		state->slider = NULL;
+		return 0;
+	}
+
+	/* The finger's from now on, which has gone nowhere yet. */
+	state->slider_x = pointer->client_x;
+	state->slider_y = pointer->client_y;
+	state->slider_way = PAGE_SLIDE_NONE;
+
+	/* The value under it. */
+	error = form_range_point(page, element, pointer, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the finger has the slider. */
+	return 0;
+}
+
+/*
+ * The finger of a slider moved, after its pointermove: once it went far enough to tell its way, the value follows it
+ * when it went along the slider, and stays, for as long as the finger is down, when it went across.  A slider that was
+ * taken out or made something else is no longer the finger's; a disabled one, or one without a box, only does not move.
+ */
+int
+page_range_touch_move(
+	struct page *page,
+	struct page_pointer_state *state,
+	const struct page_pointer *pointer)
+{
+	struct dom_element *element;
+	int connected;
+	int upright;
+	int ready;
+	int down;
+	int far;
+	int kind;
+	int dx;
+	int dy;
+	int error;
+
+	/* The finger's slider, while it is one. */
+	element = state->slider;
+	if (element == NULL)
+		return 0;
+	connected = dom_is_connected(&element->node);
+	kind = dom_control_kind(element);
+	if (!connected || kind != DOM_CONTROL_RANGE) {
+		state->slider = NULL;
+		return 0;
+	}
+	ready = form_range_ready(page, element);
+	if (!ready)
+		return 0;
+
+	/* Its way: the longer of the two on the screen (along the slider when they are as long: the finger is the page's still, or it is taken away next). */
+	if (state->slider_way == PAGE_SLIDE_NONE) {
+		dx = abs(pointer->client_x - state->slider_x);
+		dy = abs(pointer->client_y - state->slider_y);
+		far = dx * dx + dy * dy >= FORM_RANGE_SLOP * FORM_RANGE_SLOP;
+		if (!far)
+			return 0;
+		upright = form_range_upright(page, element, pointer->x, pointer->y);
+		down = dy >= dx;
+		state->slider_way = PAGE_SLIDE_ACROSS;
+		if (upright == down || dx == dy)
+			state->slider_way = PAGE_SLIDE_ALONG;
+	}
+	if (state->slider_way != PAGE_SLIDE_ALONG)
+		return 0;
+
+	/* The value under it. */
+	error = form_range_point(page, element, pointer, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the slider followed the finger. */
+	return 0;
+}
+
+/* The finger of a slider is gone: change when the value is not the one from before it went down (not of a slider that is disabled now, taken out or something else). */
+int
+page_range_touch_up(
+	struct page *page,
+	struct page_pointer_state *state)
+{
+	struct dom_element *element;
+	int connected;
+	int disabled;
+	int kind;
+	int error;
+
+	/* The finger's slider, no longer its. */
+	element = state->slider;
+	state->slider = NULL;
+	if (element == NULL)
+		return 0;
+	connected = dom_is_connected(&element->node);
+	disabled = dom_element_disabled(element);
+	kind = dom_control_kind(element);
+	if (!connected || disabled || kind != DOM_CONTROL_RANGE)
+		return 0;
+
+	/* The listeners of change may take the element out, so it stays a root while they run. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+	error = page_edit_commit(page, element);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the finger let go of the slider. */
+	return 0;
+}
+
+/* Tells the pans a slider leaves to the browser (CSS_TOUCH_ALLOW_*) at a point of the page: the ones across it, as it lies on the screen. */
+unsigned
+page_range_pan(
+	struct page *page,
+	const struct dom_element *element,
+	int x,
+	int y)
+{
+	int upright;
+
+	/* A slider up the screen leaves the sideways ones, another the ones up and down. */
+	upright = form_range_upright(page, element, x, y);
+	if (upright)
+		return CSS_TOUCH_ALLOW_PAN_LEFT | CSS_TOUCH_ALLOW_PAN_RIGHT;
+	return CSS_TOUCH_ALLOW_PAN_UP | CSS_TOUCH_ALLOW_PAN_DOWN;
 }
 
 /*
@@ -3909,6 +4047,104 @@ form_range_step(
 
 	/* Succeeded: the key is carried out. */
 	return 0;
+}
+
+/* Tells whether an element is a slider that can be moved: in its document, enabled, and with a box in the page as it is now. */
+static int
+form_range_ready(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	int connected;
+	int disabled;
+	int placed;
+	int kind;
+
+	/* A slider in its document. */
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_RANGE)
+		return 0;
+
+	/* That takes input. */
+	disabled = dom_element_disabled(element);
+	if (disabled)
+		return 0;
+
+	/* With a box in the page as it is now. */
+	(void)page_layout_current(page);
+	placed = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL)
+		return 0;
+
+	/* Succeeded: it can be moved. */
+	return 1;
+}
+
+/*
+ * Tells whether a slider lies up and down the screen, at a point of the page: its writing mode says how it lies in its
+ * own box, and a point beside that one and a point below it, with the transforms undone, which way the screen's axes go
+ * there.  A slider without a box lies across.
+ */
+static int
+form_range_upright(
+	struct page *page,
+	const struct dom_element *element,
+	int x,
+	int y)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	layout_unit at_x[3];
+	layout_unit at_y[3];
+	double beside;
+	double below;
+	int placed;
+	int index;
+
+	/* The slider's box. */
+	placed = page_frame_tree_at(page, element->node.document, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || box->style == NULL)
+		return 0;
+
+	/* The point, one beside it and one below it, in the slider's own place (a box mapped to nothing has none). */
+	for (index = 0; index < 3; index++) {
+		at_x[index] = (layout_unit)x * LAYOUT_UNIT - left;
+		at_y[index] = (layout_unit)y * LAYOUT_UNIT - top;
+		if (index == 1)
+			at_x[index] += FORM_RANGE_PROBE * LAYOUT_UNIT;
+		if (index == 2)
+			at_y[index] += FORM_RANGE_PROBE * LAYOUT_UNIT;
+		placed = layout_point_into(box, &at_x[index], &at_y[index]);
+		if (!placed)
+			return 0;
+	}
+
+	/* How far each takes the value along the slider. */
+	if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		beside = fabs((double)at_x[1] - (double)at_x[0]);
+		below = fabs((double)at_x[2] - (double)at_x[0]);
+	} else {
+		beside = fabs((double)at_y[1] - (double)at_y[0]);
+		below = fabs((double)at_y[2] - (double)at_y[0]);
+	}
+
+	/* The one that takes it further is the way it lies. */
+	return below > beside;
 }
 
 /*

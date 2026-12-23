@@ -201,6 +201,29 @@ static int frame_load_remote(struct frame_load *load);
 static int frame_threads_walk(struct page *page, struct bind_window *window, int resume);
 static int frame_tree_walk(struct page *page, const struct dom_document *document, const layout_unit *point, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 
+/* Tells whether a document the page's iframes showed when they were laid out last has a touch-action other than auto, or a slider (page_touch_actions_find). */
+int
+page_frames_touch_actions(
+	const struct page *page)
+{
+	const struct frame_cache_entry *entry;
+	size_t index;
+	int used;
+
+	/* Each iframe's layout. */
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = frame_cache_at(page, index);
+		if (entry->frame == NULL || entry->frame->tree == NULL)
+			continue;
+		used = page_touch_actions_find(entry->frame->tree);
+		if (used)
+			return 1;
+	}
+
+	/* None has. */
+	return 0;
+}
+
 /*
  * Initializes the Page's empty child response task ownership.
  */
@@ -4063,6 +4086,10 @@ frame_make_held(
 	frame->refs = 1U;
 	tree->focused = page->window_focused ? page_focused_element(page) : NULL;
 	tree->range_pressed = page->range_pressed;
+
+	/* A touch-action or a slider in it is one the shell waits for the page's answer for. */
+	if (!page->touch_actions_used)
+		page->touch_actions_used = page_touch_actions_find(tree);
 	status = page_lend_paint(page, &frame->list, tree);
 
 	/* A script the lends let run may have taken the iframe out, or shown another document in it: it shows nothing then. */
