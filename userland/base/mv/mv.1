@@ -11,7 +11,7 @@ Rename each source to the target pathname, or into the target directory under it
 A slash after a name says that it is a directory.
 A file or a symbolic link written with a trailing slash is not moved, and
 \fBmv\fR reports "Not a directory"; this includes a symbolic link to a directory, such as a shell
-completes with a slash, so name the link without the slash to move it.
+completes with a slash, so name the link without the slash, or give \fB\-\-strip\-trailing\-slashes\fR, to move it.
 The directory the link leads to is left as it is, also when the destination is on another file system.
 A file is likewise not moved to a new name that ends in a slash.
 A directory can be written with a trailing slash, as the source and as its new name.
@@ -45,7 +45,7 @@ Move the sources into \fIdirectory\fR.
 Write each move.
 .TP
 \fB\-\-strip\-trailing\-slashes\fR
-Accepted and ignored: trailing slashes stay on the sources.
+Take the trailing slashes of each source away before it is moved. The target keeps its own.
 .SH ENVIRONMENT
 .TP
 POSIXLY_CORRECT

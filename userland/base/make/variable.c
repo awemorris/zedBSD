@@ -18,6 +18,13 @@
  * value a makefile may have replaced, those of the command line, and those
  * an export directive named.  SHELL is apart: a recipe gets the one make
  * was started with, unless an export directive named it.
+ *
+ * A private variable is seen where its own table is the first one looked
+ * at, and nowhere inside it: not by the prerequisites of a target, nor, for
+ * a global one, by any target.  A recipe has a private global one that make
+ * was started with all the same, with the value it had then: it is the
+ * variable of the makefile that is private, not the environment.  Those
+ * whose value make itself writes are not handled so.
  */
 
 #include "make.h"
@@ -29,13 +36,14 @@
 struct variable_set make_global_variables;
 
 /* The scope of the global variables alone. */
-const struct variable_scope make_global_scope = {&make_global_variables, NULL};
+const struct variable_scope make_global_scope = {&make_global_variables, NULL, 0};
 
 /*
  * Set by .EXPORT_ALL_VARIABLES and by an export without a name: every
  * variable that is not built in, with a valid name, goes to the environment
  * of the recipes, but for SHELL.  Those that make sets as a makefile would
- * go too: CURDIR, MAKEFILE_LIST, MAKEOVERRIDES and MFLAGS.
+ * go too: CURDIR, MAKEFILE_LIST, MAKEOVERRIDES and MFLAGS.  A private global
+ * one is not seen by a recipe, and so does not go.
  */
 static int export_all;
 
@@ -48,13 +56,22 @@ static const char *environment_shell;
  */
 static int shell_environments;
 
+/*
+ * Set once a variable is private, and never cleared: a target without
+ * variables of its own then needs an empty table, so that the one of what
+ * needed it is not its first.
+ */
+static int any_private;
+
 static unsigned hash_name(const char *name, size_t length);
 static struct variable *find_in_set(struct variable_set *set, const char *name, size_t length);
+static struct variable *lookup_scope(const struct variable_scope *scope, const char *name, size_t length, int inherited);
 static int origin_rank(enum variable_origin origin);
-static char **build_environment(const struct variable_scope *scope, const struct automatic *automatic, int plain);
+static char **build_environment(const struct variable_scope *scope, const struct automatic *automatic, int plain, const char *makeflags, int recipe);
+static int is_made_by_make(const char *name);
 static int is_exported(const struct variable_scope *scope, const struct variable *variable);
 static int is_valid_name(const char *name);
-static int add_environment_entry(struct buffer *entries, const struct variable *variable, const struct expansion *context, int plain);
+static int add_environment_entry(struct buffer *entries, const struct variable *variable, const struct expansion *context, int plain, const char *instead);
 static const char *plain_value(const struct variable *variable);
 static char *shell_value(const struct expansion *context, const char *command);
 
@@ -62,7 +79,7 @@ static char *shell_value(const struct expansion *context, const char *command);
  * Finds a variable by name in a scope, innermost table first; returns
  * NULL when no table has it.  A variable of the command line (or an
  * override) wins over a target's own of a lower origin, as GNU make
- * does.
+ * does.  A private one of an outer table is passed over.
  */
 struct variable *
 variable_lookup(
@@ -71,29 +88,12 @@ variable_lookup(
 	size_t length)
 {
 	struct variable *found;
-	struct variable *global;
 
-	/* Each table outward. */
-	for (;
-	     scope != NULL;
-	     scope = scope->parent) {
-		found = find_in_set(scope->set, name, length);
-		if (found == NULL)
-			continue;
+	/* The scope from its first table. */
+	found = lookup_scope(scope, name, length, 0);
 
-		/* A target's variable yields to the command line's. */
-		if (scope->set != &make_global_variables && found->origin < ORIGIN_COMMAND_LINE) {
-			global = find_in_set(&make_global_variables, name, length);
-			if (global != NULL && global->origin >= ORIGIN_COMMAND_LINE)
-				return global;
-		}
-
-		/* Succeeded: the target's variable. */
-		return found;
-	}
-
-	/* No table has it. */
-	return NULL;
+	/* Succeeded or not: what is seen there. */
+	return found;
 }
 
 /*
@@ -123,8 +123,8 @@ variable_lookup_outer(
 	if (scope == NULL)
 		return NULL;
 
-	/* Succeeded or not: the tables after it. */
-	found = variable_lookup(scope->parent, inner->name, length);
+	/* Succeeded or not: the tables after it, which inherit nothing private. */
+	found = lookup_scope(scope->parent, inner->name, length, 1);
 	return found;
 }
 
@@ -233,6 +233,50 @@ variable_set_export(
 	variable = find_in_set(set, name, length);
 	if (variable != NULL)
 		variable->export_state = export;
+}
+
+/*
+ * Marks a variable of a table as private, unless it is from an origin
+ * above that of the assignment that said so: an assignment that was
+ * ignored marks nothing.
+ */
+void
+variable_set_private(
+	struct variable_set *set,
+	const char *name,
+	enum variable_origin origin)
+{
+	struct variable *variable;
+	size_t length;
+	int old_rank;
+	int new_rank;
+
+	/* The variable of that table alone. */
+	length = strlen(name);
+	variable = find_in_set(set, name, length);
+	if (variable == NULL)
+		return;
+	old_rank = origin_rank(variable->origin);
+	new_rank = origin_rank(origin);
+	if (new_rank < old_rank)
+		return;
+
+	/* The mark stays, whatever is assigned later; the targets are to know there is one. */
+	variable->is_private = 1;
+	any_private = 1;
+}
+
+/* Reports whether any variable is private. */
+int
+variable_has_private(
+	void)
+{
+	/* One was, at the least. */
+	if (any_private)
+		return 1;
+
+	/* None. */
+	return 0;
 }
 
 /*
@@ -384,7 +428,7 @@ variable_environment(
 	char **environment;
 
 	/* All of them, expanded. */
-	environment = build_environment(scope, automatic, 0);
+	environment = build_environment(scope, automatic, 0, NULL, 1);
 
 	/* Succeeded. */
 	return environment;
@@ -396,11 +440,15 @@ variable_environment(
  * environment being built: it has the value make was started with there, as
  * in GNU make.  In the environment of a $(shell) that such a variable runs
  * nothing is expanded, so that several of them do not run each other over
- * and over.  The caller frees it with variable_free_environment().
+ * and over.  makeflags, when not NULL, is the value MAKEFLAGS has in this
+ * environment instead of its own; recipe is set for a $(shell) that runs once
+ * the makefiles are read.  The caller frees it with
+ * variable_free_environment().
  */
 char **
 variable_shell_environment(
-	void)
+	const char *makeflags,
+	int recipe)
 {
 	char **environment;
 	int plain;
@@ -412,7 +460,7 @@ variable_shell_environment(
 
 	/* The variables. */
 	shell_environments++;
-	environment = build_environment(&make_global_scope, NULL, plain);
+	environment = build_environment(&make_global_scope, NULL, plain, makeflags, recipe);
 	shell_environments--;
 
 	/* Succeeded. */
@@ -433,21 +481,50 @@ variable_in_shell_environment(
 }
 
 /*
+ * Starts expanding what the environment of a $(shell) needs, before that is
+ * built: as while it is built, a variable that needs itself has the value
+ * make was started with, and a $(shell) gets an environment with nothing
+ * expanded.  variable_shell_need_end() ends it.
+ */
+void
+variable_shell_need_begin(
+	void)
+{
+	/* One more that is for the needs of another. */
+	shell_environments++;
+}
+
+/* Ends what variable_shell_need_begin() started. */
+void
+variable_shell_need_end(
+	void)
+{
+	/* One fewer. */
+	shell_environments--;
+}
+
+/*
  * Builds an environment from the exported variables visible in a scope.
  * With plain set none is expanded: one that needs it has the value make was
- * started with, or is left out.
+ * started with, or is left out.  A makeflags that is not NULL is what
+ * MAKEFLAGS has there.  With recipe set the environment is for a recipe or
+ * a $(shell) of one: a private global variable that make was started with,
+ * and that no other of its name stands before, has there the value of then.
  */
 static char **
 build_environment(
 	const struct variable_scope *scope,
 	const struct automatic *automatic,
-	int plain)
+	int plain,
+	const char *makeflags,
+	int recipe)
 {
 	const struct variable_scope *table;
 	struct expansion context;
 	struct buffer entries;
 	struct variable *variable;
 	struct variable *visible;
+	const char *instead;
 	char **environment;
 	char *cursor;
 	size_t count;
@@ -458,6 +535,8 @@ build_environment(
 	int added;
 	int compare;
 	int has_shell;
+	int as_started;
+	int made;
 
 	/* Variables expand in the scope of the recipe. */
 	context.scope = scope;
@@ -474,12 +553,34 @@ build_environment(
 			for (variable = table->set->chains[chain]; variable != NULL; variable = variable->next) {
 				length = strlen(variable->name);
 				visible = variable_lookup(scope, variable->name, length);
-				if (visible != variable)
-					continue;
-				exported = is_exported(table, variable);
-				if (!exported)
-					continue;
-				added = add_environment_entry(&entries, variable, &context, plain);
+
+				/* A private global one that a recipe does not see, or must not see changed, goes as it was. */
+				as_started = 0;
+				if (recipe && table->set == &make_global_variables && variable->is_private && variable->environment != NULL) {
+					made = is_made_by_make(variable->name);
+					if (!made && (visible == NULL || visible == variable))
+						as_started = 1;
+				}
+
+				/* That one unless unexport names it; any other when it is the one seen and is exported. */
+				instead = NULL;
+				if (as_started) {
+					if (variable->export_state < 0)
+						continue;
+					instead = variable->environment;
+				} else {
+					if (visible != variable)
+						continue;
+					exported = is_exported(table, variable);
+					if (!exported)
+						continue;
+
+					/* MAKEFLAGS as the caller has it for this environment. */
+					compare = strcmp(variable->name, "MAKEFLAGS");
+					if (compare == 0)
+						instead = makeflags;
+				}
+				added = add_environment_entry(&entries, variable, &context, plain, instead);
 				if (!added)
 					continue;
 				count++;
@@ -625,6 +726,52 @@ find_in_set(
 	return NULL;
 }
 
+/*
+ * variable_lookup() from a table of a scope on; inherited is set when a
+ * target's or the global table stands before it, whose private variables
+ * of this one and of those outside it are then not seen.
+ */
+static struct variable *
+lookup_scope(
+	const struct variable_scope *scope,
+	const char *name,
+	size_t length,
+	int inherited)
+{
+	struct variable *found;
+	struct variable *global;
+	int hidden;
+
+	/* Each table outward. */
+	for (;
+	     scope != NULL;
+	     scope = scope->parent) {
+		found = find_in_set(scope->set, name, length);
+		hidden = 0;
+		if (found != NULL && inherited && found->is_private)
+			hidden = 1;
+
+		/* What is inside a table of a target or the global one inherits from it; a function's table is no level. */
+		if (!scope->of_function)
+			inherited = 1;
+		if (found == NULL || hidden)
+			continue;
+
+		/* A target's variable yields to the command line's, but not to a private one, which it does not inherit. */
+		if (scope->set != &make_global_variables && found->origin < ORIGIN_COMMAND_LINE) {
+			global = find_in_set(&make_global_variables, name, length);
+			if (global != NULL && global->origin >= ORIGIN_COMMAND_LINE && !global->is_private)
+				return global;
+		}
+
+		/* Succeeded: the target's variable. */
+		return found;
+	}
+
+	/* No table has it. */
+	return NULL;
+}
+
 /* Returns the precedence of an origin: a higher one is not replaced by a lower. */
 static int
 origin_rank(
@@ -663,7 +810,9 @@ is_exported(
 		same = find_in_set(scope->set, variable->name, length);
 		if (same == NULL)
 			continue;
-		if (state == 0)
+
+		/* One further out that is private is not inherited, nor what a directive said of it; where its name came from stays. */
+		if (state == 0 && (same == variable || !same->is_private))
 			state = same->export_state;
 		if (same->environment != NULL)
 			from_environment = 1;
@@ -694,6 +843,28 @@ is_exported(
 		return 1;
 
 	/* Anything else stays in make. */
+	return 0;
+}
+
+/* Reports whether make itself writes the value of a variable, whatever the environment had. */
+static int
+is_made_by_make(
+	const char *name)
+{
+	static const char *const names[] = {
+		"MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "MAKELEVEL", "CURDIR", "MAKEFILE_LIST"
+	};
+	size_t index;
+	int compare;
+
+	/* One of the names. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		compare = strcmp(name, names[index]);
+		if (compare == 0)
+			return 1;
+	}
+
+	/* Another variable. */
 	return 0;
 }
 
@@ -729,14 +900,16 @@ is_valid_name(
 
 /*
  * Appends NAME=value and a null for a variable, its value expanded, or as
- * plain_value() gives it with plain set.  Returns 0 when that gives none.
+ * plain_value() gives it with plain set, or instead when that is not NULL.
+ * Returns 0 when there is no value.
  */
 static int
 add_environment_entry(
 	struct buffer *entries,
 	const struct variable *variable,
 	const struct expansion *context,
-	int plain)
+	int plain,
+	const char *instead)
 {
 	char level[32];
 	const char *text;
@@ -744,11 +917,11 @@ add_environment_entry(
 	char *reference;
 	int compare;
 
-	/* What no makefile replaced goes as it came, and what is in the making as it was. */
-	text = NULL;
-	if (variable->origin == ORIGIN_ENVIRONMENT || variable->origin == ORIGIN_ENVIRONMENT_OVERRIDE) {
+	/* What the caller gives goes; what no makefile replaced goes as it came, and what is in the making as it was. */
+	text = instead;
+	if (text == NULL && (variable->origin == ORIGIN_ENVIRONMENT || variable->origin == ORIGIN_ENVIRONMENT_OVERRIDE)) {
 		text = variable->value;
-	} else if (plain || variable->expanding) {
+	} else if (text == NULL && (plain || variable->expanding)) {
 		text = plain_value(variable);
 		if (text == NULL)
 			return 0;

@@ -100,6 +100,7 @@ static int box_range_part(struct layout_tree *tree, struct css_engine *css, stru
 static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
+static int box_is_break(const struct layout_box *box);
 static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
 static int box_split_hoist(struct layout_tree *tree, struct layout_box *box);
@@ -187,6 +188,7 @@ box_tree_open(
 	tree->text = text;
 	tree->line_height_quirk = document->quirks != DOM_NO_QUIRKS;
 	tree->font_scope = document->font_scope;
+	tree->modal = dom_document_modal(document);
 	tree->font_memo = wb_arena_zalloc(&tree->arena, LAYOUT_FONT_MEMO * sizeof(*tree->font_memo));
 	tree->image_lookup = image_lookup;
 	tree->url_lookup = url_lookup;
@@ -2476,6 +2478,14 @@ layout_kind_of(
 	if (!root && !kind->out_of_flow && style->float_side != CSS_FLOAT_NONE) {
 		kind->kind = LAYOUT_BLOCK;
 		kind->floating = style->float_side;
+		kind->atomic = 0;
+	}
+
+	/* A line break or a break opportunity is content of the line it is in, whatever its display, position or float ask for. */
+	if (!root && element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_BR || element->tag == DOM_TAG_WBR)) {
+		kind->kind = element->tag == DOM_TAG_BR ? LAYOUT_LINE_BREAK : LAYOUT_INLINE;
+		kind->out_of_flow = 0;
+		kind->floating = CSS_FLOAT_NONE;
 		kind->atomic = 0;
 	}
 }
@@ -5790,7 +5800,8 @@ box_append(
 /*
  * Makes a flex container's children its items: each element
  * child a block-level box (an inline one, or an inline image, becomes a
- * block; a float stops floating), each run of text an anonymous block,
+ * block; a float stops floating), each run of text, line breaks and break
+ * opportunities an anonymous block,
  * and whitespace alone dropped.
  */
 static int
@@ -5803,6 +5814,7 @@ box_flex_items(
 	struct layout_box *anonymous;
 	struct css_style style;
 	int whitespace;
+	int breaks;
 
 	/* The children are laid out by the flex layout, not in lines. */
 	box->children_inline = 0;
@@ -5823,12 +5835,13 @@ box_flex_items(
 			continue;
 		}
 
-		/* An element's box is an item of its own, block-level whatever it was. */
-		if (child->kind != LAYOUT_TEXT) {
+		/* An element's box is an item of its own, block-level whatever it was; a line break or a break opportunity is text. */
+		breaks = box_is_break(child);
+		if (child->kind != LAYOUT_TEXT && !breaks) {
 			anonymous = NULL;
 			child->floating = CSS_FLOAT_NONE;
 			child->atomic = 0;
-			if (child->kind == LAYOUT_INLINE || child->kind == LAYOUT_REPLACED || child->kind == LAYOUT_LINE_BREAK)
+			if (child->kind == LAYOUT_INLINE || child->kind == LAYOUT_REPLACED)
 				child->kind = LAYOUT_BLOCK;
 			box_append(box, child);
 			child = next;
@@ -5875,6 +5888,22 @@ box_is_inline_level(
 
 	/* Blocks are block-level. */
 	return 0;
+}
+
+/* Tells whether a box is a line break's or a break opportunity's (a <br>'s or a <wbr>'s). */
+static int
+box_is_break(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* The line break has a kind of its own; the break opportunity is an inline box known by its element. */
+	if (box->kind == LAYOUT_LINE_BREAK)
+		return 1;
+	if (box->kind != LAYOUT_INLINE || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_WBR;
 }
 
 /* Tells whether a box is text of nothing but spaces, tabs and line feeds, whether or not they collapse. */

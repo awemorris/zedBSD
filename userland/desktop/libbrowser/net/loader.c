@@ -34,17 +34,19 @@
  * threads, a non-blocking connect
  * to each address in turn, the TLS handshake for https, the request sent,
  * and the response read until its framing (its length, its last chunk, or
- * the end of the connection) says it is complete.  The response is parsed
+ * the end of the connection) says it is complete, its interim responses
+ * taken out.  The response is parsed
  * as the synchronous fetch parses it (http.c); a redirect starts the
  * request again at its Location.  A request that makes no progress for
  * LOADER_TIMEOUT fails with ETIMEDOUT; a connection that stays silent for
  * LOADER_CONNECT_STEP gives way to the next address, if there is one.
  *
  * Connections are kept: a response that leaves its
- * connection open puts it in the loader's pool of idle connections, by
- * scheme, host and port, and the next request to the same place takes it
- * instead of connecting again (a kept connection the server has closed
- * meanwhile is replaced once by a new one).  At most LOADER_PER_HOST
+ * connection open, with nothing after its end, puts it in the loader's pool
+ * of idle connections, by scheme, host and port, and the next request to the
+ * same place takes it instead of connecting again (one the server has sent
+ * something on or closed while it was idle is closed instead; one it closes
+ * as the request goes out is replaced once by a new one).  At most LOADER_PER_HOST
  * connections to one place are open at a time; the requests past that wait
  * for one to end.  An idle connection is closed after LOADER_IDLE.
  *
@@ -144,6 +146,7 @@ static int loader_connected(struct net_request *request);
 static int loader_handshake(struct net_request *request);
 static int loader_send(struct net_request *request);
 static int loader_receive(struct net_request *request);
+static int loader_frame(struct net_request *request);
 static void loader_close(struct net_request *request);
 static void loader_watch(const struct net_request *request, int error);
 static void loader_retire(struct net_request *request);
@@ -159,6 +162,8 @@ static int loader_retry(struct net_request *request);
 static int loader_active(const struct net_loader *loader, const char *key);
 static size_t loader_connections(const struct net_loader *loader, const struct net_request *except);
 static void loader_keep(struct net_request *request);
+static int loader_idle_quiet(const struct loader_connection *kept);
+static void loader_idle_close(struct loader_connection *kept);
 static void loader_expire_idle(struct net_loader *loader, uint64_t now);
 static struct loader_entry *loader_cache_find(struct net_loader *loader, const char *url);
 static int64_t loader_cache_left(const struct loader_entry *entry, uint64_t now);
@@ -480,6 +485,7 @@ loader_start(
 	wb_buffer_init(&made->given_headers);
 	wb_buffer_init(&made->given_url);
 	wb_buffer_init(&made->given_bytes);
+	wb_buffer_init(&made->hop_stopped);
 	net_response_init(&made->response);
 
 	/* What a script added: the method, the header lines and the body, copied. */
@@ -501,6 +507,9 @@ loader_start(
 		if (send->origin != NULL)
 			made->origin = strdup(send->origin);
 		made->once = send->once;
+		made->hop_check = send->hop_check;
+		if (send->hop_rules != NULL)
+			made->hop_rules = strdup(send->hop_rules);
 		made->cookie_top_level = send->cookie_top_level;
 		made->mode = send->mode;
 		made->frame = send->frame;
@@ -518,7 +527,8 @@ loader_start(
 		/* A copy that could not be made fails the request. */
 		if ((send->method != NULL && made->method == NULL) || (send->headers != NULL && made->headers == NULL) || (send->referrer != NULL && made->referrer == NULL)
 		    || (send->cookie_site != NULL && made->cookie_site == NULL) || (send->cookie_initiator != NULL && made->cookie_initiator == NULL)
-		    || (send->origin != NULL && made->origin == NULL) || (send->body != NULL && send->body_length > 0 && made->body == NULL)) {
+		    || (send->origin != NULL && made->origin == NULL) || (send->body != NULL && send->body_length > 0 && made->body == NULL)
+		    || (send->hop_rules != NULL && made->hop_rules == NULL)) {
 			loader_free(made);
 			return ENOMEM;
 		}
@@ -676,6 +686,36 @@ net_request_urge(
 }
 
 /*
+ * Has a request end with ETIMEDOUT if it has not ended by a time of
+ * wb_os_monotonic_ns, whatever it is doing then; its callback is called as
+ * at any end.  From its client's thread, or one that cannot run beside it,
+ * before its callback.
+ */
+void
+net_request_expire(
+	struct net_request *request,
+	uint64_t when_ns)
+{
+	struct net_loader *loader;
+
+	/* Nothing to end: none, one called back already, or one cancelled. */
+	if (request == NULL || request->delivered || request->dropped)
+		return;
+
+	/* The network thread is told of the time, on its own clock. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	request->asked_expiry = when_ns / 1000000U;
+	loader->expiry_asked = 1;
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread wakes to take it. */
+	loader_poke(loader);
+}
+
+/*
  * Leaves a request out of its client's pending count, for one whose end
  * nothing waits for (net_loader_pending and net_loader_client_pending do
  * not tell it); its callback is called all the same.  From its client's
@@ -738,6 +778,21 @@ net_request_posted(
 
 	/* It posted. */
 	return 1;
+}
+
+/*
+ * Gives the URL of the redirect that a request's rules refused, valid in its callback; NULL when none did.
+ */
+const char *
+net_request_stopped(
+	const struct net_request *request)
+{
+	/* Nothing is kept until a hop is refused. */
+	if (request->hop_stopped.length == 0)
+		return NULL;
+
+	/* The refused URL. */
+	return wb_buffer_string(&request->hop_stopped);
 }
 
 /* Gives a request's response (its final URL, status, Content-Type and body), valid in its callback. */
@@ -1600,9 +1655,10 @@ loader_intake(
 	loader->incoming = NULL;
 	loader->incoming_last = NULL;
 
-	/* A new request may have been cancelled, or urged, already. */
+	/* A new request may have been cancelled, urged, or given its time, already. */
 	for (request = taken; request != NULL; request = request->queue_next) {
 		request->cancelled = request->asked_cancel;
+		request->expiry = request->asked_expiry;
 		if (request->asked_urge) {
 			request->speculative = 0;
 			request->background = 0;
@@ -1619,6 +1675,13 @@ loader_intake(
 			}
 		}
 		loader->urge_asked = 0;
+	}
+
+	/* The running requests given a time to end by. */
+	if (loader->expiry_asked) {
+		for (request = loader->requests; request != NULL; request = request->next)
+			request->expiry = request->asked_expiry;
+		loader->expiry_asked = 0;
 	}
 
 	/* The running requests whose cancel was asked. */
@@ -1719,6 +1782,15 @@ loader_tick(
 	loader_expire_idle(loader, now);
 	loader_h2_expire(loader, now);
 	loader_names_expire(loader, now);
+
+	/* The requests past the time they had to end by, whatever they are doing. */
+	for (request = loader->requests; request != NULL; request = request->next) {
+		if (request->cancelled || request->state == LOADER_ENDED || request->expiry == 0 || now < request->expiry)
+			continue;
+		if (request->link != NULL)
+			loader_h2_detach(request, 1);
+		loader_end(request, ETIMEDOUT);
+	}
 
 	/* The requests that made no progress in time. */
 	for (request = loader->requests; request != NULL; request = request->next) {
@@ -1954,6 +2026,8 @@ loader_timeout(
 	earliest = LOADER_NEVER;
 	now = loader_clock();
 	for (request = loader->requests; request != NULL; request = request->next) {
+		if (!request->cancelled && request->state != LOADER_ENDED && request->expiry != 0 && request->expiry < earliest)
+			earliest = request->expiry;
 		if (!request->cancelled && request->state == LOADER_WAITING && request->awaits != NULL) {
 			if (loader_follow_over(request, now, &until))
 				return 0;
@@ -2033,6 +2107,7 @@ loader_begin(
 	int error;
 	int port;
 	int held;
+	int quiet;
 
 	/* Whether the request held something of its place as it comes here (after a redirect or a retry; not new, nor after a wait). */
 	held = request->key[0] != '\0' && request->state != LOADER_WAITING;
@@ -2203,19 +2278,29 @@ loader_begin(
 	if (!request->retried && !request->once && request->offer == NET_TLS_OFFER_H1)
 		pooled = 1;
 
-	/* A kept connection to the place, when there is one; none kept too long. */
+	/* A kept connection to the place, when there is one that is still quiet; none kept too long. */
 	loader_expire_idle(loader, now);
-	for (link = &loader->idle; *link != NULL && pooled; link = &(*link)->next) {
-		error = strcmp((*link)->key, request->key);
-		if (error == 0)
+	kept = NULL;
+	link = &loader->idle;
+	while (pooled && *link != NULL) {
+		differs = strcmp((*link)->key, request->key);
+		if (differs != 0) {
+			link = &(*link)->next;
+			continue;
+		}
+
+		/* Taken out of the pool; one that has something to say (or has closed) is closed, and the next looked at. */
+		kept = *link;
+		*link = kept->next;
+		quiet = loader_idle_quiet(kept);
+		if (quiet)
 			break;
+		loader_idle_close(kept);
+		kept = NULL;
 	}
 
 	/* One is there: the request takes it. */
-	if (pooled && *link != NULL) {
-		/* Taken out of the pool. */
-		kept = *link;
-		*link = kept->next;
+	if (kept != NULL) {
 		request->socket = kept->socket;
 		request->tls = kept->tls;
 		request->reused = 1;
@@ -2336,8 +2421,11 @@ loader_replay(
 	if (error != 0)
 		return error;
 
-	/* The request has no connection of its own, and the response is whole. */
+	/* The recording goes through the framing as a received response does: one recorded cut short is cut short. */
 	net_http_framing_init(&request->framing);
+	error = loader_frame(request);
+	if (error != 0)
+		return error;
 	request->timing.first_byte_us = request->timing.begun_us;
 
 	/* The response is finished as one read from a connection; a redirect has been answered by its own replay. */
@@ -2908,7 +2996,7 @@ loader_receive(
 	}
 
 	/* A kept connection closed before anything of the response came is replaced once. */
-	if (received == 0 && request->reused && request->raw.length == 0) {
+	if (received == 0 && request->reused && request->raw.length == 0 && request->interim_bytes == 0) {
 		error = loader_retry(request);
 		return error;
 	}
@@ -2932,15 +3020,20 @@ loader_receive(
 	wb_stats_add(WB_STAT_NET_RAW_BYTES, (int64_t)received);
 	request->step_bytes += received;
 
-	/* A response its framing says is complete ends here, its connection kept when it may be. */
+	/* A response its framing says is complete, or cannot be, ends here, its connection kept when it may be. */
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
 	headed = request->framing.headers_done;
-	net_http_framing_update(&request->framing, request->raw.data, request->raw.length);
+	error = loader_frame(request);
+	if (error != 0)
+		return error;
 
-	/* The header lines, once whole, tell those waiting for the answer whether they may take it. */
-	if (!headed && request->framing.headers_done)
+	/*
+	 * The header lines, once whole, tell those waiting for the answer whether they may take it; lines that contradict
+	 * each other say nothing, and their cookies are not kept.
+	 */
+	if (!headed && request->framing.headers_done && !request->framing.conflict)
 		loader_heard(request, request->raw.data, request->framing.body_start);
-	if (request->framing.done) {
+	if (request->framing.done || request->framing.conflict || request->framing.chunks.state == NET_HTTP_CHUNK_MALFORMED) {
 		error = loader_finish(request);
 		return error;
 	}
@@ -2960,9 +3053,41 @@ loader_receive(
 	return 0;
 }
 
+/* Walks what has come of a request's response (net_http_frame), an answer to HEAD ending with its header lines. */
+static int
+loader_frame(
+	struct net_request *request)
+{
+	int headless;
+	int differs;
+	int error;
+
+	/* The request's method says whether the answer has a body. */
+	headless = 0;
+	if (request->method != NULL) {
+		differs = strcmp(request->method, "HEAD");
+		if (differs == 0)
+			headless = 1;
+	}
+
+	/* The interim responses go, and the framing walks the rest. */
+	error = net_http_frame(&request->framing, &request->raw, &request->interim_bytes, headless);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the framing says how far the response goes. */
+	return 0;
+}
+
 /*
  * Finishes a response read to its end: parsed, it either ends the request
  * or, as a redirect with a Location, starts it again there.
+ *
+ * A response whose connection ended before the last byte its length or its
+ * chunks tell of, or whose chunks are malformed, ends the request with
+ * ECONNABORTED, but for a document and for media, which are shown and played
+ * as far as they came.  One whose header lines never ended or contradict each
+ * other ends it with EPROTO, unparsed.  None of these is kept.
  */
 int
 loader_finish(
@@ -2987,10 +3112,19 @@ loader_finish(
 	int is_web;
 	int post;
 	int cache_control;
+	int ended;
+	int refused;
 	int error;
 
-	/* The connection goes back to the pool when the response left it open, else it is closed. */
-	if (request->framing.done && request->framing.keep_alive)
+	/* Whether it came whole, was cut short, or cannot be believed (a stream of HTTP/2 has no framing here, and ends with its own error). */
+	ended = net_http_framing_ended(&request->framing);
+
+	/*
+	 * The connection goes back to the pool when a whole response left it open and nothing came after it, else it is
+	 * closed (a replay has none).
+	 */
+	if (ended == NET_HTTP_ENDED_WHOLE && request->framing.done && request->framing.keep_alive &&
+	    request->raw.length == request->framing.body_end && request->socket != WB_OS_SOCKET_NONE)
 		loader_keep(request);
 	loader_close(request);
 
@@ -3012,6 +3146,14 @@ loader_finish(
 		error = net_url_serialize(&request->url, 0, &url_text);
 		if (error == 0)
 			number = net_record_exchange(request->method, wb_buffer_string(&url_text), request->body, request->body_length, &request->raw);
+	}
+
+	/* A response that cannot be believed is not parsed, and no cookie of it is kept. */
+	if (ended == NET_HTTP_ENDED_REFUSED) {
+		wb_buffer_clear(&request->raw);
+		wb_buffer_release(&url_text);
+		wb_buffer_release(&location);
+		return EPROTO;
 	}
 
 	/* The response, parsed from its bytes (its cookies kept, unless they were as its header lines came). */
@@ -3093,6 +3235,16 @@ loader_finish(
 		if (error != 0)
 			return error;
 		loader_cache_invalidate(request);
+
+		/* A body that is not whole is not kept, and only a document or media is of use without its end. */
+		if (ended == NET_HTTP_ENDED_SHORT) {
+			if (request->kind != NET_FETCH_DOCUMENT && request->kind != NET_FETCH_MEDIA)
+				error = ECONNABORTED;
+			loader_end(request, error);
+			return 0;
+		}
+
+		/* The whole response, kept when it may be. */
 		loader_cache_store(request);
 		loader_end(request, 0);
 		return 0;
@@ -3116,6 +3268,21 @@ loader_finish(
 	if (!is_web) {
 		net_url_release(&next);
 		return EPROTONOSUPPORT;
+	}
+
+	/*
+	 * The next URL is asked of the request's rules before anything goes to it.  A refused one ends the request as a
+	 * failure, and its URL is kept for the caller that asks (net_request_stopped).
+	 */
+	refused = 0;
+	if (request->hop_check != NULL && request->hop_rules != NULL)
+		refused = request->hop_check(request->hop_rules, &next);
+	if (refused) {
+		error = net_url_serialize(&next, 0, &request->hop_stopped);
+		net_url_release(&next);
+		if (error != 0)
+			return error;
+		return EPERM;
 	}
 
 	/* A 303, or a 301 or 302 of a POST, is asked again with GET and no body; the others keep their method. */
@@ -3733,7 +3900,9 @@ loader_free(
 	wb_buffer_release(&request->given_headers);
 	wb_buffer_release(&request->given_url);
 	wb_buffer_release(&request->given_bytes);
+	wb_buffer_release(&request->hop_stopped);
 	net_response_release(&request->response);
+	free(request->hop_rules);
 	free(request->method);
 	free(request->headers);
 	free(request->referrer);
@@ -3798,6 +3967,7 @@ loader_prepare(
 	request->sent = 0;
 	wb_buffer_clear(&request->raw);
 	net_http_framing_init(&request->framing);
+	request->interim_bytes = 0;
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
 
 	/* Succeeded: the request can go out. */
@@ -4081,6 +4251,48 @@ loader_keep(
 	loader->idle = kept;
 }
 
+/*
+ * Tells whether a kept connection has nothing to read: what a server sends on
+ * an idle connection (more of an earlier response, or its close) makes it
+ * unfit for another request.  A byte is taken without waiting; TLS records
+ * that carry no data (a session ticket) are read through by the library.
+ */
+static int
+loader_idle_quiet(
+	const struct loader_connection *kept)
+{
+	unsigned char byte;
+	size_t received;
+	unsigned wants;
+	int error;
+
+	/* Over TLS, or the socket (neither blocks). */
+	received = 0;
+	if (kept->tls != NULL)
+		error = net_tls_read_some(kept->tls, &byte, 1U, &received, &wants);
+	else
+		error = wb_os_socket_receive(kept->socket, &byte, 1U, &received);
+
+	/* Only "nothing yet" leaves it fit: a byte, the end or a failure do not. */
+	if (error != EAGAIN)
+		return 0;
+
+	/* Quiet. */
+	return 1;
+}
+
+/* Closes a connection taken out of the pool. */
+static void
+loader_idle_close(
+	struct loader_connection *kept)
+{
+	/* TLS, then the socket. */
+	if (kept->tls != NULL)
+		net_tls_close(kept->tls);
+	wb_os_socket_close(kept->socket);
+	free(kept);
+}
+
 /* Closes the idle connections that have been idle since before a time (LOADER_NEVER: all of them). */
 static void
 loader_expire_idle(
@@ -4101,10 +4313,7 @@ loader_expire_idle(
 
 		/* Unlinked and closed. */
 		*link = kept->next;
-		if (kept->tls != NULL)
-			net_tls_close(kept->tls);
-		wb_os_socket_close(kept->socket);
-		free(kept);
+		loader_idle_close(kept);
 	}
 }
 

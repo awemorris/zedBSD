@@ -1,0 +1,221 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The host check of the names dropped on the file manager's window
+ * (userland/desktop/files/dnd.c and task.c, unchanged).  A folder's URI may
+ * end in slashes, which are not part of its name; a path without a name of
+ * its own (the root, "." or "..") never counts as an item in the
+ * destination's way, since what it would replace is the destination itself.
+ * Nothing is moved: only the parser and the collision question are asked.
+ */
+
+#include "userland/desktop/files/dnd.c"
+
+#include "userland/desktop/files/ops.h"
+
+static int failures;
+
+static void check_path(const char *uri, const char *expected);
+static void check_dropped(const char *uri);
+static void check_own_host(void);
+static void check_free(const char *source, const char *destination);
+
+/* The log and the window calls dnd.c names; none is reached here. */
+void
+fm_log(
+	const char *format,
+	...)
+{
+	(void)format;
+}
+
+const char *
+kl_tr(
+	const char *text)
+{
+	return text;
+}
+
+int
+kl_window_start_drag(
+	struct kl_window *window,
+	const struct kl_drag_data *data,
+	size_t count,
+	uint32_t actions,
+	uint32_t serial)
+{
+	(void)window;
+	(void)data;
+	(void)count;
+	(void)actions;
+	(void)serial;
+	return ENOTSUP;
+}
+
+void
+kl_window_answer_drop(
+	struct kl_window *window,
+	uint32_t actions,
+	uint32_t preferred)
+{
+	(void)window;
+	(void)actions;
+	(void)preferred;
+}
+
+int
+kl_window_receive_drop(
+	struct kl_window *window,
+	char **data,
+	size_t *length,
+	unsigned *type)
+{
+	(void)window;
+	(void)data;
+	(void)length;
+	(void)type;
+	return ENOTSUP;
+}
+
+void
+kl_window_finish_drop(
+	struct kl_window *window,
+	uint32_t action)
+{
+	(void)window;
+	(void)action;
+}
+
+/* Checks the parser and the question; the last line is PASS or FAIL. */
+int
+main(void)
+{
+	/* The slashes at the end go, however they are written. */
+	check_path("file:///a/dir", "/a/dir");
+	check_path("file:///a/dir/", "/a/dir");
+	check_path("file:///a/dir///\r\n", "/a/dir");
+	check_path("file://localhost/a/dir", "/a/dir");
+	check_path("file://LocalHost/a/dir", "/a/dir");
+	check_own_host();
+
+	/* A line naming something else than it reads as is left out. */
+	check_dropped("file:///a/dir/%00x\r\n");
+	check_dropped("file:///a/dir%2F\r\n");
+	check_dropped("file:///a%2fdir");
+	check_dropped("file://otherhost.invalid/a/dir\r\n");
+	check_path("file:///a/b%20/", "/a/b ");
+	check_path("file:///", "/");
+	check_path("file:////", "/");
+
+	/* Without a name of its own a path is in nobody's way. */
+	check_free("/etc/", "/usr");
+	check_free("/etc/.", "/usr");
+	check_free("/etc/..", "/usr");
+	check_free("/", "/usr");
+
+	/* Tells how it went. */
+	if (failures != 0) {
+		printf("FAIL %d\n", failures);
+		return 1;
+	}
+
+	/* Succeeded. */
+	printf("PASS\n");
+	return 0;
+}
+
+/* Checks the one path a URI is read as. */
+static void
+check_path(
+	const char *uri,
+	const char *expected)
+{
+	char **paths;
+	size_t count;
+	int differs;
+	int error;
+
+	/* The list of one line. */
+	paths = NULL;
+	count = 0;
+	error = dnd_parse(uri, strlen(uri), &paths, &count);
+	differs = 1;
+	if (error == 0 && count == 1U)
+		differs = strcmp(paths[0], expected);
+	if (differs != 0) {
+		printf("path of %s: not %s\n", uri, expected);
+		failures++;
+	}
+
+	/* The paths go. */
+	fm_paths_free(paths, count);
+}
+
+/* Checks that a URI gives no path. */
+static void
+check_dropped(
+	const char *uri)
+{
+	char **paths;
+	size_t count;
+	int error;
+
+	/* The list of one line. */
+	paths = NULL;
+	count = 0;
+	error = dnd_parse(uri, strlen(uri), &paths, &count);
+	if (error != 0 || count != 0U) {
+		printf("path of %s: not dropped\n", uri);
+		failures++;
+	}
+
+	/* The paths go. */
+	fm_paths_free(paths, count);
+}
+
+/* A URI with the machine's own name is this machine's. */
+static void
+check_own_host(void)
+{
+	char name[256];
+	char uri[320];
+	int status;
+
+	/* Only a machine with a name. */
+	status = gethostname(name, sizeof(name));
+	if (status != 0 || name[0] == '\0')
+		return;
+	name[sizeof(name) - 1U] = '\0';
+	snprintf(uri, sizeof(uri), "file://%s/a/dir", name);
+	check_path(uri, "/a/dir");
+}
+
+/* Checks that a source does not collide with anything in a destination that is there. */
+static void
+check_free(
+	const char *source,
+	const char *destination)
+{
+	struct fm_task *task;
+	char *sources[1];
+	int collides;
+
+	/* The question alone; the task is never stepped. */
+	sources[0] = (char *)source;
+	task = fm_task_new(FM_TASK_MOVE, sources, 1U, destination);
+	collides = 1;
+	if (task != NULL)
+		collides = fm_task_collides(task, 0U);
+	if (collides != 0) {
+		printf("%s collides in %s\n", source, destination);
+		failures++;
+	}
+
+	/* The task goes. */
+	fm_task_free(task);
+}

@@ -74,8 +74,10 @@ static struct lk_symbol *symbol_get(struct lk_ctx *ctx, const char *name);
 static struct lk_symbol *symbol_local(struct lk_ctx *ctx, struct lk_file *file, uint32_t index);
 static int merge_definition(struct lk_ctx *ctx, struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
 static void merge_reference(struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
+static void settle_dropped(struct lk_ctx *ctx);
 static void merge_visibility(struct lk_symbol *symbol, unsigned visibility);
 static int apply_comdat(struct lk_ctx *ctx, struct lk_file *file);
+static const char *group_signature(const struct lk_file *file, uint32_t index);
 static int add_shared_symbols(struct lk_ctx *ctx, struct lk_file *file);
 static void allocate_commons(struct lk_ctx *ctx);
 static int check_undefined(struct lk_ctx *ctx);
@@ -176,6 +178,10 @@ lk_symbols_add_file(
 			entry_copy.binding = ZC_STB_WEAK;
 			entry_copy.section = ZC_OBJ_UNDEF;
 			merge_reference(symbol, file, index, &entry_copy);
+
+			/* When the kept group turns out not to, the file's own uses of a strong name have no definition. */
+			if (entry->binding == ZC_STB_GLOBAL)
+				symbol->dropped_strongly = 1;
 			continue;
 		}
 
@@ -231,6 +237,9 @@ lk_resolve_archives(
 			}
 		}
 	} while (loaded != 0);
+
+	/* No further definition can come now. */
+	settle_dropped(ctx);
 
 	/* Reports a duplicate or damage found while loading members. */
 	if (failed != 0)
@@ -295,17 +304,17 @@ lk_symbols_settle_needed(
 	size_t index;
 
 	/*
-	 * A definition in a shared object does not reach a name that is not visible outside this output.  A name with weak
-	 * references only is then undefined, and 0.
+	 * A definition in a shared object does not reach a name that is not visible outside this output.  The name is then
+	 * undefined: 0 with weak references only, and an error when a relocation needs it otherwise.
 	 */
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
 		if (symbol->state != LK_SYM_SHARED || symbol->visibility == ZC_STV_DEFAULT)
 			continue;
-		if (symbol->referenced_strongly != 0)
-			continue;
 		symbol->state = LK_SYM_UNDEFINED;
 		symbol->binding = ZC_STB_WEAK;
+		if (symbol->referenced_strongly != 0)
+			symbol->binding = ZC_STB_GLOBAL;
 		symbol->value = 0;
 		symbol->size = 0;
 	}
@@ -776,6 +785,29 @@ merge_reference(
 	}
 }
 
+/* Makes a strong reference of each name whose strong definition went with a dropped COMDAT group and that no object defines otherwise. */
+static void
+settle_dropped(
+	struct lk_ctx *ctx)
+{
+	struct lk_symbol *symbol;
+	size_t index;
+
+	/* The copies of a group may hold different names; the file that lost its copy may still use a name that the kept one lacks. */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->dropped_strongly == 0)
+			continue;
+		if (symbol->state != LK_SYM_UNDEFINED && symbol->state != LK_SYM_SHARED)
+			continue;
+
+		/* The entry is undefined with the binding it had. */
+		symbol->referenced_strongly = 1;
+		if (symbol->state == LK_SYM_UNDEFINED)
+			symbol->binding = ZC_STB_GLOBAL;
+	}
+}
+
 /* Keeps the most constraining visibility of a symbol. */
 static void
 merge_visibility(
@@ -820,7 +852,6 @@ apply_comdat(
 	struct lk_file *file)
 {
 	const struct zc_obj_section *section;
-	const struct zc_obj_symbol *signature;
 	struct lk_file *kept;
 	unsigned char *losers;
 	const char *name;
@@ -856,8 +887,7 @@ apply_comdat(
 			zc_error(ctx->diag, NULL, "%s: group section %lu names a signature symbol that does not exist", file->name, (unsigned long)index);
 			return -1;
 		}
-		signature = zc_obj_symbol_at(file->object, section->info);
-		name = signature->name;
+		name = group_signature(file, section->info);
 		length = strlen(name);
 
 		/* The first group with a signature stays; a later one in another file is dropped. */
@@ -883,6 +913,29 @@ apply_comdat(
 
 	/* Succeeded: only the groups this file keeps have members left. */
 	return 0;
+}
+
+/* Returns the name that a group's signature symbol gives the group. */
+static const char *
+group_signature(
+	const struct lk_file *file,
+	uint32_t index)
+{
+	const struct zc_obj_symbol *symbol;
+	const struct zc_obj_section *section;
+
+	/* The symbol's own name. */
+	symbol = zc_obj_symbol_at(file->object, index);
+	if (symbol->name[0] != '\0' || symbol->type != ZC_STT_SECTION)
+		return symbol->name;
+
+	/* A section symbol has no name of its own; one of no section of the file stays without a name. */
+	if (symbol->section == ZC_OBJ_UNDEF || symbol->section >= file->object->sections.count)
+		return symbol->name;
+
+	/* It stands for its section, whose name is the group's: an assembler signs a group so when the group and a member have one name. */
+	section = zc_obj_section_at(file->object, symbol->section);
+	return section->name;
 }
 
 /* Adds a shared object's dynamic symbols as shared definitions and references. */
@@ -1092,8 +1145,16 @@ report_undefined(
 
 			/* An object may have the name in several entries, of which a weak one says nothing about the others. */
 			entry = zc_obj_symbol_at(file->object, (uint32_t)index);
-			if (entry->section != ZC_OBJ_UNDEF || entry->binding != ZC_STB_GLOBAL)
+			if (entry->binding != ZC_STB_GLOBAL)
 				continue;
+
+			/* A definition that went with a dropped COMDAT group is one more use; any other is not. */
+			if (entry->section != ZC_OBJ_UNDEF) {
+				if (entry->section >= file->object->sections.count)
+					continue;
+				if (file->sections[entry->section].discarded == 0)
+					continue;
+			}
 			zc_error(ctx->diag, NULL, "%s: undefined reference to `%s'", file->name, symbol->name);
 			reported = 1;
 			break;
@@ -1445,7 +1506,11 @@ member_is_needed(
 		symbol = lk_symbol_lookup(ctx, entry->name);
 		if (symbol == NULL)
 			continue;
-		if (symbol->state != LK_SYM_UNDEFINED)
+		if (symbol->state != LK_SYM_UNDEFINED && symbol->state != LK_SYM_SHARED)
+			continue;
+
+		/* A shared object's definition is one, unless the name is not visible outside this output. */
+		if (symbol->state == LK_SYM_SHARED && symbol->visibility == ZC_STV_DEFAULT)
 			continue;
 		if (symbol->referenced_strongly == 0)
 			continue;

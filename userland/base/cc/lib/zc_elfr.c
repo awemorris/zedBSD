@@ -537,8 +537,8 @@ read_relocations(
 			return -1;
 		}
 
-		/* A REL entry has no addend of its own: it is read from the contents at the place the relocation patches. */
-		if (with_addend == 0) {
+		/* A REL entry has no addend of its own: it is read from the contents at the place the relocation patches, unless they are compressed. */
+		if (with_addend == 0 && (target->flags & ZC_SHF_COMPRESSED) == 0) {
 			status = read_addend(obj, target, &reloc, name, rel, diag, &reloc.addend);
 			if (status != 0)
 				return -1;

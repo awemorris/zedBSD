@@ -28,4 +28,5 @@ AAT の image。入力方式を日本語（method 1）にし（helper、終わ�
 1〜3 の全部。2 の commit が 2 回以上か delete があれば二重入力の再現（fail）。
 
 ## 注記
+OSK の文字・label・key の番号・場所・候補の行（`text=`・`code=`・`word=`・`reading=`・`crect` など）は、compositor を `--log-frames` で起動した時だけ log に出る。
 QEMU の osk-guest の `p026` の段（`plan/ws102/tests/osk-guest.sh`）が同じことを英字・数字の面・次のApp・QWERTY の配置まで含めて確かめる。helper は `plan/tools/aat/scenarios/helpers_bugs.py`。

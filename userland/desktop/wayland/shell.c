@@ -667,6 +667,7 @@ kwl_glass_draw(
 	struct kwl_object **windows,
 	unsigned count)
 {
+	int logged;
 	static const float screen_black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 	struct glass_shape shape;
 	struct kwl_object *top;
@@ -960,7 +961,8 @@ kwl_glass_draw(
 	kwl_backdrop_reset(server);
 
 	/* A frame of the animation. */
-	if (server->anim != NULL && server->log_frames)
+	logged = kwl_log_frames(server);
+	if (server->anim != NULL && logged)
 		printf("KWL GLASS anim surface=%u docking=%u t=%.2f client=%llu\n", server->anim->id, server->anim_docking, (double)animation_progress(server), (unsigned long long)server->anim->client->number);
 }
 
@@ -9001,6 +9003,7 @@ draw_wiseview(
 	VkDescriptorSet ground,
 	int crossfaded)
 {
+	int logged;
 	static const float dark[4] = { 0.10f, 0.14f, 0.22f, 1.0f };
 	struct kwl_object *windows[WISEVIEW_WINDOWS];
 	struct shell_rect tiles[WISEVIEW_WINDOWS];
@@ -9100,7 +9103,8 @@ draw_wiseview(
 	glass_draw_text(server, command, SIZE_BAR, ((int32_t)server->width - width) / 2, (int32_t)server->height - 18, footer, 400, ink);
 
 	/* A frame of the way. */
-	if (server->log_frames)
+	logged = kwl_log_frames(server);
+	if (logged)
 		printf("KWL WISEVIEW frame progress=%.2f windows=%u\n", (double)progress, count);
 }
 
@@ -10007,11 +10011,14 @@ kwl_glass_gesture(
 	int dialog;
 	int taken;
 	int may;
+	int secret;
 
-	/* Logged, for the tests. */
+	/* Logged, for the tests; not while a secret is typed, whose touches the gestures may be (input-secret.c). */
 	name = gesture_name(gesture);
 	phase_name = gesture_phase_name(phase);
-	printf("KWL GESTURE kind=%s phase=%s travel_um=%d speed=%d\n", name, phase_name, travel_um, speed);
+	secret = kwl_input_secret(server);
+	if (!secret)
+		printf("KWL GESTURE kind=%s phase=%s travel_um=%d speed=%d\n", name, phase_name, travel_um, speed);
 
 	/* A scrolling touch lifted: the next swipe of Wiseview or the switcher is another (ws142-p009). */
 	if (gesture == KWL_TOUCHPAD_GESTURE_SWIPE2) {

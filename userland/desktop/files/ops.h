@@ -82,13 +82,22 @@ enum fm_step_kind {
 	FM_STEP_RMDIR,
 	FM_STEP_TRASHINFO,
 	FM_STEP_UNTRASHINFO,
-	FM_STEP_RMDIR_EMPTY
+	FM_STEP_RMDIR_EMPTY,
+	FM_STEP_SYNC
 };
 
 /*
  * One step: what to do from where to where.  mode and times are what a
  * made folder or a copied file gets; size is what a copy moves; owner is
  * the index of the source the step belongs to.
+ *
+ * Across file systems a move copies and then removes.  Its copying steps are
+ * marked moved, and each removal names (copied, one past the index; 0 for a
+ * removal the user asked for) the step that copied what it removes: only
+ * what was copied whole and has not changed since is removed.  Before the
+ * removals, a sync step writes each folder the copies were made in to the
+ * disk (its source is the folder, and copied names the step that made what
+ * is in it).
  */
 struct fm_step {
 	unsigned kind;
@@ -99,6 +108,22 @@ struct fm_step {
 	mode_t mode;
 	time_t modified;
 	time_t accessed;
+
+	/* Whether this copying step's source is removed after it, and the removal's copying step. */
+	int moved;
+	size_t copied;
+
+	/* Whether the step succeeded. */
+	int done;
+
+	/* The link a moved symbolic link's copy was read from (its source is the link's text). */
+	char *link_source;
+
+	/* A moved file as its copy started: which file, how long, and when it last changed. */
+	dev_t device;
+	ino_t inode;
+	uint64_t started_size;
+	struct timespec started_time;
 };
 
 /*
@@ -111,6 +136,10 @@ struct fm_walk {
 	char *target;
 	int post_order;
 	size_t owner;
+
+	/* Not a folder to walk: the removals of a moved folder, planned once its copy is, of the steps from first on. */
+	int removal;
+	size_t first;
 };
 
 /*
@@ -150,6 +179,10 @@ struct fm_task {
 	int copy_out;
 	uint64_t copy_done;
 
+	/* Which file the copy made (a half copy is removed only while its name is still that file). */
+	dev_t made_device;
+	ino_t made_inode;
+
 	/* How far the task is. */
 	uint64_t files_total;
 	uint64_t files_done;
@@ -171,10 +204,16 @@ struct fm_task {
 	int replacing;
 	unsigned skip_count;
 
+	/* Whether the sources come from more than one folder, so that two of one name can go into one. */
+	int mixed;
+
+	/* How many replaced items stay in the trash because their sources did not arrive. */
+	unsigned stranded;
+
 	/*
 	 * Where the item each source replaced went in the trash (NULL when it
-	 * replaced nothing, or there was no trash and it was removed), in the
-	 * sources' order; undo puts these back (ws035-p110).
+	 * replaced nothing), in the sources' order; undo puts these back
+	 * (ws035-p110).
 	 */
 	char **replaced;
 
@@ -198,6 +237,11 @@ struct fm_task {
 	/* The first failure: its errno value and the path it was about. */
 	int error;
 	char error_path[FM_OPS_PATH_MAX];
+	int error_changed;
+
+	/* The trash record of an item being put back, removed by a step planned after all of its others. */
+	char *record;
+	size_t record_owner;
 	unsigned error_count;
 
 	/* How its outcome is recorded: 0 as a new change, 1 not at all (an undo), 2 as a change redone. */
@@ -257,11 +301,14 @@ void fm_task_cancel(struct fm_task *task);
 void fm_task_free(struct fm_task *task);
 const char *fm_task_verb(unsigned kind);
 int fm_task_collides(const struct fm_task *task, size_t index);
+int fm_task_doubled(const struct fm_task *task, size_t index);
 int fm_task_can_merge(const struct fm_task *task, size_t index);
 int fm_task_merge(struct fm_task *task, size_t index, size_t *added);
+int fm_task_done(const struct fm_task *task, size_t index);
 const char *fm_task_folder(const struct fm_task *task, size_t index);
 int fm_task_set_folder(struct fm_task *task, size_t index, const char *folder);
 int fm_ops_mkdir_parents(const char *path);
+int fm_ops_rename_new(const char *source, const char *target);
 int fm_unique_name(const char *folder, const char *name, const char *suffix, char *path, size_t size);
 uint64_t fm_ops_clock(void);
 
