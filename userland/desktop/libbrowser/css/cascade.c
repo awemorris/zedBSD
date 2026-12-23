@@ -4828,6 +4828,10 @@ cascade_compute(
 			style->transform_set = 1;
 		}
 	}
+
+	/* The user agent makes a slider's thumb and track border boxes. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK)
+		style->box_sizing = CSS_BOX_SIZING_BORDER;
 	if (parent != NULL) {
 		style->color = parent->color;
 		style->color_target = parent->color_target;
@@ -11032,6 +11036,7 @@ cascade_candidate_matches(
 {
 	int pseudo;
 	int matches;
+	int kind;
 
 	/* A selector for what is being styled is matched as it is. */
 	pseudo = selector->compounds[selector->count - 1U].pseudo_element;
@@ -11044,6 +11049,13 @@ cascade_candidate_matches(
 	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER ||
 	    pseudo == CSS_PSEUDO_ELEMENT_MARKER)
 		return 0;
+
+	/* Only a slider has a thumb and a track: a rule for any element's must not mark the others. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK) {
+		kind = dom_control_kind(element);
+		if (kind != DOM_CONTROL_RANGE)
+			return 0;
+	}
 
 	/* A ::before or ::after selector that would match marks the element. */
 	engine->work.pseudo_wanted = pseudo;

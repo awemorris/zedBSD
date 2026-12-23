@@ -691,6 +691,9 @@ struct layout_box {
 	struct layout_table_columns *table_columns;
 	/* A list box's rows (NULL: the box is not a list box). */
 	const struct layout_list_rows *list_rows;
+	/* The boxes of a slider's track and thumb that the page has rules for (NULL: no rules), which stand outside the tree: only their styles and images are read (layout_range_place). */
+	const struct layout_box *range_track;
+	const struct layout_box *range_thumb;
 	/* A table whose borders collapse, or one of its cells: the borders as resolved (NULL otherwise). */
 	struct layout_collapsed *collapsed;
 
@@ -1296,6 +1299,9 @@ static inline int
 layout_bakes_scale(
 	const struct layout_box *box)
 {
+	/* A slider's thumb and track are not laid out: the painting scales them. */
+	if (box->pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || box->pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK)
+		return 0;
 	return (box->first_child == NULL || box->svg_foreign) && box->lines == NULL;
 }
 
@@ -1651,8 +1657,28 @@ int layout_shown_transform(int kind, const uint16_t *text, size_t length, struct
 size_t layout_shown_unit(const struct layout_shown *shown, size_t source);
 size_t layout_shown_source(const struct layout_shown *shown, size_t unit);
 
-/* The side of the square a slider's thumb is drawn in (CSS pixels), which its value moves along the content box. */
+/* The side of the square the theme draws a slider's thumb in (CSS pixels). */
 #define LAYOUT_RANGE_THUMB	16
+
+/*
+ * Where a slider's track and thumb are for a value (layout_range_place), which the painting and the place of a press
+ * share.  Each is a box of its own with its edges resolved, its border box's corner measured from the corner of the
+ * slider's content box; its style is NULL when the page has no rule for it.  The thumb's border box goes along the
+ * slider from "from" to "from" and "travel" as the value goes from the left (or the top) to the other end.
+ */
+struct layout_range {
+	struct layout_box track;
+	struct layout_box thumb;
+	/* Whether the slider lies down the page, and whether its value grows from the right or the bottom. */
+	int vertical;
+	int reversed;
+	/* Whether there is a thumb (not display: none), and whether the theme draws it. */
+	int has_thumb;
+	int native_thumb;
+	/* Where the thumb's border box starts at the left (or the top) end of its way, and how long the way is. */
+	layout_unit from;
+	layout_unit travel;
+};
 
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
@@ -1661,6 +1687,7 @@ int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(struct text_system *text, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
 int layout_range_reversed(const struct css_style *style);
+void layout_range_place(const struct layout_box *box, double ratio, struct layout_range *range);
 int layout_control_list_row(struct text_system *text, const struct css_style *style, layout_unit *row);
 int layout_list_rows_build(struct layout_tree *tree, struct css_engine *css, struct dom_element *select, const struct css_style *style, struct layout_box *box);
 const struct layout_list_row *layout_list_row_find(const struct layout_list_rows *rows, const struct dom_node *node);

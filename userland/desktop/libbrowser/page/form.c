@@ -3084,6 +3084,7 @@ form_range_point(
 {
 	struct layout_tree *tree;
 	const struct layout_box *box;
+	struct layout_range range_box;
 	struct dom_range range;
 	layout_unit left;
 	layout_unit top;
@@ -3091,20 +3092,11 @@ form_range_point(
 	layout_unit content_y;
 	layout_unit x;
 	layout_unit y;
-	layout_unit side;
-	layout_unit along;
-	layout_unit across;
-	layout_unit length;
-	layout_unit breadth;
-	double travel;
-	double half;
+	layout_unit width;
+	layout_unit height;
+	double along;
 	double shown;
-	double middle;
 	double ratio;
-	double from_middle;
-	double from_center;
-	float zoom;
-	int reversed;
 	int changed;
 	int placed;
 	int error;
@@ -3130,49 +3122,44 @@ form_range_point(
 	x -= content_x;
 	y -= content_y;
 
-	/* Along the slider and across it. */
-	if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
-		along = x;
-		across = y;
-		length = box->width;
-		breadth = box->height;
-	} else {
-		along = y;
-		across = x;
-		length = box->height;
-		breadth = box->width;
-	}
+	/* The track and the thumb, as they are painted for the value the slider shows. */
+	error = dom_input_range_ratio(element, &shown);
+	if (error != 0)
+		return error;
+	layout_range_place(box, shown, &range_box);
 
-	/* The way the thumb's middle has to move; one with none keeps its value. */
-	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
-	side = layout_from_px((float)LAYOUT_RANGE_THUMB * zoom);
-	if (length <= side)
+	/* A thumb that is not there, or has no way to go, keeps the value. */
+	if (!range_box.has_thumb || range_box.travel <= 0)
 		return 0;
-	travel = (double)length - (double)side;
-	half = (double)side / 2.0;
-	reversed = layout_range_reversed(box->style);
 
-	/* A press on the square of the thumb keeps the value. */
-	if (pressed) {
-		error = dom_input_range_ratio(element, &shown);
-		if (error != 0)
-			return error;
-		if (reversed)
-			shown = 1.0 - shown;
-		middle = half + travel * shown;
-		from_middle = fabs((double)along - middle);
-		from_center = fabs((double)across - (double)breadth / 2.0);
-		if (from_middle <= half && from_center <= half)
-			return 0;
+	/* The thumb's border box. */
+	width = range_box.thumb.border[CSS_LEFT] + range_box.thumb.padding[CSS_LEFT] + range_box.thumb.width +
+	    range_box.thumb.padding[CSS_RIGHT] + range_box.thumb.border[CSS_RIGHT];
+	height = range_box.thumb.border[CSS_TOP] + range_box.thumb.padding[CSS_TOP] + range_box.thumb.height +
+	    range_box.thumb.padding[CSS_BOTTOM] + range_box.thumb.border[CSS_BOTTOM];
+
+	/* A press on the thumb keeps the value, and so does one on the pixel its start falls in. */
+	if (pressed &&
+	    x + LAYOUT_UNIT > range_box.thumb.x &&
+	    x <= range_box.thumb.x + width &&
+	    y + LAYOUT_UNIT > range_box.thumb.y &&
+	    y <= range_box.thumb.y + height)
+		return 0;
+
+	/* The point the thumb's middle goes to, along the slider. */
+	if (range_box.vertical) {
+		along = (double)y - (double)range_box.from - (double)height / 2.0;
+	} else {
+		along = (double)x - (double)range_box.from - (double)width / 2.0;
 	}
 
 	/* How far along the point is, from the end the value grows from. */
-	ratio = ((double)along - half) / travel;
+	ratio = along / (double)range_box.travel;
 	if (ratio < 0.0)
 		ratio = 0.0;
 	if (ratio > 1.0)
 		ratio = 1.0;
-	if (reversed)
+	if (range_box.reversed)
 		ratio = 1.0 - ratio;
 
 	/* The value there (the ends weighed apart, as two ends far apart have no finite distance), rounded to a step, and input. */

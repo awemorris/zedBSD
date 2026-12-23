@@ -30,9 +30,8 @@
 #define CONTROL_COLS_DEFAULT	20
 #define CONTROL_ROWS_DEFAULT	2
 
-/* A slider's length along its inline axis and its thickness, in pixels, as in Chromium. */
+/* A slider's length along its inline axis, in pixels, as in Chromium. */
 #define CONTROL_RANGE_LENGTH	129
-#define CONTROL_RANGE_THICKNESS	16
 
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
@@ -72,6 +71,10 @@ struct list_state {
 static long control_number(const struct dom_element *element, const char *name, long fallback);
 static int control_line(struct text_system *text, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
+static void range_measure(const struct layout_box *box, layout_unit length, layout_unit breadth, double ratio, struct layout_range *range);
+static void range_offset(struct layout_box *thumb);
+static int range_part_size(struct layout_box *part, int axis, layout_unit whole, layout_unit natural, int sized);
+static layout_unit range_across(const struct layout_box *part, int across, int margins);
 static layout_unit list_length(const struct css_length *length);
 static layout_unit list_collapse(layout_unit above, layout_unit below);
 static int list_label_width(struct layout_tree *tree, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct dom_node *node, int kind, layout_unit *width);
@@ -92,7 +95,10 @@ layout_control_measure(
 	struct text_font font;
 	struct wb_units label;
 	struct layout_shown shown;
+	struct layout_range range;
 	layout_unit line;
+	layout_unit length;
+	layout_unit thickness;
 	layout_unit ascent;
 	layout_unit average;
 	layout_unit extra;
@@ -123,14 +129,20 @@ layout_control_measure(
 		return 0;
 	}
 
-	/* A slider lies along its own inline axis: across, or down in a vertical writing mode. */
+	/* A slider lies along its own inline axis: across, or down in a vertical writing mode.  It is as thick as its track and the track's margins. */
 	if (box->control == DOM_CONTROL_RANGE) {
-		box->natural_width = layout_from_px((float)CONTROL_RANGE_LENGTH * box->style->zoom_eff);
-		box->natural_height = layout_from_px((float)CONTROL_RANGE_THICKNESS * box->style->zoom_eff);
-		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
-			width = box->natural_width;
-			box->natural_width = box->natural_height;
-			box->natural_height = width;
+		/* Its parts laid out before the slider has a breadth of its own. */
+		length = layout_from_px((float)CONTROL_RANGE_LENGTH * box->style->zoom_eff);
+		range_measure(box, length, -1, 0.0, &range);
+		thickness = range_across(&range.track, range.vertical, 1);
+
+		/* The length goes along its axis and the thickness across it. */
+		if (range.vertical) {
+			box->natural_width = thickness;
+			box->natural_height = length;
+		} else {
+			box->natural_width = length;
+			box->natural_height = thickness;
 		}
 		box->has_baseline = 0;
 		return 0;
@@ -352,6 +364,317 @@ layout_range_reversed(
 
 	/* Reports which end the value grows from. */
 	return reversed;
+}
+
+/*
+ * Places a slider's track and thumb in its content box as laid out, for a value a part of the way (ratio, 0 to 1)
+ * from its least to its most.
+ */
+void
+layout_range_place(
+	const struct layout_box *box,
+	double ratio,
+	struct layout_range *range)
+{
+	/* The slider's length lies along the width, or along the height in a vertical writing mode. */
+	if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		range_measure(box, box->width, box->height, ratio, range);
+	} else {
+		range_measure(box, box->height, box->width, ratio, range);
+	}
+}
+
+/*
+ * Lays a slider's track and thumb out as Chromium's boxes of them: the track is a block that fills the slider's
+ * length (its margins, min- and max- sizes count, its own length does not) and stands in the middle of its breadth;
+ * the thumb is a block at the start of the track, moved along it by the value (its margins do not shorten the way).
+ * The theme's thumb is a square whatever its sizes say.  breadth is negative while the slider's own is not known.
+ */
+static void
+range_measure(
+	const struct layout_box *box,
+	layout_unit length,
+	layout_unit breadth,
+	double ratio,
+	struct layout_range *range)
+{
+	struct layout_box *track;
+	struct layout_box *thumb;
+	layout_unit along;
+	layout_unit across;
+	layout_unit side;
+	layout_unit room;
+	layout_unit content;
+	layout_unit outer;
+	layout_unit thumb_near;
+	double share;
+	int sized;
+	int near_side;
+	int far_side;
+	int top_side;
+	int bottom_side;
+	int from_right;
+
+	/* Which way it lies. */
+	range->vertical = 0;
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		range->vertical = 1;
+	range->reversed = layout_range_reversed(box->style);
+	from_right = 0;
+	if (box->style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		from_right = 1;
+
+	/* The sides along it and across it. */
+	near_side = range->vertical ? CSS_TOP : CSS_LEFT;
+	far_side = range->vertical ? CSS_BOTTOM : CSS_RIGHT;
+	top_side = range->vertical ? CSS_LEFT : CSS_TOP;
+	bottom_side = range->vertical ? CSS_RIGHT : CSS_BOTTOM;
+
+	/* The track starts as nothing, with the edges its rules give it. */
+	track = &range->track;
+	thumb = &range->thumb;
+	memset(track, 0, sizeof(*track));
+	memset(thumb, 0, sizeof(*thumb));
+	if (box->range_track != NULL) {
+		*track = *box->range_track;
+		layout_box_model(track, length);
+	}
+
+	/* The track's length is all of the slider's but its margins. */
+	(void)range_part_size(track, range->vertical, length, length - track->margin[near_side] - track->margin[far_side], 0);
+	content = track->width;
+	if (range->vertical)
+		content = track->height;
+
+	/* A thumb some rule takes out is none; one the slider and its rules leave the theme is the theme's. */
+	range->has_thumb = 1;
+	range->native_thumb = 1;
+	if (box->range_thumb != NULL) {
+		if (box->range_thumb->style->display == CSS_DISPLAY_NONE)
+			range->has_thumb = 0;
+		if (box->style->appearance == CSS_APPEARANCE_NONE && box->range_thumb->style->appearance == CSS_APPEARANCE_NONE)
+			range->native_thumb = 0;
+	}
+
+	/* The thumb's edges are its rules'. */
+	if (range->has_thumb && box->range_thumb != NULL) {
+		*thumb = *box->range_thumb;
+		layout_box_model(thumb, content);
+	}
+
+	/* Its sizes: the theme's square, which has no edges, or a block's. */
+	if (range->has_thumb && range->native_thumb) {
+		side = layout_from_px((float)LAYOUT_RANGE_THUMB * box->style->zoom_eff);
+		memset(thumb->border, 0, sizeof(thumb->border));
+		memset(thumb->padding, 0, sizeof(thumb->padding));
+		thumb->width = side;
+		thumb->height = side;
+	} else if (range->has_thumb) {
+		/* As wide as the track when its style gives no width. */
+		(void)range_part_size(thumb, range->vertical, content, content - thumb->margin[near_side] - thumb->margin[far_side], 1);
+
+		/* A part of the track's thickness has a basis only when the track's style gives it one. */
+		sized = range_part_size(track, !range->vertical, breadth, 0, 1);
+		room = -1;
+		if (sized) {
+			room = track->height;
+			if (range->vertical)
+				room = track->width;
+		}
+		(void)range_part_size(thumb, !range->vertical, room, 0, 1);
+	}
+
+	/* The thumb's margin box across, never below nothing. */
+	side = 0;
+	if (range->has_thumb)
+		side = range_across(thumb, range->vertical, 1);
+	if (side < 0)
+		side = 0;
+
+	/* The track is as thick as that and its own edges, unless its style says otherwise. */
+	side += track->border[top_side] + track->padding[top_side] + track->padding[bottom_side] + track->border[bottom_side];
+	(void)range_part_size(track, !range->vertical, breadth, side, 1);
+
+	/* The track's place along the slider: its margin at the end the slider starts from. */
+	along = track->margin[near_side];
+	if (range->reversed) {
+		outer = range_across(track, !range->vertical, 0);
+		along = length - track->margin[far_side] - outer;
+	}
+
+	/* Across, it stands in the middle. */
+	outer = range_across(track, range->vertical, 1);
+	across = (breadth - outer) / 2 + track->margin[top_side];
+	track->x = range->vertical ? across : along;
+	track->y = range->vertical ? along : across;
+
+	/* The thumb's way is the track's content less the thumb's border box. */
+	range->travel = 0;
+	if (range->has_thumb) {
+		outer = range_across(thumb, !range->vertical, 0);
+		range->travel = content - outer;
+	}
+
+	/* It starts at the content box of the track, after the thumb's own margin at the end the slider starts from. */
+	thumb_near = thumb->margin[near_side];
+	if (range->reversed)
+		thumb_near = -thumb->margin[far_side];
+	range->from = along + track->border[near_side] + track->padding[near_side] + thumb_near;
+
+	/* The value moves it from there. */
+	share = ratio;
+	if (range->reversed)
+		share = 1.0 - ratio;
+	along = range->from + (layout_unit)((double)range->travel * share);
+
+	/* Its place across, from the side the track's blocks start at. */
+	across += track->border[top_side] + track->padding[top_side];
+	if (from_right) {
+		outer = range_across(thumb, range->vertical, 0);
+		room = track->height;
+		if (range->vertical)
+			room = track->width;
+		across += room - thumb->margin[bottom_side] - outer;
+	} else {
+		across += thumb->margin[top_side];
+	}
+
+	/* The thumb's place on the two axes. */
+	thumb->x = range->vertical ? across : along;
+	thumb->y = range->vertical ? along : across;
+
+	/* A relative position moves it from there. */
+	range_offset(thumb);
+}
+
+/* Moves a slider's thumb by the offsets a relative position gives it, in pixels. */
+static void
+range_offset(
+	struct layout_box *thumb)
+{
+	const struct css_length *inset;
+
+	/* Only a positioned one with a style moves. */
+	if (thumb->style == NULL || thumb->style->position != CSS_POSITION_RELATIVE)
+		return;
+	inset = thumb->style->offset;
+
+	/* The left offset wins over the right one, which pulls the other way. */
+	if (inset[CSS_LEFT].unit == CSS_UNIT_PX)
+		thumb->x += layout_from_px(inset[CSS_LEFT].value);
+	else if (inset[CSS_RIGHT].unit == CSS_UNIT_PX)
+		thumb->x -= layout_from_px(inset[CSS_RIGHT].value);
+
+	/* The top offset wins over the bottom one likewise. */
+	if (inset[CSS_TOP].unit == CSS_UNIT_PX)
+		thumb->y += layout_from_px(inset[CSS_TOP].value);
+	else if (inset[CSS_BOTTOM].unit == CSS_UNIT_PX)
+		thumb->y -= layout_from_px(inset[CSS_BOTTOM].value);
+}
+
+/*
+ * Gives a slider's track or thumb its content size on one axis (axis 0: its width, 1: its height) from its style:
+ * whole is what its percentages are of (negative: not known), natural the border box's size when the style gives none
+ * (at least its edges).  sized is 0 for a track along the slider, whose own length does not count, but its limits do.
+ * Reports whether the style gave the size.
+ */
+static int
+range_part_size(
+	struct layout_box *part,
+	int axis,
+	layout_unit whole,
+	layout_unit natural,
+	int sized)
+{
+	const struct css_length *given[3];
+	layout_unit sizes[3];
+	layout_unit frame;
+	layout_unit size;
+	int known[3];
+	int relative;
+	int index;
+
+	/* Its edges on the axis. */
+	if (axis == 0) {
+		frame = part->border[CSS_LEFT] + part->padding[CSS_LEFT] + part->padding[CSS_RIGHT] + part->border[CSS_RIGHT];
+	} else {
+		frame = part->border[CSS_TOP] + part->padding[CSS_TOP] + part->padding[CSS_BOTTOM] + part->border[CSS_BOTTOM];
+	}
+	size = natural;
+	known[0] = 0;
+
+	/* The size, the most and the least its style gives, each as a border box's. */
+	if (part->style != NULL) {
+		given[0] = axis == 0 ? &part->style->width : &part->style->height;
+		given[1] = axis == 0 ? &part->style->max_width : &part->style->max_height;
+		given[2] = axis == 0 ? &part->style->min_width : &part->style->min_height;
+		for (index = 0; index < 3; index++) {
+			/* A length of pixels, a percentage of a known whole, or nothing. */
+			known[index] = 1;
+			sizes[index] = 0;
+			relative = css_length_relative(given[index]);
+			if (given[index]->unit == CSS_UNIT_PX) {
+				sizes[index] = layout_from_px(given[index]->value);
+			} else if (relative && whole >= 0) {
+				sizes[index] = layout_length_percent(whole, given[index]);
+			} else {
+				known[index] = 0;
+			}
+
+			/* A size of a content box grows by the edges. */
+			if (known[index] && part->style->box_sizing != CSS_BOX_SIZING_BORDER)
+				sizes[index] += frame;
+		}
+
+		/* A track's length is not its style's to give. */
+		if (!sized)
+			known[0] = 0;
+
+		/* The size within the most and the least. */
+		if (known[0])
+			size = sizes[0];
+		if (known[1] && size > sizes[1])
+			size = sizes[1];
+		if (known[2] && size < sizes[2])
+			size = sizes[2];
+	}
+
+	/* What is left inside its edges. */
+	size -= frame;
+	if (size < 0)
+		size = 0;
+	if (axis == 0) {
+		part->width = size;
+	} else {
+		part->height = size;
+	}
+
+	/* Reports whether the style gave the size. */
+	return known[0];
+}
+
+/* Reports how wide (across not 0) or how tall a slider's track or thumb is, its border box or its margin box. */
+static layout_unit
+range_across(
+	const struct layout_box *part,
+	int across,
+	int margins)
+{
+	layout_unit size;
+
+	/* The content with its edges, and the margins when asked, on the axis asked. */
+	if (across) {
+		size = part->border[CSS_LEFT] + part->padding[CSS_LEFT] + part->width + part->padding[CSS_RIGHT] + part->border[CSS_RIGHT];
+		if (margins)
+			size += part->margin[CSS_LEFT] + part->margin[CSS_RIGHT];
+	} else {
+		size = part->border[CSS_TOP] + part->padding[CSS_TOP] + part->height + part->padding[CSS_BOTTOM] + part->border[CSS_BOTTOM];
+		if (margins)
+			size += part->margin[CSS_TOP] + part->margin[CSS_BOTTOM];
+	}
+
+	/* Reports the size. */
+	return size;
 }
 
 /* Measures a control's line under its style's line-height, as a normal line, or as one font height, as kind says. */

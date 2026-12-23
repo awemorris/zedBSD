@@ -155,10 +155,12 @@ static const struct parser_pseudo_element_name parser_pseudo_elements[] = {
 	{ "-webkit-scrollbar-track", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
 	{ "-webkit-scrollbar-track-piece", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
 	{ "-webkit-resizer", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
+	{ "-webkit-slider-thumb", CSS_PSEUDO_ELEMENT_SLIDER_THUMB, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-slider-runnable-track", CSS_PSEUDO_ELEMENT_SLIDER_TRACK, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ NULL, 0, 0, 0 }
 };
 
-/* The -webkit- pseudo-elements of form controls and media controls that selector() supports (without -webkit-). */
+/* The other -webkit- pseudo-elements of form controls and media controls that selector() supports (without -webkit-). */
 static const char *const parser_webkit_elements[] = {
 	"input-placeholder", "file-upload-button", "calendar-picker-indicator", "color-swatch", "color-swatch-wrapper",
 	"date-and-time-value", "datetime-edit", "datetime-edit-ampm-field", "datetime-edit-day-field",
@@ -173,7 +175,7 @@ static const char *const parser_webkit_elements[] = {
 	"media-text-track-display", "media-text-track-region", "media-text-track-region-container", "meter-bar",
 	"meter-even-less-good-value", "meter-inner-element", "meter-optimum-value", "meter-suboptimum-value",
 	"progress-bar", "progress-inner-element", "progress-value", "search-cancel-button", "slider-container",
-	"slider-runnable-track", "slider-thumb", "textfield-decoration-container", NULL
+	"textfield-decoration-container", NULL
 };
 
 /*
