@@ -2372,7 +2372,13 @@ prelude_name_accessor(
 	found = vm_object_get_own_ordinary(object, name_key, &property);
 	if (found < 0)
 		return -found;
+
+	/* A name that cannot be changed, or added, stays as it is. */
+	if (found == 0 && (object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
+		return 0;
 	if (found > 0) {
+		if ((property.attributes & VM_PROPERTY_CONFIGURABLE) == 0U)
+			return 0;
 		if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
 			return 0;
 		is_string = vm_value_is_string(*property.value);
