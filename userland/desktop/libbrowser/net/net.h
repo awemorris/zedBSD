@@ -517,6 +517,12 @@ int net_request_cancelled(const struct net_request *request);
 int net_request_ended(const struct net_request *request);
 /* Lets a speculative request, or an image sent in the background, that something now needs wait for a place as the others do; from its client's thread, before its callback. */
 void net_request_urge(struct net_request *request);
+/*
+ * Has a request end with ETIMEDOUT if it has not ended by a time of wb_os_monotonic_ns, whatever it is doing then
+ * (waiting for its place too); its callback is called as at any end.  From its client's thread, or one that cannot
+ * run beside it, before its callback.
+ */
+void net_request_expire(struct net_request *request, uint64_t when_ns);
 /* Leaves a request out of its client's pending count (one nothing waits for), from its client's thread. */
 void net_request_uncount(struct net_request *request);
 /* Tells whether the request that brought a response was a POST, after its redirects. */

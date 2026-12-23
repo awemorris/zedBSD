@@ -787,8 +787,8 @@ connection_resize(
 
 /*
  * Reports the input's modes: a line without echo while a secret is asked
- * (the input method is then off), a line with echo otherwise (the remote
- * side's own modes are not known here).
+ * (the text input is then told it is secret), a line with echo otherwise
+ * (the remote side's own modes are not known here).
  */
 static int
 connection_mode(

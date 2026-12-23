@@ -279,7 +279,7 @@ struct page_state {
 	struct kl_rect viewport;
 	int content_height;
 
-	/* Whether the window's text input was asked on, as last told (-1 before the first frame), and which field had it. */
+	/* What the window's text input was last told (-1 before the first frame; 0 off, 1 on for text, 2 on for a secret), and which field had it. */
 	int text_wanted;
 	struct kl_field *text_field;
 
@@ -4595,7 +4595,12 @@ page_action(
 	page.dirty = 1;
 }
 
-/* Asks for the window's text input while a field that takes text has the keyboard, at its caret (only a change is told). */
+/*
+ * Asks for the window's text input while a field that takes text has the
+ * keyboard, at its caret (only a change is told).  A secret field is told
+ * as a password before the text input is on, so that nothing is composed or
+ * learned there.
+ */
 static void
 page_text_follow(
 	struct terminal_window *window)
@@ -4603,29 +4608,47 @@ page_text_follow(
 	struct kl_rect caret;
 	struct kl_field *focused_field;
 	int wanted;
+	int secret;
 	int width;
 	int height;
 	int x;
 	int y;
 
-	/* What the focused widget wants. */
+	/* What the focused widget wants: text, a secret (2), or nothing. */
 	wanted = kl_ui_text_wanted(page.ui, &caret);
+	if (!wanted) {
+		secret = kl_ui_text_secret(page.ui, &caret);
+		if (secret)
+			wanted = 2;
+	}
+
 	focused_field = NULL;
 	if (wanted)
 		(void)page_focused(&focused_field);
 
-	/* Switching between text fields resets the input method so composing state never leaks. */
-	if (wanted && page.text_wanted == 1 &&
+	/*
+	 * A switch between ordinary fields resets the input method, so that
+	 * composing state never leaks.  Around a secret field the text input is
+	 * not turned off: the content type replaces it.
+	 */
+	if (wanted == 1 && page.text_wanted == 1 &&
 	    focused_field != page.text_field) {
 		kl_window_text_input(window->kui, 0);
 		kl_window_text_input(window->kui, 1);
 	}
 
-	/* The window's text input on or off, when that changed. */
+	/* The window's text input off, or on with what the field is told first, when that changed. */
 	if (wanted != page.text_wanted) {
-		kl_window_text_input(window->kui, wanted);
+		if (wanted == 2) {
+			kl_window_text_context(window->kui, NULL, 0U, 0U, KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE, KL_TEXT_PURPOSE_PASSWORD);
+		} else if (wanted == 1) {
+			kl_window_text_context(window->kui, NULL, 0U, 0U, 0U, KL_TEXT_PURPOSE_NORMAL);
+		}
+
+		kl_window_text_input(window->kui, wanted != 0);
 		page.text_wanted = wanted;
 	}
+
 	page.text_field = wanted ? focused_field : NULL;
 
 	/* The candidates' place at the caret, in the window's pixels. */
