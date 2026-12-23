@@ -399,6 +399,8 @@ fe_parse_translation_unit(
 		/* The OpenMP directives written before the end of the input are read at file scope. */
 		at_end = token_is_end(ctx);
 		if (at_end != 0) {
+			fe_lexer_take_options(&ctx->lexer);
+			fe_builtin_carry_out_options(ctx);
 			fe_omp_eof_pragmas(ctx);
 			break;
 		}
@@ -5002,6 +5004,7 @@ declare(
 	struct fe_symbol *visible;
 	struct fe_symbol **slot;
 	struct fe_attrs typedef_attrs;
+	struct fe_target target;
 	struct zc_loc loc;
 	const char *name;
 	const char *register_name;
@@ -5240,6 +5243,17 @@ declare(
 	if (kind != FE_SYM_FUNCTION)
 		clear_function_attrs(&symbol->attrs);
 
+	/* The options pragmas in force belong to the function, before what its own target attribute says; that of a static function is judged when the unit is complete. */
+	if (kind == FE_SYM_FUNCTION) {
+		if (linkage != FE_LINK_INTERNAL)
+			fe_builtin_refuse_target(ctx, &symbol->attrs.target, symbol);
+
+		fe_builtin_carry_out_options(ctx);
+		target = ctx->pragma_target;
+		fe_builtin_target_append(&target, &symbol->attrs.target);
+		symbol->attrs.target = target;
+	}
+
 	if (symbol->attrs.noreturn != 0)
 		symbol->is_noreturn = 1;
 
@@ -5291,6 +5305,9 @@ declare(
 			/* The marks of the standard attributes add up over the declarations: an entity is marked after the first declaration that marks it. */
 			merge_marks(&entity->attrs, &symbol->attrs);
 			merge_marks(&symbol->attrs, &entity->attrs);
+
+			/* So do the words of target, of which the later ones win. */
+			fe_builtin_target_append(&entity->attrs.target, &symbol->attrs.target);
 
 			/* The attributes of this declaration belong to the entity the whole unit shares, which is what the module's symbol is made from. */
 			fe_builtin_apply_symbol_attrs(ctx, entity, &symbol->attrs);
@@ -6042,6 +6059,10 @@ parse_function_definition(
 		entity = symbol->entity;
 
 	entity->function = function;
+
+	/* One function cannot be made without the floating-point registers; a static one is judged when it is known whether it is reached. */
+	if (entity->linkage != FE_LINK_INTERNAL)
+		fe_builtin_refuse_target(ctx, &entity->attrs.target, symbol);
 
 	/* The parameters are in the outermost scope of the body. */
 	enter_parameters(ctx, derive);
@@ -7843,6 +7864,9 @@ fe_decl_merge_attrs(
 			into->call_conv = from->call_conv;
 	}
 
+	/* The later words of target win. */
+	fe_builtin_target_append(&into->target, &from->target);
+
 	/* The marks of the standard attributes add up. */
 	merge_marks(into, from);
 }
@@ -7934,6 +7958,7 @@ clear_function_attrs(
 	attrs->destructor_priority = 0;
 	attrs->call_conv = FE_CC_NONE;
 	attrs->call_conv_conflict = 0;
+	memset(&attrs->target, 0, sizeof(attrs->target));
 }
 
 /*

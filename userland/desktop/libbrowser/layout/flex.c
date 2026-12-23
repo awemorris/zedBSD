@@ -112,6 +112,7 @@ static int flex_minimum_idle(const struct flex_item *item, int row, layout_unit 
 static int flex_given_size(const struct flex_item *item, int row, layout_unit available, layout_unit *given);
 static int flex_auto_minimum(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
 static int flex_content_height(struct layout_tree *tree, struct layout_box *box, struct layout_box *child, layout_unit *height);
+static int flex_column_shrinks(const struct layout_box *box, const struct layout_box *child);
 static int flex_min_content(struct layout_tree *tree, struct layout_box *container, struct layout_box *box, layout_unit *width);
 static int flex_picture_main(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, int row, layout_unit *size);
 static int flex_keyword_widths(struct layout_tree *tree, struct layout_box *container, struct layout_box *child, layout_unit *most, layout_unit *least);
@@ -1664,7 +1665,7 @@ flex_side_flip(
 }
 
 /*
- * Gives the absolute children of a flex container the static position of
+ * Gives the absolute and fixed children of a flex container the static position of
  * a sole flex item: justify-content along the main axis and align-self
  * across it.  Sides are physical (start is left or top).
  */
@@ -1728,7 +1729,7 @@ flex_static_positions(
 	physical_rl = physical == CSS_WRITING_VERTICAL_RL;
 	cross_start = wrap_reverse ? flex_side_flip(cross_axis_start) : cross_axis_start;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (!child->out_of_flow || child->style->position != CSS_POSITION_ABSOLUTE)
+		if (!child->out_of_flow)
 			continue;
 
 		/* justify-content decides the side along the main axis. */
@@ -2016,9 +2017,7 @@ flex_content_basis(
 		layout_context_begin(tree, &context, &floats);
 
 		/* An item that does not stretch across is as wide as its content (its height depends on that width). */
-		if (own->width.unit == CSS_UNIT_AUTO && !child->replaced &&
-		    (flex_align_of(container, child) != CSS_ALIGN_STRETCH ||
-		    own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO))
+		if (!child->replaced && flex_column_shrinks(container, child))
 			error = layout_shrink_to_fit(tree, child, container->width);
 		else
 			error = layout_block(tree, child, container->width);
@@ -2364,9 +2363,7 @@ flex_base_size(
 			own->min_height.value = 0.0f;
 		}
 		error = flex_item_layout(tree, child,
-		    own->width.unit == CSS_UNIT_AUTO && !child->replaced && own->writing_mode == box->style->writing_mode &&
-		    (flex_align_of(box, child) != CSS_ALIGN_STRETCH ||
-		    own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO),
+		    !child->replaced && own->writing_mode == box->style->writing_mode && flex_column_shrinks(box, child),
 		    box->width, 0, NULL);
 		own->min_height = saved_min_height;
 		if (error != 0)
@@ -3845,6 +3842,29 @@ flex_auto_minimum(
 	return 0;
 }
 
+/* Tells whether a column's item is as wide as its content where its height is measured, rather than as the container. */
+static int
+flex_column_shrinks(
+	const struct layout_box *box,
+	const struct layout_box *child)
+{
+	const struct css_style *style;
+
+	/* A width of its own is the width it has. */
+	style = child->style;
+	if (style->width.unit != CSS_UNIT_AUTO)
+		return 0;
+
+	/* The lines of a wrapping container get their widths only after the items' heights have broken them. */
+	if (box->style->flex_wrap != CSS_FLEX_NOWRAP)
+		return 1;
+
+	/* An item that does not stretch across, or whose margin takes the free room instead. */
+	if (flex_align_of(box, child) != CSS_ALIGN_STRETCH)
+		return 1;
+	return style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO;
+}
+
 /*
  * Measures a column item's content height: the item laid out at the
  * container's width with its height, minimum and maximum auto (its
@@ -3872,9 +3892,7 @@ flex_content_height(
 
 	/* What the measure reads of the item's style besides the height it leaves out: the width, the sides across, and the box. */
 	style = child->style;
-	stretch = style->width.unit == CSS_UNIT_AUTO && !child->replaced && style->writing_mode == box->style->writing_mode &&
-	    (flex_align_of(box, child) != CSS_ALIGN_STRETCH ||
-	    style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO);
+	stretch = !child->replaced && style->writing_mode == box->style->writing_mode && flex_column_shrinks(box, child);
 	/*
 	 * With its own heights left out, a block or flex item that is not replaced and has no columns reads no height
 	 * of its container: what is inside it sees its own height.

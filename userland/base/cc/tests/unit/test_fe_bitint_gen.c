@@ -767,6 +767,74 @@ test_bitint_boundary_values(void)
 }
 
 /*
+ * Checks the atomic operations of the standard on a bit-precise object.
+ *
+ * The sum of 63 and 1 in 7 bits is -64, and that of 127 and 1 in 7 unsigned bits is 0, whatever the size of the object is.
+ *
+ * Values referenced: [C23] 6.5.17.3 (compound assignment of an atomic object), 7.17.7.5 (atomic_fetch and modify: the operations are for
+ * every atomic integer type, silently wrapping), 6.2.6.2 (the sign bit and the value bits).
+ */
+static void
+test_bitint_atomic_standard(void)
+{
+	static const char *const sources[] = {
+		/* the operators */
+		"int main(void) { _Atomic _BitInt(7) a = 63; a += 1; return a; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = 63; return a += 1; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = -64; a -= 1; return a; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = 63; return ++a; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = 63; int o = a++; return o * 2 + a; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = -64; return --a; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = -64; int o = a--; return o + a; }\n",
+		"int main(void) { _Atomic unsigned _BitInt(7) a = 127; a++; return a; }\n",
+		"int main(void) { _Atomic unsigned _BitInt(7) a = 0; a -= 1; return a; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = 63; a ^= -1; return a; }\n",
+		"int main(void) { _Atomic _BitInt(40) a = 0x7fffffffff; a += 1; return a == -0x8000000000; }\n",
+		/* the operations of the header */
+		"int main(void) { _Atomic _BitInt(7) a = 63; int o = __zcc_atomic_fetch_add(&a, 1, 5); return o * 2 + a; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = -64; int o = __zcc_atomic_fetch_sub(&a, 1, 5); return o + a; }\n",
+		"int main(void) { _Atomic unsigned _BitInt(7) a = 127; int o = __zcc_atomic_fetch_add(&a, 2, 5); return o + a; }\n",
+		"int main(void) { _Atomic unsigned _BitInt(3) a = 0; __zcc_atomic_fetch_sub(&a, 1, 5); return a; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = 12; int o = __zcc_atomic_fetch_and(&a, 6, 5); return o * 2 + a; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = 12; int o = __zcc_atomic_fetch_or(&a, -64, 5); return o + a; }\n",
+		"int main(void) { _Atomic _BitInt(7) a = 12; int o = __zcc_atomic_fetch_xor(&a, -1, 5); return o + a; }\n",
+		"int main(void) { _Atomic _BitInt(40) a = 0x7fffffffff; __zcc_atomic_fetch_add(&a, 1, 5); return a == -0x8000000000; }\n",
+		/* a width that fills its bytes */
+		"int main(void) { _Atomic _BitInt(8) a = 127; __zcc_atomic_fetch_add(&a, 1, 5); return a; }\n",
+		"int main(void) { _Atomic unsigned _BitInt(32) a = 0xffffffff; a += 2; return a; }\n"
+	};
+	/* 63 + 1 = 1000000 = -64; the value of the assignment is the same; -64 - 1 = 0111111 = 63; -64; 63 * 2 - 64 = 62; 63; -64 + 63 = -1;
+	 * 127 + 1 = 0; 0 - 1 = 127; ~63 = -64; 2^39 - 1 + 1 = -2^39;
+	 * 62; -1; 127 + 1 = 128; 111 = 7; 1100 & 0110 = 0100: 24 + 4 = 28; 12 + (-64 + 12) = -40; 12 + ~12 = -1; 1; -128; 1 */
+	static const int expected[] = {-64, -64, 63, -64, 62, 63, -1, 0, 127, -64, 1, 62, -1, 128, 7, 28, -40, -1, 1, -128, 1};
+
+	check_runs(sources, expected, 21);
+}
+
+/*
+ * Checks an atomic read of a bit-precise object whose memory has other bits set outside the width.
+ *
+ * Values referenced: [X64] (the bits of _BitInt(N) outside N are unspecified in memory).
+ */
+static void
+test_bitint_atomic_memory(void)
+{
+	static const char *const sources[] = {
+		"int main(void) { union { unsigned char c; _Atomic unsigned _BitInt(3) b; } u; u.c = 0xf9; return u.b; }\n",
+		"int main(void) { union { unsigned char c; _Atomic _BitInt(3) b; } u; u.c = 0x0c; return __zcc_atomic_load(&u.b, 5); }\n",
+		"int main(void) { union { unsigned char c; _Atomic unsigned _BitInt(3) b; } u; u.c = 0xf9; return __zcc_atomic_exchange(&u.b, 0, 5); }\n",
+		"int main(void) { union { unsigned char c; _Atomic unsigned _BitInt(3) b; } u; u.c = 0xf9; return __zcc_atomic_fetch_or(&u.b, 2, 5); }\n",
+		"int main(void) { union { unsigned char c; _Atomic unsigned _BitInt(3) b; } u; u.c = 0xff; return u.b++ * 10 + u.b; }\n",
+		"int main(void) { union { unsigned char c; _Atomic unsigned _BitInt(3) b; } u; u.c = 0xf9; return u.b |= 2; }\n",
+		"int main(void) { union { unsigned char c; unsigned _BitInt(3) b; } u; u.c = 0xf9; return __atomic_load_n(&u.b, 5); }\n"
+	};
+	/* 11111001 has the low bits 001 = 1; 00001100 has 100 = -4; 1; 1; 111 = 7 wraps to 0: 70; 001 | 010 = 3; 1 */
+	static const int expected[] = {1, -4, 1, 1, 70, 3, 1};
+
+	check_runs(sources, expected, 7);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -786,6 +854,8 @@ main(void)
 	test_bitint_conversion_from_float();
 	test_bitint_compare_switch();
 	test_bitint_boundary_values();
+	test_bitint_atomic_standard();
+	test_bitint_atomic_memory();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_bitint_gen");

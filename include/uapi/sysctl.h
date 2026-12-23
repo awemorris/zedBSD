@@ -798,8 +798,10 @@ struct memory_stats {
 #define KERN_DESKTOP_BALANCER 11
 /*
  * kern.proc: per-process information indexed by pid (-1 for the caller).
- * KERN_PROC_PATHNAME reports the executable's path; KERN_PROC_STACK reports
- * the initial thread's stack range as a struct kern_proc_stack.
+ * KERN_PROC_PATHNAME reports the executable's path, of the caller or of a
+ * process with the caller's effective user, and of any process to the
+ * superuser; KERN_PROC_STACK reports the initial thread's stack range as a
+ * struct kern_proc_stack, of the caller only.  Anything else is ESRCH.
  */
 #define KERN_PROC		12
 #define KERN_PROC_PATHNAME	12

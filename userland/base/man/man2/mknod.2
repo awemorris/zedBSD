@@ -75,6 +75,14 @@ as
 .IR dirfd .
 .PP
 The caller needs write and search permission on the parent directory.
+.PP
+No FIFO or device node is made under a
+.I path
+that ends in a slash: the call fails with
+.B ENOENT
+when the name is free and with
+.B EEXIST
+when it is taken.
 .SH RETURN VALUE
 On success, 0 is returned.
 On failure, \-1 is returned and
@@ -96,7 +104,15 @@ nor an open descriptor.
 .TP
 .B EEXIST
 .I path
-is covered by a mounted file system.
+is covered by a mounted file system, or ends in a slash and exists.
+.I path
+is
+.B /
+or ends in
+.B .
+or
+.BR .. ,
+and it resolves.
 .TP
 .B EFAULT
 .I path
@@ -108,12 +124,6 @@ The file type is
 and
 .I device
 is not 0.
-The last component of
-.I path
-is empty,
-.BR . ,
-or
-.BR .. .
 The process has no credentials or no working directory information.
 .TP
 .B ELOOP
@@ -130,7 +140,9 @@ A component of
 .I path
 does not exist, or
 .I path
-is empty.
+is empty, or
+.I path
+ends in a slash and does not exist.
 .TP
 .B ENOTDIR
 A component of

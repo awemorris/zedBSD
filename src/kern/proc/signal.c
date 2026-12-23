@@ -1859,10 +1859,6 @@ signal_take_process_locked(
 
 	selected = SIGNAL_QUEUE_MAX;
 
-	/* The SIGSTOP an attach sent is taken now, so it is no longer owed. */
-	if (signo == SIGSTOP)
-		process->trace_attach_stop = 0;
-
 	/* A queued instance is taken before the unqueued record. */
 	for (i = 0; i < process->signal_queue_count; i++) {
 		if (process->signal_queue[i].signo == signo) {
@@ -1888,6 +1884,18 @@ signal_take_process_locked(
 	} else {
 		*info = process->signal_info[signo];
 		process->signal_unqueued_pending &= ~SIGNAL_BIT(signo);
+
+		/*
+		 * The SIGSTOP an attach sent is taken now, so it is no longer
+		 * owed.  Only an attach sends one from the kernel; one from a
+		 * process is taken for itself.
+		 */
+		if (signo == SIGSTOP &&
+		    process->trace_attach_stop &&
+		    info->code == SI_KERNEL) {
+			process->trace_attach_stop = 0;
+			curthread->trace_attach_taken = 1;
+		}
 	}
 
 	/* Clears the last instance. */

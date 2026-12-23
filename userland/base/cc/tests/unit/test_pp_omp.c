@@ -884,6 +884,24 @@ main(void)
 	expect_text(&result, "", 0, 0);
 
 	/*
+	 * The options pragmas of GCC pass without loop_pragmas too, and are known.
+	 * Expected from the same rule: the macro target is not applied, and only the
+	 * dropped line "GCC targets" warns.
+	 */
+	config_init(&config, "#define target X\n#pragma GCC target(\"sse2\")\n#pragma GCC push_options\n_Pragma(\"GCC pop_options\")\n#pragma GCC reset_options\n#pragma GCC targets\n");
+	config.warn_unknown_pragmas = 1;
+	run_tokens(&config, &result);
+	expect_text(&result, "<GCC target ( \"sse2\" ) > <GCC push_options > <GCC pop_options > <GCC reset_options >", 0, 1);
+
+	/*
+	 * -E keeps the lines, and writes one for _Pragma, which the compiler reads again from its output.
+	 * Expected from the rule that the text of -E compiles to the same code.
+	 */
+	config_init(&config, "#pragma GCC push_options\n#pragma GCC target(\"no-sse\")\nint x;\n_Pragma(\"GCC reset_options\")\n#pragma GCC pop_options\nint y;\n");
+	run_write(&config, &result);
+	expect_text(&result, "#pragma GCC push_options\n#pragma GCC target(\"no-sse\")\nint x;\n#pragma GCC reset_options\n#pragma GCC pop_options\nint y;\n", 0, 0);
+
+	/*
 	 * 15. With -Wunknown-pragmas each dropped line warns once.
 	 * Expected from the same rule: foo, omp (openmp is off) and STDC FP_CONTRACT warn
 	 * (3); once is understood and warns only because it is in the main file.

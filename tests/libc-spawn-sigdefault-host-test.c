@@ -14,6 +14,9 @@
  * dropping them from the set, or a later spawn would let the handler run
  * in the child.
  *
+ * It also checks that a dup2 file action from a descriptor to itself, which
+ * dup2 leaves as it is, keeps that descriptor open over the exec.
+ *
  * src/libc/posix.c is included whole, so that its static spawn_child and
  * spawn_child_setup are the ones run; every public name of posix.c and
  * signal.c is changed (zed_), the system call is a table, and exit and
@@ -33,6 +36,11 @@ static sigset_t table_mask;
 static void *resume[5];
 static int execve_calls;
 
+/* The file actions the child carried out: the dup2 calls, and the descriptors whose flags were cleared. */
+static int dup2_calls;
+static int cleared_calls;
+static int cleared_descriptor;
+
 /* How many checks ran and how many failed. */
 static int total;
 static int failed;
@@ -41,6 +49,7 @@ static void handler_one(int signo);
 static void check_int(long long got, long long expected, const char *what);
 static void set_action(int signo, void (*handler)(int));
 static int run_child(const posix_spawnattr_t *attr, int error_expected);
+static void check_dup2_action(int descriptor, int new_descriptor, int cleared);
 
 /* The error number of the host is not the library's. */
 static int library_errno;
@@ -84,6 +93,19 @@ __syscall6(
 	}
 	if (number == KERN_SYS_sigprocmask) {
 		table_mask = *(const sigset_t *)b;
+		return 0;
+	}
+	if (number == KERN_SYS_dup2) {
+		dup2_calls++;
+		if (a == 9)
+			return -EBADF;
+		return (intptr_t)b;
+	}
+	if (number == KERN_SYS_fcntl) {
+		if (b == F_SETFD && c == 0) {
+			cleared_calls++;
+			cleared_descriptor = (int)a;
+		}
 		return 0;
 	}
 	if (number == KERN_SYS_exit)
@@ -146,6 +168,30 @@ run_child(
 		spawn_child(&request);
 	check_int(execve_calls, error_expected, "the child reached exec");
 	return request.error;
+}
+
+/* Carries out one dup2 file action, and checks whether the descriptor's flags are cleared. */
+static void
+check_dup2_action(
+	int descriptor,
+	int new_descriptor,
+	int cleared)
+{
+	posix_spawn_file_actions_t actions;
+	int error;
+
+	/* The stand-in kernel has every descriptor but 9. */
+	dup2_calls = 0;
+	cleared_calls = 0;
+	cleared_descriptor = -1;
+	check_int(posix_spawn_file_actions_init(&actions), 0, "actions init");
+	check_int(posix_spawn_file_actions_adddup2(&actions, descriptor, new_descriptor), 0, "adddup2");
+	error = spawn_child_setup(&actions, NULL);
+	check_int(error, descriptor == 9 ? EBADF : 0, "the dup2 action");
+	check_int(dup2_calls, 1, "one dup2");
+	check_int(cleared_calls, cleared, "the descriptors whose flags are cleared");
+	check_int(cleared_descriptor, cleared ? new_descriptor : -1, "the descriptor whose flags are cleared");
+	(void)posix_spawn_file_actions_destroy(&actions);
 }
 
 /* Runs every check and reports the outcome as the last line. */
@@ -215,6 +261,11 @@ main(void)
 	check_int((long long)(uintptr_t)table[SIGTERM].sa_handler,
 		  (long long)(uintptr_t)SIG_DFL, "SETSIGDEF resets an ignore");
 	(void)error;
+
+	/* A descriptor duplicated onto itself loses FD_CLOEXEC; one that is not open is an error. */
+	check_dup2_action(5, 6, 0);
+	check_dup2_action(5, 5, 1);
+	check_dup2_action(9, 9, 0);
 
 	printf("libc-spawn-sigdefault-host-test: %s (%d checks)\n", failed == 0 ? "PASS" : "FAIL", total);
 	return failed == 0 ? 0 : 1;

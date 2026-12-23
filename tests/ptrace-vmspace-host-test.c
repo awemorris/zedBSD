@@ -156,13 +156,22 @@ vmspace_user_range_valid(uintptr_t start, size_t size)
 	return size != 0;
 }
 
-struct vm_region *
-vmspace_find_region(struct vmspace *vm, uintptr_t address, size_t size)
+/* The walk over the threads takes the traced process's lock; one CPU runs here. */
+unsigned long spin_lock_irqsave(struct spinlock *lock)
+{ (void)lock; return 0; }
+void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
+{ (void)lock; (void)irq; }
+
+int
+vmspace_region_protection(struct vmspace *vm, uintptr_t address, size_t size,
+    uint32_t *prot, uint32_t *max_prot)
 {
 	check_held(vm);
 	if (address < TARGET_BASE || address + size > TARGET_BASE + TARGET_SIZE)
-		return NULL;
-	return &target_region;
+		return EFAULT;
+	*prot = target_region.prot;
+	*max_prot = target_region.max_prot;
+	return 0;
 }
 
 int
@@ -244,8 +253,6 @@ int process_continue(struct process *process, int report)
 { (void)process; (void)report; detach_note('c'); return 0; }
 int process_trace_detach(struct process *process, struct process *who)
 { (void)process; (void)who; detach_note('d'); return 0; }
-void process_trace_drop_attach_stop(struct process *process)
-{ (void)process; detach_note('p'); }
 int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
 #define UNUSED_STUB(name)						\
@@ -456,18 +463,17 @@ test_word_forms(void)
 }
 
 /*
- * A detach drops the attach's SIGSTOP after it let the process go, and leaves
- * the resume to process_trace_detach() and the end of the request.
+ * A detach leaves all it does, the drop of the attach's SIGSTOP and the resume
+ * included, to process_trace_detach() and the end of the request.
  */
 static void
-test_detach_drops_attach_stop(void)
+test_detach_one_step(void)
 {
 	intptr_t result;
 
 	world_init();
 	CHECK(kern_ptrace(PT_DETACH, tracee.pid, 0, 0, &result) == 0);
-	CHECK(detach_steps == 2);
-	CHECK(detach_log[0] == 'd' && detach_log[1] == 'p');
+	CHECK(detach_steps == 1 && detach_log[0] == 'd');
 }
 
 int
@@ -480,7 +486,7 @@ main(void)
 	test_io_write_dead();
 	test_write_refused();
 	test_word_forms();
-	test_detach_drops_attach_stop();
+	test_detach_one_step();
 	printf("ptrace-vmspace-host-test: PASS\n");
 	return 0;
 }
