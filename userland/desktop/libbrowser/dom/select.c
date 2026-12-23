@@ -22,6 +22,7 @@ static struct dom_node *select_subtree_next(struct dom_node *root, struct dom_no
 static struct dom_node *select_tree_preferred(struct dom_node *root, struct dom_node *owner);
 static void select_chosen(struct dom_node *select);
 static void select_settle(struct dom_node *select);
+static void select_leave(struct dom_node *select, struct dom_node *option);
 
 /*
  * Finds the actual select owning an option in the current ordinary tree.
@@ -268,7 +269,7 @@ dom_select_tree_changed(
 					select_prefer(owner, preferred);
 					done = owner;
 				}
-				select_settle(old);
+				select_leave(old, node);
 				select_settle(owner);
 
 				/* A chosen option that came in is shown by its list box. */
@@ -440,6 +441,47 @@ select_settle(
 	if (kept != NULL || select_display_size(select) != 1)
 		return;
 	dom_select_reset(select);
+}
+
+/*
+ * Restores a select's selection rules after an option left its list.  When
+ * the option was the selected one it remembered, the list had no other
+ * selected option, so the first enabled one is all a reset would choose and
+ * the walk stops there; otherwise this is select_settle.
+ */
+static void
+select_leave(
+	struct dom_node *select,
+	struct dom_node *option)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	if (select == NULL)
+		return;
+
+	/* An option that was not the remembered selected member changes nothing a settle would not. */
+	element = (struct dom_element *)select;
+	if (element->select_selected != option ||
+	    !((struct dom_element *)option)->option_selected) {
+		select_settle(select);
+		return;
+	}
+
+	/* The selected member is gone; a multiple list or a list box has no fallback to give. */
+	element->select_selected = NULL;
+	if (dom_attribute_ascii(element, "multiple") != NULL ||
+	    select_display_size(select) != 1)
+		return;
+
+	/* With no selected member left, a reset would choose the first enabled option alone. */
+	node = dom_select_option_next(select, NULL);
+	while (node != NULL && select_disabled(node))
+		node = dom_select_option_next(select, node);
+	if (node != NULL) {
+		((struct dom_element *)node)->option_selected = 1;
+		element->select_selected = node;
+	}
 }
 
 /* Distinguishes exact HTML local names from folded XML and foreign tags. */
