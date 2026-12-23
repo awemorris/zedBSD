@@ -737,6 +737,7 @@ grid_layout(
 		child->static_y_area_height = 0;
 		child->static_y_align = CSS_ALIGN_AUTO;
 		child->static_grid_area = 0;
+		child->static_fills_parent = 0;
 		child->cb_set = 0;
 		child->static_fills_cb = 0;
 		child->area_from_anchor = 0;
@@ -2526,6 +2527,7 @@ grid_static_content_box(
 	child->static_x_from_right = rtl;
 	child->static_x_area_width = box->width;
 	child->static_y_area_height = content_height;
+	child->static_fills_parent = 1;
 	grid_static_alignment(box, child);
 }
 

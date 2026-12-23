@@ -17,7 +17,9 @@
  */
 
 #include "view/presenter.h"
+#include "base/stats.h"
 #include "base/thread.h"
+#include "base/watch.h"
 
 #include "userland/desktop/libmedia/media.h"
 
@@ -38,6 +40,7 @@ struct view_presenter {
 
 static void presenter_run(void *argument);
 static void presenter_deliver(struct view_video *video, const struct view_video_work *work, struct media_frame *frame);
+static void presenter_told(uint32_t layer, const char *way);
 
 /*
  * Starts the presenter thread of a board; reports 0 with *presenter,
@@ -160,6 +163,7 @@ presenter_deliver(
 		view_video_post(video, work->layer, picture);
 		view_video_source_note(video, work->engine, VIEW_VIDEO_EVENT_GPU_SHOWN);
 		view_video_count(video, VIEW_VIDEO_COUNT_PRESENTED);
+		presenter_told(work->layer, "layer");
 		return;
 	}
 
@@ -168,6 +172,7 @@ presenter_deliver(
 		if (view_video_cpu_post(video, work->layer, frame) == 0) {
 			view_video_source_cpu(video, work->engine);
 			view_video_count(video, VIEW_VIDEO_COUNT_PRESENTED);
+			presenter_told(work->layer, "window");
 			return;
 		}
 	}
@@ -175,4 +180,23 @@ presenter_deliver(
 	/* Anything else has nowhere to go. */
 	media_frame_free(&frame);
 	view_video_count(video, VIEW_VIDEO_COUNT_UNWANTED);
+}
+
+/* Writes the line of a picture that was handed on, when the lines of the times of a page's loading are asked for. */
+static void
+presenter_told(
+	uint32_t layer,
+	const char *way)
+{
+	int64_t now;
+	int asked;
+
+	/* Nothing unless asked for. */
+	asked = wb_watch_on();
+	if (!asked)
+		return;
+
+	/* The line. */
+	now = wb_stats_now_us();
+	wb_watch_line("frame at=%lld layer=%u way=%s", (long long)now, (unsigned)layer, way);
 }
