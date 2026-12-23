@@ -2569,6 +2569,7 @@ list_box_own(
 	int imaged;
 	int visible;
 	int own;
+	int themed;
 	int before;
 	int clips;
 	size_t clip_at;
@@ -2580,6 +2581,13 @@ list_box_own(
 
 	/* The box's own painting is in its whole turn, its decoration turn and the first phase of its flow. */
 	own = visible && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS) && !layout_inline_split(box);
+
+	/* A progress bar with the theme's look is drawn by the theme, with no background and no border of its own. */
+	themed = 0;
+	if (box->style->native_look &&
+	    box->node_element &&
+	    ((const struct dom_element *)box->node)->tag == DOM_TAG_PROGRESS)
+		themed = 1;
 
 	/* A form control standing as a block draws itself from its state. */
 	if (own && box->control != DOM_CONTROL_NONE) {
@@ -2599,11 +2607,11 @@ list_box_own(
 	/* The background fills the area its background-clip leaves of the border box, rounded as that is, unless it went to the canvas. */
 	rounded = list_border_shape(box, &shape);
 	/* A box painted by its background color alone, under a mask, paints the mask's shape in that color. */
-	if (own && box != walk->canvas_box && list_mask_solid(box)) {
+	if (own && !themed && box != walk->canvas_box && list_mask_solid(box)) {
 		list_mask(walk, box);
 		return;
 	}
-	if (own && box != walk->canvas_box) {
+	if (own && !themed && box != walk->canvas_box) {
 		list_fill_begin(walk, box);
 		list_background_color(walk, box);
 
@@ -2618,19 +2626,16 @@ list_box_own(
 
 	/* The borders go over the background, or the border image in their place (it is not cut by rounded corners). */
 	imaged = 0;
-	if (own && box->collapsed == NULL)
+	if (own && !themed && box->collapsed == NULL)
 		imaged = list_border_image(walk, box);
-	if (own && !imaged && rounded && box->collapsed == NULL) {
+	if (own && !themed && !imaged && rounded && box->collapsed == NULL) {
 		list_round_borders(walk, box, &shape);
-	} else if (own && !imaged) {
+	} else if (own && !themed && !imaged) {
 		list_borders(walk, box);
 	}
 
-	/* A progress bar with the theme's look is drawn by the theme. */
-	if (own &&
-	    box->style->native_look &&
-	    box->node_element &&
-	    ((const struct dom_element *)box->node)->tag == DOM_TAG_PROGRESS)
+	/* The theme draws the progress bar. */
+	if (own && themed)
 		list_progress(walk, box);
 
 	/* The old or new image of a view transition name. */

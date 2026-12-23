@@ -320,6 +320,15 @@ struct cascade_ancestor {
 	((1 << CSS_PSEUDO_ELEMENT_METER_INNER) | (1 << CSS_PSEUDO_ELEMENT_METER_BAR) | (1 << CSS_PSEUDO_ELEMENT_METER_OPTIMUM) | \
 	    (1 << CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM) | (1 << CSS_PSEUDO_ELEMENT_METER_WORST))
 
+/*
+ * What cascade_author_decorates notes of a property: a revert took away all the page's values of it, or (else) the
+ * layer whose values a revert-layer took away.  The layers are numbered from 1; the unlayered rules and the style
+ * attribute have numbers of their own.
+ */
+#define CASCADE_REVERTED_ALL		0xffffffffU
+#define CASCADE_LAYER_UNLAYERED		0x40000000U
+#define CASCADE_LAYER_ATTRIBUTE		0x40000001U
+
 /* Those of the values in them. */
 #define CASCADE_PSEUDO_VALUE \
 	((1 << CSS_PSEUDO_ELEMENT_PROGRESS_VALUE) | (1 << CSS_PSEUDO_ELEMENT_METER_OPTIMUM) | \
@@ -1208,6 +1217,7 @@ static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static void cascade_gauge_size(const struct dom_element *element, struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_decorates(int property);
+static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
@@ -4918,6 +4928,69 @@ cascade_decorates(
 	return 0;
 }
 
+/*
+ * Tells whether the page's declarations that win give an element a background or a border: a property whose winner is
+ * revert has none of them, and one whose winner is revert-layer has what the layers below give.  The list is in cascade
+ * order, so it is read from the end, once.
+ */
+static int
+cascade_author_decorates(
+	const struct css_style *style,
+	const struct cascade_match *matches,
+	size_t count)
+{
+	uint32_t reverted[CSS_PROP_COUNT];
+	const struct cascade_match *match;
+	const struct css_value *value;
+	uint32_t layer;
+	size_t index;
+	int property;
+	int decorates;
+
+	/* Reads the declarations from the one that wins over all. */
+	memset(reverted, 0, sizeof(reverted));
+	for (index = count; index > 0; index--) {
+		/* Only the page's own declarations of a background or a border count. */
+		match = &matches[index - 1U];
+		if (match->rank != RANK_AUTHOR && match->rank != RANK_AUTHOR_IMPORTANT)
+			continue;
+		decorates = cascade_decorates(match->declaration->property);
+		if (!decorates)
+			continue;
+
+		/* A flow-relative property is the physical one it stands for. */
+		property = cascade_margin_property(match->declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+
+		/* Takes the declaration's layer; the weights of the important ones run the other way. */
+		layer = match->layer;
+		if (match->rank == RANK_AUTHOR_IMPORTANT)
+			layer = CASCADE_LAYER_UNLAYERED - match->layer;
+		if (match->specificity == 0xffffffffU)
+			layer = CASCADE_LAYER_ATTRIBUTE;
+
+		/* One a revert or a revert-layer above it took away gives nothing. */
+		if (reverted[property] == CASCADE_REVERTED_ALL || reverted[property] == layer)
+			continue;
+
+		/* A revert takes away all that are below it, and a revert-layer those of its layer. */
+		value = &match->declaration->value;
+		if (value->kind == CSS_VALUE_UNSET && value->keyword == 1) {
+			reverted[property] = CASCADE_REVERTED_ALL;
+			continue;
+		}
+		if (value->kind == CSS_VALUE_UNSET && value->keyword == 2) {
+			reverted[property] = layer;
+			continue;
+		}
+
+		/* Succeeded: the page gives the element this background or border. */
+		return 1;
+	}
+
+	/* Reports that the page gives it none. */
+	return 0;
+}
+
 /* Computes the style of an element, or of one of its pseudo-elements, in the cascade. */
 static int
 cascade_compute(
@@ -5370,13 +5443,9 @@ cascade_compute(
 		if (style->appearance != CSS_APPEARANCE_NONE)
 			style->native_look = 1;
 
-		/* And from one the page's sheets give a background or a border (revert and revert-layer give none). */
-		for (index = 0; index < list.count && style->native_look; index++) {
-			if (matches[index].rank != RANK_AUTHOR && matches[index].rank != RANK_AUTHOR_IMPORTANT)
-				continue;
-			if (matches[index].declaration->value.kind == CSS_VALUE_UNSET && matches[index].declaration->value.keyword != 0)
-				continue;
-			decorates = cascade_decorates(matches[index].declaration->property);
+		/* And from one the page's sheets give a background or a border. */
+		if (style->native_look) {
+			decorates = cascade_author_decorates(style, matches, list.count);
 			if (decorates)
 				style->native_look = 0;
 		}

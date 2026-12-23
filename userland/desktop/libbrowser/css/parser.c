@@ -465,10 +465,16 @@ parser_sheet_back(
 	wb_vector_init(&state.try_rules, sizeof(struct css_try_rule));
 	wb_vector_init(&state.keyframes, sizeof(struct css_keyframes_rule));
 	wb_vector_init(&state.properties, sizeof(struct css_property_rule));
+
+	/* Lets the user agent's sheet alone name the pseudo-classes that are its own. */
 	parser_user_agent = 0;
 	if (sheet->origin == CSS_ORIGIN_USER_AGENT)
 		parser_user_agent = 1;
+
+	/* Reads them. */
 	error = parser_rules(&state, tokens, count, NULL);
+
+	/* Takes the names back: nothing read after the sheet's rules may use them. */
 	parser_user_agent = 0;
 	if (error == 0)
 		error = parser_keep_imports(&state);

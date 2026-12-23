@@ -71,6 +71,8 @@ dom_meter_position(
 	double optimum;
 	double value;
 	double number;
+	double length;
+	int finite;
 
 	/* Reads the ends; the upper one is not below the lower one. */
 	least = gauge_number(element, "min", 0.0);
@@ -114,8 +116,14 @@ dom_meter_position(
 	if (most <= least)
 		return 0.0;
 
+	/* Nor does one whose ends are farther apart than a number can say. */
+	length = most - least;
+	finite = isfinite(length);
+	if (!finite)
+		return 0.0;
+
 	/* Reports the value's share of the gauge. */
-	return (value - least) / (most - least);
+	return (value - least) / length;
 }
 
 /* Reads the number an attribute begins with, or the fallback without one or with one past the range of a double. */
