@@ -9,7 +9,8 @@
 # runs it by the names tar and pax in WORKDIR (default: a new directory under
 # build/tmp, whose path is printed).  When the host has GNU tar, its exit
 # status and the names it reports are compared where the two are meant to
-# agree.  Nothing of WORKDIR is removed.
+# agree.  SRC_PAX names another directory of the source to test.  Nothing of
+# WORKDIR is removed.
 #
 # Prints PASS or FAIL per check and exits 1 if one failed.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
