@@ -4708,7 +4708,7 @@ heap_pool_take(
 	size_t header;
 	uint32_t count;
 
-	/* The block freed last. */
+	/* The block freed last (under the checks, first). */
 	block = heap->pool_free;
 	if (block == NULL)
 		return NULL;
@@ -4744,14 +4744,20 @@ heap_pool_release(
 	struct vm_heap *heap,
 	struct vm_block *block)
 {
-	/* A stale reference into it finds the poison under the checks. */
-	if (heap->verify != VM_GC_VERIFY_OFF || heap->move_stress)
+	struct vm_block **link;
+
+	/* A stale reference into it finds the poison under the checks, for as long as there are other free blocks: they are all taken before it. */
+	link = &heap->pool_free;
+	if (heap->verify != VM_GC_VERIFY_OFF || heap->move_stress) {
 		memset((unsigned char *)block + block->first_offset, HEAP_POISON, VM_BLOCK_SIZE - block->first_offset);
+		while (*link != NULL)
+			link = &(*link)->next;
+	}
 
 	/* Free: nothing of its header is read until it is taken again, which starts it anew. */
 	block->role = VM_ROLE_FREE;
-	block->next = heap->pool_free;
-	heap->pool_free = block;
+	block->next = *link;
+	*link = block;
 	heap->free_count++;
 }
 

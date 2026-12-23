@@ -22,6 +22,7 @@
 
 /* The room kept before a large cell for its header, a multiple of the cell alignment. */
 #define HEAP_LARGE_HEADER	32U
+_Static_assert(sizeof(struct vm_large) <= HEAP_LARGE_HEADER, "the header of a large cell fits before it");
 
 /* How many cells the mark stack has room for at first (it doubles when full). */
 #define HEAP_MARK_STACK_MIN	1024U
