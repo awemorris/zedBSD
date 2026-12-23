@@ -45,6 +45,7 @@ static int expand_argument(struct pp_state *pp, const struct zc_vec *argument, s
 static int stringize(struct pp_state *pp, const struct zc_vec *argument, const struct zc_loc *loc, struct pp_token *result);
 static int paste_all(struct pp_state *pp, struct zc_vec *tokens, int keep_placemarkers);
 static int paste_pair(struct pp_state *pp, const struct pp_token *left, const struct pp_token *right, struct pp_token *result);
+static void trim_paste_operand(struct pp_state *pp, struct zc_vec *tokens, size_t first, int before, int after);
 static int substitute(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, uint32_t hide_set, struct zc_vec *result);
 static int expand_builtin(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name);
 static int same_definition(const struct pp_macro *left, const struct pp_macro *right);
@@ -1486,6 +1487,51 @@ paste_pair(
 	return 0;
 }
 
+/*
+ * Drops the kept comments at the ends of an operand of ## that starts at first in tokens.
+ *
+ * A comment kept by -C is white space, so the token next to the operator
+ * is the one that joins (C90 6.8.3.3): before set means a ## comes before
+ * the operand, after set that one comes after it.  An operand left with no
+ * token becomes the empty placeholder.
+ */
+static void
+trim_paste_operand(
+	struct pp_state *pp,
+	struct zc_vec *tokens,
+	size_t first,
+	int before,
+	int after)
+{
+	struct pp_token *items;
+	struct pp_token *slot;
+	size_t begin;
+	size_t end;
+	size_t index;
+
+	/* Finds the operand's tokens without the comments at the ends next to the operators. */
+	items = tokens->items;
+	begin = first;
+	end = tokens->count;
+	while (before != 0 && begin < end && items[begin].kind == PP_TOKEN_COMMENT)
+		begin++;
+	while (after != 0 && end > begin && items[end - 1].kind == PP_TOKEN_COMMENT)
+		end--;
+
+	/* Moves them to where the operand starts. */
+	for (index = begin; index < end; index++)
+		items[first + (index - begin)] = items[index];
+	zc_vec_truncate(tokens, first + (end - begin));
+
+	/* An operand with no token is the empty placeholder (C99 6.10.3.3). */
+	if (begin == end) {
+		slot = zc_vec_push(tokens);
+		slot->kind = PP_TOKEN_OTHER;
+		slot->spelling = pp_intern(pp, "", 0);
+		slot->flags = PP_TOKEN_PLACEMARKER;
+	}
+}
+
 /* Builds a macro's replacement with its arguments and the new hide set. */
 static int
 substitute(
@@ -1666,6 +1712,16 @@ substitute_list(
 			if (status < 0)
 				failed = 1;
 
+			/* Its result as an operand of ## loses the comments at its ends. */
+			paste_before = 0;
+			paste_after = 0;
+			if (index > 0)
+				paste_before = is_punctuator(&macro->body[index - 1], "##");
+			if (close + 1 < macro->body_count)
+				paste_after = is_punctuator(&macro->body[close + 1], "##");
+			if (failed == 0 && (paste_before != 0 || paste_after != 0))
+				trim_paste_operand(pp, result, first, paste_before, paste_after);
+
 			/* The first token stands where the __VA_OPT__ stood, with its white space. */
 			if (failed == 0 && result->count > first) {
 				slot = zc_vec_at(result, first);
@@ -1693,19 +1749,14 @@ substitute_list(
 			source_tokens = zc_vec_at(arguments, (size_t)param);
 			first = result->count;
 			if (paste_before != 0 || paste_after != 0) {
-				if (source_tokens->count == 0) {
-					slot = zc_vec_push(result);
-					slot->kind = PP_TOKEN_OTHER;
-					slot->spelling = pp_intern(pp, "", 0);
-					slot->flags = PP_TOKEN_PLACEMARKER;
-				}
-
-				/* Copies the argument's tokens as they were written. */
+				/* Copies the argument's tokens as they were written, without the comments next to the operators. */
 				for (item = 0; item < source_tokens->count; item++) {
 					source_token = zc_vec_at(source_tokens, item);
 					slot = zc_vec_push(result);
 					*slot = *source_token;
 				}
+
+				trim_paste_operand(pp, result, first, paste_before, paste_after);
 			} else {
 				/* Any other use gets the argument completely replaced. */
 				if (ready[param] == 0) {
