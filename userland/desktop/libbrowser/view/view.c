@@ -6851,6 +6851,9 @@ view_make_page(
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
 
+	/* It begins with the focus of the view's program as the view has it, which is no change its scripts hear of. */
+	made->window_focused = view->has_focus;
+
 	/* Its videos may be shown in the layers of the view's board. */
 	page_set_video(made, view->video, 1);
 
@@ -7059,7 +7062,7 @@ view_show_page(
 	if (view->gpu_open)
 		paint_gpu_forget_layers(&view->gpu);
 
-	/* The new page has the focus of the view's program as the view has it (it has no focused element to tell yet). */
+	/* The new page has the focus of the view's program as the view has it now (its scripts hear of a change since it was made). */
 	(void)page_window_focus(page, view->has_focus);
 
 	/* The old document is left: the program's full screen goes with it, and so does a paste or a cut that waits, with the input held. */
