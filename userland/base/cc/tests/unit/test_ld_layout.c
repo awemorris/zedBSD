@@ -2308,6 +2308,39 @@ test_options_words(void)
 	CHECK_U64(index, 1);
 	CHECK_U64(diag.error_count, 0);
 
+	/* A long name that takes a value has the same meaning after one hyphen and after two. */
+	words[0] = "--soname";
+	words[1] = "libp.so";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(index, 2);
+	CHECK_STR(options.soname, "libp.so");
+	words[0] = "--soname=libq.so";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	CHECK_STR(options.soname, "libq.so");
+	words[0] = "-dynamic-linker=/z/ld.so";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_STR(options.interpreter, "/z/ld.so");
+	words[0] = "--rpath-link";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
+	CHECK_U64(index, 2);
+	words[0] = "--rpath-link=/some/dir";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(index, 1);
+	CHECK_STR(options.runpath, "a:b:c:d");
+	words[0] = "-hash-style=gnu";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_STR(options.soname, "libq.so");
+	words[0] = "-version-script=w.map";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_STR(options.version_script, "w.map");
+	options.version_script = NULL;
+	words[0] = "--Map=w.txt";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_STR(options.map_file, "w.txt");
+	options.map_file = NULL;
+	CHECK_U64(diag.error_count, 0);
+
 	/* The group markers become inputs with no file. */
 	words[0] = "--start-group";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);

@@ -551,6 +551,8 @@ test_parse_operand_order(void)
 {
 	struct session session;
 	const struct ccd_operand *operand;
+	char directory[2] = "";
+	size_t index;
 	int status;
 
 	/* The line has files, libraries and the words of -Wl, in one order, which is the order of the link. */
@@ -610,6 +612,24 @@ test_parse_operand_order(void)
 	CHECK_STR(session_operand(&session, 5)->text, "s");
 	CHECK_I64(session_operand(&session, 5)->kind, CCD_OPERAND_LIBRARY);
 	CHECK_I64(session.options.link_kind, CCD_LINK_DYNAMIC);
+	session_stop(&session);
+
+	/* The long name of the linker's -l, and its -L by both names: the directories are searched as the driver's own are, and leave no operand. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-La a.c -Wl,-L,b -Wl,--library=q,--library,-r -Wl,-Lc -Xlinker --library-path=d -Xlinker -L -Xlinker e -Wl,--library-path -Wl,f -Lg -Wl,--library-paths");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 4);
+	CHECK_STR(session_operand(&session, 1)->text, "q");
+	CHECK_I64(session_operand(&session, 1)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 2)->text, "-r");
+	CHECK_I64(session_operand(&session, 2)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 3)->text, "--library-paths");
+	CHECK_I64(session_operand(&session, 3)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_U64(session.options.library_dirs.count, 7);
+	for (index = 0; index < session.options.library_dirs.count && index < 7; index++) {
+		directory[0] = (char)('a' + (int)index);
+		CHECK_STR(*(const char *const *)zc_vec_at(&session.options.library_dirs, index), directory);
+	}
 	session_stop(&session);
 }
 
@@ -4086,6 +4106,8 @@ test_link_words_end_to_end(void)
 	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o -L. -Wl,-lnone -o lq.so");
 	CHECK_I64(status, 1);
 	CHECK_I64(extra_has("err.txt", "cannot find -lnone"), 1);
+	expect_link_reproduced(host_bin, "-shared lu.o -Wl,-L,.,--library=lf", "lr.so", " lu.o liblf.so -soname lr.so\n");
+	expect_link_reproduced(host_bin, "-shared lu.o -Wl,--library,lf -Wl,--library-path=.", "ls.so", " lu.o liblf.so -soname ls.so\n");
 }
 
 /* Links with cc and the target's sysroot in the run's directory "extra", with -v, and reads the output's dynamic section into dynamic.txt: cc's exit status. */
