@@ -40,6 +40,7 @@ static int expand_tokens(struct pp_state *pp, const struct pp_token *tokens, siz
 static void restore_contexts(struct pp_state *pp, struct pp_context *saved);
 static void append_escaped(struct zc_buf *text, const char *spelling, int escape);
 static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren);
+static void unread_lookahead(struct pp_state *pp, const struct zc_vec *tokens, const struct zc_vec *befores);
 static int expand_argument(struct pp_state *pp, const struct zc_vec *argument, struct zc_vec *expanded);
 static int stringize(struct pp_state *pp, const struct zc_vec *argument, const struct zc_loc *loc, struct pp_token *result);
 static int paste_all(struct pp_state *pp, struct zc_vec *tokens, int keep_placemarkers);
@@ -943,6 +944,7 @@ expand_tokens(
 	context = zc_xmalloc(sizeof(*context));
 	zc_vec_init(&context->tokens, sizeof(struct pp_token));
 	context->position = 0;
+	context->changes_after = 0;
 	for (index = 0; index < count; index++) {
 		slot = zc_vec_push(&context->tokens);
 		*slot = tokens[index];
@@ -1043,6 +1045,29 @@ append_escaped(
 	}
 }
 
+/* Puts back tokens a lookahead read, each after the changes of file (befores: size_t per token) that came before it. */
+static void
+unread_lookahead(
+	struct pp_state *pp,
+	const struct zc_vec *tokens,
+	const struct zc_vec *befores)
+{
+	size_t before;
+	size_t start;
+	size_t end;
+
+	/* Pushes each run of tokens after the same changes as one context, the last run first, so that the first is read first. */
+	end = tokens->count;
+	while (end > 0) {
+		before = *(size_t *)zc_vec_at(befores, end - 1);
+		start = end - 1;
+		while (start > 0 && *(size_t *)zc_vec_at(befores, start - 1) == before)
+			start--;
+		pp_unread_after(pp, zc_vec_at(tokens, start), end - start, pp->file_changes.count - before);
+		end = start;
+	}
+}
+
 /* Arguments: one struct zc_vec of tokens per argument; 1 ok, 0 not an invocation, -1 error. */
 static int
 collect_arguments(
@@ -1053,9 +1078,11 @@ collect_arguments(
 	struct pp_token *close_paren)
 {
 	struct zc_vec pragmas;
+	struct zc_vec befores;
 	struct zc_vec *current;
 	struct pp_token token;
 	struct pp_token *slot;
+	size_t *before;
 	size_t index;
 	unsigned depth;
 	int found;
@@ -1070,10 +1097,17 @@ collect_arguments(
 
 	/* Reads the token after the name, setting #pragma lines aside, since they are not part of the invocation. */
 	zc_vec_init(&pragmas, sizeof(struct pp_token));
+	zc_vec_init(&befores, sizeof(size_t));
 	for (;;) {
 		found = pp_read_raw(pp, &token);
 		if (found == 0)
 			break;
+
+		/* Keeps how many changes of file came before the token, for putting it back. */
+		before = zc_vec_push(&befores);
+		*before = 0;
+		if (pp->raw_changes_after < pp->file_changes.count)
+			*before = pp->file_changes.count - pp->raw_changes_after;
 		if ((token.flags & PP_TOKEN_PRAGMA) == 0 && token.kind != PP_TOKEN_PRAGMA_BEGIN)
 			break;
 
@@ -1089,6 +1123,8 @@ collect_arguments(
 
 			slot = zc_vec_push(&pragmas);
 			*slot = token;
+			before = zc_vec_push(&befores);
+			*before = *(size_t *)zc_vec_at(&befores, befores.count - 2);
 			if (token.kind == PP_TOKEN_PRAGMA_END)
 				inside = 0;
 		}
@@ -1099,17 +1135,20 @@ collect_arguments(
 	if (found != 0)
 		is_open = is_punctuator(&token, "(");
 	if (is_open == 0) {
-		/* Puts back what was read, in the order it was read. */
+		/* Puts back what was read, in the order it was read, each token after the changes of file that came before it. */
 		if (found != 0) {
 			slot = zc_vec_push(&pragmas);
 			*slot = token;
 		}
 
-		if (pragmas.count > 0)
-			pp_unread(pp, pragmas.items, pragmas.count);
+		unread_lookahead(pp, &pragmas, &befores);
 		zc_vec_free(&pragmas);
+		zc_vec_free(&befores);
 		return 0;
 	}
+
+	/* Only tokens put back unread need their counts; the #pragma lines of an invocation follow its replacement. */
+	zc_vec_free(&befores);
 
 	/* Reads the arguments: commas at the outermost level separate them, the matching parenthesis ends them. */
 	pp->collecting_arguments = 1;
@@ -1924,6 +1963,7 @@ push_context(
 	context = zc_xmalloc(sizeof(*context));
 	context->tokens = *tokens;
 	context->position = 0;
+	context->changes_after = 0;
 	context->next = pp->contexts;
 	pp->contexts = context;
 
