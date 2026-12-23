@@ -136,6 +136,7 @@ static void geometry_margins_scale(const struct bind_margins *margins, double zo
 static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct geometry_child_lease *lease, int *width, int *height, double *zoom);
 static int geometry_child_lend(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease);
+static int geometry_child_kept(const struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 static void geometry_child_return(struct page *page, struct geometry_child_lease *lease);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
 static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
@@ -2960,10 +2961,7 @@ geometry_child_lend(
 	memset(&lease->own, 0, sizeof(lease->own));
 
 	/* The kept one, made from all the same. */
-	if (page->child_tree_on && page->child_tree_document == document && page->child_tree_generation == generation &&
-	    page->child_tree_epoch == epoch && page->child_tree_width == width && page->child_tree_height == height &&
-	    page->child_tree_scroll_x == scroll_x && page->child_tree_scroll_y == scroll_y && page->child_tree_images == images &&
-	    page->child_tree_images_whole == images_whole && page->child_tree_fonts == fonts) {
+	if (geometry_child_kept(page, document, epoch, width, height, scroll_x, scroll_y)) {
 		page->child_tree_readers++;
 		lease->tree = &page->child_tree;
 		lease->kept = 1;
@@ -3000,6 +2998,50 @@ geometry_child_lend(
 	lease->tree = &page->child_tree;
 	lease->kept = 1;
 	return 0;
+}
+
+/* Tells whether the layout the page keeps of a frame's document was made from all it would be made from now. */
+static int
+geometry_child_kept(
+	const struct page *page,
+	const struct dom_document *document,
+	uint64_t epoch,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y)
+{
+	return page->child_tree_on && page->child_tree_document == document && page->child_tree_generation == document->generation &&
+	    page->child_tree_epoch == epoch && page->child_tree_width == width && page->child_tree_height == height &&
+	    page->child_tree_scroll_x == scroll_x && page->child_tree_scroll_y == scroll_y &&
+	    page->child_tree_images == page->images_generation && page->child_tree_images_whole == page->images_whole_generation &&
+	    page->child_tree_fonts == page->fonts_generation;
+}
+
+/*
+ * Gives a frame's painting the layout the page keeps of its document, when it was made from all the painting's would be
+ * (the engine as it is now, the size and the scroll) and no reader holds it: the tree moves into the caller's, and the
+ * page keeps none.  Returns 1 when it was given.
+ */
+int
+page_child_tree_take(
+	struct page *page,
+	struct dom_document *document,
+	struct css_engine *engine,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	struct layout_tree *tree)
+{
+	if (page->child_tree_readers != 0 ||
+	    !geometry_child_kept(page, document, css_engine_svg_epoch(engine), width, height, scroll_x, scroll_y))
+		return 0;
+	*tree = page->child_tree;
+	memset(&page->child_tree, 0, sizeof(page->child_tree));
+	page->child_tree_on = 0;
+	page->child_tree_document = NULL;
+	return 1;
 }
 
 /* Lets the kept layout of a frame's document go once no frame shows that document (and no reader holds it). */
