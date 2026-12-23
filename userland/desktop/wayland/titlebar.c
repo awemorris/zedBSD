@@ -689,6 +689,9 @@ titlebar_commit(
 	model->generation++;
 	titlebar->client->server->dirty = 1;
 
+	/* A field edited in a control the change disables stops at once, before another key is its. */
+	kwl_titlebar_field_check(titlebar->client->server);
+
 	/* Succeeded: the log line the tests read. */
 	printf("KWL TITLEBAR commit client=%llu titlebar=%u serial=%u mode=%u controls=%u tabs=%u generation=%llu\n",
 	       (unsigned long long)titlebar->client->number, titlebar->id, serial, model->shown.mode,
