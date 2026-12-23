@@ -4796,7 +4796,8 @@ layout_box_paint_same(
 		return 0;
 
 	/* The outline, the corners, and the colors and the shadow of the text and its decoration. */
-	if (style->outline_width != with->outline_width || style->outline_style != with->outline_style)
+	if (style->outline_width != with->outline_width || style->outline_style != with->outline_style ||
+	    style->outline_style_declared != with->outline_style_declared)
 		return 0;
 	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
 		return 0;
