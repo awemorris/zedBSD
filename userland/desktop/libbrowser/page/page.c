@@ -129,6 +129,7 @@ static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
+static void page_update_color_scheme(struct page *page);
 static void page_touch_actions_scan(struct page *page);
 static int page_layout_verify(struct page *page, const struct page_layout_args *args, struct layout_tree *ours, int paint, int *replaced);
 static int page_layout_whole(struct page *page, const struct page_layout_args *args, struct layout_tree *given, int serial, struct layout_tree *whole, struct css_engine **made);
@@ -2094,6 +2095,70 @@ page_layout_work(
 }
 
 /*
+ * Gives the page's style engines the color schemes its document's color-scheme meta asks for (the first meta with that name
+ * in tree order; the document is read again only when a meta changed since).
+ */
+static void
+page_update_color_scheme(
+	struct page *page)
+{
+	static const char name[] = "color-scheme";
+	struct dom_document *document;
+	struct dom_node *walk;
+	const struct dom_element *element;
+	const struct vm_string *value;
+	uint16_t units[256];
+	size_t length;
+	size_t index;
+	unsigned c;
+	int same;
+
+	document = page->document;
+	if (document == NULL)
+		return;
+	if (!page->scheme_valid || page->scheme_seen != document->meta_generation) {
+		page->scheme_valid = 1;
+		page->scheme_seen = document->meta_generation;
+		page->scheme_bits = 0U;
+		for (walk = bind_following(&document->node, &document->node); walk != NULL; walk = bind_following(walk, &document->node)) {
+			if (walk->type != DOM_ELEMENT)
+				continue;
+			element = (const struct dom_element *)walk;
+			if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_META)
+				continue;
+
+			/* name is color-scheme, in any case. */
+			value = dom_attribute_ascii(element, "name");
+			if (value == NULL || value->length != sizeof(name) - 1U)
+				continue;
+			same = 1;
+			for (index = 0; index < sizeof(name) - 1U && same; index++) {
+				c = vm_string_at(value, index);
+				if (c >= 'A' && c <= 'Z')
+					c += 'a' - 'A';
+				same = c == (unsigned)name[index];
+			}
+			if (!same)
+				continue;
+
+			/* The first one gives the schemes. */
+			value = dom_attribute_ascii(element, "content");
+			if (value != NULL && value->length <= sizeof(units) / sizeof(units[0])) {
+				length = value->length;
+				for (index = 0; index < length; index++)
+					units[index] = vm_string_at(value, index);
+				page->scheme_bits = css_color_scheme_bits(units, length);
+			}
+			break;
+		}
+	}
+	if (page->css != NULL)
+		css_engine_set_page_color_scheme(page->css, page->scheme_bits);
+	if (page->query_css != NULL)
+		css_engine_set_page_color_scheme(page->query_css, page->scheme_bits);
+}
+
+/*
  * Makes the styles of the page's document current, on the style thread (a work
  * lent by page_layout): each element's style the layout makes boxes of is
  * computed again when it was invalidated, and the page is told of the ones that
@@ -2110,6 +2175,7 @@ page_restyle_work(
 
 	page = argument;
 	css_engine_set_container_lookup(page->css, page_container_size, page);
+	page_update_color_scheme(page);
 	if (layout_restyle(page->css, page->document) == 0) {
 		page->restyled = 1;
 		page->cache.restyles++;
@@ -2326,6 +2392,7 @@ page_engine_fresh(
 			css_engine_set_visited_lookup(page->css, page_link_visited, page);
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
+		page_update_color_scheme(page);
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_base_zoom(page->css, (float)page->device_scale);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
@@ -6364,6 +6431,7 @@ page_gather_styles(
 		css_engine_set_visited_lookup(page->css, page_link_visited, page);
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
+	page_update_color_scheme(page);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_base_zoom(page->css, (float)page->device_scale);
 	css_engine_set_restyling(page->css, page_style_restyling, page);

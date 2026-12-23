@@ -515,6 +515,8 @@ enum css_property {
 	CSS_PROP_OFFSET_ROTATE,
 	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
 	CSS_PROP_TEXT_UNDERLINE_OFFSET,
+	/* color-scheme: normal, or the bits of the color schemes the element supports (CSS_COLOR_SCHEME_*). */
+	CSS_PROP_COLOR_SCHEME,
 	CSS_PROP_COUNT
 };
 
@@ -824,6 +826,8 @@ struct css_declaration {
 	const struct css_token *raw;
 	size_t raw_count;
 	int pending_property;
+	/* Nonzero for a pending declaration of a property that takes colors: a system color in its tokens is read as the element's used color scheme says. */
+	int scheme_colors;
 };
 
 /*
@@ -1234,6 +1238,9 @@ int css_wide_keyword(const struct css_token *token, struct css_value *value);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
+/* Reads a system color's name (Canvas, CanvasText, ...) as its color in the dark scheme (dark nonzero) or the light one; EINVAL for another word. */
+int css_system_color(const struct css_token *token, int dark, uint32_t *color);
+
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count);
 int css_unit_known(const struct css_token *token);
 

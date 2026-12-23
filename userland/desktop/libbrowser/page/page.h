@@ -775,6 +775,10 @@ struct page {
 	int screen_width;
 	int screen_height;
 	int dark;
+	/* The color schemes the document's color-scheme meta asks for (CSS_COLOR_SCHEME_ bits), and the meta generation they were read at (scheme_valid 0: not read yet). */
+	unsigned scheme_bits;
+	unsigned long scheme_seen;
+	int scheme_valid;
 	double scroll_x;
 	double scroll_y;
 	/*

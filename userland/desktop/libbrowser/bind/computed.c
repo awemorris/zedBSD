@@ -203,6 +203,7 @@ enum computed_property {
 	COMPUTED_TEXT_OVERFLOW,
 	COMPUTED_WORD_BREAK,
 	COMPUTED_OVERFLOW_WRAP,
+	COMPUTED_COLOR_SCHEME,
 	COMPUTED_TOUCH_ACTION,
 	COMPUTED_FILL,
 	COMPUTED_STROKE,
@@ -406,6 +407,7 @@ static int computed_animation_list(const struct css_style *style, int property, 
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
 static int computed_touch_action(const struct css_style *style, struct wb_units *out);
+static int computed_color_scheme(int bits, struct wb_units *out);
 static int computed_animation(const struct css_style *style, struct wb_units *out);
 static int computed_transition(const struct css_style *style, struct wb_units *out);
 static int computed_text_shadow(const struct css_style *style, struct wb_units *out);
@@ -448,7 +450,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "scrollbar-width", "auto" },
 	{ "scrollbar-gutter", "auto" },
 	{ "resize", "none" },
-	{ "color-scheme", "normal" },
 	{ "accent-color", "auto" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
@@ -494,6 +495,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "-webkit-text-stroke-width", COMPUTED_TEXT_STROKE_WIDTH },
 	{ "-webkit-text-stroke-color", COMPUTED_TEXT_STROKE_COLOR },
 	{ "-webkit-text-fill-color", COMPUTED_TEXT_FILL_COLOR },
+	{ "color-scheme", COMPUTED_COLOR_SCHEME },
 	{ "touch-action", COMPUTED_TOUCH_ACTION },
 	{ "fill", COMPUTED_FILL },
 	{ "stroke", COMPUTED_STROKE },
@@ -4073,6 +4075,9 @@ computed_write_keyword(
 	case COMPUTED_COUNTER_SET:
 		error = computed_write_counters(style->counter_set, out);
 		break;
+	case COMPUTED_COLOR_SCHEME:
+		error = computed_color_scheme(style->color_scheme, out);
+		break;
 	case COMPUTED_TOUCH_ACTION:
 		error = computed_touch_action(style, out);
 		break;
@@ -6732,6 +6737,25 @@ computed_transition(
 			error = computed_ascii("all", out);
 	}
 	return error;
+}
+
+/* Writes color-scheme: normal, or light, dark or light dark, with only after them (another name the property was given is not kept). */
+static int
+computed_color_scheme(
+	int bits,
+	struct wb_units *out)
+{
+	const char *text;
+
+	if ((bits & (CSS_COLOR_SCHEME_LIGHT | CSS_COLOR_SCHEME_DARK)) == 0)
+		return computed_ascii("normal", out);
+	if ((bits & CSS_COLOR_SCHEME_LIGHT) != 0 && (bits & CSS_COLOR_SCHEME_DARK) != 0)
+		text = (bits & CSS_COLOR_SCHEME_ONLY) != 0 ? "light dark only" : "light dark";
+	else if ((bits & CSS_COLOR_SCHEME_LIGHT) != 0)
+		text = (bits & CSS_COLOR_SCHEME_ONLY) != 0 ? "light only" : "light";
+	else
+		text = (bits & CSS_COLOR_SCHEME_ONLY) != 0 ? "dark only" : "dark";
+	return computed_ascii(text, out);
 }
 
 /* Writes touch-action: auto, none or manipulation alone, else the pan-x group, the pan-y group, then pinch-zoom, separated by spaces. */
