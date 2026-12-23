@@ -16,6 +16,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/*
+ * A TLSDESC call preserves every register but the result, and the
+ * resolver (tlsdesc-amd64.S, tlsdesc-arm64.S) saves only the general
+ * registers around its C code: the loader's C must not touch a
+ * floating-point or vector register, so it is built with
+ * -mgeneral-regs-only.  Refuses a build without it.
+ */
+#if defined(HAL_ARCH_X86_64) && defined(__SSE__)
+#error "the loader must be built without the vector registers"
+#endif
+#if defined(HAL_ARCH_ARM64) && defined(__ARM_FP)
+#error "the loader must be built without the floating-point registers"
+#endif
+
 #ifndef KERN_USER_PAGE_SIZE
 #define KERN_USER_PAGE_SIZE 4096U
 #endif
