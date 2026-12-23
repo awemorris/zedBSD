@@ -845,6 +845,47 @@ paint_add_rect(
 }
 
 /*
+ * Adds a filled rectangle with the same rounded corners on top of everything
+ * painted so far (the place of a scroller).
+ */
+int
+paint_add_round_rect(
+	struct paint_list *list,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height,
+	layout_unit radius,
+	uint32_t color)
+{
+	struct paint_item item;
+	int corner;
+	int error;
+
+	/* The rectangle, its four corners the same. */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_RECT;
+	item.x = x;
+	item.y = y;
+	item.width = width;
+	item.height = height;
+	item.color = color;
+	item.rounded = 1;
+	for (corner = 0; corner < 4; corner++) {
+		item.radius[corner][0] = radius;
+		item.radius[corner][1] = radius;
+	}
+
+	/* The item, last in the list so it is drawn over the page. */
+	error = wb_vector_push(&list->items, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rectangle is in the list. */
+	return 0;
+}
+
+/*
  * Writes a display list as text, one item a line, in pixels.
  */
 int

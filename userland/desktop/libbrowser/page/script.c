@@ -5403,6 +5403,8 @@ page_set_time(
 	error = bind_run_timers(page->window);
 	if (error == 0 && page->list_scroll_due != 0.0 && page->list_scroll_due <= page->now)
 		error = page_list_box_scroll(page);
+	if (error == 0 && page->scroll_shown_due != 0.0 && page->scroll_shown_due <= page->now)
+		page_scroll_shown_expire(page);
 	if (error != 0)
 		return error;
 
@@ -5484,6 +5486,12 @@ page_next_timer(
 	/* The next step of a list box's scroll under a drag. */
 	if (page->list_scroll_due != 0.0 && (!found || page->list_scroll_due < *due)) {
 		*due = page->list_scroll_due;
+		found = 1;
+	}
+
+	/* The end of the time a scroller's place stays shown. */
+	if (page->scroll_shown_due != 0.0 && (!found || page->scroll_shown_due < *due)) {
+		*due = page->scroll_shown_due;
 		found = 1;
 	}
 
