@@ -2072,6 +2072,8 @@ static const struct macro_expect common_macros[] = {
 	{ "__ELF__", "1" },
 	{ "__unix__", "1" },
 	{ "__unix", "1" },
+	{ "__USER_LABEL_PREFIX__", "" },
+	{ "__REGISTER_PREFIX__", "" },
 	{ "__CHAR_BIT__", "8" },
 	{ "__SIZEOF_SHORT__", "2" },
 	{ "__SIZEOF_INT__", "4" },

@@ -997,6 +997,9 @@ is 1 for assembler text.
 .PP
 The other macros describe the target: the system
 (\fB__ZEDBSD__\fR, \fB__ELF__\fR, \fB__unix__\fR and \fB__unix\fR), the
+prefixes of symbol and register names in assembler text
+(\fB__USER_LABEL_PREFIX__\fR and \fB__REGISTER_PREFIX__\fR, both empty on
+ELF), the
 sizes of the types
 .RB ( __SIZEOF_ type __ ),
 the exact-width, least-width and fastest types of
@@ -1033,6 +1036,8 @@ __ZEDBSD__ 1
 __ELF__ 1
 __unix__ 1
 __unix 1
+__USER_LABEL_PREFIX__ (empty)
+__REGISTER_PREFIX__ (empty)
 __CHAR_BIT__ 8
 __SIZEOF_SHORT__ 2
 __SIZEOF_INT__ 4
