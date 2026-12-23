@@ -25,6 +25,14 @@
 #include "lib/zc_target.h"
 
 /*
+ * Whether -fopenmp takes effect, in cc and in the cpp program alike: 0 until
+ * the code generation of every construct is written, and the option is then
+ * accepted with no effect (no _OPENMP, the omp lines kept like other pragma
+ * lines).  One switch for both, so that cpp and cc -E write the same text.
+ */
+#define PP_OPENMP_ENABLED 0
+
+/*
  * The kinds of preprocessing tokens (C90 6.1).
  */
 enum pp_token_kind {
@@ -34,11 +42,12 @@ enum pp_token_kind {
 	PP_TOKEN_CHAR_CONSTANT,		/* 'x' or L'x', raw spelling with quotes */
 	PP_TOKEN_STRING_LITERAL,	/* "x" or L"x", raw spelling with quotes */
 	PP_TOKEN_PUNCTUATOR,		/* operators and punctuators of 6.1.5 and 6.1.6 */
-	PP_TOKEN_OTHER,			/* any other single non-white-space character */
+	PP_TOKEN_OTHER,			/* any other single non-white-space character; in the text output also a literal left open to the end of its line */
 	PP_TOKEN_HEADER_NAME,		/* <x> or "x", only inside #include; never returned by pp_next */
 	PP_TOKEN_PRAGMA_BEGIN,		/* the start of a pragma line passed to the front end; spelling: the interned name space ("omp", "ivdep", "vector", "novector", "simd", "GCC") */
 	PP_TOKEN_PRAGMA_END,		/* the end of that pragma line; spelling: the interned empty string */
-	PP_TOKEN_COMMENT		/* a comment of a text line, kept for the text output (keep_comments); never reaches the front end */
+	PP_TOKEN_COMMENT,		/* a comment of a text line, kept for the text output (keep_comments); never reaches the front end */
+	PP_TOKEN_TEXT			/* traditional: one whole output line, its macros already replaced and its white space as written; for pp_write_text only */
 };
 
 /*
@@ -149,6 +158,7 @@ struct pp_options {
 	int loop_pragmas;		/* #pragma ivdep, vector, novector, simd and GCC ivdep, unroll, novector go to the front end unexpanded; 0 by default (the Fortran and loop optimization work turns it on) */
 	int freestanding;		/* -ffreestanding: __STDC_HOSTED__ is 0 in place of 1 (C17 4p6, 6.10.8.1p1); 0 by default */
 	int no_system_predefines;	/* -undef: of the predefined macros only __STDC__, the standard's own and __ASSEMBLER__ are defined */
+	int traditional;		/* -traditional: text lines are read as text (pp_trad_read_line); for pp_write_text only, never for the front end */
 	int no_trigraphs;		/* phase 1 leaves the nine trigraphs of C17 5.2.1.1 as they are: C23 has none, and the GNU dialects of gcc and clang do not replace them; 0 by default (they are replaced) */
 	int keep_comments;		/* -C (1): the comments of text lines come out of pp_next as PP_TOKEN_COMMENT; -CC (2): also those of #define lines, kept in the replacement list; for pp_write_text only */
 	enum pp_dump dump_directives;	/* -dD, -dN, -dU: the #define and #undef lines pp_write_text writes besides the text; for pp_write_text only */
@@ -368,6 +378,8 @@ struct pp_macro {
 	int system;			/* defined in a system header: its replacement tokens get PP_TOKEN_SYSTEM_HEADER */
 	int variadic;			/* C99 6.10.3: the parameter list ends in "..."; params[param_count - 1] is the interned "__VA_ARGS__" and the last argument collects the rest of the arguments with their commas */
 	struct zc_loc loc;		/* where it was defined; command line has file NULL */
+	const char *text;		/* traditional: the replacement list as written (comments kept, outer white space trimmed), arena, NUL-terminated; NULL otherwise and for the built-in macros */
+	size_t text_length;
 	int dumped;			/* -dU: the #define line of this definition was written */
 };
 
@@ -539,6 +551,19 @@ int pp_lex_token(struct pp_state *pp, struct pp_source *source, int header_name_
 int pp_lex_text_token(struct pp_state *pp, struct pp_source *source, struct pp_token *token);
 
 /*
+ * Traditional mode: reads the logical line at source->position, which is
+ * at the start of a line and not a directive, as text.  Returns 1 with a
+ * PP_TOKEN_TEXT token, 0 when the line gave only white space, -1 at the
+ * end of the text.
+ */
+int pp_trad_read_line(struct pp_state *pp, struct pp_source *source, struct pp_token *token);
+
+/*
+ * Appends the text of a built-in macro (PP_BUILTIN_*) used at loc.
+ */
+void pp_builtin_text(struct pp_state *pp, int builtin, const struct zc_loc *loc, struct zc_buf *out);
+
+/*
  * Consumes the rest of the line, lexing loosely (skipped groups).
  */
 void pp_lex_skip_line(struct pp_state *pp, struct pp_source *source);
@@ -552,6 +577,11 @@ struct zc_loc pp_source_loc(const struct pp_source *source, size_t offset);
  * Lexes a standalone string (## result, -D value); quiet: no diagnostics, a lexical error only returns -1; 0 or -1.
  */
 int pp_lex_spelling(struct pp_state *pp, const char *text, size_t length, int quiet, struct pp_token *tokens, unsigned max_tokens, unsigned *count);
+
+/*
+ * Tells whether a token is a literal left open to the end of its line; 1 or 0, nothing diagnosed.
+ */
+int pp_lex_open_literal(struct pp_state *pp, const struct pp_token *token);
 
 /*
  * Interns length bytes of text in the preprocessor's table.

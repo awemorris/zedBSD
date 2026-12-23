@@ -20,6 +20,7 @@
 
 #include "lib/zc.h"
 #include "lib/zc_target.h"
+#include "lib/zc_elf.h"
 #include "cpp/pp.h"
 #include "driver/ccd.h"
 
@@ -52,6 +53,8 @@ enum flag_action {
 	FLAG_WARN_ALL,
 	FLAG_WARNINGS_ARE_ERRORS,
 	FLAG_VERBOSE,
+	FLAG_PRINT_MACHINE,
+	FLAG_PRINT_VERSION,
 	FLAG_DEPENDENCIES_ALL,
 	FLAG_DEPENDENCIES_USER,
 	FLAG_DEPENDENCIES_PHONY,
@@ -60,7 +63,7 @@ enum flag_action {
 	FLAG_NO_LINE_MARKERS,
 	FLAG_NO_SYSTEM_PREDEFINES,
 	FLAG_KEEP_COMMENTS,
-	FLAG_DUMP_MACROS,
+	FLAG_KEEP_ALL_COMMENTS,
 	FLAG_EXPORT_DYNAMIC,
 	FLAG_OPENMP,
 	FLAG_NO_OPENMP,
@@ -72,6 +75,7 @@ enum flag_action {
 	FLAG_NO_TRIGRAPHS,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
+	FLAG_SYNTAX_ONLY,
 	FLAG_NO_DEBUG,
 	FLAG_ACCEPTED
 };
@@ -109,7 +113,8 @@ enum value_action {
 	VALUE_LINKER_LIST,
 	VALUE_SYSROOT,
 	VALUE_TARGET,
-	VALUE_STANDARD
+	VALUE_STANDARD,
+	VALUE_VISIBILITY
 };
 
 /*
@@ -153,7 +158,6 @@ enum meaning_group {
 	MG_LEADING_UNDERSCORE,
 	MG_STRUCT_RETURN,
 	MG_SINGLE_PRECISION_CONSTANT,
-	MG_SYNTAX_ONLY,
 	MG_TRAPV,
 	MG_SANITIZE,
 	MG_INSTRUMENT,
@@ -179,6 +183,7 @@ struct parse_state {
 	int no_pie;
 	int fpic;			/* 1 after -fPIC or -fpic, 0 after the last -fno-pic or -fno-PIC or when none was given */
 	int shared_output;		/* 1 once -shared or -G was given */
+	int syntax_only;		/* 1 once -fsyntax-only was given: the mode it chooses is settled after the whole line, since -c and -S give way to it and it gives way to -E */
 	int in_default;			/* 1 while the platform's default flags are being read */
 	const struct zc_target *default_target;	/* the target those flags chose, or NULL */
 	struct zc_vec abis;		/* const char *, the values of -mabi= */
@@ -290,6 +295,9 @@ static const struct flag_entry flag_table[] = {
 	{ "-Wall", FLAG_WARN_ALL },
 	{ "-Werror", FLAG_WARNINGS_ARE_ERRORS },
 	{ "-v", FLAG_VERBOSE },
+	{ "-dumpmachine", FLAG_PRINT_MACHINE },
+	{ "-dumpversion", FLAG_PRINT_VERSION },
+	{ "-dumpfullversion", FLAG_PRINT_VERSION },
 	{ "-MD", FLAG_DEPENDENCIES_ALL },
 	{ "-MMD", FLAG_DEPENDENCIES_USER },
 	{ "-MP", FLAG_DEPENDENCIES_PHONY },
@@ -298,7 +306,7 @@ static const struct flag_entry flag_table[] = {
 	{ "-P", FLAG_NO_LINE_MARKERS },
 	{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 	{ "-C", FLAG_KEEP_COMMENTS },
-	{ "-dM", FLAG_DUMP_MACROS },
+	{ "-CC", FLAG_KEEP_ALL_COMMENTS },
 	{ "-rdynamic", FLAG_EXPORT_DYNAMIC },
 	{ "-fopenmp", FLAG_OPENMP },
 	{ "-fno-openmp", FLAG_NO_OPENMP },
@@ -310,7 +318,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-ftrigraphs", FLAG_TRIGRAPHS },
 	{ "-fno-trigraphs", FLAG_NO_TRIGRAPHS },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
-	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS }
+	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS },
+	{ "-fsyntax-only", FLAG_SYNTAX_ONLY }
 };
 
 /*
@@ -344,15 +353,18 @@ static const struct value_entry value_table[] = {
 	{ "--target=", FORM_ATTACHED, VALUE_TARGET },
 	{ "--target", FORM_NEXT, VALUE_TARGET },
 	{ "-target", FORM_NEXT, VALUE_TARGET },
-	{ "-std=", FORM_ATTACHED, VALUE_STANDARD }
+	{ "-std=", FORM_ATTACHED, VALUE_STANDARD },
+	{ "-fvisibility=", FORM_ATTACHED, VALUE_VISIBILITY }
 };
 
 static int parse_word(struct ccd_options *options, struct parse_state *state, int argc, char **argv, int *index, struct zc_diag *diag);
 static int apply_flag(struct ccd_options *options, struct parse_state *state, enum flag_action action, struct zc_diag *diag);
 static int apply_value(struct ccd_options *options, struct parse_state *state, enum value_action action, const char *value, struct zc_diag *diag);
+static int apply_dump_letters(struct ccd_options *options, const char *word, struct zc_diag *diag);
 static int set_mode(struct ccd_options *options, enum ccd_mode mode, struct zc_diag *diag);
 static void add_dependency_target(struct ccd_options *options, const char *value, int quoted);
 static int parse_target(struct ccd_options *options, const char *value, struct zc_diag *diag);
+static int parse_visibility(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_optimize_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
 static int parse_link_kind_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
 static int parse_machine_word(struct parse_state *state, const char *word);
@@ -523,6 +535,10 @@ ccd_parse_options(
 	if (state.fpic != 0 || state.shared_output != 0)
 		options->shared_code = 1;
 
+	/* -fsyntax-only stops after the front end, in place of -c or -S; -E (and -M, -MM) still preprocess only, as other compilers do. */
+	if (state.syntax_only != 0 && options->mode != CCD_MODE_PREPROCESS)
+		options->mode = CCD_MODE_SYNTAX;
+
 	/* -no-pie is only meaningful for a static link, which can come later on the line. */
 	if (state.no_pie != 0 && options->link_kind != CCD_LINK_STATIC)
 		zc_error(diag, NULL, "-no-pie is not supported: a dynamic program is always position independent (use -static for a fixed address)");
@@ -635,8 +651,8 @@ ccd_finish_options(
 			zc_error(diag, NULL, "no input files");
 	}
 
-	/* One output name cannot stand for several outputs, and the old file would be overwritten. */
-	if (options->mode != CCD_MODE_LINK && options->output != NULL && file_count > 1)
+	/* One output name cannot stand for several outputs, and the old file would be overwritten; -fsyntax-only writes none. */
+	if (options->mode != CCD_MODE_LINK && options->mode != CCD_MODE_SYNTAX && options->output != NULL && file_count > 1)
 		zc_error(diag, NULL, "-o cannot be used with -c, -S or -E and more than one input file");
 
 	/* A shared object has no default name. */
@@ -762,11 +778,45 @@ parse_standard(
 		}
 		options->standard = names[index].standard;
 		options->strict_ansi = names[index].strict;
+
+		/* As in gcc and clang, a later -std= takes back an earlier -trigraphs, -ftrigraphs or -fno-trigraphs. */
+		options->trigraphs = -1;
 		return 0;
 	}
 
 	/* A name of no standard, or a GNU dialect given to a utility other than cc. */
 	zc_error(diag, NULL, "unknown language standard `%s'", value);
+	return -1;
+}
+
+/* Reads the value of -fvisibility=, the visibility of the definitions that name none; the last one wins. */
+static int
+parse_visibility(
+	struct ccd_options *options,
+	const char *value,
+	struct zc_diag *diag)
+{
+	static const struct {
+		const char *name;
+		unsigned visibility;
+	} names[] = {
+		{ "default", ZC_STV_DEFAULT },
+		{ "hidden", ZC_STV_HIDDEN },
+		{ "protected", ZC_STV_PROTECTED },
+		{ "internal", ZC_STV_INTERNAL }
+	};
+	size_t index;
+
+	/* The four ELF visibilities are the values. */
+	for (index = 0; index < ZC_COUNTOF(names); index++) {
+		if (strcmp(value, names[index].name) == 0) {
+			options->default_visibility = names[index].visibility;
+			return 0;
+		}
+	}
+
+	/* Any other value is not a visibility. */
+	zc_error(diag, NULL, "unknown visibility `%s' for -fvisibility=", value);
 	return -1;
 }
 
@@ -817,6 +867,10 @@ parse_language(
 		*language = CCD_LANG_PREPROCESSED;
 		return 0;
 	}
+	if (strcmp(value, "c-header") == 0) {
+		*language = CCD_LANG_HEADER;
+		return 0;
+	}
 	if (strcmp(value, "none") == 0) {
 		*language = CCD_LANG_BY_SUFFIX;
 		return 0;
@@ -864,7 +918,7 @@ split_linker_words(
  *
  * Only the options the driver reads itself are taken: -MD and -MMD (a word
  * after them that is not an option names the dependency file, as -MF does),
- * -MF, -MT, -MQ and -MP, -undef, -C and -dM, -D, -U and -I with the argument
+ * -MF, -MT, -MQ and -MP, -undef, -C, -CC and -d, -D, -U and -I with the argument
  * attached or in the next word, and -imacros with the argument in the next
  * word.  Any other word is a usage error.  Returns 0, or -1 after
  * a usage error.
@@ -891,7 +945,7 @@ apply_preprocessor_list(
 		{ "-MP", FLAG_DEPENDENCIES_PHONY },
 		{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 		{ "-C", FLAG_KEEP_COMMENTS },
-		{ "-dM", FLAG_DUMP_MACROS }
+		{ "-CC", FLAG_KEEP_ALL_COMMENTS }
 	};
 	struct zc_vec words;
 	const char *start;
@@ -958,6 +1012,14 @@ apply_preprocessor_list(
 		}
 		if (taken != 0)
 			continue;
+
+		/* -d and its letters. */
+		if (word[0] == '-' && word[1] == 'd') {
+			status = apply_dump_letters(options, word, diag);
+			if (status != 0)
+				result = -1;
+			continue;
+		}
 
 		/* -imacros, with its file in the next word. */
 		if (strcmp(word, "-imacros") == 0) {
@@ -1100,7 +1162,6 @@ static const struct meaning_entry meaning_table[] = {
 	{ "-freg-struct-return", 0, MG_STRUCT_RETURN, 2 },
 	{ "-fsingle-precision-constant", 0, MG_SINGLE_PRECISION_CONSTANT, 1 },
 	{ "-fno-single-precision-constant", 0, MG_SINGLE_PRECISION_CONSTANT, 2 },
-	{ "-fsyntax-only", 0, MG_SYNTAX_ONLY, 1 },
 	{ "-ftrapv", 0, MG_TRAPV, 1 },
 	{ "-fno-trapv", 0, MG_TRAPV, 2 },
 	{ "-fwrapv", 0, MG_TRAPV, 2 },
@@ -1248,8 +1309,6 @@ check_meaning_words(
 	}
 	if (state->meaning[MG_SINGLE_PRECISION_CONSTANT] == 1)
 		zc_error(diag, NULL, "`%s' is not supported: floating constants have type double", state->meaning_word[MG_SINGLE_PRECISION_CONSTANT]);
-	if (state->meaning[MG_SYNTAX_ONLY] == 1)
-		zc_error(diag, NULL, "`%s' is not supported: (use -S -o /dev/null to check one file)", state->meaning_word[MG_SYNTAX_ONLY]);
 
 	/* The options that ask for instrumented code. */
 	if (state->meaning[MG_TRAPV] == 1)
@@ -1361,6 +1420,12 @@ parse_word(
 		}
 	}
 
+	/* -d: what -E writes of the macros and the includes, in letters. */
+	if (word[1] == 'd') {
+		status = apply_dump_letters(options, word, diag);
+		return status;
+	}
+
 	/* -O: the level is the rest of the word, or the next word when it is one level letter. */
 	if (word[1] == 'O') {
 		status = parse_optimize_word(options, argc, argv, index, diag);
@@ -1427,6 +1492,59 @@ parse_word(
 	/* Anything else is not an option of this utility. */
 	zc_error(diag, NULL, "unknown option `%s'", word);
 	return -1;
+}
+
+/*
+ * Reads the letters of -d, as cpp(1) does; 0, or -1 after a usage error.
+ *
+ * M, D, N and U choose what -E writes of the macros, the last of them
+ * counting; I adds the #include lines.  They may be given in one word
+ * (-dDI) or in several.
+ */
+static int
+apply_dump_letters(
+	struct ccd_options *options,
+	const char *word,
+	struct zc_diag *diag)
+{
+	const char *cursor;
+
+	/* -d alone names nothing to write. */
+	if (word[2] == '\0') {
+		zc_error(diag, NULL, "unknown option `%s'", word);
+		return -1;
+	}
+
+	/* Takes each letter in turn. */
+	for (cursor = word + 2; *cursor != '\0'; cursor++) {
+		switch (*cursor) {
+		case 'M':
+			options->dump_macros = 1;
+			options->dump_directives = PP_DUMP_NONE;
+			break;
+		case 'D':
+			options->dump_macros = 0;
+			options->dump_directives = PP_DUMP_DEFINES;
+			break;
+		case 'N':
+			options->dump_macros = 0;
+			options->dump_directives = PP_DUMP_NAMES;
+			break;
+		case 'U':
+			options->dump_macros = 0;
+			options->dump_directives = PP_DUMP_USED;
+			break;
+		case 'I':
+			options->dump_includes = 1;
+			break;
+		default:
+			zc_error(diag, NULL, "unknown option `%s'", word);
+			return -1;
+		}
+	}
+
+	/* Succeeded: the letters are recorded. */
+	return 0;
 }
 
 /* Carries out an option that stands alone; 0, or -1 after a usage error. */
@@ -1531,6 +1649,9 @@ apply_flag(
 
 		options->standard = PP_STD_C89;
 		options->strict_ansi = 1;
+
+		/* -ansi is -std=c89, and takes back an earlier -trigraphs, -ftrigraphs or -fno-trigraphs as it does. */
+		options->trigraphs = -1;
 		break;
 	case FLAG_PEDANTIC:
 		options->pedantic = 1;
@@ -1550,6 +1671,15 @@ apply_flag(
 		break;
 	case FLAG_VERBOSE:
 		options->verbose = 1;
+		break;
+	case FLAG_PRINT_MACHINE:
+		/* The first of the printing options counts, as with other compilers. */
+		if (options->print == CCD_PRINT_NONE)
+			options->print = CCD_PRINT_MACHINE;
+		break;
+	case FLAG_PRINT_VERSION:
+		if (options->print == CCD_PRINT_NONE)
+			options->print = CCD_PRINT_VERSION;
 		break;
 	case FLAG_DEPENDENCIES_ALL:
 		options->dependencies = CCD_DEPS_ALL;
@@ -1578,10 +1708,11 @@ apply_flag(
 		options->no_system_predefines = 1;
 		break;
 	case FLAG_KEEP_COMMENTS:
-		options->keep_comments = 1;
+		if (options->keep_comments == 0)
+			options->keep_comments = 1;
 		break;
-	case FLAG_DUMP_MACROS:
-		options->dump_macros = 1;
+	case FLAG_KEEP_ALL_COMMENTS:
+		options->keep_comments = 2;
 		break;
 	case FLAG_EXPORT_DYNAMIC:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, "--export-dynamic", CCD_LANG_BY_SUFFIX);
@@ -1615,6 +1746,9 @@ apply_flag(
 		break;
 	case FLAG_NO_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 0;
+		break;
+	case FLAG_SYNTAX_ONLY:
+		state->syntax_only = 1;
 		break;
 	}
 
@@ -1724,6 +1858,9 @@ apply_value(
 		return status;
 	case VALUE_STANDARD:
 		status = parse_standard(options, value, diag);
+		return status;
+	case VALUE_VISIBILITY:
+		status = parse_visibility(options, value, diag);
 		return status;
 	}
 

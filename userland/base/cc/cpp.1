@@ -90,8 +90,10 @@ lines).
 In C text, a quote character that a line of text leaves unmatched (an
 apostrophe of prose, for example) is a warning: the rest of the line is one
 token, written as it stands, and its macros are not replaced.
-On a directive line, and when the text is compiled and not written out, it is
-an error.
+So it is on a directive line, where a directive that takes a string or a
+character constant (#if, #include, #line, #ident) refuses the open one as an
+error, also when it comes from a macro.
+When the text is compiled and not written out, it is an error.
 .PP
 .B \-x c
 makes a file with the suffix
@@ -105,7 +107,9 @@ the tokens of a line separated by one space where the input had white space
 is given) and by the one space that keeps two tokens
 from running together into a different token.
 A gap of up to 8 lines of the input that hold no token is kept as that many
-empty lines, so that the lines of the output keep their numbers.
+empty lines, so that the lines of the output keep their numbers
+(except with
+.BR \-P ).
 A longer gap, a change of file and a return from an included file are shown
 by a line marker instead:
 .PP
@@ -133,9 +137,10 @@ The text of the output begins with a marker for the first line it has.
 A
 .B #pragma
 line is copied to the output as a line of its own, with its tokens separated as
-above (they are not macro-expanded), and the directive
+above (they are not macro-expanded), except that
 .B #pragma once
-is carried out as well.
+is carried out and not copied; in the main file it draws a warning, as it does
+in other compilers.
 .PP
 The text is written even when the input has errors.
 An error that stops the run (an inclusion nested too deeply, an expansion
@@ -170,8 +175,10 @@ take the next word, and
 and
 .B \-Wp,
 take the argument attached.
-A word that begins with a hyphen and is not described here, and an option that
-needs an argument and finds none, are usage errors.
+A word that begins with a hyphen and is not described here (in
+.B "Accepted and ignored"
+as well), and an option that needs an argument and finds none, are usage
+errors.
 .TP
 .BI \-D " name" [ = value ]
 Define the macro
@@ -306,6 +313,12 @@ except at an end of an operand of
 .BR ## ,
 where it is dropped as white space so that the join is the same as without
 .BR \-C .
+An argument of comments alone is still empty, as without
+.BR \-C ,
+for the
+.B ()
+of a macro with no parameters and for
+.BR __VA_OPT__ .
 A
 .B //
 comment in the arguments of a call is written as a
@@ -454,8 +467,10 @@ takes precedence.
 .TP
 .B \-P
 Do not write the line markers.
-The empty lines that keep the numbers of the lines of a short gap are still
-written.
+No line number is kept: the empty lines that keep the numbers of the lines
+of a short gap are not written either, so a line of the input that holds no
+token, such as an empty line, a comment or a directive, leaves nothing in the
+output.
 .TP
 .B \-pedantic
 Warn about what the standard does not allow in C90 but the preprocessor
@@ -481,6 +496,9 @@ It also makes the warning about the incompatible redefinition of a macro an erro
 .B \-w
 Do not write warnings.
 Errors are still written.
+.TP
+.B \-Werror
+Make every warning an error, so that the exit status is 1.
 .TP
 .BI \-target " name"
 .TQ
@@ -555,6 +573,24 @@ select the same editions as the names they replace, except that trigraphs are
 not replaced; C23 has no trigraphs either.
 Any other value is an unknown standard, an error.
 .TP
+.B \-trigraphs
+.TQ
+.B \-ftrigraphs
+Replace trigraphs whatever the edition and dialect.
+.TP
+.B \-fno-trigraphs
+Leave trigraphs as they are whatever the edition.
+The last of the three options wins, and a later
+.B \-std=
+or
+.B \-ansi
+takes back the choice: trigraphs are then replaced or not as that edition
+and dialect say.
+.TP
+.B \-ansi
+The same as
+.BR \-std=c89 .
+.TP
 .B \-ffreestanding
 Preprocess for a freestanding implementation:
 .B __STDC_HOSTED__
@@ -566,6 +602,83 @@ the option.
 Cancel an earlier
 .BR \-ffreestanding .
 The last of the two options wins.
+.TP
+.B \-fopenmp
+Accept the OpenMP option, as
+.BR cc (1)
+does.
+The text is the same as without it:
+.B _OPENMP
+is not defined, and a
+.B #pragma omp
+line is written like any other pragma line.
+.TP
+.B \-fno-openmp
+Cancel an earlier
+.BR \-fopenmp .
+The last of the two options wins.
+.TP
+.B \-traditional
+.TQ
+.B \-traditional\-cpp
+Preprocess the text lines as the preprocessors before C90 did, for
+programs such as
+.B imake
+and
+.B xrdb
+that use
+.B cpp
+on text that is not C.
+The option is for
+.B cpp
+only;
+.BR cc (1)
+does not take it.
+.IP
+A text line is read as text and not as tokens.
+White space stays as it was written, tabs included.
+A comment is taken out with nothing in its place, so
+.B a/**/b
+is one name; a comment is kept only under
+.B \-C
+or
+.BR \-CC .
+A quote that is not closed ends at the end of its line, with no error.
+.B //
+is not a comment, whatever the standard.
+Trigraphs are not replaced, even under
+.BR \-trigraphs .
+.IP
+A macro is replaced by the text of its replacement list as it was written,
+and that text is read again for more macros; a macro is not replaced again
+while its own replacement is being read.
+A parameter is replaced wherever its name stands in the replacement list,
+inside quotes too, and an argument is not expanded first.
+.B #
+and
+.B ##
+are not operators, in the replacement list or in the directives that expand
+macros.
+The arguments of a call keep their white space, a new-line in them is a
+space, a comma or a parenthesis in a quote does not end an argument, and the
+opening parenthesis may be on a later line.
+A macro with variable arguments is an error.
+.IP
+Only a
+.B #
+in the first column begins a directive, both in the groups that are taken and
+in those that are not; an indented
+.B #define
+is text.
+The directive lines are otherwise read as in the other modes, so
+.BR #if ,
+.B #include
+and
+.B #line
+expand macros as tokens.
+.B __STDC__
+is not defined; the other predefined macros are.
+A line of only white space gives no output.
 .TP
 .B \-M
 .TQ
@@ -665,6 +778,33 @@ which goes back to deciding by the suffix of the input operand: the suffix
 .B .S
 means assembler text and any other name means C text.
 Any other value is an error.
+.SS "Accepted and ignored"
+These words are accepted so that the options of a compiler's command line can
+be given to
+.BR cpp ,
+and they do nothing; the text is the same as without them, as with
+.BR "cc \-E" .
+.TP
+.B \-E
+The command only preprocesses.
+.TP
+.BI \-O level
+.TQ
+.BI \-g level
+Every word that begins with
+.B \-O
+or
+.BR \-g .
+.TP
+.BI \-f name
+.TQ
+.BI \-W name
+Every word that begins with
+.B \-f
+or
+.B \-W
+and is not one of the options above.
+A misspelled option of these kinds is therefore not reported.
 .SH "PREDEFINED MACROS"
 The macros are defined before the input is read and before the
 .B \-D
@@ -740,6 +880,23 @@ not defined for C90.
 .TP
 .B __BITINT_MAXWIDTH__
 64, for C23.
+.PP
+.B __STRICT_ANSI__
+is 1 when the last of
+.B \-std=
+and
+.B \-ansi
+names ISO C: a value of
+.B \-std=
+without
+.BR gnu ,
+or
+.BR \-ansi .
+It is not defined without either option, after a
+.B gnu
+value, or with
+.BR \-undef .
+The C library headers then show only the names of the edition asked for.
 .PP
 .B __ASSEMBLER__
 is 1 for assembler text.
@@ -1176,7 +1333,8 @@ The line is copied to the output as a line of its own, and its tokens are not
 macro-expanded.
 The only pragma the preprocessor acts on is
 .BR "#pragma once" ,
-which makes it read the file that holds it once.
+which makes it read the file that holds it once; that line is not copied to the
+output, and in the main file it draws a warning.
 .TP
 .BI "#ident " string
 .TQ
@@ -1244,7 +1402,9 @@ in place of the position.
 .TP
 .B 0
 The text was written and no error was diagnosed.
-Warnings do not change the status.
+Warnings do not change the status, unless
+.B \-Werror
+makes them errors.
 .TP
 .B 1
 An error was diagnosed in the input, a

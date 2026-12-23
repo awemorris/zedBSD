@@ -18,6 +18,7 @@
 #include "lib/zc.h"
 #include "lib/zc_num.h"
 #include "lib/zc_target.h"
+#include "lib/zc_elf.h"
 #include "cpp/pp.h"
 #include "ir/ir.h"
 #include "fe/fe.h"
@@ -29,6 +30,7 @@ static void va_list_member(struct fe_member *members, unsigned index, const char
 static int finish_translation_unit(struct fe_ctx *ctx);
 static int check_symbol_names(struct fe_ctx *ctx);
 static int resolve_aliases(struct fe_ctx *ctx, int bind);
+static void apply_default_visibility(struct fe_ctx *ctx);
 static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
 static void emit_init_entry(struct fe_ctx *ctx, const struct fe_symbol *entity, int is_destructor);
 static int emit_functions(struct fe_ctx *ctx);
@@ -500,10 +502,10 @@ finish_translation_unit(
 	if (status != 0)
 		return -1;
 
-	/* A tentative definition that nothing else defined becomes a definition with zero contents (C90 6.7.2). */
+	/* A tentative definition that nothing else defined becomes a definition with zero contents (C90 6.7.2); in a header the unit that includes it does that. */
 	failed = 0;
 	for (index = 0;
-	     index < ctx->file_symbols.count;
+	     index < ctx->file_symbols.count && ctx->options->header == 0;
 	     index++) {
 		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
 		if (entity->kind != FE_SYM_OBJECT)
@@ -541,6 +543,10 @@ finish_translation_unit(
 	/* Each alias becomes a module symbol that is another name of its target. */
 	if (failed == 0)
 		resolve_aliases(ctx, 1);
+
+	/* The definitions that name no visibility get the one the options chose. */
+	if (failed == 0)
+		apply_default_visibility(ctx);
 
 	/* Reports whether the unit was completed. */
 	if (failed != 0)
@@ -634,6 +640,47 @@ resolve_aliases(
 
 	/* Succeeded: every alias has its target. */
 	return 0;
+}
+
+/*
+ * Gives the default visibility of the options to each definition with
+ * external linkage whose declarations name no visibility.
+ *
+ * A definition is a function with a body, an object with a definition (a
+ * tentative one included) and an alias, as with GCC's -fvisibility.  A name
+ * the unit only refers to keeps the default visibility, so a reference to
+ * another module's symbol still binds to it.
+ */
+static void
+apply_default_visibility(
+	struct fe_ctx *ctx)
+{
+	struct fe_symbol *entity;
+	struct ir_symbol *target;
+	size_t index;
+
+	/* The default visibility changes nothing. */
+	if (ctx->options->default_visibility == ZC_STV_DEFAULT)
+		return;
+
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind != FE_SYM_FUNCTION && entity->kind != FE_SYM_OBJECT)
+			continue;
+
+		/* Only a name other modules could bind to, with no visibility of its own. */
+		if (entity->linkage != FE_LINK_EXTERNAL || entity->attrs.has_visibility != 0 || entity->ir_symbol == 0)
+			continue;
+
+		/* Only what the module defines. */
+		target = ir_symbol_at(ctx->module, entity->ir_symbol - 1);
+		if (target->defined == 0 && target->alias == NULL)
+			continue;
+
+		target->visibility = ctx->options->default_visibility;
+	}
 }
 
 /*
@@ -924,6 +971,10 @@ warn_unused(
 
 	/* Only -Wall asks for these warnings. */
 	if (ctx->options->warn_all == 0)
+		return;
+
+	/* A header's static names are for the units that include it. */
+	if (ctx->options->header != 0)
 		return;
 
 	/* A name only this unit can use, and that nothing uses, is dead. */

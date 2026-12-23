@@ -82,6 +82,101 @@ static const struct parser_nest *parser_nest_parent;
 static PORTABLE_THREAD_LOCAL int parser_strict;
 
 /*
+ * What may follow a pseudo-element in its compound (PARSER_AFTER_*), plus one, while the arguments of a logical
+ * pseudo-class after one are read: each is then one compound of what may follow it.  Zero elsewhere.
+ */
+static PORTABLE_THREAD_LOCAL int parser_after;
+
+/* What may follow a pseudo-element in its compound. */
+#define PARSER_AFTER_NONE 0
+#define PARSER_AFTER_ACTION 1
+#define PARSER_AFTER_SCROLLBAR 2
+#define PARSER_AFTER_SELECTION 3
+#define PARSER_AFTER_TRANSITION 4
+#define PARSER_AFTER_SEARCH 5
+#define PARSER_AFTER_MARKER 6
+#define PARSER_AFTER_BUTTON 7
+#define PARSER_AFTER_PICKER 8
+
+/* How a pseudo-element is written: as a name, as a function, or either way. */
+#define PARSER_FORM_NAME 1
+#define PARSER_FORM_FUNCTION 2
+
+/*
+ * A pseudo-element: its name, what it is (CSS_PSEUDO_ELEMENT_*), how it is written, and what may follow it.
+ */
+struct parser_pseudo_element_name {
+	const char *name;
+	int pseudo;
+	int form;
+	int after;
+};
+
+/*
+ * The pseudo-elements: the ones this pass draws, then the ones it reads and never draws.  Any other makes the
+ * selector invalid, but an unknown -webkit- one is read and never drawn (and is not supported in selector()).
+ */
+static const struct parser_pseudo_element_name parser_pseudo_elements[] = {
+	{ "before", CSS_PSEUDO_ELEMENT_BEFORE, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "after", CSS_PSEUDO_ELEMENT_AFTER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "view-transition", CSS_PSEUDO_ELEMENT_VT_ROOT, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "view-transition-group", CSS_PSEUDO_ELEMENT_VT_GROUP, PARSER_FORM_FUNCTION, PARSER_AFTER_TRANSITION },
+	{ "view-transition-image-pair", CSS_PSEUDO_ELEMENT_VT_PAIR, PARSER_FORM_FUNCTION, PARSER_AFTER_TRANSITION },
+	{ "view-transition-old", CSS_PSEUDO_ELEMENT_VT_OLD, PARSER_FORM_FUNCTION, PARSER_AFTER_TRANSITION },
+	{ "view-transition-new", CSS_PSEUDO_ELEMENT_VT_NEW, PARSER_FORM_FUNCTION, PARSER_AFTER_TRANSITION },
+	{ "details-content", CSS_PSEUDO_ELEMENT_DETAILS_CONTENT, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "first-letter", CSS_PSEUDO_ELEMENT_FIRST_LETTER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "first-line", CSS_PSEUDO_ELEMENT_FIRST_LINE, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "marker", CSS_PSEUDO_ELEMENT_MARKER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "backdrop", CSS_PSEUDO_ELEMENT_BACKDROP, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "placeholder", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "selection", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SELECTION },
+	{ "file-selector-button", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "cue", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME | PARSER_FORM_FUNCTION, PARSER_AFTER_ACTION },
+	{ "grammar-error", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "spelling-error", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "target-text", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "highlight", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_FUNCTION, PARSER_AFTER_NONE },
+	{ "picker", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_FUNCTION, PARSER_AFTER_PICKER },
+	{ "picker-icon", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "checkmark", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "scroll-marker", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_MARKER },
+	{ "scroll-marker-group", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "scroll-button", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_FUNCTION, PARSER_AFTER_BUTTON },
+	{ "column", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "search-text", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SEARCH },
+	{ "interest-button", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "permission-icon", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-internal-media-controls-overlay-cast-button", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-scrollbar", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
+	{ "-webkit-scrollbar-button", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
+	{ "-webkit-scrollbar-corner", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
+	{ "-webkit-scrollbar-thumb", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
+	{ "-webkit-scrollbar-track", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
+	{ "-webkit-scrollbar-track-piece", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
+	{ "-webkit-resizer", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
+	{ NULL, 0, 0, 0 }
+};
+
+/* The -webkit- pseudo-elements of form controls and media controls that selector() supports (without -webkit-). */
+static const char *const parser_webkit_elements[] = {
+	"input-placeholder", "file-upload-button", "calendar-picker-indicator", "color-swatch", "color-swatch-wrapper",
+	"date-and-time-value", "datetime-edit", "datetime-edit-ampm-field", "datetime-edit-day-field",
+	"datetime-edit-fields-wrapper", "datetime-edit-hour-field", "datetime-edit-millisecond-field",
+	"datetime-edit-minute-field", "datetime-edit-month-field", "datetime-edit-second-field", "datetime-edit-text",
+	"datetime-edit-week-field", "datetime-edit-year-field", "inner-spin-button", "media-controls",
+	"media-controls-current-time-display", "media-controls-enclosure", "media-controls-fullscreen-button",
+	"media-controls-mute-button", "media-controls-overlay-enclosure", "media-controls-overlay-play-button",
+	"media-controls-panel", "media-controls-play-button", "media-controls-timeline", "media-controls-timeline-container",
+	"media-controls-time-remaining-display", "media-controls-toggle-closed-captions-button",
+	"media-controls-volume-slider", "media-slider-container", "media-slider-thumb", "media-text-track-container",
+	"media-text-track-display", "media-text-track-region", "media-text-track-region-container", "meter-bar",
+	"meter-even-less-good-value", "meter-inner-element", "meter-optimum-value", "meter-suboptimum-value",
+	"progress-bar", "progress-inner-element", "progress-value", "search-cancel-button", "slider-container",
+	"slider-runnable-track", "slider-thumb", "textfield-decoration-container", NULL
+};
+
+/*
  * A pseudo-class name and what it is.
  */
 struct parser_pseudo_name {
@@ -120,13 +215,17 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "popover-open", CSS_PSEUDO_POPOVER_OPEN },
 	{ "modal", CSS_PSEUDO_MODAL },
 	{ "open", CSS_PSEUDO_OPEN },
+	{ "default", CSS_PSEUDO_DEFAULT },
+	{ "indeterminate", CSS_PSEUDO_INDETERMINATE },
+	{ "in-range", CSS_PSEUDO_IN_RANGE },
+	{ "out-of-range", CSS_PSEUDO_OUT_OF_RANGE },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
 	{ "hover", CSS_PSEUDO_NEVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_NEVER },
-	{ "focus-visible", CSS_PSEUDO_NEVER }, { "focus-within", CSS_PSEUDO_NEVER }, { "default", CSS_PSEUDO_NEVER },
-	{ "indeterminate", CSS_PSEUDO_NEVER }, { "valid", CSS_PSEUDO_NEVER }, { "invalid", CSS_PSEUDO_NEVER },
-	{ "user-valid", CSS_PSEUDO_NEVER }, { "user-invalid", CSS_PSEUDO_NEVER }, { "in-range", CSS_PSEUDO_NEVER },
-	{ "out-of-range", CSS_PSEUDO_NEVER }, { "autofill", CSS_PSEUDO_NEVER }, { "-webkit-autofill", CSS_PSEUDO_NEVER },
+	{ "focus-visible", CSS_PSEUDO_NEVER }, { "focus-within", CSS_PSEUDO_NEVER },
+	{ "valid", CSS_PSEUDO_NEVER }, { "invalid", CSS_PSEUDO_NEVER },
+	{ "user-valid", CSS_PSEUDO_NEVER }, { "user-invalid", CSS_PSEUDO_NEVER },
+	{ "autofill", CSS_PSEUDO_NEVER }, { "-webkit-autofill", CSS_PSEUDO_NEVER },
 	{ "fullscreen", CSS_PSEUDO_NEVER }, { "-webkit-full-screen", CSS_PSEUDO_NEVER },
 	{ "-webkit-full-screen-ancestor", CSS_PSEUDO_NEVER }, { "-webkit-full-page-media", CSS_PSEUDO_NEVER },
 	{ "-webkit-drag", CSS_PSEUDO_NEVER }, { "picture-in-picture", CSS_PSEUDO_NEVER }, { "xr-overlay", CSS_PSEUDO_NEVER },
@@ -205,7 +304,9 @@ static int parser_selector(struct vm_heap *heap, struct wb_arena *arena, struct 
 static int parser_compound(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct css_compound *compound, uint32_t *specificity);
 static int parser_attribute(struct vm_heap *heap, const struct css_token *tokens, size_t count, struct css_simple *simple);
 static int parser_pseudo(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, uint32_t *specificity);
-static void parser_pseudo_element(const struct css_token *token, struct css_simple *simple);
+static int parser_pseudo_element(const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, int *after);
+static int parser_after_allows(const struct css_token *token, int after);
+static int parser_holds_pseudo_element(const struct css_selector *selector);
 static int parser_shadow_pseudo(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, uint32_t *specificity);
 static int parser_type_list(struct vm_heap *heap, struct token_range arguments, struct css_simple *simple);
 static int parser_view_transition_argument(struct vm_heap *heap, const struct css_token *tokens, size_t count, size_t *index, struct css_compound *compound);
@@ -2885,7 +2986,10 @@ parser_selector(
 {
 	struct wb_vector compounds;
 	struct css_compound compound;
+	const struct css_compound *last;
+	size_t position;
 	size_t index;
+	int last_shadow;
 	int combinator;
 	int separated;
 	int error;
@@ -2907,12 +3011,21 @@ parser_selector(
 			return error;
 		}
 
-		/* A view transition pseudo-element is last in its selector. */
-		if (compounds.count != 0 &&
-		    ((struct css_compound *)wb_vector_at(&compounds, compounds.count - 1U))->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT &&
-		    ((struct css_compound *)wb_vector_at(&compounds, compounds.count - 1U))->pseudo_element <= CSS_PSEUDO_ELEMENT_VT_NEW) {
-			wb_vector_release(&compounds);
-			return EINVAL;
+		/*
+		 * A pseudo-element (::part() and ::slotted() too) is in the last compound, and an argument of a logical
+		 * pseudo-class after one is a single compound.
+		 */
+		if (compounds.count != 0) {
+			last = wb_vector_at(&compounds, compounds.count - 1U);
+			last_shadow = 0;
+			for (position = 0; position < last->count; position++) {
+				if (last->simples[position].kind == CSS_SIMPLE_PART || last->simples[position].kind == CSS_SIMPLE_SLOTTED)
+					last_shadow = 1;
+			}
+			if (parser_after != 0 || last->pseudo_element != CSS_PSEUDO_ELEMENT_NONE || last_shadow) {
+				wb_vector_release(&compounds);
+				return EINVAL;
+			}
 		}
 
 		/* The combinator joins it to the compound before. */
@@ -2994,23 +3107,31 @@ parser_compound(
 	struct css_simple simples[32];
 	struct css_simple *simple;
 	const struct css_token *token;
+	const struct css_token *element;
 	size_t made;
 	size_t end;
+	int allowed;
+	int before;
+	int saved;
 	int error;
-	int after;
+	int rule;
 
-	/* Reads simple selectors until whitespace, a combinator or the end. */
+	/*
+	 * Reads simple selectors until whitespace, a combinator or the end.  What may come after a pseudo-element
+	 * (PARSER_AFTER_*) is its rule, -1 before one; an argument of a logical pseudo-class after one starts with it.
+	 */
 	made = 0;
 	compound->pseudo_element = CSS_PSEUDO_ELEMENT_NONE;
 	compound->pseudo_name = NULL;
 	compound->pseudo_class_count = 0;
+	element = NULL;
+	rule = parser_after - 1;
 	while (*index < count && made < 32U) {
 		token = &tokens[*index];
 		simple = &simples[made];
 		memset(simple, 0, sizeof(*simple));
-
-		/* What follows a view transition pseudo-element in its compound: only :only-child (not of ::view-transition itself). */
-		after = compound->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT && compound->pseudo_element <= CSS_PSEUDO_ELEMENT_VT_NEW;
+		before = rule;
+		allowed = 0;
 
 		/* A type selector (folded to lower case for an HTML document, kept as written for an XML one), or the universal selector. */
 		if (token->type == CSS_TOKEN_IDENT && made == 0) {
@@ -3072,6 +3193,8 @@ parser_compound(
 				/* ::part() and ::slotted() keep the subject element's own compound. */
 				if (tokens[*index].type == CSS_TOKEN_FUNCTION &&
 				    (css_ident_equal(&tokens[*index], "part") || css_ident_equal(&tokens[*index], "slotted"))) {
+					if (before >= 0)
+						return EINVAL;
 					error = parser_shadow_pseudo(heap, arena, tokens, count, index, simple, specificity);
 					if (error != 0)
 						return error;
@@ -3079,7 +3202,22 @@ parser_compound(
 					(*index)++;
 					continue;
 				}
-				parser_pseudo_element(&tokens[*index], simple);
+
+				/* After another pseudo-element only ::marker of ::before or ::after, and ::scroll-marker of ::column. */
+				if (before >= 0) {
+					if (parser_after != 0 || element == NULL)
+						return EINVAL;
+					allowed = (compound->pseudo_element == CSS_PSEUDO_ELEMENT_BEFORE ||
+					    compound->pseudo_element == CSS_PSEUDO_ELEMENT_AFTER) && css_ident_equal(&tokens[*index], "marker");
+					if (!allowed)
+						allowed = css_ident_equal(element, "column") && css_ident_equal(&tokens[*index], "scroll-marker");
+					if (!allowed)
+						return EINVAL;
+				}
+				element = &tokens[*index];
+				error = parser_pseudo_element(tokens, count, index, simple, &rule);
+				if (error != 0)
+					return error;
 				compound->pseudo_element = simple->pseudo;
 				*specificity += 1U;
 
@@ -3094,23 +3232,32 @@ parser_compound(
 						*specificity += 1U;
 					if (compound->pseudo_class_count != 0)
 						*specificity += 1U << 8;
-				} else if (tokens[*index].type == CSS_TOKEN_FUNCTION) {
-					*index = parser_skip_block(tokens, count, *index) - 1U;
 				}
 			} else {
+				/* After a pseudo-element only the pseudo-classes its rule names, and the logical ones held to it. */
+				if (before >= 0) {
+					allowed = parser_after_allows(&tokens[*index], before);
+					if (!allowed)
+						return EINVAL;
+				}
+				saved = parser_after;
+				parser_after = before + 1;
 				error = parser_pseudo(heap, arena, tokens, count, index, simple, specificity);
+				parser_after = saved;
 				if (error != 0)
 					return error;
-				if (simple->kind == CSS_SIMPLE_PSEUDO_ELEMENT)
+				if (simple->kind == CSS_SIMPLE_PSEUDO_ELEMENT) {
 					compound->pseudo_element = simple->pseudo;
+					element = token + 1;
+					rule = PARSER_AFTER_NONE;
+				}
 			}
 		} else {
 			break;
 		}
 
-		/* The simple selector is complete (after a view transition pseudo-element it must be :only-child). */
-		if (after && (simple->kind != CSS_SIMPLE_PSEUDO_CLASS || simple->pseudo != CSS_PSEUDO_ONLY_CHILD ||
-		    compound->pseudo_element == CSS_PSEUDO_ELEMENT_VT_ROOT))
+		/* The simple selector is complete (after a pseudo-element it must be one its rule allows). */
+		if (before >= 0 && !allowed)
 			return EINVAL;
 		made++;
 		(*index)++;
@@ -3286,9 +3433,8 @@ parser_pseudo(
 		if (!same)
 			same = css_ident_equal(token, "first-letter");
 		if (same) {
-			parser_pseudo_element(token, simple);
 			*specificity += 1U;
-			return 0;
+			return parser_pseudo_element(tokens, count, index, simple, &same);
 		}
 
 		/* Looks the name up: an unknown one makes the selector invalid. */
@@ -3353,8 +3499,18 @@ parser_pseudo(
 			return error;
 		if (error != 0 && (!forgiving || parser_strict))
 			return error;
-		if (error != 0)
+		if (error != 0) {
 			simple->pseudo = CSS_PSEUDO_NEVER;
+			return 0;
+		}
+
+		/* :-webkit-any(), :host() and :host-context() take compound selectors. */
+		if (!forgiving && simple->pseudo != CSS_PSEUDO_NOT) {
+			for (position = 0; position < simple->argument_count; position++) {
+				if (simple->arguments[position].count != 1U)
+					return EINVAL;
+			}
+		}
 		return 0;
 	case CSS_PSEUDO_HAS:
 		/* Relative selectors. */
@@ -3530,8 +3686,12 @@ parser_shadow_pseudo(
 	*index = end - 1U;
 	*specificity += 1U;
 	if (!part) {
+		/* ::slotted() takes one compound selector. */
 		simple->kind = CSS_SIMPLE_SLOTTED;
-		return parser_pseudo_arguments(heap, arena, arguments, 0, 0, simple, specificity);
+		error = parser_pseudo_arguments(heap, arena, arguments, 0, 0, simple, specificity);
+		if (error == 0 && (simple->argument_count != 1U || simple->arguments[0].count != 1U))
+			error = EINVAL;
+		return error;
 	}
 
 	/* The part names, whitespace separated. */
@@ -3554,69 +3714,187 @@ parser_shadow_pseudo(
 	return error;
 }
 
-/* Reads a pseudo-element's name: the ones this pass styles (::before and ::after make boxes), any other never matches. */
-static void
+/*
+ * Reads a pseudo-element at the index, its name or function token, and what may follow it (PARSER_AFTER_*).  The ones
+ * this pass styles keep what they are (::before and ::after make boxes), any other never matches.  A function other
+ * than a view transition one has its argument checked and leaves the index on its closing parenthesis.  An unknown
+ * name, or a name written in the wrong form, makes the selector invalid.
+ */
+static int
 parser_pseudo_element(
-	const struct css_token *token,
-	struct css_simple *simple)
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	struct css_simple *simple,
+	int *after)
 {
+	static const char *const sides[] = {
+		"up", "down", "left", "right", "block-start", "block-end", "inline-start", "inline-end", NULL
+	};
+	const struct css_token *token;
+	struct token_range arguments;
+	size_t position;
+	size_t end;
+	int form;
 	int same;
 
-	/* ::before. */
+	/* Only identifiers and functions name pseudo-elements. */
+	token = &tokens[*index];
+	if (token->type != CSS_TOKEN_IDENT && token->type != CSS_TOKEN_FUNCTION)
+		return EINVAL;
+	form = token->type == CSS_TOKEN_IDENT ? PARSER_FORM_NAME : PARSER_FORM_FUNCTION;
 	simple->kind = CSS_SIMPLE_PSEUDO_ELEMENT;
-	simple->pseudo = CSS_PSEUDO_ELEMENT_BEFORE;
-	same = css_ident_equal(token, "before");
-	if (same)
-		return;
 
-	/* ::after. */
-	simple->pseudo = CSS_PSEUDO_ELEMENT_AFTER;
-	same = css_ident_equal(token, "after");
-	if (same)
-		return;
+	/* Looks the name up, in the form it is written. */
+	for (position = 0; parser_pseudo_elements[position].name != NULL; position++) {
+		same = css_ident_equal(token, parser_pseudo_elements[position].name);
+		if (same)
+			break;
+	}
+	if (parser_pseudo_elements[position].name != NULL) {
+		if ((parser_pseudo_elements[position].form & form) == 0)
+			return EINVAL;
+		simple->pseudo = parser_pseudo_elements[position].pseudo;
+		*after = parser_pseudo_elements[position].after;
+	} else {
+		/* Another -webkit- name is read and never drawn; selector() supports only the known ones. */
+		if (form != PARSER_FORM_NAME || token->length < 8 || !css_units_equal_ascii(token->text, 8, "-webkit-"))
+			return EINVAL;
+		for (position = 0; parser_webkit_elements[position] != NULL; position++) {
+			same = css_units_equal_ascii(token->text + 8, token->length - 8, parser_webkit_elements[position]);
+			if (same)
+				break;
+		}
+		if (parser_webkit_elements[position] == NULL && parser_strict)
+			return EINVAL;
+		simple->pseudo = CSS_PSEUDO_ELEMENT_OTHER;
+		*after = PARSER_AFTER_ACTION;
+	}
 
-	/* The view transition tree. */
-	simple->pseudo = CSS_PSEUDO_ELEMENT_VT_ROOT;
-	if (css_ident_equal(token, "view-transition"))
-		return;
-	simple->pseudo = CSS_PSEUDO_ELEMENT_VT_GROUP;
-	if (css_ident_equal(token, "view-transition-group"))
-		return;
-	simple->pseudo = CSS_PSEUDO_ELEMENT_VT_PAIR;
-	if (css_ident_equal(token, "view-transition-image-pair"))
-		return;
-	simple->pseudo = CSS_PSEUDO_ELEMENT_VT_OLD;
-	if (css_ident_equal(token, "view-transition-old"))
-		return;
-	simple->pseudo = CSS_PSEUDO_ELEMENT_VT_NEW;
-	if (css_ident_equal(token, "view-transition-new"))
-		return;
+	/* A name, or a view transition function whose argument the compound reads, is complete. */
+	if (form == PARSER_FORM_NAME ||
+	    (simple->pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && simple->pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW))
+		return 0;
 
-	/* The box around a details element's content. */
-	simple->pseudo = CSS_PSEUDO_ELEMENT_DETAILS_CONTENT;
-	if (css_ident_equal(token, "details-content"))
-		return;
+	/* Another function's argument, up to its closing parenthesis. */
+	end = parser_skip_block(tokens, count, *index);
+	if (end <= *index + 1U || tokens[end - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+	arguments.tokens = tokens + *index + 1U;
+	arguments.count = end - *index - 2U;
+	arguments = parser_trim(arguments);
+	*index = end - 1U;
+	if (arguments.count == 0)
+		return EINVAL;
 
-	/* The first letter and the first line of a block container. */
-	simple->pseudo = CSS_PSEUDO_ELEMENT_FIRST_LETTER;
-	if (css_ident_equal(token, "first-letter"))
-		return;
-	simple->pseudo = CSS_PSEUDO_ELEMENT_FIRST_LINE;
-	if (css_ident_equal(token, "first-line"))
-		return;
+	/* ::cue() takes selectors, which this pass does not read; nothing may follow it. */
+	if (css_ident_equal(token, "cue")) {
+		*after = PARSER_AFTER_NONE;
+		return 0;
+	}
 
-	/* A list item's marker. */
-	simple->pseudo = CSS_PSEUDO_ELEMENT_MARKER;
-	if (css_ident_equal(token, "marker"))
-		return;
+	/* ::highlight() and ::picker() take one name, ::picker() only select. */
+	if (arguments.count != 1U)
+		return EINVAL;
+	if (css_ident_equal(token, "highlight"))
+		return arguments.tokens[0].type == CSS_TOKEN_IDENT ? 0 : EINVAL;
+	if (css_ident_equal(token, "picker"))
+		return arguments.tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&arguments.tokens[0], "select") ? 0 : EINVAL;
 
-	/* The box behind an element in the top layer. */
-	simple->pseudo = CSS_PSEUDO_ELEMENT_BACKDROP;
-	if (css_ident_equal(token, "backdrop"))
-		return;
+	/* ::scroll-button() takes * or a direction. */
+	if (arguments.tokens[0].type == CSS_TOKEN_DELIM && arguments.tokens[0].delim == '*')
+		return 0;
+	if (arguments.tokens[0].type != CSS_TOKEN_IDENT)
+		return EINVAL;
+	for (position = 0; sides[position] != NULL; position++) {
+		same = css_ident_equal(&arguments.tokens[0], sides[position]);
+		if (same)
+			return 0;
+	}
+	return EINVAL;
+}
 
-	/* Any other (::placeholder, ::-webkit-scrollbar ...) is not drawn. */
-	simple->pseudo = CSS_PSEUDO_ELEMENT_OTHER;
+/*
+ * Tells whether a pseudo-class, by its name or function token, may follow a pseudo-element whose rule is after
+ * (PARSER_AFTER_*).  The logical ones may always follow it: their arguments are held to the same rule.
+ */
+static int
+parser_after_allows(
+	const struct css_token *token,
+	int after)
+{
+	static const char *const action[] = { "hover", "active", "focus", "focus-visible", "focus-within", NULL };
+	static const char *const scrollbar[] = {
+		"hover", "active", "enabled", "disabled", "window-inactive", "horizontal", "vertical", "decrement",
+		"increment", "start", "end", "double-button", "single-button", "no-button", "corner-present", NULL
+	};
+	static const char *const marker[] = { "target-current", "target-before", "target-after", NULL };
+	static const char *const button[] = { "enabled", "disabled", NULL };
+	static const char *const picker[] = { "open", "popover-open", NULL };
+	const char *const *names;
+	size_t position;
+
+	/* :is(), :where() and :not(). */
+	if (token->type == CSS_TOKEN_FUNCTION)
+		return css_ident_equal(token, "is") || css_ident_equal(token, "where") || css_ident_equal(token, "matches") ||
+		    css_ident_equal(token, "not");
+	if (token->type != CSS_TOKEN_IDENT)
+		return 0;
+
+	/* The few that the rule names. */
+	switch (after) {
+	case PARSER_AFTER_SELECTION:
+		return css_ident_equal(token, "window-inactive");
+	case PARSER_AFTER_TRANSITION:
+		return css_ident_equal(token, "only-child");
+	case PARSER_AFTER_SEARCH:
+		return css_ident_equal(token, "current");
+	case PARSER_AFTER_SCROLLBAR:
+		names = scrollbar;
+		break;
+	case PARSER_AFTER_MARKER:
+		names = marker;
+		break;
+	case PARSER_AFTER_BUTTON:
+		names = button;
+		break;
+	case PARSER_AFTER_PICKER:
+		names = picker;
+		break;
+	case PARSER_AFTER_ACTION:
+		names = NULL;
+		break;
+	default:
+		return 0;
+	}
+	if (names != NULL) {
+		for (position = 0; names[position] != NULL; position++) {
+			if (css_ident_equal(token, names[position]))
+				return 1;
+		}
+		if (after == PARSER_AFTER_SCROLLBAR)
+			return 0;
+	}
+
+	/* The user action pseudo-classes. */
+	for (position = 0; action[position] != NULL; position++) {
+		if (css_ident_equal(token, action[position]))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether any compound of a selector holds a pseudo-element. */
+static int
+parser_holds_pseudo_element(const struct css_selector *selector)
+{
+	size_t index;
+
+	for (index = 0; index < selector->count; index++) {
+		if (selector->compounds[index].pseudo_element != CSS_PSEUDO_ELEMENT_NONE)
+			return 1;
+	}
+	return 0;
 }
 
 /*
@@ -3721,11 +3999,15 @@ parser_pseudo_arguments(
 	if (arguments.count == 0)
 		return EINVAL;
 
-	/* The plain selectors of :not() and of a list that does not forgive. */
+	/* The plain selectors of :not() and of a list that does not forgive, none of which may hold a pseudo-element. */
 	if (!relative && !forgiving) {
 		error = parser_selectors(heap, arena, arguments, &list, &made);
 		if (error != 0)
 			return error;
+		for (index = 0; index < made; index++) {
+			if (parser_holds_pseudo_element(&list[index]))
+				return EINVAL;
+		}
 	} else {
 		/* Relative selectors, or the ones of a forgiving list: counted between the top-level commas. */
 		made = 1;
@@ -3780,6 +4062,8 @@ parser_pseudo_arguments(
 
 			/* The selector, whose first compound carries the combinator to the anchor; a forgiving list leaves out a bad one. */
 			error = parser_selector(heap, arena, one, &list[made]);
+			if (error == 0 && parser_holds_pseudo_element(&list[made]))
+				error = EINVAL;
 			if (error != 0 && (error == ENOMEM || !forgiving || parser_strict))
 				return error;
 			if (error != 0)
@@ -3790,15 +4074,6 @@ parser_pseudo_arguments(
 		}
 		if (made == 0)
 			return EINVAL;
-	}
-
-	/* A view transition pseudo-element cannot be inside :not() or :has(). */
-	for (index = 0; index < made; index++) {
-		for (start = 0; start < list[index].count; start++) {
-			if (list[index].compounds[start].pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT &&
-			    list[index].compounds[start].pseudo_element <= CSS_PSEUDO_ELEMENT_VT_NEW)
-				return EINVAL;
-		}
 	}
 
 	/* The most specific argument. */

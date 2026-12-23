@@ -122,6 +122,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/dom/form.c \
 	$(LIBBROWSER_DIR)/dom/select.c \
 	$(LIBBROWSER_DIR)/dom/radio.c \
+	$(LIBBROWSER_DIR)/dom/validity.c \
 	$(LIBBROWSER_DIR)/dom/serialize.c \
 	$(LIBBROWSER_DIR)/xml/parser.c \
 	$(LIBBROWSER_DIR)/xml/dom.c \

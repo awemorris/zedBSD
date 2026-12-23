@@ -1164,9 +1164,10 @@ int layout_contains_absolute(const struct layout_box *box);
  * The containment of a box: its contain bits and what a container type and content-visibility add (size 1, layout 2,
  * paint 4, style 8, inline-size 16).  content-visibility auto brings layout, paint and style; hidden brings size too.
  * What applies goes by the box (css-contain-2): only style containment to a non-atomic inline box and to a table's
- * rows, row groups and columns, and no size containment to a table or a cell (content-visibility hidden still skips
- * their content and sizes them as empty).  A float, a box out of the flow and an item of a flex or grid container are
- * blockified: a cell or a row there is a block, an inline table a table.
+ * rows, row groups and columns, and no size containment to a table or a cell.  content-visibility hidden still skips
+ * a cell's content and sizes it as empty, but not a table's: a table is laid out with its content, with the layout,
+ * paint and style containment content-visibility brings.  A float, a box out of the flow and an item of a flex or grid
+ * container are blockified: a cell or a row there is a block, an inline table a table.
  */
 static inline unsigned
 layout_containment(
@@ -1189,12 +1190,14 @@ layout_containment(
 		bits |= 1U | 2U | 8U;
 	else if (box->style->container_type == CSS_CONTAINER_INLINE_SIZE)
 		bits |= 16U | 2U | 8U;
-	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_TABLE_CELL)
+	if (display == CSS_DISPLAY_TABLE_CELL)
 		bits &= ~(1U | 16U);
 	if (box->style->content_visibility != 0)
 		bits |= 2U | 4U | 8U;
 	if (box->style->content_visibility == 2 || box->unskipped)
 		bits |= 1U | 2U | 4U | 8U;
+	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE)
+		bits &= ~(1U | 16U);
 
 	/* Only style containment where no other applies. */
 	if (box->kind == LAYOUT_INLINE || display == CSS_DISPLAY_TABLE_ROW || display == CSS_DISPLAY_TABLE_ROW_GROUP ||
@@ -1205,8 +1208,9 @@ layout_containment(
 
 /*
  * Whether content-visibility hidden skips the content of a box of a kind (enum layout_box_kind) and a style; item is 1
- * for an in-flow item of a flex or grid container, which is made a block whatever its display.  It applies where size
- * containment can: not to an inline box that is not atomic, nor to a table's rows and row groups (css-contain-2).
+ * for an in-flow item of a flex or grid container, which is made a block whatever its display (a table stays a table).
+ * It applies where size containment can: not to an inline box that is not atomic, nor to a table's rows and row groups
+ * (css-contain-2), nor to a table; a cell's content is skipped all the same.
  */
 static inline int
 layout_skips_content(
@@ -1215,6 +1219,8 @@ layout_skips_content(
 	int item)
 {
 	if (style->content_visibility != 2)
+		return 0;
+	if (style->display == CSS_DISPLAY_TABLE || style->display == CSS_DISPLAY_INLINE_TABLE)
 		return 0;
 	if (item)
 		return 1;
@@ -1538,6 +1544,21 @@ layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
 layout_unit layout_percent(layout_unit whole, float percent, float offset);
 layout_unit layout_length_percent(layout_unit whole, const struct css_length *length);
+
+/*
+ * The size of the content box that size containment gives a box in place of its content's: contain-intrinsic-width or
+ * -height (axis 0 or 1) when it is a length, else 0.
+ * https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override
+ */
+static inline layout_unit
+layout_contained_size(
+	const struct layout_box *box,
+	int axis)
+{
+	if (box->style->contain_intrinsic[axis].unit != CSS_UNIT_PX)
+		return 0;
+	return layout_from_px(box->style->contain_intrinsic[axis].value);
+}
 
 /* The text text-transform changes (text-transform.c). */
 int layout_text_transform(struct layout_tree *tree, struct layout_box *root);

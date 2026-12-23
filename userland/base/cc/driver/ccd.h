@@ -41,7 +41,8 @@ enum ccd_mode {
 	CCD_MODE_LINK,			/* default: produce an executable or shared object */
 	CCD_MODE_COMPILE,		/* -c: stop at objects */
 	CCD_MODE_ASSEMBLY,		/* -S: stop at assembly text */
-	CCD_MODE_PREPROCESS		/* -E: preprocessed text to the output */
+	CCD_MODE_PREPROCESS,		/* -E: preprocessed text to the output */
+	CCD_MODE_SYNTAX			/* -fsyntax-only without -E: diagnostics only, no output but the dependencies */
 };
 
 /*
@@ -60,6 +61,7 @@ enum ccd_language {
 	CCD_LANG_BY_SUFFIX,		/* decide from the file name (-x none) */
 	CCD_LANG_C,			/* .c */
 	CCD_LANG_PREPROCESSED,		/* .i */
+	CCD_LANG_HEADER,		/* .h: checked as C, no code */
 	CCD_LANG_ASM,			/* .s */
 	CCD_LANG_ASM_CPP,		/* .S */
 	CCD_LANG_LINKER_INPUT		/* .o .a .so and anything else */
@@ -81,6 +83,15 @@ struct ccd_operand {
 	enum ccd_operand_kind kind;
 	const char *text;		/* path, library name, or linker word (argv storage or arena) */
 	enum ccd_language language;	/* FILE: the -x in effect when it appeared */
+};
+
+/*
+ * What the command prints in place of any work (-dumpmachine, -dumpversion).
+ */
+enum ccd_print {
+	CCD_PRINT_NONE,			/* the default: process the operands */
+	CCD_PRINT_MACHINE,		/* -dumpmachine: the target triple */
+	CCD_PRINT_VERSION		/* -dumpversion, -dumpfullversion: the version */
 };
 
 /*
@@ -123,7 +134,8 @@ struct ccd_options {
 	int no_warnings;		/* -w */
 	int optimize;			/* 0 (-O0) or 1 (default, -O, -O1 and every other level) */
 	int freestanding;		/* 1 after the last of -ffreestanding and -fhosted was -ffreestanding: __STDC_HOSTED__ is 0; 0 by default */
-	int trigraphs;			/* 1 after the last of -trigraphs, -ftrigraphs and -fno-trigraphs was one of the first two, 0 after -fno-trigraphs; -1 by default: then trigraphs are replaced only in ISO C as named (strict_ansi) before C23 */
+	int trigraphs;			/* 1 after the last of -trigraphs, -ftrigraphs and -fno-trigraphs was one of the first two, 0 after -fno-trigraphs; -1 by default and after a later -std= or -ansi: then trigraphs are replaced only in ISO C as named (strict_ansi) before C23 */
+	unsigned default_visibility;	/* the last -fvisibility=: the ZC_STV_* of the definitions with external linkage that name no visibility; ZC_STV_DEFAULT by default */
 	int no_inline;			/* -fno-inline last (not cancelled by a later -finline): no function body is copied into a caller; 0 by default */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */
@@ -134,6 +146,7 @@ struct ccd_options {
 	int allow_bool;			/* _Bool accepted as an extension in C89 mode; 1 by default */
 	int shared_code;		/* -fPIC or -fpic last (not cancelled by a later -fno-pic or -fno-PIC), or -G or -shared: the objects may go into a shared object, so a _Thread_local access uses the general-dynamic model (ir_module.may_be_shared); 0 by default */
 	int verbose;			/* -v */
+	enum ccd_print print;		/* the first of -dumpmachine, -dumpversion and -dumpfullversion: print it and do nothing else */
 	enum ccd_dependencies dependencies;
 	int dependency_phony;		/* -MP */
 	const char *dependency_file;	/* -MF, or NULL */
@@ -141,8 +154,10 @@ struct ccd_options {
 	int dependency_only;		/* -M or -MM: the rule is written in place of the preprocessed text */
 	int no_line_markers;		/* -P: the preprocessed text has no line markers */
 	int no_system_predefines;	/* -undef: the target's and the compiler's macros are not predefined */
-	int keep_comments;		/* -C: the preprocessed text (-E) keeps the comments of its lines of text; no effect without -E */
+	int keep_comments;		/* -C (1): the preprocessed text (-E) keeps the comments of its lines of text; -CC (2): also those of the #define lines; no effect without -E */
 	int dump_macros;		/* -dM: -E writes the macros defined at the end in place of the text */
+	enum pp_dump dump_directives;	/* -dD, -dN, -dU: -E also writes #define and #undef lines; no effect without -E */
+	int dump_includes;		/* -dI: -E also writes the #include lines; no effect without -E */
 	int has_source_epoch;		/* SOURCE_DATE_EPOCH */
 	long source_epoch;
 	struct zc_arena arena;		/* strings the parser builds (split -Wl words) */

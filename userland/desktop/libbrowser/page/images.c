@@ -864,6 +864,7 @@ images_element(
 	int known)
 {
 	const struct bind_window *window;
+	int waits;
 	int error;
 
 	/*
@@ -875,7 +876,8 @@ images_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element) &&
 	    (element->image_watched || element->image_update_queued || images_has_source(element))) {
 		/* One with loading=lazy waits until it comes near the viewport. */
-		if (images_lazy_waits(page, element, 0))
+		waits = images_lazy_waits(page, element, 0);
+		if (waits)
 			page->images_lazy_pending++;
 		else if (!known || !element->image_watched) {
 			error = images_load(page, element);
@@ -883,8 +885,12 @@ images_element(
 				return error;
 		}
 
-		/* An image the scripts have not seen yet gets its event. */
-		if (!element->image_watched) {
+		/*
+		 * An image the scripts have not seen yet gets its event.  One that waits, with no change to take up, has nothing
+		 * to report yet: the count of the waiting ones asks for the rendering update that looks at it, and a layout that
+		 * moves a box asks for another.
+		 */
+		if (!element->image_watched && (!waits || element->image_update_queued)) {
 			error = page_image_host(page, (struct dom_element *)element, 0, NULL);
 			if (error != 0)
 				return error;
@@ -931,6 +937,7 @@ images_frame(
 {
 	struct dom_document *document;
 	struct css_media_env env;
+	struct css_media_env last;
 	unsigned long epoch;
 	uint32_t shape;
 	int known;
@@ -942,9 +949,16 @@ images_frame(
 	bind_window_media_env(window, &env);
 	shape = document->shape_generation;
 	epoch = document->url_epoch;
+	memset(&last, 0, sizeof(last));
+	last.width = document->images_frame_width;
+	last.height = document->images_frame_height;
+	last.dark = document->images_frame_dark;
+	last.resolution = document->images_frame_resolution;
+	last.device_width = document->images_frame_device_width;
+	last.device_height = document->images_frame_device_height;
+	last.scripting = document->images_frame_scripting;
 	known = document->images_frame_valid && document->images_frame_shape == shape && document->images_frame_epoch == epoch &&
-	    document->images_frame_width == env.width && document->images_frame_height == env.height &&
-	    document->images_frame_resolution == env.resolution && document->images_frame_dark == env.dark;
+	    images_env_same(&last, &env);
 
 	/* Its elements, in tree order. */
 	document->images_frame_valid = 0;
@@ -960,7 +974,10 @@ images_frame(
 	document->images_frame_width = env.width;
 	document->images_frame_height = env.height;
 	document->images_frame_resolution = env.resolution;
+	document->images_frame_device_width = env.device_width;
+	document->images_frame_device_height = env.device_height;
 	document->images_frame_dark = env.dark;
+	document->images_frame_scripting = env.scripting;
 	document->images_frame_valid = 1;
 
 	/* Succeeded: the document's images are loaded. */

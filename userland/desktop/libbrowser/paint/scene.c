@@ -72,6 +72,8 @@ static uint64_t scene_next_lineage = 1U;
 #define SCENE_SPAN_DEPTH	16
 
 static int scene_images(struct paint_scene *scene, size_t first, size_t end);
+static int scene_damage_reframed(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
+static int scene_damage_part(const struct paint_scene *scene, const struct paint_scroll *scroll, int left, int top, int right, int bottom, struct paint_clip *damage);
 static int scene_items_apart(const struct paint_item *items, size_t count);
 static void scene_items_copy(struct wb_vector *items, const struct wb_vector *from, size_t first, size_t end);
 static void scene_spans(struct paint_list *list);
@@ -494,6 +496,8 @@ paint_scene_damage(
 	/* The same list, drawn in part, on the same faces. */
 	if (!scene->partial || !drawn->partial)
 		return 0;
+	if (scene->reframed || drawn->reframed)
+		return scene_damage_reframed(drawn, scene, scroll, width, height, damage);
 	if ((drawn->base != NULL ? drawn->base : drawn) != (scene->base != NULL ? scene->base : scene))
 		return 0;
 	if (drawn->list.items.count != scene->list.items.count || drawn->live.count < scene->live.count)
@@ -522,6 +526,77 @@ paint_scene_damage(
 		item_scroll = paint_item_scroll(scroll, item);
 		scene_damage_picture(item, before->image, item_scroll, width, height, &left, &top, &right, &bottom);
 	}
+
+	return scene_damage_part(scene, scroll, left, top, right, bottom, damage);
+}
+
+/*
+ * paint_scene_damage for scenes of a list and those made of it with their frames painted anew, one after another
+ * (paint_scene_reframe, always of the view's latest scene, so that a step later is made of the scene of the step
+ * before): the content boxes of the slots whose frames were painted anew since drawn, or 0 when one is in a group.
+ */
+static int
+scene_damage_reframed(
+	const struct paint_scene *drawn,
+	const struct paint_scene *scene,
+	const struct paint_scroll *scroll,
+	int width,
+	int height,
+	struct paint_clip *damage)
+{
+	const struct paint_frame_slot *slot;
+	struct paint_item box;
+	size_t index;
+	int left;
+	int top;
+	int right;
+	int bottom;
+	int face;
+
+	/* scene made of drawn, or of a scene made of it, or the same: not a renewed one. */
+	if (!scene->reframed || scene->base != (drawn->base != NULL ? drawn->base : drawn) || (drawn->base != NULL && !drawn->reframed) ||
+	    drawn->step > scene->step || drawn->list.slots.count != scene->list.slots.count)
+		return 0;
+	for (face = 0; face < TEXT_FACES; face++) {
+		if (drawn->faces[face] != scene->faces[face])
+			return 0;
+	}
+
+	/* The content boxes the frames painted since are clipped to, at their pin's scroll. */
+	left = width;
+	top = height;
+	right = 0;
+	bottom = 0;
+	for (index = 0; index < scene->list.slots.count; index++) {
+		slot = wb_vector_at(&scene->list.slots, index);
+		if (slot->changed <= drawn->step)
+			continue;
+		if (slot->grouped)
+			return 0;
+		memset(&box, 0, sizeof(box));
+		box.x = slot->x;
+		box.y = slot->y;
+		box.width = slot->width;
+		box.height = slot->height;
+		box.pin = slot->pin;
+		scene_damage_add(&box, paint_item_scroll(scroll, &box), width, height, &left, &top, &right, &bottom);
+	}
+	return scene_damage_part(scene, scroll, left, top, right, bottom, damage);
+}
+
+/* Sets a part found of a scene, on whole pixels (none when it is empty); 0 when a backdrop or a group that blends over it reads what is drawn around it. */
+static int
+scene_damage_part(
+	const struct paint_scene *scene,
+	const struct paint_scroll *scroll,
+	int left,
+	int top,
+	int right,
+	int bottom,
+	struct paint_clip *damage)
+{
+	const struct paint_item *item;
+	size_t index;
 
 	/* A backdrop, or a group that blends, over the part reads what is drawn around it. */
 	if (left < right && top < bottom && scene->backdrops) {
@@ -777,8 +852,9 @@ paint_scene_reframe(
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
 	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
 	scene->renewable = 0;
-	scene->partial = 0;
+	scene->partial = old->partial;
 	scene->reframed = 1;
+	scene->step = old->step + 1U;
 	scene->backdrops = old->backdrops;
 	scene->framed = old->framed;
 	scene->base = old->base != NULL ? old->base : (struct paint_scene *)old;
@@ -822,6 +898,8 @@ paint_scene_reframe(
 		frame = frames[index];
 		made = *slot;
 		made.frame = frame;
+		if (frame != slot->frame)
+			made.changed = scene->step;
 		made.first = scene->list.items.count;
 		if (slot->plain)
 			error = paint_frame_items(&scene->list.items, &made, frame);

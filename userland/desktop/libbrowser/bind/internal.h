@@ -1623,6 +1623,7 @@ int bind_qualified_name_matches(const struct dom_element *element, const struct 
 
 /* Elements (element.c). */
 int bind_element_has_class(const struct dom_element *element, const struct vm_string *name);
+const char *bind_element_dir_keyword(const struct dom_element *element);
 
 /* Events (event.c). */
 struct bind_event *bind_event_of(vm_value value);

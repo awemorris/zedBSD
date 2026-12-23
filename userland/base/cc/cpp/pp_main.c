@@ -68,7 +68,15 @@ enum option_kind {
 	OPTION_KEEP_ALL_COMMENTS,
 	OPTION_DUMP,
 	OPTION_FREESTANDING,
-	OPTION_HOSTED
+	OPTION_HOSTED,
+	OPTION_OPENMP,
+	OPTION_NO_OPENMP,
+	OPTION_TRIGRAPHS,
+	OPTION_NO_TRIGRAPHS,
+	OPTION_ANSI,
+	OPTION_WARNINGS_ARE_ERRORS,
+	OPTION_TRADITIONAL,
+	OPTION_IGNORED
 };
 
 /*
@@ -140,7 +148,11 @@ struct command_line {
 	enum pp_dump dump;		/* -dD, -dN, -dU */
 	int dump_includes;		/* -dI */
 	int freestanding;		/* -ffreestanding, until a later -fhosted */
+	int openmp;			/* -fopenmp, until a later -fno-openmp */
+	int traditional;		/* -traditional, -traditional-cpp */
 	int gnu_dialect;		/* the last -std= named a GNU dialect */
+	int strict_ansi;		/* the last of -std= and -ansi named ISO C (an ISO name of -std=, or -ansi); 0 without either and after a GNU name */
+	int trigraphs;			/* 1 after -trigraphs or -ftrigraphs, 0 after -fno-trigraphs, the last of them, -std= and -ansi counting; -1 when none was given after the last -std= or -ansi */
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
@@ -194,7 +206,17 @@ static const struct option_entry option_table[] = {
 	{ "-CC", 0, OPTION_KEEP_ALL_COMMENTS },
 	{ "-d", 1, OPTION_DUMP },
 	{ "-ffreestanding", 0, OPTION_FREESTANDING },
-	{ "-fhosted", 0, OPTION_HOSTED }
+	{ "-fhosted", 0, OPTION_HOSTED },
+	{ "-fopenmp", 0, OPTION_OPENMP },
+	{ "-fno-openmp", 0, OPTION_NO_OPENMP },
+	{ "-trigraphs", 0, OPTION_TRIGRAPHS },
+	{ "-ftrigraphs", 0, OPTION_TRIGRAPHS },
+	{ "-fno-trigraphs", 0, OPTION_NO_TRIGRAPHS },
+	{ "-ansi", 0, OPTION_ANSI },
+	{ "-Werror", 0, OPTION_WARNINGS_ARE_ERRORS },
+	{ "-traditional", 0, OPTION_TRADITIONAL },
+	{ "-traditional-cpp", 0, OPTION_TRADITIONAL },
+	{ "-E", 0, OPTION_IGNORED }
 };
 
 /*
@@ -244,6 +266,7 @@ static void usage(void);
 static int read_source_epoch(struct pp_options *options, struct zc_diag *diag);
 static int read_option(int argc, char **argv, int *index, struct command_line *command, struct zc_diag *diag);
 static const struct option_entry *find_option(const char *word);
+static int accepted_and_ignored(const char *word);
 static const char *option_argument(int argc, char **argv, int *index, size_t prefix_length);
 static int read_standard(const char *name, struct command_line *command, struct zc_diag *diag);
 static int read_language(const char *name, struct command_line *command, struct zc_diag *diag);
@@ -389,6 +412,7 @@ parse_arguments(
 	command.standard = PP_STD_C89;
 	command.language = LANGUAGE_BY_SUFFIX;
 	command.line_markers = 1;
+	command.trigraphs = -1;
 	only_operands = 0;
 	failed = 0;
 
@@ -494,6 +518,9 @@ read_option(
 	/* Finds the option by its spelling. */
 	entry = find_option(word);
 	if (entry == NULL) {
+		/* The -f, -W, -O and -g words of a compiler's command line are accepted and do nothing. */
+		if (accepted_and_ignored(word) != 0)
+			return 0;
 		zc_error(diag, NULL, "unknown option %s", word);
 		return -1;
 	}
@@ -675,6 +702,38 @@ read_option(
 		/* The last of -ffreestanding and -fhosted wins. */
 		command->freestanding = (entry->kind == OPTION_FREESTANDING);
 		break;
+
+	case OPTION_OPENMP:
+	case OPTION_NO_OPENMP:
+		/* The last of -fopenmp and -fno-openmp wins. */
+		command->openmp = (entry->kind == OPTION_OPENMP);
+		break;
+
+	case OPTION_TRIGRAPHS:
+	case OPTION_NO_TRIGRAPHS:
+		/* The last of -trigraphs, -ftrigraphs and -fno-trigraphs wins over the edition of an earlier -std=. */
+		command->trigraphs = (entry->kind == OPTION_TRIGRAPHS);
+		break;
+
+	case OPTION_ANSI:
+		/* -ansi is -std=c89, and takes back an earlier -trigraphs or -fno-trigraphs as it does. */
+		command->standard = PP_STD_C89;
+		command->gnu_dialect = 0;
+		command->trigraphs = -1;
+		command->strict_ansi = 1;
+		break;
+
+	case OPTION_WARNINGS_ARE_ERRORS:
+		diag->warnings_are_errors = 1;
+		break;
+
+	case OPTION_TRADITIONAL:
+		command->traditional = 1;
+		break;
+
+	case OPTION_IGNORED:
+		/* -E: the program only preprocesses. */
+		break;
 	}
 
 	/* Succeeded: the option is recorded. */
@@ -767,6 +826,32 @@ find_option(
 }
 
 /*
+ * Tells whether word is one that the program takes and does nothing for, as
+ * a compiler's -f, -W, -O and -g options are when only the text is made: 1 or
+ * 0.  The options of the table are seen first.
+ */
+static int
+accepted_and_ignored(
+	const char *word)
+{
+	static const char *const prefixes[] = {
+		"-f", "-W", "-O", "-g"
+	};
+	size_t index;
+	int comparison;
+
+	/* The families, by the first two characters of the word. */
+	for (index = 0; index < ZC_COUNTOF(prefixes); index++) {
+		comparison = strncmp(word, prefixes[index], 2);
+		if (comparison == 0)
+			return 1;
+	}
+
+	/* Any other word is not accepted silently. */
+	return 0;
+}
+
+/*
  * Returns the argument of the option at argv[*index]: the rest of the word
  * after prefix_length characters, or else the next word (which is then
  * consumed).  NULL when there is neither.
@@ -820,6 +905,10 @@ read_standard(
 
 		command->standard = entry->standard;
 		command->gnu_dialect = (strncmp(name, "gnu", 3) == 0);
+		command->strict_ansi = (command->gnu_dialect == 0);
+
+		/* As in gcc and clang, a later -std= takes back an earlier -trigraphs or -fno-trigraphs. */
+		command->trigraphs = -1;
 		return 0;
 	}
 
@@ -1047,7 +1136,25 @@ apply_command_line(
 	options->dump_directives = command->dump;
 	options->dump_includes = command->dump_includes;
 	options->freestanding = command->freestanding;
-	options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23);
+	options->traditional = command->traditional;
+	/* The traditional mode never replaces trigraphs, whatever -trigraphs says. */
+	if (command->traditional != 0)
+		options->no_trigraphs = 1;
+	else if (command->trigraphs >= 0)
+		options->no_trigraphs = (command->trigraphs == 0);
+	else
+		options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23);
+
+	/* -fopenmp takes effect as it does in cc: not until the compiler translates the OpenMP directives. */
+	if (PP_OPENMP_ENABLED != 0)
+		options->openmp = command->openmp;
+
+	/* ISO C as named (an ISO name of -std=, or -ansi) is the strict mode, as in cc: the C library shows only the names of the edition asked for.  Without either, and after a GNU name, it is not strict.  -undef leaves the macro out, and a -U of the command line cancels it. */
+	if (command->strict_ansi != 0) {
+		define = zc_vec_push(&options->predefines);
+		define->undefine = 0;
+		define->text = "__STRICT_ANSI__=1";
+	}
 
 	/* Copies the -D and -U options, in the order they were given. */
 	for (index = 0; index < command->defines.count; index++) {
@@ -1124,8 +1231,11 @@ usage(void)
 	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
 	      "           [-nostdinc] [-nostdlibinc] [-P] [-C | -CC]\n"
-	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n"
-	      "           [-ffreestanding] [-fhosted] [-pedantic] [-pedantic-errors] [-w]\n"
+	      "           [-dM | -dD | -dN | -dU] [-dI] [-traditional] [-target cpu]\n"
+	      "           [-std=standard]\n", stderr);
+	fputs("           [-ansi] [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
+	      "           [-trigraphs | -fno-trigraphs] [-pedantic] [-pedantic-errors]\n"
+	      "           [-w] [-Werror]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }

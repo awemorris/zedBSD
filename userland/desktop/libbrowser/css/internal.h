@@ -145,7 +145,13 @@ enum css_pseudo_class {
 	CSS_PSEUDO_OPEN,
 	CSS_PSEUDO_HOST,
 	CSS_PSEUDO_HOST_FN,
-	CSS_PSEUDO_HOST_CONTEXT
+	CSS_PSEUDO_HOST_CONTEXT,
+	CSS_PSEUDO_DEFAULT,
+	CSS_PSEUDO_INDETERMINATE,
+	CSS_PSEUDO_VALID,
+	CSS_PSEUDO_INVALID,
+	CSS_PSEUDO_IN_RANGE,
+	CSS_PSEUDO_OUT_OF_RANGE
 };
 
 /*
@@ -1125,6 +1131,8 @@ struct css_property_rule {
 #define CASCADE_FEATURE_NTH_LAST	0x40U
 /* A selector asks for the directionality (:dir()): a dir attribute or the text of a dir=auto element changes it for the elements below. */
 #define CASCADE_FEATURE_DIR		0x100U
+/* A selector asks of the form a control is in (:default, :indeterminate, :valid, :invalid): a control or a button that comes in or goes out, or changes its form or type, can change the others. */
+#define CASCADE_FEATURE_FORM		0x200U
 /* A rule is inside @starting-style. */
 #define CASCADE_FEATURE_STARTING	0x80U
 
@@ -1319,7 +1327,11 @@ struct css_offset_ranges {
 struct css_parse;
 int css_offset_split(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_offset_ranges *out);
 int css_offset_shape_canonical(const uint16_t *source, size_t source_length, struct wb_units *out, int *handled);
-int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, int depth,
+/* What three components of a position are to css_position_canonical: none, a depth after it, or a background's. */
+#define CSS_POSITION_PLAIN 0
+#define CSS_POSITION_DEPTH 1
+#define CSS_POSITION_LAYERS 2
+int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, int third,
     struct wb_units *out, int *known);
 
 /* The unicode-range descriptor of @font-face (urange.c). */

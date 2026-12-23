@@ -91,6 +91,7 @@ static void check_program_rules(void);
 static void check_text_file(const char *relative, const char *expected);
 static void check_program_assembler(void);
 static void check_program_errors(void);
+static void check_program_traditional(void);
 
 /*
  * Fills a case with the defaults: text named main.c, no options, no
@@ -311,7 +312,10 @@ tree_setup(void)
 	tree_write("in_date.c", "__DATE__ __TIME__\n");
 	tree_write("in_std.c", "__STDC__\n");
 	tree_write("in_stdver.c", "__STDC_VERSION__\n");
+	tree_write("in_strict.c", "__STRICT_ANSI__ __STDC_VERSION__\n");
 	tree_write("in_hosted.c", "__STDC_HOSTED__\n");
+	tree_write("in_openmp.c", "#ifdef _OPENMP\nomp\n#else\nno_omp\n#endif\n");
+	tree_write("in_redefine.c", "#define A 1\n#define A 2\nA\n");
 	tree_write("force.h", "#define FORCED 7\n");
 	tree_write("in_forced.c", "FORCED\n");
 	tree_write("in_empty.c", "");
@@ -322,6 +326,8 @@ tree_setup(void)
 	tree_write("in_keep5.c", "#define D /\nD/*k*/\n");
 	tree_write("in_keep6.c", "#define f(x) [x]\nf /*c*/ (1)\n");
 	tree_write("in_keep7.c", "#define C(a,b) a ## b\n#define M(a,b) p a ## b\n#define V(...) x ## __VA_OPT__(__VA_ARGS__)\nC(a /*e*/, 2) C(3, /*f*/ b) C(/*g*/ c, 4)\nM(/*h*/, 1) V(/*i*/ q)\n");
+	tree_write("in_keep8.c", "#define Z() z\n#define G(a,...) [a __VA_OPT__(y)]\n#define E(a) <a>\nZ(/*e*/) G(1, /*d*/) G(1, /*d*/ 2)\nE(/*c*/)\n");
+	tree_write("in_keep9.c", "#define E(a) <a>\nE(/*c*/)\n");
 	tree_write("in_macros.h", "#define MAC 9\ntext_of_macros\n#pragma foo\n#include \"in_nested.h\"\n");
 	tree_write("in_nested.h", "text_of_nested\n#define NEST 4\n");
 	tree_write("in_imacros.c", "MAC NEST end\n");
@@ -665,8 +671,8 @@ check_stopped_run(void)
  * Checks one gap of blank source lines between two tokens, with and without markers.
  *
  * A gap of up to eight blank lines stays blank lines; a larger one becomes
- * a marker naming the line of the second token (with markers off it is
- * simply the next line).
+ * a marker naming the line of the second token.  With markers off no line
+ * number is kept, and the second token is simply on the next line.
  */
 static void
 check_blank_gap(
@@ -702,19 +708,10 @@ check_blank_gap(
 	}
 	expect_output(&test, expected);
 
-	/* Without markers: the same blank lines up to eight, and no gap beyond. */
+	/* Without markers: no blank line for any gap. */
 	case_init(&test, source);
 	test.line_markers = 0;
-	strcpy(expected, "a\n");
-	used = strlen(expected);
-	if (gap <= 8) {
-		for (index = 0; index < gap; index++) {
-			expected[used] = '\n';
-			used++;
-		}
-	}
-	strcpy(expected + used, "b\n");
-	expect_output(&test, expected);
+	expect_output(&test, "a\nb\n");
 }
 
 /*
@@ -789,11 +786,15 @@ static void
 test_separator(void)
 {
 	struct text_case test;
+	char result[OUTPUT_MAX];
+	unsigned long errors;
+	int status;
 	static const char *const plus[] = { "-Dp=+" };
 	static const char *const minus[] = { "-Dm=-" };
 	static const char *const empty[] = { "-DE=" };
 	static const char *const number[] = { "-DA=1e" };
 	static const char *const call[] = { "-DI(x)=x" };
+	static const char *const quote[] = { "-DQ(x)=#x" };
 	static const char *const identity[] = { "-DJ(a)=a" };
 	static const char *const constants[] = { "-DS=\"a\"", "-DC='c'" };
 
@@ -872,6 +873,26 @@ test_separator(void)
 	test.line_markers = 0;
 	expect_output(&test, "don't\nx it's here\nsay \"hi\n");
 
+	/* So is one in a definition: the replacement is written as it stands, with nothing put between the open literal and what follows the macro. */
+	case_init(&test, "#define X don't\nX+y\n");
+	test.line_markers = 0;
+	expect_output(&test, "don't+y\n");
+
+	/* A directive that takes a literal refuses an open one, from a macro too: the #if is an error and its group is skipped. */
+	case_init(&test, "#define C 'ab\n#if C == 'a'\nyes\n#endif\n");
+	test.line_markers = 0;
+	status = run_case(&test, result, sizeof(result), &errors);
+	CHECK_I64(status, 0);
+	CHECK_U64(errors, 1);
+	CHECK_STR(result, "");
+
+	/* The # operator escapes an open literal as it does a closed one. */
+	case_init(&test, "Q(say \"hi\n)\n");
+	test.options = quote;
+	test.option_count = 1;
+	test.line_markers = 0;
+	expect_output(&test, "\"say \\\"hi\"\n");
+
 	/* Each run of white space becomes one space, and a line's indentation is dropped. */
 	case_init(&test, "   a   +   b  /* c */  d\n");
 	test.line_markers = 0;
@@ -927,10 +948,10 @@ test_pragma_passthrough(void)
 	test.line_markers = 0;
 	expect_output(&test, "#ident \"a b\"\n#ident \"s\"\nint x;\n");
 
-	/* #pragma once is understood by the preprocessor and still copied into the output. */
+	/* #pragma once is carried out by the preprocessor and not copied into the output. */
 	case_init(&test, "#pragma once\nint x;\n");
 	test.line_markers = 0;
-	expect_output(&test, "#pragma once\nint x;\n");
+	expect_output(&test, "int x;\n");
 
 	/* The front end's reader, pp_next, never returns the pragma line: only int, x and the semicolon. */
 	pp_options_init(&options, NULL);
@@ -1100,14 +1121,14 @@ check_program_basics(void)
 	/* A file to a file: the line numbers of the source are kept by one blank line, and markers are written. */
 	expect_program("", "in.c out.i", 0, "out.i", "# 1 \"in.c\"\nint x;\n\n5\n");
 
-	/* -P leaves the marker out. */
-	expect_program("", "-P in.c out_p.i", 0, "out_p.i", "int x;\n\n5\n");
+	/* -P leaves the marker out, and the blank line that kept the line number of what follows the directive. */
+	expect_program("", "-P in.c out_p.i", 0, "out_p.i", "int x;\n5\n");
 
 	/* No operands: the standard input to the standard output. */
-	expect_program("", "-P < in.c > out_stdio.i", 0, "out_stdio.i", "int x;\n\n5\n");
+	expect_program("", "-P < in.c > out_stdio.i", 0, "out_stdio.i", "int x;\n5\n");
 
 	/* "-" names the standard input and the standard output as operands. */
-	expect_program("", "-P - - < in.c > out_dash.i", 0, "out_dash.i", "int x;\n\n5\n");
+	expect_program("", "-P - - < in.c > out_dash.i", 0, "out_dash.i", "int x;\n5\n");
 
 	/* The marker of the standard input names it "<stdin>". */
 	expect_program("", "< in.c > out_marker.i", 0, "out_marker.i", "# 1 \"<stdin>\"\nint x;\n\n5\n");
@@ -1126,7 +1147,7 @@ check_program_basics(void)
 }
 
 /*
- * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -nostdlibinc, -target, -std, -ffreestanding, -fhosted and SOURCE_DATE_EPOCH.
+ * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -nostdlibinc, -target, -std, -ffreestanding, -fhosted, -fopenmp, -fno-openmp, -ansi, -Werror, the words it ignores and SOURCE_DATE_EPOCH.
  */
 static void
 check_program_options(void)
@@ -1203,6 +1224,39 @@ check_program_options(void)
 	expect_program("", "-P -fhosted -ffreestanding in_hosted.c out_h5.i", 0, "out_h5.i", "0\n");
 	expect_program("", "-P -Wp,-ffreestanding in_hosted.c out_h6.i", 0, "out_h6.i", "0\n");
 
+	/* -fopenmp and -fno-openmp are accepted, the last winning; as in cc, -fopenmp has no effect while the OpenMP switch is off. */
+	expect_program("", "-P in_openmp.c out_o1.i", 0, "out_o1.i", "no_omp\n");
+	expect_program("", "-P -fopenmp in_openmp.c out_o2.i", 0, "out_o2.i", PP_OPENMP_ENABLED != 0 ? "omp\n" : "no_omp\n");
+	expect_program("", "-P -fopenmp -fno-openmp in_openmp.c out_o3.i", 0, "out_o3.i", "no_omp\n");
+	expect_program("", "-P -fno-openmp -fopenmp in_openmp.c out_o4.i", 0, "out_o4.i", PP_OPENMP_ENABLED != 0 ? "omp\n" : "no_omp\n");
+	expect_program("", "-P -Wp,-fopenmp in_openmp.c out_o5.i", 0, "out_o5.i", PP_OPENMP_ENABLED != 0 ? "omp\n" : "no_omp\n");
+
+	/* -ansi is -std=c89, and the last of it and -std= wins. */
+	expect_program("", "-P -std=c99 -ansi in_stdver.c out_an1.i", 0, "out_an1.i", "__STDC_VERSION__\n");
+	expect_program("", "-P -ansi -std=c99 in_stdver.c out_an2.i", 0, "out_an2.i", "199901L\n");
+
+	/* An ISO name of -std= and -ansi define __STRICT_ANSI__ as 1, the last of them and -std= deciding; a GNU name, no option and -undef leave it out, and -U cancels it. */
+	expect_program("", "-P in_strict.c out_sa1.i", 0, "out_sa1.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -ansi in_strict.c out_sa2.i", 0, "out_sa2.i", "1 __STDC_VERSION__\n");
+	expect_program("", "-P -std=c89 in_strict.c out_sa3.i", 0, "out_sa3.i", "1 __STDC_VERSION__\n");
+	expect_program("", "-P -std=c17 in_strict.c out_sa4.i", 0, "out_sa4.i", "1 201710L\n");
+	expect_program("", "-P -std=iso9899:2024 in_strict.c out_sa5.i", 0, "out_sa5.i", "1 202311L\n");
+	expect_program("", "-P -std=gnu89 in_strict.c out_sa6.i", 0, "out_sa6.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -std=gnu17 in_strict.c out_sa7.i", 0, "out_sa7.i", "__STRICT_ANSI__ 201710L\n");
+	expect_program("", "-P -ansi -std=gnu99 in_strict.c out_sa8.i", 0, "out_sa8.i", "__STRICT_ANSI__ 199901L\n");
+	expect_program("", "-P -std=gnu99 -ansi in_strict.c out_sa9.i", 0, "out_sa9.i", "1 __STDC_VERSION__\n");
+	expect_program("", "-P -undef -ansi in_strict.c out_sa10.i", 0, "out_sa10.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -ansi -U __STRICT_ANSI__ in_strict.c out_sa11.i", 0, "out_sa11.i", "__STRICT_ANSI__ __STDC_VERSION__\n");
+	expect_program("", "-P -std=c99 -D __STRICT_ANSI__=7 in_strict.c out_sa12.i", 0, "out_sa12.i", "7 199901L\n");
+
+	/* The -f, -W, -O and -g words of a compiler and -E are accepted and change nothing. */
+	expect_program("", "-P -E -Wall -Wextra -Wunknown-pragmas -Wno-error -W -fPIC -fno-common -fbogus -O -O2 -Os -g -g3 -gdwarf-4 in.c out_ig1.i", 0, "out_ig1.i", "int x;\n5\n");
+	expect_program("", "-P -Wp,-Wall,-O2,-fPIC,-E in.c out_ig2.i", 0, "out_ig2.i", "int x;\n5\n");
+
+	/* -Werror makes a warning an error, status 1, and the text is still written. */
+	expect_program("", "-P in_redefine.c out_we1.i", 0, "out_we1.i", "2\n");
+	expect_program("", "-P -Werror in_redefine.c out_we2.i", 1, "out_we2.i", "2\n");
+
 	/* SOURCE_DATE_EPOCH gives the translation time in UTC: 0 is the first second of 1970, a year of days later is 1971. */
 	expect_program("SOURCE_DATE_EPOCH=0", "-P in_date.c out_e1.i", 0, "out_e1.i", "\"Jan  1 1970\" \"00:00:00\"\n");
 	expect_program("SOURCE_DATE_EPOCH=31536000", "-P in_date.c out_e2.i", 0, "out_e2.i", "\"Jan  1 1971\" \"00:00:00\"\n");
@@ -1245,8 +1299,8 @@ static void
 check_program_extra_options(void)
 {
 	/* -o names the output as the second operand does, in one word or two; naming it twice or without a word is a usage error. */
-	expect_program("", "-P -o out_o1.i in.c", 0, "out_o1.i", "int x;\n\n5\n");
-	expect_program("", "-P -oout_o2.i in.c", 0, "out_o2.i", "int x;\n\n5\n");
+	expect_program("", "-P -o out_o1.i in.c", 0, "out_o1.i", "int x;\n5\n");
+	expect_program("", "-P -oout_o2.i in.c", 0, "out_o2.i", "int x;\n5\n");
 	expect_program("", "-P in.c x_o3.i -o y_o3.i", 2, NULL, NULL);
 	expect_program("", "-P in.c -o", 2, NULL, NULL);
 
@@ -1269,8 +1323,8 @@ check_program_extra_options(void)
 	expect_program("", "-undef -dM -D D1=3 -U D2 in_empty.c out_dm3.i", 0, "out_dm3.i", "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define D1 3\n");
 
 	/* -C keeps the comments of a line of text, and drops the one in a directive. */
-	expect_program("", "-P -C in_keep1.c out_k1.i", 0, "out_k1.i", "int a; /* c */\n\n1\n");
-	expect_program("", "-P in_keep1.c out_k1a.i", 0, "out_k1a.i", "int a;\n\n1\n");
+	expect_program("", "-P -C in_keep1.c out_k1.i", 0, "out_k1.i", "int a; /* c */\n1\n");
+	expect_program("", "-P in_keep1.c out_k1a.i", 0, "out_k1a.i", "int a;\n1\n");
 
 	/* A comment of several lines keeps the line numbers of what follows it. */
 	expect_program("", "-C in_keep2.c out_k2.i", 0, "out_k2.i", "# 1 \"in_keep2.c\"\n/* a\nb */ x\ny\n");
@@ -1288,6 +1342,10 @@ check_program_extra_options(void)
 	/* A comment at the end of an operand of ## is white space, so the join is as without -C; one away from the operator stays. */
 	expect_program("", "-P -C -std=c2x in_keep7.c out_k7.i", 0, "out_k7.i", "a2 3b /*g*/ c4\np 1 xq\n");
 
+	/* An argument of comments alone is empty, as without -C: the "()" of a macro with no parameters, __VA_OPT__, and the C90 diagnostic. */
+	expect_program("", "-P -C -std=c2x in_keep8.c out_k8.i", 0, "out_k8.i", "z [1] [1 y]\n</*c*/>\n");
+	expect_program("", "-P -C -std=c89 -pedantic-errors in_keep9.c out_k9.i", 1, NULL, NULL);
+
 	/* The rule takes the place of the macros with -M. */
 	expect_program("", "-P -M -dM in.c out_dm4.i", 0, "out_dm4.i", "in.o: in.c\n");
 }
@@ -1300,13 +1358,13 @@ check_program_dump_options(void)
 {
 	/* -dD writes the predefined macros first, then each #define and #undef where it stands; a #define of several lines is one line, and the lines after it keep their numbers. */
 	expect_program("", "-P -undef -dD in_dd.c out_dd1.i", 0, "out_dd1.i",
-	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n\n\n1 + 2\nx\n");
+	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n1 + 2\nx\n");
 	expect_program("", "-undef -dD in_dd.c out_dd2.i", 0, "out_dd2.i",
 	    "# 1 \"<built-in>\"\n#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n# 1 \"in_dd.c\"\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n\n\n1 + 2\nx\n");
 
 	/* -dN writes the names only, with nothing after them. */
 	expect_program("", "-P -undef -dN in_dd.c out_dn1.i", 0, "out_dn1.i",
-	    "#define __STDC__\n#define __STDC_HOSTED__\n#define A\n#undef A\n#undef Q\n#define M\n\n\n1 + 2\nx\n");
+	    "#define __STDC__\n#define __STDC_HOSTED__\n#define A\n#undef A\n#undef Q\n#define M\n1 + 2\nx\n");
 
 	/* -dI writes each #include line, with the name it came to, before the text of the file. */
 	expect_program("", "-P -dI in_di.c out_di1.i", 0, "out_di1.i", "#include \"in_dih.h\"\nint h;\n#include \"in_dih.h\"\nint h;\nz\n");
@@ -1317,14 +1375,14 @@ check_program_dump_options(void)
 
 	/* -dU writes a #define once, after the line that first uses it, and once more after a redefinition; a #undef for a name tested while undefined, once; nothing for an undefined name of an #if or for a function-like name without a parenthesis. */
 	expect_program("", "-P -undef -dU in_du.c out_du1.i", 0, "out_du1.i",
-	    "#undef N\n\n\n\n\n\nint a = 1 + 1;\n#define A 1\n\nint b = 2;\n#define A 2\nint c = C;\n");
+	    "#undef N\nint a = 1 + 1;\n#define A 1\nint b = 2;\n#define A 2\nint c = C;\n");
 
 	/* The last of M, D, N and U is the one in effect. */
 	expect_program("", "-P -undef -dU -dD in_dd.c out_dd3.i", 0, "out_dd3.i",
-	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n\n\n1 + 2\nx\n");
+	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n1 + 2\nx\n");
 
 	/* -CC keeps the comment of a #define in the replacement list, and a #if on such a macro still reads it as white space. */
-	expect_program("", "-P -CC -std=c99 in_cc1.c out_cc1.i", 0, "out_cc1.i", "yes\n\n\n1 2 /* g */\n\ncd\n");
+	expect_program("", "-P -CC -std=c99 in_cc1.c out_cc1.i", 0, "out_cc1.i", "yes\n1 2 /* g */\ncd\n");
 	expect_program("", "-P -undef -std=c99 -CC -dD in_cc2.c out_cc2.i", 0, "out_cc2.i",
 	    "#define __STDC__ 1\n#define __STDC_VERSION__ 199901L\n#define __STDC_HOSTED__ 1\n#define V 1 /* v */\n1 /* v */\n");
 	expect_program("", "-P -undef -std=c99 -C -dD in_cc2.c out_cc3.i", 0, "out_cc3.i",
@@ -1387,7 +1445,7 @@ check_program_rules(void)
 	expect_program("", "-P -target x86_64 -Wp,-MD,out_w1.d,-DX=1 in_define.c out_w1.i", 0, "out_w1.i", "1 1 __aarch64__\n");
 	check_text_file("out_w1.d", "in_define.o: in_define.c\n");
 	expect_program("", "-P -target x86_64 -Wp,-D,X=2 in_define.c out_w2.i", 0, "out_w2.i", "2 1 __aarch64__\n");
-	expect_program("", "-P -Wp, in.c out_w3.i", 0, "out_w3.i", "int x;\n\n5\n");
+	expect_program("", "-P -Wp, in.c out_w3.i", 0, "out_w3.i", "int x;\n5\n");
 }
 
 /*
@@ -1421,8 +1479,9 @@ check_program_assembler(void)
 static void
 check_program_errors(void)
 {
-	/* An option the program does not have. */
+	/* An option the program does not have, also one that starts as an ignored option does (-E is a whole word). */
 	expect_program("", "-bogus in.c out_u.i", 2, NULL, NULL);
+	expect_program("", "-Efoo in.c out_u.i", 2, NULL, NULL);
 
 	/* Three operands. */
 	expect_program("", "in.c out_u.i extra", 2, NULL, NULL);
@@ -1454,6 +1513,84 @@ check_program_errors(void)
 }
 
 /*
+ * Checks the traditional mode of the cpp program: text lines read as text, and macros that replace inside quotes.
+ */
+static void
+check_program_traditional(void)
+{
+	/* White space stays as written, tabs too. */
+	tree_write("in_tr1.c", "Does cpp preserve   \"whitespace\"?\na\ttab\n");
+	expect_program("", "-P -traditional in_tr1.c out_t1.i", 0, "out_t1.i", "Does cpp preserve   \"whitespace\"?\na\ttab\n");
+	expect_program("", "-P -traditional-cpp in_tr1.c out_t1b.i", 0, "out_t1b.i", "Does cpp preserve   \"whitespace\"?\na\ttab\n");
+
+	/* A comment goes with nothing in its place, so it joins what it stands between. */
+	tree_write("in_tr2.c", "#define cat(a,b) a/**/b\ncat(ab,cd) x/**/y\n");
+	expect_program("", "-P -traditional in_tr2.c out_t2.i", 0, "out_t2.i", "abcd xy\n");
+
+	/* A parameter is replaced inside quotes, and the comment of an argument is gone. */
+	tree_write("in_tr3.c", "#define str(x) \"x\"\nstr(/* c */some text )\n");
+	expect_program("", "-P -traditional in_tr3.c out_t3.i", 0, "out_t3.i", "\"some text \"\n");
+
+	/* A quote not closed on its line is no error. */
+	tree_write("in_tr4.c", "don't\nnext\n");
+	expect_program("", "-P -traditional in_tr4.c out_t4.i", 0, "out_t4.i", "don't\nnext\n");
+
+	/* # and ## are not operators. */
+	tree_write("in_tr5.c", "#define st(x) #x\n#define pa(a,b) a##b\nst(q) pa(x,y)\n");
+	expect_program("", "-P -traditional in_tr5.c out_t5.i", 0, "out_t5.i", "#q x##y\n");
+
+	/* Only a '#' in the first column begins a directive, in a taken group and in a skipped one. */
+	tree_write("in_tr6.c", "  #define IND 1\nIND\n");
+	expect_program("", "-P -traditional in_tr6.c out_t6.i", 0, "out_t6.i", "  #define IND 1\nIND\n");
+	tree_write("in_tr7.c", "#if 0\n  #endif\n#endif\nz\n");
+	expect_program("", "-P -traditional in_tr7.c out_t7.i", 0, "out_t7.i", "z\n");
+
+	/* __STDC__ is not defined, and the other predefined macros are the same. */
+	tree_write("in_tr8.c", "__STDC__\n");
+	expect_program("", "-P -traditional in_tr8.c out_t8.i", 0, "out_t8.i", "__STDC__\n");
+	tree_write("in_tr9.c", "\n");
+	expect_program("", "-undef -traditional -dM in_tr9.c out_t9.i", 0, "out_t9.i", "#define __STDC_HOSTED__ 1\n");
+
+	/* // is no comment, whatever the standard. */
+	tree_write("in_tr10.c", "x // y\n");
+	expect_program("", "-P -std=c99 -traditional in_tr10.c out_t10.i", 0, "out_t10.i", "x // y\n");
+
+	/* A replacement that ends in an open quote goes on into the text after it. */
+	tree_write("in_tr11.c", "#define A 1\n#define open \"u\nopen here\" A\n");
+	expect_program("", "-P -traditional in_tr11.c out_t11.i", 0, "out_t11.i", "\"u here\" 1\n");
+
+	/* The arguments of a call keep their white space, a new-line is a space, a quote hides its comma, and the parenthesis may be on the next line. */
+	tree_write("in_tr12.c", "#define h(x) [x]\nh( a\n  b )  after\n");
+	expect_program("", "-P -traditional in_tr12.c out_t12.i", 0, "out_t12.i", "[ a   b ]  after\n");
+	tree_write("in_tr13.c", "#define two(a,b) <a|b>\ntwo('x,y', z)\n");
+	expect_program("", "-P -traditional in_tr13.c out_t13.i", 0, "out_t13.i", "<'x,y'| z>\n");
+	tree_write("in_tr14.c", "#define h(x) [x]\nh\n(z)\n");
+	expect_program("", "-P -traditional in_tr14.c out_t14.i", 0, "out_t14.i", "[z]\n");
+
+	/* The comments outside a replacement list are not part of it. */
+	tree_write("in_tr15.c", "#define X 1 /* x */\nX|\n");
+	expect_program("", "-P -traditional in_tr15.c out_t15.i", 0, "out_t15.i", "1|\n");
+
+	/* A variadic macro is an error; a macro that names itself is left as it stands. */
+	tree_write("in_tr16.c", "#define V(x,...) x\n");
+	expect_program("", "-P -std=c99 -traditional in_tr16.c out_t16.i", 1, NULL, NULL);
+	tree_write("in_tr17.c", "#define self self+1\nself\n");
+	expect_program("", "-P -traditional in_tr17.c out_t17.i", 0, "out_t17.i", "self+1\n");
+
+	/* A trigraph is not replaced. */
+	tree_write("in_tr18.c", "a ?\?= b\n");
+	expect_program("", "-P -traditional in_tr18.c out_t18.i", 0, "out_t18.i", "a ?\?= b\n");
+
+	/* In assembler text the number sign line is a comment, and the tab stays. */
+	tree_write("in_tr19.S", "# comment\n\tmovq %rsp, %r12\n");
+	expect_program("", "-P -x assembler-with-cpp -traditional in_tr19.S out_t19.i", 0, "out_t19.i", "\tmovq %rsp, %r12\n");
+
+	/* -dM writes the replacement list as it was written. */
+	tree_write("in_tr20.c", "#define F(a,b) a/**/b\n");
+	expect_program("", "-undef -traditional -dM in_tr20.c out_t20.i", 0, "out_t20.i", "#define __STDC_HOSTED__ 1\n#define F(a,b) a/**/b\n");
+}
+
+/*
  * Checks the cpp program through the host executable, in its files, options and exit statuses.
  */
 static void
@@ -1467,6 +1604,7 @@ test_cpp_program(void)
 	check_program_rules();
 	check_program_assembler();
 	check_program_errors();
+	check_program_traditional();
 }
 
 /*

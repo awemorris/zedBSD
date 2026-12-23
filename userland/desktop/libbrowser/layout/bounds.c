@@ -134,6 +134,18 @@ bounds_start(
 	if (box == NULL)
 		return tree->root;
 
+	/*
+	 * A replaced element has no box but its own (and those inside it), and its piece of a line is in the lines of the
+	 * nearest block above, anonymous or not: that block holds all of it, however much its named block holds besides.
+	 */
+	if (box->kind == LAYOUT_REPLACED && box->node == node && box->split_of == NULL) {
+		for (up = box->parent; up != NULL; up = up->parent) {
+			if (up->kind == LAYOUT_BLOCK || up->kind == LAYOUT_ANONYMOUS_BLOCK)
+				return up;
+		}
+		return tree->root;
+	}
+
 	/* The first block above that the node does not make. */
 	for (up = box->parent; up != NULL; up = up->parent) {
 		if (up->kind == LAYOUT_BLOCK && up->node != NULL && !dom_is_inclusive_ancestor(node, up->node))

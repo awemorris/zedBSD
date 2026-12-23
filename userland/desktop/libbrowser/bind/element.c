@@ -34,6 +34,9 @@ static int element_title_get(struct vm_realm *realm, vm_value this_value, const 
 static int element_title_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_lang_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_lang_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_dir_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_dir_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_keyword_match(const struct vm_string *value, const char *keyword);
 static int element_hidden_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_hidden_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_hidden_until_found(const struct vm_string *value);
@@ -187,6 +190,7 @@ const struct bind_interface bind_element_interface = {
 static const struct bind_attribute html_element_attributes[] = {
 	{ "title", element_title_get, element_title_set },
 	{ "lang", element_lang_get, element_lang_set },
+	{ "dir", element_dir_get, element_dir_set },
 	{ "hidden", element_hidden_get, element_hidden_set },
 	{ "inert", element_inert_get, element_inert_set },
 	{ "dataset", bind_dataset, NULL },
@@ -789,6 +793,101 @@ element_lang_set(
 		return status;
 
 	/* Succeeded: the language is set. */
+	return 0;
+}
+
+/* An ASCII-insensitive match of an attribute value with one lower-case keyword. */
+static int
+element_keyword_match(
+	const struct vm_string *value,
+	const char *keyword)
+{
+	size_t length;
+	size_t index;
+	uint16_t unit;
+
+	/* Absence matches no keyword. */
+	if (value == NULL)
+		return 0;
+	length = strlen(keyword);
+	if (value->length != length)
+		return 0;
+
+	/* Only ASCII upper case folds; the value is not trimmed. */
+	for (index = 0U; index < length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		if (unit != (uint16_t)(unsigned char)keyword[index])
+			return 0;
+	}
+
+	/* Succeeded: the value names the keyword. */
+	return 1;
+}
+
+/* Reports the dir attribute's keyword in lower case, or the empty string when it is missing or unknown (dir). */
+static int
+element_dir_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: its keyword is reported. */
+	return bind_string(realm, bind_element_dir_keyword(element), result);
+}
+
+/* The dir attribute's keyword in lower case, or the empty string when it is missing or unknown. */
+const char *
+bind_element_dir_keyword(
+	const struct dom_element *element)
+{
+	static const char *const keywords[] = { "ltr", "rtl", "auto", NULL };
+	struct vm_string *attribute;
+	unsigned index;
+
+	/* A known keyword reports its canonical spelling. */
+	attribute = dom_attribute_ascii(element, "dir");
+	for (index = 0U; keywords[index] != NULL; index++) {
+		if (element_keyword_match(attribute, keywords[index]))
+			return keywords[index];
+	}
+
+	/* A missing or unknown value has no state. */
+	return "";
+}
+
+/* Sets the dir attribute to the given text, unchanged (dir). */
+static int
+element_dir_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The reflected attribute. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_reflect_set(realm, this_value, "dir", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the direction is set. */
 	return 0;
 }
 

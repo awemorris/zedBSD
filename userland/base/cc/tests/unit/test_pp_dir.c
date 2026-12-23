@@ -546,6 +546,7 @@ tree_setup(void)
 
 	/* The files that read once. */
 	tree_write("once.h", "#pragma once\nONCE\n");
+	tree_write("oncex.h", "#pragma once extra more\nONCEX\n");
 	tree_write("guard.h", "#ifndef GUARD_H\n#define GUARD_H\nGUARD\n#endif\n");
 	tree_write("guard2.h", "junk\n#ifndef G2\n#define G2\nG2TEXT\n#endif\n");
 	tree_write("guard3.h", "#ifndef G3\n#define G3\nA3\n#else\nB3\n#endif\n");
@@ -1274,21 +1275,34 @@ test_pragma_once_and_guard(void)
 
 	tree_path(main_here, sizeof(main_here), "main.c");
 
+	/* A token after once is warned about once, at the first such token, and the file is still read once. */
+	run_config_init(&config, "#include \"oncex.h\"\n#include \"oncex.h\"\nend\n");
+	config.name = main_here;
+	run_text(&config, &result);
+	expect_text(&result, "ONCEX end", 0, 1);
+	CHECK(strstr(result.messages, "oncex.h:1:14: warning: extra tokens at end of #pragma once directive") != NULL);
+
 	/* A file with #pragma once is read once, however many times it is included. */
 	run_config_init(&config, "#include \"once.h\"\n#include \"once.h\"\nend\n");
 	config.name = main_here;
 	run_text(&config, &result);
 	expect_text(&result, "ONCE end", 0, 0);
 
-	/* Without keeping pragmas, the line leaves no token; with them it is a token of its own. */
+	/* Even when pragmas are kept, #pragma once leaves no token (and warns in the main file); another pragma is a token of its own. */
 	run_config_init(&config, "#pragma once\n#pragma foo bar\nx\n");
 	config.name = main_here;
 	config.keep_pragmas = 1;
 	run_text(&config, &result);
-	expect_text(&result, "#pragma once #pragma foo bar x", 0, 0);
+	expect_text(&result, "#pragma foo bar x", 0, 1);
 	CHECK_U64(result.tokens[0].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
-	CHECK_U64(result.tokens[1].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
-	CHECK_U64(result.tokens[2].flags & PP_TOKEN_PRAGMA, 0);
+	CHECK_U64(result.tokens[1].flags & PP_TOKEN_PRAGMA, 0);
+
+	/* In a header the kept run neither writes nor warns about #pragma once, and still reads the header once. */
+	run_config_init(&config, "#include \"once.h\"\n#include \"once.h\"\nend\n");
+	config.name = main_here;
+	config.keep_pragmas = 1;
+	run_text(&config, &result);
+	expect_text(&result, "ONCE end", 0, 0);
 
 	/* A file that is one #ifndef group is read once, and is remembered as guarded. */
 	run_config_init(&config, "#include \"guard.h\"\n#include \"guard.h\"\nend\n");

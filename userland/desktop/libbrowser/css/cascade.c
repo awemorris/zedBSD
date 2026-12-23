@@ -40,6 +40,9 @@
 /* The same for a property that cannot be negative: the kept calculation is made not below zero from the start. */
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
+/* How many lengths of a style cascade_style_hold looks at. */
+#define CASCADE_HOLD_LENGTHS 25
+
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
 
@@ -766,6 +769,8 @@ struct css_engine {
 	/* What the layout's computing ahead learned of this engine's styles (css_engine_ahead_memo), and how many styles the engine's own cascade took from style sharing. */
 	struct css_ahead_memo ahead_memo;
 	uint64_t share_hit_count;
+	/* The chunks of the table of kept calculations the styles may hold (the home engine's: a lane adds to it through home, under the table's lock). */
+	struct css_calc_holder calc_holder;
 	/*
 	 * The state of the cascade being made, which a lane keeps of its own.  Everything before it is the engine's
 	 * shared part: a lane copies it from its engine (home points at it) and writes nothing there, but through home
@@ -1090,6 +1095,9 @@ static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void cascade_form_mark(struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void cascade_form_peers(struct dom_node *root, const struct dom_element *form, int any_form, const struct vm_string *name);
+static struct dom_node *cascade_form_next(struct dom_node *node, struct dom_node *root);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -1117,6 +1125,7 @@ static void cascade_children_note_parent(struct css_engine *engine, struct dom_n
 static void cascade_children_keep(struct css_engine *engine, struct dom_node *node, uint32_t flags);
 static uint32_t cascade_adjacent_flags(const struct css_selector *selector, size_t index);
 static int cascade_is_form_element(const struct dom_element *element);
+static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
@@ -1255,7 +1264,8 @@ static int cascade_animation_group(int property);
 static int cascade_animation_key(int property);
 static int cascade_animation_held_key(const struct css_style *style, int property);
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
-static int cascade_length_add(const struct css_length *below, struct css_length *length);
+static void cascade_style_hold(struct css_engine *engine, const struct css_style *style);
+static int cascade_length_add(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
 static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
@@ -1567,6 +1577,7 @@ css_engine_destroy(
 		free(engine->lanes_mutex);
 	}
 	wb_arena_release(&engine->home->arena);
+	css_calc_kept_release(&engine->home->calc_holder);
 	free(engine);
 }
 
@@ -2400,6 +2411,14 @@ css_engine_settle(
 	engine->before_capacity = 0;
 }
 
+/* Tells whether the engine is to be made again: it made many entries of the table of kept calculations while the table has few free chunks. */
+int
+css_engine_calc_crowded(
+	const struct css_engine *engine)
+{
+	return css_calc_kept_crowded(&engine->home->calc_holder);
+}
+
 /* Tells how many styles the engine keeps now. */
 uint64_t
 css_engine_kept_styles(
@@ -2910,6 +2929,7 @@ css_engine_commit(
 		free(starting);
 		if (error != 0)
 			return error;
+		cascade_style_hold(engine, style);
 
 		/* A font size the animations or the transitions moved is the one the lengths in font-relative units are measured from. */
 		if (style->font_size != em_size) {
@@ -4249,6 +4269,7 @@ css_engine_compute_pseudo(
 			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0);
 			if (error != 0)
 				return error;
+			cascade_style_hold(engine, style);
 		}
 	}
 
@@ -10549,7 +10570,7 @@ cascade_calc_keep(
 		if (calc->sums[index].nested == NULL)
 			continue;
 
-		/* A nested calculation with a percentage is kept first, so that its number is the lesser. */
+		/* A nested calculation with a percentage is kept first; the entry it gives is then nested by this one. */
 		has_percent = cascade_calc_nested_percent(calc->sums[index].nested);
 		if (has_percent) {
 			nested = cascade_calc_keep(engine, calc->sums[index].nested, font_size, 0);
@@ -10565,8 +10586,44 @@ cascade_calc_keep(
 		kept.px[index] += calc->sums[index].nested_factor * nested_pixels;
 	}
 
-	/* The entry. */
-	return css_calc_keep(&kept);
+	/* The entry, which the engine holds. */
+	return css_calc_keep(&kept, &engine->home->calc_holder);
+}
+
+/* Makes the engine hold the kept calculations a style has in the lengths that may hold one (the transitions and animations put such lengths there). */
+static void
+cascade_style_hold(
+	struct css_engine *engine,
+	const struct css_style *style)
+{
+	const struct css_length *lengths[CASCADE_HOLD_LENGTHS];
+	size_t count;
+	size_t index;
+	int side;
+
+	/* The lengths of the properties the cascade keeps a calculation for, and the edges of clip. */
+	count = 0;
+	lengths[count++] = &style->width;
+	lengths[count++] = &style->height;
+	lengths[count++] = &style->min_width;
+	lengths[count++] = &style->max_width;
+	lengths[count++] = &style->min_height;
+	lengths[count++] = &style->max_height;
+	lengths[count++] = &style->row_gap;
+	lengths[count++] = &style->column_gap;
+	lengths[count++] = &style->flex_basis;
+	for (side = 0; side < 4; side++) {
+		lengths[count++] = &style->margin[side];
+		lengths[count++] = &style->padding[side];
+		lengths[count++] = &style->offset[side];
+		lengths[count++] = &style->clip_edges[side];
+	}
+
+	/* The ones that hold an entry. */
+	for (index = 0; index < count; index++) {
+		if (lengths[index]->unit == CSS_UNIT_CALC || lengths[index]->unit == CSS_UNIT_CALC_MIX)
+			css_calc_kept_hold((uint32_t)lengths[index]->value, &engine->home->calc_holder);
+	}
 }
 
 /* Gives the computed length that stands for a kept calculation: its entry, and the pixels it is where the percentage is zero. */
@@ -10576,7 +10633,7 @@ cascade_kept_length(
 {
 	struct css_length length;
 
-	/* The entry's number is exact in a float: the table has fewer than 65536 entries. */
+	/* The entry's number is exact in a float: it is below 2^24. */
 	length.value = (float)entry;
 	length.unit = CSS_UNIT_CALC;
 	length.offset = css_calc_kept_at(entry, 0.0f);
@@ -11400,8 +11457,10 @@ cascade_pseudo_class(
 	const struct dom_character_data *text;
 	struct vm_string *attribute;
 	struct wb_units value;
+	struct dom_element *form;
 	int kind;
 	int matches;
+	int disabled;
 	int error;
 
 	/* What a pseudo-class tells is not in the key (but :not() and :is() tell it by their arguments, and the root and the view transition are the same for every element of a key). */
@@ -11552,14 +11611,13 @@ cascade_pseudo_class(
 		return matches;
 	case CSS_PSEUDO_DISABLED:
 	case CSS_PSEUDO_ENABLED:
-		/* A form element is disabled by its attribute. */
-		matches = cascade_is_form_element(element);
+		/* Only an element that can be disabled is in either state. */
+		matches = cascade_disabled(element, &disabled);
 		if (!matches)
 			return 0;
-		attribute = dom_attribute_ascii(element, "disabled");
 		if (simple->pseudo == CSS_PSEUDO_DISABLED)
-			return attribute != NULL;
-		return attribute == NULL;
+			return disabled;
+		return !disabled;
 	case CSS_PSEUDO_CHECKED:
 		/* A checked checkbox or radio button, or an option by its selectedness (what script and the person gave it, not the attribute). */
 		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OPTION)
@@ -11619,6 +11677,40 @@ cascade_pseudo_class(
 		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG))
 			return 0;
 		return dom_attribute_ascii(element, "open") != NULL;
+	case CSS_PSEUDO_DEFAULT:
+		/* A checkbox or a radio button that is checked by its attribute, an option that is selected by its attribute, and the first submit button of a form. */
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		if (element->tag == DOM_TAG_OPTION)
+			return dom_attribute_ascii(element, "selected") != NULL;
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO)
+			return dom_attribute_ascii(element, "checked") != NULL;
+		if (kind != DOM_CONTROL_SUBMIT)
+			return 0;
+		form = dom_form_owner(element);
+		if (form == NULL)
+			return 0;
+		return dom_form_default_button(form) == element;
+	case CSS_PSEUDO_INDETERMINATE:
+		/* A checkbox a script made so, a radio button of a group that has none checked, and a progress bar without a value. */
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		if (element->tag == DOM_TAG_PROGRESS)
+			return dom_attribute_ascii(element, "value") == NULL;
+		kind = dom_control_kind(element);
+		if (kind == DOM_CONTROL_CHECKBOX)
+			return element->control != NULL && element->control->indeterminate != 0;
+		if (kind == DOM_CONTROL_RADIO)
+			return dom_input_checked_radio(element) == NULL;
+		return 0;
+	case CSS_PSEUDO_IN_RANGE:
+	case CSS_PSEUDO_OUT_OF_RANGE:
+		/* The value of a control that has a range, being within it or not. */
+		matches = dom_control_range(element);
+		if (simple->pseudo == CSS_PSEUDO_IN_RANGE)
+			return matches == 1;
+		return matches == 2;
 	default:
 		return 0;
 	}
@@ -11944,6 +12036,57 @@ cascade_is_form_element(
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Tells whether an element is an HTML element that can be disabled (one :disabled and :enabled tell apart), and puts in
+ * *disabled whether it is: by its own attribute, by a disabled fieldset above it other than through that fieldset's first
+ * legend, for an option by the disabled optgroup it is a child of, and for an option or an optgroup by the disabled select
+ * it is in (its parent, or the parent of its optgroup).
+ */
+static int
+cascade_disabled(
+	const struct dom_element *element,
+	int *disabled)
+{
+	const struct dom_node *parent;
+
+	/* The HTML elements that can be disabled. */
+	*disabled = 0;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	switch (element->tag) {
+	case DOM_TAG_INPUT:
+	case DOM_TAG_BUTTON:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_TEXTAREA:
+	case DOM_TAG_OPTGROUP:
+	case DOM_TAG_OPTION:
+	case DOM_TAG_FIELDSET:
+		break;
+	default:
+		return 0;
+	}
+
+	/* Its own attribute, or a disabled fieldset above it. */
+	*disabled = dom_element_disabled(element);
+	if (*disabled)
+		return 1;
+
+	/* An option is disabled by the disabled optgroup it is a child of too. */
+	parent = element->node.parent;
+	if (element->tag == DOM_TAG_OPTION && parent != NULL && dom_element_is(parent, DOM_NS_HTML, DOM_TAG_OPTGROUP)) {
+		*disabled = dom_attribute_ascii((const struct dom_element *)parent, "disabled") != NULL;
+		if (*disabled)
+			return 1;
+		parent = parent->parent;
+	}
+
+	/* An option or an optgroup is disabled by the disabled select it is in. */
+	if ((element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP) && parent != NULL &&
+	    dom_element_is(parent, DOM_NS_HTML, DOM_TAG_SELECT))
+		*disabled = dom_element_disabled((const struct dom_element *)parent);
+	return 1;
 }
 
 /* Compares an attribute's value with an attribute selector's. */
@@ -12719,12 +12862,21 @@ cascade_change_scope(
 	    (element->node.parent->flags & DOM_NODE_PLACE_OF) != 0U)
 		dom_changes_mark_style(element->node.parent, DOM_CHANGED_STYLE_SUBTREE);
 
+	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
+	if ((features & CASCADE_FEATURE_FORM) != 0U)
+		cascade_form_mark(element, kind, attribute, child, old_value);
+
 	/* The elements a :has() is asked of that this change reaches are marked for a new style (more than the budget has: all of them are). */
 	if (engine->has_entry_count != 0 && cascade_has_invalidate(engine, element, kind, attribute, child, old_value) != 0)
 		return CSS_RESTYLE_ALL;
 
 	/* What the children of an element, and their text, can restyle: the children when selectors count them or join siblings (the text only when one asks if there are any). */
 	if (kind == DOM_CHANGE_CHILDREN || kind == DOM_CHANGE_TEXT) {
+		/* A legend that comes into or goes out of a disabled fieldset can change its first legend, and so what below it is disabled. */
+		if (kind == DOM_CHANGE_CHILDREN && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_FIELDSET &&
+		    dom_attribute_ascii(element, "disabled") != NULL && (child == NULL || dom_element_is(child, DOM_NS_HTML, DOM_TAG_LEGEND)))
+			return CSS_RESTYLE_SUBTREE;
+
 		details = (features & CASCADE_FEATURE_UA_STRUCTURE) != 0U && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS;
 		counting = (features & CASCADE_FEATURE_STRUCTURE) != 0U || details;
 		if (!counting && (kind != DOM_CHANGE_CHILDREN || (features & CASCADE_FEATURE_SIBLING) == 0U))
@@ -12783,6 +12935,191 @@ cascade_change_scope(
 	if ((features & CASCADE_FEATURE_SIBLING) != 0U)
 		scope |= CSS_RESTYLE_SIBLINGS;
 	return scope;
+}
+
+/*
+ * Marks for a new style the controls whose :default or :indeterminate a
+ * change can alter, by selectors that look at the controls around one: the
+ * submit buttons of a form (the first is the default one) and the radio
+ * buttons that share a name (none of them is indeterminate while one is
+ * checked).  Only the elements are marked, not what is below them.
+ *
+ * A child that came into an element or went out of it matters when a submit
+ * button or a radio button is in it; a submit button or a radio button
+ * whose type, form, name or checkedness changed matters for its own form and
+ * group, and for the ones it left (a form that was not kept: all of them).
+ */
+static void
+cascade_form_mark(
+	struct dom_element *element,
+	int kind,
+	const struct vm_string *attribute,
+	struct dom_node *child,
+	const struct vm_string *old_value)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_element *x;
+	struct dom_element *form;
+	struct dom_element *previous_form;
+	struct vm_string *name;
+	struct vm_string *previous_name;
+	int control;
+	int inserted;
+	int any;
+	int by_type;
+	int by_form;
+	int by_name;
+	int by_checked;
+
+	/* The tree the element is in: the controls that look at each other are in it. */
+	root = &element->node;
+	while (root->parent != NULL)
+		root = root->parent;
+
+	/* A child that came or went: the submit buttons and the radio buttons in it. */
+	if (kind == DOM_CHANGE_CHILDREN) {
+		if (child == NULL || child->type != DOM_ELEMENT)
+			return;
+		inserted = child->parent == &element->node;
+
+		/* The form that held a child that went out (what was in it no longer says). */
+		form = NULL;
+		for (node = &element->node; node != NULL; node = node->parent) {
+			if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML &&
+			    ((struct dom_element *)node)->tag == DOM_TAG_FORM) {
+				form = (struct dom_element *)node;
+				break;
+			}
+		}
+		previous_form = NULL;
+		previous_name = NULL;
+		any = 0;
+		for (node = child; node != NULL; node = cascade_form_next(node, child)) {
+			if (node->type != DOM_ELEMENT)
+				continue;
+			x = (struct dom_element *)node;
+			if (!dom_form_listed(x))
+				continue;
+			control = dom_control_kind(x);
+			if (control == DOM_CONTROL_SUBMIT) {
+				/* A button that came in has its form; one that went out had it by its parent, or by a form attribute that is not known now. */
+				previous_form = NULL;
+				if (inserted)
+					previous_form = dom_form_owner(x);
+				else if (dom_attribute_ascii(x, "form") != NULL)
+					any = 1;
+				else
+					previous_form = form;
+				if (previous_form != NULL)
+					cascade_form_peers(root, previous_form, 0, NULL);
+			} else if (control == DOM_CONTROL_RADIO) {
+				name = dom_attribute_ascii(x, "name");
+				if (name != NULL && name != previous_name) {
+					cascade_form_peers(root, NULL, 0, name);
+					previous_name = name;
+				}
+			}
+		}
+		if (any)
+			cascade_form_peers(root, NULL, 1, NULL);
+		return;
+	}
+
+	/* Otherwise only a change of an input or a button, or of the checkedness of a radio button. */
+	if (kind != DOM_CHANGE_ATTRIBUTE && kind != DOM_CHANGE_STATE)
+		return;
+	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_INPUT && element->tag != DOM_TAG_BUTTON))
+		return;
+	name = dom_attribute_ascii(element, "name");
+	if (kind == DOM_CHANGE_STATE) {
+		if (name != NULL)
+			cascade_form_peers(root, NULL, 0, name);
+		return;
+	}
+	by_type = attribute == NULL || vm_string_equal_ascii(attribute, "type");
+	by_form = attribute == NULL || vm_string_equal_ascii(attribute, "form");
+	by_name = attribute == NULL || vm_string_equal_ascii(attribute, "name");
+	by_checked = attribute != NULL && vm_string_equal_ascii(attribute, "checked");
+
+	/* The type was one of these before or is now: both the buttons of its form and the group of its name are looked at. */
+	if (by_type) {
+		form = dom_form_owner(element);
+		if (form != NULL)
+			cascade_form_peers(root, form, 0, name);
+		else if (name != NULL)
+			cascade_form_peers(root, NULL, 0, name);
+	}
+
+	/* A form attribute that was given, changed or taken off: the form it left is not known, so every button is looked at. */
+	if (by_form)
+		cascade_form_peers(root, NULL, 1, name);
+
+	/* A radio button that left a group, and the one it joined; or whose checked attribute changed. */
+	if (by_name) {
+		if (name != NULL)
+			cascade_form_peers(root, NULL, 0, name);
+		if (old_value != NULL)
+			cascade_form_peers(root, NULL, 0, old_value);
+	}
+	if (by_checked && name != NULL)
+		cascade_form_peers(root, NULL, 0, name);
+}
+
+/*
+ * Marks the elements of a tree for a new style: the submit buttons that a
+ * form owns (when it is given; every submit button when any_form says so),
+ * and the radio buttons that have a name.
+ */
+static void
+cascade_form_peers(
+	struct dom_node *root,
+	const struct dom_element *form,
+	int any_form,
+	const struct vm_string *name)
+{
+	struct dom_node *node;
+	struct dom_element *x;
+	struct vm_string *other;
+	int control;
+	int marked;
+
+	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		x = (struct dom_element *)node;
+		if (!dom_form_listed(x))
+			continue;
+		control = dom_control_kind(x);
+		marked = 0;
+		if (control == DOM_CONTROL_SUBMIT && (any_form || (form != NULL && dom_form_owner(x) == form)))
+			marked = 1;
+		if (control == DOM_CONTROL_RADIO && name != NULL && name->length != 0) {
+			other = dom_attribute_ascii(x, "name");
+			if (other != NULL && vm_string_equal(other, name))
+				marked = 1;
+		}
+		if (marked)
+			dom_changes_mark_style(node, DOM_CHANGED_STYLE);
+	}
+}
+
+/* The node after one in tree order, within the tree below a root (NULL after the last). */
+static struct dom_node *
+cascade_form_next(
+	struct dom_node *node,
+	struct dom_node *root)
+{
+	if (node->first_child != NULL)
+		return node->first_child;
+	while (node != root && node->next == NULL) {
+		node = node->parent;
+		if (node == NULL)
+			return NULL;
+	}
+	if (node == root)
+		return NULL;
+	return node->next;
 }
 
 /*
@@ -19553,7 +19890,7 @@ cascade_animation_compose(
 		}
 		for (index = 0; index < 4; index++) {
 			if (value->clip_edges[index].unit != CSS_UNIT_AUTO)
-				(void)cascade_length_add(&under->clip_edges[index], &value->clip_edges[index]);
+				(void)cascade_length_add(&engine->home->calc_holder, &under->clip_edges[index], &value->clip_edges[index]);
 		}
 		return;
 	default:
@@ -19574,17 +19911,18 @@ cascade_animation_compose(
 	below = cascade_animation_length(under, group, &nonnegative);
 	if (length == NULL || !cascade_animation_lengths(under, group) || !cascade_animation_lengths(value, group))
 		return;
-	(void)cascade_length_add(below, length);
+	(void)cascade_length_add(&engine->home->calc_holder, below, length);
 }
 
 /* Adds a length under another to it (pixels, percentages and kept calculations; a percentage keeps the pixels in its offset).  Returns 0, changing nothing, for others. */
 static int
 cascade_length_add(
+	struct css_calc_holder *holder,
 	const struct css_length *below,
 	struct css_length *length)
 {
 	if (below->unit == CSS_UNIT_CALC || below->unit == CSS_UNIT_CALC_MIX || length->unit == CSS_UNIT_CALC || length->unit == CSS_UNIT_CALC_MIX)
-		return css_length_add_kept(below, length, 0);
+		return css_length_add_kept(below, length, 0, holder);
 	if ((below->unit != CSS_UNIT_PX && below->unit != CSS_UNIT_PERCENT) || (length->unit != CSS_UNIT_PX && length->unit != CSS_UNIT_PERCENT))
 		return 0;
 	if (below->unit == length->unit) {
@@ -19606,6 +19944,7 @@ cascade_length_add(
 /* Mixes two lengths of pixels, percentages or kept calculations at a share (a pixel length and a percentage mix as a percentage with the pixels in the offset).  Returns 0, writing nothing, for others. */
 static int
 cascade_length_mix(
+	struct css_calc_holder *holder,
 	const struct css_length *a,
 	const struct css_length *b,
 	float share,
@@ -19619,7 +19958,7 @@ cascade_length_mix(
 	float pixels_b;
 
 	if (a->unit == CSS_UNIT_CALC || a->unit == CSS_UNIT_CALC_MIX || b->unit == CSS_UNIT_CALC || b->unit == CSS_UNIT_CALC_MIX)
-		return css_length_mix_kept(a, b, share, nonnegative, 0, out);
+		return css_length_mix_kept(a, b, share, nonnegative, 0, holder, out);
 	if ((a->unit != CSS_UNIT_PX && a->unit != CSS_UNIT_PERCENT) || (b->unit != CSS_UNIT_PX && b->unit != CSS_UNIT_PERCENT))
 		return 0;
 	if (a->unit == b->unit) {
@@ -19644,6 +19983,7 @@ cascade_length_mix(
 /* Mixes two lengths of a basic shape at a share, or with add adds the first (the one under) to the second.  Returns 0 for others. */
 static int
 cascade_animation_shape_length(
+	struct css_calc_holder *holder,
 	const struct css_length *a,
 	const struct css_length *b,
 	float share,
@@ -19652,9 +19992,9 @@ cascade_animation_shape_length(
 	struct css_length *out)
 {
 	if (!add)
-		return cascade_length_mix(a, b, share, nonnegative, out);
+		return cascade_length_mix(holder, a, b, share, nonnegative, out);
 	*out = *b;
-	return cascade_length_add(a, out);
+	return cascade_length_add(holder, a, out);
 }
 
 /*
@@ -19691,7 +20031,7 @@ cascade_animation_shape(
 	case CSS_SHAPE_ELLIPSE:
 		for (axis = 0; axis < (a->kind == CSS_SHAPE_CIRCLE ? 1 : 2) && ok; axis++)
 			ok = a->radius_keyword[axis] == 0 && b->radius_keyword[axis] == 0 &&
-			    cascade_animation_shape_length(&a->radius[axis], &b->radius[axis], share, add, 1, &shape.radius[axis]);
+			    cascade_animation_shape_length(&engine->home->calc_holder, &a->radius[axis], &b->radius[axis], share, add, 1, &shape.radius[axis]);
 		for (axis = 0; axis < 2 && ok; axis++) {
 			/* An offset from the end side is 100% less it. */
 			for (side = 0; side < 2; side++) {
@@ -19702,7 +20042,7 @@ cascade_animation_shape(
 				center[side].value = center[side].unit == CSS_UNIT_PX ? 100.0f : 100.0f - center[side].value;
 				center[side].unit = CSS_UNIT_PERCENT;
 			}
-			ok = cascade_animation_shape_length(&center[0], &center[1], share, add, 0, &shape.at[axis]);
+			ok = cascade_animation_shape_length(&engine->home->calc_holder, &center[0], &center[1], share, add, 0, &shape.at[axis]);
 			shape.at_end[axis] = 0;
 		}
 		/* The center is written when either shape wrote one. */
@@ -19711,9 +20051,9 @@ cascade_animation_shape(
 	case CSS_SHAPE_INSET:
 		shape.rounded = a->rounded || b->rounded;
 		for (side = 0; side < 4 && ok; side++) {
-			ok = cascade_animation_shape_length(&a->inset[side], &b->inset[side], share, add, 0, &shape.inset[side]);
+			ok = cascade_animation_shape_length(&engine->home->calc_holder, &a->inset[side], &b->inset[side], share, add, 0, &shape.inset[side]);
 			for (axis = 0; axis < 2 && ok && shape.rounded; axis++)
-				ok = cascade_animation_shape_length(a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
+				ok = cascade_animation_shape_length(&engine->home->calc_holder, a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
 				    share, add, 1, &shape.round[side][axis]);
 		}
 		break;
@@ -19725,7 +20065,7 @@ cascade_animation_shape(
 			return NULL;
 		for (index = 0; index < a->point_count && ok; index++) {
 			for (axis = 0; axis < 2 && ok; axis++)
-				ok = cascade_animation_shape_length(&a->points[index][axis], &b->points[index][axis], share, add, 0, &points[index][axis]);
+				ok = cascade_animation_shape_length(&engine->home->calc_holder, &a->points[index][axis], &b->points[index][axis], share, add, 0, &points[index][axis]);
 		}
 		shape.points = ok ? cascade_keep(engine, points, a->point_count * sizeof(*points)) : NULL;
 		free(points);
@@ -19746,6 +20086,7 @@ cascade_animation_shape(
 static int
 cascade_animation_mix(
 	struct css_intern *intern,
+	struct css_calc_holder *holder,
 	int group,
 	struct css_style *from,
 	struct css_style *to,
@@ -19891,7 +20232,7 @@ cascade_animation_mix(
 				if (from->clip_edges[index].unit != to->clip_edges[index].unit)
 					return 0;
 				edges[index] = from->clip_edges[index];
-			} else if (!cascade_length_mix(&from->clip_edges[index], &to->clip_edges[index], share, 0, &edges[index])) {
+			} else if (!cascade_length_mix(holder, &from->clip_edges[index], &to->clip_edges[index], share, 0, &edges[index])) {
 				return 0;
 			}
 		}
@@ -19951,7 +20292,7 @@ cascade_animation_mix(
 		length->value = a->value + (b->value - a->value) * share;
 		if (length->value < 0.0f)
 			length->value = 0.0f;
-	} else if (!cascade_length_mix(a, b, share, nonnegative, length)) {
+	} else if (!cascade_length_mix(holder, a, b, share, nonnegative, length)) {
 		return 0;
 	}
 	if (group == CSS_PROP_VERTICAL_ALIGN)
@@ -19987,6 +20328,7 @@ cascade_text_target_length(
 /* Mixes two entries of background-size's width or height at a share: auto stays auto, lengths mix.  Returns 0 for a pair that does not mix. */
 static int
 cascade_animation_background_size(
+	struct css_calc_holder *holder,
 	const struct css_length *a,
 	const struct css_length *b,
 	float share,
@@ -19996,7 +20338,7 @@ cascade_animation_background_size(
 		*out = *a;
 		return 1;
 	}
-	return cascade_length_mix(a, b, share, 1, out);
+	return cascade_length_mix(holder, a, b, share, 1, out);
 }
 
 /*
@@ -20005,6 +20347,7 @@ cascade_animation_background_size(
  */
 static int
 cascade_animation_background_entry(
+	struct css_calc_holder *holder,
 	const struct css_background_more *from,
 	int a,
 	const struct css_background_more *to,
@@ -20020,7 +20363,7 @@ cascade_animation_background_entry(
 	case CSS_PROP_BACKGROUND_POSITION_X:
 	case CSS_PROP_BACKGROUND_POSITION_Y:
 		axis = group - CSS_PROP_BACKGROUND_POSITION_X;
-		return cascade_length_mix(&from->position[axis][a], &to->position[axis][b], share, 0, &out->position[axis][slot]);
+		return cascade_length_mix(holder, &from->position[axis][a], &to->position[axis][b], share, 0, &out->position[axis][slot]);
 	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
 		/* The width and the height together; contain and cover only with the same keyword. */
 		if (from->size_keyword[a] != to->size_keyword[b])
@@ -20031,8 +20374,8 @@ cascade_animation_background_entry(
 			out->size[1][slot] = from->size[1][a];
 			return 1;
 		}
-		return cascade_animation_background_size(&from->size[0][a], &to->size[0][b], share, &out->size[0][slot]) &&
-		    cascade_animation_background_size(&from->size[1][a], &to->size[1][b], share, &out->size[1][slot]);
+		return cascade_animation_background_size(holder, &from->size[0][a], &to->size[0][b], share, &out->size[0][slot]) &&
+		    cascade_animation_background_size(holder, &from->size[1][a], &to->size[1][b], share, &out->size[1][slot]);
 	default:
 		return 0;
 	}
@@ -20077,6 +20420,7 @@ cascade_animation_background_take(
  */
 static void
 cascade_animation_background_add(
+	struct css_calc_holder *holder,
 	const struct css_background_more *under,
 	int group,
 	struct css_background_more *value)
@@ -20098,13 +20442,13 @@ cascade_animation_background_add(
 		below = index % under->count[list];
 		if (group != CSS_PROP_BACKGROUND_SIZE_WIDTH) {
 			axis = group - CSS_PROP_BACKGROUND_POSITION_X;
-			(void)cascade_length_add(&under->position[axis][below], &added.position[axis][index]);
+			(void)cascade_length_add(holder, &under->position[axis][below], &added.position[axis][index]);
 			continue;
 		}
 		if (added.size_keyword[index] != CSS_BACKGROUND_SIZE_LENGTHS || under->size_keyword[below] != CSS_BACKGROUND_SIZE_LENGTHS)
 			continue;
-		(void)cascade_length_add(&under->size[0][below], &added.size[0][index]);
-		(void)cascade_length_add(&under->size[1][below], &added.size[1][index]);
+		(void)cascade_length_add(holder, &under->size[0][below], &added.size[0][index]);
+		(void)cascade_length_add(holder, &under->size[1][below], &added.size[1][index]);
 	}
 	*value = added;
 }
@@ -20117,6 +20461,7 @@ cascade_animation_background_add(
  */
 static void
 cascade_animation_background_mix(
+	struct css_calc_holder *holder,
 	const struct css_background_more *from,
 	const struct css_background_more *to,
 	const struct css_background_more *under,
@@ -20139,15 +20484,15 @@ cascade_animation_background_mix(
 	from_sum = *from;
 	to_sum = *to;
 	if (sum_from)
-		cascade_animation_background_add(under, group, &from_sum);
+		cascade_animation_background_add(holder, under, group, &from_sum);
 	if (sum_to)
-		cascade_animation_background_add(under, group, &to_sum);
+		cascade_animation_background_add(holder, under, group, &to_sum);
 	list = cascade_background_list(group);
 	count = cascade_animation_background_count(from_sum.count[list], to_sum.count[list]);
 	mixed = *out;
 	mixes = 1;
 	for (index = 0; mixes && index < count; index++)
-		mixes = cascade_animation_background_entry(&from_sum, index % from_sum.count[list], &to_sum, index % to_sum.count[list], group, share, &mixed, index);
+		mixes = cascade_animation_background_entry(holder, &from_sum, index % from_sum.count[list], &to_sum, index % to_sum.count[list], group, share, &mixed, index);
 	if (!mixes) {
 		nearer = share < 0.5f ? from : to;
 		for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
@@ -20330,7 +20675,7 @@ cascade_animation_others(
 				}
 				cascade_animation_background_frame(engine, &work[0], parent, from_frame, group, &layers, &from_layers);
 				cascade_animation_background_frame(engine, &work[1], parent, to_frame, group, &layers, &to_layers);
-				cascade_animation_background_mix(&from_layers, &to_layers, &layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
+				cascade_animation_background_mix(&engine->home->calc_holder, &from_layers, &to_layers, &layers, from_frame != NULL && cascade_animation_composite(animation, from_frame) != 0,
 				    to_frame != NULL && cascade_animation_composite(animation, to_frame) != 0, group, share, &layers);
 				continue;
 			}
@@ -20358,7 +20703,7 @@ cascade_animation_others(
 
 			/* Mixing may add a list of shadows to the shared table of values, so it is done under the engine's lock. */
 			cascade_lock_enter(engine);
-			mixed = cascade_animation_mix(engine->intern, group, &work[0], &work[1], share, style);
+			mixed = cascade_animation_mix(engine->intern, &engine->home->calc_holder, group, &work[0], &work[1], share, style);
 			cascade_lock_leave(engine);
 			if (mixed) {
 				cascade_svg_target(style, NULL, group);
@@ -21223,6 +21568,9 @@ cascade_animation(
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
+
+	/* The kept calculations the animations left in the style. */
+	cascade_style_hold(engine, style);
 }
 
 /* Fills a full array of tracks with zeros and then the first count tracks of a run (a NULL run or a count that is too large is no tracks or CSS_TRACKS). */
@@ -22971,7 +23319,7 @@ cascade_motion_style_mix(
 	/* The mix may add to the shared table of values. */
 	cascade_lock_enter(engine);
 
-	error = css_motion_style_mix(channel, a, b, t, engine->intern, out);
+	error = css_motion_style_mix(channel, a, b, t, engine->intern, &engine->home->calc_holder, out);
 
 	cascade_lock_leave(engine);
 
@@ -23459,10 +23807,6 @@ cascade_flex_basis(
 	/* Resolves absolute units while retaining the calc percentage type. */
 	basis = cascade_length_on(engine, value, font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE);
 
-	/* A kept calculation holds its own nonnegative range for the layout. */
-	if (basis.unit == CSS_UNIT_CALC)
-		basis = cascade_nonnegative(basis);
-
 	/* Absolute math results obey the nonnegative computed range. */
 	if (basis.unit == CSS_UNIT_PX) {
 		/* An absolute negative cannot be represented by this property. */
@@ -23501,23 +23845,9 @@ static struct css_length
 cascade_nonnegative(
 	struct css_length length)
 {
-	struct css_calc_kept kept;
-	uint32_t entry;
-	int found;
-
-	/* A kept calculation is kept again as one that is not negative (it stays as it was when the table cannot keep that). */
-	if (length.unit == CSS_UNIT_CALC) {
-		found = css_calc_kept_get((uint32_t)length.value, &kept);
-		if (!found)
-			return length;
-		kept.nonnegative = 1;
-		entry = css_calc_keep(&kept);
-		if (entry != 0)
-			length = cascade_kept_length(entry);
-
-		/* The length of the range-held calculation. */
+	/* A kept calculation of such a property was kept as one that is not negative (CASCADE_BASIS_LAYOUT_NONNEGATIVE). */
+	if (length.unit == CSS_UNIT_CALC)
 		return length;
-	}
 
 	if (length.unit == CSS_UNIT_PX && length.value < 0.0f)
 		length.value = 0.0f;
@@ -24252,7 +24582,11 @@ cascade_children_retire(
 	}
 }
 
-/* Retires every kept style but an element's (the root's font size, which rem measures, changed). */
+/*
+ * Retires every kept style but an element's (the root's font size, which rem measures, changed).  The svg epoch moves
+ * only when another style was kept: with none (the first root an engine computes), no style kept before comes out
+ * different, and what is laid out of the epoch read before stays right.
+ */
 static void
 cascade_retire_others(
 	struct css_engine *engine,
@@ -24260,13 +24594,17 @@ cascade_retire_others(
 	int ticked)
 {
 	size_t index;
+	int others;
 
+	others = 0;
 	for (index = 0; index < engine->style_capacity; index++) {
 		if (engine->style_table[index].element == NULL || engine->style_table[index].element == element)
 			continue;
 		cascade_style_stale(engine, engine->style_table[index].element, ticked);
+		others = 1;
 	}
-	engine->svg_epoch++;
+	if (others)
+		engine->svg_epoch++;
 	engine->restyle_whole = 1;
 }
 
@@ -24728,7 +25066,7 @@ cascade_attribute_value_matches(
 /*
  * Tells whether a change of an element's attribute reaches other elements than through the selectors that name it, or the
  * style the element passes on: the language (:lang of the elements below), contenteditable and a fieldset's disabled (their
- * :read-write), the slot an element is given to and a slot's name, the parts a host exports to its shadow tree, and a select's
+ * :read-write, and with an optgroup's or a select's disabled their :disabled), the slot an element is given to and a slot's name, the parts a host exports to its shadow tree, and a select's
  * size and multiple (the hints of the options of its groups when it is a list box).
  */
 static int
@@ -24741,7 +25079,8 @@ cascade_attribute_reaches(
 		return 1;
 	if (element->ns != DOM_NS_HTML)
 		return 0;
-	if (element->tag == DOM_TAG_FIELDSET && vm_string_equal_ascii(attribute, "disabled"))
+	if ((element->tag == DOM_TAG_FIELDSET || element->tag == DOM_TAG_OPTGROUP || element->tag == DOM_TAG_SELECT) &&
+	    vm_string_equal_ascii(attribute, "disabled"))
 		return 1;
 	if (element->tag == DOM_TAG_SLOT && vm_string_equal_ascii(attribute, "name"))
 		return 1;
@@ -24761,15 +25100,26 @@ cascade_attribute_pseudos(
 	} reads[] = {
 		{ "href", ((uint64_t)1 << CSS_PSEUDO_LINK) | ((uint64_t)1 << CSS_PSEUDO_VISITED) | ((uint64_t)1 << CSS_PSEUDO_ANY_LINK) },
 		{ "disabled", ((uint64_t)1 << CSS_PSEUDO_DISABLED) | ((uint64_t)1 << CSS_PSEUDO_ENABLED) |
-		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
-		{ "selected", (uint64_t)1 << CSS_PSEUDO_CHECKED },
-		{ "checked", (uint64_t)1 << CSS_PSEUDO_CHECKED },
+		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "selected", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) },
+		{ "checked", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) },
 		{ "type", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) |
-		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) },
+		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) |
+		    ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
-		{ "value", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
+		{ "value", ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "min", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "max", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "step", ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
+		{ "name", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) },
+		{ "form", ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) },
 		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) },
-		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
+		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) |
+		    ((uint64_t)1 << CSS_PSEUDO_IN_RANGE) | ((uint64_t)1 << CSS_PSEUDO_OUT_OF_RANGE) },
 		{ "open", (uint64_t)1 << CSS_PSEUDO_OPEN }
 	};
 	size_t at;

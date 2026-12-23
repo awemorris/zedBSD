@@ -55,7 +55,6 @@ static void drain_changes(struct pp_state *pp, size_t count, const struct pp_tok
 static void write_predefined(struct pp_state *pp, struct zc_buf *out, int line_markers);
 static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
-static int is_open_literal(struct pp_state *pp, const struct pp_token *token);
 static unsigned long count_newlines(const char *text, size_t length);
 
 /*
@@ -64,7 +63,9 @@ static unsigned long count_newlines(const char *text, size_t length);
  * Each source line starts a line of the output.  The line numbers of the
  * source are kept by blank lines for a short gap and by a line marker for
  * a long one, a change of file or a return from a header; line_markers 0
- * leaves the markers out.  A #pragma line is copied as it stands; an
+ * keeps no line numbers, so it writes neither markers nor blank lines, and
+ * a line that holds no token (a blank line, a comment or a directive)
+ * leaves nothing.  A #pragma line is copied as it stands; an
  * OpenMP directive (PRAGMA_BEGIN, its tokens and PRAGMA_END) is written as a
  * "#pragma omp" line of the tokens it holds.
  */
@@ -303,9 +304,9 @@ same_name(
  * Starts an output line for a token, with a line marker or blank lines as needed.
  *
  * Ends the line being written, then brings the output to the token's line:
- * blank lines for a short gap in the same file, otherwise a line marker
- * (when markers are wanted).  On return the new line is empty and *file,
- * *line and *depth are the token's.
+ * blank lines for a short gap in the same file, otherwise a line marker.
+ * Without markers no line number is kept, and neither is written.  On
+ * return the new line is empty and *file, *line and *depth are the token's.
  */
 static void
 start_line(
@@ -363,10 +364,10 @@ start_line(
 		if (same_file != 0 && *depth == token->depth)
 			same_place = 1;
 
-		/* A short gap forward in the same place is kept by blank lines. */
+		/* A short gap forward in the same place is kept by blank lines, when line numbers are kept. */
 		use_blank_lines = 0;
 		gap = 0;
-		if (same_place != 0 && wanted >= *line) {
+		if (line_markers != 0 && same_place != 0 && wanted >= *line) {
 			gap = wanted - *line;
 
 			/* A gap of no more than the limit is kept as blank lines. */
@@ -438,34 +439,6 @@ write_marker(
 }
 
 /*
- * Tells whether token is a character constant or string literal whose
- * quote was left open (it ran to the end of its line), which cannot be
- * read back even on its own.  Nothing is diagnosed.
- */
-static int
-is_open_literal(
-	struct pp_state *pp,
-	const struct pp_token *token)
-{
-	struct pp_token tokens[2];
-	unsigned count;
-	int status;
-
-	/* Only a quoted token can be left open. */
-	if (token->kind != PP_TOKEN_CHAR_CONSTANT && token->kind != PP_TOKEN_STRING_LITERAL)
-		return 0;
-
-	/* Reads the spelling alone, quietly: an open quote is a lexical error. */
-	count = 0;
-	status = pp_lex_spelling(pp, token->spelling, token->length, 1, tokens, 2, &count);
-	if (status < 0)
-		return 1;
-
-	/* The quote is closed. */
-	return 0;
-}
-
-/*
  * Tells whether a space must separate two tokens so they do not join.
  *
  * Two tokens written with nothing between them are read back as the
@@ -499,6 +472,10 @@ needs_separator(
 	if (previous->kind == PP_TOKEN_STRING_LITERAL || previous->kind == PP_TOKEN_CHAR_CONSTANT)
 		return 0;
 
+	/* So is a literal left open: it ran to the end of its line, and only a macro's next token can follow it. */
+	if (pp_lex_open_literal(pp, previous))
+		return 0;
+
 	/* A bracket, a semicolon or a comma is a whole token that no other token continues. */
 	if (previous->length == 1) {
 		found = strchr(closed_punctuators, previous->spelling[0]);
@@ -521,7 +498,7 @@ needs_separator(
 
 	/* A text that cannot be read as tokens must be kept apart, unless only the open literal after the previous token fails. */
 	if (status < 0) {
-		if (count == 1 && tokens[0].length == previous->length && is_open_literal(pp, next))
+		if (count == 1 && tokens[0].length == previous->length && pp_lex_open_literal(pp, next))
 			return 0;
 		return 1;
 	}
@@ -784,6 +761,12 @@ pp_append_definition(
 
 	/* The replacement list after one space. */
 	zc_buf_putc(out, ' ');
+
+	/* A macro of the traditional mode keeps its list as it was written. */
+	if (macro->text != NULL) {
+		zc_buf_append(out, macro->text, macro->text_length);
+		return;
+	}
 	for (item = 0; item < macro->body_count; item++) {
 		if (item != 0 && (macro->body[item].flags & PP_TOKEN_LEADING_SPACE) != 0)
 			zc_buf_putc(out, ' ');

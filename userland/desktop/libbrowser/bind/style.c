@@ -4086,8 +4086,8 @@ style_canonical_shape(
 }
 
 /*
- * Puts an offset-path, offset-position, offset-anchor, object-position or transform-origin in its canonical form
- * (another property's value as it is).
+ * Puts an offset-path, offset-position, offset-anchor, object-position, transform-origin, background-position or
+ * mask-position in its canonical form (another property's value as it is).
  */
 static int
 style_canonical_offset(
@@ -4103,7 +4103,9 @@ style_canonical_offset(
 	*out = value;
 	if ((!vm_string_equal_ascii(name, "offset-path") && !vm_string_equal_ascii(name, "offset-position") &&
 	    !vm_string_equal_ascii(name, "offset-anchor") && !vm_string_equal_ascii(name, "object-position") &&
-	    !vm_string_equal_ascii(name, "transform-origin") && !vm_string_equal_ascii(name, "-webkit-transform-origin")) ||
+	    !vm_string_equal_ascii(name, "transform-origin") && !vm_string_equal_ascii(name, "-webkit-transform-origin") &&
+	    !vm_string_equal_ascii(name, "background-position") && !vm_string_equal_ascii(name, "mask-position") &&
+	    !vm_string_equal_ascii(name, "-webkit-mask-position")) ||
 	    style_wide_keyword(value))
 		return 0;
 	wb_units_init(&canonical);
