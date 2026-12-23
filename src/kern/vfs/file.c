@@ -899,8 +899,13 @@ file_open_lookup_or_create(
 	}
 
 	/* Finds the object, or the directory and the name of a missing one. */
-	error = namei_path_create_at(context, path, namei_flags, found, &parent,
-				     &last, storage);
+	error = namei_path_create_at(context,
+				     path,
+				     namei_flags,
+				     found,
+				     &parent,
+				     &last,
+				     storage);
 	if (error != 0)
 		return error;
 

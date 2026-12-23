@@ -428,7 +428,12 @@ namei_path_flags_at(
 	int error;
 
 	/* Walks the path for a caller that needs the object to exist. */
-	error = namei_path_create_at(context, path, flags, result, NULL, NULL,
+	error = namei_path_create_at(context,
+				     path,
+				     flags,
+				     result,
+				     NULL,
+				     NULL,
 				     NULL);
 	if (error != 0)
 		return error;

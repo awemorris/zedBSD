@@ -150,8 +150,13 @@ opened "link followed by a slash" "ENOENT|ENOTDIR" wc to-slash2/
 absent "link and slash made nothing" store/slash2
 opened "new name followed by a slash" "ENOENT|ENOTDIR" wc plain/
 absent "name and slash made nothing" plain
+opened "existing file followed by a slash" ENOTDIR wc store/x/
+opened "link to a file followed by a slash" ENOTDIR wc to-x/
 ln -s store to-dir
 opened "target is a directory" EISDIR wc to-dir
+opened "read-only O_CREAT of a directory" EISDIR rc store
+opened "read-only O_CREAT of a link to one" EISDIR rc to-dir
+opened "read-only open of a directory" OK r store
 chmod 555 locked
 ln -s locked/x to-locked
 opened "target directory is not writable" EACCES wc to-locked
