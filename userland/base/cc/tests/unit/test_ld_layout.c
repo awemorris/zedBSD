@@ -2523,7 +2523,7 @@ test_ld_program_usage(void)
 
 	/* No arguments, or no input, is a usage error, and the program says how it is used. */
 	CHECK_I64(run_ld_text("", text, sizeof(text)), 2);
-	CHECK(contains(text, "usage: ld [-o file] [-static | -Bstatic | -pie | -shared] [-e entry] [-L dir]... [-soname name | -h name]\n"));
+	CHECK(contains(text, "usage: ld [-o file] [-static | -pie | -shared] [-e entry] [-L dir]... [-soname name | -h name]\n"));
 	CHECK(contains(text, "          [-R dir | -rpath dir]... [-s] [-E] [--dynamic-linker path] [-m emulation] [--target=cpu]\n"));
 	CHECK(contains(text, "          [-z keyword]... [--start-group] [--end-group] file... [-l name | -lname | -l:file]...\n"));
 	CHECK_I64(run_ld(""), 2);
@@ -4348,7 +4348,7 @@ test_ld_program_arguments(void)
 	free_program_inputs(&inputs);
 	zc_vec_free(&directories);
 
-	/* The kind of output follows the last of -static, -shared, -pie and -Bdynamic. */
+	/* The kind of output follows the last of -static, -shared and -pie; -Bdynamic is about the libraries and leaves a marker. */
 	zc_vec_init(&directories, sizeof(const char *));
 	words[1] = "-static";
 	words[2] = "-Bdynamic";
@@ -4356,8 +4356,8 @@ test_ld_program_arguments(void)
 	zc_vec_init(&inputs, sizeof(struct lk_input));
 	lk_options_init(&options, &zc_target_x86_64);
 	CHECK_I64(parse_arguments(4, words, &options, &inputs, &directories, &diag), 0);
-	CHECK_U64(options.kind, LK_OUTPUT_PIE);
-	CHECK_U64(inputs.count, 1);
+	CHECK_U64(options.kind, LK_OUTPUT_EXEC);
+	CHECK_U64(inputs.count, 2);
 	zc_vec_free(&inputs);
 	words[1] = "-shared";
 	words[2] = "-pie";

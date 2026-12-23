@@ -102,7 +102,9 @@ struct lk_input {
 	int whole_archive_end;		/* 1: a marker; the archives after it are read as needed again (--no-whole-archive) */
 	int as_needed_start;		/* 1: a marker; the shared objects after it are recorded only when a name of theirs is used (--as-needed) */
 	int as_needed_end;		/* 1: a marker; the shared objects after it are recorded in any case again (--no-as-needed) */
-	int state_push;			/* 1: a marker; keeps the two choices above for a later state_pop (--push-state) */
+	int archives_only_start;	/* 1: a marker; no shared object may stand after it (-Bstatic) */
+	int archives_only_end;		/* 1: a marker; shared objects may stand after it again (-Bdynamic) */
+	int state_push;			/* 1: a marker; keeps the three choices above for a later state_pop (--push-state) */
 	int state_pop;			/* 1: a marker; brings back the choices the last state_push kept (--pop-state) */
 };
 
@@ -154,7 +156,9 @@ void lk_options_free(struct lk_options *options);
  * nothing.  -r and --relocatable make the output a relocatable object.
  * --whole-archive and --no-whole-archive append markers that make the
  * archives after them be read whole or as needed.  --as-needed,
- * --no-as-needed, --push-state and --pop-state append markers too.
+ * --no-as-needed, --push-state and --pop-state append markers too, and so do
+ * -Bstatic (-dn, -non_shared) and -Bdynamic (-dy, -call_shared), after which a
+ * caller that looks for libraries asks lk_inputs_archives_only.
  * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
  * number is accepted and changes nothing.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
@@ -659,6 +663,12 @@ int lk_load_inputs(struct lk_ctx *ctx, const struct lk_input *inputs, size_t cou
  * it).
  */
 const struct zc_target *lk_inputs_target(const struct lk_input *inputs, size_t count);
+
+/*
+ * Tells whether the markers among the inputs read so far (struct lk_input)
+ * leave only archives for a library that comes next: 1 after -Bstatic, or 0.
+ */
+int lk_inputs_archives_only(const struct zc_vec *inputs);
 
 /*
  * Makes one archive member a file of the link and adds its symbols.

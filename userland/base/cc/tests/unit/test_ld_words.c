@@ -7,7 +7,7 @@
 
 /*
  * Unit tests of the words that say how libraries and missing names are treated: --as-needed
- * and --no-as-needed, --push-state and --pop-state, --no-undefined, -z defs and -z undefs,
+ * and --no-as-needed, -Bstatic and -Bdynamic, --push-state and --pop-state, --no-undefined, -z defs and -z undefs,
  * --fatal-warnings, -O with a level, and -export-dynamic; of what -l finds for a
  * relocatable output; and of the names an executable leaves to the run-time loader.
  *
@@ -707,7 +707,7 @@ test_states(void)
 	release(&result);
 }
 
-/* The words that other linkers apply to the libraries after them are refused between --push-state and --pop-state, and mean the whole output elsewhere. */
+/* The word -static means the whole output here, so it is refused between --push-state and --pop-state, where other linkers bring it back. */
 static void
 test_kind_in_state(void)
 {
@@ -715,13 +715,13 @@ test_kind_in_state(void)
 		const char *arguments;
 		int refused;
 	} cases[] = {
-		{ "--push-state -Bstatic --pop-state", 1 },
 		{ "--push-state -static --pop-state", 1 },
-		{ "-shared --push-state --as-needed -Bdynamic --pop-state", 1 },
-		{ "--push-state --push-state --pop-state -Bstatic --pop-state", 1 },
-		{ "--push-state -Bstatic", 1 },
-		{ "-Bstatic --push-state --pop-state", 0 },
-		{ "--push-state --pop-state -Bstatic", 0 },
+		{ "--push-state --push-state --pop-state -static --pop-state", 1 },
+		{ "--push-state -static", 1 },
+		{ "-static --push-state --pop-state", 0 },
+		{ "--push-state --pop-state -static", 0 },
+		{ "--push-state -Bstatic --pop-state", 0 },
+		{ "-shared --push-state --as-needed -Bdynamic --pop-state", 0 },
 		{ "--push-state -shared --pop-state", 0 }
 	};
 	const char *binary;
@@ -820,6 +820,46 @@ run_ld(
 
 	/* The exit status is above the low byte. */
 	return (status >> 8) & 0xff;
+}
+
+/* A shared object cannot stand after -Bstatic, by any of its names, until -Bdynamic or --pop-state. */
+static void
+test_archives_only(void)
+{
+	static const char *const refused[] = {
+		"main.o -Bstatic liba.so -Bdynamic libd.so",
+		"main.o --Bstatic liba.so libd.so",
+		"main.o liba.so -dn libd.so",
+		"main.o -non_shared liba.so libd.so",
+		"main.o libd.so -Bdynamic -Bstatic liba.so",
+		"main.o libd.so -Bstatic --push-state --pop-state liba.so",
+		"main.o libd.so --push-state --push-state -Bstatic --push-state -Bdynamic --pop-state liba.so"
+	};
+	struct linked result;
+	size_t index;
+
+	/* An executable and a shared object both refuse it. */
+	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++) {
+		run(&result, LK_OUTPUT_PIE, refused[index]);
+		CHECK_I64(result.parsed, 0);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "a shared object cannot stand after -Bstatic") != NULL);
+		release(&result);
+		run(&result, LK_OUTPUT_SHARED, refused[index]);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "a shared object cannot stand after -Bstatic") != NULL);
+		release(&result);
+	}
+
+	/* It may stand there again after the opposite word, and after the state before is back. */
+	check_needed("main.o -Bstatic -Bdynamic liba.so libd.so", "liba.so libd.so ");
+	check_needed("main.o -dn -dy liba.so libd.so", "liba.so libd.so ");
+	check_needed("main.o -non_shared --call_shared liba.so libd.so", "liba.so libd.so ");
+	check_needed("main.o --push-state -Bstatic --pop-state liba.so libd.so", "liba.so libd.so ");
+	check_needed("main.o -Bstatic --push-state -Bdynamic liba.so libd.so --pop-state", "liba.so libd.so ");
+
+	/* The other two choices are not touched. */
+	check_needed("main.o --as-needed -Bstatic -Bdynamic libb.so liba.so libd.so", "liba.so libd.so ");
 }
 
 /* A relocatable output takes the archive of a library, wherever -r stands, and never its shared object. */
@@ -923,6 +963,150 @@ test_library_of_relocatable(void)
 	remove(main_path);
 	remove(shared_path);
 	remove(output);
+}
+
+/* Writes an object and the archive and the shared object of a library x or y; the shared object is known as x.so or y.so. */
+static void
+write_library(
+	const char *binary,
+	const char *letter)
+{
+	char archive_path[PATH_MAX_HERE];
+	char shared_path[PATH_MAX_HERE];
+	char arguments[2048];
+	char body[256];
+	char text[TEXT_MAX];
+	unsigned long process;
+	int status;
+
+	/* The archive defines one function, and the shared object is made of it. */
+	process = (unsigned long)getpid();
+	sprintf(archive_path, "%s/libzcc%s%lu.a", directory, letter, process);
+	sprintf(shared_path, "%s/libzcc%s%lu.so", directory, letter, process);
+	sprintf(body, ".text\n.globl %s\n.type %s,@function\n%s:\n", letter, letter, letter);
+	write_archive(archive_path, body);
+	sprintf(arguments, "-shared -soname %s.so --whole-archive '%s'", letter, archive_path);
+	status = run_ld(binary, arguments, shared_path, text);
+	CHECK_I64(status, 0);
+}
+
+/* Which file -l finds follows the last -Bstatic or -Bdynamic before it, and a line with -Bstatic only makes a static executable. */
+static void
+test_library_choice(void)
+{
+	static const struct {
+		const char *words;	/* @m is the object and the directory, @x and @y are the libraries */
+		unsigned type;		/* e_type: 2 (ET_EXEC) or 3 (ET_DYN) */
+		const char *needed;
+	} cases[] = {
+		{ "@m @x @y", 3, "x.so y.so " },
+		{ "@m -Bstatic @x -Bdynamic @y", 3, "y.so " },
+		{ "@m @x -Bstatic @y", 3, "x.so " },
+		{ "@m -dn @x -dy @y", 3, "y.so " },
+		{ "@m -non_shared @x -call_shared @y", 3, "y.so " },
+		{ "@m --Bstatic @x --Bdynamic @y", 3, "y.so " },
+		{ "@m --push-state -Bstatic @x --pop-state @y", 3, "y.so " },
+		{ "@m -Bstatic --push-state -Bdynamic @x --pop-state @y", 3, "x.so " },
+		{ "-shared @m -Bstatic @x -Bdynamic @y", 3, "y.so " },
+		{ "-pie @m -Bstatic @x @y", 3, "" },
+		{ "-Bstatic @m @x @y -pie", 3, "" },
+		{ "@m @x @y -Bstatic", 3, "x.so y.so " },
+		{ "-Bstatic @m @x @y", 2, "" },
+		{ "@m -Bstatic @x @y", 2, "" },
+		{ "-static @m -Bdynamic @x @y", 2, "" }
+	};
+	const char *binary;
+	const char *cursor;
+	struct linked result;
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	char main_path[PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char path[PATH_MAX_HERE];
+	char arguments[2048];
+	char *place;
+	unsigned long process;
+	size_t index;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* An object that calls x and y, and the two libraries in both forms. */
+	process = (unsigned long)getpid();
+	file_name(main_path, "choice-main.o");
+	file_name(output, "choice-out");
+	object = assemble(".text\n.globl _start\n_start:\nCALL x\nCALL y\n");
+	zc_diag_init(&diag, "as", stderr);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+	CHECK_I64(zc_file_write(main_path, image.data, image.length, 0644), 0);
+	zc_buf_free(&image);
+	zc_obj_free(object);
+	free(object);
+	write_library(binary, "x");
+	write_library(binary, "y");
+
+	/* Each line. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		place = arguments;
+		for (cursor = cases[index].words; *cursor != '\0'; cursor++) {
+			if (*cursor != '@') {
+				*place = *cursor;
+				place++;
+				continue;
+			}
+			cursor++;
+			if (*cursor == 'm')
+				sprintf(place, "'%s' -L '%s'", main_path, directory);
+			else
+				sprintf(place, "-lzcc%c%lu", *cursor, process);
+			place += strlen(place);
+		}
+		*place = '\0';
+
+		/* The output says which files were taken. */
+		memset(&result, 0, sizeof(result));
+		result.status = run_ld(binary, arguments, output, result.message);
+		CHECK_I64(result.status, 0);
+		if (result.status != 0) {
+			fprintf(stderr, "%s: %s: %s", target->name, cases[index].words, result.message);
+			continue;
+		}
+		read_output(&result, output);
+		if (result.bytes == NULL)
+			continue;
+		CHECK_U64(le(result.bytes + 0x10, 2), cases[index].type);
+		if (cases[index].type == 3U) {
+			read_needed(&result);
+			CHECK_STR(result.needed, cases[index].needed);
+		} else {
+			CHECK(find_segment(&result, 2) == NULL);
+		}
+		release(&result);
+	}
+
+	/* A shared object named with a colon is refused in the same place, and a library without an archive is not found. */
+	sprintf(arguments, "'%s' -L '%s' -Bstatic -l:libzccx%lu.so -Bdynamic -lzccy%lu", main_path, directory, process, process);
+	CHECK_I64(run_ld(binary, arguments, output, result.message), 1);
+	CHECK(strstr(result.message, "a shared object cannot stand after -Bstatic") != NULL);
+	sprintf(path, "%s/libzccx%lu.a", directory, process);
+	remove(path);
+	sprintf(arguments, "'%s' -L '%s' -Bstatic -lzccx%lu -Bdynamic -lzccy%lu", main_path, directory, process, process);
+	CHECK_I64(run_ld(binary, arguments, output, result.message), 1);
+	CHECK(strstr(result.message, "cannot find -lzccx") != NULL);
+
+	/* Removes the files. */
+	remove(main_path);
+	sprintf(path, "%s/libzccx%lu.so", directory, process);
+	remove(path);
+	sprintf(path, "%s/libzccy%lu.so", directory, process);
+	remove(path);
+	sprintf(path, "%s/libzccy%lu.a", directory, process);
+	remove(path);
 }
 
 /* A weak reference does not make a shared object needed, and stays a weak import when the object is dropped. */
@@ -1301,6 +1485,8 @@ main(void)
 		test_as_needed();
 		test_states();
 		test_kind_in_state();
+		test_archives_only();
+		test_library_choice();
 		test_library_of_relocatable();
 		test_weak_reference();
 		test_import_binding();

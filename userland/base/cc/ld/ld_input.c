@@ -46,10 +46,11 @@
 struct input_state {
 	int whole_archive;	/* archives are read whole (--whole-archive) */
 	int as_needed;		/* shared objects are recorded only when used (--as-needed) */
+	int archives_only;	/* shared objects are refused (-Bstatic) */
 };
 
 static int read_marker(struct lk_ctx *ctx, const struct lk_input *input, struct input_state *state, struct zc_vec *saved);
-static int load_path(struct lk_ctx *ctx, const char *path, int whole_archive, int as_needed);
+static int load_path(struct lk_ctx *ctx, const char *path, const struct input_state *state);
 static struct lk_file *add_file(struct lk_ctx *ctx, enum lk_file_kind kind, struct zc_obj *object, const char *name, int owned);
 static int open_archive(struct lk_ctx *ctx, const char *path, const unsigned char *bytes, size_t size, int whole_archive);
 static int index_member(struct lk_ctx *ctx, struct lk_archive *archive, size_t member);
@@ -58,7 +59,7 @@ static const struct zc_target *elf_target(const unsigned char *bytes, size_t siz
 static const char *member_display_name(struct lk_ctx *ctx, const char *archive_path, const char *member_name);
 static int is_elf(const unsigned char *bytes, size_t size);
 static int is_archive(const unsigned char *bytes, size_t size);
-static int load_object_bytes(struct lk_ctx *ctx, const unsigned char *bytes, size_t size, const char *path, int as_needed);
+static int load_object_bytes(struct lk_ctx *ctx, const unsigned char *bytes, size_t size, const char *path, const struct input_state *state);
 static struct lk_file *find_shared(const struct lk_ctx *ctx, const char *soname);
 
 /*
@@ -198,6 +199,7 @@ lk_load_inputs(
 {
 	const struct lk_input *input;
 	struct input_state state;
+	struct input_state taken;
 	struct zc_vec saved;
 	struct lk_file *file;
 	const char *name;
@@ -205,9 +207,10 @@ lk_load_inputs(
 	int status;
 	int failed;
 
-	/* At first archives are read as needed and every shared object is recorded. */
+	/* At first archives are read as needed, and every shared object is allowed and recorded. */
 	state.whole_archive = 0;
 	state.as_needed = 0;
+	state.archives_only = 0;
 	zc_vec_init(&saved, sizeof(struct input_state));
 
 	/* Reads the inputs in the order they were given; a failed one is reported and the rest are still read, to collect their errors. */
@@ -223,9 +226,12 @@ lk_load_inputs(
 			continue;
 		}
 
-		/* A file operand is read and classified. */
+		/* A file operand is read and classified; the input itself may ask for the whole archive. */
 		if (input->object == NULL) {
-			status = load_path(ctx, input->path, state.whole_archive || input->whole_archive, state.as_needed);
+			taken = state;
+			if (input->whole_archive != 0)
+				taken.whole_archive = 1;
+			status = load_path(ctx, input->path, &taken);
 			if (status != 0)
 				failed = 1;
 			continue;
@@ -286,6 +292,42 @@ lk_inputs_target(
 }
 
 /*
+ * Tells whether the markers among the inputs read so far leave only archives for the next library: 1 or 0.
+ */
+int
+lk_inputs_archives_only(
+	const struct zc_vec *inputs)
+{
+	const struct lk_input *input;
+	size_t skipped;
+	size_t index;
+
+	/* The last word decides, from the end backwards; the words between a --push-state and its --pop-state no longer count. */
+	skipped = 0;
+	for (index = inputs->count; index > 0; index--) {
+		input = zc_vec_at(inputs, index - 1U);
+		if (input->state_pop != 0) {
+			skipped++;
+			continue;
+		}
+		if (input->state_push != 0) {
+			if (skipped != 0)
+				skipped--;
+			continue;
+		}
+		if (skipped != 0)
+			continue;
+		if (input->archives_only_start != 0)
+			return 1;
+		if (input->archives_only_end != 0)
+			return 0;
+	}
+
+	/* No word says so: shared objects are taken. */
+	return 0;
+}
+
+/*
  * Makes one archive member a file of the link and adds its symbols.
  */
 int
@@ -337,6 +379,12 @@ read_marker(
 	else if (input->as_needed_end != 0)
 		state->as_needed = 0;
 
+	/* The libraries after the marker are archives only, or shared objects too. */
+	if (input->archives_only_start != 0)
+		state->archives_only = 1;
+	else if (input->archives_only_end != 0)
+		state->archives_only = 0;
+
 	/* Keeps the state on top of the ones kept before. */
 	if (input->state_push != 0) {
 		kept = zc_vec_push(saved);
@@ -363,8 +411,7 @@ static int
 load_path(
 	struct lk_ctx *ctx,
 	const char *path,
-	int whole_archive,
-	int as_needed)
+	const struct input_state *state)
 {
 	struct zc_buf contents;
 	int error;
@@ -381,9 +428,9 @@ load_path(
 
 	/* An archive holds objects; an ELF file is one object or one shared object; nothing else is a link input. */
 	if (is_archive(contents.data, contents.length) != 0) {
-		status = open_archive(ctx, path, contents.data, contents.length, whole_archive);
+		status = open_archive(ctx, path, contents.data, contents.length, state->whole_archive);
 	} else if (is_elf(contents.data, contents.length) != 0) {
-		status = load_object_bytes(ctx, contents.data, contents.length, path, as_needed);
+		status = load_object_bytes(ctx, contents.data, contents.length, path, state);
 	} else {
 		zc_error(ctx->diag, NULL, "%s: file format not recognized", path);
 		status = -1;
@@ -405,7 +452,7 @@ load_object_bytes(
 	const unsigned char *bytes,
 	size_t size,
 	const char *path,
-	int as_needed)
+	const struct input_state *state)
 {
 	struct zc_obj *object;
 	struct lk_file *file;
@@ -441,6 +488,14 @@ load_object_bytes(
 		return -1;
 	}
 
+	/* After -Bstatic it is a mistake in any output: the name of the library was given for its archive. */
+	if (state->archives_only != 0) {
+		zc_error(ctx->diag, NULL, "%s: a shared object cannot stand after -Bstatic", path);
+		zc_obj_free(object);
+		free(object);
+		return -1;
+	}
+
 	/* The shared object is known by its soname, or by its file name when it has none. */
 	soname = object->soname;
 	if (soname == NULL)
@@ -449,7 +504,7 @@ load_object_bytes(
 	/* A second shared object with the same soname is the same library and is dropped; it is needed in any case when one of the two is named outside --as-needed. */
 	file = find_shared(ctx, soname);
 	if (file != NULL) {
-		if (as_needed == 0)
+		if (state->as_needed == 0)
 			file->needed = 1;
 		zc_obj_free(object);
 		free(object);
@@ -459,7 +514,7 @@ load_object_bytes(
 	/* Adds the shared object, which keeps its symbols in the table; under --as-needed the names that are used decide later whether it is needed. */
 	file = add_file(ctx, LK_FILE_SHARED, object, path, 1);
 	ctx->has_shared = 1;
-	if (as_needed == 0)
+	if (state->as_needed == 0)
 		file->needed = 1;
 	file->soname = zc_arena_strndup(&ctx->arena, soname, strlen(soname));
 	status = lk_symbols_add_file(ctx, file);

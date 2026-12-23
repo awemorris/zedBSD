@@ -184,7 +184,10 @@ dynamic symbol table, and it records the object as a needed library; a shared
 object that stands after `--as-needed` is recorded only when an object of the
 link refers to one of its names with a reference that is not weak. The order
 of the objects and of the libraries does not matter for that decision, which
-is taken when every input has been read. Symbol
+is taken when every input has been read. `-Bstatic` and `-Bdynamic` say
+whether the libraries after them may be shared objects, and `--push-state` and
+`--pop-state` keep and bring back this choice with the ones of `--as-needed`
+and `--whole-archive`; `-static` is about the whole output. Symbol
 resolution prefers strong definitions over weak ones over common symbols,
 keeps one copy of a section group, and gives an undefined weak symbol the
 value zero (when the output is dynamic and a shared object is among the

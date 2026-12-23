@@ -9,7 +9,7 @@ ld \- the linker
 .B ld
 .RB [ \-o
 .IR file ]
-.RB [ \-static " | " \-Bstatic " | " \-pie " | " \-shared " | " \-r ]
+.RB [ \-static " | " \-pie " | " \-shared " | " \-r ]
 .RB [ \-e
 .IR entry ]
 .RB [ \-L
@@ -29,6 +29,7 @@ ld \- the linker
 .IR file ...
 .RB [ \-l
 .IR name ]...
+.RB [ \-Bstatic " | " \-Bdynamic ]...
 .br
 .B ld
 .B \-\-version
@@ -55,7 +56,9 @@ that found the error, so that the errors of that stage are all shown.
 .TP
 .B "static executable"
 .RB ( \-static ,
-.BR \-Bstatic ).
+or
+.B \-Bstatic
+for every library).
 An executable file (ELF type
 .BR ET_EXEC )
 at a fixed address: 0x400000 on x86_64, arm64 and riscv64.
@@ -64,7 +67,6 @@ A shared object among the inputs is an error.
 .TP
 .B "position-independent executable"
 .RB ( \-pie ,
-.BR \-Bdynamic ,
 and the default).
 An ELF shared-object type file linked at address 0, started through a
 run-time loader whose path is in the file
@@ -461,25 +463,19 @@ The library takes the place of the option on the command line.
 A library that is not found is an error, and the link is not tried.
 .TP
 .B \-static
-.TQ
-.B \-Bstatic
 Make a static executable.
 With
 .B \-l
-only archives are looked for.
+only archives are looked for, wherever the word stands and whatever
+.B \-Bdynamic
+says.
 .TP
 .B \-shared
 Make a shared object.
 .TP
 .B \-pie
-.TQ
-.B \-Bdynamic
 Make a position-independent executable.
 This is the default.
-(The word
-.B \-Bdynamic
-chooses the kind of the output and does not turn anything on or off for the
-libraries that follow it.)
 .TP
 .BI \-m " emulation"
 .TQ
@@ -825,14 +821,49 @@ A name that is only weakly referenced and that a dropped shared object defines
 stays a weak import, which is zero unless the program has the object loaded for
 another reason.
 .TP
+.B \-Bstatic
+.TQ
+.B \-Bdynamic
+After
+.B \-Bstatic
+only archives are looked for with
+.BR \-l ,
+and a shared object is an error;
+.B \-Bdynamic
+allows shared objects again, which is how a link starts.
+Both may be given any number of times, and apply to the operands and the
+.B \-l
+words that stand after them.
+Other names of the two are
+.B \-dn
+and
+.BR \-non_shared ,
+and
+.B \-dy
+and
+.BR \-call_shared .
+.IP
+The words do not choose the kind of the output, with one exception: when none of
+.BR \-static ,
+.BR \-pie ,
+.B \-shared
+and
+.B \-r
+is given,
+.B \-Bstatic
+is in force at the end of the command line, and no
+.B \-l
+stands where shared objects are allowed, the output is a static executable.
+.TP
 .B \-\-push\-state
 .TQ
 .B \-\-pop\-state
 .B \-\-push\-state
 keeps what
-.B \-\-as\-needed
-and
+.BR \-\-as\-needed ,
 .B \-\-whole\-archive
+and
+.B \-Bstatic
 are set to, and
 .B \-\-pop\-state
 brings back what the last
@@ -845,12 +876,9 @@ without its
 .B \-\-push\-state
 is an error.
 So is
-.BR \-static ,
-.B \-Bstatic
-or
-.B \-Bdynamic
-between the two: here these words choose the kind of the whole output, not the
-libraries that follow them, and nothing could bring them back.
+.B \-static
+between the two: here the word chooses the kind of the whole output, not the
+libraries that follow it, and nothing could bring it back.
 .TP
 .B \-\-no\-undefined
 Make it an error for a shared object, too, to use a name that no input defines:
