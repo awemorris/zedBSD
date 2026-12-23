@@ -69,6 +69,8 @@ struct fe_value;
 #define FE_EXT_STATIC_ASSERT_MESSAGE	16U	/* a static assertion without a message: standard from C23 */
 #define FE_EXT_IMAGINARY_CONSTANT	17U	/* a floating constant with the suffix i or j (GNU): never standard */
 #define FE_EXT_INT128			18U	/* __int128 (GNU): never standard */
+#define FE_EXT_LABEL_DECLARATION	19U	/* a declaration right after a label: standard from C23 */
+#define FE_EXT_LABEL_AT_END		20U	/* a label right before the closing brace of a block: standard from C23 */
 
 /*
  * The deepest nesting the front end reads and checks by recursion: the

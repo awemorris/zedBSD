@@ -2527,7 +2527,13 @@ In every revision.
 .B "a binary constant (0b)"
 .TQ
 .B "a static assertion without a message"
+.TQ
+.B "a declaration after a label"
+.TQ
+.B "a label at the end of a compound statement"
 Before C23.
+In C89 a declaration after a label may stand after statements, and more
+declarations may follow it.
 .TP
 .B "imaginary constants"
 A floating constant with the suffix

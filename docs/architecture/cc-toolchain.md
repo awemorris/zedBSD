@@ -299,7 +299,8 @@ written for GCC and clang often use:
 - constructs of later revisions (`long long`, `restrict`, `inline`, `_Bool`,
   `_Static_assert`, unnamed structure and union members, flexible array
   members, a trailing comma in an enumeration, initializers of automatic
-  aggregates that are not constant);
+  aggregates that are not constant) and, before C23, a label of a block that
+  stands before a declaration or the closing brace;
 - `__int128` and `unsigned __int128`, with the predeclared type names
   `__int128_t` and `__uint128_t`, on x86_64, arm64 and riscv64, where
   `__SIZEOF_INT128__` is 16. A `switch` on a value of these types, a

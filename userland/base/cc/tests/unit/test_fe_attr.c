@@ -804,6 +804,8 @@ test_gnu_statement(void)
 		check_case("void f(void) { __attribute__((unused)) const int __attribute__((deprecated)) y = 0; (void)y; }\n", standard, 0, 0, 1);
 		check_case("void f(void) { __attribute__((unused)) struct s { int a; }; struct s v; v.a = 1; }\n", standard, 0, 0, 0);
 
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((deprecated)) int y; y = 0; } }\n", standard, 0, 0, 1);
+
 		/* A list that is not well formed is an error, and the reading goes on after its statement. */
 		check_case("void f(int x) { __attribute__((1)); x++; }\n", standard, 0, 1, 0);
 	}
@@ -821,9 +823,9 @@ test_gnu_statement(void)
 	check_case("void f(void) { __attribute__((unused)); int y; y = 0; }\n", FE_STD_C89, 0, 0, 1);
 	check_case("void f(int x) { x++; __attribute__((unused)) int y; y = 0; }\n", FE_STD_C89, 0, 1, 0);
 
-	/* A declaration after a label is one error before C23, with or without lists, and the names it declares are known. */
-	check_case("void f(int x) { switch (x) { case 1: __attribute__((unused)) int y; y = 0; } }\n", FE_STD_C17, 0, 1, 0);
-	check_case("void f(int x) { switch (x) { case 1: __attribute__((unused)) int y; y = 0; } }\n", FE_STD_C23, 0, 0, 0);
+	/* Where a label takes one statement a declaration is one error, with or without lists, which stay the declaration's. */
+	check_case("void f(int x) { switch (x) case 1: __attribute__((deprecated)) int y; }\n", FE_STD_C89, 0, 1, 0);
+	check_case("void f(int x) { switch (x) case 1: __attribute__((deprecated)) int y = 1, z = y; }\n", FE_STD_C17, 0, 1, 1);
 
 	/* The lists between a named label and a declaration are the label's, which warns. */
 	check_text("int f(int x) { if (x) goto l; x++; l: __attribute__((unused)) int y = 1; return y; }\n", 0, 1, "belong to the label");
