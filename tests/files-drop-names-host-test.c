@@ -21,6 +21,8 @@
 static int failures;
 
 static void check_path(const char *uri, const char *expected);
+static void check_dropped(const char *uri);
+static void check_own_host(void);
 static void check_free(const char *source, const char *destination);
 
 /* The log and the window calls dnd.c names; none is reached here. */
@@ -97,8 +99,15 @@ main(void)
 	check_path("file:///a/dir", "/a/dir");
 	check_path("file:///a/dir/", "/a/dir");
 	check_path("file:///a/dir///\r\n", "/a/dir");
-	check_path("file://host/a/dir%2F\r\n", "/a/dir");
-	check_path("file:///a/dir/%00\r\n", "/a/dir");
+	check_path("file://localhost/a/dir", "/a/dir");
+	check_path("file://LocalHost/a/dir", "/a/dir");
+	check_own_host();
+
+	/* A line naming something else than it reads as is left out. */
+	check_dropped("file:///a/dir/%00x\r\n");
+	check_dropped("file:///a/dir%2F\r\n");
+	check_dropped("file:///a%2fdir");
+	check_dropped("file://otherhost.invalid/a/dir\r\n");
 	check_path("file:///a/b%20/", "/a/b ");
 	check_path("file:///", "/");
 	check_path("file:////", "/");
@@ -145,6 +154,45 @@ check_path(
 
 	/* The paths go. */
 	fm_paths_free(paths, count);
+}
+
+/* Checks that a URI gives no path. */
+static void
+check_dropped(
+	const char *uri)
+{
+	char **paths;
+	size_t count;
+	int error;
+
+	/* The list of one line. */
+	paths = NULL;
+	count = 0;
+	error = dnd_parse(uri, strlen(uri), &paths, &count);
+	if (error != 0 || count != 0U) {
+		printf("path of %s: not dropped\n", uri);
+		failures++;
+	}
+
+	/* The paths go. */
+	fm_paths_free(paths, count);
+}
+
+/* A URI with the machine's own name is this machine's. */
+static void
+check_own_host(void)
+{
+	char name[256];
+	char uri[320];
+	int status;
+
+	/* Only a machine with a name. */
+	status = gethostname(name, sizeof(name));
+	if (status != 0 || name[0] == '\0')
+		return;
+	name[sizeof(name) - 1U] = '\0';
+	snprintf(uri, sizeof(uri), "file://%s/a/dir", name);
+	check_path(uri, "/a/dir");
 }
 
 /* Checks that a source does not collide with anything in a destination that is there. */
