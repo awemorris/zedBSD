@@ -195,13 +195,16 @@ requires, and every object marks its stack as not executable.
 shared objects. The linker indexes an archive by the symbols its members
 define: a member is taken when it defines a symbol that is still undefined
 and is referenced strongly, by an object or by a shared object that does not
-define it (a weak undefined reference takes no member; a
+define it (a weak undefined reference takes no member, and neither does a
+reference of a shared object that asks for a version of the name, since the
+members of an archive define names without one; a
 name of hidden, internal or protected visibility is undefined although a
 shared object defines it, for the loader could not find it there), and
 one archive is searched until it gives nothing more before the next one is,
 and the scan repeats until nothing more is taken. An executable exports a
-name a shared object asked for, so that the object finds it at run time, and
-it is no error when no archive defines such a name. The archives named before a
+name a shared object asked for, unless its definition is not visible outside
+the executable, so that the object finds it at run time, and it is no error
+when no archive defines such a name. The archives named before a
 shared object are searched in this way before the shared object's symbols are
 read, and all the archives once more when every input has been read. So of an
 archive and a shared object that both define a name, the one named first gives
@@ -270,8 +273,9 @@ nodes also gives each exported name the version of its node:
   mangled name that the script does not write out, the link fails rather than
   export the wrong set.
 
-The linker does not read the versions of the shared objects it links
-against: the references of its outputs carry no version, and there is no
+Of the versions of the shared objects it links against, the linker only looks
+at whether a reference asks for one (`.gnu.version`), for the archive members
+above: the references of its outputs carry no version, and there is no
 `.gnu.version_r` (`DT_VERNEED`). The run-time loader binds a reference
 without a version to the default version of a name, so an output of this
 linker works with a library that has versions, whichever linker made it. In

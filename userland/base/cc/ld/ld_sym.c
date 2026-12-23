@@ -1007,10 +1007,13 @@ add_shared_symbols(
 		file->symbols[index] = symbol;
 		symbol->referenced_by_shared = 1;
 
-		/* An undefined entry is the shared object's own need, not a definition; one that is not weak may take an archive member. */
+		/*
+		 * An undefined entry is the shared object's own need, not a definition; one that is not weak and asks for no
+		 * version may take an archive member, whose definition has none.
+		 */
 		if (entry->section == ZC_OBJ_UNDEF) {
 			/* The first such reference makes the archives worth another search. */
-			if (entry->binding == ZC_STB_GLOBAL && symbol->wanted_by_shared == 0) {
+			if (entry->binding == ZC_STB_GLOBAL && entry->versioned == 0 && symbol->wanted_by_shared == 0) {
 				symbol->wanted_by_shared = 1;
 				ctx->archives_searched = 0;
 			}

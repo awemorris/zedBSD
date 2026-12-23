@@ -144,6 +144,8 @@ static const struct zc_target *target;
 static unsigned symbol_info(const struct linked *result, unsigned type, const char *name, unsigned *section);
 static void write_input_file(const char *name, const char *text);
 static void test_archive_wants(void);
+static void mark_secret_versioned(const char *path);
+static void make_versioned_ask(const char *binary);
 
 /* Reads a little-endian number of size bytes. */
 static uint64_t
@@ -1677,9 +1679,113 @@ test_library_order(void)
 	}
 }
 
+/* Makes the undefined `secret' of a shared object's dynamic symbols ask for version 2, in its table of version numbers. */
+static void
+mark_secret_versioned(
+	const char *path)
+{
+	struct zc_buf image;
+	const unsigned char *header;
+	const unsigned char *symbols;
+	const unsigned char *string_header;
+	const unsigned char *entry;
+	const char *strings;
+	unsigned char *bytes;
+	uint64_t table;
+	uint64_t offset;
+	uint64_t type;
+	uint64_t shndx;
+	unsigned count;
+	unsigned index;
+	unsigned found;
+	int status;
+	int differs;
+
+	/* Reads the whole file. */
+	zc_buf_init(&image);
+	status = zc_file_read(path, &image);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		zc_buf_free(&image);
+		return;
+	}
+	bytes = image.data;
+
+	/* Finds the table of version numbers, the section of type SHT_GNU_versym; its sh_link names the dynamic symbols. */
+	found = 0;
+	table = le(bytes + 0x28, 8);
+	count = (unsigned)le(bytes + 0x3c, 2);
+	header = bytes;
+	for (index = 1; index < count; index++) {
+		header = bytes + table + (size_t)index * 64U;
+		type = le(header + 4, 4);
+		if (type == ZC_SHT_GNU_VERSYM)
+			break;
+	}
+	CHECK(index < count);
+
+	/* The dynamic symbols and their names. */
+	symbols = bytes + table + (size_t)le(header + 0x28, 4) * 64U;
+	string_header = bytes + table + (size_t)le(symbols + 0x28, 4) * 64U;
+	strings = (const char *)bytes + le(string_header + 0x18, 8);
+
+	/* The number of the undefined `secret' becomes 2, the first of a version. */
+	for (offset = 0; offset < le(symbols + 0x20, 8); offset += SYM_SIZE) {
+		entry = bytes + le(symbols + 0x18, 8) + offset;
+		differs = strcmp(strings + le(entry, 4), "secret");
+		shndx = le(entry + 6, 2);
+		if (differs != 0 || shndx != 0)
+			continue;
+		bytes[le(header + 0x18, 8) + offset / SYM_SIZE * 2U] = 2;
+		bytes[le(header + 0x18, 8) + offset / SYM_SIZE * 2U + 1U] = 0;
+		found++;
+	}
+	CHECK_U64(found, 1);
+
+	/* Writes the file back. */
+	status = zc_file_write(path, image.data, image.length, 0644);
+	CHECK_I64(status, 0);
+	zc_buf_free(&image);
+}
+
+/*
+ * Makes libasks.so: a shared object that refers to `secret' and asks for a version of it.  This linker writes no
+ * version on a reference, so the number is set after the link, in the table a version script makes it write.
+ */
+static void
+make_versioned_ask(
+	const char *binary)
+{
+	char object[PATH_MAX_HERE];
+	char map[PATH_MAX_HERE];
+	char shared[PATH_MAX_HERE];
+	char arguments[2048];
+	char text[TEXT_MAX];
+	int status;
+
+	/* The object that calls the name, and the script that gives the output's own name a version. */
+	write_input_file("rv.o", ".text\n.globl z\n.type z,@function\nz:\nCALL secret\n");
+	write_input_file("rv.map", "RV1 { global: z; };\n");
+
+	/* Links the shared object with the ld program, and marks its reference. */
+	file_name(object, "rv.o");
+	file_name(map, "rv.map");
+	file_name(shared, "libasks.so");
+	sprintf(arguments, "-shared -soname libasks.so --version-script '%s' '%s'", map, object);
+	status = run_ld(binary, arguments, shared, text);
+	CHECK_I64(status, 0);
+	if (status == 0)
+		mark_secret_versioned(shared);
+
+	/* Removes the inputs; the shared object is removed with the test's files. */
+	remove(object);
+	remove(map);
+}
+
 /*
  * A reference that is not weak of a shared object to a name it does not define brings the member of an archive that
- * defines the name, and a weak one does not; the executable exports what was brought.
+ * defines the name, unless it asks for a version of the name, and a weak one does not; the executable exports what was
+ * brought, unless the definition is hidden.
  */
 static void
 test_archive_wants(void)
@@ -1687,11 +1793,14 @@ test_archive_wants(void)
 	/* The files, by the words that name them below. */
 	static const struct {
 		const char *name;
-		const char *text;	/* NULL for a shared object, which make_shared_objects has made */
+		const char *text;	/* NULL for a shared object, which make_shared_objects or make_versioned_ask has made */
 	} files[] = {
 		{ "s.o", ".text\n.globl _start\n_start:\n" },
 		{ "w.o", ".text\n.globl _start\n_start:\n.data\n.p2align 3\n.weak secret\n.quad secret\n" },
+		{ "wh.o", ".text\n.globl _start\n_start:\n.data\n.p2align 3\n.weak secret\n.hidden secret\n.quad secret\n" },
 		{ "d.o", ".text\n.globl secret\n.type secret,@function\nsecret:\n" },
+		{ "H.a", ".text\n.globl secret\n.hidden secret\n.type secret,@function\nsecret:\n" },
+		{ "C.a", ".comm secret,8,8\n" },
 		{ "S.a", ".text\n.globl secret\n.type secret,@function\nsecret:\n" },
 		{ "Z.a", ".text\n.globl secret\n.type secret,@function\nsecret:\nCALL lacking\n" },
 		{ "SB.a", ".text\n.globl secret\n.type secret,@function\nsecret:\nCALL bar\n" },
@@ -1701,7 +1810,8 @@ test_archive_wants(void)
 		{ "libwant.so", NULL },
 		{ "libmaybe.so", NULL },
 		{ "libsecret.so", NULL },
-		{ "libbar.so", NULL }
+		{ "libbar.so", NULL },
+		{ "libasks.so", NULL }
 	};
 	static const struct {
 		const char *kinds;	/* "p" for -pie, "s" for -shared, or both */
@@ -1729,7 +1839,19 @@ test_archive_wants(void)
 		{ "ps", "s.o libwant.so SB.a --as-needed libbar.so", 0, 1, "libwant.so libbar.so ", "bar", NULL },
 		{ "ps", "s.o P.a libwant.so Q.a", 0, 1, "libwant.so ", NULL, NULL },
 		{ "ps", "s.o libwant.so --whole-archive S.a --no-whole-archive S.a", 0, 1, "libwant.so ", NULL, NULL },
-		{ "s", "s.o --version-script V.map libwant.so S.a", 0, -1, "libwant.so ", NULL, "secret" }
+		{ "s", "s.o --version-script V.map libwant.so S.a", 0, -1, "libwant.so ", NULL, "secret" },
+		{ "ps", "wh.o libsecret.so libwant.so S.a", 0, -1, "libsecret.so libwant.so ", NULL, "secret" },
+		{ "ps", "s.o libwant.so H.a libsecret.so", 0, -1, "libwant.so libsecret.so ", NULL, "secret" },
+		{ "ps", "s.o libwant.so C.a", 0, 1, "libwant.so ", NULL, NULL },
+		{ "ps", "s.o libmaybe.so S.a libwant.so", 0, 1, "libmaybe.so libwant.so ", NULL, NULL },
+
+		/* A reference that asks for a version takes no member; another one that asks for none does. */
+		{ "ps", "s.o libasks.so S.a", 0, -1, "libasks.so ", NULL, NULL },
+		{ "ps", "s.o libasks.so S.a libsecret.so", 0, -1, "libasks.so libsecret.so ", NULL, NULL },
+		{ "ps", "s.o S.a libasks.so libsecret.so", 0, -1, "libasks.so libsecret.so ", NULL, NULL },
+		{ "ps", "s.o libasks.so Z.a libsecret.so", 0, -1, "libasks.so libsecret.so ", NULL, NULL },
+		{ "ps", "s.o libasks.so S.a libsecret.so d.o", 0, 1, "libasks.so libsecret.so ", NULL, NULL },
+		{ "ps", "s.o libasks.so libwant.so S.a libsecret.so", 0, 1, "libasks.so libwant.so libsecret.so ", NULL, NULL }
 	};
 	const char *binary;
 	const char *kind;
@@ -1755,13 +1877,16 @@ test_archive_wants(void)
 
 	/* Writes the objects, the archives and the version script. */
 	for (file = 0; file < sizeof(files) / sizeof(files[0]); file++) {
-		/* A shared object is there already. */
+		/* A shared object is there already, or made below. */
 		if (files[file].text == NULL)
 			continue;
 
 		/* The file of its name. */
 		write_input_file(files[file].name, files[file].text);
 	}
+
+	/* The shared object whose reference asks for a version. */
+	make_versioned_ask(binary);
 
 	/* Links each line with the ld program, as the kinds of output it names. */
 	file_name(output, "wants-out");
@@ -1849,13 +1974,15 @@ test_archive_wants(void)
 		}
 	}
 
-	/* Removes the files made here; the shared objects stay for the other tests. */
+	/* Removes the files made here; the shared objects of make_shared_objects stay for the other tests. */
 	for (file = 0; file < sizeof(files) / sizeof(files[0]); file++) {
 		if (files[file].text == NULL)
 			continue;
 		file_name(path, files[file].name);
 		remove(path);
 	}
+	file_name(path, "libasks.so");
+	remove(path);
 }
 
 /* A strong name that only the dropped copy of a group defines is a name without a definition for the file that uses it. */

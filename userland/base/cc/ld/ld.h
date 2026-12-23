@@ -225,7 +225,7 @@ struct lk_symbol {
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
 	int dropped_strongly;			/* a COMDAT group that was dropped had a non-weak definition */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
-	int wanted_by_shared;			/* some shared input has a non-weak reference to it and does not define it: an archive member may give it */
+	int wanted_by_shared;			/* some shared input has a non-weak reference to it that asks for no version and does not define it: an archive member may give it */
 	uint32_t live_references;		/* relocations to it that scan passed to ops->scan (not consumed) */
 	struct lk_file *file;			/* defining file, or the first referencing file for UNDEFINED */
 	uint32_t object_symbol;			/* index in file->object->symbols */
@@ -691,18 +691,19 @@ int lk_symbols_add_file(struct lk_ctx *ctx, struct lk_file *file);
 /*
  * Loads archive members that define a strongly referenced undefined
  * symbol, again and again until none is loaded (every archive is one
- * group), after every input has been read.  A reference that is not weak of
- * a shared input that does not define the name takes a member as well.  A
- * name whose strong definition went with a dropped COMDAT group, and that
- * still has no definition then, counts as strongly referenced.
+ * group), after every input has been read.  A reference of a shared input
+ * that does not define the name takes a member as well, when it is not weak
+ * and asks for no version.  A name whose strong definition went with a
+ * dropped COMDAT group, and that still has no definition then, counts as
+ * strongly referenced.
  */
 int lk_resolve_archives(struct lk_ctx *ctx);
 
 /*
  * Loads, from the archives read so far, the members that define a strongly
  * referenced undefined symbol, or one that a shared input refers to with a
- * reference that is not weak and does not define, until none is wanted.
- * Returns 0, or -1 after an error.
+ * reference that is not weak and asks for no version and does not define,
+ * until none is wanted.  Returns 0, or -1 after an error.
  */
 int lk_search_archives(struct lk_ctx *ctx);
 
