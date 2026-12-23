@@ -41,6 +41,7 @@ static int model_parse(struct css_rule_model *model, const uint16_t *units, size
 static int model_next(const struct css_token *tokens, size_t count, size_t start, size_t *end, int *type, unsigned *closing, int *semicolon);
 static int model_at_type(const struct css_token *token);
 static int model_scope_valid(struct vm_heap *heap, const struct css_token *tokens, size_t count, size_t start, const uint16_t *units, size_t length);
+static int model_container_valid(const struct css_token *tokens, size_t count, size_t start, const uint16_t *units, size_t length, int *valid);
 static int model_scope_selector(struct vm_heap *heap, const uint16_t *units, size_t length);
 static int model_keep(struct css_rule_model *model, const uint16_t *units, size_t length, int type, unsigned closing, int semicolon);
 static void model_source_destroy(struct model_source *source);
@@ -486,6 +487,13 @@ model_parse(
 
 			/* Only copied source text survives temporary qualified-rule validation. */
 			css_sheet_destroy(parsed);
+		} else if (type == 101) {
+			/* A container rule's prelude must read as queries of names and size conditions. */
+			status = model_container_valid(tokens, count, index, units, length, &valid);
+			if (status != 0) {
+				wb_arena_release(&arena);
+				return status;
+			}
 		} else if (type == 102) {
 			/* A scope rule's prelude must be its optional root and limit selector lists. */
 			valid = model_scope_valid(model->heap, tokens, count, index, units, length);
@@ -762,6 +770,53 @@ model_scope_valid(
 			index++;
 	}
 	return index < count && tokens[index].type == CSS_TOKEN_OPEN_CURLY;
+}
+
+/* Tells whether the prelude of the @container rule at start (up to its block) reads; returns 0 or ENOMEM. */
+static int
+model_container_valid(
+	const struct css_token *tokens,
+	size_t count,
+	size_t start,
+	const uint16_t *units,
+	size_t length,
+	int *valid)
+{
+	struct wb_units written;
+	struct wb_vector ends;
+	size_t index;
+	size_t from;
+	size_t to;
+	unsigned grouping;
+	int token;
+	int status;
+
+	/* The prelude runs from the at-keyword to the block's brace, outside parentheses and brackets. */
+	*valid = 0;
+	grouping = 0;
+	for (index = start + 1U; index < count; index++) {
+		token = tokens[index].type;
+		if (grouping == 0 && token == CSS_TOKEN_OPEN_CURLY)
+			break;
+		if (token == CSS_TOKEN_FUNCTION || token == CSS_TOKEN_OPEN_PAREN || token == CSS_TOKEN_OPEN_SQUARE)
+			grouping++;
+		else if (grouping != 0 && (token == CSS_TOKEN_CLOSE_PAREN || token == CSS_TOKEN_CLOSE_SQUARE))
+			grouping--;
+	}
+	if (index >= count)
+		return 0;
+	from = tokens[start].source_end;
+	to = tokens[index].source_start;
+	if (to > length || from > to)
+		return 0;
+
+	/* Read as the rendering parser reads it. */
+	wb_units_init(&written);
+	wb_vector_init(&ends, sizeof(size_t));
+	status = css_container_text_canonical(units + from, to - from, &written, &ends, valid);
+	wb_vector_release(&ends);
+	wb_units_release(&written);
+	return status;
 }
 
 /* Classifies supported top-level at-rule sources without claiming nested CSSOM interfaces. */

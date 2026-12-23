@@ -782,6 +782,8 @@ struct bind_listener {
  */
 struct bind_listeners {
 	struct vm_cell cell;
+	/* The realm whose EventTarget made the target of its own these are the listeners of (NULL for a node's and a window's). */
+	struct vm_realm *home;
 	struct bind_listener *items;
 	size_t count;
 	size_t capacity;

@@ -346,6 +346,13 @@ void kl_window_text_cursor(struct kl_window *window, int x, int y, int width, in
  * in it, and the field's hints (KL_TEXT_HINT_*) and purpose
  * (KL_TEXT_PURPOSE_*), text-input-v3's numbers.  Sent when it changes, and
  * each time the text input is enabled.
+ *
+ * KL_VERSION 125: a secret field (the purpose KL_TEXT_PURPOSE_PASSWORD or
+ * KL_TEXT_PURPOSE_PIN, or the hints KL_TEXT_HINT_HIDDEN or
+ * KL_TEXT_HINT_SENSITIVE) sends no text, so that no input method reads or
+ * learns it.  Tell what the field is before asking for text with
+ * kl_window_text_input(window, 1), so that the field is never taken for an
+ * ordinary one.
  */
 #define KL_TEXT_SURROUNDING_MAX		4000U
 #define KL_TEXT_PURPOSE_NORMAL		0U
@@ -354,6 +361,10 @@ void kl_window_text_cursor(struct kl_window *window, int x, int y, int width, in
 #define KL_TEXT_PURPOSE_PHONE		4U
 #define KL_TEXT_PURPOSE_URL		5U
 #define KL_TEXT_PURPOSE_EMAIL		6U
+#define KL_TEXT_PURPOSE_PASSWORD	8U
+#define KL_TEXT_PURPOSE_PIN		9U
+#define KL_TEXT_HINT_HIDDEN		0x40U
+#define KL_TEXT_HINT_SENSITIVE		0x80U
 #define KL_TEXT_HINT_MULTILINE		0x200U
 void kl_window_text_context(struct kl_window *window, const char *text, size_t cursor, size_t anchor, unsigned hint, unsigned purpose);
 void kl_window_select(struct kl_window *window, const char *text, size_t length);

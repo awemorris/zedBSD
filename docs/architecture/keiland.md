@@ -561,6 +561,23 @@ method talks to the compositor's on-screen keyboard through Keiland's own
 extensions, so prediction and the keyboard work together. These extensions
 are internal, like the others.
 
+### Secret fields
+
+A password or PIN field keeps the text input enabled, so that it can still be
+typed into with the on-screen keyboard. The application says what the field
+is with the content type of `zwp_text_input_v3` (purpose `password` or `pin`,
+hints `hidden_text` and `sensitive_data`), in the same commit as the enable,
+and sends no surrounding text. libkeiland's widgets do this for a secret
+field, the terminal while a program reads a secret without echo, and the
+browser for a password field.
+
+While such a field has the focus, the compositor does not give it to the input
+method (nothing is composed or learned) and does not log what is typed. The
+on-screen keyboard shows letters (digits for a PIN) and no kana, and its
+candidate, history and emoji tabs are off; paste stays. The input method's
+language is not changed, and the keyboard's faces come back on leaving the
+field.
+
 ## Titlebar and system bar
 
 The titlebar is Keiland's most visible feature.
