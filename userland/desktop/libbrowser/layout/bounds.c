@@ -905,19 +905,18 @@ bounds_put(
 	size_t *count)
 {
 	const struct layout_fragment *fragment;
-	const struct layout_box *up;
 	layout_unit ascent;
 	layout_unit descent;
 	layout_unit above;
 	layout_unit shift;
-	layout_unit dx;
 	size_t item;
 	int pass;
 	int seen;
 
 	/*
-	 * The baseline the box is on: that of its text, else of its edges, else the line's when nothing around it moves it
-	 * (moved by the relative offsets of the box and the inline boxes around it, as its pieces are).
+	 * The baseline the box is on: that of its text, else of its edges, else the one the line painted it on, else the
+	 * one the boxes around it give it (each moved by the relative offsets of the box and the inline boxes around it, as
+	 * its pieces are).
 	 */
 	seen = 0;
 	shift = 0;
@@ -935,21 +934,18 @@ bounds_put(
 				}
 			}
 		}
-		if (!seen) {
-			seen = 1;
-			for (up = band; up != NULL && up != block && up->kind == LAYOUT_INLINE; up = up->parent) {
-				if (up->style->vertical_align != CSS_VALIGN_BASELINE)
-					seen = 0;
+		for (item = 0; item < line->decoration_count && !seen; item++) {
+			if (line->decorations[item].box == band) {
+				shift = line->decorations[item].shift;
+				seen = 1;
 			}
-			if (seen)
-				layout_inline_offset(band, block, &dx, &shift);
 		}
-		if (seen) {
-			layout_strut(tree, band->style, &ascent, &descent, &above);
-			rect->y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP] + line->y + line->baseline + shift - ascent -
-			    band->border[CSS_TOP] - band->padding[CSS_TOP];
-			rect->height = band->border[CSS_TOP] + band->padding[CSS_TOP] + ascent + descent + band->padding[CSS_BOTTOM] + band->border[CSS_BOTTOM];
-		}
+		if (!seen)
+			shift = bounds_empty_shift(tree, block, line, band);
+		layout_strut(tree, band->style, &ascent, &descent, &above);
+		rect->y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP] + line->y + line->baseline + shift - ascent -
+		    band->border[CSS_TOP] - band->padding[CSS_TOP];
+		rect->height = band->border[CSS_TOP] + band->padding[CSS_TOP] + ascent + descent + band->padding[CSS_BOTTOM] + band->border[CSS_BOTTOM];
 	}
 	bounds_list(rects, max, count, rect);
 }
