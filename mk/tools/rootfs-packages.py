@@ -71,7 +71,7 @@ class Package:
             kind, _, value = line.partition(" ")
             if kind == "file":
                 path, mode, source, *origin = value.split(":", 3)
-                if not path.startswith("/") or not inside(path) or not inside(source):
+                if not path.startswith("/") or not inside(path) or source.startswith("/") or not inside(source):
                     raise RecordError(f"the record of the package {name} has a path that leads elsewhere: {line}")
                 # What is no copy is this package's own.
                 self.files.append((path, int(mode, 8), source, origin[0] if origin else f"the package {name}"))
@@ -133,7 +133,8 @@ def main():
         for path, *file in packages[name].files:
             before, other = chosen.setdefault(path, (file, name))
             if before != file:
-                raise RecordError(f"the packages {other} and {name} put different files at {path} ({before[2]}, {file[2]})")
+                raise RecordError(f"the packages {other} and {name} put different files at {path} "
+                                  f"({before[2]}, {file[2]})")
 
     for path in sorted(chosen):
         (mode, source, _), name = chosen[path]
