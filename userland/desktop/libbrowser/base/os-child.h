@@ -15,10 +15,15 @@
  * os-child-posix.c and os-child-win32.c implement it; the conventions are
  * those of os.h.  zedBSD and Linux can start such a child (zedBSD with
  * sandbox_spawn, so the child is in its sandbox from its first instruction;
- * Linux with a new process that keeps only the files handed to it, after
- * which the helper program confines itself); FreeBSD and Windows cannot, and
- * wb_os_child_available says so.  There is no way to start a child without
- * that isolation.
+ * Linux with a new process that keeps only the files handed to it, has no
+ * environment, the limits set and no new privileges, after which the program
+ * confines itself, and ends if it cannot); FreeBSD and Windows cannot, and
+ * wb_os_child_available says so.
+ *
+ * Unlike the rest of the layer, wb_os_child_spawn, wb_os_child_kill and
+ * wb_os_child_reap of one child are called from one thread that lives longer
+ * than the child: a Linux child may be told to end when the thread that
+ * started it does, and the record is freed by whoever collects it.
  *
  * A thread that writes to a child's pipe blocks SIGPIPE first
  * (wb_os_child_block_sigpipe), so a child that ended gives it EPIPE instead
@@ -63,7 +68,7 @@ struct wb_os_child_file {
 /*
  * What a child is started with.  A number not named in files is closed in
  * the child (2 included), the environment is empty, and the limits are the
- * smaller of the caller's and these (0: the caller's).
+ * smaller of the caller's and these, each of which is more than 0.
  */
 struct wb_os_child_plan {
 	const char *path;			/* the program; on zedBSD a static one */
@@ -103,7 +108,9 @@ int wb_os_child_available(void);
  * size:       more than 0.
  * descriptor: receives the read-write, close-on-exec descriptor, or -1 on
  *             failure.
- * Returns 0, EINVAL, ENOSPC, ENOMEM, EMFILE, EACCES, EIO, ENOTSUP.
+ * The size is sealed on Linux, and no side may map it.
+ * Returns 0, EINVAL, ENOSPC, ENOMEM, EMFILE, EACCES, EEXIST, EPERM, EIO,
+ * ENOTSUP.
  */
 int wb_os_child_shared_file(size_t size, int *descriptor);
 
@@ -126,8 +133,11 @@ int wb_os_child_pipe(int toward_child, int *parent_end, int *child_end);
  * at all.
  *
  * child: receives the record, or NULL on failure.
- * Returns 0, EINVAL (a malformed plan), ENOENT, EACCES, ENOEXEC, ENOMEM,
- * EMFILE, EBADF (a file not open), EPERM, EIO, ENOTSUP.
+ * Returns 0, EINVAL (a malformed plan, or a limit of 0), ECHILD (the
+ * process ignores SIGCHLD or has SA_NOCLDWAIT, so the child could not be
+ * collected), ENOENT, EACCES, ENOTDIR, ENAMETOOLONG, ENOEXEC, ENOMEM (also
+ * the system's process limit), EMFILE, EBADF (a file not open), EPERM, EIO,
+ * ENOTSUP.
  */
 int wb_os_child_spawn(const struct wb_os_child_plan *plan, struct wb_os_child **child);
 
@@ -135,7 +145,7 @@ int wb_os_child_spawn(const struct wb_os_child_plan *plan, struct wb_os_child **
  * Lowers a child's scheduling priority.
  *
  * nice: 0 to 19, the larger the lower.
- * Returns 0, EINVAL, EPERM, ESRCH, EIO, ENOTSUP.
+ * Returns 0, EINVAL, EPERM, EACCES, ESRCH, EIO, ENOTSUP.
  */
 int wb_os_child_nice(struct wb_os_child *child, int nice);
 
@@ -152,9 +162,10 @@ int wb_os_child_kill(struct wb_os_child *child);
  *
  * block: 1 to wait until it ends; 0 to look only.
  * end:   receives how it ended (not NULL).
- * Returns 0 (the record is freed), EAGAIN (still running, only when block
- * is 0; the record stays), EINVAL, ENOTSUP, or ECHILD when the system has
- * already collected it (the record is freed and end is zeroed).
+ * Returns 0, EAGAIN (still running, only when block is 0), EINVAL (no child
+ * or no end), ENOTSUP, ECHILD (the system has already collected it) or EIO.
+ * The record stays after EAGAIN, EINVAL and ENOTSUP and is freed after every
+ * other return, with end zeroed unless it is 0.
  */
 int wb_os_child_reap(struct wb_os_child *child, int block, struct wb_os_child_end *end);
 

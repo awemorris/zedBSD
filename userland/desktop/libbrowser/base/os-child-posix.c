@@ -10,8 +10,9 @@
  * (os-child.h).  zedBSD starts a child with sandbox_spawn and names the
  * shared file with shm_open and takes the name away at once.  Linux starts
  * it with fork and execve after moving the files handed over to their
- * numbers, closing every other one and setting the limits, and uses
- * memfd_create.  FreeBSD has no such isolation: it starts no child.
+ * numbers, closing every other one and setting the limits (the program then
+ * confines itself), and uses memfd_create.  FreeBSD has no such isolation: it
+ * starts no child.
  */
 
 /* memfd_create, close_range and pipe2 are GNU extensions of the Linux C library. */
@@ -41,6 +42,7 @@
 #include <sys/mman.h>
 #elif defined(__linux__)
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #endif
 
 #if defined(__ZEDBSD__)
@@ -52,14 +54,11 @@
 /* The first descriptor number above every number a child's files take. */
 #define OS_CHILD_ABOVE		((int)WB_OS_CHILD_FILES_MAX)
 
-/* The limits a new child is given: each is set only when asked for. */
+/* The limits a new child is given. */
 struct os_child_limits {
 	struct rlimit memory;
 	struct rlimit cpu;
 	struct rlimit write;
-	int memory_asked;
-	int cpu_asked;
-	int write_asked;
 };
 #endif
 
@@ -80,16 +79,19 @@ static unsigned os_child_name_serial;
 #endif
 
 /* Forward declarations. */
+static int os_child_error(int error);
 #if defined(__ZEDBSD__) || defined(__linux__)
 static int os_child_plan_check(const struct wb_os_child_plan *plan);
+static int os_child_reapable(void);
 static int os_child_start(const struct wb_os_child_plan *plan, pid_t *pid);
 #endif
 #if defined(__linux__)
 static int os_child_limits_make(const struct wb_os_child_plan *plan, struct os_child_limits *limits);
-static int os_child_limit_make(int resource, uint64_t requested, struct rlimit *limit, int *asked);
+static int os_child_limit_make(int resource, uint64_t requested, struct rlimit *limit);
 static int os_child_status_pipe(int *read_end, int *write_end);
 static int os_child_status_read(int descriptor, pid_t pid);
 static PORTABLE_NORETURN void os_child_run(const struct wb_os_child_plan *plan, const struct os_child_limits *limits, int status);
+static void os_child_default_signals(void);
 static PORTABLE_NORETURN void os_child_fail(int status, int error);
 #endif
 
@@ -120,6 +122,7 @@ wb_os_child_shared_file(
 #if defined(__ZEDBSD__)
 	char name[64];
 	unsigned serial;
+	uint32_t mix;
 	long process;
 	int attempt;
 	int made;
@@ -141,18 +144,28 @@ wb_os_child_shared_file(
 		return EINVAL;
 
 #if defined(__ZEDBSD__)
-	/* Makes an object under a name of its own, trying again while the name is taken. */
+	/*
+	 * Makes an object under a name of its own, trying again while the name is
+	 * taken.  Random bytes in the name keep another user, who may write to the
+	 * directory of the objects, from taking it beforehand.
+	 */
 	made = -1;
 	process = (long)getpid();
 	for (attempt = 0; attempt < OS_CHILD_NAME_TRIES; attempt++) {
+		status = getentropy(&mix, sizeof(mix));
+		if (status != 0) {
+			error = errno;
+			return os_child_error(error);
+		}
+
 		serial = portable_atomic_fetch_add(&os_child_name_serial, 1U, PORTABLE_RELAXED);
-		(void)snprintf(name, sizeof(name), "/browser-child-%ld-%u", process, serial);
+		(void)snprintf(name, sizeof(name), "/browser-child-%ld-%u-%08lx", process, serial, (unsigned long)mix);
 		made = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
 		if (made >= 0)
 			break;
 		error = errno;
 		if (error != EEXIST)
-			return error;
+			return os_child_error(error);
 	}
 
 	/* Every name was taken. */
@@ -164,14 +177,14 @@ wb_os_child_shared_file(
 	if (status != 0) {
 		error = errno;
 		(void)close(made);
-		return error;
+		return os_child_error(error);
 	}
 #elif defined(__linux__)
-	/* Makes an object that has no name at all. */
-	made = memfd_create("browser-child", MFD_CLOEXEC);
+	/* Makes an object that has no name at all, whose size can be sealed. */
+	made = memfd_create("browser-child", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	if (made < 0) {
 		error = errno;
-		return error;
+		return os_child_error(error);
 	}
 #else
 	/* No child can be started here, so nothing is shared with one. */
@@ -184,8 +197,18 @@ wb_os_child_shared_file(
 	if (status != 0) {
 		error = errno;
 		(void)close(made);
-		return error;
+		return os_child_error(error);
 	}
+
+#if defined(__linux__)
+	/* Seals the size, so neither side can shrink or grow it (zedBSD's sandbox refuses ftruncate itself). */
+	status = fcntl(made, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);
+	if (status != 0) {
+		error = errno;
+		(void)close(made);
+		return os_child_error(error);
+	}
+#endif
 
 	/* Succeeded: the caller holds the only name of the object. */
 	*descriptor = made;
@@ -219,7 +242,7 @@ wb_os_child_pipe(
 	status = pipe2(ends, O_CLOEXEC);
 	if (status != 0) {
 		error = errno;
-		return error;
+		return os_child_error(error);
 	}
 
 	/* The caller's end is the writing one when the child reads. */
@@ -237,7 +260,7 @@ wb_os_child_pipe(
 		error = errno;
 		(void)close(ends[0]);
 		(void)close(ends[1]);
-		return error;
+		return os_child_error(error);
 	}
 
 	/* Sets the flag. */
@@ -246,7 +269,7 @@ wb_os_child_pipe(
 		error = errno;
 		(void)close(ends[0]);
 		(void)close(ends[1]);
-		return error;
+		return os_child_error(error);
 	}
 
 	/* Succeeded: both ends are open. */
@@ -278,6 +301,11 @@ wb_os_child_spawn(
 	if (error != 0)
 		return error;
 
+	/* Refuses to start a child the system would collect by itself. */
+	error = os_child_reapable();
+	if (error != 0)
+		return error;
+
 	/* The record, made before the child so nothing can fail after it runs. */
 	made = malloc(sizeof(*made));
 	if (made == NULL)
@@ -287,7 +315,11 @@ wb_os_child_spawn(
 	error = os_child_start(plan, &pid);
 	if (error != 0) {
 		free(made);
-		return error;
+
+		/* The system's process limit is a lack of resources here, not a call to try again. */
+		if (error == EAGAIN)
+			return ENOMEM;
+		return os_child_error(error);
 	}
 
 	/* Succeeded: the child runs, and it is the caller's to collect. */
@@ -324,7 +356,7 @@ wb_os_child_nice(
 	status = setpriority(PRIO_PROCESS, (id_t)child->pid, nice);
 	if (status != 0) {
 		error = errno;
-		return error;
+		return os_child_error(error);
 	}
 
 	/* Succeeded: the child runs at the lower priority. */
@@ -350,7 +382,7 @@ wb_os_child_kill(
 	if (status != 0) {
 		error = errno;
 		if (error != ESRCH)
-			return error;
+			return os_child_error(error);
 	}
 
 	/* Succeeded: the child is ending or has ended. */
@@ -393,8 +425,11 @@ wb_os_child_reap(
 			break;
 		error = errno;
 		if (error != EINTR) {
+			/* The record goes whatever went wrong: there is nothing left to collect it with. */
 			free(child);
-			return error;
+			if (error == ECHILD)
+				return ECHILD;
+			return EIO;
 		}
 	}
 
@@ -475,7 +510,7 @@ wb_os_child_wait(
 		error = errno;
 		if (error == EINTR)
 			return 0;
-		return error;
+		return os_child_error(error);
 	}
 
 	/* Reports what was found on each. */
@@ -511,7 +546,7 @@ wb_os_child_block_sigpipe(
 	/* Added to the thread's mask. */
 	error = pthread_sigmask(SIG_BLOCK, &set, NULL);
 	if (error != 0)
-		return error;
+		return os_child_error(error);
 
 	/* Succeeded: a write to a gone reader now answers EPIPE. */
 	return 0;
@@ -546,7 +581,7 @@ wb_os_child_write(
 		if (error == EWOULDBLOCK)
 			return EAGAIN;
 		if (error != EINTR)
-			return error;
+			return os_child_error(error);
 	}
 
 	/* Succeeded: part or all of the bytes went. */
@@ -583,7 +618,7 @@ wb_os_child_read(
 		if (error == EWOULDBLOCK)
 			return EAGAIN;
 		if (error != EINTR)
-			return error;
+			return os_child_error(error);
 	}
 
 	/* Succeeded: the bytes read, or none at the end of the file. */
@@ -621,7 +656,7 @@ wb_os_child_read_at(
 			error = errno;
 			if (error == EINTR)
 				continue;
-			return error;
+			return os_child_error(error);
 		}
 
 		/* The file ends before the range does. */
@@ -649,9 +684,53 @@ wb_os_child_close(
 	(void)close(descriptor);
 }
 
+/*
+ * Turns a system error into one the layer reports (os.h): the values of the
+ * group pass, the system-wide file limit is EMFILE, and anything else is EIO.
+ */
+static int
+os_child_error(
+	int error)
+{
+	int reported;
+
+	/* Keeps the values the header names. */
+	switch (error) {
+	case 0:
+	case EINVAL:
+	case ENOENT:
+	case EEXIST:
+	case EACCES:
+	case ENOTDIR:
+	case ENAMETOOLONG:
+	case ENOMEM:
+	case ENOSPC:
+	case ENOTSUP:
+	case EAGAIN:
+	case EMFILE:
+	case EPERM:
+	case EPIPE:
+	case EBADF:
+	case ENOEXEC:
+	case ESRCH:
+	case ECHILD:
+		reported = error;
+		break;
+	case ENFILE:
+		reported = EMFILE;
+		break;
+	default:
+		reported = EIO;
+		break;
+	}
+
+	/* Succeeded: the layer's value. */
+	return reported;
+}
+
 #if defined(__ZEDBSD__) || defined(__linux__)
 
-/* Checks a plan's program, arguments and files. */
+/* Checks a plan's program, arguments, limits and files. */
 static int
 os_child_plan_check(
 	const struct wb_os_child_plan *plan)
@@ -663,6 +742,10 @@ os_child_plan_check(
 
 	/* A program and its name. */
 	if (plan == NULL || plan->path == NULL || plan->argv == NULL || plan->argv[0] == NULL)
+		return EINVAL;
+
+	/* Every limit set: 0 would give the child the caller's, often none at all. */
+	if (plan->memory_max == 0U || plan->cpu_seconds == 0U || plan->write_max == 0U)
 		return EINVAL;
 
 	/* No more files than a child takes. */
@@ -688,6 +771,39 @@ os_child_plan_check(
 	}
 
 	/* Succeeded: the plan can be carried out. */
+	return 0;
+}
+
+/*
+ * Refuses a child the system would collect by itself (SIGCHLD ignored, or
+ * SA_NOCLDWAIT): its process ID could be another process's by the time it is
+ * killed, and how it ended would be lost.  The process's setting is not
+ * changed.
+ */
+static int
+os_child_reapable(
+	void)
+{
+	struct sigaction now;
+	int status;
+	int error;
+
+	/* Reads the process's setting for its children. */
+	status = sigaction(SIGCHLD, NULL, &now);
+	if (status != 0) {
+		error = errno;
+		return os_child_error(error);
+	}
+
+	/* Ignored: the system collects the children itself. */
+	if (now.sa_handler == SIG_IGN)
+		return ECHILD;
+
+	/* The same, asked by a flag. */
+	if ((now.sa_flags & SA_NOCLDWAIT) != 0)
+		return ECHILD;
+
+	/* Succeeded: a child stays until it is collected. */
 	return 0;
 }
 
@@ -758,6 +874,8 @@ os_child_start(
 	pid_t *pid)
 {
 	struct os_child_limits limits;
+	sigset_t every;
+	sigset_t before;
 	pid_t made;
 	int read_end;
 	int write_end;
@@ -773,10 +891,20 @@ os_child_start(
 	if (error != 0)
 		return error;
 
+	/* Blocks every signal, so none of the caller's handlers can run in the child before it resets them. */
+	(void)sigfillset(&every);
+	error = pthread_sigmask(SIG_SETMASK, &every, &before);
+	if (error != 0) {
+		(void)close(read_end);
+		(void)close(write_end);
+		return error;
+	}
+
 	/* The child; only async-signal-safe calls run in it until the program does. */
 	made = fork();
 	if (made < 0) {
 		error = errno;
+		(void)pthread_sigmask(SIG_SETMASK, &before, NULL);
 		(void)close(read_end);
 		(void)close(write_end);
 		return error;
@@ -787,6 +915,9 @@ os_child_start(
 		(void)close(read_end);
 		os_child_run(plan, &limits, write_end);
 	}
+
+	/* The calling thread takes its signals again. */
+	(void)pthread_sigmask(SIG_SETMASK, &before, NULL);
 
 	/* Learns whether the program was reached. */
 	(void)close(write_end);
@@ -808,21 +939,21 @@ os_child_limits_make(
 {
 	int error;
 
-	/* Starts with nothing asked. */
+	/* Starts from an empty set. */
 	memset(limits, 0, sizeof(*limits));
 
 	/* The address space. */
-	error = os_child_limit_make(RLIMIT_AS, plan->memory_max, &limits->memory, &limits->memory_asked);
+	error = os_child_limit_make(RLIMIT_AS, plan->memory_max, &limits->memory);
 	if (error != 0)
 		return error;
 
 	/* The processor time. */
-	error = os_child_limit_make(RLIMIT_CPU, plan->cpu_seconds, &limits->cpu, &limits->cpu_asked);
+	error = os_child_limit_make(RLIMIT_CPU, plan->cpu_seconds, &limits->cpu);
 	if (error != 0)
 		return error;
 
 	/* The size of a written file. */
-	error = os_child_limit_make(RLIMIT_FSIZE, plan->write_max, &limits->write, &limits->write_asked);
+	error = os_child_limit_make(RLIMIT_FSIZE, plan->write_max, &limits->write);
 	if (error != 0)
 		return error;
 
@@ -830,20 +961,15 @@ os_child_limits_make(
 	return 0;
 }
 
-/* Lowers one of the caller's limits to a requested value (0: kept), never raising it. */
+/* Lowers one of the caller's limits to a requested value, never raising it. */
 static int
 os_child_limit_make(
 	int resource,
 	uint64_t requested,
-	struct rlimit *limit,
-	int *asked)
+	struct rlimit *limit)
 {
 	int status;
 	int error;
-
-	/* Nothing asked: the child keeps the caller's. */
-	if (requested == 0U)
-		return 0;
 
 	/* The caller's own limit. */
 	status = getrlimit(resource, limit);
@@ -857,7 +983,6 @@ os_child_limit_make(
 		limit->rlim_cur = (rlim_t)requested;
 	if (limit->rlim_max == RLIM_INFINITY || requested < (uint64_t)limit->rlim_max)
 		limit->rlim_max = (rlim_t)requested;
-	*asked = 1;
 
 	/* Succeeded: the limit to set. */
 	return 0;
@@ -923,7 +1048,10 @@ os_child_status_read(
 			break;
 	}
 
-	/* The pipe closed with nothing written: the program runs. */
+	/*
+	 * The pipe closed with nothing written: the program runs, or the child
+	 * ended before it could report (collecting it tells which).
+	 */
 	if (got == 0)
 		return 0;
 
@@ -943,8 +1071,8 @@ os_child_status_read(
 }
 
 /*
- * In the child: the files moved to their numbers, every other one closed,
- * the limits set, then the program with no environment.  Only calls that are
+ * In the child: the signals reset, the files moved to their numbers, every
+ * other one closed, the limits set, then the program with no environment.  Only calls that are
  * safe after a fork of a process with threads are made.
  */
 static PORTABLE_NORETURN void
@@ -956,15 +1084,14 @@ os_child_run(
 	static char *environment[1];
 	int high[WB_OS_CHILD_FILES_MAX];
 	int used[WB_OS_CHILD_FILES_MAX];
-	sigset_t empty;
+	struct rlimit no_core;
 	size_t index;
 	int number;
 	int result;
 	int to;
 
-	/* The program starts with no signal blocked, whatever the starting thread blocks. */
-	(void)sigemptyset(&empty);
-	(void)sigprocmask(SIG_SETMASK, &empty, NULL);
+	/* The program starts with the default signals, none blocked, as on zedBSD. */
+	os_child_default_signals();
 
 	/* Copies every source above the numbers to be filled, so filling one cannot lose another's source. */
 	for (index = 0U; index < plan->file_count; index++) {
@@ -1002,29 +1129,58 @@ os_child_run(
 		os_child_fail(status, errno);
 
 	/* The limits; a limit that cannot be set means no child. */
-	if (limits->memory_asked) {
-		result = setrlimit(RLIMIT_AS, &limits->memory);
-		if (result != 0)
-			os_child_fail(status, errno);
-	}
+	result = setrlimit(RLIMIT_AS, &limits->memory);
+	if (result != 0)
+		os_child_fail(status, errno);
 
 	/* The processor time. */
-	if (limits->cpu_asked) {
-		result = setrlimit(RLIMIT_CPU, &limits->cpu);
-		if (result != 0)
-			os_child_fail(status, errno);
-	}
+	result = setrlimit(RLIMIT_CPU, &limits->cpu);
+	if (result != 0)
+		os_child_fail(status, errno);
 
 	/* The size of a written file. */
-	if (limits->write_asked) {
-		result = setrlimit(RLIMIT_FSIZE, &limits->write);
-		if (result != 0)
-			os_child_fail(status, errno);
-	}
+	result = setrlimit(RLIMIT_FSIZE, &limits->write);
+	if (result != 0)
+		os_child_fail(status, errno);
+
+	/* No core file, which would write out what the child was reading. */
+	no_core.rlim_cur = 0;
+	no_core.rlim_max = 0;
+	result = setrlimit(RLIMIT_CORE, &no_core);
+	if (result != 0)
+		os_child_fail(status, errno);
+
+	/* No new privileges from any program it runs; its own confinement needs this too. */
+	result = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+	if (result != 0)
+		os_child_fail(status, errno);
 
 	/* The program, with no environment. */
 	(void)execve(plan->path, plan->argv, environment);
 	os_child_fail(status, errno);
+}
+
+/*
+ * In the child: gives every signal its default action, so no handler or
+ * ignored signal of the caller stays, and blocks none.
+ */
+static void
+os_child_default_signals(
+	void)
+{
+	struct sigaction action;
+	sigset_t none;
+	int number;
+
+	/* Each signal's default action (the few that cannot be set stay as they are, at their default). */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = SIG_DFL;
+	for (number = 1; number < NSIG; number++)
+		(void)sigaction(number, &action, NULL);
+
+	/* None blocked. */
+	(void)sigemptyset(&none);
+	(void)sigprocmask(SIG_SETMASK, &none, NULL);
 }
 
 /* In the child: reports why the program could not be started, and ends. */
