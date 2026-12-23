@@ -78,10 +78,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The stack of a frame's thread, as the page's own script thread's. */
-#define REMOTE_STACK_64		(8U * 1024U * 1024U)
-#define REMOTE_STACK_32		(2U * 1024U * 1024U)
-
 /* How long one round dispatches the network's news, in nanoseconds (the rest at the next round). */
 #define REMOTE_DISPATCH_NS	50000000ULL
 
@@ -2208,7 +2204,12 @@ remote_focus_moved(
 	wb_mutex_unlock(&remotes->lock);
 }
 
-/* The iframe is to show no frame of another agent any more: the frame it has loses the focus without a word (the view's agent held). */
+/*
+ * The iframe is to show no frame of another agent any more: the frame it has
+ * loses the focus without a word (the view's agent held).  A press in it that
+ * waits for its answer took the person out of the page's field: the page gives
+ * up its focus too, or the keys that follow would go back into the field.
+ */
 static void
 remote_focus_lost(
 	struct view_remotes *remotes,
@@ -2223,6 +2224,8 @@ remote_focus_lost(
 	if (remotes->pressed_frame == remote->number) {
 		remotes->pressed_frame = 0;
 		remotes->press_back = 0;
+		if (remote->page != NULL)
+			page_focus_drop(remote->page);
 	}
 }
 
@@ -4129,9 +4132,9 @@ cluster_start(
 		return 0;
 
 	/* The thread, with the page's own script thread's stack. */
-	stack = REMOTE_STACK_64;
+	stack = WB_SCRIPT_STACK_64;
 	if (sizeof(void *) < 8U)
-		stack = REMOTE_STACK_32;
+		stack = WB_SCRIPT_STACK_32;
 	error = wb_thread_start("browser-script", stack, cluster_run, cluster, &cluster->thread);
 	if (error != 0)
 		return error == ENOMEM ? error : EAGAIN;

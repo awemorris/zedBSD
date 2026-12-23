@@ -17,9 +17,11 @@
  * reads only fallthrough from it.  The name of an attribute is looked up with one pair of
  * leading and trailing underscores removed.  Attributes that matter are
  * packed, aligned, weak, visibility, section, used and noreturn; others that
- * only describe a function to a warning pass are read and dropped; an
- * attribute of another compiler is warned about and read past, and the few
- * the compiler cannot honor are errors.  A builtin is typed from the
+ * only describe a function to a warning pass are read and dropped.  An
+ * attribute that changes what the program means and that this compiler does
+ * not carry out (ifunc, naked, cleanup and the others of
+ * unsupported_attribute_table) is an error, and any other name is warned
+ * about and read past.  A builtin is typed from the
  * argument list of a call to a name that begins with __builtin_: the
  * infinities and NaNs fold to floating constants, the byte swaps and
  * alloca and expect stay as builtin calls for the IR generator.
@@ -42,13 +44,40 @@
 typedef char bits_builtins_are_in_a_row[(FE_BUILTIN_FFSLL - FE_BUILTIN_CLZ == 14) ? 1 : -1];
 
 /*
+ * The targets on which an attribute the compiler does not carry out changes
+ * the program: a set of architectures.  An attribute that names a calling
+ * convention or a register rule of one processor means nothing on another,
+ * where it is only warned about.
+ */
+#define ON_X86_64	(1U << ZC_ARCH_X86_64)
+#define ON_ARM64	(1U << ZC_ARCH_ARM64)
+#define ON_RISCV64	(1U << ZC_ARCH_RISCV64)
+#define ON_I386		(1U << ZC_ARCH_I386)
+#define ON_PPC32	(1U << ZC_ARCH_PPC32)
+#define ON_PPC64	(1U << ZC_ARCH_PPC64)
+#define ON_M68K		(1U << ZC_ARCH_M68K)
+#define ON_X86		(ON_X86_64 | ON_I386)
+#define ON_ANY		(ON_X86 | ON_ARM64 | ON_RISCV64 | ON_PPC32 | ON_PPC64 | ON_M68K)
+
+/*
+ * How such an attribute may be spelled: in __attribute__ and after gnu::, or
+ * after one of the other prefixes of the standard syntax.
+ */
+#define SPELLED_GNU	1U
+#define SPELLED_CLANG	2U
+#define SPELLED_ARM	4U
+#define SPELLED_RISCV	8U
+
+/*
  * How an attribute name is treated once its underscores are stripped.
  *
  * Most change the object or the type; unused marks the declaration as meant
  * to stay unused, deprecated makes each use of the name warn, fallthrough
- * and assume are statements, an ignored one is read and has no effect on the
- * code, and an unsupported one is refused, since the program would not mean
- * what it says without it.
+ * and assume are statements, and an ignored one is read and has no effect on
+ * the code.  gnu_inline is remembered so that a function it would change can
+ * be refused, and target is read for the few strings that would change the
+ * code.  The attributes that are always refused are in a table of their
+ * own.
  */
 enum attribute_kind {
 	ATTRIBUTE_PACKED,
@@ -65,13 +94,14 @@ enum attribute_kind {
 	ATTRIBUTE_DESTRUCTOR,
 	ATTRIBUTE_NOINLINE,
 	ATTRIBUTE_ALWAYS_INLINE,
+	ATTRIBUTE_GNU_INLINE,
 	ATTRIBUTE_MS_ABI,
 	ATTRIBUTE_SYSV_ABI,
 	ATTRIBUTE_REGPARM,
 	ATTRIBUTE_FALLTHROUGH,
 	ATTRIBUTE_ASSUME,
-	ATTRIBUTE_IGNORED,
-	ATTRIBUTE_UNSUPPORTED
+	ATTRIBUTE_TARGET,
+	ATTRIBUTE_IGNORED
 };
 
 /*
@@ -85,9 +115,9 @@ struct attribute_entry {
 /*
  * The attributes the front end knows (design table of the extension set).
  *
- * A name that is not here is warned about and read past, so a header that
- * carries an attribute of another compiler still parses.  The table is
- * read-only and lives for the whole run.
+ * A name that is neither here nor in unsupported_attribute_table is warned
+ * about and read past, so a header that carries an attribute of another
+ * compiler still parses.  The table is read-only and lives for the whole run.
  */
 static const struct attribute_entry attribute_table[] = {
 	{ "packed", ATTRIBUTE_PACKED },
@@ -118,7 +148,7 @@ static const struct attribute_entry attribute_table[] = {
 	/* may_alias asks for access through a type that may alias others; no pass here uses the types to prove that two accesses are different, so the meaning holds without anything done. */
 	{ "may_alias", ATTRIBUTE_IGNORED },
 	{ "artificial", ATTRIBUTE_IGNORED },
-	{ "gnu_inline", ATTRIBUTE_IGNORED },
+	{ "gnu_inline", ATTRIBUTE_GNU_INLINE },
 	{ "leaf", ATTRIBUTE_IGNORED },
 	{ "nothrow", ATTRIBUTE_IGNORED },
 	{ "flatten", ATTRIBUTE_IGNORED },
@@ -126,7 +156,7 @@ static const struct attribute_entry attribute_table[] = {
 	{ "no_sanitize", ATTRIBUTE_IGNORED },
 	{ "no_instrument_function", ATTRIBUTE_IGNORED },
 	{ "optimize", ATTRIBUTE_IGNORED },
-	{ "target", ATTRIBUTE_IGNORED },
+	{ "target", ATTRIBUTE_TARGET },
 	{ "returns_nonnull", ATTRIBUTE_IGNORED },
 	{ "alloc_size", ATTRIBUTE_IGNORED },
 	{ "warning", ATTRIBUTE_IGNORED },
@@ -137,12 +167,149 @@ static const struct attribute_entry attribute_table[] = {
 	{ "assume", ATTRIBUTE_ASSUME },
 	{ "alias", ATTRIBUTE_ALIAS },
 	{ "constructor", ATTRIBUTE_CONSTRUCTOR },
-	{ "destructor", ATTRIBUTE_DESTRUCTOR },
-	{ "cleanup", ATTRIBUTE_UNSUPPORTED },
-	{ "vector_size", ATTRIBUTE_UNSUPPORTED },
-	{ "mode", ATTRIBUTE_UNSUPPORTED },
+	{ "destructor", ATTRIBUTE_DESTRUCTOR }
+};
+
+/*
+ * One attribute that changes the code, the layout, the calling convention or
+ * the linkage of a program and that this compiler does not carry out.
+ */
+struct unsupported_attribute {
+	const char *name;
+	unsigned targets;	/* ON_*: where it has a meaning */
+	unsigned spellings;	/* SPELLED_*: how it may be written */
+};
+
+/*
+ * The attributes that are errors to use, since the program would not mean
+ * what it says without them.
+ *
+ * __has_attribute is 0 for each, so a program that asks first takes its other
+ * path.  The table is read-only and lives for the whole run.
+ *
+ * Values referenced: [GCC attribute documentation] common, x86, AArch64,
+ * RISC-V, PowerPC and m68k function, variable and type attributes; [Clang
+ * attribute reference] (the attributes with a clang spelling, and the targets
+ * the calling conventions belong to); [Arm C Language Extensions] the
+ * attributes of the arm prefix.
+ */
+static const struct unsupported_attribute unsupported_attribute_table[] = {
+	/* The function body is not an ordinary one, or is chosen when the program is loaded. */
+	{ "ifunc", ON_ANY, SPELLED_GNU },
+	{ "naked", ON_ANY, SPELLED_GNU },
+	{ "interrupt", ON_X86 | ON_RISCV64 | ON_M68K, SPELLED_GNU },
+	{ "interrupt_handler", ON_M68K, SPELLED_GNU },
+	{ "interrupt_thread", ON_M68K, SPELLED_GNU },
+	{ "patchable_function_entry", ON_ANY, SPELLED_GNU },
+	{ "ms_hook_prologue", ON_X86, SPELLED_GNU },
+	{ "force_align_arg_pointer", ON_X86, SPELLED_GNU },
+	{ "target_version", ON_ANY, SPELLED_GNU },
+	{ "cpu_dispatch", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "cpu_specific", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "strub", ON_ANY, SPELLED_GNU },
+
+	/* A function runs when a variable goes out of scope. */
+	{ "cleanup", ON_ANY, SPELLED_GNU },
+
 	/* musttail asks for a call that reuses the frame of its caller; no target makes one here, and an ordinary call in its place would let the stack grow where the program relies on it not to. */
-	{ "musttail", ATTRIBUTE_UNSUPPORTED }
+	{ "musttail", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+
+	/* The type is another one, or is stored in another way. */
+	{ "mode", ON_ANY, SPELLED_GNU },
+	{ "vector_size", ON_ANY, SPELLED_GNU },
+	{ "ext_vector_type", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "neon_vector_type", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "neon_polyvector_type", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "arm_sve_vector_bits", ON_ANY, SPELLED_GNU },
+	{ "riscv_rvv_vector_bits", ON_ANY, SPELLED_GNU },
+	{ "altivec", ON_PPC32 | ON_PPC64, SPELLED_GNU },
+	{ "matrix_type", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "address_space", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "hardbool", ON_ANY, SPELLED_GNU },
+	{ "scalar_storage_order", ON_ANY, SPELLED_GNU },
+	{ "ms_struct", ON_ANY, SPELLED_GNU },
+	{ "transparent_union", ON_ANY, SPELLED_GNU },
+
+	/* The attributes of another declaration, which may be any of the others. */
+	{ "copy", ON_ANY, SPELLED_GNU },
+
+	/* The symbol has another name, linkage or place. */
+	{ "weakref", ON_ANY, SPELLED_GNU },
+	{ "weak_import", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "symver", ON_ANY, SPELLED_GNU },
+	{ "selectany", ON_ANY, SPELLED_GNU },
+	{ "common", ON_ANY, SPELLED_GNU },
+	{ "noinit", ON_ANY, SPELLED_GNU },
+	{ "internal_linkage", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "overloadable", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "enable_if", ON_ANY, SPELLED_GNU },
+
+	/* The functions, objects and asm of the file stay in the order they are written in. */
+	{ "no_reorder", ON_ANY, SPELLED_GNU },
+
+	/* The function takes one more argument than its declaration has. */
+	{ "pass_object_size", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "pass_dynamic_object_size", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+
+	/* The arguments are passed, or the registers are kept, by another rule. */
+	{ "stdcall", ON_I386, SPELLED_GNU },
+	{ "fastcall", ON_I386, SPELLED_GNU },
+	{ "thiscall", ON_I386, SPELLED_GNU },
+	{ "pascal", ON_I386, SPELLED_GNU | SPELLED_CLANG },
+	{ "sseregparm", ON_I386, SPELLED_GNU },
+	{ "callee_pop_aggregate_return", ON_I386, SPELLED_GNU },
+	{ "vectorcall", ON_X86, SPELLED_GNU | SPELLED_CLANG },
+	{ "regcall", ON_X86, SPELLED_GNU },
+	{ "intel_ocl_bicc", ON_X86, SPELLED_GNU },
+	{ "no_caller_saved_registers", ON_X86, SPELLED_GNU },
+	{ "no_callee_saved_registers", ON_X86, SPELLED_GNU },
+	{ "preserve_most", ON_X86 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "preserve_all", ON_X86_64 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "preserve_none", ON_X86_64 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "swiftcall", ON_X86 | ON_ARM64 | ON_PPC64, SPELLED_GNU | SPELLED_CLANG },
+	{ "swiftasynccall", ON_X86 | ON_ARM64 | ON_PPC64, SPELLED_GNU | SPELLED_CLANG },
+	{ "aarch64_vector_pcs", ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "aarch64_sve_pcs", ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "riscv_vector_cc", ON_RISCV64, SPELLED_GNU | SPELLED_CLANG },
+	{ "riscv_vls_cc", ON_RISCV64, SPELLED_GNU | SPELLED_CLANG },
+	{ "vector_cc", ON_RISCV64, SPELLED_RISCV },
+	{ "vls_cc", ON_RISCV64, SPELLED_RISCV },
+	{ "m68k_rtd", ON_M68K, SPELLED_GNU | SPELLED_CLANG },
+
+	/* The function runs in a mode of the matrix extension of arm64, or shares its state. */
+	{ "streaming", ON_ARM64, SPELLED_ARM },
+	{ "streaming_compatible", ON_ARM64, SPELLED_ARM },
+	{ "locally_streaming", ON_ARM64, SPELLED_ARM },
+	{ "new", ON_ARM64, SPELLED_ARM },
+	{ "in", ON_ARM64, SPELLED_ARM },
+	{ "out", ON_ARM64, SPELLED_ARM },
+	{ "inout", ON_ARM64, SPELLED_ARM },
+	{ "preserves", ON_ARM64, SPELLED_ARM },
+	{ "agnostic", ON_ARM64, SPELLED_ARM }
+};
+
+/*
+ * One prefix of the standard attribute syntax other than gnu, and the
+ * spelling of the table above that it stands for.
+ */
+struct attribute_prefix {
+	const char *prefix;
+	unsigned spelling;
+};
+
+/*
+ * The prefixes whose attributes may be in unsupported_attribute_table.
+ *
+ * Values referenced: [Clang attribute reference] (clang and _Clang); [Arm C
+ * Language Extensions] (arm); [RISC-V C API] (riscv).
+ */
+static const struct attribute_prefix attribute_prefix_table[] = {
+	{ "clang", SPELLED_CLANG },
+	{ "_Clang", SPELLED_CLANG },
+	{ "arm", SPELLED_ARM },
+	{ "__arm__", SPELLED_ARM },
+	{ "riscv", SPELLED_RISCV },
+	{ "__riscv__", SPELLED_RISCV }
 };
 
 /*
@@ -548,6 +715,7 @@ enum atomic_order_limit {
 };
 
 static const char *attribute_base_name(struct fe_ctx *ctx, const char *spelling, size_t length);
+static const struct unsupported_attribute *find_unsupported_attribute(const char *name, unsigned spelling);
 static int parse_attribute_list(struct fe_ctx *ctx, struct fe_attrs *attrs);
 static int parse_one_attribute(struct fe_ctx *ctx, struct fe_attrs *attrs);
 static int attribute_int_argument(struct fe_ctx *ctx, const char *name, uint64_t *value);
@@ -562,6 +730,10 @@ static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const c
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_alias(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static void apply_target(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name);
+static const char *refused_target_word(struct fe_ctx *ctx, const char *text, const char *refused);
+static int target_word_is(const char *word, size_t length, const char *name);
+static int target_word_has_modifier(const char *word, size_t length, const char *modifier);
 static void apply_assume(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_deprecated(struct fe_ctx *ctx, const char *name, struct fe_attrs *attrs);
 static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *expr);
@@ -782,6 +954,9 @@ fe_builtin_apply_symbol_attrs(
 	if (attrs->always_inline != 0)
 		symbol->attrs.always_inline = 1;
 
+	if (attrs->gnu_inline != 0)
+		symbol->attrs.gnu_inline = 1;
+
 	/* The alignment of an object only grows. */
 	if (attrs->aligned > symbol->attrs.aligned)
 		symbol->attrs.aligned = attrs->aligned;
@@ -910,9 +1085,10 @@ fe_builtin_table_name(
 }
 
 /*
- * The name of the attribute at index of the attribute table, in table
- * order; NULL when index is past the last one.  *supported is 0 for an
- * attribute that is an error to use, and 1 for every other.
+ * The name of the attribute at index of the attribute table and then of the
+ * table of the unsupported ones, in table order; NULL when index is past the
+ * last one.  *supported is 0 for an attribute that is, or may be, an error to
+ * use, and 1 for every other.
  */
 const char *
 fe_builtin_attribute_name(
@@ -920,18 +1096,79 @@ fe_builtin_attribute_name(
 	int *supported)
 {
 	size_t count;
+	size_t unsupported_count;
 
-	/* An index past the table has no name. */
+	/* The table of the attributes that are read comes first; gnu_inline is an error on a function that is not static. */
 	count = sizeof(attribute_table) / sizeof(attribute_table[0]);
-	if (index >= count)
+	if (index < count) {
+		*supported = 1;
+		if (attribute_table[index].kind == ATTRIBUTE_GNU_INLINE)
+			*supported = 0;
+
+		return attribute_table[index].name;
+	}
+
+	/* An index past both tables has no name. */
+	unsupported_count = sizeof(unsupported_attribute_table) / sizeof(unsupported_attribute_table[0]);
+	if (index - count >= unsupported_count)
 		return NULL;
 
-	/* Succeeded: the name of that entry, and whether using it is no error. */
-	*supported = 1;
-	if (attribute_table[index].kind == ATTRIBUTE_UNSUPPORTED)
-		*supported = 0;
+	/* Succeeded: the name of an attribute that is an error to use. */
+	*supported = 0;
+	return unsupported_attribute_table[index - count].name;
+}
 
-	return attribute_table[index].name;
+/*
+ * Tells whether prefix::name, with a prefix other than gnu, is an attribute
+ * that changes the program on this target and that the compiler does not
+ * carry out: 1 or 0.
+ *
+ * Such an attribute has to be an error, where any other one with a prefix is
+ * ignored without a word.  The name may have the underscores of the __name__
+ * form.
+ */
+int
+fe_builtin_prefixed_attribute_unsupported(
+	struct fe_ctx *ctx,
+	const char *prefix,
+	const char *name)
+{
+	const struct unsupported_attribute *unsupported;
+	const char *base;
+	size_t count;
+	size_t index;
+	size_t length;
+	unsigned spelling;
+	int different;
+
+	/* Finds what the prefix stands for. */
+	spelling = 0;
+	count = sizeof(attribute_prefix_table) / sizeof(attribute_prefix_table[0]);
+	for (index = 0; index < count; index++) {
+		different = strcmp(prefix, attribute_prefix_table[index].prefix);
+		if (different == 0) {
+			spelling = attribute_prefix_table[index].spelling;
+			break;
+		}
+	}
+
+	/* The attributes of any other prefix are not known to change anything. */
+	if (spelling == 0)
+		return 0;
+
+	/* Looks the name up among the attributes of the prefix. */
+	length = strlen(name);
+	base = attribute_base_name(ctx, name, length);
+	unsupported = find_unsupported_attribute(base, spelling);
+	if (unsupported == NULL)
+		return 0;
+
+	/* It is ignored where the target has nothing it could change. */
+	if ((unsupported->targets & (1U << ctx->target->arch)) == 0)
+		return 0;
+
+	/* Succeeded: the program would not mean what it says without it. */
+	return 1;
 }
 
 /*
@@ -1568,6 +1805,34 @@ attribute_base_name(
 }
 
 /*
+ * Finds an attribute the compiler does not carry out by its name without
+ * underscores and the way it is spelled (SPELLED_*); NULL when it is not one.
+ */
+static const struct unsupported_attribute *
+find_unsupported_attribute(
+	const char *name,
+	unsigned spelling)
+{
+	size_t count;
+	size_t index;
+	int different;
+
+	/* Compares the name with each entry that may be spelled so. */
+	count = sizeof(unsupported_attribute_table) / sizeof(unsupported_attribute_table[0]);
+	for (index = 0; index < count; index++) {
+		if ((unsupported_attribute_table[index].spellings & spelling) == 0)
+			continue;
+
+		different = strcmp(name, unsupported_attribute_table[index].name);
+		if (different == 0)
+			return &unsupported_attribute_table[index];
+	}
+
+	/* The name is not in the table. */
+	return NULL;
+}
+
+/*
  * Reads one __attribute__((...)) list: 0, or -1 when its punctuation is broken.
  *
  * The caller found the keyword.  A broken list is skipped to its closing
@@ -1675,8 +1940,9 @@ parse_one_attribute(
  * Reads the arguments of the attribute whose name was read and adds it to attrs: 1, or 0 when it has no effect.
  *
  * The name may have the underscores of the __name__ form.  An unknown name
- * warns, a wrong argument is reported and the attribute is dropped, and the
- * stream is left after the arguments.  [[gnu::name]] comes here too.
+ * warns, a name the program would not mean the same without is an error, a
+ * wrong argument is reported and the attribute is dropped, and the stream is
+ * left after the arguments.  [[gnu::name]] comes here too.
  */
 int
 fe_builtin_parse_named_attribute(
@@ -1688,6 +1954,7 @@ fe_builtin_parse_named_attribute(
 	struct fe_attrs *attrs)
 {
 	const struct attribute_entry *entry;
+	const struct unsupported_attribute *unsupported;
 	struct zc_loc loc;
 	const char *name;
 	size_t count;
@@ -1712,9 +1979,20 @@ fe_builtin_parse_named_attribute(
 	if (shown == NULL)
 		shown = name;
 
-	/* A name of another compiler is warned about and its arguments are read past. */
+	/* A name of another compiler is reported and its arguments are read past. */
 	if (entry == NULL) {
-		zc_warning(ctx->diag, &loc, "unknown attribute '%s' ignored", shown);
+		unsupported = find_unsupported_attribute(name, SPELLED_GNU);
+		if (unsupported == NULL) {
+			/* Nothing is known to depend on it. */
+			zc_warning(ctx->diag, &loc, "unknown attribute '%s' ignored", shown);
+		} else if ((unsupported->targets & (1U << ctx->target->arch)) == 0) {
+			/* It belongs to another processor and changes nothing here. */
+			zc_warning(ctx->diag, &loc, "'%s' attribute is ignored on this target", shown);
+		} else {
+			/* The program would not mean what it says without it. */
+			zc_error(ctx->diag, &loc, "attribute '%s' is not supported", shown);
+		}
+
 		skip_attribute_arguments(ctx);
 		return 0;
 	}
@@ -1759,6 +2037,11 @@ fe_builtin_parse_named_attribute(
 
 	case ATTRIBUTE_ALWAYS_INLINE:
 		attrs->always_inline = 1;
+		skip_attribute_arguments(ctx);
+		break;
+
+	case ATTRIBUTE_GNU_INLINE:
+		attrs->gnu_inline = 1;
 		skip_attribute_arguments(ctx);
 		break;
 
@@ -1808,12 +2091,13 @@ fe_builtin_parse_named_attribute(
 		apply_assume(ctx, &loc, shown, attrs);
 		break;
 
-	case ATTRIBUTE_IGNORED:
-		skip_attribute_arguments(ctx);
+	case ATTRIBUTE_TARGET:
+		/* A string that would change the code is an error, and every other one has no effect. */
+		apply_target(ctx, &loc, shown);
 		return 0;
 
 	default:
-		zc_error(ctx->diag, &loc, "attribute '%s' is not supported", shown);
+		/* The code does not depend on the attribute. */
 		skip_attribute_arguments(ctx);
 		return 0;
 	}
@@ -2089,6 +2373,217 @@ apply_alias(
 
 	/* Succeeded: the declaration names the symbol of that name. */
 	attrs->alias = text;
+}
+
+/*
+ * Reads target("word,word", ...) and refuses a word that keeps the function
+ * out of the floating-point registers.
+ *
+ * The registers are chosen for a whole unit, so one function cannot be made
+ * without them, and it would use registers that its caller did not save.  In
+ * a unit that is made without them already the word asks for nothing more.
+ * Every other word chooses instructions the code may use, or turns off some
+ * that it never uses, and has no effect.
+ *
+ * Values referenced: [GCC attribute documentation] target, x86 and AArch64
+ * function attributes; [Clang attribute reference] target.
+ */
+static void
+apply_target(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *name)
+{
+	const struct fe_token *token;
+	const char *text;
+	const char *refused;
+	int has_argument;
+	int has_comma;
+
+	/* Without an argument it asks for nothing. */
+	has_argument = is_punct_next(ctx, FE_P_LPAREN);
+	if (has_argument == 0)
+		return;
+
+	fe_advance(&ctx->lexer);
+
+	/* Reads the strings, of which there may be several. */
+	refused = NULL;
+	for (;;) {
+		/* Anything that is not a narrow string has no word to look at. */
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind != FE_T_STRING || token->element_size != 1)
+			break;
+
+		/* Interns the text without its terminating zero, and looks at its words. */
+		text = pp_intern(ctx->pp, (const char *)token->bytes, token->element_count - 1);
+		fe_advance(&ctx->lexer);
+		refused = refused_target_word(ctx, text, refused);
+
+		/* A comma leads to the next string. */
+		has_comma = is_punct_next(ctx, FE_P_COMMA);
+		if (has_comma == 0)
+			break;
+
+		fe_advance(&ctx->lexer);
+	}
+
+	/* Reads up to the parenthesis that closes the arguments. */
+	skip_balanced(ctx, 1);
+
+	/* Nothing in the strings would change the code. */
+	if (refused == NULL)
+		return;
+
+	/* The whole unit keeps out of the registers already. */
+	if ((ctx->module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+		return;
+
+	zc_error(ctx->diag, loc, "attribute '%s(\"%s\")' is not supported; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", name, refused);
+}
+
+/*
+ * Finds the word of one string of a target attribute that keeps the function
+ * out of the floating-point registers: its name, or NULL when there is none.
+ *
+ * refused is what the strings before gave.  The later word wins, and the
+ * words mean what the options of the same names do: on x86_64 no-sse and
+ * no-sse2 are general-regs-only, and sse2 takes any of them back.  On arm64
+ * the modifiers +nofp and +nosimd, alone or after arch= or cpu=, are refused
+ * as they are after -march=.  On i386, where the floating point is that of
+ * the x87, only general-regs-only counts.
+ */
+static const char *
+refused_target_word(
+	struct fe_ctx *ctx,
+	const char *text,
+	const char *refused)
+{
+	const char *word;
+	size_t length;
+	size_t word_length;
+	int is_general;
+	int is_no_sse;
+	int is_no_sse2;
+	int is_sse2;
+	int has_nofp;
+	int has_nosimd;
+
+	/* A target without the choice has no such word. */
+	if ((ctx->target->allowed_features & ZC_FEAT_GENERAL_REGS_ONLY) == 0)
+		return refused;
+
+	/* Looks at each word between the commas. */
+	word = text;
+	for (;;) {
+		length = strcspn(word, ",");
+
+		/* The blanks around a word are not part of it. */
+		word_length = length;
+		while (word_length > 0 && word[0] == ' ') {
+			word++;
+			length--;
+			word_length--;
+		}
+
+		while (word_length > 0 && word[word_length - 1] == ' ')
+			word_length--;
+
+		/* The word that every target with the choice has. */
+		is_general = target_word_is(word, word_length, "general-regs-only");
+		if (is_general != 0)
+			refused = "general-regs-only";
+
+		/* The words of the unit that holds the floating point of x86_64. */
+		if (ctx->target->arch == ZC_ARCH_X86_64) {
+			is_no_sse = target_word_is(word, word_length, "no-sse");
+			if (is_no_sse != 0)
+				refused = "no-sse";
+
+			is_no_sse2 = target_word_is(word, word_length, "no-sse2");
+			if (is_no_sse2 != 0)
+				refused = "no-sse2";
+
+			is_sse2 = target_word_is(word, word_length, "sse2");
+			if (is_sse2 != 0)
+				refused = NULL;
+		}
+
+		/* The modifiers that take the registers away on arm64. */
+		if (ctx->target->arch == ZC_ARCH_ARM64) {
+			has_nofp = target_word_has_modifier(word, word_length, "+nofp");
+			if (has_nofp != 0)
+				refused = "+nofp";
+
+			has_nosimd = target_word_has_modifier(word, word_length, "+nosimd");
+			if (has_nosimd != 0)
+				refused = "+nosimd";
+		}
+
+		/* The string ends with its last word. */
+		if (word[length] == '\0')
+			break;
+
+		word += length + 1;
+	}
+
+	/* Succeeded: the word that is in force at the end of the string. */
+	return refused;
+}
+
+/* Tells whether the length characters at word are name: 1 or 0. */
+static int
+target_word_is(
+	const char *word,
+	size_t length,
+	const char *name)
+{
+	size_t name_length;
+	int different;
+
+	/* A word of another length is another word. */
+	name_length = strlen(name);
+	if (length != name_length)
+		return 0;
+
+	different = strncmp(word, name, length);
+	if (different != 0)
+		return 0;
+
+	/* It is that word. */
+	return 1;
+}
+
+/* Tells whether modifier, which starts with its plus sign, is one of the modifiers in the length characters at word: 1 or 0. */
+static int
+target_word_has_modifier(
+	const char *word,
+	size_t length,
+	const char *modifier)
+{
+	size_t modifier_length;
+	size_t start;
+	size_t end;
+	int is_same;
+
+	/* Compares each part that starts with a plus sign. */
+	modifier_length = strlen(modifier);
+	for (start = 0; start + modifier_length <= length; start++) {
+		if (word[start] != '+')
+			continue;
+
+		/* The part ends before the next plus sign or with the word. */
+		end = start + 1;
+		while (end < length && word[end] != '+')
+			end++;
+
+		is_same = target_word_is(word + start, end - start, modifier);
+		if (is_same != 0)
+			return 1;
+	}
+
+	/* The word has no such modifier. */
+	return 0;
 }
 
 /*

@@ -12,16 +12,22 @@
  * every byte.
  *
  *   Level l is w_l x h_l (x d_l for 3D) texels, w_l = max(1, width >> l)
- *   (the same for h and d).  A row is w_l texels of ps bytes, or
- *   ceil(w_l / 4) blocks of a compressed format, each four texel rows
- *   high, rounded up to a multiple of 64 bytes.  A multisampled image (2D,
- *   one level) has rows of at least P = roundup(width, 2) x S x ps bytes,
- *   the S samples of a pixel side by side, rounded up to 64 bytes in the
- *   same way.  A level's plane
- *   (one slice) is its rows; a level is its planes (a 3D level's d_l
- *   slices one after the other), rounded up to 64 bytes; a layer holds the
+ *   (the same for h and d).  A row is roundup(w_l, 2) x S x ps bytes, the
+ *   S samples of a pixel side by side (a multisampled image is 2D, of one
+ *   level), or ceil(w_l / 4) blocks of a compressed format, each four
+ *   texel rows high.  Rows are not padded any further.  A level's plane
+ *   (one slice) is its rows, rounded up to 64 bytes; a level is its planes
+ *   (a 3D level's d_l slices one after the other); a layer holds the
  *   levels back to back, and the layers are a layer stride apart, the sum
- *   of the levels.  Every level and layer starts 64-byte aligned.
+ *   of the levels.  Every plane, level and layer starts 64-byte aligned.
+ *
+ *   The even number of texels is what the GPU needs of a row it draws
+ *   into: it writes two pixels at a time, and an odd row would put some
+ *   pairs across a 64-byte line.  Every image has it, whatever usage it
+ *   was made with.  The driver draws blits, resolves and clears into
+ *   images that were not made as attachments, and an image shared by two
+ *   processes is laid out by each from its own usage, so the layout must
+ *   not depend on it.
  */
 
 #ifndef GHCI_LAYOUT_H
@@ -40,7 +46,7 @@
 /*
  * What the layout of one image depends on: the bytes of a texel (or of a
  * 4x4 block when block is set), the extent, the levels, the layers and
- * the samples.
+ * the samples (1, 2 or 4).
  */
 struct ghci_layout_image {
 	uint32_t texel_bytes;
@@ -51,7 +57,6 @@ struct ghci_layout_image {
 	uint32_t levels;
 	uint32_t layers;
 	uint32_t samples;
-	uint32_t attachment;
 };
 
 /* Reports the extent of a level of a dimension: max(1, size >> level). */
@@ -72,14 +77,38 @@ ghci_layout_extent(
 }
 
 /*
- * Reports the bytes of one row of a level, rounded up to the alignment;
- * a multisampled image's row holds an even number of pixels, each with
- * its samples.
+ * Reports the ROW_ALIGN_LOG2 of an image's texture descriptors, with which
+ * the texture unit works out the same rows as ghci_layout_row(): an even
+ * number of texels, or 0 for a multisampled image (whose rows it always
+ * makes even) and for a compressed one (whose rows are whole blocks).
  *
- * Values referenced: amaterrace-gpu 288c459 docs/ghci.md (section 12.11,
- * Multisampled images: P_min = roundup(width, 2) x S x ps, the hardware
- * takes row_pitch_bytes as given, roundup(P_min, 64) recommended; section
- * 8.4, the attachment row pitch).
+ * Values referenced: lumiere-gpu 39cdffe0 ghci.md (section 8.3, flags
+ * [4:3]; section 8.5.2, the row bytes of a linear level).
+ */
+static inline uint32_t
+ghci_layout_row_align_log2(
+	const struct ghci_layout_image *image)
+{
+	/* The rows of blocks and of samples are not aligned in texels. */
+	if (image->block)
+		return 0;
+	if (image->samples > 1u)
+		return 0;
+
+	/* Succeeded: rows of two texels. */
+	return 1;
+}
+
+/*
+ * Reports the bytes of one row of a level: an even number of pixels, each
+ * with its samples, or whole blocks.
+ *
+ * Values referenced: lumiere-gpu 39cdffe0 ghci.md (section 8.4, Strict
+ * Linear Layout & Row Pitch; section 8.5.2, the row bytes of a linear
+ * level; section 12.11, Multisampled images) and 7ad94ef2 ghci-1.1.md
+ * (section 8.4: an attachment's row_pitch_bytes is at least
+ * roundup(width, 2) x S x ps and a multiple of min(64, 2 x S x ps), and an
+ * image the driver's own clears, copies and blits draw into keeps that).
  */
 static inline uint32_t
 ghci_layout_row(
@@ -89,18 +118,14 @@ ghci_layout_row(
 	uint32_t width;
 	uint32_t bytes;
 
-	/* Whole 4x4 blocks of a compressed format, a multisampled image's pixels with their samples, an attachment's even-texel row, or texels. */
+	/* Whole 4x4 blocks of a compressed format, or an even number of pixels with their samples. */
 	width = ghci_layout_extent(image->width, level);
 	if (image->block)
 		bytes = (width + 3u) / 4u * image->texel_bytes;
-	else if (image->samples > 1u)
-		bytes = (width + 1u) / 2u * 2u * image->samples * image->texel_bytes;
-	else if (image->attachment)
-		bytes = (width + 1u) / 2u * 2u * image->texel_bytes;
 	else
-		bytes = width * image->texel_bytes;
+		bytes = (width + 1u) / 2u * 2u * image->samples * image->texel_bytes;
 
-	/* Succeeded: linear rows are packed in texels (atg_tu ROW_ALIGN_LOG2 == 0). */
+	/* Succeeded: the row. */
 	return bytes;
 }
 

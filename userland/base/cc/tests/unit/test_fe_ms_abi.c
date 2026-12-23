@@ -411,7 +411,9 @@ test_redeclaration(void)
 }
 
 /*
- * Checks the GNU attributes in the standard attribute syntax: they are not read, and the unit says so.
+ * Checks the GNU attributes in the standard attribute syntax: they are not
+ * read, so ms_abi, which would change the calls, is an error, and sysv_abi,
+ * the convention the function has already, is a warning.
  */
 static void
 test_standard_syntax(void)
@@ -428,11 +430,11 @@ test_standard_syntax(void)
 	unit.pp_options.standard = PP_STD_C23;
 	fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
 	fe_test_parse(&unit);
-	CHECK_U64(fe_test_error_count(&unit), 0);
-	CHECK_U64(unit.diag.warning_count, 2);
-	CHECK_I64(fe_test_diag_contains(&unit, "attribute 'gnu::ms_abi' is ignored"), 1);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	CHECK_U64(unit.diag.warning_count, 1);
+	CHECK_I64(fe_test_diag_contains(&unit, "attribute 'gnu::ms_abi' is not supported"), 1);
 	CHECK_I64(fe_test_diag_contains(&unit, "attribute '__gnu__::__sysv_abi__' is ignored"), 1);
-	CHECK_STR(fe_test_type_of(&unit, "f"), "function(int) returning int");
+	CHECK_STR(fe_test_type_of(&unit, "g"), "function(int) returning int");
 	fe_test_close(&unit);
 }
 

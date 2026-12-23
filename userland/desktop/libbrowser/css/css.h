@@ -2342,6 +2342,7 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_SIBLINGS	DOM_RESTYLE_SIBLINGS
 #define CSS_RESTYLE_ALL		DOM_RESTYLE_ALL
 #define CSS_RESTYLE_SELF	DOM_RESTYLE_SELF
+#define CSS_RESTYLE_MARKED	DOM_RESTYLE_MARKED
 /* With the others: the attribute is one an attr() of a sheet reads, so the boxes generated from it are made again. */
 #define CSS_RESTYLE_LAYOUT	DOM_RESTYLE_LAYOUT
 /* With the others: drop the kept styles for good (an element that left the document) instead of keeping them to compare with the new ones. */
@@ -2350,6 +2351,8 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_RETIRE_ALL	0x20U
 /* With SELF: the element changes only because its animations or transitions moved. */
 #define CSS_RESTYLE_TICK	0x80U
+/* The states of the user's doings (DOM_USER_*) the engine's sheets name. */
+unsigned css_engine_user_states(struct css_engine *engine);
 unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 void css_engine_invalidate(struct css_engine *engine, struct dom_element *element, unsigned scope);
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
