@@ -2669,17 +2669,15 @@ cascade_font_shown(
 }
 
 /*
- * Shows an element that a transition of overlay keeps in the top layer as the user agent's sheet shows one there: above the page
- * (the z-index the sheet gives the top layer), and a modal dialog fixed in the viewport, with the offsets and the overflow of one,
- * where the author's style left the dialog's own.
+ * Shows an element that a transition of overlay keeps in the top layer as the user agent's sheet shows one there: a modal dialog
+ * fixed in the viewport, with the offsets and the overflow of one, where the author's style left the dialog's own.  (The layout
+ * stacks it above the page for its overlay.)
  */
 static void
 cascade_top_layer_held(
 	const struct dom_element *element,
 	struct css_style *style)
 {
-	style->z_index = INT_MAX;
-	style->z_index_auto = 0;
 	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIALOG) || style->position != CSS_POSITION_ABSOLUTE)
 		return;
 	style->position = CSS_POSITION_FIXED;
