@@ -82,6 +82,7 @@
 
 #include "browser-main.h"
 #include "shell/shell.h"
+#include "shell/log.h"
 #include "stats-line.h"
 #include "../libbrowser/base/os-error.h"
 
@@ -698,6 +699,8 @@ main_open(
 	struct browser_callbacks callbacks;
 	struct browser_view_options view_options;
 	int error;
+	char location_room[SHELL_LOG_URL_ROOM];
+	const char *location_said;
 
 	/* Every headless mode needs a page. */
 	memset(page, 0, sizeof(*page));
@@ -800,8 +803,10 @@ main_open(
 	/* The page, running its scripts (a load that failed was said by the callback). */
 	error = browser_view_load(page->view, options->shell.start);
 	if (error != 0) {
-		if (!page->failed)
-			fprintf(stderr, "browser: cannot load %s: %s\n", options->shell.start, wb_os_error_text(error));
+		if (!page->failed) {
+			location_said = shell_log_origin(location_room, options->shell.start);
+			fprintf(stderr, "browser: cannot load %s: %s\n", location_said, wb_os_error_text(error));
+		}
 		main_close(page);
 		return 1;
 	}
@@ -1244,6 +1249,8 @@ main_loaded(
 {
 	struct main_page *page;
 	const char *location;
+	char location_room[SHELL_LOG_URL_ROOM];
+	const char *said;
 
 	UNUSED_PARAMETER(view);
 
@@ -1264,7 +1271,8 @@ main_loaded(
 	location = url;
 	if (location == NULL || location[0] == '\0')
 		location = page->options->shell.start;
-	fprintf(stderr, "browser: cannot load %s: %s", location, wb_os_error_text(error));
+	said = shell_log_origin(location_room, location);
+	fprintf(stderr, "browser: cannot load %s: %s", said, wb_os_error_text(error));
 	if (reason[0] != '\0')
 		fprintf(stderr, " (%s)", reason);
 	fputc('\n', stderr);
