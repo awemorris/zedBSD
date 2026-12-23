@@ -264,6 +264,7 @@ expand_name(
 	size_t before;
 	int automatic;
 	int appended;
+	int in_shell;
 
 	/* The automatic variables. */
 	automatic = expand_automatic(context, name, length, out);
@@ -298,6 +299,14 @@ expand_name(
 		/* A space before the target's own text, when both have something. */
 		if (appended && variable->value[0] != '\0')
 			buffer_add_char(out, ' ');
+	}
+
+	/* One that $(shell) needs in its environment to be expanded itself has the value make was started with. */
+	in_shell = variable_in_shell_environment();
+	if (variable->expanding && in_shell) {
+		if (variable->environment != NULL)
+			buffer_add_string(out, variable->environment);
+		return;
 	}
 
 	/* A recursive one is expanded now, unless it is already being expanded. */
@@ -346,9 +355,19 @@ expand_variable_value(
 	struct variable *variable,
 	struct buffer *out)
 {
+	int in_shell;
+
 	/* A simple variable's value is ready. */
 	if (variable->flavor == FLAVOR_SIMPLE) {
 		buffer_add_string(out, variable->value);
+		return;
+	}
+
+	/* One that $(shell) needs in its environment to be expanded itself has the value make was started with. */
+	in_shell = variable_in_shell_environment();
+	if (variable->expanding && in_shell) {
+		if (variable->environment != NULL)
+			buffer_add_string(out, variable->environment);
 		return;
 	}
 

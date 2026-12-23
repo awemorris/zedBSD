@@ -130,6 +130,8 @@ struct paint_glyph {
 /*
  * One display item.
  *
+ * A field added here is added to the comparison of items too (compare.c).
+ *
  * A rectangle is filled with a color, its edges covering the pixels they
  * cross in proportion.  A text item draws its glyphs from x along baseline
  * y; a vertical item uses x as its physical baseline and advances down from
@@ -277,6 +279,64 @@ struct paint_frame_slot {
 	unsigned changed;
 };
 
+/* The place of a turn inside a group, where a list cannot be cut (struct paint_cut.first). */
+#define PAINT_CUT_NONE	SIZE_MAX
+
+/* A place a list may be cut at: the index of the first item painted from there (PAINT_CUT_NONE: inside a group), and the pin there. */
+struct paint_cut {
+	size_t first;
+	uint32_t pin;
+};
+
+/*
+ * Where a list may be cut between the turns of its tree's painting order,
+ * so that the turns of one stacking context can be painted again alone
+ * (paint_regions_make).  In the list's arena; read and written only by the
+ * thread that paints the page.
+ */
+struct paint_cuts {
+	/* The painting order it was made of (layout_tree.stack_serial), and its turns. */
+	uint64_t serial;
+	size_t count;
+	/* Each turn's place, the place before the normal flow, and the place after the last turn above the flow. */
+	struct paint_cut *turns;
+	struct paint_cut flow;
+	struct paint_cut end;
+	/* The items paint_build made (the focus ring, the caret and the scroller's place are added after). */
+	size_t built;
+	/* The box that gave the canvas its background (NULL: none). */
+	const struct layout_box *canvas_box;
+	/* Whether the list has a video's layer or a frame that may show one. */
+	int layers;
+	/* Whether the list has items after those built (paint_scene_make sets it: the scene's items may be gone when it is asked). */
+	int tail;
+};
+
+/*
+ * A run of a list painted again alone, the turns of one stacking context
+ * (paint_regions_make).  Kept by the scenes whose items point into it
+ * (refs, changed atomically: a scene is let go on the drawing thread too).
+ */
+struct paint_region {
+	unsigned refs;
+	/* The glyphs, the gradients and the copies of the image records its items point at. */
+	struct wb_arena arena;
+	/* As many items as the run has in the list. */
+	struct wb_vector items;
+	/* The pixels its pictures show (struct img_hold *). */
+	struct wb_vector holds;
+	/* The run's first item, in the indices of the page's list. */
+	size_t at;
+	/* The turns it paints, and where each starts in its items (PAINT_CUT_NONE: inside a group). */
+	size_t first_turn;
+	size_t turn_count;
+	size_t *turns;
+	/* Whether it has backdrops or blending groups (which read what is drawn around them). */
+	int backdrops;
+	/* The bytes of its arena and items counted as the process's list memory. */
+	size_t stats_bytes;
+};
+
 /*
  * A display list: the items in painting order, the arena their glyphs
  * live in, the color under everything and the size of the document.
@@ -289,6 +349,8 @@ struct paint_list {
 	layout_unit height;
 	/* Whether the document gave the canvas a color of its own (the root's or the body's background). */
 	int canvas_set;
+	/* Whether a box painted is clipped by the shape of an element elsewhere (clip-path: url()), which a change to that element moves. */
+	int url_clips;
 	/* The documents of <iframe> elements painted into the items: each laid out tree and its list, which the items point into (struct paint_frame *). */
 	struct wb_vector frames;
 	/* Where each of them was painted into the items, in the items' order (struct paint_frame_slot). */
@@ -311,6 +373,8 @@ struct paint_list {
 	uint64_t lineage;
 	const struct paint_scene_live *live;
 	size_t live_count;
+	/* Where runs of it may be painted again alone (in the arena; NULL: it is painted again whole). */
+	struct paint_cuts *cuts;
 };
 
 /* One frame's document painted into a list: kept as long as the list is. */
@@ -364,9 +428,9 @@ struct paint_scene {
 	/* Whether its list has frame items (PAINT_FRAME) for a drawing to resolve. */
 	int framed;
 	/*
-	 * Whether it was made of another with its frames painted anew, the maps of some groups given again, or both
-	 * (paint_scene_reframe): its items are not as many as its base's (the scene made of the list), and the scenes renewed
-	 * from it share it in place of that one.
+	 * Whether it was made of another with its frames painted anew, the maps of some groups given again, runs of its
+	 * list painted again, or more than one of these (paint_scene_reframe): its items are not those of its base (the
+	 * scene made of the list), and the scenes renewed from it share it in place of that one.
 	 */
 	int reframed;
 	/* How many scenes made of others so lead from its base to it (0: made of a list). */
@@ -390,6 +454,12 @@ struct paint_scene {
 	 */
 	struct paint_item *spare;
 	size_t count;
+	/*
+	 * The runs painted again that its items point into (struct paint_region *, held): those of the scene it was made
+	 * of that its own items still use, and those painted for it, which start at repainted.
+	 */
+	struct wb_vector regions;
+	size_t repainted;
 };
 
 /*
@@ -600,12 +670,44 @@ void paint_snapshot_release(struct paint_snapshot *snapshot);
 int paint_build(struct paint_list *list, const struct layout_tree *tree);
 void paint_release(struct paint_list *list);
 void paint_list_init(struct paint_list *list);
+/*
+ * Paints again the runs of the stacking contexts around some boxes of the list's tree, each into a region pushed to
+ * regions (struct paint_region *, initialized by the caller).  Reports 0, EAGAIN (the page is painted whole) or ENOMEM;
+ * regions is left empty when it fails.
+ */
+int paint_regions_make(const struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, size_t count, struct wb_vector *regions);
+/* Takes the places of the turns inside regions that a scene now shows. */
+void paint_regions_settle(const struct paint_list *list, const struct wb_vector *regions);
+/* Lets go of a region (NULL is nothing); the last holder frees it. */
+void paint_region_release(struct paint_region *region);
 int paint_scene_make(struct paint_list *list, const struct text_system *text, struct paint_scene **out);
 int paint_scene_renew(const struct paint_scene *old, const struct text_system *text, struct paint_scene **out);
-int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames, const struct layout_box *const *boxes, size_t box_count, struct paint_scene **out);
+int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames,
+    const struct layout_box *const *boxes, size_t box_count, const struct wb_vector *regions, struct paint_scene **out);
+/*
+ * The list a scene and those it was made of were first made of: its cuts and slots are those of the page's list.  Its
+ * items may be gone (items.count 0) when no one draws that scene any longer: ask only for the cuts and the slots.
+ */
+const struct paint_list *paint_scene_root(const struct paint_scene *scene);
 int paint_list_remap(struct paint_list *list, const struct layout_box *const *boxes, size_t count);
 size_t paint_frame_count(const struct paint_frame_slot *slot, const struct paint_frame *frame);
 int paint_frame_items(struct wb_vector *items, const struct paint_frame_slot *slot, const struct paint_frame *frame);
+/* Whether the runs of a list's items hold its items: from the first to the last without a gap, and each item of a run that may be passed over within its rows. */
+int paint_spans_hold(const struct paint_list *list);
+/*
+ * Names the first thing a scene made again differs in from the page painted whole, the item's index in *at (SIZE_MAX:
+ * not an item), or NULL when they draw the same.  *grown counts the groups let through with a larger rectangle than the
+ * whole painting gives (a map given again grows a group around it and never shrinks it).
+ */
+const char *paint_scene_differs(const struct paint_scene *scene, const struct paint_list *whole, size_t *at, size_t *grown);
+
+/* The comparison of lists (compare.c). */
+/* Names the first field two items differ in, or NULL when they draw the same.  same_tree: both were painted of one layout tree (the boxes they name are compared too). */
+const char *paint_items_differ(const struct paint_item *first, const struct paint_item *second, int same_tree);
+/* Names the first thing two lists differ in apart from their items, or NULL. */
+const char *paint_heads_differ(const struct paint_list *first, const struct paint_list *second);
+/* Whether an item draws nothing and opens nothing (a rectangle or a picture of no size): a region is filled up with them. */
+int paint_item_empty(const struct paint_item *item);
 int paint_scene_damage(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
 void paint_scene_retain(struct paint_scene *scene);
 void paint_scene_release(struct paint_scene *scene);

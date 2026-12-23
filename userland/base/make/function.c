@@ -1424,6 +1424,7 @@ run_call(
 	struct expansion inner;
 	struct variable *variable;
 	char *name;
+	char *value;
 	char number[32];
 	size_t index;
 
@@ -1447,13 +1448,15 @@ run_call(
 		}
 	}
 
-	/* The value, expanded in that scope when it is recursive. */
+	/* The value, expanded in that scope when it is recursive: a copy, as it may assign to its own variable. */
 	inner = *context;
 	inner.scope = &scope;
 	if (variable->flavor == FLAVOR_SIMPLE) {
 		buffer_add_string(out, variable->value);
 	} else {
-		expand_into(&inner, variable->value, strlen(variable->value), out);
+		value = make_strdup(variable->value);
+		expand_into(&inner, value, strlen(value), out);
+		free(value);
 	}
 
 	/* The parameters are gone after the call. */

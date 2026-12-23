@@ -297,7 +297,16 @@ static const char *const stats_names[] = {
 	"gpu.damage.full.canvas.count",
 	"gpu.damage.full.scroll.count",
 	"gpu.damage.full.skipped.count",
-	"gpu.damage.full.memory.count"
+	"gpu.damage.full.memory.count",
+	"paint.region.count",
+	"paint.region.items",
+	"paint.region.us",
+	"paint.region.refused.count",
+	"paint.reframe.count",
+	"paint.reframe.copy.us",
+	"paint.reframe.spans.us",
+	"paint.reframe.free.us",
+	"paint.reframe.bytes"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");
