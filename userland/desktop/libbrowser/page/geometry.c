@@ -3018,6 +3018,8 @@ geometry_child_lend(
 		layout_release(&lease->own);
 		return status;
 	}
+	/* A hit test in it clips to a clip-path's url() as a painted frame's tree does (frame_tree). */
+	lease->own.clip_lookup = page_svg_clip_shape;
 	lease->tree = &lease->own;
 
 	/* The page keeps it, unless a reader holds the one kept, or the document is of another heap (the page cannot keep it alive). */
