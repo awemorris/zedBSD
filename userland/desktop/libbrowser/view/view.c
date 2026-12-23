@@ -1003,6 +1003,9 @@ view_before_unload(
 	/* Nor is a push or a history.go() then: the step away under way wins. */
 	(void)bind_take_history_pushed(page->window);
 	(void)bind_take_history_go(page->window);
+
+	/* A push then dropped no step, so the document learns the entries around it again. */
+	view_history_give(view, page, VIEW_STEP_KEEP, view->history_index);
 }
 
 /* Ends a view: its objects on the caller's GPU, a load under way, the page, the history and the loader, in that order. */
@@ -6988,6 +6991,14 @@ view_show_page(
 		view_fullscreen_left(view);
 	view_clipboard_abandon(&view->clipboard, view, view->page, &view->callbacks);
 
+	/* A new step leaves the document shown at its current entry: the entries after it go, and from the step's count. */
+	if (step == VIEW_STEP_NEW && view->page != NULL && view->history_count != 0) {
+		error = bind_window_history_leave(view->page->window);
+		if (error != 0 && view->callbacks.script_error != NULL)
+			view->callbacks.script_error(view->callbacks.context, view, error);
+		(void)view_history_take(view);
+	}
+
 	/*
 	 * The new page replaces the old one (kept for Back and Forward, unless it
 	 * is the same step loaded again or the step it replaces), from its top,
@@ -10676,12 +10687,16 @@ view_history_give(
 {
 	uint32_t before;
 	uint32_t after;
+	uint32_t kept;
 	size_t end;
 	size_t start;
 	size_t index;
+	int leaving;
 
 	/* A document at a step keeps the steps on both sides; a new one goes after the one shown and drops those past it. */
+	leaving = 0;
 	if (step == VIEW_STEP_NEW || history_index >= view->history_count) {
+		leaving = 1;
 		end = 0;
 		if (view->history_count != 0)
 			end = view->history_index + 1U;
@@ -10695,6 +10710,16 @@ view_history_give(
 	before = 0;
 	for (index = 0; index < end; index++)
 		before += view->history_entries[index];
+
+	/* A new step leaves the document shown at its current entry: the entries after it are not counted. */
+	if (leaving && view->page != NULL && view->history_index < view->history_count) {
+		kept = bind_window_history_kept(view->page->window);
+		if (kept != 0) {
+			before -= view->history_entries[view->history_index];
+			before += kept;
+		}
+	}
+
 	after = 0;
 	for (index = start; index < view->history_count; index++)
 		after += view->history_entries[index];

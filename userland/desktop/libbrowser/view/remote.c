@@ -1735,7 +1735,7 @@ view_remotes_deliver(
 			if (up->op == BIND_REMOTE_HISTORY_RECORD)
 				error = bind_joint_record_frame(window, element, up->a, up->b);
 			else if (up->op == BIND_REMOTE_HISTORY_GO)
-				error = bind_joint_go_own(window, up->delta);
+				error = bind_joint_go_own(window, up->delta, up->b != 0U);
 			break;
 		case REMOTE_UP_OPEN:
 			if (window != NULL)

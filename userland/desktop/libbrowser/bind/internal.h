@@ -1197,7 +1197,7 @@ void bind_session_release(struct bind_session *session);
 int bind_session_attach(struct bind_window *window, struct bind_session *session);
 int bind_joint_record_frame(struct bind_window *top, struct dom_element *element, uint32_t prev, uint32_t key);
 int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
-int bind_joint_go_own(struct bind_window *top, int32_t delta);
+int bind_joint_go_own(struct bind_window *top, int32_t delta, int held);
 void bind_session_drop_pending(struct dom_element *element);
 void bind_session_ask(struct dom_element *element, int replace);
 int bind_session_pending(const struct dom_element *element);
