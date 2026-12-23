@@ -24,13 +24,16 @@
  * it turns out to be out of date, and what was made that way is removed
  * at the end.
  *
- * With -j several recipes run at once.  The goal's graph is walked again
- * each time a recipe ends: a walk starts the recipe of every target
- * whose prerequisites are done while a job is free, and a target whose
+ * With -j several recipes run at once.  The graphs of the goals are
+ * walked together, in the order of the goals, and again each time a
+ * recipe ends: a walk starts the recipe of every target whose
+ * prerequisites are done while a job is free, and a target whose
  * prerequisites or recipe are still running is pending until a later
  * walk finds them done.  A walk stops at the first target that needs a
  * job when none is free, so that with one job the targets are looked at
  * in the same order, and at the same moments, as a serial make does.
+ * With more jobs the recipes of several goals run at once, so what must
+ * be made in an order that no rule states needs separate runs of make.
  */
 
 #include "make.h"
@@ -66,6 +69,13 @@ static size_t made_intermediate_count;
 static struct variable_set *no_variables;
 
 /*
+ * Set when a recipe that ran as a job fails without -k: no other recipe is
+ * to be started.  It is never cleared, since make ends after such a
+ * failure.
+ */
+static int recipe_stops_make;
+
+/*
  * A set of names, for the lists of prerequisites that hold each name once.
  * It has twice as many slots as names may come, so that each is found in a
  * few steps however many they are.  It only points to the names, and lives
@@ -76,6 +86,9 @@ struct name_set {
 	size_t count;			/* how many slots there are, a power of two */
 };
 
+static int walk_goals(struct goal *goals, size_t count, int report);
+static int goals_left(const struct goal *goals, size_t count, size_t first);
+static void report_goal(const struct goal *goal);
 static int update_target(struct target *target, const struct variable_scope *scope, const char *parent);
 static void first_visit(struct target *target, const struct variable_scope *scope);
 static int update_double_colon(struct target *target);
@@ -103,70 +116,71 @@ static int touch_target(struct target *target);
 static const char *file_of(const struct target *target);
 
 /*
- * Brings a goal up to date; returns 0, or 1 when it could not be made.
- * With report set, says so when there was nothing to do.
+ * Brings goals up to date; returns 0, or 1 when any could not be made.
+ * The goals are made at the same time as far as jobs are free, and one
+ * after another when only one recipe may run.  With -k the others are
+ * still made after one fails; without it the recipes that are running are
+ * waited for and no other is started.  With report set, says of each goal
+ * for which nothing was run that there was nothing to do.
  */
 int
-update_goal(
-	struct target *goal,
+update_goals(
+	struct goal *goals,
+	size_t count,
 	int report)
 {
 	size_t running;
-	size_t started;
 	int failed;
-	int present;
+	int any_failed;
+	int left;
 
-	/* What was started for the goals before this one does not count. */
-	started = make_commands_started;
-
-	/* Walks the goal in the global scope, again each time a recipe ends. */
+	/* Walks the goals, again each time a recipe ends, until each is done or a failure stops make. */
+	any_failed = 0;
 	for (;;) {
-		failed = update_target(goal, &make_global_scope, NULL);
-		if (failed != UPDATE_PENDING)
+		/* As far as each of them can go now. */
+		failed = walk_goals(goals, count, report);
+		if (failed)
+			any_failed = 1;
+
+		/* Without -k nothing is walked after a failure. */
+		if (any_failed && !make_options.keep_going)
 			break;
+
+		/* Every goal is done. */
+		left = goals_left(goals, count, 0);
+		if (!left)
+			break;
+
+		/* A recipe that ends may free a job, or what a goal waits for. */
 		job_wait();
+
+		/* One that failed without -k stops make before a walk could start more. */
+		if (recipe_stops_make) {
+			any_failed = 1;
+			break;
+		}
 	}
 
-	/* A failure lets the recipes that are running finish, as GNU make does. */
+	/* Without -k a failure lets the recipes that are running finish, as GNU make does, and says so. */
 	running = job_running();
-	if (failed && running > 0) {
-		if (!make_options.keep_going) {
-			fflush(stdout);
-			fprintf(stderr,
-				"%s: *** Waiting for unfinished jobs....\n",
-				make_program());
-		}
-
-		/* Waits until none is running. */
-		while (running > 0) {
-			job_wait();
-			running = job_running();
-		}
-	}
-
-	/* The goal could not be made. */
-	if (failed) {
-		if (make_options.keep_going)
-			make_message("Target '%s' not remade because of errors.", goal->name);
-		return 1;
-	}
-
-	/* Nothing was run: say why, as GNU make does, unless silent or asked a question. */
-	if (report &&
-	    make_commands_started == started &&
-	    !make_options.silent &&
-	    !make_options.question) {
-		present = target_has_recipe(goal);
+	if (any_failed && !make_options.keep_going && running > 0) {
 		fflush(stdout);
-		if (goal->phony || !present) {
-			printf("%s: Nothing to be done for '%s'.\n", make_program(), goal->name);
-		} else {
-			printf("%s: '%s' is up to date.\n", make_program(), goal->name);
-		}
+		fprintf(stderr,
+			"%s: *** Waiting for unfinished jobs....\n",
+			make_program());
 	}
 
-	/* Succeeded. */
-	return 0;
+	/* Waits until none is running. */
+	while (running > 0) {
+		job_wait();
+		running = job_running();
+	}
+
+	/* A token taken for a recipe that did not come goes back for other makes. */
+	job_server_finish();
+
+	/* Succeeded: 0, or 1 when any goal could not be made. */
+	return any_failed;
 }
 
 /*
@@ -185,6 +199,10 @@ update_recipe_done(
 	target->failed = failed;
 	target->state = TARGET_DONE;
 	group_follow(target, TARGET_DONE, failed);
+
+	/* Without -k a recipe that failed stops make: nothing more is started. */
+	if (failed && !make_options.keep_going)
+		recipe_stops_make = 1;
 }
 
 /*
@@ -265,6 +283,123 @@ update_time_of(
 	target->exists = 1;
 	target->seconds = (long long)status.st_mtim.tv_sec;
 	target->nanoseconds = (long)status.st_mtim.tv_nsec;
+}
+
+/*
+ * Walks each goal that is not done, in order, in the global scope and as
+ * far as it can go now.  The walk ends at a goal that waits while no job
+ * is free.  Returns 1 when a goal failed in this walk, else 0.
+ */
+static int
+walk_goals(
+	struct goal *goals,
+	size_t count,
+	int report)
+{
+	struct goal *goal;
+	size_t before;
+	size_t index;
+	int result;
+	int any_failed;
+	int slot;
+	int left;
+
+	/* Each goal in turn. */
+	any_failed = 0;
+	for (index = 0; index < count; index++) {
+		goal = &goals[index];
+		if (goal->done)
+			continue;
+
+		/* As far as it can go, counting the commands started for it alone. */
+		before = make_commands_started;
+		result = update_target(goal->target, &make_global_scope, NULL);
+		goal->started += make_commands_started - before;
+
+		/* One that waits. */
+		if (result == UPDATE_PENDING) {
+			/* With a free job the next goal is walked too. */
+			slot = job_slot_free();
+			if (slot)
+				continue;
+
+			/* Without one the walk looks no further, as a serial make would not. */
+			left = goals_left(goals, count, index + 1U);
+			if (left)
+				job_want_slot();
+
+			/* The walk ends here. */
+			break;
+		}
+
+		/* It is done, made or not. */
+		goal->done = 1;
+		if (!result) {
+			if (report)
+				report_goal(goal);
+
+			/* Made: the next one. */
+			continue;
+		}
+
+		/* One that failed stops the walk, unless -k. */
+		any_failed = 1;
+		if (!make_options.keep_going)
+			break;
+
+		/* With -k it is said, and the others are still made. */
+		make_message("Target '%s' not remade because of errors.", goal->target->name);
+	}
+
+	/* Reports whether a goal failed. */
+	return any_failed;
+}
+
+/* Reports whether a goal from the first one on is not done. */
+static int
+goals_left(
+	const struct goal *goals,
+	size_t count,
+	size_t first)
+{
+	size_t index;
+
+	/* Each one from there. */
+	for (index = first; index < count; index++) {
+		if (!goals[index].done)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Says why nothing was run for a goal that is up to date, as GNU make
+ * does, unless silent or asked a question.
+ */
+static void
+report_goal(
+	const struct goal *goal)
+{
+	const struct target *target;
+	int present;
+
+	/* Something was run for it, or nothing is to be said. */
+	if (goal->started > 0 || make_options.silent || make_options.question)
+		return;
+
+	/* A phony target, or one without a recipe, has no file to be up to date. */
+	target = goal->target;
+	present = target_has_recipe(target);
+	if (target->phony || !present) {
+		printf("%s: Nothing to be done for '%s'.\n", make_program(), target->name);
+	} else {
+		printf("%s: '%s' is up to date.\n", make_program(), target->name);
+	}
+
+	/* Goes out now, before what the recipes of other goals that are running write. */
+	fflush(stdout);
 }
 
 /*
@@ -892,14 +1027,16 @@ is_newer(
 }
 
 /*
- * Reports a target that nothing can make; ends make unless -k.  Returns
- * 1 (the target failed).
+ * Reports a target that nothing can make; ends make unless -k or recipes
+ * are running, which it then lets finish.  Returns 1 (the target failed).
  */
 static int
 no_rule(
 	struct target *target,
 	const char *parent)
 {
+	size_t running;
+
 	/* With -k the message has no Stop, and make goes on. */
 	if (make_options.keep_going) {
 		fflush(stdout);
@@ -913,7 +1050,22 @@ no_rule(
 		return 1;
 	}
 
-	/* Otherwise make stops. */
+	/* While recipes run, make says it stops and fails the target, so that they are waited for. */
+	running = job_running();
+	if (running > 0) {
+		fflush(stdout);
+		if (parent != NULL) {
+			fprintf(stderr, "%s: *** No rule to make target '%s', needed by '%s'.  Stop.\n", make_program(), target->name, parent);
+		} else {
+			fprintf(stderr, "%s: *** No rule to make target '%s'.  Stop.\n", make_program(), target->name);
+		}
+
+		/* Reports the failure. */
+		return 1;
+	}
+
+	/* Otherwise make stops, after the tokens it holds go back to the jobserver. */
+	job_server_finish();
 	if (parent != NULL)
 		make_fatal("No rule to make target '%s', needed by '%s'", target->name, parent);
 	make_fatal("No rule to make target '%s'", target->name);

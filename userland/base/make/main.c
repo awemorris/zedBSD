@@ -1708,6 +1708,7 @@ remake_one(
 	int missing)
 {
 	struct target *target;
+	struct goal goal;
 	long long seconds;
 	long nanoseconds;
 	int existed;
@@ -1743,7 +1744,9 @@ remake_one(
 	existed = target->exists;
 	seconds = target->seconds;
 	nanoseconds = target->nanoseconds;
-	failed = update_goal(target, 0);
+	memset(&goal, 0, sizeof(goal));
+	goal.target = target;
+	failed = update_goals(&goal, 1, 0);
 	if (failed)
 		exit(2);
 	update_time_of(target);
@@ -1825,7 +1828,9 @@ static int
 make_goals(
 	const struct request *request)
 {
-	struct target *goal;
+	struct goal *goals;
+	struct goal single;
+	struct target *target;
 	const char *name;
 	const char *cursor;
 	const char *word;
@@ -1834,31 +1839,27 @@ make_goals(
 	size_t index;
 	size_t read;
 	int failed;
-	int any_failed;
 	int different;
 
-	/* The command line's goals, in order. */
-	any_failed = 0;
+	/* The command line's goals, in order, made together. */
 	if (request->goal_count > 0) {
+		/* One entry for each goal. */
+		goals = make_malloc(request->goal_count * sizeof(*goals));
+		memset(goals, 0, request->goal_count * sizeof(*goals));
+
 		/* The file of a goal stays, also when a chain of implicit rules for another goal makes it. */
 		for (index = 0; index < request->goal_count; index++) {
-			goal = target_enter(request->goals[index]);
-			goal->kept = 1;
+			target = target_enter(request->goals[index]);
+			target->kept = 1;
+			goals[index].target = target;
 		}
 
-		/* Each goal. */
-		for (index = 0; index < request->goal_count; index++) {
-			goal = target_enter(request->goals[index]);
-			failed = update_goal(goal, 1);
-			if (!failed)
-				continue;
-			any_failed = 1;
-			if (!make_options.keep_going)
-				break;
-		}
+		/* Makes them, at the same time as far as jobs are free. */
+		failed = update_goals(goals, request->goal_count, 1);
+		free(goals);
 
 		/* Reports whether any goal failed. */
-		return any_failed;
+		return failed;
 	}
 
 	/* The first target, unless .DEFAULT_GOAL has another name now. */
@@ -1892,7 +1893,8 @@ make_goals(
 	}
 
 	/* Succeeded or not: the one goal. */
-	goal = target_enter(name);
-	failed = update_goal(goal, 1);
+	memset(&single, 0, sizeof(single));
+	single.target = target_enter(name);
+	failed = update_goals(&single, 1, 1);
 	return failed;
 }
