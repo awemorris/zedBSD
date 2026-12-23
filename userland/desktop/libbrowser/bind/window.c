@@ -2570,6 +2570,9 @@ bind_window_install(
 	int index;
 	int error;
 
+	/* The interfaces' prototypes take values made later, so the realm has their maker first. */
+	bind_surface_begin(window->realm);
+
 	/* The interfaces, parents first. */
 	for (index = 0; index < BIND_INTERFACES; index++) {
 		error = window_make_interface(window, index, constructors);

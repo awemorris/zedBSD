@@ -30,8 +30,10 @@
  */
 
 #include "bind/internal.h"
+#include "base/thread.h"
 #include "css/css.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +41,25 @@
 
 /* The longest property name the accessors are made for, with its terminator. */
 #define STYLE_NAME_MAX		64U
+
+/* Room for every accessor of CSSStyleDeclaration's prototype (each property under its one to three names). */
+#define STYLE_ACCESSOR_MAX	2048U
+
+_Static_assert(BIND_LAZY_STYLE + STYLE_ACCESSOR_MAX <= BIND_LAZY_HANDLER, "the style accessors' numbers stay below the handlers'");
+
+/* How an accessor's name is written from its property's. */
+enum style_name_form {
+	STYLE_NAME_CSS,
+	STYLE_NAME_CAMEL,
+	STYLE_NAME_WEBKIT,
+	STYLE_NAME_FLOAT
+};
+
+/* One accessor of CSSStyleDeclaration's prototype: the property's CSS name and the form of the accessor's name. */
+struct style_accessor_entry {
+	const char *css;
+	uint8_t form;
+};
 
 /*
  * What a window remembers of the style engine's answers about declarations:
@@ -315,9 +336,13 @@ static int style_set_shorthand(struct vm_realm *realm, struct style_list *list, 
 static int style_property_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
 static int style_standard_name(struct wb_units *name);
 static int style_name_settable(const struct vm_string *name);
-static int style_accessor(struct bind_window *window, const char *name, struct vm_string *property);
+static int style_accessor(struct vm_realm *realm, const char *name, struct vm_string *property, vm_value *value);
+static int style_accessor_key(struct vm_heap *heap, void *context, uint32_t index, vm_value *key);
+static void style_accessor_name(const struct style_accessor_entry *entry, char out[STYLE_NAME_MAX]);
+static void style_accessors_make(void *argument);
+static void style_accessors_add(const char *css);
+static void style_accessor_add(const char *css, enum style_name_form form);
 static int style_engine_knows(const char *name);
-static int style_install_name(struct bind_window *window, const char *name);
 static void style_camel_case(const char *name, int capital, char out[STYLE_NAME_MAX]);
 static int style_is_space(uint16_t unit);
 static int style_member_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -337,6 +362,11 @@ static int style_own_keys(struct vm_heap *heap, struct vm_object *object, struct
 static int style_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int style_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 static int style_prevent_extensions(struct vm_object *object, int *allowed);
+
+/* The accessors of CSSStyleDeclaration's prototype, in the order they are on it; listed once for the process. */
+static struct style_accessor_entry style_accessors[STYLE_ACCESSOR_MAX];
+static uint32_t style_accessor_count;
+static struct wb_once style_accessors_once = WB_ONCE_INIT;
 
 /* The indexed properties of an element's declaration, which follow its style attribute. */
 static const struct vm_native_operations style_native = {
@@ -365,96 +395,24 @@ style_engine_knows(
 	}
 }
 
-/* Adds the accessors of one property: its CSS name, its camel-case name and, for -webkit-, its Webkit name. */
-static int
-style_install_name(
-	struct bind_window *window,
-	const char *name)
-{
-	struct vm_string *property;
-	uint16_t units[STYLE_NAME_MAX];
-	char camel[STYLE_NAME_MAX];
-	const char *standard;
-	size_t length;
-	size_t index;
-	int status;
-
-	/* A name too long for the buffers is left out. */
-	length = strlen(name);
-	if (length + 1U > STYLE_NAME_MAX)
-		return 0;
-
-	/* The property's name, which the accessors keep: the standard one for an alias. */
-	for (index = 0; index < length; index++)
-		units[index] = (uint16_t)(unsigned char)name[index];
-	standard = css_property_standard_name(units, length);
-	if (standard == NULL)
-		standard = name;
-	property = vm_atom_from_ascii(window->realm->heap, standard);
-	if (property == NULL)
-		return ENOMEM;
-
-	/* The CSS name, then the camel-case one. */
-	status = style_accessor(window, name, property);
-	if (status != 0)
-		return status;
-	style_camel_case(name, 0, camel);
-	status = style_accessor(window, camel, property);
-	if (status != 0)
-		return status;
-
-	/* A -webkit- name also has its "Webkit" form. */
-	if (strncmp(name, "-webkit-", 8) != 0)
-		return 0;
-	style_camel_case(name, 1, camel);
-	return style_accessor(window, camel, property);
-}
-
 /*
- * Adds an accessor to CSSStyleDeclaration's prototype for each property
- * the style engine knows, and for each one only the computed style lists:
- * by its CSS name, its camel-case name, and for a -webkit- name also the
- * camel-case name that starts with "Webkit".
+ * Gives CSSStyleDeclaration's prototype an accessor for each property the
+ * style engine knows, and for each one only the computed style lists: by its
+ * CSS name, its camel-case name, and for a -webkit- name also the camel-case
+ * name that starts with "Webkit"; and cssFloat for float.  Each is made when
+ * it is first read (bind_style_lazy_make).  Makes the CSS namespace too.
  */
 int
 bind_style_install(
 	struct bind_window *window)
 {
 	struct vm_object *css;
-	struct vm_string *property;
-	const char *name;
-	size_t index;
 	int status;
 
-	/* Each name the engine knows. */
-	for (index = 0;; index++) {
-		name = css_property_name(index);
-		if (name == NULL)
-			break;
-		status = style_install_name(window, name);
-		if (status != 0)
-			return status;
-	}
-
-	/* Each name only the computed style lists, unless the engine knows it too. */
-	for (index = 0;; index++) {
-		name = bind_computed_fallback_name(index);
-		if (name == NULL)
-			break;
-		if (style_engine_knows(name))
-			continue;
-		status = style_install_name(window, name);
-		if (status != 0)
-			return status;
-	}
-
-	/* Exposes the CSSOM alias for the existing float property. */
-	property = vm_atom_from_ascii(window->realm->heap, "float");
-	if (property == NULL)
-		return ENOMEM;
-
-	/* Both inline and computed declarations use the ordinary float accessor. */
-	status = style_accessor(window, "cssFloat", property);
+	/* The accessors, listed once and added at once. */
+	wb_once_run(&style_accessors_once, style_accessors_make, NULL);
+	status = vm_object_add_lazy_accessors(window->realm->heap, window->prototypes[BIND_CSS_STYLE_DECLARATION], window->realm, BIND_LAZY_STYLE, style_accessor_count,
+	    style_accessor_key, NULL, VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		return status;
 
@@ -491,6 +449,164 @@ bind_style_install(
 
 	/* Succeeded: the prototype has the accessors. */
 	return 0;
+}
+
+/*
+ * Makes the accessor of CSSStyleDeclaration's prototype at an index of the
+ * list (bind_style_install gave the prototype its name): the realm's maker
+ * passes the index.  An index past the list makes none.
+ */
+int
+bind_style_lazy_make(
+	struct vm_realm *realm,
+	uint32_t index,
+	vm_value *value)
+{
+	const struct style_accessor_entry *entry;
+	struct vm_string *property;
+	uint16_t units[STYLE_NAME_MAX];
+	char name[STYLE_NAME_MAX];
+	const char *standard;
+	size_t length;
+	size_t at;
+	int status;
+
+	/* The list was made when the first prototype took its names. */
+	*value = VM_VALUE_UNDEFINED;
+	if (index >= style_accessor_count)
+		return 0;
+	entry = &style_accessors[index];
+	style_accessor_name(entry, name);
+
+	/* The property's name, which the functions keep: the standard one for an alias, float for cssFloat. */
+	standard = entry->css;
+	if (entry->form != STYLE_NAME_FLOAT) {
+		length = strlen(entry->css);
+		for (at = 0; at < length; at++)
+			units[at] = (uint16_t)(unsigned char)entry->css[at];
+		standard = css_property_standard_name(units, length);
+		if (standard == NULL)
+			standard = entry->css;
+	}
+	property = vm_atom_from_ascii(realm->heap, standard);
+	if (property == NULL)
+		return ENOMEM;
+
+	/* The accessor. */
+	status = style_accessor(realm, name, property, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the accessor is made. */
+	return 0;
+}
+
+/* Gives the key of the accessor at an index of the list. */
+static int
+style_accessor_key(
+	struct vm_heap *heap,
+	void *context,
+	uint32_t index,
+	vm_value *key)
+{
+	char name[STYLE_NAME_MAX];
+
+	UNUSED_PARAMETER(context);
+
+	/* The name in its form. */
+	style_accessor_name(&style_accessors[index], name);
+	*key = vm_key_from_ascii(heap, name);
+	if (*key == VM_VALUE_EMPTY)
+		return ENOMEM;
+
+	/* Succeeded: the key. */
+	return 0;
+}
+
+/* Writes an accessor's name in its form. */
+static void
+style_accessor_name(
+	const struct style_accessor_entry *entry,
+	char out[STYLE_NAME_MAX])
+{
+	/* The CSS name as it is, its camel-case form (with "Webkit" for that form), or cssFloat. */
+	switch (entry->form) {
+	case STYLE_NAME_CAMEL:
+		style_camel_case(entry->css, 0, out);
+		break;
+	case STYLE_NAME_WEBKIT:
+		style_camel_case(entry->css, 1, out);
+		break;
+	case STYLE_NAME_FLOAT:
+		(void)snprintf(out, STYLE_NAME_MAX, "cssFloat");
+		break;
+	default:
+		(void)snprintf(out, STYLE_NAME_MAX, "%s", entry->css);
+		break;
+	}
+}
+
+/* Lists the accessors (run once). */
+static void
+style_accessors_make(
+	void *argument)
+{
+	const char *name;
+	size_t index;
+
+	UNUSED_PARAMETER(argument);
+
+	/* Each name the engine knows. */
+	for (index = 0;; index++) {
+		name = css_property_name(index);
+		if (name == NULL)
+			break;
+		style_accessors_add(name);
+	}
+
+	/* Each name only the computed style lists, unless the engine knows it too. */
+	for (index = 0;; index++) {
+		name = bind_computed_fallback_name(index);
+		if (name == NULL)
+			break;
+		if (style_engine_knows(name))
+			continue;
+		style_accessors_add(name);
+	}
+
+	/* The CSSOM alias of float. */
+	style_accessor_add("float", STYLE_NAME_FLOAT);
+}
+
+/* Lists the accessors of one property: its CSS name, its camel-case name and, for -webkit-, its Webkit name. */
+static void
+style_accessors_add(
+	const char *css)
+{
+	/* A name too long for the buffers is left out. */
+	if (strlen(css) + 1U > STYLE_NAME_MAX)
+		return;
+
+	/* The CSS name, then the camel-case one. */
+	style_accessor_add(css, STYLE_NAME_CSS);
+	style_accessor_add(css, STYLE_NAME_CAMEL);
+
+	/* A -webkit- name also has its "Webkit" form. */
+	if (strncmp(css, "-webkit-", 8) == 0)
+		style_accessor_add(css, STYLE_NAME_WEBKIT);
+}
+
+/* Lists one accessor. */
+static void
+style_accessor_add(
+	const char *css,
+	enum style_name_form form)
+{
+	/* The list has room for every name of the engine's tables. */
+	assert(style_accessor_count < STYLE_ACCESSOR_MAX);
+	style_accessors[style_accessor_count].css = css;
+	style_accessors[style_accessor_count].form = (uint8_t)form;
+	style_accessor_count++;
 }
 
 /*
@@ -7908,30 +8024,28 @@ style_name_settable(
 	return 1;
 }
 
-/* Defines one accessor of CSSStyleDeclaration's prototype for a property, under a name. */
+/* Makes the accessor of CSSStyleDeclaration's prototype for a property, under a name. */
 static int
 style_accessor(
-	struct bind_window *window,
+	struct vm_realm *realm,
 	const char *name,
-	struct vm_string *property)
+	struct vm_string *property,
+	vm_value *value)
 {
-	struct vm_realm *realm;
 	struct vm_function *getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
-	struct vm_cell *roots[4];
+	struct vm_cell *roots[3];
 	char function_name[STYLE_NAME_MAX + 4U];
 	unsigned registered;
 	int status;
 
 	/* The getter and the setter, which keep the property's name. */
-	realm = window->realm;
 	roots[0] = &property->cell;
 	roots[1] = NULL;
 	roots[2] = NULL;
-	roots[3] = NULL;
 	registered = 0;
-	while (registered < 4U) {
+	while (registered < 3U) {
 		status = vm_heap_add_root(realm->heap, &roots[registered]);
 		if (status != 0)
 			goto cleanup;
@@ -7954,29 +8068,26 @@ style_accessor(
 	setter->data = vm_value_cell(property);
 	vm_heap_barrier(realm->heap, &setter->object.cell, property);
 
-	/* The accessor on the prototype. */
+	/* The accessor, which takes the two functions before anything else is allocated. */
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
 	if (accessor == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
-
-	/* The unpublished accessor survives the prototype definition. */
-	roots[3] = &accessor->cell;
-	status = js_builtin_value(realm, window->prototypes[BIND_CSS_STYLE_DECLARATION], name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	*value = vm_value_cell(accessor);
 
 cleanup:
-	/* The prototype owns a successfully published accessor and its functions. */
+	/* The roots are let go once the accessor holds the functions. */
 	while (registered != 0U) {
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
 
-	/* Reports a failed callback or accessor publication. */
+	/* Reports a failed function or accessor. */
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the accessor is defined. */
+	/* Succeeded: the accessor is made. */
 	return 0;
 }
 

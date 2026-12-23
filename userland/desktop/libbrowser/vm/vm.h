@@ -72,13 +72,19 @@
 #define VM_VALUE_DOUBLE_OFFSET (1ULL << 49)
 
 /*
- * A value made later: what a data property of a global object holds until
- * it is first read (VM_OBJECT_LAZY_SLOTS).  The low byte is the tag, which
- * no other value has (it has the other constants' bit, so it is no cell, and
- * no constant equals it); the bits above it hold the number the realm's
- * maker is given, and the value stays below the numbers.  No script ever
- * sees one: the lookup that finds it has the realm make the value and store
- * it first (vm_object_get_own).
+ * A value made later: what a property holds until it is first read.  The low
+ * byte is the tag, which no other value has (it has the other constants' bit,
+ * so it is no cell, and no constant equals it); the bits above it hold the
+ * number the realm's maker is given, and the value stays below the numbers.
+ *
+ * A slot may hold one only (a) on a global object with VM_OBJECT_LAZY_SLOTS,
+ * as its data or its accessor, or (b) on another object, as an accessor's
+ * (VM_PROPERTY_ACCESSOR) value, put there by vm_object_add_lazy_accessors.
+ * In (b) the object's internal value is the realm that added it, whose
+ * lazy_make makes the accessor.  Either way the lookup that finds the value
+ * has the realm make it and store it first (vm_object_get_own), so no script
+ * ever sees one, and an accessor cell is read from a slot only after that
+ * lookup.
  */
 #define VM_VALUE_LAZY_TAG 0x12ULL
 #define VM_VALUE_LAZY_SHIFT 8U
@@ -190,7 +196,9 @@ struct vm_agent {
 /*
  * A global object whose data properties may hold values made later
  * (VM_VALUE_LAZY_TAG); its internal value is its realm, whose lazy_make
- * makes them.  No flag bit of the low 8 is left after it.
+ * makes them.  The code that reads its slots without a lookup (the global
+ * caches) checks for them by this flag.  No flag bit of the low 8 is left
+ * after it.
  */
 #define VM_OBJECT_LAZY_SLOTS 0x80U
 /*
@@ -930,21 +938,24 @@ struct vm_code;
 typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
 
 /*
- * Makes the value a data property of the realm's global object holds until
- * it is first read (the number its lazy value carries): stores it and
- * returns 0, or returns an error number, VM_THROWN (with the realm's
- * exception, which the read then throws) or VM_TERMINATED.  It runs no
- * script of a page (the engine's own built-ins written in the language may
- * run, which call no function of a page) and adds no property to the global
- * object and removes none; it may allocate, so a read of such a property
- * may collect and enter the interpreter.  It may read the global object's
- * other names made later, which are made first; a read of the name it is
- * making fails with ELOOP (it never reads the global object for what it
- * needs, which a script may have replaced, so it never needs that).
+ * Makes the value a property holds until it is first read (the number its
+ * lazy value carries, VM_VALUE_LAZY_TAG): a data property of the realm's
+ * global object, or an accessor of an object the realm added lazy accessors
+ * to, for which it gives an accessor cell (anything else, as a released
+ * window's maker's undefined, is read as an accessor with no getter and no
+ * setter).  Stores it and returns 0, or returns an error number, VM_THROWN
+ * (with the realm's exception, which the read then throws) or VM_TERMINATED.
+ * It runs no script of a page (the engine's own built-ins written in the
+ * language may run, which call no function of a page) and adds no property
+ * to the object read and removes none; it may allocate, so a read of such a
+ * property may collect and enter the interpreter.  It may read the global
+ * object's other names made later, which are made first; a read of the name
+ * it is making fails with ELOOP (it never reads the global object for what
+ * it needs, which a script may have replaced, so it never needs that).
  */
 typedef int (*vm_lazy_make)(struct vm_realm *realm, uint32_t number, vm_value *value);
 
-/* A value of the global object being made now (its lazy value's number), on the C stack of the read, with the one it is nested in. */
+/* A value made later being made now (its lazy value's number), on the C stack of the read, with the one it is nested in. */
 struct vm_lazy_frame {
 	const struct vm_lazy_frame *outer;
 	uint32_t number;
@@ -1028,7 +1039,7 @@ struct vm_realm {
 	vm_direct_eval direct_eval;
 	/* What compiles a stub at its first call (NULL: the realm has no stubs). */
 	vm_lazy_compile lazy_compile;
-	/* What makes the values the global object's properties hold until they are read (NULL: none, or no more: such a property reads as undefined). */
+	/* What makes the values properties hold until they are read (NULL: none, or no more: such a data property reads as undefined, such an accessor has no getter and no setter). */
 	vm_lazy_make lazy_make;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
@@ -1331,13 +1342,13 @@ struct vm_accessor *vm_accessor_create(struct vm_heap *heap, vm_value getter, vm
 
 /*
  * Lookups report missing 0, found 1, or negative errno; status APIs remain
- * positive errno.  vm_object_get_own makes a global object's value made
- * later (VM_OBJECT_LAZY_SLOTS) before it gives the property, so on such an
- * object it may allocate and collect, and it fails with VM_THROWN when the
+ * positive errno.  vm_object_get_own makes a value made later
+ * (VM_VALUE_LAZY_TAG) before it gives the property, so on an object that may
+ * hold one it may allocate and collect, and it fails with VM_THROWN when the
  * maker threw or with VM_TERMINATED (its caller reports vm_lookup_status).
  * vm_object_get_own_ordinary gives the slot as it is, which may hold a lazy
- * value on such an object: its callers either never see a global object or
- * look at no value.
+ * value on a global object, or an accessor's on another: its callers either
+ * never see a global object and look at no accessor, or look at no value.
  * vm_object_get_own_attributes gives only the attributes and makes nothing.
  */
 int vm_object_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -1365,9 +1376,26 @@ typedef uint32_t (*vm_attribute_map)(void *context, vm_value key, uint32_t attri
  * called once for each, and the shape is made again only when one changes.
  * The values stay in their slots.  Elements (indices) are not covered; the
  * accessor and writable bits must not change; map makes no cell and runs no
- * script.  0, or ENOMEM with the object as it was.
+ * script.  The caller holds the object (a root or a reference that the
+ * collector scans).  0, or ENOMEM with the object as it was.
  */
 int vm_object_map_attributes(struct vm_heap *heap, struct vm_object *object, vm_attribute_map map, void *context);
+/* Gives the key of an accessor of a table by its index, or VM_VALUE_EMPTY for an index that names none.  0 or an error number. */
+typedef int (*vm_lazy_key)(struct vm_heap *heap, void *context, uint32_t index, vm_value *key);
+/*
+ * Adds a table's accessors to an object, each a value made later whose number
+ * is first plus its index: realm->lazy_make makes it, as an accessor cell,
+ * when it is first read.  The object is an ordinary one with no native
+ * operations and an unused internal value, which becomes the realm.
+ * attributes include VM_PROPERTY_ACCESSOR.  The keys are added in the
+ * table's order; a key the table names twice keeps its first place and the
+ * later index's number.  A key the object has already is EINVAL.  The layout
+ * made is kept by the heap and used again for the same table added to an
+ * object of the same shape, so first belongs to one table only.  The caller
+ * holds the object and the realm.  0, or EINVAL or ENOMEM with the object as
+ * it was.
+ */
+int vm_object_add_lazy_accessors(struct vm_heap *heap, struct vm_object *object, struct vm_realm *realm, uint32_t first, uint32_t count, vm_lazy_key name, void *context, uint32_t attributes);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
 int vm_object_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *deleted);
