@@ -7,6 +7,8 @@
   // The namespace of an element of any window, which tells the interface it has (HTMLElement, SVGElement or MathMLElement) where an
   // instanceof knows only this window's; it throws Illegal invocation for what is no element.
   var ELEMENT_NAMESPACE = g.Element ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'namespaceURI').get) : null;
+  // Its local name, whatever property a page put on the element itself.
+  var ELEMENT_LOCAL_NAME = g.Element ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'localName').get) : null;
   // The state of the contenteditable attribute: 'true' (also the empty value), 'false', 'plaintext-only', or 'inherit'
   // (absent or any other value).  The keywords are matched in ASCII case-insensitively.
   function editableState(el) {

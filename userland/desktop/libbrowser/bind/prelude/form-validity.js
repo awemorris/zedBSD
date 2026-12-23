@@ -6,8 +6,11 @@
   // the listed form controls, checkValidity and reportValidity on forms, and the reflected constraint attributes.
   (function () {
     var STATE = new SAFE_WEAK_MAP(), OWNER = new SAFE_WEAK_MAP(), PATTERNS = new SAFE_MAP();
-    // The message setCustomValidity gave a control, kept where the preludes of the frames find it too.
-    var CUSTOM = REGISTRY;
+    // The message setCustomValidity gave a control ('' for none), kept in a record of the map the preludes of the frames share.
+    function customOf(el) {
+      var s = WEAK_MAP_GET(REGISTRY, el);
+      return s === undefined ? '' : s.customValidity;
+    }
     var TOKEN = {};
     var CONTROLS = { __proto__: null, input: 'HTMLInputElement', textarea: 'HTMLTextAreaElement', select: 'HTMLSelectElement',
       button: 'HTMLButtonElement', fieldset: 'HTMLFieldSetElement', output: 'HTMLOutputElement', object: 'HTMLObjectElement' };
@@ -135,8 +138,7 @@
       var f = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
         rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
       var name = local(el), type = inputType(el), v, n, lo, hi, max, min, step, s, base, r, re;
-      var custom = WEAK_MAP_GET(CUSTOM, el);
-      f.customError = custom !== undefined && custom !== '';
+      f.customError = customOf(el) !== '';
       if (name === 'select') {
         f.valueMissing = mutable(el) && selectMissing(el);
         return f;
@@ -202,7 +204,7 @@
       var f, type = inputType(el), v;
       if (!candidate(el)) return '';
       f = flags(el);
-      if (f.customError) return WEAK_MAP_GET(CUSTOM, el);
+      if (f.customError) return customOf(el);
       if (f.badInput) return type === 'number' ? 'Please enter a number.' : 'Please enter a valid value. The field is incomplete or has an invalid date.';
       if (f.valueMissing) {
         if (local(el) === 'select') return 'Please select an item in the list.';
@@ -224,7 +226,7 @@
     // Checks that a member's receiver is a listed control, of whichever window.
     function control(el, op) {
       var name = null;
-      try { if (ELEMENT_NAMESPACE(el) === EDIT_NS_HTML) name = local(el); } catch (e) { /* no element */ }
+      try { if (ELEMENT_NAMESPACE(el) === EDIT_NS_HTML) name = ELEMENT_LOCAL_NAME(el); } catch (e) { /* no element */ }
       if (CONTROLS[name] === undefined) throw new TypeError("Failed to execute '" + op + "': Illegal invocation");
       return el;
     }
@@ -279,7 +281,7 @@
           throw new TypeError("Failed to execute 'setCustomValidity' on '" + name + "': 1 argument required, but only 0 present.");
         var text = String(error);
         native.controlSetCustomError(this, text !== '');
-        WEAK_MAP_SET(CUSTOM, this, text);
+        WEAK_MAP_SET(REGISTRY, this, { __proto__: null, customValidity: text });
       });
     });
     // A form checks each of its submittable elements in tree order; reportValidity focuses the first whose invalid was not canceled.
