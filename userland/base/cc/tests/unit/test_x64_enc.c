@@ -569,6 +569,107 @@ static const struct x64_vector atomic_vectors[] = {
 };
 
 /*
+ * The size letters: the second spellings of an instruction, the 16-bit and 32-bit forms of the instructions that are 64
+ * bits wide without a prefix, and the size letters of instructions known in other sizes.
+ *
+ * Values referenced: [SDM2] Vol.2 RET (C3, C2 iw, CB, CA iw), LEAVE (C9), IRET (CF), SYSRET (0F 07), PUSH (50+rw, 6A ib,
+ * 68 iw, FF /6), POP (58+rw, 8F /0), PUSHF (9C), POPF (9D), DIV (F6 /6, F7 /6), IDIV (F6 /7, F7 /7), IMUL (F6 /5, F7 /5),
+ * LEA (8D /r), NOP (0F 1F /0), CBW/CWDE/CDQE (98), CWD (99), MOVSX and MOVZX (0F BE, 0F BF, 63, 0F B6, 0F B7), SETcc
+ * (0F 90+cc), LGDT, LIDT, LTR, FXSAVE, XSAVE, FILD, FISTP, FLDCW, FNSTCW, FNSTSW, FADD, FSUB, FMUL and FDIV pages.
+ */
+static const struct x64_vector suffix_vectors[] = {
+	{ "retq", "C3", "RET is 64 bits wide: C3" },
+	{ "ret $8", "C2 08 00", "RET imm16 = C2 iw" },
+	{ "retq $0xffff", "C2 FF FF", "the largest imm16" },
+	{ "retw", "66 C3", "RET with a 16-bit operand = 66 C3" },
+	{ "retw $8", "66 C2 08 00", "66 C2 iw" },
+	{ "leave", "C9", "LEAVE = C9" },
+	{ "leaveq", "C9", "LEAVE is 64 bits wide" },
+	{ "callq *8(%rax)", "FF 50 08", "callq is call: FF /2" },
+	{ "iret", "CF", "IRET without a letter is 32 bits wide" },
+	{ "iretl", "CF", "IRETD = CF" },
+	{ "iretw", "66 CF", "IRET = 66 CF" },
+	{ "lret", "CB", "far RET without a letter is 32 bits wide" },
+	{ "lretl", "CB", "far RET = CB" },
+	{ "lretw", "66 CB", "66 CB" },
+	{ "lret $8", "CA 08 00", "far RET imm16 = CA iw" },
+	{ "lretl $8", "CA 08 00", "CA iw" },
+	{ "lretw $8", "66 CA 08 00", "66 CA iw" },
+	{ "lretq $8", "48 CA 08 00", "REX.W CA iw" },
+	{ "sysret", "0F 07", "SYSRET without a letter returns to 32-bit code" },
+	{ "sysretl", "0F 07", "SYSRET = 0F 07" },
+	{ "pushf", "9C", "PUSHF without a letter is 64 bits wide" },
+	{ "popf", "9D", "POPF without a letter is 64 bits wide" },
+	{ "pushfw", "66 9C", "66 9C" },
+	{ "popfw", "66 9D", "66 9D" },
+	{ "pushw %cx", "66 51", "PUSH r16 = 66 50+rw; cx=1" },
+	{ "pushw %r9w", "66 41 51", "REX.B; r9w (001)" },
+	{ "pushw $5", "66 6A 05", "PUSH imm8 = 66 6A ib" },
+	{ "pushw $-128", "66 6A 80", "the lowest imm8" },
+	{ "pushw $0x1234", "66 68 34 12", "PUSH imm16 = 66 68 iw" },
+	{ "pushw 8(%rcx)", "66 FF 71 08", "PUSH r/m16 = 66 FF /6: ModRM 01 110 001, disp8" },
+	{ "popw %cx", "66 59", "POP r16 = 66 58+rw" },
+	{ "popw %r9w", "66 41 59", "REX.B; r9w (001)" },
+	{ "popw 8(%rcx)", "66 8F 41 08", "POP r/m16 = 66 8F /0: ModRM 01 000 001, disp8" },
+	{ "divb %sil", "40 F6 F6", "DIV r/m8 = F6 /6; sil needs a REX prefix: ModRM 11 110 110" },
+	{ "divb 8(%rcx)", "F6 71 08", "ModRM 01 110 001, disp8" },
+	{ "divw %cx", "66 F7 F1", "DIV r/m16 = 66 F7 /6" },
+	{ "idivb %al", "F6 F8", "IDIV r/m8 = F6 /7: ModRM 11 111 000" },
+	{ "idivw 8(%rcx)", "66 F7 79 08", "IDIV r/m16 = 66 F7 /7: ModRM 01 111 001, disp8" },
+	{ "imulb %cl", "F6 E9", "IMUL r/m8 = F6 /5: ModRM 11 101 001" },
+	{ "imulw %cx", "66 F7 E9", "IMUL r/m16 = 66 F7 /5" },
+	{ "imull (%rax)", "F7 28", "IMUL r/m32 = F7 /5: ModRM 00 101 000" },
+	{ "imulq %r9", "49 F7 E9", "IMUL r/m64 = REX.W F7 /5; REX.B for r9" },
+	{ "leaw 8(%rcx), %cx", "66 8D 49 08", "LEA r16,m = 66 8D /r: ModRM 01 001 001, disp8" },
+	{ "nopw %cx", "66 0F 1F C1", "NOP r/m16 = 66 0F 1F /0" },
+	{ "nopw 0(%rax,%rax,1)", "66 0F 1F 04 00", "ModRM 00 000 100, SIB 00 000 000" },
+	{ "nopl (%rax)", "0F 1F 00", "NOP r/m32 = 0F 1F /0" },
+	{ "nopq (%rax)", "48 0F 1F 00", "REX.W 0F 1F /0" },
+	{ "cbtw", "66 98", "CBW = 66 98" },
+	{ "cwtl", "98", "CWDE = 98" },
+	{ "cltq", "48 98", "CDQE = REX.W 98" },
+	{ "cwtd", "66 99", "CWD = 66 99" },
+	{ "movsb %cl, %bx", "66 0F BE D9", "movsb with a 16-bit register is MOVSX r16,r/m8" },
+	{ "movsb (%rcx), %ebx", "0F BE 19", "MOVSX r32,r/m8" },
+	{ "movsb %cl, %rbx", "48 0F BE D9", "MOVSX r64,r/m8" },
+	{ "movsw %cx, %ebx", "0F BF D9", "MOVSX r32,r/m16" },
+	{ "movsw (%rcx), %rbx", "48 0F BF 19", "MOVSX r64,r/m16" },
+	{ "movsl %ecx, %rbx", "48 63 D9", "MOVSXD r64,r/m32" },
+	{ "movzb %sil, %bx", "66 40 0F B6 DE", "MOVZX r16,r/m8; sil needs a REX prefix, after 66" },
+	{ "movzb (%rcx), %ebx", "0F B6 19", "MOVZX r32,r/m8" },
+	{ "movzb %cl, %rbx", "48 0F B6 D9", "MOVZX r64,r/m8" },
+	{ "movzw %cx, %ebx", "0F B7 D9", "MOVZX r32,r/m16" },
+	{ "movzw (%rcx), %rbx", "48 0F B7 19", "MOVZX r64,r/m16" },
+	{ "seteb %cl", "0F 94 C1", "SETE with the letter of its byte operand" },
+	{ "setbb %cl", "0F 92 C1", "the condition b, then the letter b" },
+	{ "setb %cl", "0F 92 C1", "the condition b alone" },
+	{ "setnbb (%rcx)", "0F 93 01", "the condition nb, then the letter b" },
+	{ "ltrw %ax", "0F 00 D8", "LTR takes a 16-bit operand" },
+	{ "lgdtq (%rax)", "0F 01 10", "LGDT = 0F 01 /2" },
+	{ "lidtq (%rax)", "0F 01 18", "LIDT = 0F 01 /3" },
+	{ "fxsaveq (%rdi)", "48 0F AE 07", "FXSAVE64" },
+	{ "fxrstorq (%rdi)", "48 0F AE 0F", "FXRSTOR64" },
+	{ "xsaveq (%rdi)", "48 0F AE 27", "XSAVE64" },
+	{ "xrstorq (%rdi)", "48 0F AE 2F", "XRSTOR64" },
+	{ "xsaveoptq (%rdi)", "48 0F AE 37", "XSAVEOPT64" },
+	{ "filds (%rax)", "DF 00", "FILD m16int = DF /0" },
+	{ "fildll (%rax)", "DF 28", "FILD m64int = DF /5" },
+	{ "fistps (%rax)", "DF 18", "FISTP m16int = DF /3" },
+	{ "fistpll (%rax)", "DF 38", "FISTP m64int = DF /7" },
+	{ "fldcww (%rax)", "D9 28", "FLDCW m2byte = D9 /5" },
+	{ "fnstcww (%rax)", "D9 38", "FNSTCW m2byte = D9 /7" },
+	{ "fnstsww (%rax)", "DD 38", "FNSTSW m2byte = DD /7" },
+	{ "fadds (%rax)", "D8 00", "FADD m32fp = D8 /0" },
+	{ "faddl (%rax)", "DC 00", "FADD m64fp = DC /0" },
+	{ "fsubs (%rax)", "D8 20", "FSUB m32fp = D8 /4" },
+	{ "fsubl (%rax)", "DC 20", "FSUB m64fp = DC /4" },
+	{ "fmuls (%rax)", "D8 08", "FMUL m32fp = D8 /1" },
+	{ "fmull (%rax)", "DC 08", "FMUL m64fp = DC /1" },
+	{ "fdivs (%rax)", "D8 30", "FDIV m32fp = D8 /6" },
+	{ "fdivl (%rax)", "DC 30", "FDIV m64fp = DC /6" }
+};
+
+/*
  * The system instructions: the interrupt flag, halt, the store and load fences, the control registers, increment and
  * decrement, and the instructions of a kernel's entry and exit paths.
  *
@@ -950,7 +1051,15 @@ static const char *const rejected_texts[] = {
 	"pushq $0xffffffff", "lgdt %rax", "ltr %eax", "movdqu %rax, %xmm0",
 	"movdqu (%rdi), %ymm0", "vmovdqu %xmm0, %ymm1", "vmovdqu %ymm0, %rax", "movaps %ymm1, %xmm2", "lock vmovdqu %ymm0, (%rdi)",
 	"vmovdqu (%ymm0), %ymm1", "addsd %ymm1, %xmm0", "movq %ymm0, %rax",
-	"popq $1", "idivb %al", "imulq $1, %rax, %rbx, %rcx", "movq %rax, %rbx, %rcx", "xchgl (%rax), %eax",
+	"popq $1", "imulq $1, %rax, %rbx, %rcx", "movq %rax, %rbx, %rcx", "xchgl (%rax), %eax",
+
+	/* A size letter the instruction does not have, or one that the operand contradicts. */
+	"retl", "leavel", "iretb", "sysretw", "pushfl", "popfl", "cpuidq", "nopb %al", "movzl %ecx, %rbx", "faddt (%rax)",
+	"fildt (%rax)", "lgdtw (%rax)", "seteq %al", "setew %ax", "setebb %al", "retq %rax", "retw $0x10000", "leaveq %rax",
+	"cltq %rax", "pushw %ecx", "pushw $0x10000", "popw %rcx", "popw $1", "divb %cx", "idivb %ax", "idivw %cl", "imulb %cx",
+	"leaw 8(%rcx), %ecx", "nopw %ecx", "movsb %cx, %ebx", "movsb %cl, %cl", "movsw %cl, %ebx", "movsw %cx, %bx",
+	"movsl %ecx, %ebx", "movsl %cx, %rbx", "movzb %cx, %ebx", "movzw %cx, %cx", "seteb %ax", "ltrw %eax", "fadds %st(1)",
+	"fildll %st(1)", "fnstsww %eax", "fxsaveq %rax", "callq %eax", "callq $5", "rep movsb %cl, %ebx", "lock pushw (%rax)",
 
 	/* A register the encoder does not use, or one that does not exist. */
 	"movq %ah, %rax", "movb %ah, %al", "movq %rip, %rax", "movq %foo, %rax", "movq %ds:0, %rax", "movq %cs:0, %rax",
@@ -1646,6 +1755,7 @@ static const struct {
 	{ sse_vectors, ZC_COUNTOF(sse_vectors) },
 	{ x87_vectors, ZC_COUNTOF(x87_vectors) },
 	{ atomic_vectors, ZC_COUNTOF(atomic_vectors) },
+	{ suffix_vectors, ZC_COUNTOF(suffix_vectors) },
 	{ system_vectors, ZC_COUNTOF(system_vectors) }
 };
 
@@ -1683,7 +1793,12 @@ static const char *const plain_mnemonics[] = {
 	"cvttss2sil", "cvttss2siq", "cvttsd2sil", "cvttsd2siq", "cvtss2sd", "cvtsd2ss",
 	"flds", "fldl", "fldt", "fstps", "fstpl", "fstpt", "fildl", "fildq", "fistpl", "fistpq",
 	"fadd", "fsub", "fmul", "fdiv", "fchs", "fucomip", "fstp", "fnstcw", "fldcw", "fld",
-	"idivl", "idivq", "divl", "divq", "imulw", "imull", "imulq"
+	"idivb", "idivw", "idivl", "idivq", "divb", "divw", "divl", "divq", "imulb", "imulw", "imull", "imulq",
+	"retq", "retw", "leave", "leaveq", "callq", "jmpq", "iret", "iretl", "iretw", "lret", "lretl", "lretw", "sysret", "sysretl",
+	"pushf", "popf", "pushfw", "popfw", "pushw", "popw", "leaw", "nopw", "nopl", "nopq", "cbtw", "cwtl", "cltq", "cwtd",
+	"movsb", "movsw", "movsl", "movzb", "movzw", "ltrw", "lgdtq", "lidtq", "fxsaveq", "fxrstorq", "xsaveq", "xrstorq", "xsaveoptq",
+	"filds", "fildll", "fistps", "fistpll", "fldcww", "fnstcww", "fnstsww",
+	"fadds", "faddl", "fsubs", "fsubl", "fmuls", "fmull", "fdivs", "fdivl"
 };
 
 /*
@@ -1789,6 +1904,29 @@ test_enc_rex_bits(void)
 		expected[0] = 0x49;
 		expected[1] = 0x89;
 		expected[2] = (unsigned char)(0xC0 | (rex_bit & 7));
+		check_expected_text(text, expected, 3);
+	}
+}
+
+/* Checks the second spellings with a size letter and the sizes they add, and the letter b after every condition of set. */
+static void
+test_enc_size_letters(void)
+{
+	unsigned char expected[3];
+	unsigned index;
+	char text[TEXT_SIZE];
+
+	/* The worked vectors. */
+	run_vectors(suffix_vectors, ZC_COUNTOF(suffix_vectors));
+
+	/* Every condition name of set may be followed by b: SETcc = 0F 90+cc /0. */
+	expected[0] = 0x0F;
+	expected[2] = 0xC1;
+	for (index = 0;
+	     index < ZC_COUNTOF(condition_cases);
+	     index++) {
+		sprintf(text, "set%sb %%cl", condition_cases[index].name);
+		expected[1] = (unsigned char)(0x90 + condition_cases[index].code);
 		check_expected_text(text, expected, 3);
 	}
 }
@@ -2694,6 +2832,7 @@ main(void)
 	test_enc_data_label_difference();
 	test_enc_apply_fixup();
 	test_enc_atomics_tls();
+	test_enc_size_letters();
 	test_enc_system();
 	test_enc_errors();
 	test_enc_every_mnemonic_has_vector();

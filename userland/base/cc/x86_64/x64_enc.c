@@ -184,6 +184,14 @@ struct x64_form {
 };
 
 /*
+ * A second spelling of a mnemonic: the same instruction with its size letter written or left out.
+ */
+struct x64_mnemonic_alias {
+	const char *written;		/* the spelling the source may use */
+	const char *mnemonic;		/* the spelling the forms have */
+};
+
+/*
  * Condition names and aliases -> tttn, for j<cc> and set<cc>.
  */
 struct x64_condition_name {
@@ -262,14 +270,37 @@ static const struct x64_form x64_forms[] = {
 	{ "movzwl", 2, { X64F_RM16, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "movzwq", 2, { X64F_RM16, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 LEA instruction page, Opcode table (8D /r), and PUSH and POP pages (50+rd, 6A ib, 68 id, FF /6, 58+rd; the immediate is sign-extended to 64 bits). */
+	/*
+	 * The same extending moves named by the size of the source alone: the destination register gives the other size.
+	 * With no register destination movsb, movsw and movsl are the string instructions, whose forms are below.
+	 */
+	{ "movsb", 2, { X64F_RM8, X64F_R16, X64F_NONE }, 2, 0x00, 0, 2, { 0x0F, 0xBE, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsb", 2, { X64F_RM8, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xBE, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsb", 2, { X64F_RM8, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xBE, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsw", 2, { X64F_RM16, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xBF, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsw", 2, { X64F_RM16, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xBF, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movsl", 2, { X64F_RM32, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x63, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movzb", 2, { X64F_RM8, X64F_R16, X64F_NONE }, 2, 0x00, 0, 2, { 0x0F, 0xB6, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movzb", 2, { X64F_RM8, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xB6, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movzb", 2, { X64F_RM8, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xB6, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movzw", 2, { X64F_RM16, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movzw", 2, { X64F_RM16, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 LEA instruction page, Opcode table (8D /r), and PUSH and POP pages (50+rd, 6A ib, 68 id, FF /6, 58+rd, 8F /0; the immediate is sign-extended to 64 bits, and 66 makes the operand 16 bits). */
 	{ "leaq", 2, { X64F_M, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x8D, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "leal", 2, { X64F_M, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x8D, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "leaw", 2, { X64F_M, X64F_R16, X64F_NONE }, 2, 0x00, 0, 1, { 0x8D, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "pushq", 1, { X64F_R64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x50, 0x00, 0x00 }, X64_PLUS_R, 0, -1, -1 },
 	{ "pushq", 1, { X64F_IMM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x6A, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
 	{ "pushq", 1, { X64F_IMM32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x68, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
 	{ "pushq", 1, { X64F_RM64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 6, -1, 0, -1 },
 	{ "popq", 1, { X64F_R64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x58, 0x00, 0x00 }, X64_PLUS_R, 0, -1, -1 },
+	{ "pushw", 1, { X64F_R16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x50, 0x00, 0x00 }, X64_PLUS_R, 0, -1, -1 },
+	{ "pushw", 1, { X64F_IMM8, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x6A, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "pushw", 1, { X64F_IMM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x68, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "pushw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 6, -1, 0, -1 },
+	{ "popw", 1, { X64F_R16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x58, 0x00, 0x00 }, X64_PLUS_R, 0, -1, -1 },
+	{ "popw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x8F, 0x00, 0x00 }, 0, -1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 ADD instruction page, Opcode table (80 /0 ib, 81 /0 iw/id, 83 /0 ib, 00, 01, 02, 03). */
 	{ "addb", 2, { X64F_IMM8U, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x80, 0x00, 0x00 }, 0, -1, 1, 0 },
@@ -394,6 +425,12 @@ static const struct x64_form x64_forms[] = {
 	{ "imulq", 3, { X64F_IMM8, X64F_RM64, X64F_R64 }, 0, 0x00, 1, 1, { 0x6B, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
 	{ "imulq", 3, { X64F_IMM32, X64F_RM64, X64F_R64 }, 0, 0x00, 1, 1, { 0x69, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
 
+	/* Values referenced: [SDM2] Vol.2 IMUL instruction page, Opcode table (F6 /5, F7 /5: the accumulator times the operand, into %rdx and %rax). */
+	{ "imulb", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xF6, 0x00, 0x00 }, 5, -1, 0, -1 },
+	{ "imulw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xF7, 0x00, 0x00 }, 5, -1, 0, -1 },
+	{ "imull", 1, { X64F_RM32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xF7, 0x00, 0x00 }, 5, -1, 0, -1 },
+	{ "imulq", 1, { X64F_RM64, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xF7, 0x00, 0x00 }, 5, -1, 0, -1 },
+
 	/* Values referenced: [SDM2] Vol.2 NEG and NOT instruction pages, Opcode tables (F6 /3, F7 /3, F6 /2, F7 /2). */
 	{ "negb", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xF6, 0x00, 0x00 }, 3, -1, 0, -1 },
 	{ "negw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xF7, 0x00, 0x00 }, 3, -1, 0, -1 },
@@ -430,15 +467,23 @@ static const struct x64_form x64_forms[] = {
 	{ "sarq", 2, { X64F_IMM8U, X64F_RM64, X64F_NONE }, 0, 0x00, 1, 1, { 0xC1, 0x00, 0x00 }, 7, -1, 1, 0 },
 	{ "sarq", 2, { X64F_CL, X64F_RM64, X64F_NONE }, 0, 0x00, 1, 1, { 0xD3, 0x00, 0x00 }, 7, -1, 1, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 IDIV and DIV instruction pages, Opcode tables (F7 /7, F7 /6), and CWD/CDQ/CQO page (99). */
+	/* Values referenced: [SDM2] Vol.2 IDIV and DIV instruction pages, Opcode tables (F6 /7, F7 /7, F6 /6, F7 /6), and the CWD/CDQ/CQO (99) and CBW/CWDE/CDQE (98) pages. */
+	{ "idivb", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xF6, 0x00, 0x00 }, 7, -1, 0, -1 },
+	{ "idivw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xF7, 0x00, 0x00 }, 7, -1, 0, -1 },
 	{ "idivl", 1, { X64F_RM32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xF7, 0x00, 0x00 }, 7, -1, 0, -1 },
 	{ "idivq", 1, { X64F_RM64, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xF7, 0x00, 0x00 }, 7, -1, 0, -1 },
+	{ "divb", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xF6, 0x00, 0x00 }, 6, -1, 0, -1 },
+	{ "divw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xF7, 0x00, 0x00 }, 6, -1, 0, -1 },
 	{ "divl", 1, { X64F_RM32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xF7, 0x00, 0x00 }, 6, -1, 0, -1 },
 	{ "divq", 1, { X64F_RM64, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xF7, 0x00, 0x00 }, 6, -1, 0, -1 },
+	{ "cwtd", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x99, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "cltd", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x99, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "cqto", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0x99, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "cbtw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x98, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "cwtl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x98, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "cltq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0x98, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 JMP, CALL, Jcc, SETcc and RET instruction pages, Opcode tables (E9 cd, FF /4, E8 cd, FF /2, 0F 80+cc cd, 0F 90+cc, C3). */
+	/* Values referenced: [SDM2] Vol.2 JMP, CALL, Jcc, SETcc, RET and LEAVE instruction pages, Opcode tables (E9 cd, FF /4, E8 cd, FF /2, 0F 80+cc cd, 0F 90+cc, C3, C2 iw, C9). */
 	{ "jmp", 1, { X64F_REL32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xE9, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
 	{ "jmp", 1, { X64F_RM64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 4, -1, 0, -1 },
 	{ "call", 1, { X64F_REL32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xE8, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
@@ -446,13 +491,20 @@ static const struct x64_form x64_forms[] = {
 	{ "j<cc>", 1, { X64F_REL32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x80, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
 	{ "set<cc>", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x90, 0x00 }, 0, -1, 0, -1 },
 	{ "ret", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xC3, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "ret", 1, { X64F_IMM16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xC2, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "retw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xC3, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "retw", 1, { X64F_IMM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xC2, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "leave", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xC9, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 SYSCALL, INT n, UD, PAUSE and NOP instruction pages, Opcode tables (0F 05, CD ib, 0F 0B, F3 90, 90), and MFENCE (0F AE F0). */
+	/* Values referenced: [SDM2] Vol.2 SYSCALL, INT n, UD, PAUSE and NOP instruction pages, Opcode tables (0F 05, CD ib, 0F 0B, F3 90, 90, 0F 1F /0), and MFENCE (0F AE F0). */
 	{ "syscall", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x05, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "int", 1, { X64F_IMM8U, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xCD, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
 	{ "ud2", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x0B, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "pause", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0xF3, 0, 1, { 0x90, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "nop", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x90, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "nopw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 2, { 0x0F, 0x1F, 0x00 }, 0, -1, 0, -1 },
+	{ "nopl", 1, { X64F_RM32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x1F, 0x00 }, 0, -1, 0, -1 },
+	{ "nopq", 1, { X64F_RM64, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0x1F, 0x00 }, 0, -1, 0, -1 },
 	{ "mfence", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0xAE, 0xF0 }, X64_MODRM_NONE, -1, -1, -1 },
 
 	/*
@@ -499,14 +551,25 @@ static const struct x64_form x64_forms[] = {
 	 *
 	 * Values referenced: [SDM2] Vol.2 SWAPGS, IRET, SYSRET, RET (far), PUSHF, POPF,
 	 * RDMSR, WRMSR, LGDT/LIDT, LTR and MOVDQU instruction pages, Opcode tables
-	 * (0F 01 F8, REX.W CF, REX.W 0F 07, REX.W CB, 9C, 9D, 0F 32, 0F 30, 0F 01 /2,
-	 * 0F 01 /3, 0F 00 /3, F3 0F 6F /r, F3 0F 7F /r).
+	 * (0F 01 F8, CF, 0F 07, CB, CA iw, 9C, 9D, 0F 32, 0F 30, 0F 01 /2, 0F 01 /3,
+	 * 0F 00 /3, F3 0F 6F /r, F3 0F 7F /r; the returns are 32 bits wide, 16 with 66
+	 * and 64 with REX.W, and pushf and popf 64 bits, 16 with 66).
 	 */
 	{ "swapgs", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0x01, 0xF8 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "iretw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xCF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "iretl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xCF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "iretq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xCF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "sysretl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x07, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "sysretq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0x07, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lretw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xCB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lretw", 1, { X64F_IMM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xCA, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "lretl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xCB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lretl", 1, { X64F_IMM16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xCA, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
 	{ "lretq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xCB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lretq", 1, { X64F_IMM16, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xCA, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "pushfw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x9C, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "pushfq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x9C, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "popfw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x9D, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "popfq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x9D, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "rdmsr", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x32, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "wrmsr", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x30, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
@@ -671,7 +734,7 @@ static const struct x64_form x64_forms[] = {
 	{ "cvtss2sd", 2, { X64F_XMM_M32, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x5A, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "cvtsd2ss", 2, { X64F_XMM_M64, X64F_XMM, X64F_NONE }, 0, 0xF2, 0, 2, { 0x0F, 0x5A, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 FLD, FST/FSTP, FILD, FIST/FISTP instruction pages, Opcode tables (D9 /0, DD /0, DB /5, D9 /3, DD /3, DB /7, DB /0, DF /5, DB /3, DF /7, D9 C0+i, DD D8+i). */
+	/* Values referenced: [SDM2] Vol.2 FLD, FST/FSTP, FILD, FIST/FISTP instruction pages, Opcode tables (D9 /0, DD /0, DB /5, D9 /3, DD /3, DB /7, DB /0, DF /5, DB /3, DF /7, DF /0, DF /3, D9 C0+i, DD D8+i). */
 	{ "flds", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD9, 0x00, 0x00 }, 0, -1, 0, -1 },
 	{ "fldl", 1, { X64F_M64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDD, 0x00, 0x00 }, 0, -1, 0, -1 },
 	{ "fldt", 1, { X64F_M80, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDB, 0x00, 0x00 }, 5, -1, 0, -1 },
@@ -680,16 +743,26 @@ static const struct x64_form x64_forms[] = {
 	{ "fstpl", 1, { X64F_M64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDD, 0x00, 0x00 }, 3, -1, 0, -1 },
 	{ "fstpt", 1, { X64F_M80, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDB, 0x00, 0x00 }, 7, -1, 0, -1 },
 	{ "fstp", 1, { X64F_STI, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0xDD, 0xD8, 0x00 }, X64_PLUS_I, 0, -1, -1 },
+	{ "filds", 1, { X64F_M16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDF, 0x00, 0x00 }, 0, -1, 0, -1 },
 	{ "fildl", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDB, 0x00, 0x00 }, 0, -1, 0, -1 },
 	{ "fildq", 1, { X64F_M64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDF, 0x00, 0x00 }, 5, -1, 0, -1 },
+	{ "fistps", 1, { X64F_M16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDF, 0x00, 0x00 }, 3, -1, 0, -1 },
 	{ "fistpl", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDB, 0x00, 0x00 }, 3, -1, 0, -1 },
 	{ "fistpq", 1, { X64F_M64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDF, 0x00, 0x00 }, 7, -1, 0, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 FADD/FADDP/FIADD, FSUB, FMUL, FDIV, FCHS, FUCOMI/FUCOMIP, FNSTCW, FLDCW instruction pages, Opcode tables (D8 C0+i, D8 E0+i, D8 C8+i, D8 F0+i, D9 E0, DF E8+i, D9 /7, D9 /5). */
+	/* Values referenced: [SDM2] Vol.2 FADD/FADDP/FIADD, FSUB, FMUL, FDIV, FCHS, FUCOMI/FUCOMIP, FNSTCW, FLDCW instruction pages, Opcode tables (D8 C0+i, D8 E0+i, D8 C8+i, D8 F0+i, D9 E0, DF E8+i, D9 /7, D9 /5, and with memory D8 and DC /0, /4, /1 and /6). */
 	{ "fadd", 2, { X64F_STI, X64F_ST0, X64F_NONE }, 0, 0x00, 0, 2, { 0xD8, 0xC0, 0x00 }, X64_PLUS_I, 0, -1, -1 },
 	{ "fsub", 2, { X64F_STI, X64F_ST0, X64F_NONE }, 0, 0x00, 0, 2, { 0xD8, 0xE0, 0x00 }, X64_PLUS_I, 0, -1, -1 },
 	{ "fmul", 2, { X64F_STI, X64F_ST0, X64F_NONE }, 0, 0x00, 0, 2, { 0xD8, 0xC8, 0x00 }, X64_PLUS_I, 0, -1, -1 },
 	{ "fdiv", 2, { X64F_STI, X64F_ST0, X64F_NONE }, 0, 0x00, 0, 2, { 0xD8, 0xF0, 0x00 }, X64_PLUS_I, 0, -1, -1 },
+	{ "fadds", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD8, 0x00, 0x00 }, 0, -1, 0, -1 },
+	{ "faddl", 1, { X64F_M64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDC, 0x00, 0x00 }, 0, -1, 0, -1 },
+	{ "fsubs", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD8, 0x00, 0x00 }, 4, -1, 0, -1 },
+	{ "fsubl", 1, { X64F_M64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDC, 0x00, 0x00 }, 4, -1, 0, -1 },
+	{ "fmuls", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD8, 0x00, 0x00 }, 1, -1, 0, -1 },
+	{ "fmull", 1, { X64F_M64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDC, 0x00, 0x00 }, 1, -1, 0, -1 },
+	{ "fdivs", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD8, 0x00, 0x00 }, 6, -1, 0, -1 },
+	{ "fdivl", 1, { X64F_M64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDC, 0x00, 0x00 }, 6, -1, 0, -1 },
 	{ "fchs", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0xD9, 0xE0, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "fucomip", 2, { X64F_STI, X64F_ST0, X64F_NONE }, 0, 0x00, 0, 2, { 0xDF, 0xE8, 0x00 }, X64_PLUS_I, 0, -1, -1 },
 	{ "fnstcw", 1, { X64F_M16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD9, 0x00, 0x00 }, 7, -1, 0, -1 },
@@ -722,6 +795,42 @@ static const struct x64_form x64_vex_forms[] = {
 #define X64_VEX_TABLE	1
 static const struct x64_form *const x64_form_tables[] = {
 	x64_forms, x64_vex_forms, NULL
+};
+
+/*
+ * The spellings that name an instruction of the forms with a size letter more or less.
+ *
+ * An instruction with one size in 64-bit code may be written with the letter
+ * of that size, the far and system returns without a letter are 32 bits wide,
+ * and pushf and popf without one are 64 bits wide.  An x87 integer of 64 bits
+ * has the letters ll beside q.
+ */
+static const struct x64_mnemonic_alias x64_mnemonic_aliases[] = {
+	{ "callq", "call" },
+	{ "jmpq", "jmp" },
+	{ "retq", "ret" },
+	{ "leaveq", "leave" },
+	{ "iret", "iretl" },
+	{ "lret", "lretl" },
+	{ "sysret", "sysretl" },
+	{ "pushf", "pushfq" },
+	{ "popf", "popfq" },
+	{ "ltrw", "ltr" },
+	{ "lgdtq", "lgdt" },
+	{ "lidtq", "lidt" },
+	{ "fxsaveq", "fxsave64" },
+	{ "fxrstorq", "fxrstor64" },
+	{ "xsaveq", "xsave64" },
+	{ "xrstorq", "xrstor64" },
+	{ "xsaveoptq", "xsaveopt64" },
+	{ "fildll", "fildq" },
+	{ "fistpll", "fistpq" },
+	{ "fldcww", "fldcw" },
+	{ "fnstcww", "fnstcw" },
+	{ "fnstsww", "fnstsw" },
+
+	/* The terminating row. */
+	{ NULL, NULL }
 };
 
 /*
@@ -1327,7 +1436,6 @@ x64_as_instruction(
 	const char *message;
 	uint64_t start;
 	unsigned fixup_index;
-	int different;
 	int at_end;
 	int accepted;
 	int uses_got;
@@ -1370,13 +1478,7 @@ x64_as_instruction(
 		mnemonic = name;
 	}
 
-	/* callq and jmpq are the AT&T names of call and jmp with the 64-bit operand they always have. */
-	different = strcmp(mnemonic, "callq");
-	if (different == 0)
-		mnemonic = "call";
-	different = strcmp(mnemonic, "jmpq");
-	if (different == 0)
-		mnemonic = "jmp";
+	/* The encoder is given the mnemonic as it is written. */
 	inst.mnemonic = mnemonic;
 
 	/* Reads the operands, separated by commas. */
@@ -2425,10 +2527,10 @@ x64_put_bytes(
 /*
  * Splits a written mnemonic into its base and a condition code.
  *
- * Returns 0 for an ordinary mnemonic (copied to base unchanged), 1 for a
- * conditional jump or set (base becomes "j<cc>" or "set<cc>" and *condition the
- * tttn code), or -1 for a mnemonic that is too long or a condition that does
- * not exist.
+ * Returns 0 for an ordinary mnemonic (copied to base in the spelling the forms
+ * have), 1 for a conditional jump or set (base becomes "j<cc>" or "set<cc>" and
+ * *condition the tttn code), or -1 for a mnemonic that is too long or a
+ * condition that does not exist.
  */
 static int
 x64_resolve_mnemonic(
@@ -2436,6 +2538,8 @@ x64_resolve_mnemonic(
 	char *base,
 	unsigned *condition)
 {
+	const struct x64_mnemonic_alias *alias;
+	char condition_name[X64_MNEMONIC_SIZE];
 	size_t length;
 	int found;
 	int different;
@@ -2444,6 +2548,18 @@ x64_resolve_mnemonic(
 	length = strlen(written);
 	if (length >= X64_MNEMONIC_SIZE)
 		return -1;
+
+	/* A second spelling is replaced by the one the forms have. */
+	for (alias = x64_mnemonic_aliases;
+	     alias->written != NULL;
+	     alias++) {
+		different = strcmp(written, alias->written);
+		if (different == 0) {
+			strcpy(base, alias->mnemonic);
+			*condition = 0;
+			return 0;
+		}
+	}
 
 	/* A conditional jump is j followed by a condition name; jmp is not one. */
 	different = strcmp(written, "jmp");
@@ -2455,10 +2571,21 @@ x64_resolve_mnemonic(
 		return 1;
 	}
 
-	/* A conditional set is set followed by a condition name. */
+	/* A conditional set is set followed by a condition name, and the letter of its byte operand may follow the name. */
 	different = strncmp(written, "set", 3);
 	if (different == 0) {
-		found = x64_condition_lookup(written + 3, condition);
+		strcpy(condition_name, written + 3);
+		found = x64_condition_lookup(condition_name, condition);
+
+		/* The whole rest is the condition when it is one (setb); only otherwise is its last letter the size (setbb). */
+		if (!found &&
+		    length > 4 &&
+		    written[length - 1] == 'b') {
+			condition_name[length - 4] = '\0';
+			found = x64_condition_lookup(condition_name, condition);
+		}
+
+		/* Refuses a condition that does not exist. */
 		if (!found)
 			return -1;
 		strcpy(base, "set<cc>");

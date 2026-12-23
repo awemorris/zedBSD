@@ -441,13 +441,45 @@ may be written before a string instruction
 with a size letter); alone in a statement
 .RB ( "rep; movsb" )
 a repeat prefix is written as its byte.
-.B callq
+.PP
+An instruction that has one size may be written with the letter of that size
+.RB ( callq ,
+.BR jmpq ,
+.BR retq ,
+.BR leaveq ,
+.BR ltrw ,
+.BR lgdtq ,
+.BR fldcww ,
+.B sete
+as
+.B seteb
+and the like), and
+.BR fxsaveq ,
+.B xsaveq
+and the like are the names that end in
+.BR 64 .
+.BR iret ,
+.B lret
 and
-.B jmpq
-are
-.B call
+.B sysret
+without a letter are 32 bits wide, and
+.B pushf
 and
-.BR jmp .
+.B popf
+64 bits.
+.BR movsb ,
+.BR movsw ,
+.BR movsl ,
+.B movzb
+and
+.B movzw
+with a register destination are the extending moves whose other size is that of
+the register
+.RB ( "movzb %al, %ecx"
+is
+.BR movzbl ).
+A letter that the instruction does not have, or that a register contradicts, is
+an error.
 .PP
 A name followed by
 .B @
