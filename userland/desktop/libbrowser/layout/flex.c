@@ -16,8 +16,9 @@
  * minimum is auto (the initial value) and whose content does not scroll
  * shrinks no smaller than its content (a row's min-content width, a
  * column's content height), or its main size when that is given in pixels
- * and smaller (the automatic minimum size), measured only for a line that
- * has to shrink. Non-replaced
+ * and smaller (the automatic minimum size). The content of an item whose
+ * given size already caps that minimum at or below its size is measured
+ * only when its line has to shrink. Non-replaced
  * preferred-ratio items instead establish their content-based minimum in
  * either axis before line collection, even with a zero flex basis.
  */
@@ -49,6 +50,8 @@ struct flex_item {
 	layout_unit minimum;
 	layout_unit maximum;
 	int auto_minimum;
+	/* The automatic minimum was left unmeasured, as it matters only if the line shrinks. */
+	int minimum_left;
 	int frozen;
 	int violation;
 	/* A table item's height as its rows left it (a stretch does not shorten it). */
@@ -79,6 +82,9 @@ static layout_unit flex_ratio_cross_size(struct layout_tree *tree, const struct 
 static layout_unit flex_ratio_main_size(const struct layout_box *box, int row, layout_unit cross);
 static int flex_ratio_minimum(struct layout_tree *tree, struct layout_box *container, struct flex_item *item, int row, layout_unit available);
 static int flex_auto_minimums(struct layout_tree *tree, struct layout_box *box, int row, struct flex_item *items, size_t count, layout_unit available);
+static int flex_line_minimums(struct layout_tree *tree, struct layout_box *box, int row, struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
+static int flex_minimum_idle(const struct flex_item *item, int row, layout_unit available);
+static int flex_given_size(const struct flex_item *item, int row, layout_unit available, layout_unit *given);
 static int flex_auto_minimum(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
 static int flex_content_height(struct layout_tree *tree, struct layout_box *box, struct layout_box *child, layout_unit *height);
 static int flex_min_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
@@ -1339,8 +1345,8 @@ flex_layout(
 			end++;
 		}
 
-		/* The automatic minimums of a line that has to shrink. */
-		error = flex_auto_minimums(tree, box, row, items + start, end - start, available);
+		/* The automatic minimums that can change the sizes of the line. */
+		error = flex_line_minimums(tree, box, row, items + start, end - start, available, gap_main);
 		if (error != 0) {
 			free(lines);
 			free(items);
@@ -2997,10 +3003,9 @@ flex_ratio_minimum(
 }
 
 /*
- * Finds the automatic minimum size of the items of a line whose items do
- * not fit (the others keep a minimum of zero, as they do not shrink): the
- * content's min-content width, or the width given in pixels when that is
- * narrower, within max-width.
+ * Finds the automatic minimum size of every item given: the content's
+ * min-content width (a column's content height), or the size given when
+ * that is smaller, within the maximum.
  */
 static int
 flex_auto_minimums(
@@ -3026,6 +3031,166 @@ flex_auto_minimums(
 }
 
 /*
+ * Finds the automatic minimum sizes of the items of a line about to be
+ * flexed.  An item whose minimum cannot matter unless the line shrinks
+ * (flex_minimum_idle()) is left unmeasured, as measuring lays its content
+ * out once more, and is measured after all when the line does shrink.
+ *
+ * A minimum left out changes neither a size nor the growing.  It would be
+ * the given size at most, and the item is that large already, so it is not
+ * raised.  Growing starts at the base: a base no smaller than the given
+ * size stays above the minimum, and a smaller one was raised to the item's
+ * size by another minimum, which is then no smaller than the given size
+ * and holds the item instead.
+ */
+static int
+flex_line_minimums(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int row,
+	struct flex_item *items,
+	size_t count,
+	layout_unit available,
+	layout_unit gap)
+{
+	layout_unit used;
+	size_t index;
+	size_t left;
+	int error;
+
+	/* Without a definite main size the line does not flex, and every minimum is found as it is. */
+	if (available < 0)
+		return flex_auto_minimums(tree, box, row, items, count, available);
+
+	/* The items whose minimum can raise their size, in the order of the line. */
+	left = 0;
+	for (index = 0; index < count; index++) {
+		items[index].minimum_left = flex_minimum_idle(&items[index], row, available);
+		if (items[index].minimum_left) {
+			left++;
+			continue;
+		}
+
+		/* This one is measured now. */
+		error = flex_auto_minimum(tree, box, &items[index], row, available);
+		if (error != 0)
+			return error;
+	}
+
+	/* No item was left out. */
+	if (left == 0)
+		return 0;
+
+	/* The space the items take, their sizes now what they are flexed from (as flex_resolve() counts it). */
+	used = 0;
+	for (index = 0; index < count; index++)
+		used += items[index].size + items[index].frame + items[index].margin_start + items[index].margin_end;
+	if (count > 1)
+		used += gap * (layout_unit)(count - 1U);
+
+	/* A line that fits does not shrink, and nothing reads the minimums left out. */
+	if (used <= available)
+		return 0;
+
+	/* A line that shrinks is held at the minimums of all of its items. */
+	for (index = 0; index < count; index++) {
+		if (!items[index].minimum_left)
+			continue;
+
+		/* The minimum left out above. */
+		error = flex_auto_minimum(tree, box, &items[index], row, available);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the minimums that the flexing reads are known. */
+	return 0;
+}
+
+/*
+ * Tells whether an item's automatic minimum matters only to a line that
+ * shrinks: its main size is given, which caps the minimum, and the item is
+ * at least that large already.
+ *
+ * A flex-basis or a maximum that makes the item smaller than its given
+ * size fails the comparison, as does a percentage or a calculation without
+ * a size to resolve against.  An explicit minimum, content that scrolls and
+ * a preferred ratio have no automatic minimum left to find here.
+ */
+static int
+flex_minimum_idle(
+	const struct flex_item *item,
+	int row,
+	layout_unit available)
+{
+	layout_unit given;
+
+	/* Only an automatic minimum is measured at all. */
+	if (!item->auto_minimum)
+		return 0;
+
+	/* A replaced item's minimum comes from its picture without a layout: nothing is saved. */
+	if (item->box->replaced)
+		return 0;
+
+	/* Without a given size the content decides the minimum. */
+	if (!flex_given_size(item, row, available, &given))
+		return 0;
+
+	/* An item smaller than its given size can still be raised to its content. */
+	if (item->size < given)
+		return 0;
+
+	/* The minimum can only hold the item when it shrinks. */
+	return 1;
+}
+
+/*
+ * Resolves the main size an item's style gives it, as a content size, which
+ * caps its automatic minimum.  Returns 0 when it gives none that is
+ * definite.
+ */
+static int
+flex_given_size(
+	const struct flex_item *item,
+	int row,
+	layout_unit available,
+	layout_unit *given)
+{
+	const struct layout_box *child;
+	const struct css_length *size;
+	layout_unit resolved;
+
+	/* The size along the main axis. */
+	child = item->box;
+	size = &child->style->height;
+	if (row)
+		size = &child->style->width;
+
+	/* A length in pixels stands by itself; a relative one needs the container's size. */
+	if (size->unit == CSS_UNIT_PX) {
+		resolved = layout_from_px(size->value);
+	} else if (css_length_relative(size) && available >= 0) {
+		resolved = layout_length_percent(available, size);
+
+		/* A compressible control (not a button) counts the percentage of its width as zero. */
+		if (row && child->replaced && child->control != DOM_CONTROL_NONE && child->control != DOM_CONTROL_BUTTON &&
+		    child->control != DOM_CONTROL_SUBMIT && child->control != DOM_CONTROL_RESET)
+			resolved = layout_from_px(size->offset);
+	} else {
+		return 0;
+	}
+
+	/* A border-box size holds the frame too. */
+	if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		resolved -= item->frame;
+
+	/* Succeeded: the size is definite. */
+	*given = resolved;
+	return 1;
+}
+
+/*
  * Finds the automatic minimum of one item and raises its size to it.
  *
  * It writes the item, its box and what is below it, and nothing of the
@@ -3045,7 +3210,6 @@ flex_auto_minimum(
 {
 	struct layout_profile *profile;
 	struct layout_box *child;
-	const struct css_length *size;
 	int64_t began;
 	layout_unit least;
 	layout_unit given;
@@ -3112,20 +3276,8 @@ flex_auto_minimum(
 		}
 	}
 
-	/* A size in pixels that is smaller is the minimum instead. */
-	size = row ? &child->style->width : &child->style->height;
-	if (size->unit == CSS_UNIT_PX || (css_length_relative(size) && available >= 0)) {
-		given = layout_from_px(size->value);
-		if (css_length_relative(size)) {
-			given = layout_length_percent(available, size);
-
-			/* A compressible control (not a button) counts the percentage of its width as zero. */
-			if (row && child->replaced && child->control != DOM_CONTROL_NONE && child->control != DOM_CONTROL_BUTTON &&
-			    child->control != DOM_CONTROL_SUBMIT && child->control != DOM_CONTROL_RESET)
-				given = layout_from_px(size->offset);
-		}
-		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
-			given -= item->frame;
+	/* A given size that is smaller is the minimum instead. */
+	if (flex_given_size(item, row, available, &given)) {
 		if (given < least)
 			least = given;
 	}
