@@ -170,8 +170,10 @@ take the next word, and
 and
 .B \-Wp,
 take the argument attached.
-A word that begins with a hyphen and is not described here, and an option that
-needs an argument and finds none, are usage errors.
+A word that begins with a hyphen and is not described here (in
+.B "Accepted and ignored"
+as well), and an option that needs an argument and finds none, are usage
+errors.
 .TP
 .BI \-D " name" [ = value ]
 Define the macro
@@ -482,6 +484,9 @@ It also makes the warning about the incompatible redefinition of a macro an erro
 Do not write warnings.
 Errors are still written.
 .TP
+.B \-Werror
+Make every warning an error, so that the exit status is 1.
+.TP
 .BI \-target " name"
 .TQ
 .BI \-\-target " name"
@@ -554,6 +559,10 @@ and
 select the same editions as the names they replace, except that trigraphs are
 not replaced; C23 has no trigraphs either.
 Any other value is an unknown standard, an error.
+.TP
+.B \-ansi
+The same as
+.BR \-std=c89 .
 .TP
 .B \-ffreestanding
 Preprocess for a freestanding implementation:
@@ -665,6 +674,33 @@ which goes back to deciding by the suffix of the input operand: the suffix
 .B .S
 means assembler text and any other name means C text.
 Any other value is an error.
+.SS "Accepted and ignored"
+These words are accepted so that the options of a compiler's command line can
+be given to
+.BR cpp ,
+and they do nothing; the text is the same as without them, as with
+.BR "cc \-E" .
+.TP
+.B \-E
+The command only preprocesses.
+.TP
+.BI \-O level
+.TQ
+.BI \-g level
+Every word that begins with
+.B \-O
+or
+.BR \-g .
+.TP
+.BI \-f name
+.TQ
+.BI \-W name
+Every word that begins with
+.B \-f
+or
+.B \-W
+and is not one of the options above.
+A misspelled option of these kinds is therefore not reported.
 .SH "PREDEFINED MACROS"
 The macros are defined before the input is read and before the
 .B \-D
@@ -1244,7 +1280,9 @@ in place of the position.
 .TP
 .B 0
 The text was written and no error was diagnosed.
-Warnings do not change the status.
+Warnings do not change the status, unless
+.B \-Werror
+makes them errors.
 .TP
 .B 1
 An error was diagnosed in the input, a

@@ -312,6 +312,7 @@ tree_setup(void)
 	tree_write("in_std.c", "__STDC__\n");
 	tree_write("in_stdver.c", "__STDC_VERSION__\n");
 	tree_write("in_hosted.c", "__STDC_HOSTED__\n");
+	tree_write("in_redefine.c", "#define A 1\n#define A 2\nA\n");
 	tree_write("force.h", "#define FORCED 7\n");
 	tree_write("in_forced.c", "FORCED\n");
 	tree_write("in_empty.c", "");
@@ -1126,7 +1127,7 @@ check_program_basics(void)
 }
 
 /*
- * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -nostdlibinc, -target, -std, -ffreestanding, -fhosted and SOURCE_DATE_EPOCH.
+ * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -nostdlibinc, -target, -std, -ffreestanding, -fhosted, -ansi, -Werror, the words it ignores and SOURCE_DATE_EPOCH.
  */
 static void
 check_program_options(void)
@@ -1202,6 +1203,18 @@ check_program_options(void)
 	expect_program("", "-P -ffreestanding -fhosted in_hosted.c out_h4.i", 0, "out_h4.i", "1\n");
 	expect_program("", "-P -fhosted -ffreestanding in_hosted.c out_h5.i", 0, "out_h5.i", "0\n");
 	expect_program("", "-P -Wp,-ffreestanding in_hosted.c out_h6.i", 0, "out_h6.i", "0\n");
+
+	/* -ansi is -std=c89, and the last of it and -std= wins. */
+	expect_program("", "-P -std=c99 -ansi in_stdver.c out_an1.i", 0, "out_an1.i", "__STDC_VERSION__\n");
+	expect_program("", "-P -ansi -std=c99 in_stdver.c out_an2.i", 0, "out_an2.i", "199901L\n");
+
+	/* The -f, -W, -O and -g words of a compiler and -E are accepted and change nothing. */
+	expect_program("", "-P -E -Wall -Wextra -Wunknown-pragmas -Wno-error -W -fPIC -fno-common -fbogus -O -O2 -Os -g -g3 -gdwarf-4 in.c out_ig1.i", 0, "out_ig1.i", "int x;\n\n5\n");
+	expect_program("", "-P -Wp,-Wall,-O2,-fPIC,-E in.c out_ig2.i", 0, "out_ig2.i", "int x;\n\n5\n");
+
+	/* -Werror makes a warning an error, status 1, and the text is still written. */
+	expect_program("", "-P in_redefine.c out_we1.i", 0, "out_we1.i", "2\n");
+	expect_program("", "-P -Werror in_redefine.c out_we2.i", 1, "out_we2.i", "2\n");
 
 	/* SOURCE_DATE_EPOCH gives the translation time in UTC: 0 is the first second of 1970, a year of days later is 1971. */
 	expect_program("SOURCE_DATE_EPOCH=0", "-P in_date.c out_e1.i", 0, "out_e1.i", "\"Jan  1 1970\" \"00:00:00\"\n");
@@ -1421,8 +1434,9 @@ check_program_assembler(void)
 static void
 check_program_errors(void)
 {
-	/* An option the program does not have. */
+	/* An option the program does not have, also one that starts as an ignored option does (-E is a whole word). */
 	expect_program("", "-bogus in.c out_u.i", 2, NULL, NULL);
+	expect_program("", "-Efoo in.c out_u.i", 2, NULL, NULL);
 
 	/* Three operands. */
 	expect_program("", "in.c out_u.i extra", 2, NULL, NULL);

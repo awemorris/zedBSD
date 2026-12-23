@@ -68,7 +68,10 @@ enum option_kind {
 	OPTION_KEEP_ALL_COMMENTS,
 	OPTION_DUMP,
 	OPTION_FREESTANDING,
-	OPTION_HOSTED
+	OPTION_HOSTED,
+	OPTION_ANSI,
+	OPTION_WARNINGS_ARE_ERRORS,
+	OPTION_IGNORED
 };
 
 /*
@@ -194,7 +197,10 @@ static const struct option_entry option_table[] = {
 	{ "-CC", 0, OPTION_KEEP_ALL_COMMENTS },
 	{ "-d", 1, OPTION_DUMP },
 	{ "-ffreestanding", 0, OPTION_FREESTANDING },
-	{ "-fhosted", 0, OPTION_HOSTED }
+	{ "-fhosted", 0, OPTION_HOSTED },
+	{ "-ansi", 0, OPTION_ANSI },
+	{ "-Werror", 0, OPTION_WARNINGS_ARE_ERRORS },
+	{ "-E", 0, OPTION_IGNORED }
 };
 
 /*
@@ -244,6 +250,7 @@ static void usage(void);
 static int read_source_epoch(struct pp_options *options, struct zc_diag *diag);
 static int read_option(int argc, char **argv, int *index, struct command_line *command, struct zc_diag *diag);
 static const struct option_entry *find_option(const char *word);
+static int accepted_and_ignored(const char *word);
 static const char *option_argument(int argc, char **argv, int *index, size_t prefix_length);
 static int read_standard(const char *name, struct command_line *command, struct zc_diag *diag);
 static int read_language(const char *name, struct command_line *command, struct zc_diag *diag);
@@ -494,6 +501,9 @@ read_option(
 	/* Finds the option by its spelling. */
 	entry = find_option(word);
 	if (entry == NULL) {
+		/* The -f, -W, -O and -g words of a compiler's command line are accepted and do nothing. */
+		if (accepted_and_ignored(word) != 0)
+			return 0;
 		zc_error(diag, NULL, "unknown option %s", word);
 		return -1;
 	}
@@ -675,6 +685,20 @@ read_option(
 		/* The last of -ffreestanding and -fhosted wins. */
 		command->freestanding = (entry->kind == OPTION_FREESTANDING);
 		break;
+
+	case OPTION_ANSI:
+		/* -ansi is -std=c89. */
+		command->standard = PP_STD_C89;
+		command->gnu_dialect = 0;
+		break;
+
+	case OPTION_WARNINGS_ARE_ERRORS:
+		diag->warnings_are_errors = 1;
+		break;
+
+	case OPTION_IGNORED:
+		/* -E: the program only preprocesses. */
+		break;
 	}
 
 	/* Succeeded: the option is recorded. */
@@ -764,6 +788,32 @@ find_option(
 
 	/* The word is not an option of this program. */
 	return NULL;
+}
+
+/*
+ * Tells whether word is one that the program takes and does nothing for, as
+ * a compiler's -f, -W, -O and -g options are when only the text is made: 1 or
+ * 0.  The options of the table are seen first.
+ */
+static int
+accepted_and_ignored(
+	const char *word)
+{
+	static const char *const prefixes[] = {
+		"-f", "-W", "-O", "-g"
+	};
+	size_t index;
+	int comparison;
+
+	/* The families, by the first two characters of the word. */
+	for (index = 0; index < ZC_COUNTOF(prefixes); index++) {
+		comparison = strncmp(word, prefixes[index], 2);
+		if (comparison == 0)
+			return 1;
+	}
+
+	/* Any other word is not accepted silently. */
+	return 0;
 }
 
 /*
@@ -1124,8 +1174,9 @@ usage(void)
 	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
 	      "           [-nostdinc] [-nostdlibinc] [-P] [-C | -CC]\n"
-	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n"
-	      "           [-ffreestanding] [-fhosted] [-pedantic] [-pedantic-errors] [-w]\n"
+	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n", stderr);
+	fputs("           [-ansi] [-ffreestanding] [-fhosted] [-pedantic] [-pedantic-errors]\n"
+	      "           [-w] [-Werror]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }
