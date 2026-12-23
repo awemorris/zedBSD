@@ -22,6 +22,7 @@
 #include "ctap2.h"
 
 #include "cbor.h"
+#include "ctap2-private.h"
 #include "pin.h"
 #include "verify.h"
 
@@ -50,24 +51,16 @@
 /* The PIN token under the secret, with protocol 2's IV before it, at its longest. */
 #define CTAP2_TOKEN_ENC_MAX		(PK_PIN_TOKEN_MAX + PK_AES_BLOCK_SIZE)
 
-static int ctap2_call(struct pk_device *device, uint8_t command, const struct pk_cbor_writer *request,
-    uint8_t *reply, size_t capacity, struct pk_cbor_reader *answer);
 static int ctap2_hid_command(void *context, uint8_t command, const uint8_t *request, size_t size, uint8_t *reply,
     size_t capacity, size_t *reply_size, unsigned timeout_ms, pk_hid_keepalive_t keepalive, void *keepalive_context);
 static int ctap2_hid_cancel(void *context);
 static int ctap2_agree(struct pk_device *device, unsigned protocol, struct pk_pin_shared *shared);
 static int ctap2_check_pin(const char *pin, uint32_t minimum, uint8_t *padded);
-static int ctap2_map(struct pk_cbor_reader *reader, uint64_t *count);
-static int ctap2_key(struct pk_cbor_reader *reader, uint64_t *key);
-static int ctap2_text_is(const struct pk_cbor_item *item, const char *text);
 static int ctap2_read_info_options(struct pk_cbor_reader *reader, struct pk_info *info);
-static void ctap2_put_descriptor(struct pk_cbor_writer *writer, const uint8_t *id, size_t size);
 static void ctap2_put_algorithm(struct pk_cbor_writer *writer, int32_t algorithm);
 static int ctap2_read_made(const char *rp_id, const uint8_t *data, size_t size, struct pk_made_credential *credential,
     int lax);
 static int ctap2_read_assertion(struct pk_cbor_reader *answer, struct pk_assertion_reply *reply);
-static int ctap2_read_user(struct pk_cbor_reader *answer, struct pk_assertion_reply *reply);
-static void ctap2_copy_name(const struct pk_cbor_item *item, char *name);
 static size_t ctap2_character_size(const uint8_t *bytes, size_t size);
 static size_t ctap2_hmac_key_size(const struct pk_pin_shared *shared);
 
@@ -116,16 +109,16 @@ pk_ctap2_get_info(
 
 	/* The command, with no request. */
 	memset(info, 0, sizeof(*info));
-	error = ctap2_call(device, PK_CTAP2_GET_INFO, NULL, reply, sizeof(reply), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_GET_INFO, NULL, reply, sizeof(reply), &answer);
 	if (error != 0)
 		return error;
-	error = ctap2_map(&answer, &count);
+	error = pk_ctap2_read_map(&answer, &count);
 	if (error != 0)
 		return error;
 
 	/* Each field the library uses; the others are skipped. */
 	for (index = 0U; index < count; index++) {
-		error = ctap2_key(&answer, &key);
+		error = pk_ctap2_read_key(&answer, &key);
 		if (error != 0)
 			return error;
 		switch (key) {
@@ -138,11 +131,11 @@ pk_ctap2_get_info(
 				error = pk_cbor_read(&answer, &item);
 				if (error != 0 || item.kind != PK_CBOR_TEXT)
 					return EBADMSG;
-				if (ctap2_text_is(&item, "FIDO_2_0"))
+				if (pk_ctap2_text_is(&item, "FIDO_2_0"))
 					info->versions |= PK_INFO_FIDO_2_0;
-				else if (ctap2_text_is(&item, "FIDO_2_1"))
+				else if (pk_ctap2_text_is(&item, "FIDO_2_1"))
 					info->versions |= PK_INFO_FIDO_2_1;
-				else if (ctap2_text_is(&item, "U2F_V2"))
+				else if (pk_ctap2_text_is(&item, "U2F_V2"))
 					info->versions |= PK_INFO_U2F_V2;
 			}
 			break;
@@ -306,16 +299,16 @@ pk_ctap2_pin_state(
 	pk_cbor_put_unsigned(&request, protocol);
 	pk_cbor_put_unsigned(&request, 0x02U);
 	pk_cbor_put_unsigned(&request, CTAP2_PIN_GET_RETRIES);
-	error = ctap2_call(device, PK_CTAP2_CLIENT_PIN, &request, reply, sizeof(reply), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_CLIENT_PIN, &request, reply, sizeof(reply), &answer);
 	if (error != 0)
 		return error;
 
 	/* {3: pinRetries, 4: powerCycleState}. */
-	error = ctap2_map(&answer, &count);
+	error = pk_ctap2_read_map(&answer, &count);
 	if (error != 0)
 		return error;
 	for (index = 0U; index < count; index++) {
-		error = ctap2_key(&answer, &key);
+		error = pk_ctap2_read_key(&answer, &key);
 		if (error != 0)
 			return error;
 		if (key == 0x03U) {
@@ -414,7 +407,7 @@ pk_ctap2_set_pin(
 	pk_cbor_put_unsigned(&request, 0x05U);
 	pk_cbor_put_bytes(&request, new_pin, new_pin_size);
 	pk_pin_wipe(&shared);
-	error = ctap2_call(device, PK_CTAP2_CLIENT_PIN, &request, reply, sizeof(reply), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_CLIENT_PIN, &request, reply, sizeof(reply), &answer);
 	pk_crypto_wipe(buffer, sizeof(buffer));
 	if (error != 0)
 		return error;
@@ -497,7 +490,7 @@ pk_ctap2_change_pin(
 	pk_cbor_put_unsigned(&request, 0x06U);
 	pk_cbor_put_bytes(&request, hash_enc, hash_enc_size);
 	pk_pin_wipe(&shared);
-	error = ctap2_call(device, PK_CTAP2_CLIENT_PIN, &request, reply, sizeof(reply), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_CLIENT_PIN, &request, reply, sizeof(reply), &answer);
 	pk_crypto_wipe(buffer, sizeof(buffer));
 	if (error != 0)
 		return error;
@@ -509,8 +502,9 @@ pk_ctap2_change_pin(
 /*
  * Gets a PIN token for the key's PIN: with permissions for a relying
  * party when the key has getPinUvAuthTokenUsingPinWithPermissions (CTAP
- * 2.1), else getPinToken (CTAP 2.0).  Returns 0 with the token, EPROTO
- * with the key's status (a wrong PIN: PIN_INVALID), or another error.
+ * 2.1), else getPinToken (CTAP 2.0).  A NULL rp_id asks for a token that
+ * names no relying party (credential management).  Returns 0 with the token,
+ * EPROTO with the key's status (a wrong PIN: PIN_INVALID), or another error.
  */
 int
 pk_ctap2_pin_token(
@@ -538,6 +532,7 @@ pk_ctap2_pin_token(
 	uint64_t count;
 	uint64_t key;
 	uint64_t index;
+	size_t pairs;
 	int with_permissions;
 	int error;
 
@@ -558,8 +553,14 @@ pk_ctap2_pin_token(
 
 	/* {1: protocol, 2: the subcommand, 3: keyAgreement, 6: pinHashEnc[, 9: permissions, 10: rpId]}. */
 	with_permissions = (info->options & PK_OPTION_PIN_UV_TOKEN) != 0U;
+	pairs = 4U;
+	if (with_permissions) {
+		pairs++;
+		if (rp_id != NULL)
+			pairs++;
+	}
 	pk_cbor_writer_init(&request, buffer, sizeof(buffer));
-	pk_cbor_put_map(&request, with_permissions ? 6U : 4U);
+	pk_cbor_put_map(&request, pairs);
 	pk_cbor_put_unsigned(&request, 0x01U);
 	pk_cbor_put_unsigned(&request, protocol);
 	pk_cbor_put_unsigned(&request, 0x02U);
@@ -571,12 +572,14 @@ pk_ctap2_pin_token(
 	if (with_permissions) {
 		pk_cbor_put_unsigned(&request, 0x09U);
 		pk_cbor_put_unsigned(&request, permissions);
-		pk_cbor_put_unsigned(&request, 0x0aU);
-		pk_cbor_put_text(&request, rp_id, strlen(rp_id));
+		if (rp_id != NULL) {
+			pk_cbor_put_unsigned(&request, 0x0aU);
+			pk_cbor_put_text(&request, rp_id, strlen(rp_id));
+		}
 	}
-	error = ctap2_call(device, PK_CTAP2_CLIENT_PIN, &request, reply, sizeof(reply), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_CLIENT_PIN, &request, reply, sizeof(reply), &answer);
 	if (error == 0)
-		error = ctap2_map(&answer, &count);
+		error = pk_ctap2_read_map(&answer, &count);
 	if (error != 0) {
 		pk_pin_wipe(&shared);
 		return error;
@@ -585,7 +588,7 @@ pk_ctap2_pin_token(
 	/* {2: pinUvAuthToken under the secret}. */
 	plain_size = 0U;
 	for (index = 0U; index < count; index++) {
-		error = ctap2_key(&answer, &key);
+		error = pk_ctap2_read_key(&answer, &key);
 		if (error != 0)
 			break;
 		if (key != 0x02U) {
@@ -724,7 +727,7 @@ pk_ctap2_make_credential(
 		pk_cbor_put_unsigned(&writer, 0x05U);
 		pk_cbor_put_array(&writer, request->exclude_count);
 		for (index = 0U; index < request->exclude_count; index++)
-			ctap2_put_descriptor(&writer, request->exclude_ids[index], request->exclude_sizes[index]);
+			pk_ctap2_put_descriptor(&writer, request->exclude_ids[index], request->exclude_sizes[index]);
 	}
 	if (request->cred_protect != 0U) {
 		pk_cbor_put_unsigned(&writer, 0x06U);
@@ -750,10 +753,10 @@ pk_ctap2_make_credential(
 		pk_cbor_put_unsigned(&writer, 0x09U);
 		pk_cbor_put_unsigned(&writer, request->pin_protocol);
 	}
-	error = ctap2_call(device, PK_CTAP2_MAKE_CREDENTIAL, &writer, reply, sizeof(reply), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_MAKE_CREDENTIAL, &writer, reply, sizeof(reply), &answer);
 	if (error != 0)
 		return error;
-	error = ctap2_map(&answer, &count);
+	error = pk_ctap2_read_map(&answer, &count);
 	if (error != 0)
 		return error;
 
@@ -761,7 +764,7 @@ pk_ctap2_make_credential(
 	found = 0;
 	memset(credential, 0, sizeof(*credential));
 	for (field = 0U; field < count; field++) {
-		error = ctap2_key(&answer, &key);
+		error = pk_ctap2_read_key(&answer, &key);
 		if (error != 0)
 			return error;
 		if (key == 0x01U) {
@@ -859,7 +862,7 @@ pk_ctap2_get_assertion(
 		pk_cbor_put_unsigned(&writer, 0x03U);
 		pk_cbor_put_array(&writer, request->allow_count);
 		for (index = 0U; index < request->allow_count; index++)
-			ctap2_put_descriptor(&writer, request->allow_ids[index], request->allow_sizes[index]);
+			pk_ctap2_put_descriptor(&writer, request->allow_ids[index], request->allow_sizes[index]);
 	}
 	if (options != 0U) {
 		pk_cbor_put_unsigned(&writer, 0x05U);
@@ -879,7 +882,7 @@ pk_ctap2_get_assertion(
 		pk_cbor_put_unsigned(&writer, 0x07U);
 		pk_cbor_put_unsigned(&writer, request->pin_protocol);
 	}
-	error = ctap2_call(device, PK_CTAP2_GET_ASSERTION, &writer, message, sizeof(message), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_GET_ASSERTION, &writer, message, sizeof(message), &answer);
 	if (error != 0)
 		return error;
 	error = ctap2_read_assertion(&answer, reply);
@@ -920,7 +923,7 @@ pk_ctap2_get_next_assertion(
 
 	/* The command, with no request. */
 	memset(reply, 0, sizeof(*reply));
-	error = ctap2_call(device, PK_CTAP2_GET_NEXT_ASSERTION, NULL, message, sizeof(message), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_GET_NEXT_ASSERTION, NULL, message, sizeof(message), &answer);
 	if (error != 0)
 		return error;
 	error = ctap2_read_assertion(&answer, reply);
@@ -948,40 +951,24 @@ ctap2_read_assertion(
 {
 	struct pk_cbor_item item;
 	uint64_t count;
-	uint64_t inner;
 	uint64_t key;
 	uint64_t field;
 	int error;
 
 	/* A map of fields. */
-	error = ctap2_map(answer, &count);
+	error = pk_ctap2_read_map(answer, &count);
 	if (error != 0)
 		return error;
 	for (field = 0U; field < count; field++) {
-		error = ctap2_key(answer, &key);
+		error = pk_ctap2_read_key(answer, &key);
 		if (error != 0)
 			return error;
 		if (key == 0x01U) {
 			/* The credential's descriptor: its "id". */
-			error = ctap2_map(answer, &inner);
+			error = pk_ctap2_read_descriptor(answer, reply->credential_id, sizeof(reply->credential_id),
+			    &reply->credential_id_size);
 			if (error != 0)
 				return error;
-			for (; inner > 0U; inner--) {
-				error = pk_cbor_read(answer, &item);
-				if (error != 0 || item.kind != PK_CBOR_TEXT)
-					return EBADMSG;
-				if (!ctap2_text_is(&item, "id")) {
-					error = pk_cbor_skip(answer);
-					if (error != 0)
-						return EBADMSG;
-					continue;
-				}
-				error = pk_cbor_read(answer, &item);
-				if (error != 0 || item.kind != PK_CBOR_BYTES || item.value > sizeof(reply->credential_id))
-					return EBADMSG;
-				memcpy(reply->credential_id, item.bytes, (size_t)item.value);
-				reply->credential_id_size = (size_t)item.value;
-			}
 		} else if (key == 0x02U || key == 0x03U) {
 			/* The authenticator data, or the signature. */
 			error = pk_cbor_read(answer, &item);
@@ -1000,7 +987,8 @@ ctap2_read_assertion(
 			}
 		} else if (key == 0x04U) {
 			/* The user: the handle and the names. */
-			error = ctap2_read_user(answer, reply);
+			error = pk_ctap2_read_user(answer, reply->user_name, reply->user_display_name, reply->user_handle,
+			    &reply->user_handle_size);
 			if (error != 0)
 				return error;
 		} else if (key == 0x05U) {
@@ -1018,101 +1006,6 @@ ctap2_read_assertion(
 
 	/* Succeeded: what the answer said. */
 	return 0;
-}
-
-/*
- * Reads an assertion's user: "id" is the user handle, "name" and
- * "displayName" are kept to choose an account by; the others are skipped.
- * Returns 0 or EBADMSG.
- */
-static int
-ctap2_read_user(
-	struct pk_cbor_reader *answer,
-	struct pk_assertion_reply *reply)
-{
-	struct pk_cbor_item name;
-	struct pk_cbor_item value;
-	uint64_t count;
-	int is_handle;
-	int is_name;
-	int is_display_name;
-	int error;
-
-	/* A map of texts to the user's fields. */
-	error = ctap2_map(answer, &count);
-	if (error != 0)
-		return error;
-	for (; count > 0U; count--) {
-		/* Which field it is. */
-		error = pk_cbor_read(answer, &name);
-		if (error != 0 || name.kind != PK_CBOR_TEXT)
-			return EBADMSG;
-		is_handle = ctap2_text_is(&name, "id");
-		is_name = ctap2_text_is(&name, "name");
-		is_display_name = ctap2_text_is(&name, "displayName");
-
-		/* A field the library does not use (an old key's "icon"). */
-		if (!is_handle && !is_name && !is_display_name) {
-			error = pk_cbor_skip(answer);
-			if (error != 0)
-				return EBADMSG;
-			continue;
-		}
-
-		/* The value: bytes for the handle, a text for the names. */
-		error = pk_cbor_read(answer, &value);
-		if (error != 0)
-			return EBADMSG;
-		if (is_handle) {
-			if (value.kind != PK_CBOR_BYTES || value.value > sizeof(reply->user_handle))
-				return EBADMSG;
-			memcpy(reply->user_handle, value.bytes, (size_t)value.value);
-			reply->user_handle_size = (size_t)value.value;
-			continue;
-		}
-
-		/* One of the names, as much of it as is kept. */
-		if (value.kind != PK_CBOR_TEXT)
-			return EBADMSG;
-		if (is_name) {
-			ctap2_copy_name(&value, reply->user_name);
-		} else {
-			ctap2_copy_name(&value, reply->user_display_name);
-		}
-	}
-
-	/* Succeeded: the user. */
-	return 0;
-}
-
-/*
- * Copies a text of the key's into a name of PK_USER_NAME_MAX + 1 bytes: its
- * whole characters that fit, up to the first that is not UTF-8 (a key may
- * itself have cut the name in the middle of one) or is a NUL.
- */
-static void
-ctap2_copy_name(
-	const struct pk_cbor_item *item,
-	char *name)
-{
-	size_t length;
-	size_t offset;
-	size_t size;
-
-	/* Each character, while there is room for the whole of it. */
-	length = (size_t)item->value;
-	offset = 0U;
-	while (offset < length) {
-		size = ctap2_character_size(item->bytes + offset, length - offset);
-		if (size == 0U || size > PK_USER_NAME_MAX - offset)
-			break;
-		offset += size;
-	}
-
-	/* The characters and the NUL. */
-	if (offset != 0U)
-		memcpy(name, item->bytes, offset);
-	name[offset] = '\0';
 }
 
 /*
@@ -1188,7 +1081,7 @@ pk_ctap2_reset(
 	int error;
 
 	/* The command, with no request and no answer but its status. */
-	error = ctap2_call(device, PK_CTAP2_RESET, NULL, reply, sizeof(reply), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_RESET, NULL, reply, sizeof(reply), &answer);
 	if (error != 0)
 		return error;
 
@@ -1206,7 +1099,7 @@ pk_ctap2_selection(
 	int error;
 
 	/* The command, with no request and no answer but its status. */
-	error = ctap2_call(device, PK_CTAP2_SELECTION, NULL, reply, sizeof(reply), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_SELECTION, NULL, reply, sizeof(reply), &answer);
 	if (error != 0)
 		return error;
 
@@ -1219,8 +1112,8 @@ pk_ctap2_selection(
  * CBOR (empty when the key sent only the status), EPROTO with the status in
  * last_status, EBADMSG for an answer that is not well-formed CBOR.
  */
-static int
-ctap2_call(
+int
+pk_ctap2_call(
 	struct pk_device *device,
 	uint8_t command,
 	const struct pk_cbor_writer *request,
@@ -1266,6 +1159,238 @@ ctap2_call(
 		return EBADMSG;
 
 	/* Succeeded: the answer. */
+	return 0;
+}
+
+/*
+ * Reads a map's head; returns 0 with its count, or EBADMSG for anything else.
+ */
+int
+pk_ctap2_read_map(
+	struct pk_cbor_reader *answer,
+	uint64_t *count)
+{
+	struct pk_cbor_item item;
+	int error;
+
+	/* A map. */
+	error = pk_cbor_read(answer, &item);
+	if (error != 0 || item.kind != PK_CBOR_MAP)
+		return EBADMSG;
+
+	/* Succeeded: its count. */
+	*count = item.value;
+	return 0;
+}
+
+/*
+ * Reads an answer's integer key; returns 0 or EBADMSG.
+ */
+int
+pk_ctap2_read_key(
+	struct pk_cbor_reader *answer,
+	uint64_t *key)
+{
+	struct pk_cbor_item item;
+	int error;
+
+	/* An unsigned integer. */
+	error = pk_cbor_read(answer, &item);
+	if (error != 0 || item.kind != PK_CBOR_UNSIGNED)
+		return EBADMSG;
+
+	/* Succeeded: the key. */
+	*key = item.value;
+	return 0;
+}
+
+/*
+ * Tells whether a text item is a given text.
+ */
+int
+pk_ctap2_text_is(
+	const struct pk_cbor_item *item,
+	const char *text)
+{
+	size_t length;
+	int compared;
+
+	/* The same length and bytes. */
+	length = strlen(text);
+	if (item->kind != PK_CBOR_TEXT || item->value != length)
+		return 0;
+	compared = memcmp(item->bytes, text, length);
+	if (compared != 0)
+		return 0;
+
+	/* The same text. */
+	return 1;
+}
+
+/*
+ * Copies a text of the key's into a buffer of size bytes (at least 1): its
+ * whole characters that fit with the NUL, up to the first that is not UTF-8
+ * (a key may itself have cut the text in the middle of one) or is a NUL.
+ */
+void
+pk_ctap2_copy_text(
+	const struct pk_cbor_item *item,
+	char *text,
+	size_t size)
+{
+	size_t length;
+	size_t offset;
+	size_t step;
+
+	/* Each character, while there is room for the whole of it. */
+	length = (size_t)item->value;
+	offset = 0U;
+	while (offset < length) {
+		step = ctap2_character_size(item->bytes + offset, length - offset);
+		if (step == 0U || step > size - 1U - offset)
+			break;
+		offset += step;
+	}
+
+	/* The characters and the NUL. */
+	if (offset != 0U)
+		memcpy(text, item->bytes, offset);
+	text[offset] = '\0';
+}
+
+/*
+ * Writes a credential descriptor: {"id": id, "type": "public-key"}.
+ */
+void
+pk_ctap2_put_descriptor(
+	struct pk_cbor_writer *request,
+	const uint8_t *id,
+	size_t id_size)
+{
+	/* The two fields in canonical order. */
+	pk_cbor_put_map(request, 2U);
+	pk_cbor_put_text(request, "id", 2U);
+	pk_cbor_put_bytes(request, id, id_size);
+	pk_cbor_put_text(request, "type", 4U);
+	pk_cbor_put_text(request, "public-key", 10U);
+}
+
+/*
+ * Reads a credential descriptor's "id" into at most capacity bytes; its
+ * other fields are skipped, and *id_size is 0 when it has no "id".  Returns
+ * 0 or EBADMSG.
+ */
+int
+pk_ctap2_read_descriptor(
+	struct pk_cbor_reader *answer,
+	uint8_t *id,
+	size_t capacity,
+	size_t *id_size)
+{
+	struct pk_cbor_item item;
+	uint64_t count;
+	int is_id;
+	int error;
+
+	/* A map of texts to the descriptor's fields. */
+	*id_size = 0U;
+	error = pk_ctap2_read_map(answer, &count);
+	if (error != 0)
+		return error;
+
+	/* Each field, the "id" kept. */
+	for (; count > 0U; count--) {
+		error = pk_cbor_read(answer, &item);
+		if (error != 0 || item.kind != PK_CBOR_TEXT)
+			return EBADMSG;
+
+		/* A field the library does not use. */
+		is_id = pk_ctap2_text_is(&item, "id");
+		if (!is_id) {
+			error = pk_cbor_skip(answer);
+			if (error != 0)
+				return EBADMSG;
+			continue;
+		}
+
+		/* The credential ID, which must fit. */
+		error = pk_cbor_read(answer, &item);
+		if (error != 0 || item.kind != PK_CBOR_BYTES || item.value > capacity)
+			return EBADMSG;
+		memcpy(id, item.bytes, (size_t)item.value);
+		*id_size = (size_t)item.value;
+	}
+
+	/* Succeeded: what the descriptor named. */
+	return 0;
+}
+
+/*
+ * Reads a credential's or an assertion's user: "id" is the user handle (at
+ * most PK_USER_HANDLE_MAX bytes), "name" and "displayName" are copied into
+ * buffers of PK_USER_NAME_MAX + 1 bytes; the other fields are skipped, and
+ * what the answer lacks is left as the caller had it.  Returns 0 or EBADMSG.
+ */
+int
+pk_ctap2_read_user(
+	struct pk_cbor_reader *answer,
+	char *name,
+	char *display_name,
+	uint8_t *handle,
+	size_t *handle_size)
+{
+	struct pk_cbor_item field;
+	struct pk_cbor_item value;
+	uint64_t count;
+	int is_handle;
+	int is_name;
+	int is_display_name;
+	int error;
+
+	/* A map of texts to the user's fields. */
+	error = pk_ctap2_read_map(answer, &count);
+	if (error != 0)
+		return error;
+	for (; count > 0U; count--) {
+		/* Which field it is. */
+		error = pk_cbor_read(answer, &field);
+		if (error != 0 || field.kind != PK_CBOR_TEXT)
+			return EBADMSG;
+		is_handle = pk_ctap2_text_is(&field, "id");
+		is_name = pk_ctap2_text_is(&field, "name");
+		is_display_name = pk_ctap2_text_is(&field, "displayName");
+
+		/* A field the library does not use (an old key's "icon"). */
+		if (!is_handle && !is_name && !is_display_name) {
+			error = pk_cbor_skip(answer);
+			if (error != 0)
+				return EBADMSG;
+			continue;
+		}
+
+		/* The value: bytes for the handle, a text for the names. */
+		error = pk_cbor_read(answer, &value);
+		if (error != 0)
+			return EBADMSG;
+		if (is_handle) {
+			if (value.kind != PK_CBOR_BYTES || value.value > PK_USER_HANDLE_MAX)
+				return EBADMSG;
+			memcpy(handle, value.bytes, (size_t)value.value);
+			*handle_size = (size_t)value.value;
+			continue;
+		}
+
+		/* One of the names, as much of it as is kept. */
+		if (value.kind != PK_CBOR_TEXT)
+			return EBADMSG;
+		if (is_name) {
+			pk_ctap2_copy_text(&value, name, PK_USER_NAME_MAX + 1U);
+		} else {
+			pk_ctap2_copy_text(&value, display_name, PK_USER_NAME_MAX + 1U);
+		}
+	}
+
+	/* Succeeded: the user. */
 	return 0;
 }
 
@@ -1360,17 +1485,17 @@ ctap2_agree(
 	pk_cbor_put_unsigned(&request, protocol);
 	pk_cbor_put_unsigned(&request, 0x02U);
 	pk_cbor_put_unsigned(&request, CTAP2_PIN_GET_KEY_AGREEMENT);
-	error = ctap2_call(device, PK_CTAP2_CLIENT_PIN, &request, reply, sizeof(reply), &answer);
+	error = pk_ctap2_call(device, PK_CTAP2_CLIENT_PIN, &request, reply, sizeof(reply), &answer);
 	if (error != 0)
 		return error;
-	error = ctap2_map(&answer, &count);
+	error = pk_ctap2_read_map(&answer, &count);
 	if (error != 0)
 		return error;
 
 	/* {1: the key's agreement key, COSE}. */
 	found = 0;
 	for (index = 0U; index < count; index++) {
-		error = ctap2_key(&answer, &key);
+		error = pk_ctap2_read_key(&answer, &key);
 		if (error != 0)
 			return error;
 		start = answer.offset;
@@ -1438,65 +1563,6 @@ ctap2_check_pin(
 	return 0;
 }
 
-/* Reads a map's head; returns 0 with its count, or EBADMSG for anything else. */
-static int
-ctap2_map(
-	struct pk_cbor_reader *reader,
-	uint64_t *count)
-{
-	struct pk_cbor_item item;
-	int error;
-
-	/* A map. */
-	error = pk_cbor_read(reader, &item);
-	if (error != 0 || item.kind != PK_CBOR_MAP)
-		return EBADMSG;
-
-	/* Succeeded: its count. */
-	*count = item.value;
-	return 0;
-}
-
-/* Reads an answer's integer key; returns 0 or EBADMSG. */
-static int
-ctap2_key(
-	struct pk_cbor_reader *reader,
-	uint64_t *key)
-{
-	struct pk_cbor_item item;
-	int error;
-
-	/* An unsigned integer. */
-	error = pk_cbor_read(reader, &item);
-	if (error != 0 || item.kind != PK_CBOR_UNSIGNED)
-		return EBADMSG;
-
-	/* Succeeded: the key. */
-	*key = item.value;
-	return 0;
-}
-
-/* Tells whether a text item is a given text. */
-static int
-ctap2_text_is(
-	const struct pk_cbor_item *item,
-	const char *text)
-{
-	size_t length;
-	int compared;
-
-	/* The same length and bytes. */
-	length = strlen(text);
-	if (item->kind != PK_CBOR_TEXT || item->value != length)
-		return 0;
-	compared = memcmp(item->bytes, text, length);
-	if (compared != 0)
-		return 0;
-
-	/* The same text. */
-	return 1;
-}
-
 /* Reads GetInfo's options map into the option bits. */
 static int
 ctap2_read_info_options(
@@ -1510,7 +1576,7 @@ ctap2_read_info_options(
 	int error;
 
 	/* A map of texts to booleans. */
-	error = ctap2_map(reader, &count);
+	error = pk_ctap2_read_map(reader, &count);
 	if (error != 0)
 		return error;
 	for (; count > 0U; count--) {
@@ -1523,16 +1589,18 @@ ctap2_read_info_options(
 		truth = value.kind == PK_CBOR_TRUE;
 
 		/* clientPin present (the function), and true (a PIN is set). */
-		if (ctap2_text_is(&name, "clientPin")) {
+		if (pk_ctap2_text_is(&name, "clientPin")) {
 			info->options |= PK_OPTION_CLIENT_PIN;
 			if (truth)
 				info->options |= PK_OPTION_CLIENT_PIN_SET;
-		} else if (ctap2_text_is(&name, "pinUvAuthToken") && truth) {
+		} else if (pk_ctap2_text_is(&name, "pinUvAuthToken") && truth) {
 			info->options |= PK_OPTION_PIN_UV_TOKEN;
-		} else if (ctap2_text_is(&name, "uv") && truth) {
+		} else if (pk_ctap2_text_is(&name, "uv") && truth) {
 			info->options |= PK_OPTION_UV;
-		} else if (ctap2_text_is(&name, "rk") && truth) {
+		} else if (pk_ctap2_text_is(&name, "rk") && truth) {
 			info->options |= PK_OPTION_RK;
+		} else if (pk_ctap2_text_is(&name, "credMgmt") && truth) {
+			info->options |= PK_OPTION_CRED_MGMT;
 		}
 	}
 
@@ -1655,21 +1723,6 @@ ctap2_read_made(
 
 	/* Succeeded: the credential. */
 	return 0;
-}
-
-/* Writes a credential descriptor: {"id": id, "type": "public-key"}. */
-static void
-ctap2_put_descriptor(
-	struct pk_cbor_writer *writer,
-	const uint8_t *id,
-	size_t size)
-{
-	/* The two fields in canonical order. */
-	pk_cbor_put_map(writer, 2U);
-	pk_cbor_put_text(writer, "id", 2U);
-	pk_cbor_put_bytes(writer, id, size);
-	pk_cbor_put_text(writer, "type", 4U);
-	pk_cbor_put_text(writer, "public-key", 10U);
 }
 
 /* Writes a public key credential parameter: {"alg": algorithm, "type": "public-key"}. */
