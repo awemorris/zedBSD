@@ -3631,7 +3631,9 @@ paint_video_hole(
  * Tells whether an item (a backdrop filter) reaches into a hole the drawing
  * made for a layer.  The filter has no pixels of the layer to work on, and
  * would cover the layer by what it makes of the hole: it is not drawn, and
- * the layer shows as it is until the page draws the video itself.
+ * the layer shows as it is until the page draws the video itself.  The
+ * item's edges are taken on whole pixels, as they are drawn and as a hole's
+ * are: a filter that only touches the video's edge is drawn.
  */
 int
 paint_video_hole_meets(
@@ -3642,19 +3644,25 @@ paint_video_hole_meets(
 	const struct paint_video_layer *hole;
 	float left;
 	float top;
+	float right;
+	float bottom;
 	size_t index;
 
 	/* A drawing without layers has no hole. */
 	if (video == NULL)
 		return 0;
 
-	/* The item's rectangle against each hole's. */
-	left = layout_to_px(item->x);
-	top = layout_to_px(item->y - scroll_y);
+	/* The item's edges on whole pixels. */
+	left = floorf(layout_to_px(item->x) + 0.5f);
+	top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
+	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+
+	/* Its rectangle against each hole's. */
 	for (index = 0; index < video->count; index++) {
 		hole = &video->layers[index];
-		if (left < (float)(hole->x + hole->width) && (float)hole->x < left + layout_to_px(item->width) &&
-		    top < (float)(hole->y + hole->height) && (float)hole->y < top + layout_to_px(item->height))
+		if (left < (float)(hole->x + hole->width) && (float)hole->x < right &&
+		    top < (float)(hole->y + hole->height) && (float)hole->y < bottom)
 			return 1;
 	}
 	return 0;
@@ -3773,13 +3781,19 @@ software_video(
 	int y;
 	uint32_t *pixel;
 	float cover;
+	float opacity;
 
-	/* The hole: (0, 0, 0, 0) inside the rounded corners of the clip, the page kept outside them, and faded by the share cut in between. */
+	/*
+	 * The hole: (0, 0, 0, 0) inside the rounded corners of the clip, the page kept outside them, and faded by the share cut in
+	 * between.  A translucent video's hole keeps the page by what the video lets through, so that the layer shows through as
+	 * the video would over the page.
+	 */
 	if (paint_video_hole(item, scroll_y, clip, video, &first_x, &first_y, &last_x, &last_y)) {
+		opacity = (float)(item->color >> 24) / 255.0f;
 		for (y = first_y; y < last_y && y < bitmap->height; y++) {
 			for (x = first_x; x < last_x && x < bitmap->width; x++) {
 				pixel = &bitmap->pixels[(size_t)y * (size_t)bitmap->width + (size_t)x];
-				cover = clip->round_count > 0 ? paint_clip_cover(clip, x, y) : 1.0f;
+				cover = clip->round_count > 0 ? opacity * paint_clip_cover(clip, x, y) : opacity;
 				*pixel = cover >= 1.0f ? 0U : software_fade(*pixel, 1.0f - cover);
 			}
 		}

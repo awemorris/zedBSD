@@ -4315,13 +4315,13 @@ gpu_stage_video(
 		return gpu_stage_rect(gpu, &black, scroll_y, extent, clip);
 	}
 
-	/* The hole: its whole pixels, an opaque rectangle cut by the clip's rounded corners that clears what it covers. */
+	/* The hole: its whole pixels, a rectangle of the video's opacity cut by the clip's rounded corners that clears what it covers. */
 	memset(&instance, 0, sizeof(instance));
 	instance.rect[0] = (float)first_x;
 	instance.rect[1] = (float)first_y;
 	instance.rect[2] = (float)last_x;
 	instance.rect[3] = (float)last_y;
-	instance.color[3] = 1.0f;
+	instance.color[3] = (float)(item->color >> 24) / 255.0f;
 	instance.atlas[2] = GPU_KIND_RECT;
 	gpu_round(&instance, clip);
 	index = gpu->staged.count;

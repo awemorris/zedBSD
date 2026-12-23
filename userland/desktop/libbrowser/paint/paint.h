@@ -55,7 +55,10 @@ enum paint_kind {
 	 * A video that a layer below the window may show: its rectangle (after
 	 * the element's fit), the layer's number, the size of the video and
 	 * whether the page lets a layer show it (layer_ok).  A renderer paints
-	 * a hole (transparent) where a layer shows, and black where it does not.
+	 * a hole (transparent, by the item's opacity) where a layer shows, and
+	 * black where it does not.  It does not look at layer_ok: the page asks
+	 * for a layer and gives it up by that, and until the layer ended its
+	 * picture is the newest there is.
 	 */
 	PAINT_VIDEO
 };
