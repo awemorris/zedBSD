@@ -51,6 +51,11 @@ static int tool_hook_verify(struct vm_realm *realm, vm_value this_value, const v
 static int tool_hook_move(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_minor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_tenure(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_number(struct vm_realm *realm, const vm_value *args, unsigned count, double most, size_t *number);
+static int tool_hook_survivor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_minor_every(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_pin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_fail_promote(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_jit_selftest(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_jit_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_jit_mode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -411,6 +416,11 @@ tool_define_hook(
  * gcverify(mode) checks the write barrier at each collection, gcmove(on)
  * has every collection move what it may, gcminorgc() runs a minor
  * collection, and gctenure(max) sets the oldest age of a young cell.  The
+ * tests of the young cells use gcsurvivor(blocks), which sets the pool's
+ * survivor spaces before the first young cell (and turns the young cells
+ * on), gcminor(n), a minor collection every n young cells, gcpin(permille),
+ * so many young blocks of a thousand taken as pinned, and
+ * gcfailpromote(n), every copy to the old cells failing from the nth.  The
  * tests of the just-in-time compilers' code memory use jitselftest(mode),
  * which runs a mode of its self-test, jitdetail(), what that mode counted,
  * and jitmode(), the compilers' mode in effect.
@@ -435,6 +445,14 @@ tool_define_hooks(
 		error = tool_define_hook(realm, "gcminorgc", 0, tool_hook_minor);
 	if (error == 0)
 		error = tool_define_hook(realm, "gctenure", 1, tool_hook_tenure);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcsurvivor", 1, tool_hook_survivor);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcminor", 1, tool_hook_minor_every);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcpin", 1, tool_hook_pin);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcfailpromote", 1, tool_hook_fail_promote);
 	if (error == 0)
 		error = tool_define_hook(realm, "jitselftest", 1, tool_hook_jit_selftest);
 	if (error == 0)
@@ -608,6 +626,132 @@ tool_hook_minor(
 	return 0;
 }
 
+/* Reads a hook's first argument as a whole number from 0 to most (0 without one). */
+static int
+tool_hook_number(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	double most,
+	size_t *number)
+{
+	double value;
+	int status;
+
+	/* The argument, when there is one. */
+	value = 0;
+	if (count > 0) {
+		status = vm_to_number(realm, args[0], &value);
+		if (status != 0)
+			return status;
+	}
+
+	/* Within the bounds (not a number is 0). */
+	if (!(value >= 0))
+		value = 0;
+	if (value > most)
+		value = most;
+	*number = (size_t)value;
+
+	/* Succeeded: the number is read. */
+	return 0;
+}
+
+/* gcsurvivor(blocks): each survivor space of the young pool has so many blocks, and Eden four times as many; the heap makes young cells from now on (only before the first one). */
+static int
+tool_hook_survivor(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	size_t blocks;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The number, and the pool. */
+	status = tool_hook_number(realm, args, count, 1024, &blocks);
+	if (status != 0)
+		return status;
+	if (blocks == 0U)
+		blocks = 1U;
+	vm_heap_set_young(realm->heap, (unsigned)blocks * 4U, (unsigned)blocks);
+	vm_heap_start_young(realm->heap);
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* gcminor(n): a minor collection runs every n young cells (0: when Eden is full). */
+static int
+tool_hook_minor_every(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	size_t every;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The number. */
+	status = tool_hook_number(realm, args, count, 1e9, &every);
+	if (status != 0)
+		return status;
+	vm_heap_set_minor_every(realm->heap, every);
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* gcpin(permille): so many young blocks of a thousand are taken as pinned (0: none). */
+static int
+tool_hook_pin(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	size_t permille;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The number. */
+	status = tool_hook_number(realm, args, count, 1000, &permille);
+	if (status != 0)
+		return status;
+	vm_heap_set_pin_test(realm->heap, (unsigned)permille);
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* gcfailpromote(n): every copy of a young cell to the old cells fails from the nth on (0: none does). */
+static int
+tool_hook_fail_promote(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	size_t from;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The number. */
+	status = tool_hook_number(realm, args, count, 1e9, &from);
+	if (status != 0)
+		return status;
+	vm_heap_set_fail_promote(realm->heap, from);
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
 /* gctenure(max): a young cell lives through at most max minor collections before it is made old. */
 static int
 tool_hook_tenure(
@@ -617,22 +761,15 @@ tool_hook_tenure(
 	unsigned count,
 	vm_value *result)
 {
-	double max;
+	size_t max;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
 	/* The number, within the ages. */
-	max = 0;
-	if (count > 0) {
-		status = vm_to_number(realm, args[0], &max);
-		if (status != 0)
-			return status;
-	}
-	if (!(max >= 0))
-		max = 0;
-	if (max > 15)
-		max = 15;
+	status = tool_hook_number(realm, args, count, 15, &max);
+	if (status != 0)
+		return status;
 	vm_heap_set_tenure(realm->heap, (unsigned)max);
 	*result = VM_VALUE_UNDEFINED;
 	return 0;

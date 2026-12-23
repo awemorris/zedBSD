@@ -1242,6 +1242,15 @@ int browser_view_scroll_to(struct browser_view *view, double x, double y);
  * it is 1 the reported scroll is older than the one the program placed.
  */
 int browser_view_scroll_pending(const struct browser_view *view);
+
+/*
+ * Reports how far the page's scroll has moved, in all since the view was
+ * made, only to keep the content it shows in its place while what is above
+ * took another size: in CSS pixels, counted in browser_view_scroll_y (in the
+ * state the program reads).  A program that moves the scroll itself, a
+ * glide's, goes on from where it is and as much more as this grew.
+ */
+double browser_view_scroll_held(const struct browser_view *view);
 int browser_view_scroll_range(struct browser_view *view, double *largest_x, double *largest_y);
 int browser_view_set_overscroll(struct browser_view *view, double dx, double dy);
 

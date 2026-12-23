@@ -339,11 +339,12 @@ struct svg_frame {
 	int pixel_width;
 	int pixel_height;
 	struct svg_matrix matrix;
-	/* What the bitmap tells of its size (img_bitmap's no_ratio, has_natural, natural_width, natural_height). */
+	/* What the bitmap tells of its size (img_bitmap's no_ratio, has_natural, natural_width, natural_height, view_ratio). */
 	int no_size;
 	int natural_set;
 	int natural_width;
 	int natural_height;
+	float view_ratio;
 	/* The viewport percentage lengths are of (svg_view_width, svg_view_height while it is drawn). */
 	float view_width;
 	float view_height;
@@ -616,6 +617,7 @@ page_svg_measure_at(
 	bitmap->has_natural = frame.natural_set;
 	bitmap->natural_width = frame.natural_width;
 	bitmap->natural_height = frame.natural_height;
+	bitmap->view_ratio = frame.view_ratio;
 	return 0;
 }
 
@@ -865,6 +867,7 @@ svg_size(
 	frame->natural_set = natural_set;
 	frame->natural_width = natural_width;
 	frame->natural_height = natural_height;
+	frame->view_ratio = have_view && !has_width && !has_height ? view_width / view_height : 0.0f;
 	return 0;
 }
 
@@ -1010,6 +1013,7 @@ svg_render(
 		bitmap->has_natural = natural_set;
 		bitmap->natural_width = natural_width;
 		bitmap->natural_height = natural_height;
+		bitmap->view_ratio = frame.view_ratio;
 		return 0;
 	}
 
@@ -1068,6 +1072,7 @@ svg_render(
 	bitmap->has_natural = natural_set;
 	bitmap->natural_width = natural_width;
 	bitmap->natural_height = natural_height;
+	bitmap->view_ratio = frame.view_ratio;
 	/* Only the rows drawn on: the others stay as the new bitmap is, transparent. */
 	for (row = canvas.top; row < canvas.bottom; row++) {
 		for (column = 0; column < pixel_width; column++) {

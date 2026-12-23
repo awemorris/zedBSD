@@ -33,6 +33,9 @@
  */
 
 #include "paint/gpu.h"
+#include "paint/damage.h"
+#include "paint/diagnose.h"
+#include "paint/instance.h"
 #include "paint/layer-key.h"
 #include "paint/layer.h"
 #include "paint/texture.h"
@@ -56,9 +59,6 @@
 /* How long a frame may take on the GPU, in nanoseconds. */
 #define GPU_TIMEOUT		10000000000ULL
 
-/* The unit square: two triangles of six corners, four floats each, drawn once for each item. */
-#define GPU_CORNERS		6U
-
 /* The bytes of the corners, which the instance buffer holds before the items. */
 #define GPU_CORNER_BYTES	(GPU_CORNERS * 4U * sizeof(float))
 
@@ -70,49 +70,6 @@
 
 /* The most instances a backdrop's key names; past it the picture is not kept (the key would cost more than it saves). */
 #define GPU_BACKDROP_KEY_INSTANCES	2048U
-
-/* The kinds of instance, as the fragment shader reads them. */
-#define GPU_KIND_RECT		0.0f
-#define GPU_KIND_GLYPH		1.0f
-#define GPU_KIND_IMAGE		2.0f
-#define GPU_KIND_VERTICAL_GLYPH	3.0f
-#define GPU_KIND_UP_GLYPH	4.0f
-#define GPU_KIND_ROUND_RECT	5.0f
-#define GPU_KIND_SHADOW		6.0f
-
-/*
- * One instance: the exact rectangle in pixels (left, top, right, bottom),
- * the straight color (red, green, blue, alpha from 0 to 1), the atlas
- * place with the kind (u, v in texels, kind, unused), and for an image
- * the unclipped rectangle's top left with its texels to a pixel (x, y,
- * scale x, scale y) and its size in texels (width, height, unused,
- * unused), and the rounded clip that cuts it: its rectangle in pixels
- * (right not past left: none) and its corners' horizontal and vertical
- * radii (top left, top right, bottom right, bottom left); and, for a
- * rounded rectangle (kind GPU_KIND_ROUND_RECT), its whole rectangle before
- * it was cut to its clip (left, top, right, bottom), with its corners'
- * horizontal radii in source and vertical ones in texels; a piece of a
- * blurred shadow (kind GPU_KIND_SHADOW) keeps the shadow's rounded rectangle
- * in the same fields (shape, source and texels), the Gaussian's standard
- * deviation in pixels in the first of atlas (0: an inset shadow without
- * blur) and whether it is inset in the last (1: it covers what the
- * rectangle leaves).  A glyph that shows an image (the last of atlas 1)
- * keeps the image's place in the atlas and its tile's top left in pixels
- * in shape, and the image's size in texels and its texels to a pixel in
- * texels.  An image's texels z and w are the size in texels of the texture of its own that it is read
- * from (0 when it is in the atlas).
- */
-struct gpu_instance {
-	float rect[4];
-	float color[4];
-	float atlas[4];
-	float source[4];
-	float texels[4];
-	float clip[4];
-	float radius_x[4];
-	float radius_y[4];
-	float shape[4];
-};
 
 /*
  * The corners of the unit square (the last two components are unused), read
@@ -238,9 +195,9 @@ struct gpu_replay_image {
 #define GPU_LAYER_APART		4
 
 static VkResult gpu_pass(struct paint_gpu *gpu, VkImageLayout final_layout);
-static VkResult gpu_pass_make(struct paint_gpu *gpu, VkAttachmentLoadOp load, VkImageLayout initial, VkImageLayout final_layout, VkRenderPass *pass);
 static void gpu_pass_split(struct paint_gpu *gpu, VkImageLayout final_layout);
 static size_t gpu_commands_run(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
+static void gpu_range_draw(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_command *command);
 static void gpu_level_chain(struct paint_gpu *gpu, struct gpu_level *level);
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
 static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
@@ -330,6 +287,9 @@ paint_gpu_open(
 	wb_vector_init(&gpu->groups, sizeof(struct paint_gpu_group));
 	wb_vector_init(&gpu->replay_images, sizeof(struct gpu_replay_image));
 	wb_vector_init(&gpu->replay_dirty, sizeof(size_t));
+
+	/* The measuring and checking modes the environment asks for, before the pipelines, one of which only a mode draws with. */
+	paint_diagnose_open(gpu);
 
 	/* The pass that draws into the caller's images, and the ones that divide a frame at a backdrop filter (a frame is drawn without them if they cannot be made). */
 	error = gpu_pass(gpu, final_layout);
@@ -448,6 +408,7 @@ gpu_prepare(
 	struct paint_video_state *video)
 {
 	int64_t counts[GPU_STAGE_COUNTS];
+	uint32_t canvas;
 	size_t count;
 	int status;
 	int fresh;
@@ -554,6 +515,12 @@ gpu_prepare(
 		gpu->replay_valid = 1;
 	else
 		gpu_replay_finish(gpu, list, scroll, extent, video);
+
+	/* What the measuring modes take note of. */
+	if (gpu->diagnose != NULL) {
+		canvas = paint_canvas_pixel(list->canvas_color);
+		paint_diagnose_frame(gpu, scroll, extent, canvas);
+	}
 
 	/* Succeeded: the frame can be recorded. */
 	return VK_SUCCESS;
@@ -847,13 +814,23 @@ paint_gpu_record(
 	VkFramebuffer framebuffer,
 	VkExtent2D extent)
 {
+	struct paint_check_target target;
+	VkFramebuffer check;
 	uint32_t canvas;
 	int64_t started;
+	int checked;
 
 	/* The pass over the canvas color, with the frame's instances. */
 	started = wb_stats_now_us();
 	canvas = paint_canvas_pixel(list->canvas_color);
 	gpu_record(gpu, commands, framebuffer, extent, canvas);
+
+	/* The check draws the frame again, into an image of its own, to be compared once it has finished. */
+	checked = paint_check_begin(gpu, commands, extent, &target, &check);
+	if (checked) {
+		gpu_record(gpu, commands, check, extent, canvas);
+		paint_check_end(gpu, commands, extent, &target);
+	}
 
 	/* The frame, with the items it drew, is counted. */
 	wb_stats_add(WB_STAT_GPU_RECORD_US, wb_stats_now_us() - started);
@@ -954,6 +931,7 @@ paint_gpu_frame_done(
 	int submitted)
 {
 	layer_frame_done(gpu, submitted > 0);
+	paint_diagnose_submitted(gpu, submitted);
 }
 
 /*
@@ -977,6 +955,7 @@ paint_gpu_close(
 	/* The device's objects, once nothing runs. */
 	if (gpu->device != VK_NULL_HANDLE) {
 		(void)vkDeviceWaitIdle(gpu->device);
+		paint_diagnose_close(gpu);
 		gpu_instances_free(gpu);
 
 		/* The pictures of groups and their objects. */
@@ -990,6 +969,8 @@ paint_gpu_close(
 			vkDestroyPipeline(gpu->device, gpu->pipeline, NULL);
 		if (gpu->hole_pipeline != VK_NULL_HANDLE)
 			vkDestroyPipeline(gpu->device, gpu->hole_pipeline, NULL);
+		if (gpu->flat_pipeline != VK_NULL_HANDLE)
+			vkDestroyPipeline(gpu->device, gpu->flat_pipeline, NULL);
 		if (gpu->layout != VK_NULL_HANDLE)
 			vkDestroyPipelineLayout(gpu->device, gpu->layout, NULL);
 		if (gpu->descriptor_pool != VK_NULL_HANDLE)
@@ -1334,52 +1315,13 @@ paint_gpu_dependencies(
 	dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
 }
 
-/* Makes the pass: one color attachment, cleared to the canvas, left in the final layout. */
-static VkResult
-gpu_pass(
-	struct paint_gpu *gpu,
-	VkImageLayout final_layout)
-{
-	return gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED, final_layout, &gpu->pass);
-}
-
 /*
- * Makes the passes a frame is drawn in when a backdrop filter divides it: the
- * pixels the filter reads are copied out of the image between two passes, so
- * the image is in the transfer source layout there.  The first clears, a
- * middle one (for a frame with more than one backdrop) keeps what is drawn,
- * the last keeps it too and leaves the final layout.  They are compatible with
- * the frame's own pass.  When one cannot be made none is kept, and backdrops
- * are drawn apart.
+ * Makes a pass of the renderer: one color attachment that starts in a layout,
+ * is cleared or loaded, and is kept and left in the final layout.  All such
+ * passes of one format are compatible.
  */
-static void
-gpu_pass_split(
-	struct paint_gpu *gpu,
-	VkImageLayout final_layout)
-{
-	VkResult error;
-
-	error = gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, &gpu->split_first);
-	if (error == VK_SUCCESS)
-		error = gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_LOAD, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, &gpu->split_middle);
-	if (error == VK_SUCCESS)
-		error = gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_LOAD, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, final_layout, &gpu->split_last);
-	if (error == VK_SUCCESS)
-		return;
-
-	/* None is kept. */
-	if (gpu->split_first != VK_NULL_HANDLE)
-		vkDestroyRenderPass(gpu->device, gpu->split_first, NULL);
-	if (gpu->split_middle != VK_NULL_HANDLE)
-		vkDestroyRenderPass(gpu->device, gpu->split_middle, NULL);
-	gpu->split_first = VK_NULL_HANDLE;
-	gpu->split_middle = VK_NULL_HANDLE;
-	gpu->split_last = VK_NULL_HANDLE;
-}
-
-/* Makes a pass: one color attachment that starts in a layout, is cleared or loaded, and is kept and left in the final layout. */
-static VkResult
-gpu_pass_make(
+VkResult
+paint_gpu_pass_make(
 	struct paint_gpu *gpu,
 	VkAttachmentLoadOp load,
 	VkImageLayout initial,
@@ -1434,6 +1376,49 @@ gpu_pass_make(
 
 	/* Succeeded: the pass. */
 	return VK_SUCCESS;
+}
+
+/* Makes the pass: one color attachment, cleared to the canvas, left in the final layout. */
+static VkResult
+gpu_pass(
+	struct paint_gpu *gpu,
+	VkImageLayout final_layout)
+{
+	return paint_gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED, final_layout, &gpu->pass);
+}
+
+/*
+ * Makes the passes a frame is drawn in when a backdrop filter divides it: the
+ * pixels the filter reads are copied out of the image between two passes, so
+ * the image is in the transfer source layout there.  The first clears, a
+ * middle one (for a frame with more than one backdrop) keeps what is drawn,
+ * the last keeps it too and leaves the final layout.  They are compatible with
+ * the frame's own pass.  When one cannot be made none is kept, and backdrops
+ * are drawn apart.
+ */
+static void
+gpu_pass_split(
+	struct paint_gpu *gpu,
+	VkImageLayout final_layout)
+{
+	VkResult error;
+
+	error = paint_gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, &gpu->split_first);
+	if (error == VK_SUCCESS)
+		error = paint_gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_LOAD, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, &gpu->split_middle);
+	if (error == VK_SUCCESS)
+		error = paint_gpu_pass_make(gpu, VK_ATTACHMENT_LOAD_OP_LOAD, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, final_layout, &gpu->split_last);
+	if (error == VK_SUCCESS)
+		return;
+
+	/* None is kept. */
+	if (gpu->split_first != VK_NULL_HANDLE)
+		vkDestroyRenderPass(gpu->device, gpu->split_first, NULL);
+	if (gpu->split_middle != VK_NULL_HANDLE)
+		vkDestroyRenderPass(gpu->device, gpu->split_middle, NULL);
+	gpu->split_first = VK_NULL_HANDLE;
+	gpu->split_middle = VK_NULL_HANDLE;
+	gpu->split_last = VK_NULL_HANDLE;
 }
 
 /* Makes the sampler, the set layout, the pool and the one set the atlas is bound through. */
@@ -1796,6 +1781,7 @@ gpu_pipeline(
 	};
 	VkShaderModule vertex;
 	VkShaderModule fragment;
+	VkShaderModule flat;
 	VkPushConstantRange push;
 	VkPipelineLayoutCreateInfo layout;
 	VkPipelineShaderStageCreateInfo stages[2];
@@ -1942,6 +1928,17 @@ gpu_pipeline(
 			blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
 			error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->hole_pipeline);
 		}
+
+		/* The flat way's pipeline (a measuring mode): a shader that writes the item's color as it is, without blending. */
+		if (error == VK_SUCCESS && gpu->draw_mode == PAINT_DRAW_FLAT) {
+			error = paint_gpu_module(gpu, paint_flat_frag, sizeof(paint_flat_frag), &flat);
+			if (error == VK_SUCCESS) {
+				blend_attachment.blendEnable = VK_FALSE;
+				stages[1].module = flat;
+				error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->flat_pipeline);
+				vkDestroyShaderModule(gpu->device, flat, NULL);
+			}
+		}
 	}
 
 	/* The modules are not needed once the pipeline is made. */
@@ -1952,6 +1949,8 @@ gpu_pipeline(
 
 	/* The pipelines made are counted. */
 	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 2);
+	if (gpu->flat_pipeline != VK_NULL_HANDLE)
+		wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
 
 	/* Succeeded: the pipeline. */
 	return VK_SUCCESS;
@@ -2860,20 +2859,18 @@ gpu_backdrop_key(
 	const struct paint_gpu_command *command;
 	const struct gpu_instance *instance;
 	const struct paint_gpu_job *job;
-	const struct paint_gpu_layer *picture;
 	const struct paint_gpu_texture *texture;
 	uint64_t hash;
-	uint32_t picture_tag;
 	size_t index;
 	size_t at;
 	size_t met;
 	int meets;
+	int named;
 
 	/* What is drawn before it is the commands of the page so far, from the first. */
 	gpu = stager->gpu;
 	commands = stager->page.commands;
 	met = 0;
-	picture_tag = 0x50494354U;
 	hash = layer_key_backdrop(item->filters, item->filter_count, grab, paint_canvas_pixel(stager->list->canvas_color), gpu->atlas_generation);
 	for (index = 0; index < commands->count; index++) {
 		command = wb_vector_at(commands, index);
@@ -2885,44 +2882,9 @@ gpu_backdrop_key(
 				continue;
 
 			/* A picture that is not kept cannot be named, so neither can what is drawn over it. */
-			picture = wb_vector_at(&gpu->layers->table, job->layer);
-			if (picture->temp || picture->key == 0U)
+			named = paint_damage_job_hash(gpu, job, &hash);
+			if (!named)
 				return 0;
-
-			/* A picture and a backdrop's picture compose the same way, so a backdrop that is kept now is not told from one that was not. */
-			hash = layer_key_mix(hash, &picture_tag, sizeof(picture_tag));
-			hash = layer_key_mix(hash, &picture->key, sizeof(picture->key));
-			hash = layer_key_mix(hash, &picture->picture_width, sizeof(picture->picture_width));
-			hash = layer_key_mix(hash, &picture->picture_height, sizeof(picture->picture_height));
-			hash = layer_key_mix(hash, &job->origin_x, sizeof(job->origin_x));
-			hash = layer_key_mix(hash, &job->origin_y, sizeof(job->origin_y));
-			hash = layer_key_mix(hash, &job->width, sizeof(job->width));
-			hash = layer_key_mix(hash, &job->height, sizeof(job->height));
-			hash = layer_key_mix(hash, job->map, sizeof(job->map));
-			hash = layer_key_mix(hash, &job->map_x, sizeof(job->map_x));
-			hash = layer_key_mix(hash, &job->map_y, sizeof(job->map_y));
-			hash = layer_key_mix(hash, job->scissor, sizeof(job->scissor));
-			hash = layer_key_mix(hash, job->clip, sizeof(job->clip));
-			hash = layer_key_mix(hash, job->edges, sizeof(job->edges));
-			hash = layer_key_mix(hash, job->radius_x, sizeof(job->radius_x));
-			hash = layer_key_mix(hash, job->radius_y, sizeof(job->radius_y));
-			hash = layer_key_mix(hash, &job->functions, sizeof(job->functions));
-
-			/* The values of its filters are in the uniform block. */
-			if (job->functions > 0)
-				hash = layer_key_mix(hash, gpu->layers->uniform_map + job->block / sizeof(float), (size_t)job->functions * LAYER_FUNCTION_FLOATS * sizeof(float));
-			hash = layer_key_mix(hash, &job->backdrop, sizeof(job->backdrop));
-			hash = layer_key_mix(hash, &job->blend, sizeof(job->blend));
-
-			/* A backdrop's composition adds the part it covers, its opacity and its shape. */
-			if (job->backdrop) {
-				hash = layer_key_mix(hash, &job->part_x, sizeof(job->part_x));
-				hash = layer_key_mix(hash, &job->part_y, sizeof(job->part_y));
-				hash = layer_key_mix(hash, &job->opacity, sizeof(job->opacity));
-				hash = layer_key_mix(hash, job->shape, sizeof(job->shape));
-				hash = layer_key_mix(hash, job->shape_x, sizeof(job->shape_x));
-				hash = layer_key_mix(hash, job->shape_y, sizeof(job->shape_y));
-			}
 			continue;
 		}
 
@@ -3125,6 +3087,7 @@ gpu_stage(
 	int skipped;
 	int status;
 	int apart;
+	int holds;
 
 	/* Starts the frame's instances, commands and jobs empty, and what a frame drawn again would need. */
 	gpu->backdrop_now_count = 0;
@@ -3228,7 +3191,10 @@ gpu_stage(
 				continue;
 			end = paint_group_end(list, index, list->items.count);
 			whole = end;
-			apart = stager.depth == 0 && (used->masked || gpu_group_holds_backdrop(list, index, end + 1) || gpu_group_holds_blend(gpu, list, index, end + 1));
+			holds = 0;
+			if (gpu->draw_mode != PAINT_DRAW_NO_BACKDROP)
+				holds = gpu_group_holds_backdrop(list, index, end + 1);
+			apart = stager.depth == 0 && (used->masked || holds || gpu_group_holds_blend(gpu, list, index, end + 1));
 
 			/* Inside a picture a masked group is drawn without its mask. */
 			if (used->masked && stager.depth > 0)
@@ -3268,7 +3234,7 @@ gpu_stage(
 		 * drawn.
 		 */
 		if (item->kind == PAINT_BACKDROP) {
-			if (!paint_group_draws(used))
+			if (!paint_group_draws(used) || gpu->draw_mode == PAINT_DRAW_NO_BACKDROP)
 				continue;
 			if (stager.depth > 0) {
 				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
@@ -4802,10 +4768,17 @@ gpu_commands_run(
 	gpu_bind(gpu, commands, extent);
 	for (index = first; index < list->count; index++) {
 		command = wb_vector_at(list, index);
+
+		/* The measuring modes that draw nothing, or only the rectangles of the ranges, leave the other commands out. */
+		if (gpu->draw_mode == PAINT_DRAW_NONE)
+			continue;
+		if (gpu->draw_mode == PAINT_DRAW_RECTS && command->kind != GPU_COMMAND_RANGE)
+			continue;
+
 		if (command->kind == GPU_COMMAND_BACKDROP || command->kind == GPU_COMMAND_BLEND)
 			return index;
 		if (command->kind == GPU_COMMAND_RANGE) {
-			vkCmdDraw(commands, GPU_CORNERS, (uint32_t)command->count, 0U, (uint32_t)command->first);
+			gpu_range_draw(gpu, commands, command);
 		} else if (command->kind == GPU_COMMAND_HOLE) {
 			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->hole_pipeline);
 			vkCmdDraw(commands, GPU_CORNERS, 1U, 0U, (uint32_t)command->first);
@@ -4821,6 +4794,49 @@ gpu_commands_run(
 		}
 	}
 	return list->count;
+}
+
+/* Draws a range's instances: all at once, or, in the measuring modes that take some apart, run by run. */
+static void
+gpu_range_draw(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	const struct paint_gpu_command *command)
+{
+	const struct gpu_instance *instance;
+	size_t first;
+	size_t next;
+	size_t end;
+	int taken;
+	int other;
+
+	/* The whole range as usual. */
+	if (gpu->draw_mode != PAINT_DRAW_RECTS && gpu->draw_mode != PAINT_DRAW_FLAT) {
+		vkCmdDraw(commands, GPU_CORNERS, (uint32_t)command->count, 0U, (uint32_t)command->first);
+		return;
+	}
+
+	/* Each run of instances taken the same way, in their order (the order of painting is kept). */
+	end = command->first + command->count;
+	for (first = command->first; first < end; first = next) {
+		instance = wb_vector_at(&gpu->staged, first);
+		taken = paint_diagnose_class(gpu->draw_mode, instance);
+		for (next = first + 1U; next < end; next++) {
+			instance = wb_vector_at(&gpu->staged, next);
+			other = paint_diagnose_class(gpu->draw_mode, instance);
+			if (other != taken)
+				break;
+		}
+
+		/* A run left out draws nothing; one of the flat way takes its pipeline and gives the usual one back. */
+		if (taken == PAINT_CLASS_SKIP)
+			continue;
+		if (taken == PAINT_CLASS_FLAT)
+			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->flat_pipeline);
+		vkCmdDraw(commands, GPU_CORNERS, (uint32_t)(next - first), 0U, (uint32_t)first);
+		if (taken == PAINT_CLASS_FLAT)
+			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+	}
 }
 
 /* Records a frame into a command buffer the caller began: the atlas made visible to the shader, the pictures of groups drawn, then the pass with every instance. */
@@ -4860,8 +4876,9 @@ gpu_record(
 	/* The same for the textures of large images, which the pictures of groups read too. */
 	texture_record(gpu, commands);
 
-	/* The pictures of the groups that are drawn again, each in a pass of its own, before the page reads them. */
-	layer_record(gpu, commands);
+	/* The pictures of the groups that are drawn again, each in a pass of its own, before the page reads them (none in the measuring modes that draw no picture). */
+	if (gpu->draw_mode != PAINT_DRAW_NONE && gpu->draw_mode != PAINT_DRAW_RECTS)
+		layer_record(gpu, commands);
 
 	/* The pass, cleared to the canvas pixel (exact in an 8-bit target). */
 	memset(&clear, 0, sizeof(clear));
@@ -4885,6 +4902,10 @@ gpu_record(
 		    ((const struct paint_gpu_command *)wb_vector_at(&gpu->commands, index))->kind == GPU_COMMAND_BLEND)
 			backdrops++;
 	}
+
+	/* The measuring modes that draw no picture leave the frame whole. */
+	if (gpu->draw_mode == PAINT_DRAW_NONE || gpu->draw_mode == PAINT_DRAW_RECTS)
+		backdrops = 0;
 	index = 0;
 	segment = 0;
 	job = 0;

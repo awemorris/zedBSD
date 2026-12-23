@@ -1424,8 +1424,8 @@ inline_replaced_extent(
 		*above = height;
 		*below = 0;
 
-		/* A checkbox or a radio button stands on its border box's bottom: its bottom margin is below the baseline. */
-		if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
+		/* A checkbox, a radio button or a slider stands on its border box's bottom: its bottom margin is below the baseline. */
+		if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO || box->control == DOM_CONTROL_RANGE) {
 			*below = box->margin[CSS_BOTTOM];
 			*above = height - *below;
 		}

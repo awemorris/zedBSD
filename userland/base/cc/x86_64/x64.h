@@ -301,15 +301,20 @@ struct x64_asm_operand {
 	unsigned st_index;		/* st(i) for x87 register operands; reg = CG_REG_NONE */
 	unsigned size;			/* REG: register size; others: 0 (taken from the mnemonic) */
 	cg_reg base;			/* MEM: CG_REG_NONE, a GPR, or X64_RIP */
+	unsigned address_size;		/* MEM: 0 for a 64-bit base or none; 4 for (%esi) and the like and 2 for (%dx), which only string and port instructions take */
 	cg_reg index;			/* MEM: CG_REG_NONE or a GPR other than rsp */
 	unsigned scale;			/* MEM: 1, 2, 4, 8 */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET */
 	int indirect;			/* '*' before a register or memory operand of call/jmp */
-	unsigned segment;		/* MEM: 0, X64_SEGMENT_FS for "%fs:" (C17 TLS) or X64_SEGMENT_GS for "%gs:" (a kernel's per-CPU data) */
+	unsigned segment;		/* MEM: 0, X64_SEGMENT_FS for "%fs:" (C17 TLS), X64_SEGMENT_GS for "%gs:" (a kernel's per-CPU data), or another X64_SEGMENT_*, which only string instructions take */
 };
 
 #define X64_SEGMENT_FS	1U
 #define X64_SEGMENT_GS	2U
+#define X64_SEGMENT_ES	3U
+#define X64_SEGMENT_CS	4U
+#define X64_SEGMENT_SS	5U
+#define X64_SEGMENT_DS	6U
 
 /*
  * One parsed instruction, operands in AT&T order (source first, destination

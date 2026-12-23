@@ -81,6 +81,7 @@ run_keys() {
 mkdir -p "$pages/keys" || exit 1
 cp "$root"/tests/browser-surface/keys/*.html "$pages/keys/" || exit 1
 run_keys surface-input a,b,Backspace,Home,Delete,End,Delete,End,x,Enter,End,y,End,z,End
+run_keys surface-event-counts a
 
 if [ $failures -eq 0 ]; then
 	echo "browser-surface-host-test: PASS"

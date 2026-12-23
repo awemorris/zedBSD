@@ -280,14 +280,15 @@ static int writes_register_range(const struct shader_machine_operation *operatio
 static void simplify_products(struct powervr_ir_shader *shader);
 static void hoist_addends(struct powervr_ir_shader *shader, uint32_t stage);
 static void alias_shared(const struct powervr_ir_shader *shader, const struct powervr_shader_program *program, struct shader_backend *backend);
-static void fuse_multiply_adds(struct powervr_ir_shader *shader, uint32_t stage);
+static void fuse_multiply_adds(struct powervr_ir_shader *shader, uint32_t stage, uint16_t *reads);
 static int fuse_multiply_add(struct powervr_ir_shader *shader, unsigned at, unsigned which);
 static int fuse_clamp(struct powervr_ir_shader *shader, unsigned at);
 static int fuse_saturate(struct powervr_ir_shader *shader, unsigned at);
 static int clamp_bound(const struct powervr_ir_instruction *instruction, unsigned opcode, uint32_t bound, unsigned *other);
 static unsigned value_references(const struct powervr_ir_shader *shader, unsigned value, unsigned *writes, unsigned *writer);
 static int free_constant(uint32_t bits);
-static void remove_dead_writes(struct powervr_ir_shader *shader);
+static void remove_dead_writes(struct powervr_ir_shader *shader, uint16_t *reads);
+static void count_reads(const struct powervr_ir_shader *shader, uint16_t *reads);
 static int compile_program(const uint32_t *words, size_t count, uint32_t stage, const struct powervr_shader_key *key, const uint32_t *shared_values, uint32_t value_count, unsigned split, struct powervr_shader_workspace *workspace, struct powervr_shader_program *program, uint8_t *code, size_t room);
 static int shared_build(struct powervr_shader_workspace *workspace, struct powervr_shader_program *program);
 static int split_shared(struct powervr_ir_shader *shader, struct powervr_shader_program *program, struct shader_uniform *uniform, struct powervr_ir_shader *shared, unsigned *moved);
@@ -327,7 +328,7 @@ static int repeated_immediate(const struct shader_backend *backend, unsigned at,
 static unsigned temporary_block(unsigned index);
 static int reads_register(const struct shader_machine_operation *operation, struct shader_machine_register reg);
 static int same_register(struct shader_machine_register a, struct shader_machine_register b);
-static int dead_write(const struct powervr_ir_shader *shader, unsigned at);
+static int dead_write(const struct powervr_ir_shader *shader, const uint16_t *reads, unsigned at);
 static int select_instruction(struct backend_select *select, const struct powervr_ir_instruction *instruction);
 static int select_structure(struct backend_select *select, const struct powervr_ir_instruction *instruction);
 
@@ -748,13 +749,13 @@ compile_program(
 	/* Reads copies' sources in place of the copies, fuses products into the adds of them, and drops the writes nothing reads. */
 	simplify_products(shader);
 	propagate_copies(shader);
-	remove_dead_writes(shader);
-	fuse_multiply_adds(shader, stage);
+	remove_dead_writes(shader, workspace->reads);
+	fuse_multiply_adds(shader, stage, workspace->reads);
 	propagate_copies(shader);
-	remove_dead_writes(shader);
+	remove_dead_writes(shader, workspace->reads);
 	coalesce_copies(shader);
 	propagate_copies(shader);
-	remove_dead_writes(shader);
+	remove_dead_writes(shader, workspace->reads);
 
 	/* Moves the work only uniform words decide to the shared program, and builds it; the other forms the key takes. */
 	workspace->backend.inline_values = shared_values;
@@ -1996,7 +1997,8 @@ propagate_copies(
 static void
 fuse_multiply_adds(
 	struct powervr_ir_shader *shader,
-	uint32_t stage)
+	uint32_t stage,
+	uint16_t *reads)
 {
 	unsigned at;
 
@@ -2012,7 +2014,7 @@ fuse_multiply_adds(
 	 */
 	for (at = 0; at < shader->instruction_count; at++)
 		(void)fuse_clamp(shader, at);
-	remove_dead_writes(shader);
+	remove_dead_writes(shader, reads);
 	for (at = 0; at < shader->instruction_count; at++) {
 		if (shader->instructions[at].opcode != POWERVR_IR_FLOAT_ADD)
 			continue;
@@ -3574,19 +3576,31 @@ same_register(
  */
 static void
 remove_dead_writes(
-	struct powervr_ir_shader *shader)
+	struct powervr_ir_shader *shader,
+	uint16_t *reads)
 {
 	unsigned pass;
 	unsigned at;
 	unsigned kept;
 	unsigned removed;
+	int dead;
 
 	/* Passes until none goes, each keeping the instructions that are not dead. */
 	for (pass = 0; pass < DEAD_WRITE_PASSES; pass++) {
+		/*
+		 * Counts the reads once for the whole pass.  An instruction that
+		 * goes keeps its reads counted until the next pass: counting them
+		 * off at once would drop more than this pass may.
+		 */
+		count_reads(shader, reads);
+
+		/* Moves each instruction that is not a dead write up over the ones that went. */
 		kept = 0;
 		removed = 0;
 		for (at = 0; at < shader->instruction_count; at++) {
-			if (dead_write(shader, at)) {
+			/* Asks whether the instruction's write can go. */
+			dead = dead_write(shader, reads, at);
+			if (dead) {
 				removed++;
 				continue;
 			}
@@ -3600,10 +3614,36 @@ remove_dead_writes(
 	}
 }
 
+/* Counts the reads of every value of the shader, in one walk over the instructions' sources. */
+static void
+count_reads(
+	const struct powervr_ir_shader *shader,
+	uint16_t *reads)
+{
+	const struct powervr_ir_operand *operand;
+	unsigned value;
+	unsigned at;
+	unsigned source;
+
+	/* Starts every value of the shader at no read. */
+	for (value = 0; value < shader->value_count; value++)
+		reads[value] = 0;
+
+	/* Adds one for each source that names a value. */
+	for (at = 0; at < shader->instruction_count; at++) {
+		for (source = 0; source < POWERVR_IR_SOURCES; source++) {
+			operand = &shader->instructions[at].source[source];
+			if (operand->kind == POWERVR_IR_OPERAND_VALUE && operand->value < shader->value_count)
+				reads[operand->value]++;
+		}
+	}
+}
+
 /* Reports whether an instruction only writes a one-word value that nothing reads, or that is written again or not read before the next structure instruction. */
 static int
 dead_write(
 	const struct powervr_ir_shader *shader,
+	const uint16_t *reads,
 	unsigned at)
 {
 	const struct powervr_ir_instruction *instruction;
@@ -3612,8 +3652,6 @@ dead_write(
 	unsigned value;
 	unsigned next;
 	unsigned source;
-	unsigned writes;
-	unsigned writer;
 
 	/* Operations that only compute a one-word value. */
 	instruction = &shader->instructions[at];
@@ -3633,7 +3671,7 @@ dead_write(
 		return 1;
 
 	/* A value nothing reads anywhere. */
-	if (value_references(shader, value, &writes, &writer) == 0)
+	if (reads[value] == 0)
 		return 1;
 
 	/* The instructions after it, up to the next structure instruction. */

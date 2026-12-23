@@ -44,7 +44,9 @@
  * bit is set; the marked bits are only meaningful during a collection, and
  * so are the pinned bits, which a collection that may move cells sets for
  * the cells it must leave where they are (one reached by a mark by value or
- * a stack word).
+ * a stack word).  A block of the young pool has its pinned bits after this
+ * header; an old block has none (NULL) until the first collection that may
+ * move old cells.
  * Free cells are chained through their first word in the heap's free list
  * for the block's size class and kind: eager is 1 for the cells of types
  * whose finalize runs at the collection and 0 for the cells that may be
@@ -56,6 +58,10 @@
  * set in allocated and not in marked) are finalized later, when the block is
  * unswept and taken by an allocation or the idle sweep (state, below), or
  * before the next mark.
+ *
+ * In a block of the young pool used is the index from which the next free
+ * cell is looked for, and unswept_next chains the blocks with free cells of
+ * a size class.
  */
 #define VM_BLOCK_SWEPT		0U
 #define VM_BLOCK_UNSWEPT	1U
@@ -63,18 +69,17 @@
 
 /*
  * The role of a block (block->role).  A block of the old cells is OLD; the
- * blocks of the young pool (one aligned region per heap) are FREE, EDEN
- * (where young cells are made), SURVIVOR (the young cells that lived
- * through a minor collection), TO (where a minor collection copies the
- * survivors, until it ends) or TENURED (a young block that stays where it
- * is as old cells: it held a pinned cell, or the copies had no room).
+ * blocks of the young pool (one aligned region per heap) are FREE, YOUNG
+ * (they hold young cells, each with its age, and take new ones where they
+ * have room) or TO (a block that holds survivors of the running minor
+ * collection: the ones it copied there, and the ones that stayed where they
+ * were because they are pinned or no copy found room; the collection's end
+ * makes it YOUNG again).
  */
 #define VM_ROLE_OLD		0U
 #define VM_ROLE_FREE		1U
-#define VM_ROLE_EDEN		2U
-#define VM_ROLE_SURVIVOR	3U
-#define VM_ROLE_TO		4U
-#define VM_ROLE_TENURED		5U
+#define VM_ROLE_YOUNG		2U
+#define VM_ROLE_TO		3U
 
 /* The oldest age a young cell can have (the minor collections it lived through). */
 #define VM_AGE_MAX		15U
@@ -96,10 +101,10 @@ struct vm_block {
 	uint32_t cell_recip;
 	uint32_t role;
 	uint8_t *ages;
+	uint8_t *pinned;
 	struct vm_block *unswept_next;
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
-	uint8_t pinned[VM_BLOCK_CELLS_MAX / 8U];
 };
 
 /*
@@ -242,6 +247,19 @@ struct vm_atom_table {
 	size_t count;
 };
 
+/*
+ * The first properties of a function and of the prototype it is made with,
+ * whose shapes the heap remembers: length, then name, then prototype on the
+ * function; constructor on its prototype object.
+ */
+enum {
+	VM_FIRST_LENGTH,
+	VM_FIRST_NAME,
+	VM_FIRST_PROTOTYPE,
+	VM_FIRST_CONSTRUCTOR,
+	VM_FIRST_COUNT
+};
+
 /* The most pairs of types the check of the barrier names once each when it only reports. */
 #define VM_VERIFY_PAIRS		64U
 
@@ -250,6 +268,26 @@ struct vm_atom_table {
  */
 /* How many compiled sources a heap keeps. */
 #define VM_KEPT_CODE_MAX	16U
+
+/*
+ * What adding a table of lazy accessors to an object of one shape made
+ * (vm_object_add_lazy_accessors): the shape it was added to, the shape with
+ * the table's keys, the number of the table's indices and the attributes of
+ * its properties (the same every time first is given), and the values of the
+ * new slots.  Shapes are reachable
+ * from the root shape and never move, and lazy values are no cells, so a
+ * layout needs no root.
+ */
+struct vm_lazy_layout {
+	struct vm_lazy_layout *next;
+	uint32_t first;
+	uint32_t indices;
+	uint32_t attributes;
+	struct vm_shape *from;
+	struct vm_shape *to;
+	uint32_t count;
+	vm_value values[];
+};
 
 struct vm_heap {
 	/* The ranges of the write barrier (vm.h); first, so that the barrier's inline code reads them without the structure. */
@@ -295,6 +333,9 @@ struct vm_heap {
 	/* The compiled code of the embedder's own sources, kept to run again in other realms of this heap (keyed by the source's address). */
 	const void *kept_keys[VM_KEPT_CODE_MAX];
 	struct vm_code *kept_codes[VM_KEPT_CODE_MAX];
+
+	/* The layouts of the tables of lazy accessors added to objects (struct vm_lazy_layout). */
+	struct vm_lazy_layout *lazy_layouts;
 
 	/* The roots: slots holding a cell, and tracers of subsystems. */
 	struct wb_vector roots;
@@ -354,9 +395,10 @@ struct vm_heap {
 	 * The young cells: the pool's blocks (young_base and young_size are its
 	 * range; it is taken at the first young cell), how many it has, the
 	 * blocks Eden may fill and those kept for the survivors, how many are
-	 * free, whether the heap makes young cells at all, the Eden block and
-	 * the TO block of each size class that cells are put in, how many TO
-	 * blocks the running minor collection took, and the young bytes.
+	 * free, whether the heap makes young cells at all, the block of each
+	 * size class that new cells are put in and the ones with free cells to
+	 * take after it, the TO block of each size class, how many TO blocks
+	 * the running minor collection took, and the young bytes.
 	 */
 	uint32_t pool_count;
 	uint32_t eden_budget;
@@ -365,25 +407,48 @@ struct vm_heap {
 	uint32_t free_cursor;
 	int young_off;
 	struct vm_block *eden_current[VM_SIZE_CLASSES];
+	struct vm_block *eden_partial[VM_SIZE_CLASSES];
 	struct vm_block *to_current[VM_SIZE_CLASSES];
 	uint32_t to_count;
 	size_t young_bytes;
 
 	/*
-	 * Whether a minor collection left Eden no block (young cells are then
-	 * made old until the next major collection), and the tenured blocks
-	 * the last major collection left.
+	 * The young bytes the last minor collection left, and the bytes of the
+	 * cells made old since because no block of their size class had room:
+	 * with the young cells made since, what was allocated since the last
+	 * minor collection, which the next one waits for (heap_eden_block).
 	 */
-	int young_stall;
-	uint32_t tenured_after_major;
+	size_t young_kept;
+	size_t young_diverted;
+
+	/*
+	 * When the heap makes young cells: the live bytes a major collection
+	 * must leave for them to start (0: they are on or off for good), the
+	 * minor collections of the running trial with the young bytes they were
+	 * given, those they made old and the time they took, compared with the
+	 * last major collection's (last_collect_us), and, after a trial that
+	 * took longer, the time from which the next may start and how long the
+	 * wait after it will be, should it fail.
+	 */
+	size_t young_from;
+	unsigned trial_minors;
+	size_t trial_made;
+	size_t trial_promoted;
+	int64_t trial_us;
+	int64_t young_retry;
+	int64_t young_wait;
+
+	/* Whether the running collection marks old cells only, neither moving nor checking (vm_heap_mark_reached's short way). */
+	int mark_plain;
 
 	/*
 	 * The running minor collection: whether one runs, whether the slots it
-	 * just fixed refer to a young cell (a card stays dirty then), whether a
+	 * just marked or fixed refer to a young cell (a card stays dirty then), whether a
 	 * copy found no room among the old cells, the bytes of the live young
 	 * cells by age, the age from which they are made old (and the most it
 	 * may be), the cells it made old (whose cards it dirties when they
-	 * refer to young cells), and the bytes it made old.
+	 * refer to young cells), the bytes it made old, and those of them that
+	 * were younger than the oldest age.
 	 */
 	int minor;
 	int young_seen;
@@ -393,6 +458,7 @@ struct vm_heap {
 	unsigned tenure_max;
 	struct wb_vector promoted;
 	size_t promoted_bytes;
+	size_t premature_bytes;
 	size_t minor_collections;
 
 	/*
@@ -447,8 +513,10 @@ struct vm_heap {
 	/* The live bytes the last collection left, as added to the process's counter. */
 	size_t stats_live_bytes;
 
-	/* How long the last collection took, in microseconds, and 1 while a collection runs because the heap's thread waits (vm_heap_idle_collect). */
+	/* How long the last collection took and the sweeps the allocations made since, and those between the last two without young cells (a sweep of the waiting thread is in neither, for it held up nothing), in microseconds, and 1 while a collection runs because the heap's thread waits (vm_heap_idle_collect). */
 	int64_t last_collect_us;
+	int64_t sweep_us;
+	int64_t last_sweep_us;
 	int idle_collect;
 
 	/* The heap's atoms. */
@@ -466,6 +534,14 @@ struct vm_heap {
 	 * made from it.
 	 */
 	struct vm_shape *root_shape;
+
+	/*
+	 * The shapes of a new function's first properties (VM_FIRST_*), made
+	 * when the first function is given them and taken as they are by every
+	 * function after.  A shape made from the root lives as long as the heap
+	 * and never moves, so nothing traces or drops them.
+	 */
+	struct vm_shape *first_shapes[VM_FIRST_COUNT];
 
 	/* The heap's tasks: its own agent, and the agent its tasks run in (own_agent unless its user shares one). */
 	struct vm_agent own_agent;

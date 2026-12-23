@@ -335,7 +335,7 @@ dom_element_set_custom_state(
 	before = dom_element_defined(element);
 	element->custom_state = state;
 	if (before != dom_element_defined(element))
-		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+		dom_note_change(&element->node, DOM_CHANGE_DEFINED, NULL, NULL);
 }
 
 /* The bucket of a document's custom_waiting that a local name is counted in. */

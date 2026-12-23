@@ -544,7 +544,7 @@ layout_ahead_close(
 
 		/* What the pass counted. */
 		fprintf(stderr, "layout-style-ahead: pass=%s mode=%s computed=%llu kept=%llu stopped=%llu stop_container=%llu stop_clock=%llu "
-		    "stop_visited=%llu stop_root=%llu stop_record=%llu stop_suppressed=%llu failed=%llu hits=%llu consumed=%llu own=%llu "
+		    "stop_visited=%llu stop_root=%llu stop_record=%llu stop_suppressed=%llu stop_form=%llu failed=%llu hits=%llu consumed=%llu own=%llu "
 		    "compared=%llu lane_differs=%llu mispredicted=%llu parent_differs=%llu unused=%llu unvisited=%llu capped=%llu "
 		    "skipped=%llu discarded=%llu lane_violations=%llu bytes=%zu results_max=%llu us=%lld "
 		    "stop_readonly=%llu forks=%llu tasks=%llu lanes=%u lane_ns=%llu weigh_us=%lld locks=%llu atom_locks=%llu "
@@ -555,6 +555,7 @@ layout_ahead_close(
 		    (unsigned long long)counts->stops[CSS_STOP_CONTAINER], (unsigned long long)counts->stops[CSS_STOP_CLOCK],
 		    (unsigned long long)counts->stops[CSS_STOP_VISITED], (unsigned long long)counts->stops[CSS_STOP_ROOT],
 		    (unsigned long long)counts->stops[CSS_STOP_RECORD], (unsigned long long)counts->stops[CSS_STOP_SUPPRESSED],
+		    (unsigned long long)counts->stops[CSS_STOP_FORM],
 		    (unsigned long long)counts->failed, (unsigned long long)counts->hits, (unsigned long long)counts->consumed,
 		    (unsigned long long)counts->own, (unsigned long long)counts->compared, (unsigned long long)counts->lane_differs,
 		    (unsigned long long)counts->mispredicted, (unsigned long long)counts->parent_differs, (unsigned long long)counts->unused,
@@ -2445,8 +2446,7 @@ ahead_children_wanted(
 	const struct css_style *parent_style)
 {
 	struct layout_kind kind;
-	int open;
-	int item;
+	int closed;
 	int imaged_kind;
 	int contents;
 	int childless;
@@ -2455,11 +2455,22 @@ ahead_children_wanted(
 	if (given->display == CSS_DISPLAY_NONE || given->display == CSS_DISPLAY_TABLE_COLUMN)
 		return AHEAD_BELOW_NONE;
 
+	/*
+	 * A details element without the open attribute has its content hidden by the user agent's sheet.  A page's rule for
+	 * ::details-content may show it: the lanes compute no pseudo-element's style, so its styles are left to the pass.
+	 */
+	closed = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
+	    (given->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) != 0 && dom_attribute_ascii(element, "open") == NULL;
+
 	/* The restyle walk goes below everything but what has no boxes for its children (a list box's options it does). */
 	if (ahead->pass == LAYOUT_AHEAD_RESTYLE) {
 		contents = given->display == CSS_DISPLAY_CONTENTS;
 		childless = layout_element_restyle_childless(element, contents);
-		return childless ? AHEAD_BELOW_NONE : AHEAD_BELOW_ALL;
+		if (!childless)
+			childless = layout_element_skips(element, given, parent_style);
+		if (childless)
+			return AHEAD_BELOW_NONE;
+		return closed && !contents ? AHEAD_BELOW_SUMMARY : AHEAD_BELOW_ALL;
 	}
 
 	/* display: contents makes no box, and its children's go to the parent (but an iframe's and a loaded object's stay in the document). */
@@ -2485,22 +2496,11 @@ ahead_children_wanted(
 		return AHEAD_BELOW_ALL;
 
 	/* The content of a box with content-visibility hidden is skipped; an item of a flex or grid container is a block (one whose parent is display: contents is not told, and has its children's styles computed for nothing). */
-	item = !kind.out_of_flow && (parent_style->display == CSS_DISPLAY_FLEX || parent_style->display == CSS_DISPLAY_INLINE_FLEX ||
-	    parent_style->display == CSS_DISPLAY_GRID || parent_style->display == CSS_DISPLAY_INLINE_GRID);
-	if (layout_skips_content(kind.kind, given, item))
+	if (layout_element_skips(element, given, parent_style))
 		return AHEAD_BELOW_NONE;
 
-	/*
-	 * A details element without the open attribute has its content hidden by the user agent's sheet.  A page's rule for
-	 * ::details-content may show it: the lanes compute no pseudo-element's style, so its styles are left to the pass.
-	 */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
-	    (given->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT)) != 0) {
-		open = dom_attribute_ascii(element, "open") != NULL;
-		if (!open)
-			return AHEAD_BELOW_SUMMARY;
-	}
-	return AHEAD_BELOW_ALL;
+	/* A closed details element has boxes for its summary, any other element for every child. */
+	return closed ? AHEAD_BELOW_SUMMARY : AHEAD_BELOW_ALL;
 }
 
 /* Finds the slot of a details element's first summary child (NULL when it has none, or the weighing made no slot for it). */

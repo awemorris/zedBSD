@@ -54,6 +54,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/masm.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-x86_64.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
 	$(LIBBROWSER_DIR)/js/parser.c \
 	$(LIBBROWSER_DIR)/js/parse_expr.c \
@@ -161,6 +162,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/session.c \
 	$(LIBBROWSER_DIR)/bind/svg-text.c \
 	$(LIBBROWSER_DIR)/bind/svg-length.c \
+	$(LIBBROWSER_DIR)/bind/svg-reflect.c \
+	$(LIBBROWSER_DIR)/bind/svg-viewport.c \
 	$(LIBBROWSER_DIR)/bind/style-context.c \
 	$(LIBBROWSER_DIR)/bind/style-sheet.c \
 	$(LIBBROWSER_DIR)/bind/cssom.c \
@@ -194,6 +197,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/element.c \
 	$(LIBBROWSER_DIR)/bind/attr.c \
 	$(LIBBROWSER_DIR)/bind/click.c \
+	$(LIBBROWSER_DIR)/bind/control-check.c \
 	$(LIBBROWSER_DIR)/bind/submit.c \
 	$(LIBBROWSER_DIR)/bind/html-reflection.c \
 	$(LIBBROWSER_DIR)/bind/html-input.c \
@@ -348,6 +352,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/layer-filter.c \
 	$(LIBBROWSER_DIR)/paint/layer.c \
 	$(LIBBROWSER_DIR)/paint/texture.c \
+	$(LIBBROWSER_DIR)/paint/diagnose.c \
+	$(LIBBROWSER_DIR)/paint/damage.c \
 	$(LIBBROWSER_DIR)/paint/vulkan.c
 
 LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)

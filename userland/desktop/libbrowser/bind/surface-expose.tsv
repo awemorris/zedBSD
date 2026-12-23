@@ -6,35 +6,118 @@
 # A member with no M row of an interface whose instances are none is a stub: using it throws a TypeError, as it
 # does in any environment that has no object of that interface.  global: names a constructor the prelude defines.
 
+# Performance: the entries of the timeline, performance.timing and performance.navigation (bind/environment.c makes them when a page asks).
+X	VisibilityStateEntry	lazy	illegal	wrap
+X	PerformanceTiming	lazy	illegal	wrap
+X	PerformanceResourceTiming	lazy	illegal	wrap
+X	PerformanceNavigationTiming	lazy	illegal	wrap
+X	PerformanceNavigation	lazy	illegal	wrap
+X	PerformanceMeasure	lazy	illegal	wrap
+R	VisibilityStateEntry	bind:BIND_PERFORMANCE_ENTRY
+R	PerformanceTiming	object
+R	PerformanceResourceTiming	bind:BIND_PERFORMANCE_ENTRY
+R	PerformanceNavigationTiming	surface:PerformanceResourceTiming
+R	PerformanceNavigation	object
+R	PerformanceMeasure	bind:BIND_PERFORMANCE_ENTRY
+M	PerformanceTiming	navigationStart	native:bind_performance_timing_get
+M	PerformanceTiming	unloadEventStart	native:bind_performance_timing_get
+M	PerformanceTiming	unloadEventEnd	native:bind_performance_timing_get
+M	PerformanceTiming	redirectStart	native:bind_performance_timing_get
+M	PerformanceTiming	redirectEnd	native:bind_performance_timing_get
+M	PerformanceTiming	fetchStart	native:bind_performance_timing_get
+M	PerformanceTiming	domainLookupStart	native:bind_performance_timing_get
+M	PerformanceTiming	domainLookupEnd	native:bind_performance_timing_get
+M	PerformanceTiming	connectStart	native:bind_performance_timing_get
+M	PerformanceTiming	connectEnd	native:bind_performance_timing_get
+M	PerformanceTiming	secureConnectionStart	native:bind_performance_timing_get
+M	PerformanceTiming	requestStart	native:bind_performance_timing_get
+M	PerformanceTiming	responseStart	native:bind_performance_timing_get
+M	PerformanceTiming	responseEnd	native:bind_performance_timing_get
+M	PerformanceTiming	domLoading	native:bind_performance_timing_get
+M	PerformanceTiming	domInteractive	native:bind_performance_timing_get
+M	PerformanceTiming	domContentLoadedEventStart	native:bind_performance_timing_get
+M	PerformanceTiming	domContentLoadedEventEnd	native:bind_performance_timing_get
+M	PerformanceTiming	domComplete	native:bind_performance_timing_get
+M	PerformanceTiming	loadEventStart	native:bind_performance_timing_get
+M	PerformanceTiming	loadEventEnd	native:bind_performance_timing_get
+M	PerformanceTiming	toJSON	native:bind_performance_timing_json
+M	PerformanceResourceTiming	initiatorType	native:bind_performance_resource_get
+M	PerformanceResourceTiming	nextHopProtocol	native:bind_performance_resource_get
+M	PerformanceResourceTiming	deliveryType	native:bind_performance_resource_get
+M	PerformanceResourceTiming	workerStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	redirectStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	redirectEnd	native:bind_performance_resource_get
+M	PerformanceResourceTiming	fetchStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	domainLookupStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	domainLookupEnd	native:bind_performance_resource_get
+M	PerformanceResourceTiming	connectStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	connectEnd	native:bind_performance_resource_get
+M	PerformanceResourceTiming	secureConnectionStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	requestStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	responseStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	responseEnd	native:bind_performance_resource_get
+M	PerformanceResourceTiming	transferSize	native:bind_performance_resource_get
+M	PerformanceResourceTiming	encodedBodySize	native:bind_performance_resource_get
+M	PerformanceResourceTiming	decodedBodySize	native:bind_performance_resource_get
+M	PerformanceResourceTiming	serverTiming	native:bind_performance_resource_get
+M	PerformanceResourceTiming	renderBlockingStatus	native:bind_performance_resource_get
+M	PerformanceResourceTiming	responseStatus	native:bind_performance_resource_get
+M	PerformanceResourceTiming	contentType	native:bind_performance_resource_get
+M	PerformanceResourceTiming	contentEncoding	native:bind_performance_resource_get
+M	PerformanceResourceTiming	finalResponseHeadersStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	firstInterimResponseStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	toJSON	native:bind_performance_entry_json
+M	PerformanceResourceTiming	workerRouterEvaluationStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	workerCacheLookupStart	native:bind_performance_resource_get
+M	PerformanceResourceTiming	workerMatchedSourceType	native:bind_performance_resource_get
+M	PerformanceResourceTiming	workerFinalSourceType	native:bind_performance_resource_get
+M	PerformanceNavigationTiming	unloadEventStart	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	unloadEventEnd	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	domInteractive	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	domContentLoadedEventStart	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	domContentLoadedEventEnd	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	domComplete	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	loadEventStart	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	loadEventEnd	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	type	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	redirectCount	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	confidence	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	criticalCHRestart	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	activationStart	native:bind_performance_navigation_get
+M	PerformanceNavigationTiming	toJSON	native:bind_performance_entry_json
+M	PerformanceNavigationTiming	notRestoredReasons	native:bind_performance_navigation_get
+M	PerformanceNavigation	type	native:bind_performance_legacy_navigation_get
+M	PerformanceNavigation	redirectCount	native:bind_performance_legacy_navigation_get
+M	PerformanceNavigation	toJSON	native:bind_performance_legacy_navigation_json
+M	PerformanceMeasure	detail	native:bind_performance_measure_detail
+
+# Performance: performance.eventCounts, the events of each type the browser fired (bind/environment.c).
+X	EventCounts	lazy	illegal	wrap
+R	EventCounts	object
+M	EventCounts	size	native:bind_event_counts_size
+M	EventCounts	get	native:bind_event_counts_get
+M	EventCounts	has	native:bind_event_counts_has
+M	EventCounts	entries	native:bind_event_counts_entries
+M	EventCounts	keys	native:bind_event_counts_keys
+M	EventCounts	values	native:bind_event_counts_values
+M	EventCounts	forEach	native:bind_event_counts_for_each
+M	EventCounts	@@iterator	native:bind_event_counts_entries
+
 # Performance timeline: interfaces only; nothing in the page creates an object of them.
-X	VisibilityStateEntry	lazy	illegal	none
-X	PerformanceTiming	lazy	illegal	none
 X	PerformanceServerTiming	lazy	illegal	none
-X	PerformanceResourceTiming	lazy	illegal	none
-X	PerformanceNavigationTiming	lazy	illegal	none
-X	PerformanceNavigation	lazy	illegal	none
-X	PerformanceMeasure	lazy	illegal	none
 X	PerformanceLongTaskTiming	lazy	illegal	none
 X	PerformanceElementTiming	lazy	illegal	none
 X	LayoutShiftAttribution	lazy	illegal	none
 X	LayoutShift	lazy	illegal	none
 X	InteractionContentfulPaint	lazy	illegal	none
-X	EventCounts	lazy	illegal	none
 X	PerformanceLongAnimationFrameTiming	lazy	illegal	none
 X	PerformanceScriptTiming	lazy	illegal	none
-R	VisibilityStateEntry	bind:BIND_PERFORMANCE_ENTRY
-R	PerformanceTiming	object
 R	PerformanceServerTiming	object
-R	PerformanceResourceTiming	bind:BIND_PERFORMANCE_ENTRY
-R	PerformanceNavigationTiming	surface:PerformanceResourceTiming
-R	PerformanceNavigation	object
-R	PerformanceMeasure	bind:BIND_PERFORMANCE_ENTRY
 R	PerformanceLongTaskTiming	bind:BIND_PERFORMANCE_ENTRY
 R	PerformanceElementTiming	bind:BIND_PERFORMANCE_ENTRY
 R	LayoutShiftAttribution	object
 R	LayoutShift	bind:BIND_PERFORMANCE_ENTRY
 R	InteractionContentfulPaint	bind:BIND_PERFORMANCE_ENTRY
-R	EventCounts	object
 R	PerformanceLongAnimationFrameTiming	bind:BIND_PERFORMANCE_ENTRY
 R	PerformanceScriptTiming	bind:BIND_PERFORMANCE_ENTRY
 
@@ -52,26 +135,26 @@ R	CSSFontFeatureValuesRule	global:CSSRule
 
 # SVG value types: interfaces only; nothing in the page creates an object of them.
 X	SVGUnitTypes	lazy	illegal	none
-X	SVGTransformList	lazy	illegal	none
+X	SVGTransformList	lazy	illegal	wrap
 X	SVGTransform	lazy	illegal	none
 X	SVGStringList	lazy	illegal	none
-X	SVGRect	lazy	illegal	none
-X	SVGPreserveAspectRatio	lazy	illegal	none
+X	SVGRect	lazy	illegal	wrap
+X	SVGPreserveAspectRatio	lazy	illegal	wrap
 X	SVGPointList	lazy	illegal	none
 X	SVGPoint	lazy	illegal	none
 X	SVGNumberList	lazy	illegal	none
 X	SVGNumber	lazy	illegal	none
 X	SVGMatrix	lazy	illegal	none
 X	SVGLengthList	lazy	illegal	none
-X	SVGAnimatedTransformList	lazy	illegal	none
-X	SVGAnimatedRect	lazy	illegal	none
-X	SVGAnimatedPreserveAspectRatio	lazy	illegal	none
+X	SVGAnimatedTransformList	lazy	illegal	wrap
+X	SVGAnimatedRect	lazy	illegal	wrap
+X	SVGAnimatedPreserveAspectRatio	lazy	illegal	wrap
 X	SVGAnimatedNumberList	lazy	illegal	none
-X	SVGAnimatedNumber	lazy	illegal	none
+X	SVGAnimatedNumber	lazy	illegal	wrap
 X	SVGAnimatedLengthList	lazy	illegal	none
-X	SVGAnimatedInteger	lazy	illegal	none
-X	SVGAnimatedEnumeration	lazy	illegal	none
-X	SVGAnimatedBoolean	lazy	illegal	none
+X	SVGAnimatedInteger	lazy	illegal	wrap
+X	SVGAnimatedEnumeration	lazy	illegal	wrap
+X	SVGAnimatedBoolean	lazy	illegal	wrap
 X	SVGAnimatedAngle	lazy	illegal	none
 X	SVGAngle	lazy	illegal	none
 R	SVGUnitTypes	object
@@ -312,23 +395,23 @@ T	circle	SVGCircleElement
 T	animateTransform	SVGAnimateTransformElement
 T	animateMotion	SVGAnimateMotionElement
 T	animate	SVGAnimateElement
-M	SVGViewElement	viewBox	absent
-M	SVGViewElement	preserveAspectRatio	absent
+M	SVGViewElement	viewBox	native:bind_svg_reflect_rect
+M	SVGViewElement	preserveAspectRatio	native:bind_svg_reflect_aspect
 M	SVGViewElement	zoomAndPan	absent
-M	SVGSymbolElement	viewBox	absent
-M	SVGSymbolElement	preserveAspectRatio	absent
-M	SVGStopElement	offset	absent
+M	SVGSymbolElement	viewBox	native:bind_svg_reflect_rect
+M	SVGSymbolElement	preserveAspectRatio	native:bind_svg_reflect_aspect
+M	SVGStopElement	offset	native:bind_svg_reflect_number
 M	SVGScriptElement	type	absent
 M	SVGScriptElement	href	absent
 M	SVGScriptElement	async	absent
-M	SVGSVGElement	x	absent
-M	SVGSVGElement	y	absent
-M	SVGSVGElement	width	absent
-M	SVGSVGElement	height	absent
+M	SVGSVGElement	x	native:bind_svg_reflect_length
+M	SVGSVGElement	y	native:bind_svg_reflect_length
+M	SVGSVGElement	width	native:bind_svg_reflect_length
+M	SVGSVGElement	height	native:bind_svg_reflect_length
 M	SVGSVGElement	currentScale	absent
 M	SVGSVGElement	currentTranslate	absent
-M	SVGSVGElement	viewBox	absent
-M	SVGSVGElement	preserveAspectRatio	absent
+M	SVGSVGElement	viewBox	native:bind_svg_reflect_rect
+M	SVGSVGElement	preserveAspectRatio	native:bind_svg_reflect_aspect
 M	SVGSVGElement	zoomAndPan	absent
 M	SVGSVGElement	animationsPaused	absent
 M	SVGSVGElement	checkEnclosure	absent
@@ -353,254 +436,254 @@ M	SVGSVGElement	suspendRedraw	absent
 M	SVGSVGElement	unpauseAnimations	absent
 M	SVGSVGElement	unsuspendRedraw	absent
 M	SVGSVGElement	unsuspendRedrawAll	absent
-M	SVGRadialGradientElement	cx	absent
-M	SVGRadialGradientElement	cy	absent
-M	SVGRadialGradientElement	r	absent
-M	SVGRadialGradientElement	fx	absent
-M	SVGRadialGradientElement	fy	absent
-M	SVGRadialGradientElement	fr	absent
+M	SVGRadialGradientElement	cx	native:bind_svg_reflect_length
+M	SVGRadialGradientElement	cy	native:bind_svg_reflect_length
+M	SVGRadialGradientElement	r	native:bind_svg_reflect_length
+M	SVGRadialGradientElement	fx	native:bind_svg_reflect_length
+M	SVGRadialGradientElement	fy	native:bind_svg_reflect_length
+M	SVGRadialGradientElement	fr	native:bind_svg_reflect_length
 M	SVGPolylineElement	points	absent
 M	SVGPolylineElement	animatedPoints	absent
 M	SVGPolygonElement	points	absent
 M	SVGPolygonElement	animatedPoints	absent
-M	SVGPatternElement	patternUnits	absent
-M	SVGPatternElement	patternContentUnits	absent
+M	SVGPatternElement	patternUnits	native:bind_svg_reflect_enumeration
+M	SVGPatternElement	patternContentUnits	native:bind_svg_reflect_enumeration
 M	SVGPatternElement	patternTransform	absent
-M	SVGPatternElement	x	absent
-M	SVGPatternElement	y	absent
-M	SVGPatternElement	width	absent
-M	SVGPatternElement	height	absent
-M	SVGPatternElement	viewBox	absent
-M	SVGPatternElement	preserveAspectRatio	absent
+M	SVGPatternElement	x	native:bind_svg_reflect_length
+M	SVGPatternElement	y	native:bind_svg_reflect_length
+M	SVGPatternElement	width	native:bind_svg_reflect_length
+M	SVGPatternElement	height	native:bind_svg_reflect_length
+M	SVGPatternElement	viewBox	native:bind_svg_reflect_rect
+M	SVGPatternElement	preserveAspectRatio	native:bind_svg_reflect_aspect
 M	SVGPatternElement	href	absent
 M	SVGPatternElement	requiredExtensions	absent
 M	SVGPatternElement	systemLanguage	absent
-M	SVGMaskElement	maskUnits	absent
-M	SVGMaskElement	maskContentUnits	absent
-M	SVGMaskElement	x	absent
-M	SVGMaskElement	y	absent
-M	SVGMaskElement	width	absent
-M	SVGMaskElement	height	absent
+M	SVGMaskElement	maskUnits	native:bind_svg_reflect_enumeration
+M	SVGMaskElement	maskContentUnits	native:bind_svg_reflect_enumeration
+M	SVGMaskElement	x	native:bind_svg_reflect_length
+M	SVGMaskElement	y	native:bind_svg_reflect_length
+M	SVGMaskElement	width	native:bind_svg_reflect_length
+M	SVGMaskElement	height	native:bind_svg_reflect_length
 M	SVGMaskElement	requiredExtensions	absent
 M	SVGMaskElement	systemLanguage	absent
-M	SVGMarkerElement	refX	absent
-M	SVGMarkerElement	refY	absent
-M	SVGMarkerElement	markerUnits	absent
-M	SVGMarkerElement	markerWidth	absent
-M	SVGMarkerElement	markerHeight	absent
+M	SVGMarkerElement	refX	native:bind_svg_reflect_length
+M	SVGMarkerElement	refY	native:bind_svg_reflect_length
+M	SVGMarkerElement	markerUnits	native:bind_svg_reflect_enumeration
+M	SVGMarkerElement	markerWidth	native:bind_svg_reflect_length
+M	SVGMarkerElement	markerHeight	native:bind_svg_reflect_length
 M	SVGMarkerElement	orientType	absent
 M	SVGMarkerElement	orientAngle	absent
-M	SVGMarkerElement	viewBox	absent
-M	SVGMarkerElement	preserveAspectRatio	absent
+M	SVGMarkerElement	viewBox	native:bind_svg_reflect_rect
+M	SVGMarkerElement	preserveAspectRatio	native:bind_svg_reflect_aspect
 M	SVGMarkerElement	setOrientToAngle	absent
 M	SVGMarkerElement	setOrientToAuto	absent
 M	SVGMPathElement	href	absent
-M	SVGLinearGradientElement	x1	absent
-M	SVGLinearGradientElement	y1	absent
-M	SVGLinearGradientElement	x2	absent
-M	SVGLinearGradientElement	y2	absent
-M	SVGLineElement	x1	absent
-M	SVGLineElement	y1	absent
-M	SVGLineElement	x2	absent
-M	SVGLineElement	y2	absent
-M	SVGGradientElement	gradientUnits	absent
+M	SVGLinearGradientElement	x1	native:bind_svg_reflect_length
+M	SVGLinearGradientElement	y1	native:bind_svg_reflect_length
+M	SVGLinearGradientElement	x2	native:bind_svg_reflect_length
+M	SVGLinearGradientElement	y2	native:bind_svg_reflect_length
+M	SVGLineElement	x1	native:bind_svg_reflect_length
+M	SVGLineElement	y1	native:bind_svg_reflect_length
+M	SVGLineElement	x2	native:bind_svg_reflect_length
+M	SVGLineElement	y2	native:bind_svg_reflect_length
+M	SVGGradientElement	gradientUnits	native:bind_svg_reflect_enumeration
 M	SVGGradientElement	gradientTransform	absent
-M	SVGGradientElement	spreadMethod	absent
+M	SVGGradientElement	spreadMethod	native:bind_svg_reflect_enumeration
 M	SVGGradientElement	href	absent
-M	SVGForeignObjectElement	x	absent
-M	SVGForeignObjectElement	y	absent
-M	SVGForeignObjectElement	width	absent
-M	SVGForeignObjectElement	height	absent
-M	SVGFilterElement	filterUnits	absent
-M	SVGFilterElement	primitiveUnits	absent
-M	SVGFilterElement	x	absent
-M	SVGFilterElement	y	absent
-M	SVGFilterElement	width	absent
-M	SVGFilterElement	height	absent
+M	SVGForeignObjectElement	x	native:bind_svg_reflect_length
+M	SVGForeignObjectElement	y	native:bind_svg_reflect_length
+M	SVGForeignObjectElement	width	native:bind_svg_reflect_length
+M	SVGForeignObjectElement	height	native:bind_svg_reflect_length
+M	SVGFilterElement	filterUnits	native:bind_svg_reflect_enumeration
+M	SVGFilterElement	primitiveUnits	native:bind_svg_reflect_enumeration
+M	SVGFilterElement	x	native:bind_svg_reflect_length
+M	SVGFilterElement	y	native:bind_svg_reflect_length
+M	SVGFilterElement	width	native:bind_svg_reflect_length
+M	SVGFilterElement	height	native:bind_svg_reflect_length
 M	SVGFilterElement	href	absent
 M	SVGFETurbulenceElement	baseFrequencyX	absent
 M	SVGFETurbulenceElement	baseFrequencyY	absent
-M	SVGFETurbulenceElement	numOctaves	absent
-M	SVGFETurbulenceElement	seed	absent
-M	SVGFETurbulenceElement	stitchTiles	absent
-M	SVGFETurbulenceElement	type	absent
-M	SVGFETurbulenceElement	x	absent
-M	SVGFETurbulenceElement	y	absent
-M	SVGFETurbulenceElement	width	absent
-M	SVGFETurbulenceElement	height	absent
+M	SVGFETurbulenceElement	numOctaves	native:bind_svg_reflect_integer
+M	SVGFETurbulenceElement	seed	native:bind_svg_reflect_number
+M	SVGFETurbulenceElement	stitchTiles	native:bind_svg_reflect_enumeration
+M	SVGFETurbulenceElement	type	native:bind_svg_reflect_enumeration
+M	SVGFETurbulenceElement	x	native:bind_svg_reflect_length
+M	SVGFETurbulenceElement	y	native:bind_svg_reflect_length
+M	SVGFETurbulenceElement	width	native:bind_svg_reflect_length
+M	SVGFETurbulenceElement	height	native:bind_svg_reflect_length
 M	SVGFETurbulenceElement	result	absent
 M	SVGFETileElement	in1	absent
-M	SVGFETileElement	x	absent
-M	SVGFETileElement	y	absent
-M	SVGFETileElement	width	absent
-M	SVGFETileElement	height	absent
+M	SVGFETileElement	x	native:bind_svg_reflect_length
+M	SVGFETileElement	y	native:bind_svg_reflect_length
+M	SVGFETileElement	width	native:bind_svg_reflect_length
+M	SVGFETileElement	height	native:bind_svg_reflect_length
 M	SVGFETileElement	result	absent
-M	SVGFESpotLightElement	x	absent
-M	SVGFESpotLightElement	y	absent
-M	SVGFESpotLightElement	z	absent
-M	SVGFESpotLightElement	pointsAtX	absent
-M	SVGFESpotLightElement	pointsAtY	absent
-M	SVGFESpotLightElement	pointsAtZ	absent
-M	SVGFESpotLightElement	specularExponent	absent
-M	SVGFESpotLightElement	limitingConeAngle	absent
+M	SVGFESpotLightElement	x	native:bind_svg_reflect_number
+M	SVGFESpotLightElement	y	native:bind_svg_reflect_number
+M	SVGFESpotLightElement	z	native:bind_svg_reflect_number
+M	SVGFESpotLightElement	pointsAtX	native:bind_svg_reflect_number
+M	SVGFESpotLightElement	pointsAtY	native:bind_svg_reflect_number
+M	SVGFESpotLightElement	pointsAtZ	native:bind_svg_reflect_number
+M	SVGFESpotLightElement	specularExponent	native:bind_svg_reflect_number
+M	SVGFESpotLightElement	limitingConeAngle	native:bind_svg_reflect_number
 M	SVGFESpecularLightingElement	in1	absent
-M	SVGFESpecularLightingElement	surfaceScale	absent
-M	SVGFESpecularLightingElement	specularConstant	absent
-M	SVGFESpecularLightingElement	specularExponent	absent
+M	SVGFESpecularLightingElement	surfaceScale	native:bind_svg_reflect_number
+M	SVGFESpecularLightingElement	specularConstant	native:bind_svg_reflect_number
+M	SVGFESpecularLightingElement	specularExponent	native:bind_svg_reflect_number
 M	SVGFESpecularLightingElement	kernelUnitLengthX	absent
 M	SVGFESpecularLightingElement	kernelUnitLengthY	absent
-M	SVGFESpecularLightingElement	x	absent
-M	SVGFESpecularLightingElement	y	absent
-M	SVGFESpecularLightingElement	width	absent
-M	SVGFESpecularLightingElement	height	absent
+M	SVGFESpecularLightingElement	x	native:bind_svg_reflect_length
+M	SVGFESpecularLightingElement	y	native:bind_svg_reflect_length
+M	SVGFESpecularLightingElement	width	native:bind_svg_reflect_length
+M	SVGFESpecularLightingElement	height	native:bind_svg_reflect_length
 M	SVGFESpecularLightingElement	result	absent
-M	SVGFEPointLightElement	x	absent
-M	SVGFEPointLightElement	y	absent
-M	SVGFEPointLightElement	z	absent
+M	SVGFEPointLightElement	x	native:bind_svg_reflect_number
+M	SVGFEPointLightElement	y	native:bind_svg_reflect_number
+M	SVGFEPointLightElement	z	native:bind_svg_reflect_number
 M	SVGFEOffsetElement	in1	absent
-M	SVGFEOffsetElement	dx	absent
-M	SVGFEOffsetElement	dy	absent
-M	SVGFEOffsetElement	x	absent
-M	SVGFEOffsetElement	y	absent
-M	SVGFEOffsetElement	width	absent
-M	SVGFEOffsetElement	height	absent
+M	SVGFEOffsetElement	dx	native:bind_svg_reflect_number
+M	SVGFEOffsetElement	dy	native:bind_svg_reflect_number
+M	SVGFEOffsetElement	x	native:bind_svg_reflect_length
+M	SVGFEOffsetElement	y	native:bind_svg_reflect_length
+M	SVGFEOffsetElement	width	native:bind_svg_reflect_length
+M	SVGFEOffsetElement	height	native:bind_svg_reflect_length
 M	SVGFEOffsetElement	result	absent
 M	SVGFEMorphologyElement	in1	absent
-M	SVGFEMorphologyElement	operator	absent
+M	SVGFEMorphologyElement	operator	native:bind_svg_reflect_enumeration
 M	SVGFEMorphologyElement	radiusX	absent
 M	SVGFEMorphologyElement	radiusY	absent
-M	SVGFEMorphologyElement	x	absent
-M	SVGFEMorphologyElement	y	absent
-M	SVGFEMorphologyElement	width	absent
-M	SVGFEMorphologyElement	height	absent
+M	SVGFEMorphologyElement	x	native:bind_svg_reflect_length
+M	SVGFEMorphologyElement	y	native:bind_svg_reflect_length
+M	SVGFEMorphologyElement	width	native:bind_svg_reflect_length
+M	SVGFEMorphologyElement	height	native:bind_svg_reflect_length
 M	SVGFEMorphologyElement	result	absent
 M	SVGFEMergeNodeElement	in1	absent
-M	SVGFEMergeElement	x	absent
-M	SVGFEMergeElement	y	absent
-M	SVGFEMergeElement	width	absent
-M	SVGFEMergeElement	height	absent
+M	SVGFEMergeElement	x	native:bind_svg_reflect_length
+M	SVGFEMergeElement	y	native:bind_svg_reflect_length
+M	SVGFEMergeElement	width	native:bind_svg_reflect_length
+M	SVGFEMergeElement	height	native:bind_svg_reflect_length
 M	SVGFEMergeElement	result	absent
-M	SVGFEImageElement	preserveAspectRatio	absent
-M	SVGFEImageElement	x	absent
-M	SVGFEImageElement	y	absent
-M	SVGFEImageElement	width	absent
-M	SVGFEImageElement	height	absent
+M	SVGFEImageElement	preserveAspectRatio	native:bind_svg_reflect_aspect
+M	SVGFEImageElement	x	native:bind_svg_reflect_length
+M	SVGFEImageElement	y	native:bind_svg_reflect_length
+M	SVGFEImageElement	width	native:bind_svg_reflect_length
+M	SVGFEImageElement	height	native:bind_svg_reflect_length
 M	SVGFEImageElement	result	absent
 M	SVGFEImageElement	href	absent
 M	SVGFEGaussianBlurElement	in1	absent
 M	SVGFEGaussianBlurElement	stdDeviationX	absent
 M	SVGFEGaussianBlurElement	stdDeviationY	absent
-M	SVGFEGaussianBlurElement	x	absent
-M	SVGFEGaussianBlurElement	y	absent
-M	SVGFEGaussianBlurElement	width	absent
-M	SVGFEGaussianBlurElement	height	absent
+M	SVGFEGaussianBlurElement	x	native:bind_svg_reflect_length
+M	SVGFEGaussianBlurElement	y	native:bind_svg_reflect_length
+M	SVGFEGaussianBlurElement	width	native:bind_svg_reflect_length
+M	SVGFEGaussianBlurElement	height	native:bind_svg_reflect_length
 M	SVGFEGaussianBlurElement	result	absent
 M	SVGFEGaussianBlurElement	setStdDeviation	absent
-M	SVGFEFloodElement	x	absent
-M	SVGFEFloodElement	y	absent
-M	SVGFEFloodElement	width	absent
-M	SVGFEFloodElement	height	absent
+M	SVGFEFloodElement	x	native:bind_svg_reflect_length
+M	SVGFEFloodElement	y	native:bind_svg_reflect_length
+M	SVGFEFloodElement	width	native:bind_svg_reflect_length
+M	SVGFEFloodElement	height	native:bind_svg_reflect_length
 M	SVGFEFloodElement	result	absent
 M	SVGFEDropShadowElement	in1	absent
-M	SVGFEDropShadowElement	dx	absent
-M	SVGFEDropShadowElement	dy	absent
+M	SVGFEDropShadowElement	dx	native:bind_svg_reflect_number
+M	SVGFEDropShadowElement	dy	native:bind_svg_reflect_number
 M	SVGFEDropShadowElement	stdDeviationX	absent
 M	SVGFEDropShadowElement	stdDeviationY	absent
-M	SVGFEDropShadowElement	x	absent
-M	SVGFEDropShadowElement	y	absent
-M	SVGFEDropShadowElement	width	absent
-M	SVGFEDropShadowElement	height	absent
+M	SVGFEDropShadowElement	x	native:bind_svg_reflect_length
+M	SVGFEDropShadowElement	y	native:bind_svg_reflect_length
+M	SVGFEDropShadowElement	width	native:bind_svg_reflect_length
+M	SVGFEDropShadowElement	height	native:bind_svg_reflect_length
 M	SVGFEDropShadowElement	result	absent
 M	SVGFEDropShadowElement	setStdDeviation	absent
-M	SVGFEDistantLightElement	azimuth	absent
-M	SVGFEDistantLightElement	elevation	absent
+M	SVGFEDistantLightElement	azimuth	native:bind_svg_reflect_number
+M	SVGFEDistantLightElement	elevation	native:bind_svg_reflect_number
 M	SVGFEDisplacementMapElement	in1	absent
 M	SVGFEDisplacementMapElement	in2	absent
-M	SVGFEDisplacementMapElement	scale	absent
-M	SVGFEDisplacementMapElement	xChannelSelector	absent
-M	SVGFEDisplacementMapElement	yChannelSelector	absent
-M	SVGFEDisplacementMapElement	x	absent
-M	SVGFEDisplacementMapElement	y	absent
-M	SVGFEDisplacementMapElement	width	absent
-M	SVGFEDisplacementMapElement	height	absent
+M	SVGFEDisplacementMapElement	scale	native:bind_svg_reflect_number
+M	SVGFEDisplacementMapElement	xChannelSelector	native:bind_svg_reflect_enumeration
+M	SVGFEDisplacementMapElement	yChannelSelector	native:bind_svg_reflect_enumeration
+M	SVGFEDisplacementMapElement	x	native:bind_svg_reflect_length
+M	SVGFEDisplacementMapElement	y	native:bind_svg_reflect_length
+M	SVGFEDisplacementMapElement	width	native:bind_svg_reflect_length
+M	SVGFEDisplacementMapElement	height	native:bind_svg_reflect_length
 M	SVGFEDisplacementMapElement	result	absent
 M	SVGFEDiffuseLightingElement	in1	absent
-M	SVGFEDiffuseLightingElement	surfaceScale	absent
-M	SVGFEDiffuseLightingElement	diffuseConstant	absent
+M	SVGFEDiffuseLightingElement	surfaceScale	native:bind_svg_reflect_number
+M	SVGFEDiffuseLightingElement	diffuseConstant	native:bind_svg_reflect_number
 M	SVGFEDiffuseLightingElement	kernelUnitLengthX	absent
 M	SVGFEDiffuseLightingElement	kernelUnitLengthY	absent
-M	SVGFEDiffuseLightingElement	x	absent
-M	SVGFEDiffuseLightingElement	y	absent
-M	SVGFEDiffuseLightingElement	width	absent
-M	SVGFEDiffuseLightingElement	height	absent
+M	SVGFEDiffuseLightingElement	x	native:bind_svg_reflect_length
+M	SVGFEDiffuseLightingElement	y	native:bind_svg_reflect_length
+M	SVGFEDiffuseLightingElement	width	native:bind_svg_reflect_length
+M	SVGFEDiffuseLightingElement	height	native:bind_svg_reflect_length
 M	SVGFEDiffuseLightingElement	result	absent
 M	SVGFEConvolveMatrixElement	in1	absent
 M	SVGFEConvolveMatrixElement	orderX	absent
 M	SVGFEConvolveMatrixElement	orderY	absent
 M	SVGFEConvolveMatrixElement	kernelMatrix	absent
-M	SVGFEConvolveMatrixElement	divisor	absent
-M	SVGFEConvolveMatrixElement	bias	absent
-M	SVGFEConvolveMatrixElement	targetX	absent
-M	SVGFEConvolveMatrixElement	targetY	absent
-M	SVGFEConvolveMatrixElement	edgeMode	absent
+M	SVGFEConvolveMatrixElement	divisor	native:bind_svg_reflect_number
+M	SVGFEConvolveMatrixElement	bias	native:bind_svg_reflect_number
+M	SVGFEConvolveMatrixElement	targetX	native:bind_svg_reflect_integer
+M	SVGFEConvolveMatrixElement	targetY	native:bind_svg_reflect_integer
+M	SVGFEConvolveMatrixElement	edgeMode	native:bind_svg_reflect_enumeration
 M	SVGFEConvolveMatrixElement	kernelUnitLengthX	absent
 M	SVGFEConvolveMatrixElement	kernelUnitLengthY	absent
-M	SVGFEConvolveMatrixElement	preserveAlpha	absent
-M	SVGFEConvolveMatrixElement	x	absent
-M	SVGFEConvolveMatrixElement	y	absent
-M	SVGFEConvolveMatrixElement	width	absent
-M	SVGFEConvolveMatrixElement	height	absent
+M	SVGFEConvolveMatrixElement	preserveAlpha	native:bind_svg_reflect_boolean
+M	SVGFEConvolveMatrixElement	x	native:bind_svg_reflect_length
+M	SVGFEConvolveMatrixElement	y	native:bind_svg_reflect_length
+M	SVGFEConvolveMatrixElement	width	native:bind_svg_reflect_length
+M	SVGFEConvolveMatrixElement	height	native:bind_svg_reflect_length
 M	SVGFEConvolveMatrixElement	result	absent
 M	SVGFECompositeElement	in2	absent
 M	SVGFECompositeElement	in1	absent
-M	SVGFECompositeElement	operator	absent
-M	SVGFECompositeElement	k1	absent
-M	SVGFECompositeElement	k2	absent
-M	SVGFECompositeElement	k3	absent
-M	SVGFECompositeElement	k4	absent
-M	SVGFECompositeElement	x	absent
-M	SVGFECompositeElement	y	absent
-M	SVGFECompositeElement	width	absent
-M	SVGFECompositeElement	height	absent
+M	SVGFECompositeElement	operator	native:bind_svg_reflect_enumeration
+M	SVGFECompositeElement	k1	native:bind_svg_reflect_number
+M	SVGFECompositeElement	k2	native:bind_svg_reflect_number
+M	SVGFECompositeElement	k3	native:bind_svg_reflect_number
+M	SVGFECompositeElement	k4	native:bind_svg_reflect_number
+M	SVGFECompositeElement	x	native:bind_svg_reflect_length
+M	SVGFECompositeElement	y	native:bind_svg_reflect_length
+M	SVGFECompositeElement	width	native:bind_svg_reflect_length
+M	SVGFECompositeElement	height	native:bind_svg_reflect_length
 M	SVGFECompositeElement	result	absent
 M	SVGFEComponentTransferElement	in1	absent
-M	SVGFEComponentTransferElement	x	absent
-M	SVGFEComponentTransferElement	y	absent
-M	SVGFEComponentTransferElement	width	absent
-M	SVGFEComponentTransferElement	height	absent
+M	SVGFEComponentTransferElement	x	native:bind_svg_reflect_length
+M	SVGFEComponentTransferElement	y	native:bind_svg_reflect_length
+M	SVGFEComponentTransferElement	width	native:bind_svg_reflect_length
+M	SVGFEComponentTransferElement	height	native:bind_svg_reflect_length
 M	SVGFEComponentTransferElement	result	absent
 M	SVGFEColorMatrixElement	in1	absent
-M	SVGFEColorMatrixElement	type	absent
+M	SVGFEColorMatrixElement	type	native:bind_svg_reflect_enumeration
 M	SVGFEColorMatrixElement	values	absent
-M	SVGFEColorMatrixElement	x	absent
-M	SVGFEColorMatrixElement	y	absent
-M	SVGFEColorMatrixElement	width	absent
-M	SVGFEColorMatrixElement	height	absent
+M	SVGFEColorMatrixElement	x	native:bind_svg_reflect_length
+M	SVGFEColorMatrixElement	y	native:bind_svg_reflect_length
+M	SVGFEColorMatrixElement	width	native:bind_svg_reflect_length
+M	SVGFEColorMatrixElement	height	native:bind_svg_reflect_length
 M	SVGFEColorMatrixElement	result	absent
 M	SVGFEBlendElement	in1	absent
 M	SVGFEBlendElement	in2	absent
-M	SVGFEBlendElement	mode	absent
-M	SVGFEBlendElement	x	absent
-M	SVGFEBlendElement	y	absent
-M	SVGFEBlendElement	width	absent
-M	SVGFEBlendElement	height	absent
+M	SVGFEBlendElement	mode	native:bind_svg_reflect_enumeration
+M	SVGFEBlendElement	x	native:bind_svg_reflect_length
+M	SVGFEBlendElement	y	native:bind_svg_reflect_length
+M	SVGFEBlendElement	width	native:bind_svg_reflect_length
+M	SVGFEBlendElement	height	native:bind_svg_reflect_length
 M	SVGFEBlendElement	result	absent
-M	SVGEllipseElement	cx	absent
-M	SVGEllipseElement	cy	absent
-M	SVGEllipseElement	rx	absent
-M	SVGEllipseElement	ry	absent
-M	SVGComponentTransferFunctionElement	type	absent
+M	SVGEllipseElement	cx	native:bind_svg_reflect_length
+M	SVGEllipseElement	cy	native:bind_svg_reflect_length
+M	SVGEllipseElement	rx	native:bind_svg_reflect_length
+M	SVGEllipseElement	ry	native:bind_svg_reflect_length
+M	SVGComponentTransferFunctionElement	type	native:bind_svg_reflect_enumeration
 M	SVGComponentTransferFunctionElement	tableValues	absent
-M	SVGComponentTransferFunctionElement	slope	absent
-M	SVGComponentTransferFunctionElement	intercept	absent
-M	SVGComponentTransferFunctionElement	amplitude	absent
-M	SVGComponentTransferFunctionElement	exponent	absent
-M	SVGComponentTransferFunctionElement	offset	absent
-M	SVGClipPathElement	clipPathUnits	absent
+M	SVGComponentTransferFunctionElement	slope	native:bind_svg_reflect_number
+M	SVGComponentTransferFunctionElement	intercept	native:bind_svg_reflect_number
+M	SVGComponentTransferFunctionElement	amplitude	native:bind_svg_reflect_number
+M	SVGComponentTransferFunctionElement	exponent	native:bind_svg_reflect_number
+M	SVGComponentTransferFunctionElement	offset	native:bind_svg_reflect_number
+M	SVGClipPathElement	clipPathUnits	native:bind_svg_reflect_enumeration
 M	SVGClipPathElement	transform	absent
-M	SVGCircleElement	cx	absent
-M	SVGCircleElement	cy	absent
-M	SVGCircleElement	r	absent
+M	SVGCircleElement	cx	native:bind_svg_reflect_length
+M	SVGCircleElement	cy	native:bind_svg_reflect_length
+M	SVGCircleElement	r	native:bind_svg_reflect_length
 M	SVGAnimationElement	targetElement	absent
 M	SVGAnimationElement	onbegin	absent
 M	SVGAnimationElement	onend	absent
@@ -658,3 +741,82 @@ X	Touch	lazy	illegal	none
 R	TouchList	object
 R	TouchEvent	bind:BIND_UI_EVENT
 R	Touch	object
+
+# Geometry: DOMRectReadOnly is made at once, because DOMRect, which the window makes, inherits from it.
+X	DOMRectReadOnly	eager	native:bind_dom_rect_readonly_construct	wrap
+R	DOMRectReadOnly	object
+M	DOMRectReadOnly	x	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	y	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	width	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	height	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	top	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	right	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	bottom	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	left	native:bind_dom_rect_readonly_get
+M	DOMRectReadOnly	toJSON	native:bind_dom_rect_to_json
+M	DOMRectReadOnly	fromRect	native:bind_dom_rect_readonly_from_rect
+
+# The window's bars and external, whose objects window.locationbar and the others give.
+X	BarProp	lazy	illegal	wrap
+X	External	lazy	illegal	wrap
+R	BarProp	object
+R	External	object
+M	BarProp	visible	native:bind_window_bar_prop_visible
+M	External	AddSearchProvider	native:bind_window_external_ignore
+M	External	IsSearchProviderInstalled	native:bind_window_external_ignore
+
+# Interfaces only: no object of them is given (navigator.storage, screen.orientation and navigator.connection are not there).
+X	StorageManager	lazy	illegal	none
+X	ScreenOrientation	lazy	illegal	none
+X	NetworkInformation	lazy	illegal	none
+R	StorageManager	object
+R	ScreenOrientation	bind:BIND_EVENT_TARGET
+R	NetworkInformation	bind:BIND_EVENT_TARGET
+
+# Other names of interfaces (the same objects).
+X	webkitURL	alias:URL	illegal	none
+X	WebKitMutationObserver	alias:MutationObserver	illegal	none
+
+# DOMException's QuotaExceededError (the engine throws it too) and DOMError, of retired APIs.
+X	QuotaExceededError	lazy	native:bind_quota_exceeded_construct	wrap
+X	DOMError	lazy	native:bind_dom_error_construct	wrap
+R	QuotaExceededError	bind:BIND_DOM_EXCEPTION
+R	DOMError	object
+M	QuotaExceededError	quota	native:bind_quota_exceeded_quota
+M	QuotaExceededError	requested	native:bind_quota_exceeded_requested
+M	DOMError	name	native:bind_dom_error_name
+M	DOMError	message	native:bind_dom_error_message
+
+# The objects baseVal and animVal of the SVG elements' members: reflections of one content attribute (svg-reflect.c).
+M	SVGAnimatedNumber	baseVal	native:bind_svg_animated_base_get,bind_svg_animated_base_set
+M	SVGAnimatedNumber	animVal	native:bind_svg_animated_anim_get
+M	SVGAnimatedInteger	baseVal	native:bind_svg_animated_base_get,bind_svg_animated_base_set
+M	SVGAnimatedInteger	animVal	native:bind_svg_animated_anim_get
+M	SVGAnimatedEnumeration	baseVal	native:bind_svg_animated_base_get,bind_svg_animated_base_set
+M	SVGAnimatedEnumeration	animVal	native:bind_svg_animated_anim_get
+M	SVGAnimatedBoolean	baseVal	native:bind_svg_animated_base_get,bind_svg_animated_base_set
+M	SVGAnimatedBoolean	animVal	native:bind_svg_animated_anim_get
+M	SVGAnimatedRect	baseVal	native:bind_svg_animated_base_get
+M	SVGAnimatedRect	animVal	native:bind_svg_animated_anim_get
+M	SVGAnimatedPreserveAspectRatio	baseVal	native:bind_svg_animated_base_get
+M	SVGAnimatedPreserveAspectRatio	animVal	native:bind_svg_animated_anim_get
+M	SVGAnimatedTransformList	baseVal	native:bind_svg_animated_base_get
+M	SVGAnimatedTransformList	animVal	native:bind_svg_animated_anim_get
+M	SVGRect	x	native:bind_svg_rect_get,bind_svg_rect_set
+M	SVGRect	y	native:bind_svg_rect_get,bind_svg_rect_set
+M	SVGRect	width	native:bind_svg_rect_get,bind_svg_rect_set
+M	SVGRect	height	native:bind_svg_rect_get,bind_svg_rect_set
+M	SVGPreserveAspectRatio	align	native:bind_svg_aspect_get,bind_svg_aspect_set
+M	SVGPreserveAspectRatio	meetOrSlice	native:bind_svg_aspect_get,bind_svg_aspect_set
+M	SVGTransformList	length	native:bind_svg_transform_count
+M	SVGTransformList	numberOfItems	native:bind_svg_transform_count
+M	SVGTransformList	appendItem	absent
+M	SVGTransformList	clear	absent
+M	SVGTransformList	consolidate	absent
+M	SVGTransformList	createSVGTransformFromMatrix	absent
+M	SVGTransformList	getItem	absent
+M	SVGTransformList	initialize	absent
+M	SVGTransformList	insertItemBefore	absent
+M	SVGTransformList	removeItem	absent
+M	SVGTransformList	replaceItem	absent
+M	SVGTransformList	@@iterator	absent

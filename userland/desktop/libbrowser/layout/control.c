@@ -30,6 +30,10 @@
 #define CONTROL_COLS_DEFAULT	20
 #define CONTROL_ROWS_DEFAULT	2
 
+/* A slider's length along its inline axis and its thickness, in pixels, as in Chromium. */
+#define CONTROL_RANGE_LENGTH	129
+#define CONTROL_RANGE_THICKNESS	16
+
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
 
@@ -115,6 +119,19 @@ layout_control_measure(
 	if (box->control == DOM_CONTROL_CHECKBOX || box->control == DOM_CONTROL_RADIO) {
 		box->natural_width = layout_from_px((float)CONTROL_CHECK_SIZE * box->style->zoom_eff);
 		box->natural_height = layout_from_px((float)CONTROL_CHECK_SIZE * box->style->zoom_eff);
+		box->has_baseline = 0;
+		return 0;
+	}
+
+	/* A slider lies along its own inline axis: across, or down in a vertical writing mode. */
+	if (box->control == DOM_CONTROL_RANGE) {
+		box->natural_width = layout_from_px((float)CONTROL_RANGE_LENGTH * box->style->zoom_eff);
+		box->natural_height = layout_from_px((float)CONTROL_RANGE_THICKNESS * box->style->zoom_eff);
+		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+			width = box->natural_width;
+			box->natural_width = box->natural_height;
+			box->natural_height = width;
+		}
 		box->has_baseline = 0;
 		return 0;
 	}
@@ -311,6 +328,30 @@ layout_control_select_inset(
 	}
 	*start = (layout_unit)(int)(CONTROL_SELECT_START * style->zoom_eff) * LAYOUT_UNIT;
 	*end = (layout_unit)(int)(CONTROL_SELECT_END * style->zoom_eff) * LAYOUT_UNIT;
+}
+
+/*
+ * Tells whether a slider's value grows from its right or from its bottom:
+ * where its inline axis starts.  Its painting and the place of a press on
+ * it read the same.
+ */
+int
+layout_range_reversed(
+	const struct css_style *style)
+{
+	int reversed;
+
+	/* A right to left direction starts at the other end. */
+	reversed = 0;
+	if (style->direction == CSS_DIRECTION_RTL)
+		reversed = 1;
+
+	/* So does a line that runs up (sideways-lr), which a right to left direction turns back. */
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB && style->writing_sideways == 1)
+		reversed = !reversed;
+
+	/* Reports which end the value grows from. */
+	return reversed;
 }
 
 /* Measures a control's line under its style's line-height, as a normal line, or as one font height, as kind says. */
