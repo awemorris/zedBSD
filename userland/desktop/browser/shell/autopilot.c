@@ -45,13 +45,23 @@
  * number N is opened or MS have passed and writes "ZBROWSER AUTOPILOT window
  * N opened=1|0".
  * "ZBROWSER AUTOPILOT norect #id" for a target without a rectangle (the
- * command is skipped), "ZBROWSER AUTOPILOT skip shot", the answers of
- * wait-load and interactive, and "ZBROWSER AUTOPILOT done" at the end of
- * the file (the window goes on).
+ * command is skipped), the answers of wait-load and interactive, and
+ * "ZBROWSER AUTOPILOT done" at the end of the file (the window goes on).
+ *
+ * "shot NAME" writes the picture of the window's page as NAME.png in the
+ * directory BROWSER_AUTOPILOT_SHOTS names, and the line "ZBROWSER AUTOPILOT
+ * shot NAME width=W height=H from=window|page" ("shot NAME error=N" when it
+ * could not).  from=window is the very frame the window shows (the CPU's
+ * way); from=page is the page's latest committed frame drawn once more with
+ * the CPU, since a frame the GPU drew is not read back: it does not show
+ * what the GPU made of the page.  A video shown under the window is a hole
+ * in either.  Without that directory nothing is written, and the line is
+ * "ZBROWSER AUTOPILOT skip shot".
  */
 
 #include "shell/internal.h"
 #include "../stats-line.h"
+#include "../../picture/png-write.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -136,7 +146,9 @@ struct autopilot_key {
  * windows the program has opened so far (opened), whether the target changed
  * and the loop is to look again (retarget), the pixels of the window in a CSS
  * pixel of the page (scale; the rectangles the page reported are in CSS
- * pixels), and the rectangles the page reported.  read is the last reading of the view's counters, kept here
+ * pixels), and the rectangles the page reported.  shots is the directory of
+ * the pictures (the environment's string, NULL for none) and shot the name of
+ * the one asked of the loop.  read is the last reading of the view's counters, kept here
  * because it is large.
  *
  * It is the program's thread's (the load callback and the console callback
@@ -167,6 +179,8 @@ struct shell_autopilot {
 	unsigned opened;
 	int retarget;
 	double scale;
+	const char *shots;
+	char shot[AUTOPILOT_ID_MAX];
 	unsigned rect_count;
 	struct autopilot_rect rects[AUTOPILOT_RECT_MAX];
 	struct browser_stats read;
@@ -248,6 +262,11 @@ shell_autopilot_open(
 		return error;
 	}
 
+	/* The directory the pictures go to, when there is one. */
+	made->shots = getenv("BROWSER_AUTOPILOT_SHOTS");
+	if (made->shots != NULL && made->shots[0] == '\0')
+		made->shots = NULL;
+
 	/* Succeeded: the script runs from the next round. */
 	*autopilot = made;
 	return 0;
@@ -323,6 +342,65 @@ shell_autopilot_target(
 	const struct shell_autopilot *autopilot)
 {
 	return autopilot->target;
+}
+
+/*
+ * Writes the picture the script asked the loop for (SHELL_AUTOPILOT_SHOT)
+ * as a PNG file, and its line: width by height pixels of 0xAARRGGBB, packed
+ * rows, with the word that says where they are from; or, with an error, the
+ * line that says why there are none.
+ */
+void
+shell_autopilot_shot(
+	const struct shell_autopilot *autopilot,
+	const uint32_t *pixels,
+	uint32_t width,
+	uint32_t height,
+	const char *from,
+	int error)
+{
+	char path[AUTOPILOT_LINE_MAX];
+	unsigned char *png;
+	FILE *file;
+	size_t size;
+	size_t written;
+	int length;
+	int closed;
+
+	/* The picture as a PNG in memory. */
+	png = NULL;
+	size = 0;
+	if (error == 0)
+		error = kl_picture_png(pixels, (int)width, (int)height, (size_t)width, &png, &size);
+
+	/* The file, in the directory of the pictures. */
+	file = NULL;
+	if (error == 0) {
+		length = snprintf(path, sizeof(path), "%s/%s.png", autopilot->shots, autopilot->shot);
+		if (length < 0 || (size_t)length >= sizeof(path)) {
+			error = ENAMETOOLONG;
+		} else {
+			file = fopen(path, "wb");
+			if (file == NULL)
+				error = errno;
+		}
+	}
+
+	/* Its bytes; a write or a close that failed is told. */
+	if (file != NULL) {
+		written = fwrite(png, 1, size, file);
+		closed = fclose(file);
+		if (written != size || closed != 0)
+			error = EIO;
+	}
+	free(png);
+
+	/* The line. */
+	if (error != 0)
+		printf("ZBROWSER AUTOPILOT shot %s error=%d\n", autopilot->shot, error);
+	else
+		printf("ZBROWSER AUTOPILOT shot %s width=%u height=%u from=%s\n", autopilot->shot, (unsigned)width, (unsigned)height, from);
+	fflush(stdout);
 }
 
 /*
@@ -698,11 +776,16 @@ autopilot_command(
 		return;
 	}
 
-	/* The pictures are not saved by the window. */
+	/* Asks the window's loop for a picture, when there is a directory for it. */
 	differs = strcmp(words[0], "shot");
 	if (differs == 0 && count == 2U) {
-		printf("ZBROWSER AUTOPILOT skip shot\n");
-		fflush(stdout);
+		if (autopilot->shots == NULL) {
+			printf("ZBROWSER AUTOPILOT skip shot\n");
+			fflush(stdout);
+			return;
+		}
+		snprintf(autopilot->shot, sizeof(autopilot->shot), "%s", words[1]);
+		*requests |= SHELL_AUTOPILOT_SHOT;
 		return;
 	}
 
