@@ -14,6 +14,7 @@
  * the code under test.
  */
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,6 +60,55 @@ struct table_row {
 	const char *expected[4];
 };
 
+/* zedBSD's EOVERFLOW, whose value differs from the host's (include/uapi/errno.h). */
+#define ZED_EOVERFLOW 10
+
+/* The bytes of the buffer that takes the head of a very long text. */
+#define HEAD_SIZE 24
+
+/*
+ * One conversion of a double with a huge precision, and the number of
+ * characters C17 7.21.6.1 gives its text, which may be more than an int holds.
+ */
+struct huge_row {
+	const char *directive;
+	int precision;
+	double value;
+	long long length;
+};
+
+/*
+ * The largest precisions, with the lengths counted by hand: the sign, the
+ * digits before the point, the point, the precision and the exponent.
+ */
+static const struct huge_row huge[] = {
+	{ "%.*f", INT_MAX, 1.5, (long long)INT_MAX + 2 },
+	{ "%.*f", INT_MAX, 0.0, (long long)INT_MAX + 2 },
+	{ "%.*f", INT_MAX, 0.001, (long long)INT_MAX + 2 },
+	{ "%.*f", INT_MAX, 12345.0, (long long)INT_MAX + 6 },
+	{ "%.*f", INT_MAX - 2, 1.5, INT_MAX },
+	{ "%.*f", INT_MAX - 2, -1.5, (long long)INT_MAX + 1 },
+	{ "%.*f", INT_MAX - 6, 12345.0, INT_MAX },
+	{ "%+.*f", INT_MAX - 3, 1.5, INT_MAX },
+	{ "%.*e", INT_MAX, 1.5, (long long)INT_MAX + 6 },
+	{ "%.*e", INT_MAX, 0.0, (long long)INT_MAX + 6 },
+	{ "%.*e", INT_MAX, 0.001, (long long)INT_MAX + 6 },
+	{ "%.*e", INT_MAX, 1e300, (long long)INT_MAX + 7 },
+	{ "%.*e", INT_MAX - 6, 1.5, INT_MAX },
+	{ "%.*g", INT_MAX, 1.5, 3 },
+	{ "%.*g", INT_MAX, 100.0, 3 },
+	{ "%.*g", INT_MAX, 0.0, 1 },
+	{ "%#.*g", INT_MAX, 1.5, (long long)INT_MAX + 1 },
+	{ "%#.*g", INT_MAX - 1, 1.5, INT_MAX },
+	{ "%.*a", INT_MAX, 1.5, (long long)INT_MAX + 7 },
+	{ "%.*a", INT_MAX, 0.0, (long long)INT_MAX + 7 },
+	{ "%.*a", INT_MAX - 7, 1.5, INT_MAX },
+	{ "%.2147483647f", -1, 1.5, (long long)INT_MAX + 2 },
+	{ "%.2147483647e", -1, 1.5, (long long)INT_MAX + 6 },
+	{ "%.2147483647g", -1, 1.5, 3 },
+	{ "%.2147483647a", -1, 1.5, (long long)INT_MAX + 7 }
+};
+
 /*
  * The direction of each column of the hand table.
  */
@@ -100,6 +150,10 @@ static void check_x87_word(const char *directive, struct zfp_bits bits, const ch
 static void check_x87_same(struct zfp_bits bits, struct zfp_bits same);
 static void check_edges(const struct zfp_format *format);
 static void check_reads(void);
+static void check_huge_precision(void);
+static void check_huge_row(const struct huge_row *row);
+static void check_huge_exact(double value);
+static void check_huge_head(char conversion, double value);
 static double to_double(struct zfp_bits bits);
 static long double to_extended(struct zfp_bits bits);
 static unsigned int sign_of(const struct zfp_format *format, struct zfp_bits bits);
@@ -147,6 +201,7 @@ main(void)
 	check_edges(&zfp_x87_extended);
 	check_edges(&zfp_binary128);
 	check_reads();
+	check_huge_precision();
 
 	/* The counts. */
 	return test_finish();
@@ -873,6 +928,117 @@ check_reads(void)
 	zed_reset();
 	(void)zed_snprintf(got, sizeof(got), "%d %s", 5, "x");
 	check(zed_direction_reads == 0U, "%%d %%s read the direction %u times", zed_direction_reads);
+}
+
+/*
+ * Checks the conversions of a double with precisions up to INT_MAX, without
+ * ever holding the long text.
+ */
+static void
+check_huge_precision(void)
+{
+	static const double exact[] = { 0.001, -0.0001, 12345.678, 1e300, 1e-300, 5e-324 };
+	unsigned int index;
+
+	/* The length of each row. */
+	for (index = 0U; index < sizeof(huge) / sizeof(huge[0]); index++)
+		check_huge_row(&huge[index]);
+
+	/* %g ends at the last digit of the value, however large the precision. */
+	for (index = 0U; index < sizeof(exact) / sizeof(exact[0]); index++)
+		check_huge_exact(exact[index]);
+
+	/* A small buffer takes the head of the text. */
+	for (index = 0U; index < sizeof(exact) / sizeof(exact[0]); index++) {
+		check_huge_head('f', exact[index]);
+		check_huge_head('e', exact[index]);
+	}
+}
+
+/*
+ * Checks what one conversion returns for a null buffer.
+ *
+ * A length an int holds is returned as it is, with errno untouched.  A longer
+ * one cannot be returned: C17 names no result for it, POSIX asks for a failure
+ * with EOVERFLOW, and this library returns INT_MAX.  Either is accepted here.
+ */
+static void
+check_huge_row(
+	const struct huge_row *row)
+{
+	int length;
+	int reported;
+
+	/* A precision of -1 means the directive holds its own. */
+	zed_reset();
+	if (row->precision < 0)
+		length = zed_snprintf(NULL, 0, row->directive, row->value);
+	else
+		length = zed_snprintf(NULL, 0, row->directive, row->precision, row->value);
+
+	/* A length that fits is exact. */
+	if (row->length <= INT_MAX) {
+		check(length == (int)row->length, "%s with precision %d of %a returns %d", row->directive, row->precision, row->value, length);
+		check_report(0U, 0, "%s with precision %d reports", row->directive, row->precision);
+		return;
+	}
+
+	/* A longer one is INT_MAX, or a failure that says why. */
+	reported = 0;
+	if (length == INT_MAX)
+		reported = 1;
+	else if (length < 0 && zed_errno == ZED_EOVERFLOW)
+		reported = 1;
+
+	check(reported, "%s with precision %d of %a returns %d, errno %d", row->directive, row->precision, row->value, length, zed_errno);
+}
+
+/*
+ * Checks that %g with the largest precision writes the exact digits.
+ */
+static void
+check_huge_exact(
+	double value)
+{
+	static char got[TEXT_SIZE];
+	static char want[TEXT_SIZE];
+	struct zfp_bits bits;
+	int length;
+
+	/* No double has 1100 significant digits, so that precision shows them all. */
+	bits.high = 0U;
+	memcpy(&bits.low, &value, sizeof(value));
+	(void)oracle_print(want, sizeof(want), &zfp_binary64, ZFP_ROUND_NEAREST, bits, 'g', 1100);
+	length = zed_snprintf(got, sizeof(got), "%.*g", INT_MAX, value);
+	check_text(got, length, want, "%.*g with INT_MAX", &zfp_binary64, ZFP_ROUND_NEAREST, bits);
+}
+
+/*
+ * Checks the first characters of %f or %e with the largest precision.
+ */
+static void
+check_huge_head(
+	char conversion,
+	double value)
+{
+	static char want[TEXT_SIZE];
+	char got[HEAD_SIZE];
+	char directive[8];
+	struct zfp_bits bits;
+	size_t written;
+	int differs;
+
+	/* The head of the text with a precision far past the buffer is the same. */
+	bits.high = 0U;
+	memcpy(&bits.low, &value, sizeof(value));
+	(void)oracle_print(want, sizeof(want), &zfp_binary64, ZFP_ROUND_NEAREST, bits, conversion, 1100);
+	(void)snprintf(directive, sizeof(directive), "%%.*%c", conversion);
+	(void)zed_snprintf(got, sizeof(got), directive, INT_MAX, value);
+
+	/* The buffer is full, and the exponent of %e lies far past what it holds. */
+	differs = strncmp(got, want, HEAD_SIZE - 1);
+	written = strlen(got);
+	check(differs == 0 && written == HEAD_SIZE - 1, "%s with INT_MAX of %a: got %s want %.23s", directive, value, got, want);
 }
 
 /*

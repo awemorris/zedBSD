@@ -190,6 +190,7 @@ struct float_round {
 
 static void sink_character(struct float_sink *sink, char character);
 static void sink_separator(struct float_sink *sink);
+static void sink_zeros(struct float_sink *sink, size_t count);
 static char decimal_character(const struct float_decimal *decimal, int index);
 static void sink_exponent(struct float_sink *sink, int exponent, int upper);
 static void big_from_u64(uint32_t *words, uint64_t value, unsigned int shift);
@@ -198,6 +199,7 @@ static int big_is_zero(const uint32_t *words);
 static void exact_decimal(double magnitude, struct float_decimal *decimal);
 static void integer_digits(uint32_t *words, struct float_decimal *decimal);
 static void fraction_digits(uint32_t *words, unsigned int scale, struct float_decimal *decimal);
+static int decimal_keep(const struct float_decimal *decimal, int start, int precision);
 static void round_decimal(struct float_decimal *decimal, int keep);
 static int first_nonzero(const struct float_decimal *decimal);
 static void format_fixed(struct float_sink *sink, const struct float_decimal *exact, int precision, int alternate, int strip);
@@ -309,8 +311,14 @@ format_count_character(
 static void
 emit_repeat(struct format_output *output, char character, size_t count)
 {
-	while (count-- != 0)
+	/* One at a time while they reach the buffer or must be counted as characters. */
+	while (count != 0 && (output->count_characters || output->length + 1U < output->size)) {
 		emit_character(output, character);
+		count--;
+	}
+
+	/* The rest only lengthen the output, however many they are. */
+	output->length += count;
 }
 
 static void
@@ -498,6 +506,18 @@ sink_separator(
 	     *separator != '\0';
 	     separator++)
 		sink_character(sink, *separator);
+}
+
+/* Counts a run of zeros, and writes it when there is an output. */
+static void
+sink_zeros(
+	struct float_sink *sink,
+	size_t count)
+{
+	/* Written on the second pass only; counted on both. */
+	if (sink->output != NULL)
+		emit_repeat(sink->output, '0', count);
+	sink->length += count;
 }
 
 /* Returns a digit of a decimal as a character; past its digits it is 0. */
@@ -770,6 +790,25 @@ fraction_digits(
 }
 
 /*
+ * Returns how many digits of a decimal a rounding keeps: start and precision
+ * together, but no more than the decimal holds, so that no precision overflows
+ * the sum.  start is at most the number of digits.
+ */
+static int
+decimal_keep(
+	const struct float_decimal *decimal,
+	int start,
+	int precision)
+{
+	/* A precision that reaches the last digit drops nothing. */
+	if (precision >= decimal->count - start)
+		return decimal->count;
+
+	/* Succeeded: the sum is below the number of digits. */
+	return start + precision;
+}
+
+/*
  * Keeps the first digits of a decimal and rounds by the rest, in the
  * direction of the decimal (to nearest, ties go to even).  Growing past the
  * first digit adds a new first digit before the point.
@@ -875,12 +914,15 @@ format_fixed(
 	struct float_decimal rounded;
 	char digit;
 	int grouped;
+	int keep;
+	int held;
 	int shown;
 	int index;
 
 	/* The value rounded after the last fraction digit shown. */
 	memcpy(&rounded, exact, sizeof(rounded));
-	round_decimal(&rounded, rounded.integer_count + precision);
+	keep = decimal_keep(&rounded, rounded.integer_count, precision);
+	round_decimal(&rounded, keep);
 
 	/* The integer part; 0 when the value is below 1. */
 	if (rounded.integer_count == 0)
@@ -896,22 +938,36 @@ format_fixed(
 		sink_character(sink, digit);
 	}
 
+	/* The fraction digits the decimal holds; every one past them is 0. */
+	held = rounded.count - rounded.integer_count;
+	if (held > precision)
+		held = precision;
+
 	/* How many fraction digits: trailing zeros go for %g. */
 	shown = precision;
-	while (strip && shown > 0) {
-		digit = decimal_character(&rounded, rounded.integer_count + shown - 1);
-		if (digit != '0')
-			break;
-		shown--;
+	if (strip) {
+		shown = held;
+		while (shown > 0) {
+			digit = decimal_character(&rounded, rounded.integer_count + shown - 1);
+			if (digit != '0')
+				break;
+			shown--;
+		}
 	}
 
-	/* The point, then the fraction digits. */
+	/* Fewer may be shown than are held. */
+	if (held > shown)
+		held = shown;
+
+	/* The point, then the fraction digits and the zeros after them. */
 	if (shown > 0 || alternate)
 		sink_character(sink, '.');
-	for (index = 0; index < shown; index++) {
+	for (index = 0; index < held; index++) {
 		digit = decimal_character(&rounded, rounded.integer_count + index);
 		sink_character(sink, digit);
 	}
+
+	sink_zeros(sink, (size_t)(shown - held));
 }
 
 /*
@@ -930,7 +986,9 @@ format_exponential(
 	struct float_decimal rounded;
 	char digit;
 	int first;
+	int keep;
 	int exponent;
+	int held;
 	int shown;
 	int index;
 
@@ -939,7 +997,8 @@ format_exponential(
 	first = first_nonzero(&rounded);
 	exponent = 0;
 	if (first >= 0) {
-		round_decimal(&rounded, first + precision + 1);
+		keep = decimal_keep(&rounded, first + 1, precision);
+		round_decimal(&rounded, keep);
 		first = first_nonzero(&rounded);
 		exponent = rounded.integer_count - 1 - first;
 	}
@@ -950,24 +1009,38 @@ format_exponential(
 		digit = '0';
 	sink_character(sink, digit);
 
+	/* The digits after the first that the decimal holds; every one past them is 0. */
+	held = 0;
+	if (first >= 0)
+		held = rounded.count - first - 1;
+	if (held > precision)
+		held = precision;
+
 	/* How many more digits: trailing zeros go for %g. */
 	shown = precision;
-	while (strip && shown > 0) {
-		digit = decimal_character(&rounded, first + shown);
-		if (first >= 0 && digit != '0')
-			break;
-		shown--;
+	if (strip) {
+		shown = held;
+		while (shown > 0) {
+			digit = decimal_character(&rounded, first + shown);
+			if (digit != '0')
+				break;
+			shown--;
+		}
 	}
 
-	/* The point, the digits, and the exponent. */
+	/* Fewer may be shown than are held. */
+	if (held > shown)
+		held = shown;
+
+	/* The point, the digits and the zeros after them. */
 	if (shown > 0 || alternate)
 		sink_character(sink, '.');
-	for (index = 1; index <= shown; index++) {
-		digit = '0';
-		if (first >= 0)
-			digit = decimal_character(&rounded, first + index);
+	for (index = 1; index <= held; index++) {
+		digit = decimal_character(&rounded, first + index);
 		sink_character(sink, digit);
 	}
+
+	sink_zeros(sink, (size_t)(shown - held));
 
 	/* The exponent. */
 	sink_exponent(sink, exponent, upper);
@@ -988,8 +1061,10 @@ format_general(
 {
 	struct float_decimal probe;
 	int first;
+	int keep;
 	int exponent;
 	int strip;
+	int fraction;
 
 	/* The precision. */
 	if (precision < 0)
@@ -1002,7 +1077,8 @@ format_general(
 	exponent = 0;
 	first = first_nonzero(&probe);
 	if (first >= 0) {
-		round_decimal(&probe, first + precision);
+		keep = decimal_keep(&probe, first, precision);
+		round_decimal(&probe, keep);
 		first = first_nonzero(&probe);
 		exponent = probe.integer_count - 1 - first;
 	}
@@ -1011,10 +1087,23 @@ format_general(
 	strip = 1;
 	if (alternate)
 		strip = 0;
-	if (precision > exponent && exponent >= -4)
-		format_fixed(sink, exact, precision - 1 - exponent, alternate, strip);
-	else
+	if (precision > exponent && exponent >= -4) {
+		/*
+		 * %f takes P - 1 - X fraction digits.  An X below 0 can push that
+		 * past INT_MAX.  Stopping at INT_MAX changes no result: %g strips
+		 * the same zeros, and with the # flag the text is too long for an
+		 * int either way.
+		 */
+		fraction = precision - 1;
+		if (exponent < 0 && fraction > INT_MAX + exponent)
+			fraction = INT_MAX;
+		else
+			fraction -= exponent;
+
+		format_fixed(sink, exact, fraction, alternate, strip);
+	} else {
 		format_exponential(sink, exact, precision - 1, upper, alternate, strip);
+	}
 }
 
 /*
@@ -1507,6 +1596,7 @@ format_hex(
 	int top;
 	int exponent;
 	int shown;
+	int held;
 	int position;
 	int half;
 	int sticky;
@@ -1586,11 +1676,18 @@ format_hex(
 	if (upper)
 		letters = "0123456789ABCDEF";
 
+	/* The number has 31 digits after the point; every one past them is 0. */
+	held = shown;
+	if (held > 31)
+		held = 31;
+
 	/* Every digit up to the one the precision or the value ends at. */
-	for (position = 1; position <= shown; position++) {
+	for (position = 1; position <= held; position++) {
 		digit = float_hex_digit(&hex, position);
 		sink_character(sink, letters[digit]);
 	}
+
+	sink_zeros(sink, (size_t)(shown - held));
 
 	/* The exponent of two. */
 	sink_hex_exponent(sink, exponent, upper);
