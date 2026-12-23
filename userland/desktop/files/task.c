@@ -85,7 +85,9 @@ static int task_plan_walk(struct fm_task *task);
 static int task_plan_copy(struct fm_task *task, const char *source, const char *target, const struct stat *status);
 static int task_plan_transfer(struct fm_task *task, const char *source, const char *target, const struct stat *status);
 static int task_plan_removals(struct fm_task *task, size_t first);
+static int task_plan_syncs(struct fm_task *task, size_t first);
 static void task_plan_record(struct fm_task *task);
+static void task_sync_folder(struct fm_task *task, const struct fm_step *step);
 static void task_remove_moved(struct fm_task *task, const struct fm_step *step);
 static int task_unchanged(const struct fm_step *copy, const char *path, const struct stat *status);
 static void task_fail_changed(struct fm_task *task, size_t owner, const char *path);
@@ -1359,7 +1361,8 @@ task_plan_transfer(
 
 /*
  * Plans the removals of what the copying steps from an index on copy, the
- * last copied first (a folder's contents before the folder).
+ * last copied first (a folder's contents before the folder), once the
+ * folders they copied into are on the disk.
  */
 static int
 task_plan_removals(
@@ -1371,6 +1374,12 @@ task_plan_removals(
 	size_t index;
 	unsigned kind;
 	unsigned removal;
+	int error;
+
+	/* The new names are on the disk before any source goes. */
+	error = task_plan_syncs(task, first);
+	if (error != 0)
+		return error;
 
 	/* Each copying step, from the last back to the first. */
 	for (index = task->step_count; index > first; index--) {
@@ -1401,6 +1410,49 @@ task_plan_removals(
 	}
 
 	/* Succeeded: the removals are planned. */
+	return 0;
+}
+
+/*
+ * Plans writing to the disk each folder the copying steps from an index on
+ * put something in: the folder the first of them copied into, then each
+ * folder made.
+ */
+static int
+task_plan_syncs(
+	struct fm_task *task,
+	size_t first)
+{
+	struct fm_step *step;
+	char folder[FM_OPS_PATH_MAX];
+	size_t index;
+	size_t end;
+	unsigned kind;
+
+	/* Nothing was copied. */
+	end = task->step_count;
+	if (end == first)
+		return 0;
+
+	/* The folder the item itself was copied into, when it was. */
+	task_parent(task->steps[first].target, folder, sizeof(folder));
+	step = task_add(task, FM_STEP_SYNC, folder, NULL);
+	if (step == NULL)
+		return ENOMEM;
+	step->copied = first + 1U;
+
+	/* Each folder made, when it was. */
+	for (index = first; index < end; index++) {
+		kind = task->steps[index].kind;
+		if (kind != FM_STEP_MKDIR)
+			continue;
+		step = task_add(task, FM_STEP_SYNC, task->steps[index].target, NULL);
+		if (step == NULL)
+			return ENOMEM;
+		step->copied = index + 1U;
+	}
+
+	/* Succeeded: the folders are planned. */
 	return 0;
 }
 
@@ -1655,7 +1707,8 @@ task_add(
 	    kind != FM_STEP_RMDIR &&
 	    kind != FM_STEP_RMDIR_EMPTY &&
 	    kind != FM_STEP_TRASHINFO &&
-	    kind != FM_STEP_UNTRASHINFO)
+	    kind != FM_STEP_UNTRASHINFO &&
+	    kind != FM_STEP_SYNC)
 		task->files_total++;
 
 	/* Succeeded: the step is planned. */
@@ -1708,6 +1761,12 @@ task_run_step(
 	/* A source blocked by a folder or record that could not be made has nothing more done. */
 	if (step->owner < task->source_count && task->failed[step->owner] == TASK_BLOCKED)
 		return 0;
+
+	/* A folder a move copied into goes to the disk. */
+	if (step->kind == FM_STEP_SYNC) {
+		task_sync_folder(task, step);
+		return 0;
+	}
 
 	/* A moved item's removal takes only what was copied whole and has not changed since. */
 	if (step->copied != 0U) {
@@ -1833,6 +1892,51 @@ task_copy_follows(
 
 	/* Anything else moves or removes. */
 	return 0;
+}
+
+/*
+ * Writes a folder a move copied into to the disk.  A folder that cannot be
+ * written blocks the source: none of it is removed.  A file system with no
+ * sync of folders has nothing to write here.
+ */
+static void
+task_sync_folder(
+	struct fm_task *task,
+	const struct fm_step *step)
+{
+	const struct fm_step *copy;
+	const char *kept;
+	int descriptor;
+	int status;
+	int error;
+
+	/* Nothing was put there. */
+	copy = &task->steps[step->copied - 1U];
+	if (copy->done == 0)
+		return;
+
+	/* The folder's new names on the disk. */
+	error = 0;
+	descriptor = open(step->source, O_RDONLY | O_DIRECTORY);
+	if (descriptor < 0) {
+		error = errno;
+	} else {
+		status = fsync(descriptor);
+		if (status != 0 && errno != EINVAL && errno != EOPNOTSUPP)
+			error = errno;
+		(void)close(descriptor);
+	}
+
+	/* The names are on the disk. */
+	if (error == 0)
+		return;
+
+	/* The source stays whole; what stays is named. */
+	kept = copy->source;
+	if (copy->link_source != NULL)
+		kept = copy->link_source;
+	task_fail(task, step->owner, error, kept);
+	task->failed[step->owner] = TASK_BLOCKED;
 }
 
 /*

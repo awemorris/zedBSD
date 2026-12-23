@@ -8,12 +8,14 @@
 /*
  * The host check of the file manager's moves across file systems
  * (userland/desktop/files/task.c, unchanged): a source is removed only for
- * what was copied whole and has not changed since, and what stays is told.
+ * what was copied whole and has not changed since, only once the folders
+ * copied into are written to the disk, and what stays is told.
  * After each case every content written is still in some file.
  *
  * The arguments are a directory below build/tmp (HOME and one side of each
  * case) and a directory on another file system (the other side); nothing is
- * removed by the check itself.
+ * removed by the check itself.  fsync is wrapped (--wrap=fsync) to see
+ * when folders are written and to make that fail.
  */
 
 #include "userland/desktop/files/ops.h"
@@ -37,6 +39,18 @@ static char far_folder[PATH_SIZE];
 /* The two directories of the case that runs. */
 static char near_root[PATH_SIZE];
 static char far_root[PATH_SIZE];
+
+/*
+ * The error the next syncs of a folder report (0 for none), the source
+ * watched for, and how many folders were written while it was still there.
+ */
+static int folder_sync_error;
+static const char *watched;
+static int synced_first;
+
+/* The real fsync, which the wrapper calls (the linker's names). */
+int __real_fsync(int descriptor);
+int __wrap_fsync(int descriptor);
 
 static void begin(const char *name);
 static const char *near_at(const char *name);
@@ -62,6 +76,33 @@ static void check_restore(void);
 static void check_restore_fails(void);
 static void check_trash_with_pipe(void);
 static void check_two_of_a_name(unsigned kind);
+static void check_folder_synced(void);
+static void check_folder_unsynced(int error);
+
+/* Sees each sync of a folder, and fails it when the case asks. */
+int
+__wrap_fsync(
+	int descriptor)
+{
+	struct stat status;
+	int result;
+	int folder;
+
+	/* A folder's sync, not a file's. */
+	result = fstat(descriptor, &status);
+	folder = result == 0 && S_ISDIR(status.st_mode);
+	if (folder != 0) {
+		if (watched != NULL && exists(watched))
+			synced_first++;
+		if (folder_sync_error != 0) {
+			errno = folder_sync_error;
+			return -1;
+		}
+	}
+
+	/* The sync itself. */
+	return __real_fsync(descriptor);
+}
 
 /* The log is not read here. */
 void
@@ -111,6 +152,9 @@ main(
 	check_trash_with_pipe();
 	check_two_of_a_name(FM_TASK_MOVE);
 	check_two_of_a_name(FM_TASK_TRASH);
+	check_folder_synced();
+	check_folder_unsynced(EIO);
+	check_folder_unsynced(EINVAL);
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -329,6 +373,64 @@ check_two_of_a_name(
 	run(task);
 	survives("first");
 	survives("second");
+	fm_task_free(task);
+}
+
+/* The folders copied into are written while the source is still there. */
+static void
+check_folder_synced(void)
+{
+	struct fm_task *task;
+
+	begin("synced");
+	mkdir(near_at("a/d"), 0755);
+	mkdir(near_at("a/d/sub"), 0755);
+	put(near_at("a/d/sub/g"), "G");
+	watched = near_at("a/d/sub/g");
+	synced_first = 0;
+	task = make_task(FM_TASK_MOVE, near_at("a/d"), NULL, far_at("dst"));
+	run(task);
+	watched = NULL;
+
+	/* The destination, the folder and the folder within it. */
+	expect(task->error_count == 0U && synced_first == 3, "the folders are written first");
+	expect(!exists(near_at("a/d")), "the source goes");
+	fm_task_free(task);
+}
+
+/*
+ * A folder that cannot be written keeps the source whole; a file system
+ * with no sync of folders does not.
+ */
+static void
+check_folder_unsynced(
+	int error)
+{
+	struct fm_task *task;
+	int fails;
+
+	begin("unsynced");
+	mkdir(near_at("a/d"), 0755);
+	put(near_at("a/d/f"), "F");
+	put(near_at("a/d/h"), "H");
+	folder_sync_error = error;
+	task = make_task(FM_TASK_MOVE, near_at("a/d"), NULL, far_at("dst"));
+	run(task);
+	folder_sync_error = 0;
+
+	/* EINVAL says there is nothing to write. */
+	fails = error != EINVAL;
+	if (fails != 0) {
+		expect(task->error_count == 1U && task->error == error, "the failure is told");
+		expect(holds(near_at("a/d/f"), "F") && holds(near_at("a/d/h"), "H"), "the source stays whole");
+		expect(fm_task_done(task, 0U) == 0, "the source is not done");
+	} else {
+		expect(task->error_count == 0U, "no failure");
+		expect(!exists(near_at("a/d")), "the source goes");
+	}
+
+	/* The copy is there either way. */
+	expect(holds(far_at("dst/d/f"), "F") && holds(far_at("dst/d/h"), "H"), "the copy is there");
 	fm_task_free(task);
 }
 

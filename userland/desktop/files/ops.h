@@ -82,7 +82,8 @@ enum fm_step_kind {
 	FM_STEP_RMDIR,
 	FM_STEP_TRASHINFO,
 	FM_STEP_UNTRASHINFO,
-	FM_STEP_RMDIR_EMPTY
+	FM_STEP_RMDIR_EMPTY,
+	FM_STEP_SYNC
 };
 
 /*
@@ -93,7 +94,10 @@ enum fm_step_kind {
  * Across file systems a move copies and then removes.  Its copying steps are
  * marked moved, and each removal names (copied, one past the index; 0 for a
  * removal the user asked for) the step that copied what it removes: only
- * what was copied whole and has not changed since is removed.
+ * what was copied whole and has not changed since is removed.  Before the
+ * removals, a sync step writes each folder the copies were made in to the
+ * disk (its source is the folder, and copied names the step that made what
+ * is in it).
  */
 struct fm_step {
 	unsigned kind;
