@@ -2699,6 +2699,7 @@ page_image_variant(
 	struct page_svg_paint paint;
 	const struct dom_element *element;
 	size_t index;
+	int slack;
 	int error;
 
 	page = context;
@@ -2728,9 +2729,17 @@ page_image_variant(
 			return base;
 	}
 
+	/*
+	 * An image shown larger than a drawing's bitmap is drawn at the largest size of its ratio, which then serves every larger
+	 * size it is shown at (a window being resized); without a ratio what it draws depends on the size itself.
+	 */
+	slack = 0;
+	if (element == NULL && !base->no_ratio && page_svg_shown_size(&width, &height))
+		slack = 1;
+
 	/* One drawn before, again first when the svg changed since. */
 	for (index = 0; index < image->variant_count; index++) {
-		if (image->variants[index]->width != width || image->variants[index]->height != height)
+		if (abs(image->variants[index]->width - width) > slack || abs(image->variants[index]->height - height) > slack)
 			continue;
 		image->variants[index]->used = page->images_variant_clock;
 		if (image->variants[index]->wait.pending) {

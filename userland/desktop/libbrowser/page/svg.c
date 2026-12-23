@@ -657,6 +657,28 @@ page_svg_measure_at(
 	return 0;
 }
 
+/* Brings the size a vector picture is shown at within the bounds of a drawing's bitmap, keeping its ratio: 1 when it was larger. */
+int
+page_svg_shown_size(
+	int *width,
+	int *height)
+{
+	float shrink;
+
+	shrink = svg_shown_shrink((float)*width, (float)*height);
+	if (shrink >= 1.0f)
+		return 0;
+
+	/* Rounded down, so that the size is within the bounds itself. */
+	*width = (int)((float)*width * shrink);
+	*height = (int)((float)*height * shrink);
+	if (*width < 1)
+		*width = 1;
+	if (*height < 1)
+		*height = 1;
+	return 1;
+}
+
 /* Tells whether an inline svg's picture is transparent at every size: 1 when none of its children is drawn, else 0. */
 int
 page_svg_draws_nothing(
