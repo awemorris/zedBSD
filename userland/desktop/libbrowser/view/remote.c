@@ -3870,6 +3870,8 @@ remote_input(
 	order = strcmp(entry->type, "mousemove");
 	if (order == 0) {
 		(void)page_pointer_mouse(page, PAGE_POINTER_MOVE, &pointer, &canceled);
+		if (!canceled)
+			(void)page_list_box_drag(page, &pointer);
 		return;
 	}
 

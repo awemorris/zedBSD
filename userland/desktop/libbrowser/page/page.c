@@ -325,7 +325,7 @@ page_create(
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_latch);
 	if (error == 0)
-		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_changed);
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_pressed);
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
 	if (error != 0) {

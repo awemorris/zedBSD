@@ -502,6 +502,8 @@ struct dom_element {
 	/* Option selectedness separates script-owned state from its clean default attribute. */
 	int option_selected;
 	int option_dirty;
+	/* The selectedness when the person last pressed in its list box, which a drag gives back and the release compares with. */
+	int option_pressed;
 	/* The current nearest select is traced and reconciled immediately after tree mutations. */
 	struct dom_node *option_select;
 	/* Table, section and row roots retain their distinct SameObject live wrappers; a map keeps its areas in cells_collection. */
@@ -1221,6 +1223,9 @@ int dom_optgroup_label(const struct dom_element *optgroup, struct wb_units *out)
 #define DOM_SELECT_RANGE	2
 int dom_select_choose(struct dom_element *select, struct dom_element *option, struct dom_element *anchor, int how);
 long dom_select_row_count(struct dom_node *select);
+void dom_select_remember(struct dom_element *select);
+int dom_select_changed_since(struct dom_element *select);
+int dom_select_drag(struct dom_element *select, struct dom_element *anchor, struct dom_element *end, int state, int keep);
 
 /* Explicit native setters use current radio membership without automatic mutation hooks. */
 int dom_input_is_radio(const struct dom_element *element);
