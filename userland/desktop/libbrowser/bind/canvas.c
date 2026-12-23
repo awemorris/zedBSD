@@ -47,12 +47,26 @@
  * - canvasOp(context, operation, numbers...): one of the drawing state's
  *   and path's operations (the CANVAS_OP_ values), with the numbers the
  *   prelude has already converted and checked.
+ *
+ * A Path2D is a platform object whose cell owns a path in the user's space
+ * (struct canvas_path_cell), mapped by the transform only when a context
+ * uses it.  Its natives:
+ *
+ * - canvasIsPath(value): whether the value is a Path2D.
+ * - canvasPathOp(path, operation, numbers...): one of the operations that
+ *   build a path, on the Path2D's.
+ * - canvasPathAdd(path, from, a, b, c, d, e, f): the other Path2D's
+ *   commands appended, mapped by the matrix (addPath).
+ * - canvasPathUse(context, operation, path, numbers...): fill, clip,
+ *   stroke, isPointInPath or isPointInStroke of the context with the
+ *   Path2D instead of its current path.
  */
 
 #include "bind/internal.h"
 #include "canvas/canvas.h"
 #include "css/css.h"
 #include "js/builtin.h"
+#include "svg/svg-pathdata.h"
 #include "text/text.h"
 
 #include <errno.h>
@@ -76,6 +90,16 @@ struct canvas_context {
 	struct dom_element *element;
 	struct canvas_surface surface;
 	int will_read_frequently;
+};
+
+/*
+ * A Path2D: the path a script built, kept in the user's space.  Only its
+ * object refers to the cell; a context that uses it copies it, mapped, and
+ * keeps nothing of it.
+ */
+struct canvas_path_cell {
+	struct vm_cell cell;
+	struct vec_path path;
 };
 
 /* The native a table of this file's lists: its name, the arguments it takes and its function. */
@@ -153,6 +177,15 @@ enum canvas_rect_kind {
 	CANVAS_RECT_STROKE
 };
 
+static void canvas_path_finalize(struct vm_heap *heap, struct vm_cell *cell);
+static struct canvas_path_cell *canvas_path_cell_of(vm_value value);
+static int canvas_path_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_path_build(struct vec_path *path, const struct vec_matrix *matrix, int operation, const double n[]);
+static int canvas_path_use(struct vm_realm *realm, struct canvas_context *context, int operation, const struct vec_path *path, const double n[], vm_value *result);
+static int canvas_native_is_path(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_native_path_op(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_native_path_add(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_native_path_use(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void canvas_context_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void canvas_context_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void canvas_source_trace(struct vm_heap *heap, struct vm_cell *cell);
@@ -227,6 +260,12 @@ static const struct vm_cell_type canvas_context_type = { "canvas-context", canva
  */
 static const struct vm_cell_type canvas_source_type = { "canvas-source", canvas_source_trace, canvas_source_finalize, VM_CELL_PRETENURE };
 
+/* A Path2D: its cell refers to no other cell, and lets go of its path at its end. */
+static const struct vm_cell_type canvas_path_type = { "canvas-path", NULL, canvas_path_finalize, VM_CELL_PRETENURE };
+
+/* The matrix a Path2D is built with: its points stay in the user's space until it is used.  Constant. */
+static const struct vec_matrix canvas_path_identity = { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+
 /*
  * The natives of the prelude that this file adds.  The table is constant
  * and lives as long as the program.
@@ -240,7 +279,11 @@ static const struct canvas_native canvas_natives[] = {
 	{ "canvasText", 6, canvas_native_text },
 	{ "canvasEncode", 2, canvas_native_encode },
 	{ "canvasOp", 14, canvas_native_op },
-	{ "canvasPatternMatrix", 7, canvas_native_pattern_matrix }
+	{ "canvasPatternMatrix", 7, canvas_native_pattern_matrix },
+	{ "canvasIsPath", 1, canvas_native_is_path },
+	{ "canvasPathOp", 14, canvas_native_path_op },
+	{ "canvasPathAdd", 8, canvas_native_path_add },
+	{ "canvasPathUse", 6, canvas_native_path_use }
 };
 
 /*
@@ -304,6 +347,11 @@ const struct bind_interface bind_canvas_pattern_interface = {
 	"CanvasPattern", BIND_NO_PARENT, 0, NULL, NULL, NULL, NULL
 };
 
+/* The Path2D interface: new makes an empty path, a copy of another or one of SVG path data (its methods are the prelude's). */
+const struct bind_interface bind_path_2d_interface = {
+	"Path2D", BIND_NO_PARENT, 0, canvas_path_construct, NULL, NULL, NULL
+};
+
 /*
  * Adds the natives of the canvas to the prelude's natives.
  *
@@ -363,6 +411,440 @@ bind_canvas_bitmap(
 
 	/* Succeeded: the picture. */
 	return &context->surface.bitmap;
+}
+
+/* Lets go of a Path2D's path. */
+static void
+canvas_path_finalize(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	UNUSED_PARAMETER(heap);
+
+	/* Frees the arrays of the path's commands and points. */
+	vec_path_release(&((struct canvas_path_cell *)cell)->path);
+}
+
+/* Finds the Path2D a script value stands for; NULL for any other value.  A Path2D of another realm counts too. */
+static struct canvas_path_cell *
+canvas_path_cell_of(
+	vm_value value)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+	int is_object;
+	int is_cell;
+
+	/* Refuses a value that is no platform object with a cell. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return NULL;
+	object = (struct vm_object *)vm_value_as_cell(value);
+	if (object->kind != VM_KIND_PLATFORM)
+		return NULL;
+	is_cell = vm_value_is_cell(object->internal);
+	if (!is_cell)
+		return NULL;
+
+	/* Refuses a cell that is not a path's. */
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &canvas_path_type)
+		return NULL;
+
+	/* Succeeded: the path's cell. */
+	return (struct canvas_path_cell *)cell;
+}
+
+/*
+ * Makes a Path2D (new Path2D(path or SVG path data)): empty without an
+ * argument, a copy of a Path2D, or what the argument's text draws as SVG
+ * path data, up to the first error in it.
+ */
+static int
+canvas_path_construct(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct canvas_path_cell *source;
+	struct canvas_path_cell *cell;
+	struct vm_object *prototype;
+	struct vm_object *object;
+	struct vm_string *string;
+	struct wb_units units;
+	struct wb_buffer text;
+	const char *data;
+	int complete;
+	int has_text;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Takes the prototype of the subclass that was constructed; asking for it may run script. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	status = vm_construct_prototype(realm, realm->new_target, window->prototypes[BIND_PATH_2D], &prototype);
+	if (status != 0)
+		return status;
+
+	/* Reads the argument: a Path2D to copy, or else any value but undefined as text, which may run script. */
+	source = NULL;
+	has_text = 0;
+	string = NULL;
+	if (count >= 1U && args[0] != VM_VALUE_UNDEFINED) {
+		source = canvas_path_cell_of(args[0]);
+		if (source == NULL) {
+			status = bind_to_string(realm, args[0], &string);
+			if (status != 0)
+				return status;
+			has_text = 1;
+		}
+	}
+
+	/* Turns the text into UTF-8, which the path data's parser reads. */
+	wb_units_init(&units);
+	wb_buffer_init(&text);
+	data = "";
+	if (has_text) {
+		status = vm_string_append_units(string, &units);
+		if (status != 0)
+			goto done;
+		status = wb_units_to_utf8(units.data, units.length, &text);
+		if (status != 0)
+			goto done;
+		data = wb_buffer_string(&text);
+	}
+
+	/* Makes the cell and its empty path. */
+	cell = vm_heap_alloc(realm->heap, &canvas_path_type, sizeof(*cell));
+	if (cell == NULL) {
+		status = ENOMEM;
+		goto done;
+	}
+	vec_path_init(&cell->path);
+
+	/* Makes the object the script holds, of the prototype chosen above. */
+	object = vm_object_create(realm->heap, prototype);
+	if (object == NULL) {
+		status = ENOMEM;
+		goto done;
+	}
+	object->kind = VM_KIND_PLATFORM;
+	object->internal = vm_value_cell(cell);
+
+	/* Fills the path: a copy of a source with no error, or what the text draws. */
+	status = 0;
+	if (source != NULL && source->path.error == 0) {
+		status = vec_path_copy(&cell->path, &source->path);
+	} else if (has_text) {
+		status = svg_path_data_parse(data, &cell->path, &complete);
+
+		/* Data beyond what a path takes leaves the path empty rather than broken for every later method. */
+		if (status != 0 && status != ENOMEM) {
+			vec_path_release(&cell->path);
+			status = 0;
+		}
+	}
+
+	/* Gives the object when the path was made. */
+	if (status == 0)
+		*result = vm_value_cell(object);
+
+done:
+	wb_buffer_release(&text);
+	wb_units_release(&units);
+
+	/* Reports why the Path2D could not be made. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the new Path2D is the result. */
+	return 0;
+}
+
+/*
+ * Does one of the operations that build a path (those of canvasOp), mapping
+ * its points by the matrix.  Returns 1 for such an operation, 0 for another.
+ */
+static int
+canvas_path_build(
+	struct vec_path *path,
+	const struct vec_matrix *matrix,
+	int operation,
+	const double n[])
+{
+	/* Appends what the operation draws. */
+	switch (operation) {
+	case CANVAS_OP_CLOSE_PATH:
+		canvas_path_close(path);
+		break;
+	case CANVAS_OP_MOVE_TO:
+		canvas_path_move_to(path, matrix, n[0], n[1]);
+		break;
+	case CANVAS_OP_LINE_TO:
+		canvas_path_line_to(path, matrix, n[0], n[1]);
+		break;
+	case CANVAS_OP_QUAD_TO:
+		canvas_path_quad_to(path, matrix, n[0], n[1], n[2], n[3]);
+		break;
+	case CANVAS_OP_BEZIER_TO:
+		canvas_path_bezier_to(path, matrix, n[0], n[1], n[2], n[3], n[4], n[5]);
+		break;
+	case CANVAS_OP_ARC_TO:
+		canvas_path_arc_to(path, matrix, n[0], n[1], n[2], n[3], n[4]);
+		break;
+	case CANVAS_OP_ELLIPSE:
+		canvas_path_ellipse(path, matrix, n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7] != 0.0);
+		break;
+	case CANVAS_OP_RECT:
+		canvas_path_rect(path, matrix, n[0], n[1], n[2], n[3]);
+		break;
+	case CANVAS_OP_ROUND_RECT:
+		canvas_path_round_rect(path, matrix, n[0], n[1], n[2], n[3], &n[4]);
+		break;
+	default:
+		return 0;
+	}
+
+	/* Succeeded: the path holds the new commands. */
+	return 1;
+}
+
+/*
+ * Does one of the operations that use a path (fill, clip, stroke,
+ * isPointInPath, isPointInStroke) with a path in canvas pixels, telling the
+ * page about a drawing.  Returns 1 for such an operation, 0 for another.
+ */
+static int
+canvas_path_use(
+	struct vm_realm *realm,
+	struct canvas_context *context,
+	int operation,
+	const struct vec_path *path,
+	const double n[],
+	vm_value *result)
+{
+	struct canvas_surface *surface;
+	int note;
+	int inside;
+
+	/* Draws with the path, or asks it about a point. */
+	surface = &context->surface;
+	note = CANVAS_NOTE_NONE;
+	switch (operation) {
+	case CANVAS_OP_FILL:
+		canvas_path_fill(surface, path, n[0] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO, &note);
+		canvas_notify(realm, context, note);
+		break;
+	case CANVAS_OP_CLIP:
+		canvas_path_clip(surface, path, n[0] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
+		break;
+	case CANVAS_OP_IS_POINT_IN_PATH:
+		inside = canvas_path_contains(surface, path, n[0], n[1], n[2] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
+		*result = inside ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		break;
+	case CANVAS_OP_STROKE:
+		canvas_path_stroke(surface, path, &note);
+		canvas_notify(realm, context, note);
+		break;
+	case CANVAS_OP_IS_POINT_IN_STROKE:
+		inside = canvas_path_stroke_contains(surface, path, n[0], n[1]);
+		*result = inside ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+		break;
+	default:
+		return 0;
+	}
+
+	/* Succeeded: the operation was done. */
+	return 1;
+}
+
+/* Tells whether a value is a Path2D (canvasIsPath). */
+static int
+canvas_native_is_path(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_path_cell *cell;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Looks for a path's cell behind the value. */
+	cell = canvas_path_cell_of(js_argument(args, count, 0));
+	*result = cell != NULL ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+
+	/* Succeeded: the answer. */
+	return 0;
+}
+
+/* Does one of the operations that build a path on a Path2D's (canvasPathOp). */
+static int
+canvas_native_path_op(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_path_cell *cell;
+	double n[CANVAS_OP_NUMBERS];
+	double operation;
+	unsigned index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Finds the Path2D. */
+	*result = VM_VALUE_UNDEFINED;
+	cell = canvas_path_cell_of(js_argument(args, count, 0));
+	if (cell == NULL) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Reads the operation and its numbers (those not given are 0). */
+	status = vm_to_number(realm, js_argument(args, count, 1), &operation);
+	if (status != 0)
+		return status;
+	for (index = 0; index < CANVAS_OP_NUMBERS; index++) {
+		n[index] = 0.0;
+		if (index + 2U < count) {
+			status = vm_to_number(realm, args[index + 2U], &n[index]);
+			if (status != 0)
+				return status;
+		}
+	}
+
+	/* Appends to the path in the user's space; an operation that does not build is nothing. */
+	(void)canvas_path_build(&cell->path, &canvas_path_identity, (int)operation, n);
+
+	/* Succeeded: the path was built on. */
+	return 0;
+}
+
+/* Appends one Path2D's commands to another, mapped by a matrix (canvasPathAdd). */
+static int
+canvas_native_path_add(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_path_cell *cell;
+	struct canvas_path_cell *from;
+	struct vec_matrix matrix;
+	double n[6];
+	unsigned index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Finds the two paths. */
+	*result = VM_VALUE_UNDEFINED;
+	cell = canvas_path_cell_of(js_argument(args, count, 0));
+	from = canvas_path_cell_of(js_argument(args, count, 1));
+	if (cell == NULL || from == NULL) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Reads the matrix; numbers a matrix cannot hold add nothing. */
+	for (index = 0; index < 6U; index++) {
+		status = vm_to_number(realm, js_argument(args, count, index + 2U), &n[index]);
+		if (status != 0)
+			return status;
+	}
+	for (index = 0; index < 6U; index++) {
+		if (fabs(n[index]) > 1.0e30)
+			return 0;
+	}
+	matrix.a = (float)n[0];
+	matrix.b = (float)n[1];
+	matrix.c = (float)n[2];
+	matrix.d = (float)n[3];
+	matrix.e = (float)n[4];
+	matrix.f = (float)n[5];
+
+	/* Appends the other path's commands. */
+	canvas_path_add(&cell->path, &from->path, &matrix);
+
+	/* Succeeded: the commands were added. */
+	return 0;
+}
+
+/*
+ * Fills, clips, strokes or asks about a point with a Path2D instead of the
+ * context's current path (canvasPathUse).  A transform without an inverse
+ * draws and clips nothing, and contains no point.
+ */
+static int
+canvas_native_path_use(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	struct canvas_path_cell *cell;
+	const struct vec_path *placed;
+	double n[3];
+	double operation;
+	unsigned index;
+	int note;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Finds the context and the Path2D. */
+	*result = VM_VALUE_UNDEFINED;
+	status = canvas_context_of(realm, js_argument(args, count, 0), &context);
+	if (status != 0)
+		return status;
+	cell = canvas_path_cell_of(js_argument(args, count, 2));
+	if (cell == NULL) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Reads the operation and its numbers (those not given are 0). */
+	status = vm_to_number(realm, js_argument(args, count, 1), &operation);
+	if (status != 0)
+		return status;
+	for (index = 0; index < 3U; index++) {
+		n[index] = 0.0;
+		if (index + 3U < count) {
+			status = vm_to_number(realm, args[index + 3U], &n[index]);
+			if (status != 0)
+				return status;
+		}
+	}
+
+	/* A canvas whose attributes changed starts again first. */
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+
+	/* Maps the path by the transform as it is now; without an inverse there is nothing to use. */
+	placed = canvas_path_place(&context->surface, &cell->path);
+	if (placed == NULL) {
+		if ((int)operation == CANVAS_OP_IS_POINT_IN_PATH || (int)operation == CANVAS_OP_IS_POINT_IN_STROKE)
+			*result = VM_VALUE_FALSE;
+		return 0;
+	}
+
+	/* Does the operation; another one is nothing. */
+	(void)canvas_path_use(realm, context, (int)operation, placed, n, result);
+
+	/* Succeeded: the operation was done with the path. */
+	return 0;
 }
 
 /* Marks the element a context belongs to. */
@@ -1015,7 +1497,7 @@ canvas_native_op(
 	double operation;
 	unsigned index;
 	int note;
-	int inside;
+	int handled;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -1042,8 +1524,15 @@ canvas_native_op(
 	canvas_notify(realm, context, note);
 	surface = &context->surface;
 
-	/* The operation. */
-	note = CANVAS_NOTE_NONE;
+	/* The operations that build the current path, mapped by the transform, and those that use it. */
+	handled = canvas_path_build(&surface->path, &surface->state.matrix, (int)operation, n);
+	if (handled)
+		return 0;
+	handled = canvas_path_use(realm, context, (int)operation, &surface->path, n, result);
+	if (handled)
+		return 0;
+
+	/* The operations of the drawing state. */
 	switch ((int)operation) {
 	case CANVAS_OP_SAVE:
 		canvas_save(surface);
@@ -1059,52 +1548,6 @@ canvas_native_op(
 		break;
 	case CANVAS_OP_BEGIN_PATH:
 		canvas_path_begin(&surface->path);
-		break;
-	case CANVAS_OP_CLOSE_PATH:
-		canvas_path_close(&surface->path);
-		break;
-	case CANVAS_OP_MOVE_TO:
-		canvas_path_move_to(&surface->path, &surface->state.matrix, n[0], n[1]);
-		break;
-	case CANVAS_OP_LINE_TO:
-		canvas_path_line_to(&surface->path, &surface->state.matrix, n[0], n[1]);
-		break;
-	case CANVAS_OP_QUAD_TO:
-		canvas_path_quad_to(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3]);
-		break;
-	case CANVAS_OP_BEZIER_TO:
-		canvas_path_bezier_to(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3], n[4], n[5]);
-		break;
-	case CANVAS_OP_ARC_TO:
-		canvas_path_arc_to(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3], n[4]);
-		break;
-	case CANVAS_OP_ELLIPSE:
-		canvas_path_ellipse(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7] != 0.0);
-		break;
-	case CANVAS_OP_RECT:
-		canvas_path_rect(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3]);
-		break;
-	case CANVAS_OP_ROUND_RECT:
-		canvas_path_round_rect(&surface->path, &surface->state.matrix, n[0], n[1], n[2], n[3], &n[4]);
-		break;
-	case CANVAS_OP_FILL:
-		canvas_path_fill(surface, &surface->path, n[0] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO, &note);
-		canvas_notify(realm, context, note);
-		break;
-	case CANVAS_OP_CLIP:
-		canvas_path_clip(surface, &surface->path, n[0] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
-		break;
-	case CANVAS_OP_IS_POINT_IN_PATH:
-		inside = canvas_path_contains(surface, &surface->path, n[0], n[1], n[2] != 0.0 ? VEC_FILL_EVENODD : VEC_FILL_NONZERO);
-		*result = inside ? VM_VALUE_TRUE : VM_VALUE_FALSE;
-		break;
-	case CANVAS_OP_STROKE:
-		canvas_path_stroke(surface, &surface->path, &note);
-		canvas_notify(realm, context, note);
-		break;
-	case CANVAS_OP_IS_POINT_IN_STROKE:
-		inside = canvas_path_stroke_contains(surface, &surface->path, n[0], n[1]);
-		*result = inside ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 		break;
 	case CANVAS_OP_LINE_GET:
 		*result = vm_value_number(canvas_line_member_get(&surface->state, (int)n[0]));

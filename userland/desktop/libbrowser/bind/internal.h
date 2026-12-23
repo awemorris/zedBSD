@@ -194,6 +194,7 @@ enum bind_interface_index {
 	BIND_MATHML_ELEMENT,
 	BIND_HTML_ALL_COLLECTION,
 	BIND_DOM_RECT_LIST,
+	BIND_PATH_2D,
 	BIND_INTERFACES
 };
 
@@ -1097,6 +1098,7 @@ extern const struct bind_interface bind_resize_observer_interface;
 extern const struct bind_interface bind_canvas_rendering_context_2d_interface;
 extern const struct bind_interface bind_canvas_gradient_interface;
 extern const struct bind_interface bind_canvas_pattern_interface;
+extern const struct bind_interface bind_path_2d_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;
