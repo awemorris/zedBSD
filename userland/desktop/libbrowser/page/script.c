@@ -1374,6 +1374,7 @@ page_start_scripts(
 	host.media_text = page_media_text;
 	host.mse = &page_mse_calls;
 	host.authenticator = &page_authenticator_calls;
+	host.clipboard = &page_clipboard_calls;
 	host.window_opener = script_window_opener;
 	host.program_fullscreen = script_program_fullscreen;
 	host.image = page_image_host;

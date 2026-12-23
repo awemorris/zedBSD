@@ -29,6 +29,7 @@
  */
 
 #include "view/authenticate.h"
+#include "view/clipboard.h"
 #include "view/front.h"
 #include "view/frames.h"
 #include "view/presenter.h"
@@ -40,6 +41,7 @@
 #include "base/stats.h"
 #include "base/thread.h"
 #include "net/net.h"
+#include "page/page.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -113,7 +115,8 @@ enum front_kind {
 	FRONT_FRAME,
 	FRONT_AUTHENTICATE,
 	FRONT_OPEN,
-	FRONT_FULLSCREEN
+	FRONT_FULLSCREEN,
+	FRONT_CLIPBOARD
 };
 
 /* What a notification tells the program. */
@@ -128,7 +131,8 @@ enum front_note_kind {
 	FRONT_NOTE_FIELD,
 	FRONT_NOTE_AUTHENTICATE,
 	FRONT_NOTE_OPEN,
-	FRONT_NOTE_FULLSCREEN
+	FRONT_NOTE_FULLSCREEN,
+	FRONT_NOTE_CLIPBOARD
 };
 
 /*
@@ -185,6 +189,7 @@ struct front_item {
 	char *typed;
 	struct front_call *call;
 	struct browser_authenticator_result *answer;
+	struct browser_clipboard_item *clipboard;
 	struct browser_open_request *open;
 	int64_t pushed_us;
 	int64_t stamp_us;
@@ -213,6 +218,7 @@ struct front_note {
 	char *reason;
 	struct browser_image *image;
 	struct browser_authenticator_request *authentication;
+	struct browser_clipboard_request *clipboard;
 	struct browser_open_request *open;
 	float caret[4];
 };
@@ -392,6 +398,8 @@ static void front_script_error(void *context, struct browser_view *view, int err
 static void front_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int front_fullscreen(void *context, struct browser_view *view, int on);
+static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
+static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
 static struct browser_open_request *front_open_copy(const struct browser_open_request *request);
 static void front_tell(struct view_front *front, struct front_note *note);
 static int front_call(struct browser_view *view, int kind, struct front_call *call);
@@ -445,6 +453,8 @@ view_front_create(
 		front->inner.open_window = front_open_window;
 	if (front->program.fullscreen != NULL)
 		front->inner.fullscreen = front_fullscreen;
+	if (front->program.clipboard != NULL)
+		front->inner.clipboard = front_clipboard;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -1248,6 +1258,52 @@ view_front_authenticator_answer(
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the answer is queued. */
+	return 0;
+}
+
+/* Queues the answer to a request of the clipboard, for the script thread: its error, and a copy of the plain text of a read (NULL: none). */
+int
+view_front_clipboard_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int error,
+	const struct browser_clipboard_item *plain)
+{
+	struct front_item item;
+	struct browser_clipboard_item *copy;
+	char *data;
+	int pushed;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_CLIPBOARD;
+	item.sequence = id;
+	item.number = error;
+
+	/* The item and its bytes in one block; without room for them the request ends with that. */
+	copy = NULL;
+	if (plain != NULL) {
+		copy = malloc(sizeof(*copy) + plain->length + 1U);
+		if (copy == NULL)
+			item.number = ENOMEM;
+	}
+	if (copy != NULL) {
+		data = (char *)(copy + 1);
+		if (plain->length != 0)
+			memcpy(data, plain->data, plain->length);
+		data[plain->length] = '\0';
+		copy->type = "text/plain";
+		copy->data = data;
+		copy->length = plain->length;
+		item.clipboard = copy;
+	}
+	pushed = front_push(view, &item);
+	if (pushed != 0)
+		return pushed;
+	if (plain != NULL && copy == NULL)
+		return ENOMEM;
 
 	/* Succeeded: the answer is queued. */
 	return 0;
@@ -2505,6 +2561,10 @@ front_execute(
 		/* The answer to a request of the page, which the script takes (the request may be over by now: nothing to tell). */
 		(void)browser_view_authenticator_answer(view, item->sequence, item->answer);
 		break;
+	case FRONT_CLIPBOARD:
+		/* The program's answer about the clipboard (a request given up by now takes nothing). */
+		(void)browser_view_clipboard_answer(view, item->sequence, item->number, item->clipboard, item->clipboard != NULL ? 1U : 0U);
+		break;
 	case FRONT_IMAGE:
 		/* The image, copied for the program, or why there is none. */
 		note.kind = FRONT_NOTE_IMAGE;
@@ -3527,6 +3587,8 @@ front_note_free(
 	free(note->reason);
 	free(note->authentication);
 	note->authentication = NULL;
+	free(note->clipboard);
+	note->clipboard = NULL;
 	free(note->open);
 	note->open = NULL;
 	if (note->image != NULL) {
@@ -3551,6 +3613,8 @@ front_item_free(
 	free(item->typed);
 	free(item->answer);
 	item->answer = NULL;
+	free(item->clipboard);
+	item->clipboard = NULL;
 	free(item->open);
 	item->open = NULL;
 	item->text = NULL;
@@ -4005,6 +4069,100 @@ front_fullscreen(
 	return front_note(context, &note);
 }
 
+/*
+ * A page writes the clipboard, or a paste reads it (on the script thread):
+ * the program gets a copy of the request on its thread.  A write takes the
+ * place of the writes of the same side, the person's or the scripts', that
+ * the program has not taken yet, and goes after what else waits; so the last
+ * write asked for is the one that stays.
+ */
+static int
+front_clipboard(
+	void *context,
+	struct browser_view *view,
+	const struct browser_clipboard_request *request)
+{
+	const struct view_clipboard *clipboard;
+	struct view_front *front;
+	struct front_note note;
+	int error;
+
+	/* The request, copied. */
+	front = context;
+	clipboard = view_clipboard_of(view);
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_CLIPBOARD;
+	note.clipboard = view_clipboard_request_copy(request);
+	if (note.clipboard == NULL)
+		return ENOMEM;
+
+	/* What it takes the place of. */
+	if (request->operation == BROWSER_CLIPBOARD_WRITE) {
+		if (clipboard->writer == PAGE_CLIPBOARD_SCRIPT || clipboard->writer == PAGE_CLIPBOARD_PROMISE)
+			note.state = 1;
+		front_clipboard_supersede(front, view, note.state, clipboard->waiting);
+	}
+	error = front_note(front, &note);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: browser_view_process asks the program. */
+	return 0;
+}
+
+/*
+ * Takes the writes of the clipboard that wait for the program out of the
+ * notifications: the scripts' (scripted) or the person's, but for the cut
+ * whose answer is waited for (waiting).  Each is answered as if done, since
+ * the one that replaces it would have replaced it on the clipboard.
+ */
+static void
+front_clipboard_supersede(
+	struct view_front *front,
+	struct browser_view *view,
+	int scripted,
+	uint64_t waiting)
+{
+	struct front_note *note;
+	struct front_note taken;
+	struct front_note *next;
+	size_t index;
+	size_t moved;
+	int found;
+
+	/* One at a time: at most one of each side waits, but for a cut that was given up. */
+	do {
+		found = 0;
+		wb_mutex_lock(&front->lock);
+
+		for (index = 0; index < front->notes.count && !found; index++) {
+			note = wb_vector_at(&front->notes, index);
+			if (note->kind != FRONT_NOTE_CLIPBOARD || note->clipboard->operation != BROWSER_CLIPBOARD_WRITE)
+				continue;
+			if (note->state != scripted || note->clipboard->id == waiting)
+				continue;
+
+			/* It is taken out, and those after it move up. */
+			taken = *note;
+			found = 1;
+			for (moved = index + 1U; moved < front->notes.count; moved++) {
+				next = wb_vector_at(&front->notes, moved);
+				*note = *next;
+				note = next;
+			}
+			wb_vector_pop(&front->notes);
+		}
+
+		wb_mutex_unlock(&front->lock);
+
+		/* Its answer goes through the mailbox, as the program's does: no promise settles inside the script that writes. */
+		if (found) {
+			(void)view_front_clipboard_answer(view, taken.clipboard->id, 0, NULL);
+			front_note_free(&taken);
+		}
+	} while (found);
+}
+
 /* A timer's script failed (on the script thread); a stopped one is no failure. */
 static void
 front_script_error(
@@ -4088,6 +4246,15 @@ front_tell(
 		error = calls->fullscreen(calls->context, view, note->state);
 		if (error != 0 && note->state != 0)
 			view_front_fullscreen(view, (int)BROWSER_FULLSCREEN_REFUSED);
+		break;
+	case FRONT_NOTE_CLIPBOARD:
+		if (calls->clipboard == NULL)
+			break;
+
+		/* What it returns is the answer, unless it gave one already; a read that is over needs none. */
+		error = calls->clipboard(calls->context, view, note->clipboard);
+		if (error != 0 && note->clipboard->operation != BROWSER_CLIPBOARD_CANCEL)
+			(void)view_front_clipboard_answer(view, note->clipboard->id, error, NULL);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

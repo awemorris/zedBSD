@@ -1,0 +1,247 @@
+// zedBSD
+// Copyright (C) 2026 Awe Morris
+// SPDX-License-Identifier: Zlib
+
+  // ---- The clipboard: DataTransfer and its items, ClipboardEvent, navigator.clipboard, and the copy, cut and selectAll of execCommand.
+  // What was pasted reaches a page only through the clipboardData of the paste event the person's own paste fires: the browser calls the
+  // hook below for the event, with the text in a read-only DataTransfer, and once the dispatch has returned the DataTransfer is
+  // emptied and stays so.  Nothing here asks for the clipboard's text: the natives have no call that gives it.
+  if (g.navigator && typeof g.Document === 'function') (function () {
+    var OWN = 0, WRITE = 1, READ = 2, GONE = 3;      // what a script may do with a DataTransfer: its own, a copy's, a paste's, one whose event is over
+    var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3;
+    var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();
+    var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);
+
+    function of(map, self) { var s = WEAK_MAP_GET(map, self); if (s === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation'); return s; }
+    // Appends without a setter a page may have put on Array.prototype.
+    function push(a, v) { REFLECT_DEFINE_PROPERTY(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
+    function need(a, n, name, on) {
+      if (a.length < n) throw new SAFE_TYPE_ERROR("Failed to execute '" + name + "' on '" + on + "': " + n + ' argument' + (n === 1 ? '' : 's') + ' required, but only ' + a.length + ' present.');
+    }
+    // The type as the list keeps it: lower case, and the two old names.
+    function kind(type) {
+      type = STRING_TO_LOWER_CASE(`${type}`);
+      if (type === 'text') return 'text/plain';
+      return type === 'url' ? 'text/uri-list' : type;
+    }
+    function find(s, type) { for (var i = 0; i < s.entries.length; i++) if (s.entries[i].type === type) return i; return -1; }
+    function writable(s) { return s.mode === OWN || s.mode === WRITE; }
+    // The entries changed: the types are made again, and the list's numbered items are the entries of now.
+    function changed(s) {
+      var i, list = s.list;
+      s.types = null;
+      if (!list) return;
+      for (i = 0; i < s.entries.length; i++) REFLECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: itemOf(s, s.entries[i]), writable: false, enumerable: true, configurable: true });
+      for (; i < s.shown; i++) delete list[i];
+      s.shown = s.entries.length;
+    }
+    function put(s, type, text) {
+      var i = find(s, type);
+      if (i >= 0) SPLICE(s.entries, i, 1);
+      push(s.entries, { type: type, text: text, item: null });
+      changed(s);
+    }
+    function create(mode) {
+      var dt = OBJECT_CREATE(DataTransfer.prototype);
+      WEAK_MAP_SET(TRANSFERS, dt, { mode: mode, entries: [], types: null, list: null, files: null, drop: 'none', allowed: mode === OWN ? 'none' : 'uninitialized' });
+      return dt;
+    }
+    // The end of the event: the data goes, for whoever kept the object, its list or an item.
+    function end(dt) { var s = WEAK_MAP_GET(TRANSFERS, dt); s.mode = GONE; s.entries = []; changed(s); }
+
+    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, { mode: OWN, entries: [], types: null, list: null, files: null, drop: 'none', allowed: 'none' }); } };
+    function accessor(C, name, get, set) { REFLECT_DEFINE_PROPERTY(C.prototype, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true }); }
+    accessor(DataTransfer, 'dropEffect', function () { return of(TRANSFERS, this).drop; }, function (v) {
+      var s = of(TRANSFERS, this);
+      v = `${v}`;
+      if (v === 'none' || v === 'copy' || v === 'link' || v === 'move') s.drop = v;
+    });
+    accessor(DataTransfer, 'effectAllowed', function () { return of(TRANSFERS, this).allowed; }, function (v) {
+      var s = of(TRANSFERS, this);
+      v = `${v}`;
+      if (writable(s) && REGEXP_TEST(/^(none|copy|copyLink|copyMove|link|linkMove|move|all|uninitialized)$/, v)) s.allowed = v;
+    });
+    accessor(DataTransfer, 'items', function () {
+      var s = of(TRANSFERS, this);
+      if (!s.list) { s.list = OBJECT_CREATE(DataTransferItemList.prototype); s.shown = 0; WEAK_MAP_SET(LISTS, s.list, s); changed(s); }
+      return s.list;
+    }, undefined);
+    accessor(DataTransfer, 'types', function () {
+      var s = of(TRANSFERS, this), i, a;
+      if (!s.types) { a = []; for (i = 0; i < s.entries.length; i++) push(a, s.entries[i].type); s.types = FREEZE(a); }
+      return s.types;
+    }, undefined);
+    accessor(DataTransfer, 'files', function () { var s = of(TRANSFERS, this); if (!s.files) s.files = FREEZE([]); return s.files; }, undefined);
+    def(DataTransfer.prototype, 'clearData', function clearData(format = undefined) {
+      var s = of(TRANSFERS, this), i;
+      if (!writable(s)) return;
+      if (format === undefined) s.entries = [];
+      else if ((i = find(s, kind(format))) >= 0) SPLICE(s.entries, i, 1);
+      changed(s);
+    });
+    def(DataTransfer.prototype, 'getData', function getData(format) {
+      var s = of(TRANSFERS, this), i;
+      need(arguments, 1, 'getData', 'DataTransfer');
+      i = find(s, kind(format));
+      return i < 0 ? '' : s.entries[i].text;
+    });
+    def(DataTransfer.prototype, 'setData', function setData(format, data) {
+      var s = of(TRANSFERS, this);
+      need(arguments, 2, 'setData', 'DataTransfer');
+      format = kind(format);
+      data = `${data}`;
+      if (writable(s)) put(s, format, data);
+    });
+    def(DataTransfer.prototype, 'setDragImage', function setDragImage(image, x, y) { of(TRANSFERS, this); need(arguments, 3, 'setDragImage', 'DataTransfer'); });
+    tag(DataTransfer, 'DataTransfer');
+    def(g, 'DataTransfer', DataTransfer);
+
+    function DataTransferItem() { throw illegalConstructor('DataTransferItem', new.target); }
+    function itemOf(s, entry) {
+      if (!entry.item) { entry.item = OBJECT_CREATE(DataTransferItem.prototype); WEAK_MAP_SET(ITEMS, entry.item, { of: s, entry: entry }); }
+      return entry.item;
+    }
+    // An item answers while its entry is in the list of an event that lasts.
+    function live(self) { var it = of(ITEMS, self), i; for (i = 0; i < it.of.entries.length; i++) if (it.of.entries[i] === it.entry) return it.entry; return null; }
+    accessor(DataTransferItem, 'kind', function () { return live(this) ? 'string' : ''; }, undefined);
+    accessor(DataTransferItem, 'type', function () { var e = live(this); return e ? e.type : ''; }, undefined);
+    def(DataTransferItem.prototype, 'getAsFile', function getAsFile() { of(ITEMS, this); return null; });
+    def(DataTransferItem.prototype, 'getAsString', function getAsString(callback) {
+      var e = live(this), text;
+      need(arguments, 1, 'getAsString', 'DataTransferItem');
+      if (typeof callback !== 'function' || !e) return;
+      text = e.text;
+      SET_TIMEOUT(function () { callback(text); }, 0);
+    });
+    def(DataTransferItem.prototype, 'webkitGetAsEntry', function webkitGetAsEntry() { of(ITEMS, this); return null; });
+    tag(DataTransferItem, 'DataTransferItem');
+    def(g, 'DataTransferItem', DataTransferItem);
+
+    function DataTransferItemList() { throw illegalConstructor('DataTransferItemList', new.target); }
+    accessor(DataTransferItemList, 'length', function () { return of(LISTS, this).entries.length; }, undefined);
+    def(DataTransferItemList.prototype, 'add', function add(data, type) {
+      var s = of(LISTS, this);
+      need(arguments, 2, 'add', 'DataTransferItemList');
+      data = `${data}`;
+      type = STRING_TO_LOWER_CASE(`${type}`);
+      if (!writable(s)) return null;
+      if (find(s, type) >= 0) throw new SAFE_DOM_EXCEPTION("Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '" + type + "'.", 'NotSupportedError');
+      put(s, type, data);
+      return itemOf(s, s.entries[s.entries.length - 1]);
+    });
+    def(DataTransferItemList.prototype, 'clear', function clear() { var s = of(LISTS, this); if (writable(s)) { s.entries = []; changed(s); } });
+    def(DataTransferItemList.prototype, 'remove', function remove(index) {
+      var s = of(LISTS, this);
+      need(arguments, 1, 'remove', 'DataTransferItemList');
+      if (!writable(s)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'remove' on 'DataTransferItemList': The list is not writable.", 'InvalidStateError');
+      SPLICE(s.entries, index >>> 0, 1);
+      changed(s);
+    });
+    tag(DataTransferItemList, 'DataTransferItemList');
+    def(g, 'DataTransferItemList', DataTransferItemList);
+
+    var ClipboardEvent = class ClipboardEvent extends SAFE_EVENT {
+      constructor(type, init = undefined) {
+        var d;
+        if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to construct 'ClipboardEvent': 1 argument required, but only 0 present.");
+        super(type, init);
+        d = init === undefined || init === null ? null : init.clipboardData;
+        if (d === undefined || d === null) d = null;
+        else if (WEAK_MAP_GET(TRANSFERS, d) === undefined) throw new SAFE_TYPE_ERROR("Failed to construct 'ClipboardEvent': Failed to read the 'clipboardData' property from 'ClipboardEventInit': Failed to convert value to 'DataTransfer'.");
+        WEAK_MAP_SET(DATA, this, { data: d });
+      }
+    };
+    accessor(ClipboardEvent, 'clipboardData', function () { return of(DATA, this).data; }, undefined);
+    tag(ClipboardEvent, 'ClipboardEvent');
+    def(g, 'ClipboardEvent', ClipboardEvent);
+    EVENT_INTERFACES.ClipboardEvent = ClipboardEvent;
+
+    // What the browser asks for its own command, a step at a time (the browser fires the events itself, so that the jobs of each listener
+    // run before the next one): where the event goes when no control has the focus, null for a cut or copy of nothing; the event's
+    // DataTransfer, a paste's when text or null is given and a copy's otherwise, which the browser keeps; the event with it, made without
+    // looking at what a page put in the way of the interfaces; the end of the event, which empties the DataTransfer and gives the plain
+    // text a listener of a copy left there (null: none); and the selection's text.
+    var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6;
+    native.setClipboardHook(function (step, value, data) {
+      var n, dt, s, i, e;
+      if (step === TARGET) {
+        n = SELECTION.focus(g.document);
+        if (n && n.nodeType !== 1) n = n.parentNode;
+        return n && n.nodeType === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;
+      }
+      if (step === TRANSFER) {
+        dt = create(value === undefined ? WRITE : READ);
+        if (typeof value === 'string') push(WEAK_MAP_GET(TRANSFERS, dt).entries, { type: 'text/plain', text: value, item: null });
+        return dt;
+      }
+      if (step === EVENT) {
+        e = REFLECT_CONSTRUCT(SAFE_EVENT, [value, { __proto__: null, bubbles: true, cancelable: true, composed: true }], ClipboardEvent);
+        WEAK_MAP_SET(DATA, e, { data: data });
+        return e;
+      }
+      if (step === END) {
+        s = WEAK_MAP_GET(TRANSFERS, value);
+        i = s.mode === WRITE ? find(s, 'text/plain') : -1;
+        data = i < 0 ? null : s.entries[i].text;
+        end(value);
+        return data;
+      }
+      if (step === ALL) SELECTION.all(g.document);
+      if (step === SELECTED) return !!SELECTION.focus(g.document);
+      return step === TEXT ? SELECTION.text(g.document) : null;
+    });
+
+    // navigator.clipboard: in a secure context only.  Writing needs the person's activation, the focus and the frame's permission, which
+    // the native checks; reading is refused, since the browser has no way to ask the person.
+    var clipboard = null;
+    function Clipboard() { throw illegalConstructor('Clipboard', new.target); }
+    OBJECT_SET_PROTOTYPE_OF(Clipboard.prototype, EventTarget.prototype);
+    function checked(self) { if (clipboard === null || self !== clipboard) throw new SAFE_TYPE_ERROR('Illegal invocation'); }
+    function refusal(name, why) { return new SAFE_DOM_EXCEPTION("Failed to execute '" + name + "' on 'Clipboard': " + why, 'NotAllowedError'); }
+    def(Clipboard.prototype, 'readText', function readText() {
+      try { checked(this); } catch (e) { return PROMISE_REJECT(e); }
+      return PROMISE_REJECT(refusal('readText', 'Read permission denied.'));
+    });
+    def(Clipboard.prototype, 'writeText', function writeText(data) {
+      var why, resolve, reject, promise;
+      try { checked(this); need(arguments, 1, 'writeText', 'Clipboard'); data = `${data}`; } catch (e) { return PROMISE_REJECT(e); }
+      promise = new SAFE_PROMISE(function (yes, no) { resolve = yes; reject = no; });
+      function settle(why) { if (why === null) resolve(); else reject(refusal('writeText', why)); }
+      why = native.clipboardWrite(data, settle);
+      if (why !== null) settle(why === true ? null : why);
+      return promise;
+    });
+    tag(Clipboard, 'Clipboard');
+    def(g, 'Clipboard', Clipboard);
+    OBJECT_DEFINE_PROPERTY(g.Navigator.prototype, 'clipboard', {
+      __proto__: null,
+      get: function clipboard_() {
+        navigatorState(this);
+        if (!secureContext()) return undefined;
+        if (clipboard === null) clipboard = OBJECT_CREATE(Clipboard.prototype);
+        return clipboard;
+      },
+      configurable: true, enumerable: true
+    });
+
+    // execCommand and its queries, of the clipboard's commands and selectAll (a script cannot paste).
+    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL }, running = false;
+    function command(name) { return COMMANDS[STRING_TO_LOWER_CASE(`${name}`)]; }
+    function method(name, f) { if (!(name in g.Document.prototype)) def(g.Document.prototype, name, f); }
+    method('execCommand', { execCommand(name) {
+      var c, done = false;
+      need(arguments, 1, 'execCommand', 'Document');
+      c = command(name);
+      if (c === undefined || this !== g.document || running) return false;
+      running = true;
+      try { done = native.clipboardCommand(c); } finally { running = false; }
+      return done;
+    } }.execCommand);
+    method('queryCommandSupported', { queryCommandSupported(name) { need(arguments, 1, 'queryCommandSupported', 'Document'); return command(name) !== undefined; } }.queryCommandSupported);
+    method('queryCommandEnabled', { queryCommandEnabled(name) {
+      var c;
+      need(arguments, 1, 'queryCommandEnabled', 'Document');
+      c = command(name);
+      return c !== undefined && this === g.document && (c === SELECT_ALL || native.clipboardSelected(c === CUT) || (c === COPY && SELECTION.text(g.document) !== ''));
+    } }.queryCommandEnabled);
+  })();

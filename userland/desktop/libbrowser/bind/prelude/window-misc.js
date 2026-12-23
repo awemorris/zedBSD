@@ -288,7 +288,7 @@
       'background-sync': ['granted', 'background_sync'], 'persistent-storage': ['prompt', 'durable_storage'],
       'accelerometer': ['granted', 'sensors'], 'gyroscope': ['granted', 'sensors'], 'magnetometer': ['granted', 'sensors'],
       'screen-wake-lock': ['granted', 'screen_wake_lock'], 'display-capture': ['prompt', 'display_capture'],
-      'clipboard-read': ['prompt', 'clipboard_read'], 'clipboard-write': ['granted', 'clipboard_write'],
+      'clipboard-read': ['denied', 'clipboard_read'], 'clipboard-write': ['granted', 'clipboard_write'],
       'payment-handler': ['granted', 'payment_handler'], 'idle-detection': ['prompt', 'idle_detection'],
       'periodic-background-sync': ['denied', 'periodic_background_sync'], 'storage-access': ['granted', 'storage-access'],
       'window-management': ['prompt', 'window-management'], 'local-fonts': ['prompt', 'local_fonts'],
