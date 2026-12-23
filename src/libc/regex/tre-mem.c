@@ -102,7 +102,11 @@ tre_mem_alloc_impl(tre_mem_t mem, int provided, void *provided_block, int zero,
 			mem->ptr = provided_block;
 			mem->n = TRE_MEM_BLOCK_SIZE;
 		} else {
-			int block_size;
+			size_t block_size;
+			if (size > (size_t)-1 / 8) {
+				mem->failed = 1;
+				return NULL;
+			}
 			if (size * 8 > TRE_MEM_BLOCK_SIZE)
 				block_size = size * 8;
 			else
