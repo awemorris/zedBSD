@@ -109,6 +109,7 @@ struct media_bitstream {
 
 /* Original LC reconstruction, with optional GPU video kept in a separate native backend. */
 extern const struct media_decoder_ops media_aac_ops;
+extern const struct media_decoder_ops media_pcm_ops;
 extern const struct media_decoder_ops media_vkvideo_ops;
 extern const struct media_decoder_ops media_vkvideo_h265_ops;
 extern const struct media_encoder_ops media_vkvideo_encoder_ops;
