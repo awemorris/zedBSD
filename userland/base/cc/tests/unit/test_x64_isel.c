@@ -4684,6 +4684,45 @@ test_lower_asm(void)
 		NULL
 	};
 	static const cg_reg high_first_places[] = { X64_RAX, X64_RCX, X64_RDX, X64_RBX, CG_REG_NONE };
+	/* Nothing is written with %h: the letter alone asks for the four registers, and a matching input follows its output. */
+	static const char *const letter_q_ir[] = {
+		"func $qa global (i32 v1, i32 v2) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"b0:",
+		"  v3 = slotaddr s0",
+		"  v4 = slotaddr s1",
+		"  asm \"T\" (out r.i32 [v3], out Q.i32 [v4], in Q.i32 v1, in 1.i32 v2) clobber(\"rcx\", \"rdx\")",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg letter_q_places[] = { X64_RSI, X64_RBX, X64_RAX, X64_RBX, CG_REG_NONE };
+	static const char *const letter_q_variable_ir[] = {
+		"func $qv global (i32 v1) -> void {",
+		"b0:",
+		"  asm \"T\" (in Q@rdx.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const cg_reg letter_q_variable_places[] = { X64_RDX, CG_REG_NONE };
+	static const char *const letter_q_other_ir[] = {
+		"func $qo global (i32 v1) -> void {",
+		"b0:",
+		"  asm \"T\" (in Q@rsi.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const letter_q_full_ir[] = {
+		"func $qf global (i32 v1) -> void {",
+		"b0:",
+		"  asm \"T\" (in Q.i32 v1, in Q.i32 v1, in Q.i32 v1, in Q.i32 v1, in Q.i32 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
 	struct fixture fx;
 	const struct cg_inst *inst;
 	struct cg_operand_info info;
@@ -4730,6 +4769,12 @@ test_lower_asm(void)
 	expect_asm_places(high_last_ir, "hl", high_last_places);
 	expect_asm_places(high_inputs_ir, "hi", high_inputs_places);
 	expect_asm_places(high_first_ir, "hf", high_first_places);
+
+	/* The letter Q is rax, rbx, rcx or rdx: chosen here, or named by a register variable. */
+	expect_asm_places(letter_q_ir, "qa", letter_q_places);
+	expect_asm_places(letter_q_variable_ir, "qv", letter_q_variable_places);
+	expect_asm_refused(letter_q_other_ir, "qo", "qo: asm operand 0 is in rsi, but its constraint Q asks for rax, rbx, rcx or rdx");
+	expect_asm_refused(letter_q_full_ir, "qf", "qf: no register is left for asm operand 4");
 
 	/* rsi has no high byte, and clobbers of the four registers that have one leave none for an r operand. */
 	expect_asm_refused(high_source_ir, "hs", "hs: asm operand 0 is written with the modifier h, but rsi has no high byte");

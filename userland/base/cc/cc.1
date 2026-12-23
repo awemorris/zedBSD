@@ -3298,6 +3298,14 @@ On x86_64 the constraint letters are
 .B q
 (a general register, as
 .BR r ),
+.B Q
+.RB ( rax ,
+.BR rbx ,
+.B rcx
+or
+.BR rdx ,
+the registers that have a high byte; a register variable in another register is
+an error),
 .B x
 (an SSE register),
 .B m
@@ -3425,6 +3433,8 @@ and
 to
 .BR 9 ;
 there is no
+.B Q
+and no
 .BR x .
 The template modifiers are
 .BR k ,

@@ -101,7 +101,8 @@ static const struct error_case error_cases[] = {
 	{ "__asm__(\"x\" : : : L\"memory\");", "an asm clobber must be an ordinary string literal" },
 	{ "__asm__(\"a\\0b\");", "the asm template contains a null character" },
 	{ "__asm__(\"x\" : \"=r,m\"(a));", "unsupported asm constraint '=r,m'" },
-	{ "__asm__(\"x\" : \"=Q\"(a));", "unsupported asm constraint '=Q'" },
+	{ "__asm__(\"x\" : \"=R\"(a));", "unsupported asm constraint '=R'" },
+	{ "__asm__(\"x\" : \"=Q\"(z));", "the type of asm operand 0 does not fit its constraint" },
 	{ "__asm__(\"x\" : : \"N\"(1));", "unsupported asm constraint 'N'" },
 	{ "__asm__(\"x\" : \"=r\"(a) : \"0r\"(b));", "unsupported asm constraint '0r'" },
 	{ "__asm__(\"x\" : \"=ri\"(a));", "unsupported asm constraint '=ri'" },
@@ -176,7 +177,10 @@ static const char *const ok_cases[] = {
 	"__asm__(\"movq %q1, %w0 # %b0 %k1\" : \"=r\"(a) : \"r\"(b));",
 	"__asm__(\"inb %w1, %b0\" : \"=a\"(a) : \"Nd\"(0x60));",
 	"__asm__(\"x %w1\" : \"=qm\"(a) : \"Nd\"(b));",
-	"__asm__(\"xchgb %b0, %h0\" : \"+a\"(a));"
+	"__asm__(\"xchgb %b0, %h0\" : \"+a\"(a));",
+	"__asm__(\"xchgb %b0, %h0\" : \"+Q\"(a));",
+	"__asm__(\"movb %h1, %b0\" : \"=&Q\"(a) : \"Qi\"(b));",
+	"__asm__(\"movb %h1, %b0\" : \"=Qm\"(a) : \"mQ\"(b));"
 };
 
 /*
@@ -628,8 +632,8 @@ test_syntax_recovery(void)
 	const struct fe_stmt *stmt;
 	int status;
 
-	/* Two mistakes of meaning (the letter Q, the register foo): exactly two errors, and both statements read as null. */
-	status = open_source(&unit, "x86_64", "unsigned a, b;\nvoid f(void)\n{ __asm__(\"x\" : \"=Q\"(a)); b = 1; __asm__(\"y\" : : : \"foo\"); b = 2; }\n", FE_STD_C89, FE_TEST_SYNTAX_ONLY);
+	/* Two mistakes of meaning (the letter R, the register foo): exactly two errors, and both statements read as null. */
+	status = open_source(&unit, "x86_64", "unsigned a, b;\nvoid f(void)\n{ __asm__(\"x\" : \"=R\"(a)); b = 1; __asm__(\"y\" : : : \"foo\"); b = 2; }\n", FE_STD_C89, FE_TEST_SYNTAX_ONLY);
 	if (status == 0) {
 		fe_test_parse(&unit);
 		CHECK_U64(fe_test_error_count(&unit), 2);

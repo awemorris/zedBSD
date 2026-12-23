@@ -548,6 +548,9 @@ test_host_runs(void)
 		"  return a + b + c + d + e + f + g + h; }",
 		"u32 high_a(u32 v) { u32 r; __asm__(\"movzbl %h1, %0\" : \"=r\"(r) : \"a\"(v)); return r; }",
 		"u32 high_r(u32 v) { u32 r; __asm__(\"movzbl %h1, %0\" : \"=r\"(r) : \"r\"(v)); return r; }",
+		"u32 high_q(u32 v) { u32 r; __asm__(\"movzbl %h1, %0\" : \"=r\"(r) : \"Q\"(v)); return r; }",
+		"u32 swap_q(u32 v) { __asm__(\"xchgb %b0, %h0\" : \"+Q\"(v)); return v; }",
+		"u32 many_h(u32 v, u32 w) { u32 x, y, z; __asm__(\"movzbl %h3, %0\\n\\tmovzbl %h4, %1\\n\\tleal (%q0,%q1), %2\" : \"=&r\"(x), \"=&r\"(y), \"=&r\"(z) : \"r\"(v), \"r\"(w)); return z; }",
 		NULL
 	};
 	unsigned int (*leaf1_edx)(void);
@@ -557,6 +560,9 @@ test_host_runs(void)
 	unsigned int (*word_mod)(unsigned int, unsigned int);
 	unsigned int (*high_a)(unsigned int);
 	unsigned int (*high_r)(unsigned int);
+	unsigned int (*high_q)(unsigned int);
+	unsigned int (*swap_q)(unsigned int);
+	unsigned int (*many_h)(unsigned int, unsigned int);
 	double (*add_x)(double, double);
 	float (*add_xs)(float, float);
 	int (*add_tie)(int, int);
@@ -622,6 +628,9 @@ test_host_runs(void)
 		*(void **)&keep = host_symbol(&program, "keep");
 		*(void **)&high_a = host_symbol(&program, "high_a");
 		*(void **)&high_r = host_symbol(&program, "high_r");
+		*(void **)&high_q = host_symbol(&program, "high_q");
+		*(void **)&swap_q = host_symbol(&program, "swap_q");
+		*(void **)&many_h = host_symbol(&program, "many_h");
 
 		/* cpuid leaf 0: twelve printable characters that are the vendor the host reports. */
 		if (vendor != NULL) {
@@ -709,6 +718,15 @@ test_host_runs(void)
 
 		if (high_r != NULL)
 			CHECK_U64(high_r(0x1234U), 0x12U);
+
+		if (high_q != NULL)
+			CHECK_U64(high_q(0x1234U), 0x12U);
+
+		if (swap_q != NULL)
+			CHECK_U64(swap_q(0xabcd1234U), 0xabcd3412U);
+
+		if (many_h != NULL)
+			CHECK_U64(many_h(0x1234U, 0x5678U), 0x68U);
 
 		host_unload(&program);
 	}

@@ -617,7 +617,7 @@ static const struct ir_asm_spelling arm64_spellings[] = {
 
 static const struct ir_asm_target x86_64_target = {
 	ZC_ARCH_X86_64,
-	"rabcdSD",
+	"rabcdSDQ",
 	"x",
 	"abcdSD",
 	x86_64_fixed_names,
