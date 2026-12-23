@@ -27,7 +27,10 @@
  *     durable;
  *   - any other failure keeps the pages: a medium that comes back within
  *     the tries gets every byte, only the run that kept failing is given up,
- *     and a failure that passes gives nothing up.
+ *     and a failure that passes gives nothing up;
+ *   - a run that fails for its own bytes does not keep the ones behind it
+ *     from the disk, unless the failures take long, and a failure of the
+ *     whole device ends the pass at once.
  *
  * Build and run it with tests/vm-object-sync-host-test.sh.  The last line is
  * "vm-object-sync-host-test: PASS".
@@ -50,8 +53,9 @@ void free(void *);
 		}							\
 	} while (0)
 
-/* The pages of the object, 64 KiB to a batch: four batches. */
+/* The pages of the object, 64 KiB to a batch: four batches, or 256 of a large one. */
 #define TEST_PAGES	64U
+#define LARGE_PAGES	4096U
 #define BATCH_PAGES	16U
 
 /* The globals of the files that are not included. */
@@ -62,13 +66,14 @@ atomic_uint_t object_pages;
 
 /* The one object, its pages, and the file system around them. */
 static struct vm_object object;
-static struct vm_object_page pages[TEST_PAGES];
-static struct vm_object_page *resident[TEST_PAGES];
+static struct vm_object_page pages[LARGE_PAGES];
+static struct vm_object_page *resident[LARGE_PAGES];
+static unsigned page_total;
 static struct inode inode;
 static struct mount volume;
 static struct file writer;
 static struct file_ops writer_ops;
-static char memory[TEST_PAGES * PAGE_SIZE];
+static char memory[LARGE_PAGES * PAGE_SIZE];
 static char staging[BATCH_PAGES * PAGE_SIZE];
 
 /* What the volume does: the error of a write of a page in [fail_low, fail_high), and of a barrier. */
@@ -77,9 +82,16 @@ static unsigned fail_low;
 static unsigned fail_high;
 static int barrier_error;
 
+/* The error of a write of each page alone, and how long a write that fails takes, in milliseconds. */
+static int page_error[LARGE_PAGES];
+static uint64_t failing_takes;
+
+/* The clock. */
+static uint64_t now;
+
 /* What the volume saw. */
 static unsigned writes;
-static unsigned page_written[TEST_PAGES];
+static unsigned page_written[LARGE_PAGES];
 static unsigned barriers;
 
 /* The failures recorded against the file and the mount. */
@@ -117,13 +129,19 @@ volume_write(
 	unsigned count)
 {
 	unsigned index;
+	int error;
 
 	/* Refuses a write that touches a page that fails. */
 	writes++;
 	for (index = first; index < first + count; index++) {
-		CHECK(index < TEST_PAGES);
+		CHECK(index < page_total);
+		error = page_error[index];
 		if (write_error != 0 && index >= fail_low && index < fail_high)
-			return write_error;
+			error = write_error;
+		if (error != 0) {
+			now += failing_takes;
+			return error;
+		}
 	}
 
 	/* Takes it. */
@@ -245,7 +263,9 @@ vm_object_page_at_or_after(
 	unsigned index;
 
 	(void)owner;
-	for (index = 0; index < TEST_PAGES; index++) {
+	if (offset >= (uint64_t)page_total * PAGE_SIZE)
+		return NULL;
+	for (index = (unsigned)(offset / PAGE_SIZE); index < page_total; index++) {
 		if (resident[index] != NULL && (uint64_t)resident[index]->offset >= offset)
 			return resident[index];
 	}
@@ -387,7 +407,7 @@ void *hal_pmem_to_kernel(hal_physaddr_t paddr) { return memory + paddr; }
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *pointer) { free(pointer); }
 void kern_logf(const char *format, ...) { (void)format; }
-uint64_t clock_ticks(void) { return 1; }
+uint64_t clock_ticks(void) { return now; }
 uint64_t kern_ms_to_ticks(uint64_t milliseconds) { return milliseconds; }
 uint64_t kern_ticks_to_ms(uint64_t ticks) { return ticks; }
 uint64_t vm_object_next_generation(struct vm_object *owner) { return ++owner->generation; }
@@ -438,12 +458,15 @@ int vm_object_wait_registry_transition(struct vm_object *owner, uint64_t sequenc
 uint64_t waitq_sequence(const struct wait_queue *queue) { (void)queue; unexpected(__func__); return 0; }
 int waitq_sleep(struct wait_queue *queue, struct spinlock *lock, uint64_t observed, uint64_t deadline, unsigned flags) { (void)queue; (void)lock; (void)observed; (void)deadline; (void)flags; unexpected(__func__); return 0; }
 
-/* Lays the object out again, every page dirty, over a volume that works. */
+/* Lays the object out again with a number of pages, every one dirty, over a volume that works. */
 static void
-setup(
-	int cache_writes)
+lay_out(
+	int cache_writes,
+	unsigned total)
 {
 	unsigned index;
+
+	page_total = total;
 
 	/* The file system. */
 	kern_memset(&volume, 0, sizeof(volume));
@@ -457,7 +480,7 @@ setup(
 	kern_memset(&object, 0, sizeof(object));
 	object.inode = &inode;
 	object.write_file = &writer;
-	object.logical_size = (off_t)TEST_PAGES * PAGE_SIZE;
+	object.logical_size = (off_t)total * PAGE_SIZE;
 	object.registry_generation = 1;
 	object_registry_generation = 1;
 	refcount_init(&object.refs, 1);
@@ -465,7 +488,7 @@ setup(
 	object_hash[0] = &object;
 
 	/* Its pages, stored into through a mapping that is gone. */
-	for (index = 0; index < TEST_PAGES; index++) {
+	for (index = 0; index < total; index++) {
 		kern_memset(&pages[index], 0, sizeof(pages[index]));
 		pages[index].owner = &object;
 		pages[index].offset = (off_t)index * PAGE_SIZE;
@@ -474,12 +497,15 @@ setup(
 		resident[index] = &pages[index];
 		vm_object_page_store_mark(&pages[index]);
 		page_written[index] = 0;
+		page_error[index] = 0;
 	}
 
 	/* The volume, and what is counted. */
 	write_error = 0;
 	fail_low = 0;
-	fail_high = TEST_PAGES;
+	fail_high = total;
+	failing_takes = 0;
+	now = 1;
 	barrier_error = 0;
 	writes = 0;
 	barriers = 0;
@@ -489,6 +515,14 @@ setup(
 	page_io = cache_writes;
 	stored_behind = NULL;
 	wired = 0;
+}
+
+/* Lays out the small object most of the steps use. */
+static void
+setup(
+	int cache_writes)
+{
+	lay_out(cache_writes, TEST_PAGES);
 }
 
 /* Counts the dirty pages in a range, and checks that no page is left in use. */
@@ -764,7 +798,7 @@ test_loss_kept(void)
 	write_error = 0;
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == EIO);
 	CHECK(page_written[0] == 0);
-	CHECK(page_written[BATCH_PAGES] == 1);
+	CHECK(page_written[BATCH_PAGES] == 4);
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
 }
 
@@ -811,7 +845,147 @@ test_bad_run(
 	CHECK(sync_mount() == 0);
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
 	CHECK(page_written[0] == 0);
-	CHECK(page_written[BATCH_PAGES] == 1);
+	CHECK(page_written[BATCH_PAGES] == 4);
+}
+
+/* Counts the pages that reached the volume. */
+static unsigned
+written_pages(void)
+{
+	unsigned index;
+	unsigned count;
+
+	count = 0;
+	for (index = 0; index < page_total; index++) {
+		if (page_written[index] != 0)
+			count++;
+	}
+	return count;
+}
+
+/* Counts the syncs of the mount it takes until one succeeds. */
+static unsigned
+syncs_to_end(void)
+{
+	unsigned count;
+	int error;
+
+	for (count = 1; count < 10000; count++) {
+		error = sync_mount();
+		if (error == 0)
+			break;
+	}
+	return count;
+}
+
+/* Ten bad pages all over a large file: the first sync writes every other batch, and the fourth succeeds. */
+static void
+test_scattered(
+	int error)
+{
+	unsigned index;
+
+	lay_out(0, LARGE_PAGES);
+	for (index = 0; index < 10; index++)
+		page_error[5U + index * 400U] = error;
+	CHECK(sync_mount() == error);
+	CHECK(written_pages() == LARGE_PAGES - 10U * BATCH_PAGES);
+	CHECK(dirty_pages(0, LARGE_PAGES) == LARGE_PAGES);
+	CHECK(syncs_to_end() == 3);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 0);
+	CHECK(written_pages() == LARGE_PAGES - 10U * BATCH_PAGES);
+}
+
+/* A device that refuses every write, quickly: each batch gets its three tries in three syncs. */
+static void
+test_all_bad(void)
+{
+	lay_out(0, LARGE_PAGES);
+	write_error = EIO;
+	CHECK(syncs_to_end() == 4);
+	CHECK(writes == 3U * LARGE_PAGES / BATCH_PAGES);
+}
+
+/* Failures that take long end the pass, sooner in the background; one that does not lets it go on. */
+static void
+test_slow_failures(void)
+{
+	/* Three failures of four seconds are past what a sync may spend on them. */
+	setup(0);
+	write_error = EIO;
+	failing_takes = 4000;
+	CHECK(sync_mount() == EIO);
+	CHECK(writes == 3);
+
+	/* One leaves the sync time for the batches behind it. */
+	setup(0);
+	page_error[0] = EIO;
+	failing_takes = 4000;
+	CHECK(sync_mount() == EIO);
+	CHECK(writes == 4);
+	CHECK(written_pages() == TEST_PAGES - BATCH_PAGES);
+
+	/* The background writer spends less. */
+	setup(0);
+	write_error = EIO;
+	failing_takes = 400;
+	CHECK(vm_object_writeback_mount(&volume, staging, sizeof(staging)) == EIO);
+	CHECK(writes == 3);
+
+	/* However slow, the syncs come to an end. */
+	setup(0);
+	write_error = EIO;
+	failing_takes = 60000;
+	CHECK(syncs_to_end() == 3U * TEST_PAGES / BATCH_PAGES + 1U);
+}
+
+/* A failure of the whole device after one of a few bytes ends the pass there. */
+static void
+test_failure_changes(void)
+{
+	/* A volume that stops gives everything up, whatever failed before. */
+	setup(0);
+	page_error[0] = EIO;
+	page_error[2U * BATCH_PAGES] = EROFS;
+	CHECK(sync_mount() == EROFS);
+	CHECK(writes == 3);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+
+	/* A device that does not answer keeps its pages uncounted, and the first failure is reported. */
+	setup(0);
+	page_error[0] = EIO;
+	page_error[2U * BATCH_PAGES] = ETIMEDOUT;
+	CHECK(sync_mount() == EIO);
+	CHECK(writes == 3);
+	CHECK(pages[0].write_failures == 1);
+	CHECK(pages[2U * BATCH_PAGES].write_failures == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+}
+
+/* A write that goes well between the failures starts their count again. */
+static void
+test_failures_in_a_row(void)
+{
+	/* The first page fails, then is written while another fails. */
+	setup(0);
+	page_error[0] = EIO;
+	CHECK(sync_mount() == EIO);
+	page_error[0] = 0;
+	page_error[2U * BATCH_PAGES] = EIO;
+	CHECK(sync_mount() == EIO);
+
+	/* Two more failures are not the third in a row. */
+	page_error[0] = EIO;
+	page_error[2U * BATCH_PAGES] = 0;
+	CHECK(sync_mount() == EIO);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(pages[0].write_failures == 2);
+
+	/* The medium works again. */
+	page_error[0] = 0;
+	CHECK(sync_mount() == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
 }
 
 /* A failure that passes gives nothing up, however often it comes. */
@@ -899,6 +1073,16 @@ main(void)
 	test_passing(ETIMEDOUT);
 	test_passing(ENOMEM);
 	test_barrier_fails();
+
+	/* What a failure does to the batches behind it. */
+	test_scattered(EIO);
+	test_scattered(ENOSPC);
+	test_scattered(EDQUOT);
+	test_scattered(EFBIG);
+	test_all_bad();
+	test_slow_failures();
+	test_failure_changes();
+	test_failures_in_a_row();
 
 	printf("vm-object-sync-host-test: PASS\n");
 	return 0;
