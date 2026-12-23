@@ -144,6 +144,58 @@ pk_os_open(
 }
 
 /*
+ * Counts the keys' nodes the caller has no permission to open, in *count.
+ * devfs makes a raw HID node only for a security key, so nothing is read
+ * from the node.  Returns 0, or an errno value when the nodes cannot be
+ * looked at.
+ */
+int
+pk_os_blocked(
+	size_t *count)
+{
+	struct dirent *entry;
+	DIR *directory;
+	char path[PK_OS_PATH_MAX];
+	int descriptor;
+	int compared;
+	int written;
+
+	/* None yet; the nodes' directory. */
+	*count = 0U;
+	directory = opendir(OS_DIRECTORY);
+	if (directory == NULL)
+		return errno;
+
+	/* Each raw node, opened as the listing opens it. */
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		compared = strncmp(entry->d_name, OS_PREFIX, sizeof(OS_PREFIX) - 1U);
+		if (compared != 0)
+			continue;
+		written = snprintf(path, sizeof(path), "%s/%s", OS_DIRECTORY, entry->d_name);
+		if (written < 0 || (size_t)written >= sizeof(path))
+			continue;
+
+		/* One that opens is not held back from the caller. */
+		descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (descriptor >= 0) {
+			(void)close(descriptor);
+			continue;
+		}
+
+		/* Only a refusal for want of permission counts. */
+		if (errno == EACCES)
+			(*count)++;
+	}
+
+	/* Succeeded: the directory closed. */
+	(void)closedir(directory);
+	return 0;
+}
+
+/*
  * Tells whether a node is a key's, filling device when it is.  Returns 0,
  * ENODEV for another device's node, or an errno value.
  */

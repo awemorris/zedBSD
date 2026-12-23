@@ -10,7 +10,8 @@
  * same on zedBSD's /dev/input/hidrawN and Linux's /dev/hidrawN: an output
  * report is written whole (its first byte is the report ID, 0, which the
  * kernel does not send); an input report is read whole after poll() says
- * one waits.
+ * one waits.  FreeBSD's u2f(4) nodes are read with these too, and written
+ * with their own function (os-freebsd.c).
  */
 
 #include "os.h"

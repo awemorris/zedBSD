@@ -15,8 +15,11 @@
  *           for one open (os-zedbsd.c)
  *   Linux   /dev/hidrawN, whose report descriptor's first application
  *           collection is FIDO's (os-linux.c; no grab)
+ *   FreeBSD /dev/u2f/N, which u2f(4) makes for a security key alone
+ *           (os-freebsd.c; no grab, one open at a time)
  *
- * The report functions on an open node are the same on both (os-posix.c).
+ * The report functions on an open node are the same on all three
+ * (os-posix.c), except that FreeBSD writes a report without its ID's byte.
  *
  * The smart card slots (ws161-p005): on zedBSD /dev/smartcardN, a reader's
  * slot (an NFC reader's contactless one, where a key is held) whose card
@@ -64,6 +67,13 @@ struct pk_os_hid {
 
 int pk_os_list(struct pk_os_device *devices, size_t capacity, size_t *count);
 int pk_os_open(struct pk_os_hid *handle, const char *path, int grab, struct pk_hid_io *io);
+
+/*
+ * The number in *count of the security keys' nodes the caller has no
+ * permission to open, so that a program can say why it sees no key.
+ * Returns 0, or an errno value when the nodes cannot be looked at.
+ */
+int pk_os_blocked(size_t *count);
 void pk_os_close(struct pk_os_hid *handle);
 void pk_os_posix_io(struct pk_os_hid *handle, struct pk_hid_io *io);
 int pk_os_descriptor_is_fido(const uint8_t *descriptor, size_t size);
