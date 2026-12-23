@@ -130,6 +130,7 @@ static void trace_reparent_locked(struct process *process, struct process *paren
 static void trace_drop_attach_stop_locked(struct process *process);
 static void trace_withdraw_threads_locked(struct process *process);
 static int process_trace_withdraw_current_locked(void);
+static int process_trace_return_dead_locked(struct process *child);
 static void process_trace_exit(struct process *process);
 static void process_trace_orphan_locked(struct process *process);
 static int process_reap_threads(struct process *process);
@@ -2044,7 +2045,8 @@ reserve:
  * Commits a reserved wait event, reaping an exited child.
  *
  * The exited child's CPU time is charged to the parent's children
- * counters before it is freed.
+ * counters before it is freed.  A process the caller traced away from its
+ * parent is not reaped: it goes back to that parent, which reaps it.
  */
 PROCESS_EXT int
 process_wait_commit(
@@ -2060,9 +2062,10 @@ process_wait_commit(
  * the CPU time of the child together with that of the children it waited
  * for itself.  For an exited child it is the time charged to the parent's
  * children counters, read after the child's threads were reaped, so nothing
- * it ran can still be added; for a stopped or continued child it is what it
- * had spent until now.  An output pointer may be NULL; on failure the outputs
- * are left alone.
+ * it ran can still be added; for a stopped or continued child, and for one
+ * handed back to the parent it was traced away from, it is what it had spent
+ * until now.  An output pointer may be NULL; on failure the outputs are left
+ * alone.
  */
 PROCESS_EXT int
 process_wait_commit_usage(
@@ -2074,12 +2077,14 @@ process_wait_commit_usage(
 	unsigned long irq;
 	int error;
 	int reap;
+	int returned;
 	uint64_t child_ticks;
 	uint64_t child_user_ticks;
 	uint64_t child_system_ticks;
 
 	error = 0;
 	reap = 0;
+	returned = 0;
 	child_user_ticks = 0;
 	child_system_ticks = 0;
 
@@ -2117,14 +2122,22 @@ process_wait_commit_usage(
 			goto out;
 		}
 
-		reap = 1;
-		goto out;
+		/*
+		 * A process the caller traced away from its parent goes back
+		 * to it, to be reaped and charged there.
+		 */
+		returned = process_trace_return_dead_locked(child);
+		if (returned == 0) {
+			reap = 1;
+			goto out;
+		}
 	}
 
+	/* The other waiters of the caller look again, at what they can still wait for. */
 	child->wait_reserved = PROCESS_WAIT_NONE;
 	child_waiters_wake(event->parent);
 
-	/* A child that only stopped or went on reports what it spent so far. */
+	/* A child that is not reaped here reports what it spent so far. */
 	child_user_ticks =
 	    atomic_u64_load_acquire(&child->user_ticks) +
 	    atomic_u64_load_acquire(&child->child_user_ticks);
@@ -2134,6 +2147,10 @@ process_wait_commit_usage(
 out:
 
 	spin_unlock_irqrestore(&process_tree_lock, irq);
+
+	/* The move of a process handed back may have orphaned a stopped group. */
+	if (returned != 0)
+		process_group_deliver_notifications();
 
 	/*
 	 * Keep PROCESS_WAIT_EXITED reserved until process_free_mem() removes
@@ -3858,6 +3875,74 @@ process_trace_alive_locked(
 	return process->state != PROCESS_EXITING &&
 	    process->state != PROCESS_ZOMBIE &&
 	    process->state != PROCESS_DEAD;
+}
+
+/*
+ * Gives a traced process that is ending, or has ended, back to the parent it
+ * was taken from, for that parent to reap, and reports whether it did.  A
+ * zombie is reported to that parent now; an exiting process is reported when
+ * its last thread is retired.  Any reservation of its exit is dropped, so a
+ * caller that does not own it looks first.  The caller holds the tree lock.
+ */
+static int
+process_trace_return_dead_locked(
+	struct process *child)
+{
+	struct process *original;
+	unsigned long process_irq;
+	pid_t session;
+	pid_t pgrp;
+	int alive;
+
+	/* Only a process that is ending, or has ended, is given back this way. */
+	if (child->state != PROCESS_EXITING && child->state != PROCESS_ZOMBIE)
+		return 0;
+
+	/* Nothing to give back without a tracer. */
+	if (!child->traced)
+		return 0;
+
+	/* Nor without another parent than the one it has. */
+	original = child->trace_parent;
+	if (original == NULL || original == &process0 || original == child->parent)
+		return 0;
+
+	/* A parent on its way out takes nothing back. */
+	alive = process_trace_alive_locked(original);
+	if (!alive)
+		return 0;
+
+	/* Ends the trace under the lock that a stop reads it under. */
+	process_irq = spin_lock_irqsave(&child->lock);
+
+	child->traced = 0;
+	child->trace_stopped = 0;
+	child->trace_parent = NULL;
+
+	spin_unlock_irqrestore(&child->lock, process_irq);
+
+	/* The exit is the original parent's to wait for. */
+	child->wait_reserved = PROCESS_WAIT_NONE;
+
+	/* Puts the process back, rechecking its group around the move. */
+	session = child->session;
+	pgrp = child->pgrp;
+	process_group_recheck_locked(session, pgrp, 0);
+	trace_reparent_locked(child, original);
+	process_group_recheck_locked(session, pgrp, 1);
+
+	/* Whether it is reaped at once is that parent's to say. */
+	process_trace_autoreap_locked(child, original);
+
+	/* A zombie is reported now; an exiting process when its last thread is retired. */
+	if (child->state == PROCESS_ZOMBIE) {
+		process_exit_notify_locked(child, original);
+		if ((child->flags & PROCESS_AUTOREAP) != 0)
+			process_reaper_notify();
+	}
+
+	/* Succeeded: the process is its parent's again. */
+	return 1;
 }
 
 /*
