@@ -281,7 +281,7 @@ static int read_dump_letters(const char *letters, struct command_line *command, 
 static int make_rule(const struct dependency_request *dependencies, struct pp_state *pp, const char *input, struct zc_buf *rule);
 static char *rule_file_name(const struct dependency_request *dependencies, const char *input, const char *output);
 static void apply_command_line(struct command_line *command, struct pp_options *options);
-static int ends_with_capital_s(const char *path);
+static int is_assembler_name(const char *path);
 
 /*
  * Preprocesses the input named on the command line.
@@ -495,7 +495,7 @@ parse_arguments(
 	/* Treats the input as assembler text when asked, or by its .S suffix unless C was asked for. */
 	if (command.language == LANGUAGE_ASSEMBLER)
 		options->assembler = 1;
-	else if (command.language == LANGUAGE_BY_SUFFIX && ends_with_capital_s(*input) != 0)
+	else if (command.language == LANGUAGE_BY_SUFFIX && is_assembler_name(*input) != 0)
 		options->assembler = 1;
 
 	/* Frees what the loop collected; the options hold their own copies of the pointers. */
@@ -1232,21 +1232,22 @@ apply_command_line(
 }
 
 /*
- * Tells whether a path ends in ".S", the suffix of assembler text that goes through the preprocessor.
+ * Tells whether a path has a suffix of assembler text that goes through the preprocessor: ".S" or ".sx".
  */
 static int
-ends_with_capital_s(
+is_assembler_name(
 	const char *path)
 {
-	size_t length;
+	const char *suffix;
+	int different;
 
-	/* A path of fewer than three characters cannot be a name with the suffix. */
-	length = strlen(path);
-	if (length < 3)
-		return 0;
-
-	/* The last two characters are a dot and a capital S. */
-	if (path[length - 2] == '.' && path[length - 1] == 'S')
+	/* The suffix starts at the last dot of the file's name. */
+	suffix = zc_path_suffix(path);
+	different = strcmp(suffix, ".S");
+	if (different == 0)
+		return 1;
+	different = strcmp(suffix, ".sx");
+	if (different == 0)
 		return 1;
 
 	/* Any other ending, a lower-case ".s" included, is not. */

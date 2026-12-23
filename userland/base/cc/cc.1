@@ -186,11 +186,17 @@ A header (see
 .BR OPERANDS )
 makes no object: it is checked, and an empty file is written in place of the
 precompiled header other compilers make.
-Operands that are not sources (objects, archives, shared objects),
-.B \-l
-options and linker options have no use then, and
+Operands that are not sources (objects, archives, shared objects) have no use
+then, and
 .B cc
 warns about each.
+The options of the link
+.RB ( \-l ,
+.BR \-L ,
+.BR \-Wl, ,
+.B \-r
+and the like) have no use either, and are left alone without a word, so that a
+build can give the same options to every command.
 .TP
 .B \-S
 Stop after compiling, and write the assembly text of each source operand to a
@@ -1035,6 +1041,19 @@ No start file is added.
 Link a dynamic, position independent executable.
 This is the default of x86_64, arm64 and riscv64.
 .TP
+.B \-r
+Link the inputs into one relocatable object, which can be an input of a later
+link, instead of a program.
+Neither the start file nor the default libraries are added, as with
+.BR \-nostdlib ,
+and names that no input defines are no error (see
+.B \-r
+in
+.BR ld (1)).
+It cannot be used with
+.B \-shared
+in a command that links.
+.TP
 .B \-no-pie
 Accepted only when the link is static: the last of
 .BR \-static ,
@@ -1104,9 +1123,7 @@ The argument is attached to the option.
 The words are read by the linker's own option reader, in the order of the
 operands, and a word the linker does not know is an error (see
 .BR ld (1)).
-They have no use when the link is not done, and
-.B cc
-warns about each.
+They have no use when the link is not done, and are left alone then.
 .IP
 In a command that links, the word
 .B \-\-version
@@ -1339,6 +1356,22 @@ Not supported on riscv64.
 On x86_64, the same as
 .BR \-mgeneral-regs-only .
 .TP
+.B \-msse
+.TQ
+.B \-msse2
+On x86_64, name the units that every such CPU has and that the code uses by
+default.
+A
+.B \-msse2
+after
+.BR \-mno-sse ,
+.B \-mno-sse2
+or
+.B \-mgeneral-regs-only
+takes that word back;
+.B \-msse
+alone does not, since the code needs both units.
+.TP
 .B \-mno-mmx
 .TQ
 .B \-mno-3dnow
@@ -1518,6 +1551,8 @@ A command with headers alone does not link.
 Assembly source.
 .TP
 .B .S
+.TQ
+.B .sx
 Assembly source that goes through the preprocessor first.
 .PP
 Any other file (an object

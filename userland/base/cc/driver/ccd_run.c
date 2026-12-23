@@ -265,7 +265,7 @@ operand_language(
 		return CCD_LANG_HEADER;
 	if (strcmp(suffix, ".s") == 0)
 		return CCD_LANG_ASM;
-	if (strcmp(suffix, ".S") == 0)
+	if (strcmp(suffix, ".S") == 0 || strcmp(suffix, ".sx") == 0)
 		return CCD_LANG_ASM_CPP;
 
 	/* An object, an archive, a shared object, or any other name. */
@@ -1414,7 +1414,9 @@ build_link_options(
 
 	/* The defaults of the target, then what the command line changes. */
 	lk_options_init(link_options, options->target);
-	if (options->link_kind == CCD_LINK_STATIC)
+	if (options->relocatable != 0)
+		link_options->kind = LK_OUTPUT_RELOCATABLE;
+	else if (options->link_kind == CCD_LINK_STATIC)
 		link_options->kind = LK_OUTPUT_EXEC;
 	else if (options->link_kind == CCD_LINK_SHARED)
 		link_options->kind = LK_OUTPUT_SHARED;
@@ -1594,6 +1596,8 @@ print_link_line(
 
 	/* The kind of output, and what it needs. */
 	fputs("ld", stderr);
+	if (link_options->kind == LK_OUTPUT_RELOCATABLE)
+		fputs(" -r", stderr);
 	if (link_options->kind == LK_OUTPUT_EXEC)
 		fputs(" -static", stderr);
 	if (link_options->kind == LK_OUTPUT_PIE)

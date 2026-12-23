@@ -63,7 +63,9 @@ do not exist.
 An input is C text unless it is taken as assembler text: this happens with
 .B \-x assembler-with-cpp
 or when the input operand is named with the suffix
-.BR .S .
+.B .S
+or
+.BR .sx .
 In assembler text:
 .IP \(bu 2
 a line that begins with
@@ -781,9 +783,11 @@ The values are
 .BR DESCRIPTION )
 and
 .BR none ,
-which goes back to deciding by the suffix of the input operand: the suffix
+which goes back to deciding by the suffix of the input operand: the suffixes
 .B .S
-means assembler text and any other name means C text.
+and
+.B .sx
+mean assembler text and any other name means C text.
 Any other value is an error.
 .SS "Accepted and ignored"
 These words are accepted so that the options of a compiler's command line can

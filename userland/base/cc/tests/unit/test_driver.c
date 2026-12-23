@@ -1066,7 +1066,7 @@ test_usage_errors(void)
 	expect_mode(CCD_UTILITY_C17, "-c -E a.c", CCD_MODE_PREPROCESS);
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -E -c -o x a.c");
 
-	/* A shared object needs a name; a library or a linker word with -c only warns. */
+	/* A shared object needs a name; a library or a linker word with -c is no matter. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -shared a.c", "needs a name");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -G a.c", "needs a name");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -shared -o x.so a.c");
@@ -1074,16 +1074,29 @@ test_usage_errors(void)
 	{
 		struct session unused;
 
-		/* The warnings name the library and the linker word that the stop before the link makes useless. */
+		/* The options of the link are left alone without a word when the link is not done, so that -Werror does not fail. */
 		session_start(&unused, CCD_UTILITY_CC);
-		CHECK_I64(session_parse(&unused, "--sysroot=/s -c -lm -Wl,-z,now a.c"), 0);
+		CHECK_I64(session_parse(&unused, "--sysroot=/s -Werror -c -lm -L/x -Wl,-z,now -Xlinker --as-needed -rdynamic a.c"), 0);
 		CHECK_I64(ccd_finish_options(&unused.options, &unused.diag), 0);
-		CHECK_I64(session_log_has(&unused, "-lm is unused"), 1);
-		CHECK_I64(session_log_has(&unused, "linker option -z is unused"), 1);
-		CHECK_U64(unused.diag.warning_count, 3);
+		CHECK_U64(unused.diag.warning_count, 0);
+		CHECK_U64(unused.diag.error_count, 0);
 		session_stop(&unused);
 	}
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -lm a.c");
+
+	/* -r makes one object of the inputs, not a shared object; without the link both words are no matter. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -r a.o b.o");
+	expect_accepted(CCD_UTILITY_CC, "-nostdinc -r -o c.o a.o b.o");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -r -static -o c.o a.o");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -r -pie -o c.o a.o");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -r -shared -c a.c");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -r -shared -o c.o a.o", "-r cannot be used with -shared");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -G -r -o c.o a.o", "-r cannot be used with -shared");
+
+	/* An object needs neither a run-time loader nor position independent code. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target m68k -r -o c.o a.o");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target m68k -r -pie -o c.o a.o");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target i386 -r -pie -fno-pic -o c.o a.o");
 }
 
 /* Checks the CPU options: arm64 and riscv64 take what their code runs on, every other target takes any value. */
@@ -2444,6 +2457,20 @@ test_machine_i386(void)
 	expect_features("--sysroot=/s --target x86_64 -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c", &zc_target_x86_64, 0);
 	expect_features("--sysroot=/s --target x86_64 -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-avx2 -mno-avx512f a.c", &zc_target_x86_64, 0);
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-sse -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c");
+
+	/* x86_64: -msse and -msse2 name what the code uses already; a later -msse2 takes back the words that keep out of the vector registers, and -msse alone does not. */
+	expect_features("--sysroot=/s --target x86_64 -msse -msse2 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse -msse2 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse2 -msse2 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mgeneral-regs-only -msse2 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse2 -msse a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target x86_64 -msse2 -mno-sse a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target x86_64 -msse2 -mno-sse2 a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target x86_64 -msse2 -mgeneral-regs-only a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -msse3 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-ssefoo a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -msse2 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -msse a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-sse a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-mmx a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mno-sse a.c", "unknown option");
@@ -3188,6 +3215,153 @@ test_header_end_to_end(void)
 	CHECK_I64(status, 0);
 	snprintf(path, sizeof(path), "%s/a.out", run_directory);
 	CHECK_I64(file_exists(path), 0);
+}
+
+/* Runs a tool with words in the run's directory "extra", without a sysroot, and keeps its output in out.txt and err.txt there: the exit status. */
+static int
+run_in_extra(
+	const char *host_bin,
+	const char *tool,
+	const char *words)
+{
+	char command[PATH_MAX_TEST];
+	const char *sysroot;
+	int different;
+	int status;
+
+	/* Only the drivers know the sysroot. */
+	sysroot = "--sysroot /nonexistent";
+	different = strcmp(tool, "cpp");
+	if (different == 0)
+		sysroot = "";
+	different = strcmp(tool, "as");
+	if (different == 0)
+		sysroot = "";
+
+	/* x86_64 is the target, so that the result does not depend on the machine. */
+	snprintf(command, sizeof(command), "cd '%s/extra' && '%s/%s' --target x86_64 %s %s > out.txt 2> err.txt", run_directory, host_bin, tool, sysroot, words);
+	status = run_command(command);
+	return status;
+}
+
+/* Tells whether a file in the run's directory "extra" has text: 1 or 0. */
+static int
+extra_has(
+	const char *name,
+	const char *text)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf content;
+	const char *found;
+
+	/* Reads the file and searches it. */
+	snprintf(path, sizeof(path), "%s/extra/%s", run_directory, name);
+	read_text(path, &content);
+	found = strstr((const char *)content.data, text);
+	zc_buf_free(&content);
+	if (found == NULL)
+		return 0;
+
+	/* The text is there. */
+	return 1;
+}
+
+/* Tells whether a file is in the run's directory "extra": 1 or 0. */
+static int
+extra_exists(
+	const char *name)
+{
+	char path[PATH_MAX_TEST];
+	int exists;
+
+	/* The name is one of the directory's. */
+	snprintf(path, sizeof(path), "%s/extra/%s", run_directory, name);
+	exists = file_exists(path);
+	return exists;
+}
+
+/* Checks -r (one object made of the inputs) and the link's options when no link is done. */
+static void
+test_relocatable_end_to_end(void)
+{
+	const char *host_bin;
+	char path[PATH_MAX_TEST];
+	struct zc_buf object;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_relocatable_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/r1.c", "int r2(void);\nint r1(void) { return r2(); }\n");
+	write_file_in_run("extra/r2.c", "int r2(void) { return undefined_yet; }\n");
+	write_file_in_run("extra/r3.c", "extern int undefined_yet;\nint r2(void) { return undefined_yet; }\n");
+
+	/* The linker is given -r, and neither the start file nor a library. */
+	status = run_in_extra(host_bin, "cc", "-v -r r1.c r3.c -o r.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "\nld -r "), 1);
+	CHECK_I64(extra_has("err.txt", "crt"), 0);
+	CHECK_I64(extra_has("err.txt", "libc"), 0);
+	CHECK_I64(extra_has("err.txt", "--dynamic-linker"), 0);
+
+	/* The output is a relocatable file (ET_REL) for the target, and it is an input of another -r. */
+	snprintf(path, sizeof(path), "%s/extra/r.o", run_directory);
+	read_binary(path, &object);
+	CHECK(object.length > 64);
+	if (object.length > 64) {
+		CHECK_I64(object.data[16], 1);
+		CHECK_I64(object.data[17], 0);
+	}
+	zc_buf_free(&object);
+	status = run_in_extra(host_bin, "cc", "-r -static r.o -o rr.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("rr.o"), 1);
+
+	/* A source that fails leaves no output. */
+	status = run_in_extra(host_bin, "cc", "-r r1.c r2.c -o rf.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("rf.o"), 0);
+
+	/* The options of the link say nothing with -c, even with -Werror. */
+	status = run_in_extra(host_bin, "cc", "-Werror -c -r -lm -Wl,-z,now -Xlinker --bogus r1.c -o rc.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "unused"), 0);
+	CHECK_I64(extra_exists("rc.o"), 1);
+}
+
+/* Checks that .sx is assembler text for the preprocessor, as .S is. */
+static void
+test_assembler_suffixes(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_assembler_suffixes: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/x.sx", "#define NAME sx_name\n\t.text\n\t.globl NAME\n# a comment's text\nNAME:\tret\n");
+
+	/* The driver assembles it after the preprocessor, and -E shows the text. */
+	status = run_in_extra(host_bin, "cc", "-c x.sx");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("x.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-E x.sx");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "sx_name:"), 1);
+
+	/* The cpp program knows the suffix too: the comment line is no error. */
+	status = run_in_extra(host_bin, "cpp", "x.sx");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "sx_name:"), 1);
+	CHECK_I64(extra_has("err.txt", "error"), 0);
 }
 
 /* Checks that the macros of the features reach the preprocessed text and that the driver's tools take the options. */
@@ -4454,6 +4628,8 @@ main(void)
 	test_runtime_lowering_end_to_end();
 	test_overaligned_slots_end_to_end();
 	test_extra_options_end_to_end();
+	test_relocatable_end_to_end();
+	test_assembler_suffixes();
 	test_end_to_end();
 
 	/* Prints the summary line the test runner reads. */

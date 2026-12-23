@@ -36,6 +36,7 @@ enum flag_action {
 	FLAG_STATIC,
 	FLAG_SHARED,
 	FLAG_PIE,
+	FLAG_RELOCATABLE,
 	FLAG_NO_PIE,
 	FLAG_PIC,
 	FLAG_NO_PIC,
@@ -275,6 +276,7 @@ static const struct flag_entry flag_table[] = {
 	{ "-shared", FLAG_SHARED },
 	{ "-G", FLAG_SHARED },
 	{ "-pie", FLAG_PIE },
+	{ "-r", FLAG_RELOCATABLE },
 	{ "-no-pie", FLAG_NO_PIE },
 	{ "-fPIC", FLAG_PIC_SHARED },
 	{ "-fpic", FLAG_PIC_SHARED },
@@ -580,6 +582,7 @@ ccd_finish_options(
 	size_t file_count;
 	size_t index;
 	int has_dynamic;
+	int makes_dynamic;
 	int status;
 
 	/* Counts the errors of this call, so that earlier ones do not decide it. */
@@ -596,9 +599,16 @@ ccd_finish_options(
 		has_dynamic = ccd_target_has_dynamic_link(options->target);
 		if (has_dynamic == 0 && options->link_kind_given == 0 && options->link_kind == CCD_LINK_DYNAMIC)
 			options->link_kind = CCD_LINK_STATIC;
-		if (options->target->dynamic_linker == NULL && options->link_kind != CCD_LINK_STATIC && options->mode == CCD_MODE_LINK)
-			zc_error(diag, NULL, "the %s target has no dynamic link: link with -static", options->target->name);
 	}
+
+	/* Tells whether the link makes a dynamic output: the object of -r is none, whatever the kind of link. */
+	makes_dynamic = 0;
+	if (options->mode == CCD_MODE_LINK && options->link_kind != CCD_LINK_STATIC && options->relocatable == 0)
+		makes_dynamic = 1;
+
+	/* A target without a run-time loader has no dynamic output. */
+	if (options->target != NULL && options->target->dynamic_linker == NULL && makes_dynamic != 0)
+		zc_error(diag, NULL, "the %s target has no dynamic link: link with -static", options->target->name);
 
 	/* Position independent code: asked for by -fPIC and its kin, and needed by an output that is dynamic. */
 	options->pic = 0;
@@ -610,7 +620,7 @@ ccd_finish_options(
 		options->pic = 0;
 
 	/* The code of i386 and ppc32 is only position independent when asked for, so a dynamic link cannot take code made without. */
-	if (options->target != NULL && options->mode == CCD_MODE_LINK && options->link_kind != CCD_LINK_STATIC && options->pic == 0) {
+	if (options->target != NULL && makes_dynamic != 0 && options->pic == 0) {
 		if (options->target->arch == ZC_ARCH_I386 || options->target->arch == ZC_ARCH_PPC32)
 			zc_error(diag, NULL, "a dynamic link needs position independent code: do not give -fno-pic or -fno-pie, or link with -static");
 	}
@@ -628,23 +638,17 @@ ccd_finish_options(
 #endif
 	}
 
-	/* Counts the file operands, and warns about what a stop before the link makes useless. */
+	/* Counts the file operands.  The libraries and the linker's words are no matter when the link is not done: builds give the same options to every command. */
 	file_count = 0;
 	for (index = 0; index < options->operands.count; index++) {
 		operand = zc_vec_at(&options->operands, index);
-		if (operand->kind == CCD_OPERAND_FILE) {
-			file_count++;
-			/* The standard input has no suffix to tell its language: only -E (which reads it as C) or -x can. */
-			if (strcmp(operand->text, "-") == 0 && operand->language == CCD_LANG_BY_SUFFIX && options->mode != CCD_MODE_PREPROCESS)
-				zc_error(diag, NULL, "-E or -x is required when the input is the standard input");
+		if (operand->kind != CCD_OPERAND_FILE)
 			continue;
-		}
-		if (options->mode == CCD_MODE_LINK)
-			continue;
-		if (operand->kind == CCD_OPERAND_LIBRARY)
-			zc_warning(diag, NULL, "-l%s is unused because the link is not done", operand->text);
-		else
-			zc_warning(diag, NULL, "the linker option %s is unused because the link is not done", operand->text);
+		file_count++;
+
+		/* The standard input has no suffix to tell its language: only -E (which reads it as C) or -x can. */
+		if (strcmp(operand->text, "-") == 0 && operand->language == CCD_LANG_BY_SUFFIX && options->mode != CCD_MODE_PREPROCESS)
+			zc_error(diag, NULL, "-E or -x is required when the input is the standard input");
 	}
 
 	/* A command with nothing to process is a usage error; -v alone only prints the version. */
@@ -657,8 +661,12 @@ ccd_finish_options(
 	if (options->mode != CCD_MODE_LINK && options->mode != CCD_MODE_SYNTAX && options->output != NULL && file_count > 1)
 		zc_error(diag, NULL, "-o cannot be used with -c, -S or -E and more than one input file");
 
+	/* One link makes one kind of output: an object or a shared object. */
+	if (options->mode == CCD_MODE_LINK && options->link_kind == CCD_LINK_SHARED && options->relocatable != 0)
+		zc_error(diag, NULL, "-r cannot be used with -shared: the output is an object or a shared object");
+
 	/* A shared object has no default name. */
-	if (options->mode == CCD_MODE_LINK && options->link_kind == CCD_LINK_SHARED && options->output == NULL)
+	if (options->mode == CCD_MODE_LINK && options->link_kind == CCD_LINK_SHARED && options->relocatable == 0 && options->output == NULL)
 		zc_error(diag, NULL, "a shared object needs a name: give -o");
 
 	/* The translation date the build asks for. */
@@ -1592,6 +1600,12 @@ apply_flag(
 		options->link_kind = CCD_LINK_DYNAMIC;
 		options->link_kind_given = 1;
 		break;
+	case FLAG_RELOCATABLE:
+		/* The object is an input of a later link, which adds the start file and the libraries. */
+		options->relocatable = 1;
+		options->no_start_files = 1;
+		options->no_default_libraries = 1;
+		break;
 	case FLAG_NO_PIE:
 		state->no_pie = 1;
 		break;
@@ -2268,6 +2282,18 @@ apply_lp64_word(
 		*features |= ZC_FEAT_GENERAL_REGS_ONLY;
 		return 0;
 	}
+
+	/* -msse2 names what every x86_64 has and the code uses: it only takes back an earlier word that keeps out of the vector registers. */
+	different = strcmp(word, "-msse2");
+	if (different == 0 && target->arch == ZC_ARCH_X86_64) {
+		*features &= ~ZC_FEAT_GENERAL_REGS_ONLY;
+		return 0;
+	}
+
+	/* -msse changes nothing: the code needs SSE2 too, which -msse does not turn back on after -mno-sse2. */
+	different = strcmp(word, "-msse");
+	if (different == 0 && target->arch == ZC_ARCH_X86_64)
+		return 0;
 
 	/* Turning off x86_64 units that the code never uses changes nothing (-mno-sse4 covers -mno-sse4.1 and -mno-sse4.2, -mno-avx every AVX word). */
 	for (index = 0; index < ZC_COUNTOF(x86_64_unused_off) && target->arch == ZC_ARCH_X86_64; index++) {
