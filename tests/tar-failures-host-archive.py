@@ -9,17 +9,17 @@ import os
 import sys
 
 
-def member(name, kind=b"0", target="", body=b"", size=None):
+def member(name, kind=b"0", target="", body=b"", size=None, mode=0o644, mtime=0):
     """Returns a ustar header and the body, with the size field given or the body's."""
     if size is None:
         size = b"%011o\0" % len(body)
     header = bytearray(512)
     header[0:len(name)] = name.encode()
-    header[100:108] = b"0000644\0"
+    header[100:108] = b"%07o\0" % mode
     header[108:116] = b"0000000\0"
     header[116:124] = b"0000000\0"
     header[124:136] = size
-    header[136:148] = b"%011o\0" % 0
+    header[136:148] = b"%011o\0" % mtime
     header[148:156] = b" " * 8
     header[156:157] = kind
     header[157:157 + len(target)] = target.encode()
@@ -67,4 +67,9 @@ write("gone-link.tar", member("t", b"5"), member("a", b"5"), inner, member("a/b"
 write("gone-slash.tar", member("a/", b"5"), aside, after)
 write("directory.tar", member("t", b"5"), member("old", b"1", "t"), after)
 write("self.tar", member("t", b"5"), member("t", b"1", "t"), after)
+for number, names in enumerate((("d", "d"), ("d/", "d"), ("./d", "d/"), ("d//", "./d"))):
+    write("again-%d.tar" % number, member("p", b"5", mode=0o700, mtime=50),
+          member("p/" + names[0].lstrip("./"), b"5", mode=0o700, mtime=60),
+          member(names[0], b"5", mode=0o700, mtime=100), member("d/x", b"5", mode=0o750, mtime=70),
+          member(names[1], b"5", mode=0o500, mtime=200), member("p", b"5", mode=0o755, mtime=300))
 write("newdir.tar", member("old", b"1", "new/x"), after)

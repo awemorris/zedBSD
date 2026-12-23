@@ -285,6 +285,17 @@ done
 report "pax -p e: the owner of a directory" "owner t 0 0" \
     "$(mkdir -p owned && cd owned && "$FAILING/pax" -r -p e -f ../made/directory.tar t 2>&1)"
 
+# A directory the archive has twice, as an archive that was added to does, has
+# the metadata of the later member, however the name is written; those in it
+# have theirs before it does.
+for number in 0 1 2 3; do
+	for program in tar pax; do
+		mkdir -p "again-$number-$program"
+		report "$program: a directory twice, $number" "0 500 200 750 70 755 300 700 60" \
+		    "$(cd "again-$number-$program" && if [ "$program" = tar ]; then "$TAR" -x -p -f ../made/again-$number.tar; else "$PAX" -r -p p -f ../made/again-$number.tar; fi; echo $? $(stat -c '%a %Y' d d/x p p/d))"
+	done
+done
+
 # A size no file can have ends the archive, as there is no next member to be
 # found; an empty one is that of the header.
 damaged="tar: corrupt extended header|tar: ../made/SIZE.tar: the archive is damaged or cut short|"

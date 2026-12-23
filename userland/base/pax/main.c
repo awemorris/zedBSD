@@ -215,12 +215,14 @@ struct member_metadata {
 /*
  * A directory extracted, whose metadata waits for the end of the archive:
  * the members created in it afterwards would change its time, and a mode
- * without write permission would keep them from being created.
+ * without write permission would keep them from being created.  An entry is on
+ * the list of all of them, and on that of the names with its hash.
  */
 struct deferred_directory {
 	char *name;
 	struct member_metadata metadata;
 	struct deferred_directory *next;
+	struct deferred_directory *next_of_hash;
 };
 
 /*
@@ -293,6 +295,9 @@ static struct substitution *substitutions;
 
 /* The directories whose metadata is applied when the archive has been read. */
 static struct deferred_directory *deferred_directories;
+
+/* The same directories by the hash of the name, to find one the archive has again. */
+static struct deferred_directory *deferred_by_hash[1024];
 
 /* The umask, which a member whose mode bits are not kept is subject to. */
 static mode_t creation_mask;
@@ -3933,13 +3938,40 @@ extract_directory(
 	defer_directory(name, metadata);
 }
 
-/* Remembers a directory whose metadata is applied after the last member. */
+/*
+ * Remembers a directory whose metadata is applied after the last member.  One
+ * that the archive has again keeps its place, with the metadata it has last.
+ */
 static void
 defer_directory(
 	const char *name,
 	const struct member_metadata *metadata)
 {
 	struct deferred_directory *entry;
+	struct deferred_directory **list;
+	size_t length;
+	size_t index;
+	unsigned hash;
+	int different;
+
+	/* The name without a ./ before it or a slash after it, and the list it belongs to. */
+	name = portable_name(name);
+	length = strlen(name);
+	while (length > 1 && name[length - 1] == '/')
+		length--;
+	hash = 0;
+	for (index = 0; index < length; index++)
+		hash = hash * 31U + (unsigned char)name[index];
+	list = &deferred_by_hash[hash % 1024U];
+
+	/* A directory that is there again gets the later metadata. */
+	for (entry = *list; entry != NULL; entry = entry->next_of_hash) {
+		different = strncmp(entry->name, name, length);
+		if (different == 0 && entry->name[length] == '\0') {
+			entry->metadata = *metadata;
+			return;
+		}
+	}
 
 	/* The entry, with its own copy of the name. */
 	entry = malloc(sizeof(*entry));
@@ -3949,7 +3981,7 @@ defer_directory(
 	}
 
 	/* The name, which the archive's buffers do not keep. */
-	entry->name = strdup(name);
+	entry->name = strndup(name, length);
 	if (entry->name == NULL) {
 		free(entry);
 		warn_path("mkdir", name);
@@ -3960,6 +3992,8 @@ defer_directory(
 	entry->metadata = *metadata;
 	entry->next = deferred_directories;
 	deferred_directories = entry;
+	entry->next_of_hash = *list;
+	*list = entry;
 }
 
 /*
@@ -3976,6 +4010,9 @@ apply_deferred_directories(
 	struct stat status;
 	int is_directory;
 	int error;
+
+	/* No more members come, so none is looked for. */
+	memset(deferred_by_hash, 0, sizeof(deferred_by_hash));
 
 	/* Each directory, the last extracted first. */
 	while (deferred_directories != NULL) {
