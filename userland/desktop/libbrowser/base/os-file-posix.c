@@ -28,10 +28,10 @@
 /* The mode a file made by wb_os_file_write is created with, before the umask applies. */
 #define OS_FILE_MODE		0644
 
-/* The mode of a replacement file and of a lock file: private to the user. */
+/* The mode of a replacement file, of a lock file and of a file made by wb_os_file_create: private to the user. */
 #define OS_PRIVATE_FILE_MODE	0600
 
-/* The mode of a directory made by wb_os_make_directories: private to the user. */
+/* The mode of a directory this layer makes: private to the user. */
 #define OS_DIRECTORY_MODE	0700
 
 /* The smallest room a read of a file is offered, in bytes. */
@@ -414,6 +414,75 @@ wb_os_make_directories(
 		return error;
 
 	/* Succeeded: the directory exists. */
+	return 0;
+}
+
+/*
+ * Creates one directory whose name is not there yet.
+ */
+int
+wb_os_make_private_directory(
+	const char *path)
+{
+	int made;
+	int error;
+
+	/* Refuses a path that is NULL, empty, too long or not UTF-8. */
+	error = os_path_check(path, NULL);
+	if (error != 0)
+		return error;
+
+	/* Makes it: mkdir refuses a name that is there, a symbolic link's too. */
+	made = mkdir(path, OS_DIRECTORY_MODE);
+	if (made != 0) {
+		error = os_file_error_from_errno(errno);
+		return error;
+	}
+
+	/* Succeeded: the directory is new and the user's alone. */
+	return 0;
+}
+
+/*
+ * Creates a file that is not there yet and opens it for writing.
+ *
+ * O_EXCL with O_CREAT refuses a name that is there without following it, so
+ * the file is never one that another program chose.
+ */
+int
+wb_os_file_create(
+	const char *path,
+	FILE **file)
+{
+	FILE *stream;
+	int descriptor;
+	int error;
+
+	/* Refuses a call that names no place for the stream. */
+	if (file == NULL)
+		return EINVAL;
+	*file = NULL;
+
+	/* Refuses a path that is NULL, empty, too long or not UTF-8. */
+	error = os_path_check(path, NULL);
+	if (error != 0)
+		return error;
+
+	/* Creates the file. */
+	error = os_open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, OS_PRIVATE_FILE_MODE, &descriptor);
+	if (error != 0)
+		return error;
+
+	/* Its stream, which owns the descriptor from here on. */
+	stream = fdopen(descriptor, "wb");
+	if (stream == NULL) {
+		error = os_file_error_from_errno(errno);
+		(void)os_close(descriptor);
+		return error;
+	}
+
+	/* Succeeded: the caller writes to the new file. */
+	*file = stream;
 	return 0;
 }
 

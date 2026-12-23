@@ -812,7 +812,7 @@ kwl_screenshot_waiting(
 
 /* Nothing covers the video. */
 int
-kwl_admin_ask_showing(
+kwl_system_dialog_showing(
 	void)
 {
 	/* Not shown. */

@@ -34,6 +34,9 @@ or the standard input
 .RB ( w )
 and executes the shell; if the shell cannot be executed the child exits with status 127.
 The path of the shell is fixed.
+The child closes the streams of earlier
+.B popen
+calls that are still open in the parent.
 .PP
 .B pclose
 closes
@@ -79,10 +82,6 @@ and
 are passed through.
 .SH STANDARDS
 POSIX.1-2001.
-.SH NOTES
-The child does not close the streams of other
-.B popen
-calls that are open in the parent.
 .SH SEE ALSO
 .BR system (3),
 .BR fopen (3),

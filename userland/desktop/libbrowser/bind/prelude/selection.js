@@ -5,14 +5,14 @@
   // ---- Selection, getSelection() of Window and Document: the window's document has one selection, empty or holding one live Range (the object a
   // script gave to addRange, or one made here) and its direction; the Range's own repair keeps it right through the changes of the tree.
   // What clipboard.js asks of the selection of a document: the node its focus is in (or null), its text, and to select everything.
-  var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, all: function () { } };
+  var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, all: function () { }, rendered: null };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function') (function () {
     var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype, SAFE_RANGE = g.Range;
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
         END_OFFSET = getter(AR, 'endOffset'), COLLAPSED = getter(AR, 'collapsed');
     var SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd), RANGE_COLLAPSE = UNCURRY(R.collapse), SELECT_CONTENTS = UNCURRY(R.selectNodeContents),
-        RANGE_STRING = UNCURRY(R.toString), CREATE_RANGE = UNCURRY(g.Document.prototype.createRange), ROOT = UNCURRY(g.Node.prototype.getRootNode),
+        RANGE_STRING = UNCURRY(R.toString), COMMON_ANCESTOR = getter(R, 'commonAncestorContainer'), CREATE_RANGE = UNCURRY(g.Document.prototype.createRange), ROOT = UNCURRY(g.Node.prototype.getRootNode),
         ELEMENT_FOCUS = g.HTMLElement ? UNCURRY(g.HTMLElement.prototype.focus) : null;
     // The state of each window's document: range (null when empty), backward, and whether a selectionchange is queued.
     var states = new SAFE_WEAK_MAP();
@@ -45,6 +45,11 @@
       changed(st);
       host = range ? hostOf(backward ? START_NODE(range) : END_NODE(range)) : null;
       if (host && ELEMENT_FOCUS && st.doc.activeElement !== host) ELEMENT_FOCUS(host);
+    }
+    // The text of the range as it is rendered (inner-text.js), or '' without one.
+    function rendered(r) {
+      if (!r || COLLAPSED(r)) return '';
+      return SELECTION.rendered ? SELECTION.rendered(START_NODE(r), START_OFFSET(r), END_NODE(r), END_OFFSET(r), COMMON_ANCESTOR(r)) : RANGE_STRING(r);
     }
     // A new range collapsed at [node, offset]: setStart throws for a doctype or an offset past the node's length.
     function point(st, node, offset) {
@@ -125,7 +130,7 @@
       SELECT_CONTENTS(r, node);
       if (ROOT(node) === st.doc) set(st, r, false);
     });
-    def(Selection.prototype, 'toString', function toString() { var r = live(state(this)); return r ? RANGE_STRING(r) : ''; });
+    def(Selection.prototype, 'toString', function toString() { return rendered(live(state(this))); });
     def(g, 'Selection', Selection);
     var selections = new SAFE_WEAK_MAP();
     function selectionOf(doc) {
@@ -138,7 +143,7 @@
     def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });
     def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });
     SELECTION.focus = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return !r ? null : st.backward ? START_NODE(r) : END_NODE(r); };
-    SELECTION.text = function (doc) { var s = selectionOf(doc), r = s && live(state(s)); return r ? RANGE_STRING(r) : ''; };
+    SELECTION.text = function (doc) { var s = selectionOf(doc), r = s && live(state(s)); return rendered(r); };
     SELECTION.all = function (doc) {
       var s = selectionOf(doc), st, r, host, body = doc.body || doc.documentElement;
       if (!s || !body) return;

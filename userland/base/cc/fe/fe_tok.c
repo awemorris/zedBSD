@@ -359,6 +359,9 @@ fe_advance(
 	/* Makes sure there is a current token to drop. */
 	token = fe_peek(lexer, 0);
 
+	/* An options pragma may stand before any token and waits for the next function. */
+	fe_lexer_take_options(lexer);
+
 	/* A pragma no entry processed has no place here: says so once and marks it as handled. */
 	for (pragma = token->pragmas; pragma != NULL; pragma = pragma->next) {
 		if (pragma->claimed != 0)
@@ -1056,10 +1059,13 @@ collect_pragma(
 	struct fe_lexer *lexer,
 	const struct pp_token *begin)
 {
+	static const char *const options_names[] = {"target", "push_options", "pop_options", "reset_options"};
 	struct fe_pragma *pragma;
 	struct pp_token inner;
 	struct pp_token *copy;
 	struct zc_vec inside;
+	size_t index;
+	int different;
 	int status;
 
 	/* A token array is the inside of a pragma line, which has no start of its own. */
@@ -1098,6 +1104,18 @@ collect_pragma(
 		memcpy(copy, inside.items, inside.count * sizeof(struct pp_token));
 		pragma->tokens = copy;
 		pragma->token_count = (unsigned)inside.count;
+	}
+
+	/* GCC names the options pragmas as well as three loop pragmas. */
+	different = strcmp(begin->spelling, "GCC");
+	if (different == 0 && pragma->token_count != 0) {
+		for (index = 0;
+		     index < sizeof(options_names) / sizeof(options_names[0]);
+		     index++) {
+			different = strcmp(pragma->tokens[0].spelling, options_names[index]);
+			if (different == 0)
+				pragma->kind = FE_PRAGMA_OPTIONS;
+		}
 	}
 
 	zc_vec_free(&inside);
@@ -3192,12 +3210,37 @@ fe_skip_token(
 
 	/* Claims what no entry processed, so fe_advance has nothing to diagnose. */
 	token = fe_peek(lexer, 0);
+	fe_lexer_take_options(lexer);
 	for (pragma = token->pragmas; pragma != NULL; pragma = pragma->next) {
 		if (pragma->claimed == 0)
 			fe_pragma_claim(lexer, pragma);
 	}
 
 	fe_advance(lexer);
+}
+
+/* Claims the options pragmas of the current token and puts them in the list of those to carry out. */
+void
+fe_lexer_take_options(
+	struct fe_lexer *lexer)
+{
+	const struct fe_token *token;
+	struct fe_pragma *pragma;
+
+	/* The list keeps the order of the source. */
+	token = fe_peek(lexer, 0);
+	for (pragma = token->pragmas; pragma != NULL; pragma = pragma->next) {
+		if (pragma->kind != FE_PRAGMA_OPTIONS || pragma->claimed != 0)
+			continue;
+
+		fe_pragma_claim(lexer, pragma);
+		if (lexer->options_first == NULL)
+			lexer->options_first = pragma;
+		else
+			lexer->options_last->next_options = pragma;
+
+		lexer->options_last = pragma;
+	}
 }
 
 /*

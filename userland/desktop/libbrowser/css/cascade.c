@@ -1294,6 +1294,7 @@ static void cascade_gauge_size(const struct dom_element *element, struct css_sty
 static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static void cascade_blockify_part(struct css_style *style);
 static void cascade_inlinify(struct css_style *style);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
@@ -1364,6 +1365,7 @@ static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *no
 static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int deep_only, int *found);
 static int cascade_name_covered(const struct dom_node *node);
 static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element, int ticked);
+static void cascade_retire_contained(struct css_engine *engine, const struct dom_element *element);
 static unsigned cascade_features(struct css_engine *engine);
 static int cascade_layers_run(struct css_engine *engine, size_t number, size_t end);
 static int cascade_layers_take(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t *number);
@@ -2691,7 +2693,7 @@ css_engine_containers_retire(
 
 		/* The container it measures against now: its nearest ancestor whose kept style is one, as cascade_container finds it. */
 		ancestor = NULL;
-		for (node = kept->element->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+		for (node = dom_flat_parent(&kept->element->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 			ancestor = cascade_style_slot(engine, (struct dom_element *)node);
 			if (ancestor->element != NULL && ancestor->style->container_type != CSS_CONTAINER_NORMAL)
 				break;
@@ -3428,6 +3430,10 @@ css_engine_commit(
 				 * children that take such a value by an explicit inherit are.
 				 */
 				cascade_children_retire(engine, element, ticked, cascade_style_passes_same(cached->style, style));
+
+				/* The styles below that measure against their query container have another one, or none, whether a layout follows or not. */
+				if (cached->style->container_type != style->container_type)
+					cascade_retire_contained(engine, element);
 
 				/*
 				 * A style that differs only in its custom properties changes nothing a box is made of (they reach
@@ -6200,6 +6206,11 @@ cascade_compute(
 	 */
 	cascade_effects_color(engine, style);
 
+	/* A part of a table that floats or is out of the flow is a block, no part of the table (it goes into an anonymous cell, or stays out of the flow). */
+	if (parent != NULL && (style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE ||
+	    style->position == CSS_POSITION_FIXED))
+		cascade_blockify_part(style);
+
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
 	if (parent != NULL && (style->display == CSS_DISPLAY_TABLE_ROW || style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
 	    style->display == CSS_DISPLAY_TABLE_COLUMN)) {
@@ -6303,6 +6314,29 @@ cascade_compute(
 
 	/* Succeeded: the style is computed. */
 	return 0;
+}
+
+/*
+ * Turns the display of a part of a table into block, as that of a float or a box out of the flow is; the inline-level
+ * kinds are left to the layout, which makes such a box a block itself.
+ * https://drafts.csswg.org/css2/#dis-pos-flo
+ */
+static void
+cascade_blockify_part(
+	struct css_style *style)
+{
+	/* The kinds only a table, a row group or a row holds. */
+	switch (style->display) {
+	case CSS_DISPLAY_TABLE_ROW_GROUP:
+	case CSS_DISPLAY_TABLE_ROW:
+	case CSS_DISPLAY_TABLE_CELL:
+	case CSS_DISPLAY_TABLE_CAPTION:
+	case CSS_DISPLAY_TABLE_COLUMN:
+		style->display = CSS_DISPLAY_BLOCK;
+		break;
+	default:
+		break;
+	}
 }
 
 /* Turns a block-level display into the inline-level one of its kind (CSS Display 3; the parts of a table stay as they are). */
@@ -7289,7 +7323,7 @@ cascade_collect(
 		return 0;
 
 	/* They come after every sheet's rules. */
-	error = cascade_add_declarations(matches, parsed, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, 0, (uint64_t)engine->sheets.count << 44,
+	error = cascade_add_declarations(matches, parsed, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, (int)CASCADE_LAYER_ATTRIBUTE, (uint64_t)engine->sheets.count << 44,
 	    engine->shadow_scopes ? cascade_tree_scope(element) : NULL);
 	if (engine->work.times != NULL)
 		engine->work.times->inline_ns += cascade_clock(engine) - mark;
@@ -9396,6 +9430,10 @@ cascade_add_declarations(
 		match.layer = layer != 0 ? (uint32_t)layer : 0x40000000U;
 		if (declarations[index].important)
 			match.layer = layer != 0 ? 0x40000000U - (uint32_t)layer : 0U;
+
+		/* The style attribute is above every layer, whatever the importance. */
+		if (layer == (int)CASCADE_LAYER_ATTRIBUTE)
+			match.layer = CASCADE_LAYER_ATTRIBUTE;
 
 		/* A hint is below all the page's rules, those of the inner trees too. */
 		if (layer == CASCADE_LAYER_HINT) {
@@ -12216,7 +12254,7 @@ cascade_kept_length(
 /*
  * Finds the size the container-relative units of the element being styled
  * are measured against: the content box of its nearest
- * ancestor whose style (kept by the engine) makes it a query container, as
+ * flat tree ancestor whose style (kept by the engine) makes it a query container, as
  * the page's lookup knows it; the height only for a container of both
  * sizes.  Without a container, or its size, the viewport's (a container
  * the lookup does not know is counted as missed).
@@ -12251,8 +12289,8 @@ cascade_container(
 	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return;
 
-	/* The element's ancestors, nearest first. */
-	for (node = engine->work.current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+	/* The element's ancestors in the flat tree (the host above a shadow tree, the slot above what it shows), nearest first. */
+	for (node = dom_flat_parent(&engine->work.current->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
@@ -12315,7 +12353,7 @@ cascade_container(
 
 /*
  * Tells whether the @container conditions of a rule hold for the element being styled: they test the size of
- * its nearest query container (the width only for a container of the inline size), and fail without one.
+ * its nearest query container in the flat tree (the width only for a container of the inline size), and fail without one.
  */
 static int
 cascade_container_holds(
@@ -12340,7 +12378,7 @@ cascade_container_holds(
 	}
 	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return 0;
-	for (node = engine->work.current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+	for (node = dom_flat_parent(&engine->work.current->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
@@ -27534,6 +27572,31 @@ cascade_style_passes_color(
 	mixed.paint_color = kept->paint_color;
 	same = cascade_style_passes_same(kept, &mixed);
 	return same;
+}
+
+/* Retires the kept styles that met a query container, or looked for one, of the elements below an element in the flat tree. */
+static void
+cascade_retire_contained(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	struct cascade_cached *kept;
+	size_t index;
+
+	/* Looks at each kept style that depends on a container (a stale one is computed again anyway). */
+	for (index = 0; index < engine->style_capacity; index++) {
+		kept = &engine->style_table[index];
+		if (kept->element == NULL || !kept->contained || kept->stale)
+			continue;
+
+		/* Climbs from its element to the one given. */
+		node = dom_flat_parent(&kept->element->node);
+		while (node != NULL && node != &element->node)
+			node = dom_flat_parent(node);
+		if (node != NULL)
+			cascade_style_retire(engine, kept->element, 0, 0);
+	}
 }
 
 /*

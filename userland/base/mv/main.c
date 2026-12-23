@@ -96,6 +96,7 @@ static int move_into(const struct mv_options *options, const char *source, const
 static int move_operand(const struct mv_options *options, const char *source, const char *destination);
 static int confirm_replace(const struct mv_options *options, const char *destination);
 static int rename_source(const struct mv_options *options, const char *source, const char *destination);
+static int check_link_source(const char *source);
 static int move_across(const char *source, const char *destination, const struct stat *from);
 static int clear_destination(const char *source, const char *destination, const struct stat *from);
 static int remove_tree(const char *path);
@@ -423,7 +424,14 @@ move_operand(
 		return -1;
 	}
 
-	/* The destination is on another file system. */
+	/* On another file system, a link with a slash after it is refused as rename refuses it. */
+	status = check_link_source(source);
+	if (status != 0) {
+		fprintf(stderr, "mv: cannot move '%s' to '%s': %s\n", source, destination, strerror(errno));
+		return -1;
+	}
+
+	/* Copies the source there and removes it. */
 	status = move_across(source, destination, &from);
 	if (status != 0)
 		return -1;
@@ -495,6 +503,59 @@ rename_source(
 		return -1;
 
 	/* Succeeded: the source has its new name. */
+	return 0;
+}
+
+/*
+ * Refuses a source that is a symbolic link with a slash after its name.
+ *
+ * The slash makes every call follow the link, lstat among them, so removing
+ * the source after the copy would empty the directory the link leads to and
+ * leave the link.  Returns 0 when the source may be copied and removed, and
+ * -1 with errno set when it may not.
+ */
+static int
+check_link_source(
+	const char *source)
+{
+	char name[PATH_MAX + 1];
+	struct stat status_of_name;
+	size_t length;
+	int status;
+	int symbolic;
+
+	/* Finds the end of the name without its slashes, keeping one for the root. */
+	length = strlen(source);
+	while (length > 1 && source[length - 1] == '/')
+		length--;
+
+	/* A name with no slash after it is not followed. */
+	if (source[length] == '\0')
+		return 0;
+
+	/* Refuses a name longer than any pathname. */
+	if (length >= sizeof(name)) {
+		errno = ENAMETOOLONG;
+		return -1;
+	}
+
+	/* Copies the name without the slashes. */
+	memcpy(name, source, length);
+	name[length] = '\0';
+
+	/* Learns what the name itself is. */
+	status = lstat(name, &status_of_name);
+	if (status != 0)
+		return -1;
+
+	/* A link is not the directory the slash asks for. */
+	symbolic = S_ISLNK(status_of_name.st_mode);
+	if (symbolic) {
+		errno = ENOTDIR;
+		return -1;
+	}
+
+	/* Succeeded: the source is the directory it looks like. */
 	return 0;
 }
 

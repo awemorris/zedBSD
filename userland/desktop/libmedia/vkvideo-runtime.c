@@ -86,6 +86,7 @@ struct vkvideo_flight {
 	uint32_t slot;
 	uint32_t crop_x;
 	uint32_t crop_y;
+	int64_t time_us;
 	struct media_picture *output;
 	VkBuffer buffer;
 	VkDeviceMemory buffer_memory;
@@ -118,6 +119,7 @@ struct vkvideo_stats {
 	uint64_t window_start;
 	uint32_t lines;
 	uint32_t pictures;
+	uint32_t unseen;
 	uint64_t submit_ns;
 	uint64_t wait_ns;
 	uint64_t copy_ns;
@@ -266,6 +268,8 @@ struct vkvideo_runtime {
 	struct vkvideo_result results[VKVIDEO_RESULTS];
 	int failed;
 	struct vkvideo_stats stats;
+	/* Pictures read back whose time is before this are not copied out (INT64_MIN: every one is). */
+	int64_t unseen_before_us;
 };
 
 /* Entry-point names and destination offsets are immutable dispatch metadata for the process. */
@@ -500,6 +504,7 @@ vkvideo_runtime_make(
 	video = calloc(1U, sizeof(*video));
 	if (video == NULL)
 		return ENOMEM;
+	video->unseen_before_us = INT64_MIN;
 	video->codec = shape->codec;
 	video->level = shape->level;
 	video->extent.width = shape->width;
@@ -557,6 +562,22 @@ media_vkvideo_runtime_reset(
 {
 	/* Logical references are separately emptied by the H.264 backend before the next submission. */
 	video->reset = 1;
+
+	/* A seek forgets which pictures no one is to see. */
+	video->unseen_before_us = INT64_MIN;
+}
+
+/*
+ * Sets the time before which pictures read back are not copied out, since
+ * no one is to see them (INT64_MIN: every picture is copied).
+ */
+void
+media_vkvideo_runtime_unseen(
+	struct vkvideo_runtime *video,
+	int64_t before_us)
+{
+	/* The pictures completed from now on are judged by it. */
+	video->unseen_before_us = before_us;
 }
 
 /*
@@ -707,6 +728,7 @@ media_vkvideo_runtime_submit(
 	const struct h264_stream *stream,
 	const struct h264_picture *picture,
 	const struct h264_dpb_plan *plan,
+	int64_t time_us,
 	struct media_picture *output,
 	uint32_t *ticket)
 {
@@ -733,6 +755,7 @@ media_vkvideo_runtime_submit(
 	job.height = (sps->pic_height_in_map_units_minus1 + 1U) * 16U;
 	job.crop_x = sps->frame_crop_left_offset * 2U;
 	job.crop_y = sps->frame_crop_top_offset * 2U;
+	job.time_us = time_us;
 	return vkvideo_submit(video, &job, output, ticket);
 }
 
@@ -855,6 +878,7 @@ vkvideo_submit(
 	/* The crop of the sequence, for the copy into the CPU picture. */
 	flight->crop_x = job->crop_x;
 	flight->crop_y = job->crop_y;
+	flight->time_us = job->time_us;
 	flight->output = output;
 
 	/* The decode's command buffer. */
@@ -923,7 +947,8 @@ vkvideo_submit(
 /*
  * Completes a submitted picture and the ones before it: the cropped
  * picture is in its CPU picture.  Returns 0, EBADMSG for a failed decode
- * (no picture), or the error that ended it.
+ * (no picture), ECANCELED for a picture that was not copied out (no one was
+ * to see it, or it was discarded), or the error that ended it.
  */
 int
 media_vkvideo_runtime_finish(
@@ -2704,7 +2729,8 @@ vkvideo_submit_readback(
  * Completes one picture in flight: its readback is submitted if it was not
  * (with one more picture's behind it, so the next readback runs while
  * this picture is copied), its fence waited for and its status read, then
- * the cropped picture is copied out unless discard.  The result is kept
+ * the cropped picture is copied out unless discard or no one is to see it
+ * (its time is before unseen_before_us; ECANCELED).  The result is kept
  * for media_vkvideo_runtime_finish; a failure to wait ends the runtime.
  */
 static int
@@ -2719,6 +2745,7 @@ vkvideo_complete(
 	uint64_t waited;
 	int32_t status;
 	int outcome;
+	int unseen;
 	int error;
 
 	/* The readbacks are submitted in order: every older decoding picture's, then this one's. */
@@ -2777,7 +2804,12 @@ vkvideo_complete(
 	/* A status failure is an actual decode error; no unverified pixels are exposed (ws236). */
 	if (outcome == 0 && status != VK_QUERY_RESULT_STATUS_COMPLETE_KHR)
 		outcome = EBADMSG;
-	if (outcome == 0 && !discard && !video->gpu && !flight->readback_coherent)
+
+	/* A decoded picture the CPU is to hold that is too old to be seen keeps its pixels where they are. */
+	unseen = 0;
+	if (outcome == 0 && !discard && !video->gpu && flight->time_us < video->unseen_before_us)
+		unseen = 1;
+	if (outcome == 0 && !discard && !unseen && !video->gpu && !flight->readback_coherent)
 		outcome = vkvideo_mapped_range(video, flight->readback_memory, 1);
 
 	/*
@@ -2785,13 +2817,19 @@ vkvideo_complete(
 	 * visibility, timed for the cost line; a picture the GPU holds is in
 	 * its image already.
 	 */
-	if (outcome == 0 && !discard) {
+	if (outcome == 0 && !discard && !unseen) {
 		if (!video->gpu)
 			vkvideo_copy_output(video, flight);
 		video->stats.pictures++;
 		started = vkvideo_now_ns();
 		video->stats.copy_ns += started - waited;
 		vkvideo_report(video, started);
+	}
+
+	/* A picture not copied out is counted, and its result says so. */
+	if (unseen) {
+		video->stats.unseen++;
+		outcome = ECANCELED;
 	}
 
 	/* The result waits for its question; a discarded picture has none. */
@@ -3192,8 +3230,8 @@ vkvideo_now_ns(
 /*
  * Logs the cost line when VKVIDEO_STATS_NS have passed since the window
  * opened (the first VKVIDEO_STATS_LINES windows), and opens the next: the
- * pictures copied out, and the average submit, fence wait and copy in
- * microseconds.
+ * pictures copied out and those not, and in microseconds the average submit
+ * and fence wait of both and the average copy of those copied out.
  */
 static void
 vkvideo_report(
@@ -3202,6 +3240,7 @@ vkvideo_report(
 {
 	struct vkvideo_stats *stats;
 	uint32_t pictures;
+	uint32_t completed;
 
 	/* The first picture opens the first window. */
 	stats = &video->stats;
@@ -3214,20 +3253,22 @@ vkvideo_report(
 	if (now - stats->window_start < VKVIDEO_STATS_NS)
 		return;
 
-	/* The averages, while the runtime's lines last. */
+	/* The averages, while the runtime's lines last: a picture not copied out was submitted and waited for all the same. */
 	pictures = stats->pictures;
+	completed = pictures + stats->unseen;
 	if (pictures != 0U && stats->lines < VKVIDEO_STATS_LINES) {
 		stats->lines++;
-		media_log("Vulkan Video: %u pictures in %llu ms, %u in flight; avg_us submit %llu wait %llu copy %llu",
-		    (unsigned)pictures, (unsigned long long)((now - stats->window_start) / 1000000ULL), (unsigned)video->flights,
-		    (unsigned long long)(stats->submit_ns / pictures / 1000ULL),
-		    (unsigned long long)(stats->wait_ns / pictures / 1000ULL),
+		media_log("Vulkan Video: %u pictures (and %u not copied) in %llu ms, %u in flight; avg_us submit %llu wait %llu copy %llu",
+		    (unsigned)pictures, (unsigned)stats->unseen, (unsigned long long)((now - stats->window_start) / 1000000ULL), (unsigned)video->flights,
+		    (unsigned long long)(stats->submit_ns / completed / 1000ULL),
+		    (unsigned long long)(stats->wait_ns / completed / 1000ULL),
 		    (unsigned long long)(stats->copy_ns / pictures / 1000ULL));
 	}
 
 	/* The next window starts empty. */
 	stats->window_start = now;
 	stats->pictures = 0U;
+	stats->unseen = 0U;
 	stats->submit_ns = 0U;
 	stats->wait_ns = 0U;
 	stats->copy_ns = 0U;

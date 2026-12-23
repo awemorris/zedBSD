@@ -614,32 +614,31 @@ test_comdat(void)
 	release_object(objects[1]);
 }
 
-/* Makes the undefined symbol name, which the assembler made as the signature of a group, a local symbol of the group section itself. */
+/* Checks that the symbol name, which is nothing but the signature of a group, is a local symbol of the section of that group. */
 static void
-make_signature_local(
-	struct zc_obj *object,
+check_signature_local(
+	const struct zc_obj *object,
 	const char *name)
 {
 	const struct zc_obj_section *section;
-	struct zc_obj_symbol *symbol;
+	const struct zc_obj_symbol *symbol;
 	uint32_t signature;
-	uint32_t index;
 
-	/* The symbol, and the group it signs. */
+	/* The symbol. */
 	signature = zc_obj_find_symbol(object, name);
 	CHECK(signature != ZC_OBJ_NONE);
 	if (signature == ZC_OBJ_NONE)
 		return;
 	symbol = zc_obj_symbol_at(object, signature);
-	CHECK_U64(symbol->section, ZC_OBJ_UNDEF);
-	for (index = 1; index < object->sections.count; index++) {
-		section = zc_obj_section_at(object, index);
-		if (section->type == ZC_SHT_GROUP && section->info == signature) {
-			symbol->binding = ZC_STB_LOCAL;
-			symbol->section = index;
-		}
-	}
 	CHECK_U64(symbol->binding, ZC_STB_LOCAL);
+
+	/* Its section, which is the group it signs. */
+	CHECK(symbol->section != ZC_OBJ_UNDEF && symbol->section < object->sections.count);
+	if (symbol->section == ZC_OBJ_UNDEF || symbol->section >= object->sections.count)
+		return;
+	section = zc_obj_section_at(object, symbol->section);
+	CHECK_U64(section->type, ZC_SHT_GROUP);
+	CHECK_U64(section->info, signature);
 }
 
 /* Checks that an object has exactly count groups, that each is signed by a local symbol of its own section, and that a group signed name holds the one section member, whose first byte is value. */
@@ -713,16 +712,16 @@ test_local_signature(void)
 					  "\t.section .debug_both,\"G\",@progbits,wm.both,comdat\n\t.byte 1\n"
 					  "\t.section .debug_first,\"G\",@progbits,wm.first,comdat\n\t.byte 2\n"
 					  "\t.section .note.both,\"G\",@progbits,note.both,comdat\n\t.byte 3\n");
-		make_signature_local(objects[0], "wm.both");
-		make_signature_local(objects[0], "wm.first");
-		make_signature_local(objects[0], "note.both");
+		check_signature_local(objects[0], "wm.both");
+		check_signature_local(objects[0], "wm.first");
+		check_signature_local(objects[0], "note.both");
 		objects[1] = assemble_for(target,
 					  "\t.section .debug_second,\"G\",@progbits,wm.second,comdat\n\t.byte 4\n"
 					  "\t.section .debug_both,\"G\",@progbits,wm.both,comdat\n\t.byte 5\n"
 					  "\t.section .note.both,\"G\",@progbits,note.both,comdat\n\t.byte 6\n");
-		make_signature_local(objects[1], "wm.second");
-		make_signature_local(objects[1], "wm.both");
-		make_signature_local(objects[1], "note.both");
+		check_signature_local(objects[1], "wm.second");
+		check_signature_local(objects[1], "wm.both");
+		check_signature_local(objects[1], "note.both");
 
 		/* Joined, there are four groups; the ones that both have are the first object's. */
 		status = link_relocatable_for(target, objects, 2, message, sizeof(message));

@@ -95,8 +95,11 @@
  * driver knows how far the next instruction can put the cold paths from their
  * branches.  A template that writes more fails the unit (EINVAL).
  */
-#define VM_JIT_BL_INSN_MAX	128U
+#define VM_JIT_BL_INSN_MAX	512U
 #define VM_JIT_BL_SLOW_MAX	16U
+
+/* No place is to note that a number's template gave a double. */
+#define VM_JIT_NO_FB		UINT32_MAX
 
 /*
  * The entry of a unit's machine code: enters at target, an instruction's
@@ -168,10 +171,21 @@ vm_masm_label vm_jit_bl_slow(struct vm_jit_bl *bl, uint32_t pc);
 vm_masm_label vm_jit_bl_exit_ret(struct vm_jit_bl *bl);
 uint32_t vm_jit_bl_const(struct vm_jit_bl *bl, uint64_t value);
 void vm_jit_bl_set_pc(struct vm_jit_bl *bl, uint32_t pc);
+void vm_jit_bl_load(struct vm_jit_bl *bl, enum vm_masm_reg dst, uint32_t index);
+void vm_jit_bl_store(struct vm_jit_bl *bl, enum vm_masm_reg src, uint32_t index);
 void vm_jit_bl_box_int32(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_reg src);
+void vm_jit_bl_box_double(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_freg src);
+void vm_jit_bl_unbox_double(struct vm_jit_bl *bl, enum vm_masm_freg dst, enum vm_masm_reg value, enum vm_masm_reg scratch);
 void vm_jit_bl_is_cell(struct vm_jit_bl *bl, enum vm_masm_reg value, enum vm_masm_reg scratch, vm_masm_label not_cell);
 
 /* The templates of moves, constants, jumps and loop heads (baseline-control.c). */
 int vm_jit_bl_control(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+
+/* The templates of numbers, comparisons and a value's truth (baseline-number.c). */
+int vm_jit_bl_number(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+void vm_jit_bl_truth(struct vm_jit_bl *bl, vm_masm_label is_true, vm_masm_label is_false);
+
+/* The end of ADD's template, for operands that are not both numbers (baseline-element.c). */
+void vm_jit_bl_add_other(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, vm_masm_label slow);
 
 #endif
