@@ -31,6 +31,7 @@
 #define PARSER_ARENA_BLOCK	(64U * 1024U)
 
 static struct js_node *parser_program(struct js_parser *parser);
+static void parser_fail_deep(struct js_parser *parser);
 static int parser_run(const uint16_t *source, size_t length, unsigned how, uint32_t line, uint32_t column, struct js_program *program, struct js_syntax_error *error);
 static int parser_run_lazy(const uint16_t *units, size_t length, uint32_t origin, uint32_t line, uint32_t column, uint32_t state, struct js_program *program, struct js_syntax_error *error);
 static struct js_node *parser_lazy_nameless(struct js_parser *parser, uint32_t line, uint32_t column);
@@ -114,6 +115,7 @@ parser_run(
 	/* Its arena and error, and whether the source is a module. */
 	parser->arena = &program->arena;
 	parser->error = error;
+	parser->stack_start = PORTABLE_FRAME_ADDRESS();
 	program->scoped = (how & JS_PARSE_SCOPED) != 0U;
 	program->browser = (how & JS_PARSE_NO_SOURCE) != 0U;
 	program->builtin = program->browser && (how & JS_PARSE_BUILTIN) != 0U;
@@ -264,6 +266,7 @@ parser_run_lazy(
 	}
 	parser->arena = &program->arena;
 	parser->error = error;
+	parser->stack_start = PORTABLE_FRAME_ADDRESS();
 
 	/* The context the function was parsed in, and the lexer at its first unit. */
 	js_context_restore(parser, state);
@@ -726,10 +729,29 @@ void
 js_enter(
 	struct js_parser *parser)
 {
-	/* The limit. */
+	/* The limit by count. */
 	parser->depth++;
 	if (parser->depth > PARSER_DEPTH_MAX)
-		js_fail(parser, "the source nests too deeply");
+		parser_fail_deep(parser);
+
+	/* The limit by the stack used, which a level may take much of. */
+	js_check_stack(parser);
+}
+
+/*
+ * Fails the parse when it has used the C stack it may use: for the
+ * recursions that are not counted as nesting (a row of prefix operators).
+ */
+void
+js_check_stack(
+	struct js_parser *parser)
+{
+	int deep;
+
+	/* Measures from where the parse started. */
+	deep = js_stack_is_deep(parser->stack_start);
+	if (deep)
+		parser_fail_deep(parser);
 }
 
 /*
@@ -741,6 +763,36 @@ js_leave(
 {
 	/* One level out. */
 	parser->depth--;
+}
+
+/*
+ * Reports the kind of error (VM_ERROR_*) a source that does not compile is
+ * for the script.
+ */
+int
+js_syntax_error_kind(
+	const struct js_syntax_error *error)
+{
+	/* What is not supported yet is no fault of the source. */
+	if (error->unsupported)
+		return VM_ERROR_PLAIN;
+
+	/* Too deep a nesting is a stack overflow. */
+	if (error->too_deep)
+		return VM_ERROR_RANGE;
+
+	/* Anything else is wrong syntax. */
+	return VM_ERROR_SYNTAX;
+}
+
+/* Fails the parse of a source that nests too deeply. */
+static void
+parser_fail_deep(
+	struct js_parser *parser)
+{
+	/* The mark makes it a RangeError for the script rather than a SyntaxError. */
+	parser->error->too_deep = 1;
+	js_fail(parser, JS_TOO_DEEP_MESSAGE);
 }
 
 /* Parses the program: its directives (a "use strict" makes it strict), then its statements to the end. */
