@@ -61,6 +61,7 @@
 #include "rotate.h"
 #include "scale.h"
 #include "title-tap.h"
+#include "overlay-state.h"
 #include "cursor-box.h"
 #include "lane.h"
 #include "input-thread.h"
@@ -607,7 +608,17 @@ struct kwl_object {
 	 * or a commit was refused): it is composed from then on, rather than
 	 * tried again every frame and switched between the two (overlay.c).
 	 */
-	unsigned overlay_refused;
+	/*
+	 * The video overlay (overlay.c): what is remembered of this surface,
+	 * its name for the choice of the video (0 until it was looked at), and
+	 * its new pictures, counted per second.
+	 */
+	struct kwl_overlay_memory overlay_memory;
+	uint32_t overlay_serial;
+	uint32_t overlay_pictures;
+	uint32_t overlay_rate_count;
+	uint32_t overlay_rate;
+	uint64_t overlay_rate_ms;
 	/* The OS module retains buffer descriptors or protocol params until final object retirement. */
 	void *gpu_private;
 	/* A gone client's buffer waiting in the server's retiring list (objects.c, BUG-239): the next one. */
@@ -1380,6 +1391,15 @@ enum kwl_gpu_state {
 	KWL_GPU_LOST_PENDING,
 	KWL_GPU_RELEASED,
 	KWL_GPU_PROBING
+};
+
+/* What the overlay's log says of a video: its name, its surface's id, and where it would be shown. */
+struct kwl_overlay_subject {
+	uint32_t serial;
+	uint32_t id;
+	uint32_t below;
+	struct kwl_overlay_box src;
+	struct kwl_overlay_box dst;
 };
 
 /*
@@ -2541,7 +2561,7 @@ struct kwl_server {
 	 */
 	unsigned schedule_left;
 	/* Hardware NV12 overlay plane routing state (overlay.c). */
-#define KWL_OVERLAY_WAIT_MAX 8U
+#define KWL_OVERLAY_WAIT_MAX 16U
 	unsigned overlay_caps_valid;
 	unsigned overlay_supported;
 	uint32_t overlay_formats;
@@ -2578,7 +2598,7 @@ struct kwl_server {
 	 * the overlay off by itself (kwl_overlay_lost), zero for none: that
 	 * buffer is composed rather than shown on the overlay again, so a
 	 * paused video stays on screen; the next buffer goes to the overlay as
-	 * usual.  Not the refusal's latch (overlay_refused).
+	 * usual.  Not a refusal's wait.
 	 */
 	uint64_t overlay_lost_handle;
 
@@ -2586,8 +2606,8 @@ struct kwl_server {
 	 * What the clients were last told the overlay can show
 	 * (kl_gpu_buffer_v1.overlay_caps), valid once told: a client offers
 	 * its video for the overlay, and cuts a hole for it, only while told
-	 * an NV12 overlay.  A client with a surface refused the overlay is told
-	 * nothing can be shown, as the surface is composed from then on.
+	 * an NV12 overlay.  It tells the output's capability alone; a surface
+	 * the output refused is composed for a while without telling.
 	 */
 	unsigned overlay_told_valid;
 	struct kl_backend_gpu_overlay_caps overlay_told;
@@ -2615,6 +2635,38 @@ struct kwl_server {
 
 	/* When a buffer the plane still reads was first waited for, or one last came back. */
 	uint64_t overlay_waiting_since_ms;
+
+	/*
+	 * Which video takes the plane and when (overlay-state.c): the machine
+	 * and the choice between videos, the last name given to a surface, the
+	 * output's generation (part of a video's key) and whether the output's
+	 * capability is to be asked again.
+	 */
+	struct kwl_overlay_machine overlay_machine;
+	struct kwl_overlay_choice overlay_choice;
+	uint32_t overlay_serial_last;
+	uint64_t overlay_output_generation;
+	unsigned overlay_caps_ask;
+
+	/*
+	 * The job whose answer makes ENTERING into PLANE (0: none yet), and the
+	 * video whose shown states the last jobs carry with the number of the
+	 * first of them: a refusal answered before it is another video's.
+	 */
+	uint64_t overlay_enter_number;
+	uint32_t overlay_shown_surface;
+	uint64_t overlay_shown_number;
+
+	/* The chosen video's pictures seen at the last pass. */
+	uint32_t overlay_seen_surface;
+	uint32_t overlay_seen_pictures;
+
+	/* What the log says of the chosen video and of the watched one, and its limit per second. */
+	struct kwl_overlay_subject overlay_subject;
+	struct kwl_overlay_subject overlay_watched;
+	uint64_t overlay_log_second_ms;
+	unsigned overlay_log_lines;
+	unsigned overlay_log_skipped;
 };
 
 /*
@@ -2815,7 +2867,7 @@ struct kwl_frame_slot;
 void kwl_overlay_frame_take(struct kwl_server *server, struct kwl_frame_slot *slot);
 void kwl_overlay_frame_done(struct kwl_server *server, struct kwl_frame_slot *slot, int result);
 void kwl_overlay_frame_shown(struct kwl_server *server, uint64_t number, unsigned judged);
-void kwl_overlay_replaced(struct kwl_server *server, const struct kwl_object *surface, const struct kwl_object *previous);
+void kwl_overlay_replaced(struct kwl_server *server, struct kwl_object *surface, const struct kwl_object *previous);
 void kwl_overlay_lost(struct kwl_server *server);
 void kwl_overlay_caps_bind(struct kwl_server *server, struct kwl_object *factory);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
