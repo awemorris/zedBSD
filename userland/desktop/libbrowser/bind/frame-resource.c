@@ -461,6 +461,7 @@ bind_frame_install(
 		host.context = parent->host.context;
 		host.console = parent->host.console;
 		host.node_box = parent->host.node_box;
+		host.node_scroll_box = parent->host.node_scroll_box;
 		host.intersections = parent->host.intersections;
 		host.frames_note = parent->host.frames_note;
 		host.node_rects = parent->host.node_rects;

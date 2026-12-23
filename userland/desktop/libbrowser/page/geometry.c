@@ -115,15 +115,16 @@ struct geometry_paint_run {
 	layout_unit y1;
 };
 
-static int geometry_tree_box(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
-static int geometry_tree_box_layout(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
+static int geometry_node_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
+static int geometry_tree_box(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box, int scroll);
+static int geometry_tree_box_layout(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box, int scroll);
 static struct dom_node *geometry_list_select(struct dom_node *node);
 static int geometry_list_row(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *select, struct dom_node *node, struct bind_box *box);
 static double geometry_page_zoom(const struct page *page);
 static double geometry_box_zoom(const struct layout_box *box);
 static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
 static void geometry_margins_scale(const struct bind_margins *margins, double zoom, struct bind_margins *out);
-static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box);
+static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct layout_tree *tree, int *width, int *height, double *zoom);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
 static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
@@ -214,13 +215,13 @@ page_pseudo_box(
 		return 0;
 	for (child = first->first_child; child != NULL; child = child->next) {
 		if (child->pseudo == pseudo && child->kind == LAYOUT_BLOCK)
-			return geometry_tree_box(&page->layout, child, node, box);
+			return geometry_tree_box(&page->layout, child, node, box, 0);
 	}
 	return 0;
 }
 
 /*
- * Finds a node's current geometry for bind_host.node_box.
+ * Finds a node's current geometry for bind_host.node_box, without what a block scrolls over.
  * Refreshes changed layout and reports whether the node has a box.
  */
 int
@@ -229,19 +230,38 @@ page_node_box(
 	struct dom_node *node,
 	struct bind_box *box)
 {
-	struct page *page;
+	return geometry_node_box(context, node, box, 0);
+}
+
+/* The same with what a block scrolls over (bind_host.node_scroll_box), which walks the boxes inside it. */
+int
+page_node_scroll_box(
+	void *context,
+	struct dom_node *node,
+	struct bind_box *box)
+{
+	return geometry_node_box(context, node, box, 1);
+}
+
+/* Finds a node's current geometry, with what a block scrolls over when scroll is nonzero. */
+static int
+geometry_node_box(
+	struct page *page,
+	struct dom_node *node,
+	struct bind_box *box,
+	int scroll)
+{
 	const struct layout_box *first;
 	struct dom_node *select;
 	int laid_out;
 	int found;
 
 	/* The Page owns fonts and primary layout resources for this synchronous query. */
-	page = context;
 	memset(box, 0, sizeof(*box));
 
 	/* Foreign nodes use their own active child cascade and actual content viewport. */
 	if (node->document != page->document) {
-		found = geometry_child_box(page, node, box);
+		found = geometry_child_box(page, node, box, scroll);
 		if (!found)
 			return 0;
 
@@ -273,7 +293,7 @@ page_node_box(
 		box->no_generated_box = 1;
 
 	/* Copies any ordinary bounds separately from the no-box proof. */
-	found = geometry_tree_box(&page->layout, first, node, box);
+	found = geometry_tree_box(&page->layout, first, node, box, scroll);
 	if (!found)
 		return 0;
 
@@ -1818,7 +1838,7 @@ page_user_scroll_range(
 	if (!list && (first->kind != LAYOUT_BLOCK || !layout_clips(first)))
 		return 0;
 	memset(&box, 0, sizeof(box));
-	if (!geometry_tree_box_layout(tree, first, (struct dom_node *)&element->node, &box) || !box.scrolls)
+	if (!geometry_tree_box_layout(tree, first, (struct dom_node *)&element->node, &box, 1) || !box.scrolls)
 		return 0;
 	zoom = geometry_box_zoom(first);
 	range_x = box.scroll_width - (box.width - box.border_left - box.border_right);
@@ -2035,12 +2055,13 @@ geometry_tree_box(
 	const struct layout_tree *tree,
 	const struct layout_box *first,
 	struct dom_node *node,
-	struct bind_box *box)
+	struct bind_box *box,
+	int scroll)
 {
 	double zoom;
 	unsigned index;
 
-	if (!geometry_tree_box_layout(tree, first, node, box))
+	if (!geometry_tree_box_layout(tree, first, node, box, scroll))
 		return 0;
 	zoom = geometry_box_zoom(first);
 	box->device_zoom = (double)first->style->zoom_eff;
@@ -2076,14 +2097,15 @@ geometry_tree_box(
 
 /*
  * Reports a node's box in the pixels of the layout of tree: the same border and content geometry from the page's own tree or
- * a child's.
+ * a child's.  What a block scrolls over walks the boxes inside it: it is measured only when scroll is nonzero.
  */
 static int
 geometry_tree_box_layout(
 	const struct layout_tree *tree,
 	const struct layout_box *first,
 	struct dom_node *node,
-	struct bind_box *box)
+	struct bind_box *box,
+	int scroll)
 {
 	struct layout_rect rect;
 	const struct layout_box *up;
@@ -2203,7 +2225,8 @@ geometry_tree_box_layout(
 
 	/* What a block scrolls over. */
 	if (first != NULL && block && first->kind == LAYOUT_BLOCK) {
-		geometry_scroll_size(first, box);
+		if (scroll)
+			geometry_scroll_size(first, box);
 		box->scrolls = first->parent != NULL && (first->style->overflow_x == CSS_OVERFLOW_HIDDEN ||
 		    first->style->overflow_x == CSS_OVERFLOW_SCROLL || first->style->overflow_x == CSS_OVERFLOW_AUTO ||
 		    first->style->overflow_y == CSS_OVERFLOW_HIDDEN || first->style->overflow_y == CSS_OVERFLOW_SCROLL ||
@@ -2297,7 +2320,7 @@ geometry_list_row(
 		return 0;
 
 	/* What it shares with the select: the zoom, the writing mode, the transforms and being fixed to the viewport. */
-	if (!geometry_tree_box(tree, first, select, &held))
+	if (!geometry_tree_box(tree, first, select, &held, 0))
 		return 0;
 	memset(box, 0, sizeof(*box));
 	box->zoom = held.zoom;
@@ -2670,7 +2693,8 @@ static int
 geometry_child_box(
 	struct page *page,
 	struct dom_node *node,
-	struct bind_box *box)
+	struct bind_box *box,
+	int scroll)
 {
 	struct bind_window *window;
 	struct dom_document *document;
@@ -2761,7 +2785,7 @@ geometry_child_box(
 			box->no_generated_box = 1;
 
 		/* Copies available bounds without changing the ordinary found contract. */
-		found = geometry_tree_box(&tree, first, node, box);
+		found = geometry_tree_box(&tree, first, node, box, scroll);
 		layout_release(&tree);
 	}
 

@@ -101,6 +101,8 @@ struct geometry_rect_member {
 static int geometry_measure(struct vm_realm *realm, vm_value this_value, int part, vm_value *result);
 static int geometry_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int geometry_box(struct bind_window *window, struct dom_element *element, struct bind_box *box);
+static int geometry_scroll_box(struct bind_window *window, struct dom_element *element, struct bind_box *box);
+static int geometry_box_with(struct bind_window *window, struct dom_element *element, struct bind_box *box, int scroll);
 static int geometry_line_rects(struct bind_window *window, struct dom_element *element, struct bind_rect *local, size_t room, struct bind_rect **parts, size_t *lines);
 static void geometry_rects_union(const struct bind_rect *parts, size_t lines, struct bind_rect *rect);
 static int geometry_target(struct bind_window *window, struct dom_element *anchor, const double *part, struct bind_box *box);
@@ -1341,7 +1343,7 @@ geometry_reveal(
 				escape = port.out_of_flow;
 			if (skip || walk->parent == &window->document->node || (walk->parent != NULL && walk->parent->parent == &window->document->node))
 				continue;
-			if (!port.block || !port.scrolls)
+			if (!port.block || !port.scrolls || !geometry_scroll_box(window, scroller, &port))
 				continue;
 			if (!geometry_target(window, anchor, part, &box))
 				return;
@@ -1485,6 +1487,7 @@ geometry_measure(
 	double value;
 	int found;
 	int root;
+	int sized;
 	int status;
 
 	/* The element, where it is, and whether it is the root, whose client area is the viewport. */
@@ -1492,15 +1495,19 @@ geometry_measure(
 	status = geometry_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	found = geometry_box(window, element, &box);
 	root = geometry_is_root(window, element);
+	sized = part == GEOMETRY_SCROLL_WIDTH || part == GEOMETRY_SCROLL_HEIGHT;
+	if (sized && !root)
+		found = geometry_scroll_box(window, element, &box);
+	else
+		found = geometry_box(window, element, &box);
 
-	/* The document's size and scroll, which the root reports. */
+	/* The document's size, which the root's scroll measures report, and the scroll. */
 	document_width = 0.0;
 	document_height = 0.0;
-	if (root && window->frame != NULL && window->host.child_document_size != NULL)
+	if (sized && root && window->frame != NULL && window->host.child_document_size != NULL)
 		window->host.child_document_size(window->host.context, window, &document_width, &document_height);
-	else if (root && window->frame == NULL && window->host.document_size != NULL)
+	else if (sized && root && window->frame == NULL && window->host.document_size != NULL)
 		window->host.document_size(window->host.context, &document_width, &document_height);
 	geometry_scroll(window, &scroll_x, &scroll_y);
 
@@ -1628,7 +1635,8 @@ geometry_element_this(
 
 /*
  * Asks the host where an element is on the page; reports whether it has
- * a box (without one, the box is all zero).
+ * a box (without one, the box is all zero).  What a block scrolls over is
+ * left zero: geometry_scroll_box measures it.
  */
 static int
 geometry_box(
@@ -1636,15 +1644,38 @@ geometry_box(
 	struct dom_element *element,
 	struct bind_box *box)
 {
+	return geometry_box_with(window, element, box, 0);
+}
+
+/* The same with what a block scrolls over, which walks the boxes inside it. */
+static int
+geometry_scroll_box(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct bind_box *box)
+{
+	return geometry_box_with(window, element, box, 1);
+}
+
+/* Asks the host for an element's box, with what a block scrolls over when scroll is nonzero. */
+static int
+geometry_box_with(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct bind_box *box,
+	int scroll)
+{
+	int (*ask)(void *context, struct dom_node *node, struct bind_box *box);
 	int found;
 
 	/* Nothing until the host says. */
 	memset(box, 0, sizeof(*box));
-	if (window->host.node_box == NULL)
+	ask = scroll && window->host.node_scroll_box != NULL ? window->host.node_scroll_box : window->host.node_box;
+	if (ask == NULL)
 		return 0;
 
 	/* The host's answer; a node without a box leaves it zero. */
-	found = window->host.node_box(window->host.context, &element->node, box);
+	found = ask(window->host.context, &element->node, box);
 	if (!found) {
 		memset(box, 0, sizeof(*box));
 		return 0;
@@ -1771,7 +1802,7 @@ geometry_element_scroll(
 	double range_y;
 
 	/* Only a block that clips its overflow scrolls. */
-	if (!geometry_box(window, element, &box) || !box.block || !box.scrolls)
+	if (!geometry_scroll_box(window, element, &box) || !box.block || !box.scrolls)
 		return;
 	range_x = box.scroll_width - (box.width - box.border_left - box.border_right);
 	range_y = box.scroll_height - (box.height - box.border_top - box.border_bottom);
