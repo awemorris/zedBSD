@@ -2570,7 +2570,7 @@ scene_reach(
 		/* A line's glyphs, within twice the font's size of the baseline, as the renderers pass a run over. */
 		if (item->vertical)
 			return 0;
-		reach = (int64_t)item->font.pixels * 2 * LAYOUT_UNIT;
+		reach = (int64_t)paint_item_glyph_pixels(item) * 2 * LAYOUT_UNIT;
 		*top = (int64_t)item->y - reach;
 		*bottom = (int64_t)item->y + reach;
 		return 1;

@@ -3772,7 +3772,7 @@ software_text(
 	 * twice the font's size from the baseline, nor a stroked one farther by more than the stroke's width (the GPU
 	 * renderer skips a run far outside its target the same way).
 	 */
-	reach = (int)item->font.pixels * 2 + (int)((item->font.stroke + 255U) >> 8);
+	reach = paint_item_glyph_pixels(item) * 2 + (int)((item->font.stroke + 255U) >> 8);
 	if (!item->vertical && (baseline + reach <= clip->pixel_top || baseline - reach >= clip->pixel_bottom))
 		return 0;
 

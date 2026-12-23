@@ -4594,9 +4594,9 @@ gpu_stage_text(
 	baseline = (int)floorf(layout_to_px(item->y - scroll_y) + 0.5f);
 
 	/* A run whose line is far outside the target draws nothing. */
-	if (!item->vertical && baseline + (int)item->font.pixels * 2 < 0)
+	if (!item->vertical && baseline + paint_item_glyph_pixels(item) * 2 < 0)
 		return 0;
-	if (!item->vertical && baseline - (int)item->font.pixels * 2 > (int)extent.height)
+	if (!item->vertical && baseline - paint_item_glyph_pixels(item) * 2 > (int)extent.height)
 		return 0;
 
 	/* Each glyph with ink, filled with the color or the image (which the atlas has to hold first). */

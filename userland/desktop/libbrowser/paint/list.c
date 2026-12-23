@@ -499,6 +499,7 @@ static void list_inline_paint(struct list_walk *walk, const struct layout_box *p
 static void list_inline_decoration_vertical(struct list_walk *walk, const struct layout_decoration *decoration, const struct layout_line *line,
     layout_unit left, layout_unit top, layout_unit height, int mode, int outline, int breaks);
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
+static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
 static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, const struct text_glyph *measured);
@@ -5052,6 +5053,7 @@ list_push_text(
 	if (item->font.composite == 0 || item->glyph_count == 0) {
 		run = *item;
 		run.font.composite = 0;
+		run.reach = list_larger_size(walk, &run.font, run.font.face);
 		error = wb_vector_push(&walk->list->items, &run);
 		return error;
 	}
@@ -5075,6 +5077,7 @@ list_push_text(
 			run.font.face = run_face;
 			run.font.bold = run_bold;
 			run.font.composite = 0;
+			run.reach = list_larger_size(walk, &run.font, run_face);
 			run.glyphs = item->glyphs + start;
 			run.glyph_count = index - start;
 			error = wb_vector_push(&walk->list->items, &run);
@@ -5086,6 +5089,22 @@ list_push_text(
 		run_bold = glyph.bold;
 	}
 	return 0;
+}
+
+/* The size a face draws a font's glyphs at when its size-adjust makes that larger than the font's size (0: it does not). */
+static float
+list_larger_size(
+	struct list_walk *walk,
+	const struct text_font *font,
+	int face)
+{
+	float size;
+
+	/* Only a larger one is told. */
+	size = text_face_size(walk->text, face, font);
+	if (size > font->size)
+		return size;
+	return 0.0f;
 }
 
 /*
@@ -8179,6 +8198,8 @@ list_text_run(
 	struct text_glyph glyph;
 	uint32_t code_point;
 	layout_unit pen;
+	float larger;
+	float reach;
 	size_t count;
 	size_t used;
 	size_t position;
@@ -8199,6 +8220,7 @@ list_text_run(
 	count = 0;
 	pen = 0;
 	position = 0;
+	reach = 0.0f;
 	while (position < length) {
 		used = wb_utf16_decode(units + position, length - position, &code_point);
 		position += used;
@@ -8207,6 +8229,11 @@ list_text_run(
 			walk->error = error;
 			return;
 		}
+
+		/* The largest size a face of these glyphs draws beyond the font's. */
+		larger = list_larger_size(walk, font, glyph.face);
+		if (larger > reach)
+			reach = larger;
 
 		/* Places it and moves the pen on. */
 		glyphs[count].code_point = code_point;
@@ -8225,6 +8252,7 @@ list_text_run(
 	item.font = *font;
 	item.glyphs = glyphs;
 	item.glyph_count = count;
+	item.reach = reach;
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
@@ -9735,6 +9763,8 @@ list_group_fit(
 			list_group_turned_bounds(item, &x, &y, &width, &height);
 		if (item->kind == PAINT_TEXT) {
 			size = layout_from_px(item->font.size);
+			if (item->reach > item->font.size)
+				size = layout_from_px(item->reach);
 
 			/* An outline reaches half its width beyond the ink. */
 			pad = layout_from_px((float)item->font.stroke / 512.0f);
@@ -10009,6 +10039,7 @@ list_scale(
 			pixels = (unsigned)((float)item->font.pixels * scale_y + 0.5f);
 			item->font.pixels = pixels < 1U ? 1U : pixels;
 			item->font.size *= scale_y;
+			item->reach *= scale_y;
 			if (item->font.stroke != 0U) {
 				stroke_scaled = (float)item->font.stroke * scale_y + 0.5f;
 				if (!(stroke_scaled >= 1.0f))
