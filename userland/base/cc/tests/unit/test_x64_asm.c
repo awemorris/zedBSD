@@ -138,7 +138,9 @@ static const struct template_case template_cases[] = {
 	{ "vector registers", "addsd %1, %0", 0, 2, xmm0_xmm13, "\taddsd %xmm13, %xmm0\n" },
 	{ "two lines", "cld\n\trep movsl", 0, 0, no_operands, "\tcld\n\trep movsl\n" },
 	{ "newline at the end", "nop\n", 0, 0, no_operands, "\tnop\n" },
-	{ "two digit number", "x %10", 0, 11, eleven, "\tx %edi\n" }
+	{ "two digit number", "x %10", 0, 11, eleven, "\tx %edi\n" },
+	{ "high byte of rax", "x %h0", 0, 1, rax_only, "\tx %ah\n" },
+	{ "high byte of rbx", "x %h0", 0, 2, ebx_five, "\tx %bh\n" }
 };
 
 static void test_template_expansion(void);
@@ -337,7 +339,7 @@ expect_assembles(
  *
  * Values referenced: GCC 14 manual, Extended-Asm.html (the public user
  * documentation): %% is one %, an operand is written by %N, and the
- * modifiers k, q, w, b and c.
+ * modifiers k, q, w, b, h and c.
  */
 static void
 test_template_expansion(void)
@@ -544,6 +546,8 @@ test_host_runs(void)
 		"  __asm__ volatile(\"movl $1, %%ebx\\n\\tmovl $2, %%r12d\\n\\tmovl $3, %%r13d\\n\\tmovl $4, %%r14d\\n\\tmovl $5, %%r15d\\n\\tmovl $6, %%esi\\n\\tmovl $7, %%edi\"",
 		"    : : : \"rbx\", \"r12\", \"r13\", \"r14\", \"r15\", \"rsi\", \"rdi\");",
 		"  return a + b + c + d + e + f + g + h; }",
+		"u32 high_a(u32 v) { u32 r; __asm__(\"movzbl %h1, %0\" : \"=r\"(r) : \"a\"(v)); return r; }",
+		"u32 high_r(u32 v) { u32 r; __asm__(\"movzbl %h1, %0\" : \"=r\"(r) : \"r\"(v)); return r; }",
 		NULL
 	};
 	unsigned int (*leaf1_edx)(void);
@@ -551,6 +555,8 @@ test_host_runs(void)
 	unsigned long (*low_k)(unsigned long);
 	unsigned int (*byte_mod)(unsigned int, unsigned int);
 	unsigned int (*word_mod)(unsigned int, unsigned int);
+	unsigned int (*high_a)(unsigned int);
+	unsigned int (*high_r)(unsigned int);
 	double (*add_x)(double, double);
 	float (*add_xs)(float, float);
 	int (*add_tie)(int, int);
@@ -614,6 +620,8 @@ test_host_runs(void)
 		*(void **)&word_mod = host_symbol(&program, "word_mod");
 		*(void **)&low_k = host_symbol(&program, "low_k");
 		*(void **)&keep = host_symbol(&program, "keep");
+		*(void **)&high_a = host_symbol(&program, "high_a");
+		*(void **)&high_r = host_symbol(&program, "high_r");
 
 		/* cpuid leaf 0: twelve printable characters that are the vendor the host reports. */
 		if (vendor != NULL) {
@@ -694,6 +702,13 @@ test_host_runs(void)
 		/* Eight values live across a statement that destroys the registers the allocator likes best: 8 * 10 + (1 + ... + 8) = 116. */
 		if (keep != NULL)
 			CHECK_I64(keep(10), 116);
+
+		/* %h writes bits 8 to 15, of a fixed register or of one the statement chose. */
+		if (high_a != NULL)
+			CHECK_U64(high_a(0x1234U), 0x12U);
+
+		if (high_r != NULL)
+			CHECK_U64(high_r(0x1234U), 0x12U);
 
 		host_unload(&program);
 	}

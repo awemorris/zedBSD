@@ -311,6 +311,8 @@ static cg_reg x64_asm_clobber_register(const char *name);
 static cg_reg x64_asm_first_free(const cg_reg *table, uint64_t avoid);
 static int x64_asm_list_has(const cg_reg *list, cg_reg reg);
 static void x64_asm_add(cg_reg *list, cg_reg reg);
+static int x64_asm_high_byte_of(const char *text, unsigned number);
+static int x64_asm_needs_high(const struct ir_asm *description, unsigned number);
 static int x64_asm_choose_registers(struct x64_isel *isel, const struct ir_inst *inst, cg_reg *place);
 static cg_reg x64_widen_to_32(struct x64_isel *isel, const struct ir_operand *operand, enum ir_type type, int is_signed);
 static void x64_lower_constant(struct x64_isel *isel, const struct ir_inst *inst);
@@ -4604,13 +4606,100 @@ x64_asm_add(
 	list[count + 1] = CG_REG_NONE;
 }
 
+/* Tells whether the template of an extended statement writes operand number with the modifier h: 1 or 0. */
+static int
+x64_asm_high_byte_of(
+	const char *text,
+	unsigned number)
+{
+	size_t position;
+	unsigned long value;
+	char modifier;
+
+	position = 0;
+	while (text[position] != '\0') {
+		/* Any character but '%' names nothing. */
+		if (text[position] != '%') {
+			position++;
+			continue;
+		}
+
+		/* "%%" is one '%'. */
+		position++;
+		if (text[position] == '%') {
+			position++;
+			continue;
+		}
+
+		/* An optional modifier and the operand number follow. */
+		modifier = '\0';
+		if (text[position] == 'k' || text[position] == 'q' || text[position] == 'w' || text[position] == 'b' || text[position] == 'h' || text[position] == 'c') {
+			modifier = text[position];
+			position++;
+		}
+
+		value = 0;
+		while (text[position] >= '0' && text[position] <= '9') {
+			value = value * 10 + (unsigned long)(text[position] - '0');
+			position++;
+		}
+
+		if (modifier == 'h' && value == number)
+			return 1;
+	}
+
+	/* Succeeded: no high byte of the operand is written. */
+	return 0;
+}
+
+/*
+ * Tells whether the register of operand number has to have a high byte: the
+ * template writes it, or an input matching it, with the modifier h.  1 or 0.
+ */
+static int
+x64_asm_needs_high(
+	const struct ir_asm *description,
+	unsigned number)
+{
+	unsigned other;
+	int written;
+
+	/* A basic statement has no modifiers, and a memory operand is written by its address. */
+	if ((description->flags & IR_ASM_BASIC) != 0 || description->operands[number].letter == 'm')
+		return 0;
+
+	written = x64_asm_high_byte_of(description->text, number);
+	if (written != 0)
+		return 1;
+
+	/* An input that matches the operand is in its register; only the operands 0 to 9 can be matched. */
+	if (number > 9)
+		return 0;
+
+	for (other = description->output_count;
+	     other < description->operand_count;
+	     other++) {
+		if (description->operands[other].letter != (char)('0' + number))
+			continue;
+
+		written = x64_asm_high_byte_of(description->text, other);
+		if (written != 0)
+			return 1;
+	}
+
+	/* Succeeded: no high byte is asked for. */
+	return 0;
+}
+
 /*
  * Chooses the physical register of every operand of an inline assembly
  * statement into place, in the order the design fixes: the registers of
  * the clobbers and the lettered operands are taken first, then the outputs,
  * the matching inputs and the other inputs take the first allocatable
- * register that no operand and no clobber uses.  Returns 0, or -1 after a
- * diagnostic when no register is left.
+ * register that no operand and no clobber uses.  A register whose high byte
+ * the template writes is one of rax, rbx, rcx and rdx.  Returns 0, or -1
+ * after a diagnostic: no register is left, or a high byte is asked of a
+ * register that has none.
  */
 static int
 x64_asm_choose_registers(
@@ -4625,10 +4714,16 @@ x64_asm_choose_registers(
 	uint64_t output_set;
 	uint64_t input_set;
 	uint64_t chosen_set;
+	uint64_t high_set;
+	uint64_t avoid;
 	cg_reg reg;
 	unsigned number;
+	int needs_high;
 
 	description = inst->inline_asm;
+
+	/* The registers that have a high byte: ah, ch, dh and bh. */
+	high_set = (uint64_t)1 << X64_RAX | (uint64_t)1 << X64_RCX | (uint64_t)1 << X64_RDX | (uint64_t)1 << X64_RBX;
 
 	/* The registers the statement destroys. */
 	clobber_set = 0;
@@ -4688,7 +4783,13 @@ x64_asm_choose_registers(
 		if (operand->letter == 'x')
 			table = x64_xmm_allocatable;
 
-		reg = x64_asm_first_free(table, clobber_set | output_set | input_set);
+		/* A register written with %h is one that has a high byte. */
+		avoid = clobber_set | output_set | input_set;
+		needs_high = x64_asm_needs_high(description, number);
+		if (operand->letter == 'r' && needs_high != 0)
+			avoid |= ~high_set;
+
+		reg = x64_asm_first_free(table, avoid);
 		if (reg == CG_REG_NONE) {
 			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
 			return -1;
@@ -4726,7 +4827,13 @@ x64_asm_choose_registers(
 		if (operand->letter == 'x')
 			table = x64_xmm_allocatable;
 
-		reg = x64_asm_first_free(table, clobber_set | output_set | input_set | chosen_set);
+		/* A register written with %h is one that has a high byte. */
+		avoid = clobber_set | output_set | input_set | chosen_set;
+		needs_high = x64_asm_needs_high(description, number);
+		if (operand->letter == 'r' && needs_high != 0)
+			avoid |= ~high_set;
+
+		reg = x64_asm_first_free(table, avoid);
 		if (reg == CG_REG_NONE) {
 			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
 			return -1;
@@ -4734,6 +4841,20 @@ x64_asm_choose_registers(
 
 		place[number] = reg;
 		chosen_set |= (uint64_t)1 << reg;
+	}
+
+	/* A letter or a register variable may have named a register without a high byte. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		if (place[number] == CG_REG_NONE)
+			continue;
+
+		needs_high = x64_asm_needs_high(description, number);
+		if (needs_high != 0 && ((high_set >> place[number]) & 1U) == 0) {
+			zc_error(isel->diag, &inst->loc, "%s: asm operand %u is written with the modifier h, but %s has no high byte", isel->out->name, number, x64_register_name(place[number], 8));
+			return -1;
+		}
 	}
 
 	/* Succeeded: every operand that needs a register has one. */
