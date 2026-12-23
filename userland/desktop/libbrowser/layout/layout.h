@@ -1019,6 +1019,8 @@ struct layout_tree {
 	struct text_system *text;
 	/* The scope of the document's web fonts, which its styles' families are looked up in. */
 	uint32_t font_scope;
+	/* The element that blocked the document when the tree was built, outside which nothing is a pointer's target (NULL: none; only its address is compared, the tree keeps no node alive). */
+	const struct dom_element *modal;
 	/* The fonts the families picked, LAYOUT_FONT_MEMO of them in the arena (NULL: none are remembered). */
 	struct layout_font_memo *font_memo;
 	/* The text system's select_serial the fonts of every box were prepared under (box_fonts_prepare; 0: not all were), and whether the build gave a list item taken from the previous tree another marker. */
