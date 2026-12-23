@@ -3027,8 +3027,13 @@ flex_auto_minimums(
 
 /*
  * Finds the automatic minimum of one item and raises its size to it.
+ *
  * It writes the item, its box and what is below it, and nothing of the
- * container or of the other items.
+ * other items.  Of the container it writes only what laying an item out
+ * does: that its record and those above it no longer hold
+ * (layout_memo_touch()), and, when an anonymous item gets its first line
+ * store, the next spare store of the container's element
+ * (layout_reuse_store()).
  */
 static int
 flex_auto_minimum(
@@ -3540,8 +3545,8 @@ flex_relay_column(
 
 /*
  * Stretches one auto-width item of a wrapping column to its line's width.
- * It writes the item, its box and what is below it, and nothing of the
- * container or of the other items.
+ * It writes the item's box and what is below it, and of the container only
+ * what flex_auto_minimum() names.
  */
 static int
 flex_relay_column_item(
@@ -3658,9 +3663,10 @@ flex_relay_cross(
 
 /*
  * Lays one row item out again for the line's cross size, and then the item
- * a layout before the stretch put back.  It writes the item, its box, what
- * is below it, the tree's count of stretches left out and its replay depth
- * (left as it was), and nothing of the container or of the other items.
+ * a layout before the stretch put back.  It writes the item's box, what is
+ * below it, the tree's count of stretches left out and its replay depth
+ * (left as it was), and of the container only what flex_auto_minimum()
+ * names.
  */
 static int
 flex_relay_item(
@@ -3689,8 +3695,8 @@ flex_relay_item(
 
 /*
  * Lays one row item out again if it needs the definite cross size.  It
- * writes the item, its box, what is below it, and the tree's count of
- * stretches left out, and nothing of the container or of the other items.
+ * writes the item's box, what is below it and the tree's count of stretches
+ * left out, and of the container only what flex_auto_minimum() names.
  */
 static int
 flex_relay_cross_item(
@@ -3871,9 +3877,9 @@ flex_relay_cross_item(
 /*
  * Lays out an item that was put back as the layout before the stretch made
  * it, and was not stretched now (what is below it is the stretched one's).
- * It writes the item, its box, what is below it, and the tree's replay
- * depth, which it leaves as it was; nothing of the container or of the
- * other items.
+ * It writes the item's box, what is below it and the tree's replay depth,
+ * which it leaves as it was, and of the container only what
+ * flex_auto_minimum() names.
  */
 static int
 flex_relay_stale_item(
