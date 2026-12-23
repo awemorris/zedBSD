@@ -816,7 +816,7 @@ overlay_global_blocked(
 	if (!open)
 		open = kwl_power_dialog_showing(server);
 	if (!open)
-		open = kwl_admin_ask_showing();
+		open = kwl_system_dialog_showing();
 	if (open)
 		return KWL_OVERLAY_WHY_MENU;
 

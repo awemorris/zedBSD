@@ -193,6 +193,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/mse.c \
 	$(LIBBROWSER_DIR)/bind/webauthn.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-core.c \
+	userland/desktop/website/webauthn-rules.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-virtual.c \
 	$(LIBBROWSER_DIR)/bind/subtle-core.c \
 	$(LIBBROWSER_DIR)/bind/subtle.c \
@@ -231,8 +232,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/clipboard.c \
 	$(LIBBROWSER_DIR)/net/url.c \
 	$(LIBBROWSER_DIR)/net/host.c \
-	$(LIBBROWSER_DIR)/net/psl.c \
-	$(LIBBROWSER_DIR)/net/psl-table.c \
+	userland/desktop/website/psl.c \
+	userland/desktop/website/psl-table.c \
 	$(LIBBROWSER_DIR)/net/data.c \
 	$(LIBBROWSER_DIR)/net/http.c \
 	$(LIBBROWSER_DIR)/net/tls.c \

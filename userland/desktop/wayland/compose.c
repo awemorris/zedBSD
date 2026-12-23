@@ -5267,12 +5267,12 @@ compose_cursor(
 	int shown;
 
 	/*
-	 * While the admin dialog shows (admin-ask.c), the cursor is the
+	 * While a system dialog shows (system-dialog.c), the cursor is the
 	 * compositor's arrow, its tip at the pointer, and nothing of a client's:
 	 * no drag's icon, no cursor of a client's, no hidden cursor.  The cursor
 	 * plane shows the same arrow (kwl_compose_cursor_source).
 	 */
-	showing = kwl_admin_ask_showing();
+	showing = kwl_system_dialog_showing();
 	if (showing) {
 		/* The bridge lays the arrow over the frame; the dialog's draws none of its own. */
 		if (kwl_bridge_cursor_takes(server)) {
@@ -5661,8 +5661,8 @@ compose_cursor_choose(
 	*hotspot_x = 0;
 	*hotspot_y = 0;
 
-	/* The compositor's arrow alone while the admin dialog shows (admin-ask.c). */
-	showing = kwl_admin_ask_showing();
+	/* The compositor's arrow alone while a system dialog shows (system-dialog.c). */
+	showing = kwl_system_dialog_showing();
 	if (showing) {
 		if (server->pointer_unmoved)
 			return 0;

@@ -153,6 +153,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/audio-stream.c \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
+	userland/desktop/wayland/system-dialog.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \
 	userland/desktop/wayland/power-menu.c \
