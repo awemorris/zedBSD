@@ -674,9 +674,13 @@ fm_actions_release(
 {
 	int index;
 
-	/* The tasks, and the one held for a question. */
-	for (index = 0; index < app->task_count; index++)
+	/* The tasks, stopped first so that what they were replacing goes back, and the one held for a question. */
+	for (index = 0; index < app->task_count; index++) {
+		fm_task_cancel(app->tasks[index]);
 		fm_task_free(app->tasks[index]);
+	}
+
+	/* The queue is empty. */
 	app->task_count = 0;
 	fm_task_free(app->collision_task);
 	app->collision_task = NULL;

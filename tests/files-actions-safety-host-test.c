@@ -53,6 +53,7 @@ static void check_replace_undo(void);
 static void check_stayed(void);
 static void check_failures_told(void);
 static void check_pair_answers(void);
+static void check_release_replace(void);
 
 /* The window's and the log's calls, which do nothing here. */
 void
@@ -231,6 +232,7 @@ main(
 	check_stayed();
 	check_failures_told();
 	check_pair_answers();
+	check_release_replace();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -426,6 +428,42 @@ check_pair_answers(void)
 	survives("old y");
 	for (index = 0; index < 3; index++)
 		free(sources[index]);
+}
+
+/* The window closed while a replacing copy is under way puts the item back. */
+static void
+check_release_replace(void)
+{
+	char *sources[1];
+	char block[4096];
+	FILE *file;
+	int index;
+
+	begin("release-replace");
+	put("dst/big", "old");
+	file = fopen(at("a/big"), "w");
+	if (file == NULL) {
+		printf("FAIL cannot write a large file\n");
+		exit(1);
+	}
+
+	/* A few chunks of it. */
+	memset(block, 'B', sizeof(block));
+	for (index = 0; index < 256; index++)
+		fwrite(block, 1U, sizeof(block), file);
+	fclose(file);
+	sources[0] = strdup(at("a/big"));
+	fm_action_transfer(app, FM_TASK_COPY, sources, 1U, at("dst"));
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->task_count == 1, "the copy waits in the queue");
+	while (app->tasks[0]->copy_in < 0 && fm_task_step(app->tasks[0], 0U) != 0)
+		continue;
+	expect(app->tasks[0]->copy_in >= 0, "the copy is under way");
+	fm_actions_release(app);
+	expect(holds("dst/big", "old"), "the item is back");
+	free(sources[0]);
+	free(app);
+	app = NULL;
 }
 
 /* Makes a new directory for a case, with HOME and the folders in it, and a new window. */

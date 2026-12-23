@@ -41,6 +41,7 @@ static char root[PATH_SIZE];
 
 static void begin(const char *name);
 static void put(const char *name, const char *content);
+static void put_large(const char *name);
 static const char *at(const char *name);
 static void expect(int condition, const char *what);
 static void survives(const char *content);
@@ -64,6 +65,8 @@ static void check_not_copied(void);
 static void check_gone_after_plan(void);
 static void check_cancelled_replace(void);
 static void check_part_replace(void);
+static void check_other_at_half_copy(void);
+static void check_place_taken(void);
 static void check_late_target(void);
 static void check_late_trash(void);
 static void check_source_gone(void);
@@ -127,6 +130,8 @@ main(
 	check_gone_after_plan();
 	check_cancelled_replace();
 	check_part_replace();
+	check_other_at_half_copy();
+	check_place_taken();
 	check_late_target();
 	check_late_trash();
 	check_source_gone();
@@ -423,23 +428,10 @@ static void
 check_cancelled_replace(void)
 {
 	struct fm_task *task;
-	FILE *file;
-	char block[4096];
-	int index;
 
 	begin("cancelled-replace");
 	put("dst/big", "old");
-	memset(block, 'B', sizeof(block));
-	file = fopen(at("a/big"), "w");
-	if (file == NULL) {
-		printf("FAIL cannot write a large file\n");
-		exit(1);
-	}
-
-	/* A few chunks of it. */
-	for (index = 0; index < 256; index++)
-		fwrite(block, 1U, sizeof(block), file);
-	fclose(file);
+	put_large("a/big");
 	task = make_task(FM_TASK_COPY, "a/big", NULL, "dst");
 	task->collisions[0] = FM_COLLISION_REPLACE;
 	plan(task);
@@ -470,6 +462,53 @@ check_part_replace(void)
 	run(task);
 	expect(task->error_count == 1U && task->stranded == 1U, "it stays in the trash, counted");
 	expect(holds("home/.local/share/Trash/files/d/old", "old") && holds("dst/d/g", "G"), "both are there");
+	fm_task_free(task);
+}
+
+/* A cancel leaves another program's file that took the half copy's name. */
+static void
+check_other_at_half_copy(void)
+{
+	struct fm_task *task;
+
+	begin("other-at-half-copy");
+	put("dst/big", "old");
+	put_large("a/big");
+	task = make_task(FM_TASK_COPY, "a/big", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	while (task->copy_in < 0 && fm_task_step(task, 0U) != 0)
+		continue;
+	expect(task->copy_in >= 0, "the copy is under way");
+	expect(unlink(at("dst/big")) == 0, "another program removes the half copy");
+	put("dst/big", "other");
+	fm_task_cancel(task);
+	expect(holds("dst/big", "other"), "its file stays");
+	expect(task->stranded == 1U, "the replaced item stays in the trash, counted");
+	expect(holds("home/.local/share/Trash/files/big", "old"), "it is there");
+	fm_task_free(task);
+}
+
+/* A replacement that fails does not put the item back over a file made at its place. */
+static void
+check_place_taken(void)
+{
+	struct fm_task *task;
+
+	begin("place-taken");
+	put("dst/x", "old");
+	put("a/x", "A");
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE;
+	plan(task);
+	while (access(at("dst/x"), F_OK) == 0 && fm_task_step(task, 0U) != 0)
+		continue;
+	expect(access(at("dst/x"), F_OK) != 0 && task->copy_in < 0, "the item is in the trash, the copy not started");
+	put("dst/x", "late");
+	run(task);
+	expect(task->error_count == 1U && task->error == EEXIST, "the copy fails");
+	expect(holds("dst/x", "late"), "the late file stays");
+	expect(task->stranded == 1U && holds("home/.local/share/Trash/files/x", "old"), "the item stays in the trash, counted");
 	fm_task_free(task);
 }
 
@@ -754,6 +793,29 @@ put(
 
 	/* The content goes in it. */
 	fputs(content, file);
+	fclose(file);
+}
+
+/* Writes a file of the case too large to be copied in one slice. */
+static void
+put_large(
+	const char *name)
+{
+	char block[4096];
+	FILE *file;
+	int index;
+
+	/* The file, a few chunks long. */
+	file = fopen(at(name), "w");
+	if (file == NULL) {
+		printf("FAIL cannot write %s\n", at(name));
+		exit(1);
+	}
+
+	/* The blocks go in it. */
+	memset(block, 'B', sizeof(block));
+	for (index = 0; index < 256; index++)
+		fwrite(block, 1U, sizeof(block), file);
 	fclose(file);
 }
 

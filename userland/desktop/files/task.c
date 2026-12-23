@@ -2233,6 +2233,7 @@ task_copy_chunk(
 {
 	struct timespec times[2];
 	struct stat started;
+	struct stat made;
 	const char *kept;
 	uint64_t now;
 	char *buffer;
@@ -2272,6 +2273,20 @@ task_copy_chunk(
 			task->copy_in = -1;
 			return 0;
 		}
+
+		/* Which file was made: only that one is removed if the copy is not kept. */
+		task->made_device = 0;
+		task->made_inode = 0;
+		status = fstat(task->copy_out, &made);
+		if (status != 0) {
+			task_fail(task, step->owner, errno, step->target);
+			task_copy_close(task, 0);
+			return 0;
+		}
+
+		/* Kept until the copy ends. */
+		task->made_device = made.st_dev;
+		task->made_inode = made.st_ino;
 
 		/* Nothing is copied yet. */
 		task->copy_done = 0;
@@ -2440,6 +2455,8 @@ task_copy_close(
 	int keep)
 {
 	struct fm_step *step;
+	struct stat status;
+	int error;
 
 	/* No copy is open. */
 	if (task->copy_in < 0)
@@ -2452,12 +2469,17 @@ task_copy_close(
 		close(task->copy_out);
 	task->copy_out = -1;
 
-	/* A half copy is not left behind. */
-	if (keep == 0 && task->step_index < task->step_count) {
-		step = &task->steps[task->step_index];
-		if (step->kind == FM_STEP_COPY && step->target != NULL)
-			(void)unlink(step->target);
-	}
+	/* A copy kept, or no step of a copy, leaves the target as it is. */
+	if (keep != 0 || task->step_index >= task->step_count)
+		return;
+	step = &task->steps[task->step_index];
+	if (step->kind != FM_STEP_COPY || step->target == NULL)
+		return;
+
+	/* A half copy is not left behind; another program's file of its name stays. */
+	error = lstat(step->target, &status);
+	if (error == 0 && status.st_dev == task->made_device && status.st_ino == task->made_inode)
+		(void)unlink(step->target);
 }
 
 /* Records a failure of a source: the first one's reason and path are kept for the message. */

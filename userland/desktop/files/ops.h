@@ -179,6 +179,10 @@ struct fm_task {
 	int copy_out;
 	uint64_t copy_done;
 
+	/* Which file the copy made (a half copy is removed only while its name is still that file). */
+	dev_t made_device;
+	ino_t made_inode;
+
 	/* How far the task is. */
 	uint64_t files_total;
 	uint64_t files_done;
