@@ -2951,6 +2951,8 @@ kwl_greeter_key_released(
 	/* Only the lock screen's card waits for a key while the desktop's dialog could hold one. */
 	if (!server->locked)
 		return;
+
+	/* No card while the key is not listened to. */
 	listening = greeter_key_listening(server);
 	if (!listening)
 		return;

@@ -525,9 +525,14 @@ main(
 	 */
 	if (server.keys_left) {
 		fflush(NULL);
-		_exit(error != 0 || cleanup_failed ? 1 : 0);
+		if (error != 0 || cleanup_failed)
+			_exit(1);
+
+		/* Succeeded: nothing else failed. */
+		_exit(0);
 	}
 
+	/* Reports a failure of the run or of its cleanup. */
 	if (error != 0 || cleanup_failed)
 		return 1;
 

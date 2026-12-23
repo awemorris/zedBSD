@@ -66,8 +66,7 @@ struct key_request_listener {
 };
 
 static int key_client_open(struct kl_app *app);
-static int key_client_send(struct kl_security_key *operation, const struct kl_security_key_request *request,
-    struct wl_surface *surface, const char *rp_name, const char *user_name, const char *display_name);
+static int key_client_send(struct kl_security_key *operation, const struct kl_security_key_request *request, struct wl_surface *surface, const char *rp_name, const char *user_name, const char *display_name);
 static void key_client_end(struct kl_security_key *operation, unsigned error);
 static void key_client_destroy_proxy(struct kl_security_key *operation);
 static void key_client_keep(struct kl_security_key *operation, struct keiui_key_bytes *kept, const void *bytes, size_t size);
@@ -75,8 +74,7 @@ static void key_client_free(struct kl_security_key *operation);
 static char *key_client_cut(const char *name);
 static void key_capabilities(void *data, struct wl_proxy *proxy, uint32_t capabilities);
 static void key_asking(void *data, struct wl_proxy *proxy);
-static void key_credential(void *data, struct wl_proxy *proxy, struct wl_array *id, uint32_t transports, uint32_t attachment,
-    int32_t resident_key, uint32_t appid_used);
+static void key_credential(void *data, struct wl_proxy *proxy, struct wl_array *id, uint32_t transports, uint32_t attachment, int32_t resident_key, uint32_t appid_used);
 static void key_authenticator_data(void *data, struct wl_proxy *proxy, struct wl_array *bytes);
 static void key_assertion(void *data, struct wl_proxy *proxy, struct wl_array *signature, struct wl_array *user_handle);
 static void key_attestation(void *data, struct wl_proxy *proxy, const char *format, struct wl_array *statement);
@@ -108,6 +106,8 @@ kl_security_key_capabilities(
 	/* The manager, asked once. */
 	if (app == NULL)
 		return 0U;
+
+	/* An application whose compositor cannot serve keys gets nothing. */
 	error = key_client_open(app);
 	if (error != 0)
 		return 0U;
@@ -135,6 +135,7 @@ kl_security_key_start(
 	struct kl_security_key *made;
 	struct kl_window *window;
 	struct kl_app *app;
+	const char *given_name;
 	const char *display_name;
 	char *rp_name;
 	char *user_name;
@@ -144,10 +145,14 @@ kl_security_key_start(
 	/* The request as far as the application filled it. */
 	if (request == NULL || operation == NULL)
 		return EINVAL;
+
+	/* Takes the fields the application filled. */
 	*operation = NULL;
 	error = keiui_key_request_take(request, &taken);
 	if (error != 0)
 		return error;
+
+	/* Refuses a request the wire cannot carry. */
 	error = keiui_key_request_valid(&taken);
 	if (error != 0)
 		return error;
@@ -156,15 +161,21 @@ kl_security_key_start(
 	window = taken.window;
 	if (window->app == NULL || window->surface == NULL)
 		return EINVAL;
+
+	/* The window's application. */
 	app = window->app;
 
 	/* The system's manager, with keys on USB, and a free place. */
 	error = key_client_open(app);
 	if (error != 0)
 		return error;
+
+	/* Refuses when the system has no USB key support. */
 	keys = app->security_keys;
 	if ((keys->capabilities & KL_SECURITY_KEY_WIRE_CAPABILITY_USB) == 0U)
 		return ENOTSUP;
+
+	/* Refuses more operations than the limit. */
 	if (keys->count >= KL_SECURITY_KEY_OPERATIONS_MAX)
 		return EBUSY;
 
@@ -172,6 +183,8 @@ kl_security_key_start(
 	made = calloc(1U, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
+
+	/* Fills the record. */
 	made->app = app;
 	made->operation = taken.operation;
 	made->notify = taken.notify;
@@ -185,11 +198,22 @@ kl_security_key_start(
 		if (rp_name == NULL)
 			error = ENOMEM;
 	}
+
+	/* A registration also carries the account. */
 	if (error == 0 && taken.operation == KL_SECURITY_KEY_CREATE) {
 		/* A missing name goes as the empty string, a missing display name as the name. */
-		user_name = key_client_cut(taken.user_name != NULL ? taken.user_name : "");
-		display_name = taken.user_display_name != NULL ? taken.user_display_name : taken.user_name;
-		user_display_name = key_client_cut(display_name != NULL ? display_name : "");
+		given_name = taken.user_name;
+		if (given_name == NULL)
+			given_name = "";
+
+		/* The display name falls back on the name. */
+		display_name = taken.user_display_name;
+		if (display_name == NULL)
+			display_name = given_name;
+
+		/* Both cut to the wire's limit. */
+		user_name = key_client_cut(given_name);
+		user_display_name = key_client_cut(display_name);
 		if (user_name == NULL || user_display_name == NULL)
 			error = ENOMEM;
 	}
@@ -197,6 +221,8 @@ kl_security_key_start(
 	/* The request object, described and started. */
 	if (error == 0)
 		error = key_client_send(made, &taken, window->surface, rp_name, user_name, user_display_name);
+
+	/* Frees the cut names. */
 	free(rp_name);
 	free(user_name);
 	free(user_display_name);
@@ -229,6 +255,8 @@ kl_security_key_finished(
 	/* Succeeded: it ended, with its error. */
 	if (error != NULL)
 		*error = operation->error;
+
+	/* Takes the answer. */
 	return 1;
 }
 
@@ -267,6 +295,7 @@ kl_security_key_destroy(
 	struct keiui_security_keys *keys;
 	struct kl_security_key **link;
 
+	/* Nothing to close. */
 	if (operation == NULL)
 		return;
 
@@ -306,6 +335,7 @@ keiui_security_keys_close(
 	struct keiui_security_keys *keys;
 	struct kl_security_key *operation;
 
+	/* Nothing to close without a manager. */
 	keys = app->security_keys;
 	if (keys == NULL)
 		return;
@@ -314,13 +344,18 @@ keiui_security_keys_close(
 	for (operation = keys->operations; operation != NULL; operation = operation->next) {
 		if (operation->proxy != NULL)
 			key_client_destroy_proxy(operation);
+
+		/* Forgets the application's operations. */
 		operation->app = NULL;
 	}
 
 	/* The manager and the record. */
-	if (keys->manager != NULL)
+	if (keys->manager != NULL) {
 		(void)wl_proxy_marshal_flags(keys->manager, KL_SECURITY_KEY_WIRE_MANAGER_DESTROY, NULL,
 		    KL_SECURITY_KEY_MANAGER_VERSION, WL_MARSHAL_FLAG_DESTROY);
+	}
+
+	/* Releases the record. */
 	free(keys);
 	app->security_keys = NULL;
 }
@@ -344,15 +379,21 @@ key_client_open(
 	/* Once. */
 	if (app->security_keys != NULL)
 		return 0;
+
+	/* Makes the application's record of the keys. */
 	keys = calloc(1U, sizeof(*keys));
 	if (keys == NULL)
 		return ENOMEM;
+
+	/* Keeps the record. */
 	app->security_keys = keys;
 
 	/* The compositor's manager, if it has one. */
 	registry = keiui_app_global(app->display, KL_SECURITY_KEY_MANAGER_NAME, &name, &version);
 	if (registry == NULL || name == 0U)
 		return 0;
+
+	/* A compositor without the manager serves no keys. */
 	keys->manager = wl_registry_bind(registry, name, &kl_security_key_manager_v1_interface, KL_SECURITY_KEY_MANAGER_VERSION);
 	if (keys->manager == NULL)
 		return 0;
@@ -365,6 +406,8 @@ key_client_open(
 		keys->manager = NULL;
 		return 0;
 	}
+
+	/* Waits for the capabilities. */
 	(void)wl_display_roundtrip(app->display);
 
 	/* Succeeded: asked. */
@@ -393,6 +436,8 @@ key_client_send(
 	    &kl_security_key_request_v1_interface, KL_SECURITY_KEY_MANAGER_VERSION, 0U, NULL, surface, request->operation);
 	if (proxy == NULL)
 		return ENOMEM;
+
+	/* Listens for the answers. */
 	operation->proxy = proxy;
 	status = wl_proxy_add_listener(proxy, (void (**)(void))&key_request_events, operation);
 	if (status != 0) {
@@ -407,9 +452,10 @@ key_client_send(
 	array.alloc = request->client_data_length;
 	array.data = (void *)(uintptr_t)request->client_data;
 	(void)wl_proxy_marshal_flags(proxy, KL_SECURITY_KEY_WIRE_SET_CLIENT_DATA, NULL, KL_SECURITY_KEY_MANAGER_VERSION, 0U, &array);
-	if (request->appid != NULL)
+	if (request->appid != NULL) {
 		(void)wl_proxy_marshal_flags(proxy, KL_SECURITY_KEY_WIRE_SET_APPID, NULL, KL_SECURITY_KEY_MANAGER_VERSION, 0U,
 		    request->appid);
+	}
 
 	/* A registration's account and algorithms. */
 	if (request->operation == KL_SECURITY_KEY_CREATE) {
@@ -418,9 +464,10 @@ key_client_send(
 		array.data = (void *)(uintptr_t)request->user_id;
 		(void)wl_proxy_marshal_flags(proxy, KL_SECURITY_KEY_WIRE_SET_USER, NULL, KL_SECURITY_KEY_MANAGER_VERSION, 0U,
 		    &array, user_name, display_name);
-		for (index = 0U; index < request->algorithm_count; index++)
+		for (index = 0U; index < request->algorithm_count; index++) {
 			(void)wl_proxy_marshal_flags(proxy, KL_SECURITY_KEY_WIRE_ADD_ALGORITHM, NULL, KL_SECURITY_KEY_MANAGER_VERSION, 0U,
 			    request->algorithms[index]);
+		}
 	}
 
 	/* The options, the time and the credentials named. */
@@ -451,6 +498,8 @@ key_client_end(
 {
 	if (operation->ended)
 		return;
+
+	/* Remembers how the operation ended. */
 	operation->ended = 1;
 	operation->error = error;
 	if (operation->proxy != NULL)
@@ -484,11 +533,15 @@ key_client_keep(
 	kept->size = 0U;
 	if (size == 0U)
 		return;
+
+	/* A copy that cannot be made fails the operation. */
 	kept->data = malloc(size);
 	if (kept->data == NULL) {
 		operation->no_memory = 1;
 		return;
 	}
+
+	/* Copies the bytes. */
 	memcpy(kept->data, bytes, size);
 	kept->size = size;
 }
@@ -516,10 +569,13 @@ key_client_cut(
 	size_t length;
 	char *copy;
 
+	/* A name cut at a character boundary. */
 	length = keiui_key_name_length(name);
 	copy = malloc(length + 1U);
 	if (copy == NULL)
 		return NULL;
+
+	/* Ends the copy with a zero. */
 	memcpy(copy, name, length);
 	copy[length] = '\0';
 	return copy;
@@ -566,6 +622,8 @@ key_credential(
 	operation = data;
 	if (operation->ended)
 		return;
+
+	/* Keeps the other facts of the credential. */
 	key_client_keep(operation, &operation->credential_id, id->data, id->size);
 	operation->result.transports = transports;
 	operation->result.attachment = attachment;
@@ -586,6 +644,8 @@ key_authenticator_data(
 	operation = data;
 	if (operation->ended)
 		return;
+
+	/* Keeps the authenticator data. */
 	key_client_keep(operation, &operation->authenticator_data, bytes->data, bytes->size);
 }
 
@@ -603,6 +663,8 @@ key_assertion(
 	operation = data;
 	if (operation->ended)
 		return;
+
+	/* Keeps the signature and the user handle. */
 	key_client_keep(operation, &operation->signature, signature->data, signature->size);
 	key_client_keep(operation, &operation->user_handle, user_handle->data, user_handle->size);
 }
@@ -621,6 +683,8 @@ key_attestation(
 	operation = data;
 	if (operation->ended)
 		return;
+
+	/* Keeps the attestation format. */
 	free(operation->format);
 	operation->format = NULL;
 	if (format != NULL) {
@@ -628,6 +692,8 @@ key_attestation(
 		if (operation->format == NULL)
 			operation->no_memory = 1;
 	}
+
+	/* Keeps the statement. */
 	key_client_keep(operation, &operation->statement, statement->data, statement->size);
 }
 
@@ -653,14 +719,20 @@ key_done(
 	    operation->authenticator_data.size >= KEY_AUTHENTICATOR_DATA_MIN;
 	if (operation->operation == KL_SECURITY_KEY_GET && operation->signature.size == 0U)
 		whole = 0;
+
+	/* A registration needs its format. */
 	if (operation->operation == KL_SECURITY_KEY_CREATE && operation->format == NULL)
 		whole = 0;
+
+	/* A registration makes its attestation object. */
 	if (whole && operation->operation == KL_SECURITY_KEY_CREATE) {
 		error = keiui_key_attestation_object(operation->format, &operation->statement, &operation->authenticator_data,
 		    &operation->object);
 		if (error != 0)
 			whole = 0;
 	}
+
+	/* An answer with a part missing is a failure. */
 	if (!whole) {
 		key_client_end(operation, KL_SECURITY_KEY_ERROR_FAILED);
 		return;
@@ -697,5 +769,7 @@ key_failed(
 	operation = data;
 	if (reason < KL_SECURITY_KEY_ERROR_NOT_ALLOWED || reason > KL_SECURITY_KEY_ERROR_FAILED)
 		reason = KL_SECURITY_KEY_ERROR_FAILED;
+
+	/* Ends the operation with the reason. */
 	key_client_end(operation, reason);
 }

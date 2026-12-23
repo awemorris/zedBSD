@@ -52,6 +52,7 @@ struct kl_security_key {
 	/* The request object; NULL once it went. */
 	struct wl_proxy *proxy;
 
+	/* Which operation was asked for. */
 	unsigned operation;
 
 	/* Whether it ended, and how (KL_SECURITY_KEY_OK or _ERROR_*). */
@@ -61,6 +62,7 @@ struct kl_security_key {
 	/* A part of the answer could not be kept. */
 	int no_memory;
 
+	/* Who to tell when it ends. */
 	void (*notify)(void *context);
 	void *context;
 

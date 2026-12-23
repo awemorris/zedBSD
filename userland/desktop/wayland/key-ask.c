@@ -180,13 +180,18 @@ kwl_key_ask_start(
 	program = client->program;
 	if (program == NULL)
 		program = "?";
+
+	/* Only the browser may name the website it asks for. */
 	differs = strcmp(program, KWL_KEY_ASK_BROWSER);
 	browser = 0;
 	if (differs == 0)
 		browser = 1;
+
+	/* Names the operation for the log. */
 	operation = "get";
 	if (request->operation == KL_SECURITY_KEY_WIRE_OPERATION_CREATE)
 		operation = "create";
+
 	/* The path as a line of the log holds it: control characters in it cannot write a line of their own. */
 	program_length = strlen(program);
 	(void)kwl_key_text_clean(program_line, sizeof(program_line), program, program_length, KWL_KEY_ASK_PROGRAM_SIZE);
@@ -226,6 +231,8 @@ kwl_key_ask_start(
 		key_ask_end(server, request, KWL_KEY_END_FAILED, "start");
 		return;
 	}
+
+	/* Nothing is asked while the screen is locked. */
 	if (server->locked) {
 		key_ask_end(server, request, KWL_KEY_END_NOT_ALLOWED, "locked");
 		return;
@@ -242,12 +249,16 @@ kwl_key_ask_start(
 	busy = 0U;
 	if (key_ask_state.current != NULL)
 		busy = 1U;
+
+	/* One dialog for each client at a time. */
 	for (other = key_ask_state.requests; other != NULL; other = other->next) {
 		if (other != request &&
 		    other->object->client == client &&
 		    (other->stage == KEY_ASK_FRONT || other->stage == KEY_ASK_CHECKING || other->stage == KEY_ASK_SHOWN))
 			busy = 1U;
 	}
+
+	/* A second request waits its turn elsewhere. */
 	if (busy) {
 		key_ask_end(server, request, KEY_ASK_END_BUSY, "busy");
 		return;
@@ -359,6 +370,8 @@ kwl_key_ask_pin(
 	current = key_ask_state.current;
 	if (current == NULL || current->stage != KEY_ASK_SHOWN || current->operation_engine == NULL)
 		return;
+
+	/* A PIN is taken only when the dialog asks for one. */
 	state = kwl_key_view_state_now();
 	if (state != KWL_KEY_STATE_PIN)
 		return;
@@ -387,6 +400,8 @@ kwl_key_ask_account(
 	current = key_ask_state.current;
 	if (current == NULL || current->stage != KEY_ASK_SHOWN || current->operation_engine == NULL)
 		return;
+
+	/* An account is taken only when the dialog lists them. */
 	state = kwl_key_view_state_now();
 	if (state != KWL_KEY_STATE_ACCOUNT)
 		return;
@@ -440,12 +455,18 @@ kwl_key_ask_gone(
 				cause = KWL_KEY_CLOSE_DESTROYED;
 				if (late)
 					cause = KWL_KEY_CLOSE_DESTROYED_LATE;
+
+				/* Unlinks the request and frees it. */
 				key_ask_cancel(server, request, cause, "destroy");
 			}
+
+			/* Frees the request. */
 			*link = request->next;
 			kwl_key_ask_free(request);
 			break;
 		}
+
+		/* Looks for the next request to show. */
 		key_ask_wake(server);
 		return;
 	}
@@ -456,6 +477,8 @@ kwl_key_ask_gone(
 		surface = object;
 	else if (object->kind == KWL_TOPLEVEL)
 		surface = object->surface;
+
+	/* Nothing to do for a request without this surface. */
 	if (surface == NULL)
 		return;
 
@@ -463,6 +486,8 @@ kwl_key_ask_gone(
 	for (request = key_ask_state.requests; request != NULL; request = request->next) {
 		if (request->surface != surface)
 			continue;
+
+		/* A dialog that shows or waits to show is taken down. */
 		request->surface = NULL;
 		request->surface_gone = 1U;
 		if (request->stage == KEY_ASK_FRONT ||
@@ -470,6 +495,8 @@ kwl_key_ask_gone(
 		    request->stage == KEY_ASK_SHOWN)
 			key_ask_cancel(server, request, KWL_KEY_CLOSE_SURFACE_GONE, "window");
 	}
+
+	/* Looks for the next request to show. */
 	key_ask_wake(server);
 }
 
@@ -484,6 +511,8 @@ kwl_key_ask_client_gone(
 	for (request = key_ask_state.requests; request != NULL; request = request->next) {
 		if (request->object->client != client)
 			continue;
+
+		/* Ends a request that had not yet started. */
 		if (request->stage == KEY_ASK_DESCRIBED) {
 			request->stage = KEY_ASK_ENDED;
 		} else if (request->stage != KEY_ASK_ENDED) {
@@ -493,6 +522,8 @@ kwl_key_ask_client_gone(
 			key_ask_cancel(client->server, request, KWL_KEY_CLOSE_CLIENT_GONE, "client");
 		}
 	}
+
+	/* Wakes the dialog for what the client left. */
 	key_ask_wake(client->server);
 }
 
@@ -529,6 +560,7 @@ kwl_key_ask_keys_changed(
 {
 	struct key_ask_request *current;
 
+	/* The server is not needed here. */
 	(void)server;
 
 	/* Only an operation that runs. */
@@ -581,6 +613,8 @@ kwl_key_ask_root(
 	root = surface;
 	for (depth = 0U; root != NULL && root->sub_parent != NULL && depth < KEY_ASK_SUB_DEPTH; depth++)
 		root = root->sub_parent;
+
+	/* A surface that is not a top window has no dialog. */
 	if (root == NULL || root->sub_parent != NULL)
 		return NULL;
 
@@ -621,6 +655,7 @@ key_ask_front(
 				key_ask_end(server, request, KEY_ASK_END_BUSY, "busy");
 			else
 				key_ask_begin(server, request);
+
 			continue;
 		}
 
@@ -648,6 +683,8 @@ key_ask_current(
 		key_ask_close_current(server, KWL_KEY_CLOSE_LOCK, "locked");
 		return;
 	}
+
+	/* Closes the dialog while another session has the seat. */
 	if (server->seat_pause) {
 		key_ask_close_current(server, KWL_KEY_CLOSE_LOCK, "seat");
 		return;
@@ -688,12 +725,18 @@ key_ask_wake(
 	if (current != NULL) {
 		if (current->due_ms < due)
 			due = current->due_ms;
+
+		/* The dialog on show has its own times. */
 		if (current->stage == KEY_ASK_CHECKING && current->wait_ms < due)
 			due = current->wait_ms;
+
+		/* Waits for the key's first touch to be asked for. */
 		if (current->stage == KEY_ASK_SHOWN) {
 			first_ms = kwl_key_view_first_ms();
 			if (!key_ask_state.touch_asked && first_ms != 0U && first_ms + KEY_ASK_SHOW_MS < due)
 				due = first_ms + KEY_ASK_SHOW_MS;
+
+			/* The view's own animation comes first if it is sooner. */
 			view_due = kwl_key_view_due_ms();
 			now = kwl_milliseconds();
 			if (view_due > now && view_due < due)
@@ -747,6 +790,8 @@ key_ask_begin(
 	engine_request.keep_attestation = 0;
 	if (request->attestation != KL_SECURITY_KEY_WIRE_ATTESTATION_NONE)
 		engine_request.keep_attestation = 1;
+
+	/* A registration's account and algorithms. */
 	engine_request.timeout_ms = (uint32_t)(request->due_ms - now);
 
 	/* A registration's account and algorithms. */
@@ -768,10 +813,14 @@ key_ask_begin(
 		key_ask_end(server, request, KWL_KEY_END_INVALID, "keys");
 		return;
 	}
+
+	/* Another process holds the key. */
 	if (error == EBUSY) {
 		key_ask_end(server, request, KEY_ASK_END_BUSY, "keys");
 		return;
 	}
+
+	/* The key could not be opened. */
 	if (error != 0) {
 		key_ask_end(server, request, KWL_KEY_END_FAILED, "keys");
 		return;
@@ -799,6 +848,8 @@ key_ask_take(
 		current = key_ask_state.current;
 		if (current == NULL || current->operation_engine == NULL)
 			break;
+
+		/* Stops when the engine has nothing more to say. */
 		taken = kl_backend_security_key_take(current->operation_engine, &event);
 		if (!taken)
 			break;
@@ -854,6 +905,8 @@ key_ask_checked(
 		key_ask_end(server, request, KWL_KEY_END_FAILED, "keys");
 		return;
 	}
+
+	/* Tells the client it is being asked. */
 	printf("KWL KEYASK shown\n");
 	kwl_key_ask_emit_asking(request);
 }
@@ -908,6 +961,8 @@ key_ask_done(
 	shown = 0;
 	if (request->stage == KEY_ASK_SHOWN)
 		shown = 1;
+
+	/* Translates the engine's end into the dialog's. */
 	state = 0U;
 	notice = 0U;
 	end = kwl_key_state_answer(event->end, shown, &state, &notice);
@@ -924,6 +979,8 @@ key_ask_done(
 	/* An answer cannot come before anything was shown: such a one fails. */
 	if (end == KWL_KEY_END_NONE || (end == KWL_KEY_END_RESULT && !shown))
 		end = KWL_KEY_END_FAILED;
+
+	/* Ends the request with what the key said. */
 	key_ask_end(server, request, end, "keys");
 }
 
@@ -938,6 +995,8 @@ key_ask_in_front(
 	/* The window of the keyboard's surface. */
 	if (server->focus == NULL || server->focus->dead || request->surface == NULL)
 		return 0;
+
+	/* Only the window the card is on counts. */
 	root = kwl_key_ask_root(server->focus);
 	if (root != request->surface)
 		return 0;
@@ -957,9 +1016,13 @@ key_ask_dialog_showing(
 	showing = kwl_system_dialog_showing();
 	if (showing)
 		return 1;
+
+	/* The Bluetooth question stands over this dialog. */
 	showing = kwl_bluetooth_ask_showing();
 	if (showing)
 		return 1;
+
+	/* So does the power dialog. */
 	showing = kwl_power_dialog_showing(server);
 	if (showing)
 		return 1;
@@ -982,6 +1045,8 @@ key_ask_invalid(
 	/* The relying party and the client data are required. */
 	if (request->rp_id == NULL || request->rp_id[0] == '\0')
 		return 1;
+
+	/* The client data is required. */
 	if (!request->client_data_given || request->client_data_bad)
 		return 1;
 
@@ -989,6 +1054,8 @@ key_ask_invalid(
 	create = 0;
 	if (request->operation == KL_SECURITY_KEY_WIRE_OPERATION_CREATE)
 		create = 1;
+
+	/* A registration needs its account. */
 	if (create &&
 	    (request->user_id_size == 0U ||
 	     request->user_name == NULL ||
@@ -1001,6 +1068,8 @@ key_ask_invalid(
 	error = kwl_key_origin_host(request->client_data.origin, host, sizeof(host), &https);
 	if (error != 0)
 		return 1;
+
+	/* Checks the origin of the top page. */
 	if (request->client_data.has_top_origin) {
 		error = kwl_key_top_origin(request->client_data.top_origin, &top);
 		if (error != 0)
@@ -1028,6 +1097,8 @@ key_ask_close_current(
 	current = key_ask_state.current;
 	if (current == NULL)
 		return;
+
+	/* Looks for the next request to show. */
 	key_ask_cancel(server, current, cause, why);
 }
 
@@ -1052,6 +1123,8 @@ key_ask_cancel(
 		end = kwl_key_state_close(state, cause);
 		if (end == KWL_KEY_END_NONE)
 			return;
+
+		/* Ends the request with the reason. */
 		key_ask_end(server, request, end, why);
 		return;
 	}
@@ -1090,9 +1163,13 @@ key_ask_end(
 	shown = 0;
 	if (request->stage == KEY_ASK_SHOWN)
 		shown = 1;
+
+	/* Remembers whether this request is the one on show. */
 	current = 0;
 	if (request == key_ask_state.current)
 		current = 1;
+
+	/* Takes the result to hand to the client. */
 	result = NULL;
 	if (end == KWL_KEY_END_RESULT && request->operation_engine != NULL)
 		result = kl_backend_security_key_result(request->operation_engine);
@@ -1106,6 +1183,8 @@ key_ask_end(
 	if (current) {
 		if (!request->surface_gone)
 			key_ask_state.current = NULL;
+
+		/* Releases what the request held. */
 		kwl_key_view_close(server);
 	}
 
@@ -1127,6 +1206,8 @@ key_ask_end(
 		key_ask_state.current = NULL;
 		key_ask_state.touch_asked = 0U;
 	}
+
+	/* The person is told when the time ran out under the dialog. */
 	request->stage = KEY_ASK_ENDED;
 
 	/* The person is told when the time ran out under the dialog. */
@@ -1153,6 +1234,7 @@ key_ask_answer(
 			kwl_key_ask_emit_result(request, result);
 		else
 			kwl_key_ask_emit_failed(request, KL_SECURITY_KEY_WIRE_NOT_ALLOWED);
+
 		break;
 	case KWL_KEY_END_NOT_ALLOWED:
 	case KWL_KEY_END_TIMED_OUT:
@@ -1166,12 +1248,14 @@ key_ask_answer(
 			kwl_key_ask_emit_failed(request, KL_SECURITY_KEY_WIRE_NOT_ALLOWED);
 		else
 			kwl_key_ask_emit_failed(request, KL_SECURITY_KEY_WIRE_INVALID);
+
 		break;
 	case KWL_KEY_END_FAILED:
 		if (shown)
 			kwl_key_ask_emit_failed(request, KL_SECURITY_KEY_WIRE_NOT_ALLOWED);
 		else
 			kwl_key_ask_emit_failed(request, KL_SECURITY_KEY_WIRE_FAILED);
+
 		break;
 	case KEY_ASK_END_BUSY:
 		kwl_key_ask_emit_failed(request, KL_SECURITY_KEY_WIRE_BUSY);
@@ -1189,6 +1273,8 @@ key_ask_close_engine(
 	/* One that runs. */
 	if (request->operation_engine == NULL)
 		return;
+
+	/* Closes the engine's operation. */
 	kl_backend_security_key_close(request->operation_engine);
 	request->operation_engine = NULL;
 

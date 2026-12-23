@@ -968,6 +968,8 @@ sk_race_failure(
 		if (next)
 			return SK_GO;
 	}
+
+	/* A key without the credential is noted for a sign-in. */
 	if (operation->operation == KL_BACKEND_SECURITY_KEY_GET &&
 	    ((key->failure == PK_FAILURE_STATUS && key->status == PK_CTAP2_NO_CREDENTIALS) ||
 	    (key->error == EPROTO && key->u2f_status == PK_U2F_SW_WRONG_DATA))) {
@@ -1311,6 +1313,8 @@ sk_pin(
 				 */
 				if (outcome == SK_RESTART)
 					sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_WAIT, 0U, 0U, 0, 0U);
+
+				/* Lets the key rest before it is tried again. */
 				return outcome;
 			}
 			sk_rest(operation, &seen);
@@ -1499,6 +1503,8 @@ sk_failure(
 			sk_count_failure(key);
 			return SK_RESTART;
 		}
+
+		/* The key wants the PIN, which was wrong. */
 		sk_drop_token(operation, key);
 		key->pin_required = 1;
 		*wrong = 1;
@@ -1559,6 +1565,8 @@ sk_failure(
 			sk_count_failure(key);
 			return SK_RESTART;
 		}
+
+		/* What the key itself said. */
 		key->uv_blocked = 1;
 		return SK_GO;
 	case PK_FAILURE_STATUS:
@@ -1579,6 +1587,7 @@ sk_failure(
 		key->bad = 1;
 		return SK_RESTART;
 	}
+
 	/* For a sign-in only: a registration has no credential to be missing, and counts it. */
 	if (operation->operation == KL_BACKEND_SECURITY_KEY_GET && key->error == EPROTO &&
 	    key->u2f_status == PK_U2F_SW_WRONG_DATA) {
@@ -1602,6 +1611,8 @@ sk_status_failure(
 		/* For a registration it is no answer a key can give: counted with the rest. */
 		if (key->operation->operation != KL_BACKEND_SECURITY_KEY_GET)
 			break;
+
+		/* Counts it with the rest. */
 		key->no_credential = 1;
 		key->has_credential = 0;
 		key->maybe = 0;

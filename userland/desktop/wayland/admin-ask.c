@@ -391,8 +391,12 @@ kwl_admin_request(
 	showing = kwl_bluetooth_ask_showing();
 	if (!showing)
 		showing = kwl_power_dialog_showing(server);
+
+	/* The security key dialog counts as a dialog too. */
 	if (!showing)
 		showing = kwl_key_ask_showing();
+
+	/* One dialog at a time. */
 	if (showing) {
 		admin_refuse_object(object, number, KL_SYSTEM_ADMIN_BUSY, "busy-dialog");
 		return 0;
@@ -1294,8 +1298,12 @@ admin_show(
 	showing = kwl_bluetooth_ask_showing();
 	if (!showing)
 		showing = kwl_power_dialog_showing(server);
+
+	/* The security key dialog counts as a dialog too. */
 	if (!showing)
 		showing = kwl_key_ask_showing();
+
+	/* Another dialog showing ends the question. */
 	if (showing) {
 		admin_cancel(server, "busy");
 		admin_refuse(KL_SYSTEM_ADMIN_BUSY, "busy-dialog");

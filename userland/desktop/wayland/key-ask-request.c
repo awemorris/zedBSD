@@ -72,6 +72,8 @@ kwl_key_ask_bind(
 	program = object->client->program;
 	if (program == NULL)
 		program = "";
+
+	/* The name of the program, when it has one. */
 	(void)kwl_home_app_named(object->client->server, program, name, sizeof(name));
 
 	/* USB keys where a dialog can show; none otherwise. */
@@ -108,6 +110,8 @@ kwl_key_ask_object_request(
 		error = key_ask_manager_request(object, opcode, bytes, size);
 		if (error != 0)
 			return error;
+
+		/* Succeeded: the manager is made. */
 		return 0;
 	}
 
@@ -174,6 +178,8 @@ kwl_key_ask_emit_result(
 		format_length = strlen(result->format) + 1U;
 		error = key_ask_send_blocks(request, KL_SECURITY_KEY_WIRE_EVENT_ATTESTATION, result->format, format_length, result->statement, result->statement_size);
 	}
+
+	/* Nothing more to do once the object could not be made. */
 	if (error != 0)
 		return;
 
@@ -202,6 +208,8 @@ kwl_key_ask_free(
 		id = (void *)request->credentials[index].id;
 		free(id);
 	}
+
+	/* Frees the list and the data. */
 	free(request->credentials);
 
 	/* The record. */
@@ -222,6 +230,8 @@ key_ask_manager_request(
 	if (opcode == KL_SECURITY_KEY_WIRE_MANAGER_DESTROY) {
 		if (size != 0U)
 			return EPROTO;
+
+		/* Destroys the object. */
 		kwl_object_destroy(object);
 		return 0;
 	}
@@ -229,6 +239,8 @@ key_ask_manager_request(
 	/* Nothing else but create_request. */
 	if (opcode != KL_SECURITY_KEY_WIRE_MANAGER_CREATE_REQUEST)
 		return EPROTO;
+
+	/* Fails a request the manager could not take. */
 	error = key_ask_create_request(object, bytes, size);
 	if (error != 0)
 		return error;
@@ -256,6 +268,8 @@ key_ask_create_request(
 	/* The new ID, the surface and the operation. */
 	if (size != 12U)
 		return EPROTO;
+
+	/* Reads the new request's id, surface and operation. */
 	id = key_ask_word(bytes, 0U);
 	surface_id = key_ask_word(bytes, 4U);
 	operation = key_ask_word(bytes, 8U);
@@ -282,6 +296,8 @@ key_ask_create_request(
 	request = calloc(1U, sizeof(*request));
 	if (request == NULL)
 		return EPROTO;
+
+	/* Creates the request's object. */
 	created = kwl_create(manager->client, id, KWL_SECURITY_KEY_REQUEST, manager->version);
 	if (created == NULL) {
 		free(request);
@@ -317,6 +333,8 @@ key_ask_request_request(
 	if (opcode == KL_SECURITY_KEY_WIRE_DESTROY) {
 		if (size != 0U)
 			return EPROTO;
+
+		/* Destroys the object. */
 		kwl_object_destroy(object);
 		return 0;
 	}
@@ -362,10 +380,14 @@ key_ask_request_request(
 		/* start carries nothing. */
 		if (size != 0U)
 			return EPROTO;
+
+		/* Starts the dialog. */
 		kwl_key_ask_start(request);
 		error = 0;
 		break;
 	}
+
+	/* Passes the error on. */
 	if (error != 0)
 		return error;
 
@@ -392,6 +414,8 @@ key_ask_set_relying_party(
 	error = key_ask_string(bytes, size, &offset, &id, &id_length);
 	if (error != 0 || id == NULL)
 		return EPROTO;
+
+	/* Reads the name. */
 	error = key_ask_string(bytes, size, &offset, &name, &name_length);
 	if (error != 0 || offset != size)
 		return EPROTO;
@@ -502,9 +526,13 @@ key_ask_set_user(
 	error = key_ask_block(bytes, size, &offset, &id, &id_length);
 	if (error != 0)
 		return EPROTO;
+
+	/* Reads the account's name. */
 	error = key_ask_string(bytes, size, &offset, &name, &name_length);
 	if (error != 0 || name == NULL)
 		return EPROTO;
+
+	/* Reads the account's display name. */
 	error = key_ask_string(bytes, size, &offset, &display_name, &display_length);
 	if (error != 0 || display_name == NULL || offset != size)
 		return EPROTO;
@@ -544,6 +572,8 @@ key_ask_set_options(
 	/* The four values. */
 	if (size != 16U)
 		return EPROTO;
+
+	/* Reads the settings. */
 	user_verification = key_ask_word(bytes, 0U);
 	resident_key = key_ask_word(bytes, 4U);
 	attachment = key_ask_word(bytes, 8U);
@@ -584,6 +614,8 @@ key_ask_set_timeout(
 	/* The one value. */
 	if (size != 4U)
 		return EPROTO;
+
+	/* Reads the time. */
 	milliseconds = key_ask_word(bytes, 0U);
 
 	/* Within the limits. */
@@ -606,6 +638,8 @@ key_ask_add_algorithm(
 	/* The one value. */
 	if (size != 4U)
 		return EPROTO;
+
+	/* Reads the algorithm. */
 	memcpy(&algorithm, bytes, sizeof(algorithm));
 
 	/* At most the limit. */
@@ -656,6 +690,8 @@ key_ask_add_credential(
 		request->no_memory = 1U;
 		return 0;
 	}
+
+	/* Copies the id. */
 	memcpy(copy, id, length);
 
 	/* The list with room for one more. */
@@ -720,12 +756,16 @@ key_ask_block(
 	/* The length within the message. */
 	if (size - *offset < 4U)
 		return EPROTO;
+
+	/* Reads the count. */
 	count = key_ask_word(bytes, *offset);
 	*offset += 4U;
 
 	/* The bytes and their padding within it (the length first, so the sum cannot wrap). */
 	if (count > size - *offset)
 		return EPROTO;
+
+	/* The bytes are padded to a word. */
 	padded = ((size_t)count + 3U) & ~(size_t)3U;
 	if (padded > size - *offset)
 		return EPROTO;
@@ -769,6 +809,8 @@ key_ask_string(
 	/* The text ends with its NUL and has no other. */
 	if (data[length - 1U] != '\0')
 		return EPROTO;
+
+	/* Refuses a name with a zero inside it. */
 	inner = memchr(data, '\0', length - 1U);
 	if (inner != NULL)
 		return EPROTO;
@@ -843,6 +885,8 @@ key_ask_send_blocks(
 	size = key_ask_block_size(first_size);
 	if (two)
 		size += key_ask_block_size(second_size);
+
+	/* A message too long ends the client. */
 	if (size > KWL_WIRE_MAX) {
 		kwl_client_fail(request->object->client);
 		return EPROTO;
@@ -854,6 +898,8 @@ key_ask_send_blocks(
 		kwl_client_fail(request->object->client);
 		return ENOMEM;
 	}
+
+	/* Writes the blocks. */
 	offset = 0U;
 	key_ask_put_block(payload, &offset, first, first_size);
 	if (two)
@@ -893,6 +939,8 @@ key_ask_send_credential(
 		kwl_client_fail(request->object->client);
 		return ENOMEM;
 	}
+
+	/* Writes the credential and its transports. */
 	offset = 0U;
 	key_ask_put_block(payload, &offset, result->credential_id, result->credential_id_size);
 	key_ask_put_word(payload, &offset, KEY_ASK_TRANSPORTS);
@@ -943,5 +991,7 @@ key_ask_put_block(
 	key_ask_put_word(payload, offset, (uint32_t)length);
 	if (length != 0U)
 		memcpy(payload + *offset, data, length);
+
+	/* Steps over the bytes and their padding. */
 	*offset += (length + 3U) & ~(size_t)3U;
 }

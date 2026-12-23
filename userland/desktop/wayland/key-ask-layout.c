@@ -97,6 +97,8 @@ kwl_key_ask_inner(
 	width = layout_card_width(width) - 2 * LAYOUT_PAD_X;
 	if (width < 0)
 		width = 0;
+
+	/* Succeeded: the inside width. */
 	return width;
 }
 
@@ -120,6 +122,8 @@ kwl_key_ask_layout(
 	for (place = 0U; place < sizeof(layout_optional) / sizeof(layout_optional[0]); place++) {
 		if (total <= wants->height)
 			break;
+
+		/* Leaves out optional rows until the card fits. */
 		left_out[layout_optional[place]] = 1U;
 		total = layout_total(wants, left_out);
 	}
@@ -131,6 +135,8 @@ kwl_key_ask_layout(
 	layout->card[1] = (wants->height - total) / 2;
 	if (layout->card[1] < 0)
 		layout->card[1] = 0;
+
+	/* Its height is what its rows take. */
 	layout->card[3] = total;
 
 	/* The field's column, the keypad's too. */
@@ -145,6 +151,8 @@ kwl_key_ask_layout(
 		height = layout_row_height(wants, row);
 		if (height == 0 || left_out[row])
 			continue;
+
+		/* Places each row below the last. */
 		y += layout_gap[row];
 		layout->top[row] = y;
 		y += height;
@@ -153,14 +161,20 @@ kwl_key_ask_layout(
 	/* The rectangles of the rows that have them. */
 	if (layout->top[KWL_KEY_ROW_FIELD] >= 0)
 		layout_field(layout, column, layout->top[KWL_KEY_ROW_FIELD]);
+
+	/* Places the keypad in the field's column. */
 	if (layout->top[KWL_KEY_ROW_KEYPAD] >= 0) {
 		layout->keypad[0] = layout->card[0] + (layout->card[2] - column) / 2;
 		layout->keypad[1] = layout->top[KWL_KEY_ROW_KEYPAD];
 		layout->keypad[2] = column;
 		layout->keypad[3] = kwl_keypad_height();
 	}
+
+	/* Places the accounts. */
 	if (layout->top[KWL_KEY_ROW_ACCOUNTS] >= 0)
 		layout_accounts(layout, wants->accounts, layout->top[KWL_KEY_ROW_ACCOUNTS]);
+
+	/* Places the buttons. */
 	if (layout->top[KWL_KEY_ROW_BUTTONS] >= 0)
 		layout_buttons(layout, wants->buttons, layout->top[KWL_KEY_ROW_BUTTONS]);
 }
@@ -172,11 +186,16 @@ layout_card_width(
 {
 	int32_t card;
 
+	/* The card is narrower than the screen. */
 	card = width - LAYOUT_SIDE_ROOM;
 	if (card > LAYOUT_CARD_WIDTH)
 		card = LAYOUT_CARD_WIDTH;
+
+	/* A screen too narrow gives no card. */
 	if (card < 0)
 		card = 0;
+
+	/* Succeeded: the width of the card. */
 	return card;
 }
 
@@ -191,18 +210,34 @@ layout_row_height(
 	/* The rows with a height of their own. */
 	switch (row) {
 	case KWL_KEY_ROW_FIELD:
-		return wants->lines[row] != 0U ? LAYOUT_FIELD : 0;
+		if (wants->lines[row] != 0U)
+			return LAYOUT_FIELD;
+
+		/* A state without one takes no height. */
+		return 0;
 	case KWL_KEY_ROW_KEYPAD:
-		return wants->lines[row] != 0U ? kwl_keypad_height() : 0;
+		if (wants->lines[row] != 0U)
+			return kwl_keypad_height();
+
+		/* A state without one takes no height. */
+		return 0;
 	case KWL_KEY_ROW_ACCOUNTS:
 		accounts = wants->accounts;
 		if (accounts > KWL_KEY_ASK_ACCOUNT_ROWS)
 			accounts = KWL_KEY_ASK_ACCOUNT_ROWS;
+
+		/* No accounts take no height. */
 		if (accounts == 0U)
 			return 0;
+
+		/* Succeeded: the rows with their gaps. */
 		return (int32_t)accounts * (LAYOUT_ACCOUNT_HEIGHT + LAYOUT_ACCOUNT_GAP) - LAYOUT_ACCOUNT_GAP;
 	case KWL_KEY_ROW_BUTTONS:
-		return wants->buttons != 0U ? LAYOUT_BUTTON_HEIGHT : 0;
+		if (wants->buttons != 0U)
+			return LAYOUT_BUTTON_HEIGHT;
+
+		/* A state without them takes no height. */
+		return 0;
 	default:
 		break;
 	}
@@ -221,13 +256,18 @@ layout_total(
 	int32_t height;
 	unsigned row;
 
+	/* The padding and every row that stays. */
 	total = 2 * LAYOUT_PAD_Y;
 	for (row = 0U; row < KWL_KEY_ROW_COUNT; row++) {
 		height = layout_row_height(wants, row);
 		if (height == 0 || left_out[row])
 			continue;
+
+		/* Adds the gap above the row. */
 		total += layout_gap[row] + height;
 	}
+
+	/* Succeeded: the height of the whole card. */
 	return total;
 }
 
@@ -257,14 +297,19 @@ layout_accounts(
 {
 	unsigned row;
 
+	/* No more accounts than the rows. */
 	if (accounts > KWL_KEY_ASK_ACCOUNT_ROWS)
 		accounts = KWL_KEY_ASK_ACCOUNT_ROWS;
+
+	/* Places each account's button. */
 	for (row = 0U; row < accounts; row++) {
 		layout->account[row][0] = layout->card[0] + LAYOUT_PAD_X;
 		layout->account[row][1] = top + (int32_t)row * (LAYOUT_ACCOUNT_HEIGHT + LAYOUT_ACCOUNT_GAP);
 		layout->account[row][2] = layout->card[2] - 2 * LAYOUT_PAD_X;
 		layout->account[row][3] = LAYOUT_ACCOUNT_HEIGHT;
 	}
+
+	/* Remembers how many there are. */
 	layout->accounts = accounts;
 }
 
@@ -284,6 +329,8 @@ layout_buttons(
 	width = LAYOUT_BUTTON_WIDTH;
 	if (buttons >= 2U && 2 * width + LAYOUT_BUTTON_GAP > inner)
 		width = (inner - LAYOUT_BUTTON_GAP) / 2;
+
+	/* No wider than the card. */
 	if (width > inner)
 		width = inner;
 
@@ -299,6 +346,8 @@ layout_buttons(
 		layout->button[0][3] = LAYOUT_BUTTON_HEIGHT;
 		left += width + LAYOUT_BUTTON_GAP;
 	}
+
+	/* Cancel is on the right, or in the middle when alone. */
 	layout->button[1][0] = left;
 	layout->button[1][1] = top;
 	layout->button[1][2] = width;

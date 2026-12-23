@@ -1416,10 +1416,16 @@ kwl_netdisp_poll(
 					server->input_lent = 1U;
 					if ((arg1 & 0x1000U) != 0U)
 						kwl_seat_button(server, now_ms, 0x110U, 0U);
+
+					/* The middle button. */
 					if ((arg1 & 0x2000U) != 0U)
 						kwl_seat_button(server, now_ms, 0x111U, 0U);
+
+					/* The right button. */
 					if ((arg1 & 0x4000U) != 0U)
 						kwl_seat_button(server, now_ms, 0x112U, 0U);
+
+					/* The releases are done. */
 					server->input_lent = 0U;
 				} else if (!asking) {
 					server->input_lent = 1U;
@@ -1427,16 +1433,23 @@ kwl_netdisp_poll(
 					kwl_seat_motion(server, now_ms);
 					if ((arg1 & 0x1000U) != 0U)
 						kwl_seat_button(server, now_ms, 0x110U, down);
+
+					/* The middle button. */
 					if ((arg1 & 0x2000U) != 0U)
 						kwl_seat_button(server, now_ms, 0x111U, down);
+
+					/* The right button. */
 					if ((arg1 & 0x4000U) != 0U)
 						kwl_seat_button(server, now_ms, 0x112U, down);
+
+					/* The buttons are done. */
 					server->input_lent = 0U;
 				}
 			} else if (type == KWL_RDP_MSG_KEY) {
 				uint32_t key = ps2_to_evdev(arg1, arg2);
 				uint32_t state = (arg2 & 0x8001U) != 0U ? 0U : 1U;
 
+				/* A key press is refused under the dialog, a release is not. */
 				asking = kwl_key_ask_showing();
 				if (key != 0U && (!asking || state == 0U)) {
 					server->input_lent = 1U;

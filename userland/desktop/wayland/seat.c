@@ -1345,6 +1345,8 @@ kwl_seat_key(
 			seat_key_pressed(server, state);
 			return;
 		}
+
+		/* A key the menu took is done. */
 		taken = kwl_menu_key(server, key, state);
 		if (taken)
 			return;

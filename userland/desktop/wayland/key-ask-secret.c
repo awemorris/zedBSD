@@ -50,6 +50,8 @@ kwl_key_secret_open(
 	size = sysconf(_SC_PAGESIZE);
 	if (size <= (long)KWL_KEY_SECRET_MAX)
 		size = SECRET_PAGE_FALLBACK;
+
+	/* A page that could not be had keeps the error. */
 	page = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (page == MAP_FAILED) {
 		error = errno;
@@ -75,6 +77,8 @@ kwl_key_secret_wipe(
 	/* The whole field, not the length alone, whatever was typed before. */
 	if (secret_page != NULL)
 		secret_zero(0U, KWL_KEY_SECRET_MAX + 1U);
+
+	/* Nothing is held now. */
 	secret_length = 0U;
 }
 
@@ -131,6 +135,8 @@ kwl_key_secret_text(
 	/* A field never opened holds nothing. */
 	if (secret_page == NULL)
 		return "";
+
+	/* Gives the page. */
 	return secret_page;
 }
 

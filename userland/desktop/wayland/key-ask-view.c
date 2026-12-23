@@ -100,6 +100,8 @@ kwl_key_view_open(
 	kwl_popup_dismiss_grab(server);
 	if (server->dnd_active)
 		kwl_data_drag_cancel(server);
+
+	/* Ends the grabs the dialog would be under. */
 	kwl_seat_grabs_end(server);
 	kwl_touch_cancel(server, "key");
 	kwl_tablet_cancel(server);
@@ -169,6 +171,8 @@ kwl_key_view_state(
 	/* The counts, of this state or the new one. */
 	if (accounts > KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX)
 		accounts = KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX;
+
+	/* Takes the key's state. */
 	key_view.keys = keys;
 	key_view.retries = retries;
 	key_view.wrong = wrong;
@@ -186,6 +190,8 @@ kwl_key_view_state(
 	key_view.account_page = 0U;
 	if (key_view.pressed != KEY_VIEW_CANCEL)
 		key_view.pressed = KEY_VIEW_NONE;
+
+	/* Forgets what was hovered and armed. */
 	key_view.hover = KEY_VIEW_NONE;
 	key_view.state_ms = 0U;
 	key_view.armed_drawn = 0U;
@@ -223,6 +229,8 @@ kwl_key_view_state_now(
 {
 	if (!key_view.open)
 		return 0U;
+
+	/* Gives the state. */
 	return key_view.state;
 }
 
@@ -271,6 +279,8 @@ kwl_key_view_rows(
 	/* A page of them, and the row that turns it. */
 	if (key_view.account_count > KWL_KEY_VIEW_PAGE)
 		return KWL_KEY_ASK_ACCOUNT_ROWS;
+
+	/* Gives the count. */
 	return key_view.account_count;
 }
 
@@ -281,8 +291,12 @@ kwl_key_view_armed(
 {
 	if (!key_view.open || key_view.state_ms == 0U)
 		return 0;
+
+	/* The accounts are armed only after a moment. */
 	if (now < key_view.state_ms + KEY_VIEW_ARM_MS)
 		return 0;
+
+	/* Succeeded: armed. */
 	return 1;
 }
 
@@ -310,10 +324,15 @@ kwl_key_view_drawn(
 {
 	int armed;
 
+	/* Remembers when the dialog first showed. */
 	if (key_view.first_ms == 0U)
 		key_view.first_ms = now;
+
+	/* Remembers when this state began. */
 	if (key_view.state_ms == 0U)
 		key_view.state_ms = now;
+
+	/* Arms the buttons once they have shown long enough. */
 	armed = kwl_key_view_armed(now);
 	if (armed)
 		key_view.armed_drawn = 1U;
@@ -345,6 +364,8 @@ kwl_key_ask_button(
 	/* Only the left button (a finger's tap and a pen's touch are one) acts. */
 	if (button != KWL_BUTTON_LEFT)
 		return 1;
+
+	/* Reads what is under the pointer. */
 	item = key_view_hit(server->pointer_x, server->pointer_y);
 
 	/* A press holds what it is on. */
@@ -379,6 +400,8 @@ kwl_key_ask_motion(
 	item = key_view_hit(server->pointer_x, server->pointer_y);
 	if (item != key_view.hover)
 		server->dirty = 1;
+
+	/* The motion is the dialog's. */
 	key_view.hover = item;
 
 	/* Succeeded: the motion was the dialog's. */
@@ -435,6 +458,8 @@ kwl_key_ask_key(
 		server->dirty = 1;
 		return 1;
 	}
+
+	/* Only a press is acted on. */
 	if (state != 1U)
 		return 1;
 
@@ -451,6 +476,8 @@ kwl_key_ask_key(
 	if (enter || (key == KEY_VIEW_SPACE && !pin)) {
 		if (armed)
 			key_view_activate(server, key_view.focus, "key");
+
+		/* The key is the dialog's. */
 		return 1;
 	}
 
@@ -459,6 +486,8 @@ kwl_key_ask_key(
 		back = key == KEY_VIEW_UP;
 		if (key == KEY_VIEW_TAB && (server->modifiers & KEY_VIEW_SHIFT) != 0U)
 			back = 1;
+
+		/* Moves the focus. */
 		key_view_move(server, back);
 		return 1;
 	}
@@ -466,8 +495,12 @@ kwl_key_ask_key(
 	/* The PIN's field takes the rest. */
 	if (!pin)
 		return 1;
+
+	/* Space on an unarmed item does nothing. */
 	if (key == KEY_VIEW_SPACE && !armed)
 		return 1;
+
+	/* Space on Cancel cancels. */
 	if (key == KEY_VIEW_SPACE && key_view.focus == KEY_VIEW_CANCEL) {
 		key_view_activate(server, KEY_VIEW_CANCEL, "key");
 		return 1;
@@ -485,13 +518,20 @@ key_view_row_shown(
 {
 	unsigned rows;
 
+	/* Only a row that is shown can be chosen. */
 	rows = kwl_key_view_rows();
 	if (row >= rows)
 		return 0;
+
+	/* The last row is the next page when there are more. */
 	if (rows == KWL_KEY_ASK_ACCOUNT_ROWS && row == KWL_KEY_VIEW_PAGE)
 		return 1;
+
+	/* A row past the end chooses nothing. */
 	if (key_view.account_page * KWL_KEY_VIEW_PAGE + row >= key_view.account_count)
 		return 0;
+
+	/* Succeeded: the row is chosen. */
 	return 1;
 }
 
@@ -504,10 +544,16 @@ key_view_inside(
 {
 	if (rect[3] <= 0)
 		return 0;
+
+	/* Outside its sides. */
 	if (x < rect[0] || x >= rect[0] + rect[2])
 		return 0;
+
+	/* Above or below it. */
 	if (y < rect[1] || y >= rect[1] + rect[3])
 		return 0;
+
+	/* Succeeded: inside. */
 	return 1;
 }
 
@@ -527,6 +573,8 @@ key_view_hit(
 	/* Nothing is anywhere before the first frame. */
 	if (!key_view.laid_out)
 		return KEY_VIEW_NONE;
+
+	/* Nothing is hit on a state with no screen. */
 	error = kwl_key_state_screen(key_view.state, key_view.notice, &screen);
 	if (error != 0)
 		return KEY_VIEW_NONE;
@@ -538,9 +586,13 @@ key_view_hit(
 			if (index >= 0)
 				return KEY_VIEW_KEYPAD + index;
 		}
+
+		/* The field takes the press. */
 		inside = key_view_inside(key_view.layout.field, x, y);
 		if (inside)
 			return KEY_VIEW_FIELD;
+
+		/* So does the confirm button. */
 		inside = key_view_inside(key_view.layout.confirm, x, y);
 		if (inside)
 			return KEY_VIEW_CONFIRM;
@@ -558,6 +610,8 @@ key_view_hit(
 	inside = key_view_inside(key_view.layout.button[1], x, y);
 	if (key_view.layout.buttons >= 1U && inside)
 		return KEY_VIEW_CANCEL;
+
+	/* An excluded key's OK is the first button. */
 	inside = key_view_inside(key_view.layout.button[0], x, y);
 	if (key_view.layout.buttons >= 2U && key_view.state == KWL_KEY_STATE_EXCLUDED && inside)
 		return KEY_VIEW_OK;
@@ -593,10 +647,14 @@ key_view_press(
 	/* Cancel at once; what accepts only once armed. */
 	if (item < 0)
 		return;
+
+	/* An unarmed item takes no press. */
 	now = kwl_milliseconds();
 	armed = kwl_key_view_armed(now);
 	if (item != KEY_VIEW_CANCEL && !armed)
 		return;
+
+	/* Holds the item for the release. */
 	key_view.pressed = item;
 	server->dirty = 1;
 }
@@ -615,6 +673,8 @@ key_view_pad_press(
 	/* A key of the frame the person saw. */
 	if (index >= key_view.pad_count)
 		return;
+
+	/* Presses the key of the pad. */
 	character = '\0';
 	action = kwl_keypad_press(&key_view.keypad, &key_view.pad_keys[index], &character);
 
@@ -632,11 +692,15 @@ key_view_pad_press(
 		key_view.pad_count = kwl_keypad_layout(&key_view.keypad, key_view.layout.keypad[0], key_view.layout.keypad[1],
 		    key_view.layout.keypad[2], key_view.pad_keys, KWL_KEYPAD_KEYS);
 	}
+
+	/* Redraws the dialog. */
 	server->dirty = 1;
 
 	/* The keypad's OK confirms, once armed. */
 	if (action != KWL_KEYPAD_ENTER)
 		return;
+
+	/* Arms the buttons once they have shown long enough. */
 	now = kwl_milliseconds();
 	armed = kwl_key_view_armed(now);
 	if (armed)
@@ -665,6 +729,7 @@ key_view_activate(
 	default:
 		if (item >= KEY_VIEW_ACCOUNT && item < KEY_VIEW_ACCOUNT + (int)KWL_KEY_ASK_ACCOUNT_ROWS)
 			key_view_choose(server, (unsigned)(item - KEY_VIEW_ACCOUNT));
+
 		break;
 	}
 }
@@ -738,18 +803,26 @@ key_view_move(
 	error = kwl_key_state_screen(key_view.state, key_view.notice, &screen);
 	if (error != 0)
 		return;
+
+	/* The field first, when it is there. */
 	count = 0U;
 	if ((screen.fields & KWL_KEY_FIELD_PIN) != 0U) {
 		choices[count++] = KEY_VIEW_FIELD;
 		choices[count++] = KEY_VIEW_CONFIRM;
 	}
+
+	/* Then the accounts that are shown. */
 	for (row = 0U; row < KWL_KEY_ASK_ACCOUNT_ROWS; row++) {
 		shown = key_view_row_shown(row);
 		if (shown)
 			choices[count++] = KEY_VIEW_ACCOUNT + (int)row;
 	}
+
+	/* Then the buttons. */
 	if (key_view.state == KWL_KEY_STATE_EXCLUDED)
 		choices[count++] = KEY_VIEW_OK;
+
+	/* Cancel is always there. */
 	choices[count++] = KEY_VIEW_CANCEL;
 
 	/* From the choice now, or the first when it is not among them. */
@@ -757,6 +830,8 @@ key_view_move(
 		if (choices[place] == key_view.focus)
 			break;
 	}
+
+	/* Moves one place, around the ends. */
 	if (place == count) {
 		place = 0U;
 	} else if (back) {
@@ -790,6 +865,8 @@ key_view_type(
 	/* Keys held with Control, Alt or Super are shortcuts, not characters. */
 	if ((server->modifiers & (KEY_VIEW_CONTROL | KEY_VIEW_ALT | KEY_VIEW_SUPER)) != 0U)
 		return 0;
+
+	/* Only a character goes into the field. */
 	character = kwl_typed_character(key, server->modifiers, server->locked_modifiers);
 	if (character == '\0')
 		return 0;
@@ -825,6 +902,8 @@ key_view_names(
 	data = &request->client_data;
 	if (request->rp_id != NULL)
 		key_view_clean(key_view.site, sizeof(key_view.site), request->rp_id, strlen(request->rp_id));
+
+	/* Warns when the page's host is not the site asked for. */
 	error = kwl_key_origin_host(data->origin, host, sizeof(host), NULL);
 	if (error == 0 && request->rp_id != NULL) {
 		differs = strcmp(host, request->rp_id);
@@ -835,6 +914,8 @@ key_view_names(
 	/* A frame of another origin, and the embedding page when it can be told. */
 	if (data->has_top_origin || data->cross_origin)
 		key_view.framed = 1U;
+
+	/* Warns when the top page is another site. */
 	if (data->has_top_origin) {
 		error = kwl_key_top_origin(data->top_origin, &kind);
 		if (error == 0 && kind == KWL_KEY_TOP_ORIGIN)
@@ -848,6 +929,8 @@ key_view_names(
 		differs = strcmp(program, KWL_KEY_ASK_BROWSER);
 		if (differs == 0)
 			key_view.warn = 0U;
+
+		/* Names the program by its application when it is one. */
 		named = kwl_home_app_named(server, program, name, sizeof(name));
 		if (named) {
 			key_view_clean(key_view.app, sizeof(key_view.app), name, strlen(name));
@@ -863,6 +946,8 @@ key_view_names(
 		if (request->user_name != NULL)
 			key_view_clean(key_view.user, sizeof(key_view.user), request->user_name, KWL_KEY_VIEW_NAME_CHARACTERS);
 	}
+
+	/* Says when the key's make and model are asked for. */
 	if (request->attestation != KL_SECURITY_KEY_WIRE_ATTESTATION_NONE)
 		key_view.model = 1U;
 }

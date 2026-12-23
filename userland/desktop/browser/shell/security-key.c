@@ -79,6 +79,8 @@ shell_keys_start(
 			break;
 		}
 	}
+
+	/* A request with no place, application or window is refused. */
 	if (slot == NULL || keys->app == NULL || window == NULL) {
 		shell_keys_refuse(view, request->id, BROWSER_AUTHENTICATOR_NOT_ALLOWED);
 		return;
@@ -141,6 +143,8 @@ shell_keys_start(
 		} else {
 			shell_keys_refuse(view, request->id, BROWSER_AUTHENTICATOR_UNKNOWN);
 		}
+
+		/* Remembers the request until it ends. */
 		return;
 	}
 	slot->used = 1;
@@ -173,6 +177,8 @@ shell_keys_round(
 		ended = kl_security_key_finished(request->operation, &error);
 		if (!ended)
 			continue;
+
+		/* Answers the page and frees the place. */
 		fprintf(stderr, "browser: security key: ended (%u)\n", error);
 		shell_keys_answer(request, error);
 	}

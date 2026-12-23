@@ -1777,6 +1777,8 @@ kwl_home_app_named(
 		(void)snprintf(name, size, "%s", label);
 		return 1;
 	}
+
+	/* Not one of the applications. */
 	return 0;
 }
 

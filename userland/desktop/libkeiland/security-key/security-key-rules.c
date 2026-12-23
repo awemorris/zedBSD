@@ -61,6 +61,8 @@ keiui_key_request_take(
 	known = size;
 	if (known > sizeof(*request))
 		known = sizeof(*request);
+
+	/* Copies only what this library knows. */
 	memcpy(request, given, known);
 
 	/* What this library does not know asks for something it cannot give. */
@@ -88,6 +90,8 @@ keiui_key_request_valid(
 	/* A window, and a sign-in or a registration. */
 	if (request->window == NULL)
 		return EINVAL;
+
+	/* Refuses an operation that is neither. */
 	if (request->operation != KL_SECURITY_KEY_GET && request->operation != KL_SECURITY_KEY_CREATE)
 		return EINVAL;
 
@@ -137,6 +141,8 @@ keiui_key_name_length(
 	for (back = 0U; back < 3U; back++) {
 		if (((unsigned char)name[length] & 0xC0U) != 0x80U)
 			break;
+
+		/* Backs up to the start of the character. */
 		length--;
 	}
 
@@ -213,6 +219,8 @@ key_rules_names_valid(
 	/* An ID of at least one byte, within DNS's limit. */
 	if (request->rp_id == NULL)
 		return EINVAL;
+
+	/* Refuses a relying party of no length or too long. */
 	length = strnlen(request->rp_id, KL_SECURITY_KEY_WIRE_RP_ID_MAX + 1U);
 	if (length == 0U || length > KL_SECURITY_KEY_WIRE_RP_ID_MAX)
 		return EINVAL;
@@ -245,6 +253,8 @@ key_rules_credentials_valid(
 	/* At most the limit, with a list when there are any. */
 	if (request->credential_count > KL_SECURITY_KEY_CREDENTIALS_MAX)
 		return EINVAL;
+
+	/* Refuses a count with no list. */
 	if (request->credential_count != 0U && request->credentials == NULL)
 		return EINVAL;
 
@@ -289,10 +299,16 @@ key_cbor_head_size(
 {
 	if (length < KEY_CBOR_ONE)
 		return 1U;
+
+	/* One byte after the head. */
 	if (length <= 0xFFU)
 		return 2U;
+
+	/* Two bytes after the head. */
 	if (length <= 0xFFFFU)
 		return 3U;
+
+	/* Otherwise four bytes. */
 	return 5U;
 }
 
@@ -322,6 +338,8 @@ key_cbor_head(
 		out[(*offset)++] = (unsigned char)(length >> 16);
 		out[(*offset)++] = (unsigned char)(length >> 8);
 	}
+
+	/* Writes the last byte of the length. */
 	out[(*offset)++] = (unsigned char)length;
 }
 
@@ -335,6 +353,8 @@ key_cbor_copy(
 {
 	if (length == 0U)
 		return;
+
+	/* Steps past what was written. */
 	memcpy(out + *offset, bytes, length);
 	*offset += length;
 }

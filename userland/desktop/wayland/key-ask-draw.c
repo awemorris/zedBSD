@@ -139,8 +139,12 @@ kwl_key_ask_draw(
 	view = kwl_key_view_get();
 	if (!view->open)
 		return;
+
+	/* Nothing shows over a lock, a greeter or a dark screen. */
 	if (server->locked || server->greeter || server->screen_off)
 		return;
+
+	/* Draws the card over everything. */
 	now = kwl_milliseconds();
 
 	/* Drawn in the output's own places, over everything: nothing of a layer, a window's cover or a backdrop. */
@@ -204,8 +208,12 @@ kwl_key_ask_draw_head(
 	view = kwl_key_view_get();
 	if (!view->open)
 		return;
+
+	/* Nothing shows over a lock, a greeter or a dark screen. */
 	if (server->locked || server->greeter || server->screen_off)
 		return;
+
+	/* Nothing to lay out before the output has a size. */
 	if (server->view_width == 0U)
 		return;
 
@@ -240,6 +248,8 @@ key_draw_texts(
 		note = kl_tr("This app is not the web browser. Continue only if you expected it to use this site.");
 		key_draw_wrap(server, SIZE_BAR, note, card->inner, KEY_DRAW_WARNING_LINES, &card->warning);
 	}
+
+	/* Says that the key's make and model are asked for. */
 	if (view->model) {
 		note = kl_tr("The site also asks for the make and model of your key.");
 		key_draw_wrap(server, SIZE_BAR, note, card->inner, KEY_DRAW_MODEL_LINES, &card->model);
@@ -250,6 +260,8 @@ key_draw_texts(
 		body = card->screen.text;
 		if (view->state == KWL_KEY_STATE_TOUCH && view->keys > 1U && card->screen.other != NULL)
 			body = card->screen.other;
+
+		/* Wraps the body. */
 		key_draw_wrap(server, SIZE_TITLE, kl_tr(body), card->inner, KEY_DRAW_LINES, &card->body);
 	}
 
@@ -269,6 +281,8 @@ key_draw_status(
 	/* Only the PIN's state has them. */
 	if (view->state != KWL_KEY_STATE_PIN)
 		return;
+
+	/* Warns after a wrong PIN or with few tries left. */
 	if (view->wrong != 0 || (view->retries != 0U && view->retries <= 3U))
 		card->status_warns = 1U;
 
@@ -277,12 +291,16 @@ key_draw_status(
 		card->status_first = kl_tr("A PIN has at least 4 characters.");
 		return;
 	}
+
+	/* The first status line says the PIN was wrong. */
 	if (view->wrong != 0)
 		card->status_first = kl_tr("Wrong PIN.");
 
 	/* The tries left, whenever the key told them. */
 	if (view->retries == 0U)
 		return;
+
+	/* The second line counts the tries left. */
 	pattern = kl_trn("{1} try left before the key is locked.", "{1} tries left before the key is locked.", view->retries);
 	(void)snprintf(number, sizeof(number), "%u", view->retries);
 	(void)kl_tr_format(card->status_second, sizeof(card->status_second), pattern, number, (const char *)NULL);
@@ -308,10 +326,16 @@ key_draw_wants(
 	/* The names a request may add. */
 	if (view->origin[0] != '\0')
 		wants->lines[KWL_KEY_ROW_ORIGIN] = 1U;
+
+	/* Says which page holds the frame. */
 	if (view->framed)
 		wants->lines[KWL_KEY_ROW_TOP] = 1U;
+
+	/* A registration shows the account it is for. */
 	if (view->create && view->user[0] != '\0')
 		wants->lines[KWL_KEY_ROW_USER] = 1U;
+
+	/* Counts the lines of the wrapped texts. */
 	wants->lines[KWL_KEY_ROW_WARNING] = (uint8_t)card->warning.count;
 	wants->lines[KWL_KEY_ROW_MODEL] = (uint8_t)card->model.count;
 	wants->lines[KWL_KEY_ROW_BODY] = (uint8_t)card->body.count;
@@ -328,6 +352,8 @@ key_draw_wants(
 	wants->buttons = 0U;
 	if ((card->screen.buttons & (KWL_KEY_BUTTON_CANCEL | KWL_KEY_BUTTON_CLOSE)) != 0U)
 		wants->buttons = 1U;
+
+	/* An excluded key offers OK as well. */
 	if (view->state == KWL_KEY_STATE_EXCLUDED)
 		wants->buttons = 2U;
 }
@@ -367,8 +393,12 @@ key_draw_names(
 		heading = kl_tr("Sign in with a security key");
 		if (view->create)
 			heading = kl_tr("Register a security key");
+
+		/* The site has its own line. */
 		key_draw_middle(server, command, SIZE_TITLE, middle, top + KEY_DRAW_BASE_TITLE, heading, card->inner, key_draw_soft);
 	}
+
+	/* Draws the site name, keeping its end. */
 	top = layout->top[KWL_KEY_ROW_SITE];
 	if (top >= 0) {
 		key_draw_tail(server, SIZE_SIGN, view->site, card->inner, line, sizeof(line));
@@ -379,6 +409,8 @@ key_draw_names(
 	top = layout->top[KWL_KEY_ROW_ORIGIN];
 	if (top >= 0)
 		key_draw_value(server, command, kl_tr("Page: {1}"), view->origin, middle, top + KEY_DRAW_BASE_BAR, card->inner);
+
+	/* Names the top page when the request is in a frame. */
 	top = layout->top[KWL_KEY_ROW_TOP];
 	if (top >= 0 && view->top[0] != '\0') {
 		key_draw_value(server, command, kl_tr("Embedded in {1}"), view->top, middle, top + KEY_DRAW_BASE_BAR, card->inner);
@@ -395,6 +427,8 @@ key_draw_names(
 		name = view->app;
 		if (name[0] == '\0')
 			name = kl_tr("Unknown app");
+
+		/* Says which program asked. */
 		(void)kl_tr_format(line, sizeof(line), kl_tr("Asked by {1}"), name, (const char *)NULL);
 		key_draw_middle(server, command, SIZE_BAR, middle, top + KEY_DRAW_BASE_BAR, line, card->inner, key_draw_ink);
 	}
@@ -403,11 +437,15 @@ key_draw_names(
 	top = layout->top[KWL_KEY_ROW_WARNING];
 	if (top >= 0)
 		key_draw_block(server, command, SIZE_BAR, &card->warning, middle, top + KEY_DRAW_BASE_BAR, card->inner, key_draw_warning);
+
+	/* Names the account of a registration. */
 	top = layout->top[KWL_KEY_ROW_USER];
 	if (top >= 0) {
 		(void)kl_tr_format(line, sizeof(line), kl_tr("Account: {1}"), view->user, (const char *)NULL);
 		key_draw_middle(server, command, SIZE_BAR, middle, top + KEY_DRAW_BASE_BAR, line, card->inner, key_draw_ink);
 	}
+
+	/* The note about the key's make and model. */
 	top = layout->top[KWL_KEY_ROW_MODEL];
 	if (top >= 0)
 		key_draw_block(server, command, SIZE_BAR, &card->model, middle, top + KEY_DRAW_BASE_BAR, card->inner, key_draw_soft);
@@ -436,14 +474,20 @@ key_draw_state(
 	top = layout->top[KWL_KEY_ROW_STATUS];
 	if (top < 0)
 		return;
+
+	/* A warning uses the warning ink. */
 	ink = key_draw_soft;
 	if (card->status_warns)
 		ink = key_draw_warning;
+
+	/* Draws the first status line. */
 	baseline = top + KEY_DRAW_BASE_BAR;
 	if (card->status_first != NULL) {
 		key_draw_middle(server, command, SIZE_BAR, middle, baseline, card->status_first, card->inner, ink);
 		baseline += KEY_DRAW_LINE_STEP;
 	}
+
+	/* Draws the second status line. */
 	if (card->status_second[0] != '\0')
 		key_draw_middle(server, command, SIZE_BAR, middle, baseline, card->status_second, card->inner, ink);
 }
@@ -481,6 +525,8 @@ key_draw_pin(
 	/* A blue rim, fainter while the keys' choice is elsewhere, around a white box. */
 	if (view->focus != KEY_VIEW_FIELD)
 		rim[3] *= 0.5f;
+
+	/* Frames the field. */
 	glass_draw_solid(server, command, (float)rect[0] - 2.0f, (float)rect[1] - 2.0f, (float)rect[2] + 4.0f, (float)rect[3] + 4.0f, KEY_DRAW_FIELD_RADIUS + 2.0f, rim);
 	glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], KEY_DRAW_FIELD_RADIUS, field);
 
@@ -489,9 +535,13 @@ key_draw_pin(
 	if (length == 0U) {
 		glass_draw_text(server, command, SIZE_TITLE, rect[0] + KEY_DRAW_FIELD_MARGIN, rect[1] + 28, kl_tr("Security key PIN"), rect[2] - 2 * KEY_DRAW_FIELD_MARGIN, hint);
 	}
+
+	/* No more dots than the field holds. */
 	shown = length;
 	if (shown > (unsigned)((rect[2] - 2 * KEY_DRAW_FIELD_MARGIN) / KEY_DRAW_DOT_STEP))
 		shown = (unsigned)((rect[2] - 2 * KEY_DRAW_FIELD_MARGIN) / KEY_DRAW_DOT_STEP);
+
+	/* One dot for each character typed. */
 	y = (float)rect[1] + (float)rect[3] / 2.0f - KEY_DRAW_DOT / 2.0f;
 	for (index = 0U; index < shown; index++) {
 		x = (float)(rect[0] + KEY_DRAW_FIELD_MARGIN + (int32_t)index * KEY_DRAW_DOT_STEP);
@@ -503,13 +553,19 @@ key_draw_pin(
 	opacity = 1.0f;
 	if (!armed || length < KWL_KEY_SECRET_MIN)
 		opacity = 0.45f;
+
+	/* The button under the pointer or a finger is lit. */
 	memcpy(fill, blue, sizeof(fill));
 	if (armed && (view->hover == KEY_VIEW_CONFIRM || view->pressed == KEY_VIEW_CONFIRM))
 		memcpy(fill, blue_lit, sizeof(fill));
+
+	/* The keyboard's focus is marked with a ring. */
 	fill[3] = opacity;
 	white[3] = opacity;
 	if (view->focus == KEY_VIEW_CONFIRM)
 		key_draw_ring(server, command, rect, KEY_DRAW_FIELD_RADIUS);
+
+	/* Draws the arrow of the button. */
 	glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], KEY_DRAW_FIELD_RADIUS, fill);
 	width = glass_text_width(server, SIZE_SEARCH, "\xe2\x86\x92");
 	glass_draw_text(server, command, SIZE_SEARCH, rect[0] + (rect[2] - width) / 2, rect[1] + rect[3] / 2 + 8, "\xe2\x86\x92", rect[2], white);
@@ -558,8 +614,12 @@ key_draw_accounts(
 		lit = 0;
 		if (armed && (view->hover == item || view->pressed == item))
 			lit = 1;
+
+		/* The keyboard's focus is marked with a ring. */
 		if (view->focus == item)
 			key_draw_ring(server, command, layout->account[row], KEY_DRAW_RADIUS);
+
+		/* Draws the account's button. */
 		key_draw_button(server, command, layout->account[row], text, 0, lit, opacity);
 	}
 }
@@ -578,6 +638,7 @@ key_draw_account_name(
 	int name_blank;
 	int differs;
 
+	/* Takes the account's two names. */
 	account = &view->accounts[index];
 	display_blank = key_draw_blank(account->display_name);
 	name_blank = key_draw_blank(account->name);
@@ -594,11 +655,15 @@ key_draw_account_name(
 		(void)snprintf(out, size, "%s", account->name);
 		return;
 	}
+
+	/* One name is enough when both are the same or one is empty. */
 	differs = strcmp(account->display_name, account->name);
 	if (name_blank || differs == 0) {
 		(void)snprintf(out, size, "%s", account->display_name);
 		return;
 	}
+
+	/* Otherwise both, the full name first. */
 	(void)snprintf(out, size, "%s (%s)", account->display_name, account->name);
 }
 
@@ -609,6 +674,8 @@ key_draw_blank(
 {
 	while (*text == ' ')
 		text++;
+
+	/* Succeeded: blank when nothing is left. */
 	return *text == '\0';
 }
 
@@ -631,25 +698,39 @@ key_draw_buttons(
 		label = kl_tr("Cancel");
 		if ((card->screen.buttons & KWL_KEY_BUTTON_CLOSE) != 0U)
 			label = kl_tr("Close");
+
+		/* The button under the pointer or a finger is lit. */
 		lit = 0;
 		if (view->hover == KEY_VIEW_CANCEL || view->pressed == KEY_VIEW_CANCEL)
 			lit = 1;
+
+		/* The keyboard's focus is marked with a ring. */
 		if (view->focus == KEY_VIEW_CANCEL)
 			key_draw_ring(server, command, layout->button[1], KEY_DRAW_RADIUS);
+
+		/* Draws the Cancel button. */
 		key_draw_button(server, command, layout->button[1], label, 0, lit, 1.0f);
 	}
 
 	/* OK, in the accent, faint until armed. */
 	if (layout->buttons < 2U)
 		return;
+
+	/* A button that is not armed yet is faint. */
 	opacity = 1.0f;
 	if (!armed)
 		opacity = 0.45f;
+
+	/* The button under the pointer or a finger is lit. */
 	lit = 0;
 	if (armed && (view->hover == KEY_VIEW_OK || view->pressed == KEY_VIEW_OK))
 		lit = 1;
+
+	/* The keyboard's focus is marked with a ring. */
 	if (view->focus == KEY_VIEW_OK)
 		key_draw_ring(server, command, layout->button[0], KEY_DRAW_RADIUS);
+
+	/* Draws the OK button. */
 	key_draw_button(server, command, layout->button[0], kl_tr("OK"), 1, lit, opacity);
 }
 
@@ -693,6 +774,8 @@ key_draw_button(
 	width = glass_text_width(server, SIZE_SEARCH, label);
 	if (width > rect[2] - 24)
 		width = rect[2] - 24;
+
+	/* Writes the label over the button and puts the accent back. */
 	glass_draw_text(server, command, SIZE_SEARCH, rect[0] + (rect[2] - width) / 2, rect[1] + rect[3] / 2 + 7, label, rect[2] - 24, ink);
 	kwl_accent_done(server, kept);
 }
@@ -749,6 +832,8 @@ key_draw_wrap(
 		/* A line starts after the spaces that ended the last. */
 		while (start < length && text[start] == ' ')
 			start++;
+
+		/* Stops when the text is used up. */
 		if (start >= length)
 			break;
 
@@ -767,13 +852,19 @@ key_draw_wrap(
 			next = end + 1U;
 			while (next < length && ((unsigned char)text[next] & 0xC0U) == 0x80U)
 				next++;
+
+			/* Measures the piece so far. */
 			memcpy(piece, text + start, next - start);
 			piece[next - start] = '\0';
 			width = glass_text_width(server, size, piece);
 			if (width > limit)
 				break;
+
+			/* A space is where a line may break. */
 			if (text[end] == ' ')
 				space = end;
+
+			/* Takes the character into the line. */
 			end = next;
 		}
 
@@ -811,6 +902,7 @@ key_draw_block(
 	char piece[KEY_DRAW_PIECE];
 	unsigned index;
 
+	/* Draws the block's lines, one below the other. */
 	for (index = 0U; index < block->count; index++) {
 		memcpy(piece, block->text + block->start[index], block->length[index]);
 		piece[block->length[index]] = '\0';
@@ -832,9 +924,12 @@ key_draw_middle(
 {
 	int32_t width;
 
+	/* A text wider than the card is cut at the limit. */
 	width = glass_text_width(server, size, text);
 	if (width > limit)
 		width = limit;
+
+	/* Draws it in the middle. */
 	glass_draw_text(server, command, size, middle - width / 2, baseline, text, limit, ink);
 }
 
@@ -897,6 +992,8 @@ key_draw_tail(
 		start = half;
 		while (start < length && ((unsigned char)text[start] & 0xC0U) == 0x80U)
 			start++;
+
+		/* Measures the tail with the dots in front. */
 		(void)snprintf(out, out_size, "...%s", text + start);
 		width = glass_text_width(server, size, out);
 		if (width <= limit) {
@@ -910,5 +1007,7 @@ key_draw_tail(
 	start = low;
 	while (start < length && ((unsigned char)text[start] & 0xC0U) == 0x80U)
 		start++;
+
+	/* Writes the dots and the tail. */
 	(void)snprintf(out, out_size, "...%s", text + start);
 }

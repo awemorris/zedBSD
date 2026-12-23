@@ -58,6 +58,7 @@ kwl_key_ask_refused_add(
 				oldest = index;
 		}
 
+		/* Takes the oldest entry for the new one. */
 		index = oldest;
 	}
 
@@ -103,6 +104,8 @@ kwl_key_ask_timeout(
 	/* Within the limits. */
 	if (asked_ms < KL_SECURITY_KEY_WIRE_TIMEOUT_MIN_MS)
 		return KL_SECURITY_KEY_WIRE_TIMEOUT_MIN_MS;
+
+	/* A longer time is held to the limit. */
 	if (asked_ms > KL_SECURITY_KEY_WIRE_TIMEOUT_MAX_MS)
 		return KL_SECURITY_KEY_WIRE_TIMEOUT_MAX_MS;
 

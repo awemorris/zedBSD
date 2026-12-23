@@ -59,6 +59,7 @@ struct key_ask_request {
 	struct kwl_object *surface;
 	unsigned surface_gone;
 
+	/* What is asked, and how far the request has gone. */
 	unsigned operation;
 	enum key_ask_stage stage;
 

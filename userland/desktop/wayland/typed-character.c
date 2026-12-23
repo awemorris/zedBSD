@@ -58,9 +58,13 @@ kwl_typed_character(
 	shift = 0;
 	if ((modifiers & TYPED_SHIFT) != 0U)
 		shift = 1;
+
+	/* Caps lock turns the shift of letters round. */
 	character = typed_plain[key];
 	if ((locked_modifiers & TYPED_CAPS) != 0U && character >= 'a' && character <= 'z')
 		shift = !shift;
+
+	/* The shifted character. */
 	if (shift)
 		character = typed_shifted[key];
 

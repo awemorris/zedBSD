@@ -461,6 +461,7 @@ shell_window_create(
 	struct shell_state *tail;
 	char url_room[SHELL_LOG_URL_ROOM];
 	const char *start_said;
+	unsigned keys_offered;
 	int status;
 	int error;
 
@@ -511,8 +512,11 @@ shell_window_create(
 	callbacks.context = state;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
-	if ((kl_security_key_capabilities(program->app) & KL_SECURITY_KEY_AVAILABLE) != 0U)
+	keys_offered = kl_security_key_capabilities(program->app);
+	if ((keys_offered & KL_SECURITY_KEY_AVAILABLE) != 0U)
 		callbacks.authenticate = shell_authenticate;
+
+	/* The view as the options describe it. */
 	memset(&view_options, 0, sizeof(view_options));
 	view_options.version = BROWSER_API_VERSION;
 	view_options.fonts = options->fonts;
