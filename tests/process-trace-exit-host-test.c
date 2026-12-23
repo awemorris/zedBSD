@@ -168,7 +168,7 @@ sched_wakeup(struct thread *thread)
 {
 	/* The process resumed must not find the attach's SIGSTOP pending. */
 	CHECK((thread->proc->signal_unqueued_pending & STOP_SET) == 0 ||
-	    thread->proc->trace_attach_stop == 0);
+	    thread->proc->signal_info[SIGSTOP].code != SI_KERNEL);
 	woken_thread = thread;
 	woken_count++;
 }
@@ -559,7 +559,6 @@ test_original_parent_exit(void)
 static void
 check_stop_dropped(sigset_t left)
 {
-	CHECK(tracee_fx.process.trace_attach_stop == 0);
 	CHECK(tracee_fx.process.signal_pending == left);
 	CHECK(tracee_fx.process.signal_unqueued_pending == 0);
 	CHECK(tracee_fx.process.signal_info[SIGSTOP].code == 0);
@@ -573,20 +572,19 @@ test_tracer_exit_attach_stop_pending(void)
 	attach_and_stop();
 	send_stop();
 	tracee_fx.process.trace_stop_kind = PTRACE_STOP_EXEC;
-	CHECK(tracee_fx.process.trace_attach_stop == 1);
 	run_exit(&tracer_fx);
 	check_let_go();
 	check_stop_dropped(0);
 }
 
-/* The attach's SIGSTOP was taken: one that came later is not dropped. */
+/* The attach's SIGSTOP was taken: one a process sent later is not dropped. */
 static void
 test_tracer_exit_attach_stop_taken(void)
 {
 	world_init();
 	attach_and_stop();
-	tracee_fx.process.trace_attach_stop = 0;
 	send_stop();
+	tracee_fx.process.signal_info[SIGSTOP].code = SI_USER;
 	run_exit(&tracer_fx);
 	check_let_go();
 	CHECK(tracee_fx.process.signal_pending == STOP_SET);
@@ -643,13 +641,15 @@ test_traceme_no_attach_stop(void)
 	current_thread = &tracee_fx.thread;
 	CHECK(process_trace_self() == 0);
 	current_thread = NULL;
-	CHECK(tracee_fx.process.trace_attach_stop == 0);
+	send_stop();
+	tracee_fx.process.signal_info[SIGSTOP].code = SI_USER;
 	tracee_fx.process.state = PROCESS_STOPPED;
 	tracee_fx.process.stop_requested = 1;
 	tracee_fx.process.trace_stopped = 1;
 	tracee_fx.thread.state = THREAD_SLEEPING;
 	run_exit(&tracer_fx);
 	CHECK(!tracee_fx.process.traced);
+	CHECK(tracee_fx.process.signal_pending == STOP_SET);
 }
 
 /*

@@ -319,9 +319,7 @@ test_queued(void)
 	/* One queued after the thread took the attach's does not take its place. */
 	world_init();
 	attach(&debugger);
-	CHECK(target.trace_attach_stop);
 	take_signals(1);
-	CHECK(!target.trace_attach_stop);
 	send_stop(SI_QUEUE);
 	CHECK(process_trace_detach(&target, &debugger) == 0);
 	take_signals(1);
@@ -354,6 +352,47 @@ test_sent_before(void)
 	CHECK((target.signal_pending & STOP_BIT) == 0);
 	CHECK((target.signal_unqueued_pending & STOP_BIT) == 0);
 	CHECK(target.signal_info[SIGSTOP].code == 0);
+
+	/* A stop signal of the terminal comes from the kernel, but no tracer sent it. */
+	case_name = "terminal";
+	world_init();
+	CHECK(signal_send_process(&target, SIGTSTP) == 0);
+	take_signals(0);
+	CHECK(stops == 1 && untraced_stops == 1);
+}
+
+/*
+ * What comes between the two halves of an attach, before its SIGSTOP is sent:
+ * a SIGCONT, or a detach by another thread of the debugger.  With the debugger
+ * gone the SIGSTOP stops nobody, taken or not.
+ */
+static void
+test_between_halves(void)
+{
+	unsigned way;
+
+	case_name = "between halves";
+	for (way = 0; way < 3; way++) {
+		world_init();
+		CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+		if (way == 0)
+			CHECK(process_trace_detach(&target, &debugger) == 0);
+		else
+			CHECK(signal_send_process(&target, SIGCONT) == 0);
+		CHECK(signal_send_process(&target, SIGSTOP) == 0);
+		if (way == 1) {
+			process_trace_exit(&debugger);
+			CHECK((target.signal_pending & STOP_BIT) == 0);
+		} else if (way == 2) {
+			death_countdown = 2;
+			lock_hook = debugger_dies;
+		}
+		take_signals(1);
+		lock_hook = NULL;
+		CHECK(!target.traced && death_countdown == 0);
+		CHECK(stops == 0);
+		CHECK((target.signal_pending & STOP_BIT) == 0);
+	}
 }
 
 int
@@ -363,6 +402,7 @@ main(void)
 	test_next_tracer();
 	test_queued();
 	test_sent_before();
+	test_between_halves();
 	printf("ptrace-attach-stop-host-test: PASS\n");
 	return 0;
 }
