@@ -408,14 +408,20 @@ The option has none on an assembly source of suffix
 .BR .s .
 The name of the dependency file is the one given with
 .BR \-MF ,
-or else the name of the object file the source makes (the one named by
+or else the name of the file the source makes with the suffix replaced by
+.B .d
+(or with
+.B .d
+appended when the name has no suffix).
+That file is the one named by
 .B \-o
-with
+when the command has one source operand (the object file with
 .BR \-c ,
-or else the source name with its suffix replaced by
+the assembly text with
+.BR \-S ,
+or the output of the link), or else the source name with its suffix replaced by
 .B .o
-in the current directory) with the suffix replaced by
-.BR .d .
+in the current directory.
 With
 .BR \-E ,
 the file is named by
@@ -432,7 +438,7 @@ The targets of the rule are those given with
 .B \-MT
 and
 .BR \-MQ ,
-or else the object file name.
+or else the name of the file the source makes.
 .TP
 .B \-MMD
 Like
