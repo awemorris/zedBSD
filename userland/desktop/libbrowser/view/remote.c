@@ -562,7 +562,8 @@ static void remote_input(struct view_remote *remote, struct remote_entry *entry)
 static void remote_click(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_key(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_activate(struct view_remote *remote, int space);
-static void remote_focus_move(struct view_remote *remote, int backward, int entering);
+static void remote_focus_set(struct view_remote *remote, const struct remote_entry *entry);
+static void remote_focus_move(struct view_remote *remote, int backward);
 static void remote_focus_take(struct view_remote *remote, int op);
 static void remote_focus_claim(void *context);
 static void remote_focus_decline(struct view_remote *remote);
@@ -4905,11 +4906,8 @@ remote_round_inbox(
 			remote_before_unload_run(remote, agent);
 		else if (entry->kind == REMOTE_ENTRY_TRAVERSE)
 			(void)bind_joint_traverse_own(remote->own->window, entry->handle);
-		else if (entry->kind == REMOTE_ENTRY_FOCUS) {
-			(void)page_frame_focus(remote->own, entry->held, entry->focused);
-			if (entry->enter != 0)
-				remote_focus_move(remote, entry->enter < 0, 1);
-		}
+		else if (entry->kind == REMOTE_ENTRY_FOCUS)
+			remote_focus_set(remote, entry);
 		else
 			remote_input(remote, entry);
 		vm_agent_task_end(agent);
@@ -5402,7 +5400,7 @@ remote_key(
 	if (enter)
 		remote_activate(remote, 0);
 	else if (strcmp(entry->key, "Tab") == 0 && held == 0U)
-		remote_focus_move(remote, (entry->modifiers & BIND_MOD_SHIFT) != 0U, 0);
+		remote_focus_move(remote, (entry->modifiers & BIND_MOD_SHIFT) != 0U);
 }
 
 /* Activates the focused element of a frame's page (Enter, or Space let go): its click, and its link is followed unless the click was canceled. */
@@ -5425,16 +5423,38 @@ remote_activate(
 }
 
 /*
- * Moves the focus in a frame's page (Tab), or into it from its parent's
- * document (entering: to its first stop, or its last going back, or its
- * document has it when there is none).  Past an end it goes on in the
- * parent's document.
+ * A frame's page hears whether the frame has the focus.  Tab that goes into
+ * the frame moves it to the page's first stop, or its last going back; a page
+ * with nothing to stop at hears nothing, and the focus goes on in the parent's
+ * document.
  */
+static void
+remote_focus_set(
+	struct view_remote *remote,
+	const struct remote_entry *entry)
+{
+	int left;
+
+	/* Nothing in the page for Tab, asked of the page as it is laid out now. */
+	if (entry->enter != 0) {
+		(void)page_layout_current(remote->own);
+		if (!page_focus_any(remote->own)) {
+			remote_say(remote, REMOTE_UP_LEAVE, entry->enter < 0);
+			return;
+		}
+	}
+
+	/* The page's focus, then the stop. */
+	(void)page_frame_focus(remote->own, entry->held, entry->focused);
+	if (entry->enter != 0)
+		(void)page_focus_move(remote->own, entry->enter < 0, &left);
+}
+
+/* Moves the focus in a frame's page (Tab); past an end it goes on in the parent's document. */
 static void
 remote_focus_move(
 	struct view_remote *remote,
-	int backward,
-	int entering)
+	int backward)
 {
 	int left;
 	int error;
@@ -5442,7 +5462,7 @@ remote_focus_move(
 	/* The order of the elements is the page's as it is laid out now. */
 	(void)page_layout_current(remote->own);
 	error = page_focus_move(remote->own, backward, &left);
-	if (error == 0 && left && !entering)
+	if (error == 0 && left)
 		remote_say(remote, REMOTE_UP_LEAVE, backward);
 }
 

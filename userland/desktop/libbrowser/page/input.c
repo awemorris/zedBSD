@@ -661,6 +661,25 @@ page_focus_move(
 	return 0;
 }
 
+/* Tells whether the page, laid out as it is now, has anything Tab stops at (1 too when that cannot be told). */
+int
+page_focus_any(
+	struct page *page)
+{
+	struct input_stop *stops;
+	size_t count;
+	int error;
+
+	/* The order, as page_focus_move finds it. */
+	stops = calloc(INPUT_FOCUS_MAX, sizeof(*stops));
+	if (stops == NULL)
+		return 1;
+	count = 0;
+	error = input_order(page, page->document, stops, &count, 0);
+	free(stops);
+	return error != 0 || count != 0;
+}
+
 /*
  * Adds a document's sequential focus order to stops (count of them so
  * far): its elements that can be focused with a tabindex that is not

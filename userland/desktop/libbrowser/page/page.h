@@ -1253,6 +1253,7 @@ int page_range_drag(struct page *page, const struct page_pointer *pointer);
 int page_range_release(struct page *page);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward, int *left);
+int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
 int page_focus_frame(struct page *page, struct dom_element *element);
