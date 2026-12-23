@@ -346,6 +346,7 @@ static SYSCALL_EXT intptr_t sys_resource_limit_call(const uintptr_t args[6], int
 static intptr_t sys_process_identity_call(uint32_t number, const uintptr_t args[6]);
 static intptr_t syscall_dispatch_body(uint32_t number, const uintptr_t args[6]);
 static int syscall_restartable(uint32_t number);
+static int syscall_runs_once(uint32_t number);
 
 /*
  * Clears the restart bookkeeping of a thread at the start of a system
@@ -11307,6 +11308,29 @@ syscall_restartable(
 	}
 }
 
+/*
+ * Tests whether a system call must never be run a second time, whatever
+ * ended it.
+ *
+ * A sigreturn has already given up the frame it restores, and the number a
+ * close has freed may name another file by the time it would run again.
+ */
+static int
+syscall_runs_once(
+	uint32_t number)
+{
+	/* A sigreturn gave up the frame it would restore. */
+	if (number == KERN_SYS_sigreturn)
+		return 1;
+
+	/* A close gave up a number another thread may open again. */
+	if (number == KERN_SYS_close)
+		return 1;
+
+	/* Every other call may run again. */
+	return 0;
+}
+
 /* Runs one system call with accounting, redispatch, and restart policy. */
 intptr_t
 kernel_syscall_handler(
@@ -11373,6 +11397,13 @@ kernel_syscall_handler(
 			syscall_restart_state_begin(thread);
 			continue;
 		}
+
+		/*
+		 * A call that must not run again ends here; the return to
+		 * user mode takes any stop and signal still waiting.
+		 */
+		if (syscall_runs_once(dispatch_number))
+			break;
 
 		/* Runs a pending stop, and restarts the call the stop interrupted. */
 		if (thread != NULL && thread->stop_interrupted) {
