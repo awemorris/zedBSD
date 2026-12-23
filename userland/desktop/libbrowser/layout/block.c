@@ -48,7 +48,7 @@ struct block_room {
 };
 
 static layout_unit block_resolve(const struct css_length *length, layout_unit containing_width);
-static void block_width(struct layout_box *box, layout_unit containing_width, layout_unit room, int unlimited);
+static void block_width(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int unlimited);
 static int block_max_width_free(const struct layout_tree *tree, const struct layout_box *box);
 static struct layout_box *block_rendered_legend(const struct layout_box *box);
 static int block_layout_legend(struct layout_tree *tree, struct layout_box *box, struct layout_box *legend);
@@ -210,7 +210,7 @@ layout_block_beside(
 	}
 
 	/* The content width. */
-	block_width(box, containing_width, room, block_max_width_free(tree, box));
+	block_width(tree, box, containing_width, room, block_max_width_free(tree, box));
 
 	/* Under border-box sizing an explicit height includes this vertical frame. */
 	sizing = 0;
@@ -1257,6 +1257,7 @@ block_max_width_free(
  */
 static void
 block_width(
+	const struct layout_tree *tree,
 	struct layout_box *box,
 	layout_unit containing_width,
 	layout_unit room,
@@ -1267,6 +1268,7 @@ block_width(
 	layout_unit width;
 	layout_unit sizing;
 	int cyclic;
+	int carried;
 
 	/* A percentage of the room a max-content width is measured in has no basis: the width is auto, and there are no limits. */
 	cyclic = containing_width >= LAYOUT_MEASURE_ROOM;
@@ -1282,8 +1284,13 @@ block_width(
 	if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 		sizing = frame;
 
-	/* An auto width fills the containing block, unless an aspect-ratio makes it from a pixel height. */
-	if (box->style->width.unit == CSS_UNIT_AUTO && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX) {
+	/* An auto width fills the containing block, unless an aspect-ratio makes it from a definite height. */
+	carried = 0;
+	if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width)))
+		carried = layout_carried_width(tree, box, &width);
+	if (carried) {
+		/* The ratio's width of the content. */
+	} else if (box->style->width.unit == CSS_UNIT_AUTO && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX) {
 		width = (layout_unit)((float)layout_from_px(box->style->height.value) * box->style->aspect_ratio) - sizing;
 	} else if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width))) {
 		width = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame;
@@ -1562,7 +1569,7 @@ block_beside_floats(
 		width = room.width;
 		if (known) {
 			layout_box_model(box, containing_width);
-			block_width(box, containing_width, room.width, unlimited);
+			block_width(tree, box, containing_width, room.width, unlimited);
 			width = box->width;
 			needed = width + block_frame(box);
 		}

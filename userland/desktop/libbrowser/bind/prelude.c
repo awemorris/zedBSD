@@ -203,6 +203,7 @@ static int prelude_fullscreen_note(struct vm_realm *realm, vm_value this_value, 
 static int prelude_fullscreen_top(const struct bind_window *window);
 static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
 static int prelude_top_layer_next(void);
+static void prelude_top_layer_reveal(struct dom_node *node);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5565,6 +5566,8 @@ prelude_set_fullscreen(
 	element->dialog_modal = 0;
 	element->fullscreen = on;
 	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	if (order != 0)
+		prelude_top_layer_reveal(node);
 
 	/* Succeeded: the element is as asked. */
 	return 0;
@@ -5648,6 +5651,19 @@ prelude_top_layer_next(void)
 
 	/* Succeeded: the number is the caller's. */
 	return order;
+}
+
+/* Has the content that an element of the top layer is in shown, where content-visibility auto skips it. */
+static void
+prelude_top_layer_reveal(
+	struct dom_node *node)
+{
+	struct bind_window *window;
+
+	/* The window the element's document is in, which has the layout. */
+	window = node->document->view;
+	if (window != NULL && window->host.scroll_reveal != NULL)
+		window->host.scroll_reveal(window->host.context, node);
 }
 
 /* viewportExact(): the viewport's width and height in CSS pixels as real numbers, in a new array. */
@@ -6997,6 +7013,8 @@ prelude_set_popover(
 		element->popover_open = order;
 		element->dialog_modal = open && js_argument(args, count, 2) == VM_VALUE_TRUE;
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+		if (open)
+			prelude_top_layer_reveal(node);
 	}
 	UNUSED_PARAMETER(realm);
 	return 0;
