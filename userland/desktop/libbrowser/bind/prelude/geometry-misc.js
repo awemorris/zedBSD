@@ -4,7 +4,7 @@
 
   if (!g.DOMPointReadOnly) (function () {
     // The built-ins the geometry types work with, taken before any script of the page runs.
-    var MIN = Math.min, MAX = Math.max, IS_FINITE = Number.isFinite, DOM_RECT = g.DOMRect;
+    var MIN = Math.min, MAX = Math.max, DOM_RECT = g.DOMRect;
     function isObject(v) { return v !== null && (typeof v === 'object' || typeof v === 'function'); }
     // A dictionary argument: nothing for undefined and null, or an object.
     function dictionary(value, context, type) {
@@ -39,7 +39,7 @@
     }
     // A DOMPointInit (its members read in the order WebIDL reads them: w, x, y, z) as a point of the class C.
     function pointFrom(C, other) {
-      var init = dictionary(other, "Failed to execute 'fromPoint': ", 'DOMPointInit'), w, x, y, z;
+      var init = dictionary(other, "Failed to execute 'fromPoint' on '" + C.name + "': ", 'DOMPointInit'), w, x, y, z;
       w = number(init.w, 1); x = number(init.x, 0); y = number(init.y, 0); z = number(init.z, 0);
       return new C(x, y, z, w);
     }
@@ -83,46 +83,6 @@
     tag(DOMQuad, 'DOMQuad');
     def(g, 'DOMQuad', DOMQuad);
 
-    // DOMError (of retired APIs, which pages still test for) and QuotaExceededError, the DOMException a full quota gives.
-    class DOMError {
-      constructor(name, message = '') {
-        if (arguments.length === 0) throw contextTypeError("Failed to construct 'DOMError': ", '1 argument required, but only 0 present.');
-        if (typeof name === 'symbol' || typeof message === 'symbol') throw new SAFE_TYPE_ERROR('Cannot convert a Symbol value to a string');
-        hidden(this, '_name', SAFE_STRING(name)); hidden(this, '_message', SAFE_STRING(message));
-      }
-      get name() { return this._name; }
-      get message() { return this._message; }
-    }
-    tag(DOMError, 'DOMError');
-    def(g, 'DOMError', DOMError);
-    function quotaOf(value) {
-      var state = WEAK_MAP_GET(REGISTRY, value);
-      if (state === undefined || !OBJECT_HAS_OWN(state, 'quota')) throw new SAFE_TYPE_ERROR('Illegal invocation');
-      return state;
-    }
-    // A double member of QuotaExceededErrorOptions, which may not be NaN or an infinity; null when it is left out.
-    function quotaNumber(value) {
-      if (value === undefined) return null;
-      var n = +value;
-      if (!IS_FINITE(n)) throw new SAFE_TYPE_ERROR("Failed to construct 'QuotaExceededError': The provided double value is non-finite.");
-      return n;
-    }
-    class QuotaExceededError extends SAFE_DOM_EXCEPTION {
-      constructor(message = '', options = undefined) {
-        super(message, 'QuotaExceededError');
-        var init = dictionary(options, "Failed to construct 'QuotaExceededError': ", 'QuotaExceededErrorOptions');
-        var quota = quotaNumber(init.quota), requested = quotaNumber(init.requested), why = null;
-        if (quota !== null && quota < 0) why = 'The quota must not be negative.';
-        else if (requested !== null && requested < 0) why = 'The requested value must not be negative.';
-        else if (quota !== null && requested !== null && requested < quota) why = 'The requested value must not be less than the quota.';
-        if (why !== null) throw new RangeError("Failed to construct 'QuotaExceededError': " + why);
-        WEAK_MAP_SET(REGISTRY, this, { __proto__: null, quota: quota, requested: requested });
-      }
-      get quota() { return quotaOf(this).quota; }
-      get requested() { return quotaOf(this).requested; }
-    }
-    tag(QuotaExceededError, 'QuotaExceededError');
-    def(g, 'QuotaExceededError', QuotaExceededError);
   })();
   // queueMicrotask is the global object's own property (a library that decides how to queue a microtask reads it there),
   // and PromiseRejectionEvent exists (core-js keeps the engine's Promise when it does; its own is the fallback).

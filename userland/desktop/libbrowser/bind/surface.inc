@@ -4,10 +4,16 @@
 int bind_crypto_get_random_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_crypto_random_uuid(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_crypto_subtle(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_error_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_error_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_dom_error_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dom_rect_readonly_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dom_rect_readonly_from_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dom_rect_readonly_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dom_rect_to_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_quota_exceeded_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_quota_exceeded_quota(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_quota_exceeded_requested(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_subtle_decapsulate_bits(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_subtle_decapsulate_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_subtle_decrypt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -58,7 +64,7 @@ static const char *const surface_group_names[] = {
  * Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
  * specifications that define the interfaces.
  */
-#define SURFACE_MEMBER_COUNT 561
+#define SURFACE_MEMBER_COUNT 565
 static const struct surface_member surface_members[] = {
 	/* TouchList */
 	{ "length", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
@@ -606,6 +612,9 @@ static const struct surface_member surface_members[] = {
 	{ "left", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, bind_dom_rect_readonly_get, NULL },
 	{ "toJSON", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_dom_rect_to_json, NULL },
 	{ "fromRect", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_dom_rect_readonly_from_rect, NULL },
+	/* DOMError */
+	{ "name", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, bind_dom_error_name, NULL },
+	{ "message", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, bind_dom_error_message, NULL },
 	/* Crypto */
 	{ "getRandomValues", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, bind_crypto_get_random_values, NULL },
 	{ "subtle", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_crypto_subtle, NULL },
@@ -696,10 +705,13 @@ static const struct surface_member surface_members[] = {
 	{ "toJSON", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "windowAttribution", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "window", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 1, 0, 0.0, NULL, NULL, NULL },
+	/* QuotaExceededError */
+	{ "quota", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 1, 0, 0.0, NULL, bind_quota_exceeded_quota, NULL },
+	{ "requested", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 1, 0, 0.0, NULL, bind_quota_exceeded_requested, NULL },
 };
 
 /* The interfaces, namespaces and aliases the table holds, by surface number (the observed order of their names). */
-#define SURFACE_INTERFACE_COUNT 124
+#define SURFACE_INTERFACE_COUNT 126
 static const struct surface_interface surface_interfaces[] = {
 	{ "webkitURL", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 3, 0, 0, NULL, NULL, 0, 0 }, /* 0 */
 	{ "WebKitMutationObserver", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 2, 0, 0, NULL, NULL, 0, 0 }, /* 1 */
@@ -808,23 +820,25 @@ static const struct surface_interface surface_interfaces[] = {
 	{ "EventCounts", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 466, 8 }, /* 104 */
 	{ "DOMStringList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 474, 4 }, /* 105 */
 	{ "DOMRectReadOnly", SURFACE_INTERFACE, SURFACE_EAGER, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, bind_dom_rect_readonly_construct, NULL, 478, 10 }, /* 106 */
-	{ "Crypto", SURFACE_INTERFACE, SURFACE_EAGER, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 488, 3 }, /* 107 */
-	{ "ContentVisibilityAutoStateChangeEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 491, 1 }, /* 108 */
-	{ "CompositionEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_UI_EVENT, 0, 1, NULL, "UIEvent", 492, 2 }, /* 109 */
-	{ "CommandEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 494, 2 }, /* 110 */
-	{ "CloseEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 496, 3 }, /* 111 */
-	{ "CSSTransition", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 499, 1 }, /* 112 */
-	{ "CSSMarginRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 500, 2 }, /* 113 */
-	{ "CSSFontPaletteValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 502, 4 }, /* 114 */
-	{ "CSSAnimation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 506, 1 }, /* 115 */
-	{ "BeforeUnloadEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 0, NULL, NULL, 507, 1 }, /* 116 */
-	{ "BarProp", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 508, 1 }, /* 117 */
-	{ "CryptoKey", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 509, 4 }, /* 118 */
-	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 513, 4 }, /* 119 */
-	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 517, 18 }, /* 120 */
-	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 535, 7 }, /* 121 */
-	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 542, 8 }, /* 122 */
-	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 550, 11 }, /* 123 */
+	{ "DOMError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 1, bind_dom_error_construct, NULL, 488, 2 }, /* 107 */
+	{ "Crypto", SURFACE_INTERFACE, SURFACE_EAGER, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 490, 3 }, /* 108 */
+	{ "ContentVisibilityAutoStateChangeEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 493, 1 }, /* 109 */
+	{ "CompositionEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_UI_EVENT, 0, 1, NULL, "UIEvent", 494, 2 }, /* 110 */
+	{ "CommandEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 496, 2 }, /* 111 */
+	{ "CloseEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 498, 3 }, /* 112 */
+	{ "CSSTransition", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 501, 1 }, /* 113 */
+	{ "CSSMarginRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 502, 2 }, /* 114 */
+	{ "CSSFontPaletteValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 504, 4 }, /* 115 */
+	{ "CSSAnimation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 508, 1 }, /* 116 */
+	{ "BeforeUnloadEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 0, NULL, NULL, 509, 1 }, /* 117 */
+	{ "BarProp", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 510, 1 }, /* 118 */
+	{ "CryptoKey", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 511, 4 }, /* 119 */
+	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 515, 4 }, /* 120 */
+	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 519, 18 }, /* 121 */
+	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 537, 7 }, /* 122 */
+	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 544, 8 }, /* 123 */
+	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 552, 11 }, /* 124 */
+	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 563, 2 }, /* 125 */
 };
 
 /* The local names of the SVG elements whose objects have an interface of the table, with its surface number. */
@@ -1463,21 +1477,21 @@ static const struct surface_order surface_order[] = {
 	{ "DOMMatrix", -1 },
 	{ "DOMImplementation", -1 },
 	{ "DOMException", -1 },
-	{ "DOMError", -1 },
+	{ "DOMError", 107 },
 	{ "CustomStateSet", -1 },
 	{ "CustomEvent", -1 },
 	{ "CustomElementRegistry", -1 },
-	{ "Crypto", 107 },
+	{ "Crypto", 108 },
 	{ "CountQueuingStrategy", -1 },
 	{ "ConvolverNode", -1 },
-	{ "ContentVisibilityAutoStateChangeEvent", 108 },
+	{ "ContentVisibilityAutoStateChangeEvent", 109 },
 	{ "ConstantSourceNode", -1 },
 	{ "CompressionStream", -1 },
-	{ "CompositionEvent", 109 },
+	{ "CompositionEvent", 110 },
 	{ "Comment", -1 },
-	{ "CommandEvent", 110 },
+	{ "CommandEvent", 111 },
 	{ "CloseWatcher", -1 },
-	{ "CloseEvent", 111 },
+	{ "CloseEvent", 112 },
 	{ "ClipboardEvent", -1 },
 	{ "CharacterData", -1 },
 	{ "CharacterBoundsUpdateEvent", -1 },
@@ -1493,7 +1507,7 @@ static const struct surface_order surface_order[] = {
 	{ "CSSUnparsedValue", -1 },
 	{ "CSSUnitValue", -1 },
 	{ "CSSTranslate", -1 },
-	{ "CSSTransition", 112 },
+	{ "CSSTransition", 113 },
 	{ "CSSTransformValue", -1 },
 	{ "CSSTransformComponent", -1 },
 	{ "CSSSupportsRule", -1 },
@@ -1530,7 +1544,7 @@ static const struct surface_order surface_order[] = {
 	{ "CSSMathMax", -1 },
 	{ "CSSMathInvert", -1 },
 	{ "CSSMathClamp", -1 },
-	{ "CSSMarginRule", 113 },
+	{ "CSSMarginRule", 114 },
 	{ "CSSLayerStatementRule", -1 },
 	{ "CSSLayerBlockRule", -1 },
 	{ "CSSKeywordValue", -1 },
@@ -1539,12 +1553,12 @@ static const struct surface_order surface_order[] = {
 	{ "CSSImportRule", -1 },
 	{ "CSSImageValue", -1 },
 	{ "CSSGroupingRule", -1 },
-	{ "CSSFontPaletteValuesRule", 114 },
+	{ "CSSFontPaletteValuesRule", 115 },
 	{ "CSSFontFaceRule", -1 },
 	{ "CSSCounterStyleRule", -1 },
 	{ "CSSContainerRule", -1 },
 	{ "CSSConditionRule", -1 },
-	{ "CSSAnimation", 115 },
+	{ "CSSAnimation", 116 },
 	{ "CSS", -1 },
 	{ "CSPViolationReportBody", -1 },
 	{ "CDATASection", -1 },
@@ -1554,10 +1568,10 @@ static const struct surface_order surface_order[] = {
 	{ "BlobEvent", -1 },
 	{ "Blob", -1 },
 	{ "BiquadFilterNode", -1 },
-	{ "BeforeUnloadEvent", 116 },
+	{ "BeforeUnloadEvent", 117 },
 	{ "BeforeInstallPromptEvent", -1 },
 	{ "BaseAudioContext", -1 },
-	{ "BarProp", 117 },
+	{ "BarProp", 118 },
 	{ "AudioWorkletNode", -1 },
 	{ "AudioSinkInfo", -1 },
 	{ "AudioScheduledSourceNode", -1 },
@@ -1816,7 +1830,7 @@ static const struct surface_order surface_order[] = {
 	{ "CreateMonitor", -1 },
 	{ "Credential", -1 },
 	{ "CredentialsContainer", -1 },
-	{ "CryptoKey", 118 },
+	{ "CryptoKey", 119 },
 	{ "DeviceMotionEvent", -1 },
 	{ "DeviceMotionEventAcceleration", -1 },
 	{ "DeviceMotionEventRotationRate", -1 },
@@ -1898,8 +1912,8 @@ static const struct surface_order surface_order[] = {
 	{ "Sensor", -1 },
 	{ "SensorErrorEvent", -1 },
 	{ "ServiceWorkerRegistration", -1 },
-	{ "StorageManager", 119 },
-	{ "SubtleCrypto", 120 },
+	{ "StorageManager", 120 },
+	{ "SubtleCrypto", 121 },
 	{ "VideoDecoder", -1 },
 	{ "VideoEncoder", -1 },
 	{ "VirtualKeyboard", -1 },
@@ -2057,7 +2071,7 @@ static const struct surface_order surface_order[] = {
 	{ "BackgroundFetchManager", -1 },
 	{ "BackgroundFetchRecord", -1 },
 	{ "BackgroundFetchRegistration", -1 },
-	{ "CSSFontFeatureValuesRule", 121 },
+	{ "CSSFontFeatureValuesRule", 122 },
 	{ "CSSFunctionDeclarations", -1 },
 	{ "CSSFunctionDescriptors", -1 },
 	{ "CSSFunctionRule", -1 },
@@ -2082,15 +2096,15 @@ static const struct surface_order surface_order[] = {
 	{ "Notification", -1 },
 	{ "Origin", -1 },
 	{ "PageSwapEvent", -1 },
-	{ "PerformanceLongAnimationFrameTiming", 122 },
-	{ "PerformanceScriptTiming", 123 },
+	{ "PerformanceLongAnimationFrameTiming", 123 },
+	{ "PerformanceScriptTiming", 124 },
 	{ "RTCDataChannel", -1 },
 	{ "PeriodicSyncManager", -1 },
 	{ "Profiler", -1 },
 	{ "PushManager", -1 },
 	{ "PushSubscription", -1 },
 	{ "PushSubscriptionOptions", -1 },
-	{ "QuotaExceededError", -1 },
+	{ "QuotaExceededError", 125 },
 	{ "RTCRtpScriptTransform", -1 },
 	{ "RemotePlayback", -1 },
 	{ "RestrictionTarget", -1 },

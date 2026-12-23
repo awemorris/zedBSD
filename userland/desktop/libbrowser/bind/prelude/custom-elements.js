@@ -295,6 +295,10 @@
       if (operations === null) throw new SAFE_TYPE_ERROR('Illegal invocation');
       return operations;
     }
+    // An operation's required arguments (WebIDL throws when fewer are given).
+    function needs(count, given, name) {
+      if (given < count) throw new SAFE_TYPE_ERROR("Failed to execute '" + name + "' on 'CustomElementRegistry': " + count + ' argument' + (count === 1 ? '' : 's') + ' required, but only ' + given + ' present.');
+    }
     var operations = {
       __proto__: null,
       define: define,
@@ -316,14 +320,15 @@
       },
       upgrade: function (root) { if (root && root.nodeType) upgradeTree(root); }
     };
-    def(CustomElementRegistry.prototype, 'define', { define(name, constructor) { registryOf(this).define(name, constructor); } }.define);
-    def(CustomElementRegistry.prototype, 'get', { get(name) { return registryOf(this).get(name); } }.get);
-    def(CustomElementRegistry.prototype, 'getName', { getName(constructor) { return registryOf(this).getName(constructor); } }.getName);
-    def(CustomElementRegistry.prototype, 'upgrade', { upgrade(root) { registryOf(this).upgrade(root); } }.upgrade);
+    def(CustomElementRegistry.prototype, 'define', { define(name, constructor) { var operations = registryOf(this); needs(2, arguments.length, 'define'); operations.define(name, constructor); } }.define);
+    def(CustomElementRegistry.prototype, 'get', { get(name) { var operations = registryOf(this); needs(1, arguments.length, 'get'); return operations.get(name); } }.get);
+    def(CustomElementRegistry.prototype, 'getName', { getName(constructor) { var operations = registryOf(this); needs(1, arguments.length, 'getName'); return operations.getName(constructor); } }.getName);
+    def(CustomElementRegistry.prototype, 'upgrade', { upgrade(root) { var operations = registryOf(this); needs(1, arguments.length, 'upgrade'); operations.upgrade(root); } }.upgrade);
     def(CustomElementRegistry.prototype, 'whenDefined', { whenDefined(name) {
       // An operation that gives a promise rejects it rather than throws.
       var operations = operationsOf(this);
       if (operations === null) return PROMISE_REJECT(new SAFE_TYPE_ERROR('Illegal invocation'));
+      try { needs(1, arguments.length, 'whenDefined'); } catch (e) { return PROMISE_REJECT(e); }
       return operations.whenDefined(name);
     } }.whenDefined);
     tag(CustomElementRegistry, 'CustomElementRegistry');

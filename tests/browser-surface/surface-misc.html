@@ -19,16 +19,23 @@ function check(name, run) {
   if (why === '') { passed++; console.log('SURFACE PASS ' + name); }
   else { failed++; console.log('SURFACE FAIL ' + name + ' ' + why); }
 }
+// The helpers give true or throw what went wrong, so a chain of them in a check cannot pass by a truthy reason.
 function throwsA(run, type, name) {
   try { run(); } catch (e) {
-    if (type && !(e instanceof type)) return 'threw ' + e;
-    if (name && e.name !== name) return 'threw ' + e.name;
+    if (type && !(e instanceof type)) throw new Error('threw ' + e);
+    if (name && e.name !== name) throw new Error('threw ' + e.name);
     return true;
   }
-  return 'did not throw';
+  throw new Error('did not throw');
 }
-function same(a, b) { return JSON.stringify(a) === JSON.stringify(b) ? true : JSON.stringify(a) + ' is not ' + JSON.stringify(b); }
-function near(a, b) { return a.length === b.length && a.every(function (v, i) { return Math.abs(v - b[i]) < 1e-9; }) ? true : a + ' is not ' + b; }
+function same(a, b) {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(JSON.stringify(a) + ' is not ' + JSON.stringify(b));
+  return true;
+}
+function near(a, b) {
+  if (a.length !== b.length || !a.every(function (v, i) { return Math.abs(v - b[i]) < 1e-9; })) throw new Error(a + ' is not ' + b);
+  return true;
+}
 function values(m) { return [m.a, m.b, m.c, m.d, m.e, m.f]; }
 function own(o) { return Object.getOwnPropertyNames(o); }
 var getOwn = Object.getOwnPropertyDescriptor, parentOf = Object.getPrototypeOf;
@@ -66,7 +73,7 @@ check('rect-brand', function () {
   var o = new DOMRectReadOnly(), x = getOwn(DOMRect.prototype, 'x');
   var a = throwsA(function () { x.get.call(o); }, TypeError), b = throwsA(function () { x.set.call(o, 1); }, TypeError);
   var c = throwsA(function () { 'use strict'; o.x = 1; }, TypeError);
-  return a === true && b === true && o.x === 0 && getOwn(DOMRectReadOnly.prototype, 'x').get.call(new DOMRect(7)) === 7;
+  return a === true && b === true && c === true && o.x === 0 && getOwn(DOMRectReadOnly.prototype, 'x').get.call(new DOMRect(7)) === 7;
 });
 check('rect-set', function () { var r = new DOMRect(); r.x = 3; r.width = 2; return r.left === 3 && r.right === 5; });
 check('rect-to-json', function () {
@@ -150,6 +157,13 @@ check('registry-members', function () {
   return ['define', 'get', 'getName', 'upgrade', 'whenDefined'].every(function (n) { return getOwn(p, n).enumerable && p[n].name === n; }) &&
     p.define.length === 2 && p.get.length === 1 && throwsA(function () { p.get.call({}, 'a-b'); }, TypeError) === true;
 });
+check('registry-arguments', function () {
+  var waiting = customElements.whenDefined();
+  waiting.catch(function () { });
+  return waiting instanceof Promise && throwsA(function () { customElements.get(); }, TypeError) &&
+    throwsA(function () { customElements.getName(); }, TypeError) && throwsA(function () { customElements.upgrade(); }, TypeError) &&
+    throwsA(function () { customElements.define('x-none'); }, TypeError);
+});
 check('registry-works', function () {
   class X extends HTMLElement { }
   customElements.define('x-one', X);
@@ -161,9 +175,11 @@ check('registry-other-window', function () {
 });
 
 check('dom-error', function () {
-  var e = new DOMError('a');
+  var e = new DOMError('a'), name = getOwn(DOMError.prototype, 'name').get;
+  class E extends DOMError { }
   return e.name === 'a' && e.message === '' && new DOMError('a', 'b').message === 'b' && DOMError.length === 1 &&
-    throwsA(function () { new DOMError(); }, TypeError) === true;
+    Object.prototype.toString.call(e) === '[object DOMError]' && new E('c') instanceof E && new E('c').name === 'c' &&
+    throwsA(function () { new DOMError(); }, TypeError) && throwsA(function () { name.call({}); }, TypeError);
 });
 check('quota-error', function () {
   var e = new QuotaExceededError('full'), f = new QuotaExceededError('', { quota: 5, requested: 7 });
@@ -174,7 +190,21 @@ check('quota-error', function () {
 check('quota-error-options', function () {
   return throwsA(function () { new QuotaExceededError('', { quota: -1 }); }, RangeError) === true &&
     throwsA(function () { new QuotaExceededError('', { quota: 5, requested: 4 }); }, RangeError) === true &&
-    throwsA(function () { new QuotaExceededError('', { quota: NaN }); }, TypeError) === true;
+    throwsA(function () { new QuotaExceededError('', { quota: NaN }); }, TypeError) === true &&
+    throwsA(function () { new QuotaExceededError('', 1); }, TypeError);
+});
+check('quota-error-class', function () {
+  var plain = new DOMException('m', 'QuotaExceededError'), quota = getOwn(QuotaExceededError.prototype, 'quota').get;
+  class Q extends QuotaExceededError { }
+  var q = new Q('m', { quota: 1 });
+  return !(plain instanceof QuotaExceededError) && plain.code === 22 && q instanceof Q && q.quota === 1 && q.requested === null &&
+    Object.prototype.toString.call(q) === '[object QuotaExceededError]' && throwsA(function () { quota.call(plain); }, TypeError);
+});
+check('quota-error-storage', function () {
+  var caught = null;
+  try { localStorage.setItem('big', new Array(6 * 1024 * 1024).join('x')); } catch (e) { caught = e; }
+  return caught instanceof QuotaExceededError && caught instanceof DOMException && caught.name === 'QuotaExceededError' &&
+    caught.code === 22 && caught.quota === null && caught.requested === null;
 });
 check('exception-subclass', function () {
   class E extends DOMException { }

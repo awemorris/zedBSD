@@ -693,3 +693,13 @@ R	NetworkInformation	bind:BIND_EVENT_TARGET
 # Other names of interfaces (the same objects).
 X	webkitURL	alias:URL	illegal	none
 X	WebKitMutationObserver	alias:MutationObserver	illegal	none
+
+# DOMException's QuotaExceededError (the engine throws it too) and DOMError, of retired APIs.
+X	QuotaExceededError	lazy	native:bind_quota_exceeded_construct	wrap
+X	DOMError	lazy	native:bind_dom_error_construct	wrap
+R	QuotaExceededError	bind:BIND_DOM_EXCEPTION
+R	DOMError	object
+M	QuotaExceededError	quota	native:bind_quota_exceeded_quota
+M	QuotaExceededError	requested	native:bind_quota_exceeded_requested
+M	DOMError	name	native:bind_dom_error_name
+M	DOMError	message	native:bind_dom_error_message

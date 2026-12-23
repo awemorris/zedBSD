@@ -42,6 +42,9 @@
 /* How long the user's scrolls stop before the scrollend event follows (milliseconds). */
 #define GEOMETRY_SCROLL_SETTLE_MS 100.0
 
+/* How many parts a rectangle has: the members of geometry_rect_members, without its end. */
+#define GEOMETRY_RECT_PARTS	8U
+
 /* The most rectangles one getClientRects lists. */
 #define GEOMETRY_RECTS_MAX	1048576U
 
@@ -130,7 +133,7 @@ static int geometry_stops_offset(const struct dom_node *node);
 static int geometry_rect_create(struct bind_window *window, double x, double y, double width, double height, vm_value *value);
 static int geometry_rect_make(struct bind_window *window, struct vm_object *prototype, const double *numbers, int is_mutable, vm_value *value);
 static int geometry_rect_new(struct vm_realm *realm, struct vm_object *fallback, const vm_value *args, unsigned count, int is_mutable, vm_value *result);
-static int geometry_rect_init(struct vm_realm *realm, vm_value init, double *numbers);
+static int geometry_rect_init(struct vm_realm *realm, vm_value init, const char *type_error, double *numbers);
 static int geometry_rect_from_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static double geometry_nan_min(double left, double right);
 static double geometry_nan_max(double left, double right);
@@ -277,10 +280,13 @@ bind_geometry_inherit(
 	struct bind_window *window,
 	struct vm_function *const *constructors)
 {
+	const struct surface_interface *entry;
+	const struct surface_member *named;
 	struct vm_realm *realm;
 	struct vm_object *constructor;
 	struct vm_object *prototype;
 	uint32_t number;
+	uint32_t index;
 	int done;
 	int status;
 
@@ -289,6 +295,16 @@ bind_geometry_inherit(
 	status = bind_surface_number("DOMRectReadOnly", &number);
 	if (status != 0)
 		return status;
+
+	/* Its first members are the parts, in the order its getter reads them by. */
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+	for (index = 0; index < GEOMETRY_RECT_PARTS; index++) {
+		named = bind_surface_entry_member(entry, index);
+		if (named == NULL || strcmp(named->name, geometry_rect_members[index].name) != 0)
+			return EINVAL;
+	}
 	status = bind_surface_object(window, number, &constructor);
 	if (status != 0)
 		return status;
@@ -2168,11 +2184,16 @@ geometry_rect_new(
 	return 0;
 }
 
-/* Reads a DOMRectInit dictionary's x, y, width and height into numbers; a member left out, or no dictionary, is 0. */
+/*
+ * Reads a DOMRectInit dictionary's x, y, width and height into numbers; a
+ * member left out, or no dictionary, is 0.  type_error is the message of a
+ * value that is no dictionary.
+ */
 static int
 geometry_rect_init(
 	struct vm_realm *realm,
 	vm_value init,
+	const char *type_error,
 	double *numbers)
 {
 	/* The members in the order WebIDL reads them, and where each goes. */
@@ -2191,7 +2212,7 @@ geometry_rect_init(
 
 	/* A dictionary is an object. */
 	if (!vm_value_is_object(init))
-		return vm_throw_type_error(realm, "Failed to execute 'fromRect': The provided value is not of type 'DOMRectInit'.");
+		return vm_throw_type_error(realm, type_error);
 
 	/* Each member that is there. */
 	for (index = 0; index < 4U; index++) {
@@ -2226,7 +2247,8 @@ geometry_rect_from_rect(
 
 	/* The dictionary's numbers. */
 	window = bind_window_of(realm);
-	status = geometry_rect_init(realm, js_argument(args, count, 0), numbers);
+	status = geometry_rect_init(realm, js_argument(args, count, 0),
+	    "Failed to execute 'fromRect' on 'DOMRect': The provided value is not of type 'DOMRectInit'.", numbers);
 	if (status != 0)
 		return status;
 
@@ -2256,7 +2278,8 @@ bind_dom_rect_readonly_from_rect(
 
 	/* The dictionary's numbers. */
 	window = bind_window_of(realm);
-	status = geometry_rect_init(realm, js_argument(args, count, 0), numbers);
+	status = geometry_rect_init(realm, js_argument(args, count, 0),
+	    "Failed to execute 'fromRect' on 'DOMRectReadOnly': The provided value is not of type 'DOMRectInit'.", numbers);
 	if (status != 0)
 		return status;
 
@@ -2315,9 +2338,6 @@ bind_dom_rect_readonly_get(
 	unsigned count,
 	vm_value *result)
 {
-	const struct surface_interface *entry;
-	const struct surface_member *named;
-	const struct geometry_rect_member *member;
 	struct geometry_rect *rect;
 	uint32_t number;
 	uint32_t index;
@@ -2331,25 +2351,20 @@ bind_dom_rect_readonly_get(
 	if (status != 0)
 		return status;
 
-	/* The member of the table the function was made for, whose name says which part it reports. */
+	/*
+	 * The member of the table the function was made for: the interface's
+	 * first members are those of geometry_rect_members in their order
+	 * (bind_geometry_inherit checks it).
+	 */
 	status = bind_surface_callee(realm, &number, &index);
 	if (status != 0)
 		return status;
-	entry = bind_surface_entry(number);
-	if (entry == NULL)
+	if (index >= GEOMETRY_RECT_PARTS)
 		return EINVAL;
-	named = bind_surface_entry_member(entry, index);
-	if (named == NULL)
-		return EINVAL;
-	for (member = geometry_rect_members; member->name != NULL; member++) {
-		if (strcmp(member->name, named->name) != 0)
-			continue;
 
-		/* Succeeded: the part's number. */
-		*result = vm_value_number(geometry_rect_value(rect, member->part));
-		return 0;
-	}
-	return EINVAL;
+	/* Succeeded: the part's number. */
+	*result = vm_value_number(geometry_rect_value(rect, geometry_rect_members[index].part));
+	return 0;
 }
 
 /* Sets the place or the size of a DOMRect (x, y, width and height). */
