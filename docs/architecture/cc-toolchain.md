@@ -498,7 +498,7 @@ the arithmetic helpers and of `memcpy` and `memset` are fixed per target, in
 | `__atomic_load`, `__atomic_store`, `__atomic_compare_exchange` and the other generic atomic functions | An atomic object that no instruction of the target can access in one operation (the size or the CPU level does not allow it). | The C library |
 | `__tls_get_addr` | A general-dynamic thread-local access. | The run-time loader |
 | `__addtf3`, `__multf3`, `__fixtfdi` and the rest of the binary128 helpers | `long double` arithmetic, comparison and conversion on arm64 and riscv64. | `libzedbsd-compiler-rt.a` (static link) or `libc.so` (dynamic link) |
-| `__divdi3`, `__muldi3`, `__addsf3`, `__fixdfsi` and their kin | 64-bit integer operations of the 32-bit targets, and floating point where the CPU has none (soft float). | `libzedbsd-compiler-rt.a` |
+| `__divdi3`, `__muldi3`, `__addsf3`, `__fixdfsi` and their kin | 64-bit integer operations of the 32-bit targets, and floating point where the CPU has none (soft float). The C library has the ten functions of 64-bit multiplication, division, remainder and shift as well (`src/libc/int64.c`), and they give the same values, also for a division by zero. | `libzedbsd-compiler-rt.a` |
 | `__divti3`, `__udivti3`, `__modti3`, `__umodti3`, `__floattidf`, `__fixdfti` and the other conversions of 128-bit integers | Division, remainder and floating conversions of `__int128` on the 64-bit targets. | `libzedbsd-builtins.a` |
 
 Otherwise x86_64 code calls no arithmetic helper: integer division of up to
