@@ -990,7 +990,9 @@ check_write_guard(
 	 * the pre-index and post-index forms; MOV to and from SP is ADD #0; STR
 	 * and LDR, unsigned offset, 0xf9000000 and 0xf9400000 with imm12 scaled
 	 * by 8 at bit 10; MRS 0xd53b4400 and MSR 0xd51b4400 of FPCR with Rt; BLR
-	 * 0xd63f0000 and RET with Rn at bit 5).
+	 * 0xd63f0000 and RET with Rn at bit 5).  The revisions of the two Arm
+	 * documents, here and in the blocks below, are not identified; the
+	 * instructions were checked with LLVM 19.1.7's disassembler.
 	 */
 	vm_masm_put32(m, 0xf81f0ffeU);
 

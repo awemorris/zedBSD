@@ -33,7 +33,14 @@
 
 #if VM_MASM_ARCH == VM_MASM_ARCH_ARM64
 
-/* The physical registers, by their numbers in the encodings; 31 is the stack pointer or the zero register. */
+/*
+ * The physical registers, by their numbers in the encodings; 31 is the stack
+ * pointer or the zero register.
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487), here and in every block below that names it.  Its
+ * revision is not identified; the encodings were checked with LLVM 19.1.7's
+ * disassembler.
+ */
 #define A64_X0		0U
 #define A64_X3		3U
 #define A64_X9		9U
