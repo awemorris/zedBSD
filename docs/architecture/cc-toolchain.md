@@ -319,7 +319,8 @@ and fini arrays when the inputs have them, `DT_FLAGS` with `DF_BIND_NOW`,
 and `DT_DEBUG` in an executable. Only the System V hash table is written;
 there is no `DT_GNU_HASH`. `ld` accepts `--hash-style=`, `-O` with a level,
 `-z now`, `-z relro` and `-z separate-code` and changes nothing because of
-them, since the output has one form and always has those properties.
+them, since the output has one form and always has those properties; `ld.1`
+lists every option that is accepted in this way.
 
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local

@@ -177,6 +177,10 @@ parse_arguments(
 	int shared_allowed;
 	int status;
 	int failed;
+	int differs;
+	int short_name;
+	int long_attached;
+	int long_alone;
 
 	/* The directories named with -L apply to every -l, wherever they stand, and the kind of output decides whether shared objects are looked for, so both are read first. */
 	static_link = 0;
@@ -184,6 +188,19 @@ parse_arguments(
 	kind_named = 0;
 	for (position = 1; (int)position < argc; position++) {
 		word = argv[position];
+
+		/* The long name of -L has its directory after = or, standing alone, is read as -L is. */
+		differs = strncmp(word, "--library-path=", 15);
+		if (differs == 0) {
+			slot = zc_vec_push(library_dirs);
+			*slot = word + 15;
+			continue;
+		}
+		differs = strcmp(word, "--library-path");
+		if (differs == 0)
+			word = "-L";
+
+		/* A directory of -L, or a word that chooses the kind of output. */
 		if (strcmp(word, "-L") == 0 && (int)position + 1 < argc) {
 			slot = zc_vec_push(library_dirs);
 			*slot = argv[position + 1];
@@ -233,9 +250,21 @@ parse_arguments(
 			position++;
 			continue;
 		}
+
+		/* The long name of -L was read above: it is skipped as -L is, and a message names the word as written. */
+		differs = strncmp(word, "--library-path=", 15);
+		if (differs == 0) {
+			position++;
+			continue;
+		}
+		differs = strcmp(word, "--library-path");
+		if (differs == 0)
+			word = "-L";
+
+		/* The words that take the next word as their value. */
 		if (strcmp(word, "-L") == 0 || strcmp(word, "-m") == 0) {
 			if ((int)position + 1 >= argc) {
-				zc_error(diag, NULL, "option %s needs a value", word);
+				zc_error(diag, NULL, "option %s needs a value", argv[position]);
 				return 2;
 			}
 			position += 2;
@@ -279,18 +308,34 @@ parse_arguments(
 			continue;
 		}
 
-		/* A library: -l name, -lname, or -l:file. */
-		if (strncmp(word, "-l", 2) == 0) {
-			if (word[2] != '\0') {
-				name = word + 2;
-				position++;
-			} else if ((int)position + 1 < argc) {
-				name = argv[position + 1];
-				position += 2;
-			} else {
-				zc_error(diag, NULL, "option -l needs a library name");
+		/* A library: -l name, -lname or -l:file, or the long name --library with its name after = or in the next word. */
+		name = NULL;
+		short_name = strncmp(word, "-l", 2);
+		long_attached = strncmp(word, "--library=", 10);
+		long_alone = strcmp(word, "--library");
+		if (long_attached == 0) {
+			/* The name follows the = sign. */
+			name = word + 10;
+			position++;
+		} else if (short_name == 0 && word[2] != '\0') {
+			/* The name follows -l in the same word. */
+			name = word + 2;
+			position++;
+		} else if (short_name == 0 || long_alone == 0) {
+			/* The name is the next word, and either spelling needs one. */
+			if ((int)position + 1 >= argc) {
+				if (long_alone == 0)
+					zc_error(diag, NULL, "option %s needs a value", word);
+				else
+					zc_error(diag, NULL, "option -l needs a library name");
 				return 2;
 			}
+			name = argv[position + 1];
+			position += 2;
+		}
+
+		/* Searches the directories for the library and takes it at this place. */
+		if (name != NULL) {
 			archives_only = lk_inputs_archives_only(inputs);
 			if (archives_only == 0)
 				shared_allowed = 1;

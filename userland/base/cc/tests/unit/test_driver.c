@@ -4069,7 +4069,10 @@ expect_link_reproduced(
 static void
 test_link_words_end_to_end(void)
 {
+	static const char *const targets[] = { "x86_64", "aarch64-unknown-zedbsd", "riscv64-unknown-zedbsd" };
 	const char *host_bin;
+	char words[256];
+	size_t index;
 	int status;
 
 	/* Without the tools there is nothing to run. */
@@ -4133,6 +4136,31 @@ test_link_words_end_to_end(void)
 	CHECK_I64(extra_has("err.txt", "cannot find -lnone"), 1);
 	expect_link_reproduced(host_bin, "-shared lu.o -Wl,-L,.,--library=lf", "lr.so", " lu.o liblf.so -soname lr.so\n");
 	expect_link_reproduced(host_bin, "-shared lu.o -Wl,--library,lf -Wl,--library-path=.", "ls.so", " lu.o liblf.so -soname ls.so\n");
+
+	/* A long name without its value is named as it was written. */
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o -Wl,--library -o lt.so");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "option `--library' needs a value"), 1);
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o -Wl,--library-path -o lt.so");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "option `--library-path' needs a value"), 1);
+
+	/* A hash style the linker does not know is refused. */
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o lf.o -Wl,--hash-style=bogus -o lu.so");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "--hash-style: `bogus' is not sysv, gnu or both"), 1);
+
+	/* -z text asks for what the linker does anyway: on every target a dynamic relocation in a read-only section is an error of a shared object. */
+	write_file_in_run("extra/ro.s", "\t.text\n\t.globl f\nf:\n\t.section .rodata\n\t.p2align 3\n\t.quad f\n");
+	for (index = 0; index < 3; index++) {
+		snprintf(words, sizeof(words), "--target=%s -c ro.s -o ro.o", targets[index]);
+		status = run_in_extra(host_bin, "cc", words);
+		CHECK_I64(status, 0);
+		snprintf(words, sizeof(words), "--target=%s -nostdlib -shared -Wl,-z,text ro.o -o ro.so", targets[index]);
+		status = run_in_extra(host_bin, "cc", words);
+		CHECK_I64(status, 1);
+		CHECK_I64(extra_has("err.txt", "would need a text relocation"), 1);
+	}
 }
 
 /* Links with cc and the target's sysroot in the run's directory "extra", with -v, and reads the output's dynamic section into dynamic.txt: cc's exit status. */
