@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Elements measured after they left the document, on a page whose sheet has a container query.  CSSOM View gives an
+  element with no box the size 0, and an element outside the document has no box (CSS Display); the styles the page
+  keeps are of the document's elements alone, so that laying it out again after the elements are gone reads none of
+  them.  The page keeps no reference to the elements and makes many objects, so that the elements' memory is used
+  again.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><head><style>
+#room { container-type: inline-size; width: 300px; }
+@container (min-width: 200px) { .item { height: 44px; width: 60px; } }
+.item { transition: opacity 1s; }
+</style></head><body><div id="room"></div>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('SURFACE PASS ' + name);
+  else console.log('SURFACE FAIL ' + name + ' ' + (why || ''));
+}
+
+// Puts a small tree in the page and measures it there, then takes it out by its parent and measures it outside.
+function turn(room, sizes) {
+  var outer = document.createElement('div'), item = document.createElement('p');
+  item.className = 'item';
+  outer.appendChild(document.createElement('div')).appendChild(item);
+  room.appendChild(outer);
+  sizes.inside[item.offsetWidth + 'x' + item.offsetHeight] = true;
+  room.removeChild(outer);
+  sizes.outside[item.offsetWidth + 'x' + item.offsetHeight + ' ' + item.getClientRects().length] = true;
+  sizes.styles['"' + getComputedStyle(item).height + '"'] = true;
+}
+
+// Makes objects that go at once, for the memory of the elements that are gone to be used again.
+function litter() {
+  var last = null, index;
+  for (index = 0; index < 20000; index++)
+    last = { value: index, list: [index, index + 1], text: 'text ' + index };
+  return last;
+}
+
+var room = document.getElementById('room');
+var sizes = { inside: {}, outside: {}, styles: {} };
+for (var round = 0; round < 40; round++) {
+  for (var count = 0; count < 20; count++)
+    turn(room, sizes);
+  litter();
+
+  // The container's size moves, so the layout asks each kept style what container it was made with.
+  room.style.width = (300 + round) + 'px';
+  document.body.offsetHeight;
+}
+check('inside', Object.keys(sizes.inside).join() === '60x44', Object.keys(sizes.inside).join());
+check('outside', Object.keys(sizes.outside).join() === '0x0 0', Object.keys(sizes.outside).join());
+check('outside-style', Object.keys(sizes.styles).join() === '""', Object.keys(sizes.styles).join());
+
+// One that comes back is measured again as it is in the page.
+var back = document.createElement('p');
+back.className = 'item';
+room.appendChild(back);
+room.removeChild(back);
+check('back-outside', back.offsetHeight === 0, back.offsetHeight);
+room.appendChild(back);
+check('back-inside', back.offsetHeight === 44, back.offsetHeight);
+console.log('SURFACE DONE');
+</script></body></html>

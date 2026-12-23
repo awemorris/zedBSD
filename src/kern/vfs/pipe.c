@@ -453,11 +453,16 @@ pipe_poll_file(
 			result |= POLLHUP;
 	}
 
-	/* A writable end is ready with room, or in error without readers. */
+	/*
+	 * A writable end is in error without readers, and ready with room for
+	 * the longest atomic write.  A write of up to that length takes all its
+	 * room or none, so with less room a writer that does not wait would be
+	 * told to write and refused, over and over.
+	 */
 	if ((file_status_flags_get(file) & O_ACCMODE) != O_RDONLY) {
 		if (pipe->readers == 0)
 			result |= POLLERR;
-		else if (pipe->used < KERN_PIPE_CAPACITY)
+		else if (KERN_PIPE_CAPACITY - pipe->used >= KERN_PIPE_BUF)
 			result |= events & (POLLOUT | POLLWRNORM);
 	}
 
