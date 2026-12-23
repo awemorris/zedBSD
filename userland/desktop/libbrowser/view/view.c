@@ -7814,8 +7814,10 @@ view_update_page(
 	if (view->page->scroll_requested)
 		view_take_scroll(view);
 
-	/* A page laid out at the view's size and unchanged since needs at most its focus painted again. */
+	/* A page laid out at the view's size and unchanged since needs at most its focus painted again (a view transition follows a layout a script forced). */
 	changed = page_needs_layout(view->page);
+	if (!changed)
+		changed = page_view_transition_follow(view->page);
 	if (!changed && !view->resized) {
 		repaint = page_needs_paint(view->page);
 		sticky = page_sticky_sync(view->page, view->scroll_y);
@@ -7857,6 +7859,13 @@ view_update_page(
 		page_auto_hold(view->page, &anchor);
 		if (view->page->scroll_requested)
 			view_take_scroll(view);
+	}
+
+	/* A box a view transition shows that this layout gave another size or place: laid out once more, for the tree of the transition. */
+	if (page_view_transition_follow(view->page)) {
+		error = page_layout(view->page, (int)view->width, (int)view->height);
+		if (error != 0)
+			return error;
 	}
 
 	/*
