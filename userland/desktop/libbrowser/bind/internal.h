@@ -337,9 +337,15 @@ struct bind_scroll_pending {
  */
 struct bind_window {
 	struct vm_realm *realm;
-	/* Owned windows are finalized with their realm; detached windows run no tasks. */
+	/*
+	 * An owned window is an embedding element's (or was a page's that is gone): its document's URL is the document's
+	 * own record, and its realm finalizes it.  A detached window runs no tasks.
+	 */
 	int owned;
 	int detached;
+	/* The neighbours on the host's list of its windows (bind_host.windows), while on it. */
+	struct bind_window *list_next;
+	struct bind_window **list_link;
 	/* Error dispatch and extraction are separately bounded across reentrant reporting. */
 	int reporting_error;
 	unsigned exception_reports;
@@ -1106,6 +1112,7 @@ int bind_window_frame_view(struct vm_realm *realm, struct bind_window *viewer, s
 struct dom_element *bind_window_frame_named(struct bind_window *window, const struct vm_string *name);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
+int bind_remote_parent_of(struct bind_window *asker, struct bind_window *root, vm_value *result);
 /* The proxy of the window of another agent a number names, as the window sees it (via: the BIND_REMOTE_PARENT or _TOP proxy whose frames it is one of). */
 int bind_remote_lookup(struct bind_window *window, uint64_t number, int via, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
