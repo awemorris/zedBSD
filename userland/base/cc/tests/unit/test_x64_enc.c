@@ -14,9 +14,9 @@
  * x86_64 ABI.  Each row of a table of vectors says how its bytes follow.  The
  * host assembler was used afterwards only to compare: where it chooses another
  * valid encoding for the add, or, and, sub, xor, cmp, test, shift and exchange
- * mnemonics with a size letter (the accumulator short forms, the 83 /n form for
- * a value written unsigned, D0/D1 for a shift by one) or for a jump (rel8), the
- * table keeps the form this encoder is designed to write.
+ * mnemonics with a size letter (the accumulator short forms, D0/D1 for a shift
+ * by one) or for a jump (rel8), the table keeps the form this encoder is
+ * designed to write.
  *
  * Most tests assemble a line of text and compare the bytes and relocations of
  * the resulting object, which tests the operand parser, the encoder and the
@@ -248,14 +248,31 @@ static const struct x64_vector immediate_vectors[] = {
 	{ "addq $-0x80000000, %rax", "48 81 C0 00 00 00 80", "smallest imm32" },
 	{ "addq $0xfffffffffffffff0, %rsp", "48 83 C4 F0", "the same value as -16 (the number wraps to 64 bits): imm8 F0, ModRM 11 000 100" },
 	{ "xorl $0x80000000, %eax", "81 F0 00 00 00 80", "a 32-bit operation takes 0..2^32-1: XOR r/m32,imm32 = 81 /6 id" },
-	{ "andl $0xffffffff, %eax", "81 E0 FF FF FF FF", "2^32-1 as the 32 bits all ones" },
+	{ "andl $0xffffffff, %eax", "83 E0 FF", "2^32-1 is -1 in 32 bits: 83 /4 ib" },
+	{ "addl $0xffffff80, (%rdi)", "83 07 80", "83 /0 ib: the same value as -128 in 32 bits" },
+	{ "addl $0xffffff7f, %eax", "81 C0 7F FF FF FF", "81 /0 id: -129 in 32 bits does not fit in 8" },
 	{ "movl $-1, %eax", "B8 FF FF FF FF", "MOV r32,imm32 = B8+rd id" },
 	{ "movl $0xffffffff, %eax", "B8 FF FF FF FF", "the same 32 bits" },
 	{ "movl $0x12345678, %r9d", "41 B9 78 56 34 12", "B8+1 with REX.B" },
 	{ "movl $5, (%rax)", "C7 00 05 00 00 00", "MOV r/m32,imm32 = C7 /0 id" },
 	{ "movw $0xBFFF, %ax", "66 B8 FF BF", "a 16-bit operation takes 0..65535: MOV r16,imm16 = 66 B8+rw iw" },
 	{ "movw $-1, (%rax)", "66 C7 00 FF FF", "MOV r/m16,imm16 = 66 C7 /0 iw" },
-	{ "addw $0xffff, %ax", "66 81 C0 FF FF", "65535 is not an imm8: 66 81 /0 iw" },
+	{ "addw $0xffff, %ax", "66 83 C0 FF", "65535 is -1 in 16 bits: 66 83 /0 ib" },
+	{ "addw $0xff80, %cx", "66 83 C1 80", "the same value as -128 in 16 bits" },
+	{ "addw $0xff7f, %cx", "66 81 C1 7F FF", "66 81 /0 iw: -129 in 16 bits does not fit in 8" },
+	{ "orw $0xffff, %cx", "66 83 C9 FF", "66 83 /1 ib" },
+	{ "orl $0xffffffff, %ecx", "83 C9 FF", "83 /1 ib" },
+	{ "andw $0xfff0, %cx", "66 83 E1 F0", "66 83 /4 ib" },
+	{ "subw $0xffff, %cx", "66 83 E9 FF", "66 83 /5 ib" },
+	{ "subl $0xffffffff, %ecx", "83 E9 FF", "83 /5 ib" },
+	{ "xorw $0xffff, %cx", "66 83 F1 FF", "66 83 /6 ib" },
+	{ "xorl $0xffffffff, %ecx", "83 F1 FF", "83 /6 ib" },
+	{ "cmpw $0xffff, %cx", "66 83 F9 FF", "66 83 /7 ib" },
+	{ "cmpl $0xffffffff, %ecx", "83 F9 FF", "83 /7 ib" },
+	{ "imulw $0xffff, %cx, %dx", "66 6B D1 FF", "66 6B /r ib: reg=dx(2) rm=cx(1)" },
+	{ "imull $0xffffffff, %ecx, %edx", "6B D1 FF", "6B /r ib" },
+	{ "imull $0xffffff7f, %ecx, %edx", "69 D1 7F FF FF FF", "69 /r id" },
+	{ "testl $0xffffffff, %ecx", "F7 C1 FF FF FF FF", "TEST has no form with an imm8 of a wider operation" },
 	{ "addw $-1, %ax", "66 83 C0 FF", "66 83 /0 ib" },
 	{ "andb $0xFF, %al", "80 E0 FF", "AND r/m8,imm8 = 80 /4 ib; 255 accepted for an 8-bit operation" },
 	{ "addb $-128, %al", "80 C0 80", "80 /0 ib" },
@@ -1354,10 +1371,10 @@ static const struct x64_reloc_vector reloc_vectors[] = {
 	{ "call foo@PLT", "E8 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "@PLT is PLT32 too" },
 	{ "jmp foo", "E9 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "JMP rel32 = E9 cd" },
 	{ "jmp foo@PLT", "E9 00 00 00 00", 1, { { 4, 1, -4, "foo" }, { 0, 0, 0, NULL } }, "PLT32" },
-	{ "jne foo", "0F 85 00 00 00 00", 1, { { 2, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "Jcc rel32 = 0F 80+cc cd; PC32 (2)" },
-	{ "je foo", "0F 84 00 00 00 00", 1, { { 2, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "cc e = 4" },
-	{ "jg foo", "0F 8F 00 00 00 00", 1, { { 2, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "cc g = 15" },
-	{ "jne foo@PLT", "0F 85 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "@PLT makes it PLT32" },
+	{ "jne foo", "0F 85 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "Jcc rel32 = 0F 80+cc cd; PLT32 (4), as for JMP" },
+	{ "je foo", "0F 84 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "cc e = 4" },
+	{ "jg foo", "0F 8F 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "cc g = 15" },
+	{ "jne foo@PLT", "0F 85 00 00 00 00", 1, { { 4, 2, -4, "foo" }, { 0, 0, 0, NULL } }, "PLT32, as without @PLT" },
 	{ "leaq foo(%rip), %rax", "48 8D 05 00 00 00 00", 1, { { 2, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "RIP-relative: mod 00 rm 101; PC32 at the disp32, addend -4" },
 	{ "leaq foo+8(%rip), %rax", "48 8D 05 00 00 00 00", 1, { { 2, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "addend 8-4" },
 	{ "movq foo(%rip), %r9", "4C 8B 0D 00 00 00 00", 1, { { 2, 3, -4, "foo" }, { 0, 0, 0, NULL } }, "REX.W+R; ModRM 00 001 101" },
@@ -1617,7 +1634,8 @@ static const char *const rejected_texts[] = {
 	"movw $65536, %ax", "shlq $256, %rax", "int $256", "addw $-32769, %ax", "imulq $0x80000000, %rax, %rbx",
 	"movw $foo, %ax", "movb $foo, %al", "addb $foo, %al", "shlq $foo, %rax",
 
-	/* A call or jump written with or without the star the wrong way. */
+	/* A call or jump written with or without the star the wrong way, or a direct jump with the letter of the indirect one. */
+	"jmpq foo", "jmpq foo@PLT", "jmpq 1f\n1:",
 	"jmp %rax", "call %rax", "call *$5", "movq *%rax, %rbx", "jmp *foo, %rax", "call 8(%rax)",
 
 	/* LOCK on an instruction that cannot be locked, or without a memory destination. */

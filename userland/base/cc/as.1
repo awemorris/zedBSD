@@ -585,6 +585,11 @@ and the like), and
 .B xsaveq
 and the like are the names that end in
 .BR 64 .
+.B jmpq
+is only the indirect jump
+.RB ( "jmpq *%rax" ):
+a jump to a label is written
+.BR jmp .
 .BR iret ,
 .B lret
 and

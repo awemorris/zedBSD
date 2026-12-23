@@ -378,11 +378,11 @@ static const struct x64_form x64_forms[] = {
 	{ "addb", 2, { X64F_IMM8U, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x80, 0x00, 0x00 }, 0, -1, 1, 0 },
 	{ "addb", 2, { X64F_R8, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x00, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "addb", 2, { X64F_RM8, X64F_R8, X64F_NONE }, 0, 0x00, 0, 1, { 0x02, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "addw", 2, { X64F_IMM8, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 0, -1, 1, 0 },
+	{ "addw", 2, { X64F_IMM8W, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 0, -1, 1, 0 },
 	{ "addw", 2, { X64F_IMM16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 0, -1, 1, 0 },
 	{ "addw", 2, { X64F_R16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x01, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "addw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0x00, 0, 1, { 0x03, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "addl", 2, { X64F_IMM8, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 0, -1, 1, 0 },
+	{ "addl", 2, { X64F_IMM8L, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 0, -1, 1, 0 },
 	{ "addl", 2, { X64F_IMM32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 0, -1, 1, 0 },
 	{ "addl", 2, { X64F_R32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x01, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "addl", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x03, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -395,11 +395,11 @@ static const struct x64_form x64_forms[] = {
 	{ "orb", 2, { X64F_IMM8U, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x80, 0x00, 0x00 }, 1, -1, 1, 0 },
 	{ "orb", 2, { X64F_R8, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x08, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "orb", 2, { X64F_RM8, X64F_R8, X64F_NONE }, 0, 0x00, 0, 1, { 0x0A, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "orw", 2, { X64F_IMM8, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 1, -1, 1, 0 },
+	{ "orw", 2, { X64F_IMM8W, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 1, -1, 1, 0 },
 	{ "orw", 2, { X64F_IMM16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 1, -1, 1, 0 },
 	{ "orw", 2, { X64F_R16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x09, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "orw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0x00, 0, 1, { 0x0B, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "orl", 2, { X64F_IMM8, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 1, -1, 1, 0 },
+	{ "orl", 2, { X64F_IMM8L, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 1, -1, 1, 0 },
 	{ "orl", 2, { X64F_IMM32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 1, -1, 1, 0 },
 	{ "orl", 2, { X64F_R32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x09, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "orl", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x0B, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -412,11 +412,11 @@ static const struct x64_form x64_forms[] = {
 	{ "andb", 2, { X64F_IMM8U, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x80, 0x00, 0x00 }, 4, -1, 1, 0 },
 	{ "andb", 2, { X64F_R8, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x20, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "andb", 2, { X64F_RM8, X64F_R8, X64F_NONE }, 0, 0x00, 0, 1, { 0x22, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "andw", 2, { X64F_IMM8, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 4, -1, 1, 0 },
+	{ "andw", 2, { X64F_IMM8W, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 4, -1, 1, 0 },
 	{ "andw", 2, { X64F_IMM16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 4, -1, 1, 0 },
 	{ "andw", 2, { X64F_R16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x21, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "andw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0x00, 0, 1, { 0x23, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "andl", 2, { X64F_IMM8, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 4, -1, 1, 0 },
+	{ "andl", 2, { X64F_IMM8L, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 4, -1, 1, 0 },
 	{ "andl", 2, { X64F_IMM32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 4, -1, 1, 0 },
 	{ "andl", 2, { X64F_R32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x21, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "andl", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x23, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -429,11 +429,11 @@ static const struct x64_form x64_forms[] = {
 	{ "subb", 2, { X64F_IMM8U, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x80, 0x00, 0x00 }, 5, -1, 1, 0 },
 	{ "subb", 2, { X64F_R8, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x28, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "subb", 2, { X64F_RM8, X64F_R8, X64F_NONE }, 0, 0x00, 0, 1, { 0x2A, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "subw", 2, { X64F_IMM8, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 5, -1, 1, 0 },
+	{ "subw", 2, { X64F_IMM8W, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 5, -1, 1, 0 },
 	{ "subw", 2, { X64F_IMM16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 5, -1, 1, 0 },
 	{ "subw", 2, { X64F_R16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x29, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "subw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0x00, 0, 1, { 0x2B, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "subl", 2, { X64F_IMM8, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 5, -1, 1, 0 },
+	{ "subl", 2, { X64F_IMM8L, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 5, -1, 1, 0 },
 	{ "subl", 2, { X64F_IMM32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 5, -1, 1, 0 },
 	{ "subl", 2, { X64F_R32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x29, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "subl", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x2B, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -446,11 +446,11 @@ static const struct x64_form x64_forms[] = {
 	{ "xorb", 2, { X64F_IMM8U, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x80, 0x00, 0x00 }, 6, -1, 1, 0 },
 	{ "xorb", 2, { X64F_R8, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x30, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "xorb", 2, { X64F_RM8, X64F_R8, X64F_NONE }, 0, 0x00, 0, 1, { 0x32, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "xorw", 2, { X64F_IMM8, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 6, -1, 1, 0 },
+	{ "xorw", 2, { X64F_IMM8W, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 6, -1, 1, 0 },
 	{ "xorw", 2, { X64F_IMM16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 6, -1, 1, 0 },
 	{ "xorw", 2, { X64F_R16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x31, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "xorw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0x00, 0, 1, { 0x33, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "xorl", 2, { X64F_IMM8, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 6, -1, 1, 0 },
+	{ "xorl", 2, { X64F_IMM8L, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 6, -1, 1, 0 },
 	{ "xorl", 2, { X64F_IMM32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 6, -1, 1, 0 },
 	{ "xorl", 2, { X64F_R32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x31, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "xorl", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x33, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -463,11 +463,11 @@ static const struct x64_form x64_forms[] = {
 	{ "cmpb", 2, { X64F_IMM8U, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x80, 0x00, 0x00 }, 7, -1, 1, 0 },
 	{ "cmpb", 2, { X64F_R8, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0x38, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "cmpb", 2, { X64F_RM8, X64F_R8, X64F_NONE }, 0, 0x00, 0, 1, { 0x3A, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "cmpw", 2, { X64F_IMM8, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpw", 2, { X64F_IMM8W, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 7, -1, 1, 0 },
 	{ "cmpw", 2, { X64F_IMM16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 7, -1, 1, 0 },
 	{ "cmpw", 2, { X64F_R16, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0x39, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "cmpw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0x00, 0, 1, { 0x3B, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "cmpl", 2, { X64F_IMM8, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpl", 2, { X64F_IMM8L, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x83, 0x00, 0x00 }, 7, -1, 1, 0 },
 	{ "cmpl", 2, { X64F_IMM32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x81, 0x00, 0x00 }, 7, -1, 1, 0 },
 	{ "cmpl", 2, { X64F_R32, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0x39, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "cmpl", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x3B, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -536,10 +536,10 @@ static const struct x64_form x64_forms[] = {
 
 	/* Values referenced: [SDM2] Vol.2 IMUL instruction page, Opcode table (0F AF /r, 6B /r ib, 69 /r iw/id). */
 	{ "imulw", 2, { X64F_RM16, X64F_R16, X64F_NONE }, 2, 0x00, 0, 2, { 0x0F, 0xAF, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "imulw", 3, { X64F_IMM8, X64F_RM16, X64F_R16 }, 2, 0x00, 0, 1, { 0x6B, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
+	{ "imulw", 3, { X64F_IMM8W, X64F_RM16, X64F_R16 }, 2, 0x00, 0, 1, { 0x6B, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
 	{ "imulw", 3, { X64F_IMM16, X64F_RM16, X64F_R16 }, 2, 0x00, 0, 1, { 0x69, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
 	{ "imull", 2, { X64F_RM32, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAF, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
-	{ "imull", 3, { X64F_IMM8, X64F_RM32, X64F_R32 }, 0, 0x00, 0, 1, { 0x6B, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
+	{ "imull", 3, { X64F_IMM8L, X64F_RM32, X64F_R32 }, 0, 0x00, 0, 1, { 0x6B, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
 	{ "imull", 3, { X64F_IMM32, X64F_RM32, X64F_R32 }, 0, 0x00, 0, 1, { 0x69, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
 	{ "imulq", 2, { X64F_RM64, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xAF, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "imulq", 3, { X64F_IMM8, X64F_RM64, X64F_R64 }, 0, 0x00, 1, 1, { 0x6B, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
@@ -1154,15 +1154,16 @@ static const struct x64_form x64_vex_forms[] = {
 };
 
 /*
- * The shorter encodings of instructions that x64_forms also has: the forms of the accumulator, a shift by one, the
- * 8-bit immediate for a value written unsigned, and the exchange with the accumulator.
+ * The shorter encodings of instructions that x64_forms also has: the forms of the accumulator, a shift by one, and the
+ * exchange with the accumulator.  The 8-bit immediates of the arithmetic are here once more, before the forms of the
+ * accumulator, because they are shorter still.
  *
  * They are for a mnemonic without its size letter, for sal, and for a memory operand of 32-bit registers or with an
  * override of %es, %cs, %ss or %ds.  Everything else has the encoding of x64_forms, so that the length of what the
- * compiler writes does not depend on the registers and the values in it.
+ * compiler writes does not depend on the registers in it.
  *
  * Values referenced: [SDM2] Vol.2 ADD, OR, AND, SUB, XOR, CMP and TEST instruction pages, Opcode tables (04 ib, 05 iw/id,
- * 0C, 0D, 24, 25, 2C, 2D, 34, 35, 3C, 3D, A8 and A9; 83 /n ib), IMUL (6B /r ib), SAL/SAR/SHL/SHR (D0 /n, D1 /n) and XCHG
+ * 0C, 0D, 24, 25, 2C, 2D, 34, 35, 3C, 3D, A8 and A9; 83 /n ib), SAL/SAR/SHL/SHR (D0 /n, D1 /n) and XCHG
  * (90+rd, 87 /r).  Between memory and an XMM register MOVQ is 66 0F D6 /r and F3 0F 7E /r, without the REX.W of the
  * forms 6E and 7E.
  */
@@ -1213,8 +1214,6 @@ static const struct x64_form x64_short_forms[] = {
 	{ "testw", 2, { X64F_IMM16, X64F_AX, X64F_NONE }, 2, 0x00, 0, 1, { 0xA9, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
 	{ "testl", 2, { X64F_IMM32, X64F_EAX, X64F_NONE }, 0, 0x00, 0, 1, { 0xA9, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
 	{ "testq", 2, { X64F_IMM32, X64F_RAX, X64F_NONE }, 0, 0x00, 1, 1, { 0xA9, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
-	{ "imulw", 3, { X64F_IMM8W, X64F_RM16, X64F_R16 }, 2, 0x00, 0, 1, { 0x6B, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
-	{ "imull", 3, { X64F_IMM8L, X64F_RM32, X64F_R32 }, 0, 0x00, 0, 1, { 0x6B, 0x00, 0x00 }, X64_MODRM_REG, 2, 1, 0 },
 	{ "shlb", 2, { X64F_ONE, X64F_RM8, X64F_NONE }, 0, 0x00, 0, 1, { 0xD0, 0x00, 0x00 }, 4, -1, 1, -1 },
 	{ "shlw", 2, { X64F_ONE, X64F_RM16, X64F_NONE }, 2, 0x00, 0, 1, { 0xD1, 0x00, 0x00 }, 4, -1, 1, -1 },
 	{ "shll", 2, { X64F_ONE, X64F_RM32, X64F_NONE }, 0, 0x00, 0, 1, { 0xD1, 0x00, 0x00 }, 4, -1, 1, -1 },
@@ -1783,6 +1782,13 @@ x64_encode(
 		*message = "operand combination not supported";
 		if (!known)
 			*message = "unknown instruction";
+		return -1;
+	}
+
+	/* Refuses the size letter on a direct jump: jmpq is the indirect jump alone, unlike callq. */
+	different = strcmp(inst->mnemonic, "jmpq");
+	if (different == 0 && form->operands[0] == X64F_REL32) {
+		*message = "a jump to a label has no size letter";
 		return -1;
 	}
 
@@ -4189,7 +4195,6 @@ x64_emit_immediate(
 	unsigned next;
 	uint32_t type;
 	int symbolic;
-	int different;
 
 	/* Takes the operand and the size of the field from the form. */
 	operand = &inst->op[form->imm_operand];
@@ -4197,20 +4202,14 @@ x64_emit_immediate(
 	size = x64_immediate_size(form_operand);
 	symbolic = x64_is_symbolic(&operand->expr);
 
-	/* A branch target is always a PC-relative field with a fixup: calls and jumps go through the PLT type, conditional jumps do not. */
+	/*
+	 * A branch target is always a PC-relative field with a fixup.  A call, a jump and a conditional jump may all go to
+	 * a function of another object, so each has the type that may go through the PLT, with @PLT written or not.
+	 */
 	if (form_operand == X64F_REL32) {
-		type = ZC_R_X86_64_PC32;
-		different = strcmp(form->mnemonic, "call");
-		if (different == 0)
-			type = ZC_R_X86_64_PLT32;
-		different = strcmp(form->mnemonic, "jmp");
-		if (different == 0)
-			type = ZC_R_X86_64_PLT32;
-		if (operand->expr.modifier == X64_MODIFIER_PLT)
-			type = ZC_R_X86_64_PLT32;
-		else if (operand->expr.modifier != 0)
+		if (operand->expr.modifier != 0 && operand->expr.modifier != X64_MODIFIER_PLT)
 			return X64_ERR_MODIFIER;
-		x64_add_fixup(body, body->length, size, 1, type, &operand->expr);
+		x64_add_fixup(body, body->length, size, 1, ZC_R_X86_64_PLT32, &operand->expr);
 		x64_put_bytes(body, 0, size);
 		return 0;
 	}
