@@ -8,9 +8,12 @@
 /* Input reflection separates default attributes from the control's owned text value. */
 
 #include "bind/internal.h"
+#include "css/css.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Current value modes distinguish owned text, reflected defaults and empty file state. */
@@ -90,6 +93,7 @@ static int input_attribute_set(struct vm_realm *realm, vm_value receiver, const 
 static const char *input_type(const struct dom_element *element);
 static enum input_value_mode input_mode(const char *type);
 static void input_strip_lines(struct wb_units *units, const char *type);
+static int input_sanitize(const struct dom_element *element, const char *type, struct wb_units *units);
 
 /* Reads the input's name content attribute through its native brand. */
 static int
@@ -289,8 +293,12 @@ input_value_get(
 		return status;
 	}
 
-	/* Clean default reads use the same simple-text newline rule as owned values. */
-	input_strip_lines(&units, type);
+	/* Clean default reads use the same value sanitization as owned values. */
+	status = input_sanitize(element, type, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
 	status = bind_units(realm, units.data, units.length, result);
 	wb_units_release(&units);
 	if (status != 0)
@@ -401,7 +409,11 @@ cleanup:
 	}
 
 	/* Prepared owned storage avoids modifying the old value on an allocation failure. */
-	input_strip_lines(&units, type);
+	status = input_sanitize(element, type, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
 	status = dom_input_set_value(element, units.data, units.length);
 	wb_units_release(&units);
 	if (status != 0)
@@ -700,6 +712,302 @@ input_strip_lines(
 	/* Succeeded: the logical length exposes only the sanitized simple-text value. */
 	units->length = destination;
 	return;
+}
+
+/* Rounds to 15 significant digits, so that decimal steps do not show binary rounding errors (0.1 * 3 is 0.3). */
+static int
+input_round_decimal(
+	double number,
+	double *out)
+{
+	struct wb_buffer text;
+	int status;
+
+	/* Zero and the values without a finite decimal form stay as they are. */
+	if (number == 0.0 || !isfinite(number)) {
+		*out = number;
+		return 0;
+	}
+
+	/* The magnitude's digits, read back as the nearest double. */
+	wb_buffer_init(&text);
+	status = vm_number_to_precision(fabs(number), 15, &text);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+	*out = vm_number_parse((const char *)text.data, text.length);
+	if (number < 0.0)
+		*out = -*out;
+	wb_buffer_release(&text);
+
+	/* Succeeded: the rounded number is written. */
+	return 0;
+}
+
+/*
+ * Reads a valid floating-point number (an optional minus, digits with an
+ * optional fraction, an optional exponent; ".5" but not "5." or "+5").
+ * Returns 0 with *number, or EINVAL when the text is not one or is not finite.
+ */
+static int
+input_parse_number(
+	const uint16_t *units,
+	size_t length,
+	double *number)
+{
+	char *text;
+	size_t index;
+	size_t start;
+	size_t whole;
+	size_t fraction;
+	size_t exponent;
+	int negative;
+
+	/* The sign, the whole digits and the fraction. */
+	index = 0;
+	negative = index < length && units[index] == '-';
+	if (negative)
+		index++;
+	start = index;
+	whole = 0;
+	while (index < length && units[index] >= '0' && units[index] <= '9') {
+		index++;
+		whole++;
+	}
+	fraction = 0;
+	if (index < length && units[index] == '.') {
+		index++;
+		while (index < length && units[index] >= '0' && units[index] <= '9') {
+			index++;
+			fraction++;
+		}
+		if (fraction == 0)
+			return EINVAL;
+	}
+	if (whole == 0 && fraction == 0)
+		return EINVAL;
+
+	/* The exponent, with its own optional sign. */
+	if (index < length && (units[index] == 'e' || units[index] == 'E')) {
+		index++;
+		if (index < length && (units[index] == '+' || units[index] == '-'))
+			index++;
+		exponent = 0;
+		while (index < length && units[index] >= '0' && units[index] <= '9') {
+			index++;
+			exponent++;
+		}
+		if (exponent == 0)
+			return EINVAL;
+	}
+	if (index != length)
+		return EINVAL;
+
+	/* The checked ASCII numeral without its sign, as the nearest double. */
+	text = malloc(length - start);
+	if (text == NULL)
+		return ENOMEM;
+	for (index = start; index < length; index++)
+		text[index - start] = (char)units[index];
+	*number = vm_number_parse(text, length - start);
+	free(text);
+	if (!isfinite(*number))
+		return EINVAL;
+	if (negative)
+		*number = -*number;
+
+	/* Succeeded: the number is written. */
+	return 0;
+}
+
+/* Reads a content attribute as a valid floating-point number; EINVAL when absent or not one. */
+static int
+input_number_attribute(
+	const struct dom_element *element,
+	const char *name,
+	double *number)
+{
+	struct vm_string *attribute;
+	uint16_t *units;
+	size_t index;
+	int status;
+
+	/* An absent attribute has no number. */
+	attribute = dom_attribute_ascii(element, name);
+	if (attribute == NULL || attribute->length == 0)
+		return EINVAL;
+
+	/* The attribute's units, read as a number. */
+	units = malloc(attribute->length * sizeof(*units));
+	if (units == NULL)
+		return ENOMEM;
+	for (index = 0; index < attribute->length; index++)
+		units[index] = vm_string_at(attribute, index);
+	status = input_parse_number(units, attribute->length, number);
+	free(units);
+	return status;
+}
+
+/*
+ * The range state's value sanitization: a value that is not a number takes
+ * the default (halfway between the minimum and the maximum), then the value
+ * is clamped to them and rounded to the nearest step from the step base.
+ */
+static int
+input_sanitize_range(
+	const struct dom_element *element,
+	struct wb_units *units)
+{
+	struct vm_string *step_text;
+	struct wb_buffer text;
+	double minimum;
+	double maximum;
+	double step;
+	double base;
+	double value;
+	double steps;
+	size_t index;
+	uint16_t unit;
+	int status;
+
+	/* The minimum (0) and the maximum (100), the maximum never below the minimum. */
+	status = input_number_attribute(element, "min", &minimum);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0)
+		minimum = 0.0;
+	status = input_number_attribute(element, "max", &maximum);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0)
+		maximum = 100.0;
+	if (maximum < minimum)
+		maximum = minimum;
+
+	/* The step: 1 when absent or not a positive number, 0 for any. */
+	step_text = dom_attribute_ascii(element, "step");
+	status = input_number_attribute(element, "step", &step);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0 || step <= 0.0)
+		step = 1.0;
+	if (step_text != NULL && step_text->length == 3) {
+		for (index = 0; index < 3U; index++) {
+			unit = vm_string_at(step_text, index);
+			if (unit >= 'A' && unit <= 'Z')
+				unit += 'a' - 'A';
+			if (unit != (uint16_t)"any"[index])
+				break;
+		}
+		if (index == 3U)
+			step = 0.0;
+	}
+
+	/* The step base: the minimum when given, else the value attribute's number, else 0. */
+	status = input_number_attribute(element, "min", &base);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0) {
+		status = input_number_attribute(element, "value", &base);
+		if (status == ENOMEM)
+			return status;
+		if (status != 0)
+			base = 0.0;
+	}
+
+	/* The value's number, or the default. */
+	status = input_parse_number(units->data, units->length, &value);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0) {
+		status = input_round_decimal(minimum + (maximum - minimum) / 2.0, &value);
+		if (status != 0)
+			return status;
+	}
+
+	/* Clamped, then the nearest step (a half step away from the base), kept within the range. */
+	if (value < minimum)
+		value = minimum;
+	if (value > maximum)
+		value = maximum;
+	status = input_round_decimal(value, &value);
+	if (status != 0)
+		return status;
+	if (step > 0.0) {
+		status = input_round_decimal((value - base) / step, &steps);
+		if (status != 0)
+			return status;
+		status = input_round_decimal(base + round(steps) * step, &value);
+		if (status != 0)
+			return status;
+		if (value > maximum)
+			status = input_round_decimal(value - step, &value);
+		else if (value < minimum)
+			status = input_round_decimal(value + step, &value);
+		if (status != 0)
+			return status;
+	}
+
+	/* The number's shortest decimal text replaces the value. */
+	wb_buffer_init(&text);
+	status = vm_number_to_text(value, 10, &text);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+	wb_units_clear(units);
+	for (index = 0; index < text.length; index++) {
+		unit = text.data[index];
+		status = wb_units_append(units, &unit, 1);
+		if (status != 0)
+			break;
+	}
+	wb_buffer_release(&text);
+	return status;
+}
+
+/* The color state's value sanitization: a CSS color as #rrggbb in lower case (alpha dropped), anything else #000000. */
+static int
+input_sanitize_color(
+	struct wb_units *units)
+{
+	static const char digits[] = "0123456789abcdef";
+	uint16_t text[7];
+	uint32_t color;
+	unsigned index;
+	int current;
+	int status;
+
+	/* currentcolor and text that is not a color are black. */
+	status = css_canvas_color(units->data, units->length, &color, &current);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0 || current)
+		color = 0;
+
+	/* The red, green and blue bytes as six hexadecimal digits. */
+	text[0] = '#';
+	for (index = 0; index < 6U; index++)
+		text[1U + index] = (uint16_t)digits[(color >> (20U - 4U * index)) & 0xfU];
+	wb_units_clear(units);
+	return wb_units_append(units, text, 7);
+}
+
+/* Applies the value sanitization algorithm of the input's type to a value. */
+static int
+input_sanitize(
+	const struct dom_element *element,
+	const char *type,
+	struct wb_units *units)
+{
+	/* Range and color values have one canonical form; the simple text types drop line breaks. */
+	if (strcmp(type, "range") == 0)
+		return input_sanitize_range(element, units);
+	if (strcmp(type, "color") == 0)
+		return input_sanitize_color(units);
+	input_strip_lines(units, type);
+	return 0;
 }
 
 /* Observes current input checkedness independently of the checked content attribute. */
