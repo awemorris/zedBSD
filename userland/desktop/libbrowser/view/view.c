@@ -7603,6 +7603,31 @@ view_renew_scene(
 	return 1;
 }
 
+/*
+ * Makes the view's scene again with the documents of its frames painted anew, when they are all that changed since
+ * the page's list went into the scene (page_paint_reframe); reports whether it did (or found the scene standing).
+ */
+static int
+view_reframe_scene(
+	struct browser_view *view)
+{
+	struct paint_scene *made;
+
+	/* Only the scene of the page's list, which only its frames moved on from. */
+	if (view->scene == NULL || view->scene_generation != view->page->paint_generation || !page_paint_frames_only(view->page))
+		return 0;
+	if (page_paint_reframe(view->page, view->scene, &made) != 0)
+		return 0;
+
+	/* The new scene in place of the old, under the page's new number (none: the old one stands). */
+	if (made != NULL) {
+		paint_scene_release(view->scene);
+		view->scene = made;
+		view->scene_generation = view->page->paint_generation;
+	}
+	return 1;
+}
+
 /* Lays the page out at the view's size and paints it when it changed (view_update). */
 static int
 view_update_page(
@@ -7638,6 +7663,8 @@ view_update_page(
 		}
 		if (!sticky && view_renew_scene(view))
 			return 0;
+		if (!sticky && view_reframe_scene(view))
+			return 0;
 		error = page_paint(view->page);
 		if (error != 0)
 			return error;
@@ -7662,7 +7689,9 @@ view_update_page(
 	kept = page_paint_kept(view->page);
 	if (kept && view->page->paint_taken)
 		kept = view->scene != NULL && view->scene_generation == view->page->paint_generation;
-	if (!kept) {
+	if (!kept && view_reframe_scene(view)) {
+		/* The scene was made again with its frames painted anew. */
+	} else if (!kept) {
 		error = page_paint(view->page);
 		if (error != 0)
 			return error;

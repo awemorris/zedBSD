@@ -89,6 +89,23 @@ struct frame_paint_key {
 };
 
 /*
+ * What a frame's tree was laid out of, when it was laid out as geometry lays one out (no transition): the document's
+ * generation, the engine's epoch, the size, the scroll, and the page's images and fonts.
+ */
+struct frame_laid {
+	int on;
+	uint32_t generation;
+	uint64_t epoch;
+	int width;
+	int height;
+	layout_unit scroll_x;
+	layout_unit scroll_y;
+	uint32_t images;
+	uint32_t images_whole;
+	uint32_t fonts;
+};
+
+/*
  * The painted frame of an iframe the page keeps (the last one made), for a frame whose painting is held and for a
  * painting of the page while nothing the frame was painted of moved (key).  The page's
  * cache holds each entry by pointer: an entry stays where it is while the cache grows (a tree being built and a
@@ -117,6 +134,8 @@ struct frame_cache_entry {
 	/* What the frame kept was painted of, when a painting of the page made it (painting it again gives the same list while it stays). */
 	struct frame_paint_key key;
 	int keyed;
+	/* What the frame's tree was laid out of (geometry reads the tree while it stays so: page_frame_laid_find). */
+	struct frame_laid laid;
 };
 
 /* An iframe element of the page's own document, and how deep it is in it (the depth the walk of the generations counts from). */
@@ -136,6 +155,7 @@ frame_cache_at(
 
 static void frame_cache_settle(struct page *page, struct dom_document *document);
 static struct layout_tree *frame_cache_tree(const struct frame_cache_entry *entry, const struct dom_element *element);
+static void frame_laid_read(const struct page *page, const struct dom_document *document, const struct css_engine *engine, int width, int height, double scroll_x, double scroll_y, struct frame_laid *laid);
 static uint64_t frame_document_sum(struct dom_document *document, int depth, size_t *iframes);
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
@@ -3835,6 +3855,7 @@ frame_tree(
 	layout_unit height,
 	float zoom,
 	const struct layout_transition *transition,
+	struct frame_laid *laid,
 	struct layout_tree **out)
 {
 	struct bind_window *window;
@@ -3854,6 +3875,7 @@ frame_tree(
 	int status;
 
 	*out = NULL;
+	memset(laid, 0, sizeof(*laid));
 	window = bind_frame_child(&element->node);
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
@@ -3882,6 +3904,7 @@ frame_tree(
 	scroll_y = document->scroll_y;
 
 	/* The layout geometry kept of the document, when it was made of all this one is made of (no transition's is kept). */
+	frame_laid_read(page, document, engine, viewport_width, viewport_height, scroll_x * zoom, scroll_y * zoom, laid);
 	if (transition == NULL && page_child_tree_take(page, document, engine, viewport_width, viewport_height,
 	    layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), tree))
 		status = 0;
@@ -3898,6 +3921,7 @@ frame_tree(
 			document->scroll_y = scroll_y;
 			layout_release(tree);
 			memset(tree, 0, sizeof(*tree));
+			frame_laid_read(page, document, engine, viewport_width, viewport_height, scroll_x * zoom, scroll_y * zoom, laid);
 			status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition);
 		}
 	}
@@ -3911,8 +3935,66 @@ frame_tree(
 	tree->frame_remote = page_frame_remote;
 	tree->clip_lookup = page_svg_clip_shape;
 	tree->overlay_lookup = page_media_overlay;
+	laid->on = transition == NULL;
 	*out = tree;
 	return 0;
+}
+
+/* Reads what a frame's document would be laid out of now, at a size and a scroll in the pixels of its zoom (frame_tree). */
+static void
+frame_laid_read(
+	const struct page *page,
+	const struct dom_document *document,
+	const struct css_engine *engine,
+	int width,
+	int height,
+	double scroll_x,
+	double scroll_y,
+	struct frame_laid *laid)
+{
+	laid->generation = document->generation;
+	laid->epoch = css_engine_svg_epoch(engine);
+	laid->width = width;
+	laid->height = height;
+	laid->scroll_x = layout_from_px((float)scroll_x);
+	laid->scroll_y = layout_from_px((float)scroll_y);
+	laid->images = page->images_generation;
+	laid->images_whole = page->images_whole_generation;
+	laid->fonts = page->fonts_generation;
+}
+
+/*
+ * Lends geometry the tree of the frame the page keeps of a document, when it was laid out of all a layout of it would be
+ * now (the document as it is, the engine's epoch, the size and scroll, the page's images and fonts): a reference to the
+ * frame the caller releases, or NULL.  A frame whose nodes may not be read (frame_cache_tree) is not lent.
+ */
+struct paint_frame *
+page_frame_laid_find(
+	struct page *page,
+	const struct dom_document *document,
+	uint64_t epoch,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y)
+{
+	struct frame_cache_entry *entry;
+	const struct frame_laid *laid;
+	size_t index;
+
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = frame_cache_at(page, index);
+		laid = &entry->laid;
+		if (entry->element == NULL || entry->document != document || !laid->on || frame_cache_tree(entry, entry->element) == NULL)
+			continue;
+		if (laid->generation != document->generation || laid->epoch != epoch || laid->width != width || laid->height != height ||
+		    laid->scroll_x != scroll_x || laid->scroll_y != scroll_y || laid->images != page->images_generation ||
+		    laid->images_whole != page->images_whole_generation || laid->fonts != page->fonts_generation)
+			continue;
+		portable_atomic_fetch_add(&entry->frame->refs, 1U, PORTABLE_RELAXED);
+		return entry->frame;
+	}
+	return NULL;
 }
 
 /*
@@ -3936,6 +4018,7 @@ frame_make_held(
 	struct frame_cache_entry *entry;
 	struct bind_window *window;
 	struct bind_window *window0;
+	struct frame_laid laid;
 	uint64_t epoch0;
 	int status;
 
@@ -3946,7 +4029,7 @@ frame_make_held(
 	/* The context the frame is made for: a script the lends let run may replace it (the tree is then of a document that is gone). */
 	window0 = bind_frame_child(&element->node);
 	epoch0 = element->child_loaded_epoch;
-	status = frame_tree(page, element, width, height, zoom, entry != NULL && entry->on ? &entry->transition : NULL, &tree);
+	status = frame_tree(page, element, width, height, zoom, entry != NULL && entry->on ? &entry->transition : NULL, &laid, &tree);
 	if (status != 0 || tree == NULL)
 		return status;
 	frame = calloc(1, sizeof(*frame));
@@ -3984,6 +4067,7 @@ frame_make_held(
 		*old = entry->document;
 		entry->document = document;
 		entry->stamp = stamp;
+		entry->laid = laid;
 	}
 	*out = frame;
 	return 0;
@@ -4482,6 +4566,9 @@ struct frame_hit {
 	int blank;
 	/* Why making such a context failed (0: it did not). */
 	int error;
+	/* Wanted: the details whose made summary is under the point (layout_hit_made_summary), in summary. */
+	int made_summary;
+	struct dom_node *summary;
 };
 
 /*
@@ -4667,12 +4754,35 @@ frame_hit_node(
 	/* Inside an inline svg, the SVG element drawn at the point. */
 	node = page_hit_svg(tree, node, px, py);
 	node = page_hit_list_box(tree, node, px, py);
+	if (hit->made_summary)
+		hit->summary = layout_hit_made_summary(tree, px, py);
 	if (hit->image_maps)
 		node = page_hit_image_map(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
 	*found = tree;
 	return node;
+}
+
+/*
+ * Finds the details whose made summary (the box it shows in place of a summary child it lacks) is under a point of the
+ * page (document coordinates in pixels), in the document of the iframe the point is in: NULL for none.
+ */
+struct dom_node *
+page_hit_made_summary(
+	struct page *page,
+	int x,
+	int y)
+{
+	struct frame_hit hit;
+	const struct layout_tree *found;
+	int offset_x;
+	int offset_y;
+
+	memset(&hit, 0, sizeof(hit));
+	hit.made_summary = 1;
+	(void)frame_hit_node(page, x, y, &offset_x, &offset_y, &found, &hit);
+	return hit.summary;
 }
 
 /*
@@ -5110,6 +5220,7 @@ frame_view_transition_held(
 	struct frame_cache_entry *entry;
 	struct layout_transition_name *name;
 	struct layout_tree *tree;
+	struct frame_laid laid;
 	struct bind_window *window;
 	struct bind_window *window0;
 	const struct layout_box *box;
@@ -5137,7 +5248,7 @@ frame_view_transition_held(
 			return 1;
 		window0 = bind_frame_child(&element->node);
 		epoch0 = element->child_loaded_epoch;
-		error = frame_tree(page, element, 0, 0, 0.0f, NULL, &tree);
+		error = frame_tree(page, element, 0, 0, 0.0f, NULL, &laid, &tree);
 		if (error != 0 || tree == NULL || tree->root == NULL) {
 			if (tree != NULL) {
 				layout_release(tree);
@@ -5188,7 +5299,7 @@ frame_view_transition_held(
 		return 0;
 	entry->transition.show = 0;
 	entry->generation++;
-	error = frame_tree(page, element, 0, 0, 0.0f, &entry->transition, &tree);
+	error = frame_tree(page, element, 0, 0, 0.0f, &entry->transition, &laid, &tree);
 	if (error != 0 || tree == NULL || tree->root == NULL) {
 		if (tree != NULL) {
 			layout_release(tree);
@@ -5237,12 +5348,13 @@ frame_view_transition_duration_held(
 {
 	struct frame_cache_entry *entry;
 	struct layout_tree *tree;
+	struct frame_laid laid;
 	double longest;
 
 	entry = frame_cache_find(page, element);
 	if (entry == NULL || !entry->on || entry->epoch != element->child_loaded_epoch)
 		return 0.0;
-	if (frame_tree(page, element, 0, 0, 0.0f, &entry->transition, &tree) != 0 || tree == NULL)
+	if (frame_tree(page, element, 0, 0, 0.0f, &entry->transition, &laid, &tree) != 0 || tree == NULL)
 		return 0.0;
 	longest = tree->root != NULL ? page_transition_longest(tree->root, 0) * 1000.0 : 0.0;
 	layout_release(tree);

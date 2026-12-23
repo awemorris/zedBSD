@@ -990,7 +990,44 @@ enum css_shape_kind {
 	CSS_SHAPE_ELLIPSE,
 	CSS_SHAPE_INSET,
 	CSS_SHAPE_POLYGON,
-	CSS_SHAPE_GRADIENT
+	CSS_SHAPE_GRADIENT,
+	CSS_SHAPE_PATH
+};
+
+/* The commands of shape(). */
+enum css_shape_command_kind {
+	CSS_SHAPE_MOVE = 1,
+	CSS_SHAPE_LINE,
+	CSS_SHAPE_HLINE,
+	CSS_SHAPE_VLINE,
+	CSS_SHAPE_CURVE,
+	CSS_SHAPE_SMOOTH,
+	CSS_SHAPE_ARC,
+	CSS_SHAPE_CLOSE
+};
+
+/* What a control point of shape() is relative to. */
+#define CSS_SHAPE_FROM_START	1
+#define CSS_SHAPE_FROM_END	2
+#define CSS_SHAPE_FROM_ORIGIN	3
+
+/* One command of a computed shape(), zeroed before it is filled (kept copies are compared by their bytes). */
+struct css_shape_command {
+	int kind;
+	/* Relative (by) rather than absolute (to). */
+	int by;
+	/* The end point; hline and vline use the first length alone. */
+	struct css_length point[2];
+	/* The control points of a curve (one or two) or a smooth (none or one), and what each is relative to. */
+	unsigned controls;
+	struct css_length control[2][2];
+	int anchor[2];
+	/* An arc: how many radii were written (one or two), their lengths, the direction, the size and the rotation in degrees. */
+	unsigned radii;
+	struct css_length radius[2];
+	int sweep;
+	int large;
+	float rotate;
 };
 
 /*
@@ -1030,6 +1067,11 @@ struct css_shape {
 	unsigned point_count;
 	/* A gradient (image): its transparency decides the shape. */
 	const struct css_gradient *gradient;
+	/* shape(): the fill rule, the starting point (x then y) and the commands (command_count of them), kept as the engine keeps the shape. */
+	int evenodd;
+	struct css_length from[2];
+	const struct css_shape_command *commands;
+	unsigned command_count;
 };
 
 /* What an offset-path other than none is. */
@@ -1695,7 +1737,7 @@ struct css_style {
 	/*
 	 * The colors that were currentcolor before the cascade put the color in (a transition compares the keyword, not the color,
 	 * and inherit passes on the keyword): bits 0 to 3 the border sides, bit 4 the background color, bit 5 the outline's color,
-	 * bit 6 the stop color, bit 7 the flood color, bit 8 the lighting color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
+	 * bit 6 the stop color, bit 7 the flood color, bit 8 the lighting color, bit 9 the column rule's color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
 	 * backdrop filters' drop shadows).
 	 */
 	unsigned current_colors;
@@ -1777,10 +1819,28 @@ struct css_style {
 
 	/*
 	 * scroll-margin (pixels; no percentage; top, right, bottom, left) and scroll-padding (not negative; pixels, a
-	 * percentage or CSS_UNIT_AUTO, the initial value).
+	 * percentage, CSS_UNIT_CALC or CSS_UNIT_AUTO, the initial value).
 	 */
 	float scroll_margin[4];
 	struct css_length scroll_padding[4];
+
+	/*
+	 * column-rule: the width (pixels with the zoom applied; it stays 3 when the style is none), the style
+	 * (CSS_BORDER_*) and the colour.
+	 */
+	float column_rule_width;
+	int column_rule_style;
+	uint32_t column_rule_color;
+
+	/*
+	 * contain-intrinsic-width and -height (not negative; pixels, CSS_UNIT_CALC or CSS_UNIT_NONE, the initial value)
+	 * and whether auto came with each.
+	 */
+	struct css_length contain_intrinsic[2];
+	uint8_t contain_intrinsic_auto[2];
+
+	/* The SVG geometry properties x, y, cx, cy, r, rx and ry (rx and ry start as CSS_UNIT_AUTO, the others as 0px). */
+	struct css_length svg_geometry[7];
 
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;
@@ -2082,7 +2142,7 @@ int css_declaration_valid(struct vm_heap *heap, const uint16_t *units, size_t le
 int css_supports_condition(struct vm_heap *heap, const uint16_t *units, size_t length, int *holds);
 const char *css_property_name(size_t index);
 const char *css_property_standard_name(const uint16_t *name, size_t length);
-int css_number_serialize(const uint16_t *units, size_t length, int integers, struct wb_units *out, int *handled);
+int css_number_serialize(const uint16_t *units, size_t length, int integers, int zero_lengths, struct wb_units *out, int *handled);
 int css_case_serialize(const uint16_t *name, size_t name_length, const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_color_url_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
@@ -2235,8 +2295,8 @@ uint64_t css_engine_restyle_hits(const struct css_engine *engine);
 uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 /* Gives the style the engine keeps for an element as it is (nothing computed, no one told), or NULL when it keeps none or a stale one. */
 const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
-/* Tells whether a style makes its box a stacking context without an integer z-index. */
-int css_style_makes_context(const struct css_style *style);
+/* Tells whether a style makes its box a stacking context without an integer z-index; contained: layout and paint containment apply to the box. */
+int css_style_makes_context(const struct css_style *style, int contained);
 /* Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is made of); root: the element is the document's root. */
 int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root);
 /* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
@@ -2662,8 +2722,8 @@ void css_transform_list_matrix(const struct css_transform_op *ops, int count, fl
 void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, float width, float height, double *out);
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
-/* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root). */
-int css_style_contains_fixed(const struct css_style *style, int root);
+/* Whether a box of a style is the containing block of the fixed boxes inside it (root: the box is the document's root; contained: layout and paint containment apply to it). */
+int css_style_contains_fixed(const struct css_style *style, int root, int contained);
 /* How many layers a style's background has (the length of its background-image list; at least one). */
 int css_background_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's background lists that belong to a layer (a list shorter than the layers repeats). */

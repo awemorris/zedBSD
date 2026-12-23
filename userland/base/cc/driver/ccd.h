@@ -41,7 +41,8 @@ enum ccd_mode {
 	CCD_MODE_LINK,			/* default: produce an executable or shared object */
 	CCD_MODE_COMPILE,		/* -c: stop at objects */
 	CCD_MODE_ASSEMBLY,		/* -S: stop at assembly text */
-	CCD_MODE_PREPROCESS		/* -E: preprocessed text to the output */
+	CCD_MODE_PREPROCESS,		/* -E: preprocessed text to the output */
+	CCD_MODE_SYNTAX			/* -fsyntax-only without -E: diagnostics only, no output but the dependencies */
 };
 
 /*
@@ -60,6 +61,7 @@ enum ccd_language {
 	CCD_LANG_BY_SUFFIX,		/* decide from the file name (-x none) */
 	CCD_LANG_C,			/* .c */
 	CCD_LANG_PREPROCESSED,		/* .i */
+	CCD_LANG_HEADER,		/* .h: checked as C, no code */
 	CCD_LANG_ASM,			/* .s */
 	CCD_LANG_ASM_CPP,		/* .S */
 	CCD_LANG_LINKER_INPUT		/* .o .a .so and anything else */
@@ -123,6 +125,7 @@ struct ccd_options {
 	int no_warnings;		/* -w */
 	int optimize;			/* 0 (-O0) or 1 (default, -O, -O1 and every other level) */
 	int freestanding;		/* 1 after the last of -ffreestanding and -fhosted was -ffreestanding: __STDC_HOSTED__ is 0; 0 by default */
+	int trigraphs;			/* 1 after the last of -trigraphs, -ftrigraphs and -fno-trigraphs was one of the first two, 0 after -fno-trigraphs; -1 by default: then trigraphs are replaced only in ISO C as named (strict_ansi) before C23 */
 	int no_inline;			/* -fno-inline last (not cancelled by a later -finline): no function body is copied into a caller; 0 by default */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */
@@ -140,8 +143,10 @@ struct ccd_options {
 	int dependency_only;		/* -M or -MM: the rule is written in place of the preprocessed text */
 	int no_line_markers;		/* -P: the preprocessed text has no line markers */
 	int no_system_predefines;	/* -undef: the target's and the compiler's macros are not predefined */
-	int keep_comments;		/* -C: the preprocessed text (-E) keeps the comments of its lines of text; no effect without -E */
+	int keep_comments;		/* -C (1): the preprocessed text (-E) keeps the comments of its lines of text; -CC (2): also those of the #define lines; no effect without -E */
 	int dump_macros;		/* -dM: -E writes the macros defined at the end in place of the text */
+	enum pp_dump dump_directives;	/* -dD, -dN, -dU: -E also writes #define and #undef lines; no effect without -E */
+	int dump_includes;		/* -dI: -E also writes the #include lines; no effect without -E */
 	int has_source_epoch;		/* SOURCE_DATE_EPOCH */
 	long source_epoch;
 	struct zc_arena arena;		/* strings the parser builds (split -Wl words) */

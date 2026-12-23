@@ -664,7 +664,9 @@ bind_cancel_animation_frame(
  * Says when an animation frame is due: one frame after the last rendering update, or, where frames are presented, as soon as
  * the next present comes.  A frame asked for when a frame's time has passed with no update (the page was idle) is due at once,
  * as the frame that time missed, so that what began in the task that asked for it (a transition, an animation) starts at the
- * time it began and not a frame later.  A child document's update comes with its parent's: one frame away, or the next present.
+ * time it began and not a frame later; so is the first frame of a document that has had no update yet, also where frames are
+ * presented (the first present follows a frame committed with no update, and what the document's first task began would start
+ * only then).  A child document's update comes with its parent's: one frame away, or the next present.
  */
 static void
 timer_frame_set(
@@ -675,15 +677,16 @@ timer_frame_set(
 	int counted;
 	int top;
 
-	/* One frame after the last update (a child's: after now), and not before now. */
+	/* One frame after the last update (a child's: after now), and not before now; now when no update has run. */
 	top = bind_window_frame_parent(window) == NULL;
 	timer->due = (top ? window->rendered_at : window->now) + TIMER_FRAME;
-	if (timer->due < window->now)
+	if (timer->due < window->now || (top && !window->rendered_once))
 		timer->due = window->now;
 
 	/*
 	 * Where frames are presented, the next present instead: due as soon as it comes.  When the last present came after the
-	 * last update (none has run since), that present's update is still to run: now.
+	 * last update (none has run since), that present's update is still to run: now.  A document with no update yet waits for
+	 * no present: its first update runs now, before the first present.
 	 */
 	counted = 0;
 	presented = 0;
@@ -693,6 +696,8 @@ timer_frame_set(
 		timer->frame = presented + 1U;
 		if (top && presented >= 1U && !(window->rendered_known && window->rendered_present >= presented))
 			timer->frame = presented;
+		if (top && !window->rendered_once)
+			timer->frame = 0U;
 		timer->due = window->now;
 	}
 
@@ -1117,6 +1122,7 @@ timer_run_frame(
 		window->rendered_known = 1;
 	}
 	window->rendered_at = window->now;
+	window->rendered_once = 1;
 
 	/*
 	 * The scroll steps: the scroll and scrollend events that wait, before the animation frame callbacks.  The update

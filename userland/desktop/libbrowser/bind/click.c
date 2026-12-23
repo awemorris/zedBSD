@@ -27,6 +27,7 @@ static int click_interactive(struct dom_element *element);
 static struct dom_element *click_summary_details(struct dom_element *summary, struct dom_node *origin);
 static int click_label(struct bind_window *window, struct dom_element *label, struct dom_node *origin, int composed, const struct click_place *place);
 static int click_summary(struct bind_window *window, struct dom_element *summary, struct dom_node *origin);
+static int click_toggle(struct bind_window *window, struct dom_element *details);
 static int click_begin(struct bind_window *window, struct click_activation *activation, struct dom_element *element, struct dom_node *origin, int composed);
 static int click_follow(struct bind_window *window, struct dom_element *element, struct dom_node *origin, int composed, int user);
 static int click_end(struct bind_window *window, struct click_activation *activation, int canceled, int status);
@@ -435,14 +436,46 @@ click_summary(
 	struct dom_node *origin)
 {
 	struct dom_element *details;
+
+	details = click_summary_details(summary, origin);
+	if (details == NULL)
+		return 0;
+	return click_toggle(window, details);
+}
+
+/*
+ * The activation of the summary a details shows in place of a summary child it lacks, for a click of the user there
+ * (fired and not canceled): the details opens or closes, unless the click's listeners gave it a summary.
+ */
+int
+bind_click_made_summary(
+	struct bind_window *window,
+	struct dom_element *details)
+{
+	struct dom_node *child;
+
+	if (!click_html(details, DOM_TAG_DETAILS))
+		return 0;
+	for (child = details->node.first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_ELEMENT && click_html((struct dom_element *)child, DOM_TAG_SUMMARY))
+			return 0;
+	}
+	if (details->node.document->view != NULL)
+		window = details->node.document->view;
+	return click_toggle(window, details);
+}
+
+/* Opens a details that is closed, closes one that is open, and queues its toggle event. */
+static int
+click_toggle(
+	struct bind_window *window,
+	struct dom_element *details)
+{
 	struct vm_string *name;
 	struct vm_string *value;
 	int status;
 
 	/* The details and the attribute's name, held while the attribute changes. */
-	details = click_summary_details(summary, origin);
-	if (details == NULL)
-		return 0;
 	status = vm_heap_add_root(window->realm->heap, (struct vm_cell **)&details);
 	if (status != 0)
 		return status;

@@ -24,7 +24,9 @@
  * unterminated quote is no error (C90 6.8.1 only requires the tokens of a
  * skipped group to be well formed up to the directive names).  A standalone
  * string is read quietly, so that the caller can try a join of two
- * spellings without a message.
+ * spellings without a message.  A text line that is written out as text
+ * (cpp, -E) may hold an apostrophe of prose: its open quote is only a
+ * warning there, as the literal never reaches a compiler.
  *
  * Values referenced: trigraph table, C90 5.2.1.1; operators and punctuators,
  * C90 3.1.5 and 3.1.6 (the draft numbering of 6.1.5 and 6.1.6); pp-number
@@ -47,6 +49,7 @@
 #define LEX_LOOSE	0x01	/* a skipped group: an unterminated quote is not an error */
 #define LEX_QUIET	0x02	/* no diagnostic at all; only the bad indicator reports an error */
 #define LEX_COMMENTS	0x04	/* a text line read with keep_comments: a comment is a token of its own */
+#define LEX_OPEN_QUOTE	0x08	/* a text line of the text output: an unterminated quote is a warning */
 
 /*
  * What skip_white reports through its saw_space argument.
@@ -140,7 +143,8 @@ static int lex_next(struct pp_state *pp, struct pp_source *source, int header_na
  * name and presumed name and the include depth; its parent and system flag
  * are left for the caller.  A NUL byte is warned about once and kept as a
  * space; a non-empty text that does not end in a new-line gets one, with a
- * warning.  A source is always produced, so the result is 0.
+ * warning.  A source is always produced, so the result is 0.  Trigraphs are
+ * left as they are when the options say no_trigraphs.
  */
 int
 pp_source_load(
@@ -269,7 +273,11 @@ pp_lex_text_token(
 	/* Keeps the comments only when the text output asked for them. */
 	mode = 0;
 	if (pp->options->keep_comments != 0)
-		mode = LEX_COMMENTS;
+		mode |= LEX_COMMENTS;
+
+	/* The text output writes a line with an open quote as it stands. */
+	if (pp->text_output != 0)
+		mode |= LEX_OPEN_QUOTE;
 
 	/* Reads the token; a lexical error was already diagnosed. */
 	bad = 0;
@@ -836,7 +844,9 @@ scan_quoted(
 	/* Diagnoses an unclosed literal, except where it is allowed to be one. */
 	if (!*terminated && !pp->options->assembler && (loose & (LEX_LOOSE | LEX_QUIET)) == 0) {
 		loc = pp_source_loc(source, position);
-		if (quote == '\'')
+		if ((loose & LEX_OPEN_QUOTE) != 0)
+			zc_warning(pp->diag, &loc, "missing terminating %c character", quote);
+		else if (quote == '\'')
 			zc_error(pp->diag, &loc, "unterminated character constant");
 		else
 			zc_error(pp->diag, &loc, "unterminated string literal");
@@ -1309,8 +1319,8 @@ clean_text(
 		consumed = 1;
 		is_trigraph = 0;
 
-		/* Folds a trigraph into the character it stands for. */
-		if (character == '?' && in + 2 < length && text[in + 1] == '?') {
+		/* Folds a trigraph into the character it stands for, unless the run has no trigraphs. */
+		if (pp->options->no_trigraphs == 0 && character == '?' && in + 2 < length && text[in + 1] == '?') {
 			replacement = trigraph_replacement((unsigned char)text[in + 2]);
 			if (replacement != 0) {
 				character = replacement;
@@ -1433,7 +1443,7 @@ comment_spelling(
 
 	/* A comment outside the arguments, or a block comment, is kept as written. */
 	*spelled_length = length;
-	if (pp->collecting_arguments == 0 || text[1] != '/')
+	if ((pp->collecting_arguments == 0 && pp->reading_definition == 0) || text[1] != '/')
 		return pp_intern(pp, text, length);
 
 	/* Writes the line comment's text between the pairs of a block comment. */

@@ -421,6 +421,8 @@ struct page {
 	uint64_t paint_generation;
 	/* Whether the display list painted last was taken into a scene (the page's list is empty until it paints again). */
 	int paint_taken;
+	/* Whether the documents of frames painted into the list taken into a scene changed since, and nothing else: the scene stands but for them (page_paint_reframe). */
+	int paint_frames_stale;
 	/* Whether the last layout was the previous one again (the gate let it stand), so the display list made of it is still its own. */
 	int layout_gated;
 	/* Set while a gated layout is being verified (the display lists of the verify ask the geometry of the tree that stood; no layout may start then). */
@@ -548,6 +550,11 @@ struct page {
 	uint32_t images_list_shape;
 	unsigned long images_list_base_generation;
 	int images_list_valid;
+	/*
+	 * What the document's media queries were tested against when its elements were last loaded (the viewport, the
+	 * scale, the screen, the color scheme): while it stays, a watched <img> chooses the picture it chose then.
+	 */
+	struct css_media_env images_list_env;
 	/*
 	 * The SVG documents the <use> elements of the page's document name by URL (struct page_svg_resource *): the href's
 	 * text before the fragment, the base it was resolved against (the document's url_epoch) and the image of the
@@ -807,7 +814,9 @@ struct page {
 	 * The last layout geometry made of a frame's document (geometry.c), read again while nothing it was made from
 	 * changed: the document (a root while kept), its generation, the epoch of the engine it was styled with, the size and
 	 * scroll it was laid out at, and the page's images and fonts.  child_tree_readers counts the readers of it on the
-	 * stack: no other is kept while one reads it.  A frame's painting made of all the same takes it (page_child_tree_take).
+	 * stack: no other is kept while one reads it.  A frame's painting made of all the same takes it (page_child_tree_take),
+	 * and a frame's painting's tree made of all the same is read in its place (page_frame_laid_find).
+	 * child_tree_index is the index of its boxes (child_tree_index_capacity slots, as box_index), made when a reader first asks.
 	 */
 	struct dom_document *child_tree_document;
 	struct layout_tree child_tree;
@@ -822,13 +831,21 @@ struct page {
 	uint32_t child_tree_images;
 	uint32_t child_tree_images_whole;
 	uint32_t child_tree_fonts;
+	struct page_box_slot *child_tree_index;
+	size_t child_tree_index_capacity;
 	/*
 	 * The layout geometry made with the content of the boxes with content-visibility hidden made too (geometry.c), to
 	 * answer what a script asks of a node in skipped content, kept while the page's layout, the document and the scroll are as
 	 * they were, and the index of its boxes (unskipped_index_capacity slots, as box_index), made when a script first asks.
+	 * unskipped_holder is the box of the page's layout whose content alone the tree has (its root stands for the box, and
+	 * goes up into the page's layout: the tree goes whenever the page's layout may change), NULL when the tree is of the
+	 * whole document.  unskipped_failed tells that the last one could not be made, for what the fields say (unskipped_on is
+	 * 0 then): it is not made again for them.
 	 */
 	struct layout_tree unskipped_tree;
 	int unskipped_on;
+	int unskipped_failed;
+	const struct layout_box *unskipped_holder;
 	uint32_t unskipped_serial;
 	uint32_t unskipped_generation;
 	struct dom_document *unskipped_document;
@@ -927,7 +944,7 @@ int page_dump_style(struct page *page, struct wb_buffer *out);
 int page_open_fonts(struct page *page, const struct text_font_paths *paths);
 int page_layout(struct page *page, int width, int height);
 int page_lend(struct page *page, vm_lend_work work, void *argument);
-int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree);
+int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree, const struct layout_box *holder, int *whole);
 int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_engine *engine, struct dom_document *document, int width, int height,
     layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
@@ -1102,7 +1119,9 @@ double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
 int page_needs_layout_boxes(struct page *page);
 void page_child_tree_settle(struct page *page);
+void page_child_tree_release(struct page *page);
 int page_child_tree_take(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y, struct layout_tree *tree);
+struct paint_frame *page_frame_laid_find(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
@@ -1309,6 +1328,7 @@ int page_turn_seen(void *context, const struct dom_element *element);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);
 struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found, int *blank);
+struct dom_node *page_hit_made_summary(struct page *page, int x, int y);
 struct dom_element *page_frame_owner(struct page *page, const struct dom_document *document, int *shown);
 struct dom_document *page_frame_document(struct page *page, const struct dom_element *element);
 int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
@@ -1568,6 +1588,8 @@ int page_images_inserted(struct page *page, struct dom_node *node);
 int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 int page_paint_pixels_only(const struct page *page);
+int page_paint_frames_only(const struct page *page);
+int page_paint_reframe(struct page *page, const struct paint_scene *old, struct paint_scene **out);
 void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);

@@ -36,15 +36,16 @@ static int reserved_name(const struct pp_state *pp, const char *name);
 static void free_arguments(struct zc_vec *arguments);
 static uint32_t hide_set_combine(struct pp_state *pp, uint32_t left, uint32_t right, int intersect);
 static int define_from_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_vec *line);
+static void drop_definition_comments(struct zc_vec *line);
 static int expand_tokens(struct pp_state *pp, const struct pp_token *tokens, size_t count, int operators, struct zc_vec *expanded);
 static void restore_contexts(struct pp_state *pp, struct pp_context *saved);
 static void append_escaped(struct zc_buf *text, const char *spelling, int escape);
 static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren);
-static void unread_lookahead(struct pp_state *pp, const struct zc_vec *tokens, const struct zc_vec *befores);
 static int expand_argument(struct pp_state *pp, const struct zc_vec *argument, struct zc_vec *expanded);
 static int stringize(struct pp_state *pp, const struct zc_vec *argument, const struct zc_loc *loc, struct pp_token *result);
 static int paste_all(struct pp_state *pp, struct zc_vec *tokens, int keep_placemarkers);
 static int paste_pair(struct pp_state *pp, const struct pp_token *left, const struct pp_token *right, struct pp_token *result);
+static void trim_paste_operand(struct pp_state *pp, struct zc_vec *tokens, size_t first, int before, int after);
 static int substitute(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, uint32_t hide_set, struct zc_vec *result);
 static int expand_builtin(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name);
 static int same_definition(const struct pp_macro *left, const struct pp_macro *right);
@@ -76,23 +77,35 @@ pp_define_macro(
 	struct zc_vec line;
 	struct pp_token token;
 	struct pp_token *slot;
+	const struct pp_token *name;
 	int status;
 
 	/* Starts an empty list for the tokens of the directive line. */
 	zc_vec_init(&line, sizeof(struct pp_token));
 
-	/* Reads the tokens up to the end of the line or of the file. */
+	/* Reads the tokens up to the end of the line or of the file; -CC keeps the comments too. */
+	pp->reading_definition = 1;
 	for (;;) {
-		status = pp_lex_token(pp, pp->source, 0, &token);
+		if (pp->options->keep_comments > 1)
+			status = pp_lex_text_token(pp, pp->source, &token);
+		else
+			status = pp_lex_token(pp, pp->source, 0, &token);
 		if (status <= 0)
 			break;
 
 		slot = zc_vec_push(&line);
 		*slot = token;
 	}
+	pp->reading_definition = 0;
+	if (pp->options->keep_comments > 1)
+		drop_definition_comments(&line);
 
-	/* Defines the macro the line describes. */
-	define_from_line(pp, loc, &line);
+	/* Defines the macro the line describes, and records its line for -dD and -dN. */
+	status = define_from_line(pp, loc, &line);
+	if (status == 0) {
+		name = zc_vec_at(&line, 0);
+		pp_echo_definition(pp, loc, name->spelling, pp_macro_find(pp, name->spelling));
+	}
 	zc_vec_free(&line);
 }
 
@@ -258,6 +271,9 @@ pp_expand(
 		hide_set = pp_hide_set_add(pp, shared, macro->name_id);
 	}
 
+	/* -dU writes the definition of a macro the first time it is replaced. */
+	pp_echo_use(pp, &name->loc, macro->name, macro);
+
 	/* Builds the replacement with the arguments put in. */
 	status = substitute(pp, macro, name, &arguments, hide_set, &result);
 	free_arguments(&arguments);
@@ -287,6 +303,9 @@ pp_expand_line(
 	size_t count,
 	struct zc_vec *result)
 {
+	const struct pp_token *token;
+	size_t index;
+	size_t kept;
 	int status;
 
 	/* Starts the result empty. */
@@ -294,6 +313,18 @@ pp_expand_line(
 
 	/* Expands the list as if it were all of the source. */
 	status = expand_tokens(pp, tokens, count, 0, result);
+
+	/* A comment that a -CC replacement list brought is white space to the directive. */
+	kept = 0;
+	for (index = 0; index < result->count; index++) {
+		token = zc_vec_at(result, index);
+		if (token->kind == PP_TOKEN_COMMENT)
+			continue;
+		if (kept != index)
+			*(struct pp_token *)zc_vec_at(result, kept) = *token;
+		kept++;
+	}
+	result->count = kept;
 
 	/* Reports an expansion that had to stop. */
 	if (status < 0)
@@ -604,6 +635,73 @@ hide_set_combine(
 
 	/* Succeeded: the combined set. */
 	return combined;
+}
+
+/*
+ * -CC: drops the comments of a #define line that are not part of the replacement list.
+ *
+ * Those before the name and in the parameter list go, and so do those
+ * next to a # or ## operator, so that keeping comments never changes what
+ * the definition means.  A dropped comment is white space before the next
+ * token.  A comment right after the name starts the replacement list of an
+ * object-like macro, with white space before it.
+ */
+static void
+drop_definition_comments(
+	struct zc_vec *line)
+{
+	struct pp_token *tokens;
+	size_t count;
+	size_t index;
+	size_t kept;
+	size_t next;
+	size_t body;
+	int drop;
+	int space;
+
+	tokens = line->items;
+	count = line->count;
+
+	/* Finds the name, and the start of the replacement list after the parameters. */
+	index = 0;
+	while (index < count && tokens[index].kind == PP_TOKEN_COMMENT)
+		index++;
+	body = index + 1;
+	if (body < count && is_punctuator(&tokens[body], "(") && (tokens[body].flags & PP_TOKEN_LEADING_SPACE) == 0) {
+		while (body < count && is_punctuator(&tokens[body], ")") == 0)
+			body++;
+		body++;
+	} else if (body < count && tokens[body].kind == PP_TOKEN_COMMENT) {
+		tokens[body].flags |= PP_TOKEN_LEADING_SPACE;
+	}
+
+	/* Keeps the tokens, and the comments of the replacement list that no operator touches. */
+	kept = 0;
+	space = 0;
+	for (index = 0; index < count; index++) {
+		drop = 0;
+		if (tokens[index].kind == PP_TOKEN_COMMENT) {
+			if (index < body)
+				drop = 1;
+			if (kept > 0 && (is_punctuator(&tokens[kept - 1], "#") || is_punctuator(&tokens[kept - 1], "##")))
+				drop = 1;
+			next = index + 1;
+			while (next < count && tokens[next].kind == PP_TOKEN_COMMENT)
+				next++;
+			if (next < count && is_punctuator(&tokens[next], "##"))
+				drop = 1;
+		}
+		if (drop != 0) {
+			space = 1;
+			continue;
+		}
+		tokens[kept] = tokens[index];
+		if (space != 0)
+			tokens[kept].flags |= PP_TOKEN_LEADING_SPACE;
+		space = 0;
+		kept++;
+	}
+	line->count = kept;
 }
 
 /* Defines a macro from the tokens of a #define line (the name first); 0, or -1 after a diagnostic. */
@@ -1045,29 +1143,6 @@ append_escaped(
 	}
 }
 
-/* Puts back tokens a lookahead read, each after the changes of file (befores: size_t per token) that came before it. */
-static void
-unread_lookahead(
-	struct pp_state *pp,
-	const struct zc_vec *tokens,
-	const struct zc_vec *befores)
-{
-	size_t before;
-	size_t start;
-	size_t end;
-
-	/* Pushes each run of tokens after the same changes as one context, the last run first, so that the first is read first. */
-	end = tokens->count;
-	while (end > 0) {
-		before = *(size_t *)zc_vec_at(befores, end - 1);
-		start = end - 1;
-		while (start > 0 && *(size_t *)zc_vec_at(befores, start - 1) == before)
-			start--;
-		pp_unread_after(pp, zc_vec_at(tokens, start), end - start, pp->file_changes.count - before);
-		end = start;
-	}
-}
-
 /* Arguments: one struct zc_vec of tokens per argument; 1 ok, 0 not an invocation, -1 error. */
 static int
 collect_arguments(
@@ -1077,12 +1152,10 @@ collect_arguments(
 	struct zc_vec *arguments,
 	struct pp_token *close_paren)
 {
-	struct zc_vec pragmas;
-	struct zc_vec befores;
 	struct zc_vec *current;
 	struct pp_token token;
 	struct pp_token *slot;
-	size_t *before;
+	size_t changes_after;
 	size_t index;
 	unsigned depth;
 	int found;
@@ -1093,69 +1166,31 @@ collect_arguments(
 	int failed;
 	int splits;
 	int status;
-	int inside;
-	unsigned long crossings;
+	unsigned long breaks;
 
-	/* Reads the token after the name, setting #pragma lines aside, since they are not part of the invocation. */
-	crossings = pp->file_crossings;
-	zc_vec_init(&pragmas, sizeof(struct pp_token));
-	zc_vec_init(&befores, sizeof(size_t));
-	for (;;) {
-		found = pp_read_raw(pp, &token);
-		if (found == 0)
-			break;
-
-		/* Keeps how many changes of file came before the token, for putting it back. */
-		before = zc_vec_push(&befores);
-		*before = 0;
-		if (pp->raw_changes_after < pp->file_changes.count)
-			*before = pp->file_changes.count - pp->raw_changes_after;
-		if ((token.flags & PP_TOKEN_PRAGMA) == 0 && token.kind != PP_TOKEN_PRAGMA_BEGIN)
-			break;
-
-		slot = zc_vec_push(&pragmas);
-		*slot = token;
-
-		/* A line passed to the front end is set aside whole, from its BEGIN to its END. */
-		inside = token.kind == PP_TOKEN_PRAGMA_BEGIN;
-		while (inside != 0) {
-			found = pp_read_raw(pp, &token);
-			if (found == 0 || token.kind == PP_TOKEN_END)
-				zc_internal_error(__FILE__, __LINE__, "a pragma line without its end");
-
-			slot = zc_vec_push(&pragmas);
-			*slot = token;
-			before = zc_vec_push(&befores);
-			*before = *(size_t *)zc_vec_at(&befores, befores.count - 2);
-			if (token.kind == PP_TOKEN_PRAGMA_END)
-				inside = 0;
-		}
-	}
+	/* Reads the token after the name. */
+	breaks = pp->lookahead_breaks;
+	found = pp_read_raw(pp, &token);
 
 	/*
 	 * Anything but an open parenthesis means the name is not an invocation.
-	 * An #include line or the end of a file between them means it too: an
-	 * included file is preprocessed on its own (C99 5.1.1.2 paragraph 1,
-	 * phase 4), as gcc and clang do.
+	 * A directive line or the end of a file between them means it too, as
+	 * gcc and clang have it: the directive ends the search, and an included
+	 * file is preprocessed on its own (C99 5.1.1.2 paragraph 1, phase 4).
 	 */
 	is_open = 0;
-	if (found != 0 && pp->file_crossings == crossings)
+	if (found != 0 && pp->lookahead_breaks == breaks)
 		is_open = is_punctuator(&token, "(");
 	if (is_open == 0) {
-		/* Puts back what was read, in the order it was read, each token after the changes of file that came before it. */
+		/* Puts back what was read, after the changes of file that came before it. */
 		if (found != 0) {
-			slot = zc_vec_push(&pragmas);
-			*slot = token;
+			changes_after = pp->file_changes.count;
+			if (pp->raw_changes_after < changes_after)
+				changes_after = pp->raw_changes_after;
+			pp_unread_after(pp, &token, 1, changes_after);
 		}
-
-		unread_lookahead(pp, &pragmas, &befores);
-		zc_vec_free(&pragmas);
-		zc_vec_free(&befores);
 		return 0;
 	}
-
-	/* Only tokens put back unread need their counts; the #pragma lines of an invocation follow its replacement. */
-	zc_vec_free(&befores);
 
 	/* Reads the arguments: commas at the outermost level separate them, the matching parenthesis ends them. */
 	pp->collecting_arguments = 1;
@@ -1217,10 +1252,8 @@ collect_arguments(
 	}
 
 	pp->collecting_arguments = 0;
-	if (failed != 0) {
-		zc_vec_free(&pragmas);
+	if (failed != 0)
 		return -1;
-	}
 
 	/* A macro with no parameters takes the empty list "()" as its one empty argument (C90 6.8.3). */
 	if (macro->param_count == 0 && arguments->count == 1) {
@@ -1234,16 +1267,13 @@ collect_arguments(
 	/* A variadic macro called without an argument for its "..." gets an empty one (C99 6.10.3 paragraph 4). */
 	if (macro->variadic != 0) {
 		status = collect_variadic_argument(pp, macro, name, arguments);
-		if (status < 0) {
-			zc_vec_free(&pragmas);
+		if (status < 0)
 			return -1;
-		}
 	}
 
 	/* The number of arguments must be the number of parameters (C90 6.8.3). */
 	if (arguments->count != macro->param_count) {
 		zc_error(pp->diag, &name->loc, "the macro \"%s\" takes %lu arguments, but %lu were given", macro->name, (unsigned long)macro->param_count, (unsigned long)arguments->count);
-		zc_vec_free(&pragmas);
 		return -1;
 	}
 
@@ -1260,11 +1290,6 @@ collect_arguments(
 				zc_warning(pp->diag, &name->loc, "empty argument %lu of the macro \"%s\"", (unsigned long)(index + 1), macro->name);
 		}
 	}
-
-	/* Pushes the #pragma lines seen before the parenthesis, so that they are read after the replacement. */
-	if (pragmas.count > 0)
-		pp_unread(pp, pragmas.items, pragmas.count);
-	zc_vec_free(&pragmas);
 
 	/* Succeeded: the arguments are collected. */
 	return 1;
@@ -1486,6 +1511,51 @@ paste_pair(
 	return 0;
 }
 
+/*
+ * Drops the kept comments at the ends of an operand of ## that starts at first in tokens.
+ *
+ * A comment kept by -C is white space, so the token next to the operator
+ * is the one that joins (C90 6.8.3.3): before set means a ## comes before
+ * the operand, after set that one comes after it.  An operand left with no
+ * token becomes the empty placeholder.
+ */
+static void
+trim_paste_operand(
+	struct pp_state *pp,
+	struct zc_vec *tokens,
+	size_t first,
+	int before,
+	int after)
+{
+	struct pp_token *items;
+	struct pp_token *slot;
+	size_t begin;
+	size_t end;
+	size_t index;
+
+	/* Finds the operand's tokens without the comments at the ends next to the operators. */
+	items = tokens->items;
+	begin = first;
+	end = tokens->count;
+	while (before != 0 && begin < end && items[begin].kind == PP_TOKEN_COMMENT)
+		begin++;
+	while (after != 0 && end > begin && items[end - 1].kind == PP_TOKEN_COMMENT)
+		end--;
+
+	/* Moves them to where the operand starts. */
+	for (index = begin; index < end; index++)
+		items[first + (index - begin)] = items[index];
+	zc_vec_truncate(tokens, first + (end - begin));
+
+	/* An operand with no token is the empty placeholder (C99 6.10.3.3). */
+	if (begin == end) {
+		slot = zc_vec_push(tokens);
+		slot->kind = PP_TOKEN_OTHER;
+		slot->spelling = pp_intern(pp, "", 0);
+		slot->flags = PP_TOKEN_PLACEMARKER;
+	}
+}
+
 /* Builds a macro's replacement with its arguments and the new hide set. */
 static int
 substitute(
@@ -1666,6 +1736,16 @@ substitute_list(
 			if (status < 0)
 				failed = 1;
 
+			/* Its result as an operand of ## loses the comments at its ends. */
+			paste_before = 0;
+			paste_after = 0;
+			if (index > 0)
+				paste_before = is_punctuator(&macro->body[index - 1], "##");
+			if (close + 1 < macro->body_count)
+				paste_after = is_punctuator(&macro->body[close + 1], "##");
+			if (failed == 0 && (paste_before != 0 || paste_after != 0))
+				trim_paste_operand(pp, result, first, paste_before, paste_after);
+
 			/* The first token stands where the __VA_OPT__ stood, with its white space. */
 			if (failed == 0 && result->count > first) {
 				slot = zc_vec_at(result, first);
@@ -1693,19 +1773,14 @@ substitute_list(
 			source_tokens = zc_vec_at(arguments, (size_t)param);
 			first = result->count;
 			if (paste_before != 0 || paste_after != 0) {
-				if (source_tokens->count == 0) {
-					slot = zc_vec_push(result);
-					slot->kind = PP_TOKEN_OTHER;
-					slot->spelling = pp_intern(pp, "", 0);
-					slot->flags = PP_TOKEN_PLACEMARKER;
-				}
-
-				/* Copies the argument's tokens as they were written. */
+				/* Copies the argument's tokens as they were written, without the comments next to the operators. */
 				for (item = 0; item < source_tokens->count; item++) {
 					source_token = zc_vec_at(source_tokens, item);
 					slot = zc_vec_push(result);
 					*slot = *source_token;
 				}
+
+				trim_paste_operand(pp, result, first, paste_before, paste_after);
 			} else {
 				/* Any other use gets the argument completely replaced. */
 				if (ready[param] == 0) {

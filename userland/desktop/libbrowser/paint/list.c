@@ -486,6 +486,11 @@ static layout_unit list_background_length(const struct css_length *length, layou
 static layout_unit list_background_offset(const struct css_length *position, layout_unit room);
 static void list_clip_rect(struct list_walk *walk, const struct list_area *area);
 static void list_frame(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
+static void list_frame_none(struct list_walk *walk, const struct dom_element *element, uint64_t remote);
+static int list_frame_canvas(const struct paint_frame *frame, layout_unit width, layout_unit height);
+static void list_frame_item(const struct paint_frame *frame, layout_unit x, layout_unit y, layout_unit width, layout_unit height, int layers_ok,
+    size_t index, struct paint_item *item);
+static void list_frame_slots_check(struct paint_list *list);
 static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
@@ -724,6 +729,9 @@ paint_build_items(
 	/* The videos a backdrop filter reaches are not left to a layer. */
 	list_video_backdrops(list);
 
+	/* The frames whose items stand as they were put in. */
+	list_frame_slots_check(list);
+
 	/* Succeeded: the list holds the page's painting. */
 	return 0;
 }
@@ -744,6 +752,7 @@ paint_release(
 		paint_frame_release(*frame);
 	}
 	wb_vector_release(&list->frames);
+	wb_vector_release(&list->slots);
 
 	/* The items and the glyphs they point at, and the bytes counted for them. */
 	wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)list->stats_bytes);
@@ -763,6 +772,7 @@ paint_list_init(
 	wb_arena_init(&list->arena, 0);
 	wb_vector_init(&list->items, sizeof(struct paint_item));
 	wb_vector_init(&list->frames, sizeof(struct paint_frame *));
+	wb_vector_init(&list->slots, sizeof(struct paint_frame_slot));
 }
 
 /*
@@ -6050,12 +6060,11 @@ list_frame(
 {
 	const struct dom_element *element;
 	struct paint_frame *frame;
+	struct paint_frame_slot slot;
 	struct paint_item item;
-	struct paint_item *source;
 	struct list_area area;
 	uint64_t number;
 	size_t index;
-	int layers_ok;
 	int error;
 
 	if (walk->error != 0 || walk->source == NULL || walk->source->frame_paint == NULL || box->node == NULL ||
@@ -6089,6 +6098,7 @@ list_frame(
 			if (error != 0)
 				walk->error = error;
 			list_unclip(walk);
+			list_frame_none(walk, element, number);
 			return;
 		}
 	}
@@ -6098,8 +6108,10 @@ list_frame(
 		walk->error = error;
 		return;
 	}
-	if (frame == NULL)
+	if (frame == NULL) {
+		list_frame_none(walk, element, 0);
 		return;
+	}
 	error = wb_vector_push(&walk->list->frames, &frame);
 	if (error != 0) {
 		paint_frame_release(frame);
@@ -6114,25 +6126,190 @@ list_frame(
 	area.height = box->height;
 	if (!list_clip_content(walk, box, x, y))
 		list_clip_rect(walk, &area);
-	layers_ok = list_video_context_ok(walk);
-	if (frame->list.canvas_set)
-		list_rect(walk, x, y, box->width, box->height, frame->list.canvas_color);
-	for (index = 0; index < frame->list.items.count && walk->error == 0; index++) {
-		source = wb_vector_at(&frame->list.items, index);
-		item = *source;
-		item.x += x - frame->tree->scroll_x;
-		item.y += y - frame->tree->scroll_y;
-		if (item.kind == PAINT_GROUP && item.transformed) {
-			item.map_x += x - frame->tree->scroll_x;
-			item.map_y += y - frame->tree->scroll_y;
-		}
-		if (!layers_ok)
-			item.layer_ok = 0;
+	memset(&slot, 0, sizeof(slot));
+	slot.element = element;
+	slot.frame = frame;
+	slot.x = x;
+	slot.y = y;
+	slot.width = box->width;
+	slot.height = box->height;
+	slot.zoom = box->style->zoom_eff;
+	slot.layers_ok = list_video_context_ok(walk);
+	slot.first = walk->list->items.count;
+	slot.count = (size_t)list_frame_canvas(frame, box->width, box->height) + frame->list.items.count;
+	for (index = 0; index < slot.count && walk->error == 0; index++) {
+		list_frame_item(frame, x, y, box->width, box->height, slot.layers_ok, index, &item);
 		error = wb_vector_push(&walk->list->items, &item);
 		if (error != 0)
 			walk->error = error;
 	}
+
+	/* Where it went, for a scene to take another painting of the frame in its place. */
+	if (walk->error == 0) {
+		error = wb_vector_push(&walk->list->slots, &slot);
+		if (error != 0)
+			walk->error = error;
+	}
 	list_unclip(walk);
+}
+
+/* Notes an iframe that painted no document of the page's into the list, or one committed apart (remote: its number): a slot without a frame. */
+static void
+list_frame_none(
+	struct list_walk *walk,
+	const struct dom_element *element,
+	uint64_t remote)
+{
+	struct paint_frame_slot slot;
+	int error;
+
+	if (walk->error != 0)
+		return;
+	memset(&slot, 0, sizeof(slot));
+	slot.element = element;
+	slot.first = walk->list->items.count;
+	slot.remote = remote;
+	error = wb_vector_push(&walk->list->slots, &slot);
+	if (error != 0)
+		walk->error = error;
+}
+
+/* Tells whether a frame's canvas is painted under its items in a content box of a size (it gave one, not transparent). */
+static int
+list_frame_canvas(
+	const struct paint_frame *frame,
+	layout_unit width,
+	layout_unit height)
+{
+	return frame->list.canvas_set && (frame->list.canvas_color >> 24) != 0U && width > 0 && height > 0;
+}
+
+/*
+ * Gives the item at an index of those a frame's list puts into a list for an iframe whose content box's top left is
+ * (x, y), of a size: its canvas first (list_frame_canvas), then its items moved there (layers_ok 0: a layer shows none
+ * of its videos).  It keeps the pin the frame's list gave it.
+ */
+static void
+list_frame_item(
+	const struct paint_frame *frame,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height,
+	int layers_ok,
+	size_t index,
+	struct paint_item *item)
+{
+	const struct paint_item *source;
+
+	/* The canvas, as list_rect makes a rectangle. */
+	if (list_frame_canvas(frame, width, height)) {
+		if (index == 0) {
+			memset(item, 0, sizeof(*item));
+			item->kind = PAINT_RECT;
+			item->x = x;
+			item->y = y;
+			item->width = width;
+			item->height = height;
+			item->color = frame->list.canvas_color;
+			return;
+		}
+		index--;
+	}
+
+	/* An item of the frame, moved from its document's scroll to the content box. */
+	source = wb_vector_at(&frame->list.items, index);
+	*item = *source;
+	item->x += x - frame->tree->scroll_x;
+	item->y += y - frame->tree->scroll_y;
+	if (item->kind == PAINT_GROUP && item->transformed) {
+		item->map_x += x - frame->tree->scroll_x;
+		item->map_y += y - frame->tree->scroll_y;
+	}
+	if (!layers_ok)
+		item->layer_ok = 0;
+}
+
+/*
+ * Tells each frame painted into a finished list whether its items are still the ones list_frame put in, all of one
+ * pin (that of the first): a fade, a scale or a backdrop met after them changed them, and another painting of the
+ * frame cannot take their place then.  One without items has no pin to give another.
+ */
+static void
+list_frame_slots_check(
+	struct paint_list *list)
+{
+	struct paint_frame_slot *slot;
+	const struct paint_item *have;
+	struct paint_item want;
+	size_t index;
+	size_t at;
+	size_t end;
+	size_t cursor;
+	size_t depth;
+
+	end = 0;
+	cursor = 0;
+	depth = 0;
+	for (index = 0; index < list->slots.count; index++) {
+		slot = wb_vector_at(&list->slots, index);
+		slot->plain = 0;
+		for (; cursor < slot->first && cursor < list->items.count; cursor++) {
+			have = wb_vector_at(&list->items, cursor);
+			if (have->kind == PAINT_GROUP)
+				depth++;
+			else if (have->kind == PAINT_GROUP_END && depth != 0)
+				depth--;
+		}
+		slot->grouped = depth != 0 || cursor != slot->first;
+		if (slot->frame == NULL || slot->count == 0 || slot->first < end || slot->first > list->items.count || slot->count > list->items.count - slot->first)
+			continue;
+		end = slot->first + slot->count;
+		have = wb_vector_at(&list->items, slot->first);
+		slot->pin = have->pin;
+		for (at = 0; at < slot->count; at++) {
+			list_frame_item(slot->frame, slot->x, slot->y, slot->width, slot->height, slot->layers_ok, at, &want);
+			want.pin = slot->pin;
+			if (memcmp(&want, wb_vector_at(&list->items, slot->first + at), sizeof(want)) != 0)
+				break;
+		}
+		slot->plain = at == slot->count;
+	}
+}
+
+/* Tells how many items a frame's list puts into a list where a slot says (paint_frame_items). */
+size_t
+paint_frame_count(
+	const struct paint_frame_slot *slot,
+	const struct paint_frame *frame)
+{
+	return (size_t)list_frame_canvas(frame, slot->width, slot->height) + frame->list.items.count;
+}
+
+/*
+ * Appends the items a frame's list puts into a list where a slot says (paint_scene_reframe): its canvas and its
+ * items, moved to the slot's content box, with the slot's pin.  0 or ENOMEM.
+ */
+int
+paint_frame_items(
+	struct wb_vector *items,
+	const struct paint_frame_slot *slot,
+	const struct paint_frame *frame)
+{
+	struct paint_item item;
+	size_t count;
+	size_t index;
+	int error;
+
+	count = paint_frame_count(slot, frame);
+	for (index = 0; index < count; index++) {
+		list_frame_item(frame, slot->x, slot->y, slot->width, slot->height, slot->layers_ok, index, &item);
+		item.pin = slot->pin;
+		error = wb_vector_push(items, &item);
+		if (error != 0)
+			return error;
+	}
+	return 0;
 }
 
 /*

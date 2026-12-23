@@ -500,10 +500,10 @@ finish_translation_unit(
 	if (status != 0)
 		return -1;
 
-	/* A tentative definition that nothing else defined becomes a definition with zero contents (C90 6.7.2). */
+	/* A tentative definition that nothing else defined becomes a definition with zero contents (C90 6.7.2); in a header the unit that includes it does that. */
 	failed = 0;
 	for (index = 0;
-	     index < ctx->file_symbols.count;
+	     index < ctx->file_symbols.count && ctx->options->header == 0;
 	     index++) {
 		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
 		if (entity->kind != FE_SYM_OBJECT)
@@ -924,6 +924,10 @@ warn_unused(
 
 	/* Only -Wall asks for these warnings. */
 	if (ctx->options->warn_all == 0)
+		return;
+
+	/* A header's static names are for the units that include it. */
+	if (ctx->options->header != 0)
 		return;
 
 	/* A name only this unit can use, and that nothing uses, is dead. */

@@ -295,6 +295,7 @@ static int images_frame(struct page *page, const struct bind_window *window, int
 static int images_collect(struct page *page, const struct dom_node *node, int depth);
 static int images_element(struct page *page, const struct dom_element *element, int depth, int known);
 static int images_list_current(const struct page *page);
+static int images_env_same(const struct css_media_env *a, const struct css_media_env *b);
 static int images_base_moved(const struct page *page);
 static int images_source_text(struct page *page, const struct dom_element *element, const char *href, struct wb_buffer *location, int *found);
 static int images_source_value(struct page *page, const struct dom_element *element, const struct vm_string *value, struct wb_buffer *location, int *found);
@@ -306,7 +307,7 @@ static int images_candidate_add(struct wb_vector *candidates, const char *url, s
 static void images_candidates_release(struct wb_vector *candidates);
 static int images_descriptor(const char *text, size_t length, float *density, int *width, int *height, int *bad);
 static int images_type_supported(const char *type);
-static void images_media_env(const struct page *page, const struct dom_element *element, struct css_media_env *env);
+static void images_media_env(const struct page *page, const struct dom_document *document, struct css_media_env *env);
 static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
@@ -319,6 +320,7 @@ static const struct bind_origin *images_element_origin(const struct page *page, 
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
+static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, const char *initiator, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
@@ -454,6 +456,7 @@ page_load_images(
 	struct page *page)
 {
 	const struct dom_element *element;
+	struct css_media_env env;
 	uint32_t shape;
 	size_t index;
 	int known;
@@ -483,6 +486,14 @@ page_load_images(
 	}
 	shape = page->document->shape_generation;
 
+	/*
+	 * Once an <img> chose its picture by the media (a srcset with widths, a <picture>'s media), the watched ones choose again
+	 * when what the media queries are tested against changed (a change of the scale alone remakes the document).
+	 */
+	images_media_env(page, page->document, &env);
+	if (known && page->images_responsive && !images_env_same(&page->images_list_env, &env))
+		known = 0;
+
 	/* Each of them (an element the last layout loaded, while it is watched, has asked for its source anew at each change). */
 	for (index = 0; index < page->images_list.count; index++) {
 		element = *(const struct dom_element **)wb_vector_at(&page->images_list, index);
@@ -499,6 +510,7 @@ page_load_images(
 	/* The base the elements were loaded against, kept for the next layout. */
 	page->images_list_valid = 0;
 	page->images_list_base_generation = page->document->base_generation;
+	page->images_list_env = env;
 
 	/* The list holds for the next layout too, unless loading changed the tree. */
 	if (shape != page->document->shape_generation)
@@ -852,15 +864,20 @@ images_element(
 	int known)
 {
 	const struct bind_window *window;
+	int waits;
 	int error;
 
 	/*
 	 * An HTML <img> loads its source (not again while it is watched since the last layout loaded it).  One whose change
-	 * the queued microtask takes up is left to it, so that what the script sets after counts.
+	 * the queued microtask takes up is left to it, so that what the script sets after counts.  One with nothing to choose
+	 * from, not watched and with no change to take up, has nothing to load and no event to fire (a source set later
+	 * queues its change).
 	 */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element)) {
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element) &&
+	    (element->image_watched || element->image_update_queued || images_has_source(element))) {
 		/* One with loading=lazy waits until it comes near the viewport. */
-		if (images_lazy_waits(page, element, 0))
+		waits = images_lazy_waits(page, element, 0);
+		if (waits)
 			page->images_lazy_pending++;
 		else if (!known || !element->image_watched) {
 			error = images_load(page, element);
@@ -868,8 +885,12 @@ images_element(
 				return error;
 		}
 
-		/* An image the scripts have not seen yet gets its event. */
-		if (!element->image_watched) {
+		/*
+		 * An image the scripts have not seen yet gets its event.  One that waits, with no change to take up, has nothing
+		 * to report yet: the count of the waiting ones asks for the rendering update that looks at it, and a layout that
+		 * moves a box asks for another.
+		 */
+		if (!element->image_watched && (!waits || element->image_update_queued)) {
 			error = page_image_host(page, (struct dom_element *)element, 0, NULL);
 			if (error != 0)
 				return error;
@@ -961,6 +982,16 @@ images_list_current(
 	return page->images_list_valid &&
 	    page->images_list_shape == page->document->shape_generation &&
 	    page->images_list_base_generation == page->document->base_generation;
+}
+
+/* Tells whether two media environments test every media query alike. */
+static int
+images_env_same(
+	const struct css_media_env *a,
+	const struct css_media_env *b)
+{
+	return a->width == b->width && a->height == b->height && a->dark == b->dark && a->resolution == b->resolution &&
+	    a->device_width == b->device_width && a->device_height == b->device_height && a->scripting == b->scripting;
 }
 
 /* Tells whether the base URL the sources resolve against moved since the elements were last loaded against it. */
@@ -1132,16 +1163,16 @@ images_text_units(
 	return error;
 }
 
-/* Fills what the media queries of an element's document are tested against. */
+/* Fills what the media queries of a document (the page's, or a frame's) are tested against. */
 static void
 images_media_env(
 	const struct page *page,
-	const struct dom_element *element,
+	const struct dom_document *document,
 	struct css_media_env *env)
 {
 	const struct bind_window *window;
 
-	window = element->node.document->view;
+	window = document->view;
 	if (window == NULL)
 		window = page->window;
 	memset(env, 0, sizeof(*env));
@@ -1482,7 +1513,7 @@ images_select(
 	}
 
 	/* The environment the selection reads, and the source set: a <source> of the <picture> that applies, or the <img>'s own. */
-	images_media_env(page, element, &env);
+	images_media_env(page, element->node.document, &env);
 	sizes = images_attribute(element, "sizes", override_name, override_value);
 	own = 1;
 	if (in_picture) {
@@ -4248,10 +4279,16 @@ images_lazy_waits(
 		return 0;
 
 	/* Something to load. */
-	if (dom_attribute_ascii(element, "src") == NULL && dom_attribute_ascii(element, "srcset") == NULL &&
-	    (element->node.parent == NULL || !dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE)))
-		return 0;
-	return 1;
+	return images_has_source(element);
+}
+
+/* Tells whether an <img> has a source to choose from: a src or srcset attribute, or a <picture> it is in. */
+static int
+images_has_source(
+	const struct dom_element *element)
+{
+	return dom_attribute_ascii(element, "src") != NULL || dom_attribute_ascii(element, "srcset") != NULL ||
+	    (element->node.parent != NULL && dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE));
 }
 
 /*

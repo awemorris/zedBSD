@@ -87,6 +87,12 @@ output, so that a statement of the assembler language is not split (in C text
 each of those lines is written as a line of its own, to keep the numbers of the
 lines).
 .PP
+In C text, a quote character that a line of text leaves unmatched (an
+apostrophe of prose, for example) is a warning: the rest of the line is one
+token, written as it stands, and its macros are not replaced.
+On a directive line, and when the text is compiled and not written out, it is
+an error.
+.PP
 .B \-x c
 makes a file with the suffix
 .B .S
@@ -99,7 +105,9 @@ the tokens of a line separated by one space where the input had white space
 is given) and by the one space that keeps two tokens
 from running together into a different token.
 A gap of up to 8 lines of the input that hold no token is kept as that many
-empty lines, so that the lines of the output keep their numbers.
+empty lines, so that the lines of the output keep their numbers
+(except with
+.BR \-P ).
 A longer gap, a change of file and a return from an included file are shown
 by a line marker instead:
 .PP
@@ -164,8 +172,10 @@ take the next word, and
 and
 .B \-Wp,
 take the argument attached.
-A word that begins with a hyphen and is not described here, and an option that
-needs an argument and finds none, are usage errors.
+A word that begins with a hyphen and is not described here (in
+.B "Accepted and ignored"
+as well), and an option that needs an argument and finds none, are usage
+errors.
 .TP
 .BI \-D " name" [ = value ]
 Define the macro
@@ -295,7 +305,11 @@ macro and its
 .B (
 keeps the name from being a call, and one in the arguments of a call is part of
 the argument (and of its
-.BR # ).
+.BR # ),
+except at an end of an operand of
+.BR ## ,
+where it is dropped as white space so that the join is the same as without
+.BR \-C .
 A
 .B //
 comment in the arguments of a call is written as a
@@ -304,6 +318,27 @@ comment, since the arguments may end up on one line with text after them.
 A
 .B #
 that follows a comment at the start of a line still begins a directive.
+.TP
+.B \-CC
+As
+.BR \-C ,
+and keep the comments of a
+.B #define
+line in the replacement list, to be written where the macro is replaced.
+The comments before the name and in the parameter list are dropped, and so are
+those next to a
+.B #
+or
+.B ##
+operator, so that keeping them does not change what the definition means.
+A
+.B //
+comment is written as a
+.B /* */
+comment.
+In a directive that expands a macro, such as
+.BR #if ,
+a comment of the replacement list is white space.
 .TP
 .B \-dM
 Write, in place of the text, a
@@ -327,6 +362,70 @@ or
 the make rule is written, as without
 .BR \-dM .
 .TP
+.B \-dD
+Write, besides the text, the macros defined before the first line (the
+predefined ones, and those of
+.BR \-D ),
+first, under the name
+.B <built-in>
+when line markers are written, and then every
+.B #define
+and
+.B #undef
+line where it stands, in the form of
+.BR \-dM .
+A
+.B #define
+of several lines is written on one line, and the lines of the text keep their
+numbers.
+The directives of the files of
+.B \-imacros
+are not written.
+.TP
+.B \-dN
+As
+.BR \-dD ,
+with the names of the macros only, and no space after a name.
+.TP
+.B \-dU
+Write, besides the text, the
+.B #define
+line of a macro the first time it is replaced or tested by
+.BR defined ,
+.BR #ifdef ,
+.B #ifndef
+or
+.BR #elifdef ,
+and again after the macro is defined anew.
+The line of a macro that was replaced follows the line that used it; that of a
+macro that was tested is written at the directive.
+A name that is tested while it is not defined gets a
+.B #undef
+line, once; an undefined name in an
+.B #if
+expression does not.
+A function-like macro that is named without a parenthesis is not replaced and
+gets none.
+.TP
+.B \-dI
+Write each
+.B #include
+and
+.B #include_next
+line, with the name the line came to, before the text of the file it reads.
+.PP
+The letters of
+.B \-d
+may be given in one word, as in
+.BR \-dDI ,
+or in several words; of
+.BR M ,
+.BR D ,
+.B N
+and
+.B U
+the last one counts.
+.TP
 .BI \-o " output"
 Write the text to
 .IR output ,
@@ -346,10 +445,23 @@ and
 .B \-idirafter
 are still searched.
 .TP
+.B \-nostdlibinc
+Search the standard directory only for the headers of a freestanding
+implementation, as
+.BR cc (1)
+lists them, and for the headers that those read.
+A header named in any other way, such as
+.BR stdio.h ,
+is not found there.
+.B \-nostdinc
+takes precedence.
+.TP
 .B \-P
 Do not write the line markers.
-The empty lines that keep the numbers of the lines of a short gap are still
-written.
+No line number is kept: the empty lines that keep the numbers of the lines
+of a short gap are not written either, so a line of the input that holds no
+token, such as an empty line, a comment or a directive, leaves nothing in the
+output.
 .TP
 .B \-pedantic
 Warn about what the standard does not allow in C90 but the preprocessor
@@ -375,6 +487,9 @@ It also makes the warning about the incompatible redefinition of a macro an erro
 .B \-w
 Do not write warnings.
 Errors are still written.
+.TP
+.B \-Werror
+Make every warning an error, so that the exit status is 1.
 .TP
 .BI \-target " name"
 .TQ
@@ -445,9 +560,25 @@ in place of
 .B gnu23
 and
 .BR gnu2x )
-select the same editions as the names they replace: this command has no mode
-of its own for the GNU dialects.
+select the same editions as the names they replace, except that trigraphs are
+not replaced; C23 has no trigraphs either.
 Any other value is an unknown standard, an error.
+.TP
+.B \-trigraphs
+.TQ
+.B \-ftrigraphs
+Replace trigraphs whatever the edition and dialect.
+.TP
+.B \-fno-trigraphs
+Leave trigraphs as they are whatever the edition.
+The last of the three options wins, and a later
+.B \-std=
+takes back the choice: trigraphs are then replaced or not as that edition
+and dialect say.
+.TP
+.B \-ansi
+The same as
+.BR \-std=c89 .
 .TP
 .B \-ffreestanding
 Preprocess for a freestanding implementation:
@@ -459,6 +590,21 @@ the option.
 .B \-fhosted
 Cancel an earlier
 .BR \-ffreestanding .
+The last of the two options wins.
+.TP
+.B \-fopenmp
+Accept the OpenMP option, as
+.BR cc (1)
+does.
+The text is the same as without it:
+.B _OPENMP
+is not defined, and a
+.B #pragma omp
+line is written like any other pragma line.
+.TP
+.B \-fno-openmp
+Cancel an earlier
+.BR \-fopenmp .
 The last of the two options wins.
 .TP
 .B \-M
@@ -559,6 +705,33 @@ which goes back to deciding by the suffix of the input operand: the suffix
 .B .S
 means assembler text and any other name means C text.
 Any other value is an error.
+.SS "Accepted and ignored"
+These words are accepted so that the options of a compiler's command line can
+be given to
+.BR cpp ,
+and they do nothing; the text is the same as without them, as with
+.BR "cc \-E" .
+.TP
+.B \-E
+The command only preprocesses.
+.TP
+.BI \-O level
+.TQ
+.BI \-g level
+Every word that begins with
+.B \-O
+or
+.BR \-g .
+.TP
+.BI \-f name
+.TQ
+.BI \-W name
+Every word that begins with
+.B \-f
+or
+.B \-W
+and is not one of the options above.
+A misspelled option of these kinds is therefore not reported.
 .SH "PREDEFINED MACROS"
 The macros are defined before the input is read and before the
 .B \-D
@@ -911,7 +1084,9 @@ the directories of
 .BR /usr/include ,
 unless
 .B \-nostdinc
-was given;
+was given, and with
+.B \-nostdlibinc
+only for a freestanding header or from a file found there;
 .IP 6. 3
 the directories of
 .BR \-idirafter .
@@ -1044,6 +1219,15 @@ of the file
 The number is a decimal constant from 1 to 2147483647.
 The text of the line is macro-expanded first.
 .TP
+.BI "# " "number" " [""file""] [" flag "...]"
+A line marker, as the output writes it, does what
+.B #line
+does, except that its text is not macro-expanded, the number may be 0, and the
+flags after the name are ignored.
+It is an extension, and
+.B \-pedantic
+warns about it; in assembler input the line is a comment.
+.TP
 .BI "#error " text
 Report an error with the text.
 Preprocessing goes on, and the exit status of the run is 1.
@@ -1060,6 +1244,18 @@ macro-expanded.
 The only pragma the preprocessor acts on is
 .BR "#pragma once" ,
 which makes it read the file that holds it once.
+.TP
+.BI "#ident " string
+.TQ
+.BI "#sccs " string
+An extension, which
+.B \-pedantic
+warns about.
+The text of the line is macro-expanded first, and must be a string literal
+without a prefix.
+The line is copied to the output as
+.B #ident
+and the string.
 .PP
 Any other name after
 .B #
@@ -1115,7 +1311,9 @@ in place of the position.
 .TP
 .B 0
 The text was written and no error was diagnosed.
-Warnings do not change the status.
+Warnings do not change the status, unless
+.B \-Werror
+makes them errors.
 .TP
 .B 1
 An error was diagnosed in the input, a
@@ -1127,7 +1325,11 @@ not be written.
 The text is written all the same when the input could be read.
 .TP
 .B 2
-A usage error: an unknown option, an option without its argument, a value of
+A usage error: an unknown option (also a letter of
+.B \-d
+that is not one of
+.BR MDNUI ),
+an option without its argument, a value of
 .BR \-x ,
 .B \-std=
 or

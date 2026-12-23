@@ -17,6 +17,7 @@
  */
 
 #include "css/internal.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -77,6 +78,9 @@ struct parser_nest {
 
 static const struct parser_nest *parser_nest_parent;
 
+/* Nonzero while selector() of @supports is read: a forgiving list then fails on an argument it cannot read. */
+static PORTABLE_THREAD_LOCAL int parser_strict;
+
 /*
  * A pseudo-class name and what it is.
  */
@@ -85,7 +89,10 @@ struct parser_pseudo_name {
 	int pseudo;
 };
 
-/* The pseudo-classes this pass evaluates. */
+/*
+ * The pseudo-classes this pass reads: the ones it evaluates, then the state pseudo-classes (:hover, :focus and the
+ * like) and the others it never matches, since it draws a page at rest.  Any other name makes the selector invalid.
+ */
 static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "root", CSS_PSEUDO_ROOT },
 	{ "first-child", CSS_PSEUDO_FIRST_CHILD },
@@ -95,6 +102,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "link", CSS_PSEUDO_LINK },
 	{ "visited", CSS_PSEUDO_VISITED },
 	{ "any-link", CSS_PSEUDO_ANY_LINK },
+	{ "-webkit-any-link", CSS_PSEUDO_ANY_LINK },
 	{ "first-of-type", CSS_PSEUDO_FIRST_OF_TYPE },
 	{ "last-of-type", CSS_PSEUDO_LAST_OF_TYPE },
 	{ "only-of-type", CSS_PSEUDO_ONLY_OF_TYPE },
@@ -114,13 +122,29 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "open", CSS_PSEUDO_OPEN },
 	{ "host", CSS_PSEUDO_HOST },
 	{ "active-view-transition", CSS_PSEUDO_ACTIVE_VT },
+	{ "hover", CSS_PSEUDO_NEVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_NEVER },
+	{ "focus-visible", CSS_PSEUDO_NEVER }, { "focus-within", CSS_PSEUDO_NEVER }, { "default", CSS_PSEUDO_NEVER },
+	{ "indeterminate", CSS_PSEUDO_NEVER }, { "valid", CSS_PSEUDO_NEVER }, { "invalid", CSS_PSEUDO_NEVER },
+	{ "user-valid", CSS_PSEUDO_NEVER }, { "user-invalid", CSS_PSEUDO_NEVER }, { "in-range", CSS_PSEUDO_NEVER },
+	{ "out-of-range", CSS_PSEUDO_NEVER }, { "autofill", CSS_PSEUDO_NEVER }, { "-webkit-autofill", CSS_PSEUDO_NEVER },
+	{ "fullscreen", CSS_PSEUDO_NEVER }, { "-webkit-full-screen", CSS_PSEUDO_NEVER },
+	{ "-webkit-full-screen-ancestor", CSS_PSEUDO_NEVER }, { "-webkit-full-page-media", CSS_PSEUDO_NEVER },
+	{ "-webkit-drag", CSS_PSEUDO_NEVER }, { "picture-in-picture", CSS_PSEUDO_NEVER }, { "xr-overlay", CSS_PSEUDO_NEVER },
+	{ "current", CSS_PSEUDO_NEVER }, { "past", CSS_PSEUDO_NEVER }, { "future", CSS_PSEUDO_NEVER },
+	{ "target-current", CSS_PSEUDO_NEVER }, { "target-before", CSS_PSEUDO_NEVER }, { "target-after", CSS_PSEUDO_NEVER },
+	{ "interest-source", CSS_PSEUDO_NEVER }, { "interest-target", CSS_PSEUDO_NEVER }, { "granted", CSS_PSEUDO_NEVER },
+	{ "horizontal", CSS_PSEUDO_NEVER }, { "vertical", CSS_PSEUDO_NEVER }, { "decrement", CSS_PSEUDO_NEVER },
+	{ "increment", CSS_PSEUDO_NEVER }, { "start", CSS_PSEUDO_NEVER }, { "end", CSS_PSEUDO_NEVER },
+	{ "double-button", CSS_PSEUDO_NEVER }, { "single-button", CSS_PSEUDO_NEVER }, { "no-button", CSS_PSEUDO_NEVER },
+	{ "corner-present", CSS_PSEUDO_NEVER }, { "window-inactive", CSS_PSEUDO_NEVER },
+	{ "-internal-autofill-previewed", CSS_PSEUDO_NEVER }, { "-internal-autofill-selected", CSS_PSEUDO_NEVER },
+	{ "-internal-dialog-in-top-layer", CSS_PSEUDO_NEVER }, { "-internal-popover-in-top-layer", CSS_PSEUDO_NEVER },
 	{ NULL, 0 }
 };
 
 /*
- * The functional pseudo-classes by their names (the ones not listed never
- * match); the state pseudo-classes (:hover, :focus and the like) are not
- * listed either: this pass draws a page at rest.
+ * The functional pseudo-classes by their names; :state() never matches, and any other name makes the selector
+ * invalid.
  */
 static const struct parser_pseudo_name parser_pseudo_functions[] = {
 	{ "not", CSS_PSEUDO_NOT },
@@ -138,6 +162,7 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 	{ "nth-last-child", CSS_PSEUDO_NTH_LAST_CHILD },
 	{ "nth-of-type", CSS_PSEUDO_NTH_OF_TYPE },
 	{ "nth-last-of-type", CSS_PSEUDO_NTH_LAST_OF_TYPE },
+	{ "state", CSS_PSEUDO_NEVER },
 	{ NULL, 0 }
 };
 
@@ -189,7 +214,7 @@ static int parser_style_rule(struct parser_state *state, const struct css_select
 static int parser_nested_scope(struct parser_state *state, const struct css_selector *selectors, size_t selector_count, struct token_range prelude, struct token_range body, const struct css_media *media);
 static int parser_nested_selectors(struct parser_state *state, const struct css_selector *parents, size_t parent_count, struct token_range prelude, struct css_selector **selectors, size_t *count);
 static int parser_prepend_nest(struct wb_arena *arena, struct css_selector *selector, const struct parser_nest *nest, int combinator);
-static int parser_pseudo_arguments(struct vm_heap *heap, struct wb_arena *arena, struct token_range arguments, int relative, struct css_simple *simple, uint32_t *specificity);
+static int parser_pseudo_arguments(struct vm_heap *heap, struct wb_arena *arena, struct token_range arguments, int relative, int forgiving, struct css_simple *simple, uint32_t *specificity);
 static int parser_nth(struct token_range arguments, int *a, int *b);
 static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, int keyframe, struct css_declaration **declarations, size_t *count);
 static int parser_all(struct wb_vector *list, struct token_range value, int important);
@@ -2210,7 +2235,9 @@ parser_supports_group(
 		value = parser_trim(value);
 		if (value.count == 0)
 			return 0;
+		parser_strict = 1;
 		error = parser_selectors(state->heap, &state->sheet->arena, value, &selectors, &made);
+		parser_strict = 0;
 		if (error == ENOMEM)
 			*status = error;
 		return error == 0;
@@ -3220,8 +3247,8 @@ parser_attribute(
 /*
  * Reads a pseudo-class at *index (a name, or a function to its closing
  * parenthesis, where *index is left) into a simple selector and adds its
- * specificity; one this pass does not know never matches.  The legacy
- * single-colon :before and :after are pseudo-elements.
+ * specificity; one this pass does not know makes the selector invalid.
+ * The legacy single-colon :before and :after are pseudo-elements.
  */
 static int
 parser_pseudo(
@@ -3237,6 +3264,8 @@ parser_pseudo(
 	struct token_range arguments;
 	size_t end;
 	size_t position;
+	int forgiving;
+	int found;
 	int same;
 	int error;
 
@@ -3262,14 +3291,18 @@ parser_pseudo(
 			return 0;
 		}
 
-		/* Looks the name up. */
+		/* Looks the name up: an unknown one makes the selector invalid. */
+		found = 0;
 		for (position = 0; parser_pseudo_names[position].name != NULL; position++) {
 			same = css_ident_equal(token, parser_pseudo_names[position].name);
 			if (same) {
 				simple->pseudo = parser_pseudo_names[position].pseudo;
+				found = 1;
 				break;
 			}
 		}
+		if (!found)
+			return EINVAL;
 
 		/* A pseudo-class counts as a class. */
 		*specificity += 1U << 8;
@@ -3287,14 +3320,18 @@ parser_pseudo(
 	arguments = parser_trim(arguments);
 	*index = end - 1U;
 
-	/* Looks the function up. */
+	/* Looks the function up: an unknown one makes the selector invalid. */
+	found = 0;
 	for (position = 0; parser_pseudo_functions[position].name != NULL; position++) {
 		same = css_ident_equal(token, parser_pseudo_functions[position].name);
 		if (same) {
 			simple->pseudo = parser_pseudo_functions[position].pseudo;
+			found = 1;
 			break;
 		}
 	}
+	if (!found)
+		return EINVAL;
 
 	/* The kind of function picks how its arguments are read. */
 	switch (simple->pseudo) {
@@ -3302,25 +3339,26 @@ parser_pseudo(
 	case CSS_PSEUDO_IS:
 	case CSS_PSEUDO_HOST_FN:
 	case CSS_PSEUDO_HOST_CONTEXT:
-		/* Selectors; :where() adds nothing to the specificity. */
+		/* Selectors, which :is() and :where() forgive (but not :-webkit-any()); :where() adds nothing to the specificity. */
+		forgiving = simple->pseudo == CSS_PSEUDO_IS && !css_ident_equal(token, "-webkit-any");
 		same = css_ident_equal(token, "where");
 		if (same) {
-			error = parser_pseudo_arguments(heap, arena, arguments, 0, simple, NULL);
+			error = parser_pseudo_arguments(heap, arena, arguments, 0, forgiving, simple, NULL);
 		} else {
-			error = parser_pseudo_arguments(heap, arena, arguments, 0, simple, specificity);
+			error = parser_pseudo_arguments(heap, arena, arguments, 0, forgiving, simple, specificity);
 		}
 
-		/* :not() with an argument it cannot read drops the rule; :is() and :where() forgive it. */
+		/* An argument a list that does not forgive cannot read drops the rule; one with none it can read never matches. */
 		if (error == ENOMEM)
 			return error;
-		if (error != 0 && (simple->pseudo == CSS_PSEUDO_NOT || simple->pseudo == CSS_PSEUDO_HOST_FN || simple->pseudo == CSS_PSEUDO_HOST_CONTEXT))
+		if (error != 0 && (!forgiving || parser_strict))
 			return error;
 		if (error != 0)
 			simple->pseudo = CSS_PSEUDO_NEVER;
 		return 0;
 	case CSS_PSEUDO_HAS:
 		/* Relative selectors. */
-		error = parser_pseudo_arguments(heap, arena, arguments, 1, simple, specificity);
+		error = parser_pseudo_arguments(heap, arena, arguments, 1, 0, simple, specificity);
 
 		/* :has() is not forgiving: an argument it cannot read makes the selector invalid. */
 		return error;
@@ -3403,16 +3441,20 @@ parser_pseudo(
 				list.tokens = arguments.tokens + of + 1U;
 				list.count = arguments.count - of - 1U;
 				list = parser_trim(list);
-				error = parser_pseudo_arguments(heap, arena, list, 0, simple, specificity);
+				error = parser_pseudo_arguments(heap, arena, list, 0, 0, simple, specificity);
 				if (error != 0)
 					return error;
 			}
 		}
 		return 0;
-	default:
-		/* Any other function never matches, and counts as a class. */
+	case CSS_PSEUDO_NEVER:
+		/* :state() takes one identifier, and counts as a class. */
+		if (arguments.count != 1U || arguments.tokens[0].type != CSS_TOKEN_IDENT)
+			return EINVAL;
 		*specificity += 1U << 8;
 		return 0;
+	default:
+		return EINVAL;
 	}
 }
 
@@ -3489,7 +3531,7 @@ parser_shadow_pseudo(
 	*specificity += 1U;
 	if (!part) {
 		simple->kind = CSS_SIMPLE_SLOTTED;
-		return parser_pseudo_arguments(heap, arena, arguments, 0, simple, specificity);
+		return parser_pseudo_arguments(heap, arena, arguments, 0, 0, simple, specificity);
 	}
 
 	/* The part names, whitespace separated. */
@@ -3651,7 +3693,9 @@ parser_view_transition_argument(
  * into the simple selector, and adds the most specific one's specificity
  * (none when specificity is NULL).  A relative selector may start with a
  * combinator, which relates its first compound to the element the
- * pseudo-class is on; without one it is the descendant combinator.
+ * pseudo-class is on; without one it is the descendant combinator.  A
+ * forgiving list leaves out a selector it cannot read, and fails only when
+ * none is left (or, in selector() of @supports, at any it cannot read).
  */
 static int
 parser_pseudo_arguments(
@@ -3659,6 +3703,7 @@ parser_pseudo_arguments(
 	struct wb_arena *arena,
 	struct token_range arguments,
 	int relative,
+	int forgiving,
 	struct css_simple *simple,
 	uint32_t *specificity)
 {
@@ -3676,13 +3721,13 @@ parser_pseudo_arguments(
 	if (arguments.count == 0)
 		return EINVAL;
 
-	/* The plain selectors of :not(), :is() and :where(). */
-	if (!relative) {
+	/* The plain selectors of :not() and of a list that does not forgive. */
+	if (!relative && !forgiving) {
 		error = parser_selectors(heap, arena, arguments, &list, &made);
 		if (error != 0)
 			return error;
 	} else {
-		/* Relative selectors: counted between the top-level commas. */
+		/* Relative selectors, or the ones of a forgiving list: counted between the top-level commas. */
 		made = 1;
 		depth = 0;
 		for (index = 0; index < arguments.count; index++) {
@@ -3719,7 +3764,7 @@ parser_pseudo_arguments(
 			one = parser_trim(one);
 			start = index + 1U;
 			combinator = CSS_COMBINATOR_DESCENDANT;
-			if (one.count > 0 && one.tokens[0].type == CSS_TOKEN_DELIM) {
+			if (relative && one.count > 0 && one.tokens[0].type == CSS_TOKEN_DELIM) {
 				if (one.tokens[0].delim == '>')
 					combinator = CSS_COMBINATOR_CHILD;
 				if (one.tokens[0].delim == '+')
@@ -3733,13 +3778,18 @@ parser_pseudo_arguments(
 				}
 			}
 
-			/* The selector, whose first compound carries the combinator to the anchor. */
+			/* The selector, whose first compound carries the combinator to the anchor; a forgiving list leaves out a bad one. */
 			error = parser_selector(heap, arena, one, &list[made]);
-			if (error != 0)
+			if (error != 0 && (error == ENOMEM || !forgiving || parser_strict))
 				return error;
-			list[made].compounds[0].combinator = combinator;
+			if (error != 0)
+				continue;
+			if (relative)
+				list[made].compounds[0].combinator = combinator;
 			made++;
 		}
+		if (made == 0)
+			return EINVAL;
 	}
 
 	/* A view transition pseudo-element cannot be inside :not() or :has(). */
@@ -4148,6 +4198,7 @@ parser_all(
 		    (property >= CSS_PROP_MARGIN_INLINE_START && property <= CSS_PROP_MARGIN_BLOCK_END) ||
 		    (property >= CSS_PROP_PADDING_INLINE_START && property <= CSS_PROP_MAX_BLOCK_SIZE) ||
 		    (property >= CSS_PROP_SCROLL_MARGIN_INLINE_START && property <= CSS_PROP_SCROLL_PADDING_BLOCK_END) ||
+		    (property >= CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE && property <= CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE) ||
 		    (property >= CSS_PROP_RADIUS_START_START_X && property <= CSS_PROP_RADIUS_END_START_Y))
 			continue;
 		declaration.property = property;

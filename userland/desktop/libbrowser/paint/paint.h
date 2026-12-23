@@ -239,6 +239,39 @@ struct paint_span {
 };
 
 /*
+ * Where the document of an <iframe> was painted into a list (list_frame): the
+ * iframe element and the size and zoom its frame was asked at, the frame
+ * (held by the list's frames), the content box's top left the items were
+ * moved to, whether a layer may show its videos there, and its items: count
+ * of them from first, its canvas first when it gave one.  plain tells that
+ * the items are the frame's as list_frame put them in, all of the pin pin
+ * (nothing done to them after: no fade, scale or filter): a scene made of
+ * the list may then take another frame's items in their place
+ * (paint_scene_reframe).  An iframe that showed no document of the page's,
+ * or one committed apart, has a slot without a frame or items.
+ */
+struct paint_frame_slot {
+	const struct dom_element *element;
+	struct paint_frame *frame;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	float zoom;
+	int layers_ok;
+	size_t first;
+	size_t count;
+	uint32_t pin;
+	int plain;
+	/* A frame that painted nothing there (frame NULL, no items): the number of the frame committed apart it showed, or 0. */
+	uint64_t remote;
+	/* Whether a group of the list holds the slot (what it draws may then show beyond its content box). */
+	int grouped;
+	/* The step of the scene that painted the slot's frame anew (paint_scene_step; 0: the scene of the list did). */
+	unsigned changed;
+};
+
+/*
  * A display list: the items in painting order, the arena their glyphs
  * live in, the color under everything and the size of the document.
  */
@@ -252,6 +285,8 @@ struct paint_list {
 	int canvas_set;
 	/* The documents of <iframe> elements painted into the items: each laid out tree and its list, which the items point into (struct paint_frame *). */
 	struct wb_vector frames;
+	/* Where each of them was painted into the items, in the items' order (struct paint_frame_slot). */
+	struct wb_vector slots;
 	/* The bytes of the arena and the item vector counted as the process's list memory when the list was built (paint_release gives them back). */
 	size_t stats_bytes;
 	/* Why the drawing may not scroll the list's items by a scroll other than the committed one (PAINT_PIN_*; 0: it may). */
@@ -322,6 +357,10 @@ struct paint_scene {
 	int backdrops;
 	/* Whether its list has frame items (PAINT_FRAME) for a drawing to resolve. */
 	int framed;
+	/* Whether it was made of another with its frames painted anew (paint_scene_reframe): its items are not as many as its base's. */
+	int reframed;
+	/* How many scenes made of others with their frames painted anew lead from its base to it (0: made of a list). */
+	unsigned step;
 	/*
 	 * The records of the pictures that stopped waiting while the scene's list stood (struct paint_scene_picture *,
 	 * held, each with its pixels): the items of a renewed scene, and of the scenes renewed from it, point at them.
@@ -547,6 +586,9 @@ void paint_release(struct paint_list *list);
 void paint_list_init(struct paint_list *list);
 int paint_scene_make(struct paint_list *list, const struct text_system *text, struct paint_scene **out);
 int paint_scene_renew(const struct paint_scene *old, const struct text_system *text, struct paint_scene **out);
+int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames, struct paint_scene **out);
+size_t paint_frame_count(const struct paint_frame_slot *slot, const struct paint_frame *frame);
+int paint_frame_items(struct wb_vector *items, const struct paint_frame_slot *slot, const struct paint_frame *frame);
 int paint_scene_damage(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
 void paint_scene_retain(struct paint_scene *scene);
 void paint_scene_release(struct paint_scene *scene);

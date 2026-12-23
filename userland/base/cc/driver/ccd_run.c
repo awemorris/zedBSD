@@ -9,7 +9,7 @@
  * The stages of each operand, called in this process: preprocess (.c, .S),
  * compile (.c, .i) to assembly text, assemble to an object, then link the
  * objects (kept in memory unless -c) with the target's start files and
- * libraries.  -E, -S and -c stop early; -MD and -MMD write make
+ * libraries.  -E, -S, -c and -fsyntax-only stop early; -MD and -MMD write make
  * dependencies.  No temporary file is made.
  */
 
@@ -34,12 +34,12 @@
 
 /*
  * Whether -fopenmp reaches the preprocessor, the front end, the module and
- * the link.  0 until the code generation of every construct is written:
- * -fopenmp is then accepted and the program is compiled as sequential code,
+ * the link: PP_OPENMP_ENABLED, which the cpp program follows too.  While it
+ * is 0, -fopenmp is accepted and the program is compiled as sequential code,
  * as before.  A test that includes this file may define it as 1 first.
  */
 #ifndef CCD_OPENMP_ENABLED
-#define CCD_OPENMP_ENABLED 0
+#define CCD_OPENMP_ENABLED PP_OPENMP_ENABLED
 #endif
 
 /*
@@ -57,9 +57,11 @@ struct memory_object {
 static const char ccd_version[] = "0.1";
 
 static enum ccd_language operand_language(const struct ccd_operand *operand);
+static int only_headers(const struct ccd_options *options);
 static int process_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static struct pp_state *open_preprocessor(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct pp_options *pp_options, struct zc_diag *diag);
 static int compile_to_assembly(const struct ccd_options *options, struct pp_state *pp, const char *path, struct zc_buf *assembly, struct zc_diag *diag);
+static void front_end_options(const struct ccd_options *options, struct fe_options *fe);
 static void set_module_options(const struct ccd_options *options, struct ir_module *module);
 static int openmp_in_effect(const struct ccd_options *options);
 static int module_has_omp(const struct ir_module *module);
@@ -75,6 +77,7 @@ static int finish(struct ccd_options *options, struct zc_diag *diag, int status)
 static int write_text(const char *path, const struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_to_text(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, const char *object_path, struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_diag *diag);
+static int process_header_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_diag *diag);
 static int process_c_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static int process_assembly_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static int take_object(const struct ccd_options *options, const struct ccd_operand *operand, struct zc_obj *obj, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
@@ -143,8 +146,8 @@ ccd_run(
 		process_operand(options, &paths, operand, single_file, &link_objects, diag);
 	}
 
-	/* Links the objects when every operand went well; one failure means no output file. */
-	if (options->mode == CCD_MODE_LINK && diag->error_count == errors_before) {
+	/* Links the objects when every operand went well; one failure means no output file.  Headers alone make nothing to link. */
+	if (options->mode == CCD_MODE_LINK && diag->error_count == errors_before && only_headers(options) == 0) {
 		status = link_all(options, &paths, &link_objects, diag);
 		if (status != 0 && diag->error_count == errors_before)
 			zc_error(diag, NULL, "the link failed");
@@ -242,6 +245,8 @@ operand_language(
 		return CCD_LANG_C;
 	if (strcmp(suffix, ".i") == 0)
 		return CCD_LANG_PREPROCESSED;
+	if (strcmp(suffix, ".h") == 0)
+		return CCD_LANG_HEADER;
 	if (strcmp(suffix, ".s") == 0)
 		return CCD_LANG_ASM;
 	if (strcmp(suffix, ".S") == 0)
@@ -249,6 +254,25 @@ operand_language(
 
 	/* An object, an archive, a shared object, or any other name. */
 	return CCD_LANG_LINKER_INPUT;
+}
+
+/* Tells whether every file operand is a header, so that there is nothing to link: 1 or 0. */
+static int
+only_headers(
+	const struct ccd_options *options)
+{
+	const struct ccd_operand *operand;
+	size_t index;
+
+	/* One file of another kind is enough for a link. */
+	for (index = 0; index < options->operands.count; index++) {
+		operand = zc_vec_at(&options->operands, index);
+		if (operand->kind == CCD_OPERAND_FILE && operand_language(operand) != CCD_LANG_HEADER)
+			return 0;
+	}
+
+	/* Headers alone. */
+	return 1;
 }
 
 /* Takes one file operand through the stages the mode asks for; 0 or -1. */
@@ -272,6 +296,12 @@ process_operand(
 		if (options->mode != CCD_MODE_LINK)
 			zc_warning(diag, NULL, "%s: the file is unused because the link is not done", operand->text);
 		return 0;
+	}
+
+	/* A header is checked and makes no object. */
+	if (language == CCD_LANG_HEADER) {
+		status = process_header_operand(options, paths, operand, single_file, diag);
+		return status;
 	}
 
 	/* C source and preprocessed C source. */
@@ -312,6 +342,12 @@ open_preprocessor(
 	/* -ffreestanding tells the program that it runs without the C library. */
 	pp_options->freestanding = options->freestanding;
 
+	/* Trigraphs are replaced in ISO C as named before C23 (C23 removed them) and not in the GNU dialects, as gcc and clang do; -trigraphs, -ftrigraphs and -fno-trigraphs decide over that. */
+	if (options->trigraphs >= 0)
+		pp_options->no_trigraphs = (options->trigraphs == 0);
+	else
+		pp_options->no_trigraphs = (options->strict_ansi == 0 || options->standard >= PP_STD_C23);
+
 	/* ISO C as named (-std= with an ISO name, -ansi, or a utility other than cc) is the strict mode: the C library shows only the names of the revision asked for.  cc without -std= and -std=gnuNN are not strict, as the cc of other compilers.  A -U of the command line still cancels it. */
 	if (options->strict_ansi != 0) {
 		define = zc_vec_push(&pp_options->predefines);
@@ -332,9 +368,13 @@ open_preprocessor(
 	pp_options->has_source_epoch = options->has_source_epoch;
 	pp_options->source_epoch = options->source_epoch;
 
-	/* -undef leaves out the target's and the compiler's macros; -C keeps the comments only in the text -E writes, which no later stage reads. */
+	/* -undef leaves out the target's and the compiler's macros; -C, -CC, -dD, -dN, -dU and -dI change only the text -E writes, which no later stage reads. */
 	pp_options->no_system_predefines = options->no_system_predefines;
-	pp_options->keep_comments = (options->keep_comments != 0 && options->mode == CCD_MODE_PREPROCESS);
+	if (options->mode == CCD_MODE_PREPROCESS) {
+		pp_options->keep_comments = options->keep_comments;
+		pp_options->dump_directives = options->dump_directives;
+		pp_options->dump_includes = options->dump_includes;
+	}
 
 	/* Copies the -D and -U options in their order (the vectors are the preprocessor options' own). */
 	for (index = 0; index < options->defines.count; index++) {
@@ -434,6 +474,33 @@ module_has_omp(
 	return module->omp_runtime_used;
 }
 
+/* Sets the front end's options from the driver's: the language and the diagnostics. */
+static void
+front_end_options(
+	const struct ccd_options *options,
+	struct fe_options *fe)
+{
+	/* The language revision. */
+	fe_options_init(fe);
+	fe->standard = FE_STD_C89;
+	if (options->standard == PP_STD_C99)
+		fe->standard = FE_STD_C99;
+	if (options->standard == PP_STD_C11)
+		fe->standard = FE_STD_C11;
+	if (options->standard == PP_STD_C17)
+		fe->standard = FE_STD_C17;
+	if (options->standard == PP_STD_C23)
+		fe->standard = FE_STD_C23;
+
+	/* The extension diagnostics and the environment. */
+	fe->pedantic = options->pedantic;
+	fe->pedantic_errors = options->pedantic_errors;
+	fe->allow_bool = options->allow_bool;
+	fe->warn_all = options->warn_all;
+	fe->openmp = openmp_in_effect(options);
+	fe->freestanding = options->freestanding;
+}
+
 /* Fe + opt + lower + cg. */
 static int
 compile_to_assembly(
@@ -451,22 +518,7 @@ compile_to_assembly(
 	/* The front end follows the options' language and extension diagnostics. */
 	verbose_line(options, "cc1 %s", path);
 	errors_before = diag->error_count;
-	fe_options_init(&fe);
-	fe.standard = FE_STD_C89;
-	if (options->standard == PP_STD_C99)
-		fe.standard = FE_STD_C99;
-	if (options->standard == PP_STD_C11)
-		fe.standard = FE_STD_C11;
-	if (options->standard == PP_STD_C17)
-		fe.standard = FE_STD_C17;
-	if (options->standard == PP_STD_C23)
-		fe.standard = FE_STD_C23;
-	fe.pedantic = options->pedantic;
-	fe.pedantic_errors = options->pedantic_errors;
-	fe.allow_bool = options->allow_bool;
-	fe.warn_all = options->warn_all;
-	fe.openmp = openmp_in_effect(options);
-	fe.freestanding = options->freestanding;
+	front_end_options(options, &fe);
 
 	/* Translates the source into IR; the unit stops here when it had an error. */
 	ir_module_init(&module, zc_target_for_features(options->target, options->features), diag);
@@ -475,6 +527,12 @@ compile_to_assembly(
 	if (status != 0 || diag->error_count != errors_before) {
 		ir_module_free(&module);
 		return -1;
+	}
+
+	/* -fsyntax-only wants the diagnostics of the front end and no code. */
+	if (options->mode == CCD_MODE_SYNTAX) {
+		ir_module_free(&module);
+		return 0;
 	}
 
 	/* Moves every parallel region into a function of its own, when the unit has a region or a call of the OpenMP runtime, and checks the module again. */
@@ -884,7 +942,9 @@ preprocess_operand(
 	char *object_path;
 	char *file_name;
 	int status;
+	int write_status;
 	int with_rule;
+	int keep_output;
 
 	/* -o names the output when one operand makes one; otherwise the text goes to the standard output. */
 	output = "-";
@@ -906,6 +966,12 @@ preprocess_operand(
 	status = pp_write_text(pp, options->no_line_markers == 0, &text);
 	if (status != 0 || diag->error_count != errors_before)
 		status = -1;
+
+	/* After an error -E still writes what it read (or the macros of -dM) when the output is the standard output, as other compilers do; a file named by -o is not made, nor the rule. */
+	keep_output = 0;
+	if (status == 0 || (options->mode == CCD_MODE_PREPROCESS && strcmp(output, "-") == 0))
+		keep_output = 1;
+
 	/* The rule's target: the object named by the source, or under -S the output file named by -o. */
 	if (options->mode == CCD_MODE_ASSEMBLY && strcmp(output, "-") != 0)
 		object_path = zc_xstrdup(output);
@@ -915,33 +981,107 @@ preprocess_operand(
 		make_dependencies(options, pp, operand->text, object_path, &rule);
 
 	/* -dM writes the macros defined at the end in place of the text. */
-	if (status == 0 && options->dump_macros != 0) {
+	if (keep_output != 0 && options->dump_macros != 0) {
 		text.length = 0;
 		pp_write_macros(pp, &text);
 	}
 	pp_close(pp);
 	pp_options_free(&pp_options);
 
-	/* Writes the text, except for -M and -MM, whose rule takes its place. */
-	if (status == 0 && options->dependency_only == 0)
-		status = write_text(output, &text, diag);
+	/* Writes the text, except for -M and -MM, whose rule takes its place; a failed write fails the operand, and an earlier error still does. */
+	write_status = 0;
+	if (keep_output != 0 && options->dependency_only == 0)
+		write_status = write_text(output, &text, diag);
 
 	/* Writes the rule after the text: where -MF says, else to the output for -M and -MM, else next to the output or, without one, in the current directory. */
-	if (status == 0 && with_rule != 0) {
+	if (status == 0 && write_status == 0 && with_rule != 0) {
 		if (options->dependency_only != 0 && options->dependency_file == NULL)
 			file_name = zc_xstrdup(output);
 		else if (strcmp(output, "-") != 0)
 			file_name = dependency_file_name(options, output);
 		else
 			file_name = dependency_file_name(options, object_path);
-		status = write_text(file_name, &rule, diag);
+		write_status = write_text(file_name, &rule, diag);
 		free(file_name);
 	}
+	if (write_status != 0)
+		status = -1;
 	free(object_path);
 	zc_buf_free(&rule);
 	zc_buf_free(&text);
 
 	/* The result of the last stage. */
+	return status;
+}
+
+/* Checks a C header (-x c-header, .h) as C and writes the file other compilers would make their precompiled header in: empty, as this compiler has no precompiled headers; 0 or -1. */
+static int
+process_header_operand(
+	const struct ccd_options *options,
+	const struct ccd_target_paths *paths,
+	const struct ccd_operand *operand,
+	int single_file,
+	struct zc_diag *diag)
+{
+	struct pp_options pp_options;
+	struct pp_state *pp;
+	struct fe_options fe;
+	struct ir_module module;
+	struct zc_buf empty;
+	unsigned long errors_before;
+	char *object_path;
+	char *output;
+	size_t length;
+	int status;
+
+	/* -E writes the preprocessed text as for a C source. */
+	if (options->mode == CCD_MODE_PREPROCESS) {
+		status = preprocess_operand(options, paths, operand, CCD_LANG_HEADER, single_file, diag);
+		return status;
+	}
+
+	/* Opens the header; a failure was reported. */
+	errors_before = diag->error_count;
+	pp = open_preprocessor(options, paths, operand->text, CCD_LANG_HEADER, &pp_options, diag);
+	if (pp == NULL)
+		return -1;
+
+	/* Reads and checks it as a C unit, without code. */
+	verbose_line(options, "cc1 %s", operand->text);
+	front_end_options(options, &fe);
+	fe.no_codegen = 1;
+	fe.header = 1;
+	ir_module_init(&module, zc_target_for_features(options->target, options->features), diag);
+	set_module_options(options, &module);
+	status = fe_translate(&fe, pp, &module, diag);
+	ir_module_free(&module);
+	if (status != 0 || diag->error_count != errors_before)
+		status = -1;
+
+	/* The dependencies, for the file -o names or the object a C source would make, as other compilers do. */
+	if (status == 0 && options->dependencies != CCD_DEPS_NONE) {
+		object_path = output_name(options, operand->text, ".o", single_file);
+		status = write_dependencies(options, pp, operand->text, object_path, diag);
+		free(object_path);
+	}
+	pp_close(pp);
+	pp_options_free(&pp_options);
+	if (status != 0)
+		return -1;
+
+	/* The output: -o when it names this file's output alone (one source, and no link that -o names), else the header's own name with ".gch" after it. */
+	if (single_file != 0 && options->output != NULL && (options->mode != CCD_MODE_LINK || only_headers(options) != 0)) {
+		output = zc_xstrdup(options->output);
+	} else {
+		length = strlen(operand->text);
+		output = zc_xmalloc(length + sizeof(".gch"));
+		memcpy(output, operand->text, length);
+		memcpy(output + length, ".gch", sizeof(".gch"));
+	}
+	zc_buf_init(&empty);
+	status = write_text(output, &empty, diag);
+	zc_buf_free(&empty);
+	free(output);
 	return status;
 }
 
@@ -993,6 +1133,12 @@ process_c_operand(
 		return -1;
 	}
 
+	/* -fsyntax-only made no text and writes nothing. */
+	if (options->mode == CCD_MODE_SYNTAX) {
+		zc_buf_free(&assembly);
+		return 0;
+	}
+
 	/* -S stops at the assembly text. */
 	if (options->mode == CCD_MODE_ASSEMBLY) {
 		output = output_name(options, operand->text, ".s", single_file);
@@ -1041,6 +1187,12 @@ process_assembly_operand(
 		return 0;
 	}
 
+	/* -fsyntax-only has nothing to check in a plain .s. */
+	if (options->mode == CCD_MODE_SYNTAX && language == CCD_LANG_ASM) {
+		zc_warning(diag, NULL, "%s: the file is assembly: -fsyntax-only does nothing", operand->text);
+		return 0;
+	}
+
 	/* -E has nothing to do for a plain .s. */
 	if (options->mode == CCD_MODE_PREPROCESS && language == CCD_LANG_ASM) {
 		zc_warning(diag, NULL, "%s: the file is not preprocessed: -E does nothing", operand->text);
@@ -1064,6 +1216,12 @@ process_assembly_operand(
 		if (status != 0) {
 			zc_buf_free(&text);
 			return -1;
+		}
+
+		/* -fsyntax-only checks the directives of a .S and assembles nothing. */
+		if (options->mode == CCD_MODE_SYNTAX) {
+			zc_buf_free(&text);
+			return 0;
 		}
 	} else {
 		error = zc_file_read(operand->text, &text);
@@ -1240,6 +1398,8 @@ add_link_operands(
 			language = operand_language(operand);
 			if (language == CCD_LANG_LINKER_INPUT) {
 				add_path_input(inputs, operand->text);
+			} else if (language == CCD_LANG_HEADER) {
+				/* A header made no object. */
 			} else {
 				memory = zc_vec_at(link_objects, cursor);
 				cursor++;

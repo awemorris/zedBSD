@@ -432,6 +432,41 @@ test_parse_posix_options(void)
 	CHECK_I64(session.options.mode, CCD_MODE_ASSEMBLY);
 	session_stop(&session);
 
+	/* -fsyntax-only takes the place of -c and -S, before or after it; -E and -M take its place. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-fsyntax-only a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_SYNTAX);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-c -fsyntax-only -S a.c");
+	CHECK_I64(status, -1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-c -fsyntax-only a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_SYNTAX);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-fsyntax-only -S a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_SYNTAX);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-fsyntax-only -E a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_PREPROCESS);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-M -fsyntax-only a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.mode, CCD_MODE_PREPROCESS);
+	session_stop(&session);
+
+	/* Nothing is written to -o under -fsyntax-only, so it may come with several files, and -shared needs no name. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fsyntax-only -o x a.c b.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fsyntax-only -shared a.c");
+
 	/* -B and -G choose the kind of link; the last one wins. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-B static a.c");
@@ -665,6 +700,23 @@ test_parse_traditional(void)
 	CHECK_I64(session_operand(&session, 2)->language, CCD_LANG_BY_SUFFIX);
 	session_stop(&session);
 
+	/* c-header names a header; -x none goes back to the suffix, and a .h suffix is a header. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-x c-header a.h -x none b.h c.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 3);
+	CHECK_I64(session_operand(&session, 0)->language, CCD_LANG_HEADER);
+	CHECK_I64(session_operand(&session, 1)->language, CCD_LANG_BY_SUFFIX);
+	CHECK_I64(operand_language(session_operand(&session, 1)), CCD_LANG_HEADER);
+	CHECK_I64(operand_language(session_operand(&session, 2)), CCD_LANG_C);
+	CHECK_I64(only_headers(&session.options), 0);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-x c-header a.h b.h");
+	CHECK_I64(status, 0);
+	CHECK_I64(only_headers(&session.options), 1);
+	session_stop(&session);
+
 	/* The default of cc is C17; -std=c89 and -ansi alone, and the c89 utility, are C89.  cc alone is not strict; every ISO name and -ansi are. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "a.c");
@@ -808,6 +860,37 @@ test_parse_traditional(void)
 	/* The ABI options: equal to the target's ABI, they do nothing. */
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64d a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -mabi=lp64 --target arm64 a.c");
+}
+
+/* Checks the -f options that change the meaning of the program: taken only when the target already does what they ask. */
+static void
+test_meaning_options(void)
+{
+	/* What the target does differently is refused, by the last word of its group. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -funsigned-char a.c", "plain char is signed");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -fsigned-char a.c", "plain char is unsigned");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fsigned-char -funsigned-char a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fshort-wchar a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fshort-enums a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fpack-struct=1 a.c", "packed");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -funsigned-bitfields a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fsanitize=address a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -ftrapv a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fexec-charset=EBCDIC-US a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fwide-exec-charset=UTF-16 a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fpcc-struct-return a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target i386 -freg-struct-return a.c", "not supported");
+
+	/* What the target does already is taken, as are the words that undo a change. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -funsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -funsigned-char -fsigned-char a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fno-short-wchar -fno-short-enums -fno-pack-struct -fsigned-bitfields -fcommon -fno-common -fwrapv -fvisibility=hidden -fno-sanitize=address a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -ftrapv -fwrapv a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fexec-charset=utf-8 -finput-charset=UTF8 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -fwide-exec-charset=UTF-32LE a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target i386 -fpcc-struct-return a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fsanitize-recover=all a.c");
 }
 
 /* Checks the command lines that are refused. */
@@ -1819,6 +1902,27 @@ test_extra_options(void)
 	CHECK_I64(session.options.dump_macros, 1);
 	session_stop(&session);
 	expect_usage_error(CCD_UTILITY_CC, "-M -c a.c", "cannot be used together");
+
+	/* -CC and the letters of -d, the last of M, D, N and U counting, also as words of -Wp. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-E -CC -C -dM -dDI a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.keep_comments, 2);
+	CHECK_I64(session.options.dump_macros, 0);
+	CHECK_I64(session.options.dump_directives, PP_DUMP_DEFINES);
+	CHECK_I64(session.options.dump_includes, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-E -Wp,-CC,-dN,-dU,-dM a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.keep_comments, 2);
+	CHECK_I64(session.options.dump_macros, 1);
+	CHECK_I64(session.options.dump_directives, PP_DUMP_NONE);
+	CHECK_I64(session.options.dump_includes, 0);
+	session_stop(&session);
+	expect_usage_error(CCD_UTILITY_CC, "-E -dZ a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "-E -d a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "-E -Wp,-dZ a.c", "unknown option");
 
 	/* -Wp,-MD,FILE is -MD -MF FILE; -MMD likewise. */
 	session_start(&session, CCD_UTILITY_CC);
@@ -2936,6 +3040,56 @@ test_machine_pic_and_link(void)
 	session_stop(&session);
 }
 
+/* Checks that cc takes a C header: it is checked as C and an empty file stands for the precompiled header. */
+static void
+test_header_end_to_end(void)
+{
+	char command[PATH_MAX_TEST];
+	char path[PATH_MAX_TEST];
+	struct zc_buf output;
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_header_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* A header with static names nothing in it uses compiles under -Wall -Werror, and leaves an empty file next to it. */
+	write_file_in_run("w.h", "static int unused_function(void) { return 0; }\nstatic int unused_variable;\nint arr[];\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -Wall -Werror -x c-header -c w.h --sysroot /s -nostdinc 2> w.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/w.h.gch", run_directory);
+	read_binary(path, &output);
+	CHECK_U64(output.length, 0);
+	zc_buf_free(&output);
+
+	/* -o names the file. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -x c-header -c w.h -o o.gch --sysroot /s -nostdinc 2> w.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/o.gch", run_directory);
+	CHECK_I64(file_exists(path), 1);
+
+	/* A header with an error fails and leaves no file. */
+	write_file_in_run("bad.h", "int x = ;\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -x c-header -c bad.h --sysroot /s -nostdinc 2> bad.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(path, sizeof(path), "%s/bad.h.gch", run_directory);
+	CHECK_I64(file_exists(path), 0);
+
+	/* Headers alone make nothing to link. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -x c-header w.h --sysroot /s -nostdinc 2> w.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/a.out", run_directory);
+	CHECK_I64(file_exists(path), 0);
+}
+
 /* Checks that the macros of the features reach the preprocessed text and that the driver's tools take the options. */
 static void
 test_machine_end_to_end(void)
@@ -3335,6 +3489,22 @@ test_extra_options_end_to_end(void)
 	CHECK(plain.length > 0 && strstr((const char *)plain.data, "# ") == NULL);
 	zc_buf_free(&plain);
 
+	/* After an error -E still writes the text to the standard output, the lines after the error too, and fails; with -o it makes no file. */
+	write_file_in_run("extra/bad.c", "int before;\n#error stop\nint after;\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -P bad.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "int before;") != NULL);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "int after;") != NULL);
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -P bad.c -o bad.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(command, sizeof(command), "%s/bad.i", path);
+	CHECK_I64(file_exists(command), 0);
+
 	/* The standard input: -E reads it as C, -x c -c names the object after "-", and its rule lists no source. */
 	snprintf(command, sizeof(command), "cd '%s' && printf 'int si = X;\\n' | '%s/cc' --target x86_64 --sysroot /nonexistent -E -DX=7 - > out.txt 2> err.txt", path, host_bin);
 	status = run_command(command);
@@ -3385,6 +3555,17 @@ test_extra_options_end_to_end(void)
 	read_text(command, &plain);
 	CHECK(plain.length > 0 && strstr((const char *)plain.data, "int im = 5; /* c */") != NULL);
 	CHECK(plain.length > 0 && strstr((const char *)plain.data, "imtext") == NULL);
+	zc_buf_free(&plain);
+
+	/* -dD writes the #define and #undef lines with the text; -dI the #include lines; -CC keeps the comments of a #define. */
+	write_file_in_run("extra/dd.h", "int dh;\n");
+	write_file_in_run("extra/dd.c", "#include \"dd.h\"\n#define DD 3 /* d */\nint dd = DD;\n#undef DD\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -nostdinc -E -P -dDI -CC dd.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "#include \"dd.h\"\nint dh;\n#define DD 3 /* d */\nint dd = 3 /* d */;\n#undef DD\n") != NULL);
 	zc_buf_free(&plain);
 
 	/* A source with an error in an include makes no dependency file. */
@@ -3445,6 +3626,44 @@ test_extra_options_end_to_end(void)
 	read_text(command, &plain);
 	CHECK_I64((long)plain.length, 0);
 	zc_buf_free(&plain);
+
+	/* -fsyntax-only reports the errors of the language and writes no object, no assembly and no program, but still the rule of -MD. */
+	write_file_in_run("extra/sy.c", "#include \"h.h\"\nint sy(void) { return X; }\n");
+	write_file_in_run("extra/sb.c", "int sb(void) { return undeclared_name; }\n");
+	write_file_in_run("extra/se.S", "#error stop\n");
+	write_file_in_run("extra/ss.s", "\t.text\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -fsyntax-only sy.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/a.out", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -fsyntax-only -c -MD sy.c -o sub/sy.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/sub/sy.o", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "%s/sub/sy.d", path);
+	CHECK_I64(file_exists(command), 1);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -S -fsyntax-only sy.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/sy.s", path);
+	CHECK_I64(file_exists(command), 0);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -fsyntax-only sy.c sb.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(command, sizeof(command), "%s/err.txt", path);
+	read_text(command, &plain);
+	CHECK(strstr((const char *)plain.data, "undeclared_name") != NULL);
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -fsyntax-only se.S > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -fsyntax-only ss.s > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/ss.o", path);
+	CHECK_I64(file_exists(command), 0);
 }
 
 /* Checks the cc program: usage errors, the stages, the objects and executables it makes, and that it builds every C90 test. */
@@ -3923,6 +4142,7 @@ main(void)
 	test_parse_operand_order();
 	test_parse_traditional();
 	test_usage_errors();
+	test_meaning_options();
 	test_cpu_options();
 	test_c89_defaults();
 	test_std_c99_c17_accepted();
@@ -3943,6 +4163,7 @@ main(void)
 	test_atomic_lock_free_macros();
 	test_machine_pic_and_link();
 	test_machine_end_to_end();
+	test_header_end_to_end();
 	test_runtime_lowering_end_to_end();
 	test_overaligned_slots_end_to_end();
 	test_extra_options_end_to_end();

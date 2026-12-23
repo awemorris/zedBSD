@@ -10,6 +10,7 @@
  * options the tree's makefiles use, and operands in their order.
  */
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,7 +60,7 @@ enum flag_action {
 	FLAG_NO_LINE_MARKERS,
 	FLAG_NO_SYSTEM_PREDEFINES,
 	FLAG_KEEP_COMMENTS,
-	FLAG_DUMP_MACROS,
+	FLAG_KEEP_ALL_COMMENTS,
 	FLAG_EXPORT_DYNAMIC,
 	FLAG_OPENMP,
 	FLAG_NO_OPENMP,
@@ -67,8 +68,11 @@ enum flag_action {
 	FLAG_NO_INLINE,
 	FLAG_FREESTANDING,
 	FLAG_HOSTED,
+	FLAG_TRIGRAPHS,
+	FLAG_NO_TRIGRAPHS,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
+	FLAG_SYNTAX_ONLY,
 	FLAG_NO_DEBUG,
 	FLAG_ACCEPTED
 };
@@ -137,6 +141,33 @@ struct machine_word {
 };
 
 /*
+ * The -f options that change the meaning of the program or its ABI, grouped by
+ * what they choose. The target fixes each of these, so an option is taken only
+ * when it asks for what the target does.
+ */
+enum meaning_group {
+	MG_CHAR,
+	MG_SHORT_WCHAR,
+	MG_SHORT_ENUMS,
+	MG_PACK_STRUCT,
+	MG_UNSIGNED_BITFIELDS,
+	MG_LEADING_UNDERSCORE,
+	MG_STRUCT_RETURN,
+	MG_SINGLE_PRECISION_CONSTANT,
+	MG_TRAPV,
+	MG_SANITIZE,
+	MG_INSTRUMENT,
+	MG_PROFILE_ARCS,
+	MG_TEST_COVERAGE,
+	MG_PROFILE_GENERATE,
+	MG_PROFILE_INSTR_GENERATE,
+	MG_EXEC_CHARSET,
+	MG_WIDE_EXEC_CHARSET,
+	MG_INPUT_CHARSET,
+	MG_COUNT
+};
+
+/*
  * What the parser carries from one word to the next: the language -x
  * chose, whether "--" ended the options, the words that are only judged
  * once the whole command line is known (-no-pie needs -static; -mabi= and
@@ -148,10 +179,13 @@ struct parse_state {
 	int no_pie;
 	int fpic;			/* 1 after -fPIC or -fpic, 0 after the last -fno-pic or -fno-PIC or when none was given */
 	int shared_output;		/* 1 once -shared or -G was given */
+	int syntax_only;		/* 1 once -fsyntax-only was given: the mode it chooses is settled after the whole line, since -c and -S give way to it and it gives way to -E */
 	int in_default;			/* 1 while the platform's default flags are being read */
 	const struct zc_target *default_target;	/* the target those flags chose, or NULL */
 	struct zc_vec abis;		/* const char *, the values of -mabi= */
 	struct zc_vec machine;		/* struct machine_word, every other -m word in order */
+	int meaning[MG_COUNT];		/* per group: 0 when no word named it, else the value of the last word (1 or 2, see meaning_table) */
+	const char *meaning_word[MG_COUNT];	/* the last word that named the group */
 };
 
 /*
@@ -265,7 +299,7 @@ static const struct flag_entry flag_table[] = {
 	{ "-P", FLAG_NO_LINE_MARKERS },
 	{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 	{ "-C", FLAG_KEEP_COMMENTS },
-	{ "-dM", FLAG_DUMP_MACROS },
+	{ "-CC", FLAG_KEEP_ALL_COMMENTS },
 	{ "-rdynamic", FLAG_EXPORT_DYNAMIC },
 	{ "-fopenmp", FLAG_OPENMP },
 	{ "-fno-openmp", FLAG_NO_OPENMP },
@@ -273,8 +307,12 @@ static const struct flag_entry flag_table[] = {
 	{ "-fno-inline", FLAG_NO_INLINE },
 	{ "-ffreestanding", FLAG_FREESTANDING },
 	{ "-fhosted", FLAG_HOSTED },
+	{ "-trigraphs", FLAG_TRIGRAPHS },
+	{ "-ftrigraphs", FLAG_TRIGRAPHS },
+	{ "-fno-trigraphs", FLAG_NO_TRIGRAPHS },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
-	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS }
+	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS },
+	{ "-fsyntax-only", FLAG_SYNTAX_ONLY }
 };
 
 /*
@@ -314,6 +352,7 @@ static const struct value_entry value_table[] = {
 static int parse_word(struct ccd_options *options, struct parse_state *state, int argc, char **argv, int *index, struct zc_diag *diag);
 static int apply_flag(struct ccd_options *options, struct parse_state *state, enum flag_action action, struct zc_diag *diag);
 static int apply_value(struct ccd_options *options, struct parse_state *state, enum value_action action, const char *value, struct zc_diag *diag);
+static int apply_dump_letters(struct ccd_options *options, const char *word, struct zc_diag *diag);
 static int set_mode(struct ccd_options *options, enum ccd_mode mode, struct zc_diag *diag);
 static void add_dependency_target(struct ccd_options *options, const char *value, int quoted);
 static int parse_target(struct ccd_options *options, const char *value, struct zc_diag *diag);
@@ -342,6 +381,10 @@ static const char *skip_isa_version(const char *text);
 static int read_source_epoch(struct ccd_options *options);
 static int uses_target_files(const struct ccd_options *options);
 static int has_prefix(const char *word, const char *prefix);
+static int parse_meaning_word(struct parse_state *state, const char *word);
+static void check_meaning_words(const struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
+static int same_name_ignoring_case(const char *left, const char *right);
+static int charset_is_one_of(const char *word, const char *const *names, size_t count);
 
 static int option_argument(int argc, char **argv, int *index, const char *option, const char **value, struct zc_diag *diag);
 static int parse_standard(struct ccd_options *options, const char *value, struct zc_diag *diag);
@@ -373,6 +416,7 @@ ccd_options_init(
 	options->optimize = 1;
 	options->allow_bool = 1;
 	options->warn_unknown_pragmas = -1;
+	options->trigraphs = -1;
 	options->default_flags = ccd_default_machine_flags();
 
 	/* cc takes the place clang had, whose default is C17; c89 stays in C89. */
@@ -482,6 +526,10 @@ ccd_parse_options(
 	if (state.fpic != 0 || state.shared_output != 0)
 		options->shared_code = 1;
 
+	/* -fsyntax-only stops after the front end, in place of -c or -S; -E (and -M, -MM) still preprocess only, as other compilers do. */
+	if (state.syntax_only != 0 && options->mode != CCD_MODE_PREPROCESS)
+		options->mode = CCD_MODE_SYNTAX;
+
 	/* -no-pie is only meaningful for a static link, which can come later on the line. */
 	if (state.no_pie != 0 && options->link_kind != CCD_LINK_STATIC)
 		zc_error(diag, NULL, "-no-pie is not supported: a dynamic program is always position independent (use -static for a fixed address)");
@@ -494,6 +542,9 @@ ccd_parse_options(
 
 	/* The other -m words decide the features of the target of the whole line. */
 	apply_machine_words(options, &state, diag);
+
+	/* The -f words that ask for another meaning are judged against the target too. */
+	check_meaning_words(options, &state, diag);
 	zc_vec_free(&state.abis);
 	zc_vec_free(&state.machine);
 
@@ -591,8 +642,8 @@ ccd_finish_options(
 			zc_error(diag, NULL, "no input files");
 	}
 
-	/* One output name cannot stand for several outputs, and the old file would be overwritten. */
-	if (options->mode != CCD_MODE_LINK && options->output != NULL && file_count > 1)
+	/* One output name cannot stand for several outputs, and the old file would be overwritten; -fsyntax-only writes none. */
+	if (options->mode != CCD_MODE_LINK && options->mode != CCD_MODE_SYNTAX && options->output != NULL && file_count > 1)
 		zc_error(diag, NULL, "-o cannot be used with -c, -S or -E and more than one input file");
 
 	/* A shared object has no default name. */
@@ -773,6 +824,10 @@ parse_language(
 		*language = CCD_LANG_PREPROCESSED;
 		return 0;
 	}
+	if (strcmp(value, "c-header") == 0) {
+		*language = CCD_LANG_HEADER;
+		return 0;
+	}
 	if (strcmp(value, "none") == 0) {
 		*language = CCD_LANG_BY_SUFFIX;
 		return 0;
@@ -820,7 +875,7 @@ split_linker_words(
  *
  * Only the options the driver reads itself are taken: -MD and -MMD (a word
  * after them that is not an option names the dependency file, as -MF does),
- * -MF, -MT, -MQ and -MP, -undef, -C and -dM, -D, -U and -I with the argument
+ * -MF, -MT, -MQ and -MP, -undef, -C, -CC and -d, -D, -U and -I with the argument
  * attached or in the next word, and -imacros with the argument in the next
  * word.  Any other word is a usage error.  Returns 0, or -1 after
  * a usage error.
@@ -847,7 +902,7 @@ apply_preprocessor_list(
 		{ "-MP", FLAG_DEPENDENCIES_PHONY },
 		{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 		{ "-C", FLAG_KEEP_COMMENTS },
-		{ "-dM", FLAG_DUMP_MACROS }
+		{ "-CC", FLAG_KEEP_ALL_COMMENTS }
 	};
 	struct zc_vec words;
 	const char *start;
@@ -914,6 +969,14 @@ apply_preprocessor_list(
 		}
 		if (taken != 0)
 			continue;
+
+		/* -d and its letters. */
+		if (word[0] == '-' && word[1] == 'd') {
+			status = apply_dump_letters(options, word, diag);
+			if (status != 0)
+				result = -1;
+			continue;
+		}
 
 		/* -imacros, with its file in the next word. */
 		if (strcmp(word, "-imacros") == 0) {
@@ -999,7 +1062,11 @@ uses_target_files(
 	return 0;
 }
 
-/* Tells whether word is a -f or -W option that the driver takes and does nothing for: 1 or 0. */
+/*
+ * Tells whether word is a -f or -W option that the driver takes and does
+ * nothing for: 1 or 0. The -f options that change the meaning are seen first
+ * by parse_meaning_word.
+ */
 static int
 accepted_and_ignored(
 	const char *word)
@@ -1019,6 +1086,227 @@ accepted_and_ignored(
 
 	/* Any other word is not one that is accepted silently. */
 	return 0;
+}
+
+/* One spelling of a -f option that changes the meaning, the group it belongs to and the value it sets. */
+struct meaning_entry {
+	const char *text;
+	int prefix;			/* 1 when text is the start of the word (it ends with "="), 0 when it is the whole word */
+	enum meaning_group group;
+	int value;			/* 1 or 2; what each means is in check_meaning_words */
+};
+
+/* Every -f spelling that is judged against the target; the last word of a group wins. */
+static const struct meaning_entry meaning_table[] = {
+	{ "-fsigned-char", 0, MG_CHAR, 1 },
+	{ "-fno-unsigned-char", 0, MG_CHAR, 1 },
+	{ "-funsigned-char", 0, MG_CHAR, 2 },
+	{ "-fno-signed-char", 0, MG_CHAR, 2 },
+	{ "-fshort-wchar", 0, MG_SHORT_WCHAR, 1 },
+	{ "-fno-short-wchar", 0, MG_SHORT_WCHAR, 2 },
+	{ "-fshort-enums", 0, MG_SHORT_ENUMS, 1 },
+	{ "-fno-short-enums", 0, MG_SHORT_ENUMS, 2 },
+	{ "-fpack-struct", 0, MG_PACK_STRUCT, 1 },
+	{ "-fpack-struct=", 1, MG_PACK_STRUCT, 1 },
+	{ "-fno-pack-struct", 0, MG_PACK_STRUCT, 2 },
+	{ "-funsigned-bitfields", 0, MG_UNSIGNED_BITFIELDS, 1 },
+	{ "-fno-signed-bitfields", 0, MG_UNSIGNED_BITFIELDS, 1 },
+	{ "-fsigned-bitfields", 0, MG_UNSIGNED_BITFIELDS, 2 },
+	{ "-fno-unsigned-bitfields", 0, MG_UNSIGNED_BITFIELDS, 2 },
+	{ "-fleading-underscore", 0, MG_LEADING_UNDERSCORE, 1 },
+	{ "-fno-leading-underscore", 0, MG_LEADING_UNDERSCORE, 2 },
+	{ "-fpcc-struct-return", 0, MG_STRUCT_RETURN, 1 },
+	{ "-freg-struct-return", 0, MG_STRUCT_RETURN, 2 },
+	{ "-fsingle-precision-constant", 0, MG_SINGLE_PRECISION_CONSTANT, 1 },
+	{ "-fno-single-precision-constant", 0, MG_SINGLE_PRECISION_CONSTANT, 2 },
+	{ "-ftrapv", 0, MG_TRAPV, 1 },
+	{ "-fno-trapv", 0, MG_TRAPV, 2 },
+	{ "-fwrapv", 0, MG_TRAPV, 2 },
+	{ "-fsanitize=", 1, MG_SANITIZE, 1 },
+	{ "-finstrument-functions", 0, MG_INSTRUMENT, 1 },
+	{ "-finstrument-functions-after-inlining", 0, MG_INSTRUMENT, 1 },
+	{ "-fno-instrument-functions", 0, MG_INSTRUMENT, 2 },
+	{ "-fprofile-arcs", 0, MG_PROFILE_ARCS, 1 },
+	{ "-fno-profile-arcs", 0, MG_PROFILE_ARCS, 2 },
+	{ "-ftest-coverage", 0, MG_TEST_COVERAGE, 1 },
+	{ "-fno-test-coverage", 0, MG_TEST_COVERAGE, 2 },
+	{ "-fprofile-generate", 0, MG_PROFILE_GENERATE, 1 },
+	{ "-fprofile-generate=", 1, MG_PROFILE_GENERATE, 1 },
+	{ "-fno-profile-generate", 0, MG_PROFILE_GENERATE, 2 },
+	{ "-fprofile-instr-generate", 0, MG_PROFILE_INSTR_GENERATE, 1 },
+	{ "-fprofile-instr-generate=", 1, MG_PROFILE_INSTR_GENERATE, 1 },
+	{ "-fno-profile-instr-generate", 0, MG_PROFILE_INSTR_GENERATE, 2 },
+	{ "-fexec-charset=", 1, MG_EXEC_CHARSET, 1 },
+	{ "-fwide-exec-charset=", 1, MG_WIDE_EXEC_CHARSET, 1 },
+	{ "-finput-charset=", 1, MG_INPUT_CHARSET, 1 }
+};
+
+/* Records word when it is one of the -f options of meaning_table: 1, or 0 when it is not one. */
+static int
+parse_meaning_word(
+	struct parse_state *state,
+	const char *word)
+{
+	const struct meaning_entry *entry;
+	size_t index;
+	int comparison;
+	int matched;
+
+	/* The first row that fits wins; an exact row needs the whole word, a prefix row only its start. */
+	for (index = 0; index < ZC_COUNTOF(meaning_table); index++) {
+		entry = &meaning_table[index];
+		if (entry->prefix != 0) {
+			matched = has_prefix(word, entry->text);
+		} else {
+			comparison = strcmp(word, entry->text);
+			matched = comparison == 0;
+		}
+		if (matched == 0)
+			continue;
+		state->meaning[entry->group] = entry->value;
+		state->meaning_word[entry->group] = word;
+		return 1;
+	}
+
+	/* Any other word is not one of them. */
+	return 0;
+}
+
+/* Compares two names without regard to the case of letters: 1 when equal, 0 when not. */
+static int
+same_name_ignoring_case(
+	const char *left,
+	const char *right)
+{
+	while (*left != '\0' && *right != '\0') {
+		if (tolower((unsigned char)*left) != tolower((unsigned char)*right))
+			return 0;
+		left++;
+		right++;
+	}
+	return *left == *right;
+}
+
+/* Tells whether the value after the "=" of word is one of names, in any case: 1 or 0. */
+static int
+charset_is_one_of(
+	const char *word,
+	const char *const *names,
+	size_t count)
+{
+	const char *value;
+	size_t index;
+	int same;
+
+	value = strchr(word, '=');
+	if (value == NULL)
+		return 0;
+	value++;
+	for (index = 0; index < count; index++) {
+		same = same_name_ignoring_case(value, names[index]);
+		if (same != 0)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Refuses the -f words (the last of each group) that ask for something other
+ * than what the target of the command line does.
+ */
+static void
+check_meaning_words(
+	const struct ccd_options *options,
+	const struct parse_state *state,
+	struct zc_diag *diag)
+{
+	static const char *const utf8_names[] = { "UTF-8", "UTF8" };
+	static const char *const utf32_names[] = { "UTF-32", "UTF32", "UCS-4", "UCS4" };
+	const struct zc_target *target;
+	const char *word;
+	const char *wide_name;
+	int value;
+	int ok;
+
+	/* The target of the command line, or the one this tool runs on; with none, finish_options reports it. */
+	target = options->target;
+	if (target == NULL)
+		target = zc_target_default();
+	if (target == NULL)
+		return;
+
+	/* Plain char: 1 asks for signed, 2 for unsigned. */
+	word = state->meaning_word[MG_CHAR];
+	value = state->meaning[MG_CHAR];
+	if (value == 1 && target->char_is_signed == 0)
+		zc_error(diag, NULL, "`%s' is not supported: plain char is unsigned on %s", word, target->name);
+	if (value == 2 && target->char_is_signed != 0)
+		zc_error(diag, NULL, "`%s' is not supported: plain char is signed on %s", word, target->name);
+
+	/* The sizes and layouts the target fixes. */
+	if (state->meaning[MG_SHORT_WCHAR] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: wchar_t is 4 bytes", state->meaning_word[MG_SHORT_WCHAR]);
+	if (state->meaning[MG_SHORT_ENUMS] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: an enumeration has the size of int", state->meaning_word[MG_SHORT_ENUMS]);
+	if (state->meaning[MG_PACK_STRUCT] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: members keep their alignment (use __attribute__((packed)))", state->meaning_word[MG_PACK_STRUCT]);
+	if (state->meaning[MG_UNSIGNED_BITFIELDS] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: a plain int bit-field is signed", state->meaning_word[MG_UNSIGNED_BITFIELDS]);
+	if (state->meaning[MG_LEADING_UNDERSCORE] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: symbols have no leading underscore", state->meaning_word[MG_LEADING_UNDERSCORE]);
+
+	/* Structure return: only -fpcc-struct-return on i386 is what the target does. */
+	value = state->meaning[MG_STRUCT_RETURN];
+	if (value != 0) {
+		ok = 0;
+		if (target->arch == ZC_ARCH_I386 && value == 1)
+			ok = 1;
+		if (ok == 0)
+			zc_error(diag, NULL, "`%s' is not supported: structures are returned as the %s ABI says", state->meaning_word[MG_STRUCT_RETURN], target->name);
+	}
+	if (state->meaning[MG_SINGLE_PRECISION_CONSTANT] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: floating constants have type double", state->meaning_word[MG_SINGLE_PRECISION_CONSTANT]);
+
+	/* The options that ask for instrumented code. */
+	if (state->meaning[MG_TRAPV] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: the code is not instrumented", state->meaning_word[MG_TRAPV]);
+	if (state->meaning[MG_SANITIZE] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: the code is not instrumented", state->meaning_word[MG_SANITIZE]);
+	if (state->meaning[MG_INSTRUMENT] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: the code is not instrumented", state->meaning_word[MG_INSTRUMENT]);
+	if (state->meaning[MG_PROFILE_ARCS] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: the code is not instrumented", state->meaning_word[MG_PROFILE_ARCS]);
+	if (state->meaning[MG_TEST_COVERAGE] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: the code is not instrumented", state->meaning_word[MG_TEST_COVERAGE]);
+	if (state->meaning[MG_PROFILE_GENERATE] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: the code is not instrumented", state->meaning_word[MG_PROFILE_GENERATE]);
+	if (state->meaning[MG_PROFILE_INSTR_GENERATE] == 1)
+		zc_error(diag, NULL, "`%s' is not supported: the code is not instrumented", state->meaning_word[MG_PROFILE_INSTR_GENERATE]);
+
+	/* The character sets: the source and the execution set are UTF-8, wide strings are UTF-32 of the byte order of the target. */
+	word = state->meaning_word[MG_EXEC_CHARSET];
+	if (word != NULL) {
+		ok = charset_is_one_of(word, utf8_names, ZC_COUNTOF(utf8_names));
+		if (ok == 0)
+			zc_error(diag, NULL, "`%s' is not supported: the source and execution character sets are UTF-8", word);
+	}
+	word = state->meaning_word[MG_INPUT_CHARSET];
+	if (word != NULL) {
+		ok = charset_is_one_of(word, utf8_names, ZC_COUNTOF(utf8_names));
+		if (ok == 0)
+			zc_error(diag, NULL, "`%s' is not supported: the source and execution character sets are UTF-8", word);
+	}
+	word = state->meaning_word[MG_WIDE_EXEC_CHARSET];
+	if (word != NULL) {
+		wide_name = "UTF-32LE";
+		if (target->big_endian != 0)
+			wide_name = "UTF-32BE";
+		ok = charset_is_one_of(word, utf32_names, ZC_COUNTOF(utf32_names));
+		if (ok == 0)
+			ok = same_name_ignoring_case(strchr(word, '=') + 1, wide_name);
+		if (ok == 0)
+			zc_error(diag, NULL, "`%s' is not supported: wide strings are UTF-32", word);
+	}
 }
 
 /* Appends one operand in command-line order. */
@@ -1089,6 +1377,12 @@ parse_word(
 		}
 	}
 
+	/* -d: what -E writes of the macros and the includes, in letters. */
+	if (word[1] == 'd') {
+		status = apply_dump_letters(options, word, diag);
+		return status;
+	}
+
 	/* -O: the level is the rest of the word, or the next word when it is one level letter. */
 	if (word[1] == 'O') {
 		status = parse_optimize_word(options, argc, argv, index, diag);
@@ -1142,6 +1436,11 @@ parse_word(
 		return status;
 	}
 
+	/* The -f options that change the meaning are kept, judged against the target at the end. */
+	matched = parse_meaning_word(state, word);
+	if (matched != 0)
+		return 0;
+
 	/* The options that are accepted and do nothing: -f... and -W.... */
 	matched = accepted_and_ignored(word);
 	if (matched != 0)
@@ -1150,6 +1449,59 @@ parse_word(
 	/* Anything else is not an option of this utility. */
 	zc_error(diag, NULL, "unknown option `%s'", word);
 	return -1;
+}
+
+/*
+ * Reads the letters of -d, as cpp(1) does; 0, or -1 after a usage error.
+ *
+ * M, D, N and U choose what -E writes of the macros, the last of them
+ * counting; I adds the #include lines.  They may be given in one word
+ * (-dDI) or in several.
+ */
+static int
+apply_dump_letters(
+	struct ccd_options *options,
+	const char *word,
+	struct zc_diag *diag)
+{
+	const char *cursor;
+
+	/* -d alone names nothing to write. */
+	if (word[2] == '\0') {
+		zc_error(diag, NULL, "unknown option `%s'", word);
+		return -1;
+	}
+
+	/* Takes each letter in turn. */
+	for (cursor = word + 2; *cursor != '\0'; cursor++) {
+		switch (*cursor) {
+		case 'M':
+			options->dump_macros = 1;
+			options->dump_directives = PP_DUMP_NONE;
+			break;
+		case 'D':
+			options->dump_macros = 0;
+			options->dump_directives = PP_DUMP_DEFINES;
+			break;
+		case 'N':
+			options->dump_macros = 0;
+			options->dump_directives = PP_DUMP_NAMES;
+			break;
+		case 'U':
+			options->dump_macros = 0;
+			options->dump_directives = PP_DUMP_USED;
+			break;
+		case 'I':
+			options->dump_includes = 1;
+			break;
+		default:
+			zc_error(diag, NULL, "unknown option `%s'", word);
+			return -1;
+		}
+	}
+
+	/* Succeeded: the letters are recorded. */
+	return 0;
 }
 
 /* Carries out an option that stands alone; 0, or -1 after a usage error. */
@@ -1301,10 +1653,11 @@ apply_flag(
 		options->no_system_predefines = 1;
 		break;
 	case FLAG_KEEP_COMMENTS:
-		options->keep_comments = 1;
+		if (options->keep_comments == 0)
+			options->keep_comments = 1;
 		break;
-	case FLAG_DUMP_MACROS:
-		options->dump_macros = 1;
+	case FLAG_KEEP_ALL_COMMENTS:
+		options->keep_comments = 2;
 		break;
 	case FLAG_EXPORT_DYNAMIC:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, "--export-dynamic", CCD_LANG_BY_SUFFIX);
@@ -1327,11 +1680,20 @@ apply_flag(
 	case FLAG_HOSTED:
 		options->freestanding = 0;
 		break;
+	case FLAG_TRIGRAPHS:
+		options->trigraphs = 1;
+		break;
+	case FLAG_NO_TRIGRAPHS:
+		options->trigraphs = 0;
+		break;
 	case FLAG_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 1;
 		break;
 	case FLAG_NO_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 0;
+		break;
+	case FLAG_SYNTAX_ONLY:
+		state->syntax_only = 1;
 		break;
 	}
 
