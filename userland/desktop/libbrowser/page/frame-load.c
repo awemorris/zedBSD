@@ -194,6 +194,7 @@ static int frame_load_csp(struct dom_element *element, const char *url, int redi
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
+static void frame_load_unshown(const struct frame_load *load, int refusal);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
@@ -2423,6 +2424,49 @@ frame_load_drop_handover(
 	bind_session_drop_pending(element);
 }
 
+/*
+ * Tells the embedding document's console why an iframe shows no new document: its response is of a type that is not shown in a
+ * frame (refusal is ENOTSUP), or names no valid type.  Only the origin of its URL is told, not its path or query,
+ * which may be private.  An object needs no line, as it shows its fallback content.
+ */
+static void
+frame_load_unshown(
+	const struct frame_load *load,
+	int refusal)
+{
+	struct bind_window *parent;
+	struct wb_buffer origin;
+	struct wb_buffer line;
+	struct net_url url;
+	const char *type;
+	int error;
+
+	/* Only a window that is still there has a console. */
+	parent = load->element->node.document->view;
+	if (load->element->tag != DOM_TAG_IFRAME || parent == NULL || parent->detached)
+		return;
+
+	/* The type without its parameters. */
+	type = "unknown";
+	if (refusal == ENOTSUP)
+		type = wb_buffer_string(&load->response.content_type);
+
+	/* The line; one lost for want of memory changes nothing. */
+	wb_buffer_init(&origin);
+	wb_buffer_init(&line);
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(wb_buffer_string(&load->response.url), load->response.url.length, NULL, &url);
+	if (error == 0)
+		error = net_url_component(&url, NET_URL_ORIGIN, &origin);
+	if (error == 0)
+		error = wb_buffer_printf(&line, "An iframe loaded no document: one of type %.*s cannot be shown in it, and downloads are not supported yet: %s", (int)strcspn(type, "; \t"), type, wb_buffer_string(&origin));
+	if (error == 0)
+		bind_console(parent, BIND_CONSOLE_INFO, wb_buffer_string(&line));
+	net_url_release(&url);
+	wb_buffer_release(&origin);
+	wb_buffer_release(&line);
+}
+
 /* Publishes a verified supported parse before inline scripts and actual completion events. */
 static int
 frame_load_activate(
@@ -2626,6 +2670,7 @@ frame_load_activate(
 		if (error != 0) {
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
 			if (error == ENOTSUP || error == EINVAL) {
+				frame_load_unshown(load, error);
 				error = 0;
 				frame_load_drop_handover(load);
 			}
