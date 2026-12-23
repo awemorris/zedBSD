@@ -990,6 +990,8 @@ struct bind_key {
 	const char *key;
 	const char *code;
 	int repeat;
+	/* Whether an input method composes text in the element the key goes to. */
+	int composing;
 	unsigned modifiers;
 };
 
@@ -1324,8 +1326,24 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
 /* Events (event.c). */
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
-/* The input event of a text control the user edited, an InputEvent with its inputType and the text put in (NULL for none) (surface-event.c). */
-int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const char *input_type, const uint16_t *data, size_t length);
+/*
+ * An edit of the user's for bind_fire_input_event: beforeinput or input, its inputType, the text put in (UTF-16; NULL
+ * for none), whether an input method composes it, and whether a listener can cancel it (a beforeinput only).
+ */
+struct bind_input {
+	const char *type;
+	const char *input_type;
+	const uint16_t *data;
+	size_t length;
+	int composing;
+	int cancelable;
+};
+/* The events of a text control the user edits: beforeinput and input, textInput, and an input method's composition events (surface-event.c). */
+int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const struct bind_input *input, int *canceled);
+int bind_fire_text_event(struct bind_window *window, struct dom_node *target, const uint16_t *data, size_t length, int *canceled);
+int bind_fire_composition_event(struct bind_window *window, struct dom_node *target, const char *type, const uint16_t *data, size_t length);
+/* Whether an event the browser is about to fire at a node is left unmade, as nothing on its path or its window hears its type; it is counted all the same (event.c). */
+int bind_event_skip(struct bind_window *window, struct dom_node *target, const char *type);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);

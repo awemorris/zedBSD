@@ -113,6 +113,18 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_MARKER 12
 /* The box drawn behind an element in the top layer (a modal dialog, an open popover), over the rest of the page. */
 #define CSS_PSEUDO_ELEMENT_BACKDROP 13
+/* The thumb and the track of a slider (<input type=range>): their styles are the slider's box's, and other elements have neither. */
+#define CSS_PSEUDO_ELEMENT_SLIDER_THUMB 14
+#define CSS_PSEUDO_ELEMENT_SLIDER_TRACK 15
+/* The boxes inside a <progress> and a <meter>: the one around the bar, the bar, and the value in it (a meter's by how good it is). */
+#define CSS_PSEUDO_ELEMENT_PROGRESS_INNER 16
+#define CSS_PSEUDO_ELEMENT_PROGRESS_BAR 17
+#define CSS_PSEUDO_ELEMENT_PROGRESS_VALUE 18
+#define CSS_PSEUDO_ELEMENT_METER_INNER 19
+#define CSS_PSEUDO_ELEMENT_METER_BAR 20
+#define CSS_PSEUDO_ELEMENT_METER_OPTIMUM 21
+#define CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM 22
+#define CSS_PSEUDO_ELEMENT_METER_WORST 23
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -1709,6 +1721,9 @@ struct css_style {
 	/* -webkit-text-fill-color, the color glyphs are filled with when set (not set: currentcolor, the color). */
 	uint32_t text_fill_color;
 	int text_fill_set;
+	/* accent-color, what a checked checkbox or radio button and a slider's value are filled with when set (CSS_CURRENT_COLOR: the color; not set: auto, the control's own). */
+	uint32_t accent_color;
+	int accent_set;
 	int outline_style;
 	uint32_t outline_color;
 	float outline_offset;
@@ -1953,6 +1968,8 @@ struct css_style {
 	int text_transform;
 	int text_overflow;
 	int appearance;
+	/* Of a <progress>, a <meter> and the boxes inside them: whether the theme's look stands (the appearance is not none, and the page's sheets give the element no background and no border). */
+	int native_look;
 	int word_break;
 	int overflow_wrap;
 	int cursor;

@@ -85,7 +85,7 @@ struct as_lexer;			/* line tokenizer */
  */
 struct as_target_ops {
 	const struct zc_target *target;
-	const char *comment_chars;	/* "#" for x86_64 and riscv64, "//" also accepted for arm64 */
+	const char *comment_chars;	/* "#" for x86_64 and riscv64, "//" for arm64; as_strip_comment knows the others each accepts */
 	/* Parses and encodes one instruction line (mnemonic already read). Appends bytes and fixups. 0, or -1 after a diagnostic. */
 	int (*instruction)(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
 	/* Patches a fixup that resolved inside the object (same section, PC-relative), or checks range. 0 patched, 1 keep it as a relocation anyway (arm64 ADR_PREL_PG_HI21, riscv64 %pcrel_hi), or -1 after a diagnostic. */

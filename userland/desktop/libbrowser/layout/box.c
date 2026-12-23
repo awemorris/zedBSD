@@ -95,6 +95,9 @@ static int box_details_summary(struct layout_tree *tree, struct dom_element *ele
 static int box_details_content(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct layout_box *made);
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_range_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
+static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
 static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
@@ -2589,6 +2592,7 @@ box_build_element(
 	int listable;
 	int skips;
 	struct css_style *own;
+	const struct css_style *thumb_parent;
 	const struct img_bitmap *image;
 	int64_t started;
 	float unused_density;
@@ -2756,6 +2760,21 @@ box_build_element(
 			if (error != 0)
 				goto done;
 		}
+
+		/* A slider's track and thumb that rules name have boxes of their own, which its size needs. */
+		if (style->pseudo_elements != 0) {
+			error = box_range_part(tree, css, element, style, style, box, CSS_PSEUDO_ELEMENT_SLIDER_TRACK, &box->range_track);
+			if (error != 0)
+				goto done;
+
+			/* The thumb is the track's child: it inherits from the track when rules name one, and from the slider when none do. */
+			thumb_parent = style;
+			if (box->range_track != NULL)
+				thumb_parent = box->range_track->style;
+			error = box_range_part(tree, css, element, style, thumb_parent, box, CSS_PSEUDO_ELEMENT_SLIDER_THUMB, &box->range_thumb);
+			if (error != 0)
+				goto done;
+		}
 		error = layout_control_measure(tree, box);
 		if (error != 0)
 			goto done;
@@ -2857,6 +2876,11 @@ box_build_element(
 				break;
 			}
 		}
+		if (error != 0)
+			goto done;
+	} else if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
+		/* A progress bar or a meter has the boxes of its bar in place of its children's, which are for a browser without it. */
+		error = box_build_gauge(tree, css, element, box);
 		if (error != 0)
 			goto done;
 	} else if (!is_bare) {
@@ -3002,6 +3026,217 @@ box_first_line(
 	}
 	free(style);
 	return error;
+}
+
+/*
+ * Builds the boxes inside a progress bar's or a meter's box: one around the bar, the bar, and the value in it, as long
+ * as the value's share of the bar.  They are boxes of the tree, which the layout and the painting take as any other.  A
+ * progress bar with the theme's look has none: the painting draws it.
+ */
+static int
+box_build_gauge(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	struct layout_box *box)
+{
+	/* The pseudo-element of a meter's value, by how good it is (DOM_METER_*). */
+	static const int values[3] = {
+		CSS_PSEUDO_ELEMENT_METER_OPTIMUM, CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM, CSS_PSEUDO_ELEMENT_METER_WORST
+	};
+	struct layout_box *inner;
+	struct layout_box *bar;
+	struct layout_box *value;
+	int outer_pseudo;
+	int bar_pseudo;
+	int value_pseudo;
+	int range;
+	int error;
+
+	/* A progress bar with the theme's look has no boxes: the painting draws it. */
+	if (element->tag == DOM_TAG_PROGRESS && box->style->native_look)
+		return 0;
+
+	/* Picks the pseudo-elements: a progress bar's, or a meter's with the value its range calls for. */
+	if (element->tag == DOM_TAG_PROGRESS) {
+		outer_pseudo = CSS_PSEUDO_ELEMENT_PROGRESS_INNER;
+		bar_pseudo = CSS_PSEUDO_ELEMENT_PROGRESS_BAR;
+		value_pseudo = CSS_PSEUDO_ELEMENT_PROGRESS_VALUE;
+	} else {
+		(void)dom_meter_position(element, &range);
+		outer_pseudo = CSS_PSEUDO_ELEMENT_METER_INNER;
+		bar_pseudo = CSS_PSEUDO_ELEMENT_METER_BAR;
+		value_pseudo = values[range];
+	}
+
+	/* Builds the box around the bar. */
+	bar = NULL;
+	error = box_gauge_part(tree, css, element, box, outer_pseudo, &inner);
+	if (error != 0)
+		return error;
+
+	/* Rules may take it out, and the bar and the value with it. */
+	if (inner == NULL)
+		return 0;
+
+	/* Builds the bar in it. */
+	error = box_gauge_part(tree, css, element, inner, bar_pseudo, &bar);
+	if (error != 0)
+		return error;
+
+	/* Builds the value in the bar, when the rules keep the bar, and gives the bar the fix-ups any block needs. */
+	if (bar != NULL) {
+		error = box_gauge_part(tree, css, element, bar, value_pseudo, &value);
+		if (error != 0)
+			return error;
+		error = box_fix_children(tree, bar);
+		if (error != 0)
+			return error;
+	}
+
+	/* Gives the box around the bar the same fix-ups, after what is in it. */
+	error = box_fix_children(tree, inner);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the boxes are under the bar's or meter's box. */
+	return 0;
+}
+
+/*
+ * Makes the box of a pseudo-element inside a progress bar or a meter under the box it inherits from, in *out (NULL when
+ * the rules take it out).
+ */
+static int
+box_gauge_part(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	struct layout_box *parent,
+	int pseudo,
+	struct layout_box **out)
+{
+	struct css_style *style;
+	struct layout_box *part;
+	int out_of_flow;
+	int floating;
+	int in_flow;
+	int atomic;
+	int writable;
+	int kind;
+	int error;
+
+	/* Allocates room for the style. */
+	*out = NULL;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+
+	/* Computes its style, inherited from the box it is in. */
+	error = css_engine_compute_pseudo(css, element, pseudo, parent->style, style);
+	if (error != 0) {
+		free(style);
+		return error;
+	}
+
+	/* One the rules take out has no box, nor what is in it. */
+	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_CONTENTS) {
+		free(style);
+		return 0;
+	}
+
+	/* Notes whether it is taken out of the flow of its parent. */
+	out_of_flow = 0;
+	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		out_of_flow = 1;
+
+	/* One out of the flow does not float. */
+	floating = CSS_FLOAT_NONE;
+	if (!out_of_flow)
+		floating = style->float_side;
+
+	/* Notes whether it stands in its parent's flow, and whether it does as one inline thing. */
+	in_flow = 0;
+	if (!out_of_flow && floating == CSS_FLOAT_NONE)
+		in_flow = 1;
+	atomic = 0;
+	if (in_flow &&
+	    (style->display == CSS_DISPLAY_INLINE_BLOCK ||
+	     style->display == CSS_DISPLAY_INLINE_FLEX ||
+	     style->display == CSS_DISPLAY_INLINE_GRID))
+		atomic = 1;
+
+	/* An inline one in the flow is an inline box, any other a block. */
+	kind = LAYOUT_BLOCK;
+	if (style->display == CSS_DISPLAY_INLINE && in_flow)
+		kind = LAYOUT_INLINE;
+
+	/* Makes the box, as an element's of its style would be made. */
+	writable = box_writable(style, NULL, parent, 0, out_of_flow, floating, atomic);
+	part = box_new(tree, kind, NULL, style, writable);
+	free(style);
+	if (part == NULL)
+		return ENOMEM;
+	part->pseudo = pseudo;
+	part->out_of_flow = out_of_flow;
+	part->floating = floating;
+	part->atomic = atomic;
+	box_append(parent, part);
+	*out = part;
+
+	/* Succeeded: the part is under its parent. */
+	return 0;
+}
+
+/*
+ * Makes the box of a slider's track or thumb some rule names (pseudo), in *out: it inherits from parent (the slider's
+ * style, or for a thumb the track's), hangs from the slider's box and is in no list of children, as the slider's painting
+ * draws it where the value puts it.
+ */
+static int
+box_range_part(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *style,
+	const struct css_style *parent,
+	struct layout_box *box,
+	int pseudo,
+	const struct layout_box **out)
+{
+	struct css_style *own;
+	struct layout_box *part;
+	int error;
+
+	/* Only one some rule names (the cascade marks a slider's alone). */
+	if ((style->pseudo_elements & (1 << pseudo)) == 0)
+		return 0;
+
+	/* Its style, inherited from its parent's. */
+	own = malloc(sizeof(*own));
+	if (own == NULL)
+		return ENOMEM;
+	error = css_engine_compute_pseudo(css, element, pseudo, parent, own);
+	if (error != 0) {
+		free(own);
+		return error;
+	}
+
+	/* Both are blocks, unless the rules take them out. */
+	if (own->display != CSS_DISPLAY_NONE)
+		own->display = CSS_DISPLAY_BLOCK;
+
+	/* Its box, with the images its style names. */
+	part = box_new(tree, LAYOUT_BLOCK, &element->node, own, LAYOUT_WRITABLE_NO);
+	free(own);
+	if (part == NULL)
+		return ENOMEM;
+	part->pseudo = pseudo;
+	part->parent = box;
+	*out = part;
+
+	/* Succeeded: the slider's box has the part. */
+	return 0;
 }
 
 /* Tells whether a UTF-16 unit is punctuation that belongs to a first letter (quotes and brackets). */
@@ -5003,6 +5238,8 @@ box_styles_paint_same(
 	if (style->text_fill_color != with->text_fill_color || style->text_fill_set != with->text_fill_set ||
 	    style->text_stroke_color != with->text_stroke_color || style->text_stroke_set != with->text_stroke_set)
 		return 0;
+	if (style->accent_color != with->accent_color || style->accent_set != with->accent_set)
+		return 0;
 	if (style->text_shadow_count != with->text_shadow_count || memcmp(style->text_shadows, with->text_shadows, sizeof(style->text_shadows)) != 0)
 		return 0;
 
@@ -5065,6 +5302,8 @@ box_patch_colors(
 	style->text_fill_set = from->text_fill_set;
 	style->text_stroke_color = from->text_stroke_color;
 	style->text_stroke_set = from->text_stroke_set;
+	style->accent_color = from->accent_color;
+	style->accent_set = from->accent_set;
 	memcpy(style->text_shadows, from->text_shadows, sizeof(style->text_shadows));
 	style->text_shadow_count = from->text_shadow_count;
 

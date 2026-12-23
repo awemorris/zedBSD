@@ -178,6 +178,28 @@ fe_const_int(
 }
 
 /*
+ * Evaluates an integral constant expression and keeps the whole value.
+ */
+int
+fe_const_integer(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	const char *what,
+	struct fe_const *constant)
+{
+	struct fe_expr *typed;
+	int status;
+
+	/* Folds the expression; an error has been reported already. */
+	status = integral_constant(ctx, expr, what, constant, &typed);
+	if (status == 0)
+		return 0;
+
+	/* Succeeded: the constant, at its full width. */
+	return 1;
+}
+
+/*
  * Evaluates the condition of an integral constant expression and tells whether it is not zero, at any width.
  *
  * Returns 1 with *is_true 0 or 1, or 0 after an error has been reported.  Unlike fe_const_int it accepts a 128-bit value that 64
