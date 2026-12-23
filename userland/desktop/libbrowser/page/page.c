@@ -51,6 +51,9 @@
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
 
+/* The longest the animations' clock stays at a frame's time (milliseconds, two frames): past it, the frames stopped. */
+#define PAGE_ANIMATION_FRAME	32.0
+
 /* How deep the trees of shadow roots inside one another are followed when a subtree leaves the document. */
 #define PAGE_SHADOW_DEPTH_MAX	64U
 
@@ -4262,6 +4265,23 @@ page_animation_catch_up(
 }
 
 /*
+ * The time of the animations' clock in milliseconds, which the document's timeline and a script's animations read: the last frame's
+ * update of the animations.  When no frame has come for longer than a frame (none was asked for), the animations are brought to the
+ * page's time first, so that a task reads the time it runs at and not that of a frame long gone.
+ */
+double
+page_animation_time(
+	void *context)
+{
+	struct page *page;
+
+	page = context;
+	if (page->now - page->motion_time > PAGE_ANIMATION_FRAME)
+		page_animation_catch_up(page);
+	return page->motion_time;
+}
+
+/*
  * The last change of a property the prelude moves (by its CSS name) of an element of the page's document that the page's styles saw
  * (page_script_changes): 1 with its number, the seconds its transition has run (0 until its first frame) and the value before it; 0
  * when none is kept, and for a property the page's motions move (its styles have the transition's value); -1 when the page does not
@@ -4372,9 +4392,6 @@ page_script_animation(
 		css_sheet_destroy(sheet);
 		return error == ENOMEM ? error : 0;
 	}
-	/* A running one's current time is the script's, at the page's time: the animations are brought to that time first. */
-	if (state == 1)
-		page_animation_catch_up(page);
 	error = css_motions_scripted_set(page->motions, element, id, sheet, timing, easing, current, state == 1);
 	if (error != 0)
 		return error;

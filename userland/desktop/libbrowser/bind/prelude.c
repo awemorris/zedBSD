@@ -160,6 +160,7 @@ static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_val
 static int prelude_animation_tick(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_animation_catch_up(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_timeline_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -4491,6 +4492,28 @@ prelude_animation_catch_up(
 	return 0;
 }
 
+/* timelineTime(): the time of the document's timeline (milliseconds of the window's clock), which stands still between frames. */
+static int
+prelude_timeline_time(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	if (!window->detached && window->host.animation_time != NULL)
+		*result = vm_value_number(window->host.animation_time(window->host.context));
+	else
+		*result = vm_value_number(bind_window_current_time(window));
+	return 0;
+}
+
 /* Fills what a media query of the window is tested against. */
 void
 bind_window_media_env(
@@ -8114,6 +8137,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "animationCatchUp", 0, prelude_animation_catch_up, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "animationCatchUp", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "timelineTime", 0, prelude_timeline_time, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "timelineTime", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionLive", 1, prelude_set_transition_live, NULL, &function);
 	if (status == 0)
