@@ -806,6 +806,7 @@ c23_SRCS := \
 	driver/ccd_target.c
 
 cpp_SRCS := \
+	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
 	lib/zc_elfw.c \

@@ -33,8 +33,8 @@ The `c17` program is the POSIX utility of that name; the others for later and
 earlier revisions are conveniences with the same shape. The six driver
 programs differ only in their `main`, which names the defaults to apply
 (`driver/ccd_c89.c` and its siblings). An argument `@file` of a driver
-program, and of `ar`, is replaced by the arguments written in the file, by
-the rules of GCC's response files; `cpp`, `as` and `ld` take no such
+program, and of `cpp` and `ar`, is replaced by the arguments written in the
+file, by the rules of GCC's response files; `as` and `ld` take no such
 arguments. When the file cannot be opened the argument stays an operand, and an
 operand that names no file is an error even in a command that would not use it
 (`cc -c @missing`), so that a build notices a response file that was not made.
