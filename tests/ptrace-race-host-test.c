@@ -17,6 +17,10 @@
  * are host threads that hand one turn to each other, so nothing runs at the
  * same time and every order is the one the case asks for.
  *
+ * A detach only marks the threads: each takes back its stepping and debug
+ * points itself, so the stubs of the two settings let a thread set its own
+ * after others left the stop, and fail when another thread takes them back.
+ *
  * The lock stubs keep who holds what: a lock is taken once and released by its
  * holder, nobody sleeps or gives the turn away with one held, and the fields
  * that an exec, an attach and a request decide on change only while the traced
@@ -173,6 +177,13 @@ static int kill_pending;
 /* What each thread's task was told: its stepping, and its debug points. */
 static int task_step[2];
 static unsigned task_points[2];
+
+/* The request a debugger is in, and how the test woke a thread itself. */
+static int requesting;
+static int early_wake;
+
+/* Set while a wake by the kernel must find the thread already marked. */
+static int marks_before_wake;
 static void (*step_hook)(void);
 static void (*copy_hook)(void);
 static void (*exec_hook)(int stage);
@@ -188,11 +199,15 @@ touch_target(void)
 	return 0;
 }
 
-/* Names the thread of a task, which must not be the exiting one's. */
+/*
+ * Names the thread of a task, which must not be the exiting one's.  A thread
+ * may set its own also after the others have left the stop.
+ */
 static unsigned
 touch_task(hal_task_t task)
 {
-	(void)touch_target();
+	if (self == NULL || task != (hal_task_t)self->task)
+		(void)touch_target();
 	CHECK(task == (hal_task_t)&target_threads[0] ||
 	    task == (hal_task_t)&target_threads[1]);
 	return task == (hal_task_t)&target_threads[1];
@@ -211,6 +226,9 @@ int signal_kill_pending_locked(const struct thread *t) { (void)t; return kill_pe
 void
 sched_wakeup(struct thread *thread)
 {
+	/* A thread the kernel wakes after a detach finds its mark set. */
+	if (marks_before_wake != 0 && early_wake == 0)
+		CHECK(thread->trace_withdraw == 1U);
 	if (thread->state == THREAD_SLEEPING)
 		thread->state = THREAD_RUNNABLE;
 }
@@ -311,15 +329,26 @@ int vmspace_user_range_valid(uintptr_t address, size_t size)
 { (void)address; (void)size; return 1; }
 int hal_task_set_user_gpregs(hal_task_t task, const struct hal_gpregs *regs)
 { (void)regs; (void)touch_task(task); return 0; }
-int hal_task_set_debug_points(hal_task_t task,
+int
+hal_task_set_debug_points(hal_task_t task,
     const struct hal_debug_point *points, unsigned count)
-{ (void)points; task_points[touch_task(task)] = count; return 0; }
+{
+	/* Only a thread takes its own points back. */
+	if (points == NULL)
+		CHECK(task == (hal_task_t)self->task);
+	task_points[touch_task(task)] = count;
+	return 0;
+}
 
 int
 hal_task_set_single_step(hal_task_t task, int enable)
 {
 	if (step_hook != NULL)
 		step_hook();
+
+	/* Only a continue may take another thread's step back. */
+	if (!enable && task != (hal_task_t)self->task)
+		CHECK(requesting == PT_CONTINUE);
 	task_step[touch_task(task)] = enable;
 	return 0;
 }
@@ -442,6 +471,9 @@ world_init(const struct ucred *debugger_cred)
 	step_hook = NULL;
 	exec_hook = NULL;
 	lock_hook = NULL;
+	requesting = 0;
+	early_wake = 0;
+	marks_before_wake = 0;
 	held_count = 0;
 	guarded_read(guarded);
 	self = &debugger_thread;
@@ -451,8 +483,22 @@ static int
 request(int number, void *address, int data)
 {
 	intptr_t result;
+	int before;
+	int error;
 
-	return kern_ptrace(number, target.pid, (uintptr_t)address, data, &result);
+	before = requesting;
+	requesting = number;
+	error = kern_ptrace(number, target.pid, (uintptr_t)address, data, &result);
+	requesting = before;
+	return error;
+}
+
+/* Reports whether both of the stopped threads are marked to take back. */
+static int
+both_marked(void)
+{
+	return target_threads[0].trace_withdraw == 1U &&
+	    target_threads[1].trace_withdraw == 1U;
 }
 
 /* An attach, or a sibling's PT_TRACE_ME, at one stage of an exec. */
@@ -644,7 +690,9 @@ wake_target_early(void)
 	int index;
 
 	for (index = 0; index < 4; index++) {
+		early_wake = 1;
 		sched_wakeup(&target_threads[index & 1]);
+		early_wake = 0;
 		if ((index & 1) != 0)
 			run_target();
 	}
@@ -742,8 +790,8 @@ detach_target(void)
 }
 
 /*
- * A detach takes back the stepping and the debug points of every thread, also
- * what a request that began before it sets after it.
+ * A detach marks every thread, also for what a request that began before it
+ * sets after it, and each takes its own back as it leaves the stop.
  */
 static void
 test_detach(void)
@@ -772,9 +820,14 @@ test_detach(void)
 		task_step[1] = 1;
 		if (attach_again)
 			lock_hook = attach_second;
+		marks_before_wake = 1;
 		CHECK(request(PT_DETACH, NULL, 0) == 0);
-		CHECK(task_step[0] == 0 && task_step[1] == 0);
-		CHECK(task_points[1] == 0);
+		marks_before_wake = 0;
+
+		/* Both are marked, and the hardware has not been told yet. */
+		CHECK(both_marked());
+		CHECK(task_step[0] == 1 && task_step[1] == 1);
+		CHECK(task_points[1] == 1);
 		CHECK((int)target.traced == attach_again);
 
 		/* The pending SIGSTOP left is that of the attach that holds. */
@@ -782,22 +835,28 @@ test_detach(void)
 		CHECK(target.signal_pending == target.signal_unqueued_pending);
 		CHECK((int)target.trace_attach_stop == attach_again);
 		finish_target(host_threads);
+		CHECK(task_step[0] == 0 && task_step[1] == 0);
+		CHECK(task_points[1] == 0);
 
 		start_target(attach_again ? "step, detach, attach" :
 		    "step, detach", host_threads);
 		step_hook = detach_target;
 		CHECK(request(PT_STEP, NULL, 0) == 0);
-		CHECK(task_step[0] == 0 && task_step[1] == 0);
+		CHECK(both_marked());
+		CHECK(task_step[0] + task_step[1] == 1);
 		CHECK((int)target.traced == attach_again);
 		finish_target(host_threads);
+		CHECK(task_step[0] == 0 && task_step[1] == 0);
 
 		start_target(attach_again ? "points, detach, attach" :
 		    "points, detach", host_threads);
 		copy_hook = detach_target;
 		CHECK(request(PT_SET_DEBUG_POINTS, &points, 0) == 0);
-		CHECK(task_points[0] == 0 && task_points[1] == 0);
+		CHECK(both_marked());
+		CHECK(task_points[1] == 1);
 		CHECK((int)target.traced == attach_again);
 		finish_target(host_threads);
+		CHECK(task_points[0] == 0 && task_points[1] == 0);
 	}
 }
 

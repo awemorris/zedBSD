@@ -242,8 +242,9 @@ struct process {
 	 * request passes over it, and any other thread stays, with its task.
 	 *
 	 * trace_detached is set by a detach, under lock, for the request that
-	 * brings the count to zero: it withdraws the stepping and the debug
-	 * points of every thread before it lets them move.
+	 * brings the count to zero: it marks every thread to take back the
+	 * stepping and the debug points set on it before it returns to user
+	 * mode.
 	 */
 	unsigned trace_requests;
 	unsigned trace_detached;
@@ -549,6 +550,15 @@ process_trace_request_begin(
 void
 process_trace_request_end(
 	struct process *process);
+
+/*
+ * Takes back the stepping and the debug points of the calling thread when a
+ * tracer has let its process go, and drops a pending SIGTRAP that they made.
+ * Returns 1 when something was to be taken back and 0 otherwise.  The caller
+ * holds no lock.
+ */
+int
+process_trace_withdraw_current(void);
 
 /*
  * Stops the calling process for its tracer and reports why.  Returns the

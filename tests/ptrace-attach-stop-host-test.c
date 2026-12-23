@@ -19,6 +19,11 @@
  * it, and that every other SIGSTOP (one sent by kill or sigqueue, before the
  * attach or after the tracer is gone, and that of the next tracer) still does.
  *
+ * It also checks what the signal code does once a tracer has let go: the
+ * return to user mode takes back the stepping and debug points of a marked
+ * thread, and a SIGTRAP of a step or a watched point never ends the process,
+ * at whatever point of the delivery the tracer ends.
+ *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
  * printf and abort.  What the two sources name and these paths never call is
@@ -70,14 +75,49 @@ static void (*lock_hook)(void);
 static unsigned stops;
 static unsigned untraced_stops;
 
+/* How often a step and the debug points were taken back, and the IRQ state. */
+static unsigned steps_taken_back;
+static unsigned points_taken_back;
+static int irq_on;
+
 struct thread *thread_current(void) { return current_thread; }
 void sched_interrupt(struct thread *thread) { (void)thread; }
 void waitq_wake_all(struct wait_queue *queue) { (void)queue; }
-int hal_task_set_single_step(hal_task_t task, int enable)
-{ (void)task; (void)enable; return 0; }
-int hal_task_set_debug_points(hal_task_t task,
+int
+hal_task_set_single_step(hal_task_t task, int enable)
+{
+	CHECK(task == (hal_task_t)&target_thread);
+	if (!enable)
+		steps_taken_back++;
+	return 0;
+}
+
+int
+hal_task_set_debug_points(hal_task_t task,
     const struct hal_debug_point *points, unsigned count)
-{ (void)task; (void)points; (void)count; return 0; }
+{
+	CHECK(task == (hal_task_t)&target_thread);
+	if (points == NULL && count == 0)
+		points_taken_back++;
+	return 0;
+}
+
+/* What the return to user mode calls around its work. */
+bool
+hal_irq_disable(void)
+{
+	bool was;
+
+	was = irq_on != 0;
+	irq_on = 0;
+	return was;
+}
+
+void hal_irq_enable(void) { irq_on = 1; }
+void sched_accounting_kernel_enter(void) { }
+void sched_accounting_kernel_leave(void) { }
+void sched_preempt_point(void) { }
+void kern_freeze_user_return(void) { }
 int cred_may_trace(const struct ucred *tracer, const struct ucred *subject,
     unsigned set_id)
 { (void)tracer; (void)subject; (void)set_id; return 1; }
@@ -167,6 +207,9 @@ world_init(void)
 	held = 0;
 	stops = 0;
 	untraced_stops = 0;
+	steps_taken_back = 0;
+	points_taken_back = 0;
+	irq_on = 0;
 }
 
 /* Attaches as ptrace(PT_ATTACH) does. */
@@ -356,9 +399,67 @@ test_sent_before(void)
 	CHECK(target.signal_info[SIGSTOP].code == 0);
 }
 
+/* The debugger ends, leaving the running thread marked until it takes back. */
+static void
+test_return_takes_back(void)
+{
+	case_name = "return to user";
+	world_init();
+	CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+	process_trace_exit(&debugger);
+	CHECK(target_thread.trace_withdraw == 1U);
+	CHECK(steps_taken_back == 0 && points_taken_back == 0);
+	kernel_user_return_handler();
+	CHECK(held == 0);
+	CHECK(target_thread.trace_withdraw == 0U);
+	CHECK(steps_taken_back == 1 && points_taken_back == 1);
+}
+
+/*
+ * A step or a watched point of the debugger trapped, and the debugger ends at
+ * every point of the delivery: the SIGTRAP is stopped for or discarded, and the
+ * process is never ended by it.
+ */
+static void
+test_trap_as_tracer_ends(void)
+{
+	static const int codes[] = { TRAP_TRACE, TRAP_HWBKPT };
+	struct signal_info info;
+	sigset_t trap;
+	unsigned index;
+
+	trap = (sigset_t)1 << ((unsigned)SIGTRAP - 1U);
+	for (index = 0; index < 2; index++) {
+		case_name = index ? "watched point" : "step";
+		for (case_at = 1;; case_at++) {
+			world_init();
+			CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+			kern_memset(&info, 0, sizeof(info));
+			info.code = codes[index];
+			CHECK(signal_send_fault_info(&target_thread, SIGTRAP, &info) == 0);
+			death_countdown = case_at;
+			lock_hook = debugger_dies;
+			signal_deliver_on_user_return();
+			lock_hook = NULL;
+			CHECK(held == 0);
+			CHECK(target.state == PROCESS_RUNNING);
+			CHECK((target_thread.signal_pending & trap) == 0);
+			if (death_countdown != 0)
+				break;
+		}
+
+		/* The delivery took the lock at more than one point. */
+		CHECK(case_at > 2);
+		death_countdown = 0;
+	}
+	case_at = 0;
+}
+
 int
 main(void)
 {
+	test_return_takes_back();
+	test_trap_as_tracer_ends();
 	test_tracer_dies();
 	test_next_tracer();
 	test_queued();
