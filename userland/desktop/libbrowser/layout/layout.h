@@ -1156,22 +1156,43 @@ int layout_contains_absolute(const struct layout_box *box);
 /*
  * The containment of a box: its contain bits and what a container type and content-visibility add (size 1, layout 2,
  * paint 4, style 8, inline-size 16).  content-visibility auto brings layout, paint and style; hidden brings size too.
+ * What applies goes by the box (css-contain-2): only style containment to a non-atomic inline box and to a table's
+ * rows, row groups and columns, and no size containment to a table or a cell (content-visibility hidden still skips
+ * their content and sizes them as empty).  A float, a box out of the flow and an item of a flex or grid container are
+ * blockified: a cell or a row there is a block, an inline table a table.
  */
 static inline unsigned
 layout_containment(
 	const struct layout_box *box)
 {
 	unsigned bits;
+	int display;
+	int above;
 
+	/* The box's display as it is laid out. */
+	display = box->style->display;
+	above = box->parent != NULL ? box->parent->style->display : CSS_DISPLAY_BLOCK;
+	if (box->floating != CSS_FLOAT_NONE || box->out_of_flow || above == CSS_DISPLAY_FLEX || above == CSS_DISPLAY_INLINE_FLEX ||
+	    above == CSS_DISPLAY_GRID || above == CSS_DISPLAY_INLINE_GRID)
+		display = display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE ? CSS_DISPLAY_TABLE : CSS_DISPLAY_BLOCK;
+
+	/* What the style asks for, without size containment where it does not apply. */
 	bits = box->style->contain;
 	if (box->style->container_type == CSS_CONTAINER_SIZE)
 		bits |= 1U | 2U | 8U;
 	else if (box->style->container_type == CSS_CONTAINER_INLINE_SIZE)
 		bits |= 16U | 2U | 8U;
+	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_TABLE_CELL)
+		bits &= ~(1U | 16U);
 	if (box->style->content_visibility != 0)
 		bits |= 2U | 4U | 8U;
 	if (box->style->content_visibility == 2 || box->unskipped)
 		bits |= 1U | 2U | 4U | 8U;
+
+	/* Only style containment where no other applies. */
+	if (box->kind == LAYOUT_INLINE || display == CSS_DISPLAY_TABLE_ROW || display == CSS_DISPLAY_TABLE_ROW_GROUP ||
+	    display == CSS_DISPLAY_TABLE_COLUMN)
+		bits &= 8U;
 	return bits;
 }
 
