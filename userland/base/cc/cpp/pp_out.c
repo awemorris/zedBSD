@@ -64,7 +64,9 @@ static unsigned long count_newlines(const char *text, size_t length);
  * Each source line starts a line of the output.  The line numbers of the
  * source are kept by blank lines for a short gap and by a line marker for
  * a long one, a change of file or a return from a header; line_markers 0
- * leaves the markers out.  A #pragma line is copied as it stands; an
+ * keeps no line numbers, so it writes neither markers nor blank lines, and
+ * a line that holds no token (a blank line, a comment or a directive)
+ * leaves nothing.  A #pragma line is copied as it stands; an
  * OpenMP directive (PRAGMA_BEGIN, its tokens and PRAGMA_END) is written as a
  * "#pragma omp" line of the tokens it holds.
  */
@@ -303,9 +305,9 @@ same_name(
  * Starts an output line for a token, with a line marker or blank lines as needed.
  *
  * Ends the line being written, then brings the output to the token's line:
- * blank lines for a short gap in the same file, otherwise a line marker
- * (when markers are wanted).  On return the new line is empty and *file,
- * *line and *depth are the token's.
+ * blank lines for a short gap in the same file, otherwise a line marker.
+ * Without markers no line number is kept, and neither is written.  On
+ * return the new line is empty and *file, *line and *depth are the token's.
  */
 static void
 start_line(
@@ -363,10 +365,10 @@ start_line(
 		if (same_file != 0 && *depth == token->depth)
 			same_place = 1;
 
-		/* A short gap forward in the same place is kept by blank lines. */
+		/* A short gap forward in the same place is kept by blank lines, when line numbers are kept. */
 		use_blank_lines = 0;
 		gap = 0;
-		if (same_place != 0 && wanted >= *line) {
+		if (line_markers != 0 && same_place != 0 && wanted >= *line) {
 			gap = wanted - *line;
 
 			/* A gap of no more than the limit is kept as blank lines. */

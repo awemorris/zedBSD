@@ -666,8 +666,8 @@ check_stopped_run(void)
  * Checks one gap of blank source lines between two tokens, with and without markers.
  *
  * A gap of up to eight blank lines stays blank lines; a larger one becomes
- * a marker naming the line of the second token (with markers off it is
- * simply the next line).
+ * a marker naming the line of the second token.  With markers off no line
+ * number is kept, and the second token is simply on the next line.
  */
 static void
 check_blank_gap(
@@ -703,19 +703,10 @@ check_blank_gap(
 	}
 	expect_output(&test, expected);
 
-	/* Without markers: the same blank lines up to eight, and no gap beyond. */
+	/* Without markers: no blank line for any gap. */
 	case_init(&test, source);
 	test.line_markers = 0;
-	strcpy(expected, "a\n");
-	used = strlen(expected);
-	if (gap <= 8) {
-		for (index = 0; index < gap; index++) {
-			expected[used] = '\n';
-			used++;
-		}
-	}
-	strcpy(expected + used, "b\n");
-	expect_output(&test, expected);
+	expect_output(&test, "a\nb\n");
 }
 
 /*
@@ -1101,14 +1092,14 @@ check_program_basics(void)
 	/* A file to a file: the line numbers of the source are kept by one blank line, and markers are written. */
 	expect_program("", "in.c out.i", 0, "out.i", "# 1 \"in.c\"\nint x;\n\n5\n");
 
-	/* -P leaves the marker out. */
-	expect_program("", "-P in.c out_p.i", 0, "out_p.i", "int x;\n\n5\n");
+	/* -P leaves the marker out, and the blank line that kept the line number of what follows the directive. */
+	expect_program("", "-P in.c out_p.i", 0, "out_p.i", "int x;\n5\n");
 
 	/* No operands: the standard input to the standard output. */
-	expect_program("", "-P < in.c > out_stdio.i", 0, "out_stdio.i", "int x;\n\n5\n");
+	expect_program("", "-P < in.c > out_stdio.i", 0, "out_stdio.i", "int x;\n5\n");
 
 	/* "-" names the standard input and the standard output as operands. */
-	expect_program("", "-P - - < in.c > out_dash.i", 0, "out_dash.i", "int x;\n\n5\n");
+	expect_program("", "-P - - < in.c > out_dash.i", 0, "out_dash.i", "int x;\n5\n");
 
 	/* The marker of the standard input names it "<stdin>". */
 	expect_program("", "< in.c > out_marker.i", 0, "out_marker.i", "# 1 \"<stdin>\"\nint x;\n\n5\n");
@@ -1253,8 +1244,8 @@ static void
 check_program_extra_options(void)
 {
 	/* -o names the output as the second operand does, in one word or two; naming it twice or without a word is a usage error. */
-	expect_program("", "-P -o out_o1.i in.c", 0, "out_o1.i", "int x;\n\n5\n");
-	expect_program("", "-P -oout_o2.i in.c", 0, "out_o2.i", "int x;\n\n5\n");
+	expect_program("", "-P -o out_o1.i in.c", 0, "out_o1.i", "int x;\n5\n");
+	expect_program("", "-P -oout_o2.i in.c", 0, "out_o2.i", "int x;\n5\n");
 	expect_program("", "-P in.c x_o3.i -o y_o3.i", 2, NULL, NULL);
 	expect_program("", "-P in.c -o", 2, NULL, NULL);
 
@@ -1277,8 +1268,8 @@ check_program_extra_options(void)
 	expect_program("", "-undef -dM -D D1=3 -U D2 in_empty.c out_dm3.i", 0, "out_dm3.i", "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define D1 3\n");
 
 	/* -C keeps the comments of a line of text, and drops the one in a directive. */
-	expect_program("", "-P -C in_keep1.c out_k1.i", 0, "out_k1.i", "int a; /* c */\n\n1\n");
-	expect_program("", "-P in_keep1.c out_k1a.i", 0, "out_k1a.i", "int a;\n\n1\n");
+	expect_program("", "-P -C in_keep1.c out_k1.i", 0, "out_k1.i", "int a; /* c */\n1\n");
+	expect_program("", "-P in_keep1.c out_k1a.i", 0, "out_k1a.i", "int a;\n1\n");
 
 	/* A comment of several lines keeps the line numbers of what follows it. */
 	expect_program("", "-C in_keep2.c out_k2.i", 0, "out_k2.i", "# 1 \"in_keep2.c\"\n/* a\nb */ x\ny\n");
@@ -1308,13 +1299,13 @@ check_program_dump_options(void)
 {
 	/* -dD writes the predefined macros first, then each #define and #undef where it stands; a #define of several lines is one line, and the lines after it keep their numbers. */
 	expect_program("", "-P -undef -dD in_dd.c out_dd1.i", 0, "out_dd1.i",
-	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n\n\n1 + 2\nx\n");
+	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n1 + 2\nx\n");
 	expect_program("", "-undef -dD in_dd.c out_dd2.i", 0, "out_dd2.i",
 	    "# 1 \"<built-in>\"\n#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n# 1 \"in_dd.c\"\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n\n\n1 + 2\nx\n");
 
 	/* -dN writes the names only, with nothing after them. */
 	expect_program("", "-P -undef -dN in_dd.c out_dn1.i", 0, "out_dn1.i",
-	    "#define __STDC__\n#define __STDC_HOSTED__\n#define A\n#undef A\n#undef Q\n#define M\n\n\n1 + 2\nx\n");
+	    "#define __STDC__\n#define __STDC_HOSTED__\n#define A\n#undef A\n#undef Q\n#define M\n1 + 2\nx\n");
 
 	/* -dI writes each #include line, with the name it came to, before the text of the file. */
 	expect_program("", "-P -dI in_di.c out_di1.i", 0, "out_di1.i", "#include \"in_dih.h\"\nint h;\n#include \"in_dih.h\"\nint h;\nz\n");
@@ -1325,14 +1316,14 @@ check_program_dump_options(void)
 
 	/* -dU writes a #define once, after the line that first uses it, and once more after a redefinition; a #undef for a name tested while undefined, once; nothing for an undefined name of an #if or for a function-like name without a parenthesis. */
 	expect_program("", "-P -undef -dU in_du.c out_du1.i", 0, "out_du1.i",
-	    "#undef N\n\n\n\n\n\nint a = 1 + 1;\n#define A 1\n\nint b = 2;\n#define A 2\nint c = C;\n");
+	    "#undef N\nint a = 1 + 1;\n#define A 1\nint b = 2;\n#define A 2\nint c = C;\n");
 
 	/* The last of M, D, N and U is the one in effect. */
 	expect_program("", "-P -undef -dU -dD in_dd.c out_dd3.i", 0, "out_dd3.i",
-	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n\n\n1 + 2\nx\n");
+	    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define A 1\n#undef A\n#undef Q\n#define M(a,b) a + b\n1 + 2\nx\n");
 
 	/* -CC keeps the comment of a #define in the replacement list, and a #if on such a macro still reads it as white space. */
-	expect_program("", "-P -CC -std=c99 in_cc1.c out_cc1.i", 0, "out_cc1.i", "yes\n\n\n1 2 /* g */\n\ncd\n");
+	expect_program("", "-P -CC -std=c99 in_cc1.c out_cc1.i", 0, "out_cc1.i", "yes\n1 2 /* g */\ncd\n");
 	expect_program("", "-P -undef -std=c99 -CC -dD in_cc2.c out_cc2.i", 0, "out_cc2.i",
 	    "#define __STDC__ 1\n#define __STDC_VERSION__ 199901L\n#define __STDC_HOSTED__ 1\n#define V 1 /* v */\n1 /* v */\n");
 	expect_program("", "-P -undef -std=c99 -C -dD in_cc2.c out_cc3.i", 0, "out_cc3.i",
@@ -1395,7 +1386,7 @@ check_program_rules(void)
 	expect_program("", "-P -target x86_64 -Wp,-MD,out_w1.d,-DX=1 in_define.c out_w1.i", 0, "out_w1.i", "1 1 __aarch64__\n");
 	check_text_file("out_w1.d", "in_define.o: in_define.c\n");
 	expect_program("", "-P -target x86_64 -Wp,-D,X=2 in_define.c out_w2.i", 0, "out_w2.i", "2 1 __aarch64__\n");
-	expect_program("", "-P -Wp, in.c out_w3.i", 0, "out_w3.i", "int x;\n\n5\n");
+	expect_program("", "-P -Wp, in.c out_w3.i", 0, "out_w3.i", "int x;\n5\n");
 }
 
 /*
