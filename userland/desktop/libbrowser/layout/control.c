@@ -467,7 +467,7 @@ list_label_width(
  * Lays out the rows of a list box from the styles of its options and optgroups: each row's border box (its
  * margins, paddings, height, min-height and max-height, an option's margins joined with its neighbours'), where
  * its label is set, and the box's width and row height.  A row display: none has none.  The rows are kept in the
- * select's box.
+ * select's box; the previous tree's are taken instead when they would come out the same (layout_reuse_list_rows).
  */
 int
 layout_list_rows_build(
@@ -500,10 +500,31 @@ layout_list_rows_build(
 	layout_unit y;
 	layout_unit width;
 	layout_unit item;
+	const struct layout_list_rows *kept;
+	struct layout_list_rows *copy;
+	size_t bytes;
 	long count;
 	int nested;
 	int side;
 	int error;
+
+	/*
+	 * The rows the previous tree made, when they would come out the same: kept where this tree takes the previous one's
+	 * memory (it took a box of it), copied into this tree's otherwise.
+	 */
+	kept = layout_reuse_list_rows(tree, css, select, style);
+	if (kept != NULL) {
+		if (tree->reuse_boxes == 0) {
+			bytes = sizeof(*kept) + kept->count * sizeof(kept->row[0]);
+			copy = wb_arena_alloc(&tree->arena, bytes);
+			if (copy == NULL)
+				return ENOMEM;
+			memcpy(copy, kept, bytes);
+			kept = copy;
+		}
+		box->list_rows = kept;
+		return 0;
+	}
 
 	/* The rows' room: one for each option and optgroup at most. */
 	count = dom_select_row_count(&select->node);
@@ -519,6 +540,7 @@ layout_list_rows_build(
 	}
 	layout_font_of(tree, style, &select_font);
 	unit = layout_from_px(style->zoom_eff);
+	rows->faces = text_select_serial(tree->text);
 	memset(&state, 0, sizeof(state));
 	state.rows = rows;
 	memset(group_padding, 0, sizeof(group_padding));
