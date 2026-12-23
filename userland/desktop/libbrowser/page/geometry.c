@@ -2100,8 +2100,10 @@ page_cascaded_style(
 /*
  * Computes an element's style for bind_host.custom_style: the engine's own,
  * which a style's custom properties live as long as (a box's copy of it is
- * not changed when only a custom property is).  ENOENT for an element
- * outside the document.
+ * not changed when only a custom property is).  A page whose layout is out
+ * of date is laid out first when the layout would change or decide the style
+ * (bound, as for page_cascaded_style: a query container's size is the
+ * layout's).  ENOENT for an element outside the document.
  */
 int
 page_custom_style(
@@ -2111,6 +2113,9 @@ page_custom_style(
 {
 	const struct dom_node *walk;
 	struct page *page;
+	int changed;
+	int laid_out;
+	int bound;
 	int error;
 
 	/* An element outside the document, or out of its flat tree, has no style. */
@@ -2121,9 +2126,20 @@ page_custom_style(
 		return ENOENT;
 
 	/* The cascade's. */
-	error = geometry_cascade(page, element, style, NULL);
+	changed = page_needs_layout_boxes(page);
+	bound = 0;
+	error = geometry_cascade(page, element, style, &bound);
 	if (error != 0)
 		return error;
+
+	/* One that the layout decides is computed again once the page is laid out as it is now. */
+	if (bound && changed) {
+		laid_out = geometry_layout(page);
+		if (laid_out)
+			error = geometry_cascade(page, element, style, NULL);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the style. */
 	return 0;

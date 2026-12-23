@@ -96,5 +96,5 @@
   def(g, 'MediaQueryListEvent', MediaQueryListEvent);
   def(g, 'matchMedia', function matchMedia(q) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'matchMedia' on 'Window': 1 argument required, but only 0 present.");
-    return new MediaQueryList(KEY, String(q).trim());
+    return new MediaQueryList(KEY, native.mediaQueries(String(q)).join(', '));
   });

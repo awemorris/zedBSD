@@ -1156,6 +1156,7 @@ scanout_present_done(
 	struct kwl_object *buffer;
 	struct kwl_server *server;
 	uint32_t index;
+	int secret;
 
 	/* A job of the game chain shown now, else only freed. */
 	server = context;
@@ -1199,7 +1200,9 @@ scanout_present_done(
 	/* A present's frame: counted, and the windows draw their next one (the hidden ones are not kept waiting). */
 	if (job->present) {
 		chain->shown++;
-		server->scanout_frames++;
+		secret = kwl_input_secret(server);
+		if (!secret)
+			server->scanout_frames++;
 		scanout_callbacks(server, server->scanout_surface);
 	}
 

@@ -18,8 +18,9 @@
  *   that is not answered yet calls callback(record) later, with an error or the answer's items.
  * - webauthnCancel(id): the page ended the request (abort, timeout, a newer request); the host is told.
  *
- * A document may ask only when its permissions policy gives it the feature (bind_frame_permissions, fixed when the
- * document is made).  A registration in a frame of another origin also needs the user's activation.
+ * A document may ask only when its permissions policy gives it the feature: its frames (bind_frame_permissions,
+ * fixed when the document is made) and its own response's Permissions-Policy (bind_window_declare_policy).  A
+ * registration in a frame of another origin also needs the user's activation.
  *
  * The record's items, from the prelude (kind, tag, content):
  *   1 relying party ID (text), 2 challenge, 3 timeout in milliseconds (4 bytes), 4 user verification (1 byte:
@@ -53,6 +54,15 @@
 #define WEBAUTHN_TIMEOUT_DEFAULT	300000U
 #define WEBAUTHN_TIMEOUT_MIN		10000U
 #define WEBAUTHN_TIMEOUT_MAX		600000U
+
+/* The features of the permissions policy WebAuthn asks, and their names. */
+static const struct {
+	unsigned permission;
+	const char *feature;
+} webauthn_features[] = {
+	{ BIND_PERMISSION_CREDENTIALS_GET, "publickey-credentials-get" },
+	{ BIND_PERMISSION_CREDENTIALS_CREATE, "publickey-credentials-create" }
+};
 
 /* The items of a request. */
 enum {
@@ -130,6 +140,8 @@ static void webauthn_options_release(struct webauthn_options *options);
 static char *webauthn_text(const unsigned char *bytes, size_t length);
 static int webauthn_failure(struct webauthn_bytes *out, const char *name, const char *message);
 static int webauthn_permission(struct bind_window *window, unsigned permission, int *cross_origin, struct wb_buffer *top_origin, const char **refusal);
+static int webauthn_enabled(struct bind_window *window, unsigned permission);
+static int webauthn_policy_origin(const char *text, size_t length, struct webauthn_bytes *out);
 static int webauthn_allow_normalize(const char *allow, size_t length, struct wb_buffer *out);
 static int webauthn_frame_source(struct bind_window *parent, struct dom_element *frame, struct wb_buffer *out);
 static void webauthn_sha256(const void *data, size_t length, unsigned char *out);
@@ -415,12 +427,14 @@ webauthn_permission(
 	int opaque;
 	int compared;
 	int broken;
+	int enabled;
 
 	/* The feature, as the document was given it. */
 	*cross_origin = 0;
 	*refusal = NULL;
-	if ((window->permissions & permission) == 0)
-		*refusal = "The feature is not enabled in this document: the permissions policy of its frames does not allow it.";
+	enabled = webauthn_enabled(window, permission);
+	if (!enabled)
+		*refusal = "The feature is not enabled in this document: the permissions policy does not allow it.";
 
 	/* The ancestors of this agent; an opaque origin is the same as no other. */
 	own = bind_window_origin(window)->text;
@@ -630,13 +644,6 @@ bind_frame_permissions(
 	const struct bind_origin *origin,
 	unsigned *permissions)
 {
-	static const struct {
-		unsigned permission;
-		const char *feature;
-	} features[] = {
-		{ BIND_PERMISSION_CREDENTIALS_GET, "publickey-credentials-get" },
-		{ BIND_PERMISSION_CREDENTIALS_CREATE, "publickey-credentials-create" }
-	};
 	const struct bind_origin *parent_origin;
 	struct bind_window *parent;
 	struct vm_string *attribute;
@@ -645,6 +652,7 @@ bind_frame_permissions(
 	struct wb_buffer source;
 	size_t index;
 	int permitted;
+	int enabled;
 	int same;
 	int error;
 
@@ -669,19 +677,114 @@ bind_frame_permissions(
 	if (error == 0)
 		error = webauthn_frame_source(parent, frame, &source);
 
-	/* Each feature the parent has: as the attribute says, else for the parent's origin. */
-	for (index = 0; error == 0 && index < sizeof(features) / sizeof(features[0]); index++) {
-		if ((parent->permissions & features[index].permission) == 0)
+	/* Each feature the parent may use and does not keep from the origin: as the attribute says, else for the parent's origin. */
+	for (index = 0; error == 0 && index < sizeof(webauthn_features) / sizeof(webauthn_features[0]); index++) {
+		enabled = webauthn_enabled(parent, webauthn_features[index].permission);
+		if (!enabled)
 			continue;
-		permitted = webauthn_allow_permits(wb_buffer_string(&allow), allow.length, features[index].feature, origin->text,
+		if (parent->declared_policy != NULL) {
+			permitted = webauthn_policy_permits(parent->declared_policy, strlen(parent->declared_policy), webauthn_features[index].feature,
+			    origin->text, parent_origin->text);
+			if (permitted == 0)
+				continue;
+		}
+		permitted = webauthn_allow_permits(wb_buffer_string(&allow), allow.length, webauthn_features[index].feature, origin->text,
 		    wb_buffer_string(&source), parent_origin->text);
 		if (permitted == 1 || (permitted < 0 && same))
-			*permissions |= features[index].permission;
+			*permissions |= webauthn_features[index].permission;
 	}
 	wb_buffer_release(&written);
 	wb_buffer_release(&allow);
 	wb_buffer_release(&source);
 	return error;
+}
+
+/*
+ * Keeps what a response's Permissions-Policy header declares of the window's
+ * document; a value that cannot be read declares nothing, and the console
+ * tells so.  Returns 0, or ENOMEM.
+ */
+int
+bind_window_declare_policy(
+	struct bind_window *window,
+	const char *value,
+	size_t length)
+{
+	struct webauthn_bytes declared;
+	int error;
+
+	/* The declarations, as a text ended by a NUL. */
+	webauthn_bytes_init(&declared);
+	error = webauthn_policy_parse(value, length, webauthn_policy_origin, &declared);
+	if (error == 0)
+		error = webauthn_bytes_byte(&declared, '\0');
+	if (error != 0) {
+		webauthn_bytes_release(&declared);
+		if (error != EINVAL)
+			return error;
+		bind_console(window, BIND_CONSOLE_ERROR,
+		    "Error with Permissions-Policy header: Parse of permissions policy failed because of errors reported by structured header parser.");
+		return 0;
+	}
+
+	/* The window holds them in place of any earlier ones. */
+	free(window->declared_policy);
+	window->declared_policy = (char *)declared.data;
+
+	/* Succeeded: the document is under its declarations. */
+	return 0;
+}
+
+/* Tells whether a window's document may use a feature: its frames give it, and its own declaration does not keep it out. */
+static int
+webauthn_enabled(
+	struct bind_window *window,
+	unsigned permission)
+{
+	const char *own;
+	size_t index;
+	int permitted;
+
+	/* The frames' part. */
+	if ((window->permissions & permission) == 0)
+		return 0;
+
+	/* The document's own, which its own origin has to pass. */
+	if (window->declared_policy == NULL)
+		return 1;
+	own = bind_window_origin(window)->text;
+	for (index = 0; index < sizeof(webauthn_features) / sizeof(webauthn_features[0]); index++) {
+		if (webauthn_features[index].permission != permission)
+			continue;
+		permitted = webauthn_policy_permits(window->declared_policy, strlen(window->declared_policy), webauthn_features[index].feature, own, own);
+		if (permitted == 0)
+			return 0;
+	}
+	return 1;
+}
+
+/* Writes the origin of a URL a Permissions-Policy names (EINVAL: it is no URL, or one of an opaque origin). */
+static int
+webauthn_policy_origin(
+	const char *text,
+	size_t length,
+	struct webauthn_bytes *out)
+{
+	struct bind_origin origin;
+	struct net_url url;
+	int error;
+
+	/* The URL, which is absolute. */
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(text, length, NULL, &url);
+	if (error == 0)
+		error = bind_origin_of_url(&url, &origin);
+	net_url_release(&url);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0 || origin.kind != BIND_ORIGIN_TUPLE)
+		return EINVAL;
+	return webauthn_bytes_append(out, origin.text, strlen(origin.text));
 }
 
 /* Finds a window's request by number. */

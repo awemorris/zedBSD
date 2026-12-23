@@ -546,6 +546,10 @@ kernel_user_return_handler(
 	if (curthread != NULL && curthread->terminate_requested)
 		thread_exit(0);
 	kern_freeze_user_return();
+
+	/* Settings of a tracer that let go are taken back before user mode. */
+	(void)process_trace_withdraw_current();
+
 	if (process_stop_requested(curthread))
 		process_stop_current(0);
 	signal_deliver_on_user_return();
@@ -1050,6 +1054,7 @@ signal_deliver_on_user_return(
 	int signo;
 	unsigned used_altstack;
 	int context_error;
+	int offer_stop;
 
 	/* Kernel threads and threads without a process deliver nothing. */
 	thread = curthread;
@@ -1136,9 +1141,18 @@ retry:
 	 * consulted: what a debugger wants to see is every signal the
 	 * process was about to take, including the ones it ignores.  The
 	 * tracer decides what is delivered, and may decide nothing is.
-	 * SIGKILL is not offered, because nothing may refuse it.
+	 * SIGKILL is not offered, because nothing may refuse it.  A SIGTRAP is
+	 * offered also with no tracer: one that let go just now may have made
+	 * it, which the trace stop finds out under the lock.
 	 */
-	if (signo != SIGKILL && process->traced) {
+	offer_stop = 0;
+	if (signo == SIGTRAP)
+		offer_stop = 1;
+	else if (signo != SIGKILL && process->traced)
+		offer_stop = 1;
+
+	/* Stops for the tracer and takes what it says to deliver. */
+	if (offer_stop != 0) {
 		siginfo_t traced_info;
 		int traced_signo;
 		int stop_kind;
@@ -1859,10 +1873,6 @@ signal_take_process_locked(
 
 	selected = SIGNAL_QUEUE_MAX;
 
-	/* The SIGSTOP an attach sent is taken now, so it is no longer owed. */
-	if (signo == SIGSTOP)
-		process->trace_attach_stop = 0;
-
 	/* A queued instance is taken before the unqueued record. */
 	for (i = 0; i < process->signal_queue_count; i++) {
 		if (process->signal_queue[i].signo == signo) {
@@ -1888,6 +1898,14 @@ signal_take_process_locked(
 	} else {
 		*info = process->signal_info[signo];
 		process->signal_unqueued_pending &= ~SIGNAL_BIT(signo);
+
+		/*
+		 * Only a tracer's attach sends a SIGSTOP from the kernel, and
+		 * it stops the process for the tracer alone; one from a
+		 * process is taken for itself.
+		 */
+		if (signo == SIGSTOP && info->code == SI_KERNEL)
+			curthread->trace_attach_taken = 1;
 	}
 
 	/* Clears the last instance. */
@@ -1919,9 +1937,7 @@ signal_discard_locked(
 	process->signal_pending &= ~set;
 	process->signal_unqueued_pending &= ~set;
 
-	/* The SIGSTOP an attach sent is gone with the others. */
-	if ((set & SIGNAL_BIT(SIGSTOP)) != 0)
-		process->trace_attach_stop = 0;
+	/* Forgets the records, remembering the timer notifications. */
 	for (signo = 1; signo < NSIG; signo++) {
 		if ((set & SIGNAL_BIT(signo)) != 0) {
 			signal_timer_completion_add(completions, completion_count,

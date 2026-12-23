@@ -306,9 +306,8 @@ struct loader_entry {
  * coming (loader_progress): whether the head went (head), whether the rest
  * is left to the callback of the request's end (off: the response is of a
  * kind that is not handed over in parts, or something in it could not be
- * decoded), how its body is cut (chunked, with chunk_state of the walk
- * through the chunks and chunk_left of the size line or chunk being read;
- * left, of a body cut by its length, how many bytes are still taken), the
+ * decoded), how its body is cut (chunked, with chunks the walk through
+ * them; left, of a body cut by its length, how many bytes are still taken), the
  * content coding (a NET_HTTP_CODING_*, with the inflater in inflater until
  * z_end says it saw the end of its stream; a gzip body's header waits in
  * pending until it is whole), how far of the raw bytes the
@@ -321,8 +320,7 @@ struct loader_decode {
 	int head;
 	int off;
 	int chunked;
-	int chunk_state;
-	size_t chunk_left;
+	struct net_http_chunks chunks;
 	size_t left;
 	int coding;
 	void *inflater;
@@ -445,6 +443,10 @@ struct net_request {
 	int uncounted;
 	struct net_url url;
 	int redirects;
+	/* What each redirect's next URL is asked of before it is followed (net_send), and the URL one was refused at. */
+	int (*hop_check)(const char *rules, const struct net_url *next);
+	char *hop_rules;
+	struct wb_buffer hop_stopped;
 	struct loader_name *name;
 	struct wb_os_addresses *addresses;
 	size_t address_index;
@@ -459,6 +461,8 @@ struct net_request {
 	size_t sent;
 	struct wb_buffer raw;
 	struct net_http_framing framing;
+	/* The bytes of interim responses taken out of raw so far. */
+	size_t interim_bytes;
 	struct loader_entry *validating;
 	int revalidated;
 	uint64_t deadline;

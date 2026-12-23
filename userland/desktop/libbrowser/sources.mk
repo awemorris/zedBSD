@@ -59,6 +59,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/jit-observe.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-x86_64.c \
+	$(LIBBROWSER_DIR)/vm/jit/masm-arm64.c \
+	$(LIBBROWSER_DIR)/vm/jit/masm-riscv64.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
@@ -158,6 +160,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/turn-pace.c \
 	$(LIBBROWSER_DIR)/css/index.c \
+	$(LIBBROWSER_DIR)/css/condition.c \
 	$(LIBBROWSER_DIR)/css/media.c \
 	$(LIBBROWSER_DIR)/css/ua.c \
 	$(LIBBROWSER_DIR)/bind/window.c \

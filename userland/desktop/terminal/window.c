@@ -705,8 +705,11 @@ window_text_commit(
 
 	/* Whether they fit after those typed before. */
 	if (length > sizeof(window->input) - window->input_length) {
-		printf("ZTERM IME commit dropped bytes=%u\n", (unsigned)length);
-		fflush(stdout);
+		if (!window->text_secret) {
+			printf("ZTERM IME commit dropped bytes=%u\n", (unsigned)length);
+			fflush(stdout);
+		}
+
 		return;
 	}
 
@@ -719,8 +722,10 @@ window_text_commit(
 	(void)snprintf(window->last_commit, sizeof(window->last_commit), "%s", text);
 
 	/* The log line the tests read: only the length, for the text may be a password asked at the far end of a connection. */
-	printf("ZTERM IME commit bytes=%u text=<%u>\n", (unsigned)length, (unsigned)length);
-	fflush(stdout);
+	if (!window->text_secret) {
+		printf("ZTERM IME commit bytes=%u text=<%u>\n", (unsigned)length, (unsigned)length);
+		fflush(stdout);
+	}
 }
 
 /*
@@ -864,8 +869,11 @@ window_text_delete(
 	/* A deletion longer than the last commit is ignored. */
 	length = strlen(window->last_commit);
 	if ((size_t)before > length) {
-		printf("ZTERM IME delete ignored bytes=%u\n", (unsigned)before);
-		fflush(stdout);
+		if (!window->text_secret) {
+			printf("ZTERM IME delete ignored bytes=%u\n", (unsigned)before);
+			fflush(stdout);
+		}
+
 		return;
 	}
 
@@ -888,8 +896,10 @@ window_text_delete(
 	window->last_commit[length - (size_t)before] = '\0';
 
 	/* The log line the tests read. */
-	printf("ZTERM IME delete bytes=%u characters=%u\n", (unsigned)before, characters);
-	fflush(stdout);
+	if (!window->text_secret) {
+		printf("ZTERM IME delete bytes=%u characters=%u\n", (unsigned)before, characters);
+		fflush(stdout);
+	}
 }
 
 /* Keeps the input method's text being composed (empty when it goes) for the renderer to show at the cursor. */
@@ -899,6 +909,10 @@ window_text_preedit(
 	const struct kl_window_event *event)
 {
 	size_t length;
+
+	/* A secret's composition is neither shown nor logged. */
+	if (window->text_secret)
+		return;
 
 	/* The text and its segment; the main loop draws them. */
 	(void)snprintf(window->preedit, sizeof(window->preedit), "%s", event->text);

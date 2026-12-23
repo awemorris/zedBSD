@@ -20,6 +20,8 @@
  * caret, the text to commit, then the text being composed.  The widgets'
  * side (KL_VERSION 47, ws090-p022): a window's input given to its widgets
  * and the text input asked for while one of their fields has the keyboard.
+ * A secret field (KL_VERSION 125) is asked for with its content type and
+ * sends no text, so that nothing composes or learns what is typed in it.
  */
 
 #include "window.h"
@@ -39,6 +41,8 @@ static void text_done(void *data, struct zwp_text_input_v3 *input, uint32_t seri
 static void text_state(struct kl_window *window);
 static void text_copy(char *out, const char *text);
 static void text_send_context(struct kl_window *window);
+static void text_send_enable(struct kl_window *window);
+static int text_is_secret(unsigned hint, unsigned purpose);
 static size_t text_cut(const char *text, size_t *cursor, char *part, size_t size, size_t *part_length);
 
 /* The text input's events. */
@@ -178,8 +182,9 @@ kl_window_text_cursor(
 
 /*
  * Tells what an input method reads around the caret: the field's text (NULL
- * for none; cut around the caret when it is too long), the caret's and the
- * anchor's byte offsets, the hints and the purpose; sent when it changes.
+ * for none; cut around the caret when it is too long; never a secret
+ * field's), the caret's and the anchor's byte offsets, the hints and the
+ * purpose; sent when it changes.
  */
 void
 kl_window_text_context(
@@ -194,6 +199,13 @@ kl_window_text_context(
 	size_t part_length;
 	size_t start;
 	int same;
+	int secret;
+	int changed;
+
+	/* A secret field's text is not kept or sent, whatever the caller passes. */
+	secret = text_is_secret(hint, purpose);
+	if (secret)
+		text = NULL;
 
 	/* The part of the text around the caret that fits (none without a text). */
 	part[0] = '\0';
@@ -221,6 +233,9 @@ kl_window_text_context(
 	    window->text_purpose == purpose)
 		return;
 
+	/* Another kind of content is told by enabling again, as its field is another one. */
+	changed = window->text_hint != hint || window->text_purpose != purpose;
+
 	/* Kept for each time the text input is enabled. */
 	window->text_context_set = text != NULL;
 	memcpy(window->text_surrounding, part, sizeof(part));
@@ -232,7 +247,12 @@ kl_window_text_context(
 	/* Sent and committed while enabled. */
 	if (!window->text_enabled || window->text_input == NULL)
 		return;
-	text_send_context(window);
+	if (changed) {
+		text_send_enable(window);
+	} else {
+		text_send_context(window);
+	}
+
 	zwp_text_input_v3_commit(window->text_input);
 	window->text_commits++;
 }
@@ -382,10 +402,6 @@ static void
 text_state(
 	struct kl_window *window)
 {
-	int32_t x;
-	int32_t y;
-	int32_t width;
-	int32_t height;
 	int enabled;
 
 	/* Nothing to enable. */
@@ -400,14 +416,7 @@ text_state(
 
 	/* Enabled: what the field is (and its text), and where the caret is. */
 	if (enabled) {
-		zwp_text_input_v3_enable(window->text_input);
-		text_send_context(window);
-		x = window->text_cursor[0];
-		y = window->text_cursor[1];
-		width = window->text_cursor[2];
-		height = window->text_cursor[3];
-		keiui_window_units_rect(window, &x, &y, &width, &height);
-		zwp_text_input_v3_set_cursor_rectangle(window->text_input, x, y, width, height);
+		text_send_enable(window);
 	} else {
 		zwp_text_input_v3_disable(window->text_input);
 	}
@@ -567,7 +576,8 @@ keiui_ui_window_pointer(
 
 /*
  * Asks for a window's text input while the focused widget of the frame
- * shown takes text, and tells where its caret is, after each frame.  It
+ * shown takes text (a secret field with its content type), and tells where
+ * its caret is, after each frame.  It
  * also ties the input to the window, whose clipboard the text widgets'
  * Ctrl+C, Ctrl+X and Ctrl+V use (KL_VERSION 67, ws177-p013).
  */
@@ -584,20 +594,47 @@ kl_ui_window_text(
 	int bottom;
 	int focused;
 	int wanted;
+	int secret;
 
 	/* The window, for the clipboard, and for the bar of the fingers' selection (ws190-p002). */
 	keiui_ui_set_window(ui, window, kl_window_copy, kl_window_paste);
 	keiui_ui_set_window_extras(ui, kl_window_can_paste, kl_window_keyboard_inset);
 
-	/* On while a field has the keyboard, off otherwise; a switch between fields resets the input method. */
+	/* A field that takes text, ordinary or secret. */
 	wanted = kl_ui_text_wanted(ui, &caret);
+	secret = 0;
+	if (!wanted) {
+		secret = kl_ui_text_secret(ui, &caret);
+		wanted = secret;
+	}
+
+	/*
+	 * A switch between ordinary fields resets the input method (off, then on
+	 * below).  Around a secret field the text input is not turned off, so
+	 * that no commit leaves a moment in which the field is taken for an
+	 * ordinary one: enabling with the content type replaces it.
+	 */
 	focus_id = 0U;
 	focus_index = 0U;
 	focused = wanted && keiui_ui_focused(ui, &focus_id, &focus_index);
-	if (focused && window->text_wanted && window->text_focus_valid &&
+	if (focused && window->text_wanted && window->text_focus_valid && !secret && !window->text_ui_secret &&
 	    (focus_id != window->text_focus_id || focus_index != window->text_focus_index)) {
 		kl_window_text_input(window, 0);
 	}
+
+	/* Off before the content type goes back to normal, so that it is never said of the secret field. */
+	if (!wanted)
+		kl_window_text_input(window, 0);
+
+	/* The content type, told before the text input is turned on. */
+	if (secret) {
+		kl_window_text_context(window, NULL, 0, 0, KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE, KL_TEXT_PURPOSE_PASSWORD);
+	} else if (window->text_ui_secret) {
+		kl_window_text_context(window, NULL, 0, 0, 0U, KL_TEXT_PURPOSE_NORMAL);
+	}
+	window->text_ui_secret = secret;
+
+	/* On while a field has the keyboard, off otherwise. */
 	kl_window_text_input(window, wanted);
 	window->text_focus_valid = focused;
 	window->text_focus_id = focus_id;
@@ -631,6 +668,51 @@ text_send_context(
 
 	/* The hints and the purpose (none and normal until the application tells them). */
 	zwp_text_input_v3_set_content_type(window->text_input, window->text_hint, window->text_purpose);
+}
+
+/*
+ * Enables the text input again or for the first time, with what the field is
+ * (and its text) and where the caret is, for the next commit.  Enabling
+ * resets the compositor's state, so all of it goes with it.
+ */
+static void
+text_send_enable(
+	struct kl_window *window)
+{
+	int32_t x;
+	int32_t y;
+	int32_t width;
+	int32_t height;
+
+	/* What the field is, told in the same commit as the enable. */
+	zwp_text_input_v3_enable(window->text_input);
+	text_send_context(window);
+
+	/* Where the caret is, in the compositor's logical units. */
+	x = window->text_cursor[0];
+	y = window->text_cursor[1];
+	width = window->text_cursor[2];
+	height = window->text_cursor[3];
+	keiui_window_units_rect(window, &x, &y, &width, &height);
+	zwp_text_input_v3_set_cursor_rectangle(window->text_input, x, y, width, height);
+}
+
+/* Tells whether a content type is a secret field's: a password, a PIN, hidden or sensitive text. */
+static int
+text_is_secret(
+	unsigned hint,
+	unsigned purpose)
+{
+	/* A password or a PIN. */
+	if (purpose == KL_TEXT_PURPOSE_PASSWORD || purpose == KL_TEXT_PURPOSE_PIN)
+		return 1;
+
+	/* Text marked hidden or sensitive. */
+	if ((hint & (KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE)) != 0U)
+		return 1;
+
+	/* An ordinary field. */
+	return 0;
 }
 
 /*

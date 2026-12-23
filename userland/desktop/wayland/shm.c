@@ -777,6 +777,7 @@ surface_upload(
 	struct kwl_server *server,
 	struct kwl_object *surface)
 {
+	int logged;
 	const struct kwl_shm_buffer *shm;
 	struct kwl_object *buffer;
 	struct kwl_import *image;
@@ -868,7 +869,8 @@ surface_upload(
 	surface->committed_damaged = 0;
 
 	/* The commit that brought the image marked what is drawn again (damage.c); the log follows. */
-	if (server->log_frames) {
+	logged = kwl_log_frames(server);
+	if (logged) {
 		/* With the sum of every sixteenth row copied, so that changing pictures can be told from still ones. */
 		sum = 2166136261U;
 		for (y = first; y < last; y += 16)

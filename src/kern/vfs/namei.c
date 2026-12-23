@@ -493,6 +493,7 @@ namei_at(
 /*
  * Resolves the parent directory of a path and splits off the last name.
  *
+ * The caller must be allowed to search the directory.
  * The last component may not be dot or dot-dot.  Trailing slashes are not
  * part of the name; the component is marked COMPONENT_DIRECTORY when there
  * were any, so that the operation can refuse what is not a directory.  The
@@ -511,7 +512,6 @@ namei_parent_path_at(
 	char *prefix;
 	size_t length;
 	size_t start;
-	size_t parent_length;
 	int error;
 
 	/* Rejects a missing operand. */
@@ -550,16 +550,17 @@ namei_parent_path_at(
 	if (prefix == NULL)
 		return ENOMEM;
 
-	/* Builds the parent path, which is the current directory for a bare name. */
+	/*
+	 * Builds the parent path, which is the current directory for a bare name.
+	 * The slash that ends any other one is kept: it asks for a directory the
+	 * caller may search, so that no call tells which names are in another.
+	 */
 	if (start == 0) {
 		prefix[0] = '.';
 		prefix[1] = '\0';
 	} else {
-		parent_length = start;
-		while (parent_length > 1 && path[parent_length - 1U] == '/')
-			parent_length--;
-		kern_memcpy(prefix, path, parent_length);
-		prefix[parent_length] = '\0';
+		kern_memcpy(prefix, path, start);
+		prefix[start] = '\0';
 	}
 
 	/* Resolves the parent, which must be a directory. */

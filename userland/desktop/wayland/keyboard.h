@@ -181,13 +181,16 @@ struct kwl_hand_answer {
 /*
  * The kinds of field the keyboard follows (q893), from the text input's
  * purpose (text-input-v3's numbers): text, digits (digits, a number, a
- * phone number), an email address and a web address.  A text field keeps
- * the faces the user chose; the others open the faces made for them.
+ * phone number), an email address, a web address, a password and a PIN.  A
+ * text field keeps the faces the user chose; the others open the faces made
+ * for them.  The password's and the PIN's fields are secret.
  */
 #define KWL_FIELD_TEXT		0U
 #define KWL_FIELD_NUMBER	1U
 #define KWL_FIELD_EMAIL		2U
 #define KWL_FIELD_URL		3U
+#define KWL_FIELD_PASSWORD	4U
+#define KWL_FIELD_PIN		5U
 
 /*
  * The emoji face's categories (ws102-p022): faces, hands and people,

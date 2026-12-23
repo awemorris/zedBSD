@@ -91,6 +91,7 @@ static void check_program_basics(void);
 static void check_program_options(void);
 static void check_program_extra_options(void);
 static void check_program_dump_options(void);
+static void check_program_response_files(void);
 static void check_program_rules(void);
 static void check_text_file(const char *relative, const char *expected);
 static void check_program_assembler(void);
@@ -1377,6 +1378,39 @@ check_program_options(void)
 }
 
 /*
+ * Checks the @file arguments of the cpp program: options, their arguments and operands, a file in a file, and the ones that cannot be used.
+ */
+static void
+check_program_response_files(void)
+{
+	/* The options and the input come from the file, and an option of a file in the file. */
+	tree_write("rf_all", "-P '-DX=a b'\n@rf_target in_define.c\n");
+	tree_write("rf_target", "-target x86_64");
+	tree_write("rf_output", "out_rf2.i");
+	tree_write("rf_define", "in_define.c");
+	expect_program("", "@rf_all out_rf1.i", 0, "out_rf1.i", "a b 1 __aarch64__\n");
+
+	/* The argument of an option and an operand behind -- are read too. */
+	expect_program("", "-P -target x86_64 -DX=3 -o @rf_output -- @rf_define", 0, "out_rf2.i", "3 1 __aarch64__\n");
+
+	/* The names of the files of a rule live as long as the run. */
+	tree_write("rf_rule", "-P -MD -MF out_rf3.d -MT rule in_define.c out_rf3.i");
+	tree_write("out_rf3.d", "<not written>\n");
+	expect_program("", "@rf_rule", 0, "out_rf3.i", NULL);
+	check_text_file("out_rf3.d", "rule: in_define.c\n");
+
+	/* A file that is not there is an operand of that name, which cannot be read; one of that name that is there is the input. */
+	expect_program("", "-P @rf_none out_rf4.i", 1, "out_rf4.i", "<not written>\n");
+	tree_write("@rf_text", "int at;\n");
+	expect_program("", "-P @rf_text out_rf5.i", 0, "out_rf5.i", "int at;\n");
+
+	/* One that names itself, and a directory, are usage errors, and nothing is written. */
+	tree_write("rf_self", "@rf_self");
+	expect_program("", "-P @rf_self in_define.c out_rf6.i", 2, "out_rf6.i", "<not written>\n");
+	expect_program("", "-P @. in_define.c out_rf7.i", 2, "out_rf7.i", "<not written>\n");
+}
+
+/*
  * Checks that an unusable SOURCE_DATE_EPOCH is ignored: the run succeeds and the date is not the epoch's.
  */
 static void
@@ -1709,6 +1743,7 @@ test_cpp_program(void)
 	check_program_options();
 	check_program_extra_options();
 	check_program_dump_options();
+	check_program_response_files();
 	check_program_rules();
 	check_program_assembler();
 	check_program_errors();

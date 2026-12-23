@@ -1475,8 +1475,9 @@ int browser_view_scroll_by(struct browser_view *view, uint32_t gesture, float dx
 int browser_view_scroll_end(struct browser_view *view, uint32_t gesture);
 
 /*
- * An input method: whether the focused element takes its text (a text
- * field or a textarea; a password field takes keys only), with the
+ * An input method: whether the focused element takes its text (1 for a
+ * text field or a textarea; BROWSER_TEXT_TARGET_SECRET for a password
+ * field, which takes committed text but shows no composing), with the
  * caret's rectangle in the view's pixels (x, y, width, height) for
  * the program's text input; the text it is composing, shown at the
  * caret underlined without changing the value (empty when it goes;
@@ -1485,6 +1486,7 @@ int browser_view_scroll_end(struct browser_view *view, uint32_t gesture);
  * UTF-8 around the caret are deleted, which fires input.  Each
  * reports 0, or an errno value when the page's scripts failed.
  */
+#define BROWSER_TEXT_TARGET_SECRET	2
 int browser_view_text_target(struct browser_view *view, float caret[4]);
 
 /*
@@ -1508,7 +1510,9 @@ int browser_view_focus_field(struct browser_view *view, const char *autocomplete
  * value is cut to a part around the caret, at characters' starts),
  * the caret's byte offset in it, what the control is for
  * (BROWSER_TEXT_PURPOSE_*: by its inputmode, else its type) and its
- * hints (BROWSER_TEXT_HINT_*).  The numbers are text-input-v3's.
+ * hints (BROWSER_TEXT_HINT_*).  The numbers are text-input-v3's.  A
+ * password field gives its purpose (a PIN with inputmode numeric) with
+ * the hidden and sensitive hints, and no text.
  * Returns 1 with them, 0 when the focus takes no text (or there was
  * no memory).
  */
@@ -1519,6 +1523,10 @@ int browser_view_focus_field(struct browser_view *view, const char *autocomplete
 #define BROWSER_TEXT_PURPOSE_PHONE	4
 #define BROWSER_TEXT_PURPOSE_URL	5
 #define BROWSER_TEXT_PURPOSE_EMAIL	6
+#define BROWSER_TEXT_PURPOSE_PASSWORD	8
+#define BROWSER_TEXT_PURPOSE_PIN	9
+#define BROWSER_TEXT_HINT_HIDDEN	0x40U
+#define BROWSER_TEXT_HINT_SENSITIVE	0x80U
 #define BROWSER_TEXT_HINT_MULTILINE	0x200U
 
 int browser_view_text_context(struct browser_view *view, char *text, size_t size, size_t *cursor, int *purpose, unsigned *hints);

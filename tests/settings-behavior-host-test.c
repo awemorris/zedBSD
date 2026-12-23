@@ -63,7 +63,13 @@ int kl_ui_touch_down(struct kl_ui *ui, int32_t id, uint64_t t, uint64_t n, doubl
 int kl_ui_touch_motion(struct kl_ui *ui, int32_t id, uint64_t t, uint64_t n, double x, double y) { (void)ui; (void)id; (void)t; (void)n; (void)x; (void)y; return 0; }
 int kl_ui_touch_up(struct kl_ui *ui, int32_t id, uint64_t t, uint64_t n) { (void)ui; (void)id; (void)t; (void)n; return 0; }
 int kl_ui_touch_cancel(struct kl_ui *ui, uint64_t n) { (void)ui; (void)n; return 0; }
-int kl_ui_text_wanted(const struct kl_ui *ui, struct kl_rect *caret) { (void)ui; (void)caret; return 0; }
+/* What the widgets want of the text input, and what the page told it, in order. */
+static int stub_text_wanted;
+static int stub_text_secret;
+static char told[256];
+
+int kl_ui_text_wanted(const struct kl_ui *ui, struct kl_rect *caret) { (void)ui; (void)caret; return stub_text_wanted; }
+int kl_ui_text_secret(const struct kl_ui *ui, struct kl_rect *caret) { (void)ui; (void)caret; return stub_text_secret; }
 int kl_ui_has_focus(const struct kl_ui *ui, uint32_t id, uint32_t index) { (void)ui; (void)id; (void)index; return 0; }
 void kl_ui_set_focus(struct kl_ui *ui, uint32_t id, uint32_t index) { (void)ui; (void)id; (void)index; }
 void kl_ui_clear_focus(struct kl_ui *ui) { (void)ui; }
@@ -186,7 +192,15 @@ kl_sidebar_item(
 	return 0;
 }
 
-void kl_window_text_input(struct kl_window *w, int on) { (void)w; (void)on; }
+void kl_window_text_input(struct kl_window *w, int on) { (void)w; snprintf(told + strlen(told), sizeof(told) - strlen(told), "I%d ", on); }
+void kl_window_text_context(struct kl_window *w, const char *text, size_t cursor, size_t anchor, unsigned hint, unsigned purpose)
+{
+	(void)w;
+	(void)text;
+	(void)cursor;
+	(void)anchor;
+	snprintf(told + strlen(told), sizeof(told) - strlen(told), "C%u/%x ", purpose, hint);
+}
 void kl_window_text_cursor(struct kl_window *w, int x, int y, int width, int height) { (void)w; (void)x; (void)y; (void)width; (void)height; }
 
 int terminal_key_name_valid(const char *n) { (void)n; return 1; }
@@ -264,6 +278,7 @@ main(
 	struct terminal_page_state state;
 	struct terminal_window window;
 	const uint32_t *pixels;
+	struct terminal_page_parts parts;
 	int status;
 
 	memset(&program, 0, sizeof(program));
@@ -286,16 +301,45 @@ main(
 	state.theme = TERMINAL_THEME_DARK;
 	state.scale = 1U;
 	memset(&window, 0, sizeof(window));
+	memset(&parts, 0, sizeof(parts));
 
 	assert(terminal_page_open(&program, NULL, NULL) == 0);
 	/* First draw: Hosts pane; stub clicks Behavior in the sidebar. */
-	status = terminal_page_draw(&window, &state, 800U, 600U, &pixels);
+	status = terminal_page_draw(&window, &state, 800U, 600U, &pixels, &parts);
 	assert(status == 0 && pixels != NULL);
 	/* Second draw: renders Behavior pane including the 13th item ("Connect"). */
-	status = terminal_page_draw(&window, &state, 800U, 600U, &pixels);
+	status = terminal_page_draw(&window, &state, 800U, 600U, &pixels, &parts);
 	assert(status == 0 && pixels != NULL);
 	assert(behavior_fields_drawn >= 9U);
 	assert(thirteenth_item_drawn == 1);
+
+	/* A secret field is told as a password before the text input is on. */
+	told[0] = '\0';
+	stub_text_secret = 1;
+	terminal_page_shown(&window);
+	assert(terminal_page_draw(&window, &state, 800U, 600U, &pixels, &parts) == 0);
+	assert(strcmp(told, "C8/c0 I1 ") == 0);
+
+	/* An ordinary field after it: the type back to normal, the input left on. */
+	told[0] = '\0';
+	stub_text_secret = 0;
+	stub_text_wanted = 1;
+	assert(terminal_page_draw(&window, &state, 800U, 600U, &pixels, &parts) == 0);
+	assert(strcmp(told, "C0/0 I1 ") == 0);
+
+	/* Back to a secret one: never off on the way. */
+	told[0] = '\0';
+	stub_text_wanted = 0;
+	stub_text_secret = 1;
+	assert(terminal_page_draw(&window, &state, 800U, 600U, &pixels, &parts) == 0);
+	assert(strcmp(told, "C8/c0 I1 ") == 0);
+
+	/* No field: off, and nothing said of its type. */
+	told[0] = '\0';
+	stub_text_secret = 0;
+	assert(terminal_page_draw(&window, &state, 800U, 600U, &pixels, &parts) == 0);
+	assert(strcmp(told, "I0 ") == 0);
+
 	terminal_page_close();
 
 	printf("settings-behavior-host-test: PASS\n");

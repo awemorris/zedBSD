@@ -55,6 +55,7 @@ kwl_fence_ready(
 	struct kwl_server *server,
 	struct kwl_object *surface)
 {
+	int logged;
 	struct pollfd check;
 	unsigned index;
 	unsigned kept;
@@ -96,7 +97,8 @@ kwl_fence_ready(
 	}
 
 	/* Succeeded: all done. */
-	if (server->log_frames && surface->fence_waited)
+	logged = kwl_log_frames(server);
+	if (logged && surface->fence_waited)
 		printf("KWL ACQUIRED surface=%u waited_ms=%llu\n", surface->id, (unsigned long long)(kwl_milliseconds() - surface->fence_ms));
 	return 1;
 }
@@ -605,6 +607,7 @@ adopt_commit(
 	struct kwl_server *server,
 	struct kwl_object *surface)
 {
+	int logged;
 	struct kwl_object *previous;
 	uint32_t new_width;
 	uint32_t new_height;
@@ -629,7 +632,8 @@ adopt_commit(
 		surface->committed_damaged = 0;
 
 	/* The time the image was taken, when the per-frame lines were asked for (ws099-p015's pen latency). */
-	if (server->log_frames)
+	logged = kwl_log_frames(server);
+	if (logged)
 		printf("KWL LAT adopt surface=%u at_us=%llu\n", surface->id, (unsigned long long)kwl_log_us());
 
 	/* A window an output's turn waits for may have drawn the new size (output-rotate.c). */

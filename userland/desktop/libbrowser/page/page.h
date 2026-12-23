@@ -87,6 +87,7 @@ struct net_cache;
 struct browser_instance;
 struct view_video;
 struct net_response;
+struct bind_csp_set;
 struct page_box_slot;
 struct page_transition_cache;
 struct js_prepared;
@@ -178,6 +179,14 @@ struct page_scan {
 	struct wb_vector late;
 	struct wb_vector policies;
 	struct wb_vector modes;
+	/*
+	 * The document's enforced CSP as far as it is read (its response's headers, then each <meta> the scan passes; NULL:
+	 * none), the URL 'self' stands for in a meta one (NULL: an opaque origin), and at each index whether it refuses the
+	 * script there (an int), which is then not fetched ahead.
+	 */
+	struct bind_csp_set *csp;
+	char *csp_self;
+	struct wb_vector refused;
 };
 
 /* How the cache of style and layout works (BROWSER_LAYOUT_CACHE, read once for the process). */
@@ -1232,7 +1241,7 @@ int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
-int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url);
+int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url, const char *rules);
 int page_before_unload(struct page *page);
 
 /* Dynamic scripts (script.c). */
@@ -1294,6 +1303,8 @@ int page_scan_scripts(const char *base, const unsigned char *bytes, size_t lengt
 void page_scan_init(struct page_scan *scan);
 int page_scan_feed(struct page_scan *scan, const char *base, const unsigned char *bytes, size_t length, int final);
 void page_scan_release(struct page_scan *scan);
+/* The CSP of the response a scan reads the document of (frame-policy.c): before the first page_scan_feed. */
+int page_scan_policy(struct page_scan *scan, const char *headers, size_t headers_length, const char *url, int opaque);
 int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int kind, int cors, const char *cors_origin);
 int page_add_prefetched_pending(struct page *page, const char *location, int kind, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 int page_add_prefetch_coming(struct page *page, const char *location);
@@ -1481,6 +1492,7 @@ int page_paint_frame_focus(struct page *page, struct paint_list *list, const str
 void page_scroll_shown_note(struct page *page, struct dom_node *scroller);
 void page_scroll_shown_expire(struct page *page);
 int page_paint_scroll_shown(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+struct dom_element *page_text_element(struct page *page);
 struct dom_element *page_compose_element(struct page *page);
 int page_compose(struct page *page, const char *text, int begin, int cursor);
 
@@ -1491,6 +1503,10 @@ int page_compose(struct page *page, const char *text, int begin, int cursor);
 #define PAGE_PURPOSE_PHONE	4
 #define PAGE_PURPOSE_URL	5
 #define PAGE_PURPOSE_EMAIL	6
+#define PAGE_PURPOSE_PASSWORD	8
+#define PAGE_PURPOSE_PIN	9
+#define PAGE_HINT_HIDDEN	0x40U
+#define PAGE_HINT_SENSITIVE	0x80U
 #define PAGE_HINT_MULTILINE	0x200U
 int page_compose_context(struct page *page, struct wb_buffer *text, size_t *caret, int *purpose, unsigned *hints);
 int page_commit_text(struct page *page, const char *text, uint32_t before, uint32_t after);

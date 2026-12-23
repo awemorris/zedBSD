@@ -50,6 +50,7 @@ static void timers_publish(struct kwl_timers *timers, unsigned always);
 static void *timer_run(void *argument);
 static void timer_deadline(uint64_t due_ms, struct timespec *deadline);
 static void timers_tell(struct kwl_timers *timers, const char *name);
+static void timers_told_reset(struct kwl_timers *timers);
 
 /*
  * Starts a thread of the compositor's own under a name, with every signal
@@ -630,6 +631,36 @@ kwl_timers_report(
 	printf(" other=%u\n", timers->told_other);
 
 	/* The next window counts from none. */
+	timers_told_reset(timers);
+}
+
+/*
+ * Drops the counts of the timers without saying them, the thread's count of
+ * its wakes too: what a secret's typing timed is left out of the log
+ * (input-secret.c).
+ */
+void
+kwl_timers_forget(
+	struct kwl_timers *timers)
+{
+	/* The window's fires. */
+	timers_told_reset(timers);
+
+	/* The thread's wakes, said when it stops. */
+	if (!timers->running)
+		return;
+	pthread_mutex_lock(&timers->lock);
+
+	timers->wakes = 0U;
+
+	pthread_mutex_unlock(&timers->lock);
+}
+
+/* Counts the fired timers from none again. */
+static void
+timers_told_reset(
+	struct kwl_timers *timers)
+{
 	memset(timers->told_names, 0, sizeof(timers->told_names));
 	memset(timers->told_counts, 0, sizeof(timers->told_counts));
 	timers->told_kinds = 0U;
