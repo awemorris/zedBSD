@@ -20906,16 +20906,29 @@ cascade_anchor_resolve(
 {
 	struct css_anchor_expr resolved;
 	struct css_anchor_query *query;
+	float container_width;
+	float container_height;
 	float zoom;
 	float rem;
+	float vmin;
+	float vmax;
 	int index;
 
 	/* Pixels and rems scale with the zoom as other lengths do; ems are of the font size, already zoomed. */
 	zoom = engine->work.zoom_eff;
 	rem = engine->root_font_size / engine->root_zoom * zoom;
 
+	vmin = engine->viewport_width < engine->viewport_height ? engine->viewport_width : engine->viewport_height;
+	vmax = engine->viewport_width > engine->viewport_height ? engine->viewport_width : engine->viewport_height;
+
 	memset(&resolved, 0, sizeof(resolved));
-	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->rem * rem;
+	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * 0.5f + expr->rem * rem +
+	    expr->lh * engine->work.line_px + expr->rlh * engine->root_line_px / engine->root_zoom * zoom +
+	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height + expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
+	if (expr->cqw != 0.0f || expr->cqh != 0.0f) {
+		cascade_container(engine, &container_width, &container_height);
+		resolved.px += (expr->cqw * container_width + expr->cqh * container_height) / 100.0f;
+	}
 	resolved.percent = expr->percent;
 	resolved.has_percent = expr->has_percent;
 	resolved.count = expr->count;

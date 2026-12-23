@@ -458,6 +458,8 @@ struct page {
 	double now;
 	/* The page's time page_layout_run last brought the running transitions and animations to. */
 	double motions_now;
+	/* The time of the last frame's update of the animations (page_animation_tick): the clock the transitions and animations run by. */
+	double motion_time;
 	/*
 	 * When the document's bytes were in hand for the page to read (a
 	 * document read at once, as the loader's response is for a fetched
@@ -1253,6 +1255,7 @@ int page_view_transition_tick(struct page *page);
 void page_view_transition_time(void *context, double milliseconds);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context, int *rest);
+void page_animation_catch_up(void *context);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
@@ -1275,6 +1278,7 @@ void page_child_document_size(void *context, struct bind_window *window, double 
 void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
 void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
 void page_scroll_clamp(double *value, double low, double high);
+void page_viewport_user_axes(const struct layout_tree *tree, int *user_x, int *user_y);
 int page_scroll_wheel(struct page *page, int x, int y, double delta_x, double delta_y);
 /*
  * A scroller the person moves (an element or a frame's document): where it is scrolled (x, y), how far it goes

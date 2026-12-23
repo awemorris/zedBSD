@@ -58,6 +58,7 @@ static int anchor_at_close(struct anchor_reader *reader);
 static void anchor_scale(struct anchor_sum *sum, float factor);
 static int anchor_add(struct anchor_sum *sum, const struct anchor_sum *other, float sign);
 static int anchor_is_dashed(const struct css_token *token);
+static int anchor_relative(const struct css_anchor_expr *expr);
 static size_t anchor_units_close(const struct wb_units *source, size_t open);
 static int anchor_units_call(const struct wb_units *source, size_t start, size_t end);
 static int anchor_calc_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
@@ -287,16 +288,25 @@ anchor_atom(
 		return 0;
 	}
 
-	/* A length in pixels or ems. */
+	/* A length, in the field of its unit as calc() has it. */
 	if (token->type == CSS_TOKEN_DIMENSION) {
-		if (css_ident_equal(token, "px"))
-			sum->expr.px = (float)token->number;
-		else if (css_ident_equal(token, "em"))
-			sum->expr.em = (float)token->number;
-		else if (css_ident_equal(token, "rem"))
-			sum->expr.rem = (float)token->number;
-		else
+		struct css_calc_sum length;
+
+		memset(&length, 0, sizeof(length));
+		if (css_calc_unit(token, &length) != 0)
 			return EINVAL;
+		sum->expr.px = length.px;
+		sum->expr.em = length.em;
+		sum->expr.rem = length.rem;
+		sum->expr.ex = length.ex;
+		sum->expr.lh = length.lh;
+		sum->expr.rlh = length.rlh;
+		sum->expr.vw = length.vw;
+		sum->expr.vh = length.vh;
+		sum->expr.vmin = length.vmin;
+		sum->expr.vmax = length.vmax;
+		sum->expr.cqw = length.cqw;
+		sum->expr.cqh = length.cqh;
 		reader->at++;
 		return 0;
 	}
@@ -410,7 +420,7 @@ anchor_percent_of(
 	int index;
 	int at;
 
-	if (expr->px != 0.0f || expr->em != 0.0f || expr->rem != 0.0f)
+	if (expr->px != 0.0f || expr->em != 0.0f || expr->rem != 0.0f || anchor_relative(expr))
 		return EINVAL;
 	value = expr->percent;
 	for (index = 0; index < expr->count; index++) {
@@ -562,8 +572,8 @@ anchor_fallback(
 	if (fallback.is_number && fallback.number != 0.0f)
 		return EINVAL;
 
-	/* A fallback with anchor functions is kept as a sum of its own. */
-	if (fallback.expr.count != 0) {
+	/* A fallback with anchor functions, or with lengths the query has no field for, is kept as a sum of its own. */
+	if (fallback.expr.count != 0 || anchor_relative(&fallback.expr)) {
 		made = wb_arena_alloc(reader->parse->arena, sizeof(*made));
 		if (made == NULL)
 			return ENOMEM;
@@ -660,6 +670,15 @@ anchor_scale(
 	sum->expr.px *= factor;
 	sum->expr.em *= factor;
 	sum->expr.rem *= factor;
+	sum->expr.ex *= factor;
+	sum->expr.lh *= factor;
+	sum->expr.rlh *= factor;
+	sum->expr.vw *= factor;
+	sum->expr.vh *= factor;
+	sum->expr.vmin *= factor;
+	sum->expr.vmax *= factor;
+	sum->expr.cqw *= factor;
+	sum->expr.cqh *= factor;
 	sum->expr.percent *= factor;
 	for (index = 0; index < sum->expr.count; index++)
 		sum->expr.terms[index].coef *= factor;
@@ -686,6 +705,15 @@ anchor_add(
 	sum->expr.px += sign * other->expr.px;
 	sum->expr.em += sign * other->expr.em;
 	sum->expr.rem += sign * other->expr.rem;
+	sum->expr.ex += sign * other->expr.ex;
+	sum->expr.lh += sign * other->expr.lh;
+	sum->expr.rlh += sign * other->expr.rlh;
+	sum->expr.vw += sign * other->expr.vw;
+	sum->expr.vh += sign * other->expr.vh;
+	sum->expr.vmin += sign * other->expr.vmin;
+	sum->expr.vmax += sign * other->expr.vmax;
+	sum->expr.cqw += sign * other->expr.cqw;
+	sum->expr.cqh += sign * other->expr.cqh;
 	sum->expr.percent += sign * other->expr.percent;
 	sum->expr.has_percent |= other->expr.has_percent;
 	for (index = 0; index < other->expr.count; index++) {
@@ -698,6 +726,15 @@ anchor_add(
 
 	/* Succeeded: the sums are added. */
 	return 0;
+}
+
+/* Tells whether a sum has lengths other than pixels, ems and rems (the query's fallback fields hold only those). */
+static int
+anchor_relative(
+	const struct css_anchor_expr *expr)
+{
+	return expr->ex != 0.0f || expr->lh != 0.0f || expr->rlh != 0.0f || expr->vw != 0.0f || expr->vh != 0.0f ||
+	    expr->vmin != 0.0f || expr->vmax != 0.0f || expr->cqw != 0.0f || expr->cqh != 0.0f;
 }
 
 /* Tells whether a token is a dashed identifier (an author's name). */

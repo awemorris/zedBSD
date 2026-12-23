@@ -859,6 +859,8 @@ struct bind_host {
 	 * them are out of sight).
 	 */
 	int (*animation_tick)(void *context, int *rest);
+	/* Brings the animations to the window's time between frames, for an animation event a timer sends at it (may be NULL). */
+	void (*animation_catch_up)(void *context);
 	/* The time an element's @keyframes animation (the index of its name) has run by the page's clock, in seconds; 0 when it has no clock there (may be NULL). */
 	int (*animation_elapsed)(void *context, struct dom_element *element, int index, double *elapsed);
 	/*

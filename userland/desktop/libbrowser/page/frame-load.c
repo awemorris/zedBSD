@@ -4756,6 +4756,8 @@ frame_scroller_move(
 	double next_x;
 	double next_y;
 	int shown;
+	int user_x;
+	int user_y;
 
 	if (state == NULL)
 		state = &own;
@@ -4775,12 +4777,15 @@ frame_scroller_move(
 			return 0;
 		next_x = state->x;
 		next_y = state->y;
-		if (state->high_x > state->low_x)
+		/* An axis with no range keeps the place it is at (a script may have scrolled it where the person cannot). */
+		if (state->high_x > state->low_x) {
 			next_x += delta_x;
-		if (state->high_y > state->low_y)
+			page_scroll_clamp(&next_x, state->low_x, state->high_x);
+		}
+		if (state->high_y > state->low_y) {
 			next_y += delta_y;
-		page_scroll_clamp(&next_x, state->low_x, state->high_x);
-		page_scroll_clamp(&next_y, state->low_y, state->high_y);
+			page_scroll_clamp(&next_y, state->low_y, state->high_y);
+		}
 		if (next_x == state->x && next_y == state->y)
 			return 0;
 		if (apply) {
@@ -4812,6 +4817,11 @@ frame_scroller_move(
 	page_scroll_limits(tree, state->width, state->height, &state->low_x, &state->high_x, &state->low_y, &state->high_y);
 	state->x = document->scroll_x * zoom;
 	state->y = document->scroll_y * zoom;
+	page_viewport_user_axes(tree, &user_x, &user_y);
+	if (!user_x)
+		state->low_x = state->high_x = state->x;
+	if (!user_y)
+		state->low_y = state->high_y = state->y;
 	next_x = document->scroll_x + delta_x / zoom;
 	next_y = document->scroll_y + delta_y / zoom;
 	page_scroll_clamp(&next_x, state->low_x / zoom, state->high_x / zoom);

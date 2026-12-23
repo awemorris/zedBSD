@@ -202,11 +202,20 @@ struct css_anchor_query {
 	const struct css_anchor_expr *math_args;
 };
 
-/* A value with anchor functions: pixels (ems and rems before the cascade), a percentage, and the functions times their factors. */
+/* A value with anchor functions: pixels (the relative lengths before the cascade), a percentage, and the functions times their factors. */
 struct css_anchor_expr {
 	float px;
 	float em;
 	float rem;
+	float ex;
+	float lh;
+	float rlh;
+	float vw;
+	float vh;
+	float vmin;
+	float vmax;
+	float cqw;
+	float cqh;
 	float percent;
 	int has_percent;
 	int count;

@@ -2722,6 +2722,7 @@ front_commit(
 	commit->layout_scroll = place.layout_scroll;
 	commit->overscroll = place.overscroll;
 	commit->document_height = place.document_height;
+	commit->user_fixed = place.user_fixed;
 	commit->place_done = front->place_done;
 	commit->scale = scale;
 	commit->width = width;

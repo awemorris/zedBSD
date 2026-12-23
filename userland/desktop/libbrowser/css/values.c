@@ -1583,7 +1583,6 @@ static int values_calc_arguments(struct wb_arena *arena, const struct css_token 
 static int values_calc_sum(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static int values_calc_product(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static int values_calc_value(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
-static int values_calc_unit(const struct css_token *token, struct css_calc_sum *sum);
 static void values_calc_scale(struct css_calc_sum *sum, float factor);
 static float values_calc_times(float field, float factor, int *held);
 static int values_calc_add(struct css_calc_sum *sum, const struct css_calc_sum *other, float sign);
@@ -7669,7 +7668,7 @@ values_position_place(
 			other.nested_factor = 1.0f;
 		}
 	} else {
-		error = values_calc_unit(part->tokens, &other);
+		error = css_calc_unit(part->tokens, &other);
 		if (error != 0)
 			return error;
 	}
@@ -8739,7 +8738,7 @@ values_calc_value(
 
 	/* A length. */
 	if (token->type == CSS_TOKEN_DIMENSION) {
-		error = values_calc_unit(token, &term->sum);
+		error = css_calc_unit(token, &term->sum);
 		if (error != 0)
 			return error;
 		(*index)++;
@@ -8825,8 +8824,8 @@ values_calc_value(
 }
 
 /* Adds a dimension to a sum in the field of its unit (the absolute units as pixels). */
-static int
-values_calc_unit(
+int
+css_calc_unit(
 	const struct css_token *token,
 	struct css_calc_sum *sum)
 {
