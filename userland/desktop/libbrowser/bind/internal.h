@@ -1864,7 +1864,9 @@ void bind_webauthn_end(struct bind_window *window, int cancel);
 
 /* Adds the native that tells the prelude what navigator.userAgentData is made of (environment.c). */
 int bind_navigator_natives(struct vm_realm *realm, struct vm_object *natives);
-/* Adds the native that makes a DOMParser's document (parseDocument) to the object the prelude is given (implementation.c). */
+/* The XMLSerializer native: the node as XML (xml.c). */
+int bind_xml_serialize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Adds the natives that make a DOMParser's document (parseDocument) and write a node as XML (serializeXml) to the object the prelude is given (implementation.c). */
 int bind_implementation_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_array_push_node(struct bind_window *window, struct vm_object *array, struct dom_node *node);
 int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message);
