@@ -9333,6 +9333,7 @@ values_fixed_value(
 	const struct css_token *token;
 	size_t used;
 	float number;
+	float constant;
 	int operation;
 	int named;
 	int error;
@@ -9352,8 +9353,9 @@ values_fixed_value(
 	}
 
 	/* A constant is a number. */
-	if (values_calc_constant(token, &out->value)) {
+	if (values_calc_constant(token, &constant)) {
 		out->type = VALUES_FIXED_NUMBER;
+		out->value = constant;
 		(*index)++;
 		return 0;
 	}
