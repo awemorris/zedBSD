@@ -266,7 +266,6 @@ struct kl_backend_security_key {
 uint64_t sk_now_ms(void);
 void sk_signal_locked(struct kl_backend_security_key *operation);
 void sk_wait(struct kl_backend_security_key *operation, unsigned *seen, unsigned milliseconds);
-int sk_stopping(struct kl_backend_security_key *operation);
 void sk_event_push(struct kl_backend_security_key *operation, const struct kl_backend_security_key_event *event);
 void sk_state_push(struct kl_backend_security_key *operation, unsigned state, unsigned keys, unsigned retries, int wrong, unsigned accounts);
 void sk_node_opening(struct kl_backend_security_key *operation);

@@ -959,6 +959,8 @@ sk_pin(
 			outcome = sk_tick(operation);
 			if (outcome != SK_GO)
 				return outcome;
+			if (key->leaving)
+				return SK_RESTART;
 			sk_rest(operation, &seen);
 		}
 		sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_PIN, 0U, retries, *wrong, 0U);
