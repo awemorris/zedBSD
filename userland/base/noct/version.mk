@@ -8,7 +8,7 @@ override ZEDBSD_NOCT_VERSION := 2.0.3
 # tenure region (CMakeLists.txt, native.mk) and two options of the command
 # (src/cli/cli-run.c).  An update applies the difference between the two
 # commits; copying the files over the tree would lose them.
-override ZEDBSD_NOCT_SOURCE_COMMIT := 2e67db3b9e61eee7cb2ff81de00ee021825c52f4
+override ZEDBSD_NOCT_SOURCE_COMMIT := 0d4120793a8f628a373259c8069f1d382b16d8c4
 # The archive of the last release.  Nothing in the build reads the values
 # below, and the tree in noct/ is newer.
 # Upstream release v2.0.3 (tag v2.0.3 is this commit): the earlier post-2.0.1
