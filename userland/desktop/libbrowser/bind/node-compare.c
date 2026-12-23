@@ -30,7 +30,6 @@ struct compare_namespace {
 static int compare_argument(struct vm_realm *realm, const vm_value *args, unsigned count, const char *operation, vm_value *value);
 static int compare_node_argument(struct vm_realm *realm, const vm_value *args, unsigned count, const char *operation, struct dom_node **other);
 static int compare_string_argument(struct vm_realm *realm, const vm_value *args, unsigned count, const char *operation, struct vm_string **string);
-static int compare_is_string(int ns, const struct vm_string *uri, const struct vm_string *string);
 static int compare_same_namespace(int first_ns, const struct vm_string *first_uri, int second_ns, const struct vm_string *second_uri);
 static int compare_same_text(const struct vm_string *first, const struct vm_string *second);
 static int compare_attributes(struct dom_element *first, struct dom_element *second);
@@ -253,12 +252,39 @@ bind_node_is_default_namespace(
 		if (found.ns == DOM_NS_NONE && found.uri == NULL)
 			matches = 1;
 	} else {
-		matches = compare_is_string(found.ns, found.uri, uri);
+		matches = bind_namespace_is(found.ns, found.uri, uri);
 	}
 
 	/* Succeeded: the answer is reported. */
 	*result = vm_value_boolean(matches);
 	return 0;
+}
+
+/*
+ * Tells whether the namespace an element or attribute holds (its string, or
+ * else its class) is the one a string spells.
+ */
+int
+bind_namespace_is(
+	int ns,
+	const struct vm_string *uri,
+	const struct vm_string *string)
+{
+	const char *builtin;
+	int same;
+
+	/* A namespace that kept its string is compared with it. */
+	if (uri != NULL) {
+		same = vm_string_equal(uri, string);
+		return same;
+	}
+
+	/* A built-in class is compared with its URI; no namespace spells nothing. */
+	builtin = dom_namespace_uri_ascii(ns);
+	if (builtin == NULL)
+		return 0;
+	same = vm_string_equal_ascii(string, builtin);
+	return same;
 }
 
 /* Takes the one required argument of an operation, which the message of a missing one names. */
@@ -353,30 +379,6 @@ compare_string_argument(
 	return 0;
 }
 
-/* Tells whether the namespace of an element or attribute is the one a string spells. */
-static int
-compare_is_string(
-	int ns,
-	const struct vm_string *uri,
-	const struct vm_string *string)
-{
-	const char *builtin;
-	int same;
-
-	/* A namespace that kept its string is compared with it. */
-	if (uri != NULL) {
-		same = vm_string_equal(uri, string);
-		return same;
-	}
-
-	/* A built-in class is compared with its URI; no namespace spells nothing. */
-	builtin = dom_namespace_uri_ascii(ns);
-	if (builtin == NULL)
-		return 0;
-	same = vm_string_equal_ascii(string, builtin);
-	return same;
-}
-
 /* Tells whether two namespaces, each as it is held, are the same. */
 static int
 compare_same_namespace(
@@ -389,13 +391,13 @@ compare_same_namespace(
 
 	/* A string on either side decides by its spelling. */
 	if (first_uri != NULL) {
-		same = compare_is_string(second_ns, second_uri, first_uri);
+		same = bind_namespace_is(second_ns, second_uri, first_uri);
 		return same;
 	}
 
 	/* The same, the other way round. */
 	if (second_uri != NULL) {
-		same = compare_is_string(first_ns, NULL, second_uri);
+		same = bind_namespace_is(first_ns, NULL, second_uri);
 		return same;
 	}
 
@@ -786,7 +788,7 @@ compare_locate_prefix(
 	while (element != NULL) {
 		/* The element's own prefix, when its namespace is the one asked for. */
 		if (element->prefix != NULL) {
-			same = compare_is_string(element->ns, element->namespace_uri, uri);
+			same = bind_namespace_is(element->ns, element->namespace_uri, uri);
 			if (same)
 				return element->prefix;
 		}

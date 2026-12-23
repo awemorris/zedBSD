@@ -152,6 +152,64 @@ same('inherited declaration', function () {
   return [inner.lookupNamespaceURI('z'), inner.lookupPrefix('urn:z')];
 }, ['urn:z', 'z']);
 
+// getElementsByTagNameNS on a document and on an element.
+operationShape(Document.prototype, 'getElementsByTagNameNS', 2);
+operationShape(Element.prototype, 'getElementsByTagNameNS', 2);
+function tally(list) { return Object.prototype.toString.call(list) + list.length; }
+same('by any namespace', function () { return tally(document.getElementsByTagNameNS('*', 'p')); }, '[object HTMLCollection]1');
+same('by html and capital', function () { return tally(document.getElementsByTagNameNS(XHTML, 'P')); }, '[object HTMLCollection]0');
+same('by null namespace', function () { return tally(document.getElementsByTagNameNS(null, 'p')); }, '[object HTMLCollection]0');
+same('by empty namespace', function () { return tally(document.getElementsByTagNameNS('', 'p')); }, '[object HTMLCollection]0');
+same('by any local name', function () { return tally(x.getElementsByTagNameNS('urn:x', '*')); }, '[object HTMLCollection]1');
+same('by a qualified name', function () { return tally(x.getElementsByTagNameNS('urn:x', 'p:r')); }, '[object HTMLCollection]0');
+same('by element', function () {
+  return [a.getElementsByTagNameNS('*', '*').length, document.getElementsByTagNameNS(XHTML, '*').length > 5];
+}, [2, true]);
+same('by namespace live', function () {
+  var list = document.getElementsByTagNameNS('urn:live', 'q');
+  var before = list.length;
+  var made = document.createElementNS('urn:live', 'q');
+  document.body.appendChild(made);
+  var during = [list.length, list[0] === made];
+  made.remove();
+  return [before, during, list.length];
+}, [0, [1, true], 0]);
+same('by namespace few', function () { return document.getElementsByTagNameNS('p'); },
+  "TypeError: Failed to execute 'getElementsByTagNameNS' on 'Document': 2 arguments required, but only 1 present.");
+same('by namespace few on element', function () { return a.getElementsByTagNameNS(); },
+  "TypeError: Failed to execute 'getElementsByTagNameNS' on 'Element': 2 arguments required, but only 0 present.");
+
+// The document's lists.
+['anchors', 'embeds', 'plugins', 'applets'].forEach(function (name) { accessorShape(Document.prototype, name, false); });
+same('anchors', function () { return [].map.call(document.anchors, function (e) { return e.textContent; }); }, ['1', '3']);
+same('anchors named', function () { return !!document.anchors.n1; }, true);
+same('anchors live', function () {
+  var made = document.createElement('a');
+  document.body.appendChild(made);
+  var before = document.anchors.length;
+  made.setAttribute('name', 'late');
+  var after = document.anchors.length;
+  made.remove();
+  return [before, after, document.anchors.length];
+}, [2, 3, 2]);
+same('anchors same', function () { return document.anchors === document.anchors; }, true);
+same('embeds', function () { return tally(document.embeds); }, '[object HTMLCollection]1');
+same('embeds named', function () { return !!document.embeds.e1; }, true);
+same('plugins is embeds', function () { return document.plugins === document.embeds; }, true);
+same('embeds same', function () { return document.embeds === document.embeds; }, true);
+same('applets', function () { return tally(document.applets); }, '[object HTMLCollection]0');
+same('applets same', function () { return document.applets === document.applets; }, true);
+same('applets stay empty', function () {
+  var made = document.createElement('applet');
+  document.body.appendChild(made);
+  var length = document.applets.length;
+  made.remove();
+  return length;
+}, 0);
+same('anchors receiver', function () {
+  return Object.getOwnPropertyDescriptor(Document.prototype, 'anchors').get.call(a);
+}, 'TypeError: Illegal invocation');
+
 console.log('SURFACE DONE ' + passed + ' ' + failed);
 </script>
 </body></html>
