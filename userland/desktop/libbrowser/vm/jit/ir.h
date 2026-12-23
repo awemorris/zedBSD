@@ -318,4 +318,13 @@ uint32_t vm_jit_ir_mem_reads(const struct vm_jit_ir_node *node);
 uint32_t vm_jit_ir_mem_writes(const struct vm_jit_ir_node *node);
 const char *vm_jit_ir_op_name(uint32_t op);
 
+/* A unit's blocks, their order and the registers alive between them (ir-flow.c). */
+int vm_jit_flow_make(struct vm_jit_flow *flow, const struct vm_code *code);
+void vm_jit_flow_release(struct vm_jit_flow *flow);
+void vm_jit_flow_before(const struct vm_jit_flow *flow, uint32_t block, uint32_t *rows);
+uint32_t vm_jit_flow_order(struct vm_jit_flow *flow, uint32_t root, int handlers, uint32_t *order);
+
+/* The text of a flow (ir-dump.c). */
+int vm_jit_flow_dump(const struct vm_jit_flow *flow, struct wb_buffer *out);
+
 #endif
