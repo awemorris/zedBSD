@@ -2973,6 +2973,11 @@ loader_receive(
 /*
  * Finishes a response read to its end: parsed, it either ends the request
  * or, as a redirect with a Location, starts it again there.
+ *
+ * A response whose connection ended before the last byte its length or its
+ * chunks tell of ends the request with ECONNABORTED, but for a document and
+ * for media, which are shown and played as far as they came.  Neither is
+ * kept.
  */
 int
 loader_finish(
@@ -2997,7 +3002,13 @@ loader_finish(
 	int is_web;
 	int post;
 	int cache_control;
+	int cut_short;
 	int error;
+
+	/* Whether the connection ended before the body its header lines told of (a stream of HTTP/2 has no framing here, and ends with its own error). */
+	cut_short = 0;
+	if (request->framing.headers_done && !request->framing.until_close && !request->framing.done)
+		cut_short = 1;
 
 	/* The connection goes back to the pool when the response left it open, else it is closed. */
 	if (request->framing.done && request->framing.keep_alive)
@@ -3103,6 +3114,16 @@ loader_finish(
 		if (error != 0)
 			return error;
 		loader_cache_invalidate(request);
+
+		/* A body that is not whole is not kept, and only a document or media is of use without its end. */
+		if (cut_short) {
+			if (request->kind != NET_FETCH_DOCUMENT && request->kind != NET_FETCH_MEDIA)
+				error = ECONNABORTED;
+			loader_end(request, error);
+			return 0;
+		}
+
+		/* The whole response, kept when it may be. */
 		loader_cache_store(request);
 		loader_end(request, 0);
 		return 0;
