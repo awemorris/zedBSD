@@ -247,6 +247,36 @@ vpath ./%.c
 all: x.c ; @echo $^
 EOF
 
+# The lines of a file may end with CR LF: a directive, a value, a define, a
+# recipe and a line that goes on have no CR.  One elsewhere stays.
+printf '%s\r\n' 'A = x' 'ifeq ($(A),x)' 'B = y' 'else' 'endif' 'define C' 'c' \
+    'd' 'endef' '' 'D = a \' '  b' 'E = $(words 1' 'all: b' \
+    '	@echo "[$(A)] [$(B)] [$(D)]" | od -c | grep -c "\\r"; \' \
+    '	echo e' 'b: ; $(info [$(C)]) @:' | sed 's/words 1/words \r1)/' \
+    >"$WORK/crlf.mk"
+check "crlf: line ends" "[c
+d]
+0
+e" <"$WORK/crlf.mk"
+
+# Of the blanks around the two sides of ifeq (a,b) only those after b are
+# part of what is compared.
+check "ifeq: blanks" "same same differs" <<'EOF'
+E :=
+B := y $(E)
+ifeq (  $(B)  ,  y )
+R += same
+endif
+ifeq ($(B),$(B))
+R += same
+endif
+ifneq (y,y )
+R += differs
+endif
+$(info $(R))
+all: ; @:
+EOF
+
 # repeat COUNT TEXT: the text that many times, without a newline.
 repeat() {
 	awk -v count="$1" -v text="$2" \
@@ -272,6 +302,15 @@ check "long: backslashes in a value" "1 z" <"$WORK/long.mk"
 	printf ': y\n'
 } >"$WORK/long.mk"
 check "long: backslashes in a rule" "ran" <"$WORK/long.mk"
+{
+	printf 'A := '
+	repeat 200000 '$(a)'
+	printf ' # x\n$(info [$(A)])\nall: '
+	awk 'BEGIN { for (i = 0; i < 100000; i++) printf "f%d ", i }'
+	printf '; @echo $(words $^) $(words $?) $(lastword $+)\nf%%: ;\n'
+} >"$WORK/long.mk"
+check "long: references and prerequisites" "[ ]
+100000 100000 f99999" <"$WORK/long.mk"
 LIMIT=60
 
 if [ "$FAILED" -ne 0 ]; then

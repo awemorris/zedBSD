@@ -12,7 +12,8 @@
  *
  * A makefile is read a logical line at a time: a line that ends with a
  * backslash goes on on the next.  A line that starts with a tab after a
- * rule is a line of that rule's recipe and is kept as it is.  Any other
+ * rule is a line of that rule's recipe and is kept as it is.  The CR of
+ * a line of a file that ends with CR LF is no part of any.  Any other
  * line loses its comment, which starts at a # outside any $(...) that no
  * backslash escapes, and is a directive (include, the conditionals,
  * define, export, unexport, override), an assignment, or a rule, told
@@ -379,6 +380,12 @@ read_logical_line(
 		if (character != '\n') {
 			buffer_add_char(line, (char)character);
 			continue;
+		}
+
+		/* The CR of a CR LF in a file goes. */
+		if (reader->text == NULL && line->length > 0 && line->text[line->length - 1U] == '\r') {
+			line->length--;
+			line->text[line->length] = '\0';
 		}
 
 		/* A newline: the line goes on when a backslash escapes it. */
@@ -1095,7 +1102,8 @@ evaluate_condition(
 
 /*
  * Splits the arguments of ifeq or ifneq, (a,b) or "a" "b" (either quote),
- * in place; returns 0 when they have neither form.
+ * in place; returns 0 when they have neither form.  The blanks before each
+ * of a and b go, and those after a; those after b are part of it.
  */
 static int
 split_comparison(
@@ -1132,7 +1140,6 @@ split_comparison(
 		*first = skip_blanks(arguments + 1);
 		make_trim_trailing(*first);
 		*second = skip_blanks(comma + 1);
-		make_trim_trailing(*second);
 		return 1;
 	}
 

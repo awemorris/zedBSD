@@ -50,8 +50,15 @@ int make_silent_all;
 int make_posix;
 int make_not_parallel;
 
-/* The target table, which holds every target until make ends. */
-static struct target *target_chains[MAKE_HASH_SIZE];
+/*
+ * The target table, which holds every target until make ends: its hash
+ * chains (NULL before the first target), how many chains there are, a power
+ * of two, and how many targets.  The chains grow with the targets, so that
+ * a makefile of very many finds each as fast as a small one.
+ */
+static struct target **target_chains;
+static size_t target_chain_count;
+static size_t target_total;
 
 /* The pattern rules of the makefiles, in the order they were read. */
 static struct pattern_rule *pattern_rules;
@@ -124,7 +131,8 @@ struct chain_link {
 	const void *rule;		/* its first pattern_rule, or the target of a suffix rule */
 };
 
-static unsigned hash_name(const char *name);
+static size_t hash_name(const char *name);
+static void grow_target_table(void);
 static int is_special(const char *name);
 static void define_special(const char *name, char **prerequisites, size_t prerequisite_count);
 static struct target *new_rule_target(const char *name);
@@ -166,12 +174,16 @@ target_lookup(
 	const char *name)
 {
 	struct target *target;
-	unsigned chain;
+	size_t chain;
 	int compare;
+
+	/* Nothing is named yet. */
+	if (target_chain_count == 0)
+		return NULL;
 
 	/* The chain of the name. */
 	name = make_plain_name(name);
-	chain = hash_name(name);
+	chain = hash_name(name) & (target_chain_count - 1U);
 	for (target = target_chains[chain]; target != NULL; target = target->next) {
 		compare = strcmp(target->name, name);
 		if (compare == 0)
@@ -191,19 +203,24 @@ target_enter(
 	const char *name)
 {
 	struct target *target;
-	unsigned chain;
+	size_t chain;
 
 	/* An existing target. */
 	target = target_lookup(name);
 	if (target != NULL)
 		return target;
 
+	/* As many chains as targets, at the least. */
+	if (target_total == target_chain_count)
+		grow_target_table();
+
 	/* A new one at the head of its chain. */
 	name = make_plain_name(name);
-	chain = hash_name(name);
+	chain = hash_name(name) & (target_chain_count - 1U);
 	target = new_rule_target(name);
 	target->next = target_chains[chain];
 	target_chains[chain] = target;
+	target_total++;
 
 	/* Succeeded. */
 	return target;
@@ -595,10 +612,10 @@ rule_forget_builtin(
 	void)
 {
 	struct target *target;
-	unsigned chain;
+	size_t chain;
 
 	/* Each target whose recipe is built in. */
-	for (chain = 0; chain < MAKE_HASH_SIZE; chain++) {
+	for (chain = 0; chain < target_chain_count; chain++) {
 		for (target = target_chains[chain]; target != NULL; target = target->next) {
 			if (!target->builtin)
 				continue;
@@ -856,12 +873,12 @@ rule_vpath_search(
 	return found;
 }
 
-/* Returns the hash chain of a target's name. */
-static unsigned
+/* Returns the hash of a target's name, whose low bits choose its chain. */
+static size_t
 hash_name(
 	const char *name)
 {
-	unsigned hash;
+	size_t hash;
 	const char *cursor;
 
 	/* A multiplicative hash of the bytes. */
@@ -869,8 +886,44 @@ hash_name(
 	for (cursor = name; *cursor != '\0'; cursor++)
 		hash = hash * 33U + (unsigned char)*cursor;
 
-	/* Succeeded: the chain. */
-	return hash % MAKE_HASH_SIZE;
+	/* Succeeded. */
+	return hash;
+}
+
+/* Gives the target table its first chains, or twice as many, each target in its new one. */
+static void
+grow_target_table(
+	void)
+{
+	struct target **grown;
+	struct target *target;
+	struct target *next;
+	size_t count;
+	size_t index;
+	size_t chain;
+
+	/* The new chains, all empty. */
+	count = target_chain_count * 2U;
+	if (count == 0)
+		count = MAKE_HASH_SIZE;
+	grown = make_malloc(count * sizeof(*grown));
+	for (index = 0; index < count; index++)
+		grown[index] = NULL;
+
+	/* Each target goes over. */
+	for (index = 0; index < target_chain_count; index++) {
+		for (target = target_chains[index]; target != NULL; target = next) {
+			next = target->next;
+			chain = hash_name(target->name) & (count - 1U);
+			target->next = grown[chain];
+			grown[chain] = target;
+		}
+	}
+
+	/* The table is the new one. */
+	free(target_chains);
+	target_chains = grown;
+	target_chain_count = count;
 }
 
 /* Reports whether a name is a special target, which is not a goal. */

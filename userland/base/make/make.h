@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdio.h>
 
-/* The number of hash chains in a variable table or the target table. */
+/* The number of hash chains in a variable table, and in the target table at first. */
 #define MAKE_HASH_SIZE 1024
 
 /*

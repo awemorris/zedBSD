@@ -66,7 +66,7 @@ struct job {
 	const struct recipe *recipe;
 	struct recipe_variables *variables;
 	struct expansion context;
-	char **environment;
+	char **environment;		/* what its commands see, or NULL before the first */
 	size_t line_index;		/* the line being run */
 	char *expanded;			/* that line expanded, or NULL before the first */
 	char *command;			/* the next command of the expansion, or NULL when none is left */
@@ -191,7 +191,6 @@ job_start(
 	job->context.automatic = &variables->automatic;
 	job->context.file = recipe->file;
 	job->context.line = recipe->line;
-	job->environment = variable_environment(scope, &variables->automatic);
 	remember_target(job);
 
 	/* Takes the job this make has of its own, or a token taken for it. */
@@ -602,6 +601,10 @@ start_command(
 	context.file = NULL;
 	context.line = 0;
 	shell = shell_of(&context);
+
+	/* The first command needs the environment, which a recipe that runs nothing never does. */
+	if (job->environment == NULL)
+		job->environment = variable_environment(job->context.scope, job->context.automatic);
 
 	/* Starts the shell on the command, after what make wrote so far. */
 	fflush(stdout);
