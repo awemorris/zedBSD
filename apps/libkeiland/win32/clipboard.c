@@ -8,15 +8,19 @@
 /*
  * The clipboard on Windows: text as CF_UNICODETEXT (UTF-16 with its NUL,
  * in GMEM_MOVEABLE memory the clipboard then owns), converted from and to
- * UTF-8 with wide.h.  The window's frame owns what it copies.
+ * UTF-8 with wide.h.  The window's frame owns what it copies.  Nothing past a
+ * NUL is carried, by a copy or a paste (CF_UNICODETEXT ends at one).
  *
  * kl_window_paste_start reads the clipboard on a worker thread, one for
  * the process, made with the first paste: GetClipboardData may wait on the
  * owner's program (delayed rendering), and the window's thread must not.
  * The worker wakes the window's thread with a message, and the dispatch
- * takes its data.  A read that does not end cannot be stopped: the paste
- * gives up after CLIPBOARD_PASTE_MS, and until the worker is free again the
- * next paste ends with EBUSY.
+ * takes its data.  Reads wait in a queue the worker takes them from in the
+ * order asked.  A read that does not end cannot be stopped: its paste, and
+ * each paste queued behind it, gives up CLIPBOARD_PASTE_MS after it was
+ * started.  A paste let go takes its read out of the queue, so the queue
+ * holds no more reads than the windows have pastes (KEIUI_WIN32_PASTES
+ * each).
  *
  * Windows has no primary selection (the text last selected, pasted with
  * the middle button).  The application keeps its own: what one of its
@@ -46,13 +50,14 @@
 
 /*
  * One read of the clipboard, made by the window's thread and filled by the
- * worker: the window woken when it is done, the most its text may be, and
- * what was read (data, length, code).  done and abandoned are under
- * clipboard_lock; the worker alone writes what was read until done.  It is
- * freed by the window's thread, or by the worker when the window abandoned
- * it.
+ * worker: the next read queued after it, the window woken when it is done,
+ * the most its text may be, and what was read (data, length, code).  next,
+ * done and abandoned are under clipboard_lock; the worker alone writes what
+ * was read until done.  It is freed by the window's thread, or by the worker
+ * when the window abandoned it while the worker read it.
  */
 struct keiui_win32_paste_job {
+	struct keiui_win32_paste_job *next;
 	HWND frame;
 	size_t limit;
 	char *data;
@@ -64,19 +69,23 @@ struct keiui_win32_paste_job {
 
 /*
  * The worker, shared by every window of the process: the lock of what
- * follows and of each job's done and abandoned, the condition signalled
- * with a new job, the job the worker has (NULL while it is free) and the
- * thread itself (NULL before the first paste; it lives as long as the
- * process, for a read in the clipboard cannot be stopped).
+ * follows and of each job's next, done and abandoned, the condition
+ * signalled with a new job, the queue of reads not started (its first and
+ * last, NULL while empty), the job the worker reads (NULL while it waits)
+ * and the thread itself (NULL before the first paste; it lives as long as
+ * the process, for a read in the clipboard cannot be stopped).
  */
 static SRWLOCK clipboard_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE clipboard_asked = CONDITION_VARIABLE_INIT;
-static struct keiui_win32_paste_job *clipboard_job;
+static struct keiui_win32_paste_job *clipboard_first;
+static struct keiui_win32_paste_job *clipboard_last;
+static struct keiui_win32_paste_job *clipboard_reading;
 static HANDLE clipboard_worker;
 
 static BOOL clipboard_open(HWND owner);
 static unsigned clipboard_paste_find(const struct kl_window *window, int32_t number);
 static int clipboard_job_start(struct kl_window *window, struct keiui_win32_paste *paste);
+static void clipboard_job_unqueue(struct keiui_win32_paste_job *job);
 static DWORD WINAPI clipboard_work(LPVOID unused);
 static void clipboard_job_read(struct keiui_win32_paste_job *job);
 static void clipboard_job_convert(struct keiui_win32_paste_job *job, const uint16_t *units, size_t count);
@@ -748,9 +757,8 @@ clipboard_paste_find(
 }
 
 /*
- * Gives the worker a paste's read (making the worker at the first).  While
- * it still reads for an earlier paste, this one ends with EBUSY.  Returns 0
- * or ENOMEM.
+ * Queues a paste's read for the worker (making the worker at the first).
+ * Returns 0 or ENOMEM.
  */
 static int
 clipboard_job_start(
@@ -758,7 +766,6 @@ clipboard_job_start(
 	struct keiui_win32_paste *paste)
 {
 	struct keiui_win32_paste_job *job;
-	int busy;
 
 	/* The read. */
 	job = calloc(1U, sizeof(*job));
@@ -767,42 +774,62 @@ clipboard_job_start(
 	job->frame = window->frame;
 	job->limit = paste->limit;
 
-	/* The worker, made once. */
+	/* The worker, made once, and the read behind those that wait. */
 	AcquireSRWLockExclusive(&clipboard_lock);
 
 	if (clipboard_worker == NULL)
 		clipboard_worker = CreateThread(NULL, 0U, clipboard_work, NULL, 0U, NULL);
-	busy = 0;
-	if (clipboard_job != NULL)
-		busy = 1;
-
-	/* Given to it, unless it is busy or could not be made. */
-	if (clipboard_worker != NULL && !busy) {
-		clipboard_job = job;
+	if (clipboard_worker != NULL) {
+		if (clipboard_last != NULL)
+			clipboard_last->next = job;
+		else
+			clipboard_first = job;
+		clipboard_last = job;
 		paste->job = job;
 		WakeConditionVariable(&clipboard_asked);
 	}
 
 	ReleaseSRWLockExclusive(&clipboard_lock);
 
-	/* Given: given up at its time. */
-	if (paste->job != NULL) {
-		paste->due_ms = kl_clock_us() / 1000U + CLIPBOARD_PASTE_MS;
-		return 0;
-	}
-
-	/* Not given: the read goes, and the paste ends busy or is not started. */
-	free(job);
-	if (busy) {
-		paste->code = EBUSY;
-		return 0;
-	}
-
 	/* No thread could be made. */
-	return ENOMEM;
+	if (paste->job == NULL) {
+		free(job);
+		return ENOMEM;
+	}
+
+	/* Succeeded: given up at its time, waiting in the queue included. */
+	paste->due_ms = kl_clock_us() / 1000U + CLIPBOARD_PASTE_MS;
+	return 0;
 }
 
-/* The worker: reads the clipboard for each job given to it and wakes the job's window. */
+/* Takes a read not started out of the queue (under clipboard_lock). */
+static void
+clipboard_job_unqueue(
+	struct keiui_win32_paste_job *job)
+{
+	struct keiui_win32_paste_job **link;
+	struct keiui_win32_paste_job *before;
+
+	/* The link that leads to it, and the read before it. */
+	before = NULL;
+	for (link = &clipboard_first; *link != NULL; link = &(*link)->next) {
+		if (*link == job)
+			break;
+		before = *link;
+	}
+
+	/* Not queued. */
+	if (*link == NULL)
+		return;
+
+	/* Out, the queue's last moving back when it was the last. */
+	*link = job->next;
+	if (clipboard_last == job)
+		clipboard_last = before;
+	job->next = NULL;
+}
+
+/* The worker: reads the clipboard for each job in the queue, in turn, and wakes the job's window. */
 static DWORD WINAPI
 clipboard_work(
 	LPVOID unused)
@@ -814,12 +841,14 @@ clipboard_work(
 	/* Job after job, for as long as the process runs. */
 	(void)unused;
 	for (;;) {
-		/* Waits for one. */
+		/* Waits for one and takes the first. */
 		AcquireSRWLockExclusive(&clipboard_lock);
 
-		while (clipboard_job == NULL)
+		while (clipboard_first == NULL)
 			(void)SleepConditionVariableSRW(&clipboard_asked, &clipboard_lock, INFINITE, 0U);
-		job = clipboard_job;
+		job = clipboard_first;
+		clipboard_job_unqueue(job);
+		clipboard_reading = job;
 
 		ReleaseSRWLockExclusive(&clipboard_lock);
 
@@ -832,7 +861,7 @@ clipboard_work(
 		job->done = 1;
 		frame = job->frame;
 		abandoned = job->abandoned;
-		clipboard_job = NULL;
+		clipboard_reading = NULL;
 
 		ReleaseSRWLockExclusive(&clipboard_lock);
 
@@ -976,13 +1005,16 @@ clipboard_job_take(
 	return 1;
 }
 
-/* Lets a paste's read go: a done one is freed now, one still read by the worker when it is done. */
+/*
+ * Lets a paste's read go: one still queued or done is freed now, one the
+ * worker reads is freed by the worker when it is done.
+ */
 static void
 clipboard_job_abandon(
 	struct keiui_win32_paste *paste)
 {
 	struct keiui_win32_paste_job *job;
-	int done;
+	int reading;
 
 	/* Nothing is read. */
 	job = paste->job;
@@ -990,17 +1022,21 @@ clipboard_job_abandon(
 		return;
 	paste->job = NULL;
 
-	/* The worker frees it when it is still reading. */
+	/* The worker's read is its to free; a queued one never reaches the worker. */
 	AcquireSRWLockExclusive(&clipboard_lock);
 
-	done = job->done;
-	if (!done)
+	reading = 0;
+	if (job == clipboard_reading) {
 		job->abandoned = 1;
+		reading = 1;
+	} else if (!job->done) {
+		clipboard_job_unqueue(job);
+	}
 
 	ReleaseSRWLockExclusive(&clipboard_lock);
 
-	/* Done already: freed here. */
-	if (done) {
+	/* Freed here unless the worker reads it. */
+	if (!reading) {
 		free(job->data);
 		free(job);
 	}

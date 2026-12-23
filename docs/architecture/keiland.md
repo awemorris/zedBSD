@@ -263,8 +263,8 @@ the comment in [keiland_window.h](../../include/libc/keiland/keiland_window.h):
   input out of the queue.
 - The data comes whole or not at all: longer than the caller's limit is
   `EFBIG`; an owner that sends nothing for a second, or takes longer than
-  ten, is `ETIMEDOUT` (on Windows the whole read has one second). A window
-  has at most eight pastes.
+  ten, is `ETIMEDOUT` (on Windows a paste has one second from its start). A
+  window has at most eight pastes.
 - What the clipboard holds, and how long it is, is never written to a log.
 
 How each system carries them out:
@@ -276,7 +276,8 @@ How each system carries them out:
   written later, and given up after ten seconds (at most eight such copies on
   their way).
 - **Windows**: one worker thread for the process reads the clipboard, since
-  the owner may make the data only when asked. The primary selection is the
+  the owner may make the data only when asked; reads wait their turn in the
+  order asked. The primary selection is the
   application's own.
 - **Android**: the copy the Java side told the process of answers at the next
   dispatch.

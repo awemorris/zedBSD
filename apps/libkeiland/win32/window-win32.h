@@ -217,7 +217,7 @@ struct keiui_win32_paste_job;
 
 /*
  * A paste under way, from kl_window_paste_start to kl_window_paste_end or
- * the window's close: its number, the worker's job while it reads (NULL
+ * the window's close: its number, its read while queued or under way (NULL
  * else), how it ended (code, as its input tells it), the data in memory of
  * its own, the most it may be, and when the clipboard's owner has waited
  * too long (the clock of kl_clock_us, in milliseconds).
