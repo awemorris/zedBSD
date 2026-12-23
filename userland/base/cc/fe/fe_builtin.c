@@ -7279,6 +7279,7 @@ atomic_compare_orders(
 	int success_rank;
 	int failure_rank;
 
+	/* A failure is a load, which cannot release. */
 	*success = atomic_order_of(success_raw, ATOMIC_USE_ANY);
 	*failure = atomic_order_of(failure_raw, ATOMIC_USE_LOAD);
 
@@ -7545,6 +7546,7 @@ irgen_atomic_memory_inline(
 	ir_vreg exchanged;
 	ir_vreg truth;
 
+	/* The object is named by the first pointer. */
 	object = pointers[0].operand;
 
 	/* Chooses by the operation. */
@@ -7639,6 +7641,7 @@ irgen_atomic_memory_call(
 		returns_bool = 1;
 	}
 
+	/* The size first, as a pointer-wide integer, then the pointers and the orders. */
 	pointer_type = ir_pointer_type(gen->module);
 	operands[0] = ir_opd_imm(shape->size);
 	types[0] = pointer_type;
@@ -7701,6 +7704,7 @@ atomic_memory_load(
 	unsigned flags;
 	ir_vreg integer;
 
+	/* Reads it with the alignment and the volatility of the memory. */
 	atomic_memory_access(gen, argument, &align, &flags);
 	integer = ir_emit_load(&gen->builder, shape->integer_type, address, 0, align, flags);
 
@@ -7720,6 +7724,7 @@ atomic_memory_store(
 	unsigned align;
 	unsigned flags;
 
+	/* Writes it with the alignment and the volatility of the memory. */
 	atomic_memory_access(gen, argument, &align, &flags);
 	ir_emit_store(&gen->builder, shape->integer_type, address, 0, integer, align, flags);
 }
@@ -7744,6 +7749,7 @@ sync_find(
 	unsigned number;
 	int different;
 
+	/* No size until a suffix names one. */
 	*size = 0;
 
 	/* Only a name that begins with __sync_ belongs to the family. */
