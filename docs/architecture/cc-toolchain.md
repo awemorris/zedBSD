@@ -184,14 +184,18 @@ dynamic symbol table, and it records the object as a needed library; a shared
 object that stands after `--as-needed` is recorded only when an object of the
 link refers to one of its names with a reference that is not weak. The order
 of the objects and of the libraries does not matter for that decision, which
-is taken when every input has been read. Symbol
+is taken when every input has been read. `-Bstatic` and `-Bdynamic` say
+whether the libraries after them may be shared objects, and `--push-state` and
+`--pop-state` keep and bring back this choice with the ones of `--as-needed`
+and `--whole-archive`; `-static` is about the whole output. Symbol
 resolution prefers strong definitions over weak ones over common symbols,
 keeps one copy of a section group, and gives an undefined weak symbol the
 value zero (when the output is dynamic and a shared object is among the
 inputs, it leaves the name to the loader as a weak import, which is zero when
-no loaded object defines it). An import has the binding of the references to
-it, not of the definition in the shared object: weak when every reference is
-weak, global otherwise. A name without a definition is an error in an executable; a
+no loaded object defines it; a weak name of hidden, internal or protected
+visibility is always zero in an executable or a shared object). An import has
+the binding of the references to it, not of the definition in the shared
+object: weak when every reference is weak, global otherwise. A name without a definition is an error in an executable; a
 shared object may leave it to the run-time loader, unless `--no-undefined`
 (or `-z defs`) asks for every definition.
 
