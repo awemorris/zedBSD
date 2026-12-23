@@ -62,6 +62,9 @@ static int pipe_ends[2];
 /* Whether the next calloc fails, as it does when memory has run out. */
 static int calloc_fails;
 
+/* The error the next fclose reports after it has closed the stream, 0 for none. */
+static int fclose_error;
+
 /* The streams that are open, linked by registry_next. */
 static FILE *stream_registry;
 
@@ -107,6 +110,7 @@ static void check_popen_closed(const char *mode, int input_closed, int output_cl
 static void test_popen_failure(const char *mode);
 static long command_has(const char *mode, int descriptor);
 static void test_popen_others(void);
+static void test_pclose_failure(void);
 static void look_at_pipe(void);
 static void look_at_hidden(void);
 
@@ -153,6 +157,9 @@ main(void)
 	/* What a command gets of the streams of others. */
 	test_popen_others();
 
+	/* A stream whose last data cannot be written. */
+	test_pclose_failure();
+
 	/* Reports a check that failed. */
 	if (failures != 0) {
 		printf("%d checks failed\n", failures);
@@ -175,6 +182,15 @@ fclose(
 		at_unregister();
 	(void)close(stream_fd(stream));
 	free(stream);
+
+	/* Data the stream still held may have had nowhere to go. */
+	if (fclose_error != 0) {
+		errno = fclose_error;
+		fclose_error = 0;
+		return EOF;
+	}
+
+	/* Succeeded: the stream is closed. */
 	return 0;
 }
 
@@ -740,6 +756,32 @@ test_popen_others(void)
 	at_unregister = look_at_hidden;
 	(void)pclose(first);
 	check("the stream before the close", hidden_seen, 0);
+}
+
+/* Checks that pclose waits for the command when the stream could not be flushed. */
+static void
+test_pclose_failure(void)
+{
+	FILE *stream;
+	int status;
+
+	/* No other child is there, and the command makes a file before it ends. */
+	stream = popen("cat >/dev/null; printf x >ended", "w");
+	fclose_error = EPIPE;
+	errno = 0;
+	status = pclose(stream);
+	check("pclose after a failed flush", status, -1);
+	check("its error", errno, EPIPE);
+	check("the command has ended", size_of("ended"), 1);
+	check("no child is left", waitpid(-1, NULL, WNOHANG), -1);
+
+	/* An error of the wait is reported too. */
+	stream = popen("exit 0", "r");
+	check("the command is waited for elsewhere", waitpid(stream->child_pid, NULL, 0) > 0, 1);
+	errno = 0;
+	status = pclose(stream);
+	check("pclose of a command that is gone", status, -1);
+	check("the error of the wait", errno, ECHILD);
 }
 
 /* Looks whether a program run now has an end of the last pipe. */
