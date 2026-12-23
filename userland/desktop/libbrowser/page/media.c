@@ -634,6 +634,25 @@ page_media_opening(
 	return 0;
 }
 
+/* Tells whether a media element of the page is of a frame's document (its pictures and controls are drawn into the frame's painting). */
+int
+page_media_in_frames(
+	const struct page *page)
+{
+	const struct page_media *media;
+	size_t index;
+
+	/* The first of a document other than the page's own. */
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media *const *)wb_vector_at(&page->media, index);
+		if (media->element->node.document != page->document)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
 /*
  * Follows each media: the resource an element chose is fetched, the blocks
  * the engine's reads asked for are fetched, and the engine's state moves
