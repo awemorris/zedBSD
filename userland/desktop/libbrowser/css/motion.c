@@ -580,6 +580,8 @@ struct css_motions {
 	void *shown_context;
 	double turn_at;
 	struct css_turn_pace turn_pace;
+	/* Whether the last step was taken with none that turns known to be in sight (CSS_MOTIONS_SEEN_UNSURE). */
+	int turn_unsure;
 	uint32_t epoch;
 	uint32_t serial;
 	uint32_t cancels;
@@ -3818,7 +3820,8 @@ motion_turning(
  * Tells the document that every element with a running transition or animation changes (its style is computed again for the next
  * frame), and ends the transitions whose time is out (the next computation gives those elements the value the cascade does).  When
  * the step of the animations that only turn is due, their elements change too, and they show the clock's time again; an element the
- * test seen says is out of sight (NULL: all are in sight) keeps the time it shows, and takes no step.  Returns how many transitions
+ * test seen says is out of sight (NULL: all are in sight) keeps the time it shows, and takes no step; when it cannot tell of any of the
+ * others that it is in sight, the next step is the slowest one away.  Returns how many transitions
  * and animations still run (the ones that only turn not counted).
  */
 int
@@ -3835,6 +3838,7 @@ css_motions_mark(
 	int touched;
 	int turning;
 	int shown;
+	int sure;
 	int step;
 	int kind;
 	int moves;
@@ -3842,7 +3846,8 @@ css_motions_mark(
 	now = motion_now(motions);
 	running = 0;
 	turning = 0;
-	step = now >= motions->turn_at;
+	sure = 0;
+	step = css_turn_pace_due(motions->turn_at, now);
 	for (index = 0; index < motions->capacity; index++) {
 		record = motions->slots[index];
 		if (record == NULL)
@@ -3869,6 +3874,8 @@ css_motions_mark(
 				if (!shown)
 					continue;
 				turning = 1;
+				if (shown != CSS_MOTIONS_SEEN_UNSURE)
+					sure = 1;
 				if (step && record->anim[kind].still) {
 					record->anim[kind].still = 0;
 					touched = 1;
@@ -3918,50 +3925,64 @@ css_motions_mark(
 				dom_changes_mark_layout(&record->element->node);
 		}
 	}
-	if (turning && step)
-		motions->turn_at = css_turn_pace_next(&motions->turn_pace, motions->turn_at, now);
+	if (turning && step) {
+		motions->turn_at = css_turn_pace_next(&motions->turn_pace, motions->turn_at, now, sure);
+		motions->turn_unsure = !sure;
+	}
 	return running;
 }
 
-/* Tells whether the next mark takes a step of the animations whose values only turn, when any of them is in sight (a mark that took it moves the time of the next one on). */
+/*
+ * Tells whether the next mark takes a step of the animations whose values only turn, when any of them is in sight (a mark that took
+ * it moves the time of the next one on).
+ */
 int
 css_motions_turn_due(
 	const struct css_motions *motions)
 {
 	double now;
+	int due;
 
 	/* None turned yet. */
 	if (motions->turn_at <= 0.0)
 		return 0;
 
-	/* The time of the step came. */
+	/* Whether the time of the step came. */
 	now = motion_now(motions);
-	if (now >= motions->turn_at)
-		return 1;
-
-	/* It is still to come. */
-	return 0;
+	due = css_turn_pace_due(motions->turn_at, now);
+	return due;
 }
 
-/* Tells the table what the page's update for a step of the animations whose values only turn took (seconds), which the time between the next steps follows. */
+/*
+ * Tells the table what the page's update for a step of the animations whose values only turn took (seconds), and whether it was for
+ * the step alone: the time between the next steps follows it.
+ */
 void
 css_motions_turn_cost(
 	struct css_motions *motions,
-	double cost)
+	double cost,
+	int alone)
 {
 	double now;
 
 	/* The pace judges it with those before. */
 	now = motion_now(motions);
-	css_turn_pace_note(&motions->turn_pace, now, cost);
+	css_turn_pace_note(&motions->turn_pace, now, cost, alone);
 }
 
-/* Tells whether the animations whose values only turn take a step at every frame (the page then asks for the next frame, not for a rest). */
+/*
+ * Tells whether the animations whose values only turn take a step at every frame (the page then asks for the next frame, not for a
+ * rest).
+ */
 int
 css_motions_turn_every_frame(
 	const struct css_motions *motions)
 {
 	int every;
+
+	/* Not when none is known to be in sight. */
+	if (motions->turn_unsure)
+		return 0;
 
 	/* The pace knows. */
 	every = css_turn_pace_every_frame(&motions->turn_pace);
@@ -3984,6 +4005,7 @@ css_motions_turn_rest(
 	size_t index;
 	int unseen;
 	int kind;
+	int due;
 
 	if (motions == NULL)
 		return 0;
@@ -4000,6 +4022,9 @@ css_motions_turn_rest(
 				unseen = 1;
 				break;
 			}
+			due = css_turn_pace_due(motions->turn_at, now);
+			if (due)
+				return 1;
 			rest = ceil((motions->turn_at - now) * 1000.0);
 			return rest < 1.0 ? 1 : (rest > 1000.0 ? 1000 : (int)rest);
 		}
@@ -4791,6 +4816,7 @@ css_motions_animation_apply(
 	struct motion_record *record;
 	struct motion_clock *clock;
 	double now;
+	int due;
 
 	record = motion_find_pseudo(motions, element, pseudo);
 	clock = motion_clock_at(record, index);
@@ -4813,8 +4839,9 @@ css_motions_animation_apply(
 		clock->still = 1;
 		clock->still_at = clock->shown;
 		now = motion_now(motions);
-		if (clock->turns && motions->turn_at <= now)
-			motions->turn_at = css_turn_pace_next(&motions->turn_pace, now, now);
+		due = css_turn_pace_due(motions->turn_at, now);
+		if (clock->turns && due)
+			motions->turn_at = css_turn_pace_next(&motions->turn_pace, now, now, 1);
 	}
 
 	/* The channels the element's animations give. */

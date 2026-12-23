@@ -4725,8 +4725,8 @@ page_motion_clock(
  * Notes the change of the elements with a running transition, so that the frame that follows computes their styles again; gives how
  * many still run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns; -1:
  * all of them are out of sight, page_turn_seen, and take no step until the page scrolls or is laid out again).  When their steps
- * come at every frame, they count as running.  The update a step causes is measured when nothing else is in it: the time between the
- * steps follows it (css_motions_turn_cost).
+ * come at every frame, they count as running.  The update a step causes is measured, and whether anything else asked for it: the time
+ * between the steps follows it (css_motions_turn_cost).
  */
 int
 page_animation_tick(
@@ -4787,7 +4787,10 @@ page_animation_tick(
 	return running;
 }
 
-/* Begins the measure of the update a step of the animations that turn causes (its marks took spent microseconds), or lets it be when the step is not alone in it. */
+/*
+ * Begins the measure of the update a step of the animations that turn causes (its marks took spent microseconds); alone tells whether
+ * nothing else asked for it.
+ */
 static void
 page_turn_measure_begin(
 	struct page *page,
@@ -4795,50 +4798,54 @@ page_turn_measure_begin(
 	int64_t spent)
 {
 	/* What the update is made for: the document and the scroll as they are now. */
-	page->turn_measured = alone;
+	page->turn_measured = 1;
+	page->turn_alone = alone;
 	page->turn_generation = page_generation(page);
 	page->turn_scroll_x = page->scroll_x;
 	page->turn_scroll_y = page->scroll_y;
 	page->turn_cost_us = spent;
 }
 
-/* Gives up the measure of a step's update when the document changed or the page scrolled since the step: other work is in it. */
+/* Notes that a step is no longer alone in its update when the document changed or the page scrolled since it. */
 static void
 page_turn_measure_check(
 	struct page *page)
 {
 	uint32_t generation;
 
-	/* No update is measured. */
-	if (!page->turn_measured)
+	/* No update of a step alone is measured. */
+	if (!page->turn_measured || !page->turn_alone)
 		return;
 
 	/* A script, a load or an input changed the document. */
 	generation = page_generation(page);
 	if (generation != page->turn_generation)
-		page->turn_measured = 0;
+		page->turn_alone = 0;
 
 	/* The page scrolled. */
 	if (page->scroll_x != page->turn_scroll_x || page->scroll_y != page->turn_scroll_y)
-		page->turn_measured = 0;
+		page->turn_alone = 0;
 }
 
-/* Ends the measure of a step's update, whose painting took spent microseconds: the motions are told what the whole took. */
+/*
+ * Ends the measure of a step's update, whose painting took spent microseconds: the motions are told what the whole took, and whether
+ * it was for the step alone.
+ */
 static void
 page_turn_measure_ends(
 	struct page *page,
 	int64_t spent)
 {
-	/* Only of an update that has nothing else in it. */
-	page_turn_measure_check(page);
+	/* Only an update that has a step in it. */
 	if (!page->turn_measured)
 		return;
+	page_turn_measure_check(page);
 
 	/* The pace of the steps follows it. */
 	page->turn_measured = 0;
 	page->turn_cost_us += spent;
 	if (page->motions != NULL)
-		css_motions_turn_cost(page->motions, (double)page->turn_cost_us / 1e6);
+		css_motions_turn_cost(page->motions, (double)page->turn_cost_us / 1e6, page->turn_alone);
 }
 
 /*
@@ -5139,11 +5146,14 @@ page_paint_reframe(
 	error = page_lend(page, page_reframe_work, &args);
 	page->painting--;
 	wb_stats_add(WB_STAT_PAINT_US, wb_stats_now_us() - started);
-	if (error != 0)
+	spent = wb_stats_now_us() - started;
+	if (error != 0) {
+		/* The page is painted again, and what this took is of the same update. */
+		page->turn_cost_us += spent;
 		return error;
+	}
 
 	/* The end of the update of a step of the animations that turn. */
-	spent = wb_stats_now_us() - started;
 	page_turn_measure_ends(page, spent);
 
 	/*

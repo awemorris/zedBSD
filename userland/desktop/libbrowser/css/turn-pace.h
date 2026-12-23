@@ -26,8 +26,13 @@
  * The pace of the animations that turn: which of the times between steps
  * they take now (level, the shortest first), and what the updates since the
  * level changed took (a ring: count kept, the next one goes to place).
- * After the pace was slowed (slowed), it is not made quicker for a while
- * from slowed_at.
+ *
+ * After the updates of the steps alone slowed the pace (slowed), it is not
+ * made quicker for hold seconds from slowed_at.  The updates that had other
+ * work in them (shared) only tell the most a step may have cost: heavy is
+ * set while nothing but dear ones came since heavy_since, the last of them at
+ * shared_at.  late tells that the step taken last came a frame or more after
+ * its time, as when the drawing does not keep up.
  */
 struct css_turn_pace {
 	int level;
@@ -36,11 +41,17 @@ struct css_turn_pace {
 	int place;
 	int slowed;
 	double slowed_at;
+	double hold;
+	int heavy;
+	double heavy_since;
+	double shared_at;
+	int late;
 };
 
 void css_turn_pace_start(struct css_turn_pace *pace);
-void css_turn_pace_note(struct css_turn_pace *pace, double now, double cost);
-double css_turn_pace_next(const struct css_turn_pace *pace, double due, double now);
+void css_turn_pace_note(struct css_turn_pace *pace, double now, double cost, int alone);
+double css_turn_pace_next(struct css_turn_pace *pace, double due, double now, int sure);
+int css_turn_pace_due(double due, double now);
 int css_turn_pace_every_frame(const struct css_turn_pace *pace);
 
 #endif

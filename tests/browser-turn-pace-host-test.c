@@ -26,6 +26,7 @@ static int failures;
 
 static void check_step(const struct css_turn_pace *pace, double expected, const char *what);
 static double feed(struct css_turn_pace *pace, double now, double cost, int count);
+static double feed_shared(struct css_turn_pace *pace, double now, double cost, double seconds);
 static void test_start(void);
 static void test_machines(void);
 static void test_outliers(void);
@@ -34,6 +35,12 @@ static void test_slowed(void);
 static void test_grid(void);
 static int steps_at(double rate, double uneven);
 static void test_displays(void);
+static void test_shared_heavy(void);
+static void test_shared_light(void);
+static void test_hold(void);
+static void test_late(void);
+static void test_unsure(void);
+static void test_due(void);
 
 /*
  * Runs every check and prints PASS or FAIL.
@@ -49,6 +56,12 @@ main(void)
 	test_slowed();
 	test_grid();
 	test_displays();
+	test_shared_heavy();
+	test_shared_light();
+	test_hold();
+	test_late();
+	test_unsure();
+	test_due();
 
 	/* Tells how many failed. */
 	if (failures != 0) {
@@ -68,10 +81,12 @@ check_step(
 	double expected,
 	const char *what)
 {
+	struct css_turn_pace looked;
 	double next;
 
-	/* A step at 100 s, on time. */
-	next = css_turn_pace_next(pace, 100.0, 100.0);
+	/* A step at 100 s, on time, of a copy (the pace itself takes none). */
+	looked = *pace;
+	next = css_turn_pace_next(&looked, 100.0, 100.0, 1);
 	if (fabs((next - 100.0) * 1000.0 - expected) > SLACK * 1000.0) {
 		printf("%s: the next step after %.3f ms, not %.3f\n", what, (next - 100.0) * 1000.0, expected);
 		failures++;
@@ -90,8 +105,28 @@ feed(
 
 	/* Each update. */
 	for (index = 0; index < count; index++) {
-		css_turn_pace_note(pace, now, cost / 1000.0);
+		css_turn_pace_note(pace, now, cost / 1000.0, 1);
 		now += 0.1;
+	}
+
+	return now;
+}
+
+/* Notes updates that had other work in them, of a cost (milliseconds), 20 ms apart for some seconds from now; gives the time after them. */
+static double
+feed_shared(
+	struct css_turn_pace *pace,
+	double now,
+	double cost,
+	double seconds)
+{
+	double end;
+
+	/* Each update. */
+	end = now + seconds;
+	while (now < end) {
+		css_turn_pace_note(pace, now, cost / 1000.0, 0);
+		now += 0.02;
 	}
 
 	return now;
@@ -259,14 +294,14 @@ test_grid(void)
 	(void)feed(&pace, 1.0, 7.4, 10);
 
 	/* A little late: as if it had come on time. */
-	next = css_turn_pace_next(&pace, 100.0, 100.003);
+	next = css_turn_pace_next(&pace, 100.0, 100.003, 1);
 	if (fabs(next - (100.0 + step)) > SLACK) {
 		printf("grid: %.6f\n", next);
 		failures++;
 	}
 
 	/* Very late: anew. */
-	next = css_turn_pace_next(&pace, 100.0, 100.4);
+	next = css_turn_pace_next(&pace, 100.0, 100.4, 1);
 	if (fabs(next - (100.4 + step)) > SLACK) {
 		printf("grid, late: %.6f\n", next);
 		failures++;
@@ -274,7 +309,7 @@ test_grid(void)
 
 	/* The longest time is counted from the step that came. */
 	css_turn_pace_start(&pace);
-	next = css_turn_pace_next(&pace, 100.0, 100.003);
+	next = css_turn_pace_next(&pace, 100.0, 100.003, 1);
 	if (fabs(next - 100.083) > SLACK) {
 		printf("grid, longest: %.6f\n", next);
 		failures++;
@@ -306,7 +341,7 @@ steps_at(
 			now += uneven;
 		if (now < due)
 			continue;
-		due = css_turn_pace_next(&pace, due, now);
+		due = css_turn_pace_next(&pace, due, now, 1);
 		steps++;
 	}
 
@@ -341,5 +376,150 @@ test_displays(void)
 			printf("display of %.0f Hz, uneven by %.3f: %d steps\n", displays[index].rate, displays[index].uneven, steps);
 			failures++;
 		}
+	}
+}
+
+/* After a short time was learned, nothing but dear updates with other work in them bring it back to 80 ms, a time each second. */
+static void
+test_shared_heavy(void)
+{
+	struct css_turn_pace pace;
+	double now;
+
+	/* A second takes one time away, and less than one none. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 2.0, 10);
+	now = feed_shared(&pace, now, 30.0, 0.9);
+	check_step(&pace, 50.0 / 3.0, "dear for less than a second");
+	now = feed_shared(&pace, now, 30.0, 0.2);
+	check_step(&pace, 100.0 / 3.0, "dear for a second");
+	now = feed_shared(&pace, now, 30.0, 2.2);
+	check_step(&pace, 80.0, "dear for three seconds");
+
+	/* It stays there, and updates of the step alone bring the short time back without a hold. */
+	now = feed_shared(&pace, now, 30.0, 5.0);
+	check_step(&pace, 80.0, "dear on");
+	now = feed_shared(&pace, now, 1.0, 5.0);
+	check_step(&pace, 80.0, "cheap ones of other work tell of no shorter time");
+	(void)feed(&pace, now, 2.0, CSS_TURN_COSTS);
+	check_step(&pace, 50.0 / 3.0, "alone again");
+
+	/* Dear ones with long times between them are no run. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 2.0, 10);
+	now = feed_shared(&pace, now, 30.0, 0.8);
+	(void)feed_shared(&pace, now + 10.0, 30.0, 0.8);
+	check_step(&pace, 50.0 / 3.0, "dear, far apart");
+}
+
+/* After a short time was learned, updates with other work in them that fit it keep it, dear ones among them or not. */
+static void
+test_shared_light(void)
+{
+	struct css_turn_pace pace;
+	double now;
+	int round;
+
+	/* Three tenths of 16.7 ms is 5 ms. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 2.0, 10);
+	now = feed_shared(&pace, now, 4.9, 60.0);
+	check_step(&pace, 50.0 / 3.0, "cheap for a minute");
+
+	/* A cheap one at each half a second. */
+	for (round = 0; round < 60; round++) {
+		now = feed_shared(&pace, now, 30.0, 0.5);
+		now = feed_shared(&pace, now, 3.0, 0.02);
+	}
+
+	check_step(&pace, 50.0 / 3.0, "cheap ones among dear ones");
+}
+
+/* A load that comes and goes moves the pace less and less often. */
+static void
+test_hold(void)
+{
+	struct css_turn_pace pace;
+	double now;
+	int changes;
+	int level;
+	int step;
+
+	/* Five minutes of 3 ms with a second of 12 ms at each 6.5 seconds, an update at each 50 ms. */
+	css_turn_pace_start(&pace);
+	changes = 0;
+	for (step = 0; step < 6000; step++) {
+		now = 1.0 + step * 0.05;
+		level = pace.level;
+		css_turn_pace_note(&pace, now, step % 130 < 20 ? 0.012 : 0.003, 1);
+		if (step >= 3600 && pace.level != level)
+			changes++;
+	}
+
+	/* The hold is a minute by the third minute: at most three rounds of a quickening and its two or three slowings in the last two. */
+	if (changes > 12) {
+		printf("hold: %d changes in two minutes\n", changes);
+		failures++;
+	}
+}
+
+/* Steps that come a frame or more after their time, one after the other, slow the pace however cheap the updates are. */
+static void
+test_late(void)
+{
+	struct css_turn_pace pace;
+	double due;
+	double now;
+	int step;
+
+	/* A drawing of 60 ms: no frame comes sooner, and each update takes 2 ms. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 2.0, 10);
+	due = now;
+	for (step = 0; step < 40; step++) {
+		due = css_turn_pace_next(&pace, due, now, 1);
+		css_turn_pace_note(&pace, now, 0.002, 1);
+		now += 0.06;
+		if (now < due)
+			now = due;
+	}
+
+	/* It falls behind the steps of 50 ms too. */
+	check_step(&pace, 80.0, "a slow drawing");
+
+	/* One late step changes nothing. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 2.0, 10);
+	due = css_turn_pace_next(&pace, now, now + 0.2, 1);
+	css_turn_pace_note(&pace, now + 0.2, 0.002, 1);
+	(void)css_turn_pace_next(&pace, due, due, 1);
+	(void)feed(&pace, now + 0.3, 2.0, 10);
+	check_step(&pace, 50.0 / 3.0, "one late step");
+}
+
+/* Nothing known to be in sight takes the longest time on any machine. */
+static void
+test_unsure(void)
+{
+	struct css_turn_pace pace;
+	double next;
+
+	css_turn_pace_start(&pace);
+	(void)feed(&pace, 1.0, 2.0, 10);
+	next = css_turn_pace_next(&pace, 100.0, 100.0, 0);
+	if (fabs(next - 100.08) > SLACK) {
+		printf("unsure: %.6f\n", next);
+		failures++;
+	}
+}
+
+/* A step is due at its time, and at once when a clock set back left it far ahead. */
+static void
+test_due(void)
+{
+	/* Before, at, and far before its time. */
+	if (css_turn_pace_due(100.0, 99.93) != 0 || css_turn_pace_due(100.0, 100.0) != 1 || css_turn_pace_due(100.0, 40.0) != 1) {
+		printf("due\n");
+		failures++;
 	}
 }
