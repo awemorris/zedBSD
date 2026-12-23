@@ -267,13 +267,21 @@ against: the references of its outputs carry no version, and there is no
 without a version to the default version of a name, so an output of this
 linker works with a library that has versions, whichever linker made it. In
 the other direction, an output of a linker that records versions names the
-version it was linked against, and the run-time loader binds it only to a
-library that defines that version. The same holds for the references of a
-library to the names it defines itself with a version: the run-time loader
-binds them to a definition of that version only, so a definition without a
-version, such as one in the program, does not replace the library's own. A
-library that is to serve such programs therefore must keep the nodes of its
-script.
+version it was linked against, and a library refers with a version to the names
+it defines itself with one. The run-time loader binds such a reference as
+follows:
+
+- It looks through the objects in the usual order: the program, the preloaded
+  objects, then the libraries. Within one object a definition of the version
+  comes first; a definition of another version never serves.
+- A definition without a version serves every reference. The program or an
+  `LD_PRELOAD` object therefore replaces a function of a library that has
+  versions (`operator new`, for example) without naming the version. A library
+  that has lost all its versions still serves the programs linked against them,
+  but one that has only other versions does not.
+- Only the objects loaded with the program serve a reference that way. A
+  definition without a version in an object that `dlopen()` brought in is passed
+  over, so a plug-in does not take the names of a library loaded after it.
 
 The layout is chosen to satisfy the kernel's loader and the run-time loader.
 The file starts with the ELF header, the program headers and the read-only
