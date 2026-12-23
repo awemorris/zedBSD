@@ -117,6 +117,17 @@ static const struct vm_cell_type shape_type = {
 };
 
 /*
+ * Tells whether a cell is a shape.
+ */
+int
+vm_cell_is_shape(
+	const struct vm_cell *cell)
+{
+	/* By its type. */
+	return cell->type == &shape_type;
+}
+
+/*
  * Reports the heap's root shape (no properties), making it the first time.
  */
 struct vm_shape *

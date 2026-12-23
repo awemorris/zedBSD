@@ -108,6 +108,9 @@
 /* The rounds of weak cells a collection runs before it indexes the ephemerons it waits on. */
 #define HEAP_WEAK_ROUNDS	2U
 
+/* The references gained by one cell that the check of the barrier looks at. */
+#define HEAP_GAINED_MAX		64U
+
 /* How many cells the mark stack has room for at first (it doubles when full). */
 #define HEAP_MARK_STACK_MIN	1024U
 
@@ -208,6 +211,10 @@ static int heap_verify_skips(const struct vm_heap *heap, const struct vm_cell *c
 static void heap_verify_marked(const struct vm_heap *heap, const struct vm_block *block, const struct vm_cell *cell);
 static void heap_poison_free(struct vm_block *block);
 static void heap_verify_target(struct vm_heap *heap, const struct vm_cell *target, int allocated);
+static void heap_verify_violation(struct vm_heap *heap, const struct vm_cell *target, const char *relation);
+static void heap_verify_edges(struct vm_heap *heap);
+static void heap_verify_edges_cell(struct vm_heap *heap, struct vm_cell *cell, int marked, uint8_t card);
+static void heap_verify_edges_add(struct vm_heap *heap, struct vm_cell *target);
 static void heap_clean_cards(struct vm_heap *heap);
 static void heap_mark_cell(struct vm_heap *heap, struct vm_cell *cell, unsigned reach);
 static __inline void heap_queue_cell(struct vm_heap *heap, struct vm_cell *cell);
@@ -277,6 +284,7 @@ vm_heap_create(
 	unsigned index;
 	size_t every;
 	int mode;
+	int error;
 
 	/* Allocates the heap's record. */
 	created = calloc(1, sizeof(*created));
@@ -326,6 +334,16 @@ vm_heap_create(
 			every = (size_t)strtoul(verify, NULL, 10);
 		vm_heap_set_verify(created, mode, every);
 		created->verify_armed = 1;
+
+		/* The check of every reference gained, when it is asked for with it. */
+		verify = getenv("VM_GC_VERIFY_EDGES");
+		if (verify != NULL && verify[0] != '\0' && strcmp(verify, "0") != 0) {
+			error = vm_heap_set_verify_edges(created);
+			if (error != 0) {
+				vm_heap_destroy(created);
+				return error;
+			}
+		}
 	}
 
 	/* The test of moving, when the environment asks for it: every collection moves what it may. */
@@ -466,6 +484,7 @@ vm_heap_destroy(
 	wb_stats_add(WB_STAT_JS_LIVE_BYTES, -(int64_t)heap->stats_live_bytes);
 
 	/* Frees the tables and the record. */
+	vm_heap_edges_destroy(heap->edges);
 	vm_atom_table_release(heap);
 	free(heap->large);
 	free(heap->block_set);
@@ -768,9 +787,16 @@ vm_heap_collect(
 	heap->collecting = 1;
 	started = wb_stats_now_us();
 
-	/* Without young cells, the check of the write barrier reads the cells the last collection left alive, before their marks are cleared. */
-	if (heap->verify != VM_GC_VERIFY_OFF && heap->pool_count == 0U)
-		heap_verify(heap);
+	/* Without young cells, the check of the write barrier reads the cells the last collection left alive, before their marks are cleared; cells that move keep no address to compare their references by. */
+	if (heap->edges != NULL && (heap->pool_count != 0U || heap->move_stress))
+		vm_heap_edges_reset(heap->edges);
+	if (heap->verify != VM_GC_VERIFY_OFF && heap->pool_count == 0U) {
+		if (heap->edges != NULL && !heap->move_stress) {
+			heap_verify_edges(heap);
+		} else {
+			heap_verify(heap);
+		}
+	}
 
 	/* The cells the last collection left unfinalized go first: a stale mark or a dead cell a stack word points at must not come back. */
 	(void)heap_sweep_pending(heap, 0);
@@ -912,12 +938,21 @@ heap_mark_cell(
 	uint32_t index;
 	int marked;
 
-	/* The check of the barrier with young cells: a slot of a clean old cell that refers to a young cell is a store without its barrier. */
-	if (heap->verify_owner != NULL && heap->pool_count != 0U) {
-		block = heap_pool_of(heap, (uintptr_t)cell);
-		if (block != NULL && block->role == VM_ROLE_YOUNG)
-			heap_verify_target(heap, cell, 1);
-		return;
+	/* The check of the barrier reads slots, some of it here before any mark is looked at. */
+	if (heap->verify_owner != NULL) {
+		/* Every reference the cell being read holds is kept. */
+		if (heap->edges_reading) {
+			heap_verify_edges_add(heap, cell);
+			return;
+		}
+
+		/* With young cells, a slot of a clean old cell that refers to a young cell is a store without its barrier. */
+		if (heap->pool_count != 0U) {
+			block = heap_pool_of(heap, (uintptr_t)cell);
+			if (block != NULL && block->role == VM_ROLE_YOUNG)
+				heap_verify_target(heap, cell, 1);
+			return;
+		}
 	}
 
 	/* A minor collection marks only the young cells (an old one is live by its rules). */
@@ -1837,6 +1872,8 @@ vm_heap_set_verify(
 		heap->verify = VM_GC_VERIFY_OFF;
 		heap->verify_armed = 0;
 		heap->verify_every = 0;
+		vm_heap_edges_destroy(heap->edges);
+		heap->edges = NULL;
 		return;
 	}
 
@@ -1855,6 +1892,44 @@ vm_heap_set_verify(
 	heap->verify_every = every;
 	if (every != 0U && heap->threshold > every)
 		heap->threshold = every;
+}
+
+/*
+ * Has the check of the write barrier look at every reference a cell gained,
+ * until the check ends.
+ *
+ * The check alone asks for a barrier only where a cell came to refer to one
+ * made since the last collection, which a marking that runs between the
+ * program's stores is not content with: it must be told of every reference
+ * stored in a cell it has traced.  With this, each collection keeps what
+ * every cell refers to, and a cell the last collection left alive that
+ * refers to one it did not refer to then, while its card is clean, is a
+ * store without its barrier (atoms, and the shape a cell that is no shape
+ * points at, need none).  It does not see the stores between a cell's
+ * allocation and the next collection.  It runs only while the heap has no
+ * young cells and moves none.
+ *
+ * Reports ENOMEM without memory.  The check must be on (vm_heap_set_verify).
+ */
+int
+vm_heap_set_verify_edges(
+	struct vm_heap *heap)
+{
+	struct vm_heap_edges *edges;
+
+	/* Once is enough. */
+	assert(heap->verify != VM_GC_VERIFY_OFF);
+	if (heap->edges != NULL)
+		return 0;
+
+	/* The record of the references, empty: the next collection fills it. */
+	edges = vm_heap_edges_create();
+	if (edges == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the heap keeps the record. */
+	heap->edges = edges;
+	return 0;
 }
 
 /* Reports how many stores without their barrier the check found. */
@@ -4120,11 +4195,6 @@ heap_verify_target(
 	const struct vm_cell *target,
 	int allocated)
 {
-	const struct vm_cell_type *owner_type;
-	const struct vm_cell_type *target_type;
-	const char *target_name;
-	size_t pair;
-
 	/* A free cell is no new one (a stale slot is another fault), nor is one that is never young. */
 	if (!allocated)
 		return;
@@ -4135,7 +4205,23 @@ heap_verify_target(
 	if (*heap->verify_card == VM_HEAP_CARD_DIRTY)
 		return;
 
-	/* A store without its barrier: counted. */
+	/* A store without its barrier. */
+	heap_verify_violation(heap, target, "refers to a new");
+}
+
+/* Counts a store without its barrier (the owner being checked, in a relation to a target) and names its two types: aborts, or, when the check only reports, names each pair of types once. */
+static void
+heap_verify_violation(
+	struct vm_heap *heap,
+	const struct vm_cell *target,
+	const char *relation)
+{
+	const struct vm_cell_type *owner_type;
+	const struct vm_cell_type *target_type;
+	const char *target_name;
+	size_t pair;
+
+	/* Counted, with the two types. */
 	heap->verify_violations++;
 	owner_type = heap->verify_owner->type;
 	target_type = target->type;
@@ -4145,7 +4231,7 @@ heap_verify_target(
 
 	/* Aborts with the two types, unless the check only reports. */
 	if (heap->verify == VM_GC_VERIFY_ABORT) {
-		fprintf(stderr, "browser: gc verify: a %s refers to a new %s without the write barrier\n", owner_type->name, target_name);
+		fprintf(stderr, "browser: gc verify: a %s %s %s without the write barrier\n", owner_type->name, relation, target_name);
 		abort();
 	}
 
@@ -4159,7 +4245,124 @@ heap_verify_target(
 		heap->verify_pairs[heap->verify_pair_count][1] = target_type;
 		heap->verify_pair_count++;
 	}
-	fprintf(stderr, "browser: gc verify: a %s refers to a new %s without the write barrier\n", owner_type->name, target_name);
+	fprintf(stderr, "browser: gc verify: a %s %s %s without the write barrier\n", owner_type->name, relation, target_name);
+}
+
+/*
+ * Checks at the start of a collection every reference the cells gained since
+ * the last one (vm_heap_set_verify_edges), then cleans every card.
+ *
+ * Every cell is read, the new ones too: what they refer to now is what the
+ * next collection compares with.
+ */
+static void
+heap_verify_edges(
+	struct vm_heap *heap)
+{
+	struct vm_block *block;
+	struct vm_large *large;
+	struct vm_cell *cell;
+	uint8_t card;
+	uint32_t index;
+	size_t item;
+	int in_use;
+	int marked;
+
+	/* The dead cells the last collection left go first: what they refer to may be gone. */
+	(void)heap_sweep_pending(heap, 0);
+	heap->edges_reading = 1;
+
+	/* Each small cell, with its mark of the last collection and its card. */
+	for (block = heap->blocks; block != NULL; block = block->next) {
+		for (index = 0; index < block->cell_count; index++) {
+			in_use = heap_bit(block->allocated, index);
+			if (!in_use)
+				continue;
+			cell = (struct vm_cell *)heap_block_cell(block, index);
+			marked = heap_bit(block->marked, index);
+			card = block->cards[((uintptr_t)cell - (uintptr_t)block) >> VM_HEAP_CARD_SHIFT];
+			heap_verify_edges_cell(heap, cell, marked, card);
+		}
+	}
+
+	/* Each large cell, with its own. */
+	for (item = 0; item < heap->large_count; item++) {
+		large = heap->large[item];
+		heap_verify_edges_cell(heap, heap_large_cell(large), large->marked != 0, large->card);
+	}
+
+	/* What was read is kept for the next collection, and the cards start clean for the stores until then. */
+	vm_heap_edges_end(heap->edges);
+	heap->edges_reading = 0;
+	heap->verify_owner = NULL;
+	heap_clean_cards(heap);
+	heap->verify_armed = 1;
+}
+
+/* Reads the references of one cell, and reports those it gained when it was alive at the last collection (marked) and its card is clean. */
+static void
+heap_verify_edges_cell(
+	struct vm_heap *heap,
+	struct vm_cell *cell,
+	int marked,
+	uint8_t card)
+{
+	const struct vm_cell *gained[HEAP_GAINED_MAX];
+	size_t count;
+	size_t index;
+	int skips;
+
+	/* A cell without a trace has no slots. */
+	if (cell->type == NULL || cell->type->trace == NULL)
+		return;
+
+	/* Its slots, each handed to heap_verify_edges_add. */
+	heap->verify_owner = cell;
+	vm_heap_edges_owner(heap->edges);
+	cell->type->trace(heap, cell);
+	count = vm_heap_edges_settle(heap->edges, cell, gained, HEAP_GAINED_MAX);
+
+	/* A new cell, one whose card tells of a store and one traced whole owe nothing. */
+	if (count == 0 || !marked || card == VM_HEAP_CARD_DIRTY || !heap->verify_armed)
+		return;
+	skips = heap_verify_skips(heap, cell);
+	if (skips)
+		return;
+
+	/* Each reference gained is a store without its barrier. */
+	for (index = 0; index < count; index++)
+		heap_verify_violation(heap, gained[index], "came to refer to a");
+}
+
+/* Keeps a reference of the cell being read, unless a store of it needs no barrier: a cell of another heap, an atom, or the shape of a cell that is no shape. */
+static void
+heap_verify_edges_add(
+	struct vm_heap *heap,
+	struct vm_cell *target)
+{
+	struct vm_cell *found;
+	int target_is_shape;
+	int owner_is_shape;
+
+	/* A cell this heap does not collect is no target. */
+	found = vm_heap_find_cell(heap, (uintptr_t)target);
+	if (found != target)
+		return;
+
+	/* The atom table keeps the atoms the program uses. */
+	if (target->type == &vm_string_type && (((const struct vm_string *)target)->flags & VM_STRING_ATOM) != 0U)
+		return;
+
+	/* A shape is kept by the shapes; its own references to others are looked at. */
+	target_is_shape = vm_cell_is_shape(target);
+	if (target_is_shape) {
+		owner_is_shape = vm_cell_is_shape(heap->verify_owner);
+		if (!owner_is_shape)
+			return;
+	}
+
+	/* The cell joins its owner's references. */
+	vm_heap_edges_add(heap->edges, target);
 }
 
 /* Cleans every card of the blocks and the large cells. */

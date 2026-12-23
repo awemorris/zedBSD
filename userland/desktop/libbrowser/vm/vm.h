@@ -1197,6 +1197,7 @@ void vm_heap_barrier_sized(struct vm_heap *heap, struct vm_cell *owner);
 int vm_heap_scan_always(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_scan_always_remove(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_set_verify(struct vm_heap *heap, int mode, size_t every);
+int vm_heap_set_verify_edges(struct vm_heap *heap);
 size_t vm_heap_verify_violations(const struct vm_heap *heap);
 void vm_heap_start_young(struct vm_heap *heap);
 void vm_heap_set_minor_every(struct vm_heap *heap, size_t every);
