@@ -25,7 +25,7 @@ On reading, data compressed by \fBgzip\fR or \fBcompress\fR is recognized by its
 .PP
 When creating or adding, each \fIfile\fR operand is archived, with the files under it when it is a directory.
 A leading \fB/\fR is removed from the names stored.
-When listing or extracting, the \fIpattern\fR operands select the members whose names they match as \fBfnmatch\fR(3) patterns or are the same as, and the members under a directory they name; with no pattern every member is selected.
+When listing or extracting, the \fIpattern\fR operands select the members whose names they match as \fBfnmatch\fR(3) patterns or are the same as, and the members under a directory they select so; a \fB/\fR at the end of a \fIpattern\fR is ignored. With no pattern every member is selected.
 A \fIpattern\fR that selects nothing in the whole archive is reported, and the members the others select are still listed or extracted.
 A member whose name is absolute or has a \fB..\fR component is not extracted.
 .SH FUNCTIONS

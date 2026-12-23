@@ -161,7 +161,6 @@ static int tar_start_filter(const char *option, int input, int output, pid_t *fi
 static int tar_wait_children(const struct tar_children *children);
 static void tar_drain(FILE *file);
 static int tar_change_directory(const char *directory);
-static void tar_trim_slashes(char *path);
 
 /*
  * Runs the tar command.
@@ -1132,8 +1131,7 @@ tar_read(
 			continue;
 		}
 
-		/* A name selects that member, and the members under it; a slash after it changes nothing. */
-		tar_trim_slashes(command->items[index].value);
+		/* A name selects that member, and the members under it. */
 		patterns[pattern_count] = command->items[index].value;
 		pattern_count++;
 	}
@@ -1489,19 +1487,4 @@ tar_change_directory(
 
 	/* Succeeded: the operands after it are relative to it. */
 	return 0;
-}
-
-/* Removes the slashes at the end of a path, keeping a path that is only slashes. */
-static void
-tar_trim_slashes(
-	char *path)
-{
-	size_t length;
-
-	/* Drops each slash at the end, down to the first character. */
-	length = strlen(path);
-	while (length > 1U && path[length - 1U] == '/') {
-		length--;
-		path[length] = '\0';
-	}
 }

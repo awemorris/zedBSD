@@ -142,6 +142,39 @@ report "pax -r -u: a file that is newer than the member" "0: 0" \
 report "pax -r" "1: pax: nosuch: Not found in archive| b" \
     "$(cd x3 && run "$PAX" -r -f ../all.tar b nosuch) $(cat x3/b)"
 
+# The name of a directory selects what lies under it, however it is written,
+# in an archive that ends the names of directories with a slash too, which GNU
+# tar makes; slash.tar is one, made here so that the test needs no GNU tar.
+mkdir -p '[q]'
+echo q >'[q]/w'
+"$TAR" -c -f names.tar a c.c d e '[q]'
+"$PAX" -w -d -s ',^d$,d/,' -s ',^d/sub$,d/sub/,' -s ',^e$,e/,' -s ',^.q.$,[q]/,' \
+    -f slash.tar a c.c d d/sub d/sub/y d/x e e/z '[q]' '[q]/w'
+report "the names of slash.tar" "0: [q]/ [q]/w a c.c d/ d/sub/ d/sub/y d/x e/ e/z " "$(run "$TAR" -t -f slash.tar)"
+printf 'd/sub/\n' >lslash
+for archive in names slash; do
+	mark=
+	[ "$archive" = slash ] && mark=/
+	for name in d d/ d// '[d]' '[d]/' '[!abceq[]'; do
+		report "$archive: tar $name" "0: d$mark d/sub$mark d/sub/y d/x " "$(run "$TAR" -t -f $archive.tar "$name")"
+	done
+	report "$archive: d/* is not d" "0: d/sub$mark d/sub/y d/x " "$(run "$TAR" -t -f $archive.tar 'd/*')"
+	report "$archive: a pattern in the middle" "0: d/sub$mark d/sub/y " "$(run "$TAR" -t -f $archive.tar '?/s*b')"
+	report "$archive: the end of a name" "2: tar: ub: Not found in archive|" "$(run "$TAR" -t -f $archive.tar ub)"
+	report "$archive: a name with brackets" "0: [q]$mark [q]/w " "$(run "$TAR" -t -f $archive.tar '[q]/')"
+	report "$archive: -T and a slash" "0: d/sub$mark d/sub/y " "$(run "$TAR" -t -f $archive.tar -T lslash)"
+	mkdir -p "y-$archive"
+	report "$archive: -x --strip-components d/" "0:  sub/y x" \
+	    "$(run "$TAR" -x -f $archive.tar -C "y-$archive" --strip-components=1 d/)$(cd "y-$archive" && echo '' */* x)"
+done
+for archive in names slash; do
+	for name in d/ '[d]/' '?' 'd/*' 'd/s*/' '*b' 'x'; do
+		[ -n "$GNU" ] || continue
+		report "GNU tar --wildcards: $archive $name" \
+		    "$("$GNU" -t -f $archive.tar --wildcards "$name" 2>/dev/null)" "$("$TAR" -t -f $archive.tar "$name" 2>/dev/null)"
+	done
+done
+
 echo "----"
 if [ "$FAILED" -eq 0 ]; then
 	echo "RESULT: PASS"
