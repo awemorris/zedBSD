@@ -4687,10 +4687,10 @@ layout_box_transform_differs(
  * Inside it is nothing that is placed apart from it (box_transform_contained),
  * but the boxes out of the flow that it contains when the new transform does
  * not move what is inside it (one that only turns it).
- * A box with nothing inside was scaled by the layout as its old transform
- * says; one with something inside whose content moves has its content box
- * where the final pass put it (the content moves by what that moves; a
- * scroll or a pin moved that place with the box).  A box out of the flow does
+ * A box whose content moves has its content box where the final pass put it
+ * (the content moves by what that moves; a scroll or a pin moved that place
+ * with the box).  A replaced box is taken only when its new transform leaves
+ * it where it stands.  A box out of the flow does
  * not make the document taller with the new transform, and when the document
  * is as tall as it reaches, it reaches as far with the new transform (one
  * that moves it across, or turns it, leaves the document as tall).
@@ -5092,8 +5092,8 @@ box_stacking_key(
  * Gives a box the values of what is painted of it that a style of its
  * element has (box_patch_colors), and the style's transform when it is a new
  * one (layout_box_paint_patchable said the box can take it): the box and
- * what is inside it move, and a box with nothing inside is scaled again, to
- * where the final pass of a layout would put them (box_transform_place).
+ * what is inside it move to where the final pass of a layout would put them
+ * (box_transform_place), and the rest of the transform is painted.
  * The functions of the transform are written over the box's own copy of
  * them when they fit in it (box_own_effects made it, and only the box points
  * at it), as the shadows are.  The box and the boxes above it then no longer
