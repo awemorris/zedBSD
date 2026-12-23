@@ -28,7 +28,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 /* The last unit of SVGLength. */
 #define SVG_LENGTH_UNIT_LAST		10
@@ -1125,6 +1124,31 @@ svg_length_current(
 	return 0;
 }
 
+/*
+ * Tells whether a text starts with a name, without regard to the case of the
+ * text's ASCII letters.  name is in lower case.
+ */
+static int
+svg_length_starts(
+	const char *text,
+	const char *name)
+{
+	size_t index;
+	char byte;
+
+	/* Each byte of the name; the end of the text is never one of them. */
+	for (index = 0; name[index] != '\0'; index++) {
+		byte = text[index];
+		if (byte >= 'A' && byte <= 'Z')
+			byte = (char)(byte - 'A' + 'a');
+		if (byte != name[index])
+			return 0;
+	}
+
+	/* Succeeded: the text starts with the name. */
+	return 1;
+}
+
 /* Tells whether a value, its leading white space passed, is written as a calc() or a var(). */
 static int
 svg_length_is_function(
@@ -1134,15 +1158,15 @@ svg_length_is_function(
 	const char *space;
 	size_t length;
 	size_t after;
-	int same;
+	int starts;
 
 	/* Its name and its opening bracket, without regard to the case. */
-	same = strncasecmp(text, "calc(", 5);
-	if (same == 0) {
+	starts = svg_length_starts(text, "calc(");
+	if (starts) {
 		open = text + 5;
 	} else {
-		same = strncasecmp(text, "var(", 4);
-		if (same != 0)
+		starts = svg_length_starts(text, "var(");
+		if (!starts)
 			return 0;
 		open = text + 4;
 	}

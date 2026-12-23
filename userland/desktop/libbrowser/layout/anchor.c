@@ -500,6 +500,7 @@ anchor_find_state(
 	if (!anchor_fixed(found)) {
 		((struct layout_box *)box)->anchored = 1;
 		((struct layout_box *)box)->anchor_box = found;
+		((struct layout_tree *)tree)->anchor_followed = 1;
 	}
 
 	/* Whether a scroll container in between shows none of it. */

@@ -670,6 +670,7 @@ void te_app_event(struct te_app *app, const struct te_event *event);
 void te_app_action(struct te_app *app, enum te_action action);
 int te_app_tick(struct te_app *app, uint64_t now);
 void te_app_message(struct te_app *app, const char *message);
+void te_app_message_typed(struct te_app *app, const char *before, const char *typed, const char *after);
 void te_app_relayout(struct te_app *app);
 void te_app_clamp(struct te_app *app);
 int te_app_sync_scroll(struct te_app *app, uint64_t now_us);

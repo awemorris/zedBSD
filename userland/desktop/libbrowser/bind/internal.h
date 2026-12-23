@@ -564,6 +564,12 @@ struct bind_window {
 	struct vm_cell *violation_hook;
 	/* The prelude's function that carries out a declarative refresh from its content (NULL until the prelude sets it). */
 	struct vm_cell *refresh_hook;
+	/*
+	 * Whether a refresh's content was queued for the hook, and whether the document no longer refreshes (never cleared:
+	 * one brought back from the history does not refresh either).
+	 */
+	int refresh_queued;
+	int refresh_dropped;
 	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */
 	int response_status;
 	/* The prelude's function that fires a storage event another window of the origin queued here (NULL until the prelude sets it). */
@@ -624,6 +630,17 @@ struct bind_window {
 	char *form_rules_url;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
+	/*
+	 * A top-level window's session history beyond its own document, which the program's history keeps: the entries
+	 * before this document and after it (the program sets them), this document's entries, its frames' steps among
+	 * them (0 reads as 1), whether an entry was pushed (the steps after the document's are dropped), and the steps
+	 * to another document history.go() asks for (0: none).
+	 */
+	uint32_t history_before;
+	uint32_t history_after;
+	uint32_t history_own;
+	int history_pushed;
+	int history_go;
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
 	struct bind_post *top_navigation_post;
 	int top_navigation_replace;
@@ -1105,6 +1122,9 @@ int bind_document_forms(struct vm_realm *realm, vm_value receiver, const vm_valu
 int bind_document_images(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_document_links(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_document_scripts(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_document_anchors(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_document_embeds(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_document_applets(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_document_all(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* URL resolution and frame helpers retain actual parent/child document ownership. */
@@ -1186,7 +1206,7 @@ void bind_session_release(struct bind_session *session);
 int bind_session_attach(struct bind_window *window, struct bind_session *session);
 int bind_joint_record_frame(struct bind_window *top, struct dom_element *element, uint32_t prev, uint32_t key);
 int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
-int bind_joint_go_own(struct bind_window *top, int32_t delta);
+int bind_joint_go_own(struct bind_window *top, int32_t delta, int held);
 void bind_session_drop_pending(struct dom_element *element);
 void bind_session_ask(struct dom_element *element, int replace);
 int bind_session_pending(const struct dom_element *element);
@@ -1494,6 +1514,13 @@ int bind_slot_name_set(struct vm_realm *realm, vm_value this_value, const vm_val
 int bind_assigned_slot_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_shadow_root_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_root_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_node_is_equal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_node_is_same(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_node_lookup_prefix(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_node_lookup_namespace_uri(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_node_is_default_namespace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_namespace_is(int ns, const struct vm_string *uri, const struct vm_string *string);
+int bind_markup_contextual_fragment(struct vm_realm *realm, struct dom_node *node, vm_value text, struct dom_node **fragment);
 int bind_inner_html_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_inner_html_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_html_unsafe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1830,10 +1857,12 @@ int bind_previous_element_sibling(struct vm_realm *realm, vm_value this_value, c
 int bind_next_element_sibling(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_elements_by_tag_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_elements_by_class_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_get_elements_by_tag_name_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Live collections of the document-order queries and of child nodes (collection.c, mixin.c). */
 int bind_collection_tag_name(struct vm_realm *realm, struct dom_node *root, struct vm_string *name, struct vm_string *lower, vm_value *result);
 int bind_collection_class_name(struct vm_realm *realm, struct dom_node *root, struct vm_object *names, vm_value *result);
+int bind_collection_namespace_name(struct vm_realm *realm, struct dom_node *root, struct vm_string *local, struct vm_string *space, vm_value *result);
 int bind_collection_element_name(struct vm_realm *realm, struct dom_node *root, struct vm_string *name, vm_value *result);
 int bind_child_nodes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Makes a static NodeList of the given nodes, owned by the owner's Document (collection.c). */

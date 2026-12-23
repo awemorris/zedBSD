@@ -449,6 +449,7 @@
         for (i = 0; i < removed.length; i++) if (removed[i].nhe) disposed.push(removed[i].nhe);
         entries.push(entry);
         current = entries.length - 1;
+        noteHistory(true);
       } else {
         entry.key = entries[current].key;
         if (entries[current].nhe) disposed.push(entries[current].nhe);
@@ -552,9 +553,11 @@
       // A submission's entries with no body to post (an address that is not posted to) load nothing, and neither does a frame's POST,
       // which is not carried to the frame: neither may go as a GET in its place.
       if ((formData && !post) || (framed && post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
+      // A refresh waiting to run does not outlive a navigation that leaves the document, even one that then brings nothing.
+      native.dropRefresh(refreshAccepted);
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
       if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
-          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates);
+          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates || o.type === 'reload');
       old = entries[current];
       leave(old);
       censorEntries();
@@ -569,7 +572,8 @@
       pendingJoint = made && o.type === 'push' && !remoteFrame ? [old.h, made] : null;
       // The frame's element sets the source: the document loads from the attribute.
       if (o.attribute) return true;
-      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url, linkReferrerPolicy(o.sourceElement), o.sourceElement || null);
+      started = o.type === 'traverse' ? native.historyNavigate(o.entry.h) : native.navigateFrame(o.url, linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
+          o.type === 'reload');
       if (started) return true;
       native.handoverClear();
       pendingJoint = null;
@@ -828,16 +832,24 @@
 
     // HTML's shared declarative refresh steps, for a meta element's Refresh pragma and a response's Refresh header: the
     // first content that reads well starts a timer, from the end of the document's load, after which the window is
-    // navigated (the history entry is replaced).  The string is read by code of the prelude's own, not by the page's methods.
+    // navigated (the history entry is replaced).  The string is read by code of the prelude's own, not by the page's methods,
+    // and the end of the load is the program's to tell, not an event a page can send or stop.
     // Set while a refresh of the location itself is navigating: the program asks the server again, not only its cache.
-    var refreshAccepted = false, refreshRevalidates = false;
+    var refreshAccepted = false, refreshRevalidates = false, refreshWaiting = null;
     function declarativeRefresh(content) {
-      var i = 0, start, digits, target = null, c, k, quoted, url, end, delay;
+      var i = 0, start, digits, target = null, c, k, quoted, url, end, delay, waiting;
       function at(n) { return STRING_SLICE(content, n, n + 1); }
       function space(x) { return x === ' ' || x === '\t' || x === '\n' || x === '\f' || x === '\r'; }
       function digit(x) { return x >= '0' && x <= '9'; }
       function skipSpace() { while (space(at(i))) i++; }
-      if (refreshAccepted) return;
+      // No content: the document's load has completed, and a refresh read before it starts its time now.
+      if (content === null) {
+        waiting = refreshWaiting;
+        refreshWaiting = null;
+        if (waiting) waiting();
+        return;
+      }
+      if (refreshAccepted || native.refreshDropped()) return;
       // The time: digits, or a "." alone for 0; more digits and "." after it are dropped.
       skipSpace();
       start = i;
@@ -885,12 +897,13 @@
       // The timer is the prelude's own, which the page cannot clear.
       function startTimer() {
         SET_TIMEOUT(function () {
+          if (native.refreshDropped()) return;
           refreshRevalidates = target === docURL() && STRING_INDEX_OF(target, '#') < 0;
           try { locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh'); } finally { refreshRevalidates = false; }
         }, delay);
       }
-      if (document.readyState === 'complete') startTimer();
-      else EVENT_TARGET_ADD(g, 'load', startTimer, { __proto__: null, once: true });
+      if (native.loadEnded()) startTimer();
+      else refreshWaiting = startTimer;
     }
     native.setRefreshHook(declarativeRefresh);
 
@@ -1085,6 +1098,33 @@
       for (i = 0; i < jointLength; i++) if (jointSteps[i].frame !== null) n++;
       return n;
     }
+    // Tells the program how many entries of the session history are this document's (its frames' steps among them), and
+    // whether one was pushed, which drops the other documents' steps after this document's.  Only the top-level page's
+    // count is told: a frame's entries are steps of its page.
+    function noteHistory(pushed) {
+      if (!framed) native.historyNote(entries.length + jointFrames(), pushed);
+    }
+    // The length of the session history: this document's entries, its frames' steps, and the program's entries of the
+    // other documents before and after, but no more than the standard's browsers report.
+    var LENGTH_MAX = 50;
+    function historyLength() {
+      var around = framed ? undefined : native.historyAround(), n = entries.length + jointFrames();
+      if (around !== undefined) n += around[0] + around[1];
+      return n > LENGTH_MAX ? LENGTH_MAX : n;
+    }
+    // The program's new step leaves this document at its current entry, as a push would: the entries after it and the
+    // steps after those done are gone.
+    function dropForward() {
+      var i;
+      entries.length = current + 1;
+      for (i = jointPos; i < jointLength; i++) delete jointSteps[i];
+      jointLength = jointPos;
+      noteHistory(false);
+    }
+    // The program shows this document again at another of its entries (number, counting its frames' steps done): it goes there.
+    function landAt(number) {
+      if (number >= 0 && number < entries.length + jointFrames()) goJoint(number - current - jointDone(true));
+    }
     // The page's own traversal (any way it came) moves the position over the steps to the page's own entry it is at.
     function jointSync() {
       var own;
@@ -1099,8 +1139,10 @@
     }
     // Steps this window's joint session history by delta: |delta| steps are undone (or done again), each frame going to the entry
     // before the oldest of its steps undone (or to that of the newest of its steps done again), and the page itself by as many of
-    // its own entries as its steps among them and those beyond the steps kept.  A delta out of range moves nothing.
-    function goJoint(delta) {
+    // its own entries as its steps among them and those beyond the steps kept.  A delta past the first or the last entry of
+    // this document moves nothing here: the top-level page asks the program's history to go to another document, unless
+    // held says the step must stay in this one (the sandbox of the frame that asked).
+    function goJoint(delta, held) {
       var back = delta < 0, left = back ? -delta : delta, pos = jointPos, own = 0, n = 0, step, i;
       var frames = OBJECT_CREATE(null), keys = OBJECT_CREATE(null);
       while (left > 0 && (back ? pos > 0 : pos < jointLength)) {
@@ -1112,7 +1154,10 @@
         keys[i] = back ? step.prev : step.key;
       }
       own = back ? -(own + left) : own + left;
-      if (current + own < 0 || current + own >= entries.length) return;
+      if (current + own < 0 || current + own >= entries.length) {
+        if (!framed && !held) native.historyGo(back ? current + own : current + own - (entries.length - 1));
+        return;
+      }
       jointPos = pos;
       for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);
       if (own !== 0) traverse(function () { return entries[current + own] || null; });
@@ -1139,7 +1184,9 @@
     // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, handle) in a
     // frame for a step its top-level window undoes or does again (the entry may be of another origin), (2) in a top-level window
     // for the length of the joint session history, (3) in the window of a frame of another agent for its history, (4, delta) in a
-    // top-level window for a frame's history.go(delta).
+    // top-level window for a frame's history.go(delta) (held: within this document), (5, number) in a top-level window
+    // shown again from the program's history at its entry of that number, (6) in one left for a new step of it, (7) for
+    // the number of its entries up to the current one.
     native.setJointHook(function (op, a, b, c) {
       var e;
       if (op === 3) {
@@ -1148,13 +1195,23 @@
       }
       if (op === 0) {
         jointPush({ frame: a, prev: b, key: c });
+        noteHistory(true);
         return;
       }
-      if (op === 2) return entries.length + jointFrames();
+      if (op === 2) return historyLength();
       if (op === 4) {
-        goJoint(a | 0);
+        goJoint(a | 0, b === true);
         return;
       }
+      if (op === 5) {
+        landAt(a | 0);
+        return;
+      }
+      if (op === 6) {
+        dropForward();
+        return;
+      }
+      if (op === 7) return current + jointDone(true) + 1;
       e = findHandle(a);
       if (e && native.fullyActive()) traverse(function () { return findHandle(a); });
     });
@@ -1172,7 +1229,7 @@
           n = native.jointLength();
           if (typeof n === 'number') return n;
         }
-        return entries.length + jointFrames();
+        return historyLength();
       },
       state: function () { return classicState; },
       scrollRestoration: function () {
@@ -2100,7 +2157,7 @@
       def(g.HTMLFormElement.prototype, 'reset', function reset() { native.resetForm(this); });
 
     // window.stop() aborts the navigation under way, then the loading of the document (its parser).
-    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.stopLoading(); });
+    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.dropRefresh(refreshAccepted); native.stopLoading(); });
 
     // A frame's earlier document leaves its entries on the frame element for the one that replaces it.
     (function () {
@@ -2135,6 +2192,7 @@
       entries.push(makeEntry(null, null, null, null));
       activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
     }
+    noteHistory(false);
     native.setAttributeNavigator(attributeNavigate);
     windowValue('navigation', navigation);
     windowValue('history', new History(KEY));

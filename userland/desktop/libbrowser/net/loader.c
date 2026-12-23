@@ -150,6 +150,7 @@ static int loader_frame(struct net_request *request);
 static void loader_close(struct net_request *request);
 static void loader_watch(const struct net_request *request, int error);
 static void loader_retire(struct net_request *request);
+static void loader_expire(struct net_request *request);
 static int loader_shareable(const struct net_request *request);
 static struct net_request *loader_leader(struct net_request *request);
 static void loader_release_followers(struct net_request *leader, int how);
@@ -1787,9 +1788,7 @@ loader_tick(
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (request->cancelled || request->state == LOADER_ENDED || request->expiry == 0 || now < request->expiry)
 			continue;
-		if (request->link != NULL)
-			loader_h2_detach(request, 1);
-		loader_end(request, ETIMEDOUT);
+		loader_expire(request);
 	}
 
 	/* The requests that made no progress in time. */
@@ -3174,6 +3173,24 @@ loader_finish(
 	net_record_body(number, wb_buffer_string(&url_text), &request->response);
 	wb_buffer_release(&url_text);
 
+	/*
+	 * A 304 to the loader's validator whose kept entry has gone meanwhile (another request's answer replaced it, or the
+	 * cache let it go) has no body to give: the request goes again, without the validator and past the cache.  Those
+	 * waiting for its answer go on waiting.
+	 */
+	if (request->response.status == 304 && request->validating == NULL && request->validator_sent) {
+		wb_buffer_release(&location);
+		request->cache_read = 0;
+		request->state = LOADER_READY;
+		request->wants = 0;
+		error = loader_begin(request);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the request waits for its answer again. */
+		return EAGAIN;
+	}
+
 	/* A 304 to a revalidation is the kept body, fresh again. */
 	if (request->response.status == 304 && request->validating != NULL) {
 		/* The kept header lines, updated by the 304's. */
@@ -3544,6 +3561,35 @@ loader_end(
 	loader_retire(request);
 }
 
+/*
+ * Ends a request past the time it had to end by, with ETIMEDOUT.  The time was its own: it says nothing of the place
+ * it went to, so it leaves as a cancelled one does (those waiting for its place or its answer go on by themselves),
+ * and its callback is told.
+ */
+static void
+loader_expire(
+	struct net_request *request)
+{
+	/* When it ended, and how long its steps took. */
+	request->timing.finished_us = wb_stats_now_us();
+	loader_count_timing(&request->timing);
+	loader_watch(request, ETIMEDOUT);
+
+	/* Its stream or its connection closes, and it has ended. */
+	if (request->link != NULL)
+		loader_h2_detach(request, 1);
+	loader_close(request);
+	request->state = LOADER_ENDED;
+	request->error = ETIMEDOUT;
+
+	/* A request waiting for its place may go, and those that waited for its answer begin on their own. */
+	loader_release_place(request->loader, request->key);
+	loader_release_followers(request, LOADER_FOLLOWERS_AGAIN);
+
+	/* Back to the caller. */
+	loader_retire(request);
+}
+
 /* Puts a request that ended or was cancelled on the list handed to the caller next (once). */
 static void
 loader_retire(
@@ -3675,7 +3721,7 @@ loader_release_followers(
  * does not keep (not a 200, no-store, no max-age above 0 and no ETag,
  * Vary: *, larger than LOADER_CACHE_MAX by its Content-Length) and what
  * loader_begin does not take as it is (no-cache, max-age=0).  A 304 to a
- * request that revalidates a kept entry (validating) says nothing yet; one
+ * request that revalidates a kept entry (or sent its validator) says nothing yet; one
  * to a request that does not (the script's own conditional lines) is not
  * kept.
  */
@@ -3714,7 +3760,7 @@ loader_heard(
 	if (error == 0 && caching.status < 200)
 		return;
 	request->heard = 1;
-	request->unkept = error != 0 || loader_answer_unkept(&caching, request->validating != NULL);
+	request->unkept = error != 0 || loader_answer_unkept(&caching, request->validating != NULL || request->validator_sent);
 
 	/* The cookies it sets, of an answer that can be read. */
 	if (error == 0)
@@ -3935,6 +3981,7 @@ loader_prepare(
 	wb_buffer_init(&extra);
 	lines = NULL;
 	error = 0;
+	request->validator_sent = request->validating != NULL;
 	if (request->validating != NULL)
 		error = wb_buffer_printf(&extra, "If-None-Match: %s\r\n", wb_buffer_string(&request->validating->etag));
 

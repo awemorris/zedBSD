@@ -27,6 +27,7 @@
 #include "extras.h"
 #include "keymap.h"
 #include "ime.h"
+#include "userland/desktop/typed-log.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -1126,6 +1127,7 @@ kwl_seat_key(
 	int taken;
 	int secret;
 	int hidden;
+	int shown;
 
 	/* A key pressed while a secret is typed is marked, so that its release stays out of the log too. */
 	secret = kwl_input_unknown(server);
@@ -1133,8 +1135,14 @@ kwl_seat_key(
 
 	/* When the key came to the seat, and its event's time (ms), for the key's latency (the per-frame lines). */
 	hidden = kwl_input_key_hidden(server, key);
-	if (server->log_frames && !hidden)
-		printf("KWL KEY in key=%u state=%u time_ms=%u at_us=%llu\n", key, state, time, (unsigned long long)kwl_log_us());
+	if (server->log_frames && !hidden) {
+		/* Which key only when the typed texts are asked for: it tells what was typed. */
+		shown = typed_log_shown();
+		if (shown)
+			printf("KWL KEY in key=%u state=%u time_ms=%u at_us=%llu\n", key, state, time, (unsigned long long)kwl_log_us());
+		else
+			printf("KWL KEY in state=%u time_ms=%u at_us=%llu\n", state, time, (unsigned long long)kwl_log_us());
+	}
 
 	/* The release of a key a titlebar's field repeats ends the repeat, whatever takes the release (titlebar-shell.c). */
 	if (state == 0U)
@@ -1342,6 +1350,7 @@ kwl_seat_key_deliver(
 	struct kwl_object *object;
 	uint32_t words[4];
 	int hidden;
+	int shown;
 
 	/* A key without focus reaches nobody. */
 	if (server->focus == NULL)
@@ -1367,8 +1376,14 @@ kwl_seat_key_deliver(
 
 	/* When the key went to the client, for the key's latency (the per-frame lines). */
 	hidden = kwl_input_key_hidden(server, key);
-	if (server->log_frames && !hidden)
-		printf("KWL KEY to=client key=%u state=%u at_us=%llu\n", key, state, (unsigned long long)kwl_log_us());
+	if (server->log_frames && !hidden) {
+		/* Which key only when the typed texts are asked for. */
+		shown = typed_log_shown();
+		if (shown)
+			printf("KWL KEY to=client key=%u state=%u at_us=%llu\n", key, state, (unsigned long long)kwl_log_us());
+		else
+			printf("KWL KEY to=client state=%u at_us=%llu\n", state, (unsigned long long)kwl_log_us());
+	}
 
 	/* Succeeded: the focused client has heard the key. */
 	return;

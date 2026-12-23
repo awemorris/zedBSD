@@ -512,6 +512,59 @@ page_policy_attachment(
 }
 
 /*
+ * Tells whether a response's header lines forbid telling its type from its bytes: the first
+ * X-Content-Type-Options header whose value, up to its first comma, is nosniff.
+ */
+int
+page_policy_nosniff(
+	const char *headers,
+	size_t headers_length)
+{
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	const char *token;
+	const char *token_end;
+	const char *comma;
+	size_t name_length;
+	size_t value_length;
+	int found;
+	int same;
+
+	/* A response with no header forbids nothing. */
+	if (headers == NULL || headers_length == 0)
+		return 0;
+
+	/* Goes header by header to the first one that says anything. */
+	cursor = headers;
+	end = headers + headers_length;
+	for (;;) {
+		found = policy_header_next(&cursor, end, &name, &name_length, &value, &value_length);
+		if (!found)
+			break;
+		same = policy_equal(name, name_length, "x-content-type-options");
+		if (!same)
+			continue;
+
+		/* The value's first part, before a comma, is the one that counts. */
+		token = value;
+		token_end = value + value_length;
+		comma = memchr(token, ',', value_length);
+		if (comma != NULL)
+			token_end = comma;
+		policy_trim(&token, &token_end, 0);
+		same = policy_equal(token, (size_t)(token_end - token), "nosniff");
+
+		/* Succeeded: the first such header alone decides. */
+		return same;
+	}
+
+	/* No header forbade it. */
+	return 0;
+}
+
+/*
  * Gives a document's window the Content-Security-Policies its response's headers carry, the referrer policy its
  * Referrer-Policy headers give (the last known token of all of them), what its Permissions-Policy headers declare,
  * and the declarative refresh of its first Refresh header.
@@ -540,6 +593,8 @@ page_policy_install(
 	int referrer;
 	int refreshed;
 	int found;
+	int64_t modified;
+	int dated;
 	int error;
 
 	/* The status code of an HTTP response (another scheme's answer has none, though the loader may say 200). */
@@ -580,6 +635,13 @@ page_policy_install(
 				error = wb_buffer_append_string(&declared, ", ");
 			if (error == 0)
 				error = wb_buffer_append(&declared, value, value_length);
+			continue;
+		}
+		if (policy_equal(name, name_length, "last-modified")) {
+			/* A date of another form leaves the document without one. */
+			dated = page_http_date(value, value_length, &modified);
+			if (dated)
+				bind_document_set_last_modified(window, modified);
 			continue;
 		}
 		report_only = 0;

@@ -144,7 +144,6 @@ static void media_range_give_up(struct page_media *media);
 static int media_range_content_range(const struct net_response *response, uint64_t *first, uint64_t *last, uint64_t *total);
 static void media_range_pick_validator(struct page_media *media, const struct net_response *response);
 static int media_response_header(const struct net_response *response, const char *name, const char **value, size_t *length);
-static int media_http_date(const char *text, size_t length, int64_t *seconds);
 static int media_equal_nocase(const char *text, size_t length, const char *lower);
 static int media_digits(const char *text, size_t count, int64_t *value);
 static int media_read_at(void *context, uint64_t offset, void *data, size_t size);
@@ -193,6 +192,91 @@ page_media_init(
 
 	/* libmedia's log, once for the process (pages are made on several threads at once). */
 	wb_once_run(&media_log_once, media_log_start, NULL);
+}
+
+/*
+ * Reads an HTTP date of the preferred form ("Sun, 06 Nov 1994 08:49:37
+ * GMT", RFC 9110 5.6.7) into seconds since 1970; 0 for another form
+ * (the obsolete forms are not read, which only means a validator is not
+ * made of them and a document has no Last-Modified time).
+ */
+int
+page_http_date(
+	const char *text,
+	size_t length,
+	int64_t *seconds)
+{
+	static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+	int64_t day;
+	int64_t year;
+	int64_t hour;
+	int64_t minute;
+	int64_t second;
+	int64_t month;
+	int64_t days;
+	int64_t era;
+	int64_t year_of_era;
+	int64_t day_of_year;
+	int matches;
+	int index;
+
+	/* The fixed layout: 29 characters. */
+	if (length != 29U)
+		return 0;
+	if (text[3] != ',' || text[4] != ' ')
+		return 0;
+	if (text[7] != ' ' || text[11] != ' ' || text[16] != ' ')
+		return 0;
+	if (text[19] != ':' || text[22] != ':' || text[25] != ' ')
+		return 0;
+	matches = media_equal_nocase(text + 26, 3U, "gmt");
+	if (!matches)
+		return 0;
+
+	/* The numbers. */
+	matches = media_digits(text + 5, 2U, &day);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 12, 4U, &year);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 17, 2U, &hour);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 20, 2U, &minute);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 23, 2U, &second);
+	if (!matches)
+		return 0;
+	if (day < 1 || day > 31 || year < 1970)
+		return 0;
+	if (hour > 23 || minute > 59 || second > 60)
+		return 0;
+
+	/* The month's name. */
+	month = 0;
+	for (index = 0; index < 12; index++) {
+		if (memcmp(text + 8, months + index * 3, 3U) == 0)
+			month = index + 1;
+	}
+	if (month == 0)
+		return 0;
+
+	/* The days since 1970 (the proleptic Gregorian calendar, the year starting in March). */
+	if (month <= 2)
+		year--;
+	era = year / 400;
+	year_of_era = year - era * 400;
+	if (month > 2)
+		day_of_year = (153 * (month - 3) + 2) / 5 + day - 1;
+	else
+		day_of_year = (153 * (month + 9) + 2) / 5 + day - 1;
+	days = era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468;
+
+	/* Succeeded: the seconds since 1970. */
+	*seconds = days * 86400 + hour * 3600 + minute * 60 + second;
+	return 1;
 }
 
 /*
@@ -2259,10 +2343,10 @@ media_range_pick_validator(
 	found = media_response_header(response, "date", &date, &date_length);
 	if (!found)
 		return;
-	valid = media_http_date(modified, modified_length, &modified_seconds);
+	valid = page_http_date(modified, modified_length, &modified_seconds);
 	if (!valid)
 		return;
-	valid = media_http_date(date, date_length, &date_seconds);
+	valid = page_http_date(date, date_length, &date_seconds);
 	if (!valid)
 		return;
 	if (date_seconds - modified_seconds < 1)
@@ -2405,91 +2489,6 @@ media_digits(
 
 	/* Succeeded: the number is read. */
 	*value = number;
-	return 1;
-}
-
-/*
- * Reads an HTTP date of the preferred form ("Sun, 06 Nov 1994 08:49:37
- * GMT", RFC 9110 5.6.7) into seconds since 1970; 0 for another form
- * (the obsolete forms are not read, which only means a validator is not
- * made of them).
- */
-static int
-media_http_date(
-	const char *text,
-	size_t length,
-	int64_t *seconds)
-{
-	static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-	int64_t day;
-	int64_t year;
-	int64_t hour;
-	int64_t minute;
-	int64_t second;
-	int64_t month;
-	int64_t days;
-	int64_t era;
-	int64_t year_of_era;
-	int64_t day_of_year;
-	int matches;
-	int index;
-
-	/* The fixed layout: 29 characters. */
-	if (length != 29U)
-		return 0;
-	if (text[3] != ',' || text[4] != ' ')
-		return 0;
-	if (text[7] != ' ' || text[11] != ' ' || text[16] != ' ')
-		return 0;
-	if (text[19] != ':' || text[22] != ':' || text[25] != ' ')
-		return 0;
-	matches = media_equal_nocase(text + 26, 3U, "gmt");
-	if (!matches)
-		return 0;
-
-	/* The numbers. */
-	matches = media_digits(text + 5, 2U, &day);
-	if (!matches)
-		return 0;
-	matches = media_digits(text + 12, 4U, &year);
-	if (!matches)
-		return 0;
-	matches = media_digits(text + 17, 2U, &hour);
-	if (!matches)
-		return 0;
-	matches = media_digits(text + 20, 2U, &minute);
-	if (!matches)
-		return 0;
-	matches = media_digits(text + 23, 2U, &second);
-	if (!matches)
-		return 0;
-	if (day < 1 || day > 31 || year < 1970)
-		return 0;
-	if (hour > 23 || minute > 59 || second > 60)
-		return 0;
-
-	/* The month's name. */
-	month = 0;
-	for (index = 0; index < 12; index++) {
-		if (memcmp(text + 8, months + index * 3, 3U) == 0)
-			month = index + 1;
-	}
-	if (month == 0)
-		return 0;
-
-	/* The days since 1970 (the proleptic Gregorian calendar, the year starting in March). */
-	if (month <= 2)
-		year--;
-	era = year / 400;
-	year_of_era = year - era * 400;
-	if (month > 2)
-		day_of_year = (153 * (month - 3) + 2) / 5 + day - 1;
-	else
-		day_of_year = (153 * (month + 9) + 2) / 5 + day - 1;
-	days = era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468;
-
-	/* Succeeded: the seconds since 1970. */
-	*seconds = days * 86400 + hour * 3600 + minute * 60 + second;
 	return 1;
 }
 

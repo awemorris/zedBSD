@@ -1234,7 +1234,7 @@ struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
 /* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
-/* The page moved a document's scroll itself to keep what it shows in its place: as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
+/* The page moved a document's or an element's scroll itself (to keep what it shows in place or within its range): as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
 int bind_note_scroll_kept(struct dom_node *target);
 /* Asks for a rendering update when an IntersectionObserver watches something in the window and none runs (the scroll, the layout or the document changed). 0 or ENOMEM. */
 int bind_intersection_note(struct bind_window *window);
@@ -1258,6 +1258,9 @@ int bind_window_update_ready_state(struct bind_window *window, const char *state
 int bind_fire_dom_content_loaded(struct bind_window *window);
 int bind_fire_window_load(struct bind_window *window);
 void bind_window_set_load_ended(struct bind_window *window);
+/* Tells a window's queued refresh that the load has completed; drops the refresh of a document that is left or stopped. */
+int bind_refresh_loaded(struct bind_window *window);
+void bind_window_drop_refresh(struct bind_window *window);
 /* Scrolls to the fragment of the document's URL after its parse (environment.c). */
 int bind_scroll_to_url_fragment(struct bind_window *window, int *present);
 void bind_window_set_unloading(struct bind_window *window);
@@ -1318,7 +1321,7 @@ struct bind_post {
 };
 struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post, char **rules);
-/* The *replace it gives, instead of 1, for a replacement that asks the server again (a declarative refresh of the location itself). */
+/* The *replace it gives, instead of 1, for a replacement that asks the server again (a reload, or a declarative refresh of the location itself). */
 #define BIND_NAVIGATION_REVALIDATE	2
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
@@ -1335,6 +1338,8 @@ int bind_element_draggable(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 /* Keeps what a response's Permissions-Policy header (its values joined with ", ") declares of the window's document (webauthn.c). */
 int bind_window_declare_policy(struct bind_window *window, const char *value, size_t length);
+/* Keeps the time of the Last-Modified header of the response the document of window came from, in seconds since 1970. */
+void bind_document_set_last_modified(struct bind_window *window, int64_t seconds);
 /* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
 void bind_window_set_response_status(struct bind_window *window, int status);
 /*
@@ -1377,6 +1382,23 @@ int bind_open_request_fill(struct bind_window *requester, struct bind_open_reque
 /* Sets (on) or clears whether the window is running the listeners of its beforeunload event, in which it may open no windows. */
 void bind_window_dismissal(struct bind_window *window, int on);
 int bind_navigation_pending(const struct bind_window *window);
+/*
+ * A top-level window's session history, whose other documents the program keeps.  The program gives the number of
+ * entries before and after the window's document (set), reads the document's own entries (own), takes whether the
+ * document pushed one since (pushed: the steps after it are dropped) and the steps to another document its
+ * history.go() asked for (go: 0 for none, and none while a navigation is asked for, which wins), asks how many
+ * entries the document would keep if it were left for a new step now, up to its current one (kept: 0 when it cannot
+ * tell), has a document it leaves for a new step drop the entries after that one (leave), and, when it shows the document again at one
+ * of its earlier or later entries, has it go there (land: the entry's number among the document's own, from 0; one
+ * the document does not have is ignored).
+ */
+void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
+uint32_t bind_window_history_own(const struct bind_window *window);
+int bind_take_history_pushed(struct bind_window *window);
+int bind_take_history_go(struct bind_window *window);
+int bind_window_history_land(struct bind_window *window, uint32_t entry);
+int bind_window_history_leave(struct bind_window *window);
+uint32_t bind_window_history_kept(struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);

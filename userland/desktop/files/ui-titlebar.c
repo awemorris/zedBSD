@@ -21,6 +21,8 @@
 
 #include "files.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <stdio.h>
 #include <string.h>
 #include <keiland/keiland.h>
@@ -109,8 +111,12 @@ fm_ui_titlebar(
 	struct fm_app *app,
 	const struct fm_titlebar_event *event)
 {
-	/* The log line the tests read. */
-	fm_log("TITLEBAR kind=%u id=%u detail=%u text=%s", event->kind, event->id, event->detail, event->text);
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+
+	/* The log line the tests read: a field's text only when asked for. */
+	said = typed_log_text(room, event->text);
+	fm_log("TITLEBAR kind=%u id=%u detail=%u text=%s", event->kind, event->id, event->detail, said);
 
 	/* Each kind. */
 	switch (event->kind) {

@@ -126,6 +126,9 @@ static void look_at_hidden(void);
 #define kill noisy_kill
 #define fork interrupted_fork
 
+/* popen() waits through a function of posix.c which is not cut out here, so the host's waitpid() stands for it. */
+#define __waitpid_nocancel waitpid
+
 #include FUNCTIONS_INC
 
 #undef open

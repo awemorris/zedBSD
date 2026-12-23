@@ -297,12 +297,6 @@ void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
 int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
 
-void
-signal_discard_process(struct process *process, sigset_t set)
-{
-	(void)process;
-	(void)set;
-}
 int signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)
 { (void)process; (void)signo; (void)info; return 0; }

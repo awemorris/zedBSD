@@ -81,8 +81,9 @@ static int box_positioned_inline(const struct layout_box *box);
 static int box_makes_context(const struct layout_box *box, const struct css_style *style);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
+static int box_build_contents(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent, int depth);
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
-static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo, int depth);
+static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
@@ -105,6 +106,7 @@ static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
 static int box_split_hoist(struct layout_tree *tree, struct layout_box *box);
 static int box_split_inline(struct layout_tree *tree, struct layout_box *split);
+static int box_split_edge(const struct layout_box *split, int end);
 static struct layout_box *box_split_part(struct layout_tree *tree, struct layout_box *split, int edges);
 static void box_split_take(struct layout_box *part, struct layout_box *from);
 static void box_split_move(struct layout_box *part, struct layout_box *walk, struct layout_box *stop);
@@ -2664,12 +2666,12 @@ box_build_element(
 	box_counters_apply(tree, element, style, depth);
 	list_value = tree->list_value;
 
-	/* display: contents makes no box; ordinary children's boxes go to the parent. */
+	/* display: contents makes no box; those of its ::before, its ordinary children and its ::after go to the parent. */
 	if (style->display == CSS_DISPLAY_CONTENTS && parent != NULL) {
 		/* iframe descendants never represent fallback content, even without an iframe box. */
 		error = 0;
 		if (!is_iframe && !is_loaded_object)
-			error = box_build_children(tree, css, &element->node, style, parent, depth + 1);
+			error = box_build_contents(tree, css, element, style, parent, depth);
 		box_counters_leave(tree, depth);
 		free(style);
 		return error;
@@ -2815,8 +2817,8 @@ box_build_element(
 		box_append(parent, box);
 	}
 
-	/* A line break has no boxes below it, whatever a script put in the element or a rule generates there. */
-	if (kind == LAYOUT_LINE_BREAK) {
+	/* A line break and a break opportunity have no boxes below them, whatever a script put in the element or a rule generates there. */
+	if (kind == LAYOUT_LINE_BREAK || (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_WBR)) {
 		error = 0;
 		goto done;
 	}
@@ -2888,7 +2890,7 @@ box_build_element(
 	started = 0;
 	if (tree->construct_profile)
 		started = layout_profile_construct_start();
-	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE, depth);
+	error = box_build_pseudo(tree, css, element, box->style, box, CSS_PSEUDO_ELEMENT_BEFORE, depth);
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error == 0)
@@ -2926,7 +2928,7 @@ box_build_element(
 		started = layout_profile_construct_start();
 	error = box_details_content(tree, box, content, summary);
 	if (error == 0)
-		error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_AFTER, depth);
+		error = box_build_pseudo(tree, css, element, box->style, box, CSS_PSEUDO_ELEMENT_AFTER, depth);
 	if (error == 0)
 		error = box_first_letter(tree, css, element, box);
 	if (error == 0)
@@ -4076,6 +4078,55 @@ box_quote_append(
 }
 
 /*
+ * Builds the boxes of an element of display: contents, which has none of its own, under the box around it: its ::before's, its
+ * children's and its ::after's.  An element that shows something in place of its children (an <img>, a control, a line break,
+ * a part of a drawing) has no ::before nor ::after.
+ */
+static int
+box_build_contents(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *style,
+	struct layout_box *parent,
+	int depth)
+{
+	int generates;
+	int childless;
+	int line_break;
+	int error;
+
+	/* Whether it is an element that may have generated content. */
+	generates = 1;
+	childless = layout_element_childless(element, 0);
+	line_break = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BR);
+	if (childless || line_break || element->ns == DOM_NS_SVG)
+		generates = 0;
+
+	/* The ::before goes ahead of the children. */
+	if (generates) {
+		error = box_build_pseudo(tree, css, element, style, parent, CSS_PSEUDO_ELEMENT_BEFORE, depth);
+		if (error != 0)
+			return error;
+	}
+
+	/* The children, as those of an element with a box. */
+	error = box_build_children(tree, css, &element->node, style, parent, depth + 1);
+	if (error != 0)
+		return error;
+
+	/* The ::after goes behind them. */
+	if (generates) {
+		error = box_build_pseudo(tree, css, element, style, parent, CSS_PSEUDO_ELEMENT_AFTER, depth);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the box around the element holds what it shows. */
+	return 0;
+}
+
+/*
  * Builds the ::backdrop box of an element in the top layer (a modal dialog, an open popover, or one a transition keeps
  * there) when some rule names it: an empty block under the element's parent, just before the element's box, so that it
  * is drawn under the element and over the rest of the page.  Like the element, it is in the top layer (its overlay is auto).
@@ -4125,15 +4176,18 @@ box_build_backdrop(
 }
 
 /*
- * Builds an element's ::before or ::after box as the first or
- * last child of the element's box: a box of its display with its content
- * as text, when some rule gives it content.  The boxes belong to no node.
+ * Builds an element's ::before or ::after box as the last child so far of
+ * the element's box (or of the one its children's go to, for an element of
+ * display: contents): a box of its display with its content as text, when
+ * some rule gives it content.  It inherits from the element's style (from).
+ * The boxes belong to no node.
  */
 static int
 box_build_pseudo(
 	struct layout_tree *tree,
 	struct css_engine *css,
 	struct dom_element *element,
+	const struct css_style *from,
 	struct layout_box *box,
 	int pseudo,
 	int depth)
@@ -4160,7 +4214,7 @@ box_build_pseudo(
 	int error;
 
 	/* Only a pseudo-element some rule names is styled (one with none has nothing running). */
-	if ((box->style->pseudo_elements & (1 << pseudo)) == 0) {
+	if ((from->pseudo_elements & (1 << pseudo)) == 0) {
 		css_engine_forget_pseudo(css, element, pseudo);
 		return 0;
 	}
@@ -4169,7 +4223,7 @@ box_build_pseudo(
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	error = css_engine_compute_pseudo(css, element, pseudo, box->style, style);
+	error = css_engine_compute_pseudo(css, element, pseudo, from, style);
 	if (error != 0) {
 		free(style);
 		return error;
@@ -4292,6 +4346,10 @@ box_build_pseudo(
 
 	/* The box goes into the element's. */
 	generated->pseudo = pseudo;
+
+	/* In the box of another element, it is not that element's ::before or ::after. */
+	if (box->node != &element->node)
+		generated->pseudo = LAYOUT_PSEUDO_CONTENTS;
 	box_append(box, generated);
 
 	/* The text as a text box, its characters copied into the tree's arena. */
@@ -4914,10 +4972,9 @@ layout_box_transform_differs(
  * tree any anchor places a box in.  A box in a sticky one, or in a fixed one
  * that the viewport holds, or that is the fixed one, can take it: that pin is
  * made of the holding box and what is around it, and moves the box by as far
- * as it moves the holding box.  A scrolled container that holds it holds its scroll within where
- * the boxes inside it reach down before a scale, so the new transform must
- * move the box as far down as the old one did there (one that turns or
- * scales it, or moves it across).
+ * as it moves the holding box.  A scrolled container that holds it holds its scroll within what
+ * the boxes inside it cover, so the new transform must move the box as far down as the old one
+ * did there (one that turns or scales it, or moves it across).
  * Inside it is nothing that is placed apart from it (box_transform_contained),
  * but the boxes out of the flow that it contains when the new transform does
  * not move what is inside it (one that only turns it).
@@ -4986,7 +5043,7 @@ box_transform_patchable(
 			scrolled = 1;
 	}
 
-	/* In a scrolled container, the box reaches as far down before a scale with the new transform (the container holds its scroll within that). */
+	/* In a scrolled container, the box reaches as far down before a scale with the new transform (the container holds its scroll within what it covers). */
 	if (scrolled) {
 		box_transform_translation(box, box->style, &old_x, &old_y);
 		box_transform_translation(box, from, &new_x, &new_y);
@@ -5798,11 +5855,10 @@ box_append(
 }
 
 /*
- * Makes a flex container's children its items: each element
- * child a block-level box (an inline one, or an inline image, becomes a
- * block; a float stops floating), each run of text, line breaks and break
- * opportunities an anonymous block,
- * and whitespace alone dropped.
+ * Makes a flex container's children its items: each element child a
+ * block-level box (an inline one, or an inline image, becomes a block; a
+ * float stops floating), each run of text, line breaks and break
+ * opportunities an anonymous block, and whitespace alone dropped.
  */
 static int
 box_flex_items(
@@ -6231,6 +6287,25 @@ box_split_move(
 	}
 }
 
+/* Tells whether a cut inline box has a margin, a border or a padding at its start (or its end) in its line, which makes a line there though nothing else is on it. */
+static int
+box_split_edge(
+	const struct layout_box *split,
+	int end)
+{
+	const struct css_style *style;
+	int side;
+
+	/* The side the start or the end is on. */
+	style = split->style;
+	side = (style->direction == CSS_DIRECTION_RTL) == end ? CSS_LEFT : CSS_RIGHT;
+
+	/* Any of the three. */
+	if (style->margin[side].unit != CSS_UNIT_AUTO && (style->margin[side].value != 0.0f || style->margin[side].offset != 0))
+		return 1;
+	return style->border_width[side] > 0.0f || style->padding[side].value != 0.0f || style->padding[side].offset != 0;
+}
+
 /* Moves the inline runs before the first block and after the last of each cut child into parts of it among the children. */
 static int
 box_split_hoist(
@@ -6274,10 +6349,10 @@ box_split_hoist(
 			box_append(walk, part);
 		}
 
-		/* The lead: what comes before the first block, if an anonymous block is among it. */
+		/* The lead: what comes before the first block, if an anonymous block is among it or the box has an edge there. */
 		for (walk = child->first_child; walk != first_block && walk->kind != LAYOUT_ANONYMOUS_BLOCK; walk = walk->next)
 			;
-		if (walk != first_block) {
+		if (walk != first_block || box_split_edge(child, 0)) {
 			part = box_split_part(tree, child, 2);
 			if (part == NULL)
 				return ENOMEM;
@@ -6293,10 +6368,10 @@ box_split_hoist(
 			child->split_lead = part;
 		}
 
-		/* The tail. */
+		/* The tail, in the same way. */
 		for (walk = last_block->next; walk != NULL && walk->kind != LAYOUT_ANONYMOUS_BLOCK; walk = walk->next)
 			;
-		if (walk != NULL) {
+		if (walk != NULL || box_split_edge(child, 1)) {
 			part = box_split_part(tree, child, 1);
 			if (part == NULL)
 				return ENOMEM;
@@ -6941,6 +7016,18 @@ layout_placed_top(
 
 	box_relative_offset(box, &dx, &dy);
 	return box->y - box->parent->abs_y - dy - box->transform_dy;
+}
+
+/* Tells how far a placed box is moved from where the flow put it: by its relative offsets, its transform's translation and its sticky move. */
+void
+layout_flow_shift(
+	const struct layout_box *box,
+	layout_unit *dx,
+	layout_unit *dy)
+{
+	box_relative_offset(box, dx, dy);
+	*dx += box->transform_dx + box->sticky_dx;
+	*dy += box->transform_dy + box->sticky_dy;
 }
 
 /*

@@ -61,10 +61,16 @@ the condition variable waits
 .BR pthread_cond_clockwait (3)),
 .BR pthread_join (3),
 the semaphore waits and message queue transfers that are described as cancellation points on their pages,
-and the entry of the library's
+the entry of the library's
 .BR read (2)
 and
-.BR write (2).
+.BR write (2),
+and the waits for a child,
+.BR wait (2),
+.BR waitpid (2),
+.BR wait4 (2)
+and
+.BR waitid (2).
 Waits for mutexes, read-write locks, barriers and spin locks are not cancellation points.
 .SH RETURN VALUE
 .BR pthread_cancel ,

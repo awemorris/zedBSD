@@ -36,6 +36,7 @@
 #include "userland/desktop/wayland/text-input.c"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -198,29 +199,46 @@ type_both(void)
 	tap(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, 0U);
 }
 
-/* A password field and a system dialog: nothing at all is written. */
+/* Asks for the typed texts in the log, or not. */
+static void
+texts_asked(
+	int asked)
+{
+	if (asked) {
+		(void)setenv("KL_LOG_TEXT", "1", 1);
+	} else {
+		(void)unsetenv("KL_LOG_TEXT");
+	}
+}
+
+/* A password field and a system dialog: nothing at all is written, with the typed texts asked for too. */
 static void
 case_secret(void)
 {
-	char what[96];
+	char what[128];
 	unsigned frames;
 	unsigned dialog;
+	int asked;
 	long before;
 
-	for (dialog = 0U; dialog < 2U; dialog++) {
-		for (frames = 0U; frames < 2U; frames++) {
-			test_dialog = dialog != 0U;
-			test_field.purpose = dialog != 0U ? 0U : INPUT_PURPOSE_PASSWORD;
-			test_server.log_frames = frames;
-			before = log_size();
-			type_both();
-			snprintf(what, sizeof(what), "%s, log_frames=%u: no byte logged", dialog != 0U ? "system dialog" : "password field", frames);
-			check(log_size() == before, what);
-			if (log_size() != before)
-				fprintf(stderr, "%s", log_since(before));
+	for (asked = 0; asked < 2; asked++) {
+		texts_asked(asked);
+		for (dialog = 0U; dialog < 2U; dialog++) {
+			for (frames = 0U; frames < 2U; frames++) {
+				test_dialog = dialog != 0U;
+				test_field.purpose = dialog != 0U ? 0U : INPUT_PURPOSE_PASSWORD;
+				test_server.log_frames = frames;
+				before = log_size();
+				type_both();
+				snprintf(what, sizeof(what), "%s, log_frames=%u, asked=%d: no byte logged", dialog != 0U ? "system dialog" : "password field", frames, asked);
+				check(log_size() == before, what);
+				if (log_size() != before)
+					fprintf(stderr, "%s", log_since(before));
+			}
 		}
 	}
 
+	texts_asked(0);
 	test_dialog = 0;
 	test_field.purpose = 0U;
 }
@@ -244,9 +262,11 @@ case_let_go_after(void)
 		fprintf(stderr, "%s", log_since(before));
 
 	/* The next press in the ordinary field is said again. */
+	texts_asked(1);
 	before = log_size();
 	tap(x, y, 0U);
 	check(strstr(log_since(before), "label=q") != NULL, "the next ordinary press is named");
+	texts_asked(0);
 }
 
 /*
@@ -285,7 +305,24 @@ case_field_off(void)
 		fprintf(stderr, "%s", log_since(before));
 }
 
-/* An ordinary field: the lines stay; characters, labels and places only with --log-frames. */
+/* Tells whether every text= of the log says a length, "<N>", and no character. */
+static int
+texts_by_length(
+	const char *log)
+{
+	const char *at;
+
+	for (at = strstr(log, "text="); at != NULL; at = strstr(at + 1, "text=")) {
+		if (at[5] != '<')
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * An ordinary field: the lines stay; times only with --log-frames; places,
+ * characters and which keys only when the typed texts are asked for too.
+ */
 static void
 case_ordinary(void)
 {
@@ -305,14 +342,29 @@ case_ordinary(void)
 	check(strstr(log, "text=") == NULL, "without the option: no character");
 	check(strstr(log, "row=") == NULL, "without the option: no key's place in the grid");
 	check(strstr(log, "code=") == NULL, "without the option: no key code");
+	check(strstr(log, " ms=") == NULL, "without the option: no time");
 
 	test_server.log_frames = 1U;
 	before = log_size();
 	type_both();
 	log = log_since(before);
-	check(strstr(log, "KWL OSK panel-press x=") != NULL, "with the option: the place");
-	check(strstr(log, "label=q") != NULL, "with the option: the label");
-	check(strstr(log, "text=") != NULL, "with the option: the character");
+	check(strstr(log, " x=") == NULL, "with the option alone: no place");
+	check(strstr(log, "KWL OSK panel-press key=1") != NULL, "with the option alone: the press is said");
+	check(strstr(log, " ms=") != NULL, "with the option: the time");
+	check(strstr(log, "label=") == NULL, "with the option alone: no label");
+	check(texts_by_length(log), "with the option alone: a text by its length alone");
+	check(strstr(log, "row=") == NULL, "with the option alone: no key's place in the grid");
+	check(strstr(log, "code=") == NULL, "with the option alone: no key code");
+
+	texts_asked(1);
+	before = log_size();
+	type_both();
+	log = log_since(before);
+	texts_asked(0);
+	check(strstr(log, "label=q") != NULL, "asked for: the label");
+	check(strstr(log, "text=") != NULL, "asked for: the character");
+	check(strstr(log, "row=") != NULL, "asked for: the key's place in the grid");
+	check(strstr(log, "KWL OSK panel-press x=") != NULL, "asked for: the place");
 }
 
 /* Puts the focused field in a kind of content and lets the keyboard follow it. */
@@ -589,6 +641,9 @@ main(void)
 		fprintf(stderr, "cannot take the log\n");
 		return 1;
 	}
+
+	/* The runner's environment asks for nothing; the cases that need the texts ask. */
+	texts_asked(0);
 
 	/* A screen, a focused window and its field. */
 	test_server.width = 1280U;
