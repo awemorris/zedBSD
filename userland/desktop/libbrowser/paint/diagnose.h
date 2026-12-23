@@ -17,17 +17,23 @@
  *                        and each frame is compared with the one submitted
  *                        before it (gpu.damage.*: what would be drawn again
  *                        if only the parts that changed were; nothing of the
- *                        drawing changes).
- *   BROWSER_GPU_DRAW     draws only part of each frame, so that the time of
- *                        the parts can be told by taking them away: none (no
- *                        draw at all), rects (only the rectangles), flat (the
- *                        plain opaque rectangles by a short shader that does
- *                        not blend; the picture is the same), nobackdrop (no
- *                        backdrop filter).
- *   BROWSER_GPU_CHECK    not empty: each frame is drawn a second time into
- *                        an image of its own and the two are compared by the
- *                        CPU once the frame has finished; the pixels that
- *                        differ are written to the standard error.
+ *                        drawing changes).  Each recorded frame also writes
+ *                        one line to the standard error, ZBROWSER GPUFRAME:
+ *                        its number, how the frame before ended (last=1
+ *                        submitted, 0 not, -1 not told), its scroll, the
+ *                        target's pixels, its passes, the draws and changes
+ *                        of pipeline of its drawing, and the pixels and number
+ *                        of its items of each kind, pixels/number.
+ *   BROWSER_GPU_DRAW     draws the frame in another way, so that the time of
+ *                        the parts can be told: none (no draw at all), rects
+ *                        (only the rectangles), long (every item by the long
+ *                        shader, without the short ways; the picture is the
+ *                        same), nobackdrop (no backdrop filter).
+ *   BROWSER_GPU_CHECK    not empty: each frame is drawn a second time, by the
+ *                        long shader alone, into an image of its own and the
+ *                        two are compared by the CPU once the frame has
+ *                        finished; the pixels that differ are written to the
+ *                        standard error.
  */
 
 #ifndef KEILAND_BROWSER_PAINT_DIAGNOSE_H
@@ -40,13 +46,8 @@
 #define PAINT_DRAW_ALL		0
 #define PAINT_DRAW_NONE		1
 #define PAINT_DRAW_RECTS	2
-#define PAINT_DRAW_FLAT		3
+#define PAINT_DRAW_LONG		3
 #define PAINT_DRAW_NO_BACKDROP	4
-
-/* How a drawing way takes one instance of a range: drawn as usual, by the flat pipeline, or not at all. */
-#define PAINT_CLASS_PLAIN	0
-#define PAINT_CLASS_FLAT	1
-#define PAINT_CLASS_SKIP	2
 
 /*
  * What the renderer had before a frame was recorded a second time into the
@@ -65,8 +66,9 @@ void paint_diagnose_open(struct paint_gpu *gpu);
 void paint_diagnose_close(struct paint_gpu *gpu);
 void paint_diagnose_frame(struct paint_gpu *gpu, const struct paint_scroll *scroll, VkExtent2D extent, uint32_t canvas);
 void paint_diagnose_submitted(struct paint_gpu *gpu, int submitted);
-int paint_diagnose_class(int draw_mode, const struct gpu_instance *instance);
-int paint_instance_flat(const struct gpu_instance *instance);
+void paint_diagnose_draw(struct paint_gpu *gpu, int switched);
+void paint_diagnose_recorded(struct paint_gpu *gpu, VkExtent2D extent);
+int paint_diagnose_skips(const struct gpu_instance *instance);
 
 /* The check's second drawing (diagnose.c): between the two the renderer records the frame into *framebuffer. */
 int paint_check_begin(struct paint_gpu *gpu, VkCommandBuffer commands, VkExtent2D extent, struct paint_check_target *saved, VkFramebuffer *framebuffer);

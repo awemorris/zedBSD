@@ -699,10 +699,10 @@ M	SVGAnimationElement	getSimpleDuration	absent
 M	SVGAnimationElement	getStartTime	absent
 
 # Events a page or the engine makes (bind/surface-event.c): the attributes keep what new, createEvent, a legacy initializer or the
-# engine's own input event gave.  BeforeUnloadEvent is made by createEvent only.  TextEvent is left out while the engine fires no
-# textInput: a page that finds the interface waits for that event to take typed text.  An event:<name> construct is new
-# X with the named parent's construction and init first.
+# engine's own events of an edit gave.  TextEvent and BeforeUnloadEvent are made by createEvent only.  An event:<name> construct
+# is new X with the named parent's construction and init first.
 X	ToggleEvent	lazy	event:Event	wrap
+X	TextEvent	lazy	illegal	wrap
 X	InputEvent	lazy	event:UIEvent	wrap
 X	ContentVisibilityAutoStateChangeEvent	lazy	event:Event	wrap
 X	CompositionEvent	lazy	event:UIEvent	wrap
@@ -710,6 +710,7 @@ X	CommandEvent	lazy	event:Event	wrap
 X	CloseEvent	lazy	event:Event	wrap
 X	BeforeUnloadEvent	lazy	illegal	wrap
 R	ToggleEvent	bind:BIND_EVENT
+R	TextEvent	bind:BIND_UI_EVENT
 R	InputEvent	bind:BIND_UI_EVENT
 R	ContentVisibilityAutoStateChangeEvent	bind:BIND_EVENT
 R	CompositionEvent	bind:BIND_UI_EVENT
@@ -719,6 +720,8 @@ R	BeforeUnloadEvent	bind:BIND_EVENT
 M	ToggleEvent	oldState	native:bind_surface_event_get
 M	ToggleEvent	newState	native:bind_surface_event_get
 M	ToggleEvent	source	native:bind_surface_event_get
+M	TextEvent	data	native:bind_surface_event_get
+M	TextEvent	initTextEvent	native:bind_surface_event_init_text
 M	InputEvent	data	native:bind_surface_event_get
 M	InputEvent	isComposing	native:bind_surface_event_get
 M	InputEvent	inputType	native:bind_surface_event_get
@@ -820,3 +823,118 @@ M	SVGTransformList	insertItemBefore	absent
 M	SVGTransformList	removeItem	absent
 M	SVGTransformList	replaceItem	absent
 M	SVGTransformList	@@iterator	absent
+
+# Geometry: the values are made by the script group "geometry" (bind/surface-js/geometry.js).
+X	DOMPointReadOnly	lazy	script:geometry	wrap
+R	DOMPointReadOnly	object
+M	DOMPointReadOnly	x	script:geometry
+M	DOMPointReadOnly	y	script:geometry
+M	DOMPointReadOnly	z	script:geometry
+M	DOMPointReadOnly	w	script:geometry
+M	DOMPointReadOnly	matrixTransform	script:geometry
+M	DOMPointReadOnly	toJSON	script:geometry
+M	DOMPointReadOnly	fromPoint	script:geometry
+X	DOMPoint	lazy	script:geometry	wrap
+R	DOMPoint	surface:DOMPointReadOnly
+M	DOMPoint	x	script:geometry
+M	DOMPoint	y	script:geometry
+M	DOMPoint	z	script:geometry
+M	DOMPoint	w	script:geometry
+M	DOMPoint	fromPoint	script:geometry
+X	DOMQuad	lazy	script:geometry	wrap
+R	DOMQuad	object
+M	DOMQuad	p1	script:geometry
+M	DOMQuad	p2	script:geometry
+M	DOMQuad	p3	script:geometry
+M	DOMQuad	p4	script:geometry
+M	DOMQuad	getBounds	script:geometry
+M	DOMQuad	toJSON	script:geometry
+M	DOMQuad	fromQuad	script:geometry
+M	DOMQuad	fromRect	script:geometry
+X	DOMMatrixReadOnly	lazy	script:geometry	wrap
+R	DOMMatrixReadOnly	object
+M	DOMMatrixReadOnly	a	script:geometry
+M	DOMMatrixReadOnly	b	script:geometry
+M	DOMMatrixReadOnly	c	script:geometry
+M	DOMMatrixReadOnly	d	script:geometry
+M	DOMMatrixReadOnly	e	script:geometry
+M	DOMMatrixReadOnly	f	script:geometry
+M	DOMMatrixReadOnly	m11	script:geometry
+M	DOMMatrixReadOnly	m12	script:geometry
+M	DOMMatrixReadOnly	m13	script:geometry
+M	DOMMatrixReadOnly	m14	script:geometry
+M	DOMMatrixReadOnly	m21	script:geometry
+M	DOMMatrixReadOnly	m22	script:geometry
+M	DOMMatrixReadOnly	m23	script:geometry
+M	DOMMatrixReadOnly	m24	script:geometry
+M	DOMMatrixReadOnly	m31	script:geometry
+M	DOMMatrixReadOnly	m32	script:geometry
+M	DOMMatrixReadOnly	m33	script:geometry
+M	DOMMatrixReadOnly	m34	script:geometry
+M	DOMMatrixReadOnly	m41	script:geometry
+M	DOMMatrixReadOnly	m42	script:geometry
+M	DOMMatrixReadOnly	m43	script:geometry
+M	DOMMatrixReadOnly	m44	script:geometry
+M	DOMMatrixReadOnly	is2D	script:geometry
+M	DOMMatrixReadOnly	isIdentity	script:geometry
+M	DOMMatrixReadOnly	flipX	script:geometry
+M	DOMMatrixReadOnly	flipY	script:geometry
+M	DOMMatrixReadOnly	inverse	script:geometry
+M	DOMMatrixReadOnly	multiply	script:geometry
+M	DOMMatrixReadOnly	rotate	script:geometry
+M	DOMMatrixReadOnly	rotateAxisAngle	script:geometry
+M	DOMMatrixReadOnly	rotateFromVector	script:geometry
+M	DOMMatrixReadOnly	scale	script:geometry
+M	DOMMatrixReadOnly	scale3d	script:geometry
+M	DOMMatrixReadOnly	scaleNonUniform	script:geometry
+M	DOMMatrixReadOnly	skewX	script:geometry
+M	DOMMatrixReadOnly	skewY	script:geometry
+M	DOMMatrixReadOnly	toFloat32Array	script:geometry
+M	DOMMatrixReadOnly	toFloat64Array	script:geometry
+M	DOMMatrixReadOnly	toJSON	script:geometry
+M	DOMMatrixReadOnly	transformPoint	script:geometry
+M	DOMMatrixReadOnly	translate	script:geometry
+M	DOMMatrixReadOnly	toString	script:geometry
+M	DOMMatrixReadOnly	fromFloat32Array	script:geometry
+M	DOMMatrixReadOnly	fromFloat64Array	script:geometry
+M	DOMMatrixReadOnly	fromMatrix	script:geometry
+X	DOMMatrix	lazy	script:geometry	wrap
+R	DOMMatrix	surface:DOMMatrixReadOnly
+M	DOMMatrix	a	script:geometry
+M	DOMMatrix	b	script:geometry
+M	DOMMatrix	c	script:geometry
+M	DOMMatrix	d	script:geometry
+M	DOMMatrix	e	script:geometry
+M	DOMMatrix	f	script:geometry
+M	DOMMatrix	m11	script:geometry
+M	DOMMatrix	m12	script:geometry
+M	DOMMatrix	m13	script:geometry
+M	DOMMatrix	m14	script:geometry
+M	DOMMatrix	m21	script:geometry
+M	DOMMatrix	m22	script:geometry
+M	DOMMatrix	m23	script:geometry
+M	DOMMatrix	m24	script:geometry
+M	DOMMatrix	m31	script:geometry
+M	DOMMatrix	m32	script:geometry
+M	DOMMatrix	m33	script:geometry
+M	DOMMatrix	m34	script:geometry
+M	DOMMatrix	m41	script:geometry
+M	DOMMatrix	m42	script:geometry
+M	DOMMatrix	m43	script:geometry
+M	DOMMatrix	m44	script:geometry
+M	DOMMatrix	invertSelf	script:geometry
+M	DOMMatrix	multiplySelf	script:geometry
+M	DOMMatrix	preMultiplySelf	script:geometry
+M	DOMMatrix	rotateAxisAngleSelf	script:geometry
+M	DOMMatrix	rotateFromVectorSelf	script:geometry
+M	DOMMatrix	rotateSelf	script:geometry
+M	DOMMatrix	scale3dSelf	script:geometry
+M	DOMMatrix	scaleSelf	script:geometry
+M	DOMMatrix	skewXSelf	script:geometry
+M	DOMMatrix	skewYSelf	script:geometry
+M	DOMMatrix	translateSelf	script:geometry
+M	DOMMatrix	setMatrixValue	script:geometry
+M	DOMMatrix	fromFloat32Array	script:geometry
+M	DOMMatrix	fromFloat64Array	script:geometry
+M	DOMMatrix	fromMatrix	script:geometry
+X	WebKitCSSMatrix	alias:DOMMatrix	illegal	none

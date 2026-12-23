@@ -319,6 +319,9 @@ struct bind_scroll_pending {
 /* How many BarProp attributes a Window has: locationbar, menubar, personalbar, scrollbars, statusbar and toolbar. */
 #define BIND_BAR_PROPS	6
 
+/* How many window states told by the program wait for the hook (PAGE then NONE at once are both given). */
+#define BIND_FULLSCREEN_TOLD 4
+
 /*
  * The window of a page: the realm whose global object it is, the
  * document, the host, the prototypes of the interfaces, the window's own
@@ -571,6 +574,15 @@ struct bind_window {
 	 */
 	struct vm_object **surface_parents;
 	/*
+	 * The script groups of the table (bind/surface-group.c): what each group's function gave (an object of functions
+	 * by interface and member), and the WeakMap of the records of the group's values, which the windows of a top-level
+	 * window's tree share (only the top-level window's is used).  Both are indexed by the group's number, which starts
+	 * at 1, so each holds SURFACE_GROUP_COUNT + 1 slots; NULL until used (malloc'd, traced, freed when the window is
+	 * released).
+	 */
+	struct vm_object **surface_groups;
+	struct vm_cell **surface_registries;
+	/*
 	 * Web Crypto (bind/subtle.c): the global crypto object, the one SubtleCrypto object, and the implementation the
 	 * "subtle" script group gave (an object of functions by interface and member).  NULL until made; traced.
 	 */
@@ -615,6 +627,19 @@ struct bind_window {
 	struct vm_cell *media_query_hook;
 	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
 	struct vm_cell *viewport_hook;
+	/* The prelude's function of the fullscreen elements (NULL until the prelude sets it): it takes the window's states, fires the events, and is told a document is left. */
+	struct vm_cell *fullscreen_hook;
+	/* What the script asks of the window's full screen and the view has not taken yet: 0 nothing, 1 go fullscreen, 2 leave it. */
+	int fullscreen_request;
+	/* Whether an enter the view took is not answered yet (the program has not told PAGE or REFUSED). */
+	int fullscreen_asking;
+	/* The window's state the program told last, but for a refusal, which changes nothing (an enum browser_fullscreen). */
+	int fullscreen_state;
+	/* The states the program told that the hook has not had, oldest first: a full list has its last replaced. */
+	int fullscreen_told[BIND_FULLSCREEN_TOLD];
+	unsigned fullscreen_told_count;
+	/* Whether fullscreen events wait for the next rendering update. */
+	int fullscreen_events;
 	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
 	struct vm_cell *media_hook;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
@@ -1335,6 +1360,30 @@ int bind_surface_bind_ancestor(uint32_t number, int *index);
 void bind_surface_trace(struct vm_heap *heap, struct bind_window *window);
 /* Frees the window's arrays of the table; the realm's maker stays. */
 void bind_surface_release(struct bind_window *window);
+/* The name of a script group by its number; NULL for 0 and for a number the table has no group of. */
+const char *bind_surface_group_name(unsigned group);
+
+/* The script groups of the table (surface-group.c). */
+/* Gives a script group's object of functions, evaluating the group when it is not yet (0, EINVAL, ENOMEM or VM_THROWN). */
+int bind_surface_group(struct bind_window *window, unsigned group, struct vm_object **object);
+/* What the getters, the setters, the operations and the static operations of a member the group implements call. */
+int bind_surface_script_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_static(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* What an interface object the group constructs calls without new (it throws) and with new. */
+int bind_surface_script_plain_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_script_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* A native a script group's host has besides the common ones: its name, its length and its function (a name of NULL ends a list). */
+struct bind_group_native {
+	const char *name;
+	unsigned length;
+	vm_native native;
+};
+
+/* The natives of the group "geometry" (surface-geometry.c). */
+extern const struct bind_group_native bind_geometry_natives[];
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
