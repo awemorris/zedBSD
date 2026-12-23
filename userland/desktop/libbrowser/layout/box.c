@@ -2559,6 +2559,7 @@ box_build_element(
 	int64_t started;
 	float unused_density;
 	int out_of_flow;
+	int ruby_text;
 	int floating;
 	int replaced;
 	int is_control;
@@ -2677,6 +2678,15 @@ box_build_element(
 	out_of_flow = kinds.out_of_flow;
 	floating = kinds.floating;
 
+	/* A ruby's annotation is an atomic block that its base's line places. */
+	ruby_text = 0;
+	if (style->ruby == CSS_RUBY_TEXT && kind == LAYOUT_INLINE && !out_of_flow && floating == CSS_FLOAT_NONE &&
+	    parent != NULL && parent->kind == LAYOUT_INLINE && parent->style->ruby == CSS_RUBY_CONTAINER) {
+		ruby_text = 1;
+		kind = LAYOUT_BLOCK;
+		atomic = 1;
+	}
+
 	/*
 	 * Makes the box and places it in the tree.  The computed style is kept
 	 * until the children are built: they inherit from it (with the button's
@@ -2698,6 +2708,17 @@ box_build_element(
 	box->floating = floating;
 	box->atomic = atomic;
 	box->svg_fo = foreign;
+
+	/* An annotation's box takes the style of its atomic block, in its own copy. */
+	if (ruby_text) {
+		own = layout_style_w(tree, box);
+		if (own == NULL) {
+			error = ENOMEM;
+			goto done;
+		}
+		layout_ruby_text_style(own);
+		box->ruby_text = 1;
+	}
 
 	/* A replaced box shows its element's image (the one found above, or looked up now), and has no children. */
 	if (replaced && !is_control) {
@@ -6650,6 +6671,9 @@ box_anonymous_style(
 	style->border_spacing[1] = parent->border_spacing[1];
 	style->border_collapse = parent->border_collapse;
 	style->caption_side = parent->caption_side;
+	style->ruby_position = parent->ruby_position;
+	style->ruby_align = parent->ruby_align;
+	style->ruby_overhang = parent->ruby_overhang;
 	style->white_space = parent->white_space;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;

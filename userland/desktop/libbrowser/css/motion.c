@@ -1122,7 +1122,7 @@ motion_get(
 				value->keyword = field->kind == MOTION_FIELD_KEYWORD;
 				break;
 			case MOTION_FIELD_DISPLAY:
-				value->whole = (double)(style->display | (style->display_root ? CSS_DISPLAY_ROOT : 0));
+				value->whole = (double)css_style_display(style);
 				value->keyword = 1;
 				break;
 			default:
@@ -1422,8 +1422,7 @@ motion_put(
 				break;
 			case MOTION_FIELD_DISPLAY:
 				side = (int)value->whole;
-				style->display = side & ~CSS_DISPLAY_ROOT;
-				style->display_root = (side & CSS_DISPLAY_ROOT) != 0;
+				css_style_display_set(style, side);
 				break;
 			default:
 				style->outline_color = value->color;
