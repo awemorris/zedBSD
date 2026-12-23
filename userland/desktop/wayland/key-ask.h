@@ -100,8 +100,22 @@ void kwl_key_ask_add(struct key_ask_request *request);
 struct key_ask_request *kwl_key_ask_find(const struct kwl_object *object);
 unsigned kwl_key_ask_count(const struct kwl_client *client);
 
-/* Starts a described request (key-ask.c). */
+/* Starts a described request, and the window of a surface (key-ask.c). */
 void kwl_key_ask_start(struct key_ask_request *request);
+struct kwl_object *kwl_key_ask_root(struct kwl_object *surface);
+
+/*
+ * The dialog (key-ask-view.c): opened once the relying party is checked (0
+ * or an errno value), told the keys' states, the last answer's screens and
+ * the accounts, and closed by every end of its request.
+ */
+int kwl_key_view_open(struct kwl_server *server, const struct key_ask_request *request);
+void kwl_key_view_close(struct kwl_server *server);
+void kwl_key_view_state(struct kwl_server *server, unsigned state, unsigned notice, unsigned keys, unsigned retries, int wrong, unsigned accounts);
+void kwl_key_view_account(unsigned index, const struct kl_backend_security_key_account *account);
+unsigned kwl_key_view_state_now(void);
+uint64_t kwl_key_view_first_ms(void);
+uint64_t kwl_key_view_due_ms(void);
 
 /* The request's events and its copies (key-ask-request.c); each answer ends it. */
 void kwl_key_ask_emit_failed(struct key_ask_request *request, uint32_t reason);

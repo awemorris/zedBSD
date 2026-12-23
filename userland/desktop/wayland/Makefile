@@ -12,6 +12,7 @@ WAYLAND_MAKEFILE_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 
 include $(WAYLAND_MAKEFILE_DIR)../package.mk
 include $(WAYLAND_MAKEFILE_DIR)backend/zedbsd/sources.mk
+include $(WAYLAND_MAKEFILE_DIR)backend/security-key/sources.mk
 
 KEILAND_SHOT_SOURCE := userland/desktop/wayland/shot-none.c
 
@@ -156,10 +157,20 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
 	userland/desktop/wayland/system-dialog.c \
+	$(KL_BACKEND_SECURITY_KEY_SOURCES) \
+	userland/base/libpasskey/os-zedbsd.c \
+	userland/base/libpasskey/transport-nfc.c \
+	userland/desktop/website/webauthn-rules.c \
+	userland/desktop/website/psl.c \
+	userland/desktop/website/psl-table.c \
 	userland/desktop/wayland/key-client-data.c \
+	userland/desktop/wayland/key-rules.c \
+	userland/desktop/wayland/key-states.c \
+	userland/desktop/wayland/key-text.c \
 	userland/desktop/wayland/key-ask.c \
 	userland/desktop/wayland/key-ask-request.c \
 	userland/desktop/wayland/key-ask-rules.c \
+	userland/desktop/wayland/key-ask-view.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \
 	userland/desktop/wayland/power-menu.c \

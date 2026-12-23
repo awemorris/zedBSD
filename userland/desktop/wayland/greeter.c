@@ -2970,6 +2970,28 @@ kwl_greeter_keys_changed(
 }
 
 /*
+ * The compositor's own security key dialog let its keys go (key-ask.c): a
+ * key it held was skipped by the lock screen's question, which does not ask
+ * again by itself, so it is asked once more.
+ */
+void
+kwl_greeter_key_released(
+	struct kwl_server *server)
+{
+	int listening;
+
+	/* Only the lock screen's card waits for a key while the desktop's dialog could hold one. */
+	if (!server->locked)
+		return;
+	listening = greeter_key_listening(server);
+	if (!listening)
+		return;
+
+	/* The owner of the keys is asked again. */
+	kwl_key_listen(&greeter_key);
+}
+
+/*
  * Readies the login or lock screen for a sleep (ws199-p001 section 3.7,
  * R5): the key's attempt under way is cancelled, and the lock screen's
  * card closes (the wake shows the clock and the hint first).
