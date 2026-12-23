@@ -456,6 +456,8 @@ void net_request_take_progress(struct net_request *request, struct net_progress 
 void net_request_cancel(struct net_request *request);
 /* Whether a request was cancelled (net_request_cancel), from its client's thread. */
 int net_request_cancelled(const struct net_request *request);
+/* Whether a request has ended and its callback, which the next dispatch calls, was not called yet; from its client's thread. */
+int net_request_ended(const struct net_request *request);
 /* Lets a speculative request, or an image sent in the background, that something now needs wait for a place as the others do; from its client's thread, before its callback. */
 void net_request_urge(struct net_request *request);
 /* Leaves a request out of its client's pending count (one nothing waits for), from its client's thread. */
