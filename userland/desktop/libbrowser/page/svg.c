@@ -110,9 +110,6 @@
 /* The longest paint server id kept (the text of its url() after the #; a space stands for a reference with no id). */
 #define SVG_REF_MAX		64
 
-/* The most units of a font-family list that are read (with the size put before it). */
-#define SVG_FAMILIES_UNITS	256U
-
 /* A fill rule. */
 enum svg_rule {
 	SVG_NONZERO,
@@ -465,6 +462,7 @@ static void svg_style_apply(struct svg_style *style, struct dom_document *docume
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
 static int svg_root_skips(const char *name);
 static void svg_family_parse(const char *value, int *monospace);
+static int svg_word_is(const uint16_t *units, size_t length, const char *word);
 static void svg_baseline_parse(const char *value, int alignment, enum svg_baseline *baseline);
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
@@ -3362,33 +3360,70 @@ svg_style_apply(
 /*
  * Reads a font-family list into whether its text is drawn with the monospace
  * face: the first family the system has a face for decides, as in a canvas's
- * font.  inherit, and a value that is not a list, leave it.
+ * font.  inherit, a value that is not a list, and one without memory to read
+ * it leave it.
  */
 static void
 svg_family_parse(
 	const char *value,
 	int *monospace)
 {
-	static const char size[] = "16px ";
+	/* The size and the line height the list follows in a font shorthand. */
+	static const char size[] = "16px/1 ";
 	struct css_canvas_font font;
-	uint16_t units[SVG_FAMILIES_UNITS];
-	size_t length;
+	struct wb_units units;
+	size_t index;
+	char quote;
 	int error;
 
-	/* The parent's. */
-	if (strcmp(value, "inherit") == 0 || strcmp(value, "unset") == 0)
-		return;
-
-	/* A font shorthand of the list, without the !important a declaration may end with. */
-	for (length = 0; size[length] != '\0'; length++)
-		units[length] = (unsigned char)size[length];
-	for (; *value != '\0' && *value != '!' && length < SVG_FAMILIES_UNITS; value++) {
-		units[length] = (unsigned char)*value;
-		length++;
+	/* The size, then the list, without the !important a declaration may end with (a mark in quotes is a name's). */
+	wb_units_init(&units);
+	error = 0;
+	for (index = 0; size[index] != '\0' && error == 0; index++)
+		error = wb_units_append_code_point(&units, (unsigned char)size[index]);
+	quote = '\0';
+	for (; *value != '\0' && error == 0; value++) {
+		if (quote == '\0' && *value == '!')
+			break;
+		if (quote == '\0' && (*value == '"' || *value == '\''))
+			quote = *value;
+		else if (*value == quote)
+			quote = '\0';
+		error = wb_units_append_code_point(&units, (unsigned char)*value);
 	}
-	error = css_canvas_font(units, length, 16.0f, 16.0f, &font);
+
+	/* The first family the system has a face for decides; the words that take the parent's leave it. */
 	if (error == 0)
-		*monospace = font.monospace;
+		error = css_canvas_font(units.data, units.length, 16.0f, 16.0f, &font);
+	wb_units_release(&units);
+	if (error != 0)
+		return;
+	if (font.family_count == 1U && (svg_word_is(font.family[0], font.family_length[0], "inherit") ||
+	    svg_word_is(font.family[0], font.family_length[0], "unset")))
+		return;
+	*monospace = font.monospace;
+}
+
+/* Tells whether UTF-16 units are an ASCII word given in small letters, in any ASCII case. */
+static int
+svg_word_is(
+	const uint16_t *units,
+	size_t length,
+	const char *word)
+{
+	uint16_t unit;
+	size_t index;
+
+	if (strlen(word) != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		unit = units[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		if (unit != (unsigned char)word[index])
+			return 0;
+	}
+	return 1;
 }
 
 /*
@@ -3449,7 +3484,7 @@ svg_style_read(
 	struct wb_buffer buffer;
 	char declarations[1024];
 	char name[32];
-	char value[128];
+	char value[sizeof(declarations)];
 	const char *text;
 	const char *cursor;
 	size_t index;

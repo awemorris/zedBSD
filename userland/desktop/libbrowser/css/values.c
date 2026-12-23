@@ -2346,6 +2346,7 @@ values_system_font(
 	value.families = families;
 	value.family_count = 1;
 	value.family_generics = 1U;
+	value.family_face = CSS_FAMILY_SANS_SERIF;
 	values_add(out, out_count, CSS_PROP_FONT_FAMILY, &value);
 
 	/* Succeeded: the longhands are declared. */
@@ -8606,6 +8607,7 @@ values_families(
 	const char *generic;
 	size_t index;
 	int quoted;
+	int face;
 	int error;
 
 	/* Reads each family between the commas. */
@@ -8613,7 +8615,9 @@ values_families(
 	value->family_count = 0;
 	value->families = NULL;
 	value->family_generics = 0;
+	value->family_face = CSS_FAMILY_SERIF;
 	quoted = 0;
+	face = -1;
 	wb_units_init(&name);
 	index = 0;
 	while (index <= count) {
@@ -8621,6 +8625,13 @@ values_families(
 		if (index == count || tokens[index].type == CSS_TOKEN_COMMA) {
 			while (name.length > 0 && name.data[name.length - 1U] == ' ')
 				name.length--;
+
+			/* The first name the system has a face for picks the face, one past the most kept too. */
+			if (face < 0 && name.length != 0) {
+				face = css_family_face(name.data, name.length);
+				if (face >= 0)
+					value->family_face = (uint16_t)face;
+			}
 			if (name.length != 0 && value->family_count < CSS_DECLARED_FAMILIES) {
 				names[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
 
@@ -8630,7 +8641,7 @@ values_families(
 					generic = css_family_generic(names[value->family_count]);
 				if (generic != NULL) {
 					names[value->family_count] = css_atom_from_ascii(parse->heap, generic);
-					value->family_generics |= 1U << value->family_count;
+					value->family_generics = (uint16_t)(value->family_generics | 1U << value->family_count);
 				}
 				if (names[value->family_count] == NULL) {
 					wb_units_release(&name);

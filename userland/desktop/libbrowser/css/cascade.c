@@ -53,9 +53,6 @@
  */
 #define CASCADE_MONOSPACE_FONT_SIZE	13.0f
 
-/* The most units a family name css_family_face knows has. */
-#define CASCADE_FAMILY_UNITS		16U
-
 /* The largest font size, in pixels before the zoom (other browsers hold a font size to this). */
 #define CASCADE_FONT_SIZE_MAX		10000.0f
 
@@ -24245,30 +24242,13 @@ cascade_families(
 	struct css_style *style,
 	const struct css_value *value)
 {
-	uint16_t units[CASCADE_FAMILY_UNITS];
-	const struct vm_string *family;
-	size_t unit;
 	int index;
-	int face;
 
-	/* Keeps the names; the first one the system has a face for picks the generic family. */
 	style->family_count = value->family_count;
 	style->family_generics = value->family_generics;
-	style->generic_family = CSS_FAMILY_SERIF;
-	face = -1;
-	for (index = 0; index < value->family_count; index++) {
-		family = value->families[index];
+	style->generic_family = value->family_face;
+	for (index = 0; index < value->family_count; index++)
 		style->families[index] = value->families[index];
-
-		/* A name longer than any the system has is not one of them, and the names after the first it has are not asked. */
-		if (face >= 0 || family->length > CASCADE_FAMILY_UNITS)
-			continue;
-		for (unit = 0; unit < family->length; unit++)
-			units[unit] = vm_string_at(family, unit);
-		face = css_family_face(units, family->length);
-		if (face >= 0)
-			style->generic_family = face;
-	}
 }
 
 /* Tells whether a declared font size keeps a size on the keyword scale. */
