@@ -1,0 +1,91 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the interpreter and the machine code of the just-in-time compilers
+ * share: the layout of a frame's header on the VM stack, the run's state,
+ * and what an instruction reports to the loop of the run.
+ *
+ * Machine code runs on the interpreter's own frames.  Between two
+ * instructions the frame and the run are as the interpreter would have them,
+ * so either can go on where the other stopped.  Its compilers take the
+ * offsets of the fields from this header, never from numbers of their own.
+ *
+ * The functions of interpreter.c that machine code calls (vm_jit_helper_*)
+ * are declared here too; there is none yet.
+ */
+
+#ifndef KEILAND_BROWSER_VM_INTERPRETER_RUN_H
+#define KEILAND_BROWSER_VM_INTERPRETER_RUN_H
+
+#include "vm/bytecode.h"
+#include "vm/vm.h"
+
+#include <stdint.h>
+
+/* The header's slots. */
+#define FRAME_CALLER		0U
+#define FRAME_RETURN		1U
+#define FRAME_FUNCTION		2U
+#define FRAME_RESULT		3U
+#define FRAME_THIS		4U
+#define FRAME_ARGC		5U
+#define FRAME_NEW_TARGET	6U
+#define FRAME_HEADER		7U
+
+/* The bit of the result slot that marks a construction's frame. */
+#define FRAME_CONSTRUCT		(1ULL << 32)
+
+/*
+ * The tag of the header's raw numbers (the caller's base, the return pc,
+ * the result slot and the argument count): the top bits of an int32 value,
+ * which no cell's address has, so the collector can take every other word
+ * of a frame whose code holds only values for a value (a word equal to a
+ * cell's address refers to that cell).  Reading a number back as a uint32_t
+ * drops the tag; FRAME_CONSTRUCT lies below it.
+ */
+#define FRAME_WORD_TAG		VM_VALUE_INT32_TAG
+
+/* What a step reports when the run's entry frame returned. */
+#define INTERPRETER_DONE	(-2)
+
+/* What a helper of interpreter_loop gives for an instruction it leaves to interpreter_step. */
+#define INTERPRETER_SLOW	(-3)
+
+/*
+ * What machine code reports when it leaves the instruction at run->pc to
+ * interpreter_step: the loop runs it there and goes on as after any step.
+ */
+#define INTERPRETER_STEP	(-5)
+
+/*
+ * One run of the interpreter: the realm, the base of the run's entry frame
+ * and of the frame running, the offset of the instruction to run in that
+ * frame's code, and the value the entry frame returned.  A run of a
+ * generator or an async function has its generator, which the entry
+ * frame's suspend instruction saves the frame to; suspended then says the
+ * run ended there (result is the value yielded or awaited) rather than by
+ * returning.  outer is the run of the same realm that was running when this
+ * one began (NULL for the first), the one a native function called from
+ * C entered this one from; the realm's running is the innermost.
+ * heap_outer is the run of any realm of the heap that was running when this
+ * one began, and the heap's running the innermost of those.
+ */
+struct interpreter {
+	struct vm_realm *realm;
+	uint32_t entry;
+	uint32_t base;
+	uint32_t pc;
+	struct vm_code *code;
+	vm_value result;
+	struct vm_generator *generator;
+	int suspended;
+	struct interpreter *outer;
+	struct interpreter *heap_outer;
+};
+
+#endif
