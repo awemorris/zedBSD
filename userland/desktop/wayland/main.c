@@ -25,6 +25,7 @@
 #include "netdisp.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend-security-key.h"
 #include "userland/desktop/typed-log.h"
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -47,6 +48,9 @@
 
 /* How long a failed client's events still wait to be sent before the client is retired anyway, in milliseconds. */
 #define KWL_FATAL_FLUSH_MS	2000U
+
+/* How long the security key's threads are waited for at the end of the service, in milliseconds. */
+#define KEY_FINISH_MS	1000U
 
 /* Marks a parameter a function takes for its type's sake and does not use. */
 #define UNUSED_PARAMETER(name)	((void)(name))
@@ -514,6 +518,16 @@ main(
 
 	/* The run's last line. */
 	exit_report(&server, error, cleanup_failed);
+
+	/*
+	 * A security key thread that did not end still uses memory the process's
+	 * ordinary exit would release under it: the process leaves without it.
+	 */
+	if (server.keys_left) {
+		fflush(NULL);
+		_exit(error != 0 || cleanup_failed ? 1 : 0);
+	}
+
 	if (error != 0 || cleanup_failed)
 		return 1;
 
@@ -1303,6 +1317,7 @@ accept_client(
 	client->server = server;
 	client->number = ++server->client_serial;
 	client->connected_ms = kwl_milliseconds();
+	client->program = kwl_client_program(client);
 	client->next = server->clients;
 	server->clients = client;
 	display = kwl_create(client, 1, KWL_DISPLAY, 1);
@@ -1783,6 +1798,8 @@ static void
 service_cleanup(
 	struct kwl_server *server)
 {
+	int error;
+
 	/* No new client should observe a service whose cleanup has begun. */
 	unlink_socket(server);
 	if (server->listener >= 0) {
@@ -1843,6 +1860,13 @@ service_cleanup(
 	/* A screen the lid put out is lit for whoever comes next, and the backlight closed (backend-host.c). */
 	kwl_lid_screen_restore(server);
 	kwl_backlight_close(server);
+
+	/* The security key's threads give back the keys before the backend closes. */
+	error = kl_backend_security_key_finish(KEY_FINISH_MS);
+	if (error != 0) {
+		server->keys_left = 1U;
+		printf("KWL KEYASK finish error=%d\n", error);
+	}
 
 	/* Closes the operating system's side last, after everything that used it. */
 	kl_backend_close(server->backend);

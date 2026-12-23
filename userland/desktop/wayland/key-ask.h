@@ -28,6 +28,9 @@
 /* The base browser's program: every other program's dialog warns that it is not the web browser. */
 #define KWL_KEY_ASK_BROWSER	"/usr/bin/browser"
 
+/* The room for the name of the program that asks, as the dialog shows it. */
+#define KWL_KEY_ASK_NAME_SIZE	128U
+
 /* Where a request is. */
 enum key_ask_stage {
 	/* Made and described by its client, not started. */

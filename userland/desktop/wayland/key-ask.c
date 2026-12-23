@@ -412,6 +412,32 @@ kwl_key_ask_client_gone(
 	key_ask_wake(client->server);
 }
 
+/*
+ * Notes the person's own press on a surface's window: a program refused after
+ * an unsuccessful end asks again once the person has pressed there.  Input
+ * that is not the person's hand here does not count.
+ */
+void
+kwl_key_ask_pressed(
+	struct kwl_object *surface)
+{
+	struct kwl_server *server;
+	struct kwl_object *root;
+
+	/* Lent input (a remote viewer's, an edit's keys) is no one's hand. */
+	server = surface->client->server;
+	if (server->input_lent)
+		return;
+
+	/* The window the surface belongs to. */
+	root = kwl_key_ask_root(surface);
+	if (root == NULL)
+		return;
+
+	/* Succeeded: the time of the last press there. */
+	root->key_pressed_ms = kwl_milliseconds();
+}
+
 /* Lets the current operation list the keys again: one came or went. */
 void
 kwl_key_ask_keys_changed(

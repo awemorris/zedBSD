@@ -62,9 +62,17 @@ int
 kwl_key_ask_bind(
 	struct kwl_object *object)
 {
+	const char *program;
+	char name[KWL_KEY_ASK_NAME_SIZE];
 	uint32_t flags;
 	int available;
 	int error;
+
+	/* Home's list is read now, so that a dialog can name the program from it (home.c). */
+	program = object->client->program;
+	if (program == NULL)
+		program = "";
+	(void)kwl_home_app_named(object->client->server, program, name, sizeof(name));
 
 	/* USB keys where a dialog can show; none otherwise. */
 	available = kwl_key_ask_available(object->client->server);

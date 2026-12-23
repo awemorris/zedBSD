@@ -1745,6 +1745,42 @@ home_read_apps(
 }
 
 /*
+ * Finds Home's application whose command is exactly the program at path, and
+ * gives its name as Home's label shows it.  The list is read first if Home has
+ * not read it (on the file I/O thread, so the first call may find nothing).
+ * Returns 1 with the name in name[size], 0 without one.
+ */
+int
+kwl_home_app_named(
+	struct kwl_server *server,
+	const char *path,
+	char *name,
+	size_t size)
+{
+	const char *label;
+	unsigned index;
+	int differs;
+
+	/* Starts the read once; only a list already read can name it. */
+	home_read_apps(server);
+	if (!home_apps_read)
+		return 0;
+
+	/* The first application whose whole command is the path. */
+	for (index = 0U; index < home_app_count; index++) {
+		differs = strcmp(home_apps[index].command, path);
+		if (differs != 0)
+			continue;
+
+		/* Succeeded: its name. */
+		label = kl_tr(home_apps[index].name);
+		(void)snprintf(name, size, "%s", label);
+		return 1;
+	}
+	return 0;
+}
+
+/*
  * Reads the applications' list: the file, or the built-in list when there
  * is none.  It touches only the list (the file I/O thread calls it).
  */

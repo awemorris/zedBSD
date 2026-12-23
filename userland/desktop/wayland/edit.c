@@ -254,8 +254,10 @@ kwl_edit_action(
 	server->modifiers = with;
 	kwl_seat_modifiers(server);
 	time = (uint32_t)kwl_milliseconds();
+	server->input_lent = 1U;
 	kwl_seat_key(server, time, key, 1U);
 	kwl_seat_key(server, time, key, 0U);
+	server->input_lent = 0U;
 	server->modifiers = modifiers;
 	kwl_seat_modifiers(server);
 

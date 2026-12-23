@@ -2723,6 +2723,12 @@ struct kwl_server {
 	uint64_t overlay_log_second_ms;
 	unsigned overlay_log_lines;
 	unsigned overlay_log_skipped;
+
+	/* Not 0 while input given to the seat is not the person's hand here: a remote viewer's (netdisp.c), a key sent for an edit (edit.c). */
+	unsigned input_lent;
+
+	/* A security key thread did not end with the service: the process leaves without its ordinary exit (main.c). */
+	unsigned keys_left;
 };
 
 /*
@@ -2868,6 +2874,7 @@ int kwl_error_code(struct kwl_client *client, uint32_t object, uint32_t code, co
 int kwl_take_fd(struct kwl_client *client);
 void kwl_delete_id(struct kwl_client *client, uint32_t id);
 void kwl_client_destroy(struct kwl_client *client);
+char *kwl_client_program(struct kwl_client *client);
 struct kwl_object *kwl_find(struct kwl_client *client, uint32_t id);
 struct kwl_object *kwl_create(struct kwl_client *client, uint32_t id, enum kwl_kind kind, uint32_t version);
 struct kwl_object *kwl_create_server(struct kwl_client *client, enum kwl_kind kind, uint32_t version);
@@ -3215,6 +3222,7 @@ void kwl_key_ask_client_gone(struct kwl_client *client);
 void kwl_key_ask_keys_changed(struct kwl_server *server);
 int kwl_key_ask_showing(void);
 int kwl_key_ask_holds(struct kwl_server *server);
+void kwl_key_ask_pressed(struct kwl_object *surface);
 
 /* The system dialogs, which take every input: whether one shows, and whether it holds the input (system-dialog.c). */
 int kwl_system_dialog_showing(void);
@@ -3308,6 +3316,7 @@ void kwl_home_tick(struct kwl_server *server);
 int kwl_home_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
 int kwl_home_launched(struct kwl_server *server, int32_t *rect);
 int kwl_home_open_app(struct kwl_server *server, const char *name, const char *via, int *running);
+int kwl_home_app_named(struct kwl_server *server, const char *path, char *name, size_t size);
 void kwl_home_dismiss(struct kwl_server *server, const char *via);
 void kwl_home_toggle(struct kwl_server *server, const char *via);
 /* Draws App Home for the plain look: an opaque ground and the content, with no animation, floor, shadow, spotlight or reflection (home.c). */
