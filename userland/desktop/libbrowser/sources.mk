@@ -13,8 +13,9 @@ LIBBROWSER_OS_SOURCES := $(LIBBROWSER_DIR)/base/os-system-posix.c \
 	$(LIBBROWSER_DIR)/base/os-file-posix.c \
 	$(LIBBROWSER_DIR)/base/os-time-posix.c \
 	$(LIBBROWSER_DIR)/base/os-affinity.c
-# Its network (sockets, the waits and the wakers), which only the engine uses.
-LIBBROWSER_OS_NET_SOURCES := $(LIBBROWSER_DIR)/base/os-net-posix.c
+# Its network (sockets, the waits and the wakers) and its child processes, which only the engine uses.
+LIBBROWSER_OS_NET_SOURCES := $(LIBBROWSER_DIR)/base/os-net-posix.c \
+	$(LIBBROWSER_DIR)/base/os-child-posix.c
 LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/os-error.c \
 	$(LIBBROWSER_DIR)/base/thread.c \
