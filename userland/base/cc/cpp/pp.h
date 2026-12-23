@@ -215,6 +215,24 @@ const char *pp_presumed_file(const struct pp_state *pp);
 const struct zc_vec *pp_dependencies(const struct pp_state *pp);
 
 /*
+ * Appends name to out as make reads a file name in a rule: a space and a '#'
+ * are escaped with a backslash and a '$' is doubled.
+ */
+void pp_append_make_name(struct zc_buf *out, const char *name);
+
+/*
+ * Appends to out the make rule of the run's dependencies (-M and its kin).
+ *
+ * targets is the rule's left side as make text, written as it is (the
+ * caller has escaped what needs it); source is the main file, escaped,
+ * or NULL to list none (the standard input).
+ * With user_only the headers found as system headers are left out.  With
+ * phony an empty rule follows for every header listed.  Call it after
+ * pp_write_text and before pp_close.
+ */
+void pp_write_dependencies(const struct pp_state *pp, const char *targets, const char *source, int user_only, int phony, struct zc_buf *out);
+
+/*
  * Internal to the preprocessor.
  */
 

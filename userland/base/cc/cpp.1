@@ -41,16 +41,14 @@ which is an operand; the word
 ends the options, and the words after it are operands.
 More than two operands are an error.
 .PP
-The command preprocesses by the rules of C90 (ISO/IEC 9899:1990).
-Its default and its only working edition is C90:
+The command preprocesses by the rules of C90 (ISO/IEC 9899:1990) unless
 .B \-std=
-accepts the spellings of the later editions but refuses them with an error
-(see
+selects a later edition (C99, C11, C17 or C23; see
 .BR OPTIONS ).
 The compiler driver
 .BR cc (1)
-runs the same preprocessor for the later editions as well, and the places
-where they differ are noted below.
+runs the same preprocessor, and the places where the editions differ are
+noted below.
 In C90 a
 .B //
 is not a comment, a macro cannot take a variable number of arguments, a
@@ -143,17 +141,24 @@ and
 .B \-I
 take their argument either attached to the option (\fB\-Idir\fR) or as the
 next word (\fB\-I\fR \fIdir\fR);
+.BR \-MF ,
+.B \-MT
+and
+.B \-MQ
+take it in either way as well;
 .BR \-isystem ,
 .BR \-iquote ,
 .BR \-idirafter ,
+.BR \-include ,
 .BR \-x ,
 .B \-target
 and
 .B \-\-target
 take the next word, and
-.B \-\-target=
-and
+.BR \-\-target= ,
 .B \-std=
+and
+.B \-Wp,
 take the argument attached.
 A word that begins with a hyphen and is not described here, and an option that
 needs an argument and finds none, are usage errors.
@@ -240,6 +245,19 @@ names in either form, after the standard directory, in the order of the
 options.
 A file found there is a system header.
 .TP
+.BI \-include " file"
+Read
+.I file
+before the input, as if the line
+.B #include
+.RB \(dq \fIfile\fR \(dq
+stood before its first line: it is looked for as that directive looks for a
+name in double quotes (see
+.BR DIRECTIVES ).
+Its macros are defined for the input, and what it writes goes before the
+text of the input.
+The files of several options are read in the order of the options.
+.TP
 .B \-nostdinc
 Do not search the standard directory
 .BR /usr/include .
@@ -311,32 +329,132 @@ was built for.
 .TP
 .BI \-std= standard
 Select the edition of the language.
-The values that are accepted are
+The values
 .BR c89 ,
 .BR c90 ,
 .B iso9899:1990
 and
-.BR ansi ,
-all for C90, which is also what is used without the option.
+.B ansi
+select C90, which is also what is used without the option.
 The values
 .BR c99 ,
-.BR iso9899:1999 ,
+.B iso9899:1999
+select C99;
 .BR c11 ,
 .BR c1x ,
-.BR iso9899:2011 ,
+.B iso9899:2011
+select C11;
 .BR c17 ,
 .BR c18 ,
 .BR iso9899:2017 ,
-.BR iso9899:2018 ,
+.B iso9899:2018
+select C17; and
 .BR c23 ,
 .B c2x
 and
 .B iso9899:2024
-are known, and each of them is an error that says the standard is not
-supported: this command does not follow those editions, and
-.BR cc (1)
-should be used for them.
-Any other value is an unknown standard, also an error.
+select C23.
+The names with
+.B gnu
+in place of
+.B c
+.RB ( gnu89 ,
+.BR gnu90 ,
+.BR gnu99 ,
+.BR gnu11 ,
+.BR gnu1x ,
+.BR gnu17 ,
+.BR gnu18 ,
+.B gnu23
+and
+.BR gnu2x )
+select the same editions as the names they replace: this command has no mode
+of its own for the GNU dialects.
+Any other value is an unknown standard, an error.
+.TP
+.B \-M
+.TQ
+.B \-MM
+Write the make rule of the dependencies of the input in place of the text:
+the target, a colon, the input, and each file that was read with
+.B #include
+(the files of
+.B \-include
+too), the files on lines of their own continued with a backslash.
+The rule goes to the output, or to the file of
+.B \-MF
+when that is given.
+.B \-MM
+leaves out the system headers (the files found in the directories of
+.BR \-isystem
+and
+.BR \-idirafter
+and in the standard directory).
+The target is that of
+.B \-MT
+and
+.BR \-MQ ,
+or else the name of the input without its directory and with the suffix
+.BR .o ;
+for the standard input the target is
+.B \-
+and the rule does not name the input.
+A space and a
+.B #
+in a file name are written with a backslash before them, and a
+.B $
+is written twice.
+.TP
+.B \-MD
+.TQ
+.B \-MMD
+As
+.B \-M
+and
+.BR \-MM ,
+but write the text as well, and write the rule to a file: the file of
+.BR \-MF ,
+or else the name of the output with its suffix replaced by
+.B .d
+(in the directory of the output), or, when the output is the standard
+output, the name of the input without its directory and with the suffix
+.BR .d .
+.TP
+.BI \-MF " file"
+Write the rule to
+.IR file ;
+the name
+.B \-
+is the standard output, where a rule written with the text follows the text.
+.TP
+.BI \-MT " target"
+.TQ
+.BI \-MQ " target"
+Name the target of the rule, in place of the default.
+.B \-MT
+writes
+.I target
+as it is, and
+.B \-MQ
+escapes what make would take for syntax, as for a file name.
+Each option may be given more than once, and the targets are written in the
+order of the options, separated by spaces.
+.TP
+.B \-MP
+After the rule write an empty rule for each file it names (except the input),
+so that make does not stop when a header is removed.
+.TP
+.BI \-Wp, option , option ...
+Cut the list at its commas and carry out each word as an option of this
+command; an option's argument may be the next word.
+Every word must be an option, and the empty words are dropped.
+As in the compilers, the word after
+.B \-MD
+or
+.B \-MMD
+that is not an option names the file of the rule, as
+.B \-MF
+does.
 .TP
 .BI \-x " language"
 Take the input as text of the given language, whatever its name.
@@ -399,9 +517,9 @@ and
 .BR #elif ,
 not a macro.
 .PP
-The macros of the editions after C90 are defined by
-.BR cc (1)
-when it preprocesses for them, and not by this command, which is always C90:
+The macros of the editions after C90 are defined when
+.B \-std=
+selects them:
 .TP
 .B __STDC_VERSION__
 199901L for C99, 201112L for C11, 201710L for C17 and 202311L for C23;
@@ -856,13 +974,11 @@ The directives
 .B #elifndef
 and
 .BR #embed
-are those of C23, which
-.BR cc (1)
-accepts when it preprocesses for C23.
-The command
-.B cpp
-does not know them, and takes them as names of no directive.
-The same is true of the
+are those of C23, which the command accepts when
+.B \-std=
+selects C23.
+In C90 it does not know them, and takes them as names of no directive.
+The same is true in C90 of the
 .B _Pragma
 operator and the variable argument lists of macros (C99 on), of
 .B __VA_OPT__
@@ -908,7 +1024,8 @@ An error was diagnosed in the input, a
 .B \-D
 or
 .B \-U
-option, or the file was not found or the output could not be written.
+option, or the file was not found or the output (or the file of a make rule) could
+not be written.
 The text is written all the same when the input could be read.
 .TP
 .B 2
@@ -935,6 +1052,16 @@ file:
 .RS
 .nf
 cpp \-P \-target arm64 start.S start.s
+.fi
+.RE
+.PP
+Preprocess a file that is compiled with a header read first, and write the
+make rule of its dependencies to
+.BR main.d :
+.PP
+.RS
+.nf
+cpp \-MD \-MF main.d \-include config.h main.c main.i
 .fi
 .RE
 .SH "SEE ALSO"

@@ -49,7 +49,38 @@ enum option_kind {
 	OPTION_NO_WARNINGS,
 	OPTION_TARGET,
 	OPTION_STANDARD,
-	OPTION_LANGUAGE
+	OPTION_LANGUAGE,
+	OPTION_FORCED_INCLUDE,
+	OPTION_RULE_ALL,
+	OPTION_RULE_USER,
+	OPTION_DEPENDENCIES_ALL,
+	OPTION_DEPENDENCIES_USER,
+	OPTION_DEPENDENCY_PHONY,
+	OPTION_DEPENDENCY_FILE,
+	OPTION_DEPENDENCY_TARGET,
+	OPTION_DEPENDENCY_QUOTED_TARGET,
+	OPTION_PREPROCESSOR_LIST
+};
+
+/*
+ * Which headers the make rule of -M, -MM, -MD and -MMD lists.
+ */
+enum dependency_kind {
+	DEPENDENCIES_NONE,
+	DEPENDENCIES_ALL,		/* -M, -MD: every header */
+	DEPENDENCIES_USER		/* -MM, -MMD: the headers that are not system headers */
+};
+
+/*
+ * The make rule the command line asks for, if any.  targets is owned by
+ * the structure (zc_buf_free); file points into argv.
+ */
+struct dependency_request {
+	enum dependency_kind kind;
+	int only;			/* -M, -MM: the rule is written in place of the text */
+	int phony;			/* -MP */
+	const char *file;		/* -MF, or NULL */
+	struct zc_buf targets;		/* -MT as written and -MQ escaped, separated by spaces; empty for the default */
 };
 
 /*
@@ -64,12 +95,11 @@ struct option_entry {
 };
 
 /*
- * One value of -std= and whether the preprocessor can follow it yet.
+ * One value of -std=.
  */
 struct standard_entry {
 	const char *name;
 	enum pp_standard standard;
-	int supported;
 };
 
 /*
@@ -91,6 +121,8 @@ struct command_line {
 	struct zc_vec system_dirs;	/* const char * */
 	struct zc_vec quote_dirs;	/* const char * */
 	struct zc_vec after_dirs;	/* const char * */
+	struct zc_vec forced_includes;	/* const char * */
+	struct dependency_request dependencies;
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
@@ -124,31 +156,50 @@ static const struct option_entry option_table[] = {
 	{ "--target", 0, OPTION_TARGET },
 	{ "--target=", 1, OPTION_TARGET },
 	{ "-std=", 1, OPTION_STANDARD },
-	{ "-x", 0, OPTION_LANGUAGE }
+	{ "-x", 0, OPTION_LANGUAGE },
+	{ "-include", 0, OPTION_FORCED_INCLUDE },
+	{ "-M", 0, OPTION_RULE_ALL },
+	{ "-MM", 0, OPTION_RULE_USER },
+	{ "-MD", 0, OPTION_DEPENDENCIES_ALL },
+	{ "-MMD", 0, OPTION_DEPENDENCIES_USER },
+	{ "-MP", 0, OPTION_DEPENDENCY_PHONY },
+	{ "-MF", 1, OPTION_DEPENDENCY_FILE },
+	{ "-MT", 1, OPTION_DEPENDENCY_TARGET },
+	{ "-MQ", 1, OPTION_DEPENDENCY_QUOTED_TARGET },
+	{ "-Wp,", 1, OPTION_PREPROCESSOR_LIST }
 };
 
 /*
- * The values of -std=.  The preprocessor follows C90 only; the later
- * standards are named so that asking for them is reported as unsupported
- * and not as unknown.  Constant for the life of the program.
+ * The values of -std=.  The GNU names select the same editions: the
+ * preprocessor has no GNU mode of its own.  Constant for the life of the
+ * program.
  */
 static const struct standard_entry standard_table[] = {
-	{ "c89", PP_STD_C89, 1 },
-	{ "c90", PP_STD_C89, 1 },
-	{ "iso9899:1990", PP_STD_C89, 1 },
-	{ "ansi", PP_STD_C89, 1 },
-	{ "c99", PP_STD_C99, 0 },
-	{ "iso9899:1999", PP_STD_C99, 0 },
-	{ "c11", PP_STD_C11, 0 },
-	{ "c1x", PP_STD_C11, 0 },
-	{ "iso9899:2011", PP_STD_C11, 0 },
-	{ "c17", PP_STD_C17, 0 },
-	{ "c18", PP_STD_C17, 0 },
-	{ "iso9899:2017", PP_STD_C17, 0 },
-	{ "iso9899:2018", PP_STD_C17, 0 },
-	{ "c23", PP_STD_C23, 0 },
-	{ "c2x", PP_STD_C23, 0 },
-	{ "iso9899:2024", PP_STD_C23, 0 }
+	{ "c89", PP_STD_C89 },
+	{ "c90", PP_STD_C89 },
+	{ "iso9899:1990", PP_STD_C89 },
+	{ "ansi", PP_STD_C89 },
+	{ "c99", PP_STD_C99 },
+	{ "iso9899:1999", PP_STD_C99 },
+	{ "c11", PP_STD_C11 },
+	{ "c1x", PP_STD_C11 },
+	{ "iso9899:2011", PP_STD_C11 },
+	{ "c17", PP_STD_C17 },
+	{ "c18", PP_STD_C17 },
+	{ "iso9899:2017", PP_STD_C17 },
+	{ "iso9899:2018", PP_STD_C17 },
+	{ "c23", PP_STD_C23 },
+	{ "c2x", PP_STD_C23 },
+	{ "iso9899:2024", PP_STD_C23 },
+	{ "gnu89", PP_STD_C89 },
+	{ "gnu90", PP_STD_C89 },
+	{ "gnu99", PP_STD_C99 },
+	{ "gnu11", PP_STD_C11 },
+	{ "gnu1x", PP_STD_C11 },
+	{ "gnu17", PP_STD_C17 },
+	{ "gnu18", PP_STD_C17 },
+	{ "gnu23", PP_STD_C23 },
+	{ "gnu2x", PP_STD_C23 }
 };
 
 /*
@@ -160,7 +211,7 @@ static const struct language_entry language_table[] = {
 	{ "none", LANGUAGE_BY_SUFFIX }
 };
 
-static int parse_arguments(int argc, char **argv, struct pp_options *options, const char **input, const char **output, int *line_markers, struct zc_diag *diag);
+static int parse_arguments(int argc, char **argv, struct pp_options *options, const char **input, const char **output, int *line_markers, struct dependency_request *dependencies, struct zc_diag *diag);
 static void usage(void);
 static int read_source_epoch(struct pp_options *options, struct zc_diag *diag);
 static int read_option(int argc, char **argv, int *index, struct command_line *command, struct zc_diag *diag);
@@ -168,6 +219,9 @@ static const struct option_entry *find_option(const char *word);
 static const char *option_argument(int argc, char **argv, int *index, size_t prefix_length);
 static int read_standard(const char *name, struct command_line *command, struct zc_diag *diag);
 static int read_language(const char *name, struct command_line *command, struct zc_diag *diag);
+static int read_preprocessor_list(char *list, struct command_line *command, struct zc_diag *diag);
+static int make_rule(const struct dependency_request *dependencies, struct pp_state *pp, const char *input, struct zc_buf *rule);
+static char *rule_file_name(const struct dependency_request *dependencies, const char *input, const char *output);
 static void apply_command_line(struct command_line *command, struct pp_options *options);
 static int ends_with_capital_s(const char *path);
 
@@ -187,6 +241,9 @@ main(
 	struct zc_diag diag;
 	struct zc_buf text;
 	struct pp_state *pp;
+	struct dependency_request dependencies;
+	struct zc_buf rule;
+	char *rule_file;
 	const char *input;
 	const char *output;
 	int line_markers;
@@ -198,10 +255,11 @@ main(
 	zc_diag_init(&diag, "cpp", NULL);
 
 	/* Reads the command line; a bad one is reported with the usage text. */
-	status = parse_arguments(argc, argv, &options, &input, &output, &line_markers, &diag);
+	status = parse_arguments(argc, argv, &options, &input, &output, &line_markers, &dependencies, &diag);
 	if (status != 0) {
 		usage();
 		pp_options_free(&options);
+		zc_buf_free(&dependencies.targets);
 		return 2;
 	}
 
@@ -212,20 +270,36 @@ main(
 	pp = pp_open(&options, input, &diag);
 	if (pp == NULL) {
 		pp_options_free(&options);
+		zc_buf_free(&dependencies.targets);
 		return 1;
 	}
 
-	/* Preprocesses the whole input into one text. */
+	/* Preprocesses the whole input into one text, and makes the make rule while the preprocessor still knows its headers. */
 	zc_buf_init(&text);
+	zc_buf_init(&rule);
 	status = pp_write_text(pp, line_markers, &text);
+	make_rule(&dependencies, pp, input, &rule);
 	pp_close(pp);
 
-	/* Writes the text even if there were errors. */
-	write_error = zc_file_write(output, text.data, text.length, 0644);
-	if (write_error != 0)
-		zc_error(&diag, NULL, "%s: %s", output, strerror(write_error));
+	/* Writes the text even if there were errors, unless the rule takes its place (-M, -MM). */
+	if (dependencies.only == 0) {
+		write_error = zc_file_write(output, text.data, text.length, 0644);
+		if (write_error != 0)
+			zc_error(&diag, NULL, "%s: %s", output, strerror(write_error));
+	}
+
+	/* Writes the rule, after the text when both go to the standard output. */
+	if (dependencies.kind != DEPENDENCIES_NONE) {
+		rule_file = rule_file_name(&dependencies, input, output);
+		write_error = zc_file_write(rule_file, rule.data, rule.length, 0644);
+		if (write_error != 0)
+			zc_error(&diag, NULL, "%s: %s", rule_file, strerror(write_error));
+		free(rule_file);
+	}
 
 	zc_buf_free(&text);
+	zc_buf_free(&rule);
+	zc_buf_free(&dependencies.targets);
 	pp_options_free(&options);
 
 	/* Counts a run that stopped, and any error diagnosed on the way, as a failure. */
@@ -253,6 +327,7 @@ parse_arguments(
 	const char **input,
 	const char **output,
 	int *line_markers,
+	struct dependency_request *dependencies,
 	struct zc_diag *diag)
 {
 	struct command_line command;
@@ -270,6 +345,8 @@ parse_arguments(
 	zc_vec_init(&command.system_dirs, sizeof(const char *));
 	zc_vec_init(&command.quote_dirs, sizeof(const char *));
 	zc_vec_init(&command.after_dirs, sizeof(const char *));
+	zc_vec_init(&command.forced_includes, sizeof(const char *));
+	zc_buf_init(&command.dependencies.targets);
 	command.target = zc_target_default();
 	command.standard = PP_STD_C89;
 	command.language = LANGUAGE_BY_SUFFIX;
@@ -318,6 +395,7 @@ parse_arguments(
 	if (command.operand_count >= 2)
 		*output = command.operands[1];
 	*line_markers = command.line_markers;
+	*dependencies = command.dependencies;
 
 	/* Treats the input as assembler text when asked, or by its .S suffix unless C was asked for. */
 	if (command.language == LANGUAGE_ASSEMBLER)
@@ -331,6 +409,7 @@ parse_arguments(
 	zc_vec_free(&command.system_dirs);
 	zc_vec_free(&command.quote_dirs);
 	zc_vec_free(&command.after_dirs);
+	zc_vec_free(&command.forced_includes);
 
 	/* Reports the usage error already described. */
 	if (failed != 0)
@@ -377,13 +456,15 @@ read_option(
 	if (entry->kind == OPTION_DEFINE || entry->kind == OPTION_UNDEFINE ||
 	    entry->kind == OPTION_INCLUDE || entry->kind == OPTION_SYSTEM ||
 	    entry->kind == OPTION_QUOTE || entry->kind == OPTION_AFTER ||
-	    entry->kind == OPTION_TARGET || entry->kind == OPTION_LANGUAGE) {
+	    entry->kind == OPTION_TARGET || entry->kind == OPTION_LANGUAGE ||
+	    entry->kind == OPTION_FORCED_INCLUDE || entry->kind == OPTION_DEPENDENCY_FILE ||
+	    entry->kind == OPTION_DEPENDENCY_TARGET || entry->kind == OPTION_DEPENDENCY_QUOTED_TARGET) {
 		argument = option_argument(argc, argv, index, prefix_length);
 		if (argument == NULL) {
 			zc_error(diag, NULL, "option %s needs an argument", word);
 			return -1;
 		}
-	} else if (entry->kind == OPTION_STANDARD) {
+	} else if (entry->kind == OPTION_STANDARD || entry->kind == OPTION_PREPROCESSOR_LIST) {
 		argument = word + prefix_length;
 	}
 
@@ -459,6 +540,54 @@ read_option(
 		if (status != 0)
 			return -1;
 		break;
+
+	case OPTION_FORCED_INCLUDE:
+		directory = zc_vec_push(&command->forced_includes);
+		*directory = argument;
+		break;
+
+	case OPTION_RULE_ALL:
+		command->dependencies.kind = DEPENDENCIES_ALL;
+		command->dependencies.only = 1;
+		break;
+
+	case OPTION_RULE_USER:
+		command->dependencies.kind = DEPENDENCIES_USER;
+		command->dependencies.only = 1;
+		break;
+
+	case OPTION_DEPENDENCIES_ALL:
+		command->dependencies.kind = DEPENDENCIES_ALL;
+		break;
+
+	case OPTION_DEPENDENCIES_USER:
+		command->dependencies.kind = DEPENDENCIES_USER;
+		break;
+
+	case OPTION_DEPENDENCY_PHONY:
+		command->dependencies.phony = 1;
+		break;
+
+	case OPTION_DEPENDENCY_FILE:
+		command->dependencies.file = argument;
+		break;
+
+	case OPTION_DEPENDENCY_TARGET:
+	case OPTION_DEPENDENCY_QUOTED_TARGET:
+		/* The targets are kept as make text: -MT as it is written, -MQ with make's special characters escaped. */
+		if (command->dependencies.targets.length != 0)
+			zc_buf_putc(&command->dependencies.targets, ' ');
+		if (entry->kind == OPTION_DEPENDENCY_TARGET)
+			zc_buf_puts(&command->dependencies.targets, argument);
+		else
+			pp_append_make_name(&command->dependencies.targets, argument);
+		break;
+
+	case OPTION_PREPROCESSOR_LIST:
+		status = read_preprocessor_list(argv[*index] + prefix_length, command, diag);
+		if (status != 0)
+			return -1;
+		break;
 	}
 
 	/* Succeeded: the option is recorded. */
@@ -528,7 +657,7 @@ option_argument(
 }
 
 /*
- * Reads the value of -std=; 0, or -1 when it is unknown or not supported yet.
+ * Reads the value of -std=; 0, or -1 when it is unknown.
  */
 static int
 read_standard(
@@ -548,12 +677,6 @@ read_standard(
 		/* Goes on to the next row when the name differs. */
 		if (comparison != 0)
 			continue;
-
-		/* A standard the preprocessor cannot follow yet is refused with its own message. */
-		if (entry->supported == 0) {
-			zc_error(diag, NULL, "the standard '%s' is not supported yet", name);
-			return -1;
-		}
 
 		command->standard = entry->standard;
 		return 0;
@@ -591,6 +714,169 @@ read_language(
 	/* The name is in no row. */
 	zc_error(diag, NULL, "unknown language '%s'", name);
 	return -1;
+}
+
+/*
+ * Carries out the words of -Wp,a,b,c as options of this program; 0, or -1
+ * after a usage error was reported.
+ *
+ * The list is cut at its commas in place (the pieces stay in argv, which
+ * the program may change and which lives as long as it), and an empty
+ * piece is dropped.  An option's argument may be the next piece.  As in
+ * the compilers' -Wp, a piece that follows -MD or -MMD and is not an
+ * option names the dependency file, as -MF does.
+ */
+static int
+read_preprocessor_list(
+	char *list,
+	struct command_line *command,
+	struct zc_diag *diag)
+{
+	struct zc_vec words;
+	char **slot;
+	char **pieces;
+	char *start;
+	char *cursor;
+	const char *word;
+	int count;
+	int index;
+	int last;
+	int status;
+	int result;
+
+	/* Cuts the list into its pieces. */
+	zc_vec_init(&words, sizeof(char *));
+	start = list;
+	for (cursor = list; ; cursor++) {
+		if (*cursor != ',' && *cursor != '\0')
+			continue;
+		last = (*cursor == '\0');
+		*cursor = '\0';
+		if (cursor != start) {
+			slot = zc_vec_push(&words);
+			*slot = start;
+		}
+		if (last != 0)
+			break;
+		start = cursor + 1;
+	}
+
+	/* Reads the pieces in order as options, stopping at the first usage error. */
+	pieces = words.items;
+	count = (int)words.count;
+	result = 0;
+	for (index = 0; index < count && result == 0; index++) {
+		word = pieces[index];
+
+		/* Every piece is an option: the operands are named outside -Wp,. */
+		if (word[0] != '-') {
+			zc_error(diag, NULL, "-Wp, word '%s' is not an option", word);
+			result = -1;
+			break;
+		}
+		status = read_option(count, pieces, &index, command, diag);
+		if (status != 0) {
+			result = -1;
+			break;
+		}
+
+		/* -MD and -MMD take the next piece as the dependency file when it is not an option. */
+		if (strcmp(word, "-MD") != 0 && strcmp(word, "-MMD") != 0)
+			continue;
+		if (index + 1 < count && pieces[index + 1][0] != '-') {
+			index++;
+			command->dependencies.file = pieces[index];
+		}
+	}
+
+	zc_vec_free(&words);
+	return result;
+}
+
+/*
+ * Makes the make rule of the run into rule, when the command line asks for one; 0.
+ *
+ * The targets are -MT and -MQ, or else the input's name in the current
+ * directory with the suffix .o ("-" for the standard input).
+ */
+static int
+make_rule(
+	const struct dependency_request *dependencies,
+	struct pp_state *pp,
+	const char *input,
+	struct zc_buf *rule)
+{
+	struct zc_buf targets;
+	const char *source;
+	char *object;
+	int user_only;
+
+	/* Nothing is made unless an option of the -M kind was given. */
+	if (dependencies->kind == DEPENDENCIES_NONE)
+		return 0;
+
+	/* The targets as make text, NUL-terminated. */
+	zc_buf_init(&targets);
+	if (dependencies->targets.length != 0) {
+		zc_buf_append(&targets, dependencies->targets.data, dependencies->targets.length);
+	} else if (strcmp(input, "-") == 0) {
+		zc_buf_puts(&targets, "-");
+	} else {
+		object = zc_path_with_suffix(input, ".o");
+		pp_append_make_name(&targets, object);
+		free(object);
+	}
+	zc_buf_putc(&targets, '\0');
+
+	/* The rule, with the system headers left out for -MM and -MMD. */
+	user_only = (dependencies->kind == DEPENDENCIES_USER);
+	source = input;
+	if (strcmp(input, "-") == 0)
+		source = NULL;
+	pp_write_dependencies(pp, (const char *)targets.data, source, user_only, dependencies->phony, rule);
+	zc_buf_free(&targets);
+
+	/* Succeeded: the rule is made. */
+	return 0;
+}
+
+/*
+ * Returns where the make rule goes (malloc'd): -MF; for -M and -MM the
+ * output; for -MD and -MMD the output's name with the suffix .d, or, when
+ * the output is the standard output, the input's name in the current
+ * directory with the suffix .d.
+ */
+static char *
+rule_file_name(
+	const struct dependency_request *dependencies,
+	const char *input,
+	const char *output)
+{
+	const char *suffix;
+	size_t keep;
+	char *name;
+
+	/* -MF names the file ("-" is the standard output). */
+	if (dependencies->file != NULL)
+		return zc_xstrdup(dependencies->file);
+
+	/* The rule of -M and -MM is the output. */
+	if (dependencies->only != 0)
+		return zc_xstrdup(output);
+
+	/* With the standard output, the input's name, directory dropped, with the suffix changed. */
+	if (strcmp(output, "-") == 0)
+		return zc_path_with_suffix(input, ".d");
+
+	/* Next to the output: the same name with the suffix replaced, directory kept. */
+	suffix = zc_path_suffix(output);
+	keep = strlen(output) - strlen(suffix);
+	name = zc_xmalloc(keep + 3U);
+	memcpy(name, output, keep);
+	memcpy(name + keep, ".d", 3U);
+
+	/* The malloc'd name. */
+	return name;
 }
 
 /*
@@ -644,6 +930,12 @@ apply_command_line(
 		directory = zc_vec_push(&options->after_dirs);
 		*directory = *(const char *const *)zc_vec_at(&command->after_dirs, index);
 	}
+
+	/* Copies the -include files, in order. */
+	for (index = 0; index < command->forced_includes.count; index++) {
+		directory = zc_vec_push(&options->forced_includes);
+		*directory = *(const char *const *)zc_vec_at(&command->forced_includes, index);
+	}
 }
 
 /*
@@ -676,9 +968,10 @@ usage(void)
 {
 	/* Writes the synopsis, the words the manual page uses. */
 	fputs("usage: cpp [-D name[=value]] [-U name] [-I dir] [-isystem dir] [-iquote dir]\n"
-	      "           [-idirafter dir] [-nostdinc] [-P] [-target cpu]\n"
-	      "           [-std=c89|c90|iso9899:1990|ansi] [-pedantic]\n"
-	      "           [-pedantic-errors] [-w] [-x assembler-with-cpp] [input [output]]\n", stderr);
+	      "           [-idirafter dir] [-include file] [-nostdinc] [-P] [-target cpu]\n"
+	      "           [-std=standard] [-pedantic] [-pedantic-errors] [-w]\n"
+	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
+	      "           [-Wp,option,...] [-x assembler-with-cpp] [input [output]]\n", stderr);
 }
 
 /*
