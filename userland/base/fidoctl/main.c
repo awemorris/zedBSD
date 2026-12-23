@@ -52,6 +52,7 @@
 
 #include <errno.h>
 #include <getopt.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -163,6 +164,12 @@ static const struct fidoctl_range fidoctl_hidden[] = {
 	{ 0xe0000U, 0xe0fffU }
 };
 
+/* The signals that end the program, which must not leave the terminal without echo (read only). */
+static const int fidoctl_endings[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM };
+
+/* The terminal as it was before a PIN is read; written before the handler that reads it is installed. */
+static struct termios fidoctl_terminal;
+
 /* Whether the touch has been asked for in this command (the keepalive's request is printed once). */
 static int fidoctl_touch_asked;
 
@@ -193,6 +200,7 @@ static void fidoctl_hex_write(FILE *stream, const char *name, const uint8_t *byt
 static int fidoctl_manage_fail(const char *step, int error, const struct fidoctl_key *key);
 static int fidoctl_token(struct fidoctl_key *key, unsigned permissions, const char *rp_id, uint8_t *token, size_t *token_size);
 static int fidoctl_read_pin(const char *prompt, char *pin, size_t size);
+static void fidoctl_restore_terminal(int number);
 static int fidoctl_pin_valid(const char *pin);
 static int fidoctl_hex_read(const char *text, uint8_t *bytes, size_t capacity, size_t *size);
 static int fidoctl_hex_digit(char digit, unsigned *value);
@@ -1489,11 +1497,14 @@ fidoctl_read_pin(
 	char *pin,
 	size_t size)
 {
-	struct termios saved;
+	struct sigaction ending;
+	struct sigaction before[sizeof(fidoctl_endings) / sizeof(fidoctl_endings[0])];
 	struct termios quiet;
 	char *line;
 	size_t length;
+	size_t index;
 	int terminal;
+	int guarded;
 	int hidden;
 	int got;
 	int character;
@@ -1501,12 +1512,29 @@ fidoctl_read_pin(
 
 	/* A terminal is asked with the prompt, its echo turned off for the line. */
 	terminal = isatty(STDIN_FILENO);
+	guarded = 0;
 	hidden = 0;
 	if (terminal) {
 		fputs(prompt, stderr);
-		got = tcgetattr(STDIN_FILENO, &saved);
+		got = tcgetattr(STDIN_FILENO, &fidoctl_terminal);
 		if (got == 0) {
-			quiet = saved;
+			/*
+			 * A signal that would end the program puts the terminal back
+			 * first; one that was ignored or handled stays as it was.
+			 */
+			memset(&ending, 0, sizeof(ending));
+			ending.sa_handler = fidoctl_restore_terminal;
+			sigemptyset(&ending.sa_mask);
+			ending.sa_flags = SA_RESETHAND;
+			for (index = 0U; index < sizeof(fidoctl_endings) / sizeof(fidoctl_endings[0]); index++) {
+				(void)sigaction(fidoctl_endings[index], NULL, &before[index]);
+				if (before[index].sa_handler == SIG_DFL)
+					(void)sigaction(fidoctl_endings[index], &ending, NULL);
+			}
+			guarded = 1;
+
+			/* The echo off for the line. */
+			quiet = fidoctl_terminal;
 			quiet.c_lflag &= ~(tcflag_t)ECHO;
 			got = tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet);
 			if (got == 0)
@@ -1517,8 +1545,14 @@ fidoctl_read_pin(
 	/* The line, and the echo back as it was. */
 	line = fgets(pin, (int)size, stdin);
 	if (hidden) {
-		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &fidoctl_terminal);
 		fputc('\n', stderr);
+	}
+
+	/* The signals as they were, the terminal no longer in need of them. */
+	if (guarded) {
+		for (index = 0U; index < sizeof(fidoctl_endings) / sizeof(fidoctl_endings[0]); index++)
+			(void)sigaction(fidoctl_endings[index], &before[index], NULL);
 	}
 
 	/* No line at all. */
@@ -1549,6 +1583,16 @@ fidoctl_read_pin(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Puts the terminal back before a signal ends the program. */
+static void
+fidoctl_restore_terminal(
+	int number)
+{
+	/* The terminal as it was, then the signal once more, which now has its usual effect (SA_RESETHAND). */
+	(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &fidoctl_terminal);
+	(void)raise(number);
 }
 
 /*
