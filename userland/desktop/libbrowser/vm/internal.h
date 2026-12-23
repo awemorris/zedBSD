@@ -269,6 +269,26 @@ enum {
 /* How many compiled sources a heap keeps. */
 #define VM_KEPT_CODE_MAX	16U
 
+/*
+ * What adding a table of lazy accessors to an object of one shape made
+ * (vm_object_add_lazy_accessors): the shape it was added to, the shape with
+ * the table's keys, the number of the table's indices and the attributes of
+ * its properties (the same every time first is given), and the values of the
+ * new slots.  Shapes are reachable
+ * from the root shape and never move, and lazy values are no cells, so a
+ * layout needs no root.
+ */
+struct vm_lazy_layout {
+	struct vm_lazy_layout *next;
+	uint32_t first;
+	uint32_t indices;
+	uint32_t attributes;
+	struct vm_shape *from;
+	struct vm_shape *to;
+	uint32_t count;
+	vm_value values[];
+};
+
 struct vm_heap {
 	/* The ranges of the write barrier (vm.h); first, so that the barrier's inline code reads them without the structure. */
 	struct vm_heap_head head;
@@ -313,6 +333,9 @@ struct vm_heap {
 	/* The compiled code of the embedder's own sources, kept to run again in other realms of this heap (keyed by the source's address). */
 	const void *kept_keys[VM_KEPT_CODE_MAX];
 	struct vm_code *kept_codes[VM_KEPT_CODE_MAX];
+
+	/* The layouts of the tables of lazy accessors added to objects (struct vm_lazy_layout). */
+	struct vm_lazy_layout *lazy_layouts;
 
 	/* The roots: slots holding a cell, and tracers of subsystems. */
 	struct wb_vector roots;

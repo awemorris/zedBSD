@@ -11,6 +11,13 @@ int bind_dom_rect_readonly_construct(struct vm_realm *realm, vm_value this_value
 int bind_dom_rect_readonly_from_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dom_rect_readonly_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dom_rect_to_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_entries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_for_each(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_has(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_keys(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_counts_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_performance_entry_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_performance_legacy_navigation_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_performance_legacy_navigation_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -48,6 +55,21 @@ int bind_surface_event_get(struct vm_realm *realm, vm_value this_value, const vm
 int bind_surface_event_init_composition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_surface_event_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_surface_event_target_ranges(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_animated_anim_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_animated_base_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_animated_base_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_aspect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_aspect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_rect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_rect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_aspect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_boolean(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_enumeration(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_integer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_number(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_reflect_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_transform_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_window_bar_prop_visible(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_window_external_ignore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
@@ -61,9 +83,10 @@ static const char *const surface_globals[] = {
 };
 
 /* The names of the script groups (bind/surface-js/<name>.js) by group number; number 0 is no group. */
-#define SURFACE_GROUP_COUNT 0
+#define SURFACE_GROUP_COUNT 1
 static const char *const surface_group_names[] = {
 	NULL,
+	"geometry",
 };
 
 /*
@@ -72,7 +95,7 @@ static const char *const surface_group_names[] = {
  * Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
  * specifications that define the interfaces.
  */
-#define SURFACE_MEMBER_COUNT 565
+#define SURFACE_MEMBER_COUNT 841
 static const struct surface_member surface_members[] = {
 	/* TouchList */
 	{ "length", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
@@ -110,6 +133,8 @@ static const struct surface_member surface_members[] = {
 	{ "lock", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
 	{ "unlock", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	/* SVGViewElement */
+	{ "viewBox", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_rect, NULL },
+	{ "preserveAspectRatio", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_aspect, NULL },
 	{ "SVG_ZOOMANDPAN_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_ZOOMANDPAN_DISABLE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_ZOOMANDPAN_MAGNIFY", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -124,18 +149,8 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_UNIT_TYPE_USERSPACEONUSE", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_UNIT_TYPE_OBJECTBOUNDINGBOX", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
 	/* SVGTransformList */
-	{ "length", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "numberOfItems", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "appendItem", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
-	{ "clear", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "consolidate", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "createSVGTransformFromMatrix", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
-	{ "getItem", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
-	{ "initialize", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
-	{ "insertItemBefore", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, NULL, NULL },
-	{ "removeItem", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
-	{ "replaceItem", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, NULL, NULL },
-	{ "@@iterator", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_ITERATOR, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "length", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, bind_svg_transform_count, NULL },
+	{ "numberOfItems", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, bind_svg_transform_count, NULL },
 	/* SVGTransform */
 	{ "type", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_SHORT, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "matrix", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
@@ -160,6 +175,9 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_TRANSFORM_ROTATE", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 4.0, NULL, NULL, NULL },
 	{ "SVG_TRANSFORM_SKEWX", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 5.0, NULL, NULL, NULL },
 	{ "SVG_TRANSFORM_SKEWY", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 6.0, NULL, NULL, NULL },
+	/* SVGSymbolElement */
+	{ "viewBox", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_rect, NULL },
+	{ "preserveAspectRatio", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_aspect, NULL },
 	/* SVGStringList */
 	{ "length", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "numberOfItems", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
@@ -171,7 +189,15 @@ static const struct surface_member surface_members[] = {
 	{ "removeItem", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
 	{ "replaceItem", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, NULL, NULL },
 	{ "@@iterator", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_ITERATOR, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	/* SVGStopElement */
+	{ "offset", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
 	/* SVGSVGElement */
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "viewBox", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_rect, NULL },
+	{ "preserveAspectRatio", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_aspect, NULL },
 	{ "SVG_ZOOMANDPAN_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_ZOOMANDPAN_DISABLE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_ZOOMANDPAN_MAGNIFY", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -179,13 +205,20 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_ZOOMANDPAN_DISABLE", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_ZOOMANDPAN_MAGNIFY", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
 	/* SVGRect */
-	{ "x", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "y", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "width", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "height", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "x", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, bind_svg_rect_get, bind_svg_rect_set },
+	{ "y", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, bind_svg_rect_get, bind_svg_rect_set },
+	{ "width", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, bind_svg_rect_get, bind_svg_rect_set },
+	{ "height", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, bind_svg_rect_get, bind_svg_rect_set },
+	/* SVGRadialGradientElement */
+	{ "cx", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "cy", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "r", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "fx", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "fy", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "fr", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	/* SVGPreserveAspectRatio */
-	{ "align", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_SHORT, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "meetOrSlice", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_SHORT, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "align", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_SHORT, 0, 0, 0.0, NULL, bind_svg_aspect_get, bind_svg_aspect_set },
+	{ "meetOrSlice", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_SHORT, 0, 0, 0.0, NULL, bind_svg_aspect_get, bind_svg_aspect_set },
 	{ "SVG_PRESERVEASPECTRATIO_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_PRESERVEASPECTRATIO_NONE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_PRESERVEASPECTRATIO_XMINYMIN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -229,6 +262,15 @@ static const struct surface_member surface_members[] = {
 	{ "x", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "y", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "matrixTransform", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
+	/* SVGPatternElement */
+	{ "patternUnits", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "patternContentUnits", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "viewBox", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_rect, NULL },
+	{ "preserveAspectRatio", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_aspect, NULL },
 	/* SVGNumberList */
 	{ "length", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "numberOfItems", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
@@ -260,7 +302,21 @@ static const struct surface_member surface_members[] = {
 	{ "skewX", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
 	{ "skewY", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
 	{ "translate", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, NULL, NULL },
+	/* SVGMaskElement */
+	{ "maskUnits", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "maskContentUnits", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	/* SVGMarkerElement */
+	{ "refX", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "refY", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "markerUnits", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "markerWidth", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "markerHeight", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "viewBox", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_rect, NULL },
+	{ "preserveAspectRatio", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_aspect, NULL },
 	{ "SVG_MARKERUNITS_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_MARKERUNITS_USERSPACEONUSE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_MARKERUNITS_STROKEWIDTH", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -273,6 +329,16 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_MARKER_ORIENT_UNKNOWN", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_MARKER_ORIENT_AUTO", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_MARKER_ORIENT_ANGLE", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
+	/* SVGLinearGradientElement */
+	{ "x1", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y1", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "x2", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y2", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	/* SVGLineElement */
+	{ "x1", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y1", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "x2", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y2", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	/* SVGLengthList */
 	{ "length", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "numberOfItems", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
@@ -285,6 +351,8 @@ static const struct surface_member surface_members[] = {
 	{ "replaceItem", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, NULL, NULL },
 	{ "@@iterator", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_ITERATOR, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	/* SVGGradientElement */
+	{ "gradientUnits", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "spreadMethod", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
 	{ "SVG_SPREADMETHOD_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_SPREADMETHOD_PAD", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_SPREADMETHOD_REFLECT", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -293,7 +361,27 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_SPREADMETHOD_PAD", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_SPREADMETHOD_REFLECT", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
 	{ "SVG_SPREADMETHOD_REPEAT", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 3.0, NULL, NULL, NULL },
+	/* SVGForeignObjectElement */
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	/* SVGFilterElement */
+	{ "filterUnits", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "primitiveUnits", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	/* SVGFETurbulenceElement */
+	{ "numOctaves", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_integer, NULL },
+	{ "seed", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "stitchTiles", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "type", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	{ "SVG_TURBULENCE_TYPE_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_TURBULENCE_TYPE_FRACTALNOISE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_TURBULENCE_TYPE_TURBULENCE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -306,14 +394,90 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_STITCHTYPE_UNKNOWN", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_STITCHTYPE_STITCH", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_STITCHTYPE_NOSTITCH", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
+	/* SVGFETileElement */
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	/* SVGFESpotLightElement */
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "z", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "pointsAtX", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "pointsAtY", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "pointsAtZ", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "specularExponent", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "limitingConeAngle", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	/* SVGFESpecularLightingElement */
+	{ "surfaceScale", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "specularConstant", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "specularExponent", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	/* SVGFEPointLightElement */
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "z", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	/* SVGFEOffsetElement */
+	{ "dx", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "dy", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	/* SVGFEMorphologyElement */
+	{ "operator", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	{ "SVG_MORPHOLOGY_OPERATOR_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_MORPHOLOGY_OPERATOR_ERODE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_MORPHOLOGY_OPERATOR_DILATE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
 	{ "SVG_MORPHOLOGY_OPERATOR_UNKNOWN", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_MORPHOLOGY_OPERATOR_ERODE", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_MORPHOLOGY_OPERATOR_DILATE", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
+	/* SVGFEMergeElement */
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	/* SVGFEImageElement */
+	{ "preserveAspectRatio", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_aspect, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	/* SVGFEGaussianBlurElement */
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	/* SVGFEFloodElement */
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	/* SVGFEDropShadowElement */
+	{ "dx", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "dy", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	/* SVGFEDistantLightElement */
+	{ "azimuth", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "elevation", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
 	/* SVGFEDisplacementMapElement */
+	{ "scale", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "xChannelSelector", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "yChannelSelector", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	{ "SVG_CHANNEL_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_CHANNEL_R", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_CHANNEL_G", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -324,7 +488,24 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_CHANNEL_G", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
 	{ "SVG_CHANNEL_B", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 3.0, NULL, NULL, NULL },
 	{ "SVG_CHANNEL_A", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 4.0, NULL, NULL, NULL },
+	/* SVGFEDiffuseLightingElement */
+	{ "surfaceScale", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "diffuseConstant", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	/* SVGFEConvolveMatrixElement */
+	{ "divisor", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "bias", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "targetX", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_integer, NULL },
+	{ "targetY", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_integer, NULL },
+	{ "edgeMode", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "preserveAlpha", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_boolean, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	{ "SVG_EDGEMODE_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_EDGEMODE_DUPLICATE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_EDGEMODE_WRAP", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -334,6 +515,15 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_EDGEMODE_WRAP", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
 	{ "SVG_EDGEMODE_NONE", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 3.0, NULL, NULL, NULL },
 	/* SVGFECompositeElement */
+	{ "operator", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "k1", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "k2", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "k3", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "k4", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	{ "SVG_FECOMPOSITE_OPERATOR_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_FECOMPOSITE_OPERATOR_OVER", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_FECOMPOSITE_OPERATOR_IN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -348,7 +538,17 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_FECOMPOSITE_OPERATOR_ATOP", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 4.0, NULL, NULL, NULL },
 	{ "SVG_FECOMPOSITE_OPERATOR_XOR", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 5.0, NULL, NULL, NULL },
 	{ "SVG_FECOMPOSITE_OPERATOR_ARITHMETIC", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 6.0, NULL, NULL, NULL },
+	/* SVGFEComponentTransferElement */
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	/* SVGFEColorMatrixElement */
+	{ "type", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	{ "SVG_FECOLORMATRIX_TYPE_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_FECOLORMATRIX_TYPE_MATRIX", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_FECOLORMATRIX_TYPE_SATURATE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -360,6 +560,11 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_FECOLORMATRIX_TYPE_HUEROTATE", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 3.0, NULL, NULL, NULL },
 	{ "SVG_FECOLORMATRIX_TYPE_LUMINANCETOALPHA", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 4.0, NULL, NULL, NULL },
 	/* SVGFEBlendElement */
+	{ "mode", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "width", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "height", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	{ "SVG_FEBLEND_MODE_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_FEBLEND_MODE_NORMAL", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_FEBLEND_MODE_MULTIPLY", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -394,7 +599,18 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_FEBLEND_MODE_SATURATION", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 14.0, NULL, NULL, NULL },
 	{ "SVG_FEBLEND_MODE_COLOR", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 15.0, NULL, NULL, NULL },
 	{ "SVG_FEBLEND_MODE_LUMINOSITY", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 16.0, NULL, NULL, NULL },
+	/* SVGEllipseElement */
+	{ "cx", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "cy", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "rx", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "ry", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	/* SVGComponentTransferFunctionElement */
+	{ "type", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	{ "slope", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "intercept", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "amplitude", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "exponent", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
+	{ "offset", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_number, NULL },
 	{ "SVG_FECOMPONENTTRANSFER_TYPE_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "SVG_FECOMPONENTTRANSFER_TYPE_IDENTITY", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 1.0, NULL, NULL, NULL },
 	{ "SVG_FECOMPONENTTRANSFER_TYPE_TABLE", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 2.0, NULL, NULL, NULL },
@@ -407,33 +623,39 @@ static const struct surface_member surface_members[] = {
 	{ "SVG_FECOMPONENTTRANSFER_TYPE_DISCRETE", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 3.0, NULL, NULL, NULL },
 	{ "SVG_FECOMPONENTTRANSFER_TYPE_LINEAR", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 4.0, NULL, NULL, NULL },
 	{ "SVG_FECOMPONENTTRANSFER_TYPE_GAMMA", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 5.0, NULL, NULL, NULL },
+	/* SVGClipPathElement */
+	{ "clipPathUnits", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_enumeration, NULL },
+	/* SVGCircleElement */
+	{ "cx", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "cy", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
+	{ "r", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_reflect_length, NULL },
 	/* SVGAnimatedTransformList */
-	{ "baseVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "baseVal", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_animated_base_get, NULL },
+	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_animated_anim_get, NULL },
 	/* SVGAnimatedRect */
-	{ "baseVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "baseVal", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_animated_base_get, NULL },
+	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_animated_anim_get, NULL },
 	/* SVGAnimatedPreserveAspectRatio */
-	{ "baseVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "baseVal", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_animated_base_get, NULL },
+	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_svg_animated_anim_get, NULL },
 	/* SVGAnimatedNumberList */
 	{ "baseVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
 	/* SVGAnimatedNumber */
-	{ "baseVal", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "baseVal", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, bind_svg_animated_base_get, bind_svg_animated_base_set },
+	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_FLOAT, 0, 0, 0.0, NULL, bind_svg_animated_anim_get, NULL },
 	/* SVGAnimatedLengthList */
 	{ "baseVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
 	/* SVGAnimatedInteger */
-	{ "baseVal", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_LONG, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_LONG, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "baseVal", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_LONG, 0, 0, 0.0, NULL, bind_svg_animated_base_get, bind_svg_animated_base_set },
+	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_LONG, 0, 0, 0.0, NULL, bind_svg_animated_anim_get, NULL },
 	/* SVGAnimatedEnumeration */
-	{ "baseVal", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_SHORT, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_SHORT, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "baseVal", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_SHORT, 0, 0, 0.0, NULL, bind_svg_animated_base_get, bind_svg_animated_base_set },
+	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_SHORT, 0, 0, 0.0, NULL, bind_svg_animated_anim_get, NULL },
 	/* SVGAnimatedBoolean */
-	{ "baseVal", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_BOOLEAN, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_BOOLEAN, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "baseVal", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_BOOLEAN, 0, 0, 0.0, NULL, bind_svg_animated_base_get, bind_svg_animated_base_set },
+	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_BOOLEAN, 0, 0, 0.0, NULL, bind_svg_animated_anim_get, NULL },
 	/* SVGAnimatedAngle */
 	{ "baseVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "animVal", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
@@ -596,14 +818,14 @@ static const struct surface_member surface_members[] = {
 	{ "AddSearchProvider", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_window_external_ignore, NULL },
 	{ "IsSearchProviderInstalled", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_window_external_ignore, NULL },
 	/* EventCounts */
-	{ "size", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "entries", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "forEach", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
-	{ "get", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
-	{ "has", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
-	{ "keys", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "values", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
-	{ "@@iterator", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_ITERATOR, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "size", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, bind_event_counts_size, NULL },
+	{ "entries", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_event_counts_entries, NULL },
+	{ "forEach", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, bind_event_counts_for_each, NULL },
+	{ "get", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, bind_event_counts_get, NULL },
+	{ "has", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, bind_event_counts_has, NULL },
+	{ "keys", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_event_counts_keys, NULL },
+	{ "values", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_event_counts_values, NULL },
+	{ "@@iterator", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_ITERATOR, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_event_counts_entries, NULL },
 	/* DOMStringList */
 	{ "length", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "contains", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
@@ -620,6 +842,113 @@ static const struct surface_member surface_members[] = {
 	{ "left", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, bind_dom_rect_readonly_get, NULL },
 	{ "toJSON", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_dom_rect_to_json, NULL },
 	{ "fromRect", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_dom_rect_readonly_from_rect, NULL },
+	/* DOMQuad */
+	{ "p1", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "p2", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "p3", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "p4", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "getBounds", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "toJSON", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "fromQuad", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "fromRect", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	/* DOMPointReadOnly */
+	{ "x", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "y", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "z", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "w", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "matrixTransform", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "toJSON", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "fromPoint", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	/* DOMPoint */
+	{ "x", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "y", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "z", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "w", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "fromPoint", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	/* DOMMatrixReadOnly */
+	{ "a", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "b", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "c", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "d", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "e", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "f", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m11", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m12", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m13", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m14", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m21", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m22", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m23", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m24", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m31", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m32", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m33", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m34", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m41", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m42", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m43", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m44", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "is2D", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_BOOLEAN, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "isIdentity", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_BOOLEAN, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "flipX", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "flipY", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "inverse", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "multiply", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "rotate", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "rotateAxisAngle", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "rotateFromVector", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "scale", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "scale3d", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "scaleNonUniform", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "skewX", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "skewY", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "toFloat32Array", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "toFloat64Array", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "toJSON", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "transformPoint", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "translate", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "toString", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "fromFloat32Array", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
+	{ "fromFloat64Array", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
+	{ "fromMatrix", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	/* DOMMatrix */
+	{ "a", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "b", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "c", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "d", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "e", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "f", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m11", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m12", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m13", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m14", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m21", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m22", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m23", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m24", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m31", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m32", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m33", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m34", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m41", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m42", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m43", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "m44", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNRESTRICTED_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "invertSelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "multiplySelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "preMultiplySelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "rotateAxisAngleSelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "rotateFromVectorSelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "rotateSelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "scale3dSelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "scaleSelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "skewXSelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "skewYSelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "translateSelf", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "setMatrixValue", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
+	{ "fromFloat32Array", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
+	{ "fromFloat64Array", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
+	{ "fromMatrix", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	/* DOMError */
 	{ "name", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, bind_dom_error_name, NULL },
 	{ "message", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, bind_dom_error_message, NULL },
@@ -719,194 +1048,200 @@ static const struct surface_member surface_members[] = {
 };
 
 /* The interfaces, namespaces and aliases the table holds, by surface number (the observed order of their names). */
-#define SURFACE_INTERFACE_COUNT 126
+#define SURFACE_INTERFACE_COUNT 132
 static const struct surface_interface surface_interfaces[] = {
 	{ "webkitURL", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 3, 0, 0, NULL, NULL, 0, 0 }, /* 0 */
 	{ "WebKitMutationObserver", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 2, 0, 0, NULL, NULL, 0, 0 }, /* 1 */
-	{ "VisibilityStateEntry", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 0, 0 }, /* 2 */
-	{ "TouchList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 0, 3 }, /* 3 */
-	{ "TouchEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_UI_EVENT, 0, 1, NULL, NULL, 3, 7 }, /* 4 */
-	{ "Touch", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 1, NULL, NULL, 10, 12 }, /* 5 */
-	{ "ToggleEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 22, 3 }, /* 6 */
-	{ "ScreenOrientation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT_TARGET, 0, 0, NULL, NULL, 25, 5 }, /* 7 */
-	{ "SVGViewElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 30, 6 }, /* 8 */
-	{ "SVGUnitTypes", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 36, 6 }, /* 9 */
-	{ "SVGTransformList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 42, 12 }, /* 10 */
-	{ "SVGTransform", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 54, 23 }, /* 11 */
-	{ "SVGTitleElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 77, 0 }, /* 12 */
-	{ "SVGSymbolElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 77, 0 }, /* 13 */
-	{ "SVGSwitchElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 77, 0 }, /* 14 */
-	{ "SVGStringList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 77, 10 }, /* 15 */
-	{ "SVGStopElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 87, 0 }, /* 16 */
-	{ "SVGSetElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 74, 0, 0, NULL, NULL, 87, 0 }, /* 17 */
-	{ "SVGScriptElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 87, 0 }, /* 18 */
-	{ "SVGSVGElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 87, 6 }, /* 19 */
-	{ "SVGRect", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 93, 4 }, /* 20 */
-	{ "SVGRadialGradientElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 39, 0, 0, NULL, NULL, 97, 0 }, /* 21 */
-	{ "SVGPreserveAspectRatio", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 97, 30 }, /* 22 */
-	{ "SVGPolylineElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 127, 0 }, /* 23 */
-	{ "SVGPolygonElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 127, 0 }, /* 24 */
-	{ "SVGPointList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 127, 10 }, /* 25 */
-	{ "SVGPoint", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 137, 3 }, /* 26 */
-	{ "SVGPatternElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 140, 0 }, /* 27 */
-	{ "SVGPathElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 140, 0 }, /* 28 */
-	{ "SVGNumberList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 140, 10 }, /* 29 */
-	{ "SVGNumber", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 150, 1 }, /* 30 */
-	{ "SVGMetadataElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 151, 0 }, /* 31 */
-	{ "SVGMatrix", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 151, 17 }, /* 32 */
-	{ "SVGMaskElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 168, 0 }, /* 33 */
-	{ "SVGMarkerElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 168, 12 }, /* 34 */
-	{ "SVGMPathElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 180, 0 }, /* 35 */
-	{ "SVGLinearGradientElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 39, 0, 0, NULL, NULL, 180, 0 }, /* 36 */
-	{ "SVGLineElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 180, 0 }, /* 37 */
-	{ "SVGLengthList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 180, 10 }, /* 38 */
-	{ "SVGGradientElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 190, 8 }, /* 39 */
-	{ "SVGGElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 198, 0 }, /* 40 */
-	{ "SVGForeignObjectElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 198, 0 }, /* 41 */
-	{ "SVGFilterElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 198, 0 }, /* 42 */
-	{ "SVGFETurbulenceElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 198, 12 }, /* 43 */
-	{ "SVGFETileElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 210, 0 }, /* 44 */
-	{ "SVGFESpotLightElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 210, 0 }, /* 45 */
-	{ "SVGFESpecularLightingElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 210, 0 }, /* 46 */
-	{ "SVGFEPointLightElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 210, 0 }, /* 47 */
-	{ "SVGFEOffsetElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 210, 0 }, /* 48 */
-	{ "SVGFEMorphologyElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 210, 6 }, /* 49 */
-	{ "SVGFEMergeNodeElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 216, 0 }, /* 50 */
-	{ "SVGFEMergeElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 216, 0 }, /* 51 */
-	{ "SVGFEImageElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 216, 0 }, /* 52 */
-	{ "SVGFEGaussianBlurElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 216, 0 }, /* 53 */
-	{ "SVGFEFuncRElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 71, 0, 0, NULL, NULL, 216, 0 }, /* 54 */
-	{ "SVGFEFuncGElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 71, 0, 0, NULL, NULL, 216, 0 }, /* 55 */
-	{ "SVGFEFuncBElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 71, 0, 0, NULL, NULL, 216, 0 }, /* 56 */
-	{ "SVGFEFuncAElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 71, 0, 0, NULL, NULL, 216, 0 }, /* 57 */
-	{ "SVGFEFloodElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 216, 0 }, /* 58 */
-	{ "SVGFEDropShadowElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 216, 0 }, /* 59 */
-	{ "SVGFEDistantLightElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 216, 0 }, /* 60 */
-	{ "SVGFEDisplacementMapElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 216, 10 }, /* 61 */
-	{ "SVGFEDiffuseLightingElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 226, 0 }, /* 62 */
-	{ "SVGFEConvolveMatrixElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 226, 8 }, /* 63 */
-	{ "SVGFECompositeElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 234, 14 }, /* 64 */
-	{ "SVGFEComponentTransferElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 248, 0 }, /* 65 */
-	{ "SVGFEColorMatrixElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 248, 10 }, /* 66 */
-	{ "SVGFEBlendElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 258, 34 }, /* 67 */
-	{ "SVGEllipseElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 292, 0 }, /* 68 */
-	{ "SVGDescElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 292, 0 }, /* 69 */
-	{ "SVGDefsElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 292, 0 }, /* 70 */
-	{ "SVGComponentTransferFunctionElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 292, 12 }, /* 71 */
-	{ "SVGClipPathElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 304, 0 }, /* 72 */
-	{ "SVGCircleElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 304, 0 }, /* 73 */
-	{ "SVGAnimationElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 304, 0 }, /* 74 */
-	{ "SVGAnimatedTransformList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 304, 2 }, /* 75 */
-	{ "SVGAnimatedRect", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 306, 2 }, /* 76 */
-	{ "SVGAnimatedPreserveAspectRatio", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 308, 2 }, /* 77 */
-	{ "SVGAnimatedNumberList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 310, 2 }, /* 78 */
-	{ "SVGAnimatedNumber", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 312, 2 }, /* 79 */
-	{ "SVGAnimatedLengthList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 314, 2 }, /* 80 */
-	{ "SVGAnimatedInteger", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 316, 2 }, /* 81 */
-	{ "SVGAnimatedEnumeration", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 318, 2 }, /* 82 */
-	{ "SVGAnimatedBoolean", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 320, 2 }, /* 83 */
-	{ "SVGAnimatedAngle", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 322, 2 }, /* 84 */
-	{ "SVGAnimateTransformElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 74, 0, 0, NULL, NULL, 324, 0 }, /* 85 */
-	{ "SVGAnimateMotionElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 74, 0, 0, NULL, NULL, 324, 0 }, /* 86 */
-	{ "SVGAnimateElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 74, 0, 0, NULL, NULL, 324, 0 }, /* 87 */
-	{ "SVGAngle", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 324, 16 }, /* 88 */
-	{ "PerformanceTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 340, 22 }, /* 89 */
-	{ "PerformanceServerTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 362, 4 }, /* 90 */
-	{ "PerformanceResourceTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 366, 30 }, /* 91 */
-	{ "PerformanceNavigationTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 91, 0, 0, NULL, NULL, 396, 15 }, /* 92 */
-	{ "PerformanceNavigation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 411, 11 }, /* 93 */
-	{ "PerformanceMeasure", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 422, 1 }, /* 94 */
-	{ "PerformanceLongTaskTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 423, 2 }, /* 95 */
-	{ "PerformanceElementTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 425, 12 }, /* 96 */
-	{ "NetworkInformation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT_TARGET, 0, 0, NULL, NULL, 437, 5 }, /* 97 */
-	{ "LayoutShiftAttribution", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 442, 4 }, /* 98 */
-	{ "LayoutShift", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 446, 5 }, /* 99 */
-	{ "InteractionContentfulPaint", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 451, 5 }, /* 100 */
-	{ "InputEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_UI_EVENT, 0, 1, NULL, "UIEvent", 456, 5 }, /* 101 */
-	{ "FileList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 461, 3 }, /* 102 */
-	{ "External", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 464, 2 }, /* 103 */
-	{ "EventCounts", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 466, 8 }, /* 104 */
-	{ "DOMStringList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 474, 4 }, /* 105 */
-	{ "DOMRectReadOnly", SURFACE_INTERFACE, SURFACE_EAGER, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, bind_dom_rect_readonly_construct, NULL, 478, 10 }, /* 106 */
-	{ "DOMError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 1, bind_dom_error_construct, NULL, 488, 2 }, /* 107 */
-	{ "Crypto", SURFACE_INTERFACE, SURFACE_EAGER, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 490, 3 }, /* 108 */
-	{ "ContentVisibilityAutoStateChangeEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 493, 1 }, /* 109 */
-	{ "CompositionEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_UI_EVENT, 0, 1, NULL, "UIEvent", 494, 2 }, /* 110 */
-	{ "CommandEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 496, 2 }, /* 111 */
-	{ "CloseEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 498, 3 }, /* 112 */
-	{ "CSSTransition", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 501, 1 }, /* 113 */
-	{ "CSSMarginRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 502, 2 }, /* 114 */
-	{ "CSSFontPaletteValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 504, 4 }, /* 115 */
-	{ "CSSAnimation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 508, 1 }, /* 116 */
-	{ "BeforeUnloadEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 0, NULL, NULL, 509, 1 }, /* 117 */
-	{ "BarProp", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 510, 1 }, /* 118 */
-	{ "CryptoKey", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 511, 4 }, /* 119 */
-	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 515, 4 }, /* 120 */
-	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 519, 18 }, /* 121 */
-	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 537, 7 }, /* 122 */
-	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 544, 8 }, /* 123 */
-	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 552, 11 }, /* 124 */
-	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 563, 2 }, /* 125 */
+	{ "WebKitCSSMatrix", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 112, 0, 0, NULL, NULL, 0, 0 }, /* 2 */
+	{ "VisibilityStateEntry", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 0, 0 }, /* 3 */
+	{ "TouchList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 0, 3 }, /* 4 */
+	{ "TouchEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_UI_EVENT, 0, 1, NULL, NULL, 3, 7 }, /* 5 */
+	{ "Touch", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 1, NULL, NULL, 10, 12 }, /* 6 */
+	{ "ToggleEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 22, 3 }, /* 7 */
+	{ "ScreenOrientation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT_TARGET, 0, 0, NULL, NULL, 25, 5 }, /* 8 */
+	{ "SVGViewElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 30, 8 }, /* 9 */
+	{ "SVGUnitTypes", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 38, 6 }, /* 10 */
+	{ "SVGTransformList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 44, 2 }, /* 11 */
+	{ "SVGTransform", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 46, 23 }, /* 12 */
+	{ "SVGTitleElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 69, 0 }, /* 13 */
+	{ "SVGSymbolElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 69, 2 }, /* 14 */
+	{ "SVGSwitchElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 71, 0 }, /* 15 */
+	{ "SVGStringList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 71, 10 }, /* 16 */
+	{ "SVGStopElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 81, 1 }, /* 17 */
+	{ "SVGSetElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 75, 0, 0, NULL, NULL, 82, 0 }, /* 18 */
+	{ "SVGScriptElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 82, 0 }, /* 19 */
+	{ "SVGSVGElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 82, 12 }, /* 20 */
+	{ "SVGRect", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 94, 4 }, /* 21 */
+	{ "SVGRadialGradientElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 40, 0, 0, NULL, NULL, 98, 6 }, /* 22 */
+	{ "SVGPreserveAspectRatio", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 104, 30 }, /* 23 */
+	{ "SVGPolylineElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 134, 0 }, /* 24 */
+	{ "SVGPolygonElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 134, 0 }, /* 25 */
+	{ "SVGPointList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 134, 10 }, /* 26 */
+	{ "SVGPoint", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 144, 3 }, /* 27 */
+	{ "SVGPatternElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 147, 8 }, /* 28 */
+	{ "SVGPathElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 155, 0 }, /* 29 */
+	{ "SVGNumberList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 155, 10 }, /* 30 */
+	{ "SVGNumber", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 165, 1 }, /* 31 */
+	{ "SVGMetadataElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 166, 0 }, /* 32 */
+	{ "SVGMatrix", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 166, 17 }, /* 33 */
+	{ "SVGMaskElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 183, 6 }, /* 34 */
+	{ "SVGMarkerElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 189, 19 }, /* 35 */
+	{ "SVGMPathElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 208, 0 }, /* 36 */
+	{ "SVGLinearGradientElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 40, 0, 0, NULL, NULL, 208, 4 }, /* 37 */
+	{ "SVGLineElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 212, 4 }, /* 38 */
+	{ "SVGLengthList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 216, 10 }, /* 39 */
+	{ "SVGGradientElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 226, 10 }, /* 40 */
+	{ "SVGGElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 236, 0 }, /* 41 */
+	{ "SVGForeignObjectElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 236, 4 }, /* 42 */
+	{ "SVGFilterElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 240, 6 }, /* 43 */
+	{ "SVGFETurbulenceElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 246, 20 }, /* 44 */
+	{ "SVGFETileElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 266, 4 }, /* 45 */
+	{ "SVGFESpotLightElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 270, 8 }, /* 46 */
+	{ "SVGFESpecularLightingElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 278, 7 }, /* 47 */
+	{ "SVGFEPointLightElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 285, 3 }, /* 48 */
+	{ "SVGFEOffsetElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 288, 6 }, /* 49 */
+	{ "SVGFEMorphologyElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 294, 11 }, /* 50 */
+	{ "SVGFEMergeNodeElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 305, 0 }, /* 51 */
+	{ "SVGFEMergeElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 305, 4 }, /* 52 */
+	{ "SVGFEImageElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 309, 5 }, /* 53 */
+	{ "SVGFEGaussianBlurElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 314, 4 }, /* 54 */
+	{ "SVGFEFuncRElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 72, 0, 0, NULL, NULL, 318, 0 }, /* 55 */
+	{ "SVGFEFuncGElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 72, 0, 0, NULL, NULL, 318, 0 }, /* 56 */
+	{ "SVGFEFuncBElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 72, 0, 0, NULL, NULL, 318, 0 }, /* 57 */
+	{ "SVGFEFuncAElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 72, 0, 0, NULL, NULL, 318, 0 }, /* 58 */
+	{ "SVGFEFloodElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 318, 4 }, /* 59 */
+	{ "SVGFEDropShadowElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 322, 6 }, /* 60 */
+	{ "SVGFEDistantLightElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 328, 2 }, /* 61 */
+	{ "SVGFEDisplacementMapElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 330, 17 }, /* 62 */
+	{ "SVGFEDiffuseLightingElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 347, 6 }, /* 63 */
+	{ "SVGFEConvolveMatrixElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 353, 18 }, /* 64 */
+	{ "SVGFECompositeElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 371, 23 }, /* 65 */
+	{ "SVGFEComponentTransferElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 394, 4 }, /* 66 */
+	{ "SVGFEColorMatrixElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 398, 15 }, /* 67 */
+	{ "SVGFEBlendElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 413, 39 }, /* 68 */
+	{ "SVGEllipseElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 452, 4 }, /* 69 */
+	{ "SVGDescElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 456, 0 }, /* 70 */
+	{ "SVGDefsElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GRAPHICS_ELEMENT, 0, 0, NULL, NULL, 456, 0 }, /* 71 */
+	{ "SVGComponentTransferFunctionElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 456, 18 }, /* 72 */
+	{ "SVGClipPathElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 474, 1 }, /* 73 */
+	{ "SVGCircleElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_GEOMETRY_ELEMENT, 0, 0, NULL, NULL, 475, 3 }, /* 74 */
+	{ "SVGAnimationElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 478, 0 }, /* 75 */
+	{ "SVGAnimatedTransformList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 478, 2 }, /* 76 */
+	{ "SVGAnimatedRect", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 480, 2 }, /* 77 */
+	{ "SVGAnimatedPreserveAspectRatio", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 482, 2 }, /* 78 */
+	{ "SVGAnimatedNumberList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 484, 2 }, /* 79 */
+	{ "SVGAnimatedNumber", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 486, 2 }, /* 80 */
+	{ "SVGAnimatedLengthList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 488, 2 }, /* 81 */
+	{ "SVGAnimatedInteger", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 490, 2 }, /* 82 */
+	{ "SVGAnimatedEnumeration", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 492, 2 }, /* 83 */
+	{ "SVGAnimatedBoolean", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 494, 2 }, /* 84 */
+	{ "SVGAnimatedAngle", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 496, 2 }, /* 85 */
+	{ "SVGAnimateTransformElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 75, 0, 0, NULL, NULL, 498, 0 }, /* 86 */
+	{ "SVGAnimateMotionElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 75, 0, 0, NULL, NULL, 498, 0 }, /* 87 */
+	{ "SVGAnimateElement", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 75, 0, 0, NULL, NULL, 498, 0 }, /* 88 */
+	{ "SVGAngle", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 498, 16 }, /* 89 */
+	{ "PerformanceTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 514, 22 }, /* 90 */
+	{ "PerformanceServerTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 536, 4 }, /* 91 */
+	{ "PerformanceResourceTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 540, 30 }, /* 92 */
+	{ "PerformanceNavigationTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, SURFACE_PARENT_OBJECT, 92, 0, 0, NULL, NULL, 570, 15 }, /* 93 */
+	{ "PerformanceNavigation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 585, 11 }, /* 94 */
+	{ "PerformanceMeasure", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 596, 1 }, /* 95 */
+	{ "PerformanceLongTaskTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 597, 2 }, /* 96 */
+	{ "PerformanceElementTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 599, 12 }, /* 97 */
+	{ "NetworkInformation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT_TARGET, 0, 0, NULL, NULL, 611, 5 }, /* 98 */
+	{ "LayoutShiftAttribution", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 616, 4 }, /* 99 */
+	{ "LayoutShift", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 620, 5 }, /* 100 */
+	{ "InteractionContentfulPaint", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 625, 5 }, /* 101 */
+	{ "InputEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_UI_EVENT, 0, 1, NULL, "UIEvent", 630, 5 }, /* 102 */
+	{ "FileList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 635, 3 }, /* 103 */
+	{ "External", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 638, 2 }, /* 104 */
+	{ "EventCounts", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 640, 8 }, /* 105 */
+	{ "DOMStringList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 648, 4 }, /* 106 */
+	{ "DOMRectReadOnly", SURFACE_INTERFACE, SURFACE_EAGER, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, bind_dom_rect_readonly_construct, NULL, 652, 10 }, /* 107 */
+	{ "DOMQuad", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 1, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 662, 8 }, /* 108 */
+	{ "DOMPointReadOnly", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 1, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 670, 7 }, /* 109 */
+	{ "DOMPoint", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 1, SURFACE_PARENT_OBJECT, 109, 0, 0, NULL, NULL, 677, 5 }, /* 110 */
+	{ "DOMMatrixReadOnly", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 1, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 682, 45 }, /* 111 */
+	{ "DOMMatrix", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 1, SURFACE_PARENT_OBJECT, 111, 0, 0, NULL, NULL, 727, 37 }, /* 112 */
+	{ "DOMError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 1, bind_dom_error_construct, NULL, 764, 2 }, /* 113 */
+	{ "Crypto", SURFACE_INTERFACE, SURFACE_EAGER, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 766, 3 }, /* 114 */
+	{ "ContentVisibilityAutoStateChangeEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 769, 1 }, /* 115 */
+	{ "CompositionEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_UI_EVENT, 0, 1, NULL, "UIEvent", 770, 2 }, /* 116 */
+	{ "CommandEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 772, 2 }, /* 117 */
+	{ "CloseEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_EVENT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 1, NULL, "Event", 774, 3 }, /* 118 */
+	{ "CSSTransition", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 777, 1 }, /* 119 */
+	{ "CSSMarginRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 778, 2 }, /* 120 */
+	{ "CSSFontPaletteValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 780, 4 }, /* 121 */
+	{ "CSSAnimation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 784, 1 }, /* 122 */
+	{ "BeforeUnloadEvent", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_EVENT, 0, 0, NULL, NULL, 785, 1 }, /* 123 */
+	{ "BarProp", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 786, 1 }, /* 124 */
+	{ "CryptoKey", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 787, 4 }, /* 125 */
+	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 791, 4 }, /* 126 */
+	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 795, 18 }, /* 127 */
+	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 813, 7 }, /* 128 */
+	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 820, 8 }, /* 129 */
+	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 828, 11 }, /* 130 */
+	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 839, 2 }, /* 131 */
 };
 
 /* The local names of the SVG elements whose objects have an interface of the table, with its surface number. */
 #define SURFACE_SVG_TAG_COUNT 55
 static const struct surface_svg_tag surface_svg_tags[] = {
-	{ "view", 8 },
-	{ "title", 12 },
-	{ "symbol", 13 },
-	{ "switch", 14 },
-	{ "stop", 16 },
-	{ "set", 17 },
-	{ "script", 18 },
-	{ "svg", 19 },
-	{ "radialGradient", 21 },
-	{ "polyline", 23 },
-	{ "polygon", 24 },
-	{ "pattern", 27 },
-	{ "path", 28 },
-	{ "metadata", 31 },
-	{ "mask", 33 },
-	{ "marker", 34 },
-	{ "mpath", 35 },
-	{ "linearGradient", 36 },
-	{ "line", 37 },
-	{ "g", 40 },
-	{ "foreignObject", 41 },
-	{ "filter", 42 },
-	{ "feTurbulence", 43 },
-	{ "feTile", 44 },
-	{ "feSpotLight", 45 },
-	{ "feSpecularLighting", 46 },
-	{ "fePointLight", 47 },
-	{ "feOffset", 48 },
-	{ "feMorphology", 49 },
-	{ "feMergeNode", 50 },
-	{ "feMerge", 51 },
-	{ "feImage", 52 },
-	{ "feGaussianBlur", 53 },
-	{ "feFuncR", 54 },
-	{ "feFuncG", 55 },
-	{ "feFuncB", 56 },
-	{ "feFuncA", 57 },
-	{ "feFlood", 58 },
-	{ "feDropShadow", 59 },
-	{ "feDistantLight", 60 },
-	{ "feDisplacementMap", 61 },
-	{ "feDiffuseLighting", 62 },
-	{ "feConvolveMatrix", 63 },
-	{ "feComposite", 64 },
-	{ "feComponentTransfer", 65 },
-	{ "feColorMatrix", 66 },
-	{ "feBlend", 67 },
-	{ "ellipse", 68 },
-	{ "desc", 69 },
-	{ "defs", 70 },
-	{ "clipPath", 72 },
-	{ "circle", 73 },
-	{ "animateTransform", 85 },
-	{ "animateMotion", 86 },
-	{ "animate", 87 },
+	{ "view", 9 },
+	{ "title", 13 },
+	{ "symbol", 14 },
+	{ "switch", 15 },
+	{ "stop", 17 },
+	{ "set", 18 },
+	{ "script", 19 },
+	{ "svg", 20 },
+	{ "radialGradient", 22 },
+	{ "polyline", 24 },
+	{ "polygon", 25 },
+	{ "pattern", 28 },
+	{ "path", 29 },
+	{ "metadata", 32 },
+	{ "mask", 34 },
+	{ "marker", 35 },
+	{ "mpath", 36 },
+	{ "linearGradient", 37 },
+	{ "line", 38 },
+	{ "g", 41 },
+	{ "foreignObject", 42 },
+	{ "filter", 43 },
+	{ "feTurbulence", 44 },
+	{ "feTile", 45 },
+	{ "feSpotLight", 46 },
+	{ "feSpecularLighting", 47 },
+	{ "fePointLight", 48 },
+	{ "feOffset", 49 },
+	{ "feMorphology", 50 },
+	{ "feMergeNode", 51 },
+	{ "feMerge", 52 },
+	{ "feImage", 53 },
+	{ "feGaussianBlur", 54 },
+	{ "feFuncR", 55 },
+	{ "feFuncG", 56 },
+	{ "feFuncB", 57 },
+	{ "feFuncA", 58 },
+	{ "feFlood", 59 },
+	{ "feDropShadow", 60 },
+	{ "feDistantLight", 61 },
+	{ "feDisplacementMap", 62 },
+	{ "feDiffuseLighting", 63 },
+	{ "feConvolveMatrix", 64 },
+	{ "feComposite", 65 },
+	{ "feComponentTransfer", 66 },
+	{ "feColorMatrix", 67 },
+	{ "feBlend", 68 },
+	{ "ellipse", 69 },
+	{ "desc", 70 },
+	{ "defs", 71 },
+	{ "clipPath", 73 },
+	{ "circle", 74 },
+	{ "animateTransform", 86 },
+	{ "animateMotion", 87 },
+	{ "animate", 88 },
 };
 
 /*
@@ -989,7 +1324,7 @@ static const struct surface_order surface_order[] = {
 	{ "webkitRTCPeerConnection", -1 },
 	{ "webkitMediaStream", -1 },
 	{ "WebKitMutationObserver", 1 },
-	{ "WebKitCSSMatrix", -1 },
+	{ "WebKitCSSMatrix", 2 },
 	{ "FeaturePolicy", -1 },
 	{ "XPathResult", -1 },
 	{ "XPathExpression", -1 },
@@ -1028,7 +1363,7 @@ static const struct surface_order surface_order[] = {
 	{ "WebGL2RenderingContext", -1 },
 	{ "WaveShaperNode", -1 },
 	{ "VisualViewport", -1 },
-	{ "VisibilityStateEntry", 2 },
+	{ "VisibilityStateEntry", 3 },
 	{ "VirtualKeyboardGeometryChangeEvent", -1 },
 	{ "ViewTransitionTypeSet", -1 },
 	{ "ViewTransition", -1 },
@@ -1053,10 +1388,10 @@ static const struct surface_order surface_order[] = {
 	{ "TransformStreamDefaultController", -1 },
 	{ "TransformStream", -1 },
 	{ "TrackEvent", -1 },
-	{ "TouchList", 3 },
-	{ "TouchEvent", 4 },
-	{ "Touch", 5 },
-	{ "ToggleEvent", 6 },
+	{ "TouchList", 4 },
+	{ "TouchEvent", 5 },
+	{ "Touch", 6 },
+	{ "ToggleEvent", 7 },
 	{ "TimeRanges", -1 },
 	{ "TextUpdateEvent", -1 },
 	{ "TextTrackList", -1 },
@@ -1094,106 +1429,106 @@ static const struct surface_order surface_order[] = {
 	{ "SecurityPolicyViolationEvent", -1 },
 	{ "ScrollTimeline", -1 },
 	{ "ScriptProcessorNode", -1 },
-	{ "ScreenOrientation", 7 },
+	{ "ScreenOrientation", 8 },
 	{ "Screen", -1 },
 	{ "Scheduling", -1 },
 	{ "Scheduler", -1 },
-	{ "SVGViewElement", 8 },
+	{ "SVGViewElement", 9 },
 	{ "SVGUseElement", -1 },
-	{ "SVGUnitTypes", 9 },
-	{ "SVGTransformList", 10 },
-	{ "SVGTransform", 11 },
-	{ "SVGTitleElement", 12 },
+	{ "SVGUnitTypes", 10 },
+	{ "SVGTransformList", 11 },
+	{ "SVGTransform", 12 },
+	{ "SVGTitleElement", 13 },
 	{ "SVGTextPositioningElement", -1 },
 	{ "SVGTextPathElement", -1 },
 	{ "SVGTextElement", -1 },
 	{ "SVGTextContentElement", -1 },
 	{ "SVGTSpanElement", -1 },
-	{ "SVGSymbolElement", 13 },
-	{ "SVGSwitchElement", 14 },
+	{ "SVGSymbolElement", 14 },
+	{ "SVGSwitchElement", 15 },
 	{ "SVGStyleElement", -1 },
-	{ "SVGStringList", 15 },
-	{ "SVGStopElement", 16 },
-	{ "SVGSetElement", 17 },
-	{ "SVGScriptElement", 18 },
-	{ "SVGSVGElement", 19 },
+	{ "SVGStringList", 16 },
+	{ "SVGStopElement", 17 },
+	{ "SVGSetElement", 18 },
+	{ "SVGScriptElement", 19 },
+	{ "SVGSVGElement", 20 },
 	{ "SVGRectElement", -1 },
-	{ "SVGRect", 20 },
-	{ "SVGRadialGradientElement", 21 },
-	{ "SVGPreserveAspectRatio", 22 },
-	{ "SVGPolylineElement", 23 },
-	{ "SVGPolygonElement", 24 },
-	{ "SVGPointList", 25 },
-	{ "SVGPoint", 26 },
-	{ "SVGPatternElement", 27 },
-	{ "SVGPathElement", 28 },
-	{ "SVGNumberList", 29 },
-	{ "SVGNumber", 30 },
-	{ "SVGMetadataElement", 31 },
-	{ "SVGMatrix", 32 },
-	{ "SVGMaskElement", 33 },
-	{ "SVGMarkerElement", 34 },
-	{ "SVGMPathElement", 35 },
-	{ "SVGLinearGradientElement", 36 },
-	{ "SVGLineElement", 37 },
-	{ "SVGLengthList", 38 },
+	{ "SVGRect", 21 },
+	{ "SVGRadialGradientElement", 22 },
+	{ "SVGPreserveAspectRatio", 23 },
+	{ "SVGPolylineElement", 24 },
+	{ "SVGPolygonElement", 25 },
+	{ "SVGPointList", 26 },
+	{ "SVGPoint", 27 },
+	{ "SVGPatternElement", 28 },
+	{ "SVGPathElement", 29 },
+	{ "SVGNumberList", 30 },
+	{ "SVGNumber", 31 },
+	{ "SVGMetadataElement", 32 },
+	{ "SVGMatrix", 33 },
+	{ "SVGMaskElement", 34 },
+	{ "SVGMarkerElement", 35 },
+	{ "SVGMPathElement", 36 },
+	{ "SVGLinearGradientElement", 37 },
+	{ "SVGLineElement", 38 },
+	{ "SVGLengthList", 39 },
 	{ "SVGLength", -1 },
 	{ "SVGImageElement", -1 },
 	{ "SVGGraphicsElement", -1 },
-	{ "SVGGradientElement", 39 },
+	{ "SVGGradientElement", 40 },
 	{ "SVGGeometryElement", -1 },
-	{ "SVGGElement", 40 },
-	{ "SVGForeignObjectElement", 41 },
-	{ "SVGFilterElement", 42 },
-	{ "SVGFETurbulenceElement", 43 },
-	{ "SVGFETileElement", 44 },
-	{ "SVGFESpotLightElement", 45 },
-	{ "SVGFESpecularLightingElement", 46 },
-	{ "SVGFEPointLightElement", 47 },
-	{ "SVGFEOffsetElement", 48 },
-	{ "SVGFEMorphologyElement", 49 },
-	{ "SVGFEMergeNodeElement", 50 },
-	{ "SVGFEMergeElement", 51 },
-	{ "SVGFEImageElement", 52 },
-	{ "SVGFEGaussianBlurElement", 53 },
-	{ "SVGFEFuncRElement", 54 },
-	{ "SVGFEFuncGElement", 55 },
-	{ "SVGFEFuncBElement", 56 },
-	{ "SVGFEFuncAElement", 57 },
-	{ "SVGFEFloodElement", 58 },
-	{ "SVGFEDropShadowElement", 59 },
-	{ "SVGFEDistantLightElement", 60 },
-	{ "SVGFEDisplacementMapElement", 61 },
-	{ "SVGFEDiffuseLightingElement", 62 },
-	{ "SVGFEConvolveMatrixElement", 63 },
-	{ "SVGFECompositeElement", 64 },
-	{ "SVGFEComponentTransferElement", 65 },
-	{ "SVGFEColorMatrixElement", 66 },
-	{ "SVGFEBlendElement", 67 },
-	{ "SVGEllipseElement", 68 },
+	{ "SVGGElement", 41 },
+	{ "SVGForeignObjectElement", 42 },
+	{ "SVGFilterElement", 43 },
+	{ "SVGFETurbulenceElement", 44 },
+	{ "SVGFETileElement", 45 },
+	{ "SVGFESpotLightElement", 46 },
+	{ "SVGFESpecularLightingElement", 47 },
+	{ "SVGFEPointLightElement", 48 },
+	{ "SVGFEOffsetElement", 49 },
+	{ "SVGFEMorphologyElement", 50 },
+	{ "SVGFEMergeNodeElement", 51 },
+	{ "SVGFEMergeElement", 52 },
+	{ "SVGFEImageElement", 53 },
+	{ "SVGFEGaussianBlurElement", 54 },
+	{ "SVGFEFuncRElement", 55 },
+	{ "SVGFEFuncGElement", 56 },
+	{ "SVGFEFuncBElement", 57 },
+	{ "SVGFEFuncAElement", 58 },
+	{ "SVGFEFloodElement", 59 },
+	{ "SVGFEDropShadowElement", 60 },
+	{ "SVGFEDistantLightElement", 61 },
+	{ "SVGFEDisplacementMapElement", 62 },
+	{ "SVGFEDiffuseLightingElement", 63 },
+	{ "SVGFEConvolveMatrixElement", 64 },
+	{ "SVGFECompositeElement", 65 },
+	{ "SVGFEComponentTransferElement", 66 },
+	{ "SVGFEColorMatrixElement", 67 },
+	{ "SVGFEBlendElement", 68 },
+	{ "SVGEllipseElement", 69 },
 	{ "SVGElement", -1 },
-	{ "SVGDescElement", 69 },
-	{ "SVGDefsElement", 70 },
-	{ "SVGComponentTransferFunctionElement", 71 },
-	{ "SVGClipPathElement", 72 },
-	{ "SVGCircleElement", 73 },
-	{ "SVGAnimationElement", 74 },
-	{ "SVGAnimatedTransformList", 75 },
+	{ "SVGDescElement", 70 },
+	{ "SVGDefsElement", 71 },
+	{ "SVGComponentTransferFunctionElement", 72 },
+	{ "SVGClipPathElement", 73 },
+	{ "SVGCircleElement", 74 },
+	{ "SVGAnimationElement", 75 },
+	{ "SVGAnimatedTransformList", 76 },
 	{ "SVGAnimatedString", -1 },
-	{ "SVGAnimatedRect", 76 },
-	{ "SVGAnimatedPreserveAspectRatio", 77 },
-	{ "SVGAnimatedNumberList", 78 },
-	{ "SVGAnimatedNumber", 79 },
-	{ "SVGAnimatedLengthList", 80 },
+	{ "SVGAnimatedRect", 77 },
+	{ "SVGAnimatedPreserveAspectRatio", 78 },
+	{ "SVGAnimatedNumberList", 79 },
+	{ "SVGAnimatedNumber", 80 },
+	{ "SVGAnimatedLengthList", 81 },
 	{ "SVGAnimatedLength", -1 },
-	{ "SVGAnimatedInteger", 81 },
-	{ "SVGAnimatedEnumeration", 82 },
-	{ "SVGAnimatedBoolean", 83 },
-	{ "SVGAnimatedAngle", 84 },
-	{ "SVGAnimateTransformElement", 85 },
-	{ "SVGAnimateMotionElement", 86 },
-	{ "SVGAnimateElement", 87 },
-	{ "SVGAngle", 88 },
+	{ "SVGAnimatedInteger", 82 },
+	{ "SVGAnimatedEnumeration", 83 },
+	{ "SVGAnimatedBoolean", 84 },
+	{ "SVGAnimatedAngle", 85 },
+	{ "SVGAnimateTransformElement", 86 },
+	{ "SVGAnimateMotionElement", 87 },
+	{ "SVGAnimateElement", 88 },
+	{ "SVGAngle", 89 },
 	{ "SVGAElement", -1 },
 	{ "Response", -1 },
 	{ "ResizeObserverSize", -1 },
@@ -1245,21 +1580,21 @@ static const struct surface_order surface_order[] = {
 	{ "PermissionStatus", -1 },
 	{ "PeriodicWave", -1 },
 	{ "PerformanceTimingConfidence", -1 },
-	{ "PerformanceTiming", 89 },
+	{ "PerformanceTiming", 90 },
 	{ "PerformanceSoftNavigation", -1 },
-	{ "PerformanceServerTiming", 90 },
-	{ "PerformanceResourceTiming", 91 },
+	{ "PerformanceServerTiming", 91 },
+	{ "PerformanceResourceTiming", 92 },
 	{ "PerformancePaintTiming", -1 },
 	{ "PerformanceObserverEntryList", -1 },
 	{ "PerformanceObserver", -1 },
-	{ "PerformanceNavigationTiming", 92 },
-	{ "PerformanceNavigation", 93 },
-	{ "PerformanceMeasure", 94 },
+	{ "PerformanceNavigationTiming", 93 },
+	{ "PerformanceNavigation", 94 },
+	{ "PerformanceMeasure", 95 },
 	{ "PerformanceMark", -1 },
-	{ "PerformanceLongTaskTiming", 95 },
+	{ "PerformanceLongTaskTiming", 96 },
 	{ "PerformanceEventTiming", -1 },
 	{ "PerformanceEntry", -1 },
-	{ "PerformanceElementTiming", 96 },
+	{ "PerformanceElementTiming", 97 },
 	{ "Performance", -1 },
 	{ "Path2D", -1 },
 	{ "PannerNode", -1 },
@@ -1276,7 +1611,7 @@ static const struct surface_order surface_order[] = {
 	{ "NodeIterator", -1 },
 	{ "NodeFilter", -1 },
 	{ "Node", -1 },
-	{ "NetworkInformation", 97 },
+	{ "NetworkInformation", 98 },
 	{ "NavigatorUAData", -1 },
 	{ "Navigator", -1 },
 	{ "NavigationTransition", -1 },
@@ -1318,16 +1653,16 @@ static const struct surface_order surface_order[] = {
 	{ "MediaCapabilities", -1 },
 	{ "MathMLElement", -1 },
 	{ "Location", -1 },
-	{ "LayoutShiftAttribution", 98 },
-	{ "LayoutShift", 99 },
+	{ "LayoutShiftAttribution", 99 },
+	{ "LayoutShift", 100 },
 	{ "LargestContentfulPaint", -1 },
 	{ "KeyframeEffect", -1 },
 	{ "KeyboardEvent", -1 },
 	{ "IntersectionObserverEntry", -1 },
 	{ "IntersectionObserver", -1 },
 	{ "InterestEvent", -1 },
-	{ "InteractionContentfulPaint", 100 },
-	{ "InputEvent", 101 },
+	{ "InteractionContentfulPaint", 101 },
+	{ "InputEvent", 102 },
 	{ "InputDeviceInfo", -1 },
 	{ "InputDeviceCapabilities", -1 },
 	{ "Ink", -1 },
@@ -1446,12 +1781,12 @@ static const struct surface_order surface_order[] = {
 	{ "FontFace", -1 },
 	{ "FocusEvent", -1 },
 	{ "FileReader", -1 },
-	{ "FileList", 102 },
+	{ "FileList", 103 },
 	{ "File", -1 },
-	{ "External", 103 },
+	{ "External", 104 },
 	{ "EventTarget", -1 },
 	{ "EventSource", -1 },
-	{ "EventCounts", 104 },
+	{ "EventCounts", 105 },
 	{ "Event", -1 },
 	{ "ErrorEvent", -1 },
 	{ "EncodedVideoChunk", -1 },
@@ -1473,33 +1808,33 @@ static const struct surface_order surface_order[] = {
 	{ "DataTransfer", -1 },
 	{ "DOMTokenList", -1 },
 	{ "DOMStringMap", -1 },
-	{ "DOMStringList", 105 },
-	{ "DOMRectReadOnly", 106 },
+	{ "DOMStringList", 106 },
+	{ "DOMRectReadOnly", 107 },
 	{ "DOMRectList", -1 },
 	{ "DOMRect", -1 },
-	{ "DOMQuad", -1 },
-	{ "DOMPointReadOnly", -1 },
-	{ "DOMPoint", -1 },
+	{ "DOMQuad", 108 },
+	{ "DOMPointReadOnly", 109 },
+	{ "DOMPoint", 110 },
 	{ "DOMParser", -1 },
-	{ "DOMMatrixReadOnly", -1 },
-	{ "DOMMatrix", -1 },
+	{ "DOMMatrixReadOnly", 111 },
+	{ "DOMMatrix", 112 },
 	{ "DOMImplementation", -1 },
 	{ "DOMException", -1 },
-	{ "DOMError", 107 },
+	{ "DOMError", 113 },
 	{ "CustomStateSet", -1 },
 	{ "CustomEvent", -1 },
 	{ "CustomElementRegistry", -1 },
-	{ "Crypto", 108 },
+	{ "Crypto", 114 },
 	{ "CountQueuingStrategy", -1 },
 	{ "ConvolverNode", -1 },
-	{ "ContentVisibilityAutoStateChangeEvent", 109 },
+	{ "ContentVisibilityAutoStateChangeEvent", 115 },
 	{ "ConstantSourceNode", -1 },
 	{ "CompressionStream", -1 },
-	{ "CompositionEvent", 110 },
+	{ "CompositionEvent", 116 },
 	{ "Comment", -1 },
-	{ "CommandEvent", 111 },
+	{ "CommandEvent", 117 },
 	{ "CloseWatcher", -1 },
-	{ "CloseEvent", 112 },
+	{ "CloseEvent", 118 },
 	{ "ClipboardEvent", -1 },
 	{ "CharacterData", -1 },
 	{ "CharacterBoundsUpdateEvent", -1 },
@@ -1515,7 +1850,7 @@ static const struct surface_order surface_order[] = {
 	{ "CSSUnparsedValue", -1 },
 	{ "CSSUnitValue", -1 },
 	{ "CSSTranslate", -1 },
-	{ "CSSTransition", 113 },
+	{ "CSSTransition", 119 },
 	{ "CSSTransformValue", -1 },
 	{ "CSSTransformComponent", -1 },
 	{ "CSSSupportsRule", -1 },
@@ -1552,7 +1887,7 @@ static const struct surface_order surface_order[] = {
 	{ "CSSMathMax", -1 },
 	{ "CSSMathInvert", -1 },
 	{ "CSSMathClamp", -1 },
-	{ "CSSMarginRule", 114 },
+	{ "CSSMarginRule", 120 },
 	{ "CSSLayerStatementRule", -1 },
 	{ "CSSLayerBlockRule", -1 },
 	{ "CSSKeywordValue", -1 },
@@ -1561,12 +1896,12 @@ static const struct surface_order surface_order[] = {
 	{ "CSSImportRule", -1 },
 	{ "CSSImageValue", -1 },
 	{ "CSSGroupingRule", -1 },
-	{ "CSSFontPaletteValuesRule", 115 },
+	{ "CSSFontPaletteValuesRule", 121 },
 	{ "CSSFontFaceRule", -1 },
 	{ "CSSCounterStyleRule", -1 },
 	{ "CSSContainerRule", -1 },
 	{ "CSSConditionRule", -1 },
-	{ "CSSAnimation", 116 },
+	{ "CSSAnimation", 122 },
 	{ "CSS", -1 },
 	{ "CSPViolationReportBody", -1 },
 	{ "CDATASection", -1 },
@@ -1576,10 +1911,10 @@ static const struct surface_order surface_order[] = {
 	{ "BlobEvent", -1 },
 	{ "Blob", -1 },
 	{ "BiquadFilterNode", -1 },
-	{ "BeforeUnloadEvent", 117 },
+	{ "BeforeUnloadEvent", 123 },
 	{ "BeforeInstallPromptEvent", -1 },
 	{ "BaseAudioContext", -1 },
-	{ "BarProp", 118 },
+	{ "BarProp", 124 },
 	{ "AudioWorkletNode", -1 },
 	{ "AudioSinkInfo", -1 },
 	{ "AudioScheduledSourceNode", -1 },
@@ -1838,7 +2173,7 @@ static const struct surface_order surface_order[] = {
 	{ "CreateMonitor", -1 },
 	{ "Credential", -1 },
 	{ "CredentialsContainer", -1 },
-	{ "CryptoKey", 119 },
+	{ "CryptoKey", 125 },
 	{ "DeviceMotionEvent", -1 },
 	{ "DeviceMotionEventAcceleration", -1 },
 	{ "DeviceMotionEventRotationRate", -1 },
@@ -1920,8 +2255,8 @@ static const struct surface_order surface_order[] = {
 	{ "Sensor", -1 },
 	{ "SensorErrorEvent", -1 },
 	{ "ServiceWorkerRegistration", -1 },
-	{ "StorageManager", 120 },
-	{ "SubtleCrypto", 121 },
+	{ "StorageManager", 126 },
+	{ "SubtleCrypto", 127 },
 	{ "VideoDecoder", -1 },
 	{ "VideoEncoder", -1 },
 	{ "VirtualKeyboard", -1 },
@@ -2079,7 +2414,7 @@ static const struct surface_order surface_order[] = {
 	{ "BackgroundFetchManager", -1 },
 	{ "BackgroundFetchRecord", -1 },
 	{ "BackgroundFetchRegistration", -1 },
-	{ "CSSFontFeatureValuesRule", 122 },
+	{ "CSSFontFeatureValuesRule", 128 },
 	{ "CSSFunctionDeclarations", -1 },
 	{ "CSSFunctionDescriptors", -1 },
 	{ "CSSFunctionRule", -1 },
@@ -2104,15 +2439,15 @@ static const struct surface_order surface_order[] = {
 	{ "Notification", -1 },
 	{ "Origin", -1 },
 	{ "PageSwapEvent", -1 },
-	{ "PerformanceLongAnimationFrameTiming", 123 },
-	{ "PerformanceScriptTiming", 124 },
+	{ "PerformanceLongAnimationFrameTiming", 129 },
+	{ "PerformanceScriptTiming", 130 },
 	{ "RTCDataChannel", -1 },
 	{ "PeriodicSyncManager", -1 },
 	{ "Profiler", -1 },
 	{ "PushManager", -1 },
 	{ "PushSubscription", -1 },
 	{ "PushSubscriptionOptions", -1 },
-	{ "QuotaExceededError", 125 },
+	{ "QuotaExceededError", 131 },
 	{ "RTCRtpScriptTransform", -1 },
 	{ "RemotePlayback", -1 },
 	{ "RestrictionTarget", -1 },

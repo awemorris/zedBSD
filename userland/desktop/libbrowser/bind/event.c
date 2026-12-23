@@ -540,8 +540,14 @@ bind_dispatch(
 	vm_value event_value,
 	int *canceled)
 {
+	const struct bind_event *event;
 	void *unit;
 	int status;
+
+	/* performance.eventCounts counts what the browser fires. */
+	event = bind_event_of(event_value);
+	if (event != NULL && event->trusted)
+		bind_performance_count_event(window, event->type);
 
 	/* The dispatch is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);

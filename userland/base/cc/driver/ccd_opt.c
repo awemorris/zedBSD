@@ -67,6 +67,7 @@ enum flag_action {
 	FLAG_NO_SYSTEM_PREDEFINES,
 	FLAG_KEEP_COMMENTS,
 	FLAG_KEEP_ALL_COMMENTS,
+	FLAG_TRADITIONAL,
 	FLAG_EXPORT_DYNAMIC,
 	FLAG_OPENMP,
 	FLAG_NO_OPENMP,
@@ -241,6 +242,25 @@ static const char *const arm64_cpus[] = {
 };
 
 /*
+ * The words that turn off the x86 vector units that the code never uses.
+ *
+ * Values referenced: the x86 options of the GCC and Clang manuals (the
+ * MMX, 3DNow!, SSE and AVX families).  The names are whole words, so that a
+ * misspelt one is refused.
+ */
+static const char *const x86_unused_off[] = {
+	"-mno-mmx", "-mno-3dnow", "-mno-3dnowa",
+	"-mno-sse3", "-mno-ssse3", "-mno-sse4", "-mno-sse4.1", "-mno-sse4.2", "-mno-sse4a",
+	"-mno-avx", "-mno-avx2",
+	"-mno-avx512f", "-mno-avx512cd", "-mno-avx512bw", "-mno-avx512dq", "-mno-avx512vl",
+	"-mno-avx512er", "-mno-avx512pf", "-mno-avx512ifma", "-mno-avx512vbmi", "-mno-avx512vbmi2",
+	"-mno-avx512vnni", "-mno-avx512bitalg", "-mno-avx512vpopcntdq", "-mno-avx512vp2intersect",
+	"-mno-avx512bf16", "-mno-avx512fp16", "-mno-avx5124fmaps", "-mno-avx5124vnniw",
+	"-mno-avxvnni", "-mno-avxvnniint8", "-mno-avxvnniint16", "-mno-avxifma", "-mno-avxneconvert",
+	"-mno-avx10.1", "-mno-avx10.1-256", "-mno-avx10.1-512"
+};
+
+/*
  * The CPU names a riscv64 -mcpu= value may be.
  *
  * Values referenced: the SiFive U-series 54 and 74 and the P550 core
@@ -314,6 +334,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 	{ "-C", FLAG_KEEP_COMMENTS },
 	{ "-CC", FLAG_KEEP_ALL_COMMENTS },
+	{ "-traditional", FLAG_TRADITIONAL },
+	{ "-traditional-cpp", FLAG_TRADITIONAL },
 	{ "-rdynamic", FLAG_EXPORT_DYNAMIC },
 	{ "-fopenmp", FLAG_OPENMP },
 	{ "-fno-openmp", FLAG_NO_OPENMP },
@@ -979,6 +1001,8 @@ apply_preprocessor_list(
 		{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 		{ "-C", FLAG_KEEP_COMMENTS },
 		{ "-CC", FLAG_KEEP_ALL_COMMENTS },
+		{ "-traditional", FLAG_TRADITIONAL },
+		{ "-traditional-cpp", FLAG_TRADITIONAL },
 		{ "-v", FLAG_SHOW_INCLUDE_DIRS }
 	};
 	struct zc_vec words;
@@ -1742,6 +1766,9 @@ apply_flag(
 	case FLAG_KEEP_ALL_COMMENTS:
 		options->keep_comments = 2;
 		break;
+	case FLAG_TRADITIONAL:
+		options->traditional = 1;
+		break;
 	case FLAG_EXPORT_DYNAMIC:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, "--export-dynamic", CCD_LANG_BY_SUFFIX);
 		break;
@@ -2276,8 +2303,8 @@ apply_lp64_word(
 	static const char *const x86_64_no_vector[] = {
 		"-mno-sse", "-mno-sse2"
 	};
-	static const char *const x86_64_unused_off[] = {
-		"-mno-mmx", "-mno-3dnow", "-mno-sse3", "-mno-ssse3", "-mno-sse4", "-mno-avx"
+	static const char *const x86_64_present[] = {
+		"-msse", "-mmmx", "-mfxsr", "-mfpmath=sse"
 	};
 	static const char *const x86_64_models[] = {
 		"-mcmodel=small", "-mcmodel=kernel"
@@ -2291,7 +2318,6 @@ apply_lp64_word(
 	const char *const *models;
 	const char *model_names;
 	size_t model_count;
-	size_t index;
 	int found;
 	int matched;
 	int different;
@@ -2310,17 +2336,15 @@ apply_lp64_word(
 		return 0;
 	}
 
-	/* -msse changes nothing: the code needs SSE2 too, which -msse does not turn back on after -mno-sse2. */
-	different = strcmp(word, "-msse");
-	if (different == 0 && target->arch == ZC_ARCH_X86_64)
+	/* The words for what every x86_64 has besides change nothing: the floating point is SSE's already, and -msse does not turn SSE2 back on after -mno-sse2. */
+	found = name_in_list(word, x86_64_present, ZC_COUNTOF(x86_64_present));
+	if (found != 0 && target->arch == ZC_ARCH_X86_64)
 		return 0;
 
-	/* Turning off x86_64 units that the code never uses changes nothing (-mno-sse4 covers -mno-sse4.1 and -mno-sse4.2, -mno-avx every AVX word). */
-	for (index = 0; index < ZC_COUNTOF(x86_64_unused_off) && target->arch == ZC_ARCH_X86_64; index++) {
-		matched = has_prefix(word, x86_64_unused_off[index]);
-		if (matched != 0)
-			return 0;
-	}
+	/* Turning off x86_64 units that the code never uses changes nothing. */
+	found = name_in_list(word, x86_unused_off, ZC_COUNTOF(x86_unused_off));
+	if (found != 0 && target->arch == ZC_ARCH_X86_64)
+		return 0;
 
 	/* The CPU selection of these targets is checked by check_cpu_options; -mtune= takes any value. */
 	matched = has_prefix(word, "-march=");
@@ -2439,8 +2463,8 @@ apply_i386_word(
 	static const char *const refused_sse[] = {
 		"-msse", "-mmmx", "-m3dnow", "-mavx"
 	};
-	static const char *const accepted_off[] = {
-		"-mno-sse", "-mno-mmx", "-mno-3dnow", "-mno-avx"
+	static const char *const sse_off[] = {
+		"-mno-sse", "-mno-sse2"
 	};
 	const char *value;
 	unsigned level;
@@ -2537,12 +2561,15 @@ apply_i386_word(
 		return -1;
 	}
 
-	/* Turning the vector units off changes nothing here; turning them on is refused. */
-	for (index = 0; index < ZC_COUNTOF(accepted_off); index++) {
-		matched = has_prefix(word, accepted_off[index]);
-		if (matched != 0)
-			return 0;
-	}
+	/* Turning the vector units off changes nothing here. */
+	found = name_in_list(word, sse_off, ZC_COUNTOF(sse_off));
+	if (found != 0)
+		return 0;
+	found = name_in_list(word, x86_unused_off, ZC_COUNTOF(x86_unused_off));
+	if (found != 0)
+		return 0;
+
+	/* Turning them on is refused. */
 	for (index = 0; index < ZC_COUNTOF(refused_sse); index++) {
 		matched = has_prefix(word, refused_sse[index]);
 		if (matched != 0) {
