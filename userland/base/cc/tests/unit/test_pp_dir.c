@@ -572,6 +572,10 @@ tree_setup(void)
 	tree_write("std/chain.h", "CD\n#include_next <chain.h>\n");
 	tree_write("after/chain.h", "CA\n");
 	tree_write("inc2/last.h", "LAST\n#include_next <last.h>\n");
+
+	/* The files of the tests of a macro's name and its '(' in two files. */
+	tree_write("paren.h", "(1, 2)\n");
+	tree_write("tailname.h", "T\nf\n");
 }
 
 /*
@@ -2160,6 +2164,59 @@ test_directive_inside_args(void)
 	expect_text(&result, "1 + 2 5", 0, 0);
 }
 
+/* Checks that a macro's name and its '(' in different files make no invocation. */
+static void
+test_paren_in_other_file(void)
+{
+	static const char *const options[] = { "-Df(a,b)=a+b" };
+	struct run_config config;
+	struct run_result result;
+	char main_here[PATH_MAX_TEST];
+
+	tree_path(main_here, sizeof(main_here), "main.c");
+
+	/* The '(' at the start of an included file does not follow the name before the #include line (C99 5.1.1.2 paragraph 1, phase 4). */
+	run_config_init(&config, "f\n#include \"paren.h\"\nend\n");
+	config.name = main_here;
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "f ( 1 , 2 ) end", 0, 0);
+
+	/* A name at the end of an included file is not followed by the '(' of the file that included it. */
+	run_config_init(&config, "#include \"tailname.h\"\n(1, 2)\n");
+	config.name = main_here;
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "T f ( 1 , 2 )", 0, 0);
+
+	/* An #include line of a guarded file read before ends the search too, so that the result does not depend on the guard. */
+	run_config_init(&config, "#include \"guard.h\"\nf\n#include \"guard.h\"\n(1, 2)\n");
+	config.name = main_here;
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "GUARD f ( 1 , 2 )", 0, 0);
+
+	/* A #pragma line before the #include line keeps its place between the name and the '('. */
+	run_config_init(&config, "f\n#pragma x\n#include \"paren.h\"\n");
+	config.name = main_here;
+	config.options = options;
+	config.option_count = 1;
+	config.keep_pragmas = 1;
+	run_text(&config, &result);
+	expect_text(&result, "f #pragma x ( 1 , 2 )", 0, 0);
+
+	/* An invocation written after the #include line in one file is still replaced. */
+	run_config_init(&config, "#include \"paren.h\"\nf\n(3, 4)\n");
+	config.name = main_here;
+	config.options = options;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "( 1 , 2 ) 3 + 4", 0, 0);
+}
+
 /* Checks pragma order after lookahead. */
 static void
 test_pragma_order_after_lookahead(void)
@@ -2522,6 +2579,7 @@ main(void)
 	test_preprocessed_mode();
 	test_predefines();
 	test_directive_inside_args();
+	test_paren_in_other_file();
 	test_pragma_order_after_lookahead();
 	test_ldbl_predefines();
 	test_new_target_predefines();
