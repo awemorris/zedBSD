@@ -136,7 +136,6 @@ static int form_compose_over(struct page *page, struct dom_element *element);
 static void form_compose_clear(struct page *page, struct dom_element *element);
 static int form_commit(struct page *page, struct dom_element *element, const char *text, uint32_t before, uint32_t after);
 static int form_remove_around(struct page *page, struct dom_element *element, uint32_t before, uint32_t after, int composing);
-static int form_text_units(const char *text, int lines, struct wb_units *units);
 static int form_compose_finish(struct page *page, struct dom_element *element);
 static int form_edit(struct page *page, struct dom_element *element, int edit);
 static int form_before(struct page *page, struct dom_element *element, const char *input_type, const struct wb_units *data, int composing, int *canceled);
@@ -1144,6 +1143,41 @@ page_compose_settle(
 	return 0;
 }
 
+/* Gives UTF-8 text as UTF-16 into units, which it initializes (the caller releases it on either outcome); without its line breaks unless lines says so. */
+int
+page_text_units(
+	const char *text,
+	int lines,
+	struct wb_units *units)
+{
+	size_t length;
+	size_t index;
+	size_t kept;
+	int error;
+
+	/* The text. */
+	wb_units_init(units);
+	length = strlen(text);
+	error = wb_utf8_to_units((const unsigned char *)text, length, units);
+	if (error != 0)
+		return error;
+	if (lines)
+		return 0;
+
+	/* Without its line breaks. */
+	kept = 0;
+	for (index = 0; index < units->length; index++) {
+		if (units->data[index] == 0x0aU || units->data[index] == 0x0dU)
+			continue;
+		units->data[kept] = units->data[index];
+		kept++;
+	}
+	units->length = kept;
+
+	/* Succeeded: the text is in units. */
+	return 0;
+}
+
 /* Ends what an input method was composing in a control that loses the focus. */
 void
 page_compose_end(
@@ -1297,7 +1331,7 @@ form_edit_key(
 	kind = dom_control_kind(element);
 	if (text != NULL && strcmp(key, "Enter") != 0) {
 		*handled = 1;
-		error = form_text_units(text, 1, &typed);
+		error = page_text_units(text, 1, &typed);
 		if (error == 0)
 			error = form_type(page, element, &typed, 0);
 		wb_units_release(&typed);
@@ -1356,7 +1390,7 @@ form_compose(
 	control = dom_control_of(element);
 	if (control == NULL)
 		return ENOMEM;
-	error = form_text_units(text, 0, &composed);
+	error = page_text_units(text, 0, &composed);
 	if (error != 0) {
 		wb_units_release(&composed);
 		return error;
@@ -1612,7 +1646,7 @@ form_commit(
 	}
 
 	/* The text, the last of a composition when there is one. */
-	error = form_text_units(text, 1, &committed);
+	error = page_text_units(text, 1, &committed);
 	composing = control->composing;
 	if (error == 0 && composing)
 		error = form_compose_told(page, element, &committed);
@@ -1685,41 +1719,6 @@ form_remove_around(
 		return error;
 
 	/* Succeeded: the text is out of the value. */
-	return 0;
-}
-
-/* Gives UTF-8 text as UTF-16 into units, which it initializes (the caller releases it on either outcome); without its line breaks unless lines says so. */
-static int
-form_text_units(
-	const char *text,
-	int lines,
-	struct wb_units *units)
-{
-	size_t length;
-	size_t index;
-	size_t kept;
-	int error;
-
-	/* The text. */
-	wb_units_init(units);
-	length = strlen(text);
-	error = wb_utf8_to_units((const unsigned char *)text, length, units);
-	if (error != 0)
-		return error;
-	if (lines)
-		return 0;
-
-	/* Without its line breaks. */
-	kept = 0;
-	for (index = 0; index < units->length; index++) {
-		if (units->data[index] == 0x0aU || units->data[index] == 0x0dU)
-			continue;
-		units->data[kept] = units->data[index];
-		kept++;
-	}
-	units->length = kept;
-
-	/* Succeeded: the text is in units. */
 	return 0;
 }
 

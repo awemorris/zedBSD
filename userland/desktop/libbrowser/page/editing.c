@@ -28,10 +28,8 @@
 #include <errno.h>
 #include <string.h>
 
-static struct dom_element *editing_body(const struct dom_document *document);
 static int editing_takes(struct page *page, const struct dom_element *host);
 static int editing_reachable(struct page *page, const struct dom_element *host);
-static int editing_units(const char *text, int lines, struct wb_units *units);
 static int editing_key(struct page *page, const char *type);
 static int editing_compose(struct page *page, struct dom_element *host, const struct wb_units *composed);
 static int editing_commit(struct page *page, struct dom_element *host, const struct wb_units *committed);
@@ -57,7 +55,7 @@ page_editing_host(
 	element = page_focused_element(page);
 	if (element == NULL) {
 		document = page_focused_document(page);
-		element = editing_body(document);
+		element = page_document_body(document);
 	}
 	if (element == NULL)
 		return NULL;
@@ -97,7 +95,7 @@ page_editing_compose(
 		return 0;
 
 	/* The text as UTF-16, on one line. */
-	error = editing_units(text, 0, &composed);
+	error = page_text_units(text, 0, &composed);
 	if (error != 0) {
 		wb_units_release(&composed);
 		return error;
@@ -156,7 +154,7 @@ page_editing_commit(
 		return 0;
 
 	/* The text as UTF-16, with its line breaks. */
-	error = editing_units(text, 1, &committed);
+	error = page_text_units(text, 1, &committed);
 	if (error != 0) {
 		wb_units_release(&committed);
 		return error;
@@ -303,34 +301,6 @@ page_editing_caret(
 	return 1;
 }
 
-/* Finds a document's body element (NULL when it has none). */
-static struct dom_element *
-editing_body(
-	const struct dom_document *document)
-{
-	struct dom_node *root;
-	struct dom_node *child;
-	int is_body;
-
-	/* The root element. */
-	for (root = document->node.first_child; root != NULL; root = root->next) {
-		if (root->type == DOM_ELEMENT)
-			break;
-	}
-	if (root == NULL)
-		return NULL;
-
-	/* Its body child. */
-	for (child = root->first_child; child != NULL; child = child->next) {
-		is_body = dom_element_is(child, DOM_NS_HTML, DOM_TAG_BODY);
-		if (is_body)
-			return (struct dom_element *)child;
-	}
-
-	/* No body. */
-	return NULL;
-}
-
 /* Tells whether the input method's text still goes to a host after the page's listeners ran: it is shown, editable and has the focus. */
 static int
 editing_takes(
@@ -367,41 +337,6 @@ editing_reachable(
 		return 1;
 	(void)page_frame_owner(page, host->node.document, &shown);
 	return shown;
-}
-
-/* Gives UTF-8 text as UTF-16 into units, which it initializes (the caller releases it on either outcome); without its line breaks unless lines says so. */
-static int
-editing_units(
-	const char *text,
-	int lines,
-	struct wb_units *units)
-{
-	size_t length;
-	size_t index;
-	size_t kept;
-	int error;
-
-	/* The text. */
-	wb_units_init(units);
-	length = strlen(text);
-	error = wb_utf8_to_units((const unsigned char *)text, length, units);
-	if (error != 0)
-		return error;
-	if (lines)
-		return 0;
-
-	/* Without its line breaks. */
-	kept = 0;
-	for (index = 0; index < units->length; index++) {
-		if (units->data[index] == 0x0aU || units->data[index] == 0x0dU)
-			continue;
-		units->data[kept] = units->data[index];
-		kept++;
-	}
-	units->length = kept;
-
-	/* Succeeded: the text is in units. */
-	return 0;
 }
 
 /* Tells the page of the key an input method takes (keydown or keyup of keyCode 229), at what has the keys now. */

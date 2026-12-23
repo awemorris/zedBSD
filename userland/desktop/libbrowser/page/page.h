@@ -1540,6 +1540,7 @@ void page_set_nested(struct page *page);
 struct dom_element *page_focused_host(void *context, struct dom_document *document);
 struct dom_element *page_focused_element(struct page *page);
 struct dom_document *page_focused_document(struct page *page);
+struct dom_element *page_document_body(const struct dom_document *document);
 uint32_t page_compose_session(struct page *page);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
@@ -1593,6 +1594,7 @@ void page_compose_end(struct page *page, struct dom_element *element);
 int page_compose_commit(struct page *page, struct dom_element *element);
 int page_edit_commit(struct page *page, struct dom_element *element);
 int page_compose_settle(struct page *page);
+int page_text_units(const char *text, int lines, struct wb_units *units);
 
 /* An input method in an editing host (editing.c). */
 struct dom_element *page_editing_host(struct page *page);
