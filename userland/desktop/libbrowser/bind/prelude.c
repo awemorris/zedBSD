@@ -7240,6 +7240,7 @@ prelude_focus(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *home;
 	struct dom_node *node;
 	double how;
 	int status;
@@ -7253,16 +7254,19 @@ prelude_focus(
 		return 0;
 	*result = VM_VALUE_TRUE;
 
-	/* Only an element of this window's document is asked of the page. */
+	/* Only an element of a window's document (this one's, or another's this script reaches) is asked of that window's page. */
 	node = bind_node_of(js_argument(args, count, 0));
-	if (node == NULL || node->type != DOM_ELEMENT || node->document != window->document)
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	home = node->document->view;
+	if (home == NULL || home->detached || home->document != node->document || home->host.focus == NULL)
 		return 0;
 	status = vm_to_number(realm, js_argument(args, count, 1), &how);
 	if (status != 0)
 		return status;
 
 	/* The page moves the focus and runs the events. */
-	status = window->host.focus(window->host.context, (struct dom_element *)node, (int)how);
+	status = home->host.focus(home->host.context, (struct dom_element *)node, (int)how);
 	if (status != 0)
 		return status;
 

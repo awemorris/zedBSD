@@ -4,6 +4,9 @@
 
   // Editing: the contenteditable states, and which HTML elements are editable or editing hosts (the parts after this one use them too).
   var EDIT_NS_HTML = 'http://www.w3.org/1999/xhtml';
+  // The namespace of an element of any window, which tells the interface it has (HTMLElement, SVGElement or MathMLElement) where an
+  // instanceof knows only this window's; it throws Illegal invocation for what is no element.
+  var ELEMENT_NAMESPACE = g.Element ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'namespaceURI').get) : null;
   // The state of the contenteditable attribute: 'true' (also the empty value), 'false', 'plaintext-only', or 'inherit'
   // (absent or any other value).  The keywords are matched in ASCII case-insensitively.
   function editableState(el) {
@@ -113,12 +116,12 @@
     function accessor(P, name, get, set) {
       OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, configurable: true, enumerable: true });
     }
-    // Each including interface has its own functions, which take only its own elements.
-    function install(C) {
+    // Each including interface has its own functions, which take only its own elements (those of its namespace, whichever window made them).
+    function install(C, ns) {
       var P = C && C.prototype;
       if (!P || OBJECT_HAS_OWN(P, 'focus')) return;
       function check(el) {
-        if (!(el instanceof C)) throw new TypeError('Illegal invocation');
+        if (ELEMENT_NAMESPACE(el) !== ns) throw new TypeError('Illegal invocation');
       }
       accessor(P, 'tabIndex', function () {
         var n;
@@ -177,11 +180,11 @@
       });
     }
     // HTMLElement's contentEditable (the enumerated attribute) and isContentEditable.
-    function installEditable(C) {
+    function installEditable(C, ns) {
       var P = C && C.prototype;
       if (!P || OBJECT_HAS_OWN(P, 'contentEditable')) return;
       function check(el) {
-        if (!(el instanceof C)) throw new TypeError('Illegal invocation');
+        if (ELEMENT_NAMESPACE(el) !== ns) throw new TypeError('Illegal invocation');
       }
       accessor(P, 'contentEditable', function () {
         check(this);
@@ -209,10 +212,10 @@
       return typeof v === 'string' ? v : null;
     });
     if (typeof document === 'undefined') return;
-    install(g.HTMLElement);
-    installEditable(g.HTMLElement);
-    install(g.SVGElement);
-    install(g.MathMLElement);
+    install(g.HTMLElement, NS_HTML);
+    installEditable(g.HTMLElement, NS_HTML);
+    install(g.SVGElement, NS_SVG);
+    install(g.MathMLElement, 'http://www.w3.org/1998/Math/MathML');
     // activeElement and hasFocus() are members of Document.prototype.  A document of no window (one a script made) has its body (or null)
     // as its active element and does not have the focus; the getter of body is also the check that this is a document.
     var DocumentProto = g.Document.prototype;
