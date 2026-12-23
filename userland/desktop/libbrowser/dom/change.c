@@ -179,6 +179,12 @@ change_note(
 	unsigned bits;
 	unsigned affected;
 	int connected;
+	int boxless;
+
+	/* Whether a control is valid is a state as any other to the selectors, but no box is made of it. */
+	boxless = kind == DOM_CHANGE_VALIDITY;
+	if (boxless)
+		kind = DOM_CHANGE_STATE;
 
 	/* The generation, as before. */
 	document = node->document;
@@ -457,10 +463,10 @@ change_note(
 				bits |= DOM_CHANGED_STYLE_SIBLINGS;
 		}
 
-		/* The layout bit: a state, an attribute the box is made of, or any change when no engine tells what is read. */
-		if (kind == DOM_CHANGE_STATE || document->change_scope == NULL || node->type != DOM_ELEMENT || (scope & DOM_RESTYLE_LAYOUT) != 0U)
+		/* The layout bit: a state a box is made of, an attribute the box is made of, or any change when no engine tells what is read. */
+		if ((kind == DOM_CHANGE_STATE && !boxless) || document->change_scope == NULL || node->type != DOM_ELEMENT || (scope & DOM_RESTYLE_LAYOUT) != 0U)
 			bits |= DOM_CHANGED_LAYOUT;
-		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute)) {
+		else if (!boxless && (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute))) {
 			/* An attribute of an inline svg itself that its box is not sized by: it changes the picture, or the style (which tells then whether a new layout is needed). */
 			picture = change_svg_picture(node);
 			if (kind == DOM_CHANGE_ATTRIBUTE && picture == node && ns == DOM_NS_NONE && attribute != NULL && !change_svg_sized_by(attribute) &&

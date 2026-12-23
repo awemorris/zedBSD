@@ -13,7 +13,8 @@
  * An __attribute__ list is read where a declaration allows it (among the
  * specifiers, after a declarator, after a tag keyword and after a tag's
  * closing brace) into a struct fe_attrs that the declaration then gives to a
- * symbol or to a tag.  The name of an attribute is looked up with one pair of
+ * symbol or to a tag, and where a statement starts or follows a label, which
+ * reads only fallthrough from it.  The name of an attribute is looked up with one pair of
  * leading and trailing underscores removed.  Attributes that matter are
  * packed, aligned, weak, visibility, section, used and noreturn; others that
  * only describe a function to a warning pass are read and dropped; an
@@ -65,6 +66,7 @@ enum attribute_kind {
 	ATTRIBUTE_MS_ABI,
 	ATTRIBUTE_SYSV_ABI,
 	ATTRIBUTE_REGPARM,
+	ATTRIBUTE_FALLTHROUGH,
 	ATTRIBUTE_IGNORED,
 	ATTRIBUTE_UNSUPPORTED
 };
@@ -128,7 +130,7 @@ static const struct attribute_entry attribute_table[] = {
 	{ "error", ATTRIBUTE_IGNORED },
 	{ "noclone", ATTRIBUTE_IGNORED },
 	{ "no_stack_protector", ATTRIBUTE_IGNORED },
-	{ "fallthrough", ATTRIBUTE_IGNORED },
+	{ "fallthrough", ATTRIBUTE_FALLTHROUGH },
 	{ "alias", ATTRIBUTE_ALIAS },
 	{ "constructor", ATTRIBUTE_CONSTRUCTOR },
 	{ "destructor", ATTRIBUTE_DESTRUCTOR },
@@ -1662,6 +1664,12 @@ fe_builtin_parse_named_attribute(
 		attrs->destructor = 1;
 		apply_priority(ctx, &loc, name, &attrs->has_destructor_priority, &attrs->destructor_priority);
 		break;
+
+	case ATTRIBUTE_FALLTHROUGH:
+		/* Only a statement made of attributes reads this; anywhere else it has no effect. */
+		attrs->fallthrough = 1;
+		skip_attribute_arguments(ctx);
+		return 0;
 
 	case ATTRIBUTE_IGNORED:
 		skip_attribute_arguments(ctx);

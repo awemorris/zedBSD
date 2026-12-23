@@ -852,8 +852,7 @@ dom_element_read_write(
 		/* The types that read as text here but are not typed into. */
 		attribute = dom_attribute_ascii(element, "type");
 		if (element->tag == DOM_TAG_INPUT && attribute != NULL) {
-			if (form_equal_folded(attribute, "file") || form_equal_folded(attribute, "range") ||
-			    form_equal_folded(attribute, "color"))
+			if (form_equal_folded(attribute, "file") || form_equal_folded(attribute, "color"))
 				return 0;
 		}
 
@@ -936,6 +935,7 @@ form_reset_control(
 	control = element->control;
 	if (control != NULL) {
 		control->dirty = 0;
+		control->user_edited = 0;
 		wb_units_clear(&control->value);
 		control->checked_dirty = 0;
 		if (control->preedit.length != 0)
