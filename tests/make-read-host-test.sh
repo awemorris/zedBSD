@@ -986,6 +986,30 @@ $(info $(value O))
 $(info [y])
 all: ; @:
 EOF
+# Among the names of unexport private is one too, also before define.
+check "define: with private, among the names of unexport" "[] []" \
+    private=1 define=2 <<'EOF'
+unexport private define
+all: ; @echo "[$$private] [$$define]"
+EOF
+# After unexport it is the name of a variable, there as anywhere else.
+check "define: after unexport" "unexport define
+[y]" <<'EOF'
+unexport define
+ifeq (a,b)
+unexport define
+export unexport define A
+override define B
+unexport define
+endef
+endif
+define O
+unexport define
+endef
+$(info $(value O))
+$(info [y])
+all: ; @:
+EOF
 
 # $(file) writes, appends and reads a file.  nl is one newline.
 check "file: write and read back" "[one]

@@ -77,6 +77,9 @@
 #define PATTERN_MATCHED 1U
 #define PATTERN_USED 2U
 
+/* The characters that make a pattern one fnmatch must compare, not a plain name. */
+#define PATTERN_SPECIALS "*?[\\"
+
 /*
  * The modes of operation, as bits, so that the table of what each option
  * may be used with can name several of them at once.
@@ -166,6 +169,17 @@ struct copy_source {
 	char *source;
 	int through_link;
 	struct copy_source *next;
+};
+
+/*
+ * A pattern operand with no special character, which selects only the name
+ * that is the same bytes, and so can be looked up instead of compared one by
+ * one.  One stands for one operand; the table of them lives while an archive
+ * is read, and points at the operand's own text, which outlives the table.
+ */
+struct literal_pattern {
+	const char *name;
+	int index;
 };
 
 /*
@@ -392,6 +406,23 @@ static int select_first_only;
 static unsigned char *pattern_marks;
 
 /*
+ * The pattern operands with no special character, sorted by name and then by
+ * the order they were given, so that the names equal to a part of a member's
+ * name are found by a binary search.  Built with pattern_marks for the archive
+ * being read; NULL the rest of the time.
+ */
+static struct literal_pattern *literal_patterns;
+static int literal_count;
+
+/*
+ * The indexes of the operands that hold a special character, which are compared
+ * with each member by fnmatch.  A name that holds one, as [id] may, is compared
+ * with every member too.  It lives as long as literal_patterns.
+ */
+static int *special_patterns;
+static int special_count;
+
+/*
  * Whether the user has been told that names lose what is up to their last ..
  * part.  Set by the first name that does, so that it is said once in a run.
  */
@@ -456,8 +487,14 @@ static int is_own_ancestor(const struct tree_ancestor *ancestors, const struct s
 static char *interactive_name(const char *name);
 static int path_exists(const char *path);
 static int member_is_newer(const char *name, uint64_t modification);
-static int select_member(char *name, char **patterns, int pattern_count);
-static void note_matches(char *name, char **patterns, int pattern_count);
+static int index_patterns(char **patterns, int pattern_count);
+static int compare_literals(const void *first, const void *second);
+static int find_literal(const char *name);
+static size_t without_slashes(const char *name, size_t length);
+static size_t part_above(const char *name, size_t length);
+static int select_member(char *name, char **patterns, int pattern_count, int found);
+static int note_matches(char *name, char **patterns);
+static int mark_literals(char *name);
 static int load_archived_times(void);
 static int load_cpio_times(void);
 static int archive_format_differs(FILE *file, int want_cpio);
@@ -3325,6 +3362,7 @@ read_archive(
 	size_t length;
 	int result;
 	int index;
+	int error;
 
 	/* The umask applies to the mode bits of a member that does not keep them. */
 	creation_mask = umask(0);
@@ -3343,6 +3381,14 @@ read_archive(
 		length = strlen(patterns[index]);
 		while (length > 1U && patterns[index][length - 1U] == '/')
 			patterns[index][--length] = '\0';
+	}
+
+	/* Sorts out the patterns that can be looked up from those that must be matched. */
+	error = index_patterns(patterns, pattern_count);
+	if (error != 0) {
+		free(pattern_marks);
+		pattern_marks = NULL;
+		return -1;
 	}
 
 	/*
@@ -3367,6 +3413,12 @@ read_archive(
 	/* What the archive left behind is no longer needed. */
 	free(pattern_marks);
 	pattern_marks = NULL;
+	free(literal_patterns);
+	literal_patterns = NULL;
+	literal_count = 0;
+	free(special_patterns);
+	special_patterns = NULL;
+	special_count = 0;
 	free_records(&archive_global_records);
 	free_records(&current_records);
 	return result;
@@ -3483,6 +3535,7 @@ read_members(
 	int safe;
 	int result;
 	int error;
+	int found;
 	unsigned char block[BLOCK_SIZE];
 	int saw_zero;
 	int first_header;
@@ -3582,7 +3635,7 @@ read_members(
 		overlay_owner_records(header);
 
 		/* A pattern the member matches is not missing, whatever happens to the member. */
-		note_matches(name, patterns, pattern_count);
+		found = note_matches(name, patterns);
 
 		/*
 		 * Selects the member by the name the archive holds: by the patterns as
@@ -3596,7 +3649,7 @@ read_members(
 
 		/* A member that -u leaves out is not offered to the patterns. */
 		if (newer)
-			selected = select_member(name, patterns, pattern_count);
+			selected = select_member(name, patterns, pattern_count, found);
 
 		/*
 		 * Drops the leading components --strip-components asks to drop,
@@ -4883,16 +4936,14 @@ pattern_selects(
 	int different;
 
 	/* A name that differs before the first special character is not selected; most end here. */
-	length = strcspn(pattern, "*?[\\");
+	length = strcspn(pattern, PATTERN_SPECIALS);
 	different = strncmp(pattern, name, length);
 	if (different != 0)
 		return 0;
 
 	/* Compares the whole name, then each directory above it, without the slashes after them. */
-	length = strlen(name);
+	length = without_slashes(name, strlen(name));
 	for (;;) {
-		while (length > 1U && name[length - 1U] == '/')
-			length--;
 		ended = name[length];
 		name[length] = '\0';
 		different = fnmatch(pattern, name, 0);
@@ -4902,16 +4953,168 @@ pattern_selects(
 		if (different == 0)
 			return length;
 
-		/* With -d what lies under a directory is not selected by its name. */
-		if (write_no_descent)
-			return 0;
-
-		/* Goes back to the slash after the directory the part is in; the root is no such directory. */
-		while (length > 0 && name[length - 1U] != '/')
-			length--;
-		if (length <= 1U)
+		/* Goes on to the directory the part is in, when there is one to compare. */
+		length = part_above(name, length);
+		if (length == 0)
 			return 0;
 	}
+}
+
+/* Cuts a length of a name to end before the slashes after it, but not to nothing. */
+static size_t
+without_slashes(
+	const char *name,
+	size_t length)
+{
+	/* A name that is one slash stays one. */
+	while (length > 1U && name[length - 1U] == '/')
+		length--;
+
+	/* The length of the part that is compared. */
+	return length;
+}
+
+/*
+ * Tells the length of the directory that a part of a name is in, which is
+ * what is compared after that part, or 0 when there is none to compare.
+ */
+static size_t
+part_above(
+	const char *name,
+	size_t length)
+{
+	/* With -d what lies under a directory is not selected by its name. */
+	if (write_no_descent)
+		return 0;
+
+	/* Goes back to the slash after the directory the part is in; the root is no such directory. */
+	while (length > 0 && name[length - 1U] != '/')
+		length--;
+	if (length <= 1U)
+		return 0;
+
+	/* The directory's own name, without the slashes after it. */
+	length = without_slashes(name, length);
+	return length;
+}
+
+/*
+ * Makes the tables that the names of a run of members are looked up in: the
+ * patterns without special characters sorted, the others by their index.
+ * Returns 0, or -1 when there is not the memory.
+ */
+static int
+index_patterns(
+	char **patterns,
+	int pattern_count)
+{
+	const char *special;
+	int index;
+
+	/* With no pattern there is nothing to look up. */
+	literal_patterns = NULL;
+	literal_count = 0;
+	special_patterns = NULL;
+	special_count = 0;
+	if (pattern_count == 0)
+		return 0;
+
+	/* Each table is as large as the patterns could make it. */
+	literal_patterns = calloc((size_t)pattern_count, sizeof(*literal_patterns));
+	if (literal_patterns == NULL)
+		return -1;
+
+	/* The second table, for the patterns that fnmatch compares. */
+	special_patterns = calloc((size_t)pattern_count, sizeof(*special_patterns));
+	if (special_patterns == NULL) {
+		free(literal_patterns);
+		literal_patterns = NULL;
+		return -1;
+	}
+
+	/* Puts each pattern in the table that its characters call for. */
+	for (index = 0; index < pattern_count; index++) {
+		/* An empty pattern matches no name; it is left out, and reported as not found. */
+		if (patterns[index][0] == '\0')
+			continue;
+
+		/* A pattern with a special character is matched member by member. */
+		special = strpbrk(patterns[index], PATTERN_SPECIALS);
+		if (special != NULL) {
+			special_patterns[special_count] = index;
+			special_count++;
+			continue;
+		}
+
+		/* A plain name is looked up. */
+		literal_patterns[literal_count].name = patterns[index];
+		literal_patterns[literal_count].index = index;
+		literal_count++;
+	}
+
+	/* Sorts the plain names, so that the equal ones lie together. */
+	qsort(literal_patterns, (size_t)literal_count, sizeof(*literal_patterns), compare_literals);
+
+	/* Succeeded: the tables hold every pattern that can match. */
+	return 0;
+}
+
+/* Orders two plain patterns by their bytes, then by the order they were given. */
+static int
+compare_literals(
+	const void *first,
+	const void *second)
+{
+	const struct literal_pattern *left;
+	const struct literal_pattern *right;
+	int order;
+
+	/* The two entries compared. */
+	left = first;
+	right = second;
+
+	/* By the bytes, not by the collating order of the locale: only equal names are of interest. */
+	order = strcmp(left->name, right->name);
+	if (order != 0)
+		return order;
+
+	/* Equal names keep the order they were given in. */
+	return left->index - right->index;
+}
+
+/* Tells where the first plain pattern equal to a name lies in the table, or -1. */
+static int
+find_literal(
+	const char *name)
+{
+	int low;
+	int high;
+	int middle;
+	int order;
+
+	/* Halves the table until the first entry that is not before the name. */
+	low = 0;
+	high = literal_count;
+	while (low < high) {
+		middle = low + (high - low) / 2;
+		order = strcmp(literal_patterns[middle].name, name);
+		if (order < 0)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+
+	/* A name after every entry is in no entry. */
+	if (low == literal_count)
+		return -1;
+
+	/* The entry found may be the next name in order. */
+	order = strcmp(literal_patterns[low].name, name);
+	if (order != 0)
+		return -1;
+
+	/* Succeeded: the first of the entries with the name. */
+	return low;
 }
 
 /*
@@ -4919,13 +5122,15 @@ pattern_selects(
  * them.  With none every member is selected.  With -c a member is selected
  * when no pattern selects it.  With -n a pattern selects the first member
  * that matches it and no other, though what lies under a directory it
- * selected still is.  Returns 1 when the member is selected, else 0.
+ * selected still is.  found is what note_matches reported for the name.
+ * Returns 1 when the member is selected, else 0.
  */
 static int
 select_member(
 	char *name,
 	char **patterns,
-	int pattern_count)
+	int pattern_count,
+	int found)
 {
 	size_t length;
 	int index;
@@ -4935,7 +5140,20 @@ select_member(
 	if (pattern_count == 0)
 		return 1;
 
-	/* Looks for a pattern that selects the member. */
+	/*
+	 * Without -n the order of the patterns does not matter, and what
+	 * note_matches found is the answer.  With -c it is the other way round:
+	 * what no pattern selects is what is wanted.
+	 */
+	if (!select_first_only) {
+		if (!select_inverted)
+			return found;
+		if (found)
+			return 0;
+		return 1;
+	}
+
+	/* With -n the patterns are tried in the order they were given. */
 	for (index = 0; index < pattern_count; index++) {
 		/* With -n a pattern that has selected its member, whose name it is now, selects only what lies under it. */
 		if ((pattern_marks[index] & PATTERN_USED) != 0) {
@@ -4951,50 +5169,112 @@ select_member(
 		if (length == 0)
 			continue;
 
-		/* With -c a member a pattern selects is the one left out. */
-		if (select_inverted)
-			return 0;
-
-		/* With -n the name of the member takes the place of the pattern, for the rest of the run. */
-		if (select_first_only) {
-			patterns[index] = strndup(name, length);
-			if (patterns[index] == NULL) {
-				fprintf(stderr, "%s: out of memory\n", program_name);
-				exit(1);
-			}
-			pattern_marks[index] |= PATTERN_USED;
+		/*
+		 * The name of the member takes the place of the pattern, for the rest
+		 * of the run.  The tables note_matches reads keep the operand's own
+		 * text: it was marked for this member before, and stays so.
+		 */
+		patterns[index] = strndup(name, length);
+		if (patterns[index] == NULL) {
+			fprintf(stderr, "%s: out of memory\n", program_name);
+			exit(1);
 		}
+		pattern_marks[index] |= PATTERN_USED;
 
 		/* Succeeded: the pattern selects the member. */
 		return 1;
 	}
 
-	/* With -c what no pattern selects is what is wanted. */
-	if (select_inverted)
-		return 1;
-
 	/* No pattern selects the member. */
 	return 0;
 }
 
-/* Marks every pattern that a member of a name matches. */
-static void
+/*
+ * Marks every pattern that a member of a name matches.  Returns 1 when some
+ * pattern selects the member, else 0.
+ */
+static int
 note_matches(
 	char *name,
-	char **patterns,
-	int pattern_count)
+	char **patterns)
 {
 	size_t length;
+	int position;
 	int index;
+	int found;
 
-	/* A pattern that is marked already need not be compared again. */
-	for (index = 0; index < pattern_count; index++) {
-		if ((pattern_marks[index] & PATTERN_MATCHED) != 0)
+	/* The plain names are looked up. */
+	found = mark_literals(name);
+
+	/* A pattern with a special character is skipped once it is marked and the member is known to be selected. */
+	for (position = 0; position < special_count; position++) {
+		index = special_patterns[position];
+		if (found && (pattern_marks[index] & PATTERN_MATCHED) != 0)
 			continue;
 		length = pattern_selects(patterns[index], name);
-		if (length != 0)
-			pattern_marks[index] |= PATTERN_MATCHED;
+		if (length == 0)
+			continue;
+		pattern_marks[index] |= PATTERN_MATCHED;
+		found = 1;
 	}
+
+	/* Whether a pattern selects the member. */
+	return found;
+}
+
+/*
+ * Marks the plain patterns that a member of a name matches, comparing the
+ * parts of the name that pattern_selects compares.  Returns 1 when one of them
+ * selects the member, else 0.  The name is cut short to compare each part, and
+ * is whole again on return.
+ */
+static int
+mark_literals(
+	char *name)
+{
+	size_t length;
+	int entry;
+	int found;
+	int different;
+	char ended;
+
+	/* With no plain name there is nothing to look up. */
+	if (literal_count == 0)
+		return 0;
+
+	/* Looks up the whole name, then each directory above it. */
+	found = 0;
+	length = without_slashes(name, strlen(name));
+	for (;;) {
+		/* Cuts the name to the part and looks it up. */
+		ended = name[length];
+		name[length] = '\0';
+		entry = find_literal(name);
+
+		/* Marks the patterns that are the part, when there are any. */
+		if (entry >= 0) {
+			found = 1;
+
+			/* The patterns of one name lie together and are marked at once, so a marked first one means all are. */
+			if ((pattern_marks[literal_patterns[entry].index] & PATTERN_MATCHED) == 0) {
+				for (; entry < literal_count; entry++) {
+					different = strcmp(literal_patterns[entry].name, name);
+					if (different != 0)
+						break;
+					pattern_marks[literal_patterns[entry].index] |= PATTERN_MATCHED;
+				}
+			}
+		}
+		name[length] = ended;
+
+		/* Goes on to the directory the part is in, when there is one to compare. */
+		length = part_above(name, length);
+		if (length == 0)
+			break;
+	}
+
+	/* Whether a plain name selects the member. */
+	return found;
 }
 
 /* Tells whether anything is at a path, a symbolic link itself counting. */

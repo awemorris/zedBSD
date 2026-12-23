@@ -1834,6 +1834,52 @@ flex_static_positions(
 }
 
 /*
+ * Tells whether an item of a flex or grid container is a scroll container, which has no automatic minimum.
+ *
+ * A control whose content is one line and an embedded document are none, whatever overflow says; a <textarea> is one
+ * unless it clips.
+ */
+int
+layout_item_scrolls(
+	const struct layout_box *child)
+{
+	const struct dom_element *element;
+	const struct css_style *style;
+
+	/* The controls and the embedded documents, whose overflow is not the author's to set. */
+	style = child->style;
+	switch (child->replaced ? child->control : DOM_CONTROL_NONE) {
+	case DOM_CONTROL_TEXTAREA:
+		return style->overflow_x != CSS_OVERFLOW_CLIP;
+	case DOM_CONTROL_TEXT:
+	case DOM_CONTROL_PASSWORD:
+	case DOM_CONTROL_BUTTON:
+	case DOM_CONTROL_SUBMIT:
+	case DOM_CONTROL_RESET:
+		return 0;
+	case DOM_CONTROL_SELECT:
+		if (child->list_rows == NULL)
+			return 0;
+		break;
+	default:
+		break;
+	}
+	if (child->replaced && child->node != NULL && child->node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)child->node;
+		if (element->ns == DOM_NS_HTML &&
+		    (element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED))
+			return 0;
+	}
+
+	/* An axis that is visible computes to auto when the other one scrolls, so either axis that scrolls makes one. */
+	if (style->overflow_x != CSS_OVERFLOW_VISIBLE && style->overflow_x != CSS_OVERFLOW_CLIP)
+		return 1;
+	if (style->overflow_y != CSS_OVERFLOW_VISIBLE && style->overflow_y != CSS_OVERFLOW_CLIP)
+		return 1;
+	return 0;
+}
+
+/*
  * Measures the width a laid out row flex container's content needs: its
  * items' max-content contributions side by side, with the gaps between.
  */
@@ -2176,6 +2222,7 @@ flex_base_size(
 	int start_side;
 	int end_side;
 	int cyclic;
+	int scrolls;
 	int error;
 
 	/* The item's box model against the container's width. */
@@ -2381,16 +2428,13 @@ flex_base_size(
 	item->minimum = 0;
 	item->maximum = -1;
 	item->auto_minimum = 0;
-	/* An axis that is visible computes to auto when the other one scrolls or clips, so both must be visible (or clip). */
-	if (row &&
-	    own->min_width.unit == CSS_UNIT_AUTO &&
-	    (own->overflow_x == CSS_OVERFLOW_VISIBLE || own->overflow_x == CSS_OVERFLOW_CLIP) &&
-	    (own->overflow_y == CSS_OVERFLOW_VISIBLE || own->overflow_y == CSS_OVERFLOW_CLIP))
+
+	/* An item that is no scroll container has the automatic minimum of its main axis. */
+	scrolls = layout_item_scrolls(child);
+	if (row && own->min_width.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
 	if (!row && own->aspect_ratio <= 0.0f && own->writing_mode == box->style->writing_mode &&
-	    own->min_height.unit == CSS_UNIT_AUTO &&
-	    (own->overflow_y == CSS_OVERFLOW_VISIBLE || own->overflow_y == CSS_OVERFLOW_CLIP) &&
-	    (own->overflow_x == CSS_OVERFLOW_VISIBLE || own->overflow_x == CSS_OVERFLOW_CLIP))
+	    own->min_height.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
 
 	/* Resolves the main-axis limits after the unconstrained base is measured. */

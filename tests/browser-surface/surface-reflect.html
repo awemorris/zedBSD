@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The members of HTML elements (and Element) that only reflect a content attribute.  The table below
+  names each member's interface, the member, its content attribute and its rule; the expected values
+  come from HTML's rules for reflecting (strings, booleans, URLs, enumerated keywords, the numbers'
+  parsing and range rules).  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at
+  the end.
+-->
+<html><head><meta charset="utf-8"></head><body onload="window.bodyLoad = 1">
+<iframe id="frame" srcdoc="<body><p>x</p></body>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function thrown(fn) {
+  try { fn(); } catch (e) { return e; }
+  return null;
+}
+var getOwn = Object.getOwnPropertyDescriptor;
+var TAGS = { Element: 'div', HTMLVideoElement: 'video', HTMLUListElement: 'ul', HTMLTrackElement: 'track', HTMLTimeElement: 'time',
+  HTMLTemplateElement: 'template', HTMLTableSectionElement: 'tbody', HTMLTableRowElement: 'tr', HTMLTableElement: 'table',
+  HTMLTableColElement: 'col', HTMLTableCellElement: 'td', HTMLTableCaptionElement: 'caption', HTMLStyleElement: 'style',
+  HTMLQuoteElement: 'q', HTMLPreElement: 'pre', HTMLParamElement: 'param', HTMLParagraphElement: 'p', HTMLOListElement: 'ol',
+  HTMLModElement: 'ins', HTMLMenuElement: 'menu', HTMLMarqueeElement: 'marquee', HTMLLegendElement: 'legend', HTMLLIElement: 'li',
+  HTMLInputElement: 'input', HTMLImageElement: 'img', HTMLHtmlElement: 'html', HTMLHeadingElement: 'h1', HTMLHRElement: 'hr',
+  HTMLFrameSetElement: 'frameset', HTMLFrameElement: 'frame', HTMLFormElement: 'form', HTMLFontElement: 'font',
+  HTMLEmbedElement: 'embed', HTMLDivElement: 'div', HTMLDirectoryElement: 'dir', HTMLDataElement: 'data', HTMLDListElement: 'dl',
+  HTMLBodyElement: 'body', HTMLBRElement: 'br', HTMLAreaElement: 'area', HTMLAnchorElement: 'a' };
+
+// interface member attribute kind [arguments]
+var TABLE = `
+HTMLVideoElement width width ULONG 0
+HTMLVideoElement height height ULONG 0
+HTMLUListElement compact compact BOOL
+HTMLUListElement type type STR
+HTMLTrackElement kind kind ENUM subtitles metadata subtitles,metadata,captions,descriptions,chapters
+HTMLTrackElement src src URL
+HTMLTrackElement srclang srclang STR
+HTMLTrackElement label label STR
+HTMLTrackElement default default BOOL
+HTMLTimeElement dateTime datetime STR
+HTMLTemplateElement htmlFor for STR
+HTMLTableSectionElement align align STR
+HTMLTableSectionElement ch char STR
+HTMLTableSectionElement chOff charoff STR
+HTMLTableSectionElement vAlign valign STR
+HTMLTableRowElement align align STR
+HTMLTableRowElement ch char STR
+HTMLTableRowElement chOff charoff STR
+HTMLTableRowElement vAlign valign STR
+HTMLTableRowElement bgColor bgcolor STRNULL
+HTMLTableElement align align STR
+HTMLTableElement border border STR
+HTMLTableElement frame frame STR
+HTMLTableElement rules rules STR
+HTMLTableElement summary summary STR
+HTMLTableElement width width STR
+HTMLTableElement bgColor bgcolor STRNULL
+HTMLTableElement cellPadding cellpadding STRNULL
+HTMLTableElement cellSpacing cellspacing STRNULL
+HTMLTableColElement span span CLAMP 1 1 1000
+HTMLTableColElement align align STR
+HTMLTableColElement ch char STR
+HTMLTableColElement chOff charoff STR
+HTMLTableColElement vAlign valign STR
+HTMLTableColElement width width STR
+HTMLTableCellElement colSpan colspan CLAMP 1 1 1000
+HTMLTableCellElement rowSpan rowspan CLAMP 1 0 65534
+HTMLTableCellElement headers headers STR
+HTMLTableCellElement align align STR
+HTMLTableCellElement axis axis STR
+HTMLTableCellElement height height STR
+HTMLTableCellElement width width STR
+HTMLTableCellElement ch char STR
+HTMLTableCellElement chOff charoff STR
+HTMLTableCellElement noWrap nowrap BOOL
+HTMLTableCellElement vAlign valign STR
+HTMLTableCellElement bgColor bgcolor STRNULL
+HTMLTableCellElement abbr abbr STR
+HTMLTableCellElement scope scope ENUM - - row,col,rowgroup,colgroup
+HTMLTableCaptionElement align align STR
+HTMLStyleElement blocking blocking TOKENS
+HTMLQuoteElement cite cite URL
+HTMLPreElement width width LONG 0
+HTMLParamElement value value STR
+HTMLParamElement type type STR
+HTMLParamElement valueType valuetype STR
+HTMLParagraphElement align align STR
+HTMLOListElement reversed reversed BOOL
+HTMLOListElement start start LONG 1
+HTMLOListElement type type STR
+HTMLOListElement compact compact BOOL
+HTMLModElement cite cite URL
+HTMLModElement dateTime datetime STR
+HTMLMenuElement compact compact BOOL
+HTMLMarqueeElement behavior behavior STR
+HTMLMarqueeElement bgColor bgcolor STR
+HTMLMarqueeElement direction direction STR
+HTMLMarqueeElement height height STR
+HTMLMarqueeElement hspace hspace ULONG 0
+HTMLMarqueeElement loop loop LOOP
+HTMLMarqueeElement scrollAmount scrollamount ULONG 6
+HTMLMarqueeElement scrollDelay scrolldelay ULONG 85
+HTMLMarqueeElement trueSpeed truespeed BOOL
+HTMLMarqueeElement vspace vspace ULONG 0
+HTMLMarqueeElement width width STR
+HTMLLegendElement align align STR
+HTMLLIElement value value LONG 0
+HTMLLIElement type type STR
+HTMLInputElement accept accept STR
+HTMLInputElement alt alt STR
+HTMLInputElement defaultChecked checked BOOL
+HTMLInputElement dirName dirname STR
+HTMLInputElement placeholder placeholder STR
+HTMLInputElement src src URL
+HTMLInputElement align align STR
+HTMLInputElement useMap usemap STR
+HTMLImageElement useMap usemap STR
+HTMLImageElement isMap ismap BOOL
+HTMLImageElement fetchPriority fetchpriority ENUM auto auto auto,high,low
+HTMLImageElement lowsrc lowsrc URL
+HTMLImageElement align align STR
+HTMLImageElement hspace hspace ULONG 0
+HTMLImageElement vspace vspace ULONG 0
+HTMLImageElement longDesc longdesc URL
+HTMLImageElement border border STRNULL
+HTMLHtmlElement version version STR
+HTMLHeadingElement align align STR
+HTMLHRElement align align STR
+HTMLHRElement color color STR
+HTMLHRElement noShade noshade BOOL
+HTMLHRElement size size STR
+HTMLHRElement width width STR
+HTMLFrameSetElement cols cols STR
+HTMLFrameSetElement rows rows STR
+HTMLFrameElement scrolling scrolling STR
+HTMLFrameElement src src URL
+HTMLFrameElement frameBorder frameborder STR
+HTMLFrameElement longDesc longdesc URL
+HTMLFrameElement noResize noresize BOOL
+HTMLFrameElement marginHeight marginheight STRNULL
+HTMLFrameElement marginWidth marginwidth STRNULL
+HTMLFormElement rel rel STR
+HTMLFormElement relList rel TOKENS
+HTMLFontElement color color STRNULL
+HTMLFontElement face face STR
+HTMLFontElement size size STR
+HTMLEmbedElement src src URL
+HTMLEmbedElement type type STR
+HTMLEmbedElement width width STR
+HTMLEmbedElement height height STR
+HTMLEmbedElement align align STR
+HTMLDivElement align align STR
+HTMLDirectoryElement compact compact BOOL
+HTMLDataElement value value STR
+HTMLDListElement compact compact BOOL
+HTMLBodyElement text text STRNULL
+HTMLBodyElement link link STRNULL
+HTMLBodyElement vLink vlink STRNULL
+HTMLBodyElement aLink alink STRNULL
+HTMLBodyElement bgColor bgcolor STRNULL
+HTMLBodyElement background background STR
+HTMLBRElement clear clear STR
+HTMLAreaElement noHref nohref BOOL
+HTMLAnchorElement coords coords STR
+HTMLAnchorElement charset charset STR
+HTMLAnchorElement rev rev STR
+HTMLAnchorElement shape shape STR
+Element role role NSTR
+Element ariaAtomic aria-atomic NSTR
+Element ariaAutoComplete aria-autocomplete NSTR
+Element ariaBusy aria-busy NSTR
+Element ariaBrailleLabel aria-braillelabel NSTR
+Element ariaBrailleRoleDescription aria-brailleroledescription NSTR
+Element ariaChecked aria-checked NSTR
+Element ariaColCount aria-colcount NSTR
+Element ariaColIndex aria-colindex NSTR
+Element ariaColSpan aria-colspan NSTR
+Element ariaCurrent aria-current NSTR
+Element ariaDescription aria-description NSTR
+Element ariaDisabled aria-disabled NSTR
+Element ariaExpanded aria-expanded NSTR
+Element ariaHasPopup aria-haspopup NSTR
+Element ariaHidden aria-hidden NSTR
+Element ariaInvalid aria-invalid NSTR
+Element ariaKeyShortcuts aria-keyshortcuts NSTR
+Element ariaLabel aria-label NSTR
+Element ariaLevel aria-level NSTR
+Element ariaLive aria-live NSTR
+Element ariaModal aria-modal NSTR
+Element ariaMultiLine aria-multiline NSTR
+Element ariaMultiSelectable aria-multiselectable NSTR
+Element ariaOrientation aria-orientation NSTR
+Element ariaPlaceholder aria-placeholder NSTR
+Element ariaPosInSet aria-posinset NSTR
+Element ariaPressed aria-pressed NSTR
+Element ariaReadOnly aria-readonly NSTR
+Element ariaRelevant aria-relevant NSTR
+Element ariaRequired aria-required NSTR
+Element ariaRoleDescription aria-roledescription NSTR
+Element ariaRowCount aria-rowcount NSTR
+Element ariaRowIndex aria-rowindex NSTR
+Element ariaRowSpan aria-rowspan NSTR
+Element ariaSelected aria-selected NSTR
+Element ariaSetSize aria-setsize NSTR
+Element ariaSort aria-sort NSTR
+Element ariaValueMax aria-valuemax NSTR
+Element ariaValueMin aria-valuemin NSTR
+Element ariaValueNow aria-valuenow NSTR
+Element ariaValueText aria-valuetext NSTR
+Element ariaColIndexText aria-colindextext NSTR
+Element ariaRowIndexText aria-rowindextext NSTR
+`;
+var ROWS = TABLE.trim().split('\n').map(function (line) {
+  var f = line.trim().split(/\s+/);
+  return { iface: f[0], member: f[1], attr: f[2], kind: f[3], args: f.slice(4) };
+});
+check('table-size', ROWS.length === 181, String(ROWS.length));
+
+var documentURL = new URL('', document.URL).href;
+
+// The accessor's shape: an own accessor of the prototype, enumerable and configurable, its functions named get and set.
+function shapeProblem(win, row) {
+  var d = getOwn(win[row.iface].prototype, row.member);
+  if (!d) return 'not an own property';
+  if (typeof d.get !== 'function' || typeof d.set !== 'function') return 'not a getter and setter';
+  if (!d.enumerable || !d.configurable) return 'attributes';
+  if (d.get.name !== 'get ' + row.member) return 'getter ' + d.get.name;
+  if (d.set.name !== 'set ' + row.member) return 'setter ' + d.set.name;
+  if (d.get.length !== 0 || d.set.length !== 1) return 'lengths ' + d.get.length + ' ' + d.set.length;
+  return '';
+}
+
+// Each step of a row, given as [label, actual, expected]; the first that differs is the problem.
+function differ(steps) {
+  for (var i = 0; i < steps.length; i++) {
+    if (!Object.is(steps[i][1], steps[i][2]))
+      return steps[i][0] + ' gives ' + JSON.stringify(steps[i][1]) + ', expected ' + JSON.stringify(steps[i][2]);
+  }
+  return '';
+}
+
+function make(row) { return document.createElement(TAGS[row.iface]); }
+
+// Reads the member of a fresh element whose attribute has the text.
+function read(row, text) {
+  var e = make(row);
+  e.setAttribute(row.attr, text);
+  return e[row.member];
+}
+
+// Writes the member of a fresh element and reports the attribute's text (null when it is gone).
+function written(row, value) {
+  var e = make(row);
+  e[row.member] = value;
+  return e.getAttribute(row.attr);
+}
+
+function behaviourProblem(row) {
+  var e = make(row), s = [], m = row.member, a = row.attr, fallback, low, high, k;
+  switch (row.kind) {
+  case 'STR':
+  case 'STRNULL':
+    s.push(['absent', e[m], ''], ['attribute', read(row, 'aB c'), 'aB c'], ['written', written(row, 'aB c'), 'aB c']);
+    s.push(['null', written(row, null), row.kind === 'STRNULL' ? '' : 'null'], ['undefined', written(row, undefined), 'undefined']);
+    s.push(['number', written(row, 5), '5']);
+    e.setAttribute(a, 'q'); e.removeAttribute(a);
+    s.push(['removed', e[m], '']);
+    break;
+  case 'NSTR':
+    s.push(['absent', e[m], null], ['attribute', read(row, 'aB c'), 'aB c'], ['written', written(row, 'aB c'), 'aB c']);
+    s.push(['empty', written(row, ''), ''], ['empty read', read(row, ''), '']);
+    e[m] = 'x'; e[m] = null;
+    s.push(['null removes', e.hasAttribute(a), false], ['read after null', e[m], null]);
+    e[m] = 'y'; e[m] = undefined;
+    s.push(['undefined removes', e.hasAttribute(a), false]);
+    s.push(['number', written(row, 5), '5']);
+    break;
+  case 'BOOL':
+    s.push(['absent', e[m], false], ['text', read(row, 'false'), true], ['empty', read(row, ''), true]);
+    s.push(['true', written(row, true), ''], ['string', written(row, 'x'), ''], ['false', written(row, false), null]);
+    e[m] = true; e[m] = 0;
+    s.push(['cleared', e.hasAttribute(a), false], ['read cleared', e[m], false]);
+    break;
+  case 'URL':
+    s.push(['absent', e[m], ''], ['empty', read(row, ''), documentURL]);
+    s.push(['relative', read(row, 'x/y?z'), new URL('x/y?z', document.baseURI).href]);
+    s.push(['javascript', read(row, 'javascript:void(0)'), 'javascript:void(0)']);
+    s.push(['unresolvable', read(row, 'http://['), 'http://[']);
+    s.push(['written', written(row, 'x/y?z'), 'x/y?z'], ['null', written(row, null), 'null'], ['surrogate', written(row, '\ud800'), '�']);
+    break;
+  case 'ENUM': {
+    var missing = row.args[0] === '-' ? '' : row.args[0];
+    var invalid = row.args[1] === '-' ? '' : row.args[1];
+    s.push(['absent', e[m], missing], ['empty', read(row, ''), invalid], ['unknown', read(row, 'bogus'), invalid]);
+    row.args[2].split(',').forEach(function (word) {
+      s.push(['keyword ' + word, read(row, word), word], ['upper ' + word, read(row, word.toUpperCase()), word]);
+    });
+    s.push(['written', written(row, 'Aa'), 'Aa'], ['null', written(row, null), 'null']);
+    break;
+  }
+  case 'ULONG':
+    fallback = Number(row.args[0]);
+    [['', fallback], ['5', 5], ['  7x', 7], ['-1', fallback], ['-0', 0], ['+3', 3], ['abc', fallback], ['3.7', 3], ['1001', 1001],
+     ['70000', 70000], ['2147483647', 2147483647], ['2147483648', fallback], ['99999999999', fallback]].forEach(function (p) {
+      s.push(['text ' + p[0], read(row, p[0]), p[1]]);
+    });
+    s.push(['absent', e[m], fallback]);
+    [[0, '0'], [1001, '1001'], [3.7, '3'], ['abc', '0'], [-1, String(fallback)], [2147483648, String(fallback)], [2147483647, '2147483647']].forEach(function (p) {
+      s.push(['set ' + p[0], written(row, p[0]), p[1]]);
+    });
+    break;
+  case 'LONG':
+    fallback = Number(row.args[0]);
+    [['', fallback], ['5', 5], ['  7x', 7], ['-1', -1], ['-0', 0], ['+3', 3], ['abc', fallback], ['70000', 70000], ['2147483647', 2147483647],
+     ['2147483648', fallback], ['-2147483648', -2147483648], ['-2147483649', fallback], ['99999999999', fallback]].forEach(function (p) {
+      s.push(['text ' + p[0], read(row, p[0]), p[1]]);
+    });
+    s.push(['absent', e[m], fallback]);
+    [[0, '0'], [-1, '-1'], [3.7, '3'], ['abc', '0'], [2147483648, '-2147483648'], [70000, '70000']].forEach(function (p) {
+      s.push(['set ' + p[0], written(row, p[0]), p[1]]);
+    });
+    break;
+  case 'CLAMP':
+    fallback = Number(row.args[0]); low = Number(row.args[1]); high = Number(row.args[2]);
+    [['', fallback], ['abc', fallback], ['-1', fallback], ['-0', low], ['0', low], ['5', 5], ['1001', Math.min(1001, high)],
+     ['70000', Math.min(70000, high)], ['2147483648', high], ['99999999999', high]].forEach(function (p) {
+      s.push(['text ' + p[0], read(row, p[0]), p[1]]);
+    });
+    s.push(['absent', e[m], fallback]);
+    [[0, '0'], [1001, '1001'], [-1, String(fallback)], [2147483648, String(fallback)]].forEach(function (p) {
+      s.push(['set ' + p[0], written(row, p[0]), p[1]]);
+    });
+    break;
+  case 'LOOP': {
+    [['', -1], ['-1', -1], ['0', -1], ['-2', -1], ['1', 1], ['5', 5], ['1001', 1001], ['70000', 70000], ['2147483647', 2147483647],
+     ['2147483648', -1], ['abc', -1]].forEach(function (p) {
+      s.push(['text ' + p[0], read(row, p[0]), p[1]]);
+    });
+    s.push(['absent', e[m], -1], ['set 3', written(row, 3), '3'], ['set -1', written(row, -1), '-1']);
+    [[0, 0], [-2, -2], [2147483648, -2147483648]].forEach(function (p) {
+      var target = make(row);
+      target.setAttribute(a, '4');
+      var error = thrown(function () { target[m] = p[0]; });
+      s.push(['throws ' + p[0], !!error && error instanceof DOMException && error.name, 'IndexSizeError']);
+      s.push(['message ' + p[0], error && error.message,
+        "Failed to set the 'loop' property on 'HTMLMarqueeElement': The provided value (" + p[1] + ") is neither positive nor -1."]);
+      s.push(['kept ' + p[0], target.getAttribute(a), '4']);
+    });
+    break;
+  }
+  case 'TOKENS':
+    s.push(['list', e[m] instanceof DOMTokenList, true], ['empty', e[m].length, 0]);
+    e[m] = 'x y';
+    s.push(['forwarded', e.getAttribute(a), 'x y'], ['contains', e[m].contains('y'), true]);
+    break;
+  default:
+    return 'unknown kind ' + row.kind;
+  }
+  return differ(s);
+}
+
+ROWS.forEach(function (row) {
+  var name = row.iface + '.' + row.member;
+  var problem = row.kind === 'TOKENS' ? (getOwn(window[row.iface].prototype, row.member) ? '' : 'not an own property') : shapeProblem(window, row);
+  check('shape ' + name, problem === '', problem);
+  problem = behaviourProblem(row);
+  check('values ' + name, problem === '', problem);
+});
+
+// A receiver that is not of the member's interface, or is no element at all, throws; its attributes stay.
+ROWS.forEach(function (row) {
+  if (row.kind === 'TOKENS') return;
+  var d = getOwn(window[row.iface].prototype, row.member);
+  if (!d) return;
+  var other = document.createElement(row.iface === 'HTMLParagraphElement' ? 'div' : 'p');
+  var name = row.iface + '.' + row.member;
+  var bad = [{}, document, null];
+  if (row.iface !== 'Element') bad.push(other);
+  bad.forEach(function (receiver, index) {
+    var got = thrown(function () { d.get.call(receiver); });
+    var set = thrown(function () { d.set.call(receiver, 'z'); });
+    check('brand ' + name + ' ' + index, got instanceof TypeError && set instanceof TypeError, String(got) + ' / ' + String(set));
+  });
+  check('brand-untouched ' + name, !other.hasAttribute(row.attr) || row.iface === 'Element', other.outerHTML);
+});
+
+// Element's members are every element's, SVG's and MathML's too.
+(function () {
+  var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.role = 'img';
+  svg.ariaLabel = 'a';
+  check('svg role', svg.role === 'img' && svg.getAttribute('role') === 'img' && svg.getAttribute('aria-label') === 'a', svg.outerHTML);
+  var math = document.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi');
+  math.ariaHidden = 'true';
+  check('mathml aria', math.getAttribute('aria-hidden') === 'true', math.outerHTML);
+  svg.role = null;
+  check('svg role removed', !svg.hasAttribute('role') && svg.role === null, svg.outerHTML);
+})();
+
+// The setter's conversion: its throw keeps the attribute, a symbol is refused, a call with no argument is undefined.
+(function () {
+  var hr = document.createElement('hr');
+  var size = getOwn(HTMLHRElement.prototype, 'size');
+  hr.size = '1';
+  var error = thrown(function () { hr.size = { toString: function () { throw new RangeError('no'); } }; });
+  check('setter throw', error instanceof RangeError && hr.getAttribute('size') === '1', String(error));
+  error = thrown(function () { hr.size = Symbol(); });
+  check('setter symbol', error instanceof TypeError && hr.getAttribute('size') === '1', String(error));
+  size.set.call(hr);
+  check('setter no argument', hr.getAttribute('size') === 'undefined', hr.getAttribute('size'));
+  var div = document.createElement('div');
+  div.role = 'x';
+  getOwn(Element.prototype, 'role').set.call(div);
+  check('nstr no argument', !div.hasAttribute('role'), div.outerHTML);
+  var ol = document.createElement('ol');
+  ol.reversed = true;
+  check('reversed start', ol.start === 1, String(ol.start));
+  var video = document.createElement('video');
+  var count = 0;
+  video.width = { valueOf: function () { count++; return 12; } };
+  check('converted once', count === 1 && video.width === 12, count + ' ' + video.width);
+})();
+
+// The body and frameset prototypes keep their event handlers beside the reflected members, each once.
+function handlerProblem(win) {
+  var body = Object.keys(win.HTMLBodyElement.prototype);
+  var frameSet = Object.keys(win.HTMLFrameSetElement.prototype);
+  var once = function (names, name) { return names.filter(function (k) { return k === name; }).length === 1; };
+  var missing = ['onload', 'onresize', 'onerror', 'text', 'link', 'bgColor', 'background'].filter(function (n) { return !once(body, n); })
+    .concat(['onload', 'onresize', 'cols', 'rows'].filter(function (n) { return !once(frameSet, n); }));
+  return missing.join(',');
+}
+check('body handlers and members', handlerProblem(window) === '', handlerProblem(window));
+(function () {
+  var fn = function () {};
+  document.body.onresize = fn;
+  document.body.bgColor = 'red';
+  check('body handler works', window.onresize === fn && document.body.onresize === fn, String(window.onresize));
+  check('body member works', document.body.getAttribute('bgcolor') === 'red' && document.body.bgColor === 'red', document.body.bgColor);
+  var frameSet = document.createElement('frameset');
+  frameSet.cols = '1,2';
+  frameSet.onload = fn;
+  check('frameset both', frameSet.getAttribute('cols') === '1,2' && typeof frameSet.onload !== 'undefined', frameSet.outerHTML);
+  document.body.onresize = null;
+})();
+
+// The DOMTokenList members.
+(function () {
+  var form = document.createElement('form');
+  check('form relList supports', form.relList.supports('noopener') && form.relList.supports('noreferrer') && form.relList.supports('opener') &&
+    !form.relList.supports('stylesheet'), '');
+  var style = document.createElement('style');
+  check('style blocking supports', style.blocking.supports('render'), '');
+  check('svg style has no blocking', !('blocking' in SVGStyleElement.prototype) && 'sheet' in SVGStyleElement.prototype, '');
+})();
+
+// The same in the realm of a frame, which makes its own accessors after this realm's.
+addEventListener('load', function () {
+  var frame = document.getElementById('frame');
+  var win = frame.contentWindow;
+  var problems = [];
+  ROWS.forEach(function (row) {
+    if (row.kind === 'TOKENS') return;
+    var problem = shapeProblem(win, row);
+    if (problem) problems.push(row.iface + '.' + row.member + ': ' + problem);
+  });
+  check('frame shapes', problems.length === 0, problems.slice(0, 5).join('; '));
+  var paragraph = win.document.querySelector('p');
+  paragraph.align = 'left';
+  paragraph.ariaLabel = 'z';
+  check('frame values', paragraph.getAttribute('align') === 'left' && paragraph.getAttribute('aria-label') === 'z' && paragraph.align === 'left', paragraph.outerHTML);
+  check('frame body handlers and members', handlerProblem(win) === '', handlerProblem(win));
+  win.document.body.text = 'blue';
+  check('frame body member', win.document.body.getAttribute('text') === 'blue', win.document.body.outerHTML);
+  check('frame getter on main element', getOwn(win.HTMLParagraphElement.prototype, 'align').get.call(document.createElement('p')) === '', '');
+  console.log('SURFACE DONE ' + passed + ' ' + failed);
+});
+</script>
+</body></html>
