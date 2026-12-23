@@ -1672,7 +1672,7 @@ test_emit_compiled_functions(void)
 		NULL
 	};
 	static const char *const call_required[] = {
-		"\tcall\tg@PLT\n",
+		"\tcall\tg\n",
 		"\tmovl\t%ebx, -4(%ebp)\n",
 		"\tmovl\t-4(%ebp), %ebx\n",
 		NULL
