@@ -352,6 +352,7 @@ int target_has_recipe(const struct target *target);
 struct recipe *recipe_new(const char *file, long line);
 void recipe_add_line(struct recipe *recipe, const char *text, size_t length, long line);
 void rule_set_reading_builtin(int builtin);
+void rule_forget_builtin(void);
 void rule_finish_reading(void);
 const char *rule_default_goal(void);
 int rule_find_implicit(struct target *target);

@@ -14,9 +14,9 @@
  *	make [-eiknqrRsStw] [-C dir] [-f makefile]... [-I dir] [-j [jobs]] [name=value]... [target]...
  *
  * The options also come from MAKEFLAGS, which a recursive make inherits
- * with the command line's variables.  The makefiles are makefile, then
- * Makefile, unless -f names others; GNUmakefile is not read (it is GNU
- * make's own).  -j runs that many recipes at once (any number without a
+ * with the command line's variables, and which a makefile may add to for
+ * this make too.  The makefiles are makefile, then Makefile, unless -f
+ * names others; GNUmakefile is not read (it is GNU make's own).  -j runs that many recipes at once (any number without a
  * count), sharing them with recursive makes through a jobserver as GNU
  * make does.  The status is 0, 1 when -q finds a target out of date, and
  * 2 on an error.
@@ -110,7 +110,10 @@ struct request {
 };
 
 static void add_string(char ***list, size_t *count, const char *text);
-static void read_makeflags(struct request *request);
+static void read_makeflags(struct request *request, const char *flags);
+static void reread_makeflags(void);
+static void take_makefile_jobs(struct variable *flags, int jobs);
+static void forget_builtin_variables(void);
 static char **split_makeflags(const char *text, size_t *count);
 static void parse_arguments(int argc, char **argv, struct request *request, int from_makeflags);
 static int long_option(const char *argument, const char *next, struct request *request);
@@ -139,6 +142,7 @@ main(
 	extern char **environ;
 	struct request request;
 	const char *level;
+	const char *flags;
 	char *make_path;
 	char start_directory[4096];
 	char *found;
@@ -158,7 +162,8 @@ main(
 		make_level = atoi(level);
 
 	/* The options: MAKEFLAGS first, then the command line, which wins. */
-	read_makeflags(&request);
+	flags = getenv("MAKEFLAGS");
+	read_makeflags(&request, flags);
 	parse_arguments(argc - 1, argv + 1, &request, 0);
 
 	/* $(MAKE) is the program as run, made absolute when it is a relative path, before -C moves. */
@@ -189,6 +194,7 @@ main(
 	if (!make_options.no_builtin_rules)
 		read_builtin(builtin_rules);
 	read_makefiles(&request);
+	reread_makeflags();
 	rule_finish_reading();
 
 	/* The makefiles themselves, and the missing includes, may have rules that remake them. */
@@ -238,18 +244,19 @@ add_string(
 }
 
 /*
- * Takes the options and variables of MAKEFLAGS from the environment: a
+ * Takes the options and variables of a value of MAKEFLAGS (or NULL): a
  * first word of letters without a dash (GNU make's form), words that are
  * options, and after -- (or anywhere) name=value words.  A makefile that
  * appends an option (MAKEFLAGS += -r) leaves it after the variables, so
  * a word after -- with a dash and no = is still an option; any other word
- * without an = is neither and is skipped.
+ * without an = is neither and is skipped, as is an option make does not
+ * have.
  */
 static void
 read_makeflags(
-	struct request *request)
+	struct request *request,
+	const char *flags)
 {
-	const char *flags;
 	char **words;
 	char *letters;
 	const char *equals;
@@ -259,7 +266,6 @@ read_makeflags(
 	int compare;
 
 	/* Nothing to read. */
-	flags = getenv("MAKEFLAGS");
 	if (flags == NULL || flags[0] == '\0')
 		return;
 	words = split_makeflags(flags, &count);
@@ -300,6 +306,106 @@ read_makeflags(
 	for (index = 0; index < count; index++)
 		free(words[index]);
 	free(words);
+}
+
+/*
+ * Reads MAKEFLAGS again after the makefiles, which may have added options
+ * to it (MAKEFLAGS += -r): they work in this make too, from here on.  Its
+ * variables are not taken, as in GNU make, nor are a -C and a -f; what is
+ * gathered of them stays allocated, as this is done once.
+ */
+static void
+reread_makeflags(
+	void)
+{
+	struct request request;
+	struct make_options before;
+	struct expansion context;
+	struct variable *variable;
+	char *flags;
+
+	/* Its value now, which holds the options make was started with too. */
+	variable = variable_lookup(&make_global_scope, "MAKEFLAGS", 9);
+	if (variable == NULL)
+		return;
+
+	/* A makefile may have made it a recursive variable. */
+	context.scope = &make_global_scope;
+	context.automatic = NULL;
+	context.file = NULL;
+	context.line = 0;
+	flags = expand(&context, variable->value);
+
+	/* The options; the variables, directories and makefiles go nowhere. */
+	before = make_options;
+	memset(&request, 0, sizeof(request));
+	read_makeflags(&request, flags);
+	free(flags);
+
+	/* The number of jobs, which the jobserver has to follow. */
+	if (make_options.jobs != before.jobs)
+		take_makefile_jobs(variable, before.jobs);
+
+	/* The built-in rules were read before the makefiles: a new -r takes them away. */
+	if (make_options.no_builtin_rules && !before.no_builtin_rules)
+		rule_forget_builtin();
+
+	/* So does a new -R with the built-in variables. */
+	if (make_options.no_builtin_variables && !before.no_builtin_variables)
+		forget_builtin_variables();
+}
+
+/*
+ * Takes a -j that a makefile put into MAKEFLAGS.  jobs is the number
+ * before it, which stays when the command line or the make above gave it.
+ */
+static void
+take_makefile_jobs(
+	struct variable *flags,
+	int jobs)
+{
+	struct buffer value;
+
+	/* A number that was given before wins. */
+	if (jobs != 1 || jobs_on_command_line) {
+		make_options.jobs = jobs;
+		return;
+	}
+
+	/* A jobserver, for more than one job. */
+	job_server_start(NULL, 0);
+
+	/* Recursive makes find it through MAKEFLAGS. */
+	memset(&value, 0, sizeof(value));
+	buffer_add_string(&value, flags->value);
+	buffer_add_char(&value, ' ');
+	buffer_add_string(&value, job_server_flags());
+	variable_set_value(&make_global_variables, "MAKEFLAGS", value.text, flags->flavor, flags->origin);
+	free(value.text);
+}
+
+/*
+ * Empties the built-in variables that no makefile, environment or command
+ * line replaced, for a -R read after them.
+ */
+static void
+forget_builtin_variables(
+	void)
+{
+	struct variable *variable;
+	const char *line;
+	const char *end;
+
+	/* Each line of the text is a name, " = " and a value. */
+	for (line = builtin_variables;
+	     *line != '\0';
+	     line = strchr(line, '\n') + 1) {
+		/* The variable of that name, which may be a makefile's by now. */
+		end = strchr(line, ' ');
+		variable = variable_lookup(&make_global_scope, line, (size_t)(end - line));
+		if (variable != NULL && variable->origin == ORIGIN_DEFAULT)
+			variable->value[0] = '\0';
+	}
 }
 
 /* Splits MAKEFLAGS at blanks, a backslash keeping the character after it in the word. */
@@ -480,9 +586,15 @@ long_option(
 		took_next = 1;
 	}
 
-	/* An option that needs a value and has none. */
+	/* MAKEFLAGS may hold options of other makes: one without a value is skipped. */
+	if (value == NULL && reading_makeflags)
+		return 0;
+
+	/* On the command line it needs a value and has none. */
 	if (value == NULL)
 		usage();
+
+	/* --file and --makefile. */
 	is_file = 0;
 	compare = strncmp(argument, "--file", name_length);
 	if (compare == 0 && name_length == 6)
@@ -509,8 +621,11 @@ long_option(
 		return took_next;
 	}
 
-	/* Anything else. */
-	usage();
+	/* Anything else: wrong, but skipped in MAKEFLAGS. */
+	if (!reading_makeflags)
+		usage();
+
+	/* Succeeded: no argument was taken. */
 	return 0;
 }
 
@@ -553,7 +668,9 @@ short_options(
 			make_options.no_builtin_rules = 1;
 			break;
 		case 'R':
+			/* The built-in rules are of no use without the variables. */
 			make_options.no_builtin_variables = 1;
+			make_options.no_builtin_rules = 1;
 			break;
 		case 's':
 			make_options.silent = 1;
@@ -604,6 +721,11 @@ short_options(
 				return 1;
 			return 0;
 		default:
+			/* Unknown: in MAKEFLAGS the word, which may hold its value, is skipped. */
+			if (reading_makeflags)
+				return 0;
+
+			/* On the command line it is wrong. */
 			usage();
 			break;
 		}

@@ -517,6 +517,28 @@ rule_set_reading_builtin(
 }
 
 /*
+ * Takes the recipes of the built-in rules away again, for a -r that was
+ * read after them.  A rule without a recipe is not used; the suffixes stay.
+ */
+void
+rule_forget_builtin(
+	void)
+{
+	struct target *target;
+	unsigned chain;
+
+	/* Each target whose recipe is built in. */
+	for (chain = 0; chain < MAKE_HASH_SIZE; chain++) {
+		for (target = target_chains[chain]; target != NULL; target = target->next) {
+			if (!target->builtin)
+				continue;
+			target->recipe = NULL;
+			target->builtin = 0;
+		}
+	}
+}
+
+/*
  * Finishes the rules after every makefile is read.  Nothing is left to
  * do: suffix rules are found when they are needed, against the final
  * .SUFFIXES.
