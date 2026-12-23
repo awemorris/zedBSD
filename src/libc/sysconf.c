@@ -65,6 +65,7 @@ _Static_assert(NSIG == NSIG_MAX, "NSIG_MAX of <limits.h> is NSIG");
  */
 _Static_assert(ARG_MAX == KERN_ARG_MAX, "ARG_MAX of <limits.h> is KERN_ARG_MAX");
 
+static long physical_pages(void);
 static long path_limit(int name, const struct stat *status, const struct statvfs *file_system, int have_file_system);
 static int path_on_fat(const struct statvfs *file_system, int have_file_system);
 static int path_on_overlay(const struct statvfs *file_system, int have_file_system);
@@ -231,6 +232,9 @@ sysconf(
 
 		/* Reports operation failure. */
 		return -1;
+	case _SC_PHYS_PAGES:
+		/* The machine's memory, in pages of _SC_PAGESIZE bytes. */
+		return physical_pages();
 	/*
 	 * The options and option groups: the value <unistd.h> gives the
 	 * option's macro, which is 1 or a version for an option the system
@@ -579,6 +583,45 @@ path_on_overlay(
 
 	/* Succeeded: the file is on an overlay. */
 	return 1;
+}
+
+/*
+ * Counts the pages of physical memory the machine has, or answers -1 with
+ * errno set.
+ */
+static long
+physical_pages(
+	void)
+{
+	struct memory_stats stats;
+	size_t length;
+	uint64_t bytes;
+	int status;
+
+	/* Asks the kernel for the memory statistics, which anyone may read. */
+	length = sizeof(stats);
+	memset(&stats, 0, sizeof(stats));
+	status = sysctlbyname("hw.memory.stats", &stats, &length, NULL, 0);
+	if (status != 0)
+		return -1;
+
+	/* Refuses an answer of another length or another version. */
+	if (length != sizeof(stats) || stats.version != MEMORY_STATS_VERSION) {
+		errno = ENOTSUP;
+		return -1;
+	}
+
+	/*
+	 * Takes what the firmware said can be used when the kernel kept its
+	 * table, and what the kernel manages when there was no table.
+	 */
+	if (stats.boot_ranges_valid != 0U)
+		bytes = stats.boot_usable_bytes;
+	else
+		bytes = stats.physical_managed_bytes;
+
+	/* Succeeded: the whole pages of the memory. */
+	return (long)(bytes / KERN_USER_PAGE_SIZE);
 }
 
 /*
