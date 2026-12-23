@@ -298,6 +298,40 @@ MAKEFLAGS=-Oline-target
 expect "letters: a value" "$D" "ran"
 unset MAKEFLAGS
 
+# Letters that a makefile adds come after the variables of the command line,
+# and count as they do without one: here, for a recipe, for $(shell) and for a
+# target.  After an option, or another word, they are skipped.
+makefile lettersadded <<'EOF'
+MAKEFLAGS += rR
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @echo "[$(CC)]"; $(MAKE) --no-print-directory -f sub.mk
+EOF
+echo 'all: ; @echo "sub [$(MAKEFLAGS)] ($(CC)) <$(A)>"' >"$D/sub.mk"
+expect "letters: added" "$D" "sub [rR --no-print-directory] () <>
+[]
+sub [rR --no-print-directory] () <>"
+expect "letters: added, with a variable on the command line" "$D" \
+"sub [rR --no-print-directory -- A=1] () <1>
+[]
+sub [rR --no-print-directory -- A=1] () <1>" A=1
+expect "letters: added, after an option and a variable" "$D" \
+"sub [k --no-print-directory -- A=1] (cc) <1>
+[cc]
+sub [k --no-print-directory -- A=1] (cc) <1>" -k A=1
+makefile letterstarget <<'EOF'
+all: MAKEFLAGS += rR
+all: ; @$(MAKE) --no-print-directory -f sub.mk
+EOF
+echo 'all: ; @echo "sub [$(MAKEFLAGS)] ($(CC)) <$(A)>"' >"$D/sub.mk"
+expect "letters: added for a target" "$D" \
+"sub [rR --no-print-directory -- A=1] () <1>" A=1
+expect_with "letters: after variables in the environment" "$WORK/letters" \
+    "echo ran" MAKEFLAGS="A=1 -- B=2 n" "$MAKE"
+expect_with "letters: after another word" "$WORK/letters" \
+    "ran" MAKEFLAGS="A=1 g n" "$MAKE"
+expect_with "letters: after an option and its value" "$WORK/letters" \
+    "ran" MAKEFLAGS="-I d=1 n" "$MAKE"
+
 # Options of other makes are skipped, here and in a recursive make, and a
 # variable is only for the latter.
 makefile unknown <<'EOF'

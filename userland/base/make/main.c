@@ -315,9 +315,11 @@ add_string(
  * first word of letters without a dash (GNU make's form), then options,
  * each of which may have its value in the next word, and name=value words.
  * A -- between them has no effect: a makefile that appends an option
- * (MAKEFLAGS += -r) leaves it after the variables.  Any other word is
- * skipped, as is an option that is wrong or that make does not have.  A -C
- * and a -f are for the make they were given to, and are not taken.
+ * (MAKEFLAGS += -r) leaves it after the variables.  So it does with letters
+ * (MAKEFLAGS += rR): they are the first word too when only variables are
+ * before them.  Any other word is skipped, as is an option that is wrong or
+ * that make does not have.  A -C and a -f are for the make they were given
+ * to, and are not taken.
  */
 static void
 read_makeflags(
@@ -332,6 +334,7 @@ read_makeflags(
 	size_t count;
 	size_t index;
 	size_t word;
+	int letters_may_follow;
 	int compare;
 
 	/* Nothing to read. */
@@ -342,6 +345,7 @@ read_makeflags(
 
 	/* Each word; what a -C and a -f name goes to unused, and stays allocated. */
 	memset(&unused, 0, sizeof(unused));
+	letters_may_follow = 1;
 	for (index = 0; index < count; index++) {
 		word = index;
 		next = NULL;
@@ -354,6 +358,7 @@ read_makeflags(
 		/* An option, which may take the next word. */
 		if (words[word][0] == '-') {
 			index += (size_t)read_option(words[word], next, &unused);
+			letters_may_follow = 0;
 			continue;
 		}
 
@@ -364,8 +369,9 @@ read_makeflags(
 			continue;
 		}
 
-		/* The first word may be letters without their dash; any other is skipped. */
-		if (word == 0) {
+		/* The first word, variables aside, may be letters without their dash; any other is skipped. */
+		if (letters_may_follow) {
+			letters_may_follow = 0;
 			letters = make_malloc(strlen(words[word]) + 2U);
 			letters[0] = '-';
 			strcpy(letters + 1, words[word]);
