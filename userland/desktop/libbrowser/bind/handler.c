@@ -94,6 +94,8 @@ static const struct handler_type handler_types[] = {
 	{ "command", HANDLER_GLOBAL }, { "contentvisibilityautostatechange", HANDLER_GLOBAL }, { "contextlost", HANDLER_GLOBAL },
 	{ "contextrestored", HANDLER_GLOBAL }, { "pointerrawupdate", HANDLER_GLOBAL },
 	{ "copy", HANDLER_ELEMENT }, { "cut", HANDLER_ELEMENT }, { "paste", HANDLER_ELEMENT },
+	{ "fullscreenchange", HANDLER_ELEMENT }, { "fullscreenerror", HANDLER_ELEMENT },
+	{ "webkitfullscreenchange", HANDLER_ELEMENT }, { "webkitfullscreenerror", HANDLER_ELEMENT },
 	{ "afterprint", HANDLER_WINDOW }, { "beforeprint", HANDLER_WINDOW }, { "beforeunload", HANDLER_WINDOW },
 	{ "hashchange", HANDLER_WINDOW }, { "languagechange", HANDLER_WINDOW }, { "message", HANDLER_WINDOW },
 	{ "messageerror", HANDLER_WINDOW }, { "offline", HANDLER_WINDOW }, { "online", HANDLER_WINDOW },
@@ -447,6 +449,7 @@ bind_handler_attribute_pending(
 	const struct vm_string *name)
 {
 	const struct dom_element *element;
+	const struct dom_attribute *attribute;
 	unsigned sets;
 	size_t index;
 
@@ -459,6 +462,11 @@ bind_handler_attribute_pending(
 	if (listeners != NULL && bind_listeners_find_handler(listeners, type, &index))
 		return 0;
 
+	/* The attribute, looked for first: most elements have none, and the types are a long table. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+	if (attribute == NULL)
+		return 0;
+
 	/* A handler of the element's own (a body's of the window's events is the window's). */
 	sets = handler_sets_of(type);
 	if ((sets & (HANDLER_GLOBAL | HANDLER_ELEMENT)) == 0U)
@@ -466,8 +474,8 @@ bind_handler_attribute_pending(
 	if ((sets & HANDLER_REFLECT) != 0U && handler_is_body(element))
 		return 0;
 
-	/* The attribute. */
-	return dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL;
+	/* The attribute is a handler nothing stands for yet. */
+	return 1;
 }
 
 /* Tells which handler type a content attribute's name is (its index), or -1; nothing is allocated. */

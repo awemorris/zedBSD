@@ -414,6 +414,12 @@ struct dom_control {
 	size_t preedit_cursor;
 	/* Where the composed text's chosen part (an input method's clause) starts, in units; the part runs to preedit_cursor, none when it is not before it. */
 	size_t preedit_begin;
+	/*
+	 * Whether the page was told that an input method composes here (compositionstart) and not yet that it ended, and the
+	 * text it was last told of, which compositionend tells again.
+	 */
+	int composing;
+	struct wb_units composed;
 	int drawn;
 	int32_t scroll_x;
 	int32_t content_x;
@@ -633,6 +639,11 @@ struct dom_element {
 	int popover_open;
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
 	int dialog_modal;
+	/*
+	 * Whether the element is fullscreen (requestFullscreen): 0 no, 1 yes.  Any but the document element holds its place in
+	 * the top layer in popover_open while it is, as neither a shown popover nor a dialog can be made fullscreen.
+	 */
+	int fullscreen;
 	/* Whether the content of the element is shown while its content-visibility is auto (DOM_AUTO_*: what the page judged last). */
 	uint8_t auto_state;
 	/* Which of the element's last remembered sizes are known (bit 0 the width, bit 1 the height), and them: of the content box, in the element's own CSS pixels. */
@@ -1355,6 +1366,13 @@ struct dom_range {
 };
 int dom_input_range(const struct dom_element *element, struct dom_range *range);
 int dom_input_range_ratio(struct dom_element *element, double *ratio);
+
+/* What <progress> and <meter> show (gauge.c): how good the part of a meter's gauge its value is in is. */
+#define DOM_METER_OPTIMUM	0
+#define DOM_METER_SUBOPTIMUM	1
+#define DOM_METER_WORST		2
+double dom_progress_position(const struct dom_element *element);
+double dom_meter_position(const struct dom_element *element, int *range);
 
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);

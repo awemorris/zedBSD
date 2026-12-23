@@ -82,6 +82,12 @@ static const struct parser_nest *parser_nest_parent;
 static PORTABLE_THREAD_LOCAL int parser_strict;
 
 /*
+ * Nonzero while the rules of the user agent's sheet are read (parser_sheet_back): its selectors alone may name
+ * :-internal-native-look.  Zero for a page's sheets, querySelector and CSS.supports, to which the name is unknown.
+ */
+static PORTABLE_THREAD_LOCAL int parser_user_agent;
+
+/*
  * What may follow a pseudo-element in its compound (PARSER_AFTER_*), plus one, while the arguments of a logical
  * pseudo-class after one are read: each is then one compound of what may follow it.  Zero elsewhere.
  */
@@ -155,10 +161,20 @@ static const struct parser_pseudo_element_name parser_pseudo_elements[] = {
 	{ "-webkit-scrollbar-track", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
 	{ "-webkit-scrollbar-track-piece", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
 	{ "-webkit-resizer", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
+	{ "-webkit-slider-thumb", CSS_PSEUDO_ELEMENT_SLIDER_THUMB, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-slider-runnable-track", CSS_PSEUDO_ELEMENT_SLIDER_TRACK, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-progress-inner-element", CSS_PSEUDO_ELEMENT_PROGRESS_INNER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-progress-bar", CSS_PSEUDO_ELEMENT_PROGRESS_BAR, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-progress-value", CSS_PSEUDO_ELEMENT_PROGRESS_VALUE, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-meter-inner-element", CSS_PSEUDO_ELEMENT_METER_INNER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-meter-bar", CSS_PSEUDO_ELEMENT_METER_BAR, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-meter-optimum-value", CSS_PSEUDO_ELEMENT_METER_OPTIMUM, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-meter-suboptimum-value", CSS_PSEUDO_ELEMENT_METER_SUBOPTIMUM, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-meter-even-less-good-value", CSS_PSEUDO_ELEMENT_METER_WORST, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ NULL, 0, 0, 0 }
 };
 
-/* The -webkit- pseudo-elements of form controls and media controls that selector() supports (without -webkit-). */
+/* The other -webkit- pseudo-elements of form controls and media controls that selector() supports (without -webkit-). */
 static const char *const parser_webkit_elements[] = {
 	"input-placeholder", "file-upload-button", "calendar-picker-indicator", "color-swatch", "color-swatch-wrapper",
 	"date-and-time-value", "datetime-edit", "datetime-edit-ampm-field", "datetime-edit-day-field",
@@ -170,10 +186,8 @@ static const char *const parser_webkit_elements[] = {
 	"media-controls-panel", "media-controls-play-button", "media-controls-timeline", "media-controls-timeline-container",
 	"media-controls-time-remaining-display", "media-controls-toggle-closed-captions-button",
 	"media-controls-volume-slider", "media-slider-container", "media-slider-thumb", "media-text-track-container",
-	"media-text-track-display", "media-text-track-region", "media-text-track-region-container", "meter-bar",
-	"meter-even-less-good-value", "meter-inner-element", "meter-optimum-value", "meter-suboptimum-value",
-	"progress-bar", "progress-inner-element", "progress-value", "search-cancel-button", "slider-container",
-	"slider-runnable-track", "slider-thumb", "textfield-decoration-container", NULL
+	"media-text-track-display", "media-text-track-region", "media-text-track-region-container", "search-cancel-button", "slider-container",
+	"textfield-decoration-container", NULL
 };
 
 /*
@@ -228,7 +242,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "hover", CSS_PSEUDO_NEVER }, { "active", CSS_PSEUDO_NEVER }, { "focus", CSS_PSEUDO_NEVER },
 	{ "focus-visible", CSS_PSEUDO_NEVER }, { "focus-within", CSS_PSEUDO_NEVER },
 	{ "autofill", CSS_PSEUDO_NEVER }, { "-webkit-autofill", CSS_PSEUDO_NEVER },
-	{ "fullscreen", CSS_PSEUDO_NEVER }, { "-webkit-full-screen", CSS_PSEUDO_NEVER },
+	{ "fullscreen", CSS_PSEUDO_FULLSCREEN }, { "-webkit-full-screen", CSS_PSEUDO_FULLSCREEN },
 	{ "-webkit-full-screen-ancestor", CSS_PSEUDO_NEVER }, { "-webkit-full-page-media", CSS_PSEUDO_NEVER },
 	{ "-webkit-drag", CSS_PSEUDO_NEVER }, { "picture-in-picture", CSS_PSEUDO_NEVER }, { "xr-overlay", CSS_PSEUDO_NEVER },
 	{ "current", CSS_PSEUDO_NEVER }, { "past", CSS_PSEUDO_NEVER }, { "future", CSS_PSEUDO_NEVER },
@@ -239,6 +253,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "double-button", CSS_PSEUDO_NEVER }, { "single-button", CSS_PSEUDO_NEVER }, { "no-button", CSS_PSEUDO_NEVER },
 	{ "corner-present", CSS_PSEUDO_NEVER }, { "window-inactive", CSS_PSEUDO_NEVER },
 	{ "-internal-autofill-previewed", CSS_PSEUDO_NEVER }, { "-internal-autofill-selected", CSS_PSEUDO_NEVER },
+	{ "-internal-native-look", CSS_PSEUDO_NATIVE_LOOK },
 	{ "-internal-dialog-in-top-layer", CSS_PSEUDO_NEVER }, { "-internal-popover-in-top-layer", CSS_PSEUDO_NEVER },
 	{ NULL, 0 }
 };
@@ -450,7 +465,17 @@ parser_sheet_back(
 	wb_vector_init(&state.try_rules, sizeof(struct css_try_rule));
 	wb_vector_init(&state.keyframes, sizeof(struct css_keyframes_rule));
 	wb_vector_init(&state.properties, sizeof(struct css_property_rule));
+
+	/* Lets the user agent's sheet alone name the pseudo-classes that are its own. */
+	parser_user_agent = 0;
+	if (sheet->origin == CSS_ORIGIN_USER_AGENT)
+		parser_user_agent = 1;
+
+	/* Reads them. */
 	error = parser_rules(&state, tokens, count, NULL);
+
+	/* Takes the names back: nothing read after the sheet's rules may use them. */
+	parser_user_agent = 0;
 	if (error == 0)
 		error = parser_keep_imports(&state);
 	if (error == 0)
@@ -3452,6 +3477,10 @@ parser_pseudo(
 		if (!found)
 			return EINVAL;
 
+		/* The user agent's own pseudo-class is unknown anywhere else. */
+		if (simple->pseudo == CSS_PSEUDO_NATIVE_LOOK && !parser_user_agent)
+			return EINVAL;
+
 		/* A pseudo-class counts as a class. */
 		*specificity += 1U << 8;
 		return 0;
@@ -3825,7 +3854,7 @@ parser_after_allows(
 	const struct css_token *token,
 	int after)
 {
-	static const char *const action[] = { "hover", "active", "focus", "focus-visible", "focus-within", NULL };
+	static const char *const action[] = { "hover", "active", "focus", "focus-visible", "focus-within", "-internal-native-look", NULL };
 	static const char *const scrollbar[] = {
 		"hover", "active", "enabled", "disabled", "window-inactive", "horizontal", "vertical", "decrement",
 		"increment", "start", "end", "double-button", "single-button", "no-button", "corner-present", NULL

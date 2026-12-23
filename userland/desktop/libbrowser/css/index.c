@@ -959,6 +959,7 @@ index_has_arguments(
 				case CSS_PSEUDO_LANG:
 				case CSS_PSEUDO_POPOVER_OPEN:
 				case CSS_PSEUDO_MODAL:
+				case CSS_PSEUDO_FULLSCREEN:
 				case CSS_PSEUDO_OPEN:
 				case CSS_PSEUDO_VALID:
 				case CSS_PSEUDO_INVALID:
@@ -1236,6 +1237,7 @@ index_pseudo_reads_state(
 	case CSS_PSEUDO_TARGET:
 	case CSS_PSEUDO_POPOVER_OPEN:
 	case CSS_PSEUDO_MODAL:
+	case CSS_PSEUDO_FULLSCREEN:
 	case CSS_PSEUDO_OPEN:
 	case CSS_PSEUDO_DEFAULT:
 	case CSS_PSEUDO_INDETERMINATE:

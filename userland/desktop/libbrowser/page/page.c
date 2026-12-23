@@ -71,8 +71,6 @@ static uint64_t page_paint_next;
 /* The most bytes the values the engine keeps may take in an engine kept across changes, and the most styles it may keep, before it is made again. */
 #define PAGE_STYLE_ARENA_MAX	(32ULL * 1024ULL * 1024ULL)
 #define PAGE_STYLE_KEPT_MAX	100000ULL
-/* The most moving pseudo-elements' boxes one patch of the tree takes (page_paint_patch_pseudos); more are laid out. */
-#define PAGE_PSEUDO_MOVING	8U
 
 struct page_layout_args {
 	struct page *page;
@@ -80,6 +78,12 @@ struct page_layout_args {
 	int height;
 	/* Where a verification of the tree the layout stood for tells that a whole one took its place (NULL: nobody asks). */
 	int *replaced;
+};
+
+/* The style computed again of a moving pseudo-element, and its box in the tree that stands. */
+struct page_pseudo_style {
+	struct css_style *style;
+	const struct layout_box *box;
 };
 
 /*
@@ -100,10 +104,9 @@ struct page_paint_patch {
 	const struct layout_box *turned[PAGE_TURNED_MAX];
 	size_t turned_count;
 	int other;
-	/* The styles computed again of the moving pseudo-elements' boxes, kept from the look for the patch, each with its box (pseudo_count of them; freed by page_paint_patch_work). */
-	struct css_style *pseudo_styles[PAGE_PSEUDO_MOVING];
-	const struct layout_box *pseudo_boxes[PAGE_PSEUDO_MOVING];
-	size_t pseudo_count;
+	/* The styles of the moving pseudo-elements (struct page_pseudo_style), in the order the look met their boxes, which is the order the patch takes them in: pseudo_next is the one it takes next (freed by page_paint_patch_work). */
+	struct wb_vector pseudos;
+	size_t pseudo_next;
 };
 
 struct page_tree_args {
@@ -1689,6 +1692,15 @@ page_set_window_opener(
 	int opens)
 {
 	page->window_opener = opens;
+}
+
+/* Says whether the program can make its window fullscreen for the page's requests. */
+void
+page_set_program_fullscreen(
+	struct page *page,
+	int able)
+{
+	page->program_fullscreen = able;
 }
 
 /* Gives the page the program's authenticators (the calls and what they get back); NULL calls: none. */
@@ -5833,6 +5845,7 @@ page_paint_patch_work(
 	void *argument)
 {
 	struct page_paint_patch *walk;
+	const struct page_pseudo_style *kept;
 	struct page *page;
 	struct layout_tree *tree;
 	size_t marked;
@@ -5844,6 +5857,7 @@ page_paint_patch_work(
 	/* How many elements are marked. */
 	walk = argument;
 	page = walk->page;
+	wb_vector_init(&walk->pseudos, sizeof(struct page_pseudo_style));
 	tree = &page->previous_layout;
 	marked = page_paint_marked(page, &contents);
 
@@ -5871,9 +5885,11 @@ page_paint_patch_work(
 
 cleanup:
 	/* The styles of the pseudo-elements the look kept. */
-	for (index = 0; index < walk->pseudo_count; index++)
-		free(walk->pseudo_styles[index]);
-	walk->pseudo_count = 0;
+	for (index = 0; index < walk->pseudos.count; index++) {
+		kept = wb_vector_at(&walk->pseudos, index);
+		free(kept->style);
+	}
+	wb_vector_release(&walk->pseudos);
 
 	/* Reports why the boxes could not take them. */
 	if (error != 0)
@@ -6021,6 +6037,7 @@ page_paint_patch_walk(
 	walk->shown = 0;
 	walk->turned_count = 0;
 	walk->other = 0;
+	walk->pseudo_next = 0;
 	depth = 0;
 	whole = LAYOUT_DEPTH_MAX + 2U;
 	left[0] = PAGE_PAINT_ALL;
@@ -6199,6 +6216,7 @@ page_paint_pseudo_look(
 	const struct css_style *from,
 	struct page_paint_patch *walk)
 {
+	struct page_pseudo_style kept;
 	struct dom_element *element;
 	struct css_style *style;
 	int patchable;
@@ -6207,14 +6225,16 @@ page_paint_pseudo_look(
 	int error;
 
 	/* The room to keep its style in. */
-	if (walk->pseudo_count == PAGE_PSEUDO_MOVING)
-		return EAGAIN;
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-	walk->pseudo_styles[walk->pseudo_count] = style;
-	walk->pseudo_boxes[walk->pseudo_count] = child;
-	walk->pseudo_count++;
+	kept.style = style;
+	kept.box = child;
+	error = wb_vector_push(&walk->pseudos, &kept);
+	if (error != 0) {
+		free(style);
+		return error;
+	}
 
 	/* Its style, with the values its transitions and animations show now. */
 	element = (struct dom_element *)child->parent->node;
@@ -6260,6 +6280,7 @@ page_paint_pseudo_patch(
 	struct layout_box *child,
 	struct page_paint_patch *walk)
 {
+	const struct page_pseudo_style *kept;
 	const struct css_style *style;
 	struct layout_box *text;
 	layout_unit x;
@@ -6268,7 +6289,6 @@ page_paint_pseudo_patch(
 	layout_unit height;
 	layout_unit dx;
 	layout_unit dy;
-	size_t index;
 	int stack_kept;
 	int differs;
 	int alike;
@@ -6276,14 +6296,14 @@ page_paint_pseudo_patch(
 	int turned;
 	int error;
 
-	/* The style the look computed of the box's pseudo-element. */
-	style = NULL;
-	for (index = 0; index < walk->pseudo_count; index++) {
-		if (walk->pseudo_boxes[index] == child)
-			style = walk->pseudo_styles[index];
-	}
-	if (style == NULL)
+	/* The style the look computed of the box's pseudo-element: the next one, as this walk meets the boxes in the look's order. */
+	if (walk->pseudo_next == walk->pseudos.count)
 		return EAGAIN;
+	kept = wb_vector_at(&walk->pseudos, walk->pseudo_next);
+	if (kept->box != child)
+		return EAGAIN;
+	walk->pseudo_next++;
+	style = kept->style;
 
 	/* One that shows what it showed takes nothing. */
 	differs = layout_box_transform_differs(child, style);

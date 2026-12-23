@@ -467,11 +467,13 @@ js_dump_tokens(
 		parser->module = 1;
 	js_lexer_init(&parser->lexer, parser, source, length, parser->module, 1U, 1U);
 
-	/* A syntax error comes back here. */
+	/* A syntax error, or memory that ran out, comes back here. */
 	jumped = setjmp(parser->failure);
 	if (jumped) {
 		js_lexer_release(&parser->lexer);
 		wb_arena_release(&arena);
+		if (error->out_of_memory)
+			return ENOMEM;
 		return EINVAL;
 	}
 

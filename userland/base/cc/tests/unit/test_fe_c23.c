@@ -524,12 +524,12 @@ test_c23_keywords(void)
 	CHECK_U64(count_errors("int bool;\n", FE_STD_C17), 0);
 	CHECK_U64(count_errors("int bool, true, false, alignas, alignof, static_assert, thread_local;\n", FE_STD_C99), 0);
 
-	/* From C23 they are keywords, so the declaration of a name that is one is an error. */
+	/* From C23 they are keywords, so the declaration of a name that is one is an error; one that may be a specifier after int leaves a declaration with no name, which only warns. */
 	CHECK(count_errors("int bool;\n", FE_STD_C23) != 0);
 	CHECK(count_errors("int true;\n", FE_STD_C23) != 0);
 	CHECK(count_errors("int false;\n", FE_STD_C23) != 0);
 	CHECK(count_errors("int alignof;\n", FE_STD_C23) != 0);
-	CHECK(count_errors("int thread_local;\n", FE_STD_C23) != 0);
+	CHECK(count_errors("int thread_local = 1;\n", FE_STD_C23) != 0);
 	CHECK(count_errors("int nullptr;\n", FE_STD_C23) != 0);
 
 	/* Keyword tokens: the spelling of each new keyword. */
@@ -1091,11 +1091,14 @@ test_coloncolon_token(void)
  *
  * Values referenced: [C23] 6.9 paragraph 1 (a translation unit has at least
  * one external declaration, so an empty one stays an extension), 6.4.4.2 and
- * 6.7.12 (binary constants and the assertion without a message are standard).
+ * 6.7.12 (binary constants and the assertion without a message are standard),
+ * 6.8.3p1 (a label is a block item, so a declaration or the end of the block
+ * may follow it).
  */
 static void
 test_c23_extension_table(void)
 {
+	static const char labels[] = "void f(int x) { switch (x) { case 1: int y; y = x; (void)y; break; default: int z; z = x; (void)z; l: } if (x) goto l; }\n";
 	unsigned long errors;
 	unsigned long warnings;
 
@@ -1106,6 +1109,25 @@ test_c23_extension_table(void)
 
 	/* Nor are bool, true, long long or the inline word extensions. */
 	count_diagnostics("bool b = true;\nlong long l;\ninline int f(void) { return 0; }\n", FE_STD_C23, FE_TEST_PEDANTIC, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 0);
+
+	/* A label may stand before a declaration or the end of its block, which is an extension of the earlier revisions. */
+	count_diagnostics(labels, FE_STD_C23, FE_TEST_PEDANTIC, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 0);
+	count_diagnostics(labels, FE_STD_C17, FE_TEST_PEDANTIC, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 2);
+	count_diagnostics(labels, FE_STD_C89, FE_TEST_PEDANTIC, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 2);
+	count_diagnostics(labels, FE_STD_C17, 0, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 0);
+
+	/* A label before a statement, another label or a statement of attributes is no extension. */
+	count_diagnostics("void f(int x) { switch (x) { case 1: case 2: x++; __attribute__((fallthrough)); case 3: __attribute__((fallthrough)); default: ; } }\n", FE_STD_C17, FE_TEST_PEDANTIC, &errors, &warnings);
 	CHECK_U64(errors, 0);
 	CHECK_U64(warnings, 0);
 

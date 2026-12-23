@@ -1484,9 +1484,11 @@ window_script_run(
 		return status;
 	}
 
-	/* Running out of memory stops the page. */
-	if (status == ENOMEM)
+	/* Running out of memory stops the page; say which script it was. */
+	if (status == ENOMEM) {
+		window_report_internal(window, status, name);
 		return status;
+	}
 
 	/* Any other failure (the engine reached a limit it cannot report as an exception) ends the script; say so. */
 	if (status != 0)
@@ -4148,6 +4150,8 @@ window_trace(
 		vm_heap_mark(heap, window->media_query_hook);
 	if (window->viewport_hook != NULL)
 		vm_heap_mark(heap, window->viewport_hook);
+	if (window->fullscreen_hook != NULL)
+		vm_heap_mark(heap, window->fullscreen_hook);
 	if (window->window_wrapper != NULL)
 		vm_heap_mark(heap, window->window_wrapper);
 	if (window->frame_proxy_maker != NULL)

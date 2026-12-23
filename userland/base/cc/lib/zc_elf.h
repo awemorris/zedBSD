@@ -94,7 +94,7 @@
  * Section types (sh_type).
  *
  * Values referenced: [GABI] 2013 draft (10 June 2013), "Sections", Section Types, sh_type.
- * Values referenced: [X64] 1.0, 4.2.2 "Section types" (SHT_X86_64_UNWIND 0x70000001).
+ * Values referenced: [X64] 1.0, 4.2.2 "Section types" (SHT_X86_64_UNWIND 0x70000001); Linux Standard Base Core Specification 5.0, "Symbol Versioning" (SHT_GNU_verdef and SHT_GNU_versym).
  */
 #define ZC_SHT_NULL	0U
 #define ZC_SHT_PROGBITS	1U
@@ -114,6 +114,8 @@
 #define ZC_SHT_GROUP	17U
 #define ZC_SHT_SYMTAB_SHNDX	18U
 #define ZC_SHT_LOOS	0x60000000U
+#define ZC_SHT_GNU_VERDEF	0x6ffffffdU
+#define ZC_SHT_GNU_VERSYM	0x6fffffffU
 #define ZC_SHT_HIOS	0x6fffffffU
 #define ZC_SHT_LOPROC	0x70000000U
 #define ZC_SHT_HIPROC	0x7fffffffU
@@ -184,7 +186,7 @@
 /*
  * Dynamic array tags and DT_FLAGS values.
  *
- * Values referenced: [GABI] 2013 draft (10 June 2013), "Dynamic Section", Dynamic Array Tags, d_tag, and DT_FLAGS values.
+ * Values referenced: [GABI] 2013 draft (10 June 2013), "Dynamic Section", Dynamic Array Tags, d_tag, and DT_FLAGS values; Linux Standard Base Core Specification 5.0, "Symbol Versioning" (DT_VERSYM, DT_VERDEF and DT_VERDEFNUM).
  */
 #define ZC_DT_NULL	0
 #define ZC_DT_NEEDED	1
@@ -219,6 +221,9 @@
 #define ZC_DT_FLAGS	30
 #define ZC_DT_PREINIT_ARRAY	32
 #define ZC_DT_PREINIT_ARRAYSZ	33
+#define ZC_DT_VERSYM	0x6ffffff0
+#define ZC_DT_VERDEF	0x6ffffffc
+#define ZC_DT_VERDEFNUM	0x6ffffffd
 #define ZC_DF_ORIGIN	0x1U
 #define ZC_DF_SYMBOLIC	0x2U
 #define ZC_DF_TEXTREL	0x4U

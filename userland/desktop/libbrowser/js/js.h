@@ -213,12 +213,14 @@ struct js_program {
 /*
  * Why a source is not a script: the place (1-based line and column) and a
  * message.  unsupported says the source is a script but uses what the
- * compiler does not support yet.
+ * compiler does not support yet.  out_of_memory says the message is no
+ * syntax error: the parser's memory ran out, and the parser returns ENOMEM.
  */
 struct js_syntax_error {
 	uint32_t line;
 	uint32_t column;
 	int unsupported;
+	int out_of_memory;
 	char message[160];
 };
 
