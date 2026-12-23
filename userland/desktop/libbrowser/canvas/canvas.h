@@ -293,6 +293,21 @@ int canvas_is_axis_aligned(const struct canvas_state *state);
 void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, int *note);
 
 /*
+ * The inverse of a transform in double precision: a canvas point (x, y) is
+ * the user's point (a x + c y + e, b x + d y + f).  It is made wherever the
+ * drawing needs to go back to the user's space; a small scale with a large
+ * move, as a document editor's units give, is inverted like any other.
+ */
+struct canvas_inverse {
+	double a;
+	double b;
+	double c;
+	double d;
+	double e;
+	double f;
+};
+
+/*
  * The transform and the path (canvas-path.c); the numbers are in the user's
  * space, the arguments finite.  A function that builds a path takes the
  * matrix its points are mapped by (the transform for the current path, the
@@ -301,6 +316,9 @@ void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_opera
  */
 void canvas_transform_multiply(struct canvas_surface *surface, double a, double b, double c, double d, double e, double f);
 void canvas_transform_set(struct canvas_surface *surface, double a, double b, double c, double d, double e, double f);
+int canvas_matrix_invert(struct canvas_inverse *inverse, const struct vec_matrix *matrix);
+int canvas_matrix_invert_single(struct vec_matrix *single, const struct vec_matrix *matrix, double scale);
+double canvas_matrix_scale(const struct vec_matrix *matrix);
 void canvas_path_begin(struct vec_path *path);
 void canvas_path_close(struct vec_path *path);
 void canvas_path_move_to(struct vec_path *path, const struct vec_matrix *matrix, double x, double y);

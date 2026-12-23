@@ -30,6 +30,7 @@
 #include "canvas/canvas.h"
 
 #include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +48,7 @@ static int canvas_rasterize(struct canvas_surface *surface, enum vec_fill_rule r
 static int canvas_rasterize_lines(struct canvas_surface *surface, const struct vec_lines *lines, enum vec_fill_rule rule);
 static int canvas_lines_contain(const struct vec_lines *lines, double x, double y, enum vec_fill_rule rule);
 static int canvas_stroke_outline(struct canvas_surface *surface);
+static void canvas_localize_lines(struct vec_lines *lines, const struct canvas_inverse *inverse, double scale);
 static void canvas_stroke_paint(struct canvas_surface *surface, int *note);
 static void canvas_composite_paint(struct canvas_surface *surface, enum canvas_operation operation, const struct canvas_paint *paint, int *note);
 static void canvas_prune_lines(struct vec_lines *lines);
@@ -117,6 +119,101 @@ canvas_transform_set(
 	matrix.e = (float)e;
 	matrix.f = (float)f;
 	surface->state.matrix = matrix;
+}
+
+/*
+ * Inverts a transform in double precision.  A transform that flattens the
+ * plane (a determinant of 0), or one with a value that is not a finite
+ * number, has no inverse: EINVAL.
+ */
+int
+canvas_matrix_invert(
+	struct canvas_inverse *inverse,
+	const struct vec_matrix *matrix)
+{
+	double determinant;
+
+	/* Refuses a transform that flattens the plane or holds a value that is not a number. */
+	determinant = (double)matrix->a * (double)matrix->d - (double)matrix->b * (double)matrix->c;
+	if (determinant == 0.0 || !isfinite(determinant))
+		return EINVAL;
+	if (!isfinite(matrix->e) || !isfinite(matrix->f))
+		return EINVAL;
+
+	/* Inverts the linear part (the adjugate over the determinant) and takes the move back through it. */
+	inverse->a = (double)matrix->d / determinant;
+	inverse->b = -(double)matrix->b / determinant;
+	inverse->c = -(double)matrix->c / determinant;
+	inverse->d = (double)matrix->a / determinant;
+	inverse->e = ((double)matrix->c * (double)matrix->f - (double)matrix->d * (double)matrix->e) / determinant;
+	inverse->f = ((double)matrix->b * (double)matrix->e - (double)matrix->a * (double)matrix->f) / determinant;
+
+	/* Succeeded: the inverse. */
+	return 0;
+}
+
+/*
+ * Gives a transform's inverse, its every value multiplied by scale, in
+ * single precision for what samples colors pixel by pixel.  EINVAL as
+ * canvas_matrix_invert gives, or when a value does not fit.
+ */
+int
+canvas_matrix_invert_single(
+	struct vec_matrix *single,
+	const struct vec_matrix *matrix,
+	double scale)
+{
+	struct canvas_inverse inverse;
+	double values[6];
+	size_t index;
+	int error;
+
+	/* Inverts in double precision. */
+	error = canvas_matrix_invert(&inverse, matrix);
+	if (error != 0)
+		return error;
+
+	/* Refuses a value single precision cannot hold. */
+	values[0] = inverse.a * scale;
+	values[1] = inverse.b * scale;
+	values[2] = inverse.c * scale;
+	values[3] = inverse.d * scale;
+	values[4] = inverse.e * scale;
+	values[5] = inverse.f * scale;
+	for (index = 0; index < 6U; index++) {
+		if (!(fabs(values[index]) <= (double)FLT_MAX))
+			return EINVAL;
+	}
+
+	/* Keeps the values. */
+	single->a = (float)values[0];
+	single->b = (float)values[1];
+	single->c = (float)values[2];
+	single->d = (float)values[3];
+	single->e = (float)values[4];
+	single->f = (float)values[5];
+
+	/* Succeeded: the scaled inverse. */
+	return 0;
+}
+
+/*
+ * Gives the length a unit of the user's space has on the canvas, averaged
+ * over the directions (the square root of the area a unit square takes).
+ * Measuring the user's space in that length keeps its numbers the size of
+ * the canvas's, however small the units are.
+ */
+double
+canvas_matrix_scale(
+	const struct vec_matrix *matrix)
+{
+	double determinant;
+
+	/* The area of the unit square the transform makes. */
+	determinant = (double)matrix->a * (double)matrix->d - (double)matrix->b * (double)matrix->c;
+
+	/* Reports its side. */
+	return sqrt(fabs(determinant));
 }
 
 /* Empties the path (beginPath). */
@@ -225,8 +322,9 @@ canvas_path_arc_to(
 	double y2,
 	double radius)
 {
-	struct vec_matrix inverse;
-	struct vec_point current;
+	struct canvas_inverse inverse;
+	double current_x;
+	double current_y;
 	double x0;
 	double y0;
 	double v1x;
@@ -253,12 +351,13 @@ canvas_path_arc_to(
 	canvas_ensure_subpath(path, matrix, x1, y1);
 
 	/* The current point in the user's space; a transform that does not invert has none. */
-	error = vec_matrix_invert(&inverse, matrix);
+	error = canvas_matrix_invert(&inverse, matrix);
 	if (error != 0)
 		return;
-	current = vec_matrix_apply(&inverse, path->current);
-	x0 = (double)current.x;
-	y0 = (double)current.y;
+	current_x = (double)path->current.x;
+	current_y = (double)path->current.y;
+	x0 = inverse.a * current_x + inverse.c * current_y + inverse.e;
+	y0 = inverse.b * current_x + inverse.d * current_y + inverse.f;
 
 	/* The two sides from the corner. */
 	v1x = x0 - x1;
@@ -560,11 +659,11 @@ canvas_path_place(
 	struct canvas_surface *surface,
 	const struct vec_path *from)
 {
-	struct vec_matrix inverse;
+	struct canvas_inverse inverse;
 	int error;
 
 	/* Refuses a transform that flattens the canvas. */
-	error = vec_matrix_invert(&inverse, &surface->state.matrix);
+	error = canvas_matrix_invert(&inverse, &surface->state.matrix);
 	if (error != 0)
 		return NULL;
 
@@ -730,48 +829,90 @@ canvas_prune_lines(
 
 /*
  * Makes the outline of the stroke of the polylines in the surface's lines
- * (in canvas pixels), in canvas pixels: the lines are taken back into the
- * user's space by the inverse of the transform, where the width and the
- * dashes are measured, and the outline is mapped out again.  A transform
- * that cannot be inverted draws nothing.  Returns 0 when there is no
- * outline.  The lines are left in the user's space.
+ * (in canvas pixels), in canvas pixels.  The width and the dashes are
+ * measured in the user's space, so the lines are taken back into it: by the
+ * inverse of the transform's linear part, in units of the length a user's
+ * unit has on the canvas (canvas_matrix_scale).  The transform's move
+ * changes no stroke and is left out, so that the numbers stay the size of
+ * the canvas's.  The outline is mapped out again by the linear part.  A
+ * transform that cannot be inverted draws nothing.  Returns 0 when there is
+ * no outline.  The lines are left in that space.
  */
 static int
 canvas_stroke_outline(
 	struct canvas_surface *surface)
 {
 	const struct canvas_state *state;
-	struct vec_matrix inverse;
+	struct canvas_inverse inverse;
+	struct vec_matrix to_device;
 	struct vec_stroke_style style;
+	float dashes[VEC_DASHES_MAX];
+	double scale;
+	size_t index;
 	int error;
 
-	/* The polylines without the subpaths of no length (none is drawn), then in the user's space by the inverse. */
+	/* The polylines without the subpaths of no length (none is drawn), and a width to draw them by. */
 	state = &surface->state;
 	canvas_prune_lines(&surface->lines);
 	if (!(state->line_width > 0.0f))
 		return 0;
-	error = vec_matrix_invert(&inverse, &state->matrix);
-	if (error != 0)
-		return 0;
-	error = vec_lines_transform(&surface->lines, &inverse);
-	if (error != 0)
-		return 0;
 
-	/* The style, and the outline mapped to the canvas. */
-	style.width = state->line_width;
+	/* Takes the lines back into the user's space, in units of its length on the canvas. */
+	error = canvas_matrix_invert(&inverse, &state->matrix);
+	if (error != 0)
+		return 0;
+	scale = canvas_matrix_scale(&state->matrix);
+	canvas_localize_lines(&surface->lines, &inverse, scale);
+
+	/* The map back to the canvas: the linear part in the same units. */
+	to_device.a = (float)((double)state->matrix.a / scale);
+	to_device.b = (float)((double)state->matrix.b / scale);
+	to_device.c = (float)((double)state->matrix.c / scale);
+	to_device.d = (float)((double)state->matrix.d / scale);
+	to_device.e = 0.0f;
+	to_device.f = 0.0f;
+
+	/* The style, its lengths in the same units. */
+	for (index = 0; index < state->dash_count; index++)
+		dashes[index] = (float)canvas_clamp_coordinate((double)state->dashes[index] * scale);
+	style.width = (float)canvas_clamp_coordinate((double)state->line_width * scale);
 	style.cap = state->line_cap;
 	style.join = state->line_join;
 	style.miter_limit = state->miter_limit < 1.0f ? 1.0f : state->miter_limit;
-	style.dashes = state->dash_count != 0U ? state->dashes : NULL;
+	style.dashes = state->dash_count != 0U ? dashes : NULL;
 	style.dash_count = state->dash_count;
-	style.dash_offset = state->dash_offset;
+	style.dash_offset = (float)canvas_clamp_coordinate((double)state->dash_offset * scale);
 	style.dash_scale = 1.0f;
 	style.tolerance = VEC_TOLERANCE_DEFAULT;
+
+	/* The outline, mapped to the canvas. */
 	vec_lines_reset(&surface->outline);
-	error = vec_stroke(&surface->lines, &style, &state->matrix, &surface->outline);
+	error = vec_stroke(&surface->lines, &style, &to_device, &surface->outline);
 	if (error != 0)
 		return 0;
+
+	/* Reports whether there is anything to fill. */
 	return surface->outline.contour_count != 0U;
+}
+
+/* Takes polylines in canvas pixels back into the user's space less its move, by the inverse times scale. */
+static void
+canvas_localize_lines(
+	struct vec_lines *lines,
+	const struct canvas_inverse *inverse,
+	double scale)
+{
+	double x;
+	double y;
+	size_t index;
+
+	/* Each vertex, held within the range of a coordinate. */
+	for (index = 0; index < lines->vertex_count; index++) {
+		x = (double)lines->vertices[index].x;
+		y = (double)lines->vertices[index].y;
+		lines->vertices[index].x = (float)canvas_clamp_coordinate((inverse->a * x + inverse->c * y) * scale);
+		lines->vertices[index].y = (float)canvas_clamp_coordinate((inverse->b * x + inverse->d * y) * scale);
+	}
 }
 
 /*
