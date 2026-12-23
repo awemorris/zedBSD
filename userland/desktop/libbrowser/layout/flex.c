@@ -85,6 +85,7 @@ static layout_unit flex_ratio_main_size(const struct layout_box *box, int row, l
 static int flex_ratio_minimum(struct layout_tree *tree, struct layout_box *container, struct flex_item *item, int row, layout_unit available);
 static int flex_auto_minimums(struct layout_tree *tree, struct layout_box *box, int row, struct flex_item *items, size_t count, layout_unit available);
 static int flex_line_minimums(struct layout_tree *tree, struct layout_box *box, int row, struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
+static layout_unit flex_line_used(const struct flex_item *items, size_t count, layout_unit gap);
 static int flex_minimum_idle(const struct flex_item *item, int row, layout_unit available);
 static int flex_given_size(const struct flex_item *item, int row, layout_unit available, layout_unit *given);
 static int flex_auto_minimum(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
@@ -3142,12 +3143,19 @@ flex_auto_minimums(
  * (flex_minimum_idle()) is left unmeasured, as measuring lays its content
  * out once more, and is measured after all when the line does shrink.
  *
- * A minimum left out changes neither a size nor the growing.  It would be
- * the given size at most, and the item is that large already, so it is not
- * raised.  Growing starts at the base: a base no smaller than the given
- * size stays above the minimum, and a smaller one was raised to the item's
- * size by another minimum, which is then no smaller than the given size
- * and holds the item instead.
+ * In the arithmetic of the line, a minimum left out changes neither a size
+ * nor the growing.  It would be the given size at most, and the item is
+ * that large already, so it is not raised.  Growing starts at the base: a
+ * base no smaller than the given size stays above the minimum, and a
+ * smaller one was raised to the item's size by another minimum, which is
+ * then no smaller than the given size and holds the item instead.
+ *
+ * Measuring also leaves its narrow layout in the boxes below the item, so
+ * leaving it out needs that no later layout reads what it has not laid out
+ * or measured itself: a kept content width counts only under the sizes it
+ * was measured under (layout_max_content()), and a picture's narrowest
+ * width comes from its natural size, not from its last layout
+ * (flex_min_content()).
  */
 static int
 flex_line_minimums(
@@ -3187,12 +3195,8 @@ flex_line_minimums(
 	if (left == 0)
 		return 0;
 
-	/* The space the items take, their sizes now what they are flexed from (as flex_resolve() counts it). */
-	used = 0;
-	for (index = 0; index < count; index++)
-		used += items[index].size + items[index].frame + items[index].margin_start + items[index].margin_end;
-	if (count > 1)
-		used += gap * (layout_unit)(count - 1U);
+	/* The space the items take, their sizes now what they are flexed from (as the flexing counts it). */
+	used = flex_line_used(items, count, gap);
 
 	/* A line that fits does not shrink, and nothing reads the minimums left out. */
 	if (used <= available)
@@ -3211,6 +3215,29 @@ flex_line_minimums(
 
 	/* Succeeded: the minimums that the flexing reads are known. */
 	return 0;
+}
+
+/* Adds up the room a line's items take at their sizes, with their frames, their margins and the gaps between them. */
+static layout_unit
+flex_line_used(
+	const struct flex_item *items,
+	size_t count,
+	layout_unit gap)
+{
+	layout_unit used;
+	size_t index;
+
+	/* The items' margin boxes. */
+	used = 0;
+	for (index = 0; index < count; index++)
+		used += items[index].size + items[index].frame + items[index].margin_start + items[index].margin_end;
+
+	/* The gaps between them. */
+	if (count > 1)
+		used += gap * (layout_unit)(count - 1U);
+
+	/* The room the line takes. */
+	return used;
 }
 
 /*
@@ -3537,11 +3564,7 @@ flex_resolve(
 	int autos;
 
 	/* The space the items take as they are. */
-	used = 0;
-	for (index = 0; index < count; index++)
-		used += items[index].size + items[index].frame + items[index].margin_start + items[index].margin_end;
-	if (count > 1)
-		used += gap * (layout_unit)(count - 1U);
+	used = flex_line_used(items, count, gap);
 	if (available < 0)
 		return;
 	free_space = available - used;
@@ -4269,11 +4292,7 @@ flex_place_line(
 	}
 
 	/* Keep overflow signed for end and center; only an indefinite size has no remaining space. */
-	used = 0;
-	for (index = 0; index < count; index++)
-		used += items[index].size + items[index].frame + items[index].margin_start + items[index].margin_end;
-	if (count > 1)
-		used += gap * (layout_unit)(count - 1U);
+	used = flex_line_used(items, count, gap);
 	free_space = 0;
 	if (available >= 0)
 		free_space = available - used;
