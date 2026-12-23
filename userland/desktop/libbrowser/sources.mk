@@ -55,6 +55,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/masm-x86_64.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
 	$(LIBBROWSER_DIR)/js/parser.c \
 	$(LIBBROWSER_DIR)/js/parse_expr.c \
@@ -125,6 +126,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/dom/select.c \
 	$(LIBBROWSER_DIR)/dom/radio.c \
 	$(LIBBROWSER_DIR)/dom/validity.c \
+	$(LIBBROWSER_DIR)/dom/gauge.c \
 	$(LIBBROWSER_DIR)/dom/sanitize.c \
 	$(LIBBROWSER_DIR)/dom/serialize.c \
 	$(LIBBROWSER_DIR)/xml/parser.c \

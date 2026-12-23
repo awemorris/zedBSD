@@ -1003,7 +1003,7 @@ stmt_labeled(
 	/* The label, a loop's when the body is one. */
 	label = wb_arena_zalloc(parser->arena, sizeof(*label));
 	if (label == NULL)
-		js_fail(parser, "out of memory");
+		js_fail_out_of_memory(parser);
 	label->name = name->text;
 	label->length = name->text_length;
 	js_next_regexp(parser);

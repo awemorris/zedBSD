@@ -93,6 +93,7 @@ layer_pool_open(
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	wb_vector_init(&layers->table, sizeof(struct paint_gpu_layer));
 	layers->budget = budget;
+	layers->target_scale = 1U;
 	gpu->layers = layers;
 
 	/* The objects, and the time the pipelines among them took is counted with the renderer's. */
@@ -1947,7 +1948,8 @@ build_shadow(
  * says the group's map is not the identity).  The color functions the list
  * ends with are applied as the picture is composed
  * (job->functions of them, in a block at job->block, the picture being kept
- * without them); the ones before them, and the blurs and shadows, are passes
+ * without them); the ones before them, and the blurs and shadows (their
+ * lengths in the picture's texels, by job->scale), are passes
  * from the picture the group's items are drawn into (job->source, a picture
  * of the passes') to the result in job->layer.  A picture kept (job->cached)
  * has its passes done and needs only the functions.  The job's layer is the
@@ -1965,6 +1967,7 @@ layer_filters(
 	int turned)
 {
 	const struct css_filter *used[CSS_FILTERS];
+	struct css_filter scaled[CSS_FILTERS];
 	struct layer_build build;
 	struct paint_gpu_stage stage;
 	struct paint_gpu_layers *layers;
@@ -1986,7 +1989,16 @@ layer_filters(
 	for (index = 0; index < count && index < CSS_FILTERS; index++) {
 		if (filters[index].kind == CSS_FILTER_URL)
 			continue;
-		used[functions++] = &filters[index];
+		scaled[functions] = filters[index];
+		if (filters[index].kind == CSS_FILTER_BLUR) {
+			scaled[functions].amount = layer_sigma(filters[index].amount) / (float)job->scale;
+		} else if (filters[index].kind == CSS_FILTER_DROP_SHADOW) {
+			scaled[functions].dx = filters[index].dx / (float)job->scale;
+			scaled[functions].dy = filters[index].dy / (float)job->scale;
+			scaled[functions].blur = layer_sigma(filters[index].blur) / (float)job->scale;
+		}
+		used[functions] = &scaled[functions];
+		functions++;
 	}
 
 	/* The color functions the list ends with go with the composition (unless the picture is turned: the CPU renderer applies them before it resamples the picture, which the composition would do after). */
@@ -2193,8 +2205,8 @@ layer_stage(
 		layer = wb_vector_at(&layers->table, job->layer);
 		for (corner = 0; corner < 6U; corner++) {
 			/* The corner in the parent's pixels before the map, then where the map puts it. */
-			x = (float)job->origin_x + corners[corner][0] * (float)job->width;
-			y = (float)job->origin_y + corners[corner][1] * (float)job->height;
+			x = (float)job->origin_x + corners[corner][0] * (float)(job->width * job->scale);
+			y = (float)job->origin_y + corners[corner][1] * (float)(job->height * job->scale);
 			vertex[0] = job->map_x + job->map[0] * (x - job->map_x) + job->map[2] * (y - job->map_y);
 			vertex[1] = job->map_y + job->map[1] * (x - job->map_x) + job->map[3] * (y - job->map_y);
 
@@ -2402,8 +2414,9 @@ layer_record(
 		layer_begin(gpu, commands, layer, job->width, job->height);
 
 		/* The picture's own commands, the pictures inside it composed among them, up to each blend that reads the drawing so far. */
-		extent.width = job->width;
-		extent.height = job->height;
+		extent.width = job->width * job->scale;
+		extent.height = job->height * job->scale;
+		layers->target_scale = job->scale;
 		first = 0;
 		for (;;) {
 			first = paint_gpu_commands_record(gpu, commands, &job->commands, first, extent);
@@ -2429,6 +2442,9 @@ layer_record(
 		for (pass = 0; pass < job->stages.count; pass++)
 			layer_record_stage(gpu, commands, wb_vector_at(&job->stages, pass));
 	}
+
+	/* What is recorded next is the page. */
+	layers->target_scale = 1U;
 }
 
 /*
@@ -2451,11 +2467,13 @@ layer_record_composite(
 	VkPipeline pipeline;
 	VkRect2D scissor;
 	float push[LAYER_PUSH_FLOATS];
+	int scale;
 	int index;
 
-	/* The picture and where it goes. */
+	/* The picture and where it goes, and the pixels a texel of the target stands for. */
 	layers = gpu->layers;
 	job = wb_vector_at(&gpu->jobs, job_index);
+	scale = (int)layers->target_scale;
 
 	/* The target's size, the mode (the picture as it is, or through the functions), the opacity, an empty tint and the number of functions. */
 	memset(push, 0, sizeof(push));
@@ -2483,10 +2501,10 @@ layer_record_composite(
 	}
 
 	/* Cut by the parent's clip in the whole pixels it touches; the shader cuts the fractional edges (the job's edges). */
-	scissor.offset.x = job->scissor[0];
-	scissor.offset.y = job->scissor[1];
-	scissor.extent.width = (uint32_t)(job->scissor[2] - job->scissor[0]);
-	scissor.extent.height = (uint32_t)(job->scissor[3] - job->scissor[1]);
+	scissor.offset.x = job->scissor[0] / scale;
+	scissor.offset.y = job->scissor[1] / scale;
+	scissor.extent.width = (uint32_t)((job->scissor[2] + scale - 1) / scale - scissor.offset.x);
+	scissor.extent.height = (uint32_t)((job->scissor[3] + scale - 1) / scale - scissor.offset.y);
 	vkCmdSetScissor(commands, 0U, 1U, &scissor);
 
 	/* A blend: plus-lighter adds the picture; another mode reads the copy under it, its texel 0 at a place of the parent's pixels. */
@@ -2500,8 +2518,8 @@ layer_record_composite(
 		push[9] = (float)job->blend;
 		push[28] = (float)job->under_x;
 		push[29] = (float)job->under_y;
-		push[30] = 1.0f / (float)under->width;
-		push[31] = 1.0f / (float)under->height;
+		push[30] = 1.0f / (float)(under->width * layers->target_scale);
+		push[31] = 1.0f / (float)(under->height * layers->target_scale);
 	}
 	layer_draw(gpu, commands, pipeline, job->layer, under, job->functions > 0 ? job->block : 0U, job->quad, push);
 	paint_diagnose_draw(gpu, 1);
@@ -2509,7 +2527,8 @@ layer_record_composite(
 	/* The scissor is the whole drawing again for what follows. */
 	scissor.offset.x = 0;
 	scissor.offset.y = 0;
-	scissor.extent = extent;
+	scissor.extent.width = extent.width / layers->target_scale;
+	scissor.extent.height = extent.height / layers->target_scale;
 	vkCmdSetScissor(commands, 0U, 1U, &scissor);
 }
 
