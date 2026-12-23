@@ -213,12 +213,16 @@ const struct dis_x86_64_opcode dis_x86_64_one_byte[] = {
 	{ 0xBF, DIS_X64_NAMES3, "movw/movl/movabsq", { DIS_X64_OP_Zv, DIS_X64_OP_Iv, DIS_X64_OP_NONE }, 0 },
 
 	/*
-	 * The shift groups (C0, C1, D0 to D3), ret (C2, C3), the mov group (C6, C7), enter, leave, the far ret (CA, CB) and int (CC, CD).
+	 * The shift groups (C0, C1, D0 to D3), ret (C2, C3; also with the repeat prefix that some processors want at a branch target), the mov group (C6, C7), enter, leave, the far ret (CA, CB) and int (CC, CD).
 	 */
 	{ 0xC0, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX | DIS_X64_BYTE, NULL, { DIS_X64_OP_Eb, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_GROUP_2 },
 	{ 0xC1, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX, NULL, { DIS_X64_OP_Ev, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_GROUP_2 },
+	{ 0xC2, DIS_X64_NEED_F3 | DIS_X64_NEED_66, "rep retw", { DIS_X64_OP_Iw, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xC2, DIS_X64_NEED_F3, "rep ret", { DIS_X64_OP_Iw, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xC2, DIS_X64_NEED_66, "retw", { DIS_X64_OP_Iw, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xC2, 0, "ret", { DIS_X64_OP_Iw, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xC3, DIS_X64_NEED_F3 | DIS_X64_NEED_66, "rep retw", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xC3, DIS_X64_NEED_F3, "rep ret", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xC3, DIS_X64_NEED_66, "retw", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xC3, 0, "ret", { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xC6, DIS_X64_MODRM | DIS_X64_GROUP | DIS_X64_SUFFIX | DIS_X64_BYTE, NULL, { DIS_X64_OP_Eb, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, DIS_X64_GROUP_11 },
@@ -253,6 +257,7 @@ const struct dis_x86_64_opcode dis_x86_64_one_byte[] = {
 	{ 0xE0, 0, "loopne", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xE1, 0, "loope", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xE2, 0, "loop", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+	{ 0xE3, DIS_X64_NEED_67, "jecxz", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xE3, 0, "jrcxz", { DIS_X64_OP_Jb, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 	{ 0xE4, DIS_X64_SUFFIX | DIS_X64_BYTE, "in", { DIS_X64_OP_AL, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, 0 },
 	{ 0xE5, DIS_X64_SUFFIX | DIS_X64_NO_64, "in", { DIS_X64_OP_rAX, DIS_X64_OP_Ib, DIS_X64_OP_NONE }, 0 },
@@ -730,14 +735,14 @@ const struct dis_x86_64_opcode dis_x86_64_groups[DIS_X64_GROUP_COUNT][8] = {
 		{ 7, 0, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 }
 	},
 
-	/* Group 5: inc, dec, indirect call and jmp, and push (FF); the far forms are not decoded. */
+	/* Group 5: inc, dec, indirect call and jmp, their far forms through memory, and push (FF). */
 	{
 		{ 0, DIS_X64_SUFFIX | DIS_X64_LOCKABLE, "inc", { DIS_X64_OP_Ev, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 		{ 1, DIS_X64_SUFFIX | DIS_X64_LOCKABLE, "dec", { DIS_X64_OP_Ev, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 		{ 2, DIS_X64_INDIRECT, "call", { DIS_X64_OP_Eq, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
-		{ 3, 0, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+		{ 3, DIS_X64_INDIRECT | DIS_X64_NAMES3, "lcallw/lcalll/lcallq", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 		{ 4, DIS_X64_INDIRECT, "jmp", { DIS_X64_OP_Eq, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
-		{ 5, 0, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
+		{ 5, DIS_X64_INDIRECT | DIS_X64_NAMES3, "ljmpw/ljmpl/ljmpq", { DIS_X64_OP_M, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 		{ 6, DIS_X64_SUFFIX | DIS_X64_FIXED_Q | DIS_X64_OR_16, "push", { DIS_X64_OP_Ev, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 },
 		{ 7, 0, NULL, { DIS_X64_OP_NONE, DIS_X64_OP_NONE, DIS_X64_OP_NONE }, 0 }
 	},

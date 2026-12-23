@@ -344,6 +344,7 @@ vm_jit_region_seal(
 
 	/* A whole seal gives up the rest of the last page: the next code starts on a new page. */
 	if (whole != 0) {
+		region->waste += end - region->used;
 		region->used = end;
 
 		/* Succeeded: every page of code is sealed. */
@@ -466,6 +467,7 @@ vm_jit_region_should_flush(
 	uint64_t now_ns)
 {
 	uint64_t gap;
+	size_t code;
 
 	/* Nothing to flush, or no flush while blocked. */
 	if (region->base == NULL)
@@ -473,8 +475,9 @@ vm_jit_region_should_flush(
 	if (region->blocked != 0)
 		return 0;
 
-	/* More than half of a region of at least four chunks is dead code. */
-	if (region->used >= 4U * region->chunk_size && region->dead * 2U > region->used)
+	/* More than half of the code of a region of at least four chunks is dead (what whole seals gave up is no code). */
+	code = region->used - region->waste;
+	if (region->used >= 4U * region->chunk_size && region->dead * 2U > code)
 		return 1;
 
 	/* A full region waits for its gap from the last flush (none for the first). */
@@ -542,6 +545,7 @@ vm_jit_region_flush(
 	region->sealed = 0;
 	region->used = 0;
 	region->dead = 0;
+	region->waste = 0;
 	region->pending_since_ns = 0;
 	region->full = 0;
 	region->last_flush_ns = now_ns;
@@ -616,6 +620,7 @@ vm_jit_region_release(
 	region->sealed = 0;
 	region->used = 0;
 	region->dead = 0;
+	region->waste = 0;
 	region->pending_since_ns = 0;
 	region->full = 0;
 
@@ -1185,6 +1190,10 @@ jit_drop_all(
 		state->generation = 0;
 		state->code_bytes = 0;
 		state->flags |= VM_JIT_DROPPED;
+
+		/* What ran it goes too: no frame runs machine code at the outermost exit. */
+		vm_jit_baseline_free(state->baseline);
+		state->baseline = NULL;
 	}
 }
 
