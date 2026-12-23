@@ -224,6 +224,7 @@ KEILAND_FONT_DATA := \
 
 KEILAND_DATA := $(KEILAND_FONT_DATA) \
 	/usr/libexec/keiland-x11=userland/desktop/wayland/keiland-x11 \
-	/etc/keiland/apps.conf=userland/desktop/wayland/apps.conf
+	/etc/keiland/apps.conf=userland/desktop/wayland/apps.conf \
+	/usr/share/licenses/keiland/Public-Suffix-List-MPL-2.0=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0
 
 $(eval $(call USERLAND_PACKAGE,wayland,wayland - Wayland compositor,x86_64,y,basic,$(KEILAND_SOURCES),y,desktop,desktop/wayland,desktop/libvulkan desktop/libtruetype desktop/libkeiland desktop/sessiond desktop/mediastorage desktop/libmedia desktop/libpng base/libz base/libcrypto desktop/libjpeg desktop/fonts/noto-color-emoji desktop/fonts/hand-hershey,0755,program,$(KEILAND_DATA),,usr/bin))

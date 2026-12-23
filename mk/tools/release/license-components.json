@@ -125,6 +125,21 @@
    "note": ""
   },
   {
+   "id": "keiland-public-suffix-list",
+   "name": "Public Suffix List (the compositor's relying-party rules for security keys)",
+   "when": "program:wayland",
+   "license": "MPL-2.0",
+   "upstream": "publicsuffix.org",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/keiland/Public-Suffix-List-MPL-2.0"
+   ],
+   "paths": [
+    "userland/desktop/website/psl-table.c"
+   ],
+   "note": "A generated table of the list."
+  },
+  {
    "id": "noct",
    "name": "NoctLang interpreter (/usr/bin/noct)",
    "when": "program:noct",
