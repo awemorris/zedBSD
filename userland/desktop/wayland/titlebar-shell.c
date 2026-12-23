@@ -3762,13 +3762,20 @@ shell_repeat_fired(
 static void
 shell_repeat_stop(void)
 {
+	int shown;
+
 	/* Nothing repeats. */
 	if (shell_titlebar.repeat_key == 0U)
 		return;
 
-	/* The log line of a hold that was pressed again. */
-	if (shell_titlebar.repeat_count != 0U)
-		printf("KWL TITLEBAR repeat key=%u count=%u\n", shell_titlebar.repeat_key, shell_titlebar.repeat_count);
+	/* The log line of a hold that was pressed again; the key, which tells what was typed, only when asked for. */
+	if (shell_titlebar.repeat_count != 0U) {
+		shown = typed_log_shown();
+		if (shown)
+			printf("KWL TITLEBAR repeat key=%u count=%u\n", shell_titlebar.repeat_key, shell_titlebar.repeat_count);
+		else
+			printf("KWL TITLEBAR repeat count=%u\n", shell_titlebar.repeat_count);
+	}
 
 	/* No key repeats any more. */
 	shell_titlebar.repeat_key = 0;

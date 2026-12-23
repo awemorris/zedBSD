@@ -216,6 +216,8 @@
 
 /* The longest message a pane shows. */
 #define PAGE_MESSAGE		512U
+/* The bytes of a typed text a reason is searched for, to tell whether it quotes it. */
+#define PAGE_QUOTE_START	8
 
 /* The sizes of View > Text Size, which the Appearance pane steps through. */
 #define PAGE_SIZES		4U
@@ -486,6 +488,9 @@ static int page_note(int top, int left, int width, const char *text, kl_color in
 static int page_note_height(int width, const char *text);
 static int page_message_draw(int top, int left, int width, const struct page_message *message);
 static void page_say(struct page_message *message, int bad, const char *text);
+static void page_say_typed(struct page_message *message, int bad, int error, const char *before, const char *typed, const char *after);
+static void page_say_reason(struct page_message *message, int error, const char *before, const char *reason, const char *typed);
+static int page_quotes(const char *reason, const char *typed);
 static void page_action(struct terminal_window *window, uint32_t action);
 static void page_text_follow(struct terminal_window *window);
 static int page_focused(struct kl_field **field);
@@ -2213,6 +2218,8 @@ page_hosts_select(
 {
 	char title[PAGE_HOST_TEXT];
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The form shown, kept. */
 	error = page_hosts_apply();
@@ -2229,7 +2236,10 @@ page_hosts_select(
 	title[0] = '\0';
 	if (block != TERMINAL_HOSTS_NONE)
 		page_hosts_title(block, title, sizeof(title));
-	page_log("hosts-shown", title);
+
+	/* The title is the host's name as typed: the line says it only when asked for. */
+	said = typed_log_text(room, title);
+	page_log("hosts-shown", said);
 }
 
 static void
@@ -2514,8 +2524,8 @@ page_hosts_add_host(void)
 	page_hosts_fill();
 	kl_field_set(&page.host_new, "");
 	kl_ui_set_focus(page.ui, PAGE_ID_HOST_FIELD + PAGE_HOST_ADDRESS, 0U);
-	(void)snprintf(text, sizeof(text), "Host %s was added at line %u. Fill in its address and the rest, then Save.", names, page.hosts.lines[page.hosts.blocks[block].first].number);
-	page_say(&page.hosts_message, 0, text);
+	(void)snprintf(text, sizeof(text), " was added at line %u. Fill in its address and the rest, then Save.", page.hosts.lines[page.hosts.blocks[block].first].number);
+	page_say_typed(&page.hosts_message, 0, 0, "Host ", names, text);
 }
 
 /* Takes the Host shown out of the text (its keywords' lines, its comments kept), and shows another. */
@@ -2575,8 +2585,8 @@ page_hosts_remove_host(void)
 	if (page.hosts_block == TERMINAL_HOSTS_NONE)
 		page.hosts_block = page_hosts_first();
 	page_hosts_fill();
-	(void)snprintf(text, sizeof(text), "Host %s was taken out (%u lines). Save writes the file.", title, removed);
-	page_say(&page.hosts_message, 0, text);
+	(void)snprintf(text, sizeof(text), " was taken out (%u lines). Save writes the file.", removed);
+	page_say_typed(&page.hosts_message, 0, 0, "Host ", title, text);
 	page_log("hosts", "host-removed");
 }
 
@@ -2657,8 +2667,8 @@ page_hosts_add_forward(void)
 	/* The fields emptied for the next. */
 	kl_field_set(&page.forward_listen, "");
 	kl_field_set(&page.forward_to, "");
-	(void)snprintf(text, sizeof(text), "%s %s was added. Save writes the file.", keyword, written);
-	page_say(&page.hosts_message, 0, text);
+	(void)snprintf(text, sizeof(text), "%s ", keyword);
+	page_say_typed(&page.hosts_message, 0, 0, text, written, " was added. Save writes the file.");
 }
 
 /* Takes one line (an identity file or a forward) out of the text. */
@@ -2752,8 +2762,7 @@ page_hosts_save(void)
 	if (page.program->check != NULL) {
 		fresh = terminal_hosts_new_problem(page.program->check, page.program->data, page.hosts_original, page.hosts_original_size, page.hosts_text, page.hosts_size, report, sizeof(report));
 		if (fresh) {
-			(void)snprintf(text, sizeof(text), "Not saved: %s", report);
-			page_say(&page.hosts_message, 1, text);
+			page_say_typed(&page.hosts_message, 1, EINVAL, "Not saved: ", report, "");
 			page_log("hosts", "save-refused");
 			return;
 		}
@@ -3998,8 +4007,8 @@ page_items_save(
 		why[0] = '\0';
 		error = page.program->item_set(page.program->data, item->keyword, page.items[index].text, why, sizeof(why));
 		if (error != 0) {
-			(void)snprintf(text, sizeof(text), "%s: %s", item->label, why);
-			page_say(&page.items_message, 1, text);
+			(void)snprintf(text, sizeof(text), "%s: ", item->label);
+			page_say_reason(&page.items_message, error, text, why, page.items[index].text);
 			page_log("save-failed", item->keyword);
 			return;
 		}
@@ -4075,7 +4084,7 @@ page_key_make(void)
 	/* The key's files. */
 	error = terminal_key_make(page.program, page.key_name.text, page.key_comment.text, page.key_pass.text, line, sizeof(line), why, sizeof(why));
 	if (error != 0) {
-		page_say(&page.key_message, 1, why);
+		page_say_reason(&page.key_message, error, "", why, page.key_name.text);
 		page_log("key-make", "failed");
 		return;
 	}
@@ -4115,7 +4124,7 @@ page_key_save(
 	error = terminal_key_import(page.program, page.key_name.text, page.key_paste_area.text, page.key_paste_area.length, line, sizeof(line), why,
 	    sizeof(why));
 	if (error != 0) {
-		page_say(&page.key_paste_message, 1, why);
+		page_say_reason(&page.key_paste_message, error, "", why, page.key_name.text);
 		page_log("key-import", "failed");
 		return;
 	}
@@ -4583,18 +4592,96 @@ page_say(
 	int bad,
 	const char *text)
 {
-	char room[TYPED_LOG_ROOM];
-	const char *said;
-
 	/* The word, and a frame that shows it. */
 	(void)snprintf(message->text, sizeof(message->text), "%s", text);
 	message->bad = bad;
 	page.dirty = 1;
 
-	/* The log line the tests read: the message may quote what was typed, so only its length unless asked for. */
-	said = typed_log_text(room, text);
-	printf("ZTERM SETTINGS message bad=%d text=%s\n", bad, said);
+	/* The log line the tests read; a word that quotes what was typed goes to page_say_typed instead. */
+	printf("ZTERM SETTINGS message bad=%d text=%s\n", bad, text);
 	fflush(stdout);
+}
+
+/*
+ * Shows a word that quotes what was typed, or a file's content, made of
+ * before, typed and after.  The page shows the whole of it; the log line
+ * says the typed part only by its length unless it was asked for, and a
+ * failure's error number beside it, since the words alone may not tell why.
+ */
+static void
+page_say_typed(
+	struct page_message *message,
+	int bad,
+	int error,
+	const char *before,
+	const char *typed,
+	const char *after)
+{
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+
+	/* The word, and a frame that shows it. */
+	(void)snprintf(message->text, sizeof(message->text), "%s%s%s", before, typed, after);
+	message->bad = bad;
+	page.dirty = 1;
+
+	/* The log line the tests read. */
+	said = typed_log_text(room, typed);
+	if (bad)
+		printf("ZTERM SETTINGS message bad=%d errno=%d text=%s%s%s\n", bad, error, before, said, after);
+	else
+		printf("ZTERM SETTINGS message bad=%d text=%s%s%s\n", bad, before, said, after);
+	fflush(stdout);
+}
+
+/*
+ * Shows why something typed was refused: before, then the reason.  A reason
+ * that quotes the typed text is logged as one that quotes (page_say_typed).
+ */
+static void
+page_say_reason(
+	struct page_message *message,
+	int error,
+	const char *before,
+	const char *reason,
+	const char *typed)
+{
+	char text[PAGE_MESSAGE];
+	int quotes;
+
+	/* The reason quotes what was typed. */
+	quotes = page_quotes(reason, typed);
+	if (quotes) {
+		page_say_typed(message, 1, error, before, reason, "");
+		return;
+	}
+
+	/* The page's own words. */
+	(void)snprintf(text, sizeof(text), "%s%s", before, reason);
+	page_say(message, 1, text);
+}
+
+/* Tells whether a reason holds a typed text, or its start (a long text is cut short in the reason). */
+static int
+page_quotes(
+	const char *reason,
+	const char *typed)
+{
+	char start[PAGE_QUOTE_START + 1];
+	const char *found;
+
+	/* Nothing typed is quoted by nothing. */
+	if (typed[0] == '\0')
+		return 0;
+
+	/* The first bytes, which the reason holds when it quotes the text. */
+	(void)snprintf(start, sizeof(start), "%.*s", PAGE_QUOTE_START, typed);
+	found = strstr(reason, start);
+	if (found == NULL)
+		return 0;
+
+	/* Succeeded: it is quoted. */
+	return 1;
 }
 
 /* Queues an action for the run, as a menu's choice is (what takes effect at once). */

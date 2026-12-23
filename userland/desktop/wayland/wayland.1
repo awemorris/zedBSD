@@ -54,7 +54,7 @@ The absolute path of the wallpaper picture.
 The opacity of the windows, 0 to 100.
 .TP
 \fB\-\-keyboard\-blur\fR, \fB\-\-log\-frames\fR, \fB\-\-no\-layer\-cache\fR
-Options for the development of the compositor.
+Options for the development of the compositor. \fB\-\-log\-frames\fR writes a line for each frame, key and touch; which key was pressed is left out of them unless \fBKL_LOG_TEXT\fR is \fB1\fR.
 .TP
 \fB\-\-headless\fR, \fB\-\-rdp\-fd=\fR\fIn\fR
 Run with no display, for the remote desktop of \fBrdpd\fR, which gives the descriptor of its connection.
@@ -73,7 +73,7 @@ KWL_BATCH
 If set to \fB0\fR, the small solid shapes of the glass look are drawn one by one instead of together, for comparing.
 .TP
 KL_LOG_TEXT
-The log lines of the desktop and of the programs it starts, which every program of the user can read, say a typed text (an input method's or the on\-screen keyboard's text, a search, a title, a notification's title) only by its length in bytes, as \fB<6>\fR, and say nothing of the length or the checksum of what the clipboard holds. If set to exactly \fB1\fR, the texts, the lengths and the checksums are written, for diagnosis; a field known to be a secret is still not written. A password asked by a program at the far end of a connection cannot be told from other text, and is written then. Set it before the session starts (in \fB/etc/keiland/session\fR, or before the command that starts the compositor); the programs inherit it.
+The log lines of the desktop and of the programs it starts, which every program of the user can read, say a typed text (an input method's or the on\-screen keyboard's text, a search, a title, a notification's title) only by its length in bytes, as \fB<6>\fR, say nothing of the length or the checksum of what is copied or dragged, and leave out the codes of the keys pressed and of the characters drawn. If set to exactly \fB1\fR, all of these are written, for diagnosis: with it the log tells what was typed. A field known to be a secret is still not written, but a password asked by a program at the far end of a connection cannot be told from other text, and is written then. Set it before the session starts (in \fB/etc/keiland/session\fR, or before the command that starts the compositor); the programs inherit it, and so does what is started from a terminal. Remove it when the diagnosis is done. The compositor says once at its start, in a \fBKWL LOG\fR line, whether the texts are written.
 .SH FILES
 .TP
 ~/.config/keiland/desktop.conf

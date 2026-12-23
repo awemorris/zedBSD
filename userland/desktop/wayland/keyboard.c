@@ -2579,8 +2579,7 @@ keyboard_key_release(
 	int detailed;
 	int hidden;
 	unsigned next;
-	char room[TYPED_LOG_ROOM];
-	const char *said;
+	int logged;
 
 	/* The key and the flick's direction. */
 	keyboard.key_active = 0;
@@ -2598,10 +2597,12 @@ keyboard_key_release(
 	newline = strcmp(shown, "\n");
 	if (newline == 0)
 		shown = "\\n";
+
+	/* Which key and what it gives, only when the typed texts are asked for too: they are what was typed. */
 	detailed = keyboard_detailed(server);
-	if (detailed) {
-		said = typed_log_text(room, shown);
-		printf("KWL OSK key face=%s row=%u column=%u dir=%s action=%u text=%s\n", kwl_flick_face_name(keyboard.face), keyboard.key_row, keyboard.key_column, kwl_flick_direction_name(direction), key->action, said);
+	logged = typed_log_shown();
+	if (detailed && logged) {
+		printf("KWL OSK key face=%s row=%u column=%u dir=%s action=%u text=%s\n", kwl_flick_face_name(keyboard.face), keyboard.key_row, keyboard.key_column, kwl_flick_direction_name(direction), key->action, shown);
 	} else {
 		keyboard_say(server, "KWL OSK key face=%s action=%u\n", kwl_flick_face_name(keyboard.face), key->action);
 	}
@@ -3068,11 +3069,13 @@ keyboard_send_key(
 	uint32_t used;
 	uint32_t time;
 	int detailed;
+	int logged;
 
 	/* Without a focused application the key reaches nobody. */
 	if (server->focus == NULL) {
 		detailed = keyboard_detailed(server);
-		if (detailed) {
+		logged = typed_log_shown();
+		if (detailed && logged) {
 			printf("KWL OSK refused reason=no-focus code=%u\n", code);
 		} else {
 			keyboard_say(server, "KWL OSK refused reason=no-focus\n");
@@ -3105,7 +3108,8 @@ keyboard_send_key(
 
 	/* Succeeded: the key was sent (and its latency measured). */
 	detailed = keyboard_detailed(server);
-	if (detailed) {
+	logged = typed_log_shown();
+	if (detailed && logged) {
 		printf("KWL OSK send via=key code=%u shift=%d held=%u\n", code, shift, used);
 	} else {
 		keyboard_say(server, "KWL OSK send via=key shift=%d held=%u\n", shift, used);
@@ -3132,6 +3136,7 @@ keyboard_key_event(
 	int taken;
 	int detailed;
 	int secret;
+	int logged;
 
 	/* The QWERTY panel's key: the input method's first (a release goes where its press went). */
 	if (keyboard.open == PANEL_QWERTY) {
@@ -3145,7 +3150,8 @@ keyboard_key_event(
 			taken = kwl_ime_key_grab(server, time, code, state, 0);
 		if (taken) {
 			detailed = keyboard_detailed(server);
-			if (detailed) {
+			logged = typed_log_shown();
+			if (detailed && logged) {
 				printf("KWL OSK send via=ime code=%u\n", code);
 			} else {
 				keyboard_say(server, "KWL OSK send via=ime\n");
@@ -3438,8 +3444,7 @@ keyboard_qwerty_release(
 	const char *text;
 	int sent;
 	int detailed;
-	char room[TYPED_LOG_ROOM];
-	const char *said;
+	int logged;
 
 	/* The key. */
 	keyboard.key_active = 0;
@@ -3448,13 +3453,19 @@ keyboard_qwerty_release(
 	if (key == NULL)
 		return;
 
-	/* The log line the tests read, with the time (the rate of typing). */
+	/*
+	 * The log line the tests read.  The time (the rate of typing) is said
+	 * only with --log-frames, and which key only when the typed texts are
+	 * asked for too.
+	 */
 	detailed = keyboard_detailed(server);
-	if (detailed) {
-		said = typed_log_text(room, key->label);
-		printf("KWL OSK qkey face=%s row=%u index=%u label=%s shift=%u ms=%llu\n", kwl_qwerty_face_name(keyboard.qface), keyboard.key_row, keyboard.key_column, said, keyboard.shift, (unsigned long long)kwl_milliseconds());
+	logged = typed_log_shown();
+	if (detailed && logged) {
+		printf("KWL OSK qkey face=%s row=%u index=%u label=%s shift=%u ms=%llu\n", kwl_qwerty_face_name(keyboard.qface), keyboard.key_row, keyboard.key_column, key->label, keyboard.shift, (unsigned long long)kwl_milliseconds());
+	} else if (detailed) {
+		printf("KWL OSK qkey face=%s shift=%u ms=%llu\n", kwl_qwerty_face_name(keyboard.qface), keyboard.shift, (unsigned long long)kwl_milliseconds());
 	} else {
-		keyboard_say(server, "KWL OSK qkey face=%s shift=%u ms=%llu\n", kwl_qwerty_face_name(keyboard.qface), keyboard.shift, (unsigned long long)kwl_milliseconds());
+		keyboard_say(server, "KWL OSK qkey face=%s shift=%u\n", kwl_qwerty_face_name(keyboard.qface), keyboard.shift);
 	}
 
 	/* What the key does. */
@@ -4029,13 +4040,15 @@ keyboard_hand_key_release(
 	unsigned key;
 	int sent;
 	int detailed;
+	int logged;
 
 	/* The key. */
 	keyboard.hand_key_active = 0;
 	key = keyboard.hand_key;
 	server->dirty = 1;
 	detailed = keyboard_detailed(server);
-	if (detailed) {
+	logged = typed_log_shown();
+	if (detailed && logged) {
 		printf("KWL OSK hand key=%u\n", key);
 	} else {
 		keyboard_say(server, "KWL OSK hand key\n");
@@ -4130,7 +4143,10 @@ keyboard_hand_show(
 		first = keyboard.result.candidates[0];
 	detailed = keyboard_detailed(server);
 	if (detailed) {
-		said = typed_log_text(room, first);
+		/* The first candidate, when there is one, only when the typed texts are asked for. */
+		said = first;
+		if (keyboard.result.count > 0U)
+			said = typed_log_text(room, first);
 		printf("KWL OSK hand recognize strokes=%u points=%u box=%d,%d,%d,%d candidates=%u first=%s note=%s\n", ink->count, kwl_hand_points(ink), bounds[0], bounds[1], bounds[2], bounds[3], keyboard.result.count, said, keyboard.result.note);
 	} else {
 		keyboard_say(server, "KWL OSK hand recognize strokes=%u points=%u candidates=%u note=%s\n", ink->count, kwl_hand_points(ink), keyboard.result.count, keyboard.result.note);
