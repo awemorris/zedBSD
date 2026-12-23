@@ -2221,6 +2221,11 @@ An atomic object of 1, 2, 4 or 8 bytes is lock-free, which means that it is read
 written with instructions of the target; any other size, the 16 bytes of a
 .B "long double"
 included, is not, and is reached through the generic functions of the C library.
+A structure, union or array that is less aligned than its size (a plain structure
+of two
+.B int
+members, say) is reached through them too, by every operation, since an
+instruction needs the alignment.
 .PP
 The GNU spellings of the atomic operations are accepted on an object that need not
 be atomic:
@@ -2269,9 +2274,9 @@ and
 move the values through pointers to objects of the size of the object (or
 through
 .BR "void *" ),
-of any type, and call the functions of the C library for a size that no
+of any type, and call the functions of the C library for an object that no
 instruction accesses.
-The weak argument of a compare-exchange is an integer; when it is not a
+The weak argument of a compare-exchange is a scalar; when it is not an integer
 constant, the exchange is the strong one.
 .PP
 The
@@ -2310,6 +2315,9 @@ Arguments beyond those an operation takes are not evaluated.
 .PP
 A GNU operation adds its value to a pointer object in bytes, and takes a
 pointer object in every fetch operation.
+It converts a value of a pointer type other than the object's, and a mix of an
+integer and a pointer, with a warning, and a floating value given for an
+integer without one.
 Writing a
 .B const
 object or expected value is warned about.

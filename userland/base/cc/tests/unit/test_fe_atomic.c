@@ -43,9 +43,12 @@ static unsigned long count_c17_errors_on(const char *target, const char *source)
 static unsigned long count_c99_errors(const char *source);
 static unsigned long count_errors_with_features(const char *target, unsigned features, const char *source);
 static int compile_function(struct ir_text *result, const char *source, const char *name);
+static int compile_function_on(struct ir_text *result, const char *target, const char *source, const char *name);
 static void close_function(struct ir_text *result);
 static unsigned long count_substring(const char *text, const char *needle);
 static void expect_text(const char *source, const char *name, const char *needle, unsigned long count);
+static void expect_text_on(const char *target, const char *source, const char *name, const char *needle, unsigned long count);
+static void expect_write_back_on_failure(const char *source);
 static void expect_errors(const char *source, unsigned long errors);
 static void expect_errors_on(const char *target, const char *source, unsigned long errors);
 static void expect_error(const char *source, const char *message);
@@ -176,6 +179,19 @@ compile_function(
 	const char *source,
 	const char *name)
 {
+	return compile_function_on(result, "x86_64", source, name);
+}
+
+/*
+ * Translates the source as C17 for a target and prints the IR of one function.
+ */
+static int
+compile_function_on(
+	struct ir_text *result,
+	const char *target,
+	const char *source,
+	const char *name)
+{
 	const struct ir_symbol *symbol;
 	uint32_t index;
 	int status;
@@ -184,7 +200,7 @@ compile_function(
 	zc_buf_init(&result->text);
 
 	/* Opens and translates the unit. */
-	status = open_c17(&result->unit, "x86_64", source, 0);
+	status = open_c17(&result->unit, target, source, 0);
 	if (status != 0)
 		return -1;
 
@@ -279,6 +295,79 @@ expect_text(
 	CHECK_U64(found, count);
 	if (found != count)
 		printf("--- %s: %s expected %lu found %lu\n%s\n", name, needle, count, found, (const char *)result.text.data);
+
+	close_function(&result);
+}
+
+/*
+ * Checks how often needle is in the IR of one function translated for a target.
+ */
+static void
+expect_text_on(
+	const char *target,
+	const char *source,
+	const char *name,
+	const char *needle,
+	unsigned long count)
+{
+	struct ir_text result;
+	unsigned long found;
+	int status;
+
+	/* Translates the unit and prints the function. */
+	status = compile_function_on(&result, target, source, name);
+	if (status != 0)
+		return;
+
+	/* Counts the needle. */
+	found = count_substring((const char *)result.text.data, needle);
+	CHECK_U64(found, count);
+	if (found != count)
+		printf("--- %s %s: %s expected %lu found %lu\n%s\n", target, name, needle, count, found, (const char *)result.text.data);
+
+	close_function(&result);
+}
+
+/*
+ * Checks that the compare-exchange of the function f writes its volatile expected value only after a branch on the outcome.
+ *
+ * Nothing volatile is written between the compare-exchange and the branch,
+ * and the one write-back is in the code the branch leads to.
+ */
+static void
+expect_write_back_on_failure(
+	const char *source)
+{
+	struct ir_text result;
+	const char *text;
+	const char *exchange;
+	const char *branch;
+	const char *written;
+	int status;
+
+	/* Translates the unit and prints the function. */
+	status = compile_function(&result, source, "f");
+	if (status != 0)
+		return;
+
+	/* The branch follows the compare-exchange. */
+	text = (const char *)result.text.data;
+	branch = NULL;
+	written = NULL;
+	exchange = strstr(text, "cmpxchg");
+	if (exchange != NULL)
+		branch = strstr(exchange, "cbr ");
+
+	CHECK(branch != NULL);
+
+	/* The first volatile access after the compare-exchange is past the branch. */
+	if (branch != NULL) {
+		written = strstr(exchange, "!volatile");
+		CHECK(written != NULL && written > branch);
+	}
+
+	if (branch == NULL || written == NULL || written < branch)
+		printf("--- write-back is not on the failure path:\n%s\n", text);
 
 	close_function(&result);
 }
@@ -2218,7 +2307,7 @@ static void
 test_generic_run(void)
 {
 	static const char *const bytes =
-		"struct p { char c[8]; }; _Alignas(8) struct p s = {{1, 2, 3, 4, 5, 6, 7, 8}}; struct p n = {{11, 12, 13, 14, 15, 16, 17, 18}};"
+		"struct p { _Alignas(8) char c[8]; }; struct p s = {{1, 2, 3, 4, 5, 6, 7, 8}}; struct p n = {{11, 12, 13, 14, 15, 16, 17, 18}};"
 		"struct p m = {{21, 22, 23, 24, 25, 26, 27, 28}}; struct p r, o, e;";
 	static const char *const steps =
 		"int main(void) { __atomic_load(&s, &r, 5); if (r.c[0] != 1 || r.c[7] != 8) return 1; __atomic_store(&s, &n, 5); if (s.c[0] != 11 || s.c[7] != 18) return 2;"
@@ -2231,10 +2320,13 @@ test_generic_run(void)
 
 	expect_run_everywhere("int main(void) { int x = 5, v = 9, o = 0, r = 0; __atomic_load(&x, &r, 5); __atomic_store(&x, &v, 5); if (r != 5 || x != 9) return 1; v = 13; __atomic_exchange(&x, &v, &o, 5); if (o != 9 || x != 13) return 2; int e = 13, d = 20; if (!__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || x != 20) return 3; e = 1; if (__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || e != 20 || x != 20) return 4; return 42; }", 42);
 	expect_run_everywhere("int main(void) { double x = 1.5, v = 2.5, o = 0, r = 0; __atomic_load(&x, &r, 5); __atomic_store(&x, &v, 5); if (r != 1.5 || x != 2.5) return 1; v = 3.5; __atomic_exchange(&x, &v, &o, 5); if (o != 2.5 || x != 3.5) return 2; double e = 3.5, d = 4.5; if (!__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || x != 4.5) return 3; e = 1.0; if (__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || e != 4.5) return 4; return 42; }", 42);
-	/* A structure of 8 bytes, whose alignment of 1 takes the expected value through a temporary. */
+	/* A structure of 8 bytes aligned to them, which one instruction moves. */
 	length = snprintf(source, sizeof(source), "%s%s%s", bytes, steps, swaps);
 	CHECK(length > 0 && (size_t)length < sizeof(source));
 	expect_run_everywhere(source, 42);
+
+	/* An object of 8 bytes with an expected value of alignment 1 takes it through a temporary. */
+	expect_run_everywhere("struct p { char c[8]; }; int main(void) { long long x = 0x0807060504030201LL, d = 9; struct p e = {{0}}; if (__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || e.c[0] != 1 || e.c[7] != 8) return 1; if (!__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || x != 9 || e.c[0] != 1) return 2; return 42; }", 42);
 
 	/* A volatile expected value goes through a temporary and is written back. */
 	expect_run_everywhere("int main(void) { volatile int e = 3; int x = 4, d = 9; if (__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || e != 4 || x != 4) return 1; if (!__atomic_compare_exchange(&x, &e, &d, 0, 5, 5) || x != 9) return 2; return 42; }", 42);
@@ -2270,7 +2362,7 @@ test_gnu_atomic_errors(void)
 	expect_error("void f(int n) { int a[n]; int b[2]; __atomic_load(&a, &b, 5); }", "argument 1 of '__atomic_load' does not point to an object that can be atomic");
 	expect_error("struct s; void f(struct s *p, struct s *q) { __atomic_store(p, q, 5); }", "argument 1 of '__atomic_store' points to an incomplete type");
 	expect_error("int x, y; struct s { int a; } o; void f(void) { __atomic_store(&x, &y, o); }", "the argument of '__atomic_store' is not an integer");
-	expect_error("int x, e, d; float w; void f(void) { __atomic_compare_exchange(&x, &e, &d, w, 5, 5); }", "the weak argument of '__atomic_compare_exchange' is not an integer");
+	expect_error("int x, e, d; struct s { int a; } w; void f(void) { __atomic_compare_exchange(&x, &e, &d, w, 5, 5); }", "the weak argument of '__atomic_compare_exchange' is not a scalar");
 
 	/* A void * holds a value of any size, and an array is moved as its bytes. */
 	expect_errors("int x; void *v; int a[2], b[2]; void f(void) { __atomic_load(&x, v, 5); __atomic_load(&a, &b, 5); }", 0);
@@ -2315,6 +2407,100 @@ test_sync_names(void)
 }
 
 /*
+ * Checks that the expected value of a generic compare-exchange is written on the failure path only.
+ *
+ * Expected values: the operation writes the expected value only when it fails,
+ * so the store to a volatile expected value comes after the branch on the
+ * outcome; a volatile expected value and one of alignment 1 take the
+ * temporary.
+ */
+static void
+test_generic_cmpxchg_write_back(void)
+{
+	expect_write_back_on_failure("int x, d; volatile int e; int f(void) { return __atomic_compare_exchange(&x, &e, &d, 0, 5, 5); }");
+	expect_text("long long x, d; struct p { char c[8]; } e; int f(void) { return __atomic_compare_exchange(&x, &e, &d, 0, 5, 5); }", "f", "cbr ", 1);
+}
+
+/*
+ * Checks that a structure, a union or an array less aligned than its size goes through the library.
+ *
+ * Expected values: one instruction needs the alignment of the size, so a
+ * struct of two unsigned (alignment 4, size 8) calls the library for every
+ * operation, as does an array of two int; _Atomic raises the alignment to the
+ * size, so an atomic struct takes the instruction, and so does a scalar less
+ * aligned than its size (long long on i386).
+ */
+static void
+test_atomic_unaligned_aggregates(void)
+{
+	static const char *const compare =
+		"struct T { unsigned i, t; }; int c = 1; struct T h = { 1, 2 }; int f(struct T *e, struct T *d) { return __atomic_compare_exchange(&h, e, d, 0, 5, 5); }";
+	static const char *const local =
+		"struct T { unsigned i, t; }; int f(struct T *e, struct T *d) { int a = 1; struct T l = *e; return a + __atomic_compare_exchange(&l, e, d, 0, 5, 5); }";
+	static const char *const by_value =
+		"struct T { unsigned i, t; }; struct T h; void f(struct T *p) { struct T v = __atomic_load_n(&h, 5); __atomic_store_n(&h, v, 5); *p = __atomic_exchange_n(&h, v, 5); }";
+	static const char *const moved =
+		"struct T { unsigned i, t; }; struct T h; void f(struct T *v, struct T *o) { __atomic_load(&h, o, 5); __atomic_store(&h, v, 5); __atomic_exchange(&h, v, o, 5); }";
+	static const char *const array = "int h[2], d[2], e[2]; int f(void) { return __atomic_compare_exchange(&h, &e, &d, 0, 5, 5); }";
+	static const char *const atomic =
+		"struct T { unsigned i, t; }; _Atomic struct T h; int f(struct T *e, struct T d) { return __zcc_atomic_compare_exchange_strong(&h, e, d, 5, 5); }";
+	static const char *const scalar = "long long h, d, e; int f(void) { return __atomic_compare_exchange(&h, &e, &d, 0, 5, 5); }";
+	static const char *const targets[] = { "aarch64", "riscv64" };
+	unsigned index;
+
+	for (index = 0;
+	     index < sizeof(targets) / sizeof(targets[0]);
+	     index++) {
+		expect_text_on(targets[index], compare, "f", "$__atomic_compare_exchange(i64 8, ", 1);
+		expect_text_on(targets[index], compare, "f", "cmpxchg", 0);
+		expect_text_on(targets[index], local, "f", "$__atomic_compare_exchange(i64 8, ", 1);
+		expect_text_on(targets[index], local, "f", "cmpxchg", 0);
+		expect_text_on(targets[index], by_value, "f", "atomic.", 0);
+		expect_text_on(targets[index], by_value, "f", "$__atomic_load(i64 8, ", 1);
+		expect_text_on(targets[index], by_value, "f", "$__atomic_store(i64 8, ", 1);
+		expect_text_on(targets[index], by_value, "f", "$__atomic_exchange(i64 8, ", 1);
+		expect_text_on(targets[index], moved, "f", "atomic.", 0);
+		expect_text_on(targets[index], array, "f", "$__atomic_compare_exchange(i64 8, ", 1);
+		expect_text_on(targets[index], atomic, "f", "cmpxchg.i64", 1);
+		expect_text_on(targets[index], scalar, "f", "cmpxchg.i64", 1);
+	}
+
+	expect_text_on("i386", scalar, "f", "cmpxchg.i64", 1);
+}
+
+/*
+ * Checks the conversions the GNU names make of values the C11 names refuse.
+ *
+ * Expected values: GCC and clang convert an incompatible pointer or a mix of
+ * an integer and a pointer (with a warning from one of them) and a floating
+ * value given to an integer (without one); the C11 names keep their errors,
+ * and the weak flag may be any scalar.
+ */
+static void
+test_gnu_atomic_value_conversions(void)
+{
+	static const char *const pointer = "has a pointer type incompatible with the object";
+	static const char *const mixed = "mixes an integer and a pointer";
+
+	expect_warning("char *p; int *q; void f(void) { __sync_bool_compare_and_swap(&p, q, q); }", pointer);
+	expect_warning("char *p; int *q; void f(void) { __atomic_store_n(&p, q, 5); }", pointer);
+	expect_warning("char *p; void f(void) { __sync_lock_test_and_set(&p, 1); }", mixed);
+	expect_warning("int i; int *p; void f(void) { __sync_fetch_and_add(&i, p); }", mixed);
+	expect_warning("int i; int *p; void f(void) { __atomic_store_n(&i, p, 5); }", mixed);
+	expect_diagnostic_absent("int i; void f(void) { __sync_fetch_and_add(&i, 1.5); __atomic_fetch_add(&i, 2.5, 5); __atomic_store_n(&i, 1.5, 5); }", "warning");
+	expect_diagnostic_absent("int i; void f(void) { __sync_fetch_and_add(&i, 1.5); __atomic_fetch_add(&i, 2.5, 5); __atomic_store_n(&i, 1.5, 5); }", "error");
+	expect_diagnostic_absent("int *p; void *v; void f(void) { __atomic_store_n(&p, v, 5); __sync_lock_test_and_set(&p, 0); }", "warning");
+	expect_run_everywhere("int main(void) { int i = 10; if (__sync_fetch_and_add(&i, 1.5) != 10 || i != 11) return 1; if (__atomic_fetch_add(&i, 2.5, 5) != 11 || i != 13) return 2; int a[2]; char *p = 0; __atomic_store_n(&p, &a[0], 5); if (p != (char *)&a[0]) return 3; return 42; }", 42);
+
+	/* The C11 names take no such value. */
+	expect_errors("_Atomic(char *) p; int *q; void f(void) { __zcc_atomic_store(&p, q, 5); }", 1);
+	expect_errors("_Atomic int i; void f(void) { __zcc_atomic_fetch_add(&i, 1.5, 5); }", 1);
+
+	/* A weak flag that is a floating value or a pointer is evaluated and the exchange is the strong one. */
+	expect_run_everywhere("int main(void) { int x = 1, e = 1, d = 2, k = 0; double w = 1.0; if (!__atomic_compare_exchange(&x, &e, &d, w, 5, 5) || x != 2) return 1; int e2 = 2; if (!__atomic_compare_exchange_n(&x, &e2, 3, (k++, &x), 5, 5) || x != 3 || k != 1) return 2; if (!__atomic_compare_exchange(&x, &e2, &d, 1.0, 5, 5) && e2 != 3) return 3; return 42; }", 42);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2349,6 +2535,9 @@ main(void)
 	test_generic_run();
 	test_gnu_atomic_errors();
 	test_gnu_atomic_const_warnings();
+	test_generic_cmpxchg_write_back();
+	test_atomic_unaligned_aggregates();
+	test_gnu_atomic_value_conversions();
 	test_sync_names();
 	test_gnu_atomic_lock_free();
 	test_gnu_atomic_portable_h();

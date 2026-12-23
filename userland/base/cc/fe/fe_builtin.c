@@ -637,6 +637,7 @@ static int atomic_order_arguments(struct fe_ctx *ctx, struct fe_expr *call, unsi
 static struct fe_expr *builtin_atomic_fold_lock_free(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_atomic_fetch(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *base);
 static struct fe_expr *builtin_atomic(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *atomic_gnu_operand(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *type, int is_pointer_object);
 static int atomic_is_gnu_name(const char *name);
 static int builtin_atomic_select_cmpxchg(struct fe_ctx *ctx, struct fe_expr *call);
 static const struct sync_entry *sync_find(const char *name, unsigned *size);
@@ -5430,7 +5431,9 @@ atomic_pointee(
  *
  * The value is taken as the right operand of an assignment is: an arithmetic
  * object takes an arithmetic value, a pointer takes a pointer or a null
- * pointer constant, a structure or union takes a compatible one.
+ * pointer constant, a structure or union takes a compatible one.  A GNU name
+ * also converts, with a warning, a pointer of another type and a mix of an
+ * integer and a pointer, as GCC and clang let programs do.
  *
  * Procedure referenced: [C17] 6.5.16.1 (simple assignment constraints) and
  * 7.17.7.1 paragraph 2 (the value stored is the converted argument).
@@ -5448,11 +5451,13 @@ atomic_value_argument(
 	const struct fe_type *type;
 	int is_valid;
 	int is_integer;
+	int is_gnu;
 	int status;
 
 	argument = call->args[index];
 	type = argument->type;
 	is_valid = 0;
+	is_gnu = atomic_is_gnu_name(call->name);
 
 	/* Each kind of object accepts its own kind of value. */
 	if (base->kind == FE_TY_STRUCT || base->kind == FE_TY_UNION) {
@@ -5464,6 +5469,12 @@ atomic_value_argument(
 				is_valid = 1;
 			else
 				is_valid = fe_type_compatible_unqualified(type->base, base->base);
+
+			/* A GNU name converts a pointer of another type. */
+			if (is_valid == 0 && is_gnu != 0) {
+				zc_warning(ctx->diag, &argument->loc, "argument %u of '%s' has a pointer type incompatible with the object", index + 1, call->name);
+				is_valid = 1;
+			}
 		} else {
 			is_integer = fe_type_is_integer(type);
 			if (is_integer != 0) {
@@ -5471,11 +5482,24 @@ atomic_value_argument(
 				if (status == 1 && constant.kind == FE_CONST_INT && constant.bits == 0)
 					is_valid = 1;
 			}
+
+			/* A GNU name converts another integer to the pointer. */
+			if (is_valid == 0 && is_integer != 0 && is_gnu != 0) {
+				zc_warning(ctx->diag, &argument->loc, "argument %u of '%s' mixes an integer and a pointer", index + 1, call->name);
+				is_valid = 1;
+			}
 		}
 	} else if (base->kind == FE_TY_BOOL) {
 		is_valid = fe_type_is_scalar(type);
 	} else {
 		is_valid = fe_type_is_arithmetic(type);
+
+		/* A GNU name converts a pointer to an integer. */
+		is_integer = fe_type_is_integer(base);
+		if (type->kind == FE_TY_POINTER && is_integer != 0 && is_gnu != 0) {
+			zc_warning(ctx->diag, &argument->loc, "argument %u of '%s' mixes an integer and a pointer", index + 1, call->name);
+			is_valid = 1;
+		}
 	}
 
 	if (is_valid == 0) {
@@ -5662,10 +5686,9 @@ builtin_atomic_fetch(
 	 * moves it by the size of what it points to, which has to be known.
 	 */
 	if (is_pointer != 0 && is_gnu != 0) {
-		if (call->args[1]->type->kind == FE_TY_POINTER)
-			converted = fe_sema_convert(ctx, call->args[1], ctx->ptrdiff_type);
-		else
-			converted = convert_integer_argument(ctx, call, 1, ctx->ptrdiff_type);
+		converted = atomic_gnu_operand(ctx, call, ctx->ptrdiff_type, 1);
+	} else if (is_gnu != 0) {
+		converted = atomic_gnu_operand(ctx, call, base, 0);
 	} else if (is_pointer != 0) {
 		pointee = base->base;
 		is_complete = fe_type_is_complete(pointee);
@@ -5702,6 +5725,41 @@ builtin_atomic_fetch(
 	return call;
 }
 
+/*
+ * Converts the operand of a GNU fetch operation to type: the converted argument, or NULL after a diagnostic.
+ *
+ * An arithmetic value is converted.  A pointer is converted too, with a
+ * warning when the object is an integer, since a pointer object counts it in
+ * bytes.
+ */
+static struct fe_expr *
+atomic_gnu_operand(
+	struct fe_ctx *ctx,
+	struct fe_expr *call,
+	const struct fe_type *type,
+	int is_pointer_object)
+{
+	struct fe_expr *argument;
+	struct fe_expr *converted;
+	int is_arithmetic;
+
+	/* Only a number or a pointer is an operand. */
+	argument = call->args[1];
+	is_arithmetic = fe_type_is_arithmetic(argument->type);
+	if (is_arithmetic == 0 && argument->type->kind != FE_TY_POINTER) {
+		zc_error(ctx->diag, &argument->loc, "the argument of '%s' is not an integer", call->name);
+		return NULL;
+	}
+
+	/* A pointer given to an integer object is a mix worth a warning. */
+	if (argument->type->kind == FE_TY_POINTER && is_pointer_object == 0)
+		zc_warning(ctx->diag, &argument->loc, "argument %u of '%s' mixes an integer and a pointer", 2U, call->name);
+
+	/* Succeeded: the operand of the wanted type. */
+	converted = fe_sema_convert(ctx, argument, type);
+	return converted;
+}
+
 /* Reports whether the name is one of the GNU spellings of the atomic builtins: __atomic_ or __sync_. */
 static int
 atomic_is_gnu_name(
@@ -5726,8 +5784,8 @@ atomic_is_gnu_name(
  *
  * A constant weak flag of 0 selects the strong form and any other constant the
  * weak form, and the flag is dropped from the arguments.  A flag that is not
- * a constant selects the strong form, which never fails without a cause, and
- * stays as a sixth argument that the code evaluates and drops.
+ * an integer constant selects the strong form, which never fails without a
+ * cause, and stays as a sixth argument that the code evaluates and drops.
  *
  * Values referenced: the GCC user documentation "Built-in Functions for
  * Memory Model Aware Atomic Operations" (the fourth argument says whether the
@@ -5740,19 +5798,24 @@ builtin_atomic_select_cmpxchg(
 {
 	struct fe_const constant;
 	struct fe_expr *weak;
+	int is_scalar;
 	int is_integer;
 	int status;
 
-	/* The flag is an integer. */
+	/* The flag is a scalar. */
 	weak = call->args[3];
-	is_integer = fe_type_is_integer(weak->type);
-	if (is_integer == 0) {
-		zc_error(ctx->diag, &weak->loc, "the weak argument of '%s' is not an integer", call->name);
+	is_scalar = fe_type_is_scalar(weak->type);
+	if (is_scalar == 0) {
+		zc_error(ctx->diag, &weak->loc, "the weak argument of '%s' is not a scalar", call->name);
 		return -1;
 	}
 
-	/* A constant flag chooses the form; any other one is kept to be evaluated. */
-	status = fe_const_eval(ctx, weak, FE_CONST_INTEGRAL, &constant);
+	/* An integer constant chooses the form; any other flag is kept to be evaluated. */
+	status = 0;
+	is_integer = fe_type_is_integer(weak->type);
+	if (is_integer != 0)
+		status = fe_const_eval(ctx, weak, FE_CONST_INTEGRAL, &constant);
+
 	if (status < 0)
 		return -1;
 
@@ -6383,7 +6446,8 @@ builtin_atomic_memory(
  *
  * Values referenced: the sizes of the integers of the three targets (1, 2,
  * 4 and 8 bytes are accessed by one instruction, any other size goes through
- * the library) and [C17] 6.2.5 paragraph 27 (an atomic object is aligned at
+ * the library, and so does a structure, a union or an array less aligned than
+ * its size) and [C17] 6.2.5 paragraph 27 (an atomic object is aligned at
  * least to its size when the size is a power of two the hardware handles).
  */
 static void
@@ -6393,7 +6457,10 @@ atomic_shape_of(
 	const struct fe_type *type,
 	struct atomic_shape *shape)
 {
+	const struct fe_type *object;
+	unsigned object_align;
 	int is_float;
+	int is_aggregate;
 
 	memset(shape, 0, sizeof(*shape));
 	shape->size = fe_type_size(gen->ctx, type, &call->loc);
@@ -6431,6 +6498,23 @@ atomic_shape_of(
 
 	default:
 		break;
+	}
+
+	/*
+	 * An instruction needs an object aligned to its size, which a structure, a
+	 * union or an array need not be.  The alignment is that of the type the
+	 * pointer names, _Atomic included, so every operation on an object named
+	 * by one type takes the same way.
+	 */
+	is_aggregate = 0;
+	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION || type->kind == FE_TY_ARRAY)
+		is_aggregate = 1;
+
+	if (is_aggregate != 0 && shape->is_lock_free != 0) {
+		object = call->args[0]->type->base;
+		object_align = fe_type_align(gen->ctx, object);
+		if (object_align < shape->size)
+			shape->is_lock_free = 0;
 	}
 
 	/* A temporary that holds such an object is aligned to its size. */
@@ -7523,7 +7607,8 @@ irgen_atomic_memory(
  *
  * The expected value of a compare-exchange is passed where it is, unless it
  * is volatile or less aligned than its size, in which case it goes through a
- * temporary and is written back.
+ * temporary that is written back only when the exchange fails: a successful
+ * one writes nothing to the expected value.
  */
 static void
 irgen_atomic_memory_inline(
@@ -7540,6 +7625,8 @@ irgen_atomic_memory_inline(
 	struct ir_operand observed;
 	unsigned align;
 	unsigned flags;
+	struct ir_block *failed;
+	struct ir_block *done;
 	int is_copied;
 	ir_vreg loaded;
 	ir_vreg old;
@@ -7586,10 +7673,16 @@ irgen_atomic_memory_inline(
 
 		exchanged = ir_emit_cmpxchg(&gen->builder, shape->integer_type, object, expected, integer, orders[0], orders[1]);
 
-		/* The value a failed exchange saw goes back to the program's memory. */
+		/* The value a failed exchange saw goes back to the program's memory, which a successful one leaves alone. */
 		if (is_copied != 0) {
+			failed = ir_block_new(gen->func);
+			done = ir_block_new(gen->func);
+			ir_emit_cbr(&gen->builder, ir_opd_vreg(exchanged), done, failed);
+			ir_builder_set_block(&gen->builder, failed);
 			loaded = ir_emit_load(&gen->builder, shape->integer_type, expected, 0, (unsigned)shape->size, 0);
 			atomic_memory_store(gen, shape, call->args[1], pointers[1].operand, ir_opd_vreg(loaded));
+			ir_emit_br(&gen->builder, done);
+			ir_builder_set_block(&gen->builder, done);
 		}
 
 		truth = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, ir_opd_vreg(exchanged));
