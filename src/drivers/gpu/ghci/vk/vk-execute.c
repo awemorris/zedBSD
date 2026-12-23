@@ -144,10 +144,16 @@
 
 /*
  * The barrier around the writes of the slots that are not the query
- * unit's or a fence's (a reset's zeros, the copy of the results): every
+ * unit's or a WRITE_MEM's (a reset's zeros, the copy of the results): every
  * unit idle, its writes out of L1, and L1 read again.
  */
 #define QUERY_BARRIER_FLAGS		(GHCI_BARRIER_WAIT_IDLE | GHCI_BARRIER_FLUSH_L1_DATA | GHCI_BARRIER_INVAL_L1_DATA)
+
+/*
+ * The barrier between the driver's program that copies the bytes at the
+ * ends of a buffer copy and the copy of the whole words between them.
+ */
+#define COPY_BARRIER_FLAGS		(GHCI_BARRIER_WAIT_IDLE | GHCI_BARRIER_FLUSH_L1_DATA | GHCI_BARRIER_INVAL_L1_DATA)
 
 /*
  * The bytes of the records an indirect draw, an indexed one and a
@@ -433,6 +439,8 @@ static void read_clear_value(struct i915_wire_reader *reader, uint32_t *value);
 static int framebuffer_check(struct exec *exec, const struct ghci_vk_render_pass *pass, const struct ghci_vk_framebuffer *framebuffer);
 static void subpass_begin(struct exec *exec, const struct pass_clear *clear);
 static void subpass_store_all(struct exec *exec);
+static int subpass_reads_pass(const struct exec *exec);
+static void pass_barrier(struct exec *exec);
 static void subpass_end(struct exec *exec);
 static int pass_views_check(struct exec *exec);
 static void pass_next_view(struct exec *exec, struct i915_wire_reader *reader);
@@ -475,6 +483,7 @@ static void meta_image_copy(struct exec *exec, const struct ghci_vk_image *sourc
 static uint64_t meta_image_texel(const struct ghci_vk_image *image, uint64_t base, const VkImageSubresourceLayers *layers, const int32_t *offset, uint32_t skip, uint32_t *steps);
 static void meta_draw(struct exec *exec, enum ghci_vk_meta_kind kind, const uint8_t *texture, const struct ghci_sampler_desc *sampler, const struct slice_target *target, const uint32_t *rect, const uint32_t *push, uint32_t push_words);
 static void meta_texture(const struct ghci_vk_image *image, uint64_t base, uint32_t level, uint32_t layer, uint8_t *out);
+static void meta_texture_view(const struct ghci_vk_image_view *view, uint64_t layer, uint8_t *out);
 static void meta_texture_3d(const struct ghci_vk_image *image, uint64_t base, uint32_t level, uint8_t *out);
 static void meta_target(const struct ghci_vk_image *image, uint64_t base, uint32_t level, uint32_t layer, struct slice_target *target);
 static int meta_resolve_kind(uint32_t format, uint32_t samples, enum ghci_vk_meta_kind *kind);
@@ -1182,11 +1191,13 @@ command_convert(
 			break;
 		}
 		subpass_end(exec);
+		if (subpass_reads_pass(exec))
+			pass_barrier(exec);
 		exec->pass.subpass++;
 		subpass_begin(exec, NULL);
 		break;
 	case GPU_OP_CMD_END_RENDER_PASS:
-		/* The last subpass ends (in the primary buffer that began it). */
+		/* The last subpass ends (in the primary buffer that began it); after the last view, what the pass wrote is shown. */
 		if (exec->state->secondary) {
 			refuse(exec, EINVAL, "an end of a render pass in a secondary command buffer");
 			break;
@@ -1201,6 +1212,7 @@ command_convert(
 			break;
 		}
 		exec->pass.active = 0;
+		pass_barrier(exec);
 		break;
 	case GPU_OP_CMD_EXECUTE_COMMANDS:
 		execute_commands(exec, reader);
@@ -2012,7 +2024,9 @@ draw_prepare(
  * constants, the stencil words, a dynamic line width, and each
  * attachment's blend word on a device with independent blending; and
  * after that the dynamic values recorded since.  A dynamic state the
- * pipeline needs that the buffer never recorded refuses the submission.
+ * pipeline needs that the buffer never recorded refuses the submission;
+ * a pipeline that discards its primitives needs none, and takes zeros
+ * for what was not recorded.
  */
 static int
 graphics_state(
@@ -2031,6 +2045,8 @@ graphics_state(
 		| DYNAMIC_BIT(VK_DYNAMIC_STATE_LINE_WIDTH) | DYNAMIC_BIT(VK_DYNAMIC_STATE_DEPTH_BIAS)
 		| DYNAMIC_BIT(VK_DYNAMIC_STATE_BLEND_CONSTANTS) | DYNAMIC_BIT(VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK)
 		| DYNAMIC_BIT(VK_DYNAMIC_STATE_STENCIL_WRITE_MASK) | DYNAMIC_BIT(VK_DYNAMIC_STATE_STENCIL_REFERENCE));
+	if (pipeline->state.rasterizer_discard != 0U)
+		needed = 0U;
 	if ((needed & ~state->set) != 0U) {
 		refuse(exec, EINVAL, "a draw without the dynamic state its pipeline needs");
 		return EINVAL;
@@ -2814,10 +2830,10 @@ barriers_read(
 }
 
 /*
- * Reports the hardware's stages (VF, VS, FS, CS, ROP, BLT) of Vulkan
- * pipeline stages.  The transfer stage is every unit a transfer may run
- * on: the blitter, and the driver's compute programs and draws (the
- * compute, fragment and colour stages); a device without the blitter
+ * Reports the hardware's stages (VF, VS, TCS, TES, GS, FS, CS, ROP, BLT)
+ * of Vulkan pipeline stages.  The transfer stage is every unit a transfer
+ * may run on: the blitter, and the driver's compute programs and draws
+ * (the compute, fragment and colour stages); a device without the blitter
  * has the three alone.
  */
 static uint32_t
@@ -2837,9 +2853,14 @@ stages_of(
 	stages = 0U;
 	if ((vulkan & (VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT)) != 0U)
 		stages |= GHCI_STAGE_VF;
-	if ((vulkan & (VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT
-		| VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT)) != 0U)
+	if ((vulkan & VK_PIPELINE_STAGE_VERTEX_SHADER_BIT) != 0U)
 		stages |= GHCI_STAGE_VS;
+	if ((vulkan & VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT) != 0U)
+		stages |= GHCI_STAGE_TCS;
+	if ((vulkan & VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT) != 0U)
+		stages |= GHCI_STAGE_TES;
+	if ((vulkan & VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT) != 0U)
+		stages |= GHCI_STAGE_GS;
 	if ((vulkan & VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT) != 0U)
 		stages |= GHCI_STAGE_FS;
 	if ((vulkan & (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
@@ -3124,7 +3145,8 @@ read_clear_value(
  * cleared only for a format that has one).  An attachment is
  * loaded or cleared by its operation in the first subpass that uses it
  * and loaded in the later ones; stored, unless the last subpass that uses
- * it does not store it.  clear (vkCmdClearAttachments) begins it again
+ * it does not store it and no resolve after the subpass reads its
+ * samples.  clear (vkCmdClearAttachments) begins it again
  * loading everything but what it clears.  A device without the blitter
  * does not give colour attachment 0's clear to the command processor
  * (which writes it a pixel at a time): the attachment is loaded, and the
@@ -3152,6 +3174,7 @@ subpass_begin(
 	uint32_t draw_value[4];
 	uint32_t load;
 	uint32_t store;
+	uint32_t stencil_store;
 	uint32_t index;
 	uint32_t at;
 	uint64_t table_va;
@@ -3239,13 +3262,23 @@ subpass_begin(
 		desc.depth_stencil.va = view->va + view_layer(exec, view);
 		desc.depth_stencil.row_pitch = view->row_pitch;
 		desc.depth_stencil.format = ghci_vk_format_hw(attachment->format);
+
+		/* Both aspects are stored when the subpass's end resolves them from memory. */
+		store = pass_store(attachment, exec->pass.subpass, attachment->store);
+		stencil_store = pass_store(attachment, exec->pass.subpass, attachment->stencil_store);
+		if (references->depth_resolve != VK_ATTACHMENT_UNUSED) {
+			store = (uint32_t)VK_ATTACHMENT_STORE_OP_STORE;
+			stencil_store = (uint32_t)VK_ATTACHMENT_STORE_OP_STORE;
+		}
+
+		/* The depth's and the stencil's operations. */
 		load = pass_load(attachment, exec->pass.subpass, attachment->load);
 		if (clear != NULL)
 			load = clear->depth ? (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR : (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
 		if ((exec->pass.area[2] == 0U || exec->pass.area[3] == 0U) &&
 		    load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
 			load = (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
-		desc.depth_stencil.ops = load | (pass_store(attachment, exec->pass.subpass, attachment->store) << 2);
+		desc.depth_stencil.ops = load | (store << 2);
 		if (load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR) {
 			flags |= GHCI_CLEAR_DEPTH;
 			depth_cleared = 1;
@@ -3256,7 +3289,7 @@ subpass_begin(
 		if ((exec->pass.area[2] == 0U || exec->pass.area[3] == 0U) &&
 		    load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
 			load = (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
-		desc.depth_stencil.ops |= (load << 4) | (pass_store(attachment, exec->pass.subpass, attachment->stencil_store) << 6);
+		desc.depth_stencil.ops |= (load << 4) | (stencil_store << 6);
 		stencil = attachment->format >= (uint32_t)VK_FORMAT_S8_UINT && attachment->format <= (uint32_t)VK_FORMAT_D32_SFLOAT_S8_UINT;
 		if (load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR && stencil)
 			flags |= GHCI_CLEAR_STENCIL;
@@ -3365,8 +3398,9 @@ subpass_store_all(
  * Ends the current subpass, and resolves its colour attachments 1 to 7
  * with RESOLVE_IMAGE over the render area (colour 0's is the
  * description's), after a barrier that waits for the pass's writes to
- * reach memory (the subpass stored those attachments); a device without
- * the blitter skips them.
+ * reach memory (the subpass stored those attachments); on a device
+ * without the blitter each is the driver's resolve draw, of the layer of
+ * the view being drawn.  Then the depth and stencil resolve.
  */
 static void
 subpass_end(
@@ -3379,6 +3413,7 @@ subpass_end(
 	struct slice_target target;
 	struct ghci_transfer transfer;
 	enum ghci_vk_meta_kind kind;
+	uint8_t texture[GHCI_TEXTURE_DESC_BYTES];
 	uint32_t words[GHCI_DW_RESOLVE_IMAGE];
 	uint32_t push[GHCI_VK_META_RESOLVE_WORDS];
 	uint32_t traits;
@@ -3430,11 +3465,8 @@ subpass_end(
 			push[GHCI_VK_META_RESOLVE_DX] = 0U;
 			push[GHCI_VK_META_RESOLVE_DY] = 0U;
 			meta_sampler(0U, &sampler);
-			if (exec->pass.view != 0U) {
-				skip_command(exec, "a resolve of colour attachment 1 to 7 of a view past the first without the blitter");
-				continue;
-			}
-			meta_draw(exec, kind, source->single, &sampler, &target, exec->pass.area, push, GHCI_VK_META_RESOLVE_WORDS);
+			meta_texture_view(source, view_layer(exec, source), texture);
+			meta_draw(exec, kind, texture, &sampler, &target, exec->pass.area, push, GHCI_VK_META_RESOLVE_WORDS);
 			continue;
 		}
 		(void)ghci_vk_format_traits(format, &traits);
@@ -3460,6 +3492,60 @@ subpass_end(
 	    references->depth_resolve != VK_ATTACHMENT_UNUSED &&
 	    references->depth != VK_ATTACHMENT_UNUSED)
 		subpass_resolve_depth(exec, references, barrier_placed);
+}
+
+/*
+ * Reports whether the subpass after the current one (just ended) reads
+ * what the pass wrote other than by loading its attachments: an input
+ * attachment, or an attachment the current subpass's end resolved depth
+ * and stencil into (the driver's program wrote it through the data
+ * cache, which a load does not see).
+ */
+static int
+subpass_reads_pass(
+	const struct exec *exec)
+{
+	const struct ghci_vk_pass_references *references;
+	uint32_t index;
+
+	/* The resolve the current subpass ended with. */
+	references = &exec->pass.pass->references[exec->pass.subpass];
+	if (references->depth_resolve != VK_ATTACHMENT_UNUSED)
+		return 1;
+
+	/* An input attachment of the next one. */
+	references = &exec->pass.pass->references[exec->pass.subpass + 1U];
+	for (index = 0U; index < references->input_count; index++) {
+		if (references->input[index] != VK_ATTACHMENT_UNUSED)
+			return 1;
+	}
+
+	/* Succeeded: it reads nothing the pass wrote. */
+	return 0;
+}
+
+/*
+ * Places the barrier that shows what the render pass wrote (attachments,
+ * resolves and its programs' stores) to the work after it: every unit is
+ * idle, the data cache's writes are in memory, and the texture cache and
+ * the data cache (which an input attachment and a transfer program read
+ * through) see memory again.  The recorded dependencies of the pass are
+ * not kept, so it stands for any of them.
+ *
+ * Values referenced: lumiere-gpu f7e0e755 ghci.md (section 11.5: the
+ * caches change only by CMD_BARRIER).
+ */
+static void
+pass_barrier(
+	struct exec *exec)
+{
+	uint32_t words[GHCI_DW_BARRIER];
+	uint32_t stages;
+
+	/* Every stage before, every stage after. */
+	stages = stages_of(exec, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+	put(exec, words, ghci_cmd_barrier(words, stages, stages,
+		GHCI_BARRIER_WAIT_IDLE | GHCI_BARRIER_FLUSH_L1_DATA | GHCI_BARRIER_INVAL_L1_DATA | GHCI_BARRIER_INVAL_TEX));
 }
 
 /*
@@ -5012,7 +5098,9 @@ copy_buffer(
  * the whole words between are COPY_BUFFER's when the device has the
  * blitter and the source is on a word too (COPY_BUFFER moves whole words
  * of both), and otherwise the program's (a word at a time, read from
- * the source wherever it lies).
+ * the source wherever it lies).  The ends share cache lines with the
+ * words between, so a barrier separates them: the data cache keeps no
+ * line of one that the other writes.  A copy of whole words has none.
  */
 static void
 copy_bytes(
@@ -5026,6 +5114,7 @@ copy_bytes(
 	uint64_t middle;
 	uint64_t tail;
 	uint64_t piece;
+	int separate;
 	int blitter;
 	int error;
 
@@ -5045,6 +5134,11 @@ copy_bytes(
 	source += head;
 	destination += head;
 
+	/* The head's bytes are in memory, and no line of them in the data cache, before the words. */
+	if (head != 0U && middle != 0U)
+		put(exec, words, ghci_cmd_barrier(words, 0U, 0U, COPY_BARRIER_FLAGS));
+	separate = middle != 0U && tail != 0U;
+
 	/* The words: the blitter's when both sides are on a word, else the program's. */
 	blitter = has_blitter(exec);
 	if (blitter && (source & 3U) == 0U) {
@@ -5062,6 +5156,10 @@ copy_bytes(
 		source += middle;
 		destination += middle;
 	}
+
+	/* The words are in memory before the tail reads its lines. */
+	if (separate)
+		put(exec, words, ghci_cmd_barrier(words, 0U, 0U, COPY_BARRIER_FLAGS));
 
 	/* The tail's bytes. */
 	if (tail != 0U)
@@ -5638,6 +5736,38 @@ meta_texture(
 	if (image->layout.samples == 1U && image->layout.attachment != 0U)
 		desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(1U);
 	(void)traits;
+	desc.swizzle = META_SWIZZLE_IDENTITY;
+	(void)ghci_texture_desc_encode(out, &desc);
+}
+
+/*
+ * Fills the texture descriptor of one layer of an attachment's view
+ * (layer bytes past the view's first) as a draw's source: the view's
+ * level alone, 2D without layers whatever the view's type, the
+ * components as they are.
+ */
+static void
+meta_texture_view(
+	const struct ghci_vk_image_view *view,
+	uint64_t layer,
+	uint8_t *out)
+{
+	struct ghci_texture_desc desc;
+
+	/* The layer and its shape. */
+	kern_memset(&desc, 0, sizeof(desc));
+	desc.base = view->va + layer;
+	desc.width = view->width;
+	desc.height = view->height;
+	desc.depth = 1U;
+	desc.format = ghci_vk_format_hw(view->format);
+	desc.mip_levels = 1U;
+	desc.row_pitch = view->row_pitch;
+	desc.slice_pitch = view->layer_stride;
+	desc.samples = view->samples;
+	desc.dimension = META_DIMENSION_2D;
+	if (view->samples == 1U)
+		desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(1U);
 	desc.swizzle = META_SWIZZLE_IDENTITY;
 	(void)ghci_texture_desc_encode(out, &desc);
 }
@@ -6773,8 +6903,9 @@ wait_events(
 /*
  * The query commands: vkCmdBeginQuery [pool][query][flags], vkCmdEndQuery
  * [pool][query] (16-byte slots with the availability word),
- * vkCmdWriteTimestamp [stage][pool][query] (the counter, then a fence of
- * 1 on the slot's availability word), vkCmdResetQueryPool
+ * vkCmdWriteTimestamp [stage][pool][query] (the counter, then a write of
+ * 1 to the slot's availability word, at the session's address like the
+ * counter's), vkCmdResetQueryPool
  * [pool][first][count] (a fill of zeros; a transfer, the driver's copy
  * program's without the blitter), and vkCmdCopyQueryPoolResults
  * [pool][first][count][buffer][u64 offset][u64 stride][flags] (the
@@ -6872,7 +7003,9 @@ query(
 		else if ((stage & (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT)) != 0U)
 			when = 1U;
 		put(exec, words, ghci_cmd_write_timestamp(words, 0U, pool->va + (uint64_t)first * QUERY_SLOT_BYTES, when));
-		put(exec, words, ghci_cmd_fence(words, pool->bus + (uint64_t)first * QUERY_SLOT_BYTES + 8U, 1U, GHCI_FENCE_FLAG_MEM_WRITE | GHCI_FENCE_FLAG_HOST_FLUSH));
+
+		/* Available: written after the counter's write is done, at the bottom of the pipe. */
+		put(exec, words, ghci_cmd_write_mem(words, GHCI_WRITE_MEM_BOTTOM | GHCI_WRITE_MEM_64, pool->va + (uint64_t)first * QUERY_SLOT_BYTES + 8U, 1U));
 		break;
 	case GPU_OP_CMD_RESET_QUERY_POOL:
 		if (count == 0U || !transfer_allowed(exec))
