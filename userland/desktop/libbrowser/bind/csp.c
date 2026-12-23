@@ -811,6 +811,36 @@ bind_csp_form_rules(
 }
 
 /*
+ * Writes the console's line of a form's redirect to a URL that was not followed, for a document whose window that
+ * sent the form cannot be told.  Returns 0, or an error number.
+ */
+int
+bind_csp_form_refused_line(
+	const char *url,
+	struct wb_buffer *out)
+{
+	struct wb_buffer origin;
+	struct net_url parsed;
+	int error;
+
+	/* The origin that was refused. */
+	wb_buffer_init(&origin);
+	memset(&parsed, 0, sizeof(parsed));
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error == 0)
+		error = net_url_component(&parsed, NET_URL_ORIGIN, &origin);
+	net_url_release(&parsed);
+	if (error == 0)
+		error = wb_buffer_printf(out, "Refused to follow the redirect of a form to '%s': the form-action policy of the document that sent it does not allow it.", wb_buffer_string(&origin));
+	wb_buffer_release(&origin);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the line is written. */
+	return 0;
+}
+
+/*
  * Tells the window that sent a form of a URL its redirects reached that its form-action policies do not allow.
  *
  * rules are those bind_csp_form_rules wrote (with other lines, perhaps), windows the head of the page's list of

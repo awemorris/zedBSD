@@ -1288,7 +1288,7 @@ session_navigate(
 		navigator = window->navigator;
 	started = 0;
 	if (window->frame != NULL) {
-		status = bind_frame_navigate(window, bind_window_origin(navigator), NULL, 0, url, strlen(url), &started);
+		status = bind_frame_navigate(window, bind_window_origin(navigator), NULL, 0, url, strlen(url), NULL, &started);
 	} else {
 		wb_buffer_init(&referrer);
 		status = navigator != window ? bind_window_referrer_url(navigator, &referrer) : 0;

@@ -7353,9 +7353,7 @@ view_form_stopped(
 	const char *rules,
 	const char *stopped)
 {
-	struct wb_buffer origin;
 	struct wb_buffer line;
-	struct net_url url;
 	int told;
 	int error;
 
@@ -7366,22 +7364,12 @@ view_form_stopped(
 	if (told || view->page == NULL)
 		return;
 
-	/* The origin that was refused. */
-	wb_buffer_init(&origin);
-	wb_buffer_init(&line);
-	memset(&url, 0, sizeof(url));
-	error = net_url_parse(stopped, strlen(stopped), NULL, &url);
-	if (error == 0)
-		error = net_url_component(&url, NET_URL_ORIGIN, &origin);
-	net_url_release(&url);
-
 	/* The line; one lost for want of memory changes nothing. */
-	if (error == 0)
-		error = wb_buffer_printf(&line, "Refused to follow the redirect of a form to '%s': the form-action policy of the document that sent it does not allow it.", wb_buffer_string(&origin));
+	wb_buffer_init(&line);
+	error = bind_csp_form_refused_line(stopped, &line);
 	if (error == 0)
 		view_console(view, 2, wb_buffer_string(&line), line.length);
 	wb_buffer_release(&line);
-	wb_buffer_release(&origin);
 }
 
 /*

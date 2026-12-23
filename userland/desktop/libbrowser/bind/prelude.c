@@ -468,12 +468,13 @@ prelude_navigate_frame(
 	}
 	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
 		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0, NULL);
+		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0, bind_form_rules(source, wb_buffer_string(&location)));
 		if (status == 0 && navigator == window)
 			window->top_navigation_policy = policy;
 		started = status == 0;
 	} else {
-		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length, &started);
+		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length,
+		    bind_form_rules(source, wb_buffer_string(&location)), &started);
 	}
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
@@ -4329,7 +4330,7 @@ prelude_frame_find(
 		status = bind_window_referrer_url(source, &referrer);
 		if (status == 0)
 			status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
-			    wb_buffer_string(&location), location.length, &started);
+			    wb_buffer_string(&location), location.length, bind_form_rules(source, wb_buffer_string(&location)), &started);
 		wb_buffer_release(&referrer);
 	}
 	wb_buffer_release(&location);

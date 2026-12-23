@@ -1182,6 +1182,8 @@ int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind
 int bind_csp_hop_refused(const char *rules, const struct net_url *next);
 /* The rules a form's send to a URL carries for its redirects (nothing is added when no policy has a form-action). */
 int bind_csp_form_rules(const struct bind_window *window, const char *url, struct wb_buffer *out);
+/* Writes the console's line of a form's redirect that was not followed when the window that sent the form cannot be told. */
+int bind_csp_form_refused_line(const char *url, struct wb_buffer *out);
 /* Tells the window that sent a form (told 0 when it is not among the windows) of a redirect's URL its form-action policies do not allow. */
 int bind_csp_form_redirected(struct bind_window *windows, const char *rules, const char *url, int *told);
 void bind_window_set_time(struct bind_window *window, double now);

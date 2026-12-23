@@ -49,6 +49,8 @@ struct frame_load {
 	struct wb_buffer requested;
 	/* The URL of the redirect that the request's rules refused (empty when none did): it was not followed. */
 	struct wb_buffer stopped;
+	/* The form-action rules of the navigation this load carries out (NULL: none), which tell the sending window. */
+	char *rules;
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF (found when the response came). */
 	struct wb_buffer ancestor_origins;
 	/* The load completed the initial about:blank document in place (no pageshow, as in other browsers). */
@@ -187,6 +189,7 @@ static int frame_load_refuse(struct frame_load *load);
 static int frame_load_secure_above(struct page *page, struct dom_element *element, struct wb_buffer *above, const char **secure);
 static int frame_load_mixed(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *allowed);
 static int frame_load_hop_rules(struct page *page, struct dom_element *element, struct wb_buffer *rules);
+static int frame_load_form_refused(struct frame_load *load);
 static int frame_load_csp(struct dom_element *element, const char *url, int redirected, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
@@ -1221,6 +1224,7 @@ frame_load_release(
 	wb_buffer_release(&load->ancestor_origins);
 	wb_buffer_release(&load->requested);
 	wb_buffer_release(&load->stopped);
+	free(load->rules);
 	free(load->referrer);
 	free(load);
 
@@ -1717,6 +1721,15 @@ release_urls:
 		/* The rules each redirect is asked of before it is followed (the loader copies the text). */
 		if (error == 0)
 			error = frame_load_hop_rules(page, element, &rules);
+
+		/* A navigation a form asked for carries its form-action too; a load its attribute starts does not. */
+		if (error == 0 && initiator != NULL && element->child_rules != NULL) {
+			load->rules = strdup(element->child_rules);
+			if (load->rules == NULL)
+				error = ENOMEM;
+			else
+				error = wb_buffer_append_string(&rules, load->rules);
+		}
 		if (error == 0 && rules.length != 0) {
 			send.hop_check = bind_csp_hop_refused;
 			send.hop_rules = wb_buffer_string(&rules);
@@ -2318,6 +2331,40 @@ frame_load_hop_rules(
 	return 0;
 }
 
+/*
+ * Tells why a form's redirect of the frame was not followed: the window that sent the form, when it is in this
+ * agent's page, and else the embedding document's console.
+ */
+static int
+frame_load_form_refused(
+	struct frame_load *load)
+{
+	struct bind_window *parent;
+	struct wb_buffer line;
+	int told;
+	int error;
+
+	/* The sending window's own report. */
+	error = bind_csp_form_redirected(load->page->windows, load->rules, wb_buffer_string(&load->stopped), &told);
+	if (error != 0)
+		return error;
+	parent = load->element->node.document->view;
+	if (told || parent == NULL || parent->detached)
+		return 0;
+
+	/* The console of the document that holds the frame. */
+	wb_buffer_init(&line);
+	error = bind_csp_form_refused_line(wb_buffer_string(&load->stopped), &line);
+	if (error == 0)
+		bind_console(parent, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
+	wb_buffer_release(&line);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the refusal is told. */
+	return 0;
+}
+
 /* Validates generation, actual source, active owner and connection without running script. */
 static int
 frame_load_current(
@@ -2402,6 +2449,7 @@ frame_load_activate(
 	int permitted;
 	int current;
 	int waiting;
+	int told;
 	int error;
 
 	/*
@@ -2418,6 +2466,13 @@ frame_load_activate(
 			error = frame_load_mixed(load->page, load->element, &load->stopped, &allowed);
 			if (error != 0)
 				return error;
+
+			/* Neither refused it: the form that asked for the load did. */
+			if (allowed && load->rules != NULL) {
+				error = frame_load_form_refused(load);
+				if (error != 0)
+					return error;
+			}
 			frame_load_drop_handover(load);
 			return 0;
 		}
@@ -2464,6 +2519,13 @@ frame_load_activate(
 		permitted = 1;
 		if (strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0) {
 			error = frame_load_csp(load->element, wb_buffer_string(&load->response.url), 1, &permitted);
+			if (error != 0)
+				return error;
+		}
+
+		/* A form-action that only reports is told of where a redirect ended (the enforced ones passed each hop). */
+		if (load->rules != NULL) {
+			error = bind_csp_form_redirected(load->page->windows, load->rules, wb_buffer_string(&load->response.url), &told);
 			if (error != 0)
 				return error;
 		}
@@ -2961,7 +3023,8 @@ page_remote_loaded(
  * a script's navigation of a frame, at its next checkpoint, into a frame of
  * another agent or of its own as its origin says.  The navigation carries the
  * URL of the document that made it (referrer; NULL or empty: none) and the
- * referrer policy it gave (a NET_REFERRER_*; 0: none).  The page's tasks are held.
+ * referrer policy it gave (a NET_REFERRER_*; 0: none), and the form-action rules of a form that asked for it (rules;
+ * NULL: none).  The page's tasks are held.
  */
 int
 page_remote_navigate(
@@ -2970,11 +3033,13 @@ page_remote_navigate(
 	const struct bind_origin *initiator,
 	const char *referrer,
 	int referrer_policy,
-	const char *url)
+	const char *url,
+	const char *rules)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
 	char *from;
+	char *carried;
 
 	/* The location is a string of the heap, which the element keeps alive. */
 	string = vm_string_from_utf8(page->heap, url, strlen(url));
@@ -2995,8 +3060,19 @@ page_remote_navigate(
 			return ENOMEM;
 		}
 	}
+	carried = NULL;
+	if (rules != NULL) {
+		carried = strdup(rules);
+		if (carried == NULL) {
+			free(copy);
+			free(from);
+			return ENOMEM;
+		}
+	}
 	element->child_navigation = string;
 	dom_node_barrier(&element->node, string);
+	free(element->child_rules);
+	element->child_rules = carried;
 	free(element->child_initiator);
 	element->child_initiator = copy;
 	free(element->child_referrer);
