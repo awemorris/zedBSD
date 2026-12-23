@@ -20,6 +20,7 @@ static int select_display_size(struct dom_node *select);
 static void select_prefer(struct dom_node *select, struct dom_node *preferred);
 static struct dom_node *select_subtree_next(struct dom_node *root, struct dom_node *node);
 static struct dom_node *select_tree_preferred(struct dom_node *root, struct dom_node *owner);
+static void select_chosen(struct dom_node *select);
 
 /*
  * Finds the actual select owning an option in the current ordinary tree.
@@ -257,6 +258,10 @@ dom_select_tree_changed(
 				select_prefer(owner, preferred);
 				dom_select_reset(old);
 				dom_select_reset(owner);
+
+				/* A chosen option that came in is shown by its list box. */
+				if (preferred != NULL)
+					select_chosen(owner);
 			}
 		}
 
@@ -296,6 +301,10 @@ dom_select_attribute_changed(
 			/* Dirty selectedness is independent of subsequent default attribute changes. */
 			if (!element->option_dirty) {
 				dom_option_set_selected(element, after, 0);
+
+				/* An option the attribute chose is shown by its list box. */
+				if (after)
+					select_chosen(dom_option_select(node));
 			} else {
 				/* Dirty defaults still request ordinary fallback without overwriting owned state. */
 				owner = dom_option_select(node);
@@ -373,6 +382,20 @@ dom_select_attribute_changed(
 
 	/* Succeeded: current selectedness follows the committed select-family attribute. */
 	return;
+}
+
+/* Tells a select's document that markup or a change of the tree chose an option of it (nothing for no select). */
+static void
+select_chosen(
+	struct dom_node *select)
+{
+	struct dom_document *document;
+
+	if (select == NULL)
+		return;
+	document = select->document;
+	if (document->select_chosen != NULL)
+		document->select_chosen(document, (struct dom_element *)select);
 }
 
 /* Distinguishes exact HTML local names from folded XML and foreign tags. */

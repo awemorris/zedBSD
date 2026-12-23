@@ -82,6 +82,7 @@ static int frame_view_refused(struct vm_realm *realm);
 static int frame_find_in(struct bind_window *source, struct bind_window *window, struct vm_string *name, struct bind_window *skip, unsigned depth, struct bind_frame_found *found);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root);
+static void frame_select_chosen(struct dom_document *document, struct dom_element *select);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 static int frame_windows_apply(struct bind_window *window, int what, int persisted);
 static int frame_remote_relative(struct bind_window *asker, struct bind_window *root, int top, vm_value *result);
@@ -555,12 +556,27 @@ bind_frames_attach(
 	window->document->removed = frame_removed;
 	window->document->attribute_changed = bind_environment_attribute_mutation;
 	window->document->slot_changed = bind_mutation_slot_changed;
+	window->document->select_chosen = frame_select_chosen;
 
 	/* The document its templates' contents are of, if made before, takes the hooks as well. */
 	dom_document_hooks_follow(window->document);
 
 	/* Succeeded: wrapper creation and removal can find the actual owner. */
 	return;
+}
+
+/*
+ * A list box that markup or a change of the tree chose an option of (the parser's among them) shows its row in the next
+ * rendering update, as one a script chose does; a drop-down menu has no row to show.
+ */
+static void
+frame_select_chosen(
+	struct dom_document *document,
+	struct dom_element *select)
+{
+	(void)document;
+	if (dom_select_list_rows(select) != 0)
+		bind_list_reveal_later(select);
 }
 
 /*
@@ -590,6 +606,7 @@ bind_frames_release(
 	window->document->removed = NULL;
 	window->document->attribute_changed = NULL;
 	window->document->slot_changed = NULL;
+	window->document->select_chosen = NULL;
 	dom_document_hooks_follow(window->document);
 
 	/* Succeeded: subsequent DOM removal cannot call the released primary host. */
