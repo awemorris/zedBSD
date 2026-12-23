@@ -4542,7 +4542,11 @@ remote_yield(
 	cluster = remote->home;
 	wb_mutex_lock(&cluster->lock);
 
-	wanted = cluster->queued || cluster->closing || (cluster->heap != NULL && cluster->heap->owed);
+	wanted = cluster->queued || cluster->closing;
+
+	/* What the scripts left in the other pages of the agent, when it has others (a page alone runs its own at its checkpoint). */
+	if (cluster->heap != NULL && cluster->heap->pages.count > 1U && cluster->heap->owed)
+		wanted = 1;
 
 	wb_mutex_unlock(&cluster->lock);
 	if (wanted || remote->own == NULL)
