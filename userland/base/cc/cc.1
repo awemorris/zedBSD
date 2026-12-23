@@ -194,7 +194,16 @@ file named by
 replaced by
 .B .s
 in the current directory.
-An operand that is already assembly source is left alone with a warning.
+An assembly source with the suffix
+.B .S
+is preprocessed, as with
+.BR \-E :
+its text goes to the standard output, or to the file named by
+.B \-o
+when there is exactly one file operand.
+An assembly source with the suffix
+.B .s
+is left alone with a warning.
 .TP
 .B \-E
 Stop after preprocessing, and write the preprocessed text, with line markers
