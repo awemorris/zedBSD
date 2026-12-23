@@ -21,6 +21,7 @@
 #include "lib/zc.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
+#include "as/as.h"
 
 /*
  * Which utility the user ran: fixes the defaults and the accepted option set.
@@ -126,6 +127,8 @@ struct ccd_options {
 	struct zc_vec macro_includes;	/* const char *, -imacros files in order, read before the -include files; only their macros are kept */
 	struct zc_vec library_dirs;	/* const char *, -L */
 	struct zc_vec runpath_dirs;	/* const char *, -R */
+	struct zc_vec assembler_words;	/* const char *, the words of -Wa, and -Xassembler in order; read only by a command that assembles */
+	struct as_switches assembler;	/* what assembler_words, -w and -Werror say to the assembler; set by ccd_main before the work */
 	struct zc_vec defines;		/* struct pp_define, -D and -U */
 	enum pp_standard standard;	/* -std= */
 	int strict_ansi;		/* 1 for ISO C as named: -std= with an ISO name, -ansi, and every utility but cc; the driver then predefines __STRICT_ANSI__.  0 for cc without -std= and for -std=gnuNN */

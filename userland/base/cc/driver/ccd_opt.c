@@ -111,6 +111,8 @@ enum value_action {
 	VALUE_DEPENDENCY_FILE,
 	VALUE_DEPENDENCY_TARGET,
 	VALUE_DEPENDENCY_QUOTED_TARGET,
+	VALUE_ASSEMBLER_WORD,
+	VALUE_ASSEMBLER_LIST,
 	VALUE_LINKER_WORD,
 	VALUE_LINKER_LIST,
 	VALUE_SYSROOT,
@@ -349,6 +351,8 @@ static const struct value_entry value_table[] = {
 	{ "-MF", FORM_EITHER, VALUE_DEPENDENCY_FILE },
 	{ "-MT", FORM_EITHER, VALUE_DEPENDENCY_TARGET },
 	{ "-MQ", FORM_EITHER, VALUE_DEPENDENCY_QUOTED_TARGET },
+	{ "-Xassembler", FORM_NEXT, VALUE_ASSEMBLER_WORD },
+	{ "-Wa,", FORM_ATTACHED, VALUE_ASSEMBLER_LIST },
 	{ "-Xlinker", FORM_NEXT, VALUE_LINKER_WORD },
 	{ "-Wl,", FORM_ATTACHED, VALUE_LINKER_LIST },
 	{ "-Wp,", FORM_ATTACHED, VALUE_PREPROCESSOR_LIST },
@@ -403,7 +407,8 @@ static int option_argument(int argc, char **argv, int *index, const char *option
 static int parse_standard(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_optimize(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int parse_language(struct ccd_options *options, const char *value, enum ccd_language *language, struct zc_diag *diag);
-static int split_linker_words(struct ccd_options *options, const char *list);
+static void split_list(struct ccd_options *options, const char *list, struct zc_vec *words);
+static void split_linker_words(struct ccd_options *options, const char *list);
 static int apply_preprocessor_list(struct ccd_options *options, struct parse_state *state, const char *list, struct zc_diag *diag);
 static int accepted_and_ignored(const char *word);
 static void add_operand(struct ccd_options *options, enum ccd_operand_kind kind, const char *text, enum ccd_language language);
@@ -465,6 +470,7 @@ ccd_options_init(
 	zc_vec_init(&options->macro_includes, sizeof(const char *));
 	zc_vec_init(&options->library_dirs, sizeof(const char *));
 	zc_vec_init(&options->runpath_dirs, sizeof(const char *));
+	zc_vec_init(&options->assembler_words, sizeof(const char *));
 	zc_vec_init(&options->defines, sizeof(struct pp_define));
 	zc_arena_init(&options->arena, 0);
 }
@@ -486,6 +492,7 @@ ccd_options_free(
 	zc_vec_free(&options->macro_includes);
 	zc_vec_free(&options->library_dirs);
 	zc_vec_free(&options->runpath_dirs);
+	zc_vec_free(&options->assembler_words);
 	zc_vec_free(&options->defines);
 	zc_arena_free(&options->arena);
 }
@@ -891,36 +898,51 @@ parse_language(
 	return -1;
 }
 
-/* Cuts the list of -Wl,a,b,c at its commas into linker words; returns how many words it made. */
-static int
-split_linker_words(
+/* Cuts the list of -Wa,a,b,c, -Wl,a,b,c or -Wp,a,b,c at its commas and adds the words to words (const char *); they live in the options' arena. */
+static void
+split_list(
 	struct ccd_options *options,
-	const char *list)
+	const char *list,
+	struct zc_vec *words)
 {
+	const char **slot;
 	const char *start;
 	const char *end;
-	char *word;
-	int count;
 
 	/* Cuts the list at every comma; an empty word between two commas is dropped. */
-	count = 0;
 	start = list;
 	for (;;) {
 		end = strchr(start, ',');
 		if (end == NULL)
 			end = start + strlen(start);
 		if (end != start) {
-			word = zc_arena_strndup(&options->arena, start, (size_t)(end - start));
-			add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, word, CCD_LANG_BY_SUFFIX);
-			count++;
+			slot = zc_vec_push(words);
+			*slot = zc_arena_strndup(&options->arena, start, (size_t)(end - start));
 		}
 		if (*end == '\0')
 			break;
 		start = end + 1;
 	}
+}
 
-	/* The number of words the list made. */
-	return count;
+/* Adds the words of -Wl,a,b,c to the operands, where the linker's words keep their place among the files. */
+static void
+split_linker_words(
+	struct ccd_options *options,
+	const char *list)
+{
+	struct zc_vec words;
+	const char *word;
+	size_t index;
+
+	/* Each word is one for the linker. */
+	zc_vec_init(&words, sizeof(const char *));
+	split_list(options, list, &words);
+	for (index = 0; index < words.count; index++) {
+		word = *(const char *const *)zc_vec_at(&words, index);
+		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, word, CCD_LANG_BY_SUFFIX);
+	}
+	zc_vec_free(&words);
 }
 
 /*
@@ -958,11 +980,8 @@ apply_preprocessor_list(
 		{ "-CC", FLAG_KEEP_ALL_COMMENTS }
 	};
 	struct zc_vec words;
-	const char *start;
-	const char *end;
 	const char *word;
 	const char *argument;
-	const char **slot;
 	size_t index;
 	size_t entry;
 	size_t length;
@@ -973,19 +992,7 @@ apply_preprocessor_list(
 
 	/* Cuts the list at its commas into words (an empty word is dropped). */
 	zc_vec_init(&words, sizeof(const char *));
-	start = list;
-	for (;;) {
-		end = strchr(start, ',');
-		if (end == NULL)
-			end = start + strlen(start);
-		if (end != start) {
-			slot = zc_vec_push(&words);
-			*slot = zc_arena_strndup(&options->arena, start, (size_t)(end - start));
-		}
-		if (*end == '\0')
-			break;
-		start = end + 1;
-	}
+	split_list(options, list, &words);
 
 	/* Reads the words in order. */
 	result = 0;
@@ -1783,6 +1790,7 @@ apply_value(
 {
 	struct pp_define *define;
 	const char **directory;
+	const char **word;
 	const char *colon;
 	const char *dollar;
 	int status;
@@ -1859,6 +1867,13 @@ apply_value(
 	case VALUE_DEPENDENCY_TARGET:
 	case VALUE_DEPENDENCY_QUOTED_TARGET:
 		add_dependency_target(options, value, action == VALUE_DEPENDENCY_QUOTED_TARGET);
+		break;
+	case VALUE_ASSEMBLER_WORD:
+		word = zc_vec_push(&options->assembler_words);
+		*word = value;
+		break;
+	case VALUE_ASSEMBLER_LIST:
+		split_list(options, value, &options->assembler_words);
 		break;
 	case VALUE_LINKER_WORD:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, value, CCD_LANG_BY_SUFFIX);

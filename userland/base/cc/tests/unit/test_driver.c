@@ -3333,6 +3333,121 @@ test_relocatable_end_to_end(void)
 	CHECK_I64(extra_exists("rc.o"), 1);
 }
 
+/* Checks the words for the assembler (-Wa, and -Xassembler): they reach it, one it does not know is an error, and they are no matter when nothing is assembled. */
+static void
+test_assembler_words_end_to_end(void)
+{
+	static const char *const unused[] = {
+		"-E -Wa,--bogus wa.c",
+		"-S -Wa,--bogus wa.c",
+		"-M -Wa,--bogus wa.c",
+		"-fsyntax-only -Wa,--bogus wa.c",
+		"-E -Wa,--version wa.c",
+		"-S -Xassembler --bogus wa.c",
+		"-c -Wa,--bogus -x c-header wa.h",
+		"-r -Wa,--bogus wa.o -o wj.o"
+	};
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* An argument is needed, the list's words between two commas may be missing. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -c a.c -Xassembler", "needs an argument");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -c a.c -Wa,");
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_assembler_words_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/wa.c", "int wa(void) { return 1; }\n");
+	write_file_in_run("extra/wa.h", "int wa(void);\n");
+	write_file_in_run("extra/ww.s", "\t.warning \"careful\"\n\t.text\nww:\tret\n");
+
+	/* The words that are often given are taken, and the object is made. */
+	status = run_in_extra(host_bin, "cc", "-Werror -c -Wa,--noexecstack,,--64 -Xassembler -g -Wa, wa.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("wa.o"), 1);
+	CHECK_I64(extra_has("err.txt", "warning"), 0);
+
+	/* A word the assembler does not know is an error that names it, before anything is made. */
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--noexecstack,--bogus wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "unknown assembler option `--bogus'"), 1);
+	CHECK_I64(extra_exists("wb.o"), 0);
+	status = run_in_extra(host_bin, "cc", "-c -Xassembler --bogus ww.s -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "unknown assembler option `--bogus'"), 1);
+	status = run_in_extra(host_bin, "cc", "-r -Wa,--bogus wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_exists("wb.o"), 0);
+
+	/* The output, the target and the inputs are the driver's to name. */
+	status = run_in_extra(host_bin, "cc", "-c -Wa,-o,wc.o wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "unknown assembler option `-o'"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,ww.s wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "unknown assembler option `ww.s'"), 1);
+	CHECK_I64(extra_exists("wb.o"), 0);
+
+	/* A word for another CPU is refused as the assembler does. */
+	status = run_in_extra(host_bin, "cc", "--target arm64 -c -Wa,--64 wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "option --64 needs the x86_64 target"), 1);
+
+	/* The words are no matter when nothing is assembled. */
+	for (index = 0; index < ZC_COUNTOF(unused); index++) {
+		status = run_in_extra(host_bin, "cc", unused[index]);
+		if (status != 0)
+			printf("  refused: %s\n", unused[index]);
+		CHECK_I64(status, 0);
+		CHECK_I64(extra_has("err.txt", "bogus"), 0);
+		CHECK_I64(extra_has("out.txt", "zedBSD as"), 0);
+	}
+
+	/* The switches of the warnings: none, all again, and as errors; the last one wins. */
+	status = run_in_extra(host_bin, "cc", "-c ww.s -o w1.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,-W ww.s -o w1.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 0);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--no-warn ww.s -o w1.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 0);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--no-warn,--warn ww.s -o w1.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "careful"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--fatal-warnings ww.s -o w2.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "careful"), 1);
+	CHECK_I64(extra_exists("w2.o"), 0);
+
+	/* --fatal-warnings is about the assembler's warnings, not the compiler's. */
+	write_file_in_run("extra/wn.c", "#warning note\nint wn;\n");
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--fatal-warnings wn.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "note"), 1);
+
+	/* --version prints the assembler's identity in place of the work; a word before it is judged first. */
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--version,--bogus wa.c -o wv.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "zedBSD as 0.1\nTarget: x86_64"), 1);
+	CHECK_I64(extra_exists("wv.o"), 0);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--bogus,--version wa.c -o wv.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("out.txt", "zedBSD as"), 0);
+
+	/* -v prints the assembler's version line and goes on. */
+	status = run_in_extra(host_bin, "cc", "-c -Wa,-v wa.c -o wv.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "zedBSD as 0.1 (target x86_64)\n"), 1);
+	CHECK_I64(extra_exists("wv.o"), 1);
+}
+
 /* Checks that .sx is assembler text for the preprocessor, as .S is. */
 static void
 test_assembler_suffixes(void)
@@ -4629,6 +4744,7 @@ main(void)
 	test_overaligned_slots_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
+	test_assembler_words_end_to_end();
 	test_assembler_suffixes();
 	test_end_to_end();
 
