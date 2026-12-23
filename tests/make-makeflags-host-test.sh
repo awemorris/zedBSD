@@ -136,6 +136,122 @@ a"
 expect "-j: the command line's wins" "$D" "a
 b" -j1
 
+# most NAME DIR EXPECTED ARGS...: runs make in DIR on par.mk, whose recipes
+# count how many of them run at once; PASS when the largest is EXPECTED.
+most() {
+	name=$1
+	dir=$2
+	want=$3
+	shift 3
+	mkdir -p "$dir/run"
+	: >"$dir/count"
+	log=$(cd "$dir" && "$MAKE" "$@" 2>&1)
+	got=$(sort -n "$dir/count" | tail -n 1)
+	if [ "$got" = "$want" ]; then
+		echo "PASS: $name"
+	else
+		echo "FAIL: $name: $got at once, not $want"
+		printf '%s\n' "$log" | sed 's/^/    /'
+		FAILED=1
+	fi
+}
+
+# parallel: makes par.mk in D, of six recipes that take a while.
+parallel() {
+	cat >"$D/par.mk" <<'EOF'
+all: 1 2 3 4 5 6
+1 2 3 4 5 6:
+	@mkdir run/$(S)$@; ls run | wc -l | tr -d ' ' >>count; sleep 0.4; rmdir run/$(S)$@
+EOF
+}
+
+# The count of -j may be the next word: it is not a -j without a limit, in
+# this make and in one that inherits MAKEFLAGS.
+for words in "-j 2" "--jobs 2" "-j2"; do
+	makefile "count$(echo "$words" | tr -d ' ')" <<EOF
+MAKEFLAGS += $words
+include par.mk
+EOF
+	parallel
+	most "$words: this make" "$D" 2
+	parallel
+	MAKEFLAGS=$words
+	export MAKEFLAGS
+	most "$words: inherited" "$D" 2 -f par.mk
+	unset MAKEFLAGS
+done
+
+# Two recursive makes share the jobs, also with a variable in MAKEFLAGS.
+makefile share <<'EOF'
+MAKEFLAGS += -j3
+all: a b
+a b: ; @$(MAKE) -f par.mk S=$@
+EOF
+parallel
+most "-j: shared by recursive makes" "$D" 3
+most "-j: shared, with a variable on the command line" "$D" 3 A=1
+
+# A wrong count, an option without its value, and a -C and a -f are
+# skipped, here and in a recursive make.
+for words in -j0 -jx "-j 2x" --jobs=0 -I -C -f --include-dir "-C sub" \
+    "-f no.mk"; do
+	makefile "wrong$(echo "$words" | tr -d ' ')" <<EOF
+MAKEFLAGS += --no-print-directory $words
+all: ; @echo top; \$(MAKE) -f sub.mk
+EOF
+	mkdir -p "$D/sub"
+	echo 'all: ; @echo sub' >"$D/sub.mk"
+	expect "skipped: $words" "$D" "top
+sub"
+done
+
+# The directory of -I may be the next word, which is then no variable.
+makefile nextword <<'EOF'
+MAKEFLAGS += --no-print-directory -I d=1
+all: ; @echo "top [$(d)]"; $(MAKE) -f sub.mk
+EOF
+mkdir -p "$D/d=1"
+echo 'F = found' >"$D/d=1/found.mk"
+printf 'include found.mk\nall: ; @echo "$(F) [$(d)]"\n' >"$D/sub.mk"
+expect "-I with its directory in the next word" "$D" "top []
+found []"
+
+# A variable of the command line that refers to another is one word of
+# MAKEFLAGS: what it expands to has no options for make.
+makefile refer <<'EOF'
+BASE = -O2 -nostdlib -static
+all: ; @echo "[$(LDFLAGS)]"
+EOF
+expect "a reference in a variable: letters" "$D" \
+"[-O2 -nostdlib -static]" 'LDFLAGS=$(BASE)'
+makefile refer2 <<'EOF'
+BASE = -O2 -I inc
+all: ; @echo "[$(CFLAGS)]"
+EOF
+expect "a reference in a variable: a value" "$D" "[-O2 -I inc]" \
+    'CFLAGS=$(BASE)'
+makefile recursive <<'EOF'
+MAKEFLAGS = $(QUIET)
+QUIET = -s
+all:
+	echo hi
+EOF
+expect "a recursive MAKEFLAGS" "$D" "hi"
+
+# Letters make does not have do not hide the ones after them; the value of
+# an option it does not have is no letters.
+makefile letters <<'EOF'
+all: ; @echo ran
+EOF
+for words in Bn nB -Bn; do
+	MAKEFLAGS=$words
+	export MAKEFLAGS
+	expect "letters: $words" "$D" "echo ran"
+done
+MAKEFLAGS=-Oline-target
+expect "letters: a value" "$D" "ran"
+unset MAKEFLAGS
+
 # Options of other makes are skipped, here and in a recursive make, and a
 # variable is only for the latter.
 makefile unknown <<'EOF'

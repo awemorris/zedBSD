@@ -67,7 +67,7 @@ The built\-in variables include \fBCC\fR (\fBcc\fR), \fBCXX\fR (\fBc++\fR), \fBA
 .SH ENVIRONMENT
 .TP
 MAKEFLAGS
-Options and variables to use, which \fBmake\fR also sets for the recipes it runs. Options it does not know are skipped. An option that a makefile adds, as in \fBMAKEFLAGS += \-r\fR, works in this \fBmake\fR too, once every makefile was read (so \fB\-I\fR comes too late for it), but not \fB\-C\fR, \fB\-f\fR or a variable, nor \fB\-j\fR when a number of jobs was given already.
+Options and variables to use, which \fBmake\fR also sets for the recipes it runs. Options it does not know, wrong ones, \fB\-C\fR and \fB\-f\fR are skipped. An option that a makefile adds, as in \fBMAKEFLAGS += \-r\fR, works in this \fBmake\fR too, once every makefile was read (so \fB\-I\fR comes too late for it), but not \fB\-e\fR or a variable, nor \fB\-j\fR when a number of jobs was given already.
 .TP
 MAKELEVEL
 The depth of the recursion of \fBmake\fR; set by \fBmake\fR for its recipes.

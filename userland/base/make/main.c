@@ -16,10 +16,10 @@
  * The options also come from MAKEFLAGS, which a recursive make inherits
  * with the command line's variables, and which a makefile may add to for
  * this make too.  The makefiles are makefile, then Makefile, unless -f
- * names others; GNUmakefile is not read (it is GNU make's own).  -j runs that many recipes at once (any number without a
- * count), sharing them with recursive makes through a jobserver as GNU
- * make does.  The status is 0, 1 when -q finds a target out of date, and
- * 2 on an error.
+ * names others; GNUmakefile is not read (it is GNU make's own).  -j runs
+ * that many recipes at once (any number without a count), sharing them
+ * with recursive makes through a jobserver as GNU make does.  The status
+ * is 0, 1 when -q finds a target out of date, and 2 on an error.
  */
 
 #include "make.h"
@@ -49,7 +49,7 @@ static int jobs_on_command_line;
 
 /*
  * Whether the options being read come from MAKEFLAGS, so that a -j there
- * is not taken for one on the command line.
+ * is not taken for one on the command line, and a wrong option is skipped.
  */
 static int reading_makeflags;
 
@@ -115,9 +115,11 @@ static void reread_makeflags(void);
 static void take_makefile_jobs(struct variable *flags, int jobs);
 static void forget_builtin_variables(void);
 static char **split_makeflags(const char *text, size_t *count);
-static void parse_arguments(int argc, char **argv, struct request *request, int from_makeflags);
+static void parse_arguments(int argc, char **argv, struct request *request);
+static int read_option(const char *argument, const char *next, struct request *request);
 static int long_option(const char *argument, const char *next, struct request *request);
 static int short_options(const char *argument, const char *next, struct request *request);
+static int is_count(const char *argument);
 static void set_jobs(const char *count);
 static void usage(void);
 static char *program_path(const char *argv0);
@@ -165,7 +167,7 @@ main(
 	/* The options: MAKEFLAGS first, then the command line, which wins. */
 	flags = getenv("MAKEFLAGS");
 	read_makeflags(&request, flags);
-	parse_arguments(argc - 1, argv + 1, &request, 0);
+	parse_arguments(argc - 1, argv + 1, &request);
 
 	/* $(MAKE) is the program as run, made absolute when it is a relative path, before -C moves. */
 	make_path = program_path(argv[0]);
@@ -246,24 +248,26 @@ add_string(
 
 /*
  * Takes the options and variables of a value of MAKEFLAGS (or NULL): a
- * first word of letters without a dash (GNU make's form), words that are
- * options, and after -- (or anywhere) name=value words.  A makefile that
- * appends an option (MAKEFLAGS += -r) leaves it after the variables, so
- * a word after -- with a dash and no = is still an option; any other word
- * without an = is neither and is skipped, as is an option make does not
- * have.
+ * first word of letters without a dash (GNU make's form), then options,
+ * each of which may have its value in the next word, and name=value words.
+ * A -- between them has no effect: a makefile that appends an option
+ * (MAKEFLAGS += -r) leaves it after the variables.  Any other word is
+ * skipped, as is an option that is wrong or that make does not have.  A -C
+ * and a -f are for the make they were given to, and are not taken.
  */
 static void
 read_makeflags(
 	struct request *request,
 	const char *flags)
 {
+	struct request unused;
 	char **words;
 	char *letters;
+	const char *next;
 	const char *equals;
 	size_t count;
 	size_t index;
-	int after_dashes;
+	size_t word;
 	int compare;
 
 	/* Nothing to read. */
@@ -272,34 +276,38 @@ read_makeflags(
 	words = split_makeflags(flags, &count);
 	reading_makeflags = 1;
 
-	/* Each word. */
-	after_dashes = 0;
+	/* Each word; what a -C and a -f name goes to unused, and stays allocated. */
+	memset(&unused, 0, sizeof(unused));
 	for (index = 0; index < count; index++) {
-		compare = strcmp(words[index], "--");
-		if (compare == 0) {
-			after_dashes = 1;
+		word = index;
+		next = NULL;
+		if (word + 1U < count)
+			next = words[word + 1U];
+		compare = strcmp(words[word], "--");
+		if (compare == 0)
+			continue;
+
+		/* An option, which may take the next word. */
+		if (words[word][0] == '-') {
+			index += (size_t)read_option(words[word], next, &unused);
 			continue;
 		}
 
-		/* A variable has an =: any word after --, else one without a dash (not --jobserver-auth=R,W). */
-		equals = strchr(words[index], '=');
-		if (equals != NULL && (after_dashes || words[index][0] != '-')) {
-			add_string(&request->variables, &request->variable_count, words[index]);
+		/* A variable has an =. */
+		equals = strchr(words[word], '=');
+		if (equals != NULL) {
+			add_string(&request->variables, &request->variable_count, words[word]);
 			continue;
 		}
 
-		/* The first word may be letters without their dash. */
-		if (index == 0 && words[index][0] != '-') {
-			letters = make_malloc(strlen(words[index]) + 2U);
+		/* The first word may be letters without their dash; any other is skipped. */
+		if (word == 0) {
+			letters = make_malloc(strlen(words[word]) + 2U);
 			letters[0] = '-';
-			strcpy(letters + 1, words[index]);
-			short_options(letters, NULL, request);
+			strcpy(letters + 1, words[word]);
+			index += (size_t)short_options(letters, next, &unused);
 			free(letters);
-			continue;
 		}
-
-		/* Any other word is an option, or skipped (a goal never comes from MAKEFLAGS). */
-		parse_arguments(1, &words[index], request, 1);
 	}
 
 	/* The words are done with. */
@@ -312,8 +320,8 @@ read_makeflags(
 /*
  * Reads MAKEFLAGS again after the makefiles, which may have added options
  * to it (MAKEFLAGS += -r): they work in this make too, from here on.  Its
- * variables are not taken, as in GNU make, nor are a -C and a -f; what is
- * gathered of them stays allocated, as this is done once.
+ * variables are not taken, as in GNU make; what is gathered of them stays
+ * allocated, as this is done once.
  */
 static void
 reread_makeflags(
@@ -323,25 +331,34 @@ reread_makeflags(
 	struct make_options before;
 	struct expansion context;
 	struct variable *variable;
-	char *flags;
+	const char *flags;
+	char *expanded;
 
 	/* Its value now, which holds the options make was started with too. */
 	variable = variable_lookup(&make_global_scope, "MAKEFLAGS", 9);
 	if (variable == NULL)
 		return;
 
-	/* A makefile may have made it a recursive variable. */
-	context.scope = &make_global_scope;
-	context.automatic = NULL;
-	context.file = NULL;
-	context.line = 0;
-	flags = expand(&context, variable->value);
+	/*
+	 * A makefile may have made it a recursive variable.  Else it is not to
+	 * be expanded: a command line's variable in it, as A=$(B), is a word.
+	 */
+	expanded = NULL;
+	flags = variable->value;
+	if (variable->flavor == FLAVOR_RECURSIVE) {
+		context.scope = &make_global_scope;
+		context.automatic = NULL;
+		context.file = NULL;
+		context.line = 0;
+		expanded = expand(&context, variable->value);
+		flags = expanded;
+	}
 
-	/* The options; the variables, directories and makefiles go nowhere. */
+	/* The options; the variables go nowhere. */
 	before = make_options;
 	memset(&request, 0, sizeof(request));
 	read_makeflags(&request, flags);
-	free(flags);
+	free(expanded);
 
 	/* The number of jobs, which the jobserver has to follow. */
 	if (make_options.jobs != before.jobs)
@@ -451,21 +468,16 @@ split_makeflags(
 	return words;
 }
 
-/*
- * Reads command-line arguments: options, name=value, and goals (not from
- * MAKEFLAGS).
- */
+/* Reads command-line arguments: options, name=value, and goals. */
 static void
 parse_arguments(
 	int argc,
 	char **argv,
-	struct request *request,
-	int from_makeflags)
+	struct request *request)
 {
 	const char *next;
 	const char *equals;
 	int index;
-	int used;
 	int options_ended;
 	int compare;
 
@@ -483,14 +495,7 @@ parse_arguments(
 
 		/* An option, which may take the next argument. */
 		if (!options_ended && argv[index][0] == '-' && argv[index][1] != '\0') {
-			if (argv[index][1] == '-') {
-				used = long_option(argv[index], next, request);
-			} else {
-				used = short_options(argv[index], next, request);
-			}
-
-			/* Past the argument the option took. */
-			index += used;
+			index += read_option(argv[index], next, request);
 			continue;
 		}
 
@@ -498,10 +503,33 @@ parse_arguments(
 		equals = strchr(argv[index], '=');
 		if (equals != NULL) {
 			add_string(&request->variables, &request->variable_count, argv[index]);
-		} else if (!from_makeflags) {
+		} else {
 			add_string(&request->goals, &request->goal_count, argv[index]);
 		}
 	}
+}
+
+/*
+ * Reads an option, or a word of one-letter options, that starts with a
+ * dash; returns 1 when it took the next argument as its value.
+ */
+static int
+read_option(
+	const char *argument,
+	const char *next,
+	struct request *request)
+{
+	int used;
+
+	/* Two dashes start a long option. */
+	if (argument[1] == '-') {
+		used = long_option(argument, next, request);
+	} else {
+		used = short_options(argument, next, request);
+	}
+
+	/* Reports whether the next argument was taken. */
+	return used;
 }
 
 /*
@@ -558,9 +586,15 @@ long_option(
 		name_length = (size_t)(equals - argument);
 	}
 
-	/* --jobs, with its count only after =; alone, any number of jobs. */
+	/* --jobs, with its count after = or as the next argument; alone, any number of jobs. */
 	compare = strncmp(argument, "--jobs", name_length);
 	if (compare == 0 && name_length == 6) {
+		if (value == NULL && is_count(next)) {
+			set_jobs(next);
+			return 1;
+		}
+
+		/* The count after the =, or none. */
 		set_jobs(value);
 		return 0;
 	}
@@ -684,24 +718,19 @@ short_options(
 			break;
 		case 'j':
 			/* -j with its count in the word, as the next argument, or none. */
-			if (letter[1] >= '0' && letter[1] <= '9') {
+			if (letter[1] != '\0') {
 				set_jobs(letter + 1);
 				return 0;
 			}
 
 			/* A count in the next argument is taken with it. */
-			if (letter[1] == '\0' &&
-			    next != NULL &&
-			    next[0] >= '0' &&
-			    next[0] <= '9') {
+			if (is_count(next)) {
 				set_jobs(next);
 				return 1;
 			}
 
-			/* -j alone is any number of jobs; anything else after it is wrong. */
+			/* -j alone is any number of jobs. */
 			set_jobs(NULL);
-			if (letter[1] != '\0')
-				usage();
 			return 0;
 		case 'f':
 		case 'C':
@@ -710,6 +739,8 @@ short_options(
 			value = letter + 1;
 			if (*value == '\0')
 				value = next;
+			if (value == NULL && reading_makeflags)
+				return 0;
 			if (value == NULL)
 				usage();
 			if (*letter == 'f')
@@ -721,13 +752,19 @@ short_options(
 			if (letter[1] == '\0')
 				return 1;
 			return 0;
+		case 'E':
+		case 'O':
+		case 'W':
+		case 'l':
+		case 'o':
+			/* Options of GNU make with a value: in MAKEFLAGS the rest of the word is skipped as it. */
+			if (!reading_makeflags)
+				usage();
+			return 0;
 		default:
-			/* Unknown: in MAKEFLAGS the word, which may hold its value, is skipped. */
-			if (reading_makeflags)
-				return 0;
-
-			/* On the command line it is wrong. */
-			usage();
+			/* Unknown: wrong, but only this letter is skipped in MAKEFLAGS. */
+			if (!reading_makeflags)
+				usage();
 			break;
 		}
 	}
@@ -736,10 +773,27 @@ short_options(
 	return 0;
 }
 
+/* Tests whether an argument (or NULL) starts as the count of -j does, with a digit. */
+static int
+is_count(
+	const char *argument)
+{
+	/* No argument is no count. */
+	if (argument == NULL)
+		return 0;
+
+	/* A digit starts a count. */
+	if (argument[0] >= '0' && argument[0] <= '9')
+		return 1;
+
+	/* Anything else does not. */
+	return 0;
+}
+
 /*
  * Takes the count of -j: a positive number, or NULL for any number of
  * jobs.  A count on this make's own command line (not from MAKEFLAGS)
- * gives it a jobserver of its own.
+ * gives it a jobserver of its own.  A wrong one in MAKEFLAGS is skipped.
  */
 static void
 set_jobs(
@@ -763,8 +817,11 @@ set_jobs(
 	if (end == count ||
 	    *end != '\0' ||
 	    value < 1 ||
-	    value > 4096)
+	    value > 4096) {
+		if (reading_makeflags)
+			return;
 		usage();
+	}
 
 	/* Succeeded: the count is the limit. */
 	make_options.jobs = (int)value;
