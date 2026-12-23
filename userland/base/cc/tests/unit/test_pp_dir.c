@@ -546,6 +546,7 @@ tree_setup(void)
 
 	/* The files that read once. */
 	tree_write("once.h", "#pragma once\nONCE\n");
+	tree_write("oncex.h", "#pragma once extra more\nONCEX\n");
 	tree_write("guard.h", "#ifndef GUARD_H\n#define GUARD_H\nGUARD\n#endif\n");
 	tree_write("guard2.h", "junk\n#ifndef G2\n#define G2\nG2TEXT\n#endif\n");
 	tree_write("guard3.h", "#ifndef G3\n#define G3\nA3\n#else\nB3\n#endif\n");
@@ -1273,6 +1274,13 @@ test_pragma_once_and_guard(void)
 	const void *registered;
 
 	tree_path(main_here, sizeof(main_here), "main.c");
+
+	/* A token after once is warned about once, at the first such token, and the file is still read once. */
+	run_config_init(&config, "#include \"oncex.h\"\n#include \"oncex.h\"\nend\n");
+	config.name = main_here;
+	run_text(&config, &result);
+	expect_text(&result, "ONCEX end", 0, 1);
+	CHECK(strstr(result.messages, "oncex.h:1:14: warning: extra tokens at end of #pragma once directive") != NULL);
 
 	/* A file with #pragma once is read once, however many times it is included. */
 	run_config_init(&config, "#include \"once.h\"\n#include \"once.h\"\nend\n");
