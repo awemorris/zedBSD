@@ -56,12 +56,7 @@
     OBJECT_DEFINE_PROPERTY(HTMLElementCtor, 'name', { value: 'HTMLElement', configurable: true });
     def(g, 'HTMLElement', HTMLElementCtor);
     // The element interfaces made from the native HTMLElement inherit from the one just defined (HTMLAnchorElement's parent is HTMLElement).
-    Object.getOwnPropertyNames(g).forEach(function (key) {
-      var C;
-      if (!/^HTML.*Element$/.test(key) || key === 'HTMLElement') return;
-      C = g[key];
-      if (typeof C === 'function' && Object.getPrototypeOf(C) === Native) Object.setPrototypeOf(C, HTMLElementCtor);
-    });
+    native.adoptChildren(Native, HTMLElementCtor);
 
     // What a definition keeps out of the page's reach (the page can reach the definition by the element's _ce): the callbacks and the
     // token of the script that defined it (native.incumbent()). An _ce the page made up is not in it, and runs nothing.
