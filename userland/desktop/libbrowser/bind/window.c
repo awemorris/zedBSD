@@ -1741,9 +1741,9 @@ bind_window_terminated(
 /*
  * Settles how a call into script ended for a caller that goes on with its
  * task: an exception is reported, a task asked to end is noted, and any other
- * error but running out of memory is said as an InternalError naming the
- * callback.  Returns 0 to go on, or ENOMEM or VM_TERMINATED, which stop the
- * task.
+ * error is said as an InternalError naming the callback (running out of
+ * memory only by the outermost caller, so that it is said once).  Returns 0 to
+ * go on, or ENOMEM or VM_TERMINATED, which stop the task.
  */
 int
 bind_callback_status(
@@ -1751,6 +1751,8 @@ bind_callback_status(
 	int status,
 	const char *name)
 {
+	unsigned depth;
+
 	/* The callback ended well. */
 	if (status == 0)
 		return 0;
@@ -1768,9 +1770,13 @@ bind_callback_status(
 		return VM_TERMINATED;
 	}
 
-	/* Running out of memory stops the page. */
-	if (status == ENOMEM)
+	/* Running out of memory stops the page; say what it stopped, unless a script around this call is stopped by it too and is said. */
+	if (status == ENOMEM) {
+		depth = vm_script_depth(window->realm->heap);
+		if (depth == 0)
+			window_report_internal(window, status, name);
 		return ENOMEM;
+	}
 
 	/* Any other failure ends the callback only; say so. */
 	window->realm->exception = VM_VALUE_UNDEFINED;
