@@ -47,8 +47,8 @@
 /* The physical memory above which a page's heap takes the larger young pool. */
 #define PAGE_YOUNG_LARGE_MEMORY	((uint64_t)2U * 1024U * 1024U * 1024U)
 
-/* How many times more a layout is made at most for the query containers' sizes. */
-#define PAGE_CONTAINER_PASSES	2
+/* How many times more a layout is made at most for the query containers' sizes (nested containers settle one level a time). */
+#define PAGE_CONTAINER_PASSES	8
 
 /* The deepest element nesting the style dump descends (the parser caps nesting too). */
 #define PAGE_DUMP_DEPTH		512
@@ -237,6 +237,11 @@ static int page_load_html_typed(struct page *page, const unsigned char *bytes, s
 static int page_finish_html(struct page *page, int started);
 static int page_file_xhtml(const char *path);
 static int page_link_visited(void *context, struct dom_element *element);
+static int page_containers_note(struct page *page, const struct layout_tree *tree);
+static int page_containers_walk(struct page *page, const struct layout_box *box, int depth);
+static int page_containers_order(const void *left, const void *right);
+static struct page_container *page_containers_find(struct page *page, const struct dom_element *element);
+static void page_containers_drop(struct page *page, const struct dom_node *node);
 static int page_container_size(void *context, const struct dom_element *container, float *width, float *height);
 static int page_container_size_in(void *context, const struct dom_element *container, float *width, float *height);
 static int page_containers_moved(const struct css_engine *engine, const struct layout_tree *tree);
@@ -253,6 +258,7 @@ static int page_attribute_styled(void *context, const struct dom_element *elemen
 /*
  * Sizes a page's young pool by the machine: the larger one when it has more
  * than 2 GiB of physical memory or does not tell, the small one otherwise.
+ * The heap makes young cells only when the environment asks (VM_GC_YOUNG).
  */
 static void
 page_choose_young(
@@ -408,6 +414,7 @@ page_create_in(
 	page_modules_init(created);
 	page_frames_init(created);
 	wb_vector_init(&created->visited_urls, sizeof(char *));
+	wb_vector_init(&created->containers, sizeof(struct page_container));
 	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
 
 	/* Keeps the cells the page's own fields refer to alive (none yet). */
@@ -602,6 +609,7 @@ page_destroy(
 		layout_release(&page->layout);
 	if (page->previous_laid_out)
 		layout_release(&page->previous_layout);
+	wb_vector_release(&page->containers);
 	page_child_tree_release(page);
 	page_unskipped_release(page);
 	if (page->transition_on)
@@ -1884,8 +1892,10 @@ page_load_waiting(
 	if (page_images_ready(page))
 		return 1;
 
-	/* The parser-inserted async scripts. */
+	/* The parser-inserted async scripts, and any script that came and is being prepared: it would have run already where it came. */
 	if (page_scripts_pending(page))
+		return 1;
+	if (page_scripts_preparing(page))
 		return 1;
 
 	/* None. */
@@ -2000,8 +2010,8 @@ page_layout_run(
 
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
-	 * sizes of the query containers of the container-relative units
-	 *.
+	 * boxes the new one takes from it (the sizes of its query containers are
+	 * in page->containers).
 	 */
 	if (page->laid_out) {
 		page->previous_layout = page->layout;
@@ -2049,7 +2059,7 @@ page_layout_run(
 	/* The inline svg elements that name an element by id, drawn again (laid out when the picture's size changes) when such an element may have changed. */
 	page_svg_references_mark(page);
 
-	/* The styles of every element a tree is made of, made current before it (the previous layout is the one container sizes come from, so after it was moved aside). */
+	/* The styles of every element a tree is made of, made current before it (with the query containers' sizes of the last layout). */
 	page->restyled = 0;
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
 		started = wb_stats_now_us();
@@ -2287,6 +2297,9 @@ cleanup:
 		memset(&page->previous_layout, 0, sizeof(page->previous_layout));
 	}
 
+	/* The sizes noted may be of a tree that went, so none is known until the next layout. */
+	wb_vector_release(&page->containers);
+
 	/* Failed layout attempts consume neither a new image generation nor the judgements of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
 	page->laid_out_auto = old_laid_out_auto;
@@ -2467,7 +2480,11 @@ page_layout_work(
 {
 	struct page_layout_args *args;
 	struct layout_tree *previous;
+	struct layout_tree *again;
 	struct page *page;
+	size_t retired;
+	int aimable;
+	int aimed;
 	int missed;
 	int pass;
 	int error;
@@ -2499,17 +2516,45 @@ page_layout_work(
 	if (error != 0)
 		return error;
 
+	/* The sizes of this layout's query containers, for the styles that ask for them. */
+	error = page_containers_note(page, &page->layout);
+	if (error != 0)
+		return error;
+
 	/*
 	 * A query container the old layout did not have (the first layout), or
 	 * one this layout gave another size than the styles used: the page is
-	 * laid out again with the sizes it has now (twice more at most).
+	 * laid out again with the sizes it has now, until they stand
+	 * (PAGE_CONTAINER_PASSES times more at most).  When
+	 * the styles were made current first and there is a tree to take boxes
+	 * from, only the styles made with another size are computed again, and
+	 * the boxes of the others are taken from this layout; otherwise, or when
+	 * a style that met a container is not kept for its element (a
+	 * pseudo-element's), every style is forgotten and the page is laid out whole.
 	 */
+	aimable = 0;
+	if (page->restyled && previous != NULL)
+		aimable = 1;
 	for (pass = 0; pass < PAGE_CONTAINER_PASSES; pass++) {
-		missed = css_engine_container_missed(page->css);
-		if (!missed)
-			missed = page_containers_moved(page->css, &page->layout);
+		aimed = 0;
+		if (aimable && !css_engine_container_unkept(page->css))
+			aimed = 1;
+
+		/* What the styles that are not kept were made with is read before the retiring below forgets it. */
+		missed = 0;
+		if (!aimed) {
+			missed = css_engine_container_missed(page->css);
+			if (!missed)
+				missed = page_containers_moved(page->css, &page->layout);
+		}
+
+		/* The kept styles made with another size than this layout gives. */
+		retired = css_engine_containers_retire(page->css, page_container_size, page);
+		if (retired != 0)
+			missed = 1;
 		if (!missed)
 			break;
+		wb_stats_add(WB_STAT_LAYOUT_CONTAINER_PASS_COUNT, 1);
 
 		/* This layout is the one the sizes come from now. */
 		if (page->previous_laid_out)
@@ -2517,17 +2562,37 @@ page_layout_work(
 		page->previous_layout = page->layout;
 		page->previous_laid_out = 1;
 		memset(&page->layout, 0, sizeof(page->layout));
-		if (page->motions != NULL)
-			css_motions_layout_retry(page->motions);
-		css_engine_forget_styles(page->css);
+
+		/* The retired styles are computed again; without that walk (or when not aimed) all of them are forgotten. */
+		again = NULL;
+		if (aimed) {
+			error = layout_restyle(page->css, page->document);
+			if (error == 0)
+				again = &page->previous_layout;
+		}
+
+		/*
+		 * Forgetting every style computes them again from what they changed from, so the transitions the layout
+		 * started go first.  The kept styles of an aimed pass keep theirs: a style computed again retargets its own.
+		 */
+		if (again == NULL) {
+			if (page->motions != NULL)
+				css_motions_layout_retry(page->motions);
+			css_engine_forget_styles(page->css);
+		}
 		page->cache.layouts++;
-		error = layout_build_reusing(&page->layout, NULL, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
+		error = layout_build_reusing(&page->layout, again, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
 		page->layout.image_variant = page_image_variant;
 		page->layout.frame_paint = page_frame_paint;
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
 		page->layout.overlay_lookup = page_media_overlay;
 		page_layout_count(page);
+		if (error != 0)
+			return error;
+
+		/* The sizes of the new tree's query containers. */
+		error = page_containers_note(page, &page->layout);
 		if (error != 0)
 			return error;
 	}
@@ -2763,8 +2828,11 @@ page_layout_previous(
 	if (page->visits_generation != page->reuse_visits || page->transition_generation != page->reuse_transition)
 		return NULL;
 
-	/* A page whose last layout (and the styles computed since) asked for the sizes of query containers is laid out whole (the sizes are read from the previous tree). */
-	if (css_engine_container_lookups(page->css) != 0U)
+	/*
+	 * A page with a style of a query container's that is not kept for its element (a pseudo-element's, computed as
+	 * the boxes are made) is laid out whole: nothing tells which of the boxes it would give other sizes.
+	 */
+	if (css_engine_container_unkept(page->css))
 		return NULL;
 	return &page->previous_layout;
 }
@@ -2902,8 +2970,8 @@ page_verify_compare(
 
 /*
  * Lays the document out whole, with an engine that kept nothing (made apart: page->css stays what it was), into a
- * tree of its own, as the page's was.  The query containers' sizes are first those of the tree given (the previous
- * tree, which the page's lookup reads, may have given its boxes to it), then the whole tree's own: it is laid out
+ * tree of its own, as the page's was.  The query containers' sizes are first those of the tree given (the layout it
+ * is compared with), then the whole tree's own: it is laid out
  * again while a size was not known or moved.  With serial the whole tree is made on one thread whatever the page's
  * mode is.  The engine is the caller's to destroy (or to give the page) with the tree.  A failure leaves nothing.
  */
@@ -3140,6 +3208,11 @@ page_layout_verify(
 		page->document->user_states = css_engine_user_states(page->css);
 		if (replaced != NULL)
 			*replaced = 1;
+
+		/* The containers' sizes are the whole tree's now. */
+		error = page_containers_note(page, ours);
+		if (error != 0)
+			return error;
 	} else {
 		page_images_engine_moved(page, fresh, page->css);
 		layout_release(&whole);
@@ -5861,10 +5934,12 @@ page_containers_moved(
 		if (box == NULL)
 			return 1;
 
-		/* Its width or its height moved. */
+		/* Its width moved, or its height when the styles may ask for it (a container of the inline size alone gives none). */
 		difference = layout_to_px(box->width) - width;
 		if (difference > 0.5f || difference < -0.5f)
 			return 1;
+		if (height < 0.0f)
+			continue;
 		difference = layout_to_px(box->height) - height;
 		if (difference > 0.5f || difference < -0.5f)
 			return 1;
@@ -5875,7 +5950,180 @@ page_containers_moved(
 }
 
 /*
- * Finds a query container's content box size in the page's previous
+ * Notes the sizes of the query containers of a layout's tree in
+ * page->containers, ordered by the element's address.  The first box of an
+ * element in tree order gives its size, as layout_box_of takes it.  Without
+ * memory none is noted and ENOMEM is reported.
+ */
+static int
+page_containers_note(
+	struct page *page,
+	const struct layout_tree *tree)
+{
+	struct page_container *noted;
+	struct page_container *kept;
+	size_t index;
+	size_t count;
+	int error;
+
+	/* The sizes of the last tree go. */
+	wb_vector_clear(&page->containers);
+	if (tree->root == NULL)
+		return 0;
+
+	/* Every container's box, in tree order. */
+	error = page_containers_walk(page, tree->root, 0);
+	if (error != 0) {
+		wb_vector_clear(&page->containers);
+		return error;
+	}
+
+	/* Nothing to order. */
+	if (page->containers.count == 0)
+		return 0;
+
+	/* Orders them by element, then drops all but the first box of each. */
+	noted = wb_vector_at(&page->containers, 0);
+	qsort(noted, page->containers.count, sizeof(*noted), page_containers_order);
+	count = 1;
+	for (index = 1; index < page->containers.count; index++) {
+		kept = &noted[count - 1U];
+		if (noted[index].element == kept->element)
+			continue;
+		noted[count] = noted[index];
+		count++;
+	}
+	page->containers.count = count;
+
+	/* Succeeded: the table is the tree's. */
+	return 0;
+}
+
+/* Appends the query containers of a box and its descendants to page->containers, down to the depth layout_box_of looks. */
+static int
+page_containers_walk(
+	struct page *page,
+	const struct layout_box *box,
+	int depth)
+{
+	struct page_container size;
+	const struct layout_box *whole;
+	const struct layout_box *child;
+	int error;
+
+	/* Stops at the depth the layout stops at. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* An element's box whose style makes it a container (a part of a split box stands for the split box). */
+	if (box->style != NULL && box->style->container_type != CSS_CONTAINER_NORMAL && box->node != NULL && box->node->type == DOM_ELEMENT) {
+		whole = box;
+		if (box->split_of != NULL)
+			whole = box->split_of;
+		size.element = (const struct dom_element *)box->node;
+		size.width = layout_to_px(whole->width);
+		size.height = layout_to_px(whole->height);
+		size.order = (uint32_t)page->containers.count;
+		error = wb_vector_push(&page->containers, &size);
+		if (error != 0)
+			return error;
+	}
+
+	/* Its children in order. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		error = page_containers_walk(page, child, depth + 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the subtree's containers are noted. */
+	return 0;
+}
+
+/* Orders two containers' sizes by the element's address, the earlier box of one element first. */
+static int
+page_containers_order(
+	const void *left,
+	const void *right)
+{
+	const struct page_container *first;
+	const struct page_container *second;
+
+	/* Different elements go by address. */
+	first = left;
+	second = right;
+	if ((uintptr_t)first->element < (uintptr_t)second->element)
+		return -1;
+	if ((uintptr_t)first->element > (uintptr_t)second->element)
+		return 1;
+
+	/* One element's boxes go by their place in the tree. */
+	if (first->order < second->order)
+		return -1;
+	if (first->order > second->order)
+		return 1;
+
+	/* Succeeded: the two are one entry. */
+	return 0;
+}
+
+/* Finds an element's entry in page->containers, or NULL. */
+static struct page_container *
+page_containers_find(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct page_container *noted;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Halves the run of entries ordered by address. */
+	low = 0;
+	high = page->containers.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		noted = wb_vector_at(&page->containers, middle);
+		if (noted->element == element)
+			return noted;
+		if ((uintptr_t)noted->element < (uintptr_t)element)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* The element has no entry. */
+	return NULL;
+}
+
+/*
+ * Makes unknown the sizes of the query containers in a subtree that went out
+ * of the document (other elements may be made at the same addresses).
+ */
+static void
+page_containers_drop(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct dom_node *walk;
+	struct page_container *size;
+
+	/* A page without containers has nothing to forget. */
+	if (page->containers.count == 0)
+		return;
+
+	/* Each element of the subtree, the shadow trees below it included. */
+	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		size = page_containers_find(page, (const struct dom_element *)walk);
+		if (size != NULL)
+			size->width = -1.0f;
+	}
+}
+
+/*
+ * Finds a query container's content box size in the page's last
  * layout, for the container-relative units of the style
  * engine; 0 when that layout did not have the container.
  */
@@ -5886,13 +6134,19 @@ page_container_size(
 	float *width,
 	float *height)
 {
+	const struct page_container *size;
 	struct page *page;
 
-	/* The previous layout's box of the container. */
+	/* The last layout's entry of the container. */
 	page = context;
-	if (!page->previous_laid_out)
+	size = page_containers_find(page, container);
+	if (size == NULL || size->width < 0.0f)
 		return 0;
-	return page_container_size_in(&page->previous_layout, container, width, height);
+
+	/* Its content box. */
+	*width = size->width;
+	*height = size->height;
+	return 1;
 }
 
 /* Finds a query container's content box size in a tree (the context); 0 when the tree does not have the container. */
@@ -7543,6 +7797,7 @@ page_change_removed(
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
 	page_transitions_drop_tree(node, 0U);
+	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
 }

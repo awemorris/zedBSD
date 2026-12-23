@@ -294,6 +294,22 @@ lk_symbols_settle_needed(
 	struct lk_symbol *symbol;
 	size_t index;
 
+	/*
+	 * A definition in a shared object does not reach a name that is not visible outside this output.  A name with weak
+	 * references only is then undefined, and 0.
+	 */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->state != LK_SYM_SHARED || symbol->visibility == ZC_STV_DEFAULT)
+			continue;
+		if (symbol->referenced_strongly != 0)
+			continue;
+		symbol->state = LK_SYM_UNDEFINED;
+		symbol->binding = ZC_STB_WEAK;
+		symbol->value = 0;
+		symbol->size = 0;
+	}
+
 	/* A shared object is needed when it defines a name that some object refers to with a reference that is not weak. */
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
@@ -423,18 +439,20 @@ lk_symbol_is_dynamic(
 	if (symbol->state != LK_SYM_UNDEFINED)
 		return 0;
 
-	/* An undefined name is found at run time when it is needed (strongly referenced), or in a shared object whatever the reference. */
+	/* An undefined name that is needed (strongly referenced) is found at run time. */
 	if (symbol->referenced_strongly != 0)
 		return 1;
+
+	/* Another module's definition does not reach a name that is not visible outside this one, so a weak reference to it is 0. */
+	if (symbol->visibility != ZC_STV_DEFAULT)
+		return 0;
+
+	/* A shared object leaves any other weak name to the program that loads it. */
 	if (ctx->options->kind == LK_OUTPUT_SHARED)
 		return 1;
 
 	/* An executable that only refers to it weakly may find it in an object of the running program when it is linked with a shared object; without one there is nothing to look in, and the name is 0. */
 	if (ctx->has_shared == 0)
-		return 0;
-
-	/* Another module's definition does not reach a name that is not visible outside this one. */
-	if (symbol->visibility != ZC_STV_DEFAULT)
 		return 0;
 
 	/* A thread-local variable has no address that says it is missing, so the loader does not take a program that leaves one undefined. */

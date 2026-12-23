@@ -556,6 +556,8 @@ struct bind_window {
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
 	struct vm_cell *submit_form;
+	/* What a link or a form of another window sends with the one navigation it makes this window do (NULL: none; traced). */
+	struct vm_cell *navigation_handoff;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
 	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */
@@ -610,6 +612,8 @@ struct bind_window {
 	size_t csp_count;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
+	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
+	struct bind_post *top_navigation_post;
 	int top_navigation_replace;
 	/* The referrer policy its hyperlink asked for (a NET_REFERRER_*; 0: the document's). */
 	int top_navigation_policy;

@@ -834,6 +834,31 @@ kwl_network_saved(
 }
 
 /*
+ * Gives the place on the desktop the network's menu or details and their
+ * shadow cover.  Returns 0 when neither is open.
+ */
+int
+kwl_network_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	memset(box, 0, sizeof(*box));
+
+	/* The details when they show, else the menu laid out for the state last read. */
+	if (network_view.info_open) {
+		kwl_overlay_box_add_shadowed(box, network_view.menu_x, network_view.menu_y, NETWORK_MENU_WIDTH, (uint32_t)network_view.info_height, 6, 40);
+		return 1;
+	}
+	if (!network_view.open)
+		return 0;
+	network_layout(server);
+	kwl_overlay_box_add_shadowed(box, network_view.menu_x, network_view.menu_y, NETWORK_MENU_WIDTH, (uint32_t)network_view.menu_height, 6, 40);
+
+	/* Succeeded: the menu's place. */
+	return 1;
+}
+
+/*
  * Tells whether the menu is open (the look is not still while it is).
  */
 int

@@ -531,6 +531,21 @@ struct page_child_tree {
 #define PAGE_CHILD_TREES	4
 
 /*
+ * One query container of the page's last layout and the size of its content
+ * box, which the container-relative units and the @container rules measure.
+ * element is only compared (the layout is gone by the time it is asked, and
+ * the element may be too); a width below 0 says the element went out of the
+ * document, so none is known.  order is the box's place in tree order, by
+ * which the first box of an element is kept.
+ */
+struct page_container {
+	const struct dom_element *element;
+	float width;
+	float height;
+	uint32_t order;
+};
+
+/*
  * The heap of the pages of one agent: the documents of frames of one origin
  * live in it, so that their scripts reach each other's objects.  A page that
  * lives in a heap of its own has none of these.  pages lists the pages in it
@@ -581,6 +596,13 @@ struct page {
 	int laid_out;
 	struct layout_tree previous_layout;
 	int previous_laid_out;
+	/*
+	 * The query containers of the last layout (struct page_container), ordered
+	 * by the element's address.  It is filled after each tree the layout
+	 * builds, stands until the next one, and is emptied when a layout fails or
+	 * the page goes.
+	 */
+	struct wb_vector containers;
 	struct paint_list paint;
 	int painted;
 	/* The number of the display list painted last, which no other list of any page has (a view of its own threads takes each into a scene). */
@@ -852,6 +874,8 @@ struct page {
 	unsigned remote_loads;
 	/* The document came with Cache-Control: no-store (the view keeps no copy of it for Back and Forward). */
 	int no_store;
+	/* The document is what a POST brought (the view asks for it again only by sending a POST anew). */
+	int posted;
 	/* How the document being loaded at once was reached, for its navigation entry (NULL: "navigate"). */
 	const char *navigation_type;
 	/* The page is being closed for good (page_close): its synchronous requests fail at once. */
@@ -870,6 +894,8 @@ struct page {
 	char failure_reason[NET_TLS_REASON_MAX];
 	/* Defer nested ready-script drains while the outer insertion-order loop runs. */
 	int scripts_running;
+	/* How many of its external scripts came and are being prepared on a parse thread, to run once they are (page_scripts_prepared). */
+	unsigned scripts_preparing;
 	/* How many external scripts are running (document.write is ignored in them once the parse has ended). */
 	int ignore_writes;
 	/* A script-created parser of the document was opened while the window's load was being dispatched. */
@@ -1251,6 +1277,10 @@ void page_scripts_abort(struct page *page);
 /* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
 int page_scripts_run_ready(struct page *page);
 int page_scripts_pending(const struct page *page);
+/* The scripts that came and are prepared on a parse thread before they run: whether there is one, whether one is ready to run, and the run of those that are (script.c). */
+int page_scripts_preparing(const struct page *page);
+int page_scripts_prepared_ready(const struct page *page);
+void page_scripts_prepared(struct page *page);
 /* Tells whether an external script the page inserted has yet to run, its fetch under way or its turn to come (script.c). */
 int page_scripts_unfinished(const struct page *page);
 /* Gives a page shown again what its scripts' requests brought while it was put away, in the order it came (script.c). */

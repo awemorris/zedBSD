@@ -169,7 +169,7 @@ implementation_trace(
 	/* The brand's graph contains no manual Window pointer or permanent root. */
 	state = (struct implementation_state *)cell;
 	vm_heap_mark(heap, &state->document->node.cell);
-	vm_heap_mark(heap, &state->prototypes->cell);
+	VM_HEAP_VISIT_FIELD(heap, state->prototypes);
 
 	/* Succeeded: both retained graphs participate in this collection. */
 	return;

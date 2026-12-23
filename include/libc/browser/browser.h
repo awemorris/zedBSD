@@ -697,7 +697,7 @@ struct browser_clipboard_request {
  *   a reload); browser_view_url, _title and _can_go tell its state.
  * - load: a load of an http or https page started (it is fetched without
  *   blocking), was stopped, or failed (error is an errno value, reason a
- *   text for a TLS failure, or "").  url is the location loaded.
+ *   text for what else is known of why, or "").  url is the location loaded.
  * - link: a click or Enter opens a link (href as the document has it);
  *   the program allows the view to follow it, or denies it (and may open
  *   it some other way).

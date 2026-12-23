@@ -1274,7 +1274,18 @@ int bind_link_sheet_use(struct dom_element *element, const char *location, struc
 /* Appends the media text of a <style> or <link> that applies now (the CSSOM's, until the attribute changes); *present says there is one. */
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
-char *bind_take_navigation(struct bind_window *window, int *replace, int *policy);
+/*
+ * What a navigation posts: its Content-Type and its body.  One allocation holds
+ * the structure and both (free() releases it all), and whoever holds the pointer
+ * owns it: the window until the navigation is taken, then the program.
+ */
+struct bind_post {
+	size_t length;
+	const char *content_type;
+	const unsigned char *body;
+};
+struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
+char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post);
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 /* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation (1), else 0. */

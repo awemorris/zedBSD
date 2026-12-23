@@ -22,7 +22,7 @@ AAT の samples（`/tmp/aat-samples` の sample.png・sample.jpg・sample.pdf）
    確認事項: cache。正解: sample.png の `ZFILES THUMB … error=0 … cached=1`、broken.png の `… cached=1 failed=1`（失敗の印、ws177-p010）。確認方法: log。
 3. 操作: Settings の Wallpaper の頁。
    確認事項: 背景の tile。正解: `ZSETTINGS LOOK picture path=… error=0` が 1 つ以上、tile が絵。確認方法: log、撮影。
-4. 操作: 1〜3 の前後で `dmesg | grep -c 'SANDBOX deny'`。
+4. 操作: 1〜3 の前後で `sudo dmesg | grep -c 'SANDBOX deny'`。
    確認事項: 子が集合の外の call をしない。正解: 数が増えない。確認方法: kernel の log。
 
 ## 合格
