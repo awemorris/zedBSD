@@ -31,7 +31,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* The exit status of a command that could not run at all. */
+/* The exit status of every failure but that of a member that could not be extracted. */
 #define TAR_FATAL	2
 
 /* How many operands room is made for at first. */
@@ -264,7 +264,7 @@ tar_main(
 	/* The operands are no longer needed. */
 	tar_free_items(command.items, command.item_count);
 
-	/* Reports the outcome: 0, 1 when a member failed, 2 when the command could not run. */
+	/* Reports the outcome: 0, 1 when a member could not be extracted, 2 for any other failure. */
 	return status;
 }
 
@@ -984,8 +984,12 @@ tar_create(
 	if (waited != 0)
 		return TAR_FATAL;
 
-	/* Reports the outcome: 0, or 1 when a member could not be archived. */
-	return exit_status;
+	/* Reports a file that could not be archived; the others are in the archive. */
+	if (exit_status != 0)
+		return TAR_FATAL;
+
+	/* Succeeded: every file is in the archive. */
+	return 0;
 }
 
 /* Adds the operands to the end of an existing archive, or to a new one. */
@@ -1066,8 +1070,12 @@ tar_append(
 		exit_status = 1;
 	}
 
-	/* Reports the outcome: 0, or 1 when a member could not be archived. */
-	return exit_status;
+	/* Reports a file that could not be archived; the others are in the archive. */
+	if (exit_status != 0)
+		return TAR_FATAL;
+
+	/* Succeeded: every file is in the archive. */
+	return 0;
 }
 
 /*
