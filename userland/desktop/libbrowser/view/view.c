@@ -1655,6 +1655,11 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* The rooms kept for the next scenes, once nothing moves. */
+	media = paint_scene_spare_timeout(view->scene);
+	if (media >= 0 && (timeout < 0 || media < timeout))
+		timeout = media;
+
 	/* The page's next timer, in the page's own time. */
 	found = page_next_timer(view->page, &due);
 	if (!found)
@@ -1806,6 +1811,9 @@ view_process_round(
 		view->callbacks.script_error(view->callbacks.context, view, error);
 	if (view->page == NULL)
 		return;
+
+	/* The rooms kept for the next scenes go when none was made for a while. */
+	paint_scene_spare_sweep(view->scene);
 
 	/* The timers due by now, in the page's own time (each callback a unit of its own). */
 	phase = view_front_unit_begin(view, 1);

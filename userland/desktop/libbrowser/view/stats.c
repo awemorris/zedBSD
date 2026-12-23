@@ -125,10 +125,12 @@ view_stats_note_list(
 	unsigned height)
 {
 	const struct paint_item *item;
+	const struct paint_span *run;
 	int64_t now;
 	int64_t top;
 	int64_t bottom;
 	size_t index;
+	size_t span;
 	int text_reached;
 	int contentful_reached;
 	int has_text;
@@ -156,7 +158,18 @@ view_stats_note_list(
 	/* Looks for a text with glyphs and an image with pixels that the viewport shows (a frame's own list is not looked into). */
 	has_text = 0;
 	has_image = 0;
+	span = 0;
 	for (index = 0; index < list->items.count; index++) {
+		/* A run of items that draws only above or below the viewport has neither in it. */
+		while (span < list->span_count && list->spans[span].end <= index)
+			span++;
+		if (span < list->span_count && list->spans[span].first == index) {
+			run = &list->spans[span];
+			if (run->reach && (run->bottom <= top || run->top >= bottom)) {
+				index = run->end - 1U;
+				continue;
+			}
+		}
 		item = wb_vector_at(&list->items, index);
 		if (item->kind == PAINT_TEXT && item->glyph_count > 0) {
 			inside = view_stats_in_viewport(item, top, bottom);
