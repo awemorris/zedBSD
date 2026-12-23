@@ -36,6 +36,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/unicode-props-table.c \
 	$(LIBBROWSER_DIR)/vm/heap.c \
 	$(LIBBROWSER_DIR)/vm/heap-check.c \
+	$(LIBBROWSER_DIR)/vm/heap-pin.c \
 	$(LIBBROWSER_DIR)/vm/string.c \
 	$(LIBBROWSER_DIR)/vm/atom.c \
 	$(LIBBROWSER_DIR)/vm/shape.c \

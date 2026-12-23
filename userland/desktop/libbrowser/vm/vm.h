@@ -882,6 +882,8 @@ struct vm_stack_frame {
  * realm it runs in, innermost first): the function, its this value, and the
  * run of the interpreter and the frame in it that were running when it was
  * called, so a captured call stack puts the native frame above that frame.
+ * pins is the height of the stack of pins (vm_pin_enter) as the native
+ * began, which it has again when the native returns.
  */
 struct vm_native_frame {
 	const struct vm_native_frame *outer;
@@ -890,6 +892,7 @@ struct vm_native_frame {
 	const struct interpreter *run;
 	uint32_t base;
 	uint32_t flags;
+	size_t pins;
 };
 
 /* vm_stack_capture: a skip function that is not on the stack keeps every frame (Error.captureStackTrace's own frame, when it was called from C). */
@@ -2112,5 +2115,8 @@ vm_heap_barrier(
 	/* The owner's card. */
 	vm_heap_barrier_card(heap, owner);
 }
+
+/* The slots of C code, and the writes and comparisons of values, which need what is above. */
+#include "vm/gc.h"
 
 #endif

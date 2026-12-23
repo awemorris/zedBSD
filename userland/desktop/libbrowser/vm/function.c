@@ -1638,6 +1638,9 @@ function_run_native(
 	if (status != 0)
 		return status;
 
+	/* The pins of the native's callers, which are all there are when it returns. */
+	frame.pins = realm->heap->pin_count;
+
 	/*
 	 * The function stays alive, and with it its realm (realm_owner), through
 	 * the copy in frame.function on the C stack, which the scan pins, as the
@@ -1649,6 +1652,7 @@ function_run_native(
 	realm->natives = &frame;
 	realm->heap->native_depth++;
 	status = native(realm, this_value, args, count, result);
+	realm->heap->pin_count = frame.pins;
 	realm->heap->native_depth--;
 	realm->natives = frame.outer;
 	if (status != 0) {

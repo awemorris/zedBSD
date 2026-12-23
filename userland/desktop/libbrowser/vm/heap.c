@@ -334,6 +334,13 @@ vm_heap_create(
 	/* The compilers' part, before anything can fail (a failure destroys the heap as it is). */
 	vm_jit_heap_init(created);
 
+	/* The tables of the slots C code keeps its values in. */
+	error = heap_pins_create(created);
+	if (error != 0) {
+		vm_heap_destroy(created);
+		return error;
+	}
+
 	/* The root shape, made now so that giving a new object its shape never allocates (no collection between an object's allocation and its first stores). */
 	if (vm_shape_root(created) == NULL) {
 		vm_heap_destroy(created);
@@ -515,6 +522,7 @@ vm_heap_destroy(
 	free(heap->block_set);
 	wb_vector_release(&heap->roots);
 	wb_vector_release(&heap->tracers);
+	heap_pins_destroy(heap);
 	wb_vector_release(&heap->always);
 	free(heap->mark_items);
 	wb_vector_release(&heap->weak);
@@ -2953,6 +2961,9 @@ heap_mark_root_set(
 	for (index = 0; index < heap->roots.count; index++)
 		vm_heap_visit(heap, slots[index]);
 
+	/* The slots C code keeps its values in. */
+	heap_pins_visit(heap);
+
 	/* The compiled sources kept for the realms of this heap (code is never moved). */
 	for (index = 0; index < VM_KEPT_CODE_MAX; index++) {
 		if (heap->kept_codes[index] != NULL)
@@ -4032,6 +4043,9 @@ heap_fix_roots(
 	slots = heap->roots.items;
 	for (index = 0; index < heap->roots.count; index++)
 		vm_heap_visit(heap, slots[index]);
+
+	/* The slots C code keeps its values in. */
+	heap_pins_visit(heap);
 
 	/* The agent's microtasks and the realms with rejections waiting. */
 	vm_jobs_trace(heap);
@@ -5292,10 +5306,15 @@ heap_minor_roots(
 	struct vm_cell *cell;
 	size_t index;
 
-	/* The root slots, the microtasks and every tracer. */
+	/* The root slots. */
 	slots = heap->roots.items;
 	for (index = 0; index < heap->roots.count; index++)
 		vm_heap_visit(heap, slots[index]);
+
+	/* The slots C code keeps its values in. */
+	heap_pins_visit(heap);
+
+	/* The microtasks and every tracer. */
 	vm_jobs_trace(heap);
 	entries = heap->tracers.items;
 	for (index = 0; index < heap->tracers.count; index++) {
