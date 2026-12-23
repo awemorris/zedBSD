@@ -89,6 +89,36 @@ the volume unchanged, and reading a file alone does not write its access time.
 .PP
 A mount is read-only when asked or when the disk is read-only.
 .PP
+When a write to the medium fails in a way that cannot be undone, the volume
+stops accepting changes.
+It can still be read, and every change fails with
+.BR EROFS .
+Changes that had not reached the medium are discarded.
+If any were,
+.BR fsync (2)
+on a file that was open at that time fails with
+.B EIO
+at least once, and so does the
+.BR close (2)
+that drops the last reference to such a file opened for writing, unless
+.BR fsync (2)
+has already reported the loss on it.
+A change made through a mapping is reported by
+.BR fsync (2)
+and
+.BR msync (2)
+with
+.BR EROFS ,
+and not by
+.BR close (2).
+.BR sync (2)
+returns no value; its failure is only reported in the kernel log.
+An unmount may fail once with
+.BR EIO ,
+or a few times when a mapping held changes that were not written.
+The volume stays mounted after such a failure and the unmount can be tried
+again.
+.PP
 A regular file on a FAT volume can be the backing of a
 .BR loop (4)
 disk; the driver tells the loop driver where the file lies on the disk.
