@@ -281,6 +281,39 @@ fm_task_free(
 }
 
 /*
+ * Tells whether a source of a task went through to its end: planned whole,
+ * every step of it carried out and none failed.  A task cancelled part way
+ * leaves the sources it did not finish out of this.
+ */
+int
+fm_task_done(
+	const struct fm_task *task,
+	size_t index)
+{
+	size_t limit;
+
+	/* Only a source of the task that did not fail. */
+	if (index >= task->source_count || task->failed[index] != 0)
+		return 0;
+
+	/* The sources before the first one not wholly planned (a folder still walked). */
+	limit = task->source_index;
+	if (task->walk_count != 0U && task->walks[0].owner < limit)
+		limit = task->walks[0].owner;
+
+	/* And before the source of the first step not carried out. */
+	if (task->step_index < task->step_count && task->steps[task->step_index].owner < limit)
+		limit = task->steps[task->step_index].owner;
+
+	/* Reports whether this one is among them. */
+	if (index >= limit)
+		return 0;
+
+	/* The source is finished. */
+	return 1;
+}
+
+/*
  * Names what a kind of task does, for the log and the status pill.
  */
 const char *

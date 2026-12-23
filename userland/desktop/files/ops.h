@@ -259,6 +259,7 @@ const char *fm_task_verb(unsigned kind);
 int fm_task_collides(const struct fm_task *task, size_t index);
 int fm_task_can_merge(const struct fm_task *task, size_t index);
 int fm_task_merge(struct fm_task *task, size_t index, size_t *added);
+int fm_task_done(const struct fm_task *task, size_t index);
 const char *fm_task_folder(const struct fm_task *task, size_t index);
 int fm_task_set_folder(struct fm_task *task, size_t index, const char *folder);
 int fm_ops_mkdir_parents(const char *path);
