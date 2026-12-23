@@ -306,6 +306,8 @@ lk_inputs_archives_only(
 	skipped = 0;
 	for (index = inputs->count; index > 0; index--) {
 		input = zc_vec_at(inputs, index - 1U);
+
+		/* Counts the kept states whose words are passed over; one that is still open brings its words into force. */
 		if (input->state_pop != 0) {
 			skipped++;
 			continue;
@@ -317,6 +319,8 @@ lk_inputs_archives_only(
 		}
 		if (skipped != 0)
 			continue;
+
+		/* The last word that counts. */
 		if (input->archives_only_start != 0)
 			return 1;
 		if (input->archives_only_end != 0)
