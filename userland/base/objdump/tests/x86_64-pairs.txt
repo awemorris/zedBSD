@@ -1251,7 +1251,21 @@ F0 0F C7 08	lock cmpxchg8b (%rax)	CMPXCHG8B can be locked
 0F 18 18	prefetcht2 (%rax)	group 16 /3 PREFETCHT2 = 0F 18 /3
 0F 18 C0	-	the prefetches take a memory operand
 0F 0D 08	prefetchw (%rax)	PREFETCHW m8 = 0F 0D /1
-# --- the instructions of the VEX and EVEX prefixes are not decoded ---
+# --- of the VEX prefix only vmovdqu is decoded, and of the EVEX prefix nothing ---
+C5 FE 6F 07	vmovdqu (%rdi), %ymm0	VEX.256.F3.0F 6F /r: C5, then ~R=1 vvvv=1111 L=1 pp=10; ModRM 00 000 111
+C5 FA 7F 0F	vmovdqu %xmm1, (%rdi)	VEX.128.F3.0F 7F /r: L=0; reg=1
+C5 FA 6F C1	vmovdqu %xmm1, %xmm0	the register form: ModRM 11 000 001
+C5 7E 7F 07	vmovdqu %ymm8, (%rdi)	~R=0: reg=ymm8
+C4 41 7E 6F 08	vmovdqu (%r8), %ymm9	C4: ~R=0 ~X=1 ~B=0 map=00001, W=0
+C4 A1 7E 6F 5C 8F 20	vmovdqu 0x20(%rdi,%r9,4), %ymm3	~X=0: index r9; ModRM 01 011 100, SIB 10 001 111, disp8
+65 C5 FE 6F 40 08	vmovdqu %gs:0x8(%rax), %ymm0	a segment override stands before VEX
+C5 F6 6F 07	-	vvvv must be 1111
+C5 FD 6F 07	-	pp=01 is VMOVDQA
+C4 E1 FE 6F 07	-	W=1 changes nothing
+F3 C5 FE 6F 07	-	a repeat prefix before VEX
+66 C5 FE 6F 07	-	66 before VEX
+40 C5 FE 6F 07	-	REX before VEX
+C4 E2 7E 6F 07	-	the 0F 38 map
 C4 E2 79 18 C1	-	VEX three-byte form (VBROADCASTSS)
 C5 F9 6F C1	-	VEX two-byte form (VMOVDQA)
 62 F1 7C 48 58 C1	-	EVEX form (VADDPS zmm)

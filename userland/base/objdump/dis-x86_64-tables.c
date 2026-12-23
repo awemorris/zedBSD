@@ -7,8 +7,8 @@
 
 /*
  * The opcode tables of the x86_64 instruction decoder of the zedBSD objdump
- * command: the one-byte map, the 0F map, the 0F 38 and 0F 3A maps, the groups,
- * and the x87 instructions.  The decoder is in dis-x86_64.c.
+ * command: the one-byte map, the 0F map, the 0F 38 and 0F 3A maps, the
+ * instructions of the VEX prefix, the groups, and the x87 instructions.  The decoder is in dis-x86_64.c.
  */
 
 #include "userland/base/objdump/dis-x86_64.h"
@@ -866,6 +866,20 @@ const struct dis_x86_64_opcode dis_x86_64_map_0f3a[] = {
 
 /* How many rows the table has. */
 const size_t dis_x86_64_map_0f3a_count = sizeof(dis_x86_64_map_0f3a) / sizeof(dis_x86_64_map_0f3a[0]);
+
+/*
+ * The instructions of the VEX prefix with the 0F map, by the opcode and the
+ * mandatory prefix that the pp field stands for: those the assembler writes.
+ *
+ * Values referenced: [SDM2] Vol. 2 MOVDQU instruction page (VEX.128.F3.0F.WIG 6F /r and 7F /r, and the same with VEX.256).
+ */
+const struct dis_x86_64_opcode dis_x86_64_vex[] = {
+	{ 0x6F, DIS_X64_MODRM | DIS_X64_NEED_F3, "vmovdqu", { DIS_X64_OP_Vy, DIS_X64_OP_Wy, DIS_X64_OP_NONE }, 0 },
+	{ 0x7F, DIS_X64_MODRM | DIS_X64_NEED_F3, "vmovdqu", { DIS_X64_OP_Wy, DIS_X64_OP_Vy, DIS_X64_OP_NONE }, 0 },
+};
+
+/* How many rows the table has. */
+const size_t dis_x86_64_vex_count = sizeof(dis_x86_64_vex) / sizeof(dis_x86_64_vex[0]);
 
 /*
  * The rows of the groups that depend on the prefix and on whether the operand is

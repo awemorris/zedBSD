@@ -11,8 +11,8 @@
  * SSE instructions (the 0F, 0F 38 and 0F 3A maps) and the system instructions,
  * with the legacy prefixes, the REX prefix, the ModRM and SIB bytes,
  * displacements and immediates.  It writes the AT&T spelling the zedBSD
- * assembler reads.  The instructions of the VEX and EVEX prefixes are not
- * decoded.
+ * assembler reads.  Of the instructions of the VEX prefix only those the
+ * assembler writes (vmovdqu) are decoded, and of the EVEX prefix none.
  *
  * An instruction is read in the order the processor reads it: the prefixes, the
  * REX prefix, the opcode, the ModRM byte with its SIB byte and displacement,
@@ -81,6 +81,7 @@ struct x64_instruction {
 	int segment;			/* the index of the segment override, or X64_NO_SEGMENT */
 	int has_rex;			/* a REX prefix is present */
 	unsigned rex;			/* its low four bits: W, R, X and B */
+	int vex_long;			/* the L bit of a VEX prefix is set: the vectors are 256 bits long */
 	int operand_size;		/* 2, 4 or 8, the size of the v operands */
 
 	int opcode_register;		/* the register in the low bits of the opcode, with REX.B */
@@ -144,6 +145,12 @@ static const char *const x64_names_xmm[16] = {
 	"xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"
 };
 
+/* The AVX registers, in the order of their numbers. */
+static const char *const x64_names_ymm[16] = {
+	"ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5", "ymm6", "ymm7",
+	"ymm8", "ymm9", "ymm10", "ymm11", "ymm12", "ymm13", "ymm14", "ymm15"
+};
+
 /* The MMX registers. */
 static const char *const x64_names_mmx[8] = {
 	"mm0", "mm1", "mm2", "mm3", "mm4", "mm5", "mm6", "mm7"
@@ -187,6 +194,7 @@ static const unsigned char x64_segment_prefixes[6] = {
 
 static int x64_classify_prefix(unsigned char byte, int *segment);
 static int x64_fetch(struct x64_instruction *instruction, size_t count, uint64_t *value);
+static int x64_read_vex(struct x64_instruction *instruction, unsigned char *opcode);
 static int x64_row_fits(const struct x64_instruction *instruction, const struct dis_x86_64_opcode *row, int mod);
 static const struct dis_x86_64_opcode *x64_find_row(const struct x64_instruction *instruction, const struct dis_x86_64_opcode *table, size_t count, unsigned char opcode, int mod);
 static int x64_resolve_group(struct x64_instruction *instruction, struct dis_x86_64_opcode *row, unsigned char opcode);
@@ -306,6 +314,7 @@ x64_start(
 	instruction->segment = X64_NO_SEGMENT;
 	instruction->has_rex = 0;
 	instruction->rex = 0;
+	instruction->vex_long = 0;
 	instruction->operand_size = 4;
 	instruction->opcode_register = 0;
 	instruction->modrm = -1;
@@ -443,6 +452,14 @@ x64_read_instruction(
 
 			byte = (unsigned char)value;
 		}
+	} else if ((byte == 0xC4 || byte == 0xC5) && !instruction->has_rex) {
+		/* A VEX prefix stands for the REX bits, the mandatory prefix and the 0F byte, and its instructions have a table of their own. */
+		table = dis_x86_64_vex;
+		table_count = dis_x86_64_vex_count;
+
+		status = x64_read_vex(instruction, &byte);
+		if (status != 0)
+			return -1;
 	}
 
 	/* Finds the row of the opcode; whether the operand is memory is not yet known. */
@@ -781,6 +798,78 @@ x64_fetch(
 	*value = result;
 
 	/* Succeeded: the number is read. */
+	return 0;
+}
+
+/*
+ * Reads the rest of a VEX prefix, whose first byte (C4 or C5) is in opcode, and the
+ * opcode byte after it, which replaces the first byte.
+ *
+ * The prefix is remembered as the REX bits and the mandatory prefix it stands for.
+ * Returns 0, or -1 when the bytes end first, when a prefix that may not stand before
+ * VEX is present, or for the instructions that no row describes: those of the 0F 38
+ * and 0F 3A maps and those with a register in the vvvv field.
+ *
+ * Values referenced: [SDM2] Section 2.3.5 (The VEX Prefix), Figure 2-9 and Table 2-9.
+ */
+static int
+x64_read_vex(
+	struct x64_instruction *instruction,
+	unsigned char *opcode)
+{
+	uint64_t value;
+	unsigned last;
+	unsigned pp;
+	int status;
+
+	/* The processor refuses LOCK, 66, F2 and F3 before a VEX prefix. */
+	if (instruction->lock || instruction->repeat != 0 || instruction->operand_prefix)
+		return -1;
+
+	/* The byte after the first holds the inverted R; in the three-byte form also X, B and the map (1 is 0F). */
+	status = x64_fetch(instruction, 1, &value);
+	if (status != 0)
+		return -1;
+
+	last = (unsigned)value;
+	instruction->rex = (~last >> 5) & 4;
+	if (*opcode == 0xC4) {
+		if ((last & 0x1F) != 1)
+			return -1;
+
+		instruction->rex = (~last >> 5) & 7;
+
+		/* The last byte of the three-byte form begins with W, which is not inverted. */
+		status = x64_fetch(instruction, 1, &value);
+		if (status != 0)
+			return -1;
+
+		last = (unsigned)value;
+		instruction->rex |= (last >> 4) & 8;
+	}
+
+	/* The vvvv field is all ones when the instruction has no register there. */
+	if ((last & 0x78) != 0x78)
+		return -1;
+
+	/* The L bit is the length of the vectors, and pp the mandatory prefix. */
+	instruction->vex_long = (int)((last >> 2) & 1);
+	pp = last & 3;
+	if (pp == 1)
+		instruction->operand_prefix = 1;
+	else if (pp == 2)
+		instruction->repeat = 0xF3;
+	else if (pp == 3)
+		instruction->repeat = 0xF2;
+
+	/* Reads the opcode. */
+	status = x64_fetch(instruction, 1, &value);
+	if (status != 0)
+		return -1;
+
+	*opcode = (unsigned char)value;
+
+	/* Succeeded: the prefix and the opcode are read. */
 	return 0;
 }
 
@@ -1695,6 +1784,29 @@ x64_write_vector_operand(
 		} else {
 			x64_text_register(text, x64_names_mmx[instruction->rm]);
 		}
+
+		return 1;
+	}
+
+	/* The registers of the VEX instructions, as long as the L bit says. */
+	if (kind == DIS_X64_OP_Vy || kind == DIS_X64_OP_Wy) {
+		if (kind == DIS_X64_OP_Wy && instruction->memory) {
+			x64_write_memory(instruction, text);
+			return 1;
+		}
+
+		if (kind == DIS_X64_OP_Vy) {
+			number = instruction->reg | (((int)instruction->rex & 4) << 1);
+			instruction->used_rex |= 4;
+		} else {
+			number = instruction->rm | (((int)instruction->rex & 1) << 3);
+			instruction->used_rex |= 1;
+		}
+
+		if (instruction->vex_long)
+			x64_text_register(text, x64_names_ymm[number]);
+		else
+			x64_text_register(text, x64_names_xmm[number]);
 
 		return 1;
 	}
