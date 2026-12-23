@@ -36,8 +36,13 @@
 #define WATCH_THUMB_WIDTH	120
 #define WATCH_THUMB_HEIGHT	60
 
-/* A change of fewer pixels does not end the stillness (a clock, a caret). */
-#define WATCH_STILL_PIXELS	400
+/*
+ * The least change that ends the stillness, in pixels: of places (an icon
+ * that came), and of what is drawn in the same places (not a clock that
+ * counts or a caret).
+ */
+#define WATCH_STILL_LAYOUT	400
+#define WATCH_STILL_CONTENT	2048
 
 /* The least time between two looks at the page's elements, in microseconds. */
 #define WATCH_LOOK_US		200000
@@ -289,7 +294,7 @@ view_watch_commit(
 		return;
 
 	/* The stillness ends at a change that is large enough, once the page shows some text. */
-	if (count.text != 0U && (layout >= WATCH_STILL_PIXELS || content >= WATCH_STILL_PIXELS))
+	if (count.text != 0U && (layout >= WATCH_STILL_LAYOUT || content >= WATCH_STILL_CONTENT))
 		portable_atomic_store(&watch->changed_us, ended, PORTABLE_RELAXED);
 
 	/* The line, and the frame whose present is to be told. */

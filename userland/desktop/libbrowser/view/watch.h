@@ -26,7 +26,7 @@
  *                                      for a picture, have no source, or failed;
  *                                      and how many of the elements left out are in the viewport
  *   media at= n= time= ready= paused= width= height= player= ad=
- *                                      a video or a sound goes on
+ *                                      a video goes on, from its place in the page's table
  *   frame at= layer= way=             a picture of a video was handed on: to its layer (way=layer) or to the window's
  *                                      drawing (way=window), of every video that plays (view/presenter.c)
  *   idle from= to=                     the script thread waited, with nothing to do

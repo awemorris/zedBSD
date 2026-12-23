@@ -321,12 +321,16 @@ watch_media(
 	struct page_watch_media *told;
 	size_t index;
 
-	/* Each media of the page that plays something. */
+	/* Each video of the page that has something to play. */
 	watch_words("BROWSER_WATCH_AD", advertisement);
 	watch_words("BROWSER_WATCH_OUT", out);
 	for (index = 0; index < page->media.count && seen->media_count < PAGE_WATCH_MEDIA_MAX; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
 		if (media->element == NULL || media->engine == NULL)
+			continue;
+
+		/* A sound is not told (a page keeps some ready that it may never play). */
+		if (media->element->tag != DOM_TAG_VIDEO)
 			continue;
 		told = &seen->media[seen->media_count];
 		seen->media_count++;
