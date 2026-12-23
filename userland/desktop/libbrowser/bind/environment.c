@@ -7407,7 +7407,7 @@ environment_intersection_schedule(
 	task.sequence = window->next_sequence;
 	task.callback = vm_value_cell(window->intersection_notify);
 	task.arguments = VM_VALUE_UNDEFINED;
-	status = wb_vector_push(&window->timers, &task);
+	status = bind_timer_push(window, &task);
 	if (status != 0)
 		return status;
 	window->next_sequence++;
@@ -8446,7 +8446,7 @@ environment_performance_schedule(
 	task.arguments = VM_VALUE_UNDEFINED;
 
 	/* The ordinary timer tracer and retirement path retain and cancel the actual callback. */
-	status = wb_vector_push(&window->timers, &task);
+	status = bind_timer_push(window, &task);
 	if (status != 0)
 		return status;
 
