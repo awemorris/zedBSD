@@ -25,9 +25,10 @@
  *   gN        what get() returns, looked up in the Nth object opened, from 0
  *   cN        closes it
  *
- * The destructors run at the end, as at the end of a process.  An object's letter is the character after "lib" in its file name.  The
- * objects themselves write a letter to descriptor 3 when their constructor
- * runs and another when their destructor does.
+ * The destructors run at the end, as at the end of a process.  An object's
+ * letter is the character after "lib" in its file name.  The objects themselves
+ * write a letter to descriptor 3 when their constructor runs and another when
+ * their destructor does.
  *
  * The loader's source is included and its system calls are carried out by the
  * host's kernel.  The loader makes its own control block the thread's, so

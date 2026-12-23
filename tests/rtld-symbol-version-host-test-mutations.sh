@@ -5,8 +5,9 @@
 #   sh tests/rtld-symbol-version-host-test-mutations.sh [WORKDIR]
 #
 # Each mutation changes one thing in a copy of src/rtld/rtld.c; one of the two
-# tests must FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a last line with the
-# count; exits 1 if any mutation survived, did not apply or did not build.
+# tests must FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a last line
+# with the count; exits 1 if any mutation survived, did not apply or did not
+# build.
 # WORKDIR must not hold an earlier run; nothing is removed.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u

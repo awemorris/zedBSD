@@ -11,9 +11,9 @@
 # (default: "ld.lld ld") and with each of the two kinds of hash table.
 #
 # On an x86_64 Linux host the same files are also run under the host's loader,
-# which must give the same number.  Needs clang, the linkers and /usr/bin/python3; nothing is
-# removed.  Without a WORKDIR a new directory is made under build/tmp, and its
-# path is printed.
+# which must give the same number.  Needs clang, the linkers and
+# /usr/bin/python3; nothing is removed.  Without a WORKDIR a new directory is
+# made under build/tmp, and its path is printed.
 #
 # ZLD, when it names the tree's own linker built for the host, links the
 # libraries whose versions come from a script alone with it as well.
