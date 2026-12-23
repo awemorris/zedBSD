@@ -13,6 +13,7 @@
  */
 
 #include "bind/internal.h"
+#include "bind/webauthn-core.h"
 #include "html/html.h"
 #include "css/css.h"
 #include "net/net.h"
@@ -339,6 +340,37 @@ static void window_release(void *context);
 static void window_unlist(struct bind_window *window);
 
 /*
+ * Tells whether a frame's document may be in a secure context for its own part (its parent's is another): its origin's
+ * URL is trustworthy, or, for one a sandbox gave an opaque origin, the URL it was read from (an about: one is its parent's).
+ */
+static int
+window_frame_trustworthy(
+	const struct bind_window *window)
+{
+	struct wb_buffer text;
+	struct net_url url;
+	int trustworthy;
+	int error;
+
+	if (window->origin.kind == BIND_ORIGIN_FILE || window->document->resource_url == NULL)
+		return 1;
+	wb_buffer_init(&text);
+	memset(&url, 0, sizeof(url));
+	if (window->origin.kind == BIND_ORIGIN_TUPLE)
+		error = wb_buffer_append_string(&text, window->origin.text);
+	else
+		error = vm_string_to_utf8(window->document->resource_url, &text);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
+
+	/* What cannot be read is not trusted. */
+	trustworthy = error == 0 && (strcmp(url.scheme, "about") == 0 || webauthn_secure_context(url.scheme, url.host != NULL ? url.host : ""));
+	net_url_release(&url);
+	wb_buffer_release(&text);
+	return trustworthy;
+}
+
+/*
  * Makes a realm's global object the window of a document: the interfaces,
  * the window's properties, the console and the timers.
  *
@@ -436,8 +468,8 @@ bind_window_create(
 		return error;
 	}
 
-	/* A frame's document is not in a secure context when its parent's is not. */
-	if (host->frame != NULL && parent != NULL && parent->insecure) {
+	/* A frame's document is not in a secure context when its parent's is not, or its own origin is not trustworthy. */
+	if (host->frame != NULL && parent != NULL && (parent->insecure || !window_frame_trustworthy(made))) {
 		error = bind_window_set_insecure(made);
 		if (error != 0) {
 			bind_window_destroy(made);

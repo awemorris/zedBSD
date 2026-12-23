@@ -4300,14 +4300,9 @@ static const char prelude_source_15[] =
 	"    if (s === undefined || s.kind !== 'Navigator') throw new SAFE_TYPE_ERROR('Illegal invocation');\n"
 	"    return s;\n"
 	"  }\n"
-	"  // A secure context: https, a file, or a host that is the machine itself (localhost, 127.x.x.x, ::1).\n"
+	"  // Whether the document is in a secure context, which its window keeps (its own origin's and those of the documents that embed it).\n"
 	"  // The page's address is not known when this runs (the window starts at about:blank), so it is asked at each use.\n"
-	"  function secureContext() {\n"
-	"    var host = STRING_TO_LOWER_CASE(SAFE_STRING(location.hostname || ''));\n"
-	"    if (location.protocol === 'https:' || location.protocol === 'file:') return true;\n"
-	"    if (location.protocol !== 'http:') return false;\n"
-	"    return host === 'localhost' || REGEXP_TEST(/\\.localhost$/, host) || REGEXP_TEST(/^127\\.\\d+\\.\\d+\\.\\d+$/, host) || host === '[::1]';\n"
-	"  }\n"
+	"  function secureContext() { return native.secureContext(); }\n"
 	"  if (!('isSecureContext' in g)) {\n"
 	"    OBJECT_DEFINE_PROPERTY(g, 'isSecureContext', {\n"
 	"      get: function isSecureContext() { return secureContext(); },\n"
@@ -4433,14 +4428,14 @@ static const char prelude_source_15[] =
 	"          var i = index(k);\n"
 	"          if (i >= 0 ? i < s.length : (i = named(k)) >= 0) return s.item(i);\n"
 	"          return REFLECT_GET(t, k, r);\n"
-	"        },\n";
-static const char prelude_source_16[] =
+	"        },\n"
 	"        has: function (t, k) {\n"
 	"          var i = index(k);\n"
 	"          return (i >= 0 ? i < s.length : named(k) >= 0) || REFLECT_HAS(t, k);\n"
 	"        },\n"
 	"        getOwnPropertyDescriptor: function (t, k) {\n"
-	"          var i = index(k);\n"
+	"          var i = index(k);\n";
+static const char prelude_source_16[] =
 	"          if (i >= 0 && i < s.length) return { __proto__: null, value: s.item(i), writable: false, enumerable: true, configurable: true };\n"
 	"          if (i < 0 && (i = named(k)) >= 0) return { __proto__: null, value: s.item(i), writable: false, enumerable: false, configurable: true };\n"
 	"          return REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(t, k);\n"
@@ -4673,10 +4668,10 @@ static const char prelude_source_16[] =
 	"      if (d && typeof d.get === 'function') timeOriginGetter = UNCURRY(d.get);\n"
 	"    }\n"
 	"    function origin() { return timeOriginGetter !== null && performanceObject ? timeOriginGetter(performanceObject) : 0; }\n"
-	"    function now() { return PERFORMANCE_NOW !== null && performanceObject ? REFLECT_APPLY(PERFORMANCE_NOW, performanceObject, []) : 0; }\n";
-static const char prelude_source_17[] =
+	"    function now() { return PERFORMANCE_NOW !== null && performanceObject ? REFLECT_APPLY(PERFORMANCE_NOW, performanceObject, []) : 0; }\n"
 	"    EVENT_TARGET_ADD(g, 'DOMContentLoaded', function () { if (parsed === 0) parsed = now(); }, true);\n"
-	"    EVENT_TARGET_ADD(g, 'load', function () { if (loaded === 0) loaded = now(); }, true);\n"
+	"    EVENT_TARGET_ADD(g, 'load', function () { if (loaded === 0) loaded = now(); }, true);\n";
+static const char prelude_source_17[] =
 	"    function seconds(ms) { return ms === 0 ? 0 : MATH_ROUND(origin() + ms) / 1000; }\n"
 	"    // Chrome's functions have no names (each is taken from an array, so that it gets none).\n"
 	"    var loadTimes = [function () {\n"
@@ -4969,10 +4964,10 @@ static const char prelude_source_17[] =
 	"    // image's usemap names), and param, embed, img and frame.\n"
 	"    ['HTMLDetailsElement', 'HTMLMapElement', 'HTMLParamElement', 'HTMLEmbedElement', 'HTMLImageElement', 'HTMLFrameElement'].forEach(function (name) {\n"
 	"      var P = g[name] && g[name].prototype;\n"
-	"      if (!P || 'name' in P) return;\n";
-static const char prelude_source_18[] =
+	"      if (!P || 'name' in P) return;\n"
 	"      OBJECT_DEFINE_PROPERTY(P, 'name', {\n"
-	"        get: function () { var v = this.getAttribute('name'); return v === null ? '' : v; },\n"
+	"        get: function () { var v = this.getAttribute('name'); return v === null ? '' : v; },\n";
+static const char prelude_source_18[] =
 	"        set: function (v) { this.setAttribute('name', String(v)); },\n"
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
@@ -5206,10 +5201,10 @@ static const char prelude_source_18[] =
 	"    }\n"
 	"    function inDatalist(el) { return el.closest('datalist') !== null; }\n"
 	"    function inputType(el) { return local(el) === 'input' ? el.type : ''; }\n"
-	"    // Whether an element is a candidate for constraint validation.\n";
-static const char prelude_source_19[] =
+	"    // Whether an element is a candidate for constraint validation.\n"
 	"    function candidate(el) {\n"
-	"      var name = local(el), type;\n"
+	"      var name = local(el), type;\n";
+static const char prelude_source_19[] =
 	"      if (name === 'fieldset' || name === 'output' || name === 'object') return false;\n"
 	"      if (native.controlDisabled(el) || inDatalist(el)) return false;\n"
 	"      if (name === 'input') {\n"
@@ -5497,9 +5492,9 @@ static const char prelude_source_19[] =
 	"    enumerated('fetchPriority', 'fetchpriority', ['high', 'low', 'auto'], 'auto', 'auto');\n"
 	"    accessor('crossOrigin', function () {\n"
 	"      var v = this.getAttribute('crossorigin');\n"
-	"      if (v === null) return null;\n";
+	"      if (v === null) return null;\n"
+	"      return lower(v) === 'use-credentials' ? 'use-credentials' : 'anonymous';\n";
 static const char prelude_source_20[] =
-	"      return lower(v) === 'use-credentials' ? 'use-credentials' : 'anonymous';\n"
 	"    }, function (v) { if (v === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', v); });\n"
 	"    // Classic scripts and modules run when a script is inserted by a script.\n"
 	"    if (!('supports' in C)) OBJECT_DEFINE_PROPERTY(C, 'supports', {\n"
