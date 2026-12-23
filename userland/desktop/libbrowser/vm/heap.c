@@ -208,6 +208,7 @@ static int heap_verify_skips(const struct vm_heap *heap, const struct vm_cell *c
 static void heap_verify_target(struct vm_heap *heap, const struct vm_cell *target, int allocated);
 static void heap_clean_cards(struct vm_heap *heap);
 static void heap_mark_cell(struct vm_heap *heap, struct vm_cell *cell, unsigned reach);
+static __inline void heap_queue_cell(struct vm_heap *heap, struct vm_cell *cell);
 static struct vm_cell *heap_fix_cell(struct vm_heap *heap, struct vm_cell *cell);
 static void heap_move_marked(struct vm_heap *heap);
 static int heap_movable(const struct vm_heap *heap, const struct vm_cell *cell);
@@ -772,6 +773,9 @@ vm_heap_collect(
 	if (moving)
 		heap->head.gc_phase = VM_GC_PHASE_MARK;
 
+	/* Without young cells, moves and checks a mark has only the old cells' bits to set. */
+	heap->mark_plain = !moving && heap->pool_count == 0U && heap->verify == VM_GC_VERIFY_OFF;
+
 	/* Marks from the roots, the tracers and the stack, and follows the cells marked. */
 	heap_mark_roots(heap);
 	heap_scan_stack(heap);
@@ -779,6 +783,7 @@ vm_heap_collect(
 
 	/* Marks what the weak cells keep for their marked keys, and drops what the dead keys held. */
 	heap_settle_weak(heap);
+	heap->mark_plain = 0;
 
 	/* The test of moving: each cell that may move moves, the slots are fixed, and the old places are poisoned. */
 	if (moving) {
@@ -847,6 +852,25 @@ vm_heap_mark_reached(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
+	struct vm_block *block;
+	uint32_t index;
+	int marked;
+
+	/* The common collection: the mark of a cell of an old block, which is traced once. */
+	if (heap->mark_plain) {
+		block = heap_block_of(heap, (uintptr_t)cell);
+		if (block != NULL) {
+			index = vm_block_cell_index(block, (uint32_t)((unsigned char *)cell - (unsigned char *)block - block->first_offset));
+			marked = heap_bit(block->marked, index);
+			if (marked)
+				return;
+			heap_set_bit(block->marked, index);
+			block->live++;
+			heap_queue_cell(heap, cell);
+			return;
+		}
+	}
+
 	/* While the slots are fixed, a cell given by value was pinned and stays where it is (one that moved was missed by the marks). */
 	if (heap->head.gc_phase == VM_GC_PHASE_FIX) {
 		if (heap_fix_cell(heap, cell) != cell)
@@ -872,8 +896,6 @@ heap_mark_cell(
 {
 	struct vm_block *block;
 	struct vm_large *large;
-	struct vm_cell **items;
-	size_t capacity;
 	uint32_t index;
 	int marked;
 
@@ -909,7 +931,8 @@ heap_mark_cell(
 		heap_set_bit(block->marked, index);
 		block->live++;
 		heap->live_by_age[block->ages[index]] += block->cell_size;
-		goto queue;
+		heap_queue_cell(heap, cell);
+		return;
 	}
 
 	/* Finds the cell's mark and stops when it is already set (a collection that moves cells pins it first). */
@@ -963,7 +986,19 @@ heap_mark_cell(
 		large->marked = 1;
 	}
 
-queue:
+	/* Its references are followed later. */
+	heap_queue_cell(heap, cell);
+}
+
+/* Queues a cell that was just marked for tracing. */
+static __inline void
+heap_queue_cell(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct vm_cell **items;
+	size_t capacity;
+
 	/* A string without a buffer refers to no cell, so there is nothing to trace. */
 	if (cell->type == &vm_string_type && (((const struct vm_string *)cell)->flags & VM_STRING_BUFFERED) == 0)
 		return;

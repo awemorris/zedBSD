@@ -402,6 +402,9 @@ struct vm_heap {
 	int64_t young_retry;
 	int64_t young_wait;
 
+	/* Whether the running collection marks old cells only, neither moving nor checking (vm_heap_mark_reached's short way). */
+	int mark_plain;
+
 	/*
 	 * The running minor collection: whether one runs, whether the slots it
 	 * just marked or fixed refer to a young cell (a card stays dirty then), whether a
