@@ -1007,7 +1007,8 @@ sk_newcomer(
 
 /*
  * Stops the keys' commands and waits for each to end, so an answer that
- * crossed the stop can still be read: SK_GO, or an outcome.
+ * crossed the stop can still be read: SK_GO, or an outcome.  A key that left
+ * is dropped from keys (NULL), since its slot may take another key.
  */
 static int
 sk_settle(
@@ -1029,15 +1030,19 @@ sk_settle(
 			sk_key_stop(keys[index]);
 	}
 
-	/* Until each ended; a key that left is not waited for. */
+	/* Until each ended; a key that left is dropped, so another one in its slot is never read as it. */
 	seen = 0U;
 	for (;;) {
 		waiting = 0;
 		for (index = 0U;
 		     index < count;
 		     index++) {
-			if (keys[index] == NULL || keys[index]->leaving)
+			if (keys[index] == NULL)
 				continue;
+			if (keys[index]->leaving) {
+				keys[index] = NULL;
+				continue;
+			}
 			done = sk_key_done(keys[index]);
 			if (!done)
 				waiting = 1;
@@ -1382,6 +1387,7 @@ sk_await(
 	int touching)
 {
 	struct kl_backend_security_key_event before;
+	struct sk_key *settled;
 	unsigned seen;
 	int told_busy;
 	int shown_busy;
@@ -1429,12 +1435,13 @@ sk_await(
 		if (touching && !shown_busy) {
 			newcomer = sk_newcomer(operation, key->maybe);
 			if (newcomer) {
-				outcome = sk_settle(operation, &key, 1U);
+				settled = key;
+				outcome = sk_settle(operation, &settled, 1U);
 				if (outcome != SK_GO)
 					return outcome;
 
 				/* A touch that crossed the stop is taken. */
-				if (!key->leaving && key->error == 0)
+				if (settled != NULL && settled->error == 0)
 					return SK_GO;
 				return SK_RESTART;
 			}
