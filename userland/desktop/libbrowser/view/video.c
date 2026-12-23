@@ -106,7 +106,10 @@ struct video_layer {
 /*
  * One layer's pictures in the CPU's memory: its number, the newest picture
  * posted and not taken, how many were posted and the video's own size in
- * the newest, whether the page ended the layer (these are guarded by the
+ * the newest, whether the page ended the layer, whether a picture the GPU
+ * holds was posted to the layer after the newest (passed) and whether one
+ * such was shown, so that the newest is older than what was on the screen
+ * and is not drawn any more (outdated; these are guarded by the
  * lock); and the drawing thread's own: the picture it took (written under
  * the lock, which the page's thread reads to borrow it), which posting that
  * was, the scaler and the bitmap it scaled the picture into, and which
@@ -119,6 +122,8 @@ struct video_cpu {
 	int width;
 	int height;
 	int retired;
+	int passed;
+	int outdated;
 	struct media_frame *frame;
 	uint64_t taken;
 	struct media_scaler *scaler;
@@ -200,7 +205,7 @@ static void video_remove(struct view_video *video, struct video_layer *layer, st
 static void video_discard(struct video_garbage *garbage, struct browser_video_picture *picture);
 static void video_empty(struct video_garbage *garbage);
 static void video_call_wake(struct view_video *video);
-static void video_set_last(struct video_layer *layer, struct browser_video_picture *picture, struct video_garbage *garbage);
+static void video_set_last(struct view_video *video, struct video_layer *layer, struct browser_video_picture *picture, struct video_garbage *garbage);
 static struct video_source *video_source_find(struct view_video *video, struct media_engine *engine);
 static struct video_cpu *video_cpu_find(struct view_video *video, uint32_t id);
 static void video_cpu_release(struct video_cpu *cpu);
@@ -408,6 +413,7 @@ view_video_post(
 {
 	struct video_garbage garbage;
 	struct video_layer *found;
+	struct video_cpu *cpu;
 
 	/* The layer, made at its first picture. */
 	garbage.count = 0;
@@ -428,6 +434,11 @@ view_video_post(
 		}
 		found->pending = picture;
 		portable_atomic_fetch_add(&video->counts.posted, 1, PORTABLE_RELAXED);
+
+		/* It comes after the newest picture in the CPU's memory. */
+		cpu = video_cpu_find(video, layer);
+		if (cpu != NULL)
+			cpu->passed = 1;
 	}
 
 	wb_mutex_unlock(&video->lock);
@@ -638,6 +649,8 @@ view_video_cpu_post(
 		replaced = cpu->pending;
 		cpu->pending = frame;
 		cpu->posted++;
+		cpu->passed = 0;
+		cpu->outdated = 0;
 		cpu->width = width;
 		cpu->height = height;
 		redraw = video->redraw;
@@ -751,7 +764,9 @@ view_video_set_redraw(
  * it through the drawing's state): the newest picture posted is taken,
  * and scaled into the layer's bitmap when it or the size is not the one the
  * bitmap shows (a bitmap with a serial of its own, so that the GPU takes it
- * anew).  NULL when the layer has none, it ended, or the scaling failed.
+ * anew).  NULL when the layer has none, it ended, the scaling failed, or
+ * the layer has shown a later picture the GPU holds: a drawing without a
+ * hole for the layer does not go back to the one before it.
  */
 const struct img_bitmap *
 view_video_cpu_picture(
@@ -771,7 +786,7 @@ view_video_cpu_picture(
 	wb_mutex_lock(&video->lock);
 
 	cpu = video_cpu_find(video, layer);
-	if (cpu == NULL || cpu->retired) {
+	if (cpu == NULL || cpu->retired || cpu->outdated) {
 		wb_mutex_unlock(&video->lock);
 		return NULL;
 	}
@@ -1432,7 +1447,7 @@ browser_view_video_layers(
 		if (layer->pending != NULL) {
 			out->picture = layer->pending;
 			layer->pending = NULL;
-			video_set_last(layer, out->picture, &garbage);
+			video_set_last(video, layer, out->picture, &garbage);
 		} else if (!layer->placed && layer->last != NULL) {
 			browser_video_picture_retain(layer->last);
 			out->picture = layer->last;
@@ -1535,7 +1550,7 @@ browser_view_video_next(
 			out->src_height = layer->src_height;
 			out->picture = layer->pending;
 			layer->pending = NULL;
-			video_set_last(layer, out->picture, &garbage);
+			video_set_last(video, layer, out->picture, &garbage);
 			result = 1;
 			continue;
 		}
@@ -1736,14 +1751,22 @@ video_call_wake(
 /* Makes a picture the layer's last one (it holds a reference of its own); the one before goes to the garbage. */
 static void
 video_set_last(
+	struct view_video *video,
 	struct video_layer *layer,
 	struct browser_video_picture *picture,
 	struct video_garbage *garbage)
 {
+	struct video_cpu *cpu;
+
 	/* The picture's reference that was the layer's pending one goes to the caller; the layer takes one of its own. */
 	browser_video_picture_retain(picture);
 	video_discard(garbage, layer->last);
 	layer->last = picture;
+
+	/* A picture in the CPU's memory from before it is not drawn again. */
+	cpu = video_cpu_find(video, layer->id);
+	if (cpu != NULL && cpu->passed)
+		cpu->outdated = 1;
 }
 
 /* Finds an engine's entry of the presenter's table (NULL when there is none); the board's lock is held. */
