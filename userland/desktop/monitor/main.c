@@ -85,6 +85,7 @@ static int main_option(struct sm_app *app, const char *argument);
 static int main_open(struct sm_app *app);
 static void main_close(struct sm_app *app);
 static void main_titlebar(struct sm_app *app);
+static void main_appearance_changed(void *data, unsigned appearance);
 static void main_control_activated(void *data, struct kl_titlebar *titlebar, uint32_t id, uint32_t detail, struct wl_seat *seat, uint32_t serial);
 static void main_frame_done(void *data, struct wl_callback *callback, uint32_t time);
 static uint64_t main_now(const struct sm_app *app);
@@ -389,6 +390,11 @@ main_open(
 	app->height = height;
 	main_titlebar(app);
 
+	/* The desktop's appearance, which the grounds follow (draw.h); a compositor without it leaves the monitor's own. */
+	error = kl_appearance_open(app->display, main_appearance_changed, app, &app->appearance);
+	if (error != 0)
+		app->appearance = NULL;
+
 	/* The gestures of the window's fingers. */
 	error = sm_interact_open(app);
 	if (error != 0)
@@ -486,6 +492,8 @@ main_close(
 	sm_interact_close(app);
 	if (app->frame_callback != NULL)
 		wl_callback_destroy(app->frame_callback);
+	kl_appearance_close(app->appearance);
+	app->appearance = NULL;
 	if (app->titlebar != NULL)
 		kl_titlebar_destroy(app->titlebar);
 	kl_text_close(&app->sans);
@@ -493,6 +501,20 @@ main_close(
 	if (app->window != NULL)
 		kl_window_close(app->window);
 	app->window = NULL;
+}
+
+/* Takes the desktop's new look: the next frame is drawn in the theme's colours of now. */
+static void
+main_appearance_changed(
+	void *data,
+	unsigned appearance)
+{
+	struct sm_app *app;
+
+	/* A frame, whatever the animation's rate is. */
+	(void)appearance;
+	app = data;
+	app->dirty = 1;
 }
 
 /* Gives the window its titlebar: the time ranges as a segmented group of controls (design.md section 2.1). */

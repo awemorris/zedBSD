@@ -4242,7 +4242,7 @@ if (shown == KL_APPEARANCE_DARK)
 	appearance = kl_tr("Dark");
 ```
 
-`kl_theme_choose(light, dark)` picks one of two colours of the program's own by the appearance.
+`kl_theme_choose(light, dark)` picks one of two colours of the program's own by the appearance. `kl_theme_follow(light, dark)` picks in the same way, and moves the colour with the desktop's ground: use it for a ground of the program's own, such as a panel or a button beside the theme's, and `kl_theme_choose` for a colour with a meaning, such as a warning's red.
 
 ### Glass
 

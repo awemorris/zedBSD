@@ -61,9 +61,9 @@
 
 /*
  * The colors of the interface (spec §38: quiet, color only for the
- * selection), in two sets: the light appearance's and the dark one's
- * (ws089-p017, palette.c).  fm_palette is the set of the appearance the
- * compositor told last, and every colour is read through it.
+ * selection): libkeiland's theme of the appearance the compositor told last,
+ * with a few of Files' own (palette.c).  Every colour is read through
+ * fm_palette.
  */
 struct fm_palette {
 	/* The window's ground, at the top and at the bottom (a gradient). */
@@ -110,11 +110,10 @@ struct fm_palette {
 	kl_color accent_text;
 };
 
-/* The set in use, and the choice of the appearance's (KL_APPEARANCE_*; palette.c). */
+/* The set in use, made the theme's of now, or that with an accent's colours (palette.c). */
 extern const struct fm_palette *fm_palette;
-void fm_palette_set(unsigned appearance);
-void fm_palette_take(unsigned appearance, const struct kl_accent *values);
-const struct fm_palette *fm_palette_of(unsigned appearance);
+void fm_palette_set(void);
+void fm_palette_take(const struct kl_accent *values);
 
 #define FM_COLOR_BACKGROUND_TOP	(fm_palette->background_top)
 #define FM_COLOR_BACKGROUND_BOTTOM	(fm_palette->background_bottom)

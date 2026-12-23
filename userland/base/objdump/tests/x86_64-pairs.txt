@@ -451,6 +451,8 @@ E0 FE	loopne 0x1000	LOOPNE = E0 cb
 E1 FE	loope 0x1000	LOOPE = E1 cb
 E2 FE	loop 0x1000	LOOP = E2 cb
 E3 02	jrcxz 0x1004	JRCXZ = E3 cb: 0x1002 + 2
+67 E3 02	jecxz 0x1005	JECXZ = 67 E3 cb: 0x1003 + 2
+67 E2 FD	-	67 would make the counter of LOOP 32 bits, which the text could not show
 # --- pop group 8F, xchg, nop, sign extensions, flag moves ---
 8F C0	popq %rax	POP r/m64 = 8F /0: ModRM 11 000 000
 8F 00	popq (%rax)	8F /0 memory
@@ -573,8 +575,14 @@ FF 30	pushq (%rax)	FF /6: PUSH r/m64, ModRM 00 110 000
 FF F0	pushq %rax	FF /6 register: ModRM 11 110 000
 66 FF 30	pushw (%rax)	66 FF /6: PUSH r/m16
 41 FF F4	pushq %r12	REX.B FF /6: rm=r12
-FF 18	-	FF /3 (far call) is not decoded
-FF 28	-	FF /5 (far jmp) is not decoded
+FF 18	lcalll *(%rax)	FF /3: CALL m16:32, ModRM 00 011 000
+66 FF 18	lcallw *(%rax)	66 FF /3: CALL m16:16
+48 FF 5C 24 08	lcallq *0x8(%rsp)	REX.W FF /3: CALL m16:64; ModRM 01 011 100, SIB 24, disp8 08
+FF 28	ljmpl *(%rax)	FF /5: JMP m16:32, ModRM 00 101 000
+66 FF 28	ljmpw *(%rax)	66 FF /5: JMP m16:16
+49 FF 28	ljmpq *(%r8)	REX.W+B FF /5: JMP m16:64; rm=r8
+FF D8	-	FF /3 takes no register
+FF E8	-	FF /5 takes no register
 FF 38	-	FF /7 is not an instruction
 FE D0	-	FE /2 is not an instruction
 # --- the 0F map ---
@@ -659,7 +667,10 @@ F0 48 0F AB 07	lock btsq %rax, (%rdi)	LOCK REX.W 0F AB /r
 64 90	-	a segment override with no memory operand is left over
 67 90	-	an address-size prefix with no address is left over
 66 CC	-	an operand-size prefix on INT3 is left over
-F3 C3	-	a repeat prefix on RET is left over
+F3 C3	rep ret	F3 before RET = C3: the processor ignores it, and it is written for some branch predictors
+F3 66 C3	rep retw	F3 and 66 before RET = C3
+F3 C2 08 00	rep ret $0x8	F3 before RET imm16 = C2 iw
+F2 C3	-	an F2 prefix on RET is left over
 48 C3	-	REX.W on RET is left over
 48 66 89 C8	-	a prefix after REX voids the REX
 48 48 89 C3	-	two REX prefixes

@@ -101,18 +101,19 @@
  * the glass's white veil, its rim and its slate edge, the slate text in
  * three strengths, the accent the user chose (ws179-p002) as a mark and as
  * text and its pale tint, and the shadow's slate
- * (the same values as the File Manager's).  The veil, its rim and the
- * text have the dark appearance's colours too (ws089-p017).
+ * (the same values as the File Manager's).  The text is the theme's; the
+ * veil and its rim have the dark appearance's colours too, and move with the
+ * desktop's ground.
  */
-#define UI_WHITE		kl_theme_choose(0xffffffU, 0x2b303aU)
-#define UI_RIM			kl_theme_choose(0xffffffU, 0x434a56U)
+#define UI_WHITE		kl_theme_follow(0xffffffU, 0x2b303aU)
+#define UI_RIM			kl_theme_follow(0xffffffU, 0x434a56U)
 #define UI_GLASS_ALPHA		210U
 #define UI_RIM_ALPHA		235U
 #define UI_SLATE_EDGE		0x1f3a66U
 #define UI_EDGE_ALPHA		34U
-#define UI_TEXT			kl_theme_choose(0x1e2632U, 0xe9edf3U)
-#define UI_TEXT_SECONDARY	kl_theme_choose(0x6b7585U, 0xa9b2bfU)
-#define UI_TEXT_DISABLED	kl_theme_choose(0xa3abb8U, 0x747e8cU)
+#define UI_TEXT			(kl_theme_default()->text & 0xffffffU)
+#define UI_TEXT_SECONDARY	(kl_theme_choose(0x6b7585U, kl_theme_default()->text_secondary) & 0xffffffU)
+#define UI_TEXT_DISABLED	(kl_theme_default()->text_faint & 0xffffffU)
 #define UI_ACCENT		(kl_theme_default()->accent & 0xffffffU)
 #define UI_ACCENT_TEXT		(kl_theme_default()->accent_text & 0xffffffU)
 #define UI_ACCENT_TINT_ALPHA	52U

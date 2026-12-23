@@ -1969,8 +1969,8 @@ css_property_standard_name(
 }
 
 /*
- * Reads a CSS-wide keyword into a value (revert is told from unset by keyword 1, as css_parse_property tells it); 0 for any
- * other token.
+ * Reads a CSS-wide keyword into a value (revert is told from unset by keyword 1 and revert-layer by keyword 2, as
+ * css_parse_property tells them); 0 for any other token.
  */
 int
 css_wide_keyword(
@@ -1982,6 +1982,8 @@ css_wide_keyword(
 		return 0;
 	if (value->kind == CSS_VALUE_UNSET && css_ident_equal(token, "revert"))
 		value->keyword = 1;
+	if (value->kind == CSS_VALUE_UNSET && css_ident_equal(token, "revert-layer"))
+		value->keyword = 2;
 	return 1;
 }
 
@@ -2069,6 +2071,10 @@ css_parse_property(
 		/* revert is told from unset by a flag: it takes the user agent's value (the cascade looks it up). */
 		if (value.kind == CSS_VALUE_UNSET && css_ident_equal(&tokens[0], "revert"))
 			value.keyword = 1;
+
+		/* revert-layer is computed as unset, and told apart for what asks only whether the page gave a value. */
+		if (value.kind == CSS_VALUE_UNSET && css_ident_equal(&tokens[0], "revert-layer"))
+			value.keyword = 2;
 		values_wide_keyword(property, &value, out, out_count);
 		return 0;
 	}

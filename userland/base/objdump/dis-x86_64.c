@@ -496,6 +496,8 @@ x64_read_instruction(
 	/* A prefix that chose the row is part of the instruction. */
 	if ((row->flags & DIS_X64_NEED_66) != 0)
 		instruction->used_operand = 1;
+	if ((row->flags & DIS_X64_NEED_67) != 0)
+		instruction->used_address = 1;
 	if ((row->flags & DIS_X64_MMX_OR_XMM) != 0 && instruction->operand_prefix)
 		instruction->used_operand = 1;
 	if ((row->flags & DIS_X64_NEED_F2) != 0)
@@ -903,6 +905,8 @@ x64_row_fits(
 	if ((row->flags & DIS_X64_NEED_F2) != 0 && instruction->repeat != 0xF2)
 		return 0;
 	if ((row->flags & DIS_X64_NEED_66) != 0 && !instruction->operand_prefix)
+		return 0;
+	if ((row->flags & DIS_X64_NEED_67) != 0 && !instruction->address_prefix)
 		return 0;
 
 	/* The instructions that take no mandatory prefix are the ones that come without any. */
