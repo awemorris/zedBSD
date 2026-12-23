@@ -151,7 +151,7 @@ void lk_options_free(struct lk_options *options);
  * Reads one linker option at words[*index], with its argument word, and
  * advances *index past what it read.
  *
- * --start-group and --end-group append marker inputs.  A second -rpath is
+ * --start-group (-() and --end-group (-)) append marker inputs.  A second -rpath is
  * joined to the first with ':' in a new string that lk_options_free frees.
  * --version-script FILE is kept in version_script (a second one is
  * an error); --icf=none, --icf=safe and --icf=all are accepted and change

@@ -101,6 +101,10 @@ lk_options_parse_word(
 	int matched;
 	int status;
 	int differs;
+	int whole_start;
+	int whole_end;
+	int group_start;
+	int group_end;
 
 	/* The word under examination. */
 	position = *index;
@@ -191,8 +195,14 @@ lk_options_parse_word(
 	}
 
 	/* Switches that change nothing: unused sections are kept, no build id is made, and unresolved names in shared objects are allowed. */
-	if (strcmp(word, "--gc-sections") == 0 || strcmp(word, "--no-gc-sections") == 0 ||
-	    strcmp(word, "--build-id=none") == 0 || strcmp(word, "--allow-shlib-undefined") == 0) {
+	matched = is_option_name(word, "gc-sections");
+	if (matched == 0)
+		matched = is_option_name(word, "no-gc-sections");
+	if (matched == 0)
+		matched = is_option_name(word, "build-id=none");
+	if (matched == 0)
+		matched = is_option_name(word, "allow-shlib-undefined");
+	if (matched != 0) {
 		*index = position + 1;
 		return 0;
 	}
@@ -270,12 +280,12 @@ lk_options_parse_word(
 	}
 
 	/* The archives after the marker are read whole, or as needed again: the markers keep their place among the inputs. */
-	if (strcmp(word, "--whole-archive") == 0 || strcmp(word, "--no-whole-archive") == 0) {
+	whole_start = is_option_name(word, "whole-archive");
+	whole_end = is_option_name(word, "no-whole-archive");
+	if (whole_start != 0 || whole_end != 0) {
 		marker = zc_vec_push(inputs);
-		if (strcmp(word, "--whole-archive") == 0)
-			marker->whole_archive_start = 1;
-		else
-			marker->whole_archive_end = 1;
+		marker->whole_archive_start = whole_start;
+		marker->whole_archive_end = whole_end;
 		*index = position + 1;
 		return 0;
 	}
@@ -302,38 +312,60 @@ lk_options_parse_word(
 	}
 
 	/* Keeps every load from the GOT as it is. */
-	if (strcmp(word, "--no-relax") == 0) {
+	matched = is_option_name(word, "no-relax");
+	if (matched != 0) {
 		options->no_relax = 1;
 		*index = position + 1;
 		return 0;
 	}
 
 	/* Exports the executable's own symbols. */
-	if (strcmp(word, "--export-dynamic") == 0 || strcmp(word, "-export-dynamic") == 0 || strcmp(word, "-E") == 0) {
+	matched = is_option_name(word, "export-dynamic");
+	if (matched == 0) {
+		/* The short name of the same. */
+		differs = strcmp(word, "-E");
+		if (differs == 0)
+			matched = 1;
+	}
+	if (matched != 0) {
 		options->export_dynamic = 1;
 		*index = position + 1;
 		return 0;
 	}
 
 	/* A shared object's symbols bind to themselves. */
-	if (strcmp(word, "-Bsymbolic-functions") == 0) {
+	matched = is_option_name(word, "Bsymbolic-functions");
+	if (matched != 0) {
 		options->symbolic_functions = 1;
 		*index = position + 1;
 		return 0;
 	}
-	if (strcmp(word, "-Bsymbolic") == 0) {
+	matched = is_option_name(word, "Bsymbolic");
+	if (matched != 0) {
 		options->symbolic = 1;
 		*index = position + 1;
 		return 0;
 	}
 
-	/* The markers of a group of archives: they are accepted and make an input without a file. */
-	if (strcmp(word, "--start-group") == 0 || strcmp(word, "--end-group") == 0) {
+	/* The markers of a group of archives, by name or as -( and -), are accepted and make an input without a file. */
+	group_start = is_option_name(word, "start-group");
+	if (group_start == 0) {
+		/* The short name, which has one hyphen only. */
+		differs = strcmp(word, "-(");
+		if (differs == 0)
+			group_start = 1;
+	}
+	group_end = is_option_name(word, "end-group");
+	if (group_end == 0) {
+		/* The short name, which has one hyphen only. */
+		differs = strcmp(word, "-)");
+		if (differs == 0)
+			group_end = 1;
+	}
+	if (group_start != 0 || group_end != 0) {
 		marker = zc_vec_push(inputs);
-		if (strcmp(word, "--start-group") == 0)
-			marker->group_start = 1;
-		else
-			marker->group_end = 1;
+		marker->group_start = group_start;
+		marker->group_end = group_end;
 		*index = position + 1;
 		return 0;
 	}
@@ -608,8 +640,8 @@ parse_value_word(
 		if (strncmp(word, name, length) != 0)
 			continue;
 
-		/* The value follows an equals sign in the same word. */
-		if (word[length] == '=') {
+		/* The value of a long name may follow an equals sign in the same word; after a short name the sign is part of the value. */
+		if (round == 0 && word[length] == '=') {
 			*value = word + length + 1;
 			*index += 1;
 			return 1;
