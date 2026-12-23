@@ -1164,10 +1164,10 @@ check_program_extra_options(void)
 	expect_program("", "-P -undef -std=c99 in_stdver.c out_u3.i", 0, "out_u3.i", "199901L\n");
 
 	/* -dM writes the macros defined at the end in place of the text. */
-	expect_program("", "-undef -dM in_empty.c out_dm1.i", 0, "out_dm1.i", "#define __STDC__ 1\n");
+	expect_program("", "-undef -dM in_empty.c out_dm1.i", 0, "out_dm1.i", "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n");
 	expect_program("", "-undef -std=c99 -dM in_dump.c out_dm2.i", 0, "out_dm2.i",
 	    "#define __STDC__ 1\n#define __STDC_VERSION__ 199901L\n#define __STDC_HOSTED__ 1\n#define E \n#define F(a,b) a ## b\n#define G(x,...) x\n#define H __FILE__ + 2\n");
-	expect_program("", "-undef -dM -D D1=3 -U D2 in_empty.c out_dm3.i", 0, "out_dm3.i", "#define __STDC__ 1\n#define D1 3\n");
+	expect_program("", "-undef -dM -D D1=3 -U D2 in_empty.c out_dm3.i", 0, "out_dm3.i", "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define D1 3\n");
 
 	/* -C keeps the comments of a line of text, and drops the one in a directive. */
 	expect_program("", "-P -C in_keep1.c out_k1.i", 0, "out_k1.i", "int a; /* c */\n\n1\n");

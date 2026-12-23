@@ -270,7 +270,7 @@ revision, and `-ansi`, make the library headers (which test
 `__STRICT_ANSI__`) show only the names of that revision. C11 is read by the
 rules of C17; the revisions differ only in `__STDC_VERSION__` and in the name
 that diagnostics give. The implementation is hosted: `__STDC_HOSTED__` is 1
-from C99 on.
+in every revision, C89 included.
 
 The language features of each revision, the optional features and the
 Annexes that are and are not supported are listed in `cc(1)`. In short, the
