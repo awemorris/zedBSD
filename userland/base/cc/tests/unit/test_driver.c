@@ -4126,6 +4126,70 @@ test_end_to_end(void)
 	CHECK_U64(built, expected_built);
 }
 
+/* Runs cc with arguments in the run's directory and checks the exit status and the standard output. */
+static void
+check_printed(
+	const char *host_bin,
+	const char *arguments,
+	const char *expected)
+{
+	char command[PATH_MAX_TEST];
+	char path[PATH_MAX_TEST];
+	struct zc_buf output;
+	int status;
+
+	/* The printing options need neither a sysroot nor an operand that exists. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' %s > out.txt 2> err.txt", run_directory, host_bin, arguments);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/out.txt", run_directory);
+	read_text(path, &output);
+	if (strcmp((const char *)output.data, expected) != 0)
+		printf("  cc %s printed `%s'\n", arguments, (const char *)output.data);
+	CHECK_STR((const char *)output.data, expected);
+	zc_buf_free(&output);
+}
+
+/* Checks -dumpmachine, -dumpversion and -dumpfullversion: the first counts, and the command prints it and stops. */
+static void
+test_print_information(void)
+{
+	struct session session;
+	const char *host_bin;
+	int status;
+
+	/* The parse records the first of them. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-dumpversion -dumpmachine");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.print, CCD_PRINT_VERSION);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-dumpmachine -dumpfullversion");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.print, CCD_PRINT_MACHINE);
+	session_stop(&session);
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_print_information: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* The triple of each target, which --target takes back; the operands are not read. */
+	check_printed(host_bin, "--target x86_64 -dumpmachine", "x86_64-unknown-zedbsd\n");
+	check_printed(host_bin, "--target=aarch64-unknown-zedbsd -dumpmachine", "aarch64-unknown-zedbsd\n");
+	check_printed(host_bin, "--target riscv64 -dumpmachine nonexistent.c", "riscv64-unknown-zedbsd\n");
+	check_printed(host_bin, "--target ppc64 -dumpmachine", "powerpc64-unknown-zedbsd\n");
+	check_printed(host_bin, "--target powerpc-unknown-zedbsd -dumpmachine", "powerpc-unknown-zedbsd\n");
+
+	/* The version is the one of the -v line. */
+	check_printed(host_bin, "-dumpversion", "0.1\n");
+	check_printed(host_bin, "-dumpfullversion -c nonexistent.c", "0.1\n");
+	check_printed(host_bin, "--target i386 -dumpversion -dumpmachine", "0.1\n");
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -4142,6 +4206,7 @@ main(void)
 	test_parse_operand_order();
 	test_parse_traditional();
 	test_usage_errors();
+	test_print_information();
 	test_meaning_options();
 	test_cpu_options();
 	test_c89_defaults();

@@ -284,6 +284,23 @@ With no operands,
 .B \-v
 only writes the version line and succeeds.
 .TP
+.B \-dumpmachine
+Write to the standard output the target triple, such as
+.B x86_64-unknown-zedbsd
+or the one of the CPU
+.B \-\-target
+names, and succeed without processing the operands.
+.TP
+.BR \-dumpversion ", " \-dumpfullversion
+Write to the standard output the version of the compiler and succeed
+without processing the operands.
+When more than one of
+.BR \-dumpmachine ,
+.B \-dumpversion
+and
+.B \-dumpfullversion
+is given, the first counts.
+.TP
 .BI \-x " language"
 Treat the file operands that follow as being of the given language, whatever
 their suffix.
