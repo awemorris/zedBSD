@@ -267,6 +267,7 @@ static int style_canonical_value(struct vm_realm *realm, const struct vm_string 
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_units(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_empty_lines(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_auto_flow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_placement(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -2804,6 +2805,7 @@ style_canonical_value(
 		style_canonical_anchor,
 		style_canonical_filter,
 		style_canonical_shadow,
+		style_canonical_units,
 	};
 	struct vm_cell *root;
 	size_t index;
@@ -2826,6 +2828,46 @@ style_canonical_value(
 		root = &(*out)->cell;
 	}
 	vm_heap_remove_root(realm->heap, &root);
+	return status;
+}
+
+/* Puts the units of a value's dimensions in lower case. */
+static int
+style_canonical_units(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units source;
+	struct wb_units canonical;
+	uint32_t index;
+	uint16_t unit;
+	int handled;
+	int status;
+
+	/* A value without an upper-case letter is already in this form. */
+	(void)name;
+	*out = value;
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			break;
+	}
+	if (index == value->length)
+		return 0;
+	wb_units_init(&source);
+	wb_units_init(&canonical);
+	status = vm_string_append_units(value, &source);
+	if (status == 0)
+		status = css_unit_case_serialize(source.data, source.length, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	wb_units_release(&source);
 	return status;
 }
 

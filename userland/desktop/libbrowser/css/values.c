@@ -2820,6 +2820,76 @@ cleanup:
 	return 0;
 }
 
+/*
+ * Writes a declared value with the units of its dimensions in lower case,
+ * as other browsers serialize them (40Q as 40q).  A unit written with an
+ * escape keeps its spelling, and a value that substitutes var(), env() or
+ * attr() is kept as written, as it is not parsed until it is used.
+ * *handled is 1 only when a unit changed.
+ */
+int
+css_unit_case_serialize(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	const struct css_token *token;
+	size_t count;
+	size_t index;
+	size_t at;
+	size_t first;
+	size_t base;
+	size_t changed;
+	int status;
+
+	*handled = 0;
+	base = out->length;
+	wb_arena_init(&arena, 0);
+	status = css_tokenize(&arena, units, length, &tokens, &count);
+	if (status != 0)
+		goto cleanup;
+
+	/* A substitution keeps the whole value as written. */
+	for (index = 0; index < count; index++) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
+			goto cleanup;
+	}
+
+	/* The source, then each plainly written unit with an upper-case letter lowered in place. */
+	status = wb_units_append(out, units, length);
+	if (status != 0)
+		goto cleanup;
+	changed = 0;
+	for (index = 0; index < count; index++) {
+		token = &tokens[index];
+		if (token->type != CSS_TOKEN_DIMENSION || token->length == 0U ||
+		    token->source_end > length || token->source_end - token->source_start <= token->length)
+			continue;
+		first = token->source_end - token->length;
+		if (memcmp(units + first, token->text, token->length * sizeof(uint16_t)) != 0)
+			continue;
+		for (at = first; at < token->source_end; at++) {
+			if (out->data[base + at] >= 'A' && out->data[base + at] <= 'Z') {
+				out->data[base + at] = (uint16_t)(out->data[base + at] + 0x20U);
+				changed++;
+			}
+		}
+	}
+	if (changed != 0U)
+		*handled = 1;
+	else
+		out->length = base;
+
+cleanup:
+	wb_arena_release(&arena);
+	return status;
+}
+
 /* Parses one text-decoration-line value with the production CSS tokenizer. */
 int
 css_decoration_line_parse(
