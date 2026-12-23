@@ -483,6 +483,8 @@ struct net_request {
 	int scripted;
 	/* Whether it waits for a place behind the others (net_send; the network thread clears it once urged), and whether its urge was asked (under lock). */
 	int speculative;
+	/* Whether an image waits for a place behind the other images (net_send; the network thread clears it once urged). */
+	int background;
 	int asked_urge;
 	/* The urgency its HTTP/2 stream was last given (RFC 9218; the network thread's). */
 	unsigned urgency;

@@ -139,6 +139,8 @@ struct net_send {
 	int cache;
 	/* Whether it fetches ahead what may not be used (a preload): it waits for a place behind all but images until it is urged (net_request_urge). */
 	int speculative;
+	/* Whether an image waits for a place behind the other images (what the page does not know yet to be near the viewport) until it is urged (net_request_urge). */
+	int background;
 };
 
 /* The modes of a request (net_send). */
@@ -450,7 +452,7 @@ void net_request_take_progress(struct net_request *request, struct net_progress 
 void net_request_cancel(struct net_request *request);
 /* Whether a request was cancelled (net_request_cancel), from its client's thread. */
 int net_request_cancelled(const struct net_request *request);
-/* Lets a speculative request that something now needs wait for a place as the others do; from its client's thread, before its callback. */
+/* Lets a speculative request, or an image sent in the background, that something now needs wait for a place as the others do; from its client's thread, before its callback. */
 void net_request_urge(struct net_request *request);
 /* Leaves a request out of its client's pending count (one nothing waits for), from its client's thread. */
 void net_request_uncount(struct net_request *request);
