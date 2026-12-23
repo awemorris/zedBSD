@@ -42,7 +42,7 @@ enum pp_token_kind {
 	PP_TOKEN_CHAR_CONSTANT,		/* 'x' or L'x', raw spelling with quotes */
 	PP_TOKEN_STRING_LITERAL,	/* "x" or L"x", raw spelling with quotes */
 	PP_TOKEN_PUNCTUATOR,		/* operators and punctuators of 6.1.5 and 6.1.6 */
-	PP_TOKEN_OTHER,			/* any other single non-white-space character */
+	PP_TOKEN_OTHER,			/* any other single non-white-space character; in the text output also a literal left open to the end of its line */
 	PP_TOKEN_HEADER_NAME,		/* <x> or "x", only inside #include; never returned by pp_next */
 	PP_TOKEN_PRAGMA_BEGIN,		/* the start of a pragma line passed to the front end; spelling: the interned name space ("omp", "ivdep", "vector", "novector", "simd", "GCC") */
 	PP_TOKEN_PRAGMA_END,		/* the end of that pragma line; spelling: the interned empty string */
@@ -577,6 +577,11 @@ struct zc_loc pp_source_loc(const struct pp_source *source, size_t offset);
  * Lexes a standalone string (## result, -D value); quiet: no diagnostics, a lexical error only returns -1; 0 or -1.
  */
 int pp_lex_spelling(struct pp_state *pp, const char *text, size_t length, int quiet, struct pp_token *tokens, unsigned max_tokens, unsigned *count);
+
+/*
+ * Tells whether a token is a literal left open to the end of its line; 1 or 0, nothing diagnosed.
+ */
+int pp_lex_open_literal(struct pp_state *pp, const struct pp_token *token);
 
 /*
  * Interns length bytes of text in the preprocessor's table.

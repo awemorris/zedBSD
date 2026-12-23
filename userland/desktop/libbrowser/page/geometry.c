@@ -106,7 +106,7 @@ struct geometry_child_lease {
 	struct layout_tree *tree;
 	struct layout_tree own;
 	struct paint_frame *frame;
-	int kept;
+	struct page_child_tree *kept;
 };
 
 /*
@@ -137,7 +137,9 @@ static void geometry_margins_scale(const struct bind_margins *margins, double zo
 static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct geometry_child_lease *lease, int *width, int *height, double *zoom);
 static int geometry_child_lend(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease);
-static int geometry_child_kept(const struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
+static struct page_child_tree *geometry_child_kept(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
+static struct page_child_tree *geometry_child_slot(struct page *page, const struct dom_document *document);
+static void geometry_child_drop(struct page_child_tree *kept);
 static void geometry_child_return(struct page *page, struct geometry_child_lease *lease);
 static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
@@ -2971,6 +2973,7 @@ geometry_child_lend(
 	double zoom,
 	struct geometry_child_lease *lease)
 {
+	struct page_child_tree *kept;
 	layout_unit scroll_x;
 	layout_unit scroll_y;
 	uint32_t generation;
@@ -2994,14 +2997,16 @@ geometry_child_lend(
 	fonts = page->fonts_generation;
 	lease->tree = NULL;
 	lease->frame = NULL;
-	lease->kept = 0;
+	lease->kept = NULL;
 	memset(&lease->own, 0, sizeof(lease->own));
 
-	/* The kept one, made from all the same. */
-	if (geometry_child_kept(page, document, epoch, width, height, scroll_x, scroll_y)) {
-		page->child_tree_readers++;
-		lease->tree = &page->child_tree;
-		lease->kept = 1;
+	/* A kept one, made from all the same. */
+	kept = geometry_child_kept(page, document, epoch, width, height, scroll_x, scroll_y);
+	if (kept != NULL) {
+		kept->readers++;
+		kept->used = ++page->child_tree_clock;
+		lease->tree = &kept->tree;
+		lease->kept = kept;
 		return 0;
 	}
 
@@ -3022,33 +3027,63 @@ geometry_child_lend(
 	lease->own.clip_lookup = page_svg_clip_shape;
 	lease->tree = &lease->own;
 
-	/* The page keeps it, unless a reader holds the one kept, or the document is of another heap (the page cannot keep it alive). */
-	if (page->child_tree_readers != 0 || document->heap != page->heap)
+	/* The page keeps it, unless readers hold every slot, or the document is of another heap (the page cannot keep it alive). */
+	if (document->heap != page->heap)
 		return 0;
-	page_child_tree_release(page);
-	page->child_tree = lease->own;
+	kept = geometry_child_slot(page, document);
+	if (kept == NULL)
+		return 0;
+	geometry_child_drop(kept);
+	kept->tree = lease->own;
 	memset(&lease->own, 0, sizeof(lease->own));
-	page->child_tree_on = 1;
-	page->child_tree_document = document;
-	page->child_tree_generation = generation;
-	page->child_tree_epoch = epoch;
-	page->child_tree_width = width;
-	page->child_tree_height = height;
-	page->child_tree_scroll_x = scroll_x;
-	page->child_tree_scroll_y = scroll_y;
-	page->child_tree_images = images;
-	page->child_tree_images_whole = images_whole;
-	page->child_tree_fonts = fonts;
-	page->child_tree_readers++;
-	lease->tree = &page->child_tree;
-	lease->kept = 1;
+	kept->on = 1;
+	kept->document = document;
+	kept->generation = generation;
+	kept->epoch = epoch;
+	kept->width = width;
+	kept->height = height;
+	kept->scroll_x = scroll_x;
+	kept->scroll_y = scroll_y;
+	kept->images = images;
+	kept->images_whole = images_whole;
+	kept->fonts = fonts;
+	kept->used = ++page->child_tree_clock;
+	kept->readers++;
+	lease->tree = &kept->tree;
+	lease->kept = kept;
 	return 0;
 }
 
-/* Tells whether the layout the page keeps of a frame's document was made from all it would be made from now. */
-static int
+/*
+ * Chooses the slot a new layout of a document goes in, of those no reader holds: the one of an older layout of the
+ * document, an empty one, or the one read longest ago.  Returns NULL when readers hold every one.
+ */
+static struct page_child_tree *
+geometry_child_slot(
+	struct page *page,
+	const struct dom_document *document)
+{
+	struct page_child_tree *chosen;
+	struct page_child_tree *kept;
+	size_t index;
+
+	chosen = NULL;
+	for (index = 0; index < PAGE_CHILD_TREES; index++) {
+		kept = &page->child_trees[index];
+		if (kept->readers != 0)
+			continue;
+		if (kept->on && kept->document == document)
+			return kept;
+		if (chosen == NULL || (chosen->on && (!kept->on || kept->used < chosen->used)))
+			chosen = kept;
+	}
+	return chosen;
+}
+
+/* Finds the layout the page keeps of a frame's document that was made from all it would be made from now (NULL: none). */
+static struct page_child_tree *
 geometry_child_kept(
-	const struct page *page,
+	struct page *page,
 	const struct dom_document *document,
 	uint64_t epoch,
 	int width,
@@ -3056,11 +3091,18 @@ geometry_child_kept(
 	layout_unit scroll_x,
 	layout_unit scroll_y)
 {
-	return page->child_tree_on && page->child_tree_document == document && page->child_tree_generation == document->generation &&
-	    page->child_tree_epoch == epoch && page->child_tree_width == width && page->child_tree_height == height &&
-	    page->child_tree_scroll_x == scroll_x && page->child_tree_scroll_y == scroll_y &&
-	    page->child_tree_images == page->images_generation && page->child_tree_images_whole == page->images_whole_generation &&
-	    page->child_tree_fonts == page->fonts_generation;
+	struct page_child_tree *kept;
+	size_t index;
+
+	for (index = 0; index < PAGE_CHILD_TREES; index++) {
+		kept = &page->child_trees[index];
+		if (kept->on && kept->document == document && kept->generation == document->generation && kept->epoch == epoch &&
+		    kept->width == width && kept->height == height && kept->scroll_x == scroll_x && kept->scroll_y == scroll_y &&
+		    kept->images == page->images_generation && kept->images_whole == page->images_whole_generation &&
+		    kept->fonts == page->fonts_generation)
+			return kept;
+	}
+	return NULL;
 }
 
 /*
@@ -3079,43 +3121,61 @@ page_child_tree_take(
 	layout_unit scroll_y,
 	struct layout_tree *tree)
 {
-	if (page->child_tree_readers != 0 ||
-	    !geometry_child_kept(page, document, css_engine_svg_epoch(engine), width, height, scroll_x, scroll_y))
+	struct page_child_tree *kept;
+
+	kept = geometry_child_kept(page, document, css_engine_svg_epoch(engine), width, height, scroll_x, scroll_y);
+	if (kept == NULL || kept->readers != 0)
 		return 0;
-	*tree = page->child_tree;
-	memset(&page->child_tree, 0, sizeof(page->child_tree));
-	page->child_tree_on = 0;
-	page_child_tree_release(page);
+	*tree = kept->tree;
+	memset(&kept->tree, 0, sizeof(kept->tree));
+	kept->on = 0;
+	geometry_child_drop(kept);
 	return 1;
 }
 
-/* Lets the kept layout of a frame's document go once no frame shows that document (and no reader holds it). */
+/* Lets the kept layouts of frames' documents go once no frame shows their documents (and no reader holds them). */
 void
 page_child_tree_settle(
 	struct page *page)
 {
+	struct page_child_tree *kept;
 	struct dom_document *document;
+	size_t index;
 
-	document = page->child_tree_document;
-	if (!page->child_tree_on || page->child_tree_readers != 0)
-		return;
-	if (document != NULL && document->view != NULL && bind_window_child_document(document->view) == document)
-		return;
-	page_child_tree_release(page);
+	for (index = 0; index < PAGE_CHILD_TREES; index++) {
+		kept = &page->child_trees[index];
+		document = kept->document;
+		if (!kept->on || kept->readers != 0)
+			continue;
+		if (document != NULL && document->view != NULL && bind_window_child_document(document->view) == document)
+			continue;
+		geometry_child_drop(kept);
+	}
 }
 
-/* Lets go of the layout the page keeps of a frame's document, and of the index of its boxes. */
+/* Lets go of the layouts the page keeps of frames' documents (no reader holds them), and of the indexes of their boxes. */
 void
 page_child_tree_release(
 	struct page *page)
 {
-	if (page->child_tree_on)
-		layout_release(&page->child_tree);
-	page->child_tree_on = 0;
-	page->child_tree_document = NULL;
-	free(page->child_tree_index);
-	page->child_tree_index = NULL;
-	page->child_tree_index_capacity = 0;
+	size_t index;
+
+	for (index = 0; index < PAGE_CHILD_TREES; index++)
+		geometry_child_drop(&page->child_trees[index]);
+}
+
+/* Lets go of a kept layout of a frame's document, and of the index of its boxes. */
+static void
+geometry_child_drop(
+	struct page_child_tree *kept)
+{
+	if (kept->on)
+		layout_release(&kept->tree);
+	kept->on = 0;
+	kept->document = NULL;
+	free(kept->index);
+	kept->index = NULL;
+	kept->index_capacity = 0;
 }
 
 /* Gives back a layout geometry_child_lend lent (one of the reader's own goes, a frame's is let go of). */
@@ -3124,15 +3184,16 @@ geometry_child_return(
 	struct page *page,
 	struct geometry_child_lease *lease)
 {
+	UNUSED_PARAMETER(page);
 	if (lease->frame != NULL)
 		paint_frame_release(lease->frame);
-	else if (lease->kept)
-		page->child_tree_readers--;
+	else if (lease->kept != NULL)
+		lease->kept->readers--;
 	else if (lease->tree != NULL)
 		layout_release(&lease->own);
 	lease->tree = NULL;
 	lease->frame = NULL;
-	lease->kept = 0;
+	lease->kept = NULL;
 }
 
 /*
@@ -3145,15 +3206,17 @@ geometry_lease_box(
 	const struct geometry_child_lease *lease,
 	const struct dom_node *node)
 {
+	struct page_child_tree *kept;
 	size_t slot;
 
-	if (!lease->kept)
+	UNUSED_PARAMETER(page);
+	kept = lease->kept;
+	if (kept == NULL)
 		return layout_box_of(lease->tree, node);
-	if (page->child_tree_index == NULL &&
-	    geometry_index_make(&page->child_tree, &page->child_tree_index, &page->child_tree_index_capacity) != 0)
-		return layout_box_of(&page->child_tree, node);
-	slot = geometry_slot_of(page->child_tree_index, page->child_tree_index_capacity, node);
-	return page->child_tree_index[slot].box;
+	if (kept->index == NULL && geometry_index_make(&kept->tree, &kept->index, &kept->index_capacity) != 0)
+		return layout_box_of(&kept->tree, node);
+	slot = geometry_slot_of(kept->index, kept->index_capacity, node);
+	return kept->index[slot].box;
 }
 
 /*
@@ -3389,6 +3452,7 @@ geometry_unskipped_tree(
 	int height;
 	int same;
 	int whole;
+	const struct layout_box *apart;
 
 	if (page->gate_verifying || page->painting != 0 || page->laying_out || !page->laid_out)
 		return NULL;
@@ -3412,9 +3476,13 @@ geometry_unskipped_tree(
 		return &page->unskipped_tree;
 	if (same && page->unskipped_failed && page->unskipped_holder == holder)
 		return NULL;
+	/* A second holder asked for while the tree kept answers for one: the whole document's answers for any, so alternating between them makes it once. */
+	apart = holder;
+	if (same && page->unskipped_on && page->unskipped_holder != NULL && page->unskipped_holder != holder)
+		apart = NULL;
 	page_unskipped_release(page);
 	whole = 1;
-	if (page_lend_layout_unskipped(page, &page->unskipped_tree, holder, &whole) != 0) {
+	if (page_lend_layout_unskipped(page, &page->unskipped_tree, apart, &whole) != 0) {
 		page->unskipped_failed = 1;
 		page->unskipped_holder = holder;
 	} else {

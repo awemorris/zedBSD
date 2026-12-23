@@ -555,6 +555,12 @@ index_features_selector(
 				case CSS_PSEUDO_DIR:
 					*features |= CASCADE_FEATURE_DIR;
 					break;
+				case CSS_PSEUDO_DEFAULT:
+				case CSS_PSEUDO_INDETERMINATE:
+				case CSS_PSEUDO_VALID:
+				case CSS_PSEUDO_INVALID:
+					*features |= CASCADE_FEATURE_FORM;
+					break;
 				default:
 					break;
 				}
@@ -941,6 +947,12 @@ index_has_arguments(
 				case CSS_PSEUDO_POPOVER_OPEN:
 				case CSS_PSEUDO_MODAL:
 				case CSS_PSEUDO_OPEN:
+				case CSS_PSEUDO_DEFAULT:
+				case CSS_PSEUDO_INDETERMINATE:
+				case CSS_PSEUDO_VALID:
+				case CSS_PSEUDO_INVALID:
+				case CSS_PSEUDO_IN_RANGE:
+				case CSS_PSEUDO_OUT_OF_RANGE:
 					/* Attributes and states of the element (and its ancestors) decide them. */
 					*flags |= CSS_HAS_ANYATTR | CSS_HAS_STATE;
 					break;
@@ -1207,6 +1219,12 @@ index_pseudo_reads_state(
 	case CSS_PSEUDO_POPOVER_OPEN:
 	case CSS_PSEUDO_MODAL:
 	case CSS_PSEUDO_OPEN:
+	case CSS_PSEUDO_DEFAULT:
+	case CSS_PSEUDO_INDETERMINATE:
+	case CSS_PSEUDO_VALID:
+	case CSS_PSEUDO_INVALID:
+	case CSS_PSEUDO_IN_RANGE:
+	case CSS_PSEUDO_OUT_OF_RANGE:
 		return 1;
 	default:
 		return 0;

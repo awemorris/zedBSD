@@ -2173,9 +2173,13 @@ directive_pragma(
 	/* Tells what the line is. */
 	class = classify_pragma(pp, tokens, line.count);
 
-	/* #pragma once: this file is not read again (and is remembered by the name it was opened under). */
-	if (class == PRAGMA_ONCE && source->path != NULL)
-		zc_hash_put(&pp->once_paths, source->path, strlen(source->path), &pp_present_marker);
+	/* #pragma once: this file is not read again (and is remembered by the name it was opened under); a token after once is warned about and the once still holds. */
+	if (class == PRAGMA_ONCE) {
+		if (line.count > 1)
+			zc_warning(pp->diag, &tokens[1].loc, "extra tokens at end of #pragma once directive");
+		if (source->path != NULL)
+			zc_hash_put(&pp->once_paths, source->path, strlen(source->path), &pp_present_marker);
+	}
 
 	if (class == PRAGMA_ONCE) {
 		/* #pragma once is carried out and not written; in the main file it has nothing to keep from being read again. */
@@ -3163,9 +3167,13 @@ apply_pragma_operator_body(
 	/* Tells what the text is. */
 	class = classify_pragma(pp, tokens, count);
 
-	/* #pragma once: the file this token was read from is not read again. */
-	if (class == PRAGMA_ONCE && pp->source != NULL && pp->source->path != NULL)
-		zc_hash_put(&pp->once_paths, pp->source->path, strlen(pp->source->path), &pp_present_marker);
+	/* #pragma once: the file this token was read from is not read again; a token after once is warned about at the operator and the once still holds. */
+	if (class == PRAGMA_ONCE) {
+		if (count > 1)
+			zc_warning(pp->diag, &name->loc, "extra tokens at end of #pragma once directive");
+		if (pp->source != NULL && pp->source->path != NULL)
+			zc_hash_put(&pp->once_paths, pp->source->path, strlen(pp->source->path), &pp_present_marker);
+	}
 
 	system = (name->flags & PP_TOKEN_SYSTEM_HEADER) != 0;
 	if (class == PRAGMA_ONCE) {

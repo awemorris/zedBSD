@@ -9550,6 +9550,8 @@ values_layer_of(
 	size_t index;
 	size_t rest;
 	int after_slash;
+	int slash_seen;
+	int sized;
 	int attachment_seen;
 	int origin_seen;
 	int origin;
@@ -9585,6 +9587,7 @@ values_layer_of(
 	size_count = 0;
 	repeat_count = 0;
 	after_slash = 0;
+	slash_seen = 0;
 	attachment_seen = 0;
 	origin_seen = 0;
 	origin = 0;
@@ -9601,8 +9604,15 @@ values_layer_of(
 			continue;
 		}
 
-		/* A slash: the size follows. */
+		/* A slash: the size follows.  It comes once, right after the position. */
 		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
+			if (slash_seen || position_count == 0)
+				return EINVAL;
+			for (between = position_end; between < index; between++) {
+				if (tokens[between].type != CSS_TOKEN_WHITESPACE)
+					return EINVAL;
+			}
+			slash_seen = 1;
 			after_slash = 1;
 			index++;
 			continue;
@@ -9610,6 +9620,30 @@ values_layer_of(
 
 		/* The tokens of the component: one, or a function to its closing parenthesis. */
 		rest = values_function_length(tokens + index, count - index);
+
+		/*
+		 * Right after the slash, the size: one or two parts side by side,
+		 * each a length, a percentage, a calculation, auto, contain or
+		 * cover.  The first other component ends it; the slash needs at
+		 * least one part.
+		 */
+		if (after_slash) {
+			sized = tokens[index].type == CSS_TOKEN_NUMBER || tokens[index].type == CSS_TOKEN_PERCENTAGE || tokens[index].type == CSS_TOKEN_DIMENSION;
+			if (values_position_function(&tokens[index]))
+				sized = 1;
+			if (css_ident_equal(&tokens[index], "auto") || css_ident_equal(&tokens[index], "contain") || css_ident_equal(&tokens[index], "cover"))
+				sized = 1;
+			if (sized && size_count < 2) {
+				sizes[size_count].tokens = &tokens[index];
+				sizes[size_count].count = rest;
+				size_count++;
+				index += rest;
+				continue;
+			}
+			if (size_count == 0)
+				return EINVAL;
+			after_slash = 0;
+		}
 
 		/* A gradient is an image. */
 		if (css_gradient_function(&tokens[index])) {
@@ -9718,15 +9752,6 @@ values_layer_of(
 			continue;
 		}
 
-		/* After the slash, a part of the size. */
-		if (after_slash && size_count < 2) {
-			sizes[size_count].tokens = &tokens[index];
-			sizes[size_count].count = rest;
-			size_count++;
-			index += rest;
-			continue;
-		}
-
 		/* A position keyword or a length is a part of the position. */
 		found = values_keyword(values_position_keywords, &tokens[index], &keyword);
 		if (tokens[index].type == CSS_TOKEN_NUMBER || tokens[index].type == CSS_TOKEN_PERCENTAGE || tokens[index].type == CSS_TOKEN_DIMENSION)
@@ -9758,6 +9783,10 @@ values_layer_of(
 		color_seen = 1;
 		index += rest;
 	}
+
+	/* A slash at the end has no size. */
+	if (slash_seen && size_count == 0)
+		return EINVAL;
 
 	/* A single box is the clip too. */
 	if (origin_seen && !clip_seen)
