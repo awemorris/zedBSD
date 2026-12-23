@@ -42,10 +42,11 @@
  * LOADER_CONNECT_STEP gives way to the next address, if there is one.
  *
  * Connections are kept: a response that leaves its
- * connection open puts it in the loader's pool of idle connections, by
- * scheme, host and port, and the next request to the same place takes it
- * instead of connecting again (a kept connection the server has closed
- * meanwhile is replaced once by a new one).  At most LOADER_PER_HOST
+ * connection open, with nothing after its end, puts it in the loader's pool
+ * of idle connections, by scheme, host and port, and the next request to the
+ * same place takes it instead of connecting again (one the server has sent
+ * something on or closed while it was idle is closed instead; one it closes
+ * as the request goes out is replaced once by a new one).  At most LOADER_PER_HOST
  * connections to one place are open at a time; the requests past that wait
  * for one to end.  An idle connection is closed after LOADER_IDLE.
  *
@@ -161,6 +162,8 @@ static int loader_retry(struct net_request *request);
 static int loader_active(const struct net_loader *loader, const char *key);
 static size_t loader_connections(const struct net_loader *loader, const struct net_request *except);
 static void loader_keep(struct net_request *request);
+static int loader_idle_quiet(const struct loader_connection *kept);
+static void loader_idle_close(struct loader_connection *kept);
 static void loader_expire_idle(struct net_loader *loader, uint64_t now);
 static struct loader_entry *loader_cache_find(struct net_loader *loader, const char *url);
 static int64_t loader_cache_left(const struct loader_entry *entry, uint64_t now);
@@ -2035,6 +2038,7 @@ loader_begin(
 	int error;
 	int port;
 	int held;
+	int quiet;
 
 	/* Whether the request held something of its place as it comes here (after a redirect or a retry; not new, nor after a wait). */
 	held = request->key[0] != '\0' && request->state != LOADER_WAITING;
@@ -2205,19 +2209,29 @@ loader_begin(
 	if (!request->retried && !request->once && request->offer == NET_TLS_OFFER_H1)
 		pooled = 1;
 
-	/* A kept connection to the place, when there is one; none kept too long. */
+	/* A kept connection to the place, when there is one that is still quiet; none kept too long. */
 	loader_expire_idle(loader, now);
-	for (link = &loader->idle; *link != NULL && pooled; link = &(*link)->next) {
-		error = strcmp((*link)->key, request->key);
-		if (error == 0)
+	kept = NULL;
+	link = &loader->idle;
+	while (pooled && *link != NULL) {
+		differs = strcmp((*link)->key, request->key);
+		if (differs != 0) {
+			link = &(*link)->next;
+			continue;
+		}
+
+		/* Taken out of the pool; one that has something to say (or has closed) is closed, and the next looked at. */
+		kept = *link;
+		*link = kept->next;
+		quiet = loader_idle_quiet(kept);
+		if (quiet)
 			break;
+		loader_idle_close(kept);
+		kept = NULL;
 	}
 
 	/* One is there: the request takes it. */
-	if (pooled && *link != NULL) {
-		/* Taken out of the pool. */
-		kept = *link;
-		*link = kept->next;
+	if (kept != NULL) {
 		request->socket = kept->socket;
 		request->tls = kept->tls;
 		request->reused = 1;
@@ -3035,8 +3049,12 @@ loader_finish(
 	/* Whether it came whole, was cut short, or cannot be believed (a stream of HTTP/2 has no framing here, and ends with its own error). */
 	ended = net_http_framing_ended(&request->framing);
 
-	/* The connection goes back to the pool when a whole response left it open, else it is closed (a replay has none). */
-	if (ended == NET_HTTP_ENDED_WHOLE && request->framing.done && request->framing.keep_alive && request->socket != WB_OS_SOCKET_NONE)
+	/*
+	 * The connection goes back to the pool when a whole response left it open and nothing came after it, else it is
+	 * closed (a replay has none).
+	 */
+	if (ended == NET_HTTP_ENDED_WHOLE && request->framing.done && request->framing.keep_alive &&
+	    request->raw.length == request->framing.body_end && request->socket != WB_OS_SOCKET_NONE)
 		loader_keep(request);
 	loader_close(request);
 
@@ -4146,6 +4164,48 @@ loader_keep(
 	loader->idle = kept;
 }
 
+/*
+ * Tells whether a kept connection has nothing to read: what a server sends on
+ * an idle connection (more of an earlier response, or its close) makes it
+ * unfit for another request.  A byte is taken without waiting; TLS records
+ * that carry no data (a session ticket) are read through by the library.
+ */
+static int
+loader_idle_quiet(
+	const struct loader_connection *kept)
+{
+	unsigned char byte;
+	size_t received;
+	unsigned wants;
+	int error;
+
+	/* Over TLS, or the socket (neither blocks). */
+	received = 0;
+	if (kept->tls != NULL)
+		error = net_tls_read_some(kept->tls, &byte, 1U, &received, &wants);
+	else
+		error = wb_os_socket_receive(kept->socket, &byte, 1U, &received);
+
+	/* Only "nothing yet" leaves it fit: a byte, the end or a failure do not. */
+	if (error != EAGAIN)
+		return 0;
+
+	/* Quiet. */
+	return 1;
+}
+
+/* Closes a connection taken out of the pool. */
+static void
+loader_idle_close(
+	struct loader_connection *kept)
+{
+	/* TLS, then the socket. */
+	if (kept->tls != NULL)
+		net_tls_close(kept->tls);
+	wb_os_socket_close(kept->socket);
+	free(kept);
+}
+
 /* Closes the idle connections that have been idle since before a time (LOADER_NEVER: all of them). */
 static void
 loader_expire_idle(
@@ -4166,10 +4226,7 @@ loader_expire_idle(
 
 		/* Unlinked and closed. */
 		*link = kept->next;
-		if (kept->tls != NULL)
-			net_tls_close(kept->tls);
-		wb_os_socket_close(kept->socket);
-		free(kept);
+		loader_idle_close(kept);
 	}
 }
 
