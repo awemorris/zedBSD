@@ -1,0 +1,132 @@
+#!/bin/sh
+# Host test of what tar and pax do with a member or a file they cannot handle:
+# the others are still handled, and the end tells of the failure.
+#
+#   sh tests/tar-failures-host-test.sh [WORKDIR]
+#
+# Builds the pax program for the host from this tree under ASan and UBSan and
+# runs it by the names tar and pax in WORKDIR (default: a new directory under
+# build/tmp, whose path is printed).  SRC_PAX names another directory of the
+# source to test.  Nothing of WORKDIR is removed.
+#
+# Prints PASS or FAIL per check and exits 1 if one failed.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+SOURCE=${SRC_PAX:-$ROOT/userland/base/pax}
+CC=${CC:-cc}
+mkdir -p "$ROOT/build/tmp"
+WORK=${1:-$(mktemp -d "$ROOT/build/tmp/tar-failures.XXXXXX")}
+mkdir -p "$WORK/bin" "$WORK/run"
+echo "work directory: $WORK"
+TMPDIR=$WORK
+export TMPDIR
+
+$CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -I"$ROOT" \
+    "$SOURCE"/*.c -o "$WORK/bin/pax" >"$WORK/build.log" 2>&1 || {
+	echo "BUILD FAILED"
+	cat "$WORK/build.log"
+	exit 1
+}
+cp "$WORK/bin/pax" "$WORK/bin/tar"
+TAR=$WORK/bin/tar
+PAX=$WORK/bin/pax
+
+FAILED=0
+# report NAME EXPECTED GOT: PASS when the two are the same.
+report() {
+	if [ "$3" = "$2" ]; then
+		echo "PASS: $1"
+	else
+		echo "FAIL: $1"
+		echo "  expected: $2"
+		echo "  got:      $3"
+		FAILED=1
+	fi
+}
+
+# run PROGRAM ARGUMENT...: runs it, and prints its status and the lines on its
+# standard error, each ended by a |; its standard output goes to the file out.
+run() {
+	status=0
+	"$@" >out 2>err </dev/null || status=$?
+	echo "$status: $(tr '\n' '|' <err)"
+}
+
+cd "$WORK/run" || exit 1
+mkdir -p src/d src/l
+echo a >src/a
+echo x >src/d/x
+echo v >src/l/v
+echo z >src/z
+# A body of several pieces of the copy, which does not end with a block.
+awk 'BEGIN { for (i = 0; i < 9000; i++) print "line " i }' >src/big
+"$TAR" -c -f all.tar -C src a big d l z
+(cd src && "$PAX" -w -x cpio -f ../all.cpio a big d l z)
+
+# A member whose place a directory with a file in it takes is reported, and
+# the ones after it are extracted.
+for kind in tar cpio; do
+	for name in a big; do
+		mkdir -p "x-$name-$kind/$name/kept"
+		report "pax -r $kind: no place for $name" "1: pax: extract $name: Directory not empty|" \
+		    "$(cd "x-$name-$kind" && run "$PAX" -r -f ../all.$kind)"
+		report "pax -r $kind: the others, not $name" "$name/kept x v z" \
+		    "$(cd "x-$name-$kind" && echo "$name"/* $(cat d/x l/v z))"
+	done
+done
+mkdir -p x-tar/a/kept
+report "tar -x: no place for a" "2: tar: extract a: Directory not empty|" "$(run "$TAR" -x -f all.tar -C x-tar)"
+report "tar -x: the others" "x v z" "$(cd x-tar && echo $(cat d/x l/v z))"
+
+# Nothing is extracted through a symbolic link, and the archive is not to blame.
+mkdir -p linked outside
+ln -s ../outside linked/d
+"$TAR" -c -f under.tar -C src d/x z
+report "tar -x: a link among the directories" "2: tar: extract d/x: Too many levels of symbolic links|" \
+    "$(run "$TAR" -x -f under.tar -C linked)"
+report "tar -x: nothing behind the link" "z ." "$(cat linked/z) $(cd outside && find .)"
+
+# A file that cannot be written whole is not left behind, nor is its
+# descriptor open, and the next one is written.
+mkdir -p many short
+for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
+	cp src/big many/$number
+done
+cp src/z many/z
+"$TAR" -c -f many.tar -C many 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 z
+report "tar -x: files too large" "2: 24" \
+    "$( (trap '' XFSZ; ulimit -f 8; ulimit -n 20; run "$TAR" -x -f many.tar -C short >/dev/null
+	echo "$status: $(grep -c ': File too large$' err)"))"
+report "tar -x: the file after them" "z z" "$(cd short && echo * $(cat z))"
+if [ -c /dev/full ]; then
+	status=0
+	"$TAR" -x -O -f all.tar big >/dev/full 2>err || status=$?
+	report "tar -x -O: a body that cannot be written" "2: tar: write big: No space left on device|" \
+	    "$status: $(grep ' big: ' err | tr '\n' '|')"
+	report "tar -x -O: the archive is not to blame" "0" "$(grep -c damaged err)"
+fi
+
+# An archive that ends inside a body has no next member.
+head -c 60000 all.tar >cut.tar
+mkdir -p cut
+report "tar -x: a cut archive" "2: tar: cut.tar: the archive is damaged or cut short|" \
+    "$(run "$TAR" -x -f cut.tar -C cut | sed 's/tar: extract big: [^|]*|//')"
+report "tar -x: the file before the cut" "a" "$(ls cut)"
+report "pax -r: a cut archive" "1: pax: archive read failed|" \
+    "$(cd cut && run "$PAX" -r -f ../cut.tar | sed 's/pax: extract big: [^|]*|//')"
+
+# A copy goes on after a file it has no place for.
+mkdir -p copy/a/kept
+report "pax -rw: no place for a" "1: pax: extract a: Directory not empty|" \
+    "$(cd src && run "$PAX" -rw a z ../copy)"
+report "pax -rw: the other" "z" "$(cat copy/z)"
+
+echo "----"
+if [ "$FAILED" -eq 0 ]; then
+	echo "RESULT: PASS"
+else
+	echo "RESULT: FAIL"
+fi
+exit "$FAILED"

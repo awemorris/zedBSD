@@ -16,7 +16,7 @@ With neither \fB\-r\fR nor \fB\-w\fR (list mode) the names of the members whose 
 .SH OPTIONS
 .TP
 \fB\-r\fR
-Read an archive and extract the members that match a \fIpattern\fR. A member whose path is absolute or contains a \fB..\fR component is not extracted, nor is a hard link to such a path. A symbolic link is made with its target as the archive holds it (absolute or with \fB..\fR), and no member is extracted through a symbolic link.
+Read an archive and extract the members that match a \fIpattern\fR. A member whose path is absolute or contains a \fB..\fR component is not extracted, nor is a hard link to such a path. A symbolic link is made with its target as the archive holds it (absolute or with \fB..\fR), and no member is extracted through a symbolic link. A member that cannot be extracted is reported, and the others are extracted.
 .TP
 \fB\-w\fR
 Write the \fIfile\fR operands, and the files under each directory, as an archive.

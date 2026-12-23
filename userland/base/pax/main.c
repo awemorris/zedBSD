@@ -368,6 +368,12 @@ static size_t output_block_size;
 static uint64_t archive_bytes_written;
 
 /*
+ * How many bytes have been read from archive_file so far.  The end of a
+ * member is found by it when the extraction of the member stops early.
+ */
+static uint64_t archive_bytes_read;
+
+/*
  * Selection by -c: whether the members that no pattern matches are the
  * ones selected.  Set while the command line is parsed.
  */
@@ -508,6 +514,7 @@ static char *transform_name(const char *name);
 static char *replace_once(const char *input, const struct substitution *rule, int *matched);
 static size_t pattern_selects(const char *pattern, char *name);
 static int skip_payload(uint64_t length);
+static int skip_to(uint64_t position);
 static int safe_path(const char *path);
 static int extract_regular(const char *path, uint64_t size, const struct member_metadata *metadata);
 static int make_parents(const char *path);
@@ -3024,6 +3031,10 @@ read_all(
 			/* Returns the computed result. */
 			return function_result;
 		}
+
+		/* What comes from the archive is counted, for the end of the member read. */
+		if (file == archive_file)
+			archive_bytes_read += (uint64_t)count;
 		cursor += count;
 		length -= count;
 	}
@@ -3617,6 +3628,7 @@ extract_member(
 	uint64_t size,
 	const struct member_metadata *metadata)
 {
+	uint64_t member_end;
 	int error;
 	int linked;
 
@@ -3636,19 +3648,18 @@ extract_member(
 			return 0;
 		}
 
-		/* Extracts the file from the archive. */
+		/* Extracts the file from the archive; one that cannot be is reported. */
+		member_end = archive_bytes_read + size + payload_padding(size);
 		error = extract_regular(name, size, metadata);
-		if (error != 0) {
+		if (error != 0)
 			warn_path("extract", name);
-			return -1;
-		}
 
-		/* Skips the padding after the body. */
-		error = consume_padding(size);
+		/* Passes over the padding, and what is left of the body of a file that failed. */
+		error = skip_to(member_end);
 		if (error != 0)
 			return -1;
 
-		/* Succeeded: the file is written. */
+		/* Succeeded: the archive stands at the next member. */
 		return 0;
 	}
 
@@ -4819,19 +4830,43 @@ static int
 skip_payload(
 	uint64_t length)
 {
+	int error;
+
+	/* The padding belongs to the payload. */
+	error = skip_to(archive_bytes_read + length + payload_padding(length));
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the archive stands at the next header. */
+	return 0;
+}
+
+/*
+ * Reads the archive on to a position, counted as archive_bytes_read is.
+ * Returns 0, or -1 when it could not be read so far.
+ */
+static int
+skip_to(
+	uint64_t position)
+{
 	size_t amount;
 	unsigned char buffer[4096];
 	uint64_t total;
+	int broken;
+
+	/* A read error ends the archive, and so does a member too long to have an end. */
+	broken = ferror(archive_file);
+	if (broken || position < archive_bytes_read)
+		return -1;
 
 	/* Continue while the operation condition remains true. */
-	total = length + payload_padding(length);
-	while (total != 0) {
+	while (archive_bytes_read < position) {
+		total = position - archive_bytes_read;
 		amount = total < sizeof(buffer) ? (size_t)total : sizeof(buffer);
 
 		/* Handles a failed read all operation. */
 		if (read_all(archive_file, buffer, amount) != 1)
 			return -1;
-		total -= amount;
 	}
 
 	/* Reports successful completion. */
@@ -4882,6 +4917,7 @@ extract_regular(
 	int descriptor;
 	FILE *output;
 	int failed;
+	int error;
 
 	length = strlen(path) + 16;
 	failed = 0;
@@ -4924,7 +4960,12 @@ extract_regular(
 	(void)setvbuf(output, extract_buffer, _IOFBF, sizeof(extract_buffer));
 
 	/* Handles a failed copy stream operation. */
-	if (copy_stream(archive_file, output, size) != 0 || fclose(output) != 0)
+	if (copy_stream(archive_file, output, size) != 0)
+		failed = 1;
+
+	/* Closes the stream in any case, since the next file uses its buffer. */
+	error = fclose(output);
+	if (error != 0)
 		failed = 1;
 
 	/* Handles an operation failure. */
@@ -5404,20 +5445,20 @@ copy_member_to_output(
 	const char *name,
 	uint64_t size)
 {
+	uint64_t member_end;
 	int error;
 
-	/* Copies the body. */
+	/* Copies the body; one that cannot be written is reported. */
+	member_end = archive_bytes_read + size + payload_padding(size);
 	error = copy_stream(archive_file, stdout, size);
-	if (error != 0) {
+	if (error != 0)
 		warn_path("write", name);
-		return -1;
-	}
 
-	/* Skips the padding after the body. */
-	error = consume_padding(size);
+	/* Passes over the padding, and what is left of a body that was not written. */
+	error = skip_to(member_end);
 	if (error != 0)
 		return -1;
 
-	/* Succeeded: the body is written. */
+	/* Succeeded: the archive stands at the next member. */
 	return 0;
 }

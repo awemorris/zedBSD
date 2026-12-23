@@ -31,7 +31,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* The exit status of every failure but that of a member that could not be extracted. */
+/* The exit status of every failure, that of one file or member included. */
 #define TAR_FATAL	2
 
 /* How many operands room is made for at first. */
@@ -263,7 +263,7 @@ tar_main(
 	/* The operands are no longer needed. */
 	tar_free_items(command.items, command.item_count);
 
-	/* Reports the outcome: 0, 1 when a member could not be extracted, 2 for any other failure. */
+	/* Reports the outcome: 0, or 2 for any failure. */
 	return status;
 }
 
@@ -1143,7 +1143,7 @@ tar_read(
 	if (error < 0)
 		fprintf(stderr, "tar: %s: the archive is damaged or cut short\n", command->archive);
 	if (error != 0)
-		exit_status = TAR_FATAL;
+		exit_status = 1;
 
 	/* Reads what follows the archive's end, so the processes that feed it finish their writing. */
 	tar_drain(archive_file);
@@ -1155,8 +1155,12 @@ tar_read(
 	if (waited != 0)
 		return TAR_FATAL;
 
-	/* Reports the outcome: 0, 1 when a member failed, 2 when a name was not in the archive or the archive was bad. */
-	return exit_status;
+	/* Reports a bad archive, a name that was not in it, or a member that failed. */
+	if (exit_status != 0)
+		return TAR_FATAL;
+
+	/* Succeeded: every member was handled. */
+	return 0;
 }
 
 /*
