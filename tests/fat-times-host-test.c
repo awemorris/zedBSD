@@ -1420,16 +1420,6 @@ test_only_orphan(const struct layout *layout)
 	check_reported_once("only orphan: sync");
 }
 
-/* A volume that stopped with nothing to give up reports no loss. */
-static void
-test_nothing_lost(const struct layout *layout)
-{
-	prepare(layout, "non.txt");
-
-	stop_clean(layout);
-	check_number("nothing lost: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
-}
-
 /* A stopped volume on a disk that fails every flush says so once. */
 static void
 test_stopped_flush_fails(const struct layout *layout)
@@ -1567,6 +1557,16 @@ test_read_only_flush_fails(const struct layout *layout)
 	flush_error = 0;
 }
 
+/* A volume that stopped with nothing to give up reports no loss. */
+static void
+test_nothing_lost(const struct layout *layout)
+{
+	prepare(layout, "non.txt");
+
+	stop_clean(layout);
+	check_number("nothing lost: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+}
+
 int
 main(void)
 {
@@ -1602,7 +1602,6 @@ main(void)
 		test_only_record,
 		test_only_sector,
 		test_only_orphan,
-		test_nothing_lost,
 		test_stopped_flush_fails,
 		test_flush_fails_after_loss,
 		test_writable_flush_fails,
@@ -1610,6 +1609,7 @@ main(void)
 		test_flush_refused,
 		test_stopped_by_sync,
 		test_read_only_flush_fails,
+		test_nothing_lost,
 	};
 	size_t i;
 	size_t n;
