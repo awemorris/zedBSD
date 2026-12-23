@@ -1075,6 +1075,33 @@ and
 and
 .BR ic .
 Vector instructions are unknown.
+.PP
+The Scalable Vector Extension (SVE and SVE2) and the Scalable Matrix
+Extension (SME and SME2) are not supported.
+Their registers
+.RB ( z0
+to
+.BR z31 ,
+.B p0
+to
+.BR p15 ,
+.B za
+and
+.BR zt0 )
+are not registers to the assembler, and their instructions, such as
+.BR cntd ,
+.BR rdsvl ,
+.B smstart
+and
+.BR smstop ,
+are errors.
+An extension that names them in
+.B .arch
+(such as
+.BR armv8\-a+sve )
+is accepted like any other, and adds no instruction.
+A source that needs one of these instructions can give its word with
+.BR .inst .
 .SS "riscv64"
 Registers are
 .B x0
