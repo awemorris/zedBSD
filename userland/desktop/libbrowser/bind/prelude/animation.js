@@ -156,6 +156,8 @@
         hidden(this, '_timer', 0);
         hidden(this, '_start', 0);
         hidden(this, '_hold', null);
+        hidden(this, '_pending', 0);
+        hidden(this, '_frameAsked', false);
         hidden(this, '_replace', 'active');
         hidden(this, '_nid', nextNativeId++);
         hidden(this, '_shownOn', null);
@@ -196,7 +198,7 @@
         var self = this, left;
         if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
-        if (this._state !== 'running') return;
+        if (this._state !== 'running' || this._hold !== null) return;
         left = this._total() - this.currentTime;
         if (!isFinite(left)) return;
         this._timer = SET_TIMEOUT(function () { self._finish(); }, Math.max(0, left));
@@ -214,7 +216,7 @@
         nativeSync(this);
       }
       get playState() { return this._state; }
-      get pending() { return false; }
+      get pending() { return this._pending !== 0; }
       get replaceState() { return this._replace; }
       get ready() { return this._ready.promise; }
       get finished() { return this._finished.promise; }
@@ -222,15 +224,47 @@
       get currentTime() {
         if (this._state === 'idle') return null;
         if (this._hold !== null) return this._hold;
+        if (this._start === null) return null;
         return timelineNow() - this._start;
       }
-      set currentTime(v) { this._start = timelineNow() - v; if (this._hold !== null) this._hold = v; this._arm(); nativeSync(this); }
+      set currentTime(v) {
+        if (this._hold !== null || this._pending === 2) { this._hold = v; if (this._pending === 2) this._start = null; }
+        else this._start = timelineNow() - v;
+        if (this._pending === 2) settlePending(this);
+        this._arm();
+        nativeSync(this);
+      }
       get timeline() { return this._timeline === undefined ? null : this._timeline; }
       play() { playAnimation(this); }
-      pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) CLEAR_TIMEOUT(this._timer); this._timer = 0; nativeSync(this); } }
-      finish() { this._finish(); }
+      // A pause waits for the next frame (pending): the time runs on until then, unless a play still waited for its frame.
+      // A pending play or pause has a new ready promise (one that already waits stays).
+      pause() {
+        if (this._state !== 'running') return;
+        if (this._pending === 0) this._ready = deferred();
+        this._pending = 2;
+        this._state = 'paused';
+        this._arm();
+        askFrame(this);
+        nativeSync(this);
+      }
+      finish() {
+        if (this._state === 'idle' || this._state === 'finished') return;
+        if (!isFinite(this._total())) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');
+        this._start = timelineNow() - this._total();
+        this._hold = null;
+        this._finish();
+        if (this._pending !== 0) settlePending(this);
+      }
       cancel() {
         if (this._state === 'idle') return;
+        // A pending play or pause is called off: its ready promise is rejected, and a resolved one takes its place.
+        if (this._pending !== 0) {
+          this._pending = 0;
+          this._ready.reject(new DOMException('The animation was aborted', 'AbortError'));
+          PROMISE_THEN(this._ready.promise, undefined, function () {});
+          this._ready = deferred();
+          this._ready.resolve(this);
+        }
         this._state = 'idle';
         if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
@@ -312,14 +346,38 @@
       else removeReplaced(anim);
     }
     // The body of play() and of the effect setter, which the constructor and Element.animate use (a page may replace the methods on the prototype).
+    // A play waits for the next frame (pending): the time stands at its hold until then, and the start is the frame's time less it.
     function playAnimation(anim) {
+      if (anim._state === 'running' && anim._pending === 0 && anim._hold === null) return;
       SET_ADD(all, anim);
-      if (anim._state === 'finished' || anim._state === 'idle') { anim._start = timelineNow(); anim._hold = null; anim._finished = deferred(); PROMISE_THEN(anim._finished.promise, undefined, function () {}); }
-      else if (anim._hold !== null) { anim._start = timelineNow() - anim._hold; anim._hold = null; }
+      if (anim._state === 'finished' || anim._state === 'idle') { anim._hold = 0; anim._finished = deferred(); PROMISE_THEN(anim._finished.promise, undefined, function () {}); }
+      if (anim._hold !== null) anim._start = null;
+      if (anim._pending === 0) anim._ready = deferred();
+      anim._pending = 1;
       anim._state = 'running';
+      askFrame(anim);
       anim._arm();
       nativeSync(anim);
     }
+    // The next frame ends the pending play or pause of an animation (at most one frame is asked for at a time).
+    function askFrame(anim) {
+      if (anim._frameAsked) return;
+      anim._frameAsked = true;
+      REQUEST_ANIMATION_FRAME(function () {
+        anim._frameAsked = false;
+        if (anim._pending !== 0) readyAt(anim, timelineNow());
+      });
+    }
+    // The frame came: a play starts at its time less the hold, a pause holds the time it had then.
+    function readyAt(anim, now) {
+      if (anim._pending === 1 && anim._hold !== null) { anim._start = now - anim._hold; anim._hold = null; }
+      else if (anim._pending === 2) { if (anim._hold === null && anim._start !== null) anim._hold = now - anim._start; anim._start = null; }
+      settlePending(anim);
+      anim._arm();
+      nativeSync(anim);
+    }
+    // The pending play or pause is done: the ready promise resolves.
+    function settlePending(anim) { anim._pending = 0; anim._ready.resolve(anim); }
     function setEffect(anim, e) {
       if (e !== null && !isKeyframeEffect(e)) throw new TypeError('The effect is not a KeyframeEffect');
       if (e === anim._effect) return;
@@ -384,7 +442,7 @@
       t = anim._timing;
       d = t.duration === 'auto' ? 0 : +t.duration;
       native.scriptAnimation(target, anim._nid, nativeKeyframes(anim), d, +t.delay || 0, +t.iterations, NATIVE_DIRECTIONS[t.direction] || 0,
-        NATIVE_FILLS[t.fill] || 0, String(t.easing), NATIVE_COMPOSITES[anim._composite] || 0, anim.currentTime, anim._state === 'running' ? 1 : 2);
+        NATIVE_FILLS[t.fill] || 0, String(t.easing), NATIVE_COMPOSITES[anim._composite] || 0, anim.currentTime, anim._hold === null ? 1 : 2);
       anim._shownOn = target;
     }
     ownHandler(Animation.prototype, 'finish');
