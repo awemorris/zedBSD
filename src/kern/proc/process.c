@@ -1929,19 +1929,25 @@ process_wait_select_mask(
 	int matched;
 	uint64_t sequence;
 	int error;
+	unsigned wait_flags;
 
 	/* Rejects anything but the calling process with a valid request. */
 	if (parent == NULL ||
 	    parent != curthread->proc ||
 	    selector == INT32_MIN ||
 	    event == NULL ||
-	    (options & ~WNOHANG) != 0 ||
+	    (options & ~(WNOHANG | PROCESS_WAIT_CANCELABLE)) != 0 ||
 	    event_mask == 0 ||
 	    (event_mask & ~(PROCESS_WAIT_EVENT_EXITED |
 	    PROCESS_WAIT_EVENT_STOPPED | PROCESS_WAIT_EVENT_CONTINUED)) != 0)
 		return -EINVAL;
 	kern_memset(event, 0, sizeof(*event));
 	event->no_hang = (options & WNOHANG) != 0;
+
+	/* A signal ends the sleep; so does a cancellation if the caller asked. */
+	wait_flags = WAITQ_INTERRUPTIBLE;
+	if ((options & PROCESS_WAIT_CANCELABLE) != 0)
+		wait_flags |= WAITQ_CANCELABLE;
 
 	/* Scans the children, sleeping between scans unless WNOHANG. */
 	irq = spin_lock_irqsave(&process_tree_lock);
@@ -2011,7 +2017,7 @@ reserve:
 
 		sequence = waitq_sequence(&parent->child_waitq);
 		error = waitq_sleep(&parent->child_waitq,
-		    &process_tree_lock, sequence, 0, WAITQ_INTERRUPTIBLE);
+		    &process_tree_lock, sequence, 0, wait_flags);
 		if (error != EINTR)
 			continue;
 		spin_unlock_irqrestore(&process_tree_lock, irq);
@@ -2916,8 +2922,8 @@ process_wait_select(
 		mask |= PROCESS_WAIT_EVENT_STOPPED;
 	if ((options & WCONTINUED) != 0)
 		mask |= PROCESS_WAIT_EVENT_CONTINUED;
-	pid = process_wait_select_mask(parent, selector, options & WNOHANG,
-	    mask, event);
+	pid = process_wait_select_mask(parent, selector,
+	    options & (WNOHANG | PROCESS_WAIT_CANCELABLE), mask, event);
 
 	/* Reports the selection. */
 	return pid;

@@ -10222,16 +10222,26 @@ sys_waitpid_call(
 	int status;
 	pid_t result;
 	int error;
+	int wait_options;
 
 	process = current_process();
 	status = 0;
 	error = 0;
 
-	if (args[3] != 0 ||
+	/*
+	 * Rejects options this kernel does not know, and unused arguments.
+	 * The flag word is compared whole, so the high bits are refused too.
+	 */
+	if ((args[3] & ~(uintptr_t)KERN_WAIT_CANCELABLE) != 0 ||
 	    args[4] != 0 ||
 	    args[5] != 0 ||
 	    ((int)args[2] & ~(WNOHANG | WUNTRACED | WCONTINUED)) != 0)
 		return -EINVAL;
+
+	/* Lets a cancellation end the wait when the C library asks for it. */
+	wait_options = (int)args[2];
+	if ((args[3] & KERN_WAIT_CANCELABLE) != 0)
+		wait_options |= PROCESS_WAIT_CANCELABLE;
 
 	/* Pins the status output before the child can be consumed. */
 	if (args[1] != 0) {
@@ -10243,7 +10253,7 @@ sys_waitpid_call(
 	}
 
 	/* Commits the event straight away when no status is wanted. */
-	result = process_wait_select(process, (pid_t)args[0], (int)args[2],
+	result = process_wait_select(process, (pid_t)args[0], wait_options,
 	    &event);
 	if (result <= 0 || args[1] == 0) {
 		if (result > 0) {
@@ -10328,6 +10338,7 @@ sys_wait4_call(
 	int status;
 	pid_t result;
 	int error;
+	int wait_options;
 
 	process = current_process();
 	status = 0;
@@ -10337,10 +10348,15 @@ sys_wait4_call(
 	kern_memset(&usage, 0, sizeof(usage));
 
 	/* Rejects options this kernel does not know, and unused arguments. */
-	if (args[4] != 0 ||
+	if ((args[4] & ~(uintptr_t)KERN_WAIT_CANCELABLE) != 0 ||
 	    args[5] != 0 ||
 	    ((int)args[2] & ~(WNOHANG | WUNTRACED | WCONTINUED)) != 0)
 		return -EINVAL;
+
+	/* Lets a cancellation end the wait when the C library asks for it. */
+	wait_options = (int)args[2];
+	if ((args[4] & KERN_WAIT_CANCELABLE) != 0)
+		wait_options |= PROCESS_WAIT_CANCELABLE;
 
 	/* Pins the status output before the child can be consumed. */
 	if (args[1] != 0) {
@@ -10351,7 +10367,7 @@ sys_wait4_call(
 	} else {
 		kern_memset(&pin, 0, sizeof(pin));
 	}
-	result = process_wait_select(process, (pid_t)args[0], (int)args[2],
+	result = process_wait_select(process, (pid_t)args[0], wait_options,
 	    &event);
 
 	/* Commits the event straight away when no status is wanted. */
@@ -10415,6 +10431,7 @@ sys_waitid_call(
 	pid_t result;
 	unsigned mask;
 	int error;
+	int wait_options;
 
 	process = current_process();
 	type = (idtype_t)args[0];
@@ -10425,7 +10442,7 @@ sys_waitid_call(
 	/* Converts the options and the id type into a wait selection. */
 	if (process == NULL ||
 	    args[2] == 0 ||
-	    args[4] != 0 ||
+	    (args[4] & ~(uintptr_t)KERN_WAIT_CANCELABLE) != 0 ||
 	    args[5] != 0 ||
 	    (options & ~(WEXITED | WSTOPPED | WCONTINUED | WNOHANG |
 	    WNOWAIT)) != 0)
@@ -10451,8 +10468,14 @@ sys_waitid_call(
 		return -EINVAL;
 	}
 
-	result = process_wait_select_mask(process, selector,
-	    options & WNOHANG, mask, &event);
+	/* Lets a cancellation end the wait when the C library asks for it. */
+	wait_options = options & WNOHANG;
+	if ((args[4] & KERN_WAIT_CANCELABLE) != 0)
+		wait_options |= PROCESS_WAIT_CANCELABLE;
+
+	/* Selects and reserves the event, sleeping until there is one. */
+	result = process_wait_select_mask(process, selector, wait_options,
+	    mask, &event);
 	if (result < 0)
 		return result;
 

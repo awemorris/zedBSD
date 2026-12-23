@@ -1,0 +1,541 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Runs the waitpid, wait4 and waitid system calls on the host and checks the
+ * flag with which the C library says the wait may end on a cancellation.
+ *
+ * The kernel source src/kern/syscall.c is included into this file, so the
+ * calls go through kernel_syscall_handler() as the HAL makes them.  The
+ * selection of a child is replaced by one that records the options it was
+ * given and returns what the case says.  Whatever else the paths run here
+ * call is a stand-in below; the rest of the file is left unresolved.
+ *
+ * It checks that the flag reaches the selection as PROCESS_WAIT_CANCELABLE
+ * and only then; that any other bit of the flag argument, its high bits
+ * included, another spare argument, or the internal bit among the options of
+ * the user is refused without a selection; that a call restarted after a
+ * stop, or after a handler installed with SA_RESTART, carries the flag
+ * again.  The saving and restoring of the handler level by the signal
+ * delivery is not covered.
+ *
+ * Build and run from the top of the tree:
+ *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
+ *      -isystem $(clang -print-resource-dir)/include -DKERN_UAPI_NATIVE \
+ *      -DHAL_ARCH_X86_64 -DKERN_USER_ABI_LP64 -Iinclude -Iinclude/libc \
+ *      -Isrc -no-pie -Wl,--unresolved-symbols=ignore-all \
+ *      tests/wait-cancel-syscall-host-test.c \
+ *      -o build/tmp/wait-cancel-syscall-host-test
+ *   build/tmp/wait-cancel-syscall-host-test
+ *
+ * -DWAIT_CANCEL_SYSCALL_TEST_SOURCE=\"path\" tests another copy of syscall.c.
+ * The last line is "wait-cancel-syscall-host-test: PASS".
+ */
+
+#ifdef WAIT_CANCEL_SYSCALL_TEST_SOURCE
+#include WAIT_CANCEL_SYSCALL_TEST_SOURCE
+#else
+#include "../src/kern/syscall.c"
+#endif
+
+int printf(const char *, ...);
+void abort(void);
+
+#define CHECK(condition)						\
+	do {								\
+		if (!(condition)) {					\
+			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__,	\
+			    #condition);				\
+			fflush(NULL);					\
+			abort();					\
+		}							\
+	} while (0)
+
+/* The most selections and stops a case records or scripts. */
+#define RECORD_SLOTS 4
+
+/* The child every case waits for. */
+#define CHILD_PID 30
+
+/* The calling thread and its process, laid out by hand. */
+static struct process caller_process;
+static struct thread caller_thread;
+
+/* Whether the interrupts of the one CPU are enabled. */
+static int irq_enabled;
+
+/* The options each selection was given, and how many selections were made. */
+static int selected_options[RECORD_SLOTS];
+static unsigned select_count;
+
+/* What a selection answers, and whether the first one is interrupted by a stop. */
+static pid_t select_result;
+static int stop_on_first_selection;
+
+/* What the inspection of a pending stop answers, call by call. */
+static enum signal_stop_return_result stop_answers[RECORD_SLOTS];
+static unsigned stop_count;
+
+static void world_init(void);
+static void check_selected(unsigned count, int cancelable);
+static intptr_t call_waitpid(uintptr_t flag, uintptr_t spare4, uintptr_t spare5, uintptr_t options);
+static intptr_t call_wait4(uintptr_t flag, uintptr_t spare5, uintptr_t options);
+static intptr_t call_waitid(uintptr_t flag, uintptr_t spare5);
+static void test_flag_reaches_selection(void);
+static void test_bad_arguments(void);
+static void test_stop_restart(void);
+static void test_handler_restart(void);
+static void test_stopped_by_another(void);
+static void check_handler_restart(uint32_t number, const uintptr_t args[6], unsigned flag_index);
+
+/*
+ * Runs every case; a check that does not hold ends the run.
+ */
+int
+main(void)
+{
+	test_flag_reaches_selection();
+	test_bad_arguments();
+	test_stop_restart();
+	test_handler_restart();
+	test_stopped_by_another();
+
+	/* Succeeded: every check held. */
+	printf("wait-cancel-syscall-host-test: PASS\n");
+	return 0;
+}
+
+/* Reports the calling thread. */
+struct thread *
+thread_current(
+	void)
+{
+	return &caller_thread;
+}
+
+/* Disables the interrupts and reports whether they were enabled. */
+bool
+hal_irq_disable(
+	void)
+{
+	int enabled;
+
+	enabled = irq_enabled;
+	irq_enabled = 0;
+	if (enabled != 0)
+		return true;
+
+	/* They were off already. */
+	return false;
+}
+
+/* Enables the interrupts. */
+void
+hal_irq_enable(
+	void)
+{
+	irq_enabled = 1;
+}
+
+/* Accounts nothing. */
+void
+sched_accounting_kernel_enter(
+	void)
+{
+}
+
+/* Accounts nothing. */
+void
+sched_accounting_kernel_leave(
+	void)
+{
+}
+
+/* Keeps the credential the thread has. */
+void
+process_cred_sync(
+	struct thread *thread)
+{
+	(void)thread;
+}
+
+/* Answers what the case scripted, then that nothing stops the call. */
+enum signal_stop_return_result
+signal_stop_before_return(
+	struct thread *thread)
+{
+	enum signal_stop_return_result answer;
+
+	CHECK(thread == &caller_thread);
+	answer = SIGNAL_STOP_RETURN_NONE;
+	if (stop_count < RECORD_SLOTS)
+		answer = stop_answers[stop_count];
+	stop_count++;
+
+	/* Reports the scripted answer. */
+	return answer;
+}
+
+/* No kill is pending. */
+enum signal_fatal
+signal_fatal_pending(
+	const struct thread *thread)
+{
+	(void)thread;
+	return SIGNAL_FATAL_NONE;
+}
+
+/* No stop of the process is pending. */
+int
+process_stop_requested(
+	const struct thread *thread)
+{
+	(void)thread;
+	return 0;
+}
+
+/* Takes a lock; nothing else runs beside the test. */
+unsigned long
+spin_lock_irqsave(
+	struct spinlock *lock)
+{
+	(void)lock;
+	return 0;
+}
+
+/* Releases a lock. */
+void
+spin_unlock_irqrestore(
+	struct spinlock *lock,
+	unsigned long irq)
+{
+	(void)lock;
+	(void)irq;
+}
+
+/* Releases a pin of a status that was not pinned. */
+void
+uaccess_unpin(
+	struct uaccess_pin *pin)
+{
+	(void)pin;
+}
+
+/* Ends the run at a state the kernel does not go on from. */
+void
+hal_fatal(
+	const char *file,
+	int line,
+	const char *message)
+{
+	printf("unexpected HAL fatal at %s:%d: %s\n", file, line, message);
+	abort();
+}
+
+/* Records a selection and answers what the case says. */
+static pid_t
+record_selection(
+	int options)
+{
+	CHECK(select_count < RECORD_SLOTS);
+	selected_options[select_count] = options;
+	select_count++;
+
+	/* Another thread starting a stop ends the first sleep. */
+	if (stop_on_first_selection != 0 && select_count == 1)
+		caller_thread.stop_interrupted = 1;
+
+	/* Reports what the case scripted. */
+	return select_result;
+}
+
+/* Stands for the selection of waitpid and wait4. */
+pid_t
+process_wait_select(
+	struct process *parent,
+	pid_t selector,
+	int options,
+	struct process_wait_event *event)
+{
+	pid_t result;
+
+	(void)selector;
+	(void)event;
+	CHECK(parent == &caller_process);
+	result = record_selection(options);
+
+	/* Reports what the case scripted. */
+	return result;
+}
+
+/* Stands for the selection of waitid. */
+pid_t
+process_wait_select_mask(
+	struct process *parent,
+	pid_t selector,
+	int options,
+	unsigned event_mask,
+	struct process_wait_event *event)
+{
+	pid_t result;
+
+	(void)selector;
+	(void)event;
+	CHECK(parent == &caller_process);
+	CHECK(event_mask == PROCESS_WAIT_EVENT_EXITED);
+	result = record_selection(options);
+
+	/* Reports what the case scripted. */
+	return result;
+}
+
+/* Lays out the caller with no selection made and no child to report. */
+static void
+world_init(
+	void)
+{
+	unsigned index;
+
+	kern_memset(&caller_process, 0, sizeof(caller_process));
+	kern_memset(&caller_thread, 0, sizeof(caller_thread));
+	caller_thread.proc = &caller_process;
+	caller_thread.state = THREAD_RUNNING;
+
+	/* The interrupts are masked when the HAL calls the dispatcher. */
+	irq_enabled = 0;
+
+	select_count = 0;
+	select_result = -ECHILD;
+	stop_on_first_selection = 0;
+	stop_count = 0;
+	for (index = 0; index < RECORD_SLOTS; index++) {
+		selected_options[index] = 0;
+		stop_answers[index] = SIGNAL_STOP_RETURN_NONE;
+	}
+}
+
+/* Checks how many selections were made and whether each may be cancelled. */
+static void
+check_selected(
+	unsigned count,
+	int cancelable)
+{
+	unsigned index;
+
+	CHECK(select_count == count);
+	for (index = 0; index < count; index++) {
+		if (cancelable != 0)
+			CHECK((selected_options[index] & PROCESS_WAIT_CANCELABLE) != 0);
+		else
+			CHECK((selected_options[index] & PROCESS_WAIT_CANCELABLE) == 0);
+	}
+}
+
+/* Calls waitpid for the child, with no status. */
+static intptr_t
+call_waitpid(
+	uintptr_t flag,
+	uintptr_t spare4,
+	uintptr_t spare5,
+	uintptr_t options)
+{
+	uintptr_t args[6];
+
+	kern_memset(args, 0, sizeof(args));
+	args[0] = CHILD_PID;
+	args[2] = options;
+	args[3] = flag;
+	args[4] = spare4;
+	args[5] = spare5;
+	return kernel_syscall_handler(KERN_SYS_waitpid, args);
+}
+
+/* Calls wait4 for the child, with no status and no usage. */
+static intptr_t
+call_wait4(
+	uintptr_t flag,
+	uintptr_t spare5,
+	uintptr_t options)
+{
+	uintptr_t args[6];
+
+	kern_memset(args, 0, sizeof(args));
+	args[0] = CHILD_PID;
+	args[2] = options;
+	args[4] = flag;
+	args[5] = spare5;
+	return kernel_syscall_handler(KERN_SYS_wait4, args);
+}
+
+/*
+ * Calls waitid for any child that exited.  The information pointer is never
+ * written, since no case selects a child.
+ */
+static intptr_t
+call_waitid(
+	uintptr_t flag,
+	uintptr_t spare5)
+{
+	uintptr_t args[6];
+
+	kern_memset(args, 0, sizeof(args));
+	args[0] = P_ALL;
+	args[2] = 1;
+	args[3] = WEXITED;
+	args[4] = flag;
+	args[5] = spare5;
+	return kernel_syscall_handler(KERN_SYS_waitid, args);
+}
+
+/* The flag reaches the selection of each call, and nothing does without it. */
+static void
+test_flag_reaches_selection(
+	void)
+{
+	world_init();
+	CHECK(call_waitpid(KERN_WAIT_CANCELABLE, 0, 0, 0) == -ECHILD);
+	check_selected(1, 1);
+	world_init();
+	CHECK(call_wait4(KERN_WAIT_CANCELABLE, 0, 0) == -ECHILD);
+	check_selected(1, 1);
+	world_init();
+	CHECK(call_waitid(KERN_WAIT_CANCELABLE, 0) == -ECHILD);
+	check_selected(1, 1);
+
+	world_init();
+	CHECK(call_waitpid(0, 0, 0, 0) == -ECHILD);
+	check_selected(1, 0);
+	world_init();
+	CHECK(call_wait4(0, 0, 0) == -ECHILD);
+	check_selected(1, 0);
+	world_init();
+	CHECK(call_waitid(0, 0) == -ECHILD);
+	check_selected(1, 0);
+}
+
+/* Anything but the flag is refused before a child is selected. */
+static void
+test_bad_arguments(
+	void)
+{
+	static const uintptr_t bad_flags[] = {
+		2,
+		(uintptr_t)1 << 32,
+		((uintptr_t)1 << 32) | KERN_WAIT_CANCELABLE
+	};
+	unsigned index;
+
+	/* A bit the flag argument does not define, low or high. */
+	for (index = 0; index < 3; index++) {
+		world_init();
+		CHECK(call_waitpid(bad_flags[index], 0, 0, 0) == -EINVAL);
+		CHECK(select_count == 0);
+		world_init();
+		CHECK(call_wait4(bad_flags[index], 0, 0) == -EINVAL);
+		CHECK(select_count == 0);
+		world_init();
+		CHECK(call_waitid(bad_flags[index], 0) == -EINVAL);
+		CHECK(select_count == 0);
+	}
+
+	/* A spare argument that must stay zero. */
+	world_init();
+	CHECK(call_waitpid(0, 1, 0, 0) == -EINVAL);
+	CHECK(call_waitpid(0, 0, 1, 0) == -EINVAL);
+	CHECK(call_wait4(0, 1, 0) == -EINVAL);
+	CHECK(call_waitid(0, 1) == -EINVAL);
+	CHECK(select_count == 0);
+
+	/* The internal bit among the options of the user. */
+	world_init();
+	CHECK(call_waitpid(0, 0, 0, PROCESS_WAIT_CANCELABLE) == -EINVAL);
+	CHECK(call_wait4(0, 0, PROCESS_WAIT_CANCELABLE) == -EINVAL);
+	CHECK(select_count == 0);
+}
+
+/* A call restarted after a stop asks for the cancellable wait again. */
+static void
+test_stop_restart(
+	void)
+{
+	world_init();
+	select_result = -EINTR;
+	stop_answers[0] = SIGNAL_STOP_RETURN_REDISPATCH;
+	stop_answers[1] = SIGNAL_STOP_RETURN_INTERRUPT;
+	CHECK(call_waitpid(KERN_WAIT_CANCELABLE, 0, 0, 0) == -EINTR);
+	check_selected(2, 1);
+
+	world_init();
+	select_result = -EINTR;
+	stop_answers[0] = SIGNAL_STOP_RETURN_REDISPATCH;
+	stop_answers[1] = SIGNAL_STOP_RETURN_INTERRUPT;
+	CHECK(call_wait4(KERN_WAIT_CANCELABLE, 0, 0) == -EINTR);
+	check_selected(2, 1);
+}
+
+/* A stop another thread starts ends the sleep, and the call runs again. */
+static void
+test_stopped_by_another(
+	void)
+{
+	world_init();
+	select_result = -EINTR;
+	stop_on_first_selection = 1;
+	CHECK(call_waitpid(KERN_WAIT_CANCELABLE, 0, 0, 0) == -EINTR);
+	check_selected(2, 1);
+}
+
+/*
+ * A call interrupted by a signal whose handler restarts it: the call saved
+ * for the restart carries the flag, and the restart made by sigreturn asks
+ * for the cancellable wait, which a pending cancellation ends once.
+ */
+static void
+check_handler_restart(
+	uint32_t number,
+	const uintptr_t args[6],
+	unsigned flag_index)
+{
+	uintptr_t none[6];
+
+	world_init();
+	select_result = -EINTR;
+	CHECK(kernel_syscall_handler(number, args) == -EINTR);
+	check_selected(1, 1);
+	CHECK(caller_thread.syscall_restart_valid == 1U);
+	CHECK(caller_thread.syscall_restart_number == number);
+	CHECK(caller_thread.syscall_restart_args[flag_index] == KERN_WAIT_CANCELABLE);
+
+	/*
+	 * The handler returns: sigreturn itself fails for want of a context,
+	 * and the dispatcher runs the saved call again all the same.
+	 */
+	select_count = 0;
+	irq_enabled = 0;
+	caller_thread.syscall_redispatch_valid = 1;
+	kern_memset(none, 0, sizeof(none));
+	CHECK(kernel_syscall_handler(KERN_SYS_sigreturn, none) == -EINTR);
+	check_selected(1, 1);
+}
+
+/* Both calls that SA_RESTART restarts keep the flag. */
+static void
+test_handler_restart(
+	void)
+{
+	uintptr_t args[6];
+
+	kern_memset(args, 0, sizeof(args));
+	args[0] = CHILD_PID;
+	args[3] = KERN_WAIT_CANCELABLE;
+	check_handler_restart(KERN_SYS_waitpid, args, 3);
+
+	kern_memset(args, 0, sizeof(args));
+	args[0] = CHILD_PID;
+	args[4] = KERN_WAIT_CANCELABLE;
+	check_handler_restart(KERN_SYS_wait4, args, 4);
+}
