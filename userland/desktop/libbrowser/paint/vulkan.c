@@ -2227,6 +2227,36 @@ gpu_layer_fallback(
 	wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
 }
 
+/*
+ * Asks for a smaller picture of a group that had no room: one of only the part
+ * that is seen (cut), then one of half the texels along each axis, up to limit
+ * pixels a texel.  Returns nonzero when there is one to try.
+ */
+static int
+gpu_layer_smaller(
+	struct paint_gpu *gpu,
+	uint32_t limit,
+	int *cut,
+	uint32_t *scale)
+{
+	/* A frame that has all the pictures it may take has no room for a smaller one either. */
+	if (gpu->layers != NULL && gpu->layers->taken >= PAINT_GPU_LAYERS_FRAME)
+		return 0;
+
+	/* The part that is seen looks the same. */
+	if (!*cut) {
+		*cut = 1;
+		return 1;
+	}
+	if (*scale >= limit)
+		return 0;
+
+	/* Fewer texels than the group should have: the frame is not drawn again from its record, as a later frame may have the room. */
+	*scale *= 2U;
+	gpu->replay_blocked = 1;
+	return 1;
+}
+
 /* The innermost level of the staging: the page, or the picture of the group last opened. */
 static struct gpu_level *
 gpu_level_top(
@@ -2511,6 +2541,7 @@ gpu_stage_layer(
 	int64_t started;
 	size_t layer;
 	uint32_t scale;
+	uint32_t limit;
 	uint32_t texel_width;
 	uint32_t texel_height;
 	int bounds_x;
@@ -2649,12 +2680,22 @@ gpu_stage_layer(
 	/*
 	 * The group's picture: its rectangle and a pixel around it, so that it is the same wherever the page scrolls it
 	 * or whatever map is put on it.  One too large (or much larger than the target) is cut to the part that is seen
-	 * (cut), and a filtered group that no picture can be had for is tried cut once, then with fewer and fewer texels.
+	 * (cut), and one that no picture can be had for is tried cut, then with fewer texels, up to limit pixels a texel.
 	 */
 	cut = 0;
 	scale = 1U;
 	if (filtered)
-		scale = layer_filter_scale(group->filters, group->filter_count);
+		scale = layer_filter_scale(group->filters, group->filter_count, LAYER_SCALE_SIGMA);
+
+	/*
+	 * Fewer texels than that are for a group whose blur hides them, and for one that would otherwise be drawn unturned
+	 * or, filtered inside a picture, not at all.  Any other group keeps its texels: the CPU renderer draws it sharp.
+	 */
+	limit = 1U;
+	if (filtered)
+		limit = layer_filter_scale(group->filters, group->filter_count, LAYER_SCALE_SIGMA_LEAST);
+	if ((!keep && group->transformed) || (filtered && stager->depth > 0))
+		limit = LAYER_SCALE_MAX;
 retry:
 	source_x = (int)floorf(rect_left) - 1;
 	source_y = (int)floorf(rect_top) - 1;
@@ -2662,7 +2703,7 @@ retry:
 	source_bottom = (int)ceilf(rect_bottom) + 1;
 	width = source_right - source_x;
 	height = source_bottom - source_y;
-	if (!cut && (width > (int)(PAINT_GPU_LAYER_EDGE * scale) || height > (int)(PAINT_GPU_LAYER_EDGE * scale) ||
+	if (!cut && (width > (int)(PAINT_GPU_LAYER_WHOLE * scale) || height > (int)(PAINT_GPU_LAYER_WHOLE * scale) ||
 	    (double)width * (double)height > 4.0 * (double)(scale * scale) * (double)parent->extent.width * (double)parent->extent.height))
 		cut = 1;
 	if (cut) {
@@ -2708,8 +2749,8 @@ retry:
 		width = source_right - source_x;
 		height = source_bottom - source_y;
 
-		/* Still larger than a picture can be: it is drawn with fewer texels. */
-		while (scale < LAYER_SCALE_MAX && (width > (int)(PAINT_GPU_LAYER_EDGE * scale) || height > (int)(PAINT_GPU_LAYER_EDGE * scale)))
+		/* Still larger than a picture can be: it is drawn with fewer texels, or another way. */
+		while (scale < limit && (width > (int)(PAINT_GPU_LAYER_EDGE * scale) || height > (int)(PAINT_GPU_LAYER_EDGE * scale)))
 			scale *= 2U;
 		if (width > (int)(PAINT_GPU_LAYER_EDGE * scale) || height > (int)(PAINT_GPU_LAYER_EDGE * scale)) {
 			gpu_layer_fallback(stager, keep, outcome);
@@ -2745,17 +2786,9 @@ retry:
 	/* The picture: the kept one of the key, or one to draw. */
 	error = layer_take(gpu, key, texel_width, texel_height, text, &layer, &cached);
 	if (error != 0) {
-		/* A filtered group is tried once with only the part that is seen. */
-		if (filtered && !cut && error == ENOMEM) {
-			cut = 1;
+		/* A smaller picture may have room. */
+		if (error == ENOMEM && gpu_layer_smaller(gpu, limit, &cut, &scale))
 			goto retry;
-		}
-
-		/* Then a picture of fewer texels is asked for. */
-		if (error == ENOMEM && scale < LAYER_SCALE_MAX) {
-			scale *= 2U;
-			goto retry;
-		}
 
 		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) not at all.  The frame is not drawn again from its record, as a later frame may have the room. */
 		gpu->replay_blocked = 1;
@@ -2836,11 +2869,9 @@ retry:
 			if (job.blend > PAINT_BLEND_PLUS_LIGHTER && stager->depth == 0)
 				layer_give_back(gpu, job.under);
 
-			/* A picture of fewer texels leaves more room for the passes, and its shadow's fits the largest picture. */
-			if ((error == ENOMEM || error == EINVAL) && scale < LAYER_SCALE_MAX) {
-				scale *= 2U;
+			/* A smaller picture leaves more room for the passes, and its shadow's fits the largest picture. */
+			if ((error == ENOMEM || error == EINVAL) && gpu_layer_smaller(gpu, limit, &cut, &scale))
 				goto retry;
-			}
 			gpu_layer_fallback(stager, keep, outcome);
 			return 0;
 		}

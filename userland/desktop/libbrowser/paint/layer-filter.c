@@ -96,12 +96,14 @@ layer_filter_outset(
  * Finds how many pixels a texel of a filtered group's picture may stand for
  * along an axis (a power of two, 1 for a picture of a texel a pixel): what a
  * wide blur leaves needs few texels to draw, and the passes over them cost
- * the square of that less.
+ * the square of that less.  The widest blur keeps a deviation of at least
+ * least texels.
  */
 uint32_t
 layer_filter_scale(
 	const struct css_filter *filters,
-	int count)
+	int count,
+	float least)
 {
 	uint32_t scale;
 	float widest;
@@ -120,7 +122,7 @@ layer_filter_scale(
 
 	/* Twice as few texels as long as the blur is still wide in them. */
 	scale = 1U;
-	while (scale < LAYER_SCALE_MAX && widest >= LAYER_SCALE_SIGMA * 2.0f * (float)scale)
+	while (scale < LAYER_SCALE_MAX && widest >= least * 2.0f * (float)scale)
 		scale *= 2U;
 
 	/* Succeeded: the scale. */
