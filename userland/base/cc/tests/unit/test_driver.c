@@ -3692,6 +3692,54 @@ test_newline_eof_end_to_end(void)
 	CHECK_I64(extra_exists("nl.o"), 0);
 }
 
+/* Checks the @file arguments: they are read by the drivers before the options, and one that cannot be read is a usage error. */
+static void
+test_response_files_end_to_end(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_response_files_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/rf.c", "const char *rf = TEXT;\nint value = VALUE;\n");
+	write_file_in_run("extra/rf-all", "-c rf.c '-DTEXT=\"a b\"'\n@rf-value -o\nrf1.o\n");
+	write_file_in_run("extra/rf-value", "-DVALUE=7");
+	write_file_in_run("extra/rf-operand", "rf.c");
+	write_file_in_run("extra/rf-name", "rf2.o");
+	write_file_in_run("extra/rf-self", "@rf-self");
+
+	/* The object is the one that the same words make on the command line. */
+	status = run_in_extra(host_bin, "cc", "-c rf.c '-DTEXT=\"a b\"' -DVALUE=7 -o rf0.o");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "@rf-all");
+	CHECK_I64(status, 0);
+	status = run_command_in_extra("cmp rf0.o rf1.o");
+	CHECK_I64(status, 0);
+
+	/* The argument of an option and an operand behind -- are read too. */
+	status = run_in_extra(host_bin, "cc", "-c -DTEXT=0 @rf-value -o @rf-name -- @rf-operand");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("rf2.o"), 1);
+
+	/* A file that is not there is an operand with that name. */
+	status = run_in_extra(host_bin, "cc", "-c @rf-missing");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "@rf-missing"), 1);
+
+	/* One that names itself, and a directory, are usage errors. */
+	status = run_in_extra(host_bin, "cc", "-c @rf-self");
+	CHECK_I64(status, 2);
+	CHECK_I64(extra_has("err.txt", "cc: error: more than 2000 response files"), 1);
+	status = run_in_extra(host_bin, "cc", "-c rf.c @.");
+	CHECK_I64(status, 2);
+	CHECK_I64(extra_has("err.txt", "cc: error: response file `.': "), 1);
+}
+
 /* Checks -flto: a warning that build systems understand and an ordinary object, an error with -Werror, and nothing after -fno-lto or where no code is made. */
 static void
 test_lto_end_to_end(void)
@@ -5310,6 +5358,7 @@ main(void)
 	test_link_words_end_to_end();
 	test_lto_end_to_end();
 	test_newline_eof_end_to_end();
+	test_response_files_end_to_end();
 	test_assembler_suffixes();
 	test_include_list_end_to_end();
 	test_end_to_end();

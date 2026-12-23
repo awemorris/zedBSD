@@ -21,6 +21,7 @@
 #include <stdarg.h>
 
 #include "lib/zc.h"
+#include "lib/zc_args.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
 #include "driver/ccd.h"
@@ -41,6 +42,11 @@
 #ifndef CCD_OPENMP_ENABLED
 #define CCD_OPENMP_ENABLED PP_OPENMP_ENABLED
 #endif
+
+/*
+ * The size of the message of a response file that cannot be used.
+ */
+#define ARGUMENT_MESSAGE_SIZE	1024U
 
 /*
  * One object compiled or assembled for the link, kept in memory; the name is
@@ -92,6 +98,7 @@ static int makes_objects(const struct ccd_options *options);
 static int read_assembler_words(struct ccd_options *options, struct zc_diag *diag);
 static int write_text(const char *path, const struct zc_buf *text, struct zc_diag *diag);
 static int preprocess_to_text(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, const char *object_path, struct zc_buf *text, struct zc_diag *diag);
+static int run_utility(int argc, char **argv, enum ccd_utility utility, const char *program);
 static int preprocess_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_diag *diag);
 static int process_header_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_diag *diag);
 static int process_c_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, enum ccd_language language, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
@@ -204,11 +211,10 @@ ccd_main(
 	char **argv,
 	enum ccd_utility utility)
 {
-	struct ccd_options options;
+	struct zc_args args;
 	struct zc_diag diag;
-	const struct zc_target *target;
 	const char *program;
-	int assembles;
+	char message[ARGUMENT_MESSAGE_SIZE];
 	int status;
 
 	/* The name messages carry: how the command was called, or the utility's own name. */
@@ -225,6 +231,36 @@ ccd_main(
 		program = "c23";
 	if (argc > 0 && argv[0] != NULL && argv[0][0] != '\0')
 		program = zc_path_basename(argv[0]);
+
+	/* The @file arguments are read before anything is made of the words. */
+	status = zc_args_expand(&args, argc, argv, message, sizeof(message));
+	if (status != 0) {
+		zc_diag_init(&diag, program, NULL);
+		zc_error(&diag, NULL, "%s", message);
+		return 2;
+	}
+
+	/* Runs the command; its options point into the arguments, so these are freed behind it. */
+	status = run_utility(args.count, args.values, utility, program);
+	zc_args_free(&args);
+
+	/* Reports the status of the command. */
+	return status;
+}
+
+/* Runs the driver on the arguments with their files read: the exit status. */
+static int
+run_utility(
+	int argc,
+	char **argv,
+	enum ccd_utility utility,
+	const char *program)
+{
+	struct ccd_options options;
+	struct zc_diag diag;
+	const struct zc_target *target;
+	int assembles;
+	int status;
 
 	/* Diagnostics go to the standard error. */
 	zc_diag_init(&diag, program, NULL);

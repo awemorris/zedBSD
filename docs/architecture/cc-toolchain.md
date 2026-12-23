@@ -32,7 +32,10 @@ One package builds nine programs, all installed in `/usr/bin`.
 The `c17` program is the POSIX utility of that name; the others for later and
 earlier revisions are conveniences with the same shape. The six driver
 programs differ only in their `main`, which names the defaults to apply
-(`driver/ccd_c89.c` and its siblings).
+(`driver/ccd_c89.c` and its siblings). An argument `@file` of a driver
+program, and of `ar`, is replaced by the arguments written in the file, by
+the rules of GCC's response files; `cpp`, `as` and `ld` take no such
+arguments.
 
 `cc` does not start `cpp`, `as` or `ld`. It calls their code as libraries in
 its own process, and the text and the objects it passes between the stages
@@ -74,7 +77,7 @@ it is written `<memory:name>`.
 
 | Directory | Responsibility |
 | --- | --- |
-| `lib/` | Shared by every part: memory and string buffers, diagnostics with source positions, file access, multi-precision integers and the software floating-point formats used to fold constants, the table of targets (`zc_target.c`), the ELF definitions, and the object model that the assembler writes and the linker reads (sections, symbols, relocations) with its ELF reader and writer. |
+| `lib/` | Shared by every part: memory and string buffers, diagnostics with source positions, file access, the response files of a command line (`@file` arguments, `zc_args.c`, which uses nothing else of the library so that the `ar` command builds it too), multi-precision integers and the software floating-point formats used to fold constants, the table of targets (`zc_target.c`), the ELF definitions, and the object model that the assembler writes and the linker reads (sections, symbols, relocations) with its ELF reader and writer. |
 | `cpp/` | The preprocessor: translation phases 1 to 4 of the C standard (lexing, directives, macro expansion, `#if` expressions). The front end pulls one preprocessed token at a time; `cc -E` and `cpp` write the same tokens as text. |
 | `fe/` | The front end: tokens, types and their layout, scopes, the syntax tree, type checking, constant expressions, initializers and the translation of each function to IR. It reads the sizes and alignments of the types from the target table, and it reports extensions and warnings. |
 | `ir/` | The intermediate representation, its verifier, a text form, an interpreter and the optimization passes. It does not depend on the target, except for the properties the target table gives. |
