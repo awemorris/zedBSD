@@ -282,6 +282,10 @@ struct page_remote_response {
 	/* The URL of the document the request was sent from (NULL: none) and the referrer policy it was sent under (a NET_REFERRER_*; 0: none), which document.referrer reads. */
 	const char *referrer;
 	int referrer_policy;
+	/* The parent's document is not in a secure context, so the frame's is not either. */
+	int insecure;
+	/* The features the permissions policy gives the frame's document (BIND_PERMISSION_*). */
+	unsigned permissions;
 };
 
 /* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
