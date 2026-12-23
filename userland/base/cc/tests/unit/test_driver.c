@@ -4133,6 +4133,14 @@ test_link_words_end_to_end(void)
 	CHECK_I64(extra_has("err.txt", "cannot find -lnone"), 1);
 	expect_link_reproduced(host_bin, "-shared lu.o -Wl,-L,.,--library=lf", "lr.so", " lu.o liblf.so -soname lr.so\n");
 	expect_link_reproduced(host_bin, "-shared lu.o -Wl,--library,lf -Wl,--library-path=.", "ls.so", " lu.o liblf.so -soname ls.so\n");
+
+	/* A long name without its value is named as it was written. */
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o -Wl,--library -o lt.so");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "option `--library' needs a value"), 1);
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o -Wl,--library-path -o lt.so");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "option `--library-path' needs a value"), 1);
 }
 
 /* Links with cc and the target's sysroot in the run's directory "extra", with -v, and reads the output's dynamic section into dynamic.txt: cc's exit status. */

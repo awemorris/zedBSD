@@ -2457,6 +2457,14 @@ test_options_words(void)
 	CHECK_U64(index, 0);
 	CHECK_U64(diag.error_count, 19);
 
+	/* A long name of -l or -L alone has lost its value. */
+	words[0] = "--library";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "--library-path";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	CHECK_U64(index, 0);
+	CHECK_U64(diag.error_count, 21);
+
 	/* The messages. */
 	fflush(log);
 	rewind(log);
@@ -2473,6 +2481,8 @@ test_options_words(void)
 	CHECK(contains(text, "unknown linker option `-hello'"));
 	CHECK(contains(text, "option `--dynamic-linker' needs a value"));
 	CHECK(contains(text, "option `-rpath-link' needs a value"));
+	CHECK(contains(text, "option `--library' needs a value"));
+	CHECK(contains(text, "option `--library-path' needs a value"));
 	lk_options_free(&options);
 	CHECK(options.runpath == NULL);
 	zc_vec_free(&inputs);
@@ -4512,6 +4522,42 @@ test_ld_program_arguments(void)
 	free_program_inputs(&inputs);
 	zc_vec_free(&directories);
 
+	/* The long names of -l and -L, with the value after = or in the next word, search the same directories in the order written. */
+	zc_vec_init(&directories, sizeof(const char *));
+	sprintf(file_a, "--library-path=%s", first);
+	words[1] = file_a;
+	words[2] = "--library=foo";
+	words[3] = "--library";
+	words[4] = ":libbaz.a";
+	words[5] = "--library-path";
+	words[6] = second;
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(7, words, &options, &inputs, &directories, &diag), 0);
+	CHECK_U64(directories.count, 2);
+	CHECK_U64(inputs.count, 2);
+	input = zc_vec_at(&inputs, 0);
+	sprintf(file_c, "%s/libfoo.so", first);
+	CHECK_STR(input->path, file_c);
+	input = zc_vec_at(&inputs, 1);
+	CHECK_STR(input->path, file_f);
+	free_program_inputs(&inputs);
+	zc_vec_free(&directories);
+
+	/* The next word of --library-path is its directory, not a word that chooses the kind of output. */
+	zc_vec_init(&directories, sizeof(const char *));
+	words[1] = "--library-path";
+	words[2] = "-shared";
+	words[3] = "x.o";
+	zc_vec_init(&inputs, sizeof(struct lk_input));
+	lk_options_init(&options, &zc_target_x86_64);
+	CHECK_I64(parse_arguments(4, words, &options, &inputs, &directories, &diag), 0);
+	CHECK_U64(options.kind, LK_OUTPUT_PIE);
+	CHECK_U64(directories.count, 1);
+	CHECK_U64(inputs.count, 1);
+	zc_vec_free(&inputs);
+	zc_vec_free(&directories);
+
 	/* An option that needs a value at the end of the words is a usage error (2) and says so. */
 	zc_vec_init(&directories, sizeof(const char *));
 	words[1] = "-o";
@@ -4529,6 +4575,12 @@ test_ld_program_arguments(void)
 	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
 	words[1] = "-m";
 	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "--library";
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "--library-path";
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
+	words[1] = "--library-paths=x";
+	CHECK_I64(parse_arguments(2, words, &options, &inputs, &directories, &diag), 2);
 	CHECK_U64(inputs.count, 0);
 	CHECK_U64(directories.count, 0);
 	fflush(log);
@@ -4541,6 +4593,9 @@ test_ld_program_arguments(void)
 	CHECK(contains(text, "the linker option `-T' is not supported"));
 	CHECK(contains(text, "option -L needs a value"));
 	CHECK(contains(text, "option -m needs a value"));
+	CHECK(contains(text, "option --library needs a value"));
+	CHECK(contains(text, "option --library-path needs a value"));
+	CHECK(contains(text, "unknown linker option `--library-paths=x'"));
 	zc_vec_free(&inputs);
 	zc_vec_free(&directories);
 

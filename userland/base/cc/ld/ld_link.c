@@ -100,6 +100,7 @@ lk_options_parse_word(
 	size_t position;
 	int matched;
 	int status;
+	int differs;
 
 	/* The word under examination. */
 	position = *index;
@@ -335,6 +336,15 @@ lk_options_parse_word(
 			marker->group_end = 1;
 		*index = position + 1;
 		return 0;
+	}
+
+	/* The long name of -l or -L that comes here has no value: the program and the driver take it with its value before this. */
+	differs = strcmp(word, "--library");
+	if (differs != 0)
+		differs = strcmp(word, "--library-path");
+	if (differs == 0) {
+		zc_error(diag, NULL, "option `%s' needs a value", word);
+		return -1;
 	}
 
 	/* Linker scripts are not made use of. */
