@@ -2164,8 +2164,7 @@ kwl_glass_drag_badge_box(
 
 /*
  * Draws the mark of what a drag's drop would do where the pointer is
- * (data.c decides it, ws189-p002, plan/ws189/phase001/phase.md section
- * 3.1): a round mark below and right of the pointer, over the drag's icon
+ * (data.c decides it): a round mark below and right of the pointer, over the drag's icon
  * or badge -- a green one with a plus for a copy, one of the accent with
  * three dots for a choice to be asked, a red one with a bar (no entry)
  * where the drop would be given up, and none for a move or nothing to say.

@@ -290,7 +290,7 @@ draw(
 		server.overlay_log_y = 0;
 		server.overlay_log_w = TARGET_SIZE;
 		server.overlay_log_h = TARGET_SIZE;
-		kwl_compose_underlay_punch(&server, &list, image, 0, 0, (uint32_t)size, (uint32_t)size, NULL);
+		kwl_compose_underlay_punch(&server, &list, image, 0, 0, (uint32_t)size, (uint32_t)size, NULL, 0.0f, 0.0f);
 	} else {
 		place[0] = 0.0f;
 		place[1] = 0.0f;
