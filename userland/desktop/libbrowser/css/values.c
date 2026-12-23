@@ -4873,7 +4873,7 @@ static int shape_canonical(const char *fallback, const struct vm_string *value, 
 
 /*
  * Writes a clip-path or shape-outside value in the canonical form its specified value serializes to: a basic shape
- * (circle(), ellipse(), inset(), polygon()) then a reference box (left out when it is the property's default), the
+ * (circle(), ellipse(), inset(), polygon(), shape()) then a reference box (left out when it is the property's default), the
  * keywords and units in lower case, a bare zero as 0px, and the defaults and pairs the grammar allows left out or filled
  * in as the shapes' parts say.  A value it does not know (none, a CSS-wide keyword, url(), path(), a variable, anything
  * unexpected) is not handled, and the caller keeps it as written.

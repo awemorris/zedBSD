@@ -1147,7 +1147,7 @@ layout_shape_extent(
  * its border box's top left: the one url() names (looked up by the tree), the
  * circle or ellipse (its corners round by its radii), inset()'s with its
  * round corners, the reference box alone with the corners its border-radius
- * gives it, or the rectangle around a polygon (a path is kept as one); 0 when
+ * gives it, or the rectangle around a polygon or a shape() (a path() is kept as a polygon); 0 when
  * there is none.
  * https://drafts.fxtf.org/css-masking-1/#the-clip-path
  */
