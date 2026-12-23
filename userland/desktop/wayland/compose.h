@@ -624,6 +624,14 @@ struct kwl_frame_slot {
 	unsigned overlay_valid;
 	struct kl_backend_gpu_overlay_state overlay;
 	struct kwl_object *overlay_buffer;
+	uint32_t overlay_surface;	/* the video shown (overlay_serial), 0 for a hiding */
+
+	/*
+	 * Set by the render thread (release) once it made the frame's present,
+	 * after which the state is libvulkan's; cleared by the main thread
+	 * before the frame is given and read by it (acquire).
+	 */
+	uint32_t overlay_presented;
 };
 
 /*
@@ -751,6 +759,7 @@ struct kwl_compose {
 	unsigned overlay_pending_valid;
 	struct kl_backend_gpu_overlay_state overlay_pending;
 	struct kwl_object *overlay_pending_buffer;
+	uint32_t overlay_pending_surface;
 	unsigned walk_slot;
 	/*
 	 * The display list the drawing writes (draw-list.c, ws213-p003): reset
@@ -1422,6 +1431,8 @@ void kwl_screenshot_record(struct kwl_server *server, struct kwl_list *command, 
 
 /* A part of an image drawn as a quad (uv: left, top, right, bottom) at a place and size of the desktop (compose.c). */
 void kwl_compose_image_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
+/* The same at a place given in floats (left, top, width, height), which may lie between units. */
+void kwl_compose_image_quad_place(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv);
 void kwl_compose_underlay_punch(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
 
 /* The glass look's wallpaper at the desktop's size, or NULL (glass.c). */

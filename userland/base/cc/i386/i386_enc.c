@@ -141,7 +141,7 @@ enum i386_form_operand {
 	I386F_AL,	/* the %al register */
 	I386F_AX,	/* the %ax register */
 	I386F_EAX,	/* the %eax register */
-	I386F_DX,	/* the %dx register */
+	I386F_DX,	/* the port register: %dx, or (%dx) */
 	I386F_SREG,	/* a segment register */
 	I386F_ES, I386F_CS, I386F_SS, I386F_DS, I386F_FS, I386F_GS,	/* one segment register, in the order of the hardware numbers */
 	I386F_CREG,	/* a control register */
@@ -197,6 +197,24 @@ struct i386_condition_name {
 };
 
 /*
+ * What an operand of a string instruction stands for.
+ */
+enum i386_string_role {
+	I386_STRING_SOURCE,		/* memory at (%esi) or (%si), with the override that is written, if any */
+	I386_STRING_DESTINATION,	/* memory at (%edi) or (%di), which takes no override but %es */
+	I386_STRING_ACCUMULATOR,	/* %al, %ax or %eax */
+	I386_STRING_PORT		/* %dx */
+};
+
+/*
+ * One string instruction: its name without the size letter and the operands that may be written with it.
+ */
+struct i386_string_instruction {
+	const char *name;
+	unsigned char roles[2];		/* enum i386_string_role, AT&T order */
+};
+
+/*
  * Register names -> (id, size), for the parser.
  */
 struct i386_register_name {
@@ -236,6 +254,10 @@ static int i386_emit_immediate(struct i386_encoded *body, const struct i386_form
 static unsigned i386_operand_size(const struct i386_form *form, const struct i386_asm_inst *inst, unsigned mode_bits);
 static unsigned i386_segment_prefix(unsigned segment);
 static const char *i386_error_message(int code);
+static int i386_imply_string_operands(struct i386_asm_inst *inst, char *base, unsigned *segment, unsigned *address_bits, const char **message);
+static const char *i386_check_string_operand(const struct i386_asm_operand *operand, unsigned role);
+static const struct i386_string_instruction *i386_string_lookup(const char *mnemonic, char *letter);
+static int i386_is_port(const struct i386_asm_operand *operand);
 static int i386_parse_register(struct as_ctx *ctx, struct as_lexer *lex, const char *name, struct i386_asm_operand *operand);
 static int i386_parse_memory(struct as_ctx *ctx, struct as_lexer *lex, struct i386_asm_operand *operand);
 static int i386_parse_address_registers(struct as_ctx *ctx, struct as_lexer *lex, struct i386_asm_operand *operand);
@@ -1016,6 +1038,25 @@ static const char *const i386_unsupported_register_names[] = {
 };
 
 /*
+ * The string instructions, which take the size letters b, w and l.
+ *
+ * Values referenced: [SDM2] Vol.2 MOVS, CMPS, LODS, STOS, SCAS, INS and OUTS instruction pages.  cmps compares the source
+ * with the destination, so AT&T order writes the destination first.
+ */
+static const struct i386_string_instruction i386_string_instructions[] = {
+	{ "movs", { I386_STRING_SOURCE, I386_STRING_DESTINATION } },
+	{ "cmps", { I386_STRING_DESTINATION, I386_STRING_SOURCE } },
+	{ "lods", { I386_STRING_SOURCE, I386_STRING_ACCUMULATOR } },
+	{ "stos", { I386_STRING_ACCUMULATOR, I386_STRING_DESTINATION } },
+	{ "scas", { I386_STRING_DESTINATION, I386_STRING_ACCUMULATOR } },
+	{ "ins", { I386_STRING_PORT, I386_STRING_DESTINATION } },
+	{ "outs", { I386_STRING_SOURCE, I386_STRING_PORT } },
+
+	/* The terminating row. */
+	{ NULL, { 0, 0 } }
+};
+
+/*
  * The segment registers by name, in hardware number order.
  *
  * Values referenced: [SDM1] Vol.1 3.4.2 "Segment Registers" and [SDM2] Vol.2 MOV instruction page, Opcode table
@@ -1057,6 +1098,7 @@ i386_encode(
 {
 	char base[I386_MNEMONIC_SIZE];
 	struct i386_encoded body;
+	struct i386_asm_inst implied;
 	const struct i386_form *form;
 	const struct i386_asm_operand *operand;
 	const struct i386_asm_operand *memory;
@@ -1070,6 +1112,8 @@ i386_encode(
 	unsigned mode_bits;
 	unsigned operand_size;
 	unsigned address_bits;
+	unsigned segment;
+	unsigned written_bits;
 	unsigned char byte;
 	int is_condition;
 	int implicit_address;
@@ -1095,6 +1139,15 @@ i386_encode(
 		*message = "unknown instruction";
 		return -1;
 	}
+
+	/* The operands of a string instruction are those it always uses: checks them and takes them away, keeping what they choose. */
+	segment = 0;
+	written_bits = 0;
+	implied = *inst;
+	status = i386_imply_string_operands(&implied, base, &segment, &written_bits, message);
+	if (status != 0)
+		return -1;
+	inst = &implied;
 
 	/* Finds the first form of the mnemonic that takes these operands. */
 	form = i386_find_form(inst, base);
@@ -1138,28 +1191,35 @@ i386_encode(
 		return -1;
 	}
 
-	/* The string instructions of the compiler's 16-bit code address with esi and edi: the address-size prefix is written without a memory operand. */
+	/*
+	 * The string instructions of the compiler's 16-bit code address with esi and edi: the address-size prefix is written
+	 * when no memory operand says otherwise.
+	 */
 	implicit_address = 0;
 	status = i386_is_string_form(form);
-	if (status && inst->gcc16 && mode_bits == 16)
+	if (status && inst->gcc16 && mode_bits == 16 && written_bits == 0)
 		implicit_address = 1;
 
-	/* Finds the memory operand: its segment override and the size of its address. */
+	/* Finds the memory operand, which the port register in parentheses is not: its segment override and the size of its address. */
 	memory = NULL;
 	for (operand_index = 0;
 	     operand_index < inst->operand_count;
 	     operand_index++) {
 		operand = &inst->op[operand_index];
-		if (operand->kind == I386_OPD_MEM && memory == NULL)
+		if (operand->kind == I386_OPD_MEM && memory == NULL && form->operands[operand_index] != I386F_DX)
 			memory = operand;
 	}
+	if (memory != NULL) {
+		segment = memory->segment;
+		written_bits = memory->addr_bits;
+	}
 	address_bits = mode_bits;
-	if (memory != NULL && memory->addr_bits != 0)
-		address_bits = memory->addr_bits;
+	if (written_bits != 0)
+		address_bits = written_bits;
 
 	/* addr16 or addr32 sets the size of the address; the registers of the address must be of that size. */
 	if (inst->address_bits != 0) {
-		if (memory != NULL && memory->addr_bits != 0 && memory->addr_bits != inst->address_bits) {
+		if (written_bits != 0 && written_bits != inst->address_bits) {
 			*message = "the registers of the address do not match the address-size prefix word";
 			return -1;
 		}
@@ -1227,8 +1287,8 @@ i386_encode(
 	/* Writes the prefixes in a fixed order: repeat, segment, address size, operand size, LOCK. */
 	if (inst->rep != 0)
 		i386_put_bytes(out, inst->rep, 1);
-	if (memory != NULL && memory->segment != 0)
-		i386_put_bytes(out, i386_segment_prefix(memory->segment), 1);
+	if (segment != 0)
+		i386_put_bytes(out, i386_segment_prefix(segment), 1);
 	if (address_bits != mode_bits || implicit_address)
 		i386_put_bytes(out, I386_PREFIX_ADDRESS_SIZE, 1);
 	if ((operand_size != 0 && operand_size != mode_bits) || (operand_size == 0 && inst->operand_bits != 0))
@@ -2338,13 +2398,7 @@ i386_operand_matches(
 		return 1;
 
 	case I386F_DX:
-		if (!is_general)
-			return 0;
-		if (operand->size != 2)
-			return 0;
-		if (operand->reg != I386_EDX)
-			return 0;
-		return 1;
+		return i386_is_port(operand);
 
 	case I386F_SREG:
 		if (operand->kind == I386_OPD_SREG)
@@ -3124,6 +3178,226 @@ i386_is_string_form(
 
 	/* No other instruction without operands has such an opcode. */
 	return 0;
+}
+
+/*
+ * Takes away the operands written with a string instruction, which are the registers it always uses.
+ *
+ * They must be those registers, with addresses of one size.  The operands
+ * choose three things: the override of the source goes to *segment, the size
+ * of the addresses to *address_bits, and the accumulator gives the size letter
+ * when the mnemonic has none.  *base becomes the mnemonic with its letter, and
+ * the instruction is left without operands.  Another instruction is left as it
+ * is.  Returns 0, or -1 with *message set.
+ *
+ * Values referenced: [SDM2] Vol.2 MOVS, CMPS, LODS, STOS, SCAS, INS and OUTS instruction pages (the registers of the
+ * operands; the segment of the source may be overridden and that of the destination may not).
+ */
+static int
+i386_imply_string_operands(
+	struct i386_asm_inst *inst,
+	char *base,
+	unsigned *segment,
+	unsigned *address_bits,
+	const char **message)
+{
+	const struct i386_string_instruction *string;
+	const struct i386_asm_operand *operand;
+	unsigned first_role;
+	unsigned role;
+	unsigned index;
+	char letter;
+	char accumulator_letter;
+
+	/* Only a string instruction with operands has anything to take away. */
+	if (inst->operand_count == 0)
+		return 0;
+	string = i386_string_lookup(base, &letter);
+	if (string == NULL)
+		return 0;
+
+	/* One operand is the memory of an instruction whose other operand is the accumulator. */
+	first_role = 0;
+	if (inst->operand_count == 1) {
+		if (string->roles[0] == I386_STRING_ACCUMULATOR) {
+			first_role = 1;
+		} else if (string->roles[1] != I386_STRING_ACCUMULATOR) {
+			*message = "operand combination not supported";
+			return -1;
+		}
+	} else if (inst->operand_count != 2) {
+		*message = "too many operands";
+		return -1;
+	}
+
+	/* Each operand must be what the instruction uses in its place; notes what the operands choose. */
+	accumulator_letter = '\0';
+	for (index = 0;
+	     index < inst->operand_count;
+	     index++) {
+		operand = &inst->op[index];
+		role = string->roles[first_role + index];
+		*message = i386_check_string_operand(operand, role);
+		if (*message != NULL)
+			return -1;
+
+		/* The accumulator tells the size of the operation, and the port nothing. */
+		if (role == I386_STRING_ACCUMULATOR) {
+			accumulator_letter = 'b';
+			if (operand->size == 2)
+				accumulator_letter = 'w';
+			else if (operand->size == 4)
+				accumulator_letter = 'l';
+			continue;
+		}
+		if (role == I386_STRING_PORT)
+			continue;
+
+		/* One prefix gives the size of both addresses. */
+		if (*address_bits != 0 && operand->addr_bits != *address_bits) {
+			*message = "the memory operands of a string instruction must have addresses of one size";
+			return -1;
+		}
+		*address_bits = operand->addr_bits;
+
+		/* Remembers the override of the source; %ds is its segment without one. */
+		if (role == I386_STRING_SOURCE && operand->segment != I386_SEGMENT_DS)
+			*segment = operand->segment;
+	}
+
+	/* The accumulator must have the size of the letter, and stands for the letter when none is written. */
+	if (letter != '\0' && accumulator_letter != '\0' && letter != accumulator_letter) {
+		*message = "operand combination not supported";
+		return -1;
+	}
+	if (letter == '\0' && accumulator_letter == '\0') {
+		*message = "a string instruction needs a size letter when no accumulator is written";
+		return -1;
+	}
+
+	/* Writes the mnemonic of the form: the name and the letter. */
+	strcpy(base, string->name);
+	index = (unsigned)strlen(base);
+	base[index] = letter;
+	if (letter == '\0')
+		base[index] = accumulator_letter;
+	base[index + 1] = '\0';
+
+	/* Succeeded: no operand is left. */
+	inst->operand_count = 0;
+	return 0;
+}
+
+/*
+ * Checks one operand of a string instruction against what it stands for: NULL, or the message.
+ */
+static const char *
+i386_check_string_operand(
+	const struct i386_asm_operand *operand,
+	unsigned role)
+{
+	cg_reg base;
+	int is_port;
+
+	/* The accumulator, in any of its sizes; %ah is not one. */
+	if (role == I386_STRING_ACCUMULATOR) {
+		if (operand->kind != I386_OPD_REG || operand->indirect || operand->reg != I386_EAX || operand->high_byte)
+			return "operand combination not supported";
+		return NULL;
+	}
+
+	/* The port register. */
+	if (role == I386_STRING_PORT) {
+		is_port = i386_is_port(operand);
+		if (!is_port || operand->indirect)
+			return "operand combination not supported";
+		return NULL;
+	}
+
+	/* The memory is what the register points to: nothing may be added to it. */
+	base = I386_ESI;
+	if (role == I386_STRING_DESTINATION)
+		base = I386_EDI;
+	if (operand->kind != I386_OPD_MEM ||
+	    operand->indirect ||
+	    operand->base != base ||
+	    operand->index != CG_REG_NONE)
+		return "a string instruction reads (%esi) or (%edi) and writes (%edi)";
+	if (!operand->expr.is_constant || operand->expr.value != 0)
+		return "the address of a string instruction cannot have a displacement";
+
+	/* The destination is always in %es, whatever override the instruction has. */
+	if (role == I386_STRING_DESTINATION && operand->segment != 0 && operand->segment != I386_SEGMENT_ES)
+		return "the segment of the (%edi) operand of a string instruction is always %es";
+
+	/* Succeeded: the operand is the one the instruction uses. */
+	return NULL;
+}
+
+/*
+ * Finds a string instruction by its name, alone or with a size letter: its row, or NULL.  *letter is the letter, or 0.
+ */
+static const struct i386_string_instruction *
+i386_string_lookup(
+	const char *mnemonic,
+	char *letter)
+{
+	const struct i386_string_instruction *string;
+	size_t stem;
+	int different;
+
+	/* The mnemonic is a name of the table, alone or followed by one size letter. */
+	for (string = i386_string_instructions;
+	     string->name != NULL;
+	     string++) {
+		stem = strlen(string->name);
+		different = strncmp(mnemonic, string->name, stem);
+		if (different != 0)
+			continue;
+
+		/* The name alone. */
+		*letter = mnemonic[stem];
+		if (*letter == '\0')
+			return string;
+
+		/* A longer rest, or a letter that is no size, makes another mnemonic (movsbl). */
+		if (mnemonic[stem + 1] != '\0')
+			continue;
+		if (*letter == 'b' || *letter == 'w' || *letter == 'l')
+			return string;
+	}
+
+	/* The mnemonic is no string instruction. */
+	*letter = '\0';
+	return NULL;
+}
+
+/*
+ * Tells whether an operand is the port register: %dx, or (%dx), which reads as an address with a base that no address has.
+ */
+static int
+i386_is_port(
+	const struct i386_asm_operand *operand)
+{
+	/* The 16-bit register itself. */
+	if (operand->kind == I386_OPD_REG) {
+		if (operand->reg == I386_EDX && operand->size == 2)
+			return 1;
+		return 0;
+	}
+
+	/* The register in parentheses, with nothing added to it. */
+	if (operand->kind != I386_OPD_MEM || operand->addr_bits != 16)
+		return 0;
+	if (operand->base != I386_EDX || operand->index != CG_REG_NONE)
+		return 0;
+	if (operand->segment != 0)
+		return 0;
+	if (!operand->expr.is_constant || operand->expr.value != 0)
+		return 0;
+
+	/* Succeeded: the operand is the port. */
+	return 1;
 }
 
 /*

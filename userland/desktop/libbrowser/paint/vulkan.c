@@ -253,6 +253,7 @@ static int gpu_group_held(struct paint_gpu *gpu, const struct img_bitmap *image)
 static VkResult gpu_commands(struct paint_gpu *gpu);
 static void gpu_prefetch_textures(struct paint_gpu *gpu, const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent);
 static size_t gpu_stage_cover(const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent);
+static int gpu_item_away(const struct paint_item *item, layout_unit item_scroll, unsigned height);
 static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_rect(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
 static int gpu_stage_text(struct paint_gpu *gpu, const struct paint_item *item, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
@@ -3299,6 +3300,98 @@ gpu_stage_cover(
 
 	/* Succeeded: the item, or none. */
 	return cover;
+}
+
+/*
+ * Tells whether two scenes draw the same picture at a scroll (as struct
+ * paint_scroll has it) into a target of a size (1): the items a drawing
+ * looks at are the same, in the same order, from the last one that covers
+ * the target on, the runs above and below the target passed over.  What
+ * differs only under the cover or off the target is not seen.  0 when they
+ * differ, or when it cannot be told.
+ */
+int
+paint_scene_alike(
+	const struct paint_scene *left,
+	const struct paint_scene *right,
+	layout_unit scroll_y,
+	layout_unit pin_scroll,
+	unsigned width,
+	unsigned height)
+{
+	const struct paint_list *lists[2];
+	const struct paint_list *list;
+	const struct paint_item *items[2];
+	struct paint_scroll scrolls[2];
+	VkExtent2D extent;
+	layout_unit moved[2];
+	size_t at[2];
+	size_t spans[2];
+	int groups;
+	int side;
+
+	/* The same canvas and font files. */
+	if (left->list.canvas_color != right->list.canvas_color || memcmp(left->faces, right->faces, sizeof(left->faces)) != 0)
+		return 0;
+
+	/* Each list from the item that covers the target, at the scroll of its own pins. */
+	lists[0] = &left->list;
+	lists[1] = &right->list;
+	extent.width = width;
+	extent.height = height;
+	for (side = 0; side < 2; side++) {
+		scrolls[side].scroll_y = scroll_y;
+		scrolls[side].pin_scroll = pin_scroll;
+		scrolls[side].pins = lists[side]->pins;
+		scrolls[side].pin_count = lists[side]->pin_count;
+		at[side] = gpu_stage_cover(lists[side], &scrolls[side], extent);
+		spans[side] = 0;
+	}
+
+	/* The items side by side (and so the groups they are in: a group may draw what it holds elsewhere). */
+	groups = 0;
+	for (;;) {
+		/* The next item of each list that is not in a run off the target. */
+		for (side = 0; side < 2; side++) {
+			list = lists[side];
+			for (; spans[side] < list->span_count && list->spans[spans[side]].first <= at[side]; spans[side]++) {
+				if (list->spans[spans[side]].first == at[side] && gpu_span_away(list, &list->spans[spans[side]], &scrolls[side], 0.0f, (float)height))
+					at[side] = list->spans[spans[side]].end;
+			}
+		}
+
+		/* One list ends: the other ends too, or draws more. */
+		if (at[0] >= lists[0]->items.count || at[1] >= lists[1]->items.count)
+			return at[0] >= lists[0]->items.count && at[1] >= lists[1]->items.count;
+		for (side = 0; side < 2; side++) {
+			items[side] = wb_vector_at(&lists[side]->items, at[side]);
+			moved[side] = paint_item_scroll(&scrolls[side], items[side]);
+		}
+
+		/* Both are off the target, or draw the same at the same place. */
+		if ((groups != 0 || !gpu_item_away(items[0], moved[0], height) || !gpu_item_away(items[1], moved[1], height)) &&
+		    (moved[0] != moved[1] || paint_items_differ(items[0], items[1], 0) != NULL))
+			return 0;
+		if (items[0]->kind == PAINT_GROUP)
+			groups++;
+		else if (items[0]->kind == PAINT_GROUP_END)
+			groups--;
+		at[0]++;
+		at[1]++;
+	}
+}
+
+/* Tells whether a rectangle or an image is wholly above or below a target of a height (a pixel of margin each way for the rounding). */
+static int
+gpu_item_away(
+	const struct paint_item *item,
+	layout_unit item_scroll,
+	unsigned height)
+{
+	/* Others may draw beyond their rectangles. */
+	if (item->kind != PAINT_RECT && item->kind != PAINT_IMAGE)
+		return 0;
+	return layout_to_px(item->y - item_scroll + item->height) < -1.0f || layout_to_px(item->y - item_scroll) > (float)height + 1.0f;
 }
 
 /* Turns a display list into the frame's instances; nonzero when the host ran out of memory. */

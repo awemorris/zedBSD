@@ -35,6 +35,20 @@
     if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError(what + ' is not an object.');
     return v;
   }
+  // The dictionary with its members a page must give, or a TypeError.
+  function waRequire(v, type, names) {
+    var d = waDictionary(v, type), i;
+    for (i = 0; i < names.length; i++)
+      if (d[names[i]] === undefined) throw new TypeError("Failed to read the '" + names[i] + "' property from '" + type + "': Required member is undefined.");
+    return d;
+  }
+  // The mediation of a request's options (an enumeration whose unknown values are an error).
+  function waMediation(o, type) {
+    var m = o.mediation === undefined ? 'optional' : String(o.mediation);
+    if (m !== 'silent' && m !== 'optional' && m !== 'conditional' && m !== 'required')
+      throw new TypeError("Failed to read the 'mediation' property from '" + type + "': The provided value '" + m + "' is not a valid enum value of type CredentialMediationRequirement.");
+    return m;
+  }
   function waText(v) { return String(v); }
   // An enumeration the specification has a client ignore the unknown values of: the fallback stands for one.
   function waEnum(v, table, fallback) {
@@ -75,6 +89,7 @@
   function waFromBase64url(s) {
     var out = [], bits = 0, count = 0, i, v;
     s = String(s);
+    if (s.length % 4 === 1) throw waError('InvalidCharacterError', 'The string is not correctly base64url encoded.');
     for (i = 0; i < s.length; i++) {
       v = waAlphabet.indexOf(s.charAt(i));
       if (v < 0) throw waError('InvalidCharacterError', 'The string is not correctly base64url encoded.');
@@ -82,6 +97,68 @@
       if (count >= 8) { count -= 8; out.push((bits >> count) & 255); bits &= (1 << count) - 1; }
     }
     return new Uint8Array(out);
+  }
+
+  // What the JSON forms of the options hold: base64url texts as ArrayBuffers, descriptors, and the extensions' inputs.
+  function waDecode(s, what) {
+    try { return waFromBase64url(s).buffer; } catch (e) { throw waError('EncodingError', "'" + what + "' contains invalid base64url data"); }
+  }
+  function waDescriptorsJSON(list, what) {
+    return list === undefined ? [] : waList(list, what).map(function (v) {
+      var d = waRequire(v, 'PublicKeyCredentialDescriptorJSON', ['id', 'type']), r = { id: waDecode(d.id, what), type: String(d.type) };
+      if (d.transports !== undefined) r.transports = waList(d.transports, 'transports').map(waText);
+      return r;
+    });
+  }
+  function waPrfJSON(v, what) {
+    var d = waRequire(v, 'AuthenticationExtensionsPRFValuesJSON', ['first']), r = { first: waDecode(d.first, what) };
+    if (d.second !== undefined) r.second = waDecode(d.second, what);
+    return r;
+  }
+  function waExtensionsJSON(v) {
+    var from = waDictionary(v, 'extensions'), r = {}, prf, blob, id;
+    if (from.appid !== undefined) r.appid = waText(from.appid);
+    if (from.appidExclude !== undefined) r.appidExclude = waText(from.appidExclude);
+    if (from.credProps !== undefined) r.credProps = !!from.credProps;
+    if (from.largeBlob !== undefined) {
+      blob = r.largeBlob = Object.assign({}, waDictionary(from.largeBlob, 'largeBlob'));
+      if (blob.write !== undefined) blob.write = waDecode(blob.write, 'extensions.largeBlob.write');
+    }
+    if (from.prf !== undefined) {
+      prf = waDictionary(from.prf, 'prf'); r.prf = {};
+      if (prf.eval !== undefined) r.prf.eval = waPrfJSON(prf.eval, 'extensions.prf.eval');
+      if (prf.evalByCredential !== undefined) {
+        r.prf.evalByCredential = {};
+        for (id of Object.keys(prf.evalByCredential)) r.prf.evalByCredential[id] = waPrfJSON(prf.evalByCredential[id], 'extensions.prf.evalByCredential');
+      }
+    }
+    return r;
+  }
+  // The members both kinds of options have, taken from the JSON to the options.
+  function waCommonJSON(j, o) {
+    o.challenge = waDecode(j.challenge, 'challenge');
+    o.hints = j.hints === undefined ? [] : waList(j.hints, 'hints').map(waText);
+    if (j.timeout !== undefined) o.timeout = Number(j.timeout) >>> 0;
+    if (j.extensions !== undefined) o.extensions = waExtensionsJSON(j.extensions);
+    return o;
+  }
+  // The signal methods: the bytes the options name must be base64url, and the document must be allowed the relying party's ID.
+  function waSignal(options, type, names, coded) {
+    var d, out = [], answer, i;
+    try {
+      d = waRequire(options, type, names);
+      for (i = 0; i < coded.length; i++) {
+        try { (coded[i] === 'allAcceptedCredentialIds' ? waList(d[coded[i]], coded[i]) : [d[coded[i]]]).forEach(waFromBase64url); } catch (e) {
+          throw new TypeError('Invalid base64url string for ' + coded[i] + '.');
+        }
+      }
+      waItem(out, 1, waUtf8(waText(d.rpId)));
+      waItem(out, 2, []);
+      answer = waRead(native.webauthnBegin(2, new Uint8Array(out), function () {}));
+      return answer[10] ? PROMISE_REJECT(waError(waString(answer[10]), waString(answer[11]))) : PROMISE_RESOLVE();
+    } catch (e) {
+      return PROMISE_REJECT(e);
+    }
   }
 
   // The records.
@@ -324,21 +401,31 @@
         signalUnknownCredential: false, 'extension:appid': true, 'extension:credProps': true });
     }
     static parseCreationOptionsFromJSON(json) {
-      var o = Object.assign({}, waDictionary(json, 'options')), i;
-      o.challenge = waFromBase64url(o.challenge);
-      o.user = Object.assign({}, o.user); o.user.id = waFromBase64url(o.user.id);
-      if (o.excludeCredentials) o.excludeCredentials = o.excludeCredentials.map(function (d) { return Object.assign({}, d, { id: waFromBase64url(d.id) }); });
-      return o;
+      var j = waRequire(json, 'PublicKeyCredentialCreationOptionsJSON', ['challenge', 'pubKeyCredParams', 'rp', 'user']);
+      var rp = waRequire(j.rp, 'PublicKeyCredentialRpEntity', ['name']), o = { rp: { name: waText(rp.name) } };
+      var user = waRequire(j.user, 'PublicKeyCredentialUserEntityJSON', ['displayName', 'id', 'name']);
+      if (rp.id !== undefined) o.rp.id = waText(rp.id);
+      o.user = { id: waDecode(user.id, 'user.id'), name: waText(user.name), displayName: waText(user.displayName) };
+      o.pubKeyCredParams = waList(j.pubKeyCredParams, 'pubKeyCredParams').map(function (v) {
+        var p = waRequire(v, 'PublicKeyCredentialParameters', ['alg', 'type']);
+        return { type: waText(p.type), alg: Number(p.alg) | 0 };
+      });
+      o.excludeCredentials = waDescriptorsJSON(j.excludeCredentials, 'excludeCredentials');
+      if (j.authenticatorSelection !== undefined) o.authenticatorSelection = Object.assign({}, waDictionary(j.authenticatorSelection, 'authenticatorSelection'));
+      o.attestation = j.attestation === undefined ? 'none' : waText(j.attestation);
+      return waCommonJSON(j, o);
     }
     static parseRequestOptionsFromJSON(json) {
-      var o = Object.assign({}, waDictionary(json, 'options'));
-      o.challenge = waFromBase64url(o.challenge);
-      if (o.allowCredentials) o.allowCredentials = o.allowCredentials.map(function (d) { return Object.assign({}, d, { id: waFromBase64url(d.id) }); });
-      return o;
+      var j = waRequire(json, 'PublicKeyCredentialRequestOptionsJSON', ['challenge']), o = { allowCredentials: waDescriptorsJSON(j.allowCredentials, 'allowCredentials') };
+      if (j.rpId !== undefined) o.rpId = waText(j.rpId);
+      o.userVerification = j.userVerification === undefined ? 'preferred' : waText(j.userVerification);
+      return waCommonJSON(j, o);
     }
-    static signalUnknownCredential() { return PROMISE_RESOLVE(); }
-    static signalAllAcceptedCredentials() { return PROMISE_RESOLVE(); }
-    static signalCurrentUserDetails() { return PROMISE_RESOLVE(); }
+    static signalUnknownCredential(options) { return waSignal(options, 'UnknownCredentialOptions', ['credentialId', 'rpId'], ['credentialId']); }
+    static signalAllAcceptedCredentials(options) {
+      return waSignal(options, 'AllAcceptedCredentialsOptions', ['allAcceptedCredentialIds', 'rpId', 'userId'], ['userId', 'allAcceptedCredentialIds']);
+    }
+    static signalCurrentUserDetails(options) { return waSignal(options, 'CurrentUserDetailsOptions', ['displayName', 'name', 'rpId', 'userId'], ['userId']); }
   }
   tag(PublicKeyCredential, 'PublicKeyCredential');
 
@@ -395,8 +482,10 @@
         native.webauthnCancel(request.id);
         reject(error);
       }
-      begun = waRead(native.webauthnBegin(create ? 1 : 0, new Uint8Array(record), function (buffer) { finish(waRead(buffer)); }));
+      begun = waRead(native.webauthnBegin(extras.conditional ? 2 : create ? 1 : 0, new Uint8Array(record), function (buffer) { finish(waRead(buffer)); }));
       if (begun[10]) { reject(waError(waString(begun[10]), begun[11] ? waString(begun[11]) : '')); return; }
+      // A conditional registration is only for a user a password just signed in, which no password manager here tells.
+      if (extras.conditional) { reject(waError('NotAllowedError', 'The operation either timed out or was not allowed.')); return; }
       request.id = begun[1][0] * 16777216 + (begun[1][1] << 16) + (begun[1][2] << 8) + begun[1][3];
       clientData = begun[2];
       if (begun[3]) { items = waRead(waBuffer(begun[3])); finish(items); return; }
@@ -412,16 +501,17 @@
   class CredentialsContainer {
     constructor(key) { if (key !== WA_KEY) throw new TypeError('Illegal constructor'); }
     get(options) {
-      var o, pk, signal, extras = {};
+      var o, pk, signal, mediation, extras = {};
       try {
         o = waDictionary(options, 'options');
+        mediation = waMediation(o, 'CredentialRequestOptions');
         signal = o.signal;
         if (o.publicKey === undefined) {
           if (o.password || o.federated || o.identity || o.otp) return PROMISE_RESOLVE(null);
           return PROMISE_REJECT(waError('NotSupportedError', 'Only PublicKey requests are supported.'));
         }
         pk = waDictionary(o.publicKey, 'publicKey');
-        if (o.mediation !== undefined && String(o.mediation) === 'conditional')
+        if (mediation === 'conditional')
           return PROMISE_REJECT(waError('NotSupportedError', 'Conditional mediation is not supported.'));
         return waRun(false, pk, signal, extras);
       } catch (e) {
@@ -432,6 +522,7 @@
       var o, pk, extras = {};
       try {
         o = waDictionary(options, 'options');
+        extras.conditional = waMediation(o, 'CredentialCreationOptions') === 'conditional';
         if (o.publicKey === undefined) return PROMISE_REJECT(waError('NotSupportedError', 'Only PublicKey requests are supported.'));
         pk = waDictionary(o.publicKey, 'publicKey');
         return waRun(true, pk, o.signal, extras);

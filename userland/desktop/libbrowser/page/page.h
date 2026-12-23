@@ -314,6 +314,10 @@ struct page_remote_response {
 	/* The URL of the document the request was sent from (NULL: none) and the referrer policy it was sent under (a NET_REFERRER_*; 0: none), which document.referrer reads. */
 	const char *referrer;
 	int referrer_policy;
+	/* The parent's document is not in a secure context, so the frame's is not either. */
+	int insecure;
+	/* The features the permissions policy gives the frame's document (BIND_PERMISSION_*). */
+	unsigned permissions;
 };
 
 /* How long the listeners of beforeunload of a frame of another agent have, in milliseconds (the page asking waits as long). */
@@ -365,6 +369,12 @@ struct page_frame_calls {
 
 /* The most autofocus candidates a page keeps (input.c); the ones inserted past them are not taken. */
 #define PAGE_AUTOFOCUS_MAX 16U
+
+/* Which way a finger that went down on a slider went: not far enough to tell, along the slider (its value follows), or across it (its value stays). */
+#define PAGE_SLIDE_NONE 0
+#define PAGE_SLIDE_ALONG 1
+#define PAGE_SLIDE_ACROSS 2
+
 struct page_pointer_state {
 	/* Whether the slot is a pointer now. */
 	int used;
@@ -405,16 +415,22 @@ struct page_pointer_state {
 	int down_drags;
 	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
 	struct dom_node *link;
+	/* The slider a finger went down on, which its moves take along (NULL for none; the mouse's is the page's range_pressed), where it went down, and which way it went (PAGE_SLIDE_*). */
+	struct dom_element *slider;
+	int slider_x;
+	int slider_y;
+	int slider_way;
 	/* Whether that click's activation was done with its dispatch (a checkbox or a radio button, which changes before its listeners), so that nothing else follows it. */
 	int activated;
 };
 
-/* The fingers that were lifted, whose pointerdown's cancelation the tap that follows still asks (touch_prevents). */
+/* The fingers that were lifted, whose pointerdown's cancelation, and whether they had a slider, the tap that follows still asks (touch_prevents). */
 #define PAGE_TOUCH_PREVENTS 8U
 struct page_touch_prevent {
 	uint32_t contact;
 	int32_t id;
 	int prevent;
+	int slid;
 };
 
 /* A link or style element whose sheet arrived (or failed), waiting for its load or error event (a root of the heap while it waits). */
@@ -860,6 +876,8 @@ struct page {
 	void *script_time_context;
 	struct dom_document *focus_document;
 	struct dom_element *focused;
+	/* The element page_focus_drop took the focus from, which hears of it later (a root of the heap; NULL: none). */
+	struct dom_element *focus_dropped;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -900,11 +918,13 @@ struct page {
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
 	unsigned touch_prevent_next;
-	/* Whether a box of the page's layout has a touch-action other than auto (set when the layout is built). */
+	/* Whether a box of the page's layout, or of an iframe's it shows, has a touch-action other than auto or is a slider's (set when the layouts are built). */
 	int touch_actions_used;
 	int focus_visible;
 	/* Whether a press of Space armed the focused element, which its release presses (cleared when the focus leaves it). */
 	int space_armed;
+	/* Whether the person's last press landed on what is not edited, inside what has the focus since (cleared when the focus moves). */
+	int press_fixed;
 	int window_focused;
 	int focus_quiet;
 	int focus_enter;
@@ -1294,8 +1314,12 @@ int page_pointer_capture(void *context, struct dom_element *element, int32_t id,
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
 void page_pointer_drag(struct page *page, struct dom_element *slider);
+int page_pointer_slid(const struct page *page, uint32_t contact);
+void page_pointer_put_away(struct page *page);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
+int page_touch_actions_find(const struct layout_tree *tree);
+int page_frames_touch_actions(const struct page *page);
 /* The element under a point (deep: in the document of the iframe it is in); NULL where that document is a blank one whose context is not made yet (nothing in it listens). */
 struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep);
 /*
@@ -1330,6 +1354,10 @@ int page_range_press(struct page *page, const struct page_pointer *pointer);
 int page_range_drag(struct page *page, const struct page_pointer *pointer);
 int page_range_release(struct page *page);
 int page_range_held(struct page *page);
+int page_range_touch_down(struct page *page, struct page_pointer_state *state, const struct page_pointer *pointer);
+int page_range_touch_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *pointer);
+int page_range_touch_up(struct page *page, struct page_pointer_state *state);
+unsigned page_range_pan(struct page *page, const struct dom_element *element, int x, int y);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
@@ -1338,6 +1366,7 @@ int page_window_focus(struct page *page, int focused);
 int page_focus_frame(struct page *page, struct dom_element *element);
 int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
 void page_focus_frame_gone(struct page *page, const struct dom_element *element);
+void page_focus_drop(struct page *page);
 int page_frame_focus(struct page *page, int held, int focused);
 int page_focus_fixup(struct page *page, int *moved);
 void page_autofocus_init(struct page *page);
@@ -1606,6 +1635,30 @@ struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, doub
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
 
+/*
+ * What a key scrolls by: a line, a page of the scroller, or to an end.  page_scroll_key_step names a key's (PAGE_SCROLL_NONE
+ * for a key that scrolls nothing), page_scroll_step_distance how far it goes in a scroller that shows a size (an end is
+ * further than any range, which holds it), and page_scroll_step scrolls the innermost scroller around a node, or around what
+ * has the keys (node NULL), that can move so: 1 when one moved, 0 when none can and the page's own scroll is next.
+ */
+#define PAGE_SCROLL_NONE	0
+#define PAGE_SCROLL_LINE_UP	1
+#define PAGE_SCROLL_LINE_DOWN	2
+#define PAGE_SCROLL_LINE_LEFT	3
+#define PAGE_SCROLL_LINE_RIGHT	4
+#define PAGE_SCROLL_PAGE_UP	5
+#define PAGE_SCROLL_PAGE_DOWN	6
+#define PAGE_SCROLL_TOP		7
+#define PAGE_SCROLL_BOTTOM	8
+int page_scroll_key_step(struct page *page, const char *key, int shift);
+int page_key_edits(struct page *page, const char *key, int shift);
+void page_scroll_step_distance(int step, double height, double *delta_x, double *delta_y);
+int page_scroll_step(struct page *page, struct dom_node *node, int step);
+
+/* The scroll of the page's own document where no view keeps it (a page a frame of another agent shows): moved as the person does (whether it moved), and kept inside the document as it is laid out now. */
+int page_scroll_own(struct page *page, double delta_x, double delta_y);
+void page_scroll_keep(struct page *page);
+
 /* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
 void page_storage_release(struct wb_vector *areas);
@@ -1812,6 +1865,49 @@ const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *
 struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
+
+/* The most elements left out and videos a look tells of (struct page_watch). */
+#define PAGE_WATCH_OUT_MAX	4U
+#define PAGE_WATCH_MEDIA_MAX	4U
+
+/* One video of the page: its place in the page's table, the layer its pictures go to (0: none), its position (seconds), its state, its picture's size, and whether it is in the player and shows an advertisement. */
+struct page_watch_media {
+	unsigned number;
+	uint32_t layer;
+	double time;
+	int ready;
+	int paused;
+	int width;
+	int height;
+	int player;
+	int advertisement;
+};
+
+/*
+ * What a look at a page's elements saw (page_watch_look): whether the
+ * places of the elements were known (known: the page was laid out as it
+ * stands; the pictures and the elements left out say nothing without it),
+ * the <img> elements in the viewport (images), those whose picture has not
+ * come or is not decoded (missing), has no source (blank) or failed
+ * (failed), the rectangles of the elements left out in CSS pixels of the
+ * viewport, the device pixels in a CSS pixel (zoom), and the media.
+ */
+struct page_watch {
+	int known;
+	unsigned images;
+	unsigned missing;
+	unsigned blank;
+	unsigned failed;
+	double zoom;
+	double out[PAGE_WATCH_OUT_MAX][4];
+	unsigned out_count;
+	struct page_watch_media media[PAGE_WATCH_MEDIA_MAX];
+	unsigned media_count;
+};
+
+void page_watch_look(struct page *page, struct page_watch *seen);
+int page_watch_link(struct page *page, double rect[4]);
+int page_images_look(struct page *page, struct page_watch *seen);
 int page_images_pending(const struct page *page);
 int page_images_decoding(const struct page *page);
 int page_images_ready(const struct page *page);

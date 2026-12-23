@@ -401,10 +401,12 @@ struct vm_heap {
 	 * The young cells: the pool's blocks (young_base and young_size are its
 	 * range; it is taken at the first young cell), how many it has, the
 	 * blocks Eden may fill and those kept for the survivors, how many are
-	 * free, whether the heap makes young cells at all, the block of each
-	 * size class that new cells are put in and the ones with free cells to
-	 * take after it, the TO block of each size class, how many TO blocks
-	 * the running minor collection took, and the young bytes.
+	 * free, whether the heap makes no young cells for now (it found no
+	 * memory for the pool, or was told to choose) and whether it never
+	 * does, the block of each size class that new cells are put in and the
+	 * ones with free cells to take after it, the TO block of each size
+	 * class, how many TO blocks the running minor collection took, and the
+	 * young bytes.
 	 */
 	uint32_t pool_count;
 	uint32_t eden_budget;
@@ -412,6 +414,7 @@ struct vm_heap {
 	uint32_t free_count;
 	uint32_t free_cursor;
 	int young_off;
+	int young_none;
 	struct vm_block *eden_current[VM_SIZE_CLASSES];
 	struct vm_block *eden_partial[VM_SIZE_CLASSES];
 	struct vm_block *to_current[VM_SIZE_CLASSES];
@@ -428,13 +431,14 @@ struct vm_heap {
 	size_t young_diverted;
 
 	/*
-	 * When the heap makes young cells: the live bytes a major collection
-	 * must leave for them to start (0: they are on or off for good), the
-	 * minor collections of the running trial with the young bytes they were
-	 * given, those they made old and the time they took, compared with the
-	 * last major collection's (last_collect_us), and, after a trial that
-	 * took longer, the time from which the next may start and how long the
-	 * wait after it will be, should it fail.
+	 * When a heap told to choose makes young cells: the live bytes a major
+	 * collection must leave for them to start (0: the heap does not choose,
+	 * it always makes them, or never), the minor collections of the running
+	 * trial with the young bytes they were given, those they made old and
+	 * the time they took, compared with the last major collection's
+	 * (last_collect_us).  After a trial that took longer, and in any heap
+	 * after a pool it found no memory for: the time from which the next may
+	 * start and how long the wait after it will be, should it fail.
 	 */
 	size_t young_from;
 	unsigned trial_minors;

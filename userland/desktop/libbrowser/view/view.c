@@ -493,9 +493,12 @@ struct browser_view {
 	uint64_t finishing_since;
 	/* The front of a view of its own threads (NULL for a view of the caller's), set once before the program has the view. */
 	struct view_front *front;
-	/* The requests for an authenticator the program has not answered (on the thread that runs the page), and the last number. */
+	/*
+	 * The requests for an authenticator the program has not answered (on the thread that runs the page; the frames of
+	 * other agents keep their own), and the last number, which any thread of the view takes from.
+	 */
 	struct view_authentication *authentications;
-	uint64_t next_authentication;
+	unsigned next_authentication;
 	/*
 	 * The view's diagnostic counters (browser_view_stats): changed
 	 * atomically by the view's threads, except the scripts' table, which
@@ -961,8 +964,12 @@ browser_view_destroy(
 	/* The scene made last. */
 	paint_scene_release(view->scene);
 
-	/* The program is tearing the view down: it is not told of the requests the pages end now. */
-	view->callbacks.authenticate = NULL;
+	/*
+	 * The program is tearing the view down: it is not told of the requests the pages end now.  A view of its own
+	 * threads keeps the callback, which its frames' threads read; its front drops what is told now.
+	 */
+	if (view->front == NULL)
+		view->callbacks.authenticate = NULL;
 
 	/* A load under way, the pages kept for Back and Forward, then the page and its path (its image requests go with it). */
 	view_stop_load(view, 0);
@@ -2232,6 +2239,7 @@ browser_view_touch_tap(
 {
 	int error;
 	int windowed;
+	int slid;
 
 	/* A finger has a number. */
 	if (contact == 0U)
@@ -2242,6 +2250,13 @@ browser_view_touch_tap(
 	if (windowed) {
 		error = view_front_touch_tap(view, contact, x, y, button, modifiers);
 		return error;
+	}
+
+	/* The tap of a finger that had a slider was the slider's alone (a long press still asks for the menu). */
+	if (view->page != NULL && button == BROWSER_BUTTON_PRIMARY) {
+		slid = page_pointer_slid(view->page, contact);
+		if (slid)
+			return 0;
 	}
 
 	/* The press, then the release at the same place. */
@@ -3099,7 +3114,7 @@ browser_view_wheel_notify(
 	view_page_time_sync(view);
 
 	/* Over a frame of another agent, the frame's wheel. */
-	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0, 0U);
+	routed = view_route_pointer(view, x, y, "wheeltold", 0, modifiers, delta_x, delta_y, 0, 0U);
 	if (routed)
 		return 0;
 
@@ -4435,6 +4450,8 @@ browser_view_stats(
 	int64_t now;
 	int64_t value;
 	int64_t samples;
+	int64_t still_ms;
+	int64_t play_ms;
 	int64_t effects;
 	unsigned script_count;
 	struct view_video_counts video_counts;
@@ -4556,6 +4573,16 @@ browser_view_stats(
 	view_stats_put(stats, "media.wait.video.count", (int64_t)media_counts.wait_video);
 	view_stats_put(stats, "media.wait.ms", (int64_t)media_counts.wait_ms);
 
+	/* How long the visible part of the page has stood still and the player has played, when the lines of these times are asked for. */
+	still_ms = -1;
+	play_ms = -1;
+	if (view->front != NULL)
+		view_front_watched(view, &still_ms, &play_ms);
+	if (still_ms >= 0)
+		view_stats_put(stats, "watch.still.ms", still_ms);
+	if (play_ms >= 0)
+		view_stats_put(stats, "watch.play.ms", play_ms);
+
 	/* The scripts that ran longest, copied under the lock their writer holds. */
 	lock = (struct wb_mutex *)&view->stats_lock;
 	wb_mutex_lock(lock);
@@ -4571,6 +4598,30 @@ browser_view_stats(
 
 	/* Succeeded: the table is filled. */
 	return 0;
+}
+
+/* Gives the page shown to front.c (NULL: none), whose elements the lines of the times of its loading tell of. */
+struct page *
+view_page_shown(
+	struct browser_view *view)
+{
+	/* The view's page. */
+	return view->page;
+}
+
+/*
+ * Tells front.c whether another document is on its way to be shown (1: it is
+ * fetched, parsed or finished), and the number of the page shown now, which
+ * changes with each page.
+ */
+int
+view_page_loading(
+	const struct browser_view *view,
+	uint32_t *serial)
+{
+	/* The page shown, and any of the steps of a load. */
+	*serial = view->page_serial;
+	return view->pending != NULL || view->parsing != NULL || view->finishing != NULL;
 }
 
 /* Gives the view's diagnostic counters to front.c, which counts the mailbox and the frames. */
@@ -7234,9 +7285,10 @@ view_keep(
 
 	/*
 	 * A page put away runs nothing: its iframes' threads end (they are made again when it is shown again), and what its
-	 * requests bring is held until then.
+	 * requests bring is held until then.  The fingers that are down are no longer its.
 	 */
 	page_frames_suspend(page);
+	page_pointer_put_away(page);
 	page->put_away = 1;
 
 	/* Room, made by letting the oldest go, and a page kept before for the same step goes too. */
@@ -8821,7 +8873,35 @@ view_authenticator_available(
 	struct browser_view *view;
 
 	view = context;
+	return view_authenticator_offered(view);
+}
+
+/* Whether the program has authenticators (the callback is set as the view is made and stays). */
+int
+view_authenticator_offered(
+	struct browser_view *view)
+{
 	return view->callbacks.authenticate != NULL;
+}
+
+/* Takes the number of a new request, which no other of the view has. */
+uint64_t
+view_authenticator_number(
+	struct browser_view *view)
+{
+	return (uint64_t)portable_atomic_fetch_add(&view->next_authentication, 1U, PORTABLE_RELAXED) + 1U;
+}
+
+/* Tells the program of a request, or of its end. */
+void
+view_authenticator_tell(
+	struct browser_view *view,
+	const struct browser_authenticator_request *request)
+{
+	/* A program without authenticators, or one tearing the view down, is told nothing. */
+	if (view->callbacks.authenticate == NULL)
+		return;
+	view->callbacks.authenticate(view->callbacks.context, view, request);
 }
 
 /*
@@ -8843,7 +8923,7 @@ view_authenticator_start(
 	entry = calloc(1, sizeof(*entry));
 	if (entry == NULL)
 		return ENOMEM;
-	entry->id = ++view->next_authentication;
+	entry->id = view_authenticator_number(view);
 	entry->window = window;
 	entry->next = view->authentications;
 	view->authentications = entry;
@@ -8916,10 +8996,13 @@ browser_view_authenticator_answer(
 	if (windowed)
 		return view_front_authenticator_answer(view, id, result);
 
-	/* The window that asked, whose script gets the answer. */
+	/* The window that asked, whose script gets the answer; one of a frame of another agent has it on its thread. */
 	entry = view_authenticator_take(view, id);
-	if (entry == NULL)
-		return ENOENT;
+	if (entry == NULL) {
+		if (view->front == NULL || view_front_frames(view->front) == NULL)
+			return ENOENT;
+		return view_remotes_authenticator_answer(view_frames_remotes(view_front_frames(view->front)), id, result);
+	}
 	error = bind_webauthn_complete(entry->window, id, result);
 	free(entry);
 	return error;
@@ -9890,6 +9973,10 @@ view_key_default(
 	if (alt || meta)
 		return 0;
 
+	/* The keys that scroll are the editing's where they edit. */
+	if (named != VIEW_KEY_TAB && named != VIEW_KEY_ENTER && page_key_edits(view->page, key, shift))
+		return 0;
+
 	/* The focus, the activation and scrolling. */
 	error = 0;
 	switch (named) {
@@ -9989,6 +10076,49 @@ view_history_do(
 		(void)browser_view_go(view, 0);
 	else if (action == VIEW_HISTORY_STOP)
 		view_stop_load(view, 1);
+}
+
+/* Scrolls what is around the iframe of a frame of another agent by a wheel or a key's step the frame did not use. */
+void
+view_scroll_around(
+	struct browser_view *view,
+	struct dom_element *element,
+	int step,
+	double delta_x,
+	double delta_y)
+{
+	int moved;
+	int error;
+
+	/* The page as it is laid out now. */
+	if (view->page == NULL)
+		return;
+	error = view_update(view);
+	if (error != 0)
+		return;
+
+	/* The innermost scroller around the iframe that can move. */
+	if (step != PAGE_SCROLL_NONE)
+		moved = page_scroll_step(view->page, &element->node, step);
+	else
+		moved = page_scroll_chain_by(view->page, &element->node, delta_x, delta_y);
+	if (moved) {
+		view_changed(view);
+		return;
+	}
+
+	/* The page, by the vertical distance (it does not scroll sideways yet). */
+	if (step == PAGE_SCROLL_TOP) {
+		view_scroll_to(view, VIEW_SCROLL_TOP);
+		return;
+	}
+	if (step == PAGE_SCROLL_BOTTOM) {
+		view_scroll_to(view, VIEW_SCROLL_BOTTOM);
+		return;
+	}
+	if (step != PAGE_SCROLL_NONE)
+		page_scroll_step_distance(step, (double)view->height, &delta_x, &delta_y);
+	view_user_scroll(view, layout_from_px((float)delta_y));
 }
 
 /* Finds which of the keys with a default action a DOM key name is (VIEW_KEY_OTHER for the rest). */

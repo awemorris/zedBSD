@@ -155,7 +155,7 @@ global interface in the compositor.
 | **v1** | Basic GPU buffer construction: passes the exported `handle_fd`, width, height, stride, and pixel format. Commits are assumed completed upon submission. |
 | **v2** | **Acquire Fences**: Introduces asynchronous presentation. The client can attach a synchronization fence (`set_acquire_fence`) so the compositor waits for GPU rendering completion before sampling. |
 | **v3** | **Premultiplied Alpha**: Adds `set_alpha` support (`KL_GPU_BUFFER_V1_ALPHA_PREMULTIPLIED` vs opaque) enabling translucent window compositing. |
-| **v4** | **Overlay Capabilities**: Adds the first event, `overlay_caps(formats, flags, max_src_width, max_src_height, max_dst_width, max_dst_height)`: what the compositor's overlay plane can show for this client (`GPU_DISPLAY_FORMAT_*` bits, `KL_GPU_BUFFER_V1_OVERLAY_BELOW` when it can be stacked below the desktop, the largest source and destination). Sent at the binding and whenever it changes; all zeros means no overlay. |
+| **v4** | **Overlay Capabilities**: Adds the first event, `overlay_caps(formats, flags, max_src_width, max_src_height, max_dst_width, max_dst_height)`: what the overlay plane of the compositor's output can show (`GPU_DISPLAY_FORMAT_*` bits, `KL_GPU_BUFFER_V1_OVERLAY_BELOW` when it can be stacked below the desktop, the largest source and destination). Sent at the binding and whenever it changes; all zeros means no overlay. |
 
 ### Protocol Flow
 
@@ -227,30 +227,79 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      extension to put the picture on the overlay, below the desktop (`belowPrimary`) or over
      it; `libvulkan` commits the frame and the picture together with
      `GPU_DISPLAY_COMMIT` (see [the display specification](../specs/gpu-display.md#9-planes-and-commits)).
+   - A composed video in its window draws the plane's physical rectangle and
+     even source rectangle, and the NV12 shaders read chroma sited on the left
+     of each luma pair, so that switching between the plane and composing does
+     not move the picture (only the scaling filters differ). A window in an
+     animation, and a head drawn at its own scale, keep their own places. The
+     chroma sample's place comes from the NV12 vertex shader and a push
+     constant, since not every native compiler takes a texture size query. A
+     driver that refuses the NV12 pipeline leaves only NV12 pictures uncomposed;
+     the desktop starts all the same.
    - A scheduled state goes with the first primary present asked for after it,
-     whose hole it matches; a commit of the picture alone waits
-     (`VK_NOT_READY`) while such a state is not presented. A state the output
+     whose hole it matches. While such a state is not presented, a commit of the
+     picture alone at the same place (source, destination and side of the
+     primary) puts its picture into the state instead, and the frame carries the
+     newest picture; elsewhere, or over a hide, it waits (`VK_NOT_READY`). The
+     primary commit that takes a state waits for the record before first, so a
+     picture that comes meanwhile is the one shown. The compositor itself holds
+     a new picture back only while a frame carrying the state is not presented
+     yet, where a commit would pass ahead of it. A picture swapped out of a
+     state never shows: `libvulkan` counts them and, at most every five
+     seconds, writes `WSI OVERLAY swapped=N taken=N ms=N` (the states primary
+     commits took in the same time), and `KWL PERF overlay` counts the passes
+     the compositor held a picture back (`held=`). A state the output
      refuses lets that frame be shown alone only where the plane already shows
      the state's place; otherwise the frame is not shown, the screen keeps the
      earlier one, the refusal is reported once, and the compositor composes
      the video and draws the dropped frame again.
    - The compositor's main thread does not wait for the output: a commit of the
-     picture alone and the question whether a buffer is still read answer "not
-     ready" and "in use" while a present or a commit is in flight or the last
-     record is not on the screen yet, and a timer asks again (`KWL PERF
-     overlay` counts them). A record that has not reached the screen 250 ms
+     picture alone (unless a waiting state takes its picture) and the question
+     whether a buffer is still read answer "not ready" and "in use" while a
+     present or a commit is in flight or the last record is not on the screen
+     yet, and a timer asks again (`KWL PERF overlay` counts them). A record that has not reached the screen 250 ms
      after it was made is waited for no longer this way: the next commit goes
      to the kernel, which waits for the latch and judges it (an error composes
-     the video). While only the overlay's state is busy the in-use question
+     the video). The third such commit in a row, with no record found on the
+     screen in between, is refused (`VK_ERROR_OUT_OF_DATE_KHR`), so an output
+     that keeps falling behind composes the video rather than showing a few
+     pictures a second. While only the overlay's state is busy the in-use question
      answers by the buffer's holds, so a free buffer is never reported in use
      for as long as presents go on.
    - A client offers its video for the overlay (and cuts the hole for it) only
      while `kl_gpu_buffer_v1.overlay_caps` tells it an NV12 overlay. The
      compositor tells nothing (all zeros) while its output has no NV12 overlay
-     or cannot use it (no output, turned, closed), and tells a client nothing
-     once the overlay refused one of its surfaces (that surface is composed
-     from then on). Chromium (`0005`) follows it, so on outputs without an
-     overlay (RTX, RDNA, QEMU) it composes its video itself as before.
+     or cannot use it (no output, turned, closed). It tells the output's
+     capability alone: a video that is composed for now is told no change.
+     Chromium (`0005`) follows it, so on outputs without an overlay (RTX,
+     RDNA, QEMU) it composes its video itself as before.
+   - Which way the video is shown is one state machine
+     (`wayland/overlay-state.c`, free of Vulkan and Wayland types):
+     `unavailable` (the output or the session cannot use the overlay),
+     `composed`, `settling`, `entering`, `plane` and `backoff`. Only
+     `entering` and `plane` cut the hole. `overlay.c` gathers each pass's
+     facts and does what a transition asks; every transition and change of
+     reason is a `KWL OVERLAY ... state=<from>-><to> why=<why>` log line
+     (at most ten a second).
+   - Of several videos the one with the largest visible area times pictures
+     per second is offered; another takes over after being at least 1.5 times
+     larger for a second. A video enters the plane only after three pictures
+     and 100 ms with the same size, format, memory layout, output and position
+     (a move starts the count again); a video already on the plane or being put
+     there is followed where it moves. One that left the plane three times
+     within ten seconds is waited for a second instead.
+   - A refused video is tried again after 1 s, the wait doubling up to 32 s
+     while refusals go on; the wait is dropped when the size, format, layout
+     or output changes, or after ten seconds on the plane. At the longest
+     wait the output's capability is asked again. A frame refused by the
+     output is drawn again composed.
+   - Before a window is shown straight (the game mode) or the machine
+     suspends, the video is composed and the plane hidden
+     (`kwl_overlay_quiesce`): the compositor goes on once the frame that hid
+     it is on screen, or after a second, when the plane counts as off so that
+     the next such use does not wait for the same hiding again. A wait not
+     asked about for a second is forgotten. Blanking the screen waits for
+     nothing: the black frame carries the hiding.
    - The kernel driver decides whether its planes carry it: a picture the planes
      cannot take is refused (`EINVAL`, `ENOSPC`) and the compositor composes it
      itself. The VisionFive 2's DC8200 and, on display 13, the i915 resident
@@ -269,9 +318,9 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      (an open of the node of its own, which `poll`s for `POLLPRI`) is
      signaled. The compositor's hotplug thread waits for that fence beside the
      hotplug fence, so a compositor that draws nothing (a paused video) is
-     woken: it drops the overlay's state without marking the surface refused,
-     draws the whole output with the shown buffer composed, and puts the
-     surface's next buffer on the overlay again.
+     woken: it drops the overlay's state without counting it against the
+     video, draws the whole output with the shown buffer composed, and puts
+     the video on the overlay again once it is stable.
 
 ---
 

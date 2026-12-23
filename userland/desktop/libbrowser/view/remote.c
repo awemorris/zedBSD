@@ -59,6 +59,7 @@
  */
 
 #include "view/remote.h"
+#include "view/authenticate.h"
 #include "view/frames.h"
 #include "view/ports.h"
 #include "view/front.h"
@@ -119,6 +120,7 @@ enum remote_entry_kind {
 	REMOTE_ENTRY_BEFOREUNLOAD,
 	REMOTE_ENTRY_TRAVERSE,
 	REMOTE_ENTRY_TOUCH,
+	REMOTE_ENTRY_AUTHENTICATOR,
 	REMOTE_ENTRY_FOCUS
 };
 
@@ -132,7 +134,7 @@ enum remote_entry_kind {
  * serial of a press whose answer the view waits for, 0: it waits for none), or a beforeunload asked
  * for (its serial), or a traversal to an entry of the frame's history (its handle), or whether the frame has the focus
  * of the view's page and the view its program's (held, focused), and whether Tab goes into the frame (enter: 1 forward,
- * -1 backward).
+ * -1 backward), or an authenticator's answer (the request's number in serial).
  */
 struct remote_entry {
 	int kind;
@@ -157,6 +159,11 @@ struct remote_entry {
 	int referrer_policy;
 	/* The frame's target name (a response). */
 	char *name;
+	/* What the parent's document decides for the frame's (a response): not a secure context, and its features. */
+	int insecure;
+	unsigned permissions;
+	/* An authenticator's answer (its own copy). */
+	struct browser_authenticator_result *answer;
 	struct bind_tape tape;
 	uint64_t port;
 	int64_t seq;
@@ -177,6 +184,8 @@ struct remote_entry {
 	int64_t navigation;
 	int repeat;
 	unsigned modifiers;
+	/* A wheel's or a key's: whether the iframe's scrolling attribute keeps the frame's document where it is. */
+	int still;
 	/* The focus, which a response that moves the frame to another agent (moved) gives its document to begin with. */
 	int moved;
 	int held;
@@ -198,7 +207,8 @@ enum remote_up_kind {
 	REMOTE_UP_JOINT,
 	REMOTE_UP_FOCUS,
 	REMOTE_UP_LEAVE,
-	REMOTE_UP_HISTORY
+	REMOTE_UP_HISTORY,
+	REMOTE_UP_SCROLL
 };
 
 /* What a frame says of the focus (REMOTE_UP_FOCUS): a press in it took the focus, or did not, or its script took it. */
@@ -219,11 +229,13 @@ enum remote_focus_op {
  * at home in a window of the view's agent has no frame (remote is NULL): its
  * tape, the end's number and the message's number.  A step of the page's joint
  * session history goes to the top (target BIND_REMOTE_TOP): its kind of step
- * (a BIND_REMOTE_HISTORY_) and its two numbers.  Three more go to the page's
+ * (a BIND_REMOTE_HISTORY_) and its two numbers.  Four more go to the page's
  * own thread (target BIND_REMOTE_TOP): what the frame says of the focus (op, a
- * REMOTE_FOCUS_), that Tab went past an end of the frame (op: backward), and
+ * REMOTE_FOCUS_), that Tab went past an end of the frame (op: backward),
  * that a key the frame's page left alone asks for an action of the view's (op,
- * a VIEW_HISTORY_).  They say nothing of the key or of what has the focus in the
+ * a VIEW_HISTORY_), and that nothing in the frame could scroll by a wheel or a
+ * key (op, a PAGE_SCROLL_; the wheel's distance as the view gave it, delta_x and
+ * delta_y).  They say nothing of the key or of what has the focus in the
  * frame, which the parent's page may not know.  cluster is the number of the one
  * whose document said so (one the frame has left is not heard), serial the
  * press answered, and navigation the count of the view's navigations when it
@@ -245,6 +257,8 @@ struct remote_up {
 	char *url;
 	int replace;
 	int op;
+	double delta_x;
+	double delta_y;
 	uint32_t a;
 	uint32_t b;
 	int32_t delta;
@@ -447,6 +461,17 @@ struct view_remote {
 	int frame_ran;
 };
 
+/*
+ * A request for an authenticator a frame's window made and the program has not answered: its number, the frame's and
+ * the window, which only the frame's thread reads.
+ */
+struct remote_authentication {
+	struct remote_authentication *next;
+	uint64_t id;
+	uint64_t remote;
+	struct bind_window *window;
+};
+
 /* The frames of other agents of a view. */
 struct view_remotes {
 	struct view_frames *frames;
@@ -467,6 +492,8 @@ struct view_remotes {
 	/* The screen's size in CSS pixels the program told (0 and 0: not known). */
 	int screen_width;
 	int screen_height;
+	/* The requests for an authenticator the frames made and the program has not answered (under lock). */
+	struct remote_authentication *authentications;
 	/*
 	 * The focus, the holder of the view's agent's: the frame that was told that it has it (0: none), whether the view had its
 	 * program's then, and the frame a press went into that has not said yet whether it took the focus (0: none).  The presses
@@ -581,6 +608,8 @@ static void remote_click(struct view_remote *remote, const struct page_pointer *
 static void remote_click_captured(struct view_remote *remote, const struct page_pointer *pointer);
 static void remote_key(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_activate(struct view_remote *remote, int space);
+static void remote_wheel(struct view_remote *remote, const struct page_pointer *pointer, int still);
+static void remote_scroll_unused(struct view_remote *remote, int step, double delta_x, double delta_y);
 static void remote_focus_set(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_focus_move(struct view_remote *remote, int backward);
 static void remote_focus_take(struct view_remote *remote, int op, uint64_t serial);
@@ -616,6 +645,18 @@ static void remote_unload_answer(struct view_remote *remote, uint64_t serial);
 static int remote_navigate_self(struct view_remote *remote, const char *url, int replace, const struct bind_origin *initiator, const char *referrer, int referrer_policy);
 static int remote_navigate_own(struct view_remote *remote, const char *url);
 static char *remote_strdup(const char *text, size_t length);
+static int remote_authenticator_available(void *context);
+static int remote_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
+static void remote_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
+static struct remote_authentication *remote_authentication_take(struct view_remotes *remotes, uint64_t id);
+static void remote_authenticator_deliver(struct view_remote *remote, const struct remote_entry *entry);
+
+/* The calls of a frame's page to the program's authenticators (context is the frame). */
+static const struct bind_authenticator_calls remote_authenticator_calls = {
+	remote_authenticator_available,
+	remote_authenticator_start,
+	remote_authenticator_cancel
+};
 
 /* How the windows of the view's agent reach the frames (an iframe's proxy). */
 const struct bind_remote_calls view_remote_parent_calls = {
@@ -726,6 +767,15 @@ view_remotes_destroy(
 
 	/* A frame still live (none should be) ends. */
 	view_remotes_close_all(remotes);
+
+	/* The requests nobody answered (their windows went, which ended them). */
+	while (remotes->authentications != NULL) {
+		struct remote_authentication *left;
+
+		left = remotes->authentications;
+		remotes->authentications = left->next;
+		free(left);
+	}
 
 	/* The queue, the list and the lock. */
 	for (index = 0; index < remotes->up.count; index++) {
@@ -853,6 +903,8 @@ view_remotes_load(
 		entry.referrer = remote_strdup(response->referrer, strlen(response->referrer));
 	entry.referrer_policy = response->referrer_policy;
 	entry.status = response->status;
+	entry.insecure = response->insecure;
+	entry.permissions = response->permissions;
 	bind_tape_init(&entry.tape);
 	if (entry.url == NULL || entry.mime == NULL || entry.body == NULL || entry.ancestor_urls == NULL || entry.ancestor_origins == NULL || (response->name != NULL && entry.name == NULL) ||
 	    (response->headers != NULL && response->headers_length != 0 && entry.headers == NULL) || (response->referrer != NULL && entry.referrer == NULL)) {
@@ -1684,6 +1736,10 @@ view_remotes_deliver(
 			if (up->cluster == remote->cluster->number && up->navigation == remote_navigations(remotes))
 				action = up->op;
 			break;
+		case REMOTE_UP_SCROLL:
+			if (up->cluster == remote->cluster->number)
+				view_scroll_around(remotes->view, element, up->op, up->delta_x, up->delta_y);
+			break;
 		default:
 			break;
 		}
@@ -1786,14 +1842,56 @@ view_remotes_pointer(
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
-	if (remote != NULL)
+	if (remote != NULL) {
+		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
 		error = remote_queue(remote, &entry, 1);
+	}
 
 	wb_mutex_unlock(&remotes->lock);
 	if (press && error != ENOENT) {
 		/* One lost for want of memory is not answered: the keys that follow it are nobody's until the next press, never the page's. */
 		remote_press_done(remotes, frame, entry.serial);
 	}
+	return error;
+}
+
+/* Hands an authenticator's answer to the frame whose window asked (the page's own thread). */
+int
+view_remotes_authenticator_answer(
+	struct view_remotes *remotes,
+	uint64_t id,
+	const struct browser_authenticator_result *result)
+{
+	struct remote_authentication *asked;
+	struct view_remote *remote;
+	struct remote_entry entry;
+	int error;
+
+	/* The entry, with its own copy of the answer. */
+	memset(&entry, 0, sizeof(entry));
+	entry.kind = REMOTE_ENTRY_AUTHENTICATOR;
+	entry.serial = id;
+	bind_tape_init(&entry.tape);
+	entry.answer = view_authenticator_result_copy(result);
+	if (entry.answer == NULL)
+		return ENOMEM;
+
+	/* To the frame, if the request is still waited for. */
+	error = ENOENT;
+	wb_mutex_lock(&remotes->lock);
+
+	asked = remotes->authentications;
+	while (asked != NULL && asked->id != id)
+		asked = asked->next;
+	remote = NULL;
+	if (asked != NULL)
+		remote = remote_find(remotes, asked->remote);
+	if (remote != NULL)
+		error = remote_queue(remote, &entry, 0);
+
+	wb_mutex_unlock(&remotes->lock);
+	if (error != 0)
+		remote_entry_free(&entry);
 	return error;
 }
 
@@ -1896,8 +1994,10 @@ view_remotes_key(
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
-	if (remote != NULL)
+	if (remote != NULL) {
+		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
 		error = remote_queue(remote, &entry, 1);
+	}
 
 	wb_mutex_unlock(&remotes->lock);
 	if (error != 0)
@@ -2204,7 +2304,12 @@ remote_focus_moved(
 	wb_mutex_unlock(&remotes->lock);
 }
 
-/* The iframe is to show no frame of another agent any more: the frame it has loses the focus without a word (the view's agent held). */
+/*
+ * The iframe is to show no frame of another agent any more: the frame it has
+ * loses the focus without a word (the view's agent held).  A press in it that
+ * waits for its answer took the person out of the page's field: the page gives
+ * up its focus too, or the keys that follow would go back into the field.
+ */
 static void
 remote_focus_lost(
 	struct view_remotes *remotes,
@@ -2219,6 +2324,8 @@ remote_focus_lost(
 	if (remotes->pressed_frame == remote->number) {
 		remotes->pressed_frame = 0;
 		remotes->press_back = 0;
+		if (remote->page != NULL)
+			page_focus_drop(remote->page);
 	}
 }
 
@@ -3970,6 +4077,7 @@ remote_entry_free(
 	free(entry->target);
 	free(entry->key);
 	free(entry->code);
+	free(entry->answer);
 	free(entry->text);
 	memset(entry, 0, sizeof(*entry));
 }
@@ -5194,6 +5302,8 @@ remote_round_inbox(
 			remote_before_unload_run(remote, agent);
 		else if (entry->kind == REMOTE_ENTRY_TRAVERSE)
 			(void)bind_joint_traverse_own(remote->own->window, entry->handle);
+		else if (entry->kind == REMOTE_ENTRY_AUTHENTICATOR)
+			remote_authenticator_deliver(remote, entry);
 		else if (entry->kind == REMOTE_ENTRY_FOCUS)
 			remote_focus_set(remote, entry);
 		else
@@ -5358,6 +5468,9 @@ remote_show(
 	/* Its rounds of timers end early when an entry waits in its inbox (an input, a message), or for its animation frames and its changes. */
 	page_set_yield(made, remote_yield, remote);
 
+	/* Its authenticators are the program's, reached through the frame. */
+	page_set_authenticator(made, &remote_authenticator_calls, remote);
+
 	/* Work its own threads are done with (a decoded picture) wakes this frame's thread, which the loader's own client is not. */
 	page_set_wake(made, cluster_notify, cluster);
 
@@ -5415,8 +5528,15 @@ remote_show(
 	if (entry->name != NULL && entry->name[0] != '\0')
 		(void)bind_window_set_target_name(made->window, entry->name, strlen(entry->name));
 
+	/* What the parent's document decides for this one: its features, and whether it is in a secure context. */
+	made->window->permissions = entry->permissions;
+	error = 0;
+	if (entry->insecure)
+		error = bind_window_set_insecure(made->window);
+
 	/* The Content-Security-Policies of its response's headers, before its first script runs. */
-	error = page_policy_install(made->window, entry->status, entry->headers, entry->headers_length, entry->url);
+	if (error == 0)
+		error = page_policy_install(made->window, entry->status, entry->headers, entry->headers_length, entry->url);
 	if (error == 0)
 		error = page_set_referrer(made, entry->referrer, entry->referrer_policy, entry->url);
 
@@ -5495,6 +5615,7 @@ remote_input(
 	int canceled;
 	int clicked;
 	int order;
+	int slid;
 
 	/* The page's document's place of the pointer. */
 	page = remote->own;
@@ -5514,6 +5635,11 @@ remote_input(
 			(void)page_pointer_touch(page, entry->touch, entry->contact, &pointer, &actions);
 			return;
 		}
+
+		/* The tap of a finger that had a slider was the slider's alone. */
+		slid = page_pointer_slid(page, entry->contact);
+		if (slid && pointer.button == BROWSER_BUTTON_PRIMARY)
+			return;
 		canceled = 0;
 		pointer.contact = entry->contact;
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
@@ -5538,10 +5664,15 @@ remote_input(
 		return;
 	}
 
-	/* A wheel goes to the element under it. */
+	/* A wheel goes to the element under it, and scrolls; one the program has scrolled the view's page for is only told. */
 	order = strcmp(entry->type, "wheel");
 	if (order == 0) {
-		(void)page_wheel_event(page, &pointer, 1, &canceled);
+		remote_wheel(remote, &pointer, entry->still);
+		return;
+	}
+	order = strcmp(entry->type, "wheeltold");
+	if (order == 0) {
+		(void)page_wheel_event(page, &pointer, 0, &canceled);
 		return;
 	}
 
@@ -5623,11 +5754,14 @@ remote_key(
 	struct page *page;
 	unsigned held;
 	int pressed;
+	double delta_x;
+	double delta_y;
 	int space;
 	int enter;
 	int canceled;
 	int handled;
 	int armed;
+	int step;
 
 	/* The key as the page sees it. */
 	page = remote->own;
@@ -5691,10 +5825,78 @@ remote_key(
 	/* The focus and the activation, with neither Alt nor Meta (Ctrl+Tab belongs to the program around the view). */
 	if ((held & ~BIND_MOD_CTRL) != 0U)
 		return;
-	if (enter)
+	if (enter) {
 		remote_activate(remote, 0);
-	else if (strcmp(entry->key, "Tab") == 0 && held == 0U)
-		remote_focus_move(remote, (entry->modifiers & BIND_MOD_SHIFT) != 0U);
+		return;
+	}
+	if (strcmp(entry->key, "Tab") == 0) {
+		if (held == 0U)
+			remote_focus_move(remote, (entry->modifiers & BIND_MOD_SHIFT) != 0U);
+		return;
+	}
+
+	/* The scroll: the innermost scroller around what has the keys, the frame's document, or what is around the frame. */
+	step = page_scroll_key_step(page, entry->key, (entry->modifiers & BIND_MOD_SHIFT) != 0U);
+	if (step == PAGE_SCROLL_NONE)
+		return;
+	(void)page_layout_current(page);
+	if (page_scroll_step(page, NULL, step))
+		return;
+	page_scroll_step_distance(step, (double)page->viewport_height, &delta_x, &delta_y);
+	if (entry->still || !page_scroll_own(page, delta_x, delta_y))
+		remote_scroll_unused(remote, step, 0.0, 0.0);
+}
+
+/*
+ * A wheel over a frame's page (its task begun): the wheel event, and unless a
+ * listener canceled it the innermost scroller under it that can move takes the
+ * distance, then the frame's document (not when the iframe keeps it still);
+ * when neither can, what is around the frame may.
+ */
+static void
+remote_wheel(
+	struct view_remote *remote,
+	const struct page_pointer *pointer,
+	int still)
+{
+	struct page *page;
+	int canceled;
+	int scrolled;
+	int error;
+
+	/* The event, on the page as it is laid out now, and the scrollers inside. */
+	page = remote->own;
+	(void)page_layout_current(page);
+	error = page_wheel_turn(page, pointer, &canceled, &scrolled);
+	if (error != 0 || canceled || scrolled)
+		return;
+
+	/* The frame's document, then what is around the frame. */
+	scrolled = !still && page_scroll_own(page, pointer->delta_x, pointer->delta_y);
+	if (!scrolled)
+		remote_scroll_unused(remote, PAGE_SCROLL_NONE, pointer->delta_x, pointer->delta_y);
+}
+
+/* Tells the view's agent that nothing in a frame could scroll by a key's step, or a wheel's distance: only that, and what the view itself gave the frame. */
+static void
+remote_scroll_unused(
+	struct view_remote *remote,
+	int step,
+	double delta_x,
+	double delta_y)
+{
+	struct remote_up up;
+
+	/* The entry (without memory for it, the wheel or the key scrolls nothing). */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_SCROLL;
+	up.target = BIND_REMOTE_TOP;
+	up.op = step;
+	up.cluster = remote->home->number;
+	up.delta_x = delta_x;
+	up.delta_y = delta_y;
+	bind_tape_init(&up.tape);
+	(void)remote_up(remote, &up);
 }
 
 /* Activates the focused element of a frame's page (Enter, or Space let go): its click, and its link is followed unless the click was canceled. */
@@ -6074,6 +6276,8 @@ remote_commit(
 	struct paint_scene *old;
 	struct page *page;
 	uint64_t committed;
+	layout_unit scroll_x;
+	layout_unit scroll_y;
 	float zoom;
 	int width;
 	int height;
@@ -6081,6 +6285,7 @@ remote_commit(
 	int screen_height;
 	int changed;
 	int needs_paint;
+	int stuck;
 	int kept;
 	int reframed;
 	struct page_anchor anchor;
@@ -6143,15 +6348,23 @@ remote_commit(
 		/* A box a view transition shows that this layout gave another size or place: laid out once more, for the tree of the transition. */
 		if (error == 0 && page_view_transition_follow(page))
 			error = page_layout(page, width, height);
+
+		/* The scroll stays inside the new document, and the boxes that stay with the viewport sit for it. */
+		stuck = 0;
+		if (error == 0) {
+			page_scroll_keep(page);
+			stuck = page_sticky_sync(page, layout_from_px((float)page->scroll_y));
+		}
 		kept = 0;
 		reframed = 0;
-		if (error == 0 && page_paint_kept(page)) {
+		if (error == 0 && !stuck && page_paint_kept(page)) {
 			/* The layout stood as it was: the list, or the scene made of it, is the page's still. */
 			page_paint_skip(page);
 			kept = page->paint_taken && remote->scene != NULL && remote->scene_generation == page->paint_generation;
 		} else if (error == 0) {
 			/* Only boxes that turned, or frames inside, moved on: the scene is made again with them; else the list is painted. */
-			reframed = remote_reframe_scene(remote, &made);
+			if (!stuck)
+				reframed = remote_reframe_scene(remote, &made);
 			if (!reframed)
 				error = page_paint(page);
 		}
@@ -6165,8 +6378,10 @@ remote_commit(
 		if (kept || (reframed && made == NULL))
 			changed = 0;
 	} else {
+		/* The boxes that stay with the viewport move with the scroll, and the list is painted again with them. */
+		stuck = page_sticky_sync(page, layout_from_px((float)page->scroll_y));
 		needs_paint = page_needs_paint(page);
-		if (needs_paint) {
+		if (needs_paint && !stuck) {
 			/* Only boxes that turned, or frames inside, moved on: the scene is made again with them. */
 			reframed = remote_reframe_scene(remote, &made);
 			if (reframed) {
@@ -6175,7 +6390,7 @@ remote_commit(
 					changed = 1;
 			}
 		}
-		if (needs_paint && remote->scene != NULL && remote->scene_generation == page->paint_generation && page_paint_pixels_only(page) &&
+		if (needs_paint && !stuck && remote->scene != NULL && remote->scene_generation == page->paint_generation && page_paint_pixels_only(page) &&
 		    paint_scene_renew(remote->scene, &page->text, &made) == 0) {
 			/* A renewal that found no picture changed keeps the scene as it is. */
 			needs_paint = 0;
@@ -6186,12 +6401,29 @@ remote_commit(
 				page_paint_pixels_same(page);
 			}
 		}
-		if (needs_paint) {
+		if (needs_paint || stuck) {
 			error = page_paint(page);
 			if (error != 0)
 				return;
 			changed = 1;
 		}
+	}
+
+	/* A scroll alone moves the scene the frame has: nothing is laid out or painted for it. */
+	scroll_x = layout_from_px((float)page->scroll_x);
+	scroll_y = layout_from_px((float)page->scroll_y);
+	if (!changed && remote->scene != NULL && (scroll_x != remote->scroll_x || scroll_y != remote->scroll_y)) {
+		wb_mutex_lock(&remotes->lock);
+
+		remote->presents_committed = remotes->presents;
+		remote->scroll_x = scroll_x;
+		remote->scroll_y = scroll_y;
+
+		wb_mutex_unlock(&remotes->lock);
+
+		/* The drawing shows it there. */
+		view_front_wake_drawing(view_front_of(remotes->view));
+		return;
 	}
 
 	/* Keeps the scene the last paint made while nothing changed; an animation frame that waits then has its chance a frame's time later (no present comes for it). */
@@ -6222,8 +6454,8 @@ remote_commit(
 	remote->scene = made;
 	remote->scene_generation = page->paint_generation;
 	remote->presents_committed = remotes->presents;
-	remote->scroll_x = layout_from_px((float)page->scroll_x);
-	remote->scroll_y = layout_from_px((float)page->scroll_y);
+	remote->scroll_x = scroll_x;
+	remote->scroll_y = scroll_y;
 
 	wb_mutex_unlock(&remotes->lock);
 	paint_scene_release(old);
@@ -6405,6 +6637,127 @@ remote_release(
 	wb_cond_destroy(&remote->answered);
 	wb_mutex_destroy(&remote->lock);
 	free(remote);
+}
+
+/* Whether the program has authenticators, for a frame's page. */
+static int
+remote_authenticator_available(
+	void *context)
+{
+	struct view_remote *remote;
+
+	remote = context;
+	return view_authenticator_offered(remote->remotes->view);
+}
+
+/*
+ * Hands a request of a frame's window to the program (on the frame's thread): it gets a number of the view's and the
+ * frames keep who asked, then the program is told with no lock held.
+ */
+static int
+remote_authenticator_start(
+	void *context,
+	struct bind_window *window,
+	struct browser_authenticator_request *request)
+{
+	struct view_remote *remote;
+	struct view_remotes *remotes;
+	struct remote_authentication *asked;
+	int offered;
+
+	remote = context;
+	remotes = remote->remotes;
+	offered = view_authenticator_offered(remotes->view);
+	if (!offered)
+		return ENOTSUP;
+
+	/* Who asked, under a number of the view's. */
+	asked = calloc(1, sizeof(*asked));
+	if (asked == NULL)
+		return ENOMEM;
+	asked->id = view_authenticator_number(remotes->view);
+	asked->remote = remote->number;
+	asked->window = window;
+	request->id = asked->id;
+
+	/* In the list before the program hears of it, so that its answer finds it. */
+	wb_mutex_lock(&remotes->lock);
+
+	asked->next = remotes->authentications;
+	remotes->authentications = asked;
+
+	wb_mutex_unlock(&remotes->lock);
+	view_authenticator_tell(remotes->view, request);
+	return 0;
+}
+
+/* A request of a frame's window is over without an answer (on the frame's thread): the program is told. */
+static void
+remote_authenticator_cancel(
+	void *context,
+	struct bind_window *window,
+	uint64_t id)
+{
+	struct browser_authenticator_request request;
+	struct view_remote *remote;
+	struct remote_authentication *asked;
+
+	UNUSED_PARAMETER(window);
+
+	/* A request the program answered already is not told of. */
+	remote = context;
+	asked = remote_authentication_take(remote->remotes, id);
+	if (asked == NULL)
+		return;
+	free(asked);
+
+	/* The program is told the request is over. */
+	memset(&request, 0, sizeof(request));
+	request.id = id;
+	request.operation = BROWSER_AUTHENTICATOR_CANCEL;
+	view_authenticator_tell(remote->remotes->view, &request);
+}
+
+/* Takes a request out of the frames' list (NULL when there is none of that number). */
+static struct remote_authentication *
+remote_authentication_take(
+	struct view_remotes *remotes,
+	uint64_t id)
+{
+	struct remote_authentication **link;
+	struct remote_authentication *asked;
+
+	wb_mutex_lock(&remotes->lock);
+
+	link = &remotes->authentications;
+	while (*link != NULL && (*link)->id != id)
+		link = &(*link)->next;
+	asked = *link;
+	if (asked != NULL)
+		*link = asked->next;
+
+	wb_mutex_unlock(&remotes->lock);
+	return asked;
+}
+
+/*
+ * Gives the window that asked its authenticator's answer (on the frame's thread, its task begun).  A request that is
+ * over (its window went, or the page ended it) is out of the list, which only this thread takes from, so a window found
+ * there is still there.
+ */
+static void
+remote_authenticator_deliver(
+	struct view_remote *remote,
+	const struct remote_entry *entry)
+{
+	struct remote_authentication *asked;
+
+	/* The window that asked, if it still waits. */
+	asked = remote_authentication_take(remote->remotes, entry->serial);
+	if (asked == NULL)
+		return;
+	(void)bind_webauthn_complete(asked->window, asked->id, entry->answer);
+	free(asked);
 }
 
 /* Copies a string of a length (NUL-terminated). */

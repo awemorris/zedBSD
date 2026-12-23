@@ -7,10 +7,13 @@
 
 /*
  * Compares two display lists field by field (paint/paint.h), for the checks
- * that a scene made again in part draws what painting the whole page draws.
+ * that a scene made again in part draws what painting the whole page draws,
+ * and for telling at run time whether a new scene has to be drawn at all
+ * (paint_scene_alike).
  * What an item points at (its glyphs, its picture, its filters, its shadow)
  * is compared by its content, as two lists never share it.  A field added
- * to struct paint_item is added here too.
+ * to struct paint_item is added here too: one left out keeps the old picture
+ * in the window when only that field changes.
  */
 
 #include "paint/paint.h"
