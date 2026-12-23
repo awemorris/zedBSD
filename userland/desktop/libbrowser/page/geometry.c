@@ -3243,14 +3243,29 @@ geometry_unskipped_tree(
 {
 	layout_unit scroll_x;
 	layout_unit scroll_y;
+	uint32_t generation;
+	uint32_t images;
+	uint32_t images_whole;
+	uint32_t fonts;
+	int width;
+	int height;
 
 	if (page->gate_verifying || page->painting != 0 || page->laying_out || !page->laid_out)
 		return NULL;
+
+	/* What the layout is made from, taken before it is made (what changes while it is made makes the next one again). */
 	scroll_x = layout_from_px((float)page->scroll_x);
 	scroll_y = layout_from_px((float)page->scroll_y);
+	generation = page->document->generation;
+	images = page->images_generation;
+	images_whole = page->images_whole_generation;
+	fonts = page->fonts_generation;
+	width = page->viewport_width;
+	height = page->viewport_height;
 	if (page->unskipped_on && page->unskipped_document == page->document && page->unskipped_serial == page->layout_serial &&
-	    page->unskipped_generation == page->document->generation && page->unskipped_scroll_x == scroll_x &&
-	    page->unskipped_scroll_y == scroll_y)
+	    page->unskipped_generation == generation && page->unskipped_scroll_x == scroll_x && page->unskipped_scroll_y == scroll_y &&
+	    page->unskipped_images == images && page->unskipped_images_whole == images_whole && page->unskipped_fonts == fonts &&
+	    page->unskipped_width == width && page->unskipped_height == height)
 		return &page->unskipped_tree;
 	if (page->unskipped_on) {
 		layout_release(&page->unskipped_tree);
@@ -3261,9 +3276,14 @@ geometry_unskipped_tree(
 	page->unskipped_on = 1;
 	page->unskipped_document = page->document;
 	page->unskipped_serial = page->layout_serial;
-	page->unskipped_generation = page->document->generation;
+	page->unskipped_generation = generation;
 	page->unskipped_scroll_x = scroll_x;
 	page->unskipped_scroll_y = scroll_y;
+	page->unskipped_images = images;
+	page->unskipped_images_whole = images_whole;
+	page->unskipped_fonts = fonts;
+	page->unskipped_width = width;
+	page->unskipped_height = height;
 	return &page->unskipped_tree;
 }
 

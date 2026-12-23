@@ -830,6 +830,11 @@ struct page {
 	struct dom_document *unskipped_document;
 	layout_unit unskipped_scroll_x;
 	layout_unit unskipped_scroll_y;
+	uint32_t unskipped_images;
+	uint32_t unskipped_images_whole;
+	uint32_t unskipped_fonts;
+	int unskipped_width;
+	int unskipped_height;
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
 	uint32_t box_index_serial;

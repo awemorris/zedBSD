@@ -1833,6 +1833,10 @@ page_layout_run(
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
+	if (page->unskipped_on) {
+		layout_release(&page->unskipped_tree);
+		page->unskipped_on = 0;
+	}
 
 	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
 	page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
@@ -1994,7 +1998,7 @@ page_lend_layout_unskipped(
 	struct css_engine *live;
 	int error;
 
-	/* The engine that kept nothing, standing for the page's while the tree is made. */
+	/* The engine that kept nothing, which stands for the page's while the tree is made (in the work, so what the lend does after it is done with the page's own). */
 	fresh = NULL;
 	error = page_engine_fresh(page, &fresh);
 	if (error != 0) {
@@ -2002,7 +2006,6 @@ page_lend_layout_unskipped(
 		return error;
 	}
 	live = page->css;
-	page->css = fresh;
 	memset(tree, 0, sizeof(*tree));
 	args.page = page;
 	args.tree = tree;
@@ -2014,7 +2017,6 @@ page_lend_layout_unskipped(
 	args.scroll_y = layout_from_px((float)page->scroll_y);
 	args.transition = page->transition_on ? &page->transition : NULL;
 	error = page_lend(page, page_unskip_work, &args);
-	page->css = live;
 	page_images_engine_moved(page, fresh, page->css);
 	if (error != 0)
 		layout_release(tree);
@@ -2702,13 +2704,17 @@ page_unskip_work(
 	void *argument)
 {
 	struct page_tree_args *args;
+	struct css_engine *live;
 	int error;
 
 	args = argument;
+	live = args->page->css;
+	args->page->css = args->engine;
 	layout_serial_enter();
 	error = layout_build_unskipped(args->tree, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url, args->page, args->width, args->height,
 	    args->scroll_x, args->scroll_y, args->transition);
 	layout_serial_leave();
+	args->page->css = live;
 	return error;
 }
 
