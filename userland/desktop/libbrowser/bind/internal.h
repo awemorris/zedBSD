@@ -1098,6 +1098,7 @@ int bind_button_labels_get(struct vm_realm *realm, vm_value receiver, const vm_v
 int bind_output_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_progress_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_meter_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_select_selected_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* A select's list operations, which its options collection shares (select.c). */
 int bind_select_add(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -1727,6 +1728,7 @@ int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const 
 int bind_legacy_index_key(vm_value key, uint32_t *index);
 int bind_legacy_name_visible(struct vm_object *object, vm_value key);
 extern const struct vm_native_operations bind_form_native;
+extern const struct vm_native_operations bind_select_native;
 extern const struct vm_native_operations bind_document_named_native;
 int bind_document_implementation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 

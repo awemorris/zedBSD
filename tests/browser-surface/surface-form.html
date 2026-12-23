@@ -116,6 +116,66 @@ same('labels follow for and moves', function () {
   return result;
 }, [0, 1, 0, 1, 0, 1, true]);
 
+// select: length, item, the options by index, the selected options and iteration.
+accessorShape(HTMLSelectElement.prototype, 'length', true);
+accessorShape(HTMLSelectElement.prototype, 'selectedOptions', false);
+operationShape(HTMLSelectElement.prototype, 'item', 1);
+var s = document.createElement('select');
+s.innerHTML = '<option value=a>A<option value=b selected>B<optgroup><option value=c>C</optgroup>';
+document.body.append(s);
+same('select length', function () { return s.length; }, 3);
+same('select by index', function () { return [s[0].value, s[2].value, s[3]] + ''; }, 'a,c,');
+same('select item', function () { return [s.item(1).value, s.item(9)]; }, ['b', null]);
+same('select item without an index', function () { return s.item(); },
+  "TypeError: Failed to execute 'item' on 'HTMLSelectElement': 1 argument required, but only 0 present.");
+same('selected options', function () {
+  var chosen = s.selectedOptions;
+  return [chosen.length, chosen[0].value, chosen === s.selectedOptions, made(chosen)];
+}, [1, 'b', true, '[object HTMLCollection]']);
+same('selected options follow the choice', function () {
+  var chosen = s.selectedOptions, result;
+  s.selectedIndex = 2;
+  result = [chosen.length, chosen[0].value];
+  s.selectedIndex = -1;
+  result.push(chosen.length);
+  s.multiple = true;
+  s[0].selected = true;
+  s[2].selected = true;
+  result.push(chosen.length, chosen[1].value);
+  s.multiple = false;
+  s.selectedIndex = 1;
+  return result;
+}, [1, 'c', 0, 2, 'c']);
+same('select iterates', function () {
+  return [[...s].length, HTMLSelectElement.prototype[Symbol.iterator] === Array.prototype[Symbol.iterator]];
+}, [3, true]);
+same('select keys', function () {
+  var seen = [], key;
+  for (key in s) if (/^\d+$/.test(key)) seen.push(key);
+  return [0 in s, 3 in s, Object.keys(s) + '', seen + ''];
+}, [true, false, '0,1,2', '0,1,2']);
+same('select index descriptor', function () {
+  var d = Object.getOwnPropertyDescriptor(s, '0');
+  return [d.value === s.options[0], d.writable, d.enumerable, d.configurable];
+}, [true, true, true, true]);
+same('select index delete', function () { return [delete s[0], delete s[7], s.length]; }, [false, true, 3]);
+same('select stays extensible', function () {
+  try { Object.preventExtensions(s); } catch (e) { return [e.name, Object.isExtensible(s)]; }
+  return 'no error';
+}, ['TypeError', true]);
+same('select length set', function () {
+  var short;
+  s.length = 1;
+  short = s.options.length;
+  s.length = 3;
+  return [short, s.options.length, s.options[2].outerHTML];
+}, [1, 3, '<option></option>']);
+same('select index set', function () { s[4] = new Option('z', 'z'); return s.length + s[4].value; }, '5z');
+same('select index set null', function () { s[4] = null; return s.length; }, 4);
+same('select index set other', function () { s[0] = 5; },
+  "TypeError: Failed to set an indexed property [0] on 'HTMLSelectElement': parameter 2 is not of type 'HTMLOptionElement'.");
+s.remove();
+
 console.log('SURFACE DONE ' + passed + ' ' + failed);
 </script>
 </body></html>

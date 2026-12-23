@@ -277,6 +277,8 @@ bind_wrap(
 	wrapper->internal = vm_value_cell(node);
 	if (index == BIND_HTML_FORM_ELEMENT)
 		wrapper->native_operations = &bind_form_native;
+	if (index == BIND_HTML_SELECT_ELEMENT)
+		wrapper->native_operations = &bind_select_native;
 
 	/* A document's location is its own, which its names never hide. */
 	if (index == BIND_HTML_DOCUMENT || index == BIND_XML_DOCUMENT) {

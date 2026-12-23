@@ -527,7 +527,7 @@ struct dom_element {
 	struct vm_cell *svg_reflect;
 	/* A canvas keeps the 2D context object a script made for it (SameObject), which owns the picture. */
 	struct vm_object *canvas_context;
-	/* A form retains the SameObject wrapper for its live associated controls. */
+	/* A form retains the SameObject wrapper for its live associated controls, a fieldset that of its listed elements. */
 	struct vm_object *controls_collection;
 	/* A form's past names map, made when it first remembers a name (form.c). */
 	struct dom_past_names *past_names;
@@ -544,7 +544,10 @@ struct dom_element {
 	struct dom_node *option_select;
 	/* A select remembers an option it last left selected, so a change of its list can tell it still has one without walking it. */
 	struct dom_node *select_selected;
-	/* Table, section and row roots retain their distinct SameObject live wrappers; a map keeps its areas in cells_collection. */
+	/*
+	 * Table, section and row roots retain their distinct SameObject live wrappers; a map keeps its areas and a
+	 * datalist its options in cells_collection, and a select its selected options in rows_collection.
+	 */
 	struct vm_object *bodies_collection;
 	struct vm_object *rows_collection;
 	struct vm_object *cells_collection;
