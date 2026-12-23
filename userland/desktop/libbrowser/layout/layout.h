@@ -1165,6 +1165,26 @@ layout_containment(
 	return bits;
 }
 
+/*
+ * Whether content-visibility hidden skips the content of a box of a kind (enum layout_box_kind) and a style; item is 1
+ * for an in-flow item of a flex or grid container, which is made a block whatever its display.  It applies where size
+ * containment can: not to an inline box that is not atomic, nor to a table's rows and row groups (css-contain-2).
+ */
+static inline int
+layout_skips_content(
+	int kind,
+	const struct css_style *style,
+	int item)
+{
+	if (style->content_visibility != 2)
+		return 0;
+	if (item)
+		return 1;
+	if (kind == LAYOUT_INLINE)
+		return 0;
+	return style->display != CSS_DISPLAY_TABLE_ROW && style->display != CSS_DISPLAY_TABLE_ROW_GROUP;
+}
+
 /* The density of the image a box shows (the image's pixels per CSS pixel; 1 unless the box's element named another). */
 static inline float
 layout_image_density(
