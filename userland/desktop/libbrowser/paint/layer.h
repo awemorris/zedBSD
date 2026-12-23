@@ -55,7 +55,7 @@
  * a frame's, the intermediate ones of its filters, and older ones kept for the
  * frames that draw the same groups again.
  */
-#define LAYER_TABLE_MAX	128U
+#define LAYER_TABLE_MAX	(PAINT_GPU_LAYERS_FRAME + 128U)
 
 /*
  * The size of one vertex of a composition or a blur: four vectors, the

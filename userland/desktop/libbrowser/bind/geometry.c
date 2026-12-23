@@ -1819,6 +1819,39 @@ bind_element_padding_origin(
 }
 
 /*
+ * Takes a point of the viewport, in CSS pixels, back through the transforms on an element's box and around it, to where
+ * the layout placed what is there (where bind_element_padding_origin measures from).  The point is kept where the host
+ * cannot take it back.
+ */
+void
+bind_element_layout_point(
+	struct bind_window *window,
+	struct dom_element *element,
+	double *x,
+	double *y)
+{
+	double scroll_x;
+	double scroll_y;
+	double point_x;
+	double point_y;
+	int found;
+
+	/* A host that does not tell transforms keeps the point. */
+	if (window->host.node_local_point == NULL)
+		return;
+
+	/* The point of the document, and back in the viewport what the host gives. */
+	geometry_scroll(window, &scroll_x, &scroll_y);
+	point_x = *x + scroll_x;
+	point_y = *y + scroll_y;
+	found = window->host.node_local_point(window->host.context, &element->node, &point_x, &point_y);
+	if (!found)
+		return;
+	*x = point_x - scroll_x;
+	*y = point_y - scroll_y;
+}
+
+/*
  * Finds where the layer an element paints in starts on the page, in CSS
  * pixels (the border box of the element itself or of the nearest ancestor
  * that is positioned or makes the containing block of fixed boxes); found

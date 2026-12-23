@@ -401,6 +401,7 @@ static int list_box_grouped(const struct list_walk *walk, const struct layout_bo
 static void list_filter_items(struct list_walk *walk, const struct layout_box *box, const struct css_filter *filters, int filter_count, int kind);
 static void list_fade(struct list_walk *walk, size_t first, float opacity);
 static void list_scale(struct list_walk *walk, size_t first, const struct layout_box *box);
+static layout_unit list_scale_side(const struct paint_item *item, layout_unit length, float scale, layout_unit origin, layout_unit *start);
 static int list_border_shape(const struct layout_box *box, struct list_shape *shape);
 static int list_clip_shape(const struct layout_box *box, int clip, struct list_shape *shape);
 static int list_inset_shape(const struct list_shape *shape, const layout_unit inset[4], struct list_shape *inner);
@@ -515,6 +516,7 @@ static void list_preedit_underline(struct list_walk *walk, const struct text_fon
 static int list_shown_x(struct list_walk *walk, const struct text_font *font, const struct layout_shown *shown, size_t line, size_t source, layout_unit *x);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
+static float list_magnify(const struct layout_box *box);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_image_live(const struct layout_box *box, const struct img_bitmap *image);
 static int list_image_nearest(const struct layout_box *box);
@@ -1035,6 +1037,7 @@ paint_around_begin(
 				item.map_x = map.origin_x;
 				item.map_y = map.origin_y;
 				item.turned_by = up;
+				item.magnify = list_magnify(up);
 				item.pin = layout_pin_of(tree, up);
 				level->group = list->items.count;
 				error = wb_vector_push(&list->items, &item);
@@ -1889,7 +1892,7 @@ list_box_part(
 	if (clipped)
 		list_unclip(walk);
 
-	/* A transformed box scales what was painted for it (the layout scaled a box that has nothing inside). */
+	/* A transformed box scales what was painted for it. */
 	list_scale(walk, first, box);
 
 	/* A translucent box fades what was painted for it. */
@@ -1961,6 +1964,7 @@ list_group_begin(
 	item->map_x = map.origin_x;
 	item->map_y = map.origin_y;
 	item->turned_by = box;
+	item->magnify = list_magnify(box);
 }
 
 /* Ends the groups of the layers that are not ancestors of a layer (NULL: all of them). */
@@ -3271,11 +3275,13 @@ list_edges(
 	layout_unit length;
 	layout_unit begin;
 	layout_unit end;
+	size_t first;
 	int count;
 	int band;
 	int side;
 
 	/* Each side, the top and bottom first. */
+	first = walk->list->items.count;
 	for (side = 0; side < 4 && walk->error == 0; side++) {
 		if (edges->side[side] <= 0 || edges->style[side] == CSS_BORDER_NONE)
 			continue;
@@ -3316,6 +3322,10 @@ list_edges(
 		if (list_mitered(edges, side < 2 ? CSS_TOP : CSS_BOTTOM, side == 0 || side == 3 ? CSS_LEFT : CSS_RIGHT))
 			list_corner(walk, edges, side < 2 ? CSS_TOP : CSS_BOTTOM, side == 0 || side == 3 ? CSS_LEFT : CSS_RIGHT);
 	}
+
+	/* Marks them as edges, which a scale keeps seen (list_scale). */
+	for (; first < walk->list->items.count; first++)
+		((struct paint_item *)wb_vector_at(&walk->list->items, first))->edge = 1;
 }
 
 /*
@@ -3826,7 +3836,7 @@ list_border_image_tile(
 		fit = list_fit(pixel_width, pixel_height, LIST_VECTOR_SIDE, LIST_VECTOR_PIXELS);
 		round = fit < 1.0f ? 0.0f : 0.5f;
 		drawn = walk->source->image_variant(walk->source->image_context, box, image, list_fit_side(pixel_width * fit + round),
-		    list_fit_side(pixel_height * fit + round));
+		    list_fit_side(pixel_height * fit + round), 1.0f);
 	}
 	if (drawn == NULL || drawn->width <= 0 || drawn->height <= 0)
 		return;
@@ -6046,17 +6056,32 @@ list_replaced(
 	layout_unit width;
 	layout_unit height;
 	size_t first;
+	size_t group_at;
 	float opacity;
 	int rounded;
 	int clipped;
+	int grouped;
 
 	/* Its opacity and the inline boxes' around it fade all it paints (in its own turn, the loop over the layers fades it by theirs); none paints nothing. */
 	opacity = box->style->opacity * (box == walk->replaced_turn ? 1.0f : list_inline_opacity(box, walk->inline_turn));
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
+
+	/* Its filter, or its transform that turns it, works on its painting apart: a group, unless the loop over the layers opened it. */
+	group_at = walk->list->items.count;
+	grouped = list_effect_grouped(walk, box);
+	if (walk->loop_groups && box == walk->replaced_turn)
+		grouped = 0;
+
+	/* The group starts, with what is behind it first. */
+	if (grouped) {
+		list_group_backdrop(walk, box, 0);
+		group_at = walk->list->items.count;
+		list_group_begin(walk, box);
+	}
 	first = walk->list->items.count;
 
-	/* The box as if its border box were placed there (the layout places only blocks). */
+	/* The box as if its border box were placed there. */
 	placed = *box;
 	placed.x = x + box->margin[CSS_LEFT];
 	placed.y = y + box->margin[CSS_TOP];
@@ -6070,8 +6095,11 @@ list_replaced(
 		list_outline(walk, &placed);
 		if (clipped)
 			list_unclip(walk);
+		list_scale(walk, first, box);
 		if (opacity < 1.0f)
 			list_fade(walk, first, opacity);
+		if (grouped)
+			list_group_end(walk, group_at);
 		return;
 	}
 
@@ -6103,12 +6131,15 @@ list_replaced(
 	/* The document an <iframe> shows. */
 	list_frame(walk, box, placed.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], placed.y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
 
-	/* The outline over all of it. */
+	/* The outline over all of it, then its transform's scale and its opacity over what was painted. */
 	list_outline(walk, &placed);
 	if (clipped)
 		list_unclip(walk);
+	list_scale(walk, first, box);
 	if (opacity < 1.0f)
 		list_fade(walk, first, opacity);
+	if (grouped)
+		list_group_end(walk, group_at);
 }
 
 /*
@@ -8216,6 +8247,46 @@ list_overlay_at(
 	return origin + (layout_unit)((int64_t)length * (int64_t)pixel / (int64_t)pixels);
 }
 
+/*
+ * Tells how many times the size it is shown at a vector picture of a box is drawn at, for the box's own transform to
+ * scale it down to where it shows, not up: the first of a few steps that is no smaller than the transform's scale (so that
+ * an animated scale draws the picture again only where it passes one).
+ */
+static float
+list_magnify(
+	const struct layout_box *box)
+{
+	/* The steps a picture is drawn at, the last one for any larger scale. */
+	static const float steps[] = { 0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f };
+	struct layout_paint_map map;
+	float scale;
+	float across;
+	size_t index;
+	int mapped;
+
+	/* A box the painting maps nothing for is drawn at the size it is shown at. */
+	if (box == NULL)
+		return 1.0f;
+	mapped = layout_paint_map(box, &map);
+	if (!mapped)
+		return 1.0f;
+
+	/* The larger of the lengths the transform makes of the two axes' units. */
+	scale = hypotf(map.a, map.b);
+	across = hypotf(map.c, map.d);
+	if (across > scale)
+		scale = across;
+
+	/* The first step no smaller than that, a rounding past it allowed. */
+	for (index = 0; index + 1U < sizeof(steps) / sizeof(steps[0]); index++) {
+		if (scale <= steps[index] * 1.001f)
+			break;
+	}
+
+	/* The step. */
+	return steps[index];
+}
+
 /* Adds an image item: an image stretched over a rectangle. */
 static void
 list_image_item(
@@ -8228,6 +8299,7 @@ list_image_item(
 	layout_unit height)
 {
 	struct paint_item item;
+	float magnify;
 	int error;
 
 	/* Nothing to add after an error, without an image, or for an empty rectangle. */
@@ -8242,10 +8314,12 @@ list_image_item(
 		return;
 	}
 
-	/* A vector picture is drawn at the size it is shown at. */
-	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL)
-		image = walk->source->image_variant(walk->source->image_context, box, image, (int)(layout_to_px(width) + 0.5f),
-		    (int)(layout_to_px(height) + 0.5f));
+	/* A vector picture is drawn at the size it is shown at, as many times larger as its box's transform scales it. */
+	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL) {
+		magnify = list_magnify(box);
+		image = walk->source->image_variant(walk->source->image_context, box, image, (int)(layout_to_px(width) * magnify + 0.5f),
+		    (int)(layout_to_px(height) * magnify + 0.5f), magnify);
+	}
 
 	/* The item. */
 	memset(&item, 0, sizeof(item));
@@ -9162,8 +9236,9 @@ list_backdrop(
  * grows the groups around them to cover where they draw now, as
  * list_group_fit would have when they ended.  Each box must turn what it
  * holds now and have done so when the list was painted (it has a group of
- * its own), and no box above it scales what is painted inside it (a scale
- * goes through the maps of the groups inside).  Reports 0, or EAGAIN when a
+ * its own), no box above it scales what is painted inside it (a scale goes
+ * through the maps of the groups inside), and its vector pictures must be
+ * drawn at the step its map now asks for.  Reports 0, or EAGAIN when a
  * box cannot be given its map so (the items may be changed then: the list
  * is painted again).
  */
@@ -9192,6 +9267,7 @@ paint_list_remap(
 	size_t box;
 	float scale_x;
 	float scale_y;
+	float magnify;
 
 	/* Not while a view transition is shown (its items are scaled to its images), and each box turns what it holds now, under no box that scales it. */
 	if (count == 0 || count > PAINT_REMAP_BOXES || (list->pin_flags & PAINT_PIN_TRANSITION) != 0U)
@@ -9219,6 +9295,11 @@ paint_list_remap(
 				for (box = 0; box < count; box++) {
 					if (item->turned_by != boxes[box])
 						continue;
+
+					/* Its vector pictures were drawn for the size of another step: the list is painted again. */
+					magnify = list_magnify(boxes[box]);
+					if (magnify != item->magnify)
+						return EAGAIN;
 					item->map[0] = maps[box].a;
 					item->map[1] = maps[box].b;
 					item->map[2] = maps[box].c;
@@ -9597,7 +9678,7 @@ list_scale(
 	size_t glyph;
 	int corner;
 
-	/* Only a block with content and a plain scale, about its origin in the document. */
+	/* Only a box with a plain scale, about its origin in the document. */
 	if (!layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
 		return;
 
@@ -9676,8 +9757,8 @@ list_scale(
 			item->fill_height = (layout_unit)((float)item->fill_height * scale_y);
 			continue;
 		}
-		item->width = (layout_unit)((float)item->width * scale_x);
-		item->height = (layout_unit)((float)item->height * scale_y);
+		item->width = list_scale_side(item, item->width, scale_x, origin_x, &item->x);
+		item->height = list_scale_side(item, item->height, scale_y, origin_y, &item->y);
 		if (item->rounded) {
 			for (corner = 0; corner < 4; corner++) {
 				item->radius[corner][0] = (layout_unit)((float)item->radius[corner][0] * scale_x);
@@ -9685,6 +9766,36 @@ list_scale(
 			}
 		}
 	}
+}
+
+/*
+ * Scales an item's side: a border's piece at least a pixel thick stays so (toward the origin, inside the box it
+ * edges), unless the scale takes it to nothing.
+ */
+static layout_unit
+list_scale_side(
+	const struct paint_item *item,
+	layout_unit length,
+	float scale,
+	layout_unit origin,
+	layout_unit *start)
+{
+	layout_unit scaled;
+
+	/* The side as the scale makes it, which is it for all but a border's piece scaled to less than a pixel (not to nothing). */
+	scaled = (layout_unit)((float)length * scale);
+	if (!item->edge ||
+	    length < LAYOUT_UNIT ||
+	    scaled >= LAYOUT_UNIT ||
+	    scaled <= 0)
+		return scaled;
+
+	/* A piece past the origin keeps its far edge and grows back toward it. */
+	if (*start > origin)
+		*start -= LAYOUT_UNIT - scaled;
+
+	/* The pixel it keeps. */
+	return LAYOUT_UNIT;
 }
 
 /*

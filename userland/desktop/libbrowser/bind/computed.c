@@ -3662,7 +3662,8 @@ computed_write_matrix(
 
 /*
  * Writes transform: none, or the matrix of its functions (they alone: not the individual properties, not the origin).  A percentage is
- * the box's, so with no box to measure it by (the element has none) the value is none.
+ * the border box's before any transform (zero for an inline box, which is not transformed), so with no box to measure it by (the
+ * element has none) the value is none.
  */
 static int
 computed_write_transform(
@@ -3672,11 +3673,22 @@ computed_write_transform(
 	struct wb_units *out)
 {
 	double matrix[16];
+	double zoom;
 	int error;
 
 	if (!style->transform_set || !found)
 		return computed_ascii("none", out);
-	css_transform_list_matrix3d(style->transform_ops, style->transform_op_count, (float)(box->width * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), (float)(box->height * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), matrix);
+
+	/* The box's size in the style's lengths; an inline box's percentages are of nothing. */
+	zoom = 0.0;
+	if (box->block) {
+		zoom = 1.0;
+		if (style->zoom_base > 0.0f)
+			zoom = (double)style->zoom_base;
+	}
+
+	/* The matrix of the functions for that size. */
+	css_transform_list_matrix3d(style->transform_ops, style->transform_op_count, (float)(box->width * zoom), (float)(box->height * zoom), matrix);
 	error = computed_write_matrix(matrix, out);
 	if (error == 0)
 		error = computed_ascii(")", out);
