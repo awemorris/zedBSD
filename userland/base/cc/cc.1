@@ -167,7 +167,9 @@ A word that begins with a hyphen and is not described here is an error
 .B \-f
 or
 .BR \-W ,
-which are accepted and ignored (see
+which are accepted and ignored, except for the ones that ask for another
+meaning of the program (see
+.BR "Options that change the meaning" ,
 .BR "Accepted and ignored" ).
 .SS Overall
 .TP
@@ -1235,6 +1237,63 @@ The
 words that only the 32-bit targets and ppc64 take (the floating-point and
 vector-unit switches of i386 and the PowerPC targets, and the CPU words of
 m68k) are not described here.
+.SS Options that change the meaning
+These options ask for something the target fixes.
+Each is taken, and does nothing, when it asks for what the target already does;
+when it asks for anything else it is a usage error.
+Within one group the last word wins, so
+.B \-funsigned\-char \-fsigned\-char
+is accepted on x86_64.
+.TP
+.BR \-fsigned\-char ", " \-fno\-unsigned\-char
+.TQ
+.BR \-funsigned\-char ", " \-fno\-signed\-char
+Plain char is signed on x86_64 and i386 and unsigned on arm64 and riscv64.
+Only the word that agrees with the target is accepted.
+.TP
+.BR \-fno\-short\-wchar ", " \-fno\-short\-enums ", " \-fno\-pack\-struct
+.TQ
+.BR \-fsigned\-bitfields ", " \-fno\-unsigned\-bitfields ", " \-fno\-leading\-underscore
+.TQ
+.BR \-fno\-single\-precision\-constant ", " \-fno\-trapv ", " \-fwrapv
+.TQ
+.BR \-fno\-instrument\-functions ", " \-fno\-profile\-arcs ", " \-fno\-test\-coverage
+.TQ
+.BR \-fno\-profile\-generate ", " \-fno\-profile\-instr\-generate
+Accepted: they ask for what the target does.
+.TP
+.BR \-fshort\-wchar ", " \-fshort\-enums ", " \-fpack\-struct ", " \-funsigned\-bitfields
+.TQ
+.BR \-fleading\-underscore ", " \-fsingle\-precision\-constant ", " \-fsyntax\-only
+.TQ
+.BR \-ftrapv ", " \-fsanitize= \fIlist\fR ", " \-finstrument\-functions
+.TQ
+.BR \-fprofile\-arcs ", " \-ftest\-coverage ", " \-fprofile\-generate ", " \-fprofile\-instr\-generate
+Refused.
+wchar_t is 4 bytes, an enumeration has the size of int, members keep their
+alignment (use
+.BR __attribute__((packed)) ),
+a plain int bit-field is signed, symbols have no leading underscore, floating
+constants have type double, and the code is not instrumented.
+.B \-fsyntax\-only
+is refused; use
+.B \-S \-o /dev/null
+to check one file.
+.TP
+.BR \-fpcc\-struct\-return ", " \-freg\-struct\-return
+Only
+.B \-fpcc\-struct\-return
+on i386 is accepted; the other targets return a structure as their ABI says.
+.TP
+.BI \-fexec\-charset= name
+.TQ
+.BI \-finput\-charset= name
+.TQ
+.BI \-fwide\-exec\-charset= name
+The source and execution character sets are UTF-8 (the name is compared without
+regard to case, UTF-8 or UTF8), and wide strings are UTF-32 of the byte order of
+the target (UTF-32, UTF32, UCS-4, UCS4, or UTF-32LE or UTF-32BE as the target is).
+Any other name is refused.
 .SS Accepted and ignored
 .TP
 .BI \-f name
@@ -1244,8 +1303,11 @@ Every word that begins with
 .B \-f
 or
 .B \-W
-and is not one of the options above (\fB\-Wp,\fR included) is accepted, and does nothing.
+and is not one of the options above (\fB\-Wp,\fR included) or of the options that change the meaning is accepted, and does nothing.
 A misspelled option of these kinds is therefore not reported.
+.B \-fcommon
+is accepted too: a tentative definition is always an ordinary definition, as with
+.BR \-fno\-common .
 .SH OPERANDS
 An operand that is not an option is an input file.
 Its language is chosen by
