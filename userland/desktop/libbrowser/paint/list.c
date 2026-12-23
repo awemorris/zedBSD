@@ -6752,6 +6752,7 @@ list_range(
 	struct list_range_colors accented;
 	struct dom_element *element;
 	struct layout_range range;
+	struct layout_range themed;
 	struct list_part track;
 	struct list_part thumb;
 	struct list_shape disc;
@@ -6780,9 +6781,23 @@ list_range(
 	}
 	layout_range_place(box, ratio, &range);
 
+	/*
+	 * The theme's track stays with the slider whatever the rules do to theirs: its fill runs from the slider's own start to
+	 * the thumb's place on the rules' track.
+	 */
+	themed = range;
+	themed.reversed = layout_range_reversed(box->style);
+	if (range.vertical) {
+		themed.thumb.y -= range.track.y;
+	} else {
+		themed.thumb.x -= range.track.x;
+	}
+
 	/* Its parts are placed from the corner of the slider's content box. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 	top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+	themed.thumb.x += left;
+	themed.thumb.y += top;
 	range.track.x += left;
 	range.track.y += top;
 	range.thumb.x += left;
@@ -6819,7 +6834,7 @@ list_range(
 
 	/* The theme's track. */
 	if (box->style->appearance != CSS_APPEARANCE_NONE)
-		list_range_theme(walk, box, width, height, &range, colors, state);
+		list_range_theme(walk, box, width, height, &themed, colors, state);
 
 	/* The track of the page's rules, around the thumb. */
 	drawn = 1;

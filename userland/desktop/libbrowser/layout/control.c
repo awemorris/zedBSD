@@ -78,7 +78,9 @@ static long control_number(const struct dom_element *element, const char *name, 
 static int control_line(struct text_system *text, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
 static void range_measure(const struct layout_box *box, layout_unit length, layout_unit breadth, double ratio, struct layout_range *range);
-static void range_offset(struct layout_box *thumb);
+static void range_offset(const struct layout_box *part, const struct css_style *containing, layout_unit basis_x, layout_unit basis_y, layout_unit *x, layout_unit *y);
+static layout_unit range_inset(const struct css_length *near, const struct css_length *far, layout_unit basis, int far_wins);
+static int range_inset_length(const struct css_length *inset, layout_unit basis, layout_unit *value);
 static int range_part_size(struct layout_box *part, int axis, layout_unit whole, layout_unit natural, int sized);
 static layout_unit range_across(const struct layout_box *part, int across, int margins);
 static void range_thumb_size(struct layout_box *thumb, int vertical, layout_unit content, layout_unit room);
@@ -419,6 +421,10 @@ range_measure(
 	layout_unit content;
 	layout_unit outer;
 	layout_unit thumb_near;
+	layout_unit basis_x;
+	layout_unit basis_y;
+	layout_unit move_x;
+	layout_unit move_y;
 	double share;
 	int sized;
 	int gone;
@@ -486,6 +492,15 @@ range_measure(
 		range_model(thumb, content);
 	}
 
+	/* A part of the track's thickness has a basis only when the track's style gives it one. */
+	sized = range_part_size(track, !range->vertical, breadth, 0, 1);
+	room = -1;
+	if (sized) {
+		room = track->height;
+		if (range->vertical)
+			room = track->width;
+	}
+
 	/* Its sizes: the theme's square, which has no edges, or a block's. */
 	if (range->has_thumb && range->native_thumb) {
 		side = layout_from_px((float)LAYOUT_RANGE_THUMB * box->style->zoom_eff);
@@ -494,15 +509,15 @@ range_measure(
 		thumb->width = side;
 		thumb->height = side;
 	} else if (range->has_thumb) {
-		/* A part of the track's thickness has a basis only when the track's style gives it one. */
-		sized = range_part_size(track, !range->vertical, breadth, 0, 1);
-		room = -1;
-		if (sized) {
-			room = track->height;
-			if (range->vertical)
-				room = track->width;
-		}
 		range_thumb_size(thumb, range->vertical, content, room);
+	}
+
+	/* The percentages of the thumb's offsets are of the track's content: along it always, across it with that basis. */
+	basis_x = content;
+	basis_y = room;
+	if (range->vertical) {
+		basis_x = room;
+		basis_y = content;
 	}
 
 	/* The thumb's margin box across, never below nothing. */
@@ -565,32 +580,123 @@ range_measure(
 	thumb->y = range->vertical ? along : across;
 
 	/* A relative position moves it from there. */
-	range_offset(thumb);
+	range_offset(thumb, flow, basis_x, basis_y, &move_x, &move_y);
+	thumb->x += move_x;
+	thumb->y += move_y;
+
+	/* One on the track moves the track and all it holds, of the slider's content box. */
+	basis_x = length;
+	basis_y = breadth;
+	if (range->vertical) {
+		basis_x = breadth;
+		basis_y = length;
+	}
+	range_offset(track, box->style, basis_x, basis_y, &move_x, &move_y);
+	track->x += move_x;
+	track->y += move_y;
+	thumb->x += move_x;
+	thumb->y += move_y;
+
+	/* The way the value is read on moves with the track. */
+	if (range->vertical) {
+		range->from += move_y;
+	} else {
+		range->from += move_x;
+	}
 }
 
-/* Moves a slider's thumb by the offsets a relative position gives it, in pixels. */
+/*
+ * Gives how far (in *x and *y) the offsets of a relative position move a slider's track or thumb.  containing is the
+ * style of its containing block, which says which of two opposite offsets wins; basis_x and basis_y are what their
+ * percentages are of (negative: not known, and such an offset does nothing).
+ */
 static void
 range_offset(
-	struct layout_box *thumb)
+	const struct layout_box *part,
+	const struct css_style *containing,
+	layout_unit basis_x,
+	layout_unit basis_y,
+	layout_unit *x,
+	layout_unit *y)
 {
 	const struct css_length *inset;
+	int far_wins;
 
 	/* Only a positioned one with a style moves. */
-	if (thumb->style == NULL || thumb->style->position != CSS_POSITION_RELATIVE)
+	*x = 0;
+	*y = 0;
+	if (part->style == NULL || part->style->position != CSS_POSITION_RELATIVE)
 		return;
-	inset = thumb->style->offset;
+	inset = part->style->offset;
 
-	/* The left offset wins over the right one, which pulls the other way. */
-	if (inset[CSS_LEFT].unit == CSS_UNIT_PX)
-		thumb->x += layout_from_px(inset[CSS_LEFT].value);
-	else if (inset[CSS_RIGHT].unit == CSS_UNIT_PX)
-		thumb->x -= layout_from_px(inset[CSS_RIGHT].value);
+	/* Across the page the left offset wins, unless the containing block's lines or blocks start at its right. */
+	far_wins = 0;
+	if (containing->writing_mode == CSS_WRITING_HORIZONTAL_TB && containing->direction == CSS_DIRECTION_RTL)
+		far_wins = 1;
+	if (containing->writing_mode == CSS_WRITING_VERTICAL_RL)
+		far_wins = 1;
+	*x = range_inset(&inset[CSS_LEFT], &inset[CSS_RIGHT], basis_x, far_wins);
 
-	/* The top offset wins over the bottom one likewise. */
-	if (inset[CSS_TOP].unit == CSS_UNIT_PX)
-		thumb->y += layout_from_px(inset[CSS_TOP].value);
-	else if (inset[CSS_BOTTOM].unit == CSS_UNIT_PX)
-		thumb->y -= layout_from_px(inset[CSS_BOTTOM].value);
+	/* Down the page the top one does, unless the containing block's lines run up it. */
+	far_wins = 0;
+	if (containing->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		far_wins = layout_range_reversed(containing);
+	*y = range_inset(&inset[CSS_TOP], &inset[CSS_BOTTOM], basis_y, far_wins);
+}
+
+/*
+ * Gives the move one pair of opposite offsets makes: the near one (left or top) toward the far side, the far one back.
+ * far_wins says which counts when both are given.
+ */
+static layout_unit
+range_inset(
+	const struct css_length *near,
+	const struct css_length *far,
+	layout_unit basis,
+	int far_wins)
+{
+	layout_unit toward;
+	layout_unit back;
+	int known_near;
+	int known_far;
+
+	/* What the two come to. */
+	known_near = range_inset_length(near, basis, &toward);
+	known_far = range_inset_length(far, basis, &back);
+
+	/* The far one counts alone, or over the near one when it wins. */
+	if (known_far && (far_wins || !known_near))
+		return -back;
+	if (known_near)
+		return toward;
+
+	/* Neither moves it. */
+	return 0;
+}
+
+/* Gives an offset's length in *value (0 when it gives none), and tells whether it gives one. */
+static int
+range_inset_length(
+	const struct css_length *inset,
+	layout_unit basis,
+	layout_unit *value)
+{
+	int relative;
+
+	/* Pixels, or a part of a known basis. */
+	*value = 0;
+	if (inset->unit == CSS_UNIT_PX) {
+		*value = range_limit(layout_from_px(inset->value));
+		return 1;
+	}
+	relative = css_length_relative(inset);
+	if (relative && basis >= 0) {
+		*value = range_limit(layout_length_percent(basis, inset));
+		return 1;
+	}
+
+	/* auto, or a part of what is not known. */
+	return 0;
 }
 
 /*
