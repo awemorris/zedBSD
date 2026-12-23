@@ -186,7 +186,8 @@ static void page_paint_patch_note(struct page_paint_patch *walk, const struct la
 static int page_paint_patch_one(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, struct page_paint_patch *walk);
 static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
 static int page_paint_patch_pseudos(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from, int patch, struct page_paint_patch *walk);
-static int page_paint_pseudo_look(struct page *page, struct layout_tree *tree, struct layout_box *child, const struct css_style *from, struct page_paint_patch *walk);
+static int page_paint_pseudo_look(struct page *page, struct layout_tree *tree, struct layout_box *child, const struct css_style *from, int moving, struct page_paint_patch *walk);
+static int page_paint_pseudo_wrapped(const struct layout_box *box, int pseudo, int depth);
 static int page_paint_pseudo_patch(struct layout_tree *tree, struct layout_box *child, struct page_paint_patch *walk);
 static int page_paint_pseudo_moving(const struct page *page, const struct dom_node *node);
 static size_t page_paint_marked(struct page *page, size_t *contents);
@@ -200,6 +201,7 @@ static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *b
 static struct layout_box *page_lines_of(const struct layout_box *box);
 static int page_paint_color_patchable(const struct layout_box *box, const struct layout_box *element_box, int depth);
 static void page_paint_patch_own_lines(struct layout_box *box);
+static void page_paint_patch_box_lines(struct layout_box *box);
 static const struct css_style *page_paint_contents_text(struct page *page, const struct layout_box *box);
 static const struct css_style *page_paint_contents_kept(struct page *page, const struct dom_node *node);
 static int page_paint_boxless(struct page *page, const struct dom_node *node);
@@ -6561,8 +6563,9 @@ page_paint_patch_walk(
 /*
  * Looks at (patch 0), or gives their new values (patch 1), the boxes of the ::before and ::after of an element's box whose
  * transitions and animations move nothing but their transform and what is only painted (css_motions_pseudo_moves); from is the element's kept
- * style.  The look computes each such pseudo-element's style again and keeps it for the patch.  Returns 0, EAGAIN when the
- * page must be laid out (a pseudo-element that moves something else, or whose box cannot take its new values), or ENOMEM.
+ * style.  When the element's color changes, so do those of its ::before and ::after that move nothing, which inherit it (a rule
+ * for one that makes no box has none).  The look computes each such pseudo-element's style again and keeps it for the patch.
+ * Returns 0, EAGAIN when the page must be laid out (a pseudo-element that moves something else, or whose box cannot take its new values), or ENOMEM.
  */
 static int
 page_paint_patch_pseudos(
@@ -6575,15 +6578,21 @@ page_paint_patch_pseudos(
 {
 	const struct dom_element *element;
 	struct layout_box *child;
+	int recolored;
+	int wrapped;
 	int pseudo;
 	int moves;
 	int error;
 
+	/* Whether they inherit another color (the box has not taken it yet, in the look and in the patch alike). */
+	recolored = 0;
+	if (box->style->color != from->color || box->style->paint_color != from->paint_color)
+		recolored = 1;
 	element = (const struct dom_element *)box->node;
 	for (pseudo = CSS_PSEUDO_ELEMENT_BEFORE; pseudo <= CSS_PSEUDO_ELEMENT_AFTER; pseudo++) {
-		/* A pseudo-element with nothing that runs leaves its box as it is. */
+		/* A pseudo-element with nothing that runs leaves its box as it is, but for the color it inherits. */
 		moves = css_motions_pseudo_moves(page->motions, element, pseudo);
-		if (moves == 0)
+		if (moves == 0 && (!recolored || (from->pseudo_elements & (1 << pseudo)) == 0))
 			continue;
 		if (moves < 0)
 			return EAGAIN;
@@ -6593,6 +6602,12 @@ page_paint_patch_pseudos(
 			if (child->pseudo == pseudo)
 				break;
 		}
+		if (child == NULL && moves == 0) {
+			/* The rules make no box of it, whatever the color. */
+			wrapped = page_paint_pseudo_wrapped(box, pseudo, 0);
+			if (!wrapped)
+				continue;
+		}
 		if (child == NULL)
 			return EAGAIN;
 
@@ -6600,7 +6615,7 @@ page_paint_patch_pseudos(
 		if (patch)
 			error = page_paint_pseudo_patch(tree, child, walk);
 		else
-			error = page_paint_pseudo_look(page, tree, child, from, walk);
+			error = page_paint_pseudo_look(page, tree, child, from, moves, walk);
 		if (error != 0)
 			return error;
 	}
@@ -6609,9 +6624,37 @@ page_paint_patch_pseudos(
 	return 0;
 }
 
+/* Tells whether a pseudo-element's box is in an anonymous block of its element's box (one too deep to look in is taken to have it). */
+static int
+page_paint_pseudo_wrapped(
+	const struct layout_box *box,
+	int pseudo,
+	int depth)
+{
+	const struct layout_box *child;
+	int wrapped;
+
+	/* The box's children, and what the anonymous blocks among them hold. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->pseudo == pseudo)
+			return 1;
+		if (child->kind != LAYOUT_ANONYMOUS_BLOCK || child->node != NULL)
+			continue;
+		if (depth >= LAYOUT_DEPTH_MAX)
+			return 1;
+		wrapped = page_paint_pseudo_wrapped(child, pseudo, depth + 1);
+		if (wrapped)
+			return 1;
+	}
+
+	/* No box of it is there. */
+	return 0;
+}
+
 /*
- * Computes the style of a moving pseudo-element again from its element's kept style (from) and tells whether its box in the tree
- * that stands can take it: it still makes a box, its computation moved nothing else, it paints with the same color and custom
+ * Computes the style of a pseudo-element that moves (moving), or that inherits another color, again from its element's kept style
+ * (from) and tells whether its box in the tree that stands can take it: it still makes a box, its computation moved nothing else,
+ * its lines can take its color (page_paint_color_patchable) and nothing the layout reads is made of it, it has the same custom
  * properties, the layout reads the same of what is painted (css_style_paint_fits), and the box can take its opacity and transform
  * (layout_box_paint_patchable).  The style is kept for the patch.
  * Returns 0, EAGAIN, or ENOMEM.
@@ -6622,6 +6665,7 @@ page_paint_pseudo_look(
 	struct layout_tree *tree,
 	struct layout_box *child,
 	const struct css_style *from,
+	int moving,
 	struct page_paint_patch *walk)
 {
 	struct page_pseudo_style kept;
@@ -6653,16 +6697,21 @@ page_paint_pseudo_look(
 
 	/* A computation that started or ended something else is one a layout takes. */
 	moves = css_motions_pseudo_moves(page->motions, element, child->pseudo);
-	if (moves != 1)
+	if (moves != 1 && moves != moving)
 		return EAGAIN;
 
-	/* The box is still made, and its text is painted as it was. */
+	/* The box is still made. */
 	if (style->content_kind == CSS_CONTENT_NONE || style->display == CSS_DISPLAY_NONE)
 		return EAGAIN;
 	if (style->custom != child->style->custom || style->visibility != child->style->visibility)
 		return EAGAIN;
-	if (style->color != child->style->color || style->paint_color != child->style->paint_color)
-		return EAGAIN;
+
+	/* Another color: the lines take it, and no filter nor shape, which the box does not take, is made of it. */
+	if (style->color != child->style->color || style->paint_color != child->style->paint_color) {
+		patchable = page_paint_color_patchable(child, child, 0);
+		if (!patchable || style->current_filters != 0U || style->current_backdrops != 0U || style->shape_outside != NULL)
+			return EAGAIN;
+	}
 
 	/* The box can take the new values of what is painted, and the new opacity and transform. */
 	fits = css_style_paint_fits(child->style, style);
@@ -6701,6 +6750,7 @@ page_paint_pseudo_patch(
 	layout_unit dx;
 	layout_unit dy;
 	int stack_kept;
+	int recolored;
 	int differs;
 	int alike;
 	int turned;
@@ -6726,7 +6776,7 @@ page_paint_pseudo_patch(
 	if (error != 0)
 		return error;
 
-	/* The box itself. */
+	/* The box itself, and what of its lines has its color. */
 	x = child->x;
 	y = child->y;
 	width = child->width;
@@ -6734,9 +6784,12 @@ page_paint_pseudo_patch(
 	dx = child->transform_dx;
 	dy = child->transform_dy;
 	stack_kept = tree->stack_kept;
+	recolored = child->style->paint_color != style->paint_color;
 	error = layout_box_patch_paint(tree, child, style);
 	if (error != 0)
 		return error;
+	if (recolored)
+		page_paint_patch_box_lines(child);
 
 	/* Whether only its transform changed, the box standing where it was. */
 	turned = 0;
@@ -6918,13 +6971,13 @@ page_paint_patch_box(
 			return error;
 	}
 
-	/* The box itself, and the marker and the ellipses of its lines, which have its color. */
+	/* The box itself, and the marker and the ellipses of its lines and an inline box's own fragments (its edges), which have its color. */
 	recolored = box->style->paint_color != from->paint_color;
 	error = layout_box_patch_paint(tree, box, from);
 	if (error != 0)
 		return error;
 	if (recolored)
-		page_paint_patch_own_lines(box);
+		page_paint_patch_box_lines(box);
 
 	/*
 	 * An inline svg's picture, drawn again of the styles and the markup of what is inside it (the table draws it again in
@@ -7066,7 +7119,8 @@ page_paint_patch_texts(
 				return error;
 			continue;
 		}
-		if (child->kind != LAYOUT_TEXT || child->pseudo != 0)
+		/* The letter a ::first-letter took has that one's style, not the element's. */
+		if (child->kind != LAYOUT_TEXT || child->pseudo != 0 || child->first_letter)
 			continue;
 		if (element_box->pseudo == 0 && (child->node == NULL || child->node->parent != element_box->node))
 			continue;
@@ -7160,6 +7214,16 @@ page_paint_patch_own_lines(
 				line->fragments[at].color = box->style->paint_color;
 		}
 	}
+}
+
+/* Gives what an element's or a pseudo-element's box has in lines the color the box paints with now: its own lines', and an inline box's own fragments (its edges). */
+static void
+page_paint_patch_box_lines(
+	struct layout_box *box)
+{
+	page_paint_patch_own_lines(box);
+	if (box->kind == LAYOUT_INLINE)
+		page_paint_patch_fragments(box, box->style->paint_color);
 }
 
 /*
