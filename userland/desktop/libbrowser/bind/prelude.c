@@ -145,6 +145,7 @@ static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const 
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_has_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_caret_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_position_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -233,6 +234,9 @@ static int prelude_register_property(struct vm_realm *realm, vm_value this_value
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_drop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_replace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
@@ -7782,6 +7786,132 @@ prelude_fonts_load(
 	return 0;
 }
 
+/*
+ * fontsDeclare(document, cssText, quiet): declares for the document the web
+ * face of one @font-face rule a script made (quiet: no page text names it).
+ * The number that drops it again, or 0 when the text names no face to fetch.
+ */
+static int
+prelude_fonts_declare(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct vm_string *string;
+	struct wb_units units;
+	uint32_t id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = vm_value_number(0.0);
+
+	/* A document, and a host that keeps its faces. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_declare == NULL)
+		return 0;
+
+	/* The rule's text. */
+	status = bind_to_string(realm, js_argument(args, count, 1), &string);
+	if (status != 0)
+		return status;
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+
+	/* The face, declared for the document. */
+	id = 0U;
+	if (status == 0)
+		status = window->host.fonts_declare(window->host.context, (struct dom_document *)node, units.data, units.length, js_argument(args, count, 2) == VM_VALUE_TRUE, &id);
+	wb_units_release(&units);
+
+	/* A text that names no face to fetch is told by the number 0. */
+	if (status == EINVAL)
+		return 0;
+	if (status != 0)
+		return status;
+	*result = vm_value_number((double)id);
+
+	/* Succeeded: the face's number. */
+	return 0;
+}
+
+/* fontsState(document, id): where the face of the document a script declared with a number is (enum bind_fonts_state). */
+static int
+prelude_fonts_state(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	double id;
+	int state;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = vm_value_number((double)BIND_FONTS_UNASKED);
+
+	/* A document, and a host that keeps its faces. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_state == NULL)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 1), &id);
+	if (status != 0)
+		return status;
+
+	/* Only a number a face can have. */
+	if (id >= 1.0 && id <= 4294967295.0) {
+		state = window->host.fonts_state(window->host.context, (struct dom_document *)node, (uint32_t)id);
+		*result = vm_value_number((double)state);
+	}
+
+	/* Succeeded: where the face is. */
+	return 0;
+}
+
+/* fontsDrop(document, id): takes away the face of the document a script declared with a number. */
+static int
+prelude_fonts_drop(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	double id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* A document, and a host that keeps its faces. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_drop == NULL)
+		return 0;
+
+	/* The number, taken away. */
+	status = vm_to_number(realm, js_argument(args, count, 1), &id);
+	if (status != 0)
+		return status;
+
+	/* Only a number a face can have. */
+	if (id >= 1.0 && id <= 4294967295.0)
+		window->host.fonts_drop(window->host.context, (struct dom_document *)node, (uint32_t)id);
+
+	/* Succeeded: the face is gone. */
+	return 0;
+}
+
 /* ruleInfo(sheet, index): the rule of a sheet as "id type source", or undefined. */
 static int
 prelude_rule_info(
@@ -8180,6 +8310,41 @@ prelude_focus(
 		return status;
 
 	/* Succeeded: the page has done what was asked. */
+	return 0;
+}
+
+/*
+ * hasFocus(document): whether a document, or one of a frame in it, has the
+ * focus of the program's window (what a clipboard write asks too); a document
+ * no window shows has not.
+ */
+static int
+prelude_has_focus(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *home;
+	struct dom_node *node;
+	int focused;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The window that shows the document now. */
+	*result = VM_VALUE_FALSE;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT)
+		return 0;
+	home = node->document->view;
+	if (home == NULL || home->detached || home->document != node->document || home->host.clipboard == NULL)
+		return 0;
+
+	/* Succeeded: the page knows where the focus is. */
+	focused = home->host.clipboard->focused(home->host.context, home);
+	*result = vm_value_boolean(focused);
 	return 0;
 }
 
@@ -10139,6 +10304,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "focused", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "hasFocus", 1, prelude_has_focus, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "hasFocus", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "caretRect", 2, prelude_caret_rect, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "caretRect", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -10238,6 +10407,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "fontsLoad", 4, prelude_fonts_load, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "fontsLoad", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsDeclare", 3, prelude_fonts_declare, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsDeclare", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsDrop", 2, prelude_fonts_drop, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsDrop", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsState", 2, prelude_fonts_state, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsState", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ruleInfo", 2, prelude_rule_info, NULL, &function);
 	if (status == 0)

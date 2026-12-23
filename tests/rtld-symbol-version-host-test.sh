@@ -337,7 +337,8 @@ for LD in $LDS; do
 		asked "foo and foo@V1, dlvsym V1" 55 foo@V1 mixed.so
 		asked "foo and foo@V1, dlvsym V2" none foo@V2 mixed.so
 		asked "no versions, dlsym" 1 foo plain.so
-		asked "no versions, dlvsym V1" none foo@V1 plain.so
+		asked "no versions, dlvsym V1" 1 foo@V1 plain.so
+		asked "a foo without a version among versions, dlvsym V1" none foo@V1 pre_v9.so
 
 		# References that the linker kept inside the library.
 		bind "-Bsymbolic" local 1 foo program_own - symbolic.so

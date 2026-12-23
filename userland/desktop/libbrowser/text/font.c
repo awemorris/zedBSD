@@ -204,6 +204,7 @@ static void font_typo_metrics(const struct text_face *face, struct truetype_desi
 static int font_weight_distance(const struct text_composite *composite, int weight);
 static void font_want(struct text_system *system, int entry);
 static int font_open_member(struct text_system *system, int entry, struct text_bytes *bytes);
+static int font_same_face(const struct text_system *system, const struct text_bytes *bytes, const struct text_adjust *adjust);
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
 static int font_family_is(const struct text_system *system, const void *key, const void *family);
 static const struct text_composite *font_family_composite(struct text_system *system, uint32_t scope, const void *family, int weight, int italic);
@@ -539,6 +540,8 @@ text_declare_face(
 	member->range_count = range_count;
 	member->state = TEXT_DECLARED_UNLOADED;
 	member->face = -1;
+	member->script = 0;
+	member->used = 0;
 	member->hidden = 0;
 	member->drawn_hidden = 0;
 	member->adjust = font_unadjusted;
@@ -573,6 +576,38 @@ text_adjust_face(
 }
 
 /*
+ * Says a declared face is one a script made.  Script faces open at most
+ * TEXT_SCRIPT_WEB_FACES web faces of their own, so that the style sheets'
+ * faces keep the rest.
+ */
+void
+text_script_face(
+	struct text_system *system,
+	int entry)
+{
+	/* Only a declared face. */
+	if (entry >= 0 && entry < system->family_count)
+		system->families[entry].script = 1;
+}
+
+/*
+ * Tells whether a text was looked up in an open declared face.  A face may
+ * open before any text asks for it (on the bytes another face has).
+ */
+int
+text_face_used(
+	const struct text_system *system,
+	int entry)
+{
+	/* A number that is no declared face was never looked up. */
+	if (entry < 0 || entry >= system->family_count)
+		return 0;
+
+	/* Succeeded: whether a text met it. */
+	return system->families[entry].used;
+}
+
+/*
  * Tells the system that faces were declared: a character may now be drawn
  * from a new member instead of what it was, so every cached glyph goes.
  * One call after a run of text_declare_face does what each of them would.
@@ -590,8 +625,10 @@ text_faces_declared(
 
 /*
  * Opens a declared face on a font file's bytes, which the caller holds (the
- * face takes a hold of its own).  Returns ENOSPC (and the face fails) when
- * the system holds as many open web faces as it can, EINVAL for a face that
+ * face takes a hold of its own).  A face on the same bytes with the same
+ * measures as an open web face is that web face.  Returns ENOSPC (and the
+ * face fails) when the system holds as many open web faces as it can (or
+ * script faces as many as they may), EINVAL for a face that
  * is open or failed, or the error of a file that does not open (the face
  * stays as it was, for the page to try another file).
  */
@@ -669,31 +706,60 @@ font_open_member(
 	if (member->state == TEXT_DECLARED_LOADED || member->state == TEXT_DECLARED_FAILED)
 		return EINVAL;
 
-	/* The next web face's slot. */
-	if (system->web_count >= TEXT_WEB_FACES)
-		return ENOSPC;
-	index = TEXT_FACE_WEB + system->web_count;
-	face = &system->faces[index];
+	/* The web face already open on these bytes with these measures, or a new one. */
+	index = font_same_face(system, bytes, &member->adjust);
+	if (index < 0) {
+		/* The next web face's slot (script faces take only their share of them). */
+		if (system->web_count >= TEXT_WEB_FACES)
+			return ENOSPC;
+		if (member->script && system->script_web_count >= TEXT_SCRIPT_WEB_FACES)
+			return ENOSPC;
+		index = TEXT_FACE_WEB + system->web_count;
+		face = &system->faces[index];
 
-	/* The face opens on the bytes, which it holds. */
-	error = truetype_open(bytes->data.data, bytes->data.length, 0, &face->face);
-	if (error != 0)
-		return error;
-	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
-	face->bytes = bytes;
-	face->adjust = member->adjust;
+		/* The face opens on the bytes, which it holds until the system closes (the faces that share it take no hold). */
+		error = truetype_open(bytes->data.data, bytes->data.length, 0, &face->face);
+		if (error != 0)
+			return error;
+		portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
+		face->bytes = bytes;
+		face->adjust = member->adjust;
+		portable_atomic_store(&face->open, 1, PORTABLE_RELEASE);
+		system->web_count++;
+		if (member->script)
+			system->script_web_count++;
+	}
 
-	/* The face is open, and a character may now be drawn from it. */
-	portable_atomic_store(&face->open, 1, PORTABLE_RELEASE);
+	/* The declared face is open, and a character may now be drawn from it. */
 	if (member->state == TEXT_DECLARED_WANTED)
 		system->wanted--;
 	if (member->state == TEXT_DECLARED_UNLOADED)
 		system->unloaded--;
 	member->state = TEXT_DECLARED_LOADED;
 	member->face = index;
-	system->web_count++;
 	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
 	return 0;
+}
+
+/* The open web face on these bytes with these measures, or -1. */
+static int
+font_same_face(
+	const struct text_system *system,
+	const struct text_bytes *bytes,
+	const struct text_adjust *adjust)
+{
+	const struct text_face *face;
+	int index;
+
+	/* Each web face opened so far. */
+	for (index = TEXT_FACE_WEB; index < TEXT_FACE_WEB + system->web_count; index++) {
+		face = &system->faces[index];
+		if (face->bytes == bytes && memcmp(&face->adjust, adjust, sizeof(*adjust)) == 0)
+			return index;
+	}
+
+	/* None. */
+	return -1;
 }
 
 /*
@@ -1016,8 +1082,10 @@ font_first_available(
 		/* It gives the font's face once it is open; until then it is wanted. */
 		if (member->state != TEXT_DECLARED_LOADED)
 			font_want(system, (int)(member - system->families));
-		if (member->state == TEXT_DECLARED_LOADED)
+		if (member->state == TEXT_DECLARED_LOADED) {
 			font->face = member->face;
+			member->used = 1;
+		}
 		return 1;
 	}
 
@@ -2493,6 +2561,7 @@ font_composite_find(
 		}
 
 		/* An open member that has the glyph draws it. */
+		member->used = 1;
 		index = truetype_glyph_index(system->faces[member->face].face, code_point);
 		if (index == 0 && code_point == 0xa0U)
 			index = truetype_glyph_index(system->faces[member->face].face, 0x20U);

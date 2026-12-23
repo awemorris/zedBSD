@@ -99,6 +99,7 @@ static struct dom_node *input_key_target(struct page *page);
 static int input_scrolls_around(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static struct dom_document *input_focus_document(struct page *page);
+static int input_focus_window(struct page *page, struct dom_document *document);
 static int input_shown(struct page *page, const struct dom_node *node);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
 static int input_set_focus_in(struct page *page, struct dom_document *document, struct dom_element *element, int visible);
@@ -429,6 +430,7 @@ page_key_event(
 {
 	struct dom_node *target;
 	struct dom_element *focused;
+	struct dom_element *editing;
 	struct bind_key told;
 	int error;
 
@@ -444,11 +446,17 @@ page_key_event(
 	    input_summary_of(target) == NULL)
 		return 0;
 
-	/* Whether the key comes while an input method composes in the focused control. */
+	/* Whether the key comes while an input method composes in the focused control or an editing host. */
 	told = *key;
 	focused = input_focused(page);
 	if (focused != NULL && focused->control != NULL)
 		told.composing = focused->control->composing;
+	if (page->editing.composing) {
+		/* Only while the host composed in is still the one that takes the text. */
+		editing = page_editing_host(page);
+		if (editing == page->editing.host)
+			told.composing = 1;
+	}
 
 	/* The event, in the window of the target's document. */
 	error = bind_fire_key_event(page_input_window(page, target), target, type, &told, canceled);
@@ -1314,15 +1322,15 @@ page_focus_fixup(
 			return error;
 	}
 
-	/* Nothing focused stays so. */
-	element = input_focused(page);
-	if (element == NULL)
-		return 0;
-
-	/* A composition in it that cannot go on ends, which may move the focus. */
+	/*
+	 * A composition that cannot go on ends, which may move the focus; one
+	 * in a body's editing host is there with nothing focused too.
+	 */
 	error = page_compose_settle(page);
 	if (error != 0)
 		return error;
+
+	/* Nothing focused stays so. */
 	element = input_focused(page);
 	if (element == NULL)
 		return 0;
@@ -1400,6 +1408,34 @@ page_focused_document(
 	struct page *page)
 {
 	return input_focus_document(page);
+}
+
+/* Finds a document's body element: the body child of its root element (NULL when it has none). */
+struct dom_element *
+page_document_body(
+	const struct dom_document *document)
+{
+	struct dom_node *root;
+	struct dom_node *child;
+	int is_body;
+
+	/* The root element. */
+	for (root = document->node.first_child; root != NULL; root = root->next) {
+		if (root->type == DOM_ELEMENT)
+			break;
+	}
+	if (root == NULL)
+		return NULL;
+
+	/* Its body child. */
+	for (child = root->first_child; child != NULL; child = child->next) {
+		is_body = dom_element_is(child, DOM_NS_HTML, DOM_TAG_BODY);
+		if (is_body)
+			return (struct dom_element *)child;
+	}
+
+	/* No body. */
+	return NULL;
 }
 
 /* The origin of a document of the page: its window's, or the page's own before it has one. */
@@ -1486,6 +1522,10 @@ page_focus_host(
 	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
+
+	/* A window's focus(): its document, drawn or not. */
+	if (how == BIND_FOCUS_WINDOW)
+		return input_focus_window(page, element->node.document);
 
 	/*
 	 * A dialog or a popover that was just shown: the element of it that
@@ -3159,35 +3199,28 @@ input_key_target(
 {
 	struct dom_document *document;
 	struct dom_element *focused;
+	struct dom_element *body;
 	struct dom_node *root;
-	struct dom_node *child;
-	int is_body;
 
 	/* The focused element. */
 	focused = input_focused(page);
 	if (focused != NULL)
 		return &focused->node;
 
-	/* The root element of the document that has the focus. */
+	/* The body of the document that has the focus. */
 	document = input_focus_document(page);
+	body = page_document_body(document);
+	if (body != NULL)
+		return &body->node;
+
+	/* A document without a body: the root element. */
 	for (root = document->node.first_child; root != NULL; root = root->next) {
 		if (root->type == DOM_ELEMENT)
-			break;
+			return root;
 	}
 
 	/* A document without one has nothing to take the keys. */
-	if (root == NULL)
-		return NULL;
-
-	/* Its body, when it has one. */
-	for (child = root->first_child; child != NULL; child = child->next) {
-		is_body = dom_element_is(child, DOM_NS_HTML, DOM_TAG_BODY);
-		if (is_body)
-			return child;
-	}
-
-	/* A document without a body: the root element. */
-	return root;
+	return NULL;
 }
 
 /*
@@ -3254,6 +3287,36 @@ input_focus_document(
 	page->focus_document = NULL;
 	page->focus_generation++;
 	return page->document;
+}
+
+/*
+ * Does what a window's focus() asks: the window's document, which the page
+ * shows, has the focus, and the element focused in it already keeps it.
+ */
+static int
+input_focus_window(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct dom_element *focused;
+	int error;
+
+	/* A frame of another agent takes the focus from the other frames first (nothing when it has it). */
+	if (page->focus_claim != NULL)
+		page->focus_claim(page->focus_claim_context);
+
+	/* The document that has the focus keeps it, unless it is in the frame of another agent one of its iframes shows. */
+	focused = input_focused(page);
+	if (input_focus_document(page) == document && !input_shows_remote(focused))
+		return 0;
+
+	/* The document gets it, with no element of it. */
+	error = input_set_focus_in(page, document, NULL, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the keys go to the document. */
+	return 0;
 }
 
 /*

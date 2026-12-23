@@ -1483,15 +1483,16 @@ int browser_view_scroll_release(struct browser_view *view, uint32_t gesture, flo
 
 /*
  * An input method: whether the focused element takes its text (1 for a
- * text field or a textarea; BROWSER_TEXT_TARGET_SECRET for a password
- * field, which takes committed text but shows no composing), with the
- * caret's rectangle in the view's pixels (x, y, width, height) for
- * the program's text input; the text it is composing, shown at the
- * caret underlined without changing the value (empty when it goes;
- * begin and end are its cursor's byte offsets, -1 when hidden); and
- * the text it commits, after delete_before and delete_after bytes of
- * UTF-8 around the caret are deleted, which fires input.  Each
- * reports 0, or an errno value when the page's scripts failed.
+ * text field, a textarea or an editing host (contenteditable);
+ * BROWSER_TEXT_TARGET_SECRET for a password field, which takes committed
+ * text but shows no composing), with the caret's rectangle in the view's
+ * pixels (x, y, width, height) for the program's text input; the text it
+ * is composing, shown at a control's caret underlined without changing
+ * the value (an editing host only hears of it in events), gone when
+ * empty, with begin and end its cursor's byte offsets (-1 when hidden);
+ * and the text it commits, after delete_before and delete_after bytes of
+ * UTF-8 around the caret are deleted, which fires input.  Each reports 0,
+ * or an errno value when the page's scripts failed.
  */
 #define BROWSER_TEXT_TARGET_SECRET	2
 int browser_view_text_target(struct browser_view *view, float caret[4]);

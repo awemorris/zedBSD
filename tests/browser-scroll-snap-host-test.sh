@@ -25,7 +25,9 @@ trap cleanup EXIT
 
 # A column of videos: a scroller 600 px high whose cards are 560 px and 16 px
 # apart (a step of 576), each a position that may not be passed.  ?from=N
-# starts there, ?append adds three cards, ?events counts the scroll events.
+# starts there, ?append adds three cards, ?events counts the scroll events,
+# ?back=N puts the scroller back where it started in the frame after a scroll
+# event, for 100 ms from the event number N on.
 # A q key writes where the scroller is.
 cat > "$work/pages/feed.html" <<'PAGE'
 <!DOCTYPE html><meta charset="utf-8"><style>
@@ -55,6 +57,16 @@ if (query.has('append')) {
 if (query.has('from'))
 	feed.scrollTo(0, +query.get('from'));
 document.getElementById('c0').focus({preventScroll: true});
+if (query.has('back')) {
+	var turns = 0, until = 0, start = feed.scrollTop;
+	feed.addEventListener('scroll', function () {
+		turns++;
+		if (turns === +query.get('back'))
+			until = performance.now() + 100;
+		if (performance.now() < until)
+			requestAnimationFrame(function () { feed.scrollTop = start; });
+	});
+}
 var seen = [], places = {};
 if (query.has('events')) {
 	feed.addEventListener('scroll', function () {
@@ -535,6 +547,16 @@ run wheel-twice feed.html --wheel=200,300,100 --wheel=200,300,100 --key=q
 expect wheel-twice "AT 1152"
 run wheel-back "feed.html?from=576" --wheel=200,300,-100 --key=q
 expect wheel-back "AT 0"
+
+# A page that puts the scroller back in answer to the scroll (before it settles, or while it does) does not undo the turn.
+run wheel-put-back "feed.html?back=1" --wheel=200,300,150 --key=q
+expect wheel-put-back "AT 576"
+run wheel-put-back-small "feed.html?back=1" --wheel=200,300,40 --key=q
+expect wheel-put-back-small "AT 0"
+run wheel-put-back-late "feed.html?back=2" --wheel=200,300,150 --key=q
+expect wheel-put-back-late "AT 576"
+run wheel-put-back-threads "feed.html?back=1" --threads --wheel=200,300,150 --key=q
+expect wheel-put-back-threads "AT 576"
 
 # A notch of the wheel is as far at any scale of the screen, and goes on to the next card at a large one too.
 run wheel-scale feed.html --device-scale=3 --wheel=200,300,100 --key=q

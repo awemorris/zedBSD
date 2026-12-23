@@ -32,6 +32,9 @@
  *   frame at= layer= way=             a picture of a video was handed on: to its layer (way=layer) or to the window's
  *                                      drawing (way=window), of every video that plays (view/presenter.c)
  *   idle from= to=                     the script thread waited, with nothing to do
+ *   work at= took= kind= in= boxes= js= by= native=
+ *                                      a layout, or another work of a millisecond or more, ran for the page, and which
+ *                                      script asked for it when one did (page/page.c)
  *   look at= looks= cost=              how many looks at the page's elements there were and how long all took, every now and then
  *
  * The inside of the elements the environment leaves out (BROWSER_WATCH_OUT)

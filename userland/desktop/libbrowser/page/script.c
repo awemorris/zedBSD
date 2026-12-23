@@ -2028,6 +2028,9 @@ page_start_scripts(
 	host.view_transition_duration = page_view_transition_duration;
 	host.view_transition_style = page_view_transition_style;
 	host.fonts_load = page_fonts_load;
+	host.fonts_declare = page_fonts_declare;
+	host.fonts_drop = page_fonts_drop;
+	host.fonts_state = page_fonts_state;
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
 	host.animation_catch_up = page_animation_catch_up;

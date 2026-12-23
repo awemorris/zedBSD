@@ -664,6 +664,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_HIDDEN	3
 #define BIND_FOCUS_DIALOG	4
 #define BIND_FOCUS_POPOVER	5
+/* Or a window's focus(): its document has the focus, of which the element is only the root. */
+#define BIND_FOCUS_WINDOW	6
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -949,6 +951,14 @@ struct bind_host {
 	/* Tells where the web faces of a document that a font names for a text's code points are (enum bind_fonts_state), fetching those not asked for when start.  0 or ENOMEM. */
 	int (*fonts_load)(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 	/*
+	 * Declares for a document the web face of one @font-face rule a script made (css text), with a number that drops it
+	 * again (quiet: no page text names it).  0, EINVAL when the text names no face to fetch, or ENOMEM.  fonts_drop
+	 * takes that face away again, and fonts_state tells where it is (enum bind_fonts_state).
+	 */
+	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
+	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id);
+	/*
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
 	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
 	 * document the focus is in), or NULL (the body stands for it).  The element is not retargeted: one in a shadow
@@ -956,8 +966,9 @@ struct bind_host {
 	 * focus does what an element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring
 	 * shows) or its blur() (BIND_FOCUS_BLUR: the focus leaves the element if it has it), or moves it into a
 	 * dialog or a popover that was just shown (BIND_FOCUS_DIALOG, _POPOVER: to the element of it that takes it,
-	 * which settles the document's autofocus).  Nothing happens for an element that cannot be focused; the
-	 * events run before focus returns.
+	 * which settles the document's autofocus), or into the element's document as its window's focus() does
+	 * (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be focused; the events run before focus
+	 * returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);

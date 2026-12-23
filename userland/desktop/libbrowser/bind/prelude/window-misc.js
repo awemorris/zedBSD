@@ -418,7 +418,12 @@
   })();
   if (!g.open) def(g, 'open', function open() { return null; });
   if (!g.close) def(g, 'close', function close() {});
-  if (!g.focus) { def(g, 'focus', function focus() {}); def(g, 'blur', function blur() {}); }
+  if (!g.focus) {
+    // focus() gives the keys to the window's document, which its root element stands for (6: BIND_FOCUS_WINDOW); blur() does nothing, as in Chromium.
+    var DOCUMENT_ROOT = g.Document ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'documentElement').get) : null;
+    def(g, 'focus', function focus() { native.focus(DOCUMENT_ROOT((this === undefined || this === null ? g : this).document), 6); });
+    def(g, 'blur', function blur() {});
+  }
   // Node.baseURI: the document's base URL, which the host finds (the first HTML <base href> resolved against its URL, or the URL).
   if (g.Node && !('baseURI' in g.Node.prototype)) {
     OBJECT_DEFINE_PROPERTY(g.Node.prototype, 'baseURI', {
