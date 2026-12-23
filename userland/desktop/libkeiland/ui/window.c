@@ -564,7 +564,8 @@ kl_window_dispatch_fds(
 	int timeout_ms,
 	int *ready)
 {
-	struct pollfd descriptors[1U + KL_WINDOW_FDS_MAX];
+	struct pollfd descriptors[1U + KL_WINDOW_FDS_MAX + KEIUI_PASTES + KEIUI_SENDINGS];
+	unsigned carried;
 	unsigned index;
 	unsigned used;
 	int status;
@@ -615,8 +616,12 @@ kl_window_dispatch_fds(
 		used++;
 	}
 
+	/* The pipes of the pastes read and of the texts sent (clipboard.c), and no longer than their times. */
+	carried = keiui_clipboard_fds(window, &descriptors[used], KEIUI_PASTES + KEIUI_SENDINGS);
+	timeout_ms = keiui_clipboard_wait(window, timeout_ms);
+
 	/* Waits for any of them. */
-	status = poll(descriptors, (nfds_t)used, timeout_ms);
+	status = poll(descriptors, (nfds_t)used + (nfds_t)carried, timeout_ms);
 
 	/* Reads the compositor's events, or gives the reservation back. */
 	if (status > 0 && (descriptors[0].revents & POLLIN) != 0) {
@@ -644,6 +649,9 @@ kl_window_dispatch_fds(
 	status = wl_display_dispatch_pending(window->display);
 	if (status < 0)
 		return -1;
+
+	/* The pastes and the texts sent move on; a paste that ended queues its input. */
+	keiui_clipboard_step(window, &descriptors[used], carried);
 
 	/* Succeeded: the events so far have run. */
 	return 0;
@@ -710,6 +718,43 @@ kl_window_post(
 
 	/* Succeeded: posted. */
 	return 0;
+}
+
+/*
+ * Takes the KL_WINDOW_PASTE input of a paste out of the queue that holds it
+ * (the application's for a window of an application); the others keep
+ * their order.
+ */
+void
+keiui_window_forget_paste(
+	struct kl_window *window,
+	int32_t number)
+{
+	unsigned kept;
+	unsigned index;
+	unsigned from;
+	unsigned to;
+
+	/* A window of an application: the application's queue. */
+	if (window->app != NULL) {
+		keiui_app_forget_paste(window->app, window, number);
+		return;
+	}
+
+	/* The window's queue again without the paste's input. */
+	kept = 0;
+	for (index = 0; index < window->event_count; index++) {
+		from = (window->event_first + index) % KEIUI_WINDOW_EVENTS;
+		if (window->events[from].kind == KL_WINDOW_PASTE && window->events[from].id == number)
+			continue;
+		to = (window->event_first + kept) % KEIUI_WINDOW_EVENTS;
+		if (to != from)
+			window->events[to] = window->events[from];
+		kept++;
+	}
+
+	/* The queue is as long as what was kept. */
+	window->event_count = kept;
 }
 
 /*
