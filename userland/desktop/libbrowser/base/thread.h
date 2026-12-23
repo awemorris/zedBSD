@@ -63,6 +63,15 @@ struct wb_static_mutex {
 /* A wb_static_mutex not made yet. */
 #define WB_STATIC_MUTEX_INIT	{ WB_ONCE_INIT, { NULL }, 0 }
 
+/*
+ * The stack of a thread that runs or prepares a page's scripts, for the
+ * recursion of the interpreter and of the passes over a script's tree
+ * (smaller where the address space is).  All of them take the same, so that
+ * a script one of them can take is not too deep for another.
+ */
+#define WB_SCRIPT_STACK_64	(8U * 1024U * 1024U)
+#define WB_SCRIPT_STACK_32	(2U * 1024U * 1024U)
+
 int wb_threads_ready(void);
 int wb_thread_start(const char *name, size_t stack_size, void (*run)(void *argument), void *argument, struct wb_thread *thread);
 void wb_thread_join(struct wb_thread *thread);

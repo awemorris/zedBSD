@@ -24,10 +24,6 @@
 /* The threads that run jobs: a script's parse may take one for a long time, and the sheets that come meanwhile go to the other. */
 #define JOB_THREADS	2U
 
-/* The stack of a parse thread, as deep as the script thread's, for a job walks a script's tree as that thread does (smaller where the address space is). */
-#define JOB_STACK_64	(8U * 1024U * 1024U)
-#define JOB_STACK_32	(2U * 1024U * 1024U)
-
 /* Where a job is: waiting for a thread, running, or done. */
 enum job_stage {
 	JOB_QUEUED,
@@ -99,10 +95,10 @@ job_start_threads(void)
 	unsigned index;
 	int error;
 
-	/* The stack of each. */
-	stack = JOB_STACK_64;
+	/* The stack of each: a job walks a script's tree as deep as the script thread does. */
+	stack = WB_SCRIPT_STACK_64;
 	if (sizeof(void *) < 8U)
-		stack = JOB_STACK_32;
+		stack = WB_SCRIPT_STACK_32;
 
 	/* The first, without which nothing can be queued. */
 	error = wb_thread_start("browser-parse", stack, job_thread, NULL, &thread);
