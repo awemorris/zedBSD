@@ -129,20 +129,38 @@ struct fidoctl_range {
 };
 
 /*
- * The characters of a key's texts that are not shown (read only): controls,
- * the bidirectional and invisible formats, the separators of lines and the
- * tags.
+ * The characters of a key's texts that are not shown, in their order (read
+ * only): the C0 and C1 controls (and DEL), the soft hyphen, the combining
+ * grapheme joiner, the Arabic letter mark, the Hangul fillers, the Khmer
+ * inherent vowels, the Mongolian variation selectors, the zero width
+ * characters and directional marks, the line and paragraph separators and
+ * directional embeddings and overrides, the invisible operators and isolates,
+ * the blank Braille pattern, the Hangul filler, the variation selectors, the
+ * byte order mark, the halfwidth Hangul filler, the unassigned specials and
+ * the interlinear annotation marks, the shorthand and musical format
+ * controls, and the plane of tags and further variation selectors.
  */
 static const struct fidoctl_range fidoctl_hidden[] = {
 	{ 0x0000U, 0x001fU },
 	{ 0x007fU, 0x009fU },
+	{ 0x00adU, 0x00adU },
+	{ 0x034fU, 0x034fU },
 	{ 0x061cU, 0x061cU },
+	{ 0x115fU, 0x1160U },
+	{ 0x17b4U, 0x17b5U },
+	{ 0x180bU, 0x180fU },
 	{ 0x200bU, 0x200fU },
 	{ 0x2028U, 0x202eU },
 	{ 0x2060U, 0x206fU },
+	{ 0x2800U, 0x2800U },
+	{ 0x3164U, 0x3164U },
+	{ 0xfe00U, 0xfe0fU },
 	{ 0xfeffU, 0xfeffU },
-	{ 0xfff9U, 0xfffbU },
-	{ 0xe0000U, 0xe007fU }
+	{ 0xffa0U, 0xffa0U },
+	{ 0xfff0U, 0xfffbU },
+	{ 0x1bca0U, 0x1bca3U },
+	{ 0x1d173U, 0x1d17aU },
+	{ 0xe0000U, 0xe0fffU }
 };
 
 /* Whether the touch has been asked for in this command (the keepalive's request is printed once). */
@@ -854,6 +872,8 @@ fidoctl_list_credentials(
 	size_t token_size;
 	uint32_t party_count;
 	uint32_t index;
+	int flushed;
+	int failed;
 	int status;
 	int error;
 
@@ -900,6 +920,14 @@ fidoctl_list_credentials(
 	/* The key's own counts, which may count what is not listed. */
 	printf("stored %lu\n", (unsigned long)counts.stored);
 	printf("room %lu\n", (unsigned long)counts.room);
+
+	/* A list that could not all be written is not a success. */
+	flushed = fflush(stdout);
+	failed = ferror(stdout);
+	if (flushed != 0 || failed != 0) {
+		fprintf(stderr, "fidoctl: the list could not be written\n");
+		goto out;
+	}
 	status = 0;
 
 out:
@@ -1169,13 +1197,21 @@ out:
 	return result;
 }
 
-/* Writes a relying party's line: its ID as it may be shown, or its hash when there is nothing to show. */
+/*
+ * Writes a relying party's lines: its ID as it may be shown, followed by its
+ * hash when that ID is not the one the hash names; or the hash alone when
+ * there is nothing to show.
+ */
 static void
 fidoctl_print_party(
 	FILE *stream,
 	const struct pk_manage_party *party)
 {
+	struct pk_crypto_part part;
 	char clean[PK_MANAGE_PARTY_MAX + 1U];
+	uint8_t hash[PK_SHA256_SIZE];
+	int compared;
+	int error;
 
 	/* The ID without what must not reach a terminal. */
 	fidoctl_clean_text(clean, sizeof(clean), party->id);
@@ -1186,6 +1222,20 @@ fidoctl_print_party(
 
 	/* The ID. */
 	fprintf(stream, "site %s\n", clean);
+
+	/*
+	 * The hash the key listed the credentials under is told as well when it is
+	 * not of the ID shown (the key cut the ID, characters were left out, or
+	 * the key's answer does not agree with itself).
+	 */
+	part.data = (const uint8_t *)clean;
+	part.size = strlen(clean);
+	compared = 1;
+	error = pk_crypto_sha256(&part, 1U, hash);
+	if (error == 0)
+		compared = memcmp(hash, party->hash, sizeof(hash));
+	if (compared != 0)
+		fidoctl_hex_write(stream, "site-hash", party->hash, sizeof(party->hash));
 }
 
 /* Writes a credential's lines: its ID, then the user's names that are there. */
@@ -1300,10 +1350,15 @@ fidoctl_ask_delete(
 	char *end;
 	int character;
 	int compared;
+	int flushed;
 	int ended;
 
-	/* What was typed before the question is no answer to it. */
-	(void)tcflush(STDIN_FILENO, TCIFLUSH);
+	/* What was typed before the question is no answer to it; when it cannot be dropped, nothing is deleted. */
+	flushed = tcflush(STDIN_FILENO, TCIFLUSH);
+	if (flushed != 0) {
+		(void)fidoctl_fail("drop the input typed ahead", errno, NULL);
+		return 0;
+	}
 
 	/* What would go, and the question. */
 	fidoctl_print_party(stderr, party);
