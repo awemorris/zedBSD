@@ -991,6 +991,7 @@ process_setsid(
 	struct process *process)
 {
 	struct process *member;
+	struct process *parent;
 	unsigned long irq;
 	pid_t old_session;
 	pid_t old_pgrp;
@@ -1017,6 +1018,19 @@ process_setsid(
 	process->pgrp = process->pid;
 	process_group_recheck_locked(old_session, old_pgrp, 1);
 	process_group_recheck_locked(process->session, process->pgrp, 0);
+
+	/*
+	 * A parent in another session does not keep a group from being
+	 * orphaned, so the group of every child is looked at too.  A traced
+	 * process counts as a child of the parent it was taken from.
+	 */
+	for (member = all_processes; member != NULL; member = member->all_next) {
+		parent = member->parent;
+		if (member->traced)
+			parent = member->trace_parent;
+		if (parent == process)
+			process_group_recheck_locked(member->session, member->pgrp, 1);
+	}
 
 	spin_unlock_irqrestore(&process_tree_lock, irq);
 

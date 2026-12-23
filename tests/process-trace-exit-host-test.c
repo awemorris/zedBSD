@@ -40,7 +40,8 @@
  * It checks that a process group is orphaned, and its stopped members told with
  * SIGHUP and SIGCONT once, by the end of the parent a traced process was taken
  * from, and neither by a tracer that takes the process nor by one that lets it
- * go.
+ * go.  A parent that starts a session of its own orphans the group too, and
+ * one that only changes its group does not.
  *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
@@ -1923,6 +1924,54 @@ test_job_traced_by_shell(void)
 	job_told(1);
 }
 
+/* The shell of a job leaves the session: the job is orphaned and told once. */
+static void
+test_job_parent_setsid(void)
+{
+	unsigned long irq;
+
+	/* The shell is a member of a group it does not lead, as setsid asks. */
+	job_init(100, 100);
+	shell_fx.process.pgrp = 50;
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(shell_fx.process.session == 10 && shell_fx.process.pgrp == 10);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	job_told(1);
+
+	/* The parent a traced process was taken from counts, and the tracer does not. */
+	job_init(100, 100);
+	shell_fx.process.pgrp = 50;
+	attach_and_stop();
+	tracer_fx.process.pgrp = 50;
+	CHECK(process_setsid(&tracer_fx.process) == 20);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(1);
+
+	/* A member whose parent stays in the session keeps the group. */
+	job_init(100, 100);
+	shell_fx.process.pgrp = 50;
+	irq = spin_lock_irqsave(&process_tree_lock);
+	trace_reparent_locked(&other_fx.process, &tracer_fx.process);
+	spin_unlock_irqrestore(&process_tree_lock, irq);
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+
+	/* A change of the group alone leaves the parent in another group of the session. */
+	job_init(100, 100);
+	shell_fx.process.pgrp = 50;
+	CHECK(process_setpgid(&shell_fx.process, 0, 0) == 0);
+	CHECK(shell_fx.process.pgrp == 10);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_look(1);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+}
+
 int
 main(void)
 {
@@ -1966,6 +2015,7 @@ main(void)
 		test_job_orphaned_before(job_tracer_sessions[index]);
 	}
 	test_job_traced_by_shell();
+	test_job_parent_setsid();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }
