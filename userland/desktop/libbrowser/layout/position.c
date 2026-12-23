@@ -1797,6 +1797,7 @@ position_top_static(
 	box->static_x_safe = 0;
 	box->static_y_safe = 0;
 	box->static_grid_area = 0;
+	box->static_fills_cb = 0;
 	box->cb_set = 0;
 	box->area_from_anchor = 0;
 }
@@ -2360,6 +2361,19 @@ position_place_once(
 			area_width = 0;
 		if (area_height < 0)
 			area_height = 0;
+
+		/*
+		 * The static position of a grid's child is aligned in the same area.
+		 * Where an edge is the grid's padding edge, the extent is known only
+		 * now: the grid laid its children out before it had its own height.
+		 * https://drafts.csswg.org/css-grid-1/#static-position
+		 */
+		if (box->static_fills_cb && !box->area_from_anchor) {
+			if (box->cb_left_auto || box->cb_right_auto)
+				box->static_x_area_width = area_width;
+			if (box->cb_top_auto || box->cb_bottom_auto)
+				box->static_y_area_height = area_height;
+		}
 	} else if (box->static_grid_area) {
 		area_left = box->static_x -
 		    (box->static_x_from_right ? box->static_x_area_width : 0);
