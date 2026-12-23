@@ -5381,6 +5381,7 @@ remote_round_page(
 		cluster_ring(cluster);
 	} else {
 		/* Brings the page's time up to the frame's. */
+		paint_scene_spare_sweep(remote->scene);
 		error = page_set_time(remote->own, remote_time(remote));
 		if (error == 0)
 			error = page_images_checkpoint(remote->own);
@@ -6419,6 +6420,11 @@ remote_deadline(
 
 	/* A canvas's spare that may go. */
 	media = page_canvas_timeout(remote->own);
+	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
+		media_ns = now + (uint64_t)media * 1000000ULL;
+
+	/* The rooms kept for the next scenes, once nothing moves. */
+	media = paint_scene_spare_timeout(remote->scene);
 	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
 		media_ns = now + (uint64_t)media * 1000000ULL;
 
