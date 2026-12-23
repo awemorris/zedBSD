@@ -75,7 +75,7 @@
 #define VM_JIT_K_UNIT		10U
 
 /* The C functions machine code calls, by number: an opcode's own function is its opcode, the helpers follow. */
-#define VM_JIT_C_STEP		(VM_OPCODE_COUNT + 0U)	/* interpreter_step */
+#define VM_JIT_C_STEP		(VM_OPCODE_COUNT + 0U)	/* vm_jit_helper_step (step_hist: vm_jit_observe_step_inside) */
 #define VM_JIT_C_TRUTH		(VM_OPCODE_COUNT + 1U)	/* vm_to_boolean */
 #define VM_JIT_C_STRICT_EQ	(VM_OPCODE_COUNT + 2U)	/* vm_strict_equals */
 #define VM_JIT_C_BARRIER	(VM_OPCODE_COUNT + 3U)	/* a cell's write barrier */
@@ -124,6 +124,7 @@ struct vm_jit_baseline {
 	uint32_t islands;		/* the cold paths' islands among the instructions (the tests read it) */
 	struct vm_masm_site *sites;	/* the calls to link when the code is placed, then NULL */
 	uint32_t site_count;
+	uint32_t far_calls;		/* and the calls emitted with their function's address */
 };
 
 /* A cold path a template asked for and the driver has not written yet. */

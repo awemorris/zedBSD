@@ -161,7 +161,7 @@
  * The most machine code of one unit: what a jump reaches, less the room for
  * the relay the unit's calls go through, which lies before it.
  */
-#define RV_CODE_MAX	((size_t)1U * 1024U * 1024U - VM_MASM_RELAY_RESERVE)
+#define RV_CODE_MAX	((size_t)1U * 1024U * 1024U - VM_MASM_RELAY_ROOM)
 
 /* The bytes of one entry of a relay, in its near form and its far one. */
 #define RV_RELAY_NEAR	8U
@@ -1677,7 +1677,9 @@ vm_masm_relay(
 
 	/* Into the caller's bytes when they were all written. */
 	error = m.error;
-	if (error == 0 && m.size == size && size != 0U)
+	if (error == 0 && (m.size != size || size == 0U))
+		error = EINVAL;
+	if (error == 0)
 		memcpy(bytes, m.bytes, size);
 	vm_masm_release(&m);
 	return error;
@@ -1712,6 +1714,10 @@ vm_masm_link(
 	/* Each call: the offset counts from the jal itself. */
 	for (i = 0; i < count; i++) {
 		at = sites[i].at;
+		word = (uint32_t)bytes[at] | ((uint32_t)bytes[at + 1U] << 8) | ((uint32_t)bytes[at + 2U] << 16) |
+		    ((uint32_t)bytes[at + 3U] << 24);
+		if (word != 0x000000efU)
+			return EINVAL;
 		target = relay + (uint64_t)sites[i].callee * entry;
 		distance = (int64_t)(target - (place + at));
 

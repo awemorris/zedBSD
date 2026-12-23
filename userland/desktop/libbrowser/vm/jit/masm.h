@@ -72,13 +72,20 @@
 
 /* The most bytes one function's entry of a relay takes, and the room the code of one unit leaves for its relay. */
 #define VM_MASM_RELAY_ENTRY_MAX	40U
-#define VM_MASM_RELAY_RESERVE	8192U
+#define VM_MASM_RELAY_ROOM	8192U
 
 /*
  * A call of a C function goes straight to the function (no table of
  * addresses is read): the places to link are the assembler's sites.
  */
 #define VM_MASM_CALL_SITES	1
+
+/* The bytes of the call at a site: call rel32 on x86_64, bl and jal elsewhere. */
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV || VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+#define VM_MASM_SITE_BYTES	5U
+#else
+#define VM_MASM_SITE_BYTES	4U
+#endif
 
 /* A label that is not one (vm_masm_label_new failed). */
 #define VM_MASM_NO_LABEL	UINT32_MAX
@@ -207,6 +214,7 @@ struct vm_masm {
 	uint32_t site_capacity;
 	uint64_t place_low;	/* the code may be put anywhere in [place_low, place_high); */
 	uint64_t place_high;	/* 0 for a range not given, when no call reaches */
+	uint32_t far_calls;	/* calls emitted with their function's address, as it does not reach */
 };
 
 /* The assembler's management (masm.c). */

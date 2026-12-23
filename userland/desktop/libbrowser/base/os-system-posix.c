@@ -368,6 +368,17 @@ os_code_map_near(
 		for (side = 0; side < 2U; side++) {
 			distance = step * n;
 
+			/* One whose block could not lie within the window is not asked for. */
+			if (side == 0U) {
+				if (distance + size > window)
+					continue;
+			} else {
+				if (distance > window)
+					continue;
+				if (size > distance && size - distance > window)
+					continue;
+			}
+
 			/* An address past the address space is not tried. */
 			if (side == 0U) {
 				if (distance > UINTPTR_MAX - anchor)

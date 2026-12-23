@@ -1652,6 +1652,7 @@ vm_masm_call(
 	}
 	x86_mov_imm(m, X86_RAX, (int64_t)address);
 	x86_rr(m, 0, 0xffU, 2U, X86_RAX);
+	m->far_calls++;
 }
 
 /*

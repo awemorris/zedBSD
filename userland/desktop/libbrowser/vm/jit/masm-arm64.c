@@ -1603,6 +1603,7 @@ vm_masm_call(
 	}
 	a64_mov_imm(m, A64_X, A64_X16, address);
 	a64_emit(m, 0xd63f0000U | (A64_X16 << 5));
+	m->far_calls++;
 }
 
 /*
@@ -1712,6 +1713,10 @@ vm_masm_link(
 	/* Each call: the offset counts in instructions from the bl itself. */
 	for (i = 0; i < count; i++) {
 		at = sites[i].at;
+		word = (uint32_t)bytes[at] | ((uint32_t)bytes[at + 1U] << 8) | ((uint32_t)bytes[at + 2U] << 16) |
+		    ((uint32_t)bytes[at + 3U] << 24);
+		if ((word & 0xfc000000U) != 0x94000000U)
+			return EINVAL;
 		from = place + at;
 		reaches = a64_reaches(from, sites[i].address);
 		if (!reaches)

@@ -192,6 +192,12 @@ struct vm_jit_counts {
 	uint64_t unsealed;		/* frames the interpreter ran because the code was not yet sealed */
 	uint64_t bad_entry;		/* frames at a pc that is no instruction's head (not to happen) */
 	uint64_t bl_ns;			/* the baseline compiler's time (0 unless config.time) */
+	uint64_t region_near;		/* reservations within the calls' reach of the engine's code */
+	uint64_t region_far;		/* and those that are not */
+	uint64_t call_near;		/* calls of C functions placed as the machine's call of an offset */
+	uint64_t call_far;		/* and those placed with the address in the code */
+	uint64_t relay_near;		/* relays of the calls put into the region, of the near form */
+	uint64_t relay_far;		/* and of the far form */
 };
 
 /*
@@ -223,6 +229,8 @@ struct vm_jit_region {
 	uint32_t fail_test;		/* config.region_fail */
 	unsigned char *relay;		/* the newest relay of the calls (vm_masm_relay), in [base, base + used); NULL for none */
 	int relay_far;			/* and whether it has the far form */
+	uint32_t relay_count;		/* and its entries */
+	int reserved_near;		/* whether the reservation lies within the calls' reach of the engine's code */
 };
 
 /* The heap's part (struct vm_heap's jit). */
@@ -246,7 +254,9 @@ struct vm_jit_heap {
 /*
  * What vm_jit_place links in a unit's code once it has its place: the calls
  * of C functions that wait for it, and, for a machine whose calls go through
- * a relay, every function by its number.
+ * a relay, every function by its number.  A relay is used again by later
+ * places, so every place of a heap passes the same functions by the same
+ * numbers and the same far_call.
  */
 struct vm_jit_calls {
 	const struct vm_masm_site *sites;
@@ -309,6 +319,7 @@ void vm_jit_region_stamp(struct vm_jit_region *region, uint64_t now_ns);
 
 /* The heap's code region: placing, sealing, the exits' ticks and the idle time (jit-region.c). */
 int vm_jit_may_place(struct vm_heap *heap);
+void vm_jit_region_release_unused(struct vm_jit_region *region);
 int vm_jit_prepare(struct vm_heap *heap);
 int vm_jit_place(struct vm_heap *heap, const void *bytes, size_t size, size_t align, const struct vm_jit_calls *calls, void **place);
 int vm_jit_seal(struct vm_heap *heap, int urgent);
