@@ -28,7 +28,6 @@ mutate() {
 	file=$2
 	expr=$3
 	n=$((n + 1))
-	rm -rf "${WORK:?}/$id"
 	for f in $I386 $X64 src/hal/i386/defs.h; do
 		mkdir -p "$WORK/$id/$(dirname "$f")"
 		cp "$ROOT/$f" "$WORK/$id/$f"
