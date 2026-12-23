@@ -112,9 +112,8 @@ makes the call fail.
 .PP
 The float functions widen the arguments to double, call the double
 function and convert the result to float.
-The long double functions convert the arguments to double, call the
-double function and convert the result back, so they have the precision
-of double.
+The long double functions compute the exact remainder in long double.
+On i386 and PowerPC, long double has the same format as double.
 .SH SEE ALSO
 .BR floor (3),
 .BR frexp (3),

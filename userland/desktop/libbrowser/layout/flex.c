@@ -1781,6 +1781,7 @@ flex_static_positions(
 		child->static_y_align = CSS_ALIGN_AUTO;
 		child->static_x_area_width = box->width;
 		child->static_y_area_height = content_height;
+		child->static_fills_parent = 1;
 		child->static_unsafe = 1;
 		child->static_x_safe = 0;
 		child->static_y_safe = 0;

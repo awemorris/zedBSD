@@ -389,6 +389,7 @@ dom_form_past_name_set(
 	names->entries[names->count].element = element;
 	names->count++;
 	dom_node_barrier(&form->node, name);
+	dom_node_barrier(&form->node, element);
 	return 0;
 }
 
@@ -671,6 +672,46 @@ dom_element_editable(
 
 	/* The walk left the HTML elements without a state: not editable. */
 	return 0;
+}
+
+/*
+ * Tells whether an element is edited where it is: as dom_element_editable
+ * finds, and in a document in designMode also where no contenteditable decides.
+ */
+int
+dom_element_edited(
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	int state;
+
+	/* The nearest state of its own decides. */
+	for (node = &element->node; node != NULL && node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_HTML; node = node->parent) {
+		state = form_edit_state((const struct dom_element *)node);
+		if (state != FORM_EDIT_INHERIT)
+			return state == FORM_EDIT_ON;
+	}
+
+	/* None does: the document's mode. */
+	return element->node.document != NULL && element->node.document->design_mode;
+}
+
+/*
+ * Tells whether an iframe's scrolling attribute ("no", "off" or "noscroll",
+ * in any ASCII case) keeps the person from scrolling the document it shows;
+ * scripts scroll it still.
+ */
+int
+dom_iframe_still(
+	const struct dom_element *element)
+{
+	struct vm_string *value;
+
+	/* No attribute lets it scroll. */
+	value = dom_attribute_ascii(element, "scrolling");
+	if (value == NULL)
+		return 0;
+	return form_equal_folded(value, "no") || form_equal_folded(value, "off") || form_equal_folded(value, "noscroll");
 }
 
 /*

@@ -320,11 +320,17 @@ struct vm_heap {
 	uintptr_t lowest;
 	uintptr_t highest;
 
-	/* The byte counts that decide when to collect, and the limit on live bytes. */
+	/*
+	 * The byte counts that decide when to collect, and the limit on live
+	 * bytes: an allocation looks at the collector once threshold bytes were
+	 * allocated since the last collection, and a collection is due at
+	 * collect_at (the same count, unless work comes before it).
+	 */
 	size_t live_bytes;
 	size_t live_cells;
 	size_t allocated_since;
 	size_t threshold;
+	size_t collect_at;
 	size_t limit;
 
 	/* The bottom of the C stack the collector scans up to. */
@@ -395,10 +401,12 @@ struct vm_heap {
 	 * The young cells: the pool's blocks (young_base and young_size are its
 	 * range; it is taken at the first young cell), how many it has, the
 	 * blocks Eden may fill and those kept for the survivors, how many are
-	 * free, whether the heap makes young cells at all, the block of each
-	 * size class that new cells are put in and the ones with free cells to
-	 * take after it, the TO block of each size class, how many TO blocks
-	 * the running minor collection took, and the young bytes.
+	 * free, whether the heap makes no young cells for now (it found no
+	 * memory for the pool, or was told to choose) and whether it never
+	 * does, the block of each size class that new cells are put in and the
+	 * ones with free cells to take after it, the TO block of each size
+	 * class, how many TO blocks the running minor collection took, and the
+	 * young bytes.
 	 */
 	uint32_t pool_count;
 	uint32_t eden_budget;
@@ -406,6 +414,7 @@ struct vm_heap {
 	uint32_t free_count;
 	uint32_t free_cursor;
 	int young_off;
+	int young_none;
 	struct vm_block *eden_current[VM_SIZE_CLASSES];
 	struct vm_block *eden_partial[VM_SIZE_CLASSES];
 	struct vm_block *to_current[VM_SIZE_CLASSES];
@@ -422,13 +431,14 @@ struct vm_heap {
 	size_t young_diverted;
 
 	/*
-	 * When the heap makes young cells: the live bytes a major collection
-	 * must leave for them to start (0: they are on or off for good), the
-	 * minor collections of the running trial with the young bytes they were
-	 * given, those they made old and the time they took, compared with the
-	 * last major collection's (last_collect_us), and, after a trial that
-	 * took longer, the time from which the next may start and how long the
-	 * wait after it will be, should it fail.
+	 * When a heap told to choose makes young cells: the live bytes a major
+	 * collection must leave for them to start (0: the heap does not choose,
+	 * it always makes them, or never), the minor collections of the running
+	 * trial with the young bytes they were given, those they made old and
+	 * the time they took, compared with the last major collection's
+	 * (last_collect_us).  After a trial that took longer, and in any heap
+	 * after a pool it found no memory for: the time from which the next may
+	 * start and how long the wait after it will be, should it fail.
 	 */
 	size_t young_from;
 	unsigned trial_minors;
@@ -492,6 +502,14 @@ struct vm_heap {
 	size_t verify_violations;
 	const struct vm_cell_type *verify_pairs[VM_VERIFY_PAIRS][2];
 	size_t verify_pair_count;
+
+	/*
+	 * What each cell referred to at the last collection, for the check of
+	 * every reference gained since then (vm_heap_set_verify_edges; NULL
+	 * without it), and whether a collection is reading the references now.
+	 */
+	struct vm_heap_edges *edges;
+	int edges_reading;
 
 	/* How deep the heap is lent to another thread (vm_heap_lend): no collection while it is. */
 	unsigned lent;
@@ -868,8 +886,20 @@ void vm_jobs_trace(struct vm_heap *heap);
 int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
 
 /* The atom table (atom.c). */
-void vm_atom_table_trace(struct vm_heap *heap);
+size_t vm_atom_table_trace(struct vm_heap *heap, size_t from, size_t count);
 void vm_atom_table_release(struct vm_heap *heap);
+
+/* The references the cells held at the last collection, for the check of the barrier (heap-check.c). */
+struct vm_heap_edges *vm_heap_edges_create(void);
+void vm_heap_edges_destroy(struct vm_heap_edges *edges);
+void vm_heap_edges_reset(struct vm_heap_edges *edges);
+void vm_heap_edges_owner(struct vm_heap_edges *edges);
+void vm_heap_edges_add(struct vm_heap_edges *edges, const struct vm_cell *target);
+size_t vm_heap_edges_settle(struct vm_heap_edges *edges, const struct vm_cell *owner, const struct vm_cell **gained, size_t room);
+void vm_heap_edges_end(struct vm_heap_edges *edges);
+
+/* Tells whether a cell is a shape (shape.c). */
+int vm_cell_is_shape(const struct vm_cell *cell);
 
 /* Adds what the global variable caches counted to the process's counters (access.c). */
 void vm_global_ic_flush(struct vm_heap *heap);

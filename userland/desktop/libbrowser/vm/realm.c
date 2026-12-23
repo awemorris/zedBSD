@@ -891,7 +891,9 @@ realm_create(
 	/* Saved globals and bare prototype objects retain their child's lifetime. */
 	if (managed) {
 		made->global->internal = vm_value_cell(made);
+		vm_heap_barrier(heap, &made->global->cell, &made->cell);
 		made->object_prototype->internal = vm_value_cell(made);
+		vm_heap_barrier(heap, &made->object_prototype->cell, &made->cell);
 	}
 
 	/* Succeeded: the caller receives a fully initialized realm. */

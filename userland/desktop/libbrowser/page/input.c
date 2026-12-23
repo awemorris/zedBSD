@@ -48,6 +48,12 @@
 #define INPUT_SCROLL_SHOWN_MIN	28
 #define INPUT_SCROLL_SHOWN_COLOR	0x6E303030U
 
+/* How far a key scrolls, in pixels: a line, what a page keeps of what was shown and the least of the size shown it moves by, and an end (further than any document is long). */
+#define INPUT_SCROLL_LINE	40.0
+#define INPUT_SCROLL_OVERLAP	40.0
+#define INPUT_SCROLL_PAGE_LEAST	0.875
+#define INPUT_SCROLL_END	10000000.0
+
 /* What an element's tabindex says of it: no tabindex (or one that is not a number), or a number. */
 #define INPUT_TABINDEX_NONE	0
 #define INPUT_TABINDEX_SET	1
@@ -72,13 +78,33 @@ struct input_stop {
 #define INPUT_DEPTH_SCOPES	128
 #define INPUT_SCOPE_ROOM	16U
 
+/* The keys that scroll, by the DOM's names (Space is told apart by Shift and by what is focused). */
+struct input_scroll_key {
+	const char *name;
+	int step;
+};
+
+static const struct input_scroll_key input_scroll_keys[] = {
+	{ "ArrowUp", PAGE_SCROLL_LINE_UP },
+	{ "ArrowDown", PAGE_SCROLL_LINE_DOWN },
+	{ "ArrowLeft", PAGE_SCROLL_LINE_LEFT },
+	{ "ArrowRight", PAGE_SCROLL_LINE_RIGHT },
+	{ "PageUp", PAGE_SCROLL_PAGE_UP },
+	{ "PageDown", PAGE_SCROLL_PAGE_DOWN },
+	{ "Home", PAGE_SCROLL_TOP },
+	{ "End", PAGE_SCROLL_BOTTOM }
+};
+
 static struct dom_node *input_key_target(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static struct dom_document *input_focus_document(struct page *page);
 static int input_shown(struct page *page, const struct dom_node *node);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
 static int input_set_focus_in(struct page *page, struct dom_document *document, struct dom_element *element, int visible);
+static int input_set_focus_as(struct page *page, struct dom_document *document, struct dom_element *element, int visible, int quiet);
+static int input_shows_remote(const struct dom_element *element);
 static int input_window_focus_event(struct page *page, struct dom_document *document, const char *type);
+static int input_focus_dropped(struct page *page);
 static int input_paint_ring(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
 static void input_autofocus_inserted(void *context, struct dom_node *node);
@@ -450,12 +476,20 @@ input_focus_node(
 	int depth;
 	int focusable;
 	int editing;
+	int fixed;
 	int error;
 
 	/* The node's document (the iframe's when it is in one, the page's own when there is no node). */
 	document = page->document;
 	if (node != NULL)
 		document = node->document;
+
+	/* Whether the press is on something that is not edited (its element decides). */
+	fixed = 0;
+	if (node != NULL && node->type == DOM_ELEMENT)
+		fixed = !dom_element_edited((const struct dom_element *)node);
+	else if (node != NULL && node->parent != NULL && node->parent->type == DOM_ELEMENT)
+		fixed = !dom_element_edited((const struct dom_element *)node->parent);
 
 	/* Then its ancestors in that document. */
 	delegated = 0;
@@ -496,6 +530,7 @@ input_focus_node(
 	error = input_set_focus_in(page, document, (struct dom_element *)node, 0);
 	if (error != 0)
 		return error;
+	page->press_fixed = fixed;
 
 	/*
 	 * A text control shows its ring whichever way it got the focus (as
@@ -561,14 +596,17 @@ page_focus_pressed(
  * Moves the focus to the next element of the sequential focus order, or
  * the previous one (Tab and Shift+Tab), with its ring.  The order goes
  * into the documents the page's iframes of its agent show, in the iframe's
- * place: their own order, or the document itself when it has none.  Past
- * either end nothing is focused, and the next move starts again from that
- * end.
+ * place: their own order, or the document itself when it has none.  An
+ * iframe that shows a frame of another agent is one stop: the focus goes into
+ * that frame (focus_enter).  Past either end nothing is focused (*left is
+ * set, for a frame that hands the focus back to its parent), and the next move
+ * starts again from that end.
  */
 int
 page_focus_move(
 	struct page *page,
-	int backward)
+	int backward,
+	int *left)
 {
 	struct input_stop *stops;
 	struct dom_document *focus_document;
@@ -580,6 +618,7 @@ page_focus_move(
 	int error;
 
 	/* The room for the order's elements. */
+	*left = 0;
 	stops = calloc(INPUT_FOCUS_MAX, sizeof(*stops));
 	if (stops == NULL)
 		return ENOMEM;
@@ -628,13 +667,17 @@ page_focus_move(
 		chosen = &stops[index - 1U];
 	}
 
-	/* The focus moves there, with its ring: an element, an iframe's document, or past the end the page's document. */
-	if (chosen == NULL)
+	/* The focus moves there, with its ring: an element, an iframe's document, a frame of another agent, or past the end the page's document. */
+	if (chosen == NULL) {
+		*left = 1;
 		error = input_set_focus_in(page, page->document, NULL, 1);
-	else if (chosen->document != NULL)
+	} else if (chosen->document != NULL) {
 		error = input_set_focus_in(page, chosen->document, NULL, 1);
-	else
+	} else {
 		error = input_set_focus(page, chosen->element, 1);
+		if (error == 0 && input_shows_remote(chosen->element) && input_focused(page) == chosen->element)
+			page->focus_enter = backward ? -1 : 1;
+	}
 	free(stops);
 	if (error != 0)
 		return error;
@@ -651,6 +694,25 @@ page_focus_move(
 	return 0;
 }
 
+/* Tells whether the page, laid out as it is now, has anything Tab stops at (1 too when that cannot be told). */
+int
+page_focus_any(
+	struct page *page)
+{
+	struct input_stop *stops;
+	size_t count;
+	int error;
+
+	/* The order, as page_focus_move finds it. */
+	stops = calloc(INPUT_FOCUS_MAX, sizeof(*stops));
+	if (stops == NULL)
+		return 1;
+	count = 0;
+	error = input_order(page, page->document, stops, &count, 0);
+	free(stops);
+	return error != 0 || count != 0;
+}
+
 /*
  * Adds a document's sequential focus order to stops (count of them so
  * far): its elements that can be focused with a tabindex that is not
@@ -658,7 +720,8 @@ page_focus_move(
  * the others, ties in the document's order.  An iframe that shows a
  * document of the page's agent stands for that document's own order, or
  * for the document itself (a stop whose document is set) when it has
- * none; one that shows none (another agent's, or none yet) is left out.
+ * none; one that shows another agent's is a stop itself, and one that shows
+ * none yet is left out.
  * It is the document's scope, with the scopes of its shadow hosts and slots
  * in their places (input_scope_order).
  */
@@ -873,13 +936,13 @@ input_scope_order(
 	for (index = 0; index < own_count && *count < INPUT_FOCUS_MAX && error == 0; index++) {
 		element = own[index].element;
 
-		/* An element that is not an iframe of the page's agent is a stop; an iframe's document stands for its own order, or for itself when that is empty. */
+		/* An element that is not an iframe is a stop, and so is an iframe of another agent's document; an iframe's document of the page's agent stands for its own order, or for itself when that is empty. */
 		if ((own[index].kind & INPUT_STOP_FOCUS) != 0) {
 			child = NULL;
 			if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
 				child = page_frame_document(page, element);
 			if (child == NULL) {
-				if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME)) {
+				if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) || input_shows_remote(element)) {
 					stops[*count] = own[index];
 					(*count)++;
 				}
@@ -994,6 +1057,11 @@ page_window_focus(
 	if (page->window_focused == focused)
 		return 0;
 
+	/* The one that lost the focus with a frame hears of it while the view still has the focus. */
+	error = input_focus_dropped(page);
+	if (error != 0)
+		return error;
+
 	/* What an input method was composing goes into the value while the view still has the focus; a listener may move the focus in the page meanwhile. */
 	if (!focused) {
 		element = input_focused(page);
@@ -1006,9 +1074,9 @@ page_window_focus(
 	page->window_focused = focused;
 	page->focus_generation++;
 
-	/* The focused element hears of it. */
+	/* The focused element hears of it (the frame of another agent an iframe shows hears of it itself). */
 	element = input_focused(page);
-	if (element == NULL)
+	if (element == NULL || input_shows_remote(element))
 		return 0;
 
 	/* Losing the focus: blur, then focusout (in the window of the element's document). */
@@ -1039,6 +1107,175 @@ page_window_focus(
 }
 
 /*
+ * The frame of another agent an iframe of the page's documents shows took the
+ * focus (a press in it, its script): the iframe has the focus, without events
+ * of its own; what had it hears that it lost it.
+ */
+int
+page_focus_frame(
+	struct page *page,
+	struct dom_element *element)
+{
+	/* Only an iframe the page still shows, with its frame. */
+	if (!input_shows_remote(element) || !input_shown_document(page, element->node.document, element))
+		return 0;
+	return input_set_focus_in(page, element->node.document, element, 0);
+}
+
+/*
+ * Tab went past an end of the frame of another agent an iframe shows, which
+ * has the focus: the focus goes on after the iframe (or before it, going
+ * back).  The page is laid out as it is now.  Nothing moves when the focus
+ * has gone elsewhere since.
+ */
+int
+page_focus_leave_frame(
+	struct page *page,
+	struct dom_element *element,
+	int backward)
+{
+	int left;
+
+	/* The iframe still has the focus. */
+	(void)page_layout_current(page);
+	if (input_focused(page) != element)
+		return 0;
+	return page_focus_move(page, backward, &left);
+}
+
+/*
+ * The iframe shows no longer the frame of another agent that had the focus, or
+ * shows another agent's: the focus is the iframe's document's again, without
+ * events.
+ */
+void
+page_focus_frame_gone(
+	struct page *page,
+	const struct dom_element *element)
+{
+	/* Nothing when the focus is elsewhere. */
+	if (page->focused != element)
+		return;
+	page->focused = NULL;
+	page->focus_visible = 0;
+	page->focus_enter = 0;
+	page->focus_generation++;
+	page->document->compose_session++;
+}
+
+/*
+ * The person pressed in a frame of another agent that went before it said
+ * whether the press took the focus: nothing has the focus from now on, so that
+ * what is typed next is in no field the person left.  The iframe may be on its
+ * way out of the document, so the element that had the focus hears that it
+ * lost it later (input_focus_dropped).
+ */
+void
+page_focus_drop(
+	struct page *page)
+{
+	struct dom_element *element;
+
+	/* An iframe hears nothing: its frame does. */
+	element = input_focused(page);
+	if (element == NULL)
+		return;
+	if (!input_shows_remote(element))
+		page->focus_dropped = element;
+	page->space_armed = 0;
+	page_focus_frame_gone(page, element);
+}
+
+/*
+ * The element page_focus_drop took the focus from hears of it, before the
+ * focus moves again or with the rendering update: what an input method was
+ * composing in it goes into its value, then change for what the user typed,
+ * blur and focusout.  One no longer shown, or while the view has not its
+ * program's focus, hears nothing.
+ */
+static int
+input_focus_dropped(
+	struct page *page)
+{
+	struct dom_element *element;
+	int error;
+
+	/* Once. */
+	element = page->focus_dropped;
+	if (element == NULL)
+		return 0;
+	page->focus_dropped = NULL;
+	if (!page->window_focused || !input_shown_document(page, element->node.document, element)) {
+		page_compose_end(page, element);
+		return 0;
+	}
+
+	/* As when the focus leaves it for nothing. */
+	error = page_compose_commit(page, element);
+	if (error != 0)
+		return error;
+	error = page_edit_commit(page, element);
+	if (error != 0)
+		return error;
+	error = bind_fire_focus_event(page_input_window(page, &element->node), &element->node, "blur", 0, NULL);
+	if (error != 0)
+		return error;
+	return bind_fire_focus_event(page_input_window(page, &element->node), &element->node, "focusout", 1, NULL);
+}
+
+/*
+ * Tells the page of a frame of another agent whether the frame has the focus
+ * of the view's page (held), and whether the view has its program's then
+ * (focused).  The window of the page's document that has the focus hears focus
+ * before its element does, and blur after it; a frame without the focus
+ * forgets its focused element, and its own document would have the focus next.
+ */
+int
+page_frame_focus(
+	struct page *page,
+	int held,
+	int focused)
+{
+	int before;
+	int error;
+
+	/* The focus came: the window, then the focused element. */
+	before = page->window_focused;
+	if (held && focused && !before) {
+		error = input_window_focus_event(page, input_focus_document(page), "focus");
+		if (error != 0)
+			return error;
+		return page_window_focus(page, 1);
+	}
+
+	/* The focus left for another frame: the element loses it while the page still hears of it. */
+	if (!held) {
+		error = input_set_focus(page, NULL, 0);
+		if (error != 0)
+			return error;
+	}
+
+	/* The program lost its focus, or the frame the page's: the element, then the window. */
+	if ((!held || !focused) && before) {
+		error = page_window_focus(page, 0);
+		if (error != 0)
+			return error;
+		error = input_window_focus_event(page, input_focus_document(page), "blur");
+		if (error != 0)
+			return error;
+	}
+
+	/* The frame's own document is the one a later focus is in. */
+	if (!held && page->focused == NULL && page->focus_document != NULL) {
+		page->focus_document = NULL;
+		page->focus_generation++;
+	}
+
+	/* Succeeded: the page has heard of it. */
+	return 0;
+}
+
+/*
  * The focus fixup of the rendering update: the focused element that can no
  * longer be focused (disabled, its href or contenteditable taken away, no
  * longer drawn) loses the focus to nothing, with blur and focusout (one
@@ -1056,8 +1293,16 @@ page_focus_fixup(
 	int focusable;
 	int error;
 
-	/* Nothing focused stays so. */
+	/* The one that lost the focus with a frame hears of it, and may move the focus. */
 	*moved = 0;
+	if (page->focus_dropped != NULL) {
+		*moved = 1;
+		error = input_focus_dropped(page);
+		if (error != 0)
+			return error;
+	}
+
+	/* Nothing focused stays so. */
 	element = input_focused(page);
 	if (element == NULL)
 		return 0;
@@ -1265,6 +1510,14 @@ page_focus_host(
 	/* The focused element keeps it, without events. */
 	if (input_focused(page) == element)
 		return 0;
+
+	/* An iframe that shows a frame of another agent takes the focus with its own events, and the frame has the keys. */
+	if (input_shows_remote(element)) {
+		error = input_set_focus_as(page, element->node.document, element, 0, 0);
+		if (error == 0 && !keep && input_focused(page) == element)
+			input_reveal(page);
+		return error;
+	}
 
 	/* The ring: as asked, else where it showed before. */
 	visible = page->focused != NULL && page->focus_visible;
@@ -1978,8 +2231,8 @@ int
 page_needs_paint(
 	const struct page *page)
 {
-	/* A page not painted needs it, as does one whose frames' documents changed since, or whose boxes turned. */
-	if (!page->painted || page->paint_frames_stale || page->paint_turned_count != 0)
+	/* A page not painted needs it, as does one whose frames' documents changed since, or whose boxes changed. */
+	if (!page->painted || page->paint_frames_stale || page_paint_moves(page))
 		return 1;
 
 	/* A change of the focus since. */
@@ -2020,7 +2273,7 @@ page_paint_pixels_only(
 	const struct page *page)
 {
 	/* Only a list painted and taken into a scene, whose frames and boxes stand. */
-	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page->paint_turned_count != 0)
+	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page_paint_moves(page))
 		return 0;
 
 	/* Nothing else moved since. */
@@ -2062,16 +2315,17 @@ page_paint_pixels_follow(
 /*
  * Tells whether the only change since the display list was made, the list
  * having gone into a scene, is in the documents of the frames painted into
- * it, or in the transforms of boxes that stand where they were: the scene is
- * made again with the frames painted anew and the maps of the boxes' groups
- * (page_paint_reframe) in place of painting the list again.
+ * it, or in the boxes the page noted (page_paint_moved_note): the scene is
+ * made again with the frames painted anew, the maps of the groups of the
+ * boxes that turned and the runs around the others (page_paint_reframe) in
+ * place of painting the list again.
  */
 int
 page_paint_reframable(
 	const struct page *page)
 {
 	/* Only a list painted and taken into a scene, whose frames or boxes moved on. */
-	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && page->paint_turned_count == 0))
+	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && !page_paint_moves(page)))
 		return 0;
 
 	/* Nothing else moved since but the pixels of canvases and pictures, which the scene made again takes as they are now. */
@@ -2165,6 +2419,147 @@ input_scroll_shown_touch(
 
 	/* The change is the one a scroll makes. */
 	dom_note_change(node, DOM_CHANGE_SCROLL, NULL, NULL);
+}
+
+/*
+ * Tells whether a key edits what has the keys (contenteditable, or a document
+ * in designMode), so that it does not scroll: not where the person pressed
+ * something in it that is not edited, and not Page Up or Page Down, which
+ * scroll where the caret has no page to go by.
+ */
+int
+page_key_edits(
+	struct page *page,
+	const char *key,
+	int shift)
+{
+	struct dom_node *target;
+
+	/* A page up or down, but for the selection. */
+	if (!shift && (strcmp(key, "PageUp") == 0 || strcmp(key, "PageDown") == 0))
+		return 0;
+
+	/* What has the keys: the focused element, or the body. */
+	target = input_key_target(page);
+	if (target == NULL || page->press_fixed)
+		return 0;
+	return dom_element_edited((const struct dom_element *)target);
+}
+
+/* Names what a key scrolls by, nothing where the keys edit; Space goes up with Shift, and presses a focused button instead. */
+int
+page_scroll_key_step(
+	struct page *page,
+	const char *key,
+	int shift)
+{
+	size_t index;
+	int differs;
+	int step;
+
+	/* The keys are the editing's. */
+	step = PAGE_SCROLL_NONE;
+	if (page_key_edits(page, key, shift))
+		return step;
+
+	/* The table's names. */
+	for (index = 0; index < sizeof(input_scroll_keys) / sizeof(input_scroll_keys[0]); index++) {
+		differs = strcmp(key, input_scroll_keys[index].name);
+		if (differs == 0) {
+			step = input_scroll_keys[index].step;
+			break;
+		}
+	}
+
+	/* Space. */
+	differs = strcmp(key, " ");
+	if (differs == 0 && !page_focus_pressable(page)) {
+		step = PAGE_SCROLL_PAGE_DOWN;
+		if (shift)
+			step = PAGE_SCROLL_PAGE_UP;
+	}
+
+	/* What the key scrolls by. */
+	return step;
+}
+
+/* Finds how far a key's step goes in a scroller of a height, in pixels (down and right positive). */
+void
+page_scroll_step_distance(
+	int step,
+	double height,
+	double *delta_x,
+	double *delta_y)
+{
+	double whole;
+
+	/* A page keeps a little of what was shown in view, and most of it moves in a low scroller too. */
+	whole = height - INPUT_SCROLL_OVERLAP;
+	if (whole < height * INPUT_SCROLL_PAGE_LEAST)
+		whole = height * INPUT_SCROLL_PAGE_LEAST;
+	if (whole < 1.0)
+		whole = 1.0;
+
+	/* The step's distance. */
+	*delta_x = 0.0;
+	*delta_y = 0.0;
+	switch (step) {
+	case PAGE_SCROLL_LINE_UP:
+		*delta_y = -INPUT_SCROLL_LINE;
+		break;
+	case PAGE_SCROLL_LINE_DOWN:
+		*delta_y = INPUT_SCROLL_LINE;
+		break;
+	case PAGE_SCROLL_LINE_LEFT:
+		*delta_x = -INPUT_SCROLL_LINE;
+		break;
+	case PAGE_SCROLL_LINE_RIGHT:
+		*delta_x = INPUT_SCROLL_LINE;
+		break;
+	case PAGE_SCROLL_PAGE_UP:
+		*delta_y = -whole;
+		break;
+	case PAGE_SCROLL_PAGE_DOWN:
+		*delta_y = whole;
+		break;
+	case PAGE_SCROLL_TOP:
+		*delta_y = -INPUT_SCROLL_END;
+		break;
+	case PAGE_SCROLL_BOTTOM:
+		*delta_y = INPUT_SCROLL_END;
+		break;
+	default:
+		break;
+	}
+}
+
+/* Scrolls the innermost scroller around a node (NULL: what has the keys) that can move by a key's step; returns whether one moved. */
+int
+page_scroll_step(
+	struct page *page,
+	struct dom_node *node,
+	int step)
+{
+	struct page_scroll_state state;
+	struct dom_node *scroller;
+	double delta_x;
+	double delta_y;
+	int moved;
+
+	/* What has the keys: the focused element, or the body. */
+	if (node == NULL)
+		node = input_key_target(page);
+	if (node == NULL)
+		return 0;
+
+	/* The scroller that can move that way, then the step in the size it shows. */
+	page_scroll_step_distance(step, 0.0, &delta_x, &delta_y);
+	scroller = page_scroll_find(page, node, delta_x, delta_y, &state);
+	if (scroller == NULL)
+		return 0;
+	page_scroll_step_distance(step, state.height, &delta_x, &delta_y);
+	moved = page_scroll_move(page, scroller, delta_x, delta_y, NULL);
+	return moved;
 }
 
 /*
@@ -2808,7 +3203,8 @@ input_set_focus(
  * document itself (element NULL; its body gets the keys), with its ring
  * when the keyboard moved it (visible): the old element gets blur and
  * focusout (change first, when the user edited it), the new one focus and focusin, each in its own document's
- * window (relatedTarget only within one document).
+ * window (relatedTarget only within one document).  An iframe that shows a
+ * frame of another agent gets it quietly (input_set_focus_as).
  */
 static int
 input_set_focus_in(
@@ -2817,11 +3213,51 @@ input_set_focus_in(
 	struct dom_element *element,
 	int visible)
 {
+	/* The frame's focus is not the iframe's own. */
+	if (input_shows_remote(element))
+		return input_set_focus_as(page, document, element, 0, 1);
+	return input_set_focus_as(page, document, element, visible, 0);
+}
+
+/* Tells whether an element (NULL: none) is an iframe that shows a frame of another agent. */
+static int
+input_shows_remote(
+	const struct dom_element *element)
+{
+	return element != NULL && element->frame_remote != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME);
+}
+
+/*
+ * Moves the focus as input_set_focus_in does; quiet: to an iframe whose frame
+ * of another agent has the focus, which hears neither that it got it nor,
+ * later, that it lost it.  The window of a document whose iframe's frame has
+ * the focus has lost it, and gets it back when the focus leaves the iframe.
+ */
+static int
+input_set_focus_as(
+	struct page *page,
+	struct dom_document *document,
+	struct dom_element *element,
+	int visible,
+	int quiet)
+{
 	struct dom_document *old_document;
 	struct dom_element *old;
 	struct dom_node *related;
+	int away;
+	int remote;
+	int hushed;
 	int blocked;
 	int error;
+
+	/* The one that lost the focus with a frame hears of it first, and may take the new one away. */
+	if (page->focus_dropped != NULL) {
+		error = input_focus_dropped(page);
+		if (error != 0)
+			return error;
+		if (!input_shown_document(page, document, element))
+			return 0;
+	}
 
 	/* The same element of the same document keeps the focus; only whether its ring shows may change. */
 	old = input_focused(page);
@@ -2835,6 +3271,15 @@ input_set_focus_in(
 
 		/* The focus stays where it was. */
 		return 0;
+	}
+
+	/* The last press was elsewhere. */
+	page->press_fixed = 0;
+
+	/* In a frame of another agent, the frame takes the focus first (its window hears of it), unless it has it. */
+	if (page->focus_claim != NULL && (element != NULL || document != old_document)) {
+		page->focus_claim(page->focus_claim_context);
+		old = input_focused(page);
 	}
 
 	/*
@@ -2858,8 +3303,12 @@ input_set_focus_in(
 	 * paints the ring where it now is, and the session's change starts the
 	 * program's input method again for the new element.
 	 */
+	away = input_shows_remote(old);
+	remote = input_shows_remote(element);
+	hushed = away && page->focus_quiet;
 	page->focused = NULL;
 	page->focus_visible = 0;
+	page->focus_enter = 0;
 	page->space_armed = 0;
 	page->focus_generation++;
 	page->document->compose_session++;
@@ -2867,10 +3316,19 @@ input_set_focus_in(
 	/* What was typed at a select is not carried to the next one. */
 	page->select_typed_length = 0;
 
+	/* The focus comes back from a frame of another agent: the window has it again before the elements hear of it. */
+	if (away && !remote && page->window_focused) {
+		error = input_window_focus_event(page, document, "focus");
+		if (error != 0)
+			return error;
+		if (page->focused != NULL || input_focus_document(page) != old_document || !input_shown_document(page, document, element))
+			return 0;
+	}
+
 	/* The old element: change for what the user typed, blur, then focusout, while the view has its program's focus (page_window_focus told it otherwise). */
-	if (old != NULL && page->window_focused) {
+	if (old != NULL && !hushed && page->window_focused) {
 		related = NULL;
-		if (element != NULL && element->node.document == old->node.document)
+		if (element != NULL && !quiet && element->node.document == old->node.document)
 			related = &element->node;
 		error = page_edit_commit(page, old);
 		if (error != 0)
@@ -2900,14 +3358,26 @@ input_set_focus_in(
 	if (document != old_document) {
 		page->focus_document = document == page->document ? NULL : document;
 		page->focus_generation++;
+	}
 
-		/* The old document's window loses the focus, then the new one's gains it; a listener that moved the focus, or took the document or element away, ends the move. */
-		if (page->window_focused) {
-			error = input_window_focus_event(page, old_document, "blur");
-			if (error != 0)
-				return error;
-			if (page->focused != NULL || input_focus_document(page) != document || !input_shown_document(page, document, element))
-				return 0;
+	/* An iframe whose frame of another agent gets the focus is its document's active element from now, which a listener of the window's blur finds. */
+	if (remote) {
+		page->focused = element;
+		page->focus_quiet = quiet;
+		page->focus_generation++;
+	}
+
+	/*
+	 * The old document's window loses the focus (unless a frame of another agent had it), then the new one's gains it (unless
+	 * one gets it, or gave it back above); a listener that moved the focus, or took the document or element away, ends the move.
+	 */
+	if (page->window_focused && !away && (document != old_document || remote)) {
+		error = input_window_focus_event(page, old_document, "blur");
+		if (error != 0)
+			return error;
+		if (page->focused != (remote ? element : NULL) || input_focus_document(page) != document || !input_shown_document(page, document, element))
+			return 0;
+		if (!remote) {
 			error = input_window_focus_event(page, document, "focus");
 			if (error != 0)
 				return error;
@@ -2923,12 +3393,13 @@ input_set_focus_in(
 	/* The new element has the focus while it hears of it. */
 	page->focused = element;
 	page->focus_visible = visible;
+	page->focus_quiet = quiet;
 	page->focus_generation++;
 
 	/* The new one: focus, then focusin. */
-	if (page->window_focused) {
+	if (page->window_focused && !quiet) {
 		related = NULL;
-		if (old != NULL && old->node.document == element->node.document)
+		if (old != NULL && !hushed && old->node.document == element->node.document)
 			related = &old->node;
 		error = bind_fire_focus_event(page_input_window(page, &element->node), &element->node, "focus", 0, related);
 		if (error != 0)
@@ -3012,7 +3483,7 @@ input_focusable(
 		return present;
 	}
 
-	/* An iframe (page_focus_move does not stop at it), and the summary that opens its details. */
+	/* An iframe (page_focus_move goes into its document), and the summary that opens its details. */
 	if (element->tag == DOM_TAG_IFRAME)
 		return 1;
 	if (element->tag == DOM_TAG_SUMMARY)

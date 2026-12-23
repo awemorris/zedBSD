@@ -48,7 +48,7 @@ typedef union { long long integer; long double floating; void *pointer; } max_al
 
 typedef typeof_unqual(nullptr) nullptr_t;
 
-#if defined(__ZEDBSD_CC__)
+#if defined(__ZCC__)
 #define unreachable() __zcc_unreachable()
 #else
 #define unreachable() __builtin_unreachable()

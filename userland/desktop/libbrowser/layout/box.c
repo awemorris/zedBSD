@@ -1247,7 +1247,7 @@ layout_fixed_to_viewport(
 		return 0;
 
 	/* An ancestor that contains it holds it in the page instead. */
-	for (up = box->parent; up != NULL; up = up->parent) {
+	for (up = layout_above(box); up != NULL; up = layout_above(up)) {
 		if (layout_contains_fixed(up))
 			return 0;
 	}
@@ -1264,6 +1264,26 @@ layout_in_top_layer(
 	const struct layout_box *box)
 {
 	return box->style->overlay != 0;
+}
+
+/*
+ * Gives the box whose place, clips, transforms and opacity reach a box: its parent, or NULL for one in the top layer, which
+ * is placed and painted as if the viewport held it (what is inside it still has it above).
+ * https://drafts.csswg.org/css-position-4/#top-styling
+ */
+struct layout_box *
+layout_above(
+	const struct layout_box *box)
+{
+	int top;
+
+	/* One in the top layer has no box above it. */
+	top = layout_in_top_layer(box);
+	if (top)
+		return NULL;
+
+	/* Any other box is held by its parent. */
+	return box->parent;
 }
 
 /*
@@ -1655,7 +1675,7 @@ layout_layer_clips(
 	escape = layer->kind == LAYOUT_BLOCK ? box_escape(layer) : 0;
 
 	/* Each ancestor: a clipping one counts once the containing block is reached; past max, the nearest are dropped. */
-	for (up = layer->parent; up != NULL; up = up->parent) {
+	for (up = layout_above(layer); up != NULL; up = layout_above(up)) {
 		if ((escape == CSS_POSITION_ABSOLUTE && layout_contains_absolute(up)) ||
 		    (escape == CSS_POSITION_FIXED && layout_contains_fixed(up)))
 			escape = 0;
@@ -2559,6 +2579,7 @@ box_build_element(
 	int64_t started;
 	float unused_density;
 	int out_of_flow;
+	int ruby_text;
 	int floating;
 	int replaced;
 	int is_control;
@@ -2677,6 +2698,15 @@ box_build_element(
 	out_of_flow = kinds.out_of_flow;
 	floating = kinds.floating;
 
+	/* A ruby's annotation is an atomic block that its base's line places. */
+	ruby_text = 0;
+	if (style->ruby == CSS_RUBY_TEXT && kind == LAYOUT_INLINE && !out_of_flow && floating == CSS_FLOAT_NONE &&
+	    parent != NULL && parent->kind == LAYOUT_INLINE && parent->style->ruby == CSS_RUBY_CONTAINER) {
+		ruby_text = 1;
+		kind = LAYOUT_BLOCK;
+		atomic = 1;
+	}
+
 	/*
 	 * Makes the box and places it in the tree.  The computed style is kept
 	 * until the children are built: they inherit from it (with the button's
@@ -2698,6 +2728,17 @@ box_build_element(
 	box->floating = floating;
 	box->atomic = atomic;
 	box->svg_fo = foreign;
+
+	/* An annotation's box takes the style of its atomic block, in its own copy. */
+	if (ruby_text) {
+		own = layout_style_w(tree, box);
+		if (own == NULL) {
+			error = ENOMEM;
+			goto done;
+		}
+		layout_ruby_text_style(own);
+		box->ruby_text = 1;
+	}
 
 	/* A replaced box shows its element's image (the one found above, or looked up now), and has no children. */
 	if (replaced && !is_control) {
@@ -2767,6 +2808,9 @@ box_build_element(
 
 	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
 	if (replaced || is_iframe || is_loaded_object) {
+		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
 		error = 0;
 		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
 			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
@@ -3289,6 +3333,7 @@ box_first_letter_in(
 		letter = box_new(tree, LAYOUT_TEXT, child->node, style, LAYOUT_WRITABLE_NO);
 		if (letter == NULL)
 			return ENOMEM;
+		letter->first_letter = 1;
 		letter->text = child->text;
 		letter->text_length = end;
 		letter->text_source = child->text_source;
@@ -5109,7 +5154,7 @@ box_styles_paint_same(
 	/* The colors and the opacity. */
 	if (style->background_color != with->background_color || style->outline_color != with->outline_color || style->opacity != with->opacity)
 		return 0;
-	if (style->color != with->color || style->paint_color != with->paint_color)
+	if (style->color != with->color || style->paint_color != with->paint_color || style->column_rule_color != with->column_rule_color)
 		return 0;
 	if (style->background_gradient != with->background_gradient || style->mask_gradient != with->mask_gradient || style->border_image != with->border_image)
 		return 0;
@@ -5174,6 +5219,7 @@ box_patch_colors(
 	style->background_color = from->background_color;
 	memcpy(style->border_color, from->border_color, sizeof(style->border_color));
 	style->outline_color = from->outline_color;
+	style->column_rule_color = from->column_rule_color;
 	style->opacity = from->opacity;
 	style->visibility = from->visibility;
 
@@ -6656,6 +6702,9 @@ box_anonymous_style(
 	style->border_spacing[1] = parent->border_spacing[1];
 	style->border_collapse = parent->border_collapse;
 	style->caption_side = parent->caption_side;
+	style->ruby_position = parent->ruby_position;
+	style->ruby_align = parent->ruby_align;
+	style->ruby_overhang = parent->ruby_overhang;
 	style->white_space = parent->white_space;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;

@@ -46,6 +46,7 @@ static void cbor_put_head(struct pk_cbor_writer *writer, unsigned major, uint64_
 static void cbor_put_raw(struct pk_cbor_writer *writer, const uint8_t *bytes, size_t length);
 static int cbor_walk_item(struct cbor_walk *walk, unsigned depth);
 static int cbor_key_order(const uint8_t *previous, size_t previous_length, const uint8_t *key, size_t key_length);
+static int cbor_key_unique(const struct cbor_walk *walk, size_t map_start, uint64_t pairs, size_t key_start);
 
 /* Starts a writer on a buffer. */
 void
@@ -324,8 +325,8 @@ pk_cbor_skip(
  * Checks that a buffer starts with one well-formed item of this subset:
  * at most PK_CBOR_DEPTH_MAX deep and PK_CBOR_ITEMS_MAX items, every head
  * of the shortest form, and (PK_CBOR_STRICT_MAPS) every map's keys in
- * canonical order and none repeated.  Gives the item's length.  Returns 0,
- * EINVAL, or EMSGSIZE.
+ * canonical order and none repeated, or (PK_CBOR_UNIQUE_KEYS) none
+ * repeated.  Gives the item's length.  Returns 0, EINVAL, or EMSGSIZE.
  */
 int
 pk_cbor_check(
@@ -446,6 +447,7 @@ cbor_walk_item(
 	struct pk_cbor_item item;
 	const uint8_t *previous;
 	size_t previous_length;
+	size_t map_start;
 	size_t key_start;
 	uint64_t index;
 	int error;
@@ -478,9 +480,10 @@ cbor_walk_item(
 	if (item.kind != PK_CBOR_MAP)
 		return 0;
 
-	/* A map's pairs, the keys in canonical order when asked. */
+	/* A map's pairs, the keys in canonical order, or none of them twice, when asked. */
 	previous = NULL;
 	previous_length = 0U;
+	map_start = walk->reader.offset;
 	for (index = 0U; index < item.value; index++) {
 		/* The key. */
 		key_start = walk->reader.offset;
@@ -500,6 +503,13 @@ cbor_walk_item(
 			/* The next key is compared with this one. */
 			previous = walk->reader.data + key_start;
 			previous_length = walk->reader.offset - key_start;
+		}
+
+		/* None of the keys before it is the same. */
+		if ((walk->flags & PK_CBOR_UNIQUE_KEYS) != 0U) {
+			error = cbor_key_unique(walk, map_start, index, key_start);
+			if (error != 0)
+				return error;
 		}
 
 		/* The value. */
@@ -538,5 +548,52 @@ cbor_key_order(
 		return EINVAL;
 
 	/* In order. */
+	return 0;
+}
+
+/*
+ * Tells whether the key just walked (from key_start to where the walk is)
+ * is none of the keys of the pairs before it in its map, whose first pair
+ * is at map_start.  Returns 0, or EINVAL for a repeated key.
+ */
+static int
+cbor_key_unique(
+	const struct cbor_walk *walk,
+	size_t map_start,
+	uint64_t pairs,
+	size_t key_start)
+{
+	struct pk_cbor_reader reader;
+	size_t key_length;
+	size_t start;
+	uint64_t index;
+	int compared;
+	int error;
+
+	/* The pairs before the key, which the walk has already found well formed. */
+	key_length = walk->reader.offset - key_start;
+	pk_cbor_reader_init(&reader, walk->reader.data, key_start);
+	reader.offset = map_start;
+	for (index = 0U; index < pairs; index++) {
+		/* The pair's key. */
+		start = reader.offset;
+		error = pk_cbor_skip(&reader);
+		if (error != 0)
+			return error;
+
+		/* The same bytes are the same key: every item is of the shortest form. */
+		if (reader.offset - start == key_length) {
+			compared = memcmp(reader.data + start, reader.data + key_start, key_length);
+			if (compared == 0)
+				return EINVAL;
+		}
+
+		/* The pair's value. */
+		error = pk_cbor_skip(&reader);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: a key the map did not have yet. */
 	return 0;
 }

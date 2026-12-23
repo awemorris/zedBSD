@@ -144,11 +144,14 @@ struct position_top {
 	size_t end;
 };
 
+static void position_viewport_blocks(const struct layout_tree *tree, struct position_block *initial, struct position_block *port);
 static int position_walk(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing, const struct position_block *viewport, int depth);
+static void position_top_static(struct layout_box *box);
 static int position_place(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_place_once(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_height_limit(const struct css_length *limit, layout_unit area_height, layout_unit frame, layout_unit *bound);
 static void position_content_width(struct css_length *length, layout_unit area_width, layout_unit frame);
+static void position_parent_area(struct layout_box *box);
 static int position_place_fallbacks(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_restore(struct layout_tree *tree, struct layout_box *box, const struct layout_box *saved);
 static int position_fits(const struct layout_box *box, const struct position_block *containing);
@@ -203,20 +206,10 @@ layout_position(
 	struct position_block port;
 	int error;
 
-	/* The initial containing block is the viewport's rectangle at the document's top left. */
+	/* The initial containing block, and that of the fixed boxes. */
 	if (tree->root == NULL)
 		return 0;
-	viewport.x = 0;
-	viewport.y = 0;
-	viewport.width = tree->viewport_width;
-	viewport.height = tree->viewport_height;
-	viewport.mode = CSS_WRITING_HORIZONTAL_TB;
-	viewport.direction = CSS_DIRECTION_LTR;
-
-	/* A fixed box's containing block is the viewport where the page is scrolled to. */
-	port = viewport;
-	port.x = tree->scroll_x;
-	port.y = tree->scroll_y;
+	position_viewport_blocks(tree, &viewport, &port);
 
 	/* Walks from the root, whose own containing block is the viewport (a new pass: no box is placed yet). */
 	/* (0 is the pass of a box not placed yet: the number goes by it.) */
@@ -258,7 +251,7 @@ layout_position_box(
 	containing.height = tree->viewport_height;
 	containing.mode = CSS_WRITING_HORIZONTAL_TB;
 	containing.direction = CSS_DIRECTION_LTR;
-	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
+	for (ancestor = layout_above(box); ancestor != NULL; ancestor = layout_above(ancestor)) {
 		if (box->style->position == CSS_POSITION_FIXED ? layout_contains_fixed(ancestor) : layout_contains_absolute(ancestor)) {
 			position_padding_box(ancestor, &containing);
 			break;
@@ -424,6 +417,7 @@ layout_stacking_kept(
 	own->stack_count = order.count;
 	own->stack_flow = flow;
 	own->stack_kept = 1;
+	own->stack_serial++;
 	wb_vector_release(&order);
 	*turns = own->stack_count != 0 ? own->stack_turns : NULL;
 	*count = own->stack_count;
@@ -1679,6 +1673,27 @@ position_line_width(
 	return width;
 }
 
+/* Gives the initial containing block (the viewport's rectangle at the document's top left) and that of a fixed box no box contains (the viewport where the page is scrolled to). */
+static void
+position_viewport_blocks(
+	const struct layout_tree *tree,
+	struct position_block *initial,
+	struct position_block *port)
+{
+	/* The viewport's rectangle at the document's top left. */
+	initial->x = 0;
+	initial->y = 0;
+	initial->width = tree->viewport_width;
+	initial->height = tree->viewport_height;
+	initial->mode = CSS_WRITING_HORIZONTAL_TB;
+	initial->direction = CSS_DIRECTION_LTR;
+
+	/* The same where the page is scrolled to. */
+	*port = *initial;
+	port->x = tree->scroll_x;
+	port->y = tree->scroll_y;
+}
+
 /* Places the boxes out of the flow under a box, in tree order, with the containing block its descendants have. */
 static int
 position_walk(
@@ -1689,9 +1704,14 @@ position_walk(
 	int depth)
 {
 	struct position_block own;
+	struct position_block initial;
+	struct position_block port;
 	struct layout_box *child;
 	const struct position_block *inner;
+	const struct position_block *absolute;
+	const struct position_block *fixed;
 	int positioned;
+	int top;
 	int error;
 
 	/* Stops at the depth the layout stops at. */
@@ -1716,13 +1736,25 @@ position_walk(
 			if (error != 0)
 				return error;
 		}
+
+		/* One in the top layer, and what is inside it, is placed in the viewport, not in the boxes above it. */
+		absolute = inner;
+		fixed = viewport;
+		top = layout_in_top_layer(child);
+		if (top) {
+			position_viewport_blocks(tree, &initial, &port);
+			absolute = &initial;
+			fixed = &port;
+		}
+
+		/* Places the child when it is out of the flow, a fixed one against the fixed boxes' containing block. */
 		if (child->out_of_flow && child->placed_pass == tree->position_pass) {
 			/* An anchor of a box before it was placed for that box. */
 			error = 0;
 		} else if (child->out_of_flow && child->style->position == CSS_POSITION_FIXED) {
-			error = position_place(tree, child, viewport);
+			error = position_place(tree, child, fixed);
 		} else if (child->out_of_flow) {
-			error = position_place(tree, child, inner);
+			error = position_place(tree, child, absolute);
 		} else {
 			error = 0;
 		}
@@ -1737,13 +1769,44 @@ position_walk(
 				position_frozen_extent(tree, child, 0);
 			continue;
 		}
-		error = position_walk(tree, child, inner, viewport, depth + 1);
+		error = position_walk(tree, child, absolute, fixed, depth + 1);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the boxes under this one are placed. */
 	return 0;
+}
+
+/*
+ * Forgets where the parent of a box in the top layer put it: its static position is the start of its containing block, as if
+ * it were beside the root element, and no grid area is its containing block.
+ * https://drafts.csswg.org/css-position-4/#top-styling
+ */
+static void
+position_top_static(
+	struct layout_box *box)
+{
+	/* The start of the containing block (a fixed box's moves with the scroll). */
+	box->static_x = 0;
+	box->static_y = 0;
+	box->static_scrolled = 0;
+
+	/* No area to be aligned in. */
+	box->static_x_from_right = 0;
+	box->static_x_area_width = 0;
+	box->static_x_align = CSS_ALIGN_AUTO;
+	box->static_x_align_from_right = 0;
+	box->static_y_area_height = 0;
+	box->static_y_align = CSS_ALIGN_AUTO;
+	box->static_unsafe = 0;
+	box->static_x_safe = 0;
+	box->static_y_safe = 0;
+	box->static_grid_area = 0;
+	box->static_fills_parent = 0;
+	box->static_fills_cb = 0;
+	box->cb_set = 0;
+	box->area_from_anchor = 0;
 }
 
 /*
@@ -1758,7 +1821,13 @@ position_place(
 	struct layout_box *box,
 	const struct position_block *containing)
 {
+	int top;
 	int error;
+
+	/* One in the top layer stands in the flow at the viewport's start, wherever its parent put it. */
+	top = layout_in_top_layer(box);
+	if (top)
+		position_top_static(box);
 
 	/* A fixed box in the viewport without insets sits where the flow would put it in the viewport: at the scroll the tree was built for. */
 	if (box->style->position == CSS_POSITION_FIXED && !box->static_scrolled && layout_fixed_to_viewport(box)) {
@@ -1996,7 +2065,7 @@ position_in_scroller(
 {
 	const struct layout_box *ancestor;
 
-	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
+	for (ancestor = layout_above(box); ancestor != NULL; ancestor = layout_above(ancestor)) {
 		if (ancestor->parent == NULL)
 			break;
 		if (ancestor->style->overflow_x != CSS_OVERFLOW_VISIBLE || ancestor->style->overflow_y != CSS_OVERFLOW_VISIBLE)
@@ -2180,6 +2249,31 @@ position_content_width(
 	length->offset = 0;
 }
 
+/* Gives a box whose static position fills its parent's content box the area from there to the far edges (a fieldset's legend takes the room before it). */
+static void
+position_parent_area(
+	struct layout_box *box)
+{
+	const struct layout_box *parent;
+	layout_unit left;
+	layout_unit top;
+
+	/* The parent's content box, placed already. */
+	parent = box->parent;
+	left = parent->x + parent->border[CSS_LEFT] + parent->padding[CSS_LEFT];
+	top = parent->y + parent->border[CSS_TOP] + parent->padding[CSS_TOP];
+
+	/* The static position names the area's left or right edge, and its top. */
+	box->static_x_area_width = left + parent->width - box->static_x;
+	if (box->static_x_from_right)
+		box->static_x_area_width = box->static_x - left;
+	if (box->static_x_area_width < 0)
+		box->static_x_area_width = 0;
+	box->static_y_area_height = top + parent->height - box->static_y;
+	if (box->static_y_area_height < 0)
+		box->static_y_area_height = 0;
+}
+
 /* Lays out and places one box out of the flow in its containing block. */
 static int
 position_place_once(
@@ -2246,6 +2340,16 @@ position_place_once(
 	box->area_overflow = 0;
 	box->area_scrolls = position_in_scroller(box);
 
+	/*
+	 * A child of a grid or a flex container stands where a sole item would,
+	 * in the container's content box.  The container laid its children out
+	 * before a minimum, a maximum, an aspect ratio or its own container gave
+	 * it its final size, which it has now.
+	 * https://drafts.csswg.org/css-flexbox-1/#abspos-items
+	 */
+	if (box->static_fills_parent && box->parent != NULL)
+		position_parent_area(box);
+
 	/* Insets and sizes with anchor functions are finished against the containing block. */
 	if (layout_anchor_wanted(box)) {
 		/* A grid area that names the containing block is what anchor() measures from. */
@@ -2299,6 +2403,19 @@ position_place_once(
 			area_width = 0;
 		if (area_height < 0)
 			area_height = 0;
+
+		/*
+		 * The static position of a grid's child is aligned in the same area.
+		 * Where an edge is the grid's padding edge, the extent is known only
+		 * now: the grid laid its children out before it had its own height.
+		 * https://drafts.csswg.org/css-grid-1/#static-position
+		 */
+		if (box->static_fills_cb && !box->area_from_anchor) {
+			if (box->cb_left_auto || box->cb_right_auto)
+				box->static_x_area_width = area_width;
+			if (box->cb_top_auto || box->cb_bottom_auto)
+				box->static_y_area_height = area_height;
+		}
 	} else if (box->static_grid_area) {
 		area_left = box->static_x -
 		    (box->static_x_from_right ? box->static_x_area_width : 0);

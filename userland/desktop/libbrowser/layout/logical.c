@@ -340,7 +340,7 @@ logical_containing_extent(
 		return box->cb_right - box->cb_left;
 
 	/* The nearest positioned ancestor's padding box. */
-	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
+	for (ancestor = layout_above(box); ancestor != NULL; ancestor = layout_above(ancestor)) {
 		positioned = layout_is_positioned(ancestor);
 		if (!positioned)
 			continue;

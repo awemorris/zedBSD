@@ -463,8 +463,10 @@ update_rule(
 				return 1;
 		}
 
-		/* The target is out of date when it, or another of its group, is. */
+		/* The target is out of date when it, or another of its group, is; with -B, when it has a recipe. */
 		must = always;
+		if (!must && make_options.always_make)
+			must = target_has_recipe(target);
 		if (!must)
 			must = out_of_date(target);
 		if (!must && target->group != NULL)

@@ -156,6 +156,9 @@ extern "C" {
 #define _SC_XOPEN_SHM 111
 #define _SC_XOPEN_UUCP 112
 
+/* The pages of physical memory the machine has; this name is not in POSIX. */
+#define _SC_PHYS_PAGES 113
+
 #define _PC_LINK_MAX 1
 #define _PC_MAX_CANON 2
 #define _PC_MAX_INPUT 3

@@ -2039,14 +2039,17 @@ hit_into(
 	layout_unit *x,
 	layout_unit *y)
 {
-	/* At top, or at the root, the point is where it is. */
-	if (box == top || box->parent == NULL)
+	const struct layout_box *above;
+
+	/* At top, at the root, or in the top layer, the point is where it is. */
+	above = layout_above(box);
+	if (box == top || above == NULL)
 		return 1;
 
 	/* The parent's place first, then the parent's own scale. */
-	if (!hit_into(box->parent, top, x, y))
+	if (!hit_into(above, top, x, y))
 		return 0;
-	return hit_unscale(box->parent, x, y);
+	return hit_unscale(above, x, y);
 }
 
 /*

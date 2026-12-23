@@ -414,6 +414,7 @@ implementation_document(
 	if (doctype != NULL) {
 		dom_remove(doctype);
 		doctype->document = document;
+		dom_node_barrier(doctype, document);
 		dom_append_child(&document->node, doctype);
 	}
 

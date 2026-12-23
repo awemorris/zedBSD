@@ -35,6 +35,7 @@
 #include "view/remote.h"
 #include "view/stats.h"
 #include "view/style.h"
+#include "view/watch.h"
 #include "base/base.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -72,10 +73,6 @@
  * page's animation frames then stop.
  */
 #define FRONT_TICKS_MAX		60U
-
-/* The stack of the script thread: the interpreter's recursion and the collector's scan of it. */
-#define FRONT_STACK_64		(8U * 1024U * 1024U)
-#define FRONT_STACK_32		(2U * 1024U * 1024U)
 
 /* How far away the next timer must be for a collection that is due soon to run while the script thread waits, in milliseconds. */
 #define FRONT_IDLE_COLLECT_MS	30
@@ -327,6 +324,8 @@ struct view_front {
 	struct view_style *style;
 	struct view_presenter *presenter;
 	struct view_frames *frames;
+	/* The memory of the lines of the times of the page's loading (NULL: not asked for), from before the script thread starts to after it ended. */
+	struct view_watch *watch;
 	struct front_call *settling;
 	int64_t input_oldest_us;
 	int64_t input_pending;
@@ -371,6 +370,7 @@ static void front_input_settle(struct view_front *front, const struct wb_vector 
 static void front_unit_noted(void *context, int64_t length_us, int counted);
 static int front_scroll_superseded(const struct wb_vector *taken, size_t index);
 static void front_navigation(struct view_front *front);
+static void front_watch_pressed(struct browser_view *view, int pressed);
 static void front_abort_waits(struct view_front *front);
 static int front_note(struct view_front *front, struct front_note *note);
 static void front_note_free(struct front_note *note);
@@ -461,15 +461,19 @@ view_front_create(
 		return error;
 	}
 
+	/* The lines of the times of the page's loading, when they are asked for. */
+	front->watch = view_watch_create();
+
 	/* The script thread, with a stack for deep scripts (smaller where the address space is). */
-	stack = FRONT_STACK_64;
+	stack = WB_SCRIPT_STACK_64;
 	if (sizeof(void *) < 8U)
-		stack = FRONT_STACK_32;
+		stack = WB_SCRIPT_STACK_32;
 	error = wb_thread_start("browser-script", stack, front_run, front, &front->thread);
 	if (error != 0) {
 		wb_cond_destroy(&front->answered);
 		wb_cond_destroy(&front->changed);
 		wb_mutex_destroy(&front->lock);
+		view_watch_destroy(front->watch);
 		free(front);
 		return error;
 	}
@@ -496,6 +500,7 @@ view_front_create(
 		wb_mutex_destroy(&front->lock);
 		wb_vector_release(&front->items);
 		wb_vector_release(&front->notes);
+		view_watch_destroy(front->watch);
 		free(front);
 		return error;
 	}
@@ -582,6 +587,7 @@ view_front_destroy(
 	wb_cond_destroy(&front->answered);
 	wb_cond_destroy(&front->changed);
 	wb_mutex_destroy(&front->lock);
+	view_watch_destroy(front->watch);
 	free(front);
 }
 
@@ -927,6 +933,7 @@ view_front_pointer_button(
 	item.number = button;
 	item.pressed = pressed;
 	item.modifiers = modifiers;
+	front_watch_pressed(view, pressed);
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -1095,6 +1102,7 @@ view_front_key(
 	}
 
 	/* Pushes the item to the front's queue. */
+	front_watch_pressed(view, pressed);
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -1688,7 +1696,8 @@ view_front_drawn(
  * frame at a scroll and the scroll of the boxes that stay with the
  * viewport, or none (commit NULL: a drawing that failed, or one that
  * differs at each drawing).  A frame committed since with the same scene at
- * that scroll is not drawn again.
+ * that scroll, or with one that draws the same picture there, is not drawn
+ * again.
  */
 void
 view_front_drawing(
@@ -1768,6 +1777,8 @@ view_front_presented(
 		nav = portable_atomic_load(&front->drawn_nav, PORTABLE_RELAXED);
 		if (nav == portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE))
 			view_stats_mark(stats, VIEW_MARK_PRESENT_FIRST, now);
+		if (front->watch != NULL)
+			view_watch_presented(front->watch, serial, now);
 	}
 
 	/* The chance, and the script thread wakes. */
@@ -1804,6 +1815,26 @@ view_front_queued(
 
 	/* Succeeded: the count. */
 	return count;
+}
+
+/*
+ * Reports the times of the lines of the page's loading (view_watch_times):
+ * -1 each when they are not asked for.
+ */
+void
+view_front_watched(
+	const struct browser_view *view,
+	int64_t *still_ms,
+	int64_t *play_ms)
+{
+	const struct view_front *front;
+
+	/* Nothing is known without them. */
+	*still_ms = -1;
+	*play_ms = -1;
+	front = view_front_of(view);
+	if (front != NULL && front->watch != NULL)
+		view_watch_times(front->watch, still_ms, play_ms);
 }
 
 /*
@@ -2104,10 +2135,14 @@ front_loop(
 	struct front_item *item;
 	struct view_stats *stats;
 	struct vm_agent *unit;
+	char rect[VIEW_WATCH_RECT_MAX];
+	uint32_t page_serial;
+	int loading;
 	size_t index;
 	int64_t now;
 	int64_t waited;
 	int64_t opportunity_us;
+	int64_t idle_us;
 	double chain_base;
 	double chain_held;
 	int opportunity;
@@ -2117,6 +2152,7 @@ front_loop(
 	int timeout;
 	int ending;
 	int idle;
+	int found;
 
 	/* The view's counters, which the round's tasks and waits are noted in. */
 	stats = view_stats_of(front->view);
@@ -2128,6 +2164,14 @@ front_loop(
 
 	/* Round after round. */
 	for (;;) {
+		/* The looks at the page of the lines of its times go on while it is quiet. */
+		idle_us = 0;
+		if (front->watch != NULL) {
+			idle_us = wb_stats_now_us();
+			if (timeout < 0 || timeout > VIEW_WATCH_TICK_MS)
+				timeout = VIEW_WATCH_TICK_MS;
+		}
+
 		/* The wait: for an entry, news or the end, at most until the next timer. */
 		wb_mutex_lock(&front->lock);
 
@@ -2150,6 +2194,10 @@ front_loop(
 
 		wb_mutex_unlock(&front->lock);
 
+		/* How long the thread had nothing to do. */
+		if (front->watch != NULL)
+			view_watch_idle(idle_us, wb_stats_now_us());
+
 		/* The agent, which an iframe's thread may hold for its turn. */
 		view_frames_enter(front->frames);
 
@@ -2163,6 +2211,9 @@ front_loop(
 			portable_atomic_fetch_add(&stats->mailbox_wait_us, waited, PORTABLE_RELAXED);
 			view_stats_raise(&stats->mailbox_wait_max_us, waited);
 		}
+
+		/* What the iframes' threads did with the focus since the last round. */
+		(void)view_focus_settle(front->view);
 
 		/* Each entry in order, as a task, unless the view is ending (a call is answered after the round). */
 		chain_base = 0.0;
@@ -2186,9 +2237,14 @@ front_loop(
 					item->base = chain_base + (item->held - chain_held) * item->scale;
 					chained = 0;
 				}
+
+				/* The entry, with when the program made it; what it did with the focus is told as it ends, so that what is typed later is not taken for older. */
+				view_set_input_time(front->view, item->pushed_us);
 				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
 				vm_agent_unit_end(unit);
+				view_set_input_time(front->view, 0);
+				(void)view_focus_settle(front->view);
 
 				/* A finger that went down or a scroll gesture that began has an answer the program waits for. */
 				if (item->kind == FRONT_TOUCH || (item->kind == FRONT_SCROLL_GESTURE && item->number == 0))
@@ -2240,6 +2296,7 @@ front_loop(
 		view_page_time_sync(front->view);
 		view_frames_deliver(front->frames);
 		vm_agent_unit_end(unit);
+		(void)view_focus_settle(front->view);
 
 		/* A present came: the page's animation frames are due in the round, and the frame owed may be committed. */
 		if (opportunity) {
@@ -2262,6 +2319,9 @@ front_loop(
 		/* The view's round (the news, the timers, the images): no task as a whole, its units of work are the tasks. */
 		browser_view_process(front->view);
 
+		/* The frame of another agent that has the focus after all that. */
+		(void)view_focus_settle(front->view);
+
 		/* What the program sees, with what the microtasks the rendering update left changed, and the calls of the round answered with it (a settle when the page is at rest). */
 		front_publish(front);
 		changed = view_rendering_checkpoint(front->view);
@@ -2275,6 +2335,14 @@ front_loop(
 
 		/* Releases the table of the taken entries. */
 		wb_vector_release(&taken);
+
+		/* The look at the page of the lines of its times; the place of the link to click goes the way of the console's lines. */
+		if (front->watch != NULL) {
+			loading = view_page_loading(front->view, &page_serial);
+			found = view_watch_round(front->watch, view_page_shown(front->view), page_serial, loading, rect);
+			if (found)
+				front_console(front, front->view, 0, rect, strlen(rect));
+		}
 
 		/* The next wait's bound (no longer than a settle's next look), and the agent for the iframes' threads. */
 		timeout = browser_view_timeout(front->view);
@@ -2383,6 +2451,10 @@ front_execute(
 	/* The page's clock first: the entry's events read it. */
 	view_page_time_sync(view);
 
+	/* The lines of the times of the page's loading hear of a load that is asked for. */
+	if (front->watch != NULL && (item->kind == FRONT_LOAD || item->kind == FRONT_FOLLOW || item->kind == FRONT_OPEN || item->kind == FRONT_GO))
+		view_watch_navigate(front->watch);
+
 	/* By what the entry asks. */
 	switch (item->kind) {
 	case FRONT_LOAD:
@@ -2426,6 +2498,8 @@ front_execute(
 		error = browser_view_pointer_move(view, (float)item->x, (float)item->y, item->modifiers);
 		break;
 	case FRONT_BUTTON:
+		if (front->watch != NULL && item->pressed)
+			view_watch_input(front->watch, item->stamp_us);
 		error = browser_view_pointer_button(view, (float)item->x, (float)item->y, item->number, item->pressed, item->modifiers);
 		break;
 	case FRONT_LEAVE:
@@ -2452,6 +2526,8 @@ front_execute(
 			error = browser_view_scroll_end(view, (uint32_t)item->sequence);
 		break;
 	case FRONT_KEY:
+		if (front->watch != NULL && item->pressed)
+			view_watch_pressed(front->watch);
 		error = browser_view_key(view, item->text, item->code, item->typed, item->pressed, item->other, item->modifiers);
 		break;
 	case FRONT_FOCUS:
@@ -2605,7 +2681,8 @@ front_publish(
 
 	/*
 	 * A committed frame at the view's size, when the page changed and the drawing thread is ready for one; one the
-	 * window shows already (the drawing thread drew its scene at its scroll) is not drawn again.  An animation frame
+	 * window shows already (the drawing thread drew its scene, or one that draws the same, at its scroll) is not
+	 * drawn again.  An animation frame
 	 * that waits then has its chance a frame's time after the last one; but the frame is drawn again for its present
 	 * when no present came since the latest frame, and once in a while.
 	 */
@@ -2751,7 +2828,7 @@ front_publish_answers(
  * (a new one when the page painted again), the scroll and the size, as the
  * latest committed frame; the one before goes when nobody draws from it.
  * With shown, *shown tells whether the window shows the frame already (the
- * drawing thread drew the frame before with the same scene at the same
+ * drawing thread drew the frame before with the same picture at the same
  * size and scroll, as it draws a placement the program made): its inputs
  * then wait for no present, and a present that came stays seen.  Reports
  * 0, or an error (no page: ENOENT; the latest stays).
@@ -2848,6 +2925,8 @@ front_commit(
 		front->present_seen = 0;
 	portable_atomic_fetch_add(&stats->commit_count, 1, PORTABLE_RELAXED);
 	view_stats_note_list(stats, &scene->list, place.scroll_y, height);
+	if (front->watch != NULL)
+		view_watch_commit(front->watch, commit, same);
 
 	/* Succeeded: the drawing thread draws this one next (when the window does not show it already). */
 	if (shown != NULL)
@@ -2859,9 +2938,12 @@ front_commit(
  * Tells, on the script thread with the front's lock held, whether the
  * picture the drawing thread draws or drew last is what a new committed
  * frame would draw (1): the frame before it, the one drawn, has the same
- * scene and size, and is drawn at the new frame's scroll (a placement of
- * the program's the view's thread has run since, or the frame's own scroll
- * that did not change).
+ * scene (or one that draws the same picture, when the page painted again
+ * only what is covered or off the window) and size, and is drawn at the new
+ * frame's scroll (a placement of the program's the view's thread has run
+ * since, or the frame's own scroll that did not change).  The first frame
+ * of a navigation is never one, even when it draws what the page before it
+ * did.
  */
 static int
 front_commit_shown(
@@ -2869,10 +2951,14 @@ front_commit_shown(
 	const struct view_commit *old,
 	const struct view_commit *commit)
 {
-	/* The same scene at the same size. */
-	if (old == NULL || old->scene != commit->scene)
+	/* The same size. */
+	if (old == NULL)
 		return 0;
 	if (old->width != commit->width || old->height != commit->height || old->scale != commit->scale)
+		return 0;
+
+	/* The first frame of a navigation is drawn, as its present is marked. */
+	if (old->nav != commit->nav)
 		return 0;
 
 	/* Drawn last (or being drawn), at the same scroll. */
@@ -2881,8 +2967,10 @@ front_commit_shown(
 	if (front->picture_scroll != commit->scroll_y || front->picture_pin != commit->layout_scroll)
 		return 0;
 
-	/* The window shows it. */
-	return 1;
+	/* The same scene, or one that draws the same there. */
+	if (old->scene == commit->scene)
+		return 1;
+	return paint_scene_alike(old->scene, commit->scene, commit->scroll_y, commit->layout_scroll, commit->width, commit->height);
 }
 
 /*
@@ -3420,6 +3508,25 @@ front_navigation(
 
 	/* The requests it waits for. */
 	front_abort_waits(front);
+
+	/* The lines of the times of the page's loading: what is shown now no longer counts as standing still. */
+	if (front->watch != NULL)
+		view_watch_left(front->watch);
+}
+
+/* Tells the lines of the times of the page's loading, on the program's thread, of a press that is about to be queued: what is shown stands still from now. */
+static void
+front_watch_pressed(
+	struct browser_view *view,
+	int pressed)
+{
+	struct view_front *front;
+
+	/* Only a press, when the lines are asked for. */
+	front = view_front_of(view);
+	if (front->watch == NULL || !pressed)
+		return;
+	view_watch_pressed(front->watch);
 }
 
 /* Wakes the requests the script thread and the iframes' threads wait for (the loader lives as long as the view). */

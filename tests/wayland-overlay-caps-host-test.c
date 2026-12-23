@@ -16,16 +16,17 @@
  * every factory the NV12 overlay, below the primary, with its largest
  * source and destination, and that later passes tell nothing again; that
  * an output unusable for the overlay (turned), or closed, is told as
- * nothing and the usable output again as the overlay; that a client whose
- * surface the overlay refused is told nothing while the other client is
- * not told again, and a factory it binds later is told nothing too; and
- * that an output without NV12 is told as nothing.
+ * nothing and the usable output again as the overlay; that a surface the
+ * overlay refused changes nothing that any client is told, also while the
+ * capability is asked again after long refusals; and that an output without
+ * NV12 is told as nothing.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland tests/wayland-overlay-caps-host-test.c -o <out> && <out>
  */
 
 #include "userland/desktop/wayland/overlay.c"
+#include "userland/desktop/wayland/overlay-state.c"
 
 #include <stdlib.h>
 
@@ -42,6 +43,8 @@ struct told_event {
 static unsigned commits;
 static int none_nv12;
 static int import_refused;
+static VkResult query_result;
+static uint64_t clock_ms;
 
 /* The events the factories were told, in order, and how many. */
 static struct told_event told[TOLD_MAX];
@@ -149,40 +152,47 @@ case_unusable_and_closed(
 	check(told_count == 2U && told_nothing(&told[0]) && told_nothing(&told[1]), "closed: told nothing");
 }
 
-/* The overlay refuses a client's surface: that client alone is told nothing, from then on. */
+/* The overlay refuses a surface: no client is told anything, then or later. */
 static void
 case_refused_client(
 	void)
 {
-	unsigned index;
-	int other_told;
-
-	/* Known, then the video's import is refused. */
+	/* Known and watched, then the video's import is refused. */
 	test_reset();
 	(void)kwl_overlay_pass(server, &surface, 0U);
 	told_count = 0U;
 	import_refused = 1;
 	buffer.overlay_handle = 0U;
+	surface.overlay_pictures++;
+	clock_ms += 33U;
 	(void)kwl_overlay_pass(server, &surface, 0U);
-	check(surface.overlay_refused == 1U, "refused: the surface is latched composed");
-	check(told_count == 1U && told[0].factory == &factory_a && told_nothing(&told[0]), "refused: its client told nothing");
+	check(server->overlay_machine.state == KWL_OVERLAY_BACKOFF && surface.overlay_memory.wait_ms == 1000U, "refused: it waits");
+	check(told_count == 0U, "refused: the caps are unchanged");
 
-	/* The other client is not told again. */
-	other_told = 0;
-	for (index = 0U; index < told_count && index < TOLD_MAX; index++) {
-		if (told[index].factory == &factory_b)
-			other_told = 1;
-	}
-	check(!other_told, "refused: the other client not told again");
-
-	/* A factory the refused client binds later is told nothing. */
-	told_count = 0U;
+	/* A factory bound later is told what the others were. */
 	memset(&factory_a2, 0, sizeof(factory_a2));
 	factory_a2.id = 9U;
 	factory_a2.kind = KWL_FACTORY;
 	factory_a2.client = &client_a;
 	kwl_overlay_caps_bind(server, &factory_a2);
-	check(told_count == 1U && told_nothing(&told[0]), "refused: a later binding told nothing");
+	check(told_count == 1U && told_nv12(&told[0]), "refused: a later binding told the overlay");
+
+	/* The wait at its limit asks the output again; while it cannot say, nothing is told. */
+	told_count = 0U;
+	surface.overlay_memory.wait_ms = 16000U;
+	clock_ms += 1100U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	clock_ms += 33U;
+	surface.overlay_pictures++;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(surface.overlay_memory.wait_ms == 32000U && server->overlay_caps_ask == 1U, "refused: asked again at 32 s");
+	query_result = VK_NOT_READY;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_caps_ask == 1U && server->overlay_caps_valid == 1U, "refused: the old caps kept while asking");
+	query_result = VK_SUCCESS;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_caps_ask == 0U && told_count == 0U, "refused: nothing told for the same caps");
 }
 
 /* An output whose overlay has no NV12 is told as nothing. */
@@ -306,6 +316,8 @@ test_reset(
 	import_refused = 0;
 	none_nv12 = 0;
 	told_count = 0U;
+	query_result = VK_SUCCESS;
+	clock_ms = 1000U;
 }
 
 /* The output's overlay: NV12 (unless none_nv12), the output's size, below the primary. */
@@ -315,6 +327,10 @@ kl_backend_gpu_overlay_query(
 	struct kl_backend_gpu_overlay_caps *caps)
 {
 	(void)swapchain;
+
+	/* The case's answer. */
+	if (query_result != VK_SUCCESS)
+		return query_result;
 
 	/* One plane. */
 	caps->formats = none_nv12 ? 0U : KL_BACKEND_GPU_OVERLAY_FORMAT_NV12;
@@ -353,6 +369,28 @@ kl_backend_gpu_overlay_import(
 	return VK_SUCCESS;
 }
 
+/* One layout for every buffer. */
+uint64_t
+kl_backend_gpu_overlay_layout(
+	const unsigned char *description,
+	size_t size)
+{
+	(void)description;
+	(void)size;
+	return 1U;
+}
+
+/* Every colour is the shader's. */
+int
+kl_backend_gpu_overlay_colour(
+	const unsigned char *description,
+	size_t size)
+{
+	(void)description;
+	(void)size;
+	return 1;
+}
+
 /* Nothing to destroy. */
 void
 kl_backend_gpu_overlay_destroy(
@@ -361,6 +399,32 @@ kl_backend_gpu_overlay_destroy(
 {
 	(void)swapchain;
 	(void)handle;
+}
+
+/* Nothing is scheduled, so nothing waits for an answer. */
+VkResult
+kl_backend_gpu_overlay_answer(
+	VkSwapchainKHR swapchain)
+{
+	(void)swapchain;
+	return VK_SUCCESS;
+}
+
+/* The pass's counters read no clock here. */
+uint64_t
+kwl_cycles(
+	void)
+{
+	return 0U;
+}
+
+/* No timer is armed. */
+int
+kwl_timer_armed(
+	const struct kwl_timer *timer)
+{
+	(void)timer;
+	return 0;
 }
 
 /* A commit is counted. */
@@ -456,8 +520,8 @@ uint64_t
 kwl_milliseconds(
 	void)
 {
-	/* Always the same time. */
-	return 1000U;
+	/* The case's clock. */
+	return clock_ms;
 }
 
 /* No timers run. */

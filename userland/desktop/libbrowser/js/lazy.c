@@ -383,7 +383,8 @@ lazy_keep_failure(
  * what is not supported), or ENOMEM.  A failure leaves the stub a stub; one
  * that is not for want of memory is kept in it (lazy_keep_failure), says
  * what failed on standard error once, and later calls throw the same error
- * at once.
+ * at once.  A function that nests too deeply is a RangeError instead,
+ * neither kept nor said.
  */
 int
 js_lazy_compile(
@@ -439,6 +440,10 @@ js_lazy_compile(
 	wb_stats_add(WB_STAT_JS_LAZY_US, elapsed);
 	wb_stats_max(WB_STAT_JS_LAZY_MAX_US, elapsed);
 	wb_stats_add(WB_STAT_JS_LAZY_UNITS, (int64_t)length);
+
+	/* Too deep a function is a RangeError, neither said nor kept (the stack it may use is measured at each compile). */
+	if (status == EINVAL && error.too_deep)
+		return vm_throw_error(realm, VM_ERROR_RANGE, error.message);
 
 	/*
 	 * A failure the source causes: said once, as the eager compile says it

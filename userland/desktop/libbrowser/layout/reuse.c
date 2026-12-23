@@ -687,9 +687,15 @@ reuse_sealed_local(
 	double x;
 	double y;
 	int display;
+	int top;
 
 	/* An svg with the boxes of its foreignObject elements has boxes out of the flow below it that this does not follow. */
 	if (box->svg_foreign)
+		return 0;
+
+	/* One in the top layer is placed in the viewport, whatever box above it would contain it. */
+	top = layout_in_top_layer(box);
+	if (top)
 		return 0;
 
 	switch (box->kind) {
@@ -931,6 +937,10 @@ layout_reuse_take(
 		return NULL;
 	box = entry->box;
 	if (box->fragmented || box->continuation)
+		return NULL;
+
+	/* A ruby's annotation is one only in its ruby's lines, and no box is taken there. */
+	if (box->ruby_text)
 		return NULL;
 
 	/* An inline box cut around blocks with parts before or after them: taken, its parts would not be made again. */

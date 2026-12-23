@@ -193,6 +193,10 @@ struct js_node {
 	struct js_scope *scope;
 };
 
+/* The compiler's state, and what its scope pass learned of a function (js/compile.h). */
+struct js_compiler;
+struct js_function_info;
+
 /*
  * A parsed program: its tree and the arena every node and string of it
  * lives in.
@@ -208,6 +212,9 @@ struct js_program {
 	/* The parsed source, borrowed from the caller until the program is compiled. */
 	const uint16_t *source;
 	size_t source_length;
+	/* The compiler and what its scope pass learned of the program, when js_program_prepare made that pass (in the arena; NULL otherwise). */
+	struct js_compiler *compiler;
+	struct js_function_info *info;
 };
 
 /*
@@ -215,12 +222,15 @@ struct js_program {
  * message.  unsupported says the source is a script but uses what the
  * compiler does not support yet.  out_of_memory says the message is no
  * syntax error: the parser's memory ran out, and the parser returns ENOMEM.
+ * too_deep says the source nests deeper than the parser or the compiler
+ * follows, which is a RangeError for the script.
  */
 struct js_syntax_error {
 	uint32_t line;
 	uint32_t column;
 	int unsupported;
 	int out_of_memory;
+	int too_deep;
 	char message[160];
 };
 
@@ -229,6 +239,7 @@ int js_parse(const uint16_t *source, size_t length, unsigned how, struct js_prog
 int js_parse_at(const uint16_t *source, size_t length, unsigned how, uint32_t line, uint32_t column, struct js_program *program, struct js_syntax_error *error);
 int js_parse_lazy(const uint16_t *units, size_t length, uint32_t origin, uint32_t line, uint32_t column, uint32_t state, struct js_program *program, struct js_syntax_error *error);
 void js_program_release(struct js_program *program);
+int js_syntax_error_kind(const struct js_syntax_error *error);
 
 /* Compiling and running (compile.c). */
 struct js_module;
@@ -248,6 +259,7 @@ struct js_module_import_info {
 	/* Whether the import binds the module's namespace (import * as): imported is then NULL. */
 	int namespace;
 };
+int js_program_prepare(struct js_program *program, struct js_syntax_error *error);
 int js_compile(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_syntax_error *error);
 
 /*

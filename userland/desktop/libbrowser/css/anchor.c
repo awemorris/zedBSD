@@ -28,6 +28,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*
+ * The deepest nesting of functions and parentheses in a value with anchor
+ * functions: each level is a recursion with a frame of a few KiB.
+ */
+#define ANCHOR_NEST_MAX	32
+
 /* A part of a calculation while it is parsed: a sum of lengths and anchor functions, or a plain number. */
 struct anchor_sum {
 	struct css_anchor_expr expr;
@@ -42,11 +48,14 @@ struct anchor_reader {
 	size_t count;
 	size_t at;
 	int sizes;
+	/* How many values are being read around the current one. */
+	int depth;
 };
 
 static int anchor_sum(struct anchor_reader *reader, struct anchor_sum *sum);
 static int anchor_product(struct anchor_reader *reader, struct anchor_sum *sum);
 static int anchor_atom(struct anchor_reader *reader, struct anchor_sum *sum);
+static int anchor_atom_read(struct anchor_reader *reader, struct anchor_sum *sum);
 static int anchor_function(struct anchor_reader *reader, int size_function, struct anchor_sum *sum);
 static int anchor_math(struct anchor_reader *reader, int kind, struct anchor_sum *sum);
 static int anchor_math_kind(const struct css_token *token);
@@ -257,9 +266,34 @@ anchor_product(
 	}
 }
 
-/* Parses a number, a length, a percentage, calc() or parentheses, or an anchor function. */
+/* Parses a number, a length, a percentage, calc() or parentheses, or an anchor function, no deeper than ANCHOR_NEST_MAX. */
 static int
 anchor_atom(
+	struct anchor_reader *reader,
+	struct anchor_sum *sum)
+{
+	int error;
+
+	/* Too deep a value is none. */
+	if (reader->depth >= ANCHOR_NEST_MAX)
+		return EINVAL;
+
+	/* Reads the value, one level deeper. */
+	reader->depth++;
+	error = anchor_atom_read(reader, sum);
+	reader->depth--;
+
+	/* Propagates a value that does not parse. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is read. */
+	return 0;
+}
+
+/* Reads one value for anchor_atom(), which counts its level. */
+static int
+anchor_atom_read(
 	struct anchor_reader *reader,
 	struct anchor_sum *sum)
 {
