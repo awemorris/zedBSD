@@ -4103,6 +4103,203 @@ cleanup:
 	return status;
 }
 
+/* Appends text as a quoted CSS string: the quote and the backslash escaped, a control as its code point. */
+static int
+values_quoted_append(
+	struct wb_units *out,
+	const uint16_t *text,
+	size_t length)
+{
+	char escape[16];
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	error = filter_append(out, "\"", 1);
+	for (index = 0; index < length && error == 0; index++) {
+		unit = text[index];
+		if (unit == 0) {
+			unit = 0xfffdU;
+			error = wb_units_append(out, &unit, 1U);
+		} else if ((unit >= 0x01U && unit <= 0x1fU) || unit == 0x7fU) {
+			snprintf(escape, sizeof(escape), "\\%x ", (unsigned)unit);
+			error = filter_append(out, escape, strlen(escape));
+		} else {
+			if (unit == '"' || unit == '\\')
+				error = filter_append(out, "\\", 1);
+			if (error == 0)
+				error = wb_units_append(out, &unit, 1U);
+		}
+	}
+	if (error == 0)
+		error = filter_append(out, "\"", 1);
+	return error;
+}
+
+/*
+ * Writes a declared value with its colors and addresses as other browsers
+ * serialize them: a hex color, rgb(), rgba(), hsl() and hsla() as rgb(r, g, b)
+ * or rgba(r, g, b, a) (inside light-dark() too), and an address (url(a.png), url('a.png'), and a bare
+ * string an image-set() offers) as url("a.png").  A named color is kept, and so
+ * is a value that substitutes var(), env() or attr(), which is not parsed until
+ * it is used.  *handled is 1 only when the text changed.
+ */
+int
+css_color_url_serialize(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out,
+	int *handled)
+{
+	enum { VALUES_URL_DEPTH = 16 };
+	const struct css_token *token;
+	struct css_token *tokens;
+	struct wb_arena arena;
+	char color_text[48];
+	uint32_t color;
+	size_t count;
+	size_t index;
+	size_t used;
+	size_t inner;
+	size_t first;
+	size_t copied;
+	size_t start;
+	size_t end;
+	size_t depth;
+	int images[VALUES_URL_DEPTH];
+	int option;
+	int status;
+
+	*handled = 0;
+	wb_arena_init(&arena, 0);
+	status = css_tokenize(&arena, units, length, &tokens, &count);
+	if (status != 0)
+		goto cleanup;
+
+	/* A substitution keeps the whole value as written. */
+	for (index = 0; index < count; index++) {
+		token = &tokens[index];
+		if (token->type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(token, "var") || css_ident_equal(token, "env") || css_ident_equal(token, "attr")))
+			goto cleanup;
+	}
+
+	/* The source between the pieces written anew is copied as it is. */
+	first = out->length;
+	copied = 0;
+	depth = 0;
+	option = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		token = &tokens[index];
+		if (token->source_start < copied || token->source_end > length || token->source_end < token->source_start)
+			continue;
+		start = token->source_start;
+		end = 0;
+		color_text[0] = '\0';
+		used = 1;
+		switch (token->type) {
+		case CSS_TOKEN_HASH:
+			if (values_hex_color(token->text, token->length, &color) == 0) {
+				values_color_text(color, color_text, sizeof(color_text));
+				end = token->source_end;
+			}
+			break;
+		case CSS_TOKEN_URL:
+			end = token->source_end;
+			break;
+		case CSS_TOKEN_STRING:
+			/* A string that starts one of an image-set()'s options is its address. */
+			if (option && depth != 0 && depth <= VALUES_URL_DEPTH && images[depth - 1U])
+				end = token->source_end;
+			break;
+		case CSS_TOKEN_FUNCTION:
+			used = values_function_length(tokens + index, count - index);
+			/* light-dark() stays a function; the colors inside it are written. */
+			if (used >= 2U && !css_ident_equal(token, "light-dark") &&
+			    tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN &&
+			    css_parse_color(tokens + index, used, &color) == 0) {
+				values_color_text(color, color_text, sizeof(color_text));
+				end = tokens[index + used - 1U].source_end;
+				break;
+			}
+			if (css_ident_equal(token, "url")) {
+				/* url("a.png"): the string alone, between optional whitespace. */
+				inner = index + 1U;
+				while (inner < index + used && tokens[inner].type == CSS_TOKEN_WHITESPACE)
+					inner++;
+				if (inner < index + used && tokens[inner].type == CSS_TOKEN_STRING) {
+					token = &tokens[inner];
+					inner++;
+					while (inner < index + used && tokens[inner].type == CSS_TOKEN_WHITESPACE)
+						inner++;
+					if (inner + 1U == index + used && tokens[inner].type == CSS_TOKEN_CLOSE_PAREN) {
+						end = tokens[inner].source_end;
+						break;
+					}
+				}
+				token = &tokens[index];
+			}
+			used = 1;
+			break;
+		default:
+			break;
+		}
+
+		/* The nesting, and whether the next argument starts an option. */
+		if (end == 0) {
+			if (token->type == CSS_TOKEN_FUNCTION || token->type == CSS_TOKEN_OPEN_PAREN ||
+			    token->type == CSS_TOKEN_OPEN_SQUARE || token->type == CSS_TOKEN_OPEN_CURLY) {
+				if (depth < VALUES_URL_DEPTH)
+					images[depth] = token->type == CSS_TOKEN_FUNCTION &&
+					    (css_ident_equal(token, "image-set") || css_ident_equal(token, "-webkit-image-set"));
+				depth++;
+				option = 1;
+			} else if (token->type == CSS_TOKEN_CLOSE_PAREN || token->type == CSS_TOKEN_CLOSE_SQUARE ||
+			    token->type == CSS_TOKEN_CLOSE_CURLY) {
+				if (depth != 0)
+					depth--;
+				option = 0;
+			} else if (token->type == CSS_TOKEN_COMMA) {
+				option = 1;
+			} else if (token->type != CSS_TOKEN_WHITESPACE) {
+				option = 0;
+			}
+			continue;
+		}
+		option = 0;
+
+		/* The source before the piece, then the piece in its new form. */
+		status = wb_units_append(out, units + copied, start - copied);
+		if (status != 0)
+			break;
+		if (color_text[0] != '\0') {
+			status = filter_append(out, color_text, strlen(color_text));
+		} else {
+			status = filter_append(out, "url(", 4);
+			if (status == 0)
+				status = values_quoted_append(out, token->text, token->length);
+			if (status == 0)
+				status = filter_append(out, ")", 1);
+		}
+		copied = end;
+		index += used - 1U;
+	}
+	if (status == 0 && out->length != first)
+		status = wb_units_append(out, units + copied, length - copied);
+	if (status != 0)
+		goto cleanup;
+	if (out->length != first && (out->length - first != length ||
+	    memcmp(out->data + first, units, length * sizeof(uint16_t)) != 0))
+		*handled = 1;
+	else
+		out->length = first;
+
+cleanup:
+	/* No tokenizer source slice survives its arena. */
+	wb_arena_release(&arena);
+	return status;
+}
+
 /* Parses one text-decoration-line value with the production CSS tokenizer. */
 int
 css_decoration_line_parse(
