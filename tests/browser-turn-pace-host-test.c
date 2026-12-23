@@ -41,6 +41,8 @@ static void test_displays(void);
 static void run_chances(struct css_turn_pace *pace, const double *times, int count, double cost, double seconds);
 static void test_chances(void);
 static void test_rate(void);
+static void test_over(void);
+static void test_to_and_fro(void);
 static void test_shared_heavy(void);
 static void test_shared_light(void);
 static void test_hold(void);
@@ -64,6 +66,8 @@ main(void)
 	test_displays();
 	test_chances();
 	test_rate();
+	test_over();
+	test_to_and_fro();
 	test_shared_heavy();
 	test_shared_light();
 	test_hold();
@@ -253,8 +257,8 @@ test_margin(void)
 		failures++;
 	}
 
-	/* Past the margin it is given up. */
-	(void)feed(&pace, now, 10.2, 10);
+	/* Past the margin it is given up, after a second. */
+	(void)feed(&pace, now, 10.2, 15);
 	check_step(&pace, 50.0, "given up");
 }
 
@@ -469,6 +473,80 @@ test_rate(void)
 	(void)feed(&pace, 1.0, 1.0, 10);
 	run_chances(&pace, usual, 1, 3.0, 60.0);
 	check_step(&pace, EVERY, "3 ms at 60 Hz");
+}
+
+/* A little too much for less than a second is borne, for longer it is not, and twice as much not at all; nor do the first quick chances of every frame count. */
+static void
+test_over(void)
+{
+	static const double usual[] = { 50.0 / 3.0 };
+	static const double first[] = { 10.0, 9.0, 11.0, 8.0, 10.0, 15.0 };
+	struct css_turn_pace pace;
+	double now;
+	int round;
+
+	/* 6 ms of 16.7: nine tenths of a second at most, over and over. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 3.5, 10);
+	for (round = 0; round < 20; round++) {
+		now = feed(&pace, now, 6.0, 9);
+		check_step(&pace, EVERY, "a little too much for a while");
+		now = feed(&pace, now, 3.5, 5);
+	}
+
+	/* For longer. */
+	(void)feed(&pace, now, 6.0, 14);
+	check_step(&pace, 100.0 / 3.0, "a little too much for longer");
+
+	/* 11 ms: three of the last five tell it. */
+	css_turn_pace_start(&pace);
+	now = feed(&pace, 1.0, 3.5, 10);
+	(void)feed(&pace, now, 11.0, 3);
+	check_step(&pace, 100.0 / 3.0, "twice too much");
+
+	/* 4.8 ms are borne at 60 Hz, though the first chances come as fast as the compositor takes frames. */
+	css_turn_pace_start(&pace);
+	(void)feed(&pace, 1.0, 3.5, CSS_TURN_COSTS);
+	run_chances(&pace, first, 6, 4.8, 0.06);
+	run_chances(&pace, usual, 1, 4.8, 30.0);
+	check_step(&pace, EVERY, "the first chances");
+}
+
+/* A page whose updates fit the longer time but never the shorter one goes to and fro ever more seldom: four times in the first minute, and at most once in one from the third on. */
+static void
+test_to_and_fro(void)
+{
+	struct css_turn_pace pace;
+	double due;
+	double now;
+	double cost;
+	int minute;
+	int slowed[5];
+	int level;
+
+	/* Five minutes of a display of 60 Hz: 7 ms at every frame, 4 ms at every second one. */
+	for (minute = 0; minute < 5; minute++)
+		slowed[minute] = 0;
+	css_turn_pace_start(&pace);
+	due = 100.0;
+	for (now = 100.0; now < 399.9; now += 1.0 / 60.0) {
+		if (!css_turn_pace_due(due, now))
+			continue;
+		due = css_turn_pace_next(&pace, due, now, 1);
+		level = pace.level;
+		cost = 0.004;
+		if (level == 0)
+			cost = 0.007;
+		css_turn_pace_note(&pace, now, cost, 1);
+		if (pace.level > level)
+			slowed[(int)((now - 100.0) / 60.0)]++;
+	}
+
+	/* The first minute, and the last three. */
+	if (slowed[0] < 1 || slowed[0] > 4 || slowed[2] > 1 || slowed[3] > 1 || slowed[4] > 1) {
+		printf("to and fro: slowed %d %d %d %d %d times a minute\n", slowed[0], slowed[1], slowed[2], slowed[3], slowed[4]);
+		failures++;
+	}
 }
 
 /* After a short time was learned, nothing but dear updates with other work in them bring it back to 80 ms, a time each second. */

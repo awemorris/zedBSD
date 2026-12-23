@@ -1233,6 +1233,7 @@ static void cascade_gauge_size(const struct dom_element *element, struct css_sty
 static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static void cascade_inlinify(struct css_style *style);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
@@ -1289,6 +1290,7 @@ static int cascade_folded_atom(struct css_engine *engine, const struct vm_string
 static void cascade_children_retire(struct css_engine *engine, struct dom_element *element, int ticked, int takers);
 static void cascade_siblings_retire(struct css_engine *engine, struct dom_node *parent, int ticked, int takers);
 static int cascade_style_passes_same(const struct css_style *kept, const struct css_style *style);
+static int cascade_style_passes_color(const struct css_style *kept, const struct css_style *style);
 static void cascade_name_note(unsigned *bits, unsigned position, struct vm_string *subject, int deep, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
 static void cascade_name_walks(struct css_engine *engine, struct dom_element *element, unsigned *bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after);
 static struct cascade_name_walk *cascade_name_walk_find(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
@@ -3336,6 +3338,54 @@ css_style_equal(
 	return 1;
 }
 
+/*
+ * Gives a style's display as one number, with the flags a parsed display value carries.
+ */
+int
+css_style_display(
+	const struct css_style *style)
+{
+	int display;
+
+	/* The display, then what its flags say. */
+	display = style->display;
+	if (style->display_root)
+		display |= CSS_DISPLAY_ROOT;
+
+	/* A ruby container, or an annotation. */
+	if (style->ruby == CSS_RUBY_CONTAINER)
+		display |= CSS_DISPLAY_RUBY;
+	else if (style->ruby == CSS_RUBY_TEXT)
+		display |= CSS_DISPLAY_RUBY_TEXT;
+
+	/* The display as parsed. */
+	return display;
+}
+
+/*
+ * Sets a style's display from a parsed display value: the display, and what its flags say.
+ */
+void
+css_style_display_set(
+	struct css_style *style,
+	int display)
+{
+	/* The display without the flags. */
+	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT);
+
+	/* Whether its inner type is flow-root. */
+	style->display_root = 0;
+	if ((display & CSS_DISPLAY_ROOT) != 0)
+		style->display_root = 1;
+
+	/* Whether it is a ruby container, or an annotation. */
+	style->ruby = CSS_RUBY_NONE;
+	if ((display & CSS_DISPLAY_RUBY) != 0)
+		style->ruby = CSS_RUBY_CONTAINER;
+	else if ((display & CSS_DISPLAY_RUBY_TEXT) != 0)
+		style->ruby = CSS_RUBY_TEXT;
+}
+
 /* Sets where the engine's own cascades add their times (NULL: none). */
 void
 css_engine_set_times(
@@ -3775,7 +3825,7 @@ css_style_makes_context(
  * and not in what any box is made of: the background color, the places and
  * sizes of the background's layers, the gradients of the layers, of the mask
  * and of the border image that have one in both (the layout reads only
- * whether there is one; they are drawn of the style each time), the border colors, the outline,
+ * whether there is one; they are drawn of the style each time), the border colors, the columns' rule's color, the outline,
  * the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
@@ -3787,7 +3837,8 @@ css_style_makes_context(
  * stays as it was: the element is not the document's root (root: the only
  * one a view transition's are made of), its rules are the same, nothing it
  * inherits changed, and it took nothing by an explicit inherit
- * (pseudo_takes).  Not when
+ * (pseudo_takes).  When the color alone of what it inherits changed, the boxes of a ::before and an ::after take it too
+ * (cascade_style_passes_color): the page computes their styles again.  Not when
  * the shadows come or go, or a background color or an outline of an element
  * that may have an inline box (an inline box's line records the
  * boxes it paints one of them for), nor when the opacity makes
@@ -3827,6 +3878,8 @@ css_style_paint_only(
 			return 0;
 		passes = cascade_style_passes_same(kept, style);
 		if (!passes)
+			passes = cascade_style_passes_color(kept, style);
+		if (!passes)
 			return 0;
 	}
 
@@ -3850,6 +3903,7 @@ css_style_paint_only(
 	mixed.outline_style_declared = kept->outline_style_declared;
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
+	mixed.column_rule_color = kept->column_rule_color;
 	mixed.current_colors = kept->current_colors;
 	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
 	mixed.text_decoration_color = kept->text_decoration_color;
@@ -4559,13 +4613,23 @@ css_engine_compute_pseudo(
 	return 0;
 }
 
-/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end. */
+/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void
 css_engine_forget_pseudo(
 	struct css_engine *engine,
 	const struct dom_element *element,
 	int pseudo)
 {
+	struct cascade_cached *cached;
+
+	/* The element's next change is not one of the pseudo-element's (css_style_paint_only). */
+	cached = NULL;
+	if (engine->style_capacity != 0)
+		cached = cascade_style_slot(engine, element);
+	if (cached != NULL && cached->element == element)
+		cached->pseudo_takes &= ~(1 << pseudo);
+
+	/* What ran of it. */
 	if (engine->motions != NULL)
 		css_motions_forget_pseudo(engine->motions, element, pseudo);
 }
@@ -5336,6 +5400,9 @@ cascade_compute(
 		style->border_spacing[1] = parent->border_spacing[1];
 		style->border_collapse = parent->border_collapse;
 		style->caption_side = parent->caption_side;
+		style->ruby_position = parent->ruby_position;
+		style->ruby_align = parent->ruby_align;
+		style->ruby_overhang = parent->ruby_overhang;
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
@@ -5810,6 +5877,11 @@ cascade_compute(
 	    (style->writing_mode != parent->writing_mode || style->writing_sideways != parent->writing_sideways))
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
 
+	/* What is in a ruby, or in its annotation, in the flow is on its line: a block-level box there is the inline-level one of its kind. */
+	if (parent != NULL && parent->ruby != CSS_RUBY_NONE && style->float_side == CSS_FLOAT_NONE &&
+	    style->position != CSS_POSITION_ABSOLUTE && style->position != CSS_POSITION_FIXED)
+		cascade_inlinify(style);
+
 	/* A progress bar or a meter that would be an inline box is an inline block (unless its appearance is none), and one with no box of its own is not shown. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
@@ -5896,11 +5968,44 @@ cascade_compute(
 	return 0;
 }
 
+/* Turns a block-level display into the inline-level one of its kind (CSS Display 3; the parts of a table stay as they are). */
+static void
+cascade_inlinify(
+	struct css_style *style)
+{
+	/* Each block-level kind has its inline-level one; the rest are left. */
+	switch (style->display) {
+	case CSS_DISPLAY_BLOCK:
+		/* A block that is a ruby container becomes an inline one, any other block an inline block. */
+		style->display = CSS_DISPLAY_INLINE_BLOCK;
+		if (style->ruby == CSS_RUBY_CONTAINER)
+			style->display = CSS_DISPLAY_INLINE;
+		style->display_root = 0;
+		break;
+	case CSS_DISPLAY_LIST_ITEM:
+		style->display = CSS_DISPLAY_INLINE_BLOCK;
+		style->display_root = 0;
+		break;
+	case CSS_DISPLAY_TABLE:
+		style->display = CSS_DISPLAY_INLINE_TABLE;
+		break;
+	case CSS_DISPLAY_FLEX:
+		style->display = CSS_DISPLAY_INLINE_FLEX;
+		break;
+	case CSS_DISPLAY_GRID:
+		style->display = CSS_DISPLAY_INLINE_GRID;
+		break;
+	default:
+		break;
+	}
+}
+
 /*
  * Tells whether the text decoration of its parent stops at an element: one
- * that floats or is out of the flow, or an atomic inline (an inline block,
- * table, flex or grid container, or a button laid out as an inline block),
- * unless a flex or grid container makes it a block item.
+ * that floats or is out of the flow, a ruby's annotation, or an atomic
+ * inline (an inline block, table, flex or grid container, or a button laid
+ * out as an inline block), unless a flex or grid container makes it a block
+ * item.
  */
 static int
 cascade_decoration_stops(
@@ -5915,6 +6020,10 @@ cascade_decoration_stops(
 	if (style->float_side != CSS_FLOAT_NONE)
 		return 1;
 	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		return 1;
+
+	/* A ruby's annotation: the decoration is its base's. */
+	if (style->ruby == CSS_RUBY_TEXT && parent->ruby == CSS_RUBY_CONTAINER)
 		return 1;
 
 	/* An atomic inline. */
@@ -17867,6 +17976,9 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_OVERFLOW_WRAP ||
+		    property == CSS_PROP_RUBY_POSITION ||
+		    property == CSS_PROP_RUBY_ALIGN ||
+		    property == CSS_PROP_RUBY_OVERHANG ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
@@ -18058,8 +18170,7 @@ cascade_apply(
 		style->animation_composition = value->keyword == 2 ? value->ident : NULL;
 		break;
 	case CSS_PROP_DISPLAY:
-		style->display = value->keyword & ~CSS_DISPLAY_ROOT;
-		style->display_root = (value->keyword & CSS_DISPLAY_ROOT) != 0;
+		css_style_display_set(style, value->keyword);
 		break;
 	case CSS_PROP_POSITION:
 		style->position = value->keyword;
@@ -18544,6 +18655,15 @@ cascade_apply(
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = value->keyword;
 		break;
+	case CSS_PROP_RUBY_POSITION:
+		style->ruby_position = value->keyword;
+		break;
+	case CSS_PROP_RUBY_ALIGN:
+		style->ruby_align = value->keyword;
+		break;
+	case CSS_PROP_RUBY_OVERHANG:
+		style->ruby_overhang = value->keyword;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = value->keyword;
 		break;
@@ -19019,6 +19139,7 @@ cascade_inherit(
 	case CSS_PROP_DISPLAY:
 		style->display = parent->display;
 		style->display_root = parent->display_root;
+		style->ruby = parent->ruby;
 		break;
 	case CSS_PROP_POSITION:
 		style->position = parent->position;
@@ -19728,6 +19849,15 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = parent->overflow_wrap;
+		break;
+	case CSS_PROP_RUBY_POSITION:
+		style->ruby_position = parent->ruby_position;
+		break;
+	case CSS_PROP_RUBY_ALIGN:
+		style->ruby_align = parent->ruby_align;
+		break;
+	case CSS_PROP_RUBY_OVERHANG:
+		style->ruby_overhang = parent->ruby_overhang;
 		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = parent->white_space;
@@ -21001,6 +21131,7 @@ cascade_animation_painted(
 	/* The others. */
 	switch (property) {
 	case CSS_PROP_OPACITY:
+	case CSS_PROP_COLOR:
 	case CSS_PROP_BACKGROUND_COLOR:
 	case CSS_PROP_BORDER_TOP_COLOR:
 	case CSS_PROP_BORDER_RIGHT_COLOR:
@@ -26554,6 +26685,7 @@ cascade_style_passes_same(
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
 	mixed.outline_style_declared = kept->outline_style_declared;
+	mixed.column_rule_color = kept->column_rule_color;
 
 	/* The background, and which colors were currentcolor. */
 	mixed.background_color = kept->background_color;
@@ -26610,6 +26742,36 @@ cascade_style_passes_same(
 	mixed.animation_fill_mode = kept->animation_fill_mode;
 	memcpy(mixed.animation_held, kept->animation_held, sizeof(mixed.animation_held));
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/*
+ * Tells whether two styles of an element pass the same values on to its pseudo-elements but for the color, and those that make a
+ * box of it are at most its ::before and ::after: the page finds the boxes of those two under the element's and gives them the
+ * color (page_paint_patch_pseudos).  An element of display: contents has no box to find them under.
+ */
+static int
+cascade_style_passes_color(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	struct css_style mixed;
+	int boxes;
+	int same;
+
+	/* A ::before and an ::after alone, of an element with a box. */
+	boxes = cascade_pseudo_boxes(style, 0);
+	if ((boxes & ~((1 << CSS_PSEUDO_ELEMENT_BEFORE) | (1 << CSS_PSEUDO_ELEMENT_AFTER))) != 0)
+		return 0;
+	if (style->display == CSS_DISPLAY_CONTENTS)
+		return 0;
+
+	/* The new style with the kept one's color passes on what the kept one does. */
+	memcpy(&mixed, style, sizeof(mixed));
+	mixed.color = kept->color;
+	mixed.color_target = kept->color_target;
+	mixed.paint_color = kept->paint_color;
+	same = cascade_style_passes_same(kept, &mixed);
+	return same;
 }
 
 /*

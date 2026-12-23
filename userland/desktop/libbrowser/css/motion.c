@@ -244,6 +244,7 @@ static const struct motion_field motion_fields[] = {
 #define MOTION_STOP_CURRENT 6
 #define MOTION_FLOOD_CURRENT 7
 #define MOTION_LIGHTING_CURRENT 8
+#define MOTION_COLUMN_RULE_CURRENT 9
 
 /* Whether a channel of a field is a color. */
 static int
@@ -476,7 +477,8 @@ struct motion_channel {
  * The clock of one animation of an element: its name (a copy of the units of the atom), the time it began (seconds of the clock), how
  * long it had run when it was paused (-1 while it runs), the time it ends (infinity for an endless one), whether it is not paused and its time is not out (timed), and whether the page is to ask for frames
  * for it (live): its values move, it is timed.  One that began since the last frame is pending: its start follows the clock until the
- * next frame fixes it, and it asks for that frame.  A clock with no name has no animation.  The time into the animation the last
+ * next frame fixes it, and it asks for that frame.  So is one that goes on after a pause, as far on as it was held (ahead, 0 for one
+ * that began): the clock may have stood still since long before, when nothing asked for frames meanwhile.  A clock with no name has no animation.  The time into the animation the last
  * computation of the style showed is kept (shown); one that is timed but asks for no frames (its values only turn) is still: it
  * shows the time it had when it became so (still_at) at every computation from then on, so that its style does not depend on
  * when it is computed again.  One whose values only turn (turns) is made to show the time of the clock again at each step the
@@ -489,6 +491,7 @@ struct motion_clock {
 	size_t name_length;
 	double start;
 	double held;
+	double ahead;
 	double end;
 	double shown;
 	double still_at;
@@ -1140,7 +1143,7 @@ motion_get(
 				value->keyword = field->kind == MOTION_FIELD_KEYWORD;
 				break;
 			case MOTION_FIELD_DISPLAY:
-				value->whole = (double)(style->display | (style->display_root ? CSS_DISPLAY_ROOT : 0));
+				value->whole = (double)css_style_display(style);
 				value->keyword = 1;
 				break;
 			default:
@@ -1343,6 +1346,8 @@ motion_put(
 					style->flood_color = value->color;
 				if ((style->current_colors & (1U << MOTION_LIGHTING_CURRENT)) != 0U)
 					style->lighting_color = value->color;
+				if ((style->current_colors & (1U << MOTION_COLUMN_RULE_CURRENT)) != 0U)
+					style->column_rule_color = value->color;
 				if (style->paint_color == style->color)
 					style->paint_color = value->color;
 				style->color = value->color;
@@ -1440,8 +1445,7 @@ motion_put(
 				break;
 			case MOTION_FIELD_DISPLAY:
 				side = (int)value->whole;
-				style->display = side & ~CSS_DISPLAY_ROOT;
-				style->display_root = (side & CSS_DISPLAY_ROOT) != 0;
+				css_style_display_set(style, side);
 				break;
 			default:
 				style->outline_color = value->color;
@@ -3768,8 +3772,9 @@ motion_painted(
 	if (channel == CSS_MOTION_TRANSFORM || channel == CSS_MOTION_TRANSLATE || channel == CSS_MOTION_SCALE || channel == MOTION_OPACITY)
 		return 1;
 
-	/* The background, the border, the outline, the corners and the shadows (not the color, which the lines of the text record). */
+	/* The color, the background, the border, the outline, the corners and the shadows. */
 	switch (motion_field_kind(channel)) {
+	case MOTION_FIELD_COLOR:
 	case MOTION_FIELD_BACKGROUND_COLOR:
 	case MOTION_FIELD_BORDER_COLOR:
 	case MOTION_FIELD_OUTLINE_WIDTH:
@@ -4743,13 +4748,16 @@ css_motions_animation_progress(
 		return 0;
 	now = motion_now(motions);
 	if (clock->pending && clock->held < 0.0)
-		clock->start = now;
+		clock->start = now - clock->ahead;
 	if (animation->paused) {
 		if (clock->held < 0.0)
 			clock->held = now - clock->start;
 	} else if (clock->held >= 0.0) {
-		clock->start = now - clock->held;
+		/* It goes on from there at the next frame. */
+		clock->ahead = clock->held;
+		clock->start = now - clock->ahead;
 		clock->held = -1.0;
+		clock->pending = 1;
 	}
 	elapsed = clock->held >= 0.0 ? clock->held : now - clock->start;
 	time = elapsed - (double)animation->delay;
@@ -4814,8 +4822,8 @@ css_motions_animation_progress(
 
 /*
  * Gives the time an element's animation (the index of its name) has run by the clock, in seconds, as css_motions_animation_progress
- * last left it: 0 while it waits for its first frame, the time it was held at while paused.  Returns 0, giving nothing, when the
- * element has no clock there.
+ * last left it: 0 while it waits for its first frame, the time it was held at while paused and until the first frame after that.
+ * Returns 0, giving nothing, when the element has no clock there.
  */
 int
 css_motions_animation_elapsed(
@@ -4834,7 +4842,7 @@ css_motions_animation_elapsed(
 	if (clock->held >= 0.0)
 		*elapsed = clock->held;
 	else if (clock->pending)
-		*elapsed = 0.0;
+		*elapsed = clock->ahead;
 	else
 		*elapsed = motion_now(motions) - clock->start;
 	return 1;
@@ -5050,8 +5058,8 @@ css_motions_start_pending(
 			clock->pending = 0;
 			if (clock->held >= 0.0)
 				continue;
-			clock->end += now - clock->start;
-			clock->start = now;
+			clock->end += now - clock->ahead - clock->start;
+			clock->start = now - clock->ahead;
 		}
 	}
 }

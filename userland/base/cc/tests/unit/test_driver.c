@@ -3352,6 +3352,25 @@ test_relocatable_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_exists("rr.o"), 1);
 
+	/* A library is taken from its archive, not from its shared object, whether -r is the driver's word or the linker's. */
+	write_file_in_run("extra/lib.c", "int undefined_yet = 7;\n");
+	status = run_in_extra(host_bin, "cc", "-c lib.c -o liblib.a");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-shared -nostdlib lib.c -o liblib.so");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-v -r r3.c -L. -llib -o rl.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "liblib.a"), 1);
+	CHECK_I64(extra_has("err.txt", "liblib.so"), 0);
+	CHECK_I64(extra_exists("rl.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-v -nostdlib r3.c -L. -llib -Wl,-r -o rw.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "liblib.so"), 0);
+	CHECK_I64(extra_exists("rw.o"), 1);
+	status = run_in_extra(host_bin, "cc", "-v -shared -nostdlib r3.c -L. -llib -o rs.so");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "liblib.so"), 1);
+
 	/* -no-pie is about a program: -r and the commands without a link succeed with it. */
 	status = run_in_extra(host_bin, "cc", "-r -no-pie r1.c -o rn.o");
 	CHECK_I64(status, 0);

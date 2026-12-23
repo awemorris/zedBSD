@@ -13,6 +13,7 @@
 #include "css/internal.h"
 #include "base/thread.h"
 #include "svg/svg-pathdata.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <float.h>
@@ -33,6 +34,14 @@
 
 /* The largest border image component: the largest length in pixels a page lays out (as browsers clamp it). */
 #define VALUES_BORDER_IMAGE_LARGEST	33554428.0
+
+/*
+ * The deepest nesting of functions and parentheses in a value that is
+ * parsed, and the deepest in a calculation counted from its outermost math
+ * function.  The parsers follow the nesting by recursion, so it is bounded.
+ */
+#define VALUES_NEST_MAX		128U
+#define VALUES_MATH_NEST_MAX	100U
 
 /*
  * Where the areas form of grid-template is in a row: before it, after its
@@ -401,6 +410,9 @@ static const struct values_name values_names[] = {
 	{ "word-break", CSS_PROP_WORD_BREAK },
 	{ "overflow-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "word-wrap", CSS_PROP_OVERFLOW_WRAP },
+	{ "ruby-position", CSS_PROP_RUBY_POSITION },
+	{ "ruby-align", CSS_PROP_RUBY_ALIGN },
+	{ "ruby-overhang", CSS_PROP_RUBY_OVERHANG },
 	{ "backdrop-filter", CSS_PROP_BACKDROP_FILTER },
 	{ "will-change", CSS_PROP_WILL_CHANGE },
 	{ "contain", CSS_PROP_CONTAIN },
@@ -723,6 +735,8 @@ static const struct values_keyword values_display[] = {
 	{ "flow", CSS_DISPLAY_BLOCK },
 	{ "flow-root", CSS_DISPLAY_BLOCK | CSS_DISPLAY_ROOT },
 	{ "contents", CSS_DISPLAY_CONTENTS },
+	{ "ruby", CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY },
+	{ "ruby-text", CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY_TEXT },
 	{ NULL, 0 }
 };
 
@@ -740,6 +754,7 @@ static const struct {
 	{ "table", CSS_DISPLAY_TABLE, CSS_DISPLAY_INLINE_TABLE },
 	{ "flex", CSS_DISPLAY_FLEX, CSS_DISPLAY_INLINE_FLEX },
 	{ "grid", CSS_DISPLAY_GRID, CSS_DISPLAY_INLINE_GRID },
+	{ "ruby", CSS_DISPLAY_BLOCK | CSS_DISPLAY_RUBY, CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY },
 	{ NULL, 0, 0 }
 };
 
@@ -1201,6 +1216,26 @@ static const struct values_keyword values_word_break[] = {
 	{ "keep-all", CSS_WORD_BREAK_KEEP_ALL },
 	{ "break-word", CSS_WORD_BREAK_BREAK_WORD },
 	{ "auto-phrase", CSS_WORD_BREAK_AUTO_PHRASE },
+	{ NULL, 0 }
+};
+
+/* The keywords of ruby-position, ruby-align and ruby-overhang. */
+static const struct values_keyword values_ruby_position[] = {
+	{ "over", CSS_RUBY_POSITION_OVER },
+	{ "under", CSS_RUBY_POSITION_UNDER },
+	{ NULL, 0 }
+};
+static const struct values_keyword values_ruby_align[] = {
+	{ "space-around", CSS_RUBY_ALIGN_SPACE_AROUND },
+	{ "start", CSS_RUBY_ALIGN_START },
+	{ "center", CSS_RUBY_ALIGN_CENTER },
+	{ "space-between", CSS_RUBY_ALIGN_SPACE_BETWEEN },
+	{ NULL, 0 }
+};
+static const struct values_keyword values_ruby_overhang[] = {
+	{ "auto", CSS_RUBY_OVERHANG_AUTO },
+	{ "none", CSS_RUBY_OVERHANG_NONE },
+	{ "spaces", CSS_RUBY_OVERHANG_SPACES },
 	{ NULL, 0 }
 };
 
@@ -1725,6 +1760,7 @@ static double values_fixed_round(int strategy, double value, double step);
 static int values_fixed_length(const struct css_token *token, double *pixels);
 static int values_math_extended(const struct css_token *token);
 static int values_math_function(const struct css_token *token);
+static int values_nests_too_deeply(const struct css_token *tokens, size_t count);
 static int values_math_fold(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token **folded, size_t *folded_count);
 static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, struct css_token *out, size_t made);
 static int values_math_needs(const struct css_token *tokens, size_t count);
@@ -2047,6 +2083,7 @@ css_parse_property(
 	int first;
 	int position;
 	int wide;
+	int too_deep;
 
 	/* Nothing is no value. */
 	*out_count = 0;
@@ -2057,6 +2094,11 @@ css_parse_property(
 	while (count > 0 && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
 		count--;
 	if (count == 0)
+		return EINVAL;
+
+	/* A value whose functions nest too deeply is none (each level is a recursion of its parser). */
+	too_deep = values_nests_too_deeply(tokens, count);
+	if (too_deep)
 		return EINVAL;
 
 	/* The math functions whose arguments are all known now become the calc() of their result. */
@@ -3441,9 +3483,11 @@ values_color_relative(
  * up to its closing parenthesis: each name of the space's channels, and
  * alpha, stands for the origin's value of it, and the arguments are then read
  * as the function's own.  At most VALUES_RELATIVE_TOKENS tokens are read.
+ * It is kept out of line: its copy of the tokens makes a frame of several
+ * KiB, which each level of a nested relative color must not pay.
  */
 #define VALUES_RELATIVE_TOKENS 128
-static int
+static PORTABLE_NOINLINE int
 values_relative_arguments(
 	const struct css_token *tokens,
 	size_t count,
@@ -3626,8 +3670,15 @@ css_parse_color(
 	uint32_t *color)
 {
 	struct css_color value;
+	int too_deep;
 	int error;
 
+	/* A color whose functions nest too deeply is none. */
+	too_deep = values_nests_too_deeply(tokens, count);
+	if (too_deep)
+		return EINVAL;
+
+	/* The color's channels. */
 	error = css_parse_color_value(tokens, count, &value);
 	if (error != 0)
 		return error;
@@ -8238,6 +8289,15 @@ values_single(
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		table = values_overflow_wrap;
+		break;
+	case CSS_PROP_RUBY_POSITION:
+		table = values_ruby_position;
+		break;
+	case CSS_PROP_RUBY_ALIGN:
+		table = values_ruby_align;
+		break;
+	case CSS_PROP_RUBY_OVERHANG:
+		table = values_ruby_overhang;
 		break;
 	case CSS_PROP_TEXT_DECORATION_STYLE:
 		table = values_decoration_styles;
@@ -14347,6 +14407,58 @@ values_math_put(
 		out[made++] = token;
 	}
 	return made;
+}
+
+/*
+ * Tells whether a value's functions and parentheses nest deeper than its
+ * parsers follow, which is by recursion: a calculation may nest
+ * VALUES_MATH_NEST_MAX deep, as in Chromium, and a value VALUES_NEST_MAX.
+ */
+static int
+values_nests_too_deeply(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	size_t depth;
+	size_t math;
+	int calculation;
+
+	/* math is the depth of the outermost math function open (0 for none). */
+	depth = 0;
+	math = 0;
+	for (index = 0; index < count; index++) {
+		/* A function or a parenthesis opens a level. */
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN) {
+			depth++;
+
+			/* The outermost math function open starts the calculation's count. */
+			if (math == 0) {
+				calculation = values_math_function(&tokens[index]);
+				if (calculation)
+					math = depth;
+			}
+
+			/* Too deep a value. */
+			if (depth > VALUES_NEST_MAX)
+				return 1;
+
+			/* Too deep a calculation. */
+			if (math != 0 && depth - math >= VALUES_MATH_NEST_MAX)
+				return 1;
+			continue;
+		}
+
+		/* A closing parenthesis ends a level, and the calculation when it closes that. */
+		if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN && depth != 0) {
+			if (depth == math)
+				math = 0;
+			depth--;
+		}
+	}
+
+	/* It does not. */
+	return 0;
 }
 
 /*

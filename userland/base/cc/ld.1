@@ -144,7 +144,18 @@ object it is left for the run-time loader, unless its visibility is hidden or
 protected, or
 .B \-\-no\-undefined
 is given.
-A name that is only weakly referenced and not defined is zero.
+The function
+.BR __tls_get_addr ,
+which the run-time loader gives to every program, is left for the loader in a
+position-independent executable, too.
+.PP
+A name that is only weakly referenced and not defined is zero in a static
+executable, and in a position-independent executable when no shared object is
+among the inputs.
+Otherwise it is left for the run-time loader as a weak import, which is zero
+when no object of the program defines the name.
+In a position-independent executable a name of hidden or protected visibility
+and a thread-local variable are still zero at the link.
 .SS "Sections and layout"
 The input sections are put into output sections by their kind, in this order
 in the file and in memory:
@@ -265,18 +276,24 @@ tools are not joined: the first input's one is kept.
 .PP
 Names are resolved as in any link.
 A name that no input defines stays undefined, and a common symbol stays common.
-Every local symbol of the inputs is kept, except that the section symbols of
+Every local symbol of the inputs is kept (but see
+.BR \-s ),
+except that the section symbols of
 one output section are made one symbol.
-A shared object among the inputs is an error.
+A shared object among the inputs is an error, and
+.B \-l
+looks for archives only.
 Archive members are read as the options of
 .B \-\-whole\-archive
 say.
 The options that only affect an executable or a shared object
-.RB ( \-\-gc\-sections ,
-.BR \-\-version\-script ,
-.BR \-s )
+.RB ( \-\-gc\-sections
+and
+.BR \-\-version\-script )
 are accepted and have no effect on the contents.
-Sections for the debugger are joined like the others; the list of
+Sections for the debugger are joined like the others, unless
+.B \-s
+is given; the list of
 address-significant symbols
 .RB ( .llvm_addrsig )
 is dropped.
@@ -302,8 +319,11 @@ and
 and, in an executable, a word for a debugger.
 .PP
 The names in the dynamic symbol table are the names the output imports (names
-of shared objects that a relocation uses, and in a shared object the
-undefined names) and the names it exports.
+of shared objects and the undefined names left for the run-time loader, when a
+relocation uses them) and the names it exports.
+An import is weak when every reference to it is weak, and global otherwise,
+whatever the binding of the definition in the shared object: a program does not
+start when the loader finds no definition of a global import.
 A shared object exports every defined global and weak name of default or
 protected visibility, except the ones that a version script makes local, and a
 version script with named nodes gives them versions.
@@ -384,6 +404,20 @@ Do not write the symbol table
 and
 .BR .strtab )
 of the output.
+.IP
+A relocatable output keeps its symbol table, which a later link needs.
+There
+.B \-s
+leaves out the sections for the debugger
+.RB ( .debug* ,
+.BR .zdebug* ,
+.B .line
+and
+.BR .stab* ),
+the groups that hold nothing else, and the local symbols that no relocation and
+no group of the output names.
+Every global, weak, common and undefined name stays, except the ones defined in
+a section that is left out.
 .TP
 .BI \-L dir
 .TQ
@@ -408,7 +442,7 @@ means the file
 .BI lib name .so
 and then the file
 .BI lib name .a
-(only the second for a static link), and
+(only the second for a static link and for a relocatable output), and
 .BI \-l :file
 means the file
 .I file
@@ -812,8 +846,7 @@ libraries that follow them, and nothing could bring them back.
 Make it an error for a shared object, too, to use a name that no input defines:
 each object that refers to the name is reported.
 A name with only weak references is not reported, nor is the function
-.BR __tls_get_addr ,
-which the run-time loader gives to every program.
+.BR __tls_get_addr .
 The option says nothing about the names that the shared objects among the
 inputs leave undefined
 .RB ( \-\-allow\-shlib\-undefined

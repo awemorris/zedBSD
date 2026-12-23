@@ -81,6 +81,7 @@
 
 #include "auth.h"
 #include "fallback-rules.h"
+#include "runtime-dir.h"
 #include "sweep-rules.h"
 
 #include <errno.h>
@@ -98,9 +99,6 @@
 #include <time.h>
 #include <unistd.h>
 #include <utmpx.h>
-
-/* Where the users' runtime directories are. */
-#define SESSION_RUNTIME_ROOT	"/run/user"
 
 /* The search path of the session's programs: root's has the local sbin too. */
 #define SESSION_PATH_USER	"PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin"
@@ -650,41 +648,16 @@ session_runtime(
 	char *directory,
 	size_t size)
 {
-	struct stat status;
+	const char *step;
 	int error;
 
-	/* The root of the runtime directories, root's and readable by all. */
-	(void)mkdir("/run", 0755);
-	(void)mkdir(SESSION_RUNTIME_ROOT, 0755);
-
-	/* The user's own. */
-	snprintf(directory, size, "%s/%u", SESSION_RUNTIME_ROOT, (unsigned)account->passwd.pw_uid);
-	error = mkdir(directory, 0700);
-	if (error != 0 && errno != EEXIST) {
-		sessiond_log("SESSIOND SESSION runtime=%s errno=%d", directory, errno);
-		return errno;
-	}
-
-	/* What is there must be a directory (lstat: not a link to somewhere else). */
-	error = lstat(directory, &status);
+	/* The directory, by the rule every session's shares (runtime-dir.c). */
+	error = session_runtime_prepare(SESSION_RUNTIME_ROOT, account->passwd.pw_uid, account->passwd.pw_gid, directory, size, &step);
 	if (error != 0) {
-		sessiond_log("SESSIOND SESSION runtime=%s errno=%d", directory, errno);
-		return errno;
+		sessiond_log("SESSIOND SESSION runtime=%s step=\"%s\" errno=%d", directory, step, error);
+		syslog(LOG_ERR, "no session for %s: the runtime directory %s: %s: %s", account->passwd.pw_name, directory, step, strerror(error));
+		return error;
 	}
-
-	/* Anything but a directory is refused. */
-	if ((status.st_mode & S_IFMT) != S_IFDIR) {
-		sessiond_log("SESSIOND SESSION runtime=%s not a directory", directory);
-		return ENOTDIR;
-	}
-
-	/* The user's, and no one else's. */
-	error = chown(directory, account->passwd.pw_uid, account->passwd.pw_gid);
-	if (error != 0)
-		return errno;
-	error = chmod(directory, 0700);
-	if (error != 0)
-		return errno;
 
 	/* Succeeded: the directory is ready. */
 	return 0;
