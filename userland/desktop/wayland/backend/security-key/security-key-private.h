@@ -47,8 +47,9 @@
  * The times: how often the keys are listed again, how often a read looks at
  * the stop, how long an answer to CANCEL is waited for, a silent question, a
  * key's INIT, the rest before a command is sent again (the channel busy, or a
- * failure), how long a key that answered busy is shown as busy, and how long
- * a node without permission is waited for before it is told.  A command that
+ * failure), how long a key answers busy before the dialog says it waits (and
+ * how long after its last busy answer it is taken as busy), and how long a
+ * node without permission is waited for before it is told.  A command that
  * waits for a touch is given the operation's time left.
  */
 #define SK_SCAN_MS		500U
@@ -175,9 +176,10 @@ struct sk_key {
 	struct pk_made_credential *made;
 	int sent_resident;
 
-	/* The worker's: the command given, when to give it again, and when the key last answered busy. */
+	/* The worker's: the command given, when to give it again, and since and until when the key answered busy. */
 	enum sk_command issued;
 	uint64_t retry_ms;
+	uint64_t busy_since_ms;
 	uint64_t busy_ms;
 
 	/* The worker's: what it makes of the key. */

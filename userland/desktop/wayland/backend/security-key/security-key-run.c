@@ -54,6 +54,7 @@ static int sk_choose(struct kl_backend_security_key *operation, struct sk_key **
 static int sk_candidates(struct kl_backend_security_key *operation, int shown, struct sk_key **candidates, size_t *count,
     unsigned *pending);
 static int sk_newcomer(struct kl_backend_security_key *operation, int maybe);
+static int sk_settle(struct kl_backend_security_key *operation, struct sk_key **keys, size_t count);
 static int sk_busy_shown(const struct sk_key *key);
 static int sk_next_batch(struct kl_backend_security_key *operation, struct sk_key *key);
 static void sk_no_key(struct kl_backend_security_key *operation);
@@ -807,23 +808,31 @@ sk_race(
 		if (racing != 0U && busy == racing)
 			sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_WAIT, 0U, 0U, 0, 0U);
 		else if (racing != 0U)
-			sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_TOUCH, (unsigned)count, 0U, 0, 0U);
+			sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_TOUCH, (unsigned)racing, 0U, 0, 0U);
 
 		/* A key that came and can join: every key is asked again together. */
 		newcomer = sk_newcomer(operation, maybe);
 		if (newcomer) {
+			outcome = sk_settle(operation, candidates, count);
+			if (outcome != SK_GO)
+				return outcome;
+
+			/* A touch that crossed the stop is taken. */
 			for (index = 0U;
 			     index < count;
 			     index++) {
-				if (candidates[index] != NULL)
-					sk_key_stop(candidates[index]);
+				key = candidates[index];
+				if (key != NULL && !key->leaving && key->error == 0) {
+					outcome = sk_race_done(operation, key, commands[index], chosen);
+					return outcome;
+				}
 			}
 			return SK_RESTART;
 		}
 		sk_rest(operation, &seen);
 	}
 
-	/* A key that only wanted its PIN, alone of its kind, goes on; several of them have none to give. */
+	/* A key that only wanted its PIN, alone of its kind, goes on; several of them cannot be told apart. */
 	refused = NULL;
 	refusals = 0U;
 	for (index = 0U;
@@ -843,7 +852,13 @@ sk_race(
 	     index < SK_KEYS_MAX;
 	     index++) {
 		key = &operation->keys[index];
-		if (key->used && !key->leaving && key->race_refused)
+		if (!key->used || key->leaving || !key->race_refused)
+			continue;
+
+		/* A key with a PIN that would not even be chosen by a touch is put aside. */
+		if ((key->info.options & PK_OPTION_CLIENT_PIN_SET) != 0U)
+			key->bad = 1;
+		else
 			key->ineligible = KL_BACKEND_SECURITY_KEY_END_NO_PIN;
 	}
 
@@ -859,8 +874,15 @@ sk_race_done(
 	enum sk_command command,
 	struct sk_key **chosen)
 {
+	size_t index;
 	int needed;
 	int outcome;
+
+	/* The person chose by a touch: a key that comes now does not join. */
+	for (index = 0U;
+	     index < SK_KEYS_MAX;
+	     index++)
+		operation->keys[index].seen = 1;
 
 	/* The touch of an excluded key. */
 	if (command == SK_EXCLUDED)
@@ -902,6 +924,18 @@ sk_race_failure(
 	    key->status == PK_CTAP2_KEEPALIVE_CANCEL || key->status == SK_CTAP2_UP_REQUIRED))
 		return SK_GO;
 
+	/* An answer that does not match the request would be the same again: the key is put aside at once. */
+	if (key->error == EBADMSG) {
+		key->bad = 1;
+		return SK_RESTART;
+	}
+
+	/* A key that will not wait for the touch without the PIN leaves the race, and goes on if it is left alone. */
+	if (command == SK_SELECT && key->failure == PK_FAILURE_PIN_REQUIRED) {
+		key->race_refused = 1;
+		return SK_RESTART;
+	}
+
 	/* A key without a PIN that wants the user verified: its own verification once, else it wants a PIN. */
 	if (command != SK_SELECT && key->failure == PK_FAILURE_PIN_REQUIRED) {
 		builtin = key->info.options & PK_OPTION_UV;
@@ -926,9 +960,11 @@ sk_race_failure(
 		return SK_RESTART;
 	}
 
-	/* A key that did not answer is counted; a refusal puts the key aside. */
+	/* A key that did not answer is counted and asked again, until left alone; a refusal puts the key aside. */
 	if (key->failure == PK_FAILURE_DEVICE && key->u2f_status == 0U) {
 		sk_count_failure(key);
+		if (!key->bad)
+			return SK_GO;
 		return SK_RESTART;
 	}
 	key->bad = 1;
@@ -969,6 +1005,55 @@ sk_newcomer(
 	return 0;
 }
 
+/*
+ * Stops the keys' commands and waits for each to end, so an answer that
+ * crossed the stop can still be read: SK_GO, or an outcome.
+ */
+static int
+sk_settle(
+	struct kl_backend_security_key *operation,
+	struct sk_key **keys,
+	size_t count)
+{
+	size_t index;
+	unsigned seen;
+	int waiting;
+	int done;
+	int outcome;
+
+	/* The stop. */
+	for (index = 0U;
+	     index < count;
+	     index++) {
+		if (keys[index] != NULL)
+			sk_key_stop(keys[index]);
+	}
+
+	/* Until each ended; a key that left is not waited for. */
+	seen = 0U;
+	for (;;) {
+		waiting = 0;
+		for (index = 0U;
+		     index < count;
+		     index++) {
+			if (keys[index] == NULL || keys[index]->leaving)
+				continue;
+			done = sk_key_done(keys[index]);
+			if (!done)
+				waiting = 1;
+		}
+		if (!waiting)
+			break;
+		outcome = sk_tick(operation);
+		if (outcome != SK_GO)
+			return outcome;
+		sk_rest(operation, &seen);
+	}
+
+	/* Succeeded: all ended. */
+	return SK_GO;
+}
+
 /* Whether the dialog shows the key as busy. */
 static int
 sk_busy_shown(
@@ -976,11 +1061,11 @@ sk_busy_shown(
 {
 	uint64_t now;
 
-	/* It answered busy a moment ago. */
+	/* It has answered busy for a while, and did a moment ago. */
 	if (key->busy_ms == 0U)
 		return 0;
 	now = sk_now_ms();
-	if (now >= key->busy_ms + SK_BUSY_SHOWN_MS)
+	if (now >= key->busy_ms + SK_BUSY_SHOWN_MS || now < key->busy_since_ms + SK_BUSY_SHOWN_MS)
 		return 0;
 
 	/* Succeeded: busy. */
@@ -1143,7 +1228,6 @@ sk_pin(
 			sk_pause();
 			continue;
 		}
-		key->failures = 0U;
 		if (key->pin_state.power_cycle) {
 			key->replug = 1;
 			return SK_RESTART;
@@ -1213,6 +1297,7 @@ sk_pin(
 			return outcome;
 		if (key->error == 0) {
 			key->token_held = 1;
+			key->failures = 0U;
 			return SK_GO;
 		}
 		outcome = sk_failure(operation, key, wrong);
@@ -1344,7 +1429,13 @@ sk_await(
 		if (touching && !shown_busy) {
 			newcomer = sk_newcomer(operation, key->maybe);
 			if (newcomer) {
-				sk_key_stop(key);
+				outcome = sk_settle(operation, &key, 1U);
+				if (outcome != SK_GO)
+					return outcome;
+
+				/* A touch that crossed the stop is taken. */
+				if (!key->leaving && key->error == 0)
+					return SK_GO;
 				return SK_RESTART;
 			}
 		}
@@ -1440,6 +1531,10 @@ sk_failure(
 	}
 	if (key->error == ETIMEDOUT || key->error == ECANCELED)
 		return SK_RESTART;
+	if (key->error == EBADMSG) {
+		key->bad = 1;
+		return SK_RESTART;
+	}
 	if (key->error == EPROTO && key->u2f_status == PK_U2F_SW_WRONG_DATA) {
 		key->no_credential = 1;
 		return SK_RESTART;
@@ -1547,7 +1642,8 @@ sk_answer(
 	error = sk_result_from_create(&operation->result, key->made, operation->rp_hash, operation->keep_attestation, resident,
 	    require_uv);
 	if (error != 0) {
-		sk_count_failure(key);
+		/* The same request would be answered the same: the key is put aside. */
+		key->bad = 1;
 		return SK_RESTART;
 	}
 
@@ -1596,7 +1692,7 @@ sk_answer_get(
 	outcome = KL_BACKEND_SECURITY_KEY_END_OK;
 	index = 0U;
 	if (error != 0) {
-		sk_count_failure(key);
+		key->bad = 1;
 		outcome = SK_RESTART;
 	} else if (count >= 2U) {
 		outcome = sk_account(operation, replies, count, &index);

@@ -206,8 +206,15 @@ void
 sk_key_busy(
 	struct sk_key *key)
 {
-	/* Shown as busy for a while, and tried again. */
-	key->busy_ms = sk_now_ms();
+	uint64_t now;
+
+	/* A new stretch of busy answers, or one more of this one. */
+	now = sk_now_ms();
+	if (key->busy_ms == 0U || now >= key->busy_ms + SK_BUSY_SHOWN_MS)
+		key->busy_since_ms = now;
+	key->busy_ms = now;
+
+	/* Tried again after a rest. */
 	sk_key_later(key);
 }
 
@@ -281,7 +288,8 @@ sk_key_idle(
 }
 
 /*
- * Stops the key's command under way (CANCEL, then the channel given up).
+ * Stops the key's command under way (CANCEL, then the channel given up), and
+ * gives no resting command again.
  */
 void
 sk_key_stop(
@@ -296,6 +304,7 @@ sk_key_stop(
 	key->stop = 1;
 
 	(void)pthread_mutex_unlock(&operation->lock);
+	key->retry_ms = 0U;
 }
 
 /*

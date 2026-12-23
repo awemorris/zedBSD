@@ -40,7 +40,8 @@ static void hid_put_be32(uint8_t *bytes, uint32_t value);
 /*
  * Takes a channel of a key: INIT on the broadcast channel with a random
  * nonce, and the answer that carries the same nonce.  Returns 0, ETIMEDOUT,
- * EPROTO for a key whose answer is not INIT's, or the reports' error.
+ * EBUSY for a key that answers CHANNEL_BUSY, EPROTO for a key whose answer is
+ * not INIT's, or the reports' error.
  */
 int
 pk_hid_open(
@@ -74,6 +75,10 @@ pk_hid_open(
 		error = hid_receive(hid, PK_HID_BROADCAST, &command, answer, sizeof(answer), &size, deadline, NULL, NULL);
 		if (error != 0)
 			return error;
+
+		/* A key held by another program answers INIT with CHANNEL_BUSY. */
+		if (command == PK_HID_ERROR && size >= 1U && answer[0] == PK_HID_ERR_CHANNEL_BUSY)
+			return EBUSY;
 		if (command != PK_HID_INIT || size < HID_INIT_ANSWER)
 			continue;
 		same = memcmp(answer, nonce, sizeof(nonce));

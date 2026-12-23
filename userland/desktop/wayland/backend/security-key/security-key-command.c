@@ -814,6 +814,9 @@ sk_get(
 	if (error != 0)
 		return error;
 
+	/* The rest needs no touch: a key that goes quiet is not waited for as one. */
+	key->device.timeout_ms = SK_PROBE_MS;
+
 	/* The other accounts, asked for while the key still holds them. */
 	error = sk_get_others(key);
 
