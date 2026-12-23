@@ -260,6 +260,7 @@ signal_send_process(struct process *process, int signo)
 		lock_take(&target.lock);
 		target.signal_pending |= STOP_BIT;
 		target.signal_unqueued_pending |= STOP_BIT;
+		target.signal_info[SIGSTOP].code = SI_KERNEL;
 		lock_release(&target.lock);
 	}
 	return 0;

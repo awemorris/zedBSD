@@ -6,7 +6,7 @@
  */
 
 /*
- * Runs the kernel's exit of a tracing process on the host (BUG-792).
+ * Runs the kernel's exit of a tracing process on the host.
  *
  * The kernel source src/kern/proc/process.c is included into this file, so the
  * exit path runs as it is built, over processes this file lays out by hand.
@@ -423,6 +423,10 @@ check_let_go(void)
 	CHECK(!has_child(&tracer_fx.process, &tracee_fx.process));
 	CHECK(tracee_fx.process.state == PROCESS_RUNNING);
 	CHECK(!tracee_fx.process.stop_requested);
+
+	/* The end of a tracer is no SIGCONT, and no parent hears of one. */
+	CHECK(!tracee_fx.process.wait_continued);
+	CHECK(!tracee_fx.process.wait_stopped);
 	CHECK(woken_count == 1 && woken_thread == &tracee_fx.thread);
 	CHECK(step_count == 1 && step_threads[0] == &tracee_fx.thread &&
 	    step_values[0] == 0);
@@ -439,6 +443,35 @@ test_tracer_exit_returns_tracee(void)
 	CHECK(tracee_fx.process.parent == &shell_fx.process);
 	CHECK(has_child(&shell_fx.process, &tracee_fx.process));
 	CHECK(!has_child(&init_fx.process, &tracee_fx.process));
+}
+
+/* A tracer of several processes lets go of every one, also past a child it does not trace. */
+static void
+test_tracer_exit_several_tracees(void)
+{
+	static struct fixture child_fx;
+
+	world_init();
+	fixture_init(&child_fx, 50, PROCESS_RUNNING);
+	other_fx.process.all_next = &child_fx.process;
+	attach_and_stop();
+	fixture_adopt(&tracer_fx.process, &child_fx.process);
+	CHECK(process_trace_attach(&other_fx.process,
+	    &tracer_fx.process, NULL) == 0);
+	other_fx.process.state = PROCESS_STOPPED;
+	other_fx.process.stop_requested = 1;
+	other_fx.thread.state = THREAD_SLEEPING;
+	run_exit(&tracer_fx);
+	CHECK(tracer_fx.process.children == NULL);
+	CHECK(!tracee_fx.process.traced && !other_fx.process.traced);
+	CHECK(tracee_fx.process.parent == &shell_fx.process);
+	CHECK(other_fx.process.parent == &shell_fx.process);
+	CHECK(tracee_fx.process.state == PROCESS_RUNNING);
+	CHECK(other_fx.process.state == PROCESS_RUNNING);
+	CHECK(woken_count == 2 && step_count == 2);
+
+	/* The child it did not trace is init's, and is not touched. */
+	CHECK(child_fx.process.parent == &init_fx.process);
 }
 
 /* The original parent is gone: init takes the tracee, running. */
@@ -564,18 +597,35 @@ test_tracer_exit_attach_stop_taken(void)
 static void
 test_detach_attach_stop_pending(void)
 {
-	unsigned queued;
+	static const int queues[4][2] = {
+		{ 0, 0 }, { SIGSTOP, 0 }, { SIGRTMIN, 0 }, { SIGRTMIN, SIGSTOP }
+	};
+	struct process *process;
+	unsigned index;
+	unsigned count;
+	int kept;
 
-	for (queued = 0; queued < 2; queued++) {
+	process = &tracee_fx.process;
+	for (index = 0; index < 4; index++) {
 		world_init();
 		attach_and_stop();
 		send_stop();
-		tracee_fx.process.signal_queue_count = queued;
-		tracee_fx.process.signal_queue[0].signo = SIGSTOP;
-		CHECK(process_trace_detach(&tracee_fx.process,
-		    &tracer_fx.process) == 0);
-		check_stop_dropped(queued ? STOP_SET : 0);
-		CHECK(tracee_fx.process.signal_queue_count == queued);
+
+		/* Puts the signals of this case in the queue. */
+		count = 0;
+		kept = 0;
+		while (count < 2 && queues[index][count] != 0) {
+			process->signal_queue[count].signo = queues[index][count];
+			if (queues[index][count] == SIGSTOP)
+				kept = 1;
+			count++;
+		}
+		process->signal_queue_count = count;
+		CHECK(process_trace_detach(process, &tracer_fx.process) == 0);
+
+		/* Only a SIGSTOP in the queue keeps the signal pending. */
+		check_stop_dropped(kept ? STOP_SET : 0);
+		CHECK(process->signal_queue_count == count);
 	}
 }
 
@@ -660,6 +710,9 @@ tracer_dies(void)
 /* The tracee's thread sleeps in its stop until the tracer continues it. */
 static unsigned stop_count;
 
+/* The signal the tracer continues the tracee with, or -1 for none said. */
+static int continue_signal = -1;
+
 void
 sched_sleep_locked_notify(uint64_t deadline, struct spinlock *lock,
     void (*notify)(void *), void *argument)
@@ -673,8 +726,11 @@ sched_sleep_locked_notify(uint64_t deadline, struct spinlock *lock,
 
 	/* A stop with no tracer is one that nobody ends. */
 	CHECK(tracee_fx.process.traced || !tracee_fx.process.stop_requested);
-	if (tracee_fx.process.traced)
+	if (tracee_fx.process.traced) {
+		if (continue_signal >= 0)
+			tracee_fx.process.trace_signal = continue_signal;
 		(void)process_continue(&tracee_fx.process, 0);
+	}
 	CHECK(!tracee_fx.process.stop_requested);
 	current_thread->state = THREAD_RUNNING;
 	(void)spin_lock_irqsave(lock);
@@ -720,6 +776,37 @@ test_tracer_exit_during_stop(void)
 	death_countdown = 0;
 }
 
+/* The signal the tracer continues the tracee with is the one it takes, once. */
+static void
+test_continue_signal(void)
+{
+	static const int signals[] = { -1, 0, SIGUSR1, SIGSTOP };
+	unsigned index;
+	int delivered;
+	int expected;
+
+	for (index = 0; index < 4; index++) {
+		world_init();
+		CHECK(process_trace_attach(&tracee_fx.process,
+		    &tracer_fx.process, NULL) == 0);
+		current_thread = &tracee_fx.thread;
+		stop_count = 0;
+		continue_signal = signals[index];
+		delivered = process_trace_stop(PTRACE_STOP_SIGNAL, SIGUSR2, NULL);
+		continue_signal = -1;
+		expected = signals[index];
+		if (expected < 0)
+			expected = 0;
+		CHECK(stop_count == 1 && delivered == expected);
+		CHECK(tracee_fx.process.trace_siginfo.si_signo == SIGUSR2);
+
+		/* The next stop does not deliver it again. */
+		CHECK(process_trace_stop(PTRACE_STOP_SIGNAL, SIGUSR2, NULL) == 0);
+		CHECK(stop_count == 2);
+		current_thread = NULL;
+	}
+}
+
 /* Another tracer attaches as soon as the first is gone, and stops the tracee. */
 static void
 attach_other(void)
@@ -748,10 +835,90 @@ test_tracer_exit_next_tracer(void)
 	CHECK(tracee_fx.process.stop_requested);
 }
 
+/* Picks a stop or a continue of the tracee for a parent, as wait4() does. */
+static void
+pick_event(
+	struct fixture *parent,
+	enum process_wait_kind kind,
+	struct process_wait_event *event)
+{
+	pid_t pid;
+
+	tracee_fx.process.wait_stopped = kind == PROCESS_WAIT_STOPPED;
+	tracee_fx.process.wait_continued = kind == PROCESS_WAIT_CONTINUED;
+	current_thread = &parent->thread;
+	pid = process_wait_select_mask(&parent->process, 30, WNOHANG,
+	    PROCESS_WAIT_EVENT_STOPPED | PROCESS_WAIT_EVENT_CONTINUED, event);
+	current_thread = NULL;
+	CHECK(pid == 30 && event->kind == kind);
+	CHECK(tracee_fx.process.wait_reserved == kind);
+}
+
+/*
+ * The tracee changes its parent between the two halves of a wait, by an
+ * attach, a detach or the end of the tracer: the wait fails, and the event is
+ * there for the new parent.
+ */
+static void
+test_wait_across_move(void)
+{
+	static const enum process_wait_kind kinds[] = {
+		PROCESS_WAIT_STOPPED, PROCESS_WAIT_CONTINUED
+	};
+	struct process_wait_event event;
+	struct process_wait_event next;
+	struct fixture *from;
+	struct fixture *to;
+	unsigned index;
+	unsigned way;
+
+	for (index = 0; index < 6; index++) {
+		way = index / 2;
+		world_init();
+		from = &shell_fx;
+		to = &tracer_fx;
+		if (way != 0) {
+			attach_and_stop();
+			from = &tracer_fx;
+			to = &shell_fx;
+		}
+		pick_event(from, kinds[index % 2], &event);
+		if (way == 0) {
+			CHECK(process_trace_attach(&tracee_fx.process,
+			    &tracer_fx.process, NULL) == 0);
+		} else if (way == 1) {
+			CHECK(process_trace_detach(&tracee_fx.process,
+			    &tracer_fx.process) == 0);
+		} else {
+			process_trace_exit(&tracer_fx.process);
+		}
+		CHECK(tracee_fx.process.parent == &to->process);
+		CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_NONE);
+
+		/* The new parent's wait is not undone by the old one's end. */
+		pick_event(to, kinds[index % 2], &next);
+		CHECK(process_wait_commit(&event) == ECHILD);
+		process_wait_abort(&event);
+		CHECK(tracee_fx.process.wait_reserved == kinds[index % 2]);
+		CHECK(process_wait_commit(&next) == 0);
+		CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_NONE);
+		CHECK(!tracee_fx.process.wait_stopped);
+		CHECK(!tracee_fx.process.wait_continued);
+	}
+
+	/* The exit that a reaper holds stays held. */
+	world_init();
+	tracee_fx.process.wait_reserved = PROCESS_WAIT_EXITED;
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &tracer_fx.process, NULL) == 0);
+	CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_EXITED);
+}
+
 int
 main(void)
 {
 	test_tracer_exit_returns_tracee();
+	test_tracer_exit_several_tracees();
 	test_tracer_exit_parent_gone();
 	test_tracer_exit_zombie_tracee();
 	test_parent_exit_traceme();
@@ -762,7 +929,9 @@ main(void)
 	test_traceme_no_attach_stop();
 	test_tracer_exit_exiting_thread();
 	test_tracer_exit_during_stop();
+	test_continue_signal();
 	test_tracer_exit_next_tracer();
+	test_wait_across_move();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }
