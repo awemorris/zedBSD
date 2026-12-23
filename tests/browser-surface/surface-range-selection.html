@@ -178,8 +178,23 @@ same('contains all children', function () {
 }, [true, true, false, true]);
 same('contains from text to text', function () {
   sel.setBaseAndExtent(p.firstChild, 0, p.lastChild, 1);
-  return [sel.containsNode(p.childNodes[1]), sel.containsNode(p.firstChild, true), sel.containsNode(p), sel.containsNode(p, true), sel.containsNode(a, true)];
-}, [true, true, false, true, true]);
+  return [sel.containsNode(p.childNodes[1]), sel.containsNode(p.firstChild), sel.containsNode(p.firstChild, true), sel.containsNode(p), sel.containsNode(p, true), sel.containsNode(a, true)];
+}, [true, true, true, false, true, true]);
+same('contains character data', function () {
+  var holder = document.createElement('div'), text, comment, result;
+  holder.innerHTML = 'abc<!--de-->';
+  document.body.appendChild(holder);
+  text = holder.firstChild;
+  comment = holder.lastChild;
+  sel.setBaseAndExtent(text, 1, text, 3);
+  result = [sel.containsNode(text), sel.containsNode(text, true)];
+  sel.setBaseAndExtent(text, 0, comment, 2);
+  result.push(sel.containsNode(text), sel.containsNode(comment));
+  sel.setBaseAndExtent(text, 0, comment, 1);
+  result.push(sel.containsNode(comment), sel.containsNode(comment, true));
+  holder.remove();
+  return result;
+}, [false, true, true, true, false, true]);
 sel.setBaseAndExtent(p, 1, p, 2);
 same('remove a copy', function () { return sel.removeRange(sel.getRangeAt(0).cloneRange()); }, selectionFailure('NotFoundError', 'removeRange', 'Range not found.'));
 same('remove null', function () { return sel.removeRange(null); }, selectionFailure('TypeError', 'removeRange', "parameter 1 is not of type 'Range'."));

@@ -16,7 +16,7 @@
         ELEMENT_FOCUS = g.HTMLElement ? UNCURRY(g.HTMLElement.prototype.focus) : null;
     var COMPARE_POINT = UNCURRY(R.comparePoint), INTERSECTS = UNCURRY(R.intersectsNode), DELETE_CONTENTS = UNCURRY(R.deleteContents),
         NODE_TYPE = getter(g.Node.prototype, 'nodeType'), PARENT_NODE = getter(g.Node.prototype, 'parentNode'),
-        PREVIOUS_SIBLING = getter(g.Node.prototype, 'previousSibling');
+        PREVIOUS_SIBLING = getter(g.Node.prototype, 'previousSibling'), DATA_LENGTH = getter(g.CharacterData.prototype, 'length');
     // The state of each window's document: range (null when empty), backward, whether a selectionchange is queued, and the
     // column the last move by lines or paragraphs kept (null, or its x and the selection it left).
     var states = new SAFE_WEAK_MAP();
@@ -183,13 +183,16 @@
       if ((unit === 'line' || unit === 'paragraph') && st.range) st.column = { x: to.column, ends: ends(st.range, st.backward) };
     });
     // containsNode(node, allowPartialContainment): whether the selection holds all of the node (both of its places in its parent lie
-    // within the range), or with allowPartialContainment any of it.
+    // within the range, or for character data both ends of its characters do), or with allowPartialContainment any of it.
     def(Selection.prototype, 'containsNode', function containsNode(node, allowPartialContainment = false) {
-      var st = state(this), r = live(st), parent, n, index = 0;
+      var st = state(this), r = live(st), type, parent, n, index = 0;
       if (arguments.length < 1) throw new TypeError("Failed to execute 'containsNode' on 'Selection': 1 argument required, but only 0 present.");
       if (!isNode(node)) throw new TypeError("Failed to execute 'containsNode' on 'Selection': parameter 1 is not of type 'Node'.");
       if (!r || ROOT(node) !== st.doc) return false;
       if (allowPartialContainment) return INTERSECTS(r, node);
+      // Text, CDATA sections, processing instructions and comments: selected from their first character to their last.
+      type = NODE_TYPE(node);
+      if ((type === 3 || type === 4 || type === 7 || type === 8) && COMPARE_POINT(r, node, 0) >= 0 && COMPARE_POINT(r, node, DATA_LENGTH(node)) <= 0) return true;
       parent = PARENT_NODE(node);
       if (!parent) return false;
       for (n = PREVIOUS_SIBLING(node); n; n = PREVIOUS_SIBLING(n)) index++;
