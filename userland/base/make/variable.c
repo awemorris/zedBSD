@@ -237,7 +237,9 @@ variable_assign(
 
 /*
  * Makes a variable of each NAME=value of the environment.  SHELL is left
- * out: a makefile's shell never comes from the environment.
+ * out: a makefile's shell never comes from the environment.  So are MFLAGS
+ * and MAKEOVERRIDES, which each make writes from its own options and
+ * variables.
  */
 void
 variable_import_environment(
@@ -247,7 +249,9 @@ variable_import_environment(
 	const char *equals;
 	char *name;
 	size_t index;
-	int compare;
+	int shell;
+	int flags;
+	int overrides;
 
 	/* -e puts the environment above the makefiles. */
 	origin = ORIGIN_ENVIRONMENT;
@@ -260,8 +264,10 @@ variable_import_environment(
 		if (equals == NULL || equals == environment[index])
 			continue;
 		name = make_strndup(environment[index], (size_t)(equals - environment[index]));
-		compare = strcmp(name, "SHELL");
-		if (compare != 0)
+		shell = strcmp(name, "SHELL");
+		flags = strcmp(name, "MFLAGS");
+		overrides = strcmp(name, "MAKEOVERRIDES");
+		if (shell != 0 && flags != 0 && overrides != 0)
 			variable_set_value(&make_global_variables, name, equals + 1, FLAVOR_RECURSIVE, origin);
 		free(name);
 	}

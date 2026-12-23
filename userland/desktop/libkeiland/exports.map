@@ -362,6 +362,7 @@
 		kl_utf8_next;
 		kl_theme_default;
 		kl_theme_choose;
+		kl_theme_follow;
 		kl_accent_get;
 		kl_accent_values;
 		kl_icon_draw;
