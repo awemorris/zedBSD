@@ -3785,6 +3785,8 @@ css_style_paint_only(
 	mixed.text_fill_set = kept->text_fill_set;
 	mixed.text_stroke_color = kept->text_stroke_color;
 	mixed.text_stroke_set = kept->text_stroke_set;
+	mixed.accent_color = kept->accent_color;
+	mixed.accent_set = kept->accent_set;
 	memcpy(mixed.text_shadows, kept->text_shadows, sizeof(mixed.text_shadows));
 	mixed.text_shadow_count = kept->text_shadow_count;
 	mixed.shadows = kept->shadows;
@@ -4904,6 +4906,8 @@ cascade_compute(
 		style->text_fill_set = parent->text_fill_set;
 		style->text_stroke_color = parent->text_stroke_color;
 		style->text_stroke_set = parent->text_stroke_set;
+		style->accent_color = parent->accent_color;
+		style->accent_set = parent->accent_set;
 		memcpy(style->text_shadows, parent->text_shadows, sizeof(style->text_shadows));
 		style->text_shadow_count = parent->text_shadow_count;
 		style->custom = parent->custom;
@@ -16778,6 +16782,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
 		    property == CSS_PROP_TEXT_STROKE_COLOR ||
+		    property == CSS_PROP_ACCENT_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
@@ -17665,6 +17670,15 @@ cascade_apply(
 		style->text_stroke_set = value->color != CSS_CURRENT_COLOR;
 		style->text_stroke_color = value->color;
 		break;
+	case CSS_PROP_ACCENT_COLOR:
+		/* auto sets no color; currentcolor stays a keyword (inherited as one). */
+		style->accent_set = 0;
+		style->accent_color = 0U;
+		if (value->kind == CSS_VALUE_COLOR) {
+			style->accent_set = 1;
+			style->accent_color = value->color;
+		}
+		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = value->keyword;
 		break;
@@ -18044,6 +18058,10 @@ cascade_inherit(
 	case CSS_PROP_TEXT_FILL_COLOR:
 		style->text_fill_color = parent->text_fill_color;
 		style->text_fill_set = parent->text_fill_set;
+		break;
+	case CSS_PROP_ACCENT_COLOR:
+		style->accent_color = parent->accent_color;
+		style->accent_set = parent->accent_set;
 		break;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		style->text_stroke_color = parent->text_stroke_color;
@@ -20904,6 +20922,14 @@ cascade_animation_mix(
 		style->text_fill_color = cascade_color_mix(from->text_fill_set ? from->text_fill_color : style->color,
 		    to->text_fill_set ? to->text_fill_color : style->color, share);
 		style->text_fill_set = 1;
+		return 1;
+	case CSS_PROP_ACCENT_COLOR:
+		/* auto does not interpolate with a color. */
+		if (!from->accent_set || !to->accent_set)
+			return 0;
+		style->accent_color = cascade_color_mix(from->accent_color != CSS_CURRENT_COLOR ? from->accent_color : style->color,
+		    to->accent_color != CSS_CURRENT_COLOR ? to->accent_color : style->color, share);
+		style->accent_set = 1;
 		return 1;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		if (!from->text_stroke_set && !to->text_stroke_set)

@@ -4972,6 +4972,8 @@ box_styles_paint_same(
 	if (style->text_fill_color != with->text_fill_color || style->text_fill_set != with->text_fill_set ||
 	    style->text_stroke_color != with->text_stroke_color || style->text_stroke_set != with->text_stroke_set)
 		return 0;
+	if (style->accent_color != with->accent_color || style->accent_set != with->accent_set)
+		return 0;
 	if (style->text_shadow_count != with->text_shadow_count || memcmp(style->text_shadows, with->text_shadows, sizeof(style->text_shadows)) != 0)
 		return 0;
 
@@ -5034,6 +5036,8 @@ box_patch_colors(
 	style->text_fill_set = from->text_fill_set;
 	style->text_stroke_color = from->text_stroke_color;
 	style->text_stroke_set = from->text_stroke_set;
+	style->accent_color = from->accent_color;
+	style->accent_set = from->accent_set;
 	memcpy(style->text_shadows, from->text_shadows, sizeof(style->text_shadows));
 	style->text_shadow_count = from->text_shadow_count;
 

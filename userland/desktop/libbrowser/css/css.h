@@ -1705,6 +1705,9 @@ struct css_style {
 	/* -webkit-text-fill-color, the color glyphs are filled with when set (not set: currentcolor, the color). */
 	uint32_t text_fill_color;
 	int text_fill_set;
+	/* accent-color, what a checked checkbox or radio button and a slider's value are filled with when set (CSS_CURRENT_COLOR: the color; not set: auto, the control's own). */
+	uint32_t accent_color;
+	int accent_set;
 	int outline_style;
 	uint32_t outline_color;
 	float outline_offset;

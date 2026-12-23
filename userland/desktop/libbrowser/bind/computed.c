@@ -226,6 +226,7 @@ enum computed_property {
 	COMPUTED_BORDER_IMAGE_REPEAT,
 	COMPUTED_TEXT_STROKE_COLOR,
 	COMPUTED_TEXT_FILL_COLOR,
+	COMPUTED_ACCENT_COLOR,
 	COMPUTED_OUTLINE_OFFSET,
 	COMPUTED_BORDER_SPACING,
 	COMPUTED_OBJECT_POSITION,
@@ -500,7 +501,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "scrollbar-width", "auto" },
 	{ "scrollbar-gutter", "auto" },
 	{ "resize", "none" },
-	{ "accent-color", "auto" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
 	{ "backface-visibility", "visible" },
@@ -545,6 +545,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "-webkit-text-stroke-width", COMPUTED_TEXT_STROKE_WIDTH },
 	{ "-webkit-text-stroke-color", COMPUTED_TEXT_STROKE_COLOR },
 	{ "-webkit-text-fill-color", COMPUTED_TEXT_FILL_COLOR },
+	{ "accent-color", COMPUTED_ACCENT_COLOR },
 	{ "color-scheme", COMPUTED_COLOR_SCHEME },
 	{ "touch-action", COMPUTED_TOUCH_ACTION },
 	{ "fill", COMPUTED_FILL },
@@ -3812,6 +3813,10 @@ computed_hash_fields(
 	case COMPUTED_TEXT_FILL_COLOR:
 		*hash = computed_hash_color(value, style->text_fill_color, !style->text_fill_set);
 		return 1;
+	case COMPUTED_ACCENT_COLOR:
+		value = computed_hash_bytes(value, &style->accent_set, sizeof(style->accent_set));
+		*hash = computed_hash_color(value, style->accent_color, style->accent_color == CSS_CURRENT_COLOR);
+		return 1;
 	case COMPUTED_FILL:
 	case COMPUTED_STROKE:
 		/* none, currentcolor or a color (a paint of a url has its text hashed). */
@@ -4395,6 +4400,13 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_FILL_COLOR:
 		error = computed_color(style->text_fill_set ? style->text_fill_color : style->color, out);
+		break;
+	case COMPUTED_ACCENT_COLOR:
+		/* auto, or the color. */
+		if (!style->accent_set)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_color(style->accent_color != CSS_CURRENT_COLOR ? style->accent_color : style->color, out);
 		break;
 	case COMPUTED_STROKE_WIDTH:
 		error = computed_length(&style->stroke_width, out);

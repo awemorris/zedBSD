@@ -163,11 +163,16 @@ struct list_range_colors {
 	uint32_t value[3];
 	uint32_t frame[3];
 };
+
+/* How much a fill and what lies next to it have to differ for a control to keep its own scheme, and how far a pressed fill's lightness moves. */
+#define LIST_ACCENT_CONTRAST	3.0
+#define LIST_ACCENT_PRESSED	0.11
+
 static const struct list_range_colors list_range_light = {
 	{ 0xffefefefU, 0x4defefefU, 0xfff5f5f5U }, { 0xff0075ffU, 0xffcbcbcbU, 0xff3793ffU }, { 0x80767676U, 0x4d767676U, 0x808d8d8dU }
 };
 static const struct list_range_colors list_range_dark = {
-	{ 0xff3b3b3bU, 0xff363636U, 0xff3b3b3bU }, { 0xff99c8ffU, 0xff757575U, 0xff99c8ffU }, { 0xff858585U, 0xff626262U, 0xff858585U }
+	{ 0xff3b3b3bU, 0xff363636U, 0xff3b3b3bU }, { 0xff99c8ffU, 0xff757575U, 0xff61a9ffU }, { 0xff858585U, 0xff626262U, 0xff6e6e6eU }
 };
 
 /* How thick a slider's track is and how wide its thumb, in pixels at its zoom. */
@@ -488,6 +493,10 @@ static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static void list_range(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static void list_range_clipped(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static int list_accent_scheme(const struct layout_box *box, uint32_t light, uint32_t dark, uint32_t *accent);
+static double list_contrast(uint32_t first, uint32_t second);
+static double list_luminance(uint32_t color);
+static uint32_t list_accent_pressed(uint32_t accent, int dark);
 static void list_range_theme(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height, const struct layout_range *range, const struct list_range_colors *colors, int state);
 static int list_part_begin(struct list_walk *walk, struct layout_box *part, struct list_part *begun);
 static void list_part_end(struct list_walk *walk, const struct layout_box *part, const struct list_part *begun);
@@ -6502,21 +6511,35 @@ list_check(
 {
 	const struct list_control_colors *colors;
 	const struct dom_element *element;
+	uint32_t accent;
+	uint32_t fill;
 	layout_unit pixel;
 	layout_unit side;
 	layout_unit mark;
 	layout_unit x;
 	layout_unit y;
 	int checked;
-
-	/* The colors of the control's color scheme. */
-	colors = box->style->scheme_dark ? &list_control_dark : &list_control_light;
+	int disabled;
+	int dark;
 
 	/* Whether it is checked. */
 	checked = 0;
+	disabled = 0;
 	if (box->node != NULL && box->node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)box->node;
 		checked = dom_control_checked(element);
+		disabled = dom_element_disabled(element);
+	}
+
+	/* The colors of the control's color scheme; accent-color fills a checked one that is not disabled, in the scheme whose mark shows on it. */
+	colors = box->style->scheme_dark ? &list_control_dark : &list_control_light;
+	fill = colors->checked;
+	if (checked && !disabled && box->style->accent_set) {
+		dark = list_accent_scheme(box, list_control_light.mark, list_control_dark.mark, &accent);
+		colors = &list_control_light;
+		if (dark)
+			colors = &list_control_dark;
+		fill = accent;
 	}
 
 	/* The square, however the box was stretched. */
@@ -6527,7 +6550,7 @@ list_check(
 	/* The frame and the inside: gray around white, or blue all over when checked. */
 	pixel = LAYOUT_UNIT;
 	if (checked) {
-		list_rect(walk, x, y, side, side, colors->checked);
+		list_rect(walk, x, y, side, side, fill);
 	} else {
 		list_rect(walk, x, y, side, side, colors->frame);
 		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, colors->field);
@@ -6538,6 +6561,157 @@ list_check(
 		mark = side / 3;
 		list_rect(walk, x + (side - mark) / 2, y + (side - mark) / 2, mark, mark, colors->mark);
 	}
+}
+
+/*
+ * Reports what a box's accent-color fills its control with (over its scheme's canvas, so that the fill is opaque), and
+ * tells whether the control is drawn in the dark scheme's colors: in its own scheme's when the fill stands out from what
+ * lies next to it there (light and dark: a checkbox's mark, a slider's track), or else in the other's.
+ */
+static int
+list_accent_scheme(
+	const struct layout_box *box,
+	uint32_t light,
+	uint32_t dark,
+	uint32_t *accent)
+{
+	uint32_t color;
+	uint32_t canvas;
+	uint32_t alpha;
+	uint32_t part;
+	uint32_t under;
+	uint32_t made;
+	uint32_t against;
+	double contrast;
+	int shift;
+
+	/* The color, over the canvas. */
+	color = box->style->accent_color != CSS_CURRENT_COLOR ? box->style->accent_color : box->style->color;
+	canvas = box->style->scheme_dark ? LIST_CANVAS_DEFAULT_DARK : LIST_CANVAS_DEFAULT;
+	alpha = color >> 24;
+	made = 0xff000000U;
+	for (shift = 0; shift <= 16; shift += 8) {
+		part = (color >> shift) & 0xffU;
+		under = (canvas >> shift) & 0xffU;
+		made |= ((part * alpha + under * (255U - alpha) + 127U) / 255U) << shift;
+	}
+	*accent = made;
+
+	/* How much it stands out from what lies next to it in the box's scheme. */
+	against = box->style->scheme_dark ? dark : light;
+	contrast = list_contrast(made, against);
+
+	/* The other scheme for a fill that hardly shows in its own. */
+	if (contrast < LIST_ACCENT_CONTRAST)
+		return !box->style->scheme_dark;
+
+	/* Reports the box's own scheme. */
+	return box->style->scheme_dark;
+}
+
+/* The contrast ratio of two opaque colors (1 to 21). */
+static double
+list_contrast(
+	uint32_t first,
+	uint32_t second)
+{
+	double one;
+	double other;
+
+	/* Each luminance, raised so that black has a ratio. */
+	one = list_luminance(first);
+	one += 0.05;
+	other = list_luminance(second);
+	other += 0.05;
+
+	/* The lighter one over the darker one. */
+	if (one > other)
+		return one / other;
+
+	/* Reports the ratio with the second color the lighter. */
+	return other / one;
+}
+
+/* The relative luminance of an sRGB color (0 to 1). */
+static double
+list_luminance(
+	uint32_t color)
+{
+	/* The share of blue, green and red in the luminance. */
+	static const double weights[3] = { 0.0722, 0.7152, 0.2126 };
+	double part;
+	double sum;
+	int index;
+
+	/* Blue, green and red, each made linear. */
+	sum = 0.0;
+	for (index = 0; index < 3; index++) {
+		part = (double)((color >> (index * 8)) & 0xffU) / 255.0;
+		if (part <= 0.04045) {
+			part /= 12.92;
+		} else {
+			part = pow((part + 0.055) / 1.055, 2.4);
+		}
+		sum += part * weights[index];
+	}
+
+	/* Reports their weighed sum. */
+	return sum;
+}
+
+/* The fill of a control the main button is held on: the accent with its HSL lightness a step up in the light scheme's colors, or down in the dark one's. */
+static uint32_t
+list_accent_pressed(
+	uint32_t accent,
+	int dark)
+{
+	double parts[3];
+	double most;
+	double least;
+	double light;
+	double moved;
+	double spread;
+	double wide;
+	double part;
+	double step;
+	uint32_t made;
+	int index;
+
+	/* The channels, and the largest and the smallest of them. */
+	most = 0.0;
+	least = 1.0;
+	for (index = 0; index < 3; index++) {
+		parts[index] = (double)((accent >> (index * 8)) & 0xffU) / 255.0;
+		if (parts[index] > most)
+			most = parts[index];
+		if (parts[index] < least)
+			least = parts[index];
+	}
+
+	/* The lightness between them, moved a step darker or lighter and kept in range. */
+	light = (most + least) / 2.0;
+	step = LIST_ACCENT_PRESSED;
+	if (dark)
+		step = -LIST_ACCENT_PRESSED;
+	moved = light + step;
+	if (moved < 0.0)
+		moved = 0.0;
+	if (moved > 1.0)
+		moved = 1.0;
+
+	/* The same hue and saturation there: each channel's distance from the lightness grows as the room on both sides of it does. */
+	spread = 1.0 - fabs(2.0 * light - 1.0);
+	wide = 1.0 - fabs(2.0 * moved - 1.0);
+	made = 0xff000000U;
+	for (index = 0; index < 3; index++) {
+		part = moved;
+		if (spread > 0.0)
+			part += (parts[index] - light) * wide / spread;
+		made |= (uint32_t)(part * 255.0 + 0.5) << (index * 8);
+	}
+
+	/* Reports the pressed fill, opaque. */
+	return made;
 }
 
 /* Draws a slider, cut to its padding box when its overflow does not show. */
@@ -6575,6 +6749,7 @@ list_range(
 	layout_unit height)
 {
 	const struct list_range_colors *colors;
+	struct list_range_colors accented;
 	struct dom_element *element;
 	struct layout_range range;
 	struct list_part track;
@@ -6583,8 +6758,10 @@ list_range(
 	layout_unit left;
 	layout_unit top;
 	layout_unit side;
+	uint32_t accent;
 	double ratio;
 	int disabled;
+	int dark;
 	int drawn;
 	int thumb_drawn;
 	int clips;
@@ -6619,6 +6796,15 @@ list_range(
 		state = LIST_RANGE_DISABLED;
 	else if (walk->source != NULL && walk->source->range_pressed == element)
 		state = LIST_RANGE_PRESSED;
+
+	/* accent-color fills the value and the thumb of one that is not disabled, in the scheme whose track shows next to it. */
+	if (!disabled && box->style->accent_set) {
+		dark = list_accent_scheme(box, list_range_light.track[LIST_RANGE_REST], list_range_dark.track[LIST_RANGE_REST], &accent);
+		accented = dark ? list_range_dark : list_range_light;
+		accented.value[LIST_RANGE_REST] = accent;
+		accented.value[LIST_RANGE_PRESSED] = list_accent_pressed(accent, dark);
+		colors = &accented;
+	}
 
 	/* The theme's disc stays half a pixel inside its square, which may be larger than the slider. */
 	side = range.thumb.width > LAYOUT_UNIT ? range.thumb.width - LAYOUT_UNIT : 0;
