@@ -3765,7 +3765,7 @@ process_stop_notify(
 	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
 }
 
-/* A process that can still take a child back; the caller holds the tree lock. */
+/* A process that is not ending: it can take a child back, or be traced.  The caller holds the tree lock. */
 static int
 process_trace_alive_locked(
 	const struct process *process)
@@ -3774,7 +3774,7 @@ process_trace_alive_locked(
 	if (process == NULL)
 		return 0;
 
-	/* A process on its way out takes no child. */
+	/* Neither can be asked of a process on its way out. */
 	return process->state != PROCESS_EXITING &&
 	    process->state != PROCESS_ZOMBIE &&
 	    process->state != PROCESS_DEAD;
@@ -4312,6 +4312,10 @@ process_trace_self(
  * marked traced.  Exec reads the mark and publishes the identity it will
  * take under the same lock, so either exec sees the tracer and takes no
  * set-id bits, or the attach sees the identity and is refused.
+ *
+ * A process that is ending is refused too: it never stops for a tracer again,
+ * and taking it from its parent would take from the parent the wait that
+ * reports its end.
  */
 int
 process_trace_attach(
@@ -4323,6 +4327,7 @@ process_trace_attach(
 	unsigned long tree_irq;
 	unsigned set_id;
 	int allowed;
+	int alive;
 	int error;
 
 	/* Rejects a missing process, the kernel process, and tracing self. */
@@ -4339,8 +4344,11 @@ process_trace_attach(
 		set_id = 1;
 	allowed = cred_may_trace(tracer_cred, process->cred, set_id);
 
+	/* A process whose exit is committed, or a zombie, cannot be traced. */
+	alive = process_trace_alive_locked(process);
+
 	/* Rejects also a process that is already traced, or tracing the tracer. */
-	if (!allowed)
+	if (!allowed || !alive)
 		error = EPERM;
 	else if (process->traced)
 		error = EBUSY;

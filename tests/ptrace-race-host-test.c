@@ -800,6 +800,32 @@ test_detach(void)
 	}
 }
 
+/* A process that is ending stays with its parent, whoever attaches. */
+static void
+test_attach_ending(void)
+{
+	static const enum process_state states[] = {
+		PROCESS_EXITING, PROCESS_ZOMBIE
+	};
+	unsigned index;
+
+	case_name = "ending";
+	for (index = 0; index < 4; index++) {
+		world_init(index < 2 ? &user_cred : &root_cred);
+		target.state = states[index % 2];
+		CHECK(request(PT_ATTACH, NULL, 0) == EPERM);
+		CHECK(!target.traced && !target.trace_attach_stop);
+		CHECK(target.parent == &shell && shell.children == &target);
+		CHECK(debugger.children == NULL && target.signal_pending == 0);
+	}
+
+	/* A stopped one is attached to as a running one is. */
+	world_init(&user_cred);
+	target.state = PROCESS_STOPPED;
+	CHECK(request(PT_ATTACH, NULL, 0) == 0);
+	CHECK(target.traced && target.parent == &debugger);
+}
+
 /* Another CPU reaps the exiting thread: its task goes, and then the thread. */
 static void
 reap_exiting(void)
@@ -883,6 +909,7 @@ main(void)
 	test_request(PT_SET_DEBUG_POINTS);
 	test_detach();
 	test_exiting();
+	test_attach_ending();
 	printf("ptrace-race-host-test: PASS\n");
 	return 0;
 }
