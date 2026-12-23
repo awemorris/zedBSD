@@ -1424,6 +1424,8 @@ bind_scroll_to_fragment(
 
 	/* Reveals the target, then scrolls to it when it is still in the document and has a box. */
 	error = environment_reveal_target(window, target);
+	if (error == 0 && window->host.scroll_reveal != NULL)
+		window->host.scroll_reveal(window->host.context, target);
 	if (error == 0 &&
 	    dom_is_inclusive_ancestor(&window->document->node, target) &&
 	    window->host.node_box != NULL &&

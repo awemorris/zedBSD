@@ -286,6 +286,9 @@ page_create(
 		return ENOMEM;
 	}
 
+	/* The page judges which elements with content-visibility auto are near the viewport: until it has, their content is skipped. */
+	created->document->auto_judged = 1;
+
 	/* The document asks the page whether a style sheet names a data-* attribute it changes. */
 	created->document->attribute_styled = page_attribute_styled;
 	created->document->attribute_styled_context = created;
@@ -1227,6 +1230,8 @@ page_set_device_scale(
 	/* The scroll counts device pixels: it keeps the place it shows.  Every box is measured again, and none of the old layout is reused. */
 	page->scroll_x *= scale / old;
 	page->scroll_y *= scale / old;
+	page->scroll_held *= scale / old;
+	page->fragment_y *= scale / old;
 	page->reuse_valid = 0;
 	if (page->document != NULL)
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
@@ -1616,19 +1621,22 @@ page_layout_run(
 	int replaced;
 	int error;
 	uint32_t old_laid_out_images;
+	uint32_t old_laid_out_auto;
 	uint32_t old_gathered;
 	uint32_t old_generation;
 	uint64_t old_frames;
 	size_t old_iframes;
 	uint32_t old_transition;
 	uint32_t old_visits;
+	const struct layout_auto *listed;
 	struct page_paint_patch patch;
 	int patched;
 	int gated;
 	int frames_moved;
 
-	/* A failed rebuild must leave the prior complete layout's image generation intact. */
+	/* A failed rebuild must leave the generations of the prior complete layout's images and judged elements intact. */
 	old_laid_out_images = page->laid_out_images;
+	old_laid_out_auto = page->laid_out_auto;
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
@@ -1743,6 +1751,7 @@ page_layout_run(
 
 		/* What the layout was made with is what it was before. */
 		page->laid_out_images = page->images_generation;
+		page->laid_out_auto = page->auto_generation;
 		page->laid_out_gathered = page->gathered;
 		page->laid_out_generation = page_generation(page);
 		page->laid_out_frames = frames;
@@ -1781,6 +1790,7 @@ page_layout_run(
 			if (error != 0) {
 				/* As before: the layout did not advance (the next question lays the page out again), and the tree the gate let stand stays. */
 				page->laid_out_images = old_laid_out_images;
+				page->laid_out_auto = old_laid_out_auto;
 				page->laid_out_gathered = old_gathered;
 				page->laid_out_generation = old_generation;
 				page->laid_out_frames = old_frames;
@@ -1879,6 +1889,12 @@ page_layout_run(
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
 
+	/* The elements with content-visibility auto it has: a scroll and a layout ask for an update that judges them. */
+	page->auto_count = 0;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next)
+		page->auto_count++;
+	page_publish_waiting(page);
+
 	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
 	page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
 
@@ -1930,8 +1946,9 @@ cleanup:
 		memset(&page->previous_layout, 0, sizeof(page->previous_layout));
 	}
 
-	/* Failed layout attempts do not consume a new image generation. */
+	/* Failed layout attempts consume neither a new image generation nor the judgements of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
+	page->laid_out_auto = old_laid_out_auto;
 	return error;
 }
 
@@ -2125,6 +2142,7 @@ page_layout_work(
 	previous = page_layout_previous(page);
 	page->laid_out_images = page->images_generation;
 	page->laid_out_images_whole = page->images_whole_generation;
+	page->laid_out_auto = page->auto_generation;
 	page->laid_out_gathered = page->gathered;
 	css_engine_set_container_lookup(page->css, page_container_size, page);
 	css_engine_container_lookups_clear(page->css);

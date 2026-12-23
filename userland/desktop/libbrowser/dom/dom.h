@@ -456,6 +456,11 @@ struct dom_transition_record {
 	uint32_t animated;
 };
 
+/* The states of an element with content-visibility auto: not judged yet (its content is skipped), shown (near the viewport, or holding the focus), or skipped. */
+#define DOM_AUTO_NEW		0U
+#define DOM_AUTO_SHOWN		1U
+#define DOM_AUTO_SKIPPED	2U
+
 /*
  * An element: its name, namespace and tag number, and its attributes (a
  * malloc'd array the element owns; the strings are traced through it).
@@ -622,6 +627,11 @@ struct dom_element {
 	int popover_open;
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
 	int dialog_modal;
+	/* Whether the content of the element is shown while its content-visibility is auto (DOM_AUTO_*: what the page judged last). */
+	uint8_t auto_state;
+	/* Which of the element's last remembered sizes are known (bit 0 the width, bit 1 the height), and them: of the content box, in the element's own CSS pixels. */
+	uint8_t auto_sized;
+	float auto_size[2];
 	/* What a custom element definition made of the element (DOM_CUSTOM_*); :defined reads it. */
 	int custom_state;
 	/* The last position-try fallback that fit (1-based, 0 for the base position) and the list it was found in. */
@@ -900,6 +910,8 @@ struct dom_document {
 	uint32_t font_scope;
 	uint32_t font_sheets;
 	size_t font_sheet_count;
+	/* Whether the page judges which elements with content-visibility auto are near the viewport (else the content of all is shown). */
+	uint8_t auto_judged;
 	/* The summary of the changes recorded since the style and layout last read them (change.c). */
 	uint32_t change_sheets;
 	uint32_t change_full_style;

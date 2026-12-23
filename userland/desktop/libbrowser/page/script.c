@@ -1331,6 +1331,7 @@ page_start_scripts(
 	host.cascaded_style = page_cascaded_style;
 	host.custom_style = page_custom_style;
 	host.scroll_to = page_scroll_to;
+	host.scroll_reveal = page_auto_reveal;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;
@@ -5776,6 +5777,10 @@ script_needs_layout(
 
 	/* Images that arrived since the layout. */
 	if (page->laid_out_images != page->images_generation)
+		return 1;
+
+	/* Elements with content-visibility auto whose content is shown or skipped now. */
+	if (page->laid_out_auto != page->auto_generation)
 		return 1;
 
 	/* Style sheets that arrived since the styling, once no other is on its way (the page is styled again once for them all). */
