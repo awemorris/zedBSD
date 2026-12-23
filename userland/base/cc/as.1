@@ -1302,6 +1302,10 @@ unless the flag
 is also given), and then the word
 .B comdat
 for a group of which the linker keeps one copy.
+Sections of one name in different groups are different sections, and so is the
+one in no group, which a name without flags means.
+The name of a group that the program does not define, declare or use as a symbol
+is a local symbol of the object, so the linker looks for no definition of it.
 A section named again with other flags or another type is an error.
 A section named without flags takes the usual ones of its name:
 .B .text
