@@ -126,6 +126,13 @@ struct wsi_display_overlay {
 #define DISPLAY_DIRECT_STATES	8U
 
 /*
+ * How long after its record a commit of the video alone answers VK_NOT_READY
+ * for a record that has not reached the screen, in nanoseconds; after that the
+ * commit goes to the kernel, which waits for the latch and judges it.
+ */
+#define DISPLAY_OVERLAY_STUCK_NS	250000000ULL
+
+/*
  * One external overlay state (vkScheduleOverlayZEDBSD) that a primary
  * present takes: min_primary is the first primary ticket given after it
  * was scheduled, so it goes with the frame made for it.
@@ -247,6 +254,14 @@ struct wsi_display_plane {
 		uint64_t placed_lost;
 
 		struct wsi_display_image *active;
+
+		/*
+		 * When the record recorded_sequence numbers was made
+		 * (display_overlay_now), and whether a commit that stopped
+		 * waiting for it has been told (display_overlay_mutex).
+		 */
+		uint64_t recorded_ns;
+		VkBool32 stuck_told;
 	} direct_overlay;
 };
 
@@ -419,6 +434,8 @@ static void display_overlay_record_locked(struct wsi_display_overlay *overlay, V
 static void display_direct_overlay_record_locked(struct wsi_display_plane *plane, VkBool32 shown, struct wsi_display_image *image, uint64_t sequence);
 static VkBool32 display_overlay_reap_locked(struct wsi_display_plane *plane, VkBool32 every);
 static void display_overlay_adopted_locked(struct wsi_display_plane *plane, uint64_t adopted);
+static void display_overlay_recorded_locked(struct wsi_display_plane *plane, uint64_t sequence);
+static void display_overlay_log_stuck(uint64_t sequence, uint64_t adopted, uint64_t waited_ns);
 static VkResult display_overlay_wait(struct wsi_display_plane *plane, uint64_t sequence, uint64_t timeout);
 static void display_overlay_watch_start_locked(struct wsi_display_plane *plane);
 static void *display_overlay_watch(void *argument);
@@ -1484,7 +1501,7 @@ display_release_native(
 
 			/* The shown image is no longer read. */
 			if (overlay->front != NULL) {
-				overlay->front->holds--;
+				portable_atomic_fetch_sub(&overlay->front->holds, 1U, PORTABLE_RELEASE);
 				overlay->front = NULL;
 			}
 		}
@@ -1492,7 +1509,7 @@ display_release_native(
 		display_direct_drop_until_locked(plane, UINT64_MAX, VK_FALSE);
 
 		if (plane->direct_overlay.active != NULL) {
-			plane->direct_overlay.active->holds--;
+			portable_atomic_fetch_sub(&plane->direct_overlay.active->holds, 1U, PORTABLE_RELEASE);
 			plane->direct_overlay.active = NULL;
 		}
 		(void)display_overlay_reap_locked(plane, VK_TRUE);
@@ -1827,7 +1844,7 @@ display_image_available(
 		/* An overlay image's holds are the overlay lock's, so a primary present does not delay this. */
 		pthread_mutex_lock(&display_overlay_mutex);
 
-		holds = image->holds;
+		holds = portable_atomic_load(&image->holds, PORTABLE_ACQUIRE);
 
 		pthread_mutex_unlock(&display_overlay_mutex);
 	} else {
@@ -2577,7 +2594,7 @@ display_direct_drop_locked(
 
 	/* The buffer's hold goes back. */
 	if (state->image != NULL)
-		state->image->holds--;
+		portable_atomic_fetch_sub(&state->image->holds, 1U, PORTABLE_RELEASE);
 
 	/* The place is free. */
 	memset(state, 0, sizeof(*state));
@@ -3304,8 +3321,7 @@ display_primary_commit(
 	}
 
 	/* The record a commit of the video alone waits to see on the screen. */
-	if (request.sequence > plane->recorded_sequence)
-		plane->recorded_sequence = request.sequence;
+	display_overlay_recorded_locked(plane, request.sequence);
 
 	/* Each taken change is recorded, or was overtaken by a later one. */
 	display_overlay_adopted_locked(plane, request.adopted);
@@ -3339,7 +3355,7 @@ display_primary_commit(
 			if (direct_serial > plane->overlays[0].recorded_serial)
 				plane->overlays[0].recorded_serial = direct_serial;
 		} else if (next_active != NULL) {
-			next_active->holds--;
+			portable_atomic_fetch_sub(&next_active->holds, 1U, PORTABLE_RELEASE);
 		}
 
 		/* The hold is settled; only the place is left to free. */
@@ -3517,7 +3533,7 @@ display_overlay_decide(
 	if (hold->held != VK_FALSE) {
 		/* The replaced change's image is free at once: the output never named it. */
 		if (hold->image != NULL)
-			hold->image->holds--;
+			portable_atomic_fetch_sub(&hold->image->holds, 1U, PORTABLE_RELEASE);
 		hold->image = NULL;
 		path = "replaced";
 	} else if (shown != overlay->shown) {
@@ -3540,7 +3556,7 @@ display_overlay_decide(
 		hold->destination = request->destination;
 		if (shown != VK_FALSE) {
 			hold->image = image;
-			image->holds++;
+			portable_atomic_fetch_add(&image->holds, 1U, PORTABLE_RELEASE);
 		}
 		request->held = VK_TRUE;
 		display_overlay_log(lease->overlay, hold->serial, 0U, hold->min_primary, path, request->why, 0, 0U, plane->adopted, request->call_ns);
@@ -3612,7 +3628,7 @@ display_overlay_commit(
 	commit.count = 1U;
 	display_overlay_state(&commit.planes[0], lease->overlay, request->serial, shown, image, &request->source, &request->destination);
 	if (shown != VK_FALSE)
-		image->holds++;
+		portable_atomic_fetch_add(&image->holds, 1U, PORTABLE_RELEASE);
 
 	/* Records it, without waiting for the refresh boundary. */
 	status = ioctl(plane->connection->fd, GPU_DISPLAY_COMMIT, &commit);
@@ -3622,7 +3638,7 @@ display_overlay_commit(
 	if (status != 0) {
 		/* Whether to ask again, to make the chain out of date, or to fail as the output does. */
 		if (shown != VK_FALSE)
-			image->holds--;
+			portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 		why = "error";
 		error = display_error(native_error);
 		if (native_error == EBUSY) {
@@ -3656,7 +3672,7 @@ display_overlay_commit(
 		display_overlay_record_locked(overlay, shown, image, commit.sequence);
 		*outcome = VULKAN_WSI_OVERLAY_APPLIED;
 	} else if (shown != VK_FALSE) {
-		image->holds--;
+		portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 	}
 	(void)display_overlay_reap_locked(plane, VK_FALSE);
 	display_overlay_log(lease->overlay, request->serial, 0U, 0U, path, request->why, (int)commit.planes[0].result, commit.sequence, commit.adopted, request->call_ns);
@@ -4066,7 +4082,7 @@ display_overlay_hide_locked(
 	if (status != 0) {
 		display_overlay_log(index, overlay->serial, 0U, 0U, "flush", why, (int)display_error(errno), 0U, plane->adopted, 0U);
 		if (overlay->front != NULL)
-			overlay->front->holds--;
+			portable_atomic_fetch_sub(&overlay->front->holds, 1U, PORTABLE_RELEASE);
 		overlay->front = NULL;
 		overlay->shown = VK_FALSE;
 		return;
@@ -4173,7 +4189,7 @@ display_overlay_drop_locked(
 
 	/* The image the change named is free. */
 	if (hold->image != NULL)
-		hold->image->holds--;
+		portable_atomic_fetch_sub(&hold->image->holds, 1U, PORTABLE_RELEASE);
 
 	/* The chain that presented it is told why. */
 	if (error != VK_SUCCESS) {
@@ -4205,7 +4221,7 @@ display_overlay_record_locked(
 	/* The same image shown again stays the plane's, with one hold. */
 	previous = overlay->front;
 	if (shown != VK_FALSE && previous == image) {
-		image->holds--;
+		portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 		return;
 	}
 
@@ -4243,7 +4259,7 @@ display_direct_overlay_record_locked(
 	prev_active = plane->direct_overlay.active;
 	if (shown != VK_FALSE && prev_active == image) {
 		if (image != NULL)
-			image->holds--;
+			portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 		return;
 	}
 	if (prev_active != NULL) {
@@ -4296,7 +4312,7 @@ display_overlay_reap_locked(
 			*link = image->retire_next;
 			image->retire_next = NULL;
 			image->retire_sequence = 0U;
-			image->holds--;
+			portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 			released = VK_TRUE;
 		}
 	}
@@ -4330,8 +4346,26 @@ display_overlay_unretire_locked(
 	*link = image->retire_next;
 	image->retire_next = NULL;
 	image->retire_sequence = 0U;
-	image->holds--;
+	portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 	return;
+}
+
+/*
+ * Notes the record a commit made, and when, which a commit of the video alone
+ * waits to see on the screen; the caller holds display_overlay_mutex.
+ */
+static void
+display_overlay_recorded_locked(
+	struct wsi_display_plane *plane,
+	uint64_t sequence)
+{
+	/* A lower number is an earlier record. */
+	if (sequence <= plane->recorded_sequence)
+		return;
+
+	/* Succeeded: this is the record waited for. */
+	plane->recorded_sequence = sequence;
+	plane->direct_overlay.recorded_ns = display_overlay_now();
 }
 
 /* Raises the claim's adopted record number to one the output reported; the caller holds display_overlay_mutex. */
@@ -4639,6 +4673,42 @@ display_overlay_log(
 		(unsigned long long)sequence,
 		(unsigned long long)adopted,
 		(unsigned long long)call_ns);
+
+	/* A line that could not be formatted is not written; a long one is cut to the buffer. */
+	if (length <= 0)
+		return;
+	if ((size_t)length >= sizeof(line))
+		length = (int)sizeof(line) - 1;
+
+	/* A diagnostic line that cannot be written is not retried. */
+	(void)write(2, line, (size_t)length);
+
+	/* Succeeded: the line is written. */
+	return;
+}
+
+/*
+ * Writes one line, whatever the overlay log's setting, for a record that did
+ * not reach the screen in time: its number, the highest one adopted, and how
+ * long it has been.
+ */
+static void
+display_overlay_log_stuck(
+	uint64_t sequence,
+	uint64_t adopted,
+	uint64_t waited_ns)
+{
+	char line[160];
+	int length;
+
+	/* One line, written whole by one call. */
+	length = snprintf(
+		line,
+		sizeof(line),
+		"WSI OVERLAY stuck sequence=%llu adopted=%llu waited_ns=%llu\n",
+		(unsigned long long)sequence,
+		(unsigned long long)adopted,
+		(unsigned long long)waited_ns);
 
 	/* A line that could not be formatted is not written; a long one is cut to the buffer. */
 	if (length <= 0)
@@ -5018,13 +5088,13 @@ vkDestroyOverlayBufferZEDBSD(
 			state = &plane->direct_overlay.states[index];
 			if (state->used == VK_FALSE || state->image != image)
 				continue;
-			image->holds--;
+			portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 			state->image = NULL;
 			state->dead = VK_TRUE;
 		}
 
 		if (plane->direct_overlay.active == image) {
-			image->holds--;
+			portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 			plane->direct_overlay.active = NULL;
 		}
 		if (image->retire_sequence != 0U)
@@ -5099,17 +5169,25 @@ vkScheduleOverlayZEDBSD(
 
 	pthread_mutex_lock(&display_overlay_mutex);
 
+	/*
+	 * The buffer's hold is taken before a state this one replaces lets its
+	 * own go, so that the in-use question, which reads the holds without the
+	 * mutex when it is busy, never sees the buffer free in between.
+	 */
+	if (image != NULL)
+		portable_atomic_fetch_add(&image->holds, 1U, PORTABLE_RELEASE);
+
 	/* The first primary ticket given from now on takes the state. */
 	issued = portable_atomic_load(&plane->primary_issued, PORTABLE_ACQUIRE);
 	state = display_direct_place_locked(plane, issued + 1U);
 	if (state == NULL) {
+		if (image != NULL)
+			portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 		pthread_mutex_unlock(&display_overlay_mutex);
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 
-	/* The plane holds the state, with a hold on its buffer. */
-	if (image != NULL)
-		image->holds++;
+	/* The plane holds the state, with the hold on its buffer. */
 	state->used = VK_TRUE;
 	state->shown = VK_FALSE;
 	if (pPresent->shown != VK_FALSE)
@@ -5161,7 +5239,8 @@ vkScheduleOverlayZEDBSD(
  * The caller's thread never waits for the output: VK_NOT_READY, changing
  * nothing, when the frame's acquire fence is not done yet, a present or a
  * commit is in flight, a scheduled state waits for its primary present, or
- * the last record is not on the screen yet.  Otherwise the kernel records
+ * the last record is not on the screen yet (for DISPLAY_OVERLAY_STUCK_NS
+ * after it was made at most).  Otherwise the kernel records
  * the state at once and shows it from the next refresh it can; the image it
  * replaced stays in use (vkOverlayBufferInUseZEDBSD) until the record is
  * adopted.  VK_ERROR_OUT_OF_DATE_KHR when the output cannot show the
@@ -5183,6 +5262,7 @@ vkCommitOverlayZEDBSD(
 	VkRect2D src;
 	VkRect2D dst;
 	uint64_t serial;
+	uint64_t waited_ns;
 	VkBool32 ready;
 	VkBool32 lost;
 	VkResult failed;
@@ -5251,8 +5331,10 @@ vkCommitOverlayZEDBSD(
 	/*
 	 * The kernel would wait for the record before to latch, so it is asked
 	 * without waiting whether that one is on the screen (display_overlay_wait
-	 * would take display_overlay_mutex again, which is held here).  Another
-	 * failure goes on to the commit, which reports it.
+	 * would take display_overlay_mutex again, which is held here).  A record
+	 * that has not reached the screen DISPLAY_OVERLAY_STUCK_NS after it was
+	 * made may never be adopted by itself, so the commit goes on and the
+	 * kernel judges it, as does another failure, which the commit reports.
 	 */
 	if (plane->recorded_sequence > plane->adopted) {
 		memset(&wait, 0, sizeof(wait));
@@ -5266,9 +5348,18 @@ vkCommitOverlayZEDBSD(
 		if (status == 0) {
 			display_overlay_adopted_locked(plane, wait.completed_sequence);
 		} else if (native_error == EAGAIN || native_error == EINTR) {
-			pthread_mutex_unlock(&display_overlay_mutex);
-			pthread_mutex_unlock(&display_mutex);
-			return VK_NOT_READY;
+			waited_ns = display_overlay_now() - plane->direct_overlay.recorded_ns;
+			if (waited_ns < DISPLAY_OVERLAY_STUCK_NS) {
+				pthread_mutex_unlock(&display_overlay_mutex);
+				pthread_mutex_unlock(&display_mutex);
+				return VK_NOT_READY;
+			}
+
+			/* Told once, however often the output stalls. */
+			if (plane->direct_overlay.stuck_told == VK_FALSE) {
+				plane->direct_overlay.stuck_told = VK_TRUE;
+				display_overlay_log_stuck(plane->recorded_sequence, plane->adopted, waited_ns);
+			}
 		}
 	}
 
@@ -5294,13 +5385,13 @@ vkCommitOverlayZEDBSD(
 	if (pPresent->shown != VK_FALSE && pPresent->belowPrimary != VK_FALSE)
 		request.planes[0].flags |= GPU_DISPLAY_PLANE_BELOW;
 	if (image != NULL)
-		image->holds++;
+		portable_atomic_fetch_add(&image->holds, 1U, PORTABLE_RELEASE);
 
 	status = ioctl(plane->connection->fd, GPU_DISPLAY_COMMIT, &request);
 	native_error = errno;
 	if (status != 0) {
 		if (image != NULL)
-			image->holds--;
+			portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 		error = display_overlay_refusal(native_error);
 		if (error == VK_SUCCESS)
 			error = display_error(native_error);
@@ -5309,18 +5400,17 @@ vkCommitOverlayZEDBSD(
 		return error;
 	}
 
-	if (request.sequence > plane->recorded_sequence)
-		plane->recorded_sequence = request.sequence;
+	display_overlay_recorded_locked(plane, request.sequence);
 	display_overlay_adopted_locked(plane, request.adopted);
 	if (request.planes[0].result == GPU_DISPLAY_PLANE_APPLIED) {
 		display_direct_overlay_record_locked(plane, pPresent->shown, image, request.sequence);
 		display_direct_placed_locked(plane, pPresent->shown, pPresent->belowPrimary, &dst);
 		if (pPresent->shown == VK_FALSE && image != NULL)
-			image->holds--;
+			portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 		if (serial > plane->overlays[0].recorded_serial)
 			plane->overlays[0].recorded_serial = serial;
 	} else if (image != NULL) {
-		image->holds--;
+		portable_atomic_fetch_sub(&image->holds, 1U, PORTABLE_RELEASE);
 	}
 	(void)display_overlay_reap_locked(plane, VK_FALSE);
 
@@ -5345,9 +5435,11 @@ vkCommitOverlayZEDBSD(
  * A buffer a recorded state replaced is in use until that record is
  * adopted; the kernel is asked (without waiting) whether it is, so the
  * buffer goes back as soon as the output no longer reads it rather than
- * at the caller's next commit.  It never waits for a lock: a present or a
- * commit in flight has it report the buffer in use, which the caller asks
- * again.
+ * at the caller's next commit.  It never waits for a lock: while a present
+ * or a commit holds display_overlay_mutex it answers by the buffer's holds
+ * alone (a present may hold the mutex nearly all the time, and a buffer
+ * nothing holds stays free until the caller names it again); with another
+ * lock busy it reports the buffer in use, which the caller asks again.
  */
 VkBool32
 vkOverlayBufferInUseZEDBSD(
@@ -5373,10 +5465,17 @@ vkOverlayBufferInUseZEDBSD(
 	if (lease != NULL)
 		plane = lease->plane;
 
-	/* Another thread holds the overlay's state: the buffer may still be read. */
+	/*
+	 * Another thread holds the overlay's state: the holds tell whether
+	 * anything may still read the buffer.
+	 */
 	busy = pthread_mutex_trylock(&display_overlay_mutex);
-	if (busy != 0)
+	if (busy != 0) {
+		holds = portable_atomic_load(&image->holds, PORTABLE_ACQUIRE);
+		if (holds == 0U)
+			return VK_FALSE;
 		return VK_TRUE;
+	}
 
 	/* The holds left, and the record whose adoption frees a retiring buffer. */
 	target = 0U;
@@ -5385,7 +5484,7 @@ vkOverlayBufferInUseZEDBSD(
 		if (image->retire_sequence > plane->adopted)
 			target = image->retire_sequence;
 	}
-	holds = image->holds;
+	holds = portable_atomic_load(&image->holds, PORTABLE_ACQUIRE);
 
 	pthread_mutex_unlock(&display_overlay_mutex);
 
@@ -5425,7 +5524,7 @@ vkOverlayBufferInUseZEDBSD(
 
 	display_overlay_adopted_locked(plane, request.completed_sequence);
 	(void)display_overlay_reap_locked(plane, VK_FALSE);
-	holds = image->holds;
+	holds = portable_atomic_load(&image->holds, PORTABLE_ACQUIRE);
 
 	pthread_mutex_unlock(&display_overlay_mutex);
 	pthread_mutex_unlock(&display_mutex);

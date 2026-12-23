@@ -264,6 +264,11 @@ overlay_disable(
 	server->overlay_surface = NULL;
 	server->overlay_parent = NULL;
 	server->overlay_last_handle = 0U;
+
+	/* The next overlay's first miss is asked again soon, not at the pace of the last row of misses. */
+	server->overlay_retry_count = 0U;
+	server->overlay_retry_since_ms = 0U;
+
 	overlay_release_held(server);
 	kwl_timer_disarm(&server->timers, &server->overlay_vblank_timer);
 	kwl_callbacks_done(&server->overlay_pending_callbacks);

@@ -774,6 +774,14 @@ render_gpu(
 	/* The frame, with the video placed before it is presented. */
 	result = shell_present_frame(present, render->view, &render->drawn_overlay, render->video, &serial);
 
+	/* The waits for an image are counted whether or not one came, so the statistics hear of them now. */
+	kl_mutex_lock(&render->lock);
+
+	render->acquire_wait_us = present->acquire_wait_us;
+	render->acquire_wait_max_us = present->acquire_wait_max_us;
+
+	kl_mutex_unlock(&render->lock);
+
 	/* The compositor gave no image back in time: once more (the stop is looked at between). */
 	if (result == VK_TIMEOUT || result == VK_NOT_READY) {
 		*retry = 1;
@@ -820,8 +828,6 @@ render_gpu(
 	kl_mutex_lock(&render->lock);
 
 	render->fence_wait_us = present->fence_wait_us;
-	render->acquire_wait_us = present->acquire_wait_us;
-	render->acquire_wait_max_us = present->acquire_wait_max_us;
 	render->fence_scroll_us = present->fence_scroll_us;
 	render->fence_scroll_count = present->fence_scroll_count;
 	render->fence_still_us = present->fence_still_us;

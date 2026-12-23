@@ -290,7 +290,7 @@ struct shell_present {
 
 	/*
 	 * How long the frames waited for an image of the swapchain, in all and at most, in microseconds, whether or not
-	 * one came (the drawing thread's; render.c copies them for the statistics).
+	 * one came (the drawing thread's; render.c copies them for the statistics after every frame it tried).
 	 */
 	uint64_t acquire_wait_us;
 	uint64_t acquire_wait_max_us;

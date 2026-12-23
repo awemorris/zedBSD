@@ -39,6 +39,7 @@
 
 #include "userland/desktop/libvulkan/wsi-display.c"
 
+#include <fcntl.h>
 #include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -138,6 +139,9 @@ static void case_stale_is_no_refusal(void);
 static void case_destroyed_before_taken(void);
 static void case_states_full_and_replaced(void);
 static void case_query_races_refusal(void);
+static void case_stuck_record_is_committed_over(void);
+static void test_pass_limit(void);
+static void test_spin(unsigned *spins);
 static void *test_query_thread(void *argument);
 static void case_commit_does_not_wait(void);
 static void case_in_use_does_not_wait(void);
@@ -171,6 +175,7 @@ main(
 	case_query_races_refusal();
 	case_commit_does_not_wait();
 	case_in_use_does_not_wait();
+	case_stuck_record_is_committed_over();
 
 	/* Reports the tally. */
 	printf("libvulkan-overlay-host-test: %u checks, %u failures\n", checks, failures);
@@ -976,10 +981,13 @@ case_query_races_refusal(
 	unsigned lost_first;
 	unsigned again;
 	int error;
+	int log_saved;
+	int log_none;
 
 	/* One thread queries in turns with the commits. */
 	test_reset();
 	video = test_image(GPU_PIXEL_NV12, 1U);
+	frame = test_image(GPU_PIXEL_BGRA8888, 0U);
 	(void)test_front();
 	memset(&race, 0, sizeof(race));
 	error = pthread_create(&thread, NULL, test_query_thread, &race);
@@ -987,18 +995,23 @@ case_query_races_refusal(
 	if (error != 0)
 		return;
 
+	/* Each round logs a refusal: the lines are thrown away while the rounds run. */
+	log_saved = dup(2);
+	log_none = open("/dev/null", O_WRONLY);
+	if (log_saved >= 0 && log_none >= 0)
+		(void)dup2(log_none, 2);
+
 	/* A refused commit each round while the thread queries. */
 	lost_first = 0U;
 	again = 0U;
 	for (round = 0U; round < 200000U; round++) {
 		(void)test_schedule(video);
 		ticket = display_primary_ticket(&test_lease);
-		frame = test_image(GPU_PIXEL_BGRA8888, 0U);
 		node.refuse = ENOSPC;
 		portable_atomic_store(&race.go, round + 1U, PORTABLE_RELEASE);
 		(void)test_present(frame, ticket);
 		while (portable_atomic_load(&race.done, PORTABLE_ACQUIRE) != round + 1U)
-			sched_yield();
+			(void)sched_yield();
 		if (race.first != VK_ERROR_OUT_OF_DATE_KHR)
 			lost_first++;
 		if (test_query() != VK_SUCCESS)
@@ -1006,6 +1019,14 @@ case_query_races_refusal(
 	}
 	portable_atomic_store(&race.stop, 1U, PORTABLE_RELEASE);
 	(void)pthread_join(thread, NULL);
+
+	/* The log goes where it went. */
+	if (log_saved >= 0 && log_none >= 0)
+		(void)dup2(log_saved, 2);
+	if (log_saved >= 0)
+		(void)close(log_saved);
+	if (log_none >= 0)
+		(void)close(log_none);
 
 	check(lost_first == 0U, "race: the refusal before the decision");
 	check(again == 0U, "race: exactly once");
@@ -1018,18 +1039,25 @@ test_query_thread(
 {
 	struct test_race *race;
 	unsigned turn;
+	unsigned spins;
 	VkResult result;
 
 	race = argument;
 	turn = 0U;
+	spins = 0U;
 	while (portable_atomic_load(&race->stop, PORTABLE_ACQUIRE) == 0U) {
-		if (portable_atomic_load(&race->go, PORTABLE_ACQUIRE) == turn)
+		/* The main thread's turn: it may share the processor. */
+		if (portable_atomic_load(&race->go, PORTABLE_ACQUIRE) == turn) {
+			test_spin(&spins);
 			continue;
+		}
 		turn++;
 
 		/* The first decided answer. */
 		do {
 			result = test_query();
+			if (result == VK_NOT_READY)
+				test_spin(&spins);
 		} while (result == VK_NOT_READY);
 		race->first = result;
 		portable_atomic_store(&race->done, turn, PORTABLE_RELEASE);
@@ -1106,8 +1134,9 @@ case_commit_does_not_wait(
 }
 
 /*
- * A buffer's in-use question answers "in use", asking nothing, while a lock
- * is held elsewhere; while the kernel is asked, the overlay mutex is free.
+ * A buffer's in-use question asks nothing while a lock is held elsewhere:
+ * it answers "in use", or "free" for a buffer nothing holds when the overlay
+ * mutex is the busy one; while the kernel is asked, the mutex is free.
  */
 static void
 case_in_use_does_not_wait(
@@ -1115,6 +1144,7 @@ case_in_use_does_not_wait(
 {
 	struct wsi_display_image *video_a;
 	struct wsi_display_image *video_b;
+	struct wsi_display_image *video_c;
 	uint64_t handle;
 	unsigned waits;
 	VkBool32 in_use;
@@ -1124,6 +1154,7 @@ case_in_use_does_not_wait(
 	test_reset();
 	video_a = test_image(GPU_PIXEL_NV12, 1U);
 	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	video_c = test_image(GPU_PIXEL_NV12, 1U);
 	handle = (uint64_t)(uintptr_t)video_a;
 	(void)test_front();
 	result = test_commit(video_a);
@@ -1141,6 +1172,12 @@ case_in_use_does_not_wait(
 	alarm(0U);
 	pthread_mutex_unlock(&display_overlay_mutex);
 	check(in_use == VK_TRUE && node.waits == waits, "in use: the overlay mutex held");
+	pthread_mutex_lock(&display_overlay_mutex);
+	alarm(10U);
+	in_use = vkOverlayBufferInUseZEDBSD(VK_NULL_HANDLE, (uint64_t)(uintptr_t)video_c);
+	alarm(0U);
+	pthread_mutex_unlock(&display_overlay_mutex);
+	check(in_use == VK_FALSE && node.waits == waits, "in use: a buffer nothing holds, the overlay mutex held");
 	pthread_mutex_lock(&display_mutex);
 	alarm(10U);
 	in_use = vkOverlayBufferInUseZEDBSD(VK_NULL_HANDLE, handle);
@@ -1153,6 +1190,72 @@ case_in_use_does_not_wait(
 	in_use = vkOverlayBufferInUseZEDBSD(VK_NULL_HANDLE, handle);
 	check(in_use == VK_FALSE && node.waits == waits + 1U, "in use: then free");
 	check(node.wait_free != 0, "in use: the kernel asked with the overlay mutex free");
+}
+
+/*
+ * A record that has not reached the screen is waited for by asking again only
+ * so long; then the commit goes to the output, whose error is reported.
+ */
+static void
+case_stuck_record_is_committed_over(
+	void)
+{
+	struct wsi_display_image *video;
+	unsigned commits;
+	uint64_t ticket;
+	VkResult result;
+
+	/* A state its frame carried, which the output does not show. */
+	test_reset();
+	video = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	node.adopt_on_wait = 0;
+	(void)test_schedule(video);
+	ticket = display_primary_ticket(&test_lease);
+	(void)test_present(test_image(GPU_PIXEL_BGRA8888, 0U), ticket);
+	commits = node.commits;
+	result = test_commit(video);
+	check(result == VK_NOT_READY && node.commits == commits, "stuck: a frame's record waited for");
+
+	/* Past the limit the commit goes, and its record is waited for in turn. */
+	test_pass_limit();
+	result = test_commit(video);
+	check(result == VK_SUCCESS && node.commits == commits + 1U, "stuck: committed past the limit");
+	result = test_commit(video);
+	check(result == VK_NOT_READY && node.commits == commits + 1U, "stuck: the new record waited for");
+
+	/* The output judges the record and fails: the caller composes. */
+	test_pass_limit();
+	node.refuse = EIO;
+	result = test_commit(video);
+	check(result == VK_ERROR_DEVICE_LOST && node.commits == commits + 2U, "stuck: the output's failure reported");
+}
+
+/*
+ * One turn of a busy wait: the processor is given away now and then, so that
+ * the other thread runs on a single processor too, without making the waits
+ * too seldom to meet the race.
+ */
+static void
+test_spin(
+	unsigned *spins)
+{
+	(*spins)++;
+	if (*spins % 256U == 0U)
+		(void)sched_yield();
+}
+
+/* Lets more time pass than a record is waited for. */
+static void
+test_pass_limit(
+	void)
+{
+	struct timespec time;
+
+	time.tv_sec = 0;
+	time.tv_nsec = (long)DISPLAY_OVERLAY_STUCK_NS + 10000000L;
+	while (nanosleep(&time, &time) != 0 && errno == EINTR)
+		;
 }
 
 /* Counts one check and prints a failed one. */

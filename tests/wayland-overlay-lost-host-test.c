@@ -249,6 +249,23 @@ case_busy_commit_retried(
 	commit_result = VK_NOT_READY;
 	(void)kwl_overlay_pass(server, &surface, 0U);
 	check(server->overlay_retry_timer.due_ms - clock_ms == 4U, "retry: short again after a commit");
+
+	/* The overlay gone, its row of misses goes with it. */
+	overlay_disable(server, "test");
+	check(server->overlay_retry_count == 0U && server->overlay_retry_since_ms == 0U, "retry: forgotten with the overlay");
+
+	/* A commit the output fails after the misses has the video composed. */
+	test_reset();
+	test_shown_video();
+	surface.current = &buffer_b;
+	commit_result = VK_NOT_READY;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	commit_result = VK_ERROR_DEVICE_LOST;
+	server->dirty = 0;
+	test_fire();
+	fast = kwl_overlay_pass(server, &surface, 0U);
+	check(fast == 0 && server->overlay_active == 0U && surface.overlay_refused != 0U, "retry: a failed commit composes");
+	check(server->dirty != 0, "retry: and the output drawn");
 }
 
 /*
