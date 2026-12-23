@@ -4044,8 +4044,12 @@ values_single(
 			if (error != 0)
 				return error;
 
-			/* outline-offset and column-width are lengths alone: a calculation with a percentage is no value of theirs. */
-			if ((property == CSS_PROP_OUTLINE_OFFSET || property == CSS_PROP_COLUMN_WIDTH) &&
+			/*
+			 * outline-offset, column-width and border-spacing are lengths alone: a calculation with a percentage is
+			 * no value of theirs.
+			 */
+			if ((property == CSS_PROP_OUTLINE_OFFSET || property == CSS_PROP_COLUMN_WIDTH ||
+			     property == CSS_PROP_BORDER_SPACING_X || property == CSS_PROP_BORDER_SPACING_Y) &&
 			    value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
 				return EINVAL;
 
@@ -4452,8 +4456,8 @@ values_single(
 		if (error != 0)
 			return error;
 
-		/* outline-offset is a length alone: a percentage is no value of it. */
-		if (property == CSS_PROP_OUTLINE_OFFSET && value->unit == CSS_DUNIT_PERCENT)
+		/* Only text-indent takes a percentage: outline-offset and border-spacing are lengths alone. */
+		if (property != CSS_PROP_TEXT_INDENT && value->unit == CSS_DUNIT_PERCENT)
 			return EINVAL;
 
 		/* Succeeded: the selected native scalar component was parsed. */
