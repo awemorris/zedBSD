@@ -44,6 +44,7 @@ static void test_gnu_deprecated(void);
 static void test_nodiscard(void);
 static void test_maybe_unused(void);
 static void test_fallthrough(void);
+static void test_gnu_statement(void);
 static void test_noreturn_attr(void);
 static void test_function_type_attrs(void);
 static void test_attr_keyword_as_identifier(void);
@@ -729,6 +730,84 @@ test_fallthrough(void)
 }
 
 /*
+ * Checks __attribute__ lists that stand where a statement stands, in every edition.
+ *
+ * Expectations: the GNU C documentation of statement attributes
+ * (__attribute__((fallthrough)); is a null statement before a case or default
+ * label) and of label attributes (the lists after the colon of a label
+ * appertain to it).  No standard constrains the spelling, so a fallthrough
+ * that no label follows is a warning.
+ */
+static void
+test_gnu_statement(void)
+{
+	static const enum fe_standard standards[] = { FE_STD_C89, FE_STD_C99, FE_STD_C11, FE_STD_C17, FE_STD_C23 };
+	enum fe_standard standard;
+	size_t count;
+	size_t index;
+
+	/* The same rules hold in every edition. */
+	count = sizeof(standards) / sizeof(standards[0]);
+	for (index = 0; index < count; index++) {
+		standard = standards[index];
+
+		/* A fallthrough before a case or default label, in either spelling of the name, is well formed. */
+		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((fallthrough)); case 2: x++; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((__fallthrough__)); default: x++; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); case 2: x++; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((unused, fallthrough)); case 2: x++; } }\n", standard, 0, 0, 0);
+
+		/* It may be the body of an if or an else, or end an inner block. */
+		check_case("void f(int x) { switch (x) { case 1: if (x) __attribute__((fallthrough)); else x--; case 2: x++; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: if (x) x--; else __attribute__((fallthrough)); case 2: x++; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: { x++; { __attribute__((fallthrough)); } } case 2: x++; } }\n", standard, 0, 0, 0);
+
+		/* A second semicolon, as a macro that brings its own leaves, does not matter. */
+		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((fallthrough));; case 2: x++; } }\n", standard, 0, 0, 0);
+
+		/* A fallthrough that no label follows warns, also after an else part was read in between. */
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); x++; case 2: x++; } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: while (x) { __attribute__((fallthrough)); } case 2: x++; } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: if (x) { __attribute__((fallthrough)); } else x--; x++; case 2: x++; } }\n", standard, 0, 0, 1);
+
+		/* Outside a switch there is nothing to fall through. */
+		check_case("void f(void) { __attribute__((fallthrough)); }\n", standard, 0, 1, 0);
+
+		/* The lists after a named label are the label's, whatever statement follows. */
+		check_case("int f(int x) { if (x) goto l; x++; l: __attribute__((unused)); return x; }\n", standard, 0, 0, 0);
+		check_case("int f(int x) { if (x) goto l; x++; l: __attribute__((unused)) return x; }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { if (x) goto l; x++; l: __attribute__((unused)) { x--; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { if (x) goto l; x++; l: __attribute__((unused)); }\n", standard, 0, 0, 0);
+
+		/* Any other statement made of attributes has no effect, and warns. */
+		check_case("void f(int x) { x++; __attribute__((unused)); x++; }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((unused)); x++; } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { if (x) __attribute__((unused)); else x++; }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { x++; __attribute__((frobnicate(1, (2)))); x++; }\n", standard, 0, 0, 2);
+
+		/* Lists before a declaration stay the declaration's: a use of the name that they mark warns. */
+		check_case("void f(void) { __attribute__((deprecated)) int y; y = 0; }\n", standard, 0, 0, 1);
+		check_case("void f(void) { __attribute__((unused)) const int __attribute__((deprecated)) y = 0; (void)y; }\n", standard, 0, 0, 1);
+		check_case("void f(void) { __attribute__((unused)) struct s { int a; }; struct s v; v.a = 1; }\n", standard, 0, 0, 0);
+
+		/* A list that is not well formed is an error, and the reading goes on after its statement. */
+		check_case("void f(int x) { __attribute__((1)); x++; }\n", standard, 0, 1, 0);
+	}
+
+	/* Attributes alone leave the declarations of a C90 block open, and a declaration after a statement is still an error there. */
+	check_case("void f(void) { __attribute__((unused)); int y; y = 0; }\n", FE_STD_C89, 0, 0, 1);
+	check_case("void f(int x) { x++; __attribute__((unused)) int y; y = 0; }\n", FE_STD_C89, 0, 1, 0);
+
+	/* A declaration after a label is one error before C23, with or without lists, and the names it declares are known. */
+	check_case("void f(int x) { switch (x) { case 1: __attribute__((unused)) int y; y = 0; } }\n", FE_STD_C17, 0, 1, 0);
+	check_case("void f(int x) { switch (x) { case 1: __attribute__((unused)) int y; y = 0; } }\n", FE_STD_C23, 0, 0, 0);
+
+	/* The lists between a named label and a declaration are the label's, which warns. */
+	check_text("int f(int x) { if (x) goto l; x++; l: __attribute__((unused)) int y = 1; return y; }\n", 0, 1, "belong to the label");
+}
+
+/*
  * Checks the noreturn attribute.
  *
  * Expectations: [C23] 6.7.13.7p1 (_Noreturn as an attribute token is the same
@@ -1028,6 +1107,7 @@ main(void)
 	test_nodiscard();
 	test_maybe_unused();
 	test_fallthrough();
+	test_gnu_statement();
 	test_noreturn_attr();
 	test_function_type_attrs();
 	test_attr_keyword_as_identifier();

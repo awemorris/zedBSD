@@ -59,6 +59,16 @@ struct switch_frame {
 	const struct fe_stmt_expr_scope *stmt_expr_scope;
 };
 
+/*
+ * What the __attribute__ lists at a place where a statement or a block item
+ * starts are.
+ */
+enum attribute_lists {
+	ATTRIBUTE_LISTS_NONE,		/* no list starts here; nothing was read */
+	ATTRIBUTE_LISTS_LEADING,	/* the lists were read and something other than a semicolon follows */
+	ATTRIBUTE_LISTS_STATEMENT	/* the lists and their semicolon were read: a statement with no effect on the code */
+};
+
 static struct fe_stmt *parse_if(struct fe_ctx *ctx);
 static struct fe_stmt *parse_switch(struct fe_ctx *ctx);
 static struct fe_stmt *parse_while(struct fe_ctx *ctx);
@@ -66,7 +76,8 @@ static struct fe_stmt *parse_do(struct fe_ctx *ctx);
 static struct fe_stmt *parse_for(struct fe_ctx *ctx);
 static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
 static struct fe_stmt *parse_labeled(struct fe_ctx *ctx, int is_block_item, const struct fe_attr_seq *label_attrs);
-static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int is_block_item);
+static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int is_block_item, int is_named);
+static enum attribute_lists read_attribute_lists(struct fe_ctx *ctx, struct fe_attrs *attrs, int after_label);
 static int label_follows(struct fe_ctx *ctx);
 static struct fe_expr *computed_goto_operand(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *full_expression(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -86,6 +97,7 @@ static int at_section_pragma(struct fe_ctx *ctx);
 static struct fe_stmt *parse_for_declaration(struct fe_ctx *ctx, struct fe_stmt *stmt, const struct fe_attr_seq *leading);
 static void resolve_fallthrough(struct fe_ctx *ctx);
 static void end_fallthrough_scope(struct fe_ctx *ctx);
+static void report_fallthrough(struct fe_ctx *ctx);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
 static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
 static struct fe_stmt *null_statement(struct fe_ctx *ctx, const struct zc_loc *loc);
@@ -145,8 +157,10 @@ parse_statement_nested(
 {
 	struct fe_stmt *stmt;
 	struct fe_attr_seq leading;
+	struct fe_attrs gnu;
 	const struct fe_token *token;
 	struct zc_loc loc;
+	enum attribute_lists lists;
 	enum fe_keyword keyword;
 	enum fe_omp_place place;
 	int is_colon;
@@ -219,6 +233,16 @@ parse_statement_nested(
 	} else {
 		resolve_fallthrough(ctx);
 	}
+
+	/* __attribute__ lists may be the whole statement; before another statement they are warned about and read past. */
+	lists = read_attribute_lists(ctx, &gnu, 0);
+	if (lists == ATTRIBUTE_LISTS_STATEMENT) {
+		stmt = null_statement(ctx, &loc);
+		return stmt;
+	}
+
+	if (lists == ATTRIBUTE_LISTS_LEADING)
+		zc_warning(ctx->diag, &loc, "attributes before a statement are ignored");
 
 	token = fe_peek(&ctx->lexer, 0);
 
@@ -380,9 +404,12 @@ parse_block_items(
 	struct fe_symbol **symbols;
 	const struct fe_token *token;
 	const struct fe_vla_scope *outer_vla_scope;
+	const struct fe_attrs *gnu_ptr;
+	struct fe_attrs gnu;
 	struct zc_vec items;
 	struct zc_vec locals;
 	struct zc_loc loc;
+	enum attribute_lists lists;
 	unsigned long start_line;
 	unsigned long start_column;
 	unsigned long errors_before;
@@ -469,13 +496,22 @@ parse_block_items(
 			} else {
 				starts_declaration = fe_is_declaration_start(ctx);
 
+				/* __attribute__ lists start a declaration unless they are a statement of their own, which leaves the declarations open. */
+				gnu_ptr = NULL;
+				lists = read_attribute_lists(ctx, &gnu, 0);
+				if (lists == ATTRIBUTE_LISTS_STATEMENT)
+					continue;
+
+				if (lists == ATTRIBUTE_LISTS_LEADING)
+					gnu_ptr = &gnu;
+
 				/* A declaration is read by the declaration parser; its objects are the locals of the block. */
 				if (starts_declaration != 0) {
 					if (seen_statement != 0)
 						zc_error(ctx->diag, &loc, "a declaration after a statement is not allowed in C90");
 
 					before = (unsigned)locals.count;
-					fe_parse_block_declaration(ctx, &locals);
+					fe_parse_block_declaration_after_attrs(ctx, &locals, NULL, gnu_ptr);
 					added = (unsigned)locals.count - before;
 
 					/* The objects the declaration made become one declaration item. */
@@ -834,7 +870,7 @@ parse_if(
 		stmt->else_body = fe_parse_statement(ctx);
 
 		if (saved_pending != 0 && ctx->function->fallthrough_pending == 0) {
-			ctx->function->fallthrough_pending = 1;
+			ctx->function->fallthrough_pending = saved_pending;
 			ctx->function->fallthrough_loc = saved_loc;
 		}
 	}
@@ -1238,7 +1274,7 @@ parse_labeled(
 		label->stmt_expr_scope = function->stmt_expr_scope;
 		stmt = fe_stmt_new(ctx, FE_S_LABEL, &loc);
 		stmt->label = label;
-		stmt->body = parse_label_body(ctx, is_block_item);
+		stmt->body = parse_label_body(ctx, is_block_item, 1);
 		return stmt;
 	}
 
@@ -1273,7 +1309,7 @@ parse_labeled(
 		else
 			zc_error(ctx->diag, &loc, "a case label is not inside a switch");
 
-		stmt->body = parse_label_body(ctx, is_block_item);
+		stmt->body = parse_label_body(ctx, is_block_item, 0);
 		return stmt;
 	}
 
@@ -1301,7 +1337,7 @@ parse_labeled(
 			add_case(info, stmt, value, 0);
 	}
 
-	stmt->body = parse_label_body(ctx, is_block_item);
+	stmt->body = parse_label_body(ctx, is_block_item, 0);
 
 	/* Succeeded: the labeled statement. */
 	return stmt;
@@ -1347,13 +1383,21 @@ label_follows(
  * C23 a label that stands in a compound statement and is followed by a
  * declaration, another label or the closing brace therefore labels a null
  * statement and leaves what follows to the block.
+ *
+ * __attribute__ lists after a named label (is_named) appertain to the label,
+ * where none of them has an effect; after case and default they begin the
+ * statement or the declaration that follows.
  */
 static struct fe_stmt *
 parse_label_body(
 	struct fe_ctx *ctx,
-	int is_block_item)
+	int is_block_item,
+	int is_named)
 {
 	struct fe_stmt *body;
+	const struct fe_attrs *gnu_ptr;
+	struct fe_attrs gnu;
+	enum attribute_lists lists;
 	const struct fe_token *token;
 	struct zc_vec locals;
 	struct zc_loc loc;
@@ -1372,6 +1416,20 @@ parse_label_body(
 		ctx->omp_statement_place = FE_OMP_AFTER_LABEL;
 		body = fe_parse_statement(ctx);
 		return body;
+	}
+
+	/* The lists of a named label are read with it, and a semicolon after them is the statement it labels. */
+	if (is_named != 0) {
+		lists = read_attribute_lists(ctx, &gnu, 1);
+		if (lists == ATTRIBUTE_LISTS_STATEMENT) {
+			body = null_statement(ctx, &loc);
+			return body;
+		}
+
+		/* A declaration that follows does not get them, which its author may have meant. */
+		starts_declaration = fe_is_declaration_start(ctx);
+		if (lists == ATTRIBUTE_LISTS_LEADING && starts_declaration != 0)
+			zc_warning(ctx->diag, &loc, "attributes between a label and a declaration belong to the label and are ignored");
 	}
 
 	/* In a C23 block the label labels a null statement when a declaration, an attribute specifier sequence, a label or the end of the block follows. */
@@ -1396,10 +1454,21 @@ parse_label_body(
 		return body;
 	}
 
+	/* __attribute__ lists that a semicolon follows are a statement, not a declaration. */
+	gnu_ptr = NULL;
+	lists = read_attribute_lists(ctx, &gnu, 0);
+	if (lists == ATTRIBUTE_LISTS_STATEMENT) {
+		body = null_statement(ctx, &loc);
+		return body;
+	}
+
+	if (lists == ATTRIBUTE_LISTS_LEADING)
+		gnu_ptr = &gnu;
+
 	/* A declaration is reported once and read for the names it declares. */
 	zc_error(ctx->diag, &loc, "a label has to be followed by a statement, not a declaration");
 	zc_vec_init(&locals, sizeof(struct fe_local_decl));
-	fe_parse_block_declaration(ctx, &locals);
+	fe_parse_block_declaration_after_attrs(ctx, &locals, NULL, gnu_ptr);
 	zc_vec_free(&locals);
 	body = null_statement(ctx, &loc);
 
@@ -1799,6 +1868,9 @@ parse_block_item_c99(
 	struct fe_local_decl *local;
 	struct fe_attr_seq leading;
 	const struct fe_attr_seq *leading_ptr;
+	const struct fe_attrs *gnu_ptr;
+	struct fe_attrs gnu;
+	enum attribute_lists lists;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned long errors_before;
@@ -1867,13 +1939,29 @@ parse_block_item_c99(
 
 	/* A declaration is read by the declaration parser; a statement by the statement parser. */
 	starts_declaration = fe_is_declaration_start(ctx);
+
+	/* __attribute__ lists start a declaration unless they are a statement of their own. */
+	gnu_ptr = NULL;
+	if (leading_ptr == NULL) {
+		lists = read_attribute_lists(ctx, &gnu, 0);
+		if (lists == ATTRIBUTE_LISTS_STATEMENT) {
+			if (ctx->diag->error_count != errors_before)
+				return -1;
+
+			return 0;
+		}
+
+		if (lists == ATTRIBUTE_LISTS_LEADING)
+			gnu_ptr = &gnu;
+	}
+
 	is_semicolon = 0;
 	if (leading_ptr != NULL)
 		is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
 
 	if (starts_declaration != 0 || is_semicolon != 0) {
 		before = (unsigned)locals->count;
-		fe_parse_block_declaration_after_attrs(ctx, locals, leading_ptr);
+		fe_parse_block_declaration_after_attrs(ctx, locals, leading_ptr, gnu_ptr);
 		added = (unsigned)locals->count - before;
 
 		/* The objects the declaration made become one declaration item. */
@@ -2019,7 +2107,7 @@ parse_for_declaration(
 	zc_vec_init(&locals, sizeof(struct fe_local_decl));
 
 	/* The declaration takes its own semicolon. */
-	fe_parse_block_declaration_after_attrs(ctx, &locals, leading);
+	fe_parse_block_declaration_after_attrs(ctx, &locals, leading, NULL);
 	count = (unsigned)locals.count;
 
 	/* A mistake the declaration already reported is not reported again. */
@@ -2233,14 +2321,20 @@ resolve_fallthrough(
 	if (ctx->function->fallthrough_pending == 0)
 		return;
 
-	/* A case or default label is what the declaration is for. */
+	/* A null statement after the GNU spelling, the second semicolon of a macro that brings its own, does not separate it from the label. */
 	token = fe_peek(&ctx->lexer, 0);
+	if (ctx->function->fallthrough_pending == FE_FALLTHROUGH_GNU &&
+	    token->kind == FE_T_PUNCT &&
+	    token->punct == FE_P_SEMICOLON)
+		return;
+
+	/* A case or default label is what the declaration is for. */
 	is_label = 0;
 	if (token->kind == FE_T_KEYWORD && (token->keyword == FE_KW_CASE || token->keyword == FE_KW_DEFAULT))
 		is_label = 1;
 
 	if (is_label == 0)
-		zc_error(ctx->diag, &ctx->function->fallthrough_loc, "a fallthrough declaration has to be followed by a case or default label");
+		report_fallthrough(ctx);
 
 	ctx->function->fallthrough_pending = 0;
 }
@@ -2255,9 +2349,87 @@ end_fallthrough_scope(
 {
 	/* A declaration still pending is not followed by a label. */
 	if (ctx->function->fallthrough_pending != 0) {
-		zc_error(ctx->diag, &ctx->function->fallthrough_loc, "a fallthrough declaration has to be followed by a case or default label");
+		report_fallthrough(ctx);
 		ctx->function->fallthrough_pending = 0;
 	}
+}
+
+/*
+ * Reports the pending fallthrough declaration that no label follows.
+ *
+ * The standard spelling breaks a constraint; the GNU one, which no standard
+ * constrains, has no effect on the code and only warns.
+ */
+static void
+report_fallthrough(
+	struct fe_ctx *ctx)
+{
+	/* The GNU spelling is a warning. */
+	if (ctx->function->fallthrough_pending == FE_FALLTHROUGH_GNU) {
+		zc_warning(ctx->diag, &ctx->function->fallthrough_loc, "a fallthrough attribute is not followed by a case or default label");
+		return;
+	}
+
+	zc_error(ctx->diag, &ctx->function->fallthrough_loc, "a fallthrough declaration has to be followed by a case or default label");
+}
+
+/*
+ * Reads the __attribute__ lists at the current token into attrs and tells
+ * what they are.
+ *
+ * With a semicolon after them they are a statement of their own, and the
+ * semicolon is taken.  Such a statement may say fallthrough inside a switch,
+ * which is noted for the check of the block item that follows; any other
+ * attribute has nothing to apply to, unless after_label says that the lists
+ * follow a named label and appertain to it.  Lists that are not well formed
+ * are reported and read as a statement up to its end.
+ */
+static enum attribute_lists
+read_attribute_lists(
+	struct fe_ctx *ctx,
+	struct fe_attrs *attrs,
+	int after_label)
+{
+	const struct fe_token *token;
+	struct zc_loc loc;
+	int is_semicolon;
+	int status;
+
+	/* Only the keyword starts a list. */
+	token = fe_peek(&ctx->lexer, 0);
+	if (token->kind != FE_T_KEYWORD || token->keyword != FE_KW_ATTRIBUTE)
+		return ATTRIBUTE_LISTS_NONE;
+
+	/* Reads every list in a row. */
+	loc = token->loc;
+	memset(attrs, 0, sizeof(*attrs));
+	status = fe_builtin_parse_attributes(ctx, attrs);
+	if (status != 0) {
+		skip_statement(ctx);
+		return ATTRIBUTE_LISTS_STATEMENT;
+	}
+
+	/* Anything but a semicolon is what the lists stand before. */
+	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (is_semicolon == 0)
+		return ATTRIBUTE_LISTS_LEADING;
+
+	fe_advance(&ctx->lexer);
+
+	/* Notes a fallthrough, which the next block item has to answer. */
+	if (attrs->fallthrough != 0) {
+		if (ctx->function == NULL || ctx->function->switch_stack.count == 0) {
+			zc_error(ctx->diag, &loc, "fallthrough attribute outside a switch");
+		} else {
+			ctx->function->fallthrough_pending = FE_FALLTHROUGH_GNU;
+			ctx->function->fallthrough_loc = loc;
+		}
+	} else if (after_label == 0) {
+		zc_warning(ctx->diag, &loc, "attributes with no declaration or label to apply to are ignored");
+	}
+
+	/* Succeeded: the lists were a statement. */
+	return ATTRIBUTE_LISTS_STATEMENT;
 }
 
 /*

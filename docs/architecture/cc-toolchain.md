@@ -300,7 +300,9 @@ written for GCC and clang often use:
   `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
   ignored; an attribute that the compiler cannot honor (`alias`, `constructor`,
   `destructor`, `cleanup`, `vector_size`, `mode`) is an error rather than being
-  dropped;
+  dropped; `__attribute__((fallthrough));` is a statement in every edition, and
+  other attributes may follow a label or stand alone as a statement without an
+  effect (the standard spelling `[[...]]` is read in C23 only);
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
   `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's
