@@ -176,6 +176,14 @@ struct process {
 	 * to learn whether a SIGCONT came after.
 	 */
 	volatile unsigned continue_sequence;
+
+	/*
+	 * The count above as it was when the signal of the stop under way was
+	 * taken.  While the two are equal no SIGCONT came after that signal,
+	 * and a SIGCONT sent before it, whose sender is late, leaves the stop
+	 * alone.
+	 */
+	unsigned stop_continue_sequence;
 	volatile uint64_t cpu_ticks;
 	volatile uint64_t child_cpu_ticks;
 	volatile uint64_t user_ticks;
