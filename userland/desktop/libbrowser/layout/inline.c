@@ -403,7 +403,7 @@ static void inline_run_tabs(struct layout_tree *tree, const struct layout_box *b
 static layout_unit inline_run_width(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static size_t inline_run_end(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static size_t inline_hyphen_piece(const struct inline_piece *pieces, size_t start, size_t end);
-static layout_unit inline_run_hyphenated(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
+static layout_unit inline_run_hyphenated(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_splits(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
@@ -2409,6 +2409,7 @@ inline_hyphen_piece(
  */
 static layout_unit
 inline_run_hyphenated(
+	struct layout_tree *tree,
 	const struct inline_piece *pieces,
 	size_t index,
 	size_t count,
@@ -2419,8 +2420,14 @@ inline_run_hyphenated(
 	layout_unit hyphen;
 	size_t end;
 	size_t mark;
+	layout_unit room;
+	layout_unit head;
 	size_t next;
 	size_t last;
+	size_t word;
+	size_t units;
+	int fills;
+	int error;
 
 	/* A run too wide without a hyphen is too wide. */
 	width = inline_run_width(pieces, index, count, limit);
@@ -2442,6 +2449,22 @@ inline_run_hyphenated(
 		follow += pieces[next].width;
 	if (next >= count || pieces[next].forced_break)
 		return width;
+
+	/* The line goes on past the run into a next one that break-all cuts to fill it, where a letter of it fits. */
+	fills = inline_run_fills(tree, pieces, next, count, limit - follow);
+	if (fills) {
+		/* The first text of the next run, after the edges of the boxes it starts in. */
+		room = limit - follow;
+		for (word = next; word + 1U < count && pieces[word].edge != 0; word++)
+			room -= pieces[word].width;
+
+		/* A letter of it that the line takes leaves the soft hyphen inside the line. */
+		if (inline_breaks_all(tree, &pieces[word])) {
+			error = inline_split_point(tree, &pieces[word], room, 0, &units, &head);
+			if (error == 0 && units != 0)
+				return width;
+		}
+	}
 
 	/* The line goes on past the run when the next one fits, with its own hyphen. */
 	follow += inline_run_width(pieces, next, count, limit - follow);
@@ -3111,7 +3134,7 @@ inline_build_lines(
 			wraps = pieces[index].wrap_before;
 		if (wraps && !pieces[index].space && clones)
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
-		if (wraps && !pieces[index].space && x + inline_run_hyphenated(pieces, index, count, line_width - x - close) + close > line_width &&
+		if (wraps && !pieces[index].space && x + inline_run_hyphenated(tree, pieces, index, count, line_width - x - close) + close > line_width &&
 		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
 			before = cursor;
 			error = inline_finish_line(tree, box, pieces, begin, start, index, rest, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);

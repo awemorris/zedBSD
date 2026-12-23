@@ -195,7 +195,7 @@ static int frame_load_secure_above(struct page *page, struct dom_element *elemen
 static int frame_load_mixed(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *allowed);
 static int frame_load_hop_rules(struct page *page, struct dom_element *element, struct wb_buffer *rules);
 static int frame_load_form_refused(struct frame_load *load);
-static int frame_load_csp(struct dom_element *element, const char *url, int redirected, int *allowed);
+static int frame_load_csp(struct dom_element *element, const char *url, const char *asked, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
@@ -1665,11 +1665,16 @@ frame_load_send(
 				allowed = 0;
 		}
 
-		/* The embedding document's policies may refuse the URL: the frame then shows an empty document, and nothing is fetched. */
-		if (allowed) {
-			error = frame_load_csp(element, wb_buffer_string(&location), 0, &permitted);
+		/*
+		 * The embedding document's policies may refuse the URL: nothing is fetched, and the frame then shows an empty
+		 * document.  An object fails instead, one of another origin too.
+		 */
+		if (allowed || element->tag == DOM_TAG_OBJECT) {
+			error = frame_load_csp(element, wb_buffer_string(&location), NULL, &permitted);
 			if (error != 0)
 				goto release_urls;
+			if (!permitted)
+				allowed = 1;
 		}
 
 		/* Nor is a page sent in the clear fetched into one that came over https: the frame keeps the document it has. */
@@ -1733,7 +1738,7 @@ release_urls:
 	}
 	if (blank) {
 		load->ready = 1;
-	} else if (malformed) {
+	} else if (malformed || (!permitted && element->tag == DOM_TAG_OBJECT)) {
 		/* Nothing is fetched. */
 		load->error = EINVAL;
 		load->ready = 1;
@@ -2291,32 +2296,32 @@ frame_load_refuse(
 }
 
 /*
- * Asks the policies of the document that embeds an iframe whether it may show a URL (frame-src, else child-src, else
- * default-src); redirected says the URL is where a redirect ended.  A violation is told to that document.
+ * Asks the policies of the document that embeds an iframe or an object whether it may show a URL (frame-src, else
+ * child-src, else default-src; of an object, object-src, else default-src).  asked is the URL first asked for when a
+ * redirect led to url (NULL: none did).  A violation is told to that document.
  */
 static int
 frame_load_csp(
 	struct dom_element *element,
 	const char *url,
-	int redirected,
+	const char *asked,
 	int *allowed)
 {
 	struct bind_csp_request request;
 	struct bind_window *parent;
 
-	/* Only an iframe's document is governed so (an object's data is another directive's). */
+	/* Only a window that is still there has policies. */
 	*allowed = 1;
-	if (element->tag != DOM_TAG_IFRAME)
-		return 0;
 	parent = element->node.document->view;
 	if (parent == NULL || parent->detached)
 		return 0;
 
 	/* The embedding window's policies answer. */
 	memset(&request, 0, sizeof(request));
-	request.kind = BIND_CSP_FRAME;
+	request.kind = element->tag == DOM_TAG_OBJECT ? BIND_CSP_OBJECT : BIND_CSP_FRAME;
 	request.url = url;
-	request.redirected = redirected;
+	request.asked = asked;
+	request.redirected = asked != NULL;
 	return bind_csp_check(parent, &request, allowed, NULL);
 }
 
@@ -2404,7 +2409,7 @@ frame_load_mixed(
 
 /*
  * Writes the rules a frame's request is checked against before it follows a redirect: the embedding document's
- * frame-src (of an iframe), and no page in the clear under a document that came over https.
+ * frame-src (an object's object-src), and no page in the clear under a document that came over https.
  */
 static int
 frame_load_hop_rules(
@@ -2417,10 +2422,10 @@ frame_load_hop_rules(
 	const char *secure;
 	int error;
 
-	/* The embedding window's policies govern an iframe's document (an object's data is another directive's). */
+	/* The embedding window's policies govern the document. */
 	parent = element->node.document->view;
-	if (element->tag == DOM_TAG_IFRAME && parent != NULL && !parent->detached) {
-		error = bind_csp_hop_rules(parent, BIND_CSP_FRAME, rules);
+	if (parent != NULL && !parent->detached) {
+		error = bind_csp_hop_rules(parent, element->tag == DOM_TAG_OBJECT ? BIND_CSP_OBJECT : BIND_CSP_FRAME, rules);
 		if (error != 0)
 			return error;
 	}
@@ -2643,11 +2648,11 @@ frame_load_activate(
 
 	/*
 	 * A redirect the rules refused was not followed, so there is nothing to show from it.  One the embedding document's
-	 * frame-src refuses is told to that document and leaves the frame an empty document, as a refused first URL does;
-	 * any other keeps the document the frame has.
+	 * policies refuse is told to that document and leaves the frame an empty document (an object fails), as a refused
+	 * first URL does; any other keeps the document the frame has.
 	 */
 	if (load->error != ENOMEM && load->stopped.length != 0) {
-		error = frame_load_csp(load->element, wb_buffer_string(&load->stopped), 1, &permitted);
+		error = frame_load_csp(load->element, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
 		if (error != 0)
 			return error;
 		if (permitted) {
@@ -2665,10 +2670,12 @@ frame_load_activate(
 			frame_load_drop_handover(load);
 			return frame_load_object_failed(load);
 		}
-		error = frame_load_refuse(load);
-		if (error != 0)
-			return error;
-		load->error = 0;
+		if (load->element->tag != DOM_TAG_OBJECT) {
+			error = frame_load_refuse(load);
+			if (error != 0)
+				return error;
+			load->error = 0;
+		}
 	}
 
 	/* Network failures remain failed resources rather than forged successful child loads. */
@@ -2708,9 +2715,11 @@ frame_load_activate(
 		/* A redirect's end is asked of the embedding document's policies again (with its path not compared). */
 		permitted = 1;
 		if (strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0) {
-			error = frame_load_csp(load->element, wb_buffer_string(&load->response.url), 1, &permitted);
+			error = frame_load_csp(load->element, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
 			if (error != 0)
 				return error;
+			if (!permitted && load->element->tag == DOM_TAG_OBJECT)
+				return frame_load_object_failed(load);
 		}
 
 		/* A form-action that only reports is told of where a redirect ended (the enforced ones passed each hop). */
