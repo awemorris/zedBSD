@@ -24,6 +24,7 @@
  */
 
 #include "shell/internal.h"
+#include "shell/log.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -96,6 +97,8 @@ shell_titlebar_show(
 	const char *path)
 {
 	int error;
+	char url_room[SHELL_LOG_URL_ROOM];
+	const char *said;
 
 	/* Without a titlebar nothing is shown. */
 	if (titlebar->kui == NULL)
@@ -107,7 +110,8 @@ shell_titlebar_show(
 		return error;
 
 	/* The line the tests read. */
-	printf("ZBROWSER TITLEBAR back=%d forward=%d path=%s\n", can_back, can_forward, path);
+	said = shell_log_url(url_room, path);
+	printf("ZBROWSER TITLEBAR back=%d forward=%d path=%s\n", can_back, can_forward, said);
 	fflush(stdout);
 
 	/* Succeeded: the titlebar shows the state. */
