@@ -13,7 +13,8 @@
  * A makefile is read a logical line at a time: a line that ends with a
  * backslash goes on on the next.  A line that starts with a tab after a
  * rule is a line of that rule's recipe and is kept as it is.  Any other
- * line loses its comment and is a directive (include, the conditionals,
+ * line loses its comment, which starts at a # outside any $(...) that no
+ * backslash escapes, and is a directive (include, the conditionals,
  * define, export, unexport, override), an assignment, or a rule, told
  * apart by the first : or = outside any $(...).  What follows the ; of a
  * rule is the first line of its recipe, kept as it is too.  Targets and
@@ -97,6 +98,8 @@ static void end_rule(struct reader *reader);
 static void add_recipe_line(struct reader *reader, const char *line);
 static void join_continuations(char *line);
 static void strip_comment(char *line);
+static size_t reference_length(const char *text);
+static size_t escape_length(const char *text, char character);
 static char *skip_blanks(char *text);
 static void trim_trailing(char *text);
 static int word_is(const char *text, const char *word, char **rest);
@@ -721,8 +724,9 @@ join_continuations(
 }
 
 /*
- * Cuts a line at its comment: the first # that no backslash escapes.
- * \# is a #.
+ * Cuts a line at its comment: the first # outside $(...) and ${...} that
+ * no backslash escapes.  \# is a # (and \\ before a # is a backslash);
+ * inside a reference neither # nor a backslash means anything.
  */
 static void
 strip_comment(
@@ -730,15 +734,34 @@ strip_comment(
 {
 	char *read;
 	char *write;
+	size_t length;
 
 	/* Copies the line onto itself up to the comment. */
 	read = line;
 	write = line;
 	while (*read != '\0') {
-		if (read[0] == '\\' && read[1] == '#') {
-			*write = '#';
-			write++;
-			read += 2;
+		/* A reference is kept as it is, with any # in it. */
+		if (*read == '$') {
+			length = reference_length(read);
+			memmove(write, read, length);
+			write += length;
+			read += length;
+			continue;
+		}
+
+		/* Of the backslashes before a #, each two are one, and an odd one makes the # a character. */
+		length = escape_length(read, '#');
+		if (length > 0) {
+			memset(write, '\\', length / 2U);
+			write += length / 2U;
+			read += length;
+			if (length % 2U != 0) {
+				*write = '#';
+				write++;
+				read++;
+			}
+
+			/* The line goes on after the character, or at the comment. */
 			continue;
 		}
 
@@ -752,6 +775,76 @@ strip_comment(
 
 	/* The copy ends. */
 	*write = '\0';
+}
+
+/*
+ * Returns the length of what the $ at the start of a text begins: a
+ * reference in $(...) or ${...} up to the bracket that closes it, where
+ * only brackets of the same kind nest, as when it is expanded, and the
+ * whole text when none closes it; or the $ and the character after it
+ * unless that is a backslash.
+ */
+static size_t
+reference_length(
+	const char *text)
+{
+	const char *cursor;
+	char open;
+	char close;
+	int depth;
+
+	/* A $ at the very end, or before a backslash, which may escape what follows. */
+	open = text[1];
+	if (open == '\0' || open == '\\')
+		return 1;
+
+	/* $x or $$. */
+	if (open != '(' && open != '{')
+		return 2;
+
+	/* The bracket that closes the reference. */
+	close = ')';
+	if (open == '{')
+		close = '}';
+
+	/* Each character after the $ until as many brackets closed as opened. */
+	depth = 0;
+	for (cursor = text + 1; *cursor != '\0'; cursor++) {
+		if (*cursor == open)
+			depth++;
+		if (*cursor != close)
+			continue;
+		depth--;
+		if (depth == 0)
+			return (size_t)(cursor - text) + 1U;
+	}
+
+	/* None closes it: the rest of the text. */
+	return (size_t)(cursor - text);
+}
+
+/*
+ * Returns how many backslashes a text starts with when the character they
+ * may escape follows them (it is escaped when they are odd), or 0.
+ */
+static size_t
+escape_length(
+	const char *text,
+	char character)
+{
+	size_t length;
+
+	/* The backslashes. */
+	length = 0;
+	while (text[length] == '\\')
+		length++;
+
+	/* They escape nothing before any other character. */
+	if (text[length] != character)
+		return 0;
+
+	/* Succeeded: how many they are. */
+	return length;
 }
 
 /* Returns the text after its leading blanks. */
@@ -1443,34 +1536,23 @@ cut_recipe(
 	char *line)
 {
 	char *cursor;
-	int depth;
+	size_t length;
 
-	/* Each character, with how many brackets of a reference are open. */
-	depth = 0;
-	for (cursor = line; *cursor != '\0'; cursor++) {
-		/* \# is no comment, and $$ starts no reference. */
-		if ((cursor[0] == '\\' && cursor[1] == '#') ||
-		    (cursor[0] == '$' && cursor[1] == '$')) {
-			cursor++;
+	/* Each character outside the references, which are passed over whole. */
+	cursor = line;
+	while (*cursor != '\0') {
+		if (*cursor == '$') {
+			length = reference_length(cursor);
+			cursor += length;
 			continue;
 		}
 
-		/* A reference opens with $( or ${. */
-		if (cursor[0] == '$' && (cursor[1] == '(' || cursor[1] == '{')) {
-			depth++;
-			cursor++;
-			continue;
-		}
-
-		/* Inside a reference only the brackets matter. */
-		if (depth > 0) {
-			if (*cursor == '(' || *cursor == '{') {
-				depth++;
-			} else if (*cursor == ')' || *cursor == '}') {
-				depth--;
-			}
-
-			/* The rest is the reference's. */
+		/* An escaped # is no comment. */
+		length = escape_length(cursor, '#');
+		if (length > 0) {
+			cursor += length;
+			if (length % 2U != 0)
+				cursor++;
 			continue;
 		}
 
@@ -1483,6 +1565,9 @@ cut_recipe(
 			*cursor = '\0';
 			return cursor + 1;
 		}
+
+		/* Any other character is the line's. */
+		cursor++;
 	}
 
 	/* The line has none. */
