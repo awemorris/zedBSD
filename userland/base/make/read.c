@@ -426,6 +426,7 @@ process_line(
 	char *line)
 {
 	const char *separator;
+	const char *name;
 	enum assign_kind kind;
 	size_t operator_length;
 	char *text;
@@ -466,9 +467,10 @@ process_line(
 	if (directive)
 		return;
 
-	/* In a branch that is not used, a define's body is skipped whole. */
+	/* In a branch that is not used, a define's body is skipped whole, whatever words stand before define. */
 	if (!used) {
-		is_word = word_is(text, "define", &rest);
+		name = skip_modifiers(text);
+		is_word = word_is(name, "define", NULL);
 		if (is_word)
 			skip_define(reader);
 		return;
@@ -1397,6 +1399,7 @@ read_define(
 	struct variable *variable;
 	enum assign_kind kind;
 	const char *separator;
+	const char *nested;
 	char *name;
 	char *text;
 	char *expanded;
@@ -1435,7 +1438,8 @@ read_define(
 			break;
 		if (is_word)
 			depth--;
-		is_word = word_is(text, "define", NULL);
+		nested = skip_modifiers(text);
+		is_word = word_is(nested, "define", NULL);
 		if (is_word)
 			depth++;
 		if (value.text != NULL)
@@ -1476,6 +1480,7 @@ skip_define(
 	struct reader *reader)
 {
 	struct buffer line;
+	const char *name;
 	char *text;
 	int depth;
 	int more;
@@ -1494,7 +1499,8 @@ skip_define(
 			break;
 		if (is_word)
 			depth--;
-		is_word = word_is(text, "define", NULL);
+		name = skip_modifiers(text);
+		is_word = word_is(name, "define", NULL);
 		if (is_word)
 			depth++;
 	}

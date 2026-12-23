@@ -940,6 +940,45 @@ all: private other ; @echo "[$(private)] [$(override)] [$$private]"
 private other: ; @echo $@
 EOF
 
+# A define with words before it is one too where it is only passed over: in a
+# branch that is not used, and inside another define.
+check "define: with words before it, in a branch that is not used" "ok" <<'EOF'
+ifeq (a,b)
+private define A
+else
+endif
+endef
+override define B
+else
+endef
+export define C
+endif
+endef
+override export private define D
+else
+endef
+endif
+$(info ok)
+all: ; @:
+EOF
+check "define: with words before it, inside another" "private define I
+export define J
+endef
+endef
+x
+[y]" <<'EOF'
+define O
+private define I
+export define J
+endef
+endef
+x
+endef
+$(info $(value O))
+$(info [y])
+all: ; @:
+EOF
+
 # repeat COUNT TEXT: the text that many times, without a newline.
 repeat() {
 	awk -v count="$1" -v text="$2" \
