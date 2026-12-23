@@ -437,6 +437,8 @@ struct dom_control {
 	int32_t caret_top;
 	int32_t caret_height;
 	uint32_t caret_color;
+	/* The SameObject list of the control's labels, made when a script first asks for it. */
+	struct vm_object *labels_collection;
 };
 
 /* One entry of a form's past names map: a name that found exactly one of its elements. */
@@ -1336,6 +1338,7 @@ int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
 struct dom_element *dom_form_reported_owner(const struct dom_element *element);
 struct dom_element *dom_label_control(const struct dom_element *label);
+int dom_form_labelable(const struct dom_element *element);
 int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, struct dom_element *element);
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);

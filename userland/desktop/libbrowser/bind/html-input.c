@@ -64,6 +64,7 @@ static const struct bind_attribute input_attributes[] = {
 	{ "defaultValue", input_default_value_get, input_default_value_set },
 	{ "value", input_value_get, input_value_set },
 	{ "form", input_form_get, NULL },
+	{ "labels", bind_input_labels_get, NULL },
 	{ "formAction", bind_input_form_action_get, bind_input_form_action_set },
 	{ "formEnctype", bind_input_form_enctype_get, bind_input_form_enctype_set },
 	{ "formMethod", bind_input_form_method_get, bind_input_form_method_set },

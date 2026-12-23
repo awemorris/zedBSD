@@ -40,6 +40,7 @@ enum collection_kind {
 	COLLECTION_ANCHORS,
 	COLLECTION_EMBEDS,
 	COLLECTION_APPLETS,
+	COLLECTION_LABELS,
 	COLLECTION_STATIC
 };
 
@@ -332,6 +333,8 @@ const struct bind_interface bind_html_map_element_interface = {
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
 static int collection_this_document(struct vm_realm *realm, vm_value receiver, struct dom_document **document);
 static int collection_document_list(struct vm_realm *realm, struct dom_document *document, struct vm_object **cache, enum collection_kind kind, vm_value *result);
+static int collection_labels(struct vm_realm *realm, vm_value receiver, int tag, vm_value *result);
+static int collection_labels_scope(const struct dom_node *root);
 static int collection_this(struct vm_realm *realm, vm_value receiver, int list, struct collection_state **out);
 static struct dom_node *collection_next(struct collection_state *state, struct dom_node *node);
 static struct dom_node *collection_previous(struct collection_state *state, struct dom_node *node);
@@ -958,6 +961,139 @@ bind_select_options(
 	return 0;
 }
 
+/* Reports the labels of an input element (labels). */
+int
+bind_input_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_INPUT, result);
+	return status;
+}
+
+/* Reports the labels of a textarea element (labels). */
+int
+bind_textarea_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_TEXTAREA, result);
+	return status;
+}
+
+/* Reports the labels of a select element (labels). */
+int
+bind_select_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_SELECT, result);
+	return status;
+}
+
+/* Reports the labels of a button element (labels). */
+int
+bind_button_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_BUTTON, result);
+	return status;
+}
+
+/* Reports the labels of an output element (labels). */
+int
+bind_output_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_OUTPUT, result);
+	return status;
+}
+
+/* Reports the labels of a progress element (labels). */
+int
+bind_progress_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_PROGRESS, result);
+	return status;
+}
+
+/* Reports the labels of a meter element (labels). */
+int
+bind_meter_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_METER, result);
+	return status;
+}
+
 /*
  * Creates a genuine immutable-empty NodeList core in the owning Document's realm.
  */
@@ -1395,6 +1531,7 @@ collection_next(
 	struct dom_node *node)
 {
 	struct dom_node *root;
+	int scope;
 
 	/* A static empty NodeList and document.applets never gain members when their owner Document changes. */
 	if (state->kind == COLLECTION_EMPTY_NODE_LIST || state->kind == COLLECTION_STATIC || state->kind == COLLECTION_APPLETS)
@@ -1418,6 +1555,12 @@ collection_next(
 
 	/* Owner-based lists include outside controls in the form's current tree root. */
 	root = collection_root(state);
+	if (node == NULL && state->kind == COLLECTION_LABELS) {
+		/* A detached tree that is no shadow tree has no labels. */
+		scope = collection_labels_scope(root);
+		if (!scope)
+			return NULL;
+	}
 	if (node == NULL) {
 		if (state->kind == COLLECTION_CONTROLS || collection_radio(state->kind))
 			return root;
@@ -1730,6 +1873,15 @@ collection_matches(
 
 		/* Succeeded: this current descendant is an actual HTML namespace script element. */
 		return 1;
+	}
+
+	/* A control's labels are the HTML label elements whose labeled control it is. */
+	if (state->kind == COLLECTION_LABELS) {
+		same = collection_table_html(node, DOM_TAG_LABEL);
+		if (!same)
+			return 0;
+		owner = dom_label_control((struct dom_element *)node);
+		return owner == (struct dom_element *)state->root;
 	}
 
 	/* A map's areas are its HTML area descendants of the exact local name, whatever their attributes. */
@@ -2785,7 +2937,7 @@ collection_root(
 
 	/* Ordinary descendant collections keep their original explicit root. */
 	root = state->root;
-	if (state->kind != COLLECTION_CONTROLS && !collection_radio(state->kind))
+	if (state->kind != COLLECTION_CONTROLS && state->kind != COLLECTION_LABELS && !collection_radio(state->kind))
 		return root;
 
 	/* Connected external controls and detached subtree controls share this actual root. */
@@ -3055,6 +3207,73 @@ form_elements(
 	/* Succeeded: subsequent observations of this form return the same live collection. */
 	*result = vm_value_cell(element->controls_collection);
 	return 0;
+}
+
+/* Gives a control's labels, the same list each time, or null when it takes none (an input of the hidden state). */
+static int
+collection_labels(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int tag,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	struct dom_control *control;
+	struct vm_object *wrapper;
+	int actual;
+	int labelable;
+	int status;
+
+	/* The receiver is an actual HTML element of the getter's interface. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	actual = collection_table_html(node, tag);
+	if (!actual) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* An element that takes no label has none to list. */
+	element = (struct dom_element *)node;
+	labelable = dom_form_labelable(element);
+	if (!labelable) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* The list is kept with the control's state. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	if (control->labels_collection == NULL) {
+		status = collection_create(realm, node, COLLECTION_LABELS, NULL, &wrapper);
+		if (status != 0)
+			return status;
+		control->labels_collection = wrapper;
+		dom_node_barrier(node, wrapper);
+	}
+
+	/* Succeeded: the list is live over the control's tree. */
+	*result = vm_value_cell(control->labels_collection);
+	return 0;
+}
+
+/* Tells whether a control's tree can hold its labels: a document it is in, or a shadow tree. */
+static int
+collection_labels_scope(
+	const struct dom_node *root)
+{
+	const struct dom_shadow_root *shadow;
+
+	/* A document's tree. */
+	if (root->type == DOM_DOCUMENT)
+		return 1;
+
+	/* Succeeded: a shadow tree holds its labels, and another detached tree none. */
+	shadow = dom_shadow_of(root);
+	return shadow != NULL;
 }
 
 /* Uses the same membership as elements while preserving the form getter's brand. */
@@ -3648,8 +3867,9 @@ static int
 collection_node_list(
 	enum collection_kind kind)
 {
-	/* Duplicate lists, the empty list, child nodes and getElementsByName are NodeLists. */
+	/* Duplicate lists, the empty list, child nodes, a control's labels and getElementsByName are NodeLists. */
 	if (collection_radio(kind) ||
+	    kind == COLLECTION_LABELS ||
 	    kind == COLLECTION_EMPTY_NODE_LIST ||
 	    kind == COLLECTION_STATIC ||
 	    kind == COLLECTION_CHILD_NODES ||
@@ -3710,6 +3930,8 @@ collection_cached(
 	case COLLECTION_EMPTY_NODE_LIST:
 	case COLLECTION_STATIC:
 	case COLLECTION_APPLETS:
+	case COLLECTION_LABELS:
+		/* A label's for attribute moves no generation, so labels are counted each time. */
 		return 0;
 	}
 

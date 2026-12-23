@@ -108,8 +108,13 @@ const struct bind_interface bind_html_menu_element_interface = {
 	"HTMLMenuElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
+static const struct bind_attribute meter_attributes[] = {
+	{ "labels", bind_meter_labels_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
 const struct bind_interface bind_html_meter_element_interface = {
-	"HTMLMeterElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLMeterElement", BIND_HTML_ELEMENT, 0, NULL, meter_attributes, NULL, NULL
 };
 
 const struct bind_interface bind_html_mod_element_interface = {
@@ -126,6 +131,7 @@ static const struct bind_attribute output_attributes[] = {
 	{ "type", bind_output_type_get, NULL },
 	{ "defaultValue", bind_output_default_value_get, bind_output_default_value_set },
 	{ "value", bind_output_value_get, bind_output_value_set },
+	{ "labels", bind_output_labels_get, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -149,8 +155,13 @@ const struct bind_interface bind_html_pre_element_interface = {
 	"HTMLPreElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
+static const struct bind_attribute progress_attributes[] = {
+	{ "labels", bind_progress_labels_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
 const struct bind_interface bind_html_progress_element_interface = {
-	"HTMLProgressElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLProgressElement", BIND_HTML_ELEMENT, 0, NULL, progress_attributes, NULL, NULL
 };
 
 const struct bind_interface bind_html_quote_element_interface = {

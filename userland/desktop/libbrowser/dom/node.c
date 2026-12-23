@@ -1782,6 +1782,10 @@ element_trace(
 	if (element->controls_collection != NULL)
 		vm_heap_mark(heap, &element->controls_collection->cell);
 
+	/* A control keeps the list of its labels a script asked for. */
+	if (element->control != NULL && element->control->labels_collection != NULL)
+		vm_heap_mark(heap, &element->control->labels_collection->cell);
+
 	/* A form's past names keep their names and elements. */
 	if (element->past_names != NULL) {
 		for (index = 0; index < element->past_names->count; index++) {

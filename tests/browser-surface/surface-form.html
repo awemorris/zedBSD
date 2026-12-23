@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Members of the form controls and a few elements around them.  The expected values are the HTML and
+  CSSOM View standards' (and what browsers report where the standards leave the wording open).
+  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><head><meta charset="utf-8"></head><body>
+<form id=f><fieldset id=fs name=q><legend>l<input id=li></legend><input id=i1><button id=b1>b</button><object id=ob></object><output id=ou>x</output><input type=image id=im><select id=se><option value=a>A<option value=b selected>B<optgroup><option value=c>C</optgroup></select><fieldset id=f2><input id=i3></fieldset><img></fieldset></form><label for=i1 id=l1>1</label><label id=l2>2<input id=i4 type=checkbox></label><label for=i1 id=l3>3</label><datalist id=dl><option value=1><div><option value=2 disabled></div><p>x</p></datalist><input id=wl list=dl><input id=wn list=i1><table id=tb><tr><td>1<th id=th>2</table>
+<div id=host></div>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+// The value a call gives, or the name and message of what it throws.
+function outcome(fn) {
+  try { return fn(); } catch (e) { return e.name + ': ' + e.message; }
+}
+function same(name, fn, expected) {
+  var actual = outcome(fn);
+  check(name, JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify(actual));
+}
+// The shape of an operation on a prototype: own, enumerable, writable, configurable, named and with its length.
+function operationShape(proto, name, length) {
+  var d = Object.getOwnPropertyDescriptor(proto, name);
+  check('shape ' + proto.constructor.name + ' ' + name,
+    !!d && d.enumerable && d.writable && d.configurable && d.value.name === name && d.value.length === length,
+    d ? [d.value && d.value.name, d.value && d.value.length].join(' ') : 'missing');
+}
+// The shape of an accessor on a prototype, with a setter or without one.
+function accessorShape(proto, name, settable) {
+  var d = Object.getOwnPropertyDescriptor(proto, name);
+  var ok = !!d && d.enumerable && d.configurable && typeof d.get === 'function' && (typeof d.set === 'function') === settable;
+  check('shape ' + proto.constructor.name + ' ' + name,
+    ok && d.get.name === 'get ' + name && d.get.length === 0 && (!settable || (d.set.name === 'set ' + name && d.set.length === 1)),
+    d ? 'wrong' : 'missing');
+}
+function $(id) { return document.getElementById(id); }
+function ids(list) { return [].map.call(list, function (e) { return e.id || e.nodeName; }) + ''; }
+function input(type, attributes) {
+  var element = document.createElement('input'), name;
+  element.type = type;
+  for (name in attributes) element.setAttribute(name, attributes[name]);
+  return element;
+}
+function made(value) { return Object.prototype.toString.call(value); }
+
+// labels.
+[HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLButtonElement, HTMLOutputElement, HTMLProgressElement,
+  HTMLMeterElement].forEach(function (C) {
+  accessorShape(C.prototype, 'labels', false);
+});
+same('labels', function () { return [ids($('i1').labels), made($('i1').labels), $('i1').labels.length]; }, ['l1,l3', '[object NodeList]', 2]);
+same('labels same object', function () { return $('i1').labels === $('i1').labels; }, true);
+same('labels of a label child', function () { return ids($('i4').labels); }, 'l2');
+same('labels hidden', function () { return input('hidden').labels; }, null);
+same('labels of each kind', function () {
+  return ['textarea', 'select', 'button', 'output', 'progress', 'meter'].map(function (tag) {
+    var label = document.createElement('label'), control = document.createElement(tag), count;
+    label.append(control);
+    document.body.append(label);
+    count = [control.labels.length, control.labels[0] === label];
+    label.remove();
+    return count + '';
+  });
+}, ['1,true', '1,true', '1,true', '1,true', '1,true', '1,true']);
+same('labels brand', function () {
+  return Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'labels').get.call(document.createElement('button'));
+}, 'TypeError: Illegal invocation');
+same('labels then hidden', function () {
+  var control = input('text'), label = document.createElement('label'), list, result;
+  label.append(control);
+  document.body.append(label);
+  list = control.labels;
+  control.type = 'hidden';
+  result = [list.length, control.labels];
+  control.type = 'text';
+  result.push(control.labels === list, list.length);
+  label.remove();
+  return result;
+}, [0, null, true, 1]);
+same('labels of a detached tree', function () {
+  var label = document.createElement('label'), control = input('text'), box = document.createElement('div');
+  label.append(control);
+  box.innerHTML = '<label for=zz></label><input id=zz>';
+  return [control.labels.length, box.lastChild.labels.length];
+}, [0, 0]);
+same('labels in shadow trees', function () {
+  var shadow = $('host').attachShadow({ mode: 'open' }), detached = document.createElement('div').attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<label for=zz></label><input id=zz><label><input id=yy></label>';
+  detached.innerHTML = '<label><input></label>';
+  return [shadow.getElementById('zz').labels.length, shadow.getElementById('yy').labels.length, detached.querySelector('input').labels.length];
+}, [1, 1, 1]);
+same('labels follow for and moves', function () {
+  var label = document.createElement('label'), control = input('text'), list, result;
+  control.id = 'moved';
+  document.body.append(label, control);
+  list = control.labels;
+  result = [list.length];
+  label.htmlFor = 'moved';
+  result.push(list.length);
+  label.htmlFor = 'other';
+  result.push(list.length);
+  label.append(control);
+  label.removeAttribute('for');
+  result.push(list.length);
+  label.remove();
+  result.push(list.length);
+  document.body.append(label);
+  result.push(list.length, control.labels === list);
+  label.remove();
+  return result;
+}, [0, 1, 0, 1, 0, 1, true]);
+
+console.log('SURFACE DONE ' + passed + ' ' + failed);
+</script>
+</body></html>
