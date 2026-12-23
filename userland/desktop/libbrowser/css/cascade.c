@@ -466,9 +466,13 @@ struct cascade_work {
 	void *visited_read_context;
 	/* Where a lane's cascade leaves what it would have set outside the style (NULL while none runs). */
 	struct css_cascade_record *record;
-	/* Nonzero while the cascade is made again with the font size the element shows: font_shown, which the other lengths are measured from. */
+	/*
+	 * Nonzero while the cascade is made again with the font size the element shows: font_shown, which the other lengths are
+	 * measured from, and font_start, the one it shows without its animations, which they start from.
+	 */
 	int font_forced;
 	float font_shown;
+	float font_start;
 	/* Nonzero while a font size is measured from the size the parent shows, not the one it goes to (cascade_parent_font). */
 	int font_parent_shown;
 	/*
@@ -1185,7 +1189,7 @@ static void cascade_log_word(struct css_engine *engine, uint32_t value);
 static void cascade_log_entry(struct css_engine *engine, const struct dom_element *element, int outcome, unsigned calls, uint32_t retired, int contained);
 static void cascade_record_start(struct css_cascade_record *record);
 static int cascade_run(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, struct css_cascade_record *record);
-static int cascade_font_shown(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
+static int cascade_font_shown(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, float start);
 static uint64_t cascade_clock(const struct css_engine *engine);
 static void cascade_stop(struct css_engine *engine, int reason);
 static void cascade_node_flags(struct css_engine *engine, struct dom_node *node, uint32_t flags);
@@ -2422,6 +2426,7 @@ cascade_record_start(
 	record->stop = CSS_STOP_NONE;
 	record->em_size = 0.0f;
 	record->font_inherited = 0.0f;
+	record->font_animated = 0.0f;
 }
 
 /*
@@ -2537,15 +2542,17 @@ css_engine_compute(
 
 /*
  * Makes the cascade of an element again with the font size its style shows (an animation's or a transition's) in place of the
- * cascade's, for the lengths in font-relative units, and puts the values of the running transitions in it.  The style the cascade
- * gave first stays the one the motions compared.  When the cascade cannot be made again (no memory), the style is left.
+ * cascade's, for the lengths in font-relative units, and puts the values of the running transitions in it; its animations start
+ * from start, the size it shows without them.  The style the cascade gave first stays the one the motions compared.  When the
+ * cascade cannot be made again (no memory), the style is left.
  */
 static int
 cascade_font_shown(
 	struct css_engine *engine,
 	struct dom_element *element,
 	const struct css_style *parent,
-	struct css_style *style)
+	struct css_style *style,
+	float start)
 {
 	struct css_cascade_record again_record;
 	struct cascade_share *share_rec;
@@ -2570,6 +2577,7 @@ cascade_font_shown(
 	}
 	engine->work.font_forced = 1;
 	engine->work.font_shown = style->font_size;
+	engine->work.font_start = start;
 	error = cascade_run(engine, element, parent, again, &again_record);
 	engine->work.font_forced = 0;
 	engine->work.share_rec = share_rec;
@@ -2655,7 +2663,7 @@ css_engine_commit(
 
 		/* A font size the animations or the transitions moved is the one the lengths in font-relative units are measured from. */
 		if (style->font_size != em_size) {
-			error = cascade_font_shown(engine, element, parent, style);
+			error = cascade_font_shown(engine, element, parent, style, record->font_animated > 0.0f ? record->font_animated : style->font_size);
 			if (error != 0)
 				return error;
 		}
@@ -4311,6 +4319,7 @@ cascade_compute(
 	float font_base;
 	float font_shown;
 	float font_target;
+	float font_start;
 	int font_keyword;
 	float root_font;
 	float root_zoom;
@@ -4583,6 +4592,7 @@ cascade_compute(
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && engine->work.record != NULL) {
 		engine->work.record->em_size = style->font_size;
 		engine->work.record->font_inherited = font_shown;
+		engine->work.record->font_animated = 0.0f;
 	}
 	if (engine->work.font_forced && pseudo == CSS_PSEUDO_ELEMENT_NONE)
 		style->font_size = engine->work.font_shown;
@@ -4697,13 +4707,31 @@ cascade_compute(
 	/* The opacity and filters an @keyframes animation gives; the style keeps which properties the animations leave. */
 	memcpy(style->animation_held, held, sizeof(held));
 	engine->work.animation_held = any_held ? held : NULL;
-	style->font_size = font_base;
+
+	/*
+	 * The animations start from the size the element shows without them (when the cascade is made again, the one the motions left)
+	 * and measure their lengths in font-relative units from the size they give; a size of theirs is measured from the one the
+	 * parent shows.
+	 */
+	font_start = font_shown > 0.0f ? font_shown : font_base;
+	if (engine->work.font_forced && pseudo == CSS_PSEUDO_ELEMENT_NONE)
+		font_start = engine->work.font_start;
+	style->font_size = font_start;
+	engine->work.font_parent_shown = pseudo != CSS_PSEUDO_ELEMENT_NONE || (parent != NULL && parent->font_size != parent->font_size_target);
 	cascade_animation(engine, element, style, parent, pseudo);
+	engine->work.font_parent_shown = 0;
 	engine->work.animation_held = NULL;
 
-	/* A size an animation gives is the one shown; the size without the transitions is what the cascade and the animations gave. */
-	if (style->font_size != font_base && pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && engine->work.record != NULL)
+	/*
+	 * A size an animation gives is the one shown and the one the transitions compare (it follows the size the parent shows); without
+	 * one, those are the cascade's.
+	 */
+	if (style->font_size == font_start)
+		style->font_size = font_base;
+	else if (pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && engine->work.record != NULL) {
 		engine->work.record->font_inherited = 0.0f;
+		engine->work.record->font_animated = font_start;
+	}
 	style->font_size_target = style->font_size;
 
 	/* A checkbox or a radio button the theme draws has neither padding nor a border: the theme's box is its border box (so no animation gives it a border). */
