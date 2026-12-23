@@ -669,12 +669,15 @@ read_shared(
 	const struct zc_elf_shdr *dynsym;
 	const struct zc_elf_shdr *dynamic;
 	const struct zc_elf_shdr *strtab;
+	const unsigned char *versions;
+	struct zc_obj_symbol *added;
 	struct zc_elf_sym sym;
 	const char *symbol_name;
 	uint64_t count;
 	uint64_t index;
 	uint64_t tag;
 	uint64_t value;
+	uint64_t version;
 	uint32_t section;
 	uint32_t dynsym_index;
 	uint32_t dynamic_index;
@@ -707,9 +710,23 @@ read_shared(
 		return -1;
 	}
 	strtab = &headers[dynsym->link];
+	count = dynsym->size / zc_elf_sym_size(form);
+
+	/*
+	 * The version numbers, 2 bytes for each dynamic symbol (Linux Standard Base Core Specification 5.0, "Symbol
+	 * Versioning"), from a table of this symbol table that holds them all; without one, no name asks for a version.
+	 */
+	versions = NULL;
+	for (number = 1; number < shnum; number++) {
+		if (headers[number].type != ZC_SHT_GNU_VERSYM || headers[number].link != dynsym_index)
+			continue;
+		if (headers[number].size / 2U < count)
+			continue;
+		versions = bytes + headers[number].offset;
+		break;
+	}
 
 	/* Adds the dynamic symbols; a defined one is placed in the first section number, since only whether it is defined matters. */
-	count = dynsym->size / zc_elf_sym_size(form);
 	for (index = 1; index < count; index++) {
 		zc_elf_get_sym_form(form, bytes + dynsym->offset + index * zc_elf_sym_size(form), &sym);
 		symbol_name = string_at(bytes, strtab->offset, strtab->size, sym.name);
@@ -723,6 +740,15 @@ read_shared(
 		else if (sym.shndx != ZC_SHN_UNDEF)
 			section = 1;
 		add_file_symbol(obj, symbol_name, &sym, section);
+
+		/* An undefined name asks for a version when its number, the top bit aside, is past local (0) and global (1). */
+		if (versions != NULL && section == ZC_OBJ_UNDEF) {
+			version = zc_get_endian(versions + index * 2U, 2, form->big_endian);
+			if ((version & 0x7fffU) > 1U) {
+				added = zc_obj_symbol_at(obj, (uint32_t)index);
+				added->versioned = 1;
+			}
+		}
 	}
 
 	/* Without a dynamic section there is no soname. */

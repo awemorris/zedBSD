@@ -2316,6 +2316,10 @@ frame_load_csp(
 	if (parent == NULL || parent->detached)
 		return 0;
 
+	/* An object's picture is asked of the policies its load is first judged by (images.c). */
+	if (asked == NULL)
+		page_object_note_policies(element);
+
 	/* The embedding window's policies answer. */
 	memset(&request, 0, sizeof(request));
 	request.kind = element->tag == DOM_TAG_OBJECT ? BIND_CSP_OBJECT : BIND_CSP_FRAME;
@@ -3648,8 +3652,10 @@ frame_load_inline(
 		else if (error == 0)
 			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, wb_buffer_string(&rules), &bytes, &final, &content_type, &status);
 
-		/* A redirect the policies do not allow is a script they refused. */
-		if ((error == 0 || error == EPERM) && remote && final.length != 0) {
+		/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
+		if ((error == 0 || error == EPERM || error == EACCES) &&
+		    remote &&
+		    final.length != 0) {
 			judged = bind_csp_script_redirected(window, script, wb_buffer_string(&rules), wb_buffer_string(&location), wb_buffer_string(&final), &refused);
 			if (judged != 0)
 				error = judged;
@@ -5760,6 +5766,8 @@ frame_scroller_move(
 	int user_y;
 	int held;
 	int user;
+	int gesture;
+	int dropped;
 
 	if (state == NULL)
 		state = &own;
@@ -5791,6 +5799,12 @@ frame_scroller_move(
 		if (next_x == state->x && next_y == state->y)
 			return 0;
 		if (apply) {
+			/* A scroll under way by itself is stopped where it is, unless this input is the tail of the run it ends. */
+			gesture = page->scroll_gesture != 0U && page->scroll_latch == node;
+			dropped = page_scroll_motion_input(page, node, delta_x, delta_y, gesture);
+			if (dropped)
+				return 1;
+
 			/* A scroller that snaps is held within the positions its run may not pass; held in place, the run still goes on. */
 			held = page_snap_limit(page, node, state, &next_x, &next_y);
 			if (held && next_x == state->x && next_y == state->y) {

@@ -822,6 +822,10 @@ struct bind_host {
 	int (*snap_place)(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
 	/* Brings a scroller that snaps to rest once the person's input has stopped (may be NULL). */
 	int (*scroll_rest)(void *context, struct dom_node *target);
+	/* Takes a script's scroll of an element to a place (the element's pixels): a smooth one moves there by itself and returns 1; otherwise one under way stops and 0 leaves the scroll to be made at once (may be NULL). */
+	int (*scroll_script)(void *context, struct dom_element *scroller, double x, double y, int smooth);
+	/* Brings the scroll that moves by itself to where it is at the time now; returns whether it goes on (may be NULL). */
+	int (*scroll_motion)(void *context, double now);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
 	void (*rendering)(void *context);
 	/* Whether a round of timers should end now, its rest left for the next round (an input waits; may be NULL: never). */
@@ -1173,6 +1177,8 @@ enum bind_csp_kind {
  * whether the URL is the end of a redirect (its path is not compared then), the inline text (UTF-16) whose hash a
  * policy may name, and the element that asks (its nonce, whether the parser made it, the target of the event), or NULL.
  * asked is the URL a redirected request was made for, which a violation's blockedURI shows (NULL: url is).
+ * quiet answers without telling a violation to the console or the page (it is told where the action is first asked).
+ * policies asks only the first so many of the window's policies, the ones it had when the action was judged (0: all).
  */
 struct bind_csp_request {
 	enum bind_csp_kind kind;
@@ -1182,6 +1188,8 @@ struct bind_csp_request {
 	size_t text_length;
 	struct dom_element *element;
 	const char *asked;
+	int quiet;
+	size_t policies;
 };
 
 struct net_url;
@@ -1237,8 +1245,10 @@ int bind_image_update_waits(const struct dom_element *element);
 /* Fills what a media query of the window is tested against (its viewport, color scheme, resolution, screen and scripting). */
 struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
-/* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle), 2 for a scroller that snaps, which comes to rest then (bind_host.scroll_rest). 0 or ENOMEM. */
+/* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle), 2 for a scroller that snaps, which comes to rest then (bind_host.scroll_rest), 3 for a step of a scroll that moves by itself (its last step, not 3, brings the scrollend). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
+/* An element's scroll that moves by itself starts: a rendering update takes its steps, and its last one brings the scrollend. */
+void bind_scroll_motion_begin(struct dom_node *target);
 /* The page moved a document's or an element's scroll itself (to keep what it shows in place or within its range): as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
 int bind_note_scroll_kept(struct dom_node *target);
 /* The person's input on a scroller that snaps was held where it is: the wait for it to settle starts again. */
