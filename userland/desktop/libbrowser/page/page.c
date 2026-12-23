@@ -241,6 +241,7 @@ static int page_file_xhtml(const char *path);
 static int page_link_visited(void *context, struct dom_element *element);
 static int page_tree_settle(struct page_tree_args *args, struct wb_vector *sizes);
 static int page_containers_note(struct wb_vector *sizes, const struct layout_tree *tree);
+static int page_containers_same(const struct wb_vector *first, const struct wb_vector *second);
 static int page_containers_walk(struct wb_vector *sizes, const struct layout_box *box, int depth);
 static int page_containers_order(const void *left, const void *right);
 static struct css_container_size *page_containers_find(struct page *page, const struct dom_element *element);
@@ -2490,11 +2491,13 @@ page_layout_work(
 	struct page_layout_args *args;
 	struct layout_tree *previous;
 	struct layout_tree *again;
+	struct wb_vector before;
 	struct page *page;
 	size_t retired;
 	int aimable;
 	int aimed;
 	int missed;
+	int settled;
 	int pass;
 	int error;
 
@@ -2544,6 +2547,7 @@ page_layout_work(
 	aimable = 0;
 	if (page->restyled && previous != NULL)
 		aimable = 1;
+	settled = 0;
 	for (pass = 0; pass < PAGE_CONTAINER_PASSES; pass++) {
 		aimed = 0;
 		if (aimable && !css_engine_container_unkept(page->css))
@@ -2557,10 +2561,15 @@ page_layout_work(
 				missed = page_containers_moved(page->css, &page->layout);
 		}
 
-		/* The kept styles made with another size than this layout gives. */
+		/*
+		 * The kept styles made with another size than this layout gives.  With none of them, a tree whose containers are
+		 * sized as the one before would come out the same again (a container with no box stays unknown).
+		 */
 		retired = css_engine_containers_retire(page->css, page_container_size, page);
 		if (retired != 0)
 			missed = 1;
+		else if (settled)
+			missed = 0;
 		if (!missed)
 			break;
 		wb_stats_add(WB_STAT_LAYOUT_CONTAINER_PASS_COUNT, 1);
@@ -2600,8 +2609,14 @@ page_layout_work(
 		if (error != 0)
 			return error;
 
-		/* The sizes of the new tree's query containers. */
+		/* The sizes of the new tree's query containers, and whether they are the ones its styles were made with. */
+		before = page->containers;
+		wb_vector_init(&page->containers, sizeof(struct css_container_size));
 		error = page_containers_note(&page->containers, &page->layout);
+		settled = 0;
+		if (error == 0)
+			settled = page_containers_same(&before, &page->containers);
+		wb_vector_release(&before);
 		if (error != 0)
 			return error;
 	}
@@ -3303,9 +3318,11 @@ page_tree_settle(
 	struct wb_vector *sizes)
 {
 	struct layout_tree old;
+	struct wb_vector before;
 	uint32_t lookups;
 	size_t retired;
 	int pass;
+	int same;
 	int unkept;
 	int missed;
 	int error;
@@ -3317,8 +3334,14 @@ page_tree_settle(
 		if (lookups == 0U)
 			return 0;
 
-		/* The sizes of this tree's containers. */
+		/* The sizes of this tree's containers, and whether they are the ones its styles were made with. */
+		before = *sizes;
+		wb_vector_init(sizes, sizeof(struct css_container_size));
 		error = page_containers_note(sizes, args->tree);
+		same = 0;
+		if (error == 0 && pass != 0)
+			same = page_containers_same(&before, sizes);
+		wb_vector_release(&before);
 		if (error != 0)
 			return error;
 		error = css_engine_set_container_sizes(args->engine, sizes->items, sizes->count);
@@ -3336,7 +3359,7 @@ page_tree_settle(
 				missed = page_containers_moved(args->engine, args->tree);
 		}
 		retired = css_engine_containers_retire(args->engine, css_engine_container_size, args->engine);
-		if (retired == 0U && !missed)
+		if (retired == 0U && (!missed || same))
 			return 0;
 
 		/* The tree is made again, with every style forgotten when one not kept met a container (the old tree goes after). */
@@ -6028,6 +6051,61 @@ page_containers_moved(
 
 	/* Every container is as the styles used it. */
 	return 0;
+}
+
+/*
+ * Gives a frame's cascade the sizes of the query containers of a tree of its
+ * document, and retires the styles it keeps that were made with others.
+ * Reports 0, or ENOMEM (the cascade has none then).
+ */
+int
+page_child_containers_note(
+	struct css_engine *engine,
+	const struct layout_tree *tree)
+{
+	struct wb_vector sizes;
+	int error;
+
+	/* The tree's sizes, kept by the engine. */
+	wb_vector_init(&sizes, sizeof(struct css_container_size));
+	error = page_containers_note(&sizes, tree);
+	if (error == 0)
+		error = css_engine_set_container_sizes(engine, sizes.items, sizes.count);
+	wb_vector_release(&sizes);
+	if (error != 0)
+		return error;
+
+	/* The styles made with other sizes, or none, are computed again when asked. */
+	(void)css_engine_containers_retire(engine, css_engine_container_size, engine);
+
+	/* Succeeded: the cascade measures the tree's containers. */
+	return 0;
+}
+
+/* Tells whether two tables of containers' sizes, ordered by element, name the same elements at the same sizes. */
+static int
+page_containers_same(
+	const struct wb_vector *first,
+	const struct wb_vector *second)
+{
+	const struct css_container_size *one;
+	const struct css_container_size *other;
+	size_t index;
+
+	/* As many of them. */
+	if (first->count != second->count)
+		return 0;
+
+	/* Each the same element at the same size. */
+	for (index = 0; index < first->count; index++) {
+		one = wb_vector_at(first, index);
+		other = wb_vector_at(second, index);
+		if (one->element != other->element || one->width != other->width || one->height != other->height)
+			return 0;
+	}
+
+	/* Succeeded: they are the same. */
+	return 1;
 }
 
 /*

@@ -1686,6 +1686,8 @@ int page_layout_current(struct page *page);
 int page_elements_at(void *context, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 int page_child_elements_at(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 void page_child_document_size(void *context, struct bind_window *window, double *width, double *height);
+void page_child_containers_sync(void *context, struct bind_window *window);
+int page_child_containers_note(struct css_engine *engine, const struct layout_tree *tree);
 void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
 void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
 void page_scroll_clamp(double *value, double low, double high);

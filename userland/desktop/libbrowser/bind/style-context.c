@@ -40,8 +40,9 @@ static float style_context_viewport(double exact, double scale);
 
 /*
  * The cascade of an element's ancestors down to it, lent to the style thread
- * (bind_style_context_compute): the engine, the ancestors (the element
- * first), the scratch inheritance and the style it writes.
+ * (style_context_compute_once): the engine, the ancestors (the element
+ * first), the scratch inheritance, the style it writes, the pseudo-element
+ * asked for and whether a query container was asked for.
  */
 struct style_context_args {
 	struct css_engine *engine;
@@ -385,8 +386,6 @@ style_context_compute_for(
 	struct dom_document *document;
 	struct vm_heap *heap;
 	struct vm_cell *roots[2];
-	double width;
-	double height;
 	int contained;
 	int error;
 
@@ -394,7 +393,7 @@ style_context_compute_for(
 	error = style_context_compute_once(window, element, pseudo, name, style, &contained);
 	if (error != 0)
 		return error;
-	if (!contained || window->host.child_document_size == NULL || window->frame == NULL)
+	if (!contained || window->host.child_containers_sync == NULL || window->frame == NULL)
 		return 0;
 
 	/* The element and its document stay alive across the layout. */
@@ -412,7 +411,7 @@ style_context_compute_for(
 	}
 
 	/* The frame is laid out as it is now (a layout kept of it serves), and the style computed with the sizes it gives. */
-	window->host.child_document_size(window->host.context, window, &width, &height);
+	window->host.child_containers_sync(window->host.context, window);
 	if (document->view != window)
 		error = ENOENT;
 	else
@@ -515,7 +514,7 @@ style_context_compute_once(
 	return 0;
 }
 
-/* Computes the ancestors' styles from the outermost down to the element, then a pseudo-element's (a work lent by style_context_compute_for). */
+/* Computes the ancestors' styles from the outermost down to the element, then a pseudo-element's (a work lent by style_context_compute_once). */
 static int
 style_context_compute_work(
 	void *argument)

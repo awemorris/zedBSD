@@ -2295,6 +2295,61 @@ page_scroll_clamp(
 }
 
 /*
+ * Gives a frame's cascade the sizes of its document's query containers, from a
+ * layout of it as it is now (one kept of it serves), and retires the styles
+ * made with other sizes (bind_host.child_containers_sync).  A frame of no
+ * width or height is laid out too.  Nothing is done for a window with no
+ * document, cascade or viewport, or without memory.
+ */
+void
+page_child_containers_sync(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+	struct dom_document *document;
+	struct css_engine *engine;
+	struct geometry_child_lease lease;
+	struct vm_cell *root;
+	uint32_t lookups;
+	double zoom;
+	int width;
+	int height;
+	int status;
+
+	/* A window with a document and a cascade, after the page's own layout (which sizes the frame). */
+	page = context;
+	document = bind_window_child_document(window);
+	if (document == NULL || !geometry_layout(page))
+		return;
+	status = bind_window_child_styles(window, &engine, &width, &height);
+	if (status != 0 || engine == NULL || bind_window_child_document(window) != document)
+		return;
+
+	/* A cascade none of whose styles asked for a query container has nothing to be told. */
+	lookups = css_engine_container_lookups(engine);
+	if (lookups == 0U)
+		return;
+
+	/* The document laid out in the pixels of its zoom, at a viewport of no width or height too. */
+	zoom = (double)css_engine_base_zoom(engine);
+	if (width < 0 || height < 0 || !geometry_child_size(window, zoom, &width, &height))
+		return;
+	root = &document->node.cell;
+	status = vm_heap_add_root(page->heap, &root);
+	if (status != 0)
+		return;
+	status = geometry_child_lend(page, document, engine, width, height, zoom, &lease);
+	vm_heap_remove_root(page->heap, &root);
+	if (status != 0)
+		return;
+
+	/* The sizes of its query containers go to the cascade; without memory it has none, and answers as before them. */
+	(void)page_child_containers_note(engine, lease.tree);
+	geometry_child_return(page, &lease);
+}
+
+/*
  * Finds the laid-out size of a frame's document for bind_host.child_document_size: what its viewport scrolls over
  * (zero when it cannot be laid out).
  */
