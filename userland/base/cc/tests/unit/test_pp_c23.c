@@ -100,6 +100,7 @@ static void test_warning_directive(void);
 static void test_has_include(void);
 static void test_has_c_attribute(void);
 static void test_has_builtin(void);
+static void test_has_operators_in_text(void);
 static void test_has_attribute(void);
 static void test_has_feature(void);
 static void test_if_true_false(void);
@@ -849,6 +850,35 @@ test_has_builtin(void)
 	expect_if_error(PP_STD_C23, "__has_builtin(1)");
 	expect_if_error(PP_STD_C23, "__has_builtin(a b)");
 	expect_if_error(PP_STD_C23, "__has_builtin(x");
+}
+
+/* Checks the operators met in the text, outside #if, which are replaced as gcc and clang replace them. */
+static void
+test_has_operators_in_text(void)
+{
+	/* Each operator but __has_include and __has_embed becomes its value. */
+	expect_standard(PP_STD_C17, "int a = __has_builtin(__builtin_expect) + __has_builtin(foo);", "int a = 1 + 0 ;", 0, 0);
+	expect_standard(PP_STD_C17, "__has_attribute(packed) __has_feature(c_static_assert) __has_extension(c_static_assert)", "1 1 1", 0, 0);
+	expect_standard(PP_STD_C23, "__has_c_attribute(nodiscard)", "202311L", 0, 0);
+	expect_standard(PP_STD_C17, "__has_include(<x.h>) __has_embed(\"x\")", "__has_include ( < x . h > ) __has_embed ( \"x\" )", 0, 0);
+
+	/* The operand may go over lines, is not expanded, and may come from a macro or end one. */
+	expect_standard(PP_STD_C17, "__has_builtin\n(\n__builtin_trap)", "1", 0, 0);
+	expect_standard(PP_STD_C17, "#define B __builtin_expect\n__has_builtin(B)", "0", 0, 0);
+	expect_standard(PP_STD_C17, "#define HB(f) __has_builtin(f)\n#define H __has_builtin\nHB(__builtin_trap) H(__builtin_trap)", "1 1", 0, 0);
+
+	/* A macro argument is expanded with the operator in it, before # makes it a string; # alone keeps the text. */
+	expect_standard(PP_STD_C17, "#define S(x) #x\n#define X(x) S(x)\nX(__has_builtin(__builtin_trap)) S(__has_builtin(foo))", "\"1\" \"__has_builtin(foo)\"", 0, 0);
+
+	/* A macro of the same name is expanded instead. */
+	expect_standard(PP_STD_C17, "#define __has_builtin(x) 7\n__has_builtin(__builtin_trap)", "7", 0, 0);
+
+	/* Malformed uses are one error each, and the text goes on. */
+	expect_standard(PP_STD_C17, "__has_builtin ;", ";", 1, 0);
+	expect_standard(PP_STD_C17, "__has_builtin(1) x", "x", 1, 0);
+	expect_standard(PP_STD_C17, "__has_feature(a b) x", "x", 1, 0);
+	expect_standard(PP_STD_C17, "__has_builtin(x", "", 1, 0);
+	expect_standard(PP_STD_C17, "#define A(x) x(__builtin_trap)\nA(__has_builtin)", "( __builtin_trap )", 1, 0);
 }
 
 /* Checks __has_attribute. */
@@ -1768,6 +1798,7 @@ main(void)
 	test_has_include();
 	test_has_c_attribute();
 	test_has_builtin();
+	test_has_operators_in_text();
 	test_has_attribute();
 	test_has_feature();
 	test_if_true_false();
