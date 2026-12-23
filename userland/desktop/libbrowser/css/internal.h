@@ -1140,6 +1140,8 @@ struct css_property_rule {
 #define CASCADE_FEATURE_DIR		0x100U
 /* A selector asks of the form a control is in (:default, :indeterminate, :valid, :invalid): a control or a button that comes in or goes out, or changes its form or type, can change the others. */
 #define CASCADE_FEATURE_FORM		0x200U
+/* A selector asks whether a control, a form or a fieldset is valid (:valid, :invalid): a change that can answer otherwise restyles the form and the fieldsets around it, with all below them. */
+#define CASCADE_FEATURE_VALIDITY	0x400U
 /* A rule is inside @starting-style. */
 #define CASCADE_FEATURE_STARTING	0x80U
 

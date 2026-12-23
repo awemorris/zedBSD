@@ -528,7 +528,7 @@ box_unskip_fits(
 	int depth;
 
 	if (holder->kind != LAYOUT_BLOCK || holder->parent == NULL || holder->replaced || holder->split_of != NULL || layout_inline_split(holder) ||
-	    holder->physical_style != NULL || holder->style->content_visibility != 2 || holder->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    holder->physical_style != NULL || !layout_box_skips(holder) || holder->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 	    holder->parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 	display = holder->style->display;
@@ -2402,6 +2402,36 @@ layout_kind_of(
 	}
 }
 
+/*
+ * Tells whether the build skips the content of an element of a style.
+ *
+ * parent_style is the one the element inherits from (NULL for the root, whose content is never skipped); the parent's box
+ * is taken to be of it.
+ */
+int
+layout_element_skips(
+	const struct dom_element *element,
+	const struct css_style *style,
+	const struct css_style *parent_style)
+{
+	struct layout_kind kind;
+	int item;
+	int skips;
+
+	/* The root, a box without content-visibility, and one without a box of its own skip nothing. */
+	if (style->content_visibility == 0 || style->display == CSS_DISPLAY_CONTENTS || parent_style == NULL)
+		return 0;
+
+	/* Finds the kind of box the element would have, and whether it is an item of a flex or grid container. */
+	layout_kind_of(element, style, 0, 0, &kind);
+	item = !kind.out_of_flow && (parent_style->display == CSS_DISPLAY_FLEX || parent_style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    parent_style->display == CSS_DISPLAY_GRID || parent_style->display == CSS_DISPLAY_INLINE_GRID);
+
+	/* Succeeded: whether that box's content is skipped. */
+	skips = layout_skips_content(element, kind.kind, style, item);
+	return skips;
+}
+
 /* Builds the box of an element under a box (the build of the children does it for each child; foreign.c, for the elements an svg's walk finds). */
 int
 layout_build_element(
@@ -2432,6 +2462,9 @@ box_build_element(
 	struct layout_box *summary;
 	struct layout_kind kinds;
 	struct layout_svg_fo *foreign;
+	struct layout_auto *listed;
+	int listable;
+	int skips;
 	struct css_style *own;
 	const struct img_bitmap *image;
 	int64_t started;
@@ -2642,10 +2675,29 @@ box_build_element(
 		goto done;
 	}
 
-	/* The content of a box with content-visibility hidden is skipped: the box has no children, as if it were size-contained. */
+	/* The content of a box with content-visibility hidden, or auto while it is far from the viewport, is skipped: the box has no children, as if it were size-contained. */
 	item = parent != NULL && !out_of_flow && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID);
-	if (layout_skips_content(kind, box->style, item) && parent != NULL) {
+	listable = 0;
+	if (parent != NULL && box->style->content_visibility == 1)
+		listable = layout_skippable(kind, box->style, item);
+	if (listable) {
+		/* Lists a box of content-visibility auto for the page to judge, and marks it where its content is skipped now. */
+		listed = wb_arena_zalloc(&tree->arena, sizeof(*listed));
+		if (listed == NULL) {
+			error = ENOMEM;
+			goto done;
+		}
+		listed->box = box;
+		if (tree->auto_last != NULL)
+			tree->auto_last->next = listed;
+		else
+			tree->auto_first = listed;
+		tree->auto_last = listed;
+		box->auto_skipped = (unsigned char)layout_auto_skips(element, box->style);
+	}
+	skips = layout_skips_content(element, kind, box->style, item);
+	if (skips && parent != NULL) {
 		if (!tree->unskip) {
 			error = 0;
 			goto done;

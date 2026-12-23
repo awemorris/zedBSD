@@ -1,0 +1,294 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The macro assembler of the just-in-time compilers.
+ *
+ * The compilers write their machine code once, against the virtual
+ * registers and operations named here; each machine's file
+ * (masm-<machine>.c) turns them into that machine's instructions, chooses
+ * the physical register of each virtual one, and writes the entry and the
+ * exit of a unit's code.  Code is written into a growing buffer of the C
+ * library's memory, and the labels are resolved when the whole of it is
+ * written (vm_masm_finish).  The code does not depend on where it is put:
+ * branches inside it are relative, and everything outside it is reached
+ * through the unit's constant table, whose address comes in at the entry.
+ *
+ * A failure is kept in the assembler (its error) and makes every later
+ * call do nothing, so a caller looks at the result once, at the finish.
+ *
+ * This header, masm.c and the machines' files read the C library's headers
+ * only and call the C library only, so that a program which writes another
+ * machine's code (the tests' dump of the encodings) is built from them alone
+ * with VM_MASM_ARCH given from outside.
+ */
+
+#ifndef KEILAND_BROWSER_VM_JIT_MASM_H
+#define KEILAND_BROWSER_VM_JIT_MASM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The machines and ABIs the macro assembler may write for. */
+#define VM_MASM_ARCH_NONE		0
+#define VM_MASM_ARCH_X86_64_SYSV	1
+#define VM_MASM_ARCH_X86_64_WIN64	2
+#define VM_MASM_ARCH_RISCV64		3
+#define VM_MASM_ARCH_ARM64		4
+
+/*
+ * The machine and ABI this build writes for, decided here only.  A tool that
+ * writes another machine's code gives the value from outside.
+ */
+#ifndef VM_MASM_ARCH
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_WIN32) && \
+    (defined(__ZEDBSD__) || (defined(__linux__) && !defined(__ANDROID__)))
+#define VM_MASM_ARCH	VM_MASM_ARCH_X86_64_SYSV
+#else
+#define VM_MASM_ARCH	VM_MASM_ARCH_NONE
+#endif
+#endif
+
+/*
+ * The tag of the engine's int32 values, which the entry keeps in the TAG
+ * register (the engine checks that it is its VM_VALUE_INT32_TAG).
+ */
+#define VM_MASM_TAG_VALUE	UINT64_C(0xFFFE000000000000)
+
+/* The most arguments a C call takes, and the native frame's scratch slots of 8 bytes. */
+#define VM_MASM_ARGS_MAX	4U
+#define VM_MASM_SCRATCH_SLOTS	2U
+
+/* A label that is not one (vm_masm_label_new failed). */
+#define VM_MASM_NO_LABEL	UINT32_MAX
+
+/*
+ * The virtual registers the compilers name.
+ *
+ * RUN, REGS, CONSTS and TAG are set by the entry and survive a C call; they
+ * never hold a cell.  The temporaries and RET are lost at a C call.  RET may
+ * be another name of a temporary, so a call's result is read before any
+ * temporary is written.
+ */
+enum vm_masm_reg {
+	VM_MASM_RUN,		/* struct interpreter * */
+	VM_MASM_REGS,		/* the frame's registers */
+	VM_MASM_CONSTS,		/* the unit's constant table */
+	VM_MASM_TAG,		/* VM_MASM_TAG_VALUE */
+	VM_MASM_T0,
+	VM_MASM_T1,
+	VM_MASM_T2,
+	VM_MASM_T3,
+	VM_MASM_T4,
+	VM_MASM_T5,
+	VM_MASM_RET,		/* a C call's result */
+	VM_MASM_REG_COUNT
+};
+
+/* The kinds of a C call's argument: a register's value, a constant, or the address of a scratch slot. */
+enum vm_masm_arg_kind {
+	VM_MASM_ARG_REG,
+	VM_MASM_ARG_IMM,
+	VM_MASM_ARG_SCRATCH
+};
+
+/*
+ * The double registers (lost at a C call).  The operations on them come with
+ * the number templates.
+ */
+enum vm_masm_freg {
+	VM_MASM_F0,
+	VM_MASM_F1,
+	VM_MASM_F2,
+	VM_MASM_F3,
+	VM_MASM_FREG_COUNT
+};
+
+/* The integer conditions of a comparison of a with b: S signed, U unsigned. */
+enum vm_masm_cond {
+	VM_MASM_EQ,
+	VM_MASM_NE,
+	VM_MASM_LTS,
+	VM_MASM_LES,
+	VM_MASM_GTS,
+	VM_MASM_GES,
+	VM_MASM_LTU,
+	VM_MASM_LEU,
+	VM_MASM_GTU,
+	VM_MASM_GEU,
+	VM_MASM_COND_COUNT
+};
+
+/* A place in the code that branches name before or after it is bound. */
+typedef uint32_t vm_masm_label;
+
+/*
+ * One argument of a C call.
+ *
+ * A register passes a 64-bit value (a pointer or an engine value).  A C
+ * integer of 32 bits is passed as a constant, sign-extended to 64 bits.
+ */
+struct vm_masm_arg {
+	enum vm_masm_arg_kind kind;
+	enum vm_masm_reg reg;	/* VM_MASM_ARG_REG */
+	int64_t value;		/* VM_MASM_ARG_IMM: the constant; VM_MASM_ARG_SCRATCH: the slot */
+};
+
+/*
+ * A place in the code that waits for a label's offset: the machine's kind of
+ * patch says what is written there.
+ */
+struct vm_masm_fixup {
+	uint32_t at;		/* the offset of the instruction's field to patch */
+	uint32_t label;
+	uint32_t kind;
+};
+
+/*
+ * One piece of machine code being written, with its labels and the places
+ * that wait for them.  It owns its buffers until vm_masm_release.
+ */
+struct vm_masm {
+	unsigned char *bytes;
+	size_t size;
+	size_t capacity;
+	size_t size_max;	/* growing past it is E2BIG */
+	int error;		/* 0, ENOMEM, E2BIG (too much code, a branch out of reach), EINVAL (a misuse) */
+	uint32_t *labels;	/* each label's offset, UINT32_MAX until bound */
+	uint32_t label_count;
+	uint32_t label_capacity;
+	struct vm_masm_fixup *fixups;
+	uint32_t fixup_count;
+	uint32_t fixup_capacity;
+	uint32_t saved;		/* the machine's bits of the callee-saved registers the entry pushes */
+};
+
+/* The assembler's management (masm.c). */
+void vm_masm_init(struct vm_masm *m, size_t size_max);
+void vm_masm_release(struct vm_masm *m);
+vm_masm_label vm_masm_label_new(struct vm_masm *m);
+void vm_masm_bind(struct vm_masm *m, vm_masm_label label);
+size_t vm_masm_offset(const struct vm_masm *m);
+int vm_masm_finish(struct vm_masm *m);
+int vm_masm_supported(void);
+void vm_masm_emit_bytes(struct vm_masm *m, const void *bytes, size_t count);
+
+/* What the machines' files use from masm.c: writing, failing and waiting for a label. */
+void vm_masm_put8(struct vm_masm *m, uint32_t byte);
+void vm_masm_put32(struct vm_masm *m, uint32_t word);
+void vm_masm_put64(struct vm_masm *m, uint64_t word);
+void vm_masm_fail(struct vm_masm *m, int error);
+void vm_masm_wait(struct vm_masm *m, vm_masm_label label, uint32_t at, uint32_t kind);
+void vm_masm_patch32(struct vm_masm *m, uint32_t at, uint32_t word);
+
+/* What masm.c uses from the machine's file: resolving one place that waited for a label. */
+int vm_masm_arch_patch(struct vm_masm *m, const struct vm_masm_fixup *fixup, uint32_t target);
+
+/* The sizes (the machine's file). */
+size_t vm_masm_code_max(void);
+uint32_t vm_masm_island_reach(void);
+
+/* The entry and the exit of a unit's code. */
+void vm_masm_prologue(struct vm_masm *m);
+void vm_masm_epilogue(struct vm_masm *m, vm_masm_label exit);
+
+/* Moves of 64 bits. */
+void vm_masm_mov(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg src);
+void vm_masm_mov_imm(struct vm_masm *m, enum vm_masm_reg dst, int64_t value);
+void vm_masm_mov_imm32(struct vm_masm *m, enum vm_masm_reg dst, int32_t value);
+
+/*
+ * Memory at base plus disp (and plus index shifted, for the _index forms).
+ * An index's shift is 0 to 3; any other is EINVAL.
+ */
+void vm_masm_load64(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
+void vm_masm_load32u(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
+void vm_masm_load32s(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
+void vm_masm_load8u(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
+void vm_masm_store64(struct vm_masm *m, enum vm_masm_reg src, enum vm_masm_reg base, int32_t disp);
+void vm_masm_store32(struct vm_masm *m, enum vm_masm_reg src, enum vm_masm_reg base, int32_t disp);
+void vm_masm_store8(struct vm_masm *m, enum vm_masm_reg src, enum vm_masm_reg base, int32_t disp);
+void vm_masm_store32_imm(struct vm_masm *m, enum vm_masm_reg base, int32_t disp, int32_t value);
+void vm_masm_store8_imm(struct vm_masm *m, enum vm_masm_reg base, int32_t disp, uint8_t value);
+void vm_masm_load64_index(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, enum vm_masm_reg index, unsigned shift, int32_t disp);
+void vm_masm_store64_index(struct vm_masm *m, enum vm_masm_reg src, enum vm_masm_reg base, enum vm_masm_reg index, unsigned shift, int32_t disp);
+
+/* The native frame's scratch slots, whose addresses the machine's file knows. */
+void vm_masm_load_scratch(struct vm_masm *m, enum vm_masm_reg dst, uint32_t slot);
+void vm_masm_store_scratch(struct vm_masm *m, enum vm_masm_reg src, uint32_t slot);
+
+/*
+ * Integer operations of 64 bits (an immediate is sign-extended).  A constant
+ * shift's count is 0 to 63; any other is EINVAL.
+ */
+void vm_masm_add(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_sub(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_and(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_or(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_xor(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_addi(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, int32_t value);
+void vm_masm_andi(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, int32_t value);
+void vm_masm_ori(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, int32_t value);
+void vm_masm_xori(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, int32_t value);
+void vm_masm_shli(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, unsigned count);
+void vm_masm_shri(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, unsigned count);
+void vm_masm_sari(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, unsigned count);
+
+/*
+ * Integer operations of 32 bits: they read the low 32 bits of their inputs
+ * only, and leave the high 32 bits of the result 0 (but sext32).  A shift's
+ * count is a register whose low 5 bits count.
+ */
+void vm_masm_add32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_sub32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_and32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_or32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_xor32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
+void vm_masm_shl32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_shr32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_sar32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg count);
+void vm_masm_not32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a);
+void vm_masm_zext32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a);
+void vm_masm_sext32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a);
+
+/* Signed 32-bit operations that branch to label on an overflow (dst is then undefined). */
+void vm_masm_add32_ovf(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b, vm_masm_label label);
+void vm_masm_sub32_ovf(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b, vm_masm_label label);
+void vm_masm_add32i_ovf(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, int32_t value, vm_masm_label label);
+
+/*
+ * The remainder of T0 by T1 into T0, losing T2.  The caller makes sure that
+ * T0 is not negative and T1 is positive.
+ */
+void vm_masm_srem32(struct vm_masm *m);
+
+/* Branches (the 32-bit forms compare the low 32 bits; an immediate is sign-extended). */
+void vm_masm_branch(struct vm_masm *m, enum vm_masm_cond cond, enum vm_masm_reg a, enum vm_masm_reg b, vm_masm_label label);
+void vm_masm_branch32(struct vm_masm *m, enum vm_masm_cond cond, enum vm_masm_reg a, enum vm_masm_reg b, vm_masm_label label);
+void vm_masm_branch_imm(struct vm_masm *m, enum vm_masm_cond cond, enum vm_masm_reg a, int32_t value, vm_masm_label label);
+void vm_masm_branch32_imm(struct vm_masm *m, enum vm_masm_cond cond, enum vm_masm_reg a, int32_t value, vm_masm_label label);
+void vm_masm_jump(struct vm_masm *m, vm_masm_label label);
+
+/*
+ * Calls the function whose address is the constant table's entry index (0 to
+ * INT32_MAX / 8; any other is EINVAL) with args[0..count), count at most
+ * VM_MASM_ARGS_MAX: the registers' values are moved into the ABI's argument
+ * registers as one parallel move, then the constants and the scratch slots'
+ * addresses are written.  The result is in RET (a C int in its low 32 bits);
+ * every temporary, RET and double register is lost.
+ */
+void vm_masm_call(struct vm_masm *m, uint32_t index, uint32_t count, const struct vm_masm_arg *args);
+
+/*
+ * Runs the code of every operation above on this machine and compares it with
+ * C: 0, the number of the group that failed, or ENOTSUP where the code is not
+ * this machine's.  It is masm-check.c's, which needs the engine's code region:
+ * a program of the macro assembler alone does not have it.
+ */
+int vm_masm_check(int64_t *detail);
+
+#endif

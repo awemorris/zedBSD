@@ -499,6 +499,9 @@ struct page {
 	unsigned long base_marks_epoch;
 	int base_marks_valid;
 	double now;
+
+	/* What the clock read when a view made the page: the time its load had taken by then, which a settle's budget begins after. */
+	double made_now;
 	/* The page's time page_layout_run last brought the running transitions and animations to. */
 	double motions_now;
 	/* The time of the last frame's update of the animations (page_animation_tick): the clock the transitions and animations run by. */
@@ -625,6 +628,10 @@ struct page {
 	struct wb_vector *session_areas;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
+	/* How many times an element with content-visibility auto was judged otherwise, the count the layout was made with, and how many such elements the layout has. */
+	uint32_t auto_generation;
+	uint32_t laid_out_auto;
+	size_t auto_count;
 	/* The images that came that any box may show (not only the boxes of the <img> elements watched for them, which are marked), and the count the layout was made with. */
 	uint32_t images_whole_generation;
 	uint32_t laid_out_images_whole;
@@ -699,6 +706,8 @@ struct page {
 	unsigned remote_loads;
 	/* The document came with Cache-Control: no-store (the view keeps no copy of it for Back and Forward). */
 	int no_store;
+	/* How the document being loaded at once was reached, for its navigation entry (NULL: "navigate"). */
+	const char *navigation_type;
 	/* The page is being closed for good (page_close): its synchronous requests fail at once. */
 	int closing;
 	/* The document's page is showing: set by its pageshow, cleared by its pagehide (HTML's page showing). */
@@ -839,6 +848,8 @@ struct page {
 	int frame_seen_any;
 	double frame_seen[4];
 	int scroll_requested;
+	/* How far page_auto_hold moved the scroll with the content since the view last took it (device pixels). */
+	double scroll_held;
 	/* The URL's fragment was scrolled to after the parse, and where that put the scroll: the window's load scrolls to it
 	 * again (what loaded since may have moved it), unless the scroll moved in between. */
 	int fragment_pending;
@@ -1350,6 +1361,25 @@ void page_observers_note(struct page *page, struct bind_window *from, int what);
 void page_frames_note(void *context, struct bind_window *window, int what);
 /* Tells whether an animation frame of a window below the page's waits for a present. */
 int page_frames_waiting(struct page *page);
+/* The element whose place in the viewport stays as content-visibility auto shows content above it (NULL: none), and its top in the layout it was found in. */
+struct page_anchor {
+	const struct dom_node *node;
+	layout_unit top;
+};
+/* Finds the element that is to stay where it is in the viewport while the page is laid out again as judged. */
+void page_auto_anchor(struct page *page, struct page_anchor *anchor);
+/* Moves the page's scroll by as much as the layout made since moved that element; its scroll event is due. */
+void page_auto_hold(struct page *page, const struct page_anchor *anchor);
+/* Judges which elements with content-visibility auto are near the viewport (only the ones not judged yet when new_only); returns 1 when the page is to be laid out again. */
+int page_auto_judge(struct page *page, int new_only);
+/* Keeps the sizes the elements with content-visibility auto have with their content laid out. */
+void page_auto_remember(struct page *page);
+/* Tells whether a node without a box is in the content that content-visibility auto skips, and is drawn when that is shown. */
+int page_auto_shown(struct page *page, const struct dom_node *node);
+/* Has the content a node is in shown where content-visibility auto skips it. */
+void page_auto_reveal(void *context, struct dom_node *node);
+/* Tells the window how much waits to come near the viewport, so that a scroll asks for a rendering update. */
+void page_publish_waiting(struct page *page);
 /* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
 int page_node_has_box(struct page *page, const struct dom_node *node);
 /* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; a css_motions_mark test). */
@@ -1644,6 +1674,7 @@ struct net_timing;
 struct net_request;
 void page_resource_timing(struct page *page, const char *initiator, const char *location, const char *final_url, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, int blocking);
 void page_resource_timing_request(struct page *page, const char *initiator, const char *location, struct net_request *request, int blocking);
+void page_navigation_timing(struct bind_window *window, const char *location, int status, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing, const char *type);
 void page_resource_timing_sync(struct page *page, const char *initiator, const char *location, const char *final_url, int status, const char *headers, size_t headers_length, const char *mime, size_t mime_length, size_t body_length, int64_t begun_us, int blocking);
 int page_origin_text(const struct page *page, struct wb_buffer *origin);
 int page_cors_allows(const struct page *page, const char *headers, size_t length, int credentials);

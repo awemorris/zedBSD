@@ -51,6 +51,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <drivers/kapi/device-io.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
@@ -137,6 +138,7 @@ static void mapping_drop(struct ghci_device *device, struct ghci_mapping *mappin
 static void vm_retire(struct ghci_device *device, struct ghci_vm *vm);
 static void vm_fault(struct ghci_device *device, struct ghci_vm *vm);
 static int place_map(struct ghci_device *device, struct ghci_vm *vm, const struct ghci_mapping *mapping, const struct ghci_tables *tables);
+static int place_encoded(struct ghci_device *device, const uint32_t *packet, uint32_t dwords);
 static void current_ticket(struct ghci_device *device, struct ghci_ticket *ticket);
 
 /*
@@ -198,7 +200,8 @@ ghci_vm_fini(
  *
  * Returns 0 with the session, EBUSY when all fifteen numbers are in use,
  * ENOMEM when there is no memory for its record or its initial page
- * table, or EIO when the device is lost.
+ * table, EINVAL when the encoder refused the open, or EIO when the device
+ * is lost.
  */
 int
 ghci_vm_open(
@@ -210,6 +213,7 @@ ghci_vm_open(
 	struct ghci_vm *vm;
 	enum ghci_gate gate;
 	uint32_t packet[GHCI_DW_SESSION_OPEN];
+	uint32_t written;
 	uint32_t slot;
 	uint32_t start;
 	unsigned long irq;
@@ -299,10 +303,10 @@ ghci_vm_open(
 		 * per-session initial table of the bring-up).
 		 */
 		start = device->ring.wptr;
-		(void)ghci_cmd_session_open(packet, slot, 0U,
+		written = ghci_cmd_session_open(packet, slot, 0U,
 		    vm->root != NULL ? vm->root->address : 0U,
 		    vm->root != NULL ? vm->root->bytes : 0U);
-		error = ghci_cp_place(device, packet, GHCI_DW_SESSION_OPEN);
+		error = place_encoded(device, packet, written);
 		if (error == 0)
 			error = ghci_cp_place_fence(device, NULL, start, &ticket);
 		ghci_cp_doorbell(device);
@@ -361,6 +365,7 @@ ghci_vm_close(
 	struct ghci_ticket ticket;
 	enum ghci_gate gate;
 	uint32_t packet[GHCI_DW_SESSION_CLOSE];
+	uint32_t written;
 	uint32_t start;
 	unsigned long irq;
 	int lost;
@@ -432,16 +437,33 @@ ghci_vm_close(
 		 * session's context).
 		 */
 		start = device->ring.wptr;
-		(void)ghci_cmd_session_close(packet, vm->session);
-		error = ghci_cp_place(device, packet, GHCI_DW_SESSION_CLOSE);
+		written = ghci_cmd_session_close(packet, vm->session);
+		error = place_encoded(device, packet, written);
 		if (error == 0)
 			error = ghci_cp_place_fence(device, NULL, start, &ticket);
 		ghci_cp_doorbell(device);
 
 		/* A recovery began: what was placed is lost to the reset, and the close starts again. */
-		if (error != 0) {
+		if (error == EAGAIN) {
 			ghci_cp_leave(device);
 			continue;
+		}
+
+		/*
+		 * Any other failure would come back every time.  The GPU still has
+		 * the session, so the record is kept as an isolated session's is,
+		 * with its number, chunks and mappings, until a reset retires it.
+		 */
+		if (error != 0) {
+			kern_logf("ghci: %s: CMD_SESSION_CLOSE of session %u not placed (%d); held until a reset\n",
+			    device->name,
+			    (unsigned)vm->session,
+			    error);
+			vm->state = GHCI_VM_ISOLATED;
+			vm->closed = 1;
+			vm->owner = NULL;
+			ghci_cp_leave(device);
+			break;
 		}
 
 		/* The session closes with that fence; its live mappings go with it. */
@@ -483,8 +505,9 @@ ghci_vm_close(
  *
  * Returns 0 with the mapping, which holds the allocation (on a flat GPU
  * at its address: the bus address of host memory, or MEM_VRAM_BASE plus
- * the offset of local memory); ENOMEM when no addresses or no memory for the record
- * or the tables are left; or EIO when the session or the device is lost.
+ * the offset of local memory); EINVAL for flags or a map the driver cannot place;
+ * ENOMEM when no addresses or no memory for the record or the tables are left;
+ * or EIO when the session or the device is lost.
  */
 int
 ghci_vm_map(
@@ -848,9 +871,7 @@ unmap_post(
 	record_clear(mapping->record);
 	start = device->ring.wptr;
 	written = ghci_cmd_vm_unmap(packet, mapping->vm->session, mapping->va, mapping->bytes, mapping->record->bus, (uint32_t)mapping->record->bytes);
-	error = EINVAL;
-	if (written != 0U)
-		error = ghci_cp_place(device, packet, written);
+	error = place_encoded(device, packet, written);
 	if (error == 0)
 		error = ghci_cp_place_fence(device, NULL, start, &ticket);
 	ghci_cp_doorbell(device);
@@ -1255,8 +1276,9 @@ ghci_vm_after_reset(
  * mappings, and a fence that confirms the opens.  The maps offer no
  * memory for intermediate tables; ghci_vm_replay_tables() reads their
  * records and gives what they ask.  The caller holds the device's lock
- * and cp_lock, with the recovery's placement set.  Returns 0, or EAGAIN
- * when a new fault or the deadline ended a wait for room.
+ * and cp_lock, with the recovery's placement set.  Returns 0, EAGAIN
+ * when a new fault or the deadline ended a wait for room, or EINVAL when
+ * an encoder refused a packet.
  *
  * Values referenced: lumiere-gpu 78d1b6b7 ghci.md (section 5, the
  * recovery after CTRL.RESET: the fault log ring set up again, the MMU
@@ -1271,6 +1293,7 @@ ghci_vm_replay(
 	struct ghci_ticket ticket;
 	struct ghci_vm *vm;
 	uint32_t packet[GHCI_DW_FAULT_LOG_SETUP];
+	uint32_t written;
 	uint32_t slot;
 	uint32_t start;
 	int error;
@@ -1283,13 +1306,13 @@ ghci_vm_replay(
 	start = device->ring.wptr;
 	error = 0;
 	if (has_walker(device)) {
-		(void)ghci_cmd_mmu_enable(packet, device->vm0.root->address, device->vm0.root->bytes);
-		error = ghci_cp_place(device, packet, GHCI_DW_MMU_ENABLE);
+		written = ghci_cmd_mmu_enable(packet, device->vm0.root->address, device->vm0.root->bytes);
+		error = place_encoded(device, packet, written);
 	}
 	if (error == 0) {
 		kern_memset(device->fault_ring->view, 0, device->fault_ring->bytes);
-		(void)ghci_cmd_fault_log_setup(packet, device->fault_ring->bus, GHCI_FAULT_RING_ENTRIES);
-		error = ghci_cp_place(device, packet, GHCI_DW_FAULT_LOG_SETUP);
+		written = ghci_cmd_fault_log_setup(packet, device->fault_ring->bus, GHCI_FAULT_RING_ENTRIES);
+		error = place_encoded(device, packet, written);
 		ghci_cp_fault_log_reset(device);
 	}
 
@@ -1301,10 +1324,10 @@ ghci_vm_replay(
 
 		/* The session opens again with its initial table (0 for PROT; session 0 is always open). */
 		if (slot != 0U) {
-			(void)ghci_cmd_session_open(packet, vm->session, 0U,
+			written = ghci_cmd_session_open(packet, vm->session, 0U,
 			    vm->root != NULL ? vm->root->address : 0U,
 			    vm->root != NULL ? vm->root->bytes : 0U);
-			error = ghci_cp_place(device, packet, GHCI_DW_SESSION_OPEN);
+			error = place_encoded(device, packet, written);
 		}
 
 		/* Its live mappings, each with its record to read (PROT session 0 bypasses PROT_TABLE). */
@@ -1347,8 +1370,9 @@ ghci_vm_replay(
  * with a fence, until none asks.  The caller holds the device's lock and
  * cp_lock, with the recovery's placement set.  Returns 0; EAGAIN when a
  * new fault or the deadline ended a wait; ETIMEDOUT when a fence did not
- * come; ENOMEM when the memory asked for cannot be had; or EIO when a
- * record says what a replay cannot answer.
+ * come; ENOMEM when the memory asked for cannot be had; EINVAL when the
+ * encoder refused a map; or EIO when a record says what a replay cannot
+ * answer.
  */
 int
 ghci_vm_replay_tables(
@@ -1434,6 +1458,55 @@ ghci_vm_replay_tables(
 }
 
 /*
+ * Allocates PROT_TABLE, once, and arms it empty while the processor is
+ * IDLE: before its first run and again after each reset.  A GPU without
+ * the table, or with an MMU, needs none.
+ *
+ * Values referenced: lumiere-gpu f7e0e755 ghci.md (section 4.4,
+ * PROT_TABLE_BYTES, the bytes the table needs; section 11.6, the table
+ * zeroed in memory before PROT_TABLE_HI and then PROT_TABLE_LO with
+ * ENABLE).
+ *
+ * Returns 0, ENOMEM, or ENOTSUP for a GPU that reports the protection but
+ * a table of 0 bytes: without a table nothing would keep one session out
+ * of another's memory.
+ */
+int
+ghci_vm_arm_prot(
+	struct ghci_device *device)
+{
+	uint32_t prot_bytes;
+	int protects;
+	int error;
+
+	/* Only a GPU whose protection is the table. */
+	protects = has_prot(device);
+	if (!protects)
+		return 0;
+
+	/* The table's memory, taken at the first arming and kept. */
+	if (device->prot_table == NULL) {
+		prot_bytes = ghci_read(device, GHCI_REG_PROT_TABLE_BYTES);
+		if (prot_bytes == 0U) {
+			kern_logf("ghci: %s: a protection table of 0 bytes; not driven\n", device->name);
+			return ENOTSUP;
+		}
+		error = ghci_memory_alloc(device, prot_bytes, 0U, &device->prot_table);
+		if (error != 0)
+			return ENOMEM;
+	}
+
+	/* The empty table reaches memory before the processor is told to use it. */
+	kern_memset(device->prot_table->view, 0, device->prot_table->bytes);
+	kern_io_write_barrier();
+	ghci_write(device, GHCI_REG_PROT_TABLE_HI, (uint32_t)(device->prot_table->bus >> 32));
+	ghci_write(device, GHCI_REG_PROT_TABLE_LO, (uint32_t)device->prot_table->bus | GHCI_PROT_TABLE_ENABLE);
+
+	/* Succeeded: the table is armed, with nothing owned. */
+	return 0;
+}
+
+/*
  * Starts the MMU, once the ring runs and before any session or mapping:
  * asks the processor for the sizes of its page-table memory
  * (CMD_VM_QUERY_PT_MEM), gives session 0's initial table with
@@ -1449,36 +1522,6 @@ ghci_vm_replay_tables(
  * Returns 0, ENOMEM, ETIMEDOUT when a fence did not come, or EIO for
  * sizes the driver cannot use.
  */
-/*
- * Allocates and arms PROT_TABLE while the CP is IDLE (before ghci_cp_run).
- */
-int
-ghci_vm_arm_prot(
-	struct ghci_device *device)
-{
-	uint32_t prot_bytes;
-	int error;
-
-	if (!has_prot(device))
-		return 0;
-
-	if (device->prot_table == NULL) {
-		prot_bytes = ghci_read(device, GHCI_REG_PROT_TABLE_BYTES);
-		if (prot_bytes != 0U) {
-			error = ghci_memory_alloc(device, prot_bytes, 0U, &device->prot_table);
-			if (error != 0)
-				return ENOMEM;
-		}
-	}
-
-	if (device->prot_table != NULL) {
-		kern_memset(device->prot_table->view, 0, device->prot_table->bytes);
-		ghci_write(device, GHCI_REG_PROT_TABLE_HI, (uint32_t)(device->prot_table->bus >> 32));
-		ghci_write(device, GHCI_REG_PROT_TABLE_LO, (uint32_t)device->prot_table->bus | GHCI_PROT_TABLE_ENABLE);
-	}
-	return 0;
-}
-
 int
 ghci_vm_mmu_start(
 	struct ghci_device *device)
@@ -1486,6 +1529,7 @@ ghci_vm_mmu_start(
 	struct ghci_allocation *info;
 	struct ghci_ticket ticket;
 	uint32_t packet[GHCI_DW_FAULT_LOG_SETUP];
+	uint32_t written;
 	uint32_t size;
 	uint32_t start;
 	int asked;
@@ -1503,8 +1547,8 @@ ghci_vm_mmu_start(
 
 		mutex_lock(&device->cp_lock);
 		start = device->ring.wptr;
-		(void)ghci_cmd_fault_log_setup(packet, device->fault_ring->bus, GHCI_FAULT_RING_ENTRIES);
-		error = ghci_cp_place(device, packet, GHCI_DW_FAULT_LOG_SETUP);
+		written = ghci_cmd_fault_log_setup(packet, device->fault_ring->bus, GHCI_FAULT_RING_ENTRIES);
+		error = place_encoded(device, packet, written);
 		if (error == 0)
 			error = ghci_cp_place_fence(device, NULL, start, &ticket);
 		if (error == 0)
@@ -1524,8 +1568,8 @@ ghci_vm_mmu_start(
 	mutex_lock(&device->cp_lock);
 
 	start = device->ring.wptr;
-	(void)ghci_cmd_vm_query_pt_mem(packet, info->bus, GHCI_PT_INFO_BYTES);
-	error = ghci_cp_place(device, packet, GHCI_DW_VM_QUERY_PT_MEM);
+	written = ghci_cmd_vm_query_pt_mem(packet, info->bus, GHCI_PT_INFO_BYTES);
+	error = place_encoded(device, packet, written);
 	asked = error == 0;
 	if (error == 0)
 		error = ghci_cp_place_fence(device, NULL, start, &ticket);
@@ -1586,11 +1630,11 @@ ghci_vm_mmu_start(
 	mutex_lock(&device->cp_lock);
 
 	start = device->ring.wptr;
-	(void)ghci_cmd_mmu_enable(packet, device->vm0.root->address, device->vm0.root->bytes);
-	error = ghci_cp_place(device, packet, GHCI_DW_MMU_ENABLE);
+	written = ghci_cmd_mmu_enable(packet, device->vm0.root->address, device->vm0.root->bytes);
+	error = place_encoded(device, packet, written);
 	if (error == 0) {
-		(void)ghci_cmd_fault_log_setup(packet, device->fault_ring->bus, GHCI_FAULT_RING_ENTRIES);
-		error = ghci_cp_place(device, packet, GHCI_DW_FAULT_LOG_SETUP);
+		written = ghci_cmd_fault_log_setup(packet, device->fault_ring->bus, GHCI_FAULT_RING_ENTRIES);
+		error = place_encoded(device, packet, written);
 	}
 	if (error == 0)
 		error = ghci_cp_place_fence(device, NULL, start, &ticket);
@@ -2011,7 +2055,8 @@ vm_fault(
  * Places the CMD_VM_MAP of a mapping, offering tables for its
  * intermediate page tables (none when NULL), with its record in the
  * mapping's record page.  The caller holds cp_lock.  Returns as
- * ghci_cp_place() does.
+ * place_encoded() does: EINVAL, with nothing placed, for a map the
+ * encoder refuses.
  */
 static int
 place_map(
@@ -2022,6 +2067,8 @@ place_map(
 {
 	struct ghci_map_args args;
 	uint32_t packet[GHCI_DW_VM_MAP];
+	uint32_t written;
+	int error;
 
 	/* The session, the access, the GPU address, the bus address, the tables and the record. */
 	args.session = vm->session;
@@ -2036,10 +2083,44 @@ place_map(
 		args.pt_bytes = tables->bytes;
 	}
 	args.comp = mapping->record->bus;
-	(void)ghci_cmd_vm_map(packet, &args);
+	written = ghci_cmd_vm_map(packet, &args);
 
-	/* Succeeded: placed, or the placement's error. */
-	return ghci_cp_place(device, packet, GHCI_DW_VM_MAP);
+	/* A map refused by the encoder or by the ring is the caller's to end. */
+	error = place_encoded(device, packet, written);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the map is in the ring. */
+	return 0;
+}
+
+/*
+ * Places a packet an encoder wrote, of the dwords the encoder answered: 0
+ * says that it refused the arguments and wrote nothing, and what the
+ * buffer holds must not reach the ring.  The caller holds cp_lock.
+ * Returns as ghci_cp_place() does, EINVAL for a refused packet.
+ */
+static int
+place_encoded(
+	struct ghci_device *device,
+	const uint32_t *packet,
+	uint32_t dwords)
+{
+	int error;
+
+	/* A refused packet is not placed. */
+	if (dwords == 0U) {
+		kern_logf("ghci: %s: a packet the encoder refused is not placed\n", device->name);
+		return EINVAL;
+	}
+
+	/* The packet, without the doorbell. */
+	error = ghci_cp_place(device, packet, dwords);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the packet is in the ring. */
+	return 0;
 }
 
 /*

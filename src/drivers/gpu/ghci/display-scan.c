@@ -72,6 +72,7 @@
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/text-display.h>
@@ -262,6 +263,7 @@ static void records_watch(struct ghci_device *device);
 static void topology_move(struct ghci_device *device);
 static unsigned idle_mode(const struct ghci_display *display);
 static void idle_serve(struct ghci_device *device);
+static int idle_format_choose(struct ghci_display *display, uint32_t formats);
 static int idle_frame_take(struct ghci_device *device);
 static void scan_give_back(struct ghci_device *device, struct ghci_allocation *memory, int unsure);
 static uint32_t load16(const uint8_t *bytes, uint32_t offset);
@@ -320,6 +322,7 @@ ghci_display_start(
 {
 	struct ghci_display *display;
 	unsigned long irq;
+	uint32_t formats;
 	uint32_t count;
 	int has_display;
 	int unsure;
@@ -390,14 +393,19 @@ ghci_display_start(
 		return 0;
 	}
 
+	/* The format of the idle frame, one the display scans. */
+	formats = ghci_scan_formats(device);
+	error = idle_format_choose(display, formats);
+
 	/* A boot display that kept running is in a mode of the table or the boot slot; a dark one has none. */
 	if (!display->boot_scanning) {
 		display->mode = ghci_scan_default_mode(display);
-		display->format = GHCI_FORMAT_B8G8R8A8_UNORM;
+		display->format = display->idle_format;
 	}
 
 	/* The idle frame, without which the display only lights for a lease. */
-	error = idle_frame_take(device);
+	if (error == 0)
+		error = idle_frame_take(device);
 	if (error != 0)
 		kern_logf("ghci: %s: no idle frame for the display (%d)\n", device->name, error);
 
@@ -918,6 +926,33 @@ ghci_scan_ring_usable(
 
 	/* A device starting, lost or stopped. */
 	return 0;
+}
+
+/*
+ * Reports the packed formats the display scans: BGRA8 and RGBA8 where
+ * their words of the capability block's format table say FMT_SCANOUT.
+ *
+ * Values referenced: lumiere-gpu 875e54b3 ghci.md (section 3.2.5, the
+ * format word's [22] FMT_SCANOUT; section 7.3, CMD_FLIP's scanout_format
+ * needs it).
+ */
+uint32_t
+ghci_scan_formats(
+	const struct ghci_device *device)
+{
+	const struct ghci_caps *caps;
+	uint32_t formats;
+
+	/* BGRA8 and RGBA8, as the format table names them. */
+	caps = &device->caps;
+	formats = 0U;
+	if (GHCI_FORMAT_B8G8R8A8_UNORM < caps->format_count && (caps->formats[GHCI_FORMAT_B8G8R8A8_UNORM] & GHCI_FMT_SCANOUT) != 0U)
+		formats |= GPU_DISPLAY_FORMAT_BGRA8888;
+	if (GHCI_FORMAT_R8G8B8A8_UNORM < caps->format_count && (caps->formats[GHCI_FORMAT_R8G8B8A8_UNORM] & GHCI_FMT_SCANOUT) != 0U)
+		formats |= GPU_DISPLAY_FORMAT_RGBA8888;
+
+	/* Succeeded: the formats. */
+	return formats;
 }
 
 /*
@@ -3208,7 +3243,7 @@ events_take(
 	int *changed)
 {
 	struct ghci_display *display;
-	const uint8_t *record;
+	volatile const uint32_t *record;
 	uint64_t slot;
 	uint64_t seq;
 	uint32_t type;
@@ -3223,12 +3258,15 @@ events_take(
 	/* Each record written, in order, at most a ring of them. */
 	for (count = 0; count < (int)EVENTS_CAPACITY; count++) {
 		slot = (display->events_next - display->events_first) % EVENTS_CAPACITY;
-		record = page_view(device, EVENTS_OFFSET + GHCI_DISP_EVENT_RECORD_BYTES * (uint32_t)slot);
+		record = (volatile const uint32_t *)(const void *)page_view(device, EVENTS_OFFSET + GHCI_DISP_EVENT_RECORD_BYTES * (uint32_t)slot);
 		seq = page_read64(device, EVENTS_OFFSET + GHCI_DISP_EVENT_RECORD_BYTES * (uint32_t)slot);
 		if (seq == 0U || seq < display->events_next)
 			break;
 		if (limit != 0U && seq >= limit)
 			break;
+
+		/* The rest of the record is read after its sequence, on a processor that reorders loads. */
+		kern_io_read_barrier();
 
 		/* The ring went round: the events between are lost. */
 		if (seq > display->events_next) {
@@ -3237,8 +3275,8 @@ events_take(
 		}
 
 		/* The event. */
-		type = load32(record, GHCI_DISP_EVENT_TYPE);
-		payload = load32(record, GHCI_DISP_EVENT_PAYLOAD);
+		type = record[GHCI_DISP_EVENT_TYPE / 4U];
+		payload = record[GHCI_DISP_EVENT_PAYLOAD / 4U];
 		event_handle(device, type, payload, changed);
 		display->events_next++;
 	}
@@ -3931,12 +3969,12 @@ idle_serve(
 	if (!usable)
 		return;
 
-	/* The idle frame in its mode, rows on the line, blue first; the driver's frame is not held. */
+	/* The idle frame in its mode, rows on the line, in the format chosen at the start; the driver's frame is not held. */
 	mode = idle_mode(display);
 	image_clear(&image);
 	image.base = display->idle_frame->bus;
 	image.stride = ghci_scan_stride(display->modes[mode].width);
-	image.format = GHCI_FORMAT_B8G8R8A8_UNORM;
+	image.format = display->idle_format;
 	image.mode = mode;
 
 	/* Lit once for this connection; a lighting a recovery refused is tried at the next round. */
@@ -3944,6 +3982,39 @@ idle_serve(
 	if (error != 0)
 		return;
 	display->idle_generation = display->generation;
+}
+
+/*
+ * Chooses the format the idle frame is scanned out in: BGRA8, or RGBA8 on
+ * a display that scans only that (a black frame is the same bytes in
+ * both).  A flip in a format the display does not scan would fault the
+ * driver's own session.  Returns 0, or ENOTSUP with the format 0 when the
+ * display scans neither.
+ *
+ * Values referenced: lumiere-gpu f7e0e755 ghci.md (section 13.2,
+ * CMD_FLIP's scanout_format is a format with FMT_SCANOUT, INVALID_OP
+ * otherwise).
+ */
+static int
+idle_format_choose(
+	struct ghci_display *display,
+	uint32_t formats)
+{
+	/* Blue first, as the boot console and the clients have it. */
+	display->idle_format = 0U;
+	if ((formats & GPU_DISPLAY_FORMAT_BGRA8888) != 0U) {
+		display->idle_format = GHCI_FORMAT_B8G8R8A8_UNORM;
+		return 0;
+	}
+
+	/* Red first. */
+	if ((formats & GPU_DISPLAY_FORMAT_RGBA8888) != 0U) {
+		display->idle_format = GHCI_FORMAT_R8G8B8A8_UNORM;
+		return 0;
+	}
+
+	/* The display scans neither. */
+	return ENOTSUP;
 }
 
 /*

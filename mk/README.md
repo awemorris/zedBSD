@@ -59,7 +59,7 @@ make PLATFORM=rpi5 BUILD=build/try1 vmunix
 | `PLATFORM` | The name is the `<platform>` part of `mk/platform-<platform>/`. The root `config.mk` sets a default (`x86_64`), and `PLATFORM=` on the command line takes precedence. If it is empty, make prints a list and stops (the list does not include every platform: `macppc32`, `macppc64` and `mac68k` are not in it). |
 | `ARCHITECTURE`, `BOARD`, `VARIANT` | Defaults in the root `config.mk`. The top-level `Makefile` does not include the platform's `defaults.mk`; the architecture and the board it prints, and the `cross-env` triple of `mk/cross-env.mk`, come from the `override ARCHITECTURE` and `override BOARD` lines of `mk/platform-$(PLATFORM)/defaults.mk`, falling back to `ARCHITECTURE` and `BOARD` of the config file or the command line. Inside the platform make, the `override` lines in `defaults.mk` take precedence for `ARCHITECTURE` and `BOARD`. |
 | `BUILD` | `build/$(PLATFORM)`, or `build/$(PLATFORM)-zcc` when `USERLAND_TOOLCHAIN=zcc`. It can be changed with `BUILD=` on the command line, and is passed to the platform make as an absolute path. |
-| `USERLAND_TOOLCHAIN` | `llvm` (the default) or `zcc`; any other value stops make with an error. It chooses the commands that build the userland programs (Section 5.3). It is passed to the platform make only when it is not `llvm`. |
+| `USERLAND_TOOLCHAIN` | `llvm` (the default) or `zcc`; any other value stops make with an error. It chooses the commands that build libc, the sysroot and the userland programs (Section 5.3). It is passed to the platform make only when it is not `llvm`. |
 | `VERSION`, `KERNEL_LTO`, `HOST_CC`, `HOST_CXX`, `PYTHON` | Defaults are set in the top-level `Makefile` and passed on unchanged to the platform make. `KERNEL_LTO` is one of `full`, `thin` or `none` (checked by `llvm.mk`). |
 
 The top-level `Makefile` also builds `ZEDBSD_BUILD_ID` (the short git commit and the date). Before the `vmunix` stage it
@@ -76,7 +76,7 @@ command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make
 |---|---|---|
 | `all`, `world` | `disk` | (same as `disk`) |
 | `help` | none | (printed by the top-level `Makefile`; lists only some targets: `world`, `toolchain`, `vmunix`, `userland` and `disk`) |
-| `toolchain` | none | `toolchain-platform` |
+| `toolchain` | none | `toolchain-platform` (LLVM, or zcc when `USERLAND_TOOLCHAIN=zcc`) |
 | `toolchain-cached` | none | `toolchain-cached-platform` (fetch a prebuilt toolchain) |
 | `toolchain-zcc` | none | `toolchain-platform-zcc` (build zedBSD's own cc and binary tools for the host; x86_64, vf2, rpi4 and rpi5) |
 | `firmware` | `toolchain` | `firmware-platform` |
@@ -246,7 +246,7 @@ include mk/platform-x86_64/defaults.mk       # platform defaults (:=)
 include $(ZEDBSD_CONFIGMK)                   # the user's configuration
 
 include mk/toolchain-llvm/llvm.mk            # compiler definitions
-toolchain-platform: toolchain-llvm
+toolchain-platform: toolchain-llvm           # toolchain-zcc when USERLAND_TOOLCHAIN is zcc
 toolchain-cached-platform: toolchain-llvm-cached
 
 include mk/toolchain-zcc/zcc.mk              # zedBSD's own cc and tools (x86_64, vf2, rpi4 and rpi5)
@@ -254,6 +254,7 @@ toolchain-platform-zcc: toolchain-zcc
 
 include mk/platform-x86_64/libc.mk           # stage files
 include mk/platform-x86_64/sysroot.mk
+include mk/toolchain-zcc/sysroot.mk          # libc and the sysroot with zcc (x86_64, vf2, rpi4 and rpi5)
 include mk/platform-x86_64/vmunix.mk
 include mk/platform-x86_64/firmware.mk
 include mk/platform-x86_64/bootloader.mk
@@ -379,11 +380,14 @@ installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/
 | File | Contents |
 |---|---|
 | `zcc.mk` | `toolchain-zcc` (build the tools above) and the switch of the userland's commands: with `USERLAND_TOOLCHAIN=zcc`, `USERLAND_CC`, `USERLAND_AS`, `USERLAND_LD`, `USERLAND_AR`, `USERLAND_RANLIB`, `USERLAND_NM`, `USERLAND_READELF`, `USERLAND_STRIP`, `USERLAND_OBJCOPY` and `USERLAND_OBJDUMP` name these tools |
+| `sysroot.mk` | With `USERLAND_TOOLCHAIN=zcc`, gives the libc and sysroot targets of the platform the commands of zcc (target-specific `CC`, `LD`, `AR`, `NM` and `READELF`) and links the program that checks the sysroot without a linker script, which the linker of zcc does not read. It is read after the platform's `libc.mk` and `sysroot.mk` |
 | `Makefile` | A stand-alone entry point (`make -C mk/toolchain-zcc`, which builds `toolchain-zcc`) |
 
-`USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build the userland programs in
-`userland.mk`; only the programs change, and the libc, the sysroot and the kernel are still built with LLVM. With `zcc`
-the top-level `Makefile` builds into `build/<platform>-zcc` and `userland` depends on `toolchain-zcc`. Only
+`USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build libc, the sysroot and the
+userland programs; the kernel is always built with LLVM. With `zcc`
+the top-level `Makefile` builds into `build/<platform>-zcc`, and `toolchain`, on which libc, the sysroot and the userland
+depend, builds zcc and does not ask for LLVM. A build that also makes the kernel (`vmunix`, `disk`) needs LLVM made
+first, with `make toolchain-cached` or with `make toolchain` without `USERLAND_TOOLCHAIN=zcc`. Only
 `platform-x86_64`, `platform-vf2`, `platform-rpi4` and `platform-rpi5` define `toolchain-platform-zcc` for now; on the other platforms
 `make toolchain-zcc` stops with "No rule to make target". The make files that read `zcc.mk` are
 `mk/platform-x86_64/Makefile`, `mk/platform-vf2/Makefile`, `mk/platform-rpi4/Makefile`,
@@ -391,7 +395,7 @@ the top-level `Makefile` builds into `build/<platform>-zcc` and `userland` depen
 defines `toolchain-platform-zcc` must also read `zcc.mk` itself before `programs.mk`: without it
 `USERLAND_CC` and the other commands stay LLVM's and the userland is built with clang without a word.
 
-`cc`, `cpp`, `as` and `ld` are built by `build-host-tools.sh`, which chooses its own host compiler (`gcc`, else `cc`); `HOST_CC` is used for `ar`, `nm` and `strip` only. The packages' stamps do not depend on the zcc binaries, so after rebuilding zcc, build with a new `BUILD=` to make the packages again.
+`cc`, `cpp`, `as` and `ld` are built by `build-host-tools.sh`, which chooses its own host compiler (`gcc`, else `cc`); `HOST_CC` is used for `ar`, `nm` and `strip` only. The packages' stamps do not depend on the zcc binaries, and neither do the libc objects, so after rebuilding zcc, or in a build directory whose libc LLVM made, build with a new `BUILD=` to make them again.
 
 ### 5.4 `mk/tools/`
 

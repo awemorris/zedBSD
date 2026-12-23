@@ -2203,6 +2203,7 @@ int css_whole_split(const struct vm_string *shorthand, const struct vm_string *v
 int css_whole_set(struct css_whole *whole, const struct vm_string *longhand, const struct vm_string *value, int *known, int *changed);
 int css_whole_join(const struct css_whole *whole, struct wb_units *out, int *known);
 int css_whole_position(const struct css_whole *whole, struct wb_units *out, const char **name);
+int css_whole_size(const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_part(const struct vm_string *shorthand, const struct vm_string *value, const struct vm_string *longhand, struct wb_units *out, int *found);
 int css_anchor_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_visibility_serialize(int bits, struct wb_units *out);
@@ -2214,6 +2215,14 @@ int css_decoration_shorthand_serialize(const uint16_t *units, size_t length, str
 /* The engine (cascade.c). */
 int css_engine_create(struct css_engine **engine, struct vm_heap *heap);
 void css_engine_set_visited_lookup(struct css_engine *engine, int (*lookup)(void *, struct dom_element *), void *context);
+/*
+ * Sets who judges what dom_control_validity cannot (:valid and :invalid):
+ * check is given in *flags the DOM_VALIDITY_* bits left unknown and writes
+ * the ones of them that the control has.
+ */
+void css_engine_set_control_check(struct css_engine *engine, int (*check)(void *, struct dom_element *, unsigned *), void *context);
+/* Tells how a control stands to the :valid and :invalid of the engine's sheets: 0 neither (or no selector asks), 1 valid, 2 invalid, -1 not known. */
+int css_engine_control_validity(struct css_engine *engine, struct dom_element *element);
 void css_engine_destroy(struct css_engine *engine);
 int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_t length);
 int css_engine_orders_content(const struct css_engine *engine);
@@ -2514,6 +2523,7 @@ enum css_stop {
 	CSS_STOP_RECORD,	/* more node marks than a record holds */
 	CSS_STOP_SUPPRESSED,	/* animations were suppressed on the thread (css_animation_off) */
 	CSS_STOP_READONLY,	/* a table the lane may only read while lanes share the engine lacked an entry (css_engine_prepare_element) */
+	CSS_STOP_FORM,		/* whether a control is valid only the page can tell (a pattern or a URL), and it keeps what it computed with the control */
 	CSS_STOPS
 };
 

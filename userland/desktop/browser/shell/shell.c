@@ -167,6 +167,7 @@ struct shell_state {
 	int cpu_waiting;
 	struct shell_touch touch;
 	int touch_due;
+	double touch_held;	/* the view's browser_view_scroll_held the fingers' scroll was last moved for */
 	unsigned long page_number;
 	struct shell_keys keys;
 	struct shell_prompt prompt;
@@ -2525,6 +2526,7 @@ shell_touch_round(
 	double largest_y;
 	double scroll;
 	double overscroll;
+	double held;
 	uint32_t modifiers;
 	unsigned actions;
 	unsigned count;
@@ -2541,6 +2543,12 @@ shell_touch_round(
 	error = browser_view_scroll_range(state->view, &largest_x, &largest_y);
 	if (error != 0)
 		largest_y = 0.0;
+
+	/* What the page moved the scroll with its content since the last round, which the fingers' scroll goes on from. */
+	held = browser_view_scroll_held(state->view);
+	if (held != state->touch_held)
+		shell_touch_held(&state->touch, state->page_number, (held - state->touch_held) * shell_view_scale(state->window.scale));
+	state->touch_held = held;
 	shell_touch_layout(&state->touch, state->page_number, browser_view_scroll_y(state->view), largest_y,
 	    (double)state->height, browser_view_scroll_pending(state->view));
 
