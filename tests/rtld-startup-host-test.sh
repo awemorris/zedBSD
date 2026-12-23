@@ -271,6 +271,14 @@ asker() {
 asker | library 1
 { :; } | library 2 "$D/lib1.so" "$D/libc.so"
 
+# 4 names t twice among what it needs: it is linked with a stand-in libT.so
+# whose name is then made libt.so.
+mkdir -p "$WORK/gone"
+"$LD" -shared -soname libT.so -o "$WORK/gone/libT.so" "$WORK/libs.o" || exit 1
+{ :; } | library 4 "$D/libt.so" "$WORK/gone/libT.so" "$D/libu.so"
+LC_ALL=C sed 's/libT\.so/libt.so/' "$D/lib4.so" >"$WORK/lib4.twice" || exit 1
+cat "$WORK/lib4.twice" >"$D/lib4.so"
+
 # A library whose dependency is not there when it is opened.
 mkdir -p "$WORK/gone"
 "$LD" -shared -soname libz.so -o "$WORK/gone/libz.so" "$WORK/libs.o" || exit 1
@@ -341,6 +349,7 @@ run "thread-local, opened" empty - "open open 1" hgwWGH "o$D/libg.so" "o$D/libw.
 
 # A name looked up in an object that was opened: the object, the libraries it
 # names, then the ones those name, whatever was opened before.
+run "a library that names another twice" empty - "open 4tus 61 none closed " stu44TUS "o$D/lib4.so" list f0 g0 c0 list
 run "looked up, two libraries define foo" empty - "open 61" surtqQTRUS "o$D/libq.so" f0
 run "looked up, the later definition was opened first" empty - "open open 60 61" surtqQTRUS "o$D/libu.so" "o$D/libq.so" f0 f1
 run "looked up, a library two steps away" empty - "open 1 1" vyxXYV "o$D/libx.so" f0 f0
