@@ -205,6 +205,9 @@ enum computed_property {
 	COMPUTED_TEXT_OVERFLOW,
 	COMPUTED_WORD_BREAK,
 	COMPUTED_OVERFLOW_WRAP,
+	COMPUTED_RUBY_POSITION,
+	COMPUTED_RUBY_ALIGN,
+	COMPUTED_RUBY_OVERHANG,
 	COMPUTED_COLOR_SCHEME,
 	COMPUTED_TOUCH_ACTION,
 	COMPUTED_FILL,
@@ -715,6 +718,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
 	{ "overflow-wrap", COMPUTED_OVERFLOW_WRAP },
+	{ "ruby-position", COMPUTED_RUBY_POSITION },
+	{ "ruby-align", COMPUTED_RUBY_ALIGN },
+	{ "ruby-overhang", COMPUTED_RUBY_OVERHANG },
 	{ "cursor", COMPUTED_CURSOR },
 	{ "pointer-events", COMPUTED_POINTER_EVENTS },
 	{ "image-rendering", COMPUTED_IMAGE_RENDERING },
@@ -960,6 +966,11 @@ static const char *const computed_text_transforms[] = { "none", "capitalize", "u
 static const char *const computed_text_overflows[] = { "clip", "ellipsis" };
 static const char *const computed_word_breaks[] = { "normal", "break-all", "keep-all", "break-word", "auto-phrase" };
 static const char *const computed_overflow_wraps[] = { "normal", "break-word", "anywhere" };
+
+/* The names of ruby-position, ruby-align and ruby-overhang, by their enums in css.h. */
+static const char *const computed_ruby_positions[] = { "over", "under" };
+static const char *const computed_ruby_aligns[] = { "space-around", "start", "center", "space-between" };
+static const char *const computed_ruby_overhangs[] = { "auto", "none", "spaces" };
 
 /* The text decoration keyword names follow their computed enums. */
 static const char *const computed_decoration_styles[] = { "solid", "double", "dotted", "dashed", "wavy" };
@@ -4329,7 +4340,13 @@ computed_write_keyword(
 	/* Chooses by the property. */
 	switch (property) {
 	case COMPUTED_DISPLAY:
-		if (style->display_root && style->display == CSS_DISPLAY_BLOCK)
+		if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_BLOCK)
+			error = computed_ascii("block ruby", out);
+		else if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_INLINE)
+			error = computed_ascii("ruby", out);
+		else if (style->ruby == CSS_RUBY_TEXT && (style->display == CSS_DISPLAY_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK))
+			error = computed_ascii("ruby-text", out);
+		else if (style->display_root && style->display == CSS_DISPLAY_BLOCK)
 			error = computed_ascii("flow-root", out);
 		else if (style->display_root && style->display == CSS_DISPLAY_LIST_ITEM)
 			error = computed_ascii("flow-root list-item", out);
@@ -4805,6 +4822,15 @@ computed_write_keyword(
 		break;
 	case COMPUTED_OVERFLOW_WRAP:
 		error = computed_name(computed_overflow_wraps, 3, style->overflow_wrap, out);
+		break;
+	case COMPUTED_RUBY_POSITION:
+		error = computed_name(computed_ruby_positions, 2, style->ruby_position, out);
+		break;
+	case COMPUTED_RUBY_ALIGN:
+		error = computed_name(computed_ruby_aligns, 4, style->ruby_align, out);
+		break;
+	case COMPUTED_RUBY_OVERHANG:
+		error = computed_name(computed_ruby_overhangs, 3, style->ruby_overhang, out);
 		break;
 	case COMPUTED_TEXT_DECORATION:
 		error = computed_decoration(style, out);

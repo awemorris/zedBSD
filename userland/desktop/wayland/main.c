@@ -2233,6 +2233,9 @@ kwl_perf_report(
 	struct kwl_perf *perf;
 	uint64_t cycles;
 	uint64_t main_parts;
+	uint64_t overlay_return_max;
+	uint32_t overlay_waiting_max;
+	unsigned second;
 	double main_other;
 	double per_ms;
 
@@ -2339,17 +2342,41 @@ kwl_perf_report(
 	/* The drawings' walks and replays. */
 	perf_walk_report(perf, per_ms);
 
-	/* The overlay plane's passes and commits, when a video was offered to it in the window. */
-	if (perf->overlay_offers != 0U || perf->overlay_replaced != 0U) {
-		printf("KWL PERF overlay pass_ms=%.1f pass_max_us=%.0f commits=%u commit_ms=%.1f commit_max_us=%.0f not_ready=%u replaced=%u import_max_us=%.0f\n",
+	/*
+	 * The overlay plane's passes and commits and its buffers' way back, when
+	 * a video was offered to it, replaced or returned in the window.
+	 */
+	overlay_return_max = 0U;
+	overlay_waiting_max = 0U;
+	for (second = 0U; second < KWL_PERF_SECONDS; second++) {
+		if (perf->overlay_return_max_cycles[second] > overlay_return_max)
+			overlay_return_max = perf->overlay_return_max_cycles[second];
+		if (perf->overlay_waiting_max[second] > overlay_waiting_max)
+			overlay_waiting_max = perf->overlay_waiting_max[second];
+	}
+
+	if (perf->overlay_offers != 0U || perf->overlay_held != 0U || perf->overlay_replaced != 0U || overlay_return_max != 0U || overlay_waiting_max != 0U) {
+		printf("KWL PERF overlay pass_ms=%.1f pass_max_us=%.0f commits=%u commit_ms=%.1f commit_max_us=%.0f not_ready=%u not_ready_ms=%.1f held=%u replaced=%u import_max_us=%.0f",
 		    (double)perf->overlay_pass_cycles / per_ms,
 		    (double)perf->overlay_pass_max_cycles * 1000.0 / per_ms,
 		    perf->overlay_commits,
 		    (double)perf->overlay_commit_cycles / per_ms,
 		    (double)perf->overlay_commit_max_cycles * 1000.0 / per_ms,
 		    perf->overlay_not_ready,
+		    (double)perf->overlay_not_ready_cycles / per_ms,
+		    perf->overlay_held,
 		    perf->overlay_replaced,
 		    (double)perf->overlay_import_max_cycles * 1000.0 / per_ms);
+
+		/* The buffers' way back, whole and by each second of the window. */
+		printf(" return_max_ms=%.1f waiting_max=%u", (double)overlay_return_max / per_ms, overlay_waiting_max);
+		printf(" return_ms_by_s=%.1f", (double)perf->overlay_return_max_cycles[0] / per_ms);
+		for (second = 1U; second < KWL_PERF_SECONDS; second++)
+			printf(",%.1f", (double)perf->overlay_return_max_cycles[second] / per_ms);
+		printf(" waiting_by_s=%u", perf->overlay_waiting_max[0]);
+		for (second = 1U; second < KWL_PERF_SECONDS; second++)
+			printf(",%u", perf->overlay_waiting_max[second]);
+		printf("\n");
 	}
 
 	/* wl_shm's copies: how many, and the CPU time of one. */

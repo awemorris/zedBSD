@@ -176,13 +176,15 @@ logical_grid_orthogonal(
 /*
  * Lays out a box in its own writing mode's coordinates (layout_block's
  * job) and leaves its box in the coordinates of the system its parent is
- * laid out in.
+ * laid out in.  room is what floats beside the box leave of the containing
+ * width, for a box whose inline axis is its parent's.
  */
 int
 layout_logical(
 	struct layout_tree *tree,
 	struct layout_box *box,
-	layout_unit containing_width)
+	layout_unit containing_width,
+	layout_unit room)
 {
 	layout_unit saved_containing_height;
 	layout_unit available;
@@ -221,6 +223,7 @@ layout_logical(
 		} else {
 			available = tree->viewport_width;
 		}
+		room = available;
 	}
 
 	/* The parent's inline size is the box's block-axis containing size when they are orthogonal. */
@@ -246,7 +249,7 @@ layout_logical(
 	if (fit) {
 		error = layout_shrink_to_fit(tree, box, available);
 	} else {
-		error = layout_block(tree, box, available);
+		error = layout_block_beside(tree, box, available, room);
 	}
 	box->logical_root = 0;
 	tree->logical_mode = saved_mode;

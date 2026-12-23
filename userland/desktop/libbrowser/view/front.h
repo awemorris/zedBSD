@@ -58,6 +58,7 @@ struct view_scroll_answer {
 /* The most bytes of the focused field's value the published state keeps (browser_view_text_context). */
 #define VIEW_SNAPSHOT_TEXT_MAX	8192U
 
+struct page;
 struct view_front;
 struct view_stats;
 struct net_loader;
@@ -271,6 +272,9 @@ int view_idle_collect(struct browser_view *view, int wait_ms);
 size_t view_idle_sweep(struct browser_view *view, uint64_t budget_us);
 struct net_loader *view_loader(const struct browser_view *view);
 struct view_stats *view_stats_of(struct browser_view *view);
+struct page *view_page_shown(struct browser_view *view);
+int view_page_loading(const struct browser_view *view, uint32_t *serial);
+void view_front_watched(const struct browser_view *view, int64_t *still_ms, int64_t *play_ms);
 void view_close_page(struct browser_view *view);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);
 void view_fill_answers(const struct browser_view *view, struct view_snapshot *snapshot);

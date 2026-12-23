@@ -81,6 +81,7 @@ static int input_set_focus_in(struct page *page, struct dom_document *document, 
 static int input_set_focus_as(struct page *page, struct dom_document *document, struct dom_element *element, int visible, int quiet);
 static int input_shows_remote(const struct dom_element *element);
 static int input_window_focus_event(struct page *page, struct dom_document *document, const char *type);
+static int input_focus_dropped(struct page *page);
 static int input_paint_ring(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
 static void input_autofocus_inserted(void *context, struct dom_node *node);
@@ -1024,6 +1025,11 @@ page_window_focus(
 	if (page->window_focused == focused)
 		return 0;
 
+	/* The one that lost the focus with a frame hears of it while the view still has the focus. */
+	error = input_focus_dropped(page);
+	if (error != 0)
+		return error;
+
 	/* What an input method was composing goes into the value while the view still has the focus; a listener may move the focus in the page meanwhile. */
 	if (!focused) {
 		element = input_focused(page);
@@ -1126,6 +1132,66 @@ page_focus_frame_gone(
 }
 
 /*
+ * The person pressed in a frame of another agent that went before it said
+ * whether the press took the focus: nothing has the focus from now on, so that
+ * what is typed next is in no field the person left.  The iframe may be on its
+ * way out of the document, so the element that had the focus hears that it
+ * lost it later (input_focus_dropped).
+ */
+void
+page_focus_drop(
+	struct page *page)
+{
+	struct dom_element *element;
+
+	/* An iframe hears nothing: its frame does. */
+	element = input_focused(page);
+	if (element == NULL)
+		return;
+	if (!input_shows_remote(element))
+		page->focus_dropped = element;
+	page->space_armed = 0;
+	page_focus_frame_gone(page, element);
+}
+
+/*
+ * The element page_focus_drop took the focus from hears of it, before the
+ * focus moves again or with the rendering update: what an input method was
+ * composing in it goes into its value, then change for what the user typed,
+ * blur and focusout.  One no longer shown, or while the view has not its
+ * program's focus, hears nothing.
+ */
+static int
+input_focus_dropped(
+	struct page *page)
+{
+	struct dom_element *element;
+	int error;
+
+	/* Once. */
+	element = page->focus_dropped;
+	if (element == NULL)
+		return 0;
+	page->focus_dropped = NULL;
+	if (!page->window_focused || !input_shown_document(page, element->node.document, element)) {
+		page_compose_end(page, element);
+		return 0;
+	}
+
+	/* As when the focus leaves it for nothing. */
+	error = page_compose_commit(page, element);
+	if (error != 0)
+		return error;
+	error = page_edit_commit(page, element);
+	if (error != 0)
+		return error;
+	error = bind_fire_focus_event(page_input_window(page, &element->node), &element->node, "blur", 0, NULL);
+	if (error != 0)
+		return error;
+	return bind_fire_focus_event(page_input_window(page, &element->node), &element->node, "focusout", 1, NULL);
+}
+
+/*
  * Tells the page of a frame of another agent whether the frame has the focus
  * of the view's page (held), and whether the view has its program's then
  * (focused).  The window of the page's document that has the focus hears focus
@@ -1195,8 +1261,16 @@ page_focus_fixup(
 	int focusable;
 	int error;
 
-	/* Nothing focused stays so. */
+	/* The one that lost the focus with a frame hears of it, and may move the focus. */
 	*moved = 0;
+	if (page->focus_dropped != NULL) {
+		*moved = 1;
+		error = input_focus_dropped(page);
+		if (error != 0)
+			return error;
+	}
+
+	/* Nothing focused stays so. */
 	element = input_focused(page);
 	if (element == NULL)
 		return 0;
@@ -3002,6 +3076,15 @@ input_set_focus_as(
 	int hushed;
 	int blocked;
 	int error;
+
+	/* The one that lost the focus with a frame hears of it first, and may take the new one away. */
+	if (page->focus_dropped != NULL) {
+		error = input_focus_dropped(page);
+		if (error != 0)
+			return error;
+		if (!input_shown_document(page, document, element))
+			return 0;
+	}
 
 	/* The same element of the same document keeps the focus; only whether its ring shows may change. */
 	old = input_focused(page);

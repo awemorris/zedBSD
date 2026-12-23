@@ -133,6 +133,20 @@ struct wsi_display_overlay {
 #define DISPLAY_OVERLAY_STUCK_NS	250000000ULL
 
 /*
+ * Commits in a row that went past DISPLAY_OVERLAY_STUCK_NS before the video
+ * is refused: an output that adopts no record in time would show it a few
+ * times a second, so the caller composes it instead.
+ */
+#define DISPLAY_OVERLAY_STUCK_LIMIT	3U
+
+/*
+ * How long pictures swapped in a waiting state and states taken by primary
+ * commits are counted before one WSI OVERLAY line tells them, in
+ * nanoseconds.
+ */
+#define DISPLAY_OVERLAY_SWAPS_NS	5000000000ULL
+
+/*
  * One external overlay state (vkScheduleOverlayZEDBSD) that a primary
  * present takes: min_primary is the first primary ticket given after it
  * was scheduled, so it goes with the frame made for it.
@@ -157,6 +171,19 @@ struct wsi_display_direct_state {
 
 	/* The first primary ticket that takes the state. */
 	uint64_t min_primary;
+};
+
+/*
+ * One window's counts of the external overlay states, taken out of the plane
+ * to be logged once the lock is let go: the pictures a newer one swapped out
+ * of a waiting state, which never showed, the shown states primary commits
+ * put on the plane, and the window's length.  swapped is zero when there is
+ * nothing to tell.
+ */
+struct wsi_display_swaps {
+	uint32_t swapped;
+	uint32_t taken;
+	uint64_t ms;
 };
 
 /* One native plane retains its selected image until a checked replacement or release. */
@@ -257,11 +284,23 @@ struct wsi_display_plane {
 
 		/*
 		 * When the record recorded_sequence numbers was made
-		 * (display_overlay_now), and whether a commit that stopped
-		 * waiting for it has been told (display_overlay_mutex).
+		 * (display_overlay_now), whether a commit that stopped waiting
+		 * for it has been told, and the shown commits in a row that
+		 * went past the wait since a record was last found on the
+		 * screen (display_overlay_mutex).
 		 */
 		uint64_t recorded_ns;
 		VkBool32 stuck_told;
+		uint32_t stuck_count;
+
+		/*
+		 * The counts not logged yet (struct wsi_display_swaps) and when
+		 * the first of them was made, zero for none
+		 * (display_overlay_mutex).
+		 */
+		uint32_t swapped;
+		uint32_t taken;
+		uint64_t counted_ns;
 	} direct_overlay;
 };
 
@@ -392,6 +431,10 @@ static void display_direct_drop_until_locked(struct wsi_display_plane *plane, ui
 static VkBool32 display_direct_alone_locked(const struct wsi_display_plane *plane, const struct wsi_display_direct_state *state);
 static void display_direct_placed_locked(struct wsi_display_plane *plane, VkBool32 shown, VkBool32 below, const VkRect2D *destination);
 static void display_direct_log_refused(uint64_t ticket, int native_error, VkBool32 alone, const VkRect2D *source, const VkRect2D *destination);
+static VkBool32 display_direct_replace(struct wsi_display_plane *plane, struct wsi_display_image *image, VkBool32 below, const VkRect2D *source, const VkRect2D *destination);
+static void display_direct_count_locked(struct wsi_display_plane *plane, uint32_t swapped, uint32_t taken, VkBool32 last, struct wsi_display_swaps *report);
+static void display_direct_log_swaps(const struct wsi_display_swaps *report);
+static void display_primary_wait_previous(struct wsi_display_plane *plane, uint64_t ticket);
 static void display_direct_discard(struct wsi_display_plane *plane, uint64_t ticket);
 static VkResult display_present_primary_route(void *private_lease, void *private_image, VkPresentModeKHR mode, uint64_t *sequence, int wait_fd, uint64_t wait_generation, uint64_t ticket);
 static VkResult display_capabilities(struct vulkan_surface *surface, struct VkPhysicalDevice_T *physical, VkSurfaceCapabilitiesKHR *capabilities);
@@ -1376,6 +1419,7 @@ display_release_native(
 	struct gpu_resource_destroy destroy;
 	struct vulkan_allocator allocator;
 	struct wsi_display_overlay *overlay;
+	struct wsi_display_swaps report;
 	uint64_t sequence;
 	uint32_t index;
 	VkBool32 final_plane;
@@ -1514,7 +1558,11 @@ display_release_native(
 		}
 		(void)display_overlay_reap_locked(plane, VK_TRUE);
 
+		/* Swapped pictures not logged yet go with the plane. */
+		display_direct_count_locked(plane, 0U, 0U, VK_TRUE, &report);
+
 		pthread_mutex_unlock(&display_overlay_mutex);
+		display_direct_log_swaps(&report);
 
 		/* Removes the global identity before freeing its device-owned allocation. */
 		link = &display_planes;
@@ -2773,6 +2821,174 @@ display_direct_placed_locked(
 }
 
 /*
+ * Gives a newer picture to the newest scheduled state when it shows where
+ * this one would: the state goes with its primary with the new buffer, and
+ * the buffer it named goes back (its hold, once).  VK_FALSE, changing
+ * nothing, when no such state waits, a refusal or a lost overlay is still to
+ * be told, or the overlay's state is busy.  No display lock is held.
+ */
+static VkBool32
+display_direct_replace(
+	struct wsi_display_plane *plane,
+	struct wsi_display_image *image,
+	VkBool32 below,
+	const VkRect2D *source,
+	const VkRect2D *destination)
+{
+	struct wsi_display_direct_state *state;
+	struct wsi_display_direct_state *newest;
+	struct wsi_display_swaps report;
+	uint32_t index;
+	uint32_t swapped;
+	VkResult failed;
+	int busy;
+	int differs;
+
+	/* A primary commit holds the mutex while the output takes its states: a state it took is not changed. */
+	busy = pthread_mutex_trylock(&display_overlay_mutex);
+	if (busy != 0)
+		return VK_FALSE;
+
+	/* A refusal or a loss the caller has still to hear of goes with its own answer. */
+	failed = portable_atomic_load(&plane->direct_overlay.failed, PORTABLE_ACQUIRE);
+	if (failed != VK_SUCCESS || plane->direct_overlay.lost_seen != plane->connection->overlay_lost) {
+		pthread_mutex_unlock(&display_overlay_mutex);
+		return VK_FALSE;
+	}
+
+	/* The newest state, which the latest primary takes. */
+	newest = NULL;
+	for (index = 0U; index < DISPLAY_DIRECT_STATES; index++) {
+		state = &plane->direct_overlay.states[index];
+		if (state->used == VK_FALSE)
+			continue;
+		if (newest == NULL || state->min_primary > newest->min_primary)
+			newest = state;
+	}
+
+	/* Only a shown picture, at the same place: a hide, a lost buffer or another place waits for its frame. */
+	differs = 1;
+	if (newest != NULL &&
+	    newest->shown != VK_FALSE &&
+	    newest->dead == VK_FALSE &&
+	    newest->below == below) {
+		differs = memcmp(&newest->source, source, sizeof(*source));
+		if (differs == 0)
+			differs = memcmp(&newest->destination, destination, sizeof(*destination));
+	}
+	if (differs != 0) {
+		pthread_mutex_unlock(&display_overlay_mutex);
+		return VK_FALSE;
+	}
+
+	/* The new buffer is held before the old one is let go, so that the in-use question never sees either free. */
+	swapped = 0U;
+	portable_atomic_fetch_add(&image->holds, 1U, PORTABLE_RELEASE);
+	if (newest->image != NULL) {
+		portable_atomic_fetch_sub(&newest->image->holds, 1U, PORTABLE_RELEASE);
+
+		/* The old picture is never shown; the same buffer committed again is not a swap. */
+		if (newest->image != image)
+			swapped = 1U;
+	}
+	newest->image = image;
+	display_direct_count_locked(plane, swapped, 0U, VK_FALSE, &report);
+
+	pthread_mutex_unlock(&display_overlay_mutex);
+	display_direct_log_swaps(&report);
+
+	/* Succeeded: the frame the state waits for carries the new picture. */
+	return VK_TRUE;
+}
+
+/*
+ * Counts pictures swapped in waiting states and states taken by primary
+ * commits.  Once the window the first count opened is
+ * DISPLAY_OVERLAY_SWAPS_NS old, or for the last counts of the plane, the
+ * counts move into report and the window closes; otherwise report tells
+ * nothing.  The caller holds display_overlay_mutex.
+ */
+static void
+display_direct_count_locked(
+	struct wsi_display_plane *plane,
+	uint32_t swapped,
+	uint32_t taken,
+	VkBool32 last,
+	struct wsi_display_swaps *report)
+{
+	uint64_t now;
+	uint64_t elapsed;
+
+	memset(report, 0, sizeof(*report));
+	now = display_overlay_now();
+
+	/* The window opens with its first count. */
+	if (plane->direct_overlay.counted_ns == 0U) {
+		if (swapped == 0U && taken == 0U)
+			return;
+		plane->direct_overlay.counted_ns = now;
+	}
+	plane->direct_overlay.swapped += swapped;
+	plane->direct_overlay.taken += taken;
+
+	/* A young window goes on. */
+	elapsed = now - plane->direct_overlay.counted_ns;
+	if (last == VK_FALSE && elapsed < DISPLAY_OVERLAY_SWAPS_NS)
+		return;
+
+	/* The window closes; only one with a swapped picture is told. */
+	if (plane->direct_overlay.swapped != 0U) {
+		report->swapped = plane->direct_overlay.swapped;
+		report->taken = plane->direct_overlay.taken;
+		report->ms = elapsed / 1000000U;
+	}
+	plane->direct_overlay.swapped = 0U;
+	plane->direct_overlay.taken = 0U;
+	plane->direct_overlay.counted_ns = 0U;
+
+	/* Succeeded: the next count opens a new window. */
+	return;
+}
+
+/*
+ * Writes one line, whatever the overlay log's setting, for a window in which
+ * pictures were swapped: how many, the states primary commits took, and the
+ * window's length.  Nothing for a report that tells nothing.  No display
+ * lock is needed.
+ */
+static void
+display_direct_log_swaps(
+	const struct wsi_display_swaps *report)
+{
+	char line[128];
+	int length;
+
+	if (report->swapped == 0U)
+		return;
+
+	/* One line, written whole by one call. */
+	length = snprintf(
+		line,
+		sizeof(line),
+		"WSI OVERLAY swapped=%u taken=%u ms=%llu\n",
+		report->swapped,
+		report->taken,
+		(unsigned long long)report->ms);
+
+	/* A line that could not be formatted is not written; a long one is cut to the buffer. */
+	if (length <= 0)
+		return;
+	if ((size_t)length >= sizeof(line))
+		length = (int)sizeof(line) - 1;
+
+	/* A diagnostic line that cannot be written is not retried. */
+	(void)write(2, line, (size_t)length);
+
+	/* Succeeded: the line is written. */
+	return;
+}
+
+/*
  * Takes out, as refused, every scheduled state a failed primary present
  * would have taken.  The caller holds no display lock.
  */
@@ -3102,6 +3318,40 @@ display_present_primary_route(
 }
 
 /*
+ * Waits for the record before a primary commit that takes a scheduled
+ * external state, before that state is taken: a commit of the video alone
+ * that comes meanwhile gives it its newer picture (vkCommitOverlayZEDBSD),
+ * and the kernel would wait for the record anyway.  A record that does not
+ * come in DISPLAY_OVERLAY_STUCK_NS, or a failure, is left to the commit.
+ * The caller holds display_mutex.
+ */
+static void
+display_primary_wait_previous(
+	struct wsi_display_plane *plane,
+	uint64_t ticket)
+{
+	struct wsi_display_direct_state *state;
+	uint64_t sequence;
+	uint32_t index;
+
+	/* Only when a state waits for this ticket. */
+	pthread_mutex_lock(&display_overlay_mutex);
+
+	sequence = 0U;
+	for (index = 0U; index < DISPLAY_DIRECT_STATES; index++) {
+		state = &plane->direct_overlay.states[index];
+		if (state->used != VK_FALSE && state->min_primary <= ticket)
+			sequence = plane->recorded_sequence;
+	}
+
+	pthread_mutex_unlock(&display_overlay_mutex);
+
+	/* Succeeded: the record is on the screen, or the commit judges it. */
+	if (sequence != 0U)
+		(void)display_overlay_wait(plane, sequence, DISPLAY_OVERLAY_STUCK_NS);
+}
+
+/*
  * Commits a primary image together with the held overlay changes its ticket
  * takes, then waits for the adoption as a synchronized selection does.
  *
@@ -3138,6 +3388,7 @@ display_primary_commit(
 	struct wsi_display_image *previous;
 	struct wsi_display_image *next_active;
 	struct wsi_display_direct_state *direct;
+	struct wsi_display_swaps report;
 	const struct gpu_image_descriptor *descriptor;
 	VkRect2D whole;
 	uint64_t adopted;
@@ -3148,6 +3399,7 @@ display_primary_commit(
 	uint32_t index;
 	uint32_t at;
 	uint32_t direct_at;
+	uint32_t states_taken;
 	VkBool32 refused;
 	VkBool32 alone;
 	const char *why;
@@ -3177,6 +3429,9 @@ display_primary_commit(
 		pthread_mutex_unlock(&display_mutex);
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
+
+	/* The newest external picture is taken only once the record before is on the screen. */
+	display_primary_wait_previous(plane, ticket);
 
 	/* Primary images of adopted records are no longer scanned. */
 	adopted = display_plane_adopted(plane);
@@ -3343,11 +3598,14 @@ display_primary_commit(
 	}
 
 	/* The external state: its hold passes to the record, or goes back when overtaken. */
+	states_taken = 0U;
 	if (direct != NULL) {
 		next_active = direct->image;
 		if (request.planes[direct_at].result == GPU_DISPLAY_PLANE_APPLIED) {
 			display_direct_overlay_record_locked(plane, direct->shown, next_active, request.sequence);
 			display_direct_placed_locked(plane, direct->shown, direct->below, &direct->destination);
+			if (direct->shown != VK_FALSE)
+				states_taken = 1U;
 
 			/* A hidden plane leaves no refusal to report. */
 			if (direct->shown == VK_FALSE)
@@ -3364,8 +3622,10 @@ display_primary_commit(
 	}
 	(void)display_overlay_reap_locked(plane, VK_FALSE);
 	pthread_cond_broadcast(&display_overlay_condition);
+	display_direct_count_locked(plane, 0U, states_taken, VK_FALSE, &report);
 
 	pthread_mutex_unlock(&display_overlay_mutex);
+	display_direct_log_swaps(&report);
 
 	/*
 	 * A recorded primary advances the frame ordinal (a cursor present reads
@@ -5236,11 +5496,17 @@ vkScheduleOverlayZEDBSD(
  * Commits an external overlay frame while keeping the current primary
  * image, without waiting for the output to show it.
  *
+ * A shown picture at the same place (source, destination and side of the
+ * primary) as the newest scheduled state takes that state's place in it, and
+ * goes with its frame: VK_SUCCESS, with nothing asked of the output.
+ *
  * The caller's thread never waits for the output: VK_NOT_READY, changing
  * nothing, when the frame's acquire fence is not done yet, a present or a
- * commit is in flight, a scheduled state waits for its primary present, or
- * the last record is not on the screen yet (for DISPLAY_OVERLAY_STUCK_NS
- * after it was made at most).  Otherwise the kernel records
+ * commit is in flight, a scheduled state elsewhere (or a hide) waits for its
+ * primary present, or the last record is not on the screen yet (for
+ * DISPLAY_OVERLAY_STUCK_NS after it was made at most; after
+ * DISPLAY_OVERLAY_STUCK_LIMIT such waits in a row,
+ * VK_ERROR_OUT_OF_DATE_KHR).  Otherwise the kernel records
  * the state at once and shows it from the next refresh it can; the image it
  * replaced stays in use (vkOverlayBufferInUseZEDBSD) until the record is
  * adopted.  VK_ERROR_OUT_OF_DATE_KHR when the output cannot show the
@@ -5265,6 +5531,8 @@ vkCommitOverlayZEDBSD(
 	uint64_t waited_ns;
 	VkBool32 ready;
 	VkBool32 lost;
+	VkBool32 below;
+	VkBool32 replaced;
 	VkResult failed;
 	VkResult error;
 	int busy;
@@ -5301,6 +5569,16 @@ vkCommitOverlayZEDBSD(
 
 	/* A lost overlay the open has to tell is counted first. */
 	display_overlay_events_take(plane->connection);
+
+	/* A state still waiting for its frame at the same place takes this picture, whatever the frame's present is doing. */
+	if (pPresent->shown != VK_FALSE) {
+		below = VK_FALSE;
+		if (pPresent->belowPrimary != VK_FALSE)
+			below = VK_TRUE;
+		replaced = display_direct_replace(plane, image, below, &src, &dst);
+		if (replaced != VK_FALSE)
+			return VK_SUCCESS;
+	}
 
 	/*
 	 * A present waits for its frame under display_mutex and a primary commit
@@ -5360,8 +5638,23 @@ vkCommitOverlayZEDBSD(
 				plane->direct_overlay.stuck_told = VK_TRUE;
 				display_overlay_log_stuck(plane->recorded_sequence, plane->adopted, waited_ns);
 			}
+
+			/* A stall on and on refuses the video, and the count starts anew. */
+			if (pPresent->shown != VK_FALSE) {
+				plane->direct_overlay.stuck_count++;
+				if (plane->direct_overlay.stuck_count >= DISPLAY_OVERLAY_STUCK_LIMIT) {
+					plane->direct_overlay.stuck_count = 0U;
+					pthread_mutex_unlock(&display_overlay_mutex);
+					pthread_mutex_unlock(&display_mutex);
+					return VK_ERROR_OUT_OF_DATE_KHR;
+				}
+			}
 		}
 	}
+
+	/* A record found on the screen starts the count of stalls anew. */
+	if (plane->recorded_sequence <= plane->adopted)
+		plane->direct_overlay.stuck_count = 0U;
 
 	/* A refused earlier scheduled state is reported first. */
 	if (pPresent->shown != VK_FALSE) {

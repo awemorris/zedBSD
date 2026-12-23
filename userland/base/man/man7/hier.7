@@ -184,6 +184,9 @@ Sockets and marks of the running system, kept in memory:
 and
 .IR /run/user/ uid ,
 the runtime directory of each login session.
+Only the superuser may create files directly in
+.IR /run ;
+a program of another user keeps its own in the runtime directory of its session.
 .TP
 .I /tmp
 Temporary files, kept in memory and emptied at each start.

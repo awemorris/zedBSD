@@ -68,6 +68,46 @@ struct inline_piece {
 	int tab;
 	/* The state of the walk over grapheme clusters before the piece's first character, when that character continues a cluster begun before the piece (zeroed otherwise). */
 	struct text_cluster cluster;
+	/*
+	 * A ruby annotation's base is the pieces between a piece of edge LAYOUT_EDGE_RUBY_GAP, as wide as the room before the
+	 * base, and one of edge LAYOUT_EDGE_RUBY, as wide as the room after it: ruby is set for them and all between (the
+	 * room piece of a column left unannotated has it clear).  ruby_width is such a room before what the annotation
+	 * reaches over beside the base (ruby_over at most) is taken off, and ruby_wider, of the piece after the base, whether
+	 * the annotation is wider than a base that is not empty.
+	 */
+	int ruby;
+	layout_unit ruby_width;
+	layout_unit ruby_over;
+	int ruby_wider;
+};
+
+/*
+ * One annotation on a line: the fragments of the two pieces around its base,
+ * its box, the width of the two together and what of it is over the content
+ * on each side, how many annotations deep its base is, and the baseline of its
+ * text above the line's (negative under the line).
+ *
+ * The columns of a line are listed as their bases end, so those inside a base
+ * come before its own: parent is the column whose base holds it closest (0
+ * when none does, as that one is listed after it), and first is the first
+ * listed of its own and of those inside its base.
+ */
+struct inline_ruby_column {
+	size_t gap;
+	size_t slot;
+	size_t parent;
+	size_t first;
+	struct layout_box *text;
+	layout_unit span;
+	layout_unit over_start;
+	layout_unit over_end;
+	size_t level;
+	int empty;
+	layout_unit base_over;
+	layout_unit base_under;
+	layout_unit over;
+	layout_unit under;
+	layout_unit baseline;
 };
 
 /*
@@ -108,6 +148,10 @@ struct inline_unseen {
 	const struct inline_piece *hang;
 	size_t hang_count;
 };
+
+/* The lengths from which lines may break inside a ruby annotation's base: the base's, or the annotation's, in UTF-16 units. */
+#define INLINE_RUBY_BASE_LONG	5U
+#define INLINE_RUBY_TEXT_LONG	9U
 
 /* How a line meets a word that the lines cut (inline_finish_line). */
 #define INLINE_LINE_REST	1U	/* it starts with the rest of the word the line before it cut */
@@ -165,6 +209,8 @@ struct inline_cutter {
 	/* Whether the last strong character since the last forced break is an Arabic letter (bidi), so digits are Arabic numbers. */
 	int after_arabic;
 	struct text_font font;
+	/* How many ruby annotations' bases the content being cut is in: lines do not break there. */
+	int column;
 	int error;
 };
 
@@ -379,6 +425,27 @@ static layout_unit inline_tab_interval(const struct css_style *style, layout_uni
 static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
 static void inline_piece_extent(struct layout_tree *tree, const struct inline_piece *piece, layout_unit *above, layout_unit *below);
 static int inline_vertical_absolute_grid(const struct layout_box *box);
+static void inline_collect_ruby(struct inline_cutter *cutter, struct layout_box *ruby);
+static void inline_ruby_space(struct inline_cutter *cutter, struct layout_box *box);
+static size_t inline_ruby_open(struct inline_cutter *cutter, struct layout_box *ruby);
+static void inline_ruby_close(struct inline_cutter *cutter, struct layout_box *ruby, struct layout_box *text, size_t at);
+static void inline_ruby_slot(struct inline_cutter *cutter, struct layout_box *text, size_t at);
+static int inline_ruby_too_long(const struct inline_cutter *cutter, const struct layout_box *ruby, const struct layout_box *text, size_t at, layout_unit width);
+static void inline_ruby_unannotated(struct inline_cutter *cutter, struct layout_box *text, size_t at);
+static void inline_ruby_spread(struct inline_cutter *cutter, struct layout_box *ruby, size_t at, layout_unit width);
+static void inline_ruby_overhang(struct inline_piece *pieces, size_t count);
+static layout_unit inline_ruby_reach(const struct inline_piece *beside, const struct layout_box *ruby, const struct layout_box *text, layout_unit room);
+static void inline_ruby_widths(struct inline_piece *pieces, size_t start, size_t index, size_t count, int line_content, layout_unit line_width, layout_unit *x);
+static int inline_ruby_stack(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct layout_line *line, struct inline_ruby_column **columns, size_t *count, layout_unit *over, layout_unit *under);
+static int inline_ruby_columns(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct layout_line *line, struct inline_ruby_column **columns, size_t *count);
+static void inline_ruby_column(const struct inline_piece *pieces, const struct layout_line *line, size_t gap, size_t gap_piece, size_t slot, size_t slot_piece, struct inline_ruby_column *column);
+static int inline_ruby_levels(struct layout_tree *tree, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, layout_unit *over, layout_unit *under);
+static int inline_ruby_bases(struct layout_tree *tree, const struct layout_line *line, struct inline_ruby_column *columns, size_t count, size_t *levels);
+static int inline_ruby_level(struct layout_tree *tree, struct inline_ruby_column *columns, size_t count, size_t level, int side, layout_unit *over, layout_unit *under);
+static void inline_ruby_grow(struct inline_ruby_column *columns, size_t index, int side, layout_unit *over, layout_unit *under);
+static int inline_ruby_push(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *line, const struct layout_line *above, layout_unit cursor, layout_unit over, layout_unit *push);
+static int inline_ruby_room_under(const struct layout_tree *tree, const struct layout_box *box, const struct layout_line *above, layout_unit cursor, layout_unit *room);
+static void inline_ruby_place(const struct layout_line *line, const struct inline_ruby_column *columns, size_t count);
 static int inline_vertical_simple(const struct layout_box *box, int depth, int mode, int direction);
 static layout_unit inline_vertical_room(const struct layout_box *box);
 
@@ -460,6 +527,7 @@ layout_inline(
 		wb_vector_release(&cutter.floats);
 		return cutter.error;
 	}
+	inline_ruby_overhang(cutter.pieces.items, cutter.pieces.count);
 
 	/* Only lines that fit a definite physical inline room use this unwrapped mapping. */
 	if (vertical) {
@@ -819,6 +887,11 @@ inline_collect(
 
 	/* A line break ends the line. */
 	if (box->kind == LAYOUT_LINE_BREAK) {
+		/* But not in a ruby's base or annotation, which are of one line. */
+		if (cutter->column != 0 || cutter->block->ruby_text) {
+			inline_ruby_space(cutter, box);
+			return;
+		}
 		inline_flush_word(cutter);
 		cutter->box = box;
 		inline_add_piece(cutter, NULL, 0, 0, 0, 1);
@@ -850,14 +923,478 @@ inline_collect(
 			cutter->clones = 1;
 		inline_add_edge(cutter, box, 1);
 	}
-	for (child = box->first_child; child != NULL; child = child->next)
-		inline_collect(cutter, child);
+
+	/* A ruby's children make columns of bases and annotations; any other box's are cut in turn. */
+	if (box->kind == LAYOUT_INLINE && box->style->ruby == CSS_RUBY_CONTAINER) {
+		inline_collect_ruby(cutter, box);
+	} else {
+		for (child = box->first_child; child != NULL; child = child->next)
+			inline_collect(cutter, child);
+	}
 	if (box->kind == LAYOUT_INLINE) {
 		inline_add_edge(cutter, box, 2);
 
 		/* An inline box that added nothing still brings its strut to the line it is on. */
 		if (cutter->pieces.count + (cutter->word != NULL ? 1U : 0U) == mark && cutter->lone.count == lone_mark)
 			inline_add_lone(cutter, box, 0);
+	}
+}
+
+/*
+ * Cuts a ruby's children: each annotation, with the content before it since the annotation before (its base), makes
+ * a column that lines do not break inside; what is after the last annotation is cut as any inline content.
+ */
+static void
+inline_collect_ruby(
+	struct inline_cutter *cutter,
+	struct layout_box *ruby)
+{
+	struct layout_box *child;
+	struct layout_box *text;
+	size_t at;
+
+	/* The children, a base and its annotation at a time. */
+	child = ruby->first_child;
+	while (child != NULL && cutter->error == 0) {
+		/* The next annotation, if any. */
+		for (text = child; text != NULL && !text->ruby_text; text = text->next)
+			continue;
+
+		/* What has no annotation after it is content of the line as any. */
+		if (text == NULL) {
+			for (; child != NULL; child = child->next)
+				inline_collect(cutter, child);
+			return;
+		}
+
+		/* Its base (empty, when the annotation comes right after another), between the two rooms beside it. */
+		at = inline_ruby_open(cutter, ruby);
+		cutter->column++;
+		for (; child != text; child = child->next)
+			inline_collect(cutter, child);
+		cutter->column--;
+		if (cutter->error != 0)
+			return;
+
+		/* The annotation ends the column. */
+		inline_ruby_close(cutter, ruby, text, at);
+		child = text->next;
+	}
+}
+
+/* A forced break in a ruby's base or annotation, which are of one line, is a space there. */
+static void
+inline_ruby_space(
+	struct inline_cutter *cutter,
+	struct layout_box *box)
+{
+	layout_unit advance;
+
+	/* The word before ends; white space there takes the break in. */
+	inline_flush_word(cutter);
+	if (cutter->after_space)
+		return;
+
+	/* A space of the box's font. */
+	layout_font_of(cutter->tree, box->style, &cutter->font);
+	cutter->box = box;
+	advance = inline_advance(cutter, 0x20U);
+	inline_add_piece(cutter, inline_space, 1, advance, 1, 0);
+
+	/* What follows comes after a space. */
+	cutter->space_box = box;
+	cutter->open_edge = SIZE_MAX;
+	cutter->after_space = 1;
+	cutter->previous = 0x20U;
+	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
+}
+
+/* Starts a ruby annotation's base: the piece of the room before it, whose width the base's end gives.  Returns where it is. */
+static size_t
+inline_ruby_open(
+	struct inline_cutter *cutter,
+	struct layout_box *ruby)
+{
+	struct inline_piece *piece;
+
+	/* The word before is not of the base. */
+	inline_flush_word(cutter);
+
+	/* The room before the base, as wide as nothing until the base's end. */
+	cutter->box = ruby;
+	inline_add_piece(cutter, NULL, 0, 0, 0, 0);
+	if (cutter->error != 0)
+		return 0;
+	piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
+	piece->edge = LAYOUT_EDGE_RUBY_GAP;
+	piece->ruby = 1;
+	layout_font_of(cutter->tree, ruby->style, &piece->font);
+
+	/* It goes with the base: a break before the base is before it (or before the ruby's start edge). */
+	if (cutter->open_edge == SIZE_MAX)
+		cutter->open_edge = cutter->pieces.count - 1U;
+
+	/* Where the room is among the pieces. */
+	return cutter->pieces.count - 1U;
+}
+
+/*
+ * Ends a ruby annotation's base, of the pieces after at: the shorter of the base and the annotation gets the room the
+ * other leaves it by ruby-align, before it, between its characters and after it.
+ */
+static void
+inline_ruby_close(
+	struct inline_cutter *cutter,
+	struct layout_box *ruby,
+	struct layout_box *text,
+	size_t at)
+{
+	struct inline_piece *slot;
+	layout_unit width;
+	int too_long;
+	int error;
+
+	/* The annotation's own width. */
+	inline_flush_word(cutter);
+	error = layout_ruby_measure(cutter->tree, text, cutter->width, &width);
+	if (error != 0) {
+		cutter->error = error;
+		return;
+	}
+
+	/* The piece of the room after the base. */
+	inline_ruby_slot(cutter, text, at);
+	if (cutter->error != 0)
+		return;
+
+	/* A column too long for the lines is not kept as one. */
+	too_long = inline_ruby_too_long(cutter, ruby, text, at, width);
+	if (too_long) {
+		inline_ruby_unannotated(cutter, text, at);
+		return;
+	}
+
+	/* The base and the annotation share the room. */
+	inline_ruby_spread(cutter, ruby, at, width);
+	slot = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
+	layout_font_of(cutter->tree, text->style, &slot->font);
+
+	/* White space after the annotation collapses with a space the annotation ends with, not with the base's. */
+	cutter->after_space = layout_ruby_ends_space(text);
+}
+
+/*
+ * Adds the piece after a base, of the annotation's box.  An annotation without a base (nothing was added since the
+ * piece at) may break from what is before it as an inline block does.
+ */
+static void
+inline_ruby_slot(
+	struct inline_cutter *cutter,
+	struct layout_box *text,
+	size_t at)
+{
+	size_t open;
+	int wrap;
+
+	/* Whether nothing has taken the base's break opportunity yet. */
+	open = cutter->open_edge;
+
+	/* The room after the base, as wide as nothing until the base is measured. */
+	cutter->box = text;
+	inline_add_piece(cutter, NULL, 0, 0, 0, 0);
+	if (cutter->error != 0)
+		return;
+
+	/* An empty base: the line may break before the annotation as before an inline block. */
+	if (open != SIZE_MAX && cutter->pieces.count - 2U == at) {
+		wrap = inline_wrap_before(cutter, text, 0, 1, 0);
+		inline_mark_wrap(cutter, wrap);
+		cutter->previous_atomic = 1;
+		cutter->previous = 0;
+		cutter->after_space = 0;
+		memset(&cutter->cluster, 0, sizeof(cutter->cluster));
+	}
+}
+
+/*
+ * Tells whether a column is too long for the lines to keep whole: a base or an annotation wider than the block in a
+ * ruby whose lines wrap, outside of any other column, with a base or an annotation long enough that lines would
+ * break inside it.
+ */
+static int
+inline_ruby_too_long(
+	const struct inline_cutter *cutter,
+	const struct layout_box *ruby,
+	const struct layout_box *text,
+	size_t at,
+	layout_unit width)
+{
+	const struct inline_piece *pieces;
+	layout_unit base;
+	size_t units;
+	size_t length;
+	size_t count;
+	size_t index;
+	int wraps;
+
+	/* The base's width and length, without the piece after it. */
+	pieces = cutter->pieces.items;
+	count = cutter->pieces.count - 1U;
+	base = 0;
+	units = 0;
+	for (index = at + 1U; index < count; index++) {
+		base += pieces[index].width;
+		units += pieces[index].length;
+	}
+
+	/* What fits is not too long. */
+	if (base <= cutter->width && width <= cutter->width)
+		return 0;
+
+	/* A column inside another, or one whose lines do not wrap, is kept. */
+	wraps = inline_wraps(ruby);
+	if (!wraps || cutter->column != 0)
+		return 0;
+
+	/* Only a long base or annotation would be broken inside. */
+	length = layout_ruby_length(text);
+	if (units >= INLINE_RUBY_BASE_LONG)
+		return 1;
+	if (length >= INLINE_RUBY_TEXT_LONG)
+		return 1;
+
+	/* It is short: it is kept whole and overflows. */
+	return 0;
+}
+
+/*
+ * Leaves a column too long for the lines unannotated: its base is cut into lines as any text, and its annotation
+ * follows it as small text.  The room piece before the base stays, as an edge of no width that no column counts.
+ */
+static void
+inline_ruby_unannotated(
+	struct inline_cutter *cutter,
+	struct layout_box *text,
+	size_t at)
+{
+	struct inline_piece *piece;
+
+	/* The room before the base is no column's. */
+	piece = wb_vector_at(&cutter->pieces, at);
+	piece->ruby = 0;
+
+	/* The piece after the base is taken back, and the annotation is an inline block there. */
+	cutter->pieces.count--;
+	inline_add_atomic(cutter, text);
+}
+
+/*
+ * Gives a column its widths: the pieces of its base are one unit for the lines, the one narrower of the base and the
+ * annotation (width wide) takes the room the other leaves, and the pieces around the base take their share of it.
+ */
+static void
+inline_ruby_spread(
+	struct inline_cutter *cutter,
+	struct layout_box *ruby,
+	size_t at,
+	layout_unit width)
+{
+	struct inline_piece *pieces;
+	struct inline_piece *slot;
+	layout_unit base;
+	layout_unit room;
+	layout_unit share;
+	size_t count;
+	size_t gaps;
+	size_t index;
+	int wraps;
+	int gap;
+
+	/* A line breaks before a base that starts with a space, at the room before it. */
+	pieces = cutter->pieces.items;
+	count = cutter->pieces.count - 1U;
+	wraps = inline_wraps(ruby);
+	if (at + 1U < count && pieces[at + 1U].space && at > 0 && wraps)
+		pieces[at].wrap_before = 1;
+
+	/* Lines break nowhere in the base, and a space in it is as wide as any character. */
+	base = 0;
+	gaps = 0;
+	for (index = at + 1U; index < count; index++) {
+		pieces[index].ruby = 1;
+		pieces[index].wrap_before = 0;
+		pieces[index].space = 0;
+		pieces[index].hangs = 0;
+		base += pieces[index].width;
+		gap = inline_justify_gap(pieces, index, count);
+		gaps += (size_t)gap;
+	}
+
+	/* The room goes into the base when the annotation is wider. */
+	room = width - base;
+	share = 0;
+	if (room > 0) {
+		share = layout_ruby_share(ruby->style->ruby_align, gaps, room, 0);
+		for (index = at + 1U; index < count && share != 0; index++) {
+			gap = inline_justify_gap(pieces, index, count);
+			if (!gap)
+				continue;
+			pieces[index].width += share;
+			room -= share;
+		}
+	}
+
+	/* The piece after the base, which the lines do not break from it. */
+	slot = &pieces[count];
+	slot->edge = LAYOUT_EDGE_RUBY;
+	slot->ruby = 1;
+	slot->wrap_before = 0;
+
+	/* An annotation wider than a base that is not empty may reach over what is beside it. */
+	slot->ruby_wider = 0;
+	if (width > base && at + 1U < count)
+		slot->ruby_wider = 1;
+
+	/* What is left goes before and after, all after it when the base starts the column. */
+	if (room > 0) {
+		if (ruby->style->ruby_align != CSS_RUBY_ALIGN_START)
+			pieces[at].ruby_width = room / 2;
+		slot->ruby_width = room - pieces[at].ruby_width;
+	}
+	pieces[at].width = pieces[at].ruby_width;
+	slot->width = slot->ruby_width;
+}
+
+/*
+ * Finds how far each annotation wider than its base reaches over the text beside it: at most half its font size, and
+ * the room it leaves beside the base.  A line that starts or ends beside it takes no part of that.
+ */
+static void
+inline_ruby_overhang(
+	struct inline_piece *pieces,
+	size_t count)
+{
+	const struct layout_box *ruby;
+	const struct layout_box *text;
+	size_t index;
+	size_t gap;
+	int depth;
+
+	/* The columns, from the outermost room before a base to its annotation's piece. */
+	gap = 0;
+	depth = 0;
+	for (index = 0; index < count; index++) {
+		/* A room before a base opens a column (one left unannotated opens none). */
+		if (pieces[index].edge == LAYOUT_EDGE_RUBY_GAP && pieces[index].ruby) {
+			if (depth == 0)
+				gap = index;
+			depth++;
+			continue;
+		}
+
+		/* The piece after the base of an outermost annotation that is wider than its base. */
+		if (pieces[index].edge != LAYOUT_EDGE_RUBY)
+			continue;
+		depth--;
+		if (depth != 0 || !pieces[index].ruby_wider)
+			continue;
+
+		/* One that spreads its base to its ends reaches over nothing. */
+		ruby = pieces[gap].box;
+		text = pieces[index].box;
+		if (ruby->style->ruby_align == CSS_RUBY_ALIGN_SPACE_BETWEEN)
+			continue;
+
+		/* Over what is before the base and after it. */
+		if (gap > 0)
+			pieces[gap].ruby_over = inline_ruby_reach(&pieces[gap - 1U], ruby, text, pieces[gap].ruby_width);
+		if (index + 1U < count)
+			pieces[index].ruby_over = inline_ruby_reach(&pieces[index + 1U], ruby, text, pieces[index].ruby_width);
+	}
+}
+
+/* How far an annotation reaches over the piece beside its base: over text outside of rubies no larger than the base's, by ruby-overhang. */
+static layout_unit
+inline_ruby_reach(
+	const struct inline_piece *beside,
+	const struct layout_box *ruby,
+	const struct layout_box *text,
+	layout_unit room)
+{
+	layout_unit half;
+
+	/* Only text outside of rubies, no larger than the base's. */
+	if (beside->edge != 0 || beside->text == NULL || beside->ruby)
+		return 0;
+	if (beside->box->style->font_size > ruby->style->font_size)
+		return 0;
+
+	/* ruby-overhang may forbid it, or allow it over white space only. */
+	if (text->style->ruby_overhang == CSS_RUBY_OVERHANG_NONE)
+		return 0;
+	if (text->style->ruby_overhang == CSS_RUBY_OVERHANG_SPACES && !beside->space)
+		return 0;
+
+	/* No more than half the annotation's font size, nor the room it leaves. */
+	half = layout_from_px(text->style->font_size / 2.0f);
+	if (half < room)
+		return half;
+
+	/* All of the room. */
+	return room;
+}
+
+/*
+ * Gives the pieces beside a ruby annotation's base their widths as they come to a line: the annotation reaches over
+ * the content before its base, but not at the start of a line, and over what comes after it when that is on the
+ * line too.  *x is where the line is at, piece index being the next one.
+ */
+static void
+inline_ruby_widths(
+	struct inline_piece *pieces,
+	size_t start,
+	size_t index,
+	size_t count,
+	int line_content,
+	layout_unit line_width,
+	layout_unit *x)
+{
+	struct inline_piece *before;
+	layout_unit run;
+	int stays;
+
+	/* The room before a base, less what the annotation reaches over after content. */
+	if (pieces[index].edge == LAYOUT_EDGE_RUBY_GAP) {
+		pieces[index].width = pieces[index].ruby_width;
+		if (line_content)
+			pieces[index].width -= pieces[index].ruby_over;
+	}
+
+	/* The room after a base is whole until the piece after it is found on the line. */
+	if (pieces[index].edge == LAYOUT_EDGE_RUBY)
+		pieces[index].width = pieces[index].ruby_width;
+
+	/* Only the piece after such a room, which reaches over something and is not taken yet. */
+	if (index <= start || pieces[index - 1U].edge != LAYOUT_EDGE_RUBY)
+		return;
+	before = &pieces[index - 1U];
+	if (before->ruby_over <= 0 || pieces[index].forced_break || before->width != before->ruby_width)
+		return;
+
+	/* A space, or a piece the line cannot break before, stays on the line; another when its run fits with the reach. */
+	stays = 0;
+	if (pieces[index].space || !pieces[index].wrap_before)
+		stays = 1;
+	if (!stays) {
+		run = inline_run_width(pieces, index, count, line_width);
+		if (*x - before->ruby_over + run <= line_width)
+			stays = 1;
+	}
+
+	/* The annotation reaches over it, and the line is that much shorter. */
+	if (stays) {
+		before->width -= before->ruby_over;
+		*x -= before->ruby_over;
 	}
 }
 
@@ -1007,6 +1544,7 @@ inline_cut_text(
 	size_t ligature_units;
 	int inside;
 	int tab;
+	int apart;
 	int class;
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
@@ -1047,6 +1585,13 @@ inline_cut_text(
 		/* A line feed is a forced break where line breaks are kept. */
 		if (code_point == 0x0aU && (preserve || box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)) {
 			inline_flush_word(cutter);
+
+			/* A ruby's base or annotation is of one line: the line feed is a space there. */
+			if (cutter->column != 0 || cutter->block->ruby_text) {
+				inline_ruby_space(cutter, box);
+				offset += used;
+				continue;
+			}
 			inline_add_piece(cutter, NULL, 0, 0, 0, 1);
 			inline_add_lone(cutter, box, 1);
 			inline_piece_units(cutter, box, offset, used);
@@ -1094,6 +1639,15 @@ inline_cut_text(
 			opportunity = 0;
 		if (cutter->word != NULL && opportunity && wrap_lines)
 			inline_flush_word(cutter);
+
+		/* In a ruby's base or annotation each character that may be set apart from the one before it is a word of its own. */
+		if (cutter->word != NULL && !continues && !inside && (cutter->column != 0 || cutter->block->ruby_text)) {
+			apart = text_justifies_beside(cutter->previous);
+			if (!apart)
+				apart = text_justifies_beside(code_point);
+			if (apart)
+				inline_flush_word(cutter);
+		}
 
 		/* A preserved tab is a piece of its own, and so is the white space after a word of a pre-wrap line, which hangs. */
 		tab = code_point == 0x09U;
@@ -1188,7 +1742,7 @@ inline_add_replaced(
 
 	/* Its margins, borders, paddings and size. */
 	layout_box_model(box, cutter->width);
-	layout_replaced_size(box, cutter->width, cutter->tree->containing_height, cutter->tree->containing_height_definite);
+	layout_replaced_size(box, cutter->width, cutter->width, cutter->tree->containing_height, cutter->tree->containing_height_definite);
 	width = box->margin[CSS_LEFT] + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width +
 	    box->padding[CSS_RIGHT] + box->border[CSS_RIGHT] + box->margin[CSS_RIGHT];
 
@@ -2195,8 +2749,10 @@ inline_build_lines(
 	box->line_count = 0;
 	box->empty_line_set = 0;
 
-	/* Lines wrap unless the block's white-space forbids it. */
-	wrap_lines = !box->vertical_inline && inline_wraps(box);
+	/* Lines wrap unless the block's white-space forbids it, or it is vertical or a ruby's annotation laid out at its base's width. */
+	wrap_lines = inline_wraps(box);
+	if (box->vertical_inline || box->ruby_spread)
+		wrap_lines = 0;
 
 	/*
 	 * The pieces of a right-to-left block, or of a horizontal left-to-right one with right-to-left text, know their
@@ -2296,6 +2852,9 @@ inline_build_lines(
 		/* A preserved tab reaches the next tab stop. */
 		if (pieces[index].tab)
 			pieces[index].width = inline_tab_width(tree, box, &pieces[index], line_left, line_width, x);
+
+		/* The rooms beside a ruby's base take what the annotation reaches over off them. */
+		inline_ruby_widths(pieces, start, index, count, line_content, line_width, &x);
 
 		/* The tabs of the run that starts here are measured where they would be. */
 		if ((wrap_lines && index == start) || (index > start && pieces[index].wrap_before))
@@ -2455,7 +3014,7 @@ inline_build_lines(
 		 * a word that break-all cuts to fill the line).
 		 */
 		wraps = 0;
-		if (!box->vertical_inline && index > start && !pieces[index].hangs)
+		if (!box->vertical_inline && !box->ruby_spread && index > start && !pieces[index].hangs)
 			wraps = pieces[index].wrap_before;
 		if (wraps && !pieces[index].space && clones)
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
@@ -2501,7 +3060,7 @@ inline_build_lines(
 
 		/* The piece goes on the line. */
 		x += pieces[index].width;
-		if (!pieces[index].space && pieces[index].edge == 0)
+		if (!pieces[index].space && (pieces[index].edge == 0 || pieces[index].edge == LAYOUT_EDGE_RUBY))
 			line_content = 1;
 		index++;
 	}
@@ -2551,6 +3110,9 @@ inline_build_lines(
 			if (advance > box->height)
 				box->height = advance;
 		}
+	} else if (box->line_count != 0 && box->lines[box->line_count - 1U].ruby_under > box->padding[CSS_BOTTOM]) {
+		/* An annotation under the last line is inside the block. */
+		box->height += box->lines[box->line_count - 1U].ruby_under - box->padding[CSS_BOTTOM];
 	}
 
 	/* Succeeded: the lines are stored. */
@@ -2697,8 +3259,8 @@ inline_justify_gap(
 	size_t length;
 	size_t next;
 
-	/* A space grows; an edge and a forced break do not. */
-	if (pieces[index].space)
+	/* A space grows (one in a ruby's base between two characters); an edge and a forced break do not. */
+	if (pieces[index].space || (pieces[index].ruby && pieces[index].text == inline_space && index + 1U < end))
 		return 1;
 	if (pieces[index].edge != 0 || pieces[index].forced_break)
 		return 0;
@@ -2782,6 +3344,14 @@ inline_finish_pieces(
 	layout_unit shift;
 	layout_unit hung;
 	layout_unit limit;
+	struct inline_ruby_column *columns;
+	const struct layout_line *line_above;
+	size_t column_count;
+	size_t ruby_count;
+	layout_unit ruby_over;
+	layout_unit ruby_under;
+	layout_unit ruby_share;
+	layout_unit push;
 	int align;
 	int error;
 
@@ -2823,6 +3393,7 @@ inline_finish_pieces(
 	 * hang_fragment.
 	 */
 	x = 0;
+	ruby_count = 0;
 	hang_piece = end;
 	hang_fragment = SIZE_MAX;
 	for (index = start; index < end; index++) {
@@ -2831,7 +3402,7 @@ inline_finish_pieces(
 			continue;
 
 		/* Preserved white space and edges may end the line; anything else ends the run of them. */
-		if (pieces[index].hangs || pieces[index].edge != 0) {
+		if (pieces[index].hangs || pieces[index].edge == 1 || pieces[index].edge == 2) {
 			if (hang_fragment == SIZE_MAX) {
 				hang_piece = index;
 				hang_fragment = line.fragment_count;
@@ -2882,6 +3453,14 @@ inline_finish_pieces(
 			}
 			reach[line.fragment_count - 1U].above = fragment->ascent;
 			reach[line.fragment_count - 1U].below = fragment->descent;
+			x += pieces[index].width;
+			continue;
+		}
+
+		/* The room beside a ruby's base reaches nowhere: its annotation is placed when the line is aligned. */
+		if (pieces[index].edge == LAYOUT_EDGE_RUBY_GAP || pieces[index].edge == LAYOUT_EDGE_RUBY) {
+			if (pieces[index].edge == LAYOUT_EDGE_RUBY)
+				ruby_count++;
 			x += pieces[index].width;
 			continue;
 		}
@@ -3018,8 +3597,20 @@ inline_finish_pieces(
 		for (index = start; index < hang_piece; index++)
 			gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
 	}
+
+	/* A ruby's annotation narrower than its base spreads its characters over it. */
+	ruby_share = 0;
+	if (box->ruby_spread && line_width > x) {
+		for (index = start; index < hang_piece; index++)
+			gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
+		ruby_share = layout_ruby_share(box->style->ruby_align, gaps, line_width - x, layout_from_px(box->style->font_size));
+		if (ruby_share == 0)
+			gaps = 0;
+	}
 	if (gaps != 0) {
 		room = line_width - x;
+		if (box->ruby_spread)
+			room = ruby_share * (layout_unit)gaps;
 		share = room / (layout_unit)gaps;
 		room -= share * (layout_unit)gaps;
 		shift = 0;
@@ -3048,6 +3639,20 @@ inline_finish_pieces(
 	if (error != 0)
 		return error;
 
+	/* The ruby annotations are laid out at the width their bases have on the line, and stacked over and under them. */
+	columns = NULL;
+	column_count = 0;
+	ruby_over = 0;
+	ruby_under = 0;
+	if (ruby_count != 0 && !box->vertical_inline) {
+		error = inline_ruby_stack(tree, box, pieces, start, end, &line, &columns, &column_count, &ruby_over, &ruby_under);
+		if (error != 0) {
+			if (nodes != node_room)
+				free(nodes);
+			return error;
+		}
+	}
+
 	/* The pieces of a line with a bidirectional context stand in the order the algorithm gives them, and each box's edges at their sides. */
 	if (bidi != NULL)
 		inline_reorder(&line, piece_count, bidi, bidi_start, bidi_end);
@@ -3057,8 +3662,10 @@ inline_finish_pieces(
 	error = inline_decorations(tree, box, &line, piece_count, nodes, node_count);
 	if (nodes != node_room)
 		free(nodes);
-	if (error != 0)
+	if (error != 0) {
+		free(columns);
 		return error;
+	}
 
 	/* Aligns the line in the room the floats leave it: start and end are the right and the left in a right-to-left block. */
 	room = line_width - x;
@@ -3073,6 +3680,10 @@ inline_finish_pieces(
 		if (box->style->direction == CSS_DIRECTION_RTL)
 			align = CSS_TEXT_ALIGN_LEFT;
 	}
+
+	/* A ruby's annotation has the room it did not spread half at each side. */
+	if (box->ruby_spread && box->style->ruby_align != CSS_RUBY_ALIGN_START)
+		align = CSS_TEXT_ALIGN_CENTER;
 
 	/* A line too long for its room starts at its start edge and overflows its end edge, whatever its alignment. */
 	if (room < 0) {
@@ -3089,17 +3700,37 @@ inline_finish_pieces(
 
 	/* A line that runs past its end edge in a block with text-overflow: ellipsis is marked for painting. */
 	error = inline_mark_ellipsis(tree, box, &line, first_line, x, line_left, line_width);
-	if (error != 0)
+	if (error != 0) {
+		free(columns);
 		return error;
+	}
 
-	/* Stacks the line under the ones before. */
-	line.y = *cursor;
+	/* Stacks the line under the ones before, clear of the ruby annotations between them. */
 	line.height = above + below;
 	line.baseline = above;
-	*cursor += line.height;
+	push = 0;
+	line_above = NULL;
+	if (lines->count != 0)
+		line_above = wb_vector_at(lines, lines->count - 1U);
+	if (!box->vertical_inline && !box->ruby_text) {
+		error = inline_ruby_push(tree, box, &line, line_above, *cursor, ruby_over, &push);
+		if (error != 0) {
+			free(columns);
+			return error;
+		}
+	}
 
-	/* The inline blocks on the line now know where they are. */
+	/* What an annotation under the line reaches past its bottom. */
+	line.ruby_under = 0;
+	if (ruby_under > below)
+		line.ruby_under = ruby_under - below;
+	line.y = *cursor + push;
+	*cursor = line.y + line.height;
+
+	/* The inline blocks on the line now know where they are, and the annotations. */
 	inline_place_atomics(&line);
+	inline_ruby_place(&line, columns, column_count);
+	free(columns);
 
 	/* Adds it. */
 	error = wb_vector_push(lines, &line);
@@ -3108,6 +3739,496 @@ inline_finish_pieces(
 
 	/* Succeeded: the line is made. */
 	return 0;
+}
+
+/*
+ * Finds the ruby annotations of a line from its pieces [start, end) and stacks them over and under it.
+ * Gives the list (the caller's to free, NULL after an error) and how far they reach over and under its baseline.
+ */
+static int
+inline_ruby_stack(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct inline_piece *pieces,
+	size_t start,
+	size_t end,
+	const struct layout_line *line,
+	struct inline_ruby_column **columns,
+	size_t *count,
+	layout_unit *over,
+	layout_unit *under)
+{
+	int error;
+
+	/* The columns of the line, each laid out. */
+	error = inline_ruby_columns(tree, box, pieces, start, end, line, columns, count);
+	if (error != 0) {
+		free(*columns);
+		*columns = NULL;
+		return error;
+	}
+
+	/* Their baselines. */
+	error = inline_ruby_levels(tree, line, *columns, *count, over, under);
+	if (error != 0) {
+		free(*columns);
+		*columns = NULL;
+		return error;
+	}
+
+	/* Succeeded: the annotations are stacked. */
+	return 0;
+}
+
+/*
+ * Finds the ruby annotations of a line from its pieces [start, end), whose fragments stand in the order of the pieces:
+ * each is laid out at the width of its base with the rooms beside it, and what it covers beside them.  An annotation
+ * inside another's base comes before it.  The list is the caller's to free, whatever is returned.
+ */
+static int
+inline_ruby_columns(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct inline_piece *pieces,
+	size_t start,
+	size_t end,
+	const struct layout_line *line,
+	struct inline_ruby_column **columns,
+	size_t *count)
+{
+	struct inline_ruby_column *column;
+	size_t *open;
+	size_t depth;
+	size_t index;
+	size_t own;
+	size_t at;
+	int error;
+
+	/* Room for as many as there are fragments. */
+	*count = 0;
+	*columns = calloc(line->fragment_count, sizeof(**columns));
+	if (*columns == NULL)
+		return ENOMEM;
+
+	/* And for where each base being walked began (fragment, then piece). */
+	open = malloc(line->fragment_count * 2U * sizeof(*open));
+	if (open == NULL)
+		return ENOMEM;
+
+	/* Each base ends at its annotation. */
+	depth = 0;
+	at = 0;
+	error = 0;
+	for (index = start; index < end && error == 0; index++) {
+		if (pieces[index].forced_break)
+			continue;
+
+		/* A room before a base opens a column; the piece after the base closes it. */
+		if (pieces[index].edge == LAYOUT_EDGE_RUBY_GAP && pieces[index].ruby) {
+			open[depth * 2U] = at;
+			open[depth * 2U + 1U] = index;
+			depth++;
+		} else if (pieces[index].edge == LAYOUT_EDGE_RUBY && depth != 0) {
+			depth--;
+			own = *count;
+			column = &(*columns)[own];
+			(*count)++;
+			inline_ruby_column(pieces, line, open[depth * 2U], open[depth * 2U + 1U], at, index, column);
+
+			/* The columns listed just before it whose bases began inside its own are held by it. */
+			column->first = own;
+			while (column->first != 0 && (*columns)[column->first - 1U].gap > column->gap) {
+				(*columns)[column->first - 1U].parent = own;
+				column->first = (*columns)[column->first - 1U].first;
+			}
+
+			/* A measurement needs no annotation laid out: its line is as wide without. */
+			if (tree->measuring == 0)
+				error = layout_ruby_text(tree, column->text, box->width, column->span);
+		}
+		at++;
+	}
+
+	/* The stack of bases is done with. */
+	free(open);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the columns are listed. */
+	return 0;
+}
+
+/* Describes the column whose room before the base is fragment gap (piece gap_piece) and whose piece after it is fragment slot (piece slot_piece). */
+static void
+inline_ruby_column(
+	const struct inline_piece *pieces,
+	const struct layout_line *line,
+	size_t gap,
+	size_t gap_piece,
+	size_t slot,
+	size_t slot_piece,
+	struct inline_ruby_column *column)
+{
+	const struct layout_fragment *first;
+	const struct layout_fragment *last;
+
+	/* The fragments around the base and the annotation's box. */
+	column->gap = gap;
+	column->slot = slot;
+	column->text = pieces[slot_piece].box;
+
+	/* What the annotation reaches over beside them. */
+	column->over_start = pieces[gap_piece].ruby_width - pieces[gap_piece].width;
+	column->over_end = pieces[slot_piece].ruby_width - pieces[slot_piece].width;
+
+	/* The annotation is as wide as the base with its rooms and what it reaches over. */
+	first = &line->fragments[gap];
+	last = &line->fragments[slot];
+	column->span = last->x + last->width - first->x + column->over_start + column->over_end;
+}
+
+/*
+ * Stacks a line's annotations: those whose bases hold as many annotations deep share a baseline over (and one under)
+ * the em boxes of what is in all their bases.  Reports how far they reach over and under the line's baseline (0 when
+ * there is none on that side).
+ */
+static int
+inline_ruby_levels(
+	struct layout_tree *tree,
+	const struct layout_line *line,
+	struct inline_ruby_column *columns,
+	size_t count,
+	layout_unit *over,
+	layout_unit *under)
+{
+	size_t levels;
+	size_t level;
+	int side;
+	int error;
+
+	/* What each base holds, and how deep it is. */
+	error = inline_ruby_bases(tree, line, columns, count, &levels);
+	if (error != 0)
+		return error;
+
+	/* The deepest first: each side's annotations of one level share a baseline. */
+	for (level = 0; level < levels; level++) {
+		for (side = CSS_RUBY_POSITION_OVER; side <= CSS_RUBY_POSITION_UNDER; side++) {
+			error = inline_ruby_level(tree, columns, count, level, side, over, under);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: every annotation knows its baseline. */
+	return 0;
+}
+
+/*
+ * Finds what each column's base holds of its own (the em boxes over and under the baseline) and its level: one more
+ * than the deepest annotation inside it (those come before it).  Gives how many levels there are.
+ */
+static int
+inline_ruby_bases(
+	struct layout_tree *tree,
+	const struct layout_line *line,
+	struct inline_ruby_column *columns,
+	size_t count,
+	size_t *levels)
+{
+	const struct layout_fragment *fragment;
+	struct inline_ruby_column *column;
+	size_t index;
+	int found;
+	int error;
+
+	/* Each column in turn. */
+	*levels = 0;
+	for (index = 0; index < count; index++) {
+		column = &columns[index];
+
+		/* The em boxes of what is in its base. */
+		error = layout_ruby_line_em(tree, line, column->gap + 1U, column->slot, &found, &column->base_over, &column->base_under);
+		if (error != 0)
+			return error;
+
+		/* Those inside it, listed before, have raised its level; it raises that of the one that holds it. */
+		if (column->level + 1U > *levels)
+			*levels = column->level + 1U;
+		if (column->parent != 0 && columns[column->parent].level <= column->level)
+			columns[column->parent].level = column->level + 1U;
+
+		/* An empty base is as tall as its ruby's line. */
+		column->empty = !found;
+		if (!found) {
+			fragment = &line->fragments[column->gap];
+			inline_line_height(tree, fragment->box->style, &column->base_over, &column->base_under);
+			column->base_over -= fragment->shift;
+			column->base_under += fragment->shift;
+		}
+	}
+
+	/* Succeeded: the bases are measured. */
+	return 0;
+}
+
+/* Puts the annotations of one level and one side on their shared baseline, and reports how far they reach. */
+static int
+inline_ruby_level(
+	struct layout_tree *tree,
+	struct inline_ruby_column *columns,
+	size_t count,
+	size_t level,
+	int side,
+	layout_unit *over,
+	layout_unit *under)
+{
+	struct inline_ruby_column *column;
+	layout_unit base;
+	layout_unit edge;
+	layout_unit em_over;
+	layout_unit em_under;
+	size_t index;
+	int any;
+	int empty;
+	int error;
+
+	/* The furthest of the bases' edges and of the annotations' em boxes. */
+	any = 0;
+	empty = 0;
+	edge = 0;
+	em_over = 0;
+	em_under = 0;
+	for (index = 0; index < count; index++) {
+		column = &columns[index];
+		if (column->level != level || column->text->style->ruby_position != side)
+			continue;
+
+		/* How far this annotation reaches from its baseline. */
+		error = layout_ruby_text_extent(tree, column->text, &column->over, &column->under);
+		if (error != 0)
+			return error;
+
+		/* The base's edge on this side; an empty base counts only among empty ones. */
+		base = column->base_under;
+		if (side == CSS_RUBY_POSITION_OVER)
+			base = column->base_over;
+		if (!any || (column->empty == empty && base > edge) || (empty && !column->empty)) {
+			edge = base;
+			empty = column->empty;
+		}
+
+		/* The annotations' em boxes. */
+		if (!any || column->over > em_over)
+			em_over = column->over;
+		if (!any || column->under > em_under)
+			em_under = column->under;
+		any = 1;
+	}
+
+	/* A level with nothing on this side. */
+	if (!any)
+		return 0;
+
+	/* The baseline, and what the annotations add to the bases around them. */
+	for (index = 0; index < count; index++) {
+		column = &columns[index];
+		if (column->level != level || column->text->style->ruby_position != side)
+			continue;
+
+		/* Over the base, or under it. */
+		column->baseline = -(edge + em_over);
+		if (side == CSS_RUBY_POSITION_OVER)
+			column->baseline = edge + em_under;
+		inline_ruby_grow(columns, index, side, over, under);
+	}
+
+	/* Succeeded: the level is placed. */
+	return 0;
+}
+
+/*
+ * Widens how far the line's annotations reach on a side, and the bases that hold the one at index, by where that one
+ * stands.
+ */
+static void
+inline_ruby_grow(
+	struct inline_ruby_column *columns,
+	size_t index,
+	int side,
+	layout_unit *over,
+	layout_unit *under)
+{
+	const struct inline_ruby_column *column;
+	layout_unit up;
+	layout_unit down;
+	size_t at;
+
+	/* How far it reaches from the line's baseline. */
+	column = &columns[index];
+	up = column->baseline + column->over;
+	down = column->under - column->baseline;
+	if (side == CSS_RUBY_POSITION_OVER && up > *over)
+		*over = up;
+	if (side == CSS_RUBY_POSITION_UNDER && down > *under)
+		*under = down;
+
+	/* Every base around it holds it. */
+	for (at = column->parent; at != 0; at = columns[at].parent) {
+		if (side == CSS_RUBY_POSITION_OVER && up > columns[at].base_over)
+			columns[at].base_over = up;
+		if (side == CSS_RUBY_POSITION_UNDER && down > columns[at].base_under)
+			columns[at].base_under = down;
+	}
+}
+
+/*
+ * Finds how far a line moves down for the ruby annotations between it and what is above it: those over it that reach
+ * past its top (over, above its baseline) into more than the room the line above leaves under its text, or the
+ * block's padding leaves over the first line, and those under the line above that reach past its bottom into more
+ * than the room this line leaves over its own text.
+ */
+static int
+inline_ruby_push(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct layout_line *line,
+	const struct layout_line *above,
+	layout_unit cursor,
+	layout_unit over,
+	layout_unit *push)
+{
+	layout_unit room;
+	layout_unit top;
+	layout_unit bottom;
+	layout_unit reach;
+	int owns;
+	int found;
+	int error;
+
+	/* Nothing is over this line, and nothing under the line above. */
+	*push = 0;
+	if (over <= line->baseline && (above == NULL || above->ruby_under <= 0))
+		return 0;
+
+	/* The room over the line: under the text of the line above, or the block's own over its first line. */
+	room = box->padding[CSS_TOP];
+
+	/* The margin over a block in a flow is room too, when no border is between. */
+	owns = layout_owns_context(box);
+	if (box->border[CSS_TOP] == 0 && box->margin[CSS_TOP] > 0 && !owns)
+		room += box->margin[CSS_TOP];
+	if (above != NULL) {
+		error = inline_ruby_room_under(tree, box, above, cursor, &room);
+		if (error != 0)
+			return error;
+	}
+	if (room < 0)
+		room = 0;
+
+	/* What the room does not take moves the line down. */
+	if (over - line->baseline > room)
+		*push = over - line->baseline - room;
+
+	/* The room this line leaves over its text, for the annotations under the line above. */
+	if (above == NULL || above->ruby_under <= 0)
+		return 0;
+	error = layout_ruby_line_em(tree, line, 0, line->fragment_count, &found, &reach, &bottom);
+	if (error != 0)
+		return error;
+	top = over;
+	if (found && reach > top)
+		top = reach;
+	room = line->baseline - top;
+	if (room < 0)
+		room = 0;
+	if (above->ruby_under > room)
+		*push += above->ruby_under - room;
+
+	/* Succeeded: the push is known. */
+	return 0;
+}
+
+/* Gives the room under the text of the line above, the gap from it to the cursor included (0 when an annotation is under it). */
+static int
+inline_ruby_room_under(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct layout_line *above,
+	layout_unit cursor,
+	layout_unit *room)
+{
+	struct layout_fragment strut;
+	layout_unit up;
+	layout_unit bottom;
+	int found;
+	int error;
+
+	/* How far the line above's text reaches under its baseline. */
+	error = layout_ruby_line_em(tree, above, 0, above->fragment_count, &found, &up, &bottom);
+	if (error != 0)
+		return error;
+
+	/* One of no text has the room its own font leaves. */
+	if (!found) {
+		memset(&strut, 0, sizeof(strut));
+		strut.edge = 1;
+		layout_font_of(tree, box->style, &strut.font);
+		error = layout_ruby_em(tree, &strut, &up, &bottom);
+		if (error != 0)
+			return error;
+	}
+
+	/* What is under the text, unless an annotation is there, and the gap below the line. */
+	*room = above->height - above->baseline - bottom;
+	if (above->ruby_under > 0)
+		*room = 0;
+	*room += cursor - above->y - above->height;
+
+	/* Succeeded: the room is known. */
+	return 0;
+}
+
+/* Places the annotations of a stacked line: each on its baseline, over its base and the rooms beside it. */
+static void
+inline_ruby_place(
+	const struct layout_line *line,
+	const struct inline_ruby_column *columns,
+	size_t count)
+{
+	const struct layout_fragment *slot;
+	struct layout_box *text;
+	layout_unit x;
+	layout_unit baseline;
+	size_t index;
+	size_t at;
+
+	/* Each annotation. */
+	for (index = 0; index < count; index++) {
+		/* The fragment after the base stands where it was listed, unless the bidirectional order moved it: then it is found. */
+		text = columns[index].text;
+		at = columns[index].slot;
+		if (at >= line->fragment_count || line->fragments[at].box != text) {
+			for (at = 0; at < line->fragment_count && line->fragments[at].box != text; at++)
+				continue;
+		}
+		if (at == line->fragment_count)
+			continue;
+
+		/* The annotation is at that fragment's left in a right-to-left run. */
+		slot = &line->fragments[at];
+
+		/* It ends where that fragment ends with what it reaches over, or in a right-to-left run starts there. */
+		if ((slot->level & 1U) != 0)
+			x = slot->x - columns[index].over_end;
+		else
+			x = slot->x + slot->width + columns[index].over_end - columns[index].span;
+		text->x = line->left + x + text->margin[CSS_LEFT];
+
+		/* Its text's baseline is where the stacking put it. */
+		baseline = layout_ruby_baseline(text);
+		text->y = line->y + line->baseline - columns[index].baseline - baseline;
+	}
 }
 
 /*
@@ -3313,7 +4434,8 @@ inline_place_edges(
 	for (pass = 0; moved && pass <= count; pass++) {
 		moved = 0;
 		for (index = 0; index < count; index++) {
-			if (line->fragments[index].edge == 0)
+			/* The rooms beside a ruby's base are no box's sides: they stay where their levels put them. */
+			if (line->fragments[index].edge != 1 && line->fragments[index].edge != 2)
 				continue;
 
 			/* A left-to-right box's edges are at its sides already, unless the line was reordered. */
@@ -4015,11 +5137,12 @@ inline_reorder(
 	/*
 	 * An inline box's edge is no character: it goes with the content next to it inside the box (or the edge of an isolating
 	 * box there, which was given its level as a neutral outside the isolate); an isolate's content next to it is the cut at its end.  The edges of isolating boxes keep their level.
+	 * The room before a ruby's base goes with what follows it as a start edge does, the room after it with what precedes it.
 	 */
 	for (index = 0; index < count; index++) {
 		if (line->fragments[index].edge == 0 || inline_isolates(line->fragments[index].box))
 			continue;
-		if (line->fragments[index].edge == 1) {
+		if (line->fragments[index].edge == 1 || line->fragments[index].edge == LAYOUT_EDGE_RUBY_GAP) {
 			for (at = index + 1U; at < count && line->fragments[at].edge != 0 && !inline_isolates(line->fragments[at].box); at++)
 				;
 			if (at < count) {
@@ -4908,7 +6031,7 @@ inline_place_atomics(
 	for (index = 0; index < line->fragment_count; index++) {
 		fragment = &line->fragments[index];
 		atomic = fragment->box;
-		if (!atomic->atomic && atomic->kind != LAYOUT_REPLACED)
+		if ((!atomic->atomic && atomic->kind != LAYOUT_REPLACED) || fragment->edge != 0)
 			continue;
 		atomic->x = line->left + fragment->x + atomic->margin[CSS_LEFT];
 		atomic->y = line->y + line->baseline + fragment->shift - fragment->ascent + atomic->margin[CSS_TOP];
@@ -5616,7 +6739,7 @@ inline_decoration_add(
 		end = fragment->x + fragment->width;
 	found->record.x = start;
 	found->record.width = end - start;
-	if (fragment->box == node && fragment->edge != 0) {
+	if (fragment->box == node && (fragment->edge == 1 || fragment->edge == 2)) {
 		if (inline_edge_left(node, fragment->edge))
 			found->record.has_left = 1;
 		else
