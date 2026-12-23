@@ -968,8 +968,8 @@ layout_owns_context(
 	if (layout_multicol_wanted(box))
 		return 1;
 
-	/* A fieldset, whose rendered legend and content are its own, and a rendered legend. */
-	if (block_is_fieldset(box))
+	/* A button, a fieldset, whose rendered legend and content are its own, and a rendered legend. */
+	if (block_is_button(box) || block_is_fieldset(box))
 		return 1;
 	legend = block_is_rendered_legend(box);
 	if (legend)
