@@ -14069,14 +14069,21 @@ cascade_share_hint_named(
 	const struct dom_attribute *attribute)
 {
 	static const char *const names[] = { "width", "height", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
+	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
 	size_t at;
 
 	/* Only an attribute in no namespace makes a hint. */
 	if (attribute->ns != DOM_NS_NONE)
 		return 0;
-	if (element->ns == DOM_NS_SVG)
+	if (element->ns == DOM_NS_SVG) {
+		/* The geometry attributes are hints too (by name only: a name no element maps only splits the key). */
+		for (at = 0; at < sizeof(geometry) / sizeof(geometry[0]); at++) {
+			if (vm_string_equal_ascii(attribute->name, geometry[at]))
+				return 1;
+		}
 		return cascade_svg_hint_of(attribute->name) >= 0 || (element->tag == DOM_TAG_SVG &&
 		    (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")));
+	}
 	if (element->ns == DOM_NS_MATHML)
 		return vm_string_equal_ascii(attribute->name, "dir");
 	if (element->ns != DOM_NS_HTML)
