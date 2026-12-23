@@ -11,9 +11,10 @@
  * keypad handling (greeter.c) and the predicates (input-secret.c,
  * secret-log.c), with the rest of the compositor faked.  Fingers, keys and
  * keypad presses on the login screen, the lock screen and under a system
- * dialog, with and without --log-frames, must add not one byte to the log,
- * and neither may letting go of what was pressed then, after the secret
- * ended.  On the desktop the same presses are logged.
+ * dialog, and in a password or passphrase field, with and without
+ * --log-frames, must add not one byte to the log, and neither may letting
+ * go of what was pressed then, after the secret ended.  On the desktop the
+ * same presses are logged.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iapps/keiland/include -no-pie \
@@ -42,8 +43,10 @@
 /* The server under test. */
 static struct kwl_server test_server;
 
-/* Whether the faked system dialog shows. */
+/* Whether the faked system dialog shows, and the faked password and passphrase fields. */
 static int test_dialog;
+static int test_field;
+static int test_passphrase;
 
 /* The log taken instead of the standard output. */
 static FILE *test_log;
@@ -71,6 +74,8 @@ kl_backend_input_id(int descriptor, struct input_id *id)
 }
 
 int kwl_system_dialog_showing(void) { return test_dialog; }
+int kwl_text_input_secret(struct kwl_server *server) { (void)server; return test_field; }
+int kwl_network_secret(void) { return test_passphrase; }
 int kwl_system_dialog_holds(struct kwl_server *server) { return test_dialog && !server->locked; }
 int kwl_admin_ask_holds(struct kwl_server *server) { return test_dialog && !server->locked; }
 int kwl_admin_ask_showing(void) { return test_dialog; }
@@ -328,24 +333,26 @@ static void
 case_secret_screens(
 	struct kwl_input_device *input)
 {
-	static const char *const names[] = { "login", "lock", "system dialog" };
+	static const char *const names[] = { "login", "lock", "system dialog", "password field", "passphrase field" };
 	char what[96];
 	unsigned screen;
 	unsigned frames;
 	long before;
 
-	for (screen = 0U; screen < 3U; screen++) {
+	for (screen = 0U; screen < 5U; screen++) {
 		for (frames = 0U; frames < 2U; frames++) {
 			test_server.greeter = screen == 0U;
 			test_server.locked = screen == 1U;
 			test_dialog = screen == 2U;
+			test_field = screen == 3U;
+			test_passphrase = screen == 4U;
 			test_server.log_frames = frames;
 			greeter_lock_card = screen == 1U;
 			greeter_waiting = 0U;
 			greeter_starting = 0U;
 
 			before = log_size();
-			type_secret(input, 1000U * (screen * 2U + frames + 1U), screen != 2U);
+			type_secret(input, 1000U * (screen * 2U + frames + 1U), screen < 2U);
 			snprintf(what, sizeof(what), "%s, log_frames=%u: no byte logged", names[screen], frames);
 			check(log_size() == before, what);
 			if (log_size() != before)
@@ -357,6 +364,8 @@ case_secret_screens(
 	test_server.greeter = 0U;
 	test_server.locked = 0U;
 	test_dialog = 0;
+	test_field = 0;
+	test_passphrase = 0;
 }
 
 /* What was pressed while locked and let go after the unlock stays out of the log. */

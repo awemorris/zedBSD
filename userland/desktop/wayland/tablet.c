@@ -813,12 +813,18 @@ touch_press(
 	int32_t tilt_y;
 	int taken;
 	int secret;
+	int on_keys;
+	char place[KWL_SECRET_PLACE];
+	const char *at;
 
 	/* Where the pen touched, logical, and its tilt, for the tests; not while a secret is typed (input-secret.c). */
 	device_tilt(server, device, &tilt_x, &tilt_y);
 	secret = kwl_input_secret(server);
 	if (!secret) {
-		printf("KWL TABLET down device=%s x=%d y=%d direct=%u tilt=%d,%d\n", device->input->path, device->place_x / 256, device->place_y / 256,
+		/* A place on the on-screen keyboard tells the key: said only with --log-frames. */
+		on_keys = kwl_keyboard_at(device->place_x / 256, device->place_y / 256);
+		at = kwl_secret_place(place, on_keys && !server->log_frames, device->place_x / 256, device->place_y / 256);
+		printf("KWL TABLET down device=%s%s direct=%u tilt=%d,%d\n", device->input->path, at,
 		       device->input->direct, tilt_x / 256, tilt_y / 256);
 	}
 

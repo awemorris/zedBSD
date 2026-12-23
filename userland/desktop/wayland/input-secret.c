@@ -7,7 +7,8 @@
 
 /*
  * When the log keeps quiet about the input.  While a secret is being typed
- * -- the login screen, the lock screen, a system dialog -- no line is
+ * -- the login screen, the lock screen, a system dialog, a password or PIN
+ * field of an application, the network's passphrase field -- no line is
  * written for a press or a release: the places, the keys, their number and
  * the times between them would all tell what is typed.  What was pressed
  * meanwhile stays out until it is let go, also after the secret ended.
@@ -16,6 +17,7 @@
  * still logged, and so is a screen's layout once when it shows.
  */
 
+#include "ime.h"
 #include "kwl.h"
 
 /* Tells whether a secret is being typed now. */
@@ -31,6 +33,16 @@ kwl_input_secret(
 
 	/* So may a system dialog (system-dialog.c). */
 	showing = kwl_system_dialog_showing();
+	if (showing)
+		return 1;
+
+	/* A password field of the focused application (text-input.c). */
+	showing = kwl_text_input_secret(server);
+	if (showing)
+		return 1;
+
+	/* The network's passphrase field of the compositor's own menu (network.c). */
+	showing = kwl_network_secret();
 	if (showing)
 		return 1;
 

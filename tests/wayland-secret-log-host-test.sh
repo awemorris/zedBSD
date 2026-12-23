@@ -34,3 +34,11 @@ $CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
     userland/desktop/wayland/edge.c userland/desktop/libkeiland/motion.c \
     -o "$WORK/input-secret" -lm
 "$WORK/input-secret"
+
+# The on-screen keyboard in a password field, under a system dialog and in an
+# ordinary field.
+$CC $FLAGS -no-pie -Wl,--unresolved-symbols=ignore-all \
+    tests/wayland-osk-secret-host-test.c userland/desktop/wayland/keyboard-layout.c \
+    userland/desktop/wayland/input-secret.c userland/desktop/wayland/secret-log.c \
+    -o "$WORK/osk-secret" -lm
+"$WORK/osk-secret"

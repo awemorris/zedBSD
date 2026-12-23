@@ -1153,6 +1153,8 @@ contact_begin(
 	int inside;
 	int joined;
 	int held;
+	char place[KWL_SECRET_PLACE];
+	const char *at;
 
 	/* A touch while the Windows key is down: no tap of its own (ws142-p002). */
 	kwl_super_tap_cancel(&server->super_tap);
@@ -1206,9 +1208,12 @@ contact_begin(
 		taken = kwl_keyboard_touch_down(server, contact_id(screen, slot), x, y, report->time);
 		if (taken) {
 			contact->route = ROUTE_OSK;
+
+			/* A place on the on-screen keyboard tells the key: said only with --log-frames. */
 			hidden = contact_hidden(server, contact);
+			at = kwl_secret_place(place, !server->log_frames, x, y);
 			if (!hidden)
-				printf("KWL TOUCH osk contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
+				printf("KWL TOUCH osk contact=%u%s\n", contact_id(screen, slot), at);
 			return;
 		}
 	}
