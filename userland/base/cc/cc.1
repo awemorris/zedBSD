@@ -299,6 +299,15 @@ The link command shows with
 the directories where a
 .B \-l
 library is looked for, in the order of the search.
+It has every word the linker is given, those of
+.B \-Wl,
+and
+.B \-Xlinker
+in their place among the inputs, and is a command of
+.BR ld (1)
+that makes the same output, except that a source compiled in the same command
+has no object file and stands as
+.BI <memory: name >\fR.\fP
 The preprocessing of a source is followed by the list of the directories its
 .B #include
 lines search, in the form of other compilers: the lines

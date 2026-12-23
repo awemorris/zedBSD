@@ -3589,6 +3589,47 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(extra_exists("lw.o"), 1);
 }
 
+/*
+ * Checks one linker command that -v writes: it has shown, and the ld program
+ * makes the same output, byte for byte, when it is given the command.
+ *
+ * words link objects of the run's directory "extra" into output with no
+ * source among them, so that every input of the command is a file.
+ */
+static void
+expect_link_reproduced(
+	const char *host_bin,
+	const char *words,
+	const char *output,
+	const char *shown)
+{
+	char command[PATH_MAX_TEST];
+	int found;
+	int status;
+
+	/* Links with the driver, which writes the command. */
+	snprintf(command, sizeof(command), "-v -nostdlib %s -o %s", words, output);
+	status = run_in_extra(host_bin, "cc", command);
+	CHECK_I64(status, 0);
+	found = extra_has("err.txt", shown);
+	if (found == 0)
+		printf("  the link line of `%s' lacks `%s'\n", words, shown);
+	CHECK_I64(found, 1);
+
+	/* Keeps the output, gives the command to the linker, and compares. */
+	snprintf(command,
+		 sizeof(command),
+		 "cd '%s/extra' && mv %s first.out && line=$(grep '^ld ' err.txt) && '%s'/$line && cmp %s first.out",
+		 run_directory,
+		 output,
+		 host_bin,
+		 output);
+	status = run_command(command);
+	if (status != 0)
+		printf("  the link line of `%s' makes another output\n", words);
+	CHECK_I64(status, 0);
+}
+
 /* Checks that the linker command -v writes has every word that stands between the files. */
 static void
 test_link_words_end_to_end(void)
@@ -3617,6 +3658,23 @@ test_link_words_end_to_end(void)
 	status = run_in_extra(host_bin, "cc", "-v -r -Wl,--start-group lk1.o -Wl,--end-group -o lk3.o");
 	CHECK_I64(status, 0);
 	CHECK_I64(extra_has("err.txt", " --start-group lk1.o --end-group\n"), 1);
+
+	/* Every word of -Wl and -Xlinker is shown, in its place among the files, and the command makes the same output. */
+	write_file_in_run("extra/lu.c", "int lk(void);\nint lu(void) { return lk(); }\nint lv(void) { return 1; }\nint _start(void) { return lu(); }\n");
+	write_file_in_run("extra/lf.c", "int lk(void) { return 2; }\n");
+	write_file_in_run("extra/lu.map", "{ global: lu; local: *; };\n");
+	status = run_in_extra(host_bin, "cc", "-c -fPIC lu.c lf.c");
+	CHECK_I64(status, 0);
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared -o liblf.so lf.o");
+	CHECK_I64(status, 0);
+	expect_link_reproduced(host_bin, "-shared lu.o -Wl,--as-needed liblf.so -Wl,--no-as-needed", "la.so", " lu.o --as-needed liblf.so --no-as-needed -soname la.so\n");
+	expect_link_reproduced(host_bin, "-shared lu.o -Wl,--push-state,--no-as-needed ./liblf.so -Wl,--pop-state", "lb.so", " lu.o --push-state --no-as-needed ./liblf.so --pop-state -soname lb.so\n");
+	expect_link_reproduced(host_bin, "-shared -Wl,-z,defs lu.o lf.o", "lc.so", " -z defs lu.o lf.o ");
+	expect_link_reproduced(host_bin, "-shared -Wl,--no-undefined -Xlinker --fatal-warnings lu.o lf.o", "ld.so", " --no-undefined --fatal-warnings lu.o lf.o ");
+	expect_link_reproduced(host_bin, "-shared -Wl,--version-script=lu.map -Wl,-soname,lz.so lu.o lf.o", "le.so", " --version-script=lu.map -soname lz.so lu.o lf.o\n");
+	expect_link_reproduced(host_bin, "-shared -R /opt/a -R /opt/b -Wl,-z,stack-size=0x8000 lu.o lf.o", "lg.so", " -rpath /opt/a:/opt/b ");
+	expect_link_reproduced(host_bin, "-rdynamic -s -Wl,-Map,lh.map lu.o lf.o", "lh", " --export-dynamic -Map lh.map lu.o lf.o\n");
+	expect_link_reproduced(host_bin, "-static lu.o -Wl,--gc-sections lf.o", "li", " lu.o --gc-sections lf.o\n");
 }
 
 /* Checks the list of the include directories that -v writes: the form other tools read, in the order of the search. */
@@ -4763,7 +4821,8 @@ test_end_to_end(void)
 	CHECK(strstr(line_buffer, path) != NULL);
 	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-shared -o s2.so t.c");
 	CHECK_I64(status, 0);
-	CHECK(strncmp(line_buffer, "ld -shared -soname s2.so -z stack-size=0x100000 -o s2.so ", 57) == 0);
+	CHECK(strncmp(line_buffer, "ld -shared -z stack-size=0x100000 -o s2.so ", 43) == 0);
+	CHECK(strstr(line_buffer, " -soname s2.so") != NULL);
 	CHECK(strstr(line_buffer, "crt") == NULL);
 	CHECK(strstr(line_buffer, "--dynamic-linker") == NULL);
 	CHECK(strstr(line_buffer, " <memory:t.c> ") != NULL);

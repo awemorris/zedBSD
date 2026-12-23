@@ -50,6 +50,13 @@ code, so that the preprocessor, the assembler and the linker can be used and
 tested by themselves, and so that a build system that expects them finds
 them.
 
+`cc -v` writes the link as a command line of `ld`. The driver builds that line
+together with the options and the inputs it hands to the linker, word by word,
+so the line is the link that is done: the words of `-Wl,` and `-Xlinker` stand
+in it where they stood among the operands, and `ld` makes the same output from
+it. Only an object that was compiled in the same command has no file to name;
+it is written `<memory:name>`.
+
 ## Structure
 
 ```
