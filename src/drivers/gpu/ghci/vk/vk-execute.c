@@ -5745,8 +5745,7 @@ meta_texture(
 	desc.slice_pitch = ghci_layout_layer_stride(&image->layout);
 	desc.samples = image->layout.samples;
 	desc.dimension = META_DIMENSION_2D;
-	if (image->layout.samples == 1U && image->layout.attachment != 0U)
-		desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(1U);
+	desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(ghci_layout_row_align_log2(&image->layout));
 	(void)traits;
 	desc.swizzle = META_SWIZZLE_IDENTITY;
 	(void)ghci_texture_desc_encode(out, &desc);
@@ -5812,8 +5811,7 @@ meta_texture_3d(
 	desc.slice_pitch = ghci_layout_plane(&image->layout, level);
 	desc.samples = 1U;
 	desc.dimension = META_DIMENSION_3D;
-	if (image->layout.samples == 1U && image->layout.attachment != 0U)
-		desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(1U);
+	desc.flags |= GHCI_TEX_FLAG_ROW_ALIGN_LOG2(ghci_layout_row_align_log2(&image->layout));
 	(void)traits;
 	desc.swizzle = META_SWIZZLE_IDENTITY;
 	(void)ghci_texture_desc_encode(out, &desc);

@@ -137,8 +137,9 @@ $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CPPFLAGS += -Iuserland/desktop/
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CFLAGS += $(MIKUSCAPE_LINUX_ENGINE_WARNINGS)
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): | $(MIKUSCAPE_LINUX_HEADER_COPIES)
 
-# The program.
-MIKUSCAPE_LINUX_PROGRAM_SOURCES := $(KEILAND_BROWSER_SOURCES)
+# The program; its entry sets the host's allocator up, then calls the one the POSIX systems share under another name.
+MIKUSCAPE_LINUX_PROGRAM_SOURCES := $(KEILAND_BROWSER_SOURCES) apps/browser/linux/start.c
+$(MIKUSCAPE_LINUX_BUILD)/obj/userland/desktop/browser/main-posix.o: KEILAND_LINUX_CPPFLAGS += -Dmain=browser_posix_main
 $(eval $(call KEILAND_LINUX_PROGRAM,browser,bin,$(MIKUSCAPE_LINUX_PROGRAM_SOURCES), \
 	libbrowser.so libkeiland.so libvulkan.so.1 libwayland-client.so libz.so,-lm -lpthread))
 KEILAND_LINUX_CPPFLAGS_userland_desktop_browser_ := -Iuserland/desktop/browser

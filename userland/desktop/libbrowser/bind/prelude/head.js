@@ -101,6 +101,10 @@
       REFLECT_OWN_KEYS = Reflect.ownKeys, REFLECT_GET_OWN_PROPERTY_DESCRIPTOR = Reflect.getOwnPropertyDescriptor,
       REFLECT_DELETE_PROPERTY = Reflect.deleteProperty, REFLECT_GET_PROTOTYPE_OF = Reflect.getPrototypeOf;
   var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;
+  // The getters of the window's attributes that a page may replace, called on the global object.
+  function windowGetter(name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g, name).get); }
+  var WINDOW_PARENT = windowGetter('parent'), SCROLL_X = windowGetter('scrollX'), SCROLL_Y = windowGetter('scrollY'),
+      INNER_WIDTH = windowGetter('innerWidth'), INNER_HEIGHT = windowGetter('innerHeight');
   // What the check of a URL another window is navigated to makes (a page may replace the methods of strings and of regular expressions).
   var REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);
   // RegExp.prototype.test looks up the expression's exec, which a page may replace; the built-in exec is called directly.

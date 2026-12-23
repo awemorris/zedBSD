@@ -36,8 +36,8 @@
     }
     get offsetLeft() { vvCheck(this); return 0; }
     get offsetTop() { vvCheck(this); return 0; }
-    get pageLeft() { vvCheck(this); return native.fullyActive() ? (g.scrollX || 0) : 0; }
-    get pageTop() { vvCheck(this); return native.fullyActive() ? (g.scrollY || 0) : 0; }
+    get pageLeft() { vvCheck(this); return native.fullyActive() ? SCROLL_X(g) : 0; }
+    get pageTop() { vvCheck(this); return native.fullyActive() ? SCROLL_Y(g) : 0; }
     get width() { vvCheck(this); return native.fullyActive() ? native.viewportExact()[0] : 0; }
     get height() { vvCheck(this); return native.fullyActive() ? native.viewportExact()[1] : 0; }
     get scale() { vvCheck(this); return native.fullyActive() ? 1 : 0; }
@@ -56,6 +56,5 @@
       if (vvObject === null) vvObject = new VisualViewport(KEY);
       return vvObject;
     },
-    set: function (v) { OBJECT_DEFINE_PROPERTY(g, 'visualViewport', { __proto__: null, value: v, writable: true, configurable: true, enumerable: true }); },
     configurable: true, enumerable: true
   });

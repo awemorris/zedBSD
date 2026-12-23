@@ -78,10 +78,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The stack of a frame's thread, as the page's own script thread's. */
-#define REMOTE_STACK_64		(8U * 1024U * 1024U)
-#define REMOTE_STACK_32		(2U * 1024U * 1024U)
-
 /* How long one round dispatches the network's news, in nanoseconds (the rest at the next round). */
 #define REMOTE_DISPATCH_NS	50000000ULL
 
@@ -4136,9 +4132,9 @@ cluster_start(
 		return 0;
 
 	/* The thread, with the page's own script thread's stack. */
-	stack = REMOTE_STACK_64;
+	stack = WB_SCRIPT_STACK_64;
 	if (sizeof(void *) < 8U)
-		stack = REMOTE_STACK_32;
+		stack = WB_SCRIPT_STACK_32;
 	error = wb_thread_start("browser-script", stack, cluster_run, cluster, &cluster->thread);
 	if (error != 0)
 		return error == ENOMEM ? error : EAGAIN;

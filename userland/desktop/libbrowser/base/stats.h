@@ -38,12 +38,19 @@ enum wb_memory {
  * The counters of the process (every reported item that is not memory); the table in stats.c gives each its name.
  * The layout's stages (layout.build.us to layout.post.us, summed over the builds) are the boxes built, the first
  * pass, the root's absolute places, the second pass (the boxes out of the flow) and the rest (scroll, scale, sticky);
- * layout.arena.bytes sums the bytes the arenas of the builds hold.  The layout.flex.* and layout.grid.* counters
+ * layout.arena.bytes sums the bytes the arenas of the builds hold.  The paint.region.* counters count the runs of
+ * a list painted again alone, their items, their time, and the times they were refused and the page painted whole;
+ * the paint.reframe.* counters the scenes made again (paint_scene_reframe), the time of the room and the copy of their
+ * items, of their runs and of letting their items go, and the bytes of their items.  The layout.flex.* and layout.grid.* counters
  * (BROWSER_LAYOUT_PAR_PROFILE=1 only) add up the containers that no other flex or grid container encloses: their
  * number, their time, and the time of each of their phases.  The layout.style.ahead.* counters add up what the
  * passes computed ahead of the walks that keep the styles: the time of the walk that computes them, and the numbers of
  * styles it computed, predicted to be kept, gave up, saw consumed by the walk that keeps them, saw computed again because
- * its prediction was wrong, left unused, never visited, or failed.  The js.jit.* counters are the just-in-time
+ * its prediction was wrong, left unused, never visited, or failed.  The js.prepare.* counters are the scripts parsed
+ * ahead on the parse threads: their number, the time of their parse and scope pass (which js.parse.us and js.compile.us
+ * count too), the time of their decoding, how long the scripts' own thread waited for them (making one there included),
+ * and those let go without being run.  The script's own thread thus spent js.parse.us + js.compile.us - js.prepare.us +
+ * js.prepare.wait.us on making code, when none was let go.  The js.jit.* counters are the just-in-time
  * compilers': the units whose budget ran out, the code memory committed, its seals (and the bytes they gave up at the
  * end of a page), flushes and failures; the js.jit.m.* ones are the measurement's (BROWSER_JIT_MEASURE=1 only): the
  * instructions run, those of raw-number code, those run after each point (N calls of k loop heads each), those the
@@ -84,6 +91,11 @@ enum wb_stat {
 	WB_STAT_JS_REPARSE_US,
 	WB_STAT_JS_REPARSE_BYTES,
 	WB_STAT_JS_COMPILE_US,
+	WB_STAT_JS_PREPARE_COUNT,
+	WB_STAT_JS_PREPARE_US,
+	WB_STAT_JS_PREPARE_DECODE_US,
+	WB_STAT_JS_PREPARE_WAIT_US,
+	WB_STAT_JS_PREPARE_DROP_COUNT,
 	WB_STAT_JS_LAZY_COUNT,
 	WB_STAT_JS_LAZY_US,
 	WB_STAT_JS_LAZY_MAX_US,
@@ -282,6 +294,15 @@ enum wb_stat {
 	WB_STAT_GPU_DAMAGE_FULL_SCROLL_COUNT,
 	WB_STAT_GPU_DAMAGE_FULL_SKIPPED_COUNT,
 	WB_STAT_GPU_DAMAGE_FULL_MEMORY_COUNT,
+	WB_STAT_PAINT_REGION_COUNT,
+	WB_STAT_PAINT_REGION_ITEMS,
+	WB_STAT_PAINT_REGION_US,
+	WB_STAT_PAINT_REGION_REFUSED_COUNT,
+	WB_STAT_PAINT_REFRAME_COUNT,
+	WB_STAT_PAINT_REFRAME_COPY_US,
+	WB_STAT_PAINT_REFRAME_SPANS_US,
+	WB_STAT_PAINT_REFRAME_FREE_US,
+	WB_STAT_PAINT_REFRAME_BYTES,
 	WB_STAT_COUNT
 };
 

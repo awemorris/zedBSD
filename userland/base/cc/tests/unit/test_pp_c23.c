@@ -895,6 +895,7 @@ test_has_attribute(void)
 
 	/* An attribute that is an error to use, a standard attribute the table lacks and an unknown name give 0. */
 	expect_if(PP_STD_C23, "__has_attribute(cleanup) || __has_attribute(musttail) || __has_attribute(nodiscard) || __has_attribute(foo)", 0);
+	expect_if(PP_STD_C17, "__has_attribute(ifunc) || __has_attribute(__naked__) || __has_attribute(gnu_inline) || __has_attribute(stdcall)", 0);
 
 	/* The operand is one name that is not expanded. */
 	expect_standard(PP_STD_C23, "#define P packed\n#if __has_attribute(P)\nT\n#else\nF\n#endif\n", "F", 0, 0);

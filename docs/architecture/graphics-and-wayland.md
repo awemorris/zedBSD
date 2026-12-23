@@ -227,6 +227,23 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      extension to put the picture on the overlay, below the desktop (`belowPrimary`) or over
      it; `libvulkan` commits the frame and the picture together with
      `GPU_DISPLAY_COMMIT` (see [the display specification](../specs/gpu-display.md#9-planes-and-commits)).
+   - A scheduled state goes with the first primary present asked for after it,
+     whose hole it matches; a commit of the picture alone waits
+     (`VK_NOT_READY`) while such a state is not presented. A state the output
+     refuses lets that frame be shown alone only where the plane already shows
+     the state's place; otherwise the frame is not shown, the screen keeps the
+     earlier one, the refusal is reported once, and the compositor composes
+     the video and draws the dropped frame again.
+   - The compositor's main thread does not wait for the output: a commit of the
+     picture alone and the question whether a buffer is still read answer "not
+     ready" and "in use" while a present or a commit is in flight or the last
+     record is not on the screen yet, and a timer asks again (`KWL PERF
+     overlay` counts them). A record that has not reached the screen 250 ms
+     after it was made is waited for no longer this way: the next commit goes
+     to the kernel, which waits for the latch and judges it (an error composes
+     the video). While only the overlay's state is busy the in-use question
+     answers by the buffer's holds, so a free buffer is never reported in use
+     for as long as presents go on.
    - A client offers its video for the overlay (and cuts the hole for it) only
      while `kl_gpu_buffer_v1.overlay_caps` tells it an NV12 overlay. The
      compositor tells nothing (all zeros) while its output has no NV12 overlay
