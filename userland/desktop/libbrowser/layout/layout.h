@@ -1764,11 +1764,18 @@ int layout_ruby_measure(struct layout_tree *tree, struct layout_box *box, layout
 int layout_ruby_text(struct layout_tree *tree, struct layout_box *box, layout_unit room, layout_unit width);
 layout_unit layout_ruby_share(int align, size_t gaps, layout_unit room, layout_unit edge);
 int layout_ruby_em(const struct layout_tree *tree, const struct layout_fragment *fragment, layout_unit *over, layout_unit *under);
-int layout_ruby_line_em(const struct layout_tree *tree, const struct layout_line *line, size_t first, size_t end, int *found, layout_unit *over, layout_unit *under);
+int layout_ruby_line_em(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, size_t first, size_t end, int *found, layout_unit *over, layout_unit *under);
 int layout_ruby_text_extent(const struct layout_tree *tree, const struct layout_box *box, layout_unit *over, layout_unit *under);
 layout_unit layout_ruby_baseline(const struct layout_box *box);
 int layout_ruby_ends_space(const struct layout_box *box);
 size_t layout_ruby_length(const struct layout_box *box);
+/* Text emphasis marks (emphasis.c). */
+const struct css_style *layout_emphasis_style(const struct layout_box *first_line_block, const struct layout_box *box);
+uint32_t layout_emphasis_code_point(const struct css_style *style, int vertical);
+int layout_emphasis_marked(uint32_t code_point);
+void layout_emphasis_font(const struct text_font *base, struct text_font *font);
+int layout_emphasis_reach(const struct layout_tree *tree, const struct css_style *style, const struct layout_fragment *fragment, layout_unit *over, layout_unit *under);
+int layout_emphasis_line_reach(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, layout_unit *over, layout_unit *under);
 int layout_vertical_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_logical_central_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);

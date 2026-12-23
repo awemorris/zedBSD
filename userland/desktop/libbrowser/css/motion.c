@@ -131,6 +131,7 @@ enum motion_field_kind {
 	MOTION_FIELD_OUTLINE_COLOR,
 	MOTION_FIELD_Z_INDEX,
 	MOTION_FIELD_DECORATION_COLOR,
+	MOTION_FIELD_EMPHASIS_COLOR,
 	MOTION_FIELD_COLOR,
 	MOTION_FIELD_BACKGROUND_COLOR,
 	MOTION_FIELD_PAINT,
@@ -195,6 +196,7 @@ static const struct motion_field motion_fields[] = {
 	{ "outline-color", "outline", MOTION_FIELD_OUTLINE_COLOR, 0 },
 	{ "z-index", "", MOTION_FIELD_Z_INDEX, 0 },
 	{ "text-decoration-color", "text-decoration", MOTION_FIELD_DECORATION_COLOR, 0 },
+	{ "text-emphasis-color", "text-emphasis", MOTION_FIELD_EMPHASIS_COLOR, 0 },
 	{ "fill", "", MOTION_FIELD_PAINT, MOTION_SVG_FILL },
 	{ "stroke", "", MOTION_FIELD_PAINT, MOTION_SVG_STROKE },
 	{ "fill-opacity", "", MOTION_FIELD_SVG_OPACITY, MOTION_SVG_FILL },
@@ -257,6 +259,7 @@ motion_field_color(
 		return 0;
 	kind = motion_fields[channel - MOTION_FIELD_FIRST].kind;
 	return kind == MOTION_FIELD_BORDER_COLOR || kind == MOTION_FIELD_OUTLINE_COLOR || kind == MOTION_FIELD_DECORATION_COLOR ||
+	    kind == MOTION_FIELD_EMPHASIS_COLOR ||
 	    kind == MOTION_FIELD_COLOR || kind == MOTION_FIELD_BACKGROUND_COLOR || kind == MOTION_FIELD_PAINT || kind == MOTION_FIELD_SVG_COLOR;
 }
 
@@ -1058,6 +1061,10 @@ motion_get(
 				value->color = style->text_decoration_color;
 				value->current = style->text_decoration_current_color;
 				break;
+			case MOTION_FIELD_EMPHASIS_COLOR:
+				value->color = style->text_emphasis_color;
+				value->current = style->text_emphasis_current_color;
+				break;
 			case MOTION_FIELD_COLOR:
 				value->color = style->color;
 				break;
@@ -1329,6 +1336,10 @@ motion_put(
 			case MOTION_FIELD_DECORATION_COLOR:
 				style->text_decoration_color = value->color;
 				style->text_decoration_current_color = value->current;
+				break;
+			case MOTION_FIELD_EMPHASIS_COLOR:
+				style->text_emphasis_color = value->color;
+				style->text_emphasis_current_color = value->current;
 				break;
 			case MOTION_FIELD_COLOR:
 				/* The colors that were currentcolor are the color, the visited link's paint color stays its own. */
@@ -3781,6 +3792,7 @@ motion_painted(
 	case MOTION_FIELD_OUTLINE_OFFSET:
 	case MOTION_FIELD_OUTLINE_COLOR:
 	case MOTION_FIELD_DECORATION_COLOR:
+	case MOTION_FIELD_EMPHASIS_COLOR:
 	case MOTION_FIELD_RADIUS:
 	case MOTION_FIELD_BOX_SHADOWS:
 	case MOTION_FIELD_TEXT_SHADOWS:

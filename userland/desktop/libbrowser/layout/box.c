@@ -5244,6 +5244,8 @@ box_styles_paint_same(
 		return 0;
 	if (style->text_decoration_color != with->text_decoration_color || style->text_decoration_current_color != with->text_decoration_current_color)
 		return 0;
+	if (style->text_emphasis_color != with->text_emphasis_color || style->text_emphasis_current_color != with->text_emphasis_current_color)
+		return 0;
 	if (style->text_fill_color != with->text_fill_color || style->text_fill_set != with->text_fill_set ||
 	    style->text_stroke_color != with->text_stroke_color || style->text_stroke_set != with->text_stroke_set)
 		return 0;
@@ -5308,6 +5310,8 @@ box_patch_colors(
 	memcpy(style->radius, from->radius, sizeof(style->radius));
 	style->text_decoration_color = from->text_decoration_color;
 	style->text_decoration_current_color = from->text_decoration_current_color;
+	style->text_emphasis_color = from->text_emphasis_color;
+	style->text_emphasis_current_color = from->text_emphasis_current_color;
 	style->text_fill_color = from->text_fill_color;
 	style->text_fill_set = from->text_fill_set;
 	style->text_stroke_color = from->text_stroke_color;
@@ -6807,6 +6811,13 @@ box_anonymous_style(
 	style->ruby_position = parent->ruby_position;
 	style->ruby_align = parent->ruby_align;
 	style->ruby_overhang = parent->ruby_overhang;
+	style->text_emphasis_mark = parent->text_emphasis_mark;
+	style->text_emphasis_open = parent->text_emphasis_open;
+	style->text_emphasis_text = parent->text_emphasis_text;
+	style->text_emphasis_color = parent->text_emphasis_color;
+	style->text_emphasis_current_color = parent->text_emphasis_current_color;
+	style->text_emphasis_under = parent->text_emphasis_under;
+	style->text_emphasis_left = parent->text_emphasis_left;
 	style->white_space = parent->white_space;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
