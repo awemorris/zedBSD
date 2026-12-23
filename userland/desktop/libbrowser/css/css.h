@@ -911,6 +911,44 @@ struct css_shape {
 	const struct css_gradient *gradient;
 };
 
+/* What an offset-path other than none is. */
+enum css_offset_kind {
+	CSS_OFFSET_PATH_DATA = 1,
+	CSS_OFFSET_RAY,
+	CSS_OFFSET_SHAPE,
+	CSS_OFFSET_BOX,
+	CSS_OFFSET_URL
+};
+
+/* The sizes of a ray(). */
+#define CSS_RAY_CLOSEST_SIDE	0
+#define CSS_RAY_CLOSEST_CORNER	1
+#define CSS_RAY_FARTHEST_SIDE	2
+#define CSS_RAY_FARTHEST_CORNER	3
+#define CSS_RAY_SIDES		4
+
+/*
+ * A computed offset-path other than none (it has no padding bytes that differ: it is zeroed before it is filled).  box
+ * is the reference box as written (0: none written, then 1 border-box, 2 padding-box, 3 content-box, 4 fill-box, 5
+ * stroke-box, 6 view-box).
+ */
+struct css_offset_path {
+	int kind;
+	int box;
+	/* path(): the data as written, NUL-terminated. */
+	const char *data;
+	/* ray(): the angle in degrees, the size, contain and the start (at_given when "at" wrote it). */
+	float angle;
+	int size;
+	int contain;
+	int at_given;
+	struct css_length at[2];
+	/* A basic shape. */
+	const struct css_shape *shape;
+	/* url(). */
+	struct vm_string *url;
+};
+
 /*
  * The properties a @position-try rule can set, as an element's style has
  * them with the rule applied (the fallback the rule's name is in).
@@ -1595,11 +1633,21 @@ struct css_style {
 
 	/*
 	 * offset-rotate: the angle in degrees (reverse is auto with 180 degrees more), and whether it is the angle alone
-	 * rather than added to the direction of the path (zero, auto 0deg, is the initial value).  It is not painted: no
-	 * box has an offset path.
+	 * rather than added to the direction of the path (zero, auto 0deg, is the initial value).
 	 */
 	float offset_rotate;
 	int offset_rotate_fixed;
+
+	/*
+	 * offset-path (NULL: none), offset-distance, offset-position (0 normal, 1 auto, 2 the position) and offset-anchor
+	 * (not set: auto); zero is the initial value of each.
+	 */
+	const struct css_offset_path *offset_path;
+	struct css_length offset_distance;
+	int offset_position_kind;
+	struct css_length offset_position[2];
+	int offset_anchor_set;
+	struct css_length offset_anchor[2];
 
 	/* aspect-ratio: the ratio as width over height (zero for none), and whether auto came with it (the initial value is auto alone). */
 	float aspect_ratio;
@@ -1917,6 +1965,8 @@ int css_anchor_shorthand_part(struct vm_heap *heap, const struct vm_string *valu
 int css_filter_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
+int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_anchor_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_visibility_serialize(int bits, struct wb_units *out);
 int css_position_area_regions(int packed, int cb_mode, int cb_direction, int self_mode, int self_direction, int *x0, int *x1, int *y0, int *y1);

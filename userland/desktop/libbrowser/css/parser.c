@@ -871,6 +871,18 @@ parser_resolve_declaration(
 		return 0;
 	}
 
+	/* An offset-path carries the URL of a reference to an SVG shape. */
+	if (declaration->value.kind == CSS_VALUE_OFFSET_PATH && declaration->value.offset_path != NULL) {
+		if (declaration->value.offset_path->kind != CSS_OFFSET_URL || declaration->value.offset_path->url == NULL)
+			return 0;
+		error = resolve(context, declaration->value.offset_path->url, &resolved);
+		if (error == ENOMEM)
+			return error;
+		if (error == 0)
+			declaration->value.offset_path->url = resolved;
+		return 0;
+	}
+
 	/* Only a URL value is resolved. */
 	if (declaration->value.kind != CSS_VALUE_URL || declaration->value.url == NULL)
 		return 0;

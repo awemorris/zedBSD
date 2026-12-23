@@ -229,6 +229,10 @@ enum computed_property {
 	COMPUTED_TRANSFORM_ORIGIN,
 	COMPUTED_PERSPECTIVE,
 	COMPUTED_OFFSET_ROTATE,
+	COMPUTED_OFFSET_PATH,
+	COMPUTED_OFFSET_DISTANCE,
+	COMPUTED_OFFSET_POSITION,
+	COMPUTED_OFFSET_ANCHOR,
 	COMPUTED_STROKE_WIDTH,
 	COMPUTED_MASK_IMAGE,
 	COMPUTED_MASK_REPEAT,
@@ -358,6 +362,8 @@ static int computed_background_list(const struct css_style *style, int property,
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
 static int computed_mask_entry(const struct css_style *style, int property, struct wb_units *out);
 static int computed_shape_outside(const struct css_shape *shape, int omitted, struct wb_units *out);
+static int computed_offset_rotate(const struct css_style *style, struct wb_units *out);
+static int computed_offset_path(const struct css_offset_path *path, struct wb_units *out);
 static int computed_contain(unsigned contain, struct wb_units *out);
 static int computed_control(const struct dom_element *element);
 static int computed_clip(const struct css_style *style, struct wb_units *out);
@@ -669,6 +675,10 @@ static const struct computed_entry computed_entries[] = {
 	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
 	{ "perspective", COMPUTED_PERSPECTIVE },
 	{ "offset-rotate", COMPUTED_OFFSET_ROTATE },
+	{ "offset-path", COMPUTED_OFFSET_PATH },
+	{ "offset-distance", COMPUTED_OFFSET_DISTANCE },
+	{ "offset-position", COMPUTED_OFFSET_POSITION },
+	{ "offset-anchor", COMPUTED_OFFSET_ANCHOR },
 	{ "translate", COMPUTED_TRANSLATE },
 	{ "rotate", COMPUTED_ROTATE },
 	{ "scale", COMPUTED_SCALE },
@@ -4122,12 +4132,27 @@ computed_write_keyword(
 		error = computed_pixels(style->outline_offset, out);
 		break;
 	case COMPUTED_OFFSET_ROTATE:
-		/* auto with its angle (reverse is written as auto 180deg), or the angle alone, as Chromium writes it. */
-		error = style->offset_rotate_fixed ? 0 : computed_ascii("auto ", out);
-		if (error == 0)
-			error = computed_number(style->offset_rotate, out);
-		if (error == 0)
-			error = computed_ascii("deg", out);
+		error = computed_offset_rotate(style, out);
+		break;
+	case COMPUTED_OFFSET_PATH:
+		error = computed_offset_path(style->offset_path, out);
+		break;
+	case COMPUTED_OFFSET_DISTANCE:
+		error = computed_length(&style->offset_distance, out);
+		break;
+	case COMPUTED_OFFSET_POSITION:
+		if (style->offset_position_kind == 0)
+			error = computed_ascii("normal", out);
+		else if (style->offset_position_kind == 1)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_write_pair(style->offset_position, out);
+		break;
+	case COMPUTED_OFFSET_ANCHOR:
+		if (!style->offset_anchor_set)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_write_pair(style->offset_anchor, out);
 		break;
 	case COMPUTED_PERSPECTIVE:
 		if (style->perspective.unit == CSS_UNIT_NONE)
@@ -5453,6 +5478,89 @@ computed_shape_outside(
 	if (error != 0)
 		return error;
 	return computed_name(computed_shape_boxes, 4, shape->box, out);
+}
+
+/* Writes offset-rotate: auto with its angle (reverse is written as auto 180deg), or the angle alone, as Chromium writes it. */
+static int
+computed_offset_rotate(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int error;
+
+	error = style->offset_rotate_fixed ? 0 : computed_ascii("auto ", out);
+	if (error == 0)
+		error = computed_number(style->offset_rotate, out);
+	if (error == 0)
+		error = computed_ascii("deg", out);
+	return error;
+}
+
+/*
+ * Writes offset-path: none, or the path with its data absolute, the ray with its angle in degrees and its start as a position, a
+ * basic shape as a clip-path writes it, a reference or a box, and then the reference box when it is not border-box.
+ */
+static int
+computed_offset_path(
+	const struct css_offset_path *path,
+	struct wb_units *out)
+{
+	static const char *const sizes[] = {
+		"closest-side", "closest-corner", "farthest-side", "farthest-corner", "sides",
+	};
+	static const char *const boxes[] = {
+		"", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box",
+	};
+	int error;
+
+	if (path == NULL)
+		return computed_ascii("none", out);
+	switch (path->kind) {
+	case CSS_OFFSET_BOX:
+		return computed_ascii(boxes[path->box], out);
+	case CSS_OFFSET_PATH_DATA:
+		error = computed_ascii("path(\"", out);
+		if (error == 0)
+			error = css_offset_path_data_write(path->data, 1, out);
+		if (error == 0)
+			error = computed_ascii("\")", out);
+		break;
+	case CSS_OFFSET_RAY:
+		error = computed_ascii("ray(", out);
+		if (error == 0)
+			error = computed_number(path->angle, out);
+		if (error == 0)
+			error = computed_ascii("deg", out);
+		if (error == 0 && path->size != CSS_RAY_CLOSEST_SIDE) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_ascii(sizes[path->size], out);
+		}
+		if (error == 0 && path->contain)
+			error = computed_ascii(" contain", out);
+		if (error == 0 && path->at_given) {
+			error = computed_ascii(" at ", out);
+			if (error == 0)
+				error = computed_write_pair(path->at, out);
+		}
+		if (error == 0)
+			error = computed_ascii(")", out);
+		break;
+	case CSS_OFFSET_SHAPE:
+		error = path->shape == NULL ? computed_ascii("none", out) : computed_shape_outside(path->shape, path->shape->box, out);
+		break;
+	case CSS_OFFSET_URL:
+		error = computed_write_url(path->url, out);
+		break;
+	default:
+		return computed_ascii("none", out);
+	}
+	if (error == 0 && path->box > 1) {
+		error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_ascii(boxes[path->box], out);
+	}
+	return error;
 }
 
 /* Writes contain: none, strict, content, or its keywords in the order size (or inline-size), layout, style, paint. */

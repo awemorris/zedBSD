@@ -196,7 +196,9 @@ enum css_value_kind {
 	/* A quotes list (an empty one is none). */
 	CSS_VALUE_QUOTES,
 	/* A comma separated list of values of one longhand (a background with several layers). */
-	CSS_VALUE_LAYERS
+	CSS_VALUE_LAYERS,
+	/* An offset-path other than none. */
+	CSS_VALUE_OFFSET_PATH
 };
 
 /* The units a declared length can have (converted to pixels by the cascade). */
@@ -515,6 +517,16 @@ enum css_property {
 	CSS_PROP_OFFSET_ROTATE,
 	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
 	CSS_PROP_TEXT_UNDERLINE_OFFSET,
+	/* offset-path: none, a path, a ray, a basic shape, a url or a reference box. */
+	CSS_PROP_OFFSET_PATH,
+	/* offset-distance: a length or percentage along the path. */
+	CSS_PROP_OFFSET_DISTANCE,
+	/* offset-position: normal, auto or a position (x then y). */
+	CSS_PROP_OFFSET_POSITION_X,
+	CSS_PROP_OFFSET_POSITION_Y,
+	/* offset-anchor: auto or a position (x then y). */
+	CSS_PROP_OFFSET_ANCHOR_X,
+	CSS_PROP_OFFSET_ANCHOR_Y,
 	CSS_PROP_COUNT
 };
 
@@ -628,6 +640,7 @@ struct css_calc {
 };
 
 struct css_value_layers;
+struct css_declared_offset_path;
 
 /*
  * A declared value, as parsed: a keyword, a length, a number, a color or
@@ -686,6 +699,8 @@ struct css_value {
 		const struct css_try_list *try_list;
 		/* CSS_VALUE_LAYERS: the entries of a multiple background (the sheet's relative URLs are resolved in place). */
 		struct css_value_layers *layers;
+		/* CSS_VALUE_OFFSET_PATH (the sheet's relative URL is resolved in place). */
+		struct css_declared_offset_path *offset_path;
 	};
 };
 
@@ -754,6 +769,25 @@ struct css_declared_shape {
 	struct css_value (*points)[2];
 	unsigned point_count;
 	const struct css_gradient *gradient;
+};
+
+/*
+ * A declared offset-path other than none.  box is the reference box as written (0: none written, then 1 border-box, 2
+ * padding-box, 3 content-box, 4 fill-box, 5 stroke-box, 6 view-box); data (NUL-terminated, in the parse's arena) is
+ * the path() of kind CSS_OFFSET_PATH_DATA as written; ray() has its angle in degrees, size, contain and at (at_given
+ * tells whether it wrote one); a basic shape is in shape; url is the reference of kind CSS_OFFSET_URL.
+ */
+struct css_declared_offset_path {
+	int kind;
+	int box;
+	const char *data;
+	float angle;
+	int size;
+	int contain;
+	int at_given;
+	struct css_value at[2];
+	const struct css_declared_shape *shape;
+	struct vm_string *url;
 };
 
 /*
@@ -1202,6 +1236,7 @@ int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const u
 int css_supports_tokens(struct vm_heap *heap, const struct css_token *tokens, size_t count, int *holds);
 void css_sheet_release(struct css_sheet *sheet);
 int css_ident_equal(const struct css_token *token, const char *ascii);
+int css_position_canonical(const uint16_t *units, const struct css_token *tokens, size_t start, size_t end, struct wb_units *out, int *known);
 
 /* The unicode-range descriptor of @font-face (urange.c). */
 int css_urange_parse(const uint16_t *units, size_t length, uint32_t *first, uint32_t *last);

@@ -5004,6 +5004,10 @@ box_split_inline(
 	style->perspective.unit = CSS_UNIT_NONE;
 	style->offset_rotate = 0.0f;
 	style->offset_rotate_fixed = 0;
+	style->offset_path = NULL;
+	memset(&style->offset_distance, 0, sizeof(style->offset_distance));
+	style->offset_position_kind = 0;
+	style->offset_anchor_set = 0;
 	style->overflow_x = CSS_OVERFLOW_VISIBLE;
 	style->overflow_y = CSS_OVERFLOW_VISIBLE;
 	style->contain &= 8U;
