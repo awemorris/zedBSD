@@ -12567,16 +12567,19 @@ cascade_container_sized(
 	    display != CSS_DISPLAY_TABLE_ROW_GROUP && display != CSS_DISPLAY_TABLE_COLUMN)
 		return 1;
 
-	/* A float, a box out of the flow, and an item of a flex or grid container are blocks. */
+	/* A float, a box out of the flow, and an item of a flex or grid container (whatever makes no box between them) are blocks. */
 	if (style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
 		return 1;
-	node = dom_flat_parent(node);
-	if (node == NULL || node->type != DOM_ELEMENT)
-		return 1;
-	above = cascade_style_slot(engine, (struct dom_element *)node);
-	if (above->element == NULL)
-		return 0;
-	display = above->style->display;
+	display = CSS_DISPLAY_CONTENTS;
+	while (display == CSS_DISPLAY_CONTENTS) {
+		node = dom_flat_parent(node);
+		if (node == NULL || node->type != DOM_ELEMENT)
+			return 1;
+		above = cascade_style_slot(engine, (struct dom_element *)node);
+		if (above->element == NULL)
+			return 0;
+		display = above->style->display;
+	}
 	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
 }
 
