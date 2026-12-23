@@ -501,10 +501,25 @@ static const int32_t check_displacements[] = {
 	0x12345678,
 	INT32_MAX,
 	INT32_MIN
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+	/* The ends riscv64 takes, next to those it refuses (check_displacement_taken). */
+	, 2040,
+	-2056,
+	4088,
+	INT32_MAX - 7
+#endif
 };
 
 /* The displacements of the indexed forms. */
-static const int32_t check_index_displacements[] = { 0, 16, -4, 4096 };
+static const int32_t check_index_displacements[] = {
+	0,
+	16,
+	-4,
+	4096
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+	, -8
+#endif
+};
 
 /*
  * The displacements of the indexed forms past one instruction's: the ends of
@@ -522,6 +537,12 @@ static const int32_t check_index_far_displacements[] = {
 	32768,
 	INT32_MAX,
 	INT32_MIN
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+	, 2040,
+	-2056,
+	4088,
+	INT32_MAX - 7
+#endif
 };
 
 /*
@@ -622,6 +643,7 @@ static int check_double_moves(struct masm_check *check);
 static int check_far_doubles(struct masm_check *check);
 static int check_double_comparisons(struct masm_check *check);
 static int check_displacement_fits(enum masm_check_op op, enum vm_masm_reg base, int32_t disp);
+static int check_displacement_taken(enum masm_check_op op, int32_t disp);
 static void check_case_init(struct masm_check_case *c, enum masm_check_op op, uint32_t inputs);
 static int check_add(struct masm_check *check, struct masm_check_case *c);
 static int check_put(struct masm_check *check, struct masm_check_case *c);
@@ -1773,6 +1795,7 @@ check_memory(
 	unsigned base;
 	unsigned i;
 	int fits;
+	int taken;
 	int failed;
 
 	/* Each load and store. */
@@ -1794,6 +1817,9 @@ check_memory(
 
 				/* The displacements, as far as REGS and CONSTS stay in the block with them. */
 				for (i = 0; i < CHECK_COUNT(check_displacements); i++) {
+					taken = check_displacement_taken((enum masm_check_op)op, check_displacements[i]);
+					if (taken == 0)
+						continue;
 					fits = check_displacement_fits((enum masm_check_op)op, (enum vm_masm_reg)base, check_displacements[i]);
 					if (fits == 0)
 						continue;
@@ -1833,6 +1859,7 @@ check_memory_indexed(
 	unsigned i;
 	int base_free;
 	int index_free;
+	int taken;
 	int32_t disp;
 	int failed;
 
@@ -1858,6 +1885,9 @@ check_memory_indexed(
 					for (i = 0; i < 4U * CHECK_COUNT(check_index_displacements); i++) {
 						shift = i % 4U;
 						disp = check_index_displacements[i / 4U];
+						taken = check_displacement_taken((enum masm_check_op)op, disp);
+						if (taken == 0)
+							continue;
 
 						/* A base that is fixed leaves what the index, shifted, must make up. */
 						if (base_free == 0 && disp % (1 << shift) != 0)
@@ -1897,12 +1927,17 @@ check_memory_indexed_far(
 	unsigned op;
 	unsigned shift;
 	unsigned i;
+	int taken;
 	int failed;
 
 	/* The load and the store, every shift and displacement. */
 	for (op = (unsigned)CHECK_LOAD64_INDEX; op <= (unsigned)CHECK_STORE64_INDEX; op++) {
 		for (shift = 0; shift < 4U; shift++) {
 			for (i = 0; i < CHECK_COUNT(check_index_far_displacements); i++) {
+				taken = check_displacement_taken((enum masm_check_op)op, check_index_far_displacements[i]);
+				if (taken == 0)
+					continue;
+
 				check_case_init(&c, (enum masm_check_op)op, 2U);
 				c.dst = VM_MASM_T0;
 				if (op == (unsigned)CHECK_STORE64_INDEX)
@@ -2209,6 +2244,32 @@ check_double_comparisons(
 	/* The functions that still wait. */
 	failed = check_run_all(check);
 	return failed;
+}
+
+/*
+ * Tells whether the machine takes a displacement for an operation on memory:
+ * riscv64 takes only a multiple of its width.
+ */
+static int
+check_displacement_taken(
+	enum masm_check_op op,
+	int32_t disp)
+{
+#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+	uint32_t size;
+
+	/* The bytes of the access. */
+	size = check_sizes[op - CHECK_LOAD64];
+	if (((uint32_t)disp & (size - 1U)) != 0U)
+		return 0;
+#else
+	/* Every machine here takes any displacement. */
+	(void)op;
+	(void)disp;
+#endif
+
+	/* Taken. */
+	return 1;
 }
 
 /*

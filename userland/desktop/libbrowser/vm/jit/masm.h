@@ -257,7 +257,9 @@ void vm_masm_mov_imm32(struct vm_masm *m, enum vm_masm_reg dst, int32_t value);
 
 /*
  * Memory at base plus disp (and plus index shifted, for the _index forms).
- * An index's shift is 0 to 3; any other is EINVAL.
+ * An index's shift is 0 to 3; any other is EINVAL.  riscv64 takes only a disp
+ * that is a multiple of the access's width (else EINVAL), and its templates
+ * keep base (plus the shifted index) a multiple of it too.
  */
 void vm_masm_load64(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);
 void vm_masm_load32u(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg base, int32_t disp);

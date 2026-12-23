@@ -241,6 +241,7 @@ static int32_t riscv_low12(int64_t value);
 static void riscv_li(struct vm_masm *m, unsigned rd, int64_t value);
 static void riscv_move(struct vm_masm *m, unsigned rd, unsigned rs);
 static unsigned riscv_address(struct vm_masm *m, unsigned base, int32_t disp, int32_t *offset);
+static int riscv_aligned(struct vm_masm *m, unsigned funct3, int32_t disp);
 static void riscv_load(struct vm_masm *m, unsigned opcode, unsigned funct3, unsigned rd, unsigned base, int32_t disp);
 static void riscv_store(struct vm_masm *m, unsigned funct3, unsigned rs, unsigned base, int32_t disp);
 static unsigned riscv_index(struct vm_masm *m, unsigned base, unsigned index, unsigned shift);
@@ -660,7 +661,8 @@ vm_masm_store8_imm(
 
 /*
  * Loads 64 bits from base plus index shifted left by shift (0 to 3) plus
- * disp.
+ * disp.  disp is checked (riscv_aligned); that base plus the shifted index
+ * is a multiple of 8 is the template's to keep, as only the run knows it.
  */
 void
 vm_masm_load64_index(
@@ -694,7 +696,8 @@ vm_masm_load64_index(
 
 /*
  * Stores 64 bits at base plus index shifted left by shift (0 to 3) plus
- * disp.
+ * disp.  disp is checked (riscv_aligned); that base plus the shifted index
+ * is a multiple of 8 is the template's to keep, as only the run knows it.
  */
 void
 vm_masm_store64_index(
@@ -2086,6 +2089,33 @@ riscv_address(
 	return RV_T6;
 }
 
+/*
+ * Tells whether disp is a multiple of the width of an access (funct3's low
+ * two bits are its log2), and fails the assembler with EINVAL when it is not:
+ * a misaligned access traps on a machine that does not do it in hardware,
+ * where the firmware's emulation takes hundreds of times as long.
+ */
+static int
+riscv_aligned(
+	struct vm_masm *m,
+	unsigned funct3,
+	int32_t disp)
+{
+	uint32_t size;
+
+	/* The bytes of the access: 1, 2, 4 or 8. */
+	size = 1U << (funct3 & 3U);
+
+	/* The low bits of a negative disp's two's complement tell as much as a positive one's. */
+	if (((uint32_t)disp & (size - 1U)) != 0U) {
+		vm_masm_fail(m, EINVAL);
+		return 0;
+	}
+
+	/* Succeeded: the access is aligned where base is. */
+	return 1;
+}
+
 /* Writes a load of the given width (opcode and funct3) from base plus disp. */
 static void
 riscv_load(
@@ -2098,6 +2128,12 @@ riscv_load(
 {
 	unsigned address;
 	int32_t offset;
+	int aligned;
+
+	/* An access the width does not divide is refused. */
+	aligned = riscv_aligned(m, funct3, disp);
+	if (!aligned)
+		return;
 
 	/* The address, then the load. */
 	address = riscv_address(m, base, disp, &offset);
@@ -2115,6 +2151,12 @@ riscv_store(
 {
 	unsigned address;
 	int32_t offset;
+	int aligned;
+
+	/* An access the width does not divide is refused. */
+	aligned = riscv_aligned(m, funct3, disp);
+	if (!aligned)
+		return;
 
 	/* The address, then the store. */
 	address = riscv_address(m, base, disp, &offset);
