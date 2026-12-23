@@ -99,6 +99,7 @@
 #include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/stats.h"
+#include "base/watch.h"
 #include "base/thread.h"
 #include "storage/records.h"
 
@@ -144,6 +145,7 @@ static int loader_handshake(struct net_request *request);
 static int loader_send(struct net_request *request);
 static int loader_receive(struct net_request *request);
 static void loader_close(struct net_request *request);
+static void loader_watch(const struct net_request *request, int error);
 static void loader_retire(struct net_request *request);
 static int loader_shareable(const struct net_request *request);
 static struct net_request *loader_leader(struct net_request *request);
@@ -496,6 +498,9 @@ loader_start(
 			made->cookie_site = strdup(send->cookie_site);
 		if (send->cookie_initiator != NULL)
 			made->cookie_initiator = strdup(send->cookie_initiator);
+		if (send->origin != NULL)
+			made->origin = strdup(send->origin);
+		made->once = send->once;
 		made->cookie_top_level = send->cookie_top_level;
 		made->mode = send->mode;
 		made->frame = send->frame;
@@ -513,7 +518,7 @@ loader_start(
 		/* A copy that could not be made fails the request. */
 		if ((send->method != NULL && made->method == NULL) || (send->headers != NULL && made->headers == NULL) || (send->referrer != NULL && made->referrer == NULL)
 		    || (send->cookie_site != NULL && made->cookie_site == NULL) || (send->cookie_initiator != NULL && made->cookie_initiator == NULL)
-		    || (send->body != NULL && send->body_length > 0 && made->body == NULL)) {
+		    || (send->origin != NULL && made->origin == NULL) || (send->body != NULL && send->body_length > 0 && made->body == NULL)) {
 			loader_free(made);
 			return ENOMEM;
 		}
@@ -616,6 +621,33 @@ net_request_cancelled(
 }
 
 /*
+ * Tells whether a request has ended and waits for the dispatch that calls its
+ * callback, for its client's thread.
+ */
+int
+net_request_ended(
+	const struct net_request *request)
+{
+	struct net_loader *loader;
+	int ended;
+
+	/* One called back already, or one whose callback is never called. */
+	if (request->delivered || request->dropped)
+		return 0;
+
+	/* The network thread says that it ended under the lock. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	ended = request->finished;
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* Whether its callback is to come. */
+	return ended;
+}
+
+/*
  * Lets a speculative request that something now needs wait for its place
  * as the others do (it went behind them, net_send); one that has its place
  * already goes on as it is.
@@ -685,6 +717,27 @@ net_request_timing(
 {
 	/* The request's times, all at once. */
 	*timing = request->timing;
+}
+
+/*
+ * Tells whether the request that brought a response, after its redirects, was a
+ * POST (one a redirect turned into a GET was not).
+ */
+int
+net_request_posted(
+	const struct net_request *request)
+{
+	int differs;
+
+	/* No method is a GET. */
+	if (request->method == NULL)
+		return 0;
+	differs = strcmp(request->method, "POST");
+	if (differs != 0)
+		return 0;
+
+	/* It posted. */
+	return 1;
 }
 
 /* Gives a request's response (its final URL, status, Content-Type and body), valid in its callback. */
@@ -2119,9 +2172,12 @@ loader_begin(
 	if (running >= WB_OS_POLL_MAX - 2U)
 		return EMFILE;
 
-	/* A kept connection (an HTTP/1.1 one) is for a request that does not offer h2 and whose kept connection did not fail. */
+	/*
+	 * A kept connection (an HTTP/1.1 one) is for a request that does not offer h2, whose kept connection did not fail, and
+	 * that may be sent again (the server may close a kept connection while the request is on its way).
+	 */
 	pooled = 0;
-	if (!request->retried && request->offer == NET_TLS_OFFER_H1)
+	if (!request->retried && !request->once && request->offer == NET_TLS_OFFER_H1)
 		pooled = 1;
 
 	/* A kept connection to the place, when there is one; none kept too long. */
@@ -2900,6 +2956,8 @@ loader_finish(
 	int64_t delta;
 	long number;
 	int differs;
+	char *null_origin;
+	int same;
 	int moved;
 	int recording;
 	int redirected;
@@ -3048,6 +3106,25 @@ loader_finish(
 		request->body = NULL;
 		request->body_length = 0;
 		request->has_body = 0;
+
+		/* Nor do the header lines that described the body, and a GET may be sent again. */
+		if (request->headers != NULL)
+			net_http_drop_body_headers(request->headers);
+		request->once = 0;
+	}
+
+	/* Its origin is told to no other origin it is redirected to. */
+	same = 1;
+	if (request->origin != NULL)
+		same = net_url_same_origin(&request->url, &next);
+	if (!same) {
+		null_origin = strdup("null");
+		if (null_origin == NULL) {
+			net_url_release(&next);
+			return ENOMEM;
+		}
+		free(request->origin);
+		request->origin = null_origin;
 	}
 
 	/* A request that keeps cookies only in its own origin stops once a hop leaves it. */
@@ -3148,6 +3225,63 @@ loader_count_timing(
 }
 
 /*
+ * Writes the line of a request that ended for the lines of the times of a
+ * page's loading (base/watch.h): its steps, how much came, over which
+ * protocol, from which host and of which type (never its URL).
+ */
+static void
+loader_watch(
+	const struct net_request *request,
+	int error)
+{
+	const struct net_timing *timing;
+	const char *method;
+	const char *host;
+	char type[64];
+	int watched;
+
+	/* Nothing unless asked for. */
+	watched = wb_watch_on();
+	if (!watched)
+		return;
+
+	/* The type without its parameters, which a space would part. */
+	type[0] = '-';
+	type[1] = '\0';
+	if (request->response.content_type.length != 0)
+		(void)snprintf(type, sizeof(type), "%s", wb_buffer_string(&request->response.content_type));
+	type[strcspn(type, "; \t\r\n")] = '\0';
+
+	/* The method and the host. */
+	method = request->method;
+	if (method == NULL)
+		method = "GET";
+	host = request->url.host;
+	if (host == NULL)
+		host = "-";
+
+	/* The line. */
+	timing = &request->timing;
+	wb_watch_line("net begun=%lld resolved=%lld connected=%lld secured=%lld sent=%lld first=%lld end=%lld bytes=%lu status=%d protocol=%d waited=%d kind=%d method=%s host=%s type=%s error=%d",
+		      (long long)timing->begun_us,
+		      (long long)timing->resolved_us,
+		      (long long)timing->connected_us,
+		      (long long)timing->secured_us,
+		      (long long)timing->sent_us,
+		      (long long)timing->first_byte_us,
+		      (long long)timing->finished_us,
+		      (unsigned long)request->response.body.length,
+		      request->response.status,
+		      timing->protocol,
+		      timing->waited_for_host,
+		      request->kind,
+		      method,
+		      host,
+		      type,
+		      error);
+}
+
+/*
  * Ends a request with an outcome: its connection closed, the TLS reason of
  * an https failure kept, its place given up, and the request goes back to
  * the caller (whose thread calls its callback).
@@ -3186,6 +3320,7 @@ loader_end(
 	/* When the request ended, and how long its steps took. */
 	request->timing.finished_us = wb_stats_now_us();
 	loader_count_timing(&request->timing);
+	loader_watch(request, error);
 
 	/* The reason an https request's connection failed, kept before the connection closes (a failure of its start is kept already). */
 	if (error != 0 && request->tls != NULL) {
@@ -3581,6 +3716,7 @@ loader_free(
 	free(request->referrer);
 	free(request->cookie_site);
 	free(request->cookie_initiator);
+	free(request->origin);
 	free(request->body);
 	free(request);
 }
@@ -4919,6 +5055,7 @@ loader_request_text(
 	send.cookie_site = request->cookie_site;
 	send.cookie_initiator = request->cookie_initiator;
 	send.cookie_top_level = request->cookie_top_level;
+	send.origin = request->origin;
 	send.mode = request->mode;
 	send.frame = request->frame;
 	send.scripted = request->scripted;

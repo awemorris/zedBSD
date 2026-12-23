@@ -1266,7 +1266,7 @@ main_loaded(
 		location = page->options->shell.start;
 	fprintf(stderr, "browser: cannot load %s: %s", location, wb_os_error_text(error));
 	if (reason[0] != '\0')
-		fprintf(stderr, " (TLS: %s)", reason);
+		fprintf(stderr, " (%s)", reason);
 	fputc('\n', stderr);
 
 	/* The mode ends without saying it again. */

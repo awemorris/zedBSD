@@ -9,10 +9,14 @@
  * libpasskey's U2F (u2f.h; FIDO U2F raw message formats): registration and
  * authentication APDUs over CTAPHID_MSG.  Every APDU is an extended length
  * one: CLA 0, INS, P1, P2, 0 and a two-byte Lc, the data, and a two-byte Le
- * of 0; the answer is its data and the two status bytes.
+ * of 0; the answer is its data and the two status bytes.  The answers are
+ * made into CTAP2's as CTAP 2.1 sections 10.2 and 10.3 say.
  */
 
 #include "u2f.h"
+
+#include "cbor.h"
+#include "verify.h"
 
 #include <errno.h>
 #include <string.h>
@@ -38,6 +42,16 @@
 /* The messages a CTAPHID_MSG answer can hold: an APDU answer's data and its status. */
 #define U2F_REPLY_MAX		(PK_U2F_CERTIFICATE_MAX + PK_U2F_PUBLIC_KEY_SIZE + PK_U2F_KEY_HANDLE_MAX + PK_SIGNATURE_MAX + 16U)
 
+/* The size of an AAGUID (a U2F key has none: zeros), and an ES256 COSE key's on P-256. */
+#define U2F_AAGUID_SIZE		16U
+#define U2F_COSE_KEY_SIZE	77U
+
+/* The bits of the user presence byte an authenticator data keeps: the presence, and the bit after it. */
+#define U2F_PRESENCE_FLAGS	0x03U
+
+/* The attestation format of a U2F registration. */
+#define U2F_FORMAT		"fido-u2f"
+
 static int u2f_exchange(struct pk_hid *hid, uint8_t instruction, uint8_t control, const uint8_t *data, size_t size,
     const struct pk_u2f_wait *wait, uint64_t deadline, uint8_t *reply, size_t *reply_size, uint16_t *status);
 static int u2f_ask(struct pk_hid *hid, uint8_t instruction, uint8_t control, const uint8_t *data, size_t size,
@@ -46,6 +60,8 @@ static int u2f_cancelled(const struct pk_u2f_wait *wait);
 static uint64_t u2f_now_ms(void);
 static void u2f_sleep_ms(unsigned milliseconds);
 static int u2f_der_item_size(const uint8_t *data, size_t size, size_t *length);
+static int u2f_der_whole(const uint8_t *data, size_t size, size_t capacity);
+static void u2f_put_party(const uint8_t *application, uint8_t flags, uint32_t counter, uint8_t *data);
 
 /* Registers a new key handle for an application (U2F_REGISTER). */
 int
@@ -184,6 +200,145 @@ pk_u2f_authenticate(
 		return EBADMSG;
 	memcpy(authentication->signature, reply + U2F_AUTHENTICATE_MIN, length);
 	authentication->signature_size = length;
+
+	/* Succeeded: the assertion. */
+	return 0;
+}
+
+/*
+ * Makes of a registration the credential a CTAP2 key would have answered
+ * (CTAP 2.1 section 10.2): the authenticator data of the application's
+ * hash, the flags UP and AT, a count of 0, an AAGUID of zeros, the key
+ * handle as the credential's ID and the public key in COSE form; the format
+ * "fido-u2f", and its statement of the signature and the certificate.
+ * Returns 0, EINVAL, EBADMSG for a registration that is not well formed,
+ * or EIO.
+ */
+int
+pk_u2f_credential(
+	const uint8_t *application,
+	const struct pk_u2f_registration *registration,
+	struct pk_made_credential *credential)
+{
+	struct pk_cbor_writer writer;
+	const uint8_t *x;
+	const uint8_t *y;
+	size_t offset;
+	int valid;
+	int error;
+
+	/* The parts of the registration: a point on the curve, a key handle, a certificate and a signature. */
+	if (application == NULL || registration == NULL || credential == NULL)
+		return EINVAL;
+	memset(credential, 0, sizeof(*credential));
+	if (registration->key_handle_size == 0U || registration->key_handle_size > sizeof(registration->key_handle))
+		return EBADMSG;
+	error = u2f_der_whole(registration->certificate, registration->certificate_size, sizeof(registration->certificate));
+	if (error != 0)
+		return error;
+	error = u2f_der_whole(registration->signature, registration->signature_size, sizeof(registration->signature));
+	if (error != 0)
+		return error;
+	if (registration->public_key[0] != 0x04U)
+		return EBADMSG;
+	x = registration->public_key + 1U;
+	y = registration->public_key + 1U + PK_P256_SIZE;
+	valid = pk_crypto_p256_valid(x, y);
+	if (!valid)
+		return EBADMSG;
+
+	/* The public key: {1: EC2, 3: ES256, -1: P-256, -2: x, -3: y}. */
+	pk_cbor_writer_init(&writer, credential->cose_key, sizeof(credential->cose_key));
+	pk_cbor_put_map(&writer, 5U);
+	pk_cbor_put_integer(&writer, 1);
+	pk_cbor_put_integer(&writer, 2);
+	pk_cbor_put_integer(&writer, 3);
+	pk_cbor_put_integer(&writer, PK_COSE_ES256);
+	pk_cbor_put_integer(&writer, -1);
+	pk_cbor_put_integer(&writer, 1);
+	pk_cbor_put_integer(&writer, -2);
+	pk_cbor_put_bytes(&writer, x, PK_P256_SIZE);
+	pk_cbor_put_integer(&writer, -3);
+	pk_cbor_put_bytes(&writer, y, PK_P256_SIZE);
+	if (writer.error != 0 || writer.length != U2F_COSE_KEY_SIZE)
+		return EIO;
+	credential->cose_key_size = writer.length;
+
+	/* The credential: its ID, its flags, and a count the key has not given. */
+	memcpy(credential->id, registration->key_handle, registration->key_handle_size);
+	credential->id_size = registration->key_handle_size;
+	credential->flags = PK_FLAG_UP | PK_FLAG_AT;
+	credential->sign_count = 0U;
+
+	/* The authenticator data: the fixed part, the AAGUID (zeros already), the ID's length, the ID and the key. */
+	u2f_put_party(application, credential->flags, credential->sign_count, credential->auth_data);
+	offset = PK_AUTH_DATA_MIN + U2F_AAGUID_SIZE;
+	credential->auth_data[offset] = (uint8_t)(credential->id_size >> 8U);
+	credential->auth_data[offset + 1U] = (uint8_t)credential->id_size;
+	offset += 2U;
+	memcpy(credential->auth_data + offset, credential->id, credential->id_size);
+	offset += credential->id_size;
+	memcpy(credential->auth_data + offset, credential->cose_key, credential->cose_key_size);
+	offset += credential->cose_key_size;
+	credential->auth_data_size = offset;
+
+	/* The attestation: {"sig": the signature, "x5c": [the certificate]}. */
+	memcpy(credential->fmt, U2F_FORMAT, sizeof(U2F_FORMAT));
+	pk_cbor_writer_init(&writer, credential->att_stmt, sizeof(credential->att_stmt));
+	pk_cbor_put_map(&writer, 2U);
+	pk_cbor_put_text(&writer, "sig", 3U);
+	pk_cbor_put_bytes(&writer, registration->signature, registration->signature_size);
+	pk_cbor_put_text(&writer, "x5c", 3U);
+	pk_cbor_put_array(&writer, 1U);
+	pk_cbor_put_bytes(&writer, registration->certificate, registration->certificate_size);
+	if (writer.error != 0)
+		return EIO;
+	credential->att_stmt_size = writer.length;
+
+	/* Succeeded: the credential. */
+	return 0;
+}
+
+/*
+ * Makes of an authentication the assertion a CTAP2 key would have answered
+ * (CTAP 2.1 section 10.3): the key handle as the credential, the
+ * authenticator data of the application's hash, the presence and the
+ * counter, and the signature.  The application is the one the key signed
+ * for (the relying party's, or the application ID's).  Returns 0, EINVAL,
+ * or EBADMSG for an authentication that is not well formed (one that only
+ * checked the key handle has no signature).
+ */
+int
+pk_u2f_assertion(
+	const uint8_t *application,
+	const uint8_t *key_handle,
+	size_t key_handle_size,
+	const struct pk_u2f_authentication *authentication,
+	struct pk_assertion_reply *reply)
+{
+	uint8_t flags;
+	int error;
+
+	/* The key handle that signed, and the signature. */
+	if (application == NULL || key_handle == NULL || authentication == NULL || reply == NULL)
+		return EINVAL;
+	memset(reply, 0, sizeof(*reply));
+	if (key_handle_size == 0U || key_handle_size > PK_U2F_KEY_HANDLE_MAX)
+		return EINVAL;
+	error = u2f_der_whole(authentication->signature, authentication->signature_size, sizeof(authentication->signature));
+	if (error != 0)
+		return error;
+
+	/* The credential and the signature. */
+	memcpy(reply->credential_id, key_handle, key_handle_size);
+	reply->credential_id_size = key_handle_size;
+	memcpy(reply->signature, authentication->signature, authentication->signature_size);
+	reply->signature_size = authentication->signature_size;
+
+	/* The authenticator data: the fixed part alone. */
+	flags = (uint8_t)(authentication->presence & U2F_PRESENCE_FLAGS);
+	u2f_put_party(application, flags, authentication->counter, reply->auth_data);
+	reply->auth_data_size = PK_AUTH_DATA_MIN;
 
 	/* Succeeded: the assertion. */
 	return 0;
@@ -392,4 +547,46 @@ u2f_der_item_size(
 	/* Succeeded: the header and the content. */
 	*length = header + content;
 	return 0;
+}
+
+/* Checks that a piece of an answer, size bytes of the capacity it has, is one DER sequence and nothing more. */
+static int
+u2f_der_whole(
+	const uint8_t *data,
+	size_t size,
+	size_t capacity)
+{
+	size_t length;
+	int error;
+
+	/* Its size is one it can have. */
+	if (size > capacity)
+		return EBADMSG;
+
+	/* The sequence is all of it. */
+	error = u2f_der_item_size(data, size, &length);
+	if (error != 0)
+		return error;
+	if (length != size)
+		return EBADMSG;
+
+	/* Succeeded: one whole sequence. */
+	return 0;
+}
+
+/* Writes the fixed part of an authenticator data (PK_AUTH_DATA_MIN bytes): the hash, the flags, the count. */
+static void
+u2f_put_party(
+	const uint8_t *application,
+	uint8_t flags,
+	uint32_t counter,
+	uint8_t *data)
+{
+	/* The count is big-endian. */
+	memcpy(data, application, PK_SHA256_SIZE);
+	data[PK_SHA256_SIZE] = flags;
+	data[PK_SHA256_SIZE + 1U] = (uint8_t)(counter >> 24U);
+	data[PK_SHA256_SIZE + 2U] = (uint8_t)(counter >> 16U);
+	data[PK_SHA256_SIZE + 3U] = (uint8_t)(counter >> 8U);
+	data[PK_SHA256_SIZE + 4U] = (uint8_t)counter;
 }

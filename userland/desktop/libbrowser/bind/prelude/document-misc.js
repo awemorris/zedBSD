@@ -8,17 +8,6 @@
       get: function () { return this.documentElement; }, configurable: true, enumerable: true
     });
   }
-  // ---- document.designMode: 'on' or 'off' (an assignment of another value does nothing)
-  if (typeof g.Document === 'function' && !('designMode' in g.Document.prototype)) (function () {
-    var designModes = new SAFE_WEAK_MAP();
-    OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'designMode', { __proto__: null, enumerable: true, configurable: true,
-      get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get designMode() { return WEAK_MAP_GET(designModes, this) === true ? 'on' : 'off'; } }, 'designMode').get,
-      set: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ set designMode(v) {
-        var mode = String(v).toLowerCase();
-        if (mode === 'on') WEAK_MAP_SET(designModes, this, true);
-        else if (mode === 'off') WEAK_MAP_DELETE(designModes, this);
-      } }, 'designMode').set });
-  })();
   // ---- Symbol.unscopables of the DOM interfaces: the names a with statement or an event handler attribute does not take from the object
   (function () {
     var u = function (C, names) {

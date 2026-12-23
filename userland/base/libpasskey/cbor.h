@@ -20,7 +20,8 @@
  * from a buffer; pk_cbor_check() first walks a whole item and refuses one
  * that is not well formed, too deep, too long, not of the shortest form,
  * or (with PK_CBOR_STRICT_MAPS) a map whose keys are out of canonical
- * order or repeated.
+ * order or repeated, or (with PK_CBOR_UNIQUE_KEYS) a map that has the
+ * same key twice.
  */
 
 #ifndef LIBPASSKEY_CBOR_H
@@ -44,8 +45,15 @@
 #define PK_CBOR_DEPTH_MAX	8U
 #define PK_CBOR_ITEMS_MAX	4096U
 
-/* pk_cbor_check(): the maps' keys must be in canonical order, with none repeated. */
+/*
+ * pk_cbor_check()'s flags: the maps' keys must be in canonical order, with
+ * none repeated (STRICT_MAPS), or only with none repeated, in any order
+ * (UNIQUE_KEYS), and no map of more than PK_CBOR_PAIRS_MAX pairs, since
+ * each key is compared with all before it.
+ */
 #define PK_CBOR_STRICT_MAPS	0x0001U
+#define PK_CBOR_UNIQUE_KEYS	0x0002U
+#define PK_CBOR_PAIRS_MAX	256U
 
 /*
  * Where a writer puts its bytes: capacity bytes at buffer, length of them

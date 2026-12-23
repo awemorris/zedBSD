@@ -36,6 +36,29 @@
 #define ANDROID_INSET_BOTTOM	3
 #define ANDROID_INSET_IME	4
 
+/* How many pastes a window has at most. */
+#define ANDROID_PASTES		8U
+
+/* What a paste is at (kl_window_paste_start, clipboard.c). */
+enum android_paste_state {
+	ANDROID_PASTE_NONE,		/* the place is free */
+	ANDROID_PASTE_ENDED,		/* answered, its input queued at the next dispatch */
+	ANDROID_PASTE_TOLD		/* its input was queued; the data stays until kl_window_paste_end */
+};
+
+/*
+ * A paste, from kl_window_paste_start to kl_window_paste_end or the
+ * window's close: its number, how it ended (code, as its input tells it)
+ * and the data in memory of its own (answered from the text Java told).
+ */
+struct android_paste {
+	enum android_paste_state state;
+	int32_t number;
+	int code;
+	char *data;
+	size_t length;
+};
+
 /* A post of kl_app_post or kl_window_post that waits for the dispatch. */
 struct android_post {
 	struct android_post *next;
@@ -95,6 +118,8 @@ struct kl_window {
 	int text_input;
 	int keyboard_suppressed;
 	int fullscreen;
+	struct android_paste pastes[ANDROID_PASTES];
+	int32_t paste_number;
 };
 
 /* app.c */
@@ -107,6 +132,9 @@ int android_app_queue(struct kl_app *app, const struct kl_app_event *event);
 
 /* Appends a window's input as a KL_APP_WINDOW event, timed now.  Returns 0 or ENOMEM. */
 int android_window_queue(struct kl_window *window, const struct kl_window_event *input);
+
+/* Takes the KL_WINDOW_PASTE input of a paste out of the ring (the others keep their order). */
+void android_app_forget_paste(struct kl_app *app, const struct kl_window *window, int32_t number);
 
 /* window.c */
 
@@ -197,6 +225,10 @@ void android_ime_bridge(struct kl_app *app, const struct keiland_bridge_event *e
 
 /* Keeps the clipboard's text the system told. */
 void android_clipboard_bridge(struct kl_app *app, const struct keiland_bridge_event *event);
+
+/* Queues the inputs of the pastes answered (from the dispatch), and lets go of a closing window's pastes. */
+void android_clipboard_step(struct kl_app *app);
+void android_clipboard_close(struct kl_window *window);
 
 /* theme.c */
 

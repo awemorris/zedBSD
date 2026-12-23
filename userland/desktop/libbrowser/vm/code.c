@@ -807,13 +807,10 @@ code_trace(
 	for (index = 0; code->literals != NULL && index < code->constant_count; index++)
 		vm_heap_visit_value(heap, &code->literals[index]);
 
-	/* The name, and the source (which is never moved). */
-	if (code->name != NULL)
-		VM_HEAP_VISIT_FIELD(heap, code->name);
-	if (code->inferred_name != NULL)
-		VM_HEAP_VISIT_FIELD(heap, code->inferred_name);
-	if (code->source != NULL)
-		vm_heap_mark(heap, &code->source->cell);
+	/* The names, and the source (which a compilation that reads its units pins). */
+	VM_HEAP_VISIT_FIELD(heap, code->name);
+	VM_HEAP_VISIT_FIELD(heap, code->inferred_name);
+	VM_HEAP_VISIT_FIELD(heap, code->source);
 }
 
 /* Frees a dead code unit's copies. */

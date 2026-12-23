@@ -68,15 +68,22 @@ ROOTFS_SERVICE_FILES := \
 	$(if $(filter y,$(CONFIG_GRAPHICAL_LOGIN)),--file /etc/keiland/session=userland/desktop/sessiond/session.sh --mode /etc/keiland/session=0755) \
 	$(if $(filter y,$(CONFIG_GRAPHICAL_LOGIN)),--file /etc/keiland/autologin=userland/desktop/sessiond/autologin --mode /etc/keiland/autologin=0644)
 
+# The run-time loader, on a platform whose C library makes one.
+ROOTFS_LD_SO := $(if $(filter %/ld.so,$(LIBC_ALL_TARGETS)),$(BUILD)/dynamic/ld.so)
+
 ROOTFS_DYNAMIC_INPUTS := \
 	$(BUILD)/dynamic/libc.so \
 	$(BUILD)/dynamic/libutil.so \
-	$(if $(wildcard $(BUILD)/dynamic/ld.so),$(BUILD)/dynamic/ld.so)
+	$(ROOTFS_LD_SO)
+
+# The sysroot's rule puts these in the build directory, so one that is
+# missing is there once the sysroot is complete.
+$(ROOTFS_DYNAMIC_INPUTS): | $(SYSROOT_COMPLETE_STAMP)
 
 ROOTFS_DYNAMIC_FILES := \
 	--file /lib/libc.so=$(BUILD)/dynamic/libc.so \
 	--file /lib/libutil.so=$(BUILD)/dynamic/libutil.so \
-	$(if $(wildcard $(BUILD)/dynamic/ld.so),--file /lib/ld.so=$(BUILD)/dynamic/ld.so --mode /lib/ld.so=0755) \
+	$(if $(ROOTFS_LD_SO),--file /lib/ld.so=$(ROOTFS_LD_SO) --mode /lib/ld.so=0755) \
 	--mode /lib/libc.so=0755 \
 	--mode /lib/libutil.so=0755
 
@@ -91,6 +98,10 @@ include userland/desktop/wallpapers/Makefile
 ifneq ($(strip $(CONFIG_USERLAND_SINGLEBINARY)),)
 ROOTFS_PACKAGE_LINK_RECORDS := $(BUILD)/packages/crunch/rootfs-links
 endif
+
+# The records of the packages made so far.  A package made on its own writes
+# its record and leaves its stamp alone, so the root follows the records too.
+ROOTFS_PACKAGE_RECORDS := $(wildcard $(BUILD)/packages/*/root-files)
 
 ROOTFS_CONFIG_STAMP := \
 	$(BUILD)/.rootfs-config
@@ -138,8 +149,8 @@ $(call ROOTFS_TREE_RULE_AT,$(1),$(2),$(3),$(or $(4),$(BUILD)/rootfs))
 endef
 
 define ROOTFS_TREE_RULE_AT
-$(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk \
-	$(PACKAGE_INPUTS) $(PROGRAM_STAMPS) $(ROOTFS_DEVELOPMENT_INPUTS) $(ROOTFS_EXTRA_INPUTS)
+$(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk mk/tools/rootfs-packages.py \
+	$(PACKAGE_INPUTS) $(PROGRAM_STAMPS) $(ROOTFS_PACKAGE_RECORDS) $(ROOTFS_DEVELOPMENT_INPUTS) $(ROOTFS_EXTRA_INPUTS)
 	@rm -rf $(4)
 	@umask 022; mkdir -p $(4) $(addprefix $(4)/,\
  $(ROOTFS_DIRECTORIES) $(ROOTFS_STICKY_DIRECTORIES))
@@ -150,34 +161,12 @@ $(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk \
 	@ln -s ../run $(4)/var/run
 	@umask 022; printf '%s\n' '$(1)' > $(4)/lib/arch.id
 	@umask 022; printf 'zedBSD ufs root v1\n' > $(4)/etc/zedbsd-root
-# What the packages installed in the build directory comes first, and the
-# files and modes the lists name come after it, so that a list (the
-# platform's, a package's or ROOTFS_EXTRA_FILES) decides a file both name.
-	@set -e; umask 022; \
-		test -d $(BUILD)/bin && cp -f $(BUILD)/bin/* $(4)/bin/ 2>/dev/null || true; \
-		test -d $(BUILD)/sbin && cp -f $(BUILD)/sbin/* $(4)/sbin/ 2>/dev/null || true; \
-		if test -d $(BUILD)/usr/bin; then mkdir -p $(4)/usr/bin && cp -f $(BUILD)/usr/bin/* $(4)/usr/bin/ 2>/dev/null || true; fi; \
-		if test -d $(BUILD)/usr/sbin; then mkdir -p $(4)/usr/sbin && cp -f $(BUILD)/usr/sbin/* $(4)/usr/sbin/ 2>/dev/null || true; fi; \
-		if test -d $(BUILD)/usr/libexec; then mkdir -p $(4)/usr/libexec && cp -f $(BUILD)/usr/libexec/* $(4)/usr/libexec/ 2>/dev/null || true; fi; \
-		if test -d $(BUILD)/dynamic; then mkdir -p $(4)/lib && for library in $(BUILD)/dynamic/*; do \
-			test -e "$(BUILD)/usr/lib/$$$${library##*/}" || cp -f "$$$$library" $(4)/lib/; done; fi; \
-		if test -d $(BUILD)/usr/lib; then mkdir -p $(4)/usr/lib && cp -f $(BUILD)/usr/lib/* $(4)/usr/lib/ 2>/dev/null || true; fi; \
-		if test -d $(BUILD)/lib/firmware; then mkdir -p $(4)/lib/firmware && cp -RP $(BUILD)/lib/firmware/. $(4)/lib/firmware/; fi; \
-		if test -d $(BUILD)/usr/share; then mkdir -p $(4)/usr/share && cp -RP $(BUILD)/usr/share/. $(4)/usr/share/ 2>/dev/null || true; fi; \
-		if test -d $(BUILD)/share; then mkdir -p $(4)/share && cp -RP $(BUILD)/share/. $(4)/share/ 2>/dev/null || true; fi; \
-		if test -d $(BUILD)/etc; then mkdir -p $(4)/etc && cp -RP $(BUILD)/etc/. $(4)/etc/ 2>/dev/null || true; fi; \
-		chmod 0755 $(4)/bin/* $(4)/sbin/* 2>/dev/null || true; \
-		test -d $(4)/usr/bin && chmod 0755 $(4)/usr/bin/* 2>/dev/null || true; \
-		test -d $(4)/usr/sbin && chmod 0755 $(4)/usr/sbin/* 2>/dev/null || true; \
-		test -d $(4)/usr/libexec && chmod 0755 $(4)/usr/libexec/* 2>/dev/null || true; \
-		chmod 0755 $(4)/lib/*.so* 2>/dev/null || true; \
-		test -d $(4)/usr/lib && chmod 0755 $(4)/usr/lib/*.so* 2>/dev/null || true; \
-		test -f $(4)/lib/ld.so && chmod 0755 $(4)/lib/ld.so || true; \
-		for record in $(BUILD)/packages/*/mode; do \
-			test -f "$$$$record" || continue; \
-			read -r path mode < "$$$$record"; \
-			test -f "$(4)$$$$path" && chmod "$$$$mode" "$(4)$$$$path"; \
-		done; true
+# What the records of the packages list comes first, and the files and
+# modes the lists name come after it, so that a list (the platform's, a
+# package's or ROOTFS_EXTRA_FILES) decides a file both name.  Nothing else is
+# taken from the build directory, where files of an earlier build may remain.
+	@umask 022; $$(PYTHON) -I mk/tools/rootfs-packages.py --build $(BUILD) --root $(4) \
+		$(patsubst $(BUILD)/packages/%/.stamp,%,$(PROGRAM_STAMPS))
 # Every directory is 0755 (but the sticky ones) before the lists' modes,
 # so that a --mode a list gives a directory stays.
 	@find $(4) \( -path $(4)/tmp -o -path $(4)/shm -o -path $(4)/var/mail -o -path $(4)/var/tmp \) \
@@ -249,29 +238,10 @@ $(ROOTFS_CONFIG_STAMP): FORCE_ROOTFS_CONFIG
 	fi
 
 
-# The programs the packages put in the build directory (bin, sbin, usr/bin,
-# usr/sbin and usr/libexec) are copied by the root's rule itself, 0755 and
-# then the mode each one's package recorded (setuid, 0500).  The lists do
-# not name them: a --file or --mode of a list comes after the recorded mode
-# and would take its place, and only on a build directory that had them
-# when the build was read.  They stay the root's inputs, so that a program
-# made again makes the root again.
-ROOTFS_BIN_FILES := $(sort $(BUILD)/bin/sh $(wildcard $(BUILD)/bin/*))
-ROOTFS_BIN_INPUTS := $(ROOTFS_BIN_FILES)
-
-ROOTFS_SBIN_FILES := $(wildcard $(BUILD)/sbin/*)
-ROOTFS_SBIN_INPUTS := $(ROOTFS_SBIN_FILES)
-
-ROOTFS_USR_BIN_FILES := $(wildcard $(BUILD)/usr/bin/*)
-ROOTFS_USR_BIN_INPUTS := $(ROOTFS_USR_BIN_FILES)
-
-ROOTFS_USR_SBIN_FILES := $(wildcard $(BUILD)/usr/sbin/*)
-ROOTFS_USR_SBIN_INPUTS := $(ROOTFS_USR_SBIN_FILES)
-
-ROOTFS_LIBEXEC_FILES := $(wildcard $(BUILD)/usr/libexec/*)
-ROOTFS_LIBEXEC_INPUTS := $(ROOTFS_LIBEXEC_FILES)
-
-ROOTFS_INPUTS ?= $(ROOTFS_ACCOUNT_INPUTS) $(ROOTFS_SERVICE_INPUTS) $(ROOTFS_DYNAMIC_INPUTS) $(ROOTFS_BIN_INPUTS) $(ROOTFS_SBIN_INPUTS) $(ROOTFS_USR_BIN_INPUTS) $(ROOTFS_USR_SBIN_INPUTS) $(ROOTFS_LIBEXEC_INPUTS)
+# The programs the packages make are not among these: the root's rule takes
+# them, with their modes, from the packages' records, and follows the
+# packages' stamps.
+ROOTFS_INPUTS ?= $(ROOTFS_ACCOUNT_INPUTS) $(ROOTFS_SERVICE_INPUTS) $(ROOTFS_DYNAMIC_INPUTS)
 ROOTFS_FILES  ?= $(ROOTFS_ACCOUNT_FILES) $(ROOTFS_SPOOL_FILES) $(ROOTFS_SERVICE_FILES) $(ROOTFS_DYNAMIC_FILES)
 
 include mk/image-packages.mk

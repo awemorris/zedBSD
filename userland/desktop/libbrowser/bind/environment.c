@@ -1005,12 +1005,11 @@ bind_environment_trace(
 	/* The layout observers that wait for a rendering update or for their task, and the task's function. */
 	pending = window->layout_pending.items;
 	for (index = 0; index < window->layout_pending.count; index++)
-		vm_heap_mark(heap, pending[index]);
+		vm_heap_visit(heap, &pending[index]);
 	pending = window->layout_serving.items;
 	for (index = 0; index < window->layout_serving.count; index++)
-		vm_heap_mark(heap, pending[index]);
-	if (window->intersection_notify != NULL)
-		vm_heap_mark(heap, window->intersection_notify);
+		vm_heap_visit(heap, &pending[index]);
+	vm_heap_visit(heap, &window->intersection_notify);
 	bind_scroll_trace(heap, window);
 
 	/* Succeeded: every pending observer's references are visible. */
@@ -3045,25 +3044,22 @@ environment_timeline_trace(
 	/* Every buffered wrapper owns its immutable entry state. */
 	timeline = (struct environment_timeline *)cell;
 	vm_heap_mark(heap, &timeline->owner_global->cell);
-	vm_heap_mark(heap, &timeline->mark_prototype->cell);
-	vm_heap_mark(heap, &timeline->list_prototype->cell);
-	if (timeline->timing_record != NULL)
-		vm_heap_mark(heap, &timeline->timing_record->cell);
-	if (timeline->navigation_record != NULL)
-		vm_heap_mark(heap, &timeline->navigation_record->cell);
-	if (timeline->event_counts_record != NULL)
-		vm_heap_mark(heap, &timeline->event_counts_record->cell);
-	vm_heap_mark_value(heap, timeline->navigation_entry);
-	vm_heap_mark_value(heap, timeline->dispatch);
+	VM_HEAP_VISIT_FIELD(heap, timeline->mark_prototype);
+	VM_HEAP_VISIT_FIELD(heap, timeline->list_prototype);
+	VM_HEAP_VISIT_FIELD(heap, timeline->timing_record);
+	VM_HEAP_VISIT_FIELD(heap, timeline->navigation_record);
+	VM_HEAP_VISIT_FIELD(heap, timeline->event_counts_record);
+	vm_heap_visit_value(heap, &timeline->navigation_entry);
+	vm_heap_visit_value(heap, &timeline->dispatch);
 	entries = timeline->entries.items;
 	for (index = 0; index < timeline->entries.count; index++) {
-		vm_heap_mark_value(heap, entries[index]);
+		vm_heap_visit_value(heap, &entries[index]);
 	}
 
 	/* Active registrations retain their genuine callback-owning observer wrappers. */
 	entries = timeline->observers.items;
 	for (index = 0; index < timeline->observers.count; index++) {
-		vm_heap_mark_value(heap, entries[index]);
+		vm_heap_visit_value(heap, &entries[index]);
 	}
 
 	/* Succeeded: the timeline's relevant realm and current marks remain reachable. */
@@ -3101,12 +3097,10 @@ environment_mark_trace(
 
 	/* Saved entries remain readable after clearMarks and frame retirement. */
 	mark = (struct environment_mark *)cell;
-	vm_heap_mark(heap, &mark->name->cell);
-	vm_heap_mark_value(heap, mark->detail);
-	if (mark->content_type != NULL)
-		vm_heap_mark(heap, &mark->content_type->cell);
-	if (mark->timeline != NULL)
-		vm_heap_mark(heap, &mark->timeline->cell);
+	VM_HEAP_VISIT_FIELD(heap, mark->name);
+	vm_heap_visit_value(heap, &mark->detail);
+	VM_HEAP_VISIT_FIELD(heap, mark->content_type);
+	VM_HEAP_VISIT_FIELD(heap, mark->timeline);
 
 	/* Succeeded: a saved entry retains its immutable primitive payload. */
 	return;
@@ -7426,6 +7420,9 @@ bind_environment_release(
 	/* The program is told the window's WebAuthn requests are over. */
 	bind_webauthn_end(window, 1);
 
+	/* The answers to its writes of the clipboard are nobody's. */
+	bind_clipboard_end(window);
+
 	/* The window's list of observers waiting for a checkpoint is C storage; the observers are not read. */
 	bind_mutation_release(window);
 	wb_vector_release(&window->layout_pending);
@@ -7473,20 +7470,19 @@ environment_layout_observer_trace(
 
 	/* The callback is run later, so the observer keeps it, and the object it is called on. */
 	observer = (struct environment_layout_observer *)cell;
-	vm_heap_mark_value(heap, observer->callback);
-	vm_heap_mark_value(heap, observer->root);
-	if (observer->wrapper != NULL)
-		vm_heap_mark(heap, &observer->wrapper->cell);
+	vm_heap_visit_value(heap, &observer->callback);
+	vm_heap_visit_value(heap, &observer->root);
+	VM_HEAP_VISIT_FIELD(heap, observer->wrapper);
 	if (observer->incumbent != NULL && observer->incumbent->managed)
 		vm_heap_mark(heap, &observer->incumbent->cell);
 
 	/* The targets are watched (or wait for the rendering update), the entries wait for the task that delivers them. */
 	items = observer->targets.items;
 	for (index = 0; index < observer->targets.count; index++)
-		vm_heap_mark_value(heap, items[index]);
+		vm_heap_visit_value(heap, &items[index]);
 	items = observer->records.items;
 	for (index = 0; index < observer->records.count; index++)
-		vm_heap_mark_value(heap, items[index]);
+		vm_heap_visit_value(heap, &items[index]);
 
 	/* Succeeded: the observer's graph is reachable. */
 	return;
@@ -8134,10 +8130,10 @@ environment_intersection_entry_trace(
 
 	/* The values are the script's objects. */
 	entry = (struct environment_intersection_entry *)cell;
-	vm_heap_mark_value(heap, entry->target);
-	vm_heap_mark_value(heap, entry->root_bounds);
-	vm_heap_mark_value(heap, entry->bounding);
-	vm_heap_mark_value(heap, entry->intersection);
+	vm_heap_visit_value(heap, &entry->target);
+	vm_heap_visit_value(heap, &entry->root_bounds);
+	vm_heap_visit_value(heap, &entry->bounding);
+	vm_heap_visit_value(heap, &entry->intersection);
 
 	/* Succeeded: the entry's graph is reachable. */
 	return;
@@ -8972,11 +8968,11 @@ environment_resize_entry_trace(
 
 	/* The values are the script's objects. */
 	entry = (struct environment_resize_entry *)cell;
-	vm_heap_mark_value(heap, entry->target);
-	vm_heap_mark_value(heap, entry->content_rect);
-	vm_heap_mark_value(heap, entry->border_box_size);
-	vm_heap_mark_value(heap, entry->content_box_size);
-	vm_heap_mark_value(heap, entry->device_box_size);
+	vm_heap_visit_value(heap, &entry->target);
+	vm_heap_visit_value(heap, &entry->content_rect);
+	vm_heap_visit_value(heap, &entry->border_box_size);
+	vm_heap_visit_value(heap, &entry->content_box_size);
+	vm_heap_visit_value(heap, &entry->device_box_size);
 
 	/* Succeeded: the entry's graph is reachable. */
 	return;
@@ -10069,19 +10065,18 @@ environment_performance_observer_trace(
 
 	/* A saved observer owns its callback and relevant global even after a frame retires. */
 	observer = (struct environment_performance_observer *)cell;
-	vm_heap_mark(heap, &observer->timeline->cell);
-	vm_heap_mark_value(heap, observer->callback);
+	VM_HEAP_VISIT_FIELD(heap, observer->timeline);
+	vm_heap_visit_value(heap, &observer->callback);
 	if (observer->incumbent != NULL && observer->incumbent->managed)
 		vm_heap_mark(heap, &observer->incumbent->cell);
 
 	/* The callback's receiver is the genuine wrapper, never a reconstructed lookalike. */
-	if (observer->wrapper != NULL)
-		vm_heap_mark(heap, &observer->wrapper->cell);
+	VM_HEAP_VISIT_FIELD(heap, observer->wrapper);
 
 	/* Pending marks retain their independently managed entry payloads. */
 	records = observer->records.items;
 	for (index = 0; index < observer->records.count; index++) {
-		vm_heap_mark_value(heap, records[index]);
+		vm_heap_visit_value(heap, &records[index]);
 	}
 
 	/* Succeeded: the observer graph remains owned through real VM references. */
@@ -10120,7 +10115,7 @@ environment_performance_list_trace(
 	list = (struct environment_performance_list *)cell;
 	entries = list->entries.items;
 	for (index = 0; index < list->entries.count; index++) {
-		vm_heap_mark_value(heap, entries[index]);
+		vm_heap_visit_value(heap, &entries[index]);
 	}
 
 	/* Succeeded: every actual entry in this independent snapshot remains reachable. */
