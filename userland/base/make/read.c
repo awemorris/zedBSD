@@ -119,7 +119,7 @@ static void skip_define(struct reader *reader);
 static void process_include(struct reader *reader, char *rest, int must_exist);
 static void process_undefine(struct reader *reader, const char *rest, enum variable_origin origin);
 static void process_export(struct reader *reader, char *rest, int export, int private_word);
-static const char *skip_modifiers(const char *text);
+static const char *skip_modifiers(const char *text, int before_define);
 static int find_separator(const char *text, const char **separator, enum assign_kind *kind, size_t *operator_length);
 static void process_assignment(struct reader *reader, char *text, const char *separator, enum assign_kind kind, size_t operator_length, enum variable_origin origin, int export, int private_word);
 static char *cut_recipe(char *line);
@@ -469,7 +469,7 @@ process_line(
 
 	/* In a branch that is not used, a define's body is skipped whole, whatever words stand before define. */
 	if (!used) {
-		name = skip_modifiers(text);
+		name = skip_modifiers(text, 1);
 		is_word = word_is(name, "define", NULL);
 		if (is_word)
 			skip_define(reader);
@@ -1361,7 +1361,7 @@ take_private(
 
 	/* What the line is without it. */
 	found = find_separator(copy, &separator, &kind, &operator_length);
-	name = skip_modifiers(copy);
+	name = skip_modifiers(copy, 1);
 	is_define = word_is(name, "define", NULL);
 
 	/* private is a word of an assignment or a define only. */
@@ -1434,7 +1434,7 @@ read_define(
 			break;
 		if (is_word)
 			depth--;
-		nested = skip_modifiers(text);
+		nested = skip_modifiers(text, 1);
 		is_word = word_is(nested, "define", NULL);
 		if (is_word)
 			depth++;
@@ -1495,7 +1495,7 @@ skip_define(
 			break;
 		if (is_word)
 			depth--;
-		name = skip_modifiers(text);
+		name = skip_modifiers(text, 1);
 		is_word = word_is(name, "define", NULL);
 		if (is_word)
 			depth++;
@@ -1670,22 +1670,29 @@ process_export(
 /*
  * Returns the text after the words export, unexport, override and private
  * that may come before the name of a variable, and the blanks after them.
+ * With before_define set, those that may come before define: after unexport
+ * it is a name.
  */
 static const char *
 skip_modifiers(
-	const char *text)
+	const char *text,
+	int before_define)
 {
-	static const char *const modifiers[] = {"export", "unexport", "override", "private"};
+	static const char *const modifiers[] = {"export", "override", "private", "unexport"};
 	char *rest;
+	size_t count;
 	size_t index;
 	int is_word;
 
 	/* The blanks before the first word. */
 	text = skip_blanks((char *)text);
 
-	/* Each word that is one of them. */
+	/* Each word that is one of them; unexport is the last. */
+	count = sizeof(modifiers) / sizeof(modifiers[0]);
+	if (before_define)
+		count--;
 	index = 0;
-	while (index < sizeof(modifiers) / sizeof(modifiers[0])) {
+	while (index < count) {
 		is_word = word_is(text, modifiers[index], &rest);
 		if (is_word) {
 			text = rest;
@@ -1725,7 +1732,7 @@ find_separator(
 	int words;
 
 	/* The name starts after the words that may come before it. */
-	name = skip_modifiers(text);
+	name = skip_modifiers(text, 0);
 
 	/* Each character outside the references, which are passed over whole. */
 	cursor = name;

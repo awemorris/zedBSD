@@ -3440,6 +3440,13 @@ window_make_interface(
 			return error;
 	}
 
+	/* The members that only reflect a content attribute, made when first read (the window has none). */
+	if (index != BIND_WINDOW) {
+		error = bind_define_reflections(window, target, index);
+		if (error != 0)
+			return error;
+	}
+
 	/* The interface object: new runs the interface's constructor, or throws like a call does. */
 	construct = table->construct;
 	if (construct == NULL)

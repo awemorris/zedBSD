@@ -18,8 +18,9 @@ ID, so the process also becomes the leader of a new process group.
 .PP
 The new session has no controlling terminal; the process is detached from the
 terminal it had.
-The group the process came from is examined again for being orphaned, and a
-group that has become orphaned and contains stopped processes receives
+The group the process came from and the groups of its children are examined
+again for being orphaned, and a group that has become orphaned and contains
+stopped processes receives
 .B SIGHUP
 and then
 .BR SIGCONT .

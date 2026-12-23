@@ -1928,6 +1928,7 @@ page_start_scripts(
 	host.elements_at = page_elements_at;
 	host.child_elements_at = page_child_elements_at;
 	host.child_document_size = page_child_document_size;
+	host.child_containers_sync = page_child_containers_sync;
 	host.child_scroll_to = page_child_scroll_to;
 	host.pointer_capture = page_pointer_capture;
 	host.document_write = script_document_write;

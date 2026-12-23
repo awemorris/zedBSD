@@ -845,6 +845,11 @@ struct bind_host {
 	int (*child_elements_at)(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 	/* The same for a frame's document: its laid out width and height, and a scroll its scripts ask for (kept inside the document, in its scroll_x and scroll_y). */
 	void (*child_document_size)(void *context, struct bind_window *window, double *width, double *height);
+	/*
+	 * The same frame's document laid out as it is now, a frame of no width or height too, and the sizes of its query
+	 * containers given to its cascade, which retires the styles made with other ones.
+	 */
+	void (*child_containers_sync)(void *context, struct bind_window *window);
 	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
 	/*
 	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT
