@@ -34,12 +34,12 @@
 
 /*
  * Whether -fopenmp reaches the preprocessor, the front end, the module and
- * the link.  0 until the code generation of every construct is written:
- * -fopenmp is then accepted and the program is compiled as sequential code,
+ * the link: PP_OPENMP_ENABLED, which the cpp program follows too.  While it
+ * is 0, -fopenmp is accepted and the program is compiled as sequential code,
  * as before.  A test that includes this file may define it as 1 first.
  */
 #ifndef CCD_OPENMP_ENABLED
-#define CCD_OPENMP_ENABLED 0
+#define CCD_OPENMP_ENABLED PP_OPENMP_ENABLED
 #endif
 
 /*
