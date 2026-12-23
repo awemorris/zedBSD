@@ -35,6 +35,7 @@
 #include "view/remote.h"
 #include "view/stats.h"
 #include "view/style.h"
+#include "view/watch.h"
 #include "base/base.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -327,6 +328,8 @@ struct view_front {
 	struct view_style *style;
 	struct view_presenter *presenter;
 	struct view_frames *frames;
+	/* The memory of the lines of the times of the page's loading (NULL: not asked for), from before the script thread starts to after it ended. */
+	struct view_watch *watch;
 	struct front_call *settling;
 	int64_t input_oldest_us;
 	int64_t input_pending;
@@ -461,6 +464,9 @@ view_front_create(
 		return error;
 	}
 
+	/* The lines of the times of the page's loading, when they are asked for. */
+	front->watch = view_watch_create();
+
 	/* The script thread, with a stack for deep scripts (smaller where the address space is). */
 	stack = FRONT_STACK_64;
 	if (sizeof(void *) < 8U)
@@ -470,6 +476,7 @@ view_front_create(
 		wb_cond_destroy(&front->answered);
 		wb_cond_destroy(&front->changed);
 		wb_mutex_destroy(&front->lock);
+		view_watch_destroy(front->watch);
 		free(front);
 		return error;
 	}
@@ -496,6 +503,7 @@ view_front_create(
 		wb_mutex_destroy(&front->lock);
 		wb_vector_release(&front->items);
 		wb_vector_release(&front->notes);
+		view_watch_destroy(front->watch);
 		free(front);
 		return error;
 	}
@@ -582,6 +590,7 @@ view_front_destroy(
 	wb_cond_destroy(&front->answered);
 	wb_cond_destroy(&front->changed);
 	wb_mutex_destroy(&front->lock);
+	view_watch_destroy(front->watch);
 	free(front);
 }
 
@@ -1768,6 +1777,8 @@ view_front_presented(
 		nav = portable_atomic_load(&front->drawn_nav, PORTABLE_RELAXED);
 		if (nav == portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE))
 			view_stats_mark(stats, VIEW_MARK_PRESENT_FIRST, now);
+		if (front->watch != NULL)
+			view_watch_presented(front->watch, serial, now);
 	}
 
 	/* The chance, and the script thread wakes. */
@@ -1804,6 +1815,26 @@ view_front_queued(
 
 	/* Succeeded: the count. */
 	return count;
+}
+
+/*
+ * Reports the times of the lines of the page's loading (view_watch_times):
+ * -1 each when they are not asked for.
+ */
+void
+view_front_watched(
+	const struct browser_view *view,
+	int64_t *still_ms,
+	int64_t *play_ms)
+{
+	const struct view_front *front;
+
+	/* Nothing is known without them. */
+	*still_ms = -1;
+	*play_ms = -1;
+	front = view_front_of(view);
+	if (front != NULL && front->watch != NULL)
+		view_watch_times(front->watch, still_ms, play_ms);
 }
 
 /*
@@ -2104,10 +2135,12 @@ front_loop(
 	struct front_item *item;
 	struct view_stats *stats;
 	struct vm_agent *unit;
+	char rect[VIEW_WATCH_RECT_MAX];
 	size_t index;
 	int64_t now;
 	int64_t waited;
 	int64_t opportunity_us;
+	int64_t idle_us;
 	double chain_base;
 	double chain_held;
 	int opportunity;
@@ -2117,6 +2150,7 @@ front_loop(
 	int timeout;
 	int ending;
 	int idle;
+	int found;
 
 	/* The view's counters, which the round's tasks and waits are noted in. */
 	stats = view_stats_of(front->view);
@@ -2128,6 +2162,14 @@ front_loop(
 
 	/* Round after round. */
 	for (;;) {
+		/* The looks at the page of the lines of its times go on while it is quiet. */
+		idle_us = 0;
+		if (front->watch != NULL) {
+			idle_us = wb_stats_now_us();
+			if (timeout < 0 || timeout > VIEW_WATCH_TICK_MS)
+				timeout = VIEW_WATCH_TICK_MS;
+		}
+
 		/* The wait: for an entry, news or the end, at most until the next timer. */
 		wb_mutex_lock(&front->lock);
 
@@ -2149,6 +2191,10 @@ front_loop(
 		ending = front->ending;
 
 		wb_mutex_unlock(&front->lock);
+
+		/* How long the thread had nothing to do. */
+		if (front->watch != NULL)
+			view_watch_idle(idle_us, wb_stats_now_us());
 
 		/* The agent, which an iframe's thread may hold for its turn. */
 		view_frames_enter(front->frames);
@@ -2275,6 +2321,13 @@ front_loop(
 
 		/* Releases the table of the taken entries. */
 		wb_vector_release(&taken);
+
+		/* The look at the page of the lines of its times; the place of the link to click goes the way of the console's lines. */
+		if (front->watch != NULL) {
+			found = view_watch_round(front->watch, view_page_shown(front->view), rect);
+			if (found)
+				front_console(front, front->view, 0, rect, strlen(rect));
+		}
 
 		/* The next wait's bound (no longer than a settle's next look), and the agent for the iframes' threads. */
 		timeout = browser_view_timeout(front->view);
@@ -2426,6 +2479,8 @@ front_execute(
 		error = browser_view_pointer_move(view, (float)item->x, (float)item->y, item->modifiers);
 		break;
 	case FRONT_BUTTON:
+		if (front->watch != NULL && item->pressed)
+			view_watch_input(front->watch, item->stamp_us);
 		error = browser_view_pointer_button(view, (float)item->x, (float)item->y, item->number, item->pressed, item->modifiers);
 		break;
 	case FRONT_LEAVE:
@@ -2848,6 +2903,8 @@ front_commit(
 		front->present_seen = 0;
 	portable_atomic_fetch_add(&stats->commit_count, 1, PORTABLE_RELAXED);
 	view_stats_note_list(stats, &scene->list, place.scroll_y, height);
+	if (front->watch != NULL)
+		view_watch_commit(front->watch, commit, same);
 
 	/* Succeeded: the drawing thread draws this one next (when the window does not show it already). */
 	if (shown != NULL)

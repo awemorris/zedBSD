@@ -17,6 +17,7 @@
  *   drag T1 T2 | wheel T DX DY | key NAME [shift] [ctrl] [alt] [meta] | type TEXT | tab [shift] | escape
  *   leave | shot NAME | load URL | wait-load MS | mark NAME | stats | interactive T MS | pad DY | quit
  *   window N | close | wait-window N MS
+ *   wait-quiet MS LIMIT [#id] | wait-play LIMIT
  *   touch-down ID T | touch-move ID T | touch-up ID | touch-cancel
  *
  * A target T is "X,Y" (a place in the view's pixels), "#id" (the middle of
@@ -46,6 +47,12 @@
  * compositor's close does, and "wait-window N MS" waits until the window of
  * number N is opened or MS have passed and writes "ZBROWSER AUTOPILOT window
  * N opened=1|0".
+ * "wait-quiet MS LIMIT" waits until what the view shows has stood still for MS
+ * (and, with an id, the page reported a rectangle for it)
+ * and "wait-play LIMIT" until the video of the page's player plays, both at
+ * most LIMIT ms, and write "ZBROWSER AUTOPILOT wait-quiet state=quiet|timeout
+ * t_ms=T" and "ZBROWSER AUTOPILOT wait-play state=play|timeout t_ms=T"; they
+ * read what the engine finds only when the environment has BROWSER_WATCH.
  * "ZBROWSER AUTOPILOT norect #id" for a target without a rectangle (the
  * command is skipped), the answers of wait-load and interactive, and
  * "ZBROWSER AUTOPILOT done" at the end of the file (the window goes on).
@@ -103,7 +110,9 @@ enum autopilot_wait {
 	AUTOPILOT_WAIT_SETTLE,
 	AUTOPILOT_WAIT_LOAD,
 	AUTOPILOT_WAIT_INTERACTIVE,
-	AUTOPILOT_WAIT_WINDOW
+	AUTOPILOT_WAIT_WINDOW,
+	AUTOPILOT_WAIT_QUIET,
+	AUTOPILOT_WAIT_PLAY
 };
 
 /* How a load that wait-load waits for ended. */
@@ -163,6 +172,8 @@ struct shell_autopilot {
 	int done;
 	int wait;
 	uint64_t began_us;
+	int64_t quiet_ms;
+	char quiet_id[AUTOPILOT_ID_MAX];
 	uint64_t deadline_us;
 	int load;
 	int committed;
@@ -208,6 +219,7 @@ static const struct autopilot_key autopilot_keys[] = {
 };
 
 static int autopilot_waiting(struct shell_autopilot *autopilot, struct browser_view *view, uint64_t now_us, int *next);
+static int autopilot_wait_watched(struct shell_autopilot *autopilot, struct browser_view *view, uint64_t now_us, int *next);
 static void autopilot_wait_interactive(struct shell_autopilot *autopilot, struct browser_view *view, uint64_t now_us, int *finished, int *next);
 static const char *autopilot_load_state(struct shell_autopilot *autopilot, struct browser_view *view, uint64_t now_us);
 static int autopilot_next(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, uint64_t now_us, unsigned *requests);
@@ -561,10 +573,75 @@ autopilot_waiting(
 		return 0;
 	}
 
+	/* A wait for the view to stand still, or for its video to play. */
+	if (autopilot->wait == AUTOPILOT_WAIT_QUIET || autopilot->wait == AUTOPILOT_WAIT_PLAY) {
+		finished = autopilot_wait_watched(autopilot, view, now_us, next);
+		return finished;
+	}
+
 	/* A wait for a click's effect. */
 	finished = 0;
 	autopilot_wait_interactive(autopilot, view, now_us, &finished, next);
 	return finished;
+}
+
+/*
+ * Looks at a wait for the view to stand still or for its video to play.
+ * Reports 1 when it ended (and said how), or 0 with *next the milliseconds
+ * to look again.
+ */
+static int
+autopilot_wait_watched(
+	struct shell_autopilot *autopilot,
+	struct browser_view *view,
+	uint64_t now_us,
+	int *next)
+{
+	const char *name;
+	const char *state;
+	int64_t value;
+	uint64_t left;
+	int error;
+	int found;
+
+	/* What the view tells now: -1 when it tells nothing. */
+	value = -1;
+	autopilot->read.version = BROWSER_STATS_VERSION;
+	error = browser_view_stats(view, &autopilot->read);
+	if (error == 0 && autopilot->wait == AUTOPILOT_WAIT_QUIET)
+		value = stats_value(&autopilot->read, "watch.still.ms", -1);
+	else if (error == 0)
+		value = stats_value(&autopilot->read, "watch.play.ms", -1);
+
+	/* Whether it came, or the time passed. */
+	state = NULL;
+	name = "wait-play";
+	if (autopilot->wait == AUTOPILOT_WAIT_QUIET) {
+		name = "wait-quiet";
+		found = 1;
+		if (autopilot->quiet_id[0] != '\0')
+			found = autopilot_find_rect(autopilot, autopilot->quiet_id) != NULL;
+		if (value >= autopilot->quiet_ms && found)
+			state = "quiet";
+	} else if (value >= 0) {
+		state = "play";
+	}
+	if (state == NULL && now_us >= autopilot->deadline_us)
+		state = "timeout";
+
+	/* It ended. */
+	if (state != NULL) {
+		printf("ZBROWSER AUTOPILOT %s state=%s t_ms=%llu\n", name, state, (unsigned long long)((now_us - autopilot->began_us) / 1000U));
+		fflush(stdout);
+		return 1;
+	}
+
+	/* Looks again soon. */
+	left = autopilot->deadline_us - now_us;
+	*next = autopilot_milliseconds(left);
+	if (*next > (int)AUTOPILOT_POLL_MS)
+		*next = (int)AUTOPILOT_POLL_MS;
+	return 0;
 }
 
 /*
@@ -845,6 +922,28 @@ autopilot_command(
 			if (stats_find(&autopilot->read, "mark.load.us") != NULL)
 				autopilot->load_was_done = 1;
 		}
+		autopilot->deadline_us = now_us + (uint64_t)(atof(words[1]) * 1000.0);
+		return;
+	}
+
+	/* Waits for the view to stand still. */
+	differs = strcmp(words[0], "wait-quiet");
+	if (differs == 0 && (count == 3U || count == 4U)) {
+		autopilot->wait = AUTOPILOT_WAIT_QUIET;
+		autopilot->quiet_id[0] = '\0';
+		if (count == 4U && words[3][0] == '#' && strlen(words[3]) < AUTOPILOT_ID_MAX)
+			memcpy(autopilot->quiet_id, words[3] + 1, strlen(words[3]));
+		autopilot->quiet_ms = atoi(words[1]);
+		autopilot->began_us = now_us;
+		autopilot->deadline_us = now_us + (uint64_t)(atof(words[2]) * 1000.0);
+		return;
+	}
+
+	/* Waits for the view's video to play. */
+	differs = strcmp(words[0], "wait-play");
+	if (differs == 0 && count == 2U) {
+		autopilot->wait = AUTOPILOT_WAIT_PLAY;
+		autopilot->began_us = now_us;
 		autopilot->deadline_us = now_us + (uint64_t)(atof(words[1]) * 1000.0);
 		return;
 	}

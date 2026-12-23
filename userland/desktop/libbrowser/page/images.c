@@ -25,6 +25,7 @@
 #include "net/net.h"
 #include "base/os-file.h"
 #include "base/stats.h"
+#include "base/watch.h"
 #include "base/os-system.h"
 #include "base/thread.h"
 
@@ -3906,6 +3907,68 @@ page_images_decoding(
 	return page->images_decoding != 0;
 }
 
+/*
+ * Counts the <img> elements in the viewport by what became of their
+ * pictures, for the lines of the times of the page's loading (page/watch.c):
+ * nothing while the page's list of them is not the document's.
+ */
+void
+page_images_look(
+	struct page *page,
+	struct page_watch *seen)
+{
+	struct bind_intersection *items;
+	struct bind_margins margins;
+	const struct page_image *image;
+	const struct dom_element *element;
+	double root[4];
+	size_t index;
+	int current;
+	int given;
+	int error;
+
+	/* No list, or one of the document as it was. */
+	current = images_list_current(page);
+	if (!current || page->images_list.count == 0)
+		return;
+
+	/* Where each of them stands. */
+	items = calloc(page->images_list.count, sizeof(*items));
+	if (items == NULL)
+		return;
+	for (index = 0; index < page->images_list.count; index++)
+		items[index].target = *(struct dom_node **)wb_vector_at(&page->images_list, index);
+	memset(&margins, 0, sizeof(margins));
+	given = 0;
+	error = page_intersections(page, page->document, NULL, &margins, &margins, root, &given, items, page->images_list.count);
+	if (error != 0) {
+		free(items);
+		return;
+	}
+
+	/* Each <img> that shows some of itself, by its picture. */
+	for (index = 0; index < page->images_list.count; index++) {
+		element = (const struct dom_element *)items[index].target;
+		if (!items[index].found || items[index].rect[2] <= 0.0 || items[index].rect[3] <= 0.0)
+			continue;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+			continue;
+		seen->images++;
+		if (!images_has_source(element)) {
+			seen->blank++;
+			continue;
+		}
+		image = images_of_element(page, element);
+		if (image == NULL)
+			seen->missing++;
+		else if (image->failed || image->undecodable)
+			seen->failed++;
+		else if (images_on_way(image) || image->bitmap.pixels == NULL)
+			seen->missing++;
+	}
+	free(items);
+}
+
 /* Tells whether a watched <img> waits for an image still on its way. */
 int
 page_images_waiting(
@@ -5037,6 +5100,8 @@ images_worker(
 	void *argument)
 {
 	struct images_job *job;
+	int64_t began_us;
+	int watched;
 	int error;
 
 	UNUSED_PARAMETER(argument);
@@ -5058,7 +5123,15 @@ images_worker(
 		wb_static_mutex_unlock(&images_jobs_lock);
 
 		/* The picture, decoded outside the lock; its bytes are not needed after. */
+		watched = wb_watch_on();
+		began_us = 0;
+		if (watched)
+			began_us = wb_stats_now_us();
 		error = img_decode(job->bytes, job->length, &job->bitmap);
+		if (watched) {
+			wb_watch_line("decode from=%lld to=%lld bytes=%lu width=%d height=%d error=%d",
+				      (long long)began_us, (long long)wb_stats_now_us(), (unsigned long)job->length, job->bitmap.width, job->bitmap.height, error);
+		}
 		free(job->bytes);
 		job->bytes = NULL;
 

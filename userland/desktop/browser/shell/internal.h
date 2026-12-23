@@ -537,7 +537,8 @@ struct shell_latency {
  * environment has BROWSER_STATS): the lines of the view's counters and of
  * the marks of its navigations, which the window's thread writes while it
  * runs.  started_us and last_line_us are the clock of libkeiland (when the
- * counting began, and when the last STATS line was written).  marks_nav is
+ * counting began, and when the last STATS line was written), period_us the
+ * time between two of the lines.  marks_nav is
  * the navigation the marks written belong to, and marks_written says for
  * each of its marks whether its line was written.  read is the last reading
  * of the counters, kept here because it is large.
@@ -548,6 +549,7 @@ struct shell_stats {
 	int on;
 	uint64_t started_us;
 	uint64_t last_line_us;
+	uint64_t period_us;
 	int64_t marks_nav;
 	int marks_written[8];
 	struct browser_stats read;

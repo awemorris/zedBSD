@@ -1732,6 +1732,44 @@ const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *
 struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
+/* The most elements left out and videos a look tells of (struct page_watch). */
+#define PAGE_WATCH_OUT_MAX	4U
+#define PAGE_WATCH_MEDIA_MAX	4U
+
+/* One video or sound of the page: its place in the page's table, its position (seconds), its state, its picture's size, and whether it is in an element left out (the player) and shows an advertisement. */
+struct page_watch_media {
+	unsigned number;
+	double time;
+	int ready;
+	int paused;
+	int width;
+	int height;
+	int player;
+	int advertisement;
+};
+
+/*
+ * What a look at a page's elements saw (page_watch_look): the <img>
+ * elements in the viewport (images), those whose picture has not come or is
+ * not decoded (missing), has no source (blank) or failed (failed), the
+ * rectangles of the elements left out in CSS pixels of the viewport, the
+ * device pixels in a CSS pixel (zoom), and the media.
+ */
+struct page_watch {
+	unsigned images;
+	unsigned missing;
+	unsigned blank;
+	unsigned failed;
+	double zoom;
+	double out[PAGE_WATCH_OUT_MAX][4];
+	unsigned out_count;
+	struct page_watch_media media[PAGE_WATCH_MEDIA_MAX];
+	unsigned media_count;
+};
+
+void page_watch_look(struct page *page, struct page_watch *seen);
+int page_watch_link(struct page *page, double rect[4]);
+void page_images_look(struct page *page, struct page_watch *seen);
 int page_images_pending(const struct page *page);
 int page_images_decoding(const struct page *page);
 int page_images_ready(const struct page *page);
