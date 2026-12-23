@@ -48,6 +48,7 @@ static int clipboard_finish(struct view_clipboard *clipboard, struct browser_vie
 static int clipboard_settle(struct view_clipboard *clipboard, const struct page *page, size_t index, int error);
 static void clipboard_cancel(struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t id);
 static int clipboard_is_down(const struct view_held *input);
+static int clipboard_is_press(const struct view_held *input);
 static int clipboard_moves(const struct view_held *input);
 static int clipboard_pair_held(const struct view_clipboard *clipboard, const struct view_held *input);
 static void clipboard_rest(struct view_clipboard *clipboard);
@@ -293,6 +294,7 @@ view_clipboard_hold(
 	int page_x;
 	int page_y;
 	int down;
+	int press;
 	int moves;
 	int paired;
 	int error;
@@ -339,7 +341,8 @@ view_clipboard_hold(
 		error = clipboard_copy(input->code, &kept.code);
 	if (error == 0)
 		error = clipboard_copy(input->typed, &kept.typed);
-	if (error == 0 && page != NULL && down && (input->kind == VIEW_HELD_BUTTON || input->kind == VIEW_HELD_TAP)) {
+	press = clipboard_is_press(input);
+	if (error == 0 && page != NULL && press) {
 		view_clipboard_spot(view, input->x, input->y, &page_x, &page_y);
 		error = page_press_mark(page, page_x, page_y, &kept.mark);
 	}
@@ -927,11 +930,29 @@ static int
 clipboard_is_down(
 	const struct view_held *input)
 {
+	/* A key's release, and a button's. */
 	if (input->kind == VIEW_HELD_KEY && !input->first)
 		return 0;
 	if (input->kind == VIEW_HELD_BUTTON && !input->second)
 		return 0;
+
+	/* Anything else. */
 	return 1;
+}
+
+/* Tells whether an input is a press of a button or a tap. */
+static int
+clipboard_is_press(
+	const struct view_held *input)
+{
+	/* A tap is one call; a button's says which it is. */
+	if (input->kind == VIEW_HELD_TAP)
+		return 1;
+	if (input->kind == VIEW_HELD_BUTTON && input->second)
+		return 1;
+
+	/* Another input. */
+	return 0;
 }
 
 /* Tells whether an input is one the person moves the focus with: a press, a tap or Tab. */
@@ -939,18 +960,16 @@ static int
 clipboard_moves(
 	const struct view_held *input)
 {
-	int down;
+	int press;
 	int same;
 
-	/* A release moves nothing. */
-	down = clipboard_is_down(input);
-	if (!down)
-		return 0;
-	if (input->kind == VIEW_HELD_BUTTON || input->kind == VIEW_HELD_TAP)
+	/* A press or a tap. */
+	press = clipboard_is_press(input);
+	if (press)
 		return 1;
 
-	/* Tab, among the keys. */
-	if (input->kind != VIEW_HELD_KEY || input->text == NULL)
+	/* Tab going down, among the keys. */
+	if (input->kind != VIEW_HELD_KEY || !input->first || input->text == NULL)
 		return 0;
 	same = strcmp(input->text, "Tab");
 	if (same != 0)
@@ -1055,6 +1074,7 @@ clipboard_carry_out(
 	struct page *page;
 	uint32_t button;
 	uint32_t session;
+	uint32_t current;
 	int page_x;
 	int page_y;
 	int press;
@@ -1064,7 +1084,7 @@ clipboard_carry_out(
 
 	/* A press or a tap: what it was on must be there still. */
 	page = view_clipboard_page(view);
-	press = clipboard_is_down(input) && (input->kind == VIEW_HELD_BUTTON || input->kind == VIEW_HELD_TAP);
+	press = clipboard_is_press(input);
 	button = 0U;
 	if (input->kind == VIEW_HELD_BUTTON)
 		button = 1U << ((unsigned)input->first & 31U);
@@ -1097,7 +1117,8 @@ clipboard_carry_out(
 		session = input->session;
 		if (input->moved)
 			session = clipboard->session;
-		if (page_compose_session(page) != session)
+		current = page_compose_session(page);
+		if (current != session)
 			return 0;
 	}
 

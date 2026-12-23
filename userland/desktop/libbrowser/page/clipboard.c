@@ -162,6 +162,7 @@ page_clipboard_paste(
 	const struct wb_units *text)
 {
 	struct dom_document *document;
+	const struct dom_document *focused;
 	struct dom_element *element;
 	struct wb_units written_text;
 	int written;
@@ -171,7 +172,8 @@ page_clipboard_paste(
 	/* The focus left the document, or it is gone: nobody is told. */
 	document = page->clipboard_document;
 	page_clipboard_drop(page);
-	if (document == NULL || page_focused_document(page) != document || document->view == NULL)
+	focused = page_focused_document(page);
+	if (document == NULL || focused != document || document->view == NULL)
 		return 0;
 
 	/* The paste event, at the focused control or at the page's selection. */
@@ -185,7 +187,8 @@ page_clipboard_paste(
 		return 0;
 
 	/* The text goes into the control with the focus now. */
-	if (page_focused_document(page) != document)
+	focused = page_focused_document(page);
+	if (focused != document)
 		return 0;
 	error = page_control_paste(page, document, text);
 	if (error != 0)
@@ -208,6 +211,7 @@ page_clipboard_cut_finish(
 	size_t length)
 {
 	struct dom_element *element;
+	const struct dom_element *focused;
 	int types;
 	int same;
 	int error;
@@ -224,7 +228,8 @@ page_clipboard_cut_finish(
 	/* It is as it was, as far as the cut goes. */
 	same = 0;
 	types = page_control_types(element);
-	if (types && page_focused_text(page) == element)
+	focused = page_focused_text(page);
+	if (types && focused == element)
 		error = clipboard_selects(element, text, length, &same);
 
 	/* beforeinput, the text's going, and input. */
@@ -330,7 +335,11 @@ clipboard_run(
 	element = clipboard_control(page, document);
 	if (command == BIND_CLIPBOARD_SELECT_ALL && element != NULL) {
 		error = page_control_select_all(page, element);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the control's text is selected. */
+		return 0;
 	}
 
 	/* A password's page hears nothing, and nothing is copied. */

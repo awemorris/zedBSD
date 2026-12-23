@@ -282,6 +282,43 @@ How each system carries them out:
 - **Android**: the copy the Java side told the process of answers at the next
   dispatch.
 
+#### The clipboard in the browser engine
+
+`libbrowser` reaches the clipboard only through its program: the `clipboard`
+callback asks (`BROWSER_CLIPBOARD_READ`, `WRITE`, `CANCEL`) and
+`browser_view_clipboard_answer` answers, at once or later. The contract is in
+[browser.h](../../include/libc/browser/browser.h). Without the callback the
+keys of the clipboard do nothing and scripts are refused.
+
+- **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
+  has the keys, the requests, the time they may take and the input held
+  meanwhile; `page/clipboard.c` the focused document and its text control;
+  `bind/clipboard.c` with `bind/prelude/clipboard.js` the events,
+  `DataTransfer`, `navigator.clipboard` and `execCommand`.
+- **A script never reads the clipboard by asking.** The text of a paste is
+  asked for only by the person's own paste, and reaches scripts only through
+  the `clipboardData` of that one trusted `paste` event, which is emptied when
+  the dispatch ends. No native function gives the text, `execCommand("paste")`
+  does nothing, and `readText` is refused until there is a way to ask the
+  person.
+- **A script writes** (`writeText`, `execCommand("copy")` and `"cut"`) only
+  with the person's activation and the focus, and not from a frame of another
+  origin's agent or a sandboxed opaque one.
+- **Only the document with the focus** hears of a copy, a cut or a paste; its
+  parents and its other frames learn nothing, not even that there was one. A
+  paste whose document lost the focus before the answer is dropped.
+- **A password field** gives its text to nobody: neither the events nor the
+  requests happen.
+- **Nothing waits in place.** While a read, or the write of a cut, is under
+  way, the person's later input is held and carried out after the answer in
+  its order, each as when it was made: a key typed for one origin's document
+  does not reach another's, and a press on something that has moved away goes
+  nowhere. All that is held shares one wait of two seconds, after which the
+  paste is given up. A cut leaves its field only once the program has it.
+- **Limits**: 16 MiB of UTF-8 each way, whole or not at all; 1024 inputs held.
+- What is copied or pasted, and how long it is, is never written to a log, a
+  trace or the statistics.
+
 ## libkeiland-backend: the operating-system boundary
 
 Existing Wayland compositors are tightly bound to Linux interfaces (DRM/KMS,
