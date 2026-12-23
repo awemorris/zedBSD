@@ -291,6 +291,9 @@ grid_expand_repeats(
 	definite_width = available >= 0;
 	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PX)
 		available = layout_from_px(box->style->max_width.value);
+	/* A pixel max-width set aside while the content is measured still bounds the repeats, which make that content. */
+	if (available < 0 && box->max_width_hidden)
+		available = box->max_width_aside;
 	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PERCENT && box->parent != NULL)
 		available = grid_percent_limit(box->parent->width, &box->style->max_width);
 
@@ -300,6 +303,15 @@ grid_expand_repeats(
 		minimum = layout_from_px(box->style->min_width.value);
 	if (box->style->min_width.unit == CSS_UNIT_PERCENT && box->parent != NULL)
 		minimum = grid_percent_limit(box->parent->width, &box->style->min_width);
+
+	/* A border-box limit holds the padding and the border too: the repeats fill what is left of it. */
+	if (!definite_width && box->style->box_sizing == CSS_BOX_SIZING_BORDER) {
+		frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+		if (available >= 0)
+			available = available > frame ? available - frame : 0;
+		if (minimum >= 0)
+			minimum = minimum > frame ? minimum - frame : 0;
+	}
 
 	/* An aspect-ratio carries a pixel minimum height over to a minimum width. */
 	if (!definite_width && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_AUTO &&

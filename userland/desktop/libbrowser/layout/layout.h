@@ -551,8 +551,9 @@ struct layout_box {
 	 */
 	/* A position-area aligns the box between insets on both sides (x or y). */
 	/* The containing block is the position-area's (not a grid area), and the grid area it was cut from. */
-	/* The box's max-width is set aside while its max-content width is measured. */
+	/* The box's max-width is set aside while its max-content width is measured (max_width_aside: the pixel limit set aside). */
 	int max_width_hidden;
+	layout_unit max_width_aside;
 	int area_from_anchor;
 	int area_grid_known;
 	layout_unit area_grid[4];

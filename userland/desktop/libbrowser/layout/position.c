@@ -475,6 +475,7 @@ layout_shrink_to_fit(
 	if (maximum.unit == CSS_UNIT_PX) {
 		own->max_width.unit = CSS_UNIT_NONE;
 		box->max_width_hidden = 1;
+		box->max_width_aside = layout_from_px(maximum.value);
 	}
 	error = layout_max_content(tree, box, &content);
 	box->max_width_hidden = 0;
@@ -666,6 +667,7 @@ layout_max_content_unlimited(
 {
 	struct css_style *own;
 	struct css_length maximum;
+	layout_unit aside;
 	int hidden;
 	int error;
 
@@ -680,10 +682,13 @@ layout_max_content_unlimited(
 		return ENOMEM;
 	maximum = own->max_width;
 	hidden = box->max_width_hidden;
+	aside = box->max_width_aside;
 	own->max_width.unit = CSS_UNIT_NONE;
 	box->max_width_hidden = 1;
+	box->max_width_aside = layout_from_px(maximum.value);
 	error = layout_max_content(tree, box, width);
 	box->max_width_hidden = hidden;
+	box->max_width_aside = aside;
 	own->max_width = maximum;
 	return error;
 }
