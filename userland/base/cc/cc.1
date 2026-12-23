@@ -2416,6 +2416,10 @@ of two
 .B int
 members, say) is reached through them too, by every operation, since an
 instruction needs the alignment.
+So is a complex object less aligned than its size, and one whose type is a
+typedef that an
+.B aligned
+attribute gives less than its usual alignment.
 .PP
 The compound assignments,
 .B ++
@@ -2470,6 +2474,21 @@ with the macros
 and
 .BR __ATOMIC_SEQ_CST
 (0 to 5).
+.PP
+.BI __atomic_always_lock_free( size ", " pointer )
+and
+.B __atomic_is_lock_free
+are constants: 1 when an operation of that many bytes on an object of the type
+that
+.I pointer
+points to is done by instructions, and 0 when it calls the library.
+The answer takes the alignment from the type, so a
+.B "void *"
+or a
+.B "char *"
+is 1 only for a size of 1, and a null pointer of any type asks about an object
+that is aligned to its size.
+The pointer is not evaluated.
 .PP
 .BR __atomic_load ,
 .BR __atomic_store ,

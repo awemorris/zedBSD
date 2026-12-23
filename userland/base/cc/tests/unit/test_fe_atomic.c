@@ -2092,6 +2092,83 @@ test_gnu_atomic_lock_free(void)
 }
 
 /*
+ * Checks that a lock-free query looks at the type its pointer has, and that the operations agree with it.
+ *
+ * Expected values: what GCC 14 and clang 19 both answer on x86_64 for the
+ * same types.  A pointer whose type tells less than the size is 0, and a null
+ * pointer asks about the size alone.  An operation on an object of the type
+ * and the size calls the library exactly where the answer is 0.
+ */
+static void
+test_atomic_lock_free_object(void)
+{
+	static const char *const types =
+		"struct s4 { int a, b; }; struct s8 { long long a; }; union u4 { int i[2]; char c[8]; }; struct s1 { char c[4]; };\n"
+		"typedef long long __attribute__((aligned(4))) l4; typedef long long __attribute__((aligned(16))) l16; typedef struct s4 __attribute__((aligned(8))) s48;\n"
+		"struct s4 v; struct s8 w; union u4 u; struct s1 s; long long l; l4 m; l16 o; s48 q; char c[16] __attribute__((aligned(16))); int ai[2]; short h;\n"
+		"_Atomic(struct s4) as; long double big; float _Complex z; const volatile long long cv; int *ip;\n";
+	static const struct {
+		const char *query;
+		int answer;
+	} queries[] = {
+		{"8, 0", 1}, {"8, (void *)0", 1}, {"8, (char *)0", 1}, {"8, (struct s4 *)0", 1}, {"8, 1L - 1", 1}, {"3, 0", 0}, {"16, 0", 0},
+		{"8, &v", 0}, {"4, &v", 1}, {"8, &w", 1}, {"8, &u", 0}, {"4, &s", 0}, {"8, &l", 1}, {"8, &m", 0}, {"4, &m", 1}, {"8, &o", 1}, {"8, &q", 1},
+		{"8, c", 0}, {"1, c", 1}, {"8, &c", 0}, {"4, &h", 0}, {"2, &h", 1}, {"8, ai", 0}, {"8, &ai", 0}, {"4, ai", 1}, {"8, &as", 1}, {"16, &big", 0},
+		{"8, (void *)&v", 0}, {"8, (void *)c", 0}, {"8, &cv", 1}, {"8, (struct inc *)&v", 0}, {"8, &z", 0}, {"8, &ip", 1}
+	};
+	static const struct {
+		const char *object;
+		int answer;
+	} objects[] = {
+		{"v", 0}, {"w", 1}, {"u", 0}, {"l", 1}, {"m", 0}, {"o", 1}, {"q", 1}, {"as", 1}, {"z", 0}, {"ip", 1}
+	};
+	static const char *const targets[] = {"x86_64", "arm64", "riscv64"};
+	char source[1536];
+	unsigned index;
+	unsigned target;
+
+	for (target = 0; target < 3; target++) {
+		/* Both names give the answer as a constant. */
+		for (index = 0;
+		     index < sizeof(queries) / sizeof(queries[0]);
+		     index++) {
+			snprintf(source, sizeof(source), "%s_Static_assert(__atomic_always_lock_free(%s) == %d && __atomic_is_lock_free(%s) == %d, \"\");\n",
+			    types, queries[index].query, queries[index].answer, queries[index].query, queries[index].answer);
+			expect_errors_on(targets[target], source, 0);
+		}
+
+		/* The operations call the library where the answer is 0. */
+		for (index = 0;
+		     index < sizeof(objects) / sizeof(objects[0]);
+		     index++) {
+			snprintf(source, sizeof(source), "%svoid f(void *p) { __typeof__(%s) t; __atomic_load(&%s, &t, 5); __atomic_store(&%s, &t, 5); }\n",
+			    types, objects[index].object, objects[index].object, objects[index].object);
+			expect_text_on(targets[target], source, "f", "atomic.", 2 * (unsigned long)objects[index].answer);
+			expect_text_on(targets[target], source, "f", "$__atomic_", 2 - 2 * (unsigned long)objects[index].answer);
+		}
+
+		/* The fetch, the swap and the operators of an object a typedef aligns to less than its size go to the library as well. */
+		snprintf(source, sizeof(source), "%slong long f(void) { return __atomic_add_fetch(&m, 2, 5) + __sync_val_compare_and_swap(&m, 1, 2); }\n", types);
+		expect_text_on(targets[target], source, "f", "atomic.rmw", 0);
+		expect_text_on(targets[target], source, "f", "cmpxchg", 0);
+		expect_text_on(targets[target], source, "f", "$__atomic_compare_exchange(i64 8, ", 2);
+		snprintf(source, sizeof(source), "%s_Atomic l4 a; void f(void) { a += 1; a = a + 1; }\n", types);
+		expect_text_on(targets[target], source, "f", "atomic.rmw", 0);
+		expect_text_on(targets[target], source, "f", "$__atomic_compare_exchange(i64 8, ", 1);
+		expect_text_on(targets[target], source, "f", "$__atomic_store(i64 8, ", 1);
+	}
+
+	/* The ABI of i386 aligns a long long to 4, which its instruction takes. */
+	CHECK_U64(count_errors_with_features("i386", ZC_FEAT_X86_486 | ZC_FEAT_X86_586, "long long v; _Static_assert(__atomic_always_lock_free(8, &v) == 1, \"\");"), 0);
+	CHECK_U64(count_errors_with_features("i386", ZC_FEAT_X86_486, "long long v; _Static_assert(__atomic_always_lock_free(8, &v) == 0, \"\");"), 0);
+	CHECK_U64(count_errors_with_features("i386", ZC_FEAT_X86_486 | ZC_FEAT_X86_586, "struct { int a, b; } v; _Static_assert(__atomic_always_lock_free(8, &v) == 0, \"\");"), 0);
+
+	/* The argument is a pointer. */
+	expect_errors("double d; int f(void) { return __atomic_always_lock_free(8, d); }", 1);
+	expect_warning("int f(int k) { return __atomic_always_lock_free(8, k); }", "makes a pointer from an integer without a cast");
+}
+
+/*
  * Checks the use of the GNU spellings through the portable header.
  *
  * Expected values: the macros of the header translate with no error and no
@@ -2586,6 +2663,7 @@ main(void)
 	test_gnu_atomic_value_conversions();
 	test_sync_names();
 	test_gnu_atomic_lock_free();
+	test_atomic_lock_free_object();
 	test_gnu_atomic_portable_h();
 	test_atomic_fetch_large();
 

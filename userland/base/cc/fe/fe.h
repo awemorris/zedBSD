@@ -726,6 +726,17 @@ uint64_t fe_type_size(struct fe_ctx *ctx, const struct fe_type *type, const stru
 unsigned fe_type_align(struct fe_ctx *ctx, const struct fe_type *type);
 
 /*
+ * Tells whether an atomic operation of size bytes on the object a pointer to
+ * type names is done by one instruction, as far as the alignment decides: 1
+ * or 0.  With 0 the operation calls the generic functions of the library.
+ *
+ * Every atomic operation and the lock-free queries ask here, so that they
+ * agree.  The widest operation the CPU has is asked for apart
+ * (zc_target_atomic_inline_max).
+ */
+int fe_type_atomic_is_inline(struct fe_ctx *ctx, const struct fe_type *type, uint64_t size);
+
+/*
  * Returns the alignment __alignof__ gives a type: the preferred alignment,
  * which on i386 raises double, long long and their arrays and complex types
  * (outside a record) to their size, and is fe_type_align elsewhere.

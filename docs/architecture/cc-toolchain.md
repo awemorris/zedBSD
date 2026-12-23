@@ -437,8 +437,13 @@ written for GCC and clang often use:
   value of another pointer type or an integer mixed with a pointer with a
   warning, and take any scalar as the weak argument (one that is not an integer
   constant selects the strong exchange). Every operation calls the library for
-  an object no instruction accesses: a size other than 1, 2, 4 and 8 bytes, or
-  a structure, union or array less aligned than its size. Under every name
+  an object no instruction accesses: a size other than 1, 2, 4 and 8 bytes, a
+  structure, union, array or complex object less aligned than its size, or a
+  type that a typedef's `aligned` attribute lowers below its natural
+  alignment. One function, `fe_type_atomic_is_inline`, decides this for the
+  operations, for the operators on `_Atomic` objects and for
+  `__atomic_always_lock_free` and `__atomic_is_lock_free`, which look at the
+  type of their pointer (a null pointer asks about the size alone). Under every name
   a compare-exchange reads and writes an expected value that is volatile, or
   less aligned than the object, through a temporary, and writes it back only
   when the exchange fails. The GNU fetch

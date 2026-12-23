@@ -165,7 +165,6 @@ static int gen_sizeof_vla(struct fe_irgen *gen, const struct fe_expr *expr, stru
 static void gen_vla_restore_to(struct fe_irgen *gen, unsigned depth);
 static const struct fe_type *atomic_type_of(const struct fe_type *type);
 static const struct fe_type *lvalue_atomic_type(const struct fe_expr *expr);
-static int atomic_is_lock_free(uint64_t size);
 static struct ir_call *atomic_call_new(struct fe_irgen *gen, const char *name, unsigned arg_count);
 static void atomic_call_arg(struct ir_call *call, unsigned index, struct ir_operand value, enum ir_type type, enum ir_ext ext);
 static struct ir_operand atomic_call_emit(struct fe_irgen *gen, struct ir_call *call, int returns_bool);
@@ -6283,25 +6282,6 @@ lvalue_atomic_type(
 	return NULL;
 }
 
-/*
- * Tells whether an atomic object of the size is accessed by one instruction: 1 or 0.
- *
- * Values referenced: [C17] 7.17.5 and the sizes of the integer types of the
- * three targets (a lock-free access is one of 1, 2, 4 or 8 bytes; any other
- * size goes through the generic functions of the library).
- */
-static int
-atomic_is_lock_free(
-	uint64_t size)
-{
-	/* The sizes of the integer types. */
-	if (size == 1 || size == 2 || size == 4 || size == 8)
-		return 1;
-
-	/* Anything else is not lock-free. */
-	return 0;
-}
-
 /* Starts a call to a generic atomic function of the library: a direct call of a function declared by its name. */
 static struct ir_call *
 atomic_call_new(
@@ -6455,7 +6435,7 @@ gen_atomic_load(
 		is_block = 1;
 
 	is_float = is_float_type(atomic_type);
-	is_lock_free = atomic_is_lock_free(size);
+	is_lock_free = fe_type_atomic_is_inline(gen->ctx, atomic_type, size);
 	object = address_operand(gen, address);
 
 	/* A lock-free integer or pointer is read by one instruction. */
@@ -6540,7 +6520,7 @@ gen_atomic_store(
 		is_block = 1;
 
 	is_float = is_float_type(atomic_type);
-	is_lock_free = atomic_is_lock_free(size);
+	is_lock_free = fe_type_atomic_is_inline(gen->ctx, atomic_type, size);
 	object = address_operand(gen, address);
 
 	/* A lock-free integer or pointer is written by one instruction. */
@@ -6766,7 +6746,7 @@ gen_atomic_compound(
 	if (type->kind == FE_TY_POINTER)
 		is_pointer = 1;
 
-	is_lock_free = atomic_is_lock_free(size);
+	is_lock_free = fe_type_atomic_is_inline(gen->ctx, atomic_type, size);
 	object = address_operand(gen, &left);
 
 	/* The form of the expression: ++ and -- step by one, and a postfix form yields the old value. */
