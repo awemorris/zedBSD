@@ -230,7 +230,9 @@ struct kwl_render_outcome {
  * task the thread submitted, the order it was submitted in (from 1 up),
  * by which the oldest in flight is waited for first.  A shown message
  * tells, for the job's number, which present (shown_key) the display took
- * and its present's result (result: VK_SUCCESS, or why it was not shown).
+ * and its present's result (result: VK_SUCCESS, or why it was not shown);
+ * judged is 1 when it was posted on the present's fence being signalled,
+ * so that the present's worker is done with the job.
  *
  * A task's message is the main thread's instead: it allocates it with the
  * task (number, task_command, task_fence), the thread submits and watches
@@ -251,6 +253,7 @@ struct kwl_render_message {
 	uint64_t acquire_cycles;
 	uint64_t serial;
 	unsigned shown_key;
+	unsigned judged;
 	VkCommandBuffer task_command;
 	VkFence task_fence;
 };

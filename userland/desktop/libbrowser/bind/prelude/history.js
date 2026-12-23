@@ -34,8 +34,8 @@
     function baseURL() {
       var b = document.querySelector('base[href]'), p;
       // The initial about:blank document of a frame takes the base URL of its creator, the frame's parent.
-      if (!b && docURL() === 'about:blank' && native.frameElement() && g.parent && g.parent !== g) {
-        try { p = g.parent.document.baseURI; } catch (e) { p = null; }
+      if (!b && docURL() === 'about:blank' && native.frameElement() && (p = WINDOW_PARENT(g)) && p !== g) {
+        try { p = p.document.baseURI; } catch (e) { p = null; }
         if (p) return p;
       }
       return document.baseURI;
@@ -378,7 +378,7 @@
     // One left where its fragment had put it goes back to the fragment, wherever that is by then.
     function saveScroll(entry) {
       var f = frag(entry.url), target = f ? document.querySelector(':target') : null, box, name;
-      entry.scroll = [g.scrollX || 0, g.scrollY || 0];
+      entry.scroll = [SCROLL_X(g), SCROLL_Y(g)];
       entry.atTarget = false;
       if (!target) return;
       // The target may still be an earlier entry's: pushState changes the fragment alone.
@@ -1284,12 +1284,12 @@
     }
     function navigateNamed(name, u, source, formData, user, extra) {
       var w, f = native.sandboxFlags(), out = { navigated: false };
-      if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && g.parent === g.top)) {
+      if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && WINDOW_PARENT(g) === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
         w = sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
       } else if (/^\s*_parent\s*$/i.test(name)) {
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
-        w = sameOriginWindow(g.parent) || otherOrigin(g.parent, u, formData);
+        w = sameOriginWindow(WINDOW_PARENT(g)) || otherOrigin(WINDOW_PARENT(g), u, formData);
       } else {
         w = /^\s*_blank\s*$/i.test(name) ? null : namedFrame(name, out, formData || /^\s*javascript:/i.test(u) ? null : u);
         // A window of another origin (or of an opaque one) is navigated by the native that found it, or through its location's href (neither
@@ -1328,7 +1328,7 @@
         // The top-level window or the parent: navigated as a link a script clicks that names it is (the sandbox's checks with no user
         // activation); null when it is not navigated, and the window with no URL.
         if (typeof name === 'string' && /^\s*_(top|parent)\s*$/i.test(name)) {
-          w = /^\s*_top\s*$/i.test(name) ? g.top : g.parent;
+          w = /^\s*_top\s*$/i.test(name) ? g.top : WINDOW_PARENT(g);
           if (url === undefined || url === null || String(url) === '') return w;
           u = resolveURL(url);
           return u !== null && navigateTarget(name, u, null, undefined, false) ? w : null;
