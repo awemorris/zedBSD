@@ -264,6 +264,7 @@ struct cascade_ancestor {
 #define CASCADE_SHARE_SCOPE		0x1U
 #define CASCADE_SHARE_CONTAINER		0x2U
 #define CASCADE_SHARE_SIBLINGS		0x4U
+#define CASCADE_SHARE_ATTRIBUTE		0x8U
 
 /* The answer of a selector that looked at more than the key: whether it matched, and whether it matched as a selector of a pseudo-element. */
 #define CASCADE_SHARE_MATCHED		0x1U
@@ -980,7 +981,11 @@ static int cascade_custom_intern(struct css_engine *engine, const struct css_cus
 static void cascade_custom_metrics(const struct css_engine *engine, const struct css_style *style, struct css_custom_metrics *metrics);
 static int cascade_tokens_alike(const struct css_token *left, size_t left_count, const struct css_token *right, size_t right_count);
 static int cascade_customs_computed(struct css_engine *engine, struct css_style *style, const struct css_custom *inherited);
-static int cascade_substitute(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_vector *out);
+static int cascade_substitute(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
+static int cascade_substitute_env(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
+static int cascade_substitute_attr(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
+static int cascade_attr_syntax(const struct css_token *tokens, size_t count, int *syntaxes, size_t *syntax_count);
+static size_t cascade_function_end(const struct css_token *tokens, size_t count, size_t start);
 static const struct css_custom *cascade_custom_cached(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *name);
 static const struct css_custom *cascade_custom_find(const struct css_custom *list, const struct css_token *name);
 static const struct css_custom *cascade_custom_lookup(const struct css_custom *list, const struct vm_string *name);
@@ -7495,7 +7500,7 @@ cascade_customs_make(
 	for (index = 0; index < owned->count; index++) {
 		node = own[index];
 		wb_vector_clear(tokens);
-		error = cascade_substitute(engine, style->custom, inherited, node->tokens, node->count, 0, tokens);
+		error = cascade_substitute(engine, style->custom, inherited, node->tokens, node->count, 0, drafts, tokens);
 		if (error == ENOMEM)
 			return error;
 
@@ -7854,6 +7859,7 @@ cascade_substitute(
 	const struct css_token *tokens,
 	size_t count,
 	int depth,
+	struct wb_arena *texts,
 	struct wb_vector *out)
 {
 	const struct css_custom *node;
@@ -7863,6 +7869,8 @@ cascade_substitute(
 	size_t fallback;
 	int nesting;
 	int is_var;
+	int is_env;
+	int is_attr;
 	int error;
 
 	/* A reference too deep is a cycle. */
@@ -7873,9 +7881,14 @@ cascade_substitute(
 	index = 0;
 	while (index < count) {
 		is_var = 0;
-		if (tokens[index].type == CSS_TOKEN_FUNCTION)
+		is_env = 0;
+		is_attr = 0;
+		if (tokens[index].type == CSS_TOKEN_FUNCTION) {
 			is_var = css_ident_equal(&tokens[index], "var");
-		if (!is_var) {
+			is_env = css_ident_equal(&tokens[index], "env");
+			is_attr = css_ident_equal(&tokens[index], "attr");
+		}
+		if (!is_var && !is_env && !is_attr) {
 			error = wb_vector_push(out, &tokens[index]);
 			if (error != 0)
 				return ENOMEM;
@@ -7896,6 +7909,18 @@ cascade_substitute(
 			end++;
 		}
 
+		/* env() and attr() put in what the window or the element has, else their fallback. */
+		if (is_env || is_attr) {
+			if (is_env)
+				error = cascade_substitute_env(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, out);
+			else
+				error = cascade_substitute_attr(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, out);
+			if (error != 0)
+				return error;
+			index = end + 1U;
+			continue;
+		}
+
 		/* The name, and the fallback after a comma. */
 		name_index = index + 1U;
 		while (name_index < end && tokens[name_index].type == CSS_TOKEN_WHITESPACE)
@@ -7911,9 +7936,9 @@ cascade_substitute(
 		/* The named property, when the list has a valid one. */
 		node = cascade_custom_cached(engine, list, shared, &tokens[name_index]);
 		if (node != NULL) {
-			error = cascade_substitute(engine, list, shared, node->tokens, node->count, depth + 1, out);
+			error = cascade_substitute(engine, list, shared, node->tokens, node->count, depth + 1, texts, out);
 		} else if (fallback < end) {
-			error = cascade_substitute(engine, list, shared, tokens + fallback + 1U, end - fallback - 1U, depth + 1, out);
+			error = cascade_substitute(engine, list, shared, tokens + fallback + 1U, end - fallback - 1U, depth + 1, texts, out);
 		} else {
 			error = EINVAL;
 		}
@@ -7928,6 +7953,326 @@ cascade_substitute(
 
 	/* Succeeded: the tokens are appended. */
 	return 0;
+}
+
+/*
+ * Puts in the value of an env() (its arguments, up to the closing
+ * parenthesis): the window has no inset of its own, so the safe areas and
+ * the keyboard's inset are 0px and the text scale is 1; another name, or a
+ * name with indexes, takes the fallback after the comma.  EINVAL when there
+ * is none.
+ */
+static int
+cascade_substitute_env(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *shared,
+	const struct css_token *tokens,
+	size_t count,
+	int depth,
+	struct wb_arena *texts,
+	struct wb_vector *out)
+{
+	static const char *const zero_names[] = {
+		"safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left",
+		"safe-area-max-inset-top", "safe-area-max-inset-right", "safe-area-max-inset-bottom", "safe-area-max-inset-left",
+		"keyboard-inset-top", "keyboard-inset-right", "keyboard-inset-bottom", "keyboard-inset-left",
+		"keyboard-inset-width", "keyboard-inset-height",
+	};
+	static const uint16_t px_text[] = { 'p', 'x' };
+	struct css_token value;
+	size_t name;
+	size_t at;
+	size_t which;
+	size_t unit;
+	int indexed;
+	int known;
+
+	/* The name, any indexes after it, and the comma before the fallback. */
+	name = 0;
+	while (name < count && tokens[name].type == CSS_TOKEN_WHITESPACE)
+		name++;
+	if (name >= count || tokens[name].type != CSS_TOKEN_IDENT)
+		return EINVAL;
+	at = name + 1U;
+	indexed = 0;
+	while (at < count && (tokens[at].type == CSS_TOKEN_WHITESPACE || (tokens[at].type == CSS_TOKEN_NUMBER && tokens[at].integer))) {
+		if (tokens[at].type == CSS_TOKEN_NUMBER)
+			indexed = 1;
+		at++;
+	}
+	if (at < count && tokens[at].type != CSS_TOKEN_COMMA)
+		return EINVAL;
+
+	/* A name the window has (case-sensitive, as a custom identifier is). */
+	memset(&value, 0, sizeof(value));
+	known = 0;
+	for (which = 0; !indexed && !known && which < sizeof(zero_names) / sizeof(zero_names[0]); which++) {
+		if (strlen(zero_names[which]) != tokens[name].length)
+			continue;
+		for (unit = 0; unit < tokens[name].length && tokens[name].text[unit] == (uint16_t)zero_names[which][unit]; unit++)
+			continue;
+		if (unit == tokens[name].length) {
+			known = 1;
+			value.type = CSS_TOKEN_DIMENSION;
+			value.text = px_text;
+			value.length = 2;
+			value.integer = 1;
+		}
+	}
+	if (!indexed && !known && tokens[name].length == 20U) {
+		for (unit = 0; unit < 20U && tokens[name].text[unit] == (uint16_t)"preferred-text-scale"[unit]; unit++)
+			continue;
+		if (unit == 20U) {
+			known = 1;
+			value.type = CSS_TOKEN_NUMBER;
+			value.number = 1.0;
+			value.integer = 1;
+		}
+	}
+	if (known)
+		return wb_vector_push(out, &value) != 0 ? ENOMEM : 0;
+
+	/* Else the fallback, which may have substitutions of its own. */
+	if (at >= count)
+		return EINVAL;
+	return cascade_substitute(engine, list, shared, tokens + at + 1U, count - at - 1U, depth + 1, texts, out);
+}
+
+/*
+ * Puts in the value of an attr() (its arguments, up to the closing
+ * parenthesis) as the element being styled has the attribute: a string
+ * without a type (or with raw-string), a number with the unit given, or the
+ * attribute's value parsed as the syntax of type() says.  An attribute
+ * that is absent or does not parse takes the fallback after the comma; an
+ * absent one without it is an empty string when it would be a string.
+ * The texts made are in the arena.  EINVAL when nothing can be put in.
+ */
+static int
+cascade_substitute_attr(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *shared,
+	const struct css_token *tokens,
+	size_t count,
+	int depth,
+	struct wb_arena *texts,
+	struct wb_vector *out)
+{
+	const struct dom_element *element;
+	const struct vm_string *found;
+	const struct css_token *unit_token;
+	struct css_token *parsed;
+	struct css_token value;
+	uint16_t *copy;
+	size_t parsed_count;
+	size_t name;
+	size_t at;
+	size_t close;
+	size_t first;
+	size_t last;
+	size_t index;
+	int syntaxes[4];
+	size_t syntax_count;
+	size_t which;
+	int kind;
+	int matched;
+	int error;
+
+	/* The name. */
+	name = 0;
+	while (name < count && tokens[name].type == CSS_TOKEN_WHITESPACE)
+		name++;
+	if (name >= count || tokens[name].type != CSS_TOKEN_IDENT)
+		return EINVAL;
+
+	/* The type: none or raw-string (0), a unit (1), or type() (2). */
+	at = name + 1U;
+	while (at < count && tokens[at].type == CSS_TOKEN_WHITESPACE)
+		at++;
+	kind = 0;
+	syntax_count = 0;
+	unit_token = NULL;
+	if (at < count && tokens[at].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[at], "type")) {
+		close = cascade_function_end(tokens, count, at);
+		if (close >= count)
+			return EINVAL;
+
+		/* A syntax this cannot read gives no value, so that the fallback is used. */
+		if (cascade_attr_syntax(tokens + at + 1U, close - at - 1U, syntaxes, &syntax_count) != 0)
+			syntax_count = 0;
+		kind = 2;
+		at = close + 1U;
+	} else if (at < count && tokens[at].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[at], "raw-string")) {
+		at++;
+	} else if (at < count && (tokens[at].type == CSS_TOKEN_IDENT || (tokens[at].type == CSS_TOKEN_DELIM && tokens[at].delim == '%'))) {
+		kind = 1;
+		unit_token = &tokens[at];
+		at++;
+	}
+	while (at < count && tokens[at].type == CSS_TOKEN_WHITESPACE)
+		at++;
+	if (at < count && tokens[at].type != CSS_TOKEN_COMMA)
+		return EINVAL;
+
+	/* The element's attribute of no namespace by that name (ASCII letters in any case). */
+	found = NULL;
+	element = engine != NULL ? engine->work.current : NULL;
+	if (engine != NULL)
+		engine->work.share_taint |= CASCADE_SHARE_ATTRIBUTE;
+	for (index = 0; element != NULL && found == NULL && index < element->attribute_count; index++) {
+		if (element->attributes[index].ns == DOM_NS_NONE && cascade_name_same(&tokens[name], element->attributes[index].name))
+			found = element->attributes[index].value;
+	}
+
+	/* An absent attribute without a fallback is an empty string, when a string is what it gives. */
+	memset(&value, 0, sizeof(value));
+	if (found == NULL && kind == 0 && at >= count) {
+		value.type = CSS_TOKEN_STRING;
+		return wb_vector_push(out, &value) != 0 ? ENOMEM : 0;
+	}
+
+	/* The attribute's characters, in the arena. */
+	if (found != NULL) {
+		copy = NULL;
+		if (found->length != 0) {
+			copy = wb_arena_alloc(texts, found->length * sizeof(uint16_t));
+			if (copy == NULL)
+				return ENOMEM;
+			for (index = 0; index < found->length; index++)
+				copy[index] = vm_string_at(found, index);
+		}
+
+		/* A string as it is. */
+		if (kind == 0) {
+			value.type = CSS_TOKEN_STRING;
+			value.text = copy;
+			value.length = found->length;
+			return wb_vector_push(out, &value) != 0 ? ENOMEM : 0;
+		}
+
+		/* Else its tokens, without the whitespace at their ends. */
+		parsed = NULL;
+		parsed_count = 0;
+		if (found->length != 0) {
+			error = css_tokenize(texts, copy, found->length, &parsed, &parsed_count);
+			if (error != 0)
+				return error;
+		}
+		first = 0;
+		last = parsed_count;
+		while (first < last && parsed[first].type == CSS_TOKEN_WHITESPACE)
+			first++;
+		while (last > first && (parsed[last - 1U].type == CSS_TOKEN_WHITESPACE || parsed[last - 1U].type == CSS_TOKEN_EOF))
+			last--;
+
+		/* A number with the unit given. */
+		if (kind == 1 && last == first + 1U && parsed[first].type == CSS_TOKEN_NUMBER &&
+		    (unit_token->type == CSS_TOKEN_DELIM || css_unit_known(unit_token))) {
+			value.number = parsed[first].number;
+			value.integer = parsed[first].integer;
+			if (unit_token->type == CSS_TOKEN_DELIM) {
+				value.type = CSS_TOKEN_PERCENTAGE;
+			} else {
+				value.type = CSS_TOKEN_DIMENSION;
+				value.text = unit_token->text;
+				value.length = unit_token->length;
+			}
+			return wb_vector_push(out, &value) != 0 ? ENOMEM : 0;
+		}
+
+		/* A value of one of the syntaxes type() names (not one that would substitute again). */
+		matched = 0;
+		for (which = 0; kind == 2 && last > first && !matched && which < syntax_count; which++)
+			matched = css_syntax_matches(syntaxes[which], parsed + first, last - first);
+		if (matched) {
+			for (index = first; index < last; index++) {
+				if (parsed[index].type == CSS_TOKEN_FUNCTION &&
+				    (css_ident_equal(&parsed[index], "var") || css_ident_equal(&parsed[index], "env") || css_ident_equal(&parsed[index], "attr")))
+					break;
+			}
+			if (index == last) {
+				for (index = first; index < last; index++) {
+					if (wb_vector_push(out, &parsed[index]) != 0)
+						return ENOMEM;
+				}
+				return 0;
+			}
+		}
+	}
+
+	/* Else the fallback, which may have substitutions of its own. */
+	if (at >= count)
+		return EINVAL;
+	return cascade_substitute(engine, list, shared, tokens + at + 1U, count - at - 1U, depth + 1, texts, out);
+}
+
+/*
+ * Reads the syntax inside type(): * or one or more <name>s of a kind a registered property can have, separated by |.
+ * EINVAL for another.
+ */
+static int
+cascade_attr_syntax(
+	const struct css_token *tokens,
+	size_t count,
+	int *syntaxes,
+	size_t *syntax_count)
+{
+	static const struct {
+		const char *name;
+		int kind;
+	} names[] = {
+		{ "number", CSS_SYNTAX_NUMBER }, { "integer", CSS_SYNTAX_INTEGER }, { "length", CSS_SYNTAX_LENGTH },
+		{ "percentage", CSS_SYNTAX_PERCENTAGE }, { "length-percentage", CSS_SYNTAX_LENGTH_PERCENTAGE },
+		{ "color", CSS_SYNTAX_COLOR }, { "angle", CSS_SYNTAX_ANGLE }, { "time", CSS_SYNTAX_TIME },
+	};
+	size_t first;
+	size_t last;
+	size_t which;
+	size_t found;
+	size_t at;
+
+	*syntax_count = 0;
+	first = 0;
+	last = count;
+	while (first < last && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	while (last > first && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
+		last--;
+	if (last == first + 1U && tokens[first].type == CSS_TOKEN_DELIM && tokens[first].delim == '*') {
+		syntaxes[0] = CSS_SYNTAX_ANY;
+		*syntax_count = 1;
+		return 0;
+	}
+
+	/* <name> { | <name> }, up to as many as there is room for. */
+	at = first;
+	for (;;) {
+		if (*syntax_count >= 4U || at + 3U > last || tokens[at].type != CSS_TOKEN_DELIM || tokens[at].delim != '<' ||
+		    tokens[at + 1U].type != CSS_TOKEN_IDENT || tokens[at + 2U].type != CSS_TOKEN_DELIM || tokens[at + 2U].delim != '>')
+			break;
+		found = sizeof(names) / sizeof(names[0]);
+		for (which = 0; which < sizeof(names) / sizeof(names[0]); which++) {
+			if (css_ident_equal(&tokens[at + 1U], names[which].name))
+				found = which;
+		}
+		if (found == sizeof(names) / sizeof(names[0]))
+			break;
+		syntaxes[*syntax_count] = names[found].kind;
+		(*syntax_count)++;
+		at += 3U;
+		while (at < last && tokens[at].type == CSS_TOKEN_WHITESPACE)
+			at++;
+		if (at == last)
+			return 0;
+		if (tokens[at].type != CSS_TOKEN_DELIM || tokens[at].delim != '|')
+			break;
+		at++;
+		while (at < last && tokens[at].type == CSS_TOKEN_WHITESPACE)
+			at++;
+	}
+	*syntax_count = 0;
+	return EINVAL;
 }
 
 /*
@@ -8738,7 +9083,7 @@ cascade_resolve_pending(
 		/* The value with the element's custom properties, parsed as its property. */
 		wb_vector_clear(&tokens);
 		made = 0;
-		error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, &tokens);
+		error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, scratch, &tokens);
 		if (error == 0)
 			error = cascade_dynamic_math(engine, style, &parse, &tokens);
 		if (error == 0)
@@ -16083,7 +16428,7 @@ cascade_try_styles(
 				parse.heap = engine->heap;
 				parse.arena = &scratch;
 				made = 0;
-				if (cascade_substitute(NULL, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, &tokens) == 0 &&
+				if (cascade_substitute(NULL, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, &scratch, &tokens) == 0 &&
 				    css_parse_property(&parse, declaration->pending_property, tokens.items, tokens.count, expanded, &made) == 0) {
 					for (item = 0; item < made; item++) {
 						if (cascade_try_property(expanded[item].property))

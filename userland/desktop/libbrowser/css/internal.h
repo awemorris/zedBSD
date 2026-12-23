@@ -1229,6 +1229,7 @@ int css_parse_value(struct css_parse *parse, const struct css_token *tokens, siz
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count);
+int css_unit_known(const struct css_token *token);
 
 /*
  * What the lengths of a value relative to an element are measured from, all in CSS pixels without the zoom: the element's font

@@ -187,6 +187,8 @@ static int parser_pseudo_arguments(struct vm_heap *heap, struct wb_arena *arena,
 static int parser_nth(struct token_range arguments, int *a, int *b);
 static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, int keyframe, struct css_declaration **declarations, size_t *count);
 static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
+static int parser_substitutes_late(struct token_range value);
+static int parser_keep_pending(struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static int parser_keep_raw(struct wb_arena *arena, struct token_range value, struct css_declaration *out);
 static struct vm_string *parser_atom(struct vm_heap *heap, const struct css_token *token, int lower);
 static struct token_range parser_trim(struct token_range range);
@@ -3970,6 +3972,10 @@ parser_declarations(
 		/* Otherwise parses the value into one or more declarations (an invalid one is dropped). */
 		if (made == 0 && error == 0)
 			error = css_parse_value(&parse, value.tokens, value.count, name, expanded, &made, PARSER_EXPANSION_MAX);
+
+		/* One the parser does not take that has env() or attr() waits for the element instead. */
+		if (made == 0 && error != ENOMEM && parser_substitutes_late(value))
+			error = parser_keep_pending(arena, name, value, &expanded[0], &made);
 		if (error == ENOMEM) {
 			wb_vector_release(&list);
 			return error;
@@ -4025,7 +4031,6 @@ parser_special(
 {
 	size_t index;
 	int is_var;
-	int property;
 
 	/* A name that starts with two dashes is a custom property's. */
 	*made = 0;
@@ -4054,6 +4059,41 @@ parser_special(
 	/* An ordinary value. */
 	if (!is_var)
 		return 0;
+	return parser_keep_pending(arena, name, value, out, made);
+}
+
+/* Tells whether a value has env() or attr(), which are substituted when the element's style is computed. */
+static int
+parser_substitutes_late(
+	struct token_range value)
+{
+	size_t index;
+
+	for (index = 0; index < value.count; index++) {
+		if (value.tokens[index].type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(&value.tokens[index], "env") || css_ident_equal(&value.tokens[index], "attr")))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Keeps a declaration of a known property as its tokens (in the arena), to
+ * be parsed once the element's substitutions are made.  EINVAL for a value
+ * that is no declaration's or a property this pass does not know.
+ */
+static int
+parser_keep_pending(
+	struct wb_arena *arena,
+	const struct css_token *name,
+	struct token_range value,
+	struct css_declaration *out,
+	size_t *made)
+{
+	int property;
+
+	*made = 0;
+	memset(out, 0, sizeof(*out));
 	if (!parser_declaration_value(value))
 		return EINVAL;
 
@@ -4850,6 +4890,14 @@ static const char *const parser_absolute_units[] = { "px", "cm", "mm", "q", "in"
     "khz", "dpi", "dpcm", "dppx", "x", "vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", NULL };
 static const char *const parser_angle_units[] = { "deg", "rad", "grad", "turn", NULL };
 static const char *const parser_time_units[] = { "s", "ms", NULL };
+
+/* Tells whether an identifier names a unit a dimension can have (a length, angle, time, frequency, resolution or flex unit). */
+int
+css_unit_known(
+	const struct css_token *token)
+{
+	return css_ident_equal(token, "fr") || parser_unit_among(token, parser_length_units) || parser_unit_among(token, parser_absolute_units);
+}
 
 /*
  * Tells whether a value (whitespace around it allowed) is one of the kind a registered custom property's syntax takes (CSS_SYNTAX_*).
