@@ -13,8 +13,8 @@
  * Ownership: the decoder (h264sw-decoder.c) owns one picture context and
  * one slice context and fills them; the parsing (h264sw-macroblock.c,
  * h264sw-cavlc.c, h264sw-cabac-se.c), the reconstruction
- * (h264sw-recon.c with the intra, inter, transform and direct parts) and
- * the deblocking (h264sw-deblock.c) read them and write only the fields
+ * (h264sw-recon.c with its preparation and samples files and the intra,
+ * inter, transform and direct parts) and the deblocking (h264sw-deblock.c) read them and write only the fields
  * their comments name.  Nothing here allocates; the decoder sizes the
  * arrays.
  */
