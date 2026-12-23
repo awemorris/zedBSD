@@ -17,17 +17,20 @@
  * what the user deleted, and everything in the trash must have its record.
  *
  * The arguments are a directory below build/tmp and a directory on another
- * file system; the last line is PASS or FAIL.  Each round is made from the
- * seed and its number alone: FILES_RANDOM_SEED, FILES_RANDOM_ROUNDS and
+ * file system; the last line is PASS or FAIL.  Each run works in a new
+ * directory of its own in each, which it removes only when it passed;
+ * otherwise it is kept and told.  Each round is made from the seed and its
+ * number alone: FILES_RANDOM_SEED, FILES_RANDOM_ROUNDS and
  * FILES_RANDOM_FIRST choose them; FILES_RANDOM_LOG shows each operation.
- * Nothing is removed by the check itself.
  */
 
 #include "userland/desktop/files/actions.c"
+#include "tests/files-run-folder.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sanitizer/lsan_interface.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -373,6 +376,19 @@ fm_ui_message(
 }
 
 void
+fm_ui_message_typed(
+	struct fm_app *window,
+	const char *before,
+	const char *typed,
+	const char *after)
+{
+	(void)window;
+	(void)before;
+	(void)typed;
+	(void)after;
+}
+
+void
 fm_ui_reload(
 	struct fm_app *window,
 	struct fm_tab *shown)
@@ -511,6 +527,9 @@ main(
 	unsigned first;
 	unsigned round;
 	int operation;
+	struct run_folder run_folders[2];
+	int error;
+	int leaked;
 
 	/* The directories for the rounds; the first must be below build/tmp. */
 	if (argc != 3)
@@ -545,9 +564,28 @@ main(
 	run_id = (unsigned)getpid();
 	unsetenv("XDG_DATA_HOME");
 
+	/* This run's own directory on the other file system, then on this one. */
+	error = run_folder_make(&run_folders[1], argv[2], "files-random");
+	if (error != 0) {
+		printf("SKIPPED (no directory on %s)\n", argv[2]);
+		free(resolved);
+		return 0;
+	}
+
+	error = run_folder_make(&run_folders[0], resolved, "run");
+	if (error != 0) {
+		printf("FAIL cannot make a directory in %s\n", resolved);
+		run_folders_tell(run_folders, 2);
+		free(resolved);
+		return 1;
+	}
+
+	/* The paths are told in case the run is cut off. */
+	run_folders_tell(run_folders, 2);
+
 	/* Each round on new directories, checked after each operation. */
 	for (round = first; round < first + rounds && lost == 0; round++) {
-		start_round(resolved, argv[2], seed, round);
+		start_round(run_folders[0].path, run_folders[1].path, seed, round);
 		for (operation = 0; operation < ROUND_OPERATIONS && lost == 0; operation++) {
 			scan();
 			if (path_count < 60U)
@@ -566,7 +604,21 @@ main(
 	}
 
 	printf("%lu operations, %u lines, %lu tasks with failures, %lu cancelled\n", operations, line_count, failed_tasks, cancelled);
+
+	/* A leak is a failure too, told before anything is removed. */
+	leaked = __lsan_do_recoverable_leak_check();
+	if (leaked != 0)
+		lost = 1;
+
+	/* The directories are removed only when nothing was lost. */
+	if (lost == 0) {
+		error = run_folders_remove(run_folders, 2);
+		if (error != 0)
+			lost = 1;
+	}
+
 	if (lost != 0) {
+		run_folders_tell(run_folders, 2);
 		printf("FAIL seed %u\n", seed);
 		return 1;
 	}
@@ -584,7 +636,7 @@ start_round(
 	unsigned seed,
 	unsigned round)
 {
-	char pattern[PATH_SIZE];
+	char pattern[PATH_SIZE + 64];
 	const char *made;
 	char path[PATH_SIZE + 64];
 	int index;
