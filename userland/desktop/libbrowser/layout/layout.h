@@ -453,6 +453,8 @@ struct layout_box {
 	/* The alignment written safe: an overflowing box starts at the area's start instead. */
 	int static_x_safe;
 	int static_y_safe;
+	/* The static position is aligned in the content box of its Grid or Flex parent, whose final size is known only once the parent is placed. */
+	int static_fills_parent;
 	/* Definite Grid area supplies the containing block for explicit insets. */
 	int static_grid_area;
 	/*
