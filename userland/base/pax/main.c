@@ -264,8 +264,8 @@ int list_long;
 /* Whether regular members are written to standard output instead of extracted (tar -O). */
 int extract_to_stdout;
 
-/* Whether a pattern that names a directory also selects the members under it (tar). */
-int pattern_selects_subtree;
+/* Whether a pattern also selects the member whose name it is, whatever special characters it holds (tar). */
+int pattern_is_name;
 
 /*
  * How many leading components of each member's name are dropped when it
@@ -291,7 +291,8 @@ static int write_access_times;
 
 /*
  * Whether a directory is archived as its own entry only (-d), so that the
- * caller's list of names decides every member.  It is set while the command
+ * caller's list of names decides every member, and selected from an archive
+ * without what lies under it.  It is set while the command
  * line is parsed, stays set for the run, and is zero for tar, which never
  * sets it.
  */
@@ -661,7 +662,7 @@ main(
 			verbose = 1;
 			break;
 		case 'd':
-			/* Archives a directory as its own entry only. */
+			/* Takes a directory as its own entry only. */
 			write_no_descent = 1;
 			break;
 		case 'o':
@@ -740,13 +741,6 @@ main(
 		fprintf(stderr, "pax: -a requires -w\n");
 
 		/* Reports operation failure. */
-		return 2;
-	}
-
-	/* -d concerns the files a write or a copy visits, so it needs -w. */
-	if (write_no_descent && !write_mode) {
-		fprintf(stderr, "pax: -d requires -w\n");
-		usage();
 		return 2;
 	}
 
@@ -4645,9 +4639,9 @@ replace_once(
 
 /*
  * Tells whether a pattern selects a name: by matching the whole name, or the
- * name of a directory above it for tar, which also takes the pattern for a
- * name as it stands.  Returns the length of the part it matches, or 0.
- * The name is cut short to compare each part, and is whole again on return.
+ * name of a directory above it unless -d keeps a directory to its own entry.
+ * Returns the length of the part it matches, or 0.  The name is cut short to
+ * compare each part, and is whole again on return.
  */
 static size_t
 pattern_selects(
@@ -4672,14 +4666,14 @@ pattern_selects(
 		ended = name[length];
 		name[length] = '\0';
 		different = fnmatch(pattern, name, 0);
-		if (different != 0 && pattern_selects_subtree)
+		if (different != 0 && pattern_is_name)
 			different = strcmp(pattern, name);
 		name[length] = ended;
 		if (different == 0)
 			return length;
 
-		/* Only tar selects what lies under a directory by its name. */
-		if (!pattern_selects_subtree)
+		/* With -d what lies under a directory is not selected by its name. */
+		if (write_no_descent)
 			return 0;
 
 		/* Goes back to the slash after the directory the part is in; the root is no such directory. */
@@ -4705,6 +4699,7 @@ select_member(
 {
 	size_t length;
 	int index;
+	int different;
 
 	/* With no pattern every member is selected. */
 	if (pattern_count == 0)
@@ -4712,6 +4707,16 @@ select_member(
 
 	/* Looks for a pattern that selects the member. */
 	for (index = 0; index < pattern_count; index++) {
+		/* With -n a pattern that has selected its member, whose name it is now, selects only what lies under it. */
+		if ((pattern_marks[index] & PATTERN_USED) != 0) {
+			length = strlen(patterns[index]);
+			different = strncmp(name, patterns[index], length);
+			if (different == 0 && name[length] == '/' && name[length + 1U] != '\0' && !write_no_descent)
+				return 1;
+			continue;
+		}
+
+		/* Compares the name with a pattern that is still one. */
 		length = pattern_selects(patterns[index], name);
 		if (length == 0)
 			continue;
@@ -4720,12 +4725,13 @@ select_member(
 		if (select_inverted)
 			return 0;
 
-		/* With -n a pattern that has selected its member selects no other. */
+		/* With -n the name of the member takes the place of the pattern, for the rest of the run. */
 		if (select_first_only) {
-			if ((pattern_marks[index] & PATTERN_USED) != 0)
-				continue;
-
-			/* The pattern has now selected its one member. */
+			patterns[index] = strndup(name, length);
+			if (patterns[index] == NULL) {
+				fprintf(stderr, "%s: out of memory\n", program_name);
+				exit(1);
+			}
 			pattern_marks[index] |= PATTERN_USED;
 		}
 

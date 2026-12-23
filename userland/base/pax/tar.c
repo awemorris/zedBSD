@@ -178,7 +178,7 @@ tar_main(
 
 	/* The engine's messages and patterns speak tar. */
 	program_name = "tar";
-	pattern_selects_subtree = 1;
+	pattern_is_name = 1;
 
 	/* Starts with nothing asked and no operand. */
 	memset(&command, 0, sizeof(command));

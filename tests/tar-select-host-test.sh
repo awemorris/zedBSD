@@ -133,6 +133,8 @@ report "pax: some names" "1: a pax: nosuch: Not found in archive|" "$(run "$PAX"
 report "pax: a pattern that matches nothing" "1: pax: *.h: Not found in archive|" "$(run "$PAX" -f all.tar '*.h')"
 report "pax: patterns" "0: a b c.c " "$(run "$PAX" -f all.tar '[ab]' 'c\.?')"
 report "pax -c" "0: a b c.c " "$(run "$PAX" -c -f all.tar 'd*' 'e*' nosuch)"
+report "pax -c of a directory" "0: a b c.c d d/x " "$(run "$PAX" -c -f all.tar d/sub e)"
+report "pax -c -d of a directory" "0: a b c.c d d/sub/y d/x e/z " "$(run "$PAX" -c -d -f all.tar d/sub e)"
 report "pax -n" "0: d/x e/z " "$(run "$PAX" -n -f all.tar d/x '*/z' '*z')"
 report "pax -n: no such name" "1: a pax: nosuch: Not found in archive|" "$(run "$PAX" -n -f all.tar a nosuch)"
 mkdir -p x3
@@ -157,16 +159,35 @@ for archive in names slash; do
 	[ "$archive" = slash ] && mark=/
 	for name in d d/ d// '[d]' '[d]/' '[!abceq[]'; do
 		report "$archive: tar $name" "0: d$mark d/sub$mark d/sub/y d/x " "$(run "$TAR" -t -f $archive.tar "$name")"
+		report "$archive: pax $name" "0: d$mark d/sub$mark d/sub/y d/x " "$(run "$PAX" -f $archive.tar "$name")"
+		report "$archive: pax -d $name" "0: d$mark " "$(run "$PAX" -d -f $archive.tar "$name")"
+		report "$archive: pax -n $name" "0: d$mark d/sub$mark d/sub/y d/x " "$(run "$PAX" -n -f $archive.tar "$name")"
+		report "$archive: pax -n -d $name" "0: d$mark " "$(run "$PAX" -n -d -f $archive.tar "$name")"
 	done
 	report "$archive: d/* is not d" "0: d/sub$mark d/sub/y d/x " "$(run "$TAR" -t -f $archive.tar 'd/*')"
+	report "$archive: pax d/* is not d" "0: d/sub$mark d/sub/y d/x " "$(run "$PAX" -f $archive.tar 'd/*')"
+	report "$archive: pax -d d/s?b/" "0: d/sub$mark " "$(run "$PAX" -d -f $archive.tar 'd/s?b/')"
 	report "$archive: a pattern in the middle" "0: d/sub$mark d/sub/y " "$(run "$TAR" -t -f $archive.tar '?/s*b')"
 	report "$archive: the end of a name" "2: tar: ub: Not found in archive|" "$(run "$TAR" -t -f $archive.tar ub)"
 	report "$archive: a name with brackets" "0: [q]$mark [q]/w " "$(run "$TAR" -t -f $archive.tar '[q]/')"
+	report "$archive: pax takes it for a pattern" "1: pax: [q]: Not found in archive|" "$(run "$PAX" -f $archive.tar '[q]')"
+	report "$archive: pax -n selects one directory" "0: a c.c " "$(run "$PAX" -n -f $archive.tar '?' '*.c')"
+	report "$archive: pax -n and a name with brackets" "0: [q]$mark [q]/w " "$(run "$PAX" -n -f $archive.tar '[[]q]')"
 	report "$archive: -T and a slash" "0: d/sub$mark d/sub/y " "$(run "$TAR" -t -f $archive.tar -T lslash)"
-	mkdir -p "y-$archive"
+	mkdir -p "y-$archive" "z-$archive" "w-$archive"
 	report "$archive: -x --strip-components d/" "0:  sub/y x" \
 	    "$(run "$TAR" -x -f $archive.tar -C "y-$archive" --strip-components=1 d/)$(cd "y-$archive" && echo '' */* x)"
+	report "$archive: pax -r d/" "0: d/sub d/x d/sub/y" \
+	    "$(cd "z-$archive" && run "$PAX" -r -f ../$archive.tar d/)$(cd "z-$archive" && echo d/* d/sub/*)"
+	report "$archive: pax -r -d d" "0: d d/*" \
+	    "$(cd "w-$archive" && run "$PAX" -r -d -f ../$archive.tar d)$(cd "w-$archive" && echo d d/*)"
 done
+cp slash.tar twice.tar
+"$PAX" -w -d -a -s ',^d$,d/,' -f twice.tar d d/x
+report "pax -n: a directory that is there twice" "0: d/ d/sub/ d/sub/y d/x d/x " "$(run "$PAX" -n -f twice.tar d)"
+report "pax -n: a file that is there twice" "0: d/x " "$(run "$PAX" -n -f twice.tar d/x)"
+report "pax -n: a directory the archive only has names under" "0: d/x " "$(run "$PAX" -n -f under.tar d)"
+report "pax -d: a directory the archive only has names under" "1: pax: d: Not found in archive|" "$(run "$PAX" -d -f under.tar d)"
 for archive in names slash; do
 	for name in d/ '[d]/' '?' 'd/*' 'd/s*/' '*b' 'x'; do
 		[ -n "$GNU" ] || continue
