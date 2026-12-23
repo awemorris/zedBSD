@@ -60,6 +60,7 @@ enum ccd_language {
 	CCD_LANG_BY_SUFFIX,		/* decide from the file name (-x none) */
 	CCD_LANG_C,			/* .c */
 	CCD_LANG_PREPROCESSED,		/* .i */
+	CCD_LANG_HEADER,		/* .h: checked as C, no code */
 	CCD_LANG_ASM,			/* .s */
 	CCD_LANG_ASM_CPP,		/* .S */
 	CCD_LANG_LINKER_INPUT		/* .o .a .so and anything else */

@@ -817,6 +817,10 @@ parse_language(
 		*language = CCD_LANG_PREPROCESSED;
 		return 0;
 	}
+	if (strcmp(value, "c-header") == 0) {
+		*language = CCD_LANG_HEADER;
+		return 0;
+	}
 	if (strcmp(value, "none") == 0) {
 		*language = CCD_LANG_BY_SUFFIX;
 		return 0;
