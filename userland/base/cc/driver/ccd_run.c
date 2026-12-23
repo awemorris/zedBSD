@@ -368,9 +368,13 @@ open_preprocessor(
 	pp_options->has_source_epoch = options->has_source_epoch;
 	pp_options->source_epoch = options->source_epoch;
 
-	/* -undef leaves out the target's and the compiler's macros; -C keeps the comments only in the text -E writes, which no later stage reads. */
+	/* -undef leaves out the target's and the compiler's macros; -C, -CC, -dD, -dN, -dU and -dI change only the text -E writes, which no later stage reads. */
 	pp_options->no_system_predefines = options->no_system_predefines;
-	pp_options->keep_comments = (options->keep_comments != 0 && options->mode == CCD_MODE_PREPROCESS);
+	if (options->mode == CCD_MODE_PREPROCESS) {
+		pp_options->keep_comments = options->keep_comments;
+		pp_options->dump_directives = options->dump_directives;
+		pp_options->dump_includes = options->dump_includes;
+	}
 
 	/* Copies the -D and -U options in their order (the vectors are the preprocessor options' own). */
 	for (index = 0; index < options->defines.count; index++) {

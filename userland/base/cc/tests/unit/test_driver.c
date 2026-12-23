@@ -1869,6 +1869,27 @@ test_extra_options(void)
 	session_stop(&session);
 	expect_usage_error(CCD_UTILITY_CC, "-M -c a.c", "cannot be used together");
 
+	/* -CC and the letters of -d, the last of M, D, N and U counting, also as words of -Wp. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-E -CC -C -dM -dDI a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.keep_comments, 2);
+	CHECK_I64(session.options.dump_macros, 0);
+	CHECK_I64(session.options.dump_directives, PP_DUMP_DEFINES);
+	CHECK_I64(session.options.dump_includes, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-E -Wp,-CC,-dN,-dU,-dM a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.keep_comments, 2);
+	CHECK_I64(session.options.dump_macros, 1);
+	CHECK_I64(session.options.dump_directives, PP_DUMP_NONE);
+	CHECK_I64(session.options.dump_includes, 0);
+	session_stop(&session);
+	expect_usage_error(CCD_UTILITY_CC, "-E -dZ a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "-E -d a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "-E -Wp,-dZ a.c", "unknown option");
+
 	/* -Wp,-MD,FILE is -MD -MF FILE; -MMD likewise. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-Wp,-MD,dep.d -c a.c");
@@ -3500,6 +3521,17 @@ test_extra_options_end_to_end(void)
 	read_text(command, &plain);
 	CHECK(plain.length > 0 && strstr((const char *)plain.data, "int im = 5; /* c */") != NULL);
 	CHECK(plain.length > 0 && strstr((const char *)plain.data, "imtext") == NULL);
+	zc_buf_free(&plain);
+
+	/* -dD writes the #define and #undef lines with the text; -dI the #include lines; -CC keeps the comments of a #define. */
+	write_file_in_run("extra/dd.h", "int dh;\n");
+	write_file_in_run("extra/dd.c", "#include \"dd.h\"\n#define DD 3 /* d */\nint dd = DD;\n#undef DD\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -nostdinc -E -P -dDI -CC dd.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "#include \"dd.h\"\nint dh;\n#define DD 3 /* d */\nint dd = 3 /* d */;\n#undef DD\n") != NULL);
 	zc_buf_free(&plain);
 
 	/* A source with an error in an include makes no dependency file. */

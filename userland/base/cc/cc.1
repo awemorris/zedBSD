@@ -517,6 +517,18 @@ does.
 The option has no effect without
 .BR \-E .
 .TP
+.B \-CC
+As
+.BR \-C ,
+and also keep the comments of the
+.B #define
+lines in the replacement lists, so that they come out where the macros are
+expanded, as
+.BR cpp (1)
+does.
+The option has no effect without
+.BR \-E .
+.TP
 .B \-dM
 With
 .BR \-E ,
@@ -537,6 +549,38 @@ the rule is written as without
 The option has no effect without
 .BR \-E .
 .TP
+.BR \-dD ", " \-dN ", " \-dU ", " \-dI
+With
+.BR \-E ,
+write besides the preprocessed text, as
+.BR cpp (1)
+does: every
+.B #define
+and
+.B #undef
+line where it stands, with the predefined macros first
+.RB ( \-dD ),
+the same with the names of the macros only
+.RB ( \-dN ),
+the definition of each macro after the line that first expands or tests it
+.RB ( \-dU ),
+or each
+.B #include
+line before the text of its file
+.RB ( \-dI ).
+The letters may be written in one word, as
+.BR \-dDI ;
+of
+.BR M ,
+.BR D ,
+.B N
+and
+.BR U ,
+the last counts.
+An unknown letter is an error.
+The options have no effect without
+.BR \-E .
+.TP
 .BI \-Wp, list
 Read the words of
 .I list
@@ -550,7 +594,9 @@ Only these words are taken:
 .BR \-MQ ,
 .BR \-undef ,
 .BR \-C ,
-.BR \-dM ,
+.BR \-CC ,
+the options of
+.BR \-d ,
 .BR \-imacros ,
 .BR \-D ,
 .BR \-U
