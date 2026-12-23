@@ -1124,7 +1124,7 @@ static void cascade_children_note(struct css_engine *engine, struct dom_element 
 static void cascade_children_note_parent(struct css_engine *engine, struct dom_node *parent, uint32_t flags);
 static void cascade_children_keep(struct css_engine *engine, struct dom_node *node, uint32_t flags);
 static uint32_t cascade_adjacent_flags(const struct css_selector *selector, size_t index);
-static int cascade_is_form_element(const struct dom_element *element);
+static int cascade_required(const struct dom_element *element, int *required);
 static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
@@ -11461,6 +11461,7 @@ cascade_pseudo_class(
 	int kind;
 	int matches;
 	int disabled;
+	int required;
 	int error;
 
 	/* What a pseudo-class tells is not in the key (but :not() and :is() tell it by their arguments, and the root and the view transition are the same for every element of a key). */
@@ -11643,14 +11644,13 @@ cascade_pseudo_class(
 		return matches;
 	case CSS_PSEUDO_REQUIRED:
 	case CSS_PSEUDO_OPTIONAL:
-		/* A form element is required by its attribute. */
-		matches = cascade_is_form_element(element);
+		/* Only a control that takes a value or a choice is in either state. */
+		matches = cascade_required(element, &required);
 		if (!matches)
 			return 0;
-		attribute = dom_attribute_ascii(element, "required");
 		if (simple->pseudo == CSS_PSEUDO_REQUIRED)
-			return attribute != NULL;
-		return attribute == NULL;
+			return required;
+		return !required;
 	case CSS_PSEUDO_READ_WRITE:
 	case CSS_PSEUDO_READ_ONLY:
 		/* Only an HTML element is in either state, :read-only being the one that is not read-write. */
@@ -12017,25 +12017,37 @@ cascade_nth(
 	return step / simple->nth_a >= 0;
 }
 
-/* Tells whether an element is an HTML form element that can be disabled or required. */
+/*
+ * Tells whether an element is a control that is required or optional (an input, a select, a textarea, or a button, which
+ * is always optional), and puts in *required whether it is required: by its attribute, where its input type takes it.
+ */
 static int
-cascade_is_form_element(
-	const struct dom_element *element)
+cascade_required(
+	const struct dom_element *element,
+	int *required)
 {
-	/* The HTML form elements. */
+	int type;
+
+	/* The HTML controls. */
+	*required = 0;
 	if (element->ns != DOM_NS_HTML)
 		return 0;
-	switch (element->tag) {
-	case DOM_TAG_INPUT:
-	case DOM_TAG_BUTTON:
-	case DOM_TAG_SELECT:
-	case DOM_TAG_TEXTAREA:
-	case DOM_TAG_OPTION:
-	case DOM_TAG_FIELDSET:
+	if (element->tag == DOM_TAG_BUTTON)
 		return 1;
-	default:
+	if (element->tag != DOM_TAG_INPUT && element->tag != DOM_TAG_SELECT && element->tag != DOM_TAG_TEXTAREA)
 		return 0;
+
+	/* An input that always has a value, a button and a hidden one take no required attribute. */
+	if (element->tag == DOM_TAG_INPUT) {
+		type = dom_input_type(element);
+		if (type == DOM_INPUT_RANGE || type == DOM_INPUT_COLOR || type == DOM_INPUT_SUBMIT || type == DOM_INPUT_IMAGE ||
+		    type == DOM_INPUT_RESET || type == DOM_INPUT_BUTTON || type == DOM_INPUT_HIDDEN)
+			return 1;
 	}
+
+	/* Succeeded: whether the attribute is there. */
+	*required = dom_attribute_ascii(element, "required") != NULL;
+	return 1;
 }
 
 /*
@@ -25105,6 +25117,7 @@ cascade_attribute_pseudos(
 		{ "selected", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) },
 		{ "checked", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_DEFAULT) },
 		{ "type", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) |
+		    ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) |
 		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) | ((uint64_t)1 << CSS_PSEUDO_DIR) |
 		    ((uint64_t)1 << CSS_PSEUDO_DEFAULT) | ((uint64_t)1 << CSS_PSEUDO_INDETERMINATE) |
 		    ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
