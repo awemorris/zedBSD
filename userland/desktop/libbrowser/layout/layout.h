@@ -235,6 +235,24 @@ struct layout_memo_out {
 };
 
 /*
+ * How high a box was at a width at which it was too tall to stay beside a
+ * float, which its next tries in the same pass go by (block.c).  One entry is
+ * kept for each kind of layout, as the layout of a grid, a table or a flex
+ * container goes from one to another: in a measurement or not, and with a
+ * definite height for percentages or not.
+ */
+struct layout_tall {
+	/* The pass that made the entries (layout_tree.memo_epoch). */
+	uint64_t epoch;
+	/* The width, the height (zero: none was found), and the containing block's height where percentages have it. */
+	struct {
+		layout_unit width;
+		layout_unit height;
+		layout_unit containing;
+	} kinds[4];
+};
+
+/*
  * What a flex container remembers of the last layout of one of its items (flex.c), so that measuring the item
  * again under the same things, or laying it out at the size it was measured at, leaves the item as the layout
  * did instead of laying out all below it again.  Within a tree it holds for one pass (epoch): a layout of any
@@ -737,17 +755,8 @@ struct layout_box {
 	int reuse_oof;
 	/* Set while the block is laid out when a float of its parent's context reached below its top as it started. */
 	int reuse_float_entry;
-	/*
-	 * What the box was found to be too tall with beside a float: its width and height, the containing block's height (and
-	 * whether percentages have it), whether it was in a measurement, and the pass that found it (layout_tree.memo_epoch); its
-	 * next tries go by it (block.c).
-	 */
-	uint64_t tall_epoch;
-	layout_unit tall_width;
-	layout_unit tall_height;
-	layout_unit tall_containing;
-	int tall_definite;
-	int tall_measured;
+	/* How high the box was where it was too tall beside a float (NULL: it never was). */
+	struct layout_tall *tall;
 	/* The build that made the box (layout_tree.serial), and where the box's content box started after the final pass. */
 	uint64_t born;
 	layout_unit abs_x;

@@ -16,6 +16,7 @@
 #include "layout/layout.h"
 
 #include <errno.h>
+#include <string.h>
 
 /* How many floats a box steps below one at a time before it goes below them all. */
 #define BLOCK_FLOAT_STEPS 64
@@ -1293,8 +1294,13 @@ block_band(
 
 	/* The band between the floats: without one, the containing block's. */
 	layout_band_room(tree, top, bottom, containing_width, &room->left, &room->right, &room->until);
+	rtl = box->parent->style->direction == CSS_DIRECTION_RTL;
 	room->open = 0;
 	if (room->left == 0 && room->right == containing_width)
+		room->open = 1;
+
+	/* A containing block without a width has no room to lose to a float at the other edge: the box stays at its start edge. */
+	if (containing_width == 0 && ((rtl && room->right == 0) || (!rtl && room->left == 0)))
 		room->open = 1;
 	room->widest = containing_width;
 	room->offset = 0;
@@ -1320,7 +1326,6 @@ block_band(
 		room->width = 0;
 
 	/* It stands at the start edge (the right one in a right-to-left block); a margin at the other edge gives way. */
-	rtl = box->parent->style->direction == CSS_DIRECTION_RTL;
 	room->offset = start - before;
 	if (rtl)
 		room->offset = end + after - room->width;
@@ -1337,6 +1342,22 @@ block_band(
 		room->widest = end - room->left;
 }
 
+/* Tells which entry of what a box was too tall with is of the layout being made (a measurement and a definite height have other rules). */
+static int
+block_tall_kind(
+	const struct layout_tree *tree)
+{
+	int kind;
+
+	/* A measurement or not, and a definite height or not. */
+	kind = 0;
+	if (tree->measuring != 0)
+		kind += 2;
+	if (tree->containing_height_definite)
+		kind += 1;
+	return kind;
+}
+
 /*
  * Reports how high a box is at least at a width, when an earlier try in this
  * pass found it too tall beside a float: its content is no lower at a width
@@ -1348,42 +1369,59 @@ block_least_height(
 	const struct layout_box *box,
 	layout_unit width)
 {
-	/* Only what this pass found, in a layout as this one is (a measurement has other rules), with the same height for its percentages. */
-	if (box->tall_measured != (tree->measuring != 0))
+	const struct layout_tall *tall;
+	int kind;
+
+	/* Only what this pass found. */
+	tall = box->tall;
+	if (tall == NULL || tall->epoch != tree->memo_epoch)
 		return 0;
-	if (box->tall_epoch != tree->memo_epoch || box->tall_definite != tree->containing_height_definite)
-		return 0;
-	if (tree->containing_height_definite && box->tall_containing != tree->containing_height)
+
+	/* With the same height for its percentages. */
+	kind = block_tall_kind(tree);
+	if (tree->containing_height_definite && tall->kinds[kind].containing != tree->containing_height)
 		return 0;
 
 	/* At a greater width it may be lower, which only a box deep among such boxes gives up. */
-	if (width > box->tall_width && tree->beside_depth <= BLOCK_FLOAT_DEPTH)
+	if (width > tall->kinds[kind].width && tree->beside_depth <= BLOCK_FLOAT_DEPTH)
 		return 0;
 
 	/* As high as it was. */
-	return box->tall_height;
+	return tall->kinds[kind].height;
 }
 
-/* Keeps the height of a box found too tall beside a float, for its later tries in this pass (block_least_height). */
+/* Keeps the height of a box found too tall beside a float, for its later tries in this pass (block_least_height); without memory they are all made. */
 static void
 block_note_height(
-	const struct layout_tree *tree,
+	struct layout_tree *tree,
 	struct layout_box *box,
 	layout_unit width,
 	layout_unit height)
 {
+	struct layout_tall *tall;
 	layout_unit known;
+	int kind;
+
+	/* The box's entries, none of which is of another pass. */
+	if (box->tall == NULL) {
+		box->tall = wb_arena_zalloc(&tree->arena, sizeof(*box->tall));
+		if (box->tall == NULL)
+			return;
+	}
+	tall = box->tall;
+	if (tall->epoch != tree->memo_epoch) {
+		memset(tall, 0, sizeof(*tall));
+		tall->epoch = tree->memo_epoch;
+	}
 
 	/* The height at the greatest width tells the most; deep among such boxes, the greatest height does. */
+	kind = block_tall_kind(tree);
 	known = block_least_height(tree, box, 0);
-	if (known > 0 && width < box->tall_width && (tree->beside_depth <= BLOCK_FLOAT_DEPTH || height <= known))
+	if (known > 0 && width < tall->kinds[kind].width && (tree->beside_depth <= BLOCK_FLOAT_DEPTH || height <= known))
 		return;
-	box->tall_epoch = tree->memo_epoch;
-	box->tall_measured = tree->measuring != 0;
-	box->tall_definite = tree->containing_height_definite;
-	box->tall_containing = tree->containing_height;
-	box->tall_width = width;
-	box->tall_height = height;
+	tall->kinds[kind].width = width;
+	tall->kinds[kind].height = height;
+	tall->kinds[kind].containing = tree->containing_height;
 }
 
 /*
