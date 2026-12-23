@@ -1141,8 +1141,8 @@ usage(void)
 	      "           [-nostdinc] [-nostdlibinc] [-P] [-C | -CC]\n"
 	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n"
 	      "           [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
-	      "           [-pedantic] [-pedantic-errors] [-w]\n"
-	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
+	      "           [-pedantic] [-pedantic-errors] [-w]\n", stderr);
+	fputs("           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }
 
