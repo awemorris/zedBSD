@@ -230,8 +230,8 @@ def tag_kind(tag: str) -> str | None:
     return None
 
 
-def newest_releases(releases: list[dict], published: str = "") -> list[dict]:
-    """The releases that stay, newest first: the newest of each kind, and the one just published."""
+def newest_releases(releases: list[dict]) -> list[dict]:
+    """The releases that stay, newest first: the newest of each kind and every other one."""
     counts: dict[str, int] = {}
     kept = []
     for release in sorted(releases, key=lambda r: r.get("published_at", ""), reverse=True):
@@ -239,7 +239,7 @@ def newest_releases(releases: list[dict], published: str = "") -> list[dict]:
         kind = tag_kind(tag)
         if kind is not None:
             counts[kind] = counts.get(kind, 0) + 1
-            if counts[kind] > KEEP_PER_KIND and tag != published:
+            if counts[kind] > KEEP_PER_KIND:
                 continue
         kept.append(release)
     return kept
@@ -320,16 +320,8 @@ def cmd_publish_release(args: argparse.Namespace) -> int:
     }
     releases = [r for r in releases if r.get("tag_name") != args.tag]
     releases.append(entry)
-    releases = newest_releases(releases, published=args.tag)
+    releases.sort(key=lambda r: r.get("published_at", ""), reverse=True)
     write_releases(client, releases)
-
-    # The new release is out by now: a failure to delete an old one is said and left to the next run.
-    try:
-        for key in old_release_keys(client.list_keys("releases/"), releases):
-            client.delete_object(key)
-            print(f"Deleted {key}", flush=True)
-    except (RuntimeError, OSError, ET.ParseError) as err:
-        print(f"warning: old releases were not all deleted: {err}", file=sys.stderr)
     return 0
 
 
@@ -342,7 +334,7 @@ def main() -> int:
     p_up.add_argument("key", help="Destination object key in bucket")
     p_up.set_defaults(func=cmd_upload)
 
-    p_rel = sub.add_parser("publish-release", help="Upload release assets, update releases.json and delete the old releases")
+    p_rel = sub.add_parser("publish-release", help="Upload release assets and update releases.json")
     p_rel.add_argument("--tag", required=True)
     p_rel.add_argument("--name", default="")
     p_rel.add_argument("--published-at", default=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
