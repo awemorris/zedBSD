@@ -1996,7 +1996,6 @@ page_lend_layout_unskipped(
 {
 	struct page_tree_args args;
 	struct css_engine *fresh;
-	struct css_engine *live;
 	int error;
 
 	/* The engine that kept nothing, which stands for the page's while the tree is made (in the work, so what the lend does after it is done with the page's own). */
@@ -2006,7 +2005,6 @@ page_lend_layout_unskipped(
 		css_engine_destroy(fresh);
 		return error;
 	}
-	live = page->css;
 	memset(tree, 0, sizeof(*tree));
 	args.page = page;
 	args.tree = tree;
