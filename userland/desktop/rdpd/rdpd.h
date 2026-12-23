@@ -52,7 +52,6 @@ struct rdpd_session {
 	int sessiond_fd;
 	uint32_t width;
 	uint32_t height;
-	char wayland_socket[128];
 };
 
 /* Builds the composite HID report descriptor (keyboard + absolute mouse). */
