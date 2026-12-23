@@ -348,6 +348,8 @@ struct browser_view {
 	uint64_t open_epoch;
 	enum browser_fetch fetch;
 	struct net_loader *loader;
+	/* The requests kept alive that the view's pages left (freed once the loader is gone). */
+	struct script_left left;
 	struct net_request *pending;
 	char *pending_path;
 	/* When (wb_stats_now_us) the load in flight was asked for: the new page's time 0. */
@@ -356,10 +358,18 @@ struct browser_view {
 	struct net_timing arrived_timing;
 	/* The URL of the document the load in flight was started from (NULL: none); its page reads it for document.referrer. */
 	char *pending_referrer;
+	/*
+	 * The form-action rules of the navigation being started (borrowed for that call alone; NULL: none), and those
+	 * of the load in flight, which its redirects and its arrival are asked of.
+	 */
+	const char *navigation_rules;
+	char *pending_rules;
 	/* The referrer policy that load's request is made with (a NET_REFERRER_*), for document.referrer too. */
 	int pending_referrer_policy;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
+	/* Whether it is one that asks the server again rather than taking the kept response (a refresh of the location itself). */
+	int navigation_revalidate;
 	int pending_step;
 	/* The history destination is published only when this pending page commits. */
 	size_t pending_index;
@@ -616,6 +626,8 @@ static void view_page_adopt(struct browser_view *view, struct page *page);
 static int view_start_load(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_document_progress(void *context, struct net_request *request);
+static void view_document_none(struct browser_view *view, int error, const char *reason);
+static void view_form_stopped(struct browser_view *view, const char *rules, const char *stopped);
 static void view_arrival_head(struct browser_view *view, struct net_request *request, const struct net_progress *progress);
 static void view_arrival_start(struct browser_view *view);
 static void view_arrival_grow(struct browser_view *view, const unsigned char *bytes, size_t length);
@@ -953,6 +965,7 @@ view_before_unload(
 	struct page *page;
 	struct bind_post *post;
 	char *dropped;
+	char *rules;
 	int replace;
 	int policy;
 	int stopped;
@@ -974,7 +987,8 @@ view_before_unload(
 	vm_agent_unit_end(began);
 
 	/* A navigation or a new window asked for while the page was being left is not taken, nor what it posts. */
-	dropped = bind_take_navigation(page->window, &replace, &policy, &post);
+	dropped = bind_take_navigation(page->window, &replace, &policy, &post, &rules);
+	free(rules);
 	free(post);
 	free(dropped);
 	if (bind_take_open(page->window, &asked))
@@ -1048,6 +1062,7 @@ browser_view_destroy(
 		free(view->history_referrer[index]);
 	}
 	free(view->pending_referrer);
+	free(view->pending_rules);
 
 	/* The iframes' threads ended with the pages; their clients, then the loader, once no page uses it, then the view. */
 	if (view->front != NULL)
@@ -1056,6 +1071,7 @@ browser_view_destroy(
 	view_preloads_free(view, 1);
 	if (view->loader != NULL)
 		page_net_destroy(view->loader);
+	page_script_left_release(&view->left);
 	wb_buffer_release(&view->title);
 
 	/*
@@ -3920,8 +3936,9 @@ browser_view_text_session(
 }
 
 /*
- * Tells whether the focused element takes an input method's text: a text
- * field or a textarea that takes typing (a password field does not).
+ * Tells whether the focused element takes an input method's text: 1 for a
+ * text field or a textarea that takes typing, BROWSER_TEXT_TARGET_SECRET
+ * for a password field (it takes committed text and no composing), else 0.
  * caret gets the caret's rectangle in the view's pixels as the last
  * drawing placed it (x, y, width, height; zero before the control is
  * drawn).
@@ -3933,6 +3950,7 @@ browser_view_text_target(
 {
 	struct layout_tree *tree;
 	struct dom_element *element;
+	struct dom_element *composes;
 	struct dom_control *control;
 	layout_unit frame_top;
 	layout_unit left;
@@ -3956,8 +3974,8 @@ browser_view_text_target(
 	if (view->page == NULL)
 		return 0;
 
-	/* The control an input method composes in, if the focus is in one. */
-	element = page_compose_element(view->page);
+	/* The control that takes an input method's text, if the focus is in one. */
+	element = page_text_element(view->page);
 	if (element == NULL)
 		return 0;
 
@@ -3970,6 +3988,11 @@ browser_view_text_target(
 		caret[2] = 1.0f;
 		caret[3] = layout_to_px(control->caret_height);
 	}
+
+	/* A field nothing is composed in is a secret one. */
+	composes = page_compose_element(view->page);
+	if (composes != element)
+		return BROWSER_TEXT_TARGET_SECRET;
 
 	/* The focus takes an input method's text. */
 	return 1;
@@ -6709,6 +6732,7 @@ view_make_page(
 
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
+	page_set_script_left(made, &view->left);
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
 
@@ -7064,6 +7088,17 @@ view_start_request(
 	copy = strdup(path);
 	if (copy == NULL)
 		return ENOMEM;
+
+	/* The rules of a form that asked for this load; a load that cannot keep them is not sent. */
+	free(view->pending_rules);
+	view->pending_rules = NULL;
+	if (view->navigation_rules != NULL) {
+		view->pending_rules = strdup(view->navigation_rules);
+		if (view->pending_rules == NULL) {
+			free(copy);
+			return ENOMEM;
+		}
+	}
 	view->arrived_no_store = 0;
 	view->arrived_posted = 0;
 	view->arrived_sandbox = 0;
@@ -7081,6 +7116,12 @@ view_start_request(
 	send.cookie_initiator = initiator;
 	send.cookie_top_level = 1;
 	send.scripted = view->navigation_scripted;
+	if (view->navigation_revalidate)
+		send.cache = NET_CACHE_NO_CACHE;
+	if (view->pending_rules != NULL) {
+		send.hop_check = bind_csp_hop_refused;
+		send.hop_rules = view->pending_rules;
+	}
 	wb_buffer_init(&headers);
 	error = 0;
 	if (method != NULL && strcmp(method, "POST") == 0) {
@@ -7158,7 +7199,10 @@ view_document_arrived(
 	int64_t first_byte_us;
 	enum dom_document_content content;
 	const char *reason;
+	const char *stopped;
+	char *rules;
 	int kept;
+	int told;
 	int error;
 
 	/* The document's request is over. */
@@ -7166,14 +7210,29 @@ view_document_arrived(
 	view->pending = NULL;
 	error = page_net_result(request, &bytes, &length, &url);
 
-	/* A body parsed as it came that could not be decoded further shows what came of it, as other browsers do. */
-	if (error == EILSEQ && view->parsing != NULL) {
+	/* A body parsed as it came that could not be decoded further, or whose connection was lost, shows what came of it, as other browsers do. */
+	if (view->parsing != NULL && (error == EILSEQ || error == ECONNRESET || error == ETIMEDOUT)) {
+		free(view->pending_rules);
+		view->pending_rules = NULL;
 		view_arrival_cut_short(view);
 		return;
 	}
 
 	/* What was kept of it as it came goes. */
 	view_arrival_reset(view);
+
+	/* The rules of the form that asked for the load are this arrival's now. */
+	rules = view->pending_rules;
+	view->pending_rules = NULL;
+
+	/* A redirect the rules refused was not followed: the page that sent the form is told, and it stays. */
+	stopped = net_request_stopped(request);
+	if (stopped != NULL) {
+		view_form_stopped(view, rules, stopped);
+		free(rules);
+		view_document_none(view, EPERM, "");
+		return;
+	}
 
 	/* A request that failed leaves the page shown. */
 	if (error != 0) {
@@ -7191,8 +7250,17 @@ view_document_arrived(
 		view->pending_path = NULL;
 		view_failed(view, path, error, page_net_reason(request));
 		free(path);
+		free(rules);
 		return;
 	}
+
+	/*
+	 * A policy that only reports is told of where a redirect ended (the enforced ones passed each hop); a report
+	 * lost for want of memory changes nothing.
+	 */
+	if (rules != NULL && view->page != NULL)
+		(void)bind_csp_form_redirected(view->page->windows, rules, url, &told);
+	free(rules);
 
 	/* The document's response is in; the loader noted when its first bytes came (the time the request ended stands for it when it did not). */
 	net_request_timing(request, &timing);
@@ -7207,20 +7275,7 @@ view_document_arrived(
 	reason = "";
 	kept = view_keeps_page(view, response, url, &reason);
 	if (kept != 0) {
-		/* Nothing read of it as it came goes on. */
-		view_prefetch_clear(view);
-		view_parse_discard(view);
-		path = view->pending_path;
-		view->pending_path = NULL;
-		free(view->pending_referrer);
-		view->pending_referrer = NULL;
-
-		/* With no page to leave shown (a view's first), the load says why the view shows none. */
-		if (view->page == NULL)
-			view_failed(view, path, kept, reason);
-		else if (view->callbacks.load != NULL)
-			view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, path, 0, "");
-		free(path);
+		view_document_none(view, kept, reason);
 		return;
 	}
 	mime = wb_buffer_string(&response->content_type);
@@ -7273,6 +7328,63 @@ view_document_arrived(
 	/* Nothing to wait for (or no memory to wait with: the parser reads them at once): the page now. */
 	view_prefetch_clear(view);
 	view_commit_document(view, bytes, length, url, mime, mime_length);
+}
+
+/*
+ * Ends a load that brings no document to show: the page shown and the history stay, and the load stops.  error and
+ * reason say why a view with no page to show (its first load) shows none.
+ */
+static void
+view_document_none(
+	struct browser_view *view,
+	int error,
+	const char *reason)
+{
+	char *path;
+
+	/* Nothing read of it as it came goes on. */
+	view_prefetch_clear(view);
+	view_parse_discard(view);
+	path = view->pending_path;
+	view->pending_path = NULL;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
+
+	/* With no page to leave shown (a view's first), the load says why the view shows none. */
+	if (view->page == NULL)
+		view_failed(view, path, error, reason);
+	else if (view->callbacks.load != NULL)
+		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, path, 0, "");
+	free(path);
+}
+
+/*
+ * Tells why a form's redirect was not followed: the window that sent the form, when it is still in the page, and
+ * else the page's console.
+ */
+static void
+view_form_stopped(
+	struct browser_view *view,
+	const char *rules,
+	const char *stopped)
+{
+	struct wb_buffer line;
+	int told;
+	int error;
+
+	/* The sending window's own report, when it is there to be told. */
+	told = 0;
+	if (rules != NULL && view->page != NULL)
+		(void)bind_csp_form_redirected(view->page->windows, rules, stopped, &told);
+	if (told || view->page == NULL)
+		return;
+
+	/* The line; one lost for want of memory changes nothing. */
+	wb_buffer_init(&line);
+	error = bind_csp_form_refused_line(stopped, &line);
+	if (error == 0)
+		view_console(view, 2, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
 }
 
 /*
@@ -7406,7 +7518,10 @@ view_arrival_start(
 	view->arrival_cut_to = 0;
 	page_scan_init(&view->scan);
 	view->scanning = 1;
-	error = page_scan_feed(&view->scan, view->arriving_url, view->arriving.data, view->arriving.length, 0);
+	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, view->arriving_url,
+	    (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0U);
+	if (error == 0)
+		error = page_scan_feed(&view->scan, view->arriving_url, view->arriving.data, view->arriving.length, 0);
 	if (error == 0)
 		error = view_prefetch_send(view, view->arriving_url);
 
@@ -7973,7 +8088,9 @@ view_prefetch_start(
 	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
 	page_scan_init(&view->scan);
 	view->scanning = 1;
-	error = page_scan_feed(&view->scan, url, bytes, length, 1);
+	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, url, (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0U);
+	if (error == 0)
+		error = page_scan_feed(&view->scan, url, bytes, length, 1);
 
 	/* None: the document need not wait. */
 	if (error != 0 || view->scan.locations.count == 0) {
@@ -8068,6 +8185,10 @@ view_prefetch_send(
 		index = taken + step % (count - taken);
 		if (view_prefetch_pass(*(const int *)wb_vector_at(&view->scan.late, index), *(const int *)wb_vector_at(&view->scan.kinds, index)) !=
 		    step / (count - taken))
+			continue;
+
+		/* One the document's policy refuses is left to the parser, which tells of it at its tag. */
+		if (*(const int *)wb_vector_at(&view->scan.refused, index) != 0)
 			continue;
 
 		/* The entry, which owns a copy of its location; without memory none more go. */
@@ -10468,6 +10589,7 @@ view_script_navigation_of(
 	const char *started;
 	struct bind_post *post;
 	char *location;
+	char *rules;
 	int replace;
 	int referrer_policy;
 	int foreign;
@@ -10481,7 +10603,7 @@ view_script_navigation_of(
 	started = NULL;
 	if (bind_navigation_initiator(page->window, &initiator))
 		started = initiator.text;
-	location = bind_take_navigation(page->window, &replace, &referrer_policy, &post);
+	location = bind_take_navigation(page->window, &replace, &referrer_policy, &post, &rules);
 	if (location == NULL) {
 		wb_buffer_release(&given);
 		return;
@@ -10490,8 +10612,11 @@ view_script_navigation_of(
 	/* A new step from the page shown is followed like a link, which the program hears of. */
 	if (!replace && page == view->page) {
 		view->navigation_scripted = scripted;
+		view->navigation_rules = rules;
 		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started, post);
+		view->navigation_rules = NULL;
 		view->navigation_scripted = 0;
+		free(rules);
 		free(post);
 		free(location);
 		wb_buffer_release(&given);
@@ -10500,6 +10625,7 @@ view_script_navigation_of(
 
 	/* A page opens no data: URL as the top-level document. */
 	if (view_refuses_top_data(view, location)) {
+		free(rules);
 		free(post);
 		free(location);
 		wb_buffer_release(&given);
@@ -10508,6 +10634,7 @@ view_script_navigation_of(
 
 	/* A page that is not a local file opens no local file. */
 	if (!page_may_open(from, location)) {
+		free(rules);
 		free(post);
 		free(location);
 		wb_buffer_release(&given);
@@ -10519,6 +10646,7 @@ view_script_navigation_of(
 	if (view->callbacks.link != NULL)
 		policy = view->callbacks.link(view->callbacks.context, view, location);
 	if (policy != BROWSER_POLICY_ALLOW) {
+		free(rules);
 		free(post);
 		free(location);
 		wb_buffer_release(&given);
@@ -10548,10 +10676,15 @@ view_script_navigation_of(
 		if (page == view->page)
 			view_before_unload(view);
 		view->navigation_scripted = scripted;
+		view->navigation_rules = rules;
+		view->navigation_revalidate = replace == BIND_NAVIGATION_REVALIDATE;
 		(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy, started, post);
+		view->navigation_revalidate = 0;
+		view->navigation_rules = NULL;
 		view->navigation_scripted = 0;
 		wb_buffer_release(&referrer);
 	}
+	free(rules);
 	free(post);
 	wb_buffer_release(&path);
 	wb_buffer_release(&given);

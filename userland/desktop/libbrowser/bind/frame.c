@@ -716,7 +716,8 @@ bind_window_frame_parent(
  * *started whether this window is a connected frame's (a top-level window is
  * navigated by its host).  The navigation carries the URL of the document that
  * made it (referrer; NULL or empty: none) and the referrer policy it gave (a
- * NET_REFERRER_*; 0: none).
+ * NET_REFERRER_*; 0: none), and the form-action rules of a form that asked for
+ * it (rules; NULL: none).
  */
 int
 bind_frame_navigate(
@@ -726,11 +727,13 @@ bind_frame_navigate(
 	int referrer_policy,
 	const char *location,
 	size_t length,
+	const char *rules,
 	int *started)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
 	char *from;
+	char *carried;
 
 	/* Only a connected frame can be pointed elsewhere. */
 	*started = 0;
@@ -756,8 +759,19 @@ bind_frame_navigate(
 			return ENOMEM;
 		}
 	}
+	carried = NULL;
+	if (rules != NULL) {
+		carried = strdup(rules);
+		if (carried == NULL) {
+			free(copy);
+			free(from);
+			return ENOMEM;
+		}
+	}
 	window->frame->child_navigation = string;
 	dom_node_barrier(&window->frame->node, string);
+	free(window->frame->child_rules);
+	window->frame->child_rules = carried;
 	free(window->frame->child_initiator);
 	window->frame->child_initiator = copy;
 	free(window->frame->child_referrer);

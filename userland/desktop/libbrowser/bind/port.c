@@ -348,10 +348,10 @@ bind_port_adopt(
 
 /*
  * Asks the windows of the caller's heap, one after another, whose prelude knows an object as its port: the
- * caller's window first, then the topmost window of its heap and the frames below that.  The first that does
- * answers.  With carry the answer is that prelude's carry(port) (the number of the end), otherwise its kind
- * (1 or 2).  Reports ENOENT when no window knows the object (kind then gives 0 in *result), and otherwise the
- * status of the answering call.
+ * caller's window first, then the window the object was made in (also a sibling's, or one that is gone), then the
+ * topmost window of the caller's heap and the frames below that.  The first that does answers.  With carry the
+ * answer is that prelude's carry(port) (the number of the end), otherwise its kind (1 or 2).  Reports ENOENT when
+ * no window knows the object (kind then gives 0 in *result), and otherwise the status of the answering call.
  */
 static int
 port_find(
@@ -361,6 +361,7 @@ port_find(
 	vm_value *result)
 {
 	struct port_question question;
+	struct bind_listeners *listeners;
 	struct bind_window *top;
 	struct bind_window *parent;
 	unsigned depth;
@@ -376,6 +377,14 @@ port_find(
 	status = port_find_one(window, &question);
 	if (status != ENOENT)
 		return status;
+
+	/* The window the port was made in, which its set of listeners keeps. */
+	status = bind_listeners_of(window, port, 0, &listeners);
+	if (status == 0 && listeners != NULL && listeners->home != NULL && listeners->home != window->realm) {
+		status = port_find_one(bind_window_of(listeners->home), &question);
+		if (status != ENOENT)
+			return status;
+	}
 
 	/* The topmost window that shares the caller's heap, and then the frames below it. */
 	top = window;
@@ -417,7 +426,7 @@ port_find_one(
 	vm_value kind;
 	int status;
 
-	if (each->detached || each->port_hooks == NULL)
+	if (each->port_hooks == NULL)
 		return ENOENT;
 
 	/* A failing hook counts as no port. */
@@ -572,6 +581,13 @@ port_claim(
 	status = port_end(realm, args, count, 0, &id);
 	if (status != 0)
 		return status;
+
+	/* A window that is gone is no home (nothing would close the end after it): the end is closed. */
+	if (window->detached) {
+		if (window->host.remote->port_close != NULL)
+			window->host.remote->port_close(window->host.remote_context, id);
+		return 0;
+	}
 
 	/* An end that is gone is closed. */
 	next = 0;

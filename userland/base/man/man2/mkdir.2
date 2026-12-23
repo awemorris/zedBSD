@@ -63,27 +63,21 @@ nor an open descriptor.
 .TP
 .B EEXIST
 The name already exists, including a name covered by a mounted file system.
-Also, the last component of
+Also,
 .I path
 is
+.B /
+or ends in
 .B .
 or
-.BR ..
-and the whole of
-.I path
-can be resolved.
+.BR .. ,
+and it resolves.
 .TP
 .B EFAULT
 .I path
 is outside the accessible address space.
 .TP
 .B EINVAL
-The last component of
-.I path
-is empty, as when
-.I path
-is
-.BR / .
 The process has no working directory or credentials.
 .TP
 .B ELOOP

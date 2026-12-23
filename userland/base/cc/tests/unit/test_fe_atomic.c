@@ -882,6 +882,53 @@ test_atomic_align_targets(void)
 }
 
 /*
+ * Checks the alignment of an atomic type made from a typedef that lowered it.
+ *
+ * Expected values: what GCC 14 (x86_64) and clang 19 (x86_64, arm64 and
+ * riscv64) both print for the same declarations: _Atomic gives the type the
+ * alignment of its size, a typedef of the atomic type itself has the
+ * alignment it asks for, and the plain type stays as it is.  A 12-byte
+ * structure keeps the lowered alignment, as in GCC.
+ */
+static void
+test_atomic_align_typedef(void)
+{
+	static const char *const targets[] = { "x86_64", "arm64", "riscv64", "i386" };
+	static const char *const types =
+		"#define A(n) __attribute__((aligned(n)))\n"
+		"typedef long long l4 A(4); typedef long long l1 A(1); typedef int i2 A(2); typedef int i16 A(16); typedef double d4 A(4);\n"
+		"typedef struct { int a, b; } s1 A(1); typedef struct { int a[3]; } t2 A(2);\n"
+		"typedef _Atomic l4 r4 A(4); typedef _Atomic l4 r2 A(2); typedef const l4 c4;\n";
+	static const char *const conditions[] = {
+		"_Alignof(_Atomic l4) == 8 && _Alignof(_Atomic(l4)) == 8 && _Alignof(_Atomic l1) == 8",
+		"_Alignof(const _Atomic l4) == 8 && _Alignof(_Atomic c4) == 8 && sizeof(_Atomic l1) == 8",
+		"_Alignof(_Atomic i2) == 4 && _Alignof(_Atomic i16) == 16 && _Alignof(_Atomic d4) == 8",
+		"_Alignof(_Atomic s1) == 8 && _Alignof(_Atomic t2) == 2",
+		"_Alignof(r4) == 4 && _Alignof(r2) == 2 && _Alignof(const r4) == 4",
+		"_Alignof(l4) == 4 && _Alignof(c4) == 4 && _Alignof(l1) == 1 && _Alignof(s1) == 1",
+		"__builtin_offsetof(struct { char c; _Atomic l4 v; }, v) == 8 && __builtin_offsetof(struct { char c; _Atomic l1 v[2]; }, v) == 8"
+	};
+	char source[1024];
+	unsigned target;
+	unsigned index;
+
+	for (target = 0; target < sizeof(targets) / sizeof(targets[0]); target++) {
+		for (index = 0; index < sizeof(conditions) / sizeof(conditions[0]); index++) {
+			snprintf(source, sizeof(source), "%s_Static_assert(%s, \"\");\n", types, conditions[index]);
+			expect_errors_on(targets[target], source, 0);
+		}
+	}
+
+	/* m68k does not raise the alignment of an atomic type, so a lowered one stays. */
+	snprintf(source, sizeof(source), "%s_Static_assert(_Alignof(_Atomic l1) == 1 && _Alignof(_Atomic l4) == 4, \"\");\n", types);
+	expect_errors_on("m68k", source, 0);
+
+	/* An operator on such an object is one instruction, and not a call. */
+	expect_calls("typedef long long __attribute__((aligned(4))) l4; _Atomic l4 a; void f(void) { a += 1; }", "f", 0);
+	expect_calls("typedef long long __attribute__((aligned(4))) l4; typedef _Atomic l4 __attribute__((aligned(4))) r4; r4 a; long long f(void) { return a; }", "f", 1);
+}
+
+/*
  * Checks the diagnostics of the atomic type specifier and qualifier.
  *
  * Expected values: C17 6.7.2.4p3 (the type name shall not be an array,
@@ -2092,6 +2139,103 @@ test_gnu_atomic_lock_free(void)
 }
 
 /*
+ * Checks that a lock-free query looks at the type its pointer has, and that the operations agree with it.
+ *
+ * Expected values: what GCC 14 and clang 19 both answer on x86_64 for the
+ * same types.  A pointer whose type tells less than the size is 0, and a null
+ * pointer asks about the size alone.  An operation on an object of the type
+ * and the size calls the library exactly where the answer is 0.
+ */
+static void
+test_atomic_lock_free_object(void)
+{
+	static const char *const types =
+		"struct s4 { int a, b; }; struct s8 { long long a; }; union u4 { int i[2]; char c[8]; }; struct s1 { char c[4]; };\n"
+		"typedef long long __attribute__((aligned(4))) l4; typedef long long __attribute__((aligned(16))) l16; typedef struct s4 __attribute__((aligned(8))) s48;\n"
+		"struct s4 v; struct s8 w; union u4 u; struct s1 s; long long l; l4 m; l16 o; s48 q; char c[16] __attribute__((aligned(16))); int ai[2]; short h;\n"
+		"_Atomic(struct s4) as; long double big; float _Complex z; const volatile long long cv; int *ip;\n";
+	static const struct {
+		const char *query;
+		int answer;
+	} queries[] = {
+		{"8, 0", 1}, {"8, (void *)0", 1}, {"8, (char *)0", 1}, {"8, (struct s4 *)0", 1}, {"8, 1L - 1", 1}, {"3, 0", 0}, {"16, 0", 0},
+		{"8, &v", 0}, {"4, &v", 1}, {"8, &w", 1}, {"8, &u", 0}, {"4, &s", 0}, {"8, &l", 1}, {"8, &m", 0}, {"4, &m", 1}, {"8, &o", 1}, {"8, &q", 1},
+		{"8, c", 0}, {"1, c", 1}, {"8, &c", 0}, {"4, &h", 0}, {"2, &h", 1}, {"8, ai", 0}, {"8, &ai", 0}, {"4, ai", 1}, {"8, &as", 1}, {"16, &big", 0},
+		{"8, (void *)&v", 0}, {"8, (void *)c", 0}, {"8, &cv", 1}, {"8, (struct inc *)&v", 0}, {"8, &z", 0}, {"8, &ip", 1}
+	};
+	static const struct {
+		const char *object;
+		int answer;
+	} objects[] = {
+		{"v", 0}, {"w", 1}, {"u", 0}, {"l", 1}, {"m", 0}, {"o", 1}, {"q", 1}, {"as", 1}, {"z", 0}, {"ip", 1}
+	};
+	static const struct {
+		const char *call;
+		const char *instruction;
+	} syncs[] = {
+		{"__sync_fetch_and_add(&m, 1)", "atomic.rmw.add.i64"}, {"__sync_sub_and_fetch(&m, 1)", "atomic.rmw.sub.i64"},
+		{"__sync_fetch_and_or(&m, 1)", "atomic.rmw.or.i64"}, {"__sync_and_and_fetch(&m, 1)", "atomic.rmw.and.i64"},
+		{"__sync_fetch_and_xor(&m, 1)", "atomic.rmw.xor.i64"}, {"__sync_fetch_and_nand(&m, 1)", "cmpxchg.i64"},
+		{"__sync_nand_and_fetch(&m, 1)", "cmpxchg.i64"}, {"__sync_bool_compare_and_swap(&m, 1, 2)", "cmpxchg.i64"},
+		{"__sync_val_compare_and_swap(&m, 1, 2)", "cmpxchg.i64"}, {"__sync_lock_test_and_set(&m, 1)", "atomic.rmw.xchg.i64"},
+		{"__sync_lock_release(&m)", "atomic.store.i64"}, {"__sync_fetch_and_add_8(&m, 1)", "atomic.rmw.add.i64"}
+	};
+	static const char *const targets[] = {"x86_64", "arm64", "riscv64"};
+	char source[1536];
+	unsigned index;
+	unsigned target;
+
+	for (target = 0; target < 3; target++) {
+		/* Both names give the answer as a constant. */
+		for (index = 0;
+		     index < sizeof(queries) / sizeof(queries[0]);
+		     index++) {
+			snprintf(source, sizeof(source), "%s_Static_assert(__atomic_always_lock_free(%s) == %d && __atomic_is_lock_free(%s) == %d, \"\");\n",
+			    types, queries[index].query, queries[index].answer, queries[index].query, queries[index].answer);
+			expect_errors_on(targets[target], source, 0);
+		}
+
+		/* The operations call the library where the answer is 0. */
+		for (index = 0;
+		     index < sizeof(objects) / sizeof(objects[0]);
+		     index++) {
+			snprintf(source, sizeof(source), "%svoid f(void *p) { __typeof__(%s) t; __atomic_load(&%s, &t, 5); __atomic_store(&%s, &t, 5); }\n",
+			    types, objects[index].object, objects[index].object, objects[index].object);
+			expect_text_on(targets[target], source, "f", "atomic.", 2 * (unsigned long)objects[index].answer);
+			expect_text_on(targets[target], source, "f", "$__atomic_", 2 - 2 * (unsigned long)objects[index].answer);
+		}
+
+		/* The __sync_ operations are instructions on an object a typedef aligns to less than its size too. */
+		for (index = 0;
+		     index < sizeof(syncs) / sizeof(syncs[0]);
+		     index++) {
+			snprintf(source, sizeof(source), "%svoid f(void) { %s; }\n", types, syncs[index].call);
+			expect_text_on(targets[target], source, "f", syncs[index].instruction, 1);
+			expect_text_on(targets[target], source, "f", "$__atomic_", 0);
+		}
+
+		/* The fetch of such an object and the operators of an atomic type that a typedef lowered go to the library as well. */
+		snprintf(source, sizeof(source), "%slong long f(void) { return __atomic_add_fetch(&m, 2, 5); }\n", types);
+		expect_text_on(targets[target], source, "f", "atomic.rmw", 0);
+		expect_text_on(targets[target], source, "f", "cmpxchg", 0);
+		expect_text_on(targets[target], source, "f", "$__atomic_compare_exchange(i64 8, ", 1);
+		snprintf(source, sizeof(source), "%stypedef _Atomic long long __attribute__((aligned(4))) a4; a4 a; void f(void) { a += 1; a = a + 1; }\n", types);
+		expect_text_on(targets[target], source, "f", "atomic.rmw", 0);
+		expect_text_on(targets[target], source, "f", "$__atomic_compare_exchange(i64 8, ", 1);
+		expect_text_on(targets[target], source, "f", "$__atomic_store(i64 8, ", 1);
+	}
+
+	/* The ABI of i386 aligns a long long to 4, which its instruction takes. */
+	CHECK_U64(count_errors_with_features("i386", ZC_FEAT_X86_486 | ZC_FEAT_X86_586, "long long v; _Static_assert(__atomic_always_lock_free(8, &v) == 1, \"\");"), 0);
+	CHECK_U64(count_errors_with_features("i386", ZC_FEAT_X86_486, "long long v; _Static_assert(__atomic_always_lock_free(8, &v) == 0, \"\");"), 0);
+	CHECK_U64(count_errors_with_features("i386", ZC_FEAT_X86_486 | ZC_FEAT_X86_586, "struct { int a, b; } v; _Static_assert(__atomic_always_lock_free(8, &v) == 0, \"\");"), 0);
+
+	/* The argument is a pointer. */
+	expect_errors("double d; int f(void) { return __atomic_always_lock_free(8, d); }", 1);
+	expect_warning("int f(int k) { return __atomic_always_lock_free(8, k); }", "makes a pointer from an integer without a cast");
+}
+
+/*
  * Checks the use of the GNU spellings through the portable header.
  *
  * Expected values: the macros of the header translate with no error and no
@@ -2264,6 +2408,9 @@ test_sync_run(void)
 	expect_run_everywhere("int main(void) { long long y = 1LL << 40; if (__sync_val_compare_and_swap(&y, 1LL << 40, 3) != 1LL << 40 || y != 3) return 5; unsigned char c = 200; if (!__sync_bool_compare_and_swap(&c, 200, 300) || c != 44) return 6; _Bool g = 0; if (__sync_val_compare_and_swap(&g, 0, 1) != 0 || g != 1) return 7; return 42; }", 42);
 	expect_run_everywhere("int main(void) { int a = 0, b = 0; int *p = &a; if (!__sync_bool_compare_and_swap(&p, &a, &b) || p != &b) return 8; int x = 11; if (__sync_lock_test_and_set(&x, 3) != 11 || x != 3) return 9; __sync_lock_release(&x); __sync_synchronize(); if (x != 0) return 10; return 42; }", 42);
 
+	/* A type less aligned than its size takes the same way: 5 becomes 7, the second swap finds no 5, and ~(7 & 3) is -4. */
+	expect_run_everywhere("typedef long long __attribute__((aligned(4))) l4; int main(void) { long long y = 5; l4 *p = (l4 *)&y; if (__sync_val_compare_and_swap(p, 5, 7) != 5 || __sync_bool_compare_and_swap(p, 5, 9) || __sync_fetch_and_nand(p, 3) != 7) return 1; return y == -4 ? 42 : 2; }", 42);
+
 	/* A name with a size takes that many bytes: 0x1ff + 1 in its low byte is 0x100, the byte 0; a short -1 + 1 leaves the next short. */
 	expect_run_everywhere("int main(void) { int x = 0x1ff; if (__sync_add_and_fetch_1(&x, 1) != 0 || x != 0x100) return 1; short s[2] = { -1, 5 }; if (__sync_fetch_and_add_2(&s[0], 1) != 0xffff || s[0] != 0 || s[1] != 5) return 2; long long q = 0; __sync_fetch_and_add_8(&q, 1LL << 40); if (q != 1LL << 40) return 3; return 42; }", 42);
 
@@ -2407,18 +2554,48 @@ test_sync_names(void)
 }
 
 /*
- * Checks that the expected value of a generic compare-exchange is written on the failure path only.
+ * Checks that the expected value of a compare-exchange is written on the failure path only, and read as it is aligned.
  *
  * Expected values: the operation writes the expected value only when it fails,
  * so the store to a volatile expected value comes after the branch on the
- * outcome; a volatile expected value and one of alignment 1 take the
- * temporary.
+ * outcome; a volatile expected value and one less aligned than the object
+ * take the temporary, under every name of the operation.
  */
 static void
 test_generic_cmpxchg_write_back(void)
 {
+	static const char *const unaligned[] = {
+		"struct p { int a, b; }; _Atomic struct p x; int f(struct p *e, struct p d) { return __zcc_atomic_compare_exchange_strong(&x, e, d, 5, 5); }",
+		"struct p { int a, b; }; _Atomic struct p x; int f(struct p *e, struct p d) { return __zcc_atomic_compare_exchange_weak(&x, e, d, 5, 5); }",
+		"typedef long long __attribute__((aligned(1))) u; long long x; int f(u *e) { return __atomic_compare_exchange_n(&x, e, 1, 0, 5, 5); }",
+		"typedef long long __attribute__((aligned(4))) u; _Atomic long long x; int f(u *e) { return __zcc_atomic_compare_exchange_strong(&x, e, 1, 5, 5); }"
+	};
+	unsigned index;
+
 	expect_write_back_on_failure("int x, d; volatile int e; int f(void) { return __atomic_compare_exchange(&x, &e, &d, 0, 5, 5); }");
 	expect_text("long long x, d; struct p { char c[8]; } e; int f(void) { return __atomic_compare_exchange(&x, &e, &d, 0, 5, 5); }", "f", "cbr ", 1);
+	expect_write_back_on_failure("int x; volatile int e; int f(void) { return __atomic_compare_exchange_n(&x, &e, 1, 0, 5, 5); }");
+	expect_write_back_on_failure("_Atomic int x; volatile int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&x, &e, 1, 5, 5); }");
+
+	/* An exchange that succeeds leaves the expected value alone, which shows where it is the object itself. */
+	expect_run_everywhere("typedef long long __attribute__((aligned(4))) l4; int main(void) { long long x = 1; if (!__atomic_compare_exchange_n(&x, (l4 *)&x, 7, 0, 5, 5)) return 1; return x == 7 ? 42 : 2; }", 42);
+
+	/* An atomic structure of two int is aligned to 8, and the plain one the expected value is in to 4. */
+	for (index = 0;
+	     index < sizeof(unaligned) / sizeof(unaligned[0]);
+	     index++) {
+		expect_text(unaligned[index], "f", "cmpxchg.i64", 1);
+		expect_text(unaligned[index], "f", "cbr ", 1);
+	}
+
+	/* The instruction uses an aligned expected value in place. */
+	expect_text("_Atomic long long x; int f(long long *e) { return __zcc_atomic_compare_exchange_strong(&x, e, 1, 5, 5); }", "f", "cbr ", 0);
+	expect_text("long long x; int f(long long *e) { return __atomic_compare_exchange_n(&x, e, 1, 0, 5, 5); }", "f", "cbr ", 0);
+
+	/* The value is right on both paths: the first exchange fails and brings 3 and 4 back, and the second one exchanges. */
+	expect_run_everywhere("struct p { int a, b; }; int main(void) { _Atomic struct p x; struct p v = { 3, 4 }, e = { 0, 0 }, d = { 5, 6 }; int n; "
+	    "__zcc_atomic_store(&x, v, 5); n = __zcc_atomic_compare_exchange_strong(&x, &e, d, 5, 5); n = n * 10 + e.a; n = n * 10 + e.b; "
+	    "n += __zcc_atomic_compare_exchange_strong(&x, &e, d, 5, 5) * 100; v = __zcc_atomic_load(&x, 5); return n + v.a + v.b; }", 145);
 }
 
 /*
@@ -2501,6 +2678,34 @@ test_gnu_atomic_value_conversions(void)
 }
 
 /*
+ * Checks the fetch operations of the header on an integer of 16 bytes.
+ *
+ * No instruction works on 16 bytes, so the object is read and exchanged by the library in a loop.
+ */
+static void
+test_atomic_fetch_large(void)
+{
+	static const char *const lowered = "typedef long long __attribute__((aligned(4))) l4; l4 m; long long f(void) { return __atomic_fetch_add(&m, 2, 4); }";
+
+	/* One call reads the object and one exchanges it. */
+	expect_calls("_Atomic __int128 a; __int128 f(void) { return __zcc_atomic_fetch_add(&a, 1, 5); }", "f", 2);
+	expect_calls("_Atomic unsigned __int128 a; void f(void) { __zcc_atomic_fetch_xor(&a, 1, 5); }", "f", 2);
+
+	/* The object, the expected value and the new one go to the library in that order, with the order of the call for the exchange and relaxed for the rest. */
+	expect_text(lowered, "f", "call.void $__atomic_load(i64 8, i64 v1, i64 v2, i32 0)", 1);
+	expect_text(lowered, "f", "v3 = load.i64 [v2+0]", 1);
+	expect_text(lowered, "f", "v4 = add.i64 v3, 2 ", 1);
+	expect_text(lowered, "f", "store.i64 [v5+0], v4", 1);
+	expect_text(lowered, "f", "call.i8 $__atomic_compare_exchange(i64 8, i64 v1, i64 v2, i64 v5, i32 4, i32 0)", 1);
+
+	/* The other sizes make no call. */
+	expect_calls("_Atomic long long a; long long f(void) { return __zcc_atomic_fetch_add(&a, 1, 5); }", "f", 0);
+
+	/* The GNU names stay with the sizes of an instruction. */
+	expect_errors("__int128 a; void f(void) { __atomic_fetch_add(&a, 1, 5); }", 1);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2511,6 +2716,7 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_atomic_types();
 	test_atomic_align_targets();
+	test_atomic_align_typedef();
 	test_atomic_type_errors();
 	test_atomic_type_function();
 	test_atomic_lvalue_ir();
@@ -2540,7 +2746,9 @@ main(void)
 	test_gnu_atomic_value_conversions();
 	test_sync_names();
 	test_gnu_atomic_lock_free();
+	test_atomic_lock_free_object();
 	test_gnu_atomic_portable_h();
+	test_atomic_fetch_large();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_atomic");

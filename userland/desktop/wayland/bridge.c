@@ -443,6 +443,7 @@ kwl_bridge_tick(
 	uint32_t gap_max;
 	uint32_t gpu_max;
 	uint32_t last_wake;
+	int secret;
 
 	/* Only an open bridge has anything to pass on. */
 	compose = server->compose;
@@ -477,24 +478,52 @@ kwl_bridge_tick(
 		kwl_cursor_box_nudge(bridge->box);
 	}
 
-	/* The statistics are due every interval; the timer brings the pass that logs them. */
+	/* The statistics are due every interval; the timer brings the pass that logs them.  Not said while a secret is typed. */
 	now = kwl_milliseconds();
 	if (now >= bridge->stats_due_ms) {
-		frames = __atomic_load_n(&bridge->stat_frames, __ATOMIC_RELAXED);
-		presents = __atomic_load_n(&bridge->stat_presents, __ATOMIC_RELAXED);
-		cursor_presents = __atomic_load_n(&bridge->stat_cursor_presents, __ATOMIC_RELAXED);
-		dropped = __atomic_load_n(&bridge->stat_dropped, __ATOMIC_RELAXED);
-		readback_max = __atomic_exchange_n(&bridge->stat_readback_max, 0U, __ATOMIC_RELAXED);
-		upload_max = __atomic_exchange_n(&bridge->stat_upload_max, 0U, __ATOMIC_RELAXED);
-		gap_max = __atomic_exchange_n(&bridge->stat_gap_max, 0U, __ATOMIC_RELAXED);
-		gpu_max = __atomic_exchange_n(&bridge->stat_gpu_max, 0U, __ATOMIC_RELAXED);
-		last_wake = __atomic_load_n(&bridge->last_wake_ms, __ATOMIC_ACQUIRE);
-		printf("KWL BRIDGE stats frames=%u presents=%u cursor_presents=%u dropped=%u readback_ms_max=%u upload_ms_max=%u present_gap_ms_max=%u idle_ms=%u gpu_ms_max=%u\n",
-		    (unsigned)frames, (unsigned)presents, (unsigned)cursor_presents, (unsigned)dropped, (unsigned)readback_max, (unsigned)upload_max,
-		    (unsigned)gap_max, (unsigned)((uint32_t)now - last_wake), (unsigned)gpu_max);
+		secret = kwl_input_secret(server);
+		if (!secret) {
+			frames = __atomic_load_n(&bridge->stat_frames, __ATOMIC_RELAXED);
+			presents = __atomic_load_n(&bridge->stat_presents, __ATOMIC_RELAXED);
+			cursor_presents = __atomic_load_n(&bridge->stat_cursor_presents, __ATOMIC_RELAXED);
+			dropped = __atomic_load_n(&bridge->stat_dropped, __ATOMIC_RELAXED);
+			readback_max = __atomic_exchange_n(&bridge->stat_readback_max, 0U, __ATOMIC_RELAXED);
+			upload_max = __atomic_exchange_n(&bridge->stat_upload_max, 0U, __ATOMIC_RELAXED);
+			gap_max = __atomic_exchange_n(&bridge->stat_gap_max, 0U, __ATOMIC_RELAXED);
+			gpu_max = __atomic_exchange_n(&bridge->stat_gpu_max, 0U, __ATOMIC_RELAXED);
+			last_wake = __atomic_load_n(&bridge->last_wake_ms, __ATOMIC_ACQUIRE);
+			printf("KWL BRIDGE stats frames=%u presents=%u cursor_presents=%u dropped=%u readback_ms_max=%u upload_ms_max=%u present_gap_ms_max=%u idle_ms=%u gpu_ms_max=%u\n",
+			    (unsigned)frames, (unsigned)presents, (unsigned)cursor_presents, (unsigned)dropped, (unsigned)readback_max, (unsigned)upload_max,
+			    (unsigned)gap_max, (unsigned)((uint32_t)now - last_wake), (unsigned)gpu_max);
+		}
 		bridge->stats_due_ms = now + BRIDGE_STATS_MS;
 	}
 	kwl_timer_wake_at(server, &bridge->stats_timer, "bridge-stats", bridge->stats_due_ms);
+}
+
+/*
+ * Drops the statistics' counts without saying them: what a secret's typing
+ * drew and presented is left out of the log (input-secret.c).
+ */
+void
+kwl_bridge_forget(
+	struct kwl_server *server)
+{
+	struct kwl_bridge *bridge;
+
+	/* Only an open bridge counts. */
+	if (server->compose == NULL || server->compose->bridge == NULL)
+		return;
+	bridge = server->compose->bridge;
+
+	__atomic_store_n(&bridge->stat_frames, 0U, __ATOMIC_RELAXED);
+	__atomic_store_n(&bridge->stat_presents, 0U, __ATOMIC_RELAXED);
+	__atomic_store_n(&bridge->stat_cursor_presents, 0U, __ATOMIC_RELAXED);
+	__atomic_store_n(&bridge->stat_dropped, 0U, __ATOMIC_RELAXED);
+	__atomic_store_n(&bridge->stat_readback_max, 0U, __ATOMIC_RELAXED);
+	__atomic_store_n(&bridge->stat_upload_max, 0U, __ATOMIC_RELAXED);
+	__atomic_store_n(&bridge->stat_gap_max, 0U, __ATOMIC_RELAXED);
+	__atomic_store_n(&bridge->stat_gpu_max, 0U, __ATOMIC_RELAXED);
 }
 
 /*

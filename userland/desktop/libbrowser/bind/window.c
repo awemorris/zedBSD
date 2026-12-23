@@ -395,6 +395,8 @@ bind_window_create(
 	const struct bind_host *host,
 	struct bind_window **window)
 {
+	/* The number the window made last has; no two windows of the process share one. */
+	static uint64_t last_number;
 	struct bind_window *made;
 	struct bind_window *parent;
 	int error;
@@ -438,6 +440,7 @@ bind_window_create(
 	}
 	/* Until its document's origin is told (bind_window_set_origin), it has one of its own that no one shares; a sandbox without allow-same-origin says so at once. */
 	bind_origin_opaque(&made->origin);
+	made->number = portable_atomic_add_fetch(&last_number, 1, PORTABLE_RELAXED);
 	made->opaque = (made->sandbox & BIND_SANDBOX_ORIGIN) != 0;
 
 	/* An origin the host decided is the window's before its script can run. */
@@ -3430,6 +3433,13 @@ window_make_interface(
 			return error;
 	}
 
+	/* The members that only reflect a content attribute, made when first read (the window has none). */
+	if (index != BIND_WINDOW) {
+		error = bind_define_reflections(window, target, index);
+		if (error != 0)
+			return error;
+	}
+
 	/* The interface object: new runs the interface's constructor, or throws like a call does. */
 	construct = table->construct;
 	if (construct == NULL)
@@ -4198,9 +4208,13 @@ window_release(
 	wb_vector_release(&window->port_carried);
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
+	free(window->declared_policy);
 	free(window->top_navigation);
 	free(window->top_navigation_post);
 	free(window->top_navigation_referrer);
+	free(window->top_navigation_rules);
+	free(window->form_rules);
+	free(window->form_rules_url);
 	if (window->open_request != NULL) {
 		bind_open_request_release(window->open_request);
 		free(window->open_request);
@@ -4258,6 +4272,7 @@ window_trace(
 	vm_heap_visit(heap, &window->submit_form);
 	vm_heap_visit(heap, &window->navigation_handoff);
 	vm_heap_visit(heap, &window->violation_hook);
+	vm_heap_visit(heap, &window->refresh_hook);
 	vm_heap_visit(heap, &window->storage_hook);
 	vm_heap_visit(heap, &window->nonce_reader);
 	vm_heap_visit(heap, &window->prelude_registry);

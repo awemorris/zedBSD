@@ -946,7 +946,8 @@ unix_socket_receive_message(
  *
  * The inode carries the socket before the name is published, and the
  * bound path is published under the socket lock afterwards, so a
- * resolver never sees a half-bound endpoint.
+ * resolver never sees a half-bound endpoint.  A path that names something
+ * already, the root, dot and dot-dot included, is EADDRINUSE.
  */
 int
 unix_socket_bind_path(
@@ -960,12 +961,15 @@ unix_socket_bind_path(
 	struct unix_socket *endpoint;
 	struct path parent;
 	struct path committed_path;
+	struct path existing;
 	struct componentname name;
 	struct inode_creation_request creation;
 	struct inode *inode;
+	struct inode *taken;
 	char path[UNIX_PATH_MAX];
 	char storage[NAME_MAX + 1U];
 	unsigned long irq;
+	int lookup;
 	int error;
 
 	inode = NULL;
@@ -997,6 +1001,18 @@ unix_socket_bind_path(
 	path_init(&parent);
 	path_init(&committed_path);
 	error = namei_parent_path_at(context, path, &parent, &name, storage);
+
+	/* The root, . and .. leave no name to make: the address is in use when the path resolves. */
+	if (error == EINVAL) {
+		path_init(&existing);
+		error = namei_path_at(context, path, &existing);
+		if (error == 0) {
+			path_release(&existing);
+			error = EADDRINUSE;
+		}
+	}
+
+	/* Makes the inode under the parent, with the caller's credential. */
 	if (error == 0)
 		mount_vfs_transaction_enter(parent.p_mount);
 	if (error == 0)
@@ -1004,6 +1020,21 @@ unix_socket_bind_path(
 		    INODE_SOCKET, 0777U & ~umask, 0, socket, &creation);
 	if (error == 0)
 		error = inode_mknod(parent.p_inode, &name, &creation, &inode);
+
+	/* A name that is taken is found even where the caller may not make one. */
+	if (parent.p_inode != NULL && (error == EACCES || error == EROFS)) {
+		lookup = inode_lookup(parent.p_inode, &name, &taken);
+		if (lookup == 0) {
+			inode_release(taken);
+			error = EEXIST;
+		}
+	}
+
+	/* A name that is taken is an address in use, as POSIX says of bind. */
+	if (error == EEXIST)
+		error = EADDRINUSE;
+
+	/* Publishes the bound path. */
 	if (error == 0) {
 		/*
 		 * Acquire references before the socket spin lock.  Ownership of

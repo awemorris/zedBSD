@@ -109,6 +109,7 @@ static int prelude_element_target(struct vm_realm *realm, vm_value this_value, c
 static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_image_wanted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_user_edited(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -118,6 +119,7 @@ static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, c
 static int prelude_reset_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *prelude_form_argument(vm_value value);
 static int prelude_form_action_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_form_rules(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_bytes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_give_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -132,6 +134,7 @@ static int prelude_name_accessor(struct vm_realm *realm, vm_value accessor, cons
 static void prelude_trace_descriptor(struct vm_heap *heap, void *context);
 static int prelude_adopt_children(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_refresh_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -145,6 +148,7 @@ static int prelude_custom_attributes(struct vm_realm *realm, vm_value this_value
 static int prelude_custom_walk(struct dom_node *root, const struct vm_string *name, struct wb_vector *elements, struct wb_vector *roots);
 static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_javascript_url_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_javascript_url_run(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_window_made(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -191,6 +195,9 @@ static int prelude_animation_catch_up(struct vm_realm *realm, vm_value this_valu
 static int prelude_timeline_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_transition_seen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_media_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_media_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_media_query_array(struct vm_realm *realm, const struct wb_units *written, const struct wb_vector *ends, vm_value *result);
+static int prelude_container_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -202,6 +209,7 @@ static int prelude_fullscreen_note(struct vm_realm *realm, vm_value this_value, 
 static int prelude_fullscreen_top(const struct bind_window *window);
 static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
 static int prelude_top_layer_next(void);
+static void prelude_top_layer_reveal(struct dom_node *node);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -465,12 +473,13 @@ prelude_navigate_frame(
 	}
 	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
 		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0);
+		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0, bind_form_rules(source, wb_buffer_string(&location)));
 		if (status == 0 && navigator == window)
 			window->top_navigation_policy = policy;
 		started = status == 0;
 	} else {
-		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length, &started);
+		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length,
+		    bind_form_rules(source, wb_buffer_string(&location)), &started);
 	}
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
@@ -601,7 +610,7 @@ prelude_has_listeners(
 }
 
 /*
- * navigateTop(url, replace, policy, source, body, type): asks the program to load the URL
+ * navigateTop(url, replace, policy, source, body, type, revalidate): asks the program to load the URL
  * in place of a top-level window's document (a later request replaces an
  * earlier one not yet carried out), with the referrer policy its hyperlink
  * asked for (a token; absent or "" for the document's) and the element that
@@ -624,7 +633,9 @@ prelude_navigate_top(
 	struct wb_buffer policy;
 	struct wb_buffer referrer;
 	struct bind_post *post;
+	const char *carried;
 	char *copy;
+	char *rules;
 	int refused;
 	int activation;
 	int present;
@@ -657,14 +668,36 @@ prelude_navigate_top(
 		return status;
 	}
 
+	/* The window that started it: the document of the element that did, else the window whose script asked. */
+	node = bind_node_of(js_argument(args, count, 3));
+	source = node != NULL && node->document != NULL ? node->document->view : NULL;
+	if (source == NULL)
+		source = bind_window_incumbent(realm);
+
+	/* The rules of a form of that window that sends to this URL, copied before anything changes. */
+	rules = NULL;
+	carried = bind_form_rules(source, copy);
+	if (carried != NULL) {
+		rules = strdup(carried);
+		if (rules == NULL) {
+			free(copy);
+			free(post);
+			return ENOMEM;
+		}
+	}
+
 	/* The request, which the program takes (bind_take_navigation). */
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "navigate: %.200s\n", copy);
+	free(window->top_navigation_rules);
+	window->top_navigation_rules = rules;
 	free(window->top_navigation);
 	free(window->top_navigation_post);
 	window->top_navigation = copy;
 	window->top_navigation_post = post;
 	window->top_navigation_replace = vm_to_boolean(js_argument(args, count, 1));
+	if (vm_to_boolean(js_argument(args, count, 6)))
+		window->top_navigation_replace = BIND_NAVIGATION_REVALIDATE;
 	window->top_navigation_foreign = 0;
 	free(window->top_navigation_referrer);
 	window->top_navigation_referrer = NULL;
@@ -687,10 +720,6 @@ prelude_navigate_top(
 	 * Another window of this agent that asked (the document of the element that started it, else the window whose
 	 * script asked): the referrer is its document, under its policy when the hyperlink named none.
 	 */
-	node = bind_node_of(js_argument(args, count, 3));
-	source = node != NULL && node->document != NULL ? node->document->view : NULL;
-	if (source == NULL)
-		source = bind_window_incumbent(realm);
 	if (source != window && source->document != NULL && !source->detached) {
 		wb_buffer_init(&referrer);
 		status = bind_window_referrer_url(source, &referrer);
@@ -766,11 +795,13 @@ bind_take_navigation(
 	struct bind_window *window,
 	int *replace,
 	int *policy,
-	struct bind_post **post)
+	struct bind_post **post,
+	char **rules)
 {
 	char *location;
 
 	/* Nothing asked. */
+	*rules = NULL;
 	*post = NULL;
 	*replace = 0;
 	*policy = 0;
@@ -783,6 +814,8 @@ bind_take_navigation(
 	*policy = window->top_navigation_policy;
 	*post = window->top_navigation_post;
 	window->top_navigation_post = NULL;
+	*rules = window->top_navigation_rules;
+	window->top_navigation_rules = NULL;
 	window->top_navigation = NULL;
 	window->top_navigation_replace = 0;
 	window->top_navigation_policy = 0;
@@ -2766,6 +2799,32 @@ prelude_control_disabled(
 	return 0;
 }
 
+/* imageWanted(value): whether the value is an HTML <img>; one that waits to come near the viewport (loading=lazy) does not wait any more. */
+static int
+prelude_image_wanted(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Anything else is none. */
+	*result = VM_VALUE_FALSE;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_IMG))
+		return 0;
+
+	/* Succeeded: the next look at its state starts its load. */
+	((struct dom_element *)node)->image_lazy_released = 1;
+	*result = VM_VALUE_TRUE;
+	return 0;
+}
+
 /* controlText(element): the value a form control holds as its own, as it was typed and before any sanitization ('' while it follows its default). */
 static int
 prelude_control_text(
@@ -2991,7 +3050,8 @@ prelude_form_bytes(
  * formActionAllowed(form, url): whether the policies of the form's document
  * (their form-action) let it be sent to url; a violation is told to that
  * document.  A form whose document has no window of its own answers to this
- * window's policies.
+ * window's policies.  false refuses; true allows; a string allows and is the
+ * rules that the send's redirects are asked of (setFormRules).
  */
 static int
 prelude_form_action_allowed(
@@ -3005,7 +3065,9 @@ prelude_form_action_allowed(
 	struct bind_window *window;
 	struct dom_element *form;
 	struct vm_string *string;
+	struct vm_string *text;
 	struct wb_buffer url;
+	struct wb_buffer rules;
 	int allowed;
 	int status;
 
@@ -3034,13 +3096,119 @@ prelude_form_action_allowed(
 	/* The check reads the URL up to a NUL byte only, so a URL holding one is not sent. */
 	if (status == 0 && strlen(request.url) == url.length)
 		status = bind_csp_check(window, &request, &allowed, NULL);
+
+	/* The rules its redirects are asked of, when it may be sent and a policy has a form-action. */
+	wb_buffer_init(&rules);
+	if (status == 0 && allowed)
+		status = bind_csp_form_rules(window, request.url, &rules);
 	wb_buffer_release(&url);
+	text = NULL;
+	if (status == 0 && rules.length != 0) {
+		text = vm_string_from_utf8(realm->heap, wb_buffer_string(&rules), rules.length);
+		if (text == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&rules);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: what the policies decided. */
+	/* Succeeded: what the policies decided, and the rules that go with it. */
 	*result = vm_value_boolean(allowed);
+	if (text != NULL)
+		*result = vm_value_cell(text);
 	return 0;
+}
+
+/*
+ * setFormRules(form, rules, url): keeps, for the window of the form's document,
+ * the rules that a navigation to url carries while the form is sent (rules
+ * null: none are kept).
+ */
+static int
+prelude_set_form_rules(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *form;
+	struct wb_buffer rules;
+	struct wb_buffer url;
+	char *rules_copy;
+	char *url_copy;
+	int present;
+	int given;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The window whose form it is, chosen as formActionAllowed chooses it. */
+	form = prelude_form_argument(js_argument(args, count, 0));
+	if (form == NULL)
+		return vm_throw_type_error(realm, "setFormRules: parameter 1 is not a form.");
+	window = form->node.document->view;
+	if (window == NULL || window->detached)
+		window = bind_window_of(realm);
+
+	/* Both texts, copied before what is kept now goes. */
+	rules_copy = NULL;
+	url_copy = NULL;
+	wb_buffer_init(&rules);
+	wb_buffer_init(&url);
+	status = prelude_utf8_argument(args, count, 1, &rules, &present);
+	if (status == 0 && present)
+		status = prelude_utf8_argument(args, count, 2, &url, &given);
+	if (status == 0 && present) {
+		rules_copy = strdup(wb_buffer_string(&rules));
+		if (rules_copy == NULL)
+			status = ENOMEM;
+	}
+	if (status == 0 && present) {
+		url_copy = strdup(wb_buffer_string(&url));
+		if (url_copy == NULL)
+			status = ENOMEM;
+	}
+	wb_buffer_release(&rules);
+	wb_buffer_release(&url);
+	if (status != 0) {
+		free(rules_copy);
+		free(url_copy);
+		return status;
+	}
+	free(window->form_rules);
+	free(window->form_rules_url);
+	window->form_rules = rules_copy;
+	window->form_rules_url = url_copy;
+
+	/* Succeeded: the window keeps them, or keeps none. */
+	return 0;
+}
+
+/*
+ * Gives the form-action rules a navigation of a window carries: those of the
+ * form that sends to the URL now, and NULL for any other navigation.
+ */
+const char *
+bind_form_rules(
+	const struct bind_window *source,
+	const char *url)
+{
+	int differs;
+
+	/* No form of the window sends now. */
+	if (source == NULL || source->form_rules == NULL || source->form_rules_url == NULL)
+		return NULL;
+
+	/* A navigation elsewhere is not the form's. */
+	differs = strcmp(source->form_rules_url, url);
+	if (differs != 0)
+		return NULL;
+
+	/* The form's rules. */
+	return source->form_rules;
 }
 
 /* requestSubmit(form, submitter): submits a form for a script as its submit button would (submitter null for none): the submit event, then the submission unless it is canceled. */
@@ -3199,6 +3367,32 @@ prelude_set_violation_hook(
 	/* Succeeded: the window keeps it (its trace marks it). */
 	window = bind_window_of(realm);
 	window->violation_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* setRefreshHook(function): the function that carries out a declarative refresh; it is called as a task with the refresh's content. */
+static int
+prelude_set_refresh_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can carry out the refresh. */
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setRefreshHook: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->refresh_hook = vm_value_as_cell(hook);
 	return 0;
 }
 
@@ -4169,7 +4363,7 @@ prelude_frame_find(
 		status = bind_window_referrer_url(source, &referrer);
 		if (status == 0)
 			status = bind_frame_navigate(found.window, bind_window_origin(source), wb_buffer_string(&referrer), bind_window_referrer_policy(source),
-			    wb_buffer_string(&location), location.length, &started);
+			    wb_buffer_string(&location), location.length, bind_form_rules(source, wb_buffer_string(&location)), &started);
 		wb_buffer_release(&referrer);
 	}
 	wb_buffer_release(&location);
@@ -4306,7 +4500,7 @@ prelude_window_navigate(
 	if (status == 0)
 		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&referrer),
 		    source->navigation_referrer_policy != 0 ? source->navigation_referrer_policy : bind_window_referrer_policy(source),
-		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)));
+		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)), bind_form_rules(source, wb_buffer_string(&href)));
 
 done:
 	net_url_release(&place);
@@ -5278,11 +5472,17 @@ bind_window_media_env(
 {
 	env->width = (float)window->viewport_exact_width;
 	env->height = (float)window->viewport_exact_height;
+	env->viewport_width = env->width;
+	env->viewport_height = env->height;
 	env->dark = window->dark;
 	env->resolution = (float)window->device_scale;
 	env->device_width = (float)window->screen_width;
 	env->device_height = (float)window->screen_height;
 	env->scripting = (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0;
+	env->em = CSS_MEDIA_EM_PIXELS;
+	env->rem = CSS_MEDIA_EM_PIXELS;
+	env->lh = 0.0f;
+	env->rlh = 0.0f;
 }
 
 /*
@@ -5357,6 +5557,157 @@ prelude_media_matches(
 	/* Succeeded: the answer. */
 	*result = vm_value_boolean(matches);
 	return 0;
+}
+
+/*
+ * mediaQueries(text): the media queries of a list written as text, each as
+ * CSSOM serializes it, in an array (none for an empty list).
+ */
+static int
+prelude_media_queries(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_string *text;
+	struct wb_units units;
+	struct wb_units written;
+	struct wb_vector ends;
+	vm_value argument;
+	size_t index;
+	int is_string;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The text to write. */
+	argument = js_argument(args, count, 0);
+	is_string = vm_value_is_string(argument);
+	if (!is_string)
+		return vm_throw_type_error(realm, "mediaQueries: parameter 1 is not a string.");
+	text = (const struct vm_string *)vm_value_as_cell(argument);
+
+	/* The text as UTF-16 units. */
+	wb_units_init(&units);
+	wb_units_init(&written);
+	wb_vector_init(&ends, sizeof(size_t));
+	status = 0;
+	for (index = 0; status == 0 && index < text->length; index++)
+		status = wb_units_append_code_point(&units, vm_string_at(text, index));
+
+	/* The list written again, and its queries as an array of strings. */
+	if (status == 0)
+		status = css_media_text_canonical(units.data, units.length, &written, &ends);
+	if (status == 0)
+		status = prelude_media_query_array(realm, &written, &ends, result);
+	wb_vector_release(&ends);
+	wb_units_release(&written);
+	wb_units_release(&units);
+	return status;
+}
+
+/* Makes the array of the queries that end at ends in written, which ", " separates. */
+static int
+prelude_media_query_array(
+	struct vm_realm *realm,
+	const struct wb_units *written,
+	const struct wb_vector *ends,
+	vm_value *result)
+{
+	struct vm_object *array;
+	struct vm_string *string;
+	struct vm_cell *root;
+	const size_t *end;
+	size_t start;
+	size_t index;
+	int status;
+
+	/* The array is held while the strings are made. */
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	array = vm_array_create(realm->heap, realm->array_prototype);
+	if (array == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	root = &array->cell;
+
+	/* One string for each query. */
+	start = 0;
+	for (index = 0; index < ends->count; index++) {
+		end = wb_vector_at(ends, index);
+		string = vm_string_from_units(realm->heap, written->data + start, *end - start);
+		if (string == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), vm_value_cell(&string->cell), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+		start = *end + 2U;
+	}
+	*result = vm_value_cell(&array->cell);
+
+cleanup:
+	vm_heap_remove_root(realm->heap, &root);
+	return status;
+}
+
+/*
+ * containerQueries(text): an @container prelude's queries, each as its name
+ * and its condition (either may be empty) one after the other in an array;
+ * null for a prelude that drops its rule.
+ */
+static int
+prelude_container_queries(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_string *text;
+	struct wb_units units;
+	struct wb_units written;
+	struct wb_vector ends;
+	vm_value argument;
+	size_t index;
+	int is_string;
+	int valid;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The prelude. */
+	argument = js_argument(args, count, 0);
+	is_string = vm_value_is_string(argument);
+	if (!is_string)
+		return vm_throw_type_error(realm, "containerQueries: parameter 1 is not a string.");
+	text = (const struct vm_string *)vm_value_as_cell(argument);
+
+	/* The text as UTF-16 units. */
+	wb_units_init(&units);
+	wb_units_init(&written);
+	wb_vector_init(&ends, sizeof(size_t));
+	status = 0;
+	for (index = 0; status == 0 && index < text->length; index++)
+		status = wb_units_append_code_point(&units, vm_string_at(text, index));
+
+	/* The queries written again, their parts as an array of strings. */
+	valid = 0;
+	if (status == 0)
+		status = css_container_text_canonical(units.data, units.length, &written, &ends, &valid);
+	*result = VM_VALUE_NULL;
+	if (status == 0 && valid)
+		status = prelude_media_query_array(realm, &written, &ends, result);
+	wb_vector_release(&ends);
+	wb_units_release(&written);
+	wb_units_release(&units);
+	return status;
 }
 
 /* setMediaQueryHook(function): the function the window calls when its viewport or color scheme changed. */
@@ -5537,7 +5888,11 @@ prelude_set_fullscreen(
 		element->top_place = order;
 	element->dialog_modal = 0;
 	element->fullscreen = on;
+	if (order != 0)
+		node->document->modal_opened = 1;
 	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	if (order != 0)
+		prelude_top_layer_reveal(node);
 
 	/* Succeeded: the element is as asked. */
 	return 0;
@@ -5621,6 +5976,19 @@ prelude_top_layer_next(void)
 
 	/* Succeeded: the number is the caller's. */
 	return order;
+}
+
+/* Has the content that an element of the top layer is in shown, where content-visibility auto skips it. */
+static void
+prelude_top_layer_reveal(
+	struct dom_node *node)
+{
+	struct bind_window *window;
+
+	/* The window the element's document is in, which has the layout. */
+	window = node->document->view;
+	if (window != NULL && window->host.scroll_reveal != NULL)
+		window->host.scroll_reveal(window->host.context, node);
 }
 
 /* viewportExact(): the viewport's width and height in CSS pixels as real numbers, in a new array. */
@@ -6969,7 +7337,11 @@ prelude_set_popover(
 		}
 		element->popover_open = order;
 		element->dialog_modal = open && js_argument(args, count, 2) == VM_VALUE_TRUE;
+		if (element->dialog_modal != 0)
+			node->document->modal_opened = 1;
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+		if (open)
+			prelude_top_layer_reveal(node);
 	}
 	UNUSED_PARAMETER(realm);
 	return 0;
@@ -7140,7 +7512,10 @@ prelude_custom_tree(
 	return status;
 }
 
-/* javascriptURLAllowed(source): whether the document's policies let the script of a javascript: URL run (reporting it when they do not). */
+/*
+ * javascriptURLAllowed(url): whether the document's policies let the script of a javascript: URL (the whole URL,
+ * percent-decoded, which their hashes are of) run, reporting it when they do not.
+ */
 static int
 prelude_javascript_url_allowed(
 	struct vm_realm *realm,
@@ -7182,6 +7557,46 @@ prelude_javascript_url_allowed(
 }
 
 /*
+ * javascriptURLRun(source): runs the script of a javascript: URL the policies let in, as an inline script of the
+ * document (it is no string made into code: eval's permission is not asked for).  Its errors are reported here.
+ */
+static int
+prelude_javascript_url_run(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer location;
+	struct wb_units source;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+
+	/* The script's text, and the document's URL, which names it in its errors. */
+	wb_buffer_init(&location);
+	wb_units_init(&source);
+	status = prelude_form_units(realm, js_argument(args, count, 0), &source);
+	if (status == 0)
+		status = bind_document_url(window->document, 0, &location);
+	if (status == 0)
+		status = bind_run_script_source(window, source.data, source.length, wb_buffer_string(&location), 1, 0);
+	wb_units_release(&source);
+	wb_buffer_release(&location);
+
+	/* The script was stopped, or memory ran out. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the script ran, or its error was reported. */
+	return 0;
+}
+
+/*
  * focus(element, how): asks the page that keeps the window's focus to focus
  * an element (how: 1 as the page decides the ring, 2 shown, 3 not shown) or
  * to take the focus from it (0).  Returns true when the page keeps the
@@ -7196,6 +7611,7 @@ prelude_focus(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *home;
 	struct dom_node *node;
 	double how;
 	int status;
@@ -7209,16 +7625,19 @@ prelude_focus(
 		return 0;
 	*result = VM_VALUE_TRUE;
 
-	/* Only an element of this window's document is asked of the page. */
+	/* Only an element of a window's document (this one's, or another's this script reaches) is asked of that window's page. */
 	node = bind_node_of(js_argument(args, count, 0));
-	if (node == NULL || node->type != DOM_ELEMENT || node->document != window->document)
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	home = node->document->view;
+	if (home == NULL || home->detached || home->document != node->document || home->host.focus == NULL)
 		return 0;
 	status = vm_to_number(realm, js_argument(args, count, 1), &how);
 	if (status != 0)
 		return status;
 
 	/* The page moves the focus and runs the events. */
-	status = window->host.focus(window->host.context, (struct dom_element *)node, (int)how);
+	status = home->host.focus(home->host.context, (struct dom_element *)node, (int)how);
 	if (status != 0)
 		return status;
 
@@ -8058,7 +8477,8 @@ prelude_request_headers(
 }
 
 /*
- * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload): starts a
+ * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight,
+ * keepalive): starts a
  * request; returns its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
  * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
@@ -8066,7 +8486,8 @@ prelude_request_headers(
  * url, headers, type) for its head and then (1, bytes) for each part of its body (an ArrayBuffer), before the callback;
  * the callback still has the whole body.  upload, when a function (and progress is one too), is called with (sent, total)
  * as more of the body goes out, before the head.  preflight, when true, has a CORS request to another origin ask the
- * server's leave first even when its method and headers need none.
+ * server's leave first even when its method and headers need none.  keepalive, when true, lets the request go on when
+ * the window that made it goes.
  */
 static int
 prelude_send(
@@ -8206,6 +8627,7 @@ prelude_send(
 		request.redirect = redirect;
 		request.cache = cache;
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
+		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
 		if (pending->progress != NULL) {
 			request.head = prelude_request_head;
 			request.chunk = prelude_request_chunk;
@@ -8783,7 +9205,7 @@ bind_reset_form(
 	return status;
 }
 
-/* Cancels the window's pending script requests with its host and forgets them (their callbacks are not called). */
+/* Lets go of the window's pending script requests with its host and forgets them (their callbacks are not called; one kept alive may go on). */
 void
 bind_requests_cancel(
 	struct bind_window *window)
@@ -8792,7 +9214,9 @@ bind_requests_cancel(
 
 	/* Each host request, then the records. */
 	for (pending = window->requests; pending != NULL; pending = pending->next) {
-		if (pending->handle != NULL && window->host.request_cancel != NULL)
+		if (pending->handle != NULL && window->host.request_leave != NULL)
+			window->host.request_leave(window->host.context, pending->handle);
+		else if (pending->handle != NULL && window->host.request_cancel != NULL)
 			window->host.request_cancel(window->host.context, pending->handle);
 		pending->handle = NULL;
 	}
@@ -9056,6 +9480,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "imageWanted", 1, prelude_image_wanted, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "imageWanted", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "controlText", 1, prelude_control_text, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlText", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -9096,6 +9524,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "formActionAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "setFormRules", 3, prelude_set_form_rules, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setFormRules", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "registry", 1, prelude_registry, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "registry", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -9127,6 +9559,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setViolationHook", 1, prelude_set_violation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setViolationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setRefreshHook", 1, prelude_set_refresh_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setRefreshHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setNonceReader", 1, prelude_set_nonce_reader, NULL, &function);
 	if (status == 0)
@@ -9183,6 +9619,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "javascriptURLAllowed", 1, prelude_javascript_url_allowed, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "javascriptURLAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "javascriptURLRun", 1, prelude_javascript_url_run, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "javascriptURLRun", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "importModule", 3, prelude_import_module, NULL, &function);
 	if (status == 0)
@@ -9251,6 +9691,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ruleReplace", 3, prelude_rule_replace, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "ruleReplace", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaQueries", 1, prelude_media_queries, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "mediaQueries", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "containerQueries", 1, prelude_container_queries, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "containerQueries", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMedia", 1, prelude_sheet_media, NULL, &function);
 	if (status == 0)

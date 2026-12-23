@@ -55,11 +55,12 @@ static int jobs_on_command_line;
 static int reading_makeflags;
 
 /*
- * MAKEOVERRIDES and MFLAGS as this make wrote them, to see whether a
- * makefile changed them.
+ * MAKEOVERRIDES, MFLAGS and MAKEFLAGS as this make wrote them, to see
+ * whether a makefile changed them.
  */
 static char *written_overrides;
 static char *written_mflags;
+static char *written_makeflags;
 
 /*
  * The built-in variables and rules, read before the makefiles unless -r
@@ -117,10 +118,22 @@ struct request {
 	size_t goal_count;
 };
 
+/*
+ * The request of this run while its makefiles are read, or NULL: then a
+ * $(shell) follows a change of MAKEOVERRIDES, which MAKEFLAGS does by itself
+ * once they all are.  It points into main().
+ */
+static const struct request *reading_request;
+
+/* Set once the makefiles are read: a $(shell) from then on is one of a recipe. */
+static int makefiles_read;
+
 static void add_string(char ***list, size_t *count, const char *text);
 static void read_makeflags(struct request *request, const char *flags);
 static void reread_makeflags(struct request *request);
+static const char *added_makeflags(const char *flags);
 static void take_makefile_variables(struct request *request, const struct request *added);
+static int has_variable(const struct request *request, size_t count, const char *assignment);
 static void drop_repeated_variables(struct request *request);
 static size_t variable_name_length(const char *assignment);
 static void take_overrides(struct request *request, size_t started);
@@ -141,6 +154,8 @@ static void define_command_line(const struct request *request);
 static void define_defaults(const char *make_path, const struct request *request);
 static void define_makeflags(const struct request *request);
 static struct variable *write_makeflags(const struct request *request);
+static char *makeflags_value(const struct request *request, const char *added);
+static char *shell_makeflags(void);
 static void write_overrides(const struct request *request);
 static void write_mflags(void);
 static void add_options(struct buffer *flags);
@@ -216,9 +231,12 @@ main(
 		read_builtin(builtin_variables);
 	if (!make_options.no_builtin_rules)
 		read_builtin(builtin_rules);
+	reading_request = &request;
 	read_makefiles(&request);
+	reading_request = NULL;
 	reread_makeflags(&request);
 	rule_finish_reading();
+	makefiles_read = 1;
 
 	/* The makefiles themselves, and the missing includes, may have rules that remake them. */
 	remake_makefiles(argv, make_path, start_directory);
@@ -252,6 +270,33 @@ main(
 	/* Succeeded. */
 	free(make_path);
 	return 0;
+}
+
+/*
+ * Builds the environment of a $(shell) or a !=, as
+ * variable_shell_environment() does.  While the makefiles are read one of
+ * them may have changed MAKEOVERRIDES: MAKEFLAGS follows it in this
+ * environment, so that a recursive make run here gets the variables that one
+ * run by a recipe would.  The variable MAKEFLAGS stays as it is, for what is
+ * read next and for reread_makeflags().  The caller frees the environment
+ * with variable_free_environment().
+ */
+char **
+make_shell_environment(
+	void)
+{
+	char **environment;
+	char *followed;
+
+	/* What MAKEFLAGS is to be in this environment, when that is not what it is. */
+	followed = shell_makeflags();
+
+	/* The exported variables, with that in MAKEFLAGS; the environment has a copy of it. */
+	environment = variable_shell_environment(followed, makefiles_read);
+	free(followed);
+
+	/* Succeeded: the environment. */
+	return environment;
 }
 
 /* Appends a copy of a string to a list. */
@@ -353,16 +398,20 @@ reread_makeflags(
 	struct request added;
 	struct make_options before;
 	struct variable *variable;
+	const char *text;
 	char *flags;
 	size_t started;
 
 	/* Its value now, which may hold the options make was started with too; after undefine there is none. */
 	flags = value_now("MAKEFLAGS");
 
-	/* The options and the variables. */
+	/* The options and the variables: of what was added alone, whose first word may be letters, or of a new value. */
 	before = make_options;
 	memset(&added, 0, sizeof(added));
-	read_makeflags(&added, flags);
+	text = added_makeflags(flags);
+	if (text == NULL)
+		text = flags;
+	read_makeflags(&added, text);
 
 	/* -S does not take away a -k that make was started with. */
 	if (before.keep_going)
@@ -399,6 +448,37 @@ reread_makeflags(
 }
 
 /*
+ * Returns what a makefile added to a value of MAKEFLAGS (or NULL) after the
+ * one that this make wrote, or NULL when it did more to it than add.
+ */
+static const char *
+added_makeflags(
+	const char *flags)
+{
+	const char *added;
+	size_t length;
+	int compare;
+
+	/* No value has nothing of this make's. */
+	if (flags == NULL)
+		return NULL;
+
+	/* The value starts with the one that was written. */
+	length = strlen(written_makeflags);
+	compare = strncmp(flags, written_makeflags, length);
+	if (compare != 0)
+		return NULL;
+
+	/* Another word comes after it, or nothing. */
+	added = flags + length;
+	if (length > 0 && added[0] != '\0' && added[0] != ' ')
+		return NULL;
+
+	/* Succeeded: what is after it. */
+	return added;
+}
+
+/*
  * Adds the variables that a makefile put into MAKEFLAGS to those make was
  * started with, for a recursive make.  One of the same name as one of
  * those is that one, or yields to it.
@@ -408,34 +488,44 @@ take_makefile_variables(
 	struct request *request,
 	const struct request *added)
 {
-	const char *assignment;
 	size_t started;
 	size_t index;
-	size_t other;
+	int known;
+
+	/* Each one, against those make was started with: a new name joins them. */
+	started = request->variable_count;
+	for (index = 0; index < added->variable_count; index++) {
+		known = has_variable(request, started, added->variables[index]);
+		if (!known)
+			add_string(&request->variables, &request->variable_count, added->variables[index]);
+	}
+}
+
+/* Tests whether one of the first count variables of a request has the name of an assignment. */
+static int
+has_variable(
+	const struct request *request,
+	size_t count,
+	const char *assignment)
+{
+	size_t index;
 	size_t length;
 	size_t other_length;
 	int compare;
-	int known;
 
-	/* Each one, against those make was started with. */
-	started = request->variable_count;
-	for (index = 0; index < added->variable_count; index++) {
-		assignment = added->variables[index];
-		length = variable_name_length(assignment);
-		known = 0;
-		for (other = 0; other < started; other++) {
-			other_length = variable_name_length(request->variables[other]);
-			if (other_length != length)
-				continue;
-			compare = strncmp(assignment, request->variables[other], length);
-			if (compare == 0)
-				known = 1;
-		}
-
-		/* A new name joins them. */
-		if (!known)
-			add_string(&request->variables, &request->variable_count, assignment);
+	/* Each of them. */
+	length = variable_name_length(assignment);
+	for (index = 0; index < count; index++) {
+		other_length = variable_name_length(request->variables[index]);
+		if (other_length != length)
+			continue;
+		compare = strncmp(assignment, request->variables[index], length);
+		if (compare == 0)
+			return 1;
 	}
+
+	/* None has it. */
+	return 0;
 }
 
 /*
@@ -566,9 +656,9 @@ take_overrides(
 
 /*
  * Returns a copy of the value of MAKEFLAGS, MAKEOVERRIDES or .DEFAULT_GOAL
- * as it is now, or NULL when there is no such variable.  A makefile may have made it a
- * recursive variable.  Else it is not to be expanded: a command line's
- * variable in it, as A=$(B), is a word.
+ * as it is now, or NULL when there is no such variable.  A makefile may
+ * have made it a recursive variable.  Else it is not to be expanded: a
+ * command line's variable in it, as A=$(B), is a word.
  */
 static char *
 value_now(
@@ -1309,18 +1399,48 @@ add_option_letters(
 }
 
 /*
- * Writes MAKEFLAGS from the options as they are now: the letters without a
- * dash, then the other options, then " -- " and the variables, with blanks
- * and backslashes escaped.  Returns the variable, which keeps its value if
- * the command line, an override or -e set it.
+ * Writes MAKEFLAGS from the options as they are now and the variables of the
+ * request.  Returns the variable, which keeps its value if the command line,
+ * an override or -e set it.
  */
 static struct variable *
 write_makeflags(
 	const struct request *request)
 {
-	struct buffer flags;
 	struct variable *variable;
+	char *value;
+
+	/* The value, as a makefile would set it, and a copy to see whether one changes it. */
+	value = makeflags_value(request, "");
+	variable = variable_set_value(&make_global_variables,
+				      "MAKEFLAGS",
+				      value,
+				      FLAVOR_SIMPLE,
+				      ORIGIN_FILE);
+	free(written_makeflags);
+	written_makeflags = value;
+
+	/* Succeeded. */
+	return variable;
+}
+
+/*
+ * Returns a value of MAKEFLAGS, to be freed: the letters of the options
+ * without a dash, then the other options, then " -- " and the variables of
+ * the request, with blanks and backslashes escaped, then what a makefile
+ * added to the value (added, empty for none), where a += leaves it.
+ */
+static char *
+makeflags_value(
+	const struct request *request,
+	const char *added)
+{
+	struct buffer flags;
+	const char *equals;
+	char *value;
+	size_t length;
 	size_t index;
+	int known;
 
 	/* The options. */
 	memset(&flags, 0, sizeof(flags));
@@ -1334,16 +1454,91 @@ write_makeflags(
 		add_escaped(&flags, request->variables[index]);
 	}
 
-	/* The value, as a makefile would set it. */
-	variable = variable_set_value(&make_global_variables,
-				      "MAKEFLAGS",
-				      buffer_text(&flags),
-				      FLAVOR_SIMPLE,
-				      ORIGIN_FILE);
-	free(flags.text);
+	/* What was added, after a blank.  Letters that start it get a dash, as they are no first word here. */
+	added += strspn(added, " ");
+	length = strcspn(added, " =");
+	if (added[0] != '\0')
+		buffer_add_char(&flags, ' ');
+	if (length > 0 && added[0] != '-' && added[length] != '=')
+		buffer_add_char(&flags, '-');
+	buffer_add_string(&flags, added);
 
-	/* Succeeded. */
-	return variable;
+	/* An added variable does not count when make was started with one of its name: that comes again. */
+	equals = strchr(added, '=');
+	for (index = 0; equals != NULL && index < request->variable_count; index++) {
+		known = has_variable(reading_request, reading_request->variable_count, request->variables[index]);
+		if (known) {
+			buffer_add_string(&flags, " -- ");
+			add_escaped(&flags, request->variables[index]);
+		}
+	}
+
+	/* Succeeded: the text, empty without either. */
+	value = buffer_finish(&flags);
+	return value;
+}
+
+/*
+ * Returns what MAKEFLAGS is to be, to be freed, in the environment of a
+ * $(shell) run while the makefiles are read, or NULL for what it is: when a
+ * makefile did more to MAKEFLAGS than add to it.
+ */
+static char *
+shell_makeflags(
+	void)
+{
+	struct request taken;
+	struct variable *overrides;
+	struct variable *flags;
+	const char *added;
+	char *followed;
+	size_t index;
+	int in_shell;
+
+	/* Only while the makefiles are read. */
+	if (reading_request == NULL)
+		return NULL;
+
+	/* What is expanded for an environment already has what that one has. */
+	in_shell = variable_in_shell_environment();
+	if (in_shell)
+		return NULL;
+
+	/* A MAKEOVERRIDES that is being expanded has no value yet. */
+	overrides = variable_lookup(&make_global_scope, "MAKEOVERRIDES", 13);
+	if (overrides != NULL && overrides->expanding)
+		return NULL;
+
+	/*
+	 * Its variables in the place of those of a copy of the request.  What it
+	 * expands is for this environment: a variable that needs itself there has
+	 * the value make was started with.
+	 */
+	taken = *reading_request;
+	variable_shell_need_begin();
+	take_overrides(&taken, taken.variable_count);
+	variable_shell_need_end();
+
+	/* What a makefile added to the value this make wrote stays; a value that was replaced is left as it is. */
+	added = NULL;
+	flags = variable_lookup(&make_global_scope, "MAKEFLAGS", 9);
+	if (flags != NULL && flags->flavor == FLAVOR_SIMPLE)
+		added = added_makeflags(flags->value);
+
+	/* MAKEFLAGS with the variables of the copy, then what was added, where a += leaves it. */
+	followed = NULL;
+	if (added != NULL)
+		followed = makeflags_value(&taken, added);
+
+	/* The list of the copy is done with, unless it is still the request's own. */
+	if (taken.variables == reading_request->variables)
+		return followed;
+	for (index = 0; index < taken.variable_count; index++)
+		free(taken.variables[index]);
+	free(taken.variables);
+
+	/* Succeeded: the value, or NULL. */
+	return followed;
 }
 
 /*

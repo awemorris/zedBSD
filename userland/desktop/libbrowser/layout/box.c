@@ -100,6 +100,7 @@ static int box_range_part(struct layout_tree *tree, struct css_engine *css, stru
 static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
+static int box_is_break(const struct layout_box *box);
 static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
 static int box_split_hoist(struct layout_tree *tree, struct layout_box *box);
@@ -122,6 +123,8 @@ static void box_marker(struct layout_box *box, int number);
 static void box_list_end_take(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, int depth);
 static void box_list_end_give(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
 static struct layout_box *box_marker_target(struct layout_box *item);
+static void box_marker_drop(struct layout_box *box);
+static void box_marker_changed(struct layout_box *target, struct layout_box *top);
 static void box_relative_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
 static void box_inline_relative(struct layout_box *block);
@@ -185,6 +188,7 @@ box_tree_open(
 	tree->text = text;
 	tree->line_height_quirk = document->quirks != DOM_NO_QUIRKS;
 	tree->font_scope = document->font_scope;
+	tree->modal = dom_document_modal(document);
 	tree->font_memo = wb_arena_zalloc(&tree->arena, LAYOUT_FONT_MEMO * sizeof(*tree->font_memo));
 	tree->image_lookup = image_lookup;
 	tree->url_lookup = url_lookup;
@@ -2476,6 +2480,14 @@ layout_kind_of(
 		kind->floating = style->float_side;
 		kind->atomic = 0;
 	}
+
+	/* A line break or a break opportunity is content of the line it is in, whatever its display, position or float ask for. */
+	if (!root && element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_BR || element->tag == DOM_TAG_WBR)) {
+		kind->kind = element->tag == DOM_TAG_BR ? LAYOUT_LINE_BREAK : LAYOUT_INLINE;
+		kind->out_of_flow = 0;
+		kind->floating = CSS_FLOAT_NONE;
+		kind->atomic = 0;
+	}
 }
 
 /*
@@ -2617,6 +2629,9 @@ box_build_element(
 			box_counters_apply(tree, element, box->style, depth);
 			box_list_end_give(tree, element, box, depth);
 			box_counters_leave(tree, depth);
+
+			/* The marker it carried is that of the list item it was in, which may have none now, or give it to another block. */
+			box_marker_drop(box);
 			box_append(parent, box);
 			return 0;
 		}
@@ -4562,36 +4577,29 @@ box_build_child(
 	uint16_t saved[8];
 	size_t saved_length;
 	int64_t started;
-	int taken;
 	int error;
 
 	/* Elements build their own boxes; list items number themselves. */
-	saved_length = 0;
 	if (child->type == DOM_ELEMENT) {
 		error = box_build_element(tree, css, (struct dom_element *)child, style, box, depth);
 		if (error != 0)
 			return error;
 		if (box->last_child != NULL && box->last_child->node == child && box->last_child->style->display == CSS_DISPLAY_LIST_ITEM) {
-			taken = box->last_child->born != tree->serial;
-			target = box->last_child;
-			if (taken) {
-				target = box_marker_target(box->last_child);
-				saved_length = target->marker_length;
-				memcpy(saved, target->marker, sizeof(saved));
-			}
+			target = box_marker_target(box->last_child);
+			saved_length = target->marker_length;
+			memcpy(saved, target->marker, sizeof(saved));
 			box_marker(box->last_child, tree->list_value);
 
 			/*
-			 * A list item taken from the previous tree whose marker is another one is laid out again, with what is
-			 * between it and the box of the marker, and has the fonts of its new marker picked (box_fonts_prepare).
+			 * A box taken from the previous tree (with the list item, or alone) whose marker is another one is laid out
+			 * again, with what is between it and the item, and has the fonts of its new marker picked: box_fonts_prepare
+			 * reaches the children of an item the build made, and further down only when told.
 			 */
-			if (taken && (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0)) {
-				tree->marker_taken = 1;
-				for (; target != NULL; target = target->parent) {
-					target->reuse_recorded = 0;
-					if (target == box->last_child)
-						break;
-				}
+			if (target->born != tree->serial &&
+			    (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0)) {
+				if (box->last_child->born != tree->serial || target->parent != box->last_child)
+					tree->marker_taken = 1;
+				box_marker_changed(target, box->last_child);
 			}
 		}
 		return 0;
@@ -5792,7 +5800,8 @@ box_append(
 /*
  * Makes a flex container's children its items: each element
  * child a block-level box (an inline one, or an inline image, becomes a
- * block; a float stops floating), each run of text an anonymous block,
+ * block; a float stops floating), each run of text, line breaks and break
+ * opportunities an anonymous block,
  * and whitespace alone dropped.
  */
 static int
@@ -5805,6 +5814,7 @@ box_flex_items(
 	struct layout_box *anonymous;
 	struct css_style style;
 	int whitespace;
+	int breaks;
 
 	/* The children are laid out by the flex layout, not in lines. */
 	box->children_inline = 0;
@@ -5825,12 +5835,13 @@ box_flex_items(
 			continue;
 		}
 
-		/* An element's box is an item of its own, block-level whatever it was. */
-		if (child->kind != LAYOUT_TEXT) {
+		/* An element's box is an item of its own, block-level whatever it was; a line break or a break opportunity is text. */
+		breaks = box_is_break(child);
+		if (child->kind != LAYOUT_TEXT && !breaks) {
 			anonymous = NULL;
 			child->floating = CSS_FLOAT_NONE;
 			child->atomic = 0;
-			if (child->kind == LAYOUT_INLINE || child->kind == LAYOUT_REPLACED || child->kind == LAYOUT_LINE_BREAK)
+			if (child->kind == LAYOUT_INLINE || child->kind == LAYOUT_REPLACED)
 				child->kind = LAYOUT_BLOCK;
 			box_append(box, child);
 			child = next;
@@ -5877,6 +5888,22 @@ box_is_inline_level(
 
 	/* Blocks are block-level. */
 	return 0;
+}
+
+/* Tells whether a box is a line break's or a break opportunity's (a <br>'s or a <wbr>'s). */
+static int
+box_is_break(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* The line break has a kind of its own; the break opportunity is an inline box known by its element. */
+	if (box->kind == LAYOUT_LINE_BREAK)
+		return 1;
+	if (box->kind != LAYOUT_INLINE || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_WBR;
 }
 
 /* Tells whether a box is text of nothing but spaces, tabs and line feeds, whether or not they collapse. */
@@ -6756,6 +6783,45 @@ box_marker_target(
 	if (!box->children_inline)
 		box = item;
 	return box;
+}
+
+/*
+ * Takes away the marker a box taken from the previous tree carries for a list item that was above it: the item the box
+ * goes under gives it one again when it still holds its first line.
+ */
+static void
+box_marker_drop(
+	struct layout_box *box)
+{
+	struct layout_box *target;
+
+	/* A list item's marker is its own, wherever it is in the item. */
+	if (box->style->display == CSS_DISPLAY_LIST_ITEM)
+		return;
+	target = box_marker_target(box);
+	if (target->marker_length == 0)
+		return;
+
+	/* The marker, and the layouts it was in. */
+	target->marker_length = 0;
+	box_marker_changed(target, box);
+}
+
+/* Has the box whose marker changed laid out and measured again, with the boxes above it up to top. */
+static void
+box_marker_changed(
+	struct layout_box *target,
+	struct layout_box *top)
+{
+	struct layout_box *box;
+
+	/* What was kept of each. */
+	for (box = target; box != NULL; box = box->parent) {
+		box->reuse_recorded = 0;
+		layout_forget_widths(box);
+		if (box == top)
+			break;
+	}
 }
 
 /* Gives a list item its marker: a bullet, or its number (with its sign) and a period. */

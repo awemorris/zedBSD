@@ -488,6 +488,8 @@ struct bind_window {
 	int insecure;
 	/* The features its frames' permissions policy gives the document (BIND_PERMISSION_*): fixed when it is made. */
 	unsigned permissions;
+	/* What the document's Permissions-Policy header declares of them (webauthn_policy_parse's text; NULL: nothing), which narrows them. */
+	char *declared_policy;
 	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
 	unsigned sandbox;
 	/*
@@ -560,6 +562,8 @@ struct bind_window {
 	struct vm_cell *navigation_handoff;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
+	/* The prelude's function that carries out a declarative refresh from its content (NULL until the prelude sets it). */
+	struct vm_cell *refresh_hook;
 	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */
 	int response_status;
 	/* The prelude's function that fires a storage event another window of the origin queued here (NULL until the prelude sets it). */
@@ -610,6 +614,14 @@ struct bind_window {
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
+	/* A number no other window of the process has, by which a form's navigation names the window that sends it. */
+	uint64_t number;
+	/*
+	 * The form-action rules of the form that navigates now and the URL it sends to (NULL otherwise): a navigation
+	 * to that URL that starts meanwhile carries them, and no other does.
+	 */
+	char *form_rules;
+	char *form_rules_url;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
@@ -624,6 +636,8 @@ struct bind_window {
 	int top_navigation_scripted;
 	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
 	char *top_navigation_referrer;
+	/* The rules that go with the navigation, which its redirects are asked of (NULL: none). */
+	char *top_navigation_rules;
 	/* A top-level window's request for a new window, which the program carries out (NULL for none). */
 	struct bind_open_request *open_request;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
@@ -770,6 +784,8 @@ struct bind_listener {
  */
 struct bind_listeners {
 	struct vm_cell cell;
+	/* The realm whose EventTarget made the target of its own these are the listeners of (NULL for a node's and a window's). */
+	struct vm_realm *home;
 	struct bind_listener *items;
 	size_t count;
 	size_t capacity;
@@ -1189,6 +1205,21 @@ int bind_reflection_base(struct dom_document *document, struct net_url *base);
 int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
 int bind_reflect_url_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count, vm_value *result);
+/*
+ * The reflection of content attributes (html-reflection.c).  The tag is the
+ * receiver's brand, an HTML element of that tag; write and store take an
+ * element the caller has branded.
+ */
+int bind_reflection_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
+int bind_reflection_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count);
+int bind_reflection_write(struct vm_realm *realm, struct dom_element *element, const char *name, vm_value value);
+int bind_reflection_equal_folded(const struct vm_string *text, const char *keyword);
+int bind_reflection_bool_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
+int bind_reflection_bool_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count);
+int bind_reflection_ulong_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, uint32_t fallback, vm_value *result);
+int bind_reflection_ulong_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, uint32_t fallback, const vm_value *args, unsigned count);
+int bind_reflection_store(struct vm_realm *realm, struct dom_element *element, const char *name, const char *text);
+int bind_reflection_parse_integer(const struct vm_string *text, int *negative, uint32_t *magnitude);
 int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_svg_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 void bind_frames_attach(struct bind_window *window);
@@ -1206,7 +1237,8 @@ void bind_window_follow_page_clock(struct bind_window *window);
 struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
-int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, int *started);
+const char *bind_form_rules(const struct bind_window *source, const char *url);
+int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, const char *rules, int *started);
 /* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
 struct bind_frame_found {
 	struct bind_window *window;
@@ -1254,6 +1286,18 @@ int bind_image_loading_get(struct vm_realm *realm, vm_value this_value, const vm
 int bind_image_loading_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_image_decoding_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_image_decoding_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* HTMLInputElement's members that override what its form is sent with (html-reflection.c). */
+int bind_input_form_action_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_action_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_enctype_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_enctype_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_method_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_method_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_no_validate_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_no_validate_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_target_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_target_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The listed controls' form owner getters (html-reflection.c). */
 int bind_button_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1337,6 +1381,7 @@ int bind_window_media_matches(struct bind_window *window, const struct vm_string
 int bind_style_context_engine(struct bind_window *window, struct css_engine **engine);
 int bind_style_context_query_engine(struct bind_window *window, struct css_engine **engine);
 int bind_style_context_compute(struct bind_window *window, struct dom_element *element, struct css_style *style);
+int bind_style_context_compute_pseudo(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 unsigned bind_document_color_scheme(const struct dom_document *document);
 void bind_style_context_release(struct bind_window *window);
 void bind_style_memo_release(struct bind_window *window);
@@ -1353,15 +1398,20 @@ int bind_surface_install(struct bind_window *window, struct vm_function *const *
 /*
  * The numbers of the values made later of the accessors of bind's tables,
  * above the surface table's: a style property's by its place in the list,
- * an event handler's by its interface above its type's index.  The realm's
- * maker (bind_surface_begin) passes each to the file whose table it is.
+ * an event handler's by its interface above its type's index, a reflected
+ * member's by its place in its table.  The realm's maker
+ * (bind_surface_begin) passes each to the file whose table it is.
  */
 #define BIND_LAZY_STYLE		0x100000U
 #define BIND_LAZY_HANDLER	0x200000U
+#define BIND_LAZY_REFLECT	0x300000U
 /* Gives the realm the maker of its window's values made later, before any object takes one. */
 void bind_surface_begin(struct vm_realm *realm);
 int bind_style_lazy_make(struct vm_realm *realm, uint32_t index, vm_value *value);
 int bind_handler_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+int bind_reflect_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+/* Defines the members of an interface (a BIND_ index) that only reflect a content attribute on its prototype (reflect-table.c). */
+int bind_define_reflections(struct bind_window *window, struct vm_object *prototype, int interface);
 /* Gives a surface number's interface object, making it and its parents when needed (0, EINVAL or ENOMEM). */
 int bind_surface_object(struct bind_window *window, uint32_t number, struct vm_object **object);
 /* Gives a surface number's interface prototype; a namespace has none (0, EINVAL or ENOMEM). */
@@ -1668,6 +1718,8 @@ int bind_wrap(struct bind_window *window, struct dom_node *node, vm_value *value
 int bind_elements_from_point(struct vm_realm *realm, struct dom_node *scope, const char *method, const char *interface, const vm_value *args, unsigned count, int all, vm_value *result);
 int bind_wrap_or_null(struct bind_window *window, struct dom_node *node, vm_value *value);
 struct dom_node *bind_node_of(vm_value value);
+/* The interface (a BIND_ index, or past them a surface table's) a node's wrapper has. */
+int bind_node_interface_index(const struct dom_node *node);
 struct bind_window *bind_document_window(struct dom_document *document);
 int bind_interface_prototype(struct bind_window *window, struct dom_document *document, int index, struct vm_object **prototype);
 int bind_this_node(struct vm_realm *realm, vm_value this_value, struct dom_node **node);

@@ -554,7 +554,7 @@
       if ((formData && !post) || (framed && post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
       if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
-          post ? post.body : undefined, post ? post.type : undefined);
+          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates);
       old = entries[current];
       leave(old);
       censorEntries();
@@ -736,26 +736,35 @@
 
     // A javascript: URL runs the rest of the URL, percent-decoded, as a script of this window in a task of its own
     // (no navigate event).  A string it yields would become the document's content; that is not done here.
-    var evaluate = g.eval;
+    // The decoded text is always a string, made once and by the built-ins kept before the page's scripts ran, so that what the policy
+    // is asked about is what runs whatever the page puts in their places.
+    var DECODE_URI_COMPONENT = decodeURIComponent, PARSE_INT = parseInt, SAFE_BYTES = Uint8Array, SAFE_DECODER = g.TextDecoder,
+        DECODER_DECODE = UNCURRY(g.TextDecoder.prototype.decode);
+    function percentDecodeRun(m) {
+      var n = m.length / 3, bytes, i;
+      try { return DECODE_URI_COMPONENT(m); } catch (e) { /* bytes that are not UTF-8 are decoded with replacement characters */ }
+      bytes = new SAFE_BYTES(n);
+      for (i = 0; i < n; i++) bytes[i] = PARSE_INT(STRING_SLICE(m, i * 3 + 1, i * 3 + 3), 16);
+      return DECODER_DECODE(new SAFE_DECODER(), bytes);
+    }
     function percentDecode(s) {
-      return s.replace(/(?:%[0-9A-Fa-f]{2})+/g, function (m) {
-        var bytes, i;
-        try { return decodeURIComponent(m); } catch (e) { /* bytes that are not UTF-8 are decoded with replacement characters */ }
-        bytes = new Uint8Array(m.length / 3);
-        for (i = 0; i < bytes.length; i++) bytes[i] = parseInt(m.substr(i * 3 + 1, 2), 16);
-        return new TextDecoder().decode(bytes);
-      });
+      var re = /(?:%[0-9A-Fa-f]{2})+/g, out = '', from = 0, m;
+      while ((m = REGEXP_EXEC(re, s)) !== null) {
+        out += STRING_SLICE(s, from, m.index) + percentDecodeRun(m[0]);
+        from = re.lastIndex;
+      }
+      return out + STRING_SLICE(s, from);
     }
     function runJavascriptURL(url) {
-      var source = percentDecode(url.slice(url.indexOf(':') + 1));
+      var source = percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1));
       // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).
-      if (!native.javascriptURLAllowed(source)) return;
-      SET_TIMEOUT(function () { evaluate(source); }, 0);
+      if (!native.javascriptURLAllowed('javascript:' + source)) return;
+      SET_TIMEOUT(function () { native.javascriptURLRun(source); }, 0);
     }
     // Whether the policy of this window lets a URL it navigates another window to run: a javascript: URL runs in the window it is navigated in,
     // but the window that started the navigation is the one whose policy says (the other window's own check stays, as well).
     function startedURLAllowed(url) {
-      return !REGEXP_TEST(/^\s*javascript:/i, url) || native.javascriptURLAllowed(percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1)));
+      return !REGEXP_TEST(/^\s*javascript:/i, url) || native.javascriptURLAllowed('javascript:' + percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1)));
     }
 
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
@@ -775,7 +784,7 @@
         console.error("Blocked form submission to '" + url + "' because the window is sandboxed and the 'allow-forms' permission is not set.");
         return;
       }
-      if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
+      if (REGEXP_TEST(/^javascript:/i, url)) { runJavascriptURL(url); return; }
       // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
       // about:blank document is not one, though its parent may be.
       if (/^file:/i.test(url) && !native.navigatorLocal()) return;
@@ -816,6 +825,74 @@
     function locationReload() {
       navigateTo(docURL(), { history: 'reload', navState: entries[current].navState });
     }
+
+    // HTML's shared declarative refresh steps, for a meta element's Refresh pragma and a response's Refresh header: the
+    // first content that reads well starts a timer, from the end of the document's load, after which the window is
+    // navigated (the history entry is replaced).  The string is read by code of the prelude's own, not by the page's methods.
+    // Set while a refresh of the location itself is navigating: the program asks the server again, not only its cache.
+    var refreshAccepted = false, refreshRevalidates = false;
+    function declarativeRefresh(content) {
+      var i = 0, start, digits, target = null, c, k, quoted, url, end, delay;
+      function at(n) { return STRING_SLICE(content, n, n + 1); }
+      function space(x) { return x === ' ' || x === '\t' || x === '\n' || x === '\f' || x === '\r'; }
+      function digit(x) { return x >= '0' && x <= '9'; }
+      function skipSpace() { while (space(at(i))) i++; }
+      if (refreshAccepted) return;
+      // The time: digits, or a "." alone for 0; more digits and "." after it are dropped.
+      skipSpace();
+      start = i;
+      while (digit(at(i))) i++;
+      digits = STRING_SLICE(content, start, i);
+      if (digits === '' && at(i) !== '.') return;
+      while (digit(at(i)) || at(i) === '.') i++;
+      // What separates the time from the URL.
+      c = at(i);
+      if (c !== '') {
+        if (c !== ';' && c !== ',' && !space(c)) return;
+        skipSpace();
+        if (at(i) === ';' || at(i) === ',') i++;
+        skipSpace();
+      }
+      // The URL: "url =" before it is dropped, and one pair of quotes; anything short of "url =" is part of the URL, as it is.
+      if (i < content.length) {
+        quoted = true;
+        if (at(i) === 'u' || at(i) === 'U') {
+          quoted = false;
+          if (STRING_TO_LOWER_CASE(STRING_SLICE(content, i, i + 3)) === 'url') {
+            k = i + 3;
+            while (space(at(k))) k++;
+            if (at(k) === '=') {
+              i = k + 1;
+              skipSpace();
+              quoted = true;
+            }
+          }
+        }
+        url = STRING_SLICE(content, i);
+        c = at(i);
+        if (quoted && (c === "'" || c === '"')) {
+          url = STRING_SLICE(content, i + 1);
+          end = STRING_INDEX_OF(url, c);
+          if (end >= 0) url = STRING_SLICE(url, 0, end);
+        }
+        target = resolveURL(url);
+      } else {
+        target = docURL();
+      }
+      if (target === null || REGEXP_TEST(/^javascript:/i, target)) return;
+      refreshAccepted = true;
+      delay = digits === '' ? 0 : +digits * 1000;
+      // The timer is the prelude's own, which the page cannot clear.
+      function startTimer() {
+        SET_TIMEOUT(function () {
+          refreshRevalidates = target === docURL() && STRING_INDEX_OF(target, '#') < 0;
+          try { locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh'); } finally { refreshRevalidates = false; }
+        }, delay);
+      }
+      if (document.readyState === 'complete') startTimer();
+      else EVENT_TARGET_ADD(g, 'load', startTimer, { __proto__: null, once: true });
+    }
+    native.setRefreshHook(declarativeRefresh);
 
     // A traversal runs as a task, like the browser's own back and forward.
     function traverse(find) {
@@ -1951,7 +2028,7 @@
         }
         return { body: entriesQuery(form, list), type: 'application/x-www-form-urlencoded' };
       }
-      var action, method, target, u, data, list, source, handling, post = null;
+      var action, method, target, u, data, list, source, handling, post = null, rules;
       if (native.entryListBusy(form)) return;
       action = attr('formaction', 'action');
       method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
@@ -1974,19 +2051,33 @@
           post = postBody();
         }
       } else if (!/^javascript:/i.test(u)) u = withQuery(u, entriesQuery(form, list));
-      // The form's document says where its forms may be sent (form-action), asked of the URL as it is sent.
-      if (!native.formActionAllowed(form, u)) return;
+      // The form's document says where its forms may be sent (form-action), asked of the URL as it is sent.  A string is
+      // what the redirects of the send are asked of; the native keeps it for the navigation of the task that sends.
+      rules = native.formActionAllowed(form, u);
+      if (!rules) return;
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
         SUBMIT_SET_TIMEOUT(function () {
-          navigateTarget(target, u, submitter || form, data, user === true,
-              { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
+          if (rules !== true) native.setFormRules(form, rules, u);
+          try {
+            navigateTarget(target, u, submitter || form, data, user === true,
+                { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
+          } finally {
+            native.setFormRules(form, null, '');
+          }
         }, 0);
         return;
       }
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
-      SUBMIT_SET_TIMEOUT(function () { navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true }); }, 0);
+      SUBMIT_SET_TIMEOUT(function () {
+        if (rules !== true) native.setFormRules(form, rules, u);
+        try {
+          navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true });
+        } finally {
+          native.setFormRules(form, null, '');
+        }
+      }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
     native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });

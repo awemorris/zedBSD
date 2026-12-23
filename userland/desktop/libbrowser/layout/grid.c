@@ -84,7 +84,6 @@ struct grid_sizes {
 };
 
 static int grid_fixed_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
-static int grid_scrolls_text(const struct layout_box *box);
 static int grid_normal_starts(const struct layout_box *box, const struct layout_box *grid, int inline_axis, int height_known);
 static int grid_ratio_stretched(const struct layout_box *box, const struct layout_box *grid, int *fit);
 static int grid_ratio_outgrows(struct layout_box *box, const struct grid_state *grid, const struct grid_item *item, layout_unit column_gap, layout_unit row_gap);
@@ -2568,10 +2567,11 @@ grid_static_position(
 			content_height += row_gap * (layout_unit)(grid->row_count - 1);
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->style->position != CSS_POSITION_ABSOLUTE &&
-		    !(child->style->position == CSS_POSITION_FIXED && layout_containing_box(child) == box))
+		if (child->style->position != CSS_POSITION_ABSOLUTE && child->style->position != CSS_POSITION_FIXED)
 			continue;
-		if (!own_block)
+
+		/* A fixed child of a grid that does not contain it is aligned in the content box, as an absolute one is. */
+		if (!own_block || (child->style->position == CSS_POSITION_FIXED && layout_containing_box(child) != box))
 			grid_static_content_box(box, child, content_height);
 		else
 			grid_static_child(box, child, grid, column_gap, row_gap, shift, row_shift);
@@ -3823,8 +3823,7 @@ grid_column_item_contribution(
 			kind = GRID_CONTRIBUTION_MIN_CONTENT;
 		} else if (item->style->min_width.unit == CSS_UNIT_MAX_CONTENT || item->style->min_width.unit == CSS_UNIT_FIT_CONTENT) {
 			kind = GRID_CONTRIBUTION_MAX_CONTENT;
-		} else if (!automatic || item->style->overflow_x != CSS_OVERFLOW_VISIBLE || item->style->min_width.unit != CSS_UNIT_AUTO ||
-		    grid_scrolls_text(item)) {
+		} else if (!automatic || item->style->min_width.unit != CSS_UNIT_AUTO || layout_item_scrolls(item)) {
 			/* No automatic minimum: a scroll container, or an item that does not span an auto minimum. */
 			*outer = 0;
 			return 0;
@@ -4498,8 +4497,7 @@ grid_row_answer(
 	}
 
 	/* A scroll container, or an item with another kind of minimum, has none from its content. */
-	if (!automatic || item->style->overflow_y != CSS_OVERFLOW_VISIBLE || item->style->min_height.unit != CSS_UNIT_AUTO ||
-	    grid_scrolls_text(item))
+	if (!automatic || item->style->min_height.unit != CSS_UNIT_AUTO || layout_item_scrolls(item))
 		return 0;
 
 	/* Otherwise the automatic minimum is its content's height, which a fixed maximum caps. */
@@ -5373,14 +5371,6 @@ grid_release(
 	free(grid->taken);
 	free(grid->column_collapsed);
 	free(grid->row_collapsed);
-}
-
-/* Tells whether an item is a form control that scrolls its text (a textarea or a list box): it has no automatic minimum, as a scroll container. */
-static int
-grid_scrolls_text(
-	const struct layout_box *box)
-{
-	return box->control == DOM_CONTROL_TEXTAREA || (box->control == DOM_CONTROL_SELECT && box->list_rows != NULL);
 }
 
 /*

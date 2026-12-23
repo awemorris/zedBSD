@@ -1875,6 +1875,70 @@ test_comdat_dedupe(void)
 	free_object(damaged);
 }
 
+/* Makes an object with a COMDAT group signed by the section symbol of its member, which has the name section; function is the function in it. */
+static struct zc_obj *
+section_signed_object(
+	const char *section,
+	const char *function)
+{
+	struct zc_obj *object;
+	uint32_t symbol;
+
+	/* The group of the other tests, with the member's name changed and a section symbol, which has no name of its own, as the signature. */
+	object = comdat_object(function, NULL);
+	zc_obj_section_at(object, 1)->name = section;
+	symbol = zc_obj_add_symbol(object, "", ZC_STB_LOCAL, ZC_STT_SECTION, 1, 0, 0);
+	zc_obj_section_at(object, 2)->info = symbol;
+
+	/* The object. */
+	return object;
+}
+
+/* Checks that a group signed by a section symbol is known by the name of the section. */
+static void
+test_comdat_section_signature(void)
+{
+	static const struct {
+		const char *signature;	/* the member's section, whose symbol signs the group */
+		const char *function;
+		unsigned dropped;
+	} cases[] = {
+		{ ".text.f", "f", 0 },
+		{ ".text.g", "g", 0 },
+		{ ".text.f", "f", 1 },
+		{ ".text.g", "g", 1 }
+	};
+	struct zc_obj *objects[5];
+	struct fixture fixture;
+	size_t index;
+	int status;
+
+	/* Two groups of different sections are two groups; the same two again are copies. */
+	start(&fixture, LK_OUTPUT_EXEC);
+	fixture.options.entry = NULL;
+	for (index = 0; index < 4; index++) {
+		objects[index] = section_signed_object(cases[index].signature, cases[index].function);
+		status = load_memory(&fixture, objects[index], "a.o");
+		CHECK_I64(status, 0);
+		CHECK_U64(file_at(&fixture, (unsigned)index + 1U)->sections[1].discarded, cases[index].dropped);
+		CHECK_U64(file_at(&fixture, (unsigned)index + 1U)->sections[2].discarded, cases[index].dropped);
+	}
+
+	/* A symbol that has the section's name signs the same group. */
+	objects[4] = comdat_object(".text.f", NULL);
+	status = load_memory(&fixture, objects[4], "b.o");
+	CHECK_I64(status, 0);
+	CHECK_U64(file_at(&fixture, 5)->sections[1].discarded, 1);
+
+	/* Both functions have their definition. */
+	CHECK_U64(fixture.diag.error_count, 0);
+	check_definition(lk_symbol_lookup(&fixture.ctx, "f"), "a.o", 0, ZC_STB_GLOBAL);
+	check_definition(lk_symbol_lookup(&fixture.ctx, "g"), "a.o", 0, ZC_STB_GLOBAL);
+	stop(&fixture);
+	for (index = 0; index < 5; index++)
+		free_object(objects[index]);
+}
+
 /* Checks archive gnu long names. */
 static void
 test_archive_gnu_long_names(void)
@@ -2889,6 +2953,7 @@ main(void)
 	test_archive_weak_no_pull();
 	test_archive_first_member_wins();
 	test_comdat_dedupe();
+	test_comdat_section_signature();
 	test_archive_gnu_long_names();
 	test_archive_bsd_long_names();
 	test_shared_satisfies();

@@ -348,8 +348,8 @@ void keiui_ui_set_window(struct kl_ui *ui, struct kl_window *window, void (*copy
 /* Reports the text being composed for a widget, or NULL; a widget drawn without the focus drops it (ui.c). */
 const char *keiui_ui_preedit(struct kl_ui *ui, uint32_t id, uint32_t index, int focused, int32_t *begin, int32_t *end);
 
-/* Notes that the focused widget being drawn takes text from an input method, with its caret's rectangle in the window (ui.c). */
-void keiui_ui_text_caret(struct kl_ui *ui, const struct kl_rect *caret);
+/* Notes that the focused widget being drawn takes text from an input method, with its caret's rectangle in the window and whether it is secret (ui.c). */
+void keiui_ui_text_caret(struct kl_ui *ui, const struct kl_rect *caret, int secret);
 
 /* Takes Enter and Space pressed while a widget had the focus (ui.c): 1 when one was pressed (the other keys stay for the application). */
 int keiui_ui_take_activate(struct kl_ui *ui, uint32_t id, uint32_t index);

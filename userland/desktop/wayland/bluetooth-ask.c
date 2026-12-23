@@ -26,7 +26,8 @@
  * the screen is locked or the login screen shows is answered no at once).
  * Esc cancels; Tab and the arrows move the keys' choice; Enter and Space
  * take it.  While it shows it takes every key, button and motion.
- * Log: "KWL BT ask kind=K id=N number=N own=0|1",
+ * Log (the pairing's number is not in it: whoever reads the log could answer
+ * the other device with it): "KWL BT ask kind=K id=N own=0|1",
  * "KWL BT ask card x= y= width= height=", "KWL BT ask button=pair|cancel
  * x= y= width= height=", "KWL BT answer yes|no via=V error=E" and
  * "KWL BT ask closed via=V".
@@ -143,7 +144,7 @@ kwl_bluetooth_ask_take(
 		ask_view.focus = ASK_PAIR;
 	ask_view.pressed = ASK_NONE;
 	server->dirty = 1;
-	printf("KWL BT ask kind=%s id=%u number=%06u own=%u\n", ask_kind_name(question->kind), question->id, question->number, question->own);
+	printf("KWL BT ask kind=%s id=%u own=%u\n", ask_kind_name(question->kind), question->id, question->own);
 }
 
 /*

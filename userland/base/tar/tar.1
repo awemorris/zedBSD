@@ -4,9 +4,9 @@ tar \- create, list and extract tape archives
 .SH SYNOPSIS
 \fBtar\fR {\fBc\fR|\fBr\fR|\fBt\fR|\fBx\fR}[\fBvzOmpo\fR][\fBf\fR \fIarchive\fR] [\fIoption\fR...] [\fIfile\fR | \fIpattern\fR...]
 .br
-\fBtar\fR \fB\-c\fR [\fB\-vz\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-C\fR \fIdirectory\fR] [\fB\-T\fR \fIlist\fR] \fIfile\fR...
+\fBtar\fR \fB\-c\fR [\fB\-vz\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-C\fR \fIdirectory\fR] [\fB\-T\fR \fIlist\fR] [\fIfile\fR...]
 .br
-\fBtar\fR \fB\-r\fR [\fB\-v\fR] \fB\-f\fR \fIarchive\fR [\fB\-C\fR \fIdirectory\fR] [\fB\-T\fR \fIlist\fR] \fIfile\fR...
+\fBtar\fR \fB\-r\fR [\fB\-v\fR] \fB\-f\fR \fIarchive\fR [\fB\-C\fR \fIdirectory\fR] [\fB\-T\fR \fIlist\fR] [\fIfile\fR...]
 .br
 \fBtar\fR \fB\-t\fR [\fB\-vz\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-T\fR \fIlist\fR] [\fB\-\-strip\-components\fR \fIn\fR] [\fIpattern\fR...]
 .br
@@ -24,9 +24,11 @@ A gzip archive is written with \fB\-z\fR and read through \fBgzip\fR(1), which r
 On reading, data compressed by \fBgzip\fR or \fBcompress\fR is recognized by its first bytes, so \fB\-z\fR is not needed there.
 .PP
 When creating or adding, each \fIfile\fR operand is archived, with the files under it when it is a directory.
-A leading \fB/\fR is removed from the names stored.
-When listing or extracting, the \fIpattern\fR operands select the members whose names they match as \fBfnmatch\fR(3) patterns or are the same as, and the members under a directory they name; with no pattern every member is selected.
-A member whose name is absolute or has a \fB..\fR component is not extracted.
+A leading \fB/\fR is removed from the names stored, and so are the slashes after a name and everything up to its last \fB..\fR component: \fB../lib/a\fR is stored as \fBlib/a\fR. The first name that loses a \fB..\fR is told of on standard error, since files of different directories can then have one name in the archive.
+When listing or extracting, the \fIpattern\fR operands select the members whose names they match as \fBfnmatch\fR(3) patterns or are the same as, and the members under a directory they select so; a \fB/\fR at the end of a \fIpattern\fR is ignored. With no pattern every member is selected.
+A \fIpattern\fR that selects nothing in the whole archive is reported, and the members the others select are still listed or extracted.
+A member whose name is absolute or has a \fB..\fR component is not extracted, and no member is extracted through a symbolic link.
+A member that cannot be extracted is reported, and the others are extracted.
 .SH FUNCTIONS
 .TP
 \fBc\fR, \fB\-c\fR, \fB\-\-create\fR
@@ -63,6 +65,11 @@ In the \fB\-T\fR lists after it, take a line that begins with a \fB\-\fR for a n
 \fB\-\-null\fR
 In the \fB\-T\fR lists after it, a NUL ends each name instead of a newline, as \fBfind \-print0\fR writes them. It implies \fB\-\-verbatim\-files\-from\fR.
 .TP
+\fB\-\-no\-recursion\fR, \fB\-\-recursion\fR
+Take each directory among the operands after it, those of a \fB\-T\fR list too, as that entry only, without what is under it; \fB\-\-recursion\fR, the default, takes both again.
+An archive made from the names \fBfind\fR(1) writes needs it, as \fBfind\fR names the files under a directory itself.
+When listing or extracting, the option must come before every \fIpattern\fR; when creating or adding, a \fIfile\fR must follow it.
+.TP
 \fBz\fR, \fB\-z\fR, \fB\-\-gzip\fR, \fB\-\-gunzip\fR
 Compress the archive with \fBgzip\fR when creating it; read it through \fBgzip\fR when listing or extracting.
 .TP
@@ -83,7 +90,7 @@ Give extracted files their archived permissions. This is done in any case.
 Leave extracted files owned by the user who runs \fBtar\fR. This is done in any case.
 .TP
 \fB\-\-strip\-components\fR \fIn\fR, \fB\-\-strip\-components=\fR\fIn\fR
-When listing or extracting, drop the first \fIn\fR components of each member's name (and of a hard link's target). A member with nothing left of its name is passed over.
+When listing or extracting, drop the first \fIn\fR components of each member's name (and of a hard link's target). A member with nothing left of its name is passed over. A \fIpattern\fR is compared with the whole name.
 .TP
 \fB\-\-help\fR, \fB\-\-version\fR
 Write how the command is used, or its name and version.
@@ -92,11 +99,10 @@ Write how the command is used, or its name and version.
 0
 Success.
 .TP
-1
-A file could not be archived or a member could not be extracted; the others were handled.
-.TP
 2
 The command could not run: the usage was wrong, a \fB\-T\fR list could not be read, the archive could not be opened, it is damaged or cut short, or \fBgzip\fR failed.
+Also, a \fIfile\fR could not be archived or a member could not be extracted, and the others were, or a \fIpattern\fR selected nothing in the archive, or standard output could not be written.
+A \fIfile\fR that shrinks while it is archived, or cannot be read to its end, is reported too, and is in the archive with zeros in place of the rest.
 .SH EXAMPLES
 Extract a release tarball:
 .RS
@@ -130,6 +136,13 @@ Archive the files \fBfind\fR(1) names, whatever their names hold:
 .RS
 .EX
 find src \-name '*.c' \-print0 | tar \-c \-f sources.tar \-\-null \-T \-
+.EE
+.RE
+.PP
+Archive a tree in sorted order, each file once:
+.RS
+.EX
+find src | sort | tar \-c \-f src.tar \-\-no\-recursion \-T \-
 .EE
 .RE
 .PP

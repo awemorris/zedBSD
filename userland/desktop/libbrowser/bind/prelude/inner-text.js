@@ -22,10 +22,10 @@
       if (s === undefined) { s = g.getComputedStyle(element); cache.set(element, s); }
       return s;
     };
-    // A progress bar's and a meter's children are for a browser without them: none of them has a box.
+    // What these elements hold is for a browser without them (or is a control's value): none of it has a box.
+    var replaced = { __proto__: null, 'progress': 1, 'meter': 1, 'textarea': 1, 'canvas': 1, 'video': 1, 'iframe': 1 };
     var childrenHidden = function (element) {
-      var name = element.localName;
-      return (name === 'progress' || name === 'meter') && element.namespaceURI === 'http://www.w3.org/1999/xhtml';
+      return replaced[element.localName] === 1 && element.namespaceURI === 'http://www.w3.org/1999/xhtml';
     };
     // Whether the element has a box: it and each ancestor (through the shadow host) has a display other than none, and no
     // ancestor hides its children.
@@ -64,15 +64,34 @@
       if (transform === 'capitalize') return text.replace(/(^|[^\p{L}\p{N}'’])(\p{L})/gu, function (m, a, b) { return a + b.toUpperCase(); });
       return text;
     };
-    // Collects the items of the node: strings of text, and numbers for the required line breaks between blocks.
-    var collect = function (node, items, cache) {
-      var t = node.nodeType, style, d, name, count, i;
+    // The first node a range covers from its boundary on: the Text or the child at the offset, else what follows the container (or null).
+    var nodeAt = function (node, offset) {
+      if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) return node;
+      if (offset < node.childNodes.length) return node.childNodes[offset];
+      for (; node; node = node.parentNode) if (node.nextSibling) return node.nextSibling;
+      return null;
+    };
+    // Collects the items of the node's children: with the limits of a selection, from the child its start is in and up to its end.
+    var collectChildren = function (node, items, cache, limits) {
+      var c = limits && limits.path.get(node) || node.firstChild;
+      for (; c && !(limits && limits.done); c = c.nextSibling) collect(c, items, cache, limits);
+    };
+    // Collects the items of the node: strings of text, and numbers for the required line breaks between blocks (limits: null for innerText).
+    var collect = function (node, items, cache, limits) {
+      var t = node.nodeType, style, d, name, count, from = 0, to;
+      if (limits && node === limits.stop) {
+        limits.done = true;
+        if (node !== limits.endNode) return;
+      }
       if (t === 3 || t === 4) {
         var parent = node.parentNode;
         if (!parent || parent.nodeType !== 1) { if (parent && parent.host) parent = parent.host; else return; }
         style = styleOf(parent, cache);
         if (style.visibility !== 'visible') return;
-        var data = transformed(node.data, style.textTransform), ws = style.whiteSpace;
+        to = node.data.length;
+        if (limits && node === limits.startNode) from = limits.startOffset;
+        if (limits && node === limits.endNode) to = limits.endOffset;
+        var data = transformed(node.data.slice(from, to), style.textTransform), ws = style.whiteSpace;
         if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') items.push({ text: data, collapsible: false });
         else if (ws === 'pre-line') items.push({ text: data.replace(/[ \t\f\r]+/g, ' ').replace(/ ?\n ?/g, '\n'), collapsible: true });
         else items.push({ text: data.replace(/[ \t\n\r\f]+/g, ' '), collapsible: true });
@@ -81,21 +100,22 @@
       if (t !== 1) return;
       style = styleOf(node, cache);
       d = style.display;
-      if (d === 'none') return;
       name = node.localName;
+      if (d === 'none' || (limits && name === 'select' /* a selection takes nothing of it */)) return;
       count = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);
       if (count) items.push(count);
       if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml') items.push({ text: '\n', collapsible: false });
-      for (var c = childrenHidden(node) ? null : node.firstChild; c; c = c.nextSibling) collect(c, items, cache);
+      if (!childrenHidden(node)) collectChildren(node, items, cache, limits);
+      if (limits && limits.done) return;
       if (d === 'table-cell' && sibling(node, cellOnly, cache)) items.push({ text: '\t', collapsible: false });
       if (d === 'table-row' && rowFollows(node, cache)) items.push({ text: '\n', collapsible: false });
       if (count) items.push(count);
     };
     // The rendered text of the element: the items joined, the breaks at the ends dropped and the others as the most that are asked.
-    var renderedText = function (element) {
+    var renderedText = function (element, limits) {
       var cache = new Map(), items = [], out = '', pending = 0, trailing = false, i, item;
-      if (!isRendered(element, cache)) return element.textContent;
-      for (var c = childrenHidden(element) ? null : element.firstChild; c; c = c.nextSibling) collect(c, items, cache);
+      if (!isRendered(element, cache)) return limits ? '' : element.textContent;
+      if (!childrenHidden(element)) collectChildren(element, items, cache, limits);
       for (i = 0; i < items.length; i++) {
         item = items[i];
         if (typeof item === 'number') {
@@ -118,15 +138,24 @@
       if (trailing) out = out.slice(0, -1);
       return out;
     };
+    // The text of a selection's range as it is rendered (Selection.toString() and what a copy takes).
+    SELECTION.rendered = function (sn, so, en, eo, root) {
+      var first = nodeAt(sn, so), path = new Map(), n;
+      while (root && root.nodeType !== 1) root = root.nodeType === 9 ? root.documentElement : root.parentNode;
+      if (!first || !root) return '';
+      for (n = first; n && n !== root; n = n.parentNode) path.set(n.parentNode, n);
+      if (n === null) return '';
+      return renderedText(root, { path: path, startNode: sn, startOffset: so, endNode: en, endOffset: eo, stop: nodeAt(en, eo), done: false });
+    };
     OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'innerText', {
-      get: function () { return renderedText(this); },
+      get: function () { return renderedText(this, null); },
       set: function (value) {
         REFLECT_APPLY(replaceChildren, this, [textFragment(this, value === null ? '' : value)]);
       },
       configurable: true, enumerable: true
     });
     OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'outerText', {
-      get: function () { return renderedText(this); },
+      get: function () { return renderedText(this, null); },
       set: function (value) {
         var parent = this.parentNode;
         if (!parent) throw new g.DOMException('The element has no parent.', 'NoModificationAllowedError');
