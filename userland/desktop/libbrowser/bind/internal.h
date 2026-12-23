@@ -555,6 +555,8 @@ struct bind_window {
 	struct vm_object *subtle_group;
 	/* A top-level window's: the WeakMap the subtle groups of all the windows of its tree keep their keys' records in (NULL until a group gives it; traced). */
 	struct vm_cell *subtle_registry;
+	/* The window's performance buffer (bind/environment.c), where resource entries are made without the performance object; NULL until made; traced. */
+	struct vm_cell *performance_timeline;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;

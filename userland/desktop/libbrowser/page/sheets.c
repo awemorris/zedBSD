@@ -29,6 +29,7 @@
 #include "page/page.h"
 #include "bind/internal.h"
 #include "net/net.h"
+#include "base/stats.h"
 #include "base/job.h"
 
 #include <errno.h>
@@ -73,6 +74,8 @@ struct page_sheet {
 	int frame;
 	/* A link of the page's own document preloads it: its arrival styles the page again, which fires the link's load event. */
 	int preload;
+	/* Another sheet's @import first named it (its resource entry's initiator is css). */
+	int imported;
 	/*
 	 * The CORS mode its link asked for (PAGE_CORS_NONE: a no-cors fetch, as every import's) and, for a CORS one, the
 	 * origin of the document that asked: with the location, what the table finds it by.
@@ -1051,6 +1054,7 @@ sheets_external(
 	struct wb_buffer bytes;
 	struct wb_buffer final_url;
 	char header[BIND_ORIGIN_TEXT_MAX + 16];
+	int64_t begun;
 	int remote;
 	int error;
 
@@ -1117,9 +1121,14 @@ sheets_external(
 	} else if (remote && with != NULL) {
 		/* A CORS one of a page without a loader is read at once; its response says whether the asking origin may have it. */
 		net_response_init(&response);
+		begun = wb_stats_now_us();
 		net_http_set_kind(NET_FETCH_STYLE);
 		error = net_http_fetch_send(page_cookies(page), entry->location, with, &response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
+		if (error == 0 && (entry->window == NULL || entry->window == page->window))
+			page_resource_timing_sync(page, entry->imported ? "css" : "link", entry->location, wb_buffer_string(&response.url), response.status,
+			    (const char *)response.headers.data, response.headers.length, (const char *)response.content_type.data,
+			    response.content_type.length, response.body.length, begun, entry->blocking);
 		if (error == 0)
 			sheets_origin(entry, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location,
 			    (const char *)response.headers.data, response.headers.length);
@@ -1140,9 +1149,13 @@ sheets_external(
 		/* The bytes, then the parse; either failing marks the sheet failed. */
 		wb_buffer_init(&bytes);
 		wb_buffer_init(&final_url);
+		begun = wb_stats_now_us();
 		net_http_set_kind(NET_FETCH_STYLE);
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, &final_url);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
+		if (error == 0 && (entry->window == NULL || entry->window == page->window))
+			page_resource_timing_sync(page, entry->imported ? "css" : "link", entry->location, wb_buffer_string(&final_url), 200,
+			    NULL, 0, NULL, 0, bytes.length, begun, entry->blocking);
 		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, NULL, 0);
 		wb_buffer_release(&final_url);
 		if (error == 0)
@@ -1514,6 +1527,10 @@ sheets_arrived(
 	error = net_request_error(request);
 	response = net_request_response(request);
 
+	/* The page's own document sees the fetch in its resource timeline (a frame's sheet is its frame's). */
+	if (entry->top || entry->preload)
+		page_resource_timing_request(entry->page, entry->imported ? "css" : "link", entry->location, request, entry->blocking);
+
 	/* Where it came from is kept before its rules can be seen. */
 	sheets_origin(entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
 	    (const char *)response->headers.data, response->headers.length);
@@ -1823,6 +1840,7 @@ sheets_fetch_imports(
 	struct wb_buffer location;
 	size_t count;
 	size_t index;
+	size_t before;
 	int error;
 
 	/* Each import's location, fetched when it is new. */
@@ -1834,11 +1852,14 @@ sheets_fetch_imports(
 			wb_buffer_release(&location);
 			continue;
 		}
+		before = page->sheets.count;
 		if (error == 0)
 			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, NULL, &imported);
 		wb_buffer_release(&location);
 		if (error != 0)
 			break;
+		if (page->sheets.count != before)
+			imported->imported = 1;
 		if (entry->blocking)
 			imported->blocking = 1;
 		if (entry->top)

@@ -171,6 +171,9 @@ struct page_fetch_request {
 	struct script_access access;
 	struct script_hop hop;
 
+	/* Whether the page's own document asked (a frame's request is its frame's, and not the page's resource timeline's). */
+	int timing_own;
+
 	/*
 	 * What tells the script of a response as it comes (NULL when it asked for none), whether it was told of the
 	 * head (headed), and whether the rest is left to the completion (progress_off: the response is not one the
@@ -3106,6 +3109,7 @@ script_request(
 			entry->chunk = request->chunk;
 			entry->sent = request->sent;
 			entry->access = access;
+			entry->timing_own = request->window == NULL || request->window == page->window;
 			error = script_hop_init(&entry->hop, wb_buffer_string(&location), request);
 			if (error == 0)
 				error = wb_vector_push(&page->fetches, &entry);
@@ -3252,6 +3256,10 @@ script_fetch_arrived(
 		if (error == 0)
 			return;
 	}
+
+	/* The last response of the request is a resource of the page's own document. */
+	if (entry->timing_own)
+		page_resource_timing_request(entry->page, "fetch", entry->hop.location, request, 0);
 	response_status = 0;
 	response_url = NULL;
 	headers = "";
@@ -4397,6 +4405,7 @@ script_prepare_external(
 	struct net_url base;
 	struct net_url parsed;
 	char *location_final;
+	int64_t begun;
 	int remote;
 	int blank;
 	int unresolved;
@@ -4529,10 +4538,15 @@ script_prepare_external(
 	} else {
 		wb_buffer_init(&final);
 		wb_buffer_init(&content_type);
+		begun = wb_stats_now_us();
 		if (cors != PAGE_CORS_NONE && remote)
 			error = page_script_fetch_cors_now(page, window, script, cors, entry->location, &bytes, &final, &content_type, &status);
 		else
 			error = page_fetch_now(page, entry->location, NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
+		if (error == 0 && remote && window == page->window)
+			page_resource_timing_sync(page, "script", entry->location, wb_buffer_string(&final), status, NULL, 0,
+			    (const char *)content_type.data, content_type.length, bytes.length, begun,
+			    dom_attribute_ascii(script, "async") == NULL && dom_attribute_ascii(script, "defer") == NULL);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -4898,6 +4912,11 @@ script_arrived(
 	entry->request = NULL;
 	error = net_request_error(request);
 	response = net_request_response(request);
+
+	/* A script of the page's own document is a resource of it; one the parser waits for blocks rendering. */
+	if (script_entry_window(entry) == entry->page->window)
+		page_resource_timing_request(entry->page, "script", entry->location, request,
+		    !entry->delays_load && dom_attribute_ascii(entry->element, "async") == NULL && dom_attribute_ascii(entry->element, "defer") == NULL);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 
