@@ -1117,6 +1117,7 @@ static void cascade_children_note_parent(struct css_engine *engine, struct dom_n
 static void cascade_children_keep(struct css_engine *engine, struct dom_node *node, uint32_t flags);
 static uint32_t cascade_adjacent_flags(const struct css_selector *selector, size_t index);
 static int cascade_is_form_element(const struct dom_element *element);
+static int cascade_disabled(const struct dom_element *element, int *disabled);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
@@ -11402,6 +11403,7 @@ cascade_pseudo_class(
 	struct wb_units value;
 	int kind;
 	int matches;
+	int disabled;
 	int error;
 
 	/* What a pseudo-class tells is not in the key (but :not() and :is() tell it by their arguments, and the root and the view transition are the same for every element of a key). */
@@ -11552,14 +11554,13 @@ cascade_pseudo_class(
 		return matches;
 	case CSS_PSEUDO_DISABLED:
 	case CSS_PSEUDO_ENABLED:
-		/* A form element is disabled by its attribute. */
-		matches = cascade_is_form_element(element);
+		/* Only an element that can be disabled is in either state. */
+		matches = cascade_disabled(element, &disabled);
 		if (!matches)
 			return 0;
-		attribute = dom_attribute_ascii(element, "disabled");
 		if (simple->pseudo == CSS_PSEUDO_DISABLED)
-			return attribute != NULL;
-		return attribute == NULL;
+			return disabled;
+		return !disabled;
 	case CSS_PSEUDO_CHECKED:
 		/* A checked checkbox or radio button, or an option by its selectedness (what script and the person gave it, not the attribute). */
 		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OPTION)
@@ -11944,6 +11945,47 @@ cascade_is_form_element(
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Tells whether an element is an HTML element that can be disabled (one :disabled and :enabled tell apart), and puts in
+ * *disabled whether it is: by its own attribute, by a disabled fieldset above it other than through that fieldset's first
+ * legend, or, for an option, by the disabled optgroup it is a child of.
+ */
+static int
+cascade_disabled(
+	const struct dom_element *element,
+	int *disabled)
+{
+	const struct dom_node *parent;
+
+	/* The HTML elements that can be disabled. */
+	*disabled = 0;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	switch (element->tag) {
+	case DOM_TAG_INPUT:
+	case DOM_TAG_BUTTON:
+	case DOM_TAG_SELECT:
+	case DOM_TAG_TEXTAREA:
+	case DOM_TAG_OPTGROUP:
+	case DOM_TAG_OPTION:
+	case DOM_TAG_FIELDSET:
+		break;
+	default:
+		return 0;
+	}
+
+	/* Its own attribute, or a disabled fieldset above it. */
+	*disabled = dom_element_disabled(element);
+	if (*disabled)
+		return 1;
+
+	/* An option is disabled by the disabled optgroup it is a child of too. */
+	parent = element->node.parent;
+	if (element->tag == DOM_TAG_OPTION && parent != NULL && dom_element_is(parent, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+		*disabled = dom_attribute_ascii((const struct dom_element *)parent, "disabled") != NULL;
+	return 1;
 }
 
 /* Compares an attribute's value with an attribute selector's. */
@@ -12725,6 +12767,11 @@ cascade_change_scope(
 
 	/* What the children of an element, and their text, can restyle: the children when selectors count them or join siblings (the text only when one asks if there are any). */
 	if (kind == DOM_CHANGE_CHILDREN || kind == DOM_CHANGE_TEXT) {
+		/* A legend that comes into or goes out of a disabled fieldset can change its first legend, and so what below it is disabled. */
+		if (kind == DOM_CHANGE_CHILDREN && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_FIELDSET &&
+		    dom_attribute_ascii(element, "disabled") != NULL && (child == NULL || dom_element_is(child, DOM_NS_HTML, DOM_TAG_LEGEND)))
+			return CSS_RESTYLE_SUBTREE;
+
 		details = (features & CASCADE_FEATURE_UA_STRUCTURE) != 0U && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS;
 		counting = (features & CASCADE_FEATURE_STRUCTURE) != 0U || details;
 		if (!counting && (kind != DOM_CHANGE_CHILDREN || (features & CASCADE_FEATURE_SIBLING) == 0U))
@@ -24736,7 +24783,7 @@ cascade_attribute_value_matches(
 /*
  * Tells whether a change of an element's attribute reaches other elements than through the selectors that name it, or the
  * style the element passes on: the language (:lang of the elements below), contenteditable and a fieldset's disabled (their
- * :read-write), the slot an element is given to and a slot's name, the parts a host exports to its shadow tree, and a select's
+ * :read-write, and with an optgroup's disabled their :disabled), the slot an element is given to and a slot's name, the parts a host exports to its shadow tree, and a select's
  * size and multiple (the hints of the options of its groups when it is a list box).
  */
 static int
@@ -24749,7 +24796,7 @@ cascade_attribute_reaches(
 		return 1;
 	if (element->ns != DOM_NS_HTML)
 		return 0;
-	if (element->tag == DOM_TAG_FIELDSET && vm_string_equal_ascii(attribute, "disabled"))
+	if ((element->tag == DOM_TAG_FIELDSET || element->tag == DOM_TAG_OPTGROUP) && vm_string_equal_ascii(attribute, "disabled"))
 		return 1;
 	if (element->tag == DOM_TAG_SLOT && vm_string_equal_ascii(attribute, "name"))
 		return 1;
