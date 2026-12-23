@@ -196,6 +196,7 @@ box_tree_open(
 	tree->image_lookup = image_lookup;
 	tree->url_lookup = url_lookup;
 	tree->image_context = image_context;
+	tree->document = document;
 	tree->transition = transition;
 	tree->viewport_width = (layout_unit)width * LAYOUT_UNIT;
 	tree->viewport_height = (layout_unit)height * LAYOUT_UNIT;
@@ -4870,15 +4871,15 @@ box_new(
 
 	/* An element's box finds the background image its style names (text shares its element's style, not its box). */
 	if (kind != LAYOUT_TEXT && style->background_image != NULL && tree->url_lookup != NULL)
-		box->background = tree->url_lookup(tree->image_context, style->background_image);
+		box->background = tree->url_lookup(tree->image_context, tree->document, style->background_image);
 
 	/* An element's box finds the mask image its style names. */
 	if (kind != LAYOUT_TEXT && style->mask_image != NULL && tree->url_lookup != NULL)
-		box->mask = tree->url_lookup(tree->image_context, style->mask_image);
+		box->mask = tree->url_lookup(tree->image_context, tree->document, style->mask_image);
 
 	/* An element's box finds the border image its style names. */
 	if (kind != LAYOUT_TEXT && style->border_image != NULL && style->border_image->image != NULL && tree->url_lookup != NULL)
-		box->border_image = tree->url_lookup(tree->image_context, style->border_image->image);
+		box->border_image = tree->url_lookup(tree->image_context, tree->document, style->border_image->image);
 
 	/* A background with several layers: each layer after the first finds its own image. */
 	if (kind != LAYOUT_TEXT && css_background_layer_count(style) > 1) {
@@ -5567,7 +5568,7 @@ box_find_layer_images(
 		css_background_layer(box->style, index, &layer);
 		if (layer.image == NULL || tree->url_lookup == NULL)
 			continue;
-		images[index] = tree->url_lookup(tree->image_context, layer.image);
+		images[index] = tree->url_lookup(tree->image_context, tree->document, layer.image);
 	}
 
 	/* Succeeded: the box has the images of its layers. */

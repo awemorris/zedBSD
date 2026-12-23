@@ -92,7 +92,7 @@ struct layout_finder {
 	void *context;
 };
 
-typedef const struct img_bitmap *(*layout_url_lookup)(void *context, const struct vm_string *url);
+typedef const struct img_bitmap *(*layout_url_lookup)(void *context, const struct dom_document *document, const struct vm_string *url);
 
 /* What a fragment's edge says besides an inline box's start (1) and end (2): the two ends of a ruby annotation's base. */
 #define LAYOUT_EDGE_RUBY_GAP	3
@@ -1098,6 +1098,8 @@ struct layout_tree {
 	layout_image_lookup image_lookup;
 	layout_url_lookup url_lookup;
 	void *image_context;
+	/* The document the tree is built from, whose style URLs url_lookup is asked for (the tree does not keep it alive). */
+	const struct dom_document *document;
 	layout_image_variant image_variant;
 	int measuring;
 	/* The min-content measurements in progress (a break at overflow-wrap: break-word does not count in one). */

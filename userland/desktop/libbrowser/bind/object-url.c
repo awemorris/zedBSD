@@ -13,7 +13,8 @@
  * anything else: a MediaSource, a URL revoked, one never made).
  * bind_object_url_bytes calls it and copies the bytes out.  The tables are
  * per realm; the host asks the window it gives, then the in-process frames
- * below it (an object URL names its Blob for every document of the agent).
+ * below it whose origin that window may reach (an object URL names its Blob
+ * for the documents of its own origin only).
  */
 
 #include "bind/internal.h"
@@ -22,8 +23,9 @@
 #include <errno.h>
 #include <string.h>
 
-/* What each frame's window is asked: an object URL, and where its answer goes. */
+/* What each frame's window is asked: an object URL, for which window, and where its answer goes. */
 struct object_url_question {
+	struct bind_window *window;
 	const char *url;
 	struct wb_buffer *out;
 };
@@ -72,21 +74,28 @@ bind_object_url_bytes(
 	if (status != ENOENT)
 		return status;
 
-	/* Then the tables of the frames below it: an object URL a document of the agent made names its Blob for all of them. */
+	/* Then the tables of the frames below it that are of its origin. */
+	question.window = window;
 	question.url = url;
 	question.out = out;
 	return bind_frames_ask(window, object_url_bytes_ask, &question);
 }
 
-/* Asks one frame's window for the bytes (bind_frames_ask's question). */
+/* Asks one frame's window for the bytes (bind_frames_ask's question); a frame of another origin has none for the asking one. */
 static int
 object_url_bytes_ask(
 	struct bind_window *each,
 	void *argument)
 {
 	struct object_url_question *question;
+	int reachable;
 
+	/* Another origin's object URLs name nothing here. */
 	question = argument;
+	reachable = bind_window_reachable(question->window, each);
+	if (!reachable)
+		return ENOENT;
+
 	return object_url_bytes_of(each, question->url, question->out);
 }
 
@@ -160,21 +169,28 @@ bind_object_url_type(
 	if (status != ENOENT)
 		return status;
 
-	/* Then the tables of the frames below it: an object URL a document of the agent made names its Blob for all of them. */
+	/* Then the tables of the frames below it that are of its origin. */
+	question.window = window;
 	question.url = url;
 	question.out = out;
 	return bind_frames_ask(window, object_url_type_ask, &question);
 }
 
-/* Asks one frame's window for the type (bind_frames_ask's question). */
+/* Asks one frame's window for the type (bind_frames_ask's question), as object_url_bytes_ask does for the bytes. */
 static int
 object_url_type_ask(
 	struct bind_window *each,
 	void *argument)
 {
 	struct object_url_question *question;
+	int reachable;
 
+	/* Another origin's object URLs name nothing here. */
 	question = argument;
+	reachable = bind_window_reachable(question->window, each);
+	if (!reachable)
+		return ENOENT;
+
 	return object_url_type_of(each, question->url, question->out);
 }
 
