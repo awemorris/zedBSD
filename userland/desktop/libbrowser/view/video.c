@@ -85,7 +85,7 @@ struct browser_video_picture {
  * taken, the picture taken last, whether the page ended it, whether the
  * frame drawn last had a hole for it (placed) and where, whether the
  * drawing thread was told that a picture waits for a hole (asked), and
- * whether a drawing had nothing to show for it as holes were not allowed
+ * whether a drawing had nothing to show for it as holes could not be made
  * (missed: a video that stands still posts no picture that would ask).
  */
 struct video_layer {
@@ -522,9 +522,10 @@ view_video_retire(
 
 /*
  * Ends only a layer's side of the pictures the GPU holds: the pictures in
- * the CPU's memory go on (the last one stays shown), which is what a video
- * whose engine ended leaves, and what a layer given up for the CPU's
- * pictures leaves to show them.
+ * the CPU's memory go on, which is what a layer given up for the CPU's
+ * pictures leaves to show them.  Of a video whose engine ended the last of
+ * them stays shown, unless the layer showed a later one the GPU held: then
+ * nothing is drawn.
  */
 void
 view_video_layer_release(
@@ -802,7 +803,7 @@ view_video_cpu_picture(
 	if (cpu == NULL || cpu->retired || cpu->outdated) {
 		found = video_find(video, layer);
 		posted = found != NULL && !found->retired;
-		if (posted && !video->allow)
+		if (posted && (!video->allow || !video->has_caps))
 			found->missed = 1;
 		wb_mutex_unlock(&video->lock);
 		return posted ? NULL : &video_nothing;
