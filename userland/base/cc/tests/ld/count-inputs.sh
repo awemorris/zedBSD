@@ -41,7 +41,7 @@ mkdir -p "$work" || exit 2
 # "NUMBER NAME" per member (the long names of the "//" table and the BSD
 # "#1/length" form are resolved; the bookkeeping members are skipped).
 split_archive() {
-	python3 -I - "$1" "$2" <<'PYTHON'
+	"${PYTHON:-/usr/bin/python3}" -I - "$1" "$2" <<'PYTHON'
 import sys
 
 path, outdir = sys.argv[1], sys.argv[2]
