@@ -570,6 +570,28 @@ EOF
 expect "MAKEOVERRIDES: of a variable being made by a \$(shell)" "$D" "[1]" \
     --no-print-directory A=1
 
+# A MAKEFLAGS that a makefile replaced is what the $(shell) has, as it is.
+makefile shellreplaced <<'EOF'
+MAKEFLAGS := k
+MAKEOVERRIDES =
+$(info $(shell $(MAKE) --no-print-directory -f sub.mk))
+all: ; @:
+EOF
+printf 'all: ; @echo "[$(MAKEFLAGS)] $(origin A) $(A)"\n' >"$D/sub.mk"
+expect "MAKEFLAGS: replaced, with MAKEOVERRIDES emptied" "$D" \
+    "[k --no-print-directory] environment 1" --no-print-directory A=1
+
+# While MAKEOVERRIDES itself is being made by a $(shell) it has no value yet,
+# and that one has MAKEFLAGS as it was.
+makefile shellinside <<'EOF'
+MAKEOVERRIDES = $(shell $(MAKE) --no-print-directory -f sub.mk)
+$(info $(MAKEOVERRIDES))
+all: ; @:
+EOF
+printf 'all: ; @echo "[$(MAKEFLAGS)] $(origin A) $(A)"\n' >"$D/sub.mk"
+expect "MAKEOVERRIDES: the \$(shell) that makes it" "$D" \
+    "[ --no-print-directory -- A=1] command line 1" --no-print-directory A=1
+
 # What a make above exported of the two is not this make's.
 makefile overenvironment <<'EOF'
 export
