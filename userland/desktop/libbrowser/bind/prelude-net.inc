@@ -509,10 +509,10 @@ static const char prelude_net_source_1[] =
 	"  // over a list for the navigate event of a POST.\n"
 	"  native.shared.entryList = entryList;\n"
 	"  native.shared.formData = formDataOf;\n"
-	"  // The multipart body of a submission's entries as bytes, and its Content-Type (the form's POST to a new window).\n"
-	"  native.shared.multipartBody = function (list) {\n"
+	"  // The multipart body of a submission's entries as bytes (encode makes the text bytes), and its Content-Type.\n"
+	"  native.shared.multipartBody = function (list, encode) {\n"
 	"    var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
-	"    return { body: multipart(formDataOf(list), boundary), type: 'multipart/form-data; boundary=' + boundary };\n"
+	"    return { body: multipart(formDataOf(list), boundary, encode), type: 'multipart/form-data; boundary=' + boundary };\n"
 	"  };\n"
 	"  class FormData {\n"
 	"    constructor() {\n"
@@ -525,9 +525,9 @@ static const char prelude_net_source_1[] =
 	"      if (submitter !== null) {\n"
 	"        if (typeof submitter !== 'object' || NODE_TYPE(submitter) !== 1 || !isHTML(submitter))\n"
 	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': parameter 2 is not of type 'HTMLElement'.\");\n"
-	"        if (!isSubmitButton(submitter))\n"
-	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': The specified element is not a submit button.\");\n";
+	"        if (!isSubmitButton(submitter))\n";
 static const char prelude_net_source_2[] =
+	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'FormData': The specified element is not a submit button.\");\n"
 	"        if ((isHTML(submitter, 'button') ? BUTTON_FORM(submitter) : INPUT_FORM(submitter)) !== form)\n"
 	"          throw new SAFE_DOM_EXCEPTION(\"Failed to construct 'FormData': The specified element is not owned by this form element.\", 'NotFoundError');\n"
 	"      }\n"
@@ -576,15 +576,19 @@ static const char prelude_net_source_2[] =
 	"  }\n"
 	"  tag(FormDataEvent, 'FormDataEvent');\n"
 	"  if (!g.FormDataEvent) def(g, 'FormDataEvent', FormDataEvent);\n"
-	"  // The multipart body of a FormData as bytes: the text parts are UTF-8, a file's bytes go in as they are.\n"
-	"  function multipart(fd, boundary) {\n"
+	"  // The multipart body of a FormData as bytes: the text is made bytes by encode (UTF-8 for a fetch, the form's encoding for its\n"
+	"  // submission), a file's bytes go in as they are.  The line ends of a name and of a text value are CR LF; a name and a file's\n"
+	"  // name are quoted with CR, LF and \" escaped.\n"
+	"  function lineEnds(s) { return s.replace(/\\r\\n|\\r|\\n/g, '\\r\\n'); }\n"
+	"  function quoted(s) { return s.replace(/\\r/g, '%0D').replace(/\\n/g, '%0A').replace(/\"/g, '%22'); }\n"
+	"  function multipart(fd, boundary, encode) {\n"
 	"    var parts = [];\n"
 	"    fd._entries.forEach(function (e) {\n"
 	"      var head = '--' + boundary + '\\r\\n';\n"
 	"      if (typeof e[1] === 'string') {\n"
-	"        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name=\"' + e[0].replace(/\"/g, '%22') + '\"\\r\\n\\r\\n' + e[1].replace(/\\r?\\n/g, '\\r\\n') + '\\r\\n'));\n"
+	"        parts.push(encode(head + 'Content-Disposition: form-data; name=\"' + quoted(lineEnds(e[0])) + '\"\\r\\n\\r\\n' + lineEnds(e[1]) + '\\r\\n'));\n"
 	"      } else {\n"
-	"        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name=\"' + e[0].replace(/\"/g, '%22') + '\"; filename=\"' + e[1].name.replace(/\"/g, '%22') + '\"\\r\\n' +\n"
+	"        parts.push(encode(head + 'Content-Disposition: form-data; name=\"' + quoted(lineEnds(e[0])) + '\"; filename=\"' + quoted(e[1].name) + '\"\\r\\n' +\n"
 	"          'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\\r\\n\\r\\n'));\n"
 	"        parts.push(e[1]._bytes);\n"
 	"        parts.push(utf8Encode('\\r\\n'));\n"
@@ -607,7 +611,7 @@ static const char prelude_net_source_2[] =
 	"    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };\n"
 	"    if (body instanceof FormData) {\n"
 	"      boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
-	"      return { src: multipart(body, boundary), type: 'multipart/form-data; boundary=' + boundary };\n"
+	"      return { src: multipart(body, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };\n"
 	"    }\n"
 	"    if (body instanceof Blob) return { src: body._bytes, type: body.type || null };\n"
 	"    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: copyBytes(partBytes(body)), type: null };\n"
@@ -819,7 +823,8 @@ static const char prelude_net_source_2[] =
 	"      r._headers._guard = 'immutable';\n"
 	"      return r;\n"
 	"    }\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_net_source_3[] =
 	"  bodyMixin(Response);\n"
 	"  tag(Response, 'Response');\n"
 	"  def(g, 'Response', Response);\n"
@@ -829,8 +834,7 @@ static const char prelude_net_source_2[] =
 	"  var METHODS = { DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1 };\n"
 	"  var CREDENTIALS = ['omit', 'same-origin', 'include'];\n"
 	"  var MODES = ['same-origin', 'no-cors', 'cors', 'navigate'];\n"
-	"  var REDIRECTS = ['follow', 'error', 'manual'];\n";
-static const char prelude_net_source_3[] =
+	"  var REDIRECTS = ['follow', 'error', 'manual'];\n"
 	"  var CACHES = ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'];\n"
 	"  // The referrer policies a Request may name, and its referrer: \"\" (none), or a URL that stands for the document\n"
 	"  // (\"about:client\" for the document itself, and for a URL of another origin).\n"
@@ -1080,7 +1084,8 @@ static const char prelude_net_source_3[] =
 	"      else n += 3;\n"
 	"    }\n"
 	"    return n;\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_net_source_4[] =
 	"  function setState(xhr, state) {\n"
 	"    xhr._state = state;\n"
 	"    fire(xhr, 'readystatechange');\n"
@@ -1088,8 +1093,7 @@ static const char prelude_net_source_3[] =
 	"  // ---- FileReader (File API): reads a Blob in a later task and reports it through progress events\n"
 	"  function latin1(bytes) {\n"
 	"    var parts = [], i;\n"
-	"    for (i = 0; i < bytes.length; i += 8192) parts.push(REFLECT_APPLY(String.fromCharCode, null, bytes.subarray(i, i + 8192)));\n";
-static const char prelude_net_source_4[] =
+	"    for (i = 0; i < bytes.length; i += 8192) parts.push(REFLECT_APPLY(String.fromCharCode, null, bytes.subarray(i, i + 8192)));\n"
 	"    return parts.join('');\n"
 	"  }\n"
 	"  var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];\n"
@@ -1384,7 +1388,8 @@ static const char prelude_net_source_4[] =
 	"      this._chunks.push(bytes);\n"
 	"      this._received += bytes.length;\n"
 	"      this._body = null; this._textCache = null; this._responseCache = null;\n"
-	"      if (this._state === 2) {\n"
+	"      if (this._state === 2) {\n";
+static const char prelude_net_source_5[] =
 	"        loading = true;\n"
 	"        setState(this, 3);\n"
 	"        if (this._id !== id) return;\n"
@@ -1396,8 +1401,7 @@ static const char prelude_net_source_4[] =
 	"        fire(this, 'readystatechange');\n"
 	"        if (this._id !== id) return;\n"
 	"      }\n"
-	"      this._told = this._received;\n";
-static const char prelude_net_source_5[] =
+	"      this._told = this._received;\n"
 	"      fire(this, 'progress', this._received, this._contentLength);\n"
 	"    }\n"
 	"    _finish(error, status, finalUrl, lines, buffer) {\n"

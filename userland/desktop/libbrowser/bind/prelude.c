@@ -117,6 +117,9 @@ static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, con
 static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_reset_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *prelude_form_argument(vm_value value);
+static int prelude_form_bytes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_give_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2913,6 +2916,56 @@ prelude_form_charset(
 	return 0;
 }
 
+/*
+ * formBytes(form, text): the bytes of text in the encoding the form is
+ * submitted in (accept-charset, else its document's), a character it cannot
+ * hold as "&#N;"; a multipart or text/plain submission's body is made of
+ * them.
+ */
+static int
+prelude_form_bytes(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	static const unsigned char none[1] = { 0 };
+	struct dom_element *form;
+	struct wb_units units;
+	struct wb_buffer bytes;
+	const unsigned char *data;
+	int encoding;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a form has an encoding to submit in. */
+	form = prelude_form_argument(js_argument(args, count, 0));
+	if (form == NULL)
+		return vm_throw_type_error(realm, "formBytes: parameter 1 is not a form.");
+	encoding = dom_form_encoding(form);
+
+	/* The text in that encoding, as a Uint8Array. */
+	wb_units_init(&units);
+	wb_buffer_init(&bytes);
+	status = prelude_form_units(realm, js_argument(args, count, 1), &units);
+	if (status == 0)
+		status = wb_encoding_encode(encoding, units.data, units.length, &bytes);
+	data = bytes.data;
+	if (data == NULL)
+		data = none;
+	if (status == 0)
+		status = js_typed_uint8_from(realm, data, bytes.length, result);
+	wb_buffer_release(&bytes);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the bytes are the result. */
+	return 0;
+}
+
 /* requestSubmit(form, submitter): submits a form for a script as its submit button would (submitter null for none): the submit event, then the submission unless it is canceled. */
 static int
 prelude_request_submit(
@@ -3730,6 +3783,71 @@ prelude_window_post(
 	if (target == NULL || target->detached || bind_window_of(realm) == NULL)
 		return 0;
 	return bind_window_post(realm, target, bind_window_incumbent(realm), count > 1U ? args + 1 : NULL, count > 1U ? count - 1U : 0U);
+}
+
+/*
+ * giveNavigation(w, value): keeps a value for the next navigation of the
+ * window w, which takes it (what a link or a form of another window sends
+ * there); a value that is no object drops the one kept.  No page reads or
+ * makes it, as a property of w could be.  False when w is no window that
+ * runs scripts.
+ */
+static int
+prelude_give_navigation(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	vm_value value;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window to navigate. */
+	*result = vm_value_boolean(0);
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	if (target == NULL || target->detached)
+		return 0;
+
+	/* Succeeded: the window holds it until it navigates (its trace marks it). */
+	target->navigation_handoff = NULL;
+	value = js_argument(args, count, 1);
+	if (vm_value_is_object(value))
+		target->navigation_handoff = vm_value_as_cell(value);
+	*result = vm_value_boolean(1);
+	return 0;
+}
+
+/* takeNavigation(): what giveNavigation kept for this window, or null (taken once). */
+static int
+prelude_take_navigation(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Nothing was sent to most navigations. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window == NULL || window->navigation_handoff == NULL)
+		return 0;
+
+	/* Succeeded: it goes with this navigation alone. */
+	*result = vm_value_cell(window->navigation_handoff);
+	window->navigation_handoff = NULL;
+	return 0;
 }
 
 /* setStorageHook(function): the function that fires a storage event at this window; it is called as a task with whether the area is the local one, the key, the old and the new value and the URL of the document that made the change. */
@@ -8762,6 +8880,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "takeListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "giveNavigation", 2, prelude_give_navigation, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "giveNavigation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "takeNavigation", 0, prelude_take_navigation, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "takeNavigation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "navigateTop", 2, prelude_navigate_top, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateTop", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -8861,6 +8987,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "formQuery", 2, prelude_form_query, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "formQuery", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "formBytes", 2, prelude_form_bytes, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "formBytes", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "registry", 1, prelude_registry, NULL, &function);
 	if (status == 0)

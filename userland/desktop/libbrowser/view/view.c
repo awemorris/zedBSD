@@ -533,7 +533,7 @@ static uint64_t view_clock(void);
 static double view_since(uint64_t epoch);
 static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_warn_insecure_post(struct browser_view *view, const char *initiator, const char *path);
-static int view_keeps_page(struct browser_view *view, const struct net_response *response, const char *url);
+static int view_keeps_page(struct browser_view *view, const struct net_response *response, const char *url, const char **reason);
 static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_script_navigation(struct browser_view *view);
 static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
@@ -1193,8 +1193,9 @@ browser_view_go(
 		return 0;
 	}
 
-	/* The page shown hears beforeunload. */
+	/* The page shown hears beforeunload, which may give its step another URL (replaceState) for the reload to go to. */
 	view_before_unload(view);
+	(void)view_update_location(view);
 
 	/* A page kept for that step comes back as it was left. */
 	if (steps != 0) {
@@ -6614,7 +6615,13 @@ view_start_request(
 		web = 0;
 		if (initiator != NULL)
 			web = page_net_is_remote(initiator);
-		if (web)
+
+		/*
+		 * A new window's request brings its referrer already worked out, under
+		 * no policy to hold the origin back by: an empty one means the opener's
+		 * policy hides where it comes from, and the origin is hidden with it.
+		 */
+		if (web && (referrer != NULL || policy != NET_REFERRER_UNSAFE_URL))
 			send.origin = initiator;
 
 		/* It goes to the server, never to a kept response, and reaches it at most once: it is not sent again when a connection is lost. */
@@ -6672,6 +6679,7 @@ view_document_arrived(
 	size_t mime_length;
 	int64_t first_byte_us;
 	enum dom_document_content content;
+	const char *reason;
 	int kept;
 	int error;
 
@@ -6699,13 +6707,18 @@ view_document_arrived(
 	response = net_request_response(request);
 
 	/* A response that brings no document leaves the page shown, and the history, and the load stops. */
-	kept = view_keeps_page(view, response, url);
-	if (kept) {
+	reason = "";
+	kept = view_keeps_page(view, response, url, &reason);
+	if (kept != 0) {
 		path = view->pending_path;
 		view->pending_path = NULL;
 		free(view->pending_referrer);
 		view->pending_referrer = NULL;
-		if (view->callbacks.load != NULL)
+
+		/* With no page to leave shown (a view's first), the load says why the view shows none. */
+		if (view->page == NULL)
+			view_failed(view, path, kept, reason);
+		else if (view->callbacks.load != NULL)
 			view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, path, 0, "");
 		free(path);
 		return;
@@ -9416,21 +9429,25 @@ view_warn_insecure_post(
 /*
  * Tells whether a top-level document's response brings no document to show: 204
  * and 205 say there is none, and an attachment is a file to save, which the view
- * cannot do yet (the console says so).
+ * cannot do yet (the console says so).  Returns 0 for a document, else an errno
+ * value, and *reason the text that says why.
  */
 static int
 view_keeps_page(
 	struct browser_view *view,
 	const struct net_response *response,
-	const char *url)
+	const char *url,
+	const char **reason)
 {
 	struct wb_buffer line;
 	int attachment;
 	int error;
 
 	/* No content. */
-	if (response->status == 204 || response->status == 205)
-		return 1;
+	if (response->status == 204 || response->status == 205) {
+		*reason = "The response brought no document.";
+		return ECANCELED;
+	}
 
 	/* A document to show. */
 	attachment = page_policy_attachment((const char *)response->headers.data, response->headers.length);
@@ -9439,11 +9456,12 @@ view_keeps_page(
 
 	/* A download, which is not made. */
 	wb_buffer_init(&line);
-	error = wb_buffer_printf(&line, "Downloads are not supported yet, so the page is kept: %s", url);
+	error = wb_buffer_printf(&line, "Downloads are not supported yet, so no file is saved: %s", url);
 	if (error == 0)
 		view_console(view, 1, wb_buffer_string(&line), line.length);
 	wb_buffer_release(&line);
-	return 1;
+	*reason = "Downloads are not supported yet.";
+	return ENOTSUP;
 }
 
 /* Tells whether a link's href is a javascript: URL. */

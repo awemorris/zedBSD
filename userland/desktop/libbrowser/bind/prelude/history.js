@@ -545,13 +545,16 @@
       return native.historyLeave(type, list, current, navState, target, initialBlank());
     }
     function leaveForDocument(o) {
-      var old, made, started, state = null;
+      var old, made, started, state = null, post, formData;
+      // Read as the navigation's own members: a page's Object.prototype has no part in it.
+      post = OBJECT_HAS_OWN(o, 'post') ? o.post : null;
+      formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : null;
       // A submission's entries with no body to post (an address that is not posted to) load nothing, and neither does a frame's POST,
       // which is not carried to the frame: neither may go as a GET in its place.
-      if ((o.formData && !o.post) || (framed && o.post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
+      if ((formData && !post) || (framed && post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
       if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
-          o.post ? o.post.body : undefined, o.post ? o.post.type : undefined);
+          post ? post.body : undefined, post ? post.type : undefined);
       old = entries[current];
       leave(old);
       censorEntries();
@@ -758,27 +761,35 @@
     // The navigate algorithm for a URL: a fragment of this document is navigated to here; another document only
     // gets its navigate event.
     function navigateTo(url, o) {
-      var handling = o.history, now = docURL(), f;
-      if (o.sourceElement === undefined && g.__zedSource) { o.sourceElement = g.__zedSource; delete g.__zedSource; }
-      if (o.formData === undefined && g.__zedForm) { o.formData = g.__zedForm; delete g.__zedForm; }
-      if (!o.post && g.__zedPost) { o.post = g.__zedPost; delete g.__zedPost; }
+      var handling = o.history, now = docURL(), f, given, source, formData, post;
+      // What a link or a form of another window sends here is kept by the native for the one navigation it makes (no page
+      // reads or makes it); the caller's own members are read as its own, never through a prototype.
+      given = native.takeNavigation();
+      source = OBJECT_HAS_OWN(o, 'sourceElement') ? o.sourceElement : given ? given.sourceElement : undefined;
+      formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : given ? given.formData : undefined;
+      post = OBJECT_HAS_OWN(o, 'post') ? o.post : given ? given.post : null;
+      // A sandbox that allows no forms sends none, whoever asks.
+      if (post && (native.sandboxFlags() & SANDBOX_FORMS)) {
+        console.error("Blocked form submission to '" + url + "' because the window is sandboxed and the 'allow-forms' permission is not set.");
+        return;
+      }
       if (/^javascript:/i.test(url)) { runJavascriptURL(url); return; }
       // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial
       // about:blank document is not one, though its parent may be.
       if (/^file:/i.test(url) && !native.navigatorLocal()) return;
-      if (handling === 'auto') handling = url === now && !o.post ? 'replace' : 'push';
+      if (handling === 'auto') handling = url === now && !post ? 'replace' : 'push';
       if (handling === 'reload') {
-        fireNavigate({ type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement });
+        fireNavigate({ type: 'reload', url: url, navState: o.navState, sameDocument: false, sourceElement: source });
         return;
       }
       f = frag(url);
-      if (f !== null && !o.post && noFrag(url) === noFrag(now)) {
+      if (f !== null && !post && noFrag(url) === noFrag(now)) {
         fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: true, hashChange: f !== frag(now),
-          sourceElement: o.sourceElement, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState); } });
+          sourceElement: source, user: o.user, commit: function () { navigateToFragment(url, handling, o.navState); } });
         return;
       }
-      fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: o.sourceElement,
-        formData: o.formData, post: o.post, downloadRequest: o.downloadRequest, user: o.user });
+      fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: source,
+        formData: formData, post: post, downloadRequest: o.downloadRequest, user: o.user });
     }
     // Why a sandboxed window whose script set this window's location may not navigate it (bind/internal.h's BIND_NAVIGATION_REFUSED_*).
     var NAVIGATION_REFUSALS = [null,
@@ -1266,11 +1277,11 @@
     // navigate.  Returns true when the program was asked, false when nothing is opened.
     var OPEN_GET_ATTRIBUTE = UNCURRY(Element.prototype.getAttribute), OPEN_STRING = String;
     function openNew(name, u, user, extra, formData) {
-      var f = native.sandboxFlags();
+      var f = native.sandboxFlags(), post = OBJECT_HAS_OWN(extra, 'post') ? extra.post : null;
       if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
       if (native.canOpenWindow())
         return native.openWindow(u, name, false, extra.rel, extra.policy, null,
-            extra.post ? extra.post.body : undefined, extra.post ? extra.post.type : undefined) === true;
+            post ? post.body : undefined, post ? post.type : undefined) === true;
       // A program that opens no windows: in place of the top-level page (a user's click), as before.
       if (!user) return false;
       if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
@@ -1287,7 +1298,7 @@
       try { return navigateNamed(name, u, source, formData, active, extra); } finally { native.setNavigationActivation(false, ''); }
     }
     function navigateNamed(name, u, source, formData, user, extra) {
-      var w, f = native.sandboxFlags(), out = { navigated: false };
+      var w, post, carried, f = native.sandboxFlags(), out = { navigated: false };
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && WINDOW_PARENT(g) === g.top)) {
         if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
         w = sameOriginWindow(g.top) || otherOrigin(g.top, u, formData);
@@ -1308,15 +1319,14 @@
       if (w === true) return true;
       if (!w) return false;
       if (!startedURLAllowed(u)) return false;
-      // The element that started it, for the navigate event of the window that is navigated.
-      if (source) OBJECT_DEFINE_PROPERTY(w, '__zedSource', { __proto__: null, value: source, writable: true, configurable: true, enumerable: false });
-      if (formData) OBJECT_DEFINE_PROPERTY(w, '__zedForm', { __proto__: null, value: formData, writable: true, configurable: true, enumerable: false });
-      if (extra && extra.post) OBJECT_DEFINE_PROPERTY(w, '__zedPost', { __proto__: null, value: extra.post, writable: true, configurable: true, enumerable: false });
-      try { w.location.assign(u); } catch (e) {
-        // Refused: the target's next navigation is not this one.
-        try { if (source) delete w.__zedSource; if (formData) delete w.__zedForm; delete w.__zedPost; } catch (e2) { /* a window that cannot be reached holds neither */ }
-        return false;
-      }
+      // The element that started it (for the navigate event) and a POST's entries and body go with the navigation of the window
+      // that is navigated, through the native: a property of that window could be read, or made, by its page.
+      post = extra && OBJECT_HAS_OWN(extra, 'post') ? extra.post : null;
+      carried = source || formData || post ? { __proto__: null, sourceElement: source || undefined, formData: formData, post: post } : null;
+      // Entries and a body that cannot be handed over are not sent as a GET in their place.
+      if (carried && !native.giveNavigation(w, carried) && (formData || post)) return false;
+      // Whatever the navigation does with it, the window's next one is not this one.
+      try { w.location.assign(u); } catch (e) { return false; } finally { if (carried) native.giveNavigation(w, null); }
       return true;
     }
     (function () {
@@ -1903,6 +1913,7 @@
     var SUBMIT_GET_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.getAttribute), SUBMIT_HAS_ATTRIBUTE = SUBMIT_UNCURRY(Element.prototype.hasAttribute);
     var SUBMIT_IS_CONNECTED = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get);
     var SUBMIT_LOWER = SUBMIT_UNCURRY(String.prototype.toLowerCase), SUBMIT_STRING = String;
+    var SUBMIT_REPLACE = SUBMIT_UNCURRY(String.prototype.replace);
     var SUBMIT_SET_TIMEOUT = SET_TIMEOUT;
     var shared = native.shared;
     // The entries of a form submitted with a submitter (an array of [name, string or File]); null when the form's entry list is
@@ -1921,14 +1932,17 @@
       function attr(name, own) {
         return submitter && SUBMIT_HAS_ATTRIBUTE(submitter, name) ? SUBMIT_GET_ATTRIBUTE(submitter, name) : SUBMIT_GET_ATTRIBUTE(form, own);
       }
-      // The body a POST carries, in the enctype asked.
+      // The body a POST carries, in the enctype asked; its text is in the encoding the form is submitted in.
       function postBody() {
         var enctype = SUBMIT_LOWER(SUBMIT_STRING(attr('formenctype', 'enctype') || '')), text, i, e;
-        if (enctype === 'multipart/form-data') return shared.multipartBody(list);
+        function encode(s) { return native.formBytes(form, s); }
+        // text/plain's names, values and file names have CR LF line ends.
+        function lines(s) { return SUBMIT_REPLACE(s, /\r\n|\r|\n/g, '\r\n'); }
+        if (enctype === 'multipart/form-data') return shared.multipartBody(list, encode);
         if (enctype === 'text/plain') {
           text = '';
-          for (i = 0; i < list.length; i++) { e = list[i]; text += e[0] + '=' + (typeof e[1] === 'string' ? e[1] : e[1].name) + '\r\n'; }
-          return { body: text, type: 'text/plain' };
+          for (i = 0; i < list.length; i++) { e = list[i]; text += lines(e[0]) + '=' + lines(typeof e[1] === 'string' ? e[1] : e[1].name) + '\r\n'; }
+          return { body: encode(text), type: 'text/plain' };
         }
         return { body: entriesQuery(form, list), type: 'application/x-www-form-urlencoded' };
       }

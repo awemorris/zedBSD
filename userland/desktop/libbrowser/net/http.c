@@ -646,6 +646,7 @@ http_origin_line(
 	struct net_url from;
 	const char *text;
 	int web;
+	int differs;
 	int secure;
 	int same;
 	int error;
@@ -662,7 +663,12 @@ http_origin_line(
 	error = net_url_parse(text, strlen(text), NULL, &from);
 	if (error != 0)
 		return error;
-	secure = strcmp(from.scheme, "https") == 0 && strcmp(url->scheme, "https") != 0;
+	secure = 0;
+	differs = strcmp(from.scheme, "https");
+	if (differs == 0) {
+		differs = strcmp(url->scheme, "https");
+		secure = differs != 0;
+	}
 	same = net_url_same_origin(&from, url);
 	switch (send->referrer_policy) {
 	case NET_REFERRER_NO_REFERRER:
@@ -888,7 +894,9 @@ net_http_request_text_send(
 
 	/* A document's POST says where it was started from; a GET or HEAD says nothing of it. */
 	if (error == 0 && send != NULL && send->origin != NULL) {
-		reads = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
+		reads = strcmp(method, "GET") == 0;
+		if (!reads)
+			reads = strcmp(method, "HEAD") == 0;
 		if (!reads)
 			error = http_origin_line(send, url, request);
 	}

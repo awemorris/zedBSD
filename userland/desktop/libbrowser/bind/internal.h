@@ -548,6 +548,8 @@ struct bind_window {
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
 	struct vm_cell *submit_form;
+	/* What a link or a form of another window sends with the one navigation it makes this window do (NULL: none; traced). */
+	struct vm_cell *navigation_handoff;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
 	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */

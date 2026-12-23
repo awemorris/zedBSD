@@ -4223,6 +4223,8 @@ window_trace(
 		vm_heap_mark(heap, window->follow_hyperlink);
 	if (window->submit_form != NULL)
 		vm_heap_mark(heap, window->submit_form);
+	if (window->navigation_handoff != NULL)
+		vm_heap_mark(heap, window->navigation_handoff);
 	if (window->violation_hook != NULL)
 		vm_heap_mark(heap, window->violation_hook);
 	if (window->storage_hook != NULL)
