@@ -2974,6 +2974,7 @@ loader_receive(
 	unsigned char chunk[LOADER_CHUNK];
 	size_t received;
 	int unanswered;
+	int safe;
 	int headed;
 	int error;
 
@@ -2993,10 +2994,11 @@ loader_receive(
 
 	/*
 	 * A kept connection closed before anything of the response came is replaced once.  One that was reset is too, for a
-	 * request without a body: the server may have done what one with a body asked, and that one is not sent twice.
+	 * GET or a HEAD: the server may have done what another method asked, and that one is not sent twice.
 	 */
+	safe = request->method == NULL || strcmp(request->method, "GET") == 0 || strcmp(request->method, "HEAD") == 0;
 	unanswered = request->reused && request->raw.length == 0 && request->interim_bytes == 0;
-	if (unanswered && ((error == 0 && received == 0) || (error == ECONNRESET && !request->has_body))) {
+	if (unanswered && ((error == 0 && received == 0) || (error == ECONNRESET && safe))) {
 		error = loader_retry(request);
 		return error;
 	}

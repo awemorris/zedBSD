@@ -1347,6 +1347,10 @@ loader_link_outcome(
 			limit = 1;
 		if (!request->once && loader_link_idempotent(request))
 			limit = LOADER_H2_LOST_RETRIES;
+
+		/* A link that was silent took a whole time out: another try is made once, not to wait for a third. */
+		if (error == ETIMEDOUT && limit > 1)
+			limit = 1;
 		if (link->preface_failed || (!request->final_seen && request->retried < limit)) {
 			if (!link->preface_failed)
 				request->retried++;
