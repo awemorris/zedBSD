@@ -549,10 +549,11 @@ layout_node_line_rects(
 }
 
 /*
- * Lists the one empty rectangle of an inline box that has nothing on its lines: where the last piece before it in
- * tree order ends, else (nothing before it, or a forced break between) where the first piece after it starts, as tall
- * as its own font, as the line holds its strut; with no line at all, at the content's top where an empty first line
- * would start (bounds_empty_line_x), with no height.
+ * Lists the one empty rectangle of an inline box that has nothing on its lines, on the lines of its paragraph (those
+ * the forced breaks before and after it end): where the last piece before it in tree order ends, else where the first
+ * piece after it starts, else where the paragraph's line (one that holds only its forced break) starts, as tall as its
+ * own font, as the line holds its strut.  With no line after the forced break before it, or no line at all, it is
+ * below the lines where an empty line would start (bounds_empty_line_x), with no height.
  */
 static void
 bounds_empty_place(
@@ -579,6 +580,8 @@ bounds_empty_place(
 	layout_unit top;
 	layout_unit edge;
 	layout_unit start;
+	size_t first;
+	size_t last;
 	size_t index;
 	size_t item;
 	int end;
@@ -614,25 +617,64 @@ bounds_empty_place(
 		}
 	}
 
-	/* It goes with the content before it, unless a forced break comes between them. */
+	/*
+	 * Its paragraph's lines: from the one after the last line a forced break before it ends (line_count: none), to the
+	 * first line a forced break after it ends (line_count: to the last line).  Pieces on other lines do not count,
+	 * but for one before it in a vertical block with no line after its forced break.
+	 */
+	first = 0;
+	last = holder->line_count;
+	for (index = 0; index < holder->line_count; index++) {
+		line = &holder->lines[index];
+		if (line->break_box == NULL)
+			continue;
+		if (bounds_before(line->break_box, box, holder))
+			first = index + 1U;
+		else if (last == holder->line_count)
+			last = index;
+	}
+	if (at != NULL && (size_t)(at_line - holder->lines) < first && (first < holder->line_count || !holder->vertical_inline))
+		at = NULL;
+	if (after != NULL && ((size_t)(after_line - holder->lines) < first || (last < holder->line_count && (size_t)(after_line - holder->lines) > last))) {
+		after = NULL;
+		after_line = NULL;
+	}
+
+	/* It goes with the content before it, else with that after it. */
 	end = 1;
-	if (after != NULL && (at == NULL || (at_line != after_line && at_line->break_box != NULL &&
-	    at_line->break_box->kind == LAYOUT_LINE_BREAK && bounds_before(at_line->break_box, box, holder)))) {
+	if (at == NULL && after != NULL) {
 		at = after;
 		at_line = after_line;
 		end = 0;
 	}
 
-	/* With no horizontal line at all: where an empty first line would start, at the content's top. */
+	/* On a line of its paragraph with no piece: where the line's content starts, as tall as its own font. */
 	memset(&rect, 0, sizeof(rect));
-	if (at == NULL && holder->line_count == 0 && holder->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+	if (at == NULL && first < holder->line_count) {
+		line = &holder->lines[first];
+		if (holder->vertical_inline) {
+			rect.x = left + line->y;
+			rect.y = top + line->left;
+			rect.width = line->height;
+			bounds_list(rects, max, count, &rect);
+			return;
+		}
+		rect.x = left + line->left;
+		bounds_put(memo->tree, holder, line, box, &rect, rects, max, count);
+		return;
+	}
+
+	/* With no horizontal line from the forced break before it on: where an empty line would start, below the lines. */
+	if (at == NULL && holder->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 		rect.x = left + bounds_empty_line_x(holder);
 		rect.y = top;
+		if (holder->line_count != 0)
+			rect.y += holder->lines[holder->line_count - 1U].y + holder->lines[holder->line_count - 1U].height;
 		bounds_list(rects, max, count, &rect);
 		return;
 	}
 
-	/* On lines that hold no piece, or with no line in a vertical block: the content's top left, past the left floats beside that top. */
+	/* With no line in a vertical block: the content's top left, past the left floats beside that top. */
 	if (at == NULL) {
 		rect.x = left;
 		rect.y = top;
@@ -667,9 +709,10 @@ bounds_empty_place(
 }
 
 /*
- * Finds where an empty first line of a block would start, from its content's left: in the room the floats leave the
- * line (all the width when the layout found none), less the first line's indent at its start edge, placed by the
- * block's text-align, whose start and end are the right and the left in a right-to-left block.
+ * Finds where an empty line after a block's lines would start, from its content's left: in the room the floats leave
+ * the line (all the width when the layout found none), less the first line's indent at its start edge when the block
+ * has no line, placed by the block's text-align, whose start and end are the right and the left in a right-to-left
+ * block.
  */
 static layout_unit
 bounds_empty_line_x(
@@ -689,7 +732,9 @@ bounds_empty_line_x(
 		left = block->empty_line_left;
 		room = block->empty_line_room;
 	}
-	indent = layout_text_indent(block, 1);
+	indent = 0;
+	if (block->line_count == 0)
+		indent = layout_text_indent(block, 1);
 	if (!rtl)
 		left += indent;
 	room -= indent;
