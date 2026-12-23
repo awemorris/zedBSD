@@ -219,7 +219,7 @@ page_activate_control(
 		return 0;
 
 	/* A checkbox or a radio button changes (by implicit submission, Enter on one submits its form below). */
-	field = kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD;
+	field = form_blocks_submission(element);
 	if ((kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) && !implicit) {
 		*handled = 1;
 		error = form_toggle(page, element);
@@ -240,7 +240,7 @@ page_activate_control(
 	submitter = NULL;
 	if (kind == DOM_CONTROL_SUBMIT)
 		submitter = element;
-	if (implicit && (field || kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))
+	if (implicit && (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD || kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))
 		submitter = element;
 	if (submitter == NULL)
 		return 0;
@@ -255,7 +255,8 @@ page_activate_control(
 	 * A field submits through its form's default button: that button's click
 	 * is fired, and a form with no such button submits without one unless
 	 * it has more than one field that blocks implicit submission.  A
-	 * disabled default button submits nothing.  A checkbox or a radio button
+	 * disabled default button submits nothing.  A checkbox, a radio button
+	 * or an input drawn as a field here only (a range, a date or a time)
 	 * submits through the first submit button that is not disabled, and
 	 * not without one.
 	 */
