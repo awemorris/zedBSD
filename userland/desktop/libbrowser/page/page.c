@@ -1609,8 +1609,8 @@ page_layout_run(
 	 * The transitions and animations that run are brought to the page's time first, as a frame's tick does (the styles of their
 	 * elements are computed again): a layout made before the tick shows them as they are now, not as they were at the last one.
 	 */
-	if (page->motions != NULL && page->now != page->motions_now && css_motions_running(page->motions)) {
-		page->motions_now = page->now;
+	if (page->motions != NULL && page->motion_time != page->motions_now && css_motions_running(page->motions)) {
+		page->motions_now = page->motion_time;
 		(void)css_motions_mark(page->motions, NULL, NULL);
 	}
 
@@ -4185,7 +4185,10 @@ page_animations_sync(
 	page->animations_syncing = 0;
 }
 
-/* The time the transitions run by: the page's clock, in seconds. */
+/*
+ * The time the transitions run by, in seconds: the time of the last frame's update of the animations, which stands still between
+ * frames (a task reads every animated value, and lays the page out, at the time the last frame showed).
+ */
 static double
 page_motion_clock(
 	void *context)
@@ -4193,7 +4196,7 @@ page_motion_clock(
 	const struct page *page;
 
 	page = context;
-	return page->now / 1000.0;
+	return page->motion_time / 1000.0;
 }
 
 /*
@@ -4211,6 +4214,7 @@ page_animation_tick(
 
 	page = context;
 	*rest = 0;
+	page->motion_time = page->now;
 	running = page_view_transition_tick(page);
 	if (page->motions == NULL)
 		return running;
@@ -4219,6 +4223,24 @@ page_animation_tick(
 	if (running == 0)
 		*rest = css_motions_turn_rest(page->motions, page_turn_seen, page);
 	return running;
+}
+
+/*
+ * Brings the transitions and animations that run to the page's time between frames (their elements' styles are computed again): an
+ * animation event a timer sends reads them as at its time, as one a frame sends reads them as at the frame's.
+ */
+void
+page_animation_catch_up(
+	void *context)
+{
+	struct page *page;
+
+	page = context;
+	if (page->now <= page->motion_time)
+		return;
+	page->motion_time = page->now;
+	if (page->motions != NULL && css_motions_running(page->motions))
+		(void)css_motions_mark(page->motions, NULL, NULL);
 }
 
 /*
@@ -4332,6 +4354,9 @@ page_script_animation(
 		css_sheet_destroy(sheet);
 		return error == ENOMEM ? error : 0;
 	}
+	/* A running one's current time is the script's, at the page's time: the animations are brought to that time first. */
+	if (state == 1)
+		page_animation_catch_up(page);
 	error = css_motions_scripted_set(page->motions, element, id, sheet, timing, easing, current, state == 1);
 	if (error != 0)
 		return error;
