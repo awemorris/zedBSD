@@ -20,6 +20,7 @@
  */
 
 #include "bind/internal.h"
+#include "bind/webauthn-core.h"
 #include "js/js.h"
 #include "net/net.h"
 
@@ -616,6 +617,138 @@ bind_csp_list_matches(
 	}
 
 	/* Failed: no expression covered the URL, or the list was empty. */
+	return 0;
+}
+
+/*
+ * Appends to a text the rules that a window's enforced policies give for a redirect of an action of a kind.
+ *
+ * A line "S <URL>" says what 'self' stands for in the "E <source list>" lines after it.  A policy that only reports
+ * stops nothing and gives no line.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_hop_rules(
+	const struct bind_window *window,
+	enum bind_csp_kind kind,
+	struct wb_buffer *out)
+{
+	const struct bind_csp_policy *policy;
+	const struct csp_entry *entry;
+	const char *list;
+	const char *self;
+	size_t length;
+	size_t index;
+	size_t position_in_list;
+	int position;
+	int picked;
+	int error;
+	char byte;
+
+	/* Writes the lines of each enforced policy that governs the kind of action. */
+	for (index = 0; index < window->csp_count; index++) {
+		policy = window->csp[index];
+		if (policy->report_only)
+			continue;
+		picked = csp_pick(policy, &csp_kinds[kind], &position);
+		if (!picked)
+			continue;
+		entry = &policy->entries[csp_kinds[kind].chain[position]];
+		list = csp_list(entry, &length);
+
+		/* The URL that 'self' stands for, then the start of the list's line. */
+		self = policy->self;
+		if (self == NULL)
+			self = "about:blank";
+		error = wb_buffer_printf(out, "S %s\nE ", self);
+		if (error != 0)
+			return error;
+
+		/* The list stays on one line: a line break or tab of a meta element's content becomes a space. */
+		for (position_in_list = 0; position_in_list < length; position_in_list++) {
+			byte = list[position_in_list];
+			if (csp_is_space((unsigned char)byte))
+				byte = ' ';
+			error = wb_buffer_append(out, &byte, 1U);
+			if (error != 0)
+				return error;
+		}
+		error = wb_buffer_append_string(out, "\n");
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the policies' rules are in the text. */
+	return 0;
+}
+
+/*
+ * Tells whether rules refuse the next URL of a redirect.
+ *
+ * "H" refuses a page sent in the clear (of another machine) to a request made under https; "E" refuses a URL its
+ * source list does not cover, with the 'self' of the "S" line before it.  Other lines are not read.  A 'self' that
+ * cannot be read refuses the URL.  Reads only its arguments.
+ */
+int
+bind_csp_hop_refused(
+	const char *rules,
+	const struct net_url *next)
+{
+	struct net_url self;
+	const char *line;
+	const char *stop;
+	const char *self_text;
+	size_t self_length;
+	size_t length;
+	int guarded;
+	int matched;
+	int plain;
+	int error;
+
+	/* Goes through the rules line by line. */
+	self_text = NULL;
+	self_length = 0;
+	for (line = rules; *line != '\0'; line = stop + 1) {
+		stop = strchr(line, '\n');
+		if (stop == NULL)
+			stop = line + strlen(line);
+		length = (size_t)(stop - line);
+
+		/* A page in the clear that is not of the machine itself is not reached from https. */
+		if (length == 1U && line[0] == 'H') {
+			plain = strcmp(next->scheme, "http");
+			if (plain == 0) {
+				guarded = webauthn_secure_context(next->scheme, next->host != NULL ? next->host : "");
+				if (!guarded)
+					return 1;
+			}
+		} else if (length >= 2U && line[0] == 'S' && line[1] == ' ') {
+			/* The 'self' of the lists that follow. */
+			self_text = line + 2;
+			self_length = length - 2U;
+		} else if (length >= 2U && line[0] == 'E' && line[1] == ' ') {
+			/* A list whose 'self' cannot be read refuses the URL. */
+			if (self_text == NULL)
+				return 1;
+			memset(&self, 0, sizeof(self));
+			error = net_url_parse(self_text, self_length, NULL, &self);
+			if (error != 0) {
+				net_url_release(&self);
+				return 1;
+			}
+
+			/* The list covers the URL, or the hop is refused. */
+			matched = bind_csp_list_matches(line + 2, length - 2U, next, &self, 1);
+			net_url_release(&self);
+			if (!matched)
+				return 1;
+		}
+
+		/* The last line has no line break after it. */
+		if (*stop == '\0')
+			break;
+	}
+
+	/* Succeeded: no rule refused the URL. */
 	return 0;
 }
 

@@ -1176,6 +1176,10 @@ int bind_csp_meta(struct bind_window *window, struct dom_element *meta);
 int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
+/* The rules a window's enforced policies give for a redirect of an action of a kind (a text for bind_csp_hop_refused; nothing is added when none governs it). */
+int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
+/* Whether rules refuse a redirect's next URL; reads only its arguments, so it may run on the network thread. */
+int bind_csp_hop_refused(const char *rules, const struct net_url *next);
 void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);
