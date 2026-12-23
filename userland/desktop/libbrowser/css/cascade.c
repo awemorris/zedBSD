@@ -1039,6 +1039,7 @@ static int cascade_candidate_matches(struct css_engine *engine, struct dom_eleme
 static int cascade_style_same_but_custom(const struct css_style *kept, const struct css_style *style);
 static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
+static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root);
@@ -2758,7 +2759,7 @@ css_engine_commit(
 		/* An inherited size shows what the parent shows (the cascade's goes to what the parent goes to, which a transition compares). */
 		if (record->font_inherited > 0.0f)
 			style->font_size = record->font_inherited;
-		error = css_motions_apply(engine->motions, engine->intern, element, before, style, ticked);
+		error = css_motions_apply(engine->motions, engine->intern, element, CSS_PSEUDO_ELEMENT_NONE, before, style, ticked);
 		if (error != 0)
 			return error;
 
@@ -3766,6 +3767,20 @@ cascade_pseudo_boxes(
 }
 
 /*
+ * Tells whether the page's motions run the transitions and animations of a pseudo-element: a ::before, an ::after or a ::backdrop,
+ * whose box the layout makes, while animations are not suppressed (a view transition's run by its own clock).
+ */
+static int
+cascade_pseudo_moves(
+	const struct css_engine *engine,
+	int pseudo)
+{
+	if (engine->motions == NULL || cascade_animation_suppressed || engine->work.vt_names)
+		return 0;
+	return pseudo == CSS_PSEUDO_ELEMENT_BEFORE || pseudo == CSS_PSEUDO_ELEMENT_AFTER || pseudo == CSS_PSEUDO_ELEMENT_BACKDROP;
+}
+
+/*
  * Tells whether an element is drawn in the picture of an inline svg, which
  * has no box of its own: one under an SVG element (the picture is drawn of
  * the styles of all inside it, whatever they are), but a foreignObject and what is
@@ -4072,8 +4087,34 @@ css_engine_compute_pseudo(
 	if (error != 0)
 		return error;
 
+	/*
+	 * A ::before's, an ::after's or a ::backdrop's running transitions show their values now in place of the cascade's.  One that
+	 * makes no box (no content, or not in the top layer) has none: it has no style to change from when it makes one again.
+	 */
+	if (cascade_pseudo_moves(engine, pseudo)) {
+		if (pseudo == CSS_PSEUDO_ELEMENT_BACKDROP ? element->popover_open == 0 && element_style->overlay == 0 :
+		    style->content_kind == CSS_CONTENT_NONE) {
+			css_motions_forget_pseudo(engine->motions, element, pseudo);
+		} else {
+			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0);
+			if (error != 0)
+				return error;
+		}
+	}
+
 	/* Succeeded: the pseudo-element's style is computed. */
 	return 0;
+}
+
+/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end. */
+void
+css_engine_forget_pseudo(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	int pseudo)
+{
+	if (engine->motions != NULL)
+		css_motions_forget_pseudo(engine->motions, element, pseudo);
 }
 
 /*
@@ -18036,6 +18077,7 @@ static int
 cascade_animation_clocked(
 	struct css_engine *engine,
 	struct dom_element *element,
+	int pseudo,
 	struct css_style *style,
 	const struct css_style *parent,
 	const struct css_keyframes_rule *rule,
@@ -18058,7 +18100,7 @@ cascade_animation_clocked(
 	work = malloc(3U * sizeof(*work));
 	if (work == NULL)
 		return 0;
-	*got = css_motions_animation_progress(engine->motions, element, index, animation, progress);
+	*got = css_motions_animation_progress(engine->motions, element, pseudo, index, animation, progress);
 
 	/* Whether the opacity moves is read from the style before the keyframes change it. */
 	(void)cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, -1, 0, 0.0f, &moves);
@@ -18073,7 +18115,7 @@ cascade_animation_clocked(
 		css_motion_mask_add(&mask, CSS_MOTION_OPACITY_CHANNEL);
 	if (*got)
 		cascade_animation_given_mask(engine, style, rule, &mask);
-	css_motions_animation_apply(engine->motions, element, index, &mask, (moves & 1) != 0 ? 1 : moves);
+	css_motions_animation_apply(engine->motions, element, pseudo, index, &mask, (moves & 1) != 0 ? 1 : moves);
 	free(work);
 	return 1;
 }
@@ -19585,6 +19627,7 @@ static int
 cascade_animation_one(
 	struct css_engine *engine,
 	struct dom_element *element,
+	int pseudo,
 	struct css_style *style,
 	const struct css_style *parent,
 	const struct css_animation *animation,
@@ -19635,7 +19678,7 @@ cascade_animation_one(
 		return 0;
 	got = 0;
 	progress = 0.0f;
-	clocked = clocks && cascade_animation_clocked(engine, element, style, parent, rule, animation, index_of, scratch, &progress, &got);
+	clocked = clocks && cascade_animation_clocked(engine, element, pseudo, style, parent, rule, animation, index_of, scratch, &progress, &got);
 	if (!clocked && engine->work.vt_names && engine->work.vt_elapsed >= 0.0f) {
 		/* A view transition's pseudo-element runs by the transition's clock (the group's UA transform is not yet known, so it is left). */
 		got = cascade_animation_timed(animation, engine->work.vt_elapsed, &progress);
@@ -20325,14 +20368,14 @@ cascade_animation(
 	for (index = count; index < total; index++)
 		given[index] = rules[index];
 
-	/* The clocks the element has for the names. */
-	clocks = pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && engine->motions != NULL;
+	/* The clocks the element (or its ::before, ::after or ::backdrop) has for the names. */
+	clocks = (pseudo == CSS_PSEUDO_ELEMENT_NONE || cascade_pseudo_moves(engine, pseudo)) && element != NULL && engine->motions != NULL;
 	if (clocks && engine->work.ahead) {
 		/* The page's clocks are the motions' to read and write: a lane gives the style up and goes on without them. */
 		cascade_stop(engine, CSS_STOP_CLOCK);
 		clocks = 0;
 	}
-	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, names, count) != 0)
+	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, pseudo, names, count) != 0)
 		clocks = 0;
 
 	/* The animations mix the widths of the borders and the outline as the cascade gave them. */
@@ -20346,7 +20389,7 @@ cascade_animation(
 		/* A script's animation has no effect without its clock. */
 		if (index >= count && !clocks)
 			continue;
-		got[index] = cascade_animation_one(engine, element, style, parent, &animations[index], clock_of[index], rules[index], clocks, &progress[index]);
+		got[index] = cascade_animation_one(engine, element, pseudo, style, parent, &animations[index], clock_of[index], rules[index], clocks, &progress[index]);
 	}
 
 	/* The custom properties they show, which the cascade is computed again with (not in the pass of a link's visited color, which keeps the ordinary ones). */
