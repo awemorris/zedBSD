@@ -2919,6 +2919,8 @@ to
 .BR xmm15 ;
 the floating arguments of the variable part of a call are also in the integer
 register of their slot.
+The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
+read; they give a warning.
 .PP
 .B regparm(n)
 names the calling convention of a function type on an i386 target: the first
@@ -2948,8 +2950,9 @@ goes, a declaration that names none has the one an earlier declaration of the fu
 and two function types of different numbers are not compatible.
 Naming two different numbers for one function type is an error.
 On the other targets the attribute gives a warning and is skipped, whatever its number.
-The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
-read; they give a warning.
+Written in the standard syntax (\fB[[gnu::regparm(n)]]\fP) it is read where the next paragraph
+reads such an attribute, but after the parameter list of a function type it is ignored with a warning.
+.PP
 Any other attribute written as \fB[[gnu::name]]\fP or \fB[[__gnu__::name]]\fP means what
 \fB__attribute__((name))\fP means at the start of a declaration, after the
 identifier of a declarator, at the start of a member or parameter declaration,

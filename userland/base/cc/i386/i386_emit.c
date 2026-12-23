@@ -20,11 +20,13 @@
  *	...		the slots (IR slots, floating-point slots, spill slots)
  *	esp + 0 ...	the arguments of the calls this function makes
  *
- * The caller leaves esp + 4 a multiple of 16 at the entry, so ebp is 8 more
- * than a multiple of 16 and the frame below it is a size that is 8 more than
- * a multiple of 16 for the calls to find esp a multiple of 16.  esi and edi
- * are the spill scratch registers and are callee-saved, so a function that
- * has a spill slot saves both of them.
+ * A caller keeps esp only a multiple of 4 at a call (the clang of the tree and
+ * the program start-up do no better), so the frame relies on nothing more and
+ * a slot that wants a stronger alignment is rounded up where it is used.  The
+ * frame is sized 8 more than a multiple of 16 so that a function entered with
+ * esp + 4 a multiple of 16 calls with esp a multiple of 16; that is only an
+ * extra.  esi and edi are the spill scratch registers and are callee-saved, so
+ * a function that has a spill slot saves both of them.
  *
  * Every instruction is one line of text: a tab, the mnemonic, a tab and the
  * operands separated by ", ", the source first and the destination last.  MIR
@@ -184,8 +186,9 @@ i386_spill_code(
  * ebp is the frame pointer of every function.  Below the saved ebp come the
  * saves of the preserved registers the function uses, then the slots, then the
  * arguments of the calls at esp.  The whole is 8 more than a multiple of 16,
- * so that esp is a multiple of 16 where the function calls; a function with no
- * call, no stack allocation and nothing in its frame needs no frame at all.
+ * which keeps esp a multiple of 16 where the function calls when it was entered
+ * that way and costs nothing when it was not; a function with no call, no stack
+ * allocation and nothing in its frame needs no frame at all.
  */
 void
 i386_finish_frame(
@@ -207,7 +210,7 @@ i386_finish_frame(
 	slots_depth = i386_layout_slots(func, save_bytes);
 	outgoing = i386_outgoing_area(func);
 
-	/* A call and a stack allocation both need esp to be a multiple of 16 where they happen. */
+	/* A call and a stack allocation keep esp a multiple of 16 where they happen, when it was entered that way. */
 	keep_alignment = 0;
 	if (i386_function_has_opcode(func, I386_CALL))
 		keep_alignment = 1;
@@ -502,8 +505,8 @@ i386_function_has_opcode(
  * Assigns slot offsets from ebp below the callee-saved saves and returns how far the lowest slot byte is below ebp.
  *
  * The slots are placed as cg_frame_assign orders them, from the lowest address up, and the whole area is lowered
- * until its start keeps the largest alignment.  ebp is a multiple of 8 and 8 more than a multiple of 16, so an
- * alignment of 16 has to lower the area to a depth that is 8 more than a multiple of 16.
+ * until its start is a multiple of 4.  ebp is only a multiple of 4, so a slot that needs more has been made larger by
+ * the selection, which rounds its address up where it is used.
  */
 static uint64_t
 i386_layout_slots(
@@ -513,24 +516,18 @@ i386_layout_slots(
 	struct cg_slot *slot;
 	uint64_t area_end;
 	uint64_t depth;
-	uint64_t phase;
 	uint32_t slot_number;
 	unsigned max_align;
 
 	/* Places the slots upward from the lowest address of the area. */
 	area_end = cg_frame_assign(func, 0, &max_align);
 
-	/* ebp is a multiple of 8 at best (and 8 more than a multiple of 16), so a larger alignment cannot be kept. */
-	if (max_align > I386_STACK_ALIGN)
-		zc_internal_error(__FILE__, __LINE__, "frame slot aligned to more than 16 bytes");
+	/* A larger alignment than the frame keeps must have been taken care of by the selection. */
+	if (max_align > I386_SAVE_SIZE)
+		zc_internal_error(__FILE__, __LINE__, "frame slot aligned to more than 4 bytes was not rounded by the selection");
 
-	/* A slot aligned to 16 needs the area to start 8 below a multiple of 16, since ebp is 8 above one. */
-	phase = 0;
-	if (max_align == I386_STACK_ALIGN)
-		phase = I386_FRAME_BIAS;
-
-	/* The area ends where the saves begin, so its start is that far below ebp, rounded so that every offset keeps its alignment. */
-	depth = cg_align_up(save_bytes + area_end + phase, max_align) - phase;
+	/* The area ends where the saves begin, so its start is that far below ebp, rounded to a word. */
+	depth = cg_align_up(save_bytes + area_end, I386_SAVE_SIZE);
 
 	/* Turns each offset from the start of the area into an offset from ebp. */
 	for (slot_number = 0;
@@ -589,8 +586,9 @@ i386_outgoing_area(
  * Returns the size to subtract from esp for a frame that needs the bytes.
  *
  * With alignment to keep, the size is the least one at or above the need that is 8 more than a multiple of 16
- * (with ebp, the return address and the pushed ebp above it, esp is then a multiple of 16).  Without, a frame of
- * nothing is nothing, and any other need is rounded the same way so that a slot aligned to 16 stays aligned.
+ * (with ebp, the return address and the pushed ebp above it, esp is then a multiple of 16 when the function was
+ * entered with esp + 4 a multiple of 16).  Without, a frame of nothing is nothing, and any other need is rounded
+ * the same way.  Nothing depends on the rounding for correctness.
  */
 static uint64_t
 i386_frame_size(
