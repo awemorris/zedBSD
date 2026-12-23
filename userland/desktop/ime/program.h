@@ -68,9 +68,9 @@ struct program_popup {
 	unsigned ready;
 	unsigned shown;
 	/*
-	 * The watch of the desktop's appearance and accent (ws177-p004), which
-	 * the chosen candidate's ground and ink follow; NULL on a compositor
-	 * without it (the accent stays blue).
+	 * The watch of the desktop's appearance and accent, which the
+	 * window's colours follow; NULL on a compositor without it (the
+	 * window stays light and the accent blue).
 	 */
 	struct kl_appearance *appearance;
 };

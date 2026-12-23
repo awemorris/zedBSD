@@ -15,12 +15,19 @@
 #ifndef KWL_TITLEBAR_POLICY_H
 #define KWL_TITLEBAR_POLICY_H
 
+#include "../artwork/theme-colors.h"
+
 /*
  * The colour of a control's ground (the box of a breadcrumb, a field, a
- * lit button, a segmented group's pill) at the given opacity.  The dark
- * appearance maps white to its dark colour when the glass draws it, but not
- * for a window docked in the system bar, which draws with its colours kept
- * (the bar is dark already): there the ground is built dark, black.
+ * lit button, a segmented group's pill) at the given opacity.  It is white in
+ * the light appearance.  In the dark one it is the system bar's own black,
+ * without the scene that shows through the bar and the window: a little
+ * darker than the titlebar under it, never a plain black.
+ *
+ * The glass's drawing turns the lightness of a colour over in the dark
+ * appearance, so the ground is the colour it turns into that black.  It does
+ * not for a window docked in the system bar, which draws with its colours
+ * kept (the bar is dark already): there the ground is the black itself.
  */
 static inline void
 kwl_titlebar_ground(
@@ -29,16 +36,26 @@ kwl_titlebar_ground(
 	float alpha,
 	float *ground)
 {
-	float value;
+	float turned;
 
-	/* White, which the glass maps in the dark appearance; black where nothing maps it. */
-	value = 1.0f;
-	if (dark != 0 && keep_colours != 0U)
-		value = 0.0f;
-	ground[0] = value;
-	ground[1] = value;
-	ground[2] = value;
+	/* White, in the light appearance. */
 	ground[3] = alpha;
+	if (dark == 0) {
+		ground[0] = 1.0f;
+		ground[1] = 1.0f;
+		ground[2] = 1.0f;
+		return;
+	}
+
+	/* What turning over takes away again: one less the greatest and the least channel (the blue and the red). */
+	turned = 0.0f;
+	if (keep_colours == 0U)
+		turned = 1.0f - (KA_BAR_RED + KA_BAR_BLUE);
+
+	/* The bar's black, or the colour that is turned into it. */
+	ground[0] = KA_BAR_RED + turned;
+	ground[1] = KA_BAR_GREEN + turned;
+	ground[2] = KA_BAR_BLUE + turned;
 }
 
 /* What to do with a keyboard request that waits for its window's next frame. */

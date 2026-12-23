@@ -159,6 +159,13 @@ glass bar across its width. The rule is in one place (`glass_ground_dark` in
 application's own dark grounds (`kl_theme`) lie in the bar's range, and what it
 draws over the glass is a faint white, never a black.
 
+A field and a lit button in a title bar (`kwl_titlebar_ground`) are the bar's
+black without the scene behind it, so they lie a little deeper than the title
+bar and are not a plain black. A lit button's label is there in the accent made for
+text, as on every dark ground. The input method's candidates follow the
+appearance too. System Monitor is dark in both appearances; in the dark one its
+grounds are the theme's.
+
 These do not follow the rule:
 
 - glass of another colour, which has its lightness turned over as every other
