@@ -169,6 +169,13 @@ struct process {
 	unsigned stop_target_count;
 	unsigned stop_ack_count;
 	int stop_signo;
+
+	/*
+	 * Counts the SIGCONTs sent to the process, under the process lock.  A
+	 * thread that took a stop signal compares it before it begins the stop,
+	 * to learn whether a SIGCONT came after.
+	 */
+	volatile unsigned continue_sequence;
 	volatile uint64_t cpu_ticks;
 	volatile uint64_t child_cpu_ticks;
 	volatile uint64_t user_ticks;
@@ -509,6 +516,16 @@ process_wait_abort(
 void
 process_stop_current(
 	int signo);
+
+void
+process_stop_for_signal(
+	int signo,
+	unsigned continue_sequence,
+	int for_tracer);
+
+unsigned
+process_continue_sequence(
+	const struct process *process);
 
 int
 process_stop_requested(
