@@ -358,6 +358,8 @@ struct bind_window {
 	struct bind_host host;
 	/* This child-only C cache owns engine storage without registering VM roots. */
 	struct bind_style_context *style_context;
+	/* The child's engine for the selectors of its scripts: no sheets and no viewport, as a page's own (NULL until the first). */
+	struct css_engine *query_css;
 	/* The sheets made for the custom properties a script registered (struct css_sheet *, owned), in the order they were registered. */
 	struct wb_vector registered_sheets;
 	/* The answers the style engine gave for declarations of inline style (style.c owns it), or NULL until the first. */
@@ -1248,6 +1250,7 @@ int bind_window_legacy_install(struct bind_window *window);
 /* Tells whether a media query list written as text holds at the window's viewport, resolution, screen and color scheme (prelude.c). */
 int bind_window_media_matches(struct bind_window *window, const struct vm_string *text, int *matches);
 int bind_style_context_engine(struct bind_window *window, struct css_engine **engine);
+int bind_style_context_query_engine(struct bind_window *window, struct css_engine **engine);
 int bind_style_context_compute(struct bind_window *window, struct dom_element *element, struct css_style *style);
 void bind_style_context_release(struct bind_window *window);
 void bind_style_memo_release(struct bind_window *window);

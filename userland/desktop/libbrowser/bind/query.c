@@ -672,10 +672,10 @@ query_engine(
 {
 	int error;
 
-	/* Initial children use their own cascade when no page host was installed. */
+	/* Initial children use their own selector engine when no page host was installed. */
 	*engine = NULL;
 	if (window->host.selector_engine == NULL) {
-		error = bind_style_context_engine(window, engine);
+		error = bind_style_context_query_engine(window, engine);
 		if (error != 0)
 			return error;
 	} else {
