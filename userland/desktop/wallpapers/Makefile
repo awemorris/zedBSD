@@ -6,7 +6,7 @@
 WALLPAPERS_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 REPO_ROOT      ?= $(abspath $(WALLPAPERS_DIR)/../../..)
 BUILD          ?= $(REPO_ROOT)/build/$(if $(PLATFORM),$(PLATFORM),x86_64)
-PYTHON         ?= python3
+PYTHON         ?= /usr/bin/python3
 
 KEILAND_WALLPAPERS          ?= $(if $(filter wayland,$(CONFIG_USERLAND_PROGRAMS)),y,n)
 KEILAND_WALLPAPER_DEFAULT   := Dawn

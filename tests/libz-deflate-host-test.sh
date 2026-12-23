@@ -33,7 +33,7 @@ if "$WORK/t"; then echo "ok   unit test"; else echo "FAIL unit test"; fail=1; fi
 # 2. The streams read by another zlib.
 mkdir -p "$WORK/dump"
 "$WORK/t" --dump "$WORK/dump" > /dev/null
-python3 -I - "$WORK/dump" <<'PY' || fail=1
+"${PYTHON:-/usr/bin/python3}" -I - "$WORK/dump" <<'PY' || fail=1
 import os, sys, zlib
 d = sys.argv[1]
 count = 0

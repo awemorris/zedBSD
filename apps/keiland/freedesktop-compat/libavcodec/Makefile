@@ -40,7 +40,7 @@ ifeq ($(strip $(ARCHITECTURE)),)
 $(error no architecture: PLATFORM=$(PLATFORM) has no mk/platform-$(PLATFORM)/defaults.mk, or pass ARCHITECTURE=)
 endif
 
-PYTHON ?= python3
+PYTHON ?= /usr/bin/python3
 CURL ?= curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5
 SHA256SUM ?= sha256sum
 
