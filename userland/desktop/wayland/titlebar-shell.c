@@ -397,6 +397,7 @@ static void shell_field_erase(int forward);
 static size_t shell_field_step(size_t at, int step);
 static void shell_suggest_clear(struct kwl_server *server);
 static int shell_suggest_at(int32_t x, int32_t y);
+static int32_t shell_suggest_place(const struct kwl_server *server);
 static void shell_suggest_apply(struct kwl_server *server, int index);
 static void shell_log_layout(struct kwl_object *surface, unsigned docked, const struct shell_item *items, unsigned count, int32_t y, int32_t size, int32_t overflow_x, uint32_t checksum);
 static uint32_t shell_mix(uint32_t checksum, uint32_t value);
@@ -1227,8 +1228,8 @@ kwl_titlebar_field_input(
 {
 	struct shell_field *field;
 	struct kwl_object *surface;
-	const char *committed;
 	size_t length;
+	size_t preedit_length;
 	unsigned changed;
 
 	/* Only the field with the keyboard. */
@@ -1251,6 +1252,7 @@ kwl_titlebar_field_input(
 	}
 
 	/* The committed text in place of the selection. */
+	length = 0U;
 	if (commit != NULL && commit[0] != '\0') {
 		length = strlen(commit);
 		shell_field_insert(commit, length);
@@ -1263,11 +1265,9 @@ kwl_titlebar_field_input(
 		(void)snprintf(field->preedit, sizeof(field->preedit), "%s", preedit);
 	server->dirty = 1;
 
-	/* Logged for the tests. */
-	committed = "";
-	if (commit != NULL)
-		committed = commit;
-	printf("KWL TITLEBAR ime commit=%s preedit=%s text=%s\n", committed, field->preedit, field->text);
+	/* Logged for the tests: only the texts' lengths, never what is typed. */
+	preedit_length = strlen(field->preedit);
+	printf("KWL TITLEBAR ime commit=<%zu> preedit=<%zu> text=<%zu>\n", length, preedit_length, field->length);
 
 	/* The client and the input method hear a changed text. */
 	if (changed)
@@ -1319,6 +1319,60 @@ kwl_titlebar_suggestions(
 }
 
 /*
+ * Places the suggestions under the field, as wide as it or the least,
+ * within the output.  Returns the list's height.
+ */
+static int32_t
+shell_suggest_place(
+	const struct kwl_server *server)
+{
+	struct shell_suggestions *suggestions;
+	const struct shell_field *field;
+
+	suggestions = &shell_titlebar.suggestions;
+	field = &shell_titlebar.field;
+	suggestions->x = field->box_x;
+	suggestions->y = field->box_y + field->box_height + SUGGEST_GAP;
+	suggestions->width = field->box_width;
+	if (suggestions->width < SUGGEST_LEAST)
+		suggestions->width = SUGGEST_LEAST;
+	if (suggestions->x + suggestions->width > (int32_t)server->width - 8)
+		suggestions->x = (int32_t)server->width - 8 - suggestions->width;
+	if (suggestions->x < 8)
+		suggestions->x = 8;
+
+	/* Succeeded: a row each, and the padding. */
+	return (int32_t)suggestions->count * SUGGEST_ROW + 2 * SUGGEST_PADDING;
+}
+
+/*
+ * Gives the place on the desktop the suggestions cover.  Returns 0 when no
+ * list draws.
+ */
+int
+kwl_titlebar_suggestions_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	const struct shell_suggestions *suggestions;
+	const struct shell_field *field;
+	int32_t height;
+
+	/* Only a list for a field that was drawn, as the draw. */
+	memset(box, 0, sizeof(*box));
+	suggestions = &shell_titlebar.suggestions;
+	field = &shell_titlebar.field;
+	if (suggestions->count == 0U || field->surface == NULL || field->box_known == 0U)
+		return 0;
+
+	height = shell_suggest_place(server);
+	kwl_overlay_box_add_shadowed(box, suggestions->x, suggestions->y, (uint32_t)suggestions->width, (uint32_t)height, 0, 0);
+
+	/* Succeeded: the list's place. */
+	return 1;
+}
+
+/*
  * Draws the suggestions of the field with the keyboard under it, over
  * everything (shell.c calls it after the menus' popups): the row lit by
  * the keys, or else the one under the pointer, in the accent.
@@ -1348,17 +1402,8 @@ kwl_titlebar_draw_suggestions(
 	if (suggestions->count == 0U || field->surface == NULL || field->box_known == 0U)
 		return;
 
-	/* Its place: under the field, as wide as it or the least, within the output. */
-	suggestions->x = field->box_x;
-	suggestions->y = field->box_y + field->box_height + SUGGEST_GAP;
-	suggestions->width = field->box_width;
-	if (suggestions->width < SUGGEST_LEAST)
-		suggestions->width = SUGGEST_LEAST;
-	if (suggestions->x + suggestions->width > (int32_t)server->width - 8)
-		suggestions->x = (int32_t)server->width - 8 - suggestions->width;
-	if (suggestions->x < 8)
-		suggestions->x = 8;
-	height = (int32_t)suggestions->count * SUGGEST_ROW + 2 * SUGGEST_PADDING;
+	/* Its place under the field. */
+	height = shell_suggest_place(server);
 
 	/* Its glass, as white as the menus' popups. */
 	glass_shape_init(&shape, (float)suggestions->x, (float)suggestions->y, (float)suggestions->width, (float)height);
@@ -4129,7 +4174,7 @@ shell_suggest_apply(
 	field->length = length;
 	field->cursor = length;
 	field->anchor = length;
-	printf("KWL TITLEBAR suggestion chosen index=%d text=%s\n", index, field->text);
+	printf("KWL TITLEBAR suggestion chosen index=%d text=<%zu>\n", index, field->length);
 
 	/* The client hears it as typing (and the list goes with the old text). */
 	shell_field_changed(server);

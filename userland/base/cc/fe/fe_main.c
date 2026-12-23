@@ -35,6 +35,8 @@ static void apply_default_visibility(struct fe_ctx *ctx);
 static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
 static void emit_init_entry(struct fe_ctx *ctx, const struct fe_symbol *entity, int is_destructor);
 static int emit_functions(struct fe_ctx *ctx);
+static void mark_reached(struct fe_ctx *ctx);
+static void warn_undefined_static(struct fe_ctx *ctx);
 static void warn_unused(struct fe_ctx *ctx);
 static int extension_is_standard(enum fe_standard standard, unsigned extension);
 static void skip_nested(struct fe_ctx *ctx);
@@ -586,6 +588,10 @@ finish_translation_unit(
 	if (status != 0)
 		failed = 1;
 
+	/* A static function that the generated code refers to needs a body here. */
+	if (failed == 0)
+		warn_undefined_static(ctx);
+
 	/* Each alias becomes a module symbol that is another name of its target. */
 	if (failed == 0)
 		resolve_aliases(ctx, 1);
@@ -670,6 +676,7 @@ resolve_aliases(
 		/* The first pass keeps the target. */
 		if (bind == 0) {
 			target->used = 1;
+			target->is_root = 1;
 			continue;
 		}
 
@@ -939,6 +946,9 @@ emit_functions(
 	int failed;
 	int status;
 
+	/* Finds the static functions that something reaches. */
+	mark_reached(ctx);
+
 	/* Visits the functions in the order the unit declared them. */
 	failed = 0;
 	for (index = 0;
@@ -962,6 +972,20 @@ emit_functions(
 			continue;
 		}
 
+		/*
+		 * gnu_inline turns the C99 rule around: extern inline gives no
+		 * definition and inline alone gives one.  Nothing here follows
+		 * that rule, and the C99 one would define or leave out the
+		 * wrong functions.
+		 */
+		if (is_inline != 0 &&
+		    entity->attrs.gnu_inline != 0 &&
+		    entity->linkage == FE_LINK_EXTERNAL) {
+			zc_error(ctx->diag, &entity->loc, "attribute 'gnu_inline' is not supported on '%s', which is not static", entity->name);
+			failed = 1;
+			continue;
+		}
+
 		/* An inline definition provides no external definition; calls go to the definition of another unit (C99 6.7.4p7). */
 		if (ctx->options->standard != FE_STD_C89 &&
 		    is_inline != 0 &&
@@ -976,6 +1000,10 @@ emit_functions(
 		    entity->attrs.constructor == 0 &&
 		    entity->attrs.destructor == 0)
 			continue;
+
+		/* A static function that is reached cannot be made without the floating-point registers, and neither can an external one that a declaration after its definition asks it of; no call in the unit leads to the others. */
+		if (entity->is_reached != 0)
+			fe_builtin_refuse_target(ctx, &entity->attrs.target, entity->function->symbol);
 
 		/* Generates the whole function. */
 		status = fe_irgen_function(ctx, entity, entity->function);
@@ -1004,6 +1032,99 @@ emit_functions(
 
 	/* Succeeded: the functions are in the module. */
 	return 0;
+}
+
+/*
+ * Marks the functions of the unit that may run: is_reached of each.
+ *
+ * They are the external ones, the ones an attribute or something outside
+ * every function keeps, and all that the body of one of them refers to.
+ */
+static void
+mark_reached(
+	struct fe_ctx *ctx)
+{
+	struct zc_vec reached;
+	struct fe_symbol *entity;
+	struct fe_symbol **slot;
+	struct fe_reference *reference;
+	size_t index;
+
+	/* Starts with the functions that need no other to be reached. */
+	zc_vec_init(&reached, sizeof(struct fe_symbol *));
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind != FE_SYM_FUNCTION || entity->function == NULL)
+			continue;
+
+		if (entity->linkage == FE_LINK_INTERNAL &&
+		    entity->is_root == 0 &&
+		    entity->attrs.used == 0 &&
+		    entity->attrs.constructor == 0 &&
+		    entity->attrs.destructor == 0)
+			continue;
+
+		entity->is_reached = 1;
+		slot = zc_vec_push(&reached);
+		*slot = entity;
+	}
+
+	/* Follows the references of each one, which add more at the end. */
+	for (index = 0;
+	     index < reached.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&reached, index);
+		for (reference = entity->function->references;
+		     reference != NULL;
+		     reference = reference->next) {
+			if (reference->entity->is_reached != 0 || reference->entity->function == NULL)
+				continue;
+
+			reference->entity->is_reached = 1;
+			slot = zc_vec_push(&reached);
+			*slot = reference->entity;
+		}
+	}
+
+	zc_vec_free(&reached);
+}
+
+/*
+ * Warns about the static functions that the code of the unit refers to and
+ * that have no definition.
+ *
+ * No other unit can define one, so the link would fail.  Only a reference
+ * that was generated counts: an operand that is not evaluated and a function
+ * that is not kept need no definition.
+ *
+ * Procedure referenced: [C17] 6.9p3 (an identifier with internal linkage that
+ * is used in an expression shall have exactly one external definition in the
+ * unit, unless it is the operand of sizeof or _Alignof).
+ */
+static void
+warn_undefined_static(
+	struct fe_ctx *ctx)
+{
+	const struct fe_symbol *entity;
+	size_t index;
+
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->kind != FE_SYM_FUNCTION || entity->linkage != FE_LINK_INTERNAL)
+			continue;
+
+		/* A body or an alias defines it. */
+		if (entity->function != NULL || entity->defined != 0 || entity->attrs.alias != NULL)
+			continue;
+
+		/* A reference gave it its module symbol. */
+		if (entity->ir_symbol != 0)
+			zc_warning(ctx->diag, &entity->loc, "'%s' is declared static and used, but never defined", entity->name);
+	}
 }
 
 /* Warns about unused static functions and objects under -Wall. */

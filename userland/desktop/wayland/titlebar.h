@@ -180,6 +180,7 @@ void kwl_titlebar_overflow_opened(struct kwl_object *surface);
 void kwl_titlebar_forget(struct kwl_server *server, struct kwl_object *object);
 void kwl_titlebar_suggestions(struct kwl_server *server, struct kwl_object *titlebar, uint32_t id, const char *const *strings, size_t count);
 void kwl_titlebar_draw_suggestions(struct kwl_server *server, struct kwl_list *command);
+int kwl_titlebar_suggestions_box(struct kwl_server *server, struct kwl_overlay_box *box);
 struct kwl_object *kwl_titlebar_field_surface(struct kwl_server *server);
 int kwl_titlebar_field_state(struct kwl_server *server, char *text, size_t size, int32_t *cursor, int32_t *anchor, int32_t *rectangle);
 void kwl_titlebar_field_input(struct kwl_server *server, const char *preedit, const char *commit, uint32_t before, uint32_t after);

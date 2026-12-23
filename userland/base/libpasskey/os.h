@@ -6,30 +6,31 @@
  */
 
 /*
- * libpasskey's operating system layer (ws161-p004; plan/ws161/phase001
- * section 9.4): the security keys' raw HID nodes found, opened, and given
- * to the CTAPHID layer as report functions.
+ * libpasskey's operating system layer: the security keys' raw HID nodes
+ * found, opened, and given to the CTAPHID layer as report functions.
  *
  *   zedBSD  /dev/input/hidrawN, a node whose HIDRAW_GET_INFO says FIDO's
  *           usage page (0xF1D0) and usage 1 (CTAPHID); HIDRAW_GRAB takes it
  *           for one open (os-zedbsd.c)
  *   Linux   /dev/hidrawN, whose report descriptor's first application
  *           collection is FIDO's (os-linux.c; no grab)
+ *   FreeBSD /dev/u2f/N, which u2f(4) makes for a security key alone
+ *           (os-freebsd.c; no grab, one open at a time)
  *
- * The report functions on an open node are the same on both (os-posix.c).
+ * The report functions on an open node are the same on all three
+ * (os-posix.c), except that FreeBSD writes a report without its ID's byte.
  *
- * The smart card slots (ws161-p005): on zedBSD /dev/smartcardN, a reader's
- * slot (an NFC reader's contactless one, where a key is held) whose card
- * is present; opened, its card powered and its APDUs exchanged through
- * CCID_TRANSMIT for the NFC transport (nfc.h).  Linux and FreeBSD list
- * none (NFC there is later, plan/ws161/phase001 section 9.4).
+ * The smart card slots: on zedBSD /dev/smartcardN, a reader's slot (an NFC
+ * reader's contactless one, where a key is held) whose card is present;
+ * opened, its card powered and its APDUs exchanged through CCID_TRANSMIT for
+ * the NFC transport (nfc.h).  Linux and FreeBSD list none (os-no-card.c).
  *
- * For a key held to the reader while something waits (ws199-p001 section
- * 5, BUG-286), a slot is attached first, with or without a card: its
- * node open, the card not powered; its card's comings and goings are read
- * from it (pk_os_card_event, and poll on the descriptor), and a card is
- * then powered and its FIDO applet selected (pk_os_card_select), or
- * powered off again with the slot kept (pk_os_card_power_off).
+ * For a key held to the reader while something waits, a slot is attached
+ * first, with or without a card: its node open, the card not powered; its
+ * card's comings and goings are read from it (pk_os_card_event, and poll on
+ * the descriptor), and a card is then powered and its FIDO applet selected
+ * (pk_os_card_select), or powered off again with the slot kept
+ * (pk_os_card_power_off).
  * The report descriptor's reading is a pure function (descriptor.c), so the
  * host tests try it alone.  Each system's file is built only for its own
  * system.
@@ -64,6 +65,13 @@ struct pk_os_hid {
 
 int pk_os_list(struct pk_os_device *devices, size_t capacity, size_t *count);
 int pk_os_open(struct pk_os_hid *handle, const char *path, int grab, struct pk_hid_io *io);
+
+/*
+ * The number in *count of the security keys' nodes the caller has no
+ * permission to open, so that a program can say why it sees no key.
+ * Returns 0, or an errno value when the nodes cannot be looked at.
+ */
+int pk_os_blocked(size_t *count);
 void pk_os_close(struct pk_os_hid *handle);
 void pk_os_posix_io(struct pk_os_hid *handle, struct pk_hid_io *io);
 int pk_os_descriptor_is_fido(const uint8_t *descriptor, size_t size);

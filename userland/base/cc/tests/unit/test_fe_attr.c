@@ -25,6 +25,129 @@
 #include "fe/fe.h"
 #include "tests/unit/fe_testlib.h"
 
+/*
+ * What one attribute gives on each target, by the way it is spelled.
+ *
+ * Each string has a letter for every target of row_targets, in its order.  In
+ * __attribute__: E for an error, w for a warning that the target has no such
+ * rule and u for a warning about an unknown name.  After a prefix of the
+ * standard syntax: E for an error and - for nothing.
+ */
+struct unsupported_row {
+	const char *name;
+	const char *arguments;	/* what a program writes after the name */
+	const char *gnu;	/* __attribute__((name)) */
+	const char *clang;	/* [[clang::name]] */
+	const char *arm;	/* [[arm::name]] */
+	const char *riscv;	/* [[riscv::name]] */
+};
+
+/*
+ * The targets of the letters of an unsupported_row.  Read-only.
+ */
+static const char *const row_targets[] = {
+	"x86_64", "arm64", "riscv64", "i386", "ppc32", "ppc64", "m68k"
+};
+
+/*
+ * Every attribute that is, on some target, an error to use.
+ *
+ * The letters are worked out from the documents, not from the table of the
+ * compiler: an attribute that changes the code, the layout or the linkage
+ * wherever it is written is an error everywhere, and one that names a rule of
+ * a processor is an error on the targets for which gcc or clang has the rule.
+ * Read-only.
+ *
+ * Expectations: the GNU C documentation of the common, x86, AArch64, RISC-V,
+ * PowerPC and m68k attributes; the Clang attribute reference (the attributes
+ * with a clang spelling and the targets of the calling conventions); the Arm C
+ * Language Extensions (the arm prefix); the RISC-V C API (the riscv prefix).
+ */
+static const struct unsupported_row unsupported_rows[] = {
+	/* The code of the function. */
+	{ "ifunc", "(\"choose\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "naked", "", "EEEEEEE", "-------", "-------", "-------" },
+	{ "interrupt", "", "EwEEwwE", "-------", "-------", "-------" },
+	{ "interrupt_handler", "", "wwwwwwE", "-------", "-------", "-------" },
+	{ "interrupt_thread", "", "wwwwwwE", "-------", "-------", "-------" },
+	{ "patchable_function_entry", "(2, 1)", "EEEEEEE", "-------", "-------", "-------" },
+	{ "ms_hook_prologue", "", "EwwEwww", "-------", "-------", "-------" },
+	{ "force_align_arg_pointer", "", "EwwEwww", "-------", "-------", "-------" },
+	{ "target_version", "(\"x\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "cpu_dispatch", "(generic)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "cpu_specific", "(generic)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "strub", "(\"internal\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "cleanup", "(done)", "EEEEEEE", "-------", "-------", "-------" },
+	{ "musttail", "", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+
+	/* The type and its layout. */
+	{ "mode", "(DI)", "EEEEEEE", "-------", "-------", "-------" },
+	{ "vector_size", "(16)", "EEEEEEE", "-------", "-------", "-------" },
+	{ "ext_vector_type", "(4)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "neon_vector_type", "(4)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "neon_polyvector_type", "(4)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "arm_sve_vector_bits", "(512)", "EEEEEEE", "-------", "-------", "-------" },
+	{ "riscv_rvv_vector_bits", "(256)", "EEEEEEE", "-------", "-------", "-------" },
+	{ "altivec", "(vector__)", "wwwwEEw", "-------", "-------", "-------" },
+	{ "matrix_type", "(2, 2)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "address_space", "(1)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "hardbool", "(1, 2)", "EEEEEEE", "-------", "-------", "-------" },
+	{ "scalar_storage_order", "(\"big-endian\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "ms_struct", "", "EEEEEEE", "-------", "-------", "-------" },
+	{ "transparent_union", "", "EEEEEEE", "-------", "-------", "-------" },
+
+	/* The symbol, its place and the order of the file. */
+	{ "copy", "(other)", "EEEEEEE", "-------", "-------", "-------" },
+	{ "weakref", "(\"other\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "weak_import", "", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "symver", "(\"f@V1\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "selectany", "", "EEEEEEE", "-------", "-------", "-------" },
+	{ "common", "", "EEEEEEE", "-------", "-------", "-------" },
+	{ "noinit", "", "EEEEEEE", "-------", "-------", "-------" },
+	{ "internal_linkage", "", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "overloadable", "", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "enable_if", "(1, \"x\")", "EEEEEEE", "-------", "-------", "-------" },
+	{ "no_reorder", "", "EEEEEEE", "-------", "-------", "-------" },
+	{ "pass_object_size", "(0)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+	{ "pass_dynamic_object_size", "(0)", "EEEEEEE", "EEEEEEE", "-------", "-------" },
+
+	/* The calling convention. */
+	{ "stdcall", "", "wwwEwww", "-------", "-------", "-------" },
+	{ "fastcall", "", "wwwEwww", "-------", "-------", "-------" },
+	{ "thiscall", "", "wwwEwww", "-------", "-------", "-------" },
+	{ "pascal", "", "wwwEwww", "---E---", "-------", "-------" },
+	{ "sseregparm", "", "wwwEwww", "-------", "-------", "-------" },
+	{ "callee_pop_aggregate_return", "(1)", "wwwEwww", "-------", "-------", "-------" },
+	{ "vectorcall", "", "EwwEwww", "E--E---", "-------", "-------" },
+	{ "regcall", "", "EwwEwww", "-------", "-------", "-------" },
+	{ "intel_ocl_bicc", "", "EwwEwww", "-------", "-------", "-------" },
+	{ "no_caller_saved_registers", "", "EwwEwww", "-------", "-------", "-------" },
+	{ "no_callee_saved_registers", "", "EwwEwww", "-------", "-------", "-------" },
+	{ "preserve_most", "", "EEwEwww", "EE-E---", "-------", "-------" },
+	{ "preserve_all", "", "EEwwwww", "EE-----", "-------", "-------" },
+	{ "preserve_none", "", "EEwwwww", "EE-----", "-------", "-------" },
+	{ "swiftcall", "", "EEwEwEw", "EE-E-E-", "-------", "-------" },
+	{ "swiftasynccall", "", "EEwEwEw", "EE-E-E-", "-------", "-------" },
+	{ "aarch64_vector_pcs", "", "wEwwwww", "-E-----", "-------", "-------" },
+	{ "aarch64_sve_pcs", "", "wEwwwww", "-E-----", "-------", "-------" },
+	{ "riscv_vector_cc", "", "wwEwwww", "--E----", "-------", "-------" },
+	{ "riscv_vls_cc", "(128)", "wwEwwww", "--E----", "-------", "-------" },
+	{ "vector_cc", "", "uuuuuuu", "-------", "-------", "--E----" },
+	{ "vls_cc", "(128)", "uuuuuuu", "-------", "-------", "--E----" },
+	{ "m68k_rtd", "", "wwwwwwE", "------E", "-------", "-------" },
+
+	/* The matrix extension of arm64. */
+	{ "streaming", "", "uuuuuuu", "-------", "-E-----", "-------" },
+	{ "streaming_compatible", "", "uuuuuuu", "-------", "-E-----", "-------" },
+	{ "locally_streaming", "", "uuuuuuu", "-------", "-E-----", "-------" },
+	{ "new", "(\"za\")", "uuuuuuu", "-------", "-E-----", "-------" },
+	{ "in", "(\"za\")", "uuuuuuu", "-------", "-E-----", "-------" },
+	{ "out", "(\"za\")", "uuuuuuu", "-------", "-E-----", "-------" },
+	{ "inout", "(\"za\")", "uuuuuuu", "-------", "-E-----", "-------" },
+	{ "preserves", "(\"za\")", "uuuuuuu", "-------", "-E-----", "-------" },
+	{ "agnostic", "(\"sme_za_state\")", "uuuuuuu", "-------", "-E-----", "-------" }
+};
+
 static void use_standard(struct fe_test_unit *unit, enum fe_standard standard);
 static int open_unit(struct fe_test_unit *unit, const char *source, enum fe_standard standard, unsigned flags);
 static void print_diagnostics(struct fe_test_unit *unit, const char *source);
@@ -35,6 +158,9 @@ static void check_ok(const char *source);
 static void check_error(const char *source);
 static void check_warning(const char *source);
 static void check_some_error(const char *source, enum fe_standard standard);
+static void check_target(const char *target, const char *source, int translated, unsigned long errors, unsigned long warnings, const char *text);
+static void check_gnu_letters(const struct unsupported_row *row);
+static void check_prefixed_letters(const struct unsupported_row *row, const char *prefix, const char *letters);
 
 static void test_attr_syntax(void);
 static void test_attr_underscored(void);
@@ -49,6 +175,17 @@ static void test_attribute_statement_order(void);
 static void test_attribute_statement_value(void);
 static void test_assume(void);
 static void test_musttail(void);
+static void test_unsupported(void);
+static void test_unsupported_rows(void);
+static void test_unsupported_rows_complete(void);
+static void test_unsupported_prefixed(void);
+static void test_convention_on_type(void);
+static void test_convention_prefixed(void);
+static void test_gnu_inline(void);
+static void test_target_strings(void);
+static void test_target_pragmas(void);
+static void test_target_without_registers(void);
+static void test_target_static(void);
 static void test_extension_before_attributes(void);
 static void test_noreturn_attr(void);
 static void test_function_type_attrs(void);
@@ -277,6 +414,107 @@ check_some_error(
 
 	CHECK(found >= 1);
 	fe_test_close(&unit);
+}
+
+/*
+ * Checks the counts of a C23 source for a target and that the diagnostics contain text, which may be NULL.
+ *
+ * translated asks for the code of the unit too, which is where some rules of
+ * a definition are checked.
+ */
+static void
+check_target(
+	const char *target,
+	const char *source,
+	int translated,
+	unsigned long errors,
+	unsigned long warnings,
+	const char *text)
+{
+	struct fe_test_unit unit;
+	unsigned long found;
+	unsigned flags;
+	int status;
+
+	flags = FE_TEST_NO_CODEGEN;
+	if (translated != 0)
+		flags = 0;
+
+	status = fe_test_open(&unit, target, source, flags);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	use_standard(&unit, FE_STD_C23);
+
+	/* Reads the unit, and makes its code when that is asked for. */
+	if (translated != 0)
+		fe_test_compile(&unit);
+	else
+		fe_test_parse(&unit);
+
+	found = fe_test_error_count(&unit);
+	if (found != errors || unit.diag.warning_count != warnings) {
+		printf("  target: %s\n", target);
+		print_diagnostics(&unit, source);
+	}
+
+	CHECK_U64(found, errors);
+	CHECK_U64(unit.diag.warning_count, warnings);
+	if (text != NULL)
+		CHECK_I64(fe_test_diag_contains(&unit, text), 1);
+
+	fe_test_close(&unit);
+}
+
+/* Checks an attribute of the table in __attribute__ on every target: the count of errors and warnings, and the message. */
+static void
+check_gnu_letters(
+	const struct unsupported_row *row)
+{
+	char source[128];
+	char message[128];
+	size_t target;
+
+	/* One letter for each target says what the declaration gives. */
+	CHECK_U64(strlen(row->gnu), ZC_COUNTOF(row_targets));
+	sprintf(source, "int f(int a) __attribute__((%s%s));\n", row->name, row->arguments);
+	for (target = 0; target < ZC_COUNTOF(row_targets); target++) {
+		if (row->gnu[target] == 'E') {
+			sprintf(message, "attribute '%s' is not supported", row->name);
+			check_target(row_targets[target], source, 0, 1, 0, message);
+		} else if (row->gnu[target] == 'w') {
+			sprintf(message, "'%s' attribute is ignored on this target", row->name);
+			check_target(row_targets[target], source, 0, 0, 1, message);
+		} else {
+			sprintf(message, "unknown attribute '%s' ignored", row->name);
+			check_target(row_targets[target], source, 0, 0, 1, message);
+		}
+	}
+}
+
+/* Checks an attribute of the table under one prefix of the standard syntax on every target. */
+static void
+check_prefixed_letters(
+	const struct unsupported_row *row,
+	const char *prefix,
+	const char *letters)
+{
+	char source[128];
+	char message[128];
+	size_t target;
+
+	/* One letter for each target says whether the attribute is an error or nothing. */
+	CHECK_U64(strlen(letters), ZC_COUNTOF(row_targets));
+	sprintf(source, "[[%s::%s%s]] int f(int a);\n", prefix, row->name, row->arguments);
+	sprintf(message, "attribute '%s::%s' is not supported", prefix, row->name);
+	for (target = 0; target < ZC_COUNTOF(row_targets); target++) {
+		if (letters[target] == 'E') {
+			check_target(row_targets[target], source, 0, 1, 0, message);
+		} else {
+			check_target(row_targets[target], source, 0, 0, 0, NULL);
+		}
+	}
 }
 
 /*
@@ -978,6 +1216,550 @@ test_musttail(void)
 }
 
 /*
+ * Checks the attributes that would change the code, the layout or the linkage
+ * on every target: each is one error that names it, in both syntaxes, and
+ * the declaration goes on after its arguments.
+ *
+ * Expectations: the GNU C documentation of function, variable and type
+ * attributes and the Clang attribute reference, which give each a meaning
+ * that the program depends on.
+ */
+static void
+test_unsupported(void)
+{
+	static const char *const sources[][2] = {
+		{ "int f(int a) __attribute__((ifunc(\"choose\")));\n", "attribute 'ifunc' is not supported" },
+		{ "int f(int a) __attribute__((__ifunc__(\"choose\")));\n", "attribute 'ifunc' is not supported" },
+		{ "[[gnu::ifunc(\"choose\")]] int f(int a);\n", "attribute 'gnu::ifunc' is not supported" },
+		{ "__attribute__((naked)) void f(void);\n", "attribute 'naked' is not supported" },
+		{ "[[__gnu__::__naked__]] void f(void);\n", "attribute '__gnu__::__naked__' is not supported" },
+		{ "__attribute__((patchable_function_entry(2, 1))) void f(void);\n", "attribute 'patchable_function_entry' is not supported" },
+		{ "__attribute__((target_version(\"x\"))) int f(void);\n", "attribute 'target_version' is not supported" },
+		{ "__attribute__((cpu_dispatch(generic))) int f(void);\n", "attribute 'cpu_dispatch' is not supported" },
+		{ "__attribute__((cpu_specific(generic))) int f(void);\n", "attribute 'cpu_specific' is not supported" },
+		{ "__attribute__((strub(\"internal\"))) int f(void);\n", "attribute 'strub' is not supported" },
+		{ "void c(int *p);\nvoid f(void) { int v __attribute__((cleanup(c))) = 1; v++; }\n", "attribute 'cleanup' is not supported" },
+		{ "typedef int t __attribute__((mode(DI)));\nt x;\n", "attribute 'mode' is not supported" },
+		{ "typedef int t __attribute__((vector_size(16)));\nt x;\n", "attribute 'vector_size' is not supported" },
+		{ "typedef float t __attribute__((ext_vector_type(4)));\nt x;\n", "attribute 'ext_vector_type' is not supported" },
+		{ "typedef __attribute__((neon_vector_type(4))) int t;\nt x;\n", "attribute 'neon_vector_type' is not supported" },
+		{ "typedef float t __attribute__((matrix_type(2, 2)));\nt x;\n", "attribute 'matrix_type' is not supported" },
+		{ "int __attribute__((address_space(256))) *p;\n", "attribute 'address_space' is not supported" },
+		{ "typedef char t __attribute__((hardbool(1, 2)));\nt x;\n", "attribute 'hardbool' is not supported" },
+		{ "struct s { int a; } __attribute__((scalar_storage_order(\"big-endian\")));\nstruct s x;\n", "attribute 'scalar_storage_order' is not supported" },
+		{ "struct s { char a; int b : 3; } __attribute__((__ms_struct__));\nstruct s x;\n", "attribute 'ms_struct' is not supported" },
+		{ "typedef union { int *a; long *b; } u __attribute__((__transparent_union__));\nint f(u);\n", "attribute 'transparent_union' is not supported" },
+		{ "int t(void);\nint f(void) __attribute__((copy(t)));\n", "attribute 'copy' is not supported" },
+		{ "static int f(void) __attribute__((weakref(\"other\")));\n", "attribute 'weakref' is not supported" },
+		{ "extern int f(void) __attribute__((weak_import));\n", "attribute 'weak_import' is not supported" },
+		{ "int f(void) __attribute__((symver(\"f@V1\")));\n", "attribute 'symver' is not supported" },
+		{ "int v __attribute__((selectany)) = 1;\n", "attribute 'selectany' is not supported" },
+		{ "int v __attribute__((common));\n", "attribute 'common' is not supported" },
+		{ "int v __attribute__((noinit));\n", "attribute 'noinit' is not supported" },
+		{ "int v __attribute__((internal_linkage));\n", "attribute 'internal_linkage' is not supported" },
+		{ "int f(int a) __attribute__((overloadable));\n", "attribute 'overloadable' is not supported" },
+		{ "int f(int a) __attribute__((enable_if(a > 0, \"x\")));\n", "attribute 'enable_if' is not supported" },
+		{ "__attribute__((no_reorder)) void f(void) { }\n__asm__(\"mid:\");\n", "attribute 'no_reorder' is not supported" },
+		{ "__attribute__((__no_reorder__)) int v = 1;\n", "attribute 'no_reorder' is not supported" },
+		{ "[[gnu::no_reorder]] int v = 1;\n", "attribute 'gnu::no_reorder' is not supported" },
+		{ "int f(void *p __attribute__((pass_object_size(0))));\n", "attribute 'pass_object_size' is not supported" }
+	};
+	static const char *const targets[] = { "x86_64", "arm64", "riscv64", "i386" };
+	size_t source_count;
+	size_t target_count;
+	size_t index;
+	size_t target;
+
+	/* Each source is one error on every target, whatever stands after the attribute. */
+	source_count = sizeof(sources) / sizeof(sources[0]);
+	target_count = sizeof(targets) / sizeof(targets[0]);
+	for (index = 0; index < source_count; index++) {
+		for (target = 0; target < target_count; target++)
+			check_target(targets[target], sources[index][0], 0, 1, 0, sources[index][1]);
+	}
+
+	/* The other attributes of the list still count, and two of these are two errors. */
+	check_case("int f(int a) __attribute__((weak, naked, ifunc(\"x\"), unused));\n", FE_STD_C17, 0, 2, 0);
+	check_case("int f(int a) __attribute__((naked));\n", FE_STD_C89, 0, 1, 0);
+
+	/* An attribute without a prefix in the standard syntax is an unknown one, as in gcc and clang. */
+	check_text("[[naked]] void f(void);\n", 0, 1, "unknown attribute 'naked' ignored");
+
+	/* What only guides the optimizer, a warning pass or a hardening of the code stays a warning. */
+	check_case("int f(int a) __attribute__((simd));\n", FE_STD_C17, 0, 0, 1);
+	check_case("int f(int a) __attribute__((target_clones(\"avx2\", \"default\")));\n", FE_STD_C17, 0, 0, 1);
+	check_case("extern int v __attribute__((tls_model(\"initial-exec\")));\n", FE_STD_C17, 0, 0, 1);
+	check_case("int v __attribute__((nocommon));\n", FE_STD_C17, 0, 0, 1);
+	check_case("int f(int a) __attribute__((access(none, 1), zero_call_used_regs(\"used\")));\n", FE_STD_C17, 0, 0, 2);
+}
+
+/*
+ * Checks every row of unsupported_rows in each of its spellings on every
+ * target.
+ *
+ * Expectations: those of unsupported_rows; an attribute with a prefix that is
+ * not understood is ignored without a word ([C23] 6.7.13.1p2).
+ */
+static void
+test_unsupported_rows(void)
+{
+	size_t index;
+
+	/* Declares a function with each attribute, once for each spelling and target. */
+	for (index = 0; index < ZC_COUNTOF(unsupported_rows); index++) {
+		check_gnu_letters(&unsupported_rows[index]);
+		check_prefixed_letters(&unsupported_rows[index], "clang", unsupported_rows[index].clang);
+		check_prefixed_letters(&unsupported_rows[index], "arm", unsupported_rows[index].arm);
+		check_prefixed_letters(&unsupported_rows[index], "riscv", unsupported_rows[index].riscv);
+	}
+
+	/* The underscores of the name change nothing, and the message gives the name without them. */
+	check_target("i386", "int f(int a) __attribute__((__fastcall__));\n", 0, 1, 0, "attribute 'fastcall' is not supported");
+	check_target("arm64", "int f(int a) __attribute__((__fastcall__));\n", 0, 0, 1, "'fastcall' attribute is ignored on this target");
+
+	/* The argument of interrupt is that of its target. */
+	check_target("riscv64", "__attribute__((interrupt(\"machine\"))) void f(void);\n", 0, 1, 0, "attribute 'interrupt' is not supported");
+	check_target("x86_64", "__attribute__((interrupt)) void f(void *p);\n", 0, 1, 0, "attribute 'interrupt' is not supported");
+
+	/* cdecl is the convention every target has already. */
+	check_target("i386", "int f(int a) __attribute__((cdecl));\n", 0, 0, 1, "unknown attribute 'cdecl' ignored");
+}
+
+/*
+ * Checks that unsupported_rows has every attribute that the compiler says is,
+ * or may be, an error to use, so that one that is added gets its letters.
+ *
+ * gnu_inline, which depends on the function, has a test of its own.
+ */
+static void
+test_unsupported_rows_complete(void)
+{
+	const char *name;
+	size_t index;
+	size_t row;
+	int supported;
+	int different;
+	int found;
+
+	/* Looks for each name that is not supported on every use. */
+	for (index = 0; ; index++) {
+		name = fe_builtin_attribute_name(index, &supported);
+		if (name == NULL)
+			break;
+
+		different = strcmp(name, "gnu_inline");
+		if (supported != 0 || different == 0)
+			continue;
+
+		/* The name has a row of its own. */
+		found = 0;
+		for (row = 0; row < ZC_COUNTOF(unsupported_rows); row++) {
+			different = strcmp(name, unsupported_rows[row].name);
+			if (different == 0)
+				found = 1;
+		}
+
+		/* Says which name is missing. */
+		if (found == 0)
+			printf("  no expectation for: %s\n", name);
+
+		CHECK_I64(found, 1);
+	}
+}
+
+/*
+ * Checks the same attributes under the other prefixes of the standard syntax.
+ *
+ * Expectations: the Clang attribute reference (which attributes have a clang
+ * spelling), the Arm C Language Extensions (the arm attributes) and the
+ * RISC-V C API (riscv::vector_cc); any other prefixed attribute is ignored
+ * without a word ([C23] 6.7.13.1p2).
+ */
+static void
+test_unsupported_prefixed(void)
+{
+	check_text("[[clang::overloadable]] int f(int a);\n", 1, 0, "attribute 'clang::overloadable' is not supported");
+	check_text("[[_Clang::__internal_linkage__]] int f(int a);\n", 1, 0, "attribute '_Clang::__internal_linkage__' is not supported");
+	check_text("typedef float t [[clang::ext_vector_type(4)]];\n", 1, 0, "attribute 'clang::ext_vector_type' is not supported");
+	check_text("int f(void *p [[clang::pass_object_size(0)]]);\n", 1, 0, "attribute 'clang::pass_object_size' is not supported");
+	check_target("x86_64", "[[clang::vectorcall]] int f(int a);\n", 0, 1, 0, "attribute 'clang::vectorcall' is not supported");
+	check_target("arm64", "[[clang::vectorcall]] int f(int a);\n", 0, 0, 0, NULL);
+
+	/* clang has no such spelling of these, and ignores them. */
+	check_ok("[[clang::naked]] void f(void);\n");
+	check_ok("[[clang::always_inline]] int f(int a);\n");
+
+	/* The attributes of the matrix extension and of the vector calls belong to one target each. */
+	check_target("arm64", "int f(int a) [[arm::streaming]];\n", 0, 1, 0, "attribute 'arm::streaming' is not supported");
+	check_target("arm64", "[[__arm__::__new__(\"za\")]] int f(int a);\n", 0, 1, 0, "attribute '__arm__::__new__' is not supported");
+	check_target("arm64", "int f(int a) [[arm::other]];\n", 0, 0, 0, NULL);
+	check_target("x86_64", "int f(int a) [[arm::streaming]];\n", 0, 0, 0, NULL);
+	check_target("riscv64", "[[riscv::vector_cc]] int f(int a);\n", 0, 1, 0, "attribute 'riscv::vector_cc' is not supported");
+	check_target("riscv64", "[[__riscv__::__vls_cc__(128)]] int f(int a);\n", 0, 1, 0, "attribute '__riscv__::__vls_cc__' is not supported");
+	check_target("x86_64", "[[riscv::vector_cc]] int f(int a);\n", 0, 0, 0, NULL);
+
+	/* The names of one prefix mean nothing under another. */
+	check_target("arm64", "[[clang::streaming]] int f(int a);\n", 0, 0, 0, NULL);
+	check_target("arm64", "int f(int a) __attribute__((streaming));\n", 0, 0, 1, "unknown attribute 'streaming' ignored");
+}
+
+/*
+ * Checks a calling convention written on a type in the standard syntax, which
+ * is not read there and may not be dropped.
+ *
+ * Expectations: [C23] 6.7.13.1p3 (an attribute after the parameter list
+ * appertains to the function type), as gcc reads gnu::regparm there.
+ */
+static void
+test_convention_on_type(void)
+{
+	check_target("i386", "int f(int a) [[gnu::regparm(2)]];\n", 0, 1, 0, "attribute 'gnu::regparm' is not supported here");
+	check_target("i386", "int (*p)(int) [[gnu::regparm(2)]];\n", 0, 1, 0, "attribute 'gnu::regparm' is not supported here");
+	check_target("i386", "int (* [[gnu::regparm(2)]] p)(int);\n", 0, 1, 0, "attribute 'gnu::regparm' is not supported here");
+	check_target("i386", "[[gnu::regparm(2)]] int f(int a);\n", 0, 0, 0, NULL);
+	check_target("i386", "int f(int a) [[gnu::regparm(0)]];\n", 0, 0, 1, "'gnu::regparm' attribute is ignored here");
+	check_target("x86_64", "int f(int a) [[gnu::regparm(2)]];\n", 0, 0, 2, "'regparm' attribute is ignored on this target");
+}
+
+/*
+ * Checks ms_abi and sysv_abi in the standard syntax, where they are not read:
+ * ms_abi would change the calls only on x86_64, and is an error only there.
+ *
+ * Expectations: the GNU C documentation of the x86 function attributes, which
+ * has both conventions on x86_64 alone.
+ */
+static void
+test_convention_prefixed(void)
+{
+	size_t target;
+
+	/* The targets after the first have one convention, whatever the attribute says. */
+	check_target(row_targets[0], "[[gnu::ms_abi]] int f(int a);\n", 0, 1, 0, "attribute 'gnu::ms_abi' is not supported");
+	check_target(row_targets[0], "[[gnu::sysv_abi]] int f(int a);\n", 0, 0, 1, "attribute 'gnu::sysv_abi' is ignored");
+	for (target = 1; target < ZC_COUNTOF(row_targets); target++) {
+		check_target(row_targets[target], "[[gnu::ms_abi]] int f(int a);\n", 0, 0, 1, "attribute 'gnu::ms_abi' is ignored");
+		check_target(row_targets[target], "[[gnu::sysv_abi]] int f(int a);\n", 0, 0, 1, "attribute 'gnu::sysv_abi' is ignored");
+	}
+}
+
+/*
+ * Checks gnu_inline: the rule of an inline function that is not static is the
+ * reverse of the C99 one, so a definition with it is refused, and a static
+ * function is the same under both rules.
+ *
+ * Expectations: the GNU C documentation of gnu_inline.
+ */
+static void
+test_gnu_inline(void)
+{
+	check_target("x86_64", "extern inline __attribute__((gnu_inline)) int f(int a) { return a; }\nint g(int a) { return f(a); }\n", 1, 1, 0, "attribute 'gnu_inline' is not supported on 'f', which is not static");
+	check_target("x86_64", "inline __attribute__((__gnu_inline__)) int f(int a) { return a; }\n", 1, 1, 0, "attribute 'gnu_inline' is not supported on 'f'");
+	check_target("x86_64", "[[gnu::gnu_inline]] inline int f(int a) { return a; }\n", 1, 1, 0, "attribute 'gnu_inline' is not supported on 'f'");
+	check_target("x86_64", "extern int f(int) __attribute__((gnu_inline));\ninline int f(int a) { return a; }\n", 1, 1, 0, "attribute 'gnu_inline' is not supported on 'f'");
+
+	/* A static function, a declaration alone and a function that is not inline are not changed by it. */
+	check_target("x86_64", "static inline __attribute__((gnu_inline)) int f(int a) { return a; }\nint g(int a) { return f(a); }\n", 1, 0, 0, NULL);
+	check_target("x86_64", "extern int f(int) __attribute__((gnu_inline));\nint g(int a) { return f(a); }\n", 1, 0, 0, NULL);
+	check_target("x86_64", "__attribute__((gnu_inline)) int f(int a) { return a; }\n", 1, 0, 0, NULL);
+}
+
+/*
+ * Checks the strings of target: a word that takes the floating-point
+ * registers away from the function is an error on the targets that have the
+ * word, and any other word has no effect.
+ *
+ * Expectations: the GNU C documentation of target for x86 and AArch64
+ * (general-regs-only, no-sse, no-sse2, the +ext modifiers, the comma between
+ * the words, the later word wins).
+ */
+static void
+test_target_strings(void)
+{
+	/* The arguments of target, a letter for each target of row_targets (E for an error, - for nothing) and the word the error names. */
+	static const char *const expected[][3] = {
+		{ "\"general-regs-only\"", "EE-E---", "general-regs-only" },
+		{ "\"no-sse\"", "E------", "no-sse" },
+		{ "\"no-sse2\"", "E------", "no-sse2" },
+		{ "\"avx2,no-sse\"", "E------", "no-sse" },
+		{ "\"no-sse2,sse\"", "E------", "no-sse2" },
+		{ "\"arch=x86-64,no-sse2,no-avx\"", "E------", "no-sse2" },
+		{ "\"avx2, no-sse \"", "E------", "no-sse" },
+		{ "\"avx2,\" \"no-sse\"", "E------", "no-sse" },
+		{ "\"avx2\", \"no-sse\"", "E------", "no-sse" },
+		{ "\"sse2,general-regs-only\"", "EE-E---", "general-regs-only" },
+		{ "\"general-regs-only,sse2\"", "-E-E---", "general-regs-only" },
+		{ "\"no-sse,sse2\"", "-------", "" },
+		{ "\"no-sse\", \"sse2\"", "-------", "" },
+		{ "(\"no-sse\")", "E------", "no-sse" },
+		{ "((\"avx2\")), ((\"no-sse2\"))", "E------", "no-sse2" },
+		{ "(\"general-regs-only\")", "EE-E---", "general-regs-only" },
+		{ "(\"no-sse\"), \"sse2\"", "-------", "" },
+		{ "(\"+nofp\")", "-E-----", "+nofp" },
+		{ "\"no-sse,sse3\"", "-------", "" },
+		{ "\"no-sse2,avx2\"", "-------", "" },
+		{ "\"no-sse,no-sse2,avx512vl\"", "-------", "" },
+		{ "\"no-sse,sse4.1\"", "-------", "" },
+		{ "\"no-sse,pclmul\"", "-------", "" },
+		{ "\"no-sse,popcnt\"", "E------", "no-sse" },
+		{ "\"no-sse,sse\"", "E------", "no-sse" },
+		{ "\"no-sse,mmx,no-avx,fpmath=sse\"", "E------", "no-sse" },
+		{ "\"sse3,no-sse\"", "E------", "no-sse" },
+		{ "\"general-regs-only,avx\"", "-E-E---", "general-regs-only" },
+		{ "\"+nofp+fp\"", "-------", "" },
+		{ "\"+nofp,+fp16\"", "-------", "" },
+		{ "\"+nofp+simd\"", "-------", "" },
+		{ "\"+nosimd+simd\"", "-------", "" },
+		{ "\"+nosimd+crypto\"", "-------", "" },
+		{ "\"+nofp,arch=armv8.2-a\"", "-------", "" },
+		{ "\"+nosimd,cpu=cortex-a53+nofp\"", "-E-----", "+nofp" },
+		{ "\"+nosimd+fp\"", "-E-----", "+nosimd" },
+		{ "\"+simd+nosimd\"", "-E-----", "+nosimd" },
+		{ "\"+nofp+crc\"", "-E-----", "+nofp" },
+		{ "\"general-regs-only,+simd,arch=armv8-a\"", "EE-E---", "general-regs-only" },
+		{ "\"+nofp\"", "-E-----", "+nofp" },
+		{ "\"+nosimd\"", "-E-----", "+nosimd" },
+		{ "\"arch=armv8-a+crc+nofp+lse\"", "-E-----", "+nofp" },
+		{ "\"+nofp16\"", "-------", "" },
+		{ "\"+crc+lse\"", "-------", "" },
+		{ "\"no-mmx\"", "-------", "" },
+		{ "\"no-avx,no-sse3,no-ssse3,no-sse4.1,no-sse4\"", "-------", "" },
+		{ "\"avx512f,arch=haswell\"", "-------", "" },
+		{ "\"fpmath=sse,sse2\"", "-------", "" },
+		{ "\"\"", "-------", "" },
+		{ "\",no-ss,no-sse22,general-regs-onl,\"", "-------", "" }
+	};
+	char source[128];
+	char message[128];
+	size_t index;
+	size_t target;
+
+	/* Declares a function with each string for each target. */
+	for (index = 0; index < ZC_COUNTOF(expected); index++) {
+		sprintf(source, "int f(int a) __attribute__((target(%s), unused));\n", expected[index][0]);
+		sprintf(message, "attribute 'target(\"%s\")' is not supported", expected[index][2]);
+		for (target = 0; target < ZC_COUNTOF(row_targets); target++) {
+			if (expected[index][1][target] == 'E') {
+				check_target(row_targets[target], source, 0, 1, 0, message);
+			} else {
+				check_target(row_targets[target], source, 0, 0, 0, NULL);
+			}
+		}
+	}
+
+	/* The other spellings, and an argument that is not a string, which is read past as before. */
+	check_target("x86_64", "[[gnu::target(\"no-sse\")]] int f(int a);\n", 0, 1, 0, "attribute 'gnu::target(\"no-sse\")' is not supported");
+	check_target("x86_64", "__attribute__((__target__(\"no-sse\"))) int f(int a);\n", 0, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+	check_target("x86_64", "int f(int a) __attribute__((target));\nint g(int a) __attribute__((target(1, (2))));\n", 0, 0, 0, NULL);
+
+	/* The attributes that stand next to each other are read as one string. */
+	check_target("x86_64", "int f(int a) __attribute__((target(\"no-sse\"), target(\"sse2\")));\n", 0, 0, 0, NULL);
+	check_target("x86_64", "int f(int a) __attribute__((target(\"no-sse\"))) __attribute__((target(\"avx2\")));\n", 0, 0, 0, NULL);
+	check_target("x86_64", "int f(int a) __attribute__((target(\"sse2\"), target(\"no-sse\")));\n", 0, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+	check_target("x86_64", "[[gnu::target(\"no-sse\"), gnu::target(\"sse2\")]] int f(int a);\n[[gnu::target(\"no-sse\")]] [[gnu::target(\"sse2\")]] int g(int a);\n", 0, 0, 0, NULL);
+	check_target("x86_64", "[[gnu::target(\"sse2\"), gnu::target((\"no-sse\"))]] int f(int a) { return a; }\n", 0, 1, 0, "attribute 'gnu::target(\"no-sse\")' is not supported");
+	check_target("arm64", "int f(int a) __attribute__((target(\"+nosimd\"), target(\"+simd\")));\n", 0, 0, 0, NULL);
+	check_target("arm64", "int f(int a) __attribute__((target(\"+nofp\"), target(\"+crc\")));\n", 0, 1, 0, "attribute 'target(\"+nofp\")' is not supported");
+
+	/* One mistake is reported once, at a declaration and at the definition after it. */
+	check_target("x86_64", "int f(int a) __attribute__((target(\"no-sse\")));\nint f(int a) { return a; }\n", 0, 1, 0, NULL);
+}
+
+/*
+ * Checks the pragmas that give the functions after them a target.
+ *
+ * The words mean what they mean in the attribute, and a function that is
+ * defined while a word takes the floating-point registers away, or was
+ * declared so, is an error.  The rows are what GCC 14 does with a function
+ * of double on x86_64, save the parentheses inside parentheses, which GCC
+ * warns about and ignores.
+ *
+ * Values referenced: the GCC user documentation, function specific option
+ * pragmas.
+ */
+static void
+test_target_pragmas(void)
+{
+	/* The lines before a function f, a letter for x86_64 and one for arm64 (E for an error, - for nothing) and the word the error names. */
+	static const char *const expected[][3] = {
+		{ "#pragma GCC target(\"general-regs-only\")\n", "EE", "general-regs-only" },
+		{ "#pragma GCC target(\"no-sse\")\n", "E-", "no-sse" },
+		{ "#pragma GCC target \"no-sse2\"\n", "E-", "no-sse2" },
+		{ "#pragma GCC target((\"no-sse\"))\n", "E-", "no-sse" },
+		{ "#pragma GCC target(\"avx2\", \"no-sse\")\n", "E-", "no-sse" },
+		{ "#pragma GCC target(\"avx2,\" \"no-sse\")\n", "E-", "no-sse" },
+		{ "#pragma GCC target(\"+nofp\")\n", "-E", "+nofp" },
+		{ "#pragma GCC target(\"+nosimd\")\n", "-E", "+nosimd" },
+		{ "_Pragma(\"GCC target(\\\"no-sse\\\")\")\n", "E-", "no-sse" },
+		{ "#pragma GCC target(\"sse2,avx2,+crc\")\n", "--", "" },
+		{ "#pragma GCC target(\"no-sse,sse3\")\n", "--", "" },
+		{ "#pragma GCC target(\"no-sse\")\n#pragma GCC target(\"sse2\")\n", "--", "" },
+		{ "#pragma GCC target(\"sse2\")\n#pragma GCC target(\"no-sse\")\n", "E-", "no-sse" },
+		{ "#pragma GCC target(\"+nofp\")\n#pragma GCC target(\"+simd\")\n", "--", "" },
+		{ "#pragma GCC target(\"no-sse\")\n#pragma GCC reset_options\n", "--", "" },
+		{ "#pragma GCC push_options\n#pragma GCC target(\"no-sse\")\n", "E-", "no-sse" },
+		{ "#pragma GCC push_options\n#pragma GCC target(\"no-sse\")\n#pragma GCC pop_options\n", "--", "" },
+		{ "#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC target(\"sse2\")\n#pragma GCC pop_options\n", "E-", "no-sse" },
+		{ "#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC reset_options\n", "--", "" },
+		{ "#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC reset_options\n#pragma GCC pop_options\n", "E-", "no-sse" },
+		{ "#pragma GCC push_options\n#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC pop_options\n", "E-", "no-sse" },
+		{ "#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC target(\"sse2\")\n#pragma GCC push_options\n#pragma GCC pop_options\n#pragma GCC pop_options\n", "E-", "no-sse" },
+		{ "#pragma GCC push_options\n#pragma GCC target(\"no-sse\")\n#pragma GCC push_options\n#pragma GCC target(\"sse2\")\n#pragma GCC pop_options\n#pragma GCC pop_options\n", "--", "" },
+		{ "#pragma GCC target(\"no-sse\")\n__attribute__((target(\"sse2\")))\n", "--", "" },
+		{ "#pragma GCC target(\"no-sse\")\n[[gnu::target(\"avx\")]]\n", "--", "" },
+		{ "#pragma GCC target(\"no-sse\")\n__attribute__((target(\"popcnt\")))\n", "E-", "no-sse" },
+		{ "#pragma GCC target(\"no-sse\")\nint f(int a);\n#pragma GCC reset_options\n", "E-", "no-sse" },
+		{ "int f(int a);\n#pragma GCC target(\"no-sse\")\n", "E-", "no-sse" },
+		{ "#pragma GCC target(\"no-sse\")\nint g(int a);\nextern double d;\n#pragma GCC reset_options\n", "--", "" },
+		{ "int g(int a) {\n#pragma GCC target(\"no-sse\")\nreturn a; }\n", "E-", "no-sse" }
+	};
+	static const char *const targets[] = { "x86_64", "arm64" };
+	char source[512];
+	char message[128];
+	size_t index;
+	size_t target;
+
+	/* Defines the function after the lines, and one after it that a reset gives the registers back to. */
+	for (index = 0; index < ZC_COUNTOF(expected); index++) {
+		sprintf(source, "%sint f(int a) { return a; }\n#pragma GCC reset_options\nint h(int a) { return a; }\n", expected[index][0]);
+		sprintf(message, "'#pragma GCC target(\"%s\")' is not supported for the function 'f'", expected[index][2]);
+		for (target = 0; target < ZC_COUNTOF(targets); target++) {
+			if (expected[index][1][target] == 'E')
+				check_target(targets[target], source, 0, 1, 0, message);
+			else
+				check_target(targets[target], source, 0, 0, 0, NULL);
+		}
+	}
+
+	/* A pragma after a function, however far the parser looked ahead, does not reach it. */
+	check_target("x86_64", "int f(int a) { return a; }\n#pragma GCC target(\"no-sse\")\nint x;\n", 0, 0, 0, NULL);
+	check_target("x86_64", "int f(int a) { return a; }\n#pragma GCC target(\"no-sse\")\n", 0, 0, 0, NULL);
+
+	/* One function after another is reported. */
+	check_target("x86_64", "#pragma GCC target(\"no-sse\")\nint f(int a) { return a; }\nint g(int a) { return a; }\n", 0, 2, 0, "for the function 'g'");
+
+	/* A pragma without its string or its push_options is warned about, also at the end of the file, and so is one inside an expression, which is carried out. */
+	check_target("x86_64", "#pragma GCC target\nint f(int a) { return a; }\n", 0, 0, 1, "'#pragma GCC target' without a string ignored");
+	check_target("x86_64", "#pragma GCC pop_options\nint f(int a) { return a; }\n", 0, 0, 1, "'#pragma GCC pop_options' without a '#pragma GCC push_options' ignored");
+	check_target("x86_64", "int x;\n#pragma GCC pop_options\n", 0, 0, 1, "'#pragma GCC pop_options' without a '#pragma GCC push_options' ignored");
+	check_target("x86_64", "int x = 1 +\n#pragma GCC target(\"no-sse\")\n2;\nint f(int a) { return a; }\n", 0, 1, 0, "for the function 'f'");
+
+	/* The other pragmas of GCC are read past as before. */
+	check_target("x86_64", "#pragma GCC optimize(\"no-sse\")\n#pragma GCC diagnostic push\nint f(int a) { return a; }\n", 0, 0, 0, NULL);
+}
+
+/*
+ * Checks target on a static function, which is refused only when something reaches it.
+ *
+ * Expected values: GCC 14 makes no code for a static inline function that
+ * nothing reaches, so it accepts the same units, and refuses a function
+ * with a floating value in the others.
+ */
+static void
+test_target_static(void)
+{
+	/* What follows the static functions f and g, of which g calls f, and how many errors and warnings there are: h calls a static function that has no definition in one. */
+	static const struct {
+		const char *rest;
+		unsigned long errors;
+		unsigned long warnings;
+	} units[] = {
+		{ "int h(int a) { return a; }\n", 0, 0 },
+		{ "static int h(int a) { return g(a); }\n", 0, 0 },
+		{ "static int h(int a) { return a ? h(a - 1) : f(a); }\n", 0, 0 },
+		{ "static int u(int a); int h(int a) { return u(a); }\n", 0, 1 },
+		{ "static int h(int a); static int k(int a) { return h(a); } static int h(int a) { return a ? k(a) : f(a); }\n", 0, 0 },
+		{ "int h(int a) { return f(a); }\n", 1, 0 },
+		{ "int h(int a) { return g(a); }\n", 2, 0 },
+		{ "static int k(int a) { return g(a); } int h(int a) { return k(a); }\n", 2, 0 },
+		{ "static int k(int a) { return a; } int h(int a) { return f(a) + k(a); }\n", 1, 0 },
+		{ "int (*p)(int) = f;\n", 1, 0 },
+		{ "int (*h(void))(int) { return &g; }\n", 2, 0 },
+		{ "int h(void) { static int (*const p)(int) = f; return p(1); }\n", 1, 0 },
+		{ "void h(void) { __asm__ volatile (\"\" : : \"r\" (f)); }\n", 1, 0 },
+		{ "__attribute__((used)) static int h(int a) { return f(a); }\n", 1, 0 },
+		{ "__attribute__((constructor)) static void h(void) { g(1); }\n", 2, 0 },
+		{ "__attribute__((destructor)) static void h(void) { g(1); }\n", 2, 0 },
+		{ "extern int h(int a) __attribute__((alias(\"f\")));\n", 1, 0 }
+	};
+	static const char by_pragma[] =
+		"#pragma GCC push_options\n#pragma GCC target(\"general-regs-only\")\n"
+		"static inline int f(int a) { return a; }\nstatic int g(int a) { return f(a); }\n#pragma GCC pop_options\n";
+	static const char by_attribute[] =
+		"__attribute__((target(\"general-regs-only\"))) static inline int f(int a) { return a; }\n"
+		"static int g(int a) __attribute__((target(\"general-regs-only\")));\nstatic int g(int a) { return f(a); }\n";
+	static const char *const targets[] = { "x86_64", "arm64" };
+	const char *message;
+	char source[1024];
+	size_t index;
+	size_t target;
+
+	for (target = 0; target < ZC_COUNTOF(targets); target++) {
+		for (index = 0; index < ZC_COUNTOF(units); index++) {
+			/* The pragma. */
+			message = NULL;
+			if (units[index].errors != 0)
+				message = "'#pragma GCC target(\"general-regs-only\")' is not supported for the function 'f'";
+
+			sprintf(source, "%s%s", by_pragma, units[index].rest);
+			check_target(targets[target], source, 1, units[index].errors, units[index].warnings, message);
+
+			/* The attribute. */
+			if (units[index].errors != 0)
+				message = "attribute 'target(\"general-regs-only\")' is not supported";
+
+			sprintf(source, "%s%s", by_attribute, units[index].rest);
+			check_target(targets[target], source, 1, units[index].errors, units[index].warnings, message);
+		}
+	}
+
+	/* An external function is refused though nothing calls it, and so is an external declaration. */
+	check_target("x86_64", "#pragma GCC target(\"no-sse\")\nint f(int a) { return a; }\n", 1, 1, 0, "for the function 'f'");
+	check_target("x86_64", "__attribute__((target(\"no-sse\"))) int f(int a) { return a; }\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+	check_target("x86_64", "__attribute__((target(\"no-sse\"))) inline int f(int a) { return a; }\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+	check_target("x86_64", "__attribute__((target(\"no-sse\"))) int f(int a);\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+
+	/* A static function that refers only to itself is not reached. */
+	check_target("x86_64", "#pragma GCC target(\"no-sse\")\nstatic int f(int a) { return a ? f(a - 1) : 0; }\n", 1, 0, 0, NULL);
+
+	/* A declaration after the definition counts too, as in GCC: at the function when the unit is complete for the pragma, and where it stands for the attribute of an external one. */
+	check_target("x86_64", "int f(int a) { return a; }\n#pragma GCC target(\"no-sse\")\nint f(int a);\n", 1, 1, 0, "for the function 'f'");
+	check_target("x86_64", "int f(int a) { return a; }\n__attribute__((target(\"no-sse\"))) int f(int a);\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+	check_target("x86_64", "static int f(int a) { return a; }\nint h(int a) { return f(a); }\n#pragma GCC target(\"no-sse\")\nstatic int f(int a);\n", 1, 1, 0, "for the function 'f'");
+	check_target("x86_64", "static int f(int a) { return a; }\n#pragma GCC target(\"no-sse\")\nstatic int f(int a);\n", 1, 0, 0, NULL);
+
+	/* The attributes before and after the declarator are one string, and the word means nothing on an object. */
+	check_target("x86_64", "__attribute__((target(\"no-sse\"))) int f(int a) __attribute__((target(\"sse2\")));\n", 1, 0, 0, NULL);
+	check_target("x86_64", "__attribute__((target(\"sse2\"))) int f(int a) __attribute__((target(\"no-sse\")));\n", 1, 1, 0, "attribute 'target(\"no-sse\")' is not supported");
+	check_target("x86_64", "int x __attribute__((target(\"no-sse\")));\n", 1, 0, 0, NULL);
+}
+
+/*
+ * Checks target in a unit that is made without the floating-point registers
+ * (-mgeneral-regs-only): the word asks for what the unit has already.
+ */
+static void
+test_target_without_registers(void)
+{
+	static const char source[] =
+		"__attribute__((target(\"general-regs-only\"))) int f(int a);\n__attribute__((target(\"no-sse\"))) int g(int a);\n"
+		"#pragma GCC target(\"general-regs-only\")\nint h(int a) { return a; }\n";
+	struct fe_test_unit unit;
+	int status;
+
+	status = fe_test_open(&unit, "x86_64", source, FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	/* The driver sets the features of the module before the unit is read. */
+	unit.module.features |= ZC_FEAT_GENERAL_REGS_ONLY;
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK_U64(unit.diag.warning_count, 0);
+	fe_test_close(&unit);
+}
+
+/*
  * Checks __extension__ before attributes, which changes nothing in them.
  *
  * Expectations: the GNU C grammar (__extension__ before a declaration, which
@@ -1357,6 +2139,17 @@ main(void)
 	test_attribute_statement_value();
 	test_assume();
 	test_musttail();
+	test_unsupported();
+	test_unsupported_rows();
+	test_unsupported_rows_complete();
+	test_unsupported_prefixed();
+	test_convention_on_type();
+	test_convention_prefixed();
+	test_gnu_inline();
+	test_target_strings();
+	test_target_pragmas();
+	test_target_without_registers();
+	test_target_static();
 	test_extension_before_attributes();
 	test_noreturn_attr();
 	test_function_type_attrs();

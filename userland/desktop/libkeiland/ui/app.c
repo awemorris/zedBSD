@@ -44,6 +44,9 @@
 /* The desktop's setting of the language: a whole number, a language's place (kl_tr_language_code). */
 #define APP_LANGUAGE_KEY	"ui.language"
 
+/* The most pipes of the windows' pastes and texts sent one dispatch waits for (clipboard.c); the others wait for a later one. */
+#define APP_CLIPBOARD_FDS	128U
+
 /* The applications open, newest first. */
 static struct kl_app *app_list;
 
@@ -249,8 +252,9 @@ kl_app_dispatch(
 	struct kl_app *app,
 	int timeout_ms)
 {
-	struct pollfd descriptors[2];
+	struct pollfd descriptors[2U + APP_CLIPBOARD_FDS];
 	struct kl_window *window;
+	unsigned carried;
 	int status;
 
 	/* Each window's editing state as it is now goes out with what is flushed (edit.c). */
@@ -298,8 +302,15 @@ kl_app_dispatch(
 	descriptors[1].events = POLLIN;
 	descriptors[1].revents = 0;
 
-	/* Waits for either. */
-	status = poll(descriptors, 2, timeout_ms);
+	/* The pipes of the windows' pastes read and texts sent (clipboard.c), and no longer than their times. */
+	carried = 0U;
+	for (window = app->windows; window != NULL; window = window->app_next) {
+		carried += keiui_clipboard_fds(window, &descriptors[2U + carried], APP_CLIPBOARD_FDS - carried);
+		timeout_ms = keiui_clipboard_wait(window, timeout_ms);
+	}
+
+	/* Waits for any of them. */
+	status = poll(descriptors, (nfds_t)(2U + carried), timeout_ms);
 
 	/* Reads the compositor's events, or gives the reservation back. */
 	if (status > 0 && (descriptors[0].revents & POLLIN) != 0) {
@@ -320,6 +331,10 @@ kl_app_dispatch(
 	status = wl_display_dispatch_pending(app->display);
 	if (status < 0)
 		return -1;
+
+	/* The windows' pastes and texts sent move on; a paste that ended queues its input. */
+	for (window = app->windows; window != NULL; window = window->app_next)
+		keiui_clipboard_step(window);
 
 	/* The settings' events read: a change of the language queues its event. */
 	if (app->settings != NULL)
@@ -734,6 +749,42 @@ keiui_app_forget(
 	/* The window is no application's any more. */
 	window->app = NULL;
 	window->app_next = NULL;
+}
+
+/*
+ * Takes the KL_WINDOW_PASTE input of a window's paste out of the
+ * application's queue (the others keep their order).
+ */
+void
+keiui_app_forget_paste(
+	struct kl_app *app,
+	const struct kl_window *window,
+	int32_t number)
+{
+	const struct kl_app_event *event;
+	unsigned kept;
+	unsigned index;
+	unsigned from;
+	unsigned to;
+
+	/* The queue again without the paste's input. */
+	kept = 0;
+	for (index = 0; index < app->event_count; index++) {
+		from = (app->event_first + index) % KEIUI_APP_EVENTS;
+		event = &app->events[from];
+		if (event->window == window &&
+		    event->kind == KL_APP_WINDOW &&
+		    event->input.kind == KL_WINDOW_PASTE &&
+		    event->input.id == number)
+			continue;
+		to = (app->event_first + kept) % KEIUI_APP_EVENTS;
+		if (to != from)
+			app->events[to] = app->events[from];
+		kept++;
+	}
+
+	/* The queue is as long as what was kept. */
+	app->event_count = kept;
 }
 
 /*

@@ -201,6 +201,9 @@ kl_app_dispatch(
 	if (queued)
 		wait = 0U;
 
+	/* Nor past a paste that ends now or waits too long (clipboard.c). */
+	wait = keiui_win32_pastes_wait(app, wait);
+
 	/* The posts' wake and the thread's messages, together. */
 	wake = (HANDLE)keiui_wake_event(&app->post_wake);
 	waited = MsgWaitForMultipleObjectsEx(1U, &wake, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -218,6 +221,9 @@ kl_app_dispatch(
 		(void)TranslateMessage(&message);
 		(void)DispatchMessageW(&message);
 	}
+
+	/* The pastes that are over queue their inputs. */
+	keiui_win32_pastes_step(app);
 
 	/* Succeeded: what happened is queued. */
 	return 0;

@@ -43,8 +43,15 @@ build() {
 	}
 }
 SOURCE=$ROOT/userland/base/make
-build "$WORK/make" "$SOURCE" -O1 -g -fsanitize=address,undefined \
-    -fno-sanitize-recover=all
+# A compiler without the sanitizers builds make as it is.
+SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
+echo 'int main(void) { return 0; }' >"$WORK/probe.c"
+$CC $SANITIZE "$WORK/probe.c" -o "$WORK/probe" >"$WORK/probe.log" 2>&1 &&
+    "$WORK/probe" >>"$WORK/probe.log" 2>&1 || {
+	echo "NOTE: $CC has no ASan and UBSan here: make is built without them"
+	SANITIZE=
+}
+build "$WORK/make" "$SOURCE" -O1 -g $SANITIZE
 MAKE=$WORK/make
 
 FAILED=0
@@ -383,7 +390,8 @@ milliseconds() {
 }
 
 # The makefiles of the tree need no chain: a make that looks for none (its
-# search may try no rule) prints the same, and takes about the same time.
+# search may try no rule) prints the same, and takes about the same time.  The
+# names of temporary files end with a process number, which is not compared.
 if [ -f "$ROOT/config.mk" ]; then
 	mkdir -p "$WORK/none" "$WORK/with"
 	cp "$SOURCE"/*.c "$SOURCE"/*.h "$WORK/none/"
@@ -403,8 +411,8 @@ $none" \
 		middle=$(milliseconds)
 		(cd "$ROOT" && "$WORK/with/make" -n "$goal") >"$WORK/with/$goal" 2>&1
 		end=$(milliseconds)
-		sed "s,$WORK/none/make,MAKE,g" "$WORK/none/$goal" >"$WORK/none/$goal.txt"
-		sed "s,$WORK/with/make,MAKE,g" "$WORK/with/$goal" >"$WORK/with/$goal.txt"
+		sed "s,$WORK/none/make,MAKE,g; s/\.tmp\.[0-9][0-9]*/.tmp.PID/g; s/\.names\.[0-9][0-9]*/.names.PID/g; s/\.lists\.[0-9][0-9]*/.lists.PID/g" "$WORK/none/$goal" >"$WORK/none/$goal.txt"
+		sed "s,$WORK/with/make,MAKE,g; s/\.tmp\.[0-9][0-9]*/.tmp.PID/g; s/\.names\.[0-9][0-9]*/.names.PID/g; s/\.lists\.[0-9][0-9]*/.lists.PID/g" "$WORK/with/$goal" >"$WORK/with/$goal.txt"
 		without=$((middle - start))
 		with=$((end - middle))
 		lines=$(wc -l <"$WORK/with/$goal.txt")

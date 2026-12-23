@@ -102,7 +102,9 @@ struct lk_input {
 	int whole_archive_end;		/* 1: a marker; the archives after it are read as needed again (--no-whole-archive) */
 	int as_needed_start;		/* 1: a marker; the shared objects after it are recorded only when a name of theirs is used (--as-needed) */
 	int as_needed_end;		/* 1: a marker; the shared objects after it are recorded in any case again (--no-as-needed) */
-	int state_push;			/* 1: a marker; keeps the two choices above for a later state_pop (--push-state) */
+	int archives_only_start;	/* 1: a marker; no shared object may stand after it (-Bstatic) */
+	int archives_only_end;		/* 1: a marker; shared objects may stand after it again (-Bdynamic) */
+	int state_push;			/* 1: a marker; keeps the three choices above for a later state_pop (--push-state) */
 	int state_pop;			/* 1: a marker; brings back the choices the last state_push kept (--pop-state) */
 };
 
@@ -116,9 +118,10 @@ struct lk_options {
 	const char *interpreter;	/* PIE only; default target->dynamic_linker ("/lib/ld.so") */
 	const char *soname;		/* SHARED only, or NULL (then no DT_SONAME) */
 	const char *runpath;		/* DT_RUNPATH, or NULL */
+	char *joined_runpath;		/* the string runpath points at when lk_options_parse_word made it of several directories, else NULL; freed by lk_options_free */
 	const char *entry;		/* default "_start"; NULL for a shared object without -e */
 	uint64_t stack_size;		/* PT_GNU_STACK p_memsz; default 0x100000 */
-	int strip;			/* -s: no .symtab / .strtab */
+	int strip;			/* -s: no .symtab / .strtab; in a relocatable output, no debugging sections and no local symbols it does not need */
 	int export_dynamic;		/* -E: every defined global of an executable goes into .dynsym */
 	int symbolic_functions;		/* -Bsymbolic-functions: a shared object's functions bind to themselves */
 	int symbolic;			/* -Bsymbolic: every symbol of a shared object binds to itself */
@@ -139,7 +142,8 @@ struct lk_options {
 void lk_options_init(struct lk_options *options, const struct zc_target *target);
 
 /*
- * Frees what lk_options_parse_word allocated for the options (the list of --export-dynamic-symbol-list files).
+ * Frees what lk_options_parse_word allocated for the options: the list of --export-dynamic-symbol-list files and
+ * the joined runpath, which runpath may point at.
  */
 void lk_options_free(struct lk_options *options);
 
@@ -148,13 +152,15 @@ void lk_options_free(struct lk_options *options);
  * advances *index past what it read.
  *
  * --start-group and --end-group append marker inputs.  A second -rpath is
- * joined to the first with ':' in a new string that lives as long as the
- * process.  --version-script FILE is kept in version_script (a second one is
+ * joined to the first with ':' in a new string that lk_options_free frees.
+ * --version-script FILE is kept in version_script (a second one is
  * an error); --icf=none, --icf=safe and --icf=all are accepted and change
  * nothing.  -r and --relocatable make the output a relocatable object.
  * --whole-archive and --no-whole-archive append markers that make the
  * archives after them be read whole or as needed.  --as-needed,
- * --no-as-needed, --push-state and --pop-state append markers too.
+ * --no-as-needed, --push-state and --pop-state append markers too, and so do
+ * -Bstatic (-dn, -non_shared) and -Bdynamic (-dy, -call_shared), after which a
+ * caller that looks for libraries asks lk_inputs_archives_only.
  * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
  * number is accepted and changes nothing.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.
@@ -217,6 +223,7 @@ struct lk_symbol {
 	int version_local;			/* a global made local by the version script's local: patterns */
 	uint16_t version;			/* the index of the version the script gives a global, 0 for none */
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
+	int dropped_strongly;			/* a COMDAT group that was dropped had a non-weak definition */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
 	uint32_t live_references;		/* relocations to it that scan passed to ops->scan (not consumed) */
 	struct lk_file *file;			/* defining file, or the first referencing file for UNDEFINED */
@@ -404,6 +411,7 @@ struct lk_ctx {
 	struct zc_vec export_patterns;		/* const char *, ctx arena: the names (globs) of the export lists */
 	const struct lk_version_script *versions;	/* the version script when it has named nodes and the output is shared, else NULL */
 	uint32_t tls_ld_index;			/* LK_NONE */
+	int has_shared;				/* a shared object is among the inputs, needed or not */
 	int got_referenced;			/* _GLOBAL_OFFSET_TABLE_ or a GOT-relative relocation seen */
 	struct lk_output_section *s_interp, *s_dynsym, *s_dynstr, *s_hash, *s_rela_dyn, *s_rela_plt;
 	struct lk_output_section *s_versym, *s_verdef;
@@ -440,7 +448,10 @@ int lk_output_is_shared(const struct lk_ctx *ctx);
 int lk_symbol_is_preemptible(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
 
 /*
- * Resolved at run time: shared definition, preemptible, or undefined in a dynamic output.
+ * Resolved at run time: shared definition, preemptible, or an undefined name
+ * the output leaves to the loader (every strongly referenced one; of a shared
+ * object the visible weakly referenced ones too, and of a PIE, when a shared
+ * object is among the inputs, those of them that are not thread-local).
  */
 int lk_symbol_is_dynamic(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
 
@@ -657,6 +668,12 @@ int lk_load_inputs(struct lk_ctx *ctx, const struct lk_input *inputs, size_t cou
 const struct zc_target *lk_inputs_target(const struct lk_input *inputs, size_t count);
 
 /*
+ * Tells whether the markers among the inputs read so far (struct lk_input)
+ * leave only archives for a library that comes next: 1 after -Bstatic, or 0.
+ */
+int lk_inputs_archives_only(const struct zc_vec *inputs);
+
+/*
  * Makes one archive member a file of the link and adds its symbols.
  */
 int lk_load_archive_member(struct lk_ctx *ctx, struct lk_archive *archive, size_t member);
@@ -671,7 +688,8 @@ int lk_symbols_add_file(struct lk_ctx *ctx, struct lk_file *file);
 /*
  * Loads archive members that define a strongly referenced undefined
  * symbol, again and again until none is loaded (every archive is one
- * group).
+ * group).  A name whose strong definition went with a dropped COMDAT group,
+ * and that still has no definition then, counts as strongly referenced.
  */
 int lk_resolve_archives(struct lk_ctx *ctx);
 
@@ -684,8 +702,9 @@ int lk_symbols_finish(struct lk_ctx *ctx);
 /*
  * Decides which shared objects the output needs: each one that was not named
  * under --as-needed, and each other one that defines a name an object refers
- * to with a reference that is not weak.  A name of a shared object that is not
- * needed is left as a weak import.
+ * to with a reference that is not weak.  An import then has the binding of the
+ * references to it: weak when every one is (so each name of a shared object that
+ * is not needed), and global otherwise.
  */
 void lk_symbols_settle_needed(struct lk_ctx *ctx);
 

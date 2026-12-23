@@ -129,6 +129,10 @@ struct net_send {
 	const char *cookie_site;
 	const char *cookie_initiator;
 	int cookie_top_level;
+	/* The origin a document's POST is started from, "null" for an opaque one (its Origin line under the referrer policy; NULL: no line). */
+	const char *origin;
+	/* Whether it must reach the server at most once (a document's POST): it takes no kept connection and is not sent again after one is lost. */
+	int once;
 	/* The request's mode, what Sec-Fetch-Mode says (a NET_MODE_*; 0 follows from what it is for). */
 	int mode;
 	/* Whether it loads a document nested in another (an iframe). */
@@ -141,6 +145,12 @@ struct net_send {
 	int speculative;
 	/* Whether an image waits for a place behind the other images (what the page does not know yet to be near the viewport) until it is urged (net_request_urge). */
 	int background;
+	/*
+	 * What a redirect's next URL is asked of before it is followed (NULL: nothing): hop_check tells whether the rules
+	 * (a text the loader copies) refuse the URL.  It runs on the network thread and may read its arguments only.
+	 */
+	int (*hop_check)(const char *rules, const struct net_url *next);
+	const char *hop_rules;
 };
 
 /* The modes of a request (net_send). */
@@ -307,7 +317,9 @@ typedef void (*net_request_progress)(void *context, struct net_request *request)
  * last time.  The body bytes are always a prefix of the body the callback of
  * the request's end gives, and follow one another without a gap.  A request
  * with a body is also told how much of the body went out: sent_moved says it
- * grew since the last time, and sent is how many bytes of the body went.
+ * grew since the last time, and sent is how many bytes of the body went.  With
+ * the head come the times of the fetch as they are then (those of the steps
+ * not taken yet, such as its end, are 0).
  */
 struct net_progress {
 	int head;
@@ -317,6 +329,7 @@ struct net_progress {
 	struct wb_buffer headers;
 	struct wb_buffer url;
 	struct wb_buffer bytes;
+	struct net_timing timing;
 };
 
 /*
@@ -402,9 +415,11 @@ void net_http_framing_update(struct net_http_framing *framing, const unsigned ch
 int net_http_peek_caching(const unsigned char *raw, size_t length, struct net_http_caching *caching);
 int net_http_parse_response(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const struct wb_buffer *raw, struct net_response *response, struct wb_buffer *location);
 int net_http_is_redirect(int status);
+int net_http_header_facts(const char *headers, size_t length, struct wb_buffer *content_type, int *no_store);
 int net_http_is_web(const char *scheme);
 int net_http_referer(const char *source, const struct net_url *target, int policy, struct wb_buffer *out);
 int net_referrer_policy_parse(const char *text, size_t length, int form);
+void net_http_drop_body_headers(char *headers);
 int net_http_referrer_policy_header(const char *headers, size_t length);
 void net_response_release(struct net_response *response);
 
@@ -452,10 +467,16 @@ void net_request_take_progress(struct net_request *request, struct net_progress 
 void net_request_cancel(struct net_request *request);
 /* Whether a request was cancelled (net_request_cancel), from its client's thread. */
 int net_request_cancelled(const struct net_request *request);
+/* Whether a request has ended and its callback, which the next dispatch calls, was not called yet; from its client's thread. */
+int net_request_ended(const struct net_request *request);
 /* Lets a speculative request, or an image sent in the background, that something now needs wait for a place as the others do; from its client's thread, before its callback. */
 void net_request_urge(struct net_request *request);
 /* Leaves a request out of its client's pending count (one nothing waits for), from its client's thread. */
 void net_request_uncount(struct net_request *request);
+/* Tells whether the request that brought a response was a POST, after its redirects. */
+int net_request_posted(const struct net_request *request);
+/* The URL of the redirect that a request's rules refused (it was not followed), or NULL. */
+const char *net_request_stopped(const struct net_request *request);
 /* Copies a request's times; any thread that holds the request may ask. */
 void net_request_timing(const struct net_request *request, struct net_timing *timing);
 int net_request_error(const struct net_request *request);
@@ -479,6 +500,7 @@ void net_loader_client_close(struct net_loader_client *client);
 int net_loader_client_send(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, net_request_done done, void *context, struct net_request **request);
 int net_loader_client_start_waited(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, struct net_request **request);
 size_t net_loader_client_pending(const struct net_loader_client *client);
+size_t net_loader_client_live(struct net_loader_client *client);
 void net_loader_client_wait(struct net_loader_client *client, int timeout);
 int net_loader_client_dispatch_until(struct net_loader_client *client, uint64_t deadline);
 void net_loader_client_set_epoch(struct net_loader_client *client, uint64_t epoch);

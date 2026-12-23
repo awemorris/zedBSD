@@ -17,9 +17,11 @@
  * reads only fallthrough from it.  The name of an attribute is looked up with one pair of
  * leading and trailing underscores removed.  Attributes that matter are
  * packed, aligned, weak, visibility, section, used and noreturn; others that
- * only describe a function to a warning pass are read and dropped; an
- * attribute of another compiler is warned about and read past, and the few
- * the compiler cannot honor are errors.  A builtin is typed from the
+ * only describe a function to a warning pass are read and dropped.  An
+ * attribute that changes what the program means and that this compiler does
+ * not carry out (ifunc, naked, cleanup and the others of
+ * unsupported_attribute_table) is an error, and any other name is warned
+ * about and read past.  A builtin is typed from the
  * argument list of a call to a name that begins with __builtin_: the
  * infinities and NaNs fold to floating constants, the byte swaps and
  * alloca and expect stay as builtin calls for the IR generator.
@@ -42,13 +44,40 @@
 typedef char bits_builtins_are_in_a_row[(FE_BUILTIN_FFSLL - FE_BUILTIN_CLZ == 14) ? 1 : -1];
 
 /*
+ * The targets on which an attribute the compiler does not carry out changes
+ * the program: a set of architectures.  An attribute that names a calling
+ * convention or a register rule of one processor means nothing on another,
+ * where it is only warned about.
+ */
+#define ON_X86_64	(1U << ZC_ARCH_X86_64)
+#define ON_ARM64	(1U << ZC_ARCH_ARM64)
+#define ON_RISCV64	(1U << ZC_ARCH_RISCV64)
+#define ON_I386		(1U << ZC_ARCH_I386)
+#define ON_PPC32	(1U << ZC_ARCH_PPC32)
+#define ON_PPC64	(1U << ZC_ARCH_PPC64)
+#define ON_M68K		(1U << ZC_ARCH_M68K)
+#define ON_X86		(ON_X86_64 | ON_I386)
+#define ON_ANY		(ON_X86 | ON_ARM64 | ON_RISCV64 | ON_PPC32 | ON_PPC64 | ON_M68K)
+
+/*
+ * How such an attribute may be spelled: in __attribute__ and after gnu::, or
+ * after one of the other prefixes of the standard syntax.
+ */
+#define SPELLED_GNU	1U
+#define SPELLED_CLANG	2U
+#define SPELLED_ARM	4U
+#define SPELLED_RISCV	8U
+
+/*
  * How an attribute name is treated once its underscores are stripped.
  *
  * Most change the object or the type; unused marks the declaration as meant
  * to stay unused, deprecated makes each use of the name warn, fallthrough
- * and assume are statements, an ignored one is read and has no effect on the
- * code, and an unsupported one is refused, since the program would not mean
- * what it says without it.
+ * and assume are statements, and an ignored one is read and has no effect on
+ * the code.  gnu_inline is remembered so that a function it would change can
+ * be refused, and target is read for the few strings that would change the
+ * code.  The attributes that are always refused are in a table of their
+ * own.
  */
 enum attribute_kind {
 	ATTRIBUTE_PACKED,
@@ -65,13 +94,14 @@ enum attribute_kind {
 	ATTRIBUTE_DESTRUCTOR,
 	ATTRIBUTE_NOINLINE,
 	ATTRIBUTE_ALWAYS_INLINE,
+	ATTRIBUTE_GNU_INLINE,
 	ATTRIBUTE_MS_ABI,
 	ATTRIBUTE_SYSV_ABI,
 	ATTRIBUTE_REGPARM,
 	ATTRIBUTE_FALLTHROUGH,
 	ATTRIBUTE_ASSUME,
-	ATTRIBUTE_IGNORED,
-	ATTRIBUTE_UNSUPPORTED
+	ATTRIBUTE_TARGET,
+	ATTRIBUTE_IGNORED
 };
 
 /*
@@ -85,9 +115,9 @@ struct attribute_entry {
 /*
  * The attributes the front end knows (design table of the extension set).
  *
- * A name that is not here is warned about and read past, so a header that
- * carries an attribute of another compiler still parses.  The table is
- * read-only and lives for the whole run.
+ * A name that is neither here nor in unsupported_attribute_table is warned
+ * about and read past, so a header that carries an attribute of another
+ * compiler still parses.  The table is read-only and lives for the whole run.
  */
 static const struct attribute_entry attribute_table[] = {
 	{ "packed", ATTRIBUTE_PACKED },
@@ -118,7 +148,7 @@ static const struct attribute_entry attribute_table[] = {
 	/* may_alias asks for access through a type that may alias others; no pass here uses the types to prove that two accesses are different, so the meaning holds without anything done. */
 	{ "may_alias", ATTRIBUTE_IGNORED },
 	{ "artificial", ATTRIBUTE_IGNORED },
-	{ "gnu_inline", ATTRIBUTE_IGNORED },
+	{ "gnu_inline", ATTRIBUTE_GNU_INLINE },
 	{ "leaf", ATTRIBUTE_IGNORED },
 	{ "nothrow", ATTRIBUTE_IGNORED },
 	{ "flatten", ATTRIBUTE_IGNORED },
@@ -126,7 +156,7 @@ static const struct attribute_entry attribute_table[] = {
 	{ "no_sanitize", ATTRIBUTE_IGNORED },
 	{ "no_instrument_function", ATTRIBUTE_IGNORED },
 	{ "optimize", ATTRIBUTE_IGNORED },
-	{ "target", ATTRIBUTE_IGNORED },
+	{ "target", ATTRIBUTE_TARGET },
 	{ "returns_nonnull", ATTRIBUTE_IGNORED },
 	{ "alloc_size", ATTRIBUTE_IGNORED },
 	{ "warning", ATTRIBUTE_IGNORED },
@@ -137,12 +167,149 @@ static const struct attribute_entry attribute_table[] = {
 	{ "assume", ATTRIBUTE_ASSUME },
 	{ "alias", ATTRIBUTE_ALIAS },
 	{ "constructor", ATTRIBUTE_CONSTRUCTOR },
-	{ "destructor", ATTRIBUTE_DESTRUCTOR },
-	{ "cleanup", ATTRIBUTE_UNSUPPORTED },
-	{ "vector_size", ATTRIBUTE_UNSUPPORTED },
-	{ "mode", ATTRIBUTE_UNSUPPORTED },
+	{ "destructor", ATTRIBUTE_DESTRUCTOR }
+};
+
+/*
+ * One attribute that changes the code, the layout, the calling convention or
+ * the linkage of a program and that this compiler does not carry out.
+ */
+struct unsupported_attribute {
+	const char *name;
+	unsigned targets;	/* ON_*: where it has a meaning */
+	unsigned spellings;	/* SPELLED_*: how it may be written */
+};
+
+/*
+ * The attributes that are errors to use, since the program would not mean
+ * what it says without them.
+ *
+ * __has_attribute is 0 for each, so a program that asks first takes its other
+ * path.  The table is read-only and lives for the whole run.
+ *
+ * Values referenced: [GCC attribute documentation] common, x86, AArch64,
+ * RISC-V, PowerPC and m68k function, variable and type attributes; [Clang
+ * attribute reference] (the attributes with a clang spelling, and the targets
+ * the calling conventions belong to); [Arm C Language Extensions] the
+ * attributes of the arm prefix.
+ */
+static const struct unsupported_attribute unsupported_attribute_table[] = {
+	/* The function body is not an ordinary one, or is chosen when the program is loaded. */
+	{ "ifunc", ON_ANY, SPELLED_GNU },
+	{ "naked", ON_ANY, SPELLED_GNU },
+	{ "interrupt", ON_X86 | ON_RISCV64 | ON_M68K, SPELLED_GNU },
+	{ "interrupt_handler", ON_M68K, SPELLED_GNU },
+	{ "interrupt_thread", ON_M68K, SPELLED_GNU },
+	{ "patchable_function_entry", ON_ANY, SPELLED_GNU },
+	{ "ms_hook_prologue", ON_X86, SPELLED_GNU },
+	{ "force_align_arg_pointer", ON_X86, SPELLED_GNU },
+	{ "target_version", ON_ANY, SPELLED_GNU },
+	{ "cpu_dispatch", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "cpu_specific", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "strub", ON_ANY, SPELLED_GNU },
+
+	/* A function runs when a variable goes out of scope. */
+	{ "cleanup", ON_ANY, SPELLED_GNU },
+
 	/* musttail asks for a call that reuses the frame of its caller; no target makes one here, and an ordinary call in its place would let the stack grow where the program relies on it not to. */
-	{ "musttail", ATTRIBUTE_UNSUPPORTED }
+	{ "musttail", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+
+	/* The type is another one, or is stored in another way. */
+	{ "mode", ON_ANY, SPELLED_GNU },
+	{ "vector_size", ON_ANY, SPELLED_GNU },
+	{ "ext_vector_type", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "neon_vector_type", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "neon_polyvector_type", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "arm_sve_vector_bits", ON_ANY, SPELLED_GNU },
+	{ "riscv_rvv_vector_bits", ON_ANY, SPELLED_GNU },
+	{ "altivec", ON_PPC32 | ON_PPC64, SPELLED_GNU },
+	{ "matrix_type", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "address_space", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "hardbool", ON_ANY, SPELLED_GNU },
+	{ "scalar_storage_order", ON_ANY, SPELLED_GNU },
+	{ "ms_struct", ON_ANY, SPELLED_GNU },
+	{ "transparent_union", ON_ANY, SPELLED_GNU },
+
+	/* The attributes of another declaration, which may be any of the others. */
+	{ "copy", ON_ANY, SPELLED_GNU },
+
+	/* The symbol has another name, linkage or place. */
+	{ "weakref", ON_ANY, SPELLED_GNU },
+	{ "weak_import", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "symver", ON_ANY, SPELLED_GNU },
+	{ "selectany", ON_ANY, SPELLED_GNU },
+	{ "common", ON_ANY, SPELLED_GNU },
+	{ "noinit", ON_ANY, SPELLED_GNU },
+	{ "internal_linkage", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "overloadable", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "enable_if", ON_ANY, SPELLED_GNU },
+
+	/* The functions, objects and asm of the file stay in the order they are written in. */
+	{ "no_reorder", ON_ANY, SPELLED_GNU },
+
+	/* The function takes one more argument than its declaration has. */
+	{ "pass_object_size", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+	{ "pass_dynamic_object_size", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
+
+	/* The arguments are passed, or the registers are kept, by another rule. */
+	{ "stdcall", ON_I386, SPELLED_GNU },
+	{ "fastcall", ON_I386, SPELLED_GNU },
+	{ "thiscall", ON_I386, SPELLED_GNU },
+	{ "pascal", ON_I386, SPELLED_GNU | SPELLED_CLANG },
+	{ "sseregparm", ON_I386, SPELLED_GNU },
+	{ "callee_pop_aggregate_return", ON_I386, SPELLED_GNU },
+	{ "vectorcall", ON_X86, SPELLED_GNU | SPELLED_CLANG },
+	{ "regcall", ON_X86, SPELLED_GNU },
+	{ "intel_ocl_bicc", ON_X86, SPELLED_GNU },
+	{ "no_caller_saved_registers", ON_X86, SPELLED_GNU },
+	{ "no_callee_saved_registers", ON_X86, SPELLED_GNU },
+	{ "preserve_most", ON_X86 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "preserve_all", ON_X86_64 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "preserve_none", ON_X86_64 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "swiftcall", ON_X86 | ON_ARM64 | ON_PPC64, SPELLED_GNU | SPELLED_CLANG },
+	{ "swiftasynccall", ON_X86 | ON_ARM64 | ON_PPC64, SPELLED_GNU | SPELLED_CLANG },
+	{ "aarch64_vector_pcs", ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "aarch64_sve_pcs", ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "riscv_vector_cc", ON_RISCV64, SPELLED_GNU | SPELLED_CLANG },
+	{ "riscv_vls_cc", ON_RISCV64, SPELLED_GNU | SPELLED_CLANG },
+	{ "vector_cc", ON_RISCV64, SPELLED_RISCV },
+	{ "vls_cc", ON_RISCV64, SPELLED_RISCV },
+	{ "m68k_rtd", ON_M68K, SPELLED_GNU | SPELLED_CLANG },
+
+	/* The function runs in a mode of the matrix extension of arm64, or shares its state. */
+	{ "streaming", ON_ARM64, SPELLED_ARM },
+	{ "streaming_compatible", ON_ARM64, SPELLED_ARM },
+	{ "locally_streaming", ON_ARM64, SPELLED_ARM },
+	{ "new", ON_ARM64, SPELLED_ARM },
+	{ "in", ON_ARM64, SPELLED_ARM },
+	{ "out", ON_ARM64, SPELLED_ARM },
+	{ "inout", ON_ARM64, SPELLED_ARM },
+	{ "preserves", ON_ARM64, SPELLED_ARM },
+	{ "agnostic", ON_ARM64, SPELLED_ARM }
+};
+
+/*
+ * One prefix of the standard attribute syntax other than gnu, and the
+ * spelling of the table above that it stands for.
+ */
+struct attribute_prefix {
+	const char *prefix;
+	unsigned spelling;
+};
+
+/*
+ * The prefixes whose attributes may be in unsupported_attribute_table.
+ *
+ * Values referenced: [Clang attribute reference] (clang and _Clang); [Arm C
+ * Language Extensions] (arm); [RISC-V C API] (riscv).
+ */
+static const struct attribute_prefix attribute_prefix_table[] = {
+	{ "clang", SPELLED_CLANG },
+	{ "_Clang", SPELLED_CLANG },
+	{ "arm", SPELLED_ARM },
+	{ "__arm__", SPELLED_ARM },
+	{ "riscv", SPELLED_RISCV },
+	{ "__riscv__", SPELLED_RISCV }
 };
 
 /*
@@ -519,11 +686,12 @@ static const struct libm_entry libm_table[] = {
  * Every other size goes through the generic functions of the library.
  */
 struct atomic_shape {
+	const struct fe_type *type;	/* the type of the object, without qualifiers */
 	uint64_t size;			/* bytes of the object */
 	unsigned align;			/* alignment of a temporary that holds it: that of the type, raised to the size when one instruction accesses it */
 	unsigned natural_align;		/* alignment of the type, the most that is known of memory the program owns */
 	enum ir_type ir_type;		/* IR type of the value: a scalar type, or IR_BLK for an aggregate */
-	enum ir_type integer_type;	/* the integer of the same width; set when one instruction accesses the object */
+	enum ir_type integer_type;	/* the integer of the same width, for a size that has one */
 	int is_lock_free;		/* 1 when one instruction accesses the object */
 	int is_direct;			/* 1 when the value is an integer or a pointer, which the instruction takes as it is */
 	int is_block;			/* 1 for a structure, a union or a complex number, which are kept in memory */
@@ -548,6 +716,7 @@ enum atomic_order_limit {
 };
 
 static const char *attribute_base_name(struct fe_ctx *ctx, const char *spelling, size_t length);
+static const struct unsupported_attribute *find_unsupported_attribute(const char *name, unsigned spelling);
 static int parse_attribute_list(struct fe_ctx *ctx, struct fe_attrs *attrs);
 static int parse_one_attribute(struct fe_ctx *ctx, struct fe_attrs *attrs);
 static int attribute_int_argument(struct fe_ctx *ctx, const char *name, uint64_t *value);
@@ -562,6 +731,15 @@ static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const c
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_alias(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static void apply_target(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static unsigned read_target_strings(struct fe_ctx *ctx, struct fe_target *target);
+static void read_target_words(struct fe_ctx *ctx, const char *text, struct fe_target *target);
+static void read_x86_word(const struct fe_ctx *ctx, const char *word, size_t length, struct fe_target *target);
+static void read_arm64_word(const char *word, size_t length, struct fe_target *target);
+static void carry_out_options_pragma(struct fe_ctx *ctx, const struct fe_pragma *pragma);
+static void target_ask(struct fe_target *target, unsigned lost, unsigned restored);
+static const char *target_lost_word(const struct fe_target *target);
+static int target_word_in(const char *word, size_t length, const char *const *names, size_t count);
 static void apply_assume(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_deprecated(struct fe_ctx *ctx, const char *name, struct fe_attrs *attrs);
 static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *expr);
@@ -644,8 +822,11 @@ static const struct fe_type *atomic_pointee(struct fe_ctx *ctx, const struct fe_
 static struct fe_expr *atomic_value_argument(struct fe_ctx *ctx, const struct fe_expr *call, unsigned index, const struct fe_type *base);
 static int atomic_order_arguments(struct fe_ctx *ctx, struct fe_expr *call, unsigned first, unsigned count);
 static struct fe_expr *builtin_atomic_fold_lock_free(struct fe_ctx *ctx, struct fe_expr *call);
+static int atomic_query_object(struct fe_ctx *ctx, const struct fe_expr *call, const struct fe_type **object);
 static struct fe_expr *builtin_atomic_fetch(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *base);
 static struct fe_expr *builtin_atomic(struct fe_ctx *ctx, struct fe_expr *call);
+static int atomic_bitint_is_narrow(const struct fe_type *type, uint64_t size);
+static void atomic_refuse_narrow(struct fe_ctx *ctx, const struct fe_expr *call, const struct fe_type *base);
 static struct fe_expr *atomic_gnu_operand(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *type, int is_pointer_object);
 static int atomic_is_gnu_name(const char *name);
 static int builtin_atomic_select_cmpxchg(struct fe_ctx *ctx, struct fe_expr *call);
@@ -659,11 +840,14 @@ static struct fe_expr *builtin_atomic_flag(struct fe_ctx *ctx, struct fe_expr *c
 static int atomic_memory_pointee(struct fe_ctx *ctx, const struct fe_expr *call, unsigned index, uint64_t *size);
 static struct fe_expr *builtin_atomic_memory(struct fe_ctx *ctx, struct fe_expr *call);
 static void atomic_compare_orders(unsigned success_raw, unsigned failure_raw, enum ir_memory_order *success, enum ir_memory_order *failure);
-static void irgen_atomic_nand(struct fe_irgen *gen, const struct atomic_shape *shape, struct ir_operand object, struct ir_operand operand, enum ir_memory_order order, int is_new, struct fe_value *value);
+static void irgen_atomic_loop(struct fe_irgen *gen, const struct atomic_shape *shape, struct ir_operand object, struct ir_operand operand, enum ir_op operation, int is_inverted, enum ir_memory_order order, int is_new, struct fe_value *value);
+static void atomic_loop_load(struct fe_irgen *gen, const struct atomic_shape *shape, struct ir_operand object, struct ir_operand temporary);
+static struct ir_operand atomic_loop_exchange(struct fe_irgen *gen, const struct atomic_shape *shape, struct ir_operand object, struct ir_operand temporary, struct ir_operand updated, enum ir_memory_order success, enum ir_memory_order failure);
 static int irgen_sync_compare_and_swap(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static int irgen_atomic_flag(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static int irgen_atomic_memory(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static void irgen_atomic_memory_inline(struct fe_irgen *gen, const struct fe_expr *call, const struct atomic_shape *shape, const struct fe_value *pointers, const enum ir_memory_order *orders, struct fe_value *value);
+static struct ir_operand atomic_exchange_expected(struct fe_irgen *gen, const struct atomic_shape *shape, const struct fe_expr *argument, struct ir_operand object, struct ir_operand expected, struct ir_operand desired, enum ir_memory_order success, enum ir_memory_order failure);
 static void irgen_atomic_memory_call(struct fe_irgen *gen, const struct fe_expr *call, const struct atomic_shape *shape, const struct fe_value *pointers, const enum ir_memory_order *orders, struct fe_value *value);
 static void atomic_memory_access(struct fe_irgen *gen, const struct fe_expr *argument, unsigned *align, unsigned *flags);
 static struct ir_operand atomic_memory_load(struct fe_irgen *gen, const struct atomic_shape *shape, const struct fe_expr *argument, struct ir_operand address);
@@ -710,6 +894,74 @@ fe_builtin_parse_attributes(
 	return 0;
 }
 
+/* Adds the words of a target that comes after those of into. */
+void
+fe_builtin_target_append(
+	struct fe_target *into,
+	const struct fe_target *from)
+{
+	/* A diagnostic names the last attribute that asked for something it refuses. */
+	if (from->lost != 0) {
+		into->loc = from->loc;
+		into->shown = from->shown;
+	}
+
+	target_ask(into, from->lost, from->restored);
+}
+
+/*
+ * Reports a target attribute or an options pragma that takes the floating-point registers from one function.
+ *
+ * The registers are chosen for a whole unit, so one function cannot be made
+ * without them, and it would use registers that its caller did not save.  In
+ * a unit that is made without them already the word asks for nothing more.
+ */
+void
+fe_builtin_refuse_target(
+	struct fe_ctx *ctx,
+	struct fe_target *target,
+	const struct fe_symbol *function)
+{
+	const char *word;
+
+	/* Nothing in the words would change the code. */
+	word = target_lost_word(target);
+	if (word == NULL)
+		return;
+
+	/* What was judged is not asked for again. */
+	target->lost = 0;
+	if ((ctx->module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+		return;
+
+	/* An attribute is reported where it stands, and a pragma at the function it applies to. */
+	if (target->shown != NULL)
+		zc_error(ctx->diag, &target->loc, "attribute '%s(\"%s\")' is not supported; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", target->shown, word);
+	else
+		zc_error(ctx->diag, &function->loc, "'#pragma GCC target(\"%s\")' is not supported for the function '%s'; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", word, function->name);
+}
+
+/*
+ * Carries out the options pragmas passed so far, in the order of the source.
+ */
+void
+fe_builtin_carry_out_options(
+	struct fe_ctx *ctx)
+{
+	struct fe_pragma *pragma;
+
+	/* The tokens of a pragma line being read hold none, and another cannot be read inside it. */
+	if (ctx->lexer.array_active != 0)
+		return;
+
+	/* Takes them off the list one by one. */
+	while (ctx->lexer.options_first != NULL) {
+		pragma = ctx->lexer.options_first;
+		ctx->lexer.options_first = pragma->next_options;
+		carry_out_options_pragma(ctx, pragma);
+	}
+}
+
 /*
  * Applies packed and aligned attributes to a tag.
  *
@@ -742,8 +994,8 @@ fe_builtin_apply_record_attrs(
  * Applies weak, visibility, section, used, noinline, always_inline, aligned and noreturn attributes to a symbol.
  *
  * The attributes of a later declaration are added to what the symbol has: a
- * weak or used symbol stays so, the larger alignment wins, and the later
- * visibility and section replace the earlier ones.
+ * weak or used symbol stays so, the larger alignment wins, the visibility
+ * named first is kept, and the later section replaces the earlier one.
  */
 void
 fe_builtin_apply_symbol_attrs(
@@ -757,8 +1009,8 @@ fe_builtin_apply_symbol_attrs(
 	if (attrs->weak != 0)
 		symbol->attrs.weak = 1;
 
-	/* The visibility goes into the symbol's st_other. */
-	if (attrs->has_visibility != 0) {
+	/* The visibility goes into the symbol's st_other; the first one named is kept. */
+	if (attrs->has_visibility != 0 && symbol->attrs.has_visibility == 0) {
 		symbol->attrs.has_visibility = 1;
 		symbol->attrs.visibility = attrs->visibility;
 	}
@@ -781,6 +1033,9 @@ fe_builtin_apply_symbol_attrs(
 
 	if (attrs->always_inline != 0)
 		symbol->attrs.always_inline = 1;
+
+	if (attrs->gnu_inline != 0)
+		symbol->attrs.gnu_inline = 1;
 
 	/* The alignment of an object only grows. */
 	if (attrs->aligned > symbol->attrs.aligned)
@@ -910,9 +1165,10 @@ fe_builtin_table_name(
 }
 
 /*
- * The name of the attribute at index of the attribute table, in table
- * order; NULL when index is past the last one.  *supported is 0 for an
- * attribute that is an error to use, and 1 for every other.
+ * The name of the attribute at index of the attribute table and then of the
+ * table of the unsupported ones, in table order; NULL when index is past the
+ * last one.  *supported is 0 for an attribute that is, or may be, an error to
+ * use, and 1 for every other.
  */
 const char *
 fe_builtin_attribute_name(
@@ -920,18 +1176,79 @@ fe_builtin_attribute_name(
 	int *supported)
 {
 	size_t count;
+	size_t unsupported_count;
 
-	/* An index past the table has no name. */
+	/* The table of the attributes that are read comes first; gnu_inline is an error on a function that is not static. */
 	count = sizeof(attribute_table) / sizeof(attribute_table[0]);
-	if (index >= count)
+	if (index < count) {
+		*supported = 1;
+		if (attribute_table[index].kind == ATTRIBUTE_GNU_INLINE)
+			*supported = 0;
+
+		return attribute_table[index].name;
+	}
+
+	/* An index past both tables has no name. */
+	unsupported_count = sizeof(unsupported_attribute_table) / sizeof(unsupported_attribute_table[0]);
+	if (index - count >= unsupported_count)
 		return NULL;
 
-	/* Succeeded: the name of that entry, and whether using it is no error. */
-	*supported = 1;
-	if (attribute_table[index].kind == ATTRIBUTE_UNSUPPORTED)
-		*supported = 0;
+	/* Succeeded: the name of an attribute that is an error to use. */
+	*supported = 0;
+	return unsupported_attribute_table[index - count].name;
+}
 
-	return attribute_table[index].name;
+/*
+ * Tells whether prefix::name, with a prefix other than gnu, is an attribute
+ * that changes the program on this target and that the compiler does not
+ * carry out: 1 or 0.
+ *
+ * Such an attribute has to be an error, where any other one with a prefix is
+ * ignored without a word.  The name may have the underscores of the __name__
+ * form.
+ */
+int
+fe_builtin_prefixed_attribute_unsupported(
+	struct fe_ctx *ctx,
+	const char *prefix,
+	const char *name)
+{
+	const struct unsupported_attribute *unsupported;
+	const char *base;
+	size_t count;
+	size_t index;
+	size_t length;
+	unsigned spelling;
+	int different;
+
+	/* Finds what the prefix stands for. */
+	spelling = 0;
+	count = sizeof(attribute_prefix_table) / sizeof(attribute_prefix_table[0]);
+	for (index = 0; index < count; index++) {
+		different = strcmp(prefix, attribute_prefix_table[index].prefix);
+		if (different == 0) {
+			spelling = attribute_prefix_table[index].spelling;
+			break;
+		}
+	}
+
+	/* The attributes of any other prefix are not known to change anything. */
+	if (spelling == 0)
+		return 0;
+
+	/* Looks the name up among the attributes of the prefix. */
+	length = strlen(name);
+	base = attribute_base_name(ctx, name, length);
+	unsupported = find_unsupported_attribute(base, spelling);
+	if (unsupported == NULL)
+		return 0;
+
+	/* It is ignored where the target has nothing it could change. */
+	if ((unsupported->targets & (1U << ctx->target->arch)) == 0)
+		return 0;
+
+	/* Succeeded: the program would not mean what it says without it. */
+	return 1;
 }
 
 /*
@@ -1568,6 +1885,34 @@ attribute_base_name(
 }
 
 /*
+ * Finds an attribute the compiler does not carry out by its name without
+ * underscores and the way it is spelled (SPELLED_*); NULL when it is not one.
+ */
+static const struct unsupported_attribute *
+find_unsupported_attribute(
+	const char *name,
+	unsigned spelling)
+{
+	size_t count;
+	size_t index;
+	int different;
+
+	/* Compares the name with each entry that may be spelled so. */
+	count = sizeof(unsupported_attribute_table) / sizeof(unsupported_attribute_table[0]);
+	for (index = 0; index < count; index++) {
+		if ((unsupported_attribute_table[index].spellings & spelling) == 0)
+			continue;
+
+		different = strcmp(name, unsupported_attribute_table[index].name);
+		if (different == 0)
+			return &unsupported_attribute_table[index];
+	}
+
+	/* The name is not in the table. */
+	return NULL;
+}
+
+/*
  * Reads one __attribute__((...)) list: 0, or -1 when its punctuation is broken.
  *
  * The caller found the keyword.  A broken list is skipped to its closing
@@ -1675,8 +2020,9 @@ parse_one_attribute(
  * Reads the arguments of the attribute whose name was read and adds it to attrs: 1, or 0 when it has no effect.
  *
  * The name may have the underscores of the __name__ form.  An unknown name
- * warns, a wrong argument is reported and the attribute is dropped, and the
- * stream is left after the arguments.  [[gnu::name]] comes here too.
+ * warns, a name the program would not mean the same without is an error, a
+ * wrong argument is reported and the attribute is dropped, and the stream is
+ * left after the arguments.  [[gnu::name]] comes here too.
  */
 int
 fe_builtin_parse_named_attribute(
@@ -1688,6 +2034,7 @@ fe_builtin_parse_named_attribute(
 	struct fe_attrs *attrs)
 {
 	const struct attribute_entry *entry;
+	const struct unsupported_attribute *unsupported;
 	struct zc_loc loc;
 	const char *name;
 	size_t count;
@@ -1712,9 +2059,20 @@ fe_builtin_parse_named_attribute(
 	if (shown == NULL)
 		shown = name;
 
-	/* A name of another compiler is warned about and its arguments are read past. */
+	/* A name of another compiler is reported and its arguments are read past. */
 	if (entry == NULL) {
-		zc_warning(ctx->diag, &loc, "unknown attribute '%s' ignored", shown);
+		unsupported = find_unsupported_attribute(name, SPELLED_GNU);
+		if (unsupported == NULL) {
+			/* Nothing is known to depend on it. */
+			zc_warning(ctx->diag, &loc, "unknown attribute '%s' ignored", shown);
+		} else if ((unsupported->targets & (1U << ctx->target->arch)) == 0) {
+			/* It belongs to another processor and changes nothing here. */
+			zc_warning(ctx->diag, &loc, "'%s' attribute is ignored on this target", shown);
+		} else {
+			/* The program would not mean what it says without it. */
+			zc_error(ctx->diag, &loc, "attribute '%s' is not supported", shown);
+		}
+
 		skip_attribute_arguments(ctx);
 		return 0;
 	}
@@ -1759,6 +2117,11 @@ fe_builtin_parse_named_attribute(
 
 	case ATTRIBUTE_ALWAYS_INLINE:
 		attrs->always_inline = 1;
+		skip_attribute_arguments(ctx);
+		break;
+
+	case ATTRIBUTE_GNU_INLINE:
+		attrs->gnu_inline = 1;
 		skip_attribute_arguments(ctx);
 		break;
 
@@ -1808,12 +2171,13 @@ fe_builtin_parse_named_attribute(
 		apply_assume(ctx, &loc, shown, attrs);
 		break;
 
-	case ATTRIBUTE_IGNORED:
-		skip_attribute_arguments(ctx);
+	case ATTRIBUTE_TARGET:
+		/* What it asks for is judged with the attributes next to it. */
+		apply_target(ctx, &loc, shown, attrs);
 		return 0;
 
 	default:
-		zc_error(ctx->diag, &loc, "attribute '%s' is not supported", shown);
+		/* The code does not depend on the attribute. */
 		skip_attribute_arguments(ctx);
 		return 0;
 	}
@@ -2025,8 +2389,13 @@ apply_visibility(
 	for (index = 0; index < count; index++) {
 		different = strcmp(text, visibility_table[index].name);
 		if (different == 0) {
+			/* The first visibility is kept; one that differs is reported where the name is declared. */
+			if (attrs->has_visibility == 0)
+				attrs->visibility = visibility_table[index].value;
+			else if (attrs->visibility != visibility_table[index].value)
+				attrs->visibility_conflict = 1;
+
 			attrs->has_visibility = 1;
-			attrs->visibility = visibility_table[index].value;
 			return;
 		}
 	}
@@ -2089,6 +2458,388 @@ apply_alias(
 
 	/* Succeeded: the declaration names the symbol of that name. */
 	attrs->alias = text;
+}
+
+/*
+ * Reads target("word,word", ...) into attrs.
+ *
+ * The strings may be inside more parentheses, as GCC takes them.  A word that
+ * keeps the function out of the floating-point registers is refused when no
+ * later word takes it back (fe_builtin_refuse_target), at the declaration or,
+ * for a static function, only when code that is reached needs the function.
+ * Every other word chooses instructions the code may use, or turns off some
+ * that it never uses, and has no effect.
+ *
+ * Values referenced: [GCC attribute documentation] target, x86 and AArch64
+ * function attributes; [Clang attribute reference] target.
+ */
+static void
+apply_target(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *name,
+	struct fe_attrs *attrs)
+{
+	struct fe_target target;
+	int has_argument;
+
+	/* Without an argument it asks for nothing. */
+	has_argument = is_punct_next(ctx, FE_P_LPAREN);
+	if (has_argument == 0)
+		return;
+
+	fe_advance(&ctx->lexer);
+
+	/* Reads the words, and up to the parenthesis that closes the arguments. */
+	memset(&target, 0, sizeof(target));
+	read_target_strings(ctx, &target);
+
+	/* They come after the ones of the attributes before. */
+	target.loc = *loc;
+	target.shown = name;
+	fe_builtin_target_append(&attrs->target, &target);
+}
+
+/*
+ * Reads the strings of a target attribute or pragma after its opening parenthesis, that parenthesis's closing one included, and returns how many there are.
+ *
+ * The end of a pragma line ends them too.  What is not a narrow string has no
+ * word and is read past.
+ */
+static unsigned
+read_target_strings(
+	struct fe_ctx *ctx,
+	struct fe_target *target)
+{
+	const struct fe_token *token;
+	const char *text;
+	unsigned depth;
+	unsigned count;
+
+	/* Walks forward, counting the parentheses it passes. */
+	count = 0;
+	depth = 1;
+	while (depth > 0) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			break;
+
+		/* Interns the text of a string without its terminating zero, and reads its words. */
+		if (token->kind == FE_T_STRING && token->element_size == 1) {
+			text = pp_intern(ctx->pp, (const char *)token->bytes, token->element_count - 1);
+			fe_advance(&ctx->lexer);
+			read_target_words(ctx, text, target);
+			count++;
+			continue;
+		}
+
+		if (token->kind == FE_T_PUNCT) {
+			/* A statement or block boundary means the arguments were never closed. */
+			if (token->punct == FE_P_SEMICOLON ||
+			    token->punct == FE_P_LBRACE ||
+			    token->punct == FE_P_RBRACE)
+				break;
+
+			/* A parenthesis changes the depth. */
+			if (token->punct == FE_P_LPAREN)
+				depth++;
+			else if (token->punct == FE_P_RPAREN)
+				depth--;
+		}
+
+		fe_advance(&ctx->lexer);
+	}
+
+	/* Succeeded: the number of strings. */
+	return count;
+}
+
+/* Reads the words of one string, which commas separate, into target. */
+static void
+read_target_words(
+	struct fe_ctx *ctx,
+	const char *text,
+	struct fe_target *target)
+{
+	const char *word;
+	size_t length;
+	size_t word_length;
+
+	/* A target without the choice has no such word. */
+	if ((ctx->target->allowed_features & ZC_FEAT_GENERAL_REGS_ONLY) == 0)
+		return;
+
+	/* Looks at each word between the commas. */
+	word = text;
+	for (;;) {
+		length = strcspn(word, ",");
+
+		/* The blanks around a word are not part of it. */
+		word_length = length;
+		while (word_length > 0 && word[0] == ' ') {
+			word++;
+			length--;
+			word_length--;
+		}
+
+		while (word_length > 0 && word[word_length - 1] == ' ')
+			word_length--;
+
+		/* Each CPU has its own words. */
+		if (ctx->target->arch == ZC_ARCH_ARM64)
+			read_arm64_word(word, word_length, target);
+		else
+			read_x86_word(ctx, word, word_length, target);
+
+		/* The string ends with its last word. */
+		if (word[length] == '\0')
+			break;
+
+		word += length + 1;
+	}
+}
+
+/*
+ * Reads one word of target on x86_64 or i386.
+ *
+ * On x86_64 general-regs-only, no-sse and no-sse2 take the registers of the
+ * floating point away, and a later word that needs SSE2 gives them back: with
+ * each of the words here both GCC 14 and clang 19 then make the code of a
+ * floating function.  They do it for some others too, arch= after
+ * general-regs-only and gfni after no-sse2 among them, which stay refused
+ * here.  On i386, where the floating point is that of the x87, only
+ * general-regs-only counts and nothing takes it back.
+ */
+static void
+read_x86_word(
+	const struct fe_ctx *ctx,
+	const char *word,
+	size_t length,
+	struct fe_target *target)
+{
+	static const char *const general[] = {"general-regs-only"};
+	static const char *const no_sse[] = {"no-sse"};
+	static const char *const no_sse2[] = {"no-sse2"};
+	static const char *const needs_sse2[] = {
+		"sse2", "sse3", "ssse3", "sse4", "sse4.1", "sse4.2", "sse4a", "fma", "fma4", "xop", "f16c", "aes", "pclmul",
+		"sha", "sha512", "sm3", "sm4", "vaes", "vpclmulqdq", "kl", "widekl"
+	};
+	int is_found;
+	int different;
+
+	/* The word that both have. */
+	is_found = target_word_in(word, length, general, ZC_COUNTOF(general));
+	if (is_found != 0)
+		target_ask(target, FE_TARGET_GENERAL, 0);
+
+	if (ctx->target->arch != ZC_ARCH_X86_64)
+		return;
+
+	/* The words that turn the unit off. */
+	is_found = target_word_in(word, length, no_sse, ZC_COUNTOF(no_sse));
+	if (is_found != 0)
+		target_ask(target, FE_TARGET_NO_SSE, 0);
+
+	is_found = target_word_in(word, length, no_sse2, ZC_COUNTOF(no_sse2));
+	if (is_found != 0)
+		target_ask(target, FE_TARGET_NO_SSE2, 0);
+
+	/* The words that need it, of which AVX has many. */
+	is_found = target_word_in(word, length, needs_sse2, ZC_COUNTOF(needs_sse2));
+	different = strncmp(word, "avx", 3);
+	if (length >= 3 && different == 0)
+		is_found = 1;
+
+	if (is_found != 0)
+		target_ask(target, 0, FE_TARGET_GENERAL | FE_TARGET_NO_SSE | FE_TARGET_NO_SSE2);
+}
+
+/*
+ * Reads one word of target on arm64.
+ *
+ * The modifiers +nofp and +nosimd, alone or after arch= or cpu=, are refused
+ * as they are after -march=.  A later modifier that needs what one took away
+ * takes it back, and so does a later arch= or cpu=, which starts the
+ * modifiers again.  The modifiers here are not all of them: GCC 14 and clang
+ * 19 also take +nofp back with +sha3, +sm4, +sve, +sve2, +i8mm, +bf16 and
+ * +fp16fml, after which it stays refused here.  Nothing takes
+ * general-regs-only back.
+ */
+static void
+read_arm64_word(
+	const char *word,
+	size_t length,
+	struct fe_target *target)
+{
+	static const char *const general[] = {"general-regs-only"};
+	static const char *const no_fp[] = {"+nofp"};
+	static const char *const no_simd[] = {"+nosimd"};
+	static const char *const needs_fp[] = {"+fp", "+fp16"};
+	static const char *const needs_simd[] = {"+simd", "+crypto", "+aes", "+sha2", "+dotprod", "+rdma"};
+	size_t start;
+	size_t end;
+	int is_found;
+	int different;
+
+	/* The word of every target. */
+	is_found = target_word_in(word, length, general, ZC_COUNTOF(general));
+	if (is_found != 0)
+		target_ask(target, FE_TARGET_GENERAL, 0);
+
+	/* The architecture or the CPU, before its modifiers. */
+	different = strncmp(word, "arch=", 5);
+	if (length >= 5 && different == 0)
+		target_ask(target, 0, FE_TARGET_NO_FP | FE_TARGET_NO_SIMD);
+
+	different = strncmp(word, "cpu=", 4);
+	if (length >= 4 && different == 0)
+		target_ask(target, 0, FE_TARGET_NO_FP | FE_TARGET_NO_SIMD);
+
+	/* Each modifier goes from its plus sign to the next one. */
+	start = 0;
+	while (start < length) {
+		end = start + 1;
+		while (end < length && word[end] != '+')
+			end++;
+
+		is_found = target_word_in(word + start, end - start, no_fp, ZC_COUNTOF(no_fp));
+		if (is_found != 0)
+			target_ask(target, FE_TARGET_NO_FP, 0);
+
+		is_found = target_word_in(word + start, end - start, no_simd, ZC_COUNTOF(no_simd));
+		if (is_found != 0)
+			target_ask(target, FE_TARGET_NO_SIMD, 0);
+
+		is_found = target_word_in(word + start, end - start, needs_fp, ZC_COUNTOF(needs_fp));
+		if (is_found != 0)
+			target_ask(target, 0, FE_TARGET_NO_FP);
+
+		is_found = target_word_in(word + start, end - start, needs_simd, ZC_COUNTOF(needs_simd));
+		if (is_found != 0)
+			target_ask(target, 0, FE_TARGET_NO_FP | FE_TARGET_NO_SIMD);
+
+		start = end;
+	}
+}
+
+/* Adds what one word asks for to target: the words of lost are in force, and those of restored no longer are. */
+static void
+target_ask(
+	struct fe_target *target,
+	unsigned lost,
+	unsigned restored)
+{
+	/* The word is after everything target holds. */
+	target->lost = (target->lost & ~restored) | lost;
+	target->restored = (target->restored & ~lost) | restored;
+}
+
+/* Tells whether the length characters at word are one of count names: 1 or 0. */
+static int
+target_word_in(
+	const char *word,
+	size_t length,
+	const char *const *names,
+	size_t count)
+{
+	size_t name_length;
+	size_t index;
+	int different;
+
+	/* A word of another length is another word. */
+	for (index = 0; index < count; index++) {
+		name_length = strlen(names[index]);
+		if (length != name_length)
+			continue;
+
+		different = strncmp(word, names[index], length);
+		if (different == 0)
+			return 1;
+	}
+
+	/* It is none of them. */
+	return 0;
+}
+
+/* Returns a word of target that is in force, as it is written, or NULL for none. */
+static const char *
+target_lost_word(
+	const struct fe_target *target)
+{
+	static const char *const words[] = {"general-regs-only", "no-sse", "no-sse2", "+nofp", "+nosimd"};
+	unsigned index;
+
+	/* The words are in the order of their bits. */
+	for (index = 0; index < ZC_COUNTOF(words); index++) {
+		if ((target->lost & (1U << index)) != 0)
+			return words[index];
+	}
+
+	/* Nothing takes the registers away. */
+	return NULL;
+}
+
+/*
+ * Carries out #pragma GCC target, push_options, pop_options or reset_options.
+ *
+ * The strings of target add to the words in force, in parentheses or not.
+ * push_options saves the words, pop_options goes back to the ones saved last,
+ * and reset_options to the ones of the command line, which are none.
+ *
+ * Values referenced: the GCC user documentation of the function specific
+ * option pragmas.
+ */
+static void
+carry_out_options_pragma(
+	struct fe_ctx *ctx,
+	const struct fe_pragma *pragma)
+{
+	struct fe_target_saved *saved;
+	struct fe_lexer_saved lexer_saved;
+	const char *name;
+	unsigned count;
+	int different;
+
+	/* The word after GCC names the pragma. */
+	name = pragma->tokens[0].spelling;
+
+	/* target adds its words. */
+	different = strcmp(name, "target");
+	if (different == 0) {
+		fe_lexer_push_array(&ctx->lexer, pragma->tokens + 1, pragma->token_count - 1, &pragma->end_loc, &lexer_saved);
+		count = read_target_strings(ctx, &ctx->pragma_target);
+		fe_lexer_pop(&ctx->lexer, &lexer_saved);
+		if (count == 0)
+			zc_warning(ctx->diag, &pragma->loc, "'#pragma GCC target' without a string ignored");
+
+		return;
+	}
+
+	/* push_options puts the words in force on the stack. */
+	different = strcmp(name, "push_options");
+	if (different == 0) {
+		saved = zc_arena_alloc(&ctx->arena, sizeof(*saved), 8);
+		saved->target = ctx->pragma_target;
+		saved->next = ctx->target_stack;
+		ctx->target_stack = saved;
+		return;
+	}
+
+	/* reset_options forgets them and leaves the stack. */
+	different = strcmp(name, "reset_options");
+	if (different == 0) {
+		memset(&ctx->pragma_target, 0, sizeof(ctx->pragma_target));
+		return;
+	}
+
+	/* pop_options takes the last ones off the stack. */
+	if (ctx->target_stack == NULL) {
+		zc_warning(ctx->diag, &pragma->loc, "'#pragma GCC pop_options' without a '#pragma GCC push_options' ignored");
+		return;
+	}
+
+	ctx->pragma_target = ctx->target_stack->target;
+	ctx->target_stack = ctx->target_stack->next;
 }
 
 /*
@@ -5652,12 +6403,19 @@ atomic_order_arguments(
 }
 
 /*
- * Types __zcc_atomic_is_lock_free(size) and folds it to an int constant: 1 when an object of that many bytes is accessed by one instruction.
+ * Types a lock-free query and folds it to an int constant: 1 when an object of that many bytes is accessed by one instruction.
+ *
+ * The GNU spellings also take a pointer to the object.  Only its type is
+ * looked at, for the alignment of the object, by the function that chooses
+ * how the operations on it are done; a null pointer asks about an object that
+ * is aligned to its size.
  *
  * Values referenced: [C17] 7.17.5.2 (atomic_is_lock_free); an object of 1, 2,
  * 4 or 8 bytes is accessed by one instruction when it is no wider than
  * zc_target_atomic_inline_max gives for the target and its CPU features, and
- * every other size goes through the library.
+ * every other size goes through the library.  The GCC user documentation of
+ * __atomic_always_lock_free (the pointer may be used to determine the
+ * alignment, and 0 stands for the typical one).
  */
 static struct fe_expr *
 builtin_atomic_fold_lock_free(
@@ -5666,8 +6424,10 @@ builtin_atomic_fold_lock_free(
 {
 	struct fe_expr *node;
 	struct fe_const constant;
+	const struct fe_type *object;
 	unsigned inline_max;
 	int is_integer;
+	int is_inline;
 	int status;
 
 	/* The size is an integer. */
@@ -5691,6 +6451,22 @@ builtin_atomic_fold_lock_free(
 		return node;
 	}
 
+	/* The object, when the call names one, has to have the alignment too. */
+	object = NULL;
+	if (call->arg_count == 2) {
+		status = atomic_query_object(ctx, call, &object);
+		if (status != 0) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		call->arg_count = 1;
+	}
+
+	is_inline = 1;
+	if (object != NULL)
+		is_inline = fe_type_atomic_is_inline(ctx, object, constant.bits);
+
 	/* The call becomes the constant. */
 	call->kind = FE_E_INT;
 	call->type = ctx->basic[FE_TY_INT];
@@ -5698,7 +6474,7 @@ builtin_atomic_fold_lock_free(
 	call->int_value = 0;
 	if (constant.bits_high == 0 && (constant.bits == 1 || constant.bits == 2 || constant.bits == 4 || constant.bits == 8)) {
 		inline_max = zc_target_atomic_inline_max(ctx->target, ctx->module->features);
-		if (constant.bits <= inline_max)
+		if (constant.bits <= inline_max && is_inline != 0)
 			call->int_value = 1;
 	}
 
@@ -5709,17 +6485,95 @@ builtin_atomic_fold_lock_free(
 }
 
 /*
+ * Reads what the pointer of a GNU lock-free query points to: 0 with the type in object, NULL for a null pointer; or -1 after a diagnostic.
+ *
+ * The argument is a const volatile void * to its caller, so it is converted
+ * as an assignment converts it for the diagnostics of that.  The type is the
+ * one it has before.
+ */
+static int
+atomic_query_object(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	const struct fe_type **object)
+{
+	struct fe_expr *argument;
+	struct fe_expr *converted;
+	const struct fe_type *parameter;
+	struct fe_const constant;
+	unsigned long errors;
+	int status;
+
+	/* An argument no pointer parameter takes is diagnosed. */
+	*object = NULL;
+	argument = call->args[1];
+	parameter = fe_type_pointer(ctx, fe_type_qualified(ctx, ctx->basic[FE_TY_VOID], FE_QUAL_CONST | FE_QUAL_VOLATILE));
+	errors = ctx->diag->error_count;
+	converted = fe_sema_assign_convert(ctx, argument, parameter, "argument");
+	if (converted == NULL || ctx->diag->error_count != errors)
+		return -1;
+
+	/* A null pointer of any type names no object. */
+	status = fe_const_eval(ctx, converted, FE_CONST_INITIALIZER, &constant);
+	if (status < 0)
+		return -1;
+
+	if (status == 1 && constant.kind == FE_CONST_INT && constant.bits == 0)
+		return 0;
+
+	if (status == 1 && constant.kind == FE_CONST_ADDRESS &&
+	    constant.symbol == NULL && constant.string == NULL && constant.offset == 0)
+		return 0;
+
+	/* An integer that was made a pointer tells nothing of the object. */
+	*object = ctx->basic[FE_TY_VOID];
+	if (argument->type->kind == FE_TY_POINTER)
+		*object = argument->type->base;
+
+	/* Succeeded: the type of the object. */
+	return 0;
+}
+
+/*
+ * Tells whether the type is a bit-precise integer with fewer bits than its size bytes hold: 1 or 0.
+ *
+ * An instruction works on whole bytes, so its result is not that of such a type.
+ */
+static int
+atomic_bitint_is_narrow(
+	const struct fe_type *type,
+	uint64_t size)
+{
+	int is_bitint;
+
+	/* Any other integer fills its bytes. */
+	is_bitint = fe_type_is_bitint(type);
+	if (is_bitint == 0)
+		return 0;
+
+	if (type->bit_width >= size * 8)
+		return 0;
+
+	/* Some bits of the object are outside the type. */
+	return 1;
+}
+
+/*
  * Types __zcc_atomic_fetch_add and the other fetch operations: the type of the object is an integer or a pointer.
  *
  * Under the __zcc_atomic_ names only add and subtract take a pointer, which
  * moves by whole elements: the value is converted to ptrdiff_t and the code
  * multiplies it by the size of what is pointed to.  The GNU spellings,
  * __atomic_ and __sync_, take a pointer for every operation and move it by
- * bytes, with a value that is an integer or a pointer.
+ * bytes, with a value that is an integer or a pointer.  They work on the
+ * integers of one instruction, and not on a bit-precise one that does not
+ * fill its bytes (GCC 14 takes one of 8 bits, clang 19 takes none); the C11
+ * names take every integer the standard has.
  *
- * Values referenced: [C17] 7.17.7.5 paragraphs 1 and 2 (the operations are
- * for the integer atomic types except atomic_bool, and add and subtract for
- * atomic pointers); the GCC user documentation of the __atomic_ and __sync_
+ * Values referenced: [C17] and [C23] 7.17.7.5 paragraphs 1 and 2 (the
+ * operations are for the integer atomic types except atomic_bool, and add and
+ * subtract for atomic pointers), [C23] 6.2.5 (the bit-precise types are
+ * integer types); the GCC user documentation of the __atomic_ and __sync_
  * builtins, and the code GCC 14 makes for them on a pointer (the value is
  * added as it is, without scaling).
  */
@@ -5737,6 +6591,7 @@ builtin_atomic_fetch(
 	int is_pointer;
 	int is_integer;
 	int is_complete;
+	int is_narrow;
 	int status;
 
 	is_pointer = 0;
@@ -5769,10 +6624,18 @@ builtin_atomic_fetch(
 		return node;
 	}
 
-	/* The object is accessed by one instruction. */
+	/* The object is accessed by one instruction; a C11 name also takes an integer of 16 bytes, through the library. */
 	size = fe_type_size(ctx, base, &call->loc);
-	if (size != 1 && size != 2 && size != 4 && size != 8) {
+	if (size != 1 && size != 2 && size != 4 && size != 8 && (size != 16 || is_gnu != 0)) {
 		zc_error(ctx->diag, &call->args[0]->loc, "'%s' needs an object that is accessed by one instruction", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The GNU spellings are for the integers that fill their bytes. */
+	is_narrow = atomic_bitint_is_narrow(base, size);
+	if (is_gnu != 0 && is_narrow != 0) {
+		atomic_refuse_narrow(ctx, call, base);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
 	}
@@ -5819,6 +6682,23 @@ builtin_atomic_fetch(
 
 	/* Succeeded: the typed call. */
 	return call;
+}
+
+/* Reports a GNU operation on a bit-precise object that does not fill its bytes. */
+static void
+atomic_refuse_narrow(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	const struct fe_type *base)
+{
+	const char *prefix;
+
+	/* Names the type the way it is declared. */
+	prefix = "";
+	if (base->kind == FE_TY_UBITINT)
+		prefix = "unsigned ";
+
+	zc_error(ctx->diag, &call->args[0]->loc, "the object of '%s' is %s_BitInt(%u), which does not fill its bytes; the operations of <stdatomic.h> take it", call->name, prefix, base->bit_width);
 }
 
 /*
@@ -5960,10 +6840,6 @@ builtin_atomic(
 
 	/* The size query is a constant, and a fence has only an order. */
 	if (call->builtin == FE_BUILTIN_ATOMIC_IS_LOCK_FREE) {
-		/* The GNU spellings also take a pointer, which only has its type looked at. */
-		if (call->arg_count == 2)
-			call->arg_count = 1;
-
 		node = builtin_atomic_fold_lock_free(ctx, call);
 		return node;
 	}
@@ -6080,11 +6956,12 @@ builtin_atomic(
 /*
  * Types an operation of the __sync_ family and turns the call into the atomic operation that does it.
  *
- * The object is an integer or a pointer of 1, 2, 4 or 8 bytes.  A name with a
- * size takes it as a volatile unsigned integer of that many bytes, whatever
- * the pointer's type, and its result has that type.  Arguments beyond the
- * ones the operation needs are typed and then dropped without being
- * evaluated, as GCC does.
+ * The object is an integer or a pointer of 1, 2, 4 or 8 bytes, and not a
+ * bit-precise integer that does not fill them.  A name with a size takes it
+ * as a volatile unsigned integer of that many bytes, whatever the pointer's
+ * type, and its result has that type.  Arguments beyond the ones the
+ * operation needs are typed and then dropped without being evaluated, as GCC
+ * does.
  *
  * Values referenced: the GCC user documentation "Legacy __sync Built-in
  * Functions for Atomic Memory Access".
@@ -6105,6 +6982,7 @@ builtin_sync(
 	unsigned needed;
 	unsigned index;
 	int is_integer;
+	int is_narrow;
 	int failed;
 	int status;
 
@@ -6187,6 +7065,14 @@ builtin_sync(
 	     object_size != 4 &&
 	     object_size != 8)) {
 		zc_error(ctx->diag, &call->args[0]->loc, "'%s' needs an object that is accessed by one instruction", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* An integer has to fill its bytes, which a bit-precise one need not do. */
+	is_narrow = atomic_bitint_is_narrow(base, object_size);
+	if (is_narrow != 0) {
+		atomic_refuse_narrow(ctx, call, base);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
 	}
@@ -6554,11 +7440,11 @@ atomic_shape_of(
 	struct atomic_shape *shape)
 {
 	const struct fe_type *object;
-	unsigned object_align;
 	int is_float;
-	int is_aggregate;
+	int different;
 
 	memset(shape, 0, sizeof(*shape));
+	shape->type = type;
 	shape->size = fe_type_size(gen->ctx, type, &call->loc);
 	shape->natural_align = fe_type_align(gen->ctx, type);
 	shape->align = shape->natural_align;
@@ -6570,26 +7456,22 @@ atomic_shape_of(
 	if (type->kind == FE_TY_FLOAT || type->kind == FE_TY_DOUBLE || type->kind == FE_TY_LDOUBLE)
 		is_float = 1;
 
-	/* The sizes of the integers are accessed by one instruction, as the integer of the same width. */
+	/* The sizes of the integers have an integer of the same width. */
 	switch (shape->size) {
 	case 1:
 		shape->integer_type = IR_I8;
-		shape->is_lock_free = 1;
 		break;
 
 	case 2:
 		shape->integer_type = IR_I16;
-		shape->is_lock_free = 1;
 		break;
 
 	case 4:
 		shape->integer_type = IR_I32;
-		shape->is_lock_free = 1;
 		break;
 
 	case 8:
 		shape->integer_type = IR_I64;
-		shape->is_lock_free = 1;
 		break;
 
 	default:
@@ -6597,21 +7479,17 @@ atomic_shape_of(
 	}
 
 	/*
-	 * An instruction needs an object aligned to its size, which a structure, a
-	 * union or an array need not be.  The alignment is that of the type the
-	 * pointer names, _Atomic included, so every operation on an object named
-	 * by one type takes the same way.
+	 * An instruction needs an object aligned to its size.  The alignment is
+	 * that of the type the pointer names, _Atomic included, so every operation
+	 * on an object named by one type takes the same way.  The __sync_ names are
+	 * instructions by definition: they look at the size alone, which their
+	 * typing checked, and the caller answers for the alignment.
 	 */
-	is_aggregate = 0;
-	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION || type->kind == FE_TY_ARRAY)
-		is_aggregate = 1;
-
-	if (is_aggregate != 0 && shape->is_lock_free != 0) {
-		object = call->args[0]->type->base;
-		object_align = fe_type_align(gen->ctx, object);
-		if (object_align < shape->size)
-			shape->is_lock_free = 0;
-	}
+	object = call->args[0]->type->base;
+	shape->is_lock_free = fe_type_atomic_is_inline(gen->ctx, object, shape->size);
+	different = strncmp(call->name, "__sync_", 7);
+	if (different == 0)
+		shape->is_lock_free = 1;
 
 	/* A temporary that holds such an object is aligned to its size. */
 	if (shape->is_lock_free != 0 && shape->align < shape->size)
@@ -6733,6 +7611,7 @@ atomic_from_memory(
 	struct ir_operand address,
 	struct fe_value *value)
 {
+	struct ir_operand canonical;
 	ir_vreg loaded;
 
 	/* An aggregate stays where it is, as an address. */
@@ -6747,7 +7626,8 @@ atomic_from_memory(
 
 	/* A scalar is loaded as the type it has. */
 	loaded = ir_emit_load(&gen->builder, shape->ir_type, address, 0, shape->natural_align, 0);
-	atomic_set_scalar(value, shape->ir_type, ir_opd_vreg(loaded));
+	canonical = fe_irgen_bitint_canonical(gen, ir_opd_vreg(loaded), shape->type);
+	atomic_set_scalar(value, shape->ir_type, canonical);
 }
 
 /*
@@ -6786,10 +7666,12 @@ atomic_from_integer(
 	struct fe_value *value)
 {
 	struct ir_operand address;
+	struct ir_operand canonical;
 
 	/* An integer or a pointer is the value. */
 	if (shape->is_direct != 0) {
-		atomic_set_scalar(value, shape->ir_type, integer);
+		canonical = fe_irgen_bitint_canonical(gen, integer, shape->type);
+		atomic_set_scalar(value, shape->ir_type, canonical);
 		return;
 	}
 
@@ -7136,8 +8018,6 @@ irgen_atomic_compare_exchange(
 	struct ir_operand outcome;
 	unsigned success_raw;
 	unsigned failure_raw;
-	ir_vreg exchanged;
-	ir_vreg truth;
 	int status;
 
 	/* The pointer, the expected value's pointer, the value and the two orders. */
@@ -7176,9 +8056,8 @@ irgen_atomic_compare_exchange(
 	/* A size with an instruction exchanges by it, as an integer. */
 	if (shape.is_lock_free != 0) {
 		integer = atomic_to_integer(gen, &shape, &desired);
-		exchanged = ir_emit_cmpxchg(&gen->builder, shape.integer_type, pointer.operand, expected.operand, integer, success, failure);
-		truth = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, ir_opd_vreg(exchanged));
-		atomic_set_scalar(value, IR_I8, ir_opd_vreg(truth));
+		outcome = atomic_exchange_expected(gen, &shape, call->args[1], pointer.operand, expected.operand, integer, success, failure);
+		atomic_set_scalar(value, IR_I8, outcome);
 		return 0;
 	}
 
@@ -7211,7 +8090,10 @@ irgen_atomic_compare_exchange(
  *
  * Under a C11 name a pointer object moves by whole elements, so the value is
  * multiplied by the size of what it points to; a GNU name adds it as it is.
- * The nand forms have no instruction and loop on a compare-exchange.
+ * The nand forms have no instruction and loop on a compare-exchange.  So does
+ * every operation on an integer of 16 bytes, and an add or a subtract on a
+ * bit-precise integer that does not fill its bytes, whose sum wraps at the
+ * width of the type and not where the instruction's does.
  *
  * Procedure referenced: [C17] 7.17.7.5 paragraph 2 (the value is added to,
  * subtracted from, or combined with the object by the operator of the C
@@ -7228,6 +8110,7 @@ irgen_atomic_fetch(
 	struct atomic_shape shape;
 	const struct fe_type *base;
 	struct ir_operand delta;
+	struct ir_operand canonical;
 	enum ir_memory_order order;
 	enum ir_rmw_op operation;
 	enum ir_op new_op;
@@ -7238,6 +8121,7 @@ irgen_atomic_fetch(
 	ir_vreg updated;
 	int is_gnu;
 	int is_new;
+	int is_narrow;
 	int status;
 
 	/* The pointer, the value, then the order. */
@@ -7264,29 +8148,33 @@ irgen_atomic_fetch(
 		if (call->builtin == FE_BUILTIN_ATOMIC_NAND_FETCH)
 			is_new = 1;
 
-		irgen_atomic_nand(gen, &shape, pointer.operand, operand.operand, order, is_new, value);
+		irgen_atomic_loop(gen, &shape, pointer.operand, operand.operand, IR_AND, 1, order, is_new, value);
 		return 0;
 	}
 
-	/* The instruction is chosen by the operation; the op_fetch forms also name the operation that gives the new value. */
+	/* The instruction is chosen by the operation, and new_op is the operation that gives the new value. */
 	operation = IR_RMW_ADD;
 	is_new = 0;
 	new_op = IR_ADD;
 	switch (call->builtin) {
 	case FE_BUILTIN_ATOMIC_FETCH_SUB:
 		operation = IR_RMW_SUB;
+		new_op = IR_SUB;
 		break;
 
 	case FE_BUILTIN_ATOMIC_FETCH_AND:
 		operation = IR_RMW_AND;
+		new_op = IR_AND;
 		break;
 
 	case FE_BUILTIN_ATOMIC_FETCH_OR:
 		operation = IR_RMW_OR;
+		new_op = IR_OR;
 		break;
 
 	case FE_BUILTIN_ATOMIC_FETCH_XOR:
 		operation = IR_RMW_XOR;
+		new_op = IR_XOR;
 		break;
 
 	case FE_BUILTIN_ATOMIC_ADD_FETCH:
@@ -7332,6 +8220,13 @@ irgen_atomic_fetch(
 		}
 	}
 
+	/* An object no instruction changes to the right value is changed by the loop. */
+	is_narrow = atomic_bitint_is_narrow(base, shape.size);
+	if (shape.is_lock_free == 0 || (is_narrow != 0 && (new_op == IR_ADD || new_op == IR_SUB))) {
+		irgen_atomic_loop(gen, &shape, pointer.operand, delta, new_op, 0, order, is_new, value);
+		return 0;
+	}
+
 	old = ir_emit_atomic_rmw(&gen->builder, operation, shape.ir_type, pointer.operand, delta, order);
 
 	/* The op_fetch forms apply the operation once more to the old value, which gives the value the object now has. */
@@ -7341,7 +8236,8 @@ irgen_atomic_fetch(
 		return 0;
 	}
 
-	atomic_set_scalar(value, shape.ir_type, ir_opd_vreg(old));
+	canonical = fe_irgen_bitint_canonical(gen, ir_opd_vreg(old), base);
+	atomic_set_scalar(value, shape.ir_type, canonical);
 
 	/* Succeeded: the value the object had. */
 	return 0;
@@ -7473,17 +8369,25 @@ atomic_compare_orders(
 }
 
 /*
- * Generates a nand: the object becomes ~(old & operand) by a compare-exchange loop, and the value is the old or, when is_new, the new one.
+ * Generates a fetch operation by a compare-exchange loop: the object becomes the operation done on what it held and the operand.
+ *
+ * operation is IR_ADD, IR_SUB, IR_AND, IR_OR or IR_XOR; with is_inverted the
+ * bits of its result are inverted, which makes nand of IR_AND.  The new value
+ * is brought to the form its type has in memory, so that a bit-precise
+ * object wraps at its width.  The value of the builtin is the old one or,
+ * when is_new, the new one.
  *
  * The first read is relaxed, since the exchange that succeeds gives the order
  * the program asked for; a failed one reads the value to try again with.
  */
 static void
-irgen_atomic_nand(
+irgen_atomic_loop(
 	struct fe_irgen *gen,
 	const struct atomic_shape *shape,
 	struct ir_operand object,
 	struct ir_operand operand,
+	enum ir_op operation,
+	int is_inverted,
 	enum ir_memory_order order,
 	int is_new,
 	struct fe_value *value)
@@ -7491,34 +8395,125 @@ irgen_atomic_nand(
 	struct ir_block *head;
 	struct ir_block *done;
 	struct ir_operand temporary;
-	ir_vreg first;
-	ir_vreg old;
-	ir_vreg both;
-	ir_vreg updated;
-	ir_vreg exchanged;
+	struct ir_operand old;
+	struct ir_operand updated;
+	struct ir_operand exchanged;
+	ir_vreg loaded;
+	ir_vreg computed;
 
 	/* The expected value of the loop is kept in a temporary that the exchange rewrites. */
 	temporary = atomic_temporary(gen, shape);
-	first = ir_emit_atomic_load(&gen->builder, shape->integer_type, object, IR_ORDER_RELAXED);
-	ir_emit_store(&gen->builder, shape->integer_type, temporary, 0, ir_opd_vreg(first), shape->natural_align, 0);
+	atomic_loop_load(gen, shape, object, temporary);
 
 	/* Loops until the object still holds the value the new one was made from. */
 	head = ir_block_new(gen->func);
 	done = ir_block_new(gen->func);
 	ir_emit_br(&gen->builder, head);
 	ir_builder_set_block(&gen->builder, head);
-	old = ir_emit_load(&gen->builder, shape->integer_type, temporary, 0, shape->natural_align, 0);
-	both = ir_emit_binary(&gen->builder, IR_AND, shape->integer_type, ir_opd_vreg(old), operand);
-	updated = ir_emit_unary(&gen->builder, IR_NOT, shape->integer_type, ir_opd_vreg(both));
-	exchanged = ir_emit_cmpxchg(&gen->builder, shape->integer_type, object, temporary, ir_opd_vreg(updated), order, IR_ORDER_RELAXED);
-	ir_emit_cbr(&gen->builder, ir_opd_vreg(exchanged), done, head);
+	loaded = ir_emit_load(&gen->builder, shape->ir_type, temporary, 0, shape->natural_align, 0);
+	old = fe_irgen_bitint_canonical(gen, ir_opd_vreg(loaded), shape->type);
+
+	/* Computes the new value. */
+	computed = ir_emit_binary(&gen->builder, operation, shape->ir_type, old, operand);
+	if (is_inverted != 0)
+		computed = ir_emit_unary(&gen->builder, IR_NOT, shape->ir_type, ir_opd_vreg(computed));
+
+	updated = fe_irgen_bitint_canonical(gen, ir_opd_vreg(computed), shape->type);
+
+	/* Puts it in the object, or goes round again. */
+	exchanged = atomic_loop_exchange(gen, shape, object, temporary, updated, order, IR_ORDER_RELAXED);
+	ir_emit_cbr(&gen->builder, exchanged, done, head);
 	ir_builder_set_block(&gen->builder, done);
 
 	/* The value of the builtin is the one before or the one after. */
 	if (is_new != 0)
-		atomic_set_scalar(value, shape->ir_type, ir_opd_vreg(updated));
+		atomic_set_scalar(value, shape->ir_type, updated);
 	else
-		atomic_set_scalar(value, shape->ir_type, ir_opd_vreg(old));
+		atomic_set_scalar(value, shape->ir_type, old);
+}
+
+/* Copies what the object of a compare-exchange loop holds to the temporary, by an instruction or by the library. */
+static void
+atomic_loop_load(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape,
+	struct ir_operand object,
+	struct ir_operand temporary)
+{
+	struct ir_operand operands[4];
+	enum ir_type types[4];
+	ir_vreg first;
+
+	/* A size with an instruction is read by it. */
+	if (shape->is_lock_free != 0) {
+		first = ir_emit_atomic_load(&gen->builder, shape->integer_type, object, IR_ORDER_RELAXED);
+		ir_emit_store(&gen->builder, shape->integer_type, temporary, 0, ir_opd_vreg(first), shape->natural_align, 0);
+		return;
+	}
+
+	/* The library takes the size, the object, where the value goes and the order. */
+	types[0] = ir_pointer_type(gen->module);
+	operands[0] = ir_opd_imm(shape->size);
+	types[1] = types[0];
+	operands[1] = object;
+	types[2] = types[0];
+	operands[2] = temporary;
+	types[3] = IR_I32;
+	operands[3] = ir_opd_imm(IR_ORDER_RELAXED);
+	atomic_library_call(gen, "__atomic_load", 4, operands, types, 0);
+}
+
+/*
+ * Exchanges a scalar object for updated when it holds what the temporary does, by an instruction or by the library.
+ *
+ * Returns whether it did, as an int.  The temporary, one
+ * atomic_temporary made, gets what a failed exchange saw.
+ */
+static struct ir_operand
+atomic_loop_exchange(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape,
+	struct ir_operand object,
+	struct ir_operand temporary,
+	struct ir_operand updated,
+	enum ir_memory_order success,
+	enum ir_memory_order failure)
+{
+	struct ir_operand operands[6];
+	struct ir_operand desired;
+	struct ir_operand outcome;
+	enum ir_type types[6];
+	ir_vreg exchanged;
+	ir_vreg widened;
+
+	/* A size with an instruction is exchanged by it. */
+	if (shape->is_lock_free != 0) {
+		exchanged = ir_emit_cmpxchg(&gen->builder, shape->integer_type, object, temporary, updated, success, failure);
+		return ir_opd_vreg(exchanged);
+	}
+
+	/* The library reads the new value from memory. */
+	desired = atomic_temporary(gen, shape);
+	ir_emit_store(&gen->builder, shape->ir_type, desired, 0, updated, shape->natural_align, 0);
+	types[0] = ir_pointer_type(gen->module);
+	operands[0] = ir_opd_imm(shape->size);
+	types[1] = types[0];
+	operands[1] = object;
+	types[2] = types[0];
+	operands[2] = temporary;
+	types[3] = types[0];
+	operands[3] = desired;
+	types[4] = IR_I32;
+	operands[4] = ir_opd_imm(success);
+	types[5] = IR_I32;
+	operands[5] = ir_opd_imm(failure);
+	outcome = atomic_library_call(gen, "__atomic_compare_exchange", 6, operands, types, 1);
+
+	/* The _Bool the library gave is widened to the int a branch tests. */
+	widened = ir_emit_convert(&gen->builder, IR_ZEXT, IR_I32, IR_I8, outcome);
+
+	/* Succeeded: whether the object was exchanged. */
+	return ir_opd_vreg(widened);
 }
 
 /*
@@ -7540,7 +8535,7 @@ irgen_sync_compare_and_swap(
 	const struct fe_type *base;
 	struct ir_operand temporary;
 	struct ir_operand replacement;
-	ir_vreg exchanged;
+	struct ir_operand exchanged;
 	ir_vreg truth;
 	int status;
 
@@ -7561,16 +8556,16 @@ irgen_sync_compare_and_swap(
 	atomic_shape_of(gen, call, base, &shape);
 	atomic_open_block(gen);
 
-	/* The instruction takes the expected value in memory and the new one as an integer. */
+	/* The exchange takes the expected value in memory; the new one is an integer or a pointer. */
 	temporary = atomic_to_memory(gen, &shape, &expected);
-	replacement = atomic_to_integer(gen, &shape, &desired);
-	exchanged = ir_emit_cmpxchg(&gen->builder, shape.integer_type, pointer.operand, temporary, replacement, IR_ORDER_SEQ_CST, IR_ORDER_SEQ_CST);
+	replacement = desired.operand;
+	exchanged = atomic_loop_exchange(gen, &shape, pointer.operand, temporary, replacement, IR_ORDER_SEQ_CST, IR_ORDER_SEQ_CST);
 	if (call->builtin == FE_BUILTIN_SYNC_VAL_CAS) {
 		atomic_from_memory(gen, &shape, temporary, value);
 		return 0;
 	}
 
-	truth = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, ir_opd_vreg(exchanged));
+	truth = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, exchanged);
 	atomic_set_scalar(value, IR_I8, ir_opd_vreg(truth));
 
 	/* Succeeded: whether the object was replaced. */
@@ -7700,11 +8695,6 @@ irgen_atomic_memory(
 
 /*
  * Moves the values of a generic form by an atomic instruction, as integers of the object's width.
- *
- * The expected value of a compare-exchange is passed where it is, unless it
- * is volatile or less aligned than its size, in which case it goes through a
- * temporary that is written back only when the exchange fails: a successful
- * one writes nothing to the expected value.
  */
 static void
 irgen_atomic_memory_inline(
@@ -7717,17 +8707,9 @@ irgen_atomic_memory_inline(
 {
 	struct ir_operand object;
 	struct ir_operand integer;
-	struct ir_operand expected;
-	struct ir_operand observed;
-	unsigned align;
-	unsigned flags;
-	struct ir_block *failed;
-	struct ir_block *done;
-	int is_copied;
+	struct ir_operand outcome;
 	ir_vreg loaded;
 	ir_vreg old;
-	ir_vreg exchanged;
-	ir_vreg truth;
 
 	/* The object is named by the first pointer. */
 	object = pointers[0].operand;
@@ -7753,38 +8735,77 @@ irgen_atomic_memory_inline(
 	default:
 		/* compare-exchange reads the new value and hands the expected one over. */
 		integer = atomic_memory_load(gen, shape, call->args[2], pointers[2].operand);
-		atomic_memory_access(gen, call->args[1], &align, &flags);
-		is_copied = 0;
-		if (align < shape->size)
-			is_copied = 1;
-		else if (flags != 0)
-			is_copied = 1;
-
-		expected = pointers[1].operand;
-		if (is_copied != 0) {
-			expected = atomic_temporary(gen, shape);
-			observed = atomic_memory_load(gen, shape, call->args[1], pointers[1].operand);
-			ir_emit_store(&gen->builder, shape->integer_type, expected, 0, observed, (unsigned)shape->size, 0);
-		}
-
-		exchanged = ir_emit_cmpxchg(&gen->builder, shape->integer_type, object, expected, integer, orders[0], orders[1]);
-
-		/* The value a failed exchange saw goes back to the program's memory, which a successful one leaves alone. */
-		if (is_copied != 0) {
-			failed = ir_block_new(gen->func);
-			done = ir_block_new(gen->func);
-			ir_emit_cbr(&gen->builder, ir_opd_vreg(exchanged), done, failed);
-			ir_builder_set_block(&gen->builder, failed);
-			loaded = ir_emit_load(&gen->builder, shape->integer_type, expected, 0, (unsigned)shape->size, 0);
-			atomic_memory_store(gen, shape, call->args[1], pointers[1].operand, ir_opd_vreg(loaded));
-			ir_emit_br(&gen->builder, done);
-			ir_builder_set_block(&gen->builder, done);
-		}
-
-		truth = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, ir_opd_vreg(exchanged));
-		atomic_set_scalar(value, IR_I8, ir_opd_vreg(truth));
+		outcome = atomic_exchange_expected(gen, shape, call->args[1], object, pointers[1].operand, integer, orders[0], orders[1]);
+		atomic_set_scalar(value, IR_I8, outcome);
 		break;
 	}
+}
+
+/*
+ * Generates a compare-exchange by an instruction and returns the _Bool of whether it exchanged.
+ *
+ * argument is the pointer to the expected value as the program wrote it, and
+ * expected its address.  The instruction reads and writes the expected value
+ * as one integer of the object's size, so it is passed where it is only when
+ * it is as aligned as that and not volatile.  Any other goes through a
+ * temporary that is written back only when the exchange fails: a successful
+ * one writes nothing to the expected value.
+ */
+static struct ir_operand
+atomic_exchange_expected(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape,
+	const struct fe_expr *argument,
+	struct ir_operand object,
+	struct ir_operand expected,
+	struct ir_operand desired,
+	enum ir_memory_order success,
+	enum ir_memory_order failure)
+{
+	struct ir_block *failed;
+	struct ir_block *done;
+	struct ir_operand place;
+	struct ir_operand observed;
+	unsigned align;
+	unsigned flags;
+	int is_copied;
+	ir_vreg loaded;
+	ir_vreg exchanged;
+	ir_vreg truth;
+
+	/* What is known of the memory decides whether the instruction may use it. */
+	atomic_memory_access(gen, argument, &align, &flags);
+	is_copied = 0;
+	if (align < shape->size)
+		is_copied = 1;
+	else if (flags != 0)
+		is_copied = 1;
+
+	place = expected;
+	if (is_copied != 0) {
+		place = atomic_temporary(gen, shape);
+		observed = atomic_memory_load(gen, shape, argument, expected);
+		ir_emit_store(&gen->builder, shape->integer_type, place, 0, observed, (unsigned)shape->size, 0);
+	}
+
+	exchanged = ir_emit_cmpxchg(&gen->builder, shape->integer_type, object, place, desired, success, failure);
+
+	/* The value a failed exchange saw goes back to the program's memory, which a successful one leaves alone. */
+	if (is_copied != 0) {
+		failed = ir_block_new(gen->func);
+		done = ir_block_new(gen->func);
+		ir_emit_cbr(&gen->builder, ir_opd_vreg(exchanged), done, failed);
+		ir_builder_set_block(&gen->builder, failed);
+		loaded = ir_emit_load(&gen->builder, shape->integer_type, place, 0, (unsigned)shape->size, 0);
+		atomic_memory_store(gen, shape, argument, expected, ir_opd_vreg(loaded));
+		ir_emit_br(&gen->builder, done);
+		ir_builder_set_block(&gen->builder, done);
+	}
+
+	truth = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, ir_opd_vreg(exchanged));
+
+	/* Succeeded: whether the object was replaced. */
+	return ir_opd_vreg(truth);
 }
 
 /*

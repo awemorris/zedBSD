@@ -86,6 +86,9 @@ struct variable {
 	int export_state;		/* 1 export, -1 unexport, 0 as the origin says */
 	int expanding;			/* set while its value is being expanded, to catch a loop */
 	int append;			/* a target's += that adds to the global value */
+	int command_line;		/* the command line set it, whatever an override made of it */
+	int is_private;			/* a makefile said private: what is inside its table does not see it */
+	const char *environment;	/* its value in the environment make was started with, or NULL */
 };
 
 /* A table of variables: the global one, or the one of a target. */
@@ -96,11 +99,14 @@ struct variable_set {
 /*
  * The tables a name is looked up in, innermost first: a target's own
  * variables, then those of the target that needed it, then the global
- * table.  A scope lives on the stack of the code that built it.
+ * table.  $(foreach) and $(call) put a table of their own in front, which
+ * is not a level of its own for private.  A scope lives on the stack of
+ * the code that built it, or in its target.
  */
 struct variable_scope {
 	struct variable_set *set;
 	const struct variable_scope *parent;
+	int of_function;		/* the table of a $(foreach) or a $(call) */
 };
 
 /*
@@ -250,6 +256,7 @@ struct make_options {
 	int question;			/* -q */
 	int touch;			/* -t */
 	int environment_overrides;	/* -e */
+	int always_make;		/* -B */
 	int print_directory;		/* -w (1), --no-print-directory (0), unset (-1) */
 	int no_builtin_rules;		/* -r */
 	int no_builtin_variables;	/* -R */
@@ -298,6 +305,9 @@ extern int make_silent_all;
 extern int make_posix;
 extern int make_not_parallel;
 
+/* main.c */
+char **make_shell_environment(void);
+
 /* dircache.c */
 void dircache_setup_glob(glob_t *found);
 void dircache_flush(void);
@@ -328,8 +338,16 @@ struct variable *variable_lookup_outer(const struct variable_scope *scope, const
 void variable_free_set(struct variable_set *set);
 struct variable *variable_set_value(struct variable_set *set, const char *name, const char *value, enum variable_flavor flavor, enum variable_origin origin);
 void variable_assign(struct variable_set *set, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, const struct expansion *context);
+void variable_undefine(const char *name, enum variable_origin origin);
+void variable_set_export(struct variable_set *set, const char *name, int export);
+void variable_set_private(struct variable_set *set, const char *name, enum variable_origin origin);
+int variable_has_private(void);
 void variable_import_environment(char **environment);
 char **variable_environment(const struct variable_scope *scope, const struct automatic *automatic);
+char **variable_shell_environment(const char *makeflags, int recipe);
+int variable_in_shell_environment(void);
+void variable_shell_need_begin(void);
+void variable_shell_need_end(void);
 void variable_free_environment(char **environment);
 struct variable_set *variable_new_set(void);
 void variable_export_all(void);
@@ -370,7 +388,7 @@ void rule_finish_reading(void);
 const char *rule_default_goal(void);
 int rule_find_implicit(struct target *target);
 struct recipe *rule_default_recipe(void);
-void rule_define_variable(char **targets, size_t target_count, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, const struct expansion *context);
+void rule_define_variable(char **targets, size_t target_count, const char *name, const char *value, enum assign_kind kind, enum variable_origin origin, int export, int private_word, const struct expansion *context);
 void rule_vpath_set(const char *pattern, char **directories, size_t count);
 char *rule_vpath_search(const char *name);
 

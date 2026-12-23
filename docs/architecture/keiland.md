@@ -241,6 +241,89 @@ How a system call is carried out differs per operating system (for example
 how Wi-Fi is controlled on zedBSD, Linux and FreeBSD). That difference stays
 below libkeiland; the call's meaning does not change.
 
+### Clipboard
+
+`kl_window_copy` and `kl_window_paste` deal in text. `kl_window_paste` waits
+for the owner of the selection, inside the call, and cuts what does not fit
+the caller's buffer.
+
+The calls by type (`KL_VERSION` 123) never wait and never cut; the contract is
+the comment in [keiland_window.h](../../include/libc/keiland/keiland_window.h):
+
+- `kl_window_copy_items` makes items of a type the clipboard and returns
+  whether it did; a copy that fails leaves the last one (on Windows, a failure
+  after the clipboard was emptied leaves it empty). Only `text/plain` is
+  offered. `KL_COPY_SECRET` asks the clipboard's history not to keep the
+  copy, where the system can be asked: on Wayland the source also offers the
+  password managers' type `x-kde-passwordManagerHint` (whose data is the word
+  `secret`, never the text), which Keiland's history honours and other
+  compositors pass over; the Windows layer marks the copy, and fails it where
+  it cannot; the Android layer does not ask yet.
+- `kl_window_paste_start` gives the paste a number. Its end is a
+  `KL_WINDOW_PASTE` input (the number and 0 or an `errno` value) that a later
+  dispatch queues, never the call itself, and that is kept until the input
+  queue has room. `kl_window_paste_data` lends the bytes until
+  `kl_window_paste_end`, which also gives up a paste under way and takes its
+  input out of the queue.
+- The data comes whole or not at all: longer than the caller's limit is
+  `EFBIG`; an owner that sends nothing for a second, or takes longer than
+  ten, is `ETIMEDOUT` (on Windows a paste has one second from its start). A
+  window has at most eight pastes.
+- What the clipboard holds, and how long it is, is never written to a log.
+
+How each system carries them out:
+
+- **Wayland** (zedBSD and both kinds of Wayland compositor): data offers and
+  pipes that do not block, read and written from the dispatch, at most 1 MiB
+  of a paste per dispatch. A program that reads the window's copy slowly does
+  not stop the window either: what it does not take at once is written later
+  from a copy. It is given up after ten seconds in which the reader takes
+  none, and at last after a time that grows with its size. At most eight such
+  copies are on their way; a ninth reader is sent nothing.
+- **Windows**: one worker thread for the process reads the clipboard, since
+  the owner may make the data only when asked; reads wait their turn in the
+  order asked. The primary selection is the
+  application's own.
+- **Android**: the copy the Java side told the process of answers at the next
+  dispatch.
+
+#### The clipboard in the browser engine
+
+`libbrowser` reaches the clipboard only through its program: the `clipboard`
+callback asks (`BROWSER_CLIPBOARD_READ`, `WRITE`, `CANCEL`) and
+`browser_view_clipboard_answer` answers, at once or later. The contract is in
+[browser.h](../../include/libc/browser/browser.h). Without the callback the
+keys of the clipboard do nothing and scripts are refused.
+
+- **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
+  has the keys, the requests, the time they may take and the input held
+  meanwhile; `page/clipboard.c` the focused document and its text control;
+  `bind/clipboard.c` with `bind/prelude/clipboard.js` the events,
+  `DataTransfer`, `navigator.clipboard` and `execCommand`.
+- **A script never reads the clipboard by asking.** The text of a paste is
+  asked for only by the person's own paste, and reaches scripts only through
+  the `clipboardData` of that one trusted `paste` event, which is emptied when
+  the dispatch ends. No native function gives the text, `execCommand("paste")`
+  does nothing, and `readText` is refused until there is a way to ask the
+  person.
+- **A script writes** (`writeText`, `execCommand("copy")` and `"cut"`) only
+  with the person's activation and the focus, and not from a frame of another
+  origin's agent or a sandboxed opaque one.
+- **Only the document with the focus** hears of a copy, a cut or a paste; its
+  parents and its other frames learn nothing, not even that there was one. A
+  paste whose document lost the focus before the answer is dropped.
+- **A password field** gives its text to nobody: neither the events nor the
+  requests happen.
+- **Nothing waits in place.** While a read, or the write of a cut, is under
+  way, the person's later input is held and carried out after the answer in
+  its order, each as when it was made: a key typed for one origin's document
+  does not reach another's, and a press on something that has moved away goes
+  nowhere. All that is held shares one wait of two seconds, after which the
+  paste is given up. A cut leaves its field only once the program has it.
+- **Limits**: 16 MiB of UTF-8 each way, whole or not at all; 1024 inputs held.
+- What is copied or pasted, and how long it is, is never written to a log, a
+  trace or the statistics.
+
 ## libkeiland-backend: the operating-system boundary
 
 Existing Wayland compositors are tightly bound to Linux interfaces (DRM/KMS,
@@ -443,6 +526,19 @@ environment variable `LIBVULKAN_COMPAT_WSI` can force the choice: `shm` or
 `dmabuf`; any other value is ignored. The same library is used by Keiland's
 compositor builds for Linux and FreeBSD, where the compositor offers
 `zwp_linux_dmabuf_v1` and a hardware GPU keeps to the DMA-BUF path.
+
+## libbrowser: ruby in the line layout
+
+The Browser App's engine, `libbrowser`, lays out ruby
+(`userland/desktop/libbrowser/layout/inline.c` and `ruby.c`). An annotation
+(`rt`) is an atomic block of one line. In the line, each annotation and its
+base form a column that lines do not break inside: a piece for the room before
+the base, the base's own text pieces, and a piece for the room after it, which
+stands for the annotation's box. The two room pieces take what the narrower of
+the base and the annotation is short of, and what a wider annotation reaches
+over beside the base. Once a line is made, the annotations of each nesting
+level share a baseline over or under their bases, and the line moves down as
+far as they need more room than the line above leaves.
 
 ## Touch input, on-screen keyboard and input method
 

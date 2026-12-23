@@ -8,6 +8,8 @@ Collect the messages that programs send to the system log, and write them to \fB
 .PP
 The daemon also keeps the kernel log on disk as it grows, since the ring of the kernel log lives only in memory: every 2 seconds it follows the ring and appends the new lines to \fB/var/log/kernel.log\fR, and keeps the previous boot's file as \fB/var/log/kernel.log.old\fR. The boot log (up to 1 MiB of kernel messages) is kept in \fB/run/dmesg.boot\fR.
 .PP
+The log files are created with mode 0640, so that only the superuser and the files' group can read them.
+.PP
 The log files are flushed to the disk at once only for a message of priority \fBLOG_CRIT\fR or more urgent, for a kernel panic line, and when the daemon is stopped (SIGTERM, SIGINT), once the remaining messages are written. Other lines wait for the file system's own commit, so after a sudden power loss the most recent ordinary lines (up to the file system's commit interval) may be missing from the files.
 .SH FILES
 .TP

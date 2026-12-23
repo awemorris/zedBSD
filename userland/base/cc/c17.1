@@ -179,7 +179,7 @@ with
 .B \-c
 or
 .B \-E
-and more than one file operand.
+and more than one file operand that is a source.
 .TP
 .BI \-R " directory"
 Add
@@ -276,7 +276,8 @@ an archive
 a shared object
 .RB ( .so ),
 or a name with no suffix.
-It is unused, with a warning, when the link is not done.
+It is unused, with a warning, when the link is not done, and an error when it
+does not exist.
 Libraries are named with
 .BR \-l .
 .PP
@@ -285,6 +286,11 @@ from sources and the files for the linker are linked in that order.
 The standard input is not an input file: the operand
 .B \-
 is an error.
+.PP
+An argument
+.BI @ file
+is replaced by the arguments written in the file, as in
+.BR cc (1).
 .SH EXTENDED DESCRIPTION
 .SS Standard Libraries
 .B \-l

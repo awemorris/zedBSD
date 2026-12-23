@@ -204,7 +204,51 @@ struct cascade_sheet {
 	struct dom_element *owner;
 	/* The shadow root whose tree the sheet's selectors stay in (NULL for the document's). */
 	struct dom_node *scope;
+	/* The number from 1 of its layers' entry (struct cascade_layered); 0 for a sheet whose rules are in no layer. */
+	size_t layered;
 };
+
+/*
+ * A sheet of the engine that names cascade layers, or that an @import of such a sheet names: the sheet and the media lists it
+ * applies under, the place in the engine's list of the first sheet added since (the sheet itself or one it imports, of the
+ * same tree), the entry (from 1; 0 for none) and the layer in it that an @import puts the sheet in, how many of the places
+ * that name its layers are in the runs, and where its ranks start in layer_ranks: that of its rules in no layer of its own,
+ * then those of its layers.
+ */
+struct cascade_layered {
+	const struct css_sheet *sheet;
+	const struct css_media *media[CSS_MEDIA_CHAIN_MAX];
+	size_t media_count;
+	size_t place;
+	size_t within;
+	int within_layer;
+	size_t taken;
+	size_t ranks;
+};
+
+/* A run of the places where a sheet names its layers (struct css_layer_use), the entry its sheet has; the runs are in cascade order. */
+struct cascade_layer_run {
+	size_t layered;
+	size_t first;
+	size_t end;
+};
+
+/*
+ * A layer of a tree while the layers are ordered, by its number: its name (NULL for an anonymous one), the layer it is in,
+ * the first and the last in it and the one after it there (CASCADE_LAYER_NOWHERE for none), and its rank.  The rules of a
+ * tree in no layer are the tree's own entry, which is in none and has the tree.
+ */
+struct cascade_layer_node {
+	const struct vm_string *name;
+	const struct dom_node *tree;
+	size_t parent;
+	size_t first;
+	size_t last;
+	size_t next;
+	int rank;
+};
+
+#define CASCADE_LAYER_NOWHERE	((size_t)-1)
 
 /* A value copied into the engine's arena: where it is and how many bytes it has. */
 struct cascade_kept {
@@ -226,8 +270,11 @@ struct cascade_registration {
 	size_t sheet;
 };
 
-/* The trees whose sheets can reach an element: its own and the eight around it that ::part() goes out to, the one it is the host of, and the one of its slot. */
-#define CASCADE_SHEET_TREES 11U
+/* The trees whose sheets can reach an element: its own and the eight around it that ::part() goes out to, the one it is the host of, and those of its slot and of the slots that one goes through. */
+#define CASCADE_SHEET_TREES 18U
+
+/* How many slots an element is followed through, each assigned to the next (<slot> elements in the hosts of inner trees). */
+#define CASCADE_SLOT_TREES 8U
 
 /* How many places the memo of custom property lookups has (a power of two). */
 #define CASCADE_CUSTOM_MEMO 2048U
@@ -514,6 +561,8 @@ struct cascade_work {
 	 */
 	struct dom_node *sheet_scope;
 	int scope_any;
+	/* The place of the tree of the sheet being matched among those that reach the element (cascade_match.context). */
+	uint32_t sheet_context;
 	/* The top of the copy being styled (css_engine_compute_copy): the selectors see no parent and no sibling of it (NULL: none). */
 	const struct dom_element *copy_root;
 	/*
@@ -760,6 +809,10 @@ struct css_engine {
 	/* The :has() of the sheets that can be traced (css_has_entry), found with the features. */
 	const struct css_has_entry **has_entries;
 	size_t has_entry_count;
+	/* The states of the user's doings (DOM_USER_*) the sheets' selectors name, those named inside a :has() and those named in the S of an :nth-child(of S), found with the features. */
+	unsigned user_states;
+	unsigned has_user_states;
+	unsigned nth_user_states;
 	/* What the :has() mention, by name: a table of slots, each with the run of has_refs (numbers in has_entries) of the :has() that mention it, and which kinds of name there are at all (1 << CSS_HAS_*). */
 	struct cascade_has_slot *has_slots;
 	size_t has_slot_capacity;
@@ -780,6 +833,11 @@ struct css_engine {
 	 */
 	int auto_directions;
 	int container_missed;
+	/*
+	 * Set when a style that met a query container is not kept for its element
+	 * (css_engine_container_unkept).  It stands until the styles are forgotten.
+	 */
+	int container_unkept;
 	struct wb_vector container_uses;
 	/*
 	 * How many times a style computed met a query container (it counts
@@ -828,6 +886,15 @@ struct css_engine {
 	struct wb_mutex *lanes_mutex;
 	/* How many styles had been dropped or invalidated (stat_dropped) when css_engine_drops_since last set the mark. */
 	uint64_t drops_mark;
+	/*
+	 * The sheets that name cascade layers (struct cascade_layered) and the places that name them (struct cascade_layer_run), and
+	 * the ranks those give the layers of each sheet, found when first asked (layers_valid) and again after a sheet is added or
+	 * the media queries are tested in another environment: 1 for the weakest of a tree, 0 for the rules in no layer.
+	 */
+	struct wb_vector layered;
+	struct wb_vector layer_runs;
+	struct wb_vector layer_ranks;
+	int layers_valid;
 	/* The @property rules of the sheets, in the order of the sheets (struct cascade_registration; the last that holds of a name wins). */
 	struct wb_vector registry;
 	/* What the layout's computing ahead learned of this engine's styles (css_engine_ahead_memo), and how many styles the engine's own cascade took from style sharing. */
@@ -890,12 +957,15 @@ struct cascade_container_use {
  * sheets change, and forgets the styles when the viewport changes; an
  * element's parent style is the same whenever the engine computes it (the
  * layout and the style dump walk the tree alike).  contained tells whether
- * computing it met a query container.
+ * computing it asked for a query container, one found or none.
  */
 struct cascade_cached {
 	struct dom_element *element;
 	struct css_style *style;
 	int contained;
+	/* The size of the query container it was made with (css_cascade_record; below 0: none, or none that was known). */
+	float contained_width;
+	float contained_height;
 	/* The style took a value of the parent's that only an explicit inherit passes on (css_cascade_record). */
 	int takes;
 	/*
@@ -976,10 +1046,11 @@ struct cascade_match {
 	/* The cascade layer's weight (a later layer is more; no layer is the most; the reverse for !important). */
 	uint32_t layer;
 	uint64_t order;
-	/* The declaration comes from a shadow tree (its sheet's, or its element's own style): that tree's root. */
-	int scoped;
+	/* The place of the declaration's tree among those that reach the element, from the innermost (1); 0 for a presentational hint. */
+	uint32_t context;
 	/* The number from 1 of the match before it in the list that sets the same property, 0 for none (cascade_link_properties). */
 	uint32_t earlier;
+	/* The root of the shadow tree the declaration comes from (its sheet's, or its element's own style), NULL for the document's. */
 	const struct dom_node *tree;
 };
 
@@ -1101,9 +1172,9 @@ static int cascade_filter_passes(const struct css_engine *engine, const struct c
 static int cascade_merge_runs(struct css_engine *engine, const struct css_index_entry **list, size_t *count);
 static uint64_t cascade_entry_key(const struct css_index_entry *entry);
 static int cascade_add_bucket(struct css_engine *engine, const struct css_rule_index *index, const struct css_index_bucket *bucket);
-static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *element, const struct css_sheet *sheet, uint64_t sheet_number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
+static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *element, const struct css_sheet *sheet, const int *ranks, uint64_t sheet_number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
 static int cascade_entry_compare(const void *left, const void *right);
-static int cascade_add_declarations(struct wb_vector *matches, const struct css_declaration *declarations, size_t count, int origin, uint32_t specificity, uint32_t proximity, int layer, uint64_t order, const struct dom_node *tree);
+static int cascade_add_declarations(struct wb_vector *matches, const struct css_declaration *declarations, size_t count, int origin, uint32_t specificity, uint32_t proximity, int layer, uint64_t order, const struct dom_node *tree, uint32_t context);
 static struct dom_element *cascade_scope_parent(const struct css_engine *engine, struct dom_element *element);
 static int cascade_scoped_matches(struct css_engine *engine, struct dom_element *element, const struct css_scope *scope, const struct css_selector *selector, uint32_t *proximity);
 static int cascade_scope_root(struct css_engine *engine, struct dom_element *root, const struct css_scope *scope);
@@ -1170,7 +1241,10 @@ static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
-static void cascade_counted_mark(struct dom_element *element, unsigned features);
+static unsigned cascade_user_change(struct css_engine *engine, struct dom_element *element, unsigned features);
+static unsigned cascade_user_scope(struct css_engine *engine, struct dom_element *element, unsigned features);
+static void cascade_user_run(struct css_engine *engine, struct dom_element *element, const struct css_name_positions *positions, size_t start, size_t count, int deep, unsigned *bits, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
+static int cascade_counted_mark(struct dom_element *element, unsigned features);
 static void cascade_form_mark(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_form_ids(struct css_engine *engine, struct cascade_validity_pass *validity, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_form_id_below(struct dom_node *root, const struct vm_string *id);
@@ -1190,6 +1264,9 @@ static int cascade_validity(struct css_engine *engine, struct dom_element *eleme
 static struct cascade_validity_memo *cascade_validity_kept(struct css_engine *engine, const struct dom_element *element);
 static int cascade_control_validity(struct css_engine *engine, struct dom_element *element);
 static int cascade_has_index_build(struct css_engine *engine);
+struct cascade_has_word;
+static int cascade_name_may_match(struct css_engine *engine, const struct dom_element *element, const struct css_compound *compound, int is_class, const struct cascade_has_word *changed, size_t changed_count);
+static int cascade_has_user_may(struct css_engine *engine, const struct dom_element *element, const struct css_selector *selectors, size_t count, const struct css_compound *outer, unsigned states);
 static int cascade_has_mark(struct css_engine *engine, const struct css_has_entry *entry, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -1223,6 +1300,8 @@ static void cascade_gauge_size(const struct dom_element *element, struct css_sty
 static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static void cascade_blockify_part(struct css_style *style);
+static void cascade_inlinify(struct css_style *style);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
@@ -1253,7 +1332,7 @@ static size_t cascade_class_home(size_t capacity, uint32_t hash);
 static const void *cascade_class_text(const struct vm_string *classes, size_t *bytes);
 static uint32_t cascade_class_flags(const struct vm_string *classes);
 static struct cascade_cached *cascade_style_slot(struct css_engine *engine, const struct dom_element *element);
-static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained, int takes);
+static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained, float contained_width, float contained_height, int takes);
 static int cascade_style_grow(struct css_engine *engine);
 static void cascade_style_forget(struct css_engine *engine);
 static void cascade_table_free(struct cascade_cached *table, size_t capacity);
@@ -1279,9 +1358,11 @@ static int cascade_folded_atom(struct css_engine *engine, const struct vm_string
 static void cascade_children_retire(struct css_engine *engine, struct dom_element *element, int ticked, int takers);
 static void cascade_siblings_retire(struct css_engine *engine, struct dom_node *parent, int ticked, int takers);
 static int cascade_style_passes_same(const struct css_style *kept, const struct css_style *style);
+static int cascade_style_passes_color(const struct css_style *kept, const struct css_style *style);
 static void cascade_name_note(unsigned *bits, unsigned position, struct vm_string *subject, int deep, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
 static void cascade_name_walks(struct css_engine *engine, struct dom_element *element, unsigned *bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after);
 static struct cascade_name_walk *cascade_name_walk_find(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
+static int cascade_name_walked_above(struct css_engine *engine, const struct dom_element *element, uint32_t shape, const struct cascade_name_subjects *subjects);
 static struct cascade_name_walk *cascade_name_walk_make(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
 static int cascade_name_known(const struct cascade_name_subjects *subjects, const struct cascade_name_subjects *walked);
 static int cascade_drop_slotted(struct css_engine *engine, struct dom_node *node, unsigned scope);
@@ -1290,7 +1371,17 @@ static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *no
 static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int deep_only, int *found);
 static int cascade_name_covered(const struct dom_node *node);
 static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element, int ticked);
+static void cascade_retire_contained(struct css_engine *engine, const struct dom_element *element);
 static unsigned cascade_features(struct css_engine *engine);
+static int cascade_layers_run(struct css_engine *engine, size_t number, size_t end);
+static int cascade_layers_take(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t *number);
+static int cascade_layer_find(struct wb_vector *nodes, size_t *top, size_t parent, const struct vm_string *name, const struct dom_node *tree, size_t *found);
+static void cascade_layers_rank(struct cascade_layer_node *nodes, size_t tree);
+static int cascade_layer_holds(const struct css_media_env *env, const struct cascade_layered *entry, const struct css_media *media);
+static int cascade_layers_name(struct css_engine *engine, struct wb_vector *nodes, size_t *top, size_t *map);
+static int cascade_layers_keep(struct css_engine *engine, const struct cascade_layer_node *nodes, const size_t *map);
+static int cascade_layers_order(struct css_engine *engine);
+static const int *cascade_layer_ranks(const struct css_engine *engine, const struct cascade_sheet *entry);
 static struct dom_element *cascade_parent_element(struct dom_element *element);
 static struct dom_element *cascade_selector_parent(const struct css_engine *engine, struct dom_element *element);
 static struct dom_node *cascade_tree_scope(const struct dom_element *element);
@@ -1580,6 +1671,9 @@ css_engine_create(
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
 	wb_vector_init(&created->sheets, sizeof(struct cascade_sheet));
 	wb_vector_init(&created->registry, sizeof(struct cascade_registration));
+	wb_vector_init(&created->layered, sizeof(struct cascade_layered));
+	wb_vector_init(&created->layer_runs, sizeof(struct cascade_layer_run));
+	wb_vector_init(&created->layer_ranks, sizeof(int));
 	cascade_work_init(&created->work);
 	wb_vector_init(&created->class_atoms, sizeof(struct vm_string *));
 	wb_buffer_init(&created->class_text);
@@ -1649,6 +1743,9 @@ css_engine_destroy(
 	/* Frees the lists, the buffers and the engine. */
 	wb_vector_release(&engine->sheets);
 	wb_vector_release(&engine->registry);
+	wb_vector_release(&engine->layered);
+	wb_vector_release(&engine->layer_runs);
+	wb_vector_release(&engine->layer_ranks);
 	cascade_work_release(&engine->work);
 	wb_vector_release(&engine->home->class_atoms);
 	wb_buffer_release(&engine->home->class_text);
@@ -1800,17 +1897,25 @@ css_engine_add_sheet_origin(
 	memset(&entry, 0, sizeof(entry));
 	entry.sheet = sheet;
 	entry.owned = sheet;
+	error = cascade_layers_take(engine, sheet, NULL, 0, &entry.layered);
+	if (error != 0) {
+		css_engine_layers_drop(engine, entry.layered);
+		css_sheet_destroy(sheet);
+		return error;
+	}
 	engine->features_valid = 0;
 	engine->share_names_valid = 0;
 	engine->share_epoch++;
 	error = wb_vector_push(&engine->sheets, &entry);
 	if (error != 0) {
+		css_engine_layers_drop(engine, entry.layered);
 		css_sheet_destroy(sheet);
 		return error;
 	}
 	error = cascade_registry_add(engine);
 	if (error != 0) {
 		wb_vector_pop(&engine->sheets);
+		css_engine_layers_drop(engine, entry.layered);
 		css_sheet_destroy(sheet);
 		return error;
 	}
@@ -1831,6 +1936,22 @@ css_engine_add_parsed(
 	const struct css_media *const *media,
 	size_t media_count)
 {
+	/* A sheet with no @import whose layers are noted. */
+	return css_engine_add_layered(engine, sheet, media, media_count, 0);
+}
+
+/*
+ * The same for a sheet whose layers css_engine_layers_begin noted (number; 0 for one that is not), once the sheets its @import
+ * rules name are added.
+ */
+int
+css_engine_add_layered(
+	struct css_engine *engine,
+	const struct css_sheet *sheet,
+	const struct css_media *const *media,
+	size_t media_count,
+	size_t number)
+{
 	struct cascade_sheet entry;
 	size_t index;
 	int error;
@@ -1848,16 +1969,27 @@ css_engine_add_parsed(
 		entry.media_count++;
 	}
 
+	/* The layers it names that are not noted yet. */
+	entry.layered = number;
+	error = cascade_layers_take(engine, sheet, entry.media, entry.media_count, &entry.layered);
+
 	/* Appends it. */
-	engine->features_valid = 0;
-	engine->share_names_valid = 0;
-	engine->share_epoch++;
-	error = wb_vector_push(&engine->sheets, &entry);
-	if (error != 0)
-		return error;
-	error = cascade_registry_add(engine);
+	if (error == 0) {
+		engine->features_valid = 0;
+		engine->share_names_valid = 0;
+		engine->share_epoch++;
+		error = wb_vector_push(&engine->sheets, &entry);
+	}
+	if (error == 0) {
+		error = cascade_registry_add(engine);
+		if (error != 0)
+			wb_vector_pop(&engine->sheets);
+	}
+
+	/* A sheet not taken may be freed: what was noted here is forgotten (the caller forgets what it noted). */
 	if (error != 0) {
-		wb_vector_pop(&engine->sheets);
+		if (number == 0)
+			css_engine_layers_drop(engine, entry.layered);
 		return error;
 	}
 
@@ -1876,13 +2008,14 @@ css_engine_add_owned(
 	struct css_engine *engine,
 	struct css_sheet *sheet,
 	const struct css_media *const *media,
-	size_t media_count)
+	size_t media_count,
+	size_t number)
 {
 	struct cascade_sheet *sheets;
 	int error;
 
 	/* Appends it as a lent sheet. */
-	error = css_engine_add_parsed(engine, sheet, media, media_count);
+	error = css_engine_add_layered(engine, sheet, media, media_count, number);
 	if (error != 0)
 		return error;
 
@@ -1892,6 +2025,142 @@ css_engine_add_owned(
 
 	/* Succeeded: the sheet is the engine's. */
 	return 0;
+}
+
+/*
+ * Notes a sheet whose @import rules are about to be added, for its cascade layers: number is its entry, 0 when it names none
+ * and is in none.  within is the entry of the sheet whose import-th @import names it (0 for none).
+ */
+int
+css_engine_layers_begin(
+	struct css_engine *engine,
+	const struct css_sheet *sheet,
+	const struct css_media *const *media,
+	size_t media_count,
+	size_t within,
+	size_t import,
+	size_t *number)
+{
+	const struct cascade_layered *around;
+	struct cascade_layered entry;
+	size_t index;
+	int error;
+
+	/* Most sheets have nothing to do with layers. */
+	*number = 0;
+	if (sheet->layer_count == 0 && within == 0)
+		return 0;
+
+	/* The sheet, and the place of the first sheet added from here on. */
+	memset(&entry, 0, sizeof(entry));
+	entry.sheet = sheet;
+	entry.place = engine->sheets.count;
+
+	/* The media lists it applies under (NULL ones hold). */
+	for (index = 0; index < media_count; index++) {
+		if (media[index] == NULL)
+			continue;
+		if (entry.media_count == CSS_MEDIA_CHAIN_MAX)
+			return E2BIG;
+		entry.media[entry.media_count] = media[index];
+		entry.media_count++;
+	}
+
+	/* The layer the @import that names it puts it in. */
+	if (within != 0) {
+		around = wb_vector_at(&engine->layered, within - 1U);
+		entry.within = within;
+		if (around->sheet->import_layers != NULL)
+			entry.within_layer = around->sheet->import_layers[import];
+	}
+
+	/* Appends it. */
+	engine->layers_valid = 0;
+	error = wb_vector_push(&engine->layered, &entry);
+	if (error != 0)
+		return error;
+	*number = engine->layered.count;
+
+	/* A run of none of its places puts the sheet itself in the order, before the sheets it imports. */
+	error = cascade_layers_run(engine, *number, 0);
+	if (error != 0) {
+		css_engine_layers_drop(engine, *number);
+		*number = 0;
+		return error;
+	}
+
+	/* Succeeded: the sheet is noted. */
+	return 0;
+}
+
+/* Names the layers a noted sheet (number; 0 names none) names up to one of its @import rules, that rule's own too. */
+int
+css_engine_layers_import(
+	struct css_engine *engine,
+	size_t number,
+	size_t import)
+{
+	const struct cascade_layered *entry;
+	size_t uses;
+	int error;
+
+	/* A sheet that is not noted names no layer. */
+	if (number == 0)
+		return 0;
+
+	/* A sheet that is only in a layer names none before its @import rules. */
+	entry = wb_vector_at(&engine->layered, number - 1U);
+	if (entry->sheet->import_layer_uses == NULL)
+		return 0;
+	uses = entry->sheet->import_layer_uses[import];
+	if (uses == 0)
+		return 0;
+
+	/* The places up to the rule's. */
+	error = cascade_layers_run(engine, number, uses);
+	return error;
+}
+
+/*
+ * Forgets what css_engine_layers_begin noted of a sheet that could not be added: its entry and those made since (for the
+ * sheets its @import rules name), so that nothing of the sheet is looked at once it is freed (number; 0 forgets nothing).
+ */
+void
+css_engine_layers_drop(
+	struct css_engine *engine,
+	size_t number)
+{
+	struct cascade_sheet *sheets;
+	struct cascade_layer_run *runs;
+	size_t index;
+	size_t kept;
+
+	/* Nothing was noted. */
+	if (number == 0)
+		return;
+
+	/* The sheets added with those entries are in no layer. */
+	sheets = engine->sheets.items;
+	for (index = 0; index < engine->sheets.count; index++) {
+		if (sheets[index].layered >= number)
+			sheets[index].layered = 0;
+	}
+
+	/* The runs of those entries go, the others stay in order. */
+	runs = engine->layer_runs.items;
+	kept = 0;
+	for (index = 0; index < engine->layer_runs.count; index++) {
+		if (runs[index].layered >= number)
+			continue;
+		runs[kept] = runs[index];
+		kept++;
+	}
+	engine->layer_runs.count = kept;
+
+	/* The entries themselves, and the order with them. */
+	engine->layered.count = number - 1U;
+	engine->layers_valid = 0;
+	engine->share_epoch++;
 }
 
 /*
@@ -2397,7 +2666,83 @@ css_engine_forget_styles(
 	/* The kept styles, the misses and the sizes used. */
 	cascade_style_forget(engine);
 	engine->container_missed = 0;
+	engine->container_unkept = 0;
 	wb_vector_clear(&engine->container_uses);
+}
+
+/*
+ * Retires the kept styles made with a size of their query container other
+ * than the one the lookup gives now (css.h says which differences count),
+ * and forgets the misses and the sizes used.  Returns how many were retired.
+ */
+size_t
+css_engine_containers_retire(
+	struct css_engine *engine,
+	css_container_lookup lookup,
+	void *context)
+{
+	const struct cascade_cached *ancestor;
+	struct cascade_cached *kept;
+	struct dom_node *node;
+	float width;
+	float height;
+	size_t retired;
+	size_t index;
+	int known;
+
+	/* Looks at each element whose kept style met a query container (a stale one is computed again anyway). */
+	retired = 0;
+	for (index = 0; index < engine->style_capacity; index++) {
+		kept = &engine->style_table[index];
+		if (kept->element == NULL || !kept->contained || kept->stale)
+			continue;
+
+		/* The container it measures against now: its nearest ancestor whose kept style is one, as cascade_container finds it. */
+		ancestor = NULL;
+		for (node = dom_flat_parent(&kept->element->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
+			ancestor = cascade_style_slot(engine, (struct dom_element *)node);
+			if (ancestor->element != NULL && ancestor->style->container_type != CSS_CONTAINER_NORMAL)
+				break;
+			ancestor = NULL;
+		}
+
+		/* Its size now, or none (below 0, as the record of a computation holds it). */
+		width = -1.0f;
+		height = -1.0f;
+		if (ancestor != NULL) {
+			known = lookup(context, (struct dom_element *)node, &width, &height);
+			if (!known) {
+				width = -1.0f;
+				height = -1.0f;
+			} else if (ancestor->style->container_type != CSS_CONTAINER_SIZE) {
+				height = -1.0f;
+			}
+		}
+
+		/* The style stays when it was made with that size (sizes are whole layout units, so an equal one is exactly equal). */
+		if (width == kept->contained_width && height == kept->contained_height)
+			continue;
+		cascade_style_retire(engine, kept->element, 0, 0);
+		retired++;
+	}
+
+	/* The styles the shared ones stood under may change, and the misses and the sizes used are of the styles before. */
+	if (retired != 0)
+		engine->share_epoch++;
+	engine->container_missed = 0;
+	wb_vector_clear(&engine->container_uses);
+
+	/* Reports how many styles are to be computed again. */
+	return retired;
+}
+
+/* Tells whether a style that met a query container is not kept for its element (css.h). */
+int
+css_engine_container_unkept(
+	const struct css_engine *engine)
+{
+	/* What the computations since the styles were last forgotten noted. */
+	return engine->container_unkept;
 }
 
 /*
@@ -2642,7 +2987,7 @@ css_engine_container_lookups_clear(
 }
 
 /*
- * Tells whether the style css_engine_compute gave last met a query
+ * Tells whether the style css_engine_compute gave last asked for a query
  * container when it was computed (a kept style tells what it met then).
  */
 int
@@ -2699,6 +3044,8 @@ cascade_record_start(
 	record->anchor_clear = 0;
 	record->takes = 0;
 	record->contained = 0;
+	record->contained_width = -1.0f;
+	record->contained_height = -1.0f;
 	record->container_missed = 0;
 	record->stop = CSS_STOP_NONE;
 	record->em_size = 0.0f;
@@ -3090,6 +3437,10 @@ css_engine_commit(
 				 */
 				cascade_children_retire(engine, element, ticked, cascade_style_passes_same(cached->style, style));
 
+				/* The styles below that measure against their query container have another one, or none, whether a layout follows or not. */
+				if (cached->style->container_type != style->container_type)
+					cascade_retire_contained(engine, element);
+
 				/*
 				 * A style that differs only in its custom properties changes nothing a box is made of (they reach
 				 * a box only through the properties that use them, which differ then): kept as it is now, without
@@ -3122,6 +3473,8 @@ css_engine_commit(
 				*cached->style = *style;
 			}
 			cached->contained = engine->compute_contained;
+			cached->contained_width = record->contained_width;
+			cached->contained_height = record->contained_height;
 			cached->takes = record->takes;
 			cached->stale = 0;
 			cached->ticked = 0;
@@ -3143,7 +3496,7 @@ css_engine_commit(
 			 * A style kept new leaves svg_epoch as it is: no style kept before changes, and one an element had and lost
 			 * moved it then (an inline svg's picture, worked out from kept styles alone, keeps its own new ones).
 			 */
-			cascade_style_keep(engine, element, style, engine->compute_contained, record->takes);
+			cascade_style_keep(engine, element, style, engine->compute_contained, record->contained_width, record->contained_height, record->takes);
 			cascade_children_retire(engine, element, 0, 0);
 			same = 0;
 		}
@@ -3325,6 +3678,54 @@ css_style_equal(
 	return 1;
 }
 
+/*
+ * Gives a style's display as one number, with the flags a parsed display value carries.
+ */
+int
+css_style_display(
+	const struct css_style *style)
+{
+	int display;
+
+	/* The display, then what its flags say. */
+	display = style->display;
+	if (style->display_root)
+		display |= CSS_DISPLAY_ROOT;
+
+	/* A ruby container, or an annotation. */
+	if (style->ruby == CSS_RUBY_CONTAINER)
+		display |= CSS_DISPLAY_RUBY;
+	else if (style->ruby == CSS_RUBY_TEXT)
+		display |= CSS_DISPLAY_RUBY_TEXT;
+
+	/* The display as parsed. */
+	return display;
+}
+
+/*
+ * Sets a style's display from a parsed display value: the display, and what its flags say.
+ */
+void
+css_style_display_set(
+	struct css_style *style,
+	int display)
+{
+	/* The display without the flags. */
+	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT);
+
+	/* Whether its inner type is flow-root. */
+	style->display_root = 0;
+	if ((display & CSS_DISPLAY_ROOT) != 0)
+		style->display_root = 1;
+
+	/* Whether it is a ruby container, or an annotation. */
+	style->ruby = CSS_RUBY_NONE;
+	if ((display & CSS_DISPLAY_RUBY) != 0)
+		style->ruby = CSS_RUBY_CONTAINER;
+	else if ((display & CSS_DISPLAY_RUBY_TEXT) != 0)
+		style->ruby = CSS_RUBY_TEXT;
+}
+
 /* Sets where the engine's own cascades add their times (NULL: none). */
 void
 css_engine_set_times(
@@ -3421,6 +3822,12 @@ css_lane_open(
 	struct css_lane **lane)
 {
 	struct css_lane *opened;
+	int error;
+
+	/* The order of the layers, which the lanes only read. */
+	error = cascade_layers_order(engine);
+	if (error != 0)
+		return error;
 
 	/* Allocates the lane. */
 	opened = calloc(1, sizeof(*opened));
@@ -3764,7 +4171,7 @@ css_style_makes_context(
  * and not in what any box is made of: the background color, the places and
  * sizes of the background's layers, the gradients of the layers, of the mask
  * and of the border image that have one in both (the layout reads only
- * whether there is one; they are drawn of the style each time), the border colors, the outline,
+ * whether there is one; they are drawn of the style each time), the border colors, the columns' rule's color, the outline,
  * the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
@@ -3776,7 +4183,8 @@ css_style_makes_context(
  * stays as it was: the element is not the document's root (root: the only
  * one a view transition's are made of), its rules are the same, nothing it
  * inherits changed, and it took nothing by an explicit inherit
- * (pseudo_takes).  Not when
+ * (pseudo_takes).  When the color alone of what it inherits changed, the boxes of a ::before and an ::after take it too
+ * (cascade_style_passes_color): the page computes their styles again.  Not when
  * the shadows come or go, or a background color or an outline of an element
  * that may have an inline box (an inline box's line records the
  * boxes it paints one of them for), nor when the opacity makes
@@ -3816,6 +4224,8 @@ css_style_paint_only(
 			return 0;
 		passes = cascade_style_passes_same(kept, style);
 		if (!passes)
+			passes = cascade_style_passes_color(kept, style);
+		if (!passes)
 			return 0;
 	}
 
@@ -3839,6 +4249,7 @@ css_style_paint_only(
 	mixed.outline_style_declared = kept->outline_style_declared;
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
+	mixed.column_rule_color = kept->column_rule_color;
 	mixed.current_colors = kept->current_colors;
 	memcpy(mixed.radius, kept->radius, sizeof(mixed.radius));
 	mixed.text_decoration_color = kept->text_decoration_color;
@@ -4548,13 +4959,23 @@ css_engine_compute_pseudo(
 	return 0;
 }
 
-/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end. */
+/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void
 css_engine_forget_pseudo(
 	struct css_engine *engine,
 	const struct dom_element *element,
 	int pseudo)
 {
+	struct cascade_cached *cached;
+
+	/* The element's next change is not one of the pseudo-element's (css_style_paint_only). */
+	cached = NULL;
+	if (engine->style_capacity != 0)
+		cached = cascade_style_slot(engine, element);
+	if (cached != NULL && cached->element == element)
+		cached->pseudo_takes &= ~(1 << pseudo);
+
+	/* What ran of it. */
 	if (engine->motions != NULL)
 		css_motions_forget_pseudo(engine->motions, element, pseudo);
 }
@@ -4924,8 +5345,8 @@ cascade_reverts_to(
 		return 0;
 
 	/* An inner tree's layers are below the outer one's. */
-	if (below->scoped != match->scoped)
-		return below->scoped;
+	if (below->context != match->context)
+		return below->context < match->context;
 	return cascade_match_layer(below) < cascade_match_layer(match);
 }
 
@@ -5325,6 +5746,9 @@ cascade_compute(
 		style->border_spacing[1] = parent->border_spacing[1];
 		style->border_collapse = parent->border_collapse;
 		style->caption_side = parent->caption_side;
+		style->ruby_position = parent->ruby_position;
+		style->ruby_align = parent->ruby_align;
+		style->ruby_overhang = parent->ruby_overhang;
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
@@ -5368,7 +5792,10 @@ cascade_compute(
 	engine->work.pseudo_wanted = pseudo;
 	engine->work.pseudo_seen = 0;
 	engine->work.pseudo_rules_seen = 0U;
-	error = cascade_collect(engine, element, &list, &scratch);
+	/* The order of the layers comes first: the matching rules are weighed by it. */
+	error = cascade_layers_order(engine);
+	if (error == 0)
+		error = cascade_collect(engine, element, &list, &scratch);
 	if (engine->work.times != NULL) {
 		now = cascade_clock(engine);
 		engine->work.times->collect_ns += now - mark;
@@ -5644,9 +6071,9 @@ cascade_compute(
 		engine->work.apply_tree = NULL;
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
-		if (applied->scoped && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
+		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
 			style->view_transition_name = NULL;
-		if (applied->scoped && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
+		if (applied->tree != NULL && applied->declaration->property == CSS_PROP_VIEW_TRANSITION_CLASS)
 			style->view_transition_class = NULL;
 	}
 
@@ -5785,6 +6212,11 @@ cascade_compute(
 	 */
 	cascade_effects_color(engine, style);
 
+	/* A part of a table that floats or is out of the flow is a block, no part of the table (it goes into an anonymous cell, or stays out of the flow). */
+	if (parent != NULL && (style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE ||
+	    style->position == CSS_POSITION_FIXED))
+		cascade_blockify_part(style);
+
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
 	if (parent != NULL && (style->display == CSS_DISPLAY_TABLE_ROW || style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
 	    style->display == CSS_DISPLAY_TABLE_COLUMN)) {
@@ -5798,6 +6230,11 @@ cascade_compute(
 	if (parent != NULL && pseudo == CSS_PSEUDO_ELEMENT_NONE && style->display == CSS_DISPLAY_INLINE &&
 	    (style->writing_mode != parent->writing_mode || style->writing_sideways != parent->writing_sideways))
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
+
+	/* What is in a ruby, or in its annotation, in the flow is on its line: a block-level box there is the inline-level one of its kind. */
+	if (parent != NULL && parent->ruby != CSS_RUBY_NONE && style->float_side == CSS_FLOAT_NONE &&
+	    style->position != CSS_POSITION_ABSOLUTE && style->position != CSS_POSITION_FIXED)
+		cascade_inlinify(style);
 
 	/* A progress bar or a meter that would be an inline box is an inline block (unless its appearance is none), and one with no box of its own is not shown. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
@@ -5886,10 +6323,66 @@ cascade_compute(
 }
 
 /*
+ * Turns the display of a part of a table into block, as that of a float or a box out of the flow is; the inline-level
+ * kinds are left to the layout, which makes such a box a block itself.
+ * https://drafts.csswg.org/css2/#dis-pos-flo
+ */
+static void
+cascade_blockify_part(
+	struct css_style *style)
+{
+	/* The kinds only a table, a row group or a row holds. */
+	switch (style->display) {
+	case CSS_DISPLAY_TABLE_ROW_GROUP:
+	case CSS_DISPLAY_TABLE_ROW:
+	case CSS_DISPLAY_TABLE_CELL:
+	case CSS_DISPLAY_TABLE_CAPTION:
+	case CSS_DISPLAY_TABLE_COLUMN:
+		style->display = CSS_DISPLAY_BLOCK;
+		break;
+	default:
+		break;
+	}
+}
+
+/* Turns a block-level display into the inline-level one of its kind (CSS Display 3; the parts of a table stay as they are). */
+static void
+cascade_inlinify(
+	struct css_style *style)
+{
+	/* Each block-level kind has its inline-level one; the rest are left. */
+	switch (style->display) {
+	case CSS_DISPLAY_BLOCK:
+		/* A block that is a ruby container becomes an inline one, any other block an inline block. */
+		style->display = CSS_DISPLAY_INLINE_BLOCK;
+		if (style->ruby == CSS_RUBY_CONTAINER)
+			style->display = CSS_DISPLAY_INLINE;
+		style->display_root = 0;
+		break;
+	case CSS_DISPLAY_LIST_ITEM:
+		style->display = CSS_DISPLAY_INLINE_BLOCK;
+		style->display_root = 0;
+		break;
+	case CSS_DISPLAY_TABLE:
+		style->display = CSS_DISPLAY_INLINE_TABLE;
+		break;
+	case CSS_DISPLAY_FLEX:
+		style->display = CSS_DISPLAY_INLINE_FLEX;
+		break;
+	case CSS_DISPLAY_GRID:
+		style->display = CSS_DISPLAY_INLINE_GRID;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
  * Tells whether the text decoration of its parent stops at an element: one
- * that floats or is out of the flow, or an atomic inline (an inline block,
- * table, flex or grid container, or a button laid out as an inline block),
- * unless a flex or grid container makes it a block item.
+ * that floats or is out of the flow, a ruby's annotation, or an atomic
+ * inline (an inline block, table, flex or grid container, or a button laid
+ * out as an inline block), unless a flex or grid container makes it a block
+ * item.
  */
 static int
 cascade_decoration_stops(
@@ -5904,6 +6397,10 @@ cascade_decoration_stops(
 	if (style->float_side != CSS_FLOAT_NONE)
 		return 1;
 	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		return 1;
+
+	/* A ruby's annotation: the decoration is its base's. */
+	if (style->ruby == CSS_RUBY_TEXT && parent->ruby == CSS_RUBY_CONTAINER)
 		return 1;
 
 	/* An atomic inline. */
@@ -6343,6 +6840,375 @@ cascade_names_urls(
 	return 0;
 }
 
+/* Adds the places where a noted sheet names its layers, from those added before up to an end, as the next in the order. */
+static int
+cascade_layers_run(
+	struct css_engine *engine,
+	size_t number,
+	size_t end)
+{
+	struct cascade_layered *entry;
+	struct cascade_layer_run run;
+	int error;
+
+	/* None is left before the end (a sheet's first run has none: an end of 0). */
+	entry = wb_vector_at(&engine->layered, number - 1U);
+	if (end != 0 && entry->taken >= end)
+		return 0;
+
+	/* The run. */
+	run.layered = number;
+	run.first = entry->taken;
+	run.end = end;
+	engine->layers_valid = 0;
+	error = wb_vector_push(&engine->layer_runs, &run);
+	if (error != 0)
+		return error;
+	entry->taken = end;
+
+	/* Succeeded: the layers are in the order. */
+	return 0;
+}
+
+/* Notes a sheet that is being added, unless it is noted already (number nonzero) or names no layer, and names the rest of its layers. */
+static int
+cascade_layers_take(
+	struct css_engine *engine,
+	const struct css_sheet *sheet,
+	const struct css_media *const *media,
+	size_t media_count,
+	size_t *number)
+{
+	int error;
+
+	/* Notes it, when nothing did before. */
+	if (*number == 0) {
+		error = css_engine_layers_begin(engine, sheet, media, media_count, 0, 0, number);
+		if (error != 0)
+			return error;
+	}
+
+	/* A sheet of a page without layers stops here, as does one that is only in a layer. */
+	if (*number == 0 || sheet->layer_use_count == 0)
+		return 0;
+
+	/* The places its @import rules did not reach. */
+	error = cascade_layers_run(engine, *number, sheet->layer_use_count);
+	return error;
+}
+
+/* Finds a layer by its name in another (or, in none, the entry of a tree), or adds it as the last there; an anonymous one is always added. */
+static int
+cascade_layer_find(
+	struct wb_vector *nodes,
+	size_t *top,
+	size_t parent,
+	const struct vm_string *name,
+	const struct dom_node *tree,
+	size_t *found)
+{
+	struct cascade_layer_node *items;
+	struct cascade_layer_node node;
+	size_t index;
+	int error;
+
+	/* Among the trees' entries, the one of the tree (top is the one made last). */
+	items = nodes->items;
+	if (parent == CASCADE_LAYER_NOWHERE) {
+		for (index = *top; index != CASCADE_LAYER_NOWHERE; index = items[index].next) {
+			if (items[index].tree == tree) {
+				*found = index;
+				return 0;
+			}
+		}
+	}
+
+	/* In a layer, the one of the name (an anonymous layer is never found again). */
+	if (parent != CASCADE_LAYER_NOWHERE && name != NULL) {
+		for (index = items[parent].first; index != CASCADE_LAYER_NOWHERE; index = items[index].next) {
+			if (items[index].name == name) {
+				*found = index;
+				return 0;
+			}
+		}
+	}
+
+	/* A new one; the entries of the trees are listed from the one made last. */
+	node.name = name;
+	node.tree = tree;
+	node.parent = parent;
+	node.first = CASCADE_LAYER_NOWHERE;
+	node.last = CASCADE_LAYER_NOWHERE;
+	node.next = CASCADE_LAYER_NOWHERE;
+	if (parent == CASCADE_LAYER_NOWHERE)
+		node.next = *top;
+	node.rank = 0;
+	error = wb_vector_push(nodes, &node);
+	if (error != 0)
+		return error;
+	*found = nodes->count - 1U;
+
+	/* A tree's entry is the new head of the trees. */
+	if (parent == CASCADE_LAYER_NOWHERE) {
+		*top = *found;
+		return 0;
+	}
+
+	/* The layers in one are listed in the order they are named. */
+	items = nodes->items;
+	if (items[parent].last == CASCADE_LAYER_NOWHERE)
+		items[parent].first = *found;
+	else
+		items[items[parent].last].next = *found;
+	items[parent].last = *found;
+
+	/* Succeeded: the layer is there. */
+	return 0;
+}
+
+/* Ranks the layers of a tree from 1, the weakest first: each after all the layers in it, those in one layer in the order they were named first. */
+static void
+cascade_layers_rank(
+	struct cascade_layer_node *nodes,
+	size_t tree)
+{
+	size_t at;
+	int rank;
+
+	/* Starts at the innermost first layer. */
+	rank = 0;
+	at = tree;
+	while (nodes[at].first != CASCADE_LAYER_NOWHERE)
+		at = nodes[at].first;
+
+	/* A layer's rank, then the innermost first of the next one's, or the layer around both. */
+	while (at != tree) {
+		rank++;
+		nodes[at].rank = rank;
+
+		/* The last in a layer is followed by that layer. */
+		if (nodes[at].next == CASCADE_LAYER_NOWHERE) {
+			at = nodes[at].parent;
+			continue;
+		}
+
+		/* The next one, from its innermost. */
+		at = nodes[at].next;
+		while (nodes[at].first != CASCADE_LAYER_NOWHERE)
+			at = nodes[at].first;
+	}
+}
+
+/* Tells whether a sheet's media lists and the one a layer is named under hold. */
+static int
+cascade_layer_holds(
+	const struct css_media_env *env,
+	const struct cascade_layered *entry,
+	const struct css_media *media)
+{
+	size_t index;
+	int holds;
+
+	/* The sheet's lists. */
+	for (index = 0; index < entry->media_count; index++) {
+		holds = css_media_matches(entry->media[index], env);
+		if (!holds)
+			return 0;
+	}
+
+	/* Then the place's. */
+	holds = css_media_matches(media, env);
+	return holds;
+}
+
+/*
+ * Puts the layers the runs name into a tree of layers for each tree of the document: map gets, at each sheet's ranks
+ * place, the node of the layer the sheet is in and then those of its layers (CASCADE_LAYER_NOWHERE for one that is not
+ * named where its media lists hold); top is the list of the trees' nodes.
+ */
+static int
+cascade_layers_name(
+	struct css_engine *engine,
+	struct wb_vector *nodes,
+	size_t *top,
+	size_t *map)
+{
+	const struct cascade_sheet *sheets;
+	const struct cascade_layer_run *runs;
+	const struct cascade_layered *entries;
+	const struct cascade_layered *entry;
+	const struct css_layer_use *use;
+	const struct css_layer *layer;
+	const struct dom_node *tree;
+	struct css_media_env env;
+	size_t outer;
+	size_t run;
+	size_t at;
+	int holds;
+	int error;
+
+	/* Each run in order: its sheet's place among the layers, then the layers it names. */
+	cascade_media_env(engine, &env);
+	sheets = engine->sheets.items;
+	runs = engine->layer_runs.items;
+	entries = engine->layered.items;
+	for (run = 0; run < engine->layer_runs.count; run++) {
+		entry = &entries[runs[run].layered - 1U];
+
+		/* An imported sheet is in the layer its @import puts it in. */
+		if (map[entry->ranks] == CASCADE_LAYER_NOWHERE && entry->within != 0)
+			map[entry->ranks] = map[entries[entry->within - 1U].ranks + (size_t)entry->within_layer];
+
+		/* Any other is in the layers of its tree. */
+		if (map[entry->ranks] == CASCADE_LAYER_NOWHERE) {
+			tree = NULL;
+			if (entry->place < engine->sheets.count)
+				tree = sheets[entry->place].scope;
+			error = cascade_layer_find(nodes, top, CASCADE_LAYER_NOWHERE, NULL, tree, &map[entry->ranks]);
+			if (error != 0)
+				return error;
+		}
+
+		/* The layers named at the run's places, each in the one around it (before it in the list). */
+		for (at = runs[run].first; at < runs[run].end; at++) {
+			use = &entry->sheet->layer_uses[at];
+			layer = &entry->sheet->layers[use->layer - 1];
+			if (map[entry->ranks + (size_t)use->layer] != CASCADE_LAYER_NOWHERE)
+				continue;
+			outer = map[entry->ranks + (size_t)layer->parent];
+			if (outer == CASCADE_LAYER_NOWHERE)
+				continue;
+			holds = cascade_layer_holds(&env, entry, use->media);
+			if (!holds)
+				continue;
+			error = cascade_layer_find(nodes, top, outer, layer->name, NULL, &map[entry->ranks + (size_t)use->layer]);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the layers are named. */
+	return 0;
+}
+
+/* Keeps the ranks of each noted sheet's layers, those map names (0 for the rules in no layer). */
+static int
+cascade_layers_keep(
+	struct css_engine *engine,
+	const struct cascade_layer_node *nodes,
+	const size_t *map)
+{
+	const struct cascade_layered *entries;
+	const struct cascade_layered *entry;
+	size_t index;
+	size_t at;
+	size_t node;
+	int rank;
+	int error;
+
+	/* Each sheet's in the order of its places in layer_ranks. */
+	wb_vector_clear(&engine->layer_ranks);
+	entries = engine->layered.items;
+	for (index = 0; index < engine->layered.count; index++) {
+		entry = &entries[index];
+		for (at = 0; at <= entry->sheet->layer_count; at++) {
+			node = map[entry->ranks + at];
+			rank = 0;
+			if (node != CASCADE_LAYER_NOWHERE)
+				rank = nodes[node].rank;
+			error = wb_vector_push(&engine->layer_ranks, &rank);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the ranks are kept. */
+	return 0;
+}
+
+/*
+ * Orders the cascade layers the sheets name, when asked after a sheet came or the media queries' environment changed.  The
+ * layers of a tree (the document's, or a shadow tree's) are one order whatever sheets name them: a layer comes where a place
+ * whose media lists hold names it first, and is stronger than the layers in it.
+ * https://drafts.csswg.org/css-cascade-5/#layer-ordering
+ */
+static int
+cascade_layers_order(
+	struct css_engine *engine)
+{
+	const struct cascade_layer_node *nodes;
+	struct cascade_layered *entries;
+	struct wb_vector list;
+	size_t *map;
+	size_t top;
+	size_t total;
+	size_t index;
+	int error;
+
+	/* Found already. */
+	if (engine->layers_valid)
+		return 0;
+
+	/* A page without layers has none to order. */
+	if (engine->layered.count == 0) {
+		engine->layers_valid = 1;
+		return 0;
+	}
+
+	/* Where each sheet's ranks are: one for the layer it is in, then one for each of its layers. */
+	entries = engine->layered.items;
+	total = 0;
+	for (index = 0; index < engine->layered.count; index++) {
+		entries[index].ranks = total;
+		total += entries[index].sheet->layer_count + 1U;
+	}
+
+	/* The node of each while they are found. */
+	map = malloc(total * sizeof(*map));
+	if (map == NULL)
+		return ENOMEM;
+	for (index = 0; index < total; index++)
+		map[index] = CASCADE_LAYER_NOWHERE;
+
+	/* The layers of each tree, then their ranks, then those of each sheet's. */
+	wb_vector_init(&list, sizeof(struct cascade_layer_node));
+	top = CASCADE_LAYER_NOWHERE;
+	error = cascade_layers_name(engine, &list, &top, map);
+	if (error == 0) {
+		nodes = list.items;
+		for (index = top; index != CASCADE_LAYER_NOWHERE; index = nodes[index].next)
+			cascade_layers_rank(list.items, index);
+		error = cascade_layers_keep(engine, list.items, map);
+	}
+	free(map);
+	wb_vector_release(&list);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the layers are ordered. */
+	engine->layers_valid = 1;
+	return 0;
+}
+
+/* The ranks of a sheet's layers, by their places in the sheet's list; NULL for a sheet whose rules are in none. */
+static const int *
+cascade_layer_ranks(
+	const struct css_engine *engine,
+	const struct cascade_sheet *entry)
+{
+	const struct cascade_layered *layered;
+	const int *ranks;
+
+	/* Most sheets have no layer. */
+	if (entry->layered == 0)
+		return NULL;
+
+	/* Its place in the ranks. */
+	layered = wb_vector_at(&engine->layered, entry->layered - 1U);
+	ranks = engine->layer_ranks.items;
+	return ranks + layered->ranks;
+}
+
 /* Gathers every declaration that applies to an element: the matching rules' and the style attribute's. */
 static int
 cascade_collect(
@@ -6353,6 +7219,7 @@ cascade_collect(
 {
 	const struct cascade_sheet *sheets;
 	const struct css_declaration *parsed;
+	const int *ranks;
 	struct css_declaration *declarations;
 	struct dom_attribute *attribute;
 	struct vm_string *inline_source;
@@ -6363,6 +7230,7 @@ cascade_collect(
 	size_t sheet;
 	size_t index;
 	const struct dom_node *trees[CASCADE_SHEET_TREES];
+	const struct dom_node *scope;
 	size_t tree_count;
 	size_t tree;
 	struct css_media_env env;
@@ -6395,12 +7263,15 @@ cascade_collect(
 	sheets = engine->sheets.items;
 	tree_count = engine->shadow_scopes ? cascade_sheet_trees(element, trees) : 0;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		engine->work.sheet_context = 1U;
+
 		/* An author's sheet of a tree whose selectors cannot reach the element has none to try (a page has as many as its shadow trees). */
 		if (engine->shadow_scopes && sheets[sheet].sheet->origin == CSS_ORIGIN_AUTHOR) {
 			for (tree = 0; tree < tree_count && trees[tree] != sheets[sheet].scope; tree++)
 				;
 			if (tree == tree_count)
 				continue;
+			engine->work.sheet_context = (uint32_t)tree + 1U;
 		}
 
 		/* Its media lists. */
@@ -6417,7 +7288,8 @@ cascade_collect(
 
 		/* The sheet's matching rules. */
 		cascade_sheet_enter(engine, &sheets[sheet]);
-		error = cascade_collect_sheet(engine, element, sheets[sheet].sheet, (uint64_t)sheet, id, type, matches);
+		ranks = cascade_layer_ranks(engine, &sheets[sheet]);
+		error = cascade_collect_sheet(engine, element, sheets[sheet].sheet, ranks, (uint64_t)sheet, id, type, matches);
 		cascade_sheet_leave(engine);
 		if (error != 0)
 			return error;
@@ -6460,9 +7332,14 @@ cascade_collect(
 	if (error != 0)
 		return 0;
 
+	/* Its tree is the element's own. */
+	scope = engine->shadow_scopes ? cascade_tree_scope(element) : NULL;
+	for (tree = 0; tree < tree_count && trees[tree] != scope; tree++)
+		;
+
 	/* They come after every sheet's rules. */
-	error = cascade_add_declarations(matches, parsed, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, 0, (uint64_t)engine->sheets.count << 44,
-	    engine->shadow_scopes ? cascade_tree_scope(element) : NULL);
+	error = cascade_add_declarations(matches, parsed, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, (int)CASCADE_LAYER_ATTRIBUTE, (uint64_t)engine->sheets.count << 44,
+	    scope, (uint32_t)tree + 1U);
 	if (engine->work.times != NULL)
 		engine->work.times->inline_ns += cascade_clock(engine) - mark;
 	if (error != 0)
@@ -6474,25 +7351,40 @@ cascade_collect(
 
 /*
  * Finds the trees whose sheets can have a selector that matches an element (a shadow root, or NULL for the document's): its
- * own, the one it is the host of (:host), the one of the slot it may be in (::slotted()), and those of the hosts around it
- * (::part(), which cascade_part_host follows for as many hosts).  Returns how many of CASCADE_SHEET_TREES it found.
+ * own, the one it is the host of (:host), those of the slots it may go through (::slotted()), and those of the hosts around it
+ * (::part(), which cascade_part_host follows for as many hosts).  They come from the innermost to the outermost, which is the
+ * order the cascade weighs their declarations in (cascade_match.context).  Returns how many of CASCADE_SHEET_TREES it found.
  */
 static size_t
 cascade_sheet_trees(
 	struct dom_element *element,
 	const struct dom_node **trees)
 {
+	const struct dom_node *slots[CASCADE_SLOT_TREES];
 	const struct dom_element *host;
+	const struct dom_node *node;
 	const struct dom_node *parent;
+	size_t slot_count;
 	size_t count;
 
-	/* The tree it is the host of, and the one its parent is the host of. */
+	/* The tree it is the host of. */
 	count = 0;
 	if (element->shadow_root != NULL)
 		trees[count++] = element->shadow_root;
-	parent = element->node.parent;
-	if (parent != NULL && parent->type == DOM_ELEMENT && ((const struct dom_element *)parent)->shadow_root != NULL)
-		trees[count++] = ((const struct dom_element *)parent)->shadow_root;
+
+	/* The tree its parent is the host of, then the one of each slot its slot is assigned to in turn, further in. */
+	slot_count = 0;
+	node = &element->node;
+	while (node != NULL && slot_count < CASCADE_SLOT_TREES) {
+		parent = node->parent;
+		if (parent == NULL || parent->type != DOM_ELEMENT || ((const struct dom_element *)parent)->shadow_root == NULL)
+			break;
+		slots[slot_count++] = ((const struct dom_element *)parent)->shadow_root;
+		host = dom_slot_of(node);
+		node = host != NULL ? &host->node : NULL;
+	}
+	while (slot_count != 0)
+		trees[count++] = slots[--slot_count];
 
 	/* Its own, and outward from host to host as far as the document's. */
 	for (host = element; host != NULL && count < CASCADE_SHEET_TREES; host = trees[count - 1U] != NULL ? dom_shadow_host(trees[count - 1U]) : NULL)
@@ -6802,7 +7694,7 @@ cascade_svg_default(
 		return 0;
 
 	/* It ranks with the user agent's sheet, under every rule and attribute of the author's. */
-	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL);
+	error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_USER_AGENT, 0, CASCADE_UNSCOPED, 0, 0, NULL, 1U);
 	if (error != 0)
 		return error;
 
@@ -7037,7 +7929,7 @@ cascade_hint_add(
 			return error;
 		if (error != 0)
 			continue;
-		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, CASCADE_LAYER_HINT, order, NULL);
+		error = cascade_add_declarations(matches, declarations, count, CSS_ORIGIN_AUTHOR, 0, CASCADE_UNSCOPED, CASCADE_LAYER_HINT, order, NULL, 0U);
 		if (error != 0)
 			return error;
 		order += count;
@@ -8027,13 +8919,15 @@ cascade_add_bucket(
  * Gathers the declarations of one sheet's rules that match an element:
  * the selectors its index files under the element's id, classes and type
  * and the universal ones, tried in rule order, each rule once with the
- * most specific of its selectors that match.
+ * most specific of its selectors that match.  ranks are those of the
+ * sheet's layers (cascade_layer_ranks).
  */
 static int
 cascade_collect_sheet(
 	struct css_engine *engine,
 	struct dom_element *element,
 	const struct css_sheet *sheet,
+	const int *ranks,
 	uint64_t sheet_number,
 	struct vm_string *id,
 	struct vm_string *type,
@@ -8063,6 +8957,7 @@ cascade_collect_sheet(
 	int holds;
 	int rule_seen;
 	int selector_matched;
+	int layer;
 	int error;
 
 	/* The candidates: the runs of the id, each class, the type, and the universal run. */
@@ -8166,8 +9061,11 @@ cascade_collect_sheet(
 			if (rule->starting)
 				engine->work.starting_matched = 1;
 			order = (sheet_number << 44) | ((uint64_t)candidates[position].rule << 16);
-			error = cascade_add_declarations(matches, rule->declarations, rule->declaration_count, sheet->origin, best, proximity, rule->layer, order,
-			    engine->work.scope_any ? NULL : engine->work.sheet_scope);
+			layer = 0;
+			if (ranks != NULL)
+				layer = ranks[rule->layer];
+			error = cascade_add_declarations(matches, rule->declarations, rule->declaration_count, sheet->origin, best, proximity, layer, order,
+			    engine->work.scope_any ? NULL : engine->work.sheet_scope, engine->work.sheet_context);
 			if (error != 0)
 				return error;
 		}
@@ -8545,7 +9443,8 @@ cascade_add_declarations(
 	uint32_t proximity,
 	int layer,
 	uint64_t order,
-	const struct dom_node *tree)
+	const struct dom_node *tree,
+	uint32_t context)
 {
 	struct cascade_match match;
 	size_t index;
@@ -8553,7 +9452,7 @@ cascade_add_declarations(
 
 	/* Each declaration with its rank. */
 	for (index = 0; index < count; index++) {
-		match.scoped = tree != NULL;
+		match.context = context;
 		match.earlier = 0U;
 		match.tree = tree;
 		match.declaration = &declarations[index];
@@ -8563,11 +9462,13 @@ cascade_add_declarations(
 		if (declarations[index].important)
 			match.layer = layer != 0 ? 0x40000000U - (uint32_t)layer : 0U;
 
-		/* A hint is below all the page's rules, those of the inner trees too. */
-		if (layer == CASCADE_LAYER_HINT) {
-			match.scoped = 1;
+		/* The style attribute is above every layer, whatever the importance. */
+		if (layer == (int)CASCADE_LAYER_ATTRIBUTE)
+			match.layer = CASCADE_LAYER_ATTRIBUTE;
+
+		/* A hint is below all the page's rules (its context is below those of the trees). */
+		if (layer == CASCADE_LAYER_HINT)
 			match.layer = 0U;
-		}
 		match.order = order + (uint64_t)index;
 		if (origin == CSS_ORIGIN_USER_AGENT) {
 			match.rank = RANK_USER_AGENT;
@@ -11382,7 +12283,7 @@ cascade_kept_length(
 /*
  * Finds the size the container-relative units of the element being styled
  * are measured against: the content box of its nearest
- * ancestor whose style (kept by the engine) makes it a query container, as
+ * flat tree ancestor whose style (kept by the engine) makes it a query container, as
  * the page's lookup knows it; the height only for a container of both
  * sizes.  Without a container, or its size, the viewport's (a container
  * the lookup does not know is counted as missed).
@@ -11417,20 +12318,34 @@ cascade_container(
 	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return;
 
-	/* The element's ancestors, nearest first. */
-	for (node = engine->work.current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+	/* The element's ancestors in the flat tree (the host above a shadow tree, the slot above what it shows), nearest first. */
+	for (node = dom_flat_parent(&engine->work.current->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
 
 		/* The container: its size as the page knows it (the style now depends on it). */
 		engine->container_lookups++;
+
+		/* A cascade with no record is not the element's own kept style: css_engine_containers_retire cannot reach what it makes. */
+		if (engine->work.record == NULL)
+			engine->container_unkept = 1;
 		known = 0;
 		if (engine->container_lookup != NULL)
 			known = engine->container_lookup(engine->container_context, (struct dom_element *)node, &found_width, &found_height);
 		if (!known) {
 			engine->container_missed++;
 			return;
+		}
+
+		/* The height is one of its own only for a container of both sizes. */
+		if (cached->style->container_type != CSS_CONTAINER_SIZE)
+			found_height = -1.0f;
+
+		/* The size the element's style is made with is kept with it. */
+		if (engine->work.record != NULL) {
+			engine->work.record->contained_width = found_width;
+			engine->work.record->contained_height = found_height;
 		}
 
 		/* Its width, and its height when it contains both. */
@@ -11454,11 +12369,20 @@ cascade_container(
 		/* The container is found. */
 		return;
 	}
+
+	/*
+	 * None now: the style still depends on it, as an ancestor may become one (and one with no record, a
+	 * pseudo-element's, cannot be retired then).
+	 */
+	if (engine->work.record != NULL)
+		engine->container_lookups++;
+	else
+		engine->container_unkept = 1;
 }
 
 /*
  * Tells whether the @container conditions of a rule hold for the element being styled: they test the size of
- * its nearest query container (the width only for a container of the inline size), and fail without one.
+ * its nearest query container in the flat tree (the width only for a container of the inline size), and fail without one.
  */
 static int
 cascade_container_holds(
@@ -11483,7 +12407,7 @@ cascade_container_holds(
 	}
 	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return 0;
-	for (node = engine->work.current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+	for (node = dom_flat_parent(&engine->work.current->node); node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent(node)) {
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
@@ -11505,6 +12429,12 @@ cascade_container_holds(
 		env.scripting = engine->scripting;
 		return css_media_matches(conditions, &env);
 	}
+
+	/* No container now: the style still depends on it, as above. */
+	if (engine->work.record != NULL)
+		engine->container_lookups++;
+	else
+		engine->container_unkept = 1;
 	return 0;
 }
 
@@ -11589,10 +12519,10 @@ cascade_compare(
 		return 1;
 
 	/* Then the context: an outer tree's normal declarations win over an inner tree's, and the reverse for !important. */
-	if (a->scoped != b->scoped) {
+	if (a->context != b->context) {
 		if (a->declaration->important)
-			return a->scoped ? 1 : -1;
-		return a->scoped ? -1 : 1;
+			return a->context < b->context ? 1 : -1;
+		return a->context < b->context ? -1 : 1;
 	}
 	if (a->layer < b->layer)
 		return -1;
@@ -12277,6 +13207,13 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_HOST_FN:
 	case CSS_PSEUDO_HOST_CONTEXT:
 		return cascade_host_matches(engine, element, simple);
+	case CSS_PSEUDO_HOVER:
+	case CSS_PSEUDO_ACTIVE:
+	case CSS_PSEUDO_FOCUS:
+	case CSS_PSEUDO_FOCUS_VISIBLE:
+	case CSS_PSEUDO_FOCUS_WITHIN:
+		/* The states the page gave the element. */
+		return (element->user_state & css_index_user_state(simple->pseudo)) != 0U;
 	case CSS_PSEUDO_FIRST_CHILD:
 		if (element == engine->work.copy_root)
 			return 1;
@@ -13740,6 +14677,9 @@ cascade_features(
 	engine->has_refs = NULL;
 	engine->has_slot_capacity = 0;
 	engine->has_kinds = 0U;
+	engine->user_states = 0U;
+	engine->has_user_states = 0U;
+	engine->nth_user_states = 0U;
 	total = 0;
 
 	/* Counts the :has() the sheets have. */
@@ -13758,6 +14698,11 @@ cascade_features(
 		if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && (part & CASCADE_FEATURE_STRUCTURE) != 0U)
 			part = (part & ~CASCADE_FEATURE_STRUCTURE) | CASCADE_FEATURE_UA_STRUCTURE;
 		features |= part;
+
+		/* The states of the user's doings it names. */
+		engine->user_states |= entry->sheet->user_states;
+		engine->has_user_states |= entry->sheet->has_user_states;
+		engine->nth_user_states |= entry->sheet->nth_user_states;
 	}
 
 	/* Too many to trace one by one, or no room to list them: any change is a change of every :has(). */
@@ -13787,6 +14732,16 @@ cascade_features(
 	engine->features = features;
 	engine->features_valid = 1;
 	return features;
+}
+
+/* The states of the user's doings (DOM_USER_*) the engine's sheets name. */
+unsigned
+css_engine_user_states(
+	struct css_engine *engine)
+{
+	/* Found with the features of the sheets. */
+	(void)cascade_features(engine);
+	return engine->user_states;
 }
 
 /*
@@ -13820,6 +14775,9 @@ cascade_features(
  * for none, NULL when it is not known), child the node that came in or went
  * out of the element for DOM_CHANGE_CHILDREN (NULL when it is not known).
  * It reads the strings and allocates none, so nothing is collected under it.
+ * A change of the states of the user's doings (DOM_CHANGE_USER, those in the
+ * document's user_changing) is told by the selectors that name them
+ * (cascade_user_change).
  */
 unsigned
 css_engine_change_scope(
@@ -13888,13 +14846,17 @@ cascade_change_scope(
 	int details;
 	int quiet;
 
-	/* A :has() that cannot be traced can be changed by anything. */
+	/* A state of the user's doings is told by the selectors that name it, apart from the rest. */
 	features = cascade_features(engine);
+	if (kind == DOM_CHANGE_USER)
+		return cascade_user_change(engine, element, features);
+
+	/* A :has() that cannot be traced can be changed by anything. */
 	if ((features & CASCADE_FEATURE_HAS_NESTED) != 0U)
 		return CSS_RESTYLE_ALL;
 
 	/* The siblings of the element, when they were counted by a selector (:nth-child(of S)). */
-	cascade_counted_mark(element, features);
+	(void)cascade_counted_mark(element, features);
 
 	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
 	if ((features & CASCADE_FEATURE_FORM) != 0U) {
@@ -13991,8 +14953,9 @@ cascade_change_scope(
  * Marks for a new style the siblings of an element that changed, by selectors that count by a selector (:nth-child(of S)): the
  * change can change whether S matches the element, and so the places of its siblings, when they were counted so
  * (DOM_NODE_PLACE_OF on the parent).  A change of an element above it reaches it, and them, through the subtree it restyles.
+ * Returns 1 when something was marked.
  */
-static void
+static int
 cascade_counted_mark(
 	struct dom_element *element,
 	unsigned features)
@@ -14002,13 +14965,60 @@ cascade_counted_mark(
 	/* Only where the siblings were counted so. */
 	parent = element->node.parent;
 	if ((features & CASCADE_FEATURE_NTH_OF) == 0U || parent == NULL || (parent->flags & DOM_NODE_PLACE_OF) == 0U)
-		return;
+		return 0;
 
 	/* The siblings at the top of a shadow tree are marked through its host. */
 	if (dom_shadow_host(parent) != NULL)
 		parent = &dom_shadow_host(parent)->node;
-	if (parent->type == DOM_ELEMENT)
-		dom_changes_mark_style(parent, DOM_CHANGED_STYLE_SUBTREE);
+	if (parent->type != DOM_ELEMENT)
+		return 0;
+
+	/* Succeeded: the siblings are marked through their parent. */
+	dom_changes_mark_style(parent, DOM_CHANGED_STYLE_SUBTREE);
+	return 1;
+}
+
+/*
+ * What a change of the states of the user's doings in the document's user_changing restyles: the siblings an element counted by
+ * them moves (when the S of an :nth-child(of S) names one of them), the elements a :has() that reads them is asked of, and what
+ * the selectors that name them reach.  No form, validity or direction reads them.  With CSS_RESTYLE_MARKED in the answer,
+ * elements other than this one were marked.
+ */
+static unsigned
+cascade_user_change(
+	struct css_engine *engine,
+	struct dom_element *element,
+	unsigned features)
+{
+	unsigned changing;
+	unsigned scope;
+	int marked;
+	int error;
+
+	/* A :has() that cannot be traced and reads one of them can be changed by it anywhere. */
+	changing = element->node.document->user_changing;
+	if ((features & CASCADE_FEATURE_HAS_NESTED) != 0U && (engine->has_user_states & changing) != 0U)
+		return CSS_RESTYLE_ALL;
+
+	/* The siblings of the element, when they were counted by a selector (:nth-child(of S)) that reads one of them. */
+	scope = CSS_RESTYLE_NONE;
+	marked = 0;
+	if ((engine->nth_user_states & changing) != 0U)
+		marked = cascade_counted_mark(element, features);
+	if (marked)
+		scope |= CSS_RESTYLE_MARKED;
+
+	/* The elements a :has() that reads them is asked of (more than the budget has: every style). */
+	if (engine->has_entry_count != 0 && (engine->has_user_states & changing) != 0U) {
+		error = cascade_has_invalidate(engine, element, DOM_CHANGE_USER, NULL, NULL, NULL);
+		if (error != 0)
+			return CSS_RESTYLE_ALL;
+		scope |= CSS_RESTYLE_MARKED;
+	}
+
+	/* What the selectors that name them reach. */
+	scope |= cascade_user_scope(engine, element, features);
+	return scope;
 }
 
 /*
@@ -14368,7 +15378,7 @@ cascade_pseudos_restyle(
 
 	/* Its siblings, counted by a selector (:nth-child(of S)). */
 	features = cascade_features(engine);
-	cascade_counted_mark(element, features);
+	(void)cascade_counted_mark(element, features);
 
 	/* What the positions of the pseudo-classes reach (not told: everything below it and after it). */
 	if (cascade_pseudos_scope(engine, element, pseudos, features, &scope) != 0)
@@ -15699,6 +16709,7 @@ cascade_has_invalidate(
 	struct cascade_has_change change;
 	const struct css_has_entry *entry;
 	const struct dom_attribute *record;
+	unsigned changing;
 	unsigned bits;
 	size_t budget;
 	size_t old_count;
@@ -15709,6 +16720,7 @@ cascade_has_invalidate(
 	int children;
 	int child_known;
 	int child_type;
+	int may;
 	int error;
 
 	/* Every style is to be computed again already: no mark means more. */
@@ -15795,6 +16807,14 @@ cascade_has_invalidate(
 			/* The pseudo-classes of it read attributes that cannot be listed. */
 			hit[index] = (entry->flags & CSS_HAS_ANYATTR) != 0U;
 			break;
+		case DOM_CHANGE_USER:
+			/* One whose arguments read a state that came or went of an element the one that changed can be. */
+			changing = element->node.document->user_changing;
+			if ((entry->user_states & changing) != 0U) {
+				may = cascade_has_user_may(engine, element, entry->has->arguments, entry->has->argument_count, NULL, changing);
+				hit[index] = (unsigned char)may;
+			}
+			break;
 		default:
 			hit[index] = 1;
 			break;
@@ -15849,6 +16869,72 @@ cascade_has_invalidate(
 	return 0;
 }
 
+/*
+ * Tells whether a changed state of an element (states, DOM_USER_*) can change what the arguments of a :has() match: a compound
+ * that names one of them, at any depth, that the element can match (for the last compound of an argument of an :is() or :not(),
+ * the compound around it, outer, too).  The arguments of another pseudo-class (:nth-child(of S)) are about another element.
+ */
+static int
+cascade_has_user_may(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	const struct css_selector *selectors,
+	size_t count,
+	const struct css_compound *outer,
+	unsigned states)
+{
+	const struct css_compound *compound;
+	const struct css_compound *around;
+	const struct css_simple *simple;
+	unsigned state;
+	size_t selector;
+	size_t index;
+	size_t at;
+	int reads;
+	int may;
+
+	/* Each compound of each argument. */
+	for (selector = 0; selector < count; selector++) {
+		for (index = 0; index < selectors[selector].count; index++) {
+			compound = &selectors[selector].compounds[index];
+
+			/* The states it names itself, and those its arguments name. */
+			reads = 0;
+			for (at = 0; at < compound->count; at++) {
+				simple = &compound->simples[at];
+				state = 0U;
+				around = NULL;
+				if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS) {
+					state = css_index_user_state(simple->pseudo);
+					if (simple->pseudo == CSS_PSEUDO_IS || simple->pseudo == CSS_PSEUDO_NOT)
+						around = compound;
+				}
+				if ((state & states) != 0U)
+					reads = 1;
+
+				/* An argument that reads one of them of an element this one can be. */
+				if (simple->argument_count != 0) {
+					may = cascade_has_user_may(engine, element, simple->arguments, simple->argument_count, around, states);
+					if (may)
+						return 1;
+				}
+			}
+
+			/* A compound that names none of them asks nothing of the change. */
+			if (!reads)
+				continue;
+
+			/* The element can be the one this compound reads it of (the last one with the compound around it). */
+			may = cascade_name_may_match(engine, element, compound, 1, NULL, 0);
+			if (may && outer != NULL && index + 1U == selectors[selector].count)
+				may = cascade_name_may_match(engine, element, outer, 1, NULL, 0);
+			if (may)
+				return 1;
+		}
+	}
+	return 0;
+}
+
 /* Finds the style table's slot of an element: the one holding it, or the empty one where it goes. */
 static struct cascade_cached *
 cascade_style_slot(
@@ -15870,24 +16956,28 @@ cascade_style_slot(
 	}
 }
 
-/* Keeps a copy of an element's computed style in the engine, and whether it met a query container; running out of memory only leaves it out. */
+/* Keeps a copy of an element's computed style in the engine, with the query container's size it met; running out of memory only leaves it out (and notes a container's style as not kept). */
 static void
 cascade_style_keep(
 	struct css_engine *engine,
 	struct dom_element *element,
 	const struct css_style *style,
 	int contained,
+	float contained_width,
+	float contained_height,
 	int takes)
 {
 	struct cascade_cached *slot;
 	struct css_style *copy;
 	int error;
 
-	/* Grows the table when adding would fill more than half of it. */
+	/* Grows the table when adding would fill more than half of it (one that met a query container and is not kept is noted). */
 	if ((engine->style_count + 1U) * 2U > engine->style_capacity) {
 		error = cascade_style_grow(engine);
 		if (error != 0) {
 			engine->restyle_whole = 1;
+			if (contained)
+				engine->container_unkept = 1;
 			return;
 		}
 	}
@@ -15896,6 +16986,8 @@ cascade_style_keep(
 	copy = malloc(sizeof(*copy));
 	if (copy == NULL) {
 		engine->restyle_whole = 1;
+		if (contained)
+			engine->container_unkept = 1;
 		return;
 	}
 	*copy = *style;
@@ -15911,6 +17003,8 @@ cascade_style_keep(
 	slot->element = element;
 	slot->style = copy;
 	slot->contained = contained;
+	slot->contained_width = contained_width;
+	slot->contained_height = contained_height;
 	slot->takes = takes;
 	slot->pseudo_takes = CASCADE_PSEUDO_UNKNOWN;
 	slot->stale = 0;
@@ -15969,6 +17063,9 @@ cascade_style_forget(
 
 	/* The styles the entries of the shared styles stand for, and the tokens, go with them. */
 	engine->share_epoch++;
+
+	/* The environment the media queries are tested in may be another, and with it the layers that are named. */
+	engine->layers_valid = 0;
 
 	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
 	engine->restyle_whole = 1;
@@ -17342,9 +18439,12 @@ cascade_shadow_matches(
 	if (simple->kind == CSS_SIMPLE_PART) {
 		host = cascade_part_host(engine, element, simple->value);
 	} else {
-		host = dom_slot_of(&element->node);
-		if (host != NULL && !engine->work.scope_any && cascade_tree_scope(host) != engine->work.sheet_scope)
-			host = NULL;
+		/* A slot of a shadow tree gives its place to the nodes assigned to it, which go on to the slot it is assigned to. */
+		host = NULL;
+		if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT) || cascade_tree_scope(element) == NULL)
+			host = dom_slot_of(&element->node);
+		while (host != NULL && !engine->work.scope_any && cascade_tree_scope(host) != engine->work.sheet_scope)
+			host = dom_slot_of(&host->node);
 		saved_scope = engine->work.sheet_scope;
 		for (item = 0; host != NULL && item < simple->argument_count; item++) {
 			engine->work.sheet_scope = cascade_tree_scope(element);
@@ -17701,6 +18801,9 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_OVERFLOW_WRAP ||
+		    property == CSS_PROP_RUBY_POSITION ||
+		    property == CSS_PROP_RUBY_ALIGN ||
+		    property == CSS_PROP_RUBY_OVERHANG ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
@@ -17892,8 +18995,7 @@ cascade_apply(
 		style->animation_composition = value->keyword == 2 ? value->ident : NULL;
 		break;
 	case CSS_PROP_DISPLAY:
-		style->display = value->keyword & ~CSS_DISPLAY_ROOT;
-		style->display_root = (value->keyword & CSS_DISPLAY_ROOT) != 0;
+		css_style_display_set(style, value->keyword);
 		break;
 	case CSS_PROP_POSITION:
 		style->position = value->keyword;
@@ -18378,6 +19480,15 @@ cascade_apply(
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = value->keyword;
 		break;
+	case CSS_PROP_RUBY_POSITION:
+		style->ruby_position = value->keyword;
+		break;
+	case CSS_PROP_RUBY_ALIGN:
+		style->ruby_align = value->keyword;
+		break;
+	case CSS_PROP_RUBY_OVERHANG:
+		style->ruby_overhang = value->keyword;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = value->keyword;
 		break;
@@ -18853,6 +19964,7 @@ cascade_inherit(
 	case CSS_PROP_DISPLAY:
 		style->display = parent->display;
 		style->display_root = parent->display_root;
+		style->ruby = parent->ruby;
 		break;
 	case CSS_PROP_POSITION:
 		style->position = parent->position;
@@ -19562,6 +20674,15 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = parent->overflow_wrap;
+		break;
+	case CSS_PROP_RUBY_POSITION:
+		style->ruby_position = parent->ruby_position;
+		break;
+	case CSS_PROP_RUBY_ALIGN:
+		style->ruby_align = parent->ruby_align;
+		break;
+	case CSS_PROP_RUBY_OVERHANG:
+		style->ruby_overhang = parent->ruby_overhang;
 		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = parent->white_space;
@@ -20835,6 +21956,7 @@ cascade_animation_painted(
 	/* The others. */
 	switch (property) {
 	case CSS_PROP_OPACITY:
+	case CSS_PROP_COLOR:
 	case CSS_PROP_BACKGROUND_COLOR:
 	case CSS_PROP_BORDER_TOP_COLOR:
 	case CSS_PROP_BORDER_RIGHT_COLOR:
@@ -23415,6 +24537,7 @@ cascade_try_rule(
 	size_t rule;
 	size_t media;
 	struct css_media_env env;
+	const int *ranks;
 	int holds;
 	int rank;
 	int best;
@@ -23422,6 +24545,7 @@ cascade_try_rule(
 	/* Each sheet's rules in order: the last of the name wins. */
 	found = NULL;
 	found_sheet = 0;
+	best = 0;
 	sheets = engine->sheets.items;
 	for (index = 0; index < engine->sheets.count; index++) {
 		if (sheets[index].sheet == NULL)
@@ -23454,19 +24578,24 @@ cascade_try_rule(
 			holds = css_media_matches(sheets[index].media[media], &env);
 		if (!holds)
 			continue;
+		ranks = cascade_layer_ranks(engine, &sheets[index]);
 		for (rule = 0; rule < sheets[index].sheet->try_rule_count; rule++) {
 			if (!vm_string_equal(sheets[index].sheet->try_rules[rule].name, name))
 				continue;
 
-			/* A rule in a later layer outranks one in an earlier layer of the same sheet, and the unlayered outrank all. */
-			if (found != NULL && found_sheet == index) {
-				rank = sheets[index].sheet->try_rules[rule].layer == 0 ? INT_MAX : sheets[index].sheet->try_rules[rule].layer;
-				best = found->layer == 0 ? INT_MAX : found->layer;
-				if (rank < best)
-					continue;
-			}
+			/* A rule in a later layer outranks one in an earlier layer of the same tree, and the unlayered outrank all. */
+			rank = 0;
+			if (ranks != NULL)
+				rank = ranks[sheets[index].sheet->try_rules[rule].layer];
+			if (rank == 0)
+				rank = INT_MAX;
+			if (found != NULL &&
+			    sheets[found_sheet].scope == sheets[index].scope &&
+			    rank < best)
+				continue;
 			found = &sheets[index].sheet->try_rules[rule];
 			found_sheet = index;
+			best = rank;
 		}
 	}
 	return found;
@@ -26388,6 +27517,7 @@ cascade_style_passes_same(
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
 	mixed.outline_style_declared = kept->outline_style_declared;
+	mixed.column_rule_color = kept->column_rule_color;
 
 	/* The background, and which colors were currentcolor. */
 	mixed.background_color = kept->background_color;
@@ -26447,6 +27577,61 @@ cascade_style_passes_same(
 }
 
 /*
+ * Tells whether two styles of an element pass the same values on to its pseudo-elements but for the color, and those that make a
+ * box of it are at most its ::before and ::after: the page finds the boxes of those two under the element's and gives them the
+ * color (page_paint_patch_pseudos).  An element of display: contents has no box to find them under.
+ */
+static int
+cascade_style_passes_color(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	struct css_style mixed;
+	int boxes;
+	int same;
+
+	/* A ::before and an ::after alone, of an element with a box. */
+	boxes = cascade_pseudo_boxes(style, 0);
+	if ((boxes & ~((1 << CSS_PSEUDO_ELEMENT_BEFORE) | (1 << CSS_PSEUDO_ELEMENT_AFTER))) != 0)
+		return 0;
+	if (style->display == CSS_DISPLAY_CONTENTS)
+		return 0;
+
+	/* The new style with the kept one's color passes on what the kept one does. */
+	memcpy(&mixed, style, sizeof(mixed));
+	mixed.color = kept->color;
+	mixed.color_target = kept->color_target;
+	mixed.paint_color = kept->paint_color;
+	same = cascade_style_passes_same(kept, &mixed);
+	return same;
+}
+
+/* Retires the kept styles that met a query container, or looked for one, of the elements below an element in the flat tree. */
+static void
+cascade_retire_contained(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	struct cascade_cached *kept;
+	size_t index;
+
+	/* Looks at each kept style that depends on a container (a stale one is computed again anyway). */
+	for (index = 0; index < engine->style_capacity; index++) {
+		kept = &engine->style_table[index];
+		if (kept->element == NULL || !kept->contained || kept->stale)
+			continue;
+
+		/* Climbs from its element to the one given. */
+		node = dom_flat_parent(&kept->element->node);
+		while (node != NULL && node != &element->node)
+			node = dom_flat_parent(node);
+		if (node != NULL)
+			cascade_style_retire(engine, kept->element, 0, 0);
+	}
+}
+
+/*
  * Retires every kept style but an element's (the root's font size, which rem measures, changed).  The svg epoch moves
  * only when another style was kept: with none (the first root an engine computes), no style kept before comes out
  * different, and what is laid out of the epoch read before stays right.
@@ -26472,7 +27657,11 @@ cascade_retire_others(
 	engine->restyle_whole = 1;
 }
 
-/* Tells whether an element can match a compound before or after a change of its class (or id): the classes that changed (or the id) are taken to match, and so is everything but tags, ids, classes and attributes. */
+/*
+ * Tells whether an element can match a compound before or after a change of its class (or id): the classes that changed (or the
+ * id) are taken to match, and so is everything but tags, ids, classes, attributes and an :is() none of whose arguments it can
+ * match.  With is_class and no changed class, the element is taken as it is (a change of its states).
+ */
 static int
 cascade_name_may_match(
 	struct css_engine *engine,
@@ -26483,13 +27672,16 @@ cascade_name_may_match(
 	size_t changed_count)
 {
 	const struct css_simple *simple;
+	const struct css_selector *argument;
 	const struct dom_attribute *attribute;
 	size_t index;
 	size_t at;
 	size_t k;
 	int same;
+	int other;
 
 	/* Tests each simple selector of the compound: one the element cannot match rules it out. */
+	other = 0;
 	for (index = 0; index < compound->count; index++) {
 		simple = &compound->simples[index];
 
@@ -26559,6 +27751,26 @@ cascade_name_may_match(
 
 			/* Another attribute does not change: the element must have it. */
 			if (!cascade_has_attribute_present(element, simple))
+				return 0;
+			break;
+		case CSS_SIMPLE_PART:
+		case CSS_SIMPLE_SLOTTED:
+			/* What follows in the compound is asked of the part or slotted element, not of this one. */
+			other = 1;
+			break;
+		case CSS_SIMPLE_PSEUDO_CLASS:
+			/* An :is() (:where(), a nested &) is matched only when one of its arguments is, by its last compound. */
+			if (other || simple->pseudo != CSS_PSEUDO_IS || simple->argument_count == 0)
+				break;
+			same = 0;
+			for (at = 0; at < simple->argument_count && !same; at++) {
+				/* An argument without compounds is taken to match. */
+				argument = &simple->arguments[at];
+				same = 1;
+				if (argument->count != 0)
+					same = cascade_name_may_match(engine, element, &argument->compounds[argument->count - 1U], is_class, changed, changed_count);
+			}
+			if (!same)
 				return 0;
 			break;
 		default:
@@ -26902,7 +28114,7 @@ cascade_attribute_scope(
 		}
 
 		/* The pseudo-classes that read the attribute. */
-		for (at = entry->sheet->positions.state_start; pseudos != 0U && at < entry->sheet->positions.test_count; at++) {
+		for (at = entry->sheet->positions.state_start; pseudos != 0U && at < entry->sheet->positions.user_start; at++) {
 			test = &entry->sheet->positions.tests[at];
 			if ((pseudos & ((uint64_t)1 << test->simple->pseudo)) != 0U)
 				cascade_name_note(&bits, test->position, test->subject, deep, &below, &after);
@@ -26991,7 +28203,7 @@ cascade_pseudos_scope(
 			deep = 0;
 
 		/* The pseudo-classes that read the states. */
-		for (at = entry->sheet->positions.state_start; at < entry->sheet->positions.test_count; at++) {
+		for (at = entry->sheet->positions.state_start; at < entry->sheet->positions.user_start; at++) {
 			test = &entry->sheet->positions.tests[at];
 			if ((pseudos & ((uint64_t)1 << test->simple->pseudo)) != 0U)
 				cascade_name_note(&bits, test->position, test->subject, deep, &below, &after);
@@ -27001,6 +28213,141 @@ cascade_pseudos_scope(
 	/* Succeeded: the scope of the positions. */
 	*scope = cascade_name_finish(engine, element, bits, &below, &after, features);
 	return 0;
+}
+
+/*
+ * What a change of the states of the user's doings in the document's user_changing restyles by the selectors that name them: the
+ * tests of the sheets that ask one of them of an element that may be this one, their positions taken as a change of a class would
+ * (cascade_name_scope).  A sheet files each test under a name an element must have to match it, so only those of this element's
+ * id, type and classes are looked at, and those without one.
+ */
+static unsigned
+cascade_user_scope(
+	struct css_engine *engine,
+	struct dom_element *element,
+	unsigned features)
+{
+	const struct cascade_sheet *entry;
+	const struct css_name_positions *positions;
+	const struct css_index_bucket *bucket;
+	struct cascade_name_subjects below;
+	struct cascade_name_subjects after;
+	struct vm_string *const *classes;
+	struct vm_string *id;
+	struct vm_string *type;
+	unsigned bits;
+	unsigned scope;
+	size_t class_count;
+	size_t sheet;
+	size_t at;
+	int all;
+	int deep;
+	int error;
+
+	/* The names the element has, under which the tests are filed; all of them for one whose names are compared otherwise. */
+	all = element->ns != DOM_NS_HTML || cascade_names_exact(element);
+	id = NULL;
+	type = NULL;
+	classes = NULL;
+	class_count = 0;
+	if (!all) {
+		error = cascade_element_keys(engine, element, &id, &type);
+		if (error != 0)
+			return CSS_RESTYLE_ALL;
+		classes = engine->work.class_keys.items;
+		class_count = engine->work.class_keys.count;
+	}
+
+	/* The positions of the tests each sheet has, and the keys of the subjects behind a combinator. */
+	bits = 0U;
+	below.count = 0;
+	below.deep_count = 0;
+	after.count = 0;
+	after.deep_count = 0;
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		/* A sheet without its tables of positions cannot tell. */
+		entry = wb_vector_at(&engine->sheets, sheet);
+		positions = &entry->sheet->positions;
+		if (!positions->valid)
+			return CSS_RESTYLE_ALL;
+
+		/* Whether its selectors reach the shadow trees (cascade_name_scope). */
+		deep = 1;
+		if (engine->shadow_scopes &&
+		    entry->sheet->origin == CSS_ORIGIN_AUTHOR &&
+		    entry->scope == NULL)
+			deep = 0;
+
+		/* Every test of the user's doings. */
+		if (all) {
+			cascade_user_run(engine, element, positions, positions->user_start, positions->test_count - positions->user_start, deep, &bits, &below, &after);
+			continue;
+		}
+
+		/* Those without a name, then those filed under the element's id, type and classes. */
+		cascade_user_run(engine, element, positions, positions->user_start, positions->user_keyless, deep, &bits, &below, &after);
+		bucket = css_index_find(&positions->users, id);
+		if (bucket != NULL)
+			cascade_user_run(engine, element, positions, bucket->start, bucket->count, deep, &bits, &below, &after);
+		bucket = css_index_find(&positions->users, type);
+		if (bucket != NULL)
+			cascade_user_run(engine, element, positions, bucket->start, bucket->count, deep, &bits, &below, &after);
+
+		/* Those of each class. */
+		for (at = 0; at < class_count; at++) {
+			bucket = css_index_find(&positions->users, classes[at]);
+			if (bucket != NULL)
+				cascade_user_run(engine, element, positions, bucket->start, bucket->count, deep, &bits, &below, &after);
+		}
+	}
+
+	/* The scope of the positions, told as marking other elements when some below or after it are looked up by a key. */
+	scope = cascade_name_finish(engine, element, bits, &below, &after, features);
+	if (below.count != 0 || after.count != 0)
+		scope |= CSS_RESTYLE_MARKED;
+	return scope;
+}
+
+/*
+ * Notes where the tests of one run of a sheet's that ask a state that came or went stand, leaving out those of an element that
+ * cannot be this one (by the compound it is in, and the one around the :is() or :not() it is in).
+ */
+static void
+cascade_user_run(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_name_positions *positions,
+	size_t start,
+	size_t count,
+	int deep,
+	unsigned *bits,
+	struct cascade_name_subjects *below,
+	struct cascade_name_subjects *after)
+{
+	const struct css_name_test *test;
+	unsigned changing;
+	unsigned state;
+	size_t at;
+	int may;
+
+	/* Each test of the run. */
+	changing = element->node.document->user_changing;
+	for (at = start; at < start + count; at++) {
+		/* One of a state that did not change. */
+		test = &positions->tests[at];
+		state = css_index_user_state(test->simple->pseudo);
+		if ((state & changing) == 0U)
+			continue;
+
+		/* Whether the element can be the one the test asks. */
+		may = 1;
+		if (test->compound != NULL)
+			may = cascade_name_may_match(engine, element, test->compound, 1, NULL, 0);
+		if (may && test->outer != NULL)
+			may = cascade_name_may_match(engine, element, test->outer, 1, NULL, 0);
+		if (may)
+			cascade_name_note(bits, test->position, test->subject, deep, below, after);
+	}
 }
 
 /* Whether a value (NULL or dom_attribute_absent: none) matches an attribute selector. */
@@ -27222,7 +28569,8 @@ cascade_name_note(
  * instead: all there is to be restyled already, the walks since the style pass last took the marks used up what they may look at
  * together, or the tree is too deep or too large.  A walk again from the same element before the style pass, with the tree in the
  * same shape, marks nothing when its keys are among those the first one marked by (those marks are there still), and restyles all
- * there otherwise: walking the same elements again and again would cost more than restyling them once.
+ * there otherwise: walking the same elements again and again would cost more than restyling them once.  A walk whose keys a walk
+ * from an element above marked by marks nothing either: what it would look at was looked at then.
  */
 static void
 cascade_name_walks(
@@ -27275,6 +28623,10 @@ cascade_name_walks(
 		if (walk != NULL && walk->below_done)
 			known = cascade_name_known(below, &walk->below);
 
+		/* A walk from above that marked by these keys leaves nothing to do either. */
+		if (!covered && !known)
+			known = cascade_name_walked_above(engine, element, shape, below);
+
 		if (covered) {
 			/* All of it is to be restyled already. */
 			*bits |= CSS_POSITION_SUBTREE;
@@ -27305,6 +28657,10 @@ cascade_name_walks(
 		known = 0;
 		if (walk != NULL && walk->after_done)
 			known = cascade_name_known(after, &walk->after);
+
+		/* What is after it is below an element above it, whose walk may have marked by these keys. */
+		if (!covered && !known)
+			known = cascade_name_walked_above(engine, element, shape, after);
 
 		if (covered) {
 			/* All of it is to be restyled already. */
@@ -27353,6 +28709,58 @@ cascade_name_walk_find(
 			return walk;
 	}
 	return NULL;
+}
+
+/*
+ * Tells whether a walk from an element above, made since the style pass last took the marks with the tree in this shape, marked
+ * by these keys already: it looked at what is below the element and after it then.  Through the root of a shadow tree, the keys
+ * must have been looked for in the shadow trees by that walk.
+ */
+static int
+cascade_name_walked_above(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	uint32_t shape,
+	const struct cascade_name_subjects *subjects)
+{
+	struct cascade_name_subjects need;
+	struct cascade_name_walk *walk;
+	const struct dom_element *host;
+	const struct dom_node *node;
+	size_t key;
+	int known;
+
+	/* Each element above, through the hosts of the shadow trees. */
+	need = *subjects;
+	node = &element->node;
+	for (;;) {
+		/* The parent, or else the host of the shadow tree the node is the root of. */
+		if (node->parent != NULL) {
+			node = node->parent;
+		} else {
+			host = dom_shadow_host(node);
+			if (host == NULL)
+				break;
+			node = &host->node;
+
+			/* Below the host, the keys are looked for in its shadow tree. */
+			for (key = 0; key < need.count; key++)
+				need.deep[key] = 1U;
+		}
+
+		/* Walks begin at elements only. */
+		if (node->type != DOM_ELEMENT)
+			continue;
+
+		/* A walk from it that marked by all of them. */
+		walk = cascade_name_walk_find(engine, (const struct dom_element *)node, shape);
+		if (walk == NULL || !walk->below_done)
+			continue;
+		known = cascade_name_known(&need, &walk->below);
+		if (known)
+			return 1;
+	}
+	return 0;
 }
 
 /* Remembers an element walked from with the tree in this shape, in place of its walks in another shape or of the oldest one, with no walk made whole yet. */

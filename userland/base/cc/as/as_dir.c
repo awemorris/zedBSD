@@ -213,8 +213,8 @@ static int as_read_section_name(struct as_ctx *ctx, struct as_lexer *lex, char *
 static int as_read_at_name(struct as_ctx *ctx, struct as_lexer *lex, const char *const *names, size_t count, size_t *chosen);
 static int as_parse_section_flags(struct as_ctx *ctx, const char *text, size_t length, uint64_t *flags);
 static int as_parse_section_type(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *type);
-static uint32_t as_section_get(struct as_ctx *ctx, const char *name, uint32_t type, uint64_t flags, uint64_t entry_size, int explicit_flags);
-static int as_group_join(struct as_ctx *ctx, uint32_t section, const char *group_name, int comdat);
+static uint32_t as_section_get(struct as_ctx *ctx, const char *name, uint32_t group_index, uint32_t type, uint64_t flags, uint64_t entry_size, int explicit_flags);
+static uint32_t as_group_get(struct as_ctx *ctx, const char *group_name, int comdat);
 static int as_read_group(struct as_ctx *ctx, struct as_lexer *lex, char **group_name, int *comdat);
 static int as_read_symbol_list(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbols, size_t capacity, size_t *count);
 static int as_read_symbol_name(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbol);
@@ -494,7 +494,7 @@ as_dir_section_switch(
 
 	/* Finds or makes the section named after the directive, with its usual flags. */
 	sprintf(name, ".%s", entry->name);
-	section = as_section_get(ctx, name, 0, 0, 0, 0);
+	section = as_section_get(ctx, name, ZC_OBJ_NONE, 0, 0, 0, 0);
 	if (section == ZC_OBJ_NONE)
 		return -1;
 
@@ -575,6 +575,7 @@ as_dir_section(
 	uint32_t type;
 	uint32_t section;
 	char *group_name;
+	uint32_t group_index;
 	int comdat;
 	int explicit_flags;
 	int accepted;
@@ -652,21 +653,17 @@ as_dir_section(
 		}
 	}
 
-	/* Finds or makes the section. */
-	section = as_section_get(ctx, name, type, flags, entry_size, explicit_flags);
-	free(name);
-	if (section == ZC_OBJ_NONE) {
-		free(group_name);
-		return -1;
-	}
+	/* Finds or makes the group, when the section has one. */
+	group_index = ZC_OBJ_NONE;
+	if (group_name != NULL)
+		group_index = as_group_get(ctx, group_name, comdat);
+	free(group_name);
 
-	/* A section with a group joins it. */
-	if (group_name != NULL) {
-		status = as_group_join(ctx, section, group_name, comdat);
-		free(group_name);
-		if (status != 0)
-			return -1;
-	}
+	/* Finds or makes the section. */
+	section = as_section_get(ctx, name, group_index, type, flags, entry_size, explicit_flags);
+	free(name);
+	if (section == ZC_OBJ_NONE)
+		return -1;
 
 	/* .pushsection keeps the section left on the stack. */
 	if (entry->argument == AS_SECTION_PUSH) {
@@ -1820,7 +1817,7 @@ as_dir_comm(
 	}
 
 	/* A local common symbol takes room in .bss, aligned. */
-	bss_index = as_section_get(ctx, ".bss", 0, 0, 0, 0);
+	bss_index = as_section_get(ctx, ".bss", ZC_OBJ_NONE, 0, 0, 0, 0);
 	if (bss_index == ZC_OBJ_NONE)
 		return -1;
 	saved = ctx->current;
@@ -2181,71 +2178,46 @@ as_read_group(
 }
 
 /*
- * Puts a section into the group of a name: makes the group's section the first time the name comes, and adds the
- * section to its members.
+ * Returns the index of the section of the group of a name, made the first time the name comes, which is before its
+ * first member as the ELF specification wants.
  *
  * The group section holds the flags word and then the index of each member, in the byte order of the target.  Until the
  * symbols are written, its sh_info is the assembler's symbol id of the signature; as_finish turns it into the object's.
- * 0, or -1 after a diagnostic.
  */
-static int
-as_group_join(
+static uint32_t
+as_group_get(
 	struct as_ctx *ctx,
-	uint32_t section,
 	const char *group_name,
 	int comdat)
 {
-	struct zc_obj_section *member;
 	struct zc_obj_section *group;
 	struct as_symbol *signature;
 	uint32_t signature_id;
-	uint32_t group_index;
 	uint32_t index;
 
-	/* The signature of the group is a symbol of the object named like the group. */
+	/* The signature of the group is a symbol of the object named like the group; naming the group is no use of the symbol. */
 	signature_id = as_symbol_lookup(ctx, group_name, strlen(group_name));
 	signature = zc_vec_at(&ctx->symbols, signature_id - 1);
-	signature->referenced = 1;
 	signature->keep = 1;
 
 	/* Looks for the group of this signature, which an earlier .section made. */
-	group_index = ZC_OBJ_NONE;
 	for (index = 1;
 	     index < ctx->obj->sections.count;
 	     index++) {
 		group = zc_obj_section_at(ctx->obj, index);
-		if (group->type == ZC_SHT_GROUP && group->info == signature_id) {
-			group_index = index;
-			break;
-		}
+		if (group->type == ZC_SHT_GROUP && group->info == signature_id)
+			return index;
 	}
 
 	/* The first section of a group makes it: the flags word, 4-byte entries. */
-	if (group_index == ZC_OBJ_NONE) {
-		group_index = zc_obj_add_section(ctx->obj, ".group", ZC_SHT_GROUP, 0, 4, 4);
-		group = zc_obj_section_at(ctx->obj, group_index);
-		group->info = signature_id;
-		zc_buf_put_endian(&group->data, comdat ? ZC_GRP_COMDAT : 0, 4, ctx->target->big_endian);
-		group->size = group->data.length;
-	}
-
-	/* A section belongs to one group only; naming the same group again adds nothing. */
-	member = zc_obj_section_at(ctx->obj, section);
-	if (member->group == group_index)
-		return 0;
-	if (member->group != ZC_OBJ_NONE) {
-		zc_error(ctx->diag, &ctx->loc, "section '%s' is already in another group", member->name);
-		return -1;
-	}
-
-	/* Adds the section to the members; its flags already have the group flag from the 'G' of the directive. */
-	member->group = group_index;
-	group = zc_obj_section_at(ctx->obj, group_index);
-	zc_buf_put_endian(&group->data, section, 4, ctx->target->big_endian);
+	index = zc_obj_add_section(ctx->obj, ".group", ZC_SHT_GROUP, 0, 4, 4);
+	group = zc_obj_section_at(ctx->obj, index);
+	group->info = signature_id;
+	zc_buf_put_endian(&group->data, comdat ? ZC_GRP_COMDAT : 0, 4, ctx->target->big_endian);
 	group->size = group->data.length;
 
-	/* Succeeded: the section is a member. */
-	return 0;
+	/* Succeeded: the new group. */
+	return index;
 }
 
 /* Reads the flags string of .section. */
@@ -2333,11 +2305,15 @@ as_parse_section_type(
 	return 0;
 }
 
-/* Returns the object section of a name, creating it with its defaults or the given flags. */
+/*
+ * Returns the object section of a name in the group of an index, or in none (ZC_OBJ_NONE), creating it with its
+ * defaults or the given flags: sections of one name in different groups are different sections.
+ */
 static uint32_t
 as_section_get(
 	struct as_ctx *ctx,
 	const char *name,
+	uint32_t group_index,
 	uint32_t type,
 	uint64_t flags,
 	uint64_t entry_size,
@@ -2345,12 +2321,18 @@ as_section_get(
 {
 	const struct as_section_default *row;
 	const struct zc_obj_section *existing;
+	struct zc_obj_section *group;
 	uint32_t index;
+	int different;
 
 	/* A section that exists is reused; naming it again with other flags is a mistake. */
-	index = zc_obj_find_section(ctx->obj, name);
-	if (index != ZC_OBJ_NONE) {
+	for (index = 1;
+	     index < ctx->obj->sections.count;
+	     index++) {
 		existing = zc_obj_section_at(ctx->obj, index);
+		different = strcmp(existing->name, name);
+		if (different != 0 || existing->group != group_index)
+			continue;
 		if (explicit_flags) {
 			if (existing->type != type || existing->flags != flags) {
 				zc_error(ctx->diag, &ctx->loc, "section flags changed for '%s'", name);
@@ -2379,6 +2361,14 @@ as_section_get(
 
 	/* Makes the section. */
 	index = zc_obj_add_section(ctx->obj, name, type, flags, 1, entry_size);
+
+	/* Adds it to the members of its group. */
+	if (group_index != ZC_OBJ_NONE) {
+		zc_obj_section_at(ctx->obj, index)->group = group_index;
+		group = zc_obj_section_at(ctx->obj, group_index);
+		zc_buf_put_endian(&group->data, index, 4, ctx->target->big_endian);
+		group->size = group->data.length;
+	}
 
 	/* Succeeded: the new section. */
 	return index;

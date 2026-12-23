@@ -6,12 +6,13 @@ layout(set = 0, binding = 0) uniform sampler2D planeY;
 layout(set = 0, binding = 1) uniform sampler2D planeUV;
 
 layout(location = 0) in vec2 texcoord;
+layout(location = 1) in vec2 chroma;
 layout(location = 0) out vec4 color;
 
 void main()
 {
 	float y = texture(planeY, texcoord).r;
-	vec2 uv = texture(planeUV, texcoord).rg - vec2(0.5, 0.5);
+	vec2 uv = texture(planeUV, chroma).rg - vec2(0.5, 0.5);
 	y = (y - 16.0 / 255.0) * (255.0 / 219.0);
 	float u = uv.x * (255.0 / 224.0);
 	float v = uv.y * (255.0 / 224.0);

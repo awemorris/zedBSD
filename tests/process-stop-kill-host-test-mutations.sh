@@ -81,11 +81,9 @@ build_run base "$SRC" || { echo "unmutated source fails"; cat "$WORK/base.log"; 
 # pm1: the check at the entry is removed.
 mutate pm1 '	if (signal_kill_pending_locked(curthread)) {
 		(void)process_continue_locked(process, 0);
-		spin_unlock_irqrestore(&process->lock, process_irq);
 		return;
 	}' '	if (0) {
 		(void)process_continue_locked(process, 0);
-		spin_unlock_irqrestore(&process->lock, process_irq);
 		return;
 	}'
 # pm2: the check in the loop is removed.
@@ -98,9 +96,7 @@ mutate pm2 '		if (signal_kill_pending_locked(curthread)) {
 		}'
 # pm3: the check at the entry no longer cancels the stop.
 mutate pm3 '		(void)process_continue_locked(process, 0);
-		spin_unlock_irqrestore(&process->lock, process_irq);
-		return;' '		spin_unlock_irqrestore(&process->lock, process_irq);
-		return;'
+		return;' '		return;'
 # pm4: the thread acknowledges once, before the loop, as it did.
 mutate pm4 '	while (process->stop_requested) {
 		/* A kill seen after a wake ends the stop. */' '	if (curthread->stop_generation != process->stop_generation) {
@@ -111,6 +107,14 @@ mutate pm4 '	while (process->stop_requested) {
 	while (process->stop_requested) {
 		/* A kill seen after a wake ends the stop. */' '		if (curthread->stop_generation != process->stop_generation) {
 			curthread->stop_generation = process->stop_generation;
+
+			/*
+			 * A tracer that let go may still have settings on this
+			 * thread.  They are taken back before the thread
+			 * counts: the stop is published only when every thread
+			 * has, so none of the next tracer'"'"'s settings is taken.
+			 */
+			(void)process_trace_withdraw_current_locked();
 			process->stop_ack_count++;
 		}
 

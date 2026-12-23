@@ -352,6 +352,25 @@ kwl_status_panel_key(
 }
 
 /*
+ * Gives the place on the desktop the status panel and its shadow cover.
+ * Returns 0 when it is closed.
+ */
+int
+kwl_status_panel_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	(void)server;
+	memset(box, 0, sizeof(*box));
+	if (!status_view.open)
+		return 0;
+	kwl_overlay_box_add_shadowed(box, status_view.x, status_view.y, (uint32_t)status_view.width, (uint32_t)status_view.height, 6, 40);
+
+	/* Succeeded: the panel's place. */
+	return 1;
+}
+
+/*
  * Tells whether the panel is open (the look is not still while it is, and
  * a press anywhere is its).
  */

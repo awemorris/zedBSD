@@ -714,6 +714,21 @@ kwl_network_key(
 }
 
 /*
+ * Tells whether the menu's key field is open: a network's passphrase is
+ * typed into it, and stays out of the log (input-secret.c).
+ */
+int
+kwl_network_secret(void)
+{
+	/* A menu that is shut has no field. */
+	if (!network_view.open)
+		return 0;
+
+	/* Succeeded: whether the field shows. */
+	return (int)network_view.key_open;
+}
+
+/*
  * Follows the pointer while the menu is open (the row under it is lit).
  * Returns 1 when the motion was the menu's.
  */
@@ -831,6 +846,31 @@ kwl_network_saved(
 	memcpy(network_view.saved, ssids, count * sizeof(network_view.saved[0]));
 	network_view.saved_count = count;
 	printf("KWL NETWORK saved count=%u\n", (unsigned)count);
+}
+
+/*
+ * Gives the place on the desktop the network's menu or details and their
+ * shadow cover.  Returns 0 when neither is open.
+ */
+int
+kwl_network_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	memset(box, 0, sizeof(*box));
+
+	/* The details when they show, else the menu laid out for the state last read. */
+	if (network_view.info_open) {
+		kwl_overlay_box_add_shadowed(box, network_view.menu_x, network_view.menu_y, NETWORK_MENU_WIDTH, (uint32_t)network_view.info_height, 6, 40);
+		return 1;
+	}
+	if (!network_view.open)
+		return 0;
+	network_layout(server);
+	kwl_overlay_box_add_shadowed(box, network_view.menu_x, network_view.menu_y, NETWORK_MENU_WIDTH, (uint32_t)network_view.menu_height, 6, 40);
+
+	/* Succeeded: the menu's place. */
+	return 1;
 }
 
 /*

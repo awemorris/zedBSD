@@ -276,6 +276,7 @@ struct html_parser;
 
 struct bind_request_pending;
 struct bind_webauthn_pending;
+struct bind_clipboard_pending;
 
 /* A document's sandboxing flags: a set flag forbids what it names (the allow- tokens of a sandbox clear them). */
 #define BIND_SANDBOX_POPUPS		0x0001U
@@ -290,6 +291,11 @@ struct bind_webauthn_pending;
 #define BIND_SANDBOX_DOWNLOADS		0x0100U
 #define BIND_SANDBOX_NAVIGATION		0x0200U
 #define BIND_SANDBOX_ALL		0x03ffU
+
+/* The features of the permissions policy a document may use: WebAuthn's get and create. */
+#define BIND_PERMISSION_CREDENTIALS_GET		1U
+#define BIND_PERMISSION_CREDENTIALS_CREATE	2U
+#define BIND_PERMISSIONS_ALL			3U
 
 /* Where a window stands to the window that navigates it (bind_navigation_entry). */
 #define BIND_NAVIGATOR_SELF			0	/* the navigator itself, or a descendant of it */
@@ -480,6 +486,8 @@ struct bind_window {
 	int opaque;
 	/* The document is not in a secure context: the members only one has were taken away (bind_window_set_insecure). */
 	int insecure;
+	/* The features its frames' permissions policy gives the document (BIND_PERMISSION_*): fixed when it is made. */
+	unsigned permissions;
 	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
 	unsigned sandbox;
 	/*
@@ -548,6 +556,8 @@ struct bind_window {
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
 	struct vm_cell *submit_form;
+	/* What a link or a form of another window sends with the one navigation it makes this window do (NULL: none; traced). */
+	struct vm_cell *navigation_handoff;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
 	/* The HTTP status code of the response the document came from, which its violations report (0: not from an HTTP response). */
@@ -600,8 +610,18 @@ struct bind_window {
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
+	/* A number no other window of the process has, by which a form's navigation names the window that sends it. */
+	uint64_t number;
+	/*
+	 * The form-action rules of the form that navigates now and the URL it sends to (NULL otherwise): a navigation
+	 * to that URL that starts meanwhile carries them, and no other does.
+	 */
+	char *form_rules;
+	char *form_rules_url;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
+	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
+	struct bind_post *top_navigation_post;
 	int top_navigation_replace;
 	/* The referrer policy its hyperlink asked for (a NET_REFERRER_*; 0: the document's). */
 	int top_navigation_policy;
@@ -612,6 +632,8 @@ struct bind_window {
 	int top_navigation_scripted;
 	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
 	char *top_navigation_referrer;
+	/* The rules that go with the navigation, which its redirects are asked of (NULL: none). */
+	char *top_navigation_rules;
 	/* A top-level window's request for a new window, which the program carries out (NULL for none). */
 	struct bind_open_request *open_request;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
@@ -629,6 +651,10 @@ struct bind_window {
 	struct vm_cell *viewport_hook;
 	/* The prelude's function of the fullscreen elements (NULL until the prelude sets it): it takes the window's states, fires the events, and is told a document is left. */
 	struct vm_cell *fullscreen_hook;
+	/* The prelude's function that fires the clipboard's events (NULL until the prelude sets it). */
+	struct vm_cell *clipboard_hook;
+	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
+	struct bind_clipboard_pending *clipboard_writes;
 	/* What the script asks of the window's full screen and the view has not taken yet: 0 nothing, 1 go fullscreen, 2 leave it. */
 	int fullscreen_request;
 	/* Whether an enter the view took is not answered yet (the program has not told PAGE or REFUSED). */
@@ -1190,7 +1216,8 @@ void bind_window_follow_page_clock(struct bind_window *window);
 struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
-int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, int *started);
+const char *bind_form_rules(const struct bind_window *source, const char *url);
+int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, const char *rules, int *started);
 /* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
 struct bind_frame_found {
 	struct bind_window *window;
@@ -1238,6 +1265,18 @@ int bind_image_loading_get(struct vm_realm *realm, vm_value this_value, const vm
 int bind_image_loading_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_image_decoding_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_image_decoding_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+/* HTMLInputElement's members that override what its form is sent with (html-reflection.c). */
+int bind_input_form_action_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_action_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_enctype_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_enctype_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_method_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_method_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_no_validate_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_no_validate_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_target_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_input_form_target_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The listed controls' form owner getters (html-reflection.c). */
 int bind_button_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1712,6 +1751,19 @@ int bind_object_url_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_canvas_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardCommand, clipboardSelected) to the object the prelude is given (clipboard.c). */
+int bind_clipboard_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Lets go of the writes of the clipboard a window's scripts wait for, as the window goes: their promises never settle. */
+void bind_clipboard_end(struct bind_window *window);
+/* Fires an event the prelude made at a target, as a trusted event of the browser's; whether a listener canceled it (prelude.c). */
+int bind_prelude_fire(struct vm_realm *realm, vm_value target, vm_value event, const char *type, int *canceled);
+
+/*
+ * Works out the features (BIND_PERMISSION_*) the document of an origin in an iframe gets: those its parent's document has
+ * that the iframe's allow attribute gives it, or, for one the attribute does not name, that its origin being the
+ * parent's gives it (webauthn.c).  A parent without a window gives nothing.  Returns 0, or ENOMEM.
+ */
+int bind_frame_permissions(struct dom_element *frame, const struct bind_origin *origin, unsigned *permissions);
 /* Adds the WebAuthn natives (webauthnAvailable, webauthnBegin, webauthnCancel) to the object the prelude is given (webauthn.c). */
 int bind_webauthn_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Ends a window's WebAuthn requests: tells the program they are over (cancel) when asked, and lets the records go. */

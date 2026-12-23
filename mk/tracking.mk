@@ -67,6 +67,38 @@ $(LIBC_TRACKED_OBJS): CC += -MMD -MP
 -include $(LIBC_TRACKED_OBJS:.o=.d)
 
 ################################################
+# Sysroot
+################################################
+
+# A platform without a C library has no sysroot.
+ifneq ($(HEADERS_INSTALLED_STAMP),)
+
+# Without a list, every header would be taken away from the sysroot.
+ifeq ($(strip $(PUBLIC_HEADERS)),)
+$(error PUBLIC_HEADERS names no header of include/libc and include/uapi)
+endif
+
+# The sysroot, which the root's development files are copied from, has the
+# public headers of the tree and no others.  Installing them again takes
+# away none that the tree no longer has, so the list of them is kept, and a
+# change of it takes away the rest first.  kern-build-id.h is the top-level
+# build's own.  The tool removes nothing unless SYSROOT_INC is the sysroot's
+# directory of headers in BUILD, and replaces the list only when it changes.
+SYSROOT_HEADERS_LIST := $(SYSROOT)/.headers-list
+SYSROOT_HEADERS := kern-build-id.h \
+	$(patsubst include/libc/%,%,$(filter include/libc/%,$(PUBLIC_HEADERS))) \
+	$(patsubst include/%,%,$(filter include/uapi/%,$(PUBLIC_HEADERS)))
+
+.PHONY: FORCE_SYSROOT_HEADERS
+FORCE_SYSROOT_HEADERS:
+$(SYSROOT_HEADERS_LIST): FORCE_SYSROOT_HEADERS
+	@$(PYTHON) -I mk/tools/sysroot-headers.py --build '$(BUILD)' --include '$(SYSROOT_INC)' --list '$@' $(SYSROOT_HEADERS)
+
+$(HEADERS_INSTALLED_STAMP): $(SYSROOT_HEADERS_LIST)
+
+endif
+
+################################################
 # Packages
 ################################################
 
@@ -81,3 +113,7 @@ $(ALL_PROGRAM_STAMPS) $(ALL_PROGRAM_DIRS) $(patsubst %/,%,$(ALL_PROGRAM_DIRS)): 
 # A change to an installed header makes each package's own make run, which
 # rebuilds only the objects that include it.
 $(ALL_PROGRAM_STAMPS): $(HEADERS_INSTALLED_STAMP)
+
+# So does a new C library, start file or compiler runtime in the sysroot,
+# which links again the programs and libraries that are linked with it.
+$(ALL_PROGRAM_STAMPS): $(SYSROOT_COMPLETE_STAMP)

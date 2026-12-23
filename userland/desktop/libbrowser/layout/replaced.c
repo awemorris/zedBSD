@@ -33,12 +33,15 @@ static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout
 /*
  * Sets a replaced box's content width and height within its containing block.
  *
+ * Percentages are of containing_width; room is what a box that fills its
+ * containing block takes (less where floats are beside it).
  * The box model is resolved already; height_definite distinguishes zero from auto.
  */
 void
 layout_replaced_size(
 	struct layout_box *box,
 	layout_unit containing_width,
+	layout_unit room,
 	layout_unit containing_height,
 	int height_definite)
 {
@@ -193,7 +196,7 @@ layout_replaced_size(
 			if (containing_width >= LAYOUT_MEASURE_ROOM && css_length_relative(&box->style->width))
 				width = layout_from_px((float)REPLACED_VIDEO_WIDTH * box->style->zoom_eff);
 			else if (containing_width < LAYOUT_MEASURE_ROOM)
-				width = containing_width - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT] -
+				width = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT] -
 				    box->padding[CSS_RIGHT] - box->border[CSS_RIGHT];
 			if (width < 0)
 				width = 0;
@@ -766,9 +769,9 @@ replaced_flex_main(
 	const struct layout_box *parent;
 	int column;
 
-	/* A child of a flex container. */
+	/* A child of a flex container, unless the container has it apply its limits itself. */
 	parent = box->parent;
-	if (parent == NULL || box->out_of_flow ||
+	if (parent == NULL || box->own_limits || box->out_of_flow ||
 	    (parent->style->display != CSS_DISPLAY_FLEX && parent->style->display != CSS_DISPLAY_INLINE_FLEX))
 		return 0;
 

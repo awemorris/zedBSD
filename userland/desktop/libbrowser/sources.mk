@@ -18,12 +18,16 @@ LIBBROWSER_OS_NET_SOURCES := $(LIBBROWSER_DIR)/base/os-net-posix.c
 LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/os-error.c \
 	$(LIBBROWSER_DIR)/base/thread.c \
+	$(LIBBROWSER_DIR)/base/job.c \
 	$(LIBBROWSER_DIR)/base/once.c \
 	$(LIBBROWSER_DIR)/base/stats.c \
+	$(LIBBROWSER_DIR)/base/watch.c \
 	$(LIBBROWSER_DIR)/base/arena.c \
 	$(LIBBROWSER_DIR)/base/buffer.c \
 	$(LIBBROWSER_DIR)/base/vector.c \
 	$(LIBBROWSER_DIR)/base/utf.c \
+	$(LIBBROWSER_DIR)/base/encoding.c \
+	$(LIBBROWSER_DIR)/base/encoding-table.c \
 	$(LIBBROWSER_DIR)/base/hash.c \
 	$(LIBBROWSER_DIR)/base/digest.c \
 	$(LIBBROWSER_DIR)/base/file.c \
@@ -55,9 +59,13 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/jit-observe.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-x86_64.c \
+	$(LIBBROWSER_DIR)/vm/jit/masm-arm64.c \
+	$(LIBBROWSER_DIR)/vm/jit/masm-riscv64.c \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-element.c \
+	$(LIBBROWSER_DIR)/vm/jit/baseline-number.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
 	$(LIBBROWSER_DIR)/js/parser.c \
 	$(LIBBROWSER_DIR)/js/parse_expr.c \
@@ -102,11 +110,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
 	$(LIBBROWSER_DIR)/base/forkjoin.c \
-	$(LIBBROWSER_DIR)/base/job.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
-	$(LIBBROWSER_DIR)/base/encoding.c \
-	$(LIBBROWSER_DIR)/base/encoding-table.c \
 	$(LIBBROWSER_DIR)/html/encoding.c \
 	$(LIBBROWSER_DIR)/html/input.c \
 	$(LIBBROWSER_DIR)/html/entities-table.c \
@@ -192,6 +197,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/mse.c \
 	$(LIBBROWSER_DIR)/bind/webauthn.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-core.c \
+	userland/desktop/website/webauthn-rules.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-virtual.c \
 	$(LIBBROWSER_DIR)/bind/subtle-core.c \
 	$(LIBBROWSER_DIR)/bind/subtle.c \
@@ -227,10 +233,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/timer.c \
 	$(LIBBROWSER_DIR)/bind/input.c \
 	$(LIBBROWSER_DIR)/bind/pointer.c \
+	$(LIBBROWSER_DIR)/bind/clipboard.c \
 	$(LIBBROWSER_DIR)/net/url.c \
 	$(LIBBROWSER_DIR)/net/host.c \
-	$(LIBBROWSER_DIR)/net/psl.c \
-	$(LIBBROWSER_DIR)/net/psl-table.c \
+	userland/desktop/website/psl.c \
+	userland/desktop/website/psl-table.c \
 	$(LIBBROWSER_DIR)/net/data.c \
 	$(LIBBROWSER_DIR)/net/http.c \
 	$(LIBBROWSER_DIR)/net/tls.c \
@@ -275,6 +282,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/input.c \
 	$(LIBBROWSER_DIR)/page/pointer.c \
 	$(LIBBROWSER_DIR)/page/form.c \
+	$(LIBBROWSER_DIR)/page/clipboard.c \
+	$(LIBBROWSER_DIR)/page/watch.c \
 	$(LIBBROWSER_DIR)/page/word.c \
 	$(LIBBROWSER_DIR)/view/view.c \
 	$(LIBBROWSER_DIR)/view/frames.c \
@@ -282,8 +291,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/ports.c \
 	$(LIBBROWSER_DIR)/view/front.c \
 	$(LIBBROWSER_DIR)/view/authenticate.c \
+	$(LIBBROWSER_DIR)/view/clipboard.c \
 	$(LIBBROWSER_DIR)/view/stats.c \
 	$(LIBBROWSER_DIR)/view/video.c \
+	$(LIBBROWSER_DIR)/view/watch.c \
 	$(LIBBROWSER_DIR)/view/presenter.c \
 	$(LIBBROWSER_DIR)/view/style.c \
 	$(LIBBROWSER_DIR)/image/decode.c \
@@ -308,6 +319,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/woff.c \
 	$(LIBBROWSER_DIR)/layout/box.c \
 	$(LIBBROWSER_DIR)/layout/transition.c \
+	$(LIBBROWSER_DIR)/layout/ruby.c \
 	$(LIBBROWSER_DIR)/layout/block.c \
 	$(LIBBROWSER_DIR)/layout/reuse.c \
 	$(LIBBROWSER_DIR)/layout/restyle.c \
@@ -356,6 +368,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/svg/svg-bitmap.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
+	$(LIBBROWSER_DIR)/paint/compare.c \
 	$(LIBBROWSER_DIR)/paint/gradient.c \
 	$(LIBBROWSER_DIR)/paint/software.c \
 	$(LIBBROWSER_DIR)/paint/layer-key.c \

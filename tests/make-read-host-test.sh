@@ -1,7 +1,9 @@
 #!/bin/sh
 # Host test of how make reads the lines of a makefile: what a # starts, which
 # blanks a value keeps, which characters a backslash escapes in a rule, what
-# a directive says of text after it, and how long a very long line takes.
+# a directive says of text after it, when its word is a name, what undefine
+# and an assignment inside a value do, where a private variable is seen, and
+# how long a very long line takes.
 #
 #   sh tests/make-read-host-test.sh [WORKDIR]
 #
@@ -26,9 +28,16 @@ ASAN_OPTIONS=detect_leaks=0
 export ASAN_OPTIONS
 unset MAKEFLAGS MFLAGS MAKELEVEL
 
+# A compiler without the sanitizers builds make as it is.
+SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
+echo 'int main(void) { return 0; }' >"$WORK/probe.c"
+$CC $SANITIZE "$WORK/probe.c" -o "$WORK/probe" >"$WORK/probe.log" 2>&1 &&
+    "$WORK/probe" >>"$WORK/probe.log" 2>&1 || {
+	echo "NOTE: $CC has no ASan and UBSan here: make is built without them"
+	SANITIZE=
+}
 $CC -std=c11 -D_DEFAULT_SOURCE -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
-    -Wno-incompatible-pointer-types \
-    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Wno-incompatible-pointer-types $SANITIZE \
     "$ROOT"/userland/base/make/*.c -o "$WORK/make" >"$WORK/build.log" 2>&1 || {
 	echo "BUILD FAILED"
 	cat "$WORK/build.log"
@@ -149,6 +158,85 @@ printf '%s\n' 'ifeq (a,a)  ' 'x = 1' 'else  ' 'x = 2' 'endif  ' 'ifdef x  ' \
 check "blanks: after a directive and a name" "[1] [yy] [3]
 goal" <"$WORK/directives.mk"
 
+# The default goal: the value of .DEFAULT_GOAL is expanded when it is used,
+# and has one name; an empty one leaves the choice to the rules.
+check "default goal: a reference" "all" <<'EOF'
+.DEFAULT_GOAL = $(G)
+x: ; @echo x
+all: ; @echo all
+G = $(H)
+H = all
+EOF
+check "default goal: a reference, expanded at once" "all" <<'EOF'
+G = all
+.DEFAULT_GOAL := $(G)
+G = x
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: blanks around the name" "all" <<'EOF'
+E =
+.DEFAULT_GOAL = $(E) all $(E)
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: a reference to nothing" "x" <<'EOF'
+.DEFAULT_GOAL = $(G)
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: two names" \
+"make: *** .DEFAULT_GOAL contains more than one target.  Stop." <<'EOF'
+G = x all
+.DEFAULT_GOAL = $(G)
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: a goal of the command line" "x" x <<'EOF'
+.DEFAULT_GOAL = x all
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: of the command line" "all" .DEFAULT_GOAL=all <<'EOF'
+.DEFAULT_GOAL = x
+x: ; @echo x
+all: ; @echo all
+EOF
+check "default goal: emptied on the command line" "x" .DEFAULT_GOAL= <<'EOF'
+x: ; @echo x
+all: ; @echo all
+EOF
+
+# A makefile sees the goal that was chosen, and starts the choice again.
+check "default goal: what a makefile sees" "[]
+[foo]
+[]
+[bar]
+[foo]
+foo" <<'EOF'
+$(info [$(.DEFAULT_GOAL)])
+.PHONY: foo
+.hidden: ;
+foo baz: ; @echo $@
+$(info [$(.DEFAULT_GOAL)])
+.DEFAULT_GOAL :=
+$(info [$(.DEFAULT_GOAL)])
+bar other: ; @echo $@
+$(info [$(.DEFAULT_GOAL)])
+.DEFAULT_GOAL := foo
+last: ; @echo $@
+$(info [$(.DEFAULT_GOAL)])
+EOF
+check "default goal: emptied, then the next rule" "bar" <<'EOF'
+foo: ; @echo $@
+.DEFAULT_GOAL :=
+bar: ; @echo $@
+last: ; @echo $@
+EOF
+check "default goal: a name with a blank" "a b" <<'EOF'
+a\ b: ; @echo $@
+EOF
+
 # After a ; in the value of a target's variable a # starts no comment; before
 # it, it does, and an escaped ; is a ; of the value.
 check "target variable: ; and #" "[a;b # c] [a;b c # d] [e ] [a;b;c # d] [a;b ]" <<'EOF'
@@ -234,6 +322,178 @@ ifeq (a,a)
 endif foo # comment
 endif# comment
 all: ; @echo yes
+EOF
+
+# So is text after else, where the branch is that of an else, and after the
+# two sides of a condition, define and endef.  A comment is no text.
+check "directives: text after them" \
+"Makefile:1: extraneous text after 'ifeq' directive
+Makefile:3: extraneous text after 'else' directive
+Makefile:6: extraneous text after 'ifneq' directive
+Makefile:10: extraneous text after 'else' directive
+Makefile:13: extraneous text after 'define' directive
+Makefile:15: extraneous text after 'endef' directive
+[2] [1] [d] [e]" <<'EOF'
+ifeq (a,b) x y
+A = 1
+else foo # comment
+A = 2
+endif # comment
+ifneq "a" "a" z
+endif
+ifeq (a,a) # comment
+B = 1
+else bar
+B = 2
+endif
+define D := q
+d
+endef z
+define E
+e
+endef # comment
+$(info [$(A)] [$(B)] [$(D)] [$(E)])
+all: ; @:
+EOF
+
+# ifdef takes one name, which may have a blank inside a reference.
+check "ifdef: one name" "[one] [none]" <<'EOF'
+one = 1
+ifdef $(or one,no such) # comment
+A = one
+endif
+ifndef $(if ,a b)
+B = none
+endif
+$(info [$(A)] [$(B)])
+all: ; @:
+EOF
+check "ifdef: two names" "Makefile:1: *** invalid syntax in conditional.  Stop." <<'EOF'
+ifdef A B
+endif
+EOF
+check "ifndef: two names" "Makefile:1: *** invalid syntax in conditional.  Stop." <<'EOF'
+ifndef $(A) B
+endif
+EOF
+
+# The word of a directive is a name when an operator or a : is after it.
+check "names: words of directives" "1b 2b 3 4 5 6 7 8 9 10 11 12 13
+export
+private
+override
+include
+7" <<'EOF'
+export = 1
+override := 2
+unexport += 3
+define ?= 4
+include = 5
+ifeq = 6
+ifdef := 7
+else = 8
+endif = 9
+vpath != echo 10
+private = 11
+undefine ::= 12
+sinclude = 13
+export export = 1b
+override override = 2b
+$(info $(export) $(override) $(unexport) $(define) $(include) $(ifeq) \
+    $(ifdef) $(else) $(endif) $(vpath) $(private) $(undefine) $(sinclude))
+all: export override include
+	@echo "$$export"
+export : ; @echo $@
+override : private ; @echo $@
+include : ; @echo $@
+private: ; @echo $@
+all: export = 7
+EOF
+
+# After undefine a variable is as if it was never set, a built-in one too; one
+# of the command line takes override undefine.  Its name may have a blank.
+check "undefine" "[] [] undefined undefined [x]
+[] [1] [] [5]" O=1 P=2 <<'EOF'
+undefine CC
+A = 1
+undefine  A # comment
+define a b
+x
+endef
+$(info [$(CC)] [$(A)] $(origin A) $(flavor CC) [$(a b)])
+N = a b
+undefine $(N)
+undefine O
+override undefine P
+undefine nothing
+A ?= 5
+$(info [$(a b)] [$(O)] [$(P)] [$(A)])
+all: ; @:
+EOF
+check "undefine: no name" "Makefile:1: *** empty variable name.  Stop." <<'EOF'
+undefine $(X)
+EOF
+
+# Bb and CA have the same hash, as Cb and DA do: one of a pair goes and the
+# other stays, whichever was set first.
+check "undefine: names with the same hash" "[undefined] [2] [3] [undefined]" <<'EOF'
+Bb = 1
+CA = 2
+Cb = 3
+DA = 4
+undefine Bb
+undefine DA
+$(info [$(origin Bb)] [$(CA)] [$(Cb)] [$(origin DA)])
+all: ; @:
+EOF
+
+# A value may assign to its own variable, or undefine it, when it is
+# expanded, so that it is made only once.
+check "eval: a variable in its own value" \
+"[abc] abc <abc> longer than it was before, to move it
+first 1 again, and longer than it was before 2 [] []
+hi
+hello" <<'EOF'
+X = $(eval X := abc)[$(X)]
+Y = $(eval Y = longer than it was before, to move it)<$(X)>
+f = $(eval f = again, and longer than it was before $$1)first $1
+U = $(eval undefine U)[$(U)]
+SHELL = $(eval SHELL := /bin/sh)$(SHELL)
+$(info $(X) $(X) $(Y) $(Y))
+$(info $(call f,1) $(call f,2) $(U) [$(U)])
+$(info $(shell echo hi))
+all: ; @echo hello
+EOF
+mkdir -p "$WORK/$((COUNT + 1))/d"
+: >"$WORK/$((COUNT + 1))/d/x.c"
+check "eval: VPATH in its own value" "d/x.c" <<'EOF'
+VPATH = $(eval VPATH := d and longer than it was before, to move it)d
+all: x.c ; @echo $^
+EOF
+check "eval: MAKEFILE_LIST while the makefiles are made" "Makefile
+two.mk
+all" <<'EOF'
+MAKEFILE_LIST += two.mk
+all: ; @echo all
+Makefile two.mk: now ; $(info $@) $(eval MAKEFILE_LIST := longer than before) @:
+now: ;
+EOF
+
+# A variable that reaches itself through what a target's += adds to is told.
+check "eval: a loop through a target's +=" \
+"make: *** Recursive variable 'V' references itself (eventually).  Stop." <<'EOF'
+V = $(W)
+W = $(V)x
+all: V += y
+all: ; @echo '$(V)'
+EOF
+
+# A SHELL that a command finds is found by /bin/sh.
+check "SHELL: from \$(shell)" "hi
+hello" <<'EOF'
+export SHELL = $(shell command -v sh)
+$(info $(shell echo hi))
+all: ; @echo hello
 EOF
 
 # Only the brackets a reference is written with hide the commas of its
@@ -488,7 +748,7 @@ a \\
 echo 'c \\
 	d'
 c \\
-	d" SHELL=/bin/bash <<'EOF'
+	d" SHELL=/bin/sh <<'EOF'
 define F
 echo 'a \
 		b'
@@ -517,11 +777,11 @@ EOF
 
 # The lines of a file may end with CR LF: a directive, a value, a define, a
 # recipe and a line that goes on have no CR.  One elsewhere stays.
+CR=$(printf '\r')
 printf '%s\r\n' 'A = x' 'ifeq ($(A),x)' 'B = y' 'else' 'endif' 'define C' 'c' \
-    'd' 'endef' '' 'D = a \' '  b' 'E = $(words 1' 'all: b' \
-    '	@echo "[$(A)] [$(B)] [$(D)]" | od -c | grep -c "\\r"; \' \
-    '	echo e' 'b: ; $(info [$(C)]) @:' | sed 's/words 1/words \r1)/' \
-    >"$WORK/crlf.mk"
+    'd' 'endef' '' 'D = a \' '  b' "E = \$(words ${CR}1)" 'all: b' \
+    '	@echo "[$(A)] [$(B)] [$(D)]" | tr -cd "\r" | wc -c | tr -d " "; \' \
+    '	echo e' 'b: ; $(info [$(C)]) @:' >"$WORK/crlf.mk"
 check "crlf: line ends" "[c
 d]
 0
@@ -554,6 +814,176 @@ ifneq (y,y )
 R += differs
 endif
 $(info $(R))
+all: ; @:
+EOF
+
+# A private variable of a target is its own: the prerequisites see what they
+# would see without it.
+check "private: a target's variable" "b []
+all [1]" <<'EOF'
+all: private X = 1
+all: b ; @echo "all [$(X)]"
+b: ; @echo "b [$(X)]"
+EOF
+check "private: the global value below a target's" "b [global]
+all [own]" <<'EOF'
+X = global
+all: private X = own
+all: b ; @echo "all [$(X)]"
+b: ; @echo "b [$(X)]"
+EOF
+check "private: further down, beside one that is inherited" "c [] [2]
+b [] [2]
+all [1] [2]" <<'EOF'
+all: private X = 1
+all: Y = 2
+all: b ; @echo "all [$(X)] [$(Y)]"
+b: c ; @echo "b [$(X)] [$(Y)]"
+c: ; @echo "c [$(X)] [$(Y)]"
+EOF
+check "private: += of a target" "b [g]
+all [g a]" <<'EOF'
+X = g
+all: private X += a
+all: b ; @echo "all [$(X)]"
+b: ; @echo "b [$(X)]"
+EOF
+check "private: += below a private one" "b [g c]
+all [p]" <<'EOF'
+X = g
+all: private X = p
+all: b ; @echo "all [$(X)]"
+b: X += c
+b: ; @echo "b [$(X)]"
+EOF
+
+# A private global variable is seen outside the recipes only.
+check "private: a global variable" "2
+[]" <<'EOF'
+private Y = 2
+$(info $(Y))
+all: ; @echo "[$(Y)]"
+EOF
+check "private: := and override" "[x] [b] [c]
+[] [] []" <<'EOF'
+X := x
+private A := $(X)
+override private B = b
+private override C = c
+$(info [$(A)] [$(B)] [$(C)])
+all: ; @echo "[$(A)] [$(B)] [$(C)]"
+EOF
+check "private: define" "[d] [e]
+[] []" <<'EOF'
+private define D
+d
+endef
+override private define E
+e
+endef
+$(info [$(D)] [$(E)])
+all: ; @echo "[$(D)] [$(E)]"
+EOF
+check "private: export of a global one" "[1] [2]
+[] []" <<'EOF'
+export private Z = 1
+private export W = 2
+$(info [$(Z)] [$(W)])
+all: ; @echo "[$$Z] [$$W]"
+EOF
+check "private: a name among those of export and unexport" "[3] [] [4]
+[3] [4] []" <<'EOF'
+V = 3
+export private V
+U = 4
+export U
+unexport private U
+$(info [$(V)] [$(private)] [$(U)])
+all: ; @echo "[$$V] [$(U)] [$$U]"
+EOF
+check "private: export of a target's" "u []
+t [1]" <<'EOF'
+t: export private W = 1
+t: u ; @echo "t [$$W]"
+u: ; @echo "u [$$W]"
+EOF
+check "private: in \$(call) and \$(foreach)" "[p] [p]
+[] [tt]" <<'EOF'
+private P = p
+f = $(P)
+g = $(T)
+$(info [$(call f)] [$(foreach i,1,$(P))])
+all: private T = t
+all: ; @echo "[$(call f)] [$(foreach i,1,$(T))$(call g)]"
+EOF
+check "private: a grouped rule" "1
+[v] []" <<'EOF'
+private P = 1
+$(info $(P))
+all: V = v
+all: a
+a b &: ; @echo "[$(V)] [$(P)]"
+EOF
+check "private: the command line wins" "1
+[1]" A=1 <<'EOF'
+private A = 2
+$(info $(A))
+all: ; @echo "[$(A)]"
+EOF
+check "private: override above the command line" "1
+[] [own]" O=9 <<'EOF'
+override private O = 1
+$(info $(O))
+all: t ; @echo "[$(O)] $(R)"
+t: O = own
+t: ; @$(eval R = [$(O)])
+EOF
+check "private: a variable and a target of that name" "private
+other
+[1] [2] [1]" <<'EOF'
+private = 1
+override = 2
+export private
+all: private other ; @echo "[$(private)] [$(override)] [$$private]"
+private other: ; @echo $@
+EOF
+
+# A define with words before it is one too where it is only passed over: in a
+# branch that is not used, and inside another define.
+check "define: with words before it, in a branch that is not used" "ok" <<'EOF'
+ifeq (a,b)
+private define A
+else
+endif
+endef
+override define B
+else
+endef
+export define C
+endif
+endef
+override export private define D
+else
+endef
+endif
+$(info ok)
+all: ; @:
+EOF
+check "define: with words before it, inside another" "private define I
+export define J
+endef
+endef
+x
+[y]" <<'EOF'
+define O
+private define I
+export define J
+endef
+endef
+x
+endef
+$(info $(value O))
+$(info [y])
 all: ; @:
 EOF
 

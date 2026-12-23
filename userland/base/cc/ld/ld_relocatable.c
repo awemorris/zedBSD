@@ -21,6 +21,11 @@
  * the section's place in the output section added to its addend.  The object
  * is then written by the object writer, which makes the relocation sections
  * and the tables.
+ *
+ * With -s the output leaves out what a later link does not use: the sections
+ * for the debugger, the groups that hold nothing else, and the local symbols
+ * that no relocation and no group of the output names.  The names other
+ * objects can refer to stay, as the output is an input of a later link.
  */
 
 #include <stdlib.h>
@@ -48,6 +53,7 @@ struct rel_file {
 	uint64_t *offset;		/* per input section: its place in that output section */
 	uint32_t *group;		/* per input section that is a kept group: the output group section, else 0 */
 	uint32_t *symbol;		/* per input symbol: the output symbol of a local symbol, or 0 */
+	unsigned char *named;		/* per input symbol: 1 when a relocation or a group of the output names it; NULL unless -s is given */
 };
 
 /*
@@ -66,13 +72,18 @@ struct rel_state {
 static int is_input_object(const struct lk_ctx *ctx, const struct lk_file *file);
 static int is_copied_type(uint32_t type);
 static int is_attributes_type(uint32_t type);
+static int is_debug_section(const struct zc_obj_section *section);
+static int is_stripped_section(const struct rel_state *state, const struct zc_obj_section *section);
+static int is_stripped_group(const struct rel_state *state, const struct lk_file *file, uint32_t group);
 static int has_attributes_section(const struct rel_state *state, const struct zc_obj_section *section);
 static uint32_t output_section_for(struct rel_state *state, const struct zc_obj_section *section);
 static uint32_t new_output_section(struct rel_state *state, const struct zc_obj_section *section);
 static void append_section(struct rel_state *state, struct rel_file *rel, uint32_t index, const struct zc_obj_section *section, uint32_t target);
 static uint32_t section_symbol_of(struct rel_state *state, uint32_t section);
 static void make_group_sections(struct rel_state *state, const struct lk_file *file, struct rel_file *rel);
-static void make_sections(struct rel_state *state);
+static int is_compressed_section(const struct zc_obj_section *section);
+static int make_sections(struct rel_state *state);
+static void find_named_symbols(struct rel_state *state, const struct lk_file *file, struct rel_file *rel);
 static void make_local_symbols(struct rel_state *state, const struct lk_file *file, struct rel_file *rel);
 static int make_global_symbols(struct rel_state *state);
 static int make_relocations(struct rel_state *state);
@@ -94,6 +105,7 @@ lk_write_relocatable(
 	size_t index;
 	size_t count;
 	unsigned long errors_before;
+	int is_input;
 	int error;
 	int status;
 
@@ -118,18 +130,24 @@ lk_write_relocatable(
 	/* The flags of the object are those of all the inputs. */
 	for (index = 0; index < count; index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
-		if (is_input_object(ctx, file) != 0)
+		is_input = is_input_object(ctx, file);
+		if (is_input != 0)
 			state.out.elf_flags |= file->object->elf_flags;
 	}
 
 	/* Joins the sections, makes the symbols (the locals of each file, then the globals), then the relocations. */
-	make_sections(&state);
-	for (index = 0; index < count; index++) {
+	status = make_sections(&state);
+	for (index = 0; status == 0 && index < count; index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
-		if (is_input_object(ctx, file) != 0)
-			make_local_symbols(&state, file, &state.files[index]);
+		is_input = is_input_object(ctx, file);
+		if (is_input == 0)
+			continue;
+		if (ctx->options->strip != 0)
+			find_named_symbols(&state, file, &state.files[index]);
+		make_local_symbols(&state, file, &state.files[index]);
 	}
-	status = make_global_symbols(&state);
+	if (status == 0)
+		status = make_global_symbols(&state);
 	if (status == 0)
 		status = make_relocations(&state);
 	if (status == 0) {
@@ -208,6 +226,79 @@ is_attributes_type(
 	if (type == LK_SHT_PROC_ATTRIBUTES || type == LK_SHT_GNU_ATTRIBUTES)
 		return 1;
 	return 0;
+}
+
+/* Tells whether a section is one for the debugger, which has no place in memory: 1 or 0. */
+static int
+is_debug_section(
+	const struct zc_obj_section *section)
+{
+	/* A section with a place in memory is part of the program, whatever its name. */
+	if ((section->flags & ZC_SHF_ALLOC) != 0)
+		return 0;
+
+	/* The DWARF sections, plain and compressed. */
+	if (strncmp(section->name, ".debug", 6) == 0)
+		return 1;
+	if (strncmp(section->name, ".zdebug", 7) == 0)
+		return 1;
+
+	/* The older line numbers, and the stabs sections with their strings. */
+	if (strcmp(section->name, ".line") == 0)
+		return 1;
+	if (strncmp(section->name, ".stab", 5) == 0)
+		return 1;
+
+	/* Any other section. */
+	return 0;
+}
+
+/* Tells whether -s leaves an input section out of the output: 1 or 0. */
+static int
+is_stripped_section(
+	const struct rel_state *state,
+	const struct zc_obj_section *section)
+{
+	/* Without -s every section stays. */
+	if (state->ctx->options->strip == 0)
+		return 0;
+
+	/* With it the sections for the debugger go. */
+	return is_debug_section(section);
+}
+
+/* Tells whether -s leaves out every section that a group of an input file holds: 1 or 0. */
+static int
+is_stripped_group(
+	const struct rel_state *state,
+	const struct lk_file *file,
+	uint32_t group)
+{
+	const struct zc_obj_section *section;
+	uint32_t count;
+	uint32_t index;
+	int any_stripped;
+	int copied;
+	int stripped;
+
+	/* Looks at the members; the relocation sections and the tables are not copied in any case. */
+	any_stripped = 0;
+	count = (uint32_t)file->object->sections.count;
+	for (index = 1; index < count; index++) {
+		section = zc_obj_section_at(file->object, index);
+		copied = is_copied_type(section->type);
+		if (section->group != group || copied == 0)
+			continue;
+
+		/* One member that stays keeps the group. */
+		stripped = is_stripped_section(state, section);
+		if (stripped == 0)
+			return 0;
+		any_stripped = 1;
+	}
+
+	/* A group that had no member to begin with stays as it is. */
+	return any_stripped;
 }
 
 /* Tells whether the output already has an attributes section like this one: 1 or 0. */
@@ -366,6 +457,7 @@ make_group_sections(
 	uint32_t count;
 	uint32_t index;
 	uint32_t made_index;
+	int stripped;
 
 	/* A group that was dropped (another file kept its signature) has no output. */
 	count = (uint32_t)file->object->sections.count;
@@ -374,6 +466,9 @@ make_group_sections(
 		if (section->type != ZC_SHT_GROUP)
 			continue;
 		if (file->sections[index].discarded != 0)
+			continue;
+		stripped = is_stripped_group(state, file, index);
+		if (stripped != 0)
 			continue;
 
 		/* The group section is a section of its own: it is not joined with the groups of other files. */
@@ -386,8 +481,25 @@ make_group_sections(
 	}
 }
 
-/* Joins the sections of every input object. */
-static void
+/* Tells whether the contents of a section are compressed: 1 or 0. */
+static int
+is_compressed_section(
+	const struct zc_obj_section *section)
+{
+	/* The flag of the generic ABI. */
+	if ((section->flags & ZC_SHF_COMPRESSED) != 0)
+		return 1;
+
+	/* The older form has a name of its own instead. */
+	if (strncmp(section->name, ".zdebug", 7) == 0)
+		return 1;
+
+	/* The contents are as they are used. */
+	return 0;
+}
+
+/* Joins the sections of every input object: 0, or -1 after a diagnostic (a section that cannot be joined). */
+static int
 make_sections(
 	struct rel_state *state)
 {
@@ -400,12 +512,21 @@ make_sections(
 	uint32_t count;
 	uint32_t index;
 	uint32_t target;
+	int is_input;
+	int is_attributes;
+	int copied;
+	int stripped;
+	int present;
+	int compressed;
+	int failed;
 
 	/* The files in link order, so the sections of the output are in the order of the inputs. */
 	ctx = state->ctx;
+	failed = 0;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
-		if (is_input_object(ctx, file) == 0)
+		is_input = is_input_object(ctx, file);
+		if (is_input == 0)
 			continue;
 		rel = &state->files[file_index];
 		count = (uint32_t)file->object->sections.count;
@@ -424,14 +545,22 @@ make_sections(
 		/* Each section the file keeps. */
 		for (index = 1; index < count; index++) {
 			section = zc_obj_section_at(file->object, index);
-			if (is_copied_type(section->type) == 0)
+			copied = is_copied_type(section->type);
+			if (copied == 0)
 				continue;
 			if (file->sections[index].discarded != 0)
 				continue;
+			stripped = is_stripped_section(state, section);
+			if (stripped != 0)
+				continue;
 
 			/* The attributes of the first input stay; the others are dropped (they cannot be joined as bytes). */
-			if (is_attributes_type(section->type) != 0 && has_attributes_section(state, section) != 0)
-				continue;
+			is_attributes = is_attributes_type(section->type);
+			if (is_attributes != 0) {
+				present = has_attributes_section(state, section);
+				if (present != 0)
+					continue;
+			}
 
 			/* A member of a group stays a section of its own, in the output's group; so does a section ordered by its link, which names the section of its place; any other section joins the ones of its kind. */
 			if (section->group != ZC_OBJ_NONE && section->group < count && rel->group[section->group] != 0) {
@@ -442,6 +571,18 @@ make_sections(
 				target = new_output_section(state, section);
 			} else {
 				target = output_section_for(state, section);
+			}
+
+			/*
+			 * Compressed contents are one unit, which cannot have others after it, and their relocations are for places in
+			 * the contents before the compression.  The first such section of a file speaks for the others.
+			 */
+			compressed = is_compressed_section(section);
+			made = zc_obj_section_at(&state->out, target);
+			if (compressed != 0 && (section->relocs.count != 0 || made->size != 0)) {
+				zc_error(ctx->diag, NULL, "%s(%s): a compressed section cannot be joined in a relocatable output; make the object without compression, or leave the debugging information out with -s", file->name, section->name);
+				failed = 1;
+				break;
 			}
 			append_section(state, rel, index, section, target);
 		}
@@ -455,6 +596,52 @@ make_sections(
 			made->link = 0;
 			if (section->link < count)
 				made->link = rel->section[section->link];
+		}
+	}
+
+	/* Reports whether every section could be joined. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the output has the sections. */
+	return 0;
+}
+
+/* Marks the symbols of one file that the relocations of its kept sections and its kept groups name. */
+static void
+find_named_symbols(
+	struct rel_state *state,
+	const struct lk_file *file,
+	struct rel_file *rel)
+{
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	size_t symbol_count;
+	size_t reloc_index;
+	uint32_t count;
+	uint32_t index;
+
+	/* No symbol is named so far. */
+	symbol_count = file->object->symbols.count;
+	rel->named = zc_arena_alloc(&state->ctx->arena, symbol_count, 1);
+	memset(rel->named, 0, symbol_count);
+
+	/* Each section of the file that is in the output. */
+	count = (uint32_t)file->object->sections.count;
+	for (index = 1; index < count; index++) {
+		section = zc_obj_section_at(file->object, index);
+
+		/* A group names its signature. */
+		if (rel->group[index] != 0 && section->info < symbol_count)
+			rel->named[section->info] = 1;
+
+		/* A section names the symbols of its relocations; a number that is too large is reported when they are made. */
+		if (rel->section[index] == 0)
+			continue;
+		for (reloc_index = 0; reloc_index < section->relocs.count; reloc_index++) {
+			reloc = zc_vec_at(&section->relocs, reloc_index);
+			if (reloc->symbol < symbol_count)
+				rel->named[reloc->symbol] = 1;
 		}
 	}
 }
@@ -480,6 +667,10 @@ make_local_symbols(
 		if (entry->binding != ZC_STB_LOCAL)
 			continue;
 
+		/* With -s only the ones that the output itself needs stay. */
+		if (rel->named != NULL && rel->named[index] == 0)
+			continue;
+
 		/* A file symbol, and a symbol that is a value of its own, name no section. */
 		if (entry->section == ZC_OBJ_ABS || entry->section == ZC_OBJ_UNDEF) {
 			if (entry->section == ZC_OBJ_UNDEF && entry->type != ZC_STT_FILE)
@@ -494,9 +685,13 @@ make_local_symbols(
 		if (entry->section >= file->object->sections.count)
 			continue;
 		section = rel->section[entry->section];
+		offset = rel->offset[entry->section];
+
+		/* The signature of a group may be a symbol of the group section itself, which goes with the group. */
+		if (section == 0)
+			section = rel->group[entry->section];
 		if (section == 0)
 			continue;
-		offset = rel->offset[entry->section];
 
 		/* The section symbols of an output section are one symbol. */
 		if (entry->type == ZC_STT_SECTION) {
@@ -540,6 +735,7 @@ make_global_symbols(
 	uint64_t value;
 	uint64_t size;
 	unsigned other;
+	int stripped;
 	int failed;
 
 	/* Each name in the order it was first seen. */
@@ -566,7 +762,12 @@ make_global_symbols(
 			} else {
 				rel = &state->files[symbol->section->file->order];
 				section = rel->section[symbol->section->index];
+
+				/* A name of a section that -s left out goes with it; a relocation that still refers to it is an error. */
 				if (section == 0) {
+					stripped = is_stripped_section(state, symbol->section->section);
+					if (stripped != 0)
+						continue;
 					zc_error(ctx->diag, NULL, "%s: the symbol `%s' is defined in a section the output does not have", symbol->section->file->name, symbol->name);
 					failed = 1;
 					continue;
@@ -700,6 +901,7 @@ make_relocations(
 	uint32_t index;
 	uint32_t symbol;
 	int64_t adjust;
+	int is_input;
 	int failed;
 	int status;
 
@@ -708,7 +910,8 @@ make_relocations(
 	failed = 0;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
-		if (is_input_object(ctx, file) == 0)
+		is_input = is_input_object(ctx, file);
+		if (is_input == 0)
 			continue;
 		rel = &state->files[file_index];
 		count = (uint32_t)file->object->sections.count;
@@ -757,13 +960,15 @@ set_group_signatures(
 	uint32_t index;
 	uint32_t symbol;
 	int64_t adjust;
+	int is_input;
 	int status;
 
 	/* Each kept group of each file. */
 	ctx = state->ctx;
 	for (file_index = 0; file_index < ctx->files.count; file_index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
-		if (is_input_object(ctx, file) == 0)
+		is_input = is_input_object(ctx, file);
+		if (is_input == 0)
 			continue;
 		rel = &state->files[file_index];
 		count = (uint32_t)file->object->sections.count;

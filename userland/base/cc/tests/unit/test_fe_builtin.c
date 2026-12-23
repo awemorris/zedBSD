@@ -2371,6 +2371,72 @@ test_default_visibility(void)
 	fe_test_close(&unit);
 }
 
+/*
+ * Checks declarations of one name that give different visibilities: the
+ * first one named is kept with one warning, and two in one declaration are
+ * an error.
+ *
+ * Expectations: GCC keeps the earlier visibility with a warning and refuses
+ * two in one declaration; clang refuses both.
+ */
+static void
+test_visibility_conflict(void)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	size_t index;
+	int status;
+	static const struct {
+		const char *name;
+		unsigned visibility;
+	} expected[] = {
+		{ "dh", ZC_STV_DEFAULT },
+		{ "hd", ZC_STV_HIDDEN },
+		{ "pi", ZC_STV_PROTECTED },
+		{ "same", ZC_STV_HIDDEN },
+		{ "block", ZC_STV_HIDDEN }
+	};
+
+	/* Every later declaration that differs warns; the ones of same do not differ. */
+	status = open_unit(&unit, "x86_64",
+	                   "#define V(v) __attribute__((visibility(v)))\n"
+	                   "extern int dh V(\"default\");\n"
+	                   "extern int dh V(\"hidden\");\n"
+	                   "int dh = 1;\n"
+	                   "extern int hd V(\"hidden\");\n"
+	                   "extern int hd V(\"default\");\n"
+	                   "V(\"default\") int hd = 2;\n"
+	                   "void pi(void) V(\"protected\");\n"
+	                   "void pi(void) V(\"internal\");\n"
+	                   "void pi(void) { }\n"
+	                   "extern int same V(\"hidden\");\n"
+	                   "int same V(\"hidden\") = 3;\n"
+	                   "int g(void) { extern int block V(\"hidden\"); return block; }\n"
+	                   "int h(void) { extern int block V(\"default\"); return block; }\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(unit.diag.warning_count, 5);
+	CHECK(fe_test_diag_contains(&unit, "'dh' is redeclared with a different visibility"));
+	CHECK(fe_test_diag_contains(&unit, "'block' is redeclared with a different visibility"));
+	for (index = 0; index < sizeof(expected) / sizeof(expected[0]); index++) {
+		symbol = find_object(&unit, expected[index].name);
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->visibility, expected[index].visibility);
+	}
+
+	fe_test_close(&unit);
+
+	/* One declaration names one visibility: in one list, in two, and before and after the declarator. */
+	CHECK_U64(errors_of("x86_64", "int a __attribute__((visibility(\"hidden\"), visibility(\"default\")));\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("x86_64", "int a __attribute__((visibility(\"hidden\"))) __attribute__((visibility(\"default\")));\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("x86_64", "__attribute__((visibility(\"hidden\"))) int a __attribute__((visibility(\"default\")));\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("x86_64", "[[gnu::visibility(\"hidden\")]] int a __attribute__((visibility(\"default\")));\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("x86_64", "__attribute__((visibility(\"hidden\"))) int a __attribute__((visibility(\"hidden\")));\n", FE_TEST_SYNTAX_ONLY), 0);
+}
+
 /* Checks that the cpp's list of attributes for __has_attribute agrees with the front end's table of attributes. */
 static void
 test_has_attribute_list(void)
@@ -2384,7 +2450,7 @@ test_has_attribute_list(void)
 	supported = 0;
 	CHECK(fe_builtin_attribute_name(0, &supported) != NULL);
 
-	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 47 names. */
+	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 46 names. */
 	known = 0;
 	for (index = 0; ; index++) {
 		name = fe_builtin_attribute_name(index, &supported);
@@ -2395,7 +2461,7 @@ test_has_attribute_list(void)
 		known += supported;
 	}
 
-	CHECK_I64(known, 47);
+	CHECK_I64(known, 46);
 
 	/* The spelling with underscores, and the names that are no attribute. */
 	CHECK_I64(pp_gnu_attribute_value("__packed__"), 1);
@@ -2892,6 +2958,7 @@ main(void)
 	test_has_attribute_list();
 	test_alias_attribute();
 	test_default_visibility();
+	test_visibility_conflict();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_builtin");

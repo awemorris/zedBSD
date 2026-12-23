@@ -1387,6 +1387,7 @@ run_foreach(
 	list = expand(context, arguments[1]);
 	scope.set = variable_new_set();
 	scope.parent = context->scope;
+	scope.of_function = 1;
 	inner = *context;
 	inner.scope = &scope;
 
@@ -1424,6 +1425,7 @@ run_call(
 	struct expansion inner;
 	struct variable *variable;
 	char *name;
+	char *value;
 	char number[32];
 	size_t index;
 
@@ -1438,6 +1440,7 @@ run_call(
 	/* The parameters in a table of their own, over the caller's scope. */
 	scope.set = variable_new_set();
 	scope.parent = context->scope;
+	scope.of_function = 1;
 	for (index = 0; index < count; index++) {
 		snprintf(number, sizeof(number), "%lu", (unsigned long)index);
 		if (index == 0) {
@@ -1447,13 +1450,15 @@ run_call(
 		}
 	}
 
-	/* The value, expanded in that scope when it is recursive. */
+	/* The value, expanded in that scope when it is recursive: a copy, as it may assign to its own variable. */
 	inner = *context;
 	inner.scope = &scope;
 	if (variable->flavor == FLAVOR_SIMPLE) {
 		buffer_add_string(out, variable->value);
 	} else {
-		expand_into(&inner, variable->value, strlen(variable->value), out);
+		value = make_strdup(variable->value);
+		expand_into(&inner, value, strlen(value), out);
+		free(value);
 	}
 
 	/* The parameters are gone after the call. */

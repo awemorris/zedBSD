@@ -81,6 +81,9 @@ static int listen_socket(struct kwl_server *server);
 static void unlink_socket(struct kwl_server *server);
 static int accept_client(struct kwl_server *server);
 static void kwl_perf_report(struct kwl_server *server, uint64_t now);
+static void perf_forget(struct kwl_server *server, uint64_t now);
+static void exit_report(const struct kwl_server *server, int error, int cleanup_failed);
+static void perf_secret_note(struct kwl_server *server);
 static void perf_walk_report(const struct kwl_perf *perf, double per_ms);
 static void perf_walk_class(const struct kwl_perf *perf, double per_ms, const char *name, uint32_t lowest, uint32_t highest, unsigned quiet, unsigned replay);
 static int perf_cycles_order(const void *left, const void *right);
@@ -499,14 +502,10 @@ main(
 	/* The timers' lock and condition, once nothing arms them any more. */
 	kwl_timers_destroy(&server.timers);
 
-	/* A failed run ends with its line in the system log too, which the next session does not truncate. */
-	if (error != 0 || cleanup_failed) {
-		kwl_fatal("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu", (unsigned long long)server.frame, error, cleanup_failed, (long)getpid(), (unsigned long long)server.input_events, (unsigned long long)server.seat_events, (unsigned long long)kwl_milliseconds());
+	/* The run's last line. */
+	exit_report(&server, error, cleanup_failed);
+	if (error != 0 || cleanup_failed)
 		return 1;
-	}
-
-	/* An ordinary end's line, in the session's output only. */
-	printf("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu\n", (unsigned long long)server.frame, error, cleanup_failed, (long)getpid(), (unsigned long long)server.input_events, (unsigned long long)server.seat_events, (unsigned long long)kwl_milliseconds());
 
 	/* Succeeded: the finite service run completed and every owned resource was retired. */
 	return 0;
@@ -2223,7 +2222,35 @@ timer_wakes(
 	UNUSED_PARAMETER(timer);
 }
 
-/* Prints the loop's timing every five seconds and starts a new window. */
+/*
+ * Says how the run ended (KWL EXIT): its frames and the events taken and
+ * given, leaving out those of a secret's typing.  A failed run's line goes
+ * into the system log too, which the next session does not truncate.
+ */
+static void
+exit_report(
+	const struct kwl_server *server,
+	int error,
+	int cleanup_failed)
+{
+	uint64_t frames;
+
+	/* The frames said leave out those given while a secret was typed. */
+	frames = kwl_log_count(server->frame, server->secret_frames);
+
+	if (error != 0 || cleanup_failed) {
+		kwl_fatal("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu", (unsigned long long)frames, error, cleanup_failed, (long)getpid(), (unsigned long long)server->input_events, (unsigned long long)server->seat_events, (unsigned long long)kwl_milliseconds());
+		return;
+	}
+
+	/* An ordinary end's line, in the session's output only. */
+	printf("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu\n", (unsigned long long)frames, error, cleanup_failed, (long)getpid(), (unsigned long long)server->input_events, (unsigned long long)server->seat_events, (unsigned long long)kwl_milliseconds());
+}
+
+/*
+ * Prints the loop's timing every five seconds and starts a new window.  A
+ * window a secret was typed in is dropped instead, pass after pass.
+ */
 static void
 kwl_perf_report(
 	struct kwl_server *server,
@@ -2233,11 +2260,20 @@ kwl_perf_report(
 	struct kwl_perf *perf;
 	uint64_t cycles;
 	uint64_t main_parts;
+	uint64_t overlay_return_max;
+	uint32_t overlay_waiting_max;
+	unsigned second;
 	double main_other;
 	double per_ms;
 
-	/* The first call starts the window. */
+	/* Nothing of a pass a secret was typed in is reported or carried on: its counts would tell how much was typed. */
 	perf = &server->perf;
+	if (perf->secret) {
+		perf_forget(server, now);
+		return;
+	}
+
+	/* The first call starts the window. */
 	if (perf->window_start_ms == 0) {
 		perf->window_start_ms = now;
 		perf->window_start_cycles = kwl_cycles();
@@ -2339,17 +2375,41 @@ kwl_perf_report(
 	/* The drawings' walks and replays. */
 	perf_walk_report(perf, per_ms);
 
-	/* The overlay plane's passes and commits, when a video was offered to it in the window. */
-	if (perf->overlay_offers != 0U || perf->overlay_replaced != 0U) {
-		printf("KWL PERF overlay pass_ms=%.1f pass_max_us=%.0f commits=%u commit_ms=%.1f commit_max_us=%.0f not_ready=%u replaced=%u import_max_us=%.0f\n",
+	/*
+	 * The overlay plane's passes and commits and its buffers' way back, when
+	 * a video was offered to it, replaced or returned in the window.
+	 */
+	overlay_return_max = 0U;
+	overlay_waiting_max = 0U;
+	for (second = 0U; second < KWL_PERF_SECONDS; second++) {
+		if (perf->overlay_return_max_cycles[second] > overlay_return_max)
+			overlay_return_max = perf->overlay_return_max_cycles[second];
+		if (perf->overlay_waiting_max[second] > overlay_waiting_max)
+			overlay_waiting_max = perf->overlay_waiting_max[second];
+	}
+
+	if (perf->overlay_offers != 0U || perf->overlay_held != 0U || perf->overlay_replaced != 0U || overlay_return_max != 0U || overlay_waiting_max != 0U) {
+		printf("KWL PERF overlay pass_ms=%.1f pass_max_us=%.0f commits=%u commit_ms=%.1f commit_max_us=%.0f not_ready=%u not_ready_ms=%.1f held=%u replaced=%u import_max_us=%.0f",
 		    (double)perf->overlay_pass_cycles / per_ms,
 		    (double)perf->overlay_pass_max_cycles * 1000.0 / per_ms,
 		    perf->overlay_commits,
 		    (double)perf->overlay_commit_cycles / per_ms,
 		    (double)perf->overlay_commit_max_cycles * 1000.0 / per_ms,
 		    perf->overlay_not_ready,
+		    (double)perf->overlay_not_ready_cycles / per_ms,
+		    perf->overlay_held,
 		    perf->overlay_replaced,
 		    (double)perf->overlay_import_max_cycles * 1000.0 / per_ms);
+
+		/* The buffers' way back, whole and by each second of the window. */
+		printf(" return_max_ms=%.1f waiting_max=%u", (double)overlay_return_max / per_ms, overlay_waiting_max);
+		printf(" return_ms_by_s=%.1f", (double)perf->overlay_return_max_cycles[0] / per_ms);
+		for (second = 1U; second < KWL_PERF_SECONDS; second++)
+			printf(",%.1f", (double)perf->overlay_return_max_cycles[second] / per_ms);
+		printf(" waiting_by_s=%u", perf->overlay_waiting_max[0]);
+		for (second = 1U; second < KWL_PERF_SECONDS; second++)
+			printf(",%u", perf->overlay_waiting_max[second]);
+		printf("\n");
 	}
 
 	/* wl_shm's copies: how many, and the CPU time of one. */
@@ -2364,6 +2424,32 @@ kwl_perf_report(
 	memset(perf, 0, sizeof(*perf));
 	perf->window_start_ms = now;
 	perf->window_start_cycles = kwl_cycles();
+}
+
+/*
+ * Drops the window's counts, those of the other parts too (the timers, the
+ * cursor, the headless target and the bridge), and starts a new window: the first line after a secret counts nothing from it.
+ */
+static void
+perf_forget(
+	struct kwl_server *server,
+	uint64_t now)
+{
+	struct kwl_cursor_stats stats;
+
+	/* The cursor thread's counts are taken and thrown away. */
+	if (server->threads_prepared)
+		kwl_cursor_box_take_stats(&server->cursor_box, &stats);
+
+	/* The counts the other parts keep, said by their own lines. */
+	kwl_timers_forget(&server->timers);
+	kwl_bridge_forget(server);
+	kwl_rdp_forget(server);
+
+	/* The window starts anew. */
+	memset(&server->perf, 0, sizeof(server->perf));
+	server->perf.window_start_ms = now;
+	server->perf.window_start_cycles = kwl_cycles();
 }
 
 /*
@@ -2592,6 +2678,9 @@ static void
 perf_pass_begin(
 	struct kwl_server *server)
 {
+	/* A pass that begins while a secret is typed marks its window. */
+	perf_secret_note(server);
+
 	/* The sums the pass's own parts are measured from. */
 	perf_parts_take(&server->perf, &server->perf.pass_start);
 	server->perf.pass_start_us = kwl_microseconds();
@@ -2621,6 +2710,9 @@ perf_pass_end(
 	uint64_t parts;
 	uint64_t other;
 
+	/* A secret that began during the pass marks its window too. */
+	perf_secret_note(server);
+
 	/* The pass's work for the window. */
 	perf = &server->perf;
 	if (cycles > perf->pass_max_cycles)
@@ -2636,6 +2728,8 @@ perf_pass_end(
 	if (ended_us > perf->pass_start_us)
 		pass_us = ended_us - perf->pass_start_us;
 	if (pass_us < 33300U || perf->slow_pass_lines >= KWL_PERF_SLOW_PASSES)
+		return;
+	if (perf->secret)
 		return;
 	perf->slow_pass_lines++;
 
@@ -2668,7 +2762,19 @@ perf_pass_end(
 	    (unsigned long long)perf_part_us(now.draw_cycles - start->draw_cycles, cycles, pass_us),
 	    (unsigned long long)perf_part_us(perf->pass_walk_cycles, cycles, pass_us),
 	    (unsigned long long)perf_part_us(perf->pass_vk_outside_cycles, cycles, pass_us),
-	    (unsigned long long)server->frame);
+	    (unsigned long long)kwl_log_count(server->frame, server->secret_frames));
+}
+
+/* Marks the window when a secret is typed now; the mark stays until the window is dropped. */
+static void
+perf_secret_note(
+	struct kwl_server *server)
+{
+	int secret;
+
+	secret = kwl_input_secret(server);
+	if (secret)
+		server->perf.secret = 1U;
 }
 
 /* Copies the window's sums of the event loop's parts. */

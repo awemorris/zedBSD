@@ -90,7 +90,8 @@ firmware-licenses:
 	done
 
 # The configuration the packages were made with: the configuration file and
-# the variables given on the command line.  A package reads the configuration
+# the variables given on the command line, and what the platform's makefiles
+# make of them for the packages.  A package reads the configuration
 # itself (a value such as ZEDBSD_TEST_SCREEN_CAPTURE chooses its sources),
 # so a change of it runs every package's make again, which then makes
 # again only what the change touches.  The stamp is written every time and
@@ -101,9 +102,27 @@ PACKAGE_CONFIG_STAMP := $(BUILD)/.package-config
 FORCE_PACKAGE_CONFIG:
 $(PACKAGE_CONFIG_STAMP): FORCE_PACKAGE_CONFIG
 	@mkdir -p $(dir $@)
-	@printf '%s\n' '$(subst ','\'',$(MAKEOVERRIDES))' > $@.tmp
+	@printf '%s\n' '$(subst ','\'',$(MAKEOVERRIDES))' '$(subst ','\'',$(SUBMAKE_CONFIG) $(USER_CPPFLAGS) $(USER_CFLAGS))' > $@.tmp
 	@$(if $(ZEDBSD_CONFIGMK),cat "$(ZEDBSD_CONFIGMK)" >> $@.tmp)
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+# A package's make runs again when a file of its directory changes, and also
+# when one is added or taken away: taking one away leaves nothing newer than
+# the stamp, so the list of the files is kept beside it (sources).  The files
+# its make read, in other directories too, are in the package's own record
+# (inputs, which package.mk writes), and it runs again for those.  The names
+# of the packages made before it are kept as well (needs): the root takes a
+# package together with those (mk/rootfs.mk).  The rules between the stamps
+# below decide them, so a change of this file runs every package's make again.
+# The stamp comes last, after a make that ran to its end.
+.PHONY: FORCE_PACKAGE_SOURCES
+FORCE_PACKAGE_SOURCES:
+
+# Whether make only shows its commands (-n), and so may write nothing.
+PACKAGE_DRY_RUN := $(findstring n,$(firstword -$(MAKEFLAGS)))
+
+# The list's name while it is not in place yet, this make's own (its process number).
+PACKAGE_SOURCES_TMP := sources.tmp.$(shell echo $$PPID)
 
 define PROGRAM_RULE
 _CHILD_DIRS_$(1) := $$(filter $(1)%/,$$(filter-out $(1),$$(ALL_PROGRAM_DIRS)))
@@ -112,9 +131,25 @@ _ALL_SRCS_$(1) := $$(wildcard $(1)* $(1)*/* $(1)*/*/*)
 _DIR_NAMES_$(1) := $$(patsubst %/.,%,$$(wildcard $$(addsuffix /.,$$(_ALL_SRCS_$(1)))))
 _PKG_SRCS_$(1) := $$(filter-out $$(_CHILD_SRCS_$(1)) $$(_DIR_NAMES_$(1)),$$(_ALL_SRCS_$(1)))
 
-$$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp: $$(_PKG_SRCS_$(1)) userland/base/package.mk $$(PACKAGE_CONFIG_STAMP)
+_PKG_DIR_$(1) := $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))
+
+# What the package's make last read, wherever it is (package.mk writes the list), and those that are there.
+_PKG_READ_$(1) := $$(strip $$(file <$$(_PKG_DIR_$(1))/inputs))
+_PKG_INPUTS_$(1) := $$(wildcard $$(_PKG_READ_$(1)))
+
+# The package's files are not the ones its make last ran with, or one it read is gone.
+ifneq ($$(file <$$(_PKG_DIR_$(1))/sources)$$(filter-out $$(_PKG_INPUTS_$(1)),$$(_PKG_READ_$(1))),$$(_PKG_SRCS_$(1)))
+$$(_PKG_DIR_$(1))/.stamp: FORCE_PACKAGE_SOURCES
+endif
+
+$$(_PKG_DIR_$(1)):
+	@mkdir -p $$@
+
+$$(_PKG_DIR_$(1))/.stamp: $$(_PKG_SRCS_$(1)) $$(_PKG_INPUTS_$(1)) userland/base/package.mk mk/userland.mk $$(PACKAGE_CONFIG_STAMP) | $$(_PKG_DIR_$(1))
+	$$(if $$(PACKAGE_DRY_RUN),,$$(file >$$(@D)/$$(PACKAGE_SOURCES_TMP),$$(_PKG_SRCS_$(1))))
 	@$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(USERLAND_CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(USERLAND_AS)" LD="$$(USERLAND_LD)" RANLIB="$$(USERLAND_RANLIB)" NM="$$(USERLAND_NM)" OBJCOPY="$$(USERLAND_OBJCOPY)" OBJDUMP="$$(USERLAND_OBJDUMP)" READELF="$$(USERLAND_READELF)" STRIP="$$(USERLAND_STRIP)" $$(USERLAND_AR_ARG)
-	@mkdir -p $$(dir $$@) && touch $$@
+	@printf '%s\n' '$$(sort $$(patsubst $$(BUILD)/packages/%/.stamp,%,$$(filter $$(BUILD)/packages/%/.stamp,$$^)))' > $$(@D)/needs
+	@mv -f $$(@D)/$$(PACKAGE_SOURCES_TMP) $$(@D)/sources && touch $$@
 
 .PHONY: $(1) $(patsubst %/,%,$(1))
 $(1) $(patsubst %/,%,$(1)): $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp

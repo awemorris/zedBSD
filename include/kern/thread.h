@@ -133,6 +133,22 @@ struct thread {
 	unsigned exit_committed;
 
 	unsigned stop_generation;
+
+	/*
+	 * Set while the thread is on its way to stop for the SIGSTOP a
+	 * tracer's attach sent, under proc->lock.  A tracer that lets go
+	 * before the stop begins leaves nobody to end it, so none begins.
+	 */
+	unsigned trace_attach_taken;
+
+	/*
+	 * Set when a tracer has let the process go and what it set on this
+	 * thread is still to be taken back.  Written under proc->lock; only
+	 * the thread itself takes it back, and only it may look at it without
+	 * the lock.
+	 */
+	volatile unsigned trace_withdraw;
+
 	struct wait_queue join_waitq;
 	struct sched sched;
 	struct thread *proc_next;

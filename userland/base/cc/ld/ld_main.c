@@ -13,8 +13,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #include "lib/zc.h"
+#include "lib/zc_elf.h"
 #include "lib/zc_target.h"
 #include "ld/ld.h"
 
@@ -23,12 +26,16 @@
 #define LD_DEFAULT_LIBRARY_DIRECTORY	"/usr/lib"
 #endif
 
+/* The bytes of an ELF file up to the end of e_type, which has the same place in both classes. */
+#define LD_ELF_TYPE_OFFSET	16U
+#define LD_ELF_TYPE_END		18U
+
 static int parse_arguments(int argc, char **argv, struct lk_options *options, struct zc_vec *inputs, struct zc_vec *library_dirs, struct zc_diag *diag);
 static int find_library(const struct zc_vec *library_dirs, const char *name, int static_only, char **path);
+static int has_shared_operand(const struct zc_vec *inputs);
 static const struct zc_target *target_from_emulation(const char *emulation);
 static void usage(void);
 static int is_kind_word(const char *word);
-static int is_library_word(const char *word);
 static int is_state_kept(const struct zc_vec *inputs);
 
 /*
@@ -164,11 +171,17 @@ parse_arguments(
 	char *path;
 	size_t position;
 	int static_link;
+	int relocatable;
+	int kind_named;
+	int archives_only;
+	int shared_allowed;
 	int status;
 	int failed;
 
 	/* The directories named with -L apply to every -l, wherever they stand, and the kind of output decides whether shared objects are looked for, so both are read first. */
 	static_link = 0;
+	relocatable = 0;
+	kind_named = 0;
 	for (position = 1; (int)position < argc; position++) {
 		word = argv[position];
 		if (strcmp(word, "-L") == 0 && (int)position + 1 < argc) {
@@ -178,30 +191,44 @@ parse_arguments(
 		} else if (strncmp(word, "-L", 2) == 0 && word[2] != '\0') {
 			slot = zc_vec_push(library_dirs);
 			*slot = word + 2;
-		} else if (strcmp(word, "-static") == 0 || strcmp(word, "-Bstatic") == 0) {
+		} else if (strcmp(word, "-static") == 0) {
 			options->kind = LK_OUTPUT_EXEC;
+			kind_named = 1;
 			static_link = 1;
 		} else if (strcmp(word, "-shared") == 0) {
 			options->kind = LK_OUTPUT_SHARED;
+			kind_named = 1;
 			static_link = 0;
-		} else if (strcmp(word, "-pie") == 0 || strcmp(word, "-Bdynamic") == 0) {
+		} else if (strcmp(word, "-pie") == 0) {
 			options->kind = LK_OUTPUT_PIE;
+			kind_named = 1;
 			static_link = 0;
+		} else if (strcmp(word, "-r") == 0 || strcmp(word, "--relocatable") == 0) {
+			relocatable = 1;
+			kind_named = 1;
 		}
 	}
 
+	/* A relocatable output wins over the other kinds and cannot hold a shared object, so its libraries are archives only. */
+	if (relocatable != 0)
+		static_link = 1;
+
 	/* Takes the words in order: operands and libraries become inputs in that order. */
 	failed = 0;
+	shared_allowed = 0;
 	position = 1;
 	while ((int)position < argc) {
 		word = argv[position];
 
 		/* Words already read above, and the ones that only the target choice used. */
 		if (is_kind_word(word) != 0) {
-			/* Where the word would have to go for the libraries after it alone, it is refused rather than taken for the whole output. */
-			if (is_library_word(word) != 0 && is_state_kept(inputs) != 0) {
-				zc_error(diag, NULL, "option %s after --push-state is not supported: it chooses the kind of the whole output", word);
-				return 2;
+			/* Where -static would have to go for the libraries after it alone, it is refused rather than taken for the whole output. */
+			if (strcmp(word, "-static") == 0) {
+				status = is_state_kept(inputs);
+				if (status != 0) {
+					zc_error(diag, NULL, "option %s after --push-state is not supported: it chooses the kind of the whole output", word);
+					return 2;
+				}
 			}
 			position++;
 			continue;
@@ -264,7 +291,12 @@ parse_arguments(
 				zc_error(diag, NULL, "option -l needs a library name");
 				return 2;
 			}
-			status = find_library(library_dirs, name, static_link, &path);
+			archives_only = lk_inputs_archives_only(inputs);
+			if (archives_only == 0)
+				shared_allowed = 1;
+			if (static_link != 0)
+				archives_only = 1;
+			status = find_library(library_dirs, name, archives_only, &path);
 			if (status != 0) {
 				zc_error(diag, NULL, "cannot find -l%s", name);
 				failed = 1;
@@ -288,6 +320,14 @@ parse_arguments(
 		input = zc_vec_push(inputs);
 		input->path = word;
 		position++;
+	}
+
+	/* When no word names the kind, and -Bstatic held for every library and shared object to the end of the line, the program needs no loader. */
+	archives_only = lk_inputs_archives_only(inputs);
+	if (kind_named == 0 && shared_allowed == 0 && archives_only != 0) {
+		shared_allowed = has_shared_operand(inputs);
+		if (shared_allowed == 0)
+			options->kind = LK_OUTPUT_EXEC;
 	}
 
 	/* A library that was not found is a link failure, not a usage error: the link is not attempted. */
@@ -331,7 +371,7 @@ find_library(
 			continue;
 		}
 
-		/* The shared object, unless the output is static, then the archive. */
+		/* The shared object, unless the output takes archives only, then the archive. */
 		length = strlen(name) + 8U;
 		file_name = zc_xmalloc(length);
 		for (round = 0; round < 2; round++) {
@@ -351,6 +391,53 @@ find_library(
 
 	/* Nowhere to be found. */
 	return -1;
+}
+
+/* Tells whether a shared object is among the inputs at a place where one is allowed: 1 or 0. */
+static int
+has_shared_operand(
+	const struct zc_vec *inputs)
+{
+	unsigned char header[LD_ELF_TYPE_END];
+	const struct lk_input *input;
+	struct zc_vec before;
+	struct stat info;
+	FILE *file;
+	uint64_t type;
+	size_t length;
+	size_t index;
+	int archives_only;
+	int status;
+
+	/* Each file that the words before it allow to be one; the link reports a file that cannot be read. */
+	before = *inputs;
+	for (index = 0; index < inputs->count; index++) {
+		input = zc_vec_at(inputs, index);
+		before.count = index;
+		archives_only = lk_inputs_archives_only(&before);
+		if (input->path == NULL || archives_only != 0)
+			continue;
+
+		/* A pipe gives its contents only once, and they are the link's: it counts as no shared object. */
+		status = stat(input->path, &info);
+		if (status != 0 || !S_ISREG(info.st_mode))
+			continue;
+		file = fopen(input->path, "rb");
+		if (file == NULL)
+			continue;
+
+		/* The start of the file has the magic bytes and the type, which is in the file's byte order. */
+		length = fread(header, 1, sizeof(header), file);
+		fclose(file);
+		if (length != sizeof(header))
+			continue;
+		type = zc_get_endian(header + LD_ELF_TYPE_OFFSET, 2, header[ZC_EI_DATA] == ZC_ELFDATA2MSB);
+		if (memcmp(header, "\177ELF", 4) == 0 && type == ZC_ET_DYN)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /* Returns the target of an -m emulation name, or NULL. */
@@ -383,12 +470,12 @@ static void
 usage(void)
 {
 	/* The command line form. */
-	fprintf(stderr, "usage: ld [-o file] [-static | -Bstatic | -pie | -shared] [-e entry] [-L dir]... [-soname name | -h name]\n");
+	fprintf(stderr, "usage: ld [-o file] [-static | -pie | -shared] [-e entry] [-L dir]... [-soname name | -h name]\n");
 	fprintf(stderr, "          [-R dir | -rpath dir]... [-s] [-E] [--dynamic-linker path] [-m emulation] [--target=cpu]\n");
 	fprintf(stderr, "          [-z keyword]... [--start-group] [--end-group] file... [-l name | -lname | -l:file]...\n");
 	fprintf(stderr, "          [-r] [--whole-archive] [--no-whole-archive] [-Map file] [--export-dynamic-symbol-list file]\n");
-	fprintf(stderr, "          [--as-needed] [--no-as-needed] [--push-state] [--pop-state] [--no-undefined] [--fatal-warnings]\n");
-	fprintf(stderr, "          [-O level] [-v] [--version]\n");
+	fprintf(stderr, "          [--as-needed] [--no-as-needed] [--push-state] [--pop-state] [-Bstatic] [-Bdynamic]\n");
+	fprintf(stderr, "          [--no-undefined] [--fatal-warnings] [-O level] [-v] [--version]\n");
 }
 
 /* Tells whether a word only chooses the kind of output (read before the options): 1 or 0. */
@@ -397,22 +484,7 @@ is_kind_word(
 	const char *word)
 {
 	/* The words that set the kind of output. */
-	if (strcmp(word, "-static") == 0 || strcmp(word, "-Bstatic") == 0)
-		return 1;
-	if (strcmp(word, "-shared") == 0 || strcmp(word, "-pie") == 0 || strcmp(word, "-Bdynamic") == 0)
-		return 1;
-
-	/* Any other word. */
-	return 0;
-}
-
-/* Tells whether a word is one that other linkers apply to the libraries after it: 1 or 0. */
-static int
-is_library_word(
-	const char *word)
-{
-	/* Static or shared libraries. */
-	if (strcmp(word, "-static") == 0 || strcmp(word, "-Bstatic") == 0 || strcmp(word, "-Bdynamic") == 0)
+	if (strcmp(word, "-static") == 0 || strcmp(word, "-shared") == 0 || strcmp(word, "-pie") == 0)
 		return 1;
 
 	/* Any other word. */

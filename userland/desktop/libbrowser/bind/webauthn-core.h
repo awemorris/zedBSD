@@ -7,15 +7,18 @@
 
 /*
  * The parts of WebAuthn that need neither the script engine nor the host
- * (webauthn-core.c): base64url, the client data, the checks of a relying
- * party's ID and of an iframe's permission, the authenticator data of a
- * U2F answer, the attestation object, and the records that carry a request
- * and an answer between the prelude and the natives.  Each is a function
- * of its arguments, tested with fixed vectors.
+ * (webauthn-core.c): base64url, the client data, the check of an iframe's
+ * permission, the authenticator data of a U2F answer, the attestation
+ * object, and the records that carry a request and an answer between the
+ * prelude and the natives (the checks of a relying party's ID and of an
+ * appid are in website/webauthn-rules.h, included here).  Each is a
+ * function of its arguments, tested with fixed vectors.
  */
 
 #ifndef KEILAND_BROWSER_BIND_WEBAUTHN_CORE_H
 #define KEILAND_BROWSER_BIND_WEBAUTHN_CORE_H
+
+#include "userland/desktop/website/webauthn-rules.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -50,43 +53,24 @@ void webauthn_base64url_encode(const unsigned char *data, size_t length, char *t
 size_t webauthn_client_data_json(char *out, size_t size, const char *type, const unsigned char *challenge, size_t challenge_length,
     const char *origin, int cross_origin, const char *top_origin);
 
-/*
- * Tells whether a relying party's ID may be used by a page of the host: the
- * host is a domain (not an IP address), and the ID is the host or a
- * registrable domain suffix of it (net/psl.h).  Both are ASCII; the ID
- * must be in lower case.  Returns 1 or 0.
- */
-int webauthn_rp_id_valid(const char *rp_id, const char *host);
-
-/*
- * The registrable domain of a host (the public suffix and the label before it): a pointer into host, or NULL when the
- * host is a public suffix itself.
- */
-const char *webauthn_registrable_domain(const char *host);
-
-/*
- * Tells whether the page of an origin may use an appid (a URL): it is an https URL of a host of the origin host's
- * registrable domain, or the list of origins Google serves at https://www.gstatic.com/securitykey/origins.json for a
- * relying party google.com (the exception Chrome makes).  origin_host is the page's host, rp_id the relying party's ID.
- * Returns 1 or 0.
- */
-int webauthn_appid_allowed(const char *appid, const char *origin_host, const char *rp_id);
-
-/* Tells whether a host is a domain: not empty, not an IP address (an IPv4 address, or an IPv6 one in brackets), only the characters of a host. */
-int webauthn_host_is_domain(const char *host);
-
 /* Tells whether a scheme and a host make a secure context: https, or http for the machine itself (localhost, its subdomains, 127.x.x.x, [::1]), or a file. */
 int webauthn_secure_context(const char *scheme, const char *host);
 
+/* Tells whether a byte is ASCII white space, which parts the words of an allow attribute. */
+int webauthn_ascii_space(char byte);
+
 /*
  * Tells whether the allow attribute of an iframe gives a feature to the
- * document in it: the attribute is a list of directives separated by
- * semicolons, each a feature and an allowlist ("*", 'src', 'self', 'none'
- * or origins; empty means 'src').  src_origin is the origin of the
- * frame's document (taken for the frame's src) and self_origin the
- * embedding document's.  Returns 1 or 0.
+ * document in it: the attribute (allow_length bytes) is a list of directives
+ * separated by semicolons, each a feature and an allowlist ("*", 'src',
+ * 'self', 'none' or origins; empty means 'src').  The first directive that
+ * names the feature decides.  origin is the origin of the frame's document,
+ * src_origin that of the URL the frame's src or srcdoc names and self_origin
+ * the embedding document's; an origin in the list is written as origins are,
+ * and an opaque origin ("null") is none of them.  Returns 1 (given), 0 (named
+ * and not given) or -1 (no directive names the feature).
  */
-int webauthn_allow_permits(const char *allow, const char *feature, const char *src_origin, const char *self_origin);
+int webauthn_allow_permits(const char *allow, size_t allow_length, const char *feature, const char *origin, const char *src_origin, const char *self_origin);
 
 /* The length of the authenticator data of an assertion made from a U2F answer, and of its parts. */
 #define WEBAUTHN_AUTH_DATA_BASE		37U

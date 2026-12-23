@@ -1630,18 +1630,14 @@ node_trace(
 	node = (struct dom_node *)cell;
 	if (node->wrapper != NULL)
 		vm_heap_mark(heap, &node->wrapper->cell);
-	if (node->listeners != NULL)
-		vm_heap_mark(heap, node->listeners);
+	vm_heap_visit(heap, &node->listeners);
 
 	/* Registered mutation observers live and die with the node they watch. */
-	if (node->observers != NULL)
-		vm_heap_mark(heap, node->observers);
+	vm_heap_visit(heap, &node->observers);
 
 	/* Cached live children must preserve identity even without a saved script list. */
-	if (node->children_collection != NULL)
-		vm_heap_mark(heap, &node->children_collection->cell);
-	if (node->child_nodes_collection != NULL)
-		vm_heap_mark(heap, &node->child_nodes_collection->cell);
+	VM_HEAP_VISIT_FIELD(heap, node->children_collection);
+	VM_HEAP_VISIT_FIELD(heap, node->child_nodes_collection);
 
 	/* Marks the document, the parent, the neighbours and the children's ends. */
 	if (node->document != NULL)
@@ -1650,62 +1646,46 @@ node_trace(
 	/* Script-created Documents retain cached binding objects without raw Window owners. */
 	if (node->type == DOM_DOCUMENT) {
 		/* The realm it belongs to: the document alone marks it, as its fields are found by its own trace. */
-		if (node->document->context != NULL)
-			vm_heap_mark(heap, node->document->context);
+		vm_heap_visit(heap, &node->document->context);
 
 		/* The subtrees it keeps for the layouts made before. */
 		for (index = 0; index < node->document->kept_count; index++)
 			vm_heap_mark(heap, &node->document->kept[index].node->cell);
 
 		/* Loaded metadata survives with any node retaining its owning Document. */
-		if (node->document->resource_url != NULL)
-			vm_heap_mark(heap, &node->document->resource_url->cell);
-		if (node->document->resource_mime != NULL)
-			vm_heap_mark(heap, &node->document->resource_mime->cell);
-		if (node->document->referrer != NULL)
-			vm_heap_mark(heap, &node->document->referrer->cell);
-		if (node->document->target != NULL)
-			vm_heap_mark(heap, &node->document->target->cell);
+		VM_HEAP_VISIT_FIELD(heap, node->document->resource_url);
+		VM_HEAP_VISIT_FIELD(heap, node->document->resource_mime);
+		VM_HEAP_VISIT_FIELD(heap, node->document->referrer);
+		VM_HEAP_VISIT_FIELD(heap, node->document->target);
 
 		/* Both fields are cells whose traces preserve prototype and implementation graphs. */
-		if (node->document->binding_prototypes != NULL)
-			vm_heap_mark(heap, &node->document->binding_prototypes->cell);
+		VM_HEAP_VISIT_FIELD(heap, node->document->binding_prototypes);
 		if (node->document->template_owner != NULL)
 			vm_heap_mark(heap, &node->document->template_owner->node.cell);
 
 		/* SameObject caching must survive a collection between getter observations. */
-		if (node->document->implementation != NULL)
-			vm_heap_mark(heap, &node->document->implementation->cell);
+		VM_HEAP_VISIT_FIELD(heap, node->document->implementation);
 
 		/* Document links is another SameObject cache with a traced rooted query. */
-		if (node->document->links_collection != NULL)
-			vm_heap_mark(heap, &node->document->links_collection->cell);
+		VM_HEAP_VISIT_FIELD(heap, node->document->links_collection);
 
 		/* Form collection identity survives while the Document remains reachable. */
-		if (node->document->forms_collection != NULL)
-			vm_heap_mark(heap, &node->document->forms_collection->cell);
+		VM_HEAP_VISIT_FIELD(heap, node->document->forms_collection);
 
 		/* Image collection identity participates in the same collectible Document cache graph. */
-		if (node->document->images_collection != NULL)
-			vm_heap_mark(heap, &node->document->images_collection->cell);
+		VM_HEAP_VISIT_FIELD(heap, node->document->images_collection);
 
 		/* Script collection identity is kept the same way as the image collection's. */
-		if (node->document->scripts_collection != NULL)
-			vm_heap_mark(heap, &node->document->scripts_collection->cell);
+		VM_HEAP_VISIT_FIELD(heap, node->document->scripts_collection);
 
 		/* The all collection's identity is kept the same way. */
-		if (node->document->all_collection != NULL)
-			vm_heap_mark(heap, &node->document->all_collection->cell);
+		VM_HEAP_VISIT_FIELD(heap, node->document->all_collection);
 
 		/* A Document alone preserves its current live stylesheet query identity. */
-		if (node->document->style_sheets != NULL)
-			vm_heap_mark(heap, &node->document->style_sheets->cell);
-		if (node->document->adopted != NULL)
-			vm_heap_mark(heap, &node->document->adopted->cell);
-		if (node->document->font_set != NULL)
-			vm_heap_mark(heap, &node->document->font_set->cell);
-		if (node->document->font_ready != NULL)
-			vm_heap_mark(heap, node->document->font_ready);
+		VM_HEAP_VISIT_FIELD(heap, node->document->style_sheets);
+		VM_HEAP_VISIT_FIELD(heap, node->document->adopted);
+		VM_HEAP_VISIT_FIELD(heap, node->document->font_set);
+		vm_heap_visit(heap, &node->document->font_ready);
 	}
 
 	/* Connected relatives retain the live tree around a saved node. */
@@ -1882,6 +1862,7 @@ element_finalize(
 	free(element->attributes);
 	free(element->child_initiator);
 	free(element->child_referrer);
+	free(element->child_rules);
 	free(element->frame_blank);
 	if (element->frame_session_free != NULL)
 		element->frame_session_free(element->frame_session);
@@ -2186,9 +2167,9 @@ doctype_trace(
 
 	/* Marks the strings. */
 	doctype = (struct dom_doctype *)cell;
-	vm_heap_mark(heap, &doctype->name->cell);
-	vm_heap_mark(heap, &doctype->public_id->cell);
-	vm_heap_mark(heap, &doctype->system_id->cell);
+	VM_HEAP_VISIT_FIELD(heap, doctype->name);
+	VM_HEAP_VISIT_FIELD(heap, doctype->public_id);
+	VM_HEAP_VISIT_FIELD(heap, doctype->system_id);
 }
 
 /* Allocates a node of a kind in its document's heap. */

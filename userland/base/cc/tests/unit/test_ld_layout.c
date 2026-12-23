@@ -2234,7 +2234,7 @@ test_options_words(void)
 	CHECK_U64(index, 2);
 	CHECK_STR(options.soname, "libo.so");
 
-	/* The run-time search path: the first sets it, the second is joined to it with a colon in a new string the test frees (a third would leave the second behind). */
+	/* The run-time search path: the first sets it, the second is joined to it with a colon in a new string that lk_options_free frees. */
 	words[0] = "-rpath";
 	words[1] = "a";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
@@ -2245,21 +2245,17 @@ test_options_words(void)
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
 	CHECK_U64(index, 2);
 	CHECK_STR(options.runpath, "a:b");
-	free((void *)options.runpath);
-	options.runpath = NULL;
 
 	/* The other two spellings of the same option, joined in the same way. */
 	words[0] = "-rpath=c";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	CHECK_U64(index, 1);
-	CHECK_STR(options.runpath, "c");
+	CHECK_STR(options.runpath, "a:b:c");
 	words[0] = "-R";
 	words[1] = "d";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
 	CHECK_U64(index, 2);
-	CHECK_STR(options.runpath, "c:d");
-	free((void *)options.runpath);
-	options.runpath = NULL;
+	CHECK_STR(options.runpath, "a:b:c:d");
 
 	/* The switches, each of one word. */
 	words[0] = "--no-relax";
@@ -2306,7 +2302,7 @@ test_options_words(void)
 	words[1] = "/some/dir";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 2, &index), 0);
 	CHECK_U64(index, 2);
-	CHECK(options.runpath == NULL);
+	CHECK_STR(options.runpath, "a:b:c:d");
 	words[0] = "-rpath-link=/some/dir";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
 	CHECK_U64(index, 1);
@@ -2444,6 +2440,8 @@ test_options_words(void)
 	CHECK(contains(text, "unknown linker option `-hello'"));
 	CHECK(contains(text, "option `--dynamic-linker' needs a value"));
 	CHECK(contains(text, "option `-rpath-link' needs a value"));
+	lk_options_free(&options);
+	CHECK(options.runpath == NULL);
 	zc_vec_free(&inputs);
 	fclose(log);
 }
@@ -2523,7 +2521,7 @@ test_ld_program_usage(void)
 
 	/* No arguments, or no input, is a usage error, and the program says how it is used. */
 	CHECK_I64(run_ld_text("", text, sizeof(text)), 2);
-	CHECK(contains(text, "usage: ld [-o file] [-static | -Bstatic | -pie | -shared] [-e entry] [-L dir]... [-soname name | -h name]\n"));
+	CHECK(contains(text, "usage: ld [-o file] [-static | -pie | -shared] [-e entry] [-L dir]... [-soname name | -h name]\n"));
 	CHECK(contains(text, "          [-R dir | -rpath dir]... [-s] [-E] [--dynamic-linker path] [-m emulation] [--target=cpu]\n"));
 	CHECK(contains(text, "          [-z keyword]... [--start-group] [--end-group] file... [-l name | -lname | -l:file]...\n"));
 	CHECK_I64(run_ld(""), 2);
@@ -4348,7 +4346,7 @@ test_ld_program_arguments(void)
 	free_program_inputs(&inputs);
 	zc_vec_free(&directories);
 
-	/* The kind of output follows the last of -static, -shared, -pie and -Bdynamic. */
+	/* The kind of output follows the last of -static, -shared and -pie; -Bdynamic is about the libraries and leaves a marker. */
 	zc_vec_init(&directories, sizeof(const char *));
 	words[1] = "-static";
 	words[2] = "-Bdynamic";
@@ -4356,8 +4354,8 @@ test_ld_program_arguments(void)
 	zc_vec_init(&inputs, sizeof(struct lk_input));
 	lk_options_init(&options, &zc_target_x86_64);
 	CHECK_I64(parse_arguments(4, words, &options, &inputs, &directories, &diag), 0);
-	CHECK_U64(options.kind, LK_OUTPUT_PIE);
-	CHECK_U64(inputs.count, 1);
+	CHECK_U64(options.kind, LK_OUTPUT_EXEC);
+	CHECK_U64(inputs.count, 2);
 	zc_vec_free(&inputs);
 	words[1] = "-shared";
 	words[2] = "-pie";

@@ -63,7 +63,7 @@ lk_options_init(
 }
 
 /*
- * Frees what lk_options_parse_word allocated for the options (the list of --export-dynamic-symbol-list files).
+ * Frees what lk_options_parse_word allocated for the options (the list of --export-dynamic-symbol-list files and the joined -rpath directories).
  */
 void
 lk_options_free(
@@ -71,6 +71,13 @@ lk_options_free(
 {
 	/* The file names themselves belong to the command line. */
 	zc_vec_free(&options->export_dynamic_lists);
+
+	/* The joined directories are the options' own, so the pointer to them ends too. */
+	if (options->joined_runpath != NULL) {
+		free(options->joined_runpath);
+		options->joined_runpath = NULL;
+		options->runpath = NULL;
+	}
 }
 
 /*
@@ -146,7 +153,10 @@ lk_options_parse_word(
 		if (options->runpath == NULL) {
 			options->runpath = value;
 		} else {
+			/* The new string is made of the old one, which goes when it was made here too. */
 			joined = join_runpath(options->runpath, value);
+			free(options->joined_runpath);
+			options->joined_runpath = joined;
 			options->runpath = joined;
 		}
 		*index = position;
@@ -187,7 +197,7 @@ lk_options_parse_word(
 		return 0;
 	}
 
-	/* Whether the shared objects that follow are recorded only when they are used, and the keeping of that choice and of the one for archives. */
+	/* Whether the shared objects that follow are allowed and recorded only when they are used, and the keeping of these choices and of the one for archives. */
 	matched = parse_state_word(inputs, word);
 	if (matched > 0) {
 		*index = position + 1;
@@ -619,7 +629,7 @@ is_option_name(
 	return 0;
 }
 
-/* Reads --as-needed, --no-as-needed, --push-state and --pop-state, each of which leaves a marker at its place among the inputs: 1, or 0 when the word is another option. */
+/* Reads --as-needed, --no-as-needed, -Bstatic, -Bdynamic, --push-state and --pop-state, each of which leaves a marker at its place among the inputs: 1, or 0 when the word is another option. */
 static int
 parse_state_word(
 	struct zc_vec *inputs,
@@ -628,21 +638,40 @@ parse_state_word(
 	struct lk_input *marker;
 	int as_needed_start;
 	int as_needed_end;
+	int archives_only_start;
+	int archives_only_end;
 	int state_push;
 	int state_pop;
 
-	/* Which of the four words it is. */
+	/* The words that stand alone. */
 	as_needed_start = is_option_name(word, "as-needed");
 	as_needed_end = is_option_name(word, "no-as-needed");
 	state_push = is_option_name(word, "push-state");
 	state_pop = is_option_name(word, "pop-state");
-	if (as_needed_start == 0 && as_needed_end == 0 && state_push == 0 && state_pop == 0)
+
+	/* The choice between static and shared libraries has three names on each side. */
+	archives_only_start = is_option_name(word, "Bstatic");
+	if (archives_only_start == 0)
+		archives_only_start = is_option_name(word, "dn");
+	if (archives_only_start == 0)
+		archives_only_start = is_option_name(word, "non_shared");
+	archives_only_end = is_option_name(word, "Bdynamic");
+	if (archives_only_end == 0)
+		archives_only_end = is_option_name(word, "dy");
+	if (archives_only_end == 0)
+		archives_only_end = is_option_name(word, "call_shared");
+
+	/* None of them. */
+	if (as_needed_start == 0 && as_needed_end == 0 && archives_only_start == 0 && archives_only_end == 0 &&
+	    state_push == 0 && state_pop == 0)
 		return 0;
 
 	/* The marker, an input without a file. */
 	marker = zc_vec_push(inputs);
 	marker->as_needed_start = as_needed_start;
 	marker->as_needed_end = as_needed_end;
+	marker->archives_only_start = archives_only_start;
+	marker->archives_only_end = archives_only_end;
 	marker->state_push = state_push;
 	marker->state_pop = state_pop;
 
@@ -728,7 +757,7 @@ join_runpath(
 	memcpy(joined + old_length + 1U, new_path, new_length);
 	joined[old_length + 1U + new_length] = '\0';
 
-	/* Succeeded: the new string, which the caller keeps for the process. */
+	/* Succeeded: the new string, which the options keep. */
 	return joined;
 }
 

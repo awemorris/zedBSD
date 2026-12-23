@@ -38,7 +38,11 @@ enum wb_memory {
  * The counters of the process (every reported item that is not memory); the table in stats.c gives each its name.
  * The layout's stages (layout.build.us to layout.post.us, summed over the builds) are the boxes built, the first
  * pass, the root's absolute places, the second pass (the boxes out of the flow) and the rest (scroll, scale, sticky);
- * layout.arena.bytes sums the bytes the arenas of the builds hold.  The layout.flex.* and layout.grid.* counters
+ * layout.arena.bytes sums the bytes the arenas of the builds hold.  The paint.region.* counters count the runs of
+ * a list painted again alone, their items, their time, and the times they were refused and the page painted whole;
+ * the paint.reframe.* counters the scenes made again (paint_scene_reframe), the time of the room and the copy of their
+ * items, of their runs and of letting their items go, the bytes of the items written into them, and those whose items
+ * were all written (not only what changed since the scene whose room they took).  The layout.flex.* and layout.grid.* counters
  * (BROWSER_LAYOUT_PAR_PROFILE=1 only) add up the containers that no other flex or grid container encloses: their
  * number, their time, and the time of each of their phases.  The layout.style.ahead.* counters add up what the
  * passes computed ahead of the walks that keep the styles: the time of the walk that computes them, and the numbers of
@@ -183,6 +187,7 @@ enum wb_stat {
 	WB_STAT_LAYOUT_FORK_TASKS_COUNT,
 	WB_STAT_LAYOUT_FORK_HEIGHT_MAX,
 	WB_STAT_LAYOUT_GATED_COUNT,
+	WB_STAT_LAYOUT_CONTAINER_PASS_COUNT,
 	WB_STAT_JS_IC_GLOBAL_HIT_COUNT,
 	WB_STAT_JS_IC_GLOBAL_MISS_COUNT,
 	WB_STAT_JS_IC_GLOBAL_GIVEUP_COUNT,
@@ -291,6 +296,16 @@ enum wb_stat {
 	WB_STAT_GPU_DAMAGE_FULL_SCROLL_COUNT,
 	WB_STAT_GPU_DAMAGE_FULL_SKIPPED_COUNT,
 	WB_STAT_GPU_DAMAGE_FULL_MEMORY_COUNT,
+	WB_STAT_PAINT_REGION_COUNT,
+	WB_STAT_PAINT_REGION_ITEMS,
+	WB_STAT_PAINT_REGION_US,
+	WB_STAT_PAINT_REGION_REFUSED_COUNT,
+	WB_STAT_PAINT_REFRAME_COUNT,
+	WB_STAT_PAINT_REFRAME_COPY_US,
+	WB_STAT_PAINT_REFRAME_SPANS_US,
+	WB_STAT_PAINT_REFRAME_FREE_US,
+	WB_STAT_PAINT_REFRAME_BYTES,
+	WB_STAT_PAINT_REFRAME_WHOLE_COUNT,
 	WB_STAT_COUNT
 };
 

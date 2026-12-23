@@ -973,6 +973,7 @@ kwl_volume_media_key(
 	unsigned muted;
 	unsigned final;
 	int sound;
+	int secret;
 
 	/* Only the three volume keys. */
 	if (key != VOLUME_KEY_MUTE && key != VOLUME_KEY_DOWN && key != VOLUME_KEY_UP)
@@ -981,8 +982,9 @@ kwl_volume_media_key(
 	/* The login screen's volume is not the user's to set, and without sound there is none: the key goes no further. */
 	sound = volume_sound();
 	if (server->greeter || !sound) {
-		/* The press is logged, the repeats and the release are not. */
-		if (state == 1U)
+		/* The press is logged, the repeats and the release are not; nothing while a secret is typed (input-secret.c). */
+		secret = kwl_input_secret(server);
+		if (state == 1U && !secret)
 			printf("KWL VOLUME key=%u ignored greeter=%d sound=%d\n", key, server->greeter, sound);
 		return 1;
 	}
@@ -1082,6 +1084,25 @@ kwl_volume_axis(
 	volume_set(server, (unsigned)value, volume_view.muted, "wheel", 1U);
 
 	/* Succeeded: the wheel was the volume's. */
+	return 1;
+}
+
+/*
+ * Gives the place on the desktop the volume's popup and its shadow cover.
+ * Returns 0 when it is closed.
+ */
+int
+kwl_volume_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	(void)server;
+	memset(box, 0, sizeof(*box));
+	if (!volume_view.open)
+		return 0;
+	kwl_overlay_box_add_shadowed(box, volume_view.popup_x, volume_view.popup_y, VOLUME_POPUP_WIDTH, (uint32_t)volume_view.popup_height, 6, 40);
+
+	/* Succeeded: the popup's place. */
 	return 1;
 }
 
@@ -1260,6 +1281,7 @@ volume_set(
 	unsigned final)
 {
 	uint64_t now;
+	int secret;
 
 	/* Nothing to do when nothing changes, except at a drag's end. */
 	if (value == volume_view.value && muted == volume_view.muted && !final)
@@ -1270,7 +1292,9 @@ volume_set(
 	volume_view.muted = muted;
 	volume_view.send_waiting = 1U;
 	server->dirty = 1;
-	printf("KWL VOLUME set value=%u muted=%u via=%s final=%u at_ms=%llu\n", value, muted, via, final, (unsigned long long)kwl_milliseconds());
+	secret = kwl_input_secret(server);
+	if (!secret)
+		printf("KWL VOLUME set value=%u muted=%u via=%s final=%u at_ms=%llu\n", value, muted, via, final, (unsigned long long)kwl_milliseconds());
 
 	/* Sent now when final, or when a drag's wait is over (audiod holds it; nothing is written); else on the timer. */
 	now = kwl_milliseconds();
@@ -1288,7 +1312,8 @@ volume_set(
 
 	/* The sound, once for the final volume, at that volume. */
 	(void)kl_backend_audio_feedback(volume_view.audio);
-	printf("KWL VOLUME feedback at_ms=%llu via=%s\n", (unsigned long long)now, via);
+	if (!secret)
+		printf("KWL VOLUME feedback at_ms=%llu via=%s\n", (unsigned long long)now, via);
 }
 
 /* Sends the volume shown to audiod. */

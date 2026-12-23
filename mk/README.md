@@ -223,7 +223,16 @@ tree, so the rule that waits for that tree to be extracted is here as well.
   rules between stamps.
 - `firmware-licenses` runs, one after another, the license confirmation of each selected firmware package
   (`yes | make firmware-licenses`).
-- When the configuration stamp (`$(BUILD)/.package-config`) changes, the make of every package is run again.
+- When the configuration stamp (`$(BUILD)/.package-config`: the configuration file, the command line's variables and the
+  flags the platform gives the packages) or `userland.mk` itself changes, the make of every package is
+  run again. The make of one package is run again when a file of its directory changes, is added or is taken away (the
+  list of the files is kept in `$(BUILD)/packages/<name>/sources`), and when a file its last make read changes or is taken
+  away, wherever it is: the package's make writes the sources, data, headers and makefiles it read to
+  `$(BUILD)/packages/<name>/inputs`. A Makefile whose own rule reads a file outside its directory adds it to
+  `STANDALONE_INPUTS`.
+- Records: a package's make writes `$(BUILD)/packages/<name>/root-files`, the list of the files it puts in the root with
+  their modes, and `userland.mk` writes `needs` beside it, the names of the packages made before it. The root tree is
+  assembled from these records.
 
 How to write the package side is described in `userland/base/package.mk` (`PROG`, `SRCS` and so on).
 
@@ -232,8 +241,9 @@ How to write the package side is described in `userland/base/package.mk` (`PROG`
 - A list of directories, and lists of account, configuration and service files with their modes (`ROOTFS_*`).
 - The macro `ROOTFS_TREE_RULE` that generates the rule (arguments: the architecture id, the list of inputs, and the list
   of `--file`/`--mode` items). The tree is built in this order. (1) Empty directories, `lib/arch.id` and
-  `etc/zedbsd-root`. (2) What the packages installed under `$(BUILD)` (`bin`, `sbin`, `usr/*`, `dynamic`,
-  `lib/firmware`, `share`, `etc`). (3) The `--file`, `--subtree` and `--mode` lists (in the order: the configuration
+  `etc/zedbsd-root`. (2) The files that the records of the selected packages, and of the packages they need, list
+  (`mk/tools/rootfs-packages.py`). Nothing else under `$(BUILD)` is copied, so files left there by an earlier build do
+  not reach the root. (3) The `--file`, `--subtree` and `--mode` lists (in the order: the configuration
   stamp, the platform's list, the packages' lists and records, then `ROOTFS_EXTRA_FILES`; `--file` and `--subtree` are
   processed first and `--mode` after them). (4) Symbolic links (`ROOTFS_PACKAGE_LINKS` and the packages' records).
   (5) Development headers and libraries (copied from the sysroot when `CONFIG_ROOTFS_DEVELOPMENT` is `y`, removed when it
@@ -243,10 +253,13 @@ How to write the package side is described in `userland/base/package.mk` (`PROG`
 **`tracking.mk`** adds tracking for rebuilds. It is read at the end of the platform `Makefile` (because it refers to the
 object lists and flags that the platform's files define).
 
+- The sysroot follows the list of the public headers: a header taken away from `include/` is taken away from the sysroot
+  (`mk/tools/sysroot-headers.py`, which removes nothing outside the build's own `sysroot/usr/include`).
 - Kernel objects follow a flag stamp (`$(BUILD)/.kernel-flags`) and the header dependencies the compiler writes
   (`-MMD -MP`).
 - Libc objects work the same way (`$(BUILD)/.libc-flags`).
-- Package stamps have the completion of the sysroot (`SYSROOT_COMPLETE_STAMP`) as an order-only prerequisite.
+- Package stamps depend on the completion of the sysroot (`SYSROOT_COMPLETE_STAMP`): a new C library, start file or
+  compiler runtime runs the make of every package, which links its programs and shared libraries again.
 
 ## 4. `mk/platform-*/`
 
@@ -425,6 +438,8 @@ parentheses.
 | `make-pc98-hdd-image.py` | PC-98 disks (pc9821, pc9801ns) |
 | `make-rpi4-hdd-image.py`, `make-rpi4-ufs-root-hdd-image.py` | The MBR/FAT32 SD image for Raspberry Pi 4 and 5, and adding the UFS root and swap to it |
 | `make-mac68k-image.py`, `make-macppc32-image.py` | Apple partition map disks (mac68k, macppc32, macppc64) |
+| `rootfs-packages.py` | Copies the files that the records of the packages list into the root tree |
+| `sysroot-headers.py` | Takes the headers the tree no longer has out of the sysroot |
 | `make-rootfs.py`, `zedimage-host.c`, `zedimage.py`, `ufs_format.py` | Build a UFS image from the root tree. `zedimage-host.c` is the C program that writes the image, `zedimage.py` is a helper that calls it, and `ufs_format.py` is a Python UFS writer |
 | `make-swapfile.py`, `make-data-image.py`, `overlay_journal_format.py` | The swap file, the data image that an overlay writes to, and the initial form of its journal |
 | `hfs.py`, `apm.py`, `apm-driver-dump.py` | An HFS volume, the Apple partition map, and a development helper that extracts the driver from an Apple disk |
@@ -517,7 +532,9 @@ The rules are as follows.
 - A userland package: put a `Makefile` that reads `package.mk` in `userland/<group>/<name>/`, and add the name to
   `CONFIG_USERLAND_PROGRAMS` in the platform's `defaults.mk` (or in the user's configuration). One package may build
   several programs and libraries. If a library from another package is needed first, add a rule between stamps to
-  `mk/userland.mk`.
+  `mk/userland.mk`. **A file of the root that the Makefile makes with a rule of its own (not with a declaration of
+  `package.mk`) must be added to `STANDALONE_ROOT_FILES`**, as `PATH:MODE:SOURCE` with the source relative to `$(BUILD)`.
+  Nothing notices a missing one: the build succeeds, and the root does not have the file.
 - A new group of objects that needs rebuild tracking should also be added to `mk/tracking.mk`.
 
 ### 6.3 A new platform

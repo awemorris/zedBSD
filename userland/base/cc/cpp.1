@@ -41,6 +41,15 @@ which is an operand; the word
 ends the options, and the words after it are operands.
 More than two operands are an error.
 .PP
+An argument
+.BI @ file
+is replaced by the arguments that are written in the file, before anything else
+is done with the command line, in the way that
+.BR cc (1)
+describes under
+.BR "Arguments from a file" .
+One whose file cannot be opened is taken as it is written.
+.PP
 The command preprocesses by the rules of C90 (ISO/IEC 9899:1990) unless
 .B \-std=
 selects a later edition (C99, C11, C17 or C23; see
@@ -512,12 +521,66 @@ and make those diagnostics errors, apart from the ones about the number of
 and about the newline at the end of a file, which stay warnings.
 It also makes the warning about the incompatible redefinition of a macro an error.
 .TP
+.B \-Wpedantic
+The same as
+.BR \-pedantic .
+.TP
+.B \-Wno-pedantic
+Take back an earlier
+.B \-pedantic
+or
+.BR \-pedantic-errors ,
+and with it everything that the option changed.
+The last of the options wins.
+.TP
 .B \-w
 Do not write warnings.
 Errors are still written.
 .TP
 .B \-Werror
 Make every warning an error, so that the exit status is 1.
+.TP
+.B \-Wno-error
+Take back an earlier
+.BR \-Werror :
+the warnings stay warnings.
+The last of the two options wins.
+The errors of
+.B \-pedantic-errors
+and of
+.B \-Werror=newline-eof
+are not changed.
+.TP
+.B \-Wnewline-eof
+Warn about a file (not a system header) whose last line does not end in a
+newline, without
+.B \-pedantic
+too.
+.TP
+.B \-Wno-newline-eof
+Do not warn about it, with
+.B \-pedantic
+or
+.B \-pedantic-errors
+either.
+The last of the two options wins.
+.TP
+.B \-Werror=newline-eof
+Report such a file as an error.
+A later
+.B \-Wnewline-eof
+does not change that, and a later
+.B \-Wno-newline-eof
+does.
+.TP
+.B \-Wno-error=newline-eof
+Make an earlier
+.B \-Werror=newline-eof
+the same as
+.BR \-Wnewline-eof .
+It has no other effect: under
+.B \-Werror
+the warning is still an error.
 .TP
 .BI \-target " name"
 .TQ
@@ -541,8 +604,13 @@ and
 .B aarch64
 of
 .BR arm64 .
-The name is the name of the CPU alone: a longer name such as a triple is an
-unknown target, which is a usage error.
+Only the part of the name before its first hyphen is read, as
+.BR cc (1)
+does, so a triple such as
+.B x86_64-unknown-zedbsd
+names the CPU
+.BR x86_64 .
+An unknown CPU is a usage error.
 Without the option the target is the CPU the
 .B cpp
 was built for.
@@ -1482,9 +1550,11 @@ an option without its argument, a value of
 .B \-std=
 or
 .B \-target
-that is not accepted, more than two operands, or the output named by both
+that is not accepted, more than two operands, the output named by both
 .B \-o
-and an operand.
+and an operand, or a file of an
+.BI @ file
+argument that opens but cannot be used.
 The usage is printed, and nothing is read.
 .SH EXAMPLES
 Preprocess a file with a macro and a header directory, and write the text to

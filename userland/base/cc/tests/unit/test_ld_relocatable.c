@@ -24,6 +24,8 @@
  * output into a program and runs it on an x86_64 Linux host: the program
  * exits with the value its data holds, which is right only when the
  * relocations of the joined sections were rewritten to the new places.
+ * What -s leaves out of a relocatable output is what GNU ld leaves out: the
+ * debugging sections and the local symbols that no relocation names.
  */
 
 #include <stdio.h>
@@ -94,6 +96,37 @@ static char archive_path[256];
 	"\t.globl api_x\napi_x:\tret\n" \
 	"\t.globl api_y\napi_y:\tret\n" \
 	"\t.globl internal_z\ninternal_z:\tret\n"
+
+/* Two objects with one of each kind of thing that -s keeps in a relocatable output or leaves out of it; this is the first one, whose first word of the data gets a relocation against kept_local. */
+#define STRIP_SOURCE \
+	"\t.file \"strip.c\"\n" \
+	"\t.text\n\t.globl fn\nfn:\tnop\nunused_local:\tnop\nkept_local:\tnop\n" \
+	"\t.weak weakdef\nweakdef:\tnop\n" \
+	"\t.data\n\t.p2align 3\n\t.quad 0\n\t.quad outside\n\t.weak maybe\n\t.quad maybe\n" \
+	"\t.comm shared,8,8\n" \
+	"\t.section .debug_info,\"\",@progbits\n\t.quad fn\n\t.quad outside\n\t.quad 0\ndebug_local:\t.long 1\n" \
+	"\t.section .debug_macro,\"G\",@progbits,macros,comdat\n\t.weak macros\nmacros:\t.long 5\n" \
+	"\t.section .text.inl,\"axG\",@progbits,inl,comdat\n\t.weak inl\ninl:\tnop\n" \
+	"\t.section .debug_types,\"G\",@progbits,inl,comdat\n\t.long 6\n"
+
+/* The second one. */
+#define STRIP_SECOND \
+	"\t.text\n\t.globl other\nother:\tnop\nother_local:\tnop\n" \
+	"\t.section .debug_info,\"\",@progbits\n\t.long 2\n" \
+	"\t.section .zdebug_line,\"\",@progbits\n\t.long 1\n" \
+	"\t.section .line,\"\",@progbits\n\t.long 1\n" \
+	"\t.section .stab,\"\",@progbits\n\t.long 1\n" \
+	"\t.section .stabstr,\"\",@progbits\n\t.long 1\n" \
+	"\t.section .debug_table,\"a\",@progbits\n\t.long 1\n" \
+	"\t.section .note.place,\"\",@progbits\n\t.long 1\n"
+
+/* A pair of RISC-V instructions, of which the second one's relocation names the label of the first. */
+#define STRIP_PAIR_RISCV \
+	"\t.text\n\t.globl pair\npair:\n" \
+	".Lupper:\tauipc a0, %pcrel_hi(target)\n\taddi a0, a0, %pcrel_lo(.Lupper)\n\tret\n" \
+	".Lother:\tret\n"
+
+static void check_symbol(const struct zc_obj *obj, const char *name, int expected);
 
 /* Starts a diagnostic sink in a temporary file. */
 static FILE *
@@ -325,10 +358,11 @@ round_up(
 	return ((size + align - 1U) / align) * align;
 }
 
-/* Links a list of objects of a target as a relocatable output into output_path: returns lk_link's status and the diagnostics. */
+/* Links a list of objects of a target as a relocatable output, with or without -s, into output_path: returns lk_link's status and the diagnostics. */
 static int
-link_relocatable_for(
+link_with_strip(
 	const struct zc_target *target,
+	int strip,
 	struct zc_obj **objects,
 	size_t count,
 	char *message,
@@ -346,6 +380,7 @@ link_relocatable_for(
 	lk_options_init(&options, target);
 	options.kind = LK_OUTPUT_RELOCATABLE;
 	options.output = output_path;
+	options.strip = strip;
 	for (index = 0; index < count; index++)
 		set_object(&inputs[index], objects[index], "in.o");
 	log = open_log(&diag);
@@ -357,6 +392,19 @@ link_relocatable_for(
 
 	/* The status. */
 	return status;
+}
+
+/* Links a list of objects of a target as a relocatable output into output_path: returns lk_link's status and the diagnostics. */
+static int
+link_relocatable_for(
+	const struct zc_target *target,
+	struct zc_obj **objects,
+	size_t count,
+	char *message,
+	size_t message_size)
+{
+	/* Everything of the inputs is kept. */
+	return link_with_strip(target, 0, objects, count, message, message_size);
 }
 
 /* Links a list of x86_64 objects as a relocatable output into output_path: returns lk_link's status and the diagnostics. */
@@ -524,6 +572,44 @@ test_duplicate(void)
 	release_object(objects[1]);
 }
 
+/* A local symbol of each object after the first keeps its distance from the place its section got. */
+static void
+test_local_values(void)
+{
+	static const char *const names[] = { "one", "two", "three" };
+	static const uint64_t values[] = { 1, 16 + 2, 32 + 3 };
+	struct zc_obj *objects[3];
+	struct zc_obj joined;
+	const struct zc_obj_symbol *symbol;
+	char message[TEXT_MAX];
+	size_t index;
+	uint32_t found;
+	int status;
+
+	/* Each object has five bytes at an alignment of 16, so the sections begin at 0, 16 and 32; the names are 1, 2 and 3 bytes into them. */
+	objects[0] = assemble("\t.data\n\t.p2align 4\n\t.byte 0\none:\t.byte 1,1,1,1\n");
+	objects[1] = assemble("\t.data\n\t.p2align 4\n\t.byte 0,0\ntwo:\t.byte 2,2,2\n");
+	objects[2] = assemble("\t.data\n\t.p2align 4\n\t.byte 0,0,0\nthree:\t.byte 3,3\n");
+	status = link_relocatable(objects, 3, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object(output_path, &joined), 0);
+	for (index = 0; index < 3; index++) {
+		found = zc_obj_find_symbol(&joined, names[index]);
+		CHECK(found != ZC_OBJ_NONE);
+		if (found == ZC_OBJ_NONE)
+			continue;
+		symbol = zc_obj_symbol_at(&joined, found);
+		CHECK_U64(symbol->binding, ZC_STB_LOCAL);
+		CHECK_U64(symbol->value, values[index]);
+	}
+
+	/* Frees the objects and the file. */
+	zc_obj_free(&joined);
+	remove(output_path);
+	for (index = 0; index < 3; index++)
+		release_object(objects[index]);
+}
+
 /* Two COMDAT groups of the same signature become one group with one section. */
 static void
 test_comdat(void)
@@ -562,6 +648,407 @@ test_comdat(void)
 	CHECK(zc_obj_find_symbol(&joined, "inl") != ZC_OBJ_NONE);
 	zc_obj_free(&joined);
 	remove(output_path);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
+/* A name that only the dropped copy of a group defines is undefined in the output, with the binding of the definition. */
+static void
+test_comdat_missing_name(void)
+{
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	const struct zc_obj_symbol *symbol;
+	char message[TEXT_MAX];
+	uint32_t strong;
+	uint32_t weak;
+	int status;
+
+	/* The first copy, which is kept, has neither name. */
+	objects[0] = assemble(COMDAT_FIRST);
+	objects[1] = assemble("\t.text\n\t.globl second\nsecond:\tcall strong\n\tcall weak\n\tret\n"
+			      "\t.section .text.inl,\"axG\",@progbits,inl,comdat\n\t.weak inl\ninl:\tret\n"
+			      "\t.globl strong\n\t.hidden strong\nstrong:\tret\n\t.weak weak\nweak:\tret\n");
+	status = link_relocatable(objects, 2, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object(output_path, &joined), 0);
+	strong = zc_obj_find_symbol(&joined, "strong");
+	weak = zc_obj_find_symbol(&joined, "weak");
+	CHECK(strong != ZC_OBJ_NONE);
+	CHECK(weak != ZC_OBJ_NONE);
+	if (strong != ZC_OBJ_NONE && weak != ZC_OBJ_NONE) {
+		symbol = zc_obj_symbol_at(&joined, strong);
+		CHECK_U64(symbol->section, ZC_OBJ_UNDEF);
+		CHECK_U64(symbol->binding, ZC_STB_GLOBAL);
+		CHECK_U64(symbol->visibility, ZC_STV_HIDDEN);
+		symbol = zc_obj_symbol_at(&joined, weak);
+		CHECK_U64(symbol->section, ZC_OBJ_UNDEF);
+		CHECK_U64(symbol->binding, ZC_STB_WEAK);
+	}
+
+	/* Frees the objects and the file. */
+	zc_obj_free(&joined);
+	remove(output_path);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
+/* Checks that the symbol name, which is nothing but the signature of a group, is a local symbol of the section of that group. */
+static void
+check_signature_local(
+	const struct zc_obj *object,
+	const char *name)
+{
+	const struct zc_obj_section *section;
+	const struct zc_obj_symbol *symbol;
+	uint32_t signature;
+
+	/* The symbol. */
+	signature = zc_obj_find_symbol(object, name);
+	CHECK(signature != ZC_OBJ_NONE);
+	if (signature == ZC_OBJ_NONE)
+		return;
+	symbol = zc_obj_symbol_at(object, signature);
+	CHECK_U64(symbol->binding, ZC_STB_LOCAL);
+
+	/* Its section, which is the group it signs. */
+	CHECK(symbol->section != ZC_OBJ_UNDEF && symbol->section < object->sections.count);
+	if (symbol->section == ZC_OBJ_UNDEF || symbol->section >= object->sections.count)
+		return;
+	section = zc_obj_section_at(object, symbol->section);
+	CHECK_U64(section->type, ZC_SHT_GROUP);
+	CHECK_U64(section->info, signature);
+}
+
+/* Checks that an object has exactly count groups, that each is signed by a local symbol of its own section, and that a group signed name holds the one section member, whose first byte is value. */
+static void
+check_local_groups(
+	const struct zc_obj *obj,
+	unsigned count,
+	const char *name,
+	const char *member,
+	unsigned value)
+{
+	const struct zc_obj_section *section;
+	const struct zc_obj_section *held;
+	const struct zc_obj_symbol *symbol;
+	uint32_t index;
+	uint32_t member_index;
+	unsigned groups;
+	unsigned named;
+	unsigned members;
+
+	/* Each group of the object. */
+	groups = 0;
+	named = 0;
+	members = 0;
+	for (index = 1; index < obj->sections.count; index++) {
+		section = zc_obj_section_at(obj, index);
+		if (section->type != ZC_SHT_GROUP)
+			continue;
+		groups++;
+		symbol = zc_obj_symbol_at(obj, section->info);
+		CHECK_U64(symbol->binding, ZC_STB_LOCAL);
+		CHECK_U64(symbol->section, index);
+		CHECK_U64(symbol->value, 0);
+		if (strcmp(symbol->name, name) != 0)
+			continue;
+
+		/* The members of the one that is looked for. */
+		named++;
+		for (member_index = 1; member_index < obj->sections.count; member_index++) {
+			held = zc_obj_section_at(obj, member_index);
+			if (held->group != index || held->type == ZC_SHT_RELA)
+				continue;
+			members++;
+			CHECK_STR(held->name, member);
+			CHECK_U64(held->data.length, 1);
+			if (held->data.length != 0)
+				CHECK_U64(held->data.data[0], value);
+		}
+	}
+	CHECK_U64(groups, count);
+	CHECK_U64(named, 1);
+	CHECK_U64(members, 1);
+}
+
+/* A group that is signed by a local symbol of the group section, as compilers sign the groups of debugging information, is kept once and keeps its signature. */
+static void
+test_local_signature(void)
+{
+	static const struct zc_target *const targets[] = { &zc_target_x86_64, &zc_target_arm64, &zc_target_riscv64 };
+	const struct zc_target *target;
+	struct zc_obj *objects[3];
+	struct zc_obj joined;
+	char message[TEXT_MAX];
+	size_t index;
+	int status;
+
+	/* The two objects have a group of each kind: one that both have, whose contents tell the copies apart, and one of their own. */
+	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
+		target = targets[index];
+		objects[0] = assemble_for(target,
+					  "\t.section .debug_both,\"G\",@progbits,wm.both,comdat\n\t.byte 1\n"
+					  "\t.section .debug_first,\"G\",@progbits,wm.first,comdat\n\t.byte 2\n"
+					  "\t.section .note.both,\"G\",@progbits,note.both,comdat\n\t.byte 3\n");
+		check_signature_local(objects[0], "wm.both");
+		check_signature_local(objects[0], "wm.first");
+		check_signature_local(objects[0], "note.both");
+		objects[1] = assemble_for(target,
+					  "\t.section .debug_second,\"G\",@progbits,wm.second,comdat\n\t.byte 4\n"
+					  "\t.section .debug_both,\"G\",@progbits,wm.both,comdat\n\t.byte 5\n"
+					  "\t.section .note.both,\"G\",@progbits,note.both,comdat\n\t.byte 6\n");
+		check_signature_local(objects[1], "wm.second");
+		check_signature_local(objects[1], "wm.both");
+		check_signature_local(objects[1], "note.both");
+
+		/* Joined, there are four groups; the ones that both have are the first object's. */
+		status = link_relocatable_for(target, objects, 2, message, sizeof(message));
+		if (status != 0)
+			fprintf(stderr, "%s: %s", target->name, message);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			CHECK_I64(read_object_for(target, output_path, &joined), 0);
+			check_local_groups(&joined, 4, "wm.both", ".debug_both", 1);
+			check_local_groups(&joined, 4, "wm.first", ".debug_first", 2);
+			check_local_groups(&joined, 4, "wm.second", ".debug_second", 4);
+			check_local_groups(&joined, 4, "note.both", ".note.both", 3);
+
+			/* Joined once more after an object that has two of the groups, the output loses its copies of them. */
+			objects[2] = objects[0];
+			objects[0] = objects[1];
+			objects[1] = &joined;
+			status = link_relocatable_for(target, objects, 2, message, sizeof(message));
+			CHECK_I64(status, 0);
+			objects[1] = objects[0];
+			objects[0] = objects[2];
+			zc_obj_free(&joined);
+			if (status == 0) {
+				CHECK_I64(read_object_for(target, output_path, &joined), 0);
+				check_local_groups(&joined, 4, "wm.both", ".debug_both", 5);
+				check_local_groups(&joined, 4, "wm.first", ".debug_first", 2);
+				check_local_groups(&joined, 4, "wm.second", ".debug_second", 4);
+				check_local_groups(&joined, 4, "note.both", ".note.both", 6);
+				zc_obj_free(&joined);
+			}
+		}
+
+		/* -s drops the groups of debugging information with their signatures, and keeps the signature of the other one, which nothing else names. */
+		status = link_with_strip(target, 1, objects, 2, message, sizeof(message));
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			CHECK_I64(read_object_for(target, output_path, &joined), 0);
+			check_local_groups(&joined, 1, "note.both", ".note.both", 3);
+			check_symbol(&joined, "wm.both", 0);
+			check_symbol(&joined, "wm.first", 0);
+			check_symbol(&joined, "wm.second", 0);
+			zc_obj_free(&joined);
+		}
+
+		/* Releases the objects. */
+		remove(output_path);
+		release_object(objects[0]);
+		release_object(objects[1]);
+	}
+}
+
+/* Checks whether a section is in an object. */
+static void
+check_section(
+	const struct zc_obj *obj,
+	const char *name,
+	int expected)
+{
+	int found;
+
+	/* Says which one is wrong. */
+	found = 0;
+	if (zc_obj_find_section(obj, name) != ZC_OBJ_NONE)
+		found = 1;
+	if (found != expected)
+		fprintf(stderr, "%s: the section %s\n", obj->target->name, name);
+	CHECK_I64(found, expected);
+}
+
+/* Checks whether a symbol is in an object. */
+static void
+check_symbol(
+	const struct zc_obj *obj,
+	const char *name,
+	int expected)
+{
+	int found;
+
+	/* Says which one is wrong. */
+	found = 0;
+	if (zc_obj_find_symbol(obj, name) != ZC_OBJ_NONE)
+		found = 1;
+	if (found != expected)
+		fprintf(stderr, "%s: the symbol %s\n", obj->target->name, name);
+	CHECK_I64(found, expected);
+}
+
+/* Links the objects that have one of each kind for one target, with or without -s, and checks what the output holds. */
+static void
+check_strip(
+	const struct zc_target *target,
+	uint32_t word_type,
+	int strip)
+{
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	char message[TEXT_MAX];
+	uint32_t local;
+	uint32_t data;
+	uint32_t debug;
+	uint32_t index;
+	unsigned groups;
+	int kept;
+	int status;
+
+	/* The first word of the data gets its relocation, which names a local symbol. */
+	objects[0] = assemble_for(target, STRIP_SOURCE);
+	local = zc_obj_find_symbol(objects[0], "kept_local");
+	data = zc_obj_find_section(objects[0], ".data");
+	CHECK(local != ZC_OBJ_NONE && data != ZC_OBJ_NONE);
+	zc_obj_add_reloc(objects[0], data, 0, word_type, local, 0);
+
+	/* The one of .debug_info names a local symbol that nothing else does: it has to go with the section. */
+	local = zc_obj_find_symbol(objects[0], "unused_local");
+	debug = zc_obj_find_section(objects[0], ".debug_info");
+	CHECK(local != ZC_OBJ_NONE && debug != ZC_OBJ_NONE);
+	zc_obj_add_reloc(objects[0], debug, 16, word_type, local, 0);
+	objects[1] = assemble_for(target, STRIP_SECOND);
+	status = link_with_strip(target, strip, objects, 2, message, sizeof(message));
+	if (status != 0)
+		fprintf(stderr, "%s: %s", target->name, message);
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object_for(target, output_path, &joined), 0);
+	CHECK_U64(joined.elf_type, ZC_ET_REL);
+
+	/* The sections for the debugger are there only without -s. */
+	kept = 1;
+	if (strip != 0)
+		kept = 0;
+	check_section(&joined, ".debug_info", kept);
+	check_section(&joined, ".zdebug_line", kept);
+	check_section(&joined, ".line", kept);
+	check_section(&joined, ".stab", kept);
+	check_section(&joined, ".stabstr", kept);
+	check_section(&joined, ".debug_macro", kept);
+	check_section(&joined, ".debug_types", kept);
+
+	/* A section with a place in memory stays whatever its name is, and so does one that is not for the debugger. */
+	check_section(&joined, ".debug_table", 1);
+	check_section(&joined, ".note.place", 1);
+	check_section(&joined, ".text.inl", 1);
+
+	/* The group that held only debugging information goes with it; the other one keeps its function. */
+	groups = 0;
+	for (index = 1; index < joined.sections.count; index++) {
+		section = zc_obj_section_at(&joined, index);
+		if (section->type == ZC_SHT_GROUP)
+			groups++;
+	}
+	CHECK_U64(groups, strip != 0 ? 1U : 2U);
+
+	/* The local symbols nothing names are there only without -s, and so is a name that a debugging section defines. */
+	check_symbol(&joined, "strip.c", kept);
+	check_symbol(&joined, "unused_local", kept);
+	check_symbol(&joined, "other_local", kept);
+	check_symbol(&joined, "debug_local", kept);
+	check_symbol(&joined, "macros", kept);
+
+	/* The names a later link can use stay. */
+	check_symbol(&joined, "fn", 1);
+	check_symbol(&joined, "other", 1);
+	check_symbol(&joined, "weakdef", 1);
+	check_symbol(&joined, "outside", 1);
+	check_symbol(&joined, "maybe", 1);
+	check_symbol(&joined, "shared", 1);
+	check_symbol(&joined, "inl", 1);
+
+	/* The local symbol of the relocation stays, and the relocation still names it. */
+	check_symbol(&joined, "kept_local", 1);
+	section = zc_obj_section_at(&joined, zc_obj_find_section(&joined, ".data"));
+	CHECK_U64(section->relocs.count, 3);
+	kept = 0;
+	for (index = 0; index < section->relocs.count; index++) {
+		reloc = zc_vec_at(&section->relocs, index);
+		symbol = zc_obj_symbol_at(&joined, reloc->symbol);
+		if (reloc->offset == 0 && reloc->type == word_type && strcmp(symbol->name, "kept_local") == 0)
+			kept = 1;
+	}
+	CHECK_I64(kept, 1);
+
+	/* Releases the objects. */
+	zc_obj_free(&joined);
+	remove(output_path);
+	release_object(objects[0]);
+	release_object(objects[1]);
+}
+
+/* -s leaves the debugging sections and the local symbols nothing names out of a relocatable output, and the output is still an input of a link. */
+static void
+test_strip(void)
+{
+	struct zc_obj *objects[2];
+	struct zc_obj *start;
+	struct zc_obj joined;
+	struct lk_input inputs[2];
+	struct lk_options options;
+	struct zc_diag diag;
+	char message[TEXT_MAX];
+	FILE *log;
+	int status;
+	int value;
+
+	/* What stays and what goes, on each target; without -s everything stays. */
+	check_strip(&zc_target_x86_64, ZC_R_X86_64_64, 0);
+	check_strip(&zc_target_x86_64, ZC_R_X86_64_64, 1);
+	check_strip(&zc_target_arm64, ZC_R_AARCH64_ABS64, 0);
+	check_strip(&zc_target_arm64, ZC_R_AARCH64_ABS64, 1);
+	check_strip(&zc_target_riscv64, ZC_R_RISCV_64, 0);
+	check_strip(&zc_target_riscv64, ZC_R_RISCV_64, 1);
+
+	/* The label that ties two RISC-V instructions together is named by a relocation. */
+	objects[0] = assemble_for(&zc_target_riscv64, STRIP_PAIR_RISCV);
+	status = link_with_strip(&zc_target_riscv64, 1, objects, 1, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_I64(read_object_for(&zc_target_riscv64, output_path, &joined), 0);
+	check_symbol(&joined, ".Lupper", 1);
+	check_symbol(&joined, ".Lother", 0);
+	zc_obj_free(&joined);
+	release_object(objects[0]);
+
+	/* A program made from a stripped output runs like the one made from the whole output. */
+	objects[0] = assemble(OBJECT_B);
+	objects[1] = assemble(OBJECT_A);
+	status = link_with_strip(&zc_target_x86_64, 1, objects, 2, message, sizeof(message));
+	CHECK_I64(status, 0);
+	start = assemble(OBJECT_START);
+	lk_options_init(&options, &zc_target_x86_64);
+	options.kind = LK_OUTPUT_EXEC;
+	options.output = second_path;
+	memset(inputs, 0, sizeof(inputs));
+	inputs[0].path = output_path;
+	set_object(&inputs[1], start, "start.o");
+	log = open_log(&diag);
+	remove(second_path);
+	status = lk_link(&options, inputs, 2, &diag);
+	read_log(log, message, sizeof(message));
+	fclose(log);
+	lk_options_free(&options);
+	CHECK_I64(status, 0);
+	value = run_program(second_path);
+	if (value != -2)
+		CHECK_I64(value, 35);
+	remove(second_path);
+	remove(output_path);
+	release_object(start);
 	release_object(objects[0]);
 	release_object(objects[1]);
 }
@@ -1533,6 +2020,160 @@ test_options(void)
 	lk_options_free(&options);
 }
 
+/* Assembles an x86_64 object and marks its sections of one name as compressed; the linker does not look into the contents. */
+static struct zc_obj *
+assemble_compressed(
+	const char *text,
+	const char *name)
+{
+	struct zc_obj *object;
+	uint32_t index;
+
+	/* The object, and the flag. */
+	object = assemble(text);
+	index = zc_obj_find_section(object, name);
+	CHECK(index != ZC_OBJ_NONE);
+	if (index != ZC_OBJ_NONE)
+		zc_obj_section_at(object, index)->flags |= ZC_SHF_COMPRESSED;
+
+	/* The object. */
+	return object;
+}
+
+/* Compressed sections are not joined, and not given relocations: one alone stays as it is, and -s leaves them out. */
+static void
+test_compressed(void)
+{
+	static const struct {
+		const char *first;
+		const char *second;
+		const char *name;	/* the section */
+		int flagged;		/* 1 when the flag marks it, 0 when only its name does */
+		int joined;		/* 1 when the link works without -s */
+		const char *refused;	/* what the message says otherwise */
+	} cases[] = {
+		{ "\t.section .debug_str,\"\",@progbits\n\t.ascii \"abc\"\n", "\t.text\n\tnop\n", ".debug_str", 1, 1, "" },
+		{ "\t.section .debug_str,\"\",@progbits\n\t.ascii \"abc\"\n", "\t.section .debug_str,\"\",@progbits\n\t.ascii \"de\"\n", ".debug_str", 1, 0, "in.o(.debug_str): a compressed section" },
+		{ "\t.section .debug_info,\"\",@progbits\n\t.long there\n", "\t.text\n\tnop\n", ".debug_info", 1, 0, "in.o(.debug_info): a compressed section" },
+		{ "\t.section .zdebug_str,\"\",@progbits\n\t.ascii \"abc\"\n", "\t.section .zdebug_str,\"\",@progbits\n\t.ascii \"de\"\n", ".zdebug_str", 0, 0, "in.o(.zdebug_str): a compressed section" }
+	};
+	struct zc_obj *objects[2];
+	struct zc_obj joined;
+	const struct zc_obj_section *section;
+	char message[TEXT_MAX];
+	FILE *file;
+	size_t index;
+	uint32_t found;
+	int status;
+
+	/* Each pair of objects. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		if (cases[index].flagged != 0) {
+			objects[0] = assemble_compressed(cases[index].first, cases[index].name);
+		} else {
+			objects[0] = assemble(cases[index].first);
+		}
+		if (cases[index].flagged != 0 && strstr(cases[index].second, cases[index].name) != NULL) {
+			objects[1] = assemble_compressed(cases[index].second, cases[index].name);
+		} else {
+			objects[1] = assemble(cases[index].second);
+		}
+
+		/* Kept with its flag and its three bytes, or refused with one message and no output. */
+		status = link_relocatable(objects, 2, message, sizeof(message));
+		if (cases[index].joined != 0) {
+			CHECK_I64(status, 0);
+			CHECK_STR(message, "");
+			CHECK_I64(read_object(output_path, &joined), 0);
+			found = zc_obj_find_section(&joined, cases[index].name);
+			CHECK(found != ZC_OBJ_NONE);
+			if (found != ZC_OBJ_NONE) {
+				section = zc_obj_section_at(&joined, found);
+				CHECK((section->flags & ZC_SHF_COMPRESSED) != 0);
+				CHECK_U64(section->size, 3);
+			}
+			zc_obj_free(&joined);
+		} else {
+			CHECK_I64(status, -1);
+			CHECK(strstr(message, cases[index].refused) != NULL);
+			CHECK(strstr(message, "a compressed section") != NULL);
+			CHECK(strchr(message, '\n') == message + strlen(message) - 1U);
+			file = fopen(output_path, "rb");
+			CHECK(file == NULL);
+			if (file != NULL)
+				fclose(file);
+		}
+
+		/* The debugging information is left out before anything is joined. */
+		status = link_with_strip(&zc_target_x86_64, 1, objects, 2, message, sizeof(message));
+		CHECK_I64(status, 0);
+		CHECK_STR(message, "");
+		remove(output_path);
+		release_object(objects[0]);
+		release_object(objects[1]);
+	}
+}
+
+/* In an object whose addends are in the contents, the ones of a compressed section are not looked for: the object is read, and the relocation keeps its place. */
+static void
+test_compressed_rel(void)
+{
+	struct zc_obj *object;
+	struct zc_obj back;
+	struct zc_buf image;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	unsigned char *header;
+	uint64_t table;
+	uint32_t index;
+	FILE *log;
+	int status;
+
+	/* An i386 object with a relocation at the place 8 of a section of 12 bytes. */
+	object = assemble_for(&zc_target_i386, "\t.section .debug_info,\"\",@progbits\n\t.long 1\n\t.long 2\n\t.long there+7\n");
+	log = open_log(&diag);
+	zc_buf_init(&image);
+	CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+	release_object(object);
+	zc_obj_init(&back, NULL);
+	status = zc_elf_read(image.data, image.length, "i.o", &zc_target_i386, &back, &diag);
+	CHECK_I64(status, 0);
+	index = zc_obj_find_section(&back, ".debug_info");
+	CHECK(index != ZC_OBJ_NONE);
+	zc_obj_free(&back);
+
+	/* In the file it becomes a compressed section of 6 bytes.  The section headers are at e_shoff (0x20), 40 bytes each, with the flags at 8 and the size at 20. */
+	if (index != ZC_OBJ_NONE) {
+		table = zc_get_le(image.data + 0x20, 4);
+		header = image.data + table + (size_t)index * 40U;
+		zc_put_le(header + 8, ZC_SHF_COMPRESSED, 4);
+		zc_put_le(header + 20, 6, 4);
+		zc_obj_init(&back, NULL);
+		status = zc_elf_read(image.data, image.length, "i.o", &zc_target_i386, &back, &diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			section = zc_obj_section_at(&back, index);
+			CHECK_U64(section->relocs.count, 1);
+			reloc = zc_vec_at(&section->relocs, 0);
+			CHECK_U64(reloc->offset, 8);
+			CHECK_I64(reloc->addend, 0);
+		}
+		zc_obj_free(&back);
+
+		/* Without the flag the place is outside the section, which is an error. */
+		zc_put_le(header + 8, 0, 4);
+		zc_obj_init(&back, NULL);
+		status = zc_elf_read(image.data, image.length, "i.o", &zc_target_i386, &back, &diag);
+		CHECK_I64(status, -1);
+		zc_obj_free(&back);
+	}
+
+	/* Frees the file's bytes. */
+	fclose(log);
+	zc_buf_free(&image);
+}
+
 int
 main(void)
 {
@@ -1552,11 +2193,17 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_join();
 	test_duplicate();
+	test_local_values();
 	test_comdat();
+	test_comdat_missing_name();
+	test_local_signature();
+	test_strip();
 	test_dropped_section_rela();
 	test_dropped_section_rel();
 	test_attributes();
 	test_link_order();
+	test_compressed();
+	test_compressed_rel();
 	test_map_with_relocatable();
 	test_whole_archive();
 	test_export_list();

@@ -392,6 +392,31 @@ zc_target_find(
 }
 
 /*
+ * Looks up a target by a CPU name or by a triple: NULL when unknown.
+ */
+const struct zc_target *
+zc_target_find_triple(
+	const char *triple)
+{
+	char name[32];
+	const struct zc_target *target;
+	size_t length;
+
+	/* The CPU is what comes before the first hyphen; no target has a name that long. */
+	length = strcspn(triple, "-");
+	if (length >= sizeof(name))
+		return NULL;
+
+	/* Looks the CPU up. */
+	memcpy(name, triple, length);
+	name[length] = '\0';
+	target = zc_target_find(name);
+
+	/* The target, or NULL. */
+	return target;
+}
+
+/*
  * Returns the target this build of the tools runs on.
  */
 const struct zc_target *

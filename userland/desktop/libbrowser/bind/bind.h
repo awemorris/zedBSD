@@ -628,6 +628,32 @@ struct bind_authenticator_calls {
 	void (*cancel)(void *context, struct bind_window *window, uint64_t id);
 };
 
+/* The commands of the clipboard, as the page's own keys, the program's menu and execCommand give them. */
+#define BIND_CLIPBOARD_COPY		0
+#define BIND_CLIPBOARD_CUT		1
+#define BIND_CLIPBOARD_PASTE		2
+#define BIND_CLIPBOARD_SELECT_ALL	3
+
+/* The longest text that goes to the clipboard or comes from it, in bytes (and so in UTF-16 units). */
+#define BIND_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
+
+/*
+ * What a window asks of the program's clipboard (bind_host.clipboard; NULL: there is none).  There is no call that reads
+ * it: what is pasted comes with the person's own command (bind_clipboard_fire).  focused tells whether the window's
+ * document, or one of a frame in it, has the focus of the program's window.  write puts a text on the clipboard: 0, with
+ * the write's number in *id (put there before any answer of the write), or an errno value when it does not begin;
+ * bind_clipboard_written gives its answer, maybe before write returns, and forget says that the window waits for it no more.  command carries out a copy, a cut or a
+ * select-all a script asked for (*done 0: the program did not take the text); selected tells whether the focused control
+ * has a selection a copy (or a cut) takes.
+ */
+struct bind_clipboard_calls {
+	int (*focused)(void *context, struct bind_window *window);
+	int (*write)(void *context, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
+	void (*forget)(void *context, uint64_t id);
+	int (*command)(void *context, struct bind_window *window, int command, int *done);
+	int (*selected)(void *context, struct bind_window *window, int cut);
+};
+
 /* What bind_host.focus is asked: an element's blur(), or its focus() with the ring as the page decides, shown, or not. */
 #define BIND_FOCUS_BLUR		0
 #define BIND_FOCUS_SCRIPT	1
@@ -939,6 +965,8 @@ struct bind_host {
 	void *remote_context;
 	/* The authenticators WebAuthn asks (NULL: none; the page then has no PublicKeyCredential). */
 	const struct bind_authenticator_calls *authenticator;
+	/* The program's clipboard (NULL: none). */
+	const struct bind_clipboard_calls *clipboard;
 	/* Tells that a classic script (named name; known_inline when it is inline) took microseconds to compile and run (may be NULL). */
 	void (*script_time)(void *context, const char *name, int known_inline, int64_t microseconds);
 	/*
@@ -1036,7 +1064,7 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
-    const char *url, int replace);
+    const char *url, int replace, const char *rules);
 /*
  * Writes the origin a window's requests are made from when it is not the page's own (*given 1): "null" for a document of
  * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.
@@ -1148,6 +1176,16 @@ int bind_csp_meta(struct bind_window *window, struct dom_element *meta);
 int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
+/* The rules a window's enforced policies give for a redirect of an action of a kind (a text for bind_csp_hop_refused; nothing is added when none governs it). */
+int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
+/* Whether rules refuse a redirect's next URL; reads only its arguments, so it may run on the network thread. */
+int bind_csp_hop_refused(const char *rules, const struct net_url *next);
+/* The rules a form's send to a URL carries for its redirects (nothing is added when no policy has a form-action). */
+int bind_csp_form_rules(const struct bind_window *window, const char *url, struct wb_buffer *out);
+/* Writes the console's line of a form's redirect that was not followed when the window that sent the form cannot be told. */
+int bind_csp_form_refused_line(const char *url, struct wb_buffer *out);
+/* Tells the window that sent a form (told 0 when it is not among the windows) of a redirect's URL its form-action policies do not allow. */
+int bind_csp_form_redirected(struct bind_window *windows, const char *rules, const char *url, int *told);
 void bind_window_set_time(struct bind_window *window, double now);
 /* Moves the window's time and its frames' (the nested ones too) forward without running a timer or a script. */
 void bind_window_advance_time(struct bind_window *window, double now);
@@ -1246,7 +1284,18 @@ int bind_link_sheet_use(struct dom_element *element, const char *location, struc
 /* Appends the media text of a <style> or <link> that applies now (the CSSOM's, until the attribute changes); *present says there is one. */
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
-char *bind_take_navigation(struct bind_window *window, int *replace, int *policy);
+/*
+ * What a navigation posts: its Content-Type and its body.  One allocation holds
+ * the structure and both (free() releases it all), and whoever holds the pointer
+ * owns it: the window until the navigation is taken, then the program.
+ */
+struct bind_post {
+	size_t length;
+	const char *content_type;
+	const unsigned char *body;
+};
+struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
+char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post, char **rules);
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 /* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation (1), else 0. */
@@ -1334,6 +1383,20 @@ int bind_run_timers(struct bind_window *window);
 int bind_frames_waiting(const struct bind_window *window);
 int bind_run_presented_frame(struct bind_window *window, int *ran);
 
+/*
+ * Fires the events of a clipboard's command (a BIND_CLIPBOARD_*) for the person (clipboard.c): target is the control the
+ * command is for, or NULL (the page's selection, or its body).  text is what is pasted (NULL when there is no text), which
+ * the page can read only in the paste event.  *handled says that nothing is left for the host to do in the control;
+ * *written that text holds what the page or its selection puts on the clipboard.
+ */
+int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int command, const struct wb_units *text, struct wb_units *written_text, int *written, int *handled);
+
+/* Tells whether anybody would hear a paste event fired at target (as bind_clipboard_fire takes it). */
+int bind_clipboard_wants_paste(struct bind_window *window, struct dom_node *target, int *wants);
+
+/* The program's answer to a window's write of the clipboard (bind_clipboard_calls.write): 0, or why it is not done. */
+int bind_clipboard_written(struct bind_window *window, uint64_t id, int error);
+
 /* Events (event.c). */
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
@@ -1355,6 +1418,7 @@ int bind_fire_text_event(struct bind_window *window, struct dom_node *target, co
 int bind_fire_composition_event(struct bind_window *window, struct dom_node *target, const char *type, const uint16_t *data, size_t length);
 /* Whether an event the browser is about to fire at a node is left unmade, as nothing on its path or its window hears its type; it is counted all the same (event.c). */
 int bind_event_skip(struct bind_window *window, struct dom_node *target, const char *type);
+int bind_event_wanted(struct bind_window *window, struct dom_node *target, const char *type);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);

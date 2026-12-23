@@ -477,6 +477,9 @@ enum css_property {
 	CSS_PROP_TEXT_OVERFLOW,
 	CSS_PROP_WORD_BREAK,
 	CSS_PROP_OVERFLOW_WRAP,
+	CSS_PROP_RUBY_POSITION,
+	CSS_PROP_RUBY_ALIGN,
+	CSS_PROP_RUBY_OVERHANG,
 	CSS_PROP_TOUCH_ACTION,
 	CSS_PROP_FILL,
 	CSS_PROP_STROKE,
@@ -1014,7 +1017,7 @@ struct css_rule {
 	const struct css_media *container;
 	/* The @scope the rule is in (NULL for none). */
 	const struct css_scope *scope;
-	/* The cascade layer the rule is in: 1 for the first the sheet names, and so on (0 for none: unlayered rules win). */
+	/* The cascade layer the rule is in: its place from 1 in the sheet's list (css_sheet.layers), 0 for none. */
 	int layer;
 	/* Nonzero for a rule inside @starting-style: it counts only in the starting style of an element with no style to change from. */
 	int starting;
@@ -1083,6 +1086,23 @@ struct css_rule_index {
 	struct css_index_table tags;
 	uint32_t universal_start;
 	uint32_t universal_count;
+};
+
+/*
+ * A cascade layer a sheet names: its own name (an atom, the last word of its path; NULL for an anonymous layer) and the place
+ * from 1 of the layer it is in (0 for none), which is before it in the sheet's list.
+ */
+struct css_layer {
+	struct vm_string *name;
+	int parent;
+	/* Whether a place under no media list names it: its place in the order is then that one's or an earlier one's, whatever names it after. */
+	int settled;
+};
+
+/* One place where a sheet names a layer (its place from 1 in the list), and the media list it is named under (NULL for none). */
+struct css_layer_use {
+	int layer;
+	const struct css_media *media;
 };
 
 /*
@@ -1248,7 +1268,8 @@ struct css_name_use {
  * One attribute selector or pseudo-class (the simple selector), the key of its selector's subject (as css_name_use has it), where
  * it stands, and what it is on (CSS_NAME_TEST_*).  One of the user's doings (CSS_NAME_TEST_USER) also has the compound it is in
  * and the one around the :is() or :not() that compound is the last one of (as css_name_use has them), which the element that
- * changed must be able to match, and the key (a class, id or type) it is looked up by.  Others have NULL in all three.
+ * changed must be able to match, and the key (a class, id or type) it is looked up by.  The tests of attributes and states
+ * have NULL in all three.
  */
 struct css_name_test {
 	const struct css_simple *simple;
@@ -1290,6 +1311,17 @@ struct css_sheet {
 	struct vm_string **imports;
 	struct css_media **import_media;
 	size_t import_count;
+	/*
+	 * The cascade layers the sheet names, each once, and the places that name them, in the order written.  They are ordered
+	 * only among those of the other sheets of the tree, by the engine.  Of each @import: the layer it puts the imported sheet
+	 * in (0 for none), and how many of the places come before the imported sheet's own (the @import's own too).
+	 */
+	struct css_layer *layers;
+	size_t layer_count;
+	struct css_layer_use *layer_uses;
+	size_t layer_use_count;
+	int *import_layers;
+	size_t *import_layer_uses;
 	struct css_font_face *font_faces;
 	size_t font_face_count;
 	struct css_try_rule *try_rules;
@@ -1332,9 +1364,10 @@ struct css_sheet {
 	struct css_has_entry *has_entries;
 	size_t has_entry_count;
 	struct css_name_positions positions;
-	/* The states of the user's doings (DOM_USER_*) the selectors name, and those named inside a :has(), found with the features. */
+	/* The states of the user's doings (DOM_USER_*) the selectors name, those named inside a :has() and those named in the S of an :nth-child(of S), found with the features. */
 	unsigned user_states;
 	unsigned has_user_states;
+	unsigned nth_user_states;
 };
 
 /*

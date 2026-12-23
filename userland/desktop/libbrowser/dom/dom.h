@@ -502,6 +502,8 @@ struct dom_element {
 	uint8_t animation_left;
 	/* Whether a script gave the element an animation (Element.animate) that the page's motions keep: its style is computed alone, with them. */
 	uint8_t animation_scripted;
+	/* The states of the user's doings (DOM_USER_*) the page gave it (dom_element_set_user_state). */
+	uint8_t user_state;
 	struct dom_attribute *attributes;
 	size_t attribute_count;
 	size_t attribute_capacity;
@@ -591,6 +593,8 @@ struct dom_element {
 	/* The URL of the document that navigated it there, and the referrer policy it gave (a NET_REFERRER_*; 0: none); NULL: no referrer. */
 	char *child_referrer;
 	int child_referrer_policy;
+	/* The form-action rules the navigation carries, which its redirects are asked of (allocated; NULL: none). */
+	char *child_rules;
 	/*
 	 * The session history of the frame: its entries (each with the origin of the document that made it) and the
 	 * navigation its document left for, kept by the embedder; NULL for none.  A document sees only the entries of
@@ -871,6 +875,8 @@ struct dom_document {
 	uint32_t svg_markup_generation;
 	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
 	int svg_foreign_seen;
+	/* The document's designMode: the whole of it is edited, but what a contenteditable takes out. */
+	int design_mode;
 	/* Set, and never cleared, once an element of the document got a form attribute, or came with one from another document (dom_adopt): without it no control names its form by an id. */
 	int form_named_seen;
 	/* Set, and never cleared, once an element of the document got a shadow root, or nodes came from a document where one had (dom_adopt). */
@@ -981,6 +987,10 @@ struct dom_document {
 	 */
 	unsigned (*change_scope)(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 	void *change_scope_context;
+	/* The states of the user's doings (DOM_USER_*) the sheets of its style engine name (0: none, or not told yet). */
+	unsigned user_states;
+	/* While a change of those states is told to change_scope: the ones that came or went. */
+	unsigned user_changing;
 	/* While a child's removal is recorded: the child, and the node that followed it (NULL for the last), which tell its place. */
 	struct dom_node *removing;
 	struct dom_node *removing_next;
@@ -1173,7 +1183,9 @@ enum dom_change_kind {
 	/* The adopted sheets or the rules of a sheet changed: the style engine is made again. */
 	DOM_CHANGE_SHEETS,
 	/* The element's animated style (a running transition) is to be computed again for the next frame. */
-	DOM_CHANGE_ANIMATION
+	DOM_CHANGE_ANIMATION,
+	/* The states of the user's doings the element has changed (the document's user_changing); told to change_scope alone, never to dom_note_change. */
+	DOM_CHANGE_USER
 };
 
 /*
@@ -1189,6 +1201,8 @@ enum dom_change_kind {
 #define DOM_RESTYLE_LAYOUT	0x8U
 /* The element itself, not what is below it (the elements that inherit from it are reached if its style comes out different). */
 #define DOM_RESTYLE_SELF	0x40U
+/* With the others: elements other than the one that changed were marked (what a change of the user's doings answers). */
+#define DOM_RESTYLE_MARKED	0x100U
 
 /* Called by dom_changes_take_style for a node with style bits: returns 0 to go on, or another value to stop (which is returned). */
 typedef int (*dom_change_visit)(void *context, struct dom_node *node, unsigned bits);
@@ -1199,6 +1213,8 @@ void dom_note_change(struct dom_node *node, enum dom_change_kind kind, struct do
 void dom_note_attribute_change(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
 /* Stands for the value of an attribute the element did not have, for old_value (it has no characters). */
 extern const struct vm_string *const dom_attribute_absent;
+/* Turns states the user gives an element (DOM_USER_*) on or off, and marks what the document's sheets restyle for it. */
+void dom_element_set_user_state(struct dom_element *element, unsigned states, int on);
 /* Marks a node (an element a :has() is asked of) for a new style: bits are DOM_CHANGED_STYLE_BITS. */
 void dom_changes_mark_style(struct dom_node *node, unsigned bits);
 int dom_change_needs_sheets(const struct dom_document *document);
@@ -1304,8 +1320,12 @@ int dom_form_reset(struct dom_element *form);
 void dom_control_set_user_validity(struct dom_element *element, int value);
 void dom_form_set_user_validity(struct dom_element *form);
 
+/* Whether an iframe's scrolling attribute keeps the person from scrolling its document (form.c). */
+int dom_iframe_still(const struct dom_element *element);
+
 /* Editing hosts, disabling and :read-write (form.c). */
 int dom_element_editable(const struct dom_element *element);
+int dom_element_edited(const struct dom_element *element);
 int dom_element_editing_host(const struct dom_element *element);
 struct dom_element *dom_editing_host_of(const struct dom_element *element);
 int dom_element_disabled(const struct dom_element *element);

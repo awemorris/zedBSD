@@ -17,8 +17,9 @@
  * understood; any other attribute without a prefix warns and is ignored,
  * and an attribute with a prefix is ignored silently, except that gnu::name
  * and __gnu__::name mean what __attribute__((name)) means at that place
- * (a calling convention excepted) and gnu::fallthrough is the standard
- * attribute.  Uses of a deprecated
+ * (ms_abi and sysv_abi excepted), that gnu::fallthrough is the standard
+ * attribute, and that one the program would not mean the same without is an
+ * error.  Uses of a deprecated
  * name warn through fe_attr_note_use.  The GNU __attribute__ lists stay in
  * fe_builtin.c: their syntax and their rules are different.
  */
@@ -122,8 +123,7 @@ static const unsigned place_table[] = {
 static int parse_one_attribute(struct fe_ctx *ctx, struct fe_attr *attr);
 static int skip_balanced_tokens(struct fe_ctx *ctx);
 static enum fe_std_attr standard_attr_kind(const char *name, int *is_noreturn_keyword);
-static int names_call_convention(const char *spelling);
-static int names_musttail(const char *spelling);
+static unsigned named_call_convention(const char *spelling);
 static int is_gnu_prefix(const char *prefix, size_t length);
 static int parse_message_clause(struct fe_ctx *ctx, struct fe_attr *attr);
 static int check_place(const struct fe_attr *attr, enum fe_attr_place place);
@@ -314,6 +314,16 @@ fe_attr_apply(
 		    ctx->function != NULL)
 			continue;
 
+		/* A calling convention written on the type of a function or of a pointer to one is not read there, and the calls would not agree with the function without it. */
+		if (attr->kind == FE_ATTR_GNU &&
+		    attr->gnu->call_conv != FE_CC_NONE &&
+		    (place == FE_AP_FUNCTION_TYPE ||
+		     place == FE_AP_POINTER)) {
+			zc_error(ctx->diag, &attr->loc, "attribute '%s' is not supported here", attr->name);
+			failed = 1;
+			continue;
+		}
+
 		/* A GNU attribute where nothing is recorded would be lost without a word. */
 		if (attr->kind == FE_ATTR_GNU && attrs == NULL) {
 			zc_warning(ctx->diag, &attr->loc, "'%s' attribute is ignored here", attr->name);
@@ -369,8 +379,15 @@ fe_attr_apply(
 			fe_decl_merge_attrs(attrs, attr->gnu);
 			break;
 
+		case FE_ATTR_PREFIXED:
+			/* The words of target count; the others have no effect to record. */
+			if (attr->gnu != NULL)
+				fe_builtin_target_append(&attrs->target, &attr->gnu->target);
+
+			break;
+
 		default:
-			/* fallthrough, unsequenced, reproducible, unknown and prefixed attributes have no effect to record. */
+			/* fallthrough, unsequenced, reproducible and unknown attributes have no effect to record. */
 			break;
 		}
 	}
@@ -429,10 +446,11 @@ parse_one_attribute(
 	size_t prefix_length;
 	size_t name_length;
 	enum fe_std_attr kind;
+	unsigned call_conv;
 	int is_noreturn_keyword;
 	int has_colons;
 	int has_clause;
-	int is_musttail;
+	int is_unsupported;
 	int status;
 
 	/* An attribute token is an identifier; a keyword that has the form of one counts as one (C23 6.7.13.2p3). */
@@ -479,9 +497,17 @@ parse_one_attribute(
 	attr->loc = loc;
 	attr->name = name;
 
-	/* The calling conventions of the GNU attributes are not read in this spelling; saying so keeps the code from being made with the wrong one unnoticed. */
-	if (prefix != NULL && names_call_convention(name) != 0)
+	/* The calling conventions of the GNU attributes are not read in this spelling. */
+	call_conv = FE_CC_NONE;
+	if (prefix != NULL)
+		call_conv = named_call_convention(name);
+
+	/* The Microsoft convention is an error on the target that has it, so that no code is made with the wrong one; dropping the other leaves the convention of the target. */
+	if (call_conv == FE_CC_MS && ctx->target->arch == ZC_ARCH_X86_64) {
+		zc_error(ctx->diag, &loc, "attribute '%s' is not supported; the calling convention is written __attribute__((ms_abi))", name);
+	} else if (call_conv != FE_CC_NONE) {
 		zc_warning(ctx->diag, &loc, "attribute '%s' is ignored; the calling convention is written __attribute__((ms_abi)) or __attribute__((sysv_abi))", name);
+	}
 
 	/* Looks at the argument clause that may follow. */
 	token = fe_peek(&ctx->lexer, 0);
@@ -489,7 +515,7 @@ parse_one_attribute(
 	has_clause = token_is_punct(ctx, 0, FE_P_LPAREN);
 
 	/* A GNU attribute means what it means in __attribute__, its calling conventions aside. */
-	if (prefix != NULL && is_gnu_prefix(prefix, prefix_length) != 0 && names_call_convention(name) == 0) {
+	if (prefix != NULL && is_gnu_prefix(prefix, prefix_length) != 0 && call_conv == FE_CC_NONE) {
 		/* gnu::fallthrough is the standard attribute of that name. */
 		kind = standard_attr_kind(gnu_name, &is_noreturn_keyword);
 		if (kind == FE_ATTR_FALLTHROUGH) {
@@ -517,8 +543,8 @@ parse_one_attribute(
 	/* Another attribute with a prefix is not understood and is ignored with whatever argument it has, unless the program would not mean what it says without it. */
 	if (prefix != NULL) {
 		attr->kind = FE_ATTR_PREFIXED;
-		is_musttail = names_musttail(name);
-		if (is_musttail != 0)
+		is_unsupported = fe_builtin_prefixed_attribute_unsupported(ctx, prefix, gnu_name);
+		if (is_unsupported != 0)
 			zc_error(ctx->diag, &loc, "attribute '%s' is not supported", name);
 
 		if (has_clause != 0) {
@@ -643,12 +669,13 @@ skip_balanced_tokens(
 }
 
 /*
- * Tells whether a prefixed attribute spelling "prefix::name" is the GNU
- * attribute ms_abi or sysv_abi in the standard attribute syntax, with or
- * without the underscores around either part: 1 or 0.
+ * Returns the calling convention that a prefixed attribute spelling
+ * "prefix::name" names when it is the GNU attribute ms_abi or sysv_abi in the
+ * standard attribute syntax, with or without the underscores around either
+ * part: FE_CC_MS or FE_CC_SYSV, and FE_CC_NONE for any other attribute.
  */
-static int
-names_call_convention(
+static unsigned
+named_call_convention(
 	const char *spelling)
 {
 	const char *colons;
@@ -659,7 +686,7 @@ names_call_convention(
 	/* The two parts are told apart at the colons. */
 	colons = strstr(spelling, "::");
 	if (colons == NULL)
-		return 0;
+		return FE_CC_NONE;
 
 	prefix_length = (size_t)(colons - spelling);
 	name = colons + 2;
@@ -669,7 +696,7 @@ names_call_convention(
 	}
 
 	if (prefix_length != 3 || strncmp(spelling, "gnu", 3) != 0)
-		return 0;
+		return FE_CC_NONE;
 
 	/* The name may be spelled with the underscores of the __name__ form. */
 	name_length = strlen(name);
@@ -679,46 +706,13 @@ names_call_convention(
 	}
 
 	if (name_length == 6 && strncmp(name, "ms_abi", 6) == 0)
-		return 1;
+		return FE_CC_MS;
 
 	if (name_length == 8 && strncmp(name, "sysv_abi", 8) == 0)
-		return 1;
+		return FE_CC_SYSV;
 
-	/* Succeeded: it is another attribute. */
-	return 0;
-}
-
-/*
- * Tells whether a prefixed attribute spelling "prefix::name" asks for a call
- * that reuses the frame of its caller, under the prefix clang or _Clang and
- * with or without the underscores around the name: 1 or 0.
- *
- * Values referenced: [Clang attribute reference] musttail (the spellings
- * clang::musttail and _Clang::__musttail__).
- */
-static int
-names_musttail(
-	const char *spelling)
-{
-	const char *name;
-
-	/* The prefix is one of the two spellings. */
-	if (strncmp(spelling, "clang::", 7) == 0)
-		name = spelling + 7;
-	else if (strncmp(spelling, "_Clang::", 8) == 0)
-		name = spelling + 8;
-	else
-		return 0;
-
-	/* The name is spelled plainly or in the __name__ form. */
-	if (strcmp(name, "musttail") == 0)
-		return 1;
-
-	if (strcmp(name, "__musttail__") == 0)
-		return 1;
-
-	/* Another attribute. */
-	return 0;
+	/* It is another attribute. */
+	return FE_CC_NONE;
 }
 
 /* Tells whether an attribute prefix is gnu or __gnu__: 1 or 0. */

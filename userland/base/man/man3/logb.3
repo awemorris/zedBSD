@@ -81,15 +81,16 @@ when the call succeeds.
 C99, POSIX.1-2008.
 .SH NOTES
 .B logbf
-and
-.B logbl
-call the double function and convert the result.
+calls the double function and converts the result.
 .B ilogbf
-and
-.B ilogbl
-call
+calls
 .B ilogb
 with the argument converted to double.
+.B logbl
+and
+.B ilogbl
+read the exponent of the long double value itself.
+On i386 and PowerPC, long double has the same format as double.
 .SH SEE ALSO
 .BR frexp (3),
 .BR log (3)

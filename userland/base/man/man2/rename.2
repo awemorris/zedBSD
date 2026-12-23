@@ -31,6 +31,35 @@ A directory can replace only an empty directory, and a file that is not a
 directory can replace only a file that is not a directory.
 A directory cannot be moved below itself.
 .PP
+A slash after a last component says that the name is a directory.
+.I oldpath
+with a trailing slash fails with
+.B ENOTDIR
+unless it names a directory; a symbolic link to a directory is not followed
+and fails the same way.
+.I newpath
+with a trailing slash is accepted when
+.I oldpath
+is a directory.
+When
+.I oldpath
+is not a directory, such a
+.I newpath
+fails with
+.BR ENOTDIR ,
+also when both paths name the same file,
+with
+.B EISDIR
+when
+.I newpath
+is a directory, and with
+.B EEXIST
+when
+.B RENAME_NOREPLACE
+was given and
+.I newpath
+exists.
+.PP
 Both names must be on the same mounted file system.
 The caller needs write and search permission on the parent directory of
 .IR oldpath ,
@@ -96,7 +125,14 @@ a swap file or a loop device file.
 .B RENAME_NOREPLACE
 was given and
 .I newpath
-exists.
+exists;
+.BR / ,
+and a path that ends in
+.B .
+or
+.B ..
+and resolves, exist.
+This is the error also when the caller may not write a parent directory.
 .TP
 .B EFAULT
 .I oldpath
@@ -112,7 +148,10 @@ is below it.
 The last component of either path is empty,
 .BR . ,
 or
-.BR .. .
+.BR .. ,
+and
+.B EEXIST
+does not apply.
 .I flags
 of
 .B renameat2
@@ -143,7 +182,8 @@ A component of a path other than the last is not a directory, or
 .I oldpath
 is a directory and
 .I newpath
-exists and is not.
+exists and is not, or a path ends in a slash and the object that is renamed
+is not a directory.
 For the
 .B at
 forms, a relative path is given and the descriptor does not refer to a

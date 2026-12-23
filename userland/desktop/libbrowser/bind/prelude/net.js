@@ -510,10 +510,10 @@
   // over a list for the navigate event of a POST.
   native.shared.entryList = entryList;
   native.shared.formData = formDataOf;
-  // The multipart body of a submission's entries as bytes, and its Content-Type (the form's POST to a new window).
-  native.shared.multipartBody = function (list) {
+  // The multipart body of a submission's entries as bytes (encode makes the text bytes), and its Content-Type.
+  native.shared.multipartBody = function (list, encode) {
     var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
-    return { body: multipart(formDataOf(list), boundary), type: 'multipart/form-data; boundary=' + boundary };
+    return { body: multipart(formDataOf(list), boundary, encode), type: 'multipart/form-data; boundary=' + boundary };
   };
   class FormData {
     constructor() {
@@ -576,15 +576,19 @@
   }
   tag(FormDataEvent, 'FormDataEvent');
   if (!g.FormDataEvent) def(g, 'FormDataEvent', FormDataEvent);
-  // The multipart body of a FormData as bytes: the text parts are UTF-8, a file's bytes go in as they are.
-  function multipart(fd, boundary) {
+  // The multipart body of a FormData as bytes: the text is made bytes by encode (UTF-8 for a fetch, the form's encoding for its
+  // submission), a file's bytes go in as they are.  The line ends of a name and of a text value are CR LF; a name and a file's
+  // name are quoted with CR, LF and " escaped.
+  function lineEnds(s) { return s.replace(/\r\n|\r|\n/g, '\r\n'); }
+  function quoted(s) { return s.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22'); }
+  function multipart(fd, boundary, encode) {
     var parts = [];
     fd._entries.forEach(function (e) {
       var head = '--' + boundary + '\r\n';
       if (typeof e[1] === 'string') {
-        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name="' + e[0].replace(/"/g, '%22') + '"\r\n\r\n' + e[1].replace(/\r?\n/g, '\r\n') + '\r\n'));
+        parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"\r\n\r\n' + lineEnds(e[1]) + '\r\n'));
       } else {
-        parts.push(utf8Encode(head + 'Content-Disposition: form-data; name="' + e[0].replace(/"/g, '%22') + '"; filename="' + e[1].name.replace(/"/g, '%22') + '"\r\n' +
+        parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"; filename="' + quoted(e[1].name) + '"\r\n' +
           'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\r\n\r\n'));
         parts.push(e[1]._bytes);
         parts.push(utf8Encode('\r\n'));
@@ -607,7 +611,7 @@
     if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
     if (body instanceof FormData) {
       boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
-      return { src: multipart(body, boundary), type: 'multipart/form-data; boundary=' + boundary };
+      return { src: multipart(body, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };
     }
     if (body instanceof Blob) return { src: body._bytes, type: body.type || null };
     if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: copyBytes(partBytes(body)), type: null };
@@ -1035,14 +1039,32 @@
       }
     });
   });
-  if (g.navigator && !g.navigator.sendBeacon) {
-    def(g.navigator, 'sendBeacon', function sendBeacon(url, data) {
-      var b = extractBody(data), h = new Headers();
-      if (b.type && !(data instanceof Blob && !data.type)) h.set('content-type', b.type);
-      try { startRequest('POST', absoluteURL(SAFE_STRING(url), apiBase()), headerLines(h), b.src === null ? '' : b.src, function () {}); } catch (e) { return false; }
+  // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their
+  // way count toward a limit (the one of Fetch for requests kept alive); a beacon past it is not taken (false).
+  if (g.Navigator) (function () {
+    var LIMIT = 65536, WHERE = "Failed to execute 'sendBeacon' on 'Navigator': ", going = 0;
+    var NAVIGATOR_CHECK = UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get);
+    def(g.Navigator.prototype, 'sendBeacon', { sendBeacon(url, data = null) {
+      var body, address, length, headers = new Headers(), mode = 'no-cors';
+      NAVIGATOR_CHECK(this);
+      if (arguments.length < 1) throw new TypeError(WHERE + '1 argument required, but only 0 present.');
+      url = SAFE_STRING(url);
+      if (ReadableStreamClass && data instanceof ReadableStreamClass) throw new TypeError(WHERE + 'A beacon cannot have a ReadableStream body.');
+      body = extractBody(data);
+      try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }
+      if (!isWebURL(address)) throw new TypeError(WHERE + 'Beacons are only supported over HTTP(S).');
+      length = body.src === null ? 0 : sentLength(body.src);
+      if (going + length > LIMIT) return false;
+      // A type a form could not send asks the other origin's leave first.
+      if (body.type) {
+        headers.set('content-type', body.type);
+        if (!noCorsSafelisted('content-type', body.type)) mode = 'cors';
+      }
+      going += length;
+      startRequest('POST', address, headerLines(headers), body.src === null ? '' : body.src, function () { going -= length; }, 'include', mode);
       return true;
-    });
-  }
+    } }.sendBeacon);
+  })();
 
   // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)
   var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];

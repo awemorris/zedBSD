@@ -12,8 +12,13 @@
  * to the user; a single step loses its trap flag; an exception that neither
  * explains is only counted.  When control goes back to the user, the
  * control word comes back for a task with points and is zero for one
- * without.  An exception that lands inside the debug stack is a nesting
- * the stack cannot hold, except at the first instruction of the system-call
+ * without.  A switch of tasks writes the debug registers when this CPU
+ * still holds a task's points or the arriving task has some.  While a
+ * tracer steps a task, a copy of its frame (a signal handler's saved frame,
+ * a forked child's) loses the trap flag and the frame a signal return
+ * restores gets it; with no step asked for, both keep the flags as they
+ * are.  An exception that lands inside the debug stack is a nesting the
+ * stack cannot hold, except at the first instruction of the system-call
  * entry, where the stack pointer is the user's.
  *
  * Build and run:
@@ -46,6 +51,9 @@ static void test_status_keeps_other_bits(void);
 static void test_spurious(void);
 static void test_not_spurious(void);
 static void test_user_control(void);
+static void test_switch_loads(void);
+static void test_step_copy_flags(void);
+static void test_step_return_flags(void);
 static void test_nested_inside(void);
 static void test_nested_bounds(void);
 static void test_nested_outside(void);
@@ -77,6 +85,9 @@ main(
 	test_spurious();
 	test_not_spurious();
 	test_user_control();
+	test_switch_loads();
+	test_step_copy_flags();
+	test_step_return_flags();
 	test_nested_inside();
 	test_nested_bounds();
 	test_nested_outside();
@@ -277,6 +288,77 @@ test_user_control(void)
 	    "one point gets its control word back");
 	expect(amd64_debug_user_control(4U, 0x000000007777ff55ULL) == 0x000000007777ff55ULL,
 	    "four points get their control word back");
+}
+
+/*
+ * A switch writes the registers when the CPU holds points or the task has some.
+ */
+static void
+test_switch_loads(void)
+{
+	/* Nothing loaded, and the arriving task has no points. */
+	expect(amd64_debug_switch_loads(0U, 0U) == 0, "no load without points");
+
+	/* Points left in the registers are taken off. */
+	expect(amd64_debug_switch_loads(1U, 0U) == 1, "loaded points are taken off");
+
+	/* The arriving task brings points. */
+	expect(amd64_debug_switch_loads(0U, 1U) == 1, "arriving points are loaded");
+
+	/* Both. */
+	expect(amd64_debug_switch_loads(1U, 1U) == 1, "loaded and arriving points are loaded");
+}
+
+/*
+ * A copy of a user frame loses the trap flag only while a step is asked for.
+ * 0x202 is IF and the reserved bit; 0x302 adds TF (bit 8).
+ */
+static void
+test_step_copy_flags(void)
+{
+	/* No step asked for: the flags are the program's own. */
+	expect(amd64_debug_step_copy_flags(0, 0x0000000000000202ULL) == 0x0000000000000202ULL,
+	    "no step, a copy without the trap flag is kept");
+	expect(amd64_debug_step_copy_flags(0, 0x0000000000000302ULL) == 0x0000000000000302ULL,
+	    "no step, a copy keeps the program's trap flag");
+
+	/* A step asked for: the copy loses the trap flag. */
+	expect(amd64_debug_step_copy_flags(1, 0x0000000000000202ULL) == 0x0000000000000202ULL,
+	    "a step, a copy without the trap flag stays without it");
+	expect(amd64_debug_step_copy_flags(1, 0x0000000000000302ULL) == 0x0000000000000202ULL,
+	    "a step, a copy loses the trap flag");
+
+	/* Every other bit is left as it was. */
+	expect(amd64_debug_step_copy_flags(1, ~0ULL) == 0xfffffffffffffeffULL,
+	    "a step, a copy loses only bit 8");
+	expect(amd64_debug_step_copy_flags(0, ~0ULL) == ~0ULL,
+	    "no step, a copy keeps every bit");
+}
+
+/*
+ * A frame a signal return restores gets the trap flag only while a step is
+ * asked for.
+ */
+static void
+test_step_return_flags(void)
+{
+	/* No step asked for: the restored flags are taken as saved. */
+	expect(amd64_debug_step_return_flags(0, 0x0000000000000202ULL) == 0x0000000000000202ULL,
+	    "no step, a return does not set the trap flag");
+	expect(amd64_debug_step_return_flags(0, 0x0000000000000302ULL) == 0x0000000000000302ULL,
+	    "no step, a return keeps the program's trap flag");
+
+	/* A step asked for: the restored frame gets the trap flag. */
+	expect(amd64_debug_step_return_flags(1, 0x0000000000000202ULL) == 0x0000000000000302ULL,
+	    "a step, a return sets the trap flag");
+	expect(amd64_debug_step_return_flags(1, 0x0000000000000302ULL) == 0x0000000000000302ULL,
+	    "a step, a return keeps a trap flag already set");
+
+	/* Every other bit is left as it was. */
+	expect(amd64_debug_step_return_flags(1, 0xfffffffffffffeffULL) == ~0ULL,
+	    "a step, a return adds only bit 8");
+	expect(amd64_debug_step_return_flags(0, 0xfffffffffffffeffULL) == 0xfffffffffffffeffULL,
+	    "no step, a return keeps every bit");
 }
 
 /*

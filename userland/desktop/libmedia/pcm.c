@@ -106,7 +106,7 @@ const struct media_decoder_ops media_pcm_ops = {
     NULL,
     NULL,
     pcm_trim,
-    pcm_frame_us, NULL, NULL, NULL, NULL, NULL, NULL};
+    pcm_frame_us, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 
 /* Nothing is loaded. */
 static int

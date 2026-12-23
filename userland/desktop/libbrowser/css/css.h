@@ -446,6 +446,43 @@ enum css_display {
  */
 #define CSS_DISPLAY_ROOT 0x100
 
+/*
+ * The flags a parsed display value carries with inline or block when its
+ * inner type is ruby (a ruby container), and with inline for ruby-text (an
+ * annotation).  The cascade gives the rest as the display, so what is not
+ * about ruby sees an inline box or a block, and sets the style's ruby.
+ */
+#define CSS_DISPLAY_RUBY 0x200
+#define CSS_DISPLAY_RUBY_TEXT 0x400
+
+/* What a style's ruby says of its box. */
+enum css_ruby {
+	CSS_RUBY_NONE,
+	CSS_RUBY_CONTAINER,
+	CSS_RUBY_TEXT
+};
+
+/* The values of ruby-position: the side of the base the annotation is on. */
+enum css_ruby_position {
+	CSS_RUBY_POSITION_OVER,
+	CSS_RUBY_POSITION_UNDER
+};
+
+/* The values of ruby-align: where the shorter of a base and its annotation leaves the room it has. */
+enum css_ruby_align {
+	CSS_RUBY_ALIGN_SPACE_AROUND,
+	CSS_RUBY_ALIGN_START,
+	CSS_RUBY_ALIGN_CENTER,
+	CSS_RUBY_ALIGN_SPACE_BETWEEN
+};
+
+/* The values of ruby-overhang: what beside a ruby its annotation may reach over. */
+enum css_ruby_overhang {
+	CSS_RUBY_OVERHANG_AUTO,
+	CSS_RUBY_OVERHANG_NONE,
+	CSS_RUBY_OVERHANG_SPACES
+};
+
 /* The values of position. */
 enum css_position {
 	CSS_POSITION_STATIC,
@@ -1563,6 +1600,8 @@ struct css_style {
 	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
 	int display_root;
+	/* Whether the display is ruby or ruby-text (enum css_ruby). */
+	int ruby;
 	int position;
 	int float_side;
 	int clear;
@@ -1945,6 +1984,10 @@ struct css_style {
 	float border_spacing[2];
 	int border_collapse;
 	int caption_side;
+	/* ruby-position, ruby-align and ruby-overhang. */
+	int ruby_position;
+	int ruby_align;
+	int ruby_overhang;
 	/* table-layout (css_table_layout; not inherited). */
 	int table_layout;
 	/* Multiple columns: column-count (0 for auto), column-width in pixels (0 for auto), column-fill, column-span, and the breaks (css_break_*). */
@@ -2256,7 +2299,19 @@ int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_
 int css_engine_orders_content(const struct css_engine *engine);
 int css_engine_add_sheet_origin(struct css_engine *engine, const uint16_t *units, size_t length, int origin);
 int css_engine_add_parsed(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
-int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
+int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
+
+/*
+ * The cascade layers of a sheet with @import rules, which are ordered before and among those of the sheets it imports.  Before the
+ * imported sheets are added, css_engine_layers_begin notes the sheet (imported itself by the import-th @import of the sheet
+ * noted as within; 0 for none) and gives its number, 0 when it has no layers to note.  css_engine_layers_import then names
+ * the layers that come before each @import's sheet, and css_engine_add_layered adds the sheet with the rest of its layers.
+ * When one of these fails after the sheet was noted, css_engine_layers_drop forgets it before the sheet is freed.
+ */
+int css_engine_layers_begin(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t within, size_t import, size_t *number);
+int css_engine_layers_import(struct css_engine *engine, size_t number, size_t import);
+int css_engine_add_layered(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
+void css_engine_layers_drop(struct css_engine *engine, size_t number);
 void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 
 /* Tells the engine that a page has shadow trees, so its selectors stay in their own tree. */
@@ -2330,6 +2385,23 @@ void css_engine_container_use(const struct css_engine *engine, size_t index, con
 void css_engine_forget_styles(struct css_engine *engine);
 
 /*
+ * Retires every kept style that asked for a query container whose size the lookup
+ * now gives differently from the one the style was made with (a height only
+ * counts for a container of both sizes; no container and an unknown size count
+ * as none), and forgets the misses and the sizes used.  A retired style is
+ * computed again and compared with the kept one.  Returns how many were retired.
+ */
+size_t css_engine_containers_retire(struct css_engine *engine, css_container_lookup lookup, void *context);
+
+/*
+ * Tells whether some style that met a query container since the styles were
+ * last forgotten is not kept for its element (a pseudo-element's, a copy's,
+ * or one there was no memory to keep), so css_engine_containers_retire cannot
+ * reach it.
+ */
+int css_engine_container_unkept(const struct css_engine *engine);
+
+/*
  * Frees the shared values (css/intern.h) no kept style holds any more, when
  * enough were added since the last time; to be called where no copy of a
  * style the engine computed is held outside its kept styles and the layout
@@ -2342,6 +2414,7 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_SIBLINGS	DOM_RESTYLE_SIBLINGS
 #define CSS_RESTYLE_ALL		DOM_RESTYLE_ALL
 #define CSS_RESTYLE_SELF	DOM_RESTYLE_SELF
+#define CSS_RESTYLE_MARKED	DOM_RESTYLE_MARKED
 /* With the others: the attribute is one an attr() of a sheet reads, so the boxes generated from it are made again. */
 #define CSS_RESTYLE_LAYOUT	DOM_RESTYLE_LAYOUT
 /* With the others: drop the kept styles for good (an element that left the document) instead of keeping them to compare with the new ones. */
@@ -2350,6 +2423,8 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_RETIRE_ALL	0x20U
 /* With SELF: the element changes only because its animations or transitions moved. */
 #define CSS_RESTYLE_TICK	0x80U
+/* The states of the user's doings (DOM_USER_*) the engine's sheets name. */
+unsigned css_engine_user_states(struct css_engine *engine);
 unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 void css_engine_invalidate(struct css_engine *engine, struct dom_element *element, unsigned scope);
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
@@ -2594,7 +2669,10 @@ struct css_record_flag {
  *  - anchor_clear: a lane would have set the element's anchor_last to 0
  *  - takes: an explicit inherit took a value of the parent's that is not inherited otherwise (but box-sizing's): the style
  *    follows such a value of the parent's, which a style without it does not
- *  - contained, container_missed: a query container's size went into the style / was not known (never set by a lane)
+ *  - contained, container_missed: the style asked for a query container's size (and there may have been no container) /
+ *    a container's size was not known (never set by a lane)
+ *  - contained_width, contained_height: the size of the query container the style was made with (below 0: none, or none
+ *    that was known; a height only for a container of both sizes)
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
  *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
  *    from another element's is)
@@ -2609,6 +2687,8 @@ struct css_cascade_record {
 	int anchor_clear;
 	int takes;
 	int contained;
+	float contained_width;
+	float contained_height;
 	int container_missed;
 	int stop;
 	float em_size;
@@ -2688,6 +2768,10 @@ int css_engine_restyle_commit(struct css_engine *engine, struct dom_element *ele
  * the same when their contents are (a list is made once for its content, but two cascades may have made two).
  */
 int css_style_equal(const struct css_style *a, const struct css_style *b);
+
+/* Gives and sets a style's display as one number, with the CSS_DISPLAY_* flags a parsed display value carries. */
+int css_style_display(const struct css_style *style);
+void css_style_display_set(struct css_style *style, int display);
 
 /*
  * Starts logging every css_engine_kept and css_engine_commit, level 1 into a hash only, level 2 also a line on
@@ -2807,7 +2891,7 @@ struct css_cascade_times *css_engine_times(const struct css_engine *engine);
  */
 int css_engine_compute_copy(struct css_engine *engine, struct dom_element *element, const struct dom_element *root, const struct css_style *parent, struct css_style *style);
 int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *element_style, struct css_style *style);
-/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end. */
+/* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];

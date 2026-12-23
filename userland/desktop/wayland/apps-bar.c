@@ -300,6 +300,37 @@ kwl_apps_bar_draw_popup(
 }
 
 /*
+ * Gives the place on the desktop the icon's window previews and their
+ * shadow cover.  Returns 0 when they do not show.
+ */
+int
+kwl_apps_bar_popup_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	const struct kwl_apps_bar *state;
+	struct apps_view view;
+	struct apps_panel panel;
+	int built;
+
+	memset(box, 0, sizeof(*box));
+	state = &server->apps_bar;
+	if (state->state != KWL_APPS_SHOWN)
+		return 0;
+
+	/* The panel as it draws, on its output's bar. */
+	built = kwl_apps_view_build_on(server, state->output, &view);
+	if (built)
+		built = panel_build(server, &view, state->key, &panel);
+	if (!built)
+		return 0;
+	kwl_overlay_box_add_shadowed(box, panel.rect.x, panel.rect.y, (uint32_t)panel.rect.width, (uint32_t)panel.rect.height, 6, 32);
+
+	/* Succeeded: the panel's place. */
+	return 1;
+}
+
+/*
  * Follows the pointer: the rest on an icon that shows its previews, the
  * move to another icon, the leaving of the icons and the panel, and an
  * icon's drag.  Returns 1 when the motion is the bar's (the drag, or over

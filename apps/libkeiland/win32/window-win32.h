@@ -91,6 +91,12 @@
 /* The message a drag's start is posted to its frame with (drag.c). */
 #define KEIUI_WIN32_DRAG_MESSAGE	(WM_APP + 1U)
 
+/* The message the clipboard's worker wakes a window's thread with (clipboard.c). */
+#define KEIUI_WIN32_PASTE_MESSAGE	(WM_APP + 2U)
+
+/* How many pastes a window has at most. */
+#define KEIUI_WIN32_PASTES		8U
+
 /* A drag waiting for its start (drag.c). */
 struct keiui_win32_drag;
 
@@ -196,6 +202,35 @@ struct kl_app {
 	int ole;
 	char *primary;
 	size_t primary_length;
+};
+
+/* What a paste is at (kl_window_paste_start, clipboard.c). */
+enum keiui_win32_paste_state {
+	KEIUI_WIN32_PASTE_NONE,		/* the place is free */
+	KEIUI_WIN32_PASTE_READING,	/* the worker reads the clipboard (job NULL: answered, done at the next dispatch) */
+	KEIUI_WIN32_PASTE_ENDED,	/* over, its input not queued yet */
+	KEIUI_WIN32_PASTE_TOLD		/* its input was queued; the data stays until kl_window_paste_end */
+};
+
+/* One read of the clipboard by the worker (clipboard.c). */
+struct keiui_win32_paste_job;
+
+/*
+ * A paste under way, from kl_window_paste_start to kl_window_paste_end or
+ * the window's close: its number, its read while queued or under way (NULL
+ * else), how it ended (code, as its input tells it), the data in memory of
+ * its own, the most it may be, and when the clipboard's owner has waited
+ * too long (the clock of kl_clock_us, in milliseconds).
+ */
+struct keiui_win32_paste {
+	enum keiui_win32_paste_state state;
+	int32_t number;
+	struct keiui_win32_paste_job *job;
+	int code;
+	char *data;
+	size_t length;
+	size_t limit;
+	uint64_t due_ms;
 };
 
 /*
@@ -323,6 +358,8 @@ struct kl_window {
 	uint32_t eaten_key;
 	LONG_PTR restore_style;
 	WINDOWPLACEMENT restore_place;
+	struct keiui_win32_paste pastes[KEIUI_WIN32_PASTES];
+	int32_t paste_number;
 };
 
 /* app.c */
@@ -334,6 +371,7 @@ LRESULT CALLBACK keiui_win32_window_procedure(HWND handle, UINT message, WPARAM 
 struct kl_window_event *keiui_win32_push(struct kl_window *window, unsigned kind);
 int keiui_win32_take(struct kl_window *window, uint64_t *order, struct kl_window_event *input);
 int keiui_win32_peek(const struct kl_window *window, uint64_t *order);
+void keiui_win32_forget_paste(struct kl_window *window, int32_t number);
 int keiui_win32_classes(struct kl_app *app);
 void keiui_win32_classes_drop(struct kl_app *app);
 void keiui_win32_window_theme(struct kl_window *window);
@@ -386,5 +424,8 @@ int keiui_win32_manipulation_message(struct kl_window *window, UINT message, WPA
 /* clipboard.c */
 int keiui_win32_clipboard_put(struct kl_window *window, const char *text, size_t length);
 size_t keiui_win32_clipboard_get(struct kl_window *window, char *text, size_t size);
+void keiui_win32_pastes_step(struct kl_app *app);
+DWORD keiui_win32_pastes_wait(const struct kl_app *app, DWORD wait);
+void keiui_win32_pastes_close(struct kl_window *window);
 
 #endif

@@ -11,6 +11,7 @@
  */
 
 #include "rdpd.h"
+#include "userland/desktop/sessiond/runtime-dir.h"
 #include "userland/desktop/wayland/rdp-headless.h"
 
 #include <errno.h>
@@ -22,13 +23,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <syslog.h>
 #include <unistd.h>
 
 static int write_str_fd(int fd, const char *s, size_t len);
-static void drop_privileges(uid_t uid, gid_t gid, const char *user, const char *home, const char *shell, const char *runtime_dir);
+static int drop_privileges(uid_t uid, gid_t gid, const char *user);
+static void session_environment(const char *user, const char *home, const char *shell, const char *runtime_dir);
 
 /* Writes len bytes to fd, retrying on EINTR. */
 static int
@@ -291,19 +293,47 @@ rdpd_auth_user(
 	return 0;
 }
 
-/* Drops root privileges and prepares session environment variables. */
-static void
+/*
+ * Becomes the user: the groups, then the group, then the user id.
+ *
+ * Returns 0, or an errno value; the caller must then end without running
+ * anything, because root or its groups are still there.
+ */
+static int
 drop_privileges(
 	uid_t uid,
 	gid_t gid,
+	const char *user)
+{
+	int error;
+
+	/* The user's groups in place of root's. */
+	error = initgroups(user, gid);
+	if (error != 0)
+		return errno;
+
+	/* The user's own group. */
+	error = setgid(gid);
+	if (error != 0)
+		return errno;
+
+	/* The user id, the last step as root. */
+	error = setuid(uid);
+	if (error != 0)
+		return errno;
+
+	/* Succeeded: root is left behind. */
+	return 0;
+}
+
+/* Enters the user's home directory and prepares the session's environment variables. */
+static void
+session_environment(
 	const char *user,
 	const char *home,
 	const char *shell,
 	const char *runtime_dir)
 {
-	(void)initgroups(user, gid);
-	(void)setgid(gid);
-	(void)setuid(uid);
 	if (home == NULL || home[0] == '\0' || chdir(home) != 0)
 		(void)chdir("/");
 	(void)setenv("HOME", home, 1);
@@ -455,6 +485,8 @@ rdpd_session_start(
 	char opt_height[32];
 	char opt_fd[32];
 	char opt_sock[160];
+	char runtime_name[32];
+	const char *step;
 	char opt_seat[24];
 	char opt_ctrl[24];
 	char *comp_argv[16];
@@ -471,15 +503,18 @@ rdpd_session_start(
 	sess->height = 720U;
 	if (height != 0U)
 		sess->height = height;
-	(void)mkdir("/run/user", 0755);
-	(void)snprintf(user_run, sizeof(user_run), "/run/user/%lu",
-		       (unsigned long)uid);
-	(void)mkdir(user_run, 0700);
-	(void)chown(user_run, uid, gid);
-	(void)snprintf(runtime_dir, sizeof(runtime_dir), "%s/rdp-%ld",
-		       user_run, (long)getpid());
-	(void)mkdir(runtime_dir, 0700);
-	(void)chown(runtime_dir, uid, gid);
+
+	/* The user's runtime directory, without which there is no session. */
+	err = session_runtime_prepare(SESSION_RUNTIME_ROOT, uid, gid, user_run,
+				      sizeof(user_run), &step);
+	if (err != 0) {
+		syslog(LOG_ERR,
+		       "no session for %s: the runtime directory %s: %s: %s",
+		       user, user_run, step, strerror(err));
+		return err;
+	}
+
+	/* The input devices and the control socket the session is given. */
 	session_claim_seat(event_dev, &sess->sessiond_fd, &seat_fd);
 	session_claim_control(uid, &control_fd);
 	rc = socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
@@ -494,13 +529,9 @@ rdpd_session_start(
 		}
 		return errno;
 	}
-	(void)snprintf(sess->wayland_socket, sizeof(sess->wayland_socket),
-		       "%s/wayland-0", runtime_dir);
 	(void)snprintf(opt_width, sizeof(opt_width), "--width=%u", sess->width);
 	(void)snprintf(opt_height, sizeof(opt_height), "--height=%u", sess->height);
 	(void)snprintf(opt_fd, sizeof(opt_fd), "--rdp-fd=%d", sv[1]);
-	(void)snprintf(opt_sock, sizeof(opt_sock), "--socket=%s",
-		       sess->wayland_socket);
 	(void)snprintf(opt_seat, sizeof(opt_seat), "--seat-fd=%d", 4);
 	(void)snprintf(opt_ctrl, sizeof(opt_ctrl), "--control-fd=%d", 3);
 	comp_pid = fork();
@@ -521,6 +552,8 @@ rdpd_session_start(
 
 	/* Child drops privileges and execs headless wayland with full desktop look. */
 	if (comp_pid == 0) {
+		/* An open log must not be at a descriptor the sockets go to. */
+		closelog();
 		close(sv[0]);
 		if (sess->sessiond_fd >= 0)
 			close(sess->sessiond_fd);
@@ -554,7 +587,35 @@ rdpd_session_start(
 			}
 			(void)fcntl(4, F_SETFD, 0);
 		}
-		drop_privileges(uid, gid, user, home, shell, runtime_dir);
+
+		/* Becomes the user, or ends without starting anything. */
+		err = drop_privileges(uid, gid, user);
+		if (err != 0) {
+			syslog(LOG_ERR, "no session for %s: cannot become the user: %s",
+			       user, strerror(err));
+			_exit(126);
+		}
+
+		/*
+		 * This connection's own directory, new, and made by the user:
+		 * the directory it goes in is the user's to change, so root
+		 * makes nothing there and gives nothing away there.
+		 */
+		(void)snprintf(runtime_name, sizeof(runtime_name), "rdp-%ld",
+			       (long)getppid());
+		err = session_runtime_private(user_run, runtime_name,
+					      runtime_dir, sizeof(runtime_dir));
+		if (err != 0) {
+			syslog(LOG_ERR,
+			       "no session for %s: cannot make a directory in %s: %s",
+			       user, user_run, strerror(err));
+			_exit(126);
+		}
+
+		/* The compositor's socket goes there. */
+		(void)snprintf(opt_sock, sizeof(opt_sock), "--socket=%s/wayland-0",
+			       runtime_dir);
+		session_environment(user, home, shell, runtime_dir);
 		argc = 0;
 		comp_argv[argc++] = (char *)RDPD_WAYLAND_PATH;
 		comp_argv[argc++] = (char *)"--headless";

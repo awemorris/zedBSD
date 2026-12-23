@@ -15,7 +15,9 @@
  * updates fit it so, and given up only when they take three tenths of it;
  * between the two the time stays.  It is given up for the next longer one, and
  * that one is judged anew: a moment in which the machine was busy with
- * something else does not bring a fast one down to the longest time.
+ * something else does not bring a fast one down to the longest time.  Updates
+ * that take a little too much are borne for a second first, as a short run of
+ * them passes; those that take twice as much, or steps that come late, are not.
  *
  * At the shortest time a step is taken at every chance the page's frames
  * have, as by the animations that ask for frames: a chance let go by changes
@@ -43,6 +45,10 @@
 #define TURN_SHARE_TAKEN 0.25
 #define TURN_SHARE_LEFT 0.3
 
+/* The part at which it is given up at once, and how long (seconds) the updates must have taken less than it but too much, to be given up. */
+#define TURN_SHARE_FAR 0.6
+#define TURN_OVER_LONG 1.0
+
 /*
  * How long the pace stays slowed before it may be made quicker again: at first, and at most.  The time doubles each time a pace
  * made quicker is slowed again, so that a load that comes and goes does not move the pace with it; it starts over when the pace
@@ -62,10 +68,12 @@
 #define TURN_FRAME_NEXT 0.0001
 
 /*
- * How much of a new time between two chances goes into the length of a frame: the chances come unevenly (at once while the
- * compositor has room for more frames), and a few short ones must not pass for a display of a higher rate.
+ * How much of a new time between two chances goes into the length of a frame, and how many steps of every frame go by before any
+ * does: the chances come unevenly, the first ones at once while the compositor has room for more frames, and a few short ones must
+ * not pass for a display of a higher rate.
  */
-#define TURN_FRAME_PART (1.0 / 16.0)
+#define TURN_FRAME_PART (1.0 / 32.0)
+#define TURN_FRAME_FIRST 8
 
 /* The times between two steps, the shortest first (at most: turn_length); a level of the pace is an index of it. */
 static const double turn_steps[] = { TURN_FRAME, 2.0 * TURN_FRAME, 3.0 * TURN_FRAME, TURN_LONGEST };
@@ -101,6 +109,9 @@ css_turn_pace_start(
 	pace->heavy_since = 0.0;
 	pace->shared_at = 0.0;
 	pace->late = 0;
+	pace->over = 0;
+	pace->over_since = 0.0;
+	pace->steps = 0;
 	pace->stepped_at = 0.0;
 	pace->frame = TURN_FRAME;
 
@@ -256,8 +267,14 @@ turn_frame_learn(
 	double since;
 
 	/* Only the steps of every frame come at every chance. */
-	if (pace->level != 0 || pace->stepped_at <= 0.0)
+	if (pace->level != 0)
 		return;
+
+	/* The first ones tell of the room the compositor had. */
+	if (pace->steps < TURN_FRAME_FIRST) {
+		pace->steps++;
+		return;
+	}
 
 	/* A long wait tells no more than one of two frames, and one of a clock set back nothing. */
 	since = now - pace->stepped_at;
@@ -336,10 +353,22 @@ turn_note_alone(
 	middle = turn_middle(pace);
 	fitting = turn_level_fitting(pace, middle);
 
+	/* Since when the updates take more of the time there is than lets it stay (a clock set back counts from now). */
+	length = turn_length(pace, pace->level);
+	if (middle <= length * TURN_SHARE_LEFT) {
+		pace->over = 0;
+	} else if (!pace->over || now < pace->over_since) {
+		pace->over = 1;
+		pace->over_since = now;
+	}
+
 	if (fitting > pace->level) {
 		/* The updates no longer fit the time there is, but may still take a little more of it than one newly taken lets them. */
-		length = turn_length(pace, pace->level);
-		if (middle <= length * TURN_SHARE_LEFT)
+		if (!pace->over)
+			return;
+
+		/* A little too much for a short while passes. */
+		if (middle <= length * TURN_SHARE_FAR && now - pace->over_since < TURN_OVER_LONG)
 			return;
 
 		/* The first slowing holds for the first time, and one after the pace was made quicker again twice as long as the one before. */
@@ -414,4 +443,6 @@ turn_level_set(
 	pace->level = level;
 	pace->count = 0;
 	pace->place = 0;
+	pace->over = 0;
+	pace->steps = 0;
 }

@@ -22,17 +22,28 @@ is
 to read the standard output of the command from the stream, or
 .B w
 to write to its standard input.
+An
+.B e
+after either letter sets
+.B FD_CLOEXEC
+on the descriptor of the stream, as for
+.BR fopen (3).
 The child connects the pipe to the standard output
 .RB ( r )
 or the standard input
 .RB ( w )
 and executes the shell; if the shell cannot be executed the child exits with status 127.
 The path of the shell is fixed.
+The child closes the streams of earlier
+.B popen
+calls that are still open in the parent.
 .PP
 .B pclose
 closes
 .IR stream ,
 waits for the child to end, retrying when the wait is interrupted by a signal, and returns the wait status of the child.
+It waits also when the last of the data written to the stream cannot be given to the command, and then fails with the error of the write.
+It is not a cancellation point: a thread cancelled in it is cancelled after the child has ended.
 Only a stream created by
 .B popen
 is accepted.
@@ -55,7 +66,10 @@ is a null pointer, or
 is neither
 .B r
 nor
-.BR w .
+.BR w ,
+with or without an
+.B e
+after it.
 .B pclose:
 .I stream
 is a null pointer or was not created by
@@ -64,19 +78,13 @@ is a null pointer or was not created by
 The errors of
 .BR pipe (2),
 .BR fork (2),
-.BR fdopen (3)
+.BR fdopen (3),
+.BR fclose (3)
 and
 .BR waitpid (2)
 are passed through.
 .SH STANDARDS
 POSIX.1-2001.
-.SH NOTES
-The mode letter
-.B e
-(close on exec) is not supported.
-The child does not close the streams of other
-.B popen
-calls that are open in the parent.
 .SH SEE ALSO
 .BR system (3),
 .BR fopen (3),

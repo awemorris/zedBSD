@@ -812,11 +812,23 @@ touch_press(
 	int32_t tilt_x;
 	int32_t tilt_y;
 	int taken;
+	int secret;
+	int on_keys;
+	char place[KWL_SECRET_PLACE];
+	const char *at;
 
-	/* Where the pen touched, logical, and its tilt, for the tests (WS217). */
+	/* Where the pen touched, logical, and its tilt, for the tests; not while a secret is typed (input-secret.c). */
 	device_tilt(server, device, &tilt_x, &tilt_y);
-	printf("KWL TABLET down device=%s x=%d y=%d direct=%u tilt=%d,%d\n", device->input->path, device->place_x / 256, device->place_y / 256,
-	       device->input->direct, tilt_x / 256, tilt_y / 256);
+	secret = kwl_input_secret(server);
+	if (!secret)
+		secret = kwl_place_unknown(server, device->place_x / 256, device->place_y / 256);
+	if (!secret) {
+		/* A place on the on-screen keyboard tells the key: said only with --log-frames. */
+		on_keys = kwl_keyboard_at(device->place_x / 256, device->place_y / 256);
+		at = kwl_secret_place(place, on_keys && !server->log_frames, device->place_x / 256, device->place_y / 256);
+		printf("KWL TABLET down device=%s%s direct=%u tilt=%d,%d\n", device->input->path, at,
+		       device->input->direct, tilt_x / 256, tilt_y / 256);
+	}
 
 	/* The compositor's grabs, screens and title bars see the press first. */
 	taken = kwl_seat_button_shell(server, time, KWL_BUTTON_LEFT, 1U);
@@ -999,8 +1011,8 @@ tablet_target(
 	int bound;
 	int held;
 
-	/* No client hears the pen while the admin dialog shows (admin-ask.c). */
-	held = kwl_admin_ask_holds(server);
+	/* No client hears the pen while a system dialog holds the input (system-dialog.c). */
+	held = kwl_system_dialog_holds(server);
 	if (held)
 		return NULL;
 
@@ -1206,6 +1218,7 @@ send_axes(
 	unsigned pressure,
 	unsigned tilt)
 {
+	int logged;
 	int32_t words[2];
 	uint32_t value;
 	unsigned fresh;
@@ -1225,7 +1238,8 @@ send_axes(
 		send_tool(device, TOOL_MOTION, words, sizeof(words));
 
 		/* The time the place went out, when the per-frame lines were asked for (ws099-p015's pen latency). */
-		if (device->focus->client->server->log_frames)
+		logged = kwl_log_frames(device->focus->client->server);
+		if (logged)
 			printf("KWL LAT pen surface=%u at_us=%llu\n", device->focus->id, (unsigned long long)kwl_microseconds());
 	}
 
@@ -1598,6 +1612,7 @@ emit(
 	size_t size)
 {
 	int error;
+	int secret;
 
 	/* A failed client is only waiting for cleanup and hears nothing further. */
 	if (client->fatal)
@@ -1610,8 +1625,10 @@ emit(
 		return;
 	}
 
-	/* The exit summary counts every queued seat event. */
-	client->server->seat_events++;
+	/* The exit summary counts every queued seat event, those of a secret's typing left out. */
+	secret = kwl_input_secret(client->server);
+	if (!secret)
+		client->server->seat_events++;
 }
 
 /* Queues one event whose only argument is a string. */

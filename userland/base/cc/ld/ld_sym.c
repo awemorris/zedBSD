@@ -74,8 +74,10 @@ static struct lk_symbol *symbol_get(struct lk_ctx *ctx, const char *name);
 static struct lk_symbol *symbol_local(struct lk_ctx *ctx, struct lk_file *file, uint32_t index);
 static int merge_definition(struct lk_ctx *ctx, struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
 static void merge_reference(struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
+static void settle_dropped(struct lk_ctx *ctx);
 static void merge_visibility(struct lk_symbol *symbol, unsigned visibility);
 static int apply_comdat(struct lk_ctx *ctx, struct lk_file *file);
+static const char *group_signature(const struct lk_file *file, uint32_t index);
 static int add_shared_symbols(struct lk_ctx *ctx, struct lk_file *file);
 static void allocate_commons(struct lk_ctx *ctx);
 static int check_undefined(struct lk_ctx *ctx);
@@ -176,6 +178,10 @@ lk_symbols_add_file(
 			entry_copy.binding = ZC_STB_WEAK;
 			entry_copy.section = ZC_OBJ_UNDEF;
 			merge_reference(symbol, file, index, &entry_copy);
+
+			/* When the kept group turns out not to, the file's own uses of a strong name have no definition. */
+			if (entry->binding == ZC_STB_GLOBAL)
+				symbol->dropped_strongly = 1;
 			continue;
 		}
 
@@ -232,6 +238,9 @@ lk_resolve_archives(
 		}
 	} while (loaded != 0);
 
+	/* No further definition can come now. */
+	settle_dropped(ctx);
+
 	/* Reports a duplicate or damage found while loading members. */
 	if (failed != 0)
 		return -1;
@@ -285,7 +294,7 @@ lk_symbols_finish(
 }
 
 /*
- * Decides which shared objects the output needs.
+ * Decides which shared objects the output needs, and the binding of the names it imports from them.
  */
 void
 lk_symbols_settle_needed(
@@ -294,6 +303,22 @@ lk_symbols_settle_needed(
 	struct lk_symbol *symbol;
 	size_t index;
 
+	/*
+	 * A definition in a shared object does not reach a name that is not visible outside this output.  The name is then
+	 * undefined: 0 with weak references only, and an error when a relocation needs it otherwise.
+	 */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->state != LK_SYM_SHARED || symbol->visibility == ZC_STV_DEFAULT)
+			continue;
+		symbol->state = LK_SYM_UNDEFINED;
+		symbol->binding = ZC_STB_WEAK;
+		if (symbol->referenced_strongly != 0)
+			symbol->binding = ZC_STB_GLOBAL;
+		symbol->value = 0;
+		symbol->size = 0;
+	}
+
 	/* A shared object is needed when it defines a name that some object refers to with a reference that is not weak. */
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
@@ -301,11 +326,18 @@ lk_symbols_settle_needed(
 			symbol->file->needed = 1;
 	}
 
-	/* A name of a shared object that is not needed stays an import, for the program may still load the object; it is weak, so that the program starts without it. */
+	/*
+	 * An import has the binding of the references to it, whatever the shared object calls its definition: the program
+	 * starts without a name it only refers to weakly, and does not start without the others.  A name of a shared object
+	 * that is not needed has weak references only, and stays an import, for the program may still load the object.
+	 */
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
-		if (symbol->state == LK_SYM_SHARED && symbol->file->needed == 0)
-			symbol->binding = ZC_STB_WEAK;
+		if (symbol->state != LK_SYM_SHARED)
+			continue;
+		symbol->binding = ZC_STB_WEAK;
+		if (symbol->referenced_strongly != 0)
+			symbol->binding = ZC_STB_GLOBAL;
 	}
 }
 
@@ -386,7 +418,7 @@ lk_symbol_is_preemptible(
 }
 
 /*
- * Resolved at run time: shared definition, preemptible, or undefined in a dynamic output.
+ * Resolved at run time: shared definition, preemptible, or an undefined name the output leaves to the loader.
  */
 int
 lk_symbol_is_dynamic(
@@ -412,16 +444,32 @@ lk_symbol_is_dynamic(
 	if (preemptible != 0)
 		return 1;
 
-	/* An undefined name is found at run time when it is needed (strongly referenced), or in a shared object whatever the reference. */
-	if (symbol->state == LK_SYM_UNDEFINED) {
-		if (symbol->referenced_strongly != 0)
-			return 1;
-		if (ctx->options->kind == LK_OUTPUT_SHARED)
-			return 1;
-	}
+	/* Any other definition is bound when the output is linked. */
+	if (symbol->state != LK_SYM_UNDEFINED)
+		return 0;
 
-	/* The symbol is bound when the output is linked. */
-	return 0;
+	/* An undefined name that is needed (strongly referenced) is found at run time. */
+	if (symbol->referenced_strongly != 0)
+		return 1;
+
+	/* Another module's definition does not reach a name that is not visible outside this one, so a weak reference to it is 0. */
+	if (symbol->visibility != ZC_STV_DEFAULT)
+		return 0;
+
+	/* A shared object leaves any other weak name to the program that loads it. */
+	if (ctx->options->kind == LK_OUTPUT_SHARED)
+		return 1;
+
+	/* An executable that only refers to it weakly may find it in an object of the running program when it is linked with a shared object; without one there is nothing to look in, and the name is 0. */
+	if (ctx->has_shared == 0)
+		return 0;
+
+	/* A thread-local variable has no address that says it is missing, so the loader does not take a program that leaves one undefined. */
+	if (symbol->type == ZC_STT_TLS)
+		return 0;
+
+	/* The loader looks the name up, and leaves 0 when no object defines it. */
+	return 1;
 }
 
 /*
@@ -737,6 +785,29 @@ merge_reference(
 	}
 }
 
+/* Makes a strong reference of each name whose strong definition went with a dropped COMDAT group and that no object defines otherwise. */
+static void
+settle_dropped(
+	struct lk_ctx *ctx)
+{
+	struct lk_symbol *symbol;
+	size_t index;
+
+	/* The copies of a group may hold different names; the file that lost its copy may still use a name that the kept one lacks. */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->dropped_strongly == 0)
+			continue;
+		if (symbol->state != LK_SYM_UNDEFINED && symbol->state != LK_SYM_SHARED)
+			continue;
+
+		/* The entry is undefined with the binding it had. */
+		symbol->referenced_strongly = 1;
+		if (symbol->state == LK_SYM_UNDEFINED)
+			symbol->binding = ZC_STB_GLOBAL;
+	}
+}
+
 /* Keeps the most constraining visibility of a symbol. */
 static void
 merge_visibility(
@@ -781,7 +852,6 @@ apply_comdat(
 	struct lk_file *file)
 {
 	const struct zc_obj_section *section;
-	const struct zc_obj_symbol *signature;
 	struct lk_file *kept;
 	unsigned char *losers;
 	const char *name;
@@ -817,8 +887,7 @@ apply_comdat(
 			zc_error(ctx->diag, NULL, "%s: group section %lu names a signature symbol that does not exist", file->name, (unsigned long)index);
 			return -1;
 		}
-		signature = zc_obj_symbol_at(file->object, section->info);
-		name = signature->name;
+		name = group_signature(file, section->info);
 		length = strlen(name);
 
 		/* The first group with a signature stays; a later one in another file is dropped. */
@@ -844,6 +913,29 @@ apply_comdat(
 
 	/* Succeeded: only the groups this file keeps have members left. */
 	return 0;
+}
+
+/* Returns the name that a group's signature symbol gives the group. */
+static const char *
+group_signature(
+	const struct lk_file *file,
+	uint32_t index)
+{
+	const struct zc_obj_symbol *symbol;
+	const struct zc_obj_section *section;
+
+	/* The symbol's own name. */
+	symbol = zc_obj_symbol_at(file->object, index);
+	if (symbol->name[0] != '\0' || symbol->type != ZC_STT_SECTION)
+		return symbol->name;
+
+	/* A section symbol has no name of its own; one of no section of the file stays without a name. */
+	if (symbol->section == ZC_OBJ_UNDEF || symbol->section >= file->object->sections.count)
+		return symbol->name;
+
+	/* It stands for its section, whose name is the group's: an assembler signs a group so when the group and a member have one name. */
+	section = zc_obj_section_at(file->object, symbol->section);
+	return section->name;
 }
 
 /* Adds a shared object's dynamic symbols as shared definitions and references. */
@@ -982,6 +1074,13 @@ check_undefined(
 		if (symbol->live_references == 0)
 			continue;
 
+		/* The function that finds a thread-local variable comes from the loader, which is not an input; a static executable has no loader. */
+		if (ctx->options->kind != LK_OUTPUT_EXEC) {
+			from_loader = is_loader_name(symbol->name);
+			if (from_loader != 0 && symbol->visibility == ZC_STV_DEFAULT)
+				continue;
+		}
+
 		/* A shared object may leave a name to the run-time loader, unless the name is not visible to other modules or --no-undefined asks for every definition. */
 		if (ctx->options->kind == LK_OUTPUT_SHARED) {
 			if (symbol->visibility == ZC_STV_HIDDEN || symbol->visibility == ZC_STV_PROTECTED) {
@@ -989,11 +1088,6 @@ check_undefined(
 				continue;
 			}
 			if (ctx->options->no_undefined == 0)
-				continue;
-
-			/* The function that finds a thread-local variable comes from the loader, which is not an input. */
-			from_loader = is_loader_name(symbol->name);
-			if (from_loader != 0)
 				continue;
 		}
 
@@ -1051,8 +1145,16 @@ report_undefined(
 
 			/* An object may have the name in several entries, of which a weak one says nothing about the others. */
 			entry = zc_obj_symbol_at(file->object, (uint32_t)index);
-			if (entry->section != ZC_OBJ_UNDEF || entry->binding != ZC_STB_GLOBAL)
+			if (entry->binding != ZC_STB_GLOBAL)
 				continue;
+
+			/* A definition that went with a dropped COMDAT group is one more use; any other is not. */
+			if (entry->section != ZC_OBJ_UNDEF) {
+				if (entry->section >= file->object->sections.count)
+					continue;
+				if (file->sections[entry->section].discarded == 0)
+					continue;
+			}
 			zc_error(ctx->diag, NULL, "%s: undefined reference to `%s'", file->name, symbol->name);
 			reported = 1;
 			break;
@@ -1075,6 +1177,7 @@ mark_dynamic_needs(
 {
 	struct lk_symbol *symbol;
 	size_t index;
+	int dynamic;
 
 	/* A static executable has no dynamic symbol table. */
 	if (ctx->options->kind == LK_OUTPUT_EXEC)
@@ -1084,11 +1187,12 @@ mark_dynamic_needs(
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
 
-		/* An import: a name a shared object defines, or an undefined one a shared object leaves to the loader, that some kept relocation uses. */
+		/* An import: a name a shared object defines, or an undefined one the output leaves to the loader, that some kept relocation uses. */
 		if (symbol->state == LK_SYM_SHARED || symbol->state == LK_SYM_UNDEFINED) {
 			if (symbol->live_references == 0)
 				continue;
-			if (symbol->state == LK_SYM_UNDEFINED && ctx->options->kind != LK_OUTPUT_SHARED)
+			dynamic = lk_symbol_is_dynamic(ctx, symbol);
+			if (dynamic == 0)
 				continue;
 			symbol->needs |= LK_NEED_DYNSYM;
 			continue;
@@ -1402,7 +1506,11 @@ member_is_needed(
 		symbol = lk_symbol_lookup(ctx, entry->name);
 		if (symbol == NULL)
 			continue;
-		if (symbol->state != LK_SYM_UNDEFINED)
+		if (symbol->state != LK_SYM_UNDEFINED && symbol->state != LK_SYM_SHARED)
+			continue;
+
+		/* A shared object's definition is one, unless the name is not visible outside this output. */
+		if (symbol->state == LK_SYM_SHARED && symbol->visibility == ZC_STV_DEFAULT)
 			continue;
 		if (symbol->referenced_strongly == 0)
 			continue;

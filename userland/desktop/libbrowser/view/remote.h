@@ -71,7 +71,9 @@ struct paint_scene *view_remotes_scene(void *context, uint64_t frame, layout_uni
 /*
  * Hands a pointer's or a key's input to a frame (its viewport's place for
  * a pointer), on the page's own thread: type is the DOM's event type
- * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup"), or "leave" when the mouse leaves the frame.
+ * ("mousemove", "mousedown", "mouseup", "wheel", "keydown", "keyup"), "leave" when the mouse leaves the frame, or "wheeltold"
+ * for a wheel the program has scrolled the page for (the frame hears of it and scrolls nothing).
+ * A wheel the frame's page does not stop scrolls the frame, or what is around it when nothing in it can move.
  * A press (mousedown, or a tap's below) that was handed over makes the frame the
  * keys' until it said whether it took the focus (view_remotes_focus, which runs
  * before a press, so that what the frame hears of the focus is in order).
@@ -87,6 +89,28 @@ int view_remotes_pointer(struct view_remotes *remotes, uint64_t frame, const cha
 #define VIEW_REMOTE_TAP_PRESS 4
 #define VIEW_REMOTE_TAP_RELEASE 5
 int view_remotes_touch(struct view_remotes *remotes, uint64_t frame, int what, uint32_t contact, const struct page_pointer *pointer);
+
+/*
+ * The program's scroll gesture (its number) in a frame.  view_remotes_scroll_ask asks a frame, on the page's own thread,
+ * which scroller at the pointer's place can move toward its distance: the frame keeps it for the gesture, and says only
+ * whether there is one (view_scroll_answered); it reports what view_remotes_pointer reports, and the frame does not answer
+ * after an error.  view_remotes_scroll_hold makes the gesture that frame's from then on, with the scroller as the program is
+ * given it (target), and view_remotes_scroll_drop lets go of what a frame chose for a gesture, or of the one held (frame 0).
+ *
+ * The gesture held goes to its frame from any thread, and what the frame does with it is the program's to read: the page's own
+ * thread has no part in it, so that nothing of how far the frame scrolls shows in the time its scripts run in.
+ * view_remotes_scroll_step moves the scroller by a distance inside its range (moves that wait for the frame's thread add
+ * up), or ends the gesture (end), and view_remotes_scroll_target tells the scroller: its place is the sum of the moves, and
+ * its range ends there on a side the frame could not move it further to.  Both report whether the gesture is the one held.
+ */
+int view_remotes_scroll_ask(struct view_remotes *remotes, uint64_t frame, uint32_t gesture, const struct page_pointer *pointer);
+void view_remotes_scroll_hold(struct view_remotes *remotes, uint64_t frame, uint32_t gesture, const struct browser_scroll_target *target);
+void view_remotes_scroll_drop(struct view_remotes *remotes, uint64_t frame, uint32_t gesture);
+int view_remotes_scroll_step(struct view_remotes *remotes, uint32_t gesture, int end, double delta_x, double delta_y);
+int view_remotes_scroll_target(struct view_remotes *remotes, uint32_t gesture, struct browser_scroll_target *target);
+
+/* How far the range of a scroller in a frame goes for the program until the gesture came to its end: further than any scroller, as the frame keeps its own range to itself. */
+#define VIEW_REMOTE_SCROLL_RANGE 10000000.0
 
 /*
  * Hands a key's input to a frame, on the page's own thread, which does with
@@ -110,19 +134,22 @@ uint64_t view_remotes_focus(struct view_remotes *remotes, struct page *page, int
 /* A press moved the page's focus, on the page's own thread: no frame that a press went into before has the keys for it. */
 void view_remotes_page_pressed(struct view_remotes *remotes);
 
-/*
- * The person chose, with an input made at a time (wb_stats_now_us's clock),
- * the document the last view_remotes_focus reported, on the page's own thread:
- * the keys are its since then, not since the input was carried out.
- */
-void view_remotes_chosen(struct view_remotes *remotes, int64_t input_us);
+/* Reports, once, when the frame that has the keys was given another agent's document (wb_stats_now_us's clock), 0 when it was not. */
+int64_t view_remotes_moved(struct view_remotes *remotes);
 
 /*
- * Whether what the person typed at a time (the same clock) was meant for the
- * document the last view_remotes_focus reported, on the page's own thread: 0
- * when another document had the keys then, whose text it is.
+ * Hands an authenticator's answer to the frame whose window made the request, on the page's own thread.  Reports 0,
+ * ENOENT when no frame waits for that request, or ENOMEM.
  */
-int view_remotes_meant(const struct view_remotes *remotes, int64_t input_us);
+int view_remotes_authenticator_answer(struct view_remotes *remotes, uint64_t id, const struct browser_authenticator_result *result);
+
+/*
+ * The view's side of the frames' requests for an authenticator (view.c), for any thread of the view: whether the
+ * program has them, a number no other request of the view has, and the program told of a request (or its end).
+ */
+int view_authenticator_offered(struct browser_view *view);
+uint64_t view_authenticator_number(struct browser_view *view);
+void view_authenticator_tell(struct browser_view *view, const struct browser_authenticator_request *request);
 
 /* The calls a page gives its iframes of other origins through (frames.c's table holds them). */
 int view_remotes_load(void *context, struct page *page, struct dom_element *element, const struct page_remote_response *response);
@@ -168,6 +195,16 @@ void view_remotes_presented(struct view_remotes *remotes);
 #define VIEW_HISTORY_STOP 4
 int view_history_of_key(const char *key, uint32_t modifiers);
 void view_history_do(struct browser_view *view, int action);
+
+/*
+ * Scrolls what is around an iframe whose frame of another agent did not use a wheel or a key, on the page's own thread
+ * (view.c): the innermost scroller around it that can move, or the page, by a key's step (a PAGE_SCROLL_) or, for
+ * PAGE_SCROLL_NONE, by a wheel's distance in pixels.
+ */
+void view_scroll_around(struct browser_view *view, struct dom_element *element, int step, double delta_x, double delta_y);
+
+/* What a frame of another agent answered for the program's scroll gesture, on the page's own thread (view.c): whether something in it moves. */
+void view_scroll_answered(struct browser_view *view, uint32_t gesture, int moves);
 
 /* Makes a frame's page on its thread (view.c): the view's fonts, console, loader and instance, the size it is laid out at, its heap's stack to here. */
 int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, float zoom, int dark, int screen_width, int screen_height, struct page_heap *shared, struct page **page);
