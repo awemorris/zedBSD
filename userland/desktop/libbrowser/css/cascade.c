@@ -20003,6 +20003,21 @@ cascade_apply(
 	case CSS_PROP_CONTAIN:
 		style->contain = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
 		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		/* The block keyword in the low four bits, the inline one above. */
+		style->scroll_snap_align[0] = 0U;
+		style->scroll_snap_align[1] = 0U;
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->scroll_snap_align[0] = (unsigned char)(value->keyword & 0x0f);
+			style->scroll_snap_align[1] = (unsigned char)(value->keyword >> 4);
+		}
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
 		break;
@@ -21107,6 +21122,16 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = parent->contain;
+		break;
+	case CSS_PROP_SCROLL_SNAP_TYPE:
+		style->scroll_snap_type = parent->scroll_snap_type;
+		break;
+	case CSS_PROP_SCROLL_SNAP_ALIGN:
+		style->scroll_snap_align[0] = parent->scroll_snap_align[0];
+		style->scroll_snap_align[1] = parent->scroll_snap_align[1];
+		break;
+	case CSS_PROP_SCROLL_SNAP_STOP:
+		style->scroll_snap_stop = parent->scroll_snap_stop;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = parent->touch_action;

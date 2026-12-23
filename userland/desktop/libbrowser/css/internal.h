@@ -588,6 +588,10 @@ enum css_property {
 	CSS_PROP_SVG_R,
 	CSS_PROP_SVG_RX,
 	CSS_PROP_SVG_RY,
+	/* CSS Scroll Snap: the axis and strictness of a scroll container, and where each box snaps and whether it may be passed. */
+	CSS_PROP_SCROLL_SNAP_TYPE,
+	CSS_PROP_SCROLL_SNAP_ALIGN,
+	CSS_PROP_SCROLL_SNAP_STOP,
 	CSS_PROP_COUNT
 };
 
