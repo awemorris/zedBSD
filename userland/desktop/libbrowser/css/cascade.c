@@ -21477,6 +21477,9 @@ cascade_length(
 	case CSS_DUNIT_MM:
 		length.value = value->number * 96.0f / 25.4f * engine->work.zoom_eff;
 		break;
+	case CSS_DUNIT_Q:
+		length.value = value->number * 96.0f / 101.6f * engine->work.zoom_eff;
+		break;
 	case CSS_DUNIT_VW:
 		length.value = value->number * engine->viewport_width / 100.0f * engine->work.zoom_eff;
 		break;
