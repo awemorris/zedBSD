@@ -13,8 +13,10 @@ The packages are the ones the configuration selects.  A package's directory
 in the build, BUILD/packages/PACKAGE/, holds two records of it:
 
   root-files  written by the package's own make (userland/base/package.mk):
-                file PATH:MODE:SOURCE   a file of the root, SOURCE relative
-                                        to BUILD
+                file PATH:MODE:SOURCE[:ORIGIN]
+                                        a file of the root, SOURCE relative
+                                        to BUILD, and for a file that is only
+                                        copied, the ORIGIN it is a copy of
                 need PACKAGE            a package that makes a library this
                                         one links
   needs       written by the build of all the packages (mk/userland.mk): the
@@ -26,8 +28,11 @@ what the records list is copied: the build directory may still hold files of
 an earlier build (of a package that is gone or no longer selected, or at a
 place a program has left), and those stay out of the root.
 
-A record or a file of a record that is missing, and two packages that put
-different files at one path, are errors: the exit status is 1 and nothing
+Two packages may name one path when they copy the same ORIGIN there.  Two
+that put different files at one path (two origins, or a file that either of
+them makes) are an error, since the build directory holds only the one made
+last.  So are a record or a file of a record that is missing, and a path
+that leads out of the root or of BUILD: the exit status is 1 and nothing
 that needs the root's tree goes on.
 """
 
@@ -41,6 +46,11 @@ import sys
 
 class RecordError(Exception):
     """A failure that is reported in a line and ends the run."""
+
+
+def inside(path):
+    """Whether a path, taken below a directory, stays there."""
+    return bool(path) and ".." not in path.split("/")
 
 
 class Package:
@@ -60,8 +70,11 @@ class Package:
                 continue
             kind, _, value = line.partition(" ")
             if kind == "file":
-                path, mode, source = value.split(":", 2)
-                self.files.append((path, int(mode, 8), source))
+                path, mode, source, *origin = value.split(":", 3)
+                if not path.startswith("/") or not inside(path) or not inside(source):
+                    raise RecordError(f"the record of the package {name} has a path that leads elsewhere: {line}")
+                # What is no copy is this package's own.
+                self.files.append((path, int(mode, 8), source, origin[0] if origin else f"the package {name}"))
             elif kind == "need":
                 self.libraries.append(value)
             else:
@@ -117,19 +130,19 @@ def main():
     # Two packages may name one file (at and batch, /etc/at.deny), but not two.
     chosen = {}
     for name in sorted(packages):
-        for path, mode, source in packages[name].files:
-            before = chosen.setdefault(path, (mode, source, name))
-            if before[:2] != (mode, source):
-                raise RecordError(f"the packages {before[2]} and {name} put different files at {path}")
+        for path, *file in packages[name].files:
+            before, other = chosen.setdefault(path, (file, name))
+            if before != file:
+                raise RecordError(f"the packages {other} and {name} put different files at {path} ({before[2]}, {file[2]})")
 
     for path in sorted(chosen):
-        mode, source, name = chosen[path]
-        origin = os.path.join(options.build, source)
+        (mode, source, _), name = chosen[path]
+        made = os.path.join(options.build, source)
         destination = os.path.join(options.root, path.lstrip("/"))
-        if not os.path.isfile(origin):
-            raise RecordError(f"the package {name} lists {path}, which is not in the build ({origin})")
+        if not os.path.isfile(made):
+            raise RecordError(f"the package {name} lists {path}, which is not in the build ({made})")
         os.makedirs(os.path.dirname(destination), exist_ok=True)
-        shutil.copyfile(origin, destination)
+        shutil.copyfile(made, destination)
         os.chmod(destination, mode)
 
 

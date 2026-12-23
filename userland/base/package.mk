@@ -39,10 +39,15 @@
 # What a package makes for the root goes in the build directory, and the
 # package's record (root-files) lists it.  The root takes what the records of
 # its packages list and nothing else, so a file an earlier build left in the
-# build directory stays out of it.  The declarations fill the record in; a
-# Makefile with a rule of its own for a file of the root adds the file to
-# STANDALONE_ROOT_FILES, as PATH:MODE:SOURCE with the source relative to the
-# build directory.
+# build directory stays out of it.  The declarations fill the record in.  A
+# Makefile that makes a file of the root with a rule of its own must add the
+# file to STANDALONE_ROOT_FILES itself, as PATH:MODE:SOURCE with the source
+# relative to the build directory:
+#
+#   STANDALONE_ROOT_FILES += /usr/lib/name/table:0644:usr/lib/name/table
+#
+# Nothing notices a file that is made and not added: the build succeeds, and
+# the root does not have the file.
 #
 
 # The top-level build reads a package's Makefile from the repository root
@@ -337,8 +342,9 @@ standalone_makeable_so = $(strip $(foreach req,$(1),$(if $(call standalone_requi
 	$(call standalone_required_so,$(req))))))
 
 #
-# A required shared library missing from the build is made by its package,
-# once per make: (1) library, (2) package directory.  The top-level build
+# A required shared library missing from the build, or without the record
+# of its package, which the root needs, is made by its package, once per
+# make: (1) library, (2) package directory.  The top-level build
 # normally made it first (mk/userland.mk orders the packages); this rule
 # covers a package made on its own.  The libraries are made one after
 # another (each waits for the one before, order-only): a library's own
@@ -354,6 +360,10 @@ STANDALONE_REQUIRED_RULE_$(1) := 1
 $$(STANDALONE_DYNAMIC_DIR)/$(1): | $$(STANDALONE_REQUIRED_LAST)
 	$$(call standalone_log,MAKE,userland/$(2))
 	$$(Q)$$(MAKE) -C "$$(REPO_ROOT)/userland/$(2)"
+# The library is there and the record of its package is not.
+ifeq ($$(wildcard $$(STANDALONE_BUILD_DIR)/packages/$(notdir $(2))/root-files),)
+$$(STANDALONE_DYNAMIC_DIR)/$(1): FORCE
+endif
 STANDALONE_REQUIRED_LAST := $$(STANDALONE_DYNAMIC_DIR)/$(1)
 endif
 
@@ -475,9 +485,8 @@ endif
 # object's name in the archive is its path with the slashes made dashes,
 # since two sources may have the same file name (vi's command.c and the
 # shared one).  The
-# program's own file and mode record, left by a build that made it on its
-# own, are removed, so that the root has the link in their place.  The
-# package's record names it to the single program.
+# program's own file, left by a build that made it on its own, is removed.
+# The package's record names it to the single program.
 #
 ifeq ($(call standalone_in_single,$(7),$(6)),y)
 STANDALONE_OUTPUT_$(1) = $$(STANDALONE_WORK_DIR_$(1))/single.a
@@ -604,6 +613,9 @@ endef
 # A data file's mode in the root: a script in a directory of programs runs.
 standalone_data_mode = $(if $(filter /bin/% /sbin/% /usr/bin/% /usr/sbin/% /usr/libexec/%,$(1)),0755,0644)
 
+# A data file's source for the record, one name however it is written: from the top of the tree, or absolute outside it.
+standalone_data_origin = $(patsubst $(REPO_ROOT)/%,%,$(abspath $(if $(filter /%,$(1)),$(1),$(REPO_ROOT)/$(1))))
+
 #
 # One data file: (1) package, (2) destination, (3) source from the top of
 # the tree or absolute.  It is copied into the build when its source, or the
@@ -611,11 +623,12 @@ standalone_data_mode = $(if $(filter /bin/% /sbin/% /usr/bin/% /usr/sbin/% /usr/
 # makes it (a fetched source keeps the fetcher's private mode), and the root
 # takes it from there.  The copy is made under a name of its own and moved
 # into place, so that two packages that name the same destination (at and
-# batch, /etc/at.deny) may make it at the same time.
+# batch, /etc/at.deny) may make it at the same time.  They must copy the same
+# source: the record names it, and the root is not made from two that differ.
 #
 define STANDALONE_DATA_RULE
 STANDALONE_DATA_OUTPUTS_$(1) += $$(STANDALONE_BUILD_DIR)$(2)
-STANDALONE_ROOT_FILES += $(2):$(call standalone_data_mode,$(2)):$(patsubst /%,%,$(2))
+STANDALONE_ROOT_FILES += $(2):$(call standalone_data_mode,$(2)):$(patsubst /%,%,$(2)):$(call standalone_data_origin,$(3))
 $$(STANDALONE_BUILD_DIR)$(2): $(if $(filter /%,$(3)),$(3),$$(REPO_ROOT)/$(3)) Makefile
 	$$(call standalone_log,DATA,$(2))
 	$$(Q)mkdir -p "$$(@D)"
@@ -740,8 +753,9 @@ STANDALONE_DRY_RUN := $(findstring n,$(firstword -$(MAKEFLAGS)))
 
 #
 # The record of what this package puts in the root: a line "file
-# PATH:MODE:SOURCE" for each file, and a line "need PACKAGE" for each package
-# that makes a library it requires (mk/tools/rootfs-packages.py reads it).
+# PATH:MODE:SOURCE" for each file (a data file's ends with ":" and what it is
+# a copy of), and a line "need PACKAGE" for each package that makes a library
+# it requires (mk/tools/rootfs-packages.py reads it).
 # make writes it itself, since the list may be longer than a command's
 # argument may be.  It comes after everything the package makes, and is
 # replaced as a whole.  The package's stamp is the top-level build's to touch
@@ -750,10 +764,13 @@ STANDALONE_DRY_RUN := $(findstring n,$(firstword -$(MAKEFLAGS)))
 standalone_record_lines = $(subst $(standalone_newline)$(standalone_space),$(standalone_newline),$(foreach entry,$(2),$(1) $(entry)$(standalone_newline)))
 STANDALONE_ROOT_RECORD = $(call standalone_record_lines,file,$(STANDALONE_ROOT_FILES) $(STANDALONE_ROOT_PAGES))$(call standalone_record_lines,need,$(sort $(STANDALONE_ROOT_NEEDS)))
 
+# The record while it is not in place yet, under a name of this make's own (its process number).
+STANDALONE_ROOT_RECORD_TMP := $(STANDALONE_PACKAGE_DIR)/root-files.tmp.$(shell echo $$PPID)
+
 .PHONY: standalone-package-record
 standalone-package-record: build | $(STANDALONE_PACKAGE_DIR)
-	$(if $(STANDALONE_DRY_RUN),,$(file >$(STANDALONE_PACKAGE_DIR)/root-files.tmp,$(STANDALONE_ROOT_RECORD)))
-	$(Q)mv -f "$(STANDALONE_PACKAGE_DIR)/root-files.tmp" "$(STANDALONE_PACKAGE_DIR)/root-files"
+	$(if $(STANDALONE_DRY_RUN),,$(file >$(STANDALONE_ROOT_RECORD_TMP),$(STANDALONE_ROOT_RECORD)))
+	$(Q)mv -f "$(STANDALONE_ROOT_RECORD_TMP)" "$(STANDALONE_PACKAGE_DIR)/root-files"
 
 #
 # The record of the programs this package puts in the single program,

@@ -68,15 +68,22 @@ ROOTFS_SERVICE_FILES := \
 	$(if $(filter y,$(CONFIG_GRAPHICAL_LOGIN)),--file /etc/keiland/session=userland/desktop/sessiond/session.sh --mode /etc/keiland/session=0755) \
 	$(if $(filter y,$(CONFIG_GRAPHICAL_LOGIN)),--file /etc/keiland/autologin=userland/desktop/sessiond/autologin --mode /etc/keiland/autologin=0644)
 
+# The run-time loader, on a platform whose C library makes one.
+ROOTFS_LD_SO := $(if $(filter %/ld.so,$(LIBC_ALL_TARGETS)),$(BUILD)/dynamic/ld.so)
+
 ROOTFS_DYNAMIC_INPUTS := \
 	$(BUILD)/dynamic/libc.so \
 	$(BUILD)/dynamic/libutil.so \
-	$(if $(wildcard $(BUILD)/dynamic/ld.so),$(BUILD)/dynamic/ld.so)
+	$(ROOTFS_LD_SO)
+
+# The sysroot's rule puts these in the build directory, so one that is
+# missing is there once the sysroot is complete.
+$(ROOTFS_DYNAMIC_INPUTS): | $(SYSROOT_COMPLETE_STAMP)
 
 ROOTFS_DYNAMIC_FILES := \
 	--file /lib/libc.so=$(BUILD)/dynamic/libc.so \
 	--file /lib/libutil.so=$(BUILD)/dynamic/libutil.so \
-	$(if $(wildcard $(BUILD)/dynamic/ld.so),--file /lib/ld.so=$(BUILD)/dynamic/ld.so --mode /lib/ld.so=0755) \
+	$(if $(ROOTFS_LD_SO),--file /lib/ld.so=$(ROOTFS_LD_SO) --mode /lib/ld.so=0755) \
 	--mode /lib/libc.so=0755 \
 	--mode /lib/libutil.so=0755
 
@@ -91,6 +98,10 @@ include userland/desktop/wallpapers/Makefile
 ifneq ($(strip $(CONFIG_USERLAND_SINGLEBINARY)),)
 ROOTFS_PACKAGE_LINK_RECORDS := $(BUILD)/packages/crunch/rootfs-links
 endif
+
+# The records of the packages made so far.  A package made on its own writes
+# its record and leaves its stamp alone, so the root follows the records too.
+ROOTFS_PACKAGE_RECORDS := $(wildcard $(BUILD)/packages/*/root-files)
 
 ROOTFS_CONFIG_STAMP := \
 	$(BUILD)/.rootfs-config
@@ -139,7 +150,7 @@ endef
 
 define ROOTFS_TREE_RULE_AT
 $(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk mk/tools/rootfs-packages.py \
-	$(PACKAGE_INPUTS) $(PROGRAM_STAMPS) $(ROOTFS_DEVELOPMENT_INPUTS) $(ROOTFS_EXTRA_INPUTS)
+	$(PACKAGE_INPUTS) $(PROGRAM_STAMPS) $(ROOTFS_PACKAGE_RECORDS) $(ROOTFS_DEVELOPMENT_INPUTS) $(ROOTFS_EXTRA_INPUTS)
 	@rm -rf $(4)
 	@umask 022; mkdir -p $(4) $(addprefix $(4)/,\
  $(ROOTFS_DIRECTORIES) $(ROOTFS_STICKY_DIRECTORIES))

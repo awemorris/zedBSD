@@ -512,8 +512,9 @@ The rules are as follows.
 - A userland package: put a `Makefile` that reads `package.mk` in `userland/<group>/<name>/`, and add the name to
   `CONFIG_USERLAND_PROGRAMS` in the platform's `defaults.mk` (or in the user's configuration). One package may build
   several programs and libraries. If a library from another package is needed first, add a rule between stamps to
-  `mk/userland.mk`. A file that the package's own rule (not a declaration of `package.mk`) puts in the build directory
-  for the root must be added to `STANDALONE_ROOT_FILES`, or the root does not get it.
+  `mk/userland.mk`. **A file of the root that the Makefile makes with a rule of its own (not with a declaration of
+  `package.mk`) must be added to `STANDALONE_ROOT_FILES`**, as `PATH:MODE:SOURCE` with the source relative to `$(BUILD)`.
+  Nothing notices a missing one: the build succeeds, and the root does not have the file.
 - A new group of objects that needs rebuild tracking should also be added to `mk/tracking.mk`.
 
 ### 6.3 A new platform

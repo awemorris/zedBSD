@@ -118,6 +118,9 @@ FORCE_PACKAGE_SOURCES:
 # Whether make only shows its commands (-n), and so may write nothing.
 PACKAGE_DRY_RUN := $(findstring n,$(firstword -$(MAKEFLAGS)))
 
+# The list's name while it is not in place yet, this make's own (its process number).
+PACKAGE_SOURCES_TMP := sources.tmp.$(shell echo $$PPID)
+
 define PROGRAM_RULE
 _CHILD_DIRS_$(1) := $$(filter $(1)%/,$$(filter-out $(1),$$(ALL_PROGRAM_DIRS)))
 _CHILD_SRCS_$(1) := $$(foreach c,$$(_CHILD_DIRS_$(1)),$$(wildcard $$(c)* $$(c)*/* $$(c)*/*/*) $$(patsubst %/,%,$$(c)))
@@ -136,10 +139,10 @@ $$(_PKG_DIR_$(1)):
 	@mkdir -p $$@
 
 $$(_PKG_DIR_$(1))/.stamp: $$(_PKG_SRCS_$(1)) userland/base/package.mk mk/userland.mk $$(PACKAGE_CONFIG_STAMP) | $$(_PKG_DIR_$(1))
-	$$(if $$(PACKAGE_DRY_RUN),,$$(file >$$(@D)/sources.tmp,$$(_PKG_SRCS_$(1))))
+	$$(if $$(PACKAGE_DRY_RUN),,$$(file >$$(@D)/$$(PACKAGE_SOURCES_TMP),$$(_PKG_SRCS_$(1))))
 	@$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(USERLAND_CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(USERLAND_AS)" LD="$$(USERLAND_LD)" RANLIB="$$(USERLAND_RANLIB)" NM="$$(USERLAND_NM)" OBJCOPY="$$(USERLAND_OBJCOPY)" OBJDUMP="$$(USERLAND_OBJDUMP)" READELF="$$(USERLAND_READELF)" STRIP="$$(USERLAND_STRIP)" $$(USERLAND_AR_ARG)
 	@printf '%s\n' '$$(sort $$(patsubst $$(BUILD)/packages/%/.stamp,%,$$(filter $$(BUILD)/packages/%/.stamp,$$^)))' > $$(@D)/needs
-	@mv -f $$(@D)/sources.tmp $$(@D)/sources && touch $$@
+	@mv -f $$(@D)/$$(PACKAGE_SOURCES_TMP) $$(@D)/sources && touch $$@
 
 .PHONY: $(1) $(patsubst %/,%,$(1))
 $(1) $(patsubst %/,%,$(1)): $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp

@@ -73,6 +73,11 @@ $(LIBC_TRACKED_OBJS): CC += -MMD -MP
 # A platform without a C library has no sysroot.
 ifneq ($(HEADERS_INSTALLED_STAMP),)
 
+# Without a list, every header would be taken away from the sysroot.
+ifeq ($(strip $(PUBLIC_HEADERS)),)
+$(error PUBLIC_HEADERS names no header of include/libc and include/uapi)
+endif
+
 # The sysroot, which the root's development files are copied from, has the
 # public headers of the tree and no others.  Installing them again takes
 # away none that the tree no longer has, so the list of them is kept, and a
