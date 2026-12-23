@@ -735,7 +735,8 @@ rule_define_variable(
 /*
  * Carries out a vpath directive: with directories, adds them for the
  * pattern; without, forgets the pattern (or, with no pattern, every
- * pattern).
+ * pattern).  As the names of targets have no ./ before them, the pattern
+ * loses its own.
  */
 void
 rule_vpath_set(
@@ -747,6 +748,10 @@ rule_vpath_set(
 	struct vpath_entry *entry;
 	size_t index;
 	int compare;
+
+	/* The pattern as the names it is for are written. */
+	if (pattern != NULL)
+		pattern = make_plain_name(pattern);
 
 	/* Forgetting: every entry, or those of the pattern. */
 	if (count == 0) {

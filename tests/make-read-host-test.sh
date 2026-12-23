@@ -1,7 +1,7 @@
 #!/bin/sh
 # Host test of how make reads the lines of a makefile: what a # starts, which
-# blanks a value keeps, which characters a backslash escapes in a rule, and
-# what a directive says of text after it.
+# blanks a value keeps, which characters a backslash escapes in a rule, what
+# a directive says of text after it, and how long a very long line takes.
 #
 #   sh tests/make-read-host-test.sh [WORKDIR]
 #
@@ -38,6 +38,8 @@ MAKE=$WORK/make
 
 FAILED=0
 COUNT=0
+# How many seconds a make may take before it is stopped, which is a FAIL.
+LIMIT=60
 # check NAME EXPECTED [ARGS...]: runs make on the makefile of standard input
 # in a new directory; PASS when what it writes (stdout and stderr) is EXPECTED.
 check() {
@@ -48,7 +50,7 @@ check() {
 	D=$WORK/$COUNT
 	mkdir -p "$D"
 	cat >"$D/Makefile"
-	got=$(cd "$D" && "$MAKE" "$@" 2>&1)
+	got=$(cd "$D" && timeout -k 2 "$LIMIT" "$MAKE" "$@" 2>&1)
 	if [ "$got" = "$want" ]; then
 		echo "PASS: $name"
 	else
@@ -228,6 +230,49 @@ endif foo # comment
 endif# comment
 all: ; @echo yes
 EOF
+
+# A ./ before the pattern of vpath goes, as the one before a name does.
+mkdir -p "$WORK/$((COUNT + 1))/src"
+: >"$WORK/$((COUNT + 1))/src/x.c"
+check "vpath: ./ before the pattern" "src/x.c" <<'EOF'
+vpath ./%.c src
+all: ./x.c ; @echo $^
+EOF
+mkdir -p "$WORK/$((COUNT + 1))/src"
+: >"$WORK/$((COUNT + 1))/src/x.c"
+check "vpath: ./ before a pattern to forget" \
+"make: *** No rule to make target 'x.c', needed by 'all'.  Stop." <<'EOF'
+vpath %.c src
+vpath ./%.c
+all: x.c ; @echo $^
+EOF
+
+# repeat COUNT TEXT: the text that many times, without a newline.
+repeat() {
+	awk -v count="$1" -v text="$2" \
+	    'BEGIN { for (i = 0; i < count; i++) printf "%s", text }'
+}
+
+# A long run of backslashes is read once, not again from each of them: what
+# takes a fraction of a second would take minutes.  The awk of repeat reads
+# \\ as one.
+LIMIT=10
+{
+	printf 'A := '
+	repeat 300000 '\\'
+	printf 'z # comment\n$(info $(words $(A)) $(patsubst %z,z,$(A)))\n'
+	printf 'all: ; @:\n'
+} >"$WORK/long.mk"
+check "long: backslashes in a value" "1 z" <"$WORK/long.mk"
+{
+	printf 'all: ; @echo ran\nx: y'
+	repeat 300000 '\\'
+	printf 'z ; w\nx'
+	repeat 300000 '\\'
+	printf ': y\n'
+} >"$WORK/long.mk"
+check "long: backslashes in a rule" "ran" <"$WORK/long.mk"
+LIMIT=60
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL

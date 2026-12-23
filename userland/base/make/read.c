@@ -100,7 +100,7 @@ static void add_recipe_line(struct reader *reader, const char *line);
 static void join_continuations(char *line);
 static void strip_comment(char *line);
 static size_t reference_length(const char *text);
-static size_t escape_length(const char *text, char character);
+static size_t backslash_count(const char *text);
 static char *skip_blanks(char *text);
 static int word_is(const char *text, const char *word, char **rest);
 static int is_used(const struct reader *reader);
@@ -752,8 +752,16 @@ strip_comment(
 			continue;
 		}
 
-		/* Of the backslashes before a #, each two are one, and an odd one makes the # a character. */
-		length = escape_length(read, '#');
+		/* Backslashes before any other character than a # stay. */
+		length = backslash_count(read);
+		if (length > 0 && read[length] != '#') {
+			memmove(write, read, length);
+			write += length;
+			read += length;
+			continue;
+		}
+
+		/* Of those before a #, each two are one, and an odd one makes the # a character. */
 		if (length > 0) {
 			memset(write, '\\', length / 2U);
 			write += length / 2U;
@@ -827,27 +835,24 @@ reference_length(
 }
 
 /*
- * Returns how many backslashes a text starts with when the character they
- * may escape follows them (it is escaped when they are odd), or 0.
+ * Returns how many backslashes a text starts with.  Whoever copies a line
+ * takes all of them at once, whether they escape what follows or not: a
+ * long run that is counted again from each of its characters takes a time
+ * that grows with its square.
  */
 static size_t
-escape_length(
-	const char *text,
-	char character)
+backslash_count(
+	const char *text)
 {
-	size_t length;
+	size_t count;
 
-	/* The backslashes. */
-	length = 0;
-	while (text[length] == '\\')
-		length++;
+	/* Up to the first other character. */
+	count = 0;
+	while (text[count] == '\\')
+		count++;
 
-	/* They escape nothing before any other character. */
-	if (text[length] != character)
-		return 0;
-
-	/* Succeeded: how many they are. */
-	return length;
+	/* Succeeded. */
+	return count;
 }
 
 /* Returns the text after its leading blanks. */
@@ -1437,9 +1442,11 @@ find_separator(
 			return 1;
 		}
 
-		/* The backslashes before a colon belong to it. */
-		length = escape_length(cursor, ':');
+		/* The backslashes before a colon belong to it; what else follows some is looked at by itself. */
+		length = backslash_count(cursor);
 		cursor += length;
+		if (length > 0 && *cursor != ':')
+			continue;
 
 		/* := and ::= are assignments, whatever is before them. */
 		if (*cursor == ':') {
@@ -1553,8 +1560,8 @@ cut_recipe(
 		}
 
 		/* So is a # with the backslashes before it, which strip_comment() reads. */
-		length = escape_length(read, '#');
-		if (length > 0 || *read == '#') {
+		length = backslash_count(read);
+		if (read[length] == '#') {
 			if (length % 2U == 0)
 				in_comment = 1;
 			memmove(write, read, length + 1U);
@@ -1563,7 +1570,15 @@ cut_recipe(
 			continue;
 		}
 
-		/* A comment hides the rest of the line. */
+		/* A comment hides the rest of the line, and backslashes before any other character than a ; stay. */
+		if (length > 0 && (in_comment || read[length] != ';')) {
+			memmove(write, read, length);
+			write += length;
+			read += length;
+			continue;
+		}
+
+		/* The characters of a comment. */
 		if (in_comment) {
 			*write = *read;
 			write++;
@@ -1572,7 +1587,6 @@ cut_recipe(
 		}
 
 		/* Of the backslashes before a ;, each two are one, and an odd one makes the ; a character. */
-		length = escape_length(read, ';');
 		if (length > 0) {
 			memset(write, '\\', length / 2U);
 			write += length / 2U;
@@ -1802,6 +1816,7 @@ expand_names(
 	char *write;
 	size_t index;
 	size_t length;
+	size_t kept;
 
 	/* The names as they expand: a : in the value of a variable is escaped too. */
 	expanded = expand(context, text);
@@ -1813,15 +1828,22 @@ expand_names(
 		read = make_plain_name(names[index]);
 		write = names[index];
 		while (*read != '\0') {
-			length = escape_length(read, ':');
-			memset(write, '\\', length / 2U);
-			write += length / 2U;
-			read += length;
+			length = backslash_count(read);
+			if (length > 0) {
+				kept = length;
+				if (read[length] == ':')
+					kept = length / 2U;
+				memset(write, '\\', kept);
+				write += kept;
+				read += length;
+			}
 
 			/* The character after them, or any other. */
-			*write = *read;
-			write++;
-			read++;
+			if (*read != '\0') {
+				*write = *read;
+				write++;
+				read++;
+			}
 		}
 
 		/* The copy ends. */
