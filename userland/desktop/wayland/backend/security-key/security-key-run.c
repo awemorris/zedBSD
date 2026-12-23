@@ -1304,6 +1304,13 @@ sk_pin(
 				pk_crypto_wipe(operation->secret->pin, sizeof(operation->secret->pin));
 
 				(void)pthread_mutex_unlock(&operation->lock);
+
+				/*
+				 * The key asked is gone or another is chosen: the screen starts over, so that what was
+				 * typed for this key reaches no other.
+				 */
+				if (outcome == SK_RESTART)
+					sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_WAIT, 0U, 0U, 0, 0U);
 				return outcome;
 			}
 			sk_rest(operation, &seen);
