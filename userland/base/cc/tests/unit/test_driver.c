@@ -3367,6 +3367,22 @@ test_extra_options_end_to_end(void)
 	CHECK(plain.length > 0 && strstr((const char *)plain.data, "# ") == NULL);
 	zc_buf_free(&plain);
 
+	/* After an error -E still writes the text to the standard output, the lines after the error too, and fails; with -o it makes no file. */
+	write_file_in_run("extra/bad.c", "int before;\n#error stop\nint after;\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -P bad.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "int before;") != NULL);
+	CHECK(plain.length > 0 && strstr((const char *)plain.data, "int after;") != NULL);
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -P bad.c -o bad.i > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(command, sizeof(command), "%s/bad.i", path);
+	CHECK_I64(file_exists(command), 0);
+
 	/* The standard input: -E reads it as C, -x c -c names the object after "-", and its rule lists no source. */
 	snprintf(command, sizeof(command), "cd '%s' && printf 'int si = X;\\n' | '%s/cc' --target x86_64 --sysroot /nonexistent -E -DX=7 - > out.txt 2> err.txt", path, host_bin);
 	status = run_command(command);

@@ -1531,6 +1531,12 @@ An error does not stop the other diagnostics of the same source, but a source
 with an error produces no output file, and the exit status of
 .B cc
 is 1.
+Under
+.B \-E
+the preprocessed text of such a source is still written to the standard
+output, but not to the file named by
+.BR \-o ,
+and no dependency rule is written.
 A warning does not stop anything unless
 .B \-Werror
 is given.
