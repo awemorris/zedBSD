@@ -125,6 +125,38 @@ struct page_font;
 /* What page_scan_scripts reports in late for a preloaded script: the parse waits for it neither before its tag nor at its end. */
 #define PAGE_SCAN_PRELOAD 2
 
+/*
+ * The reading of a document's markup for the scripts and sheets it names,
+ * which goes on as more of the document comes (page_scan_feed).  at is how
+ * far the markup was read: nothing before it names a resource that is not in
+ * the lists, which hold what page_scan_scripts gives, at the same indices.
+ */
+struct page_scan {
+	size_t at;
+	/* How many templates whose content is inert are open. */
+	size_t templates;
+	/* How many preloads and module preloads were named. */
+	size_t preloads;
+	size_t modules;
+	/* The referrer policy of the last <meta name=referrer> (0 for none). */
+	int meta;
+	/* Whether the first <base href> was read, and whether what follows resolves against scan_base. */
+	int based;
+	int rebased;
+	struct wb_buffer scan_base;
+	/* Set once nothing more is named: the end was read, or the most resources were. */
+	int done;
+	/* The place of the comment or script whose text has not ended, and where to look for its end next. */
+	size_t text_at;
+	size_t text_from;
+	struct wb_vector locations;
+	struct wb_vector kinds;
+	struct wb_vector offsets;
+	struct wb_vector late;
+	struct wb_vector policies;
+	struct wb_vector modes;
+};
+
 /* How the cache of style and layout works (BROWSER_LAYOUT_CACHE, read once for the process). */
 enum page_cache_mode {
 	/* Style and layout are made again whole after every change, as they always were. */
@@ -1168,6 +1200,9 @@ int page_sheets_link_state(void *context, struct dom_element *element, struct bi
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies, struct wb_vector *modes);
+void page_scan_init(struct page_scan *scan);
+int page_scan_feed(struct page_scan *scan, const char *base, const unsigned char *bytes, size_t length, int final);
+void page_scan_release(struct page_scan *scan);
 int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int kind, int cors, const char *cors_origin);
 int page_add_prefetched_pending(struct page *page, const char *location, int kind, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 int page_add_prefetch_coming(struct page *page, const char *location);
