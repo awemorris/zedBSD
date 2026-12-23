@@ -1590,6 +1590,7 @@ page_layout_run(
 	struct page_paint_patch patch;
 	int patched;
 	int gated;
+	int frames_moved;
 
 	/* A failed rebuild must leave the prior complete layout's image generation intact. */
 	old_laid_out_images = page->laid_out_images;
@@ -1709,8 +1710,9 @@ page_layout_run(
 		page->laid_out_transition_frame = page->transition_frame;
 		page->laid_out_visits = page->visits_generation;
 
-		/* The display list was made of the boxes as they were painted before some took new values. */
-		if (patched && page->painted) {
+		/* The display list was made of the boxes as they were painted before some took new values, or of the documents of the frames as they were. */
+		frames_moved = frames != old_frames;
+		if ((patched || frames_moved) && page->painted) {
 			paint_release(&page->paint);
 			page->painted = 0;
 		}
@@ -1766,9 +1768,14 @@ page_layout_run(
 		    css_motions_cancels(page->motions) != page->motions_cancels)
 			page_animations_sync(page);
 
-		/* A box that a new transform moved moves what an observer watches (a failure for memory only loses this evaluation). */
+		/*
+		 * A box that a new transform moved moves what an observer watches; a document of a frame that changed moves what
+		 * the observers of the frames watch, as a new layout would (a failure for memory only loses this evaluation).
+		 */
 		if (patch.moved != 0U)
 			page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
+		else if (frames_moved)
+			page_observers_note(page, NULL, PAGE_OBSERVERS_CHANGED);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -2159,8 +2166,11 @@ page_touch_actions_scan(
  * are the style, the element's attributes the layout reads, its state, its
  * children and text, the resources and the sizes, and each of them leaves a
  * mark (a pseudo-element's rules are told by the element's style).  The
- * frames' generation and the number of their elements are given back for
- * the page to keep, when the answer is yes.
+ * documents of the frames are not among them (an iframe's box has none of
+ * its document's boxes: the frame is laid out and painted into the display
+ * list), so only the number of the iframe elements must be the one the last
+ * layout was made with.  The frames' generation and that number are given
+ * back for the page to keep, when the answer is yes.
  */
 static int
 page_layout_gate(
@@ -2203,9 +2213,9 @@ page_layout_gate(
 	if (css_engine_container_missed(page->css))
 		return 0;
 
-	/* The documents of the frames are the ones the layout was made with. */
+	/* The iframe elements are the ones the layout was made with (their documents may have changed: the caller paints them again). */
 	*frames = page_frames_generation_count(page, iframes);
-	if (*frames != page->laid_out_frames || *iframes != page->laid_out_iframes)
+	if (*iframes != page->laid_out_iframes)
 		return 0;
 	return 1;
 }
