@@ -1328,6 +1328,25 @@ operands, and a word the linker does not know is an error (see
 .BR ld (1)).
 They have no use when the link is not done, and are left alone then.
 .IP
+The word
+.BI \-l name\fR,
+or
+.B \-l
+with the name in the word after it, is the driver's own
+.B \-l
+at that place.
+The words
+.B \-static
+and
+.B \-\-static
+mean
+.BR \-Bstatic ,
+which makes the
+.B \-l
+operands after it take archives, and not the
+.B \-static
+of the driver.
+.IP
 In a command that links, the word
 .B \-\-version
 writes to the standard output what
