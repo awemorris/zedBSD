@@ -3074,7 +3074,7 @@ flex_auto_minimums(
 		if (size->unit == CSS_UNIT_PX || (size->unit == CSS_UNIT_PERCENT && available >= 0)) {
 			given = layout_from_px(size->value);
 			if (size->unit == CSS_UNIT_PERCENT) {
-				given = (layout_unit)((float)available * size->value / 100.0f) + layout_from_px(size->offset);
+				given = layout_percent(available, size->value, size->offset);
 
 				/* A compressible control (not a button) counts the percentage of its width as zero. */
 				if (row && child->replaced && child->control != DOM_CONTROL_NONE && child->control != DOM_CONTROL_BUTTON &&
@@ -3989,14 +3989,12 @@ flex_place_line(
 				/* A percentage limit is of the container's height when that is a length of its own. */
 				if (box->style->height.unit == CSS_UNIT_PX && box->style->box_sizing != CSS_BOX_SIZING_BORDER) {
 					if (child->style->max_height.unit == CSS_UNIT_PERCENT) {
-						limit = (layout_unit)((float)layout_from_px(box->style->height.value) * child->style->max_height.value / 100.0f) +
-						    layout_from_px(child->style->max_height.offset) - sizing;
+						limit = layout_percent(layout_from_px(box->style->height.value), child->style->max_height.value, child->style->max_height.offset) - sizing;
 						if (child->height > limit)
 							child->height = limit;
 					}
 					if (child->style->min_height.unit == CSS_UNIT_PERCENT) {
-						limit = (layout_unit)((float)layout_from_px(box->style->height.value) * child->style->min_height.value / 100.0f) +
-						    layout_from_px(child->style->min_height.offset) - sizing;
+						limit = layout_percent(layout_from_px(box->style->height.value), child->style->min_height.value, child->style->min_height.offset) - sizing;
 						if (child->height < limit)
 							child->height = limit;
 					}
@@ -4362,7 +4360,7 @@ flex_length(
 	if (length->unit == CSS_UNIT_PX)
 		value = layout_from_px(length->value);
 	if (length->unit == CSS_UNIT_PERCENT)
-		value = (layout_unit)((float)basis * length->value / 100.0f) + layout_from_px(length->offset);
+		value = layout_percent(basis, length->value, length->offset);
 
 	/* Reports the length. */
 	return value;

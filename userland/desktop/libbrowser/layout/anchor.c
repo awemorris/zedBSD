@@ -199,7 +199,7 @@ anchor_value(
 	int valid;
 
 	/* The lengths. */
-	total = layout_from_px(expr->px) + (layout_unit)((float)cb_size * expr->percent / 100.0f);
+	total = layout_percent(cb_size, expr->percent, expr->px);
 	fixed->percent = expr->percent;
 	fixed->pixels = expr->px;
 	fixed->pure = 1;
@@ -229,8 +229,7 @@ anchor_value(
 				if (!inner.pure)
 					fixed->pure = 0;
 			} else {
-				part = layout_from_px(expr->terms[index].fallback_px) +
-				    (layout_unit)((float)cb_size * expr->terms[index].fallback_percent / 100.0f);
+				part = layout_percent(cb_size, expr->terms[index].fallback_percent, expr->terms[index].fallback_px);
 				fixed->percent += expr->terms[index].fallback_percent * expr->terms[index].coef;
 				fixed->pixels += expr->terms[index].fallback_px * expr->terms[index].coef;
 			}
@@ -401,7 +400,7 @@ anchor_query(
 		break;
 	case CSS_ANCHOR_PERCENT:
 		reversed = anchor_axis_reversed(anchor_cb_style(tree, box), vertical);
-		edge = anchor_start + (layout_unit)((float)anchor_size * (reversed ? 100.0f - query->percent : query->percent) / 100.0f);
+		edge = anchor_start + layout_percent(anchor_size, (reversed ? 100.0f - query->percent : query->percent), 0.0f);
 		break;
 	case CSS_ANCHOR_INSIDE:
 		edge = anchor_start + (far ? anchor_size : 0);
@@ -1430,6 +1429,6 @@ anchor_inset(
 	if (length->unit == CSS_UNIT_PX)
 		return layout_from_px(length->value);
 	if (length->unit == CSS_UNIT_PERCENT)
-		return (layout_unit)((float)size * length->value / 100.0f) + layout_from_px(length->offset);
+		return layout_percent(size, length->value, length->offset);
 	return 0;
 }
