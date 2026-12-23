@@ -499,6 +499,7 @@ front_end_options(
 	fe->warn_all = options->warn_all;
 	fe->openmp = openmp_in_effect(options);
 	fe->freestanding = options->freestanding;
+	fe->default_visibility = options->default_visibility;
 }
 
 /* Fe + opt + lower + cg. */

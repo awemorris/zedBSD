@@ -2267,6 +2267,80 @@ test_alias_attribute(void)
 	CHECK_U64(compile_errors_of("void f(void) { }\nvoid g(void) __attribute__((alias(\"\")));\n"), 1);
 }
 
+/* Checks the default visibility of -fvisibility=: it is given to the definitions with external linkage that name no visibility, and to nothing else. */
+static void
+test_default_visibility(void)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	size_t index;
+	int status;
+	static const struct {
+		const char *name;
+		unsigned visibility;
+	} expected[] = {
+		{ "tent", ZC_STV_HIDDEN },
+		{ "in", ZC_STV_HIDDEN },
+		{ "wk", ZC_STV_HIDDEN },
+		{ "f", ZC_STV_HIDDEN },
+		{ "g", ZC_STV_HIDDEN },
+		{ "ex", ZC_STV_DEFAULT },
+		{ "pr", ZC_STV_PROTECTED },
+		{ "api", ZC_STV_DEFAULT },
+		{ "h", ZC_STV_DEFAULT },
+		{ "uo", ZC_STV_DEFAULT },
+		{ "uf", ZC_STV_DEFAULT }
+	};
+
+	status = open_unit(&unit, "x86_64",
+	                   "int tent;\n"
+	                   "int in = 1;\n"
+	                   "__attribute__((weak)) int wk = 2;\n"
+	                   "__attribute__((visibility(\"default\"))) int ex = 3;\n"
+	                   "__attribute__((visibility(\"protected\"))) int pr = 4;\n"
+	                   "static int st = 5;\n"
+	                   "extern int uo;\n"
+	                   "void uf(void);\n"
+	                   "__attribute__((visibility(\"default\"))) void api(void);\n"
+	                   "int f(void) { uf(); return tent + in + wk + ex + pr + st + uo; }\n"
+	                   "void api(void) { }\n"
+	                   "int g(void) __attribute__((alias(\"f\")));\n"
+	                   "__attribute__((visibility(\"default\"))) int h(void) __attribute__((alias(\"f\")));\n",
+	                   0);
+	CHECK_I64(status, 0);
+	unit.options.default_visibility = ZC_STV_HIDDEN;
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	for (index = 0; index < sizeof(expected) / sizeof(expected[0]); index++) {
+		symbol = find_object(&unit, expected[index].name);
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_U64(symbol->visibility, expected[index].visibility);
+	}
+
+	/* A static object keeps its internal linkage and the default visibility. */
+	symbol = find_object(&unit, "st");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_I64(symbol->linkage, IR_LINK_INTERNAL);
+		CHECK_U64(symbol->visibility, ZC_STV_DEFAULT);
+	}
+
+	fe_test_close(&unit);
+
+	/* Without the option a definition keeps the default visibility. */
+	status = open_unit(&unit, "x86_64", "int init = 1;\nint f(void) { return init; }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	symbol = find_object(&unit, "f");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_U64(symbol->visibility, ZC_STV_DEFAULT);
+
+	fe_test_close(&unit);
+}
+
 /* Checks that the cpp's list of attributes for __has_attribute agrees with the front end's table of attributes. */
 static void
 test_has_attribute_list(void)
@@ -2793,6 +2867,7 @@ main(void)
 	test_has_builtin_list();
 	test_has_attribute_list();
 	test_alias_attribute();
+	test_default_visibility();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_builtin");

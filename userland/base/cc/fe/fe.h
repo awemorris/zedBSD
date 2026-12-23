@@ -120,6 +120,7 @@ struct fe_options {
 	int openmp;		/* -fopenmp: OpenMP directives are parsed, checked and translated (fe_omp.h); 0 by default, when a "#pragma omp" line never reaches the front end */
 	int header;		/* the unit is a header (-x c-header): its unused static names are not warned about */
 	int freestanding;	/* -ffreestanding: a freestanding environment, where main is an ordinary function (C17 5.1.2.1); 0 by default, a hosted one */
+	unsigned default_visibility;	/* -fvisibility=: the ZC_STV_* of every definition with external linkage that names no visibility; ZC_STV_DEFAULT by default */
 };
 
 
