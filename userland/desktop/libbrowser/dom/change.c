@@ -17,11 +17,14 @@
  * bit on every ancestor tells a walk where to look, so that finding the
  * changed nodes costs what they cost and not what the tree weighs.
  *
- * Bits are set on nodes that are reached from the document through
- * children only: a change inside a shadow tree is recorded on its host (the
- * nearest one to the document when shadow trees nest), as a change of the
- * host's whole subtree, and a change of a tree that is not in the document
- * is not recorded at all (its nodes get their bits when they are inserted).
+ * Bits are set on nodes that are reached from the document through children
+ * and shadow roots: a node of a shadow tree has bits of its own, and the ones
+ * above it (the shadow root, the host, and up) the *_BELOW bits.  A change of
+ * what the slots of a shadow tree are given, or of its root's children, is
+ * recorded on its host, as one of the host's whole subtree.  The paint bit is
+ * not set in a shadow tree (the layout bit stands for it).  A change of a
+ * tree that is not in the document is not recorded at all (its nodes get
+ * their bits when they are inserted).
  * A bit that is no longer needed may stay set (it only makes the next pass
  * look at more); a bit that is needed is never missing.
  *
@@ -68,6 +71,8 @@ static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
 static void change_mark_restyle(struct dom_node *node, unsigned bits);
 static struct dom_node *change_above(const struct dom_node *node);
+static struct dom_node *change_shadow(const struct dom_node *node, unsigned kind);
+static int change_moves_shadow(const struct dom_node *node, enum dom_change_kind kind, const struct dom_node *child, const struct vm_string *attribute);
 static int change_chain_verifying(void);
 static void change_chain_verify(const struct dom_document *document, const struct dom_node *chain);
 static void change_mark_picture_images(struct dom_node *picture);
@@ -374,8 +379,8 @@ change_note(
 		return;
 	}
 
-	/* A change inside a shadow tree is one of its host's whole subtree. */
-	if (anchor != node) {
+	/* A change of a shadow tree itself, more than of an element in it, is one of its host's whole subtree. */
+	if (anchor != node && (document->change_scope == NULL || change_moves_shadow(node, kind, child, attribute))) {
 		change_mark(anchor, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_LAYOUT);
 		if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL)
 			change_clear_subtree(child);
@@ -553,6 +558,7 @@ dom_changes_take_style(
 	dom_change_visit visit,
 	void *context)
 {
+	struct dom_node *shadow;
 	struct dom_node *node;
 	unsigned bits;
 	int result;
@@ -568,7 +574,12 @@ dom_changes_take_style(
 			if ((bits & DOM_CHANGED_STYLE_BITS) != 0U && visit != NULL && result == 0)
 				result = visit(context, node, bits & DOM_CHANGED_STYLE_BITS);
 
-			/* Below it, when a child there has bits. */
+			/* Below it, when a node there has bits: the shadow tree first. */
+			shadow = change_shadow(node, CHANGE_STYLE_KIND);
+			if (shadow != NULL) {
+				node = shadow;
+				continue;
+			}
 			if ((bits & DOM_CHANGED_STYLE_BELOW) != 0U && node->changed_style != 0U && node->first_child != NULL) {
 				node = node->first_child;
 				continue;
@@ -578,6 +589,14 @@ dom_changes_take_style(
 			for (;;) {
 				if (node == &document->node)
 					goto done;
+				if (node->parent == NULL) {
+					/* After a shadow tree, the host's own children. */
+					node = change_above(node);
+					if (node->changed_style == 0U || node->first_child == NULL)
+						continue;
+					node = node->first_child;
+					break;
+				}
 				if (node->next != NULL && node->parent->changed_style != 0U) {
 					node = node->next;
 					break;
@@ -601,6 +620,7 @@ void
 dom_changes_clear_layout(
 	struct dom_document *document)
 {
+	struct dom_node *shadow;
 	struct dom_node *node;
 	unsigned bits;
 
@@ -612,7 +632,12 @@ dom_changes_clear_layout(
 			node->change &= ~(DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW);
 			change_recount(node, bits);
 
-			/* Below it, when a child there has bits. */
+			/* Below it, when a node there has bits: the shadow tree first. */
+			shadow = change_shadow(node, CHANGE_LAYOUT_KIND);
+			if (shadow != NULL) {
+				node = shadow;
+				continue;
+			}
 			if ((bits & (DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT_BELOW)) != 0U && node->changed_layout != 0U && node->first_child != NULL) {
 				node = node->first_child;
 				continue;
@@ -622,6 +647,14 @@ dom_changes_clear_layout(
 			for (;;) {
 				if (node == &document->node)
 					goto done;
+				if (node->parent == NULL) {
+					/* After a shadow tree, the host's own children. */
+					node = change_above(node);
+					if (node->changed_layout == 0U || node->first_child == NULL)
+						continue;
+					node = node->first_child;
+					break;
+				}
 				if (node->next == NULL)
 					node->parent->changed_layout = 0U;
 				if (node->next != NULL && node->parent->changed_layout != 0U) {
@@ -913,7 +946,7 @@ change_anchor(
 	return anchor;
 }
 
-/* Sets bits on a node (style bits and layout bits, as given) and the matching *_BELOW bits on its ancestors. */
+/* Sets bits on a node (style bits and layout bits, as given) and the matching *_BELOW bits on the nodes above it, through the hosts of the shadow trees it is in. */
 static void
 change_mark(
 	struct dom_node *node,
@@ -937,7 +970,7 @@ change_mark(
 		below |= DOM_CHANGED_LAYOUT_BELOW;
 	if ((bits & DOM_CHANGED_PAINT) != 0U)
 		below |= DOM_CHANGED_PAINT_BELOW;
-	for (ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
+	for (ancestor = change_above(node); ancestor != NULL; ancestor = change_above(ancestor)) {
 		if ((ancestor->change & below) == below)
 			break;
 		was = ancestor->change;
@@ -1115,6 +1148,58 @@ change_above(
 	if (shadow == NULL || shadow->host == NULL)
 		return NULL;
 	return &shadow->host->node;
+}
+
+/* The shadow root of a node when it has bits of a kind (CHANGE_STYLE_KIND or CHANGE_LAYOUT_KIND), or NULL. */
+static struct dom_node *
+change_shadow(
+	const struct dom_node *node,
+	unsigned kind)
+{
+	struct dom_node *shadow;
+
+	if (node->type != DOM_ELEMENT)
+		return NULL;
+	shadow = ((const struct dom_element *)node)->shadow_root;
+	return shadow != NULL && (shadow->change & kind) != 0U ? shadow : NULL;
+}
+
+/*
+ * Tells whether a change inside a shadow tree is one of the tree itself: a child of its root that came or went, a child not known
+ * or one with a slot in it, or a slot that changed its name (the nodes of the host may go to other slots).
+ */
+static int
+change_moves_shadow(
+	const struct dom_node *node,
+	enum dom_change_kind kind,
+	const struct dom_node *child,
+	const struct vm_string *attribute)
+{
+	const struct dom_node *inside;
+
+	/* A slot changed its name. */
+	if (kind != DOM_CHANGE_CHILDREN)
+		return kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || change_name_is(attribute, "name")) && dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT);
+
+	/* A child of the root, or one not known. */
+	if (node->type != DOM_ELEMENT || child == NULL)
+		return 1;
+
+	/* A slot in the child's own tree (those of the shadow trees in it are given the nodes of their own hosts). */
+	inside = child;
+	for (;;) {
+		if (dom_element_is(inside, DOM_NS_HTML, DOM_TAG_SLOT))
+			return 1;
+		if (inside->first_child != NULL) {
+			inside = inside->first_child;
+			continue;
+		}
+		while (inside != child && inside->next == NULL)
+			inside = inside->parent;
+		if (inside == child)
+			return 0;
+		inside = inside->next;
+	}
 }
 
 /* Tells whether a node is an element that brings a style sheet: an HTML style or link, or an SVG style. */
@@ -1298,7 +1383,7 @@ change_in_svg(
  * Finds the inline svg whose picture draws a node: the outermost SVG element
  * at or above it, when that is an svg (its box is the picture of all inside
  * it).  NULL for a node under no SVG element, under one that is not an svg,
- * or in too deep a tree.
+ * in too deep a tree, or in a shadow tree (where the paint bit is not set).
  */
 static struct dom_node *
 change_svg_picture(
@@ -1324,7 +1409,7 @@ change_svg_picture(
 				return NULL;
 		}
 	}
-	if (outermost == NULL || ((const struct dom_element *)outermost)->tag != DOM_TAG_SVG)
+	if (outermost == NULL || ((const struct dom_element *)outermost)->tag != DOM_TAG_SVG || dom_shadow_of(dom_tree_root(outermost)) != NULL)
 		return NULL;
 
 	/* An SVG element with a foreignObject below it places the boxes of that: a change of it is one of the svg's layout. */
@@ -1411,11 +1496,12 @@ change_has_svg(
 	return 0;
 }
 
-/* Clears the bits of a node that is out of the tree (and of what has bits below it). */
+/* Clears the bits of a node that is out of the tree (and of what has bits below it, in the shadow trees there too). */
 static void
 change_clear_subtree(
 	struct dom_node *root)
 {
+	struct dom_node *shadow;
 	struct dom_node *node;
 	unsigned bits;
 
@@ -1424,6 +1510,11 @@ change_clear_subtree(
 		bits = node->change;
 		node->change = 0U;
 		change_recount(node, bits);
+
+		/* Its shadow tree. */
+		shadow = change_shadow(node, ~0U);
+		if (shadow != NULL)
+			change_clear_subtree(shadow);
 
 		/* Below it, when something there has bits. */
 		if ((bits & (DOM_CHANGED_STYLE_BELOW | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT_BELOW | DOM_CHANGED_RESTYLE_BELOW)) != 0U && node->first_child != NULL) {

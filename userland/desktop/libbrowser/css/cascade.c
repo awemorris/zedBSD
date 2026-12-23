@@ -1248,7 +1248,9 @@ static void cascade_name_walks(struct css_engine *engine, struct dom_element *el
 static struct cascade_name_walk *cascade_name_walk_find(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
 static struct cascade_name_walk *cascade_name_walk_make(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
 static int cascade_name_known(const struct cascade_name_subjects *subjects, const struct cascade_name_subjects *walked);
-static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *node, struct dom_node *host, const struct cascade_name_subjects *subjects, unsigned depth, size_t *visits);
+static int cascade_drop_slotted(struct css_engine *engine, struct dom_node *node, unsigned scope);
+static int cascade_reaches_slot(const struct dom_node *node, unsigned scope);
+static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *node, int shadow, const struct cascade_name_subjects *subjects, unsigned depth, size_t *visits);
 static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int deep_only, int *found);
 static int cascade_name_covered(const struct dom_node *node);
 static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element, int ticked);
@@ -12993,6 +12995,103 @@ cascade_drop_tree(
 }
 
 /*
+ * Retires the styles kept for the nodes given to the slots of the shadow tree a node is in that are in the node's tree (and, with
+ * CSS_RESTYLE_SIBLINGS in the scope, in its following siblings'), and for what is below them; one that is itself a slot of an outer
+ * shadow tree stands for the nodes given to it.  Returns 1 when a tree is too deep to search.
+ */
+static int
+cascade_drop_slotted(
+	struct css_engine *engine,
+	struct dom_node *node,
+	unsigned scope)
+{
+	const struct dom_node *above;
+	struct dom_element *host;
+	struct dom_element *slot;
+	struct dom_node *child;
+	int failed;
+	int slots;
+
+	/* Only a node of a shadow tree has a host whose children the slots are given. */
+	host = dom_shadow_host(dom_tree_root(node));
+	if (host == NULL)
+		return 0;
+
+	/* Without a slot in reach nothing is given (finding the slot of every child of the host would take far longer than the look). */
+	slots = cascade_reaches_slot(node, scope);
+	if (!slots)
+		return 0;
+
+	/* The children of the host, each by its slot. */
+	for (child = host->node.first_child; child != NULL; child = child->next) {
+		slot = child->type == DOM_ELEMENT ? dom_slot_of(child) : NULL;
+		if (slot == NULL)
+			continue;
+
+		/* The slot is in the node's tree, or in a following sibling's. */
+		for (above = &slot->node; above != NULL && above != node && above->parent != node->parent; above = above->parent)
+			;
+		if (above == NULL)
+			continue;
+		for (; above != NULL && above != node; above = (scope & CSS_RESTYLE_SIBLINGS) != 0U ? above->previous : NULL)
+			;
+		if (above == NULL)
+			continue;
+
+		/* The child with what is below it, and what it stands for. */
+		failed = cascade_drop_tree(engine, child, 0U, 0, 1);
+		if (failed == 0)
+			failed = cascade_drop_slotted(engine, child, CSS_RESTYLE_SUBTREE);
+		if (failed != 0)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether a node's tree holds a slot or, with CSS_RESTYLE_SIBLINGS in
+ * the scope, whether a following sibling's does.  The shadow trees inside are
+ * not looked at: their slots are given the children of their own hosts.
+ */
+static int
+cascade_reaches_slot(
+	const struct dom_node *node,
+	unsigned scope)
+{
+	const struct dom_node *inside;
+	int slot;
+
+	/* Looks at every node of the tree, in tree order, and then at the following siblings' trees. */
+	inside = node;
+	for (;;) {
+		slot = dom_element_is(inside, DOM_NS_HTML, DOM_TAG_SLOT);
+		if (slot)
+			return 1;
+
+		/* Goes down to the first child, when there is one. */
+		if (inside->first_child != NULL) {
+			inside = inside->first_child;
+			continue;
+		}
+
+		/* Else goes on after the node, or after the nearest one above it that has a next. */
+		while (inside->parent != node->parent && inside->next == NULL)
+			inside = inside->parent;
+
+		/* The climb came back to the node's own level: its tree, or a sibling's, is done. */
+		if (inside->parent == node->parent) {
+			if ((scope & CSS_RESTYLE_SIBLINGS) == 0U || inside->next == NULL)
+				break;
+		}
+
+		inside = inside->next;
+	}
+
+	/* Succeeded: no slot is in reach. */
+	return 0;
+}
+
+/*
  * Retires the styles the engine kept for an element and, as the scope says,
  * for what its change can reach: with CSS_RESTYLE_SUBTREE its descendants
  * (the trees of its shadow roots too), with CSS_RESTYLE_SIBLINGS its
@@ -13057,6 +13156,10 @@ css_engine_invalidate(
 		for (sibling = element->node.next; sibling != NULL && !too_deep; sibling = sibling->next)
 			too_deep = cascade_drop_tree(engine, sibling, 0U, drop, 1);
 	}
+
+	/* In a shadow tree, the nodes given to the slots there too (a ::slotted() styles them by what is above the slot). */
+	if (!too_deep && !drop && (scope & (CSS_RESTYLE_SUBTREE | CSS_RESTYLE_SIBLINGS)) != 0U)
+		too_deep = cascade_drop_slotted(engine, &element->node, scope);
 
 	/* A tree too deep to search: every style is dropped instead. */
 	if (too_deep) {
@@ -26545,7 +26648,7 @@ cascade_name_walks(
 			*bits |= CSS_POSITION_SUBTREE;
 		} else if (!known) {
 			/* The first walk from it in this pass (all of it is restyled when the walk is cut short). */
-			failed = cascade_name_mark_tree(engine, &element->node, NULL, below, 0U, &visits);
+			failed = cascade_name_mark_tree(engine, &element->node, 0, below, 0U, &visits);
 			if (failed != 0) {
 				*bits |= CSS_POSITION_SUBTREE;
 			} else {
@@ -26578,7 +26681,7 @@ cascade_name_walks(
 			/* The first walk after it in this pass, sibling by sibling (all of it is restyled when the walk is cut short). */
 			failed = 0;
 			for (sibling = element->node.next; sibling != NULL; sibling = sibling->next) {
-				failed = cascade_name_mark_tree(engine, sibling, NULL, after, 0U, &visits);
+				failed = cascade_name_mark_tree(engine, sibling, 0, after, 0U, &visits);
 				if (failed != 0)
 					break;
 			}
@@ -26686,21 +26789,19 @@ cascade_name_known(
 /*
  * Marks for a new style the elements of a tree (the node, what is below it, and the trees of the shadow roots there) that the rule
  * indexes look up by one of the keys; in a shadow tree, only by a key looked for there (deep), and no shadow tree is walked when there
- * is none.  One in a shadow tree marks the host in the document's tree (host, NULL outside) with all below it instead, as a change
- * inside a shadow tree is recorded.  A node marked with all below it already is passed over.  Returns 1 when the tree is too deep
+ * is none (shadow says that the node is in one).  A node marked with all below it already is passed over.  Returns 1 when the tree is too deep
  * or has too many elements to look at, or memory ran out, which the caller meets by restyling all of it.
  */
 static int
 cascade_name_mark_tree(
 	struct css_engine *engine,
 	struct dom_node *node,
-	struct dom_node *host,
+	int shadow,
 	const struct cascade_name_subjects *subjects,
 	unsigned depth,
 	size_t *visits)
 {
 	struct dom_element *element;
-	struct dom_node *marked;
 	struct dom_node *child;
 	int found;
 	int error;
@@ -26709,10 +26810,8 @@ cascade_name_mark_tree(
 	if (depth > CASCADE_DROP_DEPTH)
 		return 1;
 
-	/* Restyled with all below it already (or the host of its shadow tree is). */
+	/* Restyled with all below it already. */
 	if ((node->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
-		return 0;
-	if (host != NULL && (host->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
 		return 0;
 
 	/* An element: looked up by one of the keys or not (too many elements: all of them are restyled). */
@@ -26721,40 +26820,27 @@ cascade_name_mark_tree(
 			return 1;
 		(*visits)--;
 		element = (struct dom_element *)node;
-		error = cascade_name_keyed(engine, element, subjects, host != NULL, &found);
+		error = cascade_name_keyed(engine, element, subjects, shadow, &found);
 		if (error != 0)
 			return 1;
 
-		/* In a shadow tree, the host with all below it (which ends the walk of that tree). */
-		if (found && host != NULL) {
-			dom_changes_mark_style(host, DOM_CHANGED_STYLE_SUBTREE);
-			return 0;
-		}
-
-		/* In the document's tree, the element alone (what inherits from it follows when its style comes out different). */
+		/* The element alone (what inherits from it follows when its style comes out different). */
 		if (found)
 			dom_changes_mark_style(node, DOM_CHANGED_STYLE);
 
-		/* The tree of its shadow root, when a key is looked for there, recorded on the host in the document's tree. */
+		/* The tree of its shadow root, when a key is looked for there. */
 		if (element->shadow_root != NULL && subjects->deep_count != 0) {
-			marked = host;
-			if (marked == NULL)
-				marked = node;
 			for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
-				error = cascade_name_mark_tree(engine, child, marked, subjects, depth + 1U, visits);
+				error = cascade_name_mark_tree(engine, child, 1, subjects, depth + 1U, visits);
 				if (error != 0)
 					return 1;
 			}
-
-			/* The host marked with all below it covers its children too: they are not looked at. */
-			if ((marked->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
-				return 0;
 		}
 	}
 
 	/* The children. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = cascade_name_mark_tree(engine, child, host, subjects, depth + 1U, visits);
+		error = cascade_name_mark_tree(engine, child, shadow, subjects, depth + 1U, visits);
 		if (error != 0)
 			return 1;
 	}
@@ -26817,16 +26903,20 @@ static int
 cascade_name_covered(
 	const struct dom_node *node)
 {
+	const struct dom_element *host;
 	const struct dom_node *above;
 
 	/* The whole document. */
 	if (node->document != NULL && node->document->change_full_style != 0U)
 		return 1;
 
-	/* The node or a node above it, with all below it. */
-	for (above = node; above != NULL; above = above->parent) {
+	/* The node or a node above it (through the hosts of the shadow trees it is in), with all below it. */
+	above = node;
+	while (above != NULL) {
 		if ((above->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
 			return 1;
+		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
+		above = host != NULL ? &host->node : above->parent;
 	}
 	return 0;
 }
