@@ -3110,6 +3110,11 @@ commit_plane_check(
 		    state->dst_width == 0U || state->dst_height == 0U)
 			return EINVAL;
 
+		/* The source lies inside the image held; the controller would read past it otherwise. */
+		if (state->src_x > found->image.width || state->src_width > found->image.width - state->src_x ||
+		    state->src_y > found->image.height || state->src_height > found->image.height - state->src_y)
+			return EINVAL;
+
 		/* The source is no larger than the overlay reads. */
 		max_w = display->screen.width;
 		max_h = display->screen.height;
