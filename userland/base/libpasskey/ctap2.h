@@ -50,6 +50,7 @@
 #define PK_CTAP2_PIN_REQUIRED		0x36U
 #define PK_CTAP2_PIN_POLICY_VIOLATION	0x37U
 #define PK_CTAP2_USER_ACTION_TIMEOUT	0x2fU
+#define PK_CTAP2_PIN_TOKEN_EXPIRED	0x38U		/* CTAP 2.0's; reserved in CTAP 2.1 */
 #define PK_CTAP2_UV_BLOCKED		0x3cU		/* the key's own user verification is off after failures */
 #define PK_CTAP2_UV_INVALID		0x3fU		/* the key's own user verification failed: it may be tried again */
 
@@ -60,7 +61,7 @@
  * NONE: no failure.  DEVICE: no status came from the key (the errno value
  * says what happened).  PIN_WRONG: the PIN is not the key's; a key whose
  * GetInfo has force_pin_change gives it for the right PIN too.  PIN_TOKEN:
- * the PIN token was refused, which says nothing of the PIN: a new token is
+ * the PIN token was refused or is too old, which says nothing of the PIN: a new token is
  * to be had.  PIN_REPLUG: no PIN is taken until the key is unplugged and
  * plugged in again.  PIN_LOCKED: no PIN is taken until the key is reset.
  * PIN_NOT_SET: the key has no PIN.  PIN_REQUIRED: the command needs a PIN
