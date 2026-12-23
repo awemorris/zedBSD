@@ -19,8 +19,9 @@
  *
  * The record of a file whose close could not write it is written later.  The
  * cases of that also look at the size: another open file's newer record is not
- * replaced by the older one, and a volume that stopped taking writes still
- * reads, and gives up what it can no longer write so that it can be unmounted.
+ * replaced by the older one.  A volume that stopped taking writes still reads,
+ * and gives up what it can no longer write so that it can be unmounted.  The
+ * sync and every file that was open then report that loss once.
  *
  * tests/fat-times-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-times-host-test: ok".
@@ -969,6 +970,7 @@ test_read_only_mount(const struct layout *layout)
 	inode->i_mtime.tv_sec = START + 100;
 	writes = 0;
 	check_number("read-only: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("read-only: fsync", (uint64_t)file->f_ops->fsync(file), 0);
 	check_number("read-only: writes", writes, 0);
 	close_file(file);
 }
@@ -1164,47 +1166,136 @@ test_failed_close_then_evict(const struct layout *layout)
 }
 
 /*
- * A truncate that can neither be written nor be put back stops all writing of
- * the volume.  It can still be read, a file that is open for writing says that
- * its record is lost, and once it is closed the volume syncs, as an unmount
- * needs.
+ * Stops all writing of a volume, by a truncate of stop.txt that can neither be
+ * written nor be put back, while loss.txt is open and has a record that is not
+ * written.  The two files that are handed back have loss.txt open for writing.
+ */
+static void
+stop_volume(const struct layout *layout, struct file *files[2])
+{
+	struct inode *inode;
+	int error;
+
+	prepare(layout, "stop.txt");
+	close_file(open_file("loss.txt", 1));
+	files[0] = open_file("loss.txt", 0);
+	files[1] = open_file("loss.txt", 0);
+	now = START + 100;
+	write_file(files[0], 1000, 0, 1);
+	inode = find(mounted, "stop.txt");
+	fail_all = 1;
+	error = inode->i_op->truncate(inode, 0);
+	fail_all = 0;
+	inode_release(inode);
+	check_number("stopping: truncate", (uint64_t)error, EIO);
+}
+
+/* Closes a file and reports the error of the close. */
+static uint64_t
+close_reporting(struct file *file)
+{
+	int error;
+
+	error = file->f_ops->close(file);
+	inode_release(file->f_inode);
+	free(file);
+	return (uint64_t)error;
+}
+
+/*
+ * A stopped volume can still be read.  The fsync of every file that was open
+ * reports what was lost, once; then the sync does, once.
  */
 static void
 test_stopped_volume(const struct layout *layout)
 {
 	static uint8_t bytes[1000];
-	struct inode *inode;
-	struct file *writer;
-	struct file *reader;
-	int error;
+	struct io_context context;
+	struct file *files[2];
+	struct file *later;
 
-	prepare(layout, "stop.txt");
-	close_file(open_file("stop2.txt", 1));
-	writer = open_file("stop2.txt", 0);
-	reader = open_file("stop.txt", 0);
-	now = START + 100;
-	write_file(writer, 1000, 0, 1);
-	inode = find(mounted, "stop.txt");
-	fail_all = 1;
-	error = inode->i_op->truncate(inode, 0);
-	fail_all = 0;
-	check_number("stopped volume: truncate", (uint64_t)error, EIO);
+	stop_volume(layout, files);
+	later = open_file("stop.txt", 0);
+	check_number("stopped volume: read", (uint64_t)later->f_ops->pread(later, bytes, sizeof(bytes), 0), sizeof(bytes));
 
-	/* It can still be read. */
-	check_number("stopped volume: read", (uint64_t)reader->f_ops->pread(reader, bytes, sizeof(bytes), 0), sizeof(bytes));
+	/* The file that owed the record, and the one that did not. */
+	check_number("stopped volume: fsync", (uint64_t)files[0]->f_ops->fsync(files[0]), EIO);
+	check_number("stopped volume: second fsync", (uint64_t)files[0]->f_ops->fsync(files[0]), 0);
+	check_number("stopped volume: other fsync", (uint64_t)files[1]->f_ops->fsync(files[1]), EIO);
+	check_number("stopped volume: other second fsync", (uint64_t)files[1]->f_ops->fsync(files[1]), 0);
 
-	/* What an open file owes is lost, and its fsync and its close say so. */
-	check_number("stopped volume: fsync", (uint64_t)writer->f_ops->fsync(writer), EROFS);
-	check_number("stopped volume: close", (uint64_t)writer->f_ops->close(writer), EROFS);
-	inode_release(writer->f_inode);
-	free(writer);
-	reader->f_flags.value = O_RDONLY;
-	close_file(reader);
-	inode_release(inode);
+	/* A file opened after the volume stopped has lost nothing. */
+	check_number("stopped volume: later fsync", (uint64_t)later->f_ops->fsync(later), 0);
 
-	/* Nothing more is owed. */
-	check_number("stopped volume: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	/* What was reported is not reported again by the closes. */
+	check_number("stopped volume: close", close_reporting(files[0]), 0);
+	check_number("stopped volume: other close", close_reporting(files[1]), 0);
+
+	/* Nothing is written any more. */
+	memset(&context, 0, sizeof(context));
+	writes = 0;
+	check_number("stopped volume: write", (uint64_t)-later->f_ops->pwrite_internal(later, bytes, sizeof(bytes), 0, 0, NULL, &context), EROFS);
+	check_number("stopped volume: later close", close_reporting(later), 0);
+	check_number("stopped volume: sync", (uint64_t)fat_filesystem_type.sync(mounted), EIO);
+	check_number("stopped volume: second sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("stopped volume: writes", writes, 0);
 	check_number("stopped volume: stored size", (uint64_t)stored("stop.txt").st_size, 1000);
+	check_number("stopped volume: lost size", (uint64_t)stored("loss.txt").st_size, 0);
+}
+
+/* The sync that reports the loss leaves it to be reported by the open files. */
+static void
+test_stopped_volume_sync(const struct layout *layout)
+{
+	struct file *files[2];
+	struct file *later;
+
+	stop_volume(layout, files);
+	check_number("stopped, sync: sync", (uint64_t)fat_filesystem_type.sync(mounted), EIO);
+	check_number("stopped, sync: second sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+
+	/* A file opened after the loss, for writing, does not hear of it. */
+	later = open_file("loss.txt", 0);
+	check_number("stopped, sync: later close", close_reporting(later), 0);
+
+	/* A close is told as an fsync is; a file open only for reading is not. */
+	check_number("stopped, sync: close", close_reporting(files[0]), EIO);
+	files[1]->f_flags.value = O_RDONLY;
+	check_number("stopped, sync: reader's close", close_reporting(files[1]), 0);
+	check_number("stopped, sync: third sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+}
+
+/* The record a failed close still owes is lost with the volume too. */
+static void
+test_stopped_volume_pending(const struct layout *layout)
+{
+	static uint8_t bytes[3000];
+	struct io_context context;
+	struct file *second;
+	struct file *grower;
+	ssize_t count;
+
+	(void)fail_far_close(layout, &second, 1);
+	grower = open_file("near.txt", 0);
+
+	/* A look at another sector lets go of the one that waited in the cache. */
+	(void)shown("far.txt");
+
+	/* A write that needs a cluster can neither get it nor be put back. */
+	memset(&context, 0, sizeof(context));
+	fail_all = 1;
+	count = grower->f_ops->pwrite_internal(grower, bytes, sizeof(bytes), 2000, 0, NULL, &context);
+	fail_all = 0;
+	check_number("stopped, pending: write", (uint64_t)-count, EIO);
+	count = grower->f_ops->pwrite_internal(grower, bytes, sizeof(bytes), 2000, 0, NULL, &context);
+	check_number("stopped, pending: write after it", (uint64_t)-count, EROFS);
+
+	check_number("stopped, pending: sync", (uint64_t)fat_filesystem_type.sync(mounted), EIO);
+	check_number("stopped, pending: second sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("stopped, pending: fsync", (uint64_t)second->f_ops->fsync(second), EIO);
+	check_number("stopped, pending: close", close_reporting(second), 0);
+	check_number("stopped, pending: grower's close", close_reporting(grower), EIO);
+	check_number("stopped, pending: stored size", (uint64_t)stored("far.txt").st_size, 1000);
 }
 
 int
@@ -1236,6 +1327,8 @@ main(void)
 		test_failed_close_then_fsync,
 		test_failed_close_then_evict,
 		test_stopped_volume,
+		test_stopped_volume_sync,
+		test_stopped_volume_pending,
 	};
 	size_t i;
 	size_t n;
