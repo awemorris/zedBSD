@@ -389,7 +389,9 @@ struct loader_decode {
  * (cache_mode: the one the script gave, or no-cache when its own
  * Cache-Control says max-age=0), the mode the script gave (cache_given),
  * and whether the script's own conditional lines make it say max-age=0
- * (conditional).  awaits is the request of the same URL whose answer it
+ * (conditional).  validator_sent is set while the loader's own If-None-Match
+ * (validating's) went with the request last sent: the entry may go before
+ * the answer.  awaits is the request of the same URL whose answer it
  * waits for (loader_leader; the network thread's), NULL for none, and
  * unshared what that request left it, at its end or before (its header
  * lines said the cache will not keep its answer, or this one waited past
@@ -465,6 +467,7 @@ struct net_request {
 	size_t interim_bytes;
 	struct loader_entry *validating;
 	int revalidated;
+	int validator_sent;
 	uint64_t deadline;
 	uint64_t connect_deadline;
 	net_request_done done;

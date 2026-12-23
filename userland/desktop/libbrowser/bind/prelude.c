@@ -91,6 +91,8 @@ static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, co
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_drop_refresh(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_refresh_dropped(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_stop_loading(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_local(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigator_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -407,10 +409,10 @@ prelude_set_url(
 }
 
 /*
- * navigateFrame(url, policy, source): points the window's own frame at the URL; whether it is a frame (a top-level
- * window is not).  The navigation carries the URL of the document of source (the element that started it; else the
- * window whose script asked) as its referrer, under the referrer policy the hyperlink named (a token; else that
- * document's).
+ * navigateFrame(url, policy, source, revalidate): points the window's own frame at the URL; whether it is a frame (a
+ * top-level window is not).  A reload (revalidate) asks the server again, not only the cache.  The navigation carries
+ * the URL of the document of source (the element that started it; else the window whose script asked) as its referrer,
+ * under the referrer policy the hyperlink named (a token; else that document's).
  */
 static int
 prelude_navigate_frame(
@@ -430,6 +432,7 @@ prelude_navigate_frame(
 	int policy;
 	int present;
 	int started;
+	int revalidate;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -443,6 +446,7 @@ prelude_navigate_frame(
 		wb_buffer_release(&location);
 		return status;
 	}
+	revalidate = vm_to_boolean(js_argument(args, count, 3));
 
 	/* The hyperlink's referrer policy, if it named a known one. */
 	policy = 0;
@@ -480,13 +484,16 @@ prelude_navigate_frame(
 	}
 	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
 		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), 0, bind_form_rules(source, wb_buffer_string(&location)));
+		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), revalidate ? BIND_NAVIGATION_REVALIDATE : 0,
+		    bind_form_rules(source, wb_buffer_string(&location)));
 		if (status == 0 && navigator == window)
 			window->top_navigation_policy = policy;
 		started = status == 0;
 	} else {
 		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length,
 		    bind_form_rules(source, wb_buffer_string(&location)), &started);
+		if (status == 0 && started)
+			window->frame->child_revalidate = revalidate;
 	}
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
@@ -1479,6 +1486,48 @@ prelude_load_ended(
 	/* The window's flag. */
 	window = bind_window_of(realm);
 	*result = vm_value_boolean(window->load_ended);
+	return 0;
+}
+
+/* dropRefresh(accepted): a navigation leaves the document, or its loading stops: a refresh it waits to run goes, and before its load has finished, any it would still start. */
+static int
+prelude_drop_refresh(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* One accepted already waits; before the load has finished, one may still be read. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (vm_to_boolean(js_argument(args, count, 0)) || !window->load_ended)
+		bind_window_drop_refresh(window);
+	return 0;
+}
+
+/* refreshDropped(): whether the window's document no longer refreshes. */
+static int
+prelude_refresh_dropped(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The window's flag. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->refresh_dropped);
 	return 0;
 }
 
@@ -9672,7 +9721,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "navigateFrame", 3, prelude_navigate_frame, NULL, &function);
+		status = js_builtin_function(realm, "navigateFrame", 4, prelude_navigate_frame, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "navigateFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
@@ -9711,6 +9760,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "loadEnded", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "dropRefresh", 1, prelude_drop_refresh, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "dropRefresh", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "refreshDropped", 0, prelude_refresh_dropped, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "refreshDropped", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "stopLoading", 0, prelude_stop_loading, NULL, &function);
 	if (status == 0)
