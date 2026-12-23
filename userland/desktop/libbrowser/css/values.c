@@ -2708,6 +2708,716 @@ done:
 	return error;
 }
 
+/* The most bytes of one component of a basic shape, and the most components of one function's arguments. */
+#define SHAPE_TEXT 128U
+#define SHAPE_ITEMS 24U
+
+/* What a component of a shape's arguments is. */
+enum {
+	SHAPE_VALUE,
+	SHAPE_HORIZONTAL,
+	SHAPE_VERTICAL,
+	SHAPE_CENTER,
+	SHAPE_RADIUS,
+	SHAPE_AT,
+	SHAPE_ROUND,
+	SHAPE_SLASH
+};
+
+/* One component of a shape's arguments, written in its canonical form. */
+struct shape_item {
+	char text[SHAPE_TEXT];
+	int kind;
+	int zero;
+};
+
+/* Writes a number shortest (six significant digits, a dot for the decimal point); returns its length, or 0. */
+static size_t
+shape_number(
+	char *text,
+	size_t size,
+	double number)
+{
+	size_t index;
+	int written;
+
+	if (number == 0.0)
+		number = 0.0;
+	written = snprintf(text, size, "%.6g", number);
+	if (written <= 0 || (size_t)written >= size)
+		return 0;
+	for (index = 0; index < (size_t)written; index++) {
+		if (!((text[index] >= '0' && text[index] <= '9') || text[index] == 'e' || text[index] == '+' ||
+		    text[index] == '-'))
+			text[index] = '.';
+	}
+	return (size_t)written;
+}
+
+/* Appends ASCII text to a unit buffer. */
+static int
+shape_put(
+	struct wb_units *out,
+	const char *text)
+{
+	return filter_append(out, text, strlen(text));
+}
+
+/*
+ * Reads the component at an index of a shape's arguments: zero as 0px, a dimension or percentage shortest with its unit
+ * in lower case, a math function as written, a keyword in lower case.  Returns 0 for any other component, which the
+ * caller keeps as written.
+ */
+static int
+shape_read_item(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t end,
+	size_t index,
+	struct shape_item *item,
+	size_t *used)
+{
+	const struct css_token *token;
+	size_t length;
+	size_t at;
+	uint16_t unit;
+
+	token = &tokens[index];
+	item->kind = SHAPE_VALUE;
+	item->zero = 0;
+	item->text[0] = '\0';
+	*used = 1;
+	switch (token->type) {
+	case CSS_TOKEN_NUMBER:
+		if (token->number != 0.0)
+			return 0;
+		memcpy(item->text, "0px", 4U);
+		item->zero = 1;
+		return 1;
+	case CSS_TOKEN_PERCENTAGE:
+	case CSS_TOKEN_DIMENSION:
+		length = shape_number(item->text, sizeof(item->text), token->number);
+		if (length == 0)
+			return 0;
+		item->zero = token->number == 0.0;
+		if (token->type == CSS_TOKEN_PERCENTAGE) {
+			if (length + 2U > sizeof(item->text))
+				return 0;
+			item->text[length] = '%';
+			item->text[length + 1U] = '\0';
+			return 1;
+		}
+		for (at = 0; at < token->length; at++) {
+			unit = token->text[at];
+			if (unit >= 0x80U || length + 2U > sizeof(item->text))
+				return 0;
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit - 'A' + 'a');
+			item->text[length++] = (char)unit;
+		}
+		item->text[length] = '\0';
+		return 1;
+	case CSS_TOKEN_IDENT:
+		if (token->length + 1U > sizeof(item->text))
+			return 0;
+		for (at = 0; at < token->length; at++) {
+			unit = token->text[at];
+			if (unit >= 0x80U)
+				return 0;
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit - 'A' + 'a');
+			item->text[at] = (char)unit;
+		}
+		item->text[token->length] = '\0';
+		if (strcmp(item->text, "left") == 0 || strcmp(item->text, "right") == 0)
+			item->kind = SHAPE_HORIZONTAL;
+		else if (strcmp(item->text, "top") == 0 || strcmp(item->text, "bottom") == 0)
+			item->kind = SHAPE_VERTICAL;
+		else if (strcmp(item->text, "center") == 0)
+			item->kind = SHAPE_CENTER;
+		else if (strcmp(item->text, "closest-side") == 0 || strcmp(item->text, "farthest-side") == 0)
+			item->kind = SHAPE_RADIUS;
+		else if (strcmp(item->text, "at") == 0)
+			item->kind = SHAPE_AT;
+		else if (strcmp(item->text, "round") == 0)
+			item->kind = SHAPE_ROUND;
+		else
+			return 0;
+		return 1;
+	case CSS_TOKEN_FUNCTION:
+		if (!css_ident_equal(token, "calc") && !css_ident_equal(token, "min") &&
+		    !css_ident_equal(token, "max") && !css_ident_equal(token, "clamp"))
+			return 0;
+		*used = values_function_length(token, end - index);
+		if (tokens[index + *used - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+			return 0;
+		length = tokens[index + *used - 1U].source_end - token->source_start;
+		if (length + 1U > sizeof(item->text))
+			return 0;
+		for (at = 0; at < length; at++) {
+			unit = units[token->source_start + at];
+			if (unit >= 0x80U)
+				return 0;
+			item->text[at] = (char)unit;
+		}
+		item->text[length] = '\0';
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Reads the components between two token indexes (a slash too, when it is allowed).  Returns 0 when a component is not
+ * one it knows or there are too many.
+ */
+static int
+shape_collect(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t begin,
+	size_t end,
+	int allow_slash,
+	struct shape_item *items,
+	size_t *count)
+{
+	size_t index;
+	size_t used;
+
+	*count = 0;
+	index = begin;
+	while (index < end) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+		if (*count >= SHAPE_ITEMS)
+			return 0;
+		if (allow_slash && tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
+			memcpy(items[*count].text, "/", 2U);
+			items[*count].kind = SHAPE_SLASH;
+			items[*count].zero = 0;
+			used = 1;
+		} else if (!shape_read_item(units, tokens, end, index, &items[*count], &used)) {
+			return 0;
+		}
+		(*count)++;
+		index += used;
+	}
+	return 1;
+}
+
+/* Fills the four sides from one to four values, as margin does. */
+static void
+shape_expand(
+	const struct shape_item *items,
+	size_t count,
+	const struct shape_item *sides[4])
+{
+	static const unsigned char pick[4][4] = {
+		{0, 0, 0, 0},
+		{0, 1, 0, 1},
+		{0, 1, 2, 1},
+		{0, 1, 2, 3},
+	};
+	size_t index;
+
+	for (index = 0; index < 4U; index++)
+		sides[index] = &items[pick[count - 1U][index]];
+}
+
+/* Writes four values as few as say them: the left as the right drops, then the bottom as the top, then the right. */
+static int
+shape_write_sides(
+	struct wb_units *out,
+	const struct shape_item *const sides[4])
+{
+	size_t count;
+	size_t index;
+	int error;
+
+	count = 4;
+	if (strcmp(sides[3]->text, sides[1]->text) == 0) {
+		count = 3;
+		if (strcmp(sides[2]->text, sides[0]->text) == 0) {
+			count = 2;
+			if (strcmp(sides[1]->text, sides[0]->text) == 0)
+				count = 1;
+		}
+	}
+	error = 0;
+	for (index = 0; index < count && error == 0; index++) {
+		if (index != 0)
+			error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, sides[index]->text);
+	}
+	return error;
+}
+
+/* Writes the position of a circle or an ellipse: the horizontal part first, the vertical part last, both always given. */
+static int
+shape_write_position(
+	struct wb_units *out,
+	const struct shape_item *items,
+	size_t count,
+	int *known)
+{
+	const struct shape_item *first;
+	const struct shape_item *second;
+	int error;
+
+	if (count == 1U) {
+		/* One value or horizontal keyword is the horizontal part, a vertical keyword the vertical part. */
+		if (items[0].kind == SHAPE_CENTER)
+			return shape_put(out, "center center");
+		if (items[0].kind == SHAPE_VERTICAL) {
+			error = shape_put(out, "center ");
+			if (error == 0)
+				error = shape_put(out, items[0].text);
+			return error;
+		}
+		if (items[0].kind != SHAPE_VALUE && items[0].kind != SHAPE_HORIZONTAL) {
+			*known = 0;
+			return 0;
+		}
+		error = shape_put(out, items[0].text);
+		if (error == 0)
+			error = shape_put(out, " center");
+		return error;
+	}
+	if (count == 2U) {
+		first = &items[0];
+		second = &items[1];
+		if (first->kind == SHAPE_VERTICAL || second->kind == SHAPE_HORIZONTAL) {
+			first = &items[1];
+			second = &items[0];
+		}
+		error = shape_put(out, first->text);
+		if (error == 0)
+			error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, second->text);
+		return error;
+	}
+	if (count == 4U) {
+		/* Two keywords, each with an offset: the horizontal pair first. */
+		if ((items[0].kind != SHAPE_HORIZONTAL && items[0].kind != SHAPE_VERTICAL) ||
+		    items[1].kind != SHAPE_VALUE ||
+		    (items[2].kind != SHAPE_HORIZONTAL && items[2].kind != SHAPE_VERTICAL) ||
+		    items[3].kind != SHAPE_VALUE) {
+			*known = 0;
+			return 0;
+		}
+		first = &items[0];
+		second = &items[2];
+		if (items[0].kind == SHAPE_VERTICAL) {
+			first = &items[2];
+			second = &items[0];
+		}
+		error = shape_put(out, first->text);
+		if (error == 0)
+			error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, first[1].text);
+		if (error == 0)
+			error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, second->text);
+		if (error == 0)
+			error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, second[1].text);
+		return error;
+	}
+	*known = 0;
+	return 0;
+}
+
+/*
+ * Writes circle() or ellipse() from the components of its arguments: the radii (closest-side, the default, left out; an
+ * ellipse's two only when they are not both closest-side), then "at" and the position.
+ */
+static int
+shape_write_radial(
+	struct wb_units *out,
+	int ellipse,
+	const struct shape_item *items,
+	size_t count,
+	int *known)
+{
+	size_t at;
+	size_t index;
+	int radii;
+	int error;
+
+	/* The radii are before "at", the position after it. */
+	at = count;
+	for (index = 0; index < count; index++) {
+		if (items[index].kind == SHAPE_AT) {
+			at = index;
+			break;
+		}
+	}
+	for (index = 0; index < at; index++) {
+		if (items[index].kind != SHAPE_VALUE && items[index].kind != SHAPE_RADIUS) {
+			*known = 0;
+			return 0;
+		}
+	}
+	if ((!ellipse && at > 1U) || (ellipse && at != 0 && at != 2U) || (at < count && at + 1U >= count)) {
+		*known = 0;
+		return 0;
+	}
+	error = shape_put(out, ellipse ? "ellipse(" : "circle(");
+	radii = 0;
+	if (error == 0 && !ellipse && at == 1U && strcmp(items[0].text, "closest-side") != 0) {
+		error = shape_put(out, items[0].text);
+		radii = 1;
+	} else if (error == 0 && ellipse && at == 2U &&
+	    (strcmp(items[0].text, "closest-side") != 0 || strcmp(items[1].text, "closest-side") != 0)) {
+		error = shape_put(out, items[0].text);
+		if (error == 0)
+			error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, items[1].text);
+		radii = 1;
+	}
+	if (error == 0 && at < count) {
+		if (radii)
+			error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, "at ");
+		if (error == 0)
+			error = shape_write_position(out, items + at + 1U, count - at - 1U, known);
+	}
+	if (error == 0)
+		error = shape_put(out, ")");
+	return error;
+}
+
+/*
+ * Writes inset() from the components of its arguments: the four offsets as few as say them, then "round" with the
+ * horizontal radii and, when they differ, " / " and the vertical radii (left out when every radius is zero).
+ */
+static int
+shape_write_inset(
+	struct wb_units *out,
+	const struct shape_item *items,
+	size_t count,
+	int *known)
+{
+	const struct shape_item *offsets[4];
+	const struct shape_item *across[4];
+	const struct shape_item *down[4];
+	size_t round;
+	size_t slash;
+	size_t index;
+	size_t across_count;
+	size_t down_count;
+	int zero;
+	int different;
+	int error;
+
+	round = count;
+	for (index = 0; index < count; index++) {
+		if (items[index].kind == SHAPE_ROUND) {
+			round = index;
+			break;
+		}
+	}
+	if (round < 1U || round > 4U) {
+		*known = 0;
+		return 0;
+	}
+	for (index = 0; index < round; index++) {
+		if (items[index].kind != SHAPE_VALUE) {
+			*known = 0;
+			return 0;
+		}
+	}
+	shape_expand(items, round, offsets);
+	error = shape_put(out, "inset(");
+	if (error == 0)
+		error = shape_write_sides(out, offsets);
+	if (error != 0 || round == count) {
+		if (error == 0)
+			error = shape_put(out, ")");
+		return error;
+	}
+
+	/* The radii: the horizontal ones, and after a slash the vertical ones (else the same). */
+	slash = count;
+	for (index = round + 1U; index < count; index++) {
+		if (items[index].kind == SHAPE_SLASH) {
+			slash = index;
+			break;
+		}
+		if (items[index].kind != SHAPE_VALUE) {
+			*known = 0;
+			return 0;
+		}
+	}
+	across_count = slash - round - 1U;
+	if (across_count < 1U || across_count > 4U) {
+		*known = 0;
+		return 0;
+	}
+	shape_expand(items + round + 1U, across_count, across);
+	if (slash < count) {
+		down_count = count - slash - 1U;
+		if (down_count < 1U || down_count > 4U) {
+			*known = 0;
+			return 0;
+		}
+		for (index = slash + 1U; index < count; index++) {
+			if (items[index].kind != SHAPE_VALUE) {
+				*known = 0;
+				return 0;
+			}
+		}
+		shape_expand(items + slash + 1U, down_count, down);
+	} else {
+		for (index = 0; index < 4U; index++)
+			down[index] = across[index];
+	}
+	zero = 1;
+	different = 0;
+	for (index = 0; index < 4U; index++) {
+		if (!across[index]->zero || !down[index]->zero)
+			zero = 0;
+		if (strcmp(across[index]->text, down[index]->text) != 0)
+			different = 1;
+	}
+	if (!zero) {
+		error = shape_put(out, " round ");
+		if (error == 0)
+			error = shape_write_sides(out, across);
+		if (error == 0 && different) {
+			error = shape_put(out, " / ");
+			if (error == 0)
+				error = shape_write_sides(out, down);
+		}
+	}
+	if (error == 0)
+		error = shape_put(out, ")");
+	return error;
+}
+
+/* Writes polygon() from the tokens of its arguments: the fill rule (nonzero, the default, left out), then the points. */
+static int
+shape_write_polygon(
+	struct wb_units *out,
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t begin,
+	size_t end,
+	int *known)
+{
+	struct shape_item pair[2];
+	size_t index;
+	size_t used;
+	size_t items;
+	int points;
+	int evenodd;
+	int error;
+
+	error = shape_put(out, "polygon(");
+	if (error != 0)
+		return error;
+
+	/* A fill rule is an identifier followed by a comma. */
+	index = begin;
+	while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	if (index < end && tokens[index].type == CSS_TOKEN_IDENT) {
+		evenodd = css_ident_equal(&tokens[index], "evenodd");
+		if (!evenodd && !css_ident_equal(&tokens[index], "nonzero")) {
+			*known = 0;
+			return 0;
+		}
+		index++;
+		while (index < end && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= end || tokens[index].type != CSS_TOKEN_COMMA) {
+			*known = 0;
+			return 0;
+		}
+		if (evenodd)
+			error = shape_put(out, "evenodd, ");
+		index++;
+	}
+
+	/* Each point is two values, the points are separated by commas. */
+	points = 0;
+	items = 0;
+	while (error == 0 && *known && index <= end) {
+		if (index == end || tokens[index].type == CSS_TOKEN_COMMA) {
+			if (items != 2U) {
+				*known = 0;
+				break;
+			}
+			if (points != 0)
+				error = shape_put(out, ", ");
+			if (error == 0)
+				error = shape_put(out, pair[0].text);
+			if (error == 0)
+				error = shape_put(out, " ");
+			if (error == 0)
+				error = shape_put(out, pair[1].text);
+			points++;
+			items = 0;
+			index++;
+			continue;
+		}
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+		if (items >= 2U || !shape_read_item(units, tokens, end, index, &pair[items], &used) ||
+		    pair[items].kind != SHAPE_VALUE) {
+			*known = 0;
+			break;
+		}
+		items++;
+		index += used;
+	}
+	if (error == 0 && *known && points == 0)
+		*known = 0;
+	if (error == 0 && *known)
+		error = shape_put(out, ")");
+	return error;
+}
+
+/*
+ * Writes a clip-path or shape-outside value in the canonical form its specified value serializes to: a basic shape
+ * (circle(), ellipse(), inset(), polygon()) then a reference box (left out when it is the property's default), the
+ * keywords and units in lower case, a bare zero as 0px, and the defaults and pairs the grammar allows left out or filled
+ * in as the shapes' parts say.  A value it does not know (none, a CSS-wide keyword, url(), path(), a variable, anything
+ * unexpected) is not handled, and the caller keeps it as written.
+ */
+int
+css_shape_canonical(
+	const struct vm_string *name,
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	static const char *const boxes[] = {
+		"margin-box", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box",
+	};
+	struct shape_item items[SHAPE_ITEMS];
+	struct wb_arena arena;
+	struct wb_units units;
+	struct wb_units shape;
+	struct css_token *tokens;
+	const char *box;
+	const char *fallback;
+	size_t count;
+	size_t index;
+	size_t used;
+	size_t inner;
+	size_t number;
+	int has_shape;
+	int known;
+	int error;
+
+	*handled = 0;
+	if (!vm_string_equal_ascii(name, "clip-path") && !vm_string_equal_ascii(name, "-webkit-clip-path") &&
+	    !vm_string_equal_ascii(name, "shape-outside"))
+		return 0;
+	fallback = vm_string_equal_ascii(name, "shape-outside") ? "margin-box" : "border-box";
+
+	/* The value's tokens. */
+	wb_units_init(&units);
+	wb_units_init(&shape);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+
+	/* A shape and a reference box, each at most once, in either order. */
+	known = 1;
+	has_shape = 0;
+	box = NULL;
+	index = 0;
+	while (known && error == 0 && index < count) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+		if (tokens[index].type == CSS_TOKEN_IDENT) {
+			for (number = 0; number < sizeof(boxes) / sizeof(boxes[0]); number++) {
+				if (css_ident_equal(&tokens[index], boxes[number]))
+					break;
+			}
+			if (box != NULL || number == sizeof(boxes) / sizeof(boxes[0])) {
+				known = 0;
+				break;
+			}
+			box = boxes[number];
+			index++;
+			continue;
+		}
+		if (tokens[index].type != CSS_TOKEN_FUNCTION || has_shape) {
+			known = 0;
+			break;
+		}
+		used = values_function_length(&tokens[index], count - index);
+		if (tokens[index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN) {
+			known = 0;
+			break;
+		}
+		inner = index + 1U;
+		if (css_ident_equal(&tokens[index], "polygon")) {
+			error = shape_write_polygon(&shape, units.data, tokens, inner, index + used - 1U, &known);
+		} else if (css_ident_equal(&tokens[index], "circle") || css_ident_equal(&tokens[index], "ellipse") ||
+		    css_ident_equal(&tokens[index], "inset")) {
+			if (!shape_collect(units.data, tokens, inner, index + used - 1U,
+			    css_ident_equal(&tokens[index], "inset"), items, &number)) {
+				known = 0;
+				break;
+			}
+			if (css_ident_equal(&tokens[index], "inset"))
+				error = shape_write_inset(&shape, items, number, &known);
+			else
+				error = shape_write_radial(&shape, css_ident_equal(&tokens[index], "ellipse"), items, number,
+				    &known);
+		} else {
+			known = 0;
+			break;
+		}
+		has_shape = 1;
+		index += used;
+	}
+	if (error != 0 || !known || (!has_shape && box == NULL))
+		goto done;
+
+	/* The shape, then a box that is not the default; a box alone is as it is. */
+	if (has_shape) {
+		error = wb_units_append(out, shape.data, shape.length);
+		if (error == 0 && box != NULL && strcmp(box, fallback) != 0) {
+			error = shape_put(out, " ");
+			if (error == 0)
+				error = shape_put(out, box);
+		}
+	} else {
+		error = shape_put(out, box);
+	}
+	if (error == 0)
+		*handled = 1;
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&shape);
+	wb_units_release(&units);
+	return error;
+}
+
 /*
  * Serializes one declared numeric component using the native legacy scalar representation.
  * Nonnumeric components remain unhandled, and the caller retains their original grammar and spelling.
