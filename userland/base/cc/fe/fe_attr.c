@@ -123,6 +123,7 @@ static int parse_one_attribute(struct fe_ctx *ctx, struct fe_attr *attr);
 static int skip_balanced_tokens(struct fe_ctx *ctx);
 static enum fe_std_attr standard_attr_kind(const char *name, int *is_noreturn_keyword);
 static int names_call_convention(const char *spelling);
+static int names_musttail(const char *spelling);
 static int is_gnu_prefix(const char *prefix, size_t length);
 static int parse_message_clause(struct fe_ctx *ctx, struct fe_attr *attr);
 static int check_place(const struct fe_attr *attr, enum fe_attr_place place);
@@ -306,6 +307,13 @@ fe_attr_apply(
 	     index++) {
 		attr = &seq->attrs[index];
 
+		/* An assumption is a statement of its own; its expression was read and dropped with the attribute. */
+		if (attr->kind == FE_ATTR_GNU &&
+		    attr->gnu->assume != 0 &&
+		    place == FE_AP_ATTRIBUTE_DECLARATION &&
+		    ctx->function != NULL)
+			continue;
+
 		/* A GNU attribute where nothing is recorded would be lost without a word. */
 		if (attr->kind == FE_ATTR_GNU && attrs == NULL) {
 			zc_warning(ctx->diag, &attr->loc, "'%s' attribute is ignored here", attr->name);
@@ -424,6 +432,7 @@ parse_one_attribute(
 	int is_noreturn_keyword;
 	int has_colons;
 	int has_clause;
+	int is_musttail;
 	int status;
 
 	/* An attribute token is an identifier; a keyword that has the form of one counts as one (C23 6.7.13.2p3). */
@@ -506,9 +515,13 @@ parse_one_attribute(
 		return 0;
 	}
 
-	/* Another attribute with a prefix is not understood and is ignored with whatever argument it has. */
+	/* Another attribute with a prefix is not understood and is ignored with whatever argument it has, unless the program would not mean what it says without it. */
 	if (prefix != NULL) {
 		attr->kind = FE_ATTR_PREFIXED;
+		is_musttail = names_musttail(name);
+		if (is_musttail != 0)
+			zc_error(ctx->diag, &loc, "attribute '%s' is not supported", name);
+
 		if (has_clause != 0) {
 			status = skip_balanced_tokens(ctx);
 			if (status != 0)
@@ -676,6 +689,39 @@ names_call_convention(
 	return 0;
 }
 
+/*
+ * Tells whether a prefixed attribute spelling "prefix::name" asks for a call
+ * that reuses the frame of its caller, under the prefix clang or _Clang and
+ * with or without the underscores around the name: 1 or 0.
+ *
+ * Values referenced: [Clang attribute reference] musttail (the spellings
+ * clang::musttail and _Clang::__musttail__).
+ */
+static int
+names_musttail(
+	const char *spelling)
+{
+	const char *name;
+
+	/* The prefix is one of the two spellings. */
+	if (strncmp(spelling, "clang::", 7) == 0)
+		name = spelling + 7;
+	else if (strncmp(spelling, "_Clang::", 8) == 0)
+		name = spelling + 8;
+	else
+		return 0;
+
+	/* The name is spelled plainly or in the __name__ form. */
+	if (strcmp(name, "musttail") == 0)
+		return 1;
+
+	if (strcmp(name, "__musttail__") == 0)
+		return 1;
+
+	/* Another attribute. */
+	return 0;
+}
+
 /* Tells whether an attribute prefix is gnu or __gnu__: 1 or 0. */
 static int
 is_gnu_prefix(
@@ -827,6 +873,10 @@ gnu_kept_at(
 	const struct fe_attrs *gnu,
 	enum fe_attr_place place)
 {
+	/* An assumption belongs to no entity. */
+	if (gnu->assume != 0)
+		return 0;
+
 	/* unused is kept by every place that records anything. */
 	if (gnu->maybe_unused != 0)
 		return 1;

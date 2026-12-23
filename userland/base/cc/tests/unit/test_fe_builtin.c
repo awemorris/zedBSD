@@ -2362,9 +2362,9 @@ test_has_attribute_list(void)
 		if (name == NULL)
 			break;
 
-		/* fallthrough is left out: __attribute__((fallthrough)) is not read as a statement. */
+		/* The attributes that are statements are left out of the cpp's list. */
 		expected = supported;
-		if (strcmp(name, "fallthrough") == 0)
+		if (strcmp(name, "fallthrough") == 0 || strcmp(name, "assume") == 0)
 			expected = 0;
 
 		CHECK_I64(pp_gnu_attribute_value(name), expected);

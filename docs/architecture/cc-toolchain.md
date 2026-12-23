@@ -312,10 +312,11 @@ written for GCC and clang often use:
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
   `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
   ignored; an attribute that the compiler cannot honor (`alias`, `constructor`,
-  `destructor`, `cleanup`, `vector_size`, `mode`) is an error rather than being
-  dropped; `__attribute__((fallthrough));` is a statement in every edition, and
-  other attributes may follow a label or stand alone as a statement without an
-  effect. The standard spelling `[[...]]` is read in every edition too, with
+  `destructor`, `cleanup`, `vector_size`, `mode`, `musttail`) is an error rather
+  than being dropped; `__attribute__((fallthrough));` and
+  `__attribute__((assume(e)));` are statements in every edition (`e` is checked
+  and never evaluated), and other attributes may follow a label or stand alone
+  as a statement or at file scope without an effect. The standard spelling `[[...]]` is read in every edition too, with
   the meaning it has in C23, while `__has_c_attribute` is 0 before C23;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,

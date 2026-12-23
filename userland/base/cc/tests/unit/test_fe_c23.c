@@ -524,12 +524,12 @@ test_c23_keywords(void)
 	CHECK_U64(count_errors("int bool;\n", FE_STD_C17), 0);
 	CHECK_U64(count_errors("int bool, true, false, alignas, alignof, static_assert, thread_local;\n", FE_STD_C99), 0);
 
-	/* From C23 they are keywords, so the declaration of a name that is one is an error. */
+	/* From C23 they are keywords, so the declaration of a name that is one is an error; one that may be a specifier after int leaves a declaration with no name, which only warns. */
 	CHECK(count_errors("int bool;\n", FE_STD_C23) != 0);
 	CHECK(count_errors("int true;\n", FE_STD_C23) != 0);
 	CHECK(count_errors("int false;\n", FE_STD_C23) != 0);
 	CHECK(count_errors("int alignof;\n", FE_STD_C23) != 0);
-	CHECK(count_errors("int thread_local;\n", FE_STD_C23) != 0);
+	CHECK(count_errors("int thread_local = 1;\n", FE_STD_C23) != 0);
 	CHECK(count_errors("int nullptr;\n", FE_STD_C23) != 0);
 
 	/* Keyword tokens: the spelling of each new keyword. */

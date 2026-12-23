@@ -274,6 +274,11 @@ test_mixed_declarations_run(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(exit_status, 42);
 
+	/* The operand of an assumption is not evaluated: n stays 7. */
+	status = run_program("int main(void) { int n = 7; __attribute__((assume(n++))); __attribute__((assume((n += 5, 1)))); return n; }\n", FE_STD_C17, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 7);
+
 	/* Declarations after case labels: r = 2 takes case 2, where y = 2 + 3 = 5 and z = 5 * 8 = 40. */
 	status = run_program("int main(void) { int r = 2; switch (r) { case 1: int x = 9; return x; case 2: int y = r + 3; int z = y * 8; return z + r; default: } return 0; }\n", FE_STD_C89, &exit_status);
 	CHECK_I64(status, 0);
@@ -391,8 +396,8 @@ test_for_declaration_storage_errors(void)
 		{"void f(void) { for (enum { A } i = A; ;) ; }\n", 1},
 		{"void f(void) { for (int i = 0, g(void); ;) ; }\n", 1},
 		{"void f(void) { for (static int i = 0, j = 1; ;) ; }\n", 1},
-		/* A declaration that declares nothing is refused by the declaration itself, once. */
-		{"void f(void) { for (int; ;) ; }\n", 1}
+		/* A declaration that declares nothing is a warning of the declaration itself, as an empty clause. */
+		{"void f(void) { for (int; ;) ; }\n", 0}
 	};
 	unsigned index;
 

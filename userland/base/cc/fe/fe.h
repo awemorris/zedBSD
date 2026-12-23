@@ -993,6 +993,7 @@ struct fe_attrs {
 	unsigned call_conv;		/* __attribute__((ms_abi)) or ((sysv_abi)): FE_CC_*; FE_CC_NONE when neither */
 	int call_conv_conflict;		/* both ms_abi and sysv_abi were merged in: the declaration reports the error */
 	int fallthrough;		/* __attribute__((fallthrough)): means something only in a statement made of attributes, so it is not merged into a declaration */
+	int assume;			/* __attribute__((assume(e))): means something only in a statement made of attributes, where e was read and dropped */
 };
 
 /*
@@ -1720,6 +1721,16 @@ int fe_parse_translation_unit(struct fe_ctx *ctx);
  * Current token can begin declaration-specifiers.
  */
 int fe_is_declaration_start(struct fe_ctx *ctx);
+
+/*
+ * Reads past the __extension__ words at the current token that stand before
+ * an attribute: an __attribute__ list or an attribute specifier sequence.
+ * The word marks what follows as an extension that needs no diagnostic,
+ * whatever it is, so the attribute is then read as it is without the word.
+ * Before anything else no token is read.  ctx must not be NULL.  Nothing is
+ * diagnosed.
+ */
+void fe_skip_extension_before_attributes(struct fe_ctx *ctx);
 
 /*
  * Token at distance begins a type-name (6.5.5).

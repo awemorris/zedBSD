@@ -1398,6 +1398,9 @@ parse_label_body(
 	}
 
 	/* In a block the label labels a null statement when a declaration, an attribute specifier sequence, a label or the end of the block follows. */
+	if (leaves_rest != NULL)
+		fe_skip_extension_before_attributes(ctx);
+
 	starts_declaration = fe_is_declaration_start(ctx);
 	if (leaves_rest != NULL) {
 		is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
@@ -1848,6 +1851,7 @@ parse_block_item(
 	unsigned index;
 	int from_system;
 	int starts_declaration;
+	int is_declaration;
 	int leaves_rest;
 	int is_label;
 	int is_semicolon;
@@ -1876,6 +1880,9 @@ parse_block_item(
 		/* Succeeded: the directive is read. */
 		return 0;
 	}
+
+	/* __extension__ changes nothing in the attributes that may stand first. */
+	fe_skip_extension_before_attributes(ctx);
 
 	/*
 	 * A block item may start with an attribute specifier sequence, which belongs to
@@ -1928,6 +1935,15 @@ parse_block_item(
 				return -1;
 
 			return 0;
+		}
+
+		/* Lists with an error before what is no declaration are reported once, and the statement is read past with them. */
+		is_declaration = fe_is_declaration_start(ctx);
+		if (lists == ATTRIBUTE_LISTS_LEADING &&
+		    is_declaration == 0 &&
+		    ctx->diag->error_count != errors_before) {
+			skip_statement(ctx);
+			return -1;
 		}
 
 		if (lists == ATTRIBUTE_LISTS_LEADING)
@@ -2033,6 +2049,11 @@ check_for_declaration(
 	size_t total;
 	int is_allowed;
 	int allowed;
+
+	/* A declaration that declares nothing was reported by the declaration parser and is no more than an empty clause. */
+	total = zc_hash_count(&ctx->scope->ordinary) + zc_hash_count(&ctx->scope->tags);
+	if (total == 0 && count == 0)
+		return;
 
 	allowed = 1;
 
@@ -2315,17 +2336,18 @@ resolve_fallthrough(
 		return;
 
 	/*
-	 * What does nothing by itself does not separate the GNU spelling from the
+	 * What does nothing by itself does not separate the declaration from the
 	 * label: a null statement (the second semicolon of a macro that brings its
-	 * own), the brace of a block and a named label.  The statement that comes
-	 * next in the block or after the label is asked instead.
+	 * own) and the brace of a block, and a named label for the GNU spelling.
+	 * The statement that comes next in the block or after the label is asked
+	 * instead.
 	 */
 	token = fe_peek(&ctx->lexer, 0);
-	if (ctx->function->fallthrough_pending == FE_FALLTHROUGH_GNU) {
-		if (token->kind == FE_T_PUNCT &&
-		    (token->punct == FE_P_SEMICOLON || token->punct == FE_P_LBRACE))
-			return;
+	if (token->kind == FE_T_PUNCT &&
+	    (token->punct == FE_P_SEMICOLON || token->punct == FE_P_LBRACE))
+		return;
 
+	if (ctx->function->fallthrough_pending == FE_FALLTHROUGH_GNU) {
 		is_colon = token_is_punct(ctx, 1, FE_P_COLON);
 		if (token->kind == FE_T_IDENT && is_colon != 0)
 			return;
@@ -2382,7 +2404,8 @@ report_fallthrough(
  *
  * With a semicolon after them they are a statement of their own, and the
  * semicolon is taken.  Such a statement may say fallthrough inside a switch,
- * which is noted for the check of the block item that follows; any other
+ * which is noted for the check of the block item that follows, or make an
+ * assumption, whose expression is dropped as it is read; any other
  * attribute has nothing to apply to, unless after_label says that the lists
  * follow a named label and appertain to it.  Lists that are not well formed
  * are reported and read as a statement up to its end.
@@ -2427,7 +2450,7 @@ read_attribute_lists(
 			ctx->function->fallthrough_pending = FE_FALLTHROUGH_GNU;
 			ctx->function->fallthrough_loc = loc;
 		}
-	} else if (after_label == 0) {
+	} else if (after_label == 0 && attrs->assume == 0) {
 		zc_warning(ctx->diag, &loc, "attributes with no declaration or label to apply to are ignored");
 	}
 
