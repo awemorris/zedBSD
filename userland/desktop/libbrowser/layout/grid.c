@@ -84,7 +84,7 @@ struct grid_sizes {
 };
 
 static int grid_fixed_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
-static int grid_normal_starts(const struct layout_box *box);
+static int grid_normal_starts(const struct layout_box *box, const struct layout_box *grid, int inline_axis, int height_known);
 static int grid_fixed_area_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_save_used_tracks(struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid);
 static int grid_copy_used_axis(struct layout_tree *tree, const layout_unit *sizes, int count, double **copy);
@@ -696,6 +696,7 @@ grid_layout(
 	struct css_length subgrid_max;
 	layout_unit free_height;
 	layout_unit saved_height;
+	layout_unit known_height;
 	size_t index;
 	size_t peer;
 	int position;
@@ -891,7 +892,8 @@ grid_layout(
 		if (justify == CSS_ALIGN_AUTO)
 			justify = box->style->justify_items;
 		if (justify == CSS_ALIGN_NORMAL)
-			justify = grid_normal_starts(item->box) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
+			justify = grid_normal_starts(item->box, box, 1, item->box->style->height.unit == CSS_UNIT_PERCENT &&
+			    grid_fixed_area_height(box, item, row_gap, &known_height)) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 		    (item->box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
 		    !item->box->grid_orthogonal) ||
@@ -1078,7 +1080,7 @@ grid_layout(
 		if (align == CSS_ALIGN_AUTO)
 			align = box->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
-			align = grid_normal_starts(child) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
+			align = grid_normal_starts(child, box, 0, 1) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 		/* Definite horizontal rows distribute block-axis auto margins after sizing. */
 		auto_top = child->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO;
 		auto_bottom = child->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO;
@@ -1161,7 +1163,7 @@ grid_layout(
 			if (justify == CSS_ALIGN_AUTO)
 				justify = box->style->justify_items;
 			if (justify == CSS_ALIGN_NORMAL)
-				justify = grid_normal_starts(child) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
+				justify = grid_normal_starts(child, box, 1, 1) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 			if (justify == CSS_ALIGN_STRETCH)
 				justify = CSS_ALIGN_START;
 			if (justify == CSS_ALIGN_SELF_START && child->grid_orthogonal)
@@ -3837,7 +3839,7 @@ grid_column_item_contribution(
 		if (align == CSS_ALIGN_AUTO)
 			align = item->parent->style->align_items;
 		if (align == CSS_ALIGN_NORMAL)
-			align = grid_normal_starts(item) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
+			align = grid_normal_starts(item, item->parent, 0, 1) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 		if (align == CSS_ALIGN_STRETCH) {
 			rows -= item->margin[CSS_TOP] + item->margin[CSS_BOTTOM] + item->border[CSS_TOP] + item->padding[CSS_TOP] +
 			    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
@@ -4737,7 +4739,7 @@ grid_relay_item(
 	if (justify == CSS_ALIGN_AUTO && item->parent != NULL)
 		justify = item->parent->style->justify_items;
 	if (justify == CSS_ALIGN_NORMAL || justify == CSS_ALIGN_AUTO)
-		justify = grid_normal_starts(item) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
+		justify = grid_normal_starts(item, item->parent, 1, 1) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
 	if (own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		justify = CSS_ALIGN_START;
 	if (item->replaced && saved.width.unit == CSS_UNIT_AUTO && ratio_width > 0 &&
@@ -5285,12 +5287,45 @@ grid_release(
 	free(grid->row_collapsed);
 }
 
-/* Tells whether a normal alignment of a grid item behaves as start: a replaced item does, a checkbox or a radio button stretches like the other controls. */
+/*
+ * Tells whether a normal alignment of a grid item behaves as start in an
+ * axis (the inline one, or the block one): a replaced item does (a checkbox
+ * or a radio button stretches like the other controls).  A box with an
+ * aspect-ratio does in the inline axis when its height is set (a percentage
+ * one only once the area's height is known), and in the block axis unless it
+ * fills the inline axis (an auto width stretched there), so that its size in
+ * the other axis comes through the ratio.
+ */
 static int
 grid_normal_starts(
-	const struct layout_box *box)
+	const struct layout_box *box,
+	const struct layout_box *grid,
+	int inline_axis,
+	int height_known)
 {
-	return box->replaced && box->control != DOM_CONTROL_CHECKBOX && box->control != DOM_CONTROL_RADIO;
+	int justify;
+
+	/* A replaced item. */
+	if (box->replaced)
+		return box->control != DOM_CONTROL_CHECKBOX && box->control != DOM_CONTROL_RADIO;
+
+	/* Any other box without a ratio stretches. */
+	if (box->style->aspect_ratio <= 0.0f)
+		return 0;
+
+	/* The inline axis: a set height gives the width. */
+	if (inline_axis)
+		return box->style->height.unit != CSS_UNIT_AUTO && (box->style->height.unit != CSS_UNIT_PERCENT || height_known);
+
+	/* The block axis: a width that fills the area gives the height. */
+	if (box->style->width.unit != CSS_UNIT_AUTO)
+		return 1;
+	if (box->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+		return 0;
+	justify = box->style->justify_self;
+	if (justify == CSS_ALIGN_AUTO && grid != NULL)
+		justify = grid->style->justify_items;
+	return justify == CSS_ALIGN_NORMAL || justify == CSS_ALIGN_AUTO || justify == CSS_ALIGN_STRETCH;
 }
 
 /* Tells whether a box has a descendant (a few levels down) whose height is a percentage. */
