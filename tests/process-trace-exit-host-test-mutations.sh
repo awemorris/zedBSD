@@ -3,8 +3,8 @@
 #
 #   sh tests/process-trace-exit-host-test-mutations.sh [WORKDIR]
 #
-# It covers how a change of session or group looks for orphaned process
-# groups, and what counts there as a stopped member.  Each mutation changes
+# It covers how a change of session or group, and the end of a tracer, look
+# for orphaned process groups, and what counts there as a stopped member.  Each mutation changes
 # one thing in a copy of src/kern/proc/process.c; the test, built against the
 # copy, must FAIL (its log holds a "FAIL" line; a build that fails does not
 # count as killed).  Prints `omN: KILLED` or `omN: SURVIVED` and a last line
@@ -109,6 +109,16 @@ mutate om8 '		process_group_recheck_locked(target->session, old_pgrp, 1);' '		pr
 mutate om9 '		    (member->state == PROCESS_STOPPED || stop_begun != 0))' '		    (member->state == PROCESS_STOPPED || (0 && stop_begun != 0)))'
 # om10: the new group of a session is not told that it is orphaned.
 mutate om10 '	process_group_recheck_locked(process->session, process->pgrp, 1);' '	process_group_recheck_locked(process->session, process->pgrp, 0);'
+# om11: what cannot go back to its parent stays a child of the dying tracer.
+mutate om11 '		if (adopter != &process0) {
+			trace_reparent_locked(child, adopter);' '		if (0 && adopter != &process0) {
+			trace_reparent_locked(child, adopter);'
+# om12: what goes to init is not looked at, so that its job is not told.
+mutate om12 '	process_group_recheck_locked(child->session, child->pgrp, 1);
+
+	/* Reports that a process was let go. */' '	process_group_recheck_locked(child->session, child->pgrp, 0);
+
+	/* Reports that a process was let go. */'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

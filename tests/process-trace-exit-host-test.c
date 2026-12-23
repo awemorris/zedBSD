@@ -44,12 +44,13 @@
  * It checks that a process group is orphaned, and its stopped members told with
  * SIGHUP and SIGCONT once, by the end of the parent a traced process was taken
  * from, and neither by a tracer that takes the process nor by one that lets it
- * go.  A parent that starts a session of its own orphans the group too, and
- * one that only changes its group does not.  A process that joins a group that
- * is orphaned already has nothing told there, and one that leaves a group it
- * kept from being orphaned has the members left there told.  A stop that has
- * only begun counts as a stopped member, also one of a process that starts a
- * session of its own, but not one of a traced process.
+ * go, also when the process cannot go back and init takes it.  A parent that
+ * starts a session of its own orphans the group too, and one that only changes
+ * its group does not.  A process that joins a group that is orphaned already
+ * has nothing told there, and one that leaves a group it kept from being
+ * orphaned has the members left there told.  A stop that has only begun counts
+ * as a stopped member, also one of a process that starts a session of its own,
+ * but not one of a traced process.
  *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
@@ -1946,6 +1947,39 @@ test_job_orphaned_before(
 	job_told(0);
 }
 
+/*
+ * A job orphaned before it is traced is not told again when its tracer ends
+ * and what it traced cannot go back: init takes it at once, and the dying
+ * tracer never counts as a parent of the job.
+ */
+static void
+test_job_orphaned_no_return(
+	pid_t session)
+{
+	/* The parent the tracee was taken from is ending too. */
+	job_init(session, 1);
+	attach_and_stop();
+	shell_fx.process.state = PROCESS_EXITING;
+	run_exit(&tracer_fx);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(!has_child(&tracer_fx.process, &tracee_fx.process));
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+	run_exit(&shell_fx);
+	job_told(0);
+
+	/* The reaper holds the end of the tracee, and its own parent lives. */
+	job_init(session, 1);
+	attach_and_stop();
+	end_tracee(6 << 8);
+	tracee_fx.process.wait_reserved = PROCESS_WAIT_EXITED;
+	run_exit(&tracer_fx);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_EXITED);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	job_told(0);
+}
+
 /* The shell traces its own job: letting it go changes nothing, and the end of the shell orphans it once. */
 static void
 test_job_traced_by_shell(void)
@@ -2290,6 +2324,7 @@ main(void)
 		test_job_both_end(job_tracer_sessions[index]);
 		test_job_leader_ends(job_tracer_sessions[index]);
 		test_job_orphaned_before(job_tracer_sessions[index]);
+		test_job_orphaned_no_return(job_tracer_sessions[index]);
 	}
 	test_job_traced_by_shell();
 	test_job_parent_setsid();
