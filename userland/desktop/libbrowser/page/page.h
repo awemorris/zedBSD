@@ -1240,6 +1240,8 @@ unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
+/* Notes the policies an <object>'s data is judged by, before a fetch of it, unless they are noted already (images.c). */
+void page_object_note_policies(struct dom_element *element);
 /* Tells whether a response that forbids sniffing is refused, for its declared type, to a classic script or a style sheet (frame-policy.c). */
 int page_nosniff_refuses(int kind, const char *type, size_t type_length, const char *headers, size_t headers_length);
 /* The same, saying on a window's console why one is refused (frame-policy.c). */

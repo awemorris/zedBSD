@@ -594,7 +594,7 @@ page_nosniff_refuses(
 	if (!nosniff)
 		return 0;
 
-	/* One whose type cannot be read is neither. */
+	/* A type that cannot be read is neither a JavaScript one nor CSS: the response is refused. */
 	error = page_mime_essence(type, type_length, &start, &end);
 	if (error != 0)
 		return 1;

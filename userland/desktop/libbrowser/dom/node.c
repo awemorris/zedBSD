@@ -1741,6 +1741,8 @@ element_trace(
 		vm_heap_mark(heap, &element->child_source->cell);
 	if (element->child_attribute != NULL)
 		vm_heap_mark(heap, &element->child_attribute->cell);
+	if (element->object_data != NULL)
+		vm_heap_mark(heap, &element->object_data->cell);
 	if (element->child_navigation != NULL)
 		vm_heap_mark(heap, &element->child_navigation->cell);
 	if (element->frame_listeners != NULL)

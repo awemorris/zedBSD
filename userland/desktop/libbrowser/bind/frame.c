@@ -2186,6 +2186,7 @@ frame_remove_subtree(
 			element->child_load_seen = 0;
 			element->child_source = NULL;
 			element->child_attribute = NULL;
+			element->object_data = NULL;
 			element->child_navigation = NULL;
 			bind_session_reset(element);
 			element->frame_listeners = NULL;

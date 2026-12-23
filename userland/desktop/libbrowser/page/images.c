@@ -1746,8 +1746,11 @@ images_picture(
 	 * redirect, neither is the URL reached.
 	 */
 	error = images_object_refused(element, wb_buffer_string(&location), 0, &refused);
-	if (error == 0 && !refused && image->final_url != NULL) {
-		moved = strcmp(image->final_url, wb_buffer_string(&location));
+	if (error == 0 && !refused) {
+		/* A URL reached that was not kept is taken as another, which is then not shown under a policy. */
+		moved = 1;
+		if (image->final_url != NULL)
+			moved = strcmp(image->final_url, wb_buffer_string(&location));
 		if (moved != 0)
 			error = images_object_refused(element, image->final_url, 1, &refused);
 	}
@@ -1776,8 +1779,10 @@ images_mode(
 
 /*
  * Asks whether the object-src policy of an HTML <object>'s document refuses a URL of its data, which the object shows as
- * a picture.  redirected says the URL is where a redirect ended.  Nothing is told: the object's document path says it
- * once.  *refused is 0 for another element's picture, which these policies do not judge.  Returns 0, or ENOMEM.
+ * a picture.  redirected says the URL is where a redirect ended, and url may be NULL for one that could not be kept.
+ * Only the policies the data was judged by are asked (page_object_note_policies), for a policy added later takes nothing
+ * back.  Nothing is told: the object's document path says it once.  *refused is 0 for another element's picture, which
+ * these policies do not judge.  Returns 0, or ENOMEM.
  */
 static int
 images_object_refused(
@@ -1788,7 +1793,10 @@ images_object_refused(
 {
 	struct bind_csp_request request;
 	struct bind_window *window;
+	struct vm_string *data;
 	struct wb_buffer from_path;
+	size_t policies;
+	int noted;
 	int allowed;
 	int error;
 
@@ -1800,6 +1808,25 @@ images_object_refused(
 	if (window == NULL || window->csp_count == 0)
 		return 0;
 
+	/* The policies the data was judged by; all of them for data that never was. */
+	policies = 0;
+	noted = 0;
+	data = dom_attribute_ascii(element, "data");
+	if (data != NULL && element->object_data != NULL)
+		noted = vm_string_equal(data, element->object_data);
+	if (noted) {
+		/* Data judged when the window had no policy is refused by none. */
+		if (element->object_policies == 0)
+			return 0;
+		policies = element->object_policies;
+	}
+
+	/* A URL that could not be kept cannot be judged: it is not shown. */
+	if (url == NULL) {
+		*refused = 1;
+		return 0;
+	}
+
 	/* A local file's path is named by its file: URL, as for a script. */
 	wb_buffer_init(&from_path);
 	memset(&request, 0, sizeof(request));
@@ -1807,6 +1834,7 @@ images_object_refused(
 	request.url = url;
 	request.redirected = redirected;
 	request.quiet = 1;
+	request.policies = policies;
 	error = 0;
 	if (wb_os_path_is_absolute(url)) {
 		error = net_url_from_file_path(url, &from_path);
@@ -2049,7 +2077,11 @@ images_load(
 	if (responsive)
 		page->images_responsive = 1;
 
-	/* An <object> whose data the policies refuse fetches no picture of it (its document path tells the violation). */
+	/*
+	 * An <object> notes the policies its data is judged by; one whose data they refuse fetches no picture of it (its
+	 * document path tells the violation).
+	 */
+	page_object_note_policies((struct dom_element *)element);
 	error = images_object_refused(element, wb_buffer_string(&location), 0, &refused);
 	if (error != 0 || refused) {
 		wb_buffer_release(&location);
@@ -3860,6 +3892,40 @@ page_image_current(
 		error = wb_buffer_append_string(location, wb_buffer_string(&chosen));
 	wb_buffer_release(&chosen);
 	return error;
+}
+
+/*
+ * Notes the policies an <object>'s data is judged by: the ones its window has now, for the data its attribute names now.
+ *
+ * The first of its document's load and its picture's fetch to judge that data notes them, and they stay until the data
+ * changes or the element leaves its document: a policy added later does not take back what was fetched before it.
+ * Another element is left alone.
+ */
+void
+page_object_note_policies(
+	struct dom_element *element)
+{
+	struct bind_window *window;
+	struct vm_string *data;
+	int noted;
+
+	/* Only an HTML <object>'s data that a window's policies can judge. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+		return;
+	window = element->node.document->view;
+	data = dom_attribute_ascii(element, "data");
+	if (window == NULL || data == NULL)
+		return;
+
+	/* Data already judged keeps the policies it was judged by. */
+	noted = 0;
+	if (element->object_data != NULL)
+		noted = vm_string_equal(data, element->object_data);
+	if (noted)
+		return;
+	element->object_data = data;
+	dom_node_barrier(&element->node, data);
+	element->object_policies = window->csp_count;
 }
 
 /*

@@ -3311,6 +3311,12 @@ page_script_fetch_cors_now(
 			error = failed;
 	}
 
+	/* The URL the response came from is kept even for one refused below, whose redirect is still told of. */
+	if (error == 0) {
+		wb_buffer_clear(final_url);
+		error = wb_buffer_append(final_url, response.url.data, response.url.length);
+	}
+
 	/* Only an ok response is judged. */
 	*status = error == 0 ? response.status : 0;
 	if (error == 0 && response.status >= 200 && response.status <= 299)
@@ -3325,10 +3331,6 @@ page_script_fetch_cors_now(
 	}
 	if (error == 0)
 		error = wb_buffer_append(bytes, response.body.data, response.body.length);
-	if (error == 0) {
-		wb_buffer_clear(final_url);
-		error = wb_buffer_append(final_url, response.url.data, response.url.length);
-	}
 	if (error == 0) {
 		wb_buffer_clear(mime);
 		error = wb_buffer_append(mime, response.content_type.data, response.content_type.length);
@@ -5637,8 +5639,10 @@ script_prepare_external(
 		else
 			error = page_window_fetch_now(page, NULL, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status);
 
-		/* A redirect the policies do not allow is a script they refused. */
-		if ((error == 0 || error == EPERM) && remote && final.length != 0) {
+		/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
+		if ((error == 0 || error == EPERM || error == EACCES) &&
+		    remote &&
+		    final.length != 0) {
 			judged = bind_csp_script_redirected(window, script, entry->rules, entry->location, wb_buffer_string(&final), &refused);
 			if (judged != 0)
 				error = judged;
@@ -7620,9 +7624,12 @@ script_run_file(
 	if (error == 0 && !blocked)
 		error = script_fetch_file(page, element, wb_buffer_string(&href), wb_buffer_string(&rules), &bytes, &location, &mime, &prepared);
 
-	/* A redirect the policies do not allow is a script they refused (only a web one is redirected). */
+	/* A redirect the policies do not allow is a script they refused (only a web one is redirected); one its response fails still tells of its redirect. */
 	remote = resolved.length != 0 && net_loader_takes(wb_buffer_string(&resolved));
-	if (!blocked && (error == 0 || error == EPERM) && remote && location.length != 0) {
+	if (!blocked &&
+	    (error == 0 || error == EPERM || error == EACCES) &&
+	    remote &&
+	    location.length != 0) {
 		status = bind_csp_script_redirected(page->window, element, wb_buffer_string(&rules), wb_buffer_string(&resolved), wb_buffer_string(&location), &refused);
 		if (status != 0) {
 			error = status;
@@ -7794,7 +7801,10 @@ script_fetch_file(
 
 	/* A script fetched ahead ends as its fetch ended, without the network; a CORS one's ok response is judged as one fetched now is. */
 	if (entry != NULL) {
-		if (entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
+		/* The URL the bytes came from, given for a response that is then refused too, whose redirect is still told of. */
+		if (entry->final_url != NULL)
+			error = wb_buffer_append_string(final_url, entry->final_url);
+		if (error == 0 && entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
 			error = script_cors_check(page, cors, entry->cors_origin, entry->final_url != NULL ? entry->final_url : wb_buffer_string(&location),
 			    (const char *)entry->headers.data, entry->headers.length);
 		wb_buffer_release(&location);
@@ -7821,13 +7831,6 @@ script_fetch_file(
 		error = wb_buffer_append(mime, entry->mime.data, entry->mime.length);
 		if (error != 0)
 			return error;
-
-		/* The URL they came from. */
-		if (entry->final_url != NULL) {
-			error = wb_buffer_append_string(final_url, entry->final_url);
-			if (error != 0)
-				return error;
-		}
 
 		/* Succeeded: the bytes fetched ahead. */
 		return 0;
