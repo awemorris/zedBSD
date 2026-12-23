@@ -73,10 +73,6 @@
  */
 #define FRONT_TICKS_MAX		60U
 
-/* The stack of the script thread: the interpreter's recursion and the collector's scan of it. */
-#define FRONT_STACK_64		(8U * 1024U * 1024U)
-#define FRONT_STACK_32		(2U * 1024U * 1024U)
-
 /* How far away the next timer must be for a collection that is due soon to run while the script thread waits, in milliseconds. */
 #define FRONT_IDLE_COLLECT_MS	30
 
@@ -462,9 +458,9 @@ view_front_create(
 	}
 
 	/* The script thread, with a stack for deep scripts (smaller where the address space is). */
-	stack = FRONT_STACK_64;
+	stack = WB_SCRIPT_STACK_64;
 	if (sizeof(void *) < 8U)
-		stack = FRONT_STACK_32;
+		stack = WB_SCRIPT_STACK_32;
 	error = wb_thread_start("browser-script", stack, front_run, front, &front->thread);
 	if (error != 0) {
 		wb_cond_destroy(&front->answered);
@@ -2164,6 +2160,9 @@ front_loop(
 			view_stats_raise(&stats->mailbox_wait_max_us, waited);
 		}
 
+		/* What the iframes' threads did with the focus since the last round. */
+		(void)view_focus_settle(front->view);
+
 		/* Each entry in order, as a task, unless the view is ending (a call is answered after the round). */
 		chain_base = 0.0;
 		chain_held = 0.0;
@@ -2186,9 +2185,14 @@ front_loop(
 					item->base = chain_base + (item->held - chain_held) * item->scale;
 					chained = 0;
 				}
+
+				/* The entry, with when the program made it; what it did with the focus is told as it ends, so that what is typed later is not taken for older. */
+				view_set_input_time(front->view, item->pushed_us);
 				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
 				vm_agent_unit_end(unit);
+				view_set_input_time(front->view, 0);
+				(void)view_focus_settle(front->view);
 
 				/* A finger that went down or a scroll gesture that began has an answer the program waits for. */
 				if (item->kind == FRONT_TOUCH || (item->kind == FRONT_SCROLL_GESTURE && item->number == 0))
@@ -2240,6 +2244,7 @@ front_loop(
 		view_page_time_sync(front->view);
 		view_frames_deliver(front->frames);
 		vm_agent_unit_end(unit);
+		(void)view_focus_settle(front->view);
 
 		/* A present came: the page's animation frames are due in the round, and the frame owed may be committed. */
 		if (opportunity) {
@@ -2261,6 +2266,9 @@ front_loop(
 
 		/* The view's round (the news, the timers, the images): no task as a whole, its units of work are the tasks. */
 		browser_view_process(front->view);
+
+		/* The frame of another agent that has the focus after all that. */
+		(void)view_focus_settle(front->view);
 
 		/* What the program sees, with what the microtasks the rendering update left changed, and the calls of the round answered with it (a settle when the page is at rest). */
 		front_publish(front);

@@ -421,6 +421,7 @@ modes_template_start(
 
 		/* The template's contents are the shadow root; the template itself is only on the stack. */
 		template->content = &root->node;
+		dom_node_barrier(&template->node, template->content);
 		tb_push(p, template);
 	}
 

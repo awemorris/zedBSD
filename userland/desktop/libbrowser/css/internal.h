@@ -1251,7 +1251,8 @@ struct css_name_use {
  * One attribute selector or pseudo-class (the simple selector), the key of its selector's subject (as css_name_use has it), where
  * it stands, and what it is on (CSS_NAME_TEST_*).  One of the user's doings (CSS_NAME_TEST_USER) also has the compound it is in
  * and the one around the :is() or :not() that compound is the last one of (as css_name_use has them), which the element that
- * changed must be able to match, and the key (a class, id or type) it is looked up by.  Others have NULL in all three.
+ * changed must be able to match, and the key (a class, id or type) it is looked up by.  The tests of attributes and states
+ * have NULL in all three.
  */
 struct css_name_test {
 	const struct css_simple *simple;

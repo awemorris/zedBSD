@@ -94,6 +94,7 @@ struct css_canvas_font;
 struct css_engine;
 struct css_style;
 struct html_parser;
+struct js_prepared;
 struct text_system;
 
 /* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed. */
@@ -1256,6 +1257,8 @@ int bind_window_referrer_url(const struct bind_window *window, struct wb_buffer 
 int bind_window_referrer_policy(const struct bind_window *window);
 int bind_document_referrer_policy(struct dom_document *document);
 int bind_element_referrer_policy(const struct dom_element *element);
+/* Tells whether an element is draggable, as its draggable property says (1), else 0. */
+int bind_element_draggable(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 /* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
 void bind_window_set_response_status(struct bind_window *window, int status);
@@ -1304,6 +1307,8 @@ int bind_run_script_source(struct bind_window *window, const uint16_t *source, s
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
 /* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */
 int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted);
+/* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
+int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted);
 int bind_checkpoint(struct bind_window *window);
 void bind_window_terminated(struct bind_window *window);
 int bind_callback_status(struct bind_window *window, int status, const char *name);

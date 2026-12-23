@@ -183,7 +183,7 @@ static void string_fill_words(string_word *destination, string_word pattern, siz
 typedef uint16_t string_u16 __attribute__((__may_alias__, __aligned__(1)));
 typedef uint32_t string_u32 __attribute__((__may_alias__, __aligned__(1)));
 typedef uint64_t string_u64 __attribute__((__may_alias__, __aligned__(1)));
-#if defined(__ZEDBSD_CC__)
+#if defined(__ZCC__)
 /* The zedBSD C compiler has no vector types: 16 bytes are two 8-byte words. */
 struct string_pair {
 	uint64_t low;

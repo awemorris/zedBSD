@@ -95,6 +95,9 @@ struct module_resolution {
 #define MODULE_UNRESOLVED	1
 #define MODULE_AMBIGUOUS	2
 
+/* The shortest row of binary operators js_operator_chain lists. */
+#define OPERATOR_CHAIN_MIN	32U
+
 /* The (module, name) pairs a resolution has visited, which end a cycle of re-exports. */
 struct module_resolve_set {
 	struct module_resolve_visit {
@@ -186,6 +189,7 @@ static const struct vm_native_operations module_namespace_native = {
 	module_namespace_prevent_extensions
 };
 static void compile_release_all(struct js_compiler *compiler);
+static struct js_compiler *compile_begin(struct js_program *program, struct js_syntax_error *error);
 static int compile_program(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, const struct js_eval_site *site, struct js_syntax_error *error);
 static void compile_eval_vars(struct js_function_compiler *fc);
 static void compile_annex_b_var(struct js_function_compiler *fc, struct js_node *node);
@@ -242,6 +246,52 @@ static void compile_class_declaration(struct js_function_compiler *fc, struct js
 static void compile_with(struct js_function_compiler *fc, struct js_node *node);
 
 /*
+ * Makes the part of a parsed program's compilation that needs no realm (the
+ * scope pass), which js_compile then does not make again.  It touches only
+ * the program, so it may run on another thread than the realm's.
+ *
+ * It is for a script: neither a module nor the code of an eval.  Returns 0,
+ * EINVAL with *error (which the compile of the program would report), or
+ * ENOMEM; after an error the program can only be released.
+ */
+int
+js_program_prepare(
+	struct js_program *program,
+	struct js_syntax_error *error)
+{
+	struct js_compiler *compiler;
+	int64_t started;
+	int jumped;
+
+	/* No error yet. */
+	memset(error, 0, sizeof(*error));
+	started = wb_stats_now_us();
+
+	/* The compiler, which stays in the program's arena for the code pass. */
+	compiler = compile_begin(program, error);
+	if (compiler == NULL)
+		return ENOMEM;
+
+	/* The pass may use as much of this thread's stack as a whole compile. */
+	compiler->stack_start = PORTABLE_FRAME_ADDRESS();
+
+	/* A failure comes back here (the pass makes nothing outside the arena); the time it took counts as well. */
+	jumped = setjmp(compiler->failure);
+	if (jumped) {
+		wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
+		return compiler->status;
+	}
+
+	/* The scopes, counted as the part of the compile they are. */
+	program->info = js_scope_analyze(compiler, program->root);
+	program->compiler = compiler;
+	wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
+
+	/* Succeeded: the program waits for its code pass. */
+	return 0;
+}
+
+/*
  * Compiles a parsed program into a function of a realm (the program's code
  * with no parameters; the caller supplies its top-level this).
  * Returns 0, EINVAL with *error saying what is not supported, or ENOMEM.
@@ -291,6 +341,33 @@ js_compile_eval(
 	return status;
 }
 
+/* Makes the compiler of a program with all of it that needs no realm; NULL when memory ran out. */
+static struct js_compiler *
+compile_begin(
+	struct js_program *program,
+	struct js_syntax_error *error)
+{
+	struct js_compiler *compiler;
+
+	/* The compiler lives in the program's arena (it must outlive setjmp's frame). */
+	compiler = wb_arena_zalloc(&program->arena, sizeof(*compiler));
+	if (compiler == NULL)
+		return NULL;
+
+	/* What the program says of itself. */
+	compiler->arena = &program->arena;
+	compiler->error = error;
+	compiler->scoped = program->scoped;
+	compiler->browser = program->browser;
+	compiler->builtin = program->builtin;
+	compiler->source = program->source;
+	compiler->source_length = program->source_length;
+	wb_vector_init(&compiler->records, sizeof(struct js_scope_record *));
+
+	/* Succeeded: the compiler. */
+	return compiler;
+}
+
 /* Compiles either a classic program or a module with a retained environment. */
 static int
 compile_program(
@@ -313,27 +390,30 @@ compile_program(
 	int jumped;
 	int status;
 
-	/* The compiler lives in the program's arena (it must outlive setjmp's frame). */
+	/* The compiler: the one js_program_prepare left (told where this call's error goes and that the arena may have moved with the program), or a new one. */
 	*function = NULL;
 	memset(error, 0, sizeof(*error));
-	compiler = wb_arena_zalloc(&program->arena, sizeof(*compiler));
-	if (compiler == NULL)
-		return ENOMEM;
+	compiler = program->compiler;
+	if (compiler != NULL) {
+		compiler->arena = &program->arena;
+		compiler->error = error;
+	} else {
+		compiler = compile_begin(program, error);
+		if (compiler == NULL)
+			return ENOMEM;
+	}
+
+	/* The stack used from here is this thread's, whichever thread found the scopes. */
+	compiler->stack_start = PORTABLE_FRAME_ADDRESS();
+
+	/* The realm the code is for, and what the program is compiled as. */
 	compiler->realm = realm;
-	compiler->arena = &program->arena;
-	compiler->error = error;
 	compiler->module_instance = module != NULL;
 	compiler->module = module;
 	if (site != NULL) {
 		compiler->eval_code = 1;
 		compiler->eval_record = site->record;
 	}
-	compiler->scoped = program->scoped;
-	compiler->browser = program->browser;
-	compiler->builtin = program->builtin;
-	compiler->source = program->source;
-	compiler->source_length = program->source_length;
-	wb_vector_init(&compiler->records, sizeof(struct js_scope_record *));
 
 	/* The constants of the code being written are the collector's to see. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
@@ -349,9 +429,11 @@ compile_program(
 		return compiler->status;
 	}
 
-	/* The scopes, then the program's code (meta is first set here, after setjmp, so that no jump back reads it). */
+	/* The scopes, unless they were found ahead, then the program's code (meta is first set here, after setjmp, so that no jump back reads it). */
 	meta = NULL;
-	info = js_scope_analyze(compiler, program->root);
+	info = program->info;
+	if (info == NULL)
+		info = js_scope_analyze(compiler, program->root);
 
 	/* Functions that can be are compiled when first called: not in a module, an eval, the browser's own code or a script whose names a with or an eval looks up. */
 	if (js_lazy_mode() != JS_LAZY_MODE_OFF && module == NULL && site == NULL && !compiler->scoped && !compiler->browser &&
@@ -943,6 +1025,7 @@ js_module_create(
 	struct js_module *created;
 	struct js_program program;
 	struct vm_object *meta;
+	int64_t started;
 	int status;
 
 	/* The owner and its two stable GC root slots. */
@@ -973,7 +1056,9 @@ js_module_create(
 	/* The module program, then its retained closure and export slots. */
 	status = js_parse(source, length, JS_PARSE_MODULE, &program, error);
 	if (status == 0) {
+		started = wb_stats_now_us();
 		status = compile_program(realm, &program, &created->function, created, NULL, error);
+		wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
 		js_program_release(&program);
 	}
 
@@ -1896,6 +1981,81 @@ js_compile_out_of_memory(
 }
 
 /*
+ * Fails the compilation at a node when it has used the C stack it may use:
+ * the source nests too deeply.
+ */
+void
+js_compile_check_stack(
+	struct js_compiler *compiler,
+	const struct js_node *node)
+{
+	int deep;
+
+	/* Measures from where the compile started. */
+	deep = js_stack_is_deep(compiler->stack_start);
+	if (!deep)
+		return;
+
+	/* The mark makes it a RangeError for the script rather than a SyntaxError. */
+	compiler->error->too_deep = 1;
+	js_compile_fail(compiler, node, JS_TOO_DEEP_MESSAGE);
+}
+
+/*
+ * Lists a row of binary and logical operators, which the parser builds
+ * leaning to the left (a + b + c is (a + b) + c): the operator nodes from
+ * node down its left operands, the deepest last, in the arena, with *count
+ * of them.  A walk visits the last one, then the right operand of each
+ * other from the end back to the first.
+ *
+ * Returns NULL with *count 0 for a row shorter than OPERATOR_CHAIN_MIN (or
+ * when memory runs out), which the walk follows by recursion.
+ */
+struct js_node **
+js_operator_chain(
+	struct wb_arena *arena,
+	struct js_node *node,
+	size_t *count)
+{
+	struct js_node **chain;
+	struct js_node *at;
+	size_t length;
+	size_t index;
+
+	/* A short row needs no list (most are of one or two). */
+	*count = 0;
+	length = 0;
+	for (at = node;
+	     length < OPERATOR_CHAIN_MIN &&
+	     (at->kind == JS_NODE_BINARY || at->kind == JS_NODE_LOGICAL);
+	     at = at->first) {
+		length++;
+	}
+	if (length < OPERATOR_CHAIN_MIN)
+		return NULL;
+
+	/* Counts the rest of the row. */
+	for (; at->kind == JS_NODE_BINARY || at->kind == JS_NODE_LOGICAL; at = at->first)
+		length++;
+
+	/* Makes the list; without memory the walk follows the row by recursion. */
+	chain = wb_arena_alloc(arena, length * sizeof(*chain));
+	if (chain == NULL)
+		return NULL;
+
+	/* Lists the row, the deepest operator last. */
+	at = node;
+	for (index = 0; index < length; index++) {
+		chain[index] = at;
+		at = at->first;
+	}
+
+	/* Succeeded: the list. */
+	*count = length;
+	return chain;
+}
+
+/*
  * Compiles a function (or, with no parent, the program) into its code
  * unit; name is its name (NULL for the node's own).
  */
@@ -2016,7 +2176,7 @@ compile_infer_names(
 		name_length = own->length;
 	}
 	compile_function_name(node, &name, &name_length);
-	js_infer_names(compiler->arena, node, info->class_node, name, name_length);
+	js_infer_names(compiler->arena, compiler->stack_start, node, info->class_node, name, name_length);
 }
 
 /* Gives a function's name: the one given, or the node's own; the hidden binding of a default export names it default. */
@@ -2097,6 +2257,7 @@ js_compile_stub(
 	compiler->realm = realm;
 	compiler->arena = &program->arena;
 	compiler->error = error;
+	compiler->stack_start = PORTABLE_FRAME_ADDRESS();
 	compiler->lazy_root = stub;
 	compiler->lazy_root_node = program->root;
 	wb_vector_init(&compiler->records, sizeof(struct js_scope_record *));
@@ -2655,6 +2816,9 @@ compile_statement(
 {
 	uint32_t saved_line;
 	uint32_t saved_column;
+
+	/* A source that nests too deeply is refused rather than run out of stack. */
+	js_compile_check_stack(fc->compiler, node);
 
 	/* The statement's instructions carry its source position. */
 	js_emit_at(fc, node, &saved_line, &saved_column);

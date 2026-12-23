@@ -45,6 +45,10 @@
 /* How long an acquire and a fence wait at most, in nanoseconds. */
 #define DIRECT_WAIT_NS		2000000000ULL
 
+/* How often and how long a state the output cannot take at once is asked again, in milliseconds. */
+#define DIRECT_RETRY_MS		2U
+#define DIRECT_RETRY_LIMIT_MS	1000U
+
 /* The longest the panel's power off may take with an overlay shown, in milliseconds (the overlay's frame wait alone is a second). */
 #define DIRECT_POWER_OFF_MS	500LL
 
@@ -79,7 +83,8 @@ struct direct_state {
 
 static VkResult direct_open(struct direct_state *state);
 static VkResult direct_desktop(struct direct_state *state);
-static void direct_accepted(struct direct_state *state, const VkOverlayPresentZEDBSD *overlay, const char *what);
+static void direct_accepted(struct direct_state *state, const char *what);
+static VkResult direct_commit(struct direct_state *state, const VkOverlayPresentZEDBSD *overlay);
 static VkResult direct_panel(struct direct_state *state, VkDisplayKHR *target, uint32_t *width, uint32_t *height);
 static void direct_close(struct direct_state *state);
 static VkResult direct_present(struct direct_state *state, const VkOverlayPresentZEDBSD *overlay, VkResult *scheduled);
@@ -203,7 +208,7 @@ direct_cases(
 	direct_state_of(state, &overlay, linear, NULL, DIRECT_HOLE_W, DIRECT_HOLE_H, DIRECT_HOLE_W, DIRECT_HOLE_H, 1);
 	status = direct_present(state, &overlay, &scheduled);
 	probe_check(status == VK_SUCCESS && scheduled == VK_SUCCESS, "schedule: linear below, with the primary", (long long)status, (long long)scheduled);
-	direct_accepted(state, &overlay, "schedule: linear below, accepted by the present");
+	direct_accepted(state, "schedule: linear below, accepted by the present");
 	probe_sleep_ms(hold_ms);
 
 	/* Sixty presents of the desktop alone keep it. */
@@ -218,13 +223,13 @@ direct_cases(
 
 	/* Over the desktop, the overlay alone. */
 	direct_state_of(state, &overlay, linear, NULL, DIRECT_HOLE_W, DIRECT_HOLE_H, DIRECT_HOLE_W, DIRECT_HOLE_H, 0);
-	status = vkCommitOverlayZEDBSD(state->display.swapchain, &overlay);
+	status = direct_commit(state, &overlay);
 	probe_check(status == VK_SUCCESS, "commit: linear over, alone", (long long)status, 0);
 	probe_sleep_ms(hold_ms);
 
 	/* Below, enlarged twice, the overlay alone. */
 	direct_state_of(state, &overlay, small, NULL, DIRECT_HOLE_W / 2U, DIRECT_HOLE_H / 2U, DIRECT_HOLE_W, DIRECT_HOLE_H, 1);
-	status = vkCommitOverlayZEDBSD(state->display.swapchain, &overlay);
+	status = direct_commit(state, &overlay);
 	probe_check(status == VK_SUCCESS, "commit: 640x360 below, enlarged", (long long)status, 0);
 	probe_sleep_ms(hold_ms);
 
@@ -233,10 +238,10 @@ direct_cases(
 		direct_state_of(state, &overlay, decoded[0], &video->pictures[0].image, 0U, 0U, DIRECT_HOLE_W, DIRECT_HOLE_H, 1);
 		status = direct_present(state, &overlay, &scheduled);
 		probe_check(status == VK_SUCCESS && scheduled == VK_SUCCESS, "schedule: decoded below, with the primary", (long long)status, (long long)scheduled);
-		direct_accepted(state, &overlay, "schedule: decoded below, accepted by the present");
+		direct_accepted(state, "schedule: decoded below, accepted by the present");
 		probe_sleep_ms(hold_ms);
 		direct_state_of(state, &overlay, decoded[1], &video->pictures[1].image, 0U, 0U, DIRECT_HOLE_W, DIRECT_HOLE_H, 0);
-		status = vkCommitOverlayZEDBSD(state->display.swapchain, &overlay);
+		status = direct_commit(state, &overlay);
 		probe_check(status == VK_SUCCESS, "commit: decoded over, alone", (long long)status, 0);
 		probe_sleep_ms(hold_ms);
 	}
@@ -795,22 +800,56 @@ direct_panel(
 }
 
 /*
- * Schedules the state again right after the present that took it: a
- * present the output refused leaves its refusal to be reported to the next
- * schedule, which would otherwise show up as the next case's failure.
- * Expects VK_SUCCESS, so that a refusal is an NG of this case.
+ * Asks what the output decided about the state the last present carried,
+ * again while it is not decided yet.  Expects VK_SUCCESS, so that a refusal
+ * is an NG of this case rather than the next one's.
  */
 static void
 direct_accepted(
 	struct direct_state *state,
-	const VkOverlayPresentZEDBSD *overlay,
 	const char *what)
 {
+	VkOverlayCapsZEDBSD caps;
+	unsigned waited;
 	VkResult status;
 
-	/* The same state, scheduled with no present. */
-	status = vkScheduleOverlayZEDBSD(state->display.swapchain, overlay);
-	probe_check(status == VK_SUCCESS, what, (long long)status, 0);
+	/* The capability query reports the decision. */
+	waited = 0U;
+	for (;;) {
+		memset(&caps, 0, sizeof(caps));
+		status = vkQueryOverlayCapsZEDBSD(state->display.swapchain, &caps);
+		if (status != VK_NOT_READY || waited >= DIRECT_RETRY_LIMIT_MS)
+			break;
+		probe_sleep_ms(DIRECT_RETRY_MS);
+		waited += DIRECT_RETRY_MS;
+	}
+	probe_check(status == VK_SUCCESS, what, (long long)status, waited);
+}
+
+/*
+ * Commits an overlay state alone, again while the output cannot take it at
+ * once (an earlier state not presented or not on the screen yet).
+ */
+static VkResult
+direct_commit(
+	struct direct_state *state,
+	const VkOverlayPresentZEDBSD *overlay)
+{
+	unsigned waited;
+	VkResult status;
+
+	/* The same state until the output takes or refuses it. */
+	waited = 0U;
+	for (;;) {
+		status = vkCommitOverlayZEDBSD(state->display.swapchain, overlay);
+		if (status != VK_NOT_READY || waited >= DIRECT_RETRY_LIMIT_MS)
+			break;
+		probe_sleep_ms(DIRECT_RETRY_MS);
+		waited += DIRECT_RETRY_MS;
+	}
+
+	/* Gives the last answer. */
+	return status;
 }
 
 /*

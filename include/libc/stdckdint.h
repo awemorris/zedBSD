@@ -30,7 +30,7 @@
 #ifndef LIBC_STDCKDINT_H
 #define LIBC_STDCKDINT_H
 
-#if defined(__ZEDBSD_CC__)
+#if defined(__ZCC__)
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #define __STDC_VERSION_STDCKDINT_H__ 202311L
 

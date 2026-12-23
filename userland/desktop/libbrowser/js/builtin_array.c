@@ -101,7 +101,7 @@ static int array_each(struct vm_realm *realm, vm_value this_value, const vm_valu
 static int array_search(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int backwards, int what, vm_value *result);
 static int array_relative(struct vm_realm *realm, vm_value value, uint64_t length, uint64_t fallback, uint64_t *index);
 static int array_compare(struct vm_realm *realm, vm_value comparator, vm_value left, vm_value right, int *order);
-static int array_merge_sort(struct vm_realm *realm, vm_value comparator, vm_value *items, vm_value *scratch, uint32_t count);
+static int array_merge_sort(struct vm_realm *realm, vm_value comparator, struct vm_object *list, struct vm_object *work, uint32_t count);
 static int array_sorted_items(struct vm_realm *realm, vm_value object, uint64_t length, vm_value comparator, int skip_holes, vm_value *list, uint32_t *count);
 static int array_join_with(struct vm_realm *realm, vm_value object, uint64_t length, struct vm_string *separator, int locale, vm_value *result);
 
@@ -1725,7 +1725,7 @@ array_shift(
 		/* A dense array without observable accesses moves them all at once. */
 		status = vm_heap_count_step(realm->heap);
 		if (status == 0)
-			status = vm_array_move_dense((struct vm_object *)vm_value_as_cell(object), 1U, 0U, (uint32_t)(length - 1U), &moved);
+			status = vm_array_move_dense(realm->heap, (struct vm_object *)vm_value_as_cell(object), 1U, 0U, (uint32_t)(length - 1U), &moved);
 	}
 	index = 1;
 	if (moved)
@@ -1974,7 +1974,7 @@ array_splice(
 		/* A dense array without observable accesses moves them all at once. */
 		status = vm_heap_count_step(realm->heap);
 		if (status == 0)
-			status = vm_array_move_dense((struct vm_object *)vm_value_as_cell(object), (uint32_t)(start + deleted), (uint32_t)(start + inserted),
+			status = vm_array_move_dense(realm->heap, (struct vm_object *)vm_value_as_cell(object), (uint32_t)(start + deleted), (uint32_t)(start + inserted),
 			    (uint32_t)(length - deleted - start), &moved);
 		if (status != 0)
 			goto cleanup;
@@ -2299,7 +2299,7 @@ array_unshift(
 	if (count > 0U && length > 0U && (uint64_t)length + count <= 0xFFFFFFFEU) {
 		status = vm_heap_count_step(realm->heap);
 		if (status == 0)
-			status = vm_array_move_dense((struct vm_object *)vm_value_as_cell(object), 0U, count, (uint32_t)length, &moved);
+			status = vm_array_move_dense(realm->heap, (struct vm_object *)vm_value_as_cell(object), 0U, count, (uint32_t)length, &moved);
 	}
 
 	/* The elements up by the count, from the top, then the items at the start. */
@@ -3100,10 +3100,12 @@ static int
 array_merge_sort(
 	struct vm_realm *realm,
 	vm_value comparator,
-	vm_value *items,
-	vm_value *scratch,
+	struct vm_object *list,
+	struct vm_object *work,
 	uint32_t count)
 {
+	vm_value *items;
+	vm_value *scratch;
 	uint32_t width;
 	uint32_t start;
 	uint32_t middle;
@@ -3113,6 +3115,10 @@ array_merge_sort(
 	uint32_t out;
 	int order;
 	int status;
+
+	/* The two arrays' elements stay where they are: nothing adds to the arrays while they are sorted. */
+	items = list->elements;
+	scratch = work->elements;
 
 	/* Runs of width 1, 2, 4 and so on, merged pairwise. */
 	for (width = 1; width < count; width *= 2U) {
@@ -3146,15 +3152,18 @@ array_merge_sort(
 				}
 
 				/* The next place. */
+				vm_heap_barrier_value(realm->heap, &work->cell, scratch[out]);
 				out++;
 			}
 			while (left < middle) {
 				scratch[out] = items[left];
+				vm_heap_barrier_value(realm->heap, &work->cell, scratch[out]);
 				left++;
 				out++;
 			}
 			while (right < end) {
 				scratch[out] = items[right];
+				vm_heap_barrier_value(realm->heap, &work->cell, scratch[out]);
 				right++;
 				out++;
 			}
@@ -3162,6 +3171,7 @@ array_merge_sort(
 
 		/* The merged runs back in the items. */
 		memcpy(items, scratch, (size_t)count * sizeof(vm_value));
+		vm_heap_barrier_owner(realm->heap, &list->cell);
 	}
 
 	/* Succeeded: the values are sorted. */
@@ -3233,7 +3243,7 @@ array_sorted_items(
 	for (index = 0; status == 0 && index < *count; index++)
 		status = vm_object_define(realm->heap, scratch, vm_value_int32((int32_t)index), VM_VALUE_UNDEFINED, VM_PROPERTY_DEFAULT);
 	if (status == 0 && *count > 1U)
-		status = array_merge_sort(realm, comparator, items->elements, scratch->elements, *count);
+		status = array_merge_sort(realm, comparator, items, scratch, *count);
 	vm_heap_remove_root(realm->heap, &scratch_root);
 release_items:
 	vm_heap_remove_root(realm->heap, &items_root);

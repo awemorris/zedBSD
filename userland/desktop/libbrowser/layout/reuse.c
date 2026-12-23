@@ -658,9 +658,15 @@ reuse_sealed_local(
 	double x;
 	double y;
 	int display;
+	int top;
 
 	/* An svg with the boxes of its foreignObject elements has boxes out of the flow below it that this does not follow. */
 	if (box->svg_foreign)
+		return 0;
+
+	/* One in the top layer is placed in the viewport, whatever box above it would contain it. */
+	top = layout_in_top_layer(box);
+	if (top)
 		return 0;
 
 	switch (box->kind) {
