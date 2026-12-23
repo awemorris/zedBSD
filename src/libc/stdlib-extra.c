@@ -121,9 +121,10 @@ static volatile uint32_t handler_lock;
  * The lock over the three variables of system() below, and the function
  * fork() calls in the child to put them right (pthread.c).  The lock is held
  * while the count and the actions of SIGINT and SIGQUIT change, and by
- * fork().  Zero means nobody holds it.
+ * fork().
  */
-extern volatile uint32_t __libc_system_lock;
+extern void __libc_system_lock(void);
+extern void __libc_system_unlock(void);
 extern void (*__libc_system_fork_child)(void);
 
 /*
@@ -149,6 +150,7 @@ static void system_signals_enter(sigset_t *mask);
 static void system_signals_leave(const sigset_t *mask);
 static void system_cancelled(void *state);
 static void system_fork_child(void);
+static void system_restore_ignored(int signo, const struct sigaction *saved);
 
 static void lock_handlers(void)
 { while (__atomic_exchange_n(&handler_lock, 1U, __ATOMIC_ACQUIRE) != 0) ; }
@@ -891,8 +893,7 @@ system_signals_enter(
 	(void)pthread_sigmask(SIG_BLOCK, &every, mask);
 
 	/* Counts this command, ignoring the two signals when it is the only one. */
-	while (__atomic_exchange_n(&__libc_system_lock, 1U, __ATOMIC_ACQUIRE) != 0)
-		;
+	__libc_system_lock();
 
 	/* The first command keeps the actions it replaces. */
 	if (system_running == 0) {
@@ -905,7 +906,7 @@ system_signals_enter(
 	system_running++;
 	__libc_system_fork_child = system_fork_child;
 
-	__atomic_store_n(&__libc_system_lock, 0U, __ATOMIC_RELEASE);
+	__libc_system_unlock();
 }
 
 /* Undoes system_signals_enter(), leaving errno as it was. */
@@ -923,18 +924,24 @@ system_signals_leave(
 	(void)sigfillset(&every);
 	(void)pthread_sigmask(SIG_BLOCK, &every, NULL);
 
-	/* Counts this command out, restoring the two signals after the last one. */
-	while (__atomic_exchange_n(&__libc_system_lock, 1U, __ATOMIC_ACQUIRE) != 0)
-		;
+	__libc_system_lock();
 
-	/* No command is left that wants them ignored. */
-	system_running--;
-	if (system_running == 0) {
-		(void)sigaction(SIGINT, &system_interrupt, NULL);
-		(void)sigaction(SIGQUIT, &system_quit, NULL);
+	/*
+	 * Counts this command out.  The count is already zero in a process that
+	 * a signal handler forked during the wait and that then returned here:
+	 * the fork put the signals back.
+	 */
+	if (system_running != 0) {
+		system_running--;
+
+		/* No command is left that wants the two signals ignored. */
+		if (system_running == 0) {
+			(void)sigaction(SIGINT, &system_interrupt, NULL);
+			(void)sigaction(SIGQUIT, &system_quit, NULL);
+		}
 	}
 
-	__atomic_store_n(&__libc_system_lock, 0U, __ATOMIC_RELEASE);
+	__libc_system_unlock();
 
 	/* Gives the thread its own mask back; a held SIGCHLD arrives now. */
 	(void)pthread_sigmask(SIG_SETMASK, mask, NULL);
@@ -983,9 +990,26 @@ system_fork_child(
 		return;
 
 	/* The threads that would have put them back are not in this process. */
-	(void)sigaction(SIGINT, &system_interrupt, NULL);
-	(void)sigaction(SIGQUIT, &system_quit, NULL);
+	system_restore_ignored(SIGINT, &system_interrupt);
+	system_restore_ignored(SIGQUIT, &system_quit);
 	system_running = 0;
+}
+
+/* Puts back the action a running command replaced, unless the program has set another since. */
+static void
+system_restore_ignored(
+	int signo,
+	const struct sigaction *saved)
+{
+	struct sigaction current;
+	int error;
+
+	/* An action that ignores nothing is the program's own, and stays. */
+	error = sigaction(signo, NULL, &current);
+	if (error != 0 || current.sa_handler != SIG_IGN)
+		return;
+
+	(void)sigaction(signo, saved, NULL);
 }
 
 /*

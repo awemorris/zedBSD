@@ -121,7 +121,7 @@ static unsigned atfork_active_count;
  * that was half made.  The pointer is NULL until the first system(), which
  * sets it under the lock; a program without system() does not link it.
  */
-volatile uint32_t __libc_system_lock;
+static volatile uint32_t system_lock;
 void (*__libc_system_fork_child)(void);
 
 extern void __stdio_fork_child(void) __attribute__((weak));
@@ -222,6 +222,26 @@ __libc_environment_unlock(
 	void)
 {
 	word_unlock(&environment_lock);
+}
+
+/*
+ * Takes the lock over the state of system().
+ */
+void
+__libc_system_lock(
+	void)
+{
+	word_lock(&system_lock);
+}
+
+/*
+ * Releases the lock over the state of system().
+ */
+void
+__libc_system_unlock(
+	void)
+{
+	word_unlock(&system_lock);
 }
 
 /*
@@ -839,8 +859,7 @@ __pthread_fork_prepare(
 	}
 
 	/* Keeps system() from changing its signals until the process is copied. */
-	while (__atomic_exchange_n(&__libc_system_lock, 1U, __ATOMIC_ACQUIRE) != 0)
-		;
+	word_lock(&system_lock);
 }
 
 /*
@@ -853,7 +872,7 @@ __pthread_fork_parent(
 	unsigned index;
 
 	/* Lets system() go on in the other threads. */
-	__atomic_store_n(&__libc_system_lock, 0U, __ATOMIC_RELEASE);
+	word_unlock(&system_lock);
 
 	/* Process each remaining element. */
 	for (index = 0; index < atfork_active_count; index++) {
@@ -909,7 +928,7 @@ __pthread_fork_child(
 	/* Forgets the commands of system() the parent runs: this process waits for none. */
 	if (__libc_system_fork_child != NULL)
 		__libc_system_fork_child();
-	__atomic_store_n(&__libc_system_lock, 0U, __ATOMIC_RELEASE);
+	system_lock = 0;
 
 	/* Process each remaining element. */
 	for (index = 0; index < count; index++) {

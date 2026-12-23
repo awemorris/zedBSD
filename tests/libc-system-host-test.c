@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -79,7 +80,6 @@ struct pthread_tcb {
 static struct atfork_handler atfork_handlers[1];
 static unsigned atfork_count;
 static unsigned atfork_active_count;
-static pthread_mutex_t atfork_gate = PTHREAD_MUTEX_INITIALIZER;
 static volatile uint32_t atfork_lock;
 static volatile uint32_t registry_lock;
 static volatile uint32_t heap_lock;
@@ -99,10 +99,10 @@ extern void __stdio_fork_child(void) __attribute__((weak));
 #define ensure_main() ((void)0)
 #define self_tcb() ((struct pthread_tcb *)NULL)
 #define RTLD_CALL(name) loader_hook
-#define word_lock(word) pthread_mutex_lock(&atfork_gate)
-#define word_unlock(word) pthread_mutex_unlock(&atfork_gate)
 
 static void loader_hook(void);
+static void word_lock(volatile uint32_t *word);
+static void word_unlock(volatile uint32_t *word);
 void __pthread_fork_prepare(void);
 void __pthread_fork_parent(void);
 void __pthread_fork_child(void);
@@ -123,6 +123,9 @@ static volatile sig_atomic_t signals_taken;
 
 /* Makes the threads that run commands disable their own cancellation. */
 static int callers_disable_cancel;
+
+/* What the handler that forks got from its fork: the child, or 0 in the child. */
+static volatile pid_t handler_child = -1;
 
 /* The path of this program, which a command runs to look at its own mask. */
 static const char *self_path;
@@ -166,6 +169,10 @@ static void case_cancel_disabled(void);
 static void case_other_thread_forks(void);
 static void case_fork_at_any_moment(void);
 static void case_interrupted_child(void);
+static void case_handler_forks(void);
+static void case_handler_set_meanwhile(void);
+static void fork_in_handler(int signo);
+static void own_action_body(void);
 static void *call_system_often(void *argument);
 static pid_t start_forked(void (*body)(void));
 static int wait_forked(pid_t child);
@@ -222,6 +229,8 @@ main(
 	run_case("fork while another thread's command runs", case_other_thread_forks, &bad);
 	run_case("fork at any moment of another thread's command", case_fork_at_any_moment, &bad);
 	run_case("SIGINT in the shell's process before it is the shell", case_interrupted_child, &bad);
+	run_case("fork in a handler during the wait", case_handler_forks, &bad);
+	run_case("action set while a command runs", case_handler_set_meanwhile, &bad);
 
 	/* Reports the whole run. */
 	return bad;
@@ -249,6 +258,23 @@ loader_hook(
 {
 }
 
+/* Takes a lock of the threads library, giving the processor away while another holds it. */
+static void
+word_lock(
+	volatile uint32_t *word)
+{
+	while (__atomic_exchange_n(word, 1U, __ATOMIC_ACQUIRE) != 0)
+		sched_yield();
+}
+
+/* Releases a lock of the threads library. */
+static void
+word_unlock(
+	volatile uint32_t *word)
+{
+	__atomic_store_n(word, 0U, __ATOMIC_RELEASE);
+}
+
 /* The fork() system() calls: the real one between the hooks.  One case makes it fail. */
 static pid_t
 test_fork(
@@ -270,7 +296,6 @@ test_fork(
 	child = fork();
 	if (child == 0) {
 		__pthread_fork_child();
-		pthread_mutex_init(&atfork_gate, NULL);
 		if (fork_interrupts)
 			raise(SIGINT);
 		return 0;
@@ -1077,4 +1102,94 @@ case_interrupted_child(
 	set_action(SIGINT, SIG_IGN);
 	status = zed_system("exit 3");
 	check(status == EXITED_THREE, "an ignored SIGINT does not end the child");
+}
+
+/* Forks from the signal that interrupts the wait of a command. */
+static void
+fork_in_handler(
+	int signo)
+{
+	(void)signo;
+	handler_child = test_fork();
+}
+
+/*
+ * A handler forks while system() waits, and the child returns from it into
+ * system().  The command is not the child's, and the next one of the child
+ * still ignores SIGINT and puts it back.
+ */
+static void
+case_handler_forks(
+	void)
+{
+	int status;
+
+	set_action(SIGUSR1, fork_in_handler);
+	set_action(SIGINT, count_signal);
+	errno = 0;
+	status = zed_system("kill -USR1 $PPID; sleep 0.3; exit 3");
+	check(handler_child >= 0, "the handler forked");
+
+	/* The child reports with its exit status. */
+	if (handler_child == 0) {
+		failures = 0;
+		check(status == -1 && errno == ECHILD, "the child has no status of its parent's command");
+		check_action(SIGINT, count_signal, "SIGINT has the caller's action in the child");
+
+		/* A command of its own signals the child, which goes on. */
+		status = zed_system("kill -INT $PPID; exit 3");
+		check(status == EXITED_THREE, "the status of the child's own command");
+		check(signals_taken == 0, "the child ignores SIGINT while its command runs");
+		check_action(SIGINT, count_signal, "SIGINT is put back in the child");
+		fflush(stdout);
+		_exit(failures != 0);
+	}
+
+	/* The parent's command went on as if nothing was forked. */
+	check(status == EXITED_THREE, "the status in the process that forked");
+	check_action(SIGINT, count_signal, "SIGINT is put back in the process that forked");
+	status = wait_forked(handler_child);
+	check(status == 0, "the child of the handler");
+}
+
+/* What a process finds that was forked after its program set an action of its own. */
+static void
+own_action_body(
+	void)
+{
+	check_action(SIGINT, report_signal, "the action set while the command ran stays in the forked process");
+	check_action(SIGQUIT, SIG_DFL, "SIGQUIT is put back in the forked process");
+}
+
+/* An action set by another thread while a command runs is the program's own in a forked process. */
+static void
+case_handler_set_meanwhile(
+	void)
+{
+	struct caller caller;
+	pid_t child;
+	int release[2];
+	int result;
+	int status;
+	ssize_t written;
+
+	set_action(SIGINT, count_signal);
+	result = pipe(release);
+	check(result == 0, "pipe");
+	dup2(release[0], 9);
+	fcntl(release[1], F_SETFD, FD_CLOEXEC);
+
+	/* Sets the action, then forks, while the command waits for a line. */
+	start_caller(&caller, "read line <&9; exit 3");
+	wait_until_running(1);
+	set_action(SIGINT, report_signal);
+	child = start_forked(own_action_body);
+	status = wait_forked(child);
+	check(status == 0, "the forked process has the new action");
+
+	/* Lets the command end. */
+	written = write(release[1], "\n", 1);
+	check(written == 1, "release");
+	pthread_join(caller.thread, NULL);
+	check(caller.status == EXITED_THREE, "the status of the command");
 }
