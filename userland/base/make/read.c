@@ -1314,9 +1314,9 @@ has_two_words(
 /*
  * Takes the word private out of the words before the name of a variable,
  * where override, export and unexport may stand before or after it, when a
- * define, an assignment, export or unexport is what remains; returns 1 when
- * it did.  Anything else, as a rule or a variable of that name, stays as it
- * is.  The text is changed in place and does not grow.
+ * define or an assignment is what remains; returns 1 when it did.  Anywhere
+ * else, as in a rule or among the names of export and unexport, it is a
+ * name and stays.  The text is changed in place and does not grow.
  */
 static int
 take_private(
@@ -1334,8 +1334,6 @@ take_private(
 	int is_word;
 	int found;
 	int is_define;
-	int is_export;
-	int is_unexport;
 
 	/* Each word before the name, in a copy; a private with nothing after it is a name. */
 	copy = make_strdup(text);
@@ -1365,11 +1363,9 @@ take_private(
 	found = find_separator(copy, &separator, &kind, &operator_length);
 	name = skip_modifiers(copy);
 	is_define = word_is(name, "define", NULL);
-	is_export = word_is(copy, "export", NULL);
-	is_unexport = word_is(copy, "unexport", NULL);
 
-	/* private is a word of a variable only. */
-	if (found != 1 && !is_define && !is_export && !is_unexport)
+	/* private is a word of an assignment or a define only. */
+	if (found != 1 && !is_define)
 		taken = 0;
 	if (taken) {
 		length = strlen(copy);
@@ -1665,8 +1661,6 @@ process_export(
 		if (variable == NULL)
 			variable = variable_set_value(&make_global_variables, words[index], "", FLAVOR_RECURSIVE, ORIGIN_DEFAULT);
 		variable->export_state = export;
-		if (private_word)
-			variable_set_private(&make_global_variables, words[index], variable->origin);
 	}
 
 	/* The names are done with. */

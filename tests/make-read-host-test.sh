@@ -884,14 +884,22 @@ endef
 $(info [$(D)] [$(E)])
 all: ; @echo "[$(D)] [$(E)]"
 EOF
-check "private: export of a global one" "[1] [2] [3]
-[] [] []" <<'EOF'
+check "private: export of a global one" "[1] [2]
+[] []" <<'EOF'
 export private Z = 1
 private export W = 2
+$(info [$(Z)] [$(W)])
+all: ; @echo "[$$Z] [$$W]"
+EOF
+check "private: a name among those of export and unexport" "[3] [] [4]
+[3] [4] []" <<'EOF'
 V = 3
 export private V
-$(info [$(Z)] [$(W)] [$(V)])
-all: ; @echo "[$$Z] [$$W] [$$V]"
+U = 4
+export U
+unexport private U
+$(info [$(V)] [$(private)] [$(U)])
+all: ; @echo "[$$V] [$(U)] [$$U]"
 EOF
 check "private: export of a target's" "u []
 t [1]" <<'EOF'
