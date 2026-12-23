@@ -157,6 +157,10 @@ static int prelude_set_joint_hook(struct vm_realm *realm, vm_value this_value, c
 static int prelude_joint_record(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_traverse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct bind_window *prelude_history_window(struct vm_realm *realm);
+static int prelude_history_around(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_history_note(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_history_go(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_joint_go(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_window_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_storage_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -827,7 +831,87 @@ int
 bind_navigation_pending(
 	const struct bind_window *window)
 {
-	return window != NULL && (window->top_navigation != NULL || window->open_request != NULL);
+	return window != NULL && (window->top_navigation != NULL || window->open_request != NULL || window->history_go != 0);
+}
+
+/* Gives a window the number of entries of the session history before and after its document. */
+void
+bind_window_set_history(
+	struct bind_window *window,
+	uint32_t before,
+	uint32_t after)
+{
+	window->history_before = before;
+	window->history_after = after;
+}
+
+/* Tells how many entries the window's document has in the session history, its frames' steps among them. */
+uint32_t
+bind_window_history_own(
+	const struct bind_window *window)
+{
+	/* A document that told nothing has the one it was loaded at. */
+	if (window->history_own == 0)
+		return 1;
+	return window->history_own;
+}
+
+/* Takes whether the window's document pushed an entry since the last look (1), else 0. */
+int
+bind_take_history_pushed(
+	struct bind_window *window)
+{
+	int pushed;
+
+	pushed = window->history_pushed;
+	window->history_pushed = 0;
+	return pushed;
+}
+
+/*
+ * Takes the steps to another document the window's history.go() asked for (negative: back), or 0 for none; a
+ * navigation that is asked for too wins, and the steps are dropped.
+ */
+int
+bind_take_history_go(
+	struct bind_window *window)
+{
+	int steps;
+
+	steps = window->history_go;
+	window->history_go = 0;
+	if (window->top_navigation != NULL)
+		return 0;
+	return steps;
+}
+
+/*
+ * Has a window's document, shown again, go to the entry of that number among its own (from 0), through its joint
+ * hook as (5, entry).  An exception the prelude throws is its own.  Returns 0, or ENOMEM.
+ */
+int
+bind_window_history_land(
+	struct bind_window *window,
+	uint32_t entry)
+{
+	vm_value arguments[2];
+	vm_value returned;
+	int status;
+
+	/* A window that is gone, or has no hook yet, stays where it is. */
+	if (window->detached || window->joint_hook == NULL)
+		return 0;
+
+	arguments[0] = vm_value_int32(5);
+	arguments[1] = vm_value_number((double)entry);
+	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	if (status == ENOMEM)
+		return status;
+	return 0;
 }
 
 /* Lets go of what a request for a new window holds. */
@@ -3901,6 +3985,112 @@ prelude_joint_length(
 		if (length >= 0.0 && length <= 4294967295.0 && length == (double)(uint32_t)length)
 			*result = returned;
 	}
+	return 0;
+}
+
+/* The window of a top-level document that is shown, whose history the program keeps (NULL for any other). */
+static struct bind_window *
+prelude_history_window(
+	struct vm_realm *realm)
+{
+	struct bind_window *window;
+
+	/* A frame's window, a removed one and the window of a frame of another agent have none. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->frame != NULL || window->detached || window->remote_framed)
+		return NULL;
+	return window;
+}
+
+/*
+ * historyAround(): the number of entries of the session history before and after a top-level window's document, in a
+ * new array; undefined for any other window.
+ */
+static int
+prelude_history_around(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value sizes[2];
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	*result = VM_VALUE_UNDEFINED;
+	window = prelude_history_window(realm);
+	if (window == NULL)
+		return 0;
+
+	sizes[0] = vm_value_number((double)window->history_before);
+	sizes[1] = vm_value_number((double)window->history_after);
+	return js_builtin_array(realm, sizes, 2, result);
+}
+
+/*
+ * historyNote(own, pushed): a top-level window's document has own entries in the session history now, and pushed says
+ * one was pushed, which leaves nothing after the document.
+ */
+static int
+prelude_history_note(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	uint32_t own;
+
+	UNUSED_PARAMETER(this_value);
+
+	*result = VM_VALUE_UNDEFINED;
+	window = prelude_history_window(realm);
+	if (window == NULL || !prelude_joint_number(js_argument(args, count, 0), &own))
+		return 0;
+
+	window->history_own = own;
+	if (vm_to_boolean(js_argument(args, count, 1))) {
+		window->history_pushed = 1;
+		window->history_after = 0;
+	}
+	return 0;
+}
+
+/*
+ * historyGo(delta): asks the program to go delta documents' entries past this document's (negative: back), which it
+ * does only as far as the history reaches; whether it was asked.
+ */
+static int
+prelude_history_go(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int32_t delta;
+
+	UNUSED_PARAMETER(this_value);
+
+	*result = VM_VALUE_FALSE;
+	window = prelude_history_window(realm);
+	if (window == NULL || !prelude_joint_delta(js_argument(args, count, 0), &delta) || delta == 0)
+		return 0;
+
+	/* A step past either end of the history does nothing. */
+	if (delta < 0 && (uint32_t)-delta > window->history_before)
+		return 0;
+	if (delta > 0 && (uint32_t)delta > window->history_after)
+		return 0;
+
+	window->history_go = delta;
+	*result = VM_VALUE_TRUE;
 	return 0;
 }
 
@@ -9713,6 +9903,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "jointGo", 1, prelude_joint_go, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "jointGo", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "historyAround", 0, prelude_history_around, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "historyAround", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "historyNote", 2, prelude_history_note, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "historyNote", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "historyGo", 1, prelude_history_go, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "historyGo", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowPost", 4, prelude_window_post, NULL, &function);
 	if (status == 0)

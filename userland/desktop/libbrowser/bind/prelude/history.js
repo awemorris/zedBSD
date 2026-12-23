@@ -449,6 +449,7 @@
         for (i = 0; i < removed.length; i++) if (removed[i].nhe) disposed.push(removed[i].nhe);
         entries.push(entry);
         current = entries.length - 1;
+        noteHistory(true);
       } else {
         entry.key = entries[current].key;
         if (entries[current].nhe) disposed.push(entries[current].nhe);
@@ -1017,6 +1018,24 @@
       for (i = 0; i < jointLength; i++) if (jointSteps[i].frame !== null) n++;
       return n;
     }
+    // Tells the program how many entries of the session history are this document's (its frames' steps among them), and
+    // whether one was pushed, which drops the other documents' steps after this document's.  Only the top-level page's
+    // count is told: a frame's entries are steps of its page.
+    function noteHistory(pushed) {
+      if (!framed) native.historyNote(entries.length + jointFrames(), pushed);
+    }
+    // The length of the session history: this document's entries, its frames' steps, and the program's entries of the
+    // other documents before and after, but no more than the standard's browsers report.
+    var LENGTH_MAX = 50;
+    function historyLength() {
+      var around = framed ? undefined : native.historyAround(), n = entries.length + jointFrames();
+      if (around !== undefined) n += around[0] + around[1];
+      return n > LENGTH_MAX ? LENGTH_MAX : n;
+    }
+    // The program shows this document again at another of its entries (number, counting its frames' steps done): it goes there.
+    function landAt(number) {
+      if (number >= 0 && number < entries.length + jointFrames()) goJoint(number - current - jointDone(true));
+    }
     // The page's own traversal (any way it came) moves the position over the steps to the page's own entry it is at.
     function jointSync() {
       var own;
@@ -1031,7 +1050,8 @@
     }
     // Steps this window's joint session history by delta: |delta| steps are undone (or done again), each frame going to the entry
     // before the oldest of its steps undone (or to that of the newest of its steps done again), and the page itself by as many of
-    // its own entries as its steps among them and those beyond the steps kept.  A delta out of range moves nothing.
+    // its own entries as its steps among them and those beyond the steps kept.  A delta past the first or the last entry of
+    // this document moves nothing here: the top-level page asks the program's history to go to another document.
     function goJoint(delta) {
       var back = delta < 0, left = back ? -delta : delta, pos = jointPos, own = 0, n = 0, step, i;
       var frames = OBJECT_CREATE(null), keys = OBJECT_CREATE(null);
@@ -1044,7 +1064,10 @@
         keys[i] = back ? step.prev : step.key;
       }
       own = back ? -(own + left) : own + left;
-      if (current + own < 0 || current + own >= entries.length) return;
+      if (current + own < 0 || current + own >= entries.length) {
+        if (!framed) native.historyGo(back ? current + own : current + own - (entries.length - 1));
+        return;
+      }
       jointPos = pos;
       for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);
       if (own !== 0) traverse(function () { return entries[current + own] || null; });
@@ -1071,7 +1094,8 @@
     // The natives call this: (0, frame, prev, key) in a top-level window for a step one of its frames made, (1, handle) in a
     // frame for a step its top-level window undoes or does again (the entry may be of another origin), (2) in a top-level window
     // for the length of the joint session history, (3) in the window of a frame of another agent for its history, (4, delta) in a
-    // top-level window for a frame's history.go(delta).
+    // top-level window for a frame's history.go(delta), (5, number) in a top-level window shown again from the program's
+    // history at its entry of that number.
     native.setJointHook(function (op, a, b, c) {
       var e;
       if (op === 3) {
@@ -1080,11 +1104,16 @@
       }
       if (op === 0) {
         jointPush({ frame: a, prev: b, key: c });
+        noteHistory(true);
         return;
       }
-      if (op === 2) return entries.length + jointFrames();
+      if (op === 2) return historyLength();
       if (op === 4) {
         goJoint(a | 0);
+        return;
+      }
+      if (op === 5) {
+        landAt(a | 0);
         return;
       }
       e = findHandle(a);
@@ -1104,7 +1133,7 @@
           n = native.jointLength();
           if (typeof n === 'number') return n;
         }
-        return entries.length + jointFrames();
+        return historyLength();
       },
       state: function () { return classicState; },
       scrollRestoration: function () {
@@ -2067,6 +2096,7 @@
       entries.push(makeEntry(null, null, null, null));
       activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
     }
+    noteHistory(false);
     native.setAttributeNavigator(attributeNavigate);
     windowValue('navigation', navigation);
     windowValue('history', new History(KEY));
