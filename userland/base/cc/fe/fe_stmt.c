@@ -507,6 +507,9 @@ parse_block_items(
 
 				/* A declaration is read by the declaration parser; its objects are the locals of the block. */
 				if (starts_declaration != 0) {
+					/* A fallthrough declaration needs a case or default label next. */
+					resolve_fallthrough(ctx);
+
 					if (seen_statement != 0)
 						zc_error(ctx->diag, &loc, "a declaration after a statement is not allowed in C90");
 
@@ -869,7 +872,8 @@ parse_if(
 
 		stmt->else_body = fe_parse_statement(ctx);
 
-		if (saved_pending != 0 && ctx->function->fallthrough_pending == 0) {
+		/* One declaration is kept for both parts: a standard one, whose missing label is an error, before a GNU one. */
+		if (saved_pending != 0 && ctx->function->fallthrough_pending != FE_FALLTHROUGH_STANDARD) {
 			ctx->function->fallthrough_pending = saved_pending;
 			ctx->function->fallthrough_loc = saved_loc;
 		}
@@ -2316,17 +2320,28 @@ resolve_fallthrough(
 {
 	const struct fe_token *token;
 	int is_label;
+	int is_colon;
 
 	/* Nothing is pending. */
 	if (ctx->function->fallthrough_pending == 0)
 		return;
 
-	/* A null statement after the GNU spelling, the second semicolon of a macro that brings its own, does not separate it from the label. */
+	/*
+	 * What does nothing by itself does not separate the GNU spelling from the
+	 * label: a null statement (the second semicolon of a macro that brings its
+	 * own), the brace of a block and a named label.  The statement that comes
+	 * next in the block or after the label is asked instead.
+	 */
 	token = fe_peek(&ctx->lexer, 0);
-	if (ctx->function->fallthrough_pending == FE_FALLTHROUGH_GNU &&
-	    token->kind == FE_T_PUNCT &&
-	    token->punct == FE_P_SEMICOLON)
-		return;
+	if (ctx->function->fallthrough_pending == FE_FALLTHROUGH_GNU) {
+		if (token->kind == FE_T_PUNCT &&
+		    (token->punct == FE_P_SEMICOLON || token->punct == FE_P_LBRACE))
+			return;
+
+		is_colon = token_is_punct(ctx, 1, FE_P_COLON);
+		if (token->kind == FE_T_IDENT && is_colon != 0)
+			return;
+	}
 
 	/* A case or default label is what the declaration is for. */
 	is_label = 0;

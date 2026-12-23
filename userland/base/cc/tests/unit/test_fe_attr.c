@@ -765,6 +765,19 @@ test_gnu_statement(void)
 		/* A second semicolon, as a macro that brings its own leaves, does not matter. */
 		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((fallthrough));; case 2: x++; } }\n", standard, 0, 0, 0);
 
+		/* Nor does a block that does nothing before the label, or a named label. */
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); { case 2: x++; } } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); { } case 2: x++; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); l: case 2: x++; } if (x) goto l; }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); l: ; case 2: x++; } if (x) goto l; }\n", standard, 0, 0, 0);
+
+		/* A statement or a declaration in the block, after it or after the label does. */
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); { x++; } case 2: x++; } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); { int y; } case 2: x++; } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); { } x++; case 2: x++; } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); { } } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); l: x++; case 2: x++; } if (x) goto l; }\n", standard, 0, 0, 1);
+
 		/* A fallthrough that no label follows warns, also after an else part was read in between. */
 		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); x++; case 2: x++; } }\n", standard, 0, 0, 1);
 		check_case("void f(int x) { switch (x) { case 1: __attribute__((fallthrough)); } }\n", standard, 0, 0, 1);
@@ -794,6 +807,15 @@ test_gnu_statement(void)
 		/* A list that is not well formed is an error, and the reading goes on after its statement. */
 		check_case("void f(int x) { __attribute__((1)); x++; }\n", standard, 0, 1, 0);
 	}
+
+	/* When the two parts of an if end in different spellings, the error of the standard one is the one that is given. */
+	check_error("void f(int x) { switch (x) { case 1: if (x) { [[fallthrough]]; } else { __attribute__((fallthrough)); } x++; case 2: ; } }\n");
+	check_error("void f(int x) { switch (x) { case 1: if (x) { __attribute__((fallthrough)); } else { [[fallthrough]]; } x++; case 2: ; } }\n");
+	check_ok("void f(int x) { switch (x) { case 1: if (x) { [[fallthrough]]; } else { __attribute__((fallthrough)); } case 2: ; } }\n");
+
+	/* The standard spelling is not kept over a block or a named label. */
+	check_error("void f(int x) { switch (x) { case 1: [[fallthrough]]; { } case 2: x++; } }\n");
+	check_error("void f(int x) { switch (x) { case 1: [[fallthrough]]; l: case 2: x++; } if (x) goto l; }\n");
 
 	/* Attributes alone leave the declarations of a C90 block open, and a declaration after a statement is still an error there. */
 	check_case("void f(void) { __attribute__((unused)); int y; y = 0; }\n", FE_STD_C89, 0, 0, 1);
