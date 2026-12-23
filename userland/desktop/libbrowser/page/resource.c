@@ -258,6 +258,32 @@ page_document_choose(
 }
 
 /*
+ * Finds the essence of a declared Content-Type: the type and the subtype, without its parameters.
+ *
+ * Of a list of values separated by commas, the last one that names a type is the declared one.  *start and *end get the
+ * essence's bounds within mime.  Returns 0, or EINVAL when no value names a type.
+ */
+int
+page_mime_essence(
+	const char *mime,
+	size_t length,
+	size_t *start,
+	size_t *end)
+{
+	size_t slash;
+	size_t limit;
+	int error;
+
+	/* Reads the values, keeping the last that names a type. */
+	error = resource_essence(mime, length, start, &slash, end, &limit);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the essence's bounds are known. */
+	return 0;
+}
+
+/*
  * Finds the essence of a declared MIME type: where it starts, where its slash is, where it ends and where its value
  * ends.  A Content-Type may list several values separated by commas (a comma in quotes does not separate); the last
  * one that names a type is the declared one.

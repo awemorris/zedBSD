@@ -562,6 +562,7 @@ test_refusals(void)
 		const char *message;
 	} cases[] = {
 		{ "int f(int x){__asm__(\"nop\"::\"x\"(x));return x;}\n", "unsupported asm constraint 'x'" },
+		{ "int f(int x){__asm__(\"nop\"::\"Q\"(x));return x;}\n", "unsupported asm constraint 'Q'" },
 		{ "void f(void){__asm__ volatile(\"nop\":::\"rax\");}\n", "unknown asm clobber 'rax'" },
 		{ "void f(void){__asm__ volatile(\"nop\":::\"esp\");}\n", "the asm clobber 'esp' is the stack pointer or the frame pointer" },
 		{ "void f(void){__asm__ volatile(\"nop\":::\"ebp\");}\n", "the asm clobber 'ebp' is the stack pointer or the frame pointer" },
