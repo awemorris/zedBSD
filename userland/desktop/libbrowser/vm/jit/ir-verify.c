@@ -94,7 +94,10 @@ static uint32_t ir_verify_pcs(const struct vm_jit_flow *flow, const struct vm_ji
 static void ir_verify_step_back(const struct vm_jit_flow *flow, const struct vm_jit_flow_block *block, uint32_t pc,
 				uint32_t *set);
 
-/* Counts one violation of a rule, keeping the first one's place. */
+/*
+ * Counts one violation of a rule, keeping the first one's place.  The rule is
+ * one of enum vm_jit_ir_rule.
+ */
 void
 vm_jit_ir_report_add(
 	struct vm_jit_ir_report *report,
@@ -109,6 +112,7 @@ vm_jit_ir_report_add(
 		report->node = node;
 		report->pc = pc;
 	}
+
 	report->counts[rule]++;
 	report->total++;
 }
@@ -183,6 +187,7 @@ vm_jit_ir_verify(
 			ir_verify_arity(&verify);
 		}
 	}
+
 	wb_arena_release(&verify.arena);
 	if (error != 0)
 		return error;
@@ -210,9 +215,21 @@ vm_jit_flow_verify(
 	/* Room for three sets, a block's instructions and the sets before them. */
 	wb_arena_init(&arena, 0);
 	sets = wb_arena_alloc(&arena, 3U * (size_t)flow->words * sizeof(*sets));
+	if (sets == NULL) {
+		wb_arena_release(&arena);
+		return ENOMEM;
+	}
+
+	/* The offsets of a block's instructions. */
 	pcs = wb_arena_alloc(&arena, ((size_t)flow->insns_most + 1U) * sizeof(*pcs));
+	if (pcs == NULL) {
+		wb_arena_release(&arena);
+		return ENOMEM;
+	}
+
+	/* The sets before them. */
 	rows = wb_arena_alloc(&arena, ((size_t)flow->insns_most * flow->words + 1U) * sizeof(*rows));
-	if (sets == NULL || pcs == NULL || rows == NULL) {
+	if (rows == NULL) {
 		wb_arena_release(&arena);
 		return ENOMEM;
 	}
@@ -222,6 +239,7 @@ vm_jit_flow_verify(
 		if (flow->blocks[index].number != VM_JIT_IR_NONE)
 			ir_verify_flow_block(flow, index, sets, pcs, rows, report);
 	}
+
 	wb_arena_release(&arena);
 
 	/* Succeeded: the flow is checked. */
@@ -240,12 +258,22 @@ ir_verify_room(
 	graph = verify->graph;
 	nodes = (size_t)graph->node_count + 1U;
 	rows = (size_t)graph->flow->insns_most * graph->flow->words + 1U;
+
+	/* The nodes' places in their lists. */
 	verify->position = wb_arena_alloc(&verify->arena, nodes * sizeof(*verify->position));
+	if (verify->position == NULL)
+		return ENOMEM;
+
+	/* The nodes a list has reached, none yet. */
 	verify->visited = wb_arena_alloc(&verify->arena, nodes);
-	verify->rows = wb_arena_alloc(&verify->arena, rows * sizeof(*verify->rows));
-	if (verify->position == NULL || verify->visited == NULL || verify->rows == NULL)
+	if (verify->visited == NULL)
 		return ENOMEM;
 	memset(verify->visited, 0, nodes);
+
+	/* The sets before a block's instructions. */
+	verify->rows = wb_arena_alloc(&verify->arena, rows * sizeof(*verify->rows));
+	if (verify->rows == NULL)
+		return ENOMEM;
 
 	/* Succeeded: the room is taken. */
 	return 0;
@@ -309,6 +337,8 @@ ir_verify_block_ids(
 	good = 1;
 	if (block->succ_count > 2U)
 		good = 0;
+
+	/* Each leads to a block of the graph. */
 	for (index = 0; good && index < block->succ_count; index++) {
 		if (block->succ[index] >= graph->block_count)
 			good = 0;
@@ -317,6 +347,8 @@ ir_verify_block_ids(
 	/* Its edges in. */
 	if ((uint64_t)block->preds + block->pred_count > graph->pred_count)
 		good = 0;
+
+	/* Each comes from a block of the graph. */
 	for (index = 0; good && index < block->pred_count; index++) {
 		if (graph->preds[block->preds + index] >= graph->block_count)
 			good = 0;
@@ -347,11 +379,14 @@ ir_verify_block_ids(
 	/* Its list, which cannot be longer than the nodes are many. */
 	previous = VM_JIT_IR_NONE;
 	node = block->first;
-	for (place = 0; node != VM_JIT_IR_NONE; place++) {
+	for (place = 0;
+	     node != VM_JIT_IR_NONE;
+	     place++) {
 		if (node >= graph->node_count || verify->visited[node] != 0U) {
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ID, id, node, block->pc);
 			return;
 		}
+
 		verify->visited[node] = 1;
 		verify->position[node] = place;
 		if (graph->nodes[node].block != id || graph->nodes[node].prev != previous)
@@ -360,6 +395,7 @@ ir_verify_block_ids(
 		previous = node;
 		node = graph->nodes[node].next;
 	}
+
 	if (block->last != previous)
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ID, id, block->last, block->pc);
 }
@@ -400,6 +436,8 @@ ir_verify_node_ids(
 	/* Its arguments are nodes not taken out. */
 	if ((uint64_t)made->args + made->arg_count > graph->arg_count)
 		good = 0;
+
+	/* Argument by argument. */
 	for (index = 0; good && index < made->arg_count; index++)
 		good = ir_verify_value_id(graph, graph->args[made->args + index]);
 
@@ -412,6 +450,7 @@ ir_verify_node_ids(
 			good = ir_verify_entry_ids(graph, state->first, state->count);
 		}
 	}
+
 	if (!good)
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ID, block, node, made->pc);
 }
@@ -436,6 +475,7 @@ ir_verify_entry_of_graph(
 	if (graph->entry_kind == VM_JIT_IR_ENTRY_CALL && graph->entry_pc != 0U)
 		return 0;
 
+	/* Succeeded: the graph is entered as one can be. */
 	return 1;
 }
 
@@ -455,23 +495,34 @@ ir_verify_block_place(
 	if (block->kind == VM_JIT_IR_BLOCK_ENTRY) {
 		if (block->pc != graph->entry_pc)
 			return 0;
+
+		/* The entry is at the entry's offset. */
 		return 1;
 	}
+
+	/* No other kind is known. */
 	if (block->kind != VM_JIT_IR_BLOCK_BODY && block->kind != VM_JIT_IR_BLOCK_EDGE)
 		return 0;
 
 	/* The other two kinds are of a block of the flow. */
 	if (block->flow >= graph->flow->block_count)
 		return 0;
+
+	/* A body starts where its flow block starts. */
 	bytes = &graph->flow->blocks[block->flow];
 	if (block->kind == VM_JIT_IR_BLOCK_BODY) {
 		if (block->pc != bytes->start)
 			return 0;
+
+		/* The body is there. */
 		return 1;
 	}
+
+	/* An edge leaves the step, its flow block's last instruction. */
 	if (block->pc != bytes->last)
 		return 0;
 
+	/* Succeeded: the edge's block is at its step. */
 	return 1;
 }
 
@@ -483,15 +534,21 @@ ir_verify_aux(
 {
 	const struct vm_code *code;
 
+	/* An entry and a phi name a register. */
 	code = graph->flow->code;
 	if (node->op == VM_JIT_IR_ENTRY || node->op == VM_JIT_IR_PHI) {
 		if (node->aux >= code->register_count)
 			return 0;
+
+		/* One the frame has. */
 		return 1;
 	}
+
+	/* A pool value names a constant. */
 	if (node->op == VM_JIT_IR_POOL && node->aux >= code->constant_count)
 		return 0;
 
+	/* Succeeded: what it names, if anything, is there. */
 	return 1;
 }
 
@@ -505,7 +562,9 @@ ir_verify_instruction_ids(
 	uint32_t width;
 
 	/* The other nodes name no instruction. */
-	if (node->op < VM_JIT_IR_GENERIC || node->op == VM_JIT_IR_JUMP || node->op == VM_JIT_IR_EXITS)
+	if (node->op < VM_JIT_IR_GENERIC ||
+	    node->op == VM_JIT_IR_JUMP ||
+	    node->op == VM_JIT_IR_EXITS)
 		return 1;
 
 	/* Its opcode, at its offset, whole within the unit. */
@@ -518,6 +577,7 @@ ir_verify_instruction_ids(
 	if (width > code->word_count - node->pc)
 		return 0;
 
+	/* Succeeded: the instruction is whole. */
 	return 1;
 }
 
@@ -533,6 +593,7 @@ ir_verify_value_id(
 	if (graph->nodes[value].block == VM_JIT_IR_NONE)
 		return 0;
 
+	/* Succeeded: it is a node in a block. */
 	return 1;
 }
 
@@ -550,9 +611,12 @@ ir_verify_entry_ids(
 	good = 1;
 	if ((uint64_t)first + count > graph->entry_count)
 		good = 0;
+
+	/* Value by value. */
 	for (index = 0; good && index < count; index++)
 		good = ir_verify_value_id(graph, graph->entries[first + index].value);
 
+	/* Gives whether every one is. */
 	return good;
 }
 
@@ -573,6 +637,7 @@ ir_verify_edges(
 	int marked;
 	int good;
 
+	/* Every block's edges out and in. */
 	graph = verify->graph;
 	for (id = 0; id < graph->block_count; id++) {
 		block = &graph->blocks[id];
@@ -602,11 +667,17 @@ ir_verify_edges(
 		}
 
 		/* The first block alone is the entry and has no edge in; an edge's block has one in and one out. */
-		if (id == 0U && (block->kind != VM_JIT_IR_BLOCK_ENTRY || block->pred_count != 0U))
+		if (id == 0U &&
+		    (block->kind != VM_JIT_IR_BLOCK_ENTRY ||
+		     block->pred_count != 0U))
 			good = 0;
-		else if (id != 0U && (block->kind == VM_JIT_IR_BLOCK_ENTRY || block->pred_count == 0U))
+		else if (id != 0U &&
+			 (block->kind == VM_JIT_IR_BLOCK_ENTRY ||
+			  block->pred_count == 0U))
 			good = 0;
-		if (block->kind == VM_JIT_IR_BLOCK_EDGE && (block->pred_count != 1U || block->succ_count != 1U))
+		if (block->kind == VM_JIT_IR_BLOCK_EDGE &&
+		    (block->pred_count != 1U ||
+		     block->succ_count != 1U))
 			good = 0;
 
 		/* A loop's mark stands where an edge comes back. */
@@ -630,12 +701,14 @@ ir_verify_times(
 	uint32_t index;
 	uint32_t times;
 
+	/* One for each place the item stands. */
 	times = 0;
 	for (index = 0; index < count; index++) {
 		if (list[index] == item)
 			times++;
 	}
 
+	/* Gives how often. */
 	return times;
 }
 
@@ -646,6 +719,7 @@ ir_verify_blocks(
 {
 	uint32_t id;
 
+	/* Block by block. */
 	for (id = 0; id < verify->graph->block_count; id++)
 		ir_verify_block_order(verify, id);
 }
@@ -675,6 +749,7 @@ ir_verify_block_order(
 		return;
 	}
 
+	/* Each node in turn: the phis before the others, and no ending node but the last. */
 	body = 0;
 	for (at = block->first; at != VM_JIT_IR_NONE; at = graph->nodes[at].next) {
 		node = &graph->nodes[at];
@@ -684,6 +759,7 @@ ir_verify_block_order(
 		} else {
 			body = 1;
 		}
+
 		ends = ir_verify_ends(node->op);
 		if ((ends != 0) != (at == block->last))
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_BLOCK, id, at, node->pc);
@@ -707,6 +783,7 @@ ir_verify_successors(
 	if (op == VM_JIT_IR_BRANCH || op == VM_JIT_IR_NEXT)
 		return 2;
 
+	/* The others lead nowhere. */
 	return 0;
 }
 
@@ -719,6 +796,7 @@ ir_verify_ends(
 	if (op < VM_JIT_IR_JUMP || op > VM_JIT_IR_EXITS)
 		return 0;
 
+	/* It is one of them. */
 	return 1;
 }
 
@@ -732,9 +810,12 @@ ir_verify_values(
 	uint32_t id;
 	uint32_t node;
 
+	/* Each block's nodes, then the values its end keeps. */
 	graph = verify->graph;
 	for (id = 0; id < graph->block_count; id++) {
 		block = &graph->blocks[id];
+
+		/* Node by node. */
 		for (node = block->first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next)
 			ir_verify_node_values(verify, id, node);
 		ir_verify_entry_values(verify, block->outs, block->out_count, id, VM_JIT_IR_NONE, block->pc);
@@ -778,7 +859,9 @@ ir_verify_node_values(
 	/* What its arguments hold. */
 	for (index = 0; index < made->arg_count; index++) {
 		argument = &graph->nodes[graph->args[made->args + index]];
-		if (made->op == VM_JIT_IR_PROJ && made->aux == 0U && argument->op == VM_JIT_IR_NEXT)
+		if (made->op == VM_JIT_IR_PROJ &&
+		    made->aux == 0U &&
+		    argument->op == VM_JIT_IR_NEXT)
 			continue;
 		repr = VM_JIT_REPR_BOXED;
 		if (made->op == VM_JIT_IR_PHI)
@@ -809,6 +892,7 @@ ir_verify_repr(
 			return VM_JIT_REPR_BOXED;
 	}
 
+	/* The others have no value. */
 	return VM_JIT_REPR_NONE;
 }
 
@@ -843,18 +927,23 @@ ir_verify_projection(
 			return 0;
 		if (vm_jit_ir_opcodes[argument->opcode].second == 0U)
 			return 0;
+
+		/* The instruction has that second result. */
 		return 1;
 	}
 
 	/* Else a step's next value, on the edge after the step. */
 	owner = &graph->blocks[block];
-	if (made->aux != 0U || owner->kind != VM_JIT_IR_BLOCK_EDGE || owner->pred_count != 1U)
+	if (made->aux != 0U ||
+	    owner->kind != VM_JIT_IR_BLOCK_EDGE ||
+	    owner->pred_count != 1U)
 		return 0;
 	pred = graph->preds[owner->preds];
 	from = &graph->blocks[pred];
 	if (value != from->last || argument->op != VM_JIT_IR_NEXT)
 		return 0;
 
+	/* Succeeded: it takes the step's next value. */
 	return 1;
 }
 
@@ -872,6 +961,7 @@ ir_verify_entry_values(
 	uint32_t index;
 	uint32_t value;
 
+	/* Entry by entry. */
 	graph = verify->graph;
 	for (index = 0; index < count; index++) {
 		value = graph->entries[first + index].value;
@@ -909,9 +999,17 @@ ir_verify_dominators(
 		return ENOMEM;
 	verify->dom_words = words;
 	verify->dom = wb_arena_alloc(&verify->arena, (size_t)size);
+	if (verify->dom == NULL)
+		return ENOMEM;
+
+	/* How many blocks dominate each. */
 	verify->sizes = wb_arena_alloc(&verify->arena, (size_t)graph->block_count * sizeof(*verify->sizes));
+	if (verify->sizes == NULL)
+		return ENOMEM;
+
+	/* The set the next pass makes. */
 	next = wb_arena_alloc(&verify->arena, (size_t)words * sizeof(*next));
-	if (verify->dom == NULL || verify->sizes == NULL || next == NULL)
+	if (next == NULL)
 		return ENOMEM;
 
 	/* The first block dominates itself alone; every other set starts whole. */
@@ -919,17 +1017,25 @@ ir_verify_dominators(
 	memset(verify->dom, 0, (size_t)words * sizeof(*verify->dom));
 	verify->dom[0] = 1U;
 
+	/* Pass after pass until no set changes. */
 	changed = 1;
 	while (changed != 0) {
 		changed = 0;
+
+		/* Every block but the entry: itself and what dominates all its edges in. */
 		for (id = 1; id < graph->block_count; id++) {
 			block = &graph->blocks[id];
 			memset(next, 0xff, (size_t)words * sizeof(*next));
+
+			/* The blocks every edge in shares. */
 			for (edge = 0; edge < block->pred_count; edge++) {
 				from = &verify->dom[(size_t)graph->preds[block->preds + edge] * words];
+
+				/* Word by word. */
 				for (word = 0; word < words; word++)
 					next[word] &= from[word];
 			}
+
 			next[id / IR_VERIFY_BITS] |= 1U << (id % IR_VERIFY_BITS);
 			set = &verify->dom[(size_t)id * words];
 			other = memcmp(set, next, (size_t)words * sizeof(*next));
@@ -962,10 +1068,14 @@ ir_verify_dominator_tree(
 	int in;
 
 	graph = verify->graph;
+
+	/* How many blocks dominate each. */
 	sizes = verify->sizes;
 	for (id = 0; id < graph->block_count; id++) {
 		set = &verify->dom[(size_t)id * verify->dom_words];
 		sizes[id] = 0;
+
+		/* Count the members of its set. */
 		for (other = 0; other < graph->block_count; other++) {
 			in = vm_jit_ir_set_has(set, other);
 			if (in)
@@ -973,9 +1083,12 @@ ir_verify_dominator_tree(
 		}
 	}
 
+	/* The closest dominator of each, and its depth. */
 	for (id = 0; id < graph->block_count; id++) {
 		set = &verify->dom[(size_t)id * verify->dom_words];
 		idom = VM_JIT_IR_NONE;
+
+		/* The dominator that all the others dominate. */
 		for (other = 0; other < graph->block_count; other++) {
 			in = vm_jit_ir_set_has(set, other);
 			if (!in || other == id)
@@ -983,6 +1096,7 @@ ir_verify_dominator_tree(
 			if (idom == VM_JIT_IR_NONE || sizes[other] > sizes[idom])
 				idom = other;
 		}
+
 		if (graph->blocks[id].idom != idom || graph->blocks[id].depth != sizes[id] - 1U)
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_DOMINATE, id, VM_JIT_IR_NONE, graph->blocks[id].pc);
 	}
@@ -998,9 +1112,12 @@ ir_verify_dominance(
 	uint32_t id;
 	uint32_t node;
 
+	/* Each block's nodes, then the values its end keeps. */
 	graph = verify->graph;
 	for (id = 0; id < graph->block_count; id++) {
 		block = &graph->blocks[id];
+
+		/* Node by node. */
 		for (node = block->first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next)
 			ir_verify_node_dominance(verify, id, node);
 		ir_verify_outs(verify, id);
@@ -1030,6 +1147,8 @@ ir_verify_node_dominance(
 	graph = verify->graph;
 	owner = &graph->blocks[block];
 	made = &graph->nodes[node];
+
+	/* Its arguments. */
 	for (index = 0; index < made->arg_count; index++) {
 		value = graph->args[made->args + index];
 		if (made->op == VM_JIT_IR_PHI) {
@@ -1040,12 +1159,15 @@ ir_verify_node_dominance(
 		} else {
 			good = ir_verify_defined_before(verify, value, block, verify->position[node]);
 		}
+
 		if (!good)
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_DOMINATE, block, node, made->pc);
 	}
 
 	if (made->state == VM_JIT_IR_NONE)
 		return;
+
+	/* The values of its state. */
 	state = &graph->states[made->state];
 	for (index = 0; index < state->count; index++) {
 		value = graph->entries[state->first + index].value;
@@ -1063,14 +1185,20 @@ ir_verify_defined_before(
 	uint32_t block,
 	uint32_t position)
 {
+	int good;
+
 	/* In the block itself, earlier in its list. */
 	if (verify->graph->nodes[value].block == block) {
 		if (verify->position[value] >= position)
 			return 0;
+
+		/* Defined before the place. */
 		return 1;
 	}
 
-	return ir_verify_defined_by(verify, value, block);
+	/* Else in a block that dominates it. */
+	good = ir_verify_defined_by(verify, value, block);
+	return good;
 }
 
 /* Tells whether a value is defined by the end of a block: in it, or in a block that dominates it. */
@@ -1090,6 +1218,7 @@ ir_verify_defined_by(
 	if (!in)
 		return 0;
 
+	/* Its block is among those that dominate the one asked about. */
 	return 1;
 }
 
@@ -1109,6 +1238,7 @@ ir_verify_outs(
 	uint32_t value;
 	int good;
 
+	/* Each value the end keeps. */
 	graph = verify->graph;
 	block = &graph->blocks[id];
 	for (index = 0; index < block->out_count; index++) {
@@ -1157,6 +1287,7 @@ ir_verify_outs_set(
 		target = graph->blocks[block->succ[0]].flow;
 	}
 
+	/* The registers alive where it goes on. */
 	return &flow->live_in[(size_t)target * flow->words];
 }
 
@@ -1169,8 +1300,10 @@ ir_verify_states(
 	uint32_t id;
 	uint32_t node;
 
+	/* Every node of every block. */
 	graph = verify->graph;
 	for (id = 0; id < graph->block_count; id++) {
+		/* Node by node. */
 		for (node = graph->blocks[id].first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next)
 			ir_verify_state(verify, id, node);
 	}
@@ -1211,6 +1344,7 @@ ir_verify_state(
 		if (set != NULL)
 			good = ir_verify_set_matches(graph, state->first, state->count, set);
 	}
+
 	if (!good)
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_STATE, block, node, made->pc);
 }
@@ -1236,12 +1370,15 @@ ir_verify_before(
 
 	/* The instruction's row. */
 	index = 0;
-	for (at = block->start; at < block->end; at += 1U + vm_opcodes[flow->code->words[at]].operand_count) {
+	for (at = block->start;
+	     at < block->end;
+	     at += 1U + vm_opcodes[flow->code->words[at]].operand_count) {
 		if (at == pc)
 			return &verify->rows[(size_t)index * flow->words];
 		index++;
 	}
 
+	/* The block has no instruction there. */
 	return NULL;
 }
 
@@ -1261,10 +1398,14 @@ ir_verify_set_matches(
 	int in;
 
 	flow = graph->flow;
+
+	/* Each entry: in the set, and after the one before. */
 	previous = 0;
 	for (index = 0; index < count; index++) {
 		reg = graph->entries[first + index].reg;
-		if (reg >= flow->code->register_count || (index > 0U && reg <= previous))
+		if (reg >= flow->code->register_count ||
+		    (index > 0U &&
+		     reg <= previous))
 			return 0;
 		in = vm_jit_ir_set_has(set, reg);
 		if (!in)
@@ -1279,9 +1420,11 @@ ir_verify_set_matches(
 		if (in)
 			held++;
 	}
+
 	if (held != count)
 		return 0;
 
+	/* Succeeded: they are the same. */
 	return 1;
 }
 
@@ -1295,10 +1438,13 @@ ir_verify_arity(
 	uint32_t node;
 	uint32_t expected;
 
+	/* Every node in a block, but the phis and the exits. */
 	graph = verify->graph;
 	for (node = 0; node < graph->node_count; node++) {
 		made = &graph->nodes[node];
-		if (made->block == VM_JIT_IR_NONE || made->op == VM_JIT_IR_PHI || made->op == VM_JIT_IR_EXITS)
+		if (made->block == VM_JIT_IR_NONE ||
+		    made->op == VM_JIT_IR_PHI ||
+		    made->op == VM_JIT_IR_EXITS)
 			continue;
 		if (made->op == VM_JIT_IR_PROJ)
 			expected = 1;
@@ -1348,6 +1494,8 @@ ir_verify_flow_block(
 	vm_jit_flow_before(flow, index, rows);
 	memcpy(out, live_out, (size_t)flow->words * sizeof(*out));
 	count = ir_verify_pcs(flow, block, pcs);
+
+	/* Instruction by instruction, the last first. */
 	for (at = count; at > 0U; at--) {
 		ir_verify_step_back(flow, block, pcs[at - 1U], out);
 		row = &rows[(size_t)(at - 1U) * flow->words];
@@ -1355,6 +1503,7 @@ ir_verify_flow_block(
 		if (other != 0)
 			vm_jit_ir_report_add(report, VM_JIT_IR_RULE_FLOW, index, VM_JIT_IR_NONE, pcs[at - 1U]);
 	}
+
 	other = memcmp(out, live_in, (size_t)flow->words * sizeof(*out));
 	if (other != 0)
 		vm_jit_ir_report_add(report, VM_JIT_IR_RULE_FLOW, index, VM_JIT_IR_NONE, block->start);
@@ -1383,9 +1532,13 @@ ir_verify_flow_out(
 	block = &flow->blocks[index];
 	words = flow->code->words;
 	info = &vm_jit_ir_opcodes[words[block->last]];
+
+	/* The union of the successors' starts. */
 	memset(out, 0, (size_t)flow->words * sizeof(*out));
 	for (edge = 0; edge < block->succ_count; edge++) {
 		from = &flow->live_in[(size_t)block->succ[edge] * flow->words];
+
+		/* Word by word. */
 		for (word = 0; word < flow->words; word++) {
 			bits = from[word];
 			if (edge == 0U && info->flow == VM_JIT_FLOW_NEXT) {
@@ -1393,6 +1546,7 @@ ir_verify_flow_out(
 				if (reg / IR_VERIFY_BITS == word)
 					bits &= ~(1U << (reg % IR_VERIFY_BITS));
 			}
+
 			out[word] |= bits;
 		}
 	}
@@ -1408,13 +1562,16 @@ ir_verify_pcs(
 	uint32_t pc;
 	uint32_t count;
 
+	/* Instruction after instruction. */
 	count = 0;
-	for (pc = block->start; pc < block->end && count < flow->insns_most;
+	for (pc = block->start;
+	     pc < block->end && count < flow->insns_most;
 	     pc += 1U + vm_opcodes[flow->code->words[pc]].operand_count) {
 		pcs[count] = pc;
 		count++;
 	}
 
+	/* Gives how many there are. */
 	return count;
 }
 
@@ -1451,6 +1608,7 @@ ir_verify_step_back(
 			reg = words[pc + info->result];
 			set[reg / IR_VERIFY_BITS] &= ~(1U << (reg % IR_VERIFY_BITS));
 		}
+
 		if (info->second != 0U) {
 			reg = words[pc + info->second];
 			set[reg / IR_VERIFY_BITS] &= ~(1U << (reg % IR_VERIFY_BITS));
@@ -1464,9 +1622,12 @@ ir_verify_step_back(
 		reg = words[pc + operand];
 		set[reg / IR_VERIFY_BITS] |= 1U << (reg % IR_VERIFY_BITS);
 	}
+
 	if (info->range != 0U) {
 		first = words[pc + info->range];
 		count = words[pc + info->range + 1U];
+
+		/* Register by register of the range. */
 		for (reg = first; reg < first + count; reg++)
 			set[reg / IR_VERIFY_BITS] |= 1U << (reg % IR_VERIFY_BITS);
 	}
@@ -1477,6 +1638,8 @@ ir_verify_step_back(
 	handler = &flow->code->handlers[block->handler];
 	target = flow->block_of[handler->handler];
 	caught = &flow->live_in[(size_t)target * flow->words];
+
+	/* What the handler reads, but for the register the exception goes into. */
 	reg = handler->exception_register;
 	for (word = 0; word < flow->words; word++) {
 		bits = caught[word];

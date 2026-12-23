@@ -148,6 +148,8 @@ vm_jit_ir_walk(
 
 	/* Run after run, until every edge is gone along or the walk has done its share. */
 	ir_walk_ways(&walk);
+
+	/* Each run aims at an edge not gone along. */
 	while (walk.steps < VM_JIT_IR_WALK_MOST && walk.gone < walk.edges) {
 		aimed = ir_walk_aim(&walk);
 		if (!aimed)
@@ -185,20 +187,48 @@ ir_walk_room(
 	registers = (size_t)walk->code->register_count + 1U;
 	words = (size_t)walk->code->word_count;
 	rows = (size_t)walk->flow->insns_most * walk->flow->words + 1U;
+
+	/* By register: its mark and its name. */
 	walk->registers = wb_arena_alloc(&walk->arena, registers * sizeof(*walk->registers));
+	if (walk->registers == NULL)
+		return ENOMEM;
 	walk->names = wb_arena_alloc(&walk->arena, registers * sizeof(*walk->names));
+	if (walk->names == NULL)
+		return ENOMEM;
+
+	/* By node: its value's mark, and the marks a block's phis take. */
 	walk->values = wb_arena_alloc(&walk->arena, nodes * sizeof(*walk->values));
+	if (walk->values == NULL)
+		return ENOMEM;
 	walk->phis = wb_arena_alloc(&walk->arena, nodes * sizeof(*walk->phis));
+	if (walk->phis == NULL)
+		return ENOMEM;
+
+	/* By offset: the passes. */
 	walk->passes = wb_arena_alloc(&walk->arena, words * sizeof(*walk->passes));
+	if (walk->passes == NULL)
+		return ENOMEM;
+
+	/* By block: the edges taken, the ways from the entry, the queue and the way forced. */
 	walk->taken = wb_arena_alloc(&walk->arena, 2U * blocks * sizeof(*walk->taken));
+	if (walk->taken == NULL)
+		return ENOMEM;
 	walk->way_block = wb_arena_alloc(&walk->arena, blocks * sizeof(*walk->way_block));
+	if (walk->way_block == NULL)
+		return ENOMEM;
 	walk->way_edge = wb_arena_alloc(&walk->arena, blocks * sizeof(*walk->way_edge));
+	if (walk->way_edge == NULL)
+		return ENOMEM;
 	walk->queue = wb_arena_alloc(&walk->arena, blocks * sizeof(*walk->queue));
+	if (walk->queue == NULL)
+		return ENOMEM;
 	walk->forced = wb_arena_alloc(&walk->arena, blocks * sizeof(*walk->forced));
+	if (walk->forced == NULL)
+		return ENOMEM;
+
+	/* The sets before a block's instructions. */
 	walk->rows = wb_arena_alloc(&walk->arena, rows * sizeof(*walk->rows));
-	if (walk->registers == NULL || walk->names == NULL || walk->values == NULL || walk->phis == NULL || walk->passes == NULL ||
-	    walk->taken == NULL || walk->way_block == NULL || walk->way_edge == NULL || walk->queue == NULL ||
-	    walk->forced == NULL || walk->rows == NULL)
+	if (walk->rows == NULL)
 		return ENOMEM;
 
 	/* No instruction passed and no edge taken yet. */
@@ -276,6 +306,7 @@ ir_walk_aim(
 	/* The blocks, then their successors. */
 	graph = walk->graph;
 	for (block = 0; block < graph->block_count; block++) {
+		/* Edge by edge of the block. */
 		for (edge = 0; edge < graph->blocks[block].succ_count; edge++) {
 			/* Only an edge not gone along, from a block the entry reaches. */
 			if (walk->taken[2U * block + edge] != 0U)
@@ -286,9 +317,12 @@ ir_walk_aim(
 			/* The edge itself, then the way to its block. */
 			memset(walk->forced, 0xff, (size_t)graph->block_count * sizeof(*walk->forced));
 			walk->forced[block] = edge;
+
+			/* Up the way, block by block, to the entry. */
 			for (up = block; up != 0U; up = walk->way_block[up])
 				walk->forced[walk->way_block[up]] = walk->way_edge[up];
 
+			/* The run has its way. */
 			return 1;
 		}
 	}
@@ -325,7 +359,9 @@ ir_walk_run(
 			return;
 
 		/* The run's share is done; the entry's edge is always gone along. */
-		if (current != 0U && (walk->steps >= VM_JIT_IR_WALK_MOST || walk->steps - begin >= walk->run_most))
+		if (current != 0U &&
+		    (walk->steps >= VM_JIT_IR_WALK_MOST ||
+		     walk->steps - begin >= walk->run_most))
 			return;
 
 		/* The way taken: the one asked for, else the one taken less often, else the first. */
@@ -390,7 +426,9 @@ ir_walk_path(
 		/* After a step that goes on, its edge's block; after any other block, the flow's successor. */
 		bytes = &walk->flow->blocks[from->flow];
 		stepped = vm_jit_ir_opcodes[walk->code->words[bytes->last]].flow;
-		if (from->kind == VM_JIT_IR_BLOCK_BODY && stepped == VM_JIT_FLOW_NEXT && edge == 0U) {
+		if (from->kind == VM_JIT_IR_BLOCK_BODY &&
+		    stepped == VM_JIT_FLOW_NEXT &&
+		    edge == 0U) {
 			kind = VM_JIT_IR_BLOCK_EDGE;
 			expected = from->flow;
 		} else if (edge < bytes->succ_count) {
@@ -399,7 +437,9 @@ ir_walk_path(
 	}
 
 	/* The graph's edge leads there. */
-	if (expected == VM_JIT_IR_NONE || to->kind != kind || to->flow != expected)
+	if (expected == VM_JIT_IR_NONE ||
+	    to->kind != kind ||
+	    to->flow != expected)
 		vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_PATH, next, VM_JIT_IR_NONE, to->pc);
 }
 
@@ -459,7 +499,9 @@ ir_walk_entry(
 	}
 
 	/* The entry's values, and the jump that ends it. */
-	for (node = graph->blocks[0].first; node != VM_JIT_IR_NONE; node = made->next) {
+	for (node = graph->blocks[0].first;
+	     node != VM_JIT_IR_NONE;
+	     node = made->next) {
 		made = &graph->nodes[node];
 		if (made->op == VM_JIT_IR_ENTRY)
 			walk->values[node] = IR_WALK_ENTRY | made->aux;
@@ -507,7 +549,9 @@ ir_walk_phis(
 
 	/* Every phi reads before any is written. */
 	count = 0;
-	for (node = graph->blocks[block].first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next) {
+	for (node = graph->blocks[block].first;
+	     node != VM_JIT_IR_NONE;
+	     node = graph->nodes[node].next) {
 		made = &graph->nodes[node];
 		if (made->op != VM_JIT_IR_PHI)
 			break;
@@ -530,7 +574,9 @@ ir_walk_phis(
 
 	/* Then every phi is written, and its register names it. */
 	index = 0;
-	for (node = graph->blocks[block].first; index < count; node = graph->nodes[node].next) {
+	for (node = graph->blocks[block].first;
+	     index < count;
+	     node = graph->nodes[node].next) {
 		made = &graph->nodes[node];
 		walk->values[node] = walk->phis[index];
 		index++;
@@ -538,6 +584,7 @@ ir_walk_phis(
 			walk->names[made->aux] = node;
 	}
 
+	/* Gives the first node after the phis. */
 	return node;
 }
 
@@ -574,6 +621,7 @@ ir_walk_pred_place(
 		skip--;
 	}
 
+	/* Gives its place among the edges in. */
 	return index;
 }
 
@@ -655,7 +703,9 @@ ir_walk_body(
 
 	/* The instructions in their order. */
 	index = 0;
-	for (pc = bytes->start; pc < bytes->end; pc = next) {
+	for (pc = bytes->start;
+	     pc < bytes->end;
+	     pc = next) {
 		opcode = walk->code->words[pc];
 		next = pc + 1U + vm_opcodes[opcode].operand_count;
 		walk->steps++;
@@ -692,6 +742,7 @@ ir_walk_instruction(
 	uint32_t count;
 	uint32_t index;
 	uint32_t reg;
+	uint32_t next;
 	int listed;
 
 	/* What it reads must be alive. */
@@ -711,16 +762,24 @@ ir_walk_instruction(
 			walk->names[words[pc + 1U]] = walk->names[words[pc + 2U]];
 		}
 
+		/* The next node is still the next. */
 		return node;
 	}
 
 	/* A value the words say whole. */
-	if (info->op == VM_JIT_IR_EMPTY || info->op == VM_JIT_IR_INT || info->op == VM_JIT_IR_POOL)
-		return ir_walk_value_instruction(walk, block, pc, node);
+	if (info->op == VM_JIT_IR_EMPTY ||
+	    info->op == VM_JIT_IR_INT ||
+	    info->op == VM_JIT_IR_POOL) {
+		next = ir_walk_value_instruction(walk, block, pc, node);
+		return next;
+	}
 
 	/* Any other, its node looked for first. */
 	listed = ir_walk_listed(walk, block, node, info->op, pc, words[pc]);
-	return ir_walk_general(walk, block, pc, node, listed);
+	next = ir_walk_general(walk, block, pc, node, listed);
+
+	/* Gives the node after the instruction's. */
+	return next;
 }
 
 /* An instruction whose value is in its words: the register gets it from them, the node from itself. */
@@ -756,6 +815,7 @@ ir_walk_value_instruction(
 	walk->values[node] = ir_walk_value(made->op, made->aux);
 	walk->names[reg] = node;
 
+	/* Gives the node after the value's. */
 	return made->next;
 }
 
@@ -805,7 +865,9 @@ ir_walk_general(
 		proj = 0;
 		if (next != VM_JIT_IR_NONE) {
 			made = &graph->nodes[next];
-			if (made->op == VM_JIT_IR_PROJ && made->aux == 1U && made->arg_count == 1U &&
+			if (made->op == VM_JIT_IR_PROJ &&
+			    made->aux == 1U &&
+			    made->arg_count == 1U &&
 			    graph->args[made->args] == instruction)
 				proj = 1;
 		}
@@ -832,6 +894,7 @@ ir_walk_general(
 		}
 	}
 
+	/* Gives the node after the instruction's. */
 	return next;
 }
 
@@ -982,6 +1045,7 @@ ir_walk_agrees(
 	if (walk->names[reg] != value)
 		return 0;
 
+	/* Succeeded: both agree. */
 	return 1;
 }
 
@@ -1000,7 +1064,9 @@ ir_walk_listed(
 	/* The node there is of this instruction. */
 	if (node != VM_JIT_IR_NONE) {
 		made = &walk->graph->nodes[node];
-		if (made->op == op && made->pc == pc && made->opcode == opcode)
+		if (made->op == op &&
+		    made->pc == pc &&
+		    made->opcode == opcode)
 			return 1;
 	}
 
@@ -1017,6 +1083,7 @@ ir_walk_result(
 	uint32_t pc,
 	uint32_t result)
 {
+	/* The instruction, this pass of it and which of its results. */
 	return IR_WALK_RESULT | (uint64_t)pc << IR_WALK_PC_SHIFT | (uint64_t)walk->passes[pc] << IR_WALK_PASS_SHIFT |
 	       result;
 }
@@ -1035,6 +1102,7 @@ ir_walk_value(
 	if (op == VM_JIT_IR_INT)
 		return IR_WALK_INT | aux;
 
+	/* Gives the constant's mark. */
 	return IR_WALK_POOL | aux;
 }
 
@@ -1052,5 +1120,6 @@ ir_walk_entered(
 	if (root >= graph->block_count || graph->blocks[root].kind != VM_JIT_IR_BLOCK_BODY)
 		return 0;
 
+	/* Succeeded: the walk can follow it. */
 	return 1;
 }
