@@ -395,10 +395,14 @@ struct bind_window {
 	/* A rendering update is asked for (an animation timer without a callback is queued for it), and one is running. */
 	int rendering_requested;
 	int rendering_active;
-	/* The count of presented frames when the last rendering update ran (rendered_known: it was counted), and the window's time then. */
+	/*
+	 * The count of presented frames when the last rendering update ran (rendered_known: it was counted), and the window's time then
+	 * (rendered_once: one has run).
+	 */
 	uint64_t rendered_present;
 	int rendered_known;
 	double rendered_at;
+	int rendered_once;
 	/* The update was brought forward at this count of presented frames (prompted: it has not run yet). */
 	uint64_t prompted_present;
 	int prompted;
