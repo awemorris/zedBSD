@@ -15483,9 +15483,12 @@ cascade_share_begin(
 	if (!share->refused && parent->font_size != parent->font_size_target)
 		share->refused = 1;
 
-	/* The parent: its token while it stands for something, else its address. */
+	/*
+	 * The parent: its token while it stands for something, else its address.  A host of a shadow tree is always told by its
+	 * address: the sheets of its tree reach its children (::slotted()), and two hosts of one token have trees of their own.
+	 */
 	slot = cascade_style_slot(engine, above);
-	if (slot->element == above && !slot->stale && slot->share_epoch == engine->share_epoch)
+	if (above->shadow_root == NULL && slot->element == above && !slot->stale && slot->share_epoch == engine->share_epoch)
 		ok = cascade_share_put(&share->key, slot->share_token);
 	else
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)above | ((uint64_t)1 << 63));

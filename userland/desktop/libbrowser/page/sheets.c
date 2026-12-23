@@ -348,6 +348,7 @@ sheets_add_adopted(
 	struct dom_node *root)
 {
 	const struct dom_adopted *adopted;
+	size_t before;
 	size_t index;
 	int error;
 
@@ -355,10 +356,14 @@ sheets_add_adopted(
 	if (adopted == NULL)
 		return 0;
 	for (index = 0; index < adopted->count; index++) {
+		before = css_engine_sheet_count(page->css);
 		error = sheets_add_style(page, adopted->elements[index]);
 		if (error != 0)
 			return error;
-		css_engine_set_scope(page->css, dom_shadow_of(root) != NULL ? root : NULL);
+
+		/* A sheet that could not be parsed is not added: the last one is then another tree's. */
+		if (css_engine_sheet_count(page->css) != before)
+			css_engine_set_scope(page->css, dom_shadow_of(root) != NULL ? root : NULL);
 	}
 	return 0;
 }
