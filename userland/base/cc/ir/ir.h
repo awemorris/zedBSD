@@ -251,7 +251,7 @@ struct ir_asm {
  * target's table, m, i, n and the digits.  The text form of the IR reads
  * these; which of them a target allows is the table's (ir_asm_target).
  */
-#define IR_ASM_LETTERS		"rabcdSDxfwmin0123456789"
+#define IR_ASM_LETTERS		"rabcdSDQxfwmin0123456789"
 
 /*
  * Whether the asm may clobber a register.

@@ -1005,6 +1005,7 @@ test_asm_roundtrip(void)
 		"  asm \"\" () memory !volatile\n"
 		"  asm \"pause\" () basic !volatile\n"
 		"  asm \"movq %1, %0\" (out& r.i64 [v5], in r.i64 v2, in m.void [v5]) clobber(\"rbx\", \"xmm1\")\n"
+		"  asm \"movb %h1, %b0\" (out Q.i32 [v3], in Q@rdx.i32 v1)\n"
 		"  ret\n"
 		"}\n";
 	struct zc_buf first;
