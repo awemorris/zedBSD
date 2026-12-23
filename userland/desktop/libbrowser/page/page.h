@@ -389,6 +389,36 @@ struct page_base_mark {
 	char *base;
 };
 
+/*
+ * A layout geometry made of a frame's document (geometry.c), read again while nothing it was made from changed: the
+ * document (a root while kept), its generation, the epoch of the engine it was styled with, the size and scroll it was
+ * laid out at, and the page's images and fonts.  readers counts the readers of it on the stack: it is not let go of while
+ * one reads it.  A frame's painting made of all the same takes it (page_child_tree_take), and a frame's painting's tree
+ * made of all the same is read in its place (page_frame_laid_find).  index is the index of its boxes (index_capacity
+ * slots, as box_index), made when a reader first asks; used is the page's child_tree_clock when it was last read.
+ */
+struct page_child_tree {
+	struct dom_document *document;
+	struct layout_tree tree;
+	int on;
+	unsigned readers;
+	uint32_t generation;
+	uint64_t epoch;
+	int width;
+	int height;
+	layout_unit scroll_x;
+	layout_unit scroll_y;
+	uint32_t images;
+	uint32_t images_whole;
+	uint32_t fonts;
+	uint64_t used;
+	struct page_box_slot *index;
+	size_t index_capacity;
+};
+
+/* How many layouts of frames' documents a page keeps (a frame in a frame and its parent, and as many more). */
+#define PAGE_CHILD_TREES	4
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -811,28 +841,13 @@ struct page {
 	double settle_base;
 	uint32_t layout_serial;
 	/*
-	 * The last layout geometry made of a frame's document (geometry.c), read again while nothing it was made from
-	 * changed: the document (a root while kept), its generation, the epoch of the engine it was styled with, the size and
-	 * scroll it was laid out at, and the page's images and fonts.  child_tree_readers counts the readers of it on the
-	 * stack: no other is kept while one reads it.  A frame's painting made of all the same takes it (page_child_tree_take),
-	 * and a frame's painting's tree made of all the same is read in its place (page_frame_laid_find).
-	 * child_tree_index is the index of its boxes (child_tree_index_capacity slots, as box_index), made when a reader first asks.
+	 * The last layouts geometry made of frames' documents (geometry.c), one a document in each slot, read again while
+	 * nothing one was made from changed.  A frame inside a frame asks its parent's document's layout for its size at each
+	 * read of it, so the page keeps more than one; a new one goes in the place of an older one of its document, an empty
+	 * slot or the one read longest ago (child_tree_clock stamps the reads), of those no reader holds.
 	 */
-	struct dom_document *child_tree_document;
-	struct layout_tree child_tree;
-	int child_tree_on;
-	unsigned child_tree_readers;
-	uint32_t child_tree_generation;
-	uint64_t child_tree_epoch;
-	int child_tree_width;
-	int child_tree_height;
-	layout_unit child_tree_scroll_x;
-	layout_unit child_tree_scroll_y;
-	uint32_t child_tree_images;
-	uint32_t child_tree_images_whole;
-	uint32_t child_tree_fonts;
-	struct page_box_slot *child_tree_index;
-	size_t child_tree_index_capacity;
+	struct page_child_tree child_trees[PAGE_CHILD_TREES];
+	uint64_t child_tree_clock;
 	/*
 	 * The layout geometry made with the content of the boxes with content-visibility hidden made too (geometry.c), to
 	 * answer what a script asks of a node in skipped content, kept while the page's layout, the document and the scroll are as
