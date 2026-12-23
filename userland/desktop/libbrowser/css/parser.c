@@ -96,7 +96,7 @@ struct parser_nest {
 	uint32_t specificity;
 };
 
-static const struct parser_nest *parser_nest_parent;
+static PORTABLE_THREAD_LOCAL const struct parser_nest *parser_nest_parent;
 
 /* Nonzero while selector() of @supports is read: a forgiving list then fails on an argument it cannot read. */
 static PORTABLE_THREAD_LOCAL int parser_strict;

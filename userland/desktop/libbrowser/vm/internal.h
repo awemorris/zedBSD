@@ -416,7 +416,7 @@ struct vm_heap {
 	 * free, the free ones (the last one freed first, which the caches may
 	 * still hold) and the ones in use, whether the heap makes no young cells for now (it found no
 	 * memory for the pool, or was told to choose) and whether it never
-	 * does, the block of each size class that new cells are put in and the
+	 * does (as long as the environment does not ask for them), the block of each size class that new cells are put in and the
 	 * ones with free cells to take after it, the TO block of each size
 	 * class, how many TO blocks the running minor collection took, and the
 	 * young bytes.
