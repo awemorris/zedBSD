@@ -1902,11 +1902,6 @@
 
     // A form's submission navigates to its action: GET with the entries as the query, POST with them as the
     // navigate event's formData (before the load event finishes, in place of the current entry), as a task.  requestSubmit() fires the submit event first, which a listener may cancel.
-    // The action URL with its query replaced (its fragment is kept).
-    function withQuery(url, query) {
-      var i = url.indexOf('#'), hash = i < 0 ? '' : url.slice(i), base = i < 0 ? url : url.slice(0, i);
-      return base.replace(/\?.*$/, '') + '?' + query + hash;
-    }
     // The built-ins and the DOM members a submission reads, taken before any script of the page runs (a page may replace the globals
     // and the members of the prototypes; a form is submitted as its own state says all the same).
     var SUBMIT_UNCURRY = Function.prototype.bind.bind(Function.prototype.call);
@@ -1914,6 +1909,7 @@
     var SUBMIT_IS_CONNECTED = SUBMIT_UNCURRY(Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get);
     var SUBMIT_LOWER = SUBMIT_UNCURRY(String.prototype.toLowerCase), SUBMIT_STRING = String;
     var SUBMIT_REPLACE = SUBMIT_UNCURRY(String.prototype.replace);
+    var SUBMIT_INDEX_OF = SUBMIT_UNCURRY(String.prototype.indexOf), SUBMIT_SLICE = SUBMIT_UNCURRY(String.prototype.slice);
     var SUBMIT_SET_TIMEOUT = SET_TIMEOUT;
     var shared = native.shared;
     // The entries of a form submitted with a submitter (an array of [name, string or File]); null when the form's entry list is
@@ -1921,6 +1917,13 @@
     function formEntries(form, submitter) {
       if (typeof shared.entryList !== 'function') return [];
       return shared.entryList(form, submitter, native.formCharset(form));
+    }
+    // The action URL with its query replaced (its fragment is kept), made of the built-ins above: the URL checked and sent is the
+    // action's own, whatever the page made of String's prototype.
+    function withQuery(url, query) {
+      var i = SUBMIT_INDEX_OF(url, '#'), hash = i < 0 ? '' : SUBMIT_SLICE(url, i), base = i < 0 ? url : SUBMIT_SLICE(url, 0, i);
+      i = SUBMIT_INDEX_OF(base, '?');
+      return (i < 0 ? base : SUBMIT_SLICE(base, 0, i)) + '?' + query + hash;
     }
     // The entries as the query of a GET.
     function entriesQuery(form, list) {

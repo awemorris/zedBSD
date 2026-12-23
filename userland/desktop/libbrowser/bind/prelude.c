@@ -3011,7 +3011,9 @@ prelude_form_action_allowed(
 	request.kind = BIND_CSP_FORM;
 	request.url = wb_buffer_string(&url);
 	allowed = 0;
-	if (status == 0)
+
+	/* The check reads the URL up to a NUL byte only, so a URL holding one is not sent. */
+	if (status == 0 && strlen(request.url) == url.length)
 		status = bind_csp_check(window, &request, &allowed, NULL);
 	wb_buffer_release(&url);
 	if (status != 0)
