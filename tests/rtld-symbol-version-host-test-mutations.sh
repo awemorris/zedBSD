@@ -1,10 +1,11 @@
 #!/bin/sh
-# Mutation check of tests/rtld-symbol-version-host-test.sh.
+# Mutation check of tests/rtld-symbol-version-host-test.sh and
+# tests/rtld-startup-host-test.sh.
 #
 #   sh tests/rtld-symbol-version-host-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of src/rtld/rtld.c; the test must
-# FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a last line with the
+# Each mutation changes one thing in a copy of src/rtld/rtld.c; one of the two
+# tests must FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a last line with the
 # count; exits 1 if any mutation survived, did not apply or did not build.
 # WORKDIR must not hold an earlier run; nothing is removed.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -19,7 +20,7 @@ survived=0
 n=0
 
 # mutate ID PERL-EXPRESSION: applies the expression to a copy of the loader's
-# source, then runs the test on that copy.
+# source, then runs the two tests on that copy.
 mutate() {
 	id=$1
 	expr=$2
@@ -34,7 +35,11 @@ mutate() {
 		survived=$((survived + 1))
 		return
 	fi
-	if TREE=$dir timeout 300 sh "$ROOT/tests/rtld-symbol-version-host-test.sh" "$dir/work" >"$dir/run.log" 2>&1; then
+	TREE=$dir timeout 300 sh "$ROOT/tests/rtld-symbol-version-host-test.sh" "$dir/work" >"$dir/run.log" 2>&1
+	first=$?
+	TREE=$dir timeout 300 sh "$ROOT/tests/rtld-startup-host-test.sh" "$dir/startup" >>"$dir/run.log" 2>&1
+	second=$?
+	if [ $first -eq 0 ] && [ $second -eq 0 ]; then
 		echo "$id: SURVIVED"
 		survived=$((survived + 1))
 	elif grep -q '^BUILD FAILED' "$dir/run.log"; then
@@ -65,6 +70,20 @@ mutate M8 's/lookup_for_reference\(object, &symbol_name, required_version\)/look
 mutate M9 's/lookup_for_reference\(main_object, &symbol_name, version\)/lookup_in_object_hashed(main_object, \&symbol_name, version)/'
 # M10: a preloaded object's does not.
 mutate M10 's/lookup_for_reference\(candidate, &symbol_name, version\)/lookup_in_object_hashed(candidate, \&symbol_name, version)/'
+# M11: the objects loaded with the program are not marked.
+mutate M11 's/\t\tobject->startup = 1;\n//'
+# M12: the mark of a hidden version is not looked at.
+mutate M12 's/object->versym\[index\] <= VER_NDX_GLOBAL/(object->versym[index] & VER_NDX_MASK) <= VER_NDX_GLOBAL/'
+# M13: the index 1 is taken for a version.
+mutate M13 's/object->versym\[index\] <= VER_NDX_GLOBAL/object->versym[index] < VER_NDX_GLOBAL/'
+# M14: an object's dependencies are loaded right after it (depth first).
+mutate M14 's/\tparse_dynamic\(object\);\n\n/\tparse_dynamic(object);\n\tload_dependencies();\n\n/'
+# M15: the program's dependencies come before the preloaded objects.
+mutate M15 's/\tload_preload_objects\(\);\n\tload_dependencies\(\);/\tload_dependencies();\n\tload_preload_objects();\n\tload_dependencies();/'
+# M16: the dependencies of a loaded object are counted again at each dlopen().
+mutate M16 's/ \|\| object->needed_loaded\)/)/'
+# M17: the dependencies of an object that dlopen() maps are not loaded.
+mutate M17 's/\tload_dependencies\(\);\n\trelocate_object/\trelocate_object/'
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ] || exit 1

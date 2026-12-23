@@ -11,7 +11,7 @@
 # (default: "ld.lld ld") and with each of the two kinds of hash table.
 #
 # On an x86_64 Linux host the same files are also run under the host's loader,
-# which must give the same number.  Needs clang and the linkers; nothing is
+# which must give the same number.  Needs clang, the linkers and /usr/bin/python3; nothing is
 # removed.  Without a WORKDIR a new directory is made under build/tmp, and its
 # path is printed.
 #
@@ -140,6 +140,34 @@ result() {
 		echo "FAIL: $1: wanted $2, got $3"
 		FAILED=$((FAILED + 1))
 	fi
+}
+
+# set_index LIBRARY OUTPUT INDEX: a copy of a library whose foo has another index
+# in the table of versions.
+cat >"$WORK/set-index.py" <<'PYEOF'
+import struct
+import sys
+
+data = bytearray(open(sys.argv[1], "rb").read())
+start, = struct.unpack_from("<Q", data, 0x28)
+count, = struct.unpack_from("<H", data, 0x3c)
+sections = [struct.unpack_from("<IIQQQQIIQQ", data, start + 64 * i) for i in range(count)]
+symbols = next(s for s in sections if s[1] == 11)
+versions = next(s for s in sections if s[1] == 0x6fffffff)
+strings = sections[symbols[6]][4]
+found = 0
+for i in range(symbols[5] // 24):
+    name, = struct.unpack_from("<I", data, symbols[4] + 24 * i)
+    end = data.index(0, strings + name)
+    if data[strings + name:end] == b"foo":
+        struct.pack_into("<H", data, versions[4] + 2 * i, int(sys.argv[3], 0))
+        found += 1
+if found != 1:
+    sys.exit("foo was found %d times" % found)
+open(sys.argv[2], "wb").write(data)
+PYEOF
+set_index() {
+	/usr/bin/python3 -I "$WORK/set-index.py" "$D/$1" "$D/$2" "$3" || exit 1
 }
 
 # bind NAME WANTED FROM REFERENCE PROGRAM PRELOAD LIBRARY: what a reference binds
@@ -281,6 +309,16 @@ for LD in $LDS; do
 
 		# The program's own foo has no version, but the program refers to others.
 		bind "the program defines foo and has versions" 100 1 foo@V1 program_versions - one_get.so
+
+		# Without a version: the index 0 or 1, and not marked as hidden.
+		set_index pre_v9.so pre_index0.so 0
+		set_index pre_v9.so pre_index1.so 1
+		set_index pre_v9.so pre_hidden0.so 0x8000
+		set_index pre_v9.so pre_hidden1.so 0x8001
+		bind "a preloaded foo of index 0" 50 1 foo@V1 program pre_index0.so one.so
+		bind "a preloaded foo of index 1" 50 1 foo@V1 program pre_index1.so one.so
+		bind "a preloaded foo of index 0, hidden" 1 1 foo@V1 program pre_hidden0.so one.so
+		bind "a preloaded foo of index 1, hidden" 1 1 foo@V1 program pre_hidden1.so one.so
 
 		# Two versions in one library.
 		bind "two versions, foo@V1" 1 1 foo@V1 first - two.so

@@ -6742,6 +6742,7 @@ resolve_tls_symbol(
 	version = relocation_version_name(object, index);
 	symbol_name.name = name;
 	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
 	symbol = lookup_for_reference(main_object, &symbol_name, version);
 
 	/* Handles the symbol availability. */
