@@ -2297,6 +2297,7 @@ ime_send_key(
 	uint32_t state)
 {
 	uint32_t words[4];
+	int hidden;
 
 	/* A serial, the time, the evdev code and the state. */
 	words[0] = kwl_next_serial(server);
@@ -2306,7 +2307,8 @@ ime_send_key(
 	ime_emit(server->ime->grab, GRAB_KEY, words, sizeof(words));
 
 	/* When the key went to the input method, for the key's latency (the per-frame lines). */
-	if (server->log_frames)
+	hidden = kwl_input_key_hidden(server, key);
+	if (server->log_frames && !hidden)
 		printf("KWL KEY to=ime key=%u state=%u at_us=%llu\n", key, state, (unsigned long long)kwl_log_us());
 }
 
@@ -2885,6 +2887,8 @@ ime_deliver(
 	uint32_t before,
 	uint32_t after)
 {
+	int logged;
+
 	/* App Home's search (ws090-p022). */
 	if (input == &ime_field && ime_field_kind == IME_FIELD_HOME) {
 		kwl_home_field_input(server, preedit, commit, before);
@@ -2899,7 +2903,8 @@ ime_deliver(
 
 	/* An application's text input; when its commit went, for the key's latency (the per-frame lines). */
 	kwl_text_input_deliver(input, preedit, begin, end, commit, before, after);
-	if (server->log_frames && commit != NULL && commit[0] != '\0')
+	logged = kwl_log_frames(server);
+	if (logged && commit != NULL && commit[0] != '\0')
 		printf("KWL KEY ime_commit bytes=%u at_us=%llu\n", (unsigned)strlen(commit), (unsigned long long)kwl_log_us());
 }
 

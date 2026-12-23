@@ -41,6 +41,15 @@ which is an operand; the word
 ends the options, and the words after it are operands.
 More than two operands are an error.
 .PP
+An argument
+.BI @ file
+is replaced by the arguments that are written in the file, before anything else
+is done with the command line, in the way that
+.BR cc (1)
+describes under
+.BR "Arguments from a file" .
+One whose file cannot be opened is taken as it is written.
+.PP
 The command preprocesses by the rules of C90 (ISO/IEC 9899:1990) unless
 .B \-std=
 selects a later edition (C99, C11, C17 or C23; see
@@ -1541,9 +1550,11 @@ an option without its argument, a value of
 .B \-std=
 or
 .B \-target
-that is not accepted, more than two operands, or the output named by both
+that is not accepted, more than two operands, the output named by both
 .B \-o
-and an operand.
+and an operand, or a file of an
+.BI @ file
+argument that opens but cannot be used.
 The usage is printed, and nothing is read.
 .SH EXAMPLES
 Preprocess a file with a macro and a header directory, and write the text to

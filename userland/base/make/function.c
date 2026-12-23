@@ -1387,6 +1387,7 @@ run_foreach(
 	list = expand(context, arguments[1]);
 	scope.set = variable_new_set();
 	scope.parent = context->scope;
+	scope.of_function = 1;
 	inner = *context;
 	inner.scope = &scope;
 
@@ -1439,6 +1440,7 @@ run_call(
 	/* The parameters in a table of their own, over the caller's scope. */
 	scope.set = variable_new_set();
 	scope.parent = context->scope;
+	scope.of_function = 1;
 	for (index = 0; index < count; index++) {
 		snprintf(number, sizeof(number), "%lu", (unsigned long)index);
 		if (index == 0) {

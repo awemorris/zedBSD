@@ -138,6 +138,7 @@ static int gen_switch(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_case(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_computed_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int check_goto_labels(const struct fe_irgen *gen);
 static struct fe_goto_dispatch *find_goto_dispatch(struct fe_irgen *gen);
 static int gen_label_address(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_label(struct fe_irgen *gen, const struct fe_stmt *stmt);
@@ -514,6 +515,13 @@ fe_irgen_function(
 	/* A body that reaches its end returns the value the language implies. */
 	if (failed == 0 && gen.builder.block != NULL)
 		gen_function_exit(&gen);
+
+	/* A goto * can only reach labels that were generated. */
+	if (failed == 0) {
+		status = check_goto_labels(&gen);
+		if (status != 0)
+			failed = 1;
+	}
 
 	zc_vec_free(&gen.break_blocks);
 	zc_vec_free(&gen.continue_blocks);
@@ -5430,6 +5438,52 @@ gen_computed_goto(
 	}
 
 	/* Succeeded: the block ends with the jump. */
+	return 0;
+}
+
+/*
+ * Reports the labels a goto * may jump to that have no code: 0, or -1 after a
+ * diagnostic.
+ *
+ * An operand that is not evaluated (of sizeof, typeof or an assumption, or an
+ * association that _Generic does not select) may be a statement expression
+ * with labels in it.  Such a label is never generated, so the block the
+ * switch of a goto * made for it is still empty.
+ */
+static int
+check_goto_labels(
+	const struct fe_irgen *gen)
+{
+	const struct fe_symbol *label;
+	const struct ir_block *block;
+	unsigned index;
+	uint32_t inst_count;
+	int failed;
+
+	/* Without a goto * the address of a label is only a value. */
+	if (gen->goto_dispatches.count == 0)
+		return 0;
+
+	/* Looks at the block of each label whose address was taken. */
+	failed = 0;
+	for (index = 0; index < gen->function->addr_label_count; index++) {
+		label = gen->function->addr_label_list[index];
+		if (label->label_block == 0)
+			continue;
+
+		block = ir_block_at(gen->func, label->label_block - 1);
+		inst_count = ir_inst_count(block);
+		if (inst_count == 0) {
+			zc_error(gen->ctx->diag, &label->loc, "'goto *' may jump to the label '%s', which is in an expression that is not evaluated", label->name);
+			failed = 1;
+		}
+	}
+
+	/* Reports whether any of them has no code. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: every label can be reached. */
 	return 0;
 }
 
