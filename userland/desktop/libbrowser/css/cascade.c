@@ -19270,6 +19270,9 @@ cascade_apply(
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = value->keyword;
 		break;
+	case CSS_PROP_CONTAINER_NAME:
+		style->container_name = value->keyword == 2 ? value->ident : NULL;
+		break;
 	case CSS_PROP_BORDER_SPACING_X:
 	case CSS_PROP_BORDER_SPACING_Y:
 		style->border_spacing[property - CSS_PROP_BORDER_SPACING_X] = cascade_nonnegative(cascade_length(engine, value, style->font_size)).value;
@@ -20498,6 +20501,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CONTAINER_TYPE:
 		style->container_type = parent->container_type;
+		break;
+	case CSS_PROP_CONTAINER_NAME:
+		style->container_name = parent->container_name;
 		break;
 	case CSS_PROP_TRANSFORM_LIST:
 		error = cascade_intern_transforms(engine, parent->transform_ops, parent->transform_op_count, &transforms);
@@ -22237,6 +22243,7 @@ cascade_animation_group(
 	case CSS_PROP_ZOOM:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
 	case CSS_PROP_VIEW_TRANSITION_CLASS:
+	case CSS_PROP_CONTAINER_NAME:
 	case CSS_PROP_ANIMATION_NAME:
 	case CSS_PROP_ANIMATION_DURATION:
 	case CSS_PROP_ANIMATION_DELAY:

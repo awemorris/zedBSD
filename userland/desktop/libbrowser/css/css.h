@@ -1979,6 +1979,8 @@ struct css_style {
 	int writing_sideways;
 	int text_orientation;
 	int container_type;
+	/* container-name: none (NULL) or the names joined by spaces (an atom). */
+	struct vm_string *container_name;
 
 	/* Tables: the spacing between the cells (across, then down, in pixels), and whether the borders collapse. */
 	float border_spacing[2];
