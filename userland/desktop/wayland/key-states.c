@@ -149,6 +149,7 @@ kwl_key_state_may_move(
 unsigned
 kwl_key_state_answer(
 	unsigned answer,
+	int shown,
 	unsigned *state,
 	unsigned *notice)
 {
@@ -191,6 +192,12 @@ kwl_key_state_answer(
 		break;
 	}
 
+	/* A dialog that never showed has no notice to stay on: the client is told at once that it failed. */
+	if (shown == 0 && *notice == KWL_KEY_NOTICE_FAILED) {
+		*state = KWL_KEY_STATE_DONE;
+		return KWL_KEY_END_FAILED;
+	}
+
 	*state = KWL_KEY_STATE_NOTICE;
 
 	/* Succeeded: the dialog stays and says why. */
@@ -221,7 +228,11 @@ kwl_key_state_close(
 	case KWL_KEY_CLOSE_TIMEOUT:
 		return KWL_KEY_END_TIMED_OUT;
 	case KWL_KEY_CLOSE_CLIENT_GONE:
+	case KWL_KEY_CLOSE_DESTROYED:
 		return KWL_KEY_END_SILENT;
+	case KWL_KEY_CLOSE_DESTROYED_LATE:
+		/* The client is gone from the request, so only the person can be told. */
+		return KWL_KEY_END_SILENT_TIMED_OUT;
 	default:
 		break;
 	}

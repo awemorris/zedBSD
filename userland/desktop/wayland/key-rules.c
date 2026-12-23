@@ -20,6 +20,7 @@
 #include <string.h>
 
 static int rules_origin(const char *origin, char *host, size_t size, unsigned *https);
+static int rules_shown_origin(const char *text);
 static int rules_port(const char *text);
 static int rules_localhost(const char *host);
 
@@ -45,6 +46,42 @@ kwl_key_origin_host(
 	return 0;
 }
 
+/* Reads the top origin of a frame of another origin. */
+int
+kwl_key_top_origin(
+	const char *top_origin,
+	unsigned *kind)
+{
+	unsigned char byte;
+	size_t length;
+	int origin;
+
+	/* A refused text has no kind. */
+	*kind = 0U;
+	if (top_origin == NULL)
+		return EINVAL;
+
+	/* Only a control or non-ASCII byte, and a text too long, are refused (checked as they come, so that nothing is read past the limit). */
+	for (length = 0; top_origin[length] != '\0'; length++) {
+		if (length >= KWL_KEY_ORIGIN_SIZE - 1U)
+			return EINVAL;
+		byte = (unsigned char)top_origin[length];
+		if (byte < 0x20U || byte >= 0x7fU)
+			return EINVAL;
+	}
+
+	/* Only an origin's form is worth showing; the rest cannot be told. */
+	origin = rules_shown_origin(top_origin);
+	if (origin) {
+		*kind = KWL_KEY_TOP_ORIGIN;
+	} else {
+		*kind = KWL_KEY_TOP_UNKNOWN;
+	}
+
+	/* Succeeded: the text may be taken, and its kind tells what to show. */
+	return 0;
+}
+
 /* Checks a request against its client data. */
 int
 kwl_key_request_check(
@@ -54,7 +91,7 @@ kwl_key_request_check(
 	const char *appid)
 {
 	char host[KWL_KEY_HOST_SIZE];
-	char top_host[KWL_KEY_HOST_SIZE];
+	unsigned top_kind;
 	unsigned https;
 	size_t length;
 	int valid;
@@ -66,9 +103,9 @@ kwl_key_request_check(
 	if (rp_id == NULL)
 		return EINVAL;
 
-	/* The embedding page's origin, which the dialog shows, is an origin too. */
+	/* The embedding page's origin is only shown, so it is taken loosely. */
 	if (client_data->has_top_origin != 0) {
-		error = kwl_key_origin_host(client_data->top_origin, top_host, sizeof(top_host), NULL);
+		error = kwl_key_top_origin(client_data->top_origin, &top_kind);
 		if (error != 0)
 			return error;
 	}
@@ -161,6 +198,51 @@ rules_origin(
 	if (https != NULL)
 		*https = secure;
 	return 0;
+}
+
+/* Tells whether a text is "scheme://host[:port]", the host a domain, an IPv4 address or a bracketed IPv6 one. */
+static int
+rules_shown_origin(
+	const char *text)
+{
+	const char *rest;
+	size_t scheme;
+	size_t host;
+	int differs;
+	int error;
+
+	/* A scheme in lower case, starting with a letter, then "://". */
+	if (text[0] < 'a' || text[0] > 'z')
+		return 0;
+	scheme = strspn(text, "abcdefghijklmnopqrstuvwxyz0123456789+-.");
+	differs = strncmp(text + scheme, "://", 3U);
+	if (differs != 0)
+		return 0;
+	rest = text + scheme + 3U;
+
+	/* The host: an IPv6 address in brackets, or the characters of a domain or an IPv4 address. */
+	if (rest[0] == '[') {
+		host = strspn(rest + 1, "0123456789abcdef:.");
+		if (host == 0 || rest[host + 1U] != ']')
+			return 0;
+		host += 2U;
+	} else {
+		host = strspn(rest, "abcdefghijklmnopqrstuvwxyz0123456789-._");
+		if (host == 0)
+			return 0;
+	}
+
+	/* Nothing but a port may follow. */
+	if (rest[host] != '\0') {
+		if (rest[host] != ':')
+			return 0;
+		error = rules_port(rest + host + 1U);
+		if (error != 0)
+			return 0;
+	}
+
+	/* Succeeded: an origin. */
+	return 1;
 }
 
 /* Reads a port: a number up to 65535 written without a leading zero, and nothing after it. */

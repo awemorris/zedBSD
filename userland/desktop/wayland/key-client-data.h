@@ -33,8 +33,8 @@
  * What a request's client data says that the dialog uses: the origin the
  * answer is signed for and, for a frame of another origin, the embedding
  * page's origin (top_origin, "" without one).  Both are the text of the
- * member as it was written, its escapes undone; whether it is an origin is
- * checked apart (key-rules.h).
+ * member as it was written, its escapes undone; whether the origin is one,
+ * and what may be shown of the top origin, are told apart (key-rules.h).
  */
 struct kwl_key_client_data {
 	char origin[KWL_KEY_ORIGIN_SIZE];

@@ -76,8 +76,12 @@ enum kwl_key_close {
 	KWL_KEY_CLOSE_LOCK,
 	/* The request's window went. */
 	KWL_KEY_CLOSE_SURFACE_GONE,
-	/* The client died, or destroyed the request. */
+	/* The client died. */
 	KWL_KEY_CLOSE_CLIENT_GONE,
+	/* The client destroyed the request with more than 3 seconds of its time left. */
+	KWL_KEY_CLOSE_DESTROYED,
+	/* The client destroyed the request with 3 seconds or less of its time left: its own timer ran out. */
+	KWL_KEY_CLOSE_DESTROYED_LATE,
 	KWL_KEY_CLOSE_COUNT
 };
 
@@ -96,7 +100,11 @@ enum kwl_key_end {
 	/* failed(invalid): the request never showed. */
 	KWL_KEY_END_INVALID,
 	/* The dialog closes and nothing is sent. */
-	KWL_KEY_END_SILENT
+	KWL_KEY_END_SILENT,
+	/* failed(failed): the request never showed. */
+	KWL_KEY_END_FAILED,
+	/* The dialog closes, nothing is sent, and the person is told that the time ran out. */
+	KWL_KEY_END_SILENT_TIMED_OUT
 };
 
 /* The fields a state shows besides its text. */
@@ -133,22 +141,30 @@ int kwl_key_state_screen(unsigned state, unsigned notice, struct kwl_key_screen 
  * a state is no move (the keys may report the same state again with new
  * counts), and neither is closing: kwl_key_state_close and
  * kwl_key_state_answer tell that.  Returns 1 or 0.
+ *
+ * The table is what the keys' side is expected to report, not a filter: the
+ * dialog takes a state the table does not list too, since reports may skip
+ * states (waiting reports are replaced by the newest, and a key that goes
+ * sends the search back).
  */
 int kwl_key_state_may_move(unsigned from, unsigned to);
 
 /*
- * Takes the keys' last answer (enum kwl_key_answer) to a dialog in a state:
- * returns how the request ends (enum kwl_key_end), KWL_KEY_END_NONE when
- * the dialog stays, on *state and, when that is NOTICE, with *notice.  An
- * answer that is not one of the list stays on the FAILED notice.
+ * Takes the keys' last answer (enum kwl_key_answer): returns how the
+ * request ends (enum kwl_key_end), KWL_KEY_END_NONE when the dialog stays,
+ * on *state and, when that is NOTICE, with *notice.  shown is not 0 once
+ * the dialog shows.  An answer that is not one of the list is taken as
+ * FAILED, which stays on the FAILED notice once shown; before that, the
+ * request ends at once with KWL_KEY_END_FAILED.
  */
-unsigned kwl_key_state_answer(unsigned answer, unsigned *state, unsigned *notice);
+unsigned kwl_key_state_answer(unsigned answer, int shown, unsigned *state, unsigned *notice);
 
 /*
  * Tells how the request ends when something closes the dialog (enum
  * kwl_key_close) in a state: cancelling, the time running out, the lock, the
- * window going and the client going end it in every state but DONE; OK ends
- * EXCLUDED only (in PIN it sends the PIN).  Returns one of enum kwl_key_end.
+ * window going, the client dying and the client destroying the request end
+ * it in every state but DONE; OK ends EXCLUDED only (in PIN it sends the
+ * PIN).  Returns one of enum kwl_key_end.
  */
 unsigned kwl_key_state_close(unsigned state, unsigned cause);
 
