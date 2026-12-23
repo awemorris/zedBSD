@@ -44,6 +44,7 @@ static int caret_is_atom(const struct layout_fragment *fragment);
 static int caret_is_atom_box(const struct layout_box *box);
 static layout_unit caret_advance(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t count);
 static layout_unit caret_source_advance(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t offset);
+static layout_unit caret_turn(const struct layout_fragment *fragment, layout_unit advance);
 static void caret_origin(const struct layout_box *block, layout_unit *left, layout_unit *top);
 static void caret_fragment_rect(const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit advance, struct layout_rect *rect);
 static void caret_strut_rect(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, layout_unit advance, struct layout_rect *rect);
@@ -188,6 +189,21 @@ caret_source_advance(
 	if (unit <= fragment->unit)
 		return 0;
 	return caret_advance(tree, fragment, unit - fragment->unit);
+}
+
+/*
+ * Tells how far from a fragment's left an advance into its text is drawn: as far as the advance, but from the right
+ * in a piece at a right-to-left level, whose characters the paint shows from the right (and whose hanging white
+ * space, past its width, is past its left).
+ */
+static layout_unit
+caret_turn(
+	const struct layout_fragment *fragment,
+	layout_unit advance)
+{
+	if (fragment->level != 1)
+		return advance;
+	return fragment->width - advance;
 }
 
 /* Measures the advance of the first count units of a fragment's text as the paint places them (a tab as eight spaces). */
@@ -394,14 +410,18 @@ caret_text_rect(
 
 			/* Within a word the advance of the units before the offset, within a collapsed run of spaces none or all of it. */
 			if (offset >= fragment->source && offset < fragment->source + fragment->source_length) {
-				advance = caret_source_advance(tree, fragment, offset);
+				advance = caret_turn(fragment, caret_source_advance(tree, fragment, offset));
 				caret_fragment_rect(block, line, fragment, advance, rect);
 				return 1;
 			}
+
+			/* The nearest in the text, not on the line, whose pieces a right-to-left run puts the other way round. */
 			if (fragment->source + fragment->source_length <= offset) {
-				before = fragment;
-				before_line = line;
-			} else if (after == NULL) {
+				if (before == NULL || fragment->source >= before->source) {
+					before = fragment;
+					before_line = line;
+				}
+			} else if (after == NULL || fragment->source < after->source) {
 				after = fragment;
 				after_line = line;
 			}
@@ -422,11 +442,11 @@ caret_text_rect(
 
 	/* The end of the text before the offset, else the start of the text after it. */
 	if (before != NULL) {
-		caret_fragment_rect(block, before_line, before, before->width, rect);
+		caret_fragment_rect(block, before_line, before, caret_turn(before, before->width), rect);
 		return 1;
 	}
 	if (after != NULL) {
-		caret_fragment_rect(block, after_line, after, 0, rect);
+		caret_fragment_rect(block, after_line, after, caret_turn(after, 0), rect);
 		return 1;
 	}
 	return 0;
@@ -463,7 +483,7 @@ caret_break_rect(
 	return 0;
 }
 
-/* Finds the caret's rectangle before or after a replaced or atomic box: at its left or right edge, as tall as its box. */
+/* Finds the caret's rectangle before or after a replaced or atomic box: at its left or right edge (right or left at a right-to-left level), as tall as its box. */
 static int
 caret_atom_rect(
 	const struct layout_tree *tree,
@@ -498,7 +518,7 @@ caret_atom_rect(
 				if (fragment->box != box || fragment->edge != 0)
 					continue;
 				rect->x = left + line->left + fragment->x + box->margin[CSS_LEFT];
-				if (after)
+				if (after != (fragment->level == 1))
 					rect->x += fragment->width - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT];
 				rect->y = top + line->y + line->baseline + fragment->shift - fragment->ascent + box->margin[CSS_TOP];
 				rect->width = 0;
@@ -688,6 +708,7 @@ layout_text_rects(
 	struct layout_rect line_rect;
 	layout_unit from;
 	layout_unit to;
+	layout_unit turned;
 	layout_unit right;
 	layout_unit bottom;
 	layout_unit pushed;
@@ -742,6 +763,13 @@ layout_text_rects(
 					from = caret_source_advance(tree, fragment, start);
 				if (end < fragment->source + fragment->source_length)
 					to = caret_source_advance(tree, fragment, end);
+			}
+
+			/* At a right-to-left level the part runs from the right, from the hanging white space's left on. */
+			if (fragment->level == 1) {
+				turned = fragment->hang + caret_turn(fragment, to);
+				to = fragment->hang + caret_turn(fragment, from);
+				from = turned;
 			}
 			caret_fragment_rect(block, line, fragment, from + pushed - pulled - fragment->hang, &piece);
 			piece.width = to - from;
@@ -881,6 +909,9 @@ caret_pick_text(
 
 	*node = fragment->box->node;
 
+	/* At a right-to-left level the characters show from the right: the point is as far into the text from there. */
+	x = fragment->x + caret_turn(fragment, x - fragment->x);
+
 	/* Before the fragment's text, or past it. */
 	if (x <= fragment->x) {
 		*offset = fragment->source;
@@ -988,14 +1019,14 @@ caret_pick(
 		return 1;
 	}
 
-	/* An atomic piece: before it, or after it when the point is on its right half. */
+	/* An atomic piece: before it, or after it when the point is on its right half (its left half at a right-to-left level). */
 	if (caret_is_atom(last)) {
 		atom = last->box->node;
 		if (atom->parent == NULL)
 			return 0;
 		*node = atom->parent;
 		*offset = caret_index(atom);
-		if (x >= last->x + last->width / 2)
+		if ((x >= last->x + last->width / 2) != (last->level == 1))
 			(*offset)++;
 		return 1;
 	}
