@@ -306,6 +306,7 @@ flex_memo_state(
 	copy.replayed = 0;
 	copy.tall = NULL;
 	copy.kept_floats = NULL;
+	copy.reuse_float_entry = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
 	copy.trace = 0;
@@ -763,6 +764,7 @@ flex_pack_box(
 	copy.reuse_room = 0;
 	copy.reuse_height = 0;
 	copy.reuse_inputs = 0U;
+	copy.reuse_float_entry = 0;
 	if (unrecorded) {
 		copy.reuse_recorded = 0;
 		copy.reuse_plain = 0;

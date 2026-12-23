@@ -595,12 +595,14 @@ reuse_inputs(
 		inputs |= 8U;
 	inputs |= (unsigned)tree->logical_mode << 8;
 
-	/* A block in its parent's formatting context lays out around the floats there are before it (its own are there too when its layout is recorded). */
+	/*
+	 * A block in its parent's formatting context lays out around the floats before it that reach below the top of its
+	 * content (its own are there too when its layout is recorded).
+	 */
 	if (own_context) {
 		inputs |= 32U;
-	} else if (tree->floats != NULL) {
-		if (recording ? box->reuse_float_entry : layout_floats_bottom(tree) > 0)
-			inputs |= 16U;
+	} else if ((recording ? box->reuse_float_entry : layout_floats_reach(tree)) > -box->rise) {
+		inputs |= 16U;
 	}
 	return inputs;
 }
@@ -967,7 +969,8 @@ layout_reuse_graft(
 		return 0;
 	/*
 	 * A block in its parent's context has its lines and clearance made by the floats there are: it keeps what it has
-	 * only where no float of that context reached into it as it was laid out, and none reaches below its top now.
+	 * only where no float of that context reached into it as it was laid out, and none reaches below the top of its
+	 * content now.
 	 */
 	if (!own_context && ((box->reuse_inputs | reuse_inputs(tree, box, own_context, 0)) & 16U) != 0U)
 		return 0;

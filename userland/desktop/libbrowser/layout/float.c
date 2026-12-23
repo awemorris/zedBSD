@@ -357,6 +357,32 @@ layout_floats_bottom(
 	return bottom;
 }
 
+/*
+ * Reports how far down the floats of the current context matter, in the
+ * current block's content box: the lowest bottom, or top of one of a negative
+ * height; a very low value when there are none.
+ */
+layout_unit
+layout_floats_reach(
+	const struct layout_tree *tree)
+{
+	const struct float_rect *rect;
+	layout_unit bottom;
+	layout_unit reach;
+	size_t index;
+
+	reach = -((layout_unit)1 << 30);
+	if (tree->floats == NULL)
+		return reach;
+	for (index = 0; index < tree->floats->count; index++) {
+		rect = wb_vector_at(tree->floats, index);
+		bottom = rect->height > 0 ? rect->y + rect->height : rect->y;
+		if (bottom - tree->origin_y > reach)
+			reach = bottom - tree->origin_y;
+	}
+	return reach;
+}
+
 /* Reports how many floats the current context has. */
 size_t
 layout_floats_count(

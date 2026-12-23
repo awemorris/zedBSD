@@ -753,8 +753,10 @@ struct layout_box {
 	int reuse_escape;
 	/* Whether a box out of the flow is below it (set with the record). */
 	int reuse_oof;
-	/* Set while the block is laid out when a float of its parent's context reached below its top as it started. */
-	int reuse_float_entry;
+	/* How far below its top the floats before it in its parent's context reached as its layout started (layout_floats_reach). */
+	layout_unit reuse_float_entry;
+	/* How far above its top its content in its parent's context was placed (negative margins; 0: not above). */
+	layout_unit rise;
 	/* The floats the block's content left in its parent's formatting context (set with the record; NULL: none). */
 	struct layout_kept_floats *kept_floats;
 	/* How high the box was where it was too tall beside a float (NULL: it never was). */
@@ -1554,6 +1556,7 @@ void layout_context_begin(struct layout_tree *tree, struct layout_context *conte
 void layout_context_end(struct layout_tree *tree, const struct layout_context *context);
 int layout_place_float(struct layout_tree *tree, struct layout_box *box, layout_unit y_min, layout_unit width);
 int layout_floats_shaped(const struct layout_tree *tree);
+layout_unit layout_floats_reach(const struct layout_tree *tree);
 size_t layout_floats_count(const struct layout_tree *tree);
 int layout_floats_keep(struct layout_tree *tree, struct layout_box *box, size_t before);
 int layout_floats_return(struct layout_tree *tree, const struct layout_box *box);
